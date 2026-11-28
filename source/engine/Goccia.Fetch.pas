@@ -648,13 +648,6 @@ begin
   PopRoots(TempTop - Base);
 end;
 
-{ the realm's ArrayBuffer.prototype: the intrinsic, never what a script assigned to the global (the body's buffer is
-  the one arrayBuffer() hands over), and read without running a getter }
-function ArrayBufferProtoOf: TValue;
-begin
-  Result := RealmArrayBufferProto;
-end;
-
 { a finished request's answer for the script, with the hop decisions it made audited at its fetch() call }
 function SettleWorker(W: TFetchWorker; const P: TPendingFetch): Boolean;
 var I, Base: Integer; B: PObj; HasBody: Boolean; Len: Int64; E, Pair: TValue; URL: string;
@@ -708,7 +701,9 @@ begin
     end;
     if HasBody then
     begin
-      B := NewArrayBuffer(Len, ArrayBufferProtoOf);
+      // the realm's intrinsic prototype, never what a script assigned to the global (this buffer is the one
+      // arrayBuffer() hands over), read without running a getter
+      B := NewArrayBuffer(Len, RealmArrayBufferProto);
       if Len > 0 then Move(W.Response.Body[0], BufferData(B)^, Len);
       PushRoot(MkPtr(B));
     end
