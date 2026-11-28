@@ -53,6 +53,10 @@
   // a new Uint8Array holding a copy of length bytes of buffer from offset (slice would look up the species)
   const copyBytes = (buffer, offset, length) => new Uint8Array(new Uint8Array(buffer, offset, length));
   const sliceBytes = (bytes, from, to) => copyBytes(taBuffer(bytes), taByteOffset(bytes) + from, to - from);
+  // bytes a response took over as an ArrayBuffer of their own: the view's buffer when it covers all of it (every
+  // body a response holds is its own: extractBody and clone copy, a network body is fresh), else a copy of its part
+  const ownBuffer = (bytes) => (taByteOffset(bytes) === 0 && taByteLength(bytes) === apply(abByteLength, taBuffer(bytes), [])
+    ? taBuffer(bytes) : taBuffer(sliceBytes(bytes, 0, taLength(bytes))));
   // a list append that defines the index (a setter on Array.prototype must not see it)
   const append = (list, v) => { defineProperty(list, list.length, { __proto__: null, value: v, writable: true, enumerable: true, configurable: true }); };
   // whether a type string has a character outside U+0020 to U+007E
@@ -384,19 +388,22 @@
     get redirected() { Response.#check(this, 'redirected'); return this.#redirected; }
     get bodyUsed() { Response.#check(this, 'bodyUsed'); return this.#used; }
     get body() { Response.#check(this, 'body'); return null; }
+    // the body's bytes, taken: a used body is never read again (clone refuses it too), so the response lets go of them
     #consume(what) {
       Response.#check(this, what);
       if (this.#used) throw new TypeError(`Failed to execute '${what}' on 'Response': body stream already read`);
       this.#used = true;
-      return this.#body === null ? new Uint8Array(0) : this.#body;
+      const bytes = this.#body;
+      this.#body = null;
+      return bytes === null ? new Uint8Array(0) : bytes;
     }
     text() { try { return PromiseResolve(decode(this.#consume('text'))); } catch (e) { return PromiseReject(e); } }
     json() {
       try { const t = decode(this.#consume('json')); return PromiseResolve(JSONParse(t)); }
       catch (e) { return PromiseReject(e); }
     }
-    arrayBuffer() { try { const b = this.#consume('arrayBuffer'); return PromiseResolve(taBuffer(sliceBytes(b, 0, taLength(b)))); } catch (e) { return PromiseReject(e); } }
-    bytes() { try { const b = this.#consume('bytes'); return PromiseResolve(sliceBytes(b, 0, taLength(b))); } catch (e) { return PromiseReject(e); } }
+    arrayBuffer() { try { return PromiseResolve(ownBuffer(this.#consume('arrayBuffer'))); } catch (e) { return PromiseReject(e); } }
+    bytes() { try { return PromiseResolve(new Uint8Array(ownBuffer(this.#consume('bytes')))); } catch (e) { return PromiseReject(e); } }
     blob() {
       try {
         const bytes = this.#consume('blob');

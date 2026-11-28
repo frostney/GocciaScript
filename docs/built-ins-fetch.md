@@ -91,9 +91,12 @@ bytes are reserved when the fetch settles, so a body that does not fit the
 room left rejects the fetch with the catchable
 `RangeError: Allocation failed: GC heap size exceeds the configured memory limit`,
 whatever `--max-fetch-bytes` allows. A body is then an ordinary heap
-allocation: it stays live as long as its response does, so bodies that each
-fit can together pass the limit. `text()` and `json()` leave it in place, and
-`arrayBuffer()` and `bytes()` return a copy. A `new Response(body)` holds its
+allocation: it stays live as long as its response holds it, so bodies that
+each fit can together pass the limit. Reading a body takes its bytes: the
+response lets go of them, and `arrayBuffer()` and `bytes()` hand them over
+without a copy, so a body is in memory once while it is read. `text()` and
+`json()` decode them into a string, and `blob()` keeps them in its `Blob`.
+A `new Response(body)` holds its
 encoded body in a `Uint8Array`, whose bytes are reserved as any typed array's
 are, and throws the `RangeError` when they do not fit. See [Garbage Collector —
 what `bytesAllocated` tracks](garbage-collector.md#what-bytesallocated-tracks).
