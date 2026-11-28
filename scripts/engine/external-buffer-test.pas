@@ -38,8 +38,11 @@ begin
 end;
 
 procedure Inject(const AName: UnicodeString; const ABytes: TBytes);
+var
+  V: TValue;
 begin
-  PushRoot(ExternalArrayBuffer(ABytes));
+  Check(ExternalArrayBuffer(ABytes, V), 'ExternalArrayBuffer refused ' + AName);
+  PushRoot(V);
   try
     Check(InjectGlobalBinding(AName, RootAt(TempTop - 1)), 'inject ' + AName);
   finally
@@ -50,10 +53,12 @@ end;
 procedure CheckSharing;
 var
   Engine: TGocciaEngine;
-  Bytes, Kept, Dropped, Empty: TBytes;
+  Bytes, Kept, Dropped, Empty, Huge: TBytes;
   Err: UnicodeString;
   I: Integer;
   Sum: Integer;
+  V: TValue;
+  Profile: TLangProfile;
 begin
   SetLength(Bytes, 4096);
   for I := 0 to High(Bytes) do Bytes[I] := I and $FF;
@@ -62,6 +67,10 @@ begin
   Engine := TGocciaEngine.Create;
   try
     Engine.ResultForm := grfString;
+    // counted loops in functions, the regions the optimising tier compiles
+    Profile := Engine.Profile;
+    Profile.ForLoop := True;
+    Engine.Profile := Profile;
     Check(Engine.PrepareHost(Err), Err);
     Inject('ext', Bytes);
     Check(RefCountOf(Bytes) = 2, Format('the buffer holds no reference (count %d)', [RefCountOf(Bytes)]));
@@ -74,7 +83,8 @@ begin
     Bytes[2] := 77;
     Check(Run(Engine, 'v[2];') = '77', 'a native write did not reach the view');
 
-    // a hot loop (the element fast paths and the JIT's) and a DataView read and write the same bytes
+    // hot loops at top level (the interpreter's element paths and the baseline JIT's) and in functions called often
+    // enough for the optimising tier, reading and writing the same bytes
     Sum := 0;
     for I := 0 to High(Bytes) do Inc(Sum, Bytes[I]);
     Check(Run(Engine, 'const idx = [...Array(v.length).keys()]; let s = 0; for (const r of Array(50).keys()) { s = 0; ' +
@@ -82,41 +92,66 @@ begin
       IntToStr(Sum), 'a hot loop read other bytes');
     Run(Engine, 'for (const r of Array(50).keys()) for (const i of Array(64).keys()) v[i + 1000] = (i + r) & 255; 0;');
     Check(Bytes[1000 + 63] = ((63 + 49) and $FF), 'a hot loop''s writes did not reach the embedder''s bytes');
+    Check(Run(Engine, 'globalThis.sumOf = (a) => { let t = 0; for (let i = 0; i < a.length; i++) t += a[i]; return t; }; ' +
+      'const fill = (a, r) => { for (let i = 0; i < 64; i++) a[i + 2000] = (i * 3 + r) & 255; }; ' +
+      'let last = 0; for (const r of Array(400).keys()) { last = sumOf(v); fill(v, r); } last;') <> '',
+      'the optimised loops failed');
+    Check(Bytes[2000 + 63] = ((63 * 3 + 399) and $FF), 'an optimised loop''s writes did not reach the embedder''s bytes');
+    Sum := 0;
+    for I := 0 to High(Bytes) do Inc(Sum, Bytes[I]);
+    Check(Run(Engine, 'sumOf(v);') = IntToStr(Sum), 'an optimised loop read other bytes');
     Check(Run(Engine, 'const d = new DataView(ext); d.setUint8(3000, 42); d.getUint8(1);') = '200',
       'a DataView read other bytes');
     Check(Bytes[3000] = 42, 'a DataView write did not reach the embedder''s bytes');
     Check(Run(Engine, 'const f = new Float64Array(ext, 8, 2); f[0] = 1.5; f[0];') = '1.5', 'a Float64Array view failed');
 
-    // slice and structuredClone copy; resize is refused
-    Check(Run(Engine, 'const c = ext.slice(0, 8); new Uint8Array(c)[0] = 99; const k = structuredClone(ext); ' +
-      'new Uint8Array(k)[0] = 98; c.byteLength + ":" + k.byteLength + ":" + v[0];') = '8:4096:0',
-      'a copy wrote through to the embedder''s bytes');
+    // slice and structuredClone copy the bytes (read before anything is written to them) and stay apart; resize is
+    // refused
+    Check(Run(Engine, 'const c = ext.slice(0, 8); const k = structuredClone(ext); ' +
+      'const before = new Uint8Array(c)[5] + "," + new Uint8Array(k)[5] + "," + new Uint8Array(k)[3000]; ' +
+      'new Uint8Array(c)[0] = 99; new Uint8Array(k)[0] = 98; ' +
+      'before + ":" + c.byteLength + ":" + k.byteLength + ":" + v[0];') = '5,5,42:8:4096:0',
+      'a copy did not keep the bytes or wrote through to the embedder''s bytes');
     Check(Bytes[0] = 0, 'a copy wrote through to the embedder''s bytes');
     Check(Run(Engine, 'ext.resizable + ":" + (() => { try { ext.resize(8); return "resized"; } catch (e) { return e.name; } })();') =
       'false:TypeError', 'resize was not refused');
 
     // transfer copies the bytes out and detaches, dropping the reference; the embedder's bytes are unchanged
-    Check(Run(Engine, 'const t = ext.transfer(); new Uint8Array(t)[1] = 3; ' +
-      't.byteLength + ":" + ext.byteLength + ":" + ext.detached + ":" + v.length;') = '4096:0:true:0',
-      'transfer did not copy and detach');
+    Check(Run(Engine, 'const t = ext.transfer(); const moved = new Uint8Array(t)[1] + "," + new Uint8Array(t)[3000]; ' +
+      'new Uint8Array(t)[1] = 3; ' +
+      'moved + ":" + t.byteLength + ":" + ext.byteLength + ":" + ext.detached + ":" + v.length;') = '200,42:4096:0:true:0',
+      'transfer did not copy the bytes and detach');
     Check(RefCountOf(Bytes) = 1, Format('a detached buffer kept its reference (count %d)', [RefCountOf(Bytes)]));
     Check(Bytes[1] = 200, 'transfer changed the embedder''s bytes');
 
     // a buffer nobody reaches gives its reference back after a collection
-    ExternalArrayBuffer(Dropped);
+    Check(ExternalArrayBuffer(Dropped, V), 'ExternalArrayBuffer refused the dropped bytes');
+    V := VUndefined;
     Check(RefCountOf(Dropped) = 2, 'the dropped buffer holds no reference');
     CollectMinor;
     CollectMajor;
     Check(RefCountOf(Dropped) = 1, Format('a collected buffer kept its reference (count %d)', [RefCountOf(Dropped)]));
 
     // an empty one is an ordinary buffer
-    PushRoot(ExternalArrayBuffer(Empty));
-    try
-      Check(InjectGlobalBinding('empty', RootAt(TempTop - 1)), 'inject empty');
-    finally
-      PopRoots(1);
-    end;
+    Inject('empty', Empty);
     Check(Run(Engine, 'empty.byteLength;') = '0', 'an empty buffer has bytes');
+
+    // past the largest buffer the engine makes: refused with a RangeError, nothing kept
+    try
+      SetLength(Huge, Int64(1) shl 30 + 1);
+    except
+      on EOutOfMemory do Huge := nil;
+    end;
+    if Huge <> nil then
+    begin
+      Check(not ExternalArrayBuffer(Huge, V), 'an oversized buffer was made');
+      Check(Pending <> VUndefined, 'an oversized buffer left no error');
+      Pending := VUndefined;
+      Check(RefCountOf(Huge) = 1, 'an oversized buffer kept a reference');
+      Huge := nil;
+    end
+    else
+      WriteLn('External buffers: skipped the oversized case (no memory for 1 GiB)');
 
     // one still reachable when the engine ends
     Inject('kept', Kept);

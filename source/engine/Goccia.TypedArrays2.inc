@@ -876,7 +876,7 @@ begin
   if Idx < 0 then Exit;
   O := ObjOf(Args[0]);
   B := ObjOf(O^.Aux1);
-  if (B^.OFlags and (bfShared or bfResizable or bfDetached or bfExternal or bfImmutable)) <> 0 then Exit;
+  if (B^.OFlags and (bfShared or bfResizable or bfDetached or bfImmutable)) <> 0 then Exit;
   VL := IntOf(O^.Aux2);
   ES := TAElemSize[Kind];
   if (VL < 0) or (Int64(Idx) + ES > VL) or (Int64(O^.Pad) + VL > BufferLen(B)) then Exit;

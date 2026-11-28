@@ -29,6 +29,9 @@ const
   { a fixed-length ArrayBuffer over bytes an embedder owns (NewArrayBufferOverBytes): Native = their address; the
     buffer holds a reference to the embedder's TBytes until it is collected, detached or its engine ends }
   bfExternal = $04;
+  { the most bytes a buffer holds: larger ones are a RangeError (CreateByteDataBlock cannot get the memory, and views
+    keep offsets and lengths in 32 bits) }
+  MAX_BUFFER_BYTES = Int64(1) shl 30;
   bfImmutable = $10;   { an immutable ArrayBuffer (the Immutable ArrayBuffer proposal): its bytes never change }
   bfShared = $20;
   bfResizable = $40;
@@ -57,7 +60,8 @@ function NewResizableBuffer(Len, MaxLen: Int64; Proto: TValue): PObj;
   view reads, and the other way round. The buffer holds a reference to Bytes (its reference count), dropped when the
   buffer is collected, detached (transfer copies the bytes into an ordinary buffer first) or its engine ends, so the
   memory lives as long as either side holds it. The bytes count against the memory limit only as the embedder
-  charged them. An empty Bytes gives an ordinary empty buffer. }
+  charged them. An empty Bytes gives an ordinary empty buffer; past MAX_BUFFER_BYTES the result is nil and nothing is
+  kept. }
 function NewArrayBufferOverBytes(const Bytes: TBytes; Proto: TValue): PObj;
 { the engine ends (EngineDone, before its heap goes): the references its external buffers still hold are dropped }
 procedure ExternalBuffersDone;
@@ -122,9 +126,15 @@ end;
 
 { ---------------- this engine's external buffers ---------------- }
 
+type
+  { an external buffer and its reference to the embedder's bytes, one entry so capacity and ownership move together }
+  TExternalEntry = record
+    Obj: PObj;
+    Bytes: TBytes;
+  end;
+
 threadvar
-  ExternalObjs: array of PObj;
-  ExternalBytes: array of TBytes;
+  ExternalEntries: array of TExternalEntry;
   ExternalCount: Integer;
 
 { after a collection: the buffers that died drop their reference, the rest follow their objects }
@@ -134,21 +144,24 @@ begin
   J := 0;
   for I := 0 to ExternalCount - 1 do
   begin
-    P := ExternalObjs[I];
+    P := ExternalEntries[I].Obj;
     if GCSurvives(P) then
     begin
-      ExternalObjs[J] := PObj(P);
-      if J <> I then ExternalBytes[J] := ExternalBytes[I];
+      if J <> I then ExternalEntries[J].Bytes := ExternalEntries[I].Bytes;
+      ExternalEntries[J].Obj := PObj(P);
       Inc(J);
     end;
   end;
-  for I := J to ExternalCount - 1 do ExternalBytes[I] := nil;
+  for I := J to ExternalCount - 1 do ExternalEntries[I].Bytes := nil;
   ExternalCount := J;
 end;
 
 function NewArrayBufferOverBytes(const Bytes: TBytes; Proto: TValue): PObj;
 begin
   if Length(Bytes) = 0 then Exit(NewArrayBuffer(0, Proto));
+  if Length(Bytes) > MAX_BUFFER_BYTES then Exit(nil);
+  { room for the entry first: a refused allocation leaves nothing half registered }
+  if ExternalCount = Length(ExternalEntries) then SetLength(ExternalEntries, ExternalCount * 2 + 16);
   PushRoot(Proto);
   Result := NewObject(RootShapeFor(RootAt(TempTop - 1)), 0, okArrayBuffer);
   PopRoots(1);
@@ -156,13 +169,8 @@ begin
   Result^.Aux2 := MkNumber(Length(Bytes));
   Result^.OFlags := bfExternal;
   Result^.Native := @Bytes[0];
-  if ExternalCount = Length(ExternalObjs) then
-  begin
-    SetLength(ExternalObjs, ExternalCount * 2 + 16);
-    SetLength(ExternalBytes, ExternalCount * 2 + 16);
-  end;
-  ExternalObjs[ExternalCount] := Result;
-  ExternalBytes[ExternalCount] := Bytes;
+  ExternalEntries[ExternalCount].Obj := Result;
+  ExternalEntries[ExternalCount].Bytes := Bytes;
   Inc(ExternalCount);
   AddGCFinalizeHook(@ExternalFinalizeHook);
 end;
@@ -172,11 +180,10 @@ procedure ReleaseExternalBuffer(Buf: PObj);
 var I: Integer;
 begin
   for I := 0 to ExternalCount - 1 do
-    if ExternalObjs[I] = Buf then
+    if ExternalEntries[I].Obj = Buf then
     begin
-      ExternalObjs[I] := ExternalObjs[ExternalCount - 1];
-      ExternalBytes[I] := ExternalBytes[ExternalCount - 1];
-      ExternalBytes[ExternalCount - 1] := nil;
+      ExternalEntries[I] := ExternalEntries[ExternalCount - 1];
+      ExternalEntries[ExternalCount - 1].Bytes := nil;
       Dec(ExternalCount);
       Exit;
     end;
@@ -184,8 +191,7 @@ end;
 
 procedure ExternalBuffersDone;
 begin
-  ExternalObjs := nil;
-  ExternalBytes := nil;
+  ExternalEntries := nil;
   ExternalCount := 0;
 end;
 

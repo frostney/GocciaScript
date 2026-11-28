@@ -8398,7 +8398,7 @@ LGetProp:
             end;
             { the intrinsic length getter of a typed array without own properties over an ordinary buffer }
             if (TOp(PByte(IP)[-8]) = opGetLength) and (O^.OKind = okTypedArray) and (O^.Shape^.Count = 0) and
-               ((ObjOf(O^.Aux1)^.OFlags and (bfShared or bfResizable or bfDetached or bfExternal)) = 0) and TAProtoPristine(O) then
+               ((ObjOf(O^.Aux1)^.OFlags and (bfShared or bfResizable or bfDetached)) = 0) and TAProtoPristine(O) then
             begin
               R[A] := MkInt(Int32(UInt32(O^.Aux2)));
               Continue;

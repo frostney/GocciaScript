@@ -25,8 +25,9 @@ function DetachArrayBufferV(B: TValue): Boolean;
 procedure RecordTypedArrayGuard;
 
 { an ArrayBuffer of the running realm (its %ArrayBuffer.prototype%) over the embedder's Bytes, without a copy
-  (Goccia.Typed NewArrayBufferOverBytes): an embedder's native object shares its bytes with a script through it }
-function ExternalArrayBuffer(const Bytes: TBytes): TValue;
+  (Goccia.Typed NewArrayBufferOverBytes): an embedder's native object shares its bytes with a script through it.
+  False with a RangeError pending past Goccia.Typed's MAX_BUFFER_BYTES, as an ordinary buffer's allocation is. }
+function ExternalArrayBuffer(const Bytes: TBytes; out V: TValue): Boolean;
 
 implementation
 
@@ -35,7 +36,7 @@ uses
 
 const
   MAX_SAFE = 9007199254740991.0;
-  MAX_ALLOC = Int64(1) shl 30;   { larger buffers are a RangeError (CreateByteDataBlock cannot get the memory) }
+  MAX_ALLOC = MAX_BUFFER_BYTES;   { larger buffers are a RangeError (Goccia.Typed) }
 
 type
   TArgs = PValue;
@@ -45,9 +46,14 @@ threadvar
   TACtors, TAProtosV: array[0..TAKindCount - 1] of TValue;
   TASortFn: TValue;
 
-function ExternalArrayBuffer(const Bytes: TBytes): TValue;
+function ExternalArrayBuffer(const Bytes: TBytes; out V: TValue): Boolean;
+var B: PObj;
 begin
-  Result := MkPtr(NewArrayBufferOverBytes(Bytes, ArrayBufferProtoV));
+  V := VUndefined;
+  B := NewArrayBufferOverBytes(Bytes, ArrayBufferProtoV);
+  if B = nil then Exit(ThrowError('RangeError', 'Array buffer allocation failed'));
+  V := MkPtr(B);
+  Result := True;
 end;
 
 function Arg(Args: TArgs; Argc, I: Integer): TValue; inline;
