@@ -1936,9 +1936,9 @@ begin
     if Outcome.Kind <> 'ok' then
     begin
       if Outcome.Name <> '' then
-        WriteLn(ErrOutput, UTF8Encode(Outcome.Name + ': ' + Outcome.Message))
+        WriteLn(ErrOutput, ToWellFormedUTF16(Outcome.Name + ': ' + Outcome.Message))
       else
-        WriteLn(ErrOutput, UTF8Encode(Outcome.Kind + ': ' + Outcome.Message));
+        WriteLn(ErrOutput, ToWellFormedUTF16(Outcome.Kind + ': ' + Outcome.Message));
       Result := 1;
     end;
   finally

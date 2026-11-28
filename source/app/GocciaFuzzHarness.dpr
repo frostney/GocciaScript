@@ -63,6 +63,7 @@ uses
   SysUtils,
 
   TextEncoding,
+  TextSemantics,
 
   Goccia.CLI.Stdin,
   Goccia.Fuzz.Generator,
@@ -395,7 +396,7 @@ end;
 function Classify(const AResult: TGocciaRunResult;
   out ADetail: string): TFuzzOutcome;
 begin
-  ADetail := AResult.ErrorMessage;
+  ADetail := ToWellFormedUTF16(AResult.ErrorMessage);
   if GDeniedPath <> '' then
   begin
     ADetail := UTF8Encode(GDeniedPath);

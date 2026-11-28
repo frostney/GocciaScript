@@ -607,7 +607,7 @@ begin
   begin
     { an error the host threw keeps its name (a refused read's PermissionDenied) }
     if AEngine.DescribeHostError(HostError) and HostError.ErrorIsError and (HostError.ErrorName <> '') then
-      SetupError := HostError.ErrorName + ': ' + HostError.ErrorText;
+      SetupError := ToWellFormedUTF16(HostError.ErrorName) + ': ' + ToWellFormedUTF16(HostError.ErrorText);
     raise Exception.Create(SetupError);
   end;
   { the testing API after the globals, which load before it (a globals module sees no test global) }
@@ -807,7 +807,7 @@ begin
       if Err <> '' then
       begin
         { a file that threw, or whose suites did not finish, is one failed test (GocciaTestRunner MarkLoadError) }
-        Res.ErrorMessage := UTF8Encode(Err);
+        Res.ErrorMessage := ToWellFormedUTF16(Err);
         Res.Failed := 1;
         Res.TotalRunTests := 1;
         SetLength(Res.FailedTests, 1);
@@ -821,7 +821,7 @@ begin
       else
       begin
         { a rejection the work after the last test left fails the file }
-        Late := UTF8Encode(Engine.LateRejection);
+        Late := ToWellFormedUTF16(Engine.LateRejection);
         if Late <> '' then
         begin
           Res.ErrorMessage := Late;

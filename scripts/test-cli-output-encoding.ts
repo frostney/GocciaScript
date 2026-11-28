@@ -64,9 +64,9 @@ export function verifyOutputEncoding(runner = RUNNER): void {
   console.log("Output encoding checks passed.");
 }
 
-/** An uncaught error's report writes its message as console output does: each unpaired surrogate as U+FFFD in the
- * text report, and escaped (as JSON.stringify writes it) in the JSON report's error.message. */
-export function verifyErrorReportEncoding(runner = RUNNER): void {
+/** An uncaught error's report writes its name and message as console output does, each unpaired surrogate as U+FFFD:
+ * GocciaRunner's text and JSON reports, a runScript child's error and stderr, and GocciaTestRunner's report. */
+export function verifyErrorReportEncoding(runner = RUNNER, testRunner = TESTRUNNER): void {
   const cases = [
     ["valid pair", '"a\\uD83D\\uDE00b"', "a😀b"],
     ["lead", '"a\\uD800b"', "a�b"],
@@ -74,23 +74,46 @@ export function verifyErrorReportEncoding(runner = RUNNER): void {
     ["reversed", '"\\uDC00\\uD800"', "��"],
     ["mixed", '"a\\uD800\\uDC00\\uDC00\\uD800b"', "a𐀀��b"],
   ] as const;
+  const eol = process.platform === "win32" ? "\r\n" : "\n";
+  const utf8 = new TextDecoder("utf-8", { fatal: true });
   let failures = 0;
   for (const [label, expression, expected] of cases) {
     const tmp = mkdtemp("goccia-error-encoding-");
     try {
       const path = join(tmp, "throw.js");
-      writeFileSync(path, `throw new Error(${expression});\n`);
+      // the name carries the same code units, so the JSON report's type is checked too
+      writeFileSync(path, `const error = new Error(${expression});\nerror.name = "E" + ${expression};\nthrow error;\n`);
       const text = Bun.spawnSync([runner, path], { stdout: "pipe", stderr: "pipe" });
       const output = Buffer.concat([text.stdout, text.stderr]);
-      const line = Buffer.from(`Error: ${expected}\n`);
       const json = Bun.spawnSync([runner, "--output=json", path], { stdout: "pipe", stderr: "pipe" });
-      let message: unknown;
-      try { message = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(json.stdout)).error?.message; }
-      catch { message = undefined; }
-      // the JSON report keeps the string itself: JSON.parse of the expression is the message the script threw
-      const want = JSON.parse(expression);
-      if (text.exitCode !== 1 || !output.includes(line) || json.exitCode !== 1 || message !== want) {
-        console.error(`error report ${label}: text ${output.toString("hex")} json ${JSON.stringify(message)}`);
+      let error: { type?: unknown; message?: unknown } = {};
+      try { error = JSON.parse(utf8.decode(json.stdout)).error ?? {}; } catch { error = {}; }
+      const child = join(tmp, "parent.js");
+      writeFileSync(
+        child,
+        `import fs from "fs";\nimport { runScript } from "goccia";\n` +
+          `fs.writeFileSync("/child.js", ${JSON.stringify(`throw new Error(${expression});`)});\n` +
+          `const run = runScript("/child.js");\nconsole.log(JSON.stringify([run.error, run.stderr]));\n`,
+      );
+      const nested = Bun.spawnSync([runner, "--sandbox", child], { stdout: "pipe", stderr: "pipe" });
+      let reports: unknown = [];
+      try { reports = JSON.parse(utf8.decode(nested.stdout).split("\n")[0] ?? ""); } catch { reports = []; }
+      const testFile = join(tmp, "throw.test.js");
+      writeFileSync(testFile, `throw new Error(${expression});\n`);
+      const tested = Bun.spawnSync([testRunner, testFile], { stdout: "pipe", stderr: "pipe" });
+      const testOutput = Buffer.concat([tested.stdout, tested.stderr]);
+      const childLine = `Error: ${expected}\n`;
+      const ok =
+        text.exitCode === 1 && output.includes(Buffer.from(`E${expected}: ${expected}${eol}`)) &&
+        json.exitCode === 1 && error.type === `E${expected}` && error.message === expected &&
+        nested.exitCode === 0 && Array.isArray(reports) && reports.length === 2 &&
+        reports.every((r) => typeof r === "string" && r.startsWith(childLine)) &&
+        testOutput.includes(Buffer.from(`Error: ${expected}`));
+      if (!ok) {
+        console.error(
+          `error report ${label}: text ${output.toString("hex")} json ${JSON.stringify(error)} ` +
+            `child ${JSON.stringify(reports)} test ${testOutput.toString("hex")}`,
+        );
         failures++;
       }
     } finally { clean(tmp); }

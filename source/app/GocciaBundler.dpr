@@ -229,7 +229,7 @@ begin
     begin
       Failure := EGocciaBundleFailure.Create(FailureText(AOutput.InputFile, R, ASource, Engine, '', nil, True, True,
         IsColorTerminal, 0, 0));
-      Failure.Detail := R.ErrorText;
+      Failure.Detail := ToWellFormedUTF16(R.ErrorText);
       raise Failure;
     end;
   finally

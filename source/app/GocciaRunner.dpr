@@ -738,14 +738,14 @@ begin
       begin
         { GocciaRunner's name for the refusal no script can catch (TGocciaMemoryLimitError) }
         Result.ErrorType := 'MemoryLimitError';
-        Result.Message := AResult.ErrorText;
+        Result.Message := ToWellFormedUTF16(AResult.ErrorText);
         Exit;
       end;
     gaHostAbort:
       begin
         { the only host abort: the audit log could not be written (GocciaRunner's delivery error) }
         Result.ErrorType := 'EGocciaCapabilityAuditDeliveryError';
-        Result.Message := AResult.ErrorText;
+        Result.Message := ToWellFormedUTF16(AResult.ErrorText);
         Exit;
       end;
   end;
@@ -756,10 +756,10 @@ begin
     Result.Message := 'Goccia VM throw';
     Exit;
   end;
-  Result.ErrorType := AResult.ErrorName;
+  Result.ErrorType := ToWellFormedUTF16(AResult.ErrorName);
   if Result.ErrorType = '' then
     Result.ErrorType := 'Error';
-  Result.Message := AResult.ErrorText;
+  Result.Message := ToWellFormedUTF16(AResult.ErrorText);
   if AResult.ErrorFile <> '' then
     Result.FileName := UTF8Encode(AResult.ErrorFile);
   Result.Line := AResult.ErrorLine;
@@ -1145,10 +1145,10 @@ begin
         if Engine.DescribeHostError(HostError) and HostError.ErrorIsError and (HostError.ErrorName <> '') then
         begin
           if IsJsonOutput then
-            ReportSetupFailure(AReportIndex, AFileName, HostError.ErrorName,
-              HostError.ErrorText, Start)
+            ReportSetupFailure(AReportIndex, AFileName, ToWellFormedUTF16(HostError.ErrorName),
+              ToWellFormedUTF16(HostError.ErrorText), Start)
           else
-            WriteLn('Fatal error: ', HostError.ErrorName, ': ', HostError.ErrorText);
+            WriteLn('Fatal error: ', ToWellFormedUTF16(HostError.ErrorName), ': ', ToWellFormedUTF16(HostError.ErrorText));
         end
         else if IsJsonOutput then
           ReportSetupFailure(AReportIndex, AFileName, 'Exception', GlobalsError, Start)
@@ -1177,8 +1177,8 @@ begin
         begin
           { the file's entry in the JSON report carries the error, by its name when it has one }
           if Engine.DescribeHostError(HostError) and HostError.ErrorIsError and (HostError.ErrorName <> '') then
-            ReportSetupFailure(AReportIndex, AFileName, HostError.ErrorName,
-              HostError.ErrorText, Start)
+            ReportSetupFailure(AReportIndex, AFileName, ToWellFormedUTF16(HostError.ErrorName),
+              ToWellFormedUTF16(HostError.ErrorText), Start)
           else
             ReportSetupFailure(AReportIndex, AFileName, 'RuntimeError', GlobalsError, Start);
           Exit;
@@ -1189,7 +1189,7 @@ begin
             IsColorTerminal))
         { an error without a location of its own (a refused import's PermissionDenied) keeps its name }
         else if HostError.ErrorIsError and (HostError.ErrorName <> '') then
-          WriteLn(FormatErrorWithSourceContext(HostError.ErrorName, HostError.ErrorText,
+          WriteLn(FormatErrorWithSourceContext(ToWellFormedUTF16(HostError.ErrorName), ToWellFormedUTF16(HostError.ErrorText),
             AFileName, 0, 0, ASource, IsColorTerminal, ''))
         else
           WriteLn(FormatErrorWithSourceContext('RuntimeError', GlobalsError, AFileName, 0, 0,

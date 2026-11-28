@@ -6,7 +6,7 @@ uses
   {$IFDEF UNIX}cthreads,{$ENDIF} Classes, SysUtils, Math,
   Goccia.Lexer, Goccia.Parser, Goccia.AST.Node, Goccia.Token,
   Goccia.Core, Goccia.Instructions, Goccia.Compiler, Goccia.VM, Goccia.Scan, Goccia.PreParse, Goccia.Lazy, Goccia.Builtins, Goccia.Builtins2, Goccia.RegExpV, Goccia.Eval, Goccia.Builtins3, Goccia.Promise, Goccia.Builtins4, Goccia.Atomics, Goccia.Agent, Goccia.Engine, Goccia.ObjModel, Goccia.ArrayProto, Goccia.IterHelpers, Goccia.TypedArrays, Goccia.Disposal, Goccia.Modules, Goccia.Builtins5, Goccia.Temporal, Goccia.JSON, Goccia.Date, Goccia.Intl, Goccia.HostAPI, Goccia.Weak, Goccia.Embed, Goccia.Test262, CLI.ConfigFile, CLI.Units, StrUtils,
-  Goccia.Capabilities, Goccia.CLI.Permissions, Goccia.Coverage;
+  Goccia.Capabilities, Goccia.CLI.Permissions, Goccia.Coverage, TextSemantics;
 
 type
   TSampler = class(TThread)
@@ -667,7 +667,7 @@ begin
   LimitsDisarm;
   if not Ok then
   begin
-    if ToStringV(Pending, S) and IsString(S) then WriteLn('Uncaught ', UTF8Encode(StrToUnicode(StrOf(S))))
+    if ToStringV(Pending, S) and IsString(S) then WriteLn('Uncaught ', ToWellFormedUTF16(StrToUnicode(StrOf(S))))
     else WriteLn('Uncaught exception');
     Halt(1);
   end;
