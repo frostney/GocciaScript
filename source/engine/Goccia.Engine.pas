@@ -33,7 +33,7 @@ function EngineRunScript(const Source, FileName: UnicodeString; var Err: Unicode
 implementation
 
 uses
-  Goccia.Lazy, Goccia.Builtins, Goccia.Builtins2, Goccia.RegExpV, Goccia.Eval, Goccia.Builtins3, Goccia.Promise, Goccia.Builtins4, Goccia.Atomics, Goccia.ObjModel, Goccia.ArrayProto, Goccia.IterHelpers, Goccia.TypedArrays, Goccia.Disposal, Goccia.Modules, Goccia.Builtins5, Goccia.Temporal, Goccia.JSON, Goccia.Date, Goccia.Intl, Goccia.ShadowRealm, Goccia.Weak, Goccia.Shared;
+  Goccia.Lazy, Goccia.Builtins, Goccia.Builtins2, Goccia.RegExpV, Goccia.Eval, Goccia.Builtins3, Goccia.Promise, Goccia.Builtins4, Goccia.Atomics, Goccia.ObjModel, Goccia.ArrayProto, Goccia.IterHelpers, Goccia.TypedArrays, Goccia.Disposal, Goccia.Modules, Goccia.Builtins5, Goccia.Temporal, Goccia.JSON, Goccia.Date, Goccia.Intl, Goccia.ShadowRealm, Goccia.Weak, Goccia.Shared, Goccia.Typed;
 
 procedure EngineInit(NurseryBytes: SizeInt);
 begin
@@ -84,6 +84,7 @@ begin
   VMDone;
   { a SharedArrayBuffer the heap still holds gives its block reference back (another engine may share it) }
   SharedDone;
+  ExternalBuffersDone;
   HeapDone;
   FreeAllTemplates;
   FreeLazySources;

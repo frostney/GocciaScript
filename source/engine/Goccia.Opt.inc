@@ -2496,8 +2496,8 @@ begin
   JRex(False, jCX, 0, jCX); JB($8B); JModRR(jCX, jCX);   { mov ecx, ecx }
   MovRM(jDX, jAX, PtrInt(@PObj(nil)^.Aux1));
   AluRR($31, jDX, jR13, True);
-  if Store then TestBMI(jDX, PtrInt(@PObj(nil)^.OFlags), bfShared or bfResizable or bfDetached or bfImmutable)
-  else TestBMI(jDX, PtrInt(@PObj(nil)^.OFlags), bfShared or bfResizable or bfDetached);
+  if Store then TestBMI(jDX, PtrInt(@PObj(nil)^.OFlags), bfNoCellWrite)
+  else TestBMI(jDX, PtrInt(@PObj(nil)^.OFlags), bfNoCellRead);
   OJccGuardFb(ccNE, N, ofbElem);
   MovRM(jDX, jDX, PtrInt(@PObj(nil)^.Aux1));
   AluRR($31, jDX, jR13, True);

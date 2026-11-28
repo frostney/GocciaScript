@@ -394,6 +394,7 @@ const
   // FFI errors
   SErrorFFIFuncArgCount = 'FFI function %s expects %d arguments, got %d';
   SErrorFFIArgMustBeBufferOrNull = 'FFI argument %d must be an ArrayBuffer, TypedArray, FFIPointer, or null';
+  SErrorFFIExternalPointerField = 'A pointer field cannot hold the address of an ArrayBuffer over an embedder''s bytes';
   SErrorFFIBindRequiresNameAndSig = 'bind requires a function name and a signature object';
   SErrorFFIBindSigObject = 'bind second argument must be a signature object { args: [...], returns: "..." }';
   SErrorFFIUnknownType = 'Unknown FFI type: %s';
