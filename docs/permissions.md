@@ -227,7 +227,10 @@ path the alias maps it to.
 ## PermissionDenied
 
 A denial throws a `PermissionDenied`, an `Error` subclass registered with the
-core error constructors:
+core error constructors. It is always the realm's own constructor, the one the
+host installed before any script ran: a script that replaces or deletes
+`globalThis.PermissionDenied` does not change the error a denial throws, and
+none of its code runs during the check.
 
 ```javascript
 try {
