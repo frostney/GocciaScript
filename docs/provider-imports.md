@@ -168,6 +168,13 @@ missing or mismatching one is fetched from its derived URL:
 - anything but HTTP 200, or bytes that do not match the pin, fail the import
   and are never written.
 
+A download made during a run also waits no longer than the run's
+`--timeout` has left. The download blocks the run, so its own socket deadline
+ends it, at most 100 ms past the run's. The run then ends with the
+uncatchable [`TimeoutError`](json-output.md#timeouterror-in-json), as any
+other timeout does, rather than with a fetch error that `import()` could
+catch. Install mode has no run deadline and keeps the 60-second bound.
+
 A verified file is written to a temporary created exclusively beside it and
 renamed into place. The walk from `.goccia` down opens each directory without
 following a symbolic link, and a link anywhere below `.goccia` — a directory

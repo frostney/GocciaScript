@@ -7,7 +7,7 @@ unit Goccia.Packages.Transport;
   no body and no credentials, pinned to one host on every hop (a redirect to
   any other host, or to another port, is refused before it is sent), with
   private, loopback, and link-local destinations refused, a body ceiling,
-  and a deadline.
+  and a deadline: its own, or the run's when that comes first.
 
   Tests substitute a fixture transport. Nothing in a shipped binary can
   redirect a provider host: there is no option or environment variable for
@@ -32,6 +32,10 @@ const
 
 type
   EGocciaProviderTransportError = class(Exception);
+
+  { The most a request may wait for the run on the calling thread, in
+    milliseconds; 0 when the run has no deadline. }
+  TGocciaProviderDeadlineHook = function: Int64;
 
   TGocciaProviderResponse = record
     StatusCode: Integer;
@@ -63,6 +67,16 @@ type
       const AMaxBytes: Integer): TGocciaProviderResponse; override;
   end;
 
+{ While a thread's engine resolves a run's imports, a provider request on
+  that thread waits no longer than AHook says (Goccia.HostAPI sets it). Nil
+  leaves the request's own bound alone, as in install mode. Returns the hook
+  it replaces, for the caller to restore. }
+function SetProviderDeadlineHook(
+  const AHook: TGocciaProviderDeadlineHook): TGocciaProviderDeadlineHook;
+{ PROVIDER_REQUEST_TIMEOUT_MILLISECONDS, or the time the calling thread's
+  deadline hook allows when that is shorter. }
+function ProviderRequestTimeoutMilliseconds: Integer;
+
 implementation
 
 uses
@@ -72,6 +86,33 @@ uses
 
 const
   HTTPS_SCHEME = 'https';
+
+threadvar
+  ProviderDeadlineHook: TGocciaProviderDeadlineHook;
+
+function SetProviderDeadlineHook(
+  const AHook: TGocciaProviderDeadlineHook): TGocciaProviderDeadlineHook;
+begin
+  Result := ProviderDeadlineHook;
+  ProviderDeadlineHook := AHook;
+end;
+
+function ProviderRequestTimeoutMilliseconds: Integer;
+var
+  Hook: TGocciaProviderDeadlineHook;
+  Remaining: Int64;
+begin
+  Result := PROVIDER_REQUEST_TIMEOUT_MILLISECONDS;
+  { FPC 3.3.1 writes a call of a procedural threadvar as a direct call of the
+    variable in its GNU assembler output (the AFL build, -Aas): called
+    through a local copy, it is called through a register }
+  Hook := ProviderDeadlineHook;
+  if not Assigned(Hook) then
+    Exit;
+  Remaining := Hook();
+  if (Remaining > 0) and (Remaining < Result) then
+    Result := Integer(Remaining);
+end;
 
 function TGocciaHTTPProviderTransport.CheckHost(const AHost: string;
   const APort: Integer; const AResolvedAddress: string;
@@ -130,7 +171,7 @@ begin
     AllowedHosts.Add(FPinnedHost);
     try
       Response := Send(AURL, AllowedHosts,
-        PROVIDER_REQUEST_TIMEOUT_MILLISECONDS, Policy);
+        ProviderRequestTimeoutMilliseconds, Policy);
     except
       on E: EGocciaProviderTransportError do
         raise;

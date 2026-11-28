@@ -95,6 +95,7 @@ type
     procedure TestVerifyOnLoad;
     procedure TestTransportPinsHostAndRefusesPrivateRanges;
     procedure TestTransportRefusesOtherURLs;
+    procedure TestTransportWaitsNoLongerThanTheRunDeadline;
     {$IFDEF UNIX}
     procedure TestRefusesSymlinkedCacheDirectory;
     procedure TestRefusesPlantedSymlinkInCache;
@@ -166,6 +167,42 @@ begin
   Result.StatusCode := 200;
 end;
 
+var
+  { what the test deadline hook answers }
+  GTestDeadline: Int64;
+
+function TestDeadline: Int64;
+begin
+  Result := GTestDeadline;
+end;
+
+{ the timeout the HTTP transport gives its request while TestDeadline answers
+  ADeadline, or with no deadline hook when AHooked is False }
+function RequestTimeout(const AHooked: Boolean;
+  const ADeadline: Int64): Integer;
+var
+  Previous: TGocciaProviderDeadlineHook;
+  Transport: TCapturingHTTPTransport;
+begin
+  GTestDeadline := ADeadline;
+  if AHooked then
+    Previous := SetProviderDeadlineHook(@TestDeadline)
+  else
+    Previous := SetProviderDeadlineHook(nil);
+  try
+    Transport := TCapturingHTTPTransport.Create;
+    try
+      Transport.Get('https://raw.githubusercontent.com/o/r/' + COMMIT +
+        '/x.ts', GITHUB_RAW_HOST, PROVIDER_MAX_ARTIFACT_BYTES);
+      Result := Transport.FTimeout;
+    finally
+      Transport.Free;
+    end;
+  finally
+    SetProviderDeadlineHook(Previous);
+  end;
+end;
+
 { TPackageStoreTests }
 
 procedure TPackageStoreTests.SetupTests;
@@ -187,6 +224,8 @@ begin
     TestTransportPinsHostAndRefusesPrivateRanges);
   Test('The HTTP transport refuses URLs on another host or scheme',
     TestTransportRefusesOtherURLs);
+  Test('The HTTP transport waits no longer than the run deadline',
+    TestTransportWaitsNoLongerThanTheRunDeadline);
   {$IFDEF UNIX}
   Test('A symbolic-link .goccia directory is refused',
     TestRefusesSymlinkedCacheDirectory);
@@ -655,6 +694,36 @@ begin
   finally
     Transport.Free;
   end;
+end;
+
+procedure TPackageStoreTests.TestTransportWaitsNoLongerThanTheRunDeadline;
+var
+  Previous, Replaced: TGocciaProviderDeadlineHook;
+begin
+  { No run deadline: the request's own bound. }
+  Expect<Integer>(RequestTimeout(False, 0))
+    .ToBe(PROVIDER_REQUEST_TIMEOUT_MILLISECONDS);
+  Expect<Integer>(RequestTimeout(True, 0))
+    .ToBe(PROVIDER_REQUEST_TIMEOUT_MILLISECONDS);
+  { A run deadline sooner than the bound is the request's timeout. }
+  Expect<Integer>(RequestTimeout(True, 250)).ToBe(250);
+  Expect<Integer>(RequestTimeout(True, 1)).ToBe(1);
+  Expect<Integer>(RequestTimeout(True,
+    PROVIDER_REQUEST_TIMEOUT_MILLISECONDS - 1))
+    .ToBe(PROVIDER_REQUEST_TIMEOUT_MILLISECONDS - 1);
+  { A later one leaves the bound in force, even past an Integer. }
+  Expect<Integer>(RequestTimeout(True,
+    PROVIDER_REQUEST_TIMEOUT_MILLISECONDS + 1))
+    .ToBe(PROVIDER_REQUEST_TIMEOUT_MILLISECONDS);
+  Expect<Integer>(RequestTimeout(True, Int64(High(Integer)) * 4))
+    .ToBe(PROVIDER_REQUEST_TIMEOUT_MILLISECONDS);
+  { Setting the hook hands back the one it replaced, for the caller to
+    restore. }
+  Previous := SetProviderDeadlineHook(@TestDeadline);
+  Replaced := SetProviderDeadlineHook(Previous);
+  Expect<Boolean>(@Replaced = @TestDeadline).ToBe(True);
+  Replaced := SetProviderDeadlineHook(nil);
+  Expect<Boolean>(Assigned(Replaced)).ToBe(False);
 end;
 
 procedure TPackageStoreTests.TestTransportRefusesOtherURLs;
