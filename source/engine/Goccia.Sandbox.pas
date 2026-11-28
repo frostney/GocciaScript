@@ -51,7 +51,7 @@ uses
   SysUtils, Math, SandboxVirtualFileSystem, SandboxGlob, SandboxFuzzy, SandboxShell, Goccia.Base64,
   Goccia.NativeLimits, Goccia.RegExp.VM, Goccia.Sandbox.FileSystemErrors, Goccia.Sandbox.Search, Goccia.VM, Goccia.Typed,
   Goccia.ObjModel,
-  Goccia.Modules, Goccia.EngineFault, Goccia.CapabilityAudit;
+  Goccia.Modules, Goccia.EngineFault, Goccia.CapabilityAudit, TextEncoding;
 
 const
   { the largest integer a Number holds exactly }
@@ -305,19 +305,18 @@ begin
   Result := True;
 end;
 
-{ data as the bytes a write stores: a string as UTF-8, a TypedArray's or DataView's viewed bytes (an out-of-bounds or
+{ data as the bytes a write stores: a string as UTF-8 (an unpaired surrogate as U+FFFD, as the Encoding Standard's
+  encoder and TextEncoder write it; the RTL's UTF8Encode drops it), a TypedArray's or DataView's viewed bytes (an out-of-bounds or
   detached TypedArray none; such a DataView throws), and with AllowBuffer an ArrayBuffer whole (sbBytes's copy; a
   script's ArrayBuffer is refused, as Node refuses it) }
 function DataBytes(V: TValue; const Method: UnicodeString; AllowBuffer: Boolean; var Bytes: TBytes): Boolean;
-var O, B: PObj; Len, Off, BL: Int64; P: PByte; S: UTF8String;
+var O, B: PObj; Len, Off, BL: Int64; P: PByte;
 begin
   Bytes := nil;
   Result := True;
   if IsString(V) then
   begin
-    S := UTF8Encode(StrToUnicode(StrOf(V)));
-    SetLength(Bytes, Length(S));
-    if Length(S) > 0 then Move(S[1], Bytes[0], Length(S));
+    Bytes := EncodeUTF8WithReplacement(StrToUnicode(StrOf(V)));
     Exit;
   end;
   if IsObject(V) then

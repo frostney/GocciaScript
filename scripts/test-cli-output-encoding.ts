@@ -78,7 +78,53 @@ export function verifyReporterEncoding(binary = TESTRUNNER): void {
   console.log("Reporter encoding checks passed.");
 }
 
+/** A string the sandbox's fs writes is UTF-8 with each unpaired surrogate as U+FFFD (TextEncoder's bytes, and what
+ * Node's and Bun's fs write): writeFileSync, appendFileSync, the callback writeFile and fs.promises.writeFile. */
+export function verifySandboxFileEncoding(runner = RUNNER): void {
+  const cases = [
+    ["valid pair", '"\\uD83D\\uDE00"', "😀"],
+    ["lead", '"a\\uD800b"', "a�b"],
+    ["trail", '"a\\uDC00b"', "a�b"],
+    ["reversed", '"\\uDC00\\uD800"', "��"],
+    ["mixed", '"a\\uD800\\uDC00\\uDC00\\uD800b"', "a𐀀��b"],
+  ] as const;
+  let failures = 0;
+  for (const [label, expression, expected] of cases) {
+    const tmp = mkdtemp("goccia-fs-encoding-");
+    try {
+      const path = join(tmp, "write.js");
+      writeFileSync(
+        path,
+        `import fs from "fs";\n` +
+          `const s = ${expression};\n` +
+          `const hex = (b) => [...b].map((x) => x.toString(16).padStart(2, "0")).join("");\n` +
+          `fs.writeFileSync("/sync.txt", s);\n` +
+          `fs.writeFileSync("/append.txt", "x"); fs.appendFileSync("/append.txt", s);\n` +
+          `await new Promise((done) => fs.writeFile("/callback.txt", s, done));\n` +
+          `await fs.promises.writeFile("/promise.txt", s);\n` +
+          `console.log(JSON.stringify({ sync: hex(fs.readFileSync("/sync.txt")), append: hex(fs.readFileSync("/append.txt")),\n` +
+          `  callback: hex(fs.readFileSync("/callback.txt")), promise: hex(fs.readFileSync("/promise.txt")),\n` +
+          `  encoder: hex(new TextEncoder().encode(s)) }));\n`,
+      );
+      const result = Bun.spawnSync([runner, "--sandbox", path], { stdout: "pipe", stderr: "pipe" });
+      const line = result.stdout.toString().split("\n")[0] ?? "";
+      const want = Buffer.from(expected).toString("hex");
+      let got: Record<string, string> = {};
+      try { got = JSON.parse(line); } catch { got = {}; }
+      const ok = result.exitCode === 0 && got.sync === want && got.append === `78${want}` && got.callback === want &&
+        got.promise === want && got.encoder === want;
+      if (!ok) {
+        console.error(`fs ${label}: expected ${want}, got ${line} stderr=${result.stderr.toString()}`);
+        failures++;
+      }
+    } finally { clean(tmp); }
+  }
+  if (failures) throw new Error(`${failures} sandbox file encoding failures`);
+  console.log("Sandbox file encoding checks passed.");
+}
+
 if (import.meta.main) {
   verifyOutputEncoding(process.argv[2] ?? RUNNER);
+  verifySandboxFileEncoding(process.argv[2] ?? RUNNER);
   if (!process.argv[2]) verifyReporterEncoding();
 }

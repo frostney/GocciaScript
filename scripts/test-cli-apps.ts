@@ -51,6 +51,7 @@ import {
   FUZZHARNESS,
 } from "./test-cli/binaries";
 import { containsLine, normalizeLineEndings, runLoaderJson } from "./test-cli/assertions";
+import { verifySandboxFileEncoding } from "./test-cli-output-encoding";
 import { makeTmpFactory, clean } from "./test-cli/tmpdir";
 import { parseSectionArgs, SectionRunner } from "./test-cli/sections";
 import { runWithPeakRss, assertPeakRssBelow } from "./test-cli/rss";
@@ -11419,6 +11420,12 @@ await section("Runner sandbox mode: fs writes a view's bytes, not one byte per e
   } finally {
     clean(tmp);
   }
+});
+
+await section("Runner sandbox mode: fs writes a string's unpaired surrogates as U+FFFD...", async () => {
+  // writeFileSync, appendFileSync, the callback writeFile and fs.promises.writeFile store TextEncoder's bytes, as Node's
+  // and Bun's fs do (the shared check also runs standalone: bun run scripts/test-cli-output-encoding.ts)
+  verifySandboxFileEncoding(RUNNER);
 });
 
 await section("Runner sandbox mode: binary reads, writes, diffs and write-back keep every byte...", async () => {
