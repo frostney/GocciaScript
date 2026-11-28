@@ -24,6 +24,7 @@
   const Reflect = { __proto__: null, apply: RealmReflect.apply, construct: RealmReflect.construct, ownKeys: RealmReflect.ownKeys };
   const ObjectDefineProperty = Object.defineProperty, ObjectIs = Object.is, ObjectGetPrototypeOf = Object.getPrototypeOf;
   const ObjectGetOwnPropertyNames = Object.getOwnPropertyNames, ObjectAssign = Object.assign;
+  const ObjectSetPrototypeOf = Object.setPrototypeOf;
   const NumberIsNaN = Number.isNaN, NumberIsFinite = Number.isFinite, NumberIsInteger = Number.isInteger;
   const promiseResolve = Promise.resolve, promiseReject = Promise.reject;
   const PromiseResolve = (v) => Reflect.apply(promiseResolve, Promise, [v]);
@@ -1261,7 +1262,7 @@
         if (!isArray(path) && ObjectPrototypeHasOwnProperty(a, String(path))) {
           r = { found: true, value: a[String(path)] };
           description = String(path);
-        } else r = segments.length === 0 ? { found: false } : resolvePath(a, segments);
+        } else r = segments.length === 0 ? { found: false, value: undefined } : resolvePath(a, segments);
         const expectsValue = args.length === 2, e = arg(args, 1);
         const ok = r.found && (!expectsValue || looseEquals(r.value, e));
         this.#check(ok, (n) => {
@@ -1894,9 +1895,16 @@
         return (async () => {
           let r;
           try { r = await running; } catch (e) { return done(undefined, String(e)); }
-          return done(JSON.stringify({ totalTests: r.totalTests, passed: r.passed, failed: r.failed, skipped: r.skipped,
-            totalRunTests: r.totalRunTests, assertions: r.assertions, suiteErrors: r.suiteErrors,
-            failedTests: r.failedTests }));
+          // the report as JSON, every object in it without a prototype: JSON.stringify reads each one's toJSON, which a
+          // script may have put on Object.prototype or Array.prototype
+          const failedTests = ObjectSetPrototypeOf([], null);
+          for (let i = 0; i < r.failedTests.length; i++) {
+            const f = r.failedTests[i];
+            append(failedTests, { __proto__: null, name: f.name, error: f.error });
+          }
+          return done(JSON.stringify({ __proto__: null, totalTests: r.totalTests, passed: r.passed, failed: r.failed,
+            skipped: r.skipped, totalRunTests: r.totalRunTests, assertions: r.assertions, suiteErrors: r.suiteErrors,
+            failedTests }));
         })();
       }
     };

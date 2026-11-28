@@ -6,6 +6,7 @@
 (function (G, n, shared) {
   'use strict';
   const apply = Reflect.apply, defineProperty = Object.defineProperty;
+  const ReflectDefineProperty = Reflect.defineProperty, ReflectDeleteProperty = Reflect.deleteProperty;
   // what the functions below call, captured before any script runs: a script that replaces a prototype method or a
   // global does not reach into the parser or the serializer
   const { TypeError, SyntaxError, String, Number, parseInt } = G;
@@ -265,16 +266,17 @@
         if (isArray(v)) {
           for (let i = 0; i < v.length; i++) {
             const nv = internalize(v, String(i));
-            // defined (CreateDataProperty): a reviver may have deleted the element, and an assignment would then reach
-            // an index setter a script put on Array.prototype
-            if (nv === undefined) delete v[i];
-            else defineProperty(v, i, { __proto__: null, value: nv, writable: true, enumerable: true, configurable: true });
+            // InternalizeJSONProperty's [[Delete]] and CreateDataProperty, a refusal ignored: an assignment would reach an
+            // index setter a script put on Array.prototype (the reviver may have deleted the element)
+            if (nv === undefined) ReflectDeleteProperty(v, i);
+            else ReflectDefineProperty(v, i, { __proto__: null, value: nv, writable: true, enumerable: true, configurable: true });
           }
         } else {
           const keys = ObjectKeys(v);
           for (let i = 0; i < keys.length; i++) {
             const k = keys[i], nv = internalize(v, k);
-            if (nv === undefined) delete v[k]; else defineProperty(v, k, { __proto__: null, value: nv, writable: true, enumerable: true, configurable: true });
+            if (nv === undefined) ReflectDeleteProperty(v, k);
+            else ReflectDefineProperty(v, k, { __proto__: null, value: nv, writable: true, enumerable: true, configurable: true });
           }
         }
         return apply(reviver, holder, [key, v, {}]);

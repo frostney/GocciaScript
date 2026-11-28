@@ -141,6 +141,14 @@ describe("json5", () => {
     const r = clean(() => JSON5.parse("[1, 2]", reviver));
     expect(r).toEqual([5, 2]);
   });
+  test("a replacement the holder refuses, as JSON.parse ignores it", () => {
+    // the element after the one being revived made non-configurable: CreateDataProperty refuses the replacement
+    const { reviver } = { reviver(k, v) {
+      if (k === "0") Object.defineProperty(this, "1", { value: 2, writable: true, configurable: false });
+      return v;
+    } };
+    expect(JSON5.parse("[1, 2]", reviver)).toEqual(JSON.parse("[1, 2]", reviver));
+  });
   test("a reviver's context", () => {
     let sources = "";
     clean(() => JSON5.parse("[1, 'x']", (k, v, context) => { sources += (Object.hasOwn(context, "source") ? context.source : "-") + ";"; return v; }), NAMES);
@@ -258,6 +266,8 @@ describe("testing", () => {
   test("asymmetric matchers' fields and a property path's record", () => {
     expect(clean(() => { expect(1.001).toEqual(expect.closeTo(1, 2)); return 1; }, ["precision"])).toBe(1);
     expect(clean(() => { expect({ a: {} }).not.toHaveProperty("a.zz"); return 1; }, NAMES)).toBe(1);
+    const failing = withPrototypeAdditions(() => expect({}).toHaveProperty([], 1), NAMES);
+    expect([failing.threw, failing.hits]).toEqual([true, []]);
   });
   test("expect, mocks and spies", () => {
     clean(() => expect(1).toBe(1), NAMES);
