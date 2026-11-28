@@ -392,6 +392,21 @@ end;
 
 `DefineHostFunction('add', @NativeAdd, 2)` then makes `add(40, 2)` return 42, and `add(1)` throws the `TypeError`. `ToStringV`, `StrFromUnicode` and `StrToUnicode` convert strings; `NewNativeFunctionData` attaches a 32-bit value a native reads back. The capability set governs only what the engine does itself; a native is host code the engine does not check, so it authorizes what it reaches itself.
 
+### Sharing native bytes with a script
+
+A native object that keeps its bytes in a Pascal `TBytes`, such as a pixel surface its native code draws into, can give a script those bytes without a copy. `ExternalArrayBuffer(Bytes)` (`Goccia.TypedArrays`, on the engine's thread after `PrepareHost`) returns an ordinary fixed-length `ArrayBuffer` of the running realm whose bytes are `Bytes`' own memory: a view's write changes `Bytes`, and a native write shows in every view. The bytes never move, unlike an engine-allocated buffer's, whose cell a collection can move.
+
+The buffer holds a reference to `Bytes` (its reference count), so the memory lives as long as either the embedder or the buffer holds it. The engine drops that reference when the buffer is collected, when it is detached, and when the engine ends. Keep the object that owns `Bytes` from replacing them while the buffer exists. `slice` and `structuredClone` copy the bytes, `resize` is refused as for any fixed-length buffer, and `transfer` copies them into an ordinary buffer and detaches this one. The bytes count against the engine's memory limit only as the embedder charged them (`THeapExternalCharge`); wrapping them charges nothing more. An empty `Bytes` gives an ordinary empty buffer.
+
+```pascal
+PushRoot(ExternalArrayBuffer(Surface.Pixels));
+try
+  InjectGlobalBinding('pixels', RootAt(TempTop - 1));
+finally
+  PopRoots(1);
+end;
+```
+
 ## Module Resolution
 
 `Resolver` is the run's import resolution (a `TModuleResolver`, normally a `TGocciaModuleResolver` from `Goccia.Modules.Resolver`); the engine does not own it. With none, imports resolve relative and absolute paths only, trying the extensions of `ModuleImportExtensions` (`Goccia.FileExtensions`), and a bare specifier is refused. A resolver of the host's own starts with no extensions:

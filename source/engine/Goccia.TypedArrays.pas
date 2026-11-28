@@ -14,7 +14,7 @@ unit Goccia.TypedArrays;
 interface
 
 uses
-  Goccia.Core;
+  SysUtils, Goccia.Core;
 
 procedure InitTypedArrays;
 { $262.detachArrayBuffer: False with a TypeError pending for a non-ArrayBuffer or a SharedArrayBuffer }
@@ -24,10 +24,14 @@ function DetachArrayBufferV(B: TValue): Boolean;
   realm's intrinsics are all made }
 procedure RecordTypedArrayGuard;
 
+{ an ArrayBuffer of the running realm (its %ArrayBuffer.prototype%) over the embedder's Bytes, without a copy
+  (Goccia.Typed NewArrayBufferOverBytes): an embedder's native object shares its bytes with a script through it }
+function ExternalArrayBuffer(const Bytes: TBytes): TValue;
+
 implementation
 
 uses
-  SysUtils, Math, BigInteger, Goccia.VM, Goccia.BigIntV, Goccia.Typed, Goccia.ObjModel;
+  Math, BigInteger, Goccia.VM, Goccia.BigIntV, Goccia.Typed, Goccia.ObjModel;
 
 const
   MAX_SAFE = 9007199254740991.0;
@@ -40,6 +44,11 @@ threadvar
   ArrayBufferCtor, ArrayBufferProtoV, TypedArrayCtorV, TypedArrayProtoV, DataViewProtoV: TValue;
   TACtors, TAProtosV: array[0..TAKindCount - 1] of TValue;
   TASortFn: TValue;
+
+function ExternalArrayBuffer(const Bytes: TBytes): TValue;
+begin
+  Result := MkPtr(NewArrayBufferOverBytes(Bytes, ArrayBufferProtoV));
+end;
 
 function Arg(Args: TArgs; Argc, I: Integer): TValue; inline;
 begin

@@ -592,8 +592,8 @@ begin
   MovRM(jR11, jAX, PtrInt(@PObj(nil)^.Aux1));
   MovRI(jR9, PTR_MASK);
   AluRR($21, jR11, jR9, True);
-  if Store then TestBMI(jR11, PtrInt(@PObj(nil)^.OFlags), bfShared or bfResizable or bfDetached or bfImmutable)
-  else TestBMI(jR11, PtrInt(@PObj(nil)^.OFlags), bfShared or bfResizable or bfDetached);
+  if Store then TestBMI(jR11, PtrInt(@PObj(nil)^.OFlags), bfShared or bfResizable or bfDetached or bfExternal or bfImmutable)
+  else TestBMI(jR11, PtrInt(@PObj(nil)^.OFlags), bfShared or bfResizable or bfDetached or bfExternal);
   JccExit(ccNE, PC);
   MovRM(jR11, jR11, PtrInt(@PObj(nil)^.Aux1));
   AluRR($21, jR11, jR9, True);
@@ -1427,7 +1427,7 @@ function JitTAGet(O: PObj; CI: Integer; var V: TValue): Boolean; inline;
 var P: PByte;
 begin
   Result := False;
-  if (CI < 0) or ((ObjOf(O^.Aux1)^.OFlags and (bfShared or bfResizable or bfDetached)) <> 0) or
+  if (CI < 0) or ((ObjOf(O^.Aux1)^.OFlags and (bfShared or bfResizable or bfDetached or bfExternal)) <> 0) or
      (CI >= Int32(UInt32(O^.Aux2))) then Exit;
   P := @PBytes(PtrOf(ObjOf(O^.Aux1)^.Aux1))^.Data[0] + O^.Pad;
   case O^.OFlags shr 4 of
@@ -1448,7 +1448,7 @@ function JitTASet(O: PObj; CI: Integer; V: TValue): Boolean; inline;
 var P: PByte;
 begin
   Result := False;
-  if (CI < 0) or ((ObjOf(O^.Aux1)^.OFlags and (bfShared or bfResizable or bfDetached or bfImmutable)) <> 0) or
+  if (CI < 0) or ((ObjOf(O^.Aux1)^.OFlags and (bfShared or bfResizable or bfDetached or bfExternal or bfImmutable)) <> 0) or
      (CI >= Int32(UInt32(O^.Aux2))) then Exit;
   P := @PBytes(PtrOf(ObjOf(O^.Aux1)^.Aux1))^.Data[0] + O^.Pad;
   if IsInt(V) then

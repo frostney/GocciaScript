@@ -8398,7 +8398,7 @@ LGetProp:
             end;
             { the intrinsic length getter of a typed array without own properties over an ordinary buffer }
             if (TOp(PByte(IP)[-8]) = opGetLength) and (O^.OKind = okTypedArray) and (O^.Shape^.Count = 0) and
-               ((ObjOf(O^.Aux1)^.OFlags and (bfShared or bfResizable or bfDetached)) = 0) and TAProtoPristine(O) then
+               ((ObjOf(O^.Aux1)^.OFlags and (bfShared or bfResizable or bfDetached or bfExternal)) = 0) and TAProtoPristine(O) then
             begin
               R[A] := MkInt(Int32(UInt32(O^.Aux2)));
               Continue;
@@ -8529,7 +8529,7 @@ LSetPropSlow:
           end;
           { a typed array over an ordinary buffer (the length is the view's), of a kind read without a call }
           if (O^.OKind <> okTypedArray) or (CI < 0) or
-             ((ObjOf(O^.Aux1)^.OFlags and (bfShared or bfResizable or bfDetached)) <> 0) or
+             ((ObjOf(O^.Aux1)^.OFlags and (bfShared or bfResizable or bfDetached or bfExternal)) <> 0) or
              (CI >= Int32(UInt32(O^.Aux2))) then goto LBail;
           P := @PBytes(PtrOf(ObjOf(O^.Aux1)^.Aux1))^.Data[0] + O^.Pad;
           case O^.OFlags shr 4 of
@@ -8576,7 +8576,7 @@ LSetPropSlow:
             Continue;
           end;
           if (O^.OKind <> okTypedArray) or (CI < 0) or
-             ((ObjOf(O^.Aux1)^.OFlags and (bfShared or bfResizable or bfDetached or bfImmutable)) <> 0) or
+             ((ObjOf(O^.Aux1)^.OFlags and (bfShared or bfResizable or bfDetached or bfExternal or bfImmutable)) <> 0) or
              (CI >= Int32(UInt32(O^.Aux2))) then goto LBail;
           P := @PBytes(PtrOf(ObjOf(O^.Aux1)^.Aux1))^.Data[0] + O^.Pad;
           if IsInt(V) then
