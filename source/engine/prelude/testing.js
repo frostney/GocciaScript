@@ -14,17 +14,14 @@
   // (function Object() {} in compat-function code) while the library keeps working
   const { Object, Array, Error, TypeError, RangeError, SyntaxError, String, Number, Boolean, Symbol, BigInt, RegExp,
     Promise, Set, Map, Function, Proxy, Uint8Array } = global;
-  // the namespaces' members as the realm made them (a script may replace Math.trunc or JSON.stringify later), and
-  // each prototype method the library calls as a function of its receiver
-  const snapshotOf = (ns) => {
-    const o = Object.create(null), keys = global.Reflect.ownKeys(ns);
-    for (let i = 0; i < keys.length; i++) {
-      const d = Object.getOwnPropertyDescriptor(ns, keys[i]);
-      if ('value' in d) o[keys[i]] = d.value;
-    }
-    return Object.freeze(o);
-  };
-  const Math = snapshotOf(global.Math), JSON = snapshotOf(global.JSON), Reflect = snapshotOf(global.Reflect);
+  // the namespaces' members the library calls, as the realm made them (a script may replace Math.trunc or
+  // JSON.stringify later; each record is one literal, as every run of a host takes these captures), and each
+  // prototype method the library calls as a function of its receiver
+  const { Math: RealmMath, JSON: RealmJSON, Reflect: RealmReflect } = global;
+  const Math = { __proto__: null, abs: RealmMath.abs, max: RealmMath.max, pow: RealmMath.pow, sign: RealmMath.sign,
+    trunc: RealmMath.trunc };
+  const JSON = { __proto__: null, stringify: RealmJSON.stringify };
+  const Reflect = { __proto__: null, apply: RealmReflect.apply, construct: RealmReflect.construct, ownKeys: RealmReflect.ownKeys };
   const ObjectDefineProperty = Object.defineProperty, ObjectIs = Object.is, ObjectGetPrototypeOf = Object.getPrototypeOf;
   const ObjectGetOwnPropertyNames = Object.getOwnPropertyNames, ObjectAssign = Object.assign;
   const NumberIsNaN = Number.isNaN, NumberIsFinite = Number.isFinite, NumberIsInteger = Number.isInteger;
