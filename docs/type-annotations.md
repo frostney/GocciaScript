@@ -138,6 +138,17 @@ class Box<T> implements Container {
   get(): T { return this.value; }
 }
 
+// Abstract classes: `abstract` before `class` (on the same line) is erased,
+// so `new Shape()` is not refused at run time; that check is TypeScript's.
+// An abstract member without a body or initializer (method, field, accessor)
+// is erased whole, like an interface member; one with a body keeps it.
+export abstract class Shape {
+  abstract area(): number;
+  abstract name: string;
+  abstract get label(): string;
+  describe(): string { return "area " + this.area(); }
+}
+
 // Catch parameter type annotation
 try { throw new Error("oops"); } catch (e: Error) { }
 ```
