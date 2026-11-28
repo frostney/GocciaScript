@@ -52,7 +52,7 @@ The module exports everything the globals do — `describe`, `test`, `it`, `expe
 
 #### Availability per binary
 
-The testing API is installed by `InstallTestingAPI` (`Goccia.HostAPI`), which runs the `goccia:test` prelude (`source/engine/prelude/testing.js`). In `GocciaTestRunner` it defines the globals and registers the `goccia:test` module. Every other host that installs the runtime registers `goccia:test` module-only: the first import that resolves installs the API without any testing global, so a script that never imports it pays nothing.
+The testing API is installed by `InstallTestingAPI` (`Goccia.HostAPI`), which runs the `goccia:test` prelude (`source/engine/prelude/testing.js`). In `GocciaTestRunner` it defines the globals and registers the `goccia:test` module. Every other host that installs the runtime registers `goccia:test` module-only: the first import that resolves installs the API without any testing global. A script that never imports it pays only for the intrinsics the library captures when the host installs its globals (about 30 KB of heap), so that the API it later makes uses the realm's own built-ins however the script changed them.
 
 | Binary | `goccia:test` | Testing globals |
 |---|---|---|

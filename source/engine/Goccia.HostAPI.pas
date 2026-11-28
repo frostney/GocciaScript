@@ -2435,6 +2435,15 @@ begin
       CallPrelude('<node:async_hooks>', AsyncHooksSrc, Base, 3, R, Err) and
       { sandbox mode's fs, goccia and goccia:search over the thread's virtual file system }
       (not SandboxActive or CallPrelude('<goccia:sandbox>', SandboxSrc, Base, 3, R, Err));
+    { goccia:test's captures, taken now: its first import may come after a script changed the intrinsics }
+    if Result then
+    begin
+      PushRoot(GlobalObj);
+      PushRoot(RootAt(Base + 2));
+      Result := CallPrelude('<goccia:test>', TestingSrc, TempTop - 2, 2, TestingInstallV, Err);
+      PopRoots(2);
+    end;
+    { (read after the last call that allocates: a collection moves it) }
     Goccia := RootAt(TempTop - 1);
     { shared.timers.fireNext, for the event loop }
     if Result and GetV(RootAt(Base + 2), AtomOf('timers'), R) and IsObject(R) then
@@ -2449,14 +2458,6 @@ begin
     SharedV := RootAt(Base + 2);
     if Result then Result := GetV(SharedV, AtomOf('loadHostModule'), LoadHostModuleV) and
       GetV(SharedV, AtomOf('findHostModule'), FindHostModuleV);
-    { goccia:test's captures, taken now: its first import may come after a script changed the intrinsics }
-    if Result then
-    begin
-      PushRoot(GlobalObj);
-      PushRoot(SharedV);
-      Result := CallPrelude('<goccia:test>', TestingSrc, TempTop - 2, 2, TestingInstallV, Err);
-      PopRoots(2);
-    end;
     if Result then
     begin
       SetHostModuleHook(@HostModule, @IsHostModuleKey, @NativeModuleWithoutSource, IsObject(LoadHostModuleV));
