@@ -167,39 +167,26 @@ begin
   Result.StatusCode := 200;
 end;
 
+{ The timeout the HTTP transport gives its request under ADeadline; False
+  in ASent when it refused to send one. }
+function RequestTimeout(const ADeadline: QWord; out ASent: Boolean): Integer;
 var
-  { what the test deadline hook answers }
-  GTestDeadline: Int64;
-
-function TestDeadline: Int64;
-begin
-  Result := GTestDeadline;
-end;
-
-{ the timeout the HTTP transport gives its request while TestDeadline answers
-  ADeadline, or with no deadline hook when AHooked is False }
-function RequestTimeout(const AHooked: Boolean;
-  const ADeadline: Int64): Integer;
-var
-  Previous: TGocciaProviderDeadlineHook;
   Transport: TCapturingHTTPTransport;
 begin
-  GTestDeadline := ADeadline;
-  if AHooked then
-    Previous := SetProviderDeadlineHook(@TestDeadline)
-  else
-    Previous := SetProviderDeadlineHook(nil);
+  Transport := TCapturingHTTPTransport.Create;
   try
-    Transport := TCapturingHTTPTransport.Create;
+    Transport.Deadline := ADeadline;
     try
       Transport.Get('https://raw.githubusercontent.com/o/r/' + COMMIT +
         '/x.ts', GITHUB_RAW_HOST, PROVIDER_MAX_ARTIFACT_BYTES);
-      Result := Transport.FTimeout;
-    finally
-      Transport.Free;
+    except
+      on EGocciaProviderTransportError do
+        ;
     end;
+    ASent := Transport.FSent;
+    Result := Transport.FTimeout;
   finally
-    SetProviderDeadlineHook(Previous);
+    Transport.Free;
   end;
 end;
 
@@ -698,32 +685,42 @@ end;
 
 procedure TPackageStoreTests.TestTransportWaitsNoLongerThanTheRunDeadline;
 var
-  Previous, Replaced: TGocciaProviderDeadlineHook;
+  Sent: Boolean;
+  Store: TGocciaProviderPackageStore;
+  Timeout: Integer;
+  Transport: TCapturingHTTPTransport;
 begin
   { No run deadline: the request's own bound. }
-  Expect<Integer>(RequestTimeout(False, 0))
+  Expect<Integer>(RequestTimeout(0, Sent))
     .ToBe(PROVIDER_REQUEST_TIMEOUT_MILLISECONDS);
-  Expect<Integer>(RequestTimeout(True, 0))
+  Expect<Boolean>(Sent).ToBe(True);
+  { A deadline sooner than the bound is the request's timeout. }
+  Timeout := RequestTimeout(GetTickCount64 + 250, Sent);
+  Expect<Boolean>(Sent).ToBe(True);
+  Expect<Boolean>((Timeout > 0) and (Timeout <= 250)).ToBe(True);
+  { A later one leaves the bound in force. }
+  Expect<Integer>(RequestTimeout(GetTickCount64 +
+    PROVIDER_REQUEST_TIMEOUT_MILLISECONDS * 2, Sent))
     .ToBe(PROVIDER_REQUEST_TIMEOUT_MILLISECONDS);
-  { A run deadline sooner than the bound is the request's timeout. }
-  Expect<Integer>(RequestTimeout(True, 250)).ToBe(250);
-  Expect<Integer>(RequestTimeout(True, 1)).ToBe(1);
-  Expect<Integer>(RequestTimeout(True,
-    PROVIDER_REQUEST_TIMEOUT_MILLISECONDS - 1))
-    .ToBe(PROVIDER_REQUEST_TIMEOUT_MILLISECONDS - 1);
-  { A later one leaves the bound in force, even past an Integer. }
-  Expect<Integer>(RequestTimeout(True,
-    PROVIDER_REQUEST_TIMEOUT_MILLISECONDS + 1))
-    .ToBe(PROVIDER_REQUEST_TIMEOUT_MILLISECONDS);
-  Expect<Integer>(RequestTimeout(True, Int64(High(Integer)) * 4))
-    .ToBe(PROVIDER_REQUEST_TIMEOUT_MILLISECONDS);
-  { Setting the hook hands back the one it replaced, for the caller to
-    restore. }
-  Previous := SetProviderDeadlineHook(@TestDeadline);
-  Replaced := SetProviderDeadlineHook(Previous);
-  Expect<Boolean>(@Replaced = @TestDeadline).ToBe(True);
-  Replaced := SetProviderDeadlineHook(nil);
-  Expect<Boolean>(Assigned(Replaced)).ToBe(False);
+  { Once it has passed, no request starts: a package's later files are not
+    fetched for a run that has ended. }
+  RequestTimeout(GetTickCount64, Sent);
+  Expect<Boolean>(Sent).ToBe(False);
+  RequestTimeout(1, Sent);
+  Expect<Boolean>(Sent).ToBe(False);
+  { The store's deadline is its transport's. }
+  Transport := TCapturingHTTPTransport.Create;
+  try
+    Store := TGocciaProviderPackageStore.Create(Transport, False);
+    try
+      Store.Deadline := 12345;
+      Expect<Boolean>(Transport.Deadline = 12345).ToBe(True);
+    finally
+      Store.Free;
+    end;
+  finally
+    Transport.Free;
+  end;
 end;
 
 procedure TPackageStoreTests.TestTransportRefusesOtherURLs;

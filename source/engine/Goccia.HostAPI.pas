@@ -213,7 +213,7 @@ uses
   Math, MemoryDetection, Generics.Collections, Goccia.Artifact, Goccia.Builtins, Goccia.Instructions, Goccia.VM, Goccia.Typed, Goccia.Modules, Goccia.Snapshot, Goccia.Promise, Goccia.Atomics, Goccia.Eval, Goccia.Weak, Goccia.HeapSnapshot,
   Goccia.Spec.Data, Goccia.Version, Goccia.Platform, Goccia.URL.Parser, Goccia.SourcePipeline, Goccia.Vitest.MockHoist,
   Goccia.AST.Report, Goccia.FileExtensions, TextSemantics, TextEncoding, Goccia.HostSemver, Goccia.DataTree,
-  Goccia.YAML, Goccia.TOML, Goccia.URI, Goccia.NativeLimits, Goccia.Modules.Virtual, Goccia.Packages.Address, Goccia.Packages.Transport, Goccia.Error.Suggestions,
+  Goccia.YAML, Goccia.TOML, Goccia.URI, Goccia.NativeLimits, Goccia.Modules.Virtual, Goccia.Packages.Address, Goccia.Error.Suggestions,
   Goccia.Fetch, Goccia.Sandbox, TimingUtils, Goccia.ThreadCleanupRegistry, ConsoleStreams, Goccia.EngineFault;
 
 { FPC 3.3.1 writes a call of a procedural threadvar as a direct call of the variable in its GNU assembler output
@@ -1686,12 +1686,12 @@ const
     time it gives up, though the socket's clock and the limit timer's need not agree to the tick }
   PROVIDER_DEADLINE_SLACK_MS = 100;
 
-{ the most a provider download (Goccia.Packages.Transport) may wait for the run: what is left of its deadline, 0 for
-  none. The download blocks this thread, so the limit timer cannot end it: its own socket deadline does }
-function ProviderRunDeadline: Int64;
+{ the tick a resolution's provider downloads may not wait past (TModuleResolver.RunDeadline), 0 for none. A download
+  blocks this thread, so the limit timer cannot end it: its own socket deadline does, and none starts after it }
+function ProviderRunDeadline: QWord;
 begin
-  Result := LimitRemainingMs;
-  if Result > 0 then Result := Result + PROVIDER_DEADLINE_SLACK_MS;
+  Result := LimitDeadline;
+  if Result <> 0 then Result := Result + PROVIDER_DEADLINE_SLACK_MS;
 end;
 
 { a resolution that outlived the run's deadline (a provider download it ended): the run ends as its timeout ends it,
@@ -1710,7 +1710,7 @@ var Ref: string; Resolver: TModuleResolver; Candidate: UnicodeString; Guard: Boo
   SavedGuard: TModuleResolverProbeGuard; Canonical: string; Denial: TReadDenial;
   Literal, ProviderAllowed: Boolean;
   SavedPrefer: Boolean;
-  SavedDeadline: TGocciaProviderDeadlineHook;
+  SavedDeadline: QWord;
 begin
   RealPath := '';
   VirtualKey := True;
@@ -1764,11 +1764,12 @@ begin
   try
     SavedPrefer := Resolver.PreferBytecodeCompanions;
     if ResolvingSourcePhase then Resolver.PreferBytecodeCompanions := False;
-    SavedDeadline := SetProviderDeadlineHook(@ProviderRunDeadline);
+    SavedDeadline := Resolver.RunDeadline;
+    Resolver.RunDeadline := ProviderRunDeadline;
     try
       Resolved := UTF8Decode(Resolver.Resolve(UTF8Encode(Spec), Ref));
     finally
-      SetProviderDeadlineHook(SavedDeadline);
+      Resolver.RunDeadline := SavedDeadline;
       if Guard then Resolver.ProbeGuard := SavedGuard;
       Resolver.PreferBytecodeCompanions := SavedPrefer;
     end;

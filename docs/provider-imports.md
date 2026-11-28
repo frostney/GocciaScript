@@ -170,10 +170,15 @@ missing or mismatching one is fetched from its derived URL:
 
 A download made during a run also waits no longer than the run's
 `--timeout` has left. The download blocks the run, so its own socket deadline
-ends it, at most 100 ms past the run's. The run then ends with the
+ends it, at most 100 ms past the run's, and no download starts after that:
+a package's remaining files are not fetched. The run then ends with the
 uncatchable [`TimeoutError`](json-output.md#timeouterror-in-json), as any
 other timeout does, rather than with a fetch error that `import()` could
 catch. Install mode has no run deadline and keeps the 60-second bound.
+Neither bound covers the DNS lookup of `raw.githubusercontent.com`: the
+platform resolver cannot be interrupted, so a stalled lookup lasts as long as
+the resolver's own timeouts allow, as for
+[`fetch`](built-ins-fetch.md).
 
 A verified file is written to a temporary created exclusively beside it and
 renamed into place. The walk from `.goccia` down opens each directory without
