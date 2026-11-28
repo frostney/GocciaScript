@@ -84,6 +84,11 @@
   const append = (list, v) => {
     ObjectDefineProperty(list, list.length, { __proto__: null, value: v, writable: true, enumerable: true, configurable: true });
   };
+  // a property the library adds to one of its own objects (test.skip, expect.any, a matcher alias), defined as an
+  // assignment would make it: assigning would reach a setter a script put on Function.prototype or Object.prototype
+  const put = (o, k, v) => {
+    ObjectDefineProperty(o, k, { __proto__: null, value: v, writable: true, enumerable: true, configurable: true });
+  };
   // list operations by index: Array.prototype's map, filter and spreading would look up a constructor, Symbol.species
   // or the array iterator
   const copyList = (list) => { const r = []; for (let i = 0; i < list.length; i++) append(r, list[i]); return r; };
@@ -277,34 +282,34 @@
     }
 
     function describe(...args) { addSuite(args, 'describe', 'run'); }
-    describe.skip = (...args) => addSuite(args, 'describe.skip', 'skip');
-    describe.only = (...args) => addSuite(args, 'describe.only', 'only');
-    describe.todo = (name) => {
+    put(describe, 'skip', (...args) => addSuite(args, 'describe.skip', 'skip'));
+    put(describe, 'only', (...args) => addSuite(args, 'describe.only', 'only'));
+    put(describe, 'todo', (name) => {
       append(current.children, { kind: 'suite', suite: newSuite(String(name), current, 'todo') });
-    };
-    describe.skipIf = (...args) => {
+    });
+    put(describe, 'skipIf', (...args) => {
       requireExactly(args, 1, 'describe.skipIf');
       return args[0] ? describe.skip : describe;
-    };
-    describe.runIf = (...args) => {
+    });
+    put(describe, 'runIf', (...args) => {
       requireExactly(args, 1, 'describe.runIf');
       return args[0] ? describe : describe.skip;
-    };
-    describe.each = makeEach('describe.each', (title, fn) => describe(title, fn));
+    });
+    put(describe, 'each', makeEach('describe.each', (title, fn) => describe(title, fn)));
 
     function test(...args) { addTest(args, 'test', 'run'); }
-    test.skip = (...args) => addTest(args, 'test.skip', 'skip');
-    test.only = (...args) => addTest(args, 'test.only', 'only');
-    test.todo = (...args) => {
+    put(test, 'skip', (...args) => addTest(args, 'test.skip', 'skip'));
+    put(test, 'only', (...args) => addTest(args, 'test.only', 'only'));
+    put(test, 'todo', (...args) => {
       requireExactly(args, 1, 'test.todo');
       if (typeof args[0] !== 'string') throw new TypeError('test.todo expects first argument to be a string');
       append(current.children, { kind: 'test', name: args[0], fn: null, mode: 'todo', suite: current });
-    };
-    test.skipIf = (...args) => { requireExactly(args, 1, 'test.skipIf'); return args[0] ? test.skip : test; };
-    test.runIf = (...args) => { requireExactly(args, 1, 'test.runIf'); return args[0] ? test : test.skip; };
-    test.each = makeEach('test.each', (title, fn) => test(title, fn));
-    test.skip.each = makeEach('test.each', (title, fn) => test.skip(title, fn));
-    test.only.each = makeEach('test.each', (title, fn) => test.only(title, fn));
+    });
+    put(test, 'skipIf', (...args) => { requireExactly(args, 1, 'test.skipIf'); return args[0] ? test.skip : test; });
+    put(test, 'runIf', (...args) => { requireExactly(args, 1, 'test.runIf'); return args[0] ? test : test.skip; });
+    put(test, 'each', makeEach('test.each', (title, fn) => test(title, fn)));
+    put(test.skip, 'each', makeEach('test.each', (title, fn) => test.skip(title, fn)));
+    put(test.only, 'each', makeEach('test.each', (title, fn) => test.only(title, fn)));
 
     // a hook is any callable, a callable Proxy included
     function hook(kind) {
@@ -1413,19 +1418,19 @@
 
       // custom matchers (expect.extend) run with the actual value and the polarity
       static custom(name, fn) {
-        Expectation.prototype[name] = function (...args) {
+        put(Expectation.prototype, name, function (...args) {
           const callArgs = [this.#actual];
           for (let i = 0; i < args.length; i++) append(callArgs, args[i]);
           const r = apply(fn, { isNot: this.#not, equals: looseEquals }, callArgs);
           this.#check(!!r.pass, () => (typeof r.message === 'function' ? r.message() : String(r.message || name)));
-        };
+        });
         PromiseExpectation.forward(name);
       }
     }
     // (by index: a for-of over an array would call the array iterator, which a script may have replaced)
     const ALIASES = [['toBeCalled', 'toHaveBeenCalled'], ['toBeCalledTimes', 'toHaveBeenCalledTimes'],
       ['toBeCalledWith', 'toHaveBeenCalledWith'], ['toThrowError', 'toThrow']];
-    for (let i = 0; i < ALIASES.length; i++) Expectation.prototype[ALIASES[i][0]] = Expectation.prototype[ALIASES[i][1]];
+    for (let i = 0; i < ALIASES.length; i++) put(Expectation.prototype, ALIASES[i][0], Expectation.prototype[ALIASES[i][1]]);
 
     // expect(promise).resolves / .rejects: each matcher waits for the outcome, then runs on the value or the reason
     class PromiseExpectation {
@@ -1451,7 +1456,7 @@
           }]);
       }
       static forward(name) {
-        PromiseExpectation.prototype[name] = function (...args) { return PromiseExpectation.run(this, name, args); };
+        put(PromiseExpectation.prototype, name, function (...args) { return PromiseExpectation.run(this, name, args); });
       }
     }
     const matcherNames = ObjectGetOwnPropertyNames(Expectation.prototype);
@@ -1466,25 +1471,25 @@
       if (snapshotNatives && snapshotNatives.observe) snapshotNatives.observe(args[0]);
       return new Expectation(args[0], false, false);
     }
-    expect.anything = () => anything();
-    expect.addSnapshotSerializer = (...args) => {
+    put(expect, 'anything', () => anything());
+    put(expect, 'addSnapshotSerializer', (...args) => {
       requireExactly(args, 1, 'expect.addSnapshotSerializer');
       const before = copyList(snapshotSerializers);
       snapshotSerializers.length = 0;
       append(snapshotSerializers, args[0]);
       for (let i = 0; i < before.length; i++) append(snapshotSerializers, before[i]);
-    };
-    expect.any = any;
-    expect.arrayContaining = (s) => arrayContaining(s, false);
-    expect.objectContaining = (s) => objectContaining(s, false);
-    expect.stringContaining = (s) => stringContaining(s, false);
-    expect.stringMatching = (s) => stringMatching(s, false);
-    expect.closeTo = (s, p) => closeTo(s, p, false);
-    expect.schemaMatching = (s) => schemaMatching(s, false);
-    expect.toBeOneOf = (s) => toBeOneOf(s, false);
-    expect.toSatisfy = (s) => toSatisfy(s, false);
-    expect.toBeFasterThan = (s, o) => toBeFasterThan(s, o, false);
-    expect.toBeSlowerThan = (s, o) => toBeSlowerThan(s, o, false);
+    });
+    put(expect, 'any', any);
+    put(expect, 'arrayContaining', (s) => arrayContaining(s, false));
+    put(expect, 'objectContaining', (s) => objectContaining(s, false));
+    put(expect, 'stringContaining', (s) => stringContaining(s, false));
+    put(expect, 'stringMatching', (s) => stringMatching(s, false));
+    put(expect, 'closeTo', (s, p) => closeTo(s, p, false));
+    put(expect, 'schemaMatching', (s) => schemaMatching(s, false));
+    put(expect, 'toBeOneOf', (s) => toBeOneOf(s, false));
+    put(expect, 'toSatisfy', (s) => toSatisfy(s, false));
+    put(expect, 'toBeFasterThan', (s, o) => toBeFasterThan(s, o, false));
+    put(expect, 'toBeSlowerThan', (s, o) => toBeSlowerThan(s, o, false));
     // expect.not holds the inverse matchers; there is no inverse of any or anything
     ObjectDefineProperty(expect, 'not', {
       __proto__: null,
@@ -1502,9 +1507,9 @@
       },
       configurable: true,
     });
-    expect.assertions = (n) => { expectedAssertions = n; };
-    expect.hasAssertions = () => { needAssertions = true; };
-    expect.extend = (obj) => { const keys = keysOf(obj); for (let i = 0; i < keys.length; i++) Expectation.custom(keys[i], obj[keys[i]]); };
+    put(expect, 'assertions', (n) => { expectedAssertions = n; });
+    put(expect, 'hasAssertions', () => { needAssertions = true; });
+    put(expect, 'extend', (obj) => { const keys = keysOf(obj); for (let i = 0; i < keys.length; i++) Expectation.custom(keys[i], obj[keys[i]]); });
 
     // ---------------- mocks ----------------
     function mock(...args) {

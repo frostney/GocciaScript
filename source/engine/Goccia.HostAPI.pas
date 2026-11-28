@@ -2831,11 +2831,12 @@ begin
     PopRoots(2);
     if not Result then Exit;
   end;
-  TestingInstallV := VUndefined;
   PushRoot(Install);
   Result := CallValue(RootAt(TempTop - 1), VUndefined, nil, 0, TestApiV);
   PopRoots(1);
-  if not Result then
+  { kept until the library is made: a later import after a failed one makes it from the same captures }
+  if Result then TestingInstallV := VUndefined
+  else
   begin
     if ToStringV(Pending, S) and IsString(S) then Err := StrToUnicode(StrOf(S)) else Err := '<goccia:test> failed';
     Pending := VUndefined;
