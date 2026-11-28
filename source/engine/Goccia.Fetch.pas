@@ -46,7 +46,7 @@ implementation
 
 uses
   SysUtils, Classes, Math, HTTPTypes, HTTPClient, NetworkAddress, NetworkCancellation, Goccia.Builtins, Goccia.Error.Messages,
-  Goccia.Error.Suggestions, Goccia.VM, Goccia.Typed, Goccia.ThreadCleanupRegistry, Goccia.EngineFault;
+  Goccia.Error.Suggestions, Goccia.VM, Goccia.Typed, Goccia.TypedArrays, Goccia.ThreadCleanupRegistry, Goccia.EngineFault;
 
 const
   MAX_FETCH_WORKERS = 16;
@@ -648,13 +648,11 @@ begin
   PopRoots(TempTop - Base);
 end;
 
-{ the realm's ArrayBuffer.prototype }
+{ the realm's ArrayBuffer.prototype: the intrinsic, never what a script assigned to the global (the body's buffer is
+  the one arrayBuffer() hands over), and read without running a getter }
 function ArrayBufferProtoOf: TValue;
-var C: TValue;
 begin
-  if GetV(GlobalObj, AtomOf('ArrayBuffer'), C) and GetV(C, AtomPrototype, C) then Result := C
-  else Result := ObjectProto;
-  Pending := VUndefined;
+  Result := RealmArrayBufferProto;
 end;
 
 { a finished request's answer for the script, with the hop decisions it made audited at its fetch() call }

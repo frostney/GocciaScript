@@ -93,10 +93,12 @@ room left rejects the fetch with the catchable
 whatever `--max-fetch-bytes` allows. A body is then an ordinary heap
 allocation: it stays live as long as its response holds it, so bodies that
 each fit can together pass the limit. Reading a body takes its bytes: the
-response lets go of them, and `arrayBuffer()` and `bytes()` hand them over
-without a copy, so a body is in memory once while it is read. `text()` and
-`json()` decode them into a string, and `blob()` keeps them in its `Blob`.
-A `new Response(body)` holds its
+response lets go of them, so it holds nothing once read. `arrayBuffer()` and
+`bytes()` hand them over without a copy (every body a response holds covers
+its whole buffer), so the body is in memory once while it is read. `text()` and
+`json()` decode the bytes into a string while they are still alive, and
+`blob()` copies them into its `Blob` before they can be collected, so those
+need room for the body and their result at once. A `new Response(body)` holds its
 encoded body in a `Uint8Array`, whose bytes are reserved as any typed array's
 are, and throws the `RangeError` when they do not fit. See [Garbage Collector —
 what `bytesAllocated` tracks](garbage-collector.md#what-bytesallocated-tracks).
@@ -230,6 +232,8 @@ Response headers are read-only. Mutation methods (`append`, `set`, and `delete`)
 
 - metadata: `status`, `statusText`, `ok`, `url`, `headers`, `type`, and `redirected`;
 - body state: `bodyUsed`;
-- buffered body methods: `text()`, `json()`, and `arrayBuffer()`.
+- buffered body methods: `text()`, `json()`, `arrayBuffer()`, `bytes()`, and `blob()`;
+- `clone()`, which copies an unread body;
+- construction: `new Response(body?, init?)`, `Response.error()`, `Response.json(data, init?)` and `Response.redirect(url, status?)`.
 
-There is no `Response.body` `ReadableStream`, `blob()`, `formData()`, or `clone()`. The body is fully buffered and can be consumed once.
+There is no `Response.body` `ReadableStream` (`body` reads `null`) and no `formData()`. The body is fully buffered and can be consumed once.
