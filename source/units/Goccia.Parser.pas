@@ -408,7 +408,7 @@ type
       const AAllowSignature: Boolean = False): TGocciaSetterExpression;
     function ParseSetterExpressionImpl(
       const AAllowSignature: Boolean): TGocciaSetterExpression;
-    function AccessorSignatureEnds: Boolean;
+    function ClassMemberSignatureEnds: Boolean;
 
     // Auto-accessor desugaring (TC39 proposal-decorators)
     function AutoAccessorStorageName(const AMemberName: string;
@@ -5906,9 +5906,9 @@ begin
   end;
 end;
 
-// Whether an accessor's header ends here without a body, as an overload
-// signature's does (ClassMethodImpl).
-function TGocciaParser.AccessorSignatureEnds: Boolean;
+// Whether a class member's header ends here without a body: a method's
+// overload signature, or an abstract method or accessor. Consumes its ';'.
+function TGocciaParser.ClassMemberSignatureEnds: Boolean;
 begin
   Result := Check(gttSemicolon) or Check(gttRightBrace) or IsAtEnd or
     (FAutomaticSemicolonInsertion and HasLineTerminatorBeforePeek and
@@ -5944,7 +5944,7 @@ begin
       CollectTypeAnnotation([gttLeftBrace], '', '', True, True,
         ReturnType);
   end;
-  if AAllowSignature and AccessorSignatureEnds then
+  if AAllowSignature and ClassMemberSignatureEnds then
     Exit(nil);
   Consume(gttLeftBrace, 'Expected "{" before getter body',
     SSuggestOpenBraceGetterBody);
@@ -6087,7 +6087,7 @@ begin
         CollectTypeAnnotation([gttLeftBrace], '', '', True, True,
           ReturnType);
     end;
-    if AAllowSignature and AccessorSignatureEnds then
+    if AAllowSignature and ClassMemberSignatureEnds then
       Exit(nil);
     Consume(gttLeftBrace, 'Expected "{" before setter body',
       SSuggestOpenBraceSetterBody);
@@ -8917,13 +8917,8 @@ begin
 
     // A method header with no body is a TypeScript overload signature: type
     // syntax for the implementation that follows, so nothing of it is kept.
-    if Check(gttSemicolon) or Check(gttRightBrace) or IsAtEnd or
-       (FAutomaticSemicolonInsertion and HasLineTerminatorBeforePeek and
-        not Check(gttLeftBrace)) then
-    begin
-      Match(gttSemicolon);
+    if ClassMemberSignatureEnds then
       Exit(nil);
-    end;
 
     Consume(gttLeftBrace, 'Expected "{" before method body',
       SSuggestOpenBraceMethodBody);
