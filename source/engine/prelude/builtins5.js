@@ -1237,10 +1237,12 @@
     // a name from a computed key (a symbol's description in brackets)
     // the symbol's [[Description]] through the captured getter (SetFunctionName, 10.2.9)
     if (typeof name === "symbol") { var desc = apply(symDescription, name, []); name = desc === undefined ? "" : "[" + desc + "]"; }
-    // the lists have no prototype: an element's list is read and filled by its index (listAt, decField), which must
-    // not reach an index accessor a script put on Array.prototype or Object.prototype
-    return { cls: cls, orig: cls, proto: cls.prototype, name: name, meta: create(pm), fieldInits: newList(),
-      fieldExtra: newList(), instInits: newList(), staticInits: newList(), classInits: newList() };
+    // fieldInits and fieldExtra are read and filled by an element's index (listAt, decField): made without a
+    // prototype when a field or auto-accessor is first decorated (null until then), so that an index accessor a
+    // script put on Array.prototype or Object.prototype is not reached. The others are appended to with
+    // defineProperty and read within their length.
+    return { cls: cls, orig: cls, proto: cls.prototype, name: name, meta: create(pm), fieldInits: null,
+      fieldExtra: null, instInits: [], staticInits: [], classInits: [] };
   }
   // a context's addInitializer: adds to list until its decorator has returned
   function makeAddInitializer(state, list) {
@@ -1274,6 +1276,7 @@
     var access = kind === "setter" ? { set: acc.set, has: acc.has }
       : fieldLike ? { get: acc.get, set: acc.set, has: acc.has } : { get: acc.get, has: acc.has };
     var state = { done: false };
+    if (fieldLike && sess.fieldInits === null) { sess.fieldInits = newList(); sess.fieldExtra = newList(); }
     var list = fieldLike ? listAt(sess.fieldExtra, idx) : isStatic ? sess.staticInits : sess.instInits;
     var ctx = { kind: kind, name: key, static: isStatic, private: isPrivate, access: access, metadata: sess.meta,
       addInitializer: makeAddInitializer(state, list) };
@@ -1329,11 +1332,11 @@
   }
   // a field's (or auto-accessor's) initial value through the initializers its decorators returned
   function decField(sess, idx, self, v) {
-    var l = sess.fieldInits[idx];
+    var l = sess.fieldInits === null ? undefined : sess.fieldInits[idx];
     if (l !== undefined) for (var i = 0; i < l.length; i++) v = apply(l[i], self, [v]);
     return v;
   }
-  function decFieldExtra(sess, idx, self) { var l = sess.fieldExtra[idx]; if (l !== undefined) runAll(l, self); }
+  function decFieldExtra(sess, idx, self) { var l = sess.fieldExtra === null ? undefined : sess.fieldExtra[idx]; if (l !== undefined) runAll(l, self); }
   function decInstance(sess, self) { runAll(sess.instInits, self); }
   function decStatic(sess) { runAll(sess.staticInits, sess.orig); }
   // the decorated class, its Symbol.metadata defined

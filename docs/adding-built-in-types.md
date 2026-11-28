@@ -223,8 +223,9 @@ captures alone. Its CLI test watches the import with the tripwire below and expe
 - **Arrays a script receives.** Fill them as lists without a prototype and give them `Array.prototype` once they
   are full (`setPrototypeOf(list, ArrayPrototype)`), or append with `defineProperty`: the specification creates its
   results with `CreateDataProperty`, which no setter sees. The same holds for a record a script receives
-  (`{ __proto__: null }` filled by assignment, then `setPrototypeOf(record, ObjectPrototype)`, which costs no more
-  than a plain object's assignments).
+  (`{ __proto__: null }` filled by assignment, then `setPrototypeOf(record, ObjectPrototype)`). Each
+  `setPrototypeOf` is a native call that rebuilds the object's shape, so on a path that makes one per row or
+  element (CSV and TSV parsing) it costs a measurable share of the work: measure it there.
 - **Records, options and tables.** A record the prelude builds and reads, an options object it passes to its own
   code and a lookup table read by a key it does not control have no prototype (`{ __proto__: null, ... }`), or
   every record of one kind has every field its readers read: a field a record lacks is read from
