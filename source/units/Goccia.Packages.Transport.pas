@@ -7,7 +7,7 @@ unit Goccia.Packages.Transport;
   no body and no credentials, pinned to one host on every hop (a redirect to
   any other host, or to another port, is refused before it is sent), with
   private, loopback, and link-local destinations refused, a body ceiling,
-  and a deadline.
+  and a deadline: its own, or the run's (Deadline) when that comes first.
 
   Tests substitute a fixture transport. Nothing in a shipped binary can
   redirect a provider host: there is no option or environment variable for
@@ -39,12 +39,17 @@ type
   end;
 
   TGocciaProviderTransport = class
+  private
+    FDeadline: QWord;
   public
     { One GET of AURL, which must be an https URL on AHost. Raises
       EGocciaProviderTransportError when the request cannot be made or is
       refused; any HTTP status is returned. }
     function Get(const AURL, AHost: string;
       const AMaxBytes: Integer): TGocciaProviderResponse; virtual; abstract;
+    { The GetTickCount64 tick no request may wait past, for the run the
+      requests are made for; 0 for none. }
+    property Deadline: QWord read FDeadline write FDeadline;
   end;
 
   TGocciaHTTPProviderTransport = class(TGocciaProviderTransport)
@@ -52,6 +57,7 @@ type
     FPinnedHost: string;
     function CheckHost(const AHost: string; const APort: Integer;
       const AResolvedAddress: string; out AReason: string): Boolean;
+    function RequestTimeoutMilliseconds: Integer;
   protected
     { The request itself. Tests override it to observe the pinning without
       network access. }
@@ -84,6 +90,24 @@ begin
       IntToStr(PROVIDER_HTTPS_PORT);
 end;
 
+{ PROVIDER_REQUEST_TIMEOUT_MILLISECONDS, or what is left before Deadline when
+  that is less. A request is not started once Deadline has passed: the run
+  it is for has ended. }
+function TGocciaHTTPProviderTransport.RequestTimeoutMilliseconds: Integer;
+var
+  Now: QWord;
+begin
+  Result := PROVIDER_REQUEST_TIMEOUT_MILLISECONDS;
+  if Deadline = 0 then
+    Exit;
+  Now := GetTickCount64;
+  if Now >= Deadline then
+    raise EGocciaProviderTransportError.Create(
+      'the run''s deadline has passed');
+  if Deadline - Now < QWord(Result) then
+    Result := Integer(Deadline - Now);
+end;
+
 function TGocciaHTTPProviderTransport.Send(const AURL: string;
   const AAllowedHosts: TStrings; const ATimeoutMilliseconds: Integer;
   const APolicy: THTTPRequestPolicy): THTTPResponse;
@@ -102,6 +126,7 @@ var
   Parsed: THTTPParsedURL;
   Policy: THTTPRequestPolicy;
   Response: THTTPResponse;
+  Timeout: Integer;
 begin
   try
     Parsed := ParseHTTPURL(AURL);
@@ -121,6 +146,7 @@ begin
       'a provider request may reach only https://%s/: %s', [AHost, AURL]);
 
   FPinnedHost := LowerCase(AHost);
+  Timeout := RequestTimeoutMilliseconds;
   Policy := DefaultHTTPPolicy;
   Policy.DenyPrivateRanges := True;
   Policy.MaxResponseBytes := AMaxBytes;
@@ -129,8 +155,7 @@ begin
   try
     AllowedHosts.Add(FPinnedHost);
     try
-      Response := Send(AURL, AllowedHosts,
-        PROVIDER_REQUEST_TIMEOUT_MILLISECONDS, Policy);
+      Response := Send(AURL, AllowedHosts, Timeout, Policy);
     except
       on E: EGocciaProviderTransportError do
         raise;

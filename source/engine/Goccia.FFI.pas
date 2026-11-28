@@ -224,6 +224,7 @@ end;
 { ---------------- descriptors and aggregates ---------------- }
 
 function PointerArg(V: TValue; Index: Integer; out Address: Pointer): Boolean; forward;
+function ExternalBacked(V: TValue): Boolean; forward;
 function MarshalScalar(AType: TGocciaFFITypeDescriptor; V: TValue; Index: Integer; Dest: PByte;
   var Str: TBytes): Boolean; forward;
 function UnmarshalScalar(AType: TGocciaFFITypeDescriptor; Data: PByte; Lib: Integer; var Res: TValue): Boolean;
@@ -545,6 +546,9 @@ begin
   end;
   if (T.Kind = ftkScalar) and (T.ScalarType = fftPointer) then
   begin
+    { an embedder's bytes are kept alive only for the call they are passed to (Bound_Call): a field outlives the call,
+      so their address is refused here rather than left to dangle once the buffer is detached }
+    if ExternalBacked(V) then Exit(ThrowTypeError(SErrorFFIExternalPointerField));
     { a buffer's or an aggregate's address outlives this call in the field, so its bytes must not move: a minor
       collection first puts them in the old space, which never moves (as Bound_Call does for a call that can call
       back), and the struct's own backing is found again after it }
@@ -629,6 +633,36 @@ begin
   if D >= 9223372036854775807.0 then Exit(High(Int64));
   if D <= -9223372036854775808.0 then Exit(Low(Int64));
   Result := Trunc(D);
+end;
+
+type
+  { the embedder bytes a call holds while it runs }
+  TExternalBytesHeld = array of TBytes;
+
+{ whether V is an external ArrayBuffer (Goccia.Typed bfExternal) or a view of one }
+function ExternalBacked(V: TValue): Boolean;
+var O: PObj;
+begin
+  Result := False;
+  if not IsObject(V) then Exit;
+  O := ObjOf(V);
+  if (O^.OKind in [okTypedArray, okDataView]) and IsObject(O^.Aux1) then O := ObjOf(O^.Aux1);
+  Result := (O^.OKind = okArrayBuffer) and ((O^.OFlags and bfExternal) <> 0);
+end;
+
+{ V's embedder bytes when V is an external ArrayBuffer or a view of one (Goccia.Typed ExternalBufferBytes), appended
+  to AHeld }
+procedure HoldExternalBytes(V: TValue; var AHeld: TExternalBytesHeld);
+var O: PObj; B: TBytes;
+begin
+  if not IsObject(V) then Exit;
+  O := ObjOf(V);
+  if (O^.OKind in [okTypedArray, okDataView]) and IsObject(O^.Aux1) then O := ObjOf(O^.Aux1);
+  if O^.OKind <> okArrayBuffer then Exit;
+  B := ExternalBufferBytes(O);
+  if B = nil then Exit;
+  SetLength(AHeld, Length(AHeld) + 1);
+  AHeld[High(AHeld)] := B;
 end;
 
 { a pointer argument's address: an FFIPointer, an ArrayBuffer or SharedArrayBuffer (its bytes; null when empty), a
@@ -1174,7 +1208,7 @@ function Bound_Call(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var Id, I, N, Fixed, Lib, CbId, VAId: Integer; B: ^TBound; Sig, CallSig: TGocciaFFICompiledSignature;
   ArgData, ResultStorage: TBytes; Strs: array of TBytes; TempCbs: array of Integer; T, AT: TGocciaFFITypeDescriptor;
   S, V, Tail: TValue; P: PByte; Q: Pointer; Combined: array of TGocciaFFITypeDescriptor; Name: UnicodeString;
-  HasCallbacks, Failed: Boolean; TailRoot: Integer; PassedCbs: array of Integer;
+  HasCallbacks, Failed: Boolean; TailRoot: Integer; PassedCbs: array of Integer; Held: TExternalBytesHeld;
 
   { the variadic tail is read from its root slot: a collection (CollectMinor before pass 2, or one a conversion
     runs) moves the array and updates the slot, not the local Tail }
@@ -1294,6 +1328,9 @@ begin
       begin
         if not PointerArg(ArgValue(I), I, Q) then Exit(False);
         Move(Q, ArgData[Sig.ArgumentDataOffset(I)], SizeOf(Pointer));
+        { an embedder's bytes stay alive for the call, whatever a callback does to the buffer (a detach drops the
+          buffer's own reference) }
+        HoldExternalBytes(ArgValue(I), Held);
       end;
     end;
     { the call, its callbacks' first failure rethrown after it returns }

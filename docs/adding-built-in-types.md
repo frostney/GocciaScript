@@ -200,6 +200,11 @@ nothing a script can replace at call time, except where the specification says t
 species constructor, a user iterator's `next`, `Get(options, "calendar")`), as an ECMA-262 algorithm calls abstract
 operations rather than observable methods.
 
+A prelude made only on first use still captures before any script runs. `testing.js`, which `goccia:test` makes on
+its first import outside the test runner, is two functions: the one `InstallHostGlobals` calls captures what the
+library calls and returns the one `InstallTestingAPI` calls on that import, which makes the library from those
+captures alone. Its CLI test watches the import with the tripwire below and expects no lookup.
+
 - **Globals.** Bind each global a function body uses at the top: `const { TypeError, String } = G;`, or a
   renamed local (`var TypeErr = TypeError`). Capture static functions too (`var ObjectKeys = Object.keys`,
   `MathFloor = Math.floor`): `Math.floor(x)` reads `floor` from the live `Math`.

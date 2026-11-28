@@ -244,11 +244,24 @@ jobs:
             -obuild/module-provider-test scripts/engine/module-provider-test.pas
           timeout 20 build/module-provider-test
 
+      - name: Embedders share their own bytes with a script through an ArrayBuffer
+        run: |
+          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+            -obuild/external-buffer-test scripts/engine/external-buffer-test.pas
+          timeout 20 build/external-buffer-test
+
       - name: Embedder host work interleaves with built-in events and is discarded on failure
         run: |
           fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
             -obuild/embedder-host-work-test scripts/engine/embedder-host-work-test.pas
           python3 scripts/engine/embedder-host-work-test.py build/embedder-host-work-test
+
+      - name: A provider package's download ends at the run's deadline
+        run: |
+          fixture=$(mktemp -d build/provider-deadline.XXXXXX)
+          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/runner -FU"$fixture" \
+            -o"$fixture/provider-deadline-test" scripts/engine/provider-deadline-test.pas
+          timeout 60 "$fixture/provider-deadline-test"
 
       - name: The sandbox host reports an embedder's abort and an embedder native's ceiling as results
         run: |

@@ -267,6 +267,9 @@ threadvar
   { the vi.mock modules: address, then source }
   MockModules: TStringList;
   SharedV, LoadHostModuleV, FindHostModuleV: TValue;
+  { the testing prelude's install function, its captures taken when the host's globals were installed (before any
+    script ran); InstallTestingAPI calls it }
+  TestingInstallV: TValue;
 
   FireNextV, DiscardTimersV, TimerQueue, TimerHostTasks: TValue;
   EventLoopRootedGen: Integer;
@@ -1681,12 +1684,36 @@ begin
   WriteLn(ErrOutput, 'Warning: virtual module "', UTF8Encode(Key), '" shadows module "', UTF8Encode(Path), '".');
 end;
 
+const
+  { how long past the run's deadline a provider download's socket may wait: the run's deadline has passed by the
+    time it gives up, though the socket's clock and the limit timer's need not agree to the tick }
+  PROVIDER_DEADLINE_SLACK_MS = 100;
+
+{ the tick a resolution's provider downloads may not wait past (TModuleResolver.RunDeadline), 0 for none. A download
+  blocks this thread, so the limit timer cannot end it: its own socket deadline does, and none starts after it }
+function ProviderRunDeadline: QWord;
+begin
+  Result := LimitDeadline;
+  if Result <> 0 then Result := Result + PROVIDER_DEADLINE_SLACK_MS;
+end;
+
+{ a resolution that outlived the run's deadline (a provider download it ended): the run ends as its timeout ends it,
+  past every handler, instead of with the resolution's own error }
+function ResolveTimedOut: Integer;
+begin
+  AbortInterrupted;
+  SetResolveError(Pending);
+  Pending := VUndefined;
+  Result := -2;
+end;
+
 function HostResolveSpec(const Spec, Referrer: UnicodeString; out Resolved, RealPath: UnicodeString;
   out VirtualKey: Boolean): Integer;
 var Ref: string; Resolver: TModuleResolver; Candidate: UnicodeString; Guard: Boolean; Policy: TReadPolicy;
   SavedGuard: TModuleResolverProbeGuard; Canonical: string; Denial: TReadDenial;
   Literal, ProviderAllowed: Boolean;
   SavedPrefer: Boolean;
+  SavedDeadline: QWord;
 begin
   RealPath := '';
   VirtualKey := True;
@@ -1740,12 +1767,17 @@ begin
   try
     SavedPrefer := Resolver.PreferBytecodeCompanions;
     if ResolvingSourcePhase then Resolver.PreferBytecodeCompanions := False;
+    SavedDeadline := Resolver.RunDeadline;
+    Resolver.RunDeadline := ProviderRunDeadline;
     try
       Resolved := UTF8Decode(Resolver.Resolve(UTF8Encode(Spec), Ref));
     finally
+      Resolver.RunDeadline := SavedDeadline;
       if Guard then Resolver.ProbeGuard := SavedGuard;
       Resolver.PreferBytecodeCompanions := SavedPrefer;
     end;
+    { checked before the result is used: a download can finish after the deadline that the timer has already fired }
+    if LimitDeadlinePassed then Exit(ResolveTimedOut);
     { a .gbc companion (--prefer-bytecode) is held to its source's package policy: a CommonJS file's companion is
       refused as the file would be }
     if SameText(ExtractFileExt(UTF8Encode(Resolved)), '.gbc') and (Resolver.LastCompanionSourcePath <> '') then
@@ -1799,6 +1831,8 @@ begin
     on E: Exception do
     begin
       if IsEngineFault(E) then raise;
+      { a provider download the run's deadline cut short fails as the timeout, not as an error import() can catch }
+      if LimitDeadlinePassed then Exit(ResolveTimedOut);
       Resolved := UTF8Decode(E.Message);
       if E is EModuleNotFound then ResolveCandidate := UTF8Decode(EModuleNotFound(E).ResolvedCandidatePath);
       Result := -1;
@@ -2350,6 +2384,15 @@ begin
   end;
 end;
 
+{ the realm's PermissionDenied for its permission checks (Goccia.VM NewPermissionDenied): the constructor host.js left
+  in shared, read before any script runs, so a script that replaces the global binding does not change it }
+procedure HostPermissionDenied;
+var C: TValue;
+begin
+  if GetV(SharedV, AtomOf('PermissionDenied'), C) and IsCallable(C) then PermissionDeniedCtor := C
+  else PermissionDeniedCtor := VUndefined;
+end;
+
 function InstallHostGlobals(ShadowRealm, TestMode: Boolean; const ConfigJson: UnicodeString;
   var Err: UnicodeString; ExposeTimers: Boolean; Bare: Boolean; AnnexB: Boolean): Boolean;
 var Goccia, R: TValue; Base: Integer; T: PFuncTemplate;
@@ -2361,6 +2404,7 @@ begin
   if FirstInEngine(EventLoopRootedGen) then
   begin
     AddRoot(@FireNextV); AddRoot(@SharedV); AddRoot(@LoadHostModuleV); AddRoot(@FindHostModuleV);
+    AddRoot(@TestingInstallV);
     AddRoot(@DiscardTimersV);
     AddRoot(@TimerQueue); AddRoot(@TimerHostTasks);
   end;
@@ -2371,6 +2415,7 @@ begin
   SharedV := VUndefined;
   LoadHostModuleV := VUndefined;
   FindHostModuleV := VUndefined;
+  TestingInstallV := VUndefined;
   Base := TempTop;
   PushRoot(GlobalObj);
   PushRoot(HostNatives);
@@ -2398,6 +2443,7 @@ begin
     if Result then
     begin
       SharedV := RootAt(Base + 2);
+      HostPermissionDenied;
       ImportMetaInitHook := @HostInitImportMeta;
       SetHostResolveHook(@HostResolveSpec);
     end;
@@ -2430,6 +2476,15 @@ begin
       CallPrelude('<node:async_hooks>', AsyncHooksSrc, Base, 3, R, Err) and
       { sandbox mode's fs, goccia and goccia:search over the thread's virtual file system }
       (not SandboxActive or CallPrelude('<goccia:sandbox>', SandboxSrc, Base, 3, R, Err));
+    { goccia:test's captures, taken now: its first import may come after a script changed the intrinsics }
+    if Result then
+    begin
+      PushRoot(GlobalObj);
+      PushRoot(RootAt(Base + 2));
+      Result := CallPrelude('<goccia:test>', TestingSrc, TempTop - 2, 2, TestingInstallV, Err);
+      PopRoots(2);
+    end;
+    { (read after the last call that allocates: a collection moves it) }
     Goccia := RootAt(TempTop - 1);
     { shared.timers.fireNext, for the event loop }
     if Result and GetV(RootAt(Base + 2), AtomOf('timers'), R) and IsObject(R) then
@@ -2442,6 +2497,7 @@ begin
       PopRoots(1);
     end;
     SharedV := RootAt(Base + 2);
+    if Result then HostPermissionDenied;
     if Result then Result := GetV(SharedV, AtomOf('loadHostModule'), LoadHostModuleV) and
       GetV(SharedV, AtomOf('findHostModule'), FindHostModuleV);
     if Result then
@@ -2757,7 +2813,7 @@ begin
 end;
 
 function InstallTestingAPI(var Err: UnicodeString): Boolean;
-var Base: Integer;
+var Base: Integer; Install, S: TValue;
 begin
   if NativeModuleRegistered('goccia:test') then
   begin
@@ -2807,10 +2863,26 @@ begin
     JobErrorsToHost := True;
     JobErrorsDropWork := True;
   end;
-  PushRoot(GlobalObj);
-  PushRoot(SharedV);
-  Result := CallPrelude('<goccia:test>', TestingSrc, Base, 2, TestApiV, Err);
-  PopRoots(2);
+  { the library, from the captures InstallHostGlobals took (a host without them: taken now) }
+  Install := TestingInstallV;
+  if not IsCallable(Install) then
+  begin
+    PushRoot(GlobalObj);
+    PushRoot(SharedV);
+    Result := CallPrelude('<goccia:test>', TestingSrc, Base, 2, Install, Err);
+    PopRoots(2);
+    if not Result then Exit;
+  end;
+  PushRoot(Install);
+  Result := CallValue(RootAt(TempTop - 1), VUndefined, nil, 0, TestApiV);
+  PopRoots(1);
+  { kept until the library is made: a later import after a failed one makes it from the same captures }
+  if Result then TestingInstallV := VUndefined
+  else
+  begin
+    if ToStringV(Pending, S) and IsString(S) then Err := StrToUnicode(StrOf(S)) else Err := '<goccia:test> failed';
+    Pending := VUndefined;
+  end;
 end;
 
 { report's done(json, error) }
