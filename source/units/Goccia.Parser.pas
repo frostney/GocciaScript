@@ -187,6 +187,10 @@ type
     FStaticBlockFunctionDepth: Integer;
     // super.x / super[x] is allowed here: false in a plain function's body and parameters (ES2026 15.2.1)
     FSuperPropertyAllowed: Boolean;
+    // `export default @d abstract class`: the default export's decorated
+    // class may carry TypeScript's `abstract` (Primary, gttAt). Set only
+    // when the exported value starts with its decorators.
+    FDefaultAbstractClassAllowed: Boolean;
     FRecordTypeRanges: Boolean;
     // The last overload signature ParseFunctionBodyExpression read, for the
     // statement that erases it.
@@ -4058,6 +4062,7 @@ end;
 
 function TGocciaParser.PrimarySlow: TGocciaExpression;
 var
+  AbstractAllowed: Boolean;
   Token: TGocciaToken;
   Expr: TGocciaExpression;
   TypeRanges: TGocciaTypeRangeArray;
@@ -4194,7 +4199,11 @@ begin
     gttAt:
       begin
         Token := Peek;
+        AbstractAllowed := FDefaultAbstractClassAllowed;
+        FDefaultAbstractClassAllowed := False;
         Decorators := ParseDecorators;
+        if AbstractAllowed then
+          MatchAbstractClassModifier;
         Consume(gttClass, 'Decorators can only be applied to class expressions',
           SSuggestDecoratorsOnlyClasses);
         Result := ClassExpression(Token);
@@ -9670,10 +9679,15 @@ begin
     // ES2026 16.2.3: a HoistableDeclaration or ClassDeclaration ends with its
     // body (`export default function () {}()` does not call it), and any
     // other form is an AssignmentExpression, not a comma expression
-    if DirectDefaultDeclaration then
-      DefaultValue := Primary
-    else
-      DefaultValue := AssignmentAllowIn;
+    FDefaultAbstractClassAllowed := Check(gttAt);
+    try
+      if DirectDefaultDeclaration then
+        DefaultValue := Primary
+      else
+        DefaultValue := AssignmentAllowIn;
+    finally
+      FDefaultAbstractClassAllowed := False;
+    end;
     DefaultLocalName := GOCCIA_DEFAULT_EXPORT_BINDING;
     if DirectDefaultDeclaration then
     begin
