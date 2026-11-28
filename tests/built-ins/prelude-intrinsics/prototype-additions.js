@@ -235,3 +235,39 @@ describe("the preludes' own lists", () => {
     expect(clean(() => Math.sumPrecise([1, 2, 3]))).toBe(6);
   });
 });
+
+describe("testing", () => {
+  const NAMES = ["observe", "index", "__restore", "mockImplementation", "mockImplementationOnce", "mockReturnValue",
+    "mockReturnValueOnce", "mockResolvedValue", "mockResolvedValueOnce", "mockRejectedValue", "mockRejectedValueOnce",
+    "mockReturnThis", "mockClear", "mockReset", "mockRestore", "getMockImplementation", "mockName", "getMockName"];
+  // registered while the suite is collected: a test.each title's row index (%#)
+  const eachHits = withPrototypeAdditions(() => test.each([[1]])("row %#", (x) => { expect(x).toBe(1); }), NAMES).hits;
+  test("test.each titles", () => { expect(eachHits).toEqual([]); });
+  // a tagged table whose last row is short reads no value past the ones given (its strings made first: the
+  // engine's template-object cache is not under test here)
+  const tableStrings = ["a | b\n", " | ", "\n", ""];
+  tableStrings.raw = ["a | b\n", " | ", "\n", ""];
+  const tableHits = withPrototypeAdditions(() => test.each(tableStrings, 1, 2, 3)("table $a", () => {}), ["a", "b"]).hits;
+  test("test.each tables", () => { expect(tableHits).toEqual([]); });
+  test("arguments a matcher or helper is not given", () => {
+    const r = withPrototypeAdditions(() => expect.any(), NAMES);
+    expect([r.threw, r.error instanceof TypeError, r.hits]).toEqual([true, true, []]);
+    expect(clean(() => mock()(), NAMES)).toBe(undefined);
+    expect(clean(() => { expect(() => { throw new Error("x"); }).toThrow(); return 1; }, NAMES)).toBe(1);
+  });
+  test("asymmetric matchers' fields and a property path's record", () => {
+    expect(clean(() => { expect(1.001).toEqual(expect.closeTo(1, 2)); return 1; }, ["precision"])).toBe(1);
+    expect(clean(() => { expect({ a: {} }).not.toHaveProperty("a.zz"); return 1; }, NAMES)).toBe(1);
+  });
+  test("expect, mocks and spies", () => {
+    clean(() => expect(1).toBe(1), NAMES);
+    const f = clean(() => mock(() => 1).mockName("m"), NAMES);
+    expect([f(), f.getMockName()]).toEqual([1, "m"]);
+    const target = { method() { return 1; }, value: 2 };
+    const spy = clean(() => spyOn(target, "method").mockReturnValue(3), NAMES);
+    expect(target.method()).toBe(3);
+    clean(() => spy.mockRestore(), NAMES);
+    expect(target.method()).toBe(1);
+    clean(() => f.mockRestore(), NAMES);
+  });
+});
