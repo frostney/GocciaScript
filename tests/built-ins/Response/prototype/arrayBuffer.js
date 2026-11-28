@@ -55,5 +55,11 @@ describe("Response.prototype.arrayBuffer under a memory limit", () => {
     expect(buffer.byteLength).toBe(BODY);
     expect(new Uint8Array(buffer)[BODY - 1]).toBe(97);
     expect(response.bodyUsed).toBe(true);
+    // the bytes were taken: a second read of the same response still rejects
+    let caught;
+    await response.arrayBuffer().catch((error) => {
+      caught = error;
+    });
+    expect(caught).toBeInstanceOf(TypeError);
   });
 });
