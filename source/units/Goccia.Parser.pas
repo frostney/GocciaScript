@@ -10347,10 +10347,8 @@ begin
       if Check(gttColon) and not IsGetter and not IsSetter then
       begin
         Advance;
-        // A field's type, as a signature's return type, can end at the
-        // class's closing '}'.
-        FieldType := CollectTypeAnnotation([gttAssign, gttSemicolon,
-          gttRightBrace], '', '', False, True, FieldTypeRanges);
+        FieldType := CollectTypeAnnotation([gttAssign, gttSemicolon], '', '', False, True,
+          FieldTypeRanges);
       end;
 
       // An abstract member without a body or an initializer is a

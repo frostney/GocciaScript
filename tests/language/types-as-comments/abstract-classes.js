@@ -76,17 +76,6 @@ test("abstract members with a body or an initializer keep it", () => {
   expect(kept.value).toBe(3);
 });
 
-test("a class field's type can end at the closing brace", () => {
-  abstract class Last {
-    abstract size: number
-  }
-  class Plain {
-    count: number
-  }
-  expect(Object.keys(new Last())).toEqual([]);
-  expect(Object.keys(new Plain())).toEqual(["count"]);
-});
-
 test("a modifier word before a name-only token names the member", () => {
   class Words {
     abstract = 1;
