@@ -41,42 +41,46 @@
   }
 
   // ---------------- the classes ----------------
+  // an object's fields, defined as an assignment would make them: assigning would reach a setter a script put on
+  // Object.prototype
+  const field = (o, k, v) => { defineProperty(o, k, { __proto__: null, value: v, writable: true, enumerable: true, configurable: true }); };
   function writeSemver(target, r) {
-    target.options = optionsObject(r.options);
-    target.loose = r.options.loose;
-    target.includePrerelease = r.options.includePrerelease;
-    target.raw = r.raw;
-    target.version = r.version;
-    target.major = r.major;
-    target.minor = r.minor;
-    target.patch = r.patch;
-    target.prerelease = r.prerelease;
-    target.build = r.build;
+    field(target, 'options', optionsObject(r.options));
+    field(target, 'loose', r.options.loose);
+    field(target, 'includePrerelease', r.options.includePrerelease);
+    field(target, 'raw', r.raw);
+    field(target, 'version', r.version);
+    field(target, 'major', r.major);
+    field(target, 'minor', r.minor);
+    field(target, 'patch', r.patch);
+    field(target, 'prerelease', r.prerelease);
+    field(target, 'build', r.build);
     return target;
   }
   const semverObject = (r) => writeSemver(ObjectCreate(SemVer.prototype), r);
   function comparatorObject(c) {
     const o = ObjectCreate(Comparator.prototype);
-    o.options = optionsObject(c.options);
-    o.loose = c.options.loose;
-    o.operator = c.operator;
-    o.semver = c.any ? null : semverObject(c.semver);
-    o.value = c.value;
+    field(o, 'options', optionsObject(c.options));
+    field(o, 'loose', c.options.loose);
+    field(o, 'operator', c.operator);
+    field(o, 'semver', c.any ? null : semverObject(c.semver));
+    field(o, 'value', c.value);
     return o;
   }
   function rangeObject(r) {
     const o = ObjectCreate(Range.prototype);
-    o.options = optionsObject(r.options);
-    o.loose = r.options.loose;
-    o.includePrerelease = r.options.includePrerelease;
-    o.raw = r.raw;
-    o.range = r.range;
-    o.set = [];
+    field(o, 'options', optionsObject(r.options));
+    field(o, 'loose', r.options.loose);
+    field(o, 'includePrerelease', r.options.includePrerelease);
+    field(o, 'raw', r.raw);
+    field(o, 'range', r.range);
+    const set = [];
     for (let i = 0; i < r.set.length; i++) {
       const cs = r.set[i], row = [];
       for (let j = 0; j < cs.length; j++) append(row, comparatorObject(cs[j]));
-      append(o.set, row);
+      append(set, row);
     }
+    field(o, 'set', set);
     return o;
   }
   // a version, comparator or range argument: one of these objects (its raw text and options), else text

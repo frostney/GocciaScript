@@ -1,9 +1,13 @@
 /*---
 description: Prelude built-ins build their descriptors, records and lists so that a field or index a script adds to Object.prototype or Array.prototype is never read or written
-features: [Intl, Temporal, Response, Uint8Array, structuredClone, iterator-helpers, explicit-resource-management]
+features: [Intl, Temporal, Response, Uint8Array, structuredClone, iterator-helpers, explicit-resource-management, decorators, experimental-ast]
 ---*/
 
 import * as JSON5 from "goccia:json5";
+import * as CSV from "goccia:csv";
+import * as TSV from "goccia:tsv";
+import * as semver from "goccia:semver";
+import { parse } from "goccia:ast";
 import { withPrototypeAdditions } from "./helpers/tripwire.js";
 
 const clean = (fn, names) => {
@@ -51,4 +55,135 @@ test("array indices on Array.prototype and Object.prototype", () => {
   expect(r.error instanceof SyntaxError).toBe(true);
   expect(r.hits).toEqual([]);
   expect(Array.from(clean(() => Uint8Array.fromBase64("AQID")))).toEqual([1, 2, 3]);
+});
+
+// Each case below traps the field, option and table names of the prelude it covers (with the descriptor fields,
+// Temporal's record fields and the first 64 indices): a built-in reads and writes only its own records, lists and
+// tables, so none of the traps records anything. A property bag a test passes in has no prototype, as a script's
+// bag is read with Get by the specifications.
+describe("builtins5", () => {
+  const NAMES = ["keys", "groups", "has", "init", "access", "metadata", "addInitializer", "fieldInits", "fieldExtra"];
+  test("Object.groupBy and Map.groupBy", () => {
+    const o = clean(() => Object.groupBy([1, 2, 3], (x) => (x % 2 ? "odd" : "even")), NAMES);
+    expect([o.odd, o.even, Object.getPrototypeOf(o.odd) === Array.prototype]).toEqual([[1, 3], [2], true]);
+    expect(clean(() => Map.groupBy([1, 2, 3], (x) => x % 2).get(1), NAMES)).toEqual([1, 3]);
+  });
+  test("Promise.allKeyed and Promise.allSettledKeyed", async () => {
+    const all = clean(() => Promise.allKeyed({ __proto__: null, a: 1, b: Promise.resolve(2) }), NAMES);
+    const settled = clean(() => Promise.allSettledKeyed({ __proto__: null, a: 1 }), NAMES);
+    expect({ ...(await all) }).toEqual({ a: 1, b: 2 });
+    expect((await settled).a.value).toBe(1);
+  });
+  test("decorators", () => {
+    // (the test's own notes as text: its own list stores would reach the index traps)
+    let seen = "";
+    const C = clean(() => {
+      const note = (value, context) => { seen += Object.keys(context.access).join() + ";"; };
+      class C { @note accessor x = 1; @note field = 2; @note method() {} @note set s(v) {} }
+      return C;
+    }, NAMES);
+    expect(seen).toBe("get,set,has;get,set,has;get,has;set,has;");
+    expect(new C().x).toBe(1);
+  });
+  test("__lookupGetter__ and __lookupSetter__ of a data property", () => {
+    expect(clean(() => ({ a: 1 }).__lookupGetter__("a"), NAMES)).toBe(undefined);
+    expect(clean(() => ({ a: 1 }).__lookupSetter__("a"), NAMES)).toBe(undefined);
+  });
+});
+
+describe("disposal", () => {
+  test("a using block's capability list", () => {
+    let log = "";
+    clean(() => {
+      using a = { [Symbol.dispose]() { log += "a"; } };
+      using b = null;
+      using c = { [Symbol.dispose]() { log += "c"; } };
+    });
+    expect(log).toBe("ca");
+  });
+});
+
+describe("csv and tsv", () => {
+  const NAMES = ["a", "b", "c", "fields", "pos", "consumed", "quoted", "row", "column", "values", "read", "done",
+    "error", "delimiter", "headers", "skipEmptyLines"];
+  test("records, rows and options", () => {
+    const opts = (o) => ({ __proto__: null, ...o });
+    expect(clean(() => CSV.parse("a,b\n1,2\n3,4", opts({})), NAMES)).toEqual([{ a: "1", b: "2" }, { a: "3", b: "4" }]);
+    expect(clean(() => CSV.parse("a,b\n1,2", opts({}), (k, v) => v + "!"), NAMES)).toEqual([{ a: "1!", b: "2!" }]);
+    expect(clean(() => CSV.parse("1,2", opts({ headers: false })), NAMES)).toEqual([["1", "2"]]);
+    expect(clean(() => CSV.parse("1,2", opts({ headers: false }), (j, v) => v), NAMES)).toEqual([["1", "2"]]);
+    expect(clean(() => CSV.parseChunk("a\n1\n2", opts({}), 0, 4), NAMES).values).toEqual([{ a: "1" }]);
+    expect(clean(() => CSV.stringify([{ a: 1, b: 2 }], opts({}), (k, v) => v), NAMES)).toBe("a,b\n1,2");
+    expect(clean(() => CSV.stringify([[1, 2]], opts({ headers: false }), (j, v) => v), NAMES)).toBe("1,2");
+    expect(clean(() => TSV.parse("a\tb\n1\t2", opts({})), NAMES)).toEqual([{ a: "1", b: "2" }]);
+    const record = clean(() => CSV.parse("a\n1", opts({})), NAMES)[0];
+    expect(Object.getPrototypeOf(record) === Object.prototype).toBe(true);
+    // a column is a field as CreateDataProperty makes it, as JSON.parse keeps a "__proto__" key
+    const special = CSV.parse("__proto__,a\nx,1")[0];
+    expect([Object.getOwnPropertyNames(special), Object.getPrototypeOf(special) === Object.prototype]).toEqual([["__proto__", "a"], true]);
+  });
+});
+
+describe("json5", () => {
+  const NAMES = ["lineNumber", "columnNumber", "source"];
+  test("a parse error's position", () => {
+    const r = withPrototypeAdditions(() => JSON5.parse("{a:"), NAMES);
+    expect(r.threw).toBe(true);
+    expect([r.error.lineNumber, r.error.columnNumber]).toEqual([1, 4]);
+    expect(r.hits).toEqual([]);
+  });
+  test("a reviver's context", () => {
+    let sources = "";
+    clean(() => JSON5.parse("[1, 'x']", (k, v, context) => { sources += (Object.hasOwn(context, "source") ? context.source : "-") + ";"; return v; }), NAMES);
+    expect(sources).toBe("1;'x';-;");
+  });
+});
+
+describe("semver", () => {
+  const NAMES = ["options", "loose", "includePrerelease", "rtl", "raw", "version", "major", "minor", "patch",
+    "prerelease", "build", "operator", "semver", "value", "range", "set"];
+  test("SemVer, Comparator and Range objects", () => {
+    expect(clean(() => semver.parse("1.2.3-beta.1").prerelease, NAMES)).toEqual(["beta", 1]);
+    expect(clean(() => new semver.SemVer("1.2.3").inc("minor").version, NAMES)).toBe("1.3.0");
+    expect(clean(() => new semver.Comparator(">=1.0.0").operator, NAMES)).toBe(">=");
+    expect(clean(() => new semver.Range(">=1.0.0 <2.0.0").set.length, NAMES)).toBe(1);
+  });
+});
+
+describe("intl", () => {
+  test("a locale's repeated keyword", () => {
+    expect(clean(() => new Intl.Locale("en-u-ca-buddhist-ca-gregory").calendar, ["dup"])).toBe("buddhist");
+  });
+  test("a lunisolar month's parts", () => {
+    const f = new Intl.DateTimeFormat("zh-u-ca-chinese", { __proto__: null, month: "numeric", timeZone: "UTC" });
+    expect(typeof clean(() => f.format(0))).toBe("string");
+  });
+});
+
+describe("fetch", () => {
+  test("the init dictionaries of Response.error and Response.redirect", () => {
+    const NAMES = ["status", "statusText", "headers"];
+    expect(clean(() => Response.error().type, NAMES)).toBe("error");
+    expect(clean(() => Response.redirect("https://example.com/", 301).status, NAMES)).toBe(301);
+    expect(clean(() => new Response("x").clone().status, NAMES)).toBe(200);
+  });
+});
+
+describe("goccia:ast", () => {
+  test("a parse without tokens", () => {
+    expect(clean(() => "tokens" in parse("1", { __proto__: null }), ["tokens"])).toBe(false);
+  });
+});
+
+describe("the preludes' own lists", () => {
+  test("regexp, url and iterator results", () => {
+    expect(clean(() => "a,b,c".split(/,/))).toEqual(["a", "b", "c"]);
+    expect(clean(() => "abab".match(/b/g))).toEqual(["b", "b"]);
+    expect(clean(() => "aXbX".replace(/X/g, (m, i) => i))).toBe("a1b3");
+    expect(clean(() => [..."ab".matchAll(/./g)].length)).toBe(2);
+    expect(clean(() => new URLSearchParams("b=2&a=1").toString())).toBe("b=2&a=1");
+    expect(clean(() => { const p = new URLSearchParams("b=2&a=1"); p.sort(); return p.toString(); })).toBe("a=1&b=2");
+    expect(clean(() => Iterator.zip([[1, 2], [3, 4]]).toArray())).toEqual([[1, 3], [2, 4]]);
+    expect(clean(() => Math.sumPrecise([1, 2, 3]))).toBe(6);
+  });
 });

@@ -45,7 +45,9 @@
     const slash = lastSlash(path), dot = StringPrototypeLastIndexOf(path, '.');
     return dot > slash ? StringPrototypeToLowerCase(StringPrototypeSlice(path, dot)) : '';
   };
-  const FORMAT_NAMES = { '.json': 'JSON', '.json5': 'JSON5', '.jsonc': 'JSON5', '.jsonl': 'JSONL', '.csv': 'CSV',
+  // looked up by any extension a format exists for: no prototype, so an extension it lacks finds nothing a script
+  // put on Object.prototype
+  const FORMAT_NAMES = { __proto__: null, '.json': 'JSON', '.json5': 'JSON5', '.jsonc': 'JSON5', '.jsonl': 'JSONL', '.csv': 'CSV',
     '.tsv': 'TSV', '.yaml': 'YAML', '.yml': 'YAML', '.toml': 'TOML' };
   let hasFileVirtualModules = false;
   shared.findHostModule = (key) => {
@@ -116,7 +118,7 @@
       if (c !== '\r') out += c;
       else {
         out += '\n';
-        if (text[i + 1] === '\n') i++;
+        if (i + 1 < text.length && text[i + 1] === '\n') i++;
       }
     }
     return out;

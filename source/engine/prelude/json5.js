@@ -37,8 +37,9 @@
       if (text[i] === '\n') { line++; column = 1; } else column++;
     }
     const e = new SyntaxError(`JSON5: ${message} at ${line}:${column}`);
-    e.lineNumber = line;
-    e.columnNumber = column;
+    // defined, as an assignment would reach a setter a script put on Error.prototype or Object.prototype
+    defineProperty(e, 'lineNumber', { __proto__: null, value: line, writable: true, enumerable: true, configurable: true });
+    defineProperty(e, 'columnNumber', { __proto__: null, value: column, writable: true, enumerable: true, configurable: true });
     return e;
   }
   function describe(c) {
@@ -51,16 +52,19 @@
   function parseText(text, wantSources) {
     let pos = 0;
     const sources = [];   // the source text of each primitive, in the order a reviver walk visits them
-    const peek = () => text[pos];
-    const fail = (what) => { throw syntaxError(what !== undefined ? what : `invalid ${describe(text[pos])}`, text, pos); };
+    // the code unit at i, undefined past the end (a string's index there is looked up on String.prototype and
+    // Object.prototype, where a script may have put one)
+    const at = (i) => (i < text.length ? text[i] : undefined);
+    const peek = () => at(pos);
+    const fail = (what) => { throw syntaxError(what !== undefined ? what : `invalid ${describe(at(pos))}`, text, pos); };
 
     function skipSpace() {
       for (;;) {
-        const c = text[pos];
+        const c = at(pos);
         if (c === undefined) return;
         if (c === '/') {
-          const d = text[pos + 1];
-          if (d === '/') { pos += 2; while (pos < text.length && !RegExpTest(/[\n\r\u2028\u2029]/, text[pos])) pos++; continue; }
+          const d = at(pos + 1);
+          if (d === '/') { pos += 2; while (pos < text.length && !RegExpTest(/[\n\r\u2028\u2029]/, at(pos))) pos++; continue; }
           if (d === '*') {
             const end = StringPrototypeIndexOf(text, '*/', pos + 2);
             if (end < 0) { pos = text.length; fail('invalid end of input'); }
@@ -77,7 +81,7 @@
     function hexDigits(count) {
       let v = 0;
       for (let i = 0; i < count; i++) {
-        const c = text[pos];
+        const c = at(pos);
         if (c === undefined || !RegExpTest(/[0-9a-fA-F]/, c)) fail();
         v = v * 16 + parseInt(c, 16);
         pos++;
@@ -86,7 +90,7 @@
     }
     function escape() {
       // after the backslash
-      const c = text[pos];
+      const c = at(pos);
       if (c === undefined) fail();
       pos++;
       switch (c) {
@@ -97,23 +101,23 @@
         case 't': return '\t';
         case 'v': return '\v';
         case '0':
-          if (RegExpTest(/[0-9]/, text[pos] || '')) { pos--; fail(); }
+          if (RegExpTest(/[0-9]/, at(pos) || '')) { pos--; fail(); }
           return '\0';
         case 'x': return fromCharCode(hexDigits(2));
         case 'u': return fromCharCode(hexDigits(4));
         case '\n': case '\u2028': case '\u2029': return '';
-        case '\r': if (text[pos] === '\n') pos++; return '';
+        case '\r': if (at(pos) === '\n') pos++; return '';
       }
       if (RegExpTest(/[1-9]/, c)) { pos--; fail(); }
       return c;
     }
     function string() {
-      const quote = text[pos];
+      const quote = at(pos);
       const start = pos;
       pos++;
       let s = '';
       for (;;) {
-        const c = text[pos];
+        const c = at(pos);
         if (c === undefined) fail();
         if (c === quote) { pos++; break; }
         if (c === '\\') { pos++; s += escape(); continue; }
@@ -128,9 +132,9 @@
       let first = true;
       for (;;) {
         let ch;
-        const c = text[pos];
+        const c = at(pos);
         if (c === '\\') {
-          if (text[pos + 1] !== 'u') { pos++; fail(); }
+          if (at(pos + 1) !== 'u') { pos++; fail(); }
           pos += 2;
           ch = fromCharCode(hexDigits(4));
         } else {
@@ -149,33 +153,33 @@
     function word(w, value) {
       if (StringPrototypeStartsWith(text, w, pos)) { pos += w.length; return value; }
       // the first character that differs
-      for (let i = 0; i < w.length; i++) if (text[pos + i] !== w[i]) { pos += i; break; }
+      for (let i = 0; i < w.length; i++) if (at(pos + i) !== w[i]) { pos += i; break; }
       return fail();
     }
     function number() {
       const start = pos;
       let sign = 1;
-      if (text[pos] === '+' || text[pos] === '-') { if (text[pos] === '-') sign = -1; pos++; }
-      const c = text[pos];
+      if (at(pos) === '+' || at(pos) === '-') { if (at(pos) === '-') sign = -1; pos++; }
+      const c = at(pos);
       if (c === 'I') return { value: sign * word('Infinity', Infinity), source: StringPrototypeSlice(text, start, pos) };
       if (c === 'N') { word('NaN', NaN); return { value: NaN, source: StringPrototypeSlice(text, start, pos) }; }
-      if (c === '0' && (text[pos + 1] === 'x' || text[pos + 1] === 'X')) {
+      if (c === '0' && (at(pos + 1) === 'x' || at(pos + 1) === 'X')) {
         pos += 2;
         const h = pos;
-        while (RegExpTest(/[0-9a-fA-F]/, text[pos] || '')) pos++;
+        while (RegExpTest(/[0-9a-fA-F]/, at(pos) || '')) pos++;
         if (pos === h) fail();
         return { value: sign * Number('0x' + StringPrototypeSlice(text, h, pos)), source: StringPrototypeSlice(text, start, pos) };
       }
-      const digits = () => { const d = pos; while (RegExpTest(/[0-9]/, text[pos] || '')) pos++; return pos - d; };
+      const digits = () => { const d = pos; while (RegExpTest(/[0-9]/, at(pos) || '')) pos++; return pos - d; };
       let intDigits = 0;
       if (c === '0') { pos++; intDigits = 1; }
       else if (RegExpTest(/[1-9]/, c || '')) intDigits = digits();
       let fracDigits = 0;
-      if (text[pos] === '.') { pos++; fracDigits = digits(); }
+      if (at(pos) === '.') { pos++; fracDigits = digits(); }
       if (intDigits === 0 && fracDigits === 0) fail();
-      if (text[pos] === 'e' || text[pos] === 'E') {
+      if (at(pos) === 'e' || at(pos) === 'E') {
         pos++;
-        if (text[pos] === '+' || text[pos] === '-') pos++;
+        if (at(pos) === '+' || at(pos) === '-') pos++;
         if (digits() === 0) fail();
       }
       const raw = StringPrototypeSlice(text, start, pos);
@@ -183,33 +187,33 @@
     }
     function value() {
       skipSpace();
-      const c = text[pos];
+      const c = at(pos);
       if (c === undefined) fail('invalid end of input');
       if (c === '{') {
         pos++;
         const o = {};
         skipSpace();
-        if (text[pos] === '}') { pos++; return o; }
+        if (at(pos) === '}') { pos++; return o; }
         for (;;) {
           skipSpace();
-          if (text[pos] === undefined) fail('invalid end of input');
+          if (at(pos) === undefined) fail('invalid end of input');
           let key;
-          if (text[pos] === '"' || text[pos] === "'") key = string().value;
+          if (at(pos) === '"' || at(pos) === "'") key = string().value;
           else key = identifierName();
           skipSpace();
-          if (text[pos] !== ':') { if (text[pos] === undefined) fail('invalid end of input'); fail(); }
+          if (at(pos) !== ':') { if (at(pos) === undefined) fail('invalid end of input'); fail(); }
           pos++;
           const v = value();
           defineProperty(o, key, { __proto__: null, value: v, writable: true, enumerable: true, configurable: true });
           skipSpace();
-          if (text[pos] === ',') {
+          if (at(pos) === ',') {
             pos++;
             skipSpace();
-            if (text[pos] === '}') { pos++; return o; }
+            if (at(pos) === '}') { pos++; return o; }
             continue;
           }
-          if (text[pos] === '}') { pos++; return o; }
-          if (text[pos] === undefined) fail('invalid end of input');
+          if (at(pos) === '}') { pos++; return o; }
+          if (at(pos) === undefined) fail('invalid end of input');
           fail();
         }
       }
@@ -217,18 +221,18 @@
         pos++;
         const a = [];
         skipSpace();
-        if (text[pos] === ']') { pos++; return a; }
+        if (at(pos) === ']') { pos++; return a; }
         for (;;) {
           append(a, value());
           skipSpace();
-          if (text[pos] === ',') {
+          if (at(pos) === ',') {
             pos++;
             skipSpace();
-            if (text[pos] === ']') { pos++; return a; }
+            if (at(pos) === ']') { pos++; return a; }
             continue;
           }
-          if (text[pos] === ']') { pos++; return a; }
-          if (text[pos] === undefined) fail('invalid end of input');
+          if (at(pos) === ']') { pos++; return a; }
+          if (at(pos) === undefined) fail('invalid end of input');
           fail();
         }
       }
@@ -272,8 +276,8 @@
         }
         return apply(reviver, holder, [key, v, {}]);
       }
-      const context = {};
-      if (next < sources.length) context.source = sources[next++];
+      // source defined by the literal (CreateDataProperty), not assigned
+      const context = next < sources.length ? { source: sources[next++] } : {};
       return apply(reviver, holder, [key, v, context]);
     };
     return internalize({ '': result }, '');
@@ -334,7 +338,7 @@
       for (let i = 0; i < s.length; i++) {
         const c = s[i];
         if (c === "'" || c === '"') { quotes[c]++; product += c; continue; }
-        if (c === '\0' && RegExpTest(/[0-9]/, s[i + 1] || '')) { product += '\\x00'; continue; }
+        if (c === '\0' && i + 1 < s.length && RegExpTest(/[0-9]/, s[i + 1])) { product += '\\x00'; continue; }
         if (replacements[c] !== undefined) { product += replacements[c]; continue; }
         if (c < ' ') { product += '\\x' + StringPrototypePadStart(StringPrototypeToUpperCase(NumberPrototypeToString(StringPrototypeCharCodeAt(c, 0), 16)), 2, '0'); continue; }
         product += c;

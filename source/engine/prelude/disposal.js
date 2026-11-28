@@ -76,6 +76,8 @@
   // Object.prototype
   function capList() { return setProto([], null); }
   function add(cap, v, async) {
+    // a using block's list is the array the compiler made (opNewArr): it loses its prototype before its first store
+    if (cap.length === 0) setProto(cap, null);
     if (v === null || v === undefined) {
       if (async) { var n = cap.length; cap[n] = undefined; cap[n + 1] = undefined; cap[n + 2] = true; }
       return;

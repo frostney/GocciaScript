@@ -9,6 +9,7 @@
   // what the functions below call, captured before any script runs: a script that replaces a prototype method or a
   // global does not reach into the host's built-ins
   const ObjectCreate = Object.create, ObjectKeys = Object.keys, getOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
+  const ObjectHasOwn = Object.hasOwn;
   const ArrayIsArray = Array.isArray, JSONParse = JSON.parse, ReflectApply = Reflect.apply;
   const StringCtor = String, NumberCtor = Number, TypeErrorCtor = TypeError, ErrorCtor = Error;
   const uncurryThis = Function.prototype.bind.bind(Function.prototype.call);
@@ -95,7 +96,8 @@
         result.source = raw.source;
         result.comments = rebuild(raw.comments, false);
         result.root = rebuild(raw.root, false);
-        if (raw.tokens !== undefined) result.tokens = rebuild(raw.tokens, true);
+        // the report lists tokens only when asked (an absent field must not find one a script put on Object.prototype)
+        if (ObjectHasOwn(raw, 'tokens')) result.tokens = rebuild(raw.tokens, true);
         return result;
       }
     }.parse;

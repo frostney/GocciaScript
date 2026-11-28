@@ -16,6 +16,11 @@
   var BigIntCtor = BigInt, SymbolCtor = Symbol, SymbolKeyFor = Symbol.keyFor, ToObjectCtor = Object;
   var MathMin = Math.min, MathFloor = Math.floor, MathCeil = Math.ceil;
   var ObjectGetOwnPropertySymbols = Object.getOwnPropertySymbols, ObjectKeys = Object.keys, ObjectSetPrototypeOf = Object.setPrototypeOf;
+  var ArrayPrototype = Array.prototype;
+  // a list without a prototype, filled by index stores (as fast as push; an index accessor a script adds to
+  // Array.prototype or Object.prototype never sees them), and the array a script receives once it is filled
+  function newList() { return ObjectSetPrototypeOf([], null); }
+  function listToArray(list) { return ObjectSetPrototypeOf(list, ArrayPrototype); }
   // a prototype method as a function of its receiver and arguments, as apply(strSlice, s, [a, b]) calls one, without
   // the arguments array
   var uncurryThis = Function.prototype.bind.bind(Function.prototype.call);
@@ -113,7 +118,7 @@
   function groupBy(items, callback, property) {
     if (items === undefined || items === null) throw new TypeErr("groupBy called on null or undefined");
     if (!isCallable(callback)) throw new TypeErr("groupBy: the callback is not a function");
-    var keys = [], groups = [];
+    var keys = newList(), groups = newList();
     var m = getMethod(items, SymIterator);
     if (m === undefined) throw new TypeErr("groupBy: items is not iterable");
     var it = apply(m, items, []);
@@ -134,10 +139,12 @@
       }
       var found = -1;
       for (var i = 0; i < keys.length; i++) if (keys[i] === key || (key !== key && keys[i] !== keys[i])) { found = i; break; }
-      if (found < 0) { keys[keys.length] = key; groups[groups.length] = [value]; }
+      if (found < 0) { var g0 = newList(); g0[0] = value; keys[keys.length] = key; groups[groups.length] = g0; }
       else { var g = groups[found]; g[g.length] = value; }
     }
-    return { keys: keys, groups: groups };
+    // each group a script receives as an array (CreateArrayFromList)
+    for (var j = 0; j < groups.length; j++) listToArray(groups[j]);
+    return { __proto__: null, keys: keys, groups: groups };
   }
   function toPropertyKey(v) { var s = { [v]: 0 }, syms = ObjectGetOwnPropertySymbols(s); return syms.length ? syms[0] : ObjectKeys(s)[0]; }
   var statics = {
@@ -403,7 +410,7 @@
     }
     try {
       var allKeys = ownKeys(promises);
-      var keys = [], values = [], remaining = { n: 1 }, index = 0;
+      var keys = newList(), values = newList(), remaining = { n: 1 }, index = 0;
       for (var i = 0; i < allKeys.length; i++) {
         var key = allKeys[i];
         var desc = getOwnPD(promises, key);
@@ -957,6 +964,9 @@
   };
   def(Object, "fromEntries", objectStatics.fromEntries);
   def(Object, "hasOwn", objectStatics.hasOwn);
+  // an accessor descriptor's get or set, undefined for a data descriptor (which has no such own field: reading it
+  // would find one a script put on Object.prototype)
+  function accessorHalf(d, k) { return apply(hasOwnProp, d, [k]) ? d[k] : undefined; }
   var legacyAccessors = {
     __defineGetter__(k, f) {
       if (this === undefined || this === null) throw new TypeErr("Object.prototype.__defineGetter__ called on null or undefined");
@@ -973,12 +983,12 @@
     __lookupGetter__(k) {
       if (this === undefined || this === null) throw new TypeErr("Object.prototype.__lookupGetter__ called on null or undefined");
       var o = ToObj(this), key = ownKeys({ [k]: 0 })[0];
-      for (; o !== null; o = getProto(o)) { var d = getOwnDesc(o, key); if (d) return d.get; }
+      for (; o !== null; o = getProto(o)) { var d = getOwnDesc(o, key); if (d) return accessorHalf(d, "get"); }
     },
     __lookupSetter__(k) {
       if (this === undefined || this === null) throw new TypeErr("Object.prototype.__lookupSetter__ called on null or undefined");
       var o = ToObj(this), key = ownKeys({ [k]: 0 })[0];
-      for (; o !== null; o = getProto(o)) { var d = getOwnDesc(o, key); if (d) return d.set; }
+      for (; o !== null; o = getProto(o)) { var d = getOwnDesc(o, key); if (d) return accessorHalf(d, "set"); }
     }
   };
   def(Object.prototype, "__defineGetter__", legacyAccessors.__defineGetter__);
@@ -1225,8 +1235,10 @@
     // a name from a computed key (a symbol's description in brackets)
     // the symbol's [[Description]] through the captured getter (SetFunctionName, 10.2.9)
     if (typeof name === "symbol") { var desc = apply(symDescription, name, []); name = desc === undefined ? "" : "[" + desc + "]"; }
-    return { cls: cls, orig: cls, proto: cls.prototype, name: name, meta: create(pm), fieldInits: [], fieldExtra: [],
-      instInits: [], staticInits: [], classInits: [] };
+    // the lists have no prototype: an element's list is read and filled by its index (listAt, decField), which must
+    // not reach an index accessor a script put on Array.prototype or Object.prototype
+    return { cls: cls, orig: cls, proto: cls.prototype, name: name, meta: create(pm), fieldInits: newList(),
+      fieldExtra: newList(), instInits: newList(), staticInits: newList(), classInits: newList() };
   }
   // a context's addInitializer: adds to list until its decorator has returned
   function makeAddInitializer(state, list) {
@@ -1238,7 +1250,7 @@
       }
     }.addInitializer;
   }
-  function listAt(lists, i) { var l = lists[i]; if (l === undefined) { l = []; lists[i] = l; } return l; }
+  function listAt(lists, i) { var l = lists[i]; if (l === undefined) { l = newList(); lists[i] = l; } return l; }
   function runAll(list, self) { for (var i = 0; i < list.length; i++) apply(list[i], self, []); }
   var RETURN_MESSAGES = { method: "Method decorator must return a function or undefined",
     getter: "Getter decorator must return a function or undefined",
@@ -1255,10 +1267,10 @@
       set(o, v) { if (isPrivate) privSet(o, pn, v); else o[key] = v; },
       has(o) { return isPrivate ? privHas(o, pn) : key in o; }
     };
-    var access = {};
-    if (kind !== "setter") access.get = acc.get;
-    if (kind === "setter" || fieldLike) access.set = acc.set;
-    access.has = acc.has;
+    // its get, set and has defined by the literal (CreateDataPropertyOrThrow): an assignment would reach a setter a
+    // script put on Object.prototype
+    var access = kind === "setter" ? { set: acc.set, has: acc.has }
+      : fieldLike ? { get: acc.get, set: acc.set, has: acc.has } : { get: acc.get, has: acc.has };
     var state = { done: false };
     var list = fieldLike ? listAt(sess.fieldExtra, idx) : isStatic ? sess.staticInits : sess.instInits;
     var ctx = { kind: kind, name: key, static: isStatic, private: isPrivate, access: access, metadata: sess.meta,
