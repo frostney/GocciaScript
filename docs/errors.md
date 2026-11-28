@@ -5,8 +5,8 @@
 ## Executive Summary
 
 - **Error types** -- `Error`, `TypeError`, `ReferenceError`, `RangeError`, `SyntaxError`, `URIError`, `AggregateError`, `SuppressedError`, plus the uncatchable resource ceilings `TimeoutError` (`--timeout`), `InstructionLimitError` (`--max-instructions`) and `MemoryLimitError` (`--max-memory`)
-- **`--max-memory` refuses at the next safe point** -- a full collection that leaves more live than the limit makes the next back edge or call throw a **catchable** `RangeError`, so a script can drop what it holds and go on; eight refusals in a row that free nothing end the run with the **uncatchable** `MemoryLimitError`. An explicit reservation that does not fit, such as an `ArrayBuffer`'s bytes, is a `RangeError` at once ([ADR 0185](adr/0185-g2-refuses-memory-at-the-next-safe-point.md))
-- **Engine-integrity faults** -- Not an error type at all: an access violation or another Pascal exception inside the engine is never turned into a JavaScript error; it unwinds past every `catch` to the host, because a script cannot meaningfully continue on top of one. See [ADR 0109](adr/0109-engine-integrity-faults-are-uncatchable.md)
+- **`--max-memory` refuses at the next safe point** -- a full collection that leaves more live than the limit makes the next back edge or call throw a **catchable** `RangeError`, so a script can drop what it holds and go on; eight refusals in a row that free nothing end the run with the **uncatchable** `MemoryLimitError`. An explicit reservation that does not fit, such as an `ArrayBuffer`'s bytes, an array's elements or a built string, is a `RangeError` at once ([ADR 0185](adr/0185-g2-refuses-memory-at-the-next-safe-point.md), [ADR 0202](adr/0202-the-memory-limit-counts-keys-and-shapes-and-refuses-sized-allocations-first.md))
+- **Engine-integrity faults** -- Not an error type at all: an access violation, a failed internal assertion or another engine fault is never turned into a JavaScript error; it unwinds past every `catch` to the host, because a script cannot meaningfully continue on top of one, and the application stops with an `Engine fault:` diagnostic and exit code `70`. See [ADR 0109](adr/0109-engine-integrity-faults-are-uncatchable.md) and [ADR 0201](adr/0201-every-application-stops-on-an-engine-fault.md)
 - **Parser errors** -- Displayed with source context, a caret pointing to the exact column, and optional suggestion text (e.g., "Use 'let' or 'const' instead")
 - **Runtime errors** -- Carry `name`, `message`, `stack`, and optional `cause`; catchable with `try`/`catch`/`finally`. A promise left rejected with no handler is reported as an uncaught error and fails the run
 - **Sandbox filesystem errors** -- Use real `Error` objects with Node-shaped `code`, `errno`, `path`, `syscall`, and optional `dest` metadata
@@ -40,12 +40,14 @@ catchable `RangeError` (`Allocation failed: GC heap size exceeds the configured
 memory limit`), thrown at the next back edge or call after the full collection
 that found the heap over the limit; only when the script keeps holding the
 memory does the run end with `MemoryLimitError`. An explicit reservation that
-cannot fit, such as an `ArrayBuffer`'s bytes, throws its `RangeError` at once.
+cannot fit, such as an `ArrayBuffer`'s bytes, an array's elements or a built
+string, throws its `RangeError` at once, with the same suggestion.
 
-`TGocciaEngine` has no abort handle, so another thread cannot stop a run. The one
-host stop is a capability audit sink that cannot record a decision: the run
-ends past every handler (`gaHostAbort`), and GocciaRunner's JSON report names
-it `EGocciaCapabilityAuditDeliveryError`.
+Another thread stops a run through the handle `TGocciaEngine.CaptureAbortHandle`
+returns ([Aborting a Run from Another Thread](embedding.md#aborting-a-run-from-another-thread)):
+the run ends past every handler with `gaHostAbort`. A capability audit sink that
+cannot record a decision ends the run the same way, and GocciaRunner's JSON
+report names that case `EGocciaCapabilityAuditDeliveryError`.
 
 One more class of failure is uncatchable, for a stronger reason and without
 appearing in the table at all: an **engine-integrity fault** -- a virtual call
@@ -56,6 +58,9 @@ past every `catch` to the host instead of becoming an `Error` object. A refused
 allocation is deliberately *not* one of them: it leaves the heap intact, so
 catching it and retrying with less remains valid. [ADR
 0109](adr/0109-engine-integrity-faults-are-uncatchable.md) records the decision.
+Every application stops on one with the `Engine fault:` diagnostic and exit
+code `70` ([ADR 0201](adr/0201-every-application-stops-on-an-engine-fault.md),
+[CLI conventions](contributing/cli-conventions.md#exit-codes)).
 `TGocciaEngine.Run` catches no Pascal exception, so one raised inside the engine
 reaches the host as itself, and the process should not resume the engine.
 
@@ -317,6 +322,9 @@ An engine without a module content provider (`TGocciaEngine.Bare`, which
 `import()` rejects with it and source can catch it, and a static import — which
 no `try`/`catch` in the importing module can wrap — fails the run with the same
 error value.
+Modules the embedder registers on the engine, [native](embedding.md#native-modules)
+or [provided](embedding.md#provided-modules), are not retrieved through it and
+still load.
 
 Loading a module is resolution followed by retrieval, and only retrieval reaches
 the provider. A specifier the resolver rejects fails first, and that is a

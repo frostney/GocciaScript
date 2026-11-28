@@ -56,10 +56,42 @@ procedure DataDesc(var D: TPropDesc; V: TValue; W, E, C: Boolean);
 function SameValueV(A, B: TValue): Boolean;
 procedure InitObjModel;
 
+{ whether no object on O's prototype chain can have the integer key K without its atom existing (see the
+  implementation): a lookup of K then finds nothing, and none makes K's atom }
+function IdxAbsent(O: TValue; K: Int64): Boolean;
+
 implementation
 
 uses
   SysUtils, Math, Goccia.Instructions, Goccia.VM, Goccia.Typed;
+
+{ whether no object on O's prototype chain can have the integer key K without its atom existing: each keeps its
+  keys in its shape (no exotic index handling, and no dense elements, or an ordinary array's that end before K),
+  and shapes hold atoms only. A lookup of an index no atom names then finds nothing, and no atom is made for it: an
+  array-like with a huge length, or a sparse array's holes, would otherwise intern one permanent atom per index it
+  visits }
+function IdxAbsent(O: TValue; K: Int64): Boolean;
+var P: PObj; Depth: Integer;
+begin
+  Result := False;
+  if IntAtomIfExists(K) <> nil then Exit;
+  Depth := 0;
+  while IsObject(O) do
+  begin
+    P := ObjOf(O);
+    if P^.OKind = okArray then
+    begin
+      if (P^.Elements <> nil) and (K < P^.Elements^.Len) then Exit;
+    end
+    else if (P^.Elements <> nil) or not (P^.OKind in [0, okFunction, okNative, okBound, okError, okBoolean, okNumber,
+       okMap, okSet, okIterator, okGenerator]) or ((P^.Hdr.Flags and cfEmulatesUndefined) <> 0) then Exit;
+    Inc(Depth);
+    if Depth > 64 then Exit;
+    O := P^.Shape^.Proto;
+  end;
+  Result := True;
+end;
+
 
 threadvar
   AtomEnumerable, AtomConfigurable, AtomWritable, AtomGet, AtomSet: PStr;
@@ -479,7 +511,12 @@ begin
       Exit(True);
     end;
   end;
-  ArraySetLengthAny(P, NewLen);
+  { the reservation can collect: O read back from its root }
+  PushRoot(O);
+  if not ArraySetLengthReserved(O, NewLen) then begin PopRoots(1); Exit(False); end;
+  O := RootAt(TempTop - 1);
+  PopRoots(1);
+  P := ObjOf(O);
   if D.HasWritable and not D.Writable then P^.OFlags := P^.OFlags or ofLenReadOnly or ofElemGuard;
   Result := True;
 end;
@@ -543,7 +580,7 @@ begin
 end;
 
 function DefineOwnPropertyV(O: TValue; Key: PStr; const DIn: TPropDesc; var Ok: Boolean): Boolean;
-var P: PObj; U: PUpval; Cur, M, D: TPropDesc; Found, Mapped: Boolean; Idx, MappedIdx: Int64; Ext: Boolean; Dbl: Double;
+var P: PObj; Cur, M, D: TPropDesc; Found, Mapped: Boolean; Idx, MappedIdx: Int64; Ext: Boolean; Dbl: Double;
 begin
   D := DIn;
   Ok := False;
@@ -615,7 +652,15 @@ begin
     D.Value := Cur.Value;
   end;
   if not Compatible(Ext, D, Found, Cur) then begin PopRoots(1); Exit(True); end;
-  if Mapped and DIn.HasValue and not ArgsMapCheck(P, MappedIdx, D.Value) then begin PopRoots(1); Exit(False); end;
+  { strict-types: a value given to a typed var's property of the global object }
+  if DIn.HasValue and not GlobalTypeOK(P, Key, D.Value) then begin PopRoots(1); Exit(False); end;
+  { a value given goes to the parameter too, checked against its strict type before anything changes (nothing
+    between here and the property's store runs code or fails) }
+  if Mapped and DIn.HasValue and not ArgsMapStore(P, ArgsMapCell(P, Key, MappedIdx), MappedIdx, D.Value) then
+  begin
+    PopRoots(1);
+    Exit(False);
+  end;
   if (P^.OKind = okStringObj) and Found and not Cur.Configurable then
   begin
     { a String object's characters and length are immutable: Compatible held, nothing changes }
@@ -629,8 +674,6 @@ begin
   if Mapped then
   begin
     P := ObjOf(RootAt(TempTop - 4));
-    U := ArgsMapCell(P, Key, MappedIdx);
-    if DIn.HasValue then ArgsMapSet(U, RootAt(TempTop - 3));
     if IsAccessorDesc(DIn) or (DIn.HasWritable and not DIn.Writable) then ArgsUnmap(P, MappedIdx);
   end;
   PopRoots(4);
@@ -725,6 +768,7 @@ begin
   N := ArrayLen(ObjOf(RootAt(TempTop - 2)));   { Keys moved if the allocation above collected }
   for I := 0 to N - 1 do
   begin
+    if not PollInterrupt then begin PopRoots(2); Exit(False); end;
     KV := ObjOf(RootAt(TempTop - 2))^.Elements^.Data[I];
     if IsString(KV) then ArrayPush(ObjOf(RootAt(TempTop - 1)), KV);
   end;
@@ -846,13 +890,15 @@ var Keys, Syms: TValue; I, N: Integer; A: PObj;
 begin
   if ObjOf(O)^.OKind = okProxy then Exit(ProxyOwnKeys(O, Res));
   PushRoot(O);
-  Keys := OwnKeys(ObjOf(O), False);
+  if not OwnKeys(ObjOf(O), False, Keys) then begin PopRoots(1); Exit(False); end;
   PushRoot(Keys);
   { the symbol keys after the strings }
   A := ObjOf(RootAt(TempTop - 2));
   for I := 0 to A^.Shape^.Count - 1 do
     if (A^.Shape^.Keys[I]^.Hdr.Extra and kfSymbol) <> 0 then
     begin
+      if not PollInterrupt then begin PopRoots(2); Exit(False); end;
+      A := ObjOf(RootAt(TempTop - 2));
       Syms := KeyToValue(A^.Shape^.Keys[I]);
       ArrayPush(ObjOf(RootAt(TempTop - 1)), Syms);
       A := ObjOf(RootAt(TempTop - 2));
@@ -881,6 +927,7 @@ begin
   N := ArrayLen(ObjOf(Keys));
   for I := 0 to N - 1 do
   begin
+    if not PollInterrupt then begin PopRoots(3); Exit(False); end;
     K := KeyOf(ObjOf(RootAt(TempTop - 1))^.Elements^.Data[I]);
     if not GetOwnPropertyV(RootAt(TempTop - 2), K, D, Found) then begin PopRoots(3); Exit(False); end;
     if not Found or not D.Enumerable then Continue;
@@ -908,6 +955,7 @@ begin
   N := ArrayLen(ObjOf(Keys));
   for I := 0 to N - 1 do
   begin
+    if not PollInterrupt then begin PopRoots(4); Exit(False); end;
     K := KeyOf(ObjOf(RootAt(TempTop - 1))^.Elements^.Data[I]);
     Skip := False;
     for J := 0 to ArrayLen(ObjOf(RootAt(TempTop - 4))) - 1 do
@@ -945,6 +993,10 @@ begin
   N := ArrayLen(ObjOf(Keys));
   for I := 0 to N - 1 do
   begin
+    { each attribute change on a dictionary object makes a shape and allocates no cell: the collection their charges
+      ask for runs here, where O and its keys are rooted }
+    HeapChargeCollect;
+    if not PollInterrupt then begin PopRoots(2); Exit(False); end;
     K := KeyOf(ObjOf(RootAt(TempTop - 1))^.Elements^.Data[I]);
     EmptyDesc(D);
     D.HasConfigurable := True; D.Configurable := False;
@@ -974,6 +1026,7 @@ begin
   N := ArrayLen(ObjOf(Keys));
   for I := 0 to N - 1 do
   begin
+    if not PollInterrupt then begin PopRoots(2); Exit(False); end;
     K := KeyOf(ObjOf(RootAt(TempTop - 1))^.Elements^.Data[I]);
     if not GetOwnPropertyV(RootAt(TempTop - 2), K, Cur, Found) then begin PopRoots(2); Exit(False); end;
     if not Found then Continue;
@@ -1049,15 +1102,13 @@ function SetWithReceiver(O: TValue; Key: PStr; V, Receiver: TValue; var Ok: Bool
 var D, Ex: TPropDesc; Found, FoundEx: Boolean; P, R: TValue; ND: TPropDesc; Idx: Int64; U: PUpval;
 begin
   if ObjOf(O)^.OKind = okProxy then Exit(ProxySetOM(O, Key, V, Receiver, Ok));
+  { strict-types: a typed var's property of a global object as its own receiver, a setter's value included }
+  if (O = Receiver) and not GlobalTypeOK(ObjOf(O), Key, V) then Exit(False);
   { 10.4.4.4 a mapped arguments object as its own receiver: a mapped index's parameter too }
   if (ObjOf(O)^.OKind = okArgumentsOrd) and (O = Receiver) then
   begin
     U := ArgsMapCell(ObjOf(O), Key, Idx);
-    if U <> nil then
-    begin
-      if not ArgsMapCheck(ObjOf(O), Idx, V) then Exit(False);
-      ArgsMapSet(U, V);
-    end;
+    if (U <> nil) and not ArgsMapStore(ObjOf(O), U, Idx, V) then Exit(False);
   end;
   { 10.4.6.9 a namespace's [[Set]]: false }
   if ObjOf(O)^.OKind = okModuleNS then begin Ok := False; Exit(True); end;
@@ -1115,6 +1166,9 @@ begin
     Exit;
   end;
   if not IsCallable(D.Set_) then begin PopRoots(3); Exit(True); end;
+  { strict-types: the setter of a typed var's accessor on a global object takes only a value of the var's type,
+    whatever the receiver (a proxy forwarding to the global object, an object inheriting from it) }
+  if not GlobalTypeOK(ObjOf(RootAt(TempTop - 3)), Key, RootAt(TempTop - 2)) then begin PopRoots(3); Exit(False); end;
   V := RootAt(TempTop - 2);
   Result := CallValue(D.Set_, RootAt(TempTop - 1), @V, 1, R);
   Ok := Result;
@@ -1198,6 +1252,7 @@ begin
   J := 0;
   for I := 0 to N - 1 do
   begin
+    if not PollInterrupt then begin PopRoots(3 + J * 3); Exit; end;
     K := KeyOf(ObjOf(RootAt(Base + 2))^.Elements^.Data[I]);
     if not GetOwnPropertyV(RootAt(Base + 1), K, Cur, Found) then begin PopRoots(3 + J * 3); Exit; end;
     if not Found or not Cur.Enumerable then Continue;
@@ -1209,6 +1264,7 @@ begin
   end;
   for I := 0 to J - 1 do
   begin
+    if not PollInterrupt then begin PopRoots(3 + J * 3); Exit; end;
     Descs[I].Value := RootAt(TempTop - (J - I) * 3);
     Descs[I].Get := RootAt(TempTop - (J - I) * 3 + 1);
     Descs[I].Set_ := RootAt(TempTop - (J - I) * 3 + 2);
@@ -1255,6 +1311,7 @@ begin
   N := ArrayLen(ObjOf(RootAt(TempTop - 2)));   { Keys moved if the allocation above collected }
   for I := 0 to N - 1 do
   begin
+    if not PollInterrupt then begin PopRoots(3); Exit(False); end;
     K := KeyOf(ObjOf(RootAt(TempTop - 2))^.Elements^.Data[I]);
     if not GetOwnPropertyV(RootAt(TempTop - 3), K, D, Found) then begin PopRoots(3); Exit(False); end;
     if not Found then Continue;
@@ -1600,18 +1657,21 @@ end;
 function EnumerableOwn(O: TValue; Kind: Integer; var Res: TValue): Boolean;
 var Keys, V, KV, E: TValue; I, N: Integer; K: PStr; D: TPropDesc; Found: Boolean;
 begin
-  if not (ObjOf(O)^.OKind in [okProxy, okModuleNS]) and (Kind = 0) then begin Res := OwnKeys(ObjOf(O), True); Exit(True); end;
+  if not (ObjOf(O)^.OKind in [okProxy, okModuleNS]) and (Kind = 0) then Exit(OwnKeys(ObjOf(O), True, Res));
   PushRoot(O);
   if ObjOf(O)^.OKind = okProxy then
   begin
     if not OwnPropertyKeysV(O, Keys) then begin PopRoots(1); Exit(False); end;
   end
-  else Keys := OwnKeys(ObjOf(O), True);
+  else if not OwnKeys(ObjOf(O), True, Keys) then begin PopRoots(1); Exit(False); end;
   PushRoot(Keys);
   PushRoot(MkPtr(NewArray(0, 8)));
   N := ArrayLen(ObjOf(RootAt(TempTop - 2)));   { Keys moved if the allocation above collected }
+  { a key's value and its entry are made with no call or back edge in between: each polls the run's limits, so a
+    String object's millions of characters end at a deadline or a memory refusal like a script loop }
   for I := 0 to N - 1 do
   begin
+    if not PollInterrupt then begin PopRoots(3); Exit(False); end;
     KV := ObjOf(RootAt(TempTop - 2))^.Elements^.Data[I];
     if not IsString(KV) then Continue;
     K := KeyOf(KV);
@@ -1697,13 +1757,14 @@ var O, Keys, KV: TValue; I, N: Integer; Sym: Boolean;
 begin
   if not ToObjectV(Arg(Args, Argc, 1), O) then Exit(False);
   Sym := NativeData = 1;
-  if (ObjOf(O)^.OKind <> okProxy) and not Sym then begin Res := OwnKeys(ObjOf(O), False); Exit(True); end;
+  if (ObjOf(O)^.OKind <> okProxy) and not Sym then Exit(OwnKeys(ObjOf(O), False, Res));
   if not OwnPropertyKeysV(O, Keys) then Exit(False);
   PushRoot(Keys);
   PushRoot(MkPtr(NewArray(0, 4)));
   N := ArrayLen(ObjOf(RootAt(TempTop - 2)));   { Keys moved if the allocation above collected }
   for I := 0 to N - 1 do
   begin
+    if not PollInterrupt then begin PopRoots(2); Exit(False); end;
     KV := ObjOf(RootAt(TempTop - 2))^.Elements^.Data[I];
     if IsString(KV) <> Sym then ArrayPush(ObjOf(RootAt(TempTop - 1)), KV);
   end;
@@ -1728,6 +1789,7 @@ begin
     N := ArrayLen(ObjOf(Keys));
     for J := 0 to N - 1 do
     begin
+      if not PollInterrupt then begin PopRoots(3); Exit(False); end;
       K := KeyOf(ObjOf(RootAt(TempTop - 1))^.Elements^.Data[J]);
       if not GetOwnPropertyV(RootAt(TempTop - 2), K, D, Found) then begin PopRoots(3); Exit(False); end;
       if not Found or not D.Enumerable then Continue;
@@ -1844,7 +1906,9 @@ begin
     Def(RootAt(TempTop - 1), 'deleteProperty', Reflect_DeleteProperty2, 2);
     Def(RootAt(TempTop - 1), 'has', Reflect_Has2, 2);
     Def(RootAt(TempTop - 1), 'ownKeys', Reflect_OwnKeys2, 1);
-    DefineOwn(RootAt(TempTop - 1), SymKey(SymToStringTagW), StrFromUnicode('Reflect'), pfConfigurable);
+    PushRoot(StrFromUnicode('Reflect'));
+    DefineOwn(RootAt(TempTop - 2), SymKey(SymToStringTagW), RootAt(TempTop - 1), pfConfigurable);
+    PopRoots(1);
     PopRoots(1);
   end;
 end;

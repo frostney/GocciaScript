@@ -58,10 +58,15 @@ function FinishScriptImports(const EntryPath: UnicodeString; Evaluation: TValue)
 type
   { a host's modules: for a request key, try only the host registry when FilePath is empty and only the
     file at FilePath otherwise. 1 with Exp an array of the module's export names and values, interleaved (a
-    synthetic module, evaluated at once), 2 with Exp the module's JavaScript source text, 0 when the host
-    has no such module (a file is then read as JavaScript), -1 with an error pending. A SourceOnly lookup
-    asks for source text for a typed import and must not initialize a native factory. }
+    synthetic module, evaluated at once), 2 with Exp the module's JavaScript source text, 3 with the module's
+    bytecode file handed over through SetHostModuleArtifact (loaded and checked as an imported .gbc file is), 0
+    when the host has no such module (a file is then read as JavaScript), -1 with an error pending. A SourceOnly
+    lookup asks for source text for a typed import and must not initialize a native factory or ask a provider. }
   THostModuleHook = function(const Key, FilePath: UnicodeString; SourceOnly: Boolean; var Exp: TValue): Integer;
+const
+  { THostModuleHook's answer of a bytecode file (SetHostModuleArtifact) }
+  HOST_MODULE_BYTECODE = 3;
+type
   THostModuleKeyHook = function(const Key: UnicodeString): Boolean;
 
   { a host's resolution of a specifier imported by Referrer: 1 with Resolved the request key (a host module's key or
@@ -70,6 +75,11 @@ type
   THostResolveHook = function(const Spec, Referrer: UnicodeString; out Resolved, RealPath: UnicodeString;
     out VirtualKey: Boolean): Integer;
 
+{ the bytecode file a host module hook answers with (its result 3), taken by the load that called the hook }
+procedure SetHostModuleArtifact(const Bytes: RawByteString);
+{ instead of the bytes: why the host refused the answer before handing it over (the load records it as the file's
+  error, as it records a file that fails verification) }
+procedure SetHostModuleArtifactRefusal(const Reason: UnicodeString);
 { this thread's host module hook (nil: none) }
 procedure SetHostModuleHook(Hook: THostModuleHook; KeyHook: THostModuleKeyHook = nil;
   NoSourceHook: THostModuleKeyHook = nil; SupportsFileFormats: Boolean = False);
@@ -92,6 +102,8 @@ procedure SetProvidedSource(const Path, Source: UnicodeString);
 { GocciaScript's experimental JavaScript module source objects (--experimental-js-module-source): a source text
   module's source phase import gives one }
 procedure SetJSModuleSources(On: Boolean);
+{ the setting in force, for a caller that sets the engine's own for a while and puts this one back }
+function JSModuleSourcesEnabled: Boolean;
 { this thread's module records so far: a mark ModuleSourcePathSince counts from }
 { heap snapshots (Goccia.HeapSnapshot): module record I's path and compiled code (nil for a host, JSON or source-phase
   record); False past the last }
@@ -101,6 +113,9 @@ function ModuleTemplateAt(I: Integer; out Path: UnicodeString; out T: PFuncTempl
   pending }
 function LoadModuleTemplate(const Path: UnicodeString; out T: PFuncTemplate; out Hash: QWord): Boolean;
 function ModuleCount: Integer;
+{ the records made since Mark that did not finish evaluating, superseded: the next request for one loads it again
+  (a load an abort cut short, which is not the module's own failure) }
+procedure SupersedeFailedModulesFrom(Mark: Integer);
 { the file eligible for a code frame at Path, if a guest module loaded after Mark records came from it }
 function ModuleSourcePathSince(const Path: UnicodeString; Mark: Integer): UnicodeString;
 { the entry's first module record (ModuleCount when the run starts): the records before it are the host's, and a
@@ -109,14 +124,21 @@ procedure SetEntryModuleMark(Mark: Integer);
 { the provided entry's completion value (a host's --print): Wanted compiles it to keep the value, which
   EntryCompletion returns once it ran (undefined before) }
 procedure SetEntryCompletionWanted(Wanted: Boolean);
-{ the import declaration a static import failed to load at (the innermost importer's), for a host's diagnostic;
-  False when no import failed since ClearLoadFailure }
-procedure ClearLoadFailure;
-function LoadFailure(out Path: UnicodeString; out Line, Column: Integer): Boolean;
-{ the first imported module of the run that did not parse: its path, the error's name, line, column and suggestion;
-  False when none failed (the host reports it where it is, as GocciaRunner does) }
-function ModuleParseFailure(out Path, Name: UnicodeString; out Line, Column: Integer;
-  out Suggestion: UnicodeString): Boolean;
+type
+  { what a module load failure's error records about it (DescribeLoadFailure) }
+  TModuleLoadFailure = record
+    Parse: Boolean;          { an imported module that did not parse: Name, Path, Line, Column and Suggestion are its }
+    Path: UnicodeString;     { otherwise the import declaration that did not load (the innermost importer's) }
+    Line, Column: Integer;
+    Name, Suggestion: UnicodeString;
+    Resolved: UnicodeString; { the path a missing module resolved to, '' when none }
+  end;
+{ what the module loader recorded on V, the error a module load failed with, for a host's diagnostic: False for any
+  other value. The record goes with the error, so a failure the script caught locates nothing else. }
+function DescribeLoadFailure(V: TValue; out Failure: TModuleLoadFailure): Boolean;
+var
+  { the host's resolution candidate (Goccia.HostAPI's TakeResolveCandidate), taken when a load failure is recorded }
+  TakeLoadFailureResolved: function: UnicodeString = nil;
 { the static import whose specifier the host is resolving now (while a module links): the importing module's path
   and the declaration's line and column; False otherwise }
 function ImportSiteNow(out Path: UnicodeString; out Line, Column: Integer): Boolean;
@@ -153,6 +175,8 @@ type
   TArtifactCheck = function(const A: TGocciaArtifact; var Err: UnicodeString): Boolean of object;
 { this thread's bytecode check (nil: every valid bytecode module is accepted) }
 procedure SetArtifactCheck(Check: TArtifactCheck);
+{ the check in force, for a caller that installs its own for a while and puts this one back }
+function CurrentArtifactCheck: TArtifactCheck;
 { the module record a bytecode file at GbcPath loads as: its directory and name with the extension of the source
   it was compiled from (a .js file for none), so an import of the source and one of the file share it }
 function ArtifactModulePath(const GbcPath, SourcePath: UnicodeString): UnicodeString;
@@ -174,7 +198,8 @@ implementation
 
 uses
   SysUtils, Classes, Generics.Collections, FileUtils, Goccia.Error.Messages, Goccia.Error.Suggestions, Goccia.VM,
-  Goccia.Compiler, Goccia.Eval, Goccia.FileExtensions, Goccia.Promise, Goccia.ThreadCleanupRegistry, TextEncoding;
+  Goccia.Weak,
+  Goccia.Compiler, Goccia.Eval, Goccia.FileExtensions, Goccia.Promise, Goccia.ThreadCleanupRegistry, TextEncoding, Goccia.EngineFault;
 
 
 const
@@ -259,6 +284,8 @@ threadvar
   JSModSources: TValue;
   JSModSourceProto: TValue;
   JSModSourceKey: PStr;
+  { the engine's table of module load failure records, keyed by each failure's error (RecordLoadFailure) }
+  LoadFailureTable: TValue;
   JSModuleSourcesOn: Boolean;
   { the evaluation promise of the entry RunModuleFile ran last }
   EntryEvalPromise: TValue;
@@ -387,6 +414,16 @@ begin
   {$POP}
 end;
 
+{ SourceHashOf's FNV-1a over a bytecode file's bytes }
+function BytesHashOf(const B: RawByteString): QWord;
+var I: Integer;
+begin
+  {$PUSH}{$OVERFLOWCHECKS OFF}{$RANGECHECKS OFF}
+  Result := 14695981039346656037;
+  for I := 1 to Length(B) do Result := (Result xor Ord(B[I])) * 1099511628211;
+  {$POP}
+end;
+
 procedure SetFileReadHook(Hook: TFileReadHook);
 begin
   FileRead := Hook;
@@ -450,6 +487,7 @@ begin
   except
     on E: Exception do
     begin
+      if IsEngineFault(E) then raise;
       B := '';
       ThrowError('Error', UnicodeString(UTF8Decode(E.Message)));
       ContentRefused := True;
@@ -492,6 +530,32 @@ begin
     end;
   end;
   Result := True;
+end;
+
+threadvar
+  { the bytecode file the host module hook answered with (SetHostModuleArtifact), until LoadModule takes it }
+  HostModuleArtifact: RawByteString;
+  HostModuleArtifactRefusal: UnicodeString;
+
+procedure SetHostModuleArtifact(const Bytes: RawByteString);
+begin
+  HostModuleArtifact := Bytes;
+  HostModuleArtifactRefusal := '';
+end;
+
+procedure SetHostModuleArtifactRefusal(const Reason: UnicodeString);
+begin
+  HostModuleArtifact := '';
+  HostModuleArtifactRefusal := Reason;
+end;
+
+{ the bytecode file the hook answered with, or the reason it was refused; the hand-over is cleared }
+function TakeHostModuleArtifact(out Refusal: UnicodeString): RawByteString;
+begin
+  Result := HostModuleArtifact;
+  Refusal := HostModuleArtifactRefusal;
+  HostModuleArtifact := '';
+  HostModuleArtifactRefusal := '';
 end;
 
 procedure SetHostModuleHook(Hook: THostModuleHook; KeyHook, NoSourceHook: THostModuleKeyHook;
@@ -569,11 +633,6 @@ end;
 
 threadvar
   ProvidedPath, ProvidedSrc: UnicodeString;
-  LoadFailPath: UnicodeString;
-  { the first imported module that did not parse (ModuleParseFailure) }
-  ParseFailPath, ParseFailName, ParseFailSuggestion: UnicodeString;
-  ParseFailLine, ParseFailColumn: Integer;
-  LoadFailLine, LoadFailColumn: Integer;
   { ImportSiteNow }
   SitePath: UnicodeString;
   SiteLine, SiteColumn: Integer;
@@ -582,31 +641,83 @@ threadvar
   Completion: TValue;
   CompletionRootedGen: Integer;
 
-procedure ClearLoadFailure;
+{ the engine's table of load failure records: an ephemeron table (Goccia.Weak) keyed by each failure's error. The
+  record stays beside its error, not on it, so the error's own properties (what a heap snapshot keeps) are unchanged,
+  a caught error is not kept alive, and no other value can reach the record through a prototype or a proxy }
+function LoadFailureTableCall(Fn: TNativeFn; Key, Value: TValue; Argc: Integer; out Res: TValue): Boolean;
+var A: array[0..3] of TValue;
 begin
-  ParseFailPath := '';
-  LoadFailPath := '';
-  LoadFailLine := 0;
-  LoadFailColumn := 0;
+  A[0] := VUndefined;
+  A[1] := LoadFailureTable;
+  A[2] := Key;
+  A[3] := Value;
+  Result := Fn(@A[0], Argc, Res);
 end;
 
-function ModuleParseFailure(out Path, Name: UnicodeString; out Line, Column: Integer;
-  out Suggestion: UnicodeString): Boolean;
+{ V's record of a load failure, '' when it has none }
+function LoadFailureRecord(V: TValue): UnicodeString;
+var R: TValue;
 begin
-  Path := ParseFailPath;
-  Name := ParseFailName;
-  Line := ParseFailLine;
-  Column := ParseFailColumn;
-  Suggestion := ParseFailSuggestion;
-  Result := Path <> '';
+  Result := '';
+  if not IsObject(LoadFailureTable) or not IsObject(V) then Exit;
+  if LoadFailureTableCall(@TableGetNative, V, VUndefined, 2, R) and IsString(R) then Result := StrToUnicode(StrOf(R));
 end;
 
-function LoadFailure(out Path: UnicodeString; out Line, Column: Integer): Boolean;
+{ a field of a record: its length, a colon, then the text, so any path round-trips }
+function RecordField(const Text: UnicodeString): UnicodeString;
 begin
-  Path := LoadFailPath;
-  Line := LoadFailLine;
-  Column := LoadFailColumn;
-  Result := Path <> '';
+  Result := IntToStr(Length(Text)) + ':' + Text;
+end;
+
+{ the next field of Text from At (advanced past it); False when Text is not a record }
+function NextRecordField(const Text: UnicodeString; var At: Integer; out Field: UnicodeString): Boolean;
+var Colon, Len: Integer;
+begin
+  Result := False;
+  Field := '';
+  Colon := At;
+  while (Colon <= Length(Text)) and (Text[Colon] <> ':') do Inc(Colon);
+  if (Colon > Length(Text)) or not TryStrToInt(string(Copy(Text, At, Colon - At)), Len) or (Len < 0) or
+     (Colon + Len > Length(Text)) then Exit;
+  Field := Copy(Text, Colon + 1, Len);
+  At := Colon + 1 + Len;
+  Result := True;
+end;
+
+{ records a load failure for the pending error, when it is an object without one: the innermost failure's stays }
+procedure RecordLoadFailure(Parse: Boolean; const Path: UnicodeString; Line, Column: Integer;
+  const Name, Suggestion: UnicodeString);
+var Resolved, Text: UnicodeString; R: TValue;
+begin
+  if not IsObject(LoadFailureTable) or not IsObject(Pending) or (LoadFailureRecord(Pending) <> '') then Exit;
+  Resolved := '';
+  if not Parse and Assigned(TakeLoadFailureResolved) then Resolved := TakeLoadFailureResolved();
+  Text := RecordField(BoolToStr(Parse, '1', '0')) + RecordField(Path) + RecordField(IntToStr(Line)) +
+    RecordField(IntToStr(Column)) + RecordField(Name) + RecordField(Suggestion) + RecordField(Resolved);
+  { the text allocated and rooted first: Pending is read after it, so a moving collection cannot leave it stale }
+  PushRoot(StrFromUnicode(Text));
+  LoadFailureTableCall(@TableSetNative, Pending, RootAt(TempTop - 1), 3, R);
+  PopRoots(1);
+end;
+
+function DescribeLoadFailure(V: TValue; out Failure: TModuleLoadFailure): Boolean;
+var Text, Kind, LineText, ColumnText: UnicodeString; At: Integer;
+begin
+  Failure := Default(TModuleLoadFailure);
+  Text := LoadFailureRecord(V);
+  At := 1;
+  Result := (Text <> '') and NextRecordField(Text, At, Kind) and NextRecordField(Text, At, Failure.Path) and
+    NextRecordField(Text, At, LineText) and NextRecordField(Text, At, ColumnText) and
+    NextRecordField(Text, At, Failure.Name) and NextRecordField(Text, At, Failure.Suggestion) and
+    NextRecordField(Text, At, Failure.Resolved);
+  if not Result then
+  begin
+    Failure := Default(TModuleLoadFailure);
+    Exit;
+  end;
+  Failure.Parse := Kind = '1';
+  Failure.Line := StrToIntDef(LineText, 0);
+  Failure.Column := StrToIntDef(ColumnText, 0);
 end;
 
 function ImportSiteNow(out Path: UnicodeString; out Line, Column: Integer): Boolean;
@@ -895,6 +1006,11 @@ begin
   ArtifactCheck := Check;
 end;
 
+function CurrentArtifactCheck: TArtifactCheck;
+begin
+  Result := ArtifactCheck;
+end;
+
 function ArtifactModulePath(const GbcPath, SourcePath: UnicodeString): UnicodeString;
 var Ext: UnicodeString;
 begin
@@ -992,6 +1108,8 @@ begin
     SourceOnly := not EvaluatedRequest(M, M.Info.Requests[I]);
     SourcePhaseRequest := SourceOnly;
     try
+      { a candidate path an earlier resolution left (a caught import()'s) is not this request's }
+      if Assigned(TakeLoadFailureResolved) then TakeLoadFailureResolved();
       Resolved := ResolveRequest(M.Info.Requests[I], M.Address.ReferrerPath);
     finally
       SitePath := '';
@@ -1004,12 +1122,8 @@ begin
     end;
     if not LoadModule(Resolved, D) then
     begin
-      if (LoadFailPath = '') and (I <= High(M.Info.RequestLines)) and (M.Info.RequestLines[I] > 0) then
-      begin
-        LoadFailPath := Path;
-        LoadFailLine := M.Info.RequestLines[I];
-        LoadFailColumn := M.Info.RequestColumns[I];
-      end;
+      if (I <= High(M.Info.RequestLines)) and (M.Info.RequestLines[I] > 0) then
+        RecordLoadFailure(False, Path, M.Info.RequestLines[I], M.Info.RequestColumns[I], '', '');
       M.RequestsState := 0;
       Exit(False);
     end;
@@ -1022,19 +1136,22 @@ end;
 { a module record keyed Key made from the bytecode file bytes B (read from From): read, verified, checked
   against the run's profile (ArtifactCheck), then its requests loaded }
 function LoadArtifactRecord(const Address: TModuleAddress; const From: UnicodeString; const B: RawByteString;
-  var M: TModRec): Boolean;
+  var M: TModRec; const Refusal: UnicodeString = ''): Boolean;
 var A: TGocciaArtifact; Err: UnicodeString;
 begin
+  A := Default(TGocciaArtifact);
   M := TModRec.Create;
   M.Address := Address;
   M.Id := Mods.Count;
   M.HostOwned := HostLoading;
   M.HasModified := False;
-  M.Hash := 0;
+  { the file's own bytes identify its code, as a source module's text does (a heap snapshot's restore compares them) }
+  M.Hash := BytesHashOf(B);
   Mods.Add(M);
   SetRoot(M, rError, VUndefined);
-  Err := '';
-  if LoadArtifact(PByte(B), Length(B), Address.Path, M.Id + 1, A, Err) then
+  Err := Refusal;
+  { a refused answer is recorded as the file's error, as a file that fails verification is }
+  if (Refusal = '') and LoadArtifact(PByte(B), Length(B), Address.Path, M.Id + 1, A, Err) then
   begin
     if A.Info = nil then
     begin
@@ -1109,8 +1226,8 @@ end;
 
 function LoadModule(const Address: TModuleAddress; var M: TModRec;
   const CompanionSource: UnicodeString): Boolean;
-var Path, Src, Err, ErrName, Prov: UnicodeString; I: Integer; V: TValue; Compiled, FromFile: Boolean;
-  Modified: TDateTime;
+var Path, Src, Err, ErrName, Prov, Refusal: UnicodeString; I: Integer; V: TValue; Compiled, FromFile: Boolean;
+  Modified: TDateTime; Bytes: RawByteString;
 begin
   Path := Address.Path;
   if (Length(Path) >= 2) and (Path[1] = #0) and (Path[2] = #1) then
@@ -1181,6 +1298,12 @@ begin
     case I of
       1: Exit(MakeHostModule(Address, V, M));
       2: Src := StrToUnicode(StrOf(V));
+      { a bytecode file under the host's key: one record, checked against the run's profile like an imported .gbc }
+      HOST_MODULE_BYTECODE:
+        begin
+          Bytes := TakeHostModuleArtifact(Refusal);
+          Exit(LoadArtifactRecord(Address, Path, Bytes, M, Refusal));
+        end;
       -1: Exit(False);
     end;
     if (I = 0) and Address.VirtualKey then Exit(ModuleReadFailed(Path));
@@ -1208,15 +1331,9 @@ begin
   if not Compiled then
   begin
     M.Errored := True;
-    if (ParseFailPath = '') and (ParseErrorLine > 0) then
-    begin
-      ParseFailPath := DiagnosticSource(M);
-      ParseFailName := ErrName;
-      ParseFailLine := ParseErrorLine;
-      ParseFailColumn := ParseErrorColumn;
-      ParseFailSuggestion := ParseErrorSuggestion;
-    end;
     ThrowError(ErrName, Err);
+    if ParseErrorLine > 0 then
+      RecordLoadFailure(True, DiagnosticSource(M), ParseErrorLine, ParseErrorColumn, ErrName, ParseErrorSuggestion);
     SetRoot(M, rError, Pending);
     Exit(False);
   end;
@@ -1425,13 +1542,19 @@ end;
 
 { ---- 16.2.1.5.2 Link ---- }
 
-procedure CollectGraph(M: TModRec; L: TList<TModRec>);
+{ the graph's records not linked yet, in L; False when one of them is still loading its imports (RequestsState 1: a
+  load a host callback started while an import of that record was being supplied), whose dependency slots are not
+  all filled yet }
+function CollectGraph(M: TModRec; L: TList<TModRec>): Boolean;
 var D: TModRec;
 begin
+  Result := True;
   if (M.Status <> msNew) or (L.IndexOf(M) >= 0) then Exit;
   M.Status := msLinking;
   L.Add(M);
-  for D in M.Deps do CollectGraph(D, L);
+  if M.RequestsState = 1 then Exit(False);
+  for D in M.Deps do
+    if (D = nil) or not CollectGraph(D, L) then Exit(False);
 end;
 
 function LinkFail(L: TList<TModRec>): Boolean;
@@ -1463,7 +1586,11 @@ var L: TList<TModRec>; M: TModRec; I, J: Integer; Clo, Gen, Tbl: TValue; R: TRes
 begin
   L := TList<TModRec>.Create;
   try
-    CollectGraph(Root, L);
+    if not CollectGraph(Root, L) then
+    begin
+      ThrowTypeError('A module of the graph of ' + DiagnosticSource(Root) + ' is still loading its imports');
+      Exit(LinkFail(L));
+    end;
     { every module's InitializeEnvironment start: its table, then its function run to its first suspension }
     for M in L do
     begin
@@ -2314,8 +2441,7 @@ begin
     begin
       if not IsObject(W) then begin ThrowTypeError('The ''with'' option of import() must be an object'); PopRoots(1); Exit(Reject); end;
       PushRoot(W);
-      Keys := OwnKeys(ObjOf(W), True);
-      if OwnKeysFailed then begin OwnKeysFailed := False; PopRoots(2); Exit(Reject); end;
+      if not OwnKeys(ObjOf(W), True, Keys) then begin PopRoots(2); Exit(Reject); end;
       PushRoot(Keys);
       N := ArrayLen(ObjOf(Keys));
       for I := 0 to N - 1 do
@@ -2527,6 +2653,59 @@ begin
   if Mods = nil then Result := 0 else Result := Mods.Count;
 end;
 
+procedure SupersedeFailedModulesFrom(Mark: Integer);
+var I: Integer; M, D: TModRec; Changed: Boolean; Fresh: TList<TModRec>; WasSuperseded: array of Boolean;
+begin
+  if Mods = nil then Exit;
+  if Mark < 0 then Mark := 0;
+  if Mark > Mods.Count then Mark := Mods.Count;
+  SetLength(WasSuperseded, Mods.Count - Mark);
+  for I := Mark to Mods.Count - 1 do WasSuperseded[I - Mark] := Mods[I].Superseded;
+  for I := Mark to Mods.Count - 1 do
+  begin
+    M := Mods[I];
+    { msLinked: linked but never started (an import.defer namespace nobody read), so it stays as a loaded one does }
+    if M.Errored or not (M.Status in [msNew, msLinked, msEvaluated]) or ((M.Status = msNew) and (M.RequestsState = 1))
+    then M.Superseded := True;
+  end;
+  { what this call superseded, and what follows from it until neither rule adds a record: a record only loaded (a
+    source phase import's) or linked and never started ran nothing, so it stays, and with it the identity of its
+    source, unless a record it links went; a cycle member that finished but waits on a cycle root that went (an async
+    cycle the abort left) goes too.
+    A root superseded before, by a file that changed (ADR 0139), keeps its members. }
+  Fresh := TList<TModRec>.Create;
+  try
+    for I := Mark to Mods.Count - 1 do
+      if Mods[I].Superseded and not WasSuperseded[I - Mark] then Fresh.Add(Mods[I]);
+    repeat
+      Changed := False;
+      for I := 0 to Mods.Count - 1 do
+      begin
+        M := Mods[I];
+        if M.Superseded then Continue;
+        if (M.CycleRoot <> nil) and Fresh.Contains(M.CycleRoot) then M.Superseded := True
+        else if M.Status in [msNew, msLinked] then
+          { a record this recovery superseded: one an ordinary reload superseded before (a changed file) is not the
+            abort's. An older record counts too: the cancelled run may have linked its requests anew (a source phase
+            import that failed earlier for a missing dependency) }
+          for D in M.Deps do
+            if (D <> nil) and Fresh.Contains(D) then
+            begin
+              M.Superseded := True;
+              Break;
+            end;
+        if M.Superseded then
+        begin
+          Fresh.Add(M);
+          Changed := True;
+        end;
+      end;
+    until not Changed;
+  finally
+    Fresh.Free;
+  end;
+end;
+
 function ModuleSourcePathSince(const Path: UnicodeString; Mark: Integer): UnicodeString;
 var M: TModRec;
 begin
@@ -2549,13 +2728,20 @@ end;
 
 function HasModuleSource(M: TModRec): Boolean;
 begin
-  { the host's source module, and with experimental JavaScript module sources every source text module }
-  Result := Assigned(M) and ((M.Address.Path = HostSourceSpecifier) or (JSModuleSourcesOn and (M.Tpl <> nil)));
+  { the host's source module, and with experimental JavaScript module sources every source text module except a host
+    module that has none (a native or provided module, even once an evaluation request loaded it) }
+  Result := Assigned(M) and ((M.Address.Path = HostSourceSpecifier) or
+    (JSModuleSourcesOn and (M.Tpl <> nil) and not NativeModuleHasNoSource(M.Address)));
 end;
 
 procedure SetJSModuleSources(On: Boolean);
 begin
   JSModuleSourcesOn := On;
+end;
+
+function JSModuleSourcesEnabled: Boolean;
+begin
+  Result := JSModuleSourcesOn;
 end;
 
 procedure ModulesDone;
@@ -2582,6 +2768,10 @@ begin
   EntryEvalPromise := VUndefined;
   AddRoot(@ResolveErrorV);
   ResolveErrorV := VUndefined;
+  { a valid root before the allocation below: the slot still holds an earlier engine's table on this thread }
+  LoadFailureTable := VUndefined;
+  AddRoot(@LoadFailureTable);
+  if not TableNewNative(nil, 0, LoadFailureTable) then LoadFailureTable := VUndefined;
   AddRoot(@JSModSources);
   JSModSources := MkPtr(NewArray(0, 0));
   AddRoot(@PendingImports);
@@ -2601,10 +2791,6 @@ begin
   ImportStacks := nil;
   ProvidedPath := '';
   ProvidedSrc := '';
-  LoadFailPath := '';
-  ParseFailPath := '';
-  ParseFailName := '';
-  ParseFailSuggestion := '';
   SitePath := '';
   ProvidedArtifactPath := '';
   ProvidedArtifactRealPath := '';

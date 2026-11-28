@@ -95,6 +95,7 @@ type
     procedure TestVerifyOnLoad;
     procedure TestTransportPinsHostAndRefusesPrivateRanges;
     procedure TestTransportRefusesOtherURLs;
+    procedure TestTransportWaitsNoLongerThanTheRunDeadline;
     {$IFDEF UNIX}
     procedure TestRefusesSymlinkedCacheDirectory;
     procedure TestRefusesPlantedSymlinkInCache;
@@ -166,6 +167,29 @@ begin
   Result.StatusCode := 200;
 end;
 
+{ The timeout the HTTP transport gives its request under ADeadline; False
+  in ASent when it refused to send one. }
+function RequestTimeout(const ADeadline: QWord; out ASent: Boolean): Integer;
+var
+  Transport: TCapturingHTTPTransport;
+begin
+  Transport := TCapturingHTTPTransport.Create;
+  try
+    Transport.Deadline := ADeadline;
+    try
+      Transport.Get('https://raw.githubusercontent.com/o/r/' + COMMIT +
+        '/x.ts', GITHUB_RAW_HOST, PROVIDER_MAX_ARTIFACT_BYTES);
+    except
+      on EGocciaProviderTransportError do
+        ;
+    end;
+    ASent := Transport.FSent;
+    Result := Transport.FTimeout;
+  finally
+    Transport.Free;
+  end;
+end;
+
 { TPackageStoreTests }
 
 procedure TPackageStoreTests.SetupTests;
@@ -187,6 +211,8 @@ begin
     TestTransportPinsHostAndRefusesPrivateRanges);
   Test('The HTTP transport refuses URLs on another host or scheme',
     TestTransportRefusesOtherURLs);
+  Test('The HTTP transport waits no longer than the run deadline',
+    TestTransportWaitsNoLongerThanTheRunDeadline);
   {$IFDEF UNIX}
   Test('A symbolic-link .goccia directory is refused',
     TestRefusesSymlinkedCacheDirectory);
@@ -652,6 +678,46 @@ begin
       Reason)).ToBe(False);
     Expect<Boolean>(Transport.FPolicy.HostCheck(GITHUB_RAW_HOST, 80, '',
       Reason)).ToBe(False);
+  finally
+    Transport.Free;
+  end;
+end;
+
+procedure TPackageStoreTests.TestTransportWaitsNoLongerThanTheRunDeadline;
+var
+  Sent: Boolean;
+  Store: TGocciaProviderPackageStore;
+  Timeout: Integer;
+  Transport: TCapturingHTTPTransport;
+begin
+  { No run deadline: the request's own bound. }
+  Expect<Integer>(RequestTimeout(0, Sent))
+    .ToBe(PROVIDER_REQUEST_TIMEOUT_MILLISECONDS);
+  Expect<Boolean>(Sent).ToBe(True);
+  { A deadline sooner than the bound is the request's timeout. }
+  Timeout := RequestTimeout(GetTickCount64 + 250, Sent);
+  Expect<Boolean>(Sent).ToBe(True);
+  Expect<Boolean>((Timeout > 0) and (Timeout <= 250)).ToBe(True);
+  { A later one leaves the bound in force. }
+  Expect<Integer>(RequestTimeout(GetTickCount64 +
+    PROVIDER_REQUEST_TIMEOUT_MILLISECONDS * 2, Sent))
+    .ToBe(PROVIDER_REQUEST_TIMEOUT_MILLISECONDS);
+  { Once it has passed, no request starts: a package's later files are not
+    fetched for a run that has ended. }
+  RequestTimeout(GetTickCount64, Sent);
+  Expect<Boolean>(Sent).ToBe(False);
+  RequestTimeout(1, Sent);
+  Expect<Boolean>(Sent).ToBe(False);
+  { The store's deadline is its transport's. }
+  Transport := TCapturingHTTPTransport.Create;
+  try
+    Store := TGocciaProviderPackageStore.Create(Transport, False);
+    try
+      Store.Deadline := 12345;
+      Expect<Boolean>(Transport.Deadline = 12345).ToBe(True);
+    finally
+      Store.Free;
+    end;
   finally
     Transport.Free;
   end;

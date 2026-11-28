@@ -36,6 +36,14 @@ function DecodeSandboxValue(const Text: UnicodeString): TValue;
 { whether the run ended at a ceiling the sandbox host set (runScript nesting depth, the child's inherited quota):
   the natives end the run with HostAbort; taken }
 function TakeSandboxCeiling: Boolean;
+{ An embedder's native ends the run at a ceiling of the host's own (its native memory budget, say), past every handler,
+  as the sandbox's own natives do: False with the abort pending, which the native returns; TGocciaSandboxHost reports
+  the run as sfkResourceLimit with Msg. }
+function SandboxCeiling(const Msg: UnicodeString): Boolean;
+{ whether the run ended because a nested run's capability audit could not be delivered (the child raised
+  EGocciaCapabilityAuditDeliveryError into this run's runScript or shell call, which ended it with HostAbort): the
+  host raises the audit failure for this run too; taken }
+function TakeSandboxAuditFailure: Boolean;
 
 implementation
 
@@ -43,7 +51,7 @@ uses
   SysUtils, Math, SandboxVirtualFileSystem, SandboxGlob, SandboxFuzzy, SandboxShell, Goccia.Base64,
   Goccia.NativeLimits, Goccia.RegExp.VM, Goccia.Sandbox.FileSystemErrors, Goccia.Sandbox.Search, Goccia.VM, Goccia.Typed,
   Goccia.ObjModel,
-  Goccia.Modules;
+  Goccia.Modules, Goccia.EngineFault, Goccia.CapabilityAudit, TextEncoding;
 
 const
   { the largest integer a Number holds exactly }
@@ -54,6 +62,8 @@ const
 threadvar
   Box: TGocciaSandboxContext;
   CeilingHit: Boolean;
+  { a nested run's audit delivery failure ended this run (NestedFailure) }
+  AuditFailureHit: Boolean;
 
 { ---- the virtual file system as the thread's files ---- }
 
@@ -103,21 +113,30 @@ begin
   HeapExternalAdd(ABytes);
 end;
 
+{ native work (a search's) charged to the run as instructions, and its limits and a cancellation checked }
+function ChargeNativeWork(const AUnits: QWord): Boolean;
+begin
+  Result := PollInstructionUnits(AUnits);
+end;
+
 procedure SetSandbox(Ctx: TGocciaSandboxContext);
 begin
   Box := Ctx;
   CeilingHit := False;
+  AuditFailureHit := False;
   if Ctx <> nil then
   begin
     SetFileReadHook(ReadVirtualFile);
     SetFileTimeHook(VirtualFileTime);
     NativeBytesHook := ChargeNativeBytes;
+    NativeWorkHook := ChargeNativeWork;
   end
   else
   begin
     SetFileReadHook(nil);
     SetFileTimeHook(nil);
     NativeBytesHook := nil;
+    NativeWorkHook := nil;
   end;
 end;
 
@@ -150,6 +169,12 @@ function TakeSandboxCeiling: Boolean;
 begin
   Result := CeilingHit;
   CeilingHit := False;
+end;
+
+function TakeSandboxAuditFailure: Boolean;
+begin
+  Result := AuditFailureHit;
+  AuditFailureHit := False;
 end;
 
 { ---- arguments and results ---- }
@@ -246,22 +271,28 @@ end;
 { an exception a native met that no case above names: its message as an Error }
 function ThrowOther(E: Exception): Boolean;
 begin
+  { a search's work was refused by the run's poll: its error is pending (an abort that ends the run, or a catchable
+    memory RangeError), and nothing else is thrown }
+  if E is ENativeWorkStopped then Exit(False);
   Result := ThrowError('Error', E.Message);
 end;
 
 { the run ends at a host-set ceiling, past every handler }
-function Ceiling(const Msg: UnicodeString): Boolean;
+function SandboxCeiling(const Msg: UnicodeString): Boolean;
 begin
-  CeilingHit := True;
+  { the first cause that ended the run stays its cause: an abort already recorded (an audit that could not be
+    delivered, a stop) keeps its own classification and message }
+  if LimitAbortKind = 0 then CeilingHit := True;
   Result := HostAbort(Msg);
 end;
+
 
 { an ArrayBuffer holding Bytes (the memory limit refuses one too large, with a RangeError) }
 function BufferOf(const Bytes: TBytes; var Res: TValue): Boolean;
 var B: PObj; Proto: TValue;
 begin
   if not HeapReserve(Length(Bytes)) then
-    Exit(ThrowError('RangeError', 'Allocation failed: GC heap size exceeds the configured memory limit'));
+    Exit(ThrowMemoryLimit);
   if GetV(GlobalObj, AtomOf('ArrayBuffer'), Proto) and GetV(Proto, AtomPrototype, Proto) then
   else
   begin
@@ -274,19 +305,18 @@ begin
   Result := True;
 end;
 
-{ data as the bytes a write stores: a string as UTF-8, a TypedArray's or DataView's viewed bytes (an out-of-bounds or
+{ data as the bytes a write stores: a string as UTF-8 (an unpaired surrogate as U+FFFD, as the Encoding Standard's
+  encoder and TextEncoder write it; the RTL's UTF8Encode drops it), a TypedArray's or DataView's viewed bytes (an out-of-bounds or
   detached TypedArray none; such a DataView throws), and with AllowBuffer an ArrayBuffer whole (sbBytes's copy; a
   script's ArrayBuffer is refused, as Node refuses it) }
 function DataBytes(V: TValue; const Method: UnicodeString; AllowBuffer: Boolean; var Bytes: TBytes): Boolean;
-var O, B: PObj; Len, Off, BL: Int64; P: PByte; S: UTF8String;
+var O, B: PObj; Len, Off, BL: Int64; P: PByte;
 begin
   Bytes := nil;
   Result := True;
   if IsString(V) then
   begin
-    S := UTF8Encode(StrToUnicode(StrOf(V)));
-    SetLength(Bytes, Length(S));
-    if Length(S) > 0 then Move(S[1], Bytes[0], Length(S));
+    Bytes := EncodeUTF8WithReplacement(StrToUnicode(StrOf(V)));
     Exit;
   end;
   if IsObject(V) then
@@ -338,14 +368,18 @@ begin
     begin
       Text := Box.Fs.ReadAllText(Path);
       if not HeapReserve(Int64(Length(Text)) * 2) then
-        Exit(ThrowError('RangeError', 'Allocation failed: GC heap size exceeds the configured memory limit'));
+        Exit(ThrowMemoryLimit);
       Res := StrFromUnicode(Text);
       Exit(True);
     end;
     Bytes := Box.Fs.ReadAllBytes(Path);
   except
     on E: ESandboxFsError do Exit(ThrowFsError(E, 'readFile', Path, '', False));
-    on E: Exception do Exit(ThrowOther(E));
+    on E: Exception do
+    begin
+      if IsEngineFault(E) then raise;
+      Exit(ThrowOther(E));
+    end;
   end;
   Result := BufferOf(Bytes, Res);
 end;
@@ -389,7 +423,11 @@ begin
       Box.Fs.WriteAllBytes(Path, Data);
   except
     on E: ESandboxFsError do Exit(ThrowFsError(E, Op, Path, '', False));
-    on E: Exception do Exit(ThrowOther(E));
+    on E: Exception do
+    begin
+      if IsEngineFault(E) then raise;
+      Exit(ThrowOther(E));
+    end;
   end;
   Result := True;
 end;
@@ -405,7 +443,11 @@ begin
     First := Box.Fs.MakeDirectoryWithResult(Path, Recursive);
   except
     on E: ESandboxFsError do Exit(ThrowFsError(E, 'mkdir', Path, '', False));
-    on E: Exception do Exit(ThrowOther(E));
+    on E: Exception do
+    begin
+      if IsEngineFault(E) then raise;
+      Exit(ThrowOther(E));
+    end;
   end;
   if Recursive and (First <> '') then Res := StrFromUnicode(First) else Res := VUndefined;
   Result := True;
@@ -421,7 +463,11 @@ begin
     Entries := Box.Fs.List(Path);
   except
     on E: ESandboxFsError do Exit(ThrowFsError(E, 'readdir', Path, '', False));
-    on E: Exception do Exit(ThrowOther(E));
+    on E: Exception do
+    begin
+      if IsEngineFault(E) then raise;
+      Exit(ThrowOther(E));
+    end;
   end;
   Base := TempTop;
   PushArray(Length(Entries));
@@ -441,7 +487,11 @@ begin
     S := Box.Fs.Stat(Path);
   except
     on E: ESandboxFsError do Exit(ThrowFsError(E, 'stat', Path, '', False));
-    on E: Exception do Exit(ThrowOther(E));
+    on E: Exception do
+    begin
+      if IsEngineFault(E) then raise;
+      Exit(ThrowOther(E));
+    end;
   end;
   Base := TempTop;
   PushArray(10);
@@ -469,7 +519,11 @@ begin
     B := Box.Fs.Exists(Path);
   except
     on E: ESandboxFsError do Exit(ThrowFsError(E, 'exists', Path, '', False));
-    on E: Exception do Exit(ThrowOther(E));
+    on E: Exception do
+    begin
+      if IsEngineFault(E) then raise;
+      Exit(ThrowOther(E));
+    end;
   end;
   Res := MkBool(B);
   Result := True;
@@ -484,7 +538,11 @@ begin
     Box.Fs.DeletePath(Path, BoolArg(Args, Argc, 2));
   except
     on E: ESandboxFsError do Exit(ThrowFsError(E, 'rm', Path, '', False));
-    on E: Exception do Exit(ThrowOther(E));
+    on E: Exception do
+    begin
+      if IsEngineFault(E) then raise;
+      Exit(ThrowOther(E));
+    end;
   end;
   Res := VUndefined;
   Result := True;
@@ -504,7 +562,11 @@ begin
     on E: ESandboxFsError do
       if Copy_ then Exit(ThrowFsError(E, 'copyFile', Path, Dest, True))
       else Exit(ThrowFsError(E, 'rename', Path, Dest, True));
-    on E: Exception do Exit(ThrowOther(E));
+    on E: Exception do
+    begin
+      if IsEngineFault(E) then raise;
+      Exit(ThrowOther(E));
+    end;
   end;
   Res := VUndefined;
   Result := True;
@@ -524,8 +586,10 @@ type
     procedure Step;
   end;
 
+{ a step of a glob's or a search's walk: a file or a pattern, charged and polled as native work }
 procedure TProgress.Step;
 begin
+  CheckNativeWork;
 end;
 
 var
@@ -540,7 +604,11 @@ begin
     Compiled := CompileSandboxGlobs(Patterns, Progress.Step);
   except
     on E: ESandboxGlobError do Result := ThrowTypeError(Method + ': ' + E.Message);
-    on E: Exception do Result := ThrowOther(E);
+    on E: Exception do
+    begin
+      if IsEngineFault(E) then raise;
+      Result := ThrowOther(E);
+    end;
   end;
 end;
 
@@ -561,7 +629,11 @@ begin
       Progress.Step);
   except
     on E: ESandboxFsError do Exit(ThrowFsError(E, 'glob', Cwd, '', False));
-    on E: Exception do Exit(ThrowOther(E));
+    on E: Exception do
+    begin
+      if IsEngineFault(E) then raise;
+      Exit(ThrowOther(E));
+    end;
   end;
   Base := TempTop;
   PushArray(Length(Paths));
@@ -585,7 +657,11 @@ begin
       BoolArg(Args, Argc, First + 1), Globs, Excludes, Progress.Step);
   except
     on E: ESandboxFsError do Result := ThrowFsError(E, 'search', Cwd, '', False);
-    on E: Exception do Result := ThrowOther(E);
+    on E: Exception do
+    begin
+      if IsEngineFault(E) then raise;
+      Result := ThrowOther(E);
+    end;
   end;
 end;
 
@@ -607,11 +683,15 @@ begin
   try
     Found := SandboxGrep(Box.Fs, Files, Opt);
   except
-    on E: ENativeMemoryLimit do Exit(ThrowError('RangeError', E.Message));
+    on E: ENativeMemoryLimit do Exit(ThrowMemoryLimit(E.Message));
     on E: ESandboxGrepPatternError do Exit(ThrowError('SyntaxError', E.Message));
     on E: ERegExpStackExhausted do Exit(ThrowError('RangeError', E.Message));
     on E: ERegExpRuntimeError do Exit(ThrowError('Error', E.Message));
-    on E: Exception do Exit(ThrowOther(E));
+    on E: Exception do
+    begin
+      if IsEngineFault(E) then raise;
+      Exit(ThrowOther(E));
+    end;
   end;
   Base := TempTop;
   PushArray(Length(Found.Matches) + 1);
@@ -692,9 +772,11 @@ end;
 { a nested run the sandbox host refused before it began: a ceiling ends the calling run }
 function NestedFailure(E: Exception): Boolean;
 begin
-  if (E is EGocciaSandboxNestingLimitExceeded) or (E is ESandboxFsQuotaExceeded) then Exit(Ceiling(E.Message));
+  if (E is EGocciaSandboxNestingLimitExceeded) or (E is ESandboxFsQuotaExceeded) then Exit(SandboxCeiling(E.Message));
   if E is ESandboxFsError then Exit(ThrowError('Error', E.Message));
-  { the host's own failure (a capability audit it could not deliver) ends the run too }
+  { the host's own failure (a capability audit it could not deliver) ends the run too, and stays an audit failure for
+    the host that runs this one }
+  if (E is EGocciaCapabilityAuditDeliveryError) and (LimitAbortKind = 0) then AuditFailureHit := True;
   Result := HostAbort(E.Message);
 end;
 
@@ -706,7 +788,11 @@ begin
   try
     R := Box.Shell.Exec(StrArg(Args, Argc, 1));
   except
-    on E: Exception do Exit(NestedFailure(E));
+    on E: Exception do
+    begin
+      if IsEngineFault(E) then raise;
+      Exit(NestedFailure(E));
+    end;
   end;
   Base := TempTop;
   PushArray(3);
@@ -780,7 +866,11 @@ begin
     end;
     R := Box.RunScriptCallback(Box, Box.Fs.Normalize(StrArg(Args, Argc, 1), Box.Shell.WorkingDirectory), Opt);
   except
-    on E: Exception do Exit(NestedFailure(E));
+    on E: Exception do
+    begin
+      if IsEngineFault(E) then raise;
+      Exit(NestedFailure(E));
+    end;
   end;
   Base := TempTop;
   PushArray(8);

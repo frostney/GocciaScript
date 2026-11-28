@@ -38,6 +38,7 @@ const CHECKS: Check[] = [
   bunScript("test-cli-permissions.ts"),
   bunScript("test-cli-parser.ts"),
   bunScript("test-cli-heap-snapshots.ts"),
+  bunScript("test-engine-faults.ts"),
   { name: "fetch-e2e.sh", command: ["bash", "scripts/fetch-e2e.sh"], posixOnly: true },
   bunScript("test-cli-config.ts"),
   bunScript("test-cli-sandbox-search.ts"),

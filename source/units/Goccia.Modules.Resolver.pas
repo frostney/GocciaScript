@@ -373,6 +373,7 @@ begin
     FProviderPackages.CachedOnly := FProviderCachedOnly;
     FProviderPackages.OnAudit := FProviderAudit;
   end;
+  FProviderPackages.Deadline := RunDeadline;
   try
     Package := FProviderPackages.Materialize(Address, ImportMapPath);
   except

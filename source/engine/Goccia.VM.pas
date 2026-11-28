@@ -119,8 +119,6 @@ threadvar
   { no compiled code runs while a limit or a frame bound is set: it has no back-edge poll, and compiled calls
     check FRAME_MAX }
   JitBlocked: Boolean;
-  { set when OwnKeys met a throwing proxy trap: the caller takes it with TakeOwnKeysFailure }
-  OwnKeysFailed: Boolean;
   VStack: PValue;
   StackTop: Integer;          { first value-stack slot not used by any frame }
   Frames: array of TFrame;
@@ -162,6 +160,16 @@ threadvar
   GLexHash: array of Integer;    { open addressing on the atom: binding index + 1, 0 empty }
   GVarHash: array of PStr;       { the global environment's [[VarNames]] }
   GVarCount: Integer;
+  { strict-types: the type code (TYPE_*) of global lexical binding I, 0 untyped; GLexSet checks every store }
+  GLexTypes: array of Byte;
+  { strict-types: the global objects' typed var properties (a Script's `var x: T`), open addressing on the atom,
+    with each one's type code (0 once the property is deleted) and the realm whose global object has it; every
+    write of the property's value is checked (GlobalTypeOK). One table for every realm of the thread, so a write
+    made while another realm runs is checked too. GTypeCount counts the entries }
+  GTypeKeys: array of PStr;
+  GTypeCodes: array of Byte;
+  GTypeRealms: array of Integer;
+  GTypeCount: Integer;
   EvalHintMode, EvalHintFrame, EvalHintPC, EvalHintDesc: Integer;
   EvalDesc: TValue;   { TakeEvalHint: a direct eval's description of its caller's bindings (an atom), else undefined }
   RealmEvalFn: TValue;   { the running realm's %eval%: a call is a direct eval only of this function (13.3.6.1) }
@@ -237,11 +245,35 @@ procedure VMInit;
 { the JIT compiles on one thread only (its emitter's buffers are shared): the thread that loaded Goccia.VM, until a
   host that runs its engine on another thread hands compiling to that one. Only while no other thread compiles. }
 procedure JitTakeThread;
+type
+  IGocciaAbortHandle = interface
+    { Requests the stop from any thread. A request after this run ends cannot affect a later run. }
+    procedure Request;
+  end;
+  IRunAbortSignal = interface(IGocciaAbortHandle)
+    procedure Bind(AInterrupt, AFrameLimit: PLongInt);
+    function Unbind: Boolean;
+    function Requested: Boolean;
+    procedure Restore;
+    procedure Wait(AEvent: PRTLEvent; ATimeoutMs: Cardinal);
+  end;
+
+function NewRunAbortSignal: IRunAbortSignal;
+procedure BeginRunAbort(const ASignal: IRunAbortSignal);
+function EndRunAbort: Boolean;
+function RunAbortRequested: Boolean;
+{ not inline: a threadvar read across units (docs/core-patterns.md) }
+function RunAbortArmed: Boolean; noinline;
+procedure WaitForRunEvent(AEvent: PRTLEvent; ATimeoutMs: Cardinal);
+
+const
+  SHostRunCancelled = 'Execution was cancelled by the host';
+
 { Execution limits for the next run: a timeout in milliseconds and an instruction budget, each 0 for none. A spent
   limit aborts the run: a pending Error ('Execution timed out after Nms', 'Execution exceeded instruction limit
-  of N') that no handler catches, with Aborting set. LimitsDisarm ends them (and clears an abort). The memory limit
-  (HeapCeiling) is always in force: a full collection that leaves more live aborts the run the same way, with a
-  RangeError (MemoryLimitMessage) and AbortKind 3. }
+  of N') that no handler catches, with Aborting set. LimitsDisarm ends them (and clears an abort) but preserves a
+  request on the active run's abort handle. The memory limit (HeapCeiling) is always in force: a full collection
+  that leaves more live aborts the run the same way, with a RangeError (MemoryLimitMessage) and AbortKind 3. }
 procedure LimitsArm(TimeoutMs, MaxInstructions: Int64; MeasureInstructions: Boolean = False;
   const SharedBudget: IGocciaInstructionBudget = nil);
 procedure LimitsDisarm;
@@ -261,6 +293,10 @@ function AbortErrorMessage: UnicodeString;
 function HostAbort(const Msg: UnicodeString): Boolean;
 { the host abort's message (AbortKind 4) }
 function HostAbortMessage: UnicodeString;
+{ records the host's cancellation (AbortKind 4, SHostRunCancelled) without throwing, unless an abort is recorded: a
+  run a request cancelled after its last check discards its work under it, so that what the discard reports (an audit
+  the sink refuses, a ceiling) does not become the run's cause. LimitsDisarm clears it }
+procedure HoldHostCancellation;
 
 type
   { the capability decisions an engine reports to its host (Goccia.Embed OnAudit): a Function constructor's, a
@@ -277,11 +313,19 @@ function AuditDecision(Kind: TAuditKind; Allow: Boolean; const Subject, Reason: 
 procedure SetAuditSite(const Source: UnicodeString; Line, Column: Integer);
 procedure ClearAuditSite;
 function AuditSiteOverride(out Source: UnicodeString; out Line, Column: Integer): Boolean;
+threadvar
+  { the realm's PermissionDenied constructor, which the host installs with its globals (host.js's, from
+    shared.PermissionDenied); a realm slot, undefined in a realm the host gave none. A permission check constructs
+    this one, never what a script left in the global binding }
+  PermissionDeniedCtor: TValue;
 { a PermissionDenied of the realm ("<capability>: <scope>", with capability and scope properties) carrying the
-  host's suggestion; False with the error that stopped it pending }
+  host's suggestion (an Error with that message when the realm has no PermissionDeniedCtor); False with the error
+  that stopped it pending }
 function NewPermissionDenied(const Capability, Scope, Suggestion: UnicodeString; var E: TValue): Boolean;
 { the milliseconds left before the run's timeout (LimitsArm), at least 1; 0 when the run has none }
 function LimitRemainingMs: Int64;
+{ the tick (GetTickCount64) the run's deadline falls at, 0 when it has none }
+function LimitDeadline: QWord;
 { True once the armed deadline has passed, whether or not the timer thread has fired it yet; spends nothing }
 function LimitDeadlinePassed: Boolean;
 { the run's deadline paused while the host runs something of its own on another thread (a sandbox's nested run,
@@ -416,6 +460,16 @@ function StackFramesNow: UnicodeString;
 { a host's suggestion for an error it throws (a PermissionDenied's grant to ask for), kept in an internal slot the
   script cannot see or change; E rooted by the caller }
 procedure SetErrorHostSuggestion(E: TValue; const Text: UnicodeString);
+{ the memory limit's RangeError for an allocation refused before it is made (Msg, the limit's own message when
+  empty), with the suggestion a refusal at a safe point carries (Goccia.gc() or a higher --max-memory); False }
+function ThrowMemoryLimit(const Msg: UnicodeString = ''): Boolean;
+{ HeapReserve(Bytes), else ThrowMemoryLimit: the check before an allocation whose size the script chose (an array's
+  elements, a built string). Collects: the caller's values are rooted, as for the allocation itself }
+function ReserveHeap(Bytes: Int64): Boolean;
+{ an array's length set to any valid one (ArraySetLengthAny, the caller removed what lies at or past it), the
+  elements a longer length allocates reserved first (ReserveHeap): False with the RangeError when they do not fit.
+  Collects }
+function ArraySetLengthReserved(A: TValue; NewLen: Int64): Boolean;
 function ErrorHostSuggestion(E: TValue; out Text: UnicodeString): Boolean;
 function ErrorSourceLocation(E: TValue; out Source: UnicodeString; out Line, Column: Integer): Boolean;
 function ValidErrorStackProvenance(V: TValue): Boolean;
@@ -440,7 +494,10 @@ function LooseEquals(A, B: TValue; var Res: Boolean): Boolean;
 function InstanceOf(V, C: TValue; var Res: Boolean): Boolean;
 { 7.3.21 OrdinaryHasInstance(C, V) }
 function OrdinaryHasInstance(C, V: TValue; var Res: Boolean): Boolean;
-function OwnKeys(O: PObj; OnlyEnumerable: Boolean): TValue;   { array of string keys }
+{ 10.1.11.1 OrdinaryOwnPropertyKeys' string keys (OnlyEnumerable: the enumerable ones) as an array of strings; a
+  proxy's through its traps. Polls the run's limits for each key: False with the abort, the memory refusal or a
+  trap's error pending }
+function OwnKeys(O: PObj; OnlyEnumerable: Boolean; var Keys: TValue): Boolean;
 function DefineOwn(O: TValue; Key: PStr; V: TValue; Flags: Byte): Boolean;
 function GetIterator(V: TValue; var It: TValue): Boolean;
 function IteratorStep(It: TValue; var Value: TValue; var Done: Boolean): Boolean;
@@ -468,8 +525,12 @@ function GetFromObject(O: PObj; Key: PStr; Receiver: TValue; var Res: TValue): B
 { a mapped arguments object's parameter map (10.4.4): the upvalue of index Key, nil when unmapped }
 function ArgsMapCell(O: PObj; Key: PStr; var Idx: Int64): PUpval;
 function ArgsMapGet(U: PUpval): TValue;
-function ArgsMapCheck(O: PObj; Idx: Int64; V: TValue): Boolean;
-procedure ArgsMapSet(U: PUpval; V: TValue);
+{ strict-types: a write of V to the property Key of O, checked when O is the global object and Key a typed var's
+  (a Script's `var x: T`); False with the TypeError pending when V does not have the type }
+function GlobalTypeOK(O: PObj; Key: PStr; V: TValue): Boolean;
+{ a store of V into the parameter U that mapped index Idx of O aliases: checked first against the parameter's
+  strict type (opMapArgTypes), False with the TypeError pending when it fails and nothing stored }
+function ArgsMapStore(O: PObj; U: PUpval; Idx: Int64; V: TValue): Boolean;
 procedure ArgsUnmap(O: PObj; Idx: Int64);
 { [[Delete]] on an ordinary object (and the exotic ones the engine models in it): False for a non-configurable property }
 function DeleteIfConfigurable(O: PObj; Key: PStr): Boolean;
@@ -566,7 +627,7 @@ implementation
 
 uses
   {$IFDEF LINUX}Syscall, {$ENDIF}Classes, NumericText, NativeStackBounds, Goccia.Coverage, Goccia.Error.Messages,
-  Goccia.Error.Suggestions, Goccia.ThreadCleanupRegistry;
+  Goccia.Error.Suggestions, Goccia.ThreadCleanupRegistry, Goccia.EngineFault;
 
 { FPC 3.3.1 writes a call of a procedural threadvar as a direct call of the variable in its GNU assembler output
   (`call U_$...`, for the AFL build, -Aas): called through a local copy, it is called through a register }
@@ -650,6 +711,163 @@ threadvar
   MemStrikeBytes: Int64;
   MemStrikes: Integer;
 
+type
+  TRunAbortSignal = class(TInterfacedObject, IRunAbortSignal, IGocciaAbortHandle)
+  private
+    FLock: TRTLCriticalSection;
+    FRequested: LongInt;
+    FInterrupt, FFrameLimit: PLongInt;
+    FWaitEvent: PRTLEvent;
+    procedure Publish;
+  public
+    constructor Create;
+    destructor Destroy; override;
+    procedure Request;
+    procedure Bind(AInterrupt, AFrameLimit: PLongInt);
+    function Unbind: Boolean;
+    function Requested: Boolean;
+    procedure Restore;
+    procedure Wait(AEvent: PRTLEvent; ATimeoutMs: Cardinal);
+  end;
+
+threadvar
+  ActiveRunAbort: IRunAbortSignal;
+
+constructor TRunAbortSignal.Create;
+begin
+  inherited Create;
+  InitCriticalSection(FLock);
+end;
+
+destructor TRunAbortSignal.Destroy;
+begin
+  DoneCriticalSection(FLock);
+  inherited Destroy;
+end;
+
+procedure TRunAbortSignal.Publish;
+begin
+  if (FInterrupt = nil) or (FRequested = 0) then Exit;
+  { The frame bound is observed before the interrupt, as with the deadline timer. }
+  InterlockedExchange(FInterrupt^, 1);
+  InterlockedExchange(FFrameLimit^, 0);
+  if FWaitEvent <> nil then RTLEventSetEvent(FWaitEvent);
+end;
+
+procedure TRunAbortSignal.Request;
+begin
+  EnterCriticalSection(FLock);
+  try
+    InterlockedExchange(FRequested, 1);
+    Publish;
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+end;
+
+procedure TRunAbortSignal.Bind(AInterrupt, AFrameLimit: PLongInt);
+begin
+  EnterCriticalSection(FLock);
+  try
+    FInterrupt := AInterrupt;
+    FFrameLimit := AFrameLimit;
+    Publish;
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+end;
+
+function TRunAbortSignal.Unbind: Boolean;
+begin
+  EnterCriticalSection(FLock);
+  try
+    FInterrupt := nil;
+    FFrameLimit := nil;
+    Result := FRequested <> 0;
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+end;
+
+function TRunAbortSignal.Requested: Boolean;
+begin
+  Result := InterlockedCompareExchange(FRequested, 0, 0) <> 0;
+end;
+
+procedure TRunAbortSignal.Restore;
+begin
+  EnterCriticalSection(FLock);
+  try
+    Publish;
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+end;
+
+procedure TRunAbortSignal.Wait(AEvent: PRTLEvent; ATimeoutMs: Cardinal);
+begin
+  EnterCriticalSection(FLock);
+  try
+    if FRequested <> 0 then Exit;
+    FWaitEvent := AEvent;
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+  try
+    RTLEventWaitFor(AEvent, ATimeoutMs);
+  finally
+    EnterCriticalSection(FLock);
+    try
+      FWaitEvent := nil;
+    finally
+      LeaveCriticalSection(FLock);
+    end;
+  end;
+end;
+
+procedure WaitForRunEvent(AEvent: PRTLEvent; ATimeoutMs: Cardinal);
+begin
+  if ActiveRunAbort = nil then RTLEventWaitFor(AEvent, ATimeoutMs)
+  else ActiveRunAbort.Wait(AEvent, ATimeoutMs);
+end;
+
+function NewRunAbortSignal: IRunAbortSignal;
+begin
+  Result := TRunAbortSignal.Create;
+end;
+
+procedure BeginRunAbort(const ASignal: IRunAbortSignal);
+begin
+  if ActiveRunAbort <> nil then raise Exception.Create('A run abort handle is already active on this thread');
+  ActiveRunAbort := ASignal;
+  ActiveRunAbort.Bind(@Interrupt, @FrameLimit);
+  JitBlocked := True;
+end;
+
+function EndRunAbort: Boolean;
+begin
+  Result := ActiveRunAbort.Unbind;
+  ActiveRunAbort := nil;
+  if Result then LimitsDisarm
+  else JitBlocked := (FrameLimitBase <> FRAME_MAX) or CoverageOn or ProfileOn or
+    InstrCounted or (LimitTimer <> nil);
+end;
+
+function RunAbortArmed: Boolean;
+begin
+  Result := ActiveRunAbort <> nil;
+end;
+
+function RunAbortRequested: Boolean;
+begin
+  Result := (ActiveRunAbort <> nil) and ActiveRunAbort.Requested;
+end;
+
+procedure RestoreRunAbort; inline;
+begin
+  if ActiveRunAbort <> nil then ActiveRunAbort.Restore;
+end;
+
 const
   MEM_STRIKES_MAX = 8;
   { a refusal met at a call this deep is the call stack's: reported as a stack overflow at the call }
@@ -663,6 +881,8 @@ begin
   MemRefusePending := False;
   InterLockedExchange(Interrupt, 0);
   FrameLimit := FrameLimitBase;
+  RestoreRunAbort;
+  if Interrupt <> 0 then Exit(False);
   { the timer's stores: Interrupt is set after the deadline passes, so a deadline past now set it, or is about to }
   if (LimitTimer <> nil) and (GetTickCount64 >= LimitTimer.Deadline) then
   begin
@@ -729,7 +949,15 @@ end;
 procedure XAbort(Kind: Integer); noinline;
 begin
   { a memory refusal is not an abort: the script can catch it }
-  if (Kind = 1) and MemRefusePending and (AbortKind = 0) and DeliverMemoryRefusal(False) then Exit;
+  if (Kind = 1) and (AbortKind = 0) then
+  begin
+    if not RunAbortRequested and MemRefusePending and DeliverMemoryRefusal(False) then Exit;
+    if RunAbortRequested then
+    begin
+      Kind := 4;
+      HostAbortText := SHostRunCancelled;
+    end;
+  end;
   if AbortKind = 0 then AbortKind := Kind;
   Aborting := True;
   Interrupt := 1;
@@ -925,6 +1153,13 @@ begin
   Result := HostAbortText;
 end;
 
+procedure HoldHostCancellation;
+begin
+  if AbortKind <> 0 then Exit;
+  AbortKind := 4;
+  HostAbortText := SHostRunCancelled;
+end;
+
 function AuditDecision(Kind: TAuditKind; Allow: Boolean; const Subject, Reason: UnicodeString): Boolean;
 var Hook: TAuditHook;
 begin
@@ -962,7 +1197,8 @@ end;
 function NewPermissionDenied(const Capability, Scope, Suggestion: UnicodeString; var E: TValue): Boolean;
 var C, M: TValue;
 begin
-  if not GetV(GlobalObj, AtomOf('PermissionDenied'), C) or not IsCallable(C) then
+  C := PermissionDeniedCtor;
+  if not IsCallable(C) then
   begin
     E := MakeError(ErrorProto, Capability + ': ' + Scope);
     Exit(True);
@@ -977,8 +1213,12 @@ begin
   begin
     { its capability and scope, as GocciaScript's PermissionDenied carries them }
     PushRoot(E);
-    DefineOwn(RootAt(TempTop - 1), AtomOf('capability'), StrFromUnicode(Capability), pfDefault);
-    DefineOwn(RootAt(TempTop - 1), AtomOf('scope'), StrFromUnicode(Scope), pfDefault);
+    PushRoot(StrFromUnicode(Capability));
+    DefineOwn(RootAt(TempTop - 2), AtomOf('capability'), RootAt(TempTop - 1), pfDefault);
+    PopRoots(1);
+    PushRoot(StrFromUnicode(Scope));
+    DefineOwn(RootAt(TempTop - 2), AtomOf('scope'), RootAt(TempTop - 1), pfDefault);
+    PopRoots(1);
     SetErrorHostSuggestion(RootAt(TempTop - 1), Suggestion);
     E := RootAt(TempTop - 1);
     PopRoots(1);
@@ -993,6 +1233,12 @@ begin
   Now_ := GetTickCount64;
   if LimitTimer.Deadline <= Now_ then Exit(1);
   Result := LimitTimer.Deadline - Now_;
+end;
+
+function LimitDeadline: QWord;
+begin
+  if LimitTimer = nil then Exit(0);
+  Result := LimitTimer.Deadline;
 end;
 
 function LimitDeadlinePassed: Boolean;
@@ -1026,7 +1272,7 @@ begin
   if Interrupt <> 0 then
   begin
     { a memory refusal at a call: a deep stack holds what the limit refused }
-    if MemRefusePending and (AbortKind = 0) and DeliverMemoryRefusal(True) then Exit(False);
+    if not RunAbortRequested and MemRefusePending and (AbortKind = 0) and DeliverMemoryRefusal(True) then Exit(False);
     XAbort(1);
     Exit(False);
   end;
@@ -1079,7 +1325,8 @@ begin
   MemRefusePending := False;
   MemStrikes := 0;
   MemStrikeBytes := 0;
-  JitBlocked := (FrameLimitBase <> FRAME_MAX) or CoverageOn or ProfileOn;
+  RestoreRunAbort;
+  JitBlocked := (FrameLimitBase <> FRAME_MAX) or CoverageOn or ProfileOn or RunAbortArmed;
 end;
 
 procedure LimitsSetDeadline(Ms: Int64);
@@ -1108,7 +1355,7 @@ begin
   if not InstrCounted then Exit;
   InstrCounted := False;
   InstrLeft := 0;
-  JitBlocked := (FrameLimitBase <> FRAME_MAX) or CoverageOn or ProfileOn or (LimitTimer <> nil);
+  JitBlocked := (FrameLimitBase <> FRAME_MAX) or CoverageOn or ProfileOn or (LimitTimer <> nil) or RunAbortArmed;
 end;
 
 procedure LimitsDropTimer;
@@ -1116,7 +1363,7 @@ begin
   if LimitTimer = nil then Exit;
   StopLimitTimer;
   LimitTimeoutMs := 0;
-  JitBlocked := (FrameLimitBase <> FRAME_MAX) or CoverageOn or ProfileOn or InstrCounted;
+  JitBlocked := (FrameLimitBase <> FRAME_MAX) or CoverageOn or ProfileOn or InstrCounted or RunAbortArmed;
 end;
 
 procedure ClearTimeoutAbort;
@@ -1126,6 +1373,7 @@ begin
   Aborting := False;
   AbortKind := 0;
   FrameLimit := FrameLimitBase;
+  RestoreRunAbort;
 end;
 
 function CallRebased(F, This: TValue; var R: TValue): Boolean;
@@ -1181,7 +1429,10 @@ begin
     the Nth call is pushed at FrameTop N (the entry's frame and N - 1 calls) }
   if (N <= 0) or (N > FRAME_MAX - 3) then FrameLimitBase := FRAME_MAX else FrameLimitBase := N + 3;
   if Interrupt = 0 then FrameLimit := FrameLimitBase;
-  if (FrameLimitBase <> FRAME_MAX) or CoverageOn or ProfileOn then JitBlocked := True
+  { a request another thread published between the test and the write: the signal publishes it again under its
+    lock, so the frame bound stays 0 while the interrupt is set }
+  RestoreRunAbort;
+  if (FrameLimitBase <> FRAME_MAX) or CoverageOn or ProfileOn or RunAbortArmed then JitBlocked := True
   else if (LimitTimer = nil) and not InstrCounted then JitBlocked := False;
 end;
 
@@ -1242,6 +1493,7 @@ type
     GLexCount: Integer;
     GVarHash: array of PStr;
     GVarCount: Integer;
+    GLexTypes: array of Byte;
   end;
 
 threadvar
@@ -1309,6 +1561,7 @@ begin
   Realms[R].GLexCells := GLexCells; Realms[R].GLexNames := GLexNames; Realms[R].GLexConst := GLexConst;
   Realms[R].GLexHash := GLexHash; Realms[R].GLexCount := GLexCount;
   Realms[R].GVarHash := GVarHash; Realms[R].GVarCount := GVarCount;
+  Realms[R].GLexTypes := GLexTypes;
 end;
 
 procedure LoadRealm(R: Integer);
@@ -1323,9 +1576,11 @@ begin
   GLexCells := Realms[R].GLexCells; GLexNames := Realms[R].GLexNames; GLexConst := Realms[R].GLexConst;
   GLexHash := Realms[R].GLexHash; GLexCount := Realms[R].GLexCount;
   GVarHash := Realms[R].GVarHash; GVarCount := Realms[R].GVarCount;
+  GLexTypes := Realms[R].GLexTypes;
   { the running realm's state is in the threadvars only (a second reference would make SetLength copy) }
   Realms[R].GLexCells := nil; Realms[R].GLexNames := nil; Realms[R].GLexConst := nil;
   Realms[R].GLexHash := nil; Realms[R].GVarHash := nil;
+  Realms[R].GLexTypes := nil;
 end;
 
 procedure SwitchRealm(R: Integer);
@@ -1395,6 +1650,7 @@ begin
   for I := 0 to High(RealmIntSlots) do RealmIntSlots[I]^ := 0;
   GLexCells := nil; GLexNames := nil; GLexConst := nil; GLexHash := nil; GLexCount := 0;
   GVarHash := nil; GVarCount := 0;
+  GLexTypes := nil;
   FunctionShape := RootShapeFor(VNull);   { as VMInit: replaced once Function.prototype exists }
   CurRealm := NewR;
   MultiRealm := True;
@@ -1411,6 +1667,7 @@ begin
     except
       on E: Exception do
       begin
+        if IsEngineFault(E) then raise;
         NativeStackReturn(Loan);
         AbandonRealm(Old, NewR);
         Pending := VUndefined;
@@ -1611,12 +1868,163 @@ begin
   Result := -1;
 end;
 
+{ opCheckType: V has the strict type Code (types-as-comments; GocciaScript's Goccia.Types.Enforcement) }
+function XTypeOK(V: TValue; Code: QWord): Boolean; inline;
+begin
+  case Code of
+    TYPE_NUMBER: Result := IsNumber(V);
+    TYPE_BOOLEAN: Result := (V = VTrue) or (V = VFalse);
+    TYPE_STRING: Result := IsString(V);
+    TYPE_OBJECT: Result := IsObject(V);
+  else Result := True;
+  end;
+end;
+
+{ the TypeError of a value whose typeof is Got stored where strict type Code is required }
+function XThrowTypeMismatchOf(const Got: UnicodeString; Code: QWord): Boolean; noinline;
+var Want: UnicodeString;
+begin
+  case Code of
+    TYPE_NUMBER: Want := 'number';
+    TYPE_BOOLEAN: Want := 'boolean';
+    TYPE_STRING: Want := 'string';
+  else Want := 'object';
+  end;
+  Result := ThrowTypeError('Type ''' + Got + ''' is not assignable to type ''' + Want + '''');
+end;
+
+function XThrowTypeMismatch(V: TValue; Code: QWord): Boolean; noinline;
+begin
+  if V = VNull then Result := XThrowTypeMismatchOf('null', Code)
+  else Result := XThrowTypeMismatchOf(TypeOfStr(V), Code);
+end;
+
+{ strict-types: the type codes of the global objects' typed var properties. One table for the thread, keyed by the
+  atom and the realm whose global object has the property (GTypeRealms), so a write is checked whichever realm's
+  code makes it }
+function RealmGlobal(R: Integer): TValue;
+var I: Integer;
+begin
+  if R = CurRealm then Exit(GlobalObj);
+  for I := 0 to High(RealmValSlots) do
+    if RealmValSlots[I] = @GlobalObj then Exit(Realms[R].Vals[I]);
+  Result := VUndefined;
+end;
+
+{ the table slot of Key for realm R, -1 for none }
+function GTypeSlot(Key: PStr; R: Integer): Integer;
+var J: Integer;
+begin
+  Result := -1;
+  if GTypeCount = 0 then Exit;
+  J := AtomSlot(Key, High(GTypeKeys));
+  while GTypeKeys[J] <> nil do
+  begin
+    if (GTypeKeys[J] = Key) and (GTypeRealms[J] = R) then Exit(J);
+    J := (J + 1) and High(GTypeKeys);
+  end;
+end;
+
+{ the type code of the running realm's global var property Key, 0 for none }
+function GlobalVarType(Key: PStr): Byte;
+var J: Integer;
+begin
+  J := GTypeSlot(Key, CurRealm);
+  if J < 0 then Result := 0 else Result := GTypeCodes[J];
+end;
+
+{ the type code of property Key of O when O is a realm's global object, 0 for none }
+function GlobalTypeCodeOf(O: PObj; Key: PStr): Byte;
+var J: Integer; G: TValue;
+begin
+  Result := 0;
+  if GTypeCount = 0 then Exit;
+  J := AtomSlot(Key, High(GTypeKeys));
+  while GTypeKeys[J] <> nil do
+  begin
+    if (GTypeKeys[J] = Key) and (GTypeCodes[J] <> 0) then
+    begin
+      G := RealmGlobal(GTypeRealms[J]);
+      if IsObject(G) and (ObjOf(G) = O) then Exit(GTypeCodes[J]);
+    end;
+    J := (J + 1) and High(GTypeKeys);
+  end;
+end;
+
+{ a Script's typed var Key in the running realm (GlobalDeclInst): the first type a name is declared with stays, as
+  within one Script, until its property is deleted }
+procedure GlobalVarTypeAdd(Key: PStr; Code: Byte);
+var I, J, N: Integer; OldKeys: array of PStr; OldCodes: array of Byte; OldRealms: array of Integer;
+begin
+  J := GTypeSlot(Key, CurRealm);
+  if J >= 0 then
+  begin
+    if GTypeCodes[J] = 0 then GTypeCodes[J] := Code;
+    Exit;
+  end;
+  if (GTypeCount + 1) * 2 > Length(GTypeKeys) then
+  begin
+    OldKeys := GTypeKeys;
+    OldCodes := GTypeCodes;
+    OldRealms := GTypeRealms;
+    N := 16;
+    while N < (GTypeCount + 1) * 4 do N := N * 2;
+    GTypeKeys := nil;
+    GTypeCodes := nil;
+    GTypeRealms := nil;
+    SetLength(GTypeKeys, N);
+    SetLength(GTypeCodes, N);
+    SetLength(GTypeRealms, N);
+    for I := 0 to High(OldKeys) do
+      if OldKeys[I] <> nil then
+      begin
+        J := AtomSlot(OldKeys[I], High(GTypeKeys));
+        while GTypeKeys[J] <> nil do J := (J + 1) and High(GTypeKeys);
+        GTypeKeys[J] := OldKeys[I];
+        GTypeCodes[J] := OldCodes[I];
+        GTypeRealms[J] := OldRealms[I];
+      end;
+  end;
+  J := AtomSlot(Key, High(GTypeKeys));
+  while GTypeKeys[J] <> nil do J := (J + 1) and High(GTypeKeys);
+  GTypeKeys[J] := Key;
+  GTypeCodes[J] := Code;
+  GTypeRealms[J] := CurRealm;
+  Inc(GTypeCount);
+end;
+
+{ the global object O's property Key was deleted: a var of the name declared later starts with its own type }
+procedure GlobalVarTypeDrop(O: PObj; Key: PStr);
+var J: Integer; G: TValue;
+begin
+  if GTypeCount = 0 then Exit;
+  J := AtomSlot(Key, High(GTypeKeys));
+  while GTypeKeys[J] <> nil do
+  begin
+    if GTypeKeys[J] = Key then
+    begin
+      G := RealmGlobal(GTypeRealms[J]);
+      if IsObject(G) and (ObjOf(G) = O) then GTypeCodes[J] := 0;
+    end;
+    J := (J + 1) and High(GTypeKeys);
+  end;
+end;
+
+function GlobalTypeOK(O: PObj; Key: PStr; V: TValue): Boolean;
+var Code: Byte;
+begin
+  Result := True;
+  if GTypeCount = 0 then Exit;
+  Code := GlobalTypeCodeOf(O, Key);
+  if (Code <> 0) and not XTypeOK(V, Code) then Result := XThrowTypeMismatch(V, Code);
+end;
+
 function GLexIsConst(I: Integer): Boolean;
 begin
   Result := GLexConst[I];
 end;
 
-function GLexAdd(Key: PStr; IsConst: Boolean): Integer;
+function GLexAdd(Key: PStr; IsConst: Boolean; TypeCode: Byte = 0): Integer;
 var I, J: Integer;
 begin
   if GLexCount >= Length(GLexNames) then
@@ -1624,10 +2032,12 @@ begin
     SetLength(GLexNames, GLexCount * 2 + 16);
     SetLength(GLexConst, Length(GLexNames));
     SetLength(GLexCells, Length(GLexNames));
+    SetLength(GLexTypes, Length(GLexNames));
   end;
   Result := GLexCount;
   GLexNames[Result] := Key;
   GLexConst[Result] := IsConst;
+  GLexTypes[Result] := TypeCode;
   GLexCells[Result] := VUndefined;
   Inc(GLexCount);
   if GLexCount * 2 > Length(GLexHash) then
@@ -1752,7 +2162,7 @@ end;
   eval code whose variable environment is the global one (GdiKind 2). Function objects are bound afterwards by
   opDefGlobalFunc, once their closures exist; nothing in between can fail. }
 function GlobalDeclInst(T: PFuncTemplate): Boolean;
-var I: Integer; F: Byte; Fork: Boolean;
+var I, J: Integer; F, Code: Byte; Fork: Boolean;
 begin
   Result := False;
   if T^.GdiKind = 1 then
@@ -1773,13 +2183,36 @@ begin
   for I := 0 to High(T^.GdiVars) do
     if not CanDeclareGlobalVar(T^.GdiVars[I]) then
       Exit(ThrowTypeError('Cannot declare global variable ' + StrToUnicode(T^.GdiVars[I])));
+  { strict-types: binding a function declaration stores the function into a typed var of its name (an earlier
+    Script's, else this one's), so a type a function does not have is refused before anything is declared, as on
+    entry to a function body }
+  for I := 0 to High(T^.GdiFuncs) do
+  begin
+    Code := GlobalVarType(T^.GdiFuncs[I]);
+    if Code = 0 then
+      for J := 0 to High(T^.GdiTypedVars) do
+        if T^.GdiTypedVars[J] = T^.GdiFuncs[I] then
+        begin
+          Code := T^.GdiTypedVarCodes[J];
+          Break;
+        end;
+    if (Code <> 0) and (Code <> TYPE_OBJECT) then Exit(XThrowTypeMismatchOf('function', Code));
+  end;
   T^.GdiLexBase := GLexCount;
   Fork := False;
   for I := 0 to High(T^.GdiLex) do
   begin
     { a configurable global property it shadows from now on: global inline caches that found it must miss }
     if GlobalOwn(T^.GdiLex[I], F) then Fork := True;
-    GLexAdd(T^.GdiLex[I], T^.GdiLexConst[I]);
+    if I < Length(T^.GdiLexTypes) then Code := T^.GdiLexTypes[I] else Code := 0;
+    GLexAdd(T^.GdiLex[I], T^.GdiLexConst[I], Code);
+  end;
+  { strict-types: each typed var's property is tagged with its type; one that exists already may sit in a global
+    inline cache, which must miss from now on so the store is checked }
+  for I := 0 to High(T^.GdiTypedVars) do
+  begin
+    if GlobalOwn(T^.GdiTypedVars[I], F) then Fork := True;
+    GlobalVarTypeAdd(T^.GdiTypedVars[I], T^.GdiTypedVarCodes[I]);
   end;
   if Fork then ObjOf(GlobalObj)^.Shape := ShapeFork(ObjOf(GlobalObj)^.Shape);
   for I := 0 to High(T^.GdiVars) do CreateGlobalVarBinding(T^.GdiVars[I], T^.GdiKind = 2);
@@ -1973,9 +2406,11 @@ begin
 end;
 
 { Array.prototype[@@iterator] and %ArrayIteratorPrototype%.next are the intrinsics: array iteration may skip
-  the lookups. Slots are cached by shape; the values are read every time (an assignment keeps the shape). }
+  the lookups. Slots are cached by shape and its version (a dictionary shape a collection freed can come back at
+  the same address, never with the same version); the values are read every time (an assignment keeps the shape). }
 threadvar
   AIShapeA, AIShapeB: PShape;
+  AIVerA, AIVerB: Cardinal;
   AISlotA, AISlotB: Integer;
 
 function ArrayIterNextFnOf: TValue; noinline;
@@ -1984,7 +2419,8 @@ begin
 end;
 
 threadvar
-  SIShapeA, SIShapeB: PShape; SISlotA, SISlotB: Integer;   { StringIterationIntact's cached lookups }
+  { StringIterationIntact's cached lookups, by shape and version as ArrayIterationIntact's }
+  SIShapeA, SIShapeB: PShape; SIVerA, SIVerB: Cardinal; SISlotA, SISlotB: Integer;
 
 { String.prototype[@@iterator] and %StringIteratorPrototype%.next are the intrinsics (data properties): a string
   iterates without a call }
@@ -1992,8 +2428,14 @@ function StringIterationIntact: Boolean;
 var A, B: PObj;
 begin
   A := ObjOf(StringProto); B := ObjOf(StringIterProto);
-  if A^.Shape <> SIShapeA then begin SIShapeA := A^.Shape; SISlotA := ShapeLookup(A^.Shape, SymKey(SymIterator)); end;
-  if B^.Shape <> SIShapeB then begin SIShapeB := B^.Shape; SISlotB := ShapeLookup(B^.Shape, AtomNext); end;
+  if (A^.Shape <> SIShapeA) or (A^.Shape^.Version <> SIVerA) then
+  begin
+    SIShapeA := A^.Shape; SIVerA := A^.Shape^.Version; SISlotA := ShapeLookup(A^.Shape, SymKey(SymIterator));
+  end;
+  if (B^.Shape <> SIShapeB) or (B^.Shape^.Version <> SIVerB) then
+  begin
+    SIShapeB := B^.Shape; SIVerB := B^.Shape^.Version; SISlotB := ShapeLookup(B^.Shape, AtomNext);
+  end;
   Result := (SISlotA >= 0) and (SISlotB >= 0) and ((A^.Shape^.PFlags[SISlotA] and pfAccessor) = 0) and
     ((B^.Shape^.PFlags[SISlotB] and pfAccessor) = 0) and (GetSlot(A, SISlotA) = StringIterFnPublic) and
     (GetSlot(B, SISlotB) = StringIterNextFn);
@@ -2003,8 +2445,14 @@ function ArrayIterationIntact: Boolean;
 var A, B: PObj;
 begin
   A := ObjOf(ArrayProto); B := ObjOf(ArrayIteratorProto);
-  if A^.Shape <> AIShapeA then begin AIShapeA := A^.Shape; AISlotA := ShapeLookup(A^.Shape, SymKey(SymIterator)); end;
-  if B^.Shape <> AIShapeB then begin AIShapeB := B^.Shape; AISlotB := ShapeLookup(B^.Shape, AtomNext); end;
+  if (A^.Shape <> AIShapeA) or (A^.Shape^.Version <> AIVerA) then
+  begin
+    AIShapeA := A^.Shape; AIVerA := A^.Shape^.Version; AISlotA := ShapeLookup(A^.Shape, SymKey(SymIterator));
+  end;
+  if (B^.Shape <> AIShapeB) or (B^.Shape^.Version <> AIVerB) then
+  begin
+    AIShapeB := B^.Shape; AIVerB := B^.Shape^.Version; AISlotB := ShapeLookup(B^.Shape, AtomNext);
+  end;
   Result := (AISlotA >= 0) and (AISlotB >= 0) and ((A^.Shape^.PFlags[AISlotA] and pfAccessor) = 0) and
     ((B^.Shape^.PFlags[AISlotB] and pfAccessor) = 0) and (GetSlot(A, AISlotA) = ArrayValuesFnPublic) and
     (GetSlot(B, AISlotB) = ArrayIterNextFn);
@@ -2198,6 +2646,8 @@ var U: PUpval;
 begin
   if GLexConst[I] then Exit(ThrowTypeError('Assignment to constant variable ''' + StrToUnicode(GLexNames[I]) + ''''));
   if GLexCells[I] = VUndefined then Exit(ThrowGLexTDZ(I));
+  { strict-types: a store from code compiled apart from the binding (another Script, a Function body) }
+  if (GLexTypes[I] <> 0) and not XTypeOK(V, GLexTypes[I]) then Exit(XThrowTypeMismatch(V, GLexTypes[I]));
   U := PUpval(PtrOf(GLexCells[I]));
   if U^.StackIndex >= 0 then VStack[U^.StackIndex] := V
   else
@@ -2413,8 +2863,61 @@ begin
   if not IsObject(E) or (Text = '') then Exit;
   K := SuggestionKeyNow;
   PushRoot(E);
-  DefineOwn(RootAt(TempTop - 1), K, StrFromUnicode(Text), pfHidden);
+  PushRoot(StrFromUnicode(Text));
+  DefineOwn(RootAt(TempTop - 2), K, RootAt(TempTop - 1), pfHidden);
   PopRoots(1);
+  PopRoots(1);
+end;
+
+function ThrowMemoryLimit(const Msg: UnicodeString): Boolean;
+begin
+  { the collection that refused this request found the heap over the limit too, and marked that refusal pending:
+    this error is it, delivered here rather than again at the next safe point (its strike already counted) }
+  if MemRefusePending and (AbortKind = 0) and DeliverMemoryRefusal(False) then
+  begin
+    if Msg <> '' then
+    begin
+      MemDelivering := True;
+      try
+        ThrowError('RangeError', Msg);
+        SetErrorHostSuggestion(Pending, SSuggestMemoryLimitExceeded);
+      finally
+        MemDelivering := False;
+      end;
+    end;
+    Exit(False);
+  end;
+  { as DeliverMemoryRefusal's: making the error does not refuse again (the refused request's caller may still hold
+    what took the heap to the limit, a builder's buffer) }
+  MemDelivering := True;
+  try
+    if Msg = '' then ThrowError('RangeError', SErrorMemoryLimitExceeded) else ThrowError('RangeError', Msg);
+    SetErrorHostSuggestion(Pending, SSuggestMemoryLimitExceeded);
+  finally
+    MemDelivering := False;
+  end;
+  Result := False;
+end;
+
+function ReserveHeap(Bytes: Int64): Boolean;
+begin
+  Result := HeapReserve(Bytes) or ThrowMemoryLimit;
+end;
+
+function ArraySetLengthReserved(A: TValue; NewLen: Int64): Boolean;
+var P: PObj;
+begin
+  P := ObjOf(A);
+  if ((P^.OFlags and ofBigLen) = 0) and (NewLen > Int64(P^.Elements^.Cap)) and (NewLen <= ArrayDenseMax) then
+  begin
+    PushRoot(A);
+    Result := ReserveHeap(ValueArrayBytes(NewLen));
+    A := RootAt(TempTop - 1);
+    PopRoots(1);
+    if not Result then Exit;
+  end;
+  ArraySetLengthAny(ObjOf(A), NewLen);
+  Result := True;
 end;
 
 function ErrorHostSuggestion(E: TValue; out Text: UnicodeString): Boolean;
@@ -2618,8 +3121,11 @@ end;
   exception frame) }
 procedure XBadClosure(T: PFuncTemplate; C: PObj); noinline;
 begin
+  {$PUSH}{$I-}   { the finding is written with I/O checks off: a failed write cannot raise }
+  BeginEngineCheckReport;
   WriteLn(ErrOutput, 'closure ', DescribeTemplate(T), ' created with a bad upvalue array ', IntToHex(C^.Aux2, 16), ' minor ', GCMinorCount, ' temptop ', TempTop, ' cap ', TEMP_ROOTS_MAX);
-  Halt(9);
+  StopOnEngineCheck('closure upvalue');
+  {$POP}
 end;
 
 function NewClosure(T: PFuncTemplate; Upvals: TValue): PObj;
@@ -2847,31 +3353,6 @@ begin
   if U^.StackIndex >= 0 then Result := VStack[U^.StackIndex] else Result := U^.Value;
 end;
 
-{ opCheckType: V has the strict type Code (types-as-comments; GocciaScript's Goccia.Types.Enforcement) }
-function XTypeOK(V: TValue; Code: QWord): Boolean; inline;
-begin
-  case Code of
-    TYPE_NUMBER: Result := IsNumber(V);
-    TYPE_BOOLEAN: Result := (V = VTrue) or (V = VFalse);
-    TYPE_STRING: Result := IsString(V);
-    TYPE_OBJECT: Result := IsObject(V);
-  else Result := True;
-  end;
-end;
-
-function XThrowTypeMismatch(V: TValue; Code: QWord): Boolean; noinline;
-var Got, Want: UnicodeString;
-begin
-  if V = VNull then Got := 'null' else Got := TypeOfStr(V);
-  case Code of
-    TYPE_NUMBER: Want := 'number';
-    TYPE_BOOLEAN: Want := 'boolean';
-    TYPE_STRING: Want := 'string';
-  else Want := 'object';
-  end;
-  Result := ThrowTypeError('Type ''' + Got + ''' is not assignable to type ''' + Want + '''');
-end;
-
 { The compiler supplies one type code per index in Aux2, up to the last typed parameter. Only a live
   mapping applies the code. Keeping it on the object also covers closed and suspended parameter cells. }
 function ArgsMapCheck(O: PObj; Idx: Int64; V: TValue): Boolean;
@@ -2892,6 +3373,12 @@ begin
     U^.Value := V;
     WriteBarrier(@U^.Hdr, V);
   end;
+end;
+
+function ArgsMapStore(O: PObj; U: PUpval; Idx: Int64; V: TValue): Boolean;
+begin
+  Result := ArgsMapCheck(O, Idx, V);
+  if Result then ArgsMapSet(U, V);
 end;
 
 procedure ArgsUnmap(O: PObj; Idx: Int64);
@@ -2927,6 +3414,14 @@ function DeleteIfConfigurable(O: PObj; Key: PStr): Boolean;
 var U: PUpval; Idx: Int64;
 begin
   if (Key = AtomLength) and (O^.Hdr.Extra <> 0) then TAWatchedChanged(O);
+  { strict-types: a deleted typed var property loses its type (a configurable one: a var of non-strict eval code,
+    or a property the var was declared over) }
+  if (GTypeCount <> 0) and (GlobalTypeCodeOf(O, Key) <> 0) then
+  begin
+    Result := DeleteIfConfigurable0(O, Key);
+    if Result then GlobalVarTypeDrop(O, Key);
+    Exit;
+  end;
   U := ArgsMapCell(O, Key, Idx);
   if U = nil then Exit(DeleteIfConfigurable0(O, Key));
   PushRoot(MkPtr(O));
@@ -3170,7 +3665,9 @@ begin
 end;
 
 function StringToBigIntV(const S0: UnicodeString; var B: TValue): Boolean;
-var S: UnicodeString; I, Radix, D, L, H: Integer; Neg: Boolean; R: TBigInteger;
+const
+  DIGITS_PER_POLL = 256;
+var S: UnicodeString; I, Radix, D, L, H, PollLeft: Integer; Neg: Boolean; R: TBigInteger;
 begin
   L := 1;
   H := Length(S0);
@@ -3198,6 +3695,7 @@ begin
   end;
   if I > Length(S) then Exit;
   R := TBigInteger.Zero;
+  PollLeft := DIGITS_PER_POLL;
   while I <= Length(S) do
   begin
     case S[I] of
@@ -3210,8 +3708,15 @@ begin
     R := R.Multiply(TBigInteger.FromInt64(Radix)).Add(TBigInteger.FromInt64(D));
     Inc(I);
     { each digit costs the length of the value so far: a long string stops at a spent limit, False as for no
-      literal, and the caller polls before it reads False as one }
-    if ((I and 255) = 0) and (Interrupt <> 0) then Exit;
+      literal, and the caller polls before it reads False as one. A countdown, not `if (I and 255) = 0`: FPC 3.3.1
+      drops that test after an add to the same variable in memory and branches on the add's flags
+      (frostney/fpc-toolchain#23), so the i386 build never polled here. ./build.pas flagscan finds the pattern }
+    Dec(PollLeft);
+    if PollLeft = 0 then
+    begin
+      PollLeft := DIGITS_PER_POLL;
+      if Interrupt <> 0 then Exit;
+    end;
   end;
   if Neg then R := R.Negate;
   B := BigToValue(R);
@@ -3286,6 +3791,9 @@ begin
   O := ObjOf(Obj);
   if O^.OKind = okProxy then Exit(ProxySetHook(Obj, Key, V, Obj, Ok));
   if O^.OKind = okModuleNS then begin Ok := False; Exit(True); end;   { 10.4.6.9 [[Set]]: false }
+  { strict-types: a typed var's property of a global object, whether a data property or an accessor whose setter
+    would take the value }
+  if (GTypeCount <> 0) and not GlobalTypeOK(O, Key, V) then Exit(False);
   { 10.4.3: a String object's characters and length are non-writable own properties }
   if (O^.OKind = okStringObj) and ((Key = AtomLength) or (IndexFromString(Key, Idx) and (Idx < StrOf(O^.Aux1)^.Len))) then
   begin Ok := False; Exit(True); end;
@@ -3305,11 +3813,7 @@ begin
   if (O^.OKind = okArgumentsOrd) and ((O^.Aux1 shr 48) = TAG_PTR_HI) then
   begin
     U := ArgsMapCell(O, Key, Idx);
-    if U <> nil then
-    begin
-      if not ArgsMapCheck(O, Idx, V) then Exit(False);
-      ArgsMapSet(U, V);
-    end;
+    if (U <> nil) and not ArgsMapStore(O, U, Idx, V) then Exit(False);
   end;
   if (O^.OKind = okArguments) and ((Key = AtomLength) or (IndexFromString(Key, Idx) and (Idx >= O^.Elements^.Len))) then
   begin
@@ -3372,8 +3876,7 @@ begin
           Exit(True);
         end;
       end;
-      ArraySetLengthAny(O, Trunc(D2));
-      Exit(True);
+      Exit(ArraySetLengthReserved(MkPtr(O), Trunc(D2)));
     end;
   end;
   { setters and read-only properties on the prototype chain }
@@ -3407,6 +3910,8 @@ begin
         begin
           Acc := PAccessor(PtrOf(GetSlot(W, S)));
           if Acc^.Setter = VUndefined then begin Ok := False; Exit(True); end;
+          { strict-types: a typed var's accessor on a global object the receiver inherits from }
+          if (GTypeCount <> 0) and not GlobalTypeOK(W, Key, V) then Exit(False);
           Exit(CallValue(Acc^.Setter, Obj, @V, 1, Dummy));
         end;
         { an inherited read-only data property: the assignment fails (10.1.9.2 step 2.a) }
@@ -3965,7 +4470,8 @@ begin
   Result := False;
   if (O^.Shape^.Proto <> FunctionProto) or not IsPtr(SymHasInstance) then Exit;
   FP := ObjOf(FunctionProto);
-  if (FP^.Shape <> HIFPShape) or (FP^.Shape^.IsDict and (FP^.Shape^.Version <> HIFPVer)) then
+  { the version too: no later shape at a freed shape's address has its version }
+  if (FP^.Shape <> HIFPShape) or (FP^.Shape^.Version <> HIFPVer) then
   begin
     K := SymKey(SymHasInstance);
     S := ShapeLookup(FP^.Shape, K);
@@ -4112,27 +4618,45 @@ begin
   end;
 end;
 
-function OwnKeys(O: PObj; OnlyEnumerable: Boolean): TValue;
-var A: PObj; I, N, NI: Integer; S: PShape; Key: PStr; OV: TValue; Idxs: array of Int64; Idx: Int64;
-  HasShapeIdx: Boolean;
+function OwnKeys(O: PObj; OnlyEnumerable: Boolean; var Keys: TValue): Boolean;
+var A: PObj; I, NI, J: Integer; S: PShape; Key: PStr; OV: TValue; Idxs: array of Int64; Idx, D, Limit: Int64;
+  HasElements: Boolean;
   procedure AddIdx(X: Int64);
   begin
     if NI >= Length(Idxs) then SetLength(Idxs, NI * 2 + 16);
     Idxs[NI] := X;
     Inc(NI);
   end;
-  procedure SortIdx;
-  var J, K: Integer; T: Int64;
+  procedure SiftDown(Root, Last: Integer);
+  var Child: Integer; T: Int64;
   begin
-    for J := 1 to NI - 1 do
+    while Root * 2 + 1 <= Last do
     begin
-      T := Idxs[J];
-      K := J - 1;
-      while (K >= 0) and (Idxs[K] > T) do begin Idxs[K + 1] := Idxs[K]; Dec(K); end;
-      Idxs[K + 1] := T;
+      Child := Root * 2 + 1;
+      if (Child < Last) and (Idxs[Child] < Idxs[Child + 1]) then Inc(Child);
+      if Idxs[Root] >= Idxs[Child] then Exit;
+      T := Idxs[Root]; Idxs[Root] := Idxs[Child]; Idxs[Child] := T;
+      Root := Child;
+    end;
+  end;
+  { the shape's index keys ascending, in O(n log n) whatever their creation order: a heap sort, which needs no
+    buffer, skipped when they were made ascending }
+  procedure SortIdx;
+  var K: Integer; T: Int64; Sorted: Boolean;
+  begin
+    Sorted := True;
+    for K := 1 to NI - 1 do
+      if Idxs[K - 1] > Idxs[K] then begin Sorted := False; Break; end;
+    if Sorted then Exit;
+    for K := NI div 2 - 1 downto 0 do SiftDown(K, NI - 1);
+    for K := NI - 1 downto 1 do
+    begin
+      T := Idxs[0]; Idxs[0] := Idxs[K]; Idxs[K] := T;
+      SiftDown(0, K - 1);
     end;
   end;
 begin
+  Result := False;
   { a function's prototype property is made on first use: it exists for key listing too }
   if (O^.OKind = okFunction) and not OnlyEnumerable and (ShapeLookup(O^.Shape, AtomPrototype) < 0) then
   begin
@@ -4148,62 +4672,80 @@ begin
     { a deferred namespace's keys evaluate its module first }
     if ((O^.OFlags and 16) <> 0) and not NSDeferHook(RootAt(TempTop - 1)) then
     begin
-      OwnKeysFailed := True;
       PopRoots(1);
-      Exit(MkPtr(NewArray(0, 0)));
+      Exit;
     end;
     A := NewArray(0, 8);
     PushRoot(MkPtr(A));
     for I := 0 to ObjOf(ObjOf(RootAt(TempTop - 2))^.Aux1)^.Elements^.Len div 2 - 1 do
-      ArrayPush(ObjOf(RootAt(TempTop - 1)), ObjOf(ObjOf(RootAt(TempTop - 2))^.Aux1)^.Elements^.Data[I * 2]);
-    Result := RootAt(TempTop - 1);
-    PopRoots(2);
-    Exit;
-  end;
-  if O^.OKind = okProxy then
-  begin
-    { the keys through the traps; a throwing trap yields no keys and sets OwnKeysFailed for the caller }
-    if not ProxyCheckHook(5 + Ord(OnlyEnumerable), MkPtr(O), nil, OV) then
     begin
-      OwnKeysFailed := True;
-      OV := MkPtr(NewArray(0, 0));
+      if not PollInterrupt then begin PopRoots(2); Exit; end;
+      ArrayPush(ObjOf(RootAt(TempTop - 1)), ObjOf(ObjOf(RootAt(TempTop - 2))^.Aux1)^.Elements^.Data[I * 2]);
     end;
-    Exit(OV);
+    Keys := RootAt(TempTop - 1);
+    PopRoots(2);
+    Exit(True);
   end;
+  { the keys through the traps: a throwing trap's error is pending }
+  if O^.OKind = okProxy then Exit(ProxyCheckHook(5 + Ord(OnlyEnumerable), MkPtr(O), nil, Keys));
   OV := MkPtr(O);
   PushRoot(OV);
   A := NewArray(0, 8);
   PushRoot(MkPtr(A));
   { 10.1.11.1 OrdinaryOwnPropertyKeys: the array indices ascending (elements, a String object's characters, a typed
-    array's elements and index keys kept in the shape), then the other strings in creation order }
+    array's elements and index keys kept in the shape), then the other strings in creation order. The first three
+    come ascending already, as 0 to Limit - 1 (the elements' holes left out), and are merged with the shape's, so a
+    String object's millions of characters need no list of their indices. Each key added polls the run's limits: a
+    script sets how many there are, and an index's atom is charged to the memory limit for good }
   O := ObjOf(RootAt(TempTop - 2));
   SetLength(Idxs, 0);
   NI := 0;
-  if O^.OKind = okStringObj then
-    for I := 0 to StrOf(O^.Aux1)^.Len - 1 do AddIdx(I)
-  else if O^.OKind = okTypedArray then
-    for I := 0 to TALength(O) - 1 do AddIdx(I)
-  else if O^.Elements <> nil then
-    for I := 0 to O^.Elements^.Len - 1 do
-      if O^.Elements^.Data[I] <> VHole then AddIdx(I);
   S := O^.Shape;
-  HasShapeIdx := False;
   for I := 0 to S^.Count - 1 do
     if (S^.Keys[I]^.Hdr.Extra = 0) and IndexFromString(S^.Keys[I], Idx) and
        (not OnlyEnumerable or ((S^.PFlags[I] and pfEnumerable) <> 0)) then
-    begin
       AddIdx(Idx);
-      HasShapeIdx := True;
-    end;
-  if HasShapeIdx then SortIdx;
-  for I := 0 to NI - 1 do
+  if NI > 1 then SortIdx;
+  HasElements := False;
+  if O^.OKind = okStringObj then Limit := StrOf(O^.Aux1)^.Len
+  else if O^.OKind = okTypedArray then Limit := TALength(O)
+  else if O^.Elements <> nil then
   begin
-    Key := IntAtom(Idxs[I]);
+    Limit := O^.Elements^.Len;
+    HasElements := True;
+  end
+  else Limit := 0;
+  D := 0;
+  J := 0;
+  while True do
+  begin
+    if HasElements then
+    begin
+      { the elements stay where they are while the result grows: no script runs, and a collection only moves them }
+      O := ObjOf(RootAt(TempTop - 2));
+      while (D < Limit) and (O^.Elements^.Data[D] = VHole) do Inc(D);
+    end;
+    if (D < Limit) and ((J >= NI) or (D < Idxs[J])) then
+    begin
+      Idx := D;
+      Inc(D);
+    end
+    else if J < NI then
+    begin
+      Idx := Idxs[J];
+      Inc(J);
+    end
+    else Break;
+    if not PollInterrupt then begin PopRoots(2); Exit; end;
+    Key := IntAtom(Idx);
     ArrayPush(ObjOf(RootAt(TempTop - 1)), MkPtr(Key));
   end;
   O := ObjOf(RootAt(TempTop - 2));
   if not OnlyEnumerable and (O^.OKind in [okArray, okStringObj, okArguments]) then
+  begin
+    if not PollInterrupt then begin PopRoots(2); Exit; end;
     ArrayPush(ObjOf(RootAt(TempTop - 1)), MkPtr(AtomLength));
+  end;
   O := ObjOf(RootAt(TempTop - 2));
   S := O^.Shape;
   for I := 0 to S^.Count - 1 do
@@ -4212,11 +4754,13 @@ begin
     if Key^.Hdr.Extra <> 0 then Continue;   { symbol, private and internal keys }
     if IndexFromString(Key, Idx) then Continue;
     if OnlyEnumerable and ((S^.PFlags[I] and pfEnumerable) = 0) then Continue;
+    if not PollInterrupt then begin PopRoots(2); Exit; end;
     ArrayPush(ObjOf(RootAt(TempTop - 1)), MkPtr(Key));
     S := ObjOf(RootAt(TempTop - 2))^.Shape;
   end;
-  Result := RootAt(TempTop - 1);
+  Keys := RootAt(TempTop - 1);
   PopRoots(2);
+  Result := True;
 end;
 
 { ---------------- iteration ---------------- }
@@ -6112,12 +6656,12 @@ begin
   for I := 0 to S^.Count - 1 do
     if (S^.Keys[I]^.Hdr.Extra and kfSymbol) <> 0 then Exit(CopyDataPropsHook(Target, Src));
   PushRoot(Target); PushRoot(Src);
-  Keys := OwnKeys(ObjOf(Src), True);
-  if OwnKeysFailed then begin OwnKeysFailed := False; PopRoots(2); Exit(False); end;
+  if not OwnKeys(ObjOf(Src), True, Keys) then begin PopRoots(2); Exit(False); end;
   PushRoot(Keys);
   N := ArrayLen(ObjOf(Keys));
   for I := 0 to N - 1 do
   begin
+    if not PollInterrupt then begin PopRoots(3); Exit(False); end;
     K := Atomize(StrOf(ObjOf(RootAt(TempTop - 1))^.Elements^.Data[I]));
     if not GetV(RootAt(TempTop - 2), K, V) then begin PopRoots(3); Exit(False); end;
     DefineOwn(RootAt(TempTop - 3), K, V, pfDefault);
@@ -6153,8 +6697,7 @@ begin
     Exit(True);
   end;
   PushRoot(V);
-  A := OwnKeys(ObjOf(V), True);
-  if OwnKeysFailed then begin OwnKeysFailed := False; PopRoots(1); Exit(False); end;
+  if not OwnKeys(ObjOf(V), True, A) then begin PopRoots(1); Exit(False); end;
   PushRoot(A);
   { a namespace's [[GetOwnProperty]] reads each export: an uninitialized one is a ReferenceError }
   if ObjOf(RootAt(TempTop - 2))^.OKind = okModuleNS then
@@ -6166,14 +6709,14 @@ begin
   while IsObject(P) do
   begin
     PushRoot(P);
-    K := OwnKeys(ObjOf(P), True);
-    if OwnKeysFailed then begin OwnKeysFailed := False; PopRoots(3); Exit(False); end;
+    if not OwnKeys(ObjOf(P), True, K) then begin PopRoots(3); Exit(False); end;
     N := ArrayLen(ObjOf(K));
     if N > 0 then
     begin
       PushRoot(K);
       for I := 0 to N - 1 do
       begin
+        if not PollInterrupt then begin PopRoots(4); Exit(False); end;
         Key := Atomize(StrOf(ObjOf(RootAt(TempTop - 1))^.Elements^.Data[I]));
         Shadow := False;
         Q := RootAt(TempTop - 4);
@@ -6689,6 +7232,7 @@ begin
   end
   else if (O^.OFlags and 8) <> 0 then
     Exit(ThrowTypeError('Cannot define property ' + StrToUnicode(Key) + ', object is not extensible'));
+  if (GTypeCount <> 0) and not GlobalTypeOK(O, Key, V) then Exit(False);
   DefineOwn(Obj, Key, V, pfDefault);
   Result := True;
 end;
@@ -6979,16 +7523,22 @@ end;
 
 procedure XReportRootImbalance(O: PObj; Delta: Integer; Ok: Boolean; Tpl: PFuncTemplate); noinline;
 begin
+  {$PUSH}{$I-}   { the finding is written with I/O checks off: a failed write cannot raise }
+  BeginEngineCheckReport;
   if IsString(O^.Aux1) then WriteLn(ErrOutput, 'root imbalance ', Delta, ' after native ',
     UTF8Encode(StrToUnicode(StrOf(O^.Aux1))), ' ok=', Ok, ' in ', DescribeTemplate(Tpl))
   else WriteLn(ErrOutput, 'root imbalance ', Delta, ' after an unnamed native ok=', Ok, ' in ', DescribeTemplate(Tpl));
+  {$POP}
 end;
 
 procedure XReportBadUps(J, GcBefore, Reg, Base: Integer; Tpl: PFuncTemplate); noinline;
 begin
+  {$PUSH}{$I-}   { the finding is written with I/O checks off: a failed write cannot raise }
+  BeginEngineCheckReport;
   WriteLn(ErrOutput, 'opClosure: ups went bad at J=', J, ' gc before ', GcBefore, ' after ', GCMinorCount,
     ' StackTop ', StackTop, ' reg ', Reg, ' base ', Base, ' maxregs ', Tpl^.MaxRegs, ' frames ', FrameTop,
     ' fn ', DescribeTemplate(Tpl));
+  {$POP}
 end;
 
 procedure XTraceThrow; noinline;
@@ -7345,7 +7895,7 @@ begin
   if RootCheck and (TempTop <> NP) then
   begin
     XReportRootImbalance(O, TempTop - NP, Result, Fr^.Tpl);
-    Halt(9);
+    StopOnEngineCheck('native root balance');
   end;
   CurNewTarget := RootAt(TempTop - 1);
   PopRoots(1);
@@ -7385,7 +7935,7 @@ begin
       if GCVerify and not NurseryCellOK(R[A]) then
       begin
         XReportBadUps(J, NP2, Fr^.Base + A, Fr^.Base, Fr^.Tpl);
-        Halt(9);
+        StopOnEngineCheck('captured register');
       end;
       ValueArrayStore(PValueArray(PtrOf(R[A])), J, V);
     end;
@@ -7478,7 +8028,8 @@ begin
     Exit(True);
   end;
   CI := ShapeLookup(O^.Shape, IC^.Key);
-  if (CI >= 0) and ((O^.Shape^.PFlags[CI] and (pfAccessor or pfWritable)) = pfWritable) and not O^.Shape^.IsDict then
+  if (CI >= 0) and ((O^.Shape^.PFlags[CI] and (pfAccessor or pfWritable)) = pfWritable) and not O^.Shape^.IsDict and
+     ((GTypeCount = 0) or (GlobalTypeCodeOf(O, IC^.Key) = 0)) then
   begin
     IC^.Shape := O^.Shape; IC^.Slot := CI; IC^.NewShape := nil;
     SetSlot(O, CI, V);
@@ -7592,7 +8143,7 @@ begin
   if RootCheck and (TempTop <> NP) then
   begin
     XReportRootImbalance(O, TempTop - NP, Result, nil);
-    Halt(9);
+    StopOnEngineCheck('native root balance');
   end;
   CurNewTarget := RootAt(TempTop - 1);
   PopRoots(1);
@@ -7993,7 +8544,7 @@ LSetPropSlow:
           end;
           { a typed array over an ordinary buffer (the length is the view's), of a kind read without a call }
           if (O^.OKind <> okTypedArray) or (CI < 0) or
-             ((ObjOf(O^.Aux1)^.OFlags and (bfShared or bfResizable or bfDetached)) <> 0) or
+             ((ObjOf(O^.Aux1)^.OFlags and bfNoCellRead) <> 0) or
              (CI >= Int32(UInt32(O^.Aux2))) then goto LBail;
           P := @PBytes(PtrOf(ObjOf(O^.Aux1)^.Aux1))^.Data[0] + O^.Pad;
           case O^.OFlags shr 4 of
@@ -8040,7 +8591,7 @@ LSetPropSlow:
             Continue;
           end;
           if (O^.OKind <> okTypedArray) or (CI < 0) or
-             ((ObjOf(O^.Aux1)^.OFlags and (bfShared or bfResizable or bfDetached or bfImmutable)) <> 0) or
+             ((ObjOf(O^.Aux1)^.OFlags and bfNoCellWrite) <> 0) or
              (CI >= Int32(UInt32(O^.Aux2))) then goto LBail;
           P := @PBytes(PtrOf(ObjOf(O^.Aux1)^.Aux1))^.Data[0] + O^.Pad;
           if IsInt(V) then
@@ -8432,6 +8983,13 @@ LSetPropSlow:
                 InjectThrow := True;
                 Exit(-1);
               end;
+              { as for a direct native call below }
+              if (Interrupt <> 0) and RunAbortRequested then
+              begin
+                XAbort(1);
+                InjectThrow := True;
+                Exit(-1);
+              end;
               Continue;
             end;
           end
@@ -8442,6 +9000,13 @@ LSetPropSlow:
             Fr^.PC := Integer((PtrUInt(IP) - PtrUInt(Code)) shr 3);
             if not XFastNative(O, R, A, PQWord(IP)[-1], Fr) then
             begin
+              InjectThrow := True;
+              Exit(-1);
+            end;
+            { a cancellation the native requested or that arrived while it ran ends the run before the next call }
+            if (Interrupt <> 0) and RunAbortRequested then
+            begin
+              XAbort(1);
               InjectThrow := True;
               Exit(-1);
             end;
@@ -9070,10 +9635,12 @@ LReload:
               Continue;
             end;
             CI := ShapeLookup(O^.Shape, IC^.Key);
-            if (CI >= 0) and ((O^.Shape^.PFlags[CI] and (pfAccessor or pfWritable)) = pfWritable) then
+            if (CI >= 0) and ((O^.Shape^.PFlags[CI] and (pfAccessor or pfWritable)) = pfWritable) and
+               (GlobalVarType(IC^.Key) = 0) then
             begin
               { an own writable data property: cache it (the global object's dictionary shape keeps its
-                identity while properties are added, and gets a new one when one is deleted or changed) }
+                identity while properties are added, and gets a new one when one is deleted or changed); a
+                typed var's (strict-types) is never cached, so every store reaches GlobalTypeOK }
               IC^.Shape := O^.Shape; IC^.Slot := CI;
               SetSlot(O, CI, R[A]);
               Continue;
@@ -9979,7 +10546,7 @@ LReload:
             if RootCheck and (TempTop <> NP2) then
             begin
               XReportRootImbalance(O, TempTop - NP2, Ok, Tpl);
-              Halt(9);
+              StopOnEngineCheck('native root balance');
             end;
             CurNewTarget := RootAt(TempTop - 1);
             PopRoots(1);
@@ -9987,10 +10554,24 @@ LReload:
             StackTop := SavedTop;
             if not Ok then goto LThrow;
             R[A] := V;
+            { a cancellation the native requested or that arrived while it ran ends the run before the next call }
+            if (Interrupt <> 0) and RunAbortRequested then
+            begin
+              Fr^.PC := PC;
+              XAbort(1);
+              goto LThrow;
+            end;
             Continue;
           end;
           if not CallValue(VA, R[A + 1], @R[A + 2], Argc, V) then goto LThrow;
           R[A] := V;
+          { a bound or other callee's native: the checkpoint of a direct native call above }
+          if (Interrupt <> 0) and RunAbortRequested then
+          begin
+            Fr^.PC := PC;
+            XAbort(1);
+            goto LThrow;
+          end;
         end;
 
       opSuperCall, opSuperCallV:
@@ -10305,7 +10886,7 @@ LReload:
               if GCVerify and not NurseryCellOK(R[A]) then
               begin
                 XReportBadUps(J, NP2, Fr^.Base + A, Fr^.Base, Tpl);
-                Halt(9);
+                StopOnEngineCheck('captured register');
               end;
               ValueArrayStore(PValueArray(PtrOf(R[A])), J, V);
             end;
@@ -11011,6 +11592,12 @@ LBackEdge:
     Continue;
 LThrow:
     if ThrowTrace then XTraceThrow;
+    { a host's cancellation requested by a native that then threw is the run's end, not an error a handler takes }
+    if (Interrupt <> 0) and not Aborting and RunAbortRequested then
+    begin
+      Fr^.PC := PC;
+      XAbort(1);
+    end;
     { an abort: no handler of this activation runs }
     if Aborting then
       while (HandlerTop > 0) and (Handlers[HandlerTop - 1].Frame >= StopFrame) do
@@ -11108,6 +11695,7 @@ begin
   RealmValSlots := nil; RealmPtrSlots := nil; RealmIntSlots := nil;
   GLexCells := nil; GLexNames := nil; GLexConst := nil; GLexHash := nil; GLexCount := 0;
   GVarHash := nil; GVarCount := 0;
+  GLexTypes := nil; GTypeKeys := nil; GTypeCodes := nil; GTypeRealms := nil; GTypeCount := 0;
 end;
 
 procedure VMInit;
@@ -11176,6 +11764,9 @@ begin
   IntrinsicList := VUndefined;
   RealmVals([@IntrinsicList]);
   IntrinsicListIdx := High(RealmValSlots);
+  AddRoot(@PermissionDeniedCtor);
+  PermissionDeniedCtor := VUndefined;
+  RealmVals([@PermissionDeniedCtor]);
   RealmValRange(@TAWatched[0], 1 + TA_WATCHED_KINDS);
   RealmPtrs([@EmptyShapeForArray, @FunctionShape, @GenFunctionShape, @AsyncFunctionShape, @AsyncGenFunctionShape,
     @ArgsShapeMapped, @ArgsShapeUnmapped]);
@@ -11289,6 +11880,11 @@ begin
   GLexConst := nil;
   GLexHash := nil;
   GVarHash := nil;
+  GLexTypes := nil;
+  GTypeKeys := nil;
+  GTypeCodes := nil;
+  GTypeRealms := nil;
+  GTypeCount := 0;
   HostAbortText := '';
   AuditSiteSource := '';
   Realms := nil;

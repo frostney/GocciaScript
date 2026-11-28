@@ -14,7 +14,7 @@ unit Goccia.TypedArrays;
 interface
 
 uses
-  Goccia.Core;
+  SysUtils, Goccia.Core;
 
 procedure InitTypedArrays;
 { $262.detachArrayBuffer: False with a TypeError pending for a non-ArrayBuffer or a SharedArrayBuffer }
@@ -24,14 +24,19 @@ function DetachArrayBufferV(B: TValue): Boolean;
   realm's intrinsics are all made }
 procedure RecordTypedArrayGuard;
 
+{ an ArrayBuffer of the running realm (its %ArrayBuffer.prototype%) over the embedder's Bytes, without a copy
+  (Goccia.Typed NewArrayBufferOverBytes): an embedder's native object shares its bytes with a script through it.
+  False with a RangeError pending past Goccia.Typed's MAX_BUFFER_BYTES, as an ordinary buffer's allocation is. }
+function ExternalArrayBuffer(const Bytes: TBytes; out V: TValue): Boolean;
+
 implementation
 
 uses
-  SysUtils, Math, BigInteger, Goccia.VM, Goccia.BigIntV, Goccia.Typed, Goccia.ObjModel;
+  Math, BigInteger, Goccia.VM, Goccia.BigIntV, Goccia.Typed, Goccia.ObjModel;
 
 const
   MAX_SAFE = 9007199254740991.0;
-  MAX_ALLOC = Int64(1) shl 30;   { larger buffers are a RangeError (CreateByteDataBlock cannot get the memory) }
+  MAX_ALLOC = MAX_BUFFER_BYTES;   { larger buffers are a RangeError (Goccia.Typed) }
 
 type
   TArgs = PValue;
@@ -40,6 +45,16 @@ threadvar
   ArrayBufferCtor, ArrayBufferProtoV, TypedArrayCtorV, TypedArrayProtoV, DataViewProtoV: TValue;
   TACtors, TAProtosV: array[0..TAKindCount - 1] of TValue;
   TASortFn: TValue;
+
+function ExternalArrayBuffer(const Bytes: TBytes; out V: TValue): Boolean;
+var B: PObj;
+begin
+  V := VUndefined;
+  B := NewArrayBufferOverBytes(Bytes, ArrayBufferProtoV);
+  if B = nil then Exit(ThrowError('RangeError', 'Array buffer allocation failed'));
+  V := MkPtr(B);
+  Result := True;
+end;
 
 function Arg(Args: TArgs; Argc, I: Integer): TValue; inline;
 begin
@@ -156,7 +171,7 @@ begin
   if not HeapReserve(Max(Len, MaxLen)) then
   begin
     PopRoots(1);
-    Exit(ThrowError('RangeError', 'Array buffer allocation of ' + IntToStr(Max(Len, MaxLen)) +
+    Exit(ThrowMemoryLimit('Array buffer allocation of ' + IntToStr(Max(Len, MaxLen)) +
       ' bytes exceeds the memory limit of ' + IntToStr(HeapCeiling) + ' bytes'));
   end;
   P := RootAt(TempTop - 1);
@@ -371,7 +386,7 @@ begin
   if not HeapReserve(Len * TAElemSize[Kind]) then
   begin
     PopRoots(1);
-    Exit(ThrowError('RangeError', 'Array buffer allocation of ' + IntToStr(Len * TAElemSize[Kind]) +
+    Exit(ThrowMemoryLimit('Array buffer allocation of ' + IntToStr(Len * TAElemSize[Kind]) +
       ' bytes exceeds the memory limit of ' + IntToStr(HeapCeiling) + ' bytes'));
   end;
   B := MkPtr(NewArrayBuffer(Len * TAElemSize[Kind], ArrayBufferProtoV));

@@ -23,7 +23,9 @@
   // the CLIs' tagged value takes the scalar's typeof, which a script value cannot)
   function tagged(tagName, value) {
     if (value !== null && typeof value === 'object') {
+      // the handler has no prototype: a trap it lacks is not looked up on Object.prototype
       return addTagged(new ProxyCtor(value, {
+        __proto__: null,
         get: (target, key) => key === 'tagName' ? tagName : key === 'value' ? value : reflectGet(target, key),
       }));
     }
@@ -69,7 +71,7 @@
     return args[0];
   };
 
-  // YAML.parse(text): null for no document, the document for one without a "---" marker, otherwise the documents
+  // YAML.parse(text), as Bun.YAML.parse: null for no document, the document itself for one, the documents for more
   function parse(text) {
     return rebuild(n.dataParse(KIND_YAML, stringArgument(arguments, 'YAML.parse')));
   }

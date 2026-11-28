@@ -3,7 +3,8 @@ unit Goccia.Typed;
 
   A buffer (okArrayBuffer): Aux1 = the bytes cell (its Len is the capacity: maxByteLength for a resizable one),
   Aux2 = the current byte length; OFlags bfShared (a SharedArrayBuffer: Native = its Goccia.Shared block),
-  bfResizable (resizable / growable), bfDetached.
+  bfResizable (resizable / growable), bfDetached, bfExternal (an embedder's bytes, NewArrayBufferOverBytes: Aux1
+  undefined, Native = their address).
   A typed array (okTypedArray): Aux1 = its buffer, Aux2 = its fixed length or -1 (length-tracking), Pad = its byte
   offset, OFlags = kind shl 4. TALength is the spec's TypedArrayLength of a fresh buffer witness record: 0 when the
   view is out of bounds or the buffer detached; on a fixed-length, attached, unshared buffer it is Aux2 directly. }
@@ -25,10 +26,21 @@ const
   okArrayBuffer = 15;
   okDataView = 16;
 
+  { a fixed-length ArrayBuffer over bytes an embedder owns (NewArrayBufferOverBytes): Native = their address; the
+    buffer holds a reference to the embedder's TBytes until it is collected, detached or its engine ends }
+  bfExternal = $04;
+  { the most bytes a script's ArrayBuffer allocation and an external buffer (NewArrayBufferOverBytes) take: larger
+    ones are a RangeError (CreateByteDataBlock cannot get the memory, and views keep offsets and lengths in 32 bits).
+    A SharedArrayBuffer's block has its own ceiling (Goccia.Shared). }
+  MAX_BUFFER_BYTES = Int64(1) shl 30;
   bfImmutable = $10;   { an immutable ArrayBuffer (the Immutable ArrayBuffer proposal): its bytes never change }
   bfShared = $20;
   bfResizable = $40;
   bfDetached = $80;
+  { the buffers whose bytes are not in the bytes cell at Aux1, or are not to be read there: every fast path that
+    reads (bfNoCellRead) or writes (bfNoCellWrite) the cell directly leaves them to the general path }
+  bfNoCellRead = bfShared or bfResizable or bfDetached or bfExternal;
+  bfNoCellWrite = bfNoCellRead or bfImmutable;
 
   taInt8 = 0; taUint8 = 1; taUint8C = 2; taInt16 = 3; taUint16 = 4; taInt32 = 5; taUint32 = 6;
   taFloat32 = 7; taFloat64 = 8; taFloat16 = 9; taBigInt64 = 10; taBigUint64 = 11;
@@ -49,6 +61,19 @@ type
 function NewArrayBuffer(Len: Int64; Proto: TValue): PObj;
 { a resizable buffer: MaxLen bytes reserved, Len in use }
 function NewResizableBuffer(Len, MaxLen: Int64; Proto: TValue): PObj;
+{ an ordinary fixed-length ArrayBuffer whose bytes are Bytes' own memory, not a copy: what native code writes there a
+  view reads, and the other way round. The buffer holds a reference to Bytes (its reference count), dropped when the
+  buffer is collected, detached (transfer copies the bytes into an ordinary buffer first) or its engine ends, so the
+  memory lives as long as either side holds it. The bytes count against the memory limit only as the embedder
+  charged them. An empty Bytes gives an ordinary empty buffer; past MAX_BUFFER_BYTES the result is nil and nothing is
+  kept. The embedder touches the bytes only from the engine's thread, or serialises every access across threads: the
+  engine treats them as unshared (subword Atomics on them are plain loads and stores). }
+function NewArrayBufferOverBytes(const Bytes: TBytes; Proto: TValue): PObj;
+{ the engine ends (EngineDone, before its heap goes): the references its external buffers still hold are dropped }
+procedure ExternalBuffersDone;
+{ the embedder's bytes an external buffer holds (nil for any other buffer): a caller that lends their address past
+  script code (an FFI call) keeps this reference meanwhile, since a detach drops the buffer's own }
+function ExternalBufferBytes(Buf: PObj): TBytes;
 function BufferData(Buf: PObj): PByte; inline;
 { the current byte length (0 once detached) }
 function BufferLen(Buf: PObj): Int64; inline;
@@ -108,10 +133,91 @@ begin
   Result := NewBuffer(MaxLen, Len, Proto, bfResizable);
 end;
 
+{ ---------------- this engine's external buffers ---------------- }
+
+type
+  { an external buffer and its reference to the embedder's bytes, one entry so capacity and ownership move together }
+  TExternalEntry = record
+    Obj: PObj;
+    Bytes: TBytes;
+  end;
+
+threadvar
+  ExternalEntries: array of TExternalEntry;
+  ExternalCount: Integer;
+
+{ after a collection: the buffers that died drop their reference, the rest follow their objects }
+procedure ExternalFinalizeHook;
+var I, J: Integer; P: Pointer;
+begin
+  J := 0;
+  for I := 0 to ExternalCount - 1 do
+  begin
+    P := ExternalEntries[I].Obj;
+    if GCSurvives(P) then
+    begin
+      if J <> I then ExternalEntries[J].Bytes := ExternalEntries[I].Bytes;
+      ExternalEntries[J].Obj := PObj(P);
+      Inc(J);
+    end;
+  end;
+  for I := J to ExternalCount - 1 do ExternalEntries[I].Bytes := nil;
+  ExternalCount := J;
+end;
+
+function NewArrayBufferOverBytes(const Bytes: TBytes; Proto: TValue): PObj;
+begin
+  if Length(Bytes) = 0 then Exit(NewArrayBuffer(0, Proto));
+  if Length(Bytes) > MAX_BUFFER_BYTES then Exit(nil);
+  { room for the entry first: a refused allocation leaves nothing half registered }
+  if ExternalCount = Length(ExternalEntries) then SetLength(ExternalEntries, ExternalCount * 2 + 16);
+  PushRoot(Proto);
+  Result := NewObject(RootShapeFor(RootAt(TempTop - 1)), 0, okArrayBuffer);
+  PopRoots(1);
+  Result^.Aux1 := VUndefined;
+  Result^.Aux2 := MkNumber(Length(Bytes));
+  Result^.OFlags := bfExternal;
+  Result^.Native := @Bytes[0];
+  ExternalEntries[ExternalCount].Obj := Result;
+  ExternalEntries[ExternalCount].Bytes := Bytes;
+  Inc(ExternalCount);
+  AddGCFinalizeHook(@ExternalFinalizeHook);
+end;
+
+{ Buf's reference to its embedder's bytes is dropped (a detach) }
+procedure ReleaseExternalBuffer(Buf: PObj);
+var I: Integer;
+begin
+  for I := 0 to ExternalCount - 1 do
+    if ExternalEntries[I].Obj = Buf then
+    begin
+      ExternalEntries[I] := ExternalEntries[ExternalCount - 1];
+      ExternalEntries[ExternalCount - 1].Bytes := nil;
+      Dec(ExternalCount);
+      Exit;
+    end;
+end;
+
+function ExternalBufferBytes(Buf: PObj): TBytes;
+var I: Integer;
+begin
+  Result := nil;
+  if (Buf^.OFlags and bfExternal) = 0 then Exit;
+  for I := 0 to ExternalCount - 1 do
+    if ExternalEntries[I].Obj = Buf then Exit(ExternalEntries[I].Bytes);
+end;
+
+procedure ExternalBuffersDone;
+begin
+  ExternalEntries := nil;
+  ExternalCount := 0;
+end;
+
 { a SharedArrayBuffer (bfShared, Goccia.Atomics) keeps its bytes in a Goccia.Shared block outside the heap }
 function BufferData(Buf: PObj): PByte; inline;
 begin
   if (Buf^.OFlags and bfShared) <> 0 then Exit(PSharedBlock(Buf^.Native)^.Data);
+  if (Buf^.OFlags and bfExternal) <> 0 then Exit(PByte(Buf^.Native));
   Result := @PBytes(PtrOf(Buf^.Aux1))^.Data[0];
 end;
 
@@ -146,6 +252,12 @@ end;
 
 procedure DetachBuffer(Buf: PObj);
 begin
+  if (Buf^.OFlags and bfExternal) <> 0 then
+  begin
+    ReleaseExternalBuffer(Buf);
+    Buf^.OFlags := Buf^.OFlags and not bfExternal;
+    Buf^.Native := nil;
+  end;
   Buf^.OFlags := Buf^.OFlags or bfDetached;
   Buf^.Aux1 := VUndefined;
   Buf^.Aux2 := MkInt(0);

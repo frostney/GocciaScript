@@ -46,7 +46,7 @@ implementation
 
 uses
   SysUtils, Classes, Math, HTTPTypes, HTTPClient, NetworkAddress, NetworkCancellation, Goccia.Builtins, Goccia.Error.Messages,
-  Goccia.Error.Suggestions, Goccia.VM, Goccia.Typed, Goccia.ThreadCleanupRegistry;
+  Goccia.Error.Suggestions, Goccia.VM, Goccia.Typed, Goccia.ThreadCleanupRegistry, Goccia.EngineFault;
 
 const
   MAX_FETCH_WORKERS = 16;
@@ -201,37 +201,51 @@ end;
 procedure TFetchWorker.Execute;
 var Policy: THTTPRequestPolicy; O: TFetchOwner;
 begin
-  Policy := DefaultHTTPPolicy;
-  Policy.MaxResponseBytes := MaxBytes;
-  Policy.HostCheck := CheckDestination;
-  Policy.RedirectMode := Redirect;
-  Policy.Cancellation := Cancellation;
+  { a fault anywhere in the thread's body, its teardown included, stops the process: escaping Execute it would
+    end the thread silently in FatalException (ADR 0201) }
   try
-    if Method = 'HEAD' then Response := HTTPHead(URL, Headers, nil, TimeoutMs, Policy)
-    else Response := HTTPGet(URL, Headers, nil, TimeoutMs, Policy);
-    Ok := True;
-  except
-    on E: EHTTPDestinationDenied do
-    begin
-      ErrorMessage := E.Message;
-      DeniedScope := E.Scope;
+    Policy := DefaultHTTPPolicy;
+    Policy.MaxResponseBytes := MaxBytes;
+    Policy.HostCheck := CheckDestination;
+    Policy.RedirectMode := Redirect;
+    Policy.Cancellation := Cancellation;
+    try
+      if Method = 'HEAD' then Response := HTTPHead(URL, Headers, nil, TimeoutMs, Policy)
+      else Response := HTTPGet(URL, Headers, nil, TimeoutMs, Policy);
+      Ok := True;
+    except
+      on E: EHTTPDestinationDenied do
+      begin
+        ErrorMessage := E.Message;
+        DeniedScope := E.Scope;
+      end;
+      on E: EHTTPError do ErrorMessage := E.Message;
+      on E: Exception do
+      begin
+        if IsEngineFault(E) then AbortOnEngineFault('<fetch>', E);
+        ErrorMessage := 'fetch failed: ' + E.Message;
+      end;
     end;
-    on E: EHTTPError do ErrorMessage := E.Message;
-    on E: Exception do ErrorMessage := 'fetch failed: ' + E.Message;
+    O := Owner;
+    EnterCriticalSection(O.Lock);
+    try
+      { the engine gone: no one frees the worker but itself. A cancelled request's worker still goes to Done, where
+        the engine frees it and its slot (its entry names it until then) }
+      if Cancelled then Response := Default(THTTPResponse);
+      if O.Detached then FreeOnTerminate := True
+      else O.Done.Add(Self);
+    finally
+      LeaveCriticalSection(O.Lock);
+    end;
+    RTLEventSetEvent(O.Wake);
+    O.Release;
+  except
+    on E: Exception do
+    begin
+      if IsEngineFault(E) then AbortOnEngineFault('<fetch>', E);
+      raise;
+    end;
   end;
-  O := Owner;
-  EnterCriticalSection(O.Lock);
-  try
-    { the engine gone: no one frees the worker but itself. A cancelled request's worker still goes to Done, where
-      the engine frees it and its slot (its entry names it until then) }
-    if Cancelled then Response := Default(THTTPResponse);
-    if O.Detached then FreeOnTerminate := True
-    else O.Done.Add(Self);
-  finally
-    LeaveCriticalSection(O.Lock);
-  end;
-  RTLEventSetEvent(O.Wake);
-  O.Release;
 end;
 
 destructor TFetchWorker.Destroy;
@@ -486,7 +500,7 @@ begin
     Col := 0;
   end;
   { collects when the entry does not fit yet; nothing below reads Args }
-  if not Charge.TryGrow(Bytes) then Exit(ThrowError('RangeError', SErrorMemoryLimitExceeded));
+  if not Charge.TryGrow(Bytes) then Exit(ThrowMemoryLimit);
   if Owner = nil then Owner := TFetchOwner.Create;
   Id := NextId;
   Inc(NextId);
@@ -676,14 +690,20 @@ begin
     begin
       PushRoot(MakeError(RangeErrorProto,
         'Allocation failed: GC heap size exceeds the configured memory limit'));
+      { the suggestion every early refusal carries (ThrowMemoryLimit's) }
+      SetErrorHostSuggestion(RootAt(TempTop - 1), SSuggestMemoryLimitExceeded);
       Exit(Settle([MkInt(P.Id), MkInt(1), RootAt(TempTop - 1)]));
     end;
     PushRoot(MkPtr(NewArray(0, Length(W.Response.Headers))));
     for I := 0 to High(W.Response.Headers) do
     begin
       PushRoot(MkPtr(NewArray(0, 2)));
-      DefineElemRaw(RootAt(TempTop - 1), 0, StrFromUnicode(W.Response.Headers[I].Name));
-      DefineElemRaw(RootAt(TempTop - 1), 1, StrFromUnicode(W.Response.Headers[I].Value));
+      PushRoot(StrFromUnicode(W.Response.Headers[I].Name));
+      DefineElemRaw(RootAt(TempTop - 2), 0, RootAt(TempTop - 1));
+      PopRoots(1);
+      PushRoot(StrFromUnicode(W.Response.Headers[I].Value));
+      DefineElemRaw(RootAt(TempTop - 2), 1, RootAt(TempTop - 1));
+      PopRoots(1);
       Pair := RootAt(TempTop - 1);
       DefineElemRaw(RootAt(TempTop - 2), I, Pair);
       PopRoots(1);
@@ -746,7 +766,7 @@ begin
       Slice := WAIT_SLICE_MS;
       if (Earliest <> 0) and (Earliest - Now_ < Slice) then Slice := Earliest - Now_;
       if (Until_ <> 0) and (Until_ - Now_ < Slice) then Slice := Until_ - Now_;
-      RTLEventWaitFor(Owner.Wake, Slice);
+      WaitForRunEvent(Owner.Wake, Slice);
       RTLEventResetEvent(Owner.Wake);
     end;
   EnterCriticalSection(Owner.Lock);

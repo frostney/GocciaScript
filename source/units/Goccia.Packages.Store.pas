@@ -95,6 +95,8 @@ type
       const AArtifact: TGocciaLockedArtifact);
     function FetchArtifact(const ALocked: TGocciaLockedPackage;
       const AArtifact: TGocciaLockedArtifact): TBytes;
+    function GetDeadline: QWord;
+    procedure SetDeadline(const AValue: QWord);
   public
     { ATransport nil selects the HTTP transport. }
     constructor Create(const ATransport: TGocciaProviderTransport = nil;
@@ -126,6 +128,8 @@ type
       pin, is an error instead of a fetch. }
     property CachedOnly: Boolean read FCachedOnly write FCachedOnly;
     property OnAudit: TGocciaProviderAuditHandler read FOnAudit write FOnAudit;
+    { The transport's Deadline: the tick no fetch may wait past, 0 for none. }
+    property Deadline: QWord read GetDeadline write SetDeadline;
   end;
 
 { Runs of `/` in APath as the host's separator. }
@@ -363,6 +367,16 @@ begin
         E.Message);
   end;
   FLockfiles.Add(ALockPath, Result);
+end;
+
+function TGocciaProviderPackageStore.GetDeadline: QWord;
+begin
+  Result := FTransport.Deadline;
+end;
+
+procedure TGocciaProviderPackageStore.SetDeadline(const AValue: QWord);
+begin
+  FTransport.Deadline := AValue;
 end;
 
 function TGocciaProviderPackageStore.FetchArtifact(

@@ -210,7 +210,7 @@
       const endArg = arguments.length >= 4 ? toInteger(endOffset) : text.length;
       const end = endArg < 0 ? text.length : clamp(endArg, text.length);
       let from = clamp(startArg, text.length);
-      if (from === 0 && text[0] === BOM) from = 1;
+      if (from === 0 && text.length > 0 && text[0] === BOM) from = 1;
       const values = [];
       const result = (read, done, error) => ({ values: values, read, done, error: error === undefined ? null : new SyntaxError(error) });
       if (from >= end) return result(from, true);

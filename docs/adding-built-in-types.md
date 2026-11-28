@@ -56,7 +56,7 @@ An instance of a native type is a `TObj` whose `OKind` names its kind. `Goccia.C
 
 Keep the instance's state in the fields the collector traces: `Aux1` and `Aux2` (a number, a string, a value array, another object). `Pad` holds 32 untraced bits. `Native` is an untraced pointer, for memory outside the heap; such memory is released from a collector hook (`GCFinalizeHook`, as `Goccia.Shared` releases SharedArrayBuffer blocks). Bit 8 of `OFlags` means "not extensible" for every object; check the other bits' uses before taking one for your kind.
 
-For native storage owned by one engine, give its owner a zero-initialized `THeapExternalCharge` from `Goccia.Core`. Call `TryGrow(bytes)` before allocating. A failed reservation should return a memory-limit `RangeError`. Release the charge when the storage is freed, including when initialization fails. When a resize may hold both allocations during the copy, reserve the new size and release the old size. Root heap values before a reservation that can collect. A native holding a raw pointer into the moving heap can pass `False` for `ACanCollect` and refuse without running the collector. See [Memory Ceiling](garbage-collector.md#memory-ceiling).
+For native storage owned by one engine, give its owner a zero-initialized `THeapExternalCharge` from `Goccia.Core`. Call `TryGrow(bytes)` before allocating. A failed reservation should return a memory-limit `RangeError`. Release the charge when the storage is freed, including when initialization fails. When a resize may hold both allocations during the copy, reserve the new size and release the old size. Root heap values before a reservation that can collect. A native holding a raw pointer into the moving heap can pass `False` for `ACanCollect` and refuse without running the collector. Its caller can then root its values, collect with `HeapReserve` and try again, as a RegExp match does. See [Memory Ceiling](garbage-collector.md#memory-ceiling).
 
 ### Write the natives
 
@@ -200,6 +200,11 @@ nothing a script can replace at call time, except where the specification says t
 species constructor, a user iterator's `next`, `Get(options, "calendar")`), as an ECMA-262 algorithm calls abstract
 operations rather than observable methods.
 
+A prelude made only on first use still captures before any script runs. `testing.js`, which `goccia:test` makes on
+its first import outside the test runner, is two functions: the one `InstallHostGlobals` calls captures what the
+library calls and returns the one `InstallTestingAPI` calls on that import, which makes the library from those
+captures alone. Its CLI test watches the import with the tripwire below and expects no lookup.
+
 - **Globals.** Bind each global a function body uses at the top: `const { TypeError, String } = G;`, or a
   renamed local (`var TypeErr = TypeError`). Capture static functions too (`var ObjectKeys = Object.keys`,
   `MathFloor = Math.floor`): `Math.floor(x)` reads `floor` from the live `Math`.
@@ -215,6 +220,20 @@ operations rather than observable methods.
   `map`, `filter`, `slice`, `concat`, `splice` or `flat` on a list the prelude made: they look up the array's
   `constructor` and `Symbol.species`; write the loop. The same holds for a typed array's `slice` and `subarray`
   and an `ArrayBuffer`'s `slice`.
+- **Arrays a script receives.** Fill them as lists without a prototype and give them `Array.prototype` once they
+  are full (`setPrototypeOf(list, ArrayPrototype)`), or append with `defineProperty`: the specification creates its
+  results with `CreateDataProperty`, which no setter sees. The same holds for a record a script receives
+  (`{ __proto__: null }` filled by assignment, then `setPrototypeOf(record, ObjectPrototype)`). Each
+  `setPrototypeOf` is a native call that rebuilds the object's shape, so on a path that makes one per row or
+  element (CSV and TSV parsing) it costs a measurable share of the work: measure it there.
+- **Records, options and tables.** A record the prelude builds and reads, an options object it passes to its own
+  code and a lookup table read by a key it does not control have no prototype (`{ __proto__: null, ... }`), or
+  every record of one kind has every field its readers read: a field a record lacks is read from
+  `Object.prototype`, where a script may have put one. Define a field on an object that has a prototype
+  (`defineProperty`, an object literal) rather than assigning it: an assignment reaches a setter of that name. The
+  bags a script passes in are read with `Get`, as the specifications read them.
+- **Strings.** Bound a string index by its length before reading it: past the end, `s[i]` is looked up on
+  `String.prototype` and `Object.prototype`.
 - **Iteration.** No `for...of`, spread or array destructuring over a list, string, `Map` or `Set` the prelude
   made: each looks up `Symbol.iterator` and `next` on the live prototypes. Index loops, `MapPrototypeForEach`, and
   `ReflectApply(f, undefined, args)` instead of `f(...args)`. Keep the protocol where the specification iterates a
@@ -228,6 +247,10 @@ configurable property of the global object, of each intrinsic it reaches and of 
 an accessor that records its own lookup, and `invoke` / `construct` / `covers` run a built-in and return those
 lookups. A test allows only what the specification makes observable for its input, and `uncovered(owner)` requires
 a case for each method and getter. `scripts/check-test-structure.ts` fails when a prelude has no tripwire test.
+`prototype-additions.js` covers what a script *adds*: `withPrototypeAdditions(fn, names)` puts recording accessors on
+`Object.prototype` and `Array.prototype` for the descriptor fields, the first 64 indices and the names a case passes
+(the fields, options and table keys of the prelude it covers), and a built-in's own records, lists and tables reach
+none of them.
 
 ### A new prelude file
 

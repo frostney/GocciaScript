@@ -141,7 +141,7 @@ begin
   if not HeapReserve(Trunc(NumOf(M))) then
   begin
     PopRoots(1);
-    Exit(ThrowError('RangeError', 'SharedArrayBuffer allocation of ' + IntToStr(Trunc(NumOf(M))) +
+    Exit(ThrowMemoryLimit('SharedArrayBuffer allocation of ' + IntToStr(Trunc(NumOf(M))) +
       ' bytes exceeds the memory limit of ' + IntToStr(HeapCeiling) + ' bytes'));
   end;
   B := NewSharedBlock(Len, MaxLen);
@@ -326,6 +326,38 @@ begin
   end;
 end;
 
+{ an external buffer (an embedder's bytes, Goccia.Typed bfExternal) has no padding past its last byte, which the
+  word-wide compare-and-swap of a 1- or 2-byte element (Goccia.Shared) can reach; such a buffer is never shared with
+  another thread, so its subword updates read and write exactly their own bytes }
+function ExactSubword(O: PObj; Width: Integer): Boolean; inline;
+begin
+  Result := (Width < 4) and IsObject(O^.Aux1) and ((ObjOf(O^.Aux1)^.OFlags and bfExternal) <> 0);
+end;
+
+{ ExactSubword's update: Op on the Width-byte element at P (or, IsCAS, a replacement when it holds Expected); the old
+  value }
+function ExactUpdate(P: PByte; Width: Integer; Op: TAtomicOp; Operand: QWord; IsCAS: Boolean; Expected: QWord): QWord;
+var Mask, New_: QWord;
+begin
+  Mask := (QWord(1) shl (8 * Width)) - 1;
+  if Width = 1 then Result := P^ else Result := PWord(P)^;
+  if IsCAS then
+  begin
+    if Result <> (Expected and Mask) then Exit;
+    New_ := Operand;
+  end
+  else
+    case Op of
+      aoAdd: New_ := Result + Operand;
+      aoSub: New_ := Result - Operand;
+      aoAnd: New_ := Result and Operand;
+      aoOr: New_ := Result or Operand;
+      aoXor: New_ := Result xor Operand;
+    else New_ := Operand;
+    end;
+  if Width = 1 then P^ := Byte(New_ and Mask) else PWord(P)^ := Word(New_ and Mask);
+end;
+
 function DoRMW(Args: TArgs; Argc: Integer; Op: TAtomicOp; var Res: TValue): Boolean;
 var O: PObj; P: PByte; ByteIdx: Int64; Old, Bits: QWord; V: TValue;
 begin
@@ -335,7 +367,8 @@ begin
   O := ObjOf(Args[1]);   { a conversion may have run user code and collected garbage }
   if not Revalidate(O, ByteIdx) then Exit(False);
   P := TAData(O) + (ByteIdx - O^.Pad);
-  Old := AtomicRMW(P, TAElemSize[TAKind(O)], Op, Bits);
+  if ExactSubword(O, TAElemSize[TAKind(O)]) then Old := ExactUpdate(P, TAElemSize[TAKind(O)], Op, Bits, False, 0)
+  else Old := AtomicRMW(P, TAElemSize[TAKind(O)], Op, Bits);
   Res := FromBits(TAKind(O), Old);
   Result := True;
 end;
@@ -361,7 +394,8 @@ begin
   W := TAElemSize[TAKind(O)];
   if W = 8 then Mask := QWord($FFFFFFFFFFFFFFFF)
   else if W = 4 then Mask := $FFFFFFFF else Mask := (QWord(1) shl (8 * W)) - 1;
-  Old := AtomicCompareExchange(P, W, EB and Mask, RB and Mask);
+  if ExactSubword(O, W) then Old := ExactUpdate(P, W, aoExchange, RB and Mask, True, EB and Mask)
+  else Old := AtomicCompareExchange(P, W, EB and Mask, RB and Mask);
   Res := FromBits(TAKind(O), Old);
   Result := True;
 end;
@@ -389,7 +423,8 @@ begin
   O := ObjOf(Args[1]);
   if not Revalidate(O, ByteIdx) then Exit(False);
   P := TAData(O) + (ByteIdx - O^.Pad);
-  AtomicStore(P, TAElemSize[TAKind(O)], Bits);
+  if ExactSubword(O, TAElemSize[TAKind(O)]) then ExactUpdate(P, TAElemSize[TAKind(O)], aoExchange, Bits, False, 0)
+  else AtomicStore(P, TAElemSize[TAKind(O)], Bits);
   Res := V;
   Result := True;
 end;
@@ -456,7 +491,7 @@ begin
   InterruptWord := CurrentInterruptWord;
   if InterruptWord^ <> 0 then Exit(AbortInterrupted);
   WaitInterrupt := nil;
-  if LimitRemainingMs > 0 then WaitInterrupt := InterruptWord;
+  if (LimitRemainingMs > 0) or RunAbortArmed then WaitInterrupt := InterruptWord;
   R := SharedWait(SharedBlockOf(O^.Aux1), ByteIdx, @CellStillHolds, @Cell, T, WaitInterrupt);
   if InterruptWord^ <> 0 then Exit(AbortInterrupted);
   case R of
@@ -552,6 +587,8 @@ begin
   Result := True;
   while AsyncPending > 0 do
   begin
+    { a host's cancellation before the poll's charge: a budget spent by the entry is not the limit that ended it }
+    if (Interrupt <> 0) and RunAbortRequested then Exit(AbortInterrupted);
     if (Interrupt <> 0) and not PollInterrupt then Exit(False);
     Now_ := GetTickCount64;
     Next := High(QWord);
@@ -562,7 +599,9 @@ begin
     else Wait := Next - Now_;
     Remaining := LimitRemainingMs;
     if (Remaining > 0) and (Remaining < Wait) then Wait := Remaining;
-    Done := SharedAsyncPoll(Wait);
+    Done := SharedAsyncPoll(Wait, @WaitForRunEvent);
+    { a host's cancellation before the poll's charge: a budget spent by the entry is not the limit that ended it }
+    if (Interrupt <> 0) and RunAbortRequested then Exit(AbortInterrupted);
     if (Interrupt <> 0) and not PollInterrupt then Exit(False);
     for I := 0 to High(Done) do SettleAsync(Done[I], 'ok');
     Now_ := GetTickCount64;
@@ -599,7 +638,7 @@ procedure PumpAsyncWaits;
 var Done: TBoundArray; I: Integer; Now_: QWord;
 begin
   if AsyncPending <= 0 then Exit;
-  Done := SharedAsyncPoll(0);
+  Done := SharedAsyncPoll(0, @WaitForRunEvent);
   for I := 0 to High(Done) do SettleAsync(Done[I], 'ok');
   Now_ := GetTickCount64;
   for I := 0 to AsyncCount - 1 do

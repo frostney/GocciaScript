@@ -32,7 +32,7 @@ uses
   Goccia.CapabilityAudit, Goccia.Error.Messages, Goccia.Error.Suggestions, Goccia.FFI.ABI, Goccia.FFI.Call, Goccia.FFI.LibraryGuard,
   Goccia.FFI.CallbackSlots, Goccia.FFI.Types, Goccia.FFI.UTF8String, Goccia.URI,
   Goccia.Core, Goccia.Instructions, Goccia.VM, Goccia.Eval, Goccia.Typed, Goccia.ThreadCleanupRegistry,
-  FileUtils, Goccia.ModuleResolver, Goccia.Modules.Resolver, Goccia.HostAPI;
+  FileUtils, Goccia.ModuleResolver, Goccia.Modules.Resolver, Goccia.HostAPI, Goccia.EngineFault;
 
 const
   {$IFDEF DARWIN}
@@ -224,6 +224,7 @@ end;
 { ---------------- descriptors and aggregates ---------------- }
 
 function PointerArg(V: TValue; Index: Integer; out Address: Pointer): Boolean; forward;
+function ExternalBacked(V: TValue): Boolean; forward;
 function MarshalScalar(AType: TGocciaFFITypeDescriptor; V: TValue; Index: Integer; Dest: PByte;
   var Str: TBytes): Boolean; forward;
 function UnmarshalScalar(AType: TGocciaFFITypeDescriptor; Data: PByte; Lib: Integer; var Res: TValue): Boolean;
@@ -545,6 +546,9 @@ begin
   end;
   if (T.Kind = ftkScalar) and (T.ScalarType = fftPointer) then
   begin
+    { an embedder's bytes are kept alive only for the call they are passed to (Bound_Call): a field outlives the call,
+      so their address is refused here rather than left to dangle once the buffer is detached }
+    if ExternalBacked(V) then Exit(ThrowTypeError(SErrorFFIExternalPointerField));
     { a buffer's or an aggregate's address outlives this call in the field, so its bytes must not move: a minor
       collection first puts them in the old space, which never moves (as Bound_Call does for a call that can call
       back), and the struct's own backing is found again after it }
@@ -610,7 +614,9 @@ begin
   end;
   PushRoot(MkPtr(NewPlainObject(TypeProto, 6)));
   DefineOwn(RootAt(TempTop - 1), KType, MkInt(Id), pfHidden);
-  DefineOwn(RootAt(TempTop - 1), AtomOf('kind'), StrFromUnicode(KindNames[D.Kind]), pfEnumerable);
+  PushRoot(StrFromUnicode(KindNames[D.Kind]));
+  DefineOwn(RootAt(TempTop - 2), AtomOf('kind'), RootAt(TempTop - 1), pfEnumerable);
+  PopRoots(1);
   DefineOwn(RootAt(TempTop - 1), AtomOf('size'), MkInt(D.Size), pfEnumerable);
   DefineOwn(RootAt(TempTop - 1), AtomOf('alignment'), MkInt(D.Alignment), pfEnumerable);
   if D.Kind = ftkArray then DefineOwn(RootAt(TempTop - 1), AtomOf('length'), MkInt(D.ElementCount), pfEnumerable);
@@ -627,6 +633,36 @@ begin
   if D >= 9223372036854775807.0 then Exit(High(Int64));
   if D <= -9223372036854775808.0 then Exit(Low(Int64));
   Result := Trunc(D);
+end;
+
+type
+  { the embedder bytes a call holds while it runs }
+  TExternalBytesHeld = array of TBytes;
+
+{ whether V is an external ArrayBuffer (Goccia.Typed bfExternal) or a view of one }
+function ExternalBacked(V: TValue): Boolean;
+var O: PObj;
+begin
+  Result := False;
+  if not IsObject(V) then Exit;
+  O := ObjOf(V);
+  if (O^.OKind in [okTypedArray, okDataView]) and IsObject(O^.Aux1) then O := ObjOf(O^.Aux1);
+  Result := (O^.OKind = okArrayBuffer) and ((O^.OFlags and bfExternal) <> 0);
+end;
+
+{ V's embedder bytes when V is an external ArrayBuffer or a view of one (Goccia.Typed ExternalBufferBytes), appended
+  to AHeld }
+procedure HoldExternalBytes(V: TValue; var AHeld: TExternalBytesHeld);
+var O: PObj; B: TBytes;
+begin
+  if not IsObject(V) then Exit;
+  O := ObjOf(V);
+  if (O^.OKind in [okTypedArray, okDataView]) and IsObject(O^.Aux1) then O := ObjOf(O^.Aux1);
+  if O^.OKind <> okArrayBuffer then Exit;
+  B := ExternalBufferBytes(O);
+  if B = nil then Exit;
+  SetLength(AHeld, Length(AHeld) + 1);
+  AHeld[High(AHeld)] := B;
 end;
 
 { a pointer argument's address: an FFIPointer, an ArrayBuffer or SharedArrayBuffer (its bytes; null when empty), a
@@ -963,6 +999,7 @@ begin
   except
     on E: Exception do
     begin
+      if IsEngineFault(E) then AbortOnEngineFault('<FFI callback>', E);
       ThrowTypeError(E.Message);
       CallbackFailed;
     end;
@@ -1171,7 +1208,7 @@ function Bound_Call(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var Id, I, N, Fixed, Lib, CbId, VAId: Integer; B: ^TBound; Sig, CallSig: TGocciaFFICompiledSignature;
   ArgData, ResultStorage: TBytes; Strs: array of TBytes; TempCbs: array of Integer; T, AT: TGocciaFFITypeDescriptor;
   S, V, Tail: TValue; P: PByte; Q: Pointer; Combined: array of TGocciaFFITypeDescriptor; Name: UnicodeString;
-  HasCallbacks, Failed: Boolean; TailRoot: Integer; PassedCbs: array of Integer;
+  HasCallbacks, Failed: Boolean; TailRoot: Integer; PassedCbs: array of Integer; Held: TExternalBytesHeld;
 
   { the variadic tail is read from its root slot: a collection (CollectMinor before pass 2, or one a conversion
     runs) moves the array and updates the slot, not the local Tail }
@@ -1291,6 +1328,9 @@ begin
       begin
         if not PointerArg(ArgValue(I), I, Q) then Exit(False);
         Move(Q, ArgData[Sig.ArgumentDataOffset(I)], SizeOf(Pointer));
+        { an embedder's bytes stay alive for the call, whatever a callback does to the buffer (a detach drops the
+          buffer's own reference) }
+        HoldExternalBytes(ArgValue(I), Held);
       end;
     end;
     { the call, its callbacks' first failure rethrown after it returns }
@@ -1466,7 +1506,11 @@ begin
     try
       D := TGocciaFFITypeDescriptor.CreateCallback(Types, Ret);
     except
-      on E: Exception do Exit(ThrowTypeError(E.Message));
+      on E: Exception do
+      begin
+        if IsEngineFault(E) then raise;
+        Exit(ThrowTypeError(E.Message));
+      end;
     end;
     Res := NewTypeObject(D);
     Result := True;
@@ -1486,7 +1530,11 @@ begin
     try
       D := TGocciaFFITypeDescriptor.CreateNullable(E);
     except
-      on Ex: Exception do Exit(ThrowTypeError(Ex.Message));
+      on Ex: Exception do
+      begin
+        if IsEngineFault(Ex) then raise;
+        Exit(ThrowTypeError(Ex.Message));
+      end;
     end;
   finally
     E.ReleaseReference;
@@ -1510,6 +1558,7 @@ begin
   except
     on E: Exception do
     begin
+      if IsEngineFault(E) then raise;
       Sig.Free;
       Exit(ThrowTypeError(E.Message));
     end;
@@ -1537,7 +1586,11 @@ begin
   try
     Sym := Libs[Id].Guard.FindSymbol(Name);
   except
-    on E: Exception do Exit(ThrowTypeError(E.Message));
+    on E: Exception do
+    begin
+      if IsEngineFault(E) then raise;
+      Exit(ThrowTypeError(E.Message));
+    end;
   end;
   Libs[Id].Guard.RetainDependent;
   Inc(Libs[Id].Retained);
@@ -1612,6 +1665,7 @@ var LibPath, LoadPath, URLPath, PinnedLoadPath, PinnedPath, Reported, Detail: Un
     except
       on E: Exception do
       begin
+        if IsEngineFault(E) then raise;
         if not AuditOpen(False, LibPath, UTF8Decode(E.Message)) then Exit(False);
         Exit(ThrowTypeError(UTF8Decode(E.Message)));
       end;
@@ -1702,7 +1756,11 @@ begin
     try
       LibBytes := ReadFileBytes(UTF8Encode(LoadPath));
     except
-      on E: Exception do Exit(VerifyProvider(False));
+      on E: Exception do
+      begin
+        if IsEngineFault(E) then raise;
+        Exit(VerifyProvider(False));
+      end;
     end;
     if not VerifyProvider(True) then Exit(False);
   end;
@@ -1711,7 +1769,11 @@ begin
     try
       Guard := TGocciaFFILibraryGuard.Create(LibPath, PinnedLoadPath);
     except
-      on E: Exception do Exit(ThrowTypeError(E.Message));
+      on E: Exception do
+      begin
+        if IsEngineFault(E) then raise;
+        Exit(ThrowTypeError(E.Message));
+      end;
     end;
   finally
     {$IFDEF LINUX}
@@ -1763,7 +1825,7 @@ begin
   if not IsObject(Def) or (ObjOf(Def)^.OKind = okArray) or IsCallable(Def) then
     Exit(ThrowTypeError(SErrorFFIAggregateDefinitionObject));
   PushRoot(Def);
-  Keys := OwnKeys(ObjOf(Def), True);
+  if not OwnKeys(ObjOf(Def), True, Keys) then begin PopRoots(1); Exit(False); end;
   PushRoot(Keys);
   Len := ArrayLength(ObjOf(Keys));
   N := Len;
@@ -1782,7 +1844,11 @@ begin
       if NativeData = 1 then D := TGocciaFFITypeDescriptor.CreateUnion(Fields)
       else D := TGocciaFFITypeDescriptor.CreateStruct(Fields);
     except
-      on E: Exception do Exit(ThrowTypeError(E.Message));
+      on E: Exception do
+      begin
+        if IsEngineFault(E) then raise;
+        Exit(ThrowTypeError(E.Message));
+      end;
     end;
     Res := NewTypeObject(D);
     Result := True;
@@ -1810,7 +1876,11 @@ begin
     try
       D := TGocciaFFITypeDescriptor.CreateArray(E, Trunc(L));
     except
-      on Ex: Exception do Exit(ThrowTypeError(Ex.Message));
+      on Ex: Exception do
+      begin
+        if IsEngineFault(Ex) then raise;
+        Exit(ThrowTypeError(Ex.Message));
+      end;
     end;
   finally
     E.ReleaseReference;

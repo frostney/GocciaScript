@@ -98,15 +98,19 @@ memory limit` ([ADR 0185](../adr/0185-g2-refuses-memory-at-the-next-safe-point.m
 frames on the stack it is `RangeError: Maximum call stack size exceeded` with the stack-memory suggestion. A script
 can catch it, drop what it holds and go on. Eight refusals in a row that free nothing end the run as a spent limit
 does, with `Fatal error: Live heap of N bytes exceeds the memory limit of M bytes` (exit 1; GocciaRunner's JSON report
-names it `MemoryLimitError`). An explicit reservation that does not fit, such as an `ArrayBuffer`'s bytes, is a
-`RangeError` at once. Compiled loops poll for both at every back edge (one compare of the thread's `Interrupt`): the
+names it `MemoryLimitError`). An explicit reservation that does not fit, such as an `ArrayBuffer`'s bytes, an array's
+elements or a built string, is a `RangeError` at once. Compiled loops poll for both at every back edge (one compare of the thread's `Interrupt`): the
 baseline code exits to the interpreter there, and an optimized region leaves at the jump with its frame state
 written back. `scripts/engine/limits-test.sh` checks all of this.
 
 A built-in whose loop runs as often as the script says (an array-like's `length` up to 2^53 - 1, a `split` or a
-spread) polls the same `Interrupt` each step (`PollInterrupt`), since it takes no back edge or call and may allocate
-nothing the memory limit counts: `Array.prototype.join.call({ length: 2 ** 53 - 1 })` ends at the deadline instead
-of running on. Strings that `join`, `JSON.stringify`, `padStart`, `padEnd` and `repeat` build stop at V8's
+spread, an object's own keys) polls the same `Interrupt` each step (`PollInterrupt`), since it takes no back edge or
+call and may allocate nothing the memory limit counts: `Array.prototype.join.call({ length: 2 ** 53 - 1 })` ends at
+the deadline instead of running on. Listing own keys (`Object.keys`, `Reflect.ownKeys`) polls once per key, and so
+does each built-in that then walks them (`Object.values`, `entries`, `assign`, `getOwnPropertyDescriptors`,
+`defineProperties`, `freeze`, `isFrozen`, spread, rest, `for-in`): a
+String object's millions of characters are millions of keys, whose index atoms count against the memory limit for
+as long as the engine lives. Strings that `join`, `JSON.stringify`, `padStart`, `padEnd` and `repeat` build stop at V8's
 length bound, 536,870,888 code units, with `RangeError: Invalid string length`. The timer thread is joined by
 waiting for it to finish before `TThread.WaitFor`, which on the main thread polls in 100 ms steps: without that
 every bounded run took at least 100 ms.

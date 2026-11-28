@@ -37,7 +37,7 @@ A present companion that fails to load (a damaged file, another engine's or buil
 
 A bytecode file is untrusted input. Before reading, a file over 64 MiB (`GOCCIA_GBC_MAX_FILE_BYTES`) is refused. `LoadArtifact` then:
 
-- checks the `GBC\0` magic, format version 201, the runtime tag `goccia-engine` and the instruction-set fingerprint, so a file from the old engine or from a build with other opcodes is refused with a message telling you to recompile
+- checks the `GBC\0` magic, format version 202, the runtime tag `goccia-engine` and the instruction-set fingerprint, so a file from the old engine or from a build with other opcodes is refused with a message telling you to recompile
 - bounds every length and count against the bytes left, nesting to 256 functions, and rejects unknown flags, constant kinds, opcodes and trailing bytes
 - rebuilds constants from explicit kinds, so a file cannot forge a pointer or a hole
 - verifies every template (`Goccia.ArtifactVerify.inc`): operands, jump targets, a terminator at the end, consistent exception handler depth, the prologues, and direct-eval descriptions
@@ -54,8 +54,9 @@ Files are versioned with the engine: rebuild them after upgrading GocciaScript.
 |-----|-----------|
 | `CompileArtifact(FileName, Source, Bytes, R)` | Compiles `Source` as `Run` would (the engine's `SourceKind`, `Profile` and module-source setting) and returns the file's bytes; `False` with `R`'s error fields set for source that does not compile |
 | `RunArtifact(FileName, Bytes)` | Runs the bytes as the entry, with the profile and goal checks above, and returns a `TGocciaRunResult` like `Run` |
+| `DefineModuleProvider(Specifier, Provider, Err)` | Registers a virtual address whose module the provider supplies when it is first imported, as source text or as a Module file's bytes, loaded with the checks above ([Provided modules](embedding.md#provided-modules)) |
 
-Imports of `.gbc` files go through the module loader (`Goccia.Modules`): an explicit `.gbc` specifier, or the companion a resolver with `PreferBytecodeCompanions` selects. The loader reads files through the thread's file reader, which a host can replace with `SetFileReadHook`, as sandbox mode does for its virtual filesystem. There is no API for registering bytecode buffers under import addresses.
+Imports of `.gbc` files go through the module loader (`Goccia.Modules`): an explicit `.gbc` specifier, or the companion a resolver with `PreferBytecodeCompanions` selects. The loader reads files through the thread's file reader, which a host can replace with `SetFileReadHook`, as sandbox mode does for its virtual filesystem. A bytecode buffer the host holds in memory is imported under a virtual address through a module provider.
 
 Lower down, `Goccia.Artifact` provides `SaveArtifact` (a compiled Script or Module to bytes; it raises `EGocciaArtifact` for a template the format cannot hold, such as a lazy function not compiled yet) and `LoadArtifact` (read and verify; the templates join the calling thread's engine and live as long as it). One engine runs per thread, so load and run bytecode on the engine's own thread.
 

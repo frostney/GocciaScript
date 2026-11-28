@@ -190,8 +190,8 @@
         keyword = null;
         var dup = false;
         for (var j = 0; j < keywords.length; j++) if (keywords[j].key === sub) dup = true;
-        if (!dup) keyword = { key: sub, value: "" };
-        else keyword = { key: sub, value: "", dup: true };
+        // every keyword record has dup (a record without it would find one a script put on Object.prototype)
+        keyword = { key: sub, value: "", dup: dup };
       } else if (keyword === null) {
         if (listIndexOf(attributes, sub) < 0) append(attributes, sub);
       } else keyword.value = keyword.value === "" ? sub : keyword.value + "-" + sub;
@@ -1474,7 +1474,9 @@
     if (width === undefined) return p;
     var tz = h.plain ? "UTC" : s.timeZone;
     for (var i = 0; i < p.length; i++)
-      if (p[i][0] === "month") p[i][1] = lunisolarMonth(s, opts, width, tz, p[i][2] === "endRange" ? end : start, p[i][1]);
+      // a value's parts are pairs: only a range's have the source (a pair's index 2 would be read from
+      // Array.prototype)
+      if (p[i][0] === "month") p[i][1] = lunisolarMonth(s, opts, width, tz, p[i].length > 2 && p[i][2] === "endRange" ? end : start, p[i][1]);
     return p;
   }
   function joinParts(p) {
