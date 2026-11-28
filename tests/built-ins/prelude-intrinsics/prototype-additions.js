@@ -113,6 +113,8 @@ describe("csv and tsv", () => {
     expect(clean(() => CSV.parse("1,2", opts({ headers: false })), NAMES)).toEqual([["1", "2"]]);
     expect(clean(() => CSV.parse("1,2", opts({ headers: false }), (j, v) => v), NAMES)).toEqual([["1", "2"]]);
     expect(clean(() => CSV.parseChunk("a\n1\n2", opts({}), 0, 4), NAMES).values).toEqual([{ a: "1" }]);
+    expect(clean(() => CSV.parseChunk("", opts({})), NAMES).done).toBe(true);
+    expect(clean(() => TSV.parseChunk("", opts({})), NAMES).done).toBe(true);
     expect(clean(() => CSV.stringify([{ a: 1, b: 2 }], opts({}), (k, v) => v), NAMES)).toBe("a,b\n1,2");
     expect(clean(() => CSV.stringify([[1, 2]], opts({ headers: false }), (j, v) => v), NAMES)).toBe("1,2");
     expect(clean(() => TSV.parse("a\tb\n1\t2", opts({})), NAMES)).toEqual([{ a: "1", b: "2" }]);
