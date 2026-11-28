@@ -103,10 +103,11 @@ begin
   if Err <> '' then E := Err
   else if RunTestSuites(Json, E) then
   begin
-    WriteLn('__GOCCIATEST__ ', UTF8Encode(Json));
+    // a report's text is well-formed before it is encoded: an unpaired surrogate is U+FFFD, not dropped
+    WriteLn('__GOCCIATEST__ ', UTF8Encode(ToWellFormedUTF16(Json)));
     Halt(0);
   end;
-  WriteLn('__GOCCIATEST__ ', UTF8Encode('{"suiteError":' + JsonQuote(E) + '}'));
+  WriteLn('__GOCCIATEST__ ', UTF8Encode('{"suiteError":' + JsonQuote(ToWellFormedUTF16(E)) + '}'));
   Halt(0);
 end;
 
@@ -415,8 +416,9 @@ begin
   InitTest262Engine(GetEnvironmentVariable('GOCCIA_CANNOT_BLOCK') <> '');
   O := RunTest262Case(Harness, TestFile, Strict, IsModule);
   Write(UTF8Encode(Test262PrintText));
-  WriteLn(#$1E'GocciaT262 {"kind":', UTF8Encode(JsonQuote(O.Kind)), ',"name":', UTF8Encode(JsonQuote(O.Name)),
-    ',"message":', UTF8Encode(JsonQuote(O.Message)), ',"file":', UTF8Encode(JsonQuote(O.FileName)), '}');
+  WriteLn(#$1E'GocciaT262 {"kind":', UTF8Encode(JsonQuote(ToWellFormedUTF16(O.Kind))), ',"name":',
+    UTF8Encode(JsonQuote(ToWellFormedUTF16(O.Name))), ',"message":', UTF8Encode(JsonQuote(ToWellFormedUTF16(O.Message))),
+    ',"file":', UTF8Encode(JsonQuote(O.FileName)), '}');
   Flush(Output);
 end;
 

@@ -66,7 +66,7 @@ export function verifyOutputEncoding(runner = RUNNER): void {
 
 /** An uncaught error's report writes its name and message as console output does, each unpaired surrogate as U+FFFD:
  * GocciaRunner's text and JSON reports, a runScript child's error and stderr, and GocciaTestRunner's report. */
-export function verifyErrorReportEncoding(runner = RUNNER, testRunner = TESTRUNNER): void {
+export function verifyErrorReportEncoding(runner = RUNNER, testRunner: string | undefined = TESTRUNNER): void {
   const cases = [
     ["valid pair", '"a\\uD83D\\uDE00b"', "a😀b"],
     ["lead", '"a\\uD800b"', "a�b"],
@@ -98,21 +98,32 @@ export function verifyErrorReportEncoding(runner = RUNNER, testRunner = TESTRUNN
       const nested = Bun.spawnSync([runner, "--sandbox", child], { stdout: "pipe", stderr: "pipe" });
       let reports: unknown = [];
       try { reports = JSON.parse(utf8.decode(nested.stdout).split("\n")[0] ?? ""); } catch { reports = []; }
-      const testFile = join(tmp, "throw.test.js");
-      writeFileSync(testFile, `throw new Error(${expression});\n`);
-      const tested = Bun.spawnSync([testRunner, testFile], { stdout: "pipe", stderr: "pipe" });
-      const testOutput = Buffer.concat([tested.stdout, tested.stderr]);
-      const childLine = `Error: ${expected}\n`;
+      // the test runner (skipped for a runner-only build): its diagnostic on stderr and the message it stores, which
+      // the JSON report gives, each checked on its own
+      let testOk = true;
+      let testDetail = "";
+      if (testRunner) {
+        const testFile = join(tmp, "throw.test.js");
+        writeFileSync(testFile, `throw new Error(${expression});\n`);
+        const tested = Bun.spawnSync([testRunner, testFile], { stdout: "pipe", stderr: "pipe" });
+        const testJson = Bun.spawnSync([testRunner, "--output=json", testFile], { stdout: "pipe", stderr: "pipe" });
+        let stored: unknown;
+        try { stored = JSON.parse(utf8.decode(testJson.stdout)).files?.[0]?.error?.message; } catch { stored = undefined; }
+        testOk = tested.exitCode === 1 && tested.stderr.includes(Buffer.from(`Error: ${expected}${eol}`)) &&
+          testJson.exitCode === 1 && stored === `Error: ${expected}`;
+        testDetail = ` test stderr ${tested.stderr.toString("hex")} stored ${JSON.stringify(stored)}`;
+      }
+      const childLine = `Error: ${expected}${eol}`;
       const ok =
         text.exitCode === 1 && output.includes(Buffer.from(`E${expected}: ${expected}${eol}`)) &&
         json.exitCode === 1 && error.type === `E${expected}` && error.message === expected &&
         nested.exitCode === 0 && Array.isArray(reports) && reports.length === 2 &&
         reports.every((r) => typeof r === "string" && r.startsWith(childLine)) &&
-        testOutput.includes(Buffer.from(`Error: ${expected}`));
+        testOk;
       if (!ok) {
         console.error(
           `error report ${label}: text ${output.toString("hex")} json ${JSON.stringify(error)} ` +
-            `child ${JSON.stringify(reports)} test ${testOutput.toString("hex")}`,
+            `child ${JSON.stringify(reports)}${testDetail}`,
         );
         failures++;
       }
@@ -183,7 +194,8 @@ export function verifySandboxFileEncoding(runner = RUNNER): void {
 
 if (import.meta.main) {
   verifyOutputEncoding(process.argv[2] ?? RUNNER);
-  verifyErrorReportEncoding(process.argv[2] ?? RUNNER);
+  // a runner given on the command line is checked alone: the test runner may be of another build
+  verifyErrorReportEncoding(process.argv[2] ?? RUNNER, process.argv[2] ? undefined : TESTRUNNER);
   verifySandboxFileEncoding(process.argv[2] ?? RUNNER);
   if (!process.argv[2]) verifyReporterEncoding();
 }
