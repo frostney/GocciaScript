@@ -23,7 +23,9 @@
   // the CLIs' tagged value takes the scalar's typeof, which a script value cannot)
   function tagged(tagName, value) {
     if (value !== null && typeof value === 'object') {
+      // the handler has no prototype: a trap it lacks is not looked up on Object.prototype
       return addTagged(new ProxyCtor(value, {
+        __proto__: null,
         get: (target, key) => key === 'tagName' ? tagName : key === 'value' ? value : reflectGet(target, key),
       }));
     }

@@ -24,6 +24,7 @@
   const Reflect = { __proto__: null, apply: RealmReflect.apply, construct: RealmReflect.construct, ownKeys: RealmReflect.ownKeys };
   const ObjectDefineProperty = Object.defineProperty, ObjectIs = Object.is, ObjectGetPrototypeOf = Object.getPrototypeOf;
   const ObjectGetOwnPropertyNames = Object.getOwnPropertyNames, ObjectAssign = Object.assign;
+  const ObjectSetPrototypeOf = Object.setPrototypeOf;
   const NumberIsNaN = Number.isNaN, NumberIsFinite = Number.isFinite, NumberIsInteger = Number.isInteger;
   const promiseResolve = Promise.resolve, promiseReject = Promise.reject;
   const PromiseResolve = (v) => Reflect.apply(promiseResolve, Promise, [v]);
@@ -81,6 +82,9 @@
   const append = (list, v) => {
     ObjectDefineProperty(list, list.length, { __proto__: null, value: v, writable: true, enumerable: true, configurable: true });
   };
+  // a rest parameter's argument i, undefined past those given (the list's index there would be read from
+  // Array.prototype and Object.prototype)
+  const arg = (list, i) => (i < list.length ? list[i] : undefined);
   // a property the library adds to one of its own objects (test.skip, expect.any, a matcher alias), defined as an
   // assignment would make it: assigning would reach a setter a script put on Function.prototype or Object.prototype
   const put = (o, k, v) => {
@@ -110,7 +114,7 @@
   const toLF = (s) => {
     if (!StringPrototypeIncludes(s, '\r')) return s;
     let out = '';
-    for (let i = 0; i < s.length; i++) { if (s[i] !== '\r') out += s[i]; else { out += '\n'; if (s[i + 1] === '\n') i++; } }
+    for (let i = 0; i < s.length; i++) { if (s[i] !== '\r') out += s[i]; else { out += '\n'; if (i + 1 < s.length && s[i + 1] === '\n') i++; } }
     return out;
   };
 
@@ -182,12 +186,12 @@
     }
     function requireRegistration(args, name) {
       requireExactly(args, 2, name);
-      if (typeof args[0] !== 'string') throw new TypeError(`${name} expects first argument to be a string`);
-      if (typeof args[1] !== 'function') throw new TypeError(`${name} expects second argument to be a function`);
+      if (typeof arg(args, 0) !== 'string') throw new TypeError(`${name} expects first argument to be a string`);
+      if (typeof arg(args, 1) !== 'function') throw new TypeError(`${name} expects second argument to be a function`);
     }
     function addSuite(args, name, mode) {
       requireRegistration(args, name);
-      const s = newSuite(args[0], current, mode);
+      const s = newSuite(arg(args, 0), current, mode);
       append(current.children, { kind: 'suite', suite: s });
       if (mode === 'only') hasOnly = true;
       const saved = current;
@@ -199,11 +203,11 @@
       try {
         // --describe-timeout: the callback (the suite's registration) under a deadline of its own
         if (describeTimeoutMs > 0) {
-          const r = shared.deadline.callWithin(args[1], describeTimeoutMs);
+          const r = shared.deadline.callWithin(arg(args, 1), describeTimeoutMs);
           if (r[0] === 'timeout' && collectionError === null)
             collectionError = `Describe "${fullName(s)}": describe timed out after ${describeTimeoutMs}ms`;
           if (r[0] === 'threw') throw r[1];
-        } else args[1]();
+        } else arg(args, 1)();
       } catch (e) {
         if (collectionError === null) collectionError = `Describe "${fullName(s)}": ${describeThrown(e)}`;
       } finally {
@@ -217,17 +221,19 @@
     }
     function addTest(args, name, mode) {
       requireRegistration(args, name);
-      append(current.children, { kind: 'test', name: args[0], fn: args[1], mode, suite: current });
+      append(current.children, { kind: 'test', name: arg(args, 0), fn: arg(args, 1), mode, suite: current });
       if (mode === 'only') hasOnly = true;
     }
 
     // %s %d %i %f %j %o %O %% and $name / $a.b interpolation (Vitest's test.each titles)
+    // the row a test.each title is made for (%#)
+    let eachIndex = 0;
     function formatTitle(title, args) {
       let i = 0;
       let out = replaceMatches(String(title), /%[sdifjoO%#]/g, (match) => {
         const m = match[0];
         if (m === '%%') return '%';
-        if (m === '%#') return String(formatTitle.index);
+        if (m === '%#') return String(eachIndex);
         if (i >= args.length) return m;
         const v = args[i++];
         switch (m) {
@@ -238,10 +244,10 @@
           default: return show(v);
         }
       });
-      if (args.length === 1 && args[0] !== null && typeof args[0] === 'object' && !isArray(args[0]))
+      if (args.length === 1 && arg(args, 0) !== null && typeof arg(args, 0) === 'object' && !isArray(arg(args, 0)))
         out = replaceMatches(out, /\$([A-Za-z_$][\w$]*(?:\.[\w$]+)*)/g, (match) => {
           const m = match[0], path = StringPrototypeSplit(match[1], '.');
-          let v = args[0];
+          let v = arg(args, 0);
           for (let i = 0; i < path.length; i++) { if (v == null) return m; v = v[path[i]]; }
           return typeof v === 'string' ? v : show(v);
         });
@@ -249,7 +255,7 @@
     }
     function makeEach(name, register) {
       return (...eachArgs) => {
-        const table = eachArgs[0], interp = [];
+        const table = arg(eachArgs, 0), interp = [];
         for (let i = 1; i < eachArgs.length; i++) append(interp, eachArgs[i]);
         const tagged = isArray(table) && isArray(table.raw);
         if (!tagged) requireExactly(eachArgs, 1, name);
@@ -261,17 +267,17 @@
           rows = [];
           for (let k = 0; k < interp.length; k += header.length) {
             const row = {};
-            for (let j = 0; j < header.length; j++) row[header[j]] = interp[k + j];
+            for (let j = 0; j < header.length; j++) put(row, header[j], k + j < interp.length ? interp[k + j] : undefined);
             append(rows, row);
           }
         }
         return (...regArgs) => {
           requireRegistration(regArgs, name);
-          const title = regArgs[0], fn = regArgs[1];
+          const title = arg(regArgs, 0), fn = arg(regArgs, 1);
           for (let index = 0; index < rows.length; index++) {
             const row = rows[index];
             const args = isArray(row) ? row : [row];
-            formatTitle.index = index;
+            eachIndex = index;
             register(formatTitle(title, args), () => apply(fn, undefined, args));
           }
         };
@@ -286,11 +292,11 @@
     });
     put(describe, 'skipIf', (...args) => {
       requireExactly(args, 1, 'describe.skipIf');
-      return args[0] ? describe.skip : describe;
+      return arg(args, 0) ? describe.skip : describe;
     });
     put(describe, 'runIf', (...args) => {
       requireExactly(args, 1, 'describe.runIf');
-      return args[0] ? describe : describe.skip;
+      return arg(args, 0) ? describe : describe.skip;
     });
     put(describe, 'each', makeEach('describe.each', (title, fn) => describe(title, fn)));
 
@@ -299,11 +305,11 @@
     put(test, 'only', (...args) => addTest(args, 'test.only', 'only'));
     put(test, 'todo', (...args) => {
       requireExactly(args, 1, 'test.todo');
-      if (typeof args[0] !== 'string') throw new TypeError('test.todo expects first argument to be a string');
-      append(current.children, { kind: 'test', name: args[0], fn: null, mode: 'todo', suite: current });
+      if (typeof arg(args, 0) !== 'string') throw new TypeError('test.todo expects first argument to be a string');
+      append(current.children, { kind: 'test', name: arg(args, 0), fn: null, mode: 'todo', suite: current });
     });
-    put(test, 'skipIf', (...args) => { requireExactly(args, 1, 'test.skipIf'); return args[0] ? test.skip : test; });
-    put(test, 'runIf', (...args) => { requireExactly(args, 1, 'test.runIf'); return args[0] ? test : test.skip; });
+    put(test, 'skipIf', (...args) => { requireExactly(args, 1, 'test.skipIf'); return arg(args, 0) ? test.skip : test; });
+    put(test, 'runIf', (...args) => { requireExactly(args, 1, 'test.runIf'); return arg(args, 0) ? test : test.skip; });
     put(test, 'each', makeEach('test.each', (title, fn) => test(title, fn)));
     put(test.skip, 'each', makeEach('test.each', (title, fn) => test.skip(title, fn)));
     put(test.only, 'each', makeEach('test.each', (title, fn) => test.only(title, fn)));
@@ -312,8 +318,8 @@
     function hook(kind) {
       return (...args) => {
         requireExactly(args, 1, kind);
-        if (typeof args[0] !== 'function') throw new TypeError(`${kind} expects a function argument`);
-        append(current[kind], args[0]);
+        if (typeof arg(args, 0) !== 'function') throw new TypeError(`${kind} expects a function argument`);
+        append(current[kind], arg(args, 0));
       };
     }
     const beforeAll = hook('beforeAll'), afterAll = hook('afterAll');
@@ -321,8 +327,8 @@
     let finishedHooks = null;
     function onTestFinished(...args) {
       requireExactly(args, 1, 'onTestFinished');
-      if (typeof args[0] !== 'function') throw new TypeError('onTestFinished expects a function argument');
-      if (finishedHooks) append(finishedHooks, args[0]);
+      if (typeof arg(args, 0) !== 'function') throw new TypeError('onTestFinished expects a function argument');
+      if (finishedHooks) append(finishedHooks, arg(args, 0));
     }
 
     // ---------------- display ----------------
@@ -378,7 +384,8 @@
           return eq(spec.sample, other.sample);
         },
       };
-      if (extra) ObjectAssign(spec, extra(spec));
+      // (defined: Object.assign would reach a setter a script put on Object.prototype for a field such as precision)
+      if (extra) { const e = extra(spec), ks = keysOf(e); for (let i = 0; i < ks.length; i++) put(spec, ks[i], e[ks[i]]); }
       return new AsymmetricMatcher(spec);
     }
     const not = (spec, v) => v !== spec.inverse;
@@ -388,7 +395,7 @@
         () => ({ hasSample: false }));
     }
     function any(...args) {
-      const ctor = args[0];
+      const ctor = arg(args, 0);
       if (ctor === undefined)
         throw new TypeError('any() expects to be passed a constructor function. ' +
           'Please pass one or use anything() to match any object.');
@@ -765,9 +772,9 @@
       let v = obj;
       for (let i = 0; i < segments.length; i++) {
         const seg = segments[i];
-        if (v === null || v === undefined) return { found: false };
+        if (v === null || v === undefined) return { found: false, value: undefined };
         // a primitive exposes its wrapper's members ("a.length" on a string)
-        if (!(seg in ObjectCtor(v))) return { found: false };
+        if (!(seg in ObjectCtor(v))) return { found: false, value: undefined };
         v = v[seg];
       }
       return { found: true, value: v };
@@ -786,6 +793,9 @@
     // Vitest's pretty-format as GocciaScript's snapshot formatter writes it,
     // over the snapshot state of the host (Goccia.HostAPI's snapshot natives over Goccia.Builtins.Testing.Snapshots)
     const snapshotNatives = shared && shared.snapshot;
+    // --heap-snapshots' round trip of what expect() is given, when the host has one (read as its own property: one
+    // a script put on Object.prototype is not it)
+    const observeHeap = snapshotNatives && ObjectPrototypeHasOwnProperty(snapshotNatives, 'observe') ? snapshotNatives.observe : undefined;
     const testTimeoutMs = shared && shared.deadline ? shared.deadline.testTimeoutMs : 0;
     const snapshotSerializers = [];
     const SNAPSHOT_SETTINGS = {
@@ -814,7 +824,7 @@
       try { proto = ObjectGetPrototypeOf(v); } catch { proto = null; }
       if (proto !== null && proto !== Object.prototype && proto !== Array.prototype) {
         const d = getOwnPropertyDescriptor(proto, 'constructor');
-        const ctor = d && d.value;
+        const ctor = d !== undefined && ObjectPrototypeHasOwnProperty(d, 'value') ? d.value : undefined;
         if (typeof ctor === 'function' && typeof ctor.name === 'string' && ctor.name !== '' &&
             StringPrototypeStartsWith(FunctionPrototypeToString(ctor), 'class')) return ctor.name;
       }
@@ -846,7 +856,7 @@
     function configObject(s) {
       const colors = {};
       const names = ['comment', 'content', 'prop', 'tag', 'value'];
-      for (let i = 0; i < names.length; i++) colors[names[i]] = { open: '', close: '' };
+      for (let i = 0; i < names.length; i++) put(colors, names[i], { open: '', close: '' });
       return {
         callToJSON: s.callToJSON, colors, compareKeys: undefined, escapeRegex: s.escapeRegex,
         escapeString: s.escapeString, indent: s.indent, maxDepth: s.maxDepth, maxWidth: s.maxWidth, min: s.min,
@@ -888,7 +898,7 @@
       if (ArrayPrototypeIncludes(['arrayContaining', 'objectContaining', 'stringContaining', 'stringMatching'], spec.kind))
         return spec.name + ' ' + format(spec.sample, s, indentation, depth, refs, false);
       if (spec.kind === 'schemaMatching') {
-        const r = spec.validationResult;
+        const r = ObjectPrototypeHasOwnProperty(spec, 'validationResult') ? spec.validationResult : undefined;
         if (isObject(r) && isArray(r.issues) && r.issues.length > 0)
           return spec.name + ' ' + format(r, s, indentation, depth, refs, false);
         return spec.name;
@@ -1032,15 +1042,15 @@
       if (isAsym(shape)) return shape;
       if (isArray(actual) && isArray(shape)) {
         const merged = copyList(actual);
-        for (let i = 0; i < shape.length; i++) if (i in shape) merged[i] = mergePropertyShape(actual[i], shape[i]);
+        for (let i = 0; i < shape.length; i++) if (i in shape) put(merged, i, mergePropertyShape(actual[i], shape[i]));
         return merged;
       }
       if (isPropertyShape(actual) && isPropertyShape(shape)) {
         const merged = {};
         const ak = keysOf(actual), as = getOwnPropertySymbols(actual), sk = keysOf(shape);
-        for (let i = 0; i < ak.length; i++) merged[ak[i]] = actual[ak[i]];
-        for (let i = 0; i < as.length; i++) if (apply(propertyIsEnumerable, actual, [as[i]])) merged[as[i]] = actual[as[i]];
-        for (let i = 0; i < sk.length; i++) merged[sk[i]] = mergePropertyShape(actual[sk[i]], shape[sk[i]]);
+        for (let i = 0; i < ak.length; i++) put(merged, ak[i], actual[ak[i]]);
+        for (let i = 0; i < as.length; i++) if (apply(propertyIsEnumerable, actual, [as[i]])) put(merged, as[i], actual[as[i]]);
+        for (let i = 0; i < sk.length; i++) put(merged, sk[i], mergePropertyShape(actual[sk[i]], shape[sk[i]]));
         return merged;
       }
       return shape;
@@ -1083,17 +1093,17 @@
 
       toBe(...args) {
         requireExactly(args, 1, 'toBe');
-        const a = this.#actual, e = args[0];
+        const a = this.#actual, e = arg(args, 0);
         this.#check(ObjectIs(a, e), (n) => `Expected ${show(a)}${n} to be ${show(e)}`);
       }
       toEqual(...args) {
         requireExactly(args, 1, 'toEqual');
-        const a = this.#actual, e = args[0];
+        const a = this.#actual, e = arg(args, 0);
         this.#check(looseEquals(a, e), (n) => `Expected ${show(a)}${n} to equal ${show(e)}`);
       }
       toStrictEqual(...args) {
         requireExactly(args, 1, 'toStrictEqual');
-        const a = this.#actual, e = args[0];
+        const a = this.#actual, e = arg(args, 0);
         this.#check(strictEquals(a, e), (n) => `Expected ${show(a)}${n} to strictly equal ${show(e)}`);
       }
       toMatchSnapshot(...args) {
@@ -1101,10 +1111,10 @@
         requireSnapshots('toMatchSnapshot');
         let properties, hasProperties = false, hint = '';
         if (args.length > 0) {
-          if (isPropertyShape(args[0]) || args[0] === null) { properties = args[0]; hasProperties = true; }
-          else if (typeof args[0] === 'string') hint = args[0];
+          if (isPropertyShape(arg(args, 0)) || arg(args, 0) === null) { properties = arg(args, 0); hasProperties = true; }
+          else if (typeof arg(args, 0) === 'string') hint = arg(args, 0);
         }
-        if (args.length > 1 && typeof args[0] !== 'string' && args[1]) hint = String(args[1]);
+        if (args.length > 1 && typeof arg(args, 0) !== 'string' && arg(args, 1)) hint = String(arg(args, 1));
         const actual = this.#actual;
         if (hasProperties && !isPropertyShape(actual))
           throw new Error('Received value must be an object when the matcher has properties');
@@ -1119,18 +1129,18 @@
         requireSnapshots('toMatchInlineSnapshot');
         let properties, hasProperties = false, inline = '', hasInline = false, hint = '', argumentIndex = 0;
         if (args.length > 0) {
-          if (isPropertyShape(args[0]) || args[0] === null) {
-            properties = args[0]; hasProperties = true; argumentIndex = 1;
-          } else if (typeof args[0] === 'string') { inline = stripInlineIndentation(args[0]); hasInline = true; }
+          if (isPropertyShape(arg(args, 0)) || arg(args, 0) === null) {
+            properties = arg(args, 0); hasProperties = true; argumentIndex = 1;
+          } else if (typeof arg(args, 0) === 'string') { inline = stripInlineIndentation(arg(args, 0)); hasInline = true; }
         }
         if (args.length > 1) {
-          const a = args[1];
-          if (typeof args[0] === 'string' && a) hint = String(a);
+          const a = arg(args, 1);
+          if (typeof arg(args, 0) === 'string' && a) hint = String(a);
           else if (typeof a === 'string' && a !== '') {
             inline = stripInlineIndentation(a); hasInline = true; argumentIndex = 1;
           } else if (a) throw new Error('toMatchInlineSnapshot inline snapshot must be a string');
         }
-        if (args.length > 2 && args[2]) hint = String(args[2]);
+        if (args.length > 2 && arg(args, 2)) hint = String(arg(args, 2));
         const actual = this.#actual;
         if (hasProperties && !isPropertyShape(actual))
           throw new Error('Received value must be an object when the matcher has properties');
@@ -1144,7 +1154,7 @@
       }
       toContainEqual(...args) {
         requireExactly(args, 1, 'toContainEqual');
-        const a = this.#actual, e = args[0];
+        const a = this.#actual, e = arg(args, 0);
         if (!isArray(a) && !isSet(a)) {
           if (this.#not) return passed();
           return failed('Expected an array or a Set but received ' + show(a));
@@ -1156,14 +1166,14 @@
       }
       toMatchObject(...args) {
         requireExactly(args, 1, 'toMatchObject');
-        const a = this.#actual, e = args[0];
+        const a = this.#actual, e = arg(args, 0);
         if (!isObject(a)) return this.#not ? passed() : failed('Expected an object but received ' + show(a));
         if (!isObject(e)) return this.#not ? passed() : failed('Expected a match object but received ' + show(e));
         this.#check(partialEqual(a, e, newPairs()), (n) => `Expected ${show(a)}${n} to match object ${show(e)}`);
       }
       toMatch(...args) {
         requireExactly(args, 1, 'toMatch');
-        const a = this.#actual, e = args[0];
+        const a = this.#actual, e = arg(args, 0);
         if (typeof a !== 'string') return this.#not ? passed() : failed('Expected a string but received ' + show(a));
         const regExp = isRegExp(e);
         if (typeof e !== 'string' && !regExp)
@@ -1199,12 +1209,12 @@
       }
       #compare(args, name, words, op) {
         requireExactly(args, 1, name);
-        const a = this.#actual, e = args[0];
+        const a = this.#actual, e = arg(args, 0);
         this.#check(op(a, e), (n) => `Expected ${show(a)}${n} to be ${words} ${show(e)}`);
       }
       toContain(...args) {
         requireExactly(args, 1, 'toContain');
-        const a = this.#actual, e = args[0];
+        const a = this.#actual, e = arg(args, 0);
         let found = false;
         if (typeof a === 'string') found = StringPrototypeIncludes(a, typeof e === 'string' ? e : show(e));
         else if (isArray(a)) found = ArrayPrototypeIncludes(a, e);
@@ -1213,7 +1223,7 @@
       }
       toBeInstanceOf(...args) {
         requireExactly(args, 1, 'toBeInstanceOf');
-        const a = this.#actual, C = args[0];
+        const a = this.#actual, C = arg(args, 0);
         let ok = false;
         // the wrapper constructors match primitives, Object any object, Function anything callable
         if (C === FunctionCtor) ok = typeof a === 'function';
@@ -1227,7 +1237,7 @@
       }
       toHaveLength(...args) {
         requireExactly(args, 1, 'toHaveLength');
-        const a = this.#actual, e = args[0];
+        const a = this.#actual, e = arg(args, 0);
         const n = Number(e);
         let ok;
         // a Set and a Map report their entry count as size rather than length
@@ -1241,7 +1251,7 @@
       toHaveProperty(...args) {
         if (args.length < 1 || args.length > 2)
           throw new Error(`toHaveProperty expects between 1 and 2 arguments but got ${args.length}`);
-        const a = this.#actual, path = args[0];
+        const a = this.#actual, path = arg(args, 0);
         if (!isObject(a)) return this.#not ? passed() : failed('Expected an object but received ' + show(a));
         if (typeof path !== 'string' && typeof path !== 'number' && !isArray(path))
           throw new TypeError('toHaveProperty expects a string or number path, or an array of path segments');
@@ -1252,8 +1262,8 @@
         if (!isArray(path) && ObjectPrototypeHasOwnProperty(a, String(path))) {
           r = { found: true, value: a[String(path)] };
           description = String(path);
-        } else r = segments.length === 0 ? { found: false } : resolvePath(a, segments);
-        const expectsValue = args.length === 2, e = args[1];
+        } else r = segments.length === 0 ? { found: false, value: undefined } : resolvePath(a, segments);
+        const expectsValue = args.length === 2, e = arg(args, 1);
         const ok = r.found && (!expectsValue || looseEquals(r.value, e));
         this.#check(ok, (n) => {
           if (!expectsValue) return `Expected ${show(a)}${n} to have property ${description}`;
@@ -1264,7 +1274,7 @@
       }
       toThrow(...args) {
         // toThrow(undefined) is the no-argument form
-        const hasExpectation = args.length > 0 && args[0] !== undefined, e = args[0];
+        const hasExpectation = args.length > 0 && arg(args, 0) !== undefined, e = arg(args, 0);
         if (hasExpectation && typeof e !== 'string' && !isObject(e))
           throw new TypeError('toThrow expects a string, RegExp, error class, or Error instance');
         let threw = false, thrown;
@@ -1282,8 +1292,8 @@
       }
       toBeCloseTo(...args) {
         if (args.length < 1) throw new Error('toBeCloseTo expects at least 1 argument but got 0');
-        const a = this.#actual, e = args[0];
-        let precision = args.length >= 2 ? Number(args[1]) : 2;
+        const a = this.#actual, e = arg(args, 0);
+        let precision = args.length >= 2 ? Number(arg(args, 1)) : 2;
         if (NumberIsNaN(precision)) precision = 0;
         const x = Number(a), y = Number(e);
         let ok;
@@ -1318,8 +1328,8 @@
       toHaveBeenCalledTimes(...args) {
         const state = this.#mock();
         requireExactly(args, 1, 'toHaveBeenCalledTimes');
-        if (!positiveInt(args[0], 0)) throw new TypeError('toHaveBeenCalledTimes expects a non-negative integer');
-        const n = Number(args[0]), calls = state.calls.length;
+        if (!positiveInt(arg(args, 0), 0)) throw new TypeError('toHaveBeenCalledTimes expects a non-negative integer');
+        const n = Number(arg(args, 0)), calls = state.calls.length;
         if ((calls === n) !== this.#not) return passed();
         failed(this.#not ? `Expected mock not to have been called ${n} time(s)`
           : `Expected mock to have been called ${n} time(s) but was called ${calls} time(s)`);
@@ -1342,8 +1352,8 @@
       toHaveBeenNthCalledWith(...args) {
         const calls = this.#mock().calls;
         if (args.length < 1) throw new TypeError('toHaveBeenNthCalledWith requires at least 1 argument (call index)');
-        if (!positiveInt(args[0], 1)) throw new TypeError('toHaveBeenNthCalledWith expects a positive integer index');
-        const n = Number(args[0]);
+        if (!positiveInt(arg(args, 0), 1)) throw new TypeError('toHaveBeenNthCalledWith expects a positive integer index');
+        const n = Number(arg(args, 0));
         if (n > calls.length) {
           if (this.#not) return passed();
           failed(`Call index ${n} is out of range (mock was called ${calls.length} time(s))`);
@@ -1361,8 +1371,8 @@
       toHaveReturnedTimes(...args) {
         const state = this.#mock();
         requireExactly(args, 1, 'toHaveReturnedTimes');
-        if (!positiveInt(args[0], 0)) throw new TypeError('toHaveReturnedTimes expects a non-negative integer');
-        const n = Number(args[0]), count = filterList(state.results, returned).length;
+        if (!positiveInt(arg(args, 0), 0)) throw new TypeError('toHaveReturnedTimes expects a non-negative integer');
+        const n = Number(arg(args, 0)), count = filterList(state.results, returned).length;
         if ((count === n) !== this.#not) return passed();
         failed(this.#not ? `Expected mock not to have returned ${n} time(s)`
           : `Expected mock to have returned ${n} time(s) but returned ${count} time(s)`);
@@ -1370,7 +1380,7 @@
       toHaveReturnedWith(...args) {
         const state = this.#mock();
         requireExactly(args, 1, 'toHaveReturnedWith');
-        const e = args[0];
+        const e = arg(args, 0);
         const ok = someList(state.results, (r) => returned(r) && looseEquals(r.value, e));
         if (ok !== this.#not) return passed();
         failed(`Expected mock${this.#not ? ' not' : ''} to have returned with ${show(e)}`);
@@ -1378,7 +1388,7 @@
       toHaveLastReturnedWith(...args) {
         const results = this.#mock().results;
         requireExactly(args, 1, 'toHaveLastReturnedWith');
-        const e = args[0];
+        const e = arg(args, 0);
         if (results.length === 0)
           return this.#not ? passed() : failed('Expected mock to have returned but it was never called');
         const last = results[results.length - 1];
@@ -1388,8 +1398,8 @@
       toHaveNthReturnedWith(...args) {
         const results = this.#mock().results;
         requireExactly(args, 2, 'toHaveNthReturnedWith');
-        if (!positiveInt(args[0], 1)) throw new TypeError('toHaveNthReturnedWith expects a positive integer index');
-        const n = Number(args[0]), e = args[1];
+        if (!positiveInt(arg(args, 0), 1)) throw new TypeError('toHaveNthReturnedWith expects a positive integer index');
+        const n = Number(arg(args, 0)), e = arg(args, 1);
         if (n > results.length) {
           if (this.#not) return passed();
           failed(`Return index ${n} is out of range (mock returned ${results.length} time(s))`);
@@ -1402,14 +1412,14 @@
       // Vitest's matchers beyond GocciaScript's own set
       toBeOneOf(...args) {
         requireExactly(args, 1, 'toBeOneOf');
-        const a = this.#actual, list = args[0];
+        const a = this.#actual, list = arg(args, 0);
         this.#check(asymMatch(toBeOneOf(list, false), a, looseEquals),
           (n) => `Expected ${show(a)}${n} to be one of ${show(list)}`);
       }
       toSatisfy(...args) {
         requireExactly(args, 1, 'toSatisfy');
         const a = this.#actual;
-        this.#check(asymMatch(toSatisfy(args[0], false), a, looseEquals),
+        this.#check(asymMatch(toSatisfy(arg(args, 0), false), a, looseEquals),
           (n) => `Expected ${show(a)}${n} to satisfy the predicate`);
       }
 
@@ -1465,15 +1475,15 @@
 
     function expect(...args) {
       requireExactly(args, 1, 'expect');
-      if (snapshotNatives && snapshotNatives.observe) snapshotNatives.observe(args[0]);
-      return new Expectation(args[0], false, false);
+      if (observeHeap !== undefined) apply(observeHeap, snapshotNatives, [arg(args, 0)]);
+      return new Expectation(arg(args, 0), false, false);
     }
     put(expect, 'anything', () => anything());
     put(expect, 'addSnapshotSerializer', (...args) => {
       requireExactly(args, 1, 'expect.addSnapshotSerializer');
       const before = copyList(snapshotSerializers);
       snapshotSerializers.length = 0;
-      append(snapshotSerializers, args[0]);
+      append(snapshotSerializers, arg(args, 0));
       for (let i = 0; i < before.length; i++) append(snapshotSerializers, before[i]);
     });
     put(expect, 'any', any);
@@ -1510,9 +1520,9 @@
 
     // ---------------- mocks ----------------
     function mock(...args) {
-      if (args.length > 0 && typeof args[0] !== 'function')
+      if (args.length > 0 && typeof arg(args, 0) !== 'function')
         throw new TypeError('mock() expects a function argument or no arguments');
-      const impl = args[0];
+      const impl = arg(args, 0);
       const state = { calls: [], results: [], instances: [], contexts: [], lastCall: undefined };
       let implementation = impl;
       const once = [];
@@ -1535,49 +1545,49 @@
         }
       };
       ObjectDefineProperty(f, 'mock', { __proto__: null, get: () => state });
-      f[MOCK] = true;
-      f.mockImplementation = (fn) => { implementation = fn; return f; };
-      f.mockImplementationOnce = (fn) => { append(once, fn); return f; };
-      f.mockReturnValue = (v) => f.mockImplementation(() => v);
-      f.mockReturnValueOnce = (v) => f.mockImplementationOnce(() => v);
-      f.mockResolvedValue = (v) => f.mockImplementation(() => PromiseResolve(v));
-      f.mockResolvedValueOnce = (v) => f.mockImplementationOnce(() => PromiseResolve(v));
-      f.mockRejectedValue = (v) => f.mockImplementation(() => PromiseReject(v));
-      f.mockRejectedValueOnce = (v) => f.mockImplementationOnce(() => PromiseReject(v));
-      f.mockReturnThis = () => f.mockImplementation(function () { return this; });
-      f.mockClear = () => {
+      put(f, MOCK, true);
+      put(f, 'mockImplementation', (fn) => { implementation = fn; return f; });
+      put(f, 'mockImplementationOnce', (fn) => { append(once, fn); return f; });
+      put(f, 'mockReturnValue', (v) => f.mockImplementation(() => v));
+      put(f, 'mockReturnValueOnce', (v) => f.mockImplementationOnce(() => v));
+      put(f, 'mockResolvedValue', (v) => f.mockImplementation(() => PromiseResolve(v)));
+      put(f, 'mockResolvedValueOnce', (v) => f.mockImplementationOnce(() => PromiseResolve(v)));
+      put(f, 'mockRejectedValue', (v) => f.mockImplementation(() => PromiseReject(v)));
+      put(f, 'mockRejectedValueOnce', (v) => f.mockImplementationOnce(() => PromiseReject(v)));
+      put(f, 'mockReturnThis', () => f.mockImplementation(function () { return this; }));
+      put(f, 'mockClear', () => {
         state.calls.length = 0; state.results.length = 0; state.instances.length = 0; state.contexts.length = 0;
         state.lastCall = undefined;
         return f;
-      };
+      });
       // mockReset reinstates the implementation the mock was made with (a spy's the method it replaced)
-      f.mockReset = () => { f.mockClear(); implementation = impl; once.length = 0; return f; };
-      f.mockRestore = () => { f.mockReset(); if (f.__restore) f.__restore(); return f; };
-      f.getMockImplementation = () => implementation;
-      f.mockName = (n) => { name = n; return f; };
-      f.getMockName = () => name;
+      put(f, 'mockReset', () => { f.mockClear(); implementation = impl; once.length = 0; return f; });
+      put(f, 'mockRestore', () => { f.mockReset(); if (ObjectPrototypeHasOwnProperty(f, '__restore')) f.__restore(); return f; });
+      put(f, 'getMockImplementation', () => implementation);
+      put(f, 'mockName', (n) => { name = n; return f; });
+      put(f, 'getMockName', () => name);
       return f;
     }
     function spyOn(...args) {
       if (args.length < 2) requireExactly(args, 2, 'spyOn');
-      const obj = args[0], key = args[1], access = args[2];
+      const obj = arg(args, 0), key = arg(args, 1), access = arg(args, 2);
       if (!isObject(obj)) throw new TypeError('spyOn expects first argument to be an object');
       if (typeof key !== 'string') throw new TypeError('spyOn expects second argument to be a string (method name)');
       if (!(key in obj)) throw new TypeError(`spyOn: cannot spy on non-existent property "${key}"`);
       const desc = getOwnPropertyDescriptor(obj, key);
       if (access === 'get' || access === 'set') {
         const d = desc || getOwnPropertyDescriptor(ObjectGetPrototypeOf(obj), key);
-        const orig = d && d[access];
+        const orig = d !== undefined && ObjectPrototypeHasOwnProperty(d, access) ? d[access] : undefined;
         const m = orig === undefined ? mock() : mock(orig);
         ObjectDefineProperty(obj, key, ObjectAssign({ __proto__: null }, d, { [access]: m, configurable: true }));
-        m.__restore = () => { if (desc) ObjectDefineProperty(obj, key, ObjectAssign({ __proto__: null }, desc)); else delete obj[key]; };
+        put(m, '__restore', () => { if (desc) ObjectDefineProperty(obj, key, ObjectAssign({ __proto__: null }, desc)); else delete obj[key]; });
         return m;
       }
       const orig = obj[key];
       if (typeof orig !== 'function') throw new TypeError(`spyOn: property "${key}" is not a function`);
       const m = mock(orig);
       obj[key] = m;
-      m.__restore = () => { if (desc) ObjectDefineProperty(obj, key, ObjectAssign({ __proto__: null }, desc)); else delete obj[key]; };
+      put(m, '__restore', () => { if (desc) ObjectDefineProperty(obj, key, ObjectAssign({ __proto__: null }, desc)); else delete obj[key]; });
       return m;
     }
 
@@ -1885,9 +1895,16 @@
         return (async () => {
           let r;
           try { r = await running; } catch (e) { return done(undefined, String(e)); }
-          return done(JSON.stringify({ totalTests: r.totalTests, passed: r.passed, failed: r.failed, skipped: r.skipped,
-            totalRunTests: r.totalRunTests, assertions: r.assertions, suiteErrors: r.suiteErrors,
-            failedTests: r.failedTests }));
+          // the report as JSON, every object in it without a prototype: JSON.stringify reads each one's toJSON, which a
+          // script may have put on Object.prototype or Array.prototype
+          const failedTests = ObjectSetPrototypeOf([], null);
+          for (let i = 0; i < r.failedTests.length; i++) {
+            const f = r.failedTests[i];
+            append(failedTests, { __proto__: null, name: f.name, error: f.error });
+          }
+          return done(JSON.stringify({ __proto__: null, totalTests: r.totalTests, passed: r.passed, failed: r.failed,
+            skipped: r.skipped, totalRunTests: r.totalRunTests, assertions: r.assertions, suiteErrors: r.suiteErrors,
+            failedTests }));
         })();
       }
     };

@@ -334,7 +334,7 @@
     return d;
   }
   // GetTemporalUnitValuedOption: the unit (singular), "auto", or the default; plural names accepted
-  var UNIT_NAMES = {};
+  var UNIT_NAMES = ObjectCreate(null);
   for (var ui = 0; ui < UNITS.length; ui++) { UNIT_NAMES[UNITS[ui]] = UNITS[ui]; UNIT_NAMES[UNITS[ui] + "s"] = UNITS[ui]; }
   function GetTemporalUnitValuedOption(o, name, dflt) {
     var v = o[name];
@@ -1310,10 +1310,11 @@
   }
   // the Calendar Fields Record table: property, conversion; in lexicographic order of the property names
   var FIELD_DEFS = {
-    day: "pos", era: "str", eraYear: "int", hour: "int", microsecond: "int", millisecond: "int", minute: "int",
+    __proto__: null, day: "pos", era: "str", eraYear: "int", hour: "int", microsecond: "int", millisecond: "int", minute: "int",
     month: "pos", monthCode: "mc", nanosecond: "int", offset: "off", second: "int", timeZone: "tz", year: "int"
   };
-  var TIME_FIELD_DEFAULTS = { hour: 0, minute: 0, second: 0, millisecond: 0, microsecond: 0, nanosecond: 0 };
+  // (looked up by every field name, a date's included: no prototype)
+  var TIME_FIELD_DEFAULTS = { __proto__: null, hour: 0, minute: 0, second: 0, millisecond: 0, microsecond: 0, nanosecond: 0 };
   var DATE_FIELDS = ["year", "month", "monthCode", "day"];
   var TIME_FIELDS = ["hour", "minute", "second", "millisecond", "microsecond", "nanosecond"];
   // PrepareCalendarFields(calendar, fields, calendarFieldNames, nonCalendarFieldNames, required ("partial" or a list))
