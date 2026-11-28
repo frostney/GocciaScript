@@ -53,7 +53,8 @@ end;
 procedure CheckSharing;
 var
   Engine: TGocciaEngine;
-  Bytes, Kept, Dropped, Empty, Huge: TBytes;
+  Bytes, Kept, Dropped, Empty, Huge, Odd, First, Second: TBytes;
+  A, B, ErrName: TValue;
   Err: UnicodeString;
   I: Integer;
   Sum: Integer;
@@ -124,6 +125,55 @@ begin
     Check(RefCountOf(Bytes) = 1, Format('a detached buffer kept its reference (count %d)', [RefCountOf(Bytes)]));
     Check(Bytes[1] = 200, 'transfer changed the embedder''s bytes');
 
+    // Atomics on an odd-length external buffer's last elements update exactly their own bytes
+    SetLength(Odd, 4097);
+    Odd[4096] := 10;
+    Odd[4095] := $34;
+    Odd[4094] := $12;
+    Inject('odd', Odd);
+    Check(Run(Engine, 'const u8 = new Uint8Array(odd); const u16 = new Uint16Array(odd, 0, 2048); ' +
+      '[Atomics.add(u8, 4096, 5), Atomics.compareExchange(u8, 4096, 15, 7), Atomics.sub(u8, 4096, 2), ' +
+      'Atomics.store(u16, 2047, 0x5678), Atomics.compareExchange(u16, 2047, 0x5678, 0x9abc), Atomics.load(u16, 2047), ' +
+      'Atomics.load(u8, 4096)].join(",");') = '10,15,7,22136,22136,39612,5',
+      'Atomics on an external buffer''s last elements gave other values');
+    Check((Odd[4096] = 5) and (Odd[4094] = $BC) and (Odd[4095] = $9A),
+      'Atomics on an external buffer''s last elements did not reach the embedder''s bytes');
+
+    // registry compaction: an earlier entry dies, a later one survives and keeps its bytes
+    SetLength(First, 32);
+    SetLength(Second, 32);
+    Second[7] := 77;
+    Check(ExternalArrayBuffer(First, A), 'ExternalArrayBuffer refused the first bytes');
+    PushRoot(A);
+    try
+      Check(ExternalArrayBuffer(Second, B), 'ExternalArrayBuffer refused the second bytes');
+      PushRoot(B);
+      try
+        PushRoot(MkPtr(NewArray(0, 2)));
+        try
+          ArrayPush(ObjOf(RootAt(TempTop - 1)), RootAt(TempTop - 3));
+          ArrayPush(ObjOf(RootAt(TempTop - 1)), RootAt(TempTop - 2));
+          Check(InjectGlobalBinding('holder', RootAt(TempTop - 1)), 'inject holder');
+        finally
+          PopRoots(1);
+        end;
+      finally
+        PopRoots(1);
+      end;
+    finally
+      PopRoots(1);
+    end;
+    A := VUndefined;
+    B := VUndefined;
+    Check(Run(Engine, 'holder.shift(); holder.length;') = '1', 'the holder kept the first buffer');
+    CollectMinor;
+    CollectMajor;
+    Check(RefCountOf(First) = 1, Format('the dead earlier entry kept its reference (count %d)', [RefCountOf(First)]));
+    Check(RefCountOf(Second) = 2, Format('the live later entry lost its reference (count %d)', [RefCountOf(Second)]));
+    Check(Run(Engine, 'new Uint8Array(holder[0])[7];') = '77', 'the surviving buffer lost its bytes');
+    Second[7] := 78;
+    Check(Run(Engine, 'new Uint8Array(holder[0])[7];') = '78', 'the surviving buffer no longer shares its bytes');
+
     // a buffer nobody reaches gives its reference back after a collection
     Check(ExternalArrayBuffer(Dropped, V), 'ExternalArrayBuffer refused the dropped bytes');
     V := VUndefined;
@@ -145,7 +195,8 @@ begin
     if Huge <> nil then
     begin
       Check(not ExternalArrayBuffer(Huge, V), 'an oversized buffer was made');
-      Check(Pending <> VUndefined, 'an oversized buffer left no error');
+      Check(IsObject(Pending) and GetV(Pending, AtomOf('name'), ErrName) and IsString(ErrName) and
+        (StrToUnicode(StrOf(ErrName)) = 'RangeError'), 'an oversized buffer left no RangeError');
       Pending := VUndefined;
       Check(RefCountOf(Huge) = 1, 'an oversized buffer kept a reference');
       Huge := nil;

@@ -29,13 +29,18 @@ const
   { a fixed-length ArrayBuffer over bytes an embedder owns (NewArrayBufferOverBytes): Native = their address; the
     buffer holds a reference to the embedder's TBytes until it is collected, detached or its engine ends }
   bfExternal = $04;
-  { the most bytes a buffer holds: larger ones are a RangeError (CreateByteDataBlock cannot get the memory, and views
-    keep offsets and lengths in 32 bits) }
+  { the most bytes a script's ArrayBuffer allocation and an external buffer (NewArrayBufferOverBytes) take: larger
+    ones are a RangeError (CreateByteDataBlock cannot get the memory, and views keep offsets and lengths in 32 bits).
+    A SharedArrayBuffer's block has its own ceiling (Goccia.Shared). }
   MAX_BUFFER_BYTES = Int64(1) shl 30;
   bfImmutable = $10;   { an immutable ArrayBuffer (the Immutable ArrayBuffer proposal): its bytes never change }
   bfShared = $20;
   bfResizable = $40;
   bfDetached = $80;
+  { the buffers whose bytes are not in the bytes cell at Aux1, or are not to be read there: every fast path that
+    reads (bfNoCellRead) or writes (bfNoCellWrite) the cell directly leaves them to the general path }
+  bfNoCellRead = bfShared or bfResizable or bfDetached or bfExternal;
+  bfNoCellWrite = bfNoCellRead or bfImmutable;
 
   taInt8 = 0; taUint8 = 1; taUint8C = 2; taInt16 = 3; taUint16 = 4; taInt32 = 5; taUint32 = 6;
   taFloat32 = 7; taFloat64 = 8; taFloat16 = 9; taBigInt64 = 10; taBigUint64 = 11;
@@ -65,6 +70,9 @@ function NewResizableBuffer(Len, MaxLen: Int64; Proto: TValue): PObj;
 function NewArrayBufferOverBytes(const Bytes: TBytes; Proto: TValue): PObj;
 { the engine ends (EngineDone, before its heap goes): the references its external buffers still hold are dropped }
 procedure ExternalBuffersDone;
+{ the embedder's bytes an external buffer holds (nil for any other buffer): a caller that lends their address past
+  script code (an FFI call) keeps this reference meanwhile, since a detach drops the buffer's own }
+function ExternalBufferBytes(Buf: PObj): TBytes;
 function BufferData(Buf: PObj): PByte; inline;
 { the current byte length (0 once detached) }
 function BufferLen(Buf: PObj): Int64; inline;
@@ -187,6 +195,15 @@ begin
       Dec(ExternalCount);
       Exit;
     end;
+end;
+
+function ExternalBufferBytes(Buf: PObj): TBytes;
+var I: Integer;
+begin
+  Result := nil;
+  if (Buf^.OFlags and bfExternal) = 0 then Exit;
+  for I := 0 to ExternalCount - 1 do
+    if ExternalEntries[I].Obj = Buf then Exit(ExternalEntries[I].Bytes);
 end;
 
 procedure ExternalBuffersDone;

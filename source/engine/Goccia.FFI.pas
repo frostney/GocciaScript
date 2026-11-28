@@ -631,6 +631,25 @@ begin
   Result := Trunc(D);
 end;
 
+type
+  { the embedder bytes a call holds while it runs }
+  TExternalBytesHeld = array of TBytes;
+
+{ V's embedder bytes when V is an external ArrayBuffer or a view of one (Goccia.Typed ExternalBufferBytes), appended
+  to AHeld }
+procedure HoldExternalBytes(V: TValue; var AHeld: TExternalBytesHeld);
+var O: PObj; B: TBytes;
+begin
+  if not IsObject(V) then Exit;
+  O := ObjOf(V);
+  if (O^.OKind in [okTypedArray, okDataView]) and IsObject(O^.Aux1) then O := ObjOf(O^.Aux1);
+  if O^.OKind <> okArrayBuffer then Exit;
+  B := ExternalBufferBytes(O);
+  if B = nil then Exit;
+  SetLength(AHeld, Length(AHeld) + 1);
+  AHeld[High(AHeld)] := B;
+end;
+
 { a pointer argument's address: an FFIPointer, an ArrayBuffer or SharedArrayBuffer (its bytes; null when empty), a
   typed array (its first element; null when it has none), an FFI aggregate (its bytes), a callback handle (its code)
   or null }
@@ -1174,7 +1193,7 @@ function Bound_Call(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var Id, I, N, Fixed, Lib, CbId, VAId: Integer; B: ^TBound; Sig, CallSig: TGocciaFFICompiledSignature;
   ArgData, ResultStorage: TBytes; Strs: array of TBytes; TempCbs: array of Integer; T, AT: TGocciaFFITypeDescriptor;
   S, V, Tail: TValue; P: PByte; Q: Pointer; Combined: array of TGocciaFFITypeDescriptor; Name: UnicodeString;
-  HasCallbacks, Failed: Boolean; TailRoot: Integer; PassedCbs: array of Integer;
+  HasCallbacks, Failed: Boolean; TailRoot: Integer; PassedCbs: array of Integer; Held: TExternalBytesHeld;
 
   { the variadic tail is read from its root slot: a collection (CollectMinor before pass 2, or one a conversion
     runs) moves the array and updates the slot, not the local Tail }
@@ -1294,6 +1313,9 @@ begin
       begin
         if not PointerArg(ArgValue(I), I, Q) then Exit(False);
         Move(Q, ArgData[Sig.ArgumentDataOffset(I)], SizeOf(Pointer));
+        { an embedder's bytes stay alive for the call, whatever a callback does to the buffer (a detach drops the
+          buffer's own reference) }
+        HoldExternalBytes(ArgValue(I), Held);
       end;
     end;
     { the call, its callbacks' first failure rethrown after it returns }
