@@ -6,8 +6,8 @@ features: [Intl, Temporal, Response, Uint8Array, structuredClone, iterator-helpe
 import * as JSON5 from "goccia:json5";
 import { withPrototypeAdditions } from "./helpers/tripwire.js";
 
-const clean = (fn) => {
-  const r = withPrototypeAdditions(fn);
+const clean = (fn, names) => {
+  const r = withPrototypeAdditions(fn, names);
   if (r.threw) throw r.error;
   expect(r.hits).toEqual([]);
   return r.value;

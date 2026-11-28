@@ -281,16 +281,17 @@ export const expectClean = (r, allowed = []) => {
 export const ARRAY_ITERATION = ["Array.prototype[Symbol.iterator]", "%ArrayIteratorPrototype%.next"];
 
 // Runs fn with accessors on Object.prototype and Array.prototype for the names a script could add there: the
-// descriptor fields, the record fields the preludes write (Temporal's), and the first array indices. Each records
-// its read or write; a get gives undefined, as an absent property does. Returns { value, error, threw, hits }.
-// A built-in that builds its descriptors, records and lists without those prototypes records nothing.
+// descriptor fields, the record fields the preludes write (Temporal's), the first array indices, and the extra names
+// a test passes (the fields, option names and table keys of the prelude under test). Each records its read or
+// write; a get gives undefined, as an absent property does. Returns { value, error, threw, hits }. A built-in that
+// builds its descriptors, records, options, tables and lists without those prototypes records nothing.
 const DESCRIPTOR_FIELDS = ["value", "writable", "get", "set", "enumerable", "configurable"];
 const RECORD_FIELDS = ["years", "months", "weeks", "days", "hours", "minutes", "seconds", "milliseconds", "microseconds",
   "nanoseconds", "year", "month", "monthCode", "day", "hour", "minute", "second", "millisecond", "microsecond",
   "nanosecond", "era", "eraYear", "offset", "timeZone", "calendar", "f", "type", "kind", "alphabet", "lastChunkHandling",
   "omitPadding", "read", "written", "a", "b", "x"];
 const INDICES = Array.from({ length: 64 }, (_, i) => StringCtor(i));
-export const withPrototypeAdditions = (fn) => {
+export const withPrototypeAdditions = (fn, names = []) => {
   const hits = [];
   const traps = [];
   // the traps' own appends define the index (a store would reach the index traps)
@@ -309,6 +310,7 @@ export const withPrototypeAdditions = (fn) => {
   };
   for (const k of DESCRIPTOR_FIELDS) trap(Object.prototype, "Object.prototype", k);
   for (const k of RECORD_FIELDS) trap(Object.prototype, "Object.prototype", k);
+  for (const k of names) trap(Object.prototype, "Object.prototype", k);
   for (const i of INDICES) {
     trap(Array.prototype, "Array.prototype", i);
     trap(Object.prototype, "Object.prototype", i);
