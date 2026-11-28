@@ -967,6 +967,8 @@
   // an accessor descriptor's get or set, undefined for a data descriptor (which has no such own field: reading it
   // would find one a script put on Object.prototype)
   function accessorHalf(d, k) { return apply(hasOwnProp, d, [k]) ? d[k] : undefined; }
+  // a data descriptor's value, undefined for an accessor descriptor
+  function dataValue(d) { return apply(hasOwnProp, d, ["value"]) ? d.value : undefined; }
   var legacyAccessors = {
     __defineGetter__(k, f) {
       if (this === undefined || this === null) throw new TypeErr("Object.prototype.__defineGetter__ called on null or undefined");
@@ -1277,10 +1279,11 @@
       addInitializer: makeAddInitializer(state, list) };
     if (kind === "accessor") {
       if (isPrivate) value = { get() { return privGet(this, pn); }, set(v) { privSet(this, pn, v); } };
-      else { var d = getOwnPropertyDescriptor(target, key); value = { get: d.get, set: d.set }; }
+      else { var d = getOwnPropertyDescriptor(target, key); value = { get: accessorHalf(d, "get"), set: accessorHalf(d, "set") }; }
     } else if (!isPrivate && kind !== "field") {
       var cd = getOwnPropertyDescriptor(target, key);
-      if (cd !== undefined) value = kind === "method" ? cd.value : kind === "getter" ? cd.get : cd.set;
+      // (a later element of the same name may have replaced the one decorated: read only what the descriptor owns)
+      if (cd !== undefined) value = kind === "method" ? dataValue(cd) : accessorHalf(cd, kind === "getter" ? "get" : "set");
     }
     var r;
     r = apply(dec, undefined, [value, ctx]);
@@ -1306,8 +1309,8 @@
       if (kind === "method") defineProperty(target, key, { __proto__: null, value: r, writable: true, enumerable: false, configurable: true });
       else {
         var od = getOwnPropertyDescriptor(target, key);
-        if (kind === "getter") defineProperty(target, key, { __proto__: null, get: r, set: od !== undefined ? od.set : undefined, enumerable: false, configurable: true });
-        else defineProperty(target, key, { __proto__: null, get: od !== undefined ? od.get : undefined, set: r, enumerable: false, configurable: true });
+        if (kind === "getter") defineProperty(target, key, { __proto__: null, get: r, set: od !== undefined ? accessorHalf(od, "set") : undefined, enumerable: false, configurable: true });
+        else defineProperty(target, key, { __proto__: null, get: od !== undefined ? accessorHalf(od, "get") : undefined, set: r, enumerable: false, configurable: true });
       }
     }
     return r;

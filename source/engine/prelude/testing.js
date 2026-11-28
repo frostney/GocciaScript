@@ -1042,7 +1042,7 @@
       if (isAsym(shape)) return shape;
       if (isArray(actual) && isArray(shape)) {
         const merged = copyList(actual);
-        for (let i = 0; i < shape.length; i++) if (i in shape) merged[i] = mergePropertyShape(actual[i], shape[i]);
+        for (let i = 0; i < shape.length; i++) if (i in shape) put(merged, i, mergePropertyShape(actual[i], shape[i]));
         return merged;
       }
       if (isPropertyShape(actual) && isPropertyShape(shape)) {

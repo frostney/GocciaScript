@@ -9,6 +9,8 @@ import * as TSV from "goccia:tsv";
 import * as semver from "goccia:semver";
 import * as YAML from "goccia:yaml";
 import { parse } from "goccia:ast";
+import * as JSONL from "goccia:jsonl";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { withPrototypeAdditions } from "./helpers/tripwire.js";
 
 const clean = (fn, names) => {
@@ -85,6 +87,15 @@ describe("builtins5", () => {
     }, NAMES);
     expect(seen).toBe("get,set,has;get,set,has;get,has;set,has;");
     expect(new C().x).toBe(1);
+  });
+  test("decorators of an element a later one of the same name replaced", () => {
+    // the getter's decorator sees the method that replaced it, and the method's sees an accessor
+    const C = clean(() => {
+      const replace = () => () => 3;
+      class C { @replace get x() { return 1; } x() { return 2; } @replace y() { return 1; } get y() { return 2; } }
+      return C;
+    }, NAMES);
+    expect(typeof C).toBe("function");
   });
   test("__lookupGetter__ and __lookupSetter__ of a data property", () => {
     expect(clean(() => ({ a: 1 }).__lookupGetter__("a"), NAMES)).toBe(undefined);
@@ -222,6 +233,41 @@ describe("web and modules", () => {
   test("import.meta.resolve without a specifier", () => {
     const r = withPrototypeAdditions(() => import.meta.resolve());
     expect(r.hits).toEqual([]);
+  });
+});
+
+describe("events, console, timers, async hooks and jsonl", () => {
+  const NAMES = ["type", "callback", "capture", "once", "passive", "signal", "removed", "dispatching", "target",
+    "currentTarget", "phase", "canceled", "stop", "stopNow", "inPassive", "timeStamp", "bubbles", "cancelable",
+    "composed", "id", "callAt", "createdAt", "fn", "args", "interval", "store", "values", "read", "done", "error",
+    "label", "count", "indent", "default"];
+  test("EventTarget, Event, AbortController and AbortSignal", () => {
+    let seen = "";
+    const t = new EventTarget();
+    clean(() => {
+      t.addEventListener("a", () => { seen += "a"; }, { __proto__: null, once: true });
+      t.dispatchEvent(new Event("a", { __proto__: null, cancelable: true }));
+      t.dispatchEvent(new Event("a"));
+      const c = new AbortController();
+      AbortSignal.any([c.signal]);
+      c.abort();
+    }, NAMES);
+    expect(seen).toBe("a");
+  });
+  test("console", () => {
+    clean(() => { console.count("prototype-additions"); console.countReset("prototype-additions"); console.group(); console.groupEnd(); }, NAMES);
+  });
+  test("timers", () => {
+    const id = clean(() => setTimeout(() => {}, 1000), NAMES);
+    clean(() => clearTimeout(id), NAMES);
+  });
+  test("AsyncLocalStorage", () => {
+    const als = new AsyncLocalStorage();
+    expect(clean(() => als.run(1, () => als.getStore()), NAMES)).toBe(1);
+  });
+  test("jsonl", () => {
+    expect(clean(() => JSONL.parse("1\n{\"a\":2}\n"), NAMES)).toEqual([1, { a: 2 }]);
+    expect(clean(() => JSONL.parseChunk("1\n{\"a\":", 0, 9), NAMES).values).toEqual([1]);
   });
 });
 
