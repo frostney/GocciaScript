@@ -395,7 +395,7 @@ end;
 function Classify(const AResult: TGocciaRunResult;
   out ADetail: string): TFuzzOutcome;
 begin
-  ADetail := UTF8Encode(AResult.ErrorMessage);
+  ADetail := AResult.ErrorMessage;
   if GDeniedPath <> '' then
   begin
     ADetail := UTF8Encode(GDeniedPath);

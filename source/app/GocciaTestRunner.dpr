@@ -607,7 +607,7 @@ begin
   begin
     { an error the host threw keeps its name (a refused read's PermissionDenied) }
     if AEngine.DescribeHostError(HostError) and HostError.ErrorIsError and (HostError.ErrorName <> '') then
-      SetupError := UTF8Encode(HostError.ErrorName) + ': ' + UTF8Encode(HostError.ErrorText);
+      SetupError := HostError.ErrorName + ': ' + HostError.ErrorText;
     raise Exception.Create(SetupError);
   end;
   { the testing API after the globals, which load before it (a globals module sees no test global) }

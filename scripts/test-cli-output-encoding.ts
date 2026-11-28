@@ -64,6 +64,41 @@ export function verifyOutputEncoding(runner = RUNNER): void {
   console.log("Output encoding checks passed.");
 }
 
+/** An uncaught error's report writes its message as console output does: each unpaired surrogate as U+FFFD in the
+ * text report, and escaped (as JSON.stringify writes it) in the JSON report's error.message. */
+export function verifyErrorReportEncoding(runner = RUNNER): void {
+  const cases = [
+    ["valid pair", '"a\\uD83D\\uDE00b"', "a😀b"],
+    ["lead", '"a\\uD800b"', "a�b"],
+    ["trail", '"a\\uDC00b"', "a�b"],
+    ["reversed", '"\\uDC00\\uD800"', "��"],
+    ["mixed", '"a\\uD800\\uDC00\\uDC00\\uD800b"', "a𐀀��b"],
+  ] as const;
+  let failures = 0;
+  for (const [label, expression, expected] of cases) {
+    const tmp = mkdtemp("goccia-error-encoding-");
+    try {
+      const path = join(tmp, "throw.js");
+      writeFileSync(path, `throw new Error(${expression});\n`);
+      const text = Bun.spawnSync([runner, path], { stdout: "pipe", stderr: "pipe" });
+      const output = Buffer.concat([text.stdout, text.stderr]);
+      const line = Buffer.from(`Error: ${expected}\n`);
+      const json = Bun.spawnSync([runner, "--output=json", path], { stdout: "pipe", stderr: "pipe" });
+      let message: unknown;
+      try { message = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(json.stdout)).error?.message; }
+      catch { message = undefined; }
+      // the JSON report keeps the string itself: JSON.parse of the expression is the message the script threw
+      const want = JSON.parse(expression);
+      if (text.exitCode !== 1 || !output.includes(line) || json.exitCode !== 1 || message !== want) {
+        console.error(`error report ${label}: text ${output.toString("hex")} json ${JSON.stringify(message)}`);
+        failures++;
+      }
+    } finally { clean(tmp); }
+  }
+  if (failures) throw new Error(`${failures} error report encoding failures`);
+  console.log("Error report encoding checks passed.");
+}
+
 /** Test names and failed-test details cross the reporter's string lists. */
 export function verifyReporterEncoding(binary = TESTRUNNER): void {
   const tmp = mkdtemp("goccia-reporter-encoding-");
@@ -125,6 +160,7 @@ export function verifySandboxFileEncoding(runner = RUNNER): void {
 
 if (import.meta.main) {
   verifyOutputEncoding(process.argv[2] ?? RUNNER);
+  verifyErrorReportEncoding(process.argv[2] ?? RUNNER);
   verifySandboxFileEncoding(process.argv[2] ?? RUNNER);
   if (!process.argv[2]) verifyReporterEncoding();
 }

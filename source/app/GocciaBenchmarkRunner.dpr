@@ -358,7 +358,7 @@ begin
       begin
         { an error the host threw keeps its name (a refused read's PermissionDenied) }
         if Engine.DescribeHostError(HostError) and HostError.ErrorIsError and (HostError.ErrorName <> '') then
-          SetupError := UTF8Encode(HostError.ErrorName) + ': ' + UTF8Encode(HostError.ErrorText);
+          SetupError := HostError.ErrorName + ': ' + HostError.ErrorText;
         raise Exception.Create(SetupError);
       end;
       if not InstallBenchmarkAPI(Err) then

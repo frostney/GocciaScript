@@ -757,24 +757,24 @@ begin
     gaInstructionLimit:
       Exit(Format('Fatal error: Execution exceeded instruction limit of %d', [AMaxInstructions]));
     gaMemoryLimit, gaHostAbort:
-      Exit('Fatal error: ' + UTF8Encode(AResult.ErrorText));
+      Exit('Fatal error: ' + AResult.ErrorText);
   end;
   if not AResult.ErrorIsError then
-    Exit(UTF8Encode(AResult.ErrorMessage));
-  Name := UTF8Encode(AResult.ErrorName);
+    Exit(AResult.ErrorMessage);
+  Name := AResult.ErrorName;
   if Name = '' then
     Name := 'Error';
   { a static import that did not load, located at its declaration (FormatHostErrorDiagnostic: no code frame) }
   if AResult.ErrorResolvedPath <> '' then
-    Exit(FormatErrorWithSourceContext(Name, UTF8Encode(AResult.ErrorText), UTF8Encode(AResult.ErrorFile),
+    Exit(FormatErrorWithSourceContext(Name, AResult.ErrorText, UTF8Encode(AResult.ErrorFile),
       AResult.ErrorLine, AResult.ErrorColumn, nil, AColor, '') +
       '  Resolved to: ' + UTF8Encode(AResult.ErrorResolvedPath) + sLineBreak);
   Suggestion := '';
   if ASuggestions then
   begin
-    Suggestion := UTF8Encode(AResult.ErrorSuggestion);
+    Suggestion := AResult.ErrorSuggestion;
     if Suggestion = '' then
-      Suggestion := RuntimeSuggestion(UTF8Encode(AResult.ErrorText));
+      Suggestion := RuntimeSuggestion(AResult.ErrorText);
   end;
   if AResult.ErrorLine > 0 then
   begin
@@ -816,7 +816,7 @@ begin
       end;
     end;
     try
-      Result := FormatErrorWithSourceContext(Name, UTF8Encode(AResult.ErrorText),
+      Result := FormatErrorWithSourceContext(Name, AResult.ErrorText,
         ErrorPath, AResult.ErrorLine, AResult.ErrorColumn,
         Source, AColor, Suggestion);
     finally
@@ -824,7 +824,7 @@ begin
     end;
   end
   else if AResult.ErrorText <> '' then
-    Result := Name + ': ' + UTF8Encode(AResult.ErrorText)
+    Result := Name + ': ' + AResult.ErrorText
   else
     Result := Name;
 end;
