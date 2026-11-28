@@ -49,4 +49,42 @@ describe("fetch without allowed hosts", () => {
     expect(caught.message).not.toContain("private");
     expect(caught.message).not.toContain("token");
   });
+
+  test("throws the realm's PermissionDenied whatever the global binding holds", () => {
+    const Original = PermissionDenied;
+    let called = 0;
+    globalThis.PermissionDenied = class Fake {
+      constructor(message) {
+        called++;
+        this.message = message;
+      }
+    };
+    let caught;
+    try {
+      fetch("http://example.com/");
+    } catch (e) {
+      caught = e;
+    } finally {
+      globalThis.PermissionDenied = Original;
+    }
+    expect(called).toBe(0);
+    expect(caught instanceof Original).toBe(true);
+    expect(caught.message).toBe("net: example.com");
+    expect(caught.capability).toBe("net");
+  });
+
+  test("throws PermissionDenied after the global binding is deleted", () => {
+    const Original = PermissionDenied;
+    delete globalThis.PermissionDenied;
+    let caught;
+    try {
+      fetch("http://example.com/");
+    } catch (e) {
+      caught = e;
+    } finally {
+      globalThis.PermissionDenied = Original;
+    }
+    expect(caught instanceof Original).toBe(true);
+    expect(caught.name).toBe("PermissionDenied");
+  });
 });

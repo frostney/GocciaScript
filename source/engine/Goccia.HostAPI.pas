@@ -2350,6 +2350,15 @@ begin
   end;
 end;
 
+{ the realm's PermissionDenied for its permission checks (Goccia.VM NewPermissionDenied): the constructor host.js left
+  in shared, read before any script runs, so a script that replaces the global binding does not change it }
+procedure HostPermissionDenied;
+var C: TValue;
+begin
+  if GetV(SharedV, AtomOf('PermissionDenied'), C) and IsCallable(C) then PermissionDeniedCtor := C
+  else PermissionDeniedCtor := VUndefined;
+end;
+
 function InstallHostGlobals(ShadowRealm, TestMode: Boolean; const ConfigJson: UnicodeString;
   var Err: UnicodeString; ExposeTimers: Boolean; Bare: Boolean; AnnexB: Boolean): Boolean;
 var Goccia, R: TValue; Base: Integer; T: PFuncTemplate;
@@ -2398,6 +2407,7 @@ begin
     if Result then
     begin
       SharedV := RootAt(Base + 2);
+      HostPermissionDenied;
       ImportMetaInitHook := @HostInitImportMeta;
       SetHostResolveHook(@HostResolveSpec);
     end;
@@ -2442,6 +2452,7 @@ begin
       PopRoots(1);
     end;
     SharedV := RootAt(Base + 2);
+    if Result then HostPermissionDenied;
     if Result then Result := GetV(SharedV, AtomOf('loadHostModule'), LoadHostModuleV) and
       GetV(SharedV, AtomOf('findHostModule'), FindHostModuleV);
     if Result then

@@ -313,8 +313,14 @@ function AuditDecision(Kind: TAuditKind; Allow: Boolean; const Subject, Reason: 
 procedure SetAuditSite(const Source: UnicodeString; Line, Column: Integer);
 procedure ClearAuditSite;
 function AuditSiteOverride(out Source: UnicodeString; out Line, Column: Integer): Boolean;
+threadvar
+  { the realm's PermissionDenied constructor, which the host installs with its globals (host.js's, from
+    shared.PermissionDenied); a realm slot, undefined in a realm the host gave none. A permission check constructs
+    this one, never what a script left in the global binding }
+  PermissionDeniedCtor: TValue;
 { a PermissionDenied of the realm ("<capability>: <scope>", with capability and scope properties) carrying the
-  host's suggestion; False with the error that stopped it pending }
+  host's suggestion (an Error with that message when the realm has no PermissionDeniedCtor); False with the error
+  that stopped it pending }
 function NewPermissionDenied(const Capability, Scope, Suggestion: UnicodeString; var E: TValue): Boolean;
 { the milliseconds left before the run's timeout (LimitsArm), at least 1; 0 when the run has none }
 function LimitRemainingMs: Int64;
@@ -1189,7 +1195,8 @@ end;
 function NewPermissionDenied(const Capability, Scope, Suggestion: UnicodeString; var E: TValue): Boolean;
 var C, M: TValue;
 begin
-  if not GetV(GlobalObj, AtomOf('PermissionDenied'), C) or not IsCallable(C) then
+  C := PermissionDeniedCtor;
+  if not IsCallable(C) then
   begin
     E := MakeError(ErrorProto, Capability + ': ' + Scope);
     Exit(True);
@@ -11749,6 +11756,9 @@ begin
   IntrinsicList := VUndefined;
   RealmVals([@IntrinsicList]);
   IntrinsicListIdx := High(RealmValSlots);
+  AddRoot(@PermissionDeniedCtor);
+  PermissionDeniedCtor := VUndefined;
+  RealmVals([@PermissionDeniedCtor]);
   RealmValRange(@TAWatched[0], 1 + TA_WATCHED_KINDS);
   RealmPtrs([@EmptyShapeForArray, @FunctionShape, @GenFunctionShape, @AsyncFunctionShape, @AsyncGenFunctionShape,
     @ArgsShapeMapped, @ArgsShapeUnmapped]);
