@@ -52,7 +52,7 @@ The module exports everything the globals do — `describe`, `test`, `it`, `expe
 
 #### Availability per binary
 
-The testing API is installed by `InstallTestingAPI` (`Goccia.HostAPI`), which runs the `goccia:test` prelude (`source/engine/prelude/testing.js`). In `GocciaTestRunner` it defines the globals and registers the `goccia:test` module. Every other host that installs the runtime registers `goccia:test` module-only: the first import that resolves installs the API without any testing global, so a script that never imports it pays nothing.
+The testing API is installed by `InstallTestingAPI` (`Goccia.HostAPI`), which runs the `goccia:test` prelude (`source/engine/prelude/testing.js`). In `GocciaTestRunner` it defines the globals and registers the `goccia:test` module. Every other host that installs the runtime registers `goccia:test` module-only: the first import that resolves installs the API without any testing global. A script that never imports it pays only for the intrinsics the library captures when the host installs its globals (about 20 KB of the GC heap, and about 17 KB more of a `--max-memory` budget), so that the API it later makes uses the realm's own built-ins however the script changed them.
 
 | Binary | `goccia:test` | Testing globals |
 |---|---|---|
@@ -88,6 +88,8 @@ if (results.failed > 0) {
 `runTests` executes everything registered so far, running the jobs and timers the tests leave until none is left, prints its report unless `showTestResults` is `false`, and returns a result object with `passed`, `failed`, `skipped`, `totalTests`, `totalRunTests`, `assertions`, `duration` (nanoseconds), `suiteErrors`, `failedTests` (one string per failure), and `summary`. It accepts `{ exitOnFirstFailure, showTestResults }`; `exitOnFirstFailure` is accepted for compatibility and does not stop the run.
 
 `runTests` reports; it does not decide. A failing test does not by itself change `GocciaRunner`'s exit status, because the runner has no notion of a test outcome — the script owns that decision, and throwing on `results.failed > 0` as above is what turns a failure into a non-zero exit. A second `runTests` call resets the statistics and re-runs the whole registry, not just the tests registered since the previous call — registration accumulates for the life of the script.
+
+The library a `GocciaRunner` script imports uses the realm's own built-ins, captured before the script started, however the script changed them first: `Object.is = () => false; const { expect } = await import("goccia:test"); expect(1).toBe(1);` passes.
 
 Inside `GocciaTestRunner`, the global `runTests` is the prelude's own: it takes no options and returns a Promise of the result object (`totalTests`, `passed`, `failed`, `skipped`, `totalRunTests`, `assertions`, `suiteErrors`, and `failedTests` as `{ name, error }` records). The runner calls it once more after the file is evaluated, so tests a file runs itself also run again in the runner's pass, which is the one that counts.
 

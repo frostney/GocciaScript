@@ -267,6 +267,9 @@ threadvar
   { the vi.mock modules: address, then source }
   MockModules: TStringList;
   SharedV, LoadHostModuleV, FindHostModuleV: TValue;
+  { the testing prelude's install function, its captures taken when the host's globals were installed (before any
+    script ran); InstallTestingAPI calls it }
+  TestingInstallV: TValue;
 
   FireNextV, DiscardTimersV, TimerQueue, TimerHostTasks: TValue;
   EventLoopRootedGen: Integer;
@@ -2401,6 +2404,7 @@ begin
   if FirstInEngine(EventLoopRootedGen) then
   begin
     AddRoot(@FireNextV); AddRoot(@SharedV); AddRoot(@LoadHostModuleV); AddRoot(@FindHostModuleV);
+    AddRoot(@TestingInstallV);
     AddRoot(@DiscardTimersV);
     AddRoot(@TimerQueue); AddRoot(@TimerHostTasks);
   end;
@@ -2411,6 +2415,7 @@ begin
   SharedV := VUndefined;
   LoadHostModuleV := VUndefined;
   FindHostModuleV := VUndefined;
+  TestingInstallV := VUndefined;
   Base := TempTop;
   PushRoot(GlobalObj);
   PushRoot(HostNatives);
@@ -2471,6 +2476,15 @@ begin
       CallPrelude('<node:async_hooks>', AsyncHooksSrc, Base, 3, R, Err) and
       { sandbox mode's fs, goccia and goccia:search over the thread's virtual file system }
       (not SandboxActive or CallPrelude('<goccia:sandbox>', SandboxSrc, Base, 3, R, Err));
+    { goccia:test's captures, taken now: its first import may come after a script changed the intrinsics }
+    if Result then
+    begin
+      PushRoot(GlobalObj);
+      PushRoot(RootAt(Base + 2));
+      Result := CallPrelude('<goccia:test>', TestingSrc, TempTop - 2, 2, TestingInstallV, Err);
+      PopRoots(2);
+    end;
+    { (read after the last call that allocates: a collection moves it) }
     Goccia := RootAt(TempTop - 1);
     { shared.timers.fireNext, for the event loop }
     if Result and GetV(RootAt(Base + 2), AtomOf('timers'), R) and IsObject(R) then
@@ -2799,7 +2813,7 @@ begin
 end;
 
 function InstallTestingAPI(var Err: UnicodeString): Boolean;
-var Base: Integer;
+var Base: Integer; Install, S: TValue;
 begin
   if NativeModuleRegistered('goccia:test') then
   begin
@@ -2849,10 +2863,26 @@ begin
     JobErrorsToHost := True;
     JobErrorsDropWork := True;
   end;
-  PushRoot(GlobalObj);
-  PushRoot(SharedV);
-  Result := CallPrelude('<goccia:test>', TestingSrc, Base, 2, TestApiV, Err);
-  PopRoots(2);
+  { the library, from the captures InstallHostGlobals took (a host without them: taken now) }
+  Install := TestingInstallV;
+  if not IsCallable(Install) then
+  begin
+    PushRoot(GlobalObj);
+    PushRoot(SharedV);
+    Result := CallPrelude('<goccia:test>', TestingSrc, Base, 2, Install, Err);
+    PopRoots(2);
+    if not Result then Exit;
+  end;
+  PushRoot(Install);
+  Result := CallValue(RootAt(TempTop - 1), VUndefined, nil, 0, TestApiV);
+  PopRoots(1);
+  { kept until the library is made: a later import after a failed one makes it from the same captures }
+  if Result then TestingInstallV := VUndefined
+  else
+  begin
+    if ToStringV(Pending, S) and IsString(S) then Err := StrToUnicode(StrOf(S)) else Err := '<goccia:test> failed';
+    Pending := VUndefined;
+  end;
 end;
 
 { report's done(json, error) }
