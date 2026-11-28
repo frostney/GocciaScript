@@ -15344,6 +15344,64 @@ await section("Loader: a failing imported suite is only fatal if the script says
   }
 });
 
+await section("Loader: goccia:test imported after a script changed the intrinsics uses the realm's own...", async () => {
+  // Outside the runner goccia:test is made on its first import, which a
+  // dynamic import can put after the script changed the intrinsics. The
+  // library calls only what it captured when the host's globals were
+  // installed, so neither the replaced methods nor the tripwire's lookups
+  // reach it.
+  const tmp = makeTmp();
+  try {
+    const patched = join(tmp, "patched.js");
+    writeFileSync(
+      patched,
+      [
+        "Object.is = () => false;",
+        'String.prototype.split = () => { throw new Error("split"); };',
+        'Array.prototype.join = () => { throw new Error("join"); };',
+        'Object.getOwnPropertyDescriptor = () => { throw new Error("descriptor"); };',
+        'const { expect, test, runTests } = await import("goccia:test");',
+        "expect(1).toBe(1);",
+        "expect([1, { a: 2 }]).toEqual([1, { a: 2 }]);",
+        'expect("a b").toContain("b");',
+        'expect(() => { throw new TypeError("t"); }).toThrow(TypeError);',
+        'test("runs", () => { expect(NaN).toBe(NaN); });',
+        "const results = runTests({ showTestResults: false });",
+        'console.log("passed:" + results.passed + " failed:" + results.failed);',
+        "",
+      ].join("\n"),
+    );
+    const proc = Bun.spawnSync([RUNNER, patched], { stdout: "pipe", stderr: "pipe" });
+    const out = proc.stdout.toString() + proc.stderr.toString();
+    if (proc.exitCode !== 0 || !containsLine(out, "passed:1 failed:0"))
+      throw new Error(`goccia:test imported after the intrinsics changed should use the realm's own, exit ${proc.exitCode}:\n${out}`);
+
+    // Every property a script can replace, watched while the import runs:
+    // making the library looks up none of them.
+    const helpers = resolve(dirname(fileURLToPath(import.meta.url)), "..", "tests", "built-ins", "prelude-intrinsics", "helpers");
+    const watched = join(tmp, "watched.js");
+    writeFileSync(
+      watched,
+      [
+        `import { installTripwire } from ${JSON.stringify(join(helpers, "tripwire.js"))};`,
+        "const wire = installTripwire();",
+        'const r = await wire.watchAsync(() => import("goccia:test"));',
+        "wire.uninstall();",
+        "if (r.threw) throw r.error;",
+        'console.log("exports:" + typeof r.value.expect);',
+        'console.log("hits:" + JSON.stringify(r.hits));',
+        "",
+      ].join("\n"),
+    );
+    const traced = Bun.spawnSync([RUNNER, watched, `--allow-read=${helpers}`], { stdout: "pipe", stderr: "pipe" });
+    const tracedOut = traced.stdout.toString() + traced.stderr.toString();
+    if (traced.exitCode !== 0 || !containsLine(tracedOut, "exports:function") || !containsLine(tracedOut, "hits:[]"))
+      throw new Error(`Importing goccia:test should look up nothing a script can replace, exit ${traced.exitCode}:\n${tracedOut}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
 await section("Loader: the bare vitest specifier stays unresolvable...", async () => {
   // The compatibility shim is a GocciaTestRunner default, not a loader one.
   // Having goccia:test available must not drag `vitest` along with it.
