@@ -256,3 +256,31 @@ describe("ast.parse type-level declarations", () => {
     }
   });
 });
+
+describe("ast.parse abstract classes", () => {
+  test("an abstract class covers its abstract modifier", () => {
+    const lines = [
+      "abstract class A {}",
+      "export abstract class B {}",
+      "export default abstract class C {}",
+    ];
+    const source = lines.join("\n") + "\n";
+
+    expect(topLevel(source)).toEqual([
+      { kind: "ClassDeclaration", typeOnly: undefined, text: lines[0] },
+      { kind: "ExportClassDeclaration", typeOnly: undefined, text: lines[1] },
+      { kind: "ExportDefaultDeclaration", typeOnly: undefined, text: lines[2] },
+    ]);
+  });
+
+  test("an abstract member without a body is not a member", () => {
+    const source =
+      "abstract class A { abstract f(): void; abstract x: number; protected abstract y = 1; g() {} }\n";
+    const [declaration] = parse(source, { fileName: "types.ts", expressions: true }).root.children;
+
+    expect(declaration.children.map((node) => [node.kind, source.slice(node.start, node.end)])).toEqual([
+      ["PropertyDefinition", "protected abstract y = 1;"],
+      ["MethodDefinition", "g() {}"],
+    ]);
+  });
+});
