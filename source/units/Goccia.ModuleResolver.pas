@@ -57,6 +57,7 @@ type
     FLastCompanionSourcePath: string;
     FLastCompanionSourceExists: Boolean;
     FLastCompanionPackageName: string;
+    FRunDeadline: QWord;
   protected
     function ProbeHostFile(const APath: string): Boolean;
     function TryResolveFileCandidate(const APath: string;
@@ -118,6 +119,10 @@ type
     property ProbePackageDirectory: string read FProbePackageDirectory;
     property PreferBytecodeCompanions: Boolean read FPreferBytecodeCompanions
       write FPreferBytecodeCompanions;
+    { The GetTickCount64 tick a resolution may not wait for the network past
+      (a provider package's download), 0 for none: the run's deadline, which
+      the engine sets while it resolves the run's imports. }
+    property RunDeadline: QWord read FRunDeadline write FRunDeadline;
     { The logical source candidate for a physical companion returned by Resolve.
       Physical package containment checks still operate on the actual file. }
     property LastCompanionSourcePath: string read FLastCompanionSourcePath;
