@@ -10,7 +10,7 @@
  */
 
 import { $ } from "bun";
-import { verifyOutputEncoding, verifyReporterEncoding } from "./test-cli-output-encoding";
+import { verifyOutputEncoding, verifyReporterEncoding, verifySandboxFileEncoding } from "./test-cli-output-encoding";
 import {
   writeFileSync,
   readFileSync,
@@ -36,6 +36,7 @@ import { mkdtemp, clean } from "./test-cli/tmpdir";
 import { verifyModuleIdentity } from "./test-cli/module-identity";
 
 verifyOutputEncoding();
+verifySandboxFileEncoding();
 verifyReporterEncoding();
 verifyModuleIdentity();
 

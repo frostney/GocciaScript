@@ -760,6 +760,8 @@ filesystem. This covers the listed `fs` surface, not the entire Node.js host or 
 
 `readFileSync` returns a `Uint8Array` by default so binary copied files can round-trip without text coercion.
 
+String data is written as UTF-8 the way `TextEncoder` encodes it: each unpaired surrogate becomes U+FFFD (`EF BF BD`), as Node's and Bun's `fs` write it.
+
 Callback methods require a callable trailing callback and return `undefined`.
 Filesystem work and callback delivery are deferred through the engine's
 microtask job queue. Promise methods use the same deferred operation path and
