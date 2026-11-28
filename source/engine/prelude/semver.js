@@ -10,6 +10,7 @@
   // global does not reach into the module
   const { TypeError, String } = G;
   const JSONParse = JSON.parse, JSONStringify = JSON.stringify, ArrayIsArray = Array.isArray, ObjectCreate = Object.create;
+  const ObjectHasOwn = Object.hasOwn, ObjectSetPrototypeOf = Object.setPrototypeOf;
   const ReflectApply = Reflect.apply, defineProperty = Object.defineProperty, semverOp = n.semver;
   // a list append that defines the index (a setter on Array.prototype must not see it)
   const append = (list, v) => { defineProperty(list, list.length, { __proto__: null, value: v, writable: true, enumerable: true, configurable: true }); };
@@ -35,15 +36,20 @@
   const optsAt = (args, i) => (args.length > i ? optionsOf(args[i]) : optionsOf(undefined));
   function list(v) {
     if (!ArrayIsArray(v)) throw new TypeError('Expected an array of versions');
-    const r = [];
+    // no prototype: JSON.stringify reads a list's toJSON, which a script may have put on Array.prototype or
+    // Object.prototype
+    const r = ObjectSetPrototypeOf([], null);
     for (let i = 0; i < v.length; i++) append(r, String(v[i]));
     return JSONStringify(r);
   }
 
   // ---------------- the classes ----------------
-  // an object's fields, defined as an assignment would make them: assigning would reach a setter a script put on
-  // Object.prototype
-  const field = (o, k, v) => { defineProperty(o, k, { __proto__: null, value: v, writable: true, enumerable: true, configurable: true }); };
+  // an object's field: a new one defined as an assignment would make it (assigning would reach a setter a script put
+  // on Object.prototype), an own one assigned (inc() updates a version in place, keeping its attributes)
+  const field = (o, k, v) => {
+    if (ObjectHasOwn(o, k)) o[k] = v;
+    else defineProperty(o, k, { __proto__: null, value: v, writable: true, enumerable: true, configurable: true });
+  };
   function writeSemver(target, r) {
     field(target, 'options', optionsObject(r.options));
     field(target, 'loose', r.options.loose);

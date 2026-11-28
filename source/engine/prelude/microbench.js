@@ -189,7 +189,7 @@
       name: c.name, suite: c.suite, opsPerSec: 0, meanMs: 0, iterations: 0, totalMs: 0, variancePercentage: 0,
       setupMs: 0, teardownMs: 0, minOpsPerSec: 0, maxOpsPerSec: 0, sampleCount: 0, minSampleMs: 0, p25Ms: 0,
       medianMs: 0, p75Ms: 0, p99Ms: 0, p999Ms: 0, maxSampleMs: 0, summaryScope: c.summaryScope,
-      boxplotScope: c.boxplotScope,
+      boxplotScope: c.boxplotScope, error: undefined,
     };
   }
 

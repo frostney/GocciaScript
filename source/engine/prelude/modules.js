@@ -35,7 +35,7 @@
   // import.meta of a module at path: url (a file: URL) and resolve(specifier), as GocciaScript has them
   shared.initImportMeta = (meta, path) => {
     meta.url = n.fileURL(path);
-    meta.resolve = { resolve(...args) { return n.metaResolve(path, args.length, args[0]); } }.resolve;
+    meta.resolve = { resolve(...args) { return n.metaResolve(path, args.length, args.length > 0 ? args[0] : undefined); } }.resolve;
   };
   const EXPORT_LIST = Symbol('export list');
   shared.EXPORT_LIST = EXPORT_LIST;

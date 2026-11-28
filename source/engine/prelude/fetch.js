@@ -453,7 +453,9 @@
 
   // the global Blob: its [[Construct]] converts the arguments, then Blob's own makes the object and copies the bytes
   const reflectConstruct = Reflect.construct;
+  // the handler has no prototype: a trap it lacks is not looked up on Object.prototype
   const BlobCtor = new Proxy(Blob, {
+    __proto__: null,
     construct(target, args, newTarget) {
       const c = convertBlobArgs(args.length > 0 ? args[0] : undefined, args.length > 1 ? args[1] : undefined);
       return reflectConstruct(target, [BLOB_INIT, c.pieces, c.type, c.native], newTarget);

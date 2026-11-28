@@ -265,7 +265,10 @@
         if (isArray(v)) {
           for (let i = 0; i < v.length; i++) {
             const nv = internalize(v, String(i));
-            if (nv === undefined) delete v[i]; else v[i] = nv;
+            // defined (CreateDataProperty): a reviver may have deleted the element, and an assignment would then reach
+            // an index setter a script put on Array.prototype
+            if (nv === undefined) delete v[i];
+            else defineProperty(v, i, { __proto__: null, value: nv, writable: true, enumerable: true, configurable: true });
           }
         } else {
           const keys = ObjectKeys(v);

@@ -7,6 +7,7 @@ import * as JSON5 from "goccia:json5";
 import * as CSV from "goccia:csv";
 import * as TSV from "goccia:tsv";
 import * as semver from "goccia:semver";
+import * as YAML from "goccia:yaml";
 import { parse } from "goccia:ast";
 import { withPrototypeAdditions } from "./helpers/tripwire.js";
 
@@ -134,6 +135,12 @@ describe("json5", () => {
     expect([r.error.lineNumber, r.error.columnNumber]).toEqual([1, 4]);
     expect(r.hits).toEqual([]);
   });
+  test("a reviver's replacement of an element it deleted", () => {
+    // (a method: the reviver's this is the holder)
+    const { reviver } = { reviver(k, v) { if (k === "0") { delete this[0]; return 5; } return v; } };
+    const r = clean(() => JSON5.parse("[1, 2]", reviver));
+    expect(r).toEqual([5, 2]);
+  });
   test("a reviver's context", () => {
     let sources = "";
     clean(() => JSON5.parse("[1, 'x']", (k, v, context) => { sources += (Object.hasOwn(context, "source") ? context.source : "-") + ";"; return v; }), NAMES);
@@ -149,6 +156,12 @@ describe("semver", () => {
     expect(clean(() => new semver.SemVer("1.2.3").inc("minor").version, NAMES)).toBe("1.3.0");
     expect(clean(() => new semver.Comparator(">=1.0.0").operator, NAMES)).toBe(">=");
     expect(clean(() => new semver.Range(">=1.0.0 <2.0.0").set.length, NAMES)).toBe(1);
+    // the version list the dispatcher is given as JSON (JSON.stringify reads a list's toJSON)
+    expect(clean(() => semver.sort(["1.10.0", "1.2.0"]), [...NAMES, "toJSON"])).toEqual(["1.2.0", "1.10.0"]);
+  });
+  test("inc() updates a version's own fields in place", () => {
+    const v = Object.seal(new semver.SemVer("1.2.3"));
+    expect(clean(() => v.inc("patch").version, NAMES)).toBe("1.2.4");
   });
 });
 
@@ -168,6 +181,39 @@ describe("fetch", () => {
     expect(clean(() => Response.error().type, NAMES)).toBe("error");
     expect(clean(() => Response.redirect("https://example.com/", 301).status, NAMES)).toBe(301);
     expect(clean(() => new Response("x").clone().status, NAMES)).toBe(200);
+  });
+});
+
+describe("proxy handlers", () => {
+  // the traps a handler leaves out are looked up on it
+  const TRAPS = ["apply", "construct", "has", "ownKeys", "getOwnPropertyDescriptor", "defineProperty", "deleteProperty",
+    "getPrototypeOf", "setPrototypeOf", "isExtensible", "preventExtensions"];
+  test("Blob's constructor and a tagged YAML container", () => {
+    expect(clean(() => new Blob(["ab"]).size, TRAPS)).toBe(2);
+    expect(clean(() => typeof Blob.prototype.slice, TRAPS)).toBe("function");
+    const tagged = YAML.parse("a: !custom [1, 2]\n").a;
+    expect(clean(() => [Object.keys(tagged).length, "0" in tagged, Object.getPrototypeOf(tagged) === Array.prototype], TRAPS))
+      .toEqual([2, true, true]);
+  });
+});
+
+describe("temporal", () => {
+  test("a unit option's table and a date's time fields", () => {
+    const r = withPrototypeAdditions(() => Temporal.Duration.from("PT1H").round({ __proto__: null, smallestUnit: "fortnight" }),
+      ["fortnight"]);
+    expect([r.threw, r.error instanceof RangeError, r.hits]).toEqual([true, true, []]);
+    expect(clean(() => Temporal.PlainDate.from({ __proto__: null, year: 2020, month: 1, day: 2 }).toString())).toBe("2020-01-02");
+  });
+});
+
+describe("web and modules", () => {
+  test("atob of an empty string", () => {
+    expect(clean(() => atob(""), ["-1", "-2"])).toBe("");
+    expect(clean(() => atob(" "), ["-1", "-2"])).toBe("");
+  });
+  test("import.meta.resolve without a specifier", () => {
+    const r = withPrototypeAdditions(() => import.meta.resolve());
+    expect(r.hits).toEqual([]);
   });
 });
 
