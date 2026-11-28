@@ -66,7 +66,8 @@ function NewResizableBuffer(Len, MaxLen: Int64; Proto: TValue): PObj;
   buffer is collected, detached (transfer copies the bytes into an ordinary buffer first) or its engine ends, so the
   memory lives as long as either side holds it. The bytes count against the memory limit only as the embedder
   charged them. An empty Bytes gives an ordinary empty buffer; past MAX_BUFFER_BYTES the result is nil and nothing is
-  kept. }
+  kept. The embedder touches the bytes only from the engine's thread, or serialises every access across threads: the
+  engine treats them as unshared (subword Atomics on them are plain loads and stores). }
 function NewArrayBufferOverBytes(const Bytes: TBytes; Proto: TValue): PObj;
 { the engine ends (EngineDone, before its heap goes): the references its external buffers still hold are dropped }
 procedure ExternalBuffersDone;

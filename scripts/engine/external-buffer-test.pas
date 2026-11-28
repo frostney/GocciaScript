@@ -11,6 +11,7 @@ program ExternalBufferTest;
 uses
   {$IFDEF UNIX}cthreads,{$ENDIF}
   Classes, SysUtils,
+  Goccia.Capabilities,
   Goccia.Core,
   Goccia.Embed,
   Goccia.HostAPI,
@@ -216,7 +217,33 @@ begin
   Check(RefCountOf(Kept) = 1, Format('the engine''s end kept a reference (count %d)', [RefCountOf(Kept)]));
 end;
 
+{ an FFI pointer field outlives the call it is written in, so it refuses an external buffer's address (a view's
+  too); an ordinary buffer is still taken }
+procedure CheckFFIPointerField;
+var
+  Engine: TGocciaEngine;
+  Bytes: TBytes;
+  Err: UnicodeString;
+begin
+  SetLength(Bytes, 16);
+  Engine := TGocciaEngine.Create;
+  try
+    Engine.ResultForm := grfString;
+    Engine.Capabilities := TGocciaCapabilities.None.Allow(gcFFI);
+    Check(Engine.PrepareHost(Err), Err);
+    Inject('ext', Bytes);
+    Check(Run(Engine, 'const Holder = FFI.struct({ p: "pointer" }); ' +
+      'const tryStore = (v) => { try { Holder.create({ p: v }); return "stored"; } catch (e) { return e.name; } }; ' +
+      '[tryStore(ext), tryStore(new Uint8Array(ext)), tryStore(new ArrayBuffer(8))].join(",");') =
+      'TypeError,TypeError,stored', 'a pointer field took an external buffer''s address');
+    Check(RefCountOf(Bytes) = 2, 'the refused field changed the buffer''s reference');
+  finally
+    Engine.Free;
+  end;
+end;
+
 begin
   CheckSharing;
+  CheckFFIPointerField;
   WriteLn('External buffers: passed');
 end.

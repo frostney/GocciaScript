@@ -224,6 +224,7 @@ end;
 { ---------------- descriptors and aggregates ---------------- }
 
 function PointerArg(V: TValue; Index: Integer; out Address: Pointer): Boolean; forward;
+function ExternalBacked(V: TValue): Boolean; forward;
 function MarshalScalar(AType: TGocciaFFITypeDescriptor; V: TValue; Index: Integer; Dest: PByte;
   var Str: TBytes): Boolean; forward;
 function UnmarshalScalar(AType: TGocciaFFITypeDescriptor; Data: PByte; Lib: Integer; var Res: TValue): Boolean;
@@ -545,6 +546,9 @@ begin
   end;
   if (T.Kind = ftkScalar) and (T.ScalarType = fftPointer) then
   begin
+    { an embedder's bytes are kept alive only for the call they are passed to (Bound_Call): a field outlives the call,
+      so their address is refused here rather than left to dangle once the buffer is detached }
+    if ExternalBacked(V) then Exit(ThrowTypeError(SErrorFFIExternalPointerField));
     { a buffer's or an aggregate's address outlives this call in the field, so its bytes must not move: a minor
       collection first puts them in the old space, which never moves (as Bound_Call does for a call that can call
       back), and the struct's own backing is found again after it }
@@ -634,6 +638,17 @@ end;
 type
   { the embedder bytes a call holds while it runs }
   TExternalBytesHeld = array of TBytes;
+
+{ whether V is an external ArrayBuffer (Goccia.Typed bfExternal) or a view of one }
+function ExternalBacked(V: TValue): Boolean;
+var O: PObj;
+begin
+  Result := False;
+  if not IsObject(V) then Exit;
+  O := ObjOf(V);
+  if (O^.OKind in [okTypedArray, okDataView]) and IsObject(O^.Aux1) then O := ObjOf(O^.Aux1);
+  Result := (O^.OKind = okArrayBuffer) and ((O^.OFlags and bfExternal) <> 0);
+end;
 
 { V's embedder bytes when V is an external ArrayBuffer or a view of one (Goccia.Typed ExternalBufferBytes), appended
   to AHeld }
