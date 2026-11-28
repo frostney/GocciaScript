@@ -400,10 +400,15 @@ type
       const AFirstToken: Integer);
 
     // Getter/setter expression parsing (shared by object literals and class bodies)
-    function ParseGetterExpression: TGocciaGetterExpression;
-    function ParseGetterExpressionImpl: TGocciaGetterExpression;
-    function ParseSetterExpression: TGocciaSetterExpression;
-    function ParseSetterExpressionImpl: TGocciaSetterExpression;
+    function ParseGetterExpression(
+      const AAllowSignature: Boolean = False): TGocciaGetterExpression;
+    function ParseGetterExpressionImpl(
+      const AAllowSignature: Boolean): TGocciaGetterExpression;
+    function ParseSetterExpression(
+      const AAllowSignature: Boolean = False): TGocciaSetterExpression;
+    function ParseSetterExpressionImpl(
+      const AAllowSignature: Boolean): TGocciaSetterExpression;
+    function AccessorSignatureEnds: Boolean;
 
     // Auto-accessor desugaring (TC39 proposal-decorators)
     function AutoAccessorStorageName(const AMemberName: string;
@@ -516,6 +521,7 @@ type
     function IsTypeDeclaration: Boolean;
     function IsAmbientDeclarationStart: Boolean;
     procedure SkipAmbientDeclaration;
+    function MatchAbstractClassModifier: Boolean;
     function ExportedOverloadOr(const AStatement: TGocciaStatement;
       const ALine, AColumn: Integer): TGocciaStatement;
 
@@ -598,7 +604,8 @@ type
     function TryStatement: TGocciaStatement;
     function ClassMethod(const AIsStatic: Boolean = False; const AIsAsync: Boolean = False; const AIsGenerator: Boolean = False): TGocciaClassMethod;
     function ClassMethodImpl(const AIsStatic: Boolean; const AIsAsync: Boolean; const AIsGenerator: Boolean): TGocciaClassMethod;
-    function ClassDeclaration: TGocciaStatement;
+    function ClassDeclaration(
+      const AStart: TGocciaToken = nil): TGocciaStatement;
     function DecoratedClassDeclaration(const ADecorators: TGocciaDecoratorList;
       const AStart: TGocciaToken): TGocciaStatement;
     function ParseDecorators: TGocciaDecoratorList;
@@ -5883,20 +5890,35 @@ begin
 end;
 
 // ParseGetterExpression: a method's body allows super.x
-function TGocciaParser.ParseGetterExpression: TGocciaGetterExpression;
+// AAllowSignature: an abstract accessor, whose header may end with no body.
+// It then returns nil, as ClassMethod does for an overload signature.
+function TGocciaParser.ParseGetterExpression(
+  const AAllowSignature: Boolean): TGocciaGetterExpression;
 var
   SavedSuperPropertyAllowed: Boolean;
 begin
   SavedSuperPropertyAllowed := FSuperPropertyAllowed;
   FSuperPropertyAllowed := True;
   try
-    Result := ParseGetterExpressionImpl;
+    Result := ParseGetterExpressionImpl(AAllowSignature);
   finally
     FSuperPropertyAllowed := SavedSuperPropertyAllowed;
   end;
 end;
 
-function TGocciaParser.ParseGetterExpressionImpl: TGocciaGetterExpression;
+// Whether an accessor's header ends here without a body, as an overload
+// signature's does (ClassMethodImpl).
+function TGocciaParser.AccessorSignatureEnds: Boolean;
+begin
+  Result := Check(gttSemicolon) or Check(gttRightBrace) or IsAtEnd or
+    (FAutomaticSemicolonInsertion and HasLineTerminatorBeforePeek and
+     not Check(gttLeftBrace));
+  if Result then
+    Match(gttSemicolon);
+end;
+
+function TGocciaParser.ParseGetterExpressionImpl(
+  const AAllowSignature: Boolean): TGocciaGetterExpression;
 var
   Line, Column: Integer;
   ReturnType: TGocciaTypeRangeArray;
@@ -5915,9 +5937,15 @@ begin
   if Check(gttColon) then
   begin
     Advance;
-    CollectTypeAnnotation([gttLeftBrace], '', '', True, True,
-      ReturnType);
+    if AAllowSignature then
+      CollectTypeAnnotation([gttLeftBrace, gttSemicolon, gttRightBrace], '',
+        '', True, True, ReturnType)
+    else
+      CollectTypeAnnotation([gttLeftBrace], '', '', True, True,
+        ReturnType);
   end;
+  if AAllowSignature and AccessorSignatureEnds then
+    Exit(nil);
   Consume(gttLeftBrace, 'Expected "{" before getter body',
     SSuggestOpenBraceGetterBody);
   SavedInAsyncFunction := FInAsyncFunction;
@@ -6000,20 +6028,22 @@ begin
 end;
 
 // ParseSetterExpression: a method's body allows super.x
-function TGocciaParser.ParseSetterExpression: TGocciaSetterExpression;
+function TGocciaParser.ParseSetterExpression(
+  const AAllowSignature: Boolean): TGocciaSetterExpression;
 var
   SavedSuperPropertyAllowed: Boolean;
 begin
   SavedSuperPropertyAllowed := FSuperPropertyAllowed;
   FSuperPropertyAllowed := True;
   try
-    Result := ParseSetterExpressionImpl;
+    Result := ParseSetterExpressionImpl(AAllowSignature);
   finally
     FSuperPropertyAllowed := SavedSuperPropertyAllowed;
   end;
 end;
 
-function TGocciaParser.ParseSetterExpressionImpl: TGocciaSetterExpression;
+function TGocciaParser.ParseSetterExpressionImpl(
+  const AAllowSignature: Boolean): TGocciaSetterExpression;
 var
   Params: TGocciaParameterArray;
   ReturnType: TGocciaTypeRangeArray;
@@ -6050,9 +6080,15 @@ begin
     if Check(gttColon) then
     begin
       Advance;
-      CollectTypeAnnotation([gttLeftBrace], '', '', True, True,
-        ReturnType);
+      if AAllowSignature then
+        CollectTypeAnnotation([gttLeftBrace, gttSemicolon, gttRightBrace], '',
+          '', True, True, ReturnType)
+      else
+        CollectTypeAnnotation([gttLeftBrace], '', '', True, True,
+          ReturnType);
     end;
+    if AAllowSignature and AccessorSignatureEnds then
+      Exit(nil);
     Consume(gttLeftBrace, 'Expected "{" before setter body',
       SSuggestOpenBraceSetterBody);
     SavedInAsyncFunction := FInAsyncFunction;
@@ -6659,6 +6695,7 @@ end;
 
 function TGocciaParser.UnguardedStatement: TGocciaStatement;
 var
+  AbstractStart: TGocciaToken;
   DebuggerSpan: TGocciaSourceSpan;
   ErasedFirstToken: Integer;
   Line, Column: Integer;
@@ -6799,6 +6836,13 @@ begin
   end
   else if Match(gttClass) then
     Result := ClassDeclaration
+  else if CheckUnescapedIdentifierKeyword(KEYWORD_ABSTRACT) and
+          MatchAbstractClassModifier then
+  begin
+    AbstractStart := Previous;
+    Advance;
+    Result := ClassDeclaration(AbstractStart);
+  end
   else if Match(gttEnum) then
     Result := EnumDeclaration
   else if Check(gttImport) and CheckNext(gttDot) then
@@ -8909,7 +8953,11 @@ begin
   end;
 end;
 
-function TGocciaParser.ClassDeclaration: TGocciaStatement;
+// AStart, when given, is the token the statement starts at: the `abstract`
+// before `class`. The class's own source text starts at `class` either way,
+// as TypeScript emits it without the modifier.
+function TGocciaParser.ClassDeclaration(
+  const AStart: TGocciaToken): TGocciaStatement;
 var
   Name: string;
   ClassDef: TGocciaClassDefinition;
@@ -8922,7 +8970,12 @@ begin
     SSuggestProvideClassName).Lexeme;
   ClassDef := ParseClassBody(Name);
   ClassDef.SourceRange := ExtractSourceRangeLazy(Line, Column);
-  Result := TGocciaClassDeclaration.Create(ClassDef, SourceSpanAtPosition(Line, Column));
+  if Assigned(AStart) then
+    Result := TGocciaClassDeclaration.Create(ClassDef,
+      SourceSpanFromToken(AStart))
+  else
+    Result := TGocciaClassDeclaration.Create(ClassDef,
+      SourceSpanAtPosition(Line, Column));
 end;
 
 // TC39 proposal-decorators
@@ -9031,6 +9084,7 @@ var
   ClassDef: TGocciaClassDefinition;
   Line, Column: Integer;
 begin
+  MatchAbstractClassModifier;
   Consume(gttClass, 'Decorators can only be applied to class declarations',
     SSuggestDecoratorsOnlyClasses);
   Line := Previous.Line;
@@ -9443,6 +9497,7 @@ end;
 
 function TGocciaParser.ExportDeclaration: TGocciaStatement;
 var
+  AbstractStart: TGocciaToken;
   ErasedFirstToken: Integer;
   ExportsTable: TStringStringMap;
   LocalName, ExportedName, ModulePath, NamespaceName, AttributeType: string;
@@ -9610,6 +9665,7 @@ begin
   if Check(gttDefault) then
   begin
     Advance;
+    MatchAbstractClassModifier;
     EnsureToken(FCurrent + 1, glgInputElementRegExp);
     DirectDefaultDeclaration := Check(gttClass) or Check(gttFunction) or
       (Check(gttIdentifier) and (Peek.Lexeme = KEYWORD_ASYNC) and
@@ -9649,9 +9705,12 @@ begin
     Exit;
   end;
 
+  AbstractStart := nil;
+  if MatchAbstractClassModifier then
+    AbstractStart := Previous;
   if Match(gttClass) then
   begin
-    InnerDecl := ClassDeclaration;
+    InnerDecl := ClassDeclaration(AbstractStart);
     ClassDecl := TGocciaClassDeclaration(InnerDecl);
     Result := TGocciaExportClassDeclaration.Create(ClassDecl, SourceSpanAtPosition(Line, Column));
     Exit;
@@ -9966,7 +10025,7 @@ var
   MemberDecorators: TGocciaDecoratorList;
   Elements: TGocciaClassElementArray;
   FieldOrder: TGocciaFieldOrderEntryArray;
-  IsAccessor: Boolean;
+  IsAbstract, IsAccessor: Boolean;
   IsAsync: Boolean;
   IsGenerator: Boolean;
   PresetMemberName: Boolean;
@@ -10112,12 +10171,22 @@ begin
         PresetMemberName := True;
       end;
 
+      // TypeScript's member modifiers, erased. A word is the member's name
+      // instead when what follows it can only follow a name, as for `static`
+      // above: `abstract = 1` and `readonly() {}` are members so named.
+      IsAbstract := False;
       while Check(gttIdentifier) and not Peek.ContainsEscape and
         ((Peek.Lexeme = KEYWORD_PUBLIC) or (Peek.Lexeme = KEYWORD_PROTECTED) or (Peek.Lexeme = KEYWORD_PRIVATE) or
          (Peek.Lexeme = KEYWORD_READONLY) or (Peek.Lexeme = KEYWORD_OVERRIDE) or (Peek.Lexeme = KEYWORD_ABSTRACT)) do
       begin
-        if CheckNext(gttLeftParen) then
+        if CheckNext(gttLeftParen) or CheckNext(gttLess) or CheckNext(gttAssign) or
+           CheckNext(gttSemicolon) or CheckNext(gttColon) or CheckNext(gttQuestion) or
+           CheckNext(gttRightBrace) or
+           (FAutomaticSemicolonInsertion and (FCurrent + 1 < FTokens.Count) and
+            HasLineTerminatorBetween(Peek, FTokens[FCurrent + 1])) then
           Break;
+        if Peek.Lexeme = KEYWORD_ABSTRACT then
+          IsAbstract := True;
         Advance;
       end;
 
@@ -10269,8 +10338,21 @@ begin
       if Check(gttColon) and not IsGetter and not IsSetter then
       begin
         Advance;
-        FieldType := CollectTypeAnnotation([gttAssign, gttSemicolon], '', '', False, True,
-          FieldTypeRanges);
+        // A field's type, as a signature's return type, can end at the
+        // class's closing '}'.
+        FieldType := CollectTypeAnnotation([gttAssign, gttSemicolon,
+          gttRightBrace], '', '', False, True, FieldTypeRanges);
+      end;
+
+      // An abstract member without a body or an initializer is a
+      // declaration for subclasses to implement: like an interface member it
+      // has no run-time presence, so nothing of it is kept.
+      if IsAbstract and not IsGetter and not IsSetter and
+         not Check(gttAssign) and not Check(gttLeftParen) and
+         not Check(gttLess) and CheckSemicolonOrASI then
+      begin
+        Match(gttSemicolon);
+        Continue;
       end;
 
       if IsAccessor then
@@ -10473,7 +10555,9 @@ begin
         if IsPrivate and not IsComputed and (MemberName <> '') then
           DeclarePrivateName(MemberName, pndGetter, IsStatic);
 
-        Getter := ParseGetterExpression;
+        Getter := ParseGetterExpression(IsAbstract);
+        if not Assigned(Getter) then
+          Continue;
         Getter.SourceRange := ExtractSourceRangeLazy(MemberSourceLine, MemberSourceColumn);
 
         SetLength(Elements, Length(Elements) + 1);
@@ -10515,7 +10599,9 @@ begin
         if IsPrivate and not IsComputed and (MemberName <> '') then
           DeclarePrivateName(MemberName, pndSetter, IsStatic);
 
-        Setter := ParseSetterExpression;
+        Setter := ParseSetterExpression(IsAbstract);
+        if not Assigned(Setter) then
+          Continue;
         Setter.SourceRange := ExtractSourceRangeLazy(MemberSourceLine, MemberSourceColumn);
 
         SetLength(Elements, Length(Elements) + 1);
@@ -13001,6 +13087,29 @@ begin
     FTokens[AFirstToken + 2].Span.StartOffset,
     FTokens[AFirstToken + 2].Span.EndOffset, []);
   AStatement.SetModuleParts(Parts);
+end;
+
+// TypeScript's `abstract` before `class`, on the same line: a class whose
+// instances only its subclasses make. That is a compile-time check, so the
+// modifier is erased and the class runs as written ([Type Annotations]).
+// Consumes the `abstract` when it is one; anywhere else `abstract` is an
+// identifier, and a line break after it ends the statement it is in.
+function TGocciaParser.MatchAbstractClassModifier: Boolean;
+var
+  Next: TGocciaToken;
+begin
+  Result := False;
+  if not CheckUnescapedIdentifierKeyword(KEYWORD_ABSTRACT) then
+    Exit;
+  // After an identifier a `/` divides, as for `declare`.
+  EnsureToken(FCurrent + 1, glgInputElementDiv);
+  if FCurrent + 1 >= FTokens.Count then
+    Exit;
+  Next := FTokens[FCurrent + 1];
+  if (Next.TokenType <> gttClass) or HasLineTerminatorBetween(Peek, Next) then
+    Exit;
+  Advance;
+  Result := True;
 end;
 
 function TGocciaParser.IsAmbientDeclarationStart: Boolean;
