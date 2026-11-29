@@ -122,7 +122,7 @@ begin
   WriteLn(AOut, '  --source-type=script|module|detect');
   WriteLn(AOut, '                                Load entry as script source or module source (default: detect, which is');
   WriteLn(AOut, '                                module if the source has a top-level import or export; .mjs and .mts');
-  WriteLn(AOut, '                                infer module)');
+  WriteLn(AOut, '                                infer module; a .cjs entry is always script)');
   WriteLn(AOut, '  --source-name=PATH            Name stdin source as PATH for diagnostics and module resolution');
   WriteLn(AOut, '  --unsafe-function-constructor Enable dynamic Function constructor');
   WriteLn(AOut, '  --unsafe-shadowrealm          Enable the ShadowRealm constructor');
