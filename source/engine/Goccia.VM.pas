@@ -7845,8 +7845,8 @@ var
 
 procedure InitFastOps;
 const
-  Ops: array[0..78] of TOp = (opSuperCall, opSuperCallV, opClosure, opNew, opNewObj, opDefProp, opIterNext, opYield, opNop, opMov, opLoadK, opLoadI, opLoadUndef, opLoadNull, opLoadTrue, opLoadFalse,
-    opLoadHole, opGetUpv, opSetUpv, opGetProp, opGetLength, opGetMethod, opSetProp, opGetElem, opSetElem, opAdd, opAddI, opSubI, opIncI, opBitAndI, opBitOrI, opBitXorI, opShlI, opShrI, opUShrI, opCheckHole, opGetGlobal, opInstanceof, opSub,
+  Ops: array[0..79] of TOp = (opSuperCall, opSuperCallV, opClosure, opNew, opNewObj, opDefProp, opIterNext, opYield, opNop, opMov, opLoadK, opLoadI, opLoadUndef, opLoadNull, opLoadTrue, opLoadFalse,
+    opLoadHole, opGetUpv, opSetUpv, opModGet, opGetProp, opGetLength, opGetMethod, opSetProp, opGetElem, opSetElem, opAdd, opAddI, opSubI, opIncI, opBitAndI, opBitOrI, opBitXorI, opShlI, opShrI, opUShrI, opCheckHole, opGetGlobal, opInstanceof, opSub,
     opMul, opDiv, opMod, opShr, opUShr, opBitAnd, opBitOr, opBitXor, opShl, opNeg, opBitNot, opNot, opSEq, opSNe,
     opLt, opLe, opGt, opGe, opJmp, opJT, opJF, opJNullish, opJNotNullish, opJUndef, opJNotUndef, opJNLt, opJNLe,
     opJNGt, opJNGe, opJNSEq, opJSEq, opCall, opRet, opRetUndef, opToNum, opToNumeric, opEq, opNe, opTypeof, opDefField);
@@ -8347,6 +8347,19 @@ begin
         begin
           U := PUpval(PtrOf(PValueArray(PtrOf(ObjOf(Fr^.Closure)^.Aux2))^.Data[PWord(PByte(IP) - 5)^]));
           if U^.StackIndex >= 0 then R[A] := VS[U^.StackIndex] else R[A] := U^.Value;
+        end;
+      { an import binding: its exporter's cell in this module's cell table R[B], entry C (Execute's opModGet);
+        an entry with no cell yet or a cell holding the hole (its TDZ) is Execute's ReferenceError, and a bytecode
+        file's code is Execute's, which checks the table operand }
+      opModGet:
+        begin
+          if Fr^.Tpl^.Loaded then goto LBail;
+          V := ObjOf(R[PWord(PByte(IP) - 5)^])^.Elements^.Data[PCardinal(PByte(IP) - 4)^ shr 8];
+          if (V shr 48) <> TAG_PTR_HI then goto LBail;
+          U := PUpval(PtrUInt(V and PTR_MASK));
+          if U^.StackIndex >= 0 then V := VS[U^.StackIndex] else V := U^.Value;
+          if V = VHole then goto LBail;
+          R[A] := V;
         end;
       opSetUpv:
         begin
