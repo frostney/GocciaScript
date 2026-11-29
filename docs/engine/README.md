@@ -511,7 +511,9 @@ macOS and Linux on aarch64, x86-64 macOS and the two Windows targets, and `platf
 For i386-win32 it also builds the engine and runs `scripts/engine/regress/realm-setup-moves.js` with a 16 KB nursery and
 `--gc-verify`, since i386 orders a call's arguments differently and the scheduled GC-stress workflow runs on Linux
 x86-64 only. Any
-failing test or test262 run fails its job. The digests, GC stress
+failing test or test262 run fails its job. A later push or PR update cancels a superseded push or pull-request
+run; a dispatched run (`gh workflow run engine.yml --ref <branch>`) has a concurrency group of its own and is never
+cancelled. The digests, GC stress
 and the benchmarks stay with the local gate, which needs the bundles under `GOCCIA_WT_DIR` and `GOCCIA_JS_DIR`.
 
 ## Changes to Goccia's front end
