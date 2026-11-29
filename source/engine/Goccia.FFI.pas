@@ -590,7 +590,7 @@ end;
 { a descriptor object for D (referenced from here on): kind, size, alignment and (an array's) length; an
   aggregate's field accessors are made with it }
 function NewTypeObject(D: TGocciaFFITypeDescriptor): TValue;
-var Id, I, N, F: Integer; Name: UnicodeString;
+var Id, I, N, F: Integer; Name: UnicodeString; Fun: TValue;
 begin
   Id := Length(Descs);
   SetLength(Descs, Id + 1);
@@ -606,8 +606,10 @@ begin
       FieldRefs[F].Desc := D;
       FieldRefs[F].Index := I;
       Name := FieldName(D, I);
-      DefineElemRaw(RootAt(TempTop - 1), 2 * I, NewNativeFunctionData(Agg_Get, 'get ' + Name, 0, F));
-      DefineElemRaw(RootAt(TempTop - 1), 2 * I + 1, NewNativeFunctionData(Agg_Set, 'set ' + Name, 1, F));
+      Fun := NewNativeFunctionData(Agg_Get, 'get ' + Name, 0, F);
+      DefineElemRaw(RootAt(TempTop - 1), 2 * I, Fun);
+      Fun := NewNativeFunctionData(Agg_Set, 'set ' + Name, 1, F);
+      DefineElemRaw(RootAt(TempTop - 1), 2 * I + 1, Fun);
     end;
     DefineElemRaw(AccFns, Id, RootAt(TempTop - 1));
     PopRoots(1);
