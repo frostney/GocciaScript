@@ -68,7 +68,7 @@ const
   PROP_POLY = Int64(1) shl 41;   { a polymorphic IC's entries tried in turn (else entry Imm shr 44 and 7: its slot) }
   PROP_ADD = Int64(1) shl 42;    { a store that adds the property: the shape becomes OPropNew }
   PROP_ICCHK = Int64(1) shl 43;  { that add transition still in the store's IC (a prototype change forgets it) }
-  PROP_EXT = Int64(1) shl 48;    { the receiver checked extensible (a class field's definition) }
+  PROP_EXT = Int64(1) shl 48;    { the receiver checked extensible (a class field's definition, an add's store) }
   PROP_YOUNG = Int64(1) shl 47;  { the receiver allocated by the region since its last embed: no write barrier }
   LEN_ARRAY = 1; LEN_STR = 3;   { (a typed array's length is a prototype getter a script can replace) }
 
@@ -1468,8 +1468,10 @@ begin
           Imm := Imm or PROP_ADD;
           if Op <> opDefProp then Imm := Imm or PROP_ICCHK;
         end;
+        { an add's store: an object that is not extensible may have the cached shape (XSetPropSlow's); one the
+          region allocated since its last embed is extensible }
         if OFactCap[X] > OPropSlot[PC] then Imm := Imm or PROP_YOUNG
-        else if Op = opDefField then Imm := Imm or PROP_EXT;
+        else if (Op = opDefField) or ((Op = opSetProp) and (OPropNew[PC] <> nil)) then Imm := Imm or PROP_EXT;
         if OFactShape[X] = OPropShape[PC] then Imm := Imm or PROP_KNOWN else OFactKind[X] := 255;
         N := OEmitNode(B, onPropSet, vkNone, -1, Y, Imm);
         if OFail then Exit;

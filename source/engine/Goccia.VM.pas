@@ -376,10 +376,11 @@ function AbortInterrupted: Boolean;
   edge polls it. True to go on, False with the abort (or the memory refusal) pending. The loop allocates nothing the
   memory limit counts (a UnicodeString, index atoms) or nothing at all, so without it neither the deadline nor the
   memory limit ends the run. Each poll is one step of an instruction limit, as GocciaScript charges a native loop's
-  element (the chokepoint rule of Goccia.Timeout): a budget ends the loop as a deadline does }
+  element (docs/core-patterns.md): a budget ends the loop as a deadline does }
 function PollInterrupt: Boolean; inline;
 { Charges a bounded amount of native work and checks the run's interrupt. Zero only checks the limits. False leaves the
-  limit's abort pending: the caller returns False at once and does not start the chunk. }
+  limit's abort (or the memory refusal's catchable RangeError) pending: the caller returns False at once and does not
+  start the chunk. Goccia.NativeLimits' CheckNativeWork charges through it (NativeWorkHook) }
 function PollInstructionUnits(Units: QWord): Boolean;
 { the poll's charge of a spent instruction limit: the abort pending, False }
 function AbortInstructions: Boolean;
@@ -489,6 +490,21 @@ function NewNativeFunction(Fn: TNativeFn; const Name: UnicodeString; Length: Int
 function NewNativeFunctionData(Fn: TNativeFn; const Name: UnicodeString; Length: Integer; Data: UInt32): TValue;
 procedure DefineHidden(O: TValue; const Name: UnicodeString; V: TValue);
 procedure DefineNative(O: TValue; const Name: UnicodeString; Fn: TNativeFn; Length: Integer);
+{ ---- a script function's closure, for a host (docs/embedding.md, Reading a closure): read only, on the engine's thread
+  while F is reachable; nothing here allocates in the engine's heap or changes the function ---- }
+{ F's template when F is a script function (a function, arrow, method or class the engine compiled), else nil }
+function ScriptFunctionTemplate(F: TValue): PFuncTemplate;
+{ the number of bindings script function F captured (its upvalues), -1 when F is not a script function }
+function ClosureCaptureCount(F: TValue): Integer;
+{ the name of the binding capture I of F is ('' when F is not a script function or I is out of range). A name that
+  starts with % is the engine's own (%this: an arrow's this; %modcells: a module's import cells) }
+function ClosureCaptureName(F: TValue; I: Integer): UnicodeString;
+{ capture I's current value: what the function reads now, VHole for a binding still in its temporal dead zone
+  (undefined when F is not a script function or I is out of range). Root it before anything that can collect }
+function ClosureCaptureValue(F: TValue; I: Integer): TValue;
+{ F's source text as Function.prototype.toString returns it; False when F is not a script function or has no source
+  (a prelude built-in) }
+function ScriptFunctionSource(F: TValue; out Text: UnicodeString): Boolean;
 function StrictEquals(A, B: TValue): Boolean;
 function LooseEquals(A, B: TValue; var Res: Boolean): Boolean;
 function InstanceOf(V, C: TValue; var Res: Boolean): Boolean;
@@ -640,7 +656,7 @@ implementation
 
 uses
   {$IFDEF LINUX}Syscall, {$ENDIF}Classes, NumericText, NativeStackBounds, Goccia.Coverage, Goccia.Error.Messages,
-  Goccia.Error.Suggestions, Goccia.ThreadCleanupRegistry, Goccia.EngineFault;
+  Goccia.Error.Suggestions, Goccia.NativeLimits, Goccia.ThreadCleanupRegistry, Goccia.EngineFault;
 
 { FPC 3.3.1 writes a call of a procedural threadvar as a direct call of the variable in its GNU assembler output
   (`call U_$...`, for the AFL build, -Aas): called through a local copy, it is called through a register }
@@ -1109,6 +1125,13 @@ function PollInterrupt: Boolean;
 begin
   if InstrCounted and not ChargeInstruction then Exit(AbortInstructions);
   Result := (Interrupt = 0) or AbortInterrupted;
+end;
+
+{ Goccia.NativeLimits' NativeWorkHook while this thread has a VM: native work in the units below the engine (a sandbox
+  search, the regex matcher it runs) charged to the run's limits, as PollInstructionUnits charges the engine's own }
+function ChargeNativeWork(const AUnits: QWord): Boolean;
+begin
+  Result := PollInstructionUnits(AUnits);
 end;
 
 function MemoryLimitMessage: UnicodeString;
@@ -1626,6 +1649,28 @@ type
 procedure NativeStackLend(var L: TNativeStackLoan); forward;
 procedure NativeStackReturn(const L: TNativeStackLoan); forward;
 
+type
+  { an opNewPrivName instruction of prelude code (XPrivateKeyAt): its place, the private names its evaluations made
+    in order (KeyCount of Keys), and per realm how many of them that realm's evaluations have taken }
+  TPreludePriv = record
+    At: UnicodeString;
+    Keys: array of PStr;
+    KeyCount: Integer;
+    Taken: array of Integer;
+  end;
+
+threadvar
+  PreludePriv: array of TPreludePriv;
+  PreludePrivCount: Integer;
+
+{ realm R is new (or its index is again, after AbandonRealm): its preludes' classes start at their first evaluation }
+procedure PreludePrivNewRealm(R: Integer);
+var I: Integer;
+begin
+  for I := 0 to PreludePrivCount - 1 do
+    if R < Length(PreludePriv[I].Taken) then PreludePriv[I].Taken[R] := 0;
+end;
+
 { a realm whose set-up could not finish (its preludes ran out of native stack): dropped, and the caller's realm back }
 procedure AbandonRealm(Old, NewR: Integer);
 begin
@@ -1658,6 +1703,7 @@ begin
   NewR := Length(Realms);
   SaveRealm(Old);
   SetLength(Realms, NewR + 1);
+  PreludePrivNewRealm(NewR);
   for I := 0 to High(RealmValSlots) do RealmValSlots[I]^ := VUndefined;
   for I := 0 to High(RealmPtrSlots) do RealmPtrSlots[I]^ := nil;
   for I := 0 to High(RealmIntSlots) do RealmIntSlots[I]^ := 0;
@@ -3184,6 +3230,60 @@ begin
   Result := MkPtr(O);
 end;
 
+{ an upvalue cell's value: an open cell's is its frame's register (VStack), a closed one's its own }
+function UpvalRead(U: PUpval): TValue; inline;
+begin
+  if U^.StackIndex >= 0 then Result := VStack[U^.StackIndex] else Result := U^.Value;
+end;
+
+function ScriptFunctionTemplate(F: TValue): PFuncTemplate;
+begin
+  Result := nil;
+  if IsObject(F) and (ObjOf(F)^.OKind = okFunction) then Result := PFuncTemplate(ObjOf(F)^.Native);
+end;
+
+function ClosureCaptureCount(F: TValue): Integer;
+var T: PFuncTemplate;
+begin
+  T := ScriptFunctionTemplate(F);
+  if T = nil then Exit(-1);
+  Result := Length(T^.Upvals);
+end;
+
+function ClosureCaptureName(F: TValue; I: Integer): UnicodeString;
+var T: PFuncTemplate;
+begin
+  Result := '';
+  T := ScriptFunctionTemplate(F);
+  if (T = nil) or (I < 0) or (I > High(T^.Upvals)) or (I > High(T^.UpvalNames)) or (T^.UpvalNames[I] = nil) then Exit;
+  Result := StrToUnicode(T^.UpvalNames[I]);
+end;
+
+function ClosureCaptureValue(F: TValue; I: Integer): TValue;
+var T: PFuncTemplate; O: PObj; VA: PValueArray; Cell: TValue;
+begin
+  Result := VUndefined;
+  T := ScriptFunctionTemplate(F);
+  if (T = nil) or (I < 0) or (I > High(T^.Upvals)) then Exit;
+  O := ObjOf(F);
+  if not IsPtr(O^.Aux2) then Exit;
+  VA := PValueArray(PtrOf(O^.Aux2));
+  if UInt32(I) >= VA^.Len then Exit;
+  Cell := VA^.Data[I];
+  if not IsPtr(Cell) then Exit;
+  Result := UpvalRead(PUpval(PtrOf(Cell)));
+end;
+
+function ScriptFunctionSource(F: TValue; out Text: UnicodeString): Boolean;
+var T: PFuncTemplate;
+begin
+  Text := '';
+  T := ScriptFunctionTemplate(F);
+  if (T = nil) or T^.SourceRange.IsEmpty then Exit(False);
+  Text := UTF8Decode(T^.SourceRange.Get);
+  Result := True;
+end;
+
 function NewNativeFunctionData(Fn: TNativeFn; const Name: UnicodeString; Length: Integer; Data: UInt32): TValue;
 begin
   Result := NewNativeFunction(Fn, Name, Length);
@@ -3376,7 +3476,7 @@ end;
 
 function ArgsMapGet(U: PUpval): TValue;
 begin
-  if U^.StackIndex >= 0 then Result := VStack[U^.StackIndex] else Result := U^.Value;
+  Result := UpvalRead(U);
 end;
 
 { The compiler supplies one type code per index in Aux2, up to the last typed parameter. Only a live
@@ -7457,36 +7557,60 @@ begin
   Result := NewKeyAtom(StrToUnicode(Name), kfPrivate);
 end;
 
-threadvar
-  PreludePrivAt: array of UnicodeString;   { the opNewPrivName instructions of prelude code, and their names }
-  PreludePrivKey: array of PStr;
-  PreludePrivCount: Integer;
-
-{ a private name of a prelude's class: one per instruction for all of this agent's realms, so a built-in's internal
-  slots (private fields) are the same slots whichever realm's methods check them (an iterator helper's next from
-  another realm, say). The prelude's classes are evaluated once per realm. }
+{ a private name of a prelude's class (15.7.14 ClassDefinitionEvaluation makes a new Private Name for each of the
+  class body's private identifiers each time the class is evaluated). A prelude's private names stand for a
+  built-in's internal slots, which are the same slots whichever realm's methods check them (an iterator helper's next
+  from another realm, say), and each realm runs its own copy of the prelude's templates. The preludes evaluate
+  their classes in the same order in every realm (CreateRealm runs the same Init procedures), so the Nth evaluation
+  of an instruction in a realm makes the same class as the Nth in any other realm: it takes that evaluation's private
+  names, and every evaluation within a realm takes names of its own (several slots classes from one factory's class
+  expression, a class a prelude function makes for each call). }
 function XPrivateKeyAt(Tpl: PFuncTemplate; PC: Integer; Name: PStr): PStr; noinline;
-var SN, At: UnicodeString; I: Integer;
+var At: UnicodeString; I, N: Integer; E: ^TPreludePriv;
 begin
-  SN := Tpl^.SourceName;
-  if (SN = '') or (SN[1] <> '<') or (SN = '<eval>') or (SN = '<Function>') or (SN = '<shadow-realm-eval>') then
-    Exit(XPrivateKey(Name));
-  { a realm runs its own copy of the prelude's templates: the instruction is named by the prelude, the function
-    and its index }
-  At := SN + '/';
+  if not Tpl^.Prelude then Exit(XPrivateKey(Name));
+  { the instruction: named by the prelude, the function and its index }
+  At := Tpl^.SourceName + '/';
   if Tpl^.Name <> nil then At := At + StrToUnicode(Tpl^.Name);
   At := At + '/' + IntToStr(PC) + '/' + StrToUnicode(Name);
-  for I := 0 to PreludePrivCount - 1 do
-    if PreludePrivAt[I] = At then Exit(PreludePrivKey[I]);
-  Result := XPrivateKey(Name);
-  if PreludePrivCount >= Length(PreludePrivAt) then
+  I := 0;
+  while (I < PreludePrivCount) and (PreludePriv[I].At <> At) do Inc(I);
+  { the table lives as long as the engine: its growth is charged as permanent, as the key atoms' index is }
+  if I = PreludePrivCount then
   begin
-    SetLength(PreludePrivAt, PreludePrivCount * 2 + 32);
-    SetLength(PreludePrivKey, PreludePrivCount * 2 + 32);
+    if PreludePrivCount >= Length(PreludePriv) then
+    begin
+      HeapNativeCharge(Int64(PreludePrivCount + 32) * SizeOf(TPreludePriv), True);
+      SetLength(PreludePriv, PreludePrivCount * 2 + 32);
+    end;
+    HeapNativeCharge(Int64(Length(At)) * SizeOf(WideChar), True);
+    PreludePriv[I].At := At;
+    PreludePriv[I].KeyCount := 0;
+    Inc(PreludePrivCount);
   end;
-  PreludePrivAt[PreludePrivCount] := At;
-  PreludePrivKey[PreludePrivCount] := Result;
-  Inc(PreludePrivCount);
+  E := @PreludePriv[I];
+  { (SetLength zeroes the new counts: a realm that has not evaluated the instruction yet) }
+  if Length(E^.Taken) <= CurRealm then
+  begin
+    HeapNativeCharge(Int64(CurRealm + 1 - Length(E^.Taken)) * SizeOf(Integer), True);
+    SetLength(E^.Taken, CurRealm + 1);
+  end;
+  N := E^.Taken[CurRealm];
+  if N = E^.KeyCount then
+  begin
+    { the first realm to evaluate the instruction an Nth time }
+    Result := XPrivateKey(Name);
+    E := @PreludePriv[I];
+    if E^.KeyCount >= Length(E^.Keys) then
+    begin
+      HeapNativeCharge(Int64(E^.KeyCount + 4) * SizeOf(PStr), True);
+      SetLength(E^.Keys, E^.KeyCount * 2 + 4);
+    end;
+    E^.Keys[E^.KeyCount] := Result;
+    Inc(E^.KeyCount);
+  end
+  else Result := E^.Keys[N];
+  E^.Taken[CurRealm] := N + 1;
 end;
 
 function XThrowInitTwice(Key: PStr): Boolean; noinline;
@@ -8085,9 +8209,11 @@ begin
   VA := Reg^;
   if not IsObject(VA) then Exit(SetVS(VA, IC^.Key, V, Strict));
   O := ObjOf(VA);
-  if (O^.Shape = IC^.Shape) and (IC^.NewShape <> nil) then
+  if (O^.Shape = IC^.Shape) and (IC^.NewShape <> nil) and ((O^.OFlags and 8) = 0) then
   begin
-    { the cached add transition, its overflow slots full: grown here (the callers took every other case) }
+    { the cached add transition, its overflow slots full: grown here (the callers took every other case). Not for
+      an object that is not extensible, which can have the cached shape (Object.freeze and Object.seal leave it on
+      the shapes extensible objects share): the store below refuses the add (10.1.6.3 step 2.a) }
     AddPropertyTo(O, IC^.NewShape, V);
     Exit(True);
   end;
@@ -8552,7 +8678,8 @@ LGetProp:
             E := O^.Overflow;
             if IC^.NewShape <> nil then
             begin
-              if (E = nil) or (IC^.Slot - O^.InlineCap >= Integer(E^.Cap)) then goto LSetPropSlow;
+              if (E = nil) or (IC^.Slot - O^.InlineCap >= Integer(E^.Cap)) or ((O^.OFlags and 8) <> 0) then
+                goto LSetPropSlow;
               if Integer(E^.Len) <= IC^.Slot - O^.InlineCap then E^.Len := IC^.Slot - O^.InlineCap + 1;
               O^.Shape := IC^.NewShape;
             end;
@@ -8561,9 +8688,14 @@ LGetProp:
             E^.Data[IC^.Slot - O^.InlineCap] := V;
             Continue;
           end;
+          if IC^.NewShape <> nil then
+          begin
+            { an add transition: an object that is not extensible may have the cached shape (XSetPropSlow's) }
+            if (O^.OFlags and 8) <> 0 then goto LSetPropSlow;
+            O^.Shape := IC^.NewShape;
+          end;
           if ((O^.Hdr.Flags and (cfOld or cfRemembered)) = cfOld) and ((V shr 48) = TAG_PTR_HI) and
              (PByte(PtrUInt(V and PTR_MASK)) >= NS) and (PByte(PtrUInt(V and PTR_MASK)) < NL) then Remember(@O^.Hdr);
-          if IC^.NewShape <> nil then O^.Shape := IC^.NewShape;
           O^.Slots[IC^.Slot] := V;
           Continue;
 LSetPropSlow:
@@ -9814,8 +9946,8 @@ LReload:
           if Tpl^.Loaded and not (IsObject(R[A])) then begin Fr^.PC := PC; XBadOperand; goto LThrow; end;
           if TOp(I and $FF) = opDefField then
           begin
-            { a field's CreateDataPropertyOrThrow ignores the prototype chain: an object with the cached shape
-              (extensible, without the key: preventExtensions forks the shape) takes the cached add transition }
+            { a field's CreateDataPropertyOrThrow ignores the prototype chain: an extensible object with the
+              cached shape (so without the key) takes the cached add transition }
             IC := @Tpl^.ICs[I shr 40];
             Key := IC^.Key;
             O := ObjOf(R[A]);
@@ -9940,7 +10072,8 @@ LReload:
                 SetSlot(O, IC^.Slot, V);
                 Continue;
               end;
-              if IC^.Slot < O^.InlineCap then
+              { an add transition: an object that is not extensible may have the cached shape (XSetPropSlow's) }
+              if (IC^.Slot < O^.InlineCap) and ((O^.OFlags and 8) = 0) then
               begin
                 O^.Shape := IC^.NewShape;
                 O^.Slots[IC^.Slot] := V;
@@ -9948,7 +10081,8 @@ LReload:
                 Continue;
               end;
               { an add into the overflow slots' spare capacity }
-              if (O^.Overflow <> nil) and (IC^.Slot - O^.InlineCap < Integer(O^.Overflow^.Cap)) then
+              if (IC^.Slot >= O^.InlineCap) and (O^.Overflow <> nil) and
+                 (IC^.Slot - O^.InlineCap < Integer(O^.Overflow^.Cap)) and ((O^.OFlags and 8) = 0) then
               begin
                 if Integer(O^.Overflow^.Len) <= IC^.Slot - O^.InlineCap then O^.Overflow^.Len := IC^.Slot - O^.InlineCap + 1;
                 O^.Shape := IC^.NewShape;
@@ -11756,6 +11890,7 @@ procedure VMDone;
 var Atoms: PTypeofAtoms;
 begin
   ReleaseSharedBudget;
+  NativeWorkHook := nil;
   JitEngineDone;
   Atoms := TypeofAtoms;
   if Atoms <> nil then Dispose(Atoms);
@@ -11770,6 +11905,8 @@ begin
   { the realms and the slots their Init procedures registered, and realm 0's global declarations: the thread's next
     engine registers and declares its own }
   Realms := nil; CurRealm := 0; RealmInit := False; MultiRealm := False;
+  { the preludes' private names (XPrivateKeyAt): their key atoms go with the heap }
+  PreludePrivCount := 0; PreludePriv := nil;
   RealmValSlots := nil; RealmPtrSlots := nil; RealmIntSlots := nil;
   GLexCells := nil; GLexNames := nil; GLexConst := nil; GLexHash := nil; GLexCount := 0;
   GVarHash := nil; GVarCount := 0;
@@ -11805,13 +11942,13 @@ begin
   TypeofAtomsInit;
   { the preludes' private names (XPrivateKeyAt): key atoms of the thread's previous engine, freed with its heap }
   PreludePrivCount := 0;
-  PreludePrivAt := nil;
-  PreludePrivKey := nil;
+  PreludePriv := nil;
   ConstructProto := VUndefined;
   NativeSelf := VUndefined;
   GCRootScanner := @ScanRoots;
   GCLimitHook := @MemoryLimitHit;
   GCLimitClearHook := @MemoryLimitClear;
+  NativeWorkHook := @ChargeNativeWork;
   AtomLength := AtomOf('length');
   AtomPrototype := AtomOf('prototype');
   AtomConstructor := AtomOf('constructor');
@@ -11971,8 +12108,7 @@ begin
   RealmIntSlots := nil;
   InjectedGLex := nil;
   SymbolKeys := nil;
-  PreludePrivAt := nil;
-  PreludePrivKey := nil;
+  PreludePriv := nil;
   CovFile := nil;
   CovSource := nil;
   CovSerial := 0;

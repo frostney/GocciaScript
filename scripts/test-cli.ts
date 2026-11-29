@@ -254,6 +254,27 @@ console.log("A computed static field's initializer is named from its key...");
     throw new Error(`Computed static field names expected ${expected}, got: ${proc.stdout.toString()}${proc.stderr.toString()}`);
 }
 
+console.log("A script read from stdin makes new private names each time it evaluates a class...");
+{
+  // ES2026 §15.7.14 ClassDefinitionEvaluation: each evaluation of a class
+  // makes a new Private Name for each private identifier, so one class
+  // expression evaluated twice gives two brands, whatever the source is named.
+  const source = [
+    "const slotsClass = () => class { #s; static has(o) { return #s in o; } };",
+    "const A = slotsClass(), B = slotsClass();",
+    "console.log([A.has(new A()), A.has(new B()), B.has(new A())].join(','));",
+    "",
+  ].join("\n");
+  const proc = Bun.spawnSync([RUNNER], {
+    stdin: new TextEncoder().encode(source),
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const out = proc.stdout.toString().trim().split(/\r?\n/)[0];
+  if (proc.exitCode !== 0 || out !== "true,false,false")
+    throw new Error(`A class evaluated twice from stdin expected two brands (true,false,false), got: ${proc.stdout.toString()}${proc.stderr.toString()}`);
+}
+
 console.log("--output=json reports where a thrown error was created...");
 {
   const { exitCode, json } = runLoaderJson(
@@ -1733,7 +1754,7 @@ if (!canCapMemory) {
   // A length above 2**31 - 1 takes fill's sparse path, which assigns every
   // index as a property. That loop is bound only by the JS-controlled length,
   // so the deadline and the instruction budget have to reach it
-  // (the chokepoint rule in Goccia.Timeout).
+  // (PollInterrupt, docs/engine/README.md#execution-limits).
   const cases: [string, string][] = [
     ["an Array", "const a = new Array(2 ** 31 + 10);\na.fill(1);\n0;\n"],
     ["an array-like", "Array.prototype.fill.call({ length: 2 ** 40 }, 1);\n0;\n"],
@@ -1754,7 +1775,7 @@ if (!canCapMemory) {
 } else {
   // These loops used to poll only the deadline (through the per-element reads
   // or the allocations they make), so an instruction budget could not end
-  // them: the chokepoint rule in Goccia.Timeout covers every limit.
+  // them: a native loop's poll (PollInterrupt) charges the budget and checks the deadline.
   const huge = "const a = new Array(2 ** 31 + 10);\n";
   const cases: [string, string][] = [
     ["the dense Array constructor", "const a = new Array(2 ** 28);\n0;\n"],

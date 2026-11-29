@@ -17,11 +17,16 @@ const
 
 procedure EnterNativeDataDepth(const AOperation: string = '');
 procedure LeaveNativeDataDepth;
+{ A unit of native work charged to the run through NativeWorkHook, which the
+  engine installs for as long as the thread has a VM (Goccia.VM,
+  PollInstructionUnits): it observes the run's deadline, its instruction
+  budget, a memory refusal and a host's abort. When the hook refuses, it raises
+  ENativeWorkStopped with the engine's error pending: the uncatchable abort of
+  a spent limit or a host's cancellation, or the catchable RangeError of a
+  memory refusal; the native then returns False and throws nothing else
+  (ENativeWorkStopped). A thread with no VM
+  has no run, so there it checks nothing. }
 procedure CheckNativeWork;
-{ whether the calling thread's engine set a NativeWorkHook, read in this unit:
-  another unit asks here rather than reading the threadvar across units
-  (docs/core-patterns.md) }
-function NativeWorkHooked: Boolean;
 function CheckedNativeByteSize(const AElementCount,
   AElementSize: Int64): Int64;
 procedure ReserveNativeBytes(const ABytes: Int64);
@@ -56,9 +61,8 @@ type
 
 threadvar
   NativeBytesHook: TNativeBytesHook;
-  { While a thread's engine has one, CheckNativeWork charges through it
-    instead of the interpreter's counters (Goccia.InstructionLimit,
-    Goccia.Timeout). }
+  { Set by the engine (Goccia.VM) for the life of the thread's VM: what
+    CheckNativeWork charges. }
   NativeWorkHook: TNativeWorkHook;
 
 implementation
@@ -67,9 +71,7 @@ uses
   StringJoin,
 
   Goccia.Error.Messages,
-  Goccia.Error.Suggestions,
-  Goccia.InstructionLimit,
-  Goccia.Timeout;
+  Goccia.Error.Suggestions;
 
 { FPC 3.3.1 writes a call of a procedural threadvar as a direct call of the variable in its GNU assembler output
   (`call U_$...`, for the AFL build, -Aas): called through a local copy, it is called through a register }
@@ -78,13 +80,6 @@ var H: TNativeBytesHook;
 begin
   H := NativeBytesHook;
   Result := H(ABytes, AReserve);
-end;
-
-function CallNativeWorkHook(const AUnits: QWord): Boolean;
-var H: TNativeWorkHook;
-begin
-  H := NativeWorkHook;
-  Result := H(AUnits);
 end;
 
 
@@ -112,32 +107,14 @@ begin
     Dec(GNativeDataDepth);
 end;
 
-{ never inlined into the unit that asks: a threadvar read across units (docs/core-patterns.md); noinline itself is
-  not in every supported compiler }
-{$IFDEF FPC}{$OPTIMIZATION NOAUTOINLINE}{$ENDIF}
-function NativeWorkHooked: Boolean;
-begin
-  Result := Assigned(NativeWorkHook);
-end;
-{$IFDEF PRODUCTION}
-  {$IFDEF FPC}
-    {$OPTIMIZATION AUTOINLINE}
-  {$ENDIF}
-{$ENDIF}
-
 procedure CheckNativeWork;
+var
+  H: TNativeWorkHook;
 begin
-  if Assigned(NativeWorkHook) then
-  begin
-    if not CallNativeWorkHook(1) then
-      raise ENativeWorkStopped.Create('native work stopped by the run''s limits');
-    Exit;
-  end;
-  // Counts its own unit below: the unmetered poll keeps the budget from
-  // charging this work twice.
-  CheckExecutionTimeoutUnmetered;
-  IncrementInstructionCounter;
-  CheckInstructionLimit;
+  { one threadvar read, and the call through the local copy }
+  H := NativeWorkHook;
+  if Assigned(H) and not H(1) then
+    raise ENativeWorkStopped.Create('native work stopped by the run''s limits');
 end;
 
 function CheckedNativeByteSize(const AElementCount,

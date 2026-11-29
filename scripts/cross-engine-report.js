@@ -4,6 +4,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
+const { makeOwnedTempDir } = require('./lib/owned-temp-dir.js');
 
 const DEFAULT_GOCCIA_FLAGS = [
   '--compat-traditional-for-loop',
@@ -344,10 +345,10 @@ function runEngineSample({ engine, target, fileName, repetition, position = null
   const executable = engine.sampleCommand || engine.command;
   const counting = engine.kind === 'goccia' && options.counterSetup?.available;
   const ownCounterDir = counting && !options.counterDir
-    ? fs.mkdtempSync(path.join(os.tmpdir(), 'goccia-counters-'))
+    ? makeOwnedTempDir('goccia-counters-')
     : null;
   const counterFile = counting
-    ? path.join(options.counterDir || ownCounterDir, `${engine.name}-${repetition}.csv`)
+    ? path.join(options.counterDir || ownCounterDir.dir, `${engine.name}-${repetition}.csv`)
     : null;
   let invocation = counting
     ? counterCommand(executable, args, options.counterSetup, counterFile, options.timeoutMs)
@@ -366,7 +367,7 @@ function runEngineSample({ engine, target, fileName, repetition, position = null
   const parsed = parseMarkedResult(stdout, marker);
   const outcome = classifyProcessOutcome(proc, parsed, stdout, stderr);
   const counters = counting ? readCounters(counterFile, options.counterSetup) : null;
-  if (ownCounterDir) fs.rmSync(ownCounterDir, { recursive: true, force: true });
+  if (ownCounterDir) ownCounterDir.release();
   return {
     engine: engine.name,
     repetition,

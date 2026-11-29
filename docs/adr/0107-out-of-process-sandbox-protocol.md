@@ -3,6 +3,12 @@
 **Date:** 2026-08-11
 **Area:** `sandbox`
 
+**Superseded in part by [ADR 0207](0207-a-runs-limits-live-in-the-engine.md):** a run's timeout and instruction budget are the engine's run limits
+(`TGocciaEngine`'s `TimeoutMs` and `MaxInstructions`). The interpreter's `PushTimeoutScope` and
+`PushInstructionLimitScope`, which `execution` names below, are gone, and so is `TGocciaInstructionLimitError`,
+which the failure table below names: a run's spent limit reaches the host as `TGocciaRunResult.Aborted`
+(`gaTimeout`, `gaInstructionLimit`, `gaMemoryLimit`), which the sandbox host classifies.
+
 ## Context
 
 [ADR 0106](0106-sandbox-hardening-scope.md) decided that out-of-process
