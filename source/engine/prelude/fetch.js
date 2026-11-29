@@ -238,9 +238,9 @@
   };
   // WHATWG Fetch, a header value: no NUL, CR or LF once normalized
   const BAD_VALUE = /[\x00\r\n]/;
-  // the values an iterable gives, through the iterator method it was looked up with (Web IDL, create a sequence
-  // from an iterable)
-  const sequenceOf = (iterable, method, what) => {
+  // Web IDL, create a sequence from an iterable: each value the iterator gives converted (convert) before the next
+  // is asked for, through the iterator method it was looked up with
+  const sequenceOf = (iterable, method, convert, what) => {
     const it = apply(method, iterable, []);
     if (!isObject(it)) throw new TypeError(`Failed to ${what}: the iterator is not an object`);
     const next = it.next, items = [];
@@ -248,7 +248,7 @@
       const r = apply(next, it, []);
       if (!isObject(r)) throw new TypeError(`Failed to ${what}: the iterator result is not an object`);
       if (r.done) return items;
-      append(items, r.value);
+      append(items, convert(r.value));
     }
   };
   // a header list's index of name, or -1
@@ -274,17 +274,16 @@
       const method = init[SymIterator];
       if (method !== undefined && method !== null) {
         if (typeof method !== 'function') throw new TypeError(`Failed to ${what}: the value's @@iterator is not callable`);
-        const outer = sequenceOf(init, method, what);
-        for (let i = 0; i < outer.length; i++) {
-          const pair = outer[i];
-          // sequence<ByteString>: an object with an iterator, not a string spread into characters
+        const toByteString = (v) => byteString(v, what);
+        // sequence<ByteString>: an object with an iterator, not a string spread into characters
+        const toPair = (pair) => {
           if (!isObject(pair)) throw new TypeError(`Failed to ${what}: a header pair is not a sequence`);
           const inner = pair[SymIterator];
           if (typeof inner !== 'function') throw new TypeError(`Failed to ${what}: a header pair is not a sequence`);
-          const items = sequenceOf(pair, inner, what);
-          for (let j = 0; j < items.length; j++) items[j] = byteString(items[j], what);
-          append(pairs, items);
-        }
+          return sequenceOf(pair, inner, toByteString, what);
+        };
+        const outer = sequenceOf(init, method, toPair, what);
+        for (let i = 0; i < outer.length; i++) append(pairs, outer[i]);
       } else {
         // record<ByteString, ByteString>: the own enumerable keys in property order, a Symbol key a TypeError
         const keys = ownKeys(init);
@@ -311,17 +310,23 @@
       return StringPrototypeToLowerCase(k);
     }
     static #value(value, what) {
-      const v = normalizeValue(byteString(value, `execute '${what}' on 'Headers'`));
+      const v = normalizeValue(value);
       if (RegExpPrototypeExec(BAD_VALUE, v) !== null) throw new TypeError(`Failed to execute '${what}' on 'Headers': Invalid value`);
       return v;
     }
+    // Web IDL converts both arguments (ByteString) before the operation checks either; no destructuring, which would
+    // run the array iterator a script can replace
     #append(name, value, what) {
-      const k = Headers.#name(name, what), v = Headers.#value(value, what);
+      const where = `execute '${what}' on 'Headers'`;
+      const n = byteString(name, where), w = byteString(value, where);
+      const k = Headers.#name(n, what), v = Headers.#value(w, what);
       const at = findHeader(this.#list, k);
       if (at >= 0) this.#list[at][1] += ', ' + v; else append(this.#list, [k, v]);
     }
     #set(name, value) {
-      const k = Headers.#name(name, 'set'), v = Headers.#value(value, 'set');
+      const where = "execute 'set' on 'Headers'";
+      const n = byteString(name, where), w = byteString(value, where);
+      const k = Headers.#name(n, 'set'), v = Headers.#value(w, 'set');
       const at = findHeader(this.#list, k);
       if (at >= 0) { this.#list[at][1] = v; this.#list = withoutHeader(this.#list, k, at); }
       else append(this.#list, [k, v]);
@@ -593,7 +598,12 @@
     if (p === undefined) return;
     apply(forgetPending, pendingFetches, [id]);
     if (kind === 1) { p.reject(a); return; }
-    p.resolve(makeResponse(a, b, c, d === null ? null : new Uint8Array(d), e, f));
+    // a response the Headers rules refuse (a field value with a NUL the client let through) is a network error, as
+    // WHATWG Fetch has it: the promise rejects instead of the settle function throwing with the request forgotten
+    let response;
+    try { response = makeResponse(a, b, c, d === null ? null : new Uint8Array(d), e, f); }
+    catch (error) { p.reject(error); return; }
+    p.resolve(response);
   }, pendingFetches);
   hidden(G, 'fetch', fetch);
   shared.headersList = headersList;

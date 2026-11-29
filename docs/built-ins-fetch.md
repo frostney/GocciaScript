@@ -228,10 +228,10 @@ GocciaScript has no node tree, so `bubbles` and `capture` are recorded and repor
 
 - no argument, or `undefined`, is empty; `null` and any other non-object are a `TypeError`;
 - another `Headers` instance is copied;
-- an object with a callable `[Symbol.iterator]` is a sequence: each item must itself be an iterable object (a string is not), and each must have exactly two items;
-- any other object is a record: its own enumerable keys in property order, an enumerable Symbol key being a `TypeError`.
+- an object whose `[Symbol.iterator]` is callable is a sequence, each item converted as the iterator yields it: each must itself be an iterable object (a string is not), with exactly two items; a `[Symbol.iterator]` that is neither callable nor `undefined` or `null` is a `TypeError`;
+- an object whose `[Symbol.iterator]` is `undefined` or `null` is a record: its own enumerable keys in property order, an enumerable Symbol key being a `TypeError`.
 
-Every name and value is a ByteString: a Symbol, or a code unit above U+00FF, is a `TypeError`. A name must be an HTTP token, and a value, once its surrounding tabs, spaces, CRs and LFs are trimmed, must contain no NUL, CR or LF. Repeated names are combined with `, `. `fetch` fills a request's headers the same way.
+Every name and value is a ByteString: a Symbol, or a code unit above U+00FF, is a `TypeError`. `append` and `set` convert both arguments before they check either. A name must be an HTTP token, and a value, once its surrounding tabs, spaces, CRs and LFs are trimmed, must contain no NUL, CR or LF. Repeated names are combined with `, `. `fetch` fills a request's headers the same way, and throws the same errors synchronously, as it does for its other arguments. A response whose header fields these rules refuse rejects its `fetch` with the `TypeError`.
 
 A `Headers` object has no guard: the mutation methods work on every instance, a response's included, where WHATWG Fetch makes a fetched response's headers immutable.
 

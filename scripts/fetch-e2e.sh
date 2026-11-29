@@ -225,6 +225,11 @@ const h = Object.fromEntries(Object.entries((await r.json()).headers).map(([k, v
 console.log(h['x-shown'], 'x-hidden' in h)
 " "yes false"
 
+check "a response header value with a NUL rejects the fetch" 0 "
+const outcome = await fetch('${BASE}/nul-header').then(() => 'fulfilled', (e) => e.name)
+console.log(outcome)
+" "TypeError"
+
 # --- HEAD ---
 check "HEAD returns empty body" 0 "
 const r = await fetch('${BASE}/', { method: 'HEAD' })

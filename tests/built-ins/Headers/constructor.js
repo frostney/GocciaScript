@@ -36,6 +36,29 @@ describe("Headers constructor", () => {
     expect(h.has("x-hidden")).toBe(false);
   });
 
+  test("converts each pair as the sequence yields it", () => {
+    const pair = ["X-Key", "1"];
+    let step = 0;
+    // the second step changes the pair before it yields it again: the first must already be converted
+    const pairs = {
+      [Symbol.iterator]() {
+        return {
+          next() {
+            step++;
+            if (step === 2) pair[1] = "2";
+            return step <= 2 ? { value: pair, done: false } : { value: undefined, done: true };
+          },
+        };
+      },
+    };
+    expect(new Headers(pairs).get("x-key")).toBe("1, 2");
+  });
+
+  test("append converts its value before it checks the name", () => {
+    const h = new Headers();
+    expect(() => h.append("bad name", { toString() { throw new RangeError("value"); } })).toThrow(RangeError);
+  });
+
   test("throws TypeError for null", () => {
     expect(() => new Headers(null)).toThrow(TypeError);
   });

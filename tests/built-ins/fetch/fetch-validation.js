@@ -87,12 +87,6 @@ describe("fetch", () => {
     p.catch(() => {});
     expect(typeof p.then).toBe("function");
   });
-  test("accepts headers as a sequence of name/value pairs", () => {
-    const p = fetch("http://0.0.0.0:1/", { headers: [["X-One", "1"], ["x-two", "2"]] });
-    p.catch(() => {});
-    expect(typeof p.then).toBe("function");
-  });
-
   test("throws TypeError for a header pair that is not two items", () => {
     expect(() => fetch("http://0.0.0.0:1/", { headers: [["X-One"]] })).toThrow(TypeError);
     expect(() => fetch("http://0.0.0.0:1/", { headers: [["X-One", "1", "2"]] })).toThrow(TypeError);
@@ -114,8 +108,11 @@ describe("fetch", () => {
     expect(() => fetch("http://0.0.0.0:1/", { headers: null })).toThrow(TypeError);
   });
 
-  test("throws TypeError for a header value that is not a ByteString", () => {
+  test("throws TypeError for a header value above U+00FF", () => {
     expect(() => fetch("http://0.0.0.0:1/", { headers: { "X-One": "\u0100" } })).toThrow(TypeError);
+  });
+
+  test("throws TypeError for a Symbol header value", () => {
     expect(() => fetch("http://0.0.0.0:1/", { headers: [["X-One", Symbol("v")]] })).toThrow(TypeError);
   });
 
