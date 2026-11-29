@@ -115,15 +115,16 @@ const
 threadvar
   MatcherPolls: Cardinal;
 
-{ the matcher's checkpoint: a unit of native work every 256 polls (CheckNativeWork), with the run's deadline, its
-  instruction budget and a host's abort checked }
+{ the matcher's checkpoint: a unit of native work every 256 polls (CheckNativeWork), which observes the run's
+  deadline, its instruction budget, a memory refusal and a host's abort }
 procedure PollMatcher;
 var Polls: Cardinal;
 begin
-  { the threadvar read and written in statements of their own (docs/core-patterns.md) }
-  Polls := MatcherPolls + 1;
+  { the threadvar read and written in statements of their own (docs/core-patterns.md); masked, so the count never
+    reaches the top of its range on a thread that matches for ever }
+  Polls := (MatcherPolls + 1) and POLLS_PER_CHARGE_MASK;
   MatcherPolls := Polls;
-  if (Polls and POLLS_PER_CHARGE_MASK) = 0 then CheckNativeWork;
+  if Polls = 0 then CheckNativeWork;
 end;
 
 

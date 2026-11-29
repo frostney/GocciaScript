@@ -17,12 +17,15 @@ const
 
 procedure EnterNativeDataDepth(const AOperation: string = '');
 procedure LeaveNativeDataDepth;
-{ A unit of native work charged to the run's limits through NativeWorkHook,
-  which the engine installs on every thread it runs on: the run's deadline,
-  instruction budget, memory refusal and a host's abort, all of them Goccia.VM's
-  (PollInstructionUnits). Raises ENativeWorkStopped, with the engine's error
-  pending, when one of them ends the run. A thread with no engine has no run
-  and no limits, so there it checks nothing. }
+{ A unit of native work charged to the run through NativeWorkHook, which the
+  engine installs for as long as the thread has a VM (Goccia.VM,
+  PollInstructionUnits): it observes the run's deadline, its instruction
+  budget, a memory refusal and a host's abort. When the hook refuses, it raises
+  ENativeWorkStopped with the engine's error pending: the uncatchable abort of
+  a spent limit or a host's cancellation, or the catchable RangeError of a
+  memory refusal; the native then returns False and throws nothing else
+  (ENativeWorkStopped). A thread with no VM
+  has no run, so there it checks nothing. }
 procedure CheckNativeWork;
 function CheckedNativeByteSize(const AElementCount,
   AElementSize: Int64): Int64;

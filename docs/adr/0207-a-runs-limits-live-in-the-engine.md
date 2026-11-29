@@ -14,7 +14,8 @@ reads the deadline itself: `LimitRemainingMs`, `LimitDeadline` and `LimitDeadlin
 provider-package download since [#2296](https://github.com/frostney/GocciaScript/pull/2296)). A host's abort handle
 ([ADR 0198](0198-an-abort-handle-belongs-to-the-next-run.md)) interrupts the same way.
 
-The interpreter's limit layer stayed behind in `source/units` and was compiled into every program:
+The interpreter's limit layer stayed behind in `source/units` and was compiled into the engine and every application
+that runs scripts:
 `Goccia.Timeout` (`StartExecutionTimeout`, `PushTimeoutScope`, `CheckExecutionTimeout`, `CheckExecutionTimeoutNow`,
 `RemainingExecutionTimeoutMilliseconds` and the abort plumbing of
 [ADR 0174](0174-a-host-stops-a-run-from-another-thread-through-an-abort-handle.md)), `Goccia.InstructionLimit`
@@ -28,8 +29,9 @@ read `RemainingExecutionTimeoutMilliseconds`, which would never have ended it.
 
 ## Decision
 
-- **One model.** A run's deadline, instruction budget, memory refusal and abort exist only in the engine
-  (`Goccia.VM`). There is no thread-scoped limit state anywhere else, and no procedure that arms or polls one.
+- **One model.** A run's deadline, instruction budget, memory refusal and abort are the engine's (`source/engine`:
+  `Goccia.VM`, with the heap ceiling of `Goccia.Core` and the shared budget of `Goccia.InstructionBudget`). No unit
+  outside the engine keeps limit state of its own or offers a procedure that arms one.
   `Goccia.Timeout`, `Goccia.InstructionLimit` and `Goccia.ThreadPolls` are deleted, with their tests; the embedding
   guide already listed `StartExecutionTimeout` and `StartInstructionLimit` as removed in favour of `TimeoutMs` and
   `MaxInstructions`.
@@ -38,9 +40,10 @@ read `RemainingExecutionTimeoutMilliseconds`, which would never have ended it.
 - **Code below the engine** (`source/units`, which cannot use `Goccia.VM`), such as a sandbox's glob, grep and fuzzy
   search and the regex matcher a grep runs, polls `CheckNativeWork`. It charges one unit of native work through
   `NativeWorkHook`, which `VMInit` installs for as long as the thread has a VM and `VMDone` removes: a
-  `PollInstructionUnits(1)`, so the same deadline, budget, memory refusal and abort. A refusal raises
-  `ENativeWorkStopped` with the engine's error pending. On a thread with no VM there is no run, and `CheckNativeWork`
-  checks nothing.
+  `PollInstructionUnits(1)`, so it observes the same deadline, budget, memory refusal and abort. A refusal raises
+  `ENativeWorkStopped` with the engine's error pending, the uncatchable abort of a spent limit or the catchable
+  `RangeError` of a memory refusal, and the native returns `False` with it. On a thread with no VM there is no run,
+  and `CheckNativeWork` checks nothing.
 
 ## Consequences
 
@@ -51,4 +54,5 @@ read `RemainingExecutionTimeoutMilliseconds`, which would never have ended it.
 - [#2051](https://github.com/frostney/GocciaScript/issues/2051) (limits per engine rather than per thread) starts
   from `Goccia.VM`'s limit state: the thread-level free functions it planned to keep as wrappers are gone.
 - Unit tests of code below the engine run without a VM, so they cannot exercise its limits; a limit on that code is
-  tested through an application (`scripts/test-cli.ts`, `scripts/engine/limits-test.sh`).
+  tested through an application. `scripts/test-cli-sandbox-search.ts` charges a search's native work to
+  `--max-instructions`, and fails when the engine does not install the hook.

@@ -4,6 +4,11 @@
 **Area:** `object model`, `gc`, `embedding`, `memory safety`
 **Related:** [ADR 0143](0143-parse-arenas-caller-owned-descriptors-collector-teardown.md), [ADR 0174](0174-a-host-stops-a-run-from-another-thread-through-an-abort-handle.md), [ADR 0110](0110-growth-gate-collects-before-refusing.md)
 
+**Superseded in part by [ADR 0198](0198-an-abort-handle-belongs-to-the-next-run.md) and
+[ADR 0207](0207-a-runs-limits-live-in-the-engine.md):** `TGocciaAbortError` and the construction polls the first
+consequence below names belonged to the interpreter and are gone. A host captures an abort handle from a built engine
+for its next run (ADR 0198), so no request reaches an engine's construction.
+
 ## Context
 
 `DefineProperty` and `DefineSymbolProperty` took ownership of their descriptor

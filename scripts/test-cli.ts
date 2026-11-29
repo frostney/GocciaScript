@@ -1722,7 +1722,7 @@ if (!canCapMemory) {
 } else {
   // These loops used to poll only the deadline (through the per-element reads
   // or the allocations they make), so an instruction budget could not end
-  // them: a native loop's poll (PollInterrupt) checks every limit.
+  // them: a native loop's poll (PollInterrupt) charges the budget and checks the deadline.
   const huge = "const a = new Array(2 ** 31 + 10);\n";
   const cases: [string, string][] = [
     ["the dense Array constructor", "const a = new Array(2 ** 28);\n0;\n"],
