@@ -254,7 +254,8 @@ short-circuits both fields.
 A resolved file inside a package is classified before it is loaded:
 
 - `.mjs` and `.mts` are ES modules, and `.cjs` is CommonJS, both regardless of
-  content.
+  content. A `.cjs` file named as the entry runs as a Script
+  ([Entry source type](language.md#modules)).
 - A package whose manifest declares `"type": "module"` ships ES modules.
 - Otherwise the source text decides: a file carrying CommonJS markers
   (a `require(...)` call, `module.exports`, `exports.x`) and no ES module
