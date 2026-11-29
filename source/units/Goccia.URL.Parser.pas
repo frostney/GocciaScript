@@ -34,9 +34,15 @@ type
   end;
 
 // WHATWG URL Standard §4.4 URL parsing
-function ParseURL(const AInput: string): TGocciaURLRecord; overload;
+// With AKeepNonASCIIDomain a special-scheme domain with a non-ASCII code
+// point skips UTS #46 and keeps that code point, its ASCII letters
+// lowercased: the HTTP client's own parse (HTTPClient), whose `net` checks and
+// non-ASCII host refusal judge the name as written.
+function ParseURL(const AInput: string;
+  const AKeepNonASCIIDomain: Boolean = False): TGocciaURLRecord; overload;
 function ParseURLWithBase(const AInput: string;
-  const ABase: TGocciaURLRecord): TGocciaURLRecord;
+  const ABase: TGocciaURLRecord;
+  const AKeepNonASCIIDomain: Boolean = False): TGocciaURLRecord;
 
 // WHATWG URL Standard §4.5 URL serializing
 function SerializeURL(const AURL: TGocciaURLRecord;
@@ -786,12 +792,13 @@ end;
 
 // §3.3 domain to ASCII: the domain parser with beStrict false. An ASCII
 // domain is lowercased, whatever UTS #46 would say of it; any other goes
-// through UTS #46 ToASCII (IDNA.TryDomainToASCII).
-function DomainToASCII(const ADomain: string; out AResult: string): Boolean;
+// through UTS #46 ToASCII (IDNA.TryDomainToASCII), unless AKeepNonASCII.
+function DomainToASCII(const ADomain: string; const AKeepNonASCII: Boolean;
+  out AResult: string): Boolean;
 var
   I: Integer;
 begin
-  if IsASCIIString(ADomain) then
+  if AKeepNonASCII or IsASCIIString(ADomain) then
     AResult := ASCIILowerString(ADomain)
   else if not TryDomainToASCII(ADomain, AResult) then
     Exit(False);
@@ -818,8 +825,8 @@ end;
 
 // §3.5 host parser, returning the host serialized (§3.6). AIsSpecial is the
 // inverse of the standard's isOpaque.
-function ParseHost(const AInput: string; const AIsSpecial: Boolean;
-  out AHost: string): Boolean;
+function ParseHost(const AInput: string; const AIsSpecial,
+  AKeepNonASCIIDomain: Boolean; out AHost: string): Boolean;
 var
   Domain, ASCIIDomain: string;
   IPv4: Cardinal;
@@ -844,7 +851,7 @@ begin
     Exit(False);
 
   Domain := PercentDecodeString(AInput);
-  if not DomainToASCII(Domain, ASCIIDomain) then
+  if not DomainToASCII(Domain, AKeepNonASCIIDomain, ASCIIDomain) then
     Exit(False);
 
   if EndsInANumber(ASCIIDomain) then
@@ -1026,7 +1033,7 @@ const
 
 function ParseURLInternal(const AInput: string; const AHasBase: Boolean;
   const ABase: TGocciaURLRecord; const AStateOverride: TURLParserState;
-  const AHasStateOverride: Boolean): TGocciaURLRecord;
+  const AHasStateOverride, AKeepNonASCIIDomain: Boolean): TGocciaURLRecord;
 var
   Input: string;
   URL: TGocciaURLRecord;
@@ -1445,7 +1452,7 @@ begin
           end
           else
           begin
-            if not ParseHost(Buffer, IsSpecial, Host) then
+            if not ParseHost(Buffer, IsSpecial, AKeepNonASCIIDomain, Host) then
             begin
               State := upsFailure;
             end
@@ -1472,7 +1479,7 @@ begin
           end
           else
           begin
-            if not ParseHost(Buffer, IsSpecial, Host) then
+            if not ParseHost(Buffer, IsSpecial, AKeepNonASCIIDomain, Host) then
             begin
               State := upsFailure;
             end
@@ -1645,7 +1652,7 @@ begin
           end
           else
           begin
-            if not ParseHost(Buffer, IsSpecial, Host) then
+            if not ParseHost(Buffer, IsSpecial, AKeepNonASCIIDomain, Host) then
             begin
               State := upsFailure;
             end
@@ -1891,19 +1898,23 @@ end;
 // ---------------------------------------------------------------------------
 
 // WHATWG URL §4.4 basic URL parser — no base URL
-function ParseURL(const AInput: string): TGocciaURLRecord;
+function ParseURL(const AInput: string;
+  const AKeepNonASCIIDomain: Boolean): TGocciaURLRecord;
 var
   DummyBase: TGocciaURLRecord;
 begin
   FillChar(DummyBase, SizeOf(DummyBase), 0);
-  Result := ParseURLInternal(AInput, False, DummyBase, upsSchemeStart, False);
+  Result := ParseURLInternal(AInput, False, DummyBase, upsSchemeStart, False,
+    AKeepNonASCIIDomain);
 end;
 
 // WHATWG URL §4.4 basic URL parser — with base URL
 function ParseURLWithBase(const AInput: string;
-  const ABase: TGocciaURLRecord): TGocciaURLRecord;
+  const ABase: TGocciaURLRecord;
+  const AKeepNonASCIIDomain: Boolean): TGocciaURLRecord;
 begin
-  Result := ParseURLInternal(AInput, True, ABase, upsSchemeStart, False);
+  Result := ParseURLInternal(AInput, True, ABase, upsSchemeStart, False,
+    AKeepNonASCIIDomain);
 end;
 
 end.

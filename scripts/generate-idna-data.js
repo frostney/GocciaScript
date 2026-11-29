@@ -223,15 +223,11 @@ function generatePascal(version, table, properties) {
     "",
     "interface",
     "",
-    "type",
-    "  // UTS #46 §5 status under Nontransitional_Processing: deviation is valid.",
-    "  TIDNAStatus = (idnaValid, idnaIgnored, idnaMapped, idnaDisallowed);",
-    "",
     "const",
     `  GeneratedIDNADataVersion = '${version}';`,
     "",
-    "  // IDNAProperties: Bidi_Class (RFC 5893) in bits 0-3, 0 for a class it",
-    "  // does not name",
+    "  // IDNA_PROPERTY_VALUES: Bidi_Class (RFC 5893) in bits 0-3, 0 for a class",
+    "  // it does not name",
     ...BIDI_CLASSES.map((name, index) =>
       `  IDNA_BIDI_${name} = ${index + 1};`),
     "  IDNA_BIDI_MASK = $0F;",
@@ -242,20 +238,19 @@ function generatePascal(version, table, properties) {
     "  // General_Category=Mark",
     "  IDNA_MARK = $80;",
     "",
-    "// The status of ACodePoint and, when it is mapped, what it maps to.",
-    "function IDNAStatus(const ACodePoint: Cardinal;",
-    "  out AMapping: string): TIDNAStatus;",
-    "// The properties of a code point whose status is valid; meaningless for",
-    "// any other code point.",
-    "function IDNAProperties(const ACodePoint: Cardinal): Byte;",
-    "",
-    "implementation",
-    "",
-    "const",
-    `  KIND_SHIFT = ${KIND_SHIFT};`,
-    `  PAYLOAD_MASK = ${pascalNumber((1 << KIND_SHIFT) - 1)};`,
-    `  DELTA_BIAS = ${pascalNumber(DELTA_BIAS)};`,
-    `  POOL_LENGTH_BITS = ${POOL_LENGTH_BITS};`,
+    "  // IDNA_RANGE_DATA: the range kind in the top bits, its payload below",
+    `  IDNA_KIND_SHIFT = ${KIND_SHIFT};`,
+    `  IDNA_PAYLOAD_MASK = ${pascalNumber((1 << KIND_SHIFT) - 1)};`,
+    `  IDNA_KIND_VALID = ${KIND_VALID};`,
+    `  IDNA_KIND_IGNORED = ${KIND_IGNORED};`,
+    `  IDNA_KIND_DISALLOWED = ${KIND_DISALLOWED};`,
+    "  // payload: the mapping's code point minus this one, plus IDNA_DELTA_BIAS",
+    `  IDNA_KIND_MAPPED_DELTA = ${KIND_MAPPED_DELTA};`,
+    "  // payload: the mapping's offset in IDNA_MAPPING_CODE_UNITS, shifted by",
+    "  // IDNA_POOL_LENGTH_BITS, and its length in code units",
+    `  IDNA_KIND_MAPPED_POOL = ${KIND_MAPPED_POOL};`,
+    `  IDNA_DELTA_BIAS = ${pascalNumber(DELTA_BIAS)};`,
+    `  IDNA_POOL_LENGTH_BITS = ${POOL_LENGTH_BITS};`,
     "",
   ];
   emitArray(lines, "IDNA_RANGE_STARTS", "Cardinal",
@@ -266,79 +261,7 @@ function generatePascal(version, table, properties) {
   emitArray(lines, "IDNA_PROPERTY_STARTS", "Cardinal", properties.starts);
   emitArray(lines, "IDNA_PROPERTY_VALUES", "Byte", properties.values, 16);
 
-  lines.push(`
-// The index of the last entry of AStarts at or below ACodePoint; AStarts
-// begins at 0, so there is one.
-function FindRange(const ACodePoint: Cardinal;
-  const AStarts: array of Cardinal): Integer;
-var
-  LowIndex, HighIndex, MiddleIndex: Integer;
-begin
-  LowIndex := 0;
-  HighIndex := High(AStarts);
-  while LowIndex < HighIndex do
-  begin
-    MiddleIndex := LowIndex + (HighIndex - LowIndex + 1) div 2;
-    if AStarts[MiddleIndex] <= ACodePoint then
-      LowIndex := MiddleIndex
-    else
-      HighIndex := MiddleIndex - 1;
-  end;
-  Result := LowIndex;
-end;
-
-function CodePointText(const ACodePoint: Cardinal): string;
-begin
-  if ACodePoint <= $FFFF then
-    Result := Char(ACodePoint)
-  else
-    Result := Char($D800 + ((ACodePoint - $10000) shr 10)) +
-      Char($DC00 + ((ACodePoint - $10000) and $3FF));
-end;
-
-function IDNAStatus(const ACodePoint: Cardinal;
-  out AMapping: string): TIDNAStatus;
-var
-  Data, Payload, Offset, Count, I: Cardinal;
-begin
-  AMapping := '';
-  if ACodePoint > $10FFFF then
-    Exit(idnaDisallowed);
-  Data := IDNA_RANGE_DATA[FindRange(ACodePoint, IDNA_RANGE_STARTS)];
-  Payload := Data and PAYLOAD_MASK;
-  case Data shr KIND_SHIFT of
-    ${KIND_VALID}:
-      Result := idnaValid;
-    ${KIND_IGNORED}:
-      Result := idnaIgnored;
-    ${KIND_MAPPED_DELTA}:
-      begin
-        Result := idnaMapped;
-        AMapping := CodePointText(Cardinal(Int64(ACodePoint) + Int64(Payload) -
-          DELTA_BIAS));
-      end;
-    ${KIND_MAPPED_POOL}:
-      begin
-        Result := idnaMapped;
-        Offset := Payload shr POOL_LENGTH_BITS;
-        Count := Payload and ((1 shl POOL_LENGTH_BITS) - 1);
-        SetLength(AMapping, Count);
-        for I := 0 to Count - 1 do
-          AMapping[I + 1] := Char(IDNA_MAPPING_CODE_UNITS[Offset + I]);
-      end;
-  else
-    Result := idnaDisallowed;
-  end;
-end;
-
-function IDNAProperties(const ACodePoint: Cardinal): Byte;
-begin
-  if ACodePoint > $10FFFF then
-    Exit(0);
-  Result := IDNA_PROPERTY_VALUES[FindRange(ACodePoint, IDNA_PROPERTY_STARTS)];
-end;
-
-end.`);
+  lines.push("", "implementation", "", "end.");
   return `${lines.join("\n")}\n`;
 }
 

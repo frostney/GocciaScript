@@ -16,10 +16,14 @@ interface
 // scalar value string. Returns false when processing records an error.
 function TryDomainToASCII(const ADomain: string; out AResult: string): Boolean;
 
-// RFC 3492 Punycode, on code points: AInput's basic code points first, then
-// the encoded deltas. False on overflow or when AInput is not ASCII.
+// RFC 3492 §6.3 Punycode encoding of a label's code points: its basic
+// (ASCII) code points, then the encoded deltas of the rest. False on
+// overflow.
 function TryPunycodeEncode(const AInput: array of Cardinal;
   out AResult: string): Boolean;
+// RFC 3492 §6.2 Punycode decoding. False when AInput is not ASCII, holds a
+// character that is not a digit, ends inside a delta, overflows, or decodes
+// to a code point that is not a scalar value.
 function TryPunycodeDecode(const AInput: string;
   out AResult: TArray<Cardinal>): Boolean;
 
@@ -31,10 +35,14 @@ uses
   Generated.IDNAData,
   Generated.UnicodeNormalizationData,
   StringBuffer,
+  TextSemantics,
   UnicodeNormalization;
 
 type
   TCodePoints = TArray<Cardinal>;
+
+  // UTS #46 §5 status under Nontransitional_Processing: deviation is valid.
+  TIDNAStatus = (idnaValid, idnaIgnored, idnaMapped, idnaDisallowed);
 
 const
   // RFC 3492 §5 parameter values for Punycode
@@ -58,24 +66,18 @@ const
 
 function ToCodePoints(const AText: string): TCodePoints;
 var
-  I, Count: Integer;
-  C: Cardinal;
+  I, Count, CodeUnits: Integer;
+  CodePoint: Cardinal;
 begin
   SetLength(Result, Length(AText));
   Count := 0;
   I := 1;
   while I <= Length(AText) do
   begin
-    C := Ord(AText[I]);
-    if (C >= $D800) and (C <= $DBFF) and (I < Length(AText)) and
-       (Ord(AText[I + 1]) >= $DC00) and (Ord(AText[I + 1]) <= $DFFF) then
-    begin
-      C := $10000 + ((C - $D800) shl 10) + (Ord(AText[I + 1]) - $DC00);
-      Inc(I);
-    end;
-    Result[Count] := C;
+    TryReadCodePointAtAllowSurrogates(AText, I, CodePoint, CodeUnits);
+    Result[Count] := CodePoint;
     Inc(Count);
-    Inc(I);
+    Inc(I, CodeUnits);
   end;
   SetLength(Result, Count);
 end;
@@ -101,6 +103,79 @@ begin
   for I := 0 to High(ACodePoints) do
     AppendCodePoint(Buffer, ACodePoints[I]);
   Result := Buffer.ToString;
+end;
+
+// ---------------------------------------------------------------------------
+// UTS #46 §5 IDNA Mapping Table and the validity criteria's properties
+// (Generated.IDNAData)
+// ---------------------------------------------------------------------------
+
+// The index of the last entry of AStarts at or below ACodePoint; AStarts
+// begins at 0, so there is one.
+function FindRange(const ACodePoint: Cardinal;
+  const AStarts: array of Cardinal): Integer;
+var
+  LowIndex, HighIndex, MiddleIndex: Integer;
+begin
+  LowIndex := 0;
+  HighIndex := High(AStarts);
+  while LowIndex < HighIndex do
+  begin
+    MiddleIndex := LowIndex + (HighIndex - LowIndex + 1) div 2;
+    if AStarts[MiddleIndex] <= ACodePoint then
+      LowIndex := MiddleIndex
+    else
+      HighIndex := MiddleIndex - 1;
+  end;
+  Result := LowIndex;
+end;
+
+// The status of ACodePoint and, when it is mapped, what it maps to.
+function IDNAStatus(const ACodePoint: Cardinal;
+  out AMapping: string): TIDNAStatus;
+var
+  Data, Payload, Offset, Count, I: Cardinal;
+  Buffer: TStringBuffer;
+begin
+  AMapping := '';
+  if ACodePoint > $10FFFF then
+    Exit(idnaDisallowed);
+  Data := IDNA_RANGE_DATA[FindRange(ACodePoint, IDNA_RANGE_STARTS)];
+  Payload := Data and IDNA_PAYLOAD_MASK;
+  case Data shr IDNA_KIND_SHIFT of
+    IDNA_KIND_VALID:
+      Result := idnaValid;
+    IDNA_KIND_IGNORED:
+      Result := idnaIgnored;
+    IDNA_KIND_MAPPED_DELTA:
+      begin
+        Result := idnaMapped;
+        Buffer := TStringBuffer.Create(2);
+        AppendCodePoint(Buffer, Cardinal(Int64(ACodePoint) + Int64(Payload) -
+          IDNA_DELTA_BIAS));
+        AMapping := Buffer.ToString;
+      end;
+    IDNA_KIND_MAPPED_POOL:
+      begin
+        Result := idnaMapped;
+        Offset := Payload shr IDNA_POOL_LENGTH_BITS;
+        Count := Payload and ((1 shl IDNA_POOL_LENGTH_BITS) - 1);
+        SetLength(AMapping, Count);
+        for I := 0 to Count - 1 do
+          AMapping[I + 1] := Char(IDNA_MAPPING_CODE_UNITS[Offset + I]);
+      end;
+  else
+    Result := idnaDisallowed;
+  end;
+end;
+
+// The properties of a code point whose status is valid (IDNA_BIDI_*,
+// IDNA_JOINING_* and IDNA_MARK); meaningless for any other code point.
+function IDNAProperties(const ACodePoint: Cardinal): Byte;
+begin
+  if ACodePoint > $10FFFF then
+    Exit(0);
+  Result := IDNA_PROPERTY_VALUES[FindRange(ACodePoint, IDNA_PROPERTY_STARTS)];
 end;
 
 function IsASCIILabel(const ALabel: array of Cardinal): Boolean;

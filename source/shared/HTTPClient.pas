@@ -2297,10 +2297,10 @@ begin
   for I := 1 to Length(AURL) do
     if (Ord(AURL[I]) < 32) or (Ord(AURL[I]) = 127) then
       Exit;
-  { A non-ASCII host is the client's own to accept or refuse, and the client
-    refuses it: the URL parser would give the host's IDNA (Punycode) form,
-    which the `net` capability would then judge in place of the name the
-    script wrote. }
+  { A non-ASCII host is the client's own to accept or refuse. Written as it
+    is, the URL stays as given; percent-encoded, the parse below keeps it
+    without UTS #46, so the `net` capability judges the name the script wrote
+    rather than its Punycode form. }
   AuthorityStart := Pos('://', AURL);
   if AuthorityStart = 0 then
     Exit;
@@ -2314,7 +2314,7 @@ begin
   end;
   { The parser percent-encodes the path's and the query's non-ASCII code
     points as UTF-8. }
-  Parsed := ParseURL(AURL);
+  Parsed := ParseURL(AURL, True);
   if Parsed.IsValid and ((Parsed.Scheme = 'http') or
      (Parsed.Scheme = 'https')) then
     Result := SerializeURL(Parsed, True);
@@ -2326,11 +2326,13 @@ var
   Location: string;
 begin
   Location := PercentEncodeHeaderBytes(ALocation);
-  Base := ParseURL(ABaseURL);
+  { As for a request URL, a non-ASCII host stays as written for the client's
+    own checks. }
+  Base := ParseURL(ABaseURL, True);
   if Base.IsValid then
-    Target := ParseURLWithBase(Location, Base)
+    Target := ParseURLWithBase(Location, Base, True)
   else
-    Target := ParseURL(Location);
+    Target := ParseURL(Location, True);
   if not Target.IsValid then
     raise EHTTPError.Create('Invalid URL: malformed redirect location');
   Result := SerializeURL(Target, True);

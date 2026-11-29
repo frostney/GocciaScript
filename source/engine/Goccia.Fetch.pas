@@ -409,7 +409,7 @@ function IsClientResponseURL(const AURL: string): Boolean;
 begin
   try
     ParseHTTPURL(AURL);
-    Result := ParseURL(AURL).IsValid;
+    Result := ParseURL(AURL, True).IsValid;
   except
     on EHTTPError do Result := False;
   end;

@@ -9,15 +9,11 @@ unit Generated.IDNAData;
 
 interface
 
-type
-  // UTS #46 §5 status under Nontransitional_Processing: deviation is valid.
-  TIDNAStatus = (idnaValid, idnaIgnored, idnaMapped, idnaDisallowed);
-
 const
   GeneratedIDNADataVersion = '17.0.0';
 
-  // IDNAProperties: Bidi_Class (RFC 5893) in bits 0-3, 0 for a class it
-  // does not name
+  // IDNA_PROPERTY_VALUES: Bidi_Class (RFC 5893) in bits 0-3, 0 for a class
+  // it does not name
   IDNA_BIDI_L = 1;
   IDNA_BIDI_R = 2;
   IDNA_BIDI_AL = 3;
@@ -39,20 +35,19 @@ const
   // General_Category=Mark
   IDNA_MARK = $80;
 
-// The status of ACodePoint and, when it is mapped, what it maps to.
-function IDNAStatus(const ACodePoint: Cardinal;
-  out AMapping: string): TIDNAStatus;
-// The properties of a code point whose status is valid; meaningless for
-// any other code point.
-function IDNAProperties(const ACodePoint: Cardinal): Byte;
-
-implementation
-
-const
-  KIND_SHIFT = 29;
-  PAYLOAD_MASK = $1FFFFFFF;
-  DELTA_BIAS = $800000;
-  POOL_LENGTH_BITS = 8;
+  // IDNA_RANGE_DATA: the range kind in the top bits, its payload below
+  IDNA_KIND_SHIFT = 29;
+  IDNA_PAYLOAD_MASK = $1FFFFFFF;
+  IDNA_KIND_VALID = 0;
+  IDNA_KIND_IGNORED = 1;
+  IDNA_KIND_DISALLOWED = 2;
+  // payload: the mapping's code point minus this one, plus IDNA_DELTA_BIAS
+  IDNA_KIND_MAPPED_DELTA = 3;
+  // payload: the mapping's offset in IDNA_MAPPING_CODE_UNITS, shifted by
+  // IDNA_POOL_LENGTH_BITS, and its length in code units
+  IDNA_KIND_MAPPED_POOL = 4;
+  IDNA_DELTA_BIAS = $800000;
+  IDNA_POOL_LENGTH_BITS = 8;
 
   IDNA_RANGE_STARTS: array[0..6108] of Cardinal = (
     $0, $41, $5B, $80, $A0, $A1, $A8, $A9, $AA, $AB, $AD, $AE,
@@ -1471,75 +1466,6 @@ const
     $9, $1, $9, $1, $9, $1, $9, $1
   );
 
-// The index of the last entry of AStarts at or below ACodePoint; AStarts
-// begins at 0, so there is one.
-function FindRange(const ACodePoint: Cardinal;
-  const AStarts: array of Cardinal): Integer;
-var
-  LowIndex, HighIndex, MiddleIndex: Integer;
-begin
-  LowIndex := 0;
-  HighIndex := High(AStarts);
-  while LowIndex < HighIndex do
-  begin
-    MiddleIndex := LowIndex + (HighIndex - LowIndex + 1) div 2;
-    if AStarts[MiddleIndex] <= ACodePoint then
-      LowIndex := MiddleIndex
-    else
-      HighIndex := MiddleIndex - 1;
-  end;
-  Result := LowIndex;
-end;
-
-function CodePointText(const ACodePoint: Cardinal): string;
-begin
-  if ACodePoint <= $FFFF then
-    Result := Char(ACodePoint)
-  else
-    Result := Char($D800 + ((ACodePoint - $10000) shr 10)) +
-      Char($DC00 + ((ACodePoint - $10000) and $3FF));
-end;
-
-function IDNAStatus(const ACodePoint: Cardinal;
-  out AMapping: string): TIDNAStatus;
-var
-  Data, Payload, Offset, Count, I: Cardinal;
-begin
-  AMapping := '';
-  if ACodePoint > $10FFFF then
-    Exit(idnaDisallowed);
-  Data := IDNA_RANGE_DATA[FindRange(ACodePoint, IDNA_RANGE_STARTS)];
-  Payload := Data and PAYLOAD_MASK;
-  case Data shr KIND_SHIFT of
-    0:
-      Result := idnaValid;
-    1:
-      Result := idnaIgnored;
-    3:
-      begin
-        Result := idnaMapped;
-        AMapping := CodePointText(Cardinal(Int64(ACodePoint) + Int64(Payload) -
-          DELTA_BIAS));
-      end;
-    4:
-      begin
-        Result := idnaMapped;
-        Offset := Payload shr POOL_LENGTH_BITS;
-        Count := Payload and ((1 shl POOL_LENGTH_BITS) - 1);
-        SetLength(AMapping, Count);
-        for I := 0 to Count - 1 do
-          AMapping[I + 1] := Char(IDNA_MAPPING_CODE_UNITS[Offset + I]);
-      end;
-  else
-    Result := idnaDisallowed;
-  end;
-end;
-
-function IDNAProperties(const ACodePoint: Cardinal): Byte;
-begin
-  if ACodePoint > $10FFFF then
-    Exit(0);
-  Result := IDNA_PROPERTY_VALUES[FindRange(ACodePoint, IDNA_PROPERTY_STARTS)];
-end;
+implementation
 
 end.
