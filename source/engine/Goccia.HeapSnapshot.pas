@@ -528,6 +528,7 @@ begin
     okGenerator: Result := 'TGocciaBytecodeGeneratorObjectValue';
     okAsyncGen: Result := 'TGocciaBytecodeAsyncGeneratorObjectValue';
     okModuleNS: Result := 'TGocciaModuleNamespaceObject';
+    okModCells: Result := 'TGocciaModuleCellTable';
     okIterator: Result := 'TGocciaArrayIteratorValue';
     okArguments: Result := 'TGocciaArgumentsObjectValue';
     okNative: Result := 'TGocciaNativeFunctionValue';
@@ -882,6 +883,12 @@ var R: TSnapReader; Base, NB, NR, NT, NC, I, J, K, N, Ix, RootNo, Cnt: Integer; 
               for J := 0 to Integer(A^.Len) - 1 do
                 if Ok and (KindOf(A^.Data[J]) <> ckUpval) then Ok := False;
             end;
+            { the code reads a module's cell table (%modcells) as one without checking it, and the writer never
+              writes a table (its kind has no codec), so no closure that captures one restores }
+            if Ok then
+              for J := 0 to Min(High(PFuncTemplate(O^.Native)^.Upvals), High(PFuncTemplate(O^.Native)^.UpvalNames)) do
+                if Ok and (PFuncTemplate(O^.Native)^.UpvalNames[J] <> nil) and
+                  (StrToUnicode(PFuncTemplate(O^.Native)^.UpvalNames[J]) = '%modcells') then Ok := False;
           end;
         okArray:
           begin

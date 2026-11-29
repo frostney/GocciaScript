@@ -241,3 +241,4 @@ Do not take the highest number in your checkout plus one: another open branch ma
 - [0208 — A cached add transition checks that the receiver is extensible](0208-cached-add-transitions-check-extensibility.md)
 - [0210 — A refused reservation that frees nothing counts toward the memory limit's end](0210-a-refused-reservation-counts-toward-the-memory-limits-end.md)
 - [0211 — A provider download runs on a worker the run stops waiting for](0211-a-provider-download-runs-on-a-worker-the-run-stops-waiting-for.md)
+- [0218 — A module's cell table is an object kind of its own](0218-a-module-cell-table-is-an-object-kind-of-its-own.md)
