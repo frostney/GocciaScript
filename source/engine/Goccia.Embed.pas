@@ -10,7 +10,7 @@ unit Goccia.Embed;
 interface
 
 uses
-  SysUtils, Goccia.Capabilities, Goccia.CapabilityAudit, Goccia.HostEnvironment, Goccia.ModuleResolver, Goccia.Core, Goccia.HostAPI, Goccia.Modules, Goccia.VM,
+  SysUtils, Goccia.Capabilities, Goccia.CapabilityAudit, Goccia.FetchTransport, Goccia.HostEnvironment, Goccia.ModuleResolver, Goccia.Core, Goccia.HostAPI, Goccia.Modules, Goccia.VM,
   Goccia.Instructions, Goccia.InstructionBudget, Goccia.Artifact;
 
 type
@@ -150,6 +150,7 @@ type
     FCapabilities: TGocciaCapabilities;
     FHasCapabilities: Boolean;
     FFetchMaxResponseBytes: Integer;
+    FFetchTransport: IGocciaFetchTransport;
     FInspectDepth: Integer;
     FCoverage: Boolean;
     FRandomRoot: IGocciaHostRandom;
@@ -321,6 +322,10 @@ type
     property Capabilities: TGocciaCapabilities read FCapabilities write SetCapabilities;
     { fetch()'s response-body ceiling in bytes (--max-fetch-bytes); 0 for the default (8 MiB) }
     property FetchMaxResponseBytes: Integer read FFetchMaxResponseBytes write FFetchMaxResponseBytes;
+    { the embedder's fetch transport (ADR 0146, Goccia.FetchTransport): each request fetch() starts is handed to it,
+      after every check fetch() makes, in place of the network. nil (the default): the network. The engine's own;
+      a sandbox child gets none unless its host gives it one. Set before the host is prepared }
+    property FetchTransport: IGocciaFetchTransport read FFetchTransport write FFetchTransport;
     { how many levels deep console output renders objects (--inspect-depth), 1 to 64; 0 for the default (5) }
     property InspectDepth: Integer read FInspectDepth write FInspectDepth;
     { coverage of the run's code (Goccia.Coverage): its lines, branches and functions recorded in the calling
@@ -1017,8 +1022,8 @@ begin
     { the count of the seeds this process made keeps two engines seeded in the same nanosecond apart }
     SeedMathRandom(FreshRandomSeed(QWord(PtrUInt(Self)), QWord(LongWord(InterLockedIncrement(MathRandomSeedCount)))));
   { fetch() judges destinations by the capability set (none without one) }
-  if FHasCapabilities then SetFetchPolicy(FCapabilities, FFetchMaxResponseBytes)
-  else SetFetchPolicy(TGocciaCapabilities.None, FFetchMaxResponseBytes);
+  if FHasCapabilities then SetFetchPolicy(FCapabilities, FFetchMaxResponseBytes, FFetchTransport)
+  else SetFetchPolicy(TGocciaCapabilities.None, FFetchMaxResponseBytes, FFetchTransport);
   SetInspectDepth(FInspectDepth);
   SetModuleLoadingUnsupported(FBare);
   Result := InstallHostGlobals(FProfile.ShadowRealm, FTestMode, FConfigJson, Err, FExposeTimers, FBare,

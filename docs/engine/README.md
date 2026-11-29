@@ -186,10 +186,12 @@ into the old space, where nothing moves. `goccia --test` grants the permissions 
 ### fetch
 
 `fetch` is `prelude/fetch.js`'s, over `Goccia.Fetch`: the URL's host is judged by the net capability before the call
-returns, as [Fetch Runtime APIs](../built-ins-fetch.md) describes, and each request runs on a worker thread through
-the shared HTTP client, which checks the capability again on every hop and against every resolved address. Those
-hop decisions are audited when the request settles, at its `fetch()` call. The event loop settles finished requests
-before anything else, and while a request is in flight it waits for it before firing timers: the engine's timers do not
+returns, as [Fetch Runtime APIs](../built-ins-fetch.md) describes, and without an embedder's
+[fetch transport](../embedding.md#fetch-transport) each request runs on a worker thread through the shared HTTP
+client, which checks the capability again on every hop and against every resolved address. Those hop decisions are
+audited when the request settles, at its `fetch()` call; a transport's request has none, and the transport owns the
+checks of its own I/O. The event loop settles finished requests before anything else, after observing any signal
+whose deadline passed, and while a request is in flight it waits for it before firing timers: the engine's timers do not
 keep real time, so an `AbortSignal.timeout` timer would otherwise abort the request as soon as the loop went idle.
 The wait wakes at a signal's deadline and at the run's timeout. A timer that is due while a request is in flight
 fires after the request settles.

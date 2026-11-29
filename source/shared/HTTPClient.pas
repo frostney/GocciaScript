@@ -66,6 +66,14 @@ function WaitForHTTPConnectionWorkers(
   through it, and so does a request handed to an embedder's transport. }
 function NormalizeHTTPRequestURL(const AURL: string): string;
 
+{ Why the client refuses a request's host before it resolves it, in the words it
+  fails with, or '' when it would resolve it: an empty host, a scoped IPv6
+  literal (with a zone), or a DNS name with a non-ASCII code unit (the client
+  has no IDNA). Socket-free, so a layer that hands a request to something
+  other than the client (an embedder's fetch transport) refuses the same
+  hosts. }
+function HTTPHostRefusal(const AHost: string): string;
+
 { A redirect's target (WHATWG Fetch, HTTP-redirect fetch): the Location value
   parsed by the URL Standard's parser with the redirecting response's URL as
   the base, so a relative, ./, ../, absolute-path, query-only and
@@ -1701,6 +1709,28 @@ begin
       '.' + LOCALHOST_NAME));
 end;
 
+function HTTPHostRefusal(const AHost: string): string;
+var
+  Address: TNetworkAddress;
+  HostBytes: TBytes;
+  ErrorOffset: Integer;
+begin
+  Result := '';
+  if AHost = '' then
+    Exit('Failed to resolve host: (empty)');
+  if TryParseIPAddress(AHost, Address) then
+  begin
+    if Pos('%', AHost) > 0 then
+      Result := 'Scoped IPv6 literals are not supported by HTTP';
+    Exit;
+  end;
+  if IsLocalhostName(AHost) then
+    Exit;
+  if not TryEncodeASCIINullTerminated(AHost, HostBytes, ErrorOffset) then
+    Result := Format('HTTP host contains a non-ASCII code unit at offset %d',
+      [ErrorOffset]);
+end;
+
 function ResolveHostAddresses(const AHost: string): THTTPAddresses;
 var
   Hints: THTTPAddrInfo;
@@ -1709,6 +1739,7 @@ var
   HostBytes: TBytes;
   NumericText: array[0..45] of AnsiChar; // INET6_ADDRSTRLEN
   ErrorOffset, Status: Integer;
+  Refusal: string;
 
   procedure AddAddress;
   var
@@ -1724,13 +1755,12 @@ var
 
 begin
   Result := nil;
-  if AHost = '' then
-    raise EHTTPError.Create('Failed to resolve host: (empty)');
+  Refusal := HTTPHostRefusal(AHost);
+  if Refusal <> '' then
+    raise EHTTPError.Create(Refusal);
   Address := Default(THTTPAddress);
   if TryParseIPAddress(AHost, Address.IP) then
   begin
-    if Pos('%', AHost) > 0 then
-      raise EHTTPError.Create('Scoped IPv6 literals are not supported by HTTP');
     Address.Text := AHost;
     AddAddress;
     Exit;
@@ -1747,9 +1777,8 @@ begin
     AddAddress;
     Exit;
   end;
-  if not TryEncodeASCIINullTerminated(AHost, HostBytes, ErrorOffset) then
-    raise EHTTPError.CreateFmt(
-      'HTTP host contains a non-ASCII code unit at offset %d', [ErrorOffset]);
+  { HTTPHostRefusal refused a non-ASCII name above }
+  TryEncodeASCIINullTerminated(AHost, HostBytes, ErrorOffset);
 
   {$IFDEF MSWINDOWS}
   EnsureWinSockInit;
