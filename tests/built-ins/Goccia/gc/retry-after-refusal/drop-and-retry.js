@@ -58,6 +58,8 @@ describe("a request the memory limit refused", () => {
 });
 
 describe("a request the memory limit keeps refusing", () => {
+  // seven refusals in a row that free nothing: a longer row of them ends the run as a spent limit (ADR 0210), which
+  // scripts/test-cli.ts checks
   test("is refused on every attempt while the heap stays full", () => {
     const held = [];
     let refused = 0;
@@ -68,12 +70,12 @@ describe("a request the memory limit keeps refusing", () => {
     } catch (error) {
       refused++;
     }
-    for (const _ of Array.from({ length: 50 })) {
+    for (const _ of Array.from({ length: 6 })) {
       if (retry(CHUNK) !== "ok") {
         refused++;
       }
     }
-    expect(refused).toBe(51);
+    expect(refused).toBe(7);
     expect(held.length).toBeGreaterThan(1);
   });
 });

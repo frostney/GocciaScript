@@ -408,6 +408,29 @@ finally
 end;
 ```
 
+### Reading a closure
+
+A host that runs a script function somewhere else, in another engine or on another thread, starts from the function's source and the values of the bindings it captured. `Goccia.VM` answers both for a script function, which is any function, arrow, method or class the engine compiled. They are inspection data for the host's own reconstruction, not all of a function's state: a method that uses `super` also has a home object, which the engine keeps apart from its captures.
+
+- `ScriptFunctionTemplate(F)` is the function's template (`PFuncTemplate`, `Goccia.Instructions`), or `nil` when `F` is not a script function. A native function, a bound function, a proxy, a plain object and a primitive are not.
+- `ClosureCaptureCount(F)` is the number of bindings it captured (its upvalues), or -1 when `F` is not a script function.
+- `ClosureCaptureName(F, I)` is the name of the binding capture `I` is, such as `counter`. A name that starts with `%` is the engine's own: `%this` is an arrow's `this`, and `%modcells` is a module's import cells.
+- `ClosureCaptureValue(F, I)` is capture `I`'s current value, which is what the function would read now. It is `VHole` while the binding is in its temporal dead zone.
+- `ScriptFunctionSource(F, Text)` gives the source text `Function.prototype.toString` returns. It returns `False` for a built-in that a prelude wrote, which has no source.
+
+A name or index outside the function's captures gives `''` and `undefined`. An index belongs to the template that compiled the function: pair each value with the name at the same index, and look a capture up by name, never by a position learnt from another compilation. A lazily compiled function keeps its indices and names through its first call. A function run from a bytecode file has its own compilation's, which the file stores ([Binary Format](bytecode-vm.md#binary-format)), and they can be in another order than a lazy function's from the same source. Each value is the binding's at the moment it is read.
+
+These functions only read: they allocate nothing in the engine's heap and change nothing. Call them on the engine's thread while `F` is reachable. A capture's value is the binding's own value, and the collector moves strings as well as objects: root any value you keep before anything that can collect, and read it back from the root afterwards. The captures are upvalues only. A binding the function reaches through global lookup is not a capture: a property of the global object, or a top-level `let` that another Script declared. A top-level `let` of the function's own Script can be one. A host that needs the globals can scan a compiled template's instructions (`Goccia.Instructions`) for the global operations. A lazily compiled function that has not run yet (its template's `Lazy` is set) has no instructions until its first call. `scripts/engine/closure-capture-test.pas` exercises the contract.
+
+```pascal
+for I := 0 to ClosureCaptureCount(F) - 1 do
+begin
+  V := ClosureCaptureValue(F, I);
+  if V = VHole then Continue;            // not initialised yet
+  KeepCopy(ClosureCaptureName(F, I), V); // the host's own copy, made before anything collects
+end;
+```
+
 ## Module Resolution
 
 `Resolver` is the run's import resolution (a `TModuleResolver`, normally a `TGocciaModuleResolver` from `Goccia.Modules.Resolver`); the engine does not own it. With none, imports resolve relative and absolute paths only, trying the extensions of `ModuleImportExtensions` (`Goccia.FileExtensions`), and a bare specifier is refused. A resolver of the host's own starts with no extensions:
@@ -592,7 +615,7 @@ path and leave `HasInstructionCount` false. Counter-enabled entries run in the i
 
 ### Memory Limit
 
-`MaxMemory` sets the thread's heap ceiling (`Goccia.Core` `HeapCeiling`, per thread). Without it the ceiling is half the physical memory, at most 8 GB, or 700 MB on a 32-bit build (`DefaultHeapCeiling`). A full collection that leaves the heap over the ceiling refuses at the next back edge or call with a catchable `RangeError` (`Allocation failed: GC heap size exceeds the configured memory limit`), so a script can drop what it holds and go on. When refusals keep coming without the script freeing memory, the run ends with `Aborted = gaMemoryLimit` and `ErrorText` says how much was live ([ADR 0185](adr/0185-g2-refuses-memory-at-the-next-safe-point.md)). `Memory` returns a `TGocciaMemoryStats`: live, peak and allocated bytes, the limit, and the number of collections.
+`MaxMemory` sets the thread's heap ceiling (`Goccia.Core` `HeapCeiling`, per thread). Without it the ceiling is half the physical memory, at most 8 GB, or 700 MB on a 32-bit build (`DefaultHeapCeiling`). A full collection that leaves the heap over the ceiling refuses at the next back edge or call with a catchable `RangeError` (`Allocation failed: GC heap size exceeds the configured memory limit`), so a script can drop what it holds and go on. When refusals keep coming without the script freeing memory, the run ends with `Aborted = gaMemoryLimit`: `ErrorText` says how much was live (`Live heap of N bytes exceeds the memory limit of M bytes`), or, when the refusals were of reservations, which request did not fit (`An allocation of N bytes does not fit under the memory limit of M bytes`) ([ADR 0185](adr/0185-g2-refuses-memory-at-the-next-safe-point.md), [ADR 0210](adr/0210-a-refused-reservation-counts-toward-the-memory-limits-end.md)). `Memory` returns a `TGocciaMemoryStats`: live, peak and allocated bytes, the limit, and the number of collections.
 
 ### Aborting a Run from Another Thread
 
