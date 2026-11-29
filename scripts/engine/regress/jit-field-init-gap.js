@@ -22,4 +22,5 @@ function caller(i) {
 }
 let n = 0;
 for (let i = 0; i < 300; i++) n += caller(i);
-console.log(n === (300 * 299) / 2 + 300 * 4 ? "ok" : "bad " + n);
+if (n !== (300 * 299) / 2 + 300 * 4) throw new Error("bad " + n);
+console.log("ok");
