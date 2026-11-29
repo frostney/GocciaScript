@@ -62,7 +62,8 @@ begin
   end;
 end;
 
-{ capture AName's value as text (ToStringV of a primitive; 'hole' for the TDZ) }
+{ capture AName's value as text that names its kind, so a value of another kind never compares equal: 'number 7',
+  'string d', 'hole' (the TDZ, VHole itself), 'undefined', 'other'; 'missing' when there is no such capture }
 function ValueOf(const F: TValue; const AName: UnicodeString): UnicodeString;
 var
   I: Integer;
@@ -76,10 +77,10 @@ begin
       // (exact: an integer prints as one, anything else as 'fraction', without locale formatting)
       if IsNumber(V) then
       begin
-        if NumOf(V) = Int(NumOf(V)) then Exit(IntToStr(Trunc(NumOf(V))));
-        Exit('fraction');
+        if NumOf(V) = Int(NumOf(V)) then Exit('number ' + IntToStr(Trunc(NumOf(V))));
+        Exit('number fraction');
       end;
-      if IsString(V) then Exit(StrToUnicode(StrOf(V)));
+      if IsString(V) then Exit('string ' + StrToUnicode(StrOf(V)));
       if V = VUndefined then Exit('undefined');
       Exit('other');
     end;
@@ -126,22 +127,22 @@ begin
   F := Global('arrow');
   Check(ScriptFunctionTemplate(F) <> nil, AWhere + ': an arrow is a script function');
   Check(Names(F) = 'later', AWhere + ': arrow captures ' + Names(F));
-  Check(ValueOf(F, 'later') = '1', AWhere + ': arrow later = ' + ValueOf(F, 'later'));
+  Check(ValueOf(F, 'later') = 'number 1', AWhere + ': arrow later = ' + ValueOf(F, 'later'));
   Check(ScriptFunctionSource(F, Src) and (Src = '(x) => later + x'), AWhere + ': arrow source ' + Src);
 
   F := Global('asyncArrow');
   Check(Names(F) = 'counter', AWhere + ': async arrow captures ' + Names(F));
-  Check(ValueOf(F, 'counter') = '10', AWhere + ': counter = ' + ValueOf(F, 'counter'));
+  Check(ValueOf(F, 'counter') = 'number 10', AWhere + ': counter = ' + ValueOf(F, 'counter'));
 
   // an upvalue of an upvalue: deep comes from two functions out
   F := Global('nested');
-  Check(ValueOf(F, 'deep') = 'd', AWhere + ': nested deep = ' + ValueOf(F, 'deep'));
-  Check(ValueOf(F, 'mid') = '5', AWhere + ': nested mid = ' + ValueOf(F, 'mid'));
-  Check(ValueOf(F, 'later') = '1', AWhere + ': nested later = ' + ValueOf(F, 'later'));
+  Check(ValueOf(F, 'deep') = 'string d', AWhere + ': nested deep = ' + ValueOf(F, 'deep'));
+  Check(ValueOf(F, 'mid') = 'number 5', AWhere + ': nested mid = ' + ValueOf(F, 'mid'));
+  Check(ValueOf(F, 'later') = 'number 1', AWhere + ': nested later = ' + ValueOf(F, 'later'));
 
   F := Global('method');
   Check(ScriptFunctionTemplate(F) <> nil, AWhere + ': a class method is a script function');
-  Check(ValueOf(F, 'later') = '1', AWhere + ': method later = ' + ValueOf(F, 'later'));
+  Check(ValueOf(F, 'later') = 'number 1', AWhere + ': method later = ' + ValueOf(F, 'later'));
 
   // a binding whose declaration never ran is a hole
   F := Global('tdz');
@@ -155,7 +156,8 @@ begin
   Order := Names(Lz);
   Check((ClosureCaptureCount(Lz) = 2) and ((Order = 'seen,later') or (Order = 'later,seen')),
     AWhere + ': lazy captures before the call ' + Order);
-  Check((ValueOf(Lz, 'seen') = '7') and (ValueOf(Lz, 'later') = '1'), AWhere + ': lazy values before the call ' +
+  Check((ValueOf(Lz, 'seen') = 'number 7') and (ValueOf(Lz, 'later') = 'number 1'),
+    AWhere + ': lazy values before the call ' +
     ValueOf(Lz, 'seen') + ' ' + ValueOf(Lz, 'later'));
   // reading the captures compiled nothing
   if not AFromArtifact then Check(T^.Lazy <> nil, AWhere + ': reading the captures compiled the lazy arrow');
@@ -167,7 +169,8 @@ begin
     Check(ScriptFunctionTemplate(RootAt(TempTop - 1))^.Lazy = nil, AWhere + ': lazy compiled at its call');
     Check(Names(RootAt(TempTop - 1)) = Order, AWhere + ': lazy captures after the call ' +
       Names(RootAt(TempTop - 1)) + ', before it ' + Order);
-    Check((ValueOf(RootAt(TempTop - 1), 'seen') = '7') and (ValueOf(RootAt(TempTop - 1), 'later') = '1'),
+    Check((ValueOf(RootAt(TempTop - 1), 'seen') = 'number 7') and
+      (ValueOf(RootAt(TempTop - 1), 'later') = 'number 1'),
       AWhere + ': lazy values after the call ' + ValueOf(RootAt(TempTop - 1), 'seen') + ' ' +
       ValueOf(RootAt(TempTop - 1), 'later'));
   finally
@@ -186,9 +189,9 @@ begin
   finally
     PopRoots(1);
   end;
-  Check(ValueOf(Global('arrow'), 'later') = '41', AWhere + ': arrow later after the write');
-  Check(ValueOf(Global('nested'), 'later') = '41', AWhere + ': nested later after the write');
-  Check(ValueOf(Global('asyncArrow'), 'counter') = '12', AWhere + ': counter after the write');
+  Check(ValueOf(Global('arrow'), 'later') = 'number 41', AWhere + ': arrow later after the write');
+  Check(ValueOf(Global('nested'), 'later') = 'number 41', AWhere + ': nested later after the write');
+  Check(ValueOf(Global('asyncArrow'), 'counter') = 'number 12', AWhere + ': counter after the write');
 
   // what is not a script function
   for Src in ['bound', 'plain', 'proxyFn'] do
