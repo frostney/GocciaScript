@@ -884,7 +884,9 @@ var R: TSnapReader; Base, NB, NR, NT, NC, I, J, K, N, Ix, RootNo, Cnt: Integer; 
                 if Ok and (KindOf(A^.Data[J]) <> ckUpval) then Ok := False;
             end;
             { the code reads a module's cell table (%modcells) as one without checking it, and the writer never
-              writes a table (its kind has no codec), so no closure that captures one restores }
+              writes a table (its kind has no codec), so no closure that captures one restores; nor does a closure of
+              a Script's or module's own code, which no value holds and whose %modcells is its caller's argument }
+            if Ok and PFuncTemplate(O^.Native)^.TopLevel then Ok := False;
             if Ok then
               for J := 0 to Min(High(PFuncTemplate(O^.Native)^.Upvals), High(PFuncTemplate(O^.Native)^.UpvalNames)) do
                 if Ok and (PFuncTemplate(O^.Native)^.UpvalNames[J] <> nil) and

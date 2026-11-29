@@ -117,9 +117,10 @@ with the reason; none is a fault.
   range, and a prototype must be `null` or an object.
 - **Kinds** — Only the object kinds the writer writes, and each object's internal values must fit its kind: a
   wrapper's primitive, a bound function's callable target and argument array, a closure's home object and at least as
-  many closed bindings as its code has and no binding of a module's cell table (`%modcells`, which its code trusts
-  and the writer never writes; `scripts/engine/module-cell-table-snapshot-test.pas` forges one), an array's elements
-  and, past them, a length up to 2^32 - 1.
+  many closed bindings as its code has, no binding of a module's cell table (`%modcells`, which its code trusts and the
+  writer never writes) and code that is not a Script's or module's own (whose `%modcells` is its caller's argument;
+  `scripts/engine/module-cell-table-snapshot-test.pas` forges both), an array's elements and, past them, a length up
+  to 2^32 - 1.
 - **Keys and attributes** — A symbol key must be a symbol, a key may not repeat on one object, and an accessor flag
   must come with an accessor pair.
 - **Chains** — A prototype chain or bound-target chain that loops is refused; ordinary objects cannot have such a

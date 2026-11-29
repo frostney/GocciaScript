@@ -2,8 +2,9 @@ program ModuleCellTableSnapshotTest;
 
 { A module's cell table (%modcells, okModCells) never travels in a heap snapshot (ADR 0218). An arrow in a module
   reads an import, so it captures the table: the host sees the capture as an object that is no array, the snapshot
-  writer refuses the arrow, and a snapshot whose arrow has the binding forged into an array holding an object, which
-  the arrow's code would read as a cell table, is refused by the reader in a fresh engine. Prints
+  writer refuses the arrow, and the reader in a fresh engine refuses two forged snapshots: one whose arrow has the
+  binding forged into an array holding an object, which the arrow's code would read as a cell table, and one whose
+  closure runs the module's own code, whose %modcells is whatever its caller passes. Prints
   "Module cell table snapshots: passed". }
 
 {$mode delphiunicode}{$H+}
@@ -14,6 +15,8 @@ uses
   Goccia.Core,
   Goccia.Embed,
   Goccia.HeapSnapshot,
+  Goccia.Instructions,
+  Goccia.Modules,
   Goccia.VM;
 
 const
@@ -26,6 +29,21 @@ begin
   if ACondition then Exit;
   WriteLn('FAIL: ', AMessage);
   Halt(1);
+end;
+
+{ the verdict of restoring Heap in a fresh engine set up as the module's was }
+function Restore(const AHeap: TGocciaHeapRoot; const AEntryPath: string; const ASource: UnicodeString;
+  out ADetail: UnicodeString): TGocciaHeapVerdict;
+var Dest: TGocciaEngine;
+begin
+  Dest := TGocciaEngine.Create;
+  try
+    Dest.SourceKind := gskModule;
+    Dest.HeapSnapshots := True;
+    Result := Dest.HeapSnapshotVerify(AHeap, AEntryPath, ASource, ADetail);
+  finally
+    Dest.Free;
+  end;
 end;
 
 procedure WriteText(const APath: string; const AText: UnicodeString);
@@ -43,10 +61,13 @@ end;
 var
   Dir, EntryPath: string;
   Source: UnicodeString;
-  Engine, Dest: TGocciaEngine;
+  Engine: TGocciaEngine;
   RunResult: TGocciaRunResult;
   Root, Fn, Capture: TValue;
-  Heap: TGocciaHeapRoot;
+  Heap, TopHeap: TGocciaHeapRoot;
+  ModPath: UnicodeString;
+  ModTpl, Tpl: PFuncTemplate;
+  ModHash: QWord;
   Refusal, Detail: UnicodeString;
   I, Slot: Integer;
   Forged: PObj;
@@ -95,21 +116,35 @@ begin
       PopRoots(2);
       Check(SnapshotWrite(Root, Heap.Data, Refusal), 'the forged snapshot was not written: ' + UTF8Encode(Refusal));
       Heap.Description := SnapshotDescribe(Root);
+
+      { the arrow's code forged into the entry module's own (a template with no upvalues, so the arrow's array
+        still holds enough) }
+      ModTpl := nil;
+      I := 0;
+      while ModuleTemplateAt(I, ModPath, Tpl, ModHash) do
+      begin
+        if ExpandFileName(string(ModPath)) = ExpandFileName(EntryPath) then ModTpl := Tpl;
+        Inc(I);
+      end;
+      Check((ModTpl <> nil) and ModTpl^.TopLevel, 'no top-level template for the entry module');
+      { describing can allocate: the root is read again from the global }
+      Check(GetV(GlobalObj, AtomOf('probeRoot'), Root) and GetV(Root, AtomOf('g'), Fn), 'no arrow g after forging');
+      ObjOf(Fn)^.Native := ModTpl;
+      Check(SnapshotWrite(Root, TopHeap.Data, Refusal), 'the module-code snapshot was not written: ' +
+        UTF8Encode(Refusal));
+      TopHeap.Description := SnapshotDescribe(Root);
     finally
       Engine.Free;
     end;
 
-    Dest := TGocciaEngine.Create;
-    try
-      Dest.SourceKind := gskModule;
-      Dest.HeapSnapshots := True;
-      Verdict := Dest.HeapSnapshotVerify(Heap, EntryPath, Source, Detail);
-      Check(Verdict = ghvRefused, Format('the reader did not refuse the forged binding (verdict %d: %s)',
-        [Ord(Verdict), UTF8Encode(Detail)]));
-      Check(Detail = 'the snapshot is malformed', 'the reader refused with ' + UTF8Encode(Detail));
-    finally
-      Dest.Free;
-    end;
+    Verdict := Restore(Heap, EntryPath, Source, Detail);
+    Check(Verdict = ghvRefused, Format('the reader did not refuse the forged binding (verdict %d: %s)',
+      [Ord(Verdict), UTF8Encode(Detail)]));
+    Check(Detail = 'the snapshot is malformed', 'the reader refused with ' + UTF8Encode(Detail));
+    Verdict := Restore(TopHeap, EntryPath, Source, Detail);
+    Check(Verdict = ghvRefused, Format('the reader did not refuse a closure of module code (verdict %d: %s)',
+      [Ord(Verdict), UTF8Encode(Detail)]));
+    Check(Detail = 'the snapshot is malformed', 'the reader refused with ' + UTF8Encode(Detail));
   finally
     DeleteFile(IncludeTrailingPathDelimiter(Dir) + 'lib.mjs');
     DeleteFile(EntryPath);

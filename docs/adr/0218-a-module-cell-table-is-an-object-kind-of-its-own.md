@@ -20,7 +20,8 @@ trusts. #2382 made `opModGet` in code from a file refuse a slot that is not a ce
 
 A heap snapshot reached the same assumption from the other side. A closure that reads an import captures the table,
 so the writer wrote it as an array of cells, and the reader restored any array a snapshot named in that binding. A
-snapshot with an array holding an object there restored, and the closure's code would read the object as a cell.
+snapshot with an array holding an object there restored, and the closure's code would read the object as a cell. A
+snapshot could also name a module's own code as a closure's, which a caller would run with any value as its table.
 
 Three ways to close it were weighed:
 
@@ -48,7 +49,8 @@ Johannes chose a value kind of its own (29 November 2026, "Agreed, let's go").
   `xor`.
 - **Heap snapshots never carry a table.** The writer has no codec for the kind, so a closure that reads an import
   refuses (`no snapshot codec for TGocciaModuleCellTable`, where it refused at restore before), and the reader refuses
-  a closure whose code captures `%modcells`, whatever value the snapshot gives that binding.
+  a closure whose code captures `%modcells`, whatever value the snapshot gives that binding. It also refuses a closure
+  of a Script's or module's own code, which no value holds and whose `%modcells` is its caller's argument.
 
 ## Consequences
 
@@ -59,7 +61,7 @@ Johannes chose a value kind of its own (29 November 2026, "Agreed, let's go").
 - `structuredClone` refuses the table, as it refuses other engine objects; `String(table)` throws as for any object
   with a null prototype.
 - A snapshot of a closure that reads an import refuses when it is written rather than when it is restored.
-  `scripts/engine/module-cell-table-snapshot-test.pas` checks that, and that a forged binding refuses at restore.
+  `scripts/engine/module-cell-table-snapshot-test.pas` checks that, and that both forgeries refuse at restore.
 - An import read costs the untag more: one instruction per read in the baseline JIT, three in FastLoop. On #1634's
   repro (2M calls of an imported `const` arrow, callgrind, prod build) a top-level loop goes from 658.72M to 660.72M
   instructions (+0.30%) with the JIT and from 1,695.98M to 1,701.98M (+0.35%) without it; the loop inside a function
