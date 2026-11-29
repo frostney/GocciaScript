@@ -388,6 +388,15 @@ jobs:
           esac
           ./build.pas --prod testrunner
 
+      # For the heap-verification step of the JavaScript suite job below:
+      # GocciaTestRunner does not read GOCCIA_NURSERY_KB, the engine does.
+      - name: Build the engine (i386-win32)
+        if: matrix.target == 'i386-win32'
+        env:
+          FPC_TARGET_CPU: ${{ matrix.cpu }}
+          FPC_TARGET_OS: ${{ matrix.os }}
+        run: ./build.pas --prod engine
+
       # As the engine job's step, for this target: i386-win32 builds at -O1,
       # where a local in memory loses its masked test too. The scanner reads
       # x86 code only.
@@ -404,7 +413,9 @@ jobs:
           name: engine-${{ matrix.target }}
           if-no-files-found: error
           retention-days: 7
-          path: build/GocciaTestRunner*
+          path: |
+            build/GocciaTestRunner*
+            build/engine/goccia.exe
 
   platform-test:
     name: JavaScript suite (${{ matrix.target }})
@@ -467,6 +478,14 @@ jobs:
       - name: Build FFI fixture library (Windows 64-bit)
         if: matrix.target == 'x86_64-win64'
         run: gcc -shared -o fixtures/ffi/libfixture.dll fixtures/ffi/fixture.c
+
+      - name: Realm setup under a 16 KB nursery with heap verification (i386-win32)
+        # Linux's GC stress runs never see what i386 does differently, such as the order it evaluates a call's
+        # arguments in: a root read before an allocating argument went stale there (#2311).
+        if: matrix.target == 'i386-win32'
+        env:
+          GOCCIA_NURSERY_KB: "16"
+        run: build/engine/goccia.exe --gc-verify --unsafe-shadowrealm scripts/engine/regress/realm-setup-moves.js
 
       - name: Run all JavaScript tests
         # --timeout=120s: these runners are several times slower than the Linux ones (the bytecode-limits
