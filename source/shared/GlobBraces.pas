@@ -1,0 +1,150 @@
+unit GlobBraces;
+
+{ Brace expansion of a glob pattern, as minimatch and Node's fs.globSync do
+  it: "a{b,c}d" stands for "abd" and "acd", nested sets expand from the
+  outermost in, and a brace that is never closed, or has no comma directly
+  inside it, is literal. The sandbox's fs.globSync (SandboxGlob) and the
+  test262 runner's --filter expand through it. }
+
+{$I Shared.inc}
+
+interface
+
+uses
+  SysUtils;
+
+type
+  { An expansion past its caller's limits; the message names the limit. }
+  EGlobBraceLimit = class(Exception);
+
+  { Called once per expansion step, so the caller can enforce its time and
+    instruction limits. }
+  TGlobBraceProgress = procedure of object;
+
+  { One or more patterns' expansion. Results[0..Count - 1] are the
+    alternatives in order. TotalLength, the characters of every alternative
+    so far, is shared by every pattern expanded into the record, and
+    MaxTotalLength caps it; MaxAlternatives caps Count. }
+  TGlobBraceExpansion = record
+    Results: TStringArray;
+    Count: Integer;
+    TotalLength: Int64;
+    MaxAlternatives: Integer;
+    MaxTotalLength: Int64;
+    Progress: TGlobBraceProgress;
+  end;
+
+{ Appends APattern's alternatives to AExpansion. Raises EGlobBraceLimit when
+  they pass its MaxAlternatives or MaxTotalLength. }
+procedure ExpandGlobBraces(const APattern: string;
+  var AExpansion: TGlobBraceExpansion);
+
+{ APattern's alternatives, a pattern without a brace set being its own one. }
+function GlobBraceAlternatives(const APattern: string;
+  const AMaxAlternatives: Integer;
+  const AMaxTotalLength: Int64): TStringArray;
+
+implementation
+
+procedure ExpandGlobBraces(const APattern: string;
+  var AExpansion: TGlobBraceExpansion);
+var
+  Closing: array of Integer;
+  HasComma: array of Boolean;
+  Stack: array of Integer;
+  Bounds: array of Integer;
+  StackCount, Index, OpenIndex, Part: Integer;
+  Prefix, Suffix: string;
+begin
+  if Assigned(AExpansion.Progress) then
+    AExpansion.Progress;
+  { Pair every brace in one pass: Closing[i] is the index of the brace that
+    closes the one at i (0 when nothing does), HasComma[i] whether a comma
+    sits directly inside it. }
+  Closing := nil;
+  HasComma := nil;
+  Stack := nil;
+  SetLength(Closing, Length(APattern) + 1);
+  SetLength(HasComma, Length(APattern) + 1);
+  SetLength(Stack, Length(APattern) + 1);
+  StackCount := 0;
+  for Index := 1 to Length(APattern) do
+    case APattern[Index] of
+      '{':
+        begin
+          Stack[StackCount] := Index;
+          Inc(StackCount);
+        end;
+      ',':
+        if StackCount > 0 then
+          HasComma[Stack[StackCount - 1]] := True;
+      '}':
+        if StackCount > 0 then
+        begin
+          Dec(StackCount);
+          Closing[Stack[StackCount]] := Index;
+        end;
+    end;
+
+  // The first closed brace with a comma directly inside expands; a brace
+  // that is never closed, or has no comma, is literal.
+  for OpenIndex := 1 to Length(APattern) do
+  begin
+    if (APattern[OpenIndex] <> '{') or (Closing[OpenIndex] = 0) or
+       not HasComma[OpenIndex] then
+      Continue;
+    Bounds := nil;
+    SetLength(Bounds, 1);
+    Bounds[0] := OpenIndex;
+    StackCount := 0;
+    for Index := OpenIndex + 1 to Closing[OpenIndex] - 1 do
+      case APattern[Index] of
+        '{':
+          Inc(StackCount);
+        '}':
+          Dec(StackCount);
+        ',':
+          if StackCount = 0 then
+          begin
+            SetLength(Bounds, Length(Bounds) + 1);
+            Bounds[High(Bounds)] := Index;
+          end;
+      end;
+    SetLength(Bounds, Length(Bounds) + 1);
+    Bounds[High(Bounds)] := Closing[OpenIndex];
+    Prefix := Copy(APattern, 1, OpenIndex - 1);
+    Suffix := Copy(APattern, Closing[OpenIndex] + 1, MaxInt);
+    for Part := 0 to Length(Bounds) - 2 do
+      ExpandGlobBraces(Prefix + Copy(APattern, Bounds[Part] + 1,
+        Bounds[Part + 1] - Bounds[Part] - 1) + Suffix, AExpansion);
+    Exit;
+  end;
+  if AExpansion.Count >= AExpansion.MaxAlternatives then
+    raise EGlobBraceLimit.CreateFmt(
+      'glob pattern expands to more than %d alternatives',
+      [AExpansion.MaxAlternatives]);
+  Inc(AExpansion.TotalLength, Length(APattern));
+  if AExpansion.TotalLength > AExpansion.MaxTotalLength then
+    raise EGlobBraceLimit.CreateFmt(
+      'glob patterns expand to more than %d characters',
+      [AExpansion.MaxTotalLength]);
+  if AExpansion.Count >= Length(AExpansion.Results) then
+    SetLength(AExpansion.Results, AExpansion.Count * 2 + 4);
+  AExpansion.Results[AExpansion.Count] := APattern;
+  Inc(AExpansion.Count);
+end;
+
+function GlobBraceAlternatives(const APattern: string;
+  const AMaxAlternatives: Integer;
+  const AMaxTotalLength: Int64): TStringArray;
+var
+  Expansion: TGlobBraceExpansion;
+begin
+  Expansion := Default(TGlobBraceExpansion);
+  Expansion.MaxAlternatives := AMaxAlternatives;
+  Expansion.MaxTotalLength := AMaxTotalLength;
+  ExpandGlobBraces(APattern, Expansion);
+  Result := Copy(Expansion.Results, 0, Expansion.Count);
+end;
+
+end.

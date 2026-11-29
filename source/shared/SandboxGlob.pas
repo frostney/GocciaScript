@@ -13,6 +13,7 @@ interface
 uses
   SysUtils,
 
+  GlobBraces,
   SandboxVirtualFileSystem;
 
 const
@@ -59,7 +60,7 @@ type
 
   { Called once for every entry a walk visits, so the caller can enforce its
     time and instruction limits. }
-  TSandboxGlobProgress = procedure of object;
+  TSandboxGlobProgress = TGlobBraceProgress;
 
   TSandboxSearchFile = record
     Path: string;
@@ -102,109 +103,6 @@ const
   CURRENT_DIRECTORY_SEGMENT = '.';
   PARENT_DIRECTORY_SEGMENT = '..';
   GLOBSTAR_SEGMENT = '**';
-
-{ Brace expansion }
-
-type
-  TSandboxGlobExpansion = record
-    Results: TStringArray;
-    Count: Integer;
-    TotalLength: Int64;
-    Progress: TSandboxGlobProgress;
-  end;
-
-procedure RaiseExpandedTooLong;
-begin
-  raise ESandboxGlobError.CreateFmt(
-    'glob patterns expand to more than %d characters',
-    [MAX_SANDBOX_GLOB_EXPANDED_LENGTH]);
-end;
-
-procedure ExpandBraces(const APattern: string;
-  var AExpansion: TSandboxGlobExpansion);
-var
-  Closing: array of Integer;
-  HasComma: array of Boolean;
-  Stack: array of Integer;
-  Bounds: array of Integer;
-  StackCount, Index, OpenIndex, Part: Integer;
-  Prefix, Suffix: string;
-begin
-  if Assigned(AExpansion.Progress) then
-    AExpansion.Progress;
-  { Pair every brace in one pass: Closing[i] is the index of the brace that
-    closes the one at i (0 when nothing does), HasComma[i] whether a comma
-    sits directly inside it. }
-  Closing := nil;
-  HasComma := nil;
-  Stack := nil;
-  SetLength(Closing, Length(APattern) + 1);
-  SetLength(HasComma, Length(APattern) + 1);
-  SetLength(Stack, Length(APattern) + 1);
-  StackCount := 0;
-  for Index := 1 to Length(APattern) do
-    case APattern[Index] of
-      '{':
-        begin
-          Stack[StackCount] := Index;
-          Inc(StackCount);
-        end;
-      ',':
-        if StackCount > 0 then
-          HasComma[Stack[StackCount - 1]] := True;
-      '}':
-        if StackCount > 0 then
-        begin
-          Dec(StackCount);
-          Closing[Stack[StackCount]] := Index;
-        end;
-    end;
-
-  // The first closed brace with a comma directly inside expands; a brace
-  // that is never closed, or has no comma, is literal.
-  for OpenIndex := 1 to Length(APattern) do
-  begin
-    if (APattern[OpenIndex] <> '{') or (Closing[OpenIndex] = 0) or
-       not HasComma[OpenIndex] then
-      Continue;
-    Bounds := nil;
-    SetLength(Bounds, 1);
-    Bounds[0] := OpenIndex;
-    StackCount := 0;
-    for Index := OpenIndex + 1 to Closing[OpenIndex] - 1 do
-      case APattern[Index] of
-        '{':
-          Inc(StackCount);
-        '}':
-          Dec(StackCount);
-        ',':
-          if StackCount = 0 then
-          begin
-            SetLength(Bounds, Length(Bounds) + 1);
-            Bounds[High(Bounds)] := Index;
-          end;
-      end;
-    SetLength(Bounds, Length(Bounds) + 1);
-    Bounds[High(Bounds)] := Closing[OpenIndex];
-    Prefix := Copy(APattern, 1, OpenIndex - 1);
-    Suffix := Copy(APattern, Closing[OpenIndex] + 1, MaxInt);
-    for Part := 0 to Length(Bounds) - 2 do
-      ExpandBraces(Prefix + Copy(APattern, Bounds[Part] + 1,
-        Bounds[Part + 1] - Bounds[Part] - 1) + Suffix, AExpansion);
-    Exit;
-  end;
-  if AExpansion.Count >= MAX_SANDBOX_GLOB_ALTERNATIVES then
-    raise ESandboxGlobError.CreateFmt(
-      'glob pattern expands to more than %d alternatives',
-      [MAX_SANDBOX_GLOB_ALTERNATIVES]);
-  Inc(AExpansion.TotalLength, Length(APattern));
-  if AExpansion.TotalLength > MAX_SANDBOX_GLOB_EXPANDED_LENGTH then
-    RaiseExpandedTooLong;
-  if AExpansion.Count >= Length(AExpansion.Results) then
-    SetLength(AExpansion.Results, AExpansion.Count * 2 + 4);
-  AExpansion.Results[AExpansion.Count] := APattern;
-  Inc(AExpansion.Count);
-end;
 
 { Compilation }
 
@@ -352,7 +250,7 @@ end;
 function CompileSandboxGlobs(const APatterns: array of string;
   const AProgress: TSandboxGlobProgress): TSandboxGlobPatternArray;
 var
-  Expansion: TSandboxGlobExpansion;
+  Expansion: TGlobBraceExpansion;
   PatternIndex, Index, Count: Integer;
   RawLength: Int64;
   Compiled: TSandboxGlobPattern;
@@ -362,8 +260,12 @@ begin
   for PatternIndex := 0 to High(APatterns) do
     Inc(RawLength, Length(APatterns[PatternIndex]));
   if RawLength > MAX_SANDBOX_GLOB_EXPANDED_LENGTH then
-    RaiseExpandedTooLong;
-  Expansion := Default(TSandboxGlobExpansion);
+    raise ESandboxGlobError.CreateFmt(
+      'glob patterns expand to more than %d characters',
+      [MAX_SANDBOX_GLOB_EXPANDED_LENGTH]);
+  Expansion := Default(TGlobBraceExpansion);
+  Expansion.MaxAlternatives := MAX_SANDBOX_GLOB_ALTERNATIVES;
+  Expansion.MaxTotalLength := MAX_SANDBOX_GLOB_EXPANDED_LENGTH;
   Expansion.Progress := AProgress;
   Count := 0;
   for PatternIndex := 0 to High(APatterns) do
@@ -372,8 +274,13 @@ begin
       the call. }
     Expansion.Results := nil;
     Expansion.Count := 0;
-    ExpandBraces(StringReplace(APatterns[PatternIndex],
-      ALTERNATE_PATH_SEPARATOR, PATH_SEPARATOR, [rfReplaceAll]), Expansion);
+    try
+      ExpandGlobBraces(StringReplace(APatterns[PatternIndex],
+        ALTERNATE_PATH_SEPARATOR, PATH_SEPARATOR, [rfReplaceAll]), Expansion);
+    except
+      on E: EGlobBraceLimit do
+        raise ESandboxGlobError.Create(E.Message);
+    end;
     for Index := 0 to Expansion.Count - 1 do
     begin
       if Assigned(AProgress) then

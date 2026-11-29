@@ -18,6 +18,7 @@ uses
   CLI.Options,
   CLI.Units,
   FileUtils,
+  GlobBraces,
   TextSemantics,
   TimingUtils,
 
@@ -47,6 +48,9 @@ const
   { Every top-level test262 category. annexB is part of the conformance
     target (ADR 0177), so it runs and counts like the others. }
   DEFAULT_CATEGORIES = 'annexB,built-ins,harness,intl402,language,staging';
+  { What one --filter's brace sets may expand to, as fs.globSync allows }
+  MAX_FILTER_ALTERNATIVES = 1024;
+  MAX_FILTER_EXPANDED_LENGTH = 65536;
   DEFAULT_JOBS = 4;
   DEFAULT_TIMEOUT_MS = 20000;
   DEFAULT_MAX_MEMORY_BYTES = Int64(2) * 1024 * 1024 * 1024;
@@ -122,7 +126,10 @@ type
     SuiteDir: string;
     OutputPath: string;
     ProfileDir: string;
-    Filter: string;
+    { Each --filter as given, and their brace sets expanded: a test is
+      selected when its ID matches one of FilterPatterns. }
+    Filters: array of string;
+    FilterPatterns: array of string;
     Categories: string;
     Jobs: Integer;
     MaxTests: Integer;
@@ -462,7 +469,8 @@ begin
   WriteLn('  --profile-dir=DIR            Per-test VM profile directory');
   WriteLn('  --profile-mode=MODE          opcodes, functions, or all');
   WriteLn('  --categories=LIST            Comma-separated top-level categories');
-  WriteLn('  --filter=GLOB                Test ID glob');
+  WriteLn('  --filter=GLOB                Test ID glob: * within a directory, ** across them,');
+  WriteLn('                               ? one character, {a,b} either; repeat to add more');
   WriteLn('  --max-tests=N                Cap before sharding (0 = unlimited)');
   WriteLn('  --jobs=N                     Concurrent native workers (default: 4)');
   WriteLn('  --timeout=DURATION           Per-test cooperative timeout: 500ms, 20s, 2m, or plain milliseconds');
@@ -520,6 +528,30 @@ var
         ' requires a positive integer, got: ' + ARaw);
   end;
 
+  { A --filter adds to the ones before it, its brace sets expanded }
+  procedure AddFilter(const APattern: string);
+  var
+    Alternatives: TStringArray;
+    K: Integer;
+  begin
+    try
+      Alternatives := GlobBraceAlternatives(APattern,
+        MAX_FILTER_ALTERNATIVES, MAX_FILTER_EXPANDED_LENGTH);
+    except
+      on E: EGlobBraceLimit do
+        raise TParseError.Create('Invalid value for --filter: ' + APattern +
+          ' (' + E.Message + ')');
+    end;
+    SetLength(FOptions.Filters, Length(FOptions.Filters) + 1);
+    FOptions.Filters[High(FOptions.Filters)] := APattern;
+    for K := 0 to High(Alternatives) do
+    begin
+      SetLength(FOptions.FilterPatterns, Length(FOptions.FilterPatterns) + 1);
+      FOptions.FilterPatterns[High(FOptions.FilterPatterns)] :=
+        Alternatives[K];
+    end;
+  end;
+
 begin
   I := 1;
   while I <= ParamCount do
@@ -575,7 +607,7 @@ begin
         StartsStr('--profile-dir=', Argument) then
       FOptions.ProfileDir := ExpandFileName(ArgumentValue('--profile-dir'))
     else if (Argument = '--filter') or StartsStr('--filter=', Argument) then
-      FOptions.Filter := ArgumentValue('--filter')
+      AddFilter(ArgumentValue('--filter'))
     else if (Argument = '--categories') or
         StartsStr('--categories=', Argument) then
       FOptions.Categories := ArgumentValue('--categories')
@@ -714,16 +746,21 @@ function TTest262App.MatchesFilter(const AId: string): Boolean;
   end;
 
 var
-  SeparatorIndex: Integer;
+  PatternIndex, SeparatorIndex: Integer;
+  Pattern: string;
 begin
-  if FOptions.Filter = '' then
+  if Length(FOptions.FilterPatterns) = 0 then
     Exit(True);
-  if MatchFrom(AId, FOptions.Filter, 1, 1) then
-    Exit(True);
-  for SeparatorIndex := 1 to Length(AId) do
-    if (AId[SeparatorIndex] = '/') and
-       MatchFrom(AId, FOptions.Filter, SeparatorIndex + 1, 1) then
+  for PatternIndex := 0 to High(FOptions.FilterPatterns) do
+  begin
+    Pattern := FOptions.FilterPatterns[PatternIndex];
+    if MatchFrom(AId, Pattern, 1, 1) then
       Exit(True);
+    for SeparatorIndex := 1 to Length(AId) do
+      if (AId[SeparatorIndex] = '/') and
+         MatchFrom(AId, Pattern, SeparatorIndex + 1, 1) then
+        Exit(True);
+  end;
   Result := False;
 end;
 
@@ -1948,12 +1985,17 @@ begin
 end;
 
 function TTest262App.Run: Integer;
+var
+  I: Integer;
+  Joined: string;
 begin
   ParseArguments;
   if FOptions.HostEval then
     Exit(RunHostEval);
   WriteLn('Suite:         ', FOptions.SuiteDir);
   WriteLn('Categories:    ', FOptions.Categories);
+  for I := 0 to High(FOptions.Filters) do
+    WriteLn('Filter:        ', FOptions.Filters[I]);
   WriteLn('Jobs:          ', FOptions.Jobs);
   WriteLn('Timeout:       ', FOptions.TimeoutMs, 'ms');
   if FOptions.ShardCount > 0 then
@@ -1961,6 +2003,22 @@ begin
       FOptions.ShardCount);
   Discover;
   WriteLn('Discovered ', FTotalDiscovered, ' test files.');
+  { A selection of nothing is a mistyped filter or category, not a run that
+    passed: no report says it ran anything. }
+  if FTotalDiscovered = 0 then
+  begin
+    if Length(FOptions.Filters) > 0 then
+    begin
+      Joined := FOptions.Filters[0];
+      for I := 1 to High(FOptions.Filters) do
+        Joined := Joined + ' or ' + FOptions.Filters[I];
+      WriteLn(ErrOutput, 'Error: no test file in ', FOptions.Categories,
+        ' matches --filter ', Joined);
+    end
+    else
+      WriteLn(ErrOutput, 'Error: no test file in ', FOptions.Categories);
+    Exit(1);
+  end;
   if FOptions.ShardCount > 0 then
     WriteLn('Selected ', FCases.Count, ' runs for this shard.')
   else

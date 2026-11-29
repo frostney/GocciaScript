@@ -1162,6 +1162,59 @@ await section("test262 runner: annexB runs by default and $262 leaves a test's t
   }
 });
 
+await section("test262 runner: --filter takes brace sets and repeats, and a selection of nothing fails...", async () => {
+  const tmp = makeTmp();
+  try {
+    const suite = join(tmp, "suite");
+    mkdirSync(join(suite, "harness"), { recursive: true });
+    writeFileSync(join(suite, "harness", "sta.js"), "");
+    writeFileSync(join(suite, "harness", "assert.js"), "");
+    for (const id of ["built-ins/RegExp/a.js", "built-ins/RegExp/sub/b.js", "built-ins/Array/c.js", "language/literals/regexp/d.js"]) {
+      mkdirSync(dirname(join(suite, "test", id)), { recursive: true });
+      writeFileSync(join(suite, "test", id), "1;\n");
+    }
+    const runWith = (args: string[]) => {
+      const out = join(tmp, "report.json");
+      rmSync(out, { force: true });
+      const proc = Bun.spawnSync(
+        [TEST262RUNNER, "--suite-dir", suite, "--categories", "built-ins,language", "--jobs=1", "--output", out, ...args],
+        { stdout: "pipe", stderr: "pipe", timeout: 30_000 },
+      );
+      const ids = existsSync(out)
+        ? [...test262RunsByFile(JSON.parse(readFileSync(out, "utf8"))).keys()].sort()
+        : null;
+      return { proc, ids };
+    };
+    const regexp = ["built-ins/RegExp/a.js", "built-ins/RegExp/sub/b.js", "language/literals/regexp/d.js"];
+    for (const args of [
+      ["--filter", "{built-ins/RegExp/**,language/literals/regexp/**}"],
+      ["--filter=built-ins/RegExp/**", "--filter", "language/literals/regexp/**"],
+      ["--filter", "{built-ins/RegExp,language/literals/regexp}/**"],
+    ]) {
+      const { proc, ids } = runWith(args);
+      if (proc.exitCode !== 0 || JSON.stringify(ids) !== JSON.stringify(regexp))
+        throw new Error(`${args.join(" ")} should select ${JSON.stringify(regexp)}, got exit ${proc.exitCode} and ${JSON.stringify(ids)}: ${proc.stderr.toString()}`);
+    }
+    for (const [args, message] of [
+      [["--filter", "built-ins/Nope/**"], "no test file in built-ins,language matches --filter built-ins/Nope/**"],
+      [["--filter", "{built-ins/Nope/**,x/**}", "--filter", "y.js"], "matches --filter {built-ins/Nope/**,x/**} or y.js"],
+      [["--filter", "{built-ins/RegExp/**"], "matches --filter {built-ins/RegExp/**"],
+    ] as [string[], string][]) {
+      const { proc, ids } = runWith(args);
+      if (proc.exitCode !== 1 || !proc.stderr.toString().includes(message) || ids !== null)
+        throw new Error(`${args.join(" ")} selects nothing and should fail with "${message}" and no report, got exit ${proc.exitCode}, report ${JSON.stringify(ids)}: ${proc.stderr.toString()}`);
+    }
+    const empty = Bun.spawnSync(
+      [TEST262RUNNER, "--suite-dir", suite, "--categories", "intl402", "--jobs=1"],
+      { stdout: "pipe", stderr: "pipe", timeout: 30_000 },
+    );
+    if (empty.exitCode !== 1 || !empty.stderr.toString().includes("no test file in intl402"))
+      throw new Error(`a category with no test files should fail, got exit ${empty.exitCode}: ${empty.stderr.toString()}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
 await section("test262 runner: engine timeout is classified as TIMEOUT...", async () => {
   const tmp = makeTmp();
   try {

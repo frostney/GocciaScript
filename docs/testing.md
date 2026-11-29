@@ -789,7 +789,13 @@ Each workflow reuses a fixed branch (`chore/<suite>-bump`), so an unmerged PR is
 ```
 
 The native runner accepts an existing checkout via `--suite-dir`; CI checks out
-the SHA pinned in `scripts/test262-suite-sha.txt`. Run
+the SHA pinned in `scripts/test262-suite-sha.txt`. `--filter` is a glob over
+test IDs (paths under `test/`): `*` stays within one directory, `**` crosses
+directories, `?` matches one character, and a brace set `{a,b}` takes either alternative, so
+`--filter='{built-ins/RegExp/**,language/literals/regexp/**}'` selects both
+trees. Repeating `--filter` adds to the selection. A run whose filter and
+categories select no test file exits 1 with an error instead of reporting an
+empty run. Run
 `./build/GocciaTest262Runner --help` for execution options including
 `--categories`, `--max-tests`, `--jobs`,
 `--timeout` (a duration such as `20s`), and `--max-memory` (a size such as `512MiB`). The TypeScript utility handles only
