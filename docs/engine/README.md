@@ -391,7 +391,8 @@ checks every operand of every instruction, the jump targets, a terminator at the
 depth at each instruction, the prologue and direct eval descriptions. It refuses instructions the compiler never
 emits, and makes every suspension keep all its registers. What the code cannot show, a register holding the
 array, object, closure, private name or module cell table an instruction trusts it to hold, is checked at run
-time in code read from a file (`TFuncTemplate.Loaded`): `Execute` checks it, FastLoop and the baseline JIT hand
+time in code read from a file (`TFuncTemplate.Loaded`), an import's read also that its entry is a cell or holds
+none yet: `Execute` checks it, FastLoop and the baseline JIT hand
 those instructions to `Execute`, and the optimizing tier leaves such templates alone. An async function's
 promise register is checked each time the function resumes, and a function whose promise is gone is not resumed. A class field's definition
 (`opDefField`) is checked in every tier instead: FastLoop and the baseline JIT test that the receiver is an object
