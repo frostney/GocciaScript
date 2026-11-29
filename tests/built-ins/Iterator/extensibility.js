@@ -77,6 +77,15 @@ describe.each(kinds)("%s iterator", (_, make, values) => {
     expect(Object.isExtensible(partly)).toBe(false);
   });
 
+  test("an iterator with an index property, made non-extensible", () => {
+    const it = make();
+    it[0] = "own";
+    Object.preventExtensions(it);
+    expect(it[0]).toBe("own");
+    expect(forOf(it).map(normalize)).toEqual(values);
+    expect(Object.isExtensible(it)).toBe(false);
+  });
+
   test("Object.freeze and Object.seal hold while it runs", () => {
     const frozen = Object.freeze(make());
     expect(Object.isFrozen(frozen)).toBe(true);
