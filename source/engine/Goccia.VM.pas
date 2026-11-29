@@ -2715,7 +2715,8 @@ begin
 end;
 
 threadvar
-  { the global lexical bindings the host injected }
+  { the global lexical bindings the host injected into the thread's engine, as their key atoms: they go with that
+    engine's heap, so VMDone empties the list }
   InjectedGLex: array of PStr;
 
 function InjectGlobalBinding(const Name: UnicodeString; V: TValue): Boolean;
@@ -11964,6 +11965,7 @@ begin
   PreludePrivCount := 0; PreludePriv := nil;
   RealmValSlots := nil; RealmPtrSlots := nil; RealmIntSlots := nil;
   GLexCells := nil; GLexNames := nil; GLexConst := nil; GLexHash := nil; GLexCount := 0;
+  InjectedGLex := nil;
   GVarHash := nil; GVarCount := 0;
   GLexTypes := nil; GTypeKeys := nil; GTypeCodes := nil; GTypeRealms := nil; GTypeCount := 0;
 end;
