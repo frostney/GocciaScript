@@ -235,8 +235,10 @@ begin
   begin
     U8(Ord(T^.Upvals[I].FromParentLocal));
     I32(T^.Upvals[I].Index);
-    { the captured binding's name (ClosureCaptureName) }
-    if I <= High(T^.UpvalNames) then Str(T^.UpvalNames[I]) else Str(nil);
+    { the captured binding's name (ClosureCaptureName): every upvalue has one (the compiler pairs them) }
+    if (I > High(T^.UpvalNames)) or (T^.UpvalNames[I] = nil) or (T^.UpvalNames[I]^.Len = 0) then
+      raise EGocciaArtifact.Create('an upvalue without the name of the binding it captures');
+    Str(T^.UpvalNames[I]);
   end;
   { code: a tagged template's site relative to the file's first }
   I32(T^.CodeLen); I32(T^.EntryPC);
@@ -537,7 +539,7 @@ begin
     T^.Upvals[I].FromParentLocal := B = 1;
     T^.Upvals[I].Index := R.I32;
     T^.UpvalNames[I] := R.Str;
-    if T^.UpvalNames[I] = nil then Fail('invalid upvalue name in bytecode file');
+    if (T^.UpvalNames[I] = nil) or (T^.UpvalNames[I]^.Len = 0) then Fail('invalid upvalue name in bytecode file');
   end;
   T^.CodeLen := R.Count(8);
   T^.EntryPC := R.I32;

@@ -73,7 +73,12 @@ begin
     begin
       V := ClosureCaptureValue(F, I);
       if V = VHole then Exit('hole');
-      if IsNumber(V) then Exit(IntToStr(Round(NumOf(V))));
+      // (exact: an integer prints as one, anything else as 'fraction', without locale formatting)
+      if IsNumber(V) then
+      begin
+        if NumOf(V) = Int(NumOf(V)) then Exit(IntToStr(Trunc(NumOf(V))));
+        Exit('fraction');
+      end;
       if IsString(V) then Exit(StrToUnicode(StrOf(V)));
       if V = VUndefined then Exit('undefined');
       Exit('other');
@@ -115,7 +120,7 @@ var
   F, Lz: TValue;
   Src: UnicodeString;
   T: PFuncTemplate;
-  WasLazy: Boolean;
+  Order: UnicodeString;
   R: TValue;
 begin
   F := Global('arrow');
@@ -142,21 +147,26 @@ begin
   F := Global('tdz');
   Check(ValueOf(F, 'notYet') = 'hole', AWhere + ': tdz notYet = ' + ValueOf(F, 'notYet'));
 
-  // a function not called yet, then called: the same names and values
+  // a function not called yet, then called: the same names, in the same order, and values. A bytecode file has its
+  // own compilation's order, so only the set of names is checked there; the source run's order is its template's
   Lz := Global('lazy');
   T := ScriptFunctionTemplate(Lz);
-  WasLazy := T^.Lazy <> nil;
-  if not AFromArtifact then Check(WasLazy, AWhere + ': the lazy arrow was compiled before its first call');
-  Check(Names(Lz) = 'seen,later', AWhere + ': lazy captures before the call ' + Names(Lz));
-  Check(ValueOf(Lz, 'seen') = '7', AWhere + ': lazy seen = ' + ValueOf(Lz, 'seen'));
+  if not AFromArtifact then Check(T^.Lazy <> nil, AWhere + ': the lazy arrow was compiled before its first call');
+  Order := Names(Lz);
+  Check((ClosureCaptureCount(Lz) = 2) and ((Order = 'seen,later') or (Order = 'later,seen')),
+    AWhere + ': lazy captures before the call ' + Order);
+  Check((ValueOf(Lz, 'seen') = '7') and (ValueOf(Lz, 'later') = '1'), AWhere + ': lazy values before the call ' +
+    ValueOf(Lz, 'seen') + ' ' + ValueOf(Lz, 'later'));
+  // reading the captures compiled nothing
+  if not AFromArtifact then Check(T^.Lazy <> nil, AWhere + ': reading the captures compiled the lazy arrow');
   PushRoot(Lz);
   try
     R := VUndefined;
     Check(CallValue(RootAt(TempTop - 1), VUndefined, nil, 0, R), AWhere + ': lazy call');
     Check(IsNumber(R) and (NumOf(R) = 8), AWhere + ': lazy did not return 8');
     Check(ScriptFunctionTemplate(RootAt(TempTop - 1))^.Lazy = nil, AWhere + ': lazy compiled at its call');
-    Check(Names(RootAt(TempTop - 1)) = 'seen,later', AWhere + ': lazy captures after the call ' +
-      Names(RootAt(TempTop - 1)));
+    Check(Names(RootAt(TempTop - 1)) = Order, AWhere + ': lazy captures after the call ' +
+      Names(RootAt(TempTop - 1)) + ', before it ' + Order);
     Check((ValueOf(RootAt(TempTop - 1), 'seen') = '7') and (ValueOf(RootAt(TempTop - 1), 'later') = '1'),
       AWhere + ': lazy values after the call ' + ValueOf(RootAt(TempTop - 1), 'seen') + ' ' +
       ValueOf(RootAt(TempTop - 1), 'later'));

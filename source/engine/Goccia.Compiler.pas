@@ -1651,10 +1651,10 @@ end;
 procedure KeepUpvalNames(T: PFuncTemplate; F: TFuncState);
 var I: Integer;
 begin
+  if Length(F.UpvalNames) <> Length(T^.Upvals) then
+    raise Exception.CreateFmt('internal: %d upvalue names for %d upvalues', [Length(F.UpvalNames), Length(T^.Upvals)]);
   SetLength(T^.UpvalNames, Length(T^.Upvals));
-  for I := 0 to High(T^.Upvals) do
-    if I <= High(F.UpvalNames) then T^.UpvalNames[I] := AtomOf(F.UpvalNames[I])
-    else T^.UpvalNames[I] := AtomOf('');
+  for I := 0 to High(T^.Upvals) do T^.UpvalNames[I] := AtomOf(F.UpvalNames[I]);
 end;
 
 { upvalue index of N in F (creating descriptors along the chain), -1 if N is global }

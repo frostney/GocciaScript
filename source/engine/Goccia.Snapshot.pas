@@ -133,7 +133,9 @@ begin
   begin
     WriteU8(S, Ord(T^.Upvals[I].FromParentLocal));
     WriteI32(S, T^.Upvals[I].Index);
-    if I <= High(T^.UpvalNames) then WriteStr(S, T^.UpvalNames[I]) else WriteStr(S, AtomOf(''));
+    if (I > High(T^.UpvalNames)) or (T^.UpvalNames[I] = nil) then
+      raise Exception.Create('internal: a prelude upvalue without the name of the binding it captures');
+    WriteStr(S, T^.UpvalNames[I]);
   end;
   Body := TMemoryStream.Create;
   try

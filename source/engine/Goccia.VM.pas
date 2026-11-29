@@ -490,7 +490,7 @@ function NewNativeFunctionData(Fn: TNativeFn; const Name: UnicodeString; Length:
 procedure DefineHidden(O: TValue; const Name: UnicodeString; V: TValue);
 procedure DefineNative(O: TValue; const Name: UnicodeString; Fn: TNativeFn; Length: Integer);
 { ---- a script function's closure, for a host (docs/embedding.md, Reading a closure): read only, on the engine's thread
-  while F is reachable; nothing here allocates or changes the function ---- }
+  while F is reachable; nothing here allocates in the engine's heap or changes the function ---- }
 { F's template when F is a script function (a function, arrow, method or class the engine compiled), else nil }
 function ScriptFunctionTemplate(F: TValue): PFuncTemplate;
 { the number of bindings script function F captured (its upvalues), -1 when F is not a script function }
@@ -3199,6 +3199,12 @@ begin
   Result := MkPtr(O);
 end;
 
+{ an upvalue cell's value: an open cell's is its frame's register (VStack), a closed one's its own }
+function UpvalRead(U: PUpval): TValue; inline;
+begin
+  if U^.StackIndex >= 0 then Result := VStack[U^.StackIndex] else Result := U^.Value;
+end;
+
 function ScriptFunctionTemplate(F: TValue): PFuncTemplate;
 begin
   Result := nil;
@@ -3223,7 +3229,7 @@ begin
 end;
 
 function ClosureCaptureValue(F: TValue; I: Integer): TValue;
-var T: PFuncTemplate; O: PObj; VA: PValueArray; Cell: TValue; U: PUpval;
+var T: PFuncTemplate; O: PObj; VA: PValueArray; Cell: TValue;
 begin
   Result := VUndefined;
   T := ScriptFunctionTemplate(F);
@@ -3234,9 +3240,7 @@ begin
   if UInt32(I) >= VA^.Len then Exit;
   Cell := VA^.Data[I];
   if not IsPtr(Cell) then Exit;
-  U := PUpval(PtrOf(Cell));
-  { an open cell's value is its frame's register (VStack), a closed one's its own }
-  if U^.StackIndex >= 0 then Result := VStack[U^.StackIndex] else Result := U^.Value;
+  Result := UpvalRead(PUpval(PtrOf(Cell)));
 end;
 
 function ScriptFunctionSource(F: TValue; out Text: UnicodeString): Boolean;
@@ -3441,7 +3445,7 @@ end;
 
 function ArgsMapGet(U: PUpval): TValue;
 begin
-  if U^.StackIndex >= 0 then Result := VStack[U^.StackIndex] else Result := U^.Value;
+  Result := UpvalRead(U);
 end;
 
 { The compiler supplies one type code per index in Aux2, up to the last typed parameter. Only a live
