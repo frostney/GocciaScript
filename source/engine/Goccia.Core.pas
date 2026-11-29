@@ -205,6 +205,9 @@ type
     { a dictionary's: the last major collection that found an object with it; a dictionary no object has is
       retired (RetireDeadShapes), but for the one made last (FreshDict), which its object may not hold yet }
     LiveMajor: Integer;
+    { how many deletes in an object's line made new shapes for it (DeleteProperty): the shapes a delete made have its
+      object's count plus one, and a shape's children have its count }
+    DeleteDepth: Byte;
   end;
 
   { native function: Args points at the this slot (Args[0] = this, Args[1..Argc] = arguments).
@@ -2808,6 +2811,7 @@ begin
     end;
     N^.HasAccessors := S^.HasAccessors;
     N^.HasIndexKeys := S^.HasIndexKeys;
+    N^.DeleteDepth := S^.DeleteDepth;
     if MakeDict then
     begin
       N^.IsDict := True;   { unregistered: no other object can reach it }
@@ -2873,6 +2877,28 @@ begin
         if (E[I].Key = Key) and (E[I].Flags = Flags) then Exit(E[I].Child);
   end;
   Result := ShapeAddSlow(S, Key, Flags);
+end;
+
+{ S's existing transition for Key with Flags, or nil: ShapeAdd's lookup, making nothing }
+function ShapeFindEdge(S: PShape; Key: PStr; Flags: Byte): PShape;
+var I, J: Integer; E: ^TShapeEdge; H: PInteger;
+begin
+  Result := nil;
+  E := Pointer(S^.Edges);
+  if (S^.EdgeCount > 8) and (Key^.Hash <> 0) then
+  begin
+    H := Pointer(S^.EdgeHash);
+    J := EdgeSlot(Key, Flags) and S^.EdgeMask;
+    while H[J] <> 0 do
+    begin
+      I := H[J] - 1;
+      if (E[I].Key = Key) and (E[I].Flags = Flags) then Exit(E[I].Child);
+      J := (J + 1) and S^.EdgeMask;
+    end;
+  end
+  else
+    for I := 0 to S^.EdgeCount - 1 do
+      if (E[I].Key = Key) and (E[I].Flags = Flags) then Exit(E[I].Child);
 end;
 
 { ---------------- objects ---------------- }
@@ -3007,25 +3033,117 @@ begin
   Result := Idx;
 end;
 
+const
+  { the deletes in an object's line that may add shapes to its prototype's transition tree (see DeleteProperty) }
+  DELETE_REBUILDS_MAX = 4;
+
+{ 10.1.10.1 OrdinaryDelete step 3.a: removes Key's slot, keeping the other keys in their order (10.1.11.1
+  OrdinaryOwnPropertyKeys lists string keys in creation order). An object on the transition tree goes to the shape
+  without Key there: the keys before Key are its ancestor's, and the keys after it follow that ancestor's
+  transitions. Deleting the last key added is its parent, and similar objects that lose the same key share the same
+  shape. Transition shapes live as long as their prototype, so only DELETE_REBUILDS_MAX deletes in an object's line
+  (DeleteDepth) may add shapes for the keys after the deleted one: rebuilding them on every delete made deletes grow
+  memory quadratically, outside the heap (#2297). Otherwise the object becomes a dictionary, or, when it is one
+  already, leaves it under a new identity (inline caches holding the old one must miss, its slots having moved) that
+  takes over the old one's arrays: one shape record per delete, retired by the next major collection }
 procedure DeleteProperty(O: PObj; Key: PStr);
-var Idx, I, J: Integer; Old: PShape; N: PShape; Vals: array of TValue;
+var Idx, I, J, Last: Integer; Old, N, A, P: PShape;
 begin
   Idx := ShapeLookup(O^.Shape, Key);
   if Idx < 0 then Exit;
   Old := O^.Shape;
-  SetLength(Vals, Old^.Count);
-  for I := 0 to Old^.Count - 1 do Vals[I] := GetSlot(O, I);
-  { rebuild along the transition tree from the prototype's root shape without Key }
-  N := RootShapeFor(Old^.Proto);
-  O^.Shape := N;
-  J := 0;
-  for I := 0 to Old^.Count - 1 do
-    if I <> Idx then
+  Last := Old^.Count - 1;
+  if not Old^.IsDict then
+  begin
+    { the ancestor with the keys before Key: up the parent chain, while each parent is the shape one key shorter }
+    A := Old;
+    while (A <> nil) and (A^.Count > Idx) do
     begin
-      O^.Shape := ShapeAdd(O^.Shape, Old^.Keys[I], Old^.PFlags[I]);
-      SetSlot(O, J, Vals[I]);
-      Inc(J);
+      P := A^.Parent;
+      if (P = nil) or P^.IsDict or (P^.Count <> A^.Count - 1) or (P^.Proto <> Old^.Proto) then A := nil
+      else A := P;
     end;
+    if A <> nil then
+    begin
+      { the keys after Key along existing transitions; from the first one missing, each needs a new shape }
+      I := Idx + 1;
+      while I <= Last do
+      begin
+        P := ShapeFindEdge(A, Old^.Keys[I], Old^.PFlags[I]);
+        if P = nil then Break;
+        A := P;
+        Inc(I);
+      end;
+      if (I > Last) or (Old^.DeleteDepth < DELETE_REBUILDS_MAX) then
+      begin
+        while I <= Last do
+        begin
+          A := ShapeAdd(A, Old^.Keys[I], Old^.PFlags[I]);
+          A^.DeleteDepth := Old^.DeleteDepth + 1;
+          Inc(I);
+        end;
+        for I := Idx to Last - 1 do SetSlot(O, I, GetSlot(O, I + 1));
+        SetSlot(O, Last, VUndefined);
+        O^.Shape := A;
+        Exit;
+      end;
+    end;
+  end;
+  N := NewShape(nil, Old^.Proto);
+  N^.IsDict := True;
+  FreshDict := N;
+  N^.HasAccessors := Old^.HasAccessors;
+  N^.HasIndexKeys := Old^.HasIndexKeys;
+  if Old^.IsDict then
+  begin
+    { a dictionary belongs to its object alone: the new identity takes its arrays, and the record left behind holds
+      nothing until the next major collection retires it }
+    N^.Keys := Old^.Keys;
+    N^.PFlags := Old^.PFlags;
+    N^.HashKeys := Old^.HashKeys;
+    N^.HashSlots := Old^.HashSlots;
+    N^.HashMask := Old^.HashMask;
+    Old^.Keys := nil; Old^.PFlags := nil; Old^.HashKeys := nil; Old^.HashSlots := nil;
+    Old^.Count := 0; Old^.HashMask := -1;
+    ShapeRecharge(Old);
+    for I := Idx to Last - 1 do
+    begin
+      N^.Keys[I] := N^.Keys[I + 1];
+      N^.PFlags[I] := N^.PFlags[I + 1];
+    end;
+    N^.Keys[Last] := nil;
+  end
+  else
+  begin
+    SetLength(N^.Keys, Last);
+    SetLength(N^.PFlags, Last);
+    J := 0;
+    for I := 0 to Last do
+      if I <> Idx then
+      begin
+        N^.Keys[J] := Old^.Keys[I];
+        N^.PFlags[J] := Old^.PFlags[I];
+        Inc(J);
+      end;
+    N^.HashMask := -1;
+  end;
+  N^.Count := Last;
+  if N^.HashMask >= 0 then
+  begin
+    { the slots after Idx moved down one: the table is filled again in place }
+    for I := 0 to N^.HashMask do N^.HashKeys[I] := nil;
+    for I := 0 to Last - 1 do
+    begin
+      J := Integer(N^.Keys[I]^.Hash) and N^.HashMask;
+      while N^.HashKeys[J] <> nil do J := (J + 1) and N^.HashMask;
+      N^.HashKeys[J] := N^.Keys[I];
+      N^.HashSlots[J] := I;
+    end;
+  end;
+  ShapeRecharge(N);
+  for I := Idx to Last - 1 do SetSlot(O, I, GetSlot(O, I + 1));
+  SetSlot(O, Last, VUndefined);
+  O^.Shape := N;
 end;
 
 { same keys in the same order, one key's attributes changed }
