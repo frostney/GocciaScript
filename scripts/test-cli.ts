@@ -2914,8 +2914,8 @@ console.log("--max-memory (builtin result builders survive mid-build collections
 // refusals in a row that free nothing, with the uncatchable MemoryLimitError.
 // Each shape below catches the refusal in a different place: the guest's own
 // try/catch, an async function, a promise executor, Promise.all's and
-// Promise.race's iteration, and an async generator's finally run by
-// `for await ... break`.
+// Promise.race's iteration, an async generator's finally run by
+// `for await ... break`, and an async generator's own await.
 {
   const hold = 'for (const j of Array(1000).keys()) keep.push({ j, s: "x" + j });';
   const loop = "for (const _ of Array(100000).keys())";
@@ -2941,16 +2941,24 @@ console.log("--max-memory (builtin result builders survive mid-build collections
       "async generator return/finally",
       `const keep = []; const obj = { async *g() { try { yield 1; } finally { ${hold} } } }; const main = async () => { ${loop} { try { for await (const v of obj.g()) { break; } } catch (e) {} } }; main();\n`,
     ],
+    [
+      "async generator await",
+      `const keep = []; const grow = async () => { ${hold} }; const obj = { async *g() { ${loop} { let r; try { r = await grow(); } catch (e) { r = 0; } if (r === "WRONG") throw new Error("an await resumed with the next request's value"); yield r; } } }; const main = async () => { const it = obj.g(); ${loop} { try { await it.next("WRONG"); } catch (e) {} } }; main();\n`,
+    ],
   ];
 
   // Where a refusal lands depends on the heap's accounting to the byte, so one limit proves little: a refusal met where
-  // a job resumes an async function, before its frame is back, escaped its try/catch as an uncaught RangeError at
-  // some limits only (#2330). The shapes that await run at several limits; each run takes about a second.
+  // a job resumes an async function or an async generator at an await, before its frame is back, escaped its
+  // try/catch as an uncaught RangeError at some limits only (#2330). The shapes that await run at several limits;
+  // each run takes about a second. The other two stay at one: at some limits each refusal they meet is a reservation's
+  // (an array's elements), whose full collection ends within the limit and resets the strike count
+  // (MemoryLimitClear), so the run goes on to the end of its loop, which takes minutes.
   const awaiting = new Set([
     "async function body",
     "promise executor",
     "Promise.all iterator allocation",
     "Promise.race iterator allocation",
+    "async generator await",
   ]);
   const limits = [10_000_000, 14_000_000, 16_777_216, 16_900_000, 23_000_000, 32_000_000];
   for (const [shape, src] of shapes) {
