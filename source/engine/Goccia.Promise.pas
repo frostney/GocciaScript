@@ -645,6 +645,7 @@ begin
     begin
       { an abrupt PromiseResolve throws into the async function at once }
       Res := TakePending;
+      G := RootAt(TempTop - 2);   { (the body ran and PromiseResolve allocated: G read again from its root) }
       PopRoots(2);
       AsyncStep(G, Res, 1);
       Exit;
@@ -831,6 +832,7 @@ begin
     else
     begin
       Res := TakePending;
+      G := RootAt(TempTop - 1);   { (PromiseResolve allocated: G read again from its root) }
       PopRoots(1);
       AsyncGenResume(G, Res, 1);
       Exit;
