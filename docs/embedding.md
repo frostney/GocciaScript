@@ -333,7 +333,7 @@ Engine.OnModuleWarning := Host.ModuleWarning;
 
 ## Injecting Custom Globals
 
-Prefer [virtual modules](#virtual-modules) for host-provided dependencies; inject globals when code must consume an implicit binding. Each injected global is a `const` global lexical binding, mirrored as a non-enumerable property of the global object. A name a built-in or a script already binds is refused; a name injected before takes the new value. The injection calls install the host first if it is not installed, and report failure through their `Err` argument:
+Prefer [virtual modules](#virtual-modules) for host-provided dependencies; inject globals when code must consume an implicit binding. Each injected global is a `const` global lexical binding, mirrored as a non-enumerable property of the global object. A name a built-in or a script already binds is refused; a name injected before into the same engine takes the new value. Injected globals belong to their engine: the next engine on the thread starts without them (`scripts/engine/injected-globals-test.pas`). The injection calls install the host first if it is not installed, and report failure through their `Err` argument:
 
 ```pascal
 Err := '';
@@ -390,7 +390,7 @@ begin
 end;
 ```
 
-`DefineHostFunction('add', @NativeAdd, 2)` then makes `add(40, 2)` return 42, and `add(1)` throws the `TypeError`. Injecting a name the host already injected into the same engine replaces its value. An injected binding belongs to its engine: the next engine on the thread starts without it (`scripts/engine/injected-globals-test.pas`). `ToStringV`, `StrFromUnicode` and `StrToUnicode` convert strings; `NewNativeFunctionData` attaches a 32-bit value a native reads back. The capability set governs only what the engine does itself; a native is host code the engine does not check, so it authorizes what it reaches itself.
+`DefineHostFunction('add', @NativeAdd, 2)` then makes `add(40, 2)` return 42, and `add(1)` throws the `TypeError`. `ToStringV`, `StrFromUnicode` and `StrToUnicode` convert strings; `NewNativeFunctionData` attaches a 32-bit value a native reads back. The capability set governs only what the engine does itself; a native is host code the engine does not check, so it authorizes what it reaches itself.
 
 ### Sharing native bytes with a script
 

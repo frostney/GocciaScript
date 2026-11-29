@@ -78,6 +78,8 @@ begin
     Check(InjectGlobalBinding('carried', MkInt(1)), 'first engine injects');
     { injecting the same name again in the same engine replaces its value }
     Check(InjectGlobalBinding('carried', MkInt(2)), 'first engine injects again');
+    R := E.Run('/main.js', 'if (carried !== 2) throw new Error("carried is " + carried);');
+    Check(R.Ok, 'the second injection replaces the value: ' + R.ErrorMessage);
   finally
     E.Free;
   end;
