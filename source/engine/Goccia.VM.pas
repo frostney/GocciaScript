@@ -376,10 +376,11 @@ function AbortInterrupted: Boolean;
   edge polls it. True to go on, False with the abort (or the memory refusal) pending. The loop allocates nothing the
   memory limit counts (a UnicodeString, index atoms) or nothing at all, so without it neither the deadline nor the
   memory limit ends the run. Each poll is one step of an instruction limit, as GocciaScript charges a native loop's
-  element (the chokepoint rule of Goccia.Timeout): a budget ends the loop as a deadline does }
+  element (docs/core-patterns.md): a budget ends the loop as a deadline does }
 function PollInterrupt: Boolean; inline;
 { Charges a bounded amount of native work and checks the run's interrupt. Zero only checks the limits. False leaves the
-  limit's abort pending: the caller returns False at once and does not start the chunk. }
+  limit's abort (or the memory refusal's catchable RangeError) pending: the caller returns False at once and does not
+  start the chunk. Goccia.NativeLimits' CheckNativeWork charges through it (NativeWorkHook) }
 function PollInstructionUnits(Units: QWord): Boolean;
 { the poll's charge of a spent instruction limit: the abort pending, False }
 function AbortInstructions: Boolean;
@@ -640,7 +641,7 @@ implementation
 
 uses
   {$IFDEF LINUX}Syscall, {$ENDIF}Classes, NumericText, NativeStackBounds, Goccia.Coverage, Goccia.Error.Messages,
-  Goccia.Error.Suggestions, Goccia.ThreadCleanupRegistry, Goccia.EngineFault;
+  Goccia.Error.Suggestions, Goccia.NativeLimits, Goccia.ThreadCleanupRegistry, Goccia.EngineFault;
 
 { FPC 3.3.1 writes a call of a procedural threadvar as a direct call of the variable in its GNU assembler output
   (`call U_$...`, for the AFL build, -Aas): called through a local copy, it is called through a register }
@@ -1109,6 +1110,13 @@ function PollInterrupt: Boolean;
 begin
   if InstrCounted and not ChargeInstruction then Exit(AbortInstructions);
   Result := (Interrupt = 0) or AbortInterrupted;
+end;
+
+{ Goccia.NativeLimits' NativeWorkHook while this thread has a VM: native work in the units below the engine (a sandbox
+  search, the regex matcher it runs) charged to the run's limits, as PollInstructionUnits charges the engine's own }
+function ChargeNativeWork(const AUnits: QWord): Boolean;
+begin
+  Result := PollInstructionUnits(AUnits);
 end;
 
 function MemoryLimitMessage: UnicodeString;
@@ -11756,6 +11764,7 @@ procedure VMDone;
 var Atoms: PTypeofAtoms;
 begin
   ReleaseSharedBudget;
+  NativeWorkHook := nil;
   JitEngineDone;
   Atoms := TypeofAtoms;
   if Atoms <> nil then Dispose(Atoms);
@@ -11812,6 +11821,7 @@ begin
   GCRootScanner := @ScanRoots;
   GCLimitHook := @MemoryLimitHit;
   GCLimitClearHook := @MemoryLimitClear;
+  NativeWorkHook := @ChargeNativeWork;
   AtomLength := AtomOf('length');
   AtomPrototype := AtomOf('prototype');
   AtomConstructor := AtomOf('constructor');

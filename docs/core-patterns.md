@@ -63,7 +63,7 @@ begin
 end;
 ```
 
-`ThrowError(Kind, Msg)` and `ThrowTypeError` (`Goccia.VM`) make the error in the running realm, set `Pending` and return `False`, so `Exit(ThrowTypeError(...))` is the idiom. There is no arity validator: a built-in checks what its algorithm checks, in the order the specification takes the steps. A native that loops as often as the script says (an array-like's `length` up to 2^53 - 1) polls the run's limits each step with `PollInterrupt`. Per-function data rides on the function object: `NewNativeFunctionData` stores a small integer the native reads from `NativeData` (the Set methods that share Map's natives pass 1).
+`ThrowError(Kind, Msg)` and `ThrowTypeError` (`Goccia.VM`) make the error in the running realm, set `Pending` and return `False`, so `Exit(ThrowTypeError(...))` is the idiom. There is no arity validator: a built-in checks what its algorithm checks, in the order the specification takes the steps. A native that loops as often as the script says (an array-like's `length` up to 2^53 - 1) polls the run's limits each step with `PollInterrupt`. Code below the engine in `source/units` polls `CheckNativeWork` (`Goccia.NativeLimits`), which reaches the same limits through the hook the engine installs ([Execution limits](engine/README.md#execution-limits)). Per-function data rides on the function object: `NewNativeFunctionData` stores a small integer the native reads from `NativeData` (the Set methods that share Map's natives pass 1).
 
 ### Builder pattern (built-in registration)
 
