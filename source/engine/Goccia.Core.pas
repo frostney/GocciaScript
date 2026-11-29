@@ -193,6 +193,9 @@ type
     { baked into machine code (Goccia.Jit.inc JitPin): once retired, its record is kept (its prototype reads
       VRetiredProto there), not freed }
     Pinned: Boolean;
+    { how many deletes in an object's line made new shapes for it (DeleteProperty): the shapes a delete made have its
+      object's count plus one, and a shape's children have its count. Beside the flags, in what was their padding }
+    DeleteDepth: Byte;
     { a dictionary's in-place adds: an inline cache that passed it records this. Every shape and every in-place
       add takes a version no shape of this engine has had (ShapeVersionNext), so a cache that holds a shape's
       address and version never matches a later shape at the same address }
@@ -205,9 +208,6 @@ type
     { a dictionary's: the last major collection that found an object with it; a dictionary no object has is
       retired (RetireDeadShapes), but for the one made last (FreshDict), which its object may not hold yet }
     LiveMajor: Integer;
-    { how many deletes in an object's line made new shapes for it (DeleteProperty): the shapes a delete made have its
-      object's count plus one, and a shape's children have its count }
-    DeleteDepth: Byte;
   end;
 
   { native function: Args points at the this slot (Args[0] = this, Args[1..Argc] = arguments).
