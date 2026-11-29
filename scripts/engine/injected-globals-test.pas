@@ -4,8 +4,7 @@ program InjectedGlobalsTest;
   heap flat: the list of the names a host injected belongs to the engine and goes with it. Within one engine a host may
   inject a name again, which replaces its value, and in the next engine injecting a name that engine's script declared
   with let is still the TypeError for overriding a global, which leaves the binding as it was, whatever an earlier engine
-  injected. Prints "Injected
-  globals: passed". }
+  injected. Prints "Injected globals: passed". }
 
 {$mode delphiunicode}{$H+}
 
