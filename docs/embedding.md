@@ -704,7 +704,7 @@ Each engine has a generational heap (`Goccia.Core`): a nursery of 8 MiB by defau
 
 ## Existing Embeddings
 
-Every application in `source/app` embeds the engine through `TGocciaEngine`, except `GocciaTest262Runner`, which runs each test in a forked process on the engine's conformance host (`Goccia.Test262`):
+Every application in `source/app` embeds the engine through `TGocciaEngine`, except `GocciaTest262Runner`, which runs each test in a worker process of its own (forked on POSIX, started again on Windows) on the engine's conformance host (`Goccia.Test262`):
 
 | Program | File | How it embeds |
 |---------|------|---------------|
