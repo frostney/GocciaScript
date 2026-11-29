@@ -5,9 +5,11 @@ pre-commit:
     format-pascal:
       glob: "**/*.{pas,dpr}"
       # The engine is outside ./format.pas's own scope (source/app, units, shared): its parameter renaming breaks
-      # the engine's nested routines and with-blocks
+      # the engine's nested routines and with-blocks. Its test programs in scripts/engine keep the engine's style too,
+      # so a commit that stages one, a merge of main with conflicts among them, does not rewrite it.
       exclude:
         - "source/engine/**"
+        - "scripts/engine/**"
       run: ./format.pas {staged_files}
       stage_fixed: true
     lint-markdown:
