@@ -632,6 +632,141 @@ begin
   Result := True;
 end;
 
+{ WHATWG Encoding's UTF-8 decoder over the PL bytes of Prefix (those a streaming decode kept) followed by the N bytes
+  at Data, each maximal subpart of an ill-formed sequence one U+FFFD. With Dest nil it only counts the code units.
+  A stream leaves an incomplete sequence at the end undecoded: Consumed is where that sequence starts (PL + N when
+  there is none). Bad: an ill-formed sequence was replaced (a fatal decoder's error). }
+procedure Utf8DecodeInto(const Prefix: array of Byte; PL: Integer; Data: PByte; N: SizeInt; Stream: Boolean;
+  Dest: PWideChar; out Units, Consumed: SizeInt; out Bad: Boolean);
+var I, Total: SizeInt; B, C, Lower, Upper: Byte; Need, J: Integer; CP: Cardinal;
+
+  function ByteAt(K: SizeInt): Byte; inline;
+  begin
+    if K < PL then Result := Prefix[K] else Result := Data[K - PL];
+  end;
+
+  procedure Put(W: Cardinal); inline;
+  begin
+    if Dest <> nil then Dest[Units] := WideChar(W);
+    Inc(Units);
+  end;
+
+begin
+  Units := 0;
+  Bad := False;
+  Total := PL + N;
+  I := 0;
+  while I < Total do
+  begin
+    B := ByteAt(I);
+    if B < $80 then
+    begin
+      Put(B);
+      Inc(I);
+      Continue;
+    end;
+    Lower := $80;
+    Upper := $BF;
+    if (B >= $C2) and (B <= $DF) then
+    begin
+      Need := 1;
+      CP := B and $1F;
+    end
+    else if (B >= $E0) and (B <= $EF) then
+    begin
+      Need := 2;
+      CP := B and $F;
+      if B = $E0 then Lower := $A0;
+      if B = $ED then Upper := $9F;
+    end
+    else if (B >= $F0) and (B <= $F4) then
+    begin
+      Need := 3;
+      CP := B and 7;
+      if B = $F0 then Lower := $90;
+      if B = $F4 then Upper := $8F;
+    end
+    else
+    begin
+      Put($FFFD);
+      Bad := True;
+      Inc(I);
+      Continue;
+    end;
+    J := 1;
+    while J <= Need do
+    begin
+      if I + J >= Total then Break;
+      C := ByteAt(I + J);
+      if (C < Lower) or (C > Upper) then Break;
+      Lower := $80;
+      Upper := $BF;
+      CP := (CP shl 6) or (C and $3F);
+      Inc(J);
+    end;
+    if J > Need then
+    begin
+      if CP >= $10000 then
+      begin
+        Put($D800 + ((CP - $10000) shr 10));
+        Put($DC00 + ((CP - $10000) and $3FF));
+      end
+      else Put(CP);
+      Inc(I, Need + 1);
+    end
+    else if (I + J >= Total) and Stream then Break
+    else
+    begin
+      Put($FFFD);
+      Bad := True;
+      Inc(I, J);
+    end;
+  end;
+  Consumed := I;
+end;
+
+{ a byte array argument: a Uint8Array (or another view of one-byte elements) }
+function IsByteArray(const V: TValue): Boolean; inline;
+begin
+  Result := IsObject(V) and (ObjOf(V)^.OKind = okTypedArray) and (TAElemSize[TAKind(ObjOf(V))] = 1);
+end;
+
+{ utf8Decode(kept, bytes, stream, fatal): the byte arrays kept (the at most three bytes of the incomplete sequence a
+  streaming decode left) and bytes, one after the other, decoded as TextDecoder decodes UTF-8;
+  [the text, the bytes decoded (of kept and bytes together)], or null when fatal and a sequence is ill-formed.
+  Counted first, then written into a string of that length: one allocation, charged before it is made. }
+function Host_Utf8Decode(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+var O: PObj; Kept: array[0..2] of Byte; PL, I: Integer; N, Units, Consumed: SizeInt; Bad, Stream: Boolean; S: PStr;
+begin
+  if (Argc < 4) or not IsByteArray(Args[1]) or not IsByteArray(Args[2]) then
+    Exit(ThrowTypeError('utf8Decode: the arguments are not two byte arrays and two flags'));
+  O := ObjOf(Args[1]);
+  if TAOutOfBounds(O) then PL := 0 else PL := TALength(O);
+  if PL > Length(Kept) then Exit(ThrowTypeError('utf8Decode: more than three kept bytes'));
+  for I := 0 to PL - 1 do Kept[I] := TAData(O)[I];
+  Stream := Args[3] = VTrue;
+  O := ObjOf(Args[2]);
+  if TAOutOfBounds(O) then N := 0 else N := TALength(O);
+  Utf8DecodeInto(Kept, PL, TAData(O), N, Stream, nil, Units, Consumed, Bad);
+  if Bad and (Args[4] = VTrue) then
+  begin
+    Res := VNull;
+    Exit(True);
+  end;
+  if Units > MAX_STRING_LENGTH then Exit(ThrowError('RangeError', 'Invalid string length'));
+  if not ReserveHeap(StringBytes(Units)) then Exit(False);
+  S := NewString(Units);
+  PushRoot(MkPtr(S));
+  { the allocation may have moved the view's cell: its bytes are found again }
+  if Units > 0 then Utf8DecodeInto(Kept, PL, TAData(ObjOf(Args[2])), N, Stream, StrChars(S), Units, Consumed, Bad);
+  PushRoot(MkPtr(NewArray(0, 2)));
+  PushAt(TempTop - 1, RootAt(TempTop - 2));
+  PushAt(TempTop - 1, MkNumber(Consumed));
+  Res := RootAt(TempTop - 1);
+  PopRoots(2);
+  Result := True;
+end;
+
 { isBytecode(f): f is a compiled JS function (a prelude's or a script's), not a native one }
 function Host_IsBytecode(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
@@ -2340,6 +2475,7 @@ begin
   DefineNative(RootAt(TempTop - 1), 'viewInfo', Host_ViewInfo, 1);
   DefineNative(RootAt(TempTop - 1), 'utf8Length', Host_Utf8Length, 1);
   DefineNative(RootAt(TempTop - 1), 'utf8Write', Host_Utf8Write, 3);
+  DefineNative(RootAt(TempTop - 1), 'utf8Decode', Host_Utf8Decode, 4);
   DefineNative(RootAt(TempTop - 1), 'isBytecode', Host_IsBytecode, 1);
   DefineNative(RootAt(TempTop - 1), 'hrNow', Host_HrNow, 0);
   DefineNative(RootAt(TempTop - 1), 'writeLine', Host_WriteLine, 1);

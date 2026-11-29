@@ -392,10 +392,11 @@
   }
   defineProperty(TextEncoder.prototype, Symbol.toStringTag, { __proto__: null, value: 'TextEncoder', configurable: true });
 
+  const EMPTY_BYTES = new Uint8Array(0);
   class TextDecoder {
     #fatal;
     #ignoreBOM;
-    #pending = [];        // the bytes of an incomplete sequence a streaming decode kept
+    #pending = EMPTY_BYTES;   // the bytes of an incomplete sequence a streaming decode kept
     #bomSeen = false;
     constructor(label = 'utf-8', options = undefined) {
       const l = StringPrototypeToLowerCase(strip(String(label), false));
@@ -429,42 +430,19 @@
       }
       else throw new TypeError("Failed to execute 'decode' on 'TextDecoder': The provided value is not of type '(ArrayBuffer or ArrayBufferView)'.");
       const stream = options !== undefined && options !== null && !!options.stream;
-      let all = bytes, n = taLengthOf(bytes);
-      if (this.#pending.length > 0) {
-        all = [];
-        for (let k = 0; k < this.#pending.length; k++) append(all, this.#pending[k]);
-        for (let k = 0; k < n; k++) append(all, bytes[k]);
-        n = all.length;
-      }
-      this.#pending = [];
-      let out = '', i = 0;
-      const bad = () => {
-        if (this.#fatal) { this.#pending = []; this.#bomSeen = false; throw new TypeError("Failed to execute 'decode' on 'TextDecoder': The encoded data was not valid."); }
-        out += '\uFFFD';
-      };
-      while (i < n) {
-        const b = all[i];
-        if (b < 0x80) { out += fromCharCode(b); i++; continue; }
-        let need, cp, lower = 0x80, upper = 0xBF;
-        if (b >= 0xC2 && b <= 0xDF) { need = 1; cp = b & 0x1F; }
-        else if (b >= 0xE0 && b <= 0xEF) { need = 2; cp = b & 0xF; if (b === 0xE0) lower = 0xA0; if (b === 0xED) upper = 0x9F; }
-        else if (b >= 0xF0 && b <= 0xF4) { need = 3; cp = b & 7; if (b === 0xF0) lower = 0x90; if (b === 0xF4) upper = 0x8F; }
-        else { bad(); i++; continue; }
-        let j = 1;
-        for (; j <= need; j++) {
-          if (i + j >= n) break;
-          const c = all[i + j];
-          if (c < lower || c > upper) break;
-          lower = 0x80; upper = 0xBF;
-          cp = (cp << 6) | (c & 0x3F);
-        }
-        if (j > need) {
-          out += cp >= 0x10000 ? fromCharCode(0xD800 + ((cp - 0x10000) >> 10), 0xDC00 + ((cp - 0x10000) & 0x3FF)) : fromCharCode(cp);
-          i += need + 1;
-        } else if (i + j >= n && stream) {
-          for (let k = i; k < n; k++) append(this.#pending, all[k]);
-          i = n;
-        } else { bad(); i += j; }
+      // the host decodes the bytes an earlier streaming call kept, then these: [text, bytes decoded], or null for a
+      // fatal decoder's error
+      const kept = this.#pending;
+      const r = n.utf8Decode(kept, bytes, stream, this.#fatal);
+      this.#pending = EMPTY_BYTES;
+      if (r === null) { this.#bomSeen = false; throw new TypeError("Failed to execute 'decode' on 'TextDecoder': The encoded data was not valid."); }
+      let out = r[0];
+      // an incomplete sequence at the end of a stream is kept for the next call (it began in kept or in bytes)
+      const keptLength = taLengthOf(kept), total = keptLength + taLengthOf(bytes);
+      if (r[1] < total) {
+        const rest = new Uint8Array(total - r[1]);
+        for (let k = r[1]; k < total; k++) rest[k - r[1]] = k < keptLength ? kept[k] : bytes[k - keptLength];
+        this.#pending = rest;
       }
       if (!this.#ignoreBOM && !this.#bomSeen && out.length > 0) {
         if (StringPrototypeCharCodeAt(out, 0) === 0xFEFF) out = StringPrototypeSlice(out, 1);

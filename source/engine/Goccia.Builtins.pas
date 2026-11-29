@@ -1505,9 +1505,18 @@ begin
 end;
 
 function String_FromCharCode(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
-var S: PStr; I: Integer; D: Double; Codes: array of Word;
+const
+  SMALL_CODES = 64;
+var S: PStr; I: Integer; D: Double; Small: array[0..SMALL_CODES - 1] of Word; Many: array of Word; Codes: PWord;
 begin
-  SetLength(Codes, Argc);
+  { the codes are kept on the stack for a call with few arguments: a heap block for each call made a loop of
+    fromCharCode(c) one RTL allocation per character }
+  if Argc <= SMALL_CODES then Codes := @Small[0]
+  else
+  begin
+    SetLength(Many, Argc);
+    Codes := @Many[0];
+  end;
   for I := 1 to Argc do
   begin
     if not NumArg(Args, Argc, I, D) then Exit(False);

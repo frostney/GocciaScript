@@ -999,6 +999,8 @@ Implements the [Encoding Standard TextDecoder](https://developer.mozilla.org/en-
 
 `decode`'s input converts as Web IDL's `AllowSharedBufferSource`: an `ArrayBuffer`, a `SharedArrayBuffer`, a typed array or a `DataView`. A resizable `ArrayBuffer`, a growable `SharedArrayBuffer` and every view of one are a `TypeError`, because the signature has no `[AllowResizable]`; `buffer.slice()` or `transferToFixedLength()` gives a fixed-length copy that decodes. A detached fixed-length buffer decodes as `""`.
 
+The host decodes the bytes natively (`utf8Decode` in `Goccia.HostAPI`): it counts the text's code units, then writes them into one string of that length, which is charged against the memory limit before it is made. A `fatal` decoder that meets an ill-formed sequence throws before any text is made. With `{ stream: true }`, the bytes of a sequence that the input ends in the middle of are kept and decoded at the start of the next call.
+
 ### Blob
 
 Implements the [File API `Blob`](https://w3c.github.io/FileAPI/#blob-section): `new Blob(blobParts?, options?)`, `size`, `type`, `slice(start?, end?, contentType?)`, `text()`, `arrayBuffer()` and `bytes()`. **Not implemented:** `stream()` and `textStream()`, which return a `ReadableStream`, which the engine does not have; `File`, `FileReader` and blob URLs; `structuredClone` of a Blob, which throws `DataCloneError`.
