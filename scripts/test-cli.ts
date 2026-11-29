@@ -2980,12 +2980,12 @@ console.log("--max-memory (builtin result builders survive mid-build collections
   }
 
   // A reservation that does not fit after a collection that ended within the limit is a refusal like any other: the
-  // script keeps the heap near the limit and keeps asking for 1 MiB, which an empty heap would hold, so the eighth
-  // refusal in a row ends the run, naming the request.
+  // script keeps the heap near the limit and keeps asking for 1 MiB, which an empty heap would hold, so the row of
+  // refusals ends the run, naming the request. Goccia.gc() in the catch frees nothing, so it does not undo the row.
   const fill = "const keep = []; for (const _ of Array(100000).keys()) { try { keep.push(new Uint8Array(65536)); } catch (e) { break; } }";
-  for (const limit of [16_777_216, 33_554_432]) {
-    console.log(`--max-memory=${limit} (a refused reservation that frees nothing counts toward the end)...`);
-    const src = `${fill} for (const _ of Array(100).keys()) { try { new Uint8Array(1048576); } catch (e) {} } console.log("ran on");\n`;
+  for (const [limit, recover] of [[16_777_216, ""], [33_554_432, ""], [16_777_216, "Goccia.gc();"]] as const) {
+    console.log(`--max-memory=${limit} (a refused reservation that frees nothing counts toward the end${recover ? ", with " + recover : ""})...`);
+    const src = `${fill} for (const _ of Array(100).keys()) { try { new Uint8Array(1048576); } catch (e) { ${recover} } } console.log("ran on");\n`;
     const { exitCode, json } = runLoaderJson(src, [`--max-memory=${limit}`], { timeout: 120_000 });
     if (exitCode !== 1 || json.error?.type !== "MemoryLimitError")
       throw new Error(`Refused reservations (${limit}) should end the run with MemoryLimitError, got ${exitCode}: ${JSON.stringify(json)}`);

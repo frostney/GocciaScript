@@ -38,24 +38,32 @@ Three answers were weighed:
 Johannes chose the second (29 November 2026, "Count, not oversized").
 
 - **A refused reservation is a refusal.** When a reservation of no more than the limit does not fit after the full
-  collection it ran, and that collection ended within the limit, it counts as ADR 0185's refusals do: a strike when
-  the collection left no less than the last refusal's, and the eighth in a row ends the run as a spent limit
-  (`AbortKind` 3, `MemoryLimitError`) at the next back edge or call, past every handler. The request itself is still
-  refused with its catchable `RangeError` at once (`GCReserveRefusedHook`, `MemoryReserveRefused`).
+  collection it ran, and that collection ended within the limit, `HeapReserve` records it (`ReserveRefusedBytes`). When
+  that refusal reaches the script, as `ThrowMemoryLimit`'s catchable `RangeError` or a fetch's rejected body
+  (`NoteReserveRefusal`), it counts as ADR 0185's refusals do: a strike when its collection left no less than the last
+  refusal's, and the last of the row ends the run there, past every handler, as a spent limit (`AbortKind` 3,
+  `MemoryLimitError`).
+- **Only a refusal the script gets counts.** A native that retries a smaller request and fits (a string builder's
+  halved growth) clears the record: the script was refused nothing.
 - **Its collection does not reset the count** unless the reservation then fits: `CollectMajor` leaves the clear to
-  `HeapReserve` while a reservation's collection runs.
+  `HeapReserve` while a reservation's collection runs. A collection that ends within the limit anywhere else resets
+  the count only when it leaves less than the last refusal's did, so `Goccia.gc()` in the script's `catch`, which
+  frees nothing, does not undo the row. For refusals at a safe point this is unchanged: their last collection left
+  the heap over the limit.
 - **Its end names the request:** `An allocation of N bytes does not fit under the memory limit of M bytes`, where an
   end that a collection leaving the heap over the limit reaches still reads `Live heap of N bytes exceeds the memory
   limit of M bytes`.
-- **A request larger than the whole limit never counts and resets nothing.** It stays a catchable `RangeError`, and a
-  script that keeps asking for one runs on.
+- **A request larger than the limit itself never counts and resets nothing.** It stays a catchable `RangeError`, and
+  a script that keeps asking for one runs on. The line is the limit: a request a little smaller, which the engine's
+  own heap (about 2 MB of built-ins) already leaves no room for, counts like any other.
 
 ## Consequences
 
 - A script that catches every refusal and keeps what it holds ends with `MemoryLimitError` whichever kind of refusal it
   meets. The six shapes of `scripts/test-cli.ts`'s check end that way at every limit from 8 to 48 MB (3 runs at each
-  1 MB step), each within a second; the check runs the two that meet reservations at 14, 16, 23 and 29 MB.
-- A script that holds the heap near the limit and keeps asking for a request an empty heap would hold ends after eight
-  such refusals, where it ran on before. One that asks for more than the whole limit runs on as before.
-- Safe-point refusals and reservation refusals share one count, so eight refusals in a row of either kind, each leaving
-  no less, end the run.
+  1 MB step), each within a second; the check runs the two that meet reservations at 14, 16, 23 and 29 MB, and checks
+  that a script holding the heap near the limit and asking for 1 MiB in a catch loop ends naming the request.
+- A script that holds the heap near the limit and keeps asking for a request an empty heap would hold ends after the
+  row of refusals, where it ran on before; a test that caught 51 such refusals in a row now catches 7. One that asks
+  for more than the limit in a catch loop runs on as before, and `scripts/test-cli.ts` checks that too.
+- Safe-point refusals and reservation refusals share one count (`CountMemoryRefusal`).
