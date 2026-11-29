@@ -29,3 +29,31 @@ test("a traditional for loop with a var initializer stays unsupported", () => {
   for (var i = 0; i < 1; i++) ran = true;
   expect(ran).toBe(false);
 });
+
+test("a traditional for loop whose initializer has an in member name or an in in a conditional stays unsupported", () => {
+  let ran = false;
+  for (var j = ({ in: 0 }).in; j < 1; j++) ran = true;
+  for (var k = true ? "x" in {} : false; k !== 2; k = 2) ran = true;
+  expect(ran).toBe(false);
+});
+
+test("an in after a conditional's alternate is the for-in's", () => {
+  for (var d = true ? 1 : 2 in { q: 1 });
+  expect(d).toBe("q");
+});
+
+test("an arrow initializer may return a regular expression", () => {
+  for (var e = () => { return /\(/; } in {});
+  expect(e().source).toBe("\\(");
+});
+
+test("a member named return ends an operand", () => {
+  const o = { return: 3 };
+  for (var r = o.return in {});
+  expect(r).toBe(3);
+});
+
+test("a sloppy binding named let may have an initializer", () => {
+  for (var let = 7 in {});
+  expect(let).toBe(7);
+});

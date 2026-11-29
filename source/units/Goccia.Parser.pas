@@ -593,7 +593,8 @@ type
     function ForStatement: TGocciaStatement;
     function LooksLikeTraditionalForHeader: Boolean;
     function LooksLikeForInInitializerHead: Boolean;
-    function ParseTraditionalForBody(const ALine, AColumn: Integer): TGocciaStatement;
+    function ParseTraditionalForBody(const ALine, AColumn: Integer;
+      const AForInOnly: Boolean = False): TGocciaStatement;
     function WhileStatement: TGocciaStatement;
     function DoWhileStatement: TGocciaStatement;
     function WithStatement: TGocciaStatement;
@@ -8161,11 +8162,15 @@ begin
   // ES2026 B.3.5: `for (var x = init in obj)` is a for-in statement, which
   // ParseTraditionalForBody reads, so it takes the for-in, var and
   // non-strict flags and not --compat-traditional-for-loop
-  if FTraditionalForLoopsEnabled or
-     (not IsAwait and FForInLoopsEnabled and FVarDeclarationsEnabled and
-      EffectiveNonStrictModeEnabled and LooksLikeForInInitializerHead) then
+  if FTraditionalForLoopsEnabled then
   begin
     Result := ParseTraditionalForBody(Line, Column);
+    Exit;
+  end;
+  if not IsAwait and FForInLoopsEnabled and FVarDeclarationsEnabled and
+     EffectiveNonStrictModeEnabled and LooksLikeForInInitializerHead then
+  begin
+    Result := ParseTraditionalForBody(Line, Column, True);
     Exit;
   end;
 
@@ -8327,85 +8332,119 @@ end;
 
 // ES2026 B.3.5 Initializers in ForIn Statement Heads: from the head's '(',
 // `var`, one binding identifier, `=`, and an initializer (Initializer[~In])
-// that reaches `in` at the head's top level before a `;` or the closing `)`.
+// whose AssignmentExpression ends at `in`. A depth-0 `in` inside a
+// conditional's consequent (`a ? b in c : d`, [+In]) or after `.` (a member
+// name) is not that `in`, and a depth-0 `,`, `;` or `)` ends the probe. A
+// lexer error, such as a `/` scanned under the wrong goal in a function body
+// the probe skips, means "not this head": the committed parse decides then.
 function TGocciaParser.LooksLikeForInInitializerHead: Boolean;
 var
   SavedCurrent: Integer;
   SavedLexer: TGocciaLexerCheckpoint;
-  Depth: Integer;
+  Depth, QuestionDepth: Integer;
   CurrentType: TGocciaTokenType;
-  NeedsOperand: Boolean;
+  NeedsOperand, LexError: Boolean;
 begin
   Result := False;
+  LexError := False;
   SavedCurrent := FCurrent;
   if Assigned(FLexer) then
     SavedLexer := FLexer.CreateCheckpoint;
 
   try
-    if not Check(gttLeftParen) then
-      Exit;
-    Advance;
-    if not Check(gttVar) then
-      Exit;
-    Advance;
-    if not IsIdentifierBindingToken(Peek.TokenType) then
-      Exit;
-    Advance;
-    if not Check(gttAssign) then
-      Exit;
-    Advance;
-    Depth := 0;
-    NeedsOperand := True;
-
-    while True do
-    begin
-      if NeedsOperand then
-        CurrentType := PeekWithLexicalGoal(glgInputElementRegExp).TokenType
-      else
-        CurrentType := PeekWithLexicalGoal(glgInputElementDiv).TokenType;
-      if CurrentType = gttEOF then
+    try
+      if not Check(gttLeftParen) then
         Exit;
-      if Depth = 0 then
-      begin
-        if CurrentType = gttIn then
-          Exit(True);
-        if CurrentType in [gttSemicolon, gttRightParen] then
-          Exit;
-      end;
-
-      if CurrentType in [gttTemplateHead, gttTemplate] then
-      begin
-        SkipTemplateLiteral;
-        NeedsOperand := False;
-        Continue;
-      end;
-
-      case CurrentType of
-        gttLeftParen, gttLeftBracket, gttLeftBrace:
-          begin
-            Inc(Depth);
-            NeedsOperand := True;
-          end;
-        gttRightParen, gttRightBracket, gttRightBrace:
-          begin
-            Dec(Depth);
-            NeedsOperand := False;
-          end;
-      else
-        NeedsOperand := TokenRequiresFollowingOperand(CurrentType);
-      end;
       Advance;
+      if not Check(gttVar) then
+        Exit;
+      Advance;
+      // the binding names ConsumeVarBindingName takes, `let` in non-strict code
+      if not (IsIdentifierBindingToken(Peek.TokenType) or
+              (Check(gttLet) and EffectiveNonStrictModeEnabled)) then
+        Exit;
+      Advance;
+      if not Check(gttAssign) then
+        Exit;
+      Advance;
+      Depth := 0;
+      QuestionDepth := 0;
+      NeedsOperand := True;
+
+      while True do
+      begin
+        if NeedsOperand then
+          CurrentType := PeekWithLexicalGoal(glgInputElementRegExp).TokenType
+        else
+          CurrentType := PeekWithLexicalGoal(glgInputElementDiv).TokenType;
+        if CurrentType = gttEOF then
+          Exit;
+        if Depth = 0 then
+          case CurrentType of
+            gttIn:
+              if (QuestionDepth = 0) and
+                 not (Previous.TokenType in [gttDot, gttOptionalChaining]) then
+                Exit(not CheckEscapedIdentifierKeyword(KEYWORD_IN));
+            gttComma, gttSemicolon, gttRightParen:
+              Exit;
+            gttQuestion:
+              Inc(QuestionDepth);
+            gttColon:
+              begin
+                if QuestionDepth = 0 then
+                  Exit;
+                Dec(QuestionDepth);
+              end;
+          end;
+
+        if CurrentType in [gttTemplateHead, gttTemplate] then
+        begin
+          SkipTemplateLiteral;
+          NeedsOperand := False;
+          Continue;
+        end;
+
+        case CurrentType of
+          gttLeftParen, gttLeftBracket, gttLeftBrace:
+            begin
+              Inc(Depth);
+              NeedsOperand := True;
+            end;
+          gttRightParen, gttRightBracket, gttRightBrace:
+            begin
+              Dec(Depth);
+              NeedsOperand := False;
+            end;
+        else
+          // a keyword after `.` is a member name, a complete operand; an
+          // expression or a statement starts after return, throw, case, `;`,
+          // else and do, so a `/` there begins a regular expression
+          if Previous.TokenType in [gttDot, gttOptionalChaining] then
+            NeedsOperand := False
+          else
+            NeedsOperand := TokenRequiresFollowingOperand(CurrentType) or
+              (CurrentType in [gttReturn, gttThrow, gttCase, gttSemicolon,
+                gttElse, gttDo]);
+        end;
+        Advance;
+      end;
+    except
+      on E: TGocciaLexerError do
+      begin
+        LexError := True;
+        Result := False;
+      end;
     end;
   finally
     FCurrent := SavedCurrent;
     if Assigned(FLexer) and
-       FLexer.HasGoalSensitiveTokenSince(SavedLexer.TokenCount) then
+       (LexError or FLexer.HasGoalSensitiveTokenSince(SavedLexer.TokenCount)) then
       FLexer.RestoreCheckpoint(SavedLexer);
   end;
 end;
 
 function TGocciaParser.ParseTraditionalForBody(
-  const ALine, AColumn: Integer): TGocciaStatement;
+  const ALine, AColumn: Integer; const AForInOnly: Boolean): TGocciaStatement;
 var
   InitStmt: TGocciaStatement;
   InExpr: TGocciaExpression;
@@ -8544,6 +8583,14 @@ begin
       TGocciaForInStatement(Result).IsVar := True;
       Exit;
     end;
+
+    // LooksLikeForInInitializerHead sent a head here that is not that form: a
+    // traditional for loop stays behind --compat-traditional-for-loop
+    if AForInOnly then
+      raise TGocciaSyntaxError.Create(
+        'Traditional ''for(;;)'' loops are not supported by default in GocciaScript',
+        ALine, AColumn, FFileName, FSourceLines,
+        'Use for...of/array methods, or enable --compat-traditional-for-loop');
 
     Consume(gttSemicolon, 'Expected '';'' after for-init declaration',
       SSuggestAddSemicolon);
