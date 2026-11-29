@@ -49,7 +49,9 @@ The alternatives:
   shape in every tier, and frozen objects keep sharing shapes with each other, so reads of them stay monomorphic.
 - An adding store's fast path reads one more byte of the object header. An own store's fast path is unchanged.
 - A new path that applies a cached add transition must test the bit as well.
-  `tests/built-ins/Object/non-extensible-cached-add.js` warms a store site for each kind of receiver; `GocciaTestRunner`
-  runs it in the interpreter, and `goccia --test` (the engine gate) in the baseline and optimizing tiers. In a probe of
+  `tests/language/expressions/assignment-non-extensible-receiver.js` and
+  `tests/language/classes/field-definition-non-extensible-receiver.js` warm a site for each kind of receiver;
+  `GocciaTestRunner` runs them in the interpreter, and `goccia --test` (the engine gate) in the baseline and
+  optimizing tiers. In a probe of
   39 warmed store sites run in each tier, taking out any one of the tests above let a case in that tier add the
   property.

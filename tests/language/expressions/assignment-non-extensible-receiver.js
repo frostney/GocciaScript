@@ -1,6 +1,6 @@
 /*---
-description: A store site that has cached adding a property refuses the add on a frozen, sealed or non-extensible object of the same shape
-features: [Object.freeze, Object.seal, Object.preventExtensions]
+description: Assignment that adds a property fails on a frozen, sealed or non-extensible object, also at a store site that has added the property to extensible objects of the same shape
+features: [Object.freeze, Object.seal, Object.preventExtensions, Object.defineProperty]
 ---*/
 
 // ES2026 §10.1.9.2 OrdinarySetWithOwnDescriptor reaches §10.1.6.3
@@ -46,7 +46,7 @@ const expectRefused = (store, target) => {
   expect(Object.isSealed(target)).toBe(sealed);
 };
 
-describe("a cached add transition and a non-extensible receiver", () => {
+describe("assignment that adds a property to a non-extensible object", () => {
   test("a frozen object", () => {
     const store = (o, x = 0) => { o.added = x + 1; return x * 2; };
     warm((i) => store(withAttributes(2, false, false), i));
@@ -88,21 +88,5 @@ describe("a cached add transition and a non-extensible receiver", () => {
     warm((i) => store(withAttributes(20, true, false), i));
     const target = Object.seal(literal(20));
     expectRefused(store, target);
-  });
-
-  test("a class field defined on a frozen object returned by the base constructor", () => {
-    class Base {
-      constructor(o) {
-        return o;
-      }
-    }
-    class Derived extends Base {
-      added = 1;
-    }
-    warm(() => new Derived(withAttributes(2, false, false)));
-    const target = Object.freeze(literal(2));
-    expect(() => new Derived(target)).toThrow(TypeError);
-    expect(Object.keys(target)).toEqual(["k0", "k1"]);
-    expect(Object.isFrozen(target)).toBe(true);
   });
 });
