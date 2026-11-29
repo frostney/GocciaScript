@@ -364,6 +364,7 @@ test("\\q{} tries its strings longest first, whatever their order", () => {
   expect(/(?<=([\q{ab|cab}]))d/v.exec("xcabd")[1]).toBe("cab");
   const extras = Array.from({ length: 140 }, (_, i) => "s" + String(i).padStart(3, "0"));
   expect(new RegExp("[\\q{s13|" + extras.join("|") + "}]", "v").exec("s139")[0]).toBe("s139");
+  expect(new RegExp("[\\q{" + extras.join("|") + "|s13}]", "v").exec("s139")[0]).toBe("s139");
 });
 
 // --- Chained operators ---
