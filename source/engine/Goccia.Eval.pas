@@ -258,10 +258,20 @@ begin
   end;
 end;
 
+type
+  { where the source's first top-level import or export declaration starts, in the source's own coordinates }
+  TModuleDeclarationAt = record
+    Found, IsImport: Boolean;
+    Line, Column: Integer;
+  end;
+  PModuleDeclarationAt = ^TModuleDeclarationAt;
+
 { Source parsed by the CLIs' front end; Settled the goal it was parsed with }
 function HostParse(const Source, FileName: UnicodeString; SourceType: TGocciaSourceType;
-  out Settled: TGocciaSourceType; Locations: PModuleDeclarationLocations = nil): TGocciaProgram;
-var Lines: TStringList; R: TGocciaSourcePipelineResult; I: Integer;
+  out Settled: TGocciaSourceType; Locations: PModuleDeclarationLocations = nil;
+  ModuleDeclaration: PModuleDeclarationAt = nil): TGocciaProgram;
+var Lines: TStringList; R: TGocciaSourcePipelineResult; I, Offset: Integer; Start: TGocciaModuleDeclarationStart;
+  Coordinates: IGocciaSourceCoordinates;
 begin
   EntryWarningCount := 0;
   Lines := CreateFileTextLines(NormalizeNewlinesToLF(UTF8Encode(Source)));
@@ -281,6 +291,24 @@ begin
         EntryWarningColumns[I] := R.Warnings[I].Column;
       end;
       Settled := R.SourceType;
+      if ModuleDeclaration <> nil then
+      begin
+        ModuleDeclaration^ := Default(TModuleDeclarationAt);
+        Start := R.ModuleDeclarationStart;
+        if Start.Found then
+        begin
+          ModuleDeclaration^.Found := True;
+          ModuleDeclaration^.IsImport := Start.IsImport;
+          ModuleDeclaration^.Line := Start.Line;
+          ModuleDeclaration^.Column := Start.Column;
+          { a preprocessor's expansion earlier on the line moves the parsed column: map the token back }
+          if (R.OriginMap <> nil) and R.OriginMap.MapVerbatim(Start.StartOffset, Start.EndOffset, Offset) then
+          begin
+            Coordinates := TGocciaSourceCoordinates.Create(StringListToSourceText(Lines));
+            Coordinates.PositionAtOffset(Offset, ModuleDeclaration^.Line, ModuleDeclaration^.Column);
+          end;
+        end;
+      end;
       if (Locations <> nil) and (R.OriginMap <> nil) then
         MapModuleDeclarationLocations(R.ProgramNode, R.OriginMap, StringListToSourceText(Lines), Locations^);
       Result := R.TakeProgramNode;
@@ -407,41 +435,24 @@ begin
 end;
 
 { a .cjs entry is always a Script and keeps none of GocciaScript's acceptance of module syntax there (ADR 0212): its
-  first import or export declaration is a SyntaxError, as Node.js makes one in a CommonJS file. ECMA-262 has no
-  ImportDeclaration or ExportDeclaration in a ScriptBody (16.1, 16.2.2, 16.2.3) }
-procedure RefuseModuleDeclarations(Prog: TGocciaProgram; const Locations: TModuleDeclarationLocations;
-  const FileName: UnicodeString);
-var I, Line, Column: Integer; N: TGocciaStatement; What: string;
+  first import or export declaration is a SyntaxError, as Node.js makes one in a CommonJS file, also when the parse
+  erased it (a type-only one, or one warning recovery skipped). ECMA-262 has no ImportDeclaration or
+  ExportDeclaration in a ScriptBody (16.1, 16.2.2, 16.2.3) }
+procedure RefuseModuleDeclarations(const Declaration: TModuleDeclarationAt; const FileName: UnicodeString);
+var What: string;
 begin
-  for I := 0 to Prog.Body.Count - 1 do
-  begin
-    N := Prog.Body[I];
-    if N is TGocciaImportDeclaration then What := 'an import'
-    else if (N is TGocciaReExportDeclaration) or (N is TGocciaExportDeclaration) or
-      (N is TGocciaExportDefaultDeclaration) or (N is TGocciaExportVariableDeclaration) or
-      (N is TGocciaExportDestructuringDeclaration) or (N is TGocciaExportFunctionDeclaration) or
-      (N is TGocciaExportClassDeclaration) or (N is TGocciaExportEnumDeclaration) then What := 'an export'
-    else Continue;
-    if (I < Length(Locations)) and (Locations[I].Line > 0) then
-    begin
-      Line := Locations[I].Line;
-      Column := Locations[I].Column;
-    end
-    else
-    begin
-      Line := N.Line;
-      Column := N.Column;
-    end;
-    raise TGocciaSyntaxError.Create(
-      Format('A .cjs file is always a Script, and %s declaration belongs to a module', [What]),
-      Line, Column, UTF8Encode(FileName), nil,
-      'Rename the file to .mjs to run it as a module; import() loads a module from a Script');
-  end;
+  if not Declaration.Found then Exit;
+  if Declaration.IsImport then What := 'an import' else What := 'an export';
+  raise TGocciaSyntaxError.Create(
+    Format('A .cjs file is always a Script, and %s declaration belongs to a module', [What]),
+    Declaration.Line, Declaration.Column, UTF8Encode(FileName), nil,
+    'Rename the file to .mjs to run it as a module; import() loads a module from a Script');
 end;
 
 function HostCompileEntry(const Source, FileName: UnicodeString; SourceType: Integer; var T: PFuncTemplate;
   out IsModule: Boolean; var Err: UnicodeString; ReturnLast: Boolean): Boolean;
 var Prog: TGocciaProgram; Goal: TGocciaSourceType; NoInfo: TModuleInfo; Locations: TModuleDeclarationLocations;
+  ModuleDeclaration: TModuleDeclarationAt;
 begin
   Result := False;
   IsModule := False;
@@ -455,13 +466,13 @@ begin
       else
         Goal := stDetect;
       end;
-      Prog := HostParse(Source, FileName, Goal, Goal, @Locations);
+      Prog := HostParse(Source, FileName, Goal, Goal, @Locations, @ModuleDeclaration);
       if Goal = stModule then
       begin
         IsModule := True;
         Exit(True);
       end;
-      if SourceType = 3 then RefuseModuleDeclarations(Prog, Locations, FileName);
+      if SourceType = 3 then RefuseModuleDeclarations(ModuleDeclaration, FileName);
       { an explicit Script keeps GocciaScript's acceptance of export declarations (docs/language.md, Entry source
         type): each declares its binding as it would without export, and an export list declares nothing }
       if SourceType = 1 then

@@ -108,6 +108,17 @@ type
   TGocciaFunctionBodySkipper = function(const AData: Pointer;
     const ABodyOffset: Integer; out ACloseOffset, ALazyId: Integer): Boolean;
 
+  { The first top-level statement of the last Parse that starts as an import
+    or export declaration, where it starts: met before the statement is
+    parsed, so a declaration the parse erases (a type-only one, or one warning
+    recovery skips) is found too. Offsets are in the parsed text. }
+  TGocciaModuleDeclarationStart = record
+    Found: Boolean;
+    IsImport: Boolean;
+    Line, Column: Integer;
+    StartOffset, EndOffset: Integer;
+  end;
+
   TGocciaParser = class
   private
     type
@@ -197,6 +208,7 @@ type
     FSignatureParameters: TGocciaParameterArray;
     FSignatureTypeRanges: TGocciaTypeRangeArray;
     FModuleSyntaxDetected: Boolean;
+    FModuleDeclarationStart: TGocciaModuleDeclarationStart;
     FDeferredImportMetaLine: Integer;
     FDeferredImportMetaColumn: Integer;
     FDeferredWithLine: Integer;
@@ -673,6 +685,8 @@ type
       or export declaration, so the source is a Module. }
     property AmbiguousTopLevelAwait: Boolean read FAmbiguousTopLevelAwait;
     property ModuleSyntaxDetected: Boolean read FModuleSyntaxDetected;
+    property ModuleDeclarationStart: TGocciaModuleDeclarationStart
+      read FModuleDeclarationStart;
   end;
 
 implementation
@@ -10958,6 +10972,7 @@ begin
   FStrictModeSourceActive := FInheritedStrictMode;
   FHasTopLevelAwait := False;
   FModuleSyntaxDetected := False;
+  FModuleDeclarationStart := Default(TGocciaModuleDeclarationStart);
   FAmbiguousTopLevelAwait := False;
   FDeferredAwaitIdentifier := nil;
   FDeferredImportMetaLine := 0;
@@ -10971,6 +10986,15 @@ begin
     try
       while not IsAtEnd do
       begin
+        if not FModuleDeclarationStart.Found and IsModuleDeclarationStart then
+        begin
+          FModuleDeclarationStart.Found := True;
+          FModuleDeclarationStart.IsImport := Check(gttImport);
+          FModuleDeclarationStart.Line := Peek.Line;
+          FModuleDeclarationStart.Column := Peek.Column;
+          FModuleDeclarationStart.StartOffset := Peek.Span.StartOffset;
+          FModuleDeclarationStart.EndOffset := Peek.Span.EndOffset;
+        end;
         if FDetectModuleGoal and not FModuleSyntaxDetected and
            IsModuleDeclarationStart then
           FModuleSyntaxDetected := True;
@@ -10978,6 +11002,17 @@ begin
         Statements.Add(Stmt);
         // `@dec export class C {}` starts with its decorators, which
         // IsModuleDeclarationStart does not look past.
+        if not FModuleDeclarationStart.Found and
+           ((Stmt is TGocciaExportClassDeclaration) or
+            (Stmt is TGocciaExportDefaultDeclaration)) then
+        begin
+          FModuleDeclarationStart.Found := True;
+          FModuleDeclarationStart.IsImport := False;
+          FModuleDeclarationStart.Line := Stmt.Line;
+          FModuleDeclarationStart.Column := Stmt.Column;
+          FModuleDeclarationStart.StartOffset := Stmt.Span.StartOffset;
+          FModuleDeclarationStart.EndOffset := Stmt.Span.StartOffset + 1;
+        end;
         if FDetectModuleGoal and not FModuleSyntaxDetected and
            ((Stmt is TGocciaExportClassDeclaration) or
             (Stmt is TGocciaExportDefaultDeclaration)) then

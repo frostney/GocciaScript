@@ -42,9 +42,15 @@ The maintainer decided #1690's item 3 on 2026-11-29: "Always a Script".
   Goal 3 is a Script whose module declarations `RefuseModuleDeclarations` turns into the `SyntaxError`. So every
   host that runs a file through the engine gets the rule: `GocciaRunner` (host and sandbox mode),
   `GocciaTestRunner`, `GocciaBenchmarkRunner`, `GocciaBundler`, `GocciaScriptLoaderBare` and embedders. A `.gbc`
-  file compiled from a `.cjs` entry is a Script file and runs as one.
+  file compiled from a `.cjs` entry is a Script file and runs as one. `GocciaScriptLoaderBare --source-name` names
+  stdin only, as its help says, so it cannot give a named `.cjs` file another extension.
+- **The parse finds the declaration.** `TGocciaParser` notes the first top-level statement that starts as an
+  import or export declaration before it parses it, so a declaration the parse erases (a type-only one, or one
+  `--warning-unsupported-features` skips) is refused too, at its line and column in the source as written.
 - **A `.cjs` entry is a Script, not a CommonJS module.** GocciaScript has no CommonJS loader: there is no
-  `require`, `module` or `exports` binding, and an import of a `.cjs` file is still refused by the resolver.
+  `require`, `module` or `exports` binding. This decision is about entries: the `node_modules` resolver still
+  refuses a `.cjs` file inside a package, and a relative or absolute import of a `.cjs` file still loads it as a
+  module, as every imported file is module source.
 
 Rejected: a `.cjs` entry as an ordinary explicit Script, which would accept its import and export declarations as
 ADR 0140 lets `--source-type=script` do. That keeps code Node.js rejects running, and it is not the decision.

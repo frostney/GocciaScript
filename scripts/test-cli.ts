@@ -1698,6 +1698,10 @@ console.log("A .cjs entry is always a Script (Runner, TestRunner, BenchmarkRunne
       "entry.test.cjs": 'const topLevelThis = this;\ntest(".cjs test file is a Script", () => { expect(topLevelThis === globalThis).toBe(true); });\n',
       "export.test.cjs": 'export const x = 1;\ntest("never runs", () => {});\n',
       "bare.cjs": "this === globalThis;\n",
+      "erased-export.cjs": 'export function f() {}\nconsole.log("ran");\n',
+      "type-import.cjs": 'import type { T } from "./lib.js";\nconsole.log("ran");\n',
+      "jsx-export.cjs": "const el = <div />; export {};\n",
+      "decorated-export.cjs": "const d = (c) => c;\n@d export class C {}\n",
       "bench-import.cjs": 'import { bench } from "goccia:microbench";\nbench("never runs", () => 1);\n',
       "bench-dynamic.cjs": 'import("goccia:microbench").then(({ bench }) => bench("cjs dynamic bench", () => 1));\n',
     };
@@ -1741,6 +1745,13 @@ console.log("A .cjs entry is always a Script (Runner, TestRunner, BenchmarkRunne
       run(RUNNER, ["script.cjs"], configDir), "true");
     expectFailure("a config's source-type module keeps refusing module syntax in a .cjs entry",
       run(RUNNER, ["export.cjs"], configDir), exportRefused);
+    // The parse notes the declaration before it parses it, so one it erases is refused too
+    expectFailure("an export declaration that warning recovery skips",
+      run(RUNNER, ["erased-export.cjs", "--warning-unsupported-features"]), exportRefused, "erased-export.cjs:1:1");
+    expectFailure("a type-only import declaration", run(RUNNER, ["type-import.cjs"]), importRefused, "type-import.cjs:1:1");
+    expectFailure("an export after JSX on its line, at its column as written",
+      run(RUNNER, ["jsx-export.cjs"]), exportRefused, "jsx-export.cjs:1:21");
+    expectFailure("a decorated export declaration", run(RUNNER, ["decorated-export.cjs"]), exportRefused);
     expectLine("import() works in a .cjs entry", run(RUNNER, ["dynamic.cjs"]), "lib true");
     // Detection would make a .js entry with top-level await a Module; a .cjs entry stays a Script, where await is an
     // identifier outside async functions.
@@ -1769,6 +1780,9 @@ console.log("A .cjs entry is always a Script (Runner, TestRunner, BenchmarkRunne
 
     expectFailure("LoaderBare: an export declaration in a .cjs entry",
       run(BARE, ["export.cjs", "--source-type=module"]), exportRefused);
+    // --source-name names stdin, so it cannot give a named .cjs file another extension
+    expectFailure("LoaderBare: --source-name leaves a named .cjs entry a Script",
+      run(BARE, ["export.cjs", "--source-name=renamed.js", "--source-type=module"]), exportRefused, "export.cjs:2:1");
     const bare = run(BARE, ["--print", "--source-type=module", "bare.cjs"]);
     if (bare.exitCode !== 0 || bare.stdout.trim() !== "true")
       throw new Error(`LoaderBare should run a .cjs entry as a Script: ${bare.output}`);
