@@ -1143,6 +1143,15 @@ begin
   Result := PollInstructionUnits(AUnits);
 end;
 
+{ Goccia.NativeLimits' NativeWaitHook while this thread has a VM: a unit below the engine waiting for another thread
+  (a provider download's worker) waits as the run's own waits do, so the host's abort wakes it and ends it }
+function WaitNativeEvent(const AEvent: PRTLEvent; const ATimeoutMilliseconds: Cardinal): Boolean;
+begin
+  if RunAbortRequested then Exit(False);
+  if (AEvent <> nil) and (ATimeoutMilliseconds > 0) then WaitForRunEvent(AEvent, ATimeoutMilliseconds);
+  Result := not RunAbortRequested;
+end;
+
 function MemoryLimitMessage: UnicodeString;
 var Bytes: Int64;
 begin
@@ -11979,6 +11988,7 @@ var Atoms: PTypeofAtoms;
 begin
   ReleaseSharedBudget;
   NativeWorkHook := nil;
+  NativeWaitHook := nil;
   JitEngineDone;
   Atoms := TypeofAtoms;
   if Atoms <> nil then Dispose(Atoms);
@@ -12038,6 +12048,7 @@ begin
   GCLimitHook := @MemoryLimitHit;
   GCLimitClearHook := @MemoryLimitClear;
   NativeWorkHook := @ChargeNativeWork;
+  NativeWaitHook := @WaitNativeEvent;
   AtomLength := AtomOf('length');
   AtomPrototype := AtomOf('prototype');
   AtomConstructor := AtomOf('constructor');

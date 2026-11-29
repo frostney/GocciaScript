@@ -1913,15 +1913,22 @@ const
   PROVIDER_DEADLINE_SLACK_MS = 100;
 
 { the tick a resolution's provider downloads may not wait past (TModuleResolver.RunDeadline), 0 for none. A download
-  blocks this thread, so the limit timer cannot end it: its own socket deadline does, and none starts after it }
+  runs on a worker this thread waits for, and this thread stops waiting at that tick, whatever the download is
+  waiting on, and starts none after it }
 function ProviderRunDeadline: QWord;
 begin
   Result := LimitDeadline;
   if Result <> 0 then Result := Result + PROVIDER_DEADLINE_SLACK_MS;
 end;
 
-{ a resolution that outlived the run's deadline (a provider download it ended): the run ends as its timeout ends it,
-  past every handler, instead of with the resolution's own error }
+{ the run's deadline passed or its host aborted it while it resolved (a provider download it ended) }
+function ResolveCutShort: Boolean;
+begin
+  Result := LimitDeadlinePassed or RunAbortRequested;
+end;
+
+{ a resolution that outlived the run's deadline or its abort (a provider download either ended): the run ends as its
+  timeout or the abort ends it, past every handler, instead of with the resolution's own error }
 function ResolveTimedOut: Integer;
 begin
   AbortInterrupted;
@@ -1999,8 +2006,9 @@ begin
       if Guard then Resolver.ProbeGuard := SavedGuard;
       Resolver.PreferBytecodeCompanions := SavedPrefer;
     end;
-    { checked before the result is used: a download can finish after the deadline that the timer has already fired }
-    if LimitDeadlinePassed then Exit(ResolveTimedOut);
+    { checked before the result is used: a download can finish after the deadline that the timer has already fired,
+      or after the run's abort }
+    if ResolveCutShort then Exit(ResolveTimedOut);
     { a .gbc companion (--prefer-bytecode) is held to its source's package policy: a CommonJS file's companion is
       refused as the file would be }
     if SameText(ExtractFileExt(UTF8Encode(Resolved)), '.gbc') and (Resolver.LastCompanionSourcePath <> '') then
@@ -2054,8 +2062,9 @@ begin
     on E: Exception do
     begin
       if IsEngineFault(E) then raise;
-      { a provider download the run's deadline cut short fails as the timeout, not as an error import() can catch }
-      if LimitDeadlinePassed then Exit(ResolveTimedOut);
+      { a provider download the run's deadline or its abort cut short fails as the timeout or the abort, not as an
+        error import() can catch }
+      if ResolveCutShort then Exit(ResolveTimedOut);
       Resolved := UTF8Decode(E.Message);
       if E is EModuleNotFound then ResolveCandidate := UTF8Decode(EModuleNotFound(E).ResolvedCandidatePath);
       Result := -1;

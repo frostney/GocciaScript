@@ -58,12 +58,28 @@ type
     pending (see TNativeWorkHook), and the native returns False without
     throwing anything else, so that error is what the script sees. }
   ENativeWorkStopped = class(Exception);
+  { The engine's wait for an event another thread sets: up to
+    ATimeoutMilliseconds for AEvent, which a host's abort of the run also
+    sets. False once the host has aborted the run, then without waiting. }
+  TNativeWaitHook = function(const AEvent: PRTLEvent;
+    const ATimeoutMilliseconds: Cardinal): Boolean;
 
 threadvar
   NativeBytesHook: TNativeBytesHook;
   { Set by the engine (Goccia.VM) for the life of the thread's VM: what
     CheckNativeWork charges. }
   NativeWorkHook: TNativeWorkHook;
+  { Set by the engine (Goccia.VM) for the life of the thread's VM: how
+    WaitForNativeEvent waits. }
+  NativeWaitHook: TNativeWaitHook;
+
+{ Waits up to ATimeoutMilliseconds for AEvent, set by a thread the caller
+  waits for, through NativeWaitHook: a host's abort of the run wakes the
+  wait and makes it False, and no wait starts after it. AEvent nil only
+  asks. A thread with no VM has no run, so there it waits for AEvent alone
+  and is always True. }
+function WaitForNativeEvent(const AEvent: PRTLEvent;
+  const ATimeoutMilliseconds: Cardinal): Boolean;
 
 implementation
 
@@ -105,6 +121,20 @@ procedure LeaveNativeDataDepth;
 begin
   if GNativeDataDepth > 0 then
     Dec(GNativeDataDepth);
+end;
+
+function WaitForNativeEvent(const AEvent: PRTLEvent;
+  const ATimeoutMilliseconds: Cardinal): Boolean;
+var
+  H: TNativeWaitHook;
+begin
+  { one threadvar read, and the call through the local copy }
+  H := NativeWaitHook;
+  if Assigned(H) then
+    Exit(H(AEvent, ATimeoutMilliseconds));
+  if (AEvent <> nil) and (ATimeoutMilliseconds > 0) then
+    RTLEventWaitFor(AEvent, ATimeoutMilliseconds);
+  Result := True;
 end;
 
 procedure CheckNativeWork;
