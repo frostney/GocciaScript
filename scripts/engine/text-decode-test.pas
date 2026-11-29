@@ -6,7 +6,8 @@ program TextDecodeTest;
   body, which heaptrc, taking one lock for each, made time out with the memory-safety job's four workers.
   The host's decoder charges each byte it reads to an instruction limit, as the prelude's loop was charged for its
   steps: 100,000 bytes cost at least 99,000 more than 1,000, exactly a chunk and calls shorter than one are charged
-  too, a limit below the charge ends the run, and a fatal decoder stops at the first ill-formed byte.
+  too, a limit below the charge ends the run, and a fatal decoder stops at the first ill-formed byte, charged for the
+  bytes it read. A SharedArrayBuffer's bytes are copied first, and the copy is charged as it is made.
   Prints "Text decode: passed". }
 
 {$mode delphiunicode}{$H+}
@@ -95,21 +96,24 @@ begin
   end;
 end;
 
-// the instructions decoding N bytes of Fill (a fatal decoder when Fatal) takes beyond making the bytes, and the result
-function DecodeCharge(N, Fill: Integer; Fatal: Boolean; ACap: Int64; out AResult: TGocciaRunResult): Int64;
-const
-  BYTES_SOURCE = 'new Uint8Array(%d).fill(%d)';
+// the instructions decoding the bytes Bytes makes (a fatal decoder when Fatal) takes beyond making them, and the result
+function DecodeChargeOf(const Bytes: UnicodeString; Fatal: Boolean; ACap: Int64; out AResult: TGocciaRunResult): Int64;
 var
-  Bytes, Source: UnicodeString;
+  Source: UnicodeString;
   Baseline: TGocciaRunResult;
 begin
-  Bytes := UnicodeString(Format(BYTES_SOURCE, [N, Fill]));
   if Fatal then
     Source := '(() => { try { return new TextDecoder("utf-8", { fatal: true }).decode(' + Bytes + ').length; } ' +
       'catch (e) { return e.name; } })()'
   else Source := 'new TextDecoder().decode(' + Bytes + ').length';
   Result := MeasureRun(Source, ACap, AResult) - MeasureRun('new TextDecoder(); ' + Bytes + '.length', 0, Baseline);
   Check(Baseline.Ok, 'the baseline failed: ' + Baseline.ErrorMessage);
+end;
+
+// DecodeChargeOf for N bytes of Fill
+function DecodeCharge(N, Fill: Integer; Fatal: Boolean; ACap: Int64; out AResult: TGocciaRunResult): Int64;
+begin
+  Result := DecodeChargeOf(UnicodeString(Format('new Uint8Array(%d).fill(%d)', [N, Fill])), Fatal, ACap, AResult);
 end;
 
 procedure CheckDecodeCharges;
@@ -156,6 +160,25 @@ begin
     ' for ', LARGE_N);
   Check(FatalLarge = FatalSmall, 'a fatal decode charged ' + IntToStr(FatalLarge - FatalSmall) +
     ' more instructions for bytes after its first error');
+  { the byte that ends an ill-formed sequence is read, so charged: E2 41 reads two bytes, FF 41 one }
+  FatalSmall := DecodeChargeOf('new Uint8Array([0xFF, 0x41])', True, 0, R);
+  Check(R.Ok and (R.ResultText = 'TypeError'), 'the fatal decode of FF 41 gave ' + R.ResultText + R.ErrorMessage);
+  FatalLarge := DecodeChargeOf('new Uint8Array([0xE2, 0x41])', True, 0, R);
+  Check(R.Ok and (R.ResultText = 'TypeError'), 'the fatal decode of E2 41 gave ' + R.ResultText + R.ErrorMessage);
+  Check(FatalLarge - FatalSmall = 1, 'the fatal decode of E2 41 charged ' + IntToStr(FatalLarge - FatalSmall) +
+    ' more than FF 41, not the one byte more it read');
+  { a SharedArrayBuffer's bytes are copied before they are decoded, and the copy is charged as it is made: a fatal
+    decoder that stops at the first byte still pays for the copy, and a limit below it ends the run }
+  FatalLarge := DecodeChargeOf(UnicodeString(Format('new Uint8Array(new SharedArrayBuffer(%d)).fill(0xFF)', [LARGE_N])),
+    True, 0, R);
+  Check(R.Ok and (R.ResultText = 'TypeError'), 'the shared fatal decode gave ' + R.ResultText + R.ErrorMessage);
+  WriteLn('fatal TextDecoder.prototype.decode of shared bytes: ', FatalLarge, ' instructions for ', LARGE_N);
+  Check(FatalLarge - FatalSmall >= LARGE_N, 'copying ' + IntToStr(LARGE_N) + ' shared bytes charged only ' +
+    IntToStr(FatalLarge - FatalSmall));
+  MeasureRun(UnicodeString(Format('(() => { try { return new TextDecoder("utf-8", { fatal: true }).decode(' +
+    'new Uint8Array(new SharedArrayBuffer(%d)).fill(0xFF)); } catch (e) { return e.name; } })()', [LARGE_N])),
+    LARGE_N + LARGE_N div 2, R);
+  Check(R.Aborted = gaInstructionLimit, 'a limit below the shared copy''s charge did not end the run');
 end;
 
 procedure CheckGrowth(AEngine: TGocciaEngine; const AName, ASource, AExpected: UnicodeString);

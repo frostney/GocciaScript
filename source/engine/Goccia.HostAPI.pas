@@ -646,11 +646,12 @@ const
   with Dest it writes no more than DestCap of them. A stream leaves an incomplete sequence at the end undecoded:
   Consumed is where that sequence starts (PL + N when there is none). Bad: an ill-formed sequence was replaced; a
   Fatal pass stops at the first. Every UTF8_DECODE_CHUNK bytes it polls the run's limits, and when it ends it polls
-  once more: with Charge (the counting pass) each byte it read is charged to an instruction limit, one unit each,
-  otherwise the polls only check the limits. False when a limit refused, with its abort pending. }
+  once more: with Charge (the counting pass) the bytes it read are charged to an instruction limit, one unit each
+  through the furthest one read, otherwise the polls only check the limits. False when a limit refused, with its
+  abort pending. }
 function Utf8DecodeInto(const Prefix: array of Byte; PL: Integer; Data: PByte; N: SizeInt; Stream, Fatal,
   Charge: Boolean; Dest: PWideChar; DestCap: SizeInt; out Units, Consumed: SizeInt; out Bad: Boolean): Boolean;
-var I, Total, NextPoll, Charged: SizeInt; B, C, Lower, Upper: Byte; Need, J: Integer; CP: Cardinal;
+var I, Total, NextPoll, Charged, Far: SizeInt; B, C, Lower, Upper: Byte; Need, J: Integer; CP: Cardinal;
 
   function ByteAt(K: SizeInt): Byte; inline;
   begin
@@ -671,6 +672,7 @@ begin
   I := 0;
   NextPoll := UTF8_DECODE_CHUNK;
   Charged := 0;
+  Far := 0;
   while I < Total do
   begin
     if I >= NextPoll then
@@ -721,6 +723,8 @@ begin
     begin
       if I + J >= Total then Break;
       C := ByteAt(I + J);
+      { a byte read past the sequence's end is charged too: a kept suffix's, or the one that ended it }
+      if I + J >= Far then Far := I + J + 1;
       if (C < Lower) or (C > Upper) then Break;
       Lower := $80;
       Upper := $BF;
@@ -747,19 +751,51 @@ begin
     end;
   end;
   Consumed := I;
-  { the bytes read since the last poll (a decode shorter than a chunk is charged too) }
-  if Charge then Result := PollInstructionUnits(QWord(I - Charged)) else Result := PollInstructionUnits(0);
+  { the bytes read since the last poll, through the furthest one read (a decode shorter than a chunk is charged too) }
+  if Far < I then Far := I;
+  if Charge then Result := PollInstructionUnits(QWord(Far - Charged)) else Result := PollInstructionUnits(0);
+end;
+
+{ the N bytes at Data copied to Snap UTF8_DECODE_CHUNK at a time, each chunk charged to an instruction limit (one
+  unit a byte) before it is copied; the view in Args[2] is read again for each, since a poll can collect. False when
+  a limit refused, with its abort pending }
+function SnapshotSharedBytes(Args: PValue; Snap: PByte; N: SizeInt): Boolean;
+var Done, Len: SizeInt;
+begin
+  Done := 0;
+  while Done < N do
+  begin
+    Len := N - Done;
+    if Len > UTF8_DECODE_CHUNK then Len := UTF8_DECODE_CHUNK;
+    if not PollInstructionUnits(QWord(Len)) then Exit(False);
+    Move((TAData(ObjOf(Args[2])) + Done)^, (Snap + Done)^, Len);
+    Inc(Done, Len);
+  end;
+  Result := True;
 end;
 
 { utf8Decode(kept, bytes, stream, fatal): the byte arrays kept (the at most three bytes of the incomplete sequence a
   streaming decode left) and bytes, one after the other, decoded as TextDecoder decodes UTF-8;
-  [the text, the bytes decoded (of kept and bytes together)], or null when fatal and a sequence is ill-formed.
-  Counted first, then written into a string of that length: one allocation, charged before it is made. The bytes
-  must not change between the passes: the prelude gives it a copy of a SharedArrayBuffer's, which another thread can
-  write (were they to change, the writing pass still writes no more than it counted). }
+  [the text, the bytes of an incomplete sequence a stream ends in, as an array of numbers], or null when fatal and a
+  sequence is ill-formed. Counted first, then written into a string of that length: one allocation, charged before it
+  is made. Another thread can write a SharedArrayBuffer's bytes meanwhile, so those are decoded from a copy taken
+  here, charged and polled as it is made and checked against the memory limit first; the writing pass also writes
+  no more than the counting pass made room for. }
 function Host_Utf8Decode(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
-var O: PObj; Kept: array[0..2] of Byte; PL, I, At: Integer; N, Units, Written, Consumed: SizeInt;
-  Bad, Stream, Fatal: Boolean; S: PStr;
+var O: PObj; Kept, Rest: array[0..2] of Byte; PL, I, At, RestLen: Integer; N, Units, Written, Consumed: SizeInt;
+  Bad, Stream, Fatal, Shared: Boolean; S: PStr; Snap, Data: PByte;
+
+  function ByteAt(K: SizeInt): Byte;
+  begin
+    if K < PL then Result := Kept[K] else Result := Data[K - PL];
+  end;
+
+  function Fail: Boolean;
+  begin
+    if Snap <> nil then FreeMem(Snap);
+    Result := False;
+  end;
+
 begin
   if (Argc < 4) or not IsByteArray(Args[1]) or not IsByteArray(Args[2]) then
     Exit(ThrowTypeError('utf8Decode: the arguments are not two byte arrays and two flags'));
@@ -771,30 +807,52 @@ begin
   Fatal := Args[4] = VTrue;
   O := ObjOf(Args[2]);
   if TAOutOfBounds(O) then N := 0 else N := TALength(O);
-  if not Utf8DecodeInto(Kept, PL, TAData(O), N, Stream, Fatal, True, nil, 0, Units, Consumed, Bad) then Exit(False);
+  Shared := (N > 0) and IsSharedBuffer(O^.Aux1);
+  Snap := nil;
+  if Shared then
+  begin
+    if not ReserveHeap(N) then Exit(False);
+    Snap := GetMem(N);
+    if not SnapshotSharedBytes(Args, Snap, N) then Exit(Fail);
+    Data := Snap;
+  end
+  else Data := TAData(ObjOf(Args[2]));
+  if not Utf8DecodeInto(Kept, PL, Data, N, Stream, Fatal, True, nil, 0, Units, Consumed, Bad) then Exit(Fail);
   if Bad and Fatal then
   begin
+    Fail;
     Res := VNull;
     Exit(True);
   end;
-  if Units > MAX_STRING_LENGTH then Exit(ThrowError('RangeError', 'Invalid string length'));
-  if not ReserveHeap(StringBytes(Units)) then Exit(False);
+  if Units > MAX_STRING_LENGTH then
+  begin
+    Fail;
+    Exit(ThrowError('RangeError', 'Invalid string length'));
+  end;
+  if not ReserveHeap(StringBytes(Units)) then Exit(Fail);
   S := NewString(Units);
   PushRoot(MkPtr(S));
-  { the allocation may have moved the view's cell: its bytes are found again }
-  if (Units > 0) and not Utf8DecodeInto(Kept, PL, TAData(ObjOf(Args[2])), N, Stream, False, False, StrChars(S), Units,
-    Written, Consumed, Bad) then
+  { the allocation may have moved the view's cell: its bytes are found again (a copy stays where it is) }
+  if not Shared then Data := TAData(ObjOf(Args[2]));
+  if (Units > 0) and not Utf8DecodeInto(Kept, PL, Data, N, Stream, False, False, StrChars(S), Units, Written, Consumed,
+    Bad) then
   begin
     PopRoots(1);
-    Exit(False);
+    Exit(Fail);
   end;
+  { the incomplete sequence's bytes, read before the result's allocations can move the view }
+  RestLen := PL + N - Consumed;
+  for I := 0 to RestLen - 1 do Rest[I] := ByteAt(Consumed + I);
+  if Snap <> nil then FreeMem(Snap);
   PushRoot(MkPtr(NewArray(0, 2)));
+  PushRoot(MkPtr(NewArray(0, RestLen)));
   { TempTop read once: each threadvar read in a statement of its own }
   At := TempTop - 1;
-  PushAt(At, RootAt(At - 1));
-  PushAt(At, MkNumber(Consumed));
-  Res := RootAt(At);
-  PopRoots(2);
+  for I := 0 to RestLen - 1 do PushAt(At, MkNumber(Rest[I]));
+  PushAt(At - 1, RootAt(At - 2));
+  PushAt(At - 1, RootAt(At));
+  Res := RootAt(At - 1);
+  PopRoots(3);
   Result := True;
 end;
 

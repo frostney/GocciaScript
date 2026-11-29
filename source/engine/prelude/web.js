@@ -430,23 +430,19 @@
       }
       else throw new TypeError("Failed to execute 'decode' on 'TextDecoder': The provided value is not of type '(ArrayBuffer or ArrayBufferView)'.");
       const stream = options !== undefined && options !== null && !!options.stream;
-      // decode takes a copy of the input (Encoding's decode(), step 3), after Web IDL has converted the options (a
-      // stream getter can write the bytes first): another thread can write a SharedArrayBuffer's bytes while they are
-      // decoded, so the host and the kept bytes below read one copy of them
-      if (isSAB(buffer)) bytes = new Uint8Array(bytes);
-      // the host decodes the bytes an earlier streaming call kept, then these: [text, bytes decoded], or null for a
-      // fatal decoder's error
-      const kept = this.#pending;
-      const r = n.utf8Decode(kept, bytes, stream, this.#fatal);
+      // the host decodes the bytes an earlier streaming call kept, then these, after Web IDL has converted the options
+      // (a stream getter can write the bytes first): [text, the bytes of an incomplete sequence the stream ends in], or
+      // null for a fatal decoder's error. It decodes a copy of a SharedArrayBuffer's bytes (Encoding's decode(), step
+      // 3), which another thread can write meanwhile, and takes the kept bytes from that copy.
+      const r = n.utf8Decode(this.#pending, bytes, stream, this.#fatal);
       this.#pending = EMPTY_BYTES;
       if (r === null) { this.#bomSeen = false; throw new TypeError("Failed to execute 'decode' on 'TextDecoder': The encoded data was not valid."); }
       let out = r[0];
-      // an incomplete sequence at the end of a stream is kept for the next call (it began in kept or in bytes)
-      const keptLength = taLengthOf(kept), total = keptLength + taLengthOf(bytes);
-      if (r[1] < total) {
-        const rest = new Uint8Array(total - r[1]);
-        for (let k = r[1]; k < total; k++) rest[k - r[1]] = k < keptLength ? kept[k] : bytes[k - keptLength];
-        this.#pending = rest;
+      const rest = r[1];
+      if (rest.length > 0) {
+        const kept = new Uint8Array(rest.length);
+        for (let k = 0; k < rest.length; k++) kept[k] = rest[k];
+        this.#pending = kept;
       }
       if (!this.#ignoreBOM && !this.#bomSeen && out.length > 0) {
         if (StringPrototypeCharCodeAt(out, 0) === 0xFEFF) out = StringPrototypeSlice(out, 1);
