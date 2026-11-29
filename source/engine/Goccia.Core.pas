@@ -66,7 +66,9 @@ const
                            non-pointer for an unmapped index); Aux2, when a string, holds one strict type code per
                            index (opMapArgTypes, #0 untyped) that a store through a mapped index is checked against }
   okMap = 10; okSet = 11;   { Aux1 = backing table cell }
-  okIterator = 12;  { array/string iterator: Aux1 = iterated, Aux2 = index/kind }
+  { an array, string, typed array, Map or Set iterator: its kind in OFlags (KindFlags) }
+  okIterator = 12;
+  { a generator: its state in OFlags (KindFlags) }
   okGenerator = 13;
   okProxy = 21;     { Aux1 = target, Aux2 = handler (not an object once revoked); OFlags 16 = callable }
   { Goccia.RegExpV: Native = its compiled pattern (nil until RegExpInitialize), whose first field, an Integer, a major
@@ -74,6 +76,15 @@ const
   okRegExp = 17;
   { 29: Goccia.RegExpV's RegExp String Iterator (okRegExpStrIter) }
   ofBigLen = 32;    { an array whose length is past its dense elements (see ArrayLength) }
+  { the OFlags bits any object can have: not extensible (8) and ofElemGuard (64, Goccia.ObjModel), which
+    [[PreventExtensions]] and an index property set on an object of any kind. An object kind that keeps a code of its
+    own in OFlags (an iterator's kind, a generator's state) uses the other bits: it writes the code with these kept
+    (SetKindFlags) and reads it with these masked (KindFlags). A fast path may compare OFlags with a code itself: an
+    object with either bit set then takes the slow path }
+  ofObjectBits = 8 or 64;
+  { an iterator's kind (KindFlags): 0 array values, 1 string code points, 2 array keys, 3 array entries, 4 typed
+    array values; a Map's keys 5, values 6, entries 7; a Set's values and entries }
+  ikSetValues = 16; ikSetEntries = 17;
   ArrayDenseMax = 64 * 1024 * 1024;   { the longest an array's elements grow }
 
   { cell flags }
@@ -485,6 +496,8 @@ function NewValueArray(Cap: Integer): PValueArray;
 function NewArray(Len: Integer; Cap: Integer): PObj;
 function NewUpval: PUpval;
 function NewAccessor(Getter, Setter: TValue): PAccessor;
+function KindFlags(O: PObj): Byte; inline;
+procedure SetKindFlags(O: PObj; Code: Byte); inline;
 function GetSlot(O: PObj; I: Integer): TValue; inline;
 procedure SetSlot(O: PObj; I: Integer; V: TValue); inline;
 function AddProperty(O: PObj; Key: PStr; V: TValue; Flags: Byte): Integer;
@@ -2946,6 +2959,16 @@ procedure ValueArrayStore(VA: PValueArray; I: Integer; V: TValue); inline;
 begin
   VA^.Data[I] := V;
   WriteBarrier(@VA^.Hdr, V);
+end;
+
+function KindFlags(O: PObj): Byte; inline;
+begin
+  Result := O^.OFlags and not ofObjectBits;
+end;
+
+procedure SetKindFlags(O: PObj; Code: Byte); inline;
+begin
+  O^.OFlags := (O^.OFlags and ofObjectBits) or Code;
 end;
 
 function GetSlot(O: PObj; I: Integer): TValue; inline;

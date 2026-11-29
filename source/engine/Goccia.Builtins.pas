@@ -1425,13 +1425,13 @@ begin
   Result := True;
 end;
 
-{ %ArrayIteratorPrototype%.next (NativeData 0: OFlags 0, 2-4) and %StringIteratorPrototype%.next (NativeData 1:
-  OFlags 1) }
+{ %ArrayIteratorPrototype%.next (NativeData 0: kinds 0, 2-4) and %StringIteratorPrototype%.next (NativeData 1:
+  kind 1) }
 function ArrIter_Next(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
 var V: TValue; Done: Boolean; O: PObj;
 begin
-  if not IsObject(Args[0]) or (ObjOf(Args[0])^.OKind <> okIterator) or (ObjOf(Args[0])^.OFlags > 4) or
-     ((ObjOf(Args[0])^.OFlags = 1) <> (NativeData = 1)) then
+  if not IsObject(Args[0]) or (ObjOf(Args[0])^.OKind <> okIterator) or (KindFlags(ObjOf(Args[0])) > 4) or
+     ((KindFlags(ObjOf(Args[0])) = 1) <> (NativeData = 1)) then
     Exit(ThrowTypeError('next called on an object that is not an iterator of this kind'));
   if not IntrinsicIteratorStep(Args[0], V, Done) then Exit(False);
   PushRoot(V);
@@ -3410,8 +3410,8 @@ threadvar
   MapIterProto, SetIterProto: TValue;
 
 { 24.1.5.1 CreateMapIterator / 24.2.6.1 CreateSetIterator: a live position in the entry list, which deletions
-  leave holes in and additions append to (okIterator, OFlags 5 keys, 6 values, 7 entries; a Set's values 8,
-  entries 9). Aux1 is the map, Aux2 the entry list the iterator is in and Native its data index there: a list the
+  leave holes in and additions append to (okIterator, kind 5 keys, 6 values, 7 entries; a Set's ikSetValues and
+  ikSetEntries). Aux1 is the map, Aux2 the entry list the iterator is in and Native its data index there: a list the
   map replaces takes it on to the next (Goccia.VM MapListFollow) }
 function MapIterKind(Args: TArgs; Kind: Integer; var Res: TValue): Boolean;
 var O: PObj; IsSet: Boolean; E: PValueArray;
@@ -3427,8 +3427,8 @@ begin
   O^.Native := nil;
   { the map's clear count as the iterator last saw it }
   O^.Pad := ObjOf(Args[0])^.Pad;
-  if IsSet then begin if Kind = 2 then O^.OFlags := 9 else O^.OFlags := 8; end
-  else O^.OFlags := 5 + Kind;
+  if IsSet then begin if Kind = 2 then SetKindFlags(O, ikSetEntries) else SetKindFlags(O, ikSetValues); end
+  else SetKindFlags(O, 5 + Kind);
   Res := MkPtr(O);
   Result := True;
 end;
@@ -3436,8 +3436,8 @@ end;
 function MapSetIterNext(Args: TArgs; Lo, Hi: Integer; var Res: TValue): Boolean;
 var V: TValue; Done: Boolean; O: PObj;
 begin
-  if not IsObject(Args[0]) or (ObjOf(Args[0])^.OKind <> okIterator) or (ObjOf(Args[0])^.OFlags < Lo) or
-     (ObjOf(Args[0])^.OFlags > Hi) then
+  if not IsObject(Args[0]) or (ObjOf(Args[0])^.OKind <> okIterator) or (KindFlags(ObjOf(Args[0])) < Lo) or
+     (KindFlags(ObjOf(Args[0])) > Hi) then
     Exit(ThrowTypeError('next called on an object that is not an iterator of this kind'));
   if not IntrinsicIteratorStep(Args[0], V, Done) then Exit(False);
   PushRoot(V);
@@ -3453,7 +3453,7 @@ end;
 function MapIter_Next(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
 begin Result := MapSetIterNext(Args, 5, 7, Res); end;
 function SetIter_Next(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
-begin Result := MapSetIterNext(Args, 8, 9, Res); end;
+begin Result := MapSetIterNext(Args, ikSetValues, ikSetEntries, Res); end;
 
 function MapProto_Keys(Args: TArgs; Argc: Integer; var Res: TValue): Boolean; begin Result := MapIterKind(Args, 0, Res); end;
 function MapProto_Values(Args: TArgs; Argc: Integer; var Res: TValue): Boolean; begin Result := MapIterKind(Args, 1, Res); end;
