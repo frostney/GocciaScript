@@ -9028,6 +9028,12 @@ end;
 procedure TCompiler.EmitModGet(Slot: Integer; Dest: Integer);
 var T: Integer;
 begin
+  { the module function's own %modcells parameter is read in place: no copy into a temporary first }
+  if ResolveLocal(FS, '%modcells', T) then
+  begin
+    Emit(Ins(opModGet, Dest, T, Slot));
+    Exit;
+  end;
   T := AllocReg;
   LoadIdent('%modcells', T);
   Emit(Ins(opModGet, Dest, T, Slot));
