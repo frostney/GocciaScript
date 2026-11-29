@@ -20,6 +20,10 @@ Assistants should treat CONTRIBUTING as authoritative for contribution requireme
 - **Search the real source layout**: when prompts, automations, or audits search this repo, target `source/units`, `source/shared`, `source/app`, `tests`, `scripts`, and `website/src` explicitly. Do not assume a generic root `src/` tree; `source/generated` is generated data and should only be inspected or regenerated when the task specifically requires it.
 - **Do source deep-dives before policy claims**: follow the [investigation discipline](.agents/skills/software-engineering-excellence/references/investigation.md). For ECMAScript the normative source is ECMA-262/ECMA-402 (see [TC39 spec lookup](#tc39-spec-lookup)); classify each surface as shim-, parser-, runtime-, or object-model-level by the mechanism it needs.
 - **Cap memory for depth, fuzz and exponential probes**: run them through `scripts/depth-probe.ts`, which caps every probe process's memory and time, or wrap an ad-hoc run as `systemd-run --user --scope -q -p MemoryMax=3G -p MemorySwapMax=0 -- timeout 120 <command>`. Uncapped probes have grown a runner to 27 GB and set off the host's OOM killer. See [Tooling — Depth and Fuzz Probe](docs/contributing/tooling.md#depth-and-fuzz-probe).
+- **Remove a benchmark driver's leftover temp directories by marker**, with
+  `node scripts/lib/owned-temp-dir.js --clean-stale`, never with a prefix glob
+  such as `rm -rf /tmp/goccia-awfy-*`, which deletes other runs' live
+  directories. See [Benchmark Driver Temp Directories](docs/contributing/temp-directories.md).
 - **Stale FPC failures retry clean automatically**: `build.pas` retries a
   target once from a clean unit directory when FPC reports a stale-state error,
   so do not run `./build.pas --clean <target>` pre-emptively after a merge,

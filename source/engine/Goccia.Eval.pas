@@ -691,7 +691,7 @@ end;
 
 function LazyCompileIn(T: PFuncTemplate): Boolean;
 var St: PLazyStub; LS, PrevSrc: TLazySource; R: ^TLazyRec; L: TGocciaLexer; P: TGocciaParser; E: TGocciaExpression;
-  NT: PFuncTemplate; SaveUp: array of TUpvalDesc; SaveName: PStr; SaveRange: TGocciaLazySourceText;
+  NT: PFuncTemplate; SaveUp: array of TUpvalDesc; SaveUpNames: array of PStr; SaveName: PStr; SaveRange: TGocciaLazySourceText;
   Finder: TBodyFinder; IsMethod: Boolean; PrevModule: Integer;
   Arena, PrevArena: TGocciaASTArena; Msg, ErrorName: UnicodeString; TS0, TS1, TSa, TSb: Int64; RStart, RStop: Integer;
 begin
@@ -776,10 +776,12 @@ begin
         CompilingModuleId := PrevModule;
       end;
       SaveUp := T^.Upvals;
+      SaveUpNames := T^.UpvalNames;
       SaveName := T^.Name;
       SaveRange := T^.SourceRange;
       T^ := NT^;
       T^.Upvals := SaveUp;
+      T^.UpvalNames := SaveUpNames;
       T^.Name := SaveName;
       T^.SourceRange := SaveRange;
       T^.Lazy := nil;

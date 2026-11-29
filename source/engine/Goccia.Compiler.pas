@@ -101,6 +101,9 @@ threadvar
   { goal 3: the module info of the last CompileProgram (the caller owns it), and the module id its templates get }
   LastModuleInfo: TModuleInfo;
   CompilingModuleId: Integer;
+  { the templates being made are a prelude's (TFuncTemplate.Prelude): set by Goccia.Snapshot's CompilePrelude, whose
+    compile is not lazy (ParseAndCompile with AsExpression; the snapshot's templates are marked as they are read) }
+  CompilingPrelude: Boolean;
 
 implementation
 
@@ -341,6 +344,11 @@ procedure PatternNames(P: TGocciaDestructuringPattern; L: TStringList); forward;
 function CompilingModuleIdOf: Integer; noinline;
 begin
   Result := CompilingModuleId;
+end;
+
+function CompilingPreludeOf: Boolean; noinline;
+begin
+  Result := CompilingPrelude;
 end;
 
 threadvar
@@ -1646,6 +1654,17 @@ begin
   Result := False;
 end;
 
+{ T keeps the names of F's upvalues, index for index with T^.Upvals (ResolveUpval adds a name and a descriptor
+  together) }
+procedure KeepUpvalNames(T: PFuncTemplate; F: TFuncState);
+var I: Integer;
+begin
+  if Length(F.UpvalNames) <> Length(T^.Upvals) then
+    raise Exception.CreateFmt('internal: %d upvalue names for %d upvalues', [Length(F.UpvalNames), Length(T^.Upvals)]);
+  SetLength(T^.UpvalNames, Length(T^.Upvals));
+  for I := 0 to High(T^.Upvals) do T^.UpvalNames[I] := AtomOf(F.UpvalNames[I]);
+end;
+
 { upvalue index of N in F (creating descriptors along the chain), -1 if N is global }
 function TCompiler.ResolveUpval(F: TFuncState; const N: UnicodeString): Integer;
 var I, Reg, PIdx: Integer; T: PFuncTemplate;
@@ -2262,6 +2281,7 @@ begin
   Stub^.NoArguments := NoArgs;
   Stub^.StaticBlock := StaticBlk;
   Stub^.InDerivedCtor := IsArrow and InDerivedCtor;
+  KeepUpvalNames(T, FS);
   SetLength(Stub^.Names, Length(T^.Upvals));
   SetLength(Stub^.Flags, Length(T^.Upvals));
   for I := 0 to High(T^.Upvals) do
@@ -2377,6 +2397,7 @@ begin
   T^.IsGenerator := IsGenerator; T^.IsAsync := IsAsync;
   T^.RestReg := -1; T^.ArgsReg := -1; T^.HomeReg := -1; T^.NewTargetReg := -1; T^.AsyncReg := -1;
   T^.ModuleId := CompilingModuleIdOf;
+  T^.Prelude := CompilingPreludeOf;
   T^.SourceName := SourceName;
   if PendingStrict >= 0 then T^.IsStrict := PendingStrict = 1
   else if FS <> nil then T^.IsStrict := FS.Tpl^.IsStrict
@@ -2930,6 +2951,7 @@ begin
     SetLength(T^.Code, T^.CodeLen);
     SetLength(T^.Lines, T^.CodeLen);
     T^.EntryPC := 0;
+    KeepUpvalNames(T, F);
     FinishTemplate(T);
     Result := T;
   finally

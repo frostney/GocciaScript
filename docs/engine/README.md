@@ -115,6 +115,15 @@ length bound, 536,870,888 code units, with `RangeError: Invalid string length`. 
 waiting for it to finish before `TThread.WaitFor`, which on the main thread polls in 100 ms steps: without that
 every bounded run took at least 100 ms.
 
+Code below the engine, in `source/units`, cannot call `PollInterrupt`: a sandbox's glob, grep and fuzzy search walk
+files and run the regex matcher of `Goccia.RegExp.VM`. It polls `CheckNativeWork` (`Goccia.NativeLimits`) instead,
+which charges one unit of native work through the `NativeWorkHook` the engine installs for as long as the thread has
+a VM (`PollInstructionUnits`): it observes the same deadline, instruction budget, memory refusal and host abort as
+`PollInterrupt`. A refusal raises `ENativeWorkStopped` with the engine's error pending, the uncatchable abort of a
+spent limit or the catchable `RangeError` of a memory refusal, and the native returns `False` with it pending. On a
+thread with no engine there is no run, and `CheckNativeWork` checks nothing
+([ADR 0207](../adr/0207-a-runs-limits-live-in-the-engine.md)). `scripts/engine/native-work-hook-test.pas` checks this.
+
 BigInt multiplication, division, exponentiation, radix conversion and parsing take time that grows faster than
 their operands, so `TBigInteger` asks the engine through `BigIntegerAbortCheck` as it goes: a spent limit stops the
 operation, and its caller polls and aborts before the unfinished value is used. A BigInt has at most 2^30 bits

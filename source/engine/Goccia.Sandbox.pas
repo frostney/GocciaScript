@@ -113,12 +113,6 @@ begin
   HeapExternalAdd(ABytes);
 end;
 
-{ native work (a search's) charged to the run as instructions, and its limits and a cancellation checked }
-function ChargeNativeWork(const AUnits: QWord): Boolean;
-begin
-  Result := PollInstructionUnits(AUnits);
-end;
-
 procedure SetSandbox(Ctx: TGocciaSandboxContext);
 begin
   Box := Ctx;
@@ -129,14 +123,12 @@ begin
     SetFileReadHook(ReadVirtualFile);
     SetFileTimeHook(VirtualFileTime);
     NativeBytesHook := ChargeNativeBytes;
-    NativeWorkHook := ChargeNativeWork;
   end
   else
   begin
     SetFileReadHook(nil);
     SetFileTimeHook(nil);
     NativeBytesHook := nil;
-    NativeWorkHook := nil;
   end;
 end;
 

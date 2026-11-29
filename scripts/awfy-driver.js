@@ -5,6 +5,7 @@ const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const crossEngine = require('./cross-engine-report.js');
+const { makeOwnedTempDir } = require('./lib/owned-temp-dir.js');
 
 // Version 2 times AWFY warm (ADR 0178): each process runs warm-up iterations
 // and then measured iterations of the benchmark, and engines alternate their
@@ -652,7 +653,11 @@ function main(argv = process.argv.slice(2)) {
       console.error(`counters unavailable: ${options.counterSetup.reason}`);
     }
   }
-  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'goccia-awfy-'));
+  // Removed when the driver ends, a signal included, unless --keep-temp
+  // (scripts/lib/owned-temp-dir.js).
+  const temp = makeOwnedTempDir('goccia-awfy-', { keep: options.keepTemp });
+  const tempDir = temp.dir;
+  if (options.keepTemp) console.error(`keeping generated files in ${tempDir}`);
   options.counterDir = tempDir;
   const targetReports = [];
 
@@ -724,7 +729,7 @@ function main(argv = process.argv.slice(2)) {
       });
     }
   } finally {
-    if (!options.keepTemp) fs.rmSync(tempDir, { recursive: true, force: true });
+    if (!options.keepTemp) temp.release();
   }
 
   const report = {

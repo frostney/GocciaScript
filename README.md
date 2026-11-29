@@ -79,7 +79,9 @@ Native hosts can embed GocciaScript to run portable JavaScript with
 application-specific globals, [native modules](docs/embedding.md#native-modules), modules it
 [supplies as source or bytecode on first import](docs/embedding.md#provided-modules),
 [bytes it shares with a script without a copy](docs/embedding.md#sharing-native-bytes-with-a-script), capabilities,
-and limits. A host can
+and limits. A host can inspect what a script function closed over, its source and its captured bindings
+([Reading a closure](docs/embedding.md#reading-a-closure)), as input to its own way of running the function elsewhere.
+A host can
 grant or withhold `fetch` through the `net` capability
 ([Fetch Transport](docs/embedding.md#fetch-transport)), mark sandbox paths
 read-only, bound a run with a timeout or measure its charged instructions
