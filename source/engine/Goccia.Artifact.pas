@@ -7,7 +7,7 @@ unit Goccia.Artifact;
   verifier (VerifyTemplate) then checks the code before anything of it runs.
 
   Layout, little-endian:
-    header   magic 'GBC'#0, u16 format version (202), the runtime tag
+    header   magic 'GBC'#0, u16 format version (GOCCIA_GBC_VERSION), the runtime tag
              'goccia-engine', u64 engine fingerprint (the instruction set: a build whose opcodes differ rejects
              the file), source path (its extension gives the module's logical address), the compile profile
              (Goccia.Bytecode.Profile's wire fields, then the engine's unrestricted flag), u8 kind (0 Script,
@@ -15,7 +15,8 @@ unit Goccia.Artifact;
     sources  the source texts the templates' Function.prototype.toString ranges point into (usually one)
     module   a Module's record (TModuleInfo); a Script's import text (ScriptImportSource, an explicit Script's
              imports run as a module first)
-    template the top-level template and, nested, every function in it
+    template the top-level template and, nested, every function in it (each upvalue: its descriptor, then the
+             name of the binding it captures)
   Strings are UTF-16 code units, a u32 length first (-1: none). Constants carry an explicit kind (a double,
   an int32, undefined, null, a boolean, a string or a BigInt's decimal text): never raw value bits, which
   could forge a pointer or a hole. A tagged template's site number is stored relative to the file's first
@@ -31,7 +32,7 @@ uses
   SysUtils, Classes, Goccia.Core, Goccia.Instructions, Goccia.Compiler, Goccia.Bytecode.Profile;
 
 const
-  GOCCIA_GBC_VERSION = 202;
+  GOCCIA_GBC_VERSION = 203;
   GOCCIA_GBC_RUNTIME_TAG = 'goccia-engine';
   { the old engine's reader's bounds (Goccia.Bytecode.Binary) }
   GOCCIA_GBC_MAX_FILE_BYTES = 64 * 1024 * 1024;
@@ -234,6 +235,10 @@ begin
   begin
     U8(Ord(T^.Upvals[I].FromParentLocal));
     I32(T^.Upvals[I].Index);
+    { the captured binding's name (ClosureCaptureName): every upvalue has one (the compiler pairs them) }
+    if (I > High(T^.UpvalNames)) or (T^.UpvalNames[I] = nil) or (T^.UpvalNames[I]^.Len = 0) then
+      raise EGocciaArtifact.Create('an upvalue without the name of the binding it captures');
+    Str(T^.UpvalNames[I]);
   end;
   { code: a tagged template's site relative to the file's first }
   I32(T^.CodeLen); I32(T^.EntryPC);
@@ -525,13 +530,16 @@ begin
   T^.MappedArgs := Flags and TF_MAPPED_ARGS <> 0;
   T^.TopLevel := Flags and TF_TOP_LEVEL <> 0;
   T^.DeclLine := R.I32; T^.DeclCol := R.I32;
-  SetLength(T^.Upvals, R.Count(5));
+  SetLength(T^.Upvals, R.Count(9));
+  SetLength(T^.UpvalNames, Length(T^.Upvals));
   for I := 0 to High(T^.Upvals) do
   begin
     B := R.U8;
     if B > 1 then Fail('invalid upvalue descriptor in bytecode file');
     T^.Upvals[I].FromParentLocal := B = 1;
     T^.Upvals[I].Index := R.I32;
+    T^.UpvalNames[I] := R.Str;
+    if (T^.UpvalNames[I] = nil) or (T^.UpvalNames[I]^.Len = 0) then Fail('invalid upvalue name in bytecode file');
   end;
   T^.CodeLen := R.Count(8);
   T^.EntryPC := R.I32;
