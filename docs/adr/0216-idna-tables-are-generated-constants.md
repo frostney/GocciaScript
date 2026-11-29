@@ -29,9 +29,10 @@ not require ICU, and its answer would follow the system's ICU version.
   not kept.
 - **Its Unicode version is the one the other Unicode units use** (17.0.0), so mapping, NFC and the property tests
   agree. Moving to a new version regenerates them together.
-- **UTS #46 processing is engine code (`source/shared/IDNA.pas`),** not ICU, so every build and platform answers the
-  same. The generated unit holds only the tables and their layout constants; the lookups that read them are in
-  `IDNA.pas`.
+- **UTS #46 processing is engine code (`source/units/Goccia.URL.IDNA.pas`),** not ICU, so every build and platform
+  answers the same. The generated unit holds only the tables and their layout constants; the lookups that read them
+  are in `Goccia.URL.IDNA`. Its Punycode and ContextJ loops, whose work grows with the square of a label's length,
+  poll the run's limits (`CheckNativeWork`).
 - **The HTTP client's own parse skips UTS #46.** `NormalizeHTTPRequestURL` and `ResolveHTTPRedirectURL` keep a
   non-ASCII domain as written, percent-encoded or not, so the client's refusal of a non-ASCII host and the `net`
   checks judge the name the script wrote, as [ADR 0149](0149-fetch-urls-go-through-the-url-parser.md) decided.

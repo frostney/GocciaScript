@@ -1,12 +1,13 @@
-program IDNA.Test;
+program Goccia.URL.IDNA.Test;
 
-{$I Shared.inc}
+{$I Goccia.inc}
 
 uses
   SysUtils,
 
-  IDNA,
-  TestingPascalLibrary;
+  TestingPascalLibrary,
+
+  Goccia.URL.IDNA;
 
 type
   TIDNATests = class(TTestSuite)

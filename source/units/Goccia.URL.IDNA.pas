@@ -1,8 +1,11 @@
-unit IDNA;
+unit Goccia.URL.IDNA;
 
-{$I Shared.inc}
+{$I Goccia.inc}
 
 // UTS #46 Unicode IDNA Compatibility Processing (revision 35, Unicode 17.0.0)
+// for the URL parser's host parser. Its loops whose work grows with the
+// square of a label's length poll the run's limits (CheckNativeWork), and a
+// refusal raises ENativeWorkStopped through its callers.
 // https://www.unicode.org/reports/tr46/tr46-35.html
 // with the RFC 3492 Punycode encoding and the RFC 5892 Appendix A ContextJ
 // and RFC 5893 §2 Bidi rules it refers to.
@@ -21,9 +24,10 @@ function TryDomainToASCII(const ADomain: string; out AResult: string): Boolean;
 // overflow.
 function TryPunycodeEncode(const AInput: array of Cardinal;
   out AResult: string): Boolean;
-// RFC 3492 §6.2 Punycode decoding. False when AInput is not ASCII, holds a
-// character that is not a digit, ends inside a delta, overflows, or decodes
-// to a code point that is not a scalar value.
+// RFC 3492 §6.2 Punycode decoding. False when AInput is not ASCII, when the
+// part after its last '-' (all of it, without one) holds a character that is
+// not a digit or ends inside a delta, on overflow, or when it decodes to a
+// code point that is not a scalar value.
 function TryPunycodeDecode(const AInput: string;
   out AResult: TArray<Cardinal>): Boolean;
 
@@ -36,7 +40,9 @@ uses
   Generated.UnicodeNormalizationData,
   StringBuffer,
   TextSemantics,
-  UnicodeNormalization;
+  UnicodeNormalization,
+
+  Goccia.NativeLimits;
 
 type
   TCodePoints = TArray<Cardinal>;
@@ -279,6 +285,8 @@ begin
     Buffer.AppendChar('-');
   while H < Cardinal(Length(AInput)) do
   begin
+    // Each code point value takes a pass over the label.
+    CheckNativeWork;
     M := PUNYCODE_MAX;
     for I := 0 to High(AInput) do
       if (AInput[I] >= N) and (AInput[I] < M) then
@@ -385,6 +393,8 @@ begin
     // A decoded code point is a scalar value past the basic ones.
     if (N > $10FFFF) or ((N >= $D800) and (N <= $DFFF)) then
       Exit;
+    // Each insertion moves the code points after it.
+    CheckNativeWork;
     for J := Integer(OutCount) downto Integer(I) + 1 do
       AResult[J] := AResult[J - 1];
     AResult[I] := N;
@@ -428,6 +438,8 @@ begin
       Continue;
     if ALabel[I] = ZERO_WIDTH_JOINER then
       Exit(False);
+    // Each joiner may look across the whole label.
+    CheckNativeWork;
     JoinsBefore := False;
     J := I - 1;
     while J >= 0 do

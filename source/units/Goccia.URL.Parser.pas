@@ -75,10 +75,11 @@ implementation
 uses
   SysUtils,
 
-  IDNA,
   StringBuffer,
   TextEncoding,
-  TextSemantics;
+  TextSemantics,
+
+  Goccia.URL.IDNA;
 
 // ---------------------------------------------------------------------------
 // Character helpers
@@ -792,7 +793,7 @@ end;
 
 // §3.3 domain to ASCII: the domain parser with beStrict false. An ASCII
 // domain is lowercased, whatever UTS #46 would say of it; any other goes
-// through UTS #46 ToASCII (IDNA.TryDomainToASCII), unless AKeepNonASCII.
+// through UTS #46 ToASCII (Goccia.URL.IDNA.TryDomainToASCII), unless AKeepNonASCII.
 function DomainToASCII(const ADomain: string; const AKeepNonASCII: Boolean;
   out AResult: string): Boolean;
 var
