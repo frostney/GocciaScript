@@ -199,7 +199,10 @@ refuses at the next safe point, not at the allocation
    `RangeError: Allocation failed: GC heap size exceeds the configured memory limit`, with the suggestion to call
    `Goccia.gc()` or raise `--max-memory` (`DeliverMemoryRefusal`). Compiled loops poll the same `Interrupt` at every
    back edge. A refusal met at a call with at least 1,024 frames on the stack is the call stack's:
-   `RangeError: Maximum call stack size exceeded`, with the stack-memory suggestion.
+   `RangeError: Maximum call stack size exceeded`, with the stack-memory suggestion. A refusal met where a job
+   resumes an async function or an async generator at an `await`, before its frame is back on the stack, is thrown
+   into it at that `await` (`AsyncStep`, `AsyncGenResume`), so its own `try`/`catch` sees it as it sees one met inside
+   it.
 3. A deadline already passed wins: the timeout aborts the run instead.
 4. Each refusal records what its collection left. Eight refusals in a row (`MEM_STRIKES_MAX`), each leaving no less
    than the one before, end the run past every handler with `Live heap of N bytes exceeds the memory limit of M bytes`

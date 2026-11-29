@@ -168,6 +168,17 @@ jobs:
           python3 scripts/engine/flagscan.py --self-test
           ./build.pas --prod flagscan
 
+      - name: An await whose PromiseResolve throws, under small nurseries with heap verification
+        # AsyncStep and AsyncGenResume threw the error back into the body with a generator object a collection had
+        # moved (#2330's review); the JavaScript suite's default nursery seldom collects at that moment. The script's
+        # checks run in an async function, whose rejection goccia does not turn into an exit status: its last line is
+        # the result, as scripts/engine/gcstress.sh reads it.
+        run: |
+          for kb in 16 64; do
+            out=$(GOCCIA_NURSERY_KB=$kb build/engine/goccia --gc-verify scripts/engine/regress/await-resolve-throws-moves.js)
+            test "$(printf '%s\n' "$out" | tail -1)" = ok
+          done
+
       - name: Execution limits
         run: bash scripts/engine/limits-test.sh build/engine/goccia
 
