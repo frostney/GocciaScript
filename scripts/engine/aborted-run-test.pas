@@ -10,6 +10,7 @@ uses
   Goccia.Core,
   Goccia.Embed,
   Goccia.Fetch,
+  Goccia.HostAPI,
   Goccia.Promise,
   Goccia.VM,
   Goccia.Weak;
@@ -191,6 +192,32 @@ begin
     RunResult := Engine.Run('timer-next.js', 'log.join();');
     Check(RunResult.Ok and (RunResult.ResultText = 'before'),
       'only the timers before the throwing one should have run, got ' + RunResult.ResultText + RunResult.ErrorMessage);
+  finally
+    Engine.Free;
+  end;
+end;
+
+{ a test host's attribution of callback errors is its engine's: an ordinary engine made after one on the same thread
+  still fails the run with a throwing timer }
+procedure CheckTimerThrowAfterTestHost;
+var
+  Engine: TGocciaEngine;
+  RunResult: TGocciaRunResult;
+  ErrorText: UnicodeString;
+begin
+  Engine := TGocciaEngine.Create;
+  try
+    Engine.TestMode := True;
+    Check(Engine.PrepareHost(ErrorText), 'test host setup: ' + ErrorText);
+    Check(InstallTestingAPI(ErrorText), 'testing API: ' + ErrorText);
+  finally
+    Engine.Free;
+  end;
+  Engine := NewWhileEngine;
+  try
+    RunResult := Engine.Run('after-test-host.js', 'setTimeout(() => { throw new Error("after a test host"); }, 0);');
+    Check(not RunResult.Ok and (RunResult.ErrorMessage = 'Error: after a test host'),
+      'a throwing timer after a test host should fail the run, got ' + RunResult.ErrorMessage);
   finally
     Engine.Free;
   end;
@@ -648,6 +675,7 @@ begin
       'setTimeout(() => { Promise.resolve().then(() => log.push("job")); setTimeout(() => log.push("timer"), 0);' +
       'throw new Error("from a timer"); }, 0);', 'Error: from a timer', False);
     CheckTimerThrow;
+    CheckTimerThrowAfterTestHost;
     CheckAbortMessage('a limit met in the entry', 'entry.js', 'while (true) {}');
     CheckAbortMessage('a limit met in a timer', 'timer.js', 'setTimeout(() => { while (true) {} }, 0);');
     CheckAbortMessage('a limit met in a promise job', 'job.js', 'Promise.resolve().then(() => { while (true) {} });');
