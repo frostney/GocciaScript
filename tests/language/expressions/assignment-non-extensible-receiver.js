@@ -38,7 +38,8 @@ const expectRefused = (store, target) => {
   const before = Object.keys(target);
   const frozen = Object.isFrozen(target);
   const sealed = Object.isSealed(target);
-  expect(() => store(target)).toThrow(TypeError);
+  // an integer, as in the warm-up, so optimized code reaches the store itself
+  expect(() => store(target, 0)).toThrow(TypeError);
   expect(Object.keys(target)).toEqual(before);
   expect(Object.hasOwn(target, "added")).toBe(false);
   expect(Object.isExtensible(target)).toBe(false);
@@ -48,19 +49,19 @@ const expectRefused = (store, target) => {
 
 describe("assignment that adds a property to a non-extensible object", () => {
   test("a frozen object", () => {
-    const store = (o, x = 0) => { o.added = x + 1; return x * 2; };
+    const store = (o, x) => { o.added = x + 1; return x * 2; };
     warm((i) => store(withAttributes(2, false, false), i));
     const target = Object.freeze(literal(2));
     expect(Object.isFrozen(target)).toBe(true);
     expectRefused(store, target);
     // the cache still serves extensible objects
     const other = withAttributes(2, false, false);
-    store(other);
+    store(other, 0);
     expect(other.added).toBe(1);
   });
 
   test("a sealed object", () => {
-    const store = (o, x = 0) => { o.added = x + 1; return x * 2; };
+    const store = (o, x) => { o.added = x + 1; return x * 2; };
     warm((i) => store(withAttributes(2, true, false), i));
     const target = Object.seal(literal(2));
     expectRefused(store, target);
@@ -68,7 +69,7 @@ describe("assignment that adds a property to a non-extensible object", () => {
   });
 
   test("a non-extensible object whose attributes then change", () => {
-    const store = (o, x = 0) => { o.added = x + 1; return x * 2; };
+    const store = (o, x) => { o.added = x + 1; return x * 2; };
     warm((i) => store(withAttributes(2, false, true), i));
     const target = Object.preventExtensions(literal(2));
     Object.defineProperty(target, "k0", { writable: false });
@@ -77,16 +78,17 @@ describe("assignment that adds a property to a non-extensible object", () => {
   });
 
   test("a frozen object with properties past its inline slots", () => {
-    const store = (o, x = 0) => { o.added = x + 1; return x * 2; };
-    warm((i) => store(withAttributes(12, false, false), i));
-    const target = Object.freeze(literal(12));
+    const store = (o, x) => { o.added = x + 1; return x * 2; };
+    warm((i) => store(withAttributes(9, false, false), i));
+    // built as the warm-up objects are, so its overflow slots have room for the add
+    const target = Object.freeze(withAttributes(9, true, true));
     expectRefused(store, target);
   });
 
   test("a sealed object with properties past its inline slots", () => {
-    const store = (o, x = 0) => { o.added = x + 1; return x * 2; };
-    warm((i) => store(withAttributes(20, true, false), i));
-    const target = Object.seal(literal(20));
+    const store = (o, x) => { o.added = x + 1; return x * 2; };
+    warm((i) => store(withAttributes(17, true, false), i));
+    const target = Object.seal(withAttributes(17, true, true));
     expectRefused(store, target);
   });
 });
