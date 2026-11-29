@@ -34,14 +34,6 @@ const
 type
   EAbandonRealm = class(Exception);
 
-var
-  { the classes the prelude made in the realms CreateRealm made, read back in the first realm }
-  RealmClasses: array[0..1] of TValue;
-  RealmCount: Integer;
-  { the next realm's set-up fails once the prelude ran: CreateRealm abandons the realm and its index is free again }
-  AbandonNext: Boolean;
-  EngineInit: procedure;
-
 procedure Check(const ACondition: Boolean; const AMessage: UnicodeString);
 begin
   if not ACondition then raise Exception.Create(AMessage);
@@ -61,31 +53,47 @@ begin
   PopRoots(1);
 end;
 
-{ a new realm's Init procedures: the engine's (which name themselves the next realm's again), then the prelude }
-procedure RealmInitWithPrelude;
-var
-  Classes: TValue;
-begin
-  EngineInit;
-  RealmInitProc := @RealmInitWithPrelude;
-  Classes := RunPrelude;
-  if AbandonNext then
-  begin
-    AbandonNext := False;
-    raise EAbandonRealm.Create('the realm''s set-up fails after its prelude ran');
-  end;
-  RealmClasses[RealmCount] := Classes;
-  Inc(RealmCount);
-end;
-
-procedure DefineGlobal(const AName: UnicodeString; AValue: TValue);
+procedure DefineGlobal(const AName: UnicodeString; const AValue: TValue);
 begin
   PushRoot(AValue);
   Check(DefineOwn(GlobalObj, AtomOf(AName), RootAt(TempTop - 1), pfDefault), 'define ' + AName);
   PopRoots(1);
 end;
 
-function RunText(AEngine: TGocciaEngine; const AFileName: string; const ASource: UnicodeString): UnicodeString;
+{ the host's part of a new realm (RealmHostInit): the prelude, its classes kept as the realm's global classes }
+procedure PreludeRealmHostInit;
+begin
+  DefineGlobal('classes', RunPrelude);
+end;
+
+{ the same, then a failure: CreateRealm abandons the realm, and its index is free again }
+procedure AbandonedRealmHostInit;
+begin
+  PreludeRealmHostInit;
+  raise EAbandonRealm.Create('the realm''s set-up fails after its prelude ran');
+end;
+
+{ a new realm, made by CreateRealm with the prelude as its host's part: its global classes, defined in the running
+  realm as AName }
+procedure CreateRealmWithPrelude(const AName: UnicodeString);
+var
+  Old, R: Integer;
+  Classes: TValue;
+begin
+  RealmHostInit := @PreludeRealmHostInit;
+  try
+    Check(CreateRealm(R), 'CreateRealm');
+  finally
+    RealmHostInit := nil;
+  end;
+  Old := CurRealm;
+  SwitchRealm(R);
+  Check(GetV(GlobalObj, AtomOf('classes'), Classes), 'the new realm''s classes');
+  SwitchRealm(Old);
+  DefineGlobal(AName, Classes);
+end;
+
+function RunText(const AEngine: TGocciaEngine; const AFileName: string; const ASource: UnicodeString): UnicodeString;
 var
   R: TGocciaRunResult;
 begin
@@ -102,26 +110,20 @@ begin
   Engine := TGocciaEngine.Create;
   try
     Engine.ResultForm := grfString;
-    AddRoot(@RealmClasses[0]);
-    AddRoot(@RealmClasses[1]);
-    RealmCount := 0;
     { the first realm runs the prelude twice: the second run is another evaluation of each class }
     DefineGlobal('first', RunPrelude);
     DefineGlobal('again', RunPrelude);
-    EngineInit := RealmInitProc;
-    RealmInitProc := @RealmInitWithPrelude;
+    { the second realm's first set-up is abandoned after its prelude ran; the realm made at that index again starts at
+      the classes' first evaluation }
+    RealmHostInit := @AbandonedRealmHostInit;
     try
-      { the second realm's first set-up is abandoned after its prelude ran; the realm made at that index again starts
-        at the classes' first evaluation }
-      AbandonNext := True;
       Check(not CreateRealm(R), 'an abandoned realm''s set-up reports its failure');
-      Pending := VUndefined;
-      Check(CreateRealm(R) and CreateRealm(R), 'CreateRealm');
     finally
-      RealmInitProc := EngineInit;
+      RealmHostInit := nil;
     end;
-    DefineGlobal('second', RealmClasses[0]);
-    DefineGlobal('third', RealmClasses[1]);
+    Pending := VUndefined;
+    CreateRealmWithPrelude('second');
+    CreateRealmWithPrelude('third');
     Check(RunText(Engine, 'prelude-within-realm.js',
       '{ const [A, B, C] = first, [A2] = again;' +
       '[A.has(new A(1)), A.has(new B(1)), B.has(new C(1)), C.has(new A(1)), A.has(new A2(1)), A2.has(new A(1))].join(); }') =

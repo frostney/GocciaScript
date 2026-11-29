@@ -7498,23 +7498,37 @@ begin
   At := At + '/' + IntToStr(PC) + '/' + StrToUnicode(Name);
   I := 0;
   while (I < PreludePrivCount) and (PreludePriv[I].At <> At) do Inc(I);
+  { the table lives as long as the engine: its growth is charged as permanent, as the key atoms' index is }
   if I = PreludePrivCount then
   begin
-    if PreludePrivCount >= Length(PreludePriv) then SetLength(PreludePriv, PreludePrivCount * 2 + 32);
+    if PreludePrivCount >= Length(PreludePriv) then
+    begin
+      HeapNativeCharge(Int64(PreludePrivCount + 32) * SizeOf(TPreludePriv), True);
+      SetLength(PreludePriv, PreludePrivCount * 2 + 32);
+    end;
+    HeapNativeCharge(Int64(Length(At)) * SizeOf(WideChar), True);
     PreludePriv[I].At := At;
     PreludePriv[I].KeyCount := 0;
     Inc(PreludePrivCount);
   end;
   E := @PreludePriv[I];
   { (SetLength zeroes the new counts: a realm that has not evaluated the instruction yet) }
-  if Length(E^.Taken) <= CurRealm then SetLength(E^.Taken, CurRealm + 1);
+  if Length(E^.Taken) <= CurRealm then
+  begin
+    HeapNativeCharge(Int64(CurRealm + 1 - Length(E^.Taken)) * SizeOf(Integer), True);
+    SetLength(E^.Taken, CurRealm + 1);
+  end;
   N := E^.Taken[CurRealm];
   if N = E^.KeyCount then
   begin
     { the first realm to evaluate the instruction an Nth time }
     Result := XPrivateKey(Name);
     E := @PreludePriv[I];
-    if E^.KeyCount >= Length(E^.Keys) then SetLength(E^.Keys, E^.KeyCount * 2 + 4);
+    if E^.KeyCount >= Length(E^.Keys) then
+    begin
+      HeapNativeCharge(Int64(E^.KeyCount + 4) * SizeOf(PStr), True);
+      SetLength(E^.Keys, E^.KeyCount * 2 + 4);
+    end;
     E^.Keys[E^.KeyCount] := Result;
     Inc(E^.KeyCount);
   end
