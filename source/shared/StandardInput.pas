@@ -32,22 +32,30 @@ type
     FPendingBytes: TBytes;
     FPendingText: UnicodeString;
     FEnded: Boolean;
+    FSkipLineFeed: Boolean;
     procedure FillPending;
+    function PendingCount: Integer;
+    function PendingCodeUnit(const AIndex: Integer): Cardinal;
+    function TakePending(const ALength, ADropped: Integer): string;
+    procedure SkipLineFeed(const AMayRead: Boolean);
   public
     constructor Create(const AHandle: THandle);
     { True when no line is left. A pipe or file is read ahead to find out; a
       console is not asked until the next line is read, so a prompt can be
       shown first. }
     function AtEnd: Boolean;
-    { The next line without its line break (LF or CR LF). False at the end
-      of input, once every line before it has been returned. }
+    { The next line without its line break: CR, LF or CR LF, as ReadLn ends
+      a line. False at the end of input, once every line before it has been
+      returned. }
     function ReadLine(out ALine: string): Boolean;
   end;
 
 { The whole of AHandle as text: a Windows console's characters up to the
   Ctrl-Z that ends its input, and anything else's bytes decoded as UTF-8.
   Raises EConvertError naming ASourceName at the first byte that is not
-  UTF-8, as ReadUTF8FileText does for a file. }
+  UTF-8, as ReadUTF8FileText does for a file, and EInOutError naming it when
+  a read fails. Input that is not ready yet (a non-blocking pipe) is waited
+  for. }
 function ReadHandleText(const AHandle: THandle;
   const ASourceName: string): string;
 
@@ -66,6 +74,9 @@ uses
   {$IFDEF MSWINDOWS}
   Windows,
   {$ENDIF}
+  {$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
+  BaseUnix,
+  {$IFEND}
   TextEncoding;
 
 const
@@ -73,6 +84,9 @@ const
   CONSOLE_CHUNK_CHARACTERS = 4096;
   CONSOLE_END_OF_INPUT = #26;
   INVALID_UTF8_MESSAGE = 'Invalid UTF-8 at byte %d in file "%s"';
+  READ_FAILED_MESSAGE = 'Cannot read %s: %s';
+  { the name a read error gives standard input in the line reader }
+  STANDARD_INPUT_NAME = 'standard input';
 
 function StandardInputHandle: THandle;
 begin
@@ -88,6 +102,16 @@ begin
   Result := Pos(CONSOLE_END_OF_INPUT, AText);
 end;
 
+procedure RaiseReadError(const ASourceName: string; const AError: Integer);
+var
+  Error: EInOutError;
+begin
+  Error := EInOutError.CreateFmt(READ_FAILED_MESSAGE,
+    [ASourceName, SysErrorMessage(AError)]);
+  Error.ErrorCode := AError;
+  raise Error;
+end;
+
 {$IFDEF MSWINDOWS}
 function IsConsoleInput(const AHandle: THandle): Boolean;
 var
@@ -100,7 +124,7 @@ end;
   that ends console input. False once input has ended: at that Ctrl-Z, or
   when the console returns nothing. }
 function ReadConsoleChunk(const AHandle: THandle;
-  var AText: UnicodeString): Boolean;
+  var AText: UnicodeString; const ASourceName: string): Boolean;
 var
   Chunk: UnicodeString;
   CharactersRead: DWORD;
@@ -109,7 +133,9 @@ begin
   SetLength(Chunk, CONSOLE_CHUNK_CHARACTERS);
   CharactersRead := 0;
   if not ReadConsoleW(AHandle, PWideChar(Chunk), CONSOLE_CHUNK_CHARACTERS,
-    CharactersRead, nil) or (CharactersRead = 0) then
+    CharactersRead, nil) then
+    RaiseReadError(ASourceName, GetLastError);
+  if CharactersRead = 0 then
     Exit(False);
   SetLength(Chunk, CharactersRead);
   EndIndex := ConsoleEndOfInput(Chunk);
@@ -128,21 +154,64 @@ begin
 end;
 
 function ReadConsoleChunk(const AHandle: THandle;
-  var AText: UnicodeString): Boolean;
+  var AText: UnicodeString; const ASourceName: string): Boolean;
 begin
   Result := False;
 end;
 {$ENDIF}
 
+{ Waits until AHandle has input to read, after a read of a non-blocking pipe
+  found none yet. False when the read's error was something else. }
+function WaitedForInput(const AHandle: THandle; const AError: Integer): Boolean;
+{$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
+var
+  Descriptor: TPollFd;
+{$IFEND}
+begin
+  {$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
+  if (AError <> ESysEAGAIN) and (AError <> ESysEWOULDBLOCK) then
+    Exit(False);
+  Descriptor.fd := cint(AHandle);
+  Descriptor.events := POLLIN;
+  Descriptor.revents := 0;
+  { a signal ends the wait early; the read is tried again either way }
+  FpPoll(@Descriptor, 1, -1);
+  Result := True;
+  {$ELSE}
+  Result := False;
+  {$IFEND}
+end;
+
+{ Whether a failed read's error is the end of input: on Windows, a pipe
+  whose writer has closed it. }
+function IsEndOfInputError(const AError: Integer): Boolean;
+begin
+  {$IFDEF MSWINDOWS}
+  Result := (AError = ERROR_BROKEN_PIPE) or (AError = ERROR_HANDLE_EOF);
+  {$ELSE}
+  Result := False;
+  {$ENDIF}
+end;
+
 { Appends up to READ_CHUNK_BYTES of AHandle to ABytes. False at the end of
-  input or on a read error. }
-function ReadByteChunk(const AHandle: THandle; var ABytes: TBytes): Boolean;
+  input; a read that fails raises EInOutError naming ASourceName. }
+function ReadByteChunk(const AHandle: THandle; var ABytes: TBytes;
+  const ASourceName: string): Boolean;
 var
   Chunk: array[0..READ_CHUNK_BYTES - 1] of Byte;
-  BytesRead, Total: Integer;
+  BytesRead, Total, Error: Integer;
 begin
-  BytesRead := FileRead(AHandle, Chunk[0], READ_CHUNK_BYTES);
-  if BytesRead <= 0 then
+  repeat
+    BytesRead := FileRead(AHandle, Chunk[0], READ_CHUNK_BYTES);
+    if BytesRead >= 0 then
+      Break;
+    Error := GetLastOSError;
+    if IsEndOfInputError(Error) then
+      Exit(False);
+    if not WaitedForInput(AHandle, Error) then
+      RaiseReadError(ASourceName, Error);
+  until False;
+  if BytesRead = 0 then
     Exit(False);
   Total := Length(ABytes);
   SetLength(ABytes, Total + BytesRead);
@@ -160,12 +229,12 @@ begin
   if IsConsoleInput(AHandle) then
   begin
     Text := '';
-    while ReadConsoleChunk(AHandle, Text) do
+    while ReadConsoleChunk(AHandle, Text, ASourceName) do
       ;
     Exit(Text);
   end;
   SetLength(Bytes, 0);
-  while ReadByteChunk(AHandle, Bytes) do
+  while ReadByteChunk(AHandle, Bytes, ASourceName) do
     ;
   if not TryDecodeUTF8(Bytes, Result, ErrorOffset) then
     raise EConvertError.CreateFmt(INVALID_UTF8_MESSAGE,
@@ -189,80 +258,103 @@ end;
 procedure TStandardInputLineReader.FillPending;
 begin
   if FIsConsole then
-    FEnded := not ReadConsoleChunk(FHandle, FPendingText)
+    FEnded := not ReadConsoleChunk(FHandle, FPendingText, STANDARD_INPUT_NAME)
   else
-    FEnded := not ReadByteChunk(FHandle, FPendingBytes);
+    FEnded := not ReadByteChunk(FHandle, FPendingBytes, STANDARD_INPUT_NAME);
+end;
+
+function TStandardInputLineReader.PendingCount: Integer;
+begin
+  if FIsConsole then
+    Result := Length(FPendingText)
+  else
+    Result := Length(FPendingBytes);
+end;
+
+function TStandardInputLineReader.PendingCodeUnit(
+  const AIndex: Integer): Cardinal;
+begin
+  if FIsConsole then
+    Result := Ord(FPendingText[AIndex + 1])
+  else
+    Result := FPendingBytes[AIndex];
+end;
+
+{ The first ALength code units or bytes pending as text, and drops them and
+  the ADropped after them. }
+function TStandardInputLineReader.TakePending(
+  const ALength, ADropped: Integer): string;
+begin
+  if FIsConsole then
+  begin
+    Result := Copy(FPendingText, 1, ALength);
+    Delete(FPendingText, 1, ALength + ADropped);
+  end
+  else
+  begin
+    Result := DecodeUTF8WithReplacement(Copy(FPendingBytes, 0, ALength));
+    FPendingBytes := Copy(FPendingBytes, ALength + ADropped,
+      Length(FPendingBytes) - ALength - ADropped);
+  end;
+end;
+
+{ After a line that ended at a CR, drops the LF of a CR LF, which can arrive
+  in the next read. AMayRead is False when only what is pending may be
+  looked at. }
+procedure TStandardInputLineReader.SkipLineFeed(const AMayRead: Boolean);
+begin
+  if not FSkipLineFeed then
+    Exit;
+  if AMayRead then
+    while (PendingCount = 0) and not FEnded do
+      FillPending;
+  if PendingCount = 0 then
+  begin
+    if FEnded then
+      FSkipLineFeed := False;
+    Exit;
+  end;
+  if PendingCodeUnit(0) = 10 then
+    TakePending(0, 1);
+  FSkipLineFeed := False;
 end;
 
 function TStandardInputLineReader.AtEnd: Boolean;
 begin
-  if FIsConsole then
-    Exit(FEnded and (FPendingText = ''));
-  while (Length(FPendingBytes) = 0) and not FEnded do
-    FillPending;
-  Result := Length(FPendingBytes) = 0;
+  SkipLineFeed(not FIsConsole);
+  if not FIsConsole then
+    while (PendingCount = 0) and not FEnded do
+      FillPending;
+  Result := FEnded and (PendingCount = 0);
 end;
 
 function TStandardInputLineReader.ReadLine(out ALine: string): Boolean;
 var
-  LineEnd, Index: Integer;
-  LineBytes: TBytes;
+  Index: Integer;
+  CodeUnit: Cardinal;
 begin
   ALine := '';
-  if FIsConsole then
-  begin
-    LineEnd := Pos(#10, FPendingText);
-    while (LineEnd = 0) and not FEnded do
+  SkipLineFeed(True);
+  Index := 0;
+  repeat
+    while Index < PendingCount do
     begin
-      FillPending;
-      LineEnd := Pos(#10, FPendingText);
-    end;
-    if LineEnd = 0 then
-    begin
-      if FPendingText = '' then
-        Exit(False);
-      ALine := FPendingText;
-      FPendingText := '';
-    end
-    else
-    begin
-      ALine := Copy(FPendingText, 1, LineEnd - 1);
-      Delete(FPendingText, 1, LineEnd);
-    end;
-  end
-  else
-  begin
-    LineEnd := -1;
-    Index := 0;
-    repeat
-      while (LineEnd < 0) and (Index < Length(FPendingBytes)) do
+      CodeUnit := PendingCodeUnit(Index);
+      if (CodeUnit = 10) or (CodeUnit = 13) then
       begin
-        if FPendingBytes[Index] = 10 then
-          LineEnd := Index;
-        Inc(Index);
+        ALine := TakePending(Index, 1);
+        FSkipLineFeed := CodeUnit = 13;
+        Exit(True);
       end;
-      if (LineEnd >= 0) or FEnded then
-        Break;
-      FillPending;
-    until False;
-    if LineEnd < 0 then
-    begin
-      if Length(FPendingBytes) = 0 then
-        Exit(False);
-      LineEnd := Length(FPendingBytes);
-      LineBytes := Copy(FPendingBytes, 0, LineEnd);
-      SetLength(FPendingBytes, 0);
-    end
-    else
-    begin
-      LineBytes := Copy(FPendingBytes, 0, LineEnd);
-      FPendingBytes := Copy(FPendingBytes, LineEnd + 1,
-        Length(FPendingBytes) - LineEnd - 1);
+      Inc(Index);
     end;
-    ALine := DecodeUTF8WithReplacement(LineBytes);
-  end;
-  if (Length(ALine) > 0) and (ALine[Length(ALine)] = #13) then
-    SetLength(ALine, Length(ALine) - 1);
+    if FEnded then
+      Break;
+    FillPending;
+  until False;
+  if PendingCount = 0 then
+    Exit(False);
+  ALine := TakePending(PendingCount, 0);
   Result := True;
 end;
 

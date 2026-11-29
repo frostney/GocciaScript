@@ -3,6 +3,10 @@ program StandardInput.Test;
 {$I Shared.inc}
 
 uses
+  {$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
+  cthreads,
+  BaseUnix,
+  {$IFEND}
   {$IFDEF MSWINDOWS}
   Windows,
   {$ENDIF}
@@ -28,6 +32,12 @@ type
     procedure TestLineReplacesInvalidUTF8;
     procedure TestAtEndOnlyAfterTheLastLine;
     procedure TestConsoleEndOfInputIsTheFirstCtrlZ;
+    procedure TestLinesEndAtCRAsReadLnEndsThem;
+    procedure TestCRLFAcrossTwoReadsIsOneLineBreak;
+    {$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
+    procedure TestFailedReadRaisesNamingTheSource;
+    procedure TestNonBlockingPipeIsWaitedFor;
+    {$IFEND}
     {$IFDEF MSWINDOWS}
     procedure TestConsoleInputIsReadAsCharacters;
     {$ENDIF}
@@ -59,6 +69,16 @@ begin
   Test('AtEnd only after the last line', TestAtEndOnlyAfterTheLastLine);
   Test('Console input ends at the first Ctrl-Z',
     TestConsoleEndOfInputIsTheFirstCtrlZ);
+  Test('Lines end at CR, as ReadLn ends them',
+    TestLinesEndAtCRAsReadLnEndsThem);
+  Test('A CR LF across two reads is one line break',
+    TestCRLFAcrossTwoReadsIsOneLineBreak);
+  {$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
+  Test('A failed read raises, naming the source',
+    TestFailedReadRaisesNamingTheSource);
+  Test('A non-blocking pipe is waited for, not taken as ended',
+    TestNonBlockingPipeIsWaitedFor);
+  {$IFEND}
   {$IFDEF MSWINDOWS}
   Test('A Windows console is read as characters',
     TestConsoleInputIsReadAsCharacters);
@@ -265,6 +285,140 @@ begin
   Expect<Integer>(ConsoleEndOfInput(#26#13#10)).ToBe(1);
   Expect<Integer>(ConsoleEndOfInput('ab'#26'c'#26)).ToBe(3);
 end;
+
+procedure TStandardInputTests.TestLinesEndAtCRAsReadLnEndsThem;
+var
+  Handle: THandle;
+  Reader: TStandardInputLineReader;
+  Line: string;
+begin
+  Handle := OpenWith(UTF8('1+1'#13'2+2'#13#10'3+3'#13#13'4'));
+  Reader := TStandardInputLineReader.Create(Handle);
+  try
+    Expect<Boolean>(Reader.ReadLine(Line)).ToBe(True);
+    Expect<string>(Line).ToBe('1+1');
+    Expect<Boolean>(Reader.ReadLine(Line)).ToBe(True);
+    Expect<string>(Line).ToBe('2+2');
+    Expect<Boolean>(Reader.ReadLine(Line)).ToBe(True);
+    Expect<string>(Line).ToBe('3+3');
+    Expect<Boolean>(Reader.ReadLine(Line)).ToBe(True);
+    Expect<string>(Line).ToBe('');
+    Expect<Boolean>(Reader.ReadLine(Line)).ToBe(True);
+    Expect<string>(Line).ToBe('4');
+    Expect<Boolean>(Reader.ReadLine(Line)).ToBe(False);
+  finally
+    Reader.Free;
+    FileClose(Handle);
+  end;
+end;
+
+{ A read takes at most 65536 bytes, so the CR ends the first read and its LF
+  starts the second. }
+procedure TStandardInputTests.TestCRLFAcrossTwoReadsIsOneLineBreak;
+const
+  FIRST_READ_BYTES = 65536;
+var
+  Bytes: TBytes;
+  Handle: THandle;
+  Reader: TStandardInputLineReader;
+  Line: string;
+begin
+  SetLength(Bytes, FIRST_READ_BYTES + 3);
+  FillChar(Bytes[0], FIRST_READ_BYTES - 1, Ord('a'));
+  Bytes[FIRST_READ_BYTES - 1] := 13;
+  Bytes[FIRST_READ_BYTES] := 10;
+  Bytes[FIRST_READ_BYTES + 1] := Ord('b');
+  Bytes[FIRST_READ_BYTES + 2] := 10;
+  Handle := OpenWith(Bytes);
+  Reader := TStandardInputLineReader.Create(Handle);
+  try
+    Expect<Boolean>(Reader.ReadLine(Line)).ToBe(True);
+    Expect<Integer>(Length(Line)).ToBe(FIRST_READ_BYTES - 1);
+    Expect<Boolean>(Reader.AtEnd).ToBe(False);
+    Expect<Boolean>(Reader.ReadLine(Line)).ToBe(True);
+    Expect<string>(Line).ToBe('b');
+    Expect<Boolean>(Reader.AtEnd).ToBe(True);
+  finally
+    Reader.Free;
+    FileClose(Handle);
+  end;
+end;
+
+{$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
+{ A directory opens but cannot be read (EISDIR): the read is an error, not
+  the end of an empty program. }
+procedure TStandardInputTests.TestFailedReadRaisesNamingTheSource;
+var
+  Handle: THandle;
+  Message: string;
+begin
+  { FileOpen refuses a directory, as a shell's redirect does not }
+  Handle := FpOpen(RawByteString(GetTempDir(False)), O_RDONLY);
+  Expect<Boolean>(cint(Handle) >= 0).ToBe(True);
+  try
+    Message := '';
+    try
+      ReadHandleText(Handle, '<stdin>');
+    except
+      on E: EInOutError do
+        Message := E.Message;
+    end;
+    Expect<Boolean>(Pos('Cannot read <stdin>: ', Message) = 1).ToBe(True);
+  finally
+    FpClose(cint(Handle));
+  end;
+end;
+
+type
+  { Writes the rest of a program to a pipe after a pause, then closes it. }
+  TLateWriter = class(TThread)
+  private
+    FDescriptor: cint;
+  protected
+    procedure Execute; override;
+  public
+    constructor Create(const ADescriptor: cint);
+  end;
+
+constructor TLateWriter.Create(const ADescriptor: cint);
+begin
+  FDescriptor := ADescriptor;
+  inherited Create(False);
+end;
+
+procedure TLateWriter.Execute;
+const
+  PAUSE_MILLISECONDS = 200;
+  REST: AnsiString = 'second;';
+begin
+  Sleep(PAUSE_MILLISECONDS);
+  FpWrite(FDescriptor, REST[1], Length(REST));
+  FpClose(FDescriptor);
+end;
+
+procedure TStandardInputTests.TestNonBlockingPipeIsWaitedFor;
+const
+  FIRST: AnsiString = 'first;';
+var
+  Descriptors: TFilDes;
+  Writer: TLateWriter;
+  Text: string;
+begin
+  Expect<Integer>(FpPipe(Descriptors)).ToBe(0);
+  FpFcntl(Descriptors[0], F_SETFL,
+    FpFcntl(Descriptors[0], F_GETFL) or O_NONBLOCK);
+  FpWrite(Descriptors[1], FIRST[1], Length(FIRST));
+  Writer := TLateWriter.Create(Descriptors[1]);
+  try
+    Text := ReadHandleText(Descriptors[0], '<stdin>');
+  finally
+    Writer.WaitFor;
+    Writer.Free;
+    FpClose(Descriptors[0]);
+  end;
+  Expect<string>(Text).ToBe('first;second;');
+end;
+{$IFEND}
 
 {$IFDEF MSWINDOWS}
 { Types characters into a console's input buffer, as key presses. }
