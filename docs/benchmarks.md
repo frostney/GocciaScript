@@ -421,6 +421,10 @@ node scripts/awfy-driver.js \
   --output tmp/probe-report.json
 ```
 
+The drivers keep their bundles and counter files in a temp directory each run
+owns and removes; [Benchmark Driver Temp Directories](contributing/temp-directories.md)
+says how to remove a leftover without touching other runs' directories.
+
 ### Warm timing and engine order
 
 AWFY samples are timed warm ([ADR 0178](adr/0178-awfy-is-timed-warm-engines-alternate-and-interpreter-class-comparators-run-beside-quickjs.md)).
