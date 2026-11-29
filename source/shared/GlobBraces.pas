@@ -42,8 +42,7 @@ type
 
 { Appends APattern's alternatives to AExpansion. Raises EGlobBraceLimit when
   they would pass its MaxAlternatives or MaxTotalLength, before it holds more
-  than MaxAlternatives levels of recursion, each with a prefix and suffix no
-  longer than MaxTotalLength. Each level also holds its own pattern, no
+  than MaxAlternatives levels of recursion. Each level holds a pattern no
   longer than APattern, so a caller bounds Length(APattern) too, reporting
   GLOB_TOO_LONG for it. }
 procedure ExpandGlobBraces(const APattern: string;
@@ -138,14 +137,8 @@ begin
     Bounds[High(Bounds)] := Closing[OpenIndex];
     Prefix := Copy(APattern, 1, OpenIndex - 1);
     Suffix := Copy(APattern, Closing[OpenIndex] + 1, MaxInt);
-    { Every alternative holds the prefix and the suffix, so a set whose
-      first alternative would already pass the length limit stops here. The
-      pairing is not needed below this level: released, so the recursion
-      keeps only each level's prefix and suffix. }
-    if AExpansion.TotalLength + Length(Prefix) + Length(Suffix) >
-       AExpansion.MaxTotalLength then
-      raise EGlobBraceLimit.CreateFmt(GLOB_TOO_LONG,
-        [AExpansion.MaxTotalLength]);
+    { The pairing is not needed below this level: released, so the
+      recursion keeps only each level's pattern, prefix and suffix. }
     Closing := nil;
     HasComma := nil;
     Stack := nil;
@@ -155,8 +148,7 @@ begin
         APending + Length(Bounds) - 2 - Part);
     Exit;
   end;
-  if AExpansion.Count >= AExpansion.MaxAlternatives then
-    RaiseTooManyAlternatives(AExpansion);
+  // A result: the check on entry left room for it.
   Inc(AExpansion.TotalLength, Length(APattern));
   if AExpansion.TotalLength > AExpansion.MaxTotalLength then
     raise EGlobBraceLimit.CreateFmt(GLOB_TOO_LONG,

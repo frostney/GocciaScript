@@ -1204,6 +1204,12 @@ await section("test262 runner: --filter takes brace sets and repeats, and a sele
       if (proc.exitCode !== 1 || !proc.stderr.toString().includes(message) || ids !== null)
         throw new Error(`${args.join(" ")} selects nothing and should fail with "${message}" and no report, got exit ${proc.exitCode}, report ${JSON.stringify(ids)}: ${proc.stderr.toString()}`);
     }
+    // A filter past the expansion limits is an invalid value, not a filter
+    // that matches nothing.
+    const invalid = runWith(["--filter", "{a,b}".repeat(11)]);
+    if (invalid.proc.exitCode !== 1 || !invalid.proc.stderr.toString().includes("Invalid value for --filter") ||
+        !invalid.proc.stderr.toString().includes("expands to more than 1024 alternatives") || invalid.ids !== null)
+      throw new Error(`a filter of 2048 alternatives should be refused as invalid with no report, got exit ${invalid.proc.exitCode}: ${invalid.proc.stderr.toString()}`);
     // A selection that leaves a shard no run is an ordinary run of that shard.
     const shard = runWith(["--filter", "built-ins/RegExp/a.js", "--shard-index=0", "--shard-count=2"]);
     const other = runWith(["--filter", "built-ins/RegExp/a.js", "--shard-index=1", "--shard-count=2"]);

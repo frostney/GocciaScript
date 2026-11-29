@@ -11,6 +11,7 @@ uses
 type
   TGlobBracesTests = class(TTestSuite)
   private
+    FSteps: Integer;
     procedure TestPlainPatternIsItsOwnAlternative;
     procedure TestSetExpandsInOrder;
     procedure TestNestedSetsExpand;
@@ -18,6 +19,8 @@ type
     procedure TestAlternativesLimit;
     procedure TestLengthLimit;
     procedure TestManySetsRefusedEarly;
+    procedure TestLengthOfResultsOnly;
+    procedure CountStep;
   public
     procedure SetupTests; override;
   end;
@@ -53,6 +56,8 @@ begin
   Test('Too many expanded characters are refused', TestLengthLimit);
   Test('A pattern of many sets is refused before it recurses deeply',
     TestManySetsRefusedEarly);
+  Test('Only the results count against the length limit',
+    TestLengthOfResultsOnly);
 end;
 
 procedure TGlobBracesTests.TestPlainPatternIsItsOwnAlternative;
@@ -112,34 +117,48 @@ begin
   Expect<Boolean>(Refused).ToBe(True);
 end;
 
+procedure TGlobBracesTests.CountStep;
+begin
+  Inc(FSteps);
+end;
+
 procedure TGlobBracesTests.TestManySetsRefusedEarly;
 var
-  Pattern, Message: string;
+  Expansion: TGlobBraceExpansion;
+  Pattern: string;
   I: Integer;
+  Refused: Boolean;
 begin
-  { 16,000 sets of two empty alternatives: 2^16000 results. Followed to its
-    first result one level per set, the recursion would hold gigabytes. }
+  { 40 sets of two empty alternatives, 2^40 results, against a limit of 8.
+    Followed to its first result one level per set, the expansion would take
+    41 steps, each holding the pairing of the pattern, before the limit
+    applied; refused while the alternatives pending reach the limit, it takes
+    about as many steps as the limit. }
   Pattern := '';
-  for I := 1 to 16000 do
+  for I := 1 to 40 do
     Pattern := Pattern + '{,}';
-  Message := '';
+  Expansion := Default(TGlobBraceExpansion);
+  Expansion.MaxAlternatives := 8;
+  Expansion.MaxTotalLength := 65536;
+  Expansion.Progress := CountStep;
+  FSteps := 0;
+  Refused := False;
   try
-    GlobBraceAlternatives(Pattern, 1024, 65536);
+    ExpandGlobBraces(Pattern, Expansion);
   except
-    on E: EGlobBraceLimit do
-      Message := E.Message;
+    on EGlobBraceLimit do
+      Refused := True;
   end;
-  Expect<string>(Message).ToBe(
-    'glob pattern expands to more than 1024 alternatives');
-  Message := '';
-  try
-    GlobBraceAlternatives(StringOfChar('a', 70000), 1024, 65536);
-  except
-    on E: EGlobBraceLimit do
-      Message := E.Message;
-  end;
-  Expect<string>(Message).ToBe(
-    'glob patterns expand to more than 65536 characters');
+  Expect<Boolean>(Refused).ToBe(True);
+  Expect<Boolean>(FSteps <= 16).ToBe(True);
+end;
+
+procedure TGlobBracesTests.TestLengthOfResultsOnly;
+begin
+  { Only the results count against the length limit, not the brace syntax
+    of a suffix that later expands away }
+  Expect<string>(Joined(GlobBraceAlternatives('{a{,},{,}{,}}', 1024, 2)))
+    .ToBe('a|a||||');
 end;
 
 begin
