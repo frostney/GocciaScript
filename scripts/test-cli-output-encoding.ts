@@ -3,7 +3,7 @@
 import { readFileSync, writeFileSync } from "fs";
 import { join } from "path";
 import { clean, mkdtemp } from "./test-cli/tmpdir";
-import { RUNNER, TESTRUNNER } from "./test-cli/binaries";
+import { BARE, BENCHRUNNER, BUNDLER, REPL, RUNNER, TEST262RUNNER, TESTRUNNER } from "./test-cli/binaries";
 
 export function verifyOutputEncoding(runner = RUNNER): void {
   const cases = [
@@ -204,10 +204,86 @@ export function verifySandboxFileEncoding(runner = RUNNER): void {
   console.log("Sandbox file encoding checks passed.");
 }
 
+/** Source on stdin is UTF-8 whatever the locale (#2211): each binary that reads a program from stdin gets the same
+ * program as from a file with the same bytes, under the C and POSIX locales (whose code page is ASCII) as under a
+ * UTF-8 one. On Windows, where there is no locale variable, it is the one run as the process starts. --multifile
+ * sections and the bundler's stdin input keep the text too. */
+export function verifySourceInputEncoding(): void {
+  const text = "\u00e9\u20ac\u{1F600}";
+  const expected = "4,233,8364,128512";
+  const value = `[s.length, s.codePointAt(0), s.codePointAt(1), s.codePointAt(2)].join()`;
+  const program = Buffer.from(`const s = "${text}";\n${value};\n`);
+  const logged = Buffer.from(`const s = "${text}";\nconsole.log(${value});\n`);
+  const locales = process.platform === "win32" ? [undefined] : ["C", "POSIX", "C.UTF-8"];
+  const tmp = mkdtemp("goccia-source-input-");
+  let failures = 0;
+  try {
+    const file = join(tmp, "program.js");
+    writeFileSync(file, program);
+    const multifile = join(tmp, "multi.js");
+    writeFileSync(multifile, Buffer.concat([logged, Buffer.from("---\r\n"), logged]));
+    const testFile = Buffer.from(`const s = "${text}";\ntest("decoded", () => { expect(${value}).toBe("${expected}"); });\n`);
+    const benchFile = Buffer.from(`import { bench } from "goccia:microbench";\nconst s = "${text}";\n` +
+      `if (${value} !== "${expected}") throw new Error("decoded " + ${value});\nbench("b", () => 1);\n`);
+    const hostFile = Buffer.from(`const s = "${text}";\nprint(${value});\n`);
+    const replInput = Buffer.from(`const s = "${text}";\n${value};\n`);
+    for (const locale of locales) {
+      const env = locale === undefined ? process.env : { ...process.env, LC_ALL: locale };
+      const label = locale ?? "default";
+      const run = (command: string[], stdin?: Buffer) =>
+        Bun.spawnSync(command, { stdin: stdin ?? "ignore", stdout: "pipe", stderr: "pipe", env, timeout: 60_000 });
+      const lines = (result: { stdout: Buffer }) => result.stdout.toString().split(/\r?\n/);
+      const check = (name: string, ok: boolean, result: { exitCode: number | null; stdout: Buffer; stderr: Buffer }) => {
+        if (!ok || result.exitCode !== 0) {
+          console.error(`${label} ${name}: exit ${result.exitCode} stdout ${result.stdout.toString()} stderr ${result.stderr.toString()}`);
+          failures++;
+        }
+      };
+      for (const [name, binary] of [["GocciaRunner", RUNNER], ["GocciaScriptLoaderBare", BARE]] as const) {
+        const piped = run([binary, "--print", "-"], program);
+        check(`${name} stdin`, lines(piped).includes(expected), piped);
+        const fromFile = run([binary, "--print", file]);
+        check(`${name} file`, lines(fromFile).includes(expected), fromFile);
+      }
+      // one worker: on aarch64-linux a parallel run can lose a section's console line in CI's cli job (#2352)
+      for (const input of ["-", multifile]) {
+        const sections = run([RUNNER, "--multifile", "--jobs=1", input], input === "-" ? readFileSync(multifile) : undefined);
+        check(`GocciaRunner --multifile ${input === "-" ? "stdin" : "file"}`,
+          lines(sections).filter((line) => line === expected).length === 2, sections);
+      }
+      const tested = run([TESTRUNNER, "-P", "--no-progress", "-"], testFile);
+      check("GocciaTestRunner stdin", tested.stdout.toString().includes("Passed: 1"), tested);
+      const benched = run([BENCHRUNNER, "--source-type=module", "--no-progress", "-"], benchFile);
+      check("GocciaBenchmarkRunner stdin", !benched.stdout.toString().includes("decoded"), benched);
+      const hosted = run([TEST262RUNNER, "--eval-host"], hostFile);
+      check("GocciaTest262Runner --eval-host", lines(hosted).includes(expected), hosted);
+      const repl = run([REPL], replInput);
+      check("GocciaREPL stdin", repl.stdout.toString().includes(expected), repl);
+      const bytecode = join(tmp, `stdin-${label}.gbc`);
+      const bundled = run([BUNDLER, "-", `--output=${bytecode}`], logged);
+      check("GocciaBundler stdin", true, bundled);
+      const ranBytecode = run([RUNNER, bytecode]);
+      check("GocciaBundler stdin bytecode", lines(ranBytecode).includes(expected), ranBytecode);
+      // bytes that are not UTF-8 fail as a file's do, naming the input
+      const invalid = run([RUNNER, "-"], Buffer.from([0x61, 0xff, 0x62]));
+      const invalidOutput = invalid.stdout.toString() + invalid.stderr.toString();
+      if (invalid.exitCode !== 1 || !invalidOutput.includes('Invalid UTF-8 at byte 1 in file "<stdin>"')) {
+        console.error(`${label} invalid UTF-8 on stdin: exit ${invalid.exitCode} output ${invalidOutput}`);
+        failures++;
+      }
+    }
+  } finally { clean(tmp); }
+  if (failures) throw new Error(`${failures} source input encoding failures`);
+  console.log("Source input encoding checks passed.");
+}
+
 if (import.meta.main) {
   verifyOutputEncoding(process.argv[2] ?? RUNNER);
   // a runner given on the command line is checked alone: the test runner may be of another build
   verifyErrorReportEncoding(process.argv[2] ?? RUNNER, process.argv[2] ? null : TESTRUNNER);
   verifySandboxFileEncoding(process.argv[2] ?? RUNNER);
-  if (!process.argv[2]) verifyReporterEncoding();
+  if (!process.argv[2]) {
+    verifyReporterEncoding();
+    verifySourceInputEncoding();
+  }
 }

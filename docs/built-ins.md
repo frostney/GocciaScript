@@ -320,7 +320,7 @@ Current default shims:
 | `Date` | `globalThis.Date` | `Goccia.Date`, ES2026 §21.4 |
 | `numberArrayToLocaleString` | `Number.prototype.toLocaleString`, `Array.prototype.toLocaleString` | `Intl.NumberFormat` (`source/engine/prelude/intl.js`); `Array.prototype.toLocaleString` calls each element's `toLocaleString` |
 | `hasOwnProperty` | `Object.prototype.hasOwnProperty` | `Goccia.ObjModel`, as `Object.hasOwn` |
-| `__proto__` | `Object.prototype.__proto__` | `Goccia.Builtins2`, ES2026 §B.2.2.1 |
+| `__proto__` | `Object.prototype.__proto__` | `Goccia.Builtins2`, ES2026 §20.1.3.8 |
 | `defineGetter` | `Object.prototype.__defineGetter__` | `source/engine/prelude/builtins5.js`, an `Object.defineProperty` accessor descriptor |
 | `defineSetter` | `Object.prototype.__defineSetter__` | `source/engine/prelude/builtins5.js`, an `Object.defineProperty` accessor descriptor |
 | `lookupGetter` | `Object.prototype.__lookupGetter__` | `source/engine/prelude/builtins5.js`, a prototype-chain descriptor lookup |

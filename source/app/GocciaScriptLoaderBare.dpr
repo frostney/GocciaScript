@@ -335,7 +335,7 @@ end;
 function ReadBareSource(const AFileName: string): TStringList;
 begin
   if IsStdinPath(AFileName) then
-    Result := ReadSourceFromText(Input)
+    Result := ReadSourceFromStdin
   else
     Result := CreateFileTextLines(ReadUTF8FileText(AFileName));
 end;
