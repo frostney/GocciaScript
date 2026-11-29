@@ -592,7 +592,7 @@ type
     function VarStatement: TGocciaStatement;
     function ForStatement: TGocciaStatement;
     function LooksLikeTraditionalForHeader: Boolean;
-    function LooksLikeForInInitializerHead: Boolean;
+    function LooksLikeForInInitializerHead(const AScanInitializer: Boolean): Boolean;
     function ParseTraditionalForBody(const ALine, AColumn: Integer;
       const AForInOnly: Boolean = False): TGocciaStatement;
     function WhileStatement: TGocciaStatement;
@@ -8159,16 +8159,21 @@ begin
     FCurrent := SavedCurrent;
   end;
 
-  // ES2026 B.3.5: `for (var x = init in obj)` is a for-in statement, which
-  // ParseTraditionalForBody reads, so it takes the for-in, var and
-  // non-strict flags and not --compat-traditional-for-loop
   if FTraditionalForLoopsEnabled then
   begin
     Result := ParseTraditionalForBody(Line, Column);
     Exit;
   end;
+
+  // ES2026 B.3.5: `for (var x = init in obj)` is a for-in statement, which
+  // ParseTraditionalForBody reads, so it takes the for-in, var and
+  // non-strict flags and not --compat-traditional-for-loop. Without warning
+  // recovery a `for (var x = init` head that is not that form is a
+  // SyntaxError either way, so the committed parse decides; with it, the
+  // probe decides, so a for(;;) loop is still skipped with a warning
   if not IsAwait and FForInLoopsEnabled and FVarDeclarationsEnabled and
-     EffectiveNonStrictModeEnabled and LooksLikeForInInitializerHead then
+     EffectiveNonStrictModeEnabled and
+     LooksLikeForInInitializerHead(FWarningUnsupportedFeatures) then
   begin
     Result := ParseTraditionalForBody(Line, Column, True);
     Exit;
@@ -8331,13 +8336,16 @@ begin
 end;
 
 // ES2026 B.3.5 Initializers in ForIn Statement Heads: from the head's '(',
-// `var`, one binding identifier, `=`, and an initializer (Initializer[~In])
-// whose AssignmentExpression ends at `in`. A depth-0 `in` inside a
-// conditional's consequent (`a ? b in c : d`, [+In]) or after `.` (a member
-// name) is not that `in`, and a depth-0 `,`, `;` or `)` ends the probe. A
-// lexer error, such as a `/` scanned under the wrong goal in a function body
-// the probe skips, means "not this head": the committed parse decides then.
-function TGocciaParser.LooksLikeForInInitializerHead: Boolean;
+// `var`, one binding identifier and `=`. With AScanInitializer (warning
+// recovery only) also an initializer (Initializer[~In]) whose
+// AssignmentExpression ends at `in`: a depth-0 `in` in a conditional's
+// consequent (`a ? b in c : d`, [+In]) or after `.` (a member name) is not
+// that `in`, and a depth-0 `,`, `;` or `)` ends the scan. The scan is a
+// token-level guess at each `/`: one after a `)` closing an `if` condition or
+// after `await` is read as division, and a lexer error means "not this head",
+// so such a head is skipped with the traditional loop's warning.
+function TGocciaParser.LooksLikeForInInitializerHead(
+  const AScanInitializer: Boolean): Boolean;
 var
   SavedCurrent: Integer;
   SavedLexer: TGocciaLexerCheckpoint;
@@ -8366,6 +8374,8 @@ begin
       Advance;
       if not Check(gttAssign) then
         Exit;
+      if not AScanInitializer then
+        Exit(True);
       Advance;
       Depth := 0;
       QuestionDepth := 0;

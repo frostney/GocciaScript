@@ -878,6 +878,34 @@ console.log("Unsupported/default-disabled syntax errors by default...");
     throw new Error(`Expected SyntaxError without ASI, got: ${compatVarNoAsiRes.json.error?.type}`);
 }
 
+// -- A for-in head's var initializer (Annex B.3.5) leaves for(;;) loops gated ---
+
+// With --compat-for-in-loop, --compat-var and --compat-non-strict-mode, a
+// `for (var x = init in obj)` head runs without --compat-traditional-for-loop
+// (#2374), and a traditional loop with a var initializer is still refused, or
+// skipped with a warning under --warning-unsupported-features.
+console.log("A for-in head's var initializer leaves for(;;) loops gated...");
+{
+  const flags = ["--source-type=script", "--compat-for-in-loop", "--compat-var", "--compat-non-strict-mode"];
+  const ran = runLoaderJson('for (var a = 7 in { x: 0 });\nconsole.log(a);\n', flags);
+  if (ran.exitCode !== 0 || normalizeLineEndings(ran.json.output) !== "x\n")
+    throw new Error(`B.3.5 head should run without --compat-traditional-for-loop, got ${JSON.stringify(ran.json)}`);
+  for (const [desc, head] of [
+    ["a var initializer", "var i = 0; i < 1; i++"],
+    ["an in member name in the initializer", "var j = ({ in: 0 }).in; j < 1; j++"],
+    ["an in in a conditional's consequent", 'var k = true ? "x" in {} : false; k !== 2; k = 2'],
+  ]) {
+    const source = `for (${head}) console.log("skip");\nconsole.log("after");\n`;
+    const refused = runLoaderJson(source, flags);
+    if (refused.exitCode === 0 || refused.json.error?.type !== "SyntaxError" ||
+        !String(refused.json.error?.message ?? "").includes("Traditional 'for(;;)' loops are not supported"))
+      throw new Error(`for(;;) with ${desc} should stay refused, got ${JSON.stringify(refused.json)}`);
+    const skipped = runLoaderJson(source, [...flags, "--warning-unsupported-features"]);
+    if (skipped.exitCode !== 0 || normalizeLineEndings(skipped.json.output) !== "after\n")
+      throw new Error(`for(;;) with ${desc} should be skipped with a warning, got ${JSON.stringify(skipped.json)}`);
+  }
+}
+
 // -- Unsupported syntax in imported modules follows the entry policy ------------
 
 console.log("Unsupported syntax in imported modules follows the entry policy...");
