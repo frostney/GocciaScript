@@ -727,7 +727,7 @@ Intl embeds this generated CLDR resource by default through `source/units/Goccia
 
 `source/generated/Generated.UnicodeData.pas` and `source/generated/Generated.UnicodeData.res` are produced by `scripts/generate-unicode-data.js`. By default, the generator downloads Unicode Character Database (UCD) files for a given Unicode version, packs General_Category, Script, Script_Extensions, and binary property range tables into a single resource payload, and emits a small Pascal unit that links the resource.
 
-`source/generated/Generated.UnicodeCaseData.pas` and `source/generated/Generated.UnicodeNormalizationData.pas` are produced by their namesake scripts. They keep ECMAScript default casing and normalization semantics identical across FPC and Delphi without making ICU or an operating-system locale service a runtime dependency.
+`source/generated/Generated.UnicodeCaseData.pas` and `source/generated/Generated.UnicodeNormalizationData.pas` are produced by their namesake scripts. They keep ECMAScript default casing and normalization semantics identical across FPC and Delphi without making ICU or an operating-system locale service a runtime dependency. `source/generated/Generated.IDNAData.pas` is produced by `scripts/generate-idna-data.js` from the same version's `idna/IdnaMappingTable.txt` and the `ucd/extracted` Bidi_Class, Joining_Type and General_Category files: constant tables of each code point's UTS #46 status and mapping and of the properties UTS #46's validity criteria read, which `source/shared/IDNA.pas` runs ToASCII over for the URL host parser ([ADR 0216](adr/0216-idna-tables-are-generated-constants.md)).
 
 The generator requires `fpcres`. `fpcres` writes the FreePascal resource consumed by `{$R Generated.UnicodeData.res}`.
 

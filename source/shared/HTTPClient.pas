@@ -2297,8 +2297,10 @@ begin
   for I := 1 to Length(AURL) do
     if (Ord(AURL[I]) < 32) or (Ord(AURL[I]) = 127) then
       Exit;
-  { A non-ASCII host is the client's own to accept or refuse: the URL parser
-    has no IDNA, so it would keep the host as written. }
+  { A non-ASCII host is the client's own to accept or refuse, and the client
+    refuses it: the URL parser would give the host's IDNA (Punycode) form,
+    which the `net` capability would then judge in place of the name the
+    script wrote. }
   AuthorityStart := Pos('://', AURL);
   if AuthorityStart = 0 then
     Exit;

@@ -69,6 +69,7 @@ implementation
 uses
   SysUtils,
 
+  IDNA,
   StringBuffer,
   TextEncoding,
   TextSemantics;
@@ -791,15 +792,27 @@ begin
   end;
 end;
 
+function IsASCIIString(const S: string): Boolean;
+var
+  I: Integer;
+begin
+  for I := 1 to Length(S) do
+    if Ord(S[I]) > $7F then
+      Exit(False);
+  Result := True;
+end;
+
 // §3.3 domain to ASCII: the domain parser with beStrict false. An ASCII
-// domain is lowercased. A domain with a non-ASCII code point is kept with
-// its ASCII letters lowercased, as UTS #46 processing is not implemented
-// yet (see docs/built-ins.md, URL).
+// domain is lowercased, whatever UTS #46 would say of it; any other goes
+// through UTS #46 ToASCII (IDNA.TryDomainToASCII).
 function DomainToASCII(const ADomain: string; out AResult: string): Boolean;
 var
   I: Integer;
 begin
-  AResult := ASCIILowerString(ADomain);
+  if IsASCIIString(ADomain) then
+    AResult := ASCIILowerString(ADomain)
+  else if not TryDomainToASCII(ADomain, AResult) then
+    Exit(False);
   if AResult = '' then
     Exit(False);
   for I := 1 to Length(AResult) do

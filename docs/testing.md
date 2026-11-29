@@ -504,6 +504,14 @@ node scripts/regenerate-json5-tests.js /path/to/json5 <pinned-sha> tests/built-i
 
 Regeneration uses Node.js to execute the upstream reference tests, verifies and records the checkout commit, and is intentionally separate from normal compliance runs.
 
+**web-platform-tests IDNA host cases**
+
+`tests/built-ins/URL/wpt-idna.js` is generated from web-platform-tests' `url/resources/toascii.json`, `IdnaTestV2.json` and `IdnaTestV2-removed.json` at the revision in `tests/compliance/wpt-url.pin`, and runs with the rest of the JavaScript suite. It checks each case as WPT's own drivers do: `new URL("https://" + input + "/x")` has the expected host or throws a `TypeError`, and for `toascii.json` the `host` and `hostname` setters too. A case that expects success through a code point the IDNA data's Unicode version does not assign is left out, and the file says how many. Maintainers regenerate it with network access:
+
+```bash
+node scripts/regenerate-wpt-url-tests.js "$(cat tests/compliance/wpt-url.pin)" tests/built-ins/URL/wpt-idna.js
+```
+
 ### Pinned es-toolkit library probes
 
 The bounded es-toolkit lane runs named public-package probes and emits classified JSON without making a whole-suite percentage claim.
