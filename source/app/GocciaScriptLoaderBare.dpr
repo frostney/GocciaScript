@@ -119,8 +119,10 @@ begin
   WriteLn(AOut, '  --strict-types                Enforce type annotations at runtime');
   WriteLn(AOut, '  --warning-unsupported-features');
   WriteLn(AOut, '                                Warn and recover for unsupported/default-disabled syntax');
-  WriteLn(AOut, '  --source-type=script|module   Load entry as script source or module source (default: module if the');
-  WriteLn(AOut, '                                source has a top-level import or export; .mjs and .mts infer module)');
+  WriteLn(AOut, '  --source-type=script|module|detect');
+  WriteLn(AOut, '                                Load entry as script source or module source (default: detect, which is');
+  WriteLn(AOut, '                                module if the source has a top-level import or export; .mjs and .mts');
+  WriteLn(AOut, '                                infer module)');
   WriteLn(AOut, '  --source-name=PATH            Name stdin source as PATH for diagnostics and module resolution');
   WriteLn(AOut, '  --unsafe-function-constructor Enable dynamic Function constructor');
   WriteLn(AOut, '  --unsafe-shadowrealm          Enable the ShadowRealm constructor');
@@ -144,6 +146,13 @@ begin
     AOptions.SourceType := stScript
   else if AValue = 'module' then
     AOptions.SourceType := stModule
+  else if AValue = 'detect' then
+  begin
+    { the default, which a later .mjs or .mts name still makes a Module }
+    AOptions.SourceType := stDetect;
+    AOptions.SourceTypeExplicit := False;
+    Exit;
+  end
   else
     raise Exception.Create('Invalid --source-type value: ' + AValue);
   AOptions.SourceTypeExplicit := True;
@@ -335,7 +344,7 @@ end;
 function ReadBareSource(const AFileName: string): TStringList;
 begin
   if IsStdinPath(AFileName) then
-    Result := ReadSourceFromText(Input)
+    Result := ReadSourceFromStdin
   else
     Result := CreateFileTextLines(ReadUTF8FileText(AFileName));
 end;

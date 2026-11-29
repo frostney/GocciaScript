@@ -550,6 +550,7 @@ var
   Err: UnicodeString;
   SetupError: string;
   HostError: TGocciaRunResult;
+  Settings: TGocciaFileSettings;
 begin
   AEngine.Capabilities := C.Capabilities;
   AEngine.ProjectRoot := DiscoverProjectRoot(C.FileName);
@@ -587,15 +588,11 @@ begin
     AEngine.AuditSink := HandleCapabilityAudit;
     C.Grant.Engine := AEngine;
   end;
-  ApplySettings(AEngine, ResolveFileSettings(EngineOptions, C.FileConfig, C.FileName, C.Verdict.AcceptedUnsafe));
-  if EngineOptions.Timeout.Present then
-    AEngine.TimeoutMs := EngineOptions.Timeout.Value
-  else
-    AEngine.TimeoutMs := DEFAULT_TIMEOUT_MS;
-  if EngineOptions.MaxInstructions.Present then
-    AEngine.MaxInstructions := EngineOptions.MaxInstructions.Value;
-  if EngineOptions.MaxStack.Present then
-    AEngine.MaxFrames := Integer(EngineOptions.MaxStack.Value);
+  Settings := ResolveFileSettings(EngineOptions, C.FileConfig, C.FileName, C.Verdict.AcceptedUnsafe);
+  ApplySettings(AEngine, Settings);
+  { the limits by the command line, the file's config, then the root config; a file has 30 s by default }
+  AEngine.TimeoutMs := DEFAULT_TIMEOUT_MS;
+  ApplyLimits(AEngine, Settings);
   Err := '';
   TestTimeoutMs := FTestTimeout.ValueOr(0);
   DescribeTimeoutMs := FDescribeTimeout.ValueOr(0);
@@ -781,7 +778,7 @@ begin
         if not IsJsonOutput and (RunResult.Aborted = gaNone) then
         begin
           WriteLn(ErrOutput, FailureText(FileName, RunResult, ASource, Engine, '', nil, True, True, False,
-            Engine.TimeoutMs, EngineOptions.MaxInstructions.ValueOr(0)));
+            Engine.TimeoutMs, Engine.MaxInstructions));
           Res.Reported := True;
         end;
       end;
@@ -1009,7 +1006,7 @@ begin
     if UseStdin then
     begin
       ValidateFileConfig(STDIN_FILE_NAME);
-      StdinSource := ReadSourceFromText(Input);
+      StdinSource := ReadSourceFromStdin;
       if MultifileEnabled then
       begin
         StdinNames := SplitStdinMultifile(StdinSource);

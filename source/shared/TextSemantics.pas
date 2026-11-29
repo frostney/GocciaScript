@@ -77,6 +77,12 @@ function StringListToSourceText(const ALines: TStrings): string;
   neither the process code page nor U+FFFE and U+FFFF change the text }
 function StringListToEngineSourceText(const ALines: TStrings): UnicodeString;
 function StringListToLFText(const ALines: TStrings): string;
+{ A copy of ALines with the same lines. When ALines keeps its text
+  (CreateTextLines and the other Create*Lines) the copy keeps the same text,
+  so StringListToEngineSourceText gives it exactly whatever the process code
+  page; the lines themselves are AnsiString and lose what that code page
+  cannot hold. }
+function CopySourceLines(const ALines: TStrings): TStringList;
 
 implementation
 
@@ -927,6 +933,23 @@ begin
      TSourceTextStringList(ALines).HasSourceText then
     Exit(TSourceTextStringList(ALines).SourceText);
   Result := UTF8DecodeKeepingNoncharacters(ALines.Text);
+end;
+
+function CopySourceLines(const ALines: TStrings): TStringList;
+begin
+  if (ALines is TSourceTextStringList) and
+     TSourceTextStringList(ALines).HasSourceText then
+  begin
+    Result := TSourceTextStringList.Create;
+    Result.Assign(ALines);
+    TSourceTextStringList(Result).SetSourceText(
+      TSourceTextStringList(ALines).SourceText);
+  end
+  else
+  begin
+    Result := TStringList.Create;
+    Result.Assign(ALines);
+  end;
 end;
 
 function StringListToLFText(const ALines: TStrings): string;

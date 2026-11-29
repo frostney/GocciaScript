@@ -1143,6 +1143,15 @@ begin
   Result := PollInstructionUnits(AUnits);
 end;
 
+{ Goccia.NativeLimits' NativeWaitHook while this thread has a VM: a unit below the engine waiting for another thread
+  (a provider download's worker) waits as the run's own waits do, so the host's abort wakes it and ends it }
+function WaitNativeEvent(const AEvent: PRTLEvent; const ATimeoutMilliseconds: Cardinal): Boolean;
+begin
+  if RunAbortRequested then Exit(False);
+  if (AEvent <> nil) and (ATimeoutMilliseconds > 0) then WaitForRunEvent(AEvent, ATimeoutMilliseconds);
+  Result := not RunAbortRequested;
+end;
+
 function MemoryLimitMessage: UnicodeString;
 var Bytes: Int64;
 begin
@@ -8476,6 +8485,17 @@ begin
   Result := OpdArray(V) and (ObjOf(V)^.Elements <> nil) and (C >= 0) and (C < Integer(ObjOf(V)^.Elements^.Len));
 end;
 
+{ a module's cell table whose entry C is a cell or holds none yet (opModGet reads the entry as a cell): an array
+  a file's code names in its place can hold any value there }
+function OpdModCell(V: TValue; C: Integer): Boolean;
+var E: TValue;
+begin
+  Result := OpdModCells(V, C);
+  if not Result then Exit;
+  E := ObjOf(V)^.Elements^.Data[C];
+  Result := not IsPtr(E) or (PCell(PtrOf(E))^.Kind = ckUpval);
+end;
+
 { an object a literal's or a class's raw define (AddProperty, DefineOwn) may write Key on as
   [[DefineOwnProperty]] would: an ordinary object, function or array that is extensible, with no non-configurable
   property Key }
@@ -11051,7 +11071,7 @@ LReload:
         end;
       opModGet:
         begin
-          if Tpl^.Loaded and not (OpdModCells(R[(I shr 24) and $FFFF], I shr 40)) then begin Fr^.PC := PC; XBadOperand; goto LThrow; end;
+          if Tpl^.Loaded and not (OpdModCell(R[(I shr 24) and $FFFF], I shr 40)) then begin Fr^.PC := PC; XBadOperand; goto LThrow; end;
           V := ObjOf(R[(I shr 24) and $FFFF])^.Elements^.Data[I shr 40];
           if IsPtr(V) then
           begin
@@ -11968,6 +11988,7 @@ var Atoms: PTypeofAtoms;
 begin
   ReleaseSharedBudget;
   NativeWorkHook := nil;
+  NativeWaitHook := nil;
   JitEngineDone;
   Atoms := TypeofAtoms;
   if Atoms <> nil then Dispose(Atoms);
@@ -12027,6 +12048,7 @@ begin
   GCLimitHook := @MemoryLimitHit;
   GCLimitClearHook := @MemoryLimitClear;
   NativeWorkHook := @ChargeNativeWork;
+  NativeWaitHook := @WaitNativeEvent;
   AtomLength := AtomOf('length');
   AtomPrototype := AtomOf('prototype');
   AtomConstructor := AtomOf('constructor');

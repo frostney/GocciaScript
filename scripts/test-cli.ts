@@ -10,7 +10,12 @@
  */
 
 import { $ } from "bun";
-import { verifyErrorReportEncoding, verifyOutputEncoding, verifyReporterEncoding } from "./test-cli-output-encoding";
+import {
+  verifyErrorReportEncoding,
+  verifyOutputEncoding,
+  verifyReporterEncoding,
+  verifySourceInputEncoding,
+} from "./test-cli-output-encoding";
 import {
   writeFileSync,
   readFileSync,
@@ -38,6 +43,7 @@ import { verifyModuleIdentity } from "./test-cli/module-identity";
 verifyOutputEncoding();
 verifyErrorReportEncoding();
 verifyReporterEncoding();
+verifySourceInputEncoding();
 verifyModuleIdentity();
 
 // -- Stdin smoke (Loader) ------------------------------------------------------
@@ -1530,8 +1536,7 @@ console.log("Entry source-type detection (Runner, TestRunner, BenchmarkRunner, B
         'var dynamicVar = 1;\nconst m = await import("./lib.js");\nconsole.log(m.v, typeof globalThis.dynamicVar, this === globalThis);\n',
       "lib.js": 'export const v = "lib";\n',
       // A detected Module's top-level lexical declarations stay in the module
-      // scope, so one may share a global's name. CompileModule clears
-      // GlobalBackedTopLevel for it, which the host set for a Script entry.
+      // scope, so one may share a global's name.
       "shadow-global.js": "export {};\nconst NaN = 1;\nconsole.log(NaN);\n",
       "meta.js": "console.log(typeof import.meta.url);\n",
       "with-module.js": "with ({}) {}\nexport {};\n",
@@ -1628,6 +1633,39 @@ console.log("Entry source-type detection (Runner, TestRunner, BenchmarkRunner, B
       if (bare.exitCode !== 0 || bare.stdout.trim() !== expected)
         throw new Error(`LoaderBare detection for ${JSON.stringify(source)} expected ${expected}, got: ${bare.output}`);
     }
+
+    // detect asks for the default goal (#1690): it undoes a root config's
+    // script for one run or, as a per-file value, for one directory, and an
+    // .mjs entry stays a Module.
+    expectLine("--source-type=detect detects a Module", run(RUNNER, ["cyc.js", "--source-type=detect"]), "y");
+    writeFileSync(join(tmp, "script-root.json"), '{ "source-type": "script" }\n');
+    expectFailure("a root config's script keeps the Script entry",
+      run(RUNNER, ["cyc.js", "--config=script-root.json"]), "Cannot access 'y' before initialization");
+    expectLine("--source-type=detect overrides a root config's script",
+      run(RUNNER, ["cyc.js", "--config=script-root.json", "--source-type=detect"]), "y");
+    mkdirSync(join(tmp, "detected"));
+    for (const name of ["cyc.js", "d.js"]) writeFileSync(join(tmp, "detected", name), files[name]);
+    writeFileSync(join(tmp, "detected", "goccia.json"), '{ "source-type": "detect" }\n');
+    expectLine("a per-file detect overrides a root config's script",
+      run(RUNNER, ["detected/cyc.js", "--config=script-root.json"]), "y");
+    writeFileSync(join(tmp, "plain.mjs"), "console.log(this === undefined);\n");
+    expectLine("--source-type=detect keeps an .mjs entry a Module",
+      run(RUNNER, ["plain.mjs", "--source-type=detect"]), "true");
+    expectLine("--source-type=detect keeps a Script entry without module syntax",
+      run(RUNNER, ["script.js", "--compat-var", "--source-type=detect"]), "number true");
+    const detectedBare = run(BARE, ["--print", "--source-type=detect", join(tmp, "bare-true.js")]);
+    if (detectedBare.exitCode !== 0 || detectedBare.stdout.trim() !== "true")
+      throw new Error(`LoaderBare --source-type=detect should detect a Module, got: ${detectedBare.output}`);
+    const detectedHost = Bun.spawnSync([resolve(TEST262RUNNER), "--eval-host", "--source-type=detect"], {
+      cwd: tmp,
+      stdin: new TextEncoder().encode("export {};\nprint(this === undefined);\n"),
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    if (detectedHost.exitCode !== 0 || !containsLine(normalizeLineEndings(detectedHost.stdout.toString()), "true"))
+      throw new Error(`Test262 --eval-host --source-type=detect should detect a Module: ${detectedHost.stdout}${detectedHost.stderr}`);
+    const invalidRun = run(RUNNER, ["cyc.js", "--source-type=auto"]);
+    expectFailure("an invalid --source-type lists detect", invalidRun, "valid: script, module, detect");
 
     expectFailure("Bundler: a detected Module is strict",
       run(BUNDLER, ["with-module.js", "--compat-non-strict-mode", "--output=with-module.gbc"]),

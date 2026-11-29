@@ -716,7 +716,7 @@ end;
 
 { The run's error as the JSON report's error object, as GocciaRunner's ExceptionToCLIJSONErrorInfo makes it }
 function ErrorInfoOf(const AFileName: string;
-  const AResult: TGocciaRunResult; const AEngineOptions: TGocciaEngineOptions): TCLIJSONErrorInfo;
+  const AResult: TGocciaRunResult; const AEngine: TGocciaEngine): TCLIJSONErrorInfo;
 begin
   Result := DefaultCLIJSONErrorInfo;
   Result.FileName := AFileName;
@@ -724,14 +724,14 @@ begin
     gaTimeout:
       begin
         Result.ErrorType := 'TimeoutError';
-        Result.Message := Format('file timed out after %dms', [AEngineOptions.Timeout.Value]);
+        Result.Message := Format('file timed out after %dms', [AEngine.TimeoutMs]);
         Exit;
       end;
     gaInstructionLimit:
       begin
         Result.ErrorType := 'InstructionLimitError';
         Result.Message := Format('Execution exceeded instruction limit of %d',
-          [AEngineOptions.MaxInstructions.Value]);
+          [AEngine.MaxInstructions]);
         Exit;
       end;
     gaMemoryLimit:
@@ -879,8 +879,14 @@ function TGocciaRunnerApp.FailureText(const AFileName: string; const AResult: TG
   AEngine: TGocciaEngine; const AWithheld: string; const AFrameSource: TSandboxVirtualFileSystem;
   AFrames, ASuggestions, AColor: Boolean): string;
 begin
-  Result := Goccia.CLI.FileEngine.FailureText(AFileName, AResult, ASource, AEngine, AWithheld, AFrameSource, AFrames,
-    ASuggestions, AColor, EngineOptions.Timeout.ValueOr(0), EngineOptions.MaxInstructions.ValueOr(0));
+  { a host-mode file's limits are its engine's, resolved with its own config; a sandbox run's come from the command
+    line and the root config, which a child's remaining time does not change in the report }
+  if FSandboxActive or not Assigned(AEngine) then
+    Result := Goccia.CLI.FileEngine.FailureText(AFileName, AResult, ASource, AEngine, AWithheld, AFrameSource, AFrames,
+      ASuggestions, AColor, EngineOptions.Timeout.ValueOr(0), EngineOptions.MaxInstructions.ValueOr(0))
+  else
+    Result := Goccia.CLI.FileEngine.FailureText(AFileName, AResult, ASource, AEngine, AWithheld, AFrameSource, AFrames,
+      ASuggestions, AColor, AEngine.TimeoutMs, AEngine.MaxInstructions);
 end;
 
 procedure TGocciaRunnerApp.ReportFailure(const AFileName: string;
@@ -978,6 +984,7 @@ procedure TGocciaRunnerApp.RunSource(const AFileName: string;
 var
   FileConfigPath: string;
   FileConfig: TConfigEntryArray;
+  Settings: TGocciaFileSettings;
   Verdict: TGocciaConfigTrustVerdict;
   Engine: TGocciaEngine;
   RunResult: TGocciaRunResult;
@@ -1126,16 +1133,10 @@ begin
         Engine.OnWarning := Capture.PrintWarning;
         Engine.OnModuleWarning := Capture.PrintModuleWarning;
       end;
-      ApplySettings(Engine, ResolveFileSettings(EngineOptions, FileConfig,
-        AFileName, Verdict.AcceptedUnsafe));
-      if EngineOptions.Timeout.Present then
-        Engine.TimeoutMs := EngineOptions.Timeout.Value;
-      if EngineOptions.MaxInstructions.Present then
-        Engine.MaxInstructions := EngineOptions.MaxInstructions.Value;
-      { The engine's own frame bound unless one is given: a bound keeps compiled code
-        out (Goccia.VM SetMaxFrames) }
-      if EngineOptions.MaxStack.Present then
-        Engine.MaxFrames := Integer(EngineOptions.MaxStack.Value);
+      Settings := ResolveFileSettings(EngineOptions, FileConfig, AFileName, Verdict.AcceptedUnsafe);
+      ApplySettings(Engine, Settings);
+      { the engine's own limits, its frame bound included, unless one is given }
+      ApplyLimits(Engine, Settings);
       { a refused or unreadable global fails the file before it runs, as the old engine's RuntimeError }
       { a module definition that cannot apply is a configuration error, as GocciaRunner's }
       if not DefineVirtualModules(Engine, FileConfigPath, GlobalsError) then
@@ -1165,7 +1166,7 @@ begin
           SetupAbort := Default(TGocciaRunResult);
           SetupAbort.Aborted := Engine.SetupAborted;
           SetupAbort.ErrorText := UnicodeString(GlobalsError);
-          SetupInfo := ErrorInfoOf(AFileName, SetupAbort, EngineOptions);
+          SetupInfo := ErrorInfoOf(AFileName, SetupAbort, Engine);
           if IsJsonOutput then
             ReportSetupFailure(AReportIndex, AFileName, SetupInfo.ErrorType, SetupInfo.Message, Start)
           else
@@ -1224,7 +1225,7 @@ begin
         begin
           { as GocciaRunner's: a failed run's time is all execution }
           Report.Timing.ExecuteTimeNanoseconds := Report.Timing.TotalTimeNanoseconds;
-          Report.ErrorInfo := ErrorInfoOf(AFileName, RunResult, EngineOptions);
+          Report.ErrorInfo := ErrorInfoOf(AFileName, RunResult, Engine);
           ExitCode := 1;
         end;
         { a parallel run's slot was made for it; one after another, the reports are appended }
@@ -1522,7 +1523,7 @@ begin
     sections, one after another }
   if (APaths.Count = 0) or ((APaths.Count = 1) and IsStdinPath(APaths[0])) then
   begin
-    Source := ReadSourceFromText(Input);
+    Source := ReadSourceFromStdin;
     if MultifileEnabled then
     begin
       { the source goes to SplitStdinMultifile, which registers each section }
