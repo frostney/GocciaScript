@@ -3,7 +3,8 @@
     "allow-net": [
       "0.0.0.0",
       "127.0.0.1",
-      "example.com"
+      "example.com",
+      "never.invalid"
     ]
   }
 }

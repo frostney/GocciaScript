@@ -121,6 +121,11 @@ const
     'redirect refused: the request''s redirect mode is "error"';
   REDIRECT_LIMIT_ERROR_MESSAGE =
     'redirect limit exceeded: more than %d redirects';
+  { RFC 6761 sections 6.3 and 6.4 }
+  LOCALHOST_DOMAIN = 'localhost';
+  INVALID_DOMAIN = 'invalid';
+  INVALID_NAME_REFUSAL =
+    'Failed to resolve host: %s (an .invalid name never resolves)';
   MAX_RESPONSE_HEADER_BYTES = 64 * 1024;
   CRLF = #13#10;
   RECV_BUF_SIZE = 8192;
@@ -1692,21 +1697,23 @@ end;
 { Resolve each hop once. Keep the binary address in the same record as the
   text passed to the policy. The socket code only accepts these records. }
 
-{ `localhost`, or any name under it, in any case and with one trailing
-  dot. }
-function IsLocalhostName(const AHost: string): Boolean;
-const
-  LOCALHOST_NAME = 'localhost';
+{ ADomain (a lowercase top-level label), or any name under it, in any case
+  and with one trailing dot. }
+function IsNameInDomain(const AHost, ADomain: string): Boolean;
 var
   Host: string;
 begin
   Host := LowerCase(AHost);
   if (Length(Host) > 1) and (Host[Length(Host)] = '.') then
     Delete(Host, Length(Host), 1);
-  Result := (Host = LOCALHOST_NAME) or
-    ((Length(Host) > Length(LOCALHOST_NAME) + 1) and
-     (Copy(Host, Length(Host) - Length(LOCALHOST_NAME), MaxInt) =
-      '.' + LOCALHOST_NAME));
+  Result := (Host = ADomain) or
+    ((Length(Host) > Length(ADomain) + 1) and
+     (Copy(Host, Length(Host) - Length(ADomain), MaxInt) = '.' + ADomain));
+end;
+
+function IsLocalhostName(const AHost: string): Boolean;
+begin
+  Result := IsNameInDomain(AHost, LOCALHOST_DOMAIN);
 end;
 
 function HTTPHostRefusal(const AHost: string): string;
@@ -1777,6 +1784,11 @@ begin
     AddAddress;
     Exit;
   end;
+  { RFC 6761 section 6.4: invalid and its subdomains never exist, so the
+    answer is negative at once, without a query. The platform resolver may
+    still send one, and wait as long as its DNS servers take to answer. }
+  if IsNameInDomain(AHost, INVALID_DOMAIN) then
+    raise EHTTPError.CreateFmt(INVALID_NAME_REFUSAL, [AHost]);
   { HTTPHostRefusal refused a non-ASCII name above }
   TryEncodeASCIINullTerminated(AHost, HostBytes, ErrorOffset);
 

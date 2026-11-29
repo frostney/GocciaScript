@@ -94,6 +94,7 @@ type
     procedure TestRejectsObfuscatedLoopbackForms;
     procedure TestResolvesLiteralAddressWithoutLookup;
     procedure TestResolvesLocalhostNamesToLoopback;
+    procedure TestRefusesInvalidNamesWithoutALookup;
     procedure TestResolvesAHostNameToAnAddress;
     {$IFDEF UNIX}
     procedure TestResolvesAHostsFileName;
@@ -1109,6 +1110,8 @@ begin
     TestRejectsObfuscatedLoopbackForms);
   Test('Resolves localhost names to loopback without a lookup',
     TestResolvesLocalhostNamesToLoopback);
+  Test('Refuses .invalid names without a lookup',
+    TestRefusesInvalidNamesWithoutALookup);
   Test('Resolves a host name to an IP address',
     TestResolvesAHostNameToAnAddress);
   Test('Resolves literal address without lookup',
@@ -3139,6 +3142,52 @@ begin
   Expect<string>(ResolveHostToAddress('app.localhost')).ToBe('127.0.0.1');
   Expect<Boolean>(IsPrivateNetworkAddress(
     ResolveHostToAddress('app.localhost'))).ToBe(True);
+end;
+
+{ RFC 6761 section 6.4: an .invalid name fails at once, with the client's own
+  message rather than the platform resolver's, so no query was sent: a
+  resolver that queries its DNS servers for the name can take as long as they
+  do to answer (issue #2357). }
+procedure THTTPClientTests.TestRefusesInvalidNamesWithoutALookup;
+
+  function RefusalOf(const AHost: string): string;
+  begin
+    Result := '';
+    try
+      ResolveHostToAddress(AHost);
+    except
+      on E: EHTTPError do
+        Result := E.Message;
+    end;
+  end;
+
+  function RequestRefusalOf(const AURL: string): string;
+  var
+    Headers: THTTPHeaders;
+  begin
+    Result := '';
+    SetLength(Headers, 0);
+    try
+      HTTPGet(AURL, Headers, nil, 0);
+    except
+      on E: EHTTPError do
+        Result := E.Message;
+    end;
+  end;
+
+begin
+  Expect<string>(RefusalOf('cli.invalid')).ToBe(
+    'Failed to resolve host: cli.invalid (an .invalid name never resolves)');
+  Expect<string>(RefusalOf('invalid')).ToBe(
+    'Failed to resolve host: invalid (an .invalid name never resolves)');
+  Expect<string>(RefusalOf('A.B.INVALID.')).ToBe(
+    'Failed to resolve host: A.B.INVALID. (an .invalid name never resolves)');
+  Expect<string>(RequestRefusalOf('http://cli.invalid/')).ToBe(
+    'Failed to resolve host: cli.invalid (an .invalid name never resolves)');
+  { only the last label counts }
+  Expect<string>(ResolveHostToAddress('invalid.localhost')).ToBe('127.0.0.1');
+  Expect<string>(ResolveHostToAddress('notinvalid.localhost')).ToBe(
+    '127.0.0.1');
 end;
 
 { On Windows, check that the system resolver returns a parseable numeric
