@@ -2173,13 +2173,17 @@ console.log("--max-memory (Blob bytes are charged and given back)...");
   }
 }
 
-// The largest buffer that fits under the limit, to 16 KiB, as `lo`. Each try runs in a call of its own, so the
-// buffer that fit is unreachable once the call returns. Made in the loop itself, it stays in the loop's register
-// until the next try, and when the room it leaves is smaller than what the loop allocates next, the collection that
-// allocation runs cannot free it: the refusal then arrives at the loop's next back edge, outside the try. How close
-// the last buffer that fits comes to the limit varies from run to run with the address layout.
+// The largest buffer that fits under the limit, to 16 KiB, as `lo`. Each try clears its own reference to the
+// buffer it made before it returns. A register still holding the buffer that fit (the loop's, or a scratch register
+// its call left behind, since a callee reuses its caller's) keeps it live until something overwrites that register.
+// When the room it leaves is smaller than the next allocation, such as the loop iterator's result, the collection
+// that allocation runs cannot free it, and the refusal arrives at the next back edge, outside the try; the padding
+// below would be refused too. How close the last buffer that fits comes to the limit varies from run to run with
+// the address layout.
 const ROOM_PROBE = `
-const fits = (bytes) => { try { new ArrayBuffer(bytes); return true; } catch { return false; } };
+const fits = (bytes) => {
+  try { let buffer = new ArrayBuffer(bytes); buffer = null; return true; } catch { return false; }
+};
 let lo = 0;
 let hi = Goccia.gc.maxBytes;
 for (const _ of Array.from({ length: 40 })) {
@@ -2201,8 +2205,8 @@ console.log("--max-memory (compiled RegExp storage shares the allocation budget)
     const path = join(dir, "regexp.js");
     // The room left with no compiled RegExp, measured: the largest buffer that
     // fits, to 16 KiB. The engine's own keys and shapes count against the
-    // limit beside bytesAllocated, so it is not read from that. Each buffer is
-    // made in a call of its own (ROOM_PROBE), so it is garbage once it fits.
+    // limit beside bytesAllocated, so it is not read from that. No reference
+    // to a buffer it made outlives its try (ROOM_PROBE).
     writeFileSync(path, `
 const pattern = ${JSON.stringify(pattern)};
 if (!(${expressions.control})) throw new Error('expected a match');
