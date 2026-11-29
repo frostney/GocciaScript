@@ -2362,7 +2362,7 @@ begin
   E^.Data[T^.MaxRegs + 3] := MkInt(0);
   if (E^.Hdr.Flags and (cfOld or cfRemembered)) = cfOld then Remember(@E^.Hdr);
   O^.Pad := Res + 1;
-  O^.OFlags := 1;
+  SetKindFlags(O, 1);
   Dec(FrameTop);
   VStack[GF^.RetIdx] := V;
   Result := True;
@@ -2409,7 +2409,7 @@ begin
     J := IntOf(State^.Data[T^.MaxRegs]);
     if J >= 0 then R[J] := VUndefined;
     if StackTop < Base + T^.MaxRegs then StackTop := Base + T^.MaxRegs;   { (never below the caller's registers: a collection scans them) }
-    G^.OFlags := 2;
+    SetKindFlags(G, 2);
     GenYielded := False;
   end
   else
@@ -2467,7 +2467,7 @@ begin
   G := ObjOf(Gv);
   if not Ok then
   begin
-    G^.OFlags := 3;
+    SetKindFlags(G, 3);
     VStack[Fr^.Base + B] := VUndefined;   { an abrupt next() leaves the iterator done (7.4.8): it is not closed }
     if IsRetComp(Pending) then
     begin
@@ -2479,7 +2479,7 @@ begin
   end;
   if not GenYielded then
   begin
-    G^.OFlags := 3;
+    SetKindFlags(G, 3);
     VStack[Fr^.Base + B] := VUndefined;
     Exit(1);
   end;

@@ -92,7 +92,7 @@ An object is a `TObj`:
 | `Aux1`, `Aux2` | two traced values for the kind's internal slots |
 | `InlineCap` | the number of inline slots |
 | `OKind` | the object kind |
-| `OFlags` | flags; bit 8 means not extensible for every kind, the others depend on the kind |
+| `OFlags` | flags; bit 8 means not extensible for every kind, and bit 64 (`ofElemGuard`) is set on an object with elements, an array or arguments object (`ofObjectBits` names both); the others depend on the kind (`KindFlags`) |
 | `Pad` | 32 untraced bits (a function's realm and native data, a typed array's byte offset, a promise's state) |
 | `Slots` | the inline property slots |
 
