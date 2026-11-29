@@ -379,8 +379,13 @@ var
     its next back edge or call, past every handler); it must not allocate }
   GCLimitHook: procedure = nil;
   { a full collection that leaves them within HeapCeiling calls it (Goccia.VM: the script freed what a refusal asked it
-    to); it must not allocate }
+    to); it must not allocate. A reservation's collection calls it only when the reservation then fits }
   GCLimitClearHook: procedure = nil;
+threadvar
+  { the last reservation HeapReserve refused after a full collection that ended within HeapCeiling, no larger than
+    HeapCeiling itself (0: none since a reservation fitted), and the heap and charged external bytes that collection
+    left: Goccia.VM's ThrowMemoryLimit counts it toward the run's end when the refusal reaches the script (ADR 0210) }
+  ReserveRefusedBytes, ReserveRefusedOld: Int64;
 { weak references: GCWeakHook runs after marking/evacuation in every collection, before old space is swept.
   In it, GCSurvives says whether a cell lives on and updates P when the cell moved. The hook must not allocate. }
 var GCWeakHook: procedure = nil;
@@ -1072,6 +1077,9 @@ threadvar
     bytes past which a charge asks for a collection (ChargePending), set by each major collection }
   StructBytes, PermBytes, ChargeCheckAt: Int64;
   ChargePending: Boolean;
+  { HeapReserve's collection is running (ReserveCollecting), and it ended within the limit (ReserveClearDue): the
+    clear of the refusals' count waits for the reservation's outcome }
+  ReserveCollecting, ReserveClearDue: Boolean;
 
 { a major collection runs when old space has grown by the larger of this and its size after the last one }
 var GCMajorFloor: Int64 = 64 * 1024 * 1024; GCMajorGrowthPct: Int64 = 100;
@@ -1713,17 +1721,45 @@ end;
 
 function HeapReserve(Bytes: Int64): Boolean;
 begin
-  if HeapHasRoom(Bytes) then Exit(True);
+  if HeapHasRoom(Bytes) then
+  begin
+    ReserveRefusedBytes := 0;
+    Exit(True);
+  end;
   { a collection also releases the blocks of SharedArrayBuffers nothing reaches }
-  CollectMinor;
-  CollectMajor;
+  ReserveCollecting := True;
+  ReserveClearDue := False;
+  try
+    CollectMinor;
+    CollectMajor;
+  finally
+    ReserveCollecting := False;
+  end;
   Result := HeapHasRoom(Bytes);
+  ReserveRefusedBytes := 0;
+  { the collection ended within the limit: room made is the clear it would have run; a reservation it could not make
+    room for is recorded, so that a refusal the script then gets counts (a request larger than the limit itself never
+    does). A native that retries smaller and fits clears the record }
+  if ReserveClearDue then
+  begin
+    ReserveClearDue := False;
+    if Result then
+    begin
+      if Assigned(GCLimitClearHook) then GCLimitClearHook;
+    end
+    else if Bytes <= HeapCeiling then
+    begin
+      ReserveRefusedBytes := Bytes;
+      ReserveRefusedOld := GCOldBytes + HeapChargedExternalBytes;
+    end;
+  end;
 end;
 
 function THeapExternalCharge.TryGrow(const ABytes: Int64; const ACanCollect: Boolean): Boolean;
 begin
   if ACanCollect then Result := HeapReserve(ABytes) else Result := HeapHasRoom(ABytes);
   if not Result then Exit;
+  ReserveRefusedBytes := 0;   { (a smaller retry that fits: the native recovered, so no refusal reached the script) }
   Inc(EngineExternalBytes, ABytes);
   Inc(FBytes, ABytes);
 end;
@@ -1791,6 +1827,8 @@ begin
   { what survived does not fit: the run ends (the nursery is empty, so the old space is the heap) }
   if (HeapCeiling > 0) and Assigned(GCLimitHook) and (Left > HeapCeiling) then
     GCLimitHook
+  else if ReserveCollecting then
+    ReserveClearDue := True   { HeapReserve decides once it knows whether the reservation fits }
   else if Assigned(GCLimitClearHook) then
     GCLimitClearHook;
 end;
