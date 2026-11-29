@@ -1,7 +1,8 @@
 program PreludePrivateNamesTest;
 { A prelude's class gets private names of its own each time it is evaluated, and the same evaluation in another realm
-  gets the same ones (a built-in's internal slots, whichever realm's methods check them). Code that is not a prelude
-  gets names of its own for each evaluation whatever its source is named: <stdin>, <evalScript> and the like. }
+  gets the same ones (a built-in's internal slots, whichever realm's methods check them), also in a realm whose index
+  an abandoned set-up had. Code that is not a prelude gets names of its own for each evaluation whatever its source is
+  named: <stdin>, <evalScript> and the like. }
 
 {$mode delphiunicode}{$H+}
 
@@ -30,10 +31,15 @@ const
     'const A = slotsClass(), B = slotsClass();' +
     '[A.has(new A()), A.has(new B()), B.has(new A())].join();';
 
+type
+  EAbandonRealm = class(Exception);
+
 var
   { the classes the prelude made in the realms CreateRealm made, read back in the first realm }
   RealmClasses: array[0..1] of TValue;
   RealmCount: Integer;
+  { the next realm's set-up fails once the prelude ran: CreateRealm abandons the realm and its index is free again }
+  AbandonNext: Boolean;
   EngineInit: procedure;
 
 procedure Check(const ACondition: Boolean; const AMessage: UnicodeString);
@@ -43,7 +49,10 @@ end;
 
 { the prelude run in the running realm: its three classes }
 function RunPrelude: TValue;
-var T: PFuncTemplate; Err: UnicodeString; Clo, Fn: TValue;
+var
+  T: PFuncTemplate;
+  Err: UnicodeString;
+  Clo, Fn: TValue;
 begin
   Check(CompilePrelude('<private-names-prelude>', PreludeSource, T, Err), 'prelude compile: ' + Err);
   Check(MakeScriptClosure(T, Clo) and CallValue(Clo, VUndefined, nil, 0, Fn), 'prelude run');
@@ -54,30 +63,41 @@ end;
 
 { a new realm's Init procedures: the engine's (which name themselves the next realm's again), then the prelude }
 procedure RealmInitWithPrelude;
+var
+  Classes: TValue;
 begin
   EngineInit;
   RealmInitProc := @RealmInitWithPrelude;
-  RealmClasses[RealmCount] := RunPrelude;
+  Classes := RunPrelude;
+  if AbandonNext then
+  begin
+    AbandonNext := False;
+    raise EAbandonRealm.Create('the realm''s set-up fails after its prelude ran');
+  end;
+  RealmClasses[RealmCount] := Classes;
   Inc(RealmCount);
 end;
 
-procedure DefineGlobal(const Name: UnicodeString; V: TValue);
+procedure DefineGlobal(const AName: UnicodeString; AValue: TValue);
 begin
-  PushRoot(V);
-  Check(DefineOwn(GlobalObj, AtomOf(Name), RootAt(TempTop - 1), pfDefault), 'define ' + Name);
+  PushRoot(AValue);
+  Check(DefineOwn(GlobalObj, AtomOf(AName), RootAt(TempTop - 1), pfDefault), 'define ' + AName);
   PopRoots(1);
 end;
 
-function RunText(Engine: TGocciaEngine; const FileName: string; const Source: UnicodeString): UnicodeString;
-var R: TGocciaRunResult;
+function RunText(AEngine: TGocciaEngine; const AFileName: string; const ASource: UnicodeString): UnicodeString;
+var
+  R: TGocciaRunResult;
 begin
-  R := Engine.Run(FileName, Source);
-  Check(R.Ok, UnicodeString(FileName) + ': ' + R.ErrorMessage);
+  R := AEngine.Run(AFileName, ASource);
+  Check(R.Ok, UnicodeString(AFileName) + ': ' + R.ErrorMessage);
   Result := R.ResultText;
 end;
 
 procedure CheckPrelude;
-var Engine: TGocciaEngine; R: Integer;
+var
+  Engine: TGocciaEngine;
+  R: Integer;
 begin
   Engine := TGocciaEngine.Create;
   try
@@ -91,6 +111,11 @@ begin
     EngineInit := RealmInitProc;
     RealmInitProc := @RealmInitWithPrelude;
     try
+      { the second realm's first set-up is abandoned after its prelude ran; the realm made at that index again starts
+        at the classes' first evaluation }
+      AbandonNext := True;
+      Check(not CreateRealm(R), 'an abandoned realm''s set-up reports its failure');
+      Pending := VUndefined;
       Check(CreateRealm(R) and CreateRealm(R), 'CreateRealm');
     finally
       RealmInitProc := EngineInit;
@@ -116,7 +141,9 @@ end;
 procedure CheckScripts;
 const
   Names: array[0..4] of string = ('<stdin>', '<evalScript>', '<agent>', '<test262-host-eval>', 'script.js');
-var Engine: TGocciaEngine; I: Integer;
+var
+  Engine: TGocciaEngine;
+  I: Integer;
 begin
   for I := 0 to High(Names) do
   begin

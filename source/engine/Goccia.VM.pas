@@ -11803,6 +11803,8 @@ begin
   { the realms and the slots their Init procedures registered, and realm 0's global declarations: the thread's next
     engine registers and declares its own }
   Realms := nil; CurRealm := 0; RealmInit := False; MultiRealm := False;
+  { the preludes' private names (XPrivateKeyAt): their key atoms go with the heap }
+  PreludePrivCount := 0; PreludePriv := nil;
   RealmValSlots := nil; RealmPtrSlots := nil; RealmIntSlots := nil;
   GLexCells := nil; GLexNames := nil; GLexConst := nil; GLexHash := nil; GLexCount := 0;
   GVarHash := nil; GVarCount := 0;

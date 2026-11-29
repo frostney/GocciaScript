@@ -101,8 +101,8 @@ threadvar
   { goal 3: the module info of the last CompileProgram (the caller owns it), and the module id its templates get }
   LastModuleInfo: TModuleInfo;
   CompilingModuleId: Integer;
-  { the templates being made are a prelude's (TFuncTemplate.Prelude): set by Goccia.Snapshot's CompilePrelude, and
-    by a lazy compile from its stub's }
+  { the templates being made are a prelude's (TFuncTemplate.Prelude): set by Goccia.Snapshot's CompilePrelude, whose
+    compile is not lazy (ParseAndCompile with AsExpression; the snapshot's templates are marked as they are read) }
   CompilingPrelude: Boolean;
 
 implementation
