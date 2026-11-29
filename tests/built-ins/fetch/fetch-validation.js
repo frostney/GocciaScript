@@ -125,7 +125,10 @@ describe("fetch", () => {
   });
 
   test("throws TypeError for an @@iterator that is not callable", () => {
-    expect(() => fetch("http://0.0.0.0:1/", { headers: { [Symbol.iterator]: 1 } })).toThrow(TypeError);
+    // non-enumerable, so a record conversion would accept the object: only the iterator rule refuses it
+    const init = { "X-One": "1" };
+    Object.defineProperty(init, Symbol.iterator, { value: 1, enumerable: false });
+    expect(() => fetch("http://0.0.0.0:1/", { headers: init })).toThrow(TypeError);
   });
 
   test("converts every value before it checks a name", () => {

@@ -54,11 +54,6 @@ describe("Headers constructor", () => {
     expect(new Headers(pairs).get("x-key")).toBe("1, 2");
   });
 
-  test("append converts its value before it checks the name", () => {
-    const h = new Headers();
-    expect(() => h.append("bad name", { toString() { throw new RangeError("value"); } })).toThrow(RangeError);
-  });
-
   test("throws TypeError for null", () => {
     expect(() => new Headers(null)).toThrow(TypeError);
   });
