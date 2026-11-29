@@ -1735,6 +1735,8 @@ console.log("A .cjs entry is always a Script (Runner, TestRunner, BenchmarkRunne
       run(RUNNER, ["export.cjs", "--source-type=module"]), exportRefused);
     expectFailure("--source-type=script keeps refusing module syntax in a .cjs entry",
       run(RUNNER, ["export.cjs", "--source-type=script"]), exportRefused);
+    expectFailure("--source-type=detect does not detect a .cjs entry as a Module",
+      run(RUNNER, ["export.cjs", "--source-type=detect"]), exportRefused);
     expectLine("a config's source-type module does not make a .cjs entry a Module",
       run(RUNNER, ["script.cjs"], configDir), "true");
     expectFailure("a config's source-type module keeps refusing module syntax in a .cjs entry",
