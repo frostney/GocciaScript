@@ -62,6 +62,7 @@ test("a huge minimum on any body that always consumes never matches", () => {
 
 test("an empty body takes any bound", () => {
   expect(/^(?:){99999999999}$/.test("")).toBe(true);
+  expect(new RegExp("^[\\q{}]{2147483648}$", "v").test("")).toBe(true);
   expect(/^(?:){0,99999999999}x$/.test("x")).toBe(true);
 });
 
@@ -78,6 +79,8 @@ test("a count the compiler cannot copy is a SyntaxError", () => {
   expect(() => new RegExp("(?:a?){1,2147483647}")).toThrow(SyntaxError);
   expect(() => new RegExp("(?:a?){2147483648}")).toThrow(SyntaxError);
   expect(() => new RegExp("(?:(?=a)){2147483648}")).toThrow(SyntaxError);
+  // A class holding the empty string can match empty, so it does not always consume.
+  expect(() => new RegExp("[\\q{a|}]{2147483648}", "v")).toThrow(SyntaxError);
   expect(() => new RegExp("(a)(?:\\1){2147483648}")).toThrow(SyntaxError);
 });
 

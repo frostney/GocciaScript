@@ -228,6 +228,7 @@ type
     procedure AddClassString(var AContents: TRegExpClassContents;
       const ACodePoints: array of Cardinal; const ACount: Integer = -1);
     procedure MergeClassContents(var ADest, ASrc: TRegExpClassContents);
+    procedure SortClassStringsByLength(var AContents: TRegExpClassContents);
     procedure FilterClassStrings(var ADest: TRegExpClassContents;
       const ARight: TRegExpClassContents; AKeepMatched: Boolean);
     procedure ApplyClassSetOp(var ADest: TRegExpClassContents;
@@ -247,6 +248,8 @@ type
       ARangeCount: Integer; ANegated: Boolean);
     procedure EmitClassContents(var AContents: TRegExpClassContents;
       ANegated: Boolean);
+    procedure EmitClassMembers(var AContents: TRegExpClassContents;
+      const ANegated: Boolean; const AMultiStringCount: Integer);
     procedure AddBuiltinCharClass(AEscapeChar: Char; var ARanges: array of TRegExpCharRange; var ARangeCount: Integer);
     procedure AddWordCharacterRanges(var ARanges: array of TRegExpCharRange; var ARangeCount: Integer);
     procedure AddCaseFoldedWordComplementRanges(var ARanges: array of TRegExpCharRange; var ARangeCount: Integer);
@@ -1506,6 +1509,67 @@ begin
     ADest.Strings[I] := ResultStrings[I];
 end;
 
+// Orders the strings shortest first, keeping the order of strings of the same
+// length, so that reading them backwards tries the longest first.
+procedure TRegExpCompiler.SortClassStringsByLength(
+  var AContents: TRegExpClassContents);
+var
+  Source, Target, Swap: array of TRegExpStringSequence;
+  Width, Lo, Mid, Hi, L, R, K: Integer;
+  Sorted: Boolean;
+begin
+  Sorted := True;
+  for K := 1 to AContents.StringCount - 1 do
+    if Length(AContents.Strings[K - 1].CodePoints) >
+       Length(AContents.Strings[K].CodePoints) then
+    begin
+      Sorted := False;
+      Break;
+    end;
+  if Sorted then
+    Exit;
+  CheckTableResize(0, 2 * AContents.StringCount, SizeOf(TRegExpStringSequence));
+  try
+    SetLength(Source, AContents.StringCount);
+    for K := 0 to AContents.StringCount - 1 do
+      Source[K] := AContents.Strings[K];
+    SetLength(Target, AContents.StringCount);
+    Width := 1;
+    while Width < AContents.StringCount do
+    begin
+      Lo := 0;
+      while Lo < AContents.StringCount do
+      begin
+        Mid := Min(Lo + Width, AContents.StringCount);
+        Hi := Min(Lo + 2 * Width, AContents.StringCount);
+        L := Lo;
+        R := Mid;
+        for K := Lo to Hi - 1 do
+          if (L < Mid) and ((R >= Hi) or
+             (Length(Source[L].CodePoints) <= Length(Source[R].CodePoints))) then
+          begin
+            Target[K] := Source[L];
+            Inc(L);
+          end
+          else
+          begin
+            Target[K] := Source[R];
+            Inc(R);
+          end;
+        Lo := Hi;
+      end;
+      Swap := Source;
+      Source := Target;
+      Target := Swap;
+      Width := Width * 2;
+    end;
+    for K := 0 to AContents.StringCount - 1 do
+      AContents.Strings[K] := Source[K];
+  finally
+    Dec(FTableBytes, 2 * Int64(AContents.StringCount) * SizeOf(TRegExpStringSequence));
+  end;
+end;
+
 procedure TRegExpCompiler.ApplyClassSetOp(var ADest: TRegExpClassContents;
   const ARight: TRegExpClassContents; AIsIntersect: Boolean);
 var
@@ -1953,9 +2017,12 @@ begin
       end;
       if CodePointCount <> 1 then
         AMayContainStrings := True;
+      // ES2026 §22.2.2.9 CompileToCharSet(rer),
+      // ClassStringDisjunctionContents: every ClassString is a member of the
+      // set, the empty one included.
       if CodePointCount = 1 then
         AddClassRange(AContents, CodePoints[0], CodePoints[0])
-      else if CodePointCount > 0 then
+      else
         AddClassString(AContents, CodePoints, CodePointCount);
     until not Match('|');
     if not Match('}') then
@@ -2153,8 +2220,45 @@ begin
   LeaveNesting;
 end;
 
+// ES2026 §22.2.2.7 CompileAtom(rer, direction), Atom :: CharacterClass and
+// AtomEscape :: CharacterClassEscape: the strings of two or more characters
+// longest first, then the single characters, then, when the set holds the
+// empty string, an EmptyMatcher.
 procedure TRegExpCompiler.EmitClassContents(
   var AContents: TRegExpClassContents; ANegated: Boolean);
+var
+  I, EmptyCount, EmptyHole: Integer;
+begin
+  // ES2026 §22.2.2.7 step 6: the strings in descending order of length.
+  // EmitClassMembers and AddStringSet read them from the last one back.
+  SortClassStringsByLength(AContents);
+  // An empty ClassString is a member of the set (§22.2.2.9). The set's other
+  // strings all have two or more code points: single ones are kept as ranges.
+  EmptyCount := 0;
+  for I := 0 to AContents.StringCount - 1 do
+    if Length(AContents.Strings[I].CodePoints) = 0 then
+      Inc(EmptyCount);
+  if EmptyCount = 0 then
+  begin
+    EmitClassMembers(AContents, ANegated, AContents.StringCount);
+    Exit;
+  end;
+  // A set whose only members are empty strings matches empty everywhere.
+  if (AContents.StringCount = EmptyCount) and (AContents.RangeCount = 0) then
+    Exit;
+  // ES2026 §22.2.2.7 step 9: the EmptyMatcher is the last alternative. Try
+  // the other members first, and on backtracking go on with nothing consumed.
+  EmptyHole := CurrentPC;
+  Emit(EncodeOpBx(RX_SPLIT, 0));
+  EmitClassMembers(AContents, ANegated, AContents.StringCount - EmptyCount);
+  PatchHole(EmptyHole, CurrentPC);
+end;
+
+// The class's members other than the empty string, which AMultiStringCount
+// strings of two or more code points are among.
+procedure TRegExpCompiler.EmitClassMembers(
+  var AContents: TRegExpClassContents; const ANegated: Boolean;
+  const AMultiStringCount: Integer);
 var
   I, J: Integer;
   SplitHoles: array of Integer;
@@ -2162,14 +2266,14 @@ var
   JumpHoles: array of Integer;
   JumpCount: Integer;
 begin
-  if (AContents.StringCount > 128) and (not ANegated) and
+  if (AMultiStringCount > 128) and (not ANegated) and
      (not FBackward) then
   begin
     Emit(EncodeOpBx(RX_STRING_SET, AddStringSet(AContents)));
     Exit;
   end;
 
-  if (AContents.StringCount = 0) or ANegated then
+  if (AMultiStringCount = 0) or ANegated then
   begin
     EmitCharClassRanges(AContents.Ranges, AContents.RangeCount, ANegated);
     Exit;
@@ -3335,8 +3439,8 @@ var
   // match empty. Conservative: an instruction it does not model counts as
   // reaching the end. A string set consumes, because AddStringSet keeps
   // only strings of two or more code points beside its single-character
-  // class. It also drops an empty \q{} string, which should match empty
-  // (#1589); keeping it must make such a set count as matching empty here.
+  // class. A class holding the empty string reaches the end through the
+  // RX_SPLIT that EmitClassContents puts before its other members.
   function BodyAlwaysConsumes: Boolean;
   var
     Visited: array of Boolean;

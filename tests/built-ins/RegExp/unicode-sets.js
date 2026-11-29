@@ -314,6 +314,59 @@ test("\\q{} with empty alternative", () => {
   expect(re.test("abc")).toBe(true);
 });
 
+test("an empty \\q{} string matches empty where no other member fits", () => {
+  const m = /[\q{ab|}]/v.exec("cc");
+  expect([...m]).toEqual([""]);
+  expect(m.index).toBe(0);
+  expect(/[\q{}a-c]/v.exec("z")[0]).toBe("");
+  expect(/a[\q{}]?b/v.exec("ab")[0]).toBe("ab");
+});
+
+test("a class whose only members are empty strings matches empty", () => {
+  expect([.../^[\q{}]$/v.exec("")]).toEqual([""]);
+  expect([.../x[\q{}]{2}y/v.exec("xy")]).toEqual(["xy"]);
+  expect([.../^[\q{|}]+$/v.exec("")]).toEqual([""]);
+  expect(/^[\q{}]$/v.test("a")).toBe(false);
+});
+
+test("the empty \\q{} string is the last member tried", () => {
+  expect(/[\q{ab|}]/v.exec("ab")[0]).toBe("ab");
+  expect(/[\q{|a}]/v.exec("a")[0]).toBe("a");
+  expect([.../^([\q{a|}])*$/v.exec("aa")]).toEqual(["aa", "a"]);
+  expect([.../([\q{a|}])+b/v.exec("b")]).toEqual(["b", ""]);
+  expect(/^[\q{ab|}]{3,}$/v.test("abab")).toBe(true);
+});
+
+test("an empty \\q{} string matches empty inside a lookbehind", () => {
+  expect(/(?<=x[\q{a|}])y/v.exec("xy").index).toBe(1);
+  expect(/(?<=x[\q{a|}])y/v.exec("xay").index).toBe(2);
+});
+
+test("set operations keep or remove the empty string like any other", () => {
+  expect(/[\q{|a}--\q{}]/v.test("b")).toBe(false);
+  expect(/[\q{|a}--\q{}]/v.exec("a")[0]).toBe("a");
+  expect(/[\q{|ab}&&\q{}]/v.exec("ab")[0]).toBe("");
+  expect(/[[\q{}]&&[\q{|x}]]/v.exec("z")[0]).toBe("");
+});
+
+test("a large string set with an empty string matches empty", () => {
+  const extras = Array.from({ length: 140 }, (_, i) => "s" + String(i).padStart(3, "0"));
+  const re = new RegExp("^[\\q{" + extras.join("|") + "|}]+$", "v");
+  expect(re.exec("s001s002")[0]).toBe("s001s002");
+  expect(new RegExp("[\\q{" + extras.join("|") + "|}]", "v").exec("zz")[0]).toBe("");
+});
+
+test("\\q{} tries its strings longest first, whatever their order", () => {
+  expect(/[\q{abc|ab}]/v.exec("abc")[0]).toBe("abc");
+  expect(/[\q{ab|abc|abcd|a}]/v.exec("abcd")[0]).toBe("abcd");
+  expect(/[\q{ab}\q{abc}]/v.exec("abc")[0]).toBe("abc");
+  expect(/(?<=([\q{cab|ab}]))d/v.exec("xcabd")[1]).toBe("cab");
+  expect(/(?<=([\q{ab|cab}]))d/v.exec("xcabd")[1]).toBe("cab");
+  const extras = Array.from({ length: 140 }, (_, i) => "s" + String(i).padStart(3, "0"));
+  expect(new RegExp("[\\q{s13|" + extras.join("|") + "}]", "v").exec("s139")[0]).toBe("s139");
+  expect(new RegExp("[\\q{" + extras.join("|") + "|s13}]", "v").exec("s139")[0]).toBe("s139");
+});
+
 // --- Chained operators ---
 
 test("chained intersection narrows progressively", () => {
