@@ -73,7 +73,9 @@ live frame's call window. A later return, an unwind to a handler or an optimized
 over them again without writing them. So before it scans, `ScanRoots` sets to `undefined` every pointer past the top,
 up to the end of the registers of the frame that reaches furthest (its template's `MaxRegs`, or `CoverRegs` for the
 registers an optimized region of it covers). Those are the values this collection would otherwise leave pointing at
-moved or freed cells (`ClearDeadPastStackTop`; `scripts/engine/regress/return-dead-registers.js`).
+moved or freed cells (`ClearDeadPastStackTop`). A raise past every frame's end, such as a compiled field
+initializer's frame placed past its constructor's registers, writes the slots it exposes instead
+([ADR 0209](adr/0209-a-collection-clears-the-dead-pointers-past-the-stack-top.md)).
 
 `GCMinorCount` and `GCMajorCount` count collections; `GCEpochNow` changes at every collection of either kind, so a
 native that reads the same epoch before and after a call knows that nothing moved or was freed meanwhile.

@@ -171,6 +171,15 @@ jobs:
       - name: Execution limits
         run: bash scripts/engine/limits-test.sh build/engine/goccia
 
+      - name: Dead registers past StackTop under small nurseries with heap verification
+        # A return or a compiled field initializer that raises StackTop over slots a collection skipped meets stale
+        # pointers (#2325); the JavaScript suite's default nursery seldom collects at that moment.
+        run: |
+          for kb in 16 64; do
+            GOCCIA_NURSERY_KB=$kb build/engine/goccia --gc-verify scripts/engine/regress/return-dead-registers.js
+          done
+          GOCCIA_NURSERY_KB=16 build/engine/goccia --gc-verify scripts/engine/regress/jit-field-init-gap.js
+
       - name: Install the JIT permissions trace tool
         run: |
           if ! command -v strace >/dev/null; then
@@ -482,13 +491,15 @@ jobs:
         if: matrix.target == 'x86_64-win64'
         run: gcc -shared -o fixtures/ffi/libfixture.dll fixtures/ffi/fixture.c
 
-      - name: Realm setup under a 16 KB nursery with heap verification (i386-win32)
+      - name: Realm setup and dead registers under a 16 KB nursery with heap verification (i386-win32)
         # Linux's GC stress runs never see what i386 does differently, such as the order it evaluates a call's
         # arguments in: a root read before an allocating argument went stale there (#2311).
         if: matrix.target == 'i386-win32'
         env:
           GOCCIA_NURSERY_KB: "16"
-        run: build/engine/goccia.exe --gc-verify --unsafe-shadowrealm scripts/engine/regress/realm-setup-moves.js
+        run: |
+          build/engine/goccia.exe --gc-verify --unsafe-shadowrealm scripts/engine/regress/realm-setup-moves.js
+          build/engine/goccia.exe --gc-verify scripts/engine/regress/return-dead-registers.js
 
       - name: Run all JavaScript tests
         # --timeout=120s: these runners are several times slower than the Linux ones (the bytecode-limits

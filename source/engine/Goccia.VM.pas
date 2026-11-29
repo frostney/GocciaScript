@@ -1779,13 +1779,9 @@ begin
       end;
 end;
 
-{ A return sets StackTop to the end of its caller's registers, which can be below the end of a frame further out (a
-  small function called from a large one), and a native call lowers it to its last argument. The registers past
-  StackTop are dead (above every live frame's call window), so a collection neither scans nor updates them; but the
-  next return to a larger frame, an unwind to a handler or an optimized region's ORaiseTop raises StackTop over them
-  again without writing them. The pointers among them, which this collection moves or frees, are undefined here, up
-  to the end of the registers of the frame that reaches furthest (its template's MaxRegs, or the registers an
-  optimized region of it covers, CoverRegs): no raise then meets a stale pointer, whichever path raises StackTop }
+{ the pointers past StackTop, up to the end of the registers of the frame that reaches furthest (its template's
+  MaxRegs, or CoverRegs), undefined: a collection does not scan them, and a return to a larger frame, an unwind or
+  ORaiseTop raises StackTop over them again (docs/garbage-collector.md, Collections) }
 procedure ClearDeadPastStackTop;
 var I, Hi, E: Integer; T: PFuncTemplate;
 begin
@@ -1799,7 +1795,7 @@ begin
   end;
   if Hi > STACK_MAX then Hi := STACK_MAX;
   for I := StackTop to Hi - 1 do
-    if (VStack[I] shr 48) = TAG_PTR_HI then VStack[I] := VUndefined;
+    if IsPtr(VStack[I]) then VStack[I] := VUndefined;
 end;
 
 procedure ScanRoots;
@@ -7955,9 +7951,10 @@ begin
 end;
 
 { A native call runs with StackTop lowered to its last argument (Lo), so the frames it makes reuse the caller's
-  registers above that, which are dead at the call. A collection meanwhile neither scans nor updates them: once
-  StackTop is back at Top they would hold stale pointers (moved or freed objects) the next collection follows.
-  Epoch: the collections counted before the call; nothing moved when it is unchanged. }
+  registers above that, which are dead at the call. A collection meanwhile neither scans nor updates them, and
+  clears the pointers among them (ClearDeadPastStackTop), so none is stale once StackTop is back at Top; what the
+  call's frames wrote there after the last collection would still be scanned as the caller's registers, keeping
+  it alive, so a call that collected leaves them undefined. Epoch: the collections counted before the call. }
 procedure ClearDeadAfterNative(Lo, Top, Epoch: Integer); inline;
 begin
   if (Epoch <> GCEpochNow) and (Top > Lo) then FillQWord(VStack[Lo], Top - Lo, VUndefined);
