@@ -416,11 +416,14 @@ var
             U := WideChar(Code);
             { a surrogate pair's second half }
             if (Code >= $D800) and (Code <= $DBFF) and (Copy(AJson, P, 2) = '\u') and
-               TryStrToInt('$' + Copy(AJson, P + 2, 4), Low_) then
+               TryStrToInt('$' + Copy(AJson, P + 2, 4), Low_) and (Low_ >= $DC00) and (Low_ <= $DFFF) then
             begin
               U := U + WideChar(Low_);
               Inc(P, 6);
-            end;
+            end
+            { an unpaired surrogate is U+FFFD, as the engine writes one: UTF8Encode would drop it }
+            else if (Code >= $D800) and (Code <= $DFFF) then
+              U := WideChar($FFFD);
             AValue := AValue + UTF8Encode(U);
           end;
       else
@@ -607,7 +610,7 @@ begin
   begin
     { an error the host threw keeps its name (a refused read's PermissionDenied) }
     if AEngine.DescribeHostError(HostError) and HostError.ErrorIsError and (HostError.ErrorName <> '') then
-      SetupError := UTF8Encode(HostError.ErrorName) + ': ' + UTF8Encode(HostError.ErrorText);
+      SetupError := ToWellFormedUTF16(HostError.ErrorName) + ': ' + ToWellFormedUTF16(HostError.ErrorText);
     raise Exception.Create(SetupError);
   end;
   { the testing API after the globals, which load before it (a globals module sees no test global) }
@@ -807,7 +810,7 @@ begin
       if Err <> '' then
       begin
         { a file that threw, or whose suites did not finish, is one failed test (GocciaTestRunner MarkLoadError) }
-        Res.ErrorMessage := UTF8Encode(Err);
+        Res.ErrorMessage := ToWellFormedUTF16(Err);
         Res.Failed := 1;
         Res.TotalRunTests := 1;
         SetLength(Res.FailedTests, 1);
@@ -821,7 +824,7 @@ begin
       else
       begin
         { a rejection the work after the last test left fails the file }
-        Late := UTF8Encode(Engine.LateRejection);
+        Late := ToWellFormedUTF16(Engine.LateRejection);
         if Late <> '' then
         begin
           Res.ErrorMessage := Late;

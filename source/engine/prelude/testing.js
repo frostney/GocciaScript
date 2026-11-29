@@ -33,6 +33,7 @@
   const StringPrototypeSplit = uncurryThis(String.prototype.split), StringPrototypeTrim = uncurryThis(String.prototype.trim);
   const StringPrototypeStartsWith = uncurryThis(String.prototype.startsWith);
   const StringPrototypeIncludes = uncurryThis(String.prototype.includes), StringPrototypeSlice = uncurryThis(String.prototype.slice);
+  const StringPrototypeToWellFormed = uncurryThis(String.prototype.toWellFormed);
   const ArrayPrototypeJoin = uncurryThis(Array.prototype.join), ArrayPrototypeIncludes = uncurryThis(Array.prototype.includes);
   const ArrayPrototypeSort = uncurryThis(Array.prototype.sort), ArrayPrototypeShift = uncurryThis(Array.prototype.shift);
   const ArrayPrototypeReverse = uncurryThis(Array.prototype.reverse);
@@ -1896,11 +1897,14 @@
           let r;
           try { r = await running; } catch (e) { return done(undefined, String(e)); }
           // the report as JSON, every object in it without a prototype: JSON.stringify reads each one's toJSON, which a
-          // script may have put on Object.prototype or Array.prototype
+          // script may have put on Object.prototype or Array.prototype. Each text is well-formed before it is
+          // serialized: JSON.stringify escapes an unpaired surrogate as \uXXXX, which a reader decodes back to the lone
+          // surrogate; the report carries U+FFFD instead
+          const wellFormed = (v) => typeof v === 'string' ? StringPrototypeToWellFormed(v) : v;
           const failedTests = ObjectSetPrototypeOf([], null);
           for (let i = 0; i < r.failedTests.length; i++) {
             const f = r.failedTests[i];
-            append(failedTests, { __proto__: null, name: f.name, error: f.error });
+            append(failedTests, { __proto__: null, name: wellFormed(f.name), error: wellFormed(f.error) });
           }
           return done(JSON.stringify({ __proto__: null, totalTests: r.totalTests, passed: r.passed, failed: r.failed,
             skipped: r.skipped, totalRunTests: r.totalRunTests, assertions: r.assertions, suiteErrors: r.suiteErrors,

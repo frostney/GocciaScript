@@ -1789,12 +1789,13 @@ begin
         JSONString(OutcomeName(FResults[I].Status)) + ',');
       Lines.Add('      "durationMs": ' +
         IntToStr(FResults[I].DurationMs) + ',');
-      Lines.Add('      "message": ' + JSONString(FResults[I].Message));
+      // graded on the raw text; reported well-formed (an unpaired surrogate as U+FFFD)
+      Lines.Add('      "message": ' + JSONString(ToWellFormedUTF16(FResults[I].Message)));
       if FResults[I].Diagnostic <> '' then
         Lines[Lines.Count - 1] := Lines[Lines.Count - 1] + ',';
       if FResults[I].Diagnostic <> '' then
         Lines.Add('      "diagnostic": ' +
-          JSONString(FResults[I].Diagnostic));
+          JSONString(ToWellFormedUTF16(FResults[I].Diagnostic)));
       if FResults[I].ProfilePath <> '' then
       begin
         Lines[Lines.Count - 1] := Lines[Lines.Count - 1] + ',';
@@ -1936,9 +1937,9 @@ begin
     if Outcome.Kind <> 'ok' then
     begin
       if Outcome.Name <> '' then
-        WriteLn(ErrOutput, UTF8Encode(Outcome.Name + ': ' + Outcome.Message))
+        WriteLn(ErrOutput, ToWellFormedUTF16(Outcome.Name + ': ' + Outcome.Message))
       else
-        WriteLn(ErrOutput, UTF8Encode(Outcome.Kind + ': ' + Outcome.Message));
+        WriteLn(ErrOutput, ToWellFormedUTF16(Outcome.Kind + ': ' + Outcome.Message));
       Result := 1;
     end;
   finally
