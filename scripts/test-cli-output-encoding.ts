@@ -245,8 +245,9 @@ export function verifySourceInputEncoding(): void {
         const fromFile = run([binary, "--print", file]);
         check(`${name} file`, lines(fromFile).includes(expected), fromFile);
       }
+      // one worker: on aarch64-linux a parallel run can lose a section's console line in CI's cli job (#2352)
       for (const input of ["-", multifile]) {
-        const sections = run([RUNNER, "--multifile", input], input === "-" ? readFileSync(multifile) : undefined);
+        const sections = run([RUNNER, "--multifile", "--jobs=1", input], input === "-" ? readFileSync(multifile) : undefined);
         check(`GocciaRunner --multifile ${input === "-" ? "stdin" : "file"}`,
           lines(sections).filter((line) => line === expected).length === 2, sections);
       }
