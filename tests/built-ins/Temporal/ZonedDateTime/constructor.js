@@ -1,6 +1,6 @@
 /*---
 description: Temporal.ZonedDateTime constructor
-features: [Temporal]
+features: [Temporal, Proxy, Reflect]
 ---*/
 
 const isTemporal = typeof Temporal !== "undefined";
@@ -72,5 +72,66 @@ describe.runIf(isTemporal)("Temporal.ZonedDateTime constructor", () => {
 
   test("requires BigInt for epochNanoseconds", () => {
     expect(() => new Temporal.ZonedDateTime(0, "UTC")).toThrow(TypeError);
+  });
+});
+
+// a new.target that records each property read of it
+const recordingNewTarget = (log) =>
+  new Proxy(class {}, {
+    get(target, key, receiver) {
+      log.push(String(key));
+      return Reflect.get(target, key, receiver);
+    },
+  });
+
+describe.runIf(isTemporal)("Temporal.ZonedDateTime constructor and new.target", () => {
+  test("rejects a time zone that is not a string before it reads new.target.prototype", () => {
+    const log = [];
+    expect(() => Reflect.construct(Temporal.ZonedDateTime, [0n, 1], recordingNewTarget(log))).toThrow(TypeError);
+    expect(log).toEqual([]);
+  });
+
+  test("reads new.target.prototype once for valid arguments", () => {
+    const log = [];
+    const newTarget = recordingNewTarget(log);
+    const value = Reflect.construct(Temporal.ZonedDateTime, [0n, "UTC"], newTarget);
+    expect(log).toEqual(["prototype"]);
+    expect(Object.getPrototypeOf(value)).toBe(newTarget.prototype);
+    expect(Temporal.ZonedDateTime.prototype.toString.call(value)).toBe(new Temporal.ZonedDateTime(...[0n, "UTC"]).toString());
+  });
+
+  test("takes Temporal.ZonedDateTime.prototype when new.target.prototype is not an object", () => {
+    const value = Reflect.construct(Temporal.ZonedDateTime, [0n, "UTC"], (class {}).bind());
+    expect(Object.getPrototypeOf(value)).toBe(Temporal.ZonedDateTime.prototype);
+  });
+
+  test("keeps its prototype chain and requires new", () => {
+    expect(Object.getPrototypeOf(Temporal.ZonedDateTime)).toBe(Function.prototype);
+    expect(Object.getPrototypeOf(Temporal.ZonedDateTime.prototype)).toBe(Object.prototype);
+    expect(() => Temporal.ZonedDateTime(...[0n, "UTC"])).toThrow(TypeError);
+  });
+
+  test("a subclass constructs through super()", () => {
+    class Sub extends Temporal.ZonedDateTime {
+      constructor(...args) {
+        super(...args);
+        this.extra = 1;
+      }
+    }
+    const sub = new Sub(...[0n, "UTC"]);
+    expect(Object.getPrototypeOf(sub)).toBe(Sub.prototype);
+    expect(sub.extra).toBe(1);
+    expect(sub.toString()).toBe(new Temporal.ZonedDateTime(...[0n, "UTC"]).toString());
+  });
+
+  test("a value carries the Temporal.ZonedDateTime brand only", () => {
+    const value = new Temporal.ZonedDateTime(...[0n, "UTC"]);
+    expect(() => Temporal.Duration.prototype.toString.call(value)).toThrow(TypeError);
+    expect(() => Temporal.Instant.prototype.toString.call(value)).toThrow(TypeError);
+    expect(() => Temporal.PlainDate.prototype.toString.call(value)).toThrow(TypeError);
+    expect(() => Temporal.PlainDateTime.prototype.toString.call(value)).toThrow(TypeError);
+    expect(() => Temporal.PlainMonthDay.prototype.toString.call(value)).toThrow(TypeError);
+    expect(() => Temporal.PlainTime.prototype.toString.call(value)).toThrow(TypeError);
+    expect(() => Temporal.PlainYearMonth.prototype.toString.call(value)).toThrow(TypeError);
   });
 });
