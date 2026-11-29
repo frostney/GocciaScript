@@ -68,7 +68,13 @@ function installHandlers() {
       // End as the signal would have: with no listener left, the default
       // action, so the exit status still names the signal.
       process.removeListener(signal, handler);
-      process.kill(process.pid, signal);
+      try {
+        process.kill(process.pid, signal);
+      } catch {
+        // A platform that cannot send it (SIGHUP on Windows): the status a
+        // shell gives a process the signal ended.
+        process.exit(128 + os.constants.signals[signal]);
+      }
     };
     process.on(signal, handler);
   }
