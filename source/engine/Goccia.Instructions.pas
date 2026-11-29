@@ -253,6 +253,9 @@ type
       template alone when it has one (Trusting) }
     Loaded: Boolean;
     Trusting: Boolean;
+    { the engine's own code: a prelude's (Goccia.Snapshot's CompilePrelude), whose classes' private names stand for
+      a built-in's internal slots (Goccia.VM's XPrivateKeyAt). Never a script's, whatever its source name. }
+    Prelude: Boolean;
   end;
 
 function Ins(Op: TOp; A, B: Integer; C: Integer): QWord; inline;

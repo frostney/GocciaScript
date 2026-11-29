@@ -313,7 +313,6 @@ uses
   Goccia.ScriptLoader.Globals,
   Goccia.ScriptLoader.Input,
   Goccia.TextFiles,
-  Goccia.Timeout,
   Goccia.TOML;
 
 const
