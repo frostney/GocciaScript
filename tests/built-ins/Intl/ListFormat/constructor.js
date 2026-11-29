@@ -48,6 +48,15 @@ describe.runIf(isIntl)("Intl.ListFormat constructor and new.target", () => {
     expect(typeof Intl.ListFormat.prototype.resolvedOptions.call(value).locale).toBe("string");
   });
 
+  test("rejects a revoked proxy behind a bound new.target before it reads its options", () => {
+    const log = [];
+    const revocable = Proxy.revocable(class {}, {});
+    const newTarget = revocable.proxy.bind();
+    revocable.revoke();
+    expect(() => Reflect.construct(Intl.ListFormat, ["en", new Proxy({}, { get(target, key) { log.push(String(key)); return undefined; } })], newTarget)).toThrow(TypeError);
+    expect(log).toEqual([]);
+  });
+
   test("takes Intl.ListFormat.prototype when new.target.prototype is not an object", () => {
     const value = Reflect.construct(Intl.ListFormat, [], (class {}).bind());
     expect(Object.getPrototypeOf(value)).toBe(Intl.ListFormat.prototype);

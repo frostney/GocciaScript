@@ -54,6 +54,15 @@ describe.runIf(isIntl)("Intl.Segmenter constructor and new.target", () => {
     expect(typeof Intl.Segmenter.prototype.resolvedOptions.call(value).locale).toBe("string");
   });
 
+  test("rejects a revoked proxy behind a bound new.target before it reads its options", () => {
+    const log = [];
+    const revocable = Proxy.revocable(class {}, {});
+    const newTarget = revocable.proxy.bind();
+    revocable.revoke();
+    expect(() => Reflect.construct(Intl.Segmenter, ["en", new Proxy({}, { get(target, key) { log.push(String(key)); return undefined; } })], newTarget)).toThrow(TypeError);
+    expect(log).toEqual([]);
+  });
+
   test("takes Intl.Segmenter.prototype when new.target.prototype is not an object", () => {
     const value = Reflect.construct(Intl.Segmenter, [], (class {}).bind());
     expect(Object.getPrototypeOf(value)).toBe(Intl.Segmenter.prototype);

@@ -92,6 +92,15 @@ describe.runIf(isIntl)("Intl.PluralRules constructor and new.target", () => {
     expect(typeof Intl.PluralRules.prototype.resolvedOptions.call(value).locale).toBe("string");
   });
 
+  test("rejects a revoked proxy behind a bound new.target before it reads its options", () => {
+    const log = [];
+    const revocable = Proxy.revocable(class {}, {});
+    const newTarget = revocable.proxy.bind();
+    revocable.revoke();
+    expect(() => Reflect.construct(Intl.PluralRules, ["en", new Proxy({}, { get(target, key) { log.push(String(key)); return undefined; } })], newTarget)).toThrow(TypeError);
+    expect(log).toEqual([]);
+  });
+
   test("takes Intl.PluralRules.prototype when new.target.prototype is not an object", () => {
     const value = Reflect.construct(Intl.PluralRules, [], (class {}).bind());
     expect(Object.getPrototypeOf(value)).toBe(Intl.PluralRules.prototype);

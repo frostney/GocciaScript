@@ -54,6 +54,15 @@ describe.runIf(isIntl)("Intl.DisplayNames constructor and new.target", () => {
     expect(typeof Intl.DisplayNames.prototype.resolvedOptions.call(value).locale).toBe("string");
   });
 
+  test("rejects a revoked proxy behind a bound new.target before it reads its options", () => {
+    const log = [];
+    const revocable = Proxy.revocable(class {}, {});
+    const newTarget = revocable.proxy.bind();
+    revocable.revoke();
+    expect(() => Reflect.construct(Intl.DisplayNames, ["en", new Proxy({}, { get(target, key) { log.push(String(key)); return undefined; } })], newTarget)).toThrow(TypeError);
+    expect(log).toEqual([]);
+  });
+
   test("takes Intl.DisplayNames.prototype when new.target.prototype is not an object", () => {
     const value = Reflect.construct(Intl.DisplayNames, ["en", { type: "region" }], (class {}).bind());
     expect(Object.getPrototypeOf(value)).toBe(Intl.DisplayNames.prototype);

@@ -65,6 +65,15 @@ describe.runIf(isIntl)("Intl.NumberFormat constructor and new.target", () => {
     expect(Object.getPrototypeOf(Intl.NumberFormat(...[]))).toBe(Intl.NumberFormat.prototype);
   });
 
+  test("rejects a revoked proxy behind a bound new.target before it reads its options", () => {
+    const log = [];
+    const revocable = Proxy.revocable(class {}, {});
+    const newTarget = revocable.proxy.bind();
+    revocable.revoke();
+    expect(() => Reflect.construct(Intl.NumberFormat, ["en", new Proxy({}, { get(target, key) { log.push(String(key)); return undefined; } })], newTarget)).toThrow(TypeError);
+    expect(log).toEqual([]);
+  });
+
   test("takes Intl.NumberFormat.prototype when new.target.prototype is not an object", () => {
     const value = Reflect.construct(Intl.NumberFormat, [], (class {}).bind());
     expect(Object.getPrototypeOf(value)).toBe(Intl.NumberFormat.prototype);

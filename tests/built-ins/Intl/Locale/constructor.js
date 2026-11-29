@@ -111,6 +111,15 @@ describe.runIf(isIntl)("Intl.Locale constructor and new.target", () => {
     expect(log).toEqual(["prototype"]);
   });
 
+  test("rejects a revoked proxy behind a bound new.target before it reads its tag", () => {
+    const log = [];
+    const revocable = Proxy.revocable(class {}, {});
+    const newTarget = revocable.proxy.bind();
+    revocable.revoke();
+    expect(() => Reflect.construct(Intl.Locale, [{ toString() { log.push("toString"); return "en"; } }], newTarget)).toThrow(TypeError);
+    expect(log).toEqual([]);
+  });
+
   test("takes Intl.Locale.prototype when new.target.prototype is not an object", () => {
     const value = Reflect.construct(Intl.Locale, ["en"], (class {}).bind());
     expect(Object.getPrototypeOf(value)).toBe(Intl.Locale.prototype);

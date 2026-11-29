@@ -118,6 +118,15 @@ describe.runIf(isIntl)("Intl.Collator constructor and new.target", () => {
     expect(Object.getPrototypeOf(Intl.Collator(...[]))).toBe(Intl.Collator.prototype);
   });
 
+  test("rejects a revoked proxy behind a bound new.target before it reads its options", () => {
+    const log = [];
+    const revocable = Proxy.revocable(class {}, {});
+    const newTarget = revocable.proxy.bind();
+    revocable.revoke();
+    expect(() => Reflect.construct(Intl.Collator, ["en", new Proxy({}, { get(target, key) { log.push(String(key)); return undefined; } })], newTarget)).toThrow(TypeError);
+    expect(log).toEqual([]);
+  });
+
   test("takes Intl.Collator.prototype when new.target.prototype is not an object", () => {
     const value = Reflect.construct(Intl.Collator, [], (class {}).bind());
     expect(Object.getPrototypeOf(value)).toBe(Intl.Collator.prototype);

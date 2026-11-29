@@ -55,6 +55,15 @@ describe.runIf(isIntl)("Intl.RelativeTimeFormat constructor and new.target", () 
     expect(typeof Intl.RelativeTimeFormat.prototype.resolvedOptions.call(value).locale).toBe("string");
   });
 
+  test("rejects a revoked proxy behind a bound new.target before it reads its options", () => {
+    const log = [];
+    const revocable = Proxy.revocable(class {}, {});
+    const newTarget = revocable.proxy.bind();
+    revocable.revoke();
+    expect(() => Reflect.construct(Intl.RelativeTimeFormat, ["en", new Proxy({}, { get(target, key) { log.push(String(key)); return undefined; } })], newTarget)).toThrow(TypeError);
+    expect(log).toEqual([]);
+  });
+
   test("takes Intl.RelativeTimeFormat.prototype when new.target.prototype is not an object", () => {
     const value = Reflect.construct(Intl.RelativeTimeFormat, [], (class {}).bind());
     expect(Object.getPrototypeOf(value)).toBe(Intl.RelativeTimeFormat.prototype);
