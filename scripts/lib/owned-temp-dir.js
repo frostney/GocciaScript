@@ -57,6 +57,9 @@ function readLink(file) {
 }
 
 const MACHINE_ID_PATTERN = /^[0-9a-f]{32}$/;
+// The machine id of a system with an /etc/machine-id this process could not
+// read or that held something else: an owner with it is never judged.
+const MACHINE_ID_UNREADABLE = 'unreadable';
 const PID_NAMESPACE_PATTERN = /^pid:\[\d+\]$/;
 const TICKS_PATTERN = /^\d+$/;
 
@@ -75,33 +78,80 @@ function procStat(which) {
 // What tells this process's machine and PID namespace from another's, and
 // whether /proc shows the pids of that namespace (its /proc/self is this
 // process). Linux; the fields are null elsewhere.
+function machineIdentity() {
+  let text;
+  try {
+    text = fs.readFileSync('/etc/machine-id', 'utf8').trim();
+  } catch (error) {
+    return error.code === 'ENOENT' ? null : MACHINE_ID_UNREADABLE;
+  }
+  return MACHINE_ID_PATTERN.test(text) ? text : MACHINE_ID_UNREADABLE;
+}
+
 function identity() {
-  const machine = (readText('/etc/machine-id') || '').trim();
   const namespace = readLink('/proc/self/ns/pid');
   const self = procStat('self');
+  // /proc shows this process's own PID namespace when /proc/self is this
+  // process and /proc/<its pid> is the same process (an ancestor's /proc
+  // would give /proc/self another number, or /proc/<pid> another process).
+  const byPid = procStat(String(process.pid));
+  const procShowsOwnPids = Boolean(self && self.pid === process.pid && byPid &&
+    byPid.pid === process.pid && byPid.startTicks === self.startTicks);
   return {
     host: os.hostname(),
-    machineId: MACHINE_ID_PATTERN.test(machine) ? machine : null,
+    machineId: machineIdentity(),
     pidNamespace: namespace && PID_NAMESPACE_PATTERN.test(namespace) ? namespace : null,
-    procShowsOwnPids: Boolean(self && self.pid === process.pid),
-    startTicks: self && self.pid === process.pid ? self.startTicks : null,
+    procShowsOwnPids,
+    startTicks: procShowsOwnPids ? self.startTicks : null,
   };
 }
 
-// Removes a directory with its marker last, so a removal that fails part way
-// leaves the marker that lets --clean-stale finish it later.
-function removeOwnedDir(dir) {
-  let entries;
+// The device and inode of a real directory at dir (not a link to one), null
+// when there is none.
+function directoryIdentity(dir) {
   try {
-    entries = fs.readdirSync(dir);
+    const stats = fs.lstatSync(dir);
+    return stats.isDirectory() ? { dev: stats.dev, ino: stats.ino } : null;
+  } catch {
+    return null;
+  }
+}
+
+// Removes a directory with its marker last, so a removal that fails part way
+// leaves the marker that lets --clean-stale finish it later; a failure of the
+// last step puts the marker back. With expected (directoryIdentity of the
+// directory that was judged), it removes nothing unless dir is still that
+// directory, so a link or another directory put in its place is left alone.
+function removeOwnedDir(dir, expected = null) {
+  const current = directoryIdentity(dir);
+  if (!current) {
+    if (fs.existsSync(dir)) throw new Error(`${dir} is no longer a directory`);
+    return;
+  }
+  if (expected && (current.dev !== expected.dev || current.ino !== expected.ino))
+    throw new Error(`${dir} is no longer the directory that was checked`);
+  const marker = path.join(dir, OWNER_FILE);
+  for (const name of fs.readdirSync(dir))
+    if (name !== OWNER_FILE) fs.rmSync(path.join(dir, name), { recursive: true, force: true });
+  let markerText = null;
+  try {
+    markerText = fs.readFileSync(marker);
+  } catch {
+    // no marker left to keep
+  }
+  fs.rmSync(marker, { force: true });
+  try {
+    fs.rmdirSync(dir);
   } catch (error) {
-    if (error.code === 'ENOENT') return;
+    if (markerText !== null) {
+      try {
+        fs.writeFileSync(marker, markerText);
+      } catch {
+        // the directory refuses writes too; the error below says why
+      }
+    }
     throw error;
   }
-  for (const name of entries)
-    if (name !== OWNER_FILE) fs.rmSync(path.join(dir, name), { recursive: true, force: true });
-  fs.rmSync(path.join(dir, OWNER_FILE), { force: true });
-  fs.rmdirSync(dir);
 }
 
 // Removes what the process still tracks when it exits normally or by an
@@ -110,7 +160,7 @@ function removeOwnedDir(dir) {
 function removeTrackedAtExit() {
   for (const entry of tracked) {
     try {
-      removeOwnedDir(entry.dir);
+      removeOwnedDir(entry.dir, entry.created);
     } catch (error) {
       console.error(`owned-temp-dir: could not remove ${entry.dir}: ${error.message}; its reaper retries`);
     }
@@ -140,8 +190,9 @@ function startReaper(dir) {
 // release(), which removes it now.
 function makeOwnedTempDir(prefix, { keep = false } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  const created = directoryIdentity(dir);
   let reaper = null;
-  const entry = { dir };
+  const entry = { dir, created };
   try {
     const { host, machineId, pidNamespace, startTicks } = identity();
     const owner = {
@@ -173,7 +224,7 @@ function makeOwnedTempDir(prefix, { keep = false } = {}) {
     // Removes the directory. When that fails, the reaper stays and retries
     // once the owner ends, and the error is reported here.
     release() {
-      removeOwnedDir(dir);
+      removeOwnedDir(dir, created);
       tracked.delete(entry);
       if (reaper) reaper.stdin.destroy();
     },
@@ -185,11 +236,14 @@ function makeOwnedTempDir(prefix, { keep = false } = {}) {
 // still open on Windows). After that the directory and its marker stay for
 // --clean-stale.
 function reap(dir) {
+  // The directory as it is now, while its owner holds it.
+  const expected = directoryIdentity(dir);
   const done = () => {
     let attempt = 0;
     const tryRemove = () => {
+      if (!expected) return;
       try {
-        removeOwnedDir(dir);
+        removeOwnedDir(dir, expected);
       } catch {
         attempt += 1;
         if (attempt < 10) setTimeout(tryRemove, 500);
@@ -239,8 +293,9 @@ function readOwner(dir) {
   if (typeof owner.kept !== 'boolean' || typeof owner.host !== 'string') return null;
   // Each identity field is what the writer records, or null.
   const nullOr = (value, pattern) => value === null || (typeof value === 'string' && pattern.test(value));
-  if (!nullOr(owner.machineId, MACHINE_ID_PATTERN) || !nullOr(owner.pidNamespace, PID_NAMESPACE_PATTERN) ||
-      !nullOr(owner.startTicks, TICKS_PATTERN)) return null;
+  if (!(nullOr(owner.machineId, MACHINE_ID_PATTERN) || owner.machineId === MACHINE_ID_UNREADABLE) ||
+      !nullOr(owner.pidNamespace, PID_NAMESPACE_PATTERN) || !nullOr(owner.startTicks, TICKS_PATTERN) ||
+      !(owner.script === null || typeof owner.script === 'string')) return null;
   return owner;
 }
 
@@ -266,6 +321,7 @@ function processState(pid) {
 // cannot read, an unclear process lookup) is never judged ended.
 function ownerEnded(owner, { current = identity(), platform = process.platform, state = processState, stat = procStat } = {}) {
   if (owner.host !== current.host || owner.machineId !== current.machineId) return false;
+  if (current.machineId === MACHINE_ID_UNREADABLE) return false;
   if (platform === 'linux') {
     if (!current.pidNamespace || owner.pidNamespace !== current.pidNamespace || !current.procShowsOwnPids) return false;
   } else if (owner.pidNamespace !== null) {
@@ -288,8 +344,9 @@ function scanOwnedTempDirs(root = os.tmpdir(), options = {}) {
   for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
     if (!entry.isDirectory()) continue;
     const dir = path.join(root, entry.name);
-    const owner = readOwner(dir);
-    if (owner) owned.push({ dir, owner, ended: ownerEnded(owner, options) });
+    const identityBefore = directoryIdentity(dir);
+    const owner = identityBefore ? readOwner(dir) : null;
+    if (owner) owned.push({ dir, owner, identity: identityBefore, ended: ownerEnded(owner, options) });
     else if (entry.name.startsWith('goccia-')) unmarked.push(dir);
   }
   return { owned, unmarked };
@@ -309,7 +366,7 @@ function cleanStaleOwnedTempDirs({ root = os.tmpdir(), dryRun = false, includeKe
       continue;
     }
     try {
-      if (!dryRun) removeOwnedDir(entry.dir);
+      if (!dryRun) removeOwnedDir(entry.dir, entry.identity);
       removed.push(entry);
     } catch (error) {
       failed.push({ ...entry, error });
@@ -361,6 +418,7 @@ module.exports = {
   makeOwnedTempDir,
   ownerEnded,
   readOwner,
+  removeOwnedDir,
   scanOwnedTempDirs,
   cleanStaleOwnedTempDirs,
 };

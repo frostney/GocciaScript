@@ -53,6 +53,7 @@ const {
   makeOwnedTempDir,
   ownerEnded,
   readOwner,
+  removeOwnedDir,
 } = require('./lib/owned-temp-dir.js');
 
 // The identity fields a marker written by this process carries.
@@ -60,7 +61,7 @@ function identityOfThisProcess() {
   const probe = makeOwnedTempDir('goccia-identity-');
   const { host, machineId, pidNamespace } = readOwner(probe.dir);
   probe.release();
-  return { host, machineId, pidNamespace };
+  return { host, machineId, pidNamespace, script: null };
 }
 
 let passed = 0;
@@ -1052,6 +1053,8 @@ console.log('awfy-driver: temp dirs are owned, reaped however the driver ends, a
       'without /proc, a gone pid on the same host has ended');
     assertEqual(judge({ platform: 'darwin', current: { host: 'h', machineId: null, pidNamespace: null } }, { machineId: null, pidNamespace: null }), false,
       'without /proc, a running pid is the owner');
+    assertEqual(judge({ state: () => 'gone', current: { ...here, machineId: 'unreadable' } }, { machineId: 'unreadable' }), false,
+      'an /etc/machine-id that could not be read judges nothing, even on both sides');
 
     // Markers that do not say whose a directory is never authorize removal.
     const writeMarker = (name, content) => {
@@ -1066,6 +1069,7 @@ console.log('awfy-driver: temp dirs are owned, reaped however the driver ends, a
       ['goccia-bad-ticks', { ...valid, startTicks: 'soon' }],
       ['goccia-bad-machine', { ...valid, machineId: 'not-a-machine-id' }],
       ['goccia-bad-namespace', { ...valid, pidNamespace: 'mnt:[1]' }],
+      ['goccia-bad-script', { ...valid, script: { name: 'x' } }],
       ['goccia-bad-pid', { ...valid, pid: -1 }],
       ['goccia-no-kept', { ...valid, kept: undefined }],
       ['goccia-not-json', '{'],
@@ -1083,7 +1087,7 @@ console.log('awfy-driver: temp dirs are owned, reaped however the driver ends, a
     const ownerless = cleanStaleOwnedTempDirs({ root });
     assertEqual(ownerless.removed.length, 0, 'refused markers authorize nothing');
     assert(ownerless.unmarked.includes(path.join(root, 'goccia-bad-pid')), 'a refused marker is listed as unmarked');
-    for (const name of ['goccia-bad-version', 'goccia-bad-ticks', 'goccia-bad-machine', 'goccia-bad-namespace', 'goccia-bad-pid', 'goccia-no-kept', 'goccia-not-json', 'goccia-too-big', 'goccia-linked-marker'])
+    for (const name of ['goccia-bad-version', 'goccia-bad-ticks', 'goccia-bad-machine', 'goccia-bad-namespace', 'goccia-bad-script', 'goccia-bad-pid', 'goccia-no-kept', 'goccia-not-json', 'goccia-too-big', 'goccia-linked-marker'])
       fs.rmSync(path.join(root, name), { recursive: true, force: true });
 
     if (process.platform !== 'win32') {
@@ -1126,8 +1130,12 @@ console.log('awfy-driver: temp dirs are owned, reaped however the driver ends, a
       const releaseFile = path.join(root, 'release');
       fs.writeFileSync(standIn, [
         '#!/bin/sh',
+        // The driver asks every engine for its version; that is no sample.
+        'case "$1" in --version) echo stand-in; exit 0;; esac',
         'echo run >> "$AWFY_TEST_INVOCATIONS"',
-        'while [ ! -e "$AWFY_TEST_RELEASE" ]; do sleep 0.05; done',
+        // Held until released, and never longer than 30 seconds.
+        'waited=0',
+        'while [ ! -e "$AWFY_TEST_RELEASE" ] && [ $waited -lt 600 ]; do sleep 0.05; waited=$((waited + 1)); done',
         `echo '${RESULT_MARKER}{"durationMicros":5,"checksum":"1","verificationPassed":true}'`,
         '',
       ].join('\n'), { mode: 0o755 });
@@ -1138,6 +1146,11 @@ console.log('awfy-driver: temp dirs are owned, reaped however the driver ends, a
         'driver=$!',
         'while [ ! -s "$AWFY_TEST_INVOCATIONS" ]; do sleep 0.05; done',
         'kill -TERM $driver',
+        // A driver that outlives the signal by 10 seconds fails the test, and
+        // is stopped here so nothing of it stays behind.
+        'tries=0',
+        'while kill -0 $driver 2>/dev/null && [ $tries -lt 200 ]; do sleep 0.05; tries=$((tries + 1)); done',
+        'if kill -0 $driver 2>/dev/null; then kill -KILL $driver; touch "$AWFY_TEST_RELEASE"; wait $driver; echo "status survived"; exit 0; fi',
         'wait $driver',
         'echo "status $?"',
         'touch "$AWFY_TEST_RELEASE"',
@@ -1194,7 +1207,38 @@ console.log('awfy-driver: temp dirs are owned, reaped however the driver ends, a
         assertEqual(partial.failed.map((entry) => entry.dir).join(), stuck, 'a removal that fails is reported');
         assert(readOwner(stuck) !== null, 'and keeps the marker');
         assertEqual(cleanStaleOwnedTempDirs({ root }).removed.map((entry) => entry.dir).join(), stuck, 'a later cleanup finishes it');
+
+        // The last step failing (a temp directory that refuses removals)
+        // puts the marker back.
+        const shut = fs.mkdtempSync(path.join(root, 'shut-'));
+        const inShut = path.join(shut, 'goccia-awfy-last');
+        fs.mkdirSync(inShut);
+        fs.writeFileSync(path.join(inShut, 'bundle.js'), '');
+        fs.writeFileSync(path.join(inShut, OWNER_FILE), JSON.stringify({ ...identityOfThisProcess(), version: OWNER_VERSION, pid: Number(finished.stdout.trim()), startTicks: null, kept: false }));
+        fs.chmodSync(shut, 0o500);
+        const last = cleanStaleOwnedTempDirs({ root: shut });
+        fs.chmodSync(shut, 0o700);
+        assertEqual(last.failed.map((entry) => entry.dir).join(), inShut, 'a directory that cannot be removed is reported');
+        assert(readOwner(inShut) !== null, 'and gets its marker back');
+        assertEqual(cleanStaleOwnedTempDirs({ root: shut }).removed.map((entry) => entry.dir).join(), inShut, 'so a later cleanup finishes it');
       }
+
+      // A directory replaced after it was judged is not the one removed: a
+      // link put in its place leaves the link's target alone.
+      const judged = path.join(root, 'goccia-awfy-judged');
+      fs.mkdirSync(judged);
+      const judgedIdentity = fs.lstatSync(judged);
+      fs.renameSync(judged, path.join(root, 'judged-moved'));
+      const victim = path.join(root, 'victim');
+      fs.mkdirSync(victim);
+      fs.writeFileSync(path.join(victim, 'keep.txt'), 'keep');
+      fs.symlinkSync(victim, judged);
+      assertThrows(() => removeOwnedDir(judged, { dev: judgedIdentity.dev, ino: judgedIdentity.ino }), 'a link in place of the judged directory is refused');
+      assert(fs.existsSync(path.join(victim, 'keep.txt')), 'and its target keeps its files');
+      fs.unlinkSync(judged);
+      fs.mkdirSync(judged);
+      assertThrows(() => removeOwnedDir(judged, { dev: judgedIdentity.dev, ino: judgedIdentity.ino }), 'another directory in its place is refused');
+      assert(fs.existsSync(judged), 'and left');
 
       const cli = spawnSync(process.execPath, [ownerScript, '--clean-stale', '--dry-run'], { encoding: 'utf8', env: { ...process.env, ...tempEnv } });
       assertEqual(cli.status, 0, `the cleanup command runs: ${cli.stderr}`);
