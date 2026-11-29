@@ -144,6 +144,44 @@ export function verifyModuleIdentity() {
       assert.ok(libOutput.includes("lib imports: real directory | real directory | real directory\n"), libOutput);
       assert.match(libOutput, /^lib meta: file:\/\/\S*\/fb\/lib\.mjs file:\/\/\S*\/fb\/sib\.mjs$/m, libOutput);
 
+      // Stack traces and diagnostics name a module reached through a symlink by its real file, as import.meta does
+      // and as Node does, whichever spelling loaded it first; the entry keeps the name it was run under.
+      write("fb/throws.mjs", [
+        'export const stack = () => new Error("from the real file").stack;',
+        'export const boom = () => { throw new TypeError("thrown in the real file"); };',
+      ]);
+      symlinkSync(join(project, "fb", "throws.mjs"), join(project, "fa", "throws.mjs"));
+      write("fb/broken.mjs", ["export const = ;"]);
+      symlinkSync(join(project, "fb", "broken.mjs"), join(project, "fa", "broken.mjs"));
+      write("throws-main.mjs", [
+        'import { stack, boom } from "./fa/throws.mjs";',
+        'import * as again from "./fb/throws.mjs";',
+        "console.log(stack());",
+        'console.log("stack again:", again.stack().split("\\n")[1]);',
+        "boom();",
+      ]);
+      symlinkSync(join(project, "throws-main.mjs"), join(project, "fa", "throws-main-link.mjs"));
+      write("broken-main.mjs", ['import "./fa/broken.mjs";']);
+      const failing = (...args: string[]) => {
+        const proc = Bun.spawnSync([resolve(RUNNER), ...args], { cwd: project, stdout: "pipe", stderr: "pipe" });
+        const output = `${proc.stdout}${proc.stderr}`.replaceAll("\r\n", "\n");
+        assert.equal(proc.exitCode, 1, `${args.join(" ")}\n${output}`);
+        return output;
+      };
+      const throwsOutput = failing("throws-main.mjs");
+      assert.match(throwsOutput, /^ {4}at stack \(\S*\/fb\/throws\.mjs:1:\d+\)$/m, throwsOutput);
+      assert.match(throwsOutput, /^stack again: {5}at stack \(\S*\/fb\/throws\.mjs:1:\d+\)$/m, throwsOutput);
+      assert.match(throwsOutput, /^ {2}--> \S*\/fb\/throws\.mjs:2:\d+$/m, throwsOutput);
+      assert.ok(throwsOutput.includes('throw new TypeError("thrown in the real file")'), throwsOutput);
+      assert.ok(!/\/fa\/throws\.mjs/.test(throwsOutput), throwsOutput);
+      const throwsJson = JSON.parse(failing("throws-main.mjs", "--output=json"));
+      assert.match(throwsJson.error.fileName, /\/fb\/throws\.mjs$/, JSON.stringify(throwsJson.error));
+      const brokenOutput = failing("broken-main.mjs");
+      assert.match(brokenOutput, /^ {2}--> \S*\/fb\/broken\.mjs:1:\d+$/m, brokenOutput);
+      assert.ok(!/\/fa\/broken\.mjs/.test(brokenOutput), brokenOutput);
+      const entryOutput = failing("fa/throws-main-link.mjs", "--allow-read=.");
+      assert.match(entryOutput, /^ {4}at <module> \(\S*\/fa\/throws-main-link\.mjs:3:\d+\)$/m, entryOutput);
+
       // A virtual module whose address is a symlink to another file resolves all three from its own address.
       write("fb/vsib.mjs", ['export const who = "disk target";']);
       write("fb/vlib.mjs", ['export const who = "disk module";']);

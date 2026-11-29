@@ -1070,10 +1070,21 @@ end;
 function LoadModule(const Address: TModuleAddress; var M: TModRec;
   const CompanionSource: UnicodeString = ''): Boolean; forward;
 
+{ the name a module's code reports in stack frames and diagnostics: a host file's real path (ADR 0217), the file
+  its import.meta and relative imports already use, so a module reached through a symlink names its target; the
+  entry the host provided (its source or its bytecode) keeps the name it was run under, and a virtual module or a
+  Script's imports their address }
+function DiagnosticPathOf(const Address: TModuleAddress): UnicodeString;
+begin
+  Result := Address.Path;
+  if (Address.RealPath <> '') and not Address.VirtualKey and (Address.ScriptOrigin = '') and
+     (Address.Path <> ProvidedPath) and (Address.Path <> ProvidedArtifactPath) then Result := Address.RealPath;
+end;
+
 function DiagnosticSource(M: TModRec): UnicodeString;
 begin
   Result := M.Address.ScriptOrigin;
-  if Result = '' then Result := M.Address.Path;
+  if Result = '' then Result := DiagnosticPathOf(M.Address);
 end;
 
 function NativeModuleHasNoSource(const Address: TModuleAddress): Boolean;
@@ -1151,7 +1162,7 @@ begin
   SetRoot(M, rError, VUndefined);
   Err := Refusal;
   { a refused answer is recorded as the file's error, as a file that fails verification is }
-  if (Refusal = '') and LoadArtifact(PByte(B), Length(B), Address.Path, M.Id + 1, A, Err) then
+  if (Refusal = '') and LoadArtifact(PByte(B), Length(B), DiagnosticPathOf(Address), M.Id + 1, A, Err) then
   begin
     if A.Info = nil then
     begin
@@ -1324,7 +1335,8 @@ begin
   SetRoot(M, rError, VUndefined);
   ModuleReturnLast := IsCompletionEntry(M);
   try
-    Compiled := ParseAndCompileModule(Src, Path, M.Id + 1, M.Tpl, M.Info, Err, ErrName, Address.ScriptOrigin <> '');
+    Compiled := ParseAndCompileModule(Src, DiagnosticPathOf(Address), M.Id + 1, M.Tpl, M.Info, Err, ErrName,
+      Address.ScriptOrigin <> '');
   finally
     ModuleReturnLast := False;
   end;
@@ -2711,6 +2723,12 @@ var M: TModRec;
 begin
   Result := '';
   M := FindModuleByPath(Path);
+  { a frame names a host file by its real path (DiagnosticPathOf) }
+  if (M = nil) and (Mods <> nil) then
+    for M in Mods do
+      if (M.Address.RealPath = Path) and (M.Address.ModuleType = '') and (M.Address.ScriptOrigin = '') and
+         (M.Realm = CurRealm) and not M.Superseded then Break;
+  if (M <> nil) and (M.Address.RealPath <> Path) and (M.Address.Path <> Path) then M := nil;
   if (M = nil) or (M.Id < Mark) or M.HostOwned or M.Address.VirtualKey then Exit;
   { Use the stored load path for the frame. The diagnostic spelling may now name a different file. }
   if M.Address.RealPath <> '' then
