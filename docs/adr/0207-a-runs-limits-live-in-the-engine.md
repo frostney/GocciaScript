@@ -38,12 +38,10 @@ read `RemainingExecutionTimeoutMilliseconds`, which would never have ended it.
 - **Code in the engine** polls `PollInterrupt` in a loop the script sizes (`PollInstructionUnits` for a batch), and
   code that waits reads `LimitRemainingMs`, `LimitDeadline` or `LimitDeadlinePassed`.
 - **Code below the engine** (`source/units`, which cannot use `Goccia.VM`), such as a sandbox's glob, grep and fuzzy
-  search and the regex matcher a grep runs, polls `CheckNativeWork`. It charges one unit of native work through
-  `NativeWorkHook`, which `VMInit` installs for as long as the thread has a VM and `VMDone` removes: a
-  `PollInstructionUnits(1)`, so it observes the same deadline, budget, memory refusal and abort. A refusal raises
-  `ENativeWorkStopped` with the engine's error pending, the uncatchable abort of a spent limit or the catchable
-  `RangeError` of a memory refusal, and the native returns `False` with it. On a thread with no VM there is no run,
-  and `CheckNativeWork` checks nothing.
+  search and the regex matcher a grep runs, polls `CheckNativeWork`. It reaches the run's limits through
+  `NativeWorkHook`, which the engine installs for the life of its VM (`VMInit` to `VMDone`), whether or not a sandbox
+  runs. What the poll observes and how a refusal returns are in the engine guide's
+  [Execution limits](../engine/README.md#execution-limits).
 
 ## Consequences
 
@@ -54,5 +52,6 @@ read `RemainingExecutionTimeoutMilliseconds`, which would never have ended it.
 - [#2051](https://github.com/frostney/GocciaScript/issues/2051) (limits per engine rather than per thread) starts
   from `Goccia.VM`'s limit state: the thread-level free functions it planned to keep as wrappers are gone.
 - Unit tests of code below the engine run without a VM, so they cannot exercise its limits; a limit on that code is
-  tested through an application. `scripts/test-cli-sandbox-search.ts` charges a search's native work to
-  `--max-instructions`, and fails when the engine does not install the hook.
+  tested through the engine. `scripts/engine/native-work-hook-test.pas` polls `CheckNativeWork` from an embedder native
+  outside any sandbox under an instruction cap and a deadline, and checks that the hook lives exactly as long as the
+  engine; `scripts/test-cli-sandbox-search.ts` charges a search's native work to `--max-instructions`.

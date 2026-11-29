@@ -379,7 +379,8 @@ function AbortInterrupted: Boolean;
   element (docs/core-patterns.md): a budget ends the loop as a deadline does }
 function PollInterrupt: Boolean; inline;
 { Charges a bounded amount of native work and checks the run's interrupt. Zero only checks the limits. False leaves the
-  limit's abort pending: the caller returns False at once and does not start the chunk. }
+  limit's abort (or the memory refusal's catchable RangeError) pending: the caller returns False at once and does not
+  start the chunk. Goccia.NativeLimits' CheckNativeWork charges through it (NativeWorkHook) }
 function PollInstructionUnits(Units: QWord): Boolean;
 { the poll's charge of a spent instruction limit: the abort pending, False }
 function AbortInstructions: Boolean;
