@@ -157,6 +157,13 @@ const CROSS_SURFACE_CONTRACT_ALLOWLIST = new Map<string, AllowlistEntry>([
     },
   ],
   [
+    "tests/built-ins/Iterator/extensibility.js",
+    {
+      reason:
+        "one contract that built-in iterators, generators and async generators are ordinary extensible objects that stay iterable once made non-extensible, across every iterator kind and preventExtensions, seal and freeze",
+    },
+  ],
+  [
     "tests/built-ins/Date/prototype/receiver-branding.js",
     {
       reason:
