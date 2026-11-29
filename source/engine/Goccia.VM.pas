@@ -464,6 +464,10 @@ procedure SetErrorHostSuggestion(E: TValue; const Text: UnicodeString);
 { the memory limit's RangeError for an allocation refused before it is made (Msg, the limit's own message when
   empty), with the suggestion a refusal at a safe point carries (Goccia.gc() or a higher --max-memory); False }
 function ThrowMemoryLimit(const Msg: UnicodeString = ''): Boolean;
+{ a refusal of the reservation Goccia.Core recorded (ReserveRefusedBytes) has reached the script without
+  ThrowMemoryLimit (a fetch's body, rejected): counted toward the run's end; True when it ends the run, at the next back
+  edge or call (ThrowMemoryLimit counts its own) }
+function NoteReserveRefusal: Boolean;
 { HeapReserve(Bytes), else ThrowMemoryLimit: the check before an allocation whose size the script chose (an array's
   elements, a built string). Collects: the caller's values are rooted, as for the allocation itself }
 function ReserveHeap(Bytes: Int64): Boolean;
@@ -729,13 +733,18 @@ threadvar
   LimitTimeoutMs: Int64;
   { the heap and external bytes a full collection left over HeapCeiling (the memory limit's message) }
   LimitHeapBytes: Int64;
+  { the reservation whose refusal ended the run (NoteReserveRefusal), 0 when a collection that left the heap over
+    HeapCeiling did: the memory limit's message names it instead }
+  LimitRefusedBytes: Int64;
   { the host abort's message (AbortKind 4) }
   HostAbortText: UnicodeString;
   { the memory limit's catchable refusal (ADR 0185): a full collection left the heap over HeapCeiling, and the next
     back edge or call throws a RangeError the script can catch (MemRefusePending). MemStrikeBytes is what the last
     refusal's collection left, MemStrikes how many refusals in a row left no less: past MEM_STRIKES_MAX the limit
-    ends the run as a spent one (AbortKind 3). A collection that ends within the limit clears both
-    (MemoryLimitClear). MemDelivering: the refusal's error is being made (its allocation does not refuse again) }
+    ends the run as a spent one (AbortKind 3). A reservation that does not fit after a collection that ended within
+    the limit counts the same way once its refusal reaches the script (NoteReserveRefusal); a collection that ends
+    within the limit and leaves less than the last refusal's clears both (MemoryLimitClear). MemDelivering: the
+    refusal's error is being made (its allocation does not refuse again) }
   MemRefusePending, MemDelivering: Boolean;
   MemStrikeBytes: Int64;
   MemStrikes: Integer;
@@ -1137,9 +1146,22 @@ end;
 function MemoryLimitMessage: UnicodeString;
 var Bytes: Int64;
 begin
+  if LimitRefusedBytes > 0 then
+    Exit('An allocation of ' + IntToStr(LimitRefusedBytes) + ' bytes does not fit under the memory limit of ' +
+      IntToStr(HeapCeiling) + ' bytes');
   Bytes := LimitHeapBytes;
   Result := 'Live heap of ' + IntToStr(Bytes) + ' bytes exceeds the memory limit of ' + IntToStr(HeapCeiling) +
     ' bytes';
+end;
+
+{ a refusal the script got counts toward the run's end (ADR 0185, ADR 0210): what its collection left (Old), against
+  the last refusal's; True at the MEM_STRIKES_MAXth refusal in a row that left no less (the first of a row counts
+  one) }
+function CountMemoryRefusal(Old: Int64): Boolean;
+begin
+  if (MemStrikeBytes > 0) and (Old >= MemStrikeBytes) then Inc(MemStrikes) else MemStrikes := 1;
+  MemStrikeBytes := Old;
+  Result := MemStrikes >= MEM_STRIKES_MAX;
 end;
 
 { Goccia.Core's GCLimitHook: a full collection left more than HeapCeiling live. The next back edge or call throws a
@@ -1156,22 +1178,45 @@ begin
     Old := Old + Ext;
     { one refusal at a time: the pending one has not reached a back edge or call yet }
     if MemRefusePending then Exit;
-    if (MemStrikeBytes > 0) and (Old >= MemStrikeBytes) then Inc(MemStrikes) else MemStrikes := 0;
-    MemStrikeBytes := Old;
     LimitHeapBytes := Old;
-    if MemStrikes < MEM_STRIKES_MAX then
+    if not CountMemoryRefusal(Old) then
       MemRefusePending := True
     else
+    begin
+      LimitRefusedBytes := 0;
       AbortKind := 3;
+    end;
   end;
   JitBlocked := True;
   InterLockedExchange(Interrupt, 1);
   FrameLimit := 0;
 end;
 
-{ Goccia.Core's GCLimitClearHook: a full collection ended within the limit, so the refusals freed enough }
-procedure MemoryLimitClear;
+function NoteReserveRefusal: Boolean;
+var Bytes: Int64;
 begin
+  Result := False;
+  Bytes := ReserveRefusedBytes;
+  if Bytes = 0 then Exit;
+  ReserveRefusedBytes := 0;
+  if (AbortKind <> 0) or MemRefusePending or not CountMemoryRefusal(ReserveRefusedOld) then Exit;
+  LimitRefusedBytes := Bytes;
+  AbortKind := 3;
+  JitBlocked := True;
+  InterLockedExchange(Interrupt, 1);
+  FrameLimit := 0;
+  Result := True;
+end;
+
+{ Goccia.Core's GCLimitClearHook: a full collection ended within the limit, so the refusals freed enough, unless it left
+  no less than the last refusal's did: a reservation's refusal leaves the heap within the limit, and a collection the
+  script asks for after it (Goccia.gc() in its catch) frees nothing more (ADR 0210) }
+procedure MemoryLimitClear;
+var Old: Int64;
+begin
+  Old := GCOldBytes;
+  Old := Old + HeapChargedExternalBytes;
+  if (MemStrikeBytes > 0) and (Old >= MemStrikeBytes) then Exit;
   MemStrikeBytes := 0;
   MemStrikes := 0;
 end;
@@ -1361,6 +1406,8 @@ begin
   MemRefusePending := False;
   MemStrikes := 0;
   MemStrikeBytes := 0;
+  LimitRefusedBytes := 0;
+  ReserveRefusedBytes := 0;
   RestoreRunAbort;
   JitBlocked := (FrameLimitBase <> FRAME_MAX) or CoverageOn or ProfileOn or RunAbortArmed;
 end;
@@ -2948,6 +2995,7 @@ begin
     this error is it, delivered here rather than again at the next safe point (its strike already counted) }
   if MemRefusePending and (AbortKind = 0) and DeliverMemoryRefusal(False) then
   begin
+    ReserveRefusedBytes := 0;   { (that refusal's strike is the one counted) }
     if Msg <> '' then
     begin
       MemDelivering := True;
@@ -2958,6 +3006,13 @@ begin
         MemDelivering := False;
       end;
     end;
+    Exit(False);
+  end;
+  { a reservation refused after a collection that ended within the limit, now refused to the script: it counts, and
+    the eighth in a row ends the run here, past every handler, naming the request (ADR 0210) }
+  if NoteReserveRefusal then
+  begin
+    XAbort(3);
     Exit(False);
   end;
   { as DeliverMemoryRefusal's: making the error does not refuse again (the refused request's caller may still hold
