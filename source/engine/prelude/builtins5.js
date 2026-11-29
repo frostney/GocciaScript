@@ -757,21 +757,47 @@
     return typeof v === "symbol" && symKeyFor(v) === undefined;
   }
   function sameValue(a, b) { return a === b ? (a !== 0 || 1 / a === 1 / b) : (a !== a && b !== b); }
-  class WeakRef {
+  // 10.1.13 OrdinaryCreateFromConstructor(constructor, intrinsicDefaultProto): an object whose [[Prototype]] is
+  // newTarget's "prototype", or the intrinsic of newTarget's realm when that is not an object
+  function createFrom(newTarget, fallback) {
+    var p = newTarget.prototype;
+    if (!isObject(p)) p = markIntrinsic(fallback, newTarget);   // the intrinsic of newTarget's realm
+    return create(p);
+  }
+  // WeakRef and FinalizationRegistry check their argument before OrdinaryCreateFromConstructor reads
+  // NewTarget.prototype (26.1.1.1 step 2, 26.2.1.1 step 2). A class constructor would create its object first, so
+  // each public class extends null, whose constructor creates nothing and returns the object it makes once the
+  // check passes; the class around it gives that object its internal slots as private fields, which the public
+  // class's methods read.
+  class Stamp { constructor(o) { return o; } }
+  var WeakRef;
+  class WeakRefSlots extends Stamp {
     #box;
-    constructor(target) {
-      if (!canBeHeldWeakly(target)) throw new TypeErr("WeakRef: target must be an object or a non-registered symbol");
+    constructor(o, target) {
+      super(o);
       this.#box = weakBox(target, false);
-      // 26.1.1.1 step 3: AddToKeptObjects(target)
+      // 26.1.1.1 step 4: AddToKeptObjects(target)
       weakKeep(target);
     }
-    deref() {
-      // 26.1.4.1.1 WeakRefDeref: a live target is kept for the rest of the job
-      var target = weakGet(this.#box);
-      if (target !== undefined) weakKeep(target);
-      return target;
+    static {
+      WeakRef = class WeakRef extends null {
+        // 26.1.1.1 WeakRef ( target )
+        constructor(target) {
+          // step 2
+          if (!canBeHeldWeakly(target)) throw new TypeErr("WeakRef: target must be an object or a non-registered symbol");
+          // step 3
+          return new WeakRefSlots(createFrom(new.target, WeakRef.prototype), target);
+        }
+        deref() {
+          // 26.1.4.1.1 WeakRefDeref: a live target is kept for the rest of the job
+          var target = weakGet(this.#box);
+          if (target !== undefined) weakKeep(target);
+          return target;
+        }
+      };
     }
   }
+  ObjectSetPrototypeOf(WeakRef.prototype, Object.prototype);
   defineProperty(WeakRef.prototype, SymToStringTag, { __proto__: null, value: "WeakRef", writable: false, enumerable: false, configurable: true });
   markIntrinsic(WeakRef);
   def(G, "WeakRef", WeakRef);
@@ -779,11 +805,12 @@
   var registries = [], registriesAtSweep = 16;
   // cells whose target died, waiting for their cleanup job: { registry, cell }
   var cleanupQueue = [];
-  class FinalizationRegistry {
+  var FinalizationRegistry;
+  class FinalizationRegistrySlots extends Stamp {
     #callback;
     #cells;   // { box (weak target and strong held value), token (a box, or undefined), done, queued }
-    constructor(cleanupCallback) {
-      if (!isCallable(cleanupCallback)) throw new TypeErr("FinalizationRegistry: cleanup must be callable");
+    constructor(o, cleanupCallback) {
+      super(o);
       this.#callback = cleanupCallback;
       this.#cells = [];
       if (registries.length >= registriesAtSweep) {
@@ -794,77 +821,89 @@
       }
       push(registries, weakBox(this, false));
     }
-    register(target, heldValue, unregisterToken = undefined) {
-      var cells = this.#cells;
-      if (!canBeHeldWeakly(target)) throw new TypeErr("register: target must be an object or a non-registered symbol");
-      if (sameValue(target, heldValue)) throw new TypeErr("register: target and held value must differ");
-      if (!canBeHeldWeakly(unregisterToken)) {
-        if (unregisterToken !== undefined) throw new TypeErr("register: invalid unregister token");
-        unregisterToken = undefined;
-      }
-      push(cells, {
-        box: weakBox(target, true, heldValue),
-        token: unregisterToken === undefined ? undefined : weakBox(unregisterToken, false),
-        done: false,
-        queued: false
-      });
-      return undefined;
-    }
-    unregister(unregisterToken) {
-      var cells = this.#cells;
-      if (!canBeHeldWeakly(unregisterToken)) throw new TypeErr("unregister: invalid unregister token");
-      var removed = false;
-      for (var i = cells.length - 1; i >= 0; i--) {
-        var c = cells[i];
-        if (c.done || c.token === undefined || weakGet(c.box) === null) continue;
-        var t = weakGet(c.token);
-        if (t !== undefined && sameValue(t, unregisterToken)) {
-          // a cell whose target died stays registered until its job runs: removing it here cancels that job
-          c.done = true;
-          weakTakeHeld(c.box);
-          for (var j = i + 1; j < cells.length; j++) cells[j - 1] = cells[j];
-          cells.length--;
-          removed = true;
-        }
-      }
-      return removed;
-    }
     static {
-      // the dead cells of every live registry, the most recently registered first; finished cells dropped
-      function collectDead() {
-        var live = [];
-        for (var i = 0; i < registries.length; i++) {
-          var reg = weakGet(registries[i]);
-          if (reg === undefined) continue;
-          push(live, registries[i]);
-          var cells = reg.#cells, keep = [];
-          for (var j = 0; j < cells.length; j++)
-            if (!cells[j].done && weakGet(cells[j].box) !== null) push(keep, cells[j]);
-          reg.#cells = keep;
-          for (var k = keep.length - 1; k >= 0; k--) {
-            var c = keep[k];
-            if (!c.queued && weakGet(c.box) === undefined) {
-              c.queued = true;
-              push(cleanupQueue, { registry: reg, cell: c });
+      FinalizationRegistry = class FinalizationRegistry extends null {
+        // 26.2.1.1 FinalizationRegistry ( cleanupCallback )
+        constructor(cleanupCallback) {
+          // step 2
+          if (!isCallable(cleanupCallback)) throw new TypeErr("FinalizationRegistry: cleanup must be callable");
+          // step 3
+          return new FinalizationRegistrySlots(createFrom(new.target, FinalizationRegistry.prototype), cleanupCallback);
+        }
+        register(target, heldValue, unregisterToken = undefined) {
+          var cells = this.#cells;
+          if (!canBeHeldWeakly(target)) throw new TypeErr("register: target must be an object or a non-registered symbol");
+          if (sameValue(target, heldValue)) throw new TypeErr("register: target and held value must differ");
+          if (!canBeHeldWeakly(unregisterToken)) {
+            if (unregisterToken !== undefined) throw new TypeErr("register: invalid unregister token");
+            unregisterToken = undefined;
+          }
+          push(cells, {
+            box: weakBox(target, true, heldValue),
+            token: unregisterToken === undefined ? undefined : weakBox(unregisterToken, false),
+            done: false,
+            queued: false
+          });
+          return undefined;
+        }
+        unregister(unregisterToken) {
+          var cells = this.#cells;
+          if (!canBeHeldWeakly(unregisterToken)) throw new TypeErr("unregister: invalid unregister token");
+          var removed = false;
+          for (var i = cells.length - 1; i >= 0; i--) {
+            var c = cells[i];
+            if (c.done || c.token === undefined || weakGet(c.box) === null) continue;
+            var t = weakGet(c.token);
+            if (t !== undefined && sameValue(t, unregisterToken)) {
+              // a cell whose target died stays registered until its job runs: removing it here cancels that job
+              c.done = true;
+              weakTakeHeld(c.box);
+              for (var j = i + 1; j < cells.length; j++) cells[j - 1] = cells[j];
+              cells.length--;
+              removed = true;
             }
           }
+          return removed;
         }
-        registries = live;
-      }
-      // one cleanup job (9.12 CleanupFinalizationRegistry for one cell); true while more wait
-      weakSetCleanup(function () {
-        if (cleanupQueue.length === 0) collectDead();
-        while (cleanupQueue.length > 0) {
-          var e = ArrayPrototypeShift(cleanupQueue);
-          if (e.cell.done) continue;
-          e.cell.done = true;
-          apply(e.registry.#callback, undefined, [weakTakeHeld(e.cell.box)]);
-          return cleanupQueue.length > 0;
+        static {
+          // the dead cells of every live registry, the most recently registered first; finished cells dropped
+          function collectDead() {
+            var live = [];
+            for (var i = 0; i < registries.length; i++) {
+              var reg = weakGet(registries[i]);
+              if (reg === undefined) continue;
+              push(live, registries[i]);
+              var cells = reg.#cells, keep = [];
+              for (var j = 0; j < cells.length; j++)
+                if (!cells[j].done && weakGet(cells[j].box) !== null) push(keep, cells[j]);
+              reg.#cells = keep;
+              for (var k = keep.length - 1; k >= 0; k--) {
+                var c = keep[k];
+                if (!c.queued && weakGet(c.box) === undefined) {
+                  c.queued = true;
+                  push(cleanupQueue, { registry: reg, cell: c });
+                }
+              }
+            }
+            registries = live;
+          }
+          // one cleanup job (9.12 CleanupFinalizationRegistry for one cell); true while more wait
+          weakSetCleanup(function () {
+            if (cleanupQueue.length === 0) collectDead();
+            while (cleanupQueue.length > 0) {
+              var e = ArrayPrototypeShift(cleanupQueue);
+              if (e.cell.done) continue;
+              e.cell.done = true;
+              apply(e.registry.#callback, undefined, [weakTakeHeld(e.cell.box)]);
+              return cleanupQueue.length > 0;
+            }
+            return false;
+          }, cleanupQueue);
         }
-        return false;
-      }, cleanupQueue);
+      };
     }
   }
+  ObjectSetPrototypeOf(FinalizationRegistry.prototype, Object.prototype);
   defineProperty(FinalizationRegistry.prototype, SymToStringTag, { __proto__: null, value: "FinalizationRegistry", writable: false, enumerable: false, configurable: true });
   markIntrinsic(FinalizationRegistry);
   def(G, "FinalizationRegistry", FinalizationRegistry);
