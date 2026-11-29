@@ -416,11 +416,14 @@ var
             U := WideChar(Code);
             { a surrogate pair's second half }
             if (Code >= $D800) and (Code <= $DBFF) and (Copy(AJson, P, 2) = '\u') and
-               TryStrToInt('$' + Copy(AJson, P + 2, 4), Low_) then
+               TryStrToInt('$' + Copy(AJson, P + 2, 4), Low_) and (Low_ >= $DC00) and (Low_ <= $DFFF) then
             begin
               U := U + WideChar(Low_);
               Inc(P, 6);
-            end;
+            end
+            { an unpaired surrogate is U+FFFD, as the engine writes one: UTF8Encode would drop it }
+            else if (Code >= $D800) and (Code <= $DFFF) then
+              U := WideChar($FFFD);
             AValue := AValue + UTF8Encode(U);
           end;
       else

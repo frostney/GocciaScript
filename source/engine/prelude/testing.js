@@ -32,6 +32,7 @@
   const StringPrototypeSplit = uncurryThis(String.prototype.split), StringPrototypeTrim = uncurryThis(String.prototype.trim);
   const StringPrototypeStartsWith = uncurryThis(String.prototype.startsWith);
   const StringPrototypeIncludes = uncurryThis(String.prototype.includes), StringPrototypeSlice = uncurryThis(String.prototype.slice);
+  const StringPrototypeToWellFormed = uncurryThis(String.prototype.toWellFormed);
   const ArrayPrototypeJoin = uncurryThis(Array.prototype.join), ArrayPrototypeIncludes = uncurryThis(Array.prototype.includes);
   const ArrayPrototypeSort = uncurryThis(Array.prototype.sort), ArrayPrototypeShift = uncurryThis(Array.prototype.shift);
   const ArrayPrototypeReverse = uncurryThis(Array.prototype.reverse);
@@ -1885,9 +1886,11 @@
         return (async () => {
           let r;
           try { r = await running; } catch (e) { return done(undefined, String(e)); }
+          // each text well-formed before it is serialized: JSON.stringify escapes an unpaired surrogate as \uXXXX,
+          // which a reader decodes back to the lone surrogate; the report carries U+FFFD instead
           return done(JSON.stringify({ totalTests: r.totalTests, passed: r.passed, failed: r.failed, skipped: r.skipped,
             totalRunTests: r.totalRunTests, assertions: r.assertions, suiteErrors: r.suiteErrors,
-            failedTests: r.failedTests }));
+            failedTests: r.failedTests }, (k, v) => typeof v === 'string' ? StringPrototypeToWellFormed(v) : v));
         })();
       }
     };

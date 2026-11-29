@@ -65,8 +65,9 @@ export function verifyOutputEncoding(runner = RUNNER): void {
 }
 
 /** An uncaught error's report writes its name and message as console output does, each unpaired surrogate as U+FFFD:
- * GocciaRunner's text and JSON reports, a runScript child's error and stderr, and GocciaTestRunner's report. */
-export function verifyErrorReportEncoding(runner = RUNNER, testRunner: string | undefined = TESTRUNNER): void {
+ * GocciaRunner's text and JSON reports, a runScript child's error and stderr, and GocciaTestRunner's reports (a file's
+ * uncaught error, and a queued job's, which reaches it through the suite report's JSON). */
+export function verifyErrorReportEncoding(runner = RUNNER, testRunner: string | null = TESTRUNNER): void {
   const cases = [
     ["valid pair", '"a\\uD83D\\uDE00b"', "a😀b"],
     ["lead", '"a\\uD800b"', "a�b"],
@@ -109,9 +110,20 @@ export function verifyErrorReportEncoding(runner = RUNNER, testRunner: string | 
         const testJson = Bun.spawnSync([testRunner, "--output=json", testFile], { stdout: "pipe", stderr: "pipe" });
         let stored: unknown;
         try { stored = JSON.parse(utf8.decode(testJson.stdout)).files?.[0]?.error?.message; } catch { stored = undefined; }
+        // a queued job's throw outside a test reaches the runner through the suite report's JSON, not the file's error
+        const queuedFile = join(tmp, "queued.test.js");
+        writeFileSync(queuedFile, `queueMicrotask(() => { throw new Error(${expression}); });\ntest("runs", () => {});\n`);
+        const queued = Bun.spawnSync([testRunner, queuedFile], { stdout: "pipe", stderr: "pipe" });
+        const queuedJson = Bun.spawnSync([testRunner, "--output=json", queuedFile], { stdout: "pipe", stderr: "pipe" });
+        let listed: unknown;
+        try { listed = JSON.parse(utf8.decode(queuedJson.stdout)).files?.[0]?.failedTests; } catch { listed = undefined; }
+        const suiteError = `Uncaught exception outside a test: Error: ${expected}`;
         testOk = tested.exitCode === 1 && tested.stderr.includes(Buffer.from(`Error: ${expected}${eol}`)) &&
-          testJson.exitCode === 1 && stored === `Error: ${expected}`;
-        testDetail = ` test stderr ${tested.stderr.toString("hex")} stored ${JSON.stringify(stored)}`;
+          testJson.exitCode === 1 && stored === `Error: ${expected}` &&
+          queued.exitCode === 1 && queued.stdout.includes(Buffer.from(`${suiteError}${eol}`)) &&
+          queuedJson.exitCode === 1 && Array.isArray(listed) && listed.length === 1 && listed[0] === suiteError;
+        testDetail = ` test stderr ${tested.stderr.toString("hex")} stored ${JSON.stringify(stored)} ` +
+          `queued ${queued.stdout.toString("hex")} listed ${JSON.stringify(listed)}`;
       }
       const childLine = `Error: ${expected}${eol}`;
       const ok =
@@ -195,7 +207,7 @@ export function verifySandboxFileEncoding(runner = RUNNER): void {
 if (import.meta.main) {
   verifyOutputEncoding(process.argv[2] ?? RUNNER);
   // a runner given on the command line is checked alone: the test runner may be of another build
-  verifyErrorReportEncoding(process.argv[2] ?? RUNNER, process.argv[2] ? undefined : TESTRUNNER);
+  verifyErrorReportEncoding(process.argv[2] ?? RUNNER, process.argv[2] ? null : TESTRUNNER);
   verifySandboxFileEncoding(process.argv[2] ?? RUNNER);
   if (!process.argv[2]) verifyReporterEncoding();
 }

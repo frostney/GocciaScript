@@ -232,6 +232,10 @@ var
   GResolver: TFuzzDeniedResolver;
   { the first path a run's import asked for, refused ('' none) }
   GDeniedPath: UnicodeString;
+  { the last classified run's error message as the engine gave it: two throws
+    are compared on it, since the detail written has each unpaired surrogate
+    as U+FFFD and so cannot tell one from a U+FFFD the script wrote }
+  GThrown: UnicodeString;
   { heap snapshot mode: 0 seeds, 1 restore; the seed directory and how many
     seeds were written; the input a restore reads, and its refusal }
   GSnapshotMode: Integer;
@@ -396,6 +400,7 @@ end;
 function Classify(const AResult: TGocciaRunResult;
   out ADetail: string): TFuzzOutcome;
 begin
+  GThrown := AResult.ErrorMessage;
   ADetail := ToWellFormedUTF16(AResult.ErrorMessage);
   if GDeniedPath <> '' then
   begin
@@ -842,6 +847,7 @@ end;
   not comparable, else what differs. }
 function CompareRuns(AFirst, ASecond: TFuzzOutcome;
   const AFirstDetail, ASecondDetail: string;
+  const AFirstThrown, ASecondThrown: UnicodeString;
   const AFirstLines, ASecondLines: TStringList): string;
 var
   I: Integer;
@@ -870,7 +876,7 @@ begin
     Exit(Format('the bytecode run ended %s (%s), the jit run %s (%s)',
       [OutcomeName(AFirst), AFirstDetail, OutcomeName(ASecond),
       ASecondDetail]));
-  if (AFirst = foScriptThrow) and (AFirstDetail <> ASecondDetail) then
+  if (AFirst = foScriptThrow) and (AFirstThrown <> ASecondThrown) then
     Exit(Format('the bytecode run threw %s, the jit run %s',
       [AFirstDetail, ASecondDetail]));
 end;
@@ -883,6 +889,7 @@ var
   BytecodeLines, JitLines: TStringList;
   BytecodeOutcome, JitOutcome: TFuzzOutcome;
   BytecodeDetail, JitDetail, Difference: string;
+  BytecodeThrown: UnicodeString;
 begin
   Source := GenerateFuzzProgram(AData);
   BytecodeLines := TStringList.Create;
@@ -893,6 +900,7 @@ begin
       if RunGrammarExecutor(Source, ARunName, True, 'bytecode',
         BytecodeOutcome, BytecodeDetail) then
         Exit(1);
+      BytecodeThrown := GThrown;
       GCapture := JitLines;
       if RunGrammarExecutor(Source, ARunName, False, 'jit', JitOutcome,
         JitDetail) then
@@ -901,7 +909,7 @@ begin
       GCapture := nil;
     end;
     Difference := CompareRuns(BytecodeOutcome, JitOutcome, BytecodeDetail,
-      JitDetail, BytecodeLines, JitLines);
+      JitDetail, BytecodeThrown, GThrown, BytecodeLines, JitLines);
     if Difference <> '' then
     begin
       WriteLn(ErrOutput, Format('%s: the runs differ: %s',
