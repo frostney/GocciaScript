@@ -23,7 +23,7 @@ Assistants should treat CONTRIBUTING as authoritative for contribution requireme
 - **Remove a benchmark driver's leftover temp directories by marker**, with
   `node scripts/lib/owned-temp-dir.js --clean-stale`, never with a prefix glob
   such as `rm -rf /tmp/goccia-awfy-*`, which deletes other runs' live
-  directories. See [Tooling — Benchmark Driver Temp Directories](docs/contributing/tooling.md#benchmark-driver-temp-directories).
+  directories. See [Benchmark Driver Temp Directories](docs/contributing/temp-directories.md).
 - **Stale FPC failures retry clean automatically**: `build.pas` retries a
   target once from a clean unit directory when FPC reports a stale-state error,
   so do not run `./build.pas --clean <target>` pre-emptively after a merge,

@@ -758,38 +758,3 @@ kept file with that command, or run it under `GocciaRunner` inside the same
 `systemd-run` memory cap: it was kept because it crashed, hung or ran out of
 memory. Pass extra runner options, such as
 `--runner-arg=--max-stack=0`, to probe a configuration other than the default.
-
-## Benchmark Driver Temp Directories
-
-The cross-engine drivers, `scripts/awfy-driver.js`,
-`scripts/jetstream-driver.js` and `scripts/web-tooling-driver.js`, write their
-bundles, binary copies and counter files to a directory of their own under the
-system temp directory (`goccia-awfy-…`, `goccia-jetstream-…`,
-`goccia-web-tooling-…`, `goccia-counters-…`), made by
-`scripts/lib/owned-temp-dir.js`. Each holds a `.goccia-temp-owner.json` marker
-naming the process that made it: its pid, its start time on Linux, the boot it
-ran in and the host.
-
-The driver removes its directory when it ends: normally, by an error, or by
-`SIGINT`, `SIGTERM` or `SIGHUP`. A signal that arrives during a sample is
-handled once that sample's process ends, within `--timeout-ms`. Only `SIGKILL`
-or a crash of Node itself leaves the directory, and `--keep-temp`
-(`--keep-bundles` for web-tooling) keeps it on purpose; the driver then prints
-its path.
-
-Several runs share each prefix, so never remove leftovers by prefix
-(`rm -rf /tmp/goccia-awfy-*`): that also deletes the live directories of every
-other run on the machine. Remove them by their marker instead:
-
-```bash
-node scripts/lib/owned-temp-dir.js --clean-stale --dry-run  # what it would remove
-node scripts/lib/owned-temp-dir.js --clean-stale            # directories whose owner has ended
-node scripts/lib/owned-temp-dir.js --clean-stale --include-kept
-```
-
-It removes only directories whose owner process has ended on this host, and
-leaves kept ones unless `--include-kept` is given. A `goccia-` directory with no
-marker is listed and left alone, because nothing says whether its run is still
-going. To own everything a run makes, point the run at a directory of your own
-and remove that whole directory afterwards:
-`TMPDIR="$(mktemp -d)" node scripts/awfy-driver.js …`.

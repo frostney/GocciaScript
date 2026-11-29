@@ -1,0 +1,46 @@
+# Benchmark Driver Temp Directories
+
+*Where the cross-engine benchmark drivers keep their files, how those files are removed, and how to remove a leftover safely.*
+
+The cross-engine drivers, `scripts/awfy-driver.js`,
+`scripts/jetstream-driver.js` and `scripts/web-tooling-driver.js`, write their
+bundles, binary copies and counter files to a directory of their own under the
+system temp directory (`goccia-awfy-…`, `goccia-jetstream-…`,
+`goccia-web-tooling-…`), made by `scripts/lib/owned-temp-dir.js`. Each holds a
+`.goccia-temp-owner.json` marker naming the process that made it: its pid,
+start time, PID namespace and boot, and the machine id and host.
+
+Each directory also gets a reaper, a small detached Node process that removes
+it once the driver has ended, however it ends: it returns, throws, or is
+stopped by `SIGINT`, `SIGTERM` or even `SIGKILL`. The driver keeps Node's own
+signal behaviour, so a signal stops it at once, between samples or during
+one, and no further sample starts; a sample's process already running is not
+the driver's to stop and goes on by itself. `--keep-temp` (`--keep-bundles`
+for web-tooling) keeps the directory on purpose, with no reaper, and the
+driver prints its path.
+
+A directory is left behind only when its reaper is killed too, the machine
+loses power, or a signal arrives in the moment between making the directory
+and starting its reaper. Several runs share each prefix, so never remove
+leftovers by prefix (`rm -rf /tmp/goccia-awfy-*`): that also deletes the live
+directories of every other run on the machine. Remove them by their marker
+instead:
+
+```bash
+node scripts/lib/owned-temp-dir.js --clean-stale --dry-run  # what it would remove
+node scripts/lib/owned-temp-dir.js --clean-stale            # directories whose owner has ended
+node scripts/lib/owned-temp-dir.js --clean-stale --include-kept
+```
+
+It removes only directories whose owner has ended on this machine and in this
+PID namespace, and leaves kept ones unless `--include-kept` is given. A
+`goccia-` directory without a marker it can read, or one whose owner it cannot
+judge, is listed and left alone. It exits 1 when it cannot read the temp
+directory or remove one it chose. To own everything a run makes, give the run
+a temp directory of your own and remove that afterwards:
+
+```bash
+scratch="$(mktemp -d)"
+TMPDIR="$scratch" node scripts/awfy-driver.js …
+rm -rf "$scratch"
+```

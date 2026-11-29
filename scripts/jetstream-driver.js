@@ -352,6 +352,8 @@ function main(argv = process.argv.slice(2)) {
   const temporary = makeOwnedTempDir('goccia-jetstream-', { keep: options.keepTemp });
   const temporaryDirectory = temporary.dir;
   if (options.keepTemp) console.error(`keeping generated files in ${temporaryDirectory}`);
+  // Counter files go beside the bundles, not into a directory per sample.
+  options.counterDir = temporaryDirectory;
   const targetReports = [];
   try {
     for (const target of targets) {

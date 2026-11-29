@@ -48,10 +48,20 @@ const {
 } = require('./awfy-ci-report.js');
 const {
   OWNER_FILE,
+  OWNER_VERSION,
   cleanStaleOwnedTempDirs,
   makeOwnedTempDir,
   ownerEnded,
+  readOwner,
 } = require('./lib/owned-temp-dir.js');
+
+// The identity fields a marker written by this process carries.
+function identityOfThisProcess() {
+  const probe = makeOwnedTempDir('goccia-identity-');
+  const { host, machineId, bootId, pidNamespace } = readOwner(probe.dir);
+  probe.release();
+  return { host, machineId, bootId, pidNamespace };
+}
 
 let passed = 0;
 
@@ -990,17 +1000,30 @@ console.log('cross-engine-report: the JavaScriptCore version from its package...
   }
 }
 
-console.log('awfy-driver: temp dirs are owned, removed on a signal, and cleaned by marker...');
+console.log('awfy-driver: temp dirs are owned, reaped however the driver ends, and cleaned by marker...');
 {
   const ownerScript = path.join(__dirname, 'lib', 'owned-temp-dir.js');
-  // Every directory below lives in a root of its own, through TMPDIR, so the
-  // checks never see another run's directories.
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'owned-temp-dir-test-'));
-  const savedTmpdir = process.env.TMPDIR;
+  // Every directory below lives in a root of its own, so the checks never see
+  // another run's directories. os.tmpdir() reads TMPDIR, and TEMP and TMP on
+  // Windows.
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'owned-temp-dir-test-')));
+  const tempVariables = ['TMPDIR', 'TEMP', 'TMP'];
+  const savedTemp = tempVariables.map((name) => process.env[name]);
+  const tempEnv = Object.fromEntries(tempVariables.map((name) => [name, root]));
+  const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+  // The reaper removes a directory shortly after its owner ends.
+  const goneWithin = (dir, ms = 10000) => {
+    for (let waited = 0; waited < ms; waited += 50) {
+      if (!fs.existsSync(dir)) return true;
+      pause(50);
+    }
+    return !fs.existsSync(dir);
+  };
   try {
-    process.env.TMPDIR = root;
+    Object.assign(process.env, tempEnv);
     const own = makeOwnedTempDir('goccia-awfy-');
-    const marker = JSON.parse(fs.readFileSync(path.join(own.dir, OWNER_FILE), 'utf8'));
+    const marker = readOwner(own.dir);
+    assert(marker !== null, 'the marker is one this version reads');
     assertEqual(marker.pid, process.pid, 'the marker names the process that made the directory');
     assertEqual(marker.host, os.hostname(), 'the marker names the host');
     assertEqual(marker.kept, false, 'a directory made to be removed says so');
@@ -1008,74 +1031,145 @@ console.log('awfy-driver: temp dirs are owned, removed on a signal, and cleaned 
     own.release();
     assert(!fs.existsSync(own.dir), 'release() removes the directory');
 
-    const ended = { host: 'h', pid: 10, startTicks: '500', bootId: 'b' };
-    const probe = (overrides) => ({ host: 'h', currentBootId: 'b', exists: () => true, startTicks: () => '500', ...overrides });
-    assertEqual(ownerEnded(ended, probe({})), false, 'a running owner has not ended');
-    assertEqual(ownerEnded(ended, probe({ exists: () => false })), true, 'an owner whose pid is gone has ended');
-    assertEqual(ownerEnded(ended, probe({ startTicks: () => '900' })), true, 'a later process with the owner\'s pid is not the owner');
-    assertEqual(ownerEnded(ended, probe({ currentBootId: 'c' })), true, 'an owner from an earlier boot has ended');
-    assertEqual(ownerEnded(ended, probe({ host: 'other', exists: () => false })), false, 'an owner on another host is never judged ended');
+    const here = { host: 'h', machineId: 'm', bootId: 'b', pidNamespace: 'pid:[1]' };
+    const owner = { ...here, pid: 10, startTicks: '500' };
+    const judge = (overrides, ownerOverrides = {}) => ownerEnded({ ...owner, ...ownerOverrides },
+      { current: here, state: () => 'running', startTicks: () => '500', ...overrides });
+    assertEqual(judge({}), false, 'a running owner has not ended');
+    assertEqual(judge({ state: () => 'gone' }), true, 'an owner whose pid is gone has ended');
+    assertEqual(judge({ state: () => 'unknown' }), false, 'an owner the system cannot report on has not ended');
+    assertEqual(judge({ startTicks: () => '900' }), true, 'a later process with the owner\'s pid is not the owner');
+    assertEqual(judge({ current: { ...here, bootId: 'c' } }), true, 'an owner from an earlier boot has ended');
+    assertEqual(judge({ state: () => 'gone', current: { ...here, host: 'other' } }), false, 'an owner on another host is never judged');
+    assertEqual(judge({ state: () => 'gone', current: { ...here, machineId: 'n' } }), false, 'an owner on another machine of the same name is never judged');
+    assertEqual(judge({ state: () => 'gone', current: { ...here, bootId: 'c', machineId: 'n' } }), false, 'another machine\'s boot is not an earlier boot');
+    assertEqual(judge({ state: () => 'gone', current: { ...here, pidNamespace: 'pid:[2]' } }), false, 'an owner in another PID namespace is never judged');
+
+    // Markers that do not say whose a directory is never authorize removal.
+    const writeMarker = (name, content) => {
+      const dir = path.join(root, name);
+      fs.mkdirSync(dir);
+      fs.writeFileSync(path.join(dir, OWNER_FILE), typeof content === 'string' ? content : JSON.stringify(content));
+      return dir;
+    };
+    const valid = { ...identityOfThisProcess(), version: OWNER_VERSION, pid: 2147483646, startTicks: null, kept: false };
+    for (const [name, content] of [
+      ['goccia-bad-version', { ...valid, version: 1 }],
+      ['goccia-bad-pid', { ...valid, pid: -1 }],
+      ['goccia-no-kept', { ...valid, kept: undefined }],
+      ['goccia-not-json', '{'],
+      ['goccia-too-big', JSON.stringify({ ...valid, pad: 'x'.repeat(70000) })],
+    ]) {
+      assertEqual(readOwner(writeMarker(name, content)), null, `${name}: the marker is refused`);
+    }
+    const linked = path.join(root, 'goccia-linked-marker');
+    fs.mkdirSync(linked);
+    fs.writeFileSync(path.join(root, 'elsewhere.json'), JSON.stringify(valid));
+    if (process.platform !== 'win32') {
+      fs.symlinkSync(path.join(root, 'elsewhere.json'), path.join(linked, OWNER_FILE));
+      assertEqual(readOwner(linked), null, 'a marker that is a symbolic link is refused');
+    }
+    const ownerless = cleanStaleOwnedTempDirs({ root });
+    assertEqual(ownerless.removed.length, 0, 'refused markers authorize nothing');
+    assert(ownerless.unmarked.includes(path.join(root, 'goccia-bad-pid')), 'a refused marker is listed as unmarked');
+    for (const name of ['goccia-bad-version', 'goccia-bad-pid', 'goccia-no-kept', 'goccia-not-json', 'goccia-too-big', 'goccia-linked-marker'])
+      fs.rmSync(path.join(root, name), { recursive: true, force: true });
 
     if (process.platform !== 'win32') {
-      // A child that makes its directory, prints it, and then waits: in the
-      // event loop, or inside a synchronous child process as a sample does.
-      const childSource = (wait) => [
+      // A child that makes its directory, writes its path, and then waits.
+      const childFile = path.join(root, 'child.js');
+      fs.writeFileSync(childFile, [
         `const { makeOwnedTempDir } = require(${JSON.stringify(ownerScript)});`,
         `const dir = makeOwnedTempDir('goccia-awfy-', { keep: process.argv[2] === 'keep' }).dir;`,
         `require('fs').writeFileSync(process.argv[3], dir);`,
-        wait,
-      ].join('\n');
-      const runChild = (wait, signal, mode = 'remove') => {
-        const ready = path.join(root, `ready-${signal}-${mode}-${wait.length}`);
-        const script = path.join(root, `child-${signal}-${mode}-${wait.length}.js`);
-        fs.writeFileSync(script, childSource(wait));
+        'setInterval(() => {}, 1000);',
+      ].join('\n'));
+      let readyCount = 0;
+      const runChild = (signal, mode = 'remove') => {
+        readyCount += 1;
+        const ready = path.join(root, `ready-${readyCount}`);
         const result = spawnSync('/bin/sh', ['-c', [
-          `'${process.execPath}' '${script}' ${mode} '${ready}' &`,
+          `'${process.execPath}' '${childFile}' ${mode} '${ready}' &`,
           'child=$!',
           `while [ ! -s '${ready}' ]; do sleep 0.05; done`,
           `kill -${signal} $child`,
           'wait $child',
           'echo "status $?"',
-        ].join('\n')], { encoding: 'utf8', env: { ...process.env, TMPDIR: root }, timeout: 30000 });
-        return { dir: fs.readFileSync(ready, 'utf8'), stdout: result.stdout };
+        ].join('\n')], { encoding: 'utf8', env: { ...process.env, ...tempEnv }, timeout: 30000 });
+        return { dir: fs.readFileSync(ready, 'utf8'), stdout: result.stdout.trim() };
       };
-      for (const signal of ['TERM', 'INT', 'HUP']) {
-        const { dir, stdout } = runChild('setInterval(() => {}, 1000);', signal);
-        assert(!fs.existsSync(dir), `SIG${signal} removes the directory (${stdout.trim()})`);
-        assert(stdout.includes(`status ${128 + os.constants.signals[`SIG${signal}`]}`),
-          `the driver still ends by SIG${signal}: ${stdout.trim()}`);
+      for (const signal of ['TERM', 'INT', 'HUP', 'KILL']) {
+        const { dir, stdout } = runChild(signal);
+        assertEqual(stdout, `status ${128 + os.constants.signals[`SIG${signal}`]}`, `SIG${signal} still ends the owner at once`);
+        assert(goneWithin(dir), `after SIG${signal} the reaper removes the directory`);
       }
-      const blocked = runChild("require('child_process').spawnSync('sleep', ['1']);setInterval(() => {}, 1000);", 'TERM');
-      assert(!fs.existsSync(blocked.dir), 'SIGTERM during a synchronous sample removes the directory once the sample ends');
 
-      // SIGKILL leaves the directory, and its marker shows it stale.
-      const killed = runChild('setInterval(() => {}, 1000);', 'KILL');
-      const kept = runChild('setInterval(() => {}, 1000);', 'KILL', 'keep');
-      assert(fs.existsSync(killed.dir) && fs.existsSync(kept.dir), 'SIGKILL leaves the directory behind');
+      // The real driver: a SIGTERM during its first sample ends it there, with
+      // the signal's status, no further sample, and no directory left.
+      const standIn = path.join(root, 'slow-runner');
+      const invocations = path.join(root, 'invocations');
+      fs.writeFileSync(standIn, [
+        '#!/bin/sh',
+        `echo run >> '${invocations}'`,
+        'sleep 2',
+        `echo '${RESULT_MARKER}{"durationMicros":5,"checksum":"1","verificationPassed":true}'`,
+        '',
+      ].join('\n'), { mode: 0o755 });
+      const driverRoot = fs.mkdtempSync(path.join(root, 'driver-'));
+      const driven = spawnSync('/bin/sh', ['-c', [
+        `'${process.execPath}' '${path.join(__dirname, 'awfy-driver.js')}' --probe loop-dispatch-floor:1 --engines goccia --goccia '${standIn}' --repetitions 3 --output '${path.join(root, 'report.json')}' 2>/dev/null &`,
+        'driver=$!',
+        `while [ ! -s '${invocations}' ]; do sleep 0.05; done`,
+        'kill -TERM $driver',
+        'wait $driver',
+        'echo "status $?"',
+      ].join('\n')], { encoding: 'utf8', cwd: path.join(__dirname, '..'), env: { ...process.env, TMPDIR: driverRoot, TEMP: driverRoot, TMP: driverRoot }, timeout: 60000 });
+      assertEqual(driven.stdout.trim(), `status ${128 + os.constants.signals.SIGTERM}`, 'a SIGTERM ends the driver with its status');
+      pause(2500);
+      assertEqual(fs.readFileSync(invocations, 'utf8').split('\n').filter(Boolean).length, 1, 'the driver dispatches no sample after the SIGTERM');
+      assert(!fs.existsSync(path.join(root, 'report.json')), 'a stopped driver writes no report');
+      const leftovers = fs.readdirSync(driverRoot).filter((name) => name.startsWith('goccia-awfy-'));
+      assert(leftovers.every((name) => goneWithin(path.join(driverRoot, name))), 'the stopped driver\'s directory is reaped');
+      assertEqual(fs.readdirSync(driverRoot).length, 0, 'the stopped driver leaves no directory');
+
+      // A kept directory outlives its owner, and only --include-kept removes it.
+      const kept = runChild('KILL', 'keep');
+      pause(500);
+      assert(fs.existsSync(kept.dir), 'a kept directory has no reaper');
+      // A stale directory: its owner, a finished process, did not end cleanly.
+      const finished = spawnSync(process.execPath, ['-e', 'console.log(process.pid)'], { encoding: 'utf8' });
+      const stale = path.join(root, 'goccia-awfy-stale');
+      fs.mkdirSync(stale);
+      fs.writeFileSync(path.join(stale, OWNER_FILE), JSON.stringify({ ...identityOfThisProcess(), version: OWNER_VERSION, pid: Number(finished.stdout.trim()), startTicks: null, kept: false }));
       const live = makeOwnedTempDir('goccia-awfy-');
       const unmarked = fs.mkdtempSync(path.join(root, 'goccia-awfy-'));
       const dry = cleanStaleOwnedTempDirs({ root, dryRun: true });
-      assertEqual(dry.removed.map((entry) => entry.dir).join(), killed.dir, 'a dry run names only the stale directory');
-      assert(fs.existsSync(killed.dir), 'a dry run removes nothing');
+      assertEqual(dry.removed.map((entry) => entry.dir).join(), stale, 'a dry run names only the stale directory');
+      assert(fs.existsSync(stale), 'a dry run removes nothing');
       const cleaned = cleanStaleOwnedTempDirs({ root });
-      assertEqual(cleaned.removed.map((entry) => entry.dir).join(), killed.dir, 'only the directory of an ended owner is removed');
-      assert(!fs.existsSync(killed.dir), 'the stale directory is gone');
+      assertEqual(cleaned.removed.map((entry) => entry.dir).join(), stale, 'only the directory of an ended owner is removed');
+      assert(!fs.existsSync(stale), 'the stale directory is gone');
       assert(fs.existsSync(live.dir), 'a live run\'s directory with the same prefix stays');
       assert(fs.existsSync(kept.dir), 'a directory kept on request stays');
-      assertEqual(cleaned.unmarked.join(), unmarked, 'a directory without a marker is listed');
-      assert(fs.existsSync(unmarked), 'and left alone');
+      assert(cleaned.unmarked.includes(unmarked) && fs.existsSync(unmarked), 'a directory without a marker is listed and left alone');
       assertEqual(cleanStaleOwnedTempDirs({ root, includeKept: true }).removed.map((entry) => entry.dir).join(), kept.dir,
         '--include-kept also removes a kept directory of an ended owner');
       live.release();
 
-      const cli = spawnSync(process.execPath, [ownerScript, '--clean-stale', '--dry-run'], { encoding: 'utf8', env: { ...process.env, TMPDIR: root } });
+      const cli = spawnSync(process.execPath, [ownerScript, '--clean-stale', '--dry-run'], { encoding: 'utf8', env: { ...process.env, ...tempEnv } });
       assertEqual(cli.status, 0, `the cleanup command runs: ${cli.stderr}`);
       assert(cli.stdout.includes(`left ${unmarked} (no owner marker`), 'the cleanup command reports what it leaves');
+      const notADirectory = path.join(root, 'a-file');
+      fs.writeFileSync(notADirectory, '');
+      const unreadable = spawnSync(process.execPath, [ownerScript, '--clean-stale'], { encoding: 'utf8', env: { ...process.env, TMPDIR: notADirectory } });
+      assert(unreadable.status === 1 && unreadable.stderr.includes('cannot scan'), `a temp directory that cannot be read fails the cleanup: ${unreadable.status} ${unreadable.stderr}`);
       assertEqual(spawnSync(process.execPath, [ownerScript], { encoding: 'utf8' }).status, 2, 'the cleanup command needs --clean-stale');
     }
   } finally {
-    if (savedTmpdir === undefined) delete process.env.TMPDIR;
-    else process.env.TMPDIR = savedTmpdir;
+    tempVariables.forEach((name, index) => {
+      if (savedTemp[index] === undefined) delete process.env[name];
+      else process.env[name] = savedTemp[index];
+    });
     fs.rmSync(root, { recursive: true, force: true });
   }
 }
