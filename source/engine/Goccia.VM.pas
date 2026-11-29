@@ -1779,9 +1779,33 @@ begin
       end;
 end;
 
+{ A return sets StackTop to the end of its caller's registers, which can be below the end of a frame further out (a
+  small function called from a large one), and a native call lowers it to its last argument. The registers past
+  StackTop are dead (above every live frame's call window), so a collection neither scans nor updates them; but the
+  next return to a larger frame, an unwind to a handler or an optimized region's ORaiseTop raises StackTop over them
+  again without writing them. The pointers among them, which this collection moves or frees, are undefined here, up
+  to the end of the registers of the frame that reaches furthest (its template's MaxRegs, or the registers an
+  optimized region of it covers, CoverRegs): no raise then meets a stale pointer, whichever path raises StackTop }
+procedure ClearDeadPastStackTop;
+var I, Hi, E: Integer; T: PFuncTemplate;
+begin
+  Hi := StackTop;
+  for I := 0 to FrameTop - 1 do
+  begin
+    T := Frames[I].Tpl;
+    if T = nil then Continue;
+    E := Frames[I].Base + Max(T^.MaxRegs, T^.CoverRegs);
+    if E > Hi then Hi := E;
+  end;
+  if Hi > STACK_MAX then Hi := STACK_MAX;
+  for I := StackTop to Hi - 1 do
+    if (VStack[I] shr 48) = TAG_PTR_HI then VStack[I] := VUndefined;
+end;
+
 procedure ScanRoots;
 var I: Integer;
 begin
+  ClearDeadPastStackTop;
   if GCVerify then
   begin
     for I := 0 to StackTop - 1 do CheckRoot(VStack[I], 'stack', I);

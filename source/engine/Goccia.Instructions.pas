@@ -236,6 +236,9 @@ type
                            generator), bit 1 strict or an arrow (its this as given) }
     JitCount: Integer;   { entries before it is compiled (the JIT compiles hot templates only) }
     Opt: Pointer;        { the optimizing tier's state (Goccia.Opt.inc's POptInfo), nil when the template is not eligible }
+    CoverRegs: Integer;  { the most registers an optimized region of it covers with StackTop (its ORegs, past MaxRegs,
+                           when the region raises StackTop over its inlined callees' registers; 0 none): a collection
+                           clears the dead pointers past StackTop up to there (Goccia.VM's ClearDeadPastStackTop) }
     JitComplete: Boolean;   { the code takes every instruction but returns (XJitCall's callees) }
     JitCall: Pointer;    { set with JitState 1 and JitCallKind bit 0: the call and new stubs' entry into the code
                            (it sets the registers past the arguments undefined first) }

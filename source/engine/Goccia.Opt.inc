@@ -3876,6 +3876,7 @@ begin
   OCover := OCoverNeeded;
   if OCover then
   begin
+    if ORegs > OT^.CoverRegs then OT^.CoverRegs := ORegs;
     Mov32RM(jCX, jR12, PtrInt(@PFrame(nil)^.Base));
     AluRI(0, jCX, ORegs, False);
     Mov32RFs(jDX, JitFsStackTop);
