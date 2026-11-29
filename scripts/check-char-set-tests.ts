@@ -12,8 +12,9 @@
  * code page. `CharInSet(C, [...])` compares the code point itself and has
  * neither problem.
  *
- * The check reads every `in [ ... ]` set literal in source/, comments and
- * strings aside, and fails on one that holds `'?'` or a character above
+ * The check reads every set literal written after `in`, in parentheses or not
+ * (`in [...]`, `in ([...])`), in source/, comments and strings aside, to the
+ * bracket that closes it, and fails on one that holds `'?'` or a character above
  * U+007F: `'?'` itself, a range over it such as `' '..'~'`, `'é'`, `#233`,
  * `#$E9`, or a range reaching above `#127`. A test whose operand is a byte or
  * an `AnsiChar`, which no conversion touches, carries a `char-set:` comment on
@@ -158,21 +159,30 @@ function riskOf(elements: Token[]): "question" | "high" | null {
   return high ? "high" : null;
 }
 
+const isPunct = (t: Token | undefined, text: string): boolean =>
+  t !== undefined && t.kind === "punct" && t.text === text;
+
 function check(text: string): Finding[] {
   const { tokens, exempt } = tokenize(text);
   const findings: Finding[] = [];
   const exempted = (line: number) => exempt.has(line) || exempt.has(line - 1);
+  // every token is visited, so a call inside a set and a set inside a call are both seen
   for (let k = 0; k < tokens.length; k++) {
     const t = tokens[k];
     if (t.kind !== "word") continue;
     const word = t.text.toLowerCase();
-    const next = tokens[k + 1];
-    if (word === "in" && next !== undefined && next.kind === "punct" && next.text === "[") {
+    if (word === "in") {
+      // the set literal after `in`, in as many parentheses as it is written in
+      let j = k + 1;
+      while (isPunct(tokens[j], "(")) j++;
+      if (!isPunct(tokens[j], "[")) continue;
+      // its elements up to the bracket that closes it, nested brackets (an indexed element) included
       const elements: Token[] = [];
-      let j = k + 2;
-      while (j < tokens.length && !(tokens[j].kind === "punct" && (tokens[j] as { text: string }).text === "]")) {
-        elements.push(tokens[j]);
-        j++;
+      let depth = 1;
+      for (j++; j < tokens.length && depth > 0; j++) {
+        if (isPunct(tokens[j], "[")) depth++;
+        else if (isPunct(tokens[j], "]")) depth--;
+        if (depth > 0) elements.push(tokens[j]);
       }
       const risk = riskOf(elements);
       if (risk !== null && !exempted(t.line))
@@ -182,9 +192,7 @@ function check(text: string): Finding[] {
             ? "a set test holding '?' matches any character the string manager cannot convert: use CharInSet"
             : "a set test holding a character above U+007F misses it under a UTF-8 code page: use CharInSet",
         });
-      k = j;
-    } else if ((word === "lastdelimiter" || word === "isdelimiter") &&
-               next !== undefined && next.kind === "punct" && next.text === "(") {
+    } else if ((word === "lastdelimiter" || word === "isdelimiter") && isPunct(tokens[k + 1], "(")) {
       findings.push({
         line: t.line,
         message: word === "lastdelimiter"
@@ -222,6 +230,9 @@ function selfTest(): number {
     ["char-set: in a string exempts nothing", "S := 'char-set:';\nif C in ['?'] then", [2]],
     ["LastDelimiter", "I := LastDelimiter('/', S);", [1]],
     ["IsDelimiter", "if IsDelimiter('/', S, I) then", [1]],
+    ["a set in parentheses", "if C in (['?']) then", [1]],
+    ["a literal after an indexed element", "if C in [Delimiters[I], '?'] then", [1]],
+    ["a call inside a set", "if I in [LastDelimiter('/', S)] then", [1]],
   ];
   const passing: Array<[string, string]> = [
     ["ASCII only", "if C in ['/', '#', 'a'..'z'] then"],

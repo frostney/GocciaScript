@@ -14868,6 +14868,41 @@ await section("Loader: hierarchical virtual module addresses preserve canonical 
     throw new Error(`Hierarchical virtual address was not preserved: ${proc.stdout.toString()}`);
 });
 
+await section("Loader: virtual modules under a non-ASCII directory import and stay apart...", async () => {
+  // a character above U+007F once ended a virtual address at what looked like a query, and its segments went through
+  // the code page's strings, so mem:/\u65e5/a.js and mem:/\u672c/a.js could meet
+  const proc = Bun.spawnSync(
+    [
+      RUNNER,
+      "-",
+      "--source-type=module",
+      "--module",
+      'mem:/caf\u00e9/main.js=import { v } from "./dep.js"; export const out = "main+" + v;',
+      "--module",
+      'mem:/caf\u00e9/dep.js=export const v = "dep";',
+      "--module",
+      'mem:/\u65e5/a.js=export const which = "first";',
+      "--module",
+      'mem:/\u672c/a.js=export const which = "second";',
+    ],
+    {
+      stdin: new TextEncoder().encode(
+        'import { out } from "mem:/caf\u00e9/main.js";\n' +
+        'import { which as a } from "mem:/\u65e5/a.js";\n' +
+        'import { which as b } from "mem:/\u672c/a.js";\n' +
+        'console.log([out, a, b].join("|"));\n',
+      ),
+      stdout: "pipe",
+      stderr: "pipe",
+      env: { ...process.env, LC_ALL: "C.UTF-8" },
+    },
+  );
+  if (proc.exitCode !== 0)
+    throw new Error(`Non-ASCII virtual modules failed: ${proc.stderr.toString()}`);
+  if (!containsLine(proc.stdout.toString(), "main+dep|first|second"))
+    throw new Error(`Non-ASCII virtual modules resolved wrongly: ${proc.stdout.toString()}`);
+});
+
 await section("Loader: virtual import.meta.resolve uses aliases for bare specifiers...", async () => {
   const tmp = makeTmp();
   try {

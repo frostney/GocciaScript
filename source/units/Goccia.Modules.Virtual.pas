@@ -151,6 +151,9 @@ begin
 end;
 
 function NormalizeVirtualAddress(const AValue: string): string;
+const
+  // the segments the array grows by when it fills, past doubling its count
+  SEGMENT_CAPACITY_STEP = 4;
 var
   I, LeadingSlashCount, PartCount, ProtectedSegmentCount, SegmentStart: Integer;
   IsLastSegment: Boolean;
@@ -163,7 +166,7 @@ var
   procedure AddPart(const APart: string);
   begin
     if PartCount = Length(ResultParts) then
-      SetLength(ResultParts, PartCount * 2 + 4);
+      SetLength(ResultParts, PartCount * 2 + SEGMENT_CAPACITY_STEP);
     ResultParts[PartCount] := APart;
     Inc(PartCount);
   end;
