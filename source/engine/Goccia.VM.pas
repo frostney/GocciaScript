@@ -1722,16 +1722,25 @@ function GetFunctionRealm(F: TValue; var R: Integer): Boolean;
 var O: PObj;
 begin
   R := CurRealm;
-  if not IsObject(F) then Exit(True);
-  O := ObjOf(F);
-  case O^.OKind of
-    okFunction, okNative: R := FnRealm(O);
-    okBound: Exit(GetFunctionRealm(O^.Aux1, R));
-    okProxy:
-      begin
-        if not IsObject(O^.Aux2) then Exit(ThrowTypeError('Cannot get the realm of a revoked proxy'));
-        Exit(GetFunctionRealm(O^.Aux1, R));
-      end;
+  { bound and proxy targets are followed in a loop: a script can chain them deeper than the native stack }
+  while IsObject(F) do
+  begin
+    O := ObjOf(F);
+    case O^.OKind of
+      okFunction, okNative:
+        begin
+          R := FnRealm(O);
+          Exit(True);
+        end;
+      okBound: F := O^.Aux1;
+      okProxy:
+        begin
+          if not IsObject(O^.Aux2) then Exit(ThrowTypeError('Cannot get the realm of a revoked proxy'));
+          F := O^.Aux1;
+        end;
+    else
+      Exit(True);
+    end;
   end;
   Result := True;
 end;

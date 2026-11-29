@@ -168,6 +168,14 @@ describe("Reflect.construct with native collection constructors", () => {
       expect(() => Reflect.construct(Constructor, [], newTarget)).toThrow(TypeError);
     });
   });
+
+  test("Map resolves the fallback realm through proxies and bound functions in turn", () => {
+    const revocable = Proxy.revocable(class {}, {});
+    const newTarget = new Proxy(new Proxy(revocable.proxy, {}).bind(), {});
+    revocable.revoke();
+
+    expect(() => Reflect.construct(Map, [], newTarget)).toThrow(TypeError);
+  });
 });
 
 describe("Reflect.construct with Proxy forwarding newTarget", () => {
