@@ -2,6 +2,14 @@
 
 *Where the cross-engine benchmark drivers keep their files, how those files are removed, and how to remove a leftover safely.*
 
+## Executive Summary
+
+- **Owned directories** — each driver run writes to a temp directory of its own, marked with the process that made it
+- **Reaped on any end** — a detached reaper removes it however the driver ends, `SIGKILL` included, unless `--keep-temp` keeps it
+- **Safe cleanup** — `node scripts/lib/owned-temp-dir.js --clean-stale` removes leftovers by marker; never `rm -rf` a shared prefix
+
+## Directories and Their Reapers
+
 The cross-engine drivers, `scripts/awfy-driver.js`,
 `scripts/jetstream-driver.js` and `scripts/web-tooling-driver.js`, write their
 bundles, binary copies and counter files to a directory of their own under the
