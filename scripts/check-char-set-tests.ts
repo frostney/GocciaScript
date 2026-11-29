@@ -133,7 +133,9 @@ function tokenize(text: string): { tokens: Token[]; exempt: Set<number> } {
 }
 
 /** Whether a set's elements, read from the tokens between its brackets, name '?' or a character above U+007F. */
-function riskOf(elements: Token[]): "question" | "high" | null {
+function riskOf(tokens: Token[]): "question" | "high" | null {
+  // parentheses around a range's ends, (' ')..('~'), group nothing a set reads: without them the ends adjoin `..`
+  const elements = tokens.filter((t) => !(t.kind === "punct" && (t.text === "(" || t.text === ")")));
   let question = false;
   let high = false;
   const codeOf = (t: Token | undefined): number | null =>
@@ -233,6 +235,7 @@ function selfTest(): number {
     ["a set in parentheses", "if C in (['?']) then", [1]],
     ["a literal after an indexed element", "if C in [Delimiters[I], '?'] then", [1]],
     ["a call inside a set", "if I in [LastDelimiter('/', S)] then", [1]],
+    ["a range over the question mark with its ends in parentheses", "if C in [(' ')..('~')] then", [1]],
   ];
   const passing: Array<[string, string]> = [
     ["ASCII only", "if C in ['/', '#', 'a'..'z'] then"],
