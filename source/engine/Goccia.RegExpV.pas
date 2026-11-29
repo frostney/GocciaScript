@@ -1035,14 +1035,22 @@ end;
 { 22.1.3.14 String.prototype.matchAll. With an unmodified global RegExp, or a primitive pattern (RegExpCreate(pattern,
   "g")), and RegExp.prototype and RegExp[@@species] as built, RegExp.prototype[@@matchAll]'s matcher is a new RegExp
   with the same pattern and flags: it shares the compiled pattern, and takes the RegExp's lastIndex }
+{ RegExpCreate(pattern, "g")'s compiled pattern for a primitive pattern: apart, as its strings would give
+  Str_MatchAll an exception frame on every call }
+function CompileGlobalPattern(Args: PValue; Argc: Integer; var C: PCompiled): Boolean; noinline;
+var PS: UnicodeString; V: TValue;
+begin
+  if Arg(Args, Argc, 1) = VUndefined then PS := ''
+  else begin if not ToStringV(Args[1], V) then Exit(False); PS := StrToUnicode(StrOf(V)); end;
+  Result := GetCompiled(PS, 'g', C);
+end;
+
 function Str_MatchAll(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
-var C: PCompiled; PS: UnicodeString; V: TValue; LI: Int64;
+var C: PCompiled; V: TValue; LI: Int64;
 begin
   if FastStrPattern(Args, Argc, MaskMatchAll) and SpeciesIntact then
   begin
-    if Arg(Args, Argc, 1) = VUndefined then PS := ''
-    else begin if not ToStringV(Args[1], V) then Exit(False); PS := StrToUnicode(StrOf(V)); end;
-    if not GetCompiled(PS, 'g', C) then Exit(False);
+    if not CompileGlobalPattern(Args, Argc, C) then Exit(False);
     LI := 0;
   end
   else if FastStrRe(Args, Argc, MaskMatchAll) and CompiledOf(Args[1])^.Global and SpeciesIntact then
