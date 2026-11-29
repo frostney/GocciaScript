@@ -14597,6 +14597,27 @@ await section("Loader: --multifile dispatches sections in parallel with --jobs..
   }
 });
 
+// Each worker writes the standard streams from its own thread. A child's output on a memfd (what Bun 1.3's
+// spawnSync gives it) takes two threads' writes at one offset unless they take turns (#2352).
+await section("Runner: parallel --multifile sections lose no console line on stdout or stderr...", async () => {
+  const tmp = makeTmp();
+  try {
+    const file = join(tmp, "parallel-console.js");
+    const sections = Array.from({ length: 8 }, (_, n) =>
+      `for (const i of Array.from({ length: 500 }, (_, k) => k)) { console.log("s${n} " + i); console.error("e${n} " + i); }\n`);
+    writeFileSync(file, sections.join("---\n"));
+    const proc = Bun.spawnSync([RUNNER, "--multifile", "--jobs=8", file], { stdout: "pipe", stderr: "pipe" });
+    if (proc.exitCode !== 0) throw new Error(`Runner parallel --multifile should exit 0, got ${proc.exitCode}`);
+    for (const [stream, prefix] of [[proc.stdout, "s"], [proc.stderr, "Error: e"]] as const) {
+      const lines = new Set(stream.toString().split(/\r?\n/).filter((line) => line.startsWith(prefix)));
+      if (lines.size !== 4000)
+        throw new Error(`Runner parallel --multifile should write all 4000 "${prefix}" lines once each, got ${lines.size}`);
+    }
+  } finally {
+    clean(tmp);
+  }
+});
+
 await section("Loader: --source-map with --multifile is rejected...", async () => {
   const tmp = makeTmp();
   try {

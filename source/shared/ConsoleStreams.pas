@@ -1,6 +1,14 @@
 { Where a console line goes when the console writes to the process itself:
   warn, error, assert and trace to standard error, as in Node, and every other
-  method to standard output, each line flushed as it is logged. }
+  method to standard output, each line flushed as it is logged.
+
+  Every thread that writes the standard streams takes one process-wide lock
+  for each write. Standard output and standard error are thread variables in
+  FPC, so each thread writes the same descriptors through a buffer of its own,
+  and two threads can write at the same moment. Linux serialises those writes
+  on a file's shared offset only for a file opened by path: a memfd, which is
+  what Bun's spawnSync gives a child for its piped output, takes both writes
+  at one offset, and the second overwrites the first (#2352). }
 
 unit ConsoleStreams;
 
@@ -22,11 +30,76 @@ function ConsoleMethodWritesToStderr(const AMethod: string): Boolean;
   the script goes on. }
 procedure WriteConsoleLine(const AToStderr: Boolean; const ALine: UnicodeString);
 
+{ Makes every write of the calling thread's standard output and standard error
+  take the lock WriteConsoleLine holds for a whole line, so no two threads'
+  writes to them overlap. The main thread's are set up as this unit starts; a
+  thread that writes them while others may calls this before its first write.
+  Calling it again does nothing. }
+procedure SerializeStandardStreams;
+
 implementation
 
 uses
   {$IFDEF DARWIN}BaseUnix,{$ENDIF}
+  { initialized first: on Windows it replaces the main thread's write functions for a console, which
+    SerializeStandardStreams then wraps }
+  ProcessEncoding,
   SigPipeGuard;
+
+type
+  TTextFunc = procedure(var ATextRec: TextRec);
+  PTextFunc = ^TTextFunc;
+
+const
+  { where a serialized text file keeps the write and flush functions it had, in its UserData: past the
+    console writer ConsoleOutput keeps at the start }
+  SAVED_WRITE_OFFSET = 17;
+  SAVED_FLUSH_OFFSET = SAVED_WRITE_OFFSET + SizeOf(CodePointer);
+
+var
+  { recursive, so a whole line can hold it while each flush in it takes it again; never freed, since the main
+    thread's output is flushed after the units are finalized }
+  GStandardStreamLock: TRTLCriticalSection;
+
+procedure LockedWrite(var ATextRec: TextRec);
+begin
+  EnterCriticalSection(GStandardStreamLock);
+  try
+    PTextFunc(@ATextRec.UserData[SAVED_WRITE_OFFSET])^(ATextRec);
+  finally
+    LeaveCriticalSection(GStandardStreamLock);
+  end;
+end;
+
+procedure LockedFlush(var ATextRec: TextRec);
+begin
+  EnterCriticalSection(GStandardStreamLock);
+  try
+    PTextFunc(@ATextRec.UserData[SAVED_FLUSH_OFFSET])^(ATextRec);
+  finally
+    LeaveCriticalSection(GStandardStreamLock);
+  end;
+end;
+
+procedure SerializeTextWrites(var F: Text);
+begin
+  if (TextRec(F).Mode <> fmOutput) or (TextRec(F).InOutFunc = @LockedWrite) then
+    Exit;
+  PCodePointer(@TextRec(F).UserData[SAVED_WRITE_OFFSET])^ := TextRec(F).InOutFunc;
+  TextRec(F).InOutFunc := @LockedWrite;
+  { the RTL flushes a terminal after each WriteLn (FlushFunc); a file or a pipe has none }
+  if TextRec(F).FlushFunc <> nil then
+  begin
+    PCodePointer(@TextRec(F).UserData[SAVED_FLUSH_OFFSET])^ := TextRec(F).FlushFunc;
+    TextRec(F).FlushFunc := @LockedFlush;
+  end;
+end;
+
+procedure SerializeStandardStreams;
+begin
+  SerializeTextWrites(Output);
+  SerializeTextWrites(ErrOutput);
+end;
 
 {$IFDEF DARWIN}
 const
@@ -75,6 +148,7 @@ begin
   OutHeld := HoldOffPipeSignal(TextRec(Output).Handle);
   ErrHeld := AToStderr and HoldOffPipeSignal(TextRec(ErrOutput).Handle);
   {$ENDIF}
+  EnterCriticalSection(GStandardStreamLock);
   BeginSigPipeGuard(Guard);
   try
     {$I-}
@@ -108,7 +182,12 @@ begin
     if AToStderr then
       ReleasePipeSignal(TextRec(ErrOutput).Handle, ErrHeld);
     {$ENDIF}
+    LeaveCriticalSection(GStandardStreamLock);
   end;
 end;
+
+initialization
+  InitCriticalSection(GStandardStreamLock);
+  SerializeStandardStreams;
 
 end.
