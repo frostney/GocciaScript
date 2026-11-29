@@ -2182,9 +2182,13 @@ begin
   else RefPath := ExpandFileName(UTF8Encode(Ref));
   { an import-map entry, a bare or a path key, that maps it to a provider package answers with the provider address:
     resolving it would grant, download and audit a package the script only asked the name of
-    (docs/provider-imports.md) }
+    (docs/provider-imports.md). A registered relative address goes first, as HostResolveSpec has it: importing the
+    specifier loads that module, so its address is the answer below }
   try
-    if CurrentResolver.TryExternalAliasTarget(Spec, RefPath, Path) then
+    if not (IsRelativeSpecifier(Spec) and (Ref <> '') and (Ref[1] <> '<') and not IsVirtualKey(Ref) and
+       not SandboxActive and FindHostModuleKey(UnicodeString(ExpandFileName(IncludeTrailingPathDelimiter(
+       ExtractFileDir(ExpandFileName(UTF8Encode(Ref)))) + Spec)), Registered)) and
+       CurrentResolver.TryExternalAliasTarget(Spec, RefPath, Path) then
     begin
       Res := StrFromUnicode(UTF8Decode(Path));
       Exit;

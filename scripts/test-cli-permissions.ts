@@ -29,6 +29,7 @@ import {
 import { createHash } from "crypto";
 import { join, resolve } from "path";
 import { isIP } from "node:net";
+import { pathToFileURL } from "url";
 import {
   BARE,
   BENCHRUNNER,
@@ -2062,14 +2063,23 @@ console.log("Provider imports: import scopes, the lockfile, the cache, and --cac
     // path key, answers with the provider address: no grant, no audit event,
     // no download, no cache.
     rmSync(join(project, ".goccia"), { recursive: true, force: true });
+    // A virtual module registered at a relative address the map also maps
+    // goes first, as importing it does: its own address is the answer.
+    const virtualPath = join(project, "vmapped.mjs");
     writeFileSync(join(project, "goccia.json"), JSON.stringify({
-      imports: { raylib: `${KEY}/bindings/raylib.ts`, "ray/": `${KEY}/bindings/`, "./mapped.ts": `${KEY}/bindings/raylib.ts` },
+      imports: {
+        raylib: `${KEY}/bindings/raylib.ts`,
+        "ray/": `${KEY}/bindings/`,
+        "./mapped.ts": `${KEY}/bindings/raylib.ts`,
+        "./vmapped.mjs": `${KEY}/bindings/raylib.ts`,
+      },
+      modules: { [virtualPath]: { content: "export default 42;" } },
     }));
     const named = join(project, "named.mjs");
-    writeFileSync(named, `console.log([import.meta.resolve("raylib"), import.meta.resolve("ray/lib/detail.ts"), import.meta.resolve("./mapped.ts"), import.meta.resolve(${JSON.stringify(join(project, "mapped.ts"))})].join("|"));\n`);
+    writeFileSync(named, `import v from "./vmapped.mjs";\nconsole.log([import.meta.resolve("raylib"), import.meta.resolve("ray/lib/detail.ts"), import.meta.resolve("./mapped.ts"), import.meta.resolve(${JSON.stringify(join(project, "mapped.ts"))}), import.meta.resolve("./vmapped.mjs"), v].join("|"));\n`);
     const resolved = run(RUNNER, ["--audit-log=named.jsonl", named], { cwd: tmp });
     expectExit(resolved, 0, "import.meta.resolve of a provider entry");
-    expectIncludes(resolved.stdout, `${KEY}/bindings/raylib.ts|${KEY}/bindings/lib/detail.ts|${KEY}/bindings/raylib.ts|${KEY}/bindings/raylib.ts`, "import.meta.resolve of a provider entry");
+    expectIncludes(resolved.stdout, `${KEY}/bindings/raylib.ts|${KEY}/bindings/lib/detail.ts|${KEY}/bindings/raylib.ts|${KEY}/bindings/raylib.ts|${pathToFileURL(virtualPath).href}|42`, "import.meta.resolve of a provider entry");
     expectExcludes(readFileSync(join(tmp, "named.jsonl"), "utf8"), "import.provider", "import.meta.resolve of a provider entry");
     if (existsSync(join(project, ".goccia"))) throw new Error("import.meta.resolve of a provider entry must not materialize it");
     seed(project);
