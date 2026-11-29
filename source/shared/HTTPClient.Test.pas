@@ -3144,10 +3144,11 @@ begin
     ResolveHostToAddress('app.localhost'))).ToBe(True);
 end;
 
-{ RFC 6761 section 6.4: an .invalid name fails at once, with the client's own
-  message rather than the platform resolver's, so no query was sent: a
-  resolver that queries its DNS servers for the name can take as long as they
-  do to answer (issue #2357). }
+{ RFC 6761 section 6.4: an .invalid name fails with the client's own
+  message, the one ResolveHostAddresses raises before it calls getaddrinfo,
+  rather than the platform resolver's. A resolver asked for the name can take
+  as long as its DNS servers do to answer (issue #2357). Which names count is
+  checked on IsInvalidHostName itself, so no case needs the network. }
 procedure THTTPClientTests.TestRefusesInvalidNamesWithoutALookup;
 
   function RefusalOf(const AHost: string): string;
@@ -3184,10 +3185,18 @@ begin
     'Failed to resolve host: A.B.INVALID. (an .invalid name never resolves)');
   Expect<string>(RequestRefusalOf('http://cli.invalid/')).ToBe(
     'Failed to resolve host: cli.invalid (an .invalid name never resolves)');
-  { only the last label counts }
-  Expect<string>(ResolveHostToAddress('invalid.localhost')).ToBe('127.0.0.1');
-  Expect<string>(ResolveHostToAddress('notinvalid.localhost')).ToBe(
-    '127.0.0.1');
+  Expect<Boolean>(IsInvalidHostName('invalid')).ToBe(True);
+  Expect<Boolean>(IsInvalidHostName('invalid.')).ToBe(True);
+  Expect<Boolean>(IsInvalidHostName('cli.invalid')).ToBe(True);
+  Expect<Boolean>(IsInvalidHostName('A.B.INVALID.')).ToBe(True);
+  { only a whole last label counts }
+  Expect<Boolean>(IsInvalidHostName('')).ToBe(False);
+  Expect<Boolean>(IsInvalidHostName('notinvalid')).ToBe(False);
+  Expect<Boolean>(IsInvalidHostName('cli-invalid')).ToBe(False);
+  Expect<Boolean>(IsInvalidHostName('invalidx')).ToBe(False);
+  Expect<Boolean>(IsInvalidHostName('invalid.example')).ToBe(False);
+  Expect<Boolean>(IsInvalidHostName('example.invalid.test')).ToBe(False);
+  Expect<Boolean>(IsInvalidHostName('cli.invalid..')).ToBe(False);
 end;
 
 { On Windows, check that the system resolver returns a parseable numeric

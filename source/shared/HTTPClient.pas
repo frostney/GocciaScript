@@ -74,6 +74,11 @@ function NormalizeHTTPRequestURL(const AURL: string): string;
   hosts. }
 function HTTPHostRefusal(const AHost: string): string;
 
+{ True for `invalid` and any name under it, in any case and with one trailing
+  dot (RFC 6761 section 6.4): names that never exist, which the client answers
+  as unresolvable without asking the platform resolver. }
+function IsInvalidHostName(const AHost: string): Boolean;
+
 { A redirect's target (WHATWG Fetch, HTTP-redirect fetch): the Location value
   parsed by the URL Standard's parser with the redirecting response's URL as
   the base, so a relative, ./, ../, absolute-path, query-only and
@@ -1716,6 +1721,11 @@ begin
   Result := IsNameInDomain(AHost, LOCALHOST_DOMAIN);
 end;
 
+function IsInvalidHostName(const AHost: string): Boolean;
+begin
+  Result := IsNameInDomain(AHost, INVALID_DOMAIN);
+end;
+
 function HTTPHostRefusal(const AHost: string): string;
 var
   Address: TNetworkAddress;
@@ -1785,9 +1795,9 @@ begin
     Exit;
   end;
   { RFC 6761 section 6.4: invalid and its subdomains never exist, so the
-    answer is negative at once, without a query. The platform resolver may
-    still send one, and wait as long as its DNS servers take to answer. }
-  if IsNameInDomain(AHost, INVALID_DOMAIN) then
+    answer is negative at once, before getaddrinfo: a platform resolver would
+    still send a query and wait as long as its DNS servers take to answer. }
+  if IsInvalidHostName(AHost) then
     raise EHTTPError.CreateFmt(INVALID_NAME_REFUSAL, [AHost]);
   { HTTPHostRefusal refused a non-ASCII name above }
   TryEncodeASCIINullTerminated(AHost, HostBytes, ErrorOffset);

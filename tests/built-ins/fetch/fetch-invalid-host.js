@@ -5,13 +5,15 @@ features: [fetch]
 
 describe("fetch of an .invalid host", () => {
   // never.invalid is in this directory's allow-net list, so the net check
-  // passes and the request reaches name resolution. The client's own message,
-  // not the platform resolver's, shows that no DNS query was made: a resolver
-  // that sends one waits as long as its DNS servers take (issue #2357).
-  test("rejects at once with the client's own resolution failure", async () => {
+  // passes and the request reaches name resolution. The message is the one the
+  // HTTP client raises before it calls the platform resolver, not the
+  // resolver's own, which a resolver asked for the name gives only after its
+  // DNS servers answer (issue #2357).
+  test("rejects its promise with the client's own resolution failure", async () => {
+    const request = fetch("http://never.invalid/");
     let caught;
     try {
-      await fetch("http://never.invalid/");
+      await request;
     } catch (e) {
       caught = e;
     }
