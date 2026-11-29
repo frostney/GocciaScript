@@ -819,7 +819,7 @@ begin
 end;
 
 { the stub's native call collected: VStack[Lo .. Top) (the caller's registers past the call's arguments, which the
-  collection did not scan) undefined }
+  collection did not scan) undefined, as ClearDeadAfterNative does }
 procedure XJitClearDead(Lo, Top: Integer);
 begin
   if Top > Lo then FillQWord(VStack[Lo], Top - Lo, VUndefined);
@@ -921,8 +921,10 @@ begin
     end
     else
     begin
+      { StackTop stays where the push left it while the body starts: lowered to this frame's MaxRegs it would let the
+        body's frame land on, and a collection in it skip, an optimized region's inlined callees' registers past
+        MaxRegs that are live across this call }
       V := SuspendNewGenerator;
-      StackTop := Fr^.Base + Fr^.Tpl^.MaxRegs;
       V := CallAsyncStartHook(V);
     end;
     VStack[Base - 1] := V;
@@ -1180,6 +1182,9 @@ begin
   NF^.Argc := 0;
   NF^.Kind := 0;
   Inc(FrameTop);
+  { the slots between StackTop and the frame, which nothing wrote: no frame reached them, so a collection did not
+    clear what a dead frame left there (ClearDeadPastStackTop) }
+  if StackTop < Base then FillUndef(@VStack[StackTop], Base - StackTop);
   if StackTop < Base + FT^.MaxRegs then StackTop := Base + FT^.MaxRegs;   { (never below the caller's registers: a collection scans them) }
   Inc(JitDepth);
   Res := TJitFn(FT^.Jit)(@VStack[Base], Pointer(PPtrUInt(FT^.JitTable)[0]), NF, 1);
@@ -4271,8 +4276,8 @@ begin
   JB($5F);                                                         { pop rdi: the StackTop }
   Mov32FsR(JitFsStackTop, jDI);
   { the call collected: the caller's registers past the arguments, which it skipped, cleared (as the
-    interpreter's XFastNative does, ClearDeadAfterNative): what they kept is stale, and a frame that raises
-    StackTop over them again would scan it }
+    interpreter's XFastNative does, ClearDeadAfterNative): what its frames left there would otherwise stay alive
+    as this frame's registers }
   Mov32RFs(jR8, JitFsGCEpoch);
   AluRR($39, jR8, jSI, False);                                     { cmp r8d, esi }
   L1 := JccFwd(ccE);
