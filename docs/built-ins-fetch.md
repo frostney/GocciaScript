@@ -139,7 +139,7 @@ refused rather than parsed.
 
 ### Runtime behavior and limits
 
-Requests run on fetch-specific background workers and settle promises on the owning runtime thread. `await fetch(...)` synchronously waits by pumping fetch completions; the Promise microtask queue is not a general I/O event loop.
+Requests run on fetch-specific background workers, or go to an embedder's [fetch transport](embedding.md#fetch-transport) where one is installed, and settle promises on the owning runtime thread. `await fetch(...)` synchronously waits by pumping fetch completions; the Promise microtask queue is not a general I/O event loop. What this section says about sockets, DNS and addresses is the built-in worker's.
 
 The platform resolver returns both IPv4 and IPv6 candidates. Fetch starts with the first [permitted address](permissions.md#net-scopes-and-private-ranges), alternates families when both are available, and starts another TCP connection after up to 250 ms while an earlier one is pending. A failed attempt advances immediately. All attempts share the request deadline. Scoped IPv6 literals with a zone identifier are unsupported. See [ADR 0190](adr/0190-fetch-connects-across-address-families.md).
 

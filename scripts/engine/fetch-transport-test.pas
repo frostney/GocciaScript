@@ -506,6 +506,8 @@ begin
   Out_ := RunWith(Ref, 'await fetch("http://[2606:4700::1%25eth0]:8080/");', 0, 0, True);
   Check(Pos('threw TypeError: Scoped IPv6 literals are not supported by HTTP', Out_) = 1,
     'a scoped IPv6 literal is the client''s refusal: ' + Out_);
+  Out_ := RunWith(Ref, 'await fetch("http://example.test/x", { headers: { "x-a": "a\u0001b" } });');
+  Check(Pos('threw TypeError', Out_) = 1, 'a header value with a control character is the client''s refusal: ' + Out_);
   Check(T.Calls = 0, 'the transport never sees a refused request');
 end;
 
@@ -525,6 +527,25 @@ begin
   Check(T.Calls = 20, 'every request reached the transport');
   for I := 0 to 19 do
     Expect(T.URLs[I], 'http://example.test/n' + IntToStr(I), 'request ' + IntToStr(I) + ' reached it in order');
+end;
+
+{ a request cancelled while it waits for a slot never reaches the transport }
+procedure CheckQueuedCancel;
+var T: TTestTransport; Ref: IGocciaFetchTransport;
+begin
+  T := TTestTransport.Create(mHold);
+  Ref := T;
+  Expect(RunWith(Ref,
+    'const c = new AbortController(); const last = new AbortController();' +
+    'const held = Array.from({ length: 16 }, (_, i) =>' +
+    '  fetch("http://example.test/h" + i, { signal: c.signal }).catch((e) => e.name));' +
+    'const queued = fetch("http://example.test/queued", { signal: last.signal }).catch((e) => e.name);' +
+    'const started = transportCalls();' +
+    'last.abort(); c.abort();' +
+    'return [started, await queued, (await Promise.all(held)).length, transportCalls()];'),
+    '[16,"AbortError",16,16]', 'a request aborted while it waits');
+  Check(T.URLs[High(T.URLs)] <> 'http://example.test/queued', 'the aborted waiting request never reached it');
+  T.Held := nil;
 end;
 
 { a pooled thread's next engine without a transport goes to the network }
@@ -549,12 +570,13 @@ var T: TTestTransport; Ref: IGocciaFetchTransport; Fixture: TSandboxFixture;
   begin
     Host := TGocciaSandboxHost.Create(DEFAULT_SANDBOX_BYTE_QUOTA, DEFAULT_SANDBOX_NODE_QUOTA);
     try
-      Host.RootCapabilities := TGocciaCapabilities.None.Allow(gcNet, 'example.test');
+      Host.RootCapabilities := TGocciaCapabilities.None.Allow(gcNet, 'example.test').Allow(gcNet, '127.0.0.1');
       Host.TimeoutMilliseconds := 20000;
       Fixture.Children := AChildren;
       Host.OnConfigureEngine := Fixture.Configure;
+      { without a transport the child's request goes to the network: the fetch test server's /text }
       Host.Context.Fs.WriteAllText('/child.js',
-        'const r = await fetch("http://example.test/child").then((x) => x.text(), (e) => e.name); console.log(r);');
+        'const r = await fetch("' + BaseURL + '/text").then((x) => x.text(), (e) => e.name); console.log(r);');
       Host.Context.Fs.WriteAllText('/main.js',
         'import { runScript } from "goccia";' +
         'console.log(await (await fetch("http://example.test/root")).text());' +
@@ -576,7 +598,7 @@ begin
     R := RunHost(False);
     Check(R.Ok, 'the sandbox run failed: ' + R.ErrorMessage);
     Check(Pos('from the transport', R.Output) = 1, 'the root engine uses the transport: ' + R.Output);
-    Check(Pos('child from the transport', R.Output) = 0, 'the child has no transport by default: ' + R.Output);
+    Check(Pos('child hello world', R.Output) > 0, 'the child has no transport by default: ' + R.Output);
     Expect(T.URLs[High(T.URLs)], 'http://example.test/root', 'only the root''s request reached the transport');
     Check(T.Calls = 1, 'only the root reaches the transport');
     R := RunHost(True);
@@ -621,6 +643,7 @@ begin
     CheckCancel;
     CheckRefusedFirst;
     CheckCap;
+    CheckQueuedCancel;
     CheckNextEngine;
     CheckSandboxChild;
     CheckForward;

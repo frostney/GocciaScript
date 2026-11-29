@@ -152,7 +152,6 @@ type
   public
     Owner: TFetchOwner;
     Id: Integer;
-    URL: string;
     IsHead: Boolean;
     MaxBytes: Integer;
     { set under Owner.Lock, on the engine's thread: the script stopped waiting (an abort or a discard), so the exchange
@@ -162,7 +161,7 @@ type
     Ok: Boolean;
     Response: THTTPResponse;
     ErrorMessage, DeniedScope: string;
-    constructor Create(AOwner: TFetchOwner; AId: Integer; const AURL: string; AIsHead: Boolean; AMaxBytes: Integer);
+    constructor Create(AOwner: TFetchOwner; AId: Integer; AIsHead: Boolean; AMaxBytes: Integer);
     destructor Destroy; override;
     procedure Hold;
     procedure Drop;
@@ -397,17 +396,6 @@ begin
   Result := True;
 end;
 
-{ WHATWG Fetch, normalize a header value: its leading and trailing tabs and spaces removed (CR and LF are refused) }
-function NormalizeHeaderValue(const AValue: string): string;
-var First, Last: Integer;
-begin
-  First := 1;
-  Last := Length(AValue);
-  while (First <= Last) and ((AValue[First] = #9) or (AValue[First] = ' ')) do Inc(First);
-  while (Last >= First) and ((AValue[Last] = #9) or (AValue[Last] = ' ')) do Dec(Last);
-  Result := Copy(AValue, First, Last - First + 1);
-end;
-
 { WHATWG Fetch: the null body statuses a response in 200..599 can have }
 function IsNullBodyStatus(AStatus: Integer): Boolean;
 begin
@@ -448,12 +436,12 @@ function NetDenialScope(const Parsed: THTTPParsedURL): string; forward;
 
 { why the built-in client would refuse the request before it connects, in its words, or '' when it would send it: an
   unsupported scheme or a malformed URL, the net capability refusing the host of the URL it sends (fetchCheck judged
-  the URL as the script gave it, and normalizing it can change the host), an empty host or a scoped IPv6 literal, a
-  control character in the request target or a header. AScope is the refused destination when the capability refused
+  the URL as the script gave it, and normalizing it can change the host), the host refusals the client makes before
+  it resolves a name (HTTPHostRefusal), a control character in the request target or a header. AScope is the refused destination when the capability refused
   it (the fetch then rejects with PermissionDenied), as the client's host check reports it; like the worker's first
   name check, it is not audited }
 function RequestRefusal(const AURL: string; const AHeaders: THTTPHeaders; out AScope: string): string;
-var Parsed: THTTPParsedURL; Reason: string; Address: TNetworkAddress;
+var Parsed: THTTPParsedURL; Reason: string;
 begin
   Result := '';
   AScope := '';
@@ -464,9 +452,9 @@ begin
       AScope := NetDenialScope(Parsed);
       Exit('fetch destination not allowed: ' + AScope + ' (' + Reason + ')');
     end;
-    if Parsed.Host = '' then Exit('Failed to resolve host: (empty)');
-    if TryParseIPAddress(Parsed.Host, Address) and (Pos('%', Parsed.Host) > 0) then
-      Exit('Scoped IPv6 literals are not supported by HTTP');
+    { the client's own refusals of a host before it resolves it (a scoped IPv6 literal, a non-ASCII name) }
+    Result := HTTPHostRefusal(Parsed.Host);
+    if Result <> '' then Exit;
     ValidateHTTPRequestText(Parsed.Path, 'request target', False);
     ValidateHTTPRequestHeaders(AHeaders);
   except
@@ -474,14 +462,12 @@ begin
   end;
 end;
 
-constructor TFetchExchange.Create(AOwner: TFetchOwner; AId: Integer; const AURL: string; AIsHead: Boolean;
-  AMaxBytes: Integer);
+constructor TFetchExchange.Create(AOwner: TFetchOwner; AId: Integer; AIsHead: Boolean; AMaxBytes: Integer);
 begin
   inherited Create;
   Owner := AOwner;
   InterlockedIncrement(Owner.Refs);
   Id := AId;
-  URL := AURL;
   IsHead := AIsHead;
   MaxBytes := AMaxBytes;
   FState := EXCHANGE_OPEN;
@@ -575,7 +561,7 @@ begin
 end;
 
 function TFetchExchange.Respond(const AResponse: THTTPResponse): Boolean;
-var R: THTTPResponse; Err: string; I: Integer;
+var R: THTTPResponse; Err: string;
 begin
   Result := Claim;
   if not Result then Exit;
@@ -588,12 +574,14 @@ begin
     { copies of its own: a dynamic array is shared, not copied on write, and the transport may go on using its own on
       another thread }
     R.Headers := Copy(AResponse.Headers);
-    for I := 0 to High(R.Headers) do R.Headers[I].Value := NormalizeHeaderValue(R.Headers[I].Value);
+    { the values are normalized (their surrounding tabs and spaces dropped) where every response's are, in the
+      prelude's Headers }
     { WHATWG Fetch, HTTP-network fetch: a HEAD response and a null body status's have a null body, whatever the
       transport gave }
     if IsHead or IsNullBodyStatus(AResponse.StatusCode) then R.Body := nil else R.Body := Copy(AResponse.Body);
-    { Response.url reads as from the built-in client: its final URL normalized, or the request's }
-    if AResponse.FinalURL = '' then R.FinalURL := URL else R.FinalURL := NormalizeHTTPRequestURL(AResponse.FinalURL);
+    { Response.url reads as from the built-in client: its final URL normalized, or (empty) the request's, which
+      SettleAnswer supplies as for a worker }
+    if AResponse.FinalURL <> '' then R.FinalURL := NormalizeHTTPRequestURL(AResponse.FinalURL);
     R.Redirected := AResponse.Redirected;
   end;
   Post(Err = '', R, Err, '');
@@ -792,7 +780,7 @@ begin
     if P.SignalDeadline > Now_ + 1 then SignalMs := P.SignalDeadline - Now_ - 1 else SignalMs := 0;
     if (Timeout <= 0) or (SignalMs < Timeout) then Timeout := Max(SignalMs, 1);
   end;
-  X := TFetchExchange.Create(Owner, P.Id, P.URL, P.Method = 'HEAD', MaxResponseBytes);
+  X := TFetchExchange.Create(Owner, P.Id, P.Method = 'HEAD', MaxResponseBytes);
   { the entry's reference }
   X.Hold;
   P.Exchange := X;
@@ -873,7 +861,7 @@ end;
 procedure StartWaiting;
 var I, Running: Integer; Now_: QWord;
 begin
-  if Interrupt <> 0 then Exit;
+  if (Interrupt <> 0) or LimitDeadlinePassed then Exit;
   Running := RunningCount;
   if Running = Length(Pendings) then Exit;
   if Running >= MAX_FETCH_WORKERS then
@@ -884,8 +872,9 @@ begin
   for I := 0 to High(Pendings) do
   begin
     if Running >= MAX_FETCH_WORKERS then Exit;
-    { read for each request: handing one to a transport takes the time its Fetch takes }
-    if Interrupt <> 0 then Exit;
+    { read for each request: handing one to a transport takes the time its Fetch takes. The run's deadline is read
+      here too, not only from the timer thread's flag, which it sets once it is scheduled }
+    if (Interrupt <> 0) or LimitDeadlinePassed then Exit;
     Now_ := GetTickCount64;
     if not Started(Pendings[I]) and ((Pendings[I].SignalDeadline = 0) or (Pendings[I].SignalDeadline > Now_)) then
     begin
@@ -901,8 +890,11 @@ end;
   the request's AbortSignal.timeout (-1 none). A RangeError when the request's storage would pass the memory limit }
 function Fetch_Start(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var URL, Method: string; S, H, P, E: TValue; I, N, Id: Integer; Len, Bytes, SignalMs: Int64;
-  Src: UnicodeString; Line, Col: Integer; Headers: THTTPHeaders; Redirect: THTTPRedirectMode;
+  Src: UnicodeString; Line, Col: Integer; Headers: THTTPHeaders; Redirect: THTTPRedirectMode; Entered: QWord;
 begin
+  { the signal's time left was read just before this call: its deadline runs from here, before the audit sink, the
+    URL's normalization and the reservation take their time }
+  Entered := GetTickCount64;
   if not ToStringV(ArgOf(Args, Argc, 1), S) then Exit(False);
   URL := StrToUnicode(StrOf(S));
   if not ToStringV(ArgOf(Args, Argc, 2), S) then Exit(False);
@@ -964,7 +956,7 @@ begin
   Pendings[N].Bytes := Bytes;
   { the signal's deadline runs from the call, whether the request starts now or waits its turn. A tick past the
     signal's own: when the pump sees it pass, the signal has timed out too, so observing it aborts the request }
-  if SignalMs >= 0 then Pendings[N].Deadline := GetTickCount64 + QWord(SignalMs) + 1 else Pendings[N].Deadline := 0;
+  if SignalMs >= 0 then Pendings[N].Deadline := Entered + QWord(SignalMs) + 1 else Pendings[N].Deadline := 0;
   Pendings[N].SignalDeadline := Pendings[N].Deadline;
   Pendings[N].Site := Src;
   Pendings[N].Line := Line;
@@ -1150,7 +1142,7 @@ begin
       Exit(Settle([MkInt(P.Id), MkInt(1), RootAt(TempTop - 1)]));
     end;
     { a HEAD response, and a 204, 205 or 304, has no body; the body's bytes count against the memory limit }
-    HasBody := (P.Method <> 'HEAD') and not (AResponse.StatusCode in [204, 205, 304]);
+    HasBody := (P.Method <> 'HEAD') and not IsNullBodyStatus(AResponse.StatusCode);
     Len := Length(AResponse.Body);
     if HasBody and not HeapReserve(Len) then
     begin
@@ -1195,6 +1187,15 @@ begin
   finally
     PopRoots(TempTop - Base);
   end;
+end;
+
+{ whether a request's signal deadline passed and its signal is still to be observed }
+function AnyDue(Now_: QWord): Boolean;
+var I: Integer;
+begin
+  for I := 0 to High(Pendings) do
+    if (Pendings[I].Deadline <> 0) and (Pendings[I].Deadline <= Now_) then Exit(True);
+  Result := False;
 end;
 
 { the requests whose signal deadline passed, before their signals are observed: a started one is observed once, and a
@@ -1250,12 +1251,11 @@ begin
     signal's reason and cancels it, so an answer that arrived late (a transport can answer at any moment) does not
     fulfil it first. The answers wait for the next pump }
   Now_ := GetTickCount64;
-  for I := 0 to High(Pendings) do
-    if (Pendings[I].Deadline <> 0) and (Pendings[I].Deadline <= Now_) then
-    begin
-      ObserveDue(Now_);
-      Exit(Settle([MkInt(-1), MkInt(2)]));
-    end;
+  if AnyDue(Now_) then
+  begin
+    ObserveDue(Now_);
+    Exit(Settle([MkInt(-1), MkInt(2)]));
+  end;
   EnterCriticalSection(Owner.Lock);
   Taken := TList.Create;
   try
@@ -1267,6 +1267,19 @@ begin
   try
     for I := 0 to Taken.Count - 1 do
     begin
+      { a settlement runs script (a response's then getter), during which a later request's signal can come due: it
+        is observed before that request's answer is delivered, and the answers not yet delivered go back to the list,
+        where an abort finds them }
+      if I > 0 then
+      begin
+        Now_ := GetTickCount64;
+        if AnyDue(Now_) then
+        begin
+          ObserveDue(Now_);
+          Result := Settle([MkInt(-1), MkInt(2)]);
+          Break;
+        end;
+      end;
       if TObject(Taken[I]) is TFetchExchange then
       begin
         { the transport's answer: the list's reference is released once it settled }
@@ -1322,7 +1335,16 @@ begin
     EnterCriticalSection(Owner.Lock);
     try
       for I := Taken.Count - 1 downto 0 do
-        if Taken[I] <> nil then Owner.Done.Insert(0, Taken[I]);
+        if Taken[I] <> nil then
+          { an answer whose request an abort dropped while the batch was out (a getter a settlement ran) is not put
+            back: its copy and the list's reference go now }
+          if (TObject(Taken[I]) is TFetchExchange) and TFetchExchange(Taken[I]).Dropped then
+          begin
+            TFetchExchange(Taken[I]).ReleaseAnswer;
+            TFetchExchange(Taken[I]).Drop;
+          end
+          else
+            Owner.Done.Insert(0, Taken[I]);
     finally
       LeaveCriticalSection(Owner.Lock);
     end;

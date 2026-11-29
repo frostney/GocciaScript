@@ -60,6 +60,7 @@ type
     procedure TestRejectsMalformedScheme;
     procedure TestRejectsRequestTargetControls;
     procedure TestNormalizesRequestURL;
+    procedure TestHostRefusals;
     procedure TestResolvesRedirectLocation;
     {$IFDEF UNIX}
     procedure TestSameOriginRedirectKeepsCredentials;
@@ -1049,6 +1050,8 @@ begin
   Test('Rejects request-target controls', TestRejectsRequestTargetControls);
   Test('Normalizes a request URL by the URL Standard',
     TestNormalizesRequestURL);
+  Test('Refuses the hosts it cannot resolve before resolving them',
+    TestHostRefusals);
   Test('Resolves a redirect Location against the response URL',
     TestResolvesRedirectLocation);
   {$IFDEF UNIX}
@@ -2064,6 +2067,20 @@ begin
   // U+012F has the low byte of '/', and is still part of the host.
   Expect<string>(NormalizeHTTPRequestURL('http://h' + WideChar($012F) +
     'x/a/./b')).ToBe('http://h' + WideChar($012F) + 'x/a/./b');
+end;
+
+procedure THTTPClientTests.TestHostRefusals;
+begin
+  Expect<string>(HTTPHostRefusal('')).ToBe('Failed to resolve host: (empty)');
+  Expect<string>(HTTPHostRefusal('fe80::1%eth0'))
+    .ToBe('Scoped IPv6 literals are not supported by HTTP');
+  Expect<string>(HTTPHostRefusal('ex' + WideChar($00E4) + 'mple.test'))
+    .ToBe('HTTP host contains a non-ASCII code unit at offset 2');
+  // What it resolves, and an address it needs no lookup for.
+  Expect<string>(HTTPHostRefusal('example.test')).ToBe('');
+  Expect<string>(HTTPHostRefusal('localhost')).ToBe('');
+  Expect<string>(HTTPHostRefusal('127.0.0.1')).ToBe('');
+  Expect<string>(HTTPHostRefusal('::1')).ToBe('');
 end;
 
 procedure THTTPClientTests.TestResolvesRedirectLocation;
