@@ -140,9 +140,7 @@ describe("fetch", () => {
   test("converts every value before it checks a name", async () => {
     const sentinel = new RangeError("read before the name check");
     const init = { "bad name": "1", get "X-Later"() { throw sentinel; } };
-    let caught;
-    try { await fetch("http://0.0.0.0:1/", { headers: init }); } catch (error) { caught = error; }
-    expect(caught).toBe(sentinel);
+    await expect(fetch("http://0.0.0.0:1/", { headers: init })).rejects.toBe(sentinel);
   });
 
   test("rejects with the error a URL's conversion throws", async () => {

@@ -61,12 +61,13 @@ try {
 }
 ```
 
-A refused host name in the URL rejects with `PermissionDenied` before lookup,
-and before the request exists, so that request is never pending and never takes
-a worker. The request skips any resolved address the capability refuses and
-rejects the promise with `PermissionDenied` if no address is permitted. The
-checks repeat on every redirect hop, on the request's worker, and a refused hop
-rejects the promise with `PermissionDenied` too.
+`fetch` checks the URL as given before the request exists: a host refused
+there rejects with `PermissionDenied` before lookup, and that request is never
+pending and never takes a worker. The request keeps the URL normalized, and its
+worker checks the host again, as it does on every redirect hop; a host refused
+there rejects the pending request's promise with `PermissionDenied` too. The
+request skips any resolved address the capability refuses and rejects the
+promise with `PermissionDenied` if no address is permitted.
 
 On the command line `--allow-net` and `--deny-net` fill the capability. A
 trusted config file or a config accepted for the run with `-P` can set the
