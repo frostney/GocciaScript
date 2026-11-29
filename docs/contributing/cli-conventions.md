@@ -4,15 +4,15 @@
 
 ## Executive Summary
 
-- **No-argument rule** — a command that defaults its input to stdin must print help and quit when run with no input at an interactive terminal, never block on `ReadLn`
-- **Stdin** — implicit for pipes and redirects, explicit via `-`, and only ever the sole input
+- **No-argument rule** — a command that defaults its input to stdin must print help and quit when run with no input at an interactive terminal, never block reading it
+- **Stdin** — implicit for pipes and redirects, explicit via `-`, only ever the sole input, and UTF-8 whatever the locale
 - **Exit codes** — `0` success, `1` failure, `2` unusable invocation, `70` an engine fault stopped the run
 - **Streams** — machine-readable output modes own stdout; new diagnostics go to stderr
 - **Help** — every option is described by its own declaration, so `--help` is generated, not hand-maintained
 
 ## The no-argument rule
 
-Several binaries take their program source from standard input when no path is given. Without a guard, running one bare at a terminal blocks inside `ReadLn` until the user signals end of input — Ctrl-D on a Unix console, Ctrl-Z then Enter on a Windows one — and the command looks hung, with no output explaining why. `EndOfInputKeys` in `Goccia.CLI.Stdin` is the single source for that key sequence, so the hint printed at runtime always names the right one for the platform.
+Several binaries take their program source from standard input when no path is given. Without a guard, running one bare at a terminal blocks reading it until the user signals end of input — Ctrl-D on a Unix console, Ctrl-Z then Enter on a Windows one — and the command looks hung, with no output explaining why. `EndOfInputKeys` in `Goccia.CLI.Stdin` is the single source for that key sequence, so the hint printed at runtime always names the right one for the platform.
 
 [The Command Line Interface Guidelines](https://clig.dev/) state the rule plainly: if a command expects something piped to it and stdin is an interactive terminal, it should display help immediately and quit, rather than just hanging the way `cat` does.
 
@@ -49,6 +49,7 @@ CI cannot allocate a pseudo-terminal from the CLI harness, so the split is:
 
 - **`-` means standard input.** It is recognized by `IsStdinPath` and is the only spelling; a file literally named `-` is not addressable and must be passed as `./-`.
 - **Stdin is only ever the sole input.** Mixing `-` with file paths is rejected rather than silently interleaved, because the ordering of a stream against on-disk files is not meaningful.
+- **Stdin is UTF-8, as a source file is.** `StandardInput` reads it as bytes and decodes them as UTF-8 whatever the locale, never through the RTL's `ReadLn`, which decodes with the process code page (ASCII under `LC_ALL=C`) or, on Windows, the console's input code page. A Windows console is read as UTF-16 with `ReadConsoleW`, up to the Ctrl-Z that ends its input. Bytes that are not UTF-8 fail as a file's do, naming `<stdin>`. A source list that is copied or split, such as a `--multifile` section, keeps its text (`CopySourceLines`, `CreateFileTextLines`), because a `TStringList` line holds an `AnsiString` in the process code page.
 - **Source read from stdin is named `<stdin>`.** Diagnostics, JSON envelopes, and source maps all use that name, so error output is stable regardless of how the source arrived.
 - **Implicit stdin is for pipes.** It exists so `goccia < app.js` and `producer | goccia` work without ceremony. It is not an interactive input mode — that is what `GocciaREPL` is for.
 

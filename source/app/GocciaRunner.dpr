@@ -1522,7 +1522,7 @@ begin
     sections, one after another }
   if (APaths.Count = 0) or ((APaths.Count = 1) and IsStdinPath(APaths[0])) then
   begin
-    Source := ReadSourceFromText(Input);
+    Source := ReadSourceFromStdin;
     if MultifileEnabled then
     begin
       { the source goes to SplitStdinMultifile, which registers each section }
