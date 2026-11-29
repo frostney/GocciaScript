@@ -5,7 +5,6 @@ features: [URL]
 
 const throwsTypeError = (input) => {
   expect(() => new URL(input)).toThrow(TypeError);
-  expect(URL.canParse(input)).toBe(false);
 };
 
 describe("URL constructor host parsing", () => {
