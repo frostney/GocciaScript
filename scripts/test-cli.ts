@@ -2943,7 +2943,7 @@ console.log("--max-memory (builtin result builders survive mid-build collections
     ],
     [
       "async generator await",
-      `const keep = []; const grow = async () => { ${hold} }; const obj = { async *g() { ${loop} { let r; try { r = await grow(); } catch (e) { r = 0; } if (r === "WRONG") throw new Error("an await resumed with the next request's value"); yield r; } } }; const main = async () => { const it = obj.g(); ${loop} { try { await it.next("WRONG"); } catch (e) {} } }; main();\n`,
+      `const keep = []; const grow = async () => { ${hold} }; const obj = { async *g() { ${loop} { let r; try { r = await grow(); } catch (e) { r = 0; } if (r === "WRONG") throw new Error("an await resumed with the next request's value"); yield r; } } }; const main = async () => { const it = obj.g(); ${loop} { try { await it.next("WRONG"); } catch (e) { if (!(e instanceof RangeError)) throw e; } } }; main();\n`,
     ],
   ];
 
