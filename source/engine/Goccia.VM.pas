@@ -489,6 +489,21 @@ function NewNativeFunction(Fn: TNativeFn; const Name: UnicodeString; Length: Int
 function NewNativeFunctionData(Fn: TNativeFn; const Name: UnicodeString; Length: Integer; Data: UInt32): TValue;
 procedure DefineHidden(O: TValue; const Name: UnicodeString; V: TValue);
 procedure DefineNative(O: TValue; const Name: UnicodeString; Fn: TNativeFn; Length: Integer);
+{ ---- a script function's closure, for a host (docs/embedding.md, Reading a closure): read only, on the engine's thread
+  while F is reachable; nothing here allocates or changes the function ---- }
+{ F's template when F is a script function (a function, arrow, method or class the engine compiled), else nil }
+function ScriptFunctionTemplate(F: TValue): PFuncTemplate;
+{ the number of bindings script function F captured (its upvalues), -1 when F is not a script function }
+function ClosureCaptureCount(F: TValue): Integer;
+{ the name of the binding capture I of F is ('' when F is not a script function or I is out of range). A name that
+  starts with % is the engine's own (%this: an arrow's this; %modcells: a module's import cells) }
+function ClosureCaptureName(F: TValue; I: Integer): UnicodeString;
+{ capture I's current value: what the function reads now, VHole for a binding still in its temporal dead zone
+  (undefined when F is not a script function or I is out of range). Root it before anything that can collect }
+function ClosureCaptureValue(F: TValue; I: Integer): TValue;
+{ F's source text as Function.prototype.toString returns it; False when F is not a script function or has no source
+  (a prelude built-in) }
+function ScriptFunctionSource(F: TValue; out Text: UnicodeString): Boolean;
 function StrictEquals(A, B: TValue): Boolean;
 function LooseEquals(A, B: TValue; var Res: Boolean): Boolean;
 function InstanceOf(V, C: TValue; var Res: Boolean): Boolean;
@@ -3182,6 +3197,56 @@ begin
   O^.Slots[0] := MkInt(Length);
   O^.Slots[1] := MkPtr(AtomOf(Name));
   Result := MkPtr(O);
+end;
+
+function ScriptFunctionTemplate(F: TValue): PFuncTemplate;
+begin
+  Result := nil;
+  if IsObject(F) and (ObjOf(F)^.OKind = okFunction) then Result := PFuncTemplate(ObjOf(F)^.Native);
+end;
+
+function ClosureCaptureCount(F: TValue): Integer;
+var T: PFuncTemplate;
+begin
+  T := ScriptFunctionTemplate(F);
+  if T = nil then Exit(-1);
+  Result := Length(T^.Upvals);
+end;
+
+function ClosureCaptureName(F: TValue; I: Integer): UnicodeString;
+var T: PFuncTemplate;
+begin
+  Result := '';
+  T := ScriptFunctionTemplate(F);
+  if (T = nil) or (I < 0) or (I > High(T^.Upvals)) or (I > High(T^.UpvalNames)) or (T^.UpvalNames[I] = nil) then Exit;
+  Result := StrToUnicode(T^.UpvalNames[I]);
+end;
+
+function ClosureCaptureValue(F: TValue; I: Integer): TValue;
+var T: PFuncTemplate; O: PObj; VA: PValueArray; Cell: TValue; U: PUpval;
+begin
+  Result := VUndefined;
+  T := ScriptFunctionTemplate(F);
+  if (T = nil) or (I < 0) or (I > High(T^.Upvals)) then Exit;
+  O := ObjOf(F);
+  if not IsPtr(O^.Aux2) then Exit;
+  VA := PValueArray(PtrOf(O^.Aux2));
+  if UInt32(I) >= VA^.Len then Exit;
+  Cell := VA^.Data[I];
+  if not IsPtr(Cell) then Exit;
+  U := PUpval(PtrOf(Cell));
+  { an open cell's value is its frame's register (VStack), a closed one's its own }
+  if U^.StackIndex >= 0 then Result := VStack[U^.StackIndex] else Result := U^.Value;
+end;
+
+function ScriptFunctionSource(F: TValue; out Text: UnicodeString): Boolean;
+var T: PFuncTemplate;
+begin
+  Text := '';
+  T := ScriptFunctionTemplate(F);
+  if (T = nil) or T^.SourceRange.IsEmpty then Exit(False);
+  Text := UTF8Decode(T^.SourceRange.Get);
+  Result := True;
 end;
 
 function NewNativeFunctionData(Fn: TNativeFn; const Name: UnicodeString; Length: Integer; Data: UInt32): TValue;

@@ -408,6 +408,29 @@ finally
 end;
 ```
 
+### Reading a closure
+
+A host that runs a script function somewhere else, in another engine or on another thread, needs the function's source and the values of the bindings it captured. `Goccia.VM` answers both for a script function, which is any function, arrow, method or class the engine compiled:
+
+- `ScriptFunctionTemplate(F)` is the function's template (`PFuncTemplate`, `Goccia.Instructions`), or `nil` when `F` is not a script function. A native function, a bound function, a proxy, a plain object and a primitive are not.
+- `ClosureCaptureCount(F)` is the number of bindings it captured (its upvalues), or -1 when `F` is not a script function.
+- `ClosureCaptureName(F, I)` is the name of the binding capture `I` is, such as `counter`. A name that starts with `%` is the engine's own: `%this` is an arrow's `this`, and `%modcells` is a module's import cells.
+- `ClosureCaptureValue(F, I)` is capture `I`'s current value, which is what the function would read now. It is `VHole` while the binding is in its temporal dead zone.
+- `ScriptFunctionSource(F, Text)` gives the source text `Function.prototype.toString` returns. It returns `False` for a built-in that a prelude wrote, which has no source.
+
+A name or index outside the function's captures gives `''` and `undefined`. The answers are the same before a lazily compiled function's first call and after it, and for a function run from a bytecode file, which stores the names (format 203).
+
+These functions only read: they allocate nothing in the engine's heap and change nothing. Call them on the engine's thread while `F` is reachable. A capture's value is the binding's own value, so an object it holds moves with the collector: root it before anything that can collect, and read it again after a collection. The captures are upvalues only. A binding the function reads as a global, such as a Script's top-level `let` or a global object property, is not a capture; a host that needs those can scan the template's instructions (`Goccia.Instructions`) for the global operations. `scripts/engine/closure-capture-test.pas` exercises the contract.
+
+```pascal
+for I := 0 to ClosureCaptureCount(F) - 1 do
+begin
+  V := ClosureCaptureValue(F, I);
+  if V = VHole then Continue;            // not initialised yet
+  KeepCopy(ClosureCaptureName(F, I), V); // the host's own copy, made before anything collects
+end;
+```
+
 ## Module Resolution
 
 `Resolver` is the run's import resolution (a `TModuleResolver`, normally a `TGocciaModuleResolver` from `Goccia.Modules.Resolver`); the engine does not own it. With none, imports resolve relative and absolute paths only, trying the extensions of `ModuleImportExtensions` (`Goccia.FileExtensions`), and a bare specifier is refused. A resolver of the host's own starts with no extensions:

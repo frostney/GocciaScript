@@ -1,0 +1,229 @@
+program ClosureCaptureTest;
+
+{ A host reads what a script function closed over (Goccia.VM's ScriptFunctionTemplate, ClosureCaptureCount,
+  ClosureCaptureName, ClosureCaptureValue, ScriptFunctionSource): the names and current values of an arrow's, an
+  async arrow's, a nested arrow's (an upvalue of an upvalue) and a class method's captures, a write after the closure
+  was made, a binding in its temporal dead zone, a lazily compiled arrow before and after its first call, the same
+  functions run from a bytecode file, and the answers for what is not a script function. Prints
+  "Closure captures: passed". }
+
+{$mode delphiunicode}{$H+}
+
+uses
+  {$IFDEF UNIX}cthreads,{$ENDIF}
+  Classes, SysUtils,
+  Goccia.Core,
+  Goccia.Embed,
+  Goccia.Instructions,
+  Goccia.VM;
+
+const
+  SOURCE =
+    'let later = 1;' + LineEnding +
+    'const outer = () => { const deep = "d"; return () => { const mid = 5; return () => deep + later + mid; }; };' +
+      LineEnding +
+    'globalThis.nested = outer()();' + LineEnding +
+    'globalThis.arrow = (x) => later + x;' + LineEnding +
+    'let counter = 10;' + LineEnding +
+    'globalThis.asyncArrow = async () => counter;' + LineEnding +
+    'class K { m() { return later; } }' + LineEnding +
+    'globalThis.method = K.prototype.m;' + LineEnding +
+    'globalThis.tdz = (() => { const f = () => notYet; return f; let notYet = 1; })();' + LineEnding +
+    'const seen = 7;' + LineEnding +
+    'globalThis.lazy = () => { return seen + later; };' + LineEnding +
+    'globalThis.bump = () => { later = 41; counter = 12; };' + LineEnding +
+    'globalThis.bound = arrow.bind(null, 1);' + LineEnding +
+    'globalThis.plain = {};' + LineEnding +
+    'globalThis.proxyFn = new Proxy(arrow, {});' + LineEnding;
+
+procedure Check(ACondition: Boolean; const AMessage: UnicodeString);
+begin
+  if not ACondition then raise Exception.Create(AMessage);
+end;
+
+function Global(const AName: UnicodeString): TValue;
+begin
+  Result := VUndefined;
+  Check(GetV(GlobalObj, AtomOf(AName), Result), 'read ' + AName);
+end;
+
+function Names(const F: TValue): UnicodeString;
+var
+  I: Integer;
+begin
+  Result := '';
+  for I := 0 to ClosureCaptureCount(F) - 1 do
+  begin
+    if I > 0 then Result := Result + ',';
+    Result := Result + ClosureCaptureName(F, I);
+  end;
+end;
+
+{ capture AName's value as text (ToStringV of a primitive; 'hole' for the TDZ) }
+function ValueOf(const F: TValue; const AName: UnicodeString): UnicodeString;
+var
+  I: Integer;
+  V: TValue;
+begin
+  for I := 0 to ClosureCaptureCount(F) - 1 do
+    if ClosureCaptureName(F, I) = AName then
+    begin
+      V := ClosureCaptureValue(F, I);
+      if V = VHole then Exit('hole');
+      if IsNumber(V) then Exit(FloatToStr(NumOf(V)));
+      if IsString(V) then Exit(StrToUnicode(StrOf(V)));
+      if V = VUndefined then Exit('undefined');
+      Exit('other');
+    end;
+  Result := 'missing';
+end;
+
+procedure CheckFunctions(const AWhere: UnicodeString; const AFromArtifact: Boolean);
+var
+  F, Lz: TValue;
+  Src: UnicodeString;
+  T: PFuncTemplate;
+  WasLazy: Boolean;
+  R: TValue;
+begin
+  F := Global('arrow');
+  Check(ScriptFunctionTemplate(F) <> nil, AWhere + ': an arrow is a script function');
+  Check(Names(F) = 'later', AWhere + ': arrow captures ' + Names(F));
+  Check(ValueOf(F, 'later') = '1', AWhere + ': arrow later = ' + ValueOf(F, 'later'));
+  Check(ScriptFunctionSource(F, Src) and (Src = '(x) => later + x'), AWhere + ': arrow source ' + Src);
+
+  F := Global('asyncArrow');
+  Check(Names(F) = 'counter', AWhere + ': async arrow captures ' + Names(F));
+  Check(ValueOf(F, 'counter') = '10', AWhere + ': counter = ' + ValueOf(F, 'counter'));
+
+  // an upvalue of an upvalue: deep comes from two functions out
+  F := Global('nested');
+  Check(ValueOf(F, 'deep') = 'd', AWhere + ': nested deep = ' + ValueOf(F, 'deep'));
+  Check(ValueOf(F, 'mid') = '5', AWhere + ': nested mid = ' + ValueOf(F, 'mid'));
+  Check(ValueOf(F, 'later') = '1', AWhere + ': nested later = ' + ValueOf(F, 'later'));
+
+  F := Global('method');
+  Check(ScriptFunctionTemplate(F) <> nil, AWhere + ': a class method is a script function');
+  Check(ValueOf(F, 'later') = '1', AWhere + ': method later = ' + ValueOf(F, 'later'));
+
+  // a binding whose declaration never ran is a hole
+  F := Global('tdz');
+  Check(ValueOf(F, 'notYet') = 'hole', AWhere + ': tdz notYet = ' + ValueOf(F, 'notYet'));
+
+  // a function not called yet, then called: the same names and values
+  Lz := Global('lazy');
+  T := ScriptFunctionTemplate(Lz);
+  WasLazy := T^.Lazy <> nil;
+  if not AFromArtifact then Check(WasLazy, AWhere + ': the lazy arrow was compiled before its first call');
+  Check(Names(Lz) = 'seen,later', AWhere + ': lazy captures before the call ' + Names(Lz));
+  Check(ValueOf(Lz, 'seen') = '7', AWhere + ': lazy seen = ' + ValueOf(Lz, 'seen'));
+  PushRoot(Lz);
+  try
+    R := VUndefined;
+    Check(CallValue(RootAt(TempTop - 1), VUndefined, nil, 0, R), AWhere + ': lazy call');
+    Check(IsNumber(R) and (NumOf(R) = 8), AWhere + ': lazy returned ' + FloatToStr(NumOf(R)));
+    Check(ScriptFunctionTemplate(RootAt(TempTop - 1))^.Lazy = nil, AWhere + ': lazy compiled at its call');
+    Check(Names(RootAt(TempTop - 1)) = 'seen,later', AWhere + ': lazy captures after the call ' +
+      Names(RootAt(TempTop - 1)));
+  finally
+    PopRoots(1);
+  end;
+
+  // a write after the closures were made shows
+  F := Global('bump');
+  PushRoot(F);
+  try
+    Check(CallValue(RootAt(TempTop - 1), VUndefined, nil, 0, R), AWhere + ': bump call');
+  finally
+    PopRoots(1);
+  end;
+  Check(ValueOf(Global('arrow'), 'later') = '41', AWhere + ': arrow later after the write');
+  Check(ValueOf(Global('nested'), 'later') = '41', AWhere + ': nested later after the write');
+  Check(ValueOf(Global('asyncArrow'), 'counter') = '12', AWhere + ': counter after the write');
+
+  // what is not a script function
+  for Src in ['bound', 'plain', 'proxyFn'] do
+  begin
+    F := Global(Src);
+    Check(ScriptFunctionTemplate(F) = nil, AWhere + ': ' + Src + ' has a template');
+    Check(ClosureCaptureCount(F) = -1, AWhere + ': ' + Src + ' has captures');
+    Check(ClosureCaptureName(F, 0) = '', AWhere + ': ' + Src + ' has a capture name');
+    Check(ClosureCaptureValue(F, 0) = VUndefined, AWhere + ': ' + Src + ' has a capture value');
+  end;
+  F := Global('Math');
+  Check(GetV(F, AtomOf('max'), F), 'Math.max');
+  Check((ScriptFunctionTemplate(F) = nil) and (ClosureCaptureCount(F) = -1), AWhere + ': Math.max');
+  Check(ClosureCaptureCount(MkNumber(3)) = -1, AWhere + ': a number');
+  Check(ClosureCaptureCount(VUndefined) = -1, AWhere + ': undefined');
+  Check(not ScriptFunctionSource(VNull, Src), AWhere + ': null has a source');
+  // an index out of range
+  F := Global('arrow');
+  Check((ClosureCaptureName(F, 1) = '') and (ClosureCaptureValue(F, 1) = VUndefined) and
+    (ClosureCaptureName(F, -1) = ''), AWhere + ': an index out of range');
+end;
+
+procedure FromSource;
+var
+  Engine: TGocciaEngine;
+  R: TGocciaRunResult;
+  Err: UnicodeString;
+  Profile: TLangProfile;
+begin
+  Engine := TGocciaEngine.Create;
+  try
+    // a module under the whole language: only an unrestricted profile compiles functions lazily (Goccia.Eval LazyOn)
+    Engine.SourceKind := gskModule;
+    Profile := Engine.Profile;
+    Profile.Restricted := False;
+    Engine.Profile := Profile;
+    Check(Engine.PrepareHost(Err), Err);
+    R := Engine.Run('/closures.js', SOURCE);
+    Check(R.Ok, 'the script failed: ' + R.ErrorMessage);
+    CheckFunctions('source', False);
+  finally
+    Engine.Free;
+  end;
+end;
+
+procedure FromArtifact;
+var
+  Engine: TGocciaEngine;
+  R: TGocciaRunResult;
+  Bytes: TBytes;
+  Data: RawByteString;
+  Err: UnicodeString;
+begin
+  Engine := TGocciaEngine.Create;
+  try
+    Engine.SourceKind := gskModule;
+    Check(Engine.PrepareHost(Err), Err);
+    Check(Engine.CompileArtifact('/closures.js', SOURCE, Bytes, R), 'could not compile: ' + R.ErrorMessage);
+  finally
+    Engine.Free;
+  end;
+  SetString(Data, PAnsiChar(@Bytes[0]), Length(Bytes));
+  Engine := TGocciaEngine.Create;
+  try
+    Engine.SourceKind := gskModule;
+    Check(Engine.PrepareHost(Err), Err);
+    R := Engine.RunArtifact('/closures.gbc', Data);
+    Check(R.Ok, 'the bytecode file failed: ' + R.ErrorMessage);
+    CheckFunctions('bytecode file', True);
+  finally
+    Engine.Free;
+  end;
+end;
+
+begin
+  try
+    FromSource;
+    FromArtifact;
+    WriteLn('Closure captures: passed');
+  except
+    on E: Exception do
+    begin
+      WriteLn('Closure captures: FAILED: ', E.Message);
+      Halt(1);
+    end;
+  end;
+end.

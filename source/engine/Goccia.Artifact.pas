@@ -31,7 +31,7 @@ uses
   SysUtils, Classes, Goccia.Core, Goccia.Instructions, Goccia.Compiler, Goccia.Bytecode.Profile;
 
 const
-  GOCCIA_GBC_VERSION = 202;
+  GOCCIA_GBC_VERSION = 203;
   GOCCIA_GBC_RUNTIME_TAG = 'goccia-engine';
   { the old engine's reader's bounds (Goccia.Bytecode.Binary) }
   GOCCIA_GBC_MAX_FILE_BYTES = 64 * 1024 * 1024;
@@ -234,6 +234,8 @@ begin
   begin
     U8(Ord(T^.Upvals[I].FromParentLocal));
     I32(T^.Upvals[I].Index);
+    { the captured binding's name (ClosureCaptureName) }
+    if I <= High(T^.UpvalNames) then Str(T^.UpvalNames[I]) else Str(nil);
   end;
   { code: a tagged template's site relative to the file's first }
   I32(T^.CodeLen); I32(T^.EntryPC);
@@ -525,13 +527,16 @@ begin
   T^.MappedArgs := Flags and TF_MAPPED_ARGS <> 0;
   T^.TopLevel := Flags and TF_TOP_LEVEL <> 0;
   T^.DeclLine := R.I32; T^.DeclCol := R.I32;
-  SetLength(T^.Upvals, R.Count(5));
+  SetLength(T^.Upvals, R.Count(9));
+  SetLength(T^.UpvalNames, Length(T^.Upvals));
   for I := 0 to High(T^.Upvals) do
   begin
     B := R.U8;
     if B > 1 then Fail('invalid upvalue descriptor in bytecode file');
     T^.Upvals[I].FromParentLocal := B = 1;
     T^.Upvals[I].Index := R.I32;
+    T^.UpvalNames[I] := R.Str;
+    if T^.UpvalNames[I] = nil then Fail('invalid upvalue name in bytecode file');
   end;
   T^.CodeLen := R.Count(8);
   T^.EntryPC := R.I32;
