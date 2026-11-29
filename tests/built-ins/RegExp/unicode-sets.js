@@ -360,7 +360,8 @@ test("\\q{} tries its strings longest first, whatever their order", () => {
   expect(/[\q{abc|ab}]/v.exec("abc")[0]).toBe("abc");
   expect(/[\q{ab|abc|abcd|a}]/v.exec("abcd")[0]).toBe("abcd");
   expect(/[\q{ab}\q{abc}]/v.exec("abc")[0]).toBe("abc");
-  expect(/(?<=[\q{ab|abc}])d/v.exec("xabcd").index).toBe(4);
+  expect(/(?<=([\q{cab|ab}]))d/v.exec("xcabd")[1]).toBe("cab");
+  expect(/(?<=([\q{ab|cab}]))d/v.exec("xcabd")[1]).toBe("cab");
   const extras = Array.from({ length: 140 }, (_, i) => "s" + String(i).padStart(3, "0"));
   expect(new RegExp("[\\q{s13|" + extras.join("|") + "}]", "v").exec("s139")[0]).toBe("s139");
 });

@@ -249,7 +249,7 @@ type
     procedure EmitClassContents(var AContents: TRegExpClassContents;
       ANegated: Boolean);
     procedure EmitClassMembers(var AContents: TRegExpClassContents;
-      ANegated: Boolean; AMultiStringCount: Integer);
+      const ANegated: Boolean; const AMultiStringCount: Integer);
     procedure AddBuiltinCharClass(AEscapeChar: Char; var ARanges: array of TRegExpCharRange; var ARangeCount: Integer);
     procedure AddWordCharacterRanges(var ARanges: array of TRegExpCharRange; var ARangeCount: Integer);
     procedure AddCaseFoldedWordComplementRanges(var ARanges: array of TRegExpCharRange; var ARangeCount: Integer);
@@ -2257,8 +2257,8 @@ end;
 // The class's members other than the empty string, which AMultiStringCount
 // strings of two or more code points are among.
 procedure TRegExpCompiler.EmitClassMembers(
-  var AContents: TRegExpClassContents; ANegated: Boolean;
-  AMultiStringCount: Integer);
+  var AContents: TRegExpClassContents; const ANegated: Boolean;
+  const AMultiStringCount: Integer);
 var
   I, J: Integer;
   SplitHoles: array of Integer;
