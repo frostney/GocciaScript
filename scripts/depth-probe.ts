@@ -293,6 +293,14 @@ const CATALOG: Probe[] = [
     body: (d) => `report(() => { const C = class {}; return new C() instanceof namelessBindChain(${d}, C); });\n`,
   },
   {
+    id: "bind-chain-new-target-realm",
+    growth: "linear",
+    summary: "Construct with a revoked Proxy bound DEPTH times as new.target, whose realm GetFunctionRealm walks to",
+    depths: [30000, 4000000],
+    body: (d) =>
+      `report(() => { const r = Proxy.revocable(class {}, {}); const nt = namelessBindChain(${d}, r.proxy); r.revoke(); return Reflect.construct(WeakRef, [{}], nt); });\n`,
+  },
+  {
     id: "proxy-bind-alternating-call",
     growth: "linear",
     summary: "Call a chain that alternates a Proxy and a bound function DEPTH times (#1497)",
