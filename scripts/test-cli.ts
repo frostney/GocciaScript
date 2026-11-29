@@ -2964,11 +2964,47 @@ console.log("--max-memory (builtin result builders survive mid-build collections
     ],
   ];
 
+  // Which kind of refusal a shape meets depends on the heap's accounting to the byte: at some limits every refusal the
+  // sync loop and the finally shape meet is a reservation's (keep's elements), whose full collection ends within the
+  // limit (#2355). Those count toward the eight too (ADR 0210), so both shapes run at several limits.
+  const reserving = new Set(["sync try/catch", "async generator return/finally"]);
   for (const [shape, src] of shapes) {
-    console.log(`--max-memory (a refusal caught in a loop still ends the run: ${shape})...`);
+    for (const limit of reserving.has(shape) ? [14_000_000, 16_777_216, 23_000_000, 29_000_000] : [16_777_216]) {
+      console.log(`--max-memory=${limit} (a refusal caught in a loop still ends the run: ${shape})...`);
+      const { exitCode, json } = runLoaderJson(src, [`--max-memory=${limit}`], { timeout: 120_000 });
+      if (exitCode !== 1)
+        throw new Error(`Memory limit refusal (${shape}, ${limit}) should exit 1, got ${exitCode}: ${JSON.stringify(json)}`);
+      if (json.error?.type !== "MemoryLimitError")
+        throw new Error(`Memory limit refusal (${shape}, ${limit}) should report MemoryLimitError, got ${json.error?.type}`);
+    }
+  }
+
+  // A reservation that does not fit after a collection that ended within the limit is a refusal like any other: the
+  // script keeps the heap near the limit and keeps asking for 1 MiB, which an empty heap would hold, so the eighth
+  // refusal in a row ends the run, naming the request.
+  const fill = "const keep = []; for (const _ of Array(100000).keys()) { try { keep.push(new Uint8Array(65536)); } catch (e) { break; } }";
+  for (const limit of [16_777_216, 33_554_432]) {
+    console.log(`--max-memory=${limit} (a refused reservation that frees nothing counts toward the end)...`);
+    const src = `${fill} for (const _ of Array(100).keys()) { try { new Uint8Array(1048576); } catch (e) {} } console.log("ran on");\n`;
+    const { exitCode, json } = runLoaderJson(src, [`--max-memory=${limit}`], { timeout: 120_000 });
+    if (exitCode !== 1 || json.error?.type !== "MemoryLimitError")
+      throw new Error(`Refused reservations (${limit}) should end the run with MemoryLimitError, got ${exitCode}: ${JSON.stringify(json)}`);
+    const want = `An allocation of 1048576 bytes does not fit under the memory limit of ${limit} bytes`;
+    if (json.error?.message !== want)
+      throw new Error(`Refused reservations (${limit}) should report "${want}", got "${json.error?.message}"`);
+  }
+
+  // A request larger than the whole limit, which no collection can make room for, stays a catchable RangeError and
+  // never counts: a script that keeps asking for one, with the heap near the limit, runs to its end.
+  {
+    console.log("--max-memory (a request larger than the whole limit never ends the run)...");
+    const src = `${fill} let refused = 0; for (const _ of Array(100).keys()) { try { new Uint8Array(33554432); } catch (e) { if (e instanceof RangeError) refused++; } } console.log("refused", refused);\n`;
     const { exitCode, json } = runLoaderJson(src, ["--max-memory=16777216"], { timeout: 120_000 });
-    if (exitCode !== 1) throw new Error(`Memory limit refusal (${shape}) should exit 1, got ${exitCode}: ${JSON.stringify(json)}`);
-    if (json.error?.type !== "MemoryLimitError") throw new Error(`Memory limit refusal (${shape}) should report MemoryLimitError, got ${json.error?.type}`);
+    const printed = JSON.stringify(json.output ?? json.stdout ?? json);
+    if (exitCode !== 0 || json.error)
+      throw new Error(`Oversized requests should leave the run going, got exit ${exitCode}: ${JSON.stringify(json)}`);
+    if (!printed.includes("refused 100"))
+      throw new Error(`Oversized requests should each be a caught RangeError (refused 100), got ${printed}`);
   }
 }
 

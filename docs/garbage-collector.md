@@ -193,7 +193,7 @@ refuses at the next safe point, not at the allocation
 4. Each refusal records what its collection left. Eight refusals in a row (`MEM_STRIKES_MAX`), each leaving no less
    than the one before, end the run past every handler with `Live heap of N bytes exceeds the memory limit of M bytes`
    (`AbortKind` 3; GocciaRunner's JSON report names it `MemoryLimitError`). A collection that ends within the limit
-   resets the count (`GCLimitClearHook`).
+   resets the count (`GCLimitClearHook`), except the one a refused reservation ran (below).
 
 The error therefore lands at a loop head or a call rather than at the allocating expression, and an allocation-heavy
 native finishes before the refusal. Making the refusal's own error does not refuse again, and `LimitsDisarm` drops a
@@ -210,7 +210,12 @@ What the engine has instead are **explicit reservations**: before an allocation 
 engine can refuse cleanly, a native calls `HeapReserve(Bytes)`, or `ReserveHeap(Bytes)` (`Goccia.VM`), which throws the
 refusal itself. It succeeds when the bytes fit under the ceiling; otherwise it runs a full collection and tests again.
 A reservation that still does not fit is a catchable `RangeError` at once, with the same suggestion as a refusal at a
-safe point (`ThrowMemoryLimit`). The callers are `ArrayBuffer` and typed array construction (the bytes, or a resizable
+safe point (`ThrowMemoryLimit`). When its collection ended within the limit, the refusal counts toward the eight as
+one at a safe point does, and that collection resets nothing; the eighth in a row ends the run with `An allocation of N
+bytes does not fit under the memory limit of M bytes`, naming the request (`GCReserveRefusedHook`,
+`MemoryReserveRefused`). A request larger than the whole limit, which no collection can make room for, never counts and
+resets nothing, so a script that keeps asking for one runs on
+([ADR 0210](adr/0210-a-refused-reservation-counts-toward-the-memory-limits-end.md)). The callers are `ArrayBuffer` and typed array construction (the bytes, or a resizable
 buffer's maximum), `SharedArrayBuffer` blocks (`Goccia.Atomics`), a `Response` body (`Goccia.Fetch`), the sandbox's file
 reads and search memory (`Goccia.Sandbox`), an array's elements allocated at once (`ArrayCreate`, `new Array(n)`, a
 longer `length`), a copy's result before it reads its source (`toSpliced`, `toReversed`, `toSorted`, `with`,
@@ -322,5 +327,6 @@ The gate that runs this, and when to run it, is described in [Engine README — 
 - [Engine design](engine/design.md) — values, cells, the heap and shapes
 - [Engine README](engine/README.md) — limits, reports and the gate
 - [ADR 0185](adr/0185-g2-refuses-memory-at-the-next-safe-point.md) — the memory limit's refusal at the next safe point
+- [ADR 0210](adr/0210-a-refused-reservation-counts-toward-the-memory-limits-end.md) — a refused reservation counts toward the limit's end
 - [Heap Snapshots](heap-snapshots.md) — writing what a value reaches and restoring it in a fresh engine
 - [Embedding](embedding.md) — `TGocciaEngine` and its limits

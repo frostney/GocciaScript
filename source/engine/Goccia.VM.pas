@@ -729,12 +729,16 @@ threadvar
   LimitTimeoutMs: Int64;
   { the heap and external bytes a full collection left over HeapCeiling (the memory limit's message) }
   LimitHeapBytes: Int64;
+  { the reservation whose refusal ended the run (MemoryReserveRefused), 0 when a collection that left the heap over
+    HeapCeiling did: the memory limit's message names it instead }
+  LimitRefusedBytes: Int64;
   { the host abort's message (AbortKind 4) }
   HostAbortText: UnicodeString;
   { the memory limit's catchable refusal (ADR 0185): a full collection left the heap over HeapCeiling, and the next
     back edge or call throws a RangeError the script can catch (MemRefusePending). MemStrikeBytes is what the last
     refusal's collection left, MemStrikes how many refusals in a row left no less: past MEM_STRIKES_MAX the limit
-    ends the run as a spent one (AbortKind 3). A collection that ends within the limit clears both
+    ends the run as a spent one (AbortKind 3). A reservation that does not fit after a collection that ended within
+    the limit counts the same way (MemoryReserveRefused); any other collection that ends within it clears both
     (MemoryLimitClear). MemDelivering: the refusal's error is being made (its allocation does not refuse again) }
   MemRefusePending, MemDelivering: Boolean;
   MemStrikeBytes: Int64;
@@ -1137,6 +1141,9 @@ end;
 function MemoryLimitMessage: UnicodeString;
 var Bytes: Int64;
 begin
+  if LimitRefusedBytes > 0 then
+    Exit('An allocation of ' + IntToStr(LimitRefusedBytes) + ' bytes does not fit under the memory limit of ' +
+      IntToStr(HeapCeiling) + ' bytes');
   Bytes := LimitHeapBytes;
   Result := 'Live heap of ' + IntToStr(Bytes) + ' bytes exceeds the memory limit of ' + IntToStr(HeapCeiling) +
     ' bytes';
@@ -1162,8 +1169,33 @@ begin
     if MemStrikes < MEM_STRIKES_MAX then
       MemRefusePending := True
     else
+    begin
+      LimitRefusedBytes := 0;
       AbortKind := 3;
+    end;
   end;
+  JitBlocked := True;
+  InterLockedExchange(Interrupt, 1);
+  FrameLimit := 0;
+end;
+
+{ Goccia.Core's GCReserveRefusedHook: a reservation of Bytes (no more than HeapCeiling) did not fit after a full
+  collection that ended within the limit. The caller refuses it with a catchable RangeError at once; it counts as a
+  refusal that freed nothing when the collection left no less than the last one, and the eighth in a row ends the run
+  at its next back edge or call, past every handler, naming the request. One larger than the whole limit, which no
+  collection can make room for, never comes here (ADR 0185 as amended). No allocation here (the collector finished) }
+procedure MemoryReserveRefused(Bytes: Int64);
+var Old, Ext: Int64;
+begin
+  if MemDelivering or (AbortKind <> 0) or MemRefusePending then Exit;
+  Old := GCOldBytes;
+  Ext := HeapChargedExternalBytes;
+  Old := Old + Ext;
+  if (MemStrikeBytes > 0) and (Old >= MemStrikeBytes) then Inc(MemStrikes) else MemStrikes := 0;
+  MemStrikeBytes := Old;
+  if MemStrikes < MEM_STRIKES_MAX then Exit;
+  LimitRefusedBytes := Bytes;
+  AbortKind := 3;
   JitBlocked := True;
   InterLockedExchange(Interrupt, 1);
   FrameLimit := 0;
@@ -1361,6 +1393,7 @@ begin
   MemRefusePending := False;
   MemStrikes := 0;
   MemStrikeBytes := 0;
+  LimitRefusedBytes := 0;
   RestoreRunAbort;
   JitBlocked := (FrameLimitBase <> FRAME_MAX) or CoverageOn or ProfileOn or RunAbortArmed;
 end;
@@ -11948,6 +11981,7 @@ begin
   GCRootScanner := @ScanRoots;
   GCLimitHook := @MemoryLimitHit;
   GCLimitClearHook := @MemoryLimitClear;
+  GCReserveRefusedHook := @MemoryReserveRefused;
   NativeWorkHook := @ChargeNativeWork;
   AtomLength := AtomOf('length');
   AtomPrototype := AtomOf('prototype');

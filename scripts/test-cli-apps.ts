@@ -8137,7 +8137,9 @@ await section("TestRunner: JSON output keeps stdout clean, and hooks and suite e
     // (c) A test that catches every refusal and keeps what it allocated: after
     // eight refusals that free nothing the limit ends the run past every
     // handler (MemoryLimitError, "Live heap of N bytes exceeds the memory
-    // limit"), so the guest hook does not run.
+    // limit", or, when the refusals were reservations', "An allocation of N
+    // bytes does not fit under the memory limit"), so the guest hook does not
+    // run.
     console.log("TestRunner: afterEach is skipped when the memory limit ends the run...");
     {
       const tmp = makeTmp();
@@ -8164,7 +8166,7 @@ await section("TestRunner: JSON output keeps stdout clean, and hooks and suite e
         const all = proc.stdout.toString() + proc.stderr.toString();
         if (!all.includes("RAN:body"))
           throw new Error(`${label} (memory) should run the body up to the abort, got: ${all.slice(0, 400)}`);
-        if (!/exceeds the memory limit/.test(all))
+        if (!/exceeds the memory limit|does not fit under the memory limit/.test(all))
           throw new Error(`${label} (memory) should abort on the memory limit, got: ${all.slice(0, 400)}`);
         if (all.includes("RAN:afterEach"))
           throw new Error(`${label} (memory) must NOT run afterEach after the limit ended the run, got: ${all.slice(0, 400)}`);
@@ -10025,12 +10027,14 @@ await section("Runner: an aborted fetch frees its slot at once, so requests queu
 });
 
 // A run the memory limit ended: the RangeError of a refusal, or, once eight
-// refusals in a row freed nothing, the uncatchable Live heap error (ADR 0185).
+// refusals in a row freed nothing, the uncatchable Live heap error (ADR 0185)
+// or, when they were reservations', the allocation error (ADR 0210).
 // Each request whose reservation is refused is rejected on its own, so a script
 // that keeps issuing requests reaches the eighth.
 function refusedByMemoryLimit(out: string): boolean {
   return (out.includes("RangeError") && out.includes("memory limit")) ||
-    /Live heap of \d+ bytes exceeds the memory limit of \d+ bytes/.test(out);
+    /Live heap of \d+ bytes exceeds the memory limit of \d+ bytes/.test(out) ||
+    /An allocation of \d+ bytes does not fit under the memory limit of \d+ bytes/.test(out);
 }
 
 async function runFetchScript(tmp: string, name: string, lines: string[], extra: string[] = []) {
