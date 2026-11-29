@@ -2559,14 +2559,18 @@ begin
 end;
 
 function IteratorStepRec(It, NextM: TValue; var Value: TValue; var Done: Boolean): Boolean;
-var R: TValue;
+var R: TValue; K: Byte;
 begin
   { the record's next is the intrinsic one (read once, at GetIterator): the iterator steps itself }
   if ((NextM = ArrayIterNextFn) or (NextM = MapIterNextFn) or (NextM = SetIterNextFn)) and IsObject(It) and
-     (ObjOf(It)^.OKind = okIterator) and ((KindFlags(ObjOf(It)) >= 5) = (NextM <> ArrayIterNextFn)) and
-     ((KindFlags(ObjOf(It)) >= ikSetValues) = (NextM = SetIterNextFn)) and (KindFlags(ObjOf(It)) <> 1) then
-    Exit(IntrinsicIteratorStep(It, Value, Done));
-  if (NextM = StringIterNextFn) and IsObject(It) and (ObjOf(It)^.OKind = okIterator) and (KindFlags(ObjOf(It)) = 1) then
+     (ObjOf(It)^.OKind = okIterator) then
+  begin
+    K := KindFlags(ObjOf(It));
+    if ((K >= 5) = (NextM <> ArrayIterNextFn)) and ((K >= ikSetValues) = (NextM = SetIterNextFn)) and (K <> 1) then
+      Exit(IntrinsicIteratorStep(It, Value, Done));
+  end;
+  { OFlags itself (see ofObjectBits): a string iterator with an object bit set calls its next }
+  if (NextM = StringIterNextFn) and IsObject(It) and (ObjOf(It)^.OKind = okIterator) and (ObjOf(It)^.OFlags = 1) then
     Exit(IntrinsicIteratorStep(It, Value, Done));
   if (NextM = GenNextFn) and IsObject(It) and (ObjOf(It)^.OKind = okGenerator) then
   begin
@@ -4888,17 +4892,18 @@ begin
 end;
 
 function IteratorStepImpl(It: TValue; var Value: TValue; var Done: Boolean; Raw: Boolean): Boolean;
-var O: PObj; I: Integer; Src: TValue; S: PStr; NextF, R: TValue; C: Integer; Len: Int64; E: PValueArray;
+var O: PObj; I: Integer; Src: TValue; S: PStr; NextF, R: TValue; C: Integer; Len: Int64; E: PValueArray; K: Byte;
 begin
   Value := VUndefined;   { a done step's value }
   O := ObjOf(It);
+  K := KindFlags(O);   { an iterator's kind, when O is one: it never changes, though O may move }
   { an intrinsic iterator steps without a call while its prototype's next is the intrinsic one }
-  if (O^.OKind = okIterator) and (Raw or ((KindFlags(O) = 1) and StringIterationIntact) or
-     ((KindFlags(O) in [0, 2, 3, 4]) and ArrayIterationIntact) or (KindFlags(O) >= 5)) then
+  if (O^.OKind = okIterator) and (Raw or ((K = 1) and StringIterationIntact) or
+     ((K in [0, 2, 3, 4]) and ArrayIterationIntact) or (K >= 5)) then
   begin
     I := IntOf(O^.Aux2);
     Src := O^.Aux1;
-    if KindFlags(O) = 1 then
+    if K = 1 then
     begin
       S := StrOf(Src);
       if I >= S^.Len then begin Done := True; Exit(True); end;
@@ -4910,7 +4915,7 @@ begin
       Done := False;
       Exit(True);
     end;
-    if KindFlags(O) >= 5 then
+    if K >= 5 then
     begin
       { a Map or Set iterator (Goccia.Builtins MapIterKind): Aux1 the map (undefined once done), Aux2 the entry list
         it is in, Native its data index there (24.1.5.1 CreateMapIterator's index: the next entry to look at) }
@@ -4944,7 +4949,7 @@ begin
       end;
       O^.Native := Pointer(PtrUInt(I + 2));
       Done := False;
-      case KindFlags(O) of
+      case K of
         5, ikSetValues: Value := E^.Data[I];
         6: Value := E^.Data[I + 1];
       else
@@ -4953,7 +4958,7 @@ begin
           O := NewArray(2, 2);
           E := PValueArray(PtrOf(ObjOf(RootAt(TempTop - 1))^.Aux2));
           O^.Elements^.Data[0] := E^.Data[I];
-          if KindFlags(ObjOf(RootAt(TempTop - 1))) = 7 then O^.Elements^.Data[1] := E^.Data[I + 1]
+          if K = 7 then O^.Elements^.Data[1] := E^.Data[I + 1]
           else O^.Elements^.Data[1] := E^.Data[I];
           PopRoots(1);
           Value := MkPtr(O);
@@ -4961,7 +4966,7 @@ begin
       end;
       Exit(True);
     end;
-    if KindFlags(O) = 4 then
+    if K = 4 then
     begin
       { 23.1.5.1 step 2.b.ii: a typed array out of bounds (detached, or its resizable buffer shrunk) throws }
       if (Src <> VUndefined) and TAOutOfBounds(ObjOf(Src)) then
@@ -4983,7 +4988,7 @@ begin
         Done := True;
         Exit(True);
       end;
-      if KindFlags(O) = 2 then
+      if K = 2 then
       begin
         O^.Aux2 := MkInt(I + 1);
         Value := MkInt(I);
@@ -4991,7 +4996,7 @@ begin
         Exit(True);
       end;
       Value := ObjOf(Src)^.Elements^.Data[I];
-      if (Value <> VHole) and (KindFlags(O) = 0) then
+      if (Value <> VHole) and (K = 0) then
       begin
         O^.Aux2 := MkInt(I + 1);
         Done := False;
@@ -5022,11 +5027,11 @@ begin
       Exit(True);
     end;
     O^.Aux2 := MkInt(I + 1);
-    if KindFlags(O) = 2 then Value := MkInt(I)
+    if K = 2 then Value := MkInt(I)
     else if not GetElemV(O^.Aux1, MkInt(I), Value) then begin PopRoots(1); Exit(False); end;
     { the read can collect (a BigInt64Array's element is a new BigInt, a getter runs) and move the iterator }
     O := ObjOf(RootAt(TempTop - 1));
-    if KindFlags(O) = 3 then
+    if K = 3 then
     begin
       { entries: CreateArrayFromList(« index, value ») }
       PushRoot(Value);
