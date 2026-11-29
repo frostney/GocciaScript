@@ -38,7 +38,7 @@
   const viewOffset = (v) => (taTagOf(v) !== undefined ? taOffsetOf(v) : dvOffsetOf(v));
   const viewLength = (v) => (taTagOf(v) !== undefined ? taByteLengthOf(v) : dvByteLengthOf(v));
   // a list append that defines the index (a setter on Array.prototype must not see it)
-  const append = (list, v) => { defineProperty(list, list.length, { __proto__: null, value: v, writable: true, enumerable: true, configurable: true }); };
+  const append = (list, v) => { CreateDataPropertyOrThrow(list, list.length, v); };
   // ASCII whitespace (the Infra standard's: tab, LF, FF, CR, space)
   const isASCIIWhitespace = (c) => c === ' ' || c === '\t' || c === '\n' || c === '\f' || c === '\r';
   // s without ASCII whitespace at its ends, or anywhere (everywhere)
@@ -349,7 +349,7 @@
         if (d === undefined || !d.enumerable) continue;
         if (isArray(v) && key === 'length') continue;
         // defined (CreateDataProperty): a setter a script put on Array.prototype or Object.prototype must not see it
-        defineProperty(out, key, { __proto__: null, value: clone(v[key]), writable: true, enumerable: true, configurable: true });
+        CreateDataPropertyOrThrow(out, key, clone(v[key]));
       }
       return out;
     };

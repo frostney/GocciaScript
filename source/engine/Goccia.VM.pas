@@ -7430,12 +7430,43 @@ begin
   Result := True;
 end;
 
-{ 7.3.7 CreateDataPropertyOrThrow for class fields }
+{ CreateDataPropertyOrThrow's store of index Idx into an object's elements, when it is one: an existing element
+  (always a default data property while no element is guarded), a hole of an extensible object with no index in its
+  shape, or an append to an extensible dense array within its capacity. False: the full [[DefineOwnProperty]] has to
+  run. No prototype is consulted. }
+function DefineElemFast(O: PObj; Idx: Int64; V: TValue): Boolean; inline;
+var E: PValueArray;
+begin
+  Result := False;
+  E := O^.Elements;
+  { ofElemGuard (64): a frozen, sealed or non-extensible object's elements, or an array whose length is read-only }
+  if (E = nil) or ((O^.OFlags and 64) <> 0) or not (O^.OKind in [okPlain, okArray]) or (Idx < 0) then Exit;
+  if Idx < E^.Len then
+  begin
+    if (E^.Data[Idx] = VHole) and (((O^.OFlags and 8) <> 0) or O^.Shape^.HasIndexKeys) then Exit;
+  end
+  else if (Idx <> E^.Len) or (Idx >= E^.Cap) or (O^.OKind <> okArray) or ((O^.OFlags and (8 or ofBigLen)) <> 0) or
+          O^.Shape^.HasIndexKeys then Exit;
+  E^.Data[Idx] := V;
+  WriteBarrier(@E^.Hdr, V);
+  if Idx = E^.Len then E^.Len := Idx + 1;
+  Result := True;
+end;
+
+{ 7.3.6 CreateDataPropertyOrThrow: a class field's (opDefField, opDefFieldC) and a prelude's (opDefFieldC, the
+  compiler's CreateDataPropertyOrThrow(O, P, V)); nothing on the prototype chain is consulted }
 function CreateDataPropOrThrow(Obj: TValue; Key: PStr; V: TValue): Boolean;
 var O: PObj; CI: Integer; Idx: Int64;
 begin
   O := ObjOf(Obj);
-  if (O^.OKind = okArray) and IndexFromString(Key, Idx) then Exit(SetElemV(Obj, MkPtr(Key), V));
+  { an array's index or length, or an index of an object with elements: an element store when it is one, else the
+    object's [[DefineOwnProperty]] (10.4.2.1 for an array) }
+  if ((O^.OKind = okArray) or (O^.Elements <> nil)) and IndexFromString(Key, Idx) then
+  begin
+    if DefineElemFast(O, Idx, V) then Exit(True);
+    Exit(CreateDataHook(Obj, Key, V));
+  end;
+  if (O^.OKind = okArray) and (Key = AtomLength) then Exit(CreateDataHook(Obj, Key, V));
   if O^.OKind in [okProxy, okModuleNS, okTypedArray, okArguments, okArgumentsOrd, okStringObj] then
     Exit(CreateDataHook(Obj, Key, V));
   CI := ShapeLookup(O^.Shape, Key);
@@ -7449,6 +7480,18 @@ begin
   if (GTypeCount <> 0) and not GlobalTypeOK(O, Key, V) then Exit(False);
   DefineOwn(Obj, Key, V, pfDefault);
   Result := True;
+end;
+
+{ opDefFieldC: CreateDataPropertyOrThrow(R[A], ToPropertyKey(R[C]), R[B]), the registers VStack[Base + ...]; an
+  index key of an array or of an object's elements is stored without making its string }
+function XDefFieldC(Base, A, B, C: Integer): Boolean; noinline;
+var K: TValue; Key: PStr;
+begin
+  if not IsObject(VStack[Base + A]) then Exit(ThrowTypeError('CreateDataPropertyOrThrow called on non-object'));
+  K := VStack[Base + C];
+  if IsInt(K) and DefineElemFast(ObjOf(VStack[Base + A]), IntOf(K), VStack[Base + B]) then Exit(True);
+  if not ToPropKey(K, Key) then Exit(False);
+  Result := CreateDataPropOrThrow(VStack[Base + A], Key, VStack[Base + B]);
 end;
 
 { 7.2.4 IsConstructor }
@@ -8040,11 +8083,12 @@ var
 
 procedure InitFastOps;
 const
-  Ops: array[0..79] of TOp = (opSuperCall, opSuperCallV, opClosure, opNew, opNewObj, opDefProp, opIterNext, opYield, opNop, opMov, opLoadK, opLoadI, opLoadUndef, opLoadNull, opLoadTrue, opLoadFalse,
+  Ops: array[0..80] of TOp = (opSuperCall, opSuperCallV, opClosure, opNew, opNewObj, opDefProp, opIterNext, opYield, opNop, opMov, opLoadK, opLoadI, opLoadUndef, opLoadNull, opLoadTrue, opLoadFalse,
     opLoadHole, opGetUpv, opSetUpv, opModGet, opGetProp, opGetLength, opGetMethod, opSetProp, opGetElem, opSetElem, opAdd, opAddI, opSubI, opIncI, opBitAndI, opBitOrI, opBitXorI, opShlI, opShrI, opUShrI, opCheckHole, opGetGlobal, opInstanceof, opSub,
     opMul, opDiv, opMod, opShr, opUShr, opBitAnd, opBitOr, opBitXor, opShl, opNeg, opBitNot, opNot, opSEq, opSNe,
     opLt, opLe, opGt, opGe, opJmp, opJT, opJF, opJNullish, opJNotNullish, opJUndef, opJNotUndef, opJNLt, opJNLe,
-    opJNGt, opJNGe, opJNSEq, opJSEq, opCall, opRet, opRetUndef, opToNum, opToNumeric, opEq, opNe, opTypeof, opDefField);
+    opJNGt, opJNGe, opJNSEq, opJSEq, opCall, opRet, opRetUndef, opToNum, opToNumeric, opEq, opNe, opTypeof, opDefField,
+    opDefFieldC);
 var Op: TOp;
 begin
   for Op in Ops do FastOp[Ord(Op)] := True;
@@ -8776,6 +8820,40 @@ LSetPropSlow:
              (PByte(PtrUInt(V and PTR_MASK)) >= NS) and (PByte(PtrUInt(V and PTR_MASK)) < NL) then Remember(@O^.Hdr);
           O^.Shape := IC^.NewShape;
           O^.Slots[IC^.Slot] := V;
+        end;
+      opDefFieldC:
+        begin
+          { CreateDataPropertyOrThrow(R[A], R[C], R[B]): an index stored into the elements in place (DefineElemFast's
+            cases), anything else through XDefFieldC; a receiver that is no object is Execute's (a bytecode file's
+            TypeError) }
+          VA := R[A];
+          if not IsObject(VA) then goto LBail;
+          VB := R[(PCardinal(PByte(IP) - 4)^ shr 8)];
+          if IsInt(VB) then
+          begin
+            O := ObjOf(VA);
+            E := O^.Elements;
+            CI := IntOf(VB);
+            if (E <> nil) and (CI >= 0) and ((O^.OFlags and 64) = 0) and (O^.OKind in [okPlain, okArray]) and
+               (((CI < Integer(E^.Len)) and
+                 ((E^.Data[CI] <> VHole) or (((O^.OFlags and 8) = 0) and not O^.Shape^.HasIndexKeys))) or
+                ((CI = Integer(E^.Len)) and (CI < Integer(E^.Cap)) and (O^.OKind = okArray) and
+                 ((O^.OFlags and (8 or ofBigLen)) = 0) and not O^.Shape^.HasIndexKeys)) then
+            begin
+              V := R[PWord(PByte(IP) - 5)^];
+              if ((E^.Hdr.Flags and (cfOld or cfRemembered)) = cfOld) and ((V shr 48) = TAG_PTR_HI) and
+                 (PByte(PtrUInt(V and PTR_MASK)) >= NS) and (PByte(PtrUInt(V and PTR_MASK)) < NL) then Remember(@E^.Hdr);
+              E^.Data[CI] := V;
+              if CI = Integer(E^.Len) then E^.Len := CI + 1;
+              Continue;
+            end;
+          end;
+          Fr^.PC := Integer((PtrUInt(IP) - PtrUInt(Code)) shr 3);
+          if not XDefFieldC(Fr^.Base, A, PWord(PByte(IP) - 5)^, PCardinal(PByte(IP) - 4)^ shr 8) then
+          begin
+            InjectThrow := True;
+            Exit(-1);
+          end;
         end;
       opGetElem:
         begin
@@ -10028,8 +10106,7 @@ LReload:
             end;
             Continue;
           end
-          else if not ToPropKey(R[I shr 40], Key) then goto LThrow;
-          if not CreateDataPropOrThrow(R[A], Key, R[(I shr 24) and $FFFF]) then goto LThrow;
+          else if not XDefFieldC(Fr^.Base, A, (I shr 24) and $FFFF, I shr 40) then goto LThrow;
         end;
       opSetHome:
         begin

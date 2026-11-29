@@ -377,7 +377,7 @@ begin
     opGetElem, opInstanceof, opIn, opAdd, opSub, opMul, opDiv, opMod, opBitAnd, opBitOr, opBitXor, opShl, opShr,
     opUShr, opEq, opNe, opSEq, opSNe, opLt, opLe, opGt, opGe:
       begin R(B); R(C); WFrom := A; WTo := A; end;
-    opSetElem: begin R(A); R(B); R(C); end;
+    opSetElem, opDefFieldC: begin R(A); R(B); R(C); end;
     opGetGlobal, opTypeofGlobal, opGetUpv, opNewObj, opLoadHole: begin WFrom := A; WTo := A; end;
     { an import binding (the cell table in B) }
     opModGet: begin R(B); WFrom := A; WTo := A; end;
@@ -1858,8 +1858,8 @@ begin
         opCall, opNew: for R := OA(I) to ORegs - 1 do Written[R] := True;
         opGetMethod: if OA(I) + 1 < ORegs then Written[OA(I) + 1] := True;
         opNop, opJmp, opJT, opJF, opJNullish, opJNotNullish, opJUndef, opJNotUndef, opJNLt, opJNLe, opJNGt, opJNGe,
-        opJNSEq, opJSEq, opSetProp, opSetElem, opDefProp, opDefField, opCheckHole, opRet, opRetUndef, opThrow,
-        opThrowConst: ;
+        opJNSEq, opJSEq, opSetProp, opSetElem, opDefProp, opDefField, opDefFieldC, opCheckHole, opRet, opRetUndef,
+        opThrow, opThrowConst: ;
       else
         if (OWrites(I) < 0) and (OA(I) < ORegs) then Written[OA(I)] := True;
       end;
