@@ -61,7 +61,7 @@ uses
   Goccia.Modules, Goccia.ThreadCleanupRegistry;
 
 const
-  SNAP_MAGIC = $31484732;   { '2GH1' }
+  SNAP_MAGIC = $32484732;   { '2GH2' }
   { a value: an immediate, a cell of the snapshot, a built-in }
   vtRaw = 0; vtCell = 1; vtBuiltin = 2;
   { a template's root: the entry Script, a module record }
@@ -579,7 +579,7 @@ begin
     ckValueArray:
       begin
         VA := PValueArray(C);
-        I32(Body, Integer(VA^.Cap));
+        { not its capacity: the reader allocates only what the input holds }
         I32(Body, Integer(VA^.Len));
         for I := 0 to Integer(VA^.Len) - 1 do Value(Body, VA^.Data[I]);
       end;
@@ -607,7 +607,8 @@ begin
         U8(Body, O^.OFlags);
         { Hdr.Extra is the engine's own (a prototype's root-shape index), not the object's state }
         U8(Body, C^.Flags and cfEmulatesUndefined);
-        I32(Body, O^.InlineCap);
+        { the inline slots its properties fill, not the spare ones: the reader allocates only what the input holds }
+        I32(Body, Min(Integer(O^.InlineCap), O^.Shape^.Count));
         I32(Body, Integer(O^.Pad));
         if O^.OKind = okFunction then I32(Body, Template(PFuncTemplate(O^.Native))) else I32(Body, -1);
         Value(Body, O^.Shape^.Proto);
@@ -831,7 +832,7 @@ var R: TSnapReader; Base, NB, NR, NT, NC, I, J, K, N, Ix, RootNo, Cnt: Integer; 
   RootTpls: array of PFuncTemplate; Tpls: array of PFuncTemplate; RootKind: Byte; RootPath, Name, Txt: UnicodeString;
   Path: TArray<Integer>; T: PFuncTemplate; Line, Col: Integer; FP: QWord; Map: TDictionary<Pointer, Integer>;
   Kinds: array of Byte; Starts: array of Integer; Table: PValueArray; V: TValue; Cell: PCell; Big: PBigCell;
-  Size: SizeInt; O: PObj; Flags: Byte; Key: PStr; KeyKind: Byte; Cap, Len: Integer; Reg: PObj;
+  Size: SizeInt; O: PObj; Flags: Byte; Key: PStr; KeyKind: Byte; Len: Integer; Reg: PObj;
   OKind, OFlags, HFlags: Byte; InlineCap, PadV, TplNo, RootPos: Integer;
 
   function TableAt(Id: Integer): TValue;
@@ -1050,7 +1051,9 @@ begin
           RootPath);
       end;
       NT := R.I32;
-      if (NT < 0) or (NT > 1024 * 1024) then raise ERefused.Create('the snapshot is malformed');
+      { each template takes at least 20 bytes (its root, path length, name length, line and column) }
+      if (NT < 0) or (NT > 1024 * 1024) or (NT > (Length(Data) - R.Pos) div 20) then
+        raise ERefused.Create('the snapshot is malformed');
       SetLength(Tpls, NT);
       for I := 0 to NT - 1 do
       begin
@@ -1070,11 +1073,13 @@ begin
         Tpls[I] := T;
       end;
       NC := R.I32;
-      if (NC < 0) or (NC > MAX_CELLS) or (NC > Length(Data)) then raise ERefused.Create('the snapshot is malformed');
+      { each cell takes at least 5 bytes (its kind and a length or a value), so the table follows the input's size }
+      if (NC < 0) or (NC > MAX_CELLS) or (NC > (Length(Data) - R.Pos) div 5) then
+        raise ERefused.Create('the snapshot is malformed');
       { first every cell, empty, in a rooted table; then each cell's contents }
-      Table := NewValueArray(Max(NC, 1));
+      { NewValueArray fills every slot with undefined }
+      Table := NewValueArray(NC);
       Table^.Len := NC;
-      for I := 0 to NC - 1 do Table^.Data[I] := VUndefined;
       PushRoot(MkPtr(Table));
       SetLength(Kinds, NC);
       SetLength(Starts, NC);
@@ -1126,13 +1131,13 @@ begin
             end;
           ckValueArray:
             begin
-              Cap := R.I32;
+              { allocated for the values written and no more, so what a restore allocates follows the input's size
+                (a capacity read from the input once let 4 bytes ask for 512 MB) }
               Len := R.I32;
-              if (Len < 0) or (Cap < Len) or (Len > (Length(Data) - R.Pos) div 5) or (Cap > ArrayDenseMax) then
+              if (Len < 0) or (Len > (Length(Data) - R.Pos) div 5) or (Len > ArrayDenseMax) then
                 raise ERefused.Create('the snapshot is malformed');
-              V := MkPtr(NewValueArray(Max(Cap, 1)));
+              V := MkPtr(NewValueArray(Len));
               PValueArray(PtrOf(V))^.Len := Len;
-              for K := 0 to Len - 1 do PValueArray(PtrOf(V))^.Data[K] := VUndefined;
               for K := 0 to Len - 1 do
               begin
                 case R.U8 of
@@ -1171,18 +1176,19 @@ begin
               OKind := R.U8;
               if not (OKind in [okPlain, okArray, okFunction, okBound, okError, okBoolean, okNumber, okStringObj,
                 okSymbolObj, okArgumentsOrd]) then raise ERefused.Create('the snapshot is malformed');
+              { flags, header flags }
               R.U8; R.U8;
               InlineCap := R.I32;
-              if (InlineCap < 0) or (InlineCap > 4096) then raise ERefused.Create('the snapshot is malformed');
-              V := MkPtr(NewObject(RootShapeFor(VNull), InlineCap, OKind));
-              { the rest is read in the second pass }
-              R.Pos := Starts[I];
-              K := 0;
-              { skip: kind, flags, header flags, extra, inline cap, pad, template, proto, keys, elements, aux }
-              R.U8; R.U8; R.U8; R.I32; R.I32; R.I32;
+              { the rest is read in the second pass; skip: pad, template, proto, keys, elements, aux }
+              R.I32; R.I32;
               case R.U8 of vtRaw: R.U64; vtCell, vtBuiltin: R.I32; else raise ERefused.Create('the snapshot is malformed'); end;
               Cnt := R.I32;
               if (Cnt < 0) or (Cnt > (Length(Data) - R.Pos) div 3) then raise ERefused.Create('the snapshot is malformed');
+              { at most the slots its properties fill, as the writer writes it, so each slot is paid for by a key
+                the input holds }
+              if (InlineCap < 0) or (InlineCap > 4096) or (InlineCap > Cnt) then
+                raise ERefused.Create('the snapshot is malformed');
+              V := MkPtr(NewObject(RootShapeFor(VNull), InlineCap, OKind));
               for J := 0 to Cnt - 1 do
               begin
                 if R.U8 = 1 then
@@ -1210,7 +1216,6 @@ begin
         case Kinds[I] of
           ckValueArray:
             begin
-              R.I32;
               Len := R.I32;
               for K := 0 to Len - 1 do
               begin

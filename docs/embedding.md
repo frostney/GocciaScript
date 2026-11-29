@@ -333,7 +333,7 @@ Engine.OnModuleWarning := Host.ModuleWarning;
 
 ## Injecting Custom Globals
 
-Prefer [virtual modules](#virtual-modules) for host-provided dependencies; inject globals when code must consume an implicit binding. Each injected global is a `const` global lexical binding, mirrored as a non-enumerable property of the global object. A name a built-in or a script already binds is refused; a name injected before takes the new value. The injection calls install the host first if it is not installed, and report failure through their `Err` argument:
+Prefer [virtual modules](#virtual-modules) for host-provided dependencies; inject globals when code must consume an implicit binding. Each injected global is a `const` global lexical binding, mirrored as a non-enumerable property of the global object. A name a built-in or a script already binds is refused; a name injected before into the same engine takes the new value. Injected globals belong to their engine: the next engine on the thread starts without them (`scripts/engine/injected-globals-test.pas`). The injection calls install the host first if it is not installed, and report failure through their `Err` argument:
 
 ```pascal
 Err := '';
@@ -615,7 +615,7 @@ path and leave `HasInstructionCount` false. Counter-enabled entries run in the i
 
 ### Memory Limit
 
-`MaxMemory` sets the thread's heap ceiling (`Goccia.Core` `HeapCeiling`, per thread). Without it the ceiling is half the physical memory, at most 8 GB, or 700 MB on a 32-bit build (`DefaultHeapCeiling`). A full collection that leaves the heap over the ceiling refuses at the next back edge or call with a catchable `RangeError` (`Allocation failed: GC heap size exceeds the configured memory limit`), so a script can drop what it holds and go on. When refusals keep coming without the script freeing memory, the run ends with `Aborted = gaMemoryLimit` and `ErrorText` says how much was live ([ADR 0185](adr/0185-g2-refuses-memory-at-the-next-safe-point.md)). `Memory` returns a `TGocciaMemoryStats`: live, peak and allocated bytes, the limit, and the number of collections.
+`MaxMemory` sets the thread's heap ceiling (`Goccia.Core` `HeapCeiling`, per thread). Without it the ceiling is half the physical memory, at most 8 GB, or 700 MB on a 32-bit build (`DefaultHeapCeiling`). A full collection that leaves the heap over the ceiling refuses at the next back edge or call with a catchable `RangeError` (`Allocation failed: GC heap size exceeds the configured memory limit`), so a script can drop what it holds and go on. When refusals keep coming without the script freeing memory, the run ends with `Aborted = gaMemoryLimit`: `ErrorText` says how much was live (`Live heap of N bytes exceeds the memory limit of M bytes`), or, when the refusals were of reservations, which request did not fit (`An allocation of N bytes does not fit under the memory limit of M bytes`) ([ADR 0185](adr/0185-g2-refuses-memory-at-the-next-safe-point.md), [ADR 0210](adr/0210-a-refused-reservation-counts-toward-the-memory-limits-end.md)). `Memory` returns a `TGocciaMemoryStats`: live, peak and allocated bytes, the limit, and the number of collections.
 
 ### Aborting a Run from Another Thread
 

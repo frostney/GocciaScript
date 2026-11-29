@@ -916,6 +916,8 @@ begin
       if not GetElemV(Args[3], MkInt(I), P) then Exit(False);
       if not GetElemV(P, MkInt(0), E) or not ToStringV(E, S) then Exit(False);
       Headers[I].Name := StrToUnicode(StrOf(S));
+      { the pair again: the name's conversion can run script and collect, which moves a young pair }
+      if not GetElemV(Args[3], MkInt(I), P) then Exit(False);
       if not GetElemV(P, MkInt(1), E) or not ToStringV(E, S) then Exit(False);
       Headers[I].Value := StrToUnicode(StrOf(S));
     end;
@@ -1151,6 +1153,8 @@ begin
     Len := Length(AResponse.Body);
     if HasBody and not HeapReserve(Len) then
     begin
+      { a refusal the script gets, as the promise's rejection: it counts toward the run's end (ADR 0210) }
+      NoteReserveRefusal;
       PushRoot(MakeError(RangeErrorProto,
         'Allocation failed: GC heap size exceeds the configured memory limit'));
       { the suggestion every early refusal carries (ThrowMemoryLimit's) }

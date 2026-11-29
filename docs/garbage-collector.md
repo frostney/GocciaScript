@@ -66,6 +66,17 @@ or `AddRootRange`, the global object, the pending exception, the current and con
 the host's `HostRootScanner` visits. `Goccia.Core` adds the temporary roots natives push (`TempRoots`) and, in a minor
 collection, the remembered cells and every shape's prototype.
 
+The value stack past its top is not a root, but it is not empty either. A return sets the top to the end of the
+caller's registers, which can be below the end of a frame further out (a small function called from a large one), and
+a native call lowers it to its last argument. The registers left past the top are dead, since they lie above every
+live frame's call window. A later return, an unwind to a handler or an optimized region's `ORaiseTop` raises the top
+over them again without writing them. So before it scans, `ScanRoots` sets to `undefined` every pointer past the top,
+up to the end of the registers of the frame that reaches furthest (its template's `MaxRegs`, or `CoverRegs` for the
+registers an optimized region of it covers). Those are the values this collection would otherwise leave pointing at
+moved or freed cells (`ClearDeadPastStackTop`). A raise past every frame's end, such as a compiled field
+initializer's frame placed past its constructor's registers, writes the slots it exposes instead
+([ADR 0209](adr/0209-a-collection-clears-the-dead-pointers-past-the-stack-top.md)).
+
 `GCMinorCount` and `GCMajorCount` count collections; `GCEpochNow` changes at every collection of either kind, so a
 native that reads the same epoch before and after a call knows that nothing moved or was freed meanwhile.
 
@@ -188,12 +199,16 @@ refuses at the next safe point, not at the allocation
    `RangeError: Allocation failed: GC heap size exceeds the configured memory limit`, with the suggestion to call
    `Goccia.gc()` or raise `--max-memory` (`DeliverMemoryRefusal`). Compiled loops poll the same `Interrupt` at every
    back edge. A refusal met at a call with at least 1,024 frames on the stack is the call stack's:
-   `RangeError: Maximum call stack size exceeded`, with the stack-memory suggestion.
+   `RangeError: Maximum call stack size exceeded`, with the stack-memory suggestion. A refusal met where a job
+   resumes an async function or an async generator at an `await`, before its frame is back on the stack, is thrown
+   into it at that `await` (`AsyncStep`, `AsyncGenResume`), so its own `try`/`catch` sees it as it sees one met inside
+   it.
 3. A deadline already passed wins: the timeout aborts the run instead.
 4. Each refusal records what its collection left. Eight refusals in a row (`MEM_STRIKES_MAX`), each leaving no less
    than the one before, end the run past every handler with `Live heap of N bytes exceeds the memory limit of M bytes`
    (`AbortKind` 3; GocciaRunner's JSON report names it `MemoryLimitError`). A collection that ends within the limit
-   resets the count (`GCLimitClearHook`).
+   resets the count (`GCLimitClearHook`) when it leaves less than the last refusal's did; the one a refused reservation
+   ran resets nothing (below).
 
 The error therefore lands at a loop head or a call rather than at the allocating expression, and an allocation-heavy
 native finishes before the refusal. Making the refusal's own error does not refuse again, and `LimitsDisarm` drops a
@@ -210,7 +225,16 @@ What the engine has instead are **explicit reservations**: before an allocation 
 engine can refuse cleanly, a native calls `HeapReserve(Bytes)`, or `ReserveHeap(Bytes)` (`Goccia.VM`), which throws the
 refusal itself. It succeeds when the bytes fit under the ceiling; otherwise it runs a full collection and tests again.
 A reservation that still does not fit is a catchable `RangeError` at once, with the same suggestion as a refusal at a
-safe point (`ThrowMemoryLimit`). The callers are `ArrayBuffer` and typed array construction (the bytes, or a resizable
+safe point (`ThrowMemoryLimit`). When its collection ended within the limit, that collection resets nothing; the
+reservation is recorded (`ReserveRefusedBytes`), and once its refusal reaches the script, through `ThrowMemoryLimit` or a
+fetch's rejected body (`NoteReserveRefusal`), it counts toward the eight as one at a safe point does. The last in that
+row ends the run at once, past every handler, with `An allocation of N bytes does not fit under the memory limit of M
+bytes`. A native that retries a smaller request and fits (a builder's halved growth) clears the record, so nothing
+counts. A request larger than the limit itself never counts and resets nothing, so a script that keeps asking for one
+runs on; one a little smaller that the engine's own baseline already leaves no room for does count. A collection that
+ends within the limit outside a reservation, such as `Goccia.gc()` in the script's `catch`, resets the count only when
+it leaves less than the last refusal's collection did
+([ADR 0210](adr/0210-a-refused-reservation-counts-toward-the-memory-limits-end.md)). The callers are `ArrayBuffer` and typed array construction (the bytes, or a resizable
 buffer's maximum), `SharedArrayBuffer` blocks (`Goccia.Atomics`), a `Response` body (`Goccia.Fetch`), the sandbox's file
 reads and search memory (`Goccia.Sandbox`), an array's elements allocated at once (`ArrayCreate`, `new Array(n)`, a
 longer `length`), a copy's result before it reads its source (`toSpliced`, `toReversed`, `toSorted`, `with`,
@@ -322,5 +346,6 @@ The gate that runs this, and when to run it, is described in [Engine README — 
 - [Engine design](engine/design.md) — values, cells, the heap and shapes
 - [Engine README](engine/README.md) — limits, reports and the gate
 - [ADR 0185](adr/0185-g2-refuses-memory-at-the-next-safe-point.md) — the memory limit's refusal at the next safe point
+- [ADR 0210](adr/0210-a-refused-reservation-counts-toward-the-memory-limits-end.md) — a refused reservation counts toward the limit's end
 - [Heap Snapshots](heap-snapshots.md) — writing what a value reaches and restoring it in a fresh engine
 - [Embedding](embedding.md) — `TGocciaEngine` and its limits
