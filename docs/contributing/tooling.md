@@ -651,10 +651,11 @@ not fail the rest of the run. A
 `TIMEOUT` is not a failure: verifying a large heap at every collection is slow,
 and the deep-chain tests under `tests/built-ins/Goccia/gc` take longest. Run it
 for any change near allocation or rooting, as part of the
-[engine gate](../engine/README.md#gate); CI does not run it. CI's one stressed run is the Engine
-workflow's i386-win32 step, `realm-setup-moves.js` with a 16 KB nursery and `--gc-verify`: i386 reads a
-call's arguments in another order than x86-64, so a root read as an argument before an allocating one goes
-stale only there ([#2311](https://github.com/frostney/GocciaScript/issues/2311)).
+[engine gate](../engine/README.md#gate); CI does not run the whole sweep. On every pull request the Engine
+workflow runs one stressed check on i386-win32, `realm-setup-moves.js` with a 16 KB nursery and `--gc-verify`,
+since the scheduled GC-stress workflow below runs on Linux x86-64 only: i386 reads a call's arguments in another
+order than x86-64, so a root read as an argument before an allocating one goes stale only there
+([#2311](https://github.com/frostney/GocciaScript/issues/2311)).
 
 Each collection under stress costs time proportional to the live heap, so a
 test that builds N objects costs time proportional to N times the heap. A test

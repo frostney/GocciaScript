@@ -498,7 +498,8 @@ with FPC `3.3.1-b9`, as the rest of CI. On Linux x86-64 three jobs build what th
 bytecode-file tests and a 1,000-case grammar fuzz campaign. `platform-build` builds GocciaTestRunner for
 macOS and Linux on aarch64, x86-64 macOS and the two Windows targets, and `platform-test` runs `tests/` on each target's own runner.
 For i386-win32 it also builds the engine and runs `scripts/engine/regress/realm-setup-moves.js` with a 16 KB nursery and
-`--gc-verify`, since i386 orders a call's arguments differently and the GC stress runs are Linux x86-64's only. Any
+`--gc-verify`, since i386 orders a call's arguments differently and the scheduled GC-stress workflow runs on Linux
+x86-64 only. Any
 failing test or test262 run fails its job. The digests, GC stress
 and the benchmarks stay with the local gate, which needs the bundles under `GOCCIA_WT_DIR` and `GOCCIA_JS_DIR`.
 
