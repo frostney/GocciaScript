@@ -325,15 +325,17 @@ function checkCap(name: string, body: string, small: Record<string, FileSpec>, l
     "const fill = () => { let count = 0; try { for (const _ of Array.from({ length: 1000 })) { held.push(new Uint8Array(1 << 20)); count++; } } catch (error) {} return count; };",
     "const first = fill();",
     "let refused = 0;",
-    "for (const _ of [1, 2, 3, 4, 5]) for (const n of sizes) { try { grep(\"x\", { glob: \"lines-\" + n + \".txt\" }); } catch (error) { refused++; } }",
+    // one pass: refusals in a row that free nothing end the run at the eighth (ADR 0210), and one leaking round is
+    // already far past the bound below
+    "for (const n of sizes) { try { grep(\"x\", { glob: \"lines-\" + n + \".txt\" }); } catch (error) { refused++; } }",
     "const second = fill();",
     "console.log(JSON.stringify({ filled: first > 0, refused: refused > 0, second }));",
   ].join("\n");
   try {
     const out = JSON.parse(runInTree({ "/readme.md": "x\n" }, body, ["--max-memory=64MiB", "--max-fs-bytes=8MiB"]).trim());
-    // A charge released without being made would let every refused round
-    // free room (about 25 MiB a round here); garbage collected on the way
-    // accounts for a few MiB at most.
+    // A charge released without being made would let the refused round
+    // free room (about 25 MiB here); garbage collected on the way accounts
+    // for a few MiB at most.
     if (!out.filled || !out.refused || out.second > 6) throw new Error(JSON.stringify(out));
     console.log("memory ledger after refusals: ok");
   } catch (error) {
