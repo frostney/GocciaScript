@@ -1701,7 +1701,7 @@ if (!canCapMemory) {
   // A length above 2**31 - 1 takes fill's sparse path, which assigns every
   // index as a property. That loop is bound only by the JS-controlled length,
   // so the deadline and the instruction budget have to reach it
-  // (the chokepoint rule in Goccia.Timeout).
+  // (PollInterrupt, docs/engine/README.md#execution-limits).
   const cases: [string, string][] = [
     ["an Array", "const a = new Array(2 ** 31 + 10);\na.fill(1);\n0;\n"],
     ["an array-like", "Array.prototype.fill.call({ length: 2 ** 40 }, 1);\n0;\n"],
@@ -1722,7 +1722,7 @@ if (!canCapMemory) {
 } else {
   // These loops used to poll only the deadline (through the per-element reads
   // or the allocations they make), so an instruction budget could not end
-  // them: the chokepoint rule in Goccia.Timeout covers every limit.
+  // them: a native loop's poll (PollInterrupt) checks every limit.
   const huge = "const a = new Array(2 ** 31 + 10);\n";
   const cases: [string, string][] = [
     ["the dense Array constructor", "const a = new Array(2 ** 28);\n0;\n"],

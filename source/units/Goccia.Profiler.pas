@@ -158,9 +158,7 @@ implementation
 uses
   SysUtils,
 
-  TimingUtils,
-
-  Goccia.ThreadPolls;
+  TimingUtils;
 
 { TGocciaProfiler }
 
@@ -193,7 +191,6 @@ var
   I: Integer;
 begin
   inherited Create;
-  GThreadPolls.ProfilingAllocations := False;
   FEnabled := False;
   FMode := [];
   for I := 0 to MAX_OPCODE_ORDINAL do

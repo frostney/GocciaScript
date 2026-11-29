@@ -412,8 +412,8 @@ await fetch('http://93.184.216.34/')
 # connect-level error.
 #
 # --timeout bounds that regression: the fetch connect timeout derives from the
-# remaining execution budget (FetchManager: RequestTimeoutMilliseconds :=
-# RemainingExecutionTimeoutMilliseconds), so a hard loader timeout caps an
+# run's remaining time (Goccia.Fetch: Request.TimeoutMilliseconds from
+# LimitRemainingMs), so a hard loader timeout caps an
 # otherwise-unbounded blocking connect to 10.255.255.1:1 if per-hop validation
 # regresses. In the passing case the hop is rejected before any connect, so the
 # timeout never fires.

@@ -7316,9 +7316,9 @@ await section("TestRunner: Vitest-compatible snapshot lifecycle...", async () =>
 });
 
 await section("TestRunner: an expired deadline inside a toThrow callable is not a thrown error...", async () => {
-  // A per-test deadline is not something the callable threw. If toThrow's
-  // generic exception arm absorbs TGocciaTimeoutError the assertion reports a
-  // pass and the deadline never unwinds to ExecuteSuite, so the run finishes
+  // A per-test deadline is not something the callable threw. If toThrow
+  // caught the deadline's abort the assertion would report a pass and the
+  // deadline would never reach the test runner, so the run would finish
   // green while having blown straight past the limit.
   const tmp = makeTmp();
   try {

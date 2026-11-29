@@ -102,11 +102,10 @@ uses
   Goccia.NativeLimits,
   Goccia.NestingLimit,
   Goccia.RegExp.UnicodeData,
-  Goccia.ThreadCleanupRegistry,
-  Goccia.Timeout;
+  Goccia.ThreadCleanupRegistry;
 
 const
-  { an engine's native work hook is charged a unit every this-plus-one PollMatcher calls }
+  { the run's limits are charged a unit of native work every this-plus-one PollMatcher calls }
   POLLS_PER_CHARGE_MASK = 255;
   { a backreference comparison polls every this many code points it compares }
   BACKREF_POLL_INTERVAL = 256;
@@ -116,20 +115,15 @@ const
 threadvar
   MatcherPolls: Cardinal;
 
-{ the matcher's checkpoint. Under an engine's native work hook (a sandbox search under the bytecode engine) a unit of
-  native work every 256 polls, with the run's limits and a cancellation checked; otherwise the interpreter's
-  deadline }
+{ the matcher's checkpoint: a unit of native work every 256 polls (CheckNativeWork), with the run's deadline, its
+  instruction budget and a host's abort checked }
 procedure PollMatcher;
 var Polls: Cardinal;
 begin
-  if NativeWorkHooked then
-  begin
-    { the threadvar read and written in statements of their own (docs/core-patterns.md) }
-    Polls := MatcherPolls + 1;
-    MatcherPolls := Polls;
-    if (Polls and POLLS_PER_CHARGE_MASK) = 0 then CheckNativeWork;
-  end
-  else CheckExecutionTimeout;
+  { the threadvar read and written in statements of their own (docs/core-patterns.md) }
+  Polls := MatcherPolls + 1;
+  MatcherPolls := Polls;
+  if (Polls and POLLS_PER_CHARGE_MASK) = 0 then CheckNativeWork;
 end;
 
 
@@ -1001,12 +995,9 @@ begin
     if StepCount > StepLimit then
       raise ERegExpRuntimeError.Create(SStepLimitExceeded);
     // Catastrophic backtracking can spin here for seconds inside a single
-    // exec/test call; poll the cooperative engine deadline periodically.
-    // The 255 mask composes with CheckExecutionTimeout's internal 1/1024
-    // throttle: the clock is read once per ~262K steps, bounding deadline
-    // overshoot to low milliseconds at typical step costs. Under an engine's
-    // native work hook, PollMatcher charges a unit every 256 polls instead:
-    // one per 64K steps here. The count runs on through the lookarounds this
+    // exec/test call; poll the run's limits periodically. The 255 mask
+    // composes with PollMatcher's own 1/256 throttle: one unit of native work
+    // per 64K steps here. The count runs on through the lookarounds this
     // call starts, so their short runs reach a poll too.
     Inc(PollSteps^);
     if PollSteps^ > DISPATCH_POLL_MASK then
@@ -1618,11 +1609,8 @@ begin
   begin
     // Unanchored scans re-run the VM at every input position; on a long
     // non-matching subject this loop runs millions of times inside one
-    // exec/test call, so poll the cooperative engine deadline here too.
-    // Deliberately unmasked: CheckExecutionTimeout's internal 1/1024 counter
-    // throttles deadlines > 16ms, and the always-check mode for <= 16ms
-    // deadlines is self-limiting (the expensive window lasts at most 16ms).
-    // PollMatcher's own 1/256 counter throttles an engine's native work hook.
+    // exec/test call, so poll the run's limits here too. Deliberately
+    // unmasked: PollMatcher's own 1/256 counter throttles it.
     PollMatcher;
     FillChar(ASlots[0], ASlotCount * SizeOf(Integer), $FF);
     if RunVM(AProgram, AInput, StartPos, ASlots, ASlotCount, AStack) then

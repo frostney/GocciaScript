@@ -10,8 +10,8 @@ uses
 type
   { Raised when an allocation would push the engine past its memory budget.
 
-    Mirrors TGocciaInstructionLimitError: a host-catchable Pascal exception,
-    distinct from anything script code can produce. That distinction is the
+    A host-catchable Pascal exception, distinct from anything script code
+    can produce. That distinction is the
     point. The budget previously surfaced only as a script-visible RangeError,
     which a host cannot tell apart from a RangeError the script threw itself —
     so "the sandbox hit its ceiling" and "the guest called new Array(-1)"
@@ -23,9 +23,9 @@ type
     handling is unchanged there.
 
     This error is raised only by the gate below, and is deliberately NOT
-    catchable from script. That matches the rest of the limit family —
-    TGocciaInstructionLimitError and TGocciaTimeoutError are likewise opaque
-    to the guest — because a resource ceiling the guest can catch is a
+    catchable from script. That matches the run's other limits — a spent
+    timeout or instruction budget is likewise opaque to the guest — because
+    a resource ceiling the guest can catch is a
     resource ceiling the guest can ignore in a loop. The gate guards paths
     that had no check at all before, so nothing that used to be catchable
     stops being catchable.
