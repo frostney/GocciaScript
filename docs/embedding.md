@@ -144,7 +144,7 @@ GocciaScript 0.15.0 removed the tree-walk interpreter and folded the executor in
 | UnhandledRejections | `FailOnUnhandledRejection` |
 | Pascal exceptions from a run | Fields of `TGocciaRunResult` ([Error Handling](#error-handling)) |
 | CaptureAbortHandle | [TGocciaEngine.CaptureAbortHandle](#aborting-a-run-from-another-thread) |
-| Engine.FetchTransport | None ([Fetch Transport](#fetch-transport)) |
+| Engine.FetchTransport | `FetchTransport` ([Fetch Transport](#fetch-transport)) |
 
 ## Engine Lifecycle & Realm Isolation
 
@@ -653,7 +653,18 @@ limits, a shared one included, without spending an instruction.
 
 ## Fetch Transport
 
-`TGocciaEngine` has no fetch transport. `fetch` (`Goccia.Fetch`) performs each request on a worker thread with the shared network client (`HTTPClient`), at most 16 of a thread's requests in flight, and checks the `net` capability on every hop before the name is looked up and again against the resolved address. A host that must keep scripts off the network leaves `net` ungranted; `fetch` then rejects with `PermissionDenied`. See [Fetch](built-ins-fetch.md).
+Without a transport, `fetch` (`Goccia.Fetch`) performs each request on a worker thread with the shared network client (`HTTPClient`), at most 16 of a thread's requests in flight, and checks the `net` capability on every hop before the name is looked up and again against the resolved address. A host that must keep scripts off the network leaves `net` ungranted; `fetch` then rejects with `PermissionDenied`. See [Fetch](built-ins-fetch.md).
+
+A host that answers requests itself, to record what a run received and replay it without the network, to route requests through its own client, or to give a test fixed answers, sets `TGocciaEngine.FetchTransport` (`IGocciaFetchTransport`, `Goccia.FetchTransport`) before the host is prepared ([ADR 0146](adr/0146-embedder-fetch-transport.md)). It belongs to the engine, as the capability set does: a sandbox `runScript` child gets none unless its host gives it one, and the next engine on a pooled thread gets only its own.
+
+- **What still happens first.** `fetch` makes every check it makes for the network: the URL parsed, the host checked against `net` by name and audited, the method `GET` or `HEAD`, an aborted signal rejecting at once, and the cap of 16 requests in flight, past which a request waits its turn ([ADR 0193](adr/0193-fetch-requests-past-the-worker-cap-wait-their-turn.md)). A request the built-in client would refuse to send (an unsupported scheme, a control character in the request target or a header) fails with that client's `TypeError` and never reaches the transport.
+- **The request.** `Fetch` is called on the engine's thread, when the request would start a worker: inside the `fetch()` call, or for a request that waited when an earlier one leaves. `TGocciaFetchTransportRequest` carries the method, the normalized URL, the headers, an empty body, the redirect mode, the milliseconds left before the run's deadline or the signal's timeout (0: neither), the resolved response ceiling and the capability set. `Fetch` must not run script or call into the engine.
+- **The answer.** `IGocciaFetchResponder.Respond` gives the final response and `Fail` a network error (`TypeError`), or with a denied scope a refusal by the capability (`PermissionDenied`). Either may be called inside `Fetch` or later from any thread; the first answer wins, and a later one returns `False`. The promise settles at the engine's next completion pump on its own thread, never inside the `fetch()` call, and the run waits for an unanswered request as for a network one, until its deadline or the request's signal ends the wait.
+- **The response rules.** A status from 200 to 599, status text that is a reason phrase, header names that are tokens, header values without NUL, CR, LF or a character past U+00FF, a final URL that is an absolute http(s) URL, and a body within the ceiling; anything else rejects with `TypeError`. Header values lose their surrounding tabs and spaces, a `HEAD` response's and a 204, 205 or 304 response's body is dropped, and `Response.url` is the final URL normalized as the built-in client's is, or the request's URL.
+- **Leaving.** A request holds its slot until it leaves the pending set: settled, aborted by its signal, or discarded when the run fails or the engine ends. An abort or a discard cancels the responder (`IsCancelled`), even when an answer was taken but not yet settled, and an answer given after that is refused. A transport that raises from `Fetch` cancels its request, which rejects with `TypeError` (`fetch failed: <message>`).
+- **Forwarding.** `FetchOverNetwork` (`Goccia.Fetch`) performs a request as a worker does, with the hop and address checks, the ceiling, the timeout and the redirect mode, and answers a responder; it blocks, so a recording transport calls it from a thread of its own and wraps the responder to record what it answers. Its hop decisions are not audited.
+
+A transport's request records the `net.fetch` name check and the `net.dispatch` that `fetch` makes before the hand-over, and no hop decisions ([Capability Audit](capability-audit.md)). `scripts/engine/fetch-transport-test.sh` exercises the contract.
 
 ## FPU Exception Mask
 

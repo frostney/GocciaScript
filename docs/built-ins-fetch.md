@@ -107,7 +107,8 @@ The capability set and the ceiling belong to one engine: embedders fix the set
 at engine construction and set `FetchMaxResponseBytes` on the engine. Each
 request carries them to the worker that performs it, so engines that share a
 thread — a sandbox `runScript` child inside its parent — neither see nor change
-each other's policy. The engine has no embedder transport; see [Embedding —
+each other's policy. An embedder can answer requests itself through the
+engine's fetch transport, after every check `fetch` makes; see [Embedding —
 Fetch Transport](embedding.md#fetch-transport).
 
 ### Threat model notes

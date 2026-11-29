@@ -11,7 +11,14 @@ unit Goccia.Fetch;
   engine's as a running one is: its storage counts against the memory limit, its signal's deadline runs from the
   call, the run waits for it, and an abort or an aborted run drops it before it starts. A running request that is
   aborted, dropped or detached has its worker's network cancellation cancelled: the worker stops waiting on its
-  socket within one poll (NETWORK_CANCELLATION_POLL_MILLISECONDS), closes it and finishes, and its slot frees. }
+  socket within one poll (NETWORK_CANCELLATION_POLL_MILLISECONDS), closes it and finishes, and its slot frees.
+
+  An engine with a fetch transport (Goccia.FetchTransport, ADR 0146) hands each request to it in place of a worker,
+  when the request would start one: after every check above, in the same order and under the same cap. The answer
+  comes through the request's exchange, its IGocciaFetchResponder, from any thread, and joins the workers' finished
+  requests, so it settles at the next pump as theirs do. A transport's request holds its slot until it leaves the
+  pending set: settled, aborted or discarded. FetchOverNetwork performs a request as a worker does, for a transport
+  that forwards it. }
 {$mode delphiunicode}{$H+}
 {$I Goccia.Checks.inc}
 {$MINFPCONSTPREC 64}
@@ -20,10 +27,12 @@ unit Goccia.Fetch;
 interface
 
 uses
-  Goccia.Capabilities, Goccia.Core;
+  Goccia.Capabilities, Goccia.Core, Goccia.FetchTransport;
 
-{ the engine's net capability set and response-body ceiling (0: the default), before its host is installed }
-procedure SetFetchPolicy(const Caps: TGocciaCapabilities; MaxResponseBytes: Integer);
+{ the engine's net capability set, response-body ceiling (0: the default) and fetch transport (nil: none, every
+  request goes to the network), before its host is installed }
+procedure SetFetchPolicy(const Caps: TGocciaCapabilities; MaxResponseBytes: Integer;
+  const Transport: IGocciaFetchTransport = nil);
 { fetchCheck, fetchStart, fetchCancel and fetchRegister on the host's natives object N }
 procedure DefineFetchNatives(N: TValue);
 { whether a request of this engine is in flight }
@@ -41,6 +50,12 @@ procedure DiscardFetches;
 function FetchPump(Block: Boolean; Until_: QWord = 0): Boolean;
 { the engine is torn down: its requests in flight are detached, their answers dropped }
 procedure FetchDone;
+{ performs ARequest over the network as fetch() does with no transport (the net capability checked on every redirect
+  hop and against every resolved address, the redirect mode, the ceiling, the timeout) and answers AResponder with
+  the result. Blocking: a transport that forwards to the network, to record what it answers say, calls it from a
+  thread of its own. The hop decisions it makes are not audited. Its answer passes the responder's rules, which a
+  conforming server's response meets unchanged }
+procedure FetchOverNetwork(const ARequest: TGocciaFetchTransportRequest; const AResponder: IGocciaFetchResponder);
 
 implementation
 
@@ -58,6 +73,17 @@ const
   { how soon the pump observes a waiting request's signal again when observing it did not abort it yet: the host's
     tick and the signal's clock can differ by a tick }
   SIGNAL_RECHECK_MS = 10;
+  { what a transport's answer must meet, as a network response does (WHATWG Fetch) }
+  TRANSPORT_INVALID_STATUS = 'fetch transport answered an invalid status: %d';
+  TRANSPORT_INVALID_HEADER = 'fetch transport answered an invalid header';
+  TRANSPORT_INVALID_STATUS_TEXT = 'fetch transport answered an invalid status text';
+  TRANSPORT_INVALID_URL = 'fetch transport answered an invalid URL';
+  { the built-in client's wording, so a transport's oversized answer reads as the network's does }
+  RESPONSE_BODY_LIMIT = 'HTTP response body exceeds %d byte limit';
+  { an exchange's answer: none yet, taken, or refused for good (cancelled) }
+  EXCHANGE_OPEN = 0;
+  EXCHANGE_ANSWERED = 1;
+  EXCHANGE_CLOSED = 2;
 
 type
   THop = record
@@ -108,10 +134,54 @@ type
     procedure Release;
   end;
 
-  { a request of this thread: running on its worker, or waiting for one (Worker nil), in the order of the calls }
+  { a request the engine's transport answers: its responder, which the transport may call from any thread. An answer
+    is checked, copied, and posted to the owner's finished requests, where the pump settles it as a worker's. The
+    engine's entry holds one reference (Hold, Drop), the finished list another while it lists the exchange, and the
+    transport what it keeps; the exchange keeps its owner, so an answer that arrives after the engine is gone is
+    dropped, not delivered to freed state }
+  TFetchExchange = class(TInterfacedObject, IGocciaFetchResponder)
+  private
+    { EXCHANGE_OPEN, EXCHANGE_ANSWERED or EXCHANGE_CLOSED: the first answer takes it }
+    FState: LongInt;
+    { 1 once the script will not see an answer (IsCancelled) }
+    FCancelled: LongInt;
+    function Claim: Boolean;
+    { under the owner's lock: the answer recorded and listed unless the request is cancelled or its engine gone }
+    procedure Post(AOk: Boolean; const AResponse: THTTPResponse; const AError, AScope: string);
+  public
+    Owner: TFetchOwner;
+    Id: Integer;
+    URL: string;
+    IsHead: Boolean;
+    MaxBytes: Integer;
+    { set under Owner.Lock, on the engine's thread: the script stopped waiting (an abort or a discard), so the exchange
+      is not listed again }
+    Dropped: Boolean;
+    { the answer, written under Owner.Lock before the exchange is listed }
+    Ok: Boolean;
+    Response: THTTPResponse;
+    ErrorMessage, DeniedScope: string;
+    constructor Create(AOwner: TFetchOwner; AId: Integer; const AURL: string; AIsHead: Boolean; AMaxBytes: Integer);
+    destructor Destroy; override;
+    procedure Hold;
+    procedure Drop;
+    { the engine's: no answer is taken any more, and IsCancelled turns true }
+    procedure Cancel;
+    { the engine's, when the transport's Fetch raised: the request is cancelled and fails with AError, listed in place
+      of anything the transport answered }
+    procedure FailRaised(const AError: string);
+    function Respond(const AResponse: THTTPResponse): Boolean;
+    function Fail(const AMessage: string; const ADeniedScope: string = ''): Boolean;
+    function IsCancelled: Boolean;
+  end;
+
+  { a request of this thread: running on its worker or with the transport, or waiting for one (Worker and Exchange
+    nil), in the order of the calls }
   TPendingFetch = record
     Id: Integer;
     Worker: TFetchWorker;
+    { the transport's exchange, with the entry's reference to it (nil: none) }
+    Exchange: TFetchExchange;
     { the request, kept for its worker until it starts }
     URL, Method: string;
     Headers: THTTPHeaders;
@@ -136,6 +206,8 @@ type
 threadvar
   Caps: TGocciaCapabilities;
   MaxResponseBytes: Integer;
+  { the engine's fetch transport (nil: none) }
+  Transport: IGocciaFetchTransport;
   Owner: TFetchOwner;
   Pendings: array of TPendingFetch;
   NextId: Integer;
@@ -198,34 +270,49 @@ begin
   Hops[N].Reason := AReason;
 end;
 
+{ one request over the network with the built-in client: the response, or the network error (and the scope the
+  host check refused) }
+procedure PerformRequest(const AURL, AMethod: string; const AHeaders: THTTPHeaders; ARedirect: THTTPRedirectMode;
+  ATimeoutMs, AMaxBytes: Integer; AHostCheck: THTTPHostCheck; ACancellation: TNetworkCancellation; out AOk: Boolean;
+  out AResponse: THTTPResponse; out AError, AScope: string);
+var Policy: THTTPRequestPolicy;
+begin
+  AOk := False;
+  AResponse := Default(THTTPResponse);
+  AError := '';
+  AScope := '';
+  Policy := DefaultHTTPPolicy;
+  Policy.MaxResponseBytes := AMaxBytes;
+  Policy.HostCheck := AHostCheck;
+  Policy.RedirectMode := ARedirect;
+  Policy.Cancellation := ACancellation;
+  try
+    if AMethod = 'HEAD' then AResponse := HTTPHead(AURL, AHeaders, nil, ATimeoutMs, Policy)
+    else AResponse := HTTPGet(AURL, AHeaders, nil, ATimeoutMs, Policy);
+    AOk := True;
+  except
+    on E: EHTTPDestinationDenied do
+    begin
+      AError := E.Message;
+      AScope := E.Scope;
+    end;
+    on E: EHTTPError do AError := E.Message;
+    on E: Exception do
+    begin
+      if IsEngineFault(E) then AbortOnEngineFault('<fetch>', E);
+      AError := 'fetch failed: ' + E.Message;
+    end;
+  end;
+end;
+
 procedure TFetchWorker.Execute;
-var Policy: THTTPRequestPolicy; O: TFetchOwner;
+var O: TFetchOwner;
 begin
   { a fault anywhere in the thread's body, its teardown included, stops the process: escaping Execute it would
     end the thread silently in FatalException (ADR 0201) }
   try
-    Policy := DefaultHTTPPolicy;
-    Policy.MaxResponseBytes := MaxBytes;
-    Policy.HostCheck := CheckDestination;
-    Policy.RedirectMode := Redirect;
-    Policy.Cancellation := Cancellation;
-    try
-      if Method = 'HEAD' then Response := HTTPHead(URL, Headers, nil, TimeoutMs, Policy)
-      else Response := HTTPGet(URL, Headers, nil, TimeoutMs, Policy);
-      Ok := True;
-    except
-      on E: EHTTPDestinationDenied do
-      begin
-        ErrorMessage := E.Message;
-        DeniedScope := E.Scope;
-      end;
-      on E: EHTTPError do ErrorMessage := E.Message;
-      on E: Exception do
-      begin
-        if IsEngineFault(E) then AbortOnEngineFault('<fetch>', E);
-        ErrorMessage := 'fetch failed: ' + E.Message;
-      end;
-    end;
+    PerformRequest(URL, Method, Headers, Redirect, TimeoutMs, MaxBytes, CheckDestination, Cancellation, Ok, Response,
+      ErrorMessage, DeniedScope);
     O := Owner;
     EnterCriticalSection(O.Lock);
     try
@@ -261,11 +348,280 @@ begin
   Cancellation.Cancel;
 end;
 
+{ ---------------- the transport's answers ---------------- }
+
+{ RFC 9110 §5.6.2: token = 1*tchar }
+function IsHTTPToken(const AText: string): Boolean;
+var I: Integer;
+begin
+  if AText = '' then Exit(False);
+  for I := 1 to Length(AText) do
+    case AText[I] of
+      'a'..'z', 'A'..'Z', '0'..'9', '!', '#', '$', '%', '&', '''', '*', '+', '-', '.', '^', '_', '`', '|', '~': ;
+    else
+      Exit(False);
+    end;
+  Result := True;
+end;
+
+{ WHATWG Fetch: a header value is a byte sequence with no NUL, CR or LF; a character past U+00FF stands for no byte }
+function HasForbiddenValueCharacter(const AText: string): Boolean;
+var I: Integer;
+begin
+  for I := 1 to Length(AText) do
+    if (AText[I] = #0) or (AText[I] = #10) or (AText[I] = #13) or (AText[I] > #$00FF) then Exit(True);
+  Result := False;
+end;
+
+{ RFC 9110's reason-phrase, *( HTAB / SP / VCHAR / obs-text ), as bytes: U+0080 to U+00FF stand for obs-text }
+function IsReasonPhrase(const AText: string): Boolean;
+var I: Integer;
+begin
+  for I := 1 to Length(AText) do
+    if ((AText[I] < ' ') and (AText[I] <> #9)) or (AText[I] = #127) or (AText[I] > #$00FF) then Exit(False);
+  Result := True;
+end;
+
+{ WHATWG Fetch, normalize a header value: its leading and trailing tabs and spaces removed (CR and LF are refused) }
+function NormalizeHeaderValue(const AValue: string): string;
+var First, Last: Integer;
+begin
+  First := 1;
+  Last := Length(AValue);
+  while (First <= Last) and ((AValue[First] = #9) or (AValue[First] = ' ')) do Inc(First);
+  while (Last >= First) and ((AValue[Last] = #9) or (AValue[Last] = ' ')) do Dec(Last);
+  Result := Copy(AValue, First, Last - First + 1);
+end;
+
+{ WHATWG Fetch: the null body statuses a response in 200..599 can have }
+function IsNullBodyStatus(AStatus: Integer): Boolean;
+begin
+  Result := (AStatus = 204) or (AStatus = 205) or (AStatus = 304);
+end;
+
+{ a final URL the built-in client could have reported: an absolute http(s) URL its parser accepts }
+function IsClientResponseURL(const AURL: string): Boolean;
+begin
+  try
+    ParseHTTPURL(AURL);
+    Result := True;
+  except
+    on EHTTPError do Result := False;
+  end;
+end;
+
+{ why the engine refuses a transport's response, or '' when it takes it }
+function TransportResponseError(const AResponse: THTTPResponse; AIsHead: Boolean; AMaxBytes: Integer): string;
+var I: Integer;
+begin
+  Result := '';
+  if (AResponse.StatusCode < 200) or (AResponse.StatusCode > 599) then
+    Exit(Format(TRANSPORT_INVALID_STATUS, [AResponse.StatusCode]));
+  if not IsReasonPhrase(AResponse.StatusText) then Exit(TRANSPORT_INVALID_STATUS_TEXT);
+  for I := 0 to High(AResponse.Headers) do
+    if not IsHTTPToken(AResponse.Headers[I].Name) or HasForbiddenValueCharacter(AResponse.Headers[I].Value) then
+      Exit(TRANSPORT_INVALID_HEADER);
+  if (AResponse.FinalURL <> '') and not IsClientResponseURL(AResponse.FinalURL) then Exit(TRANSPORT_INVALID_URL);
+  { a body the response does not keep is not held to the ceiling }
+  if not AIsHead and not IsNullBodyStatus(AResponse.StatusCode) and (Length(AResponse.Body) > AMaxBytes) then
+    Exit(Format(RESPONSE_BODY_LIMIT, [AMaxBytes]));
+end;
+
+{ why the built-in client would refuse to send the request (an unsupported scheme, a malformed URL, a control
+  character in the request target or a header), in its words, or '' when it would send it }
+function RequestRefusal(const AURL: string; const AHeaders: THTTPHeaders): string;
+var Parsed: THTTPParsedURL;
+begin
+  Result := '';
+  try
+    Parsed := ParseHTTPURL(AURL);
+    ValidateHTTPRequestText(Parsed.Path, 'request target', False);
+    ValidateHTTPRequestHeaders(AHeaders);
+  except
+    on E: EHTTPError do Result := E.Message;
+  end;
+end;
+
+constructor TFetchExchange.Create(AOwner: TFetchOwner; AId: Integer; const AURL: string; AIsHead: Boolean;
+  AMaxBytes: Integer);
+begin
+  inherited Create;
+  Owner := AOwner;
+  InterlockedIncrement(Owner.Refs);
+  Id := AId;
+  URL := AURL;
+  IsHead := AIsHead;
+  MaxBytes := AMaxBytes;
+  FState := EXCHANGE_OPEN;
+  FCancelled := 0;
+end;
+
+destructor TFetchExchange.Destroy;
+begin
+  if Owner <> nil then Owner.Release;
+  inherited Destroy;
+end;
+
+procedure TFetchExchange.Hold;
+begin
+  _AddRef;
+end;
+
+procedure TFetchExchange.Drop;
+begin
+  _Release;
+end;
+
+function TFetchExchange.Claim: Boolean;
+begin
+  Result := InterlockedCompareExchange(FState, EXCHANGE_ANSWERED, EXCHANGE_OPEN) = EXCHANGE_OPEN;
+end;
+
+procedure TFetchExchange.Cancel;
+begin
+  { closed first, so a transport that reads IsCancelled as true can never still have an answer taken }
+  InterlockedCompareExchange(FState, EXCHANGE_CLOSED, EXCHANGE_OPEN);
+  InterlockedExchange(FCancelled, 1);
+end;
+
+function TFetchExchange.IsCancelled: Boolean;
+begin
+  Result := InterlockedCompareExchange(FCancelled, 0, 0) <> 0;
+end;
+
+procedure TFetchExchange.Post(AOk: Boolean; const AResponse: THTTPResponse; const AError, AScope: string);
+var Listed: Boolean;
+begin
+  Listed := False;
+  EnterCriticalSection(Owner.Lock);
+  try
+    { an answer taken just before an abort, a discard or the engine's end is not listed once that is visible }
+    if not Owner.Detached and not Dropped and not IsCancelled then
+    begin
+      Ok := AOk;
+      Response := AResponse;
+      ErrorMessage := AError;
+      DeniedScope := AScope;
+      Hold;
+      Owner.Done.Add(Self);
+      Listed := True;
+    end;
+  finally
+    LeaveCriticalSection(Owner.Lock);
+  end;
+  if Listed then RTLEventSetEvent(Owner.Wake);
+end;
+
+procedure TFetchExchange.FailRaised(const AError: string);
+var I: Integer;
+begin
+  Cancel;
+  EnterCriticalSection(Owner.Lock);
+  try
+    I := Owner.Done.IndexOf(Self);
+    Ok := False;
+    Response := Default(THTTPResponse);
+    ErrorMessage := AError;
+    DeniedScope := '';
+    { the list's reference, which an answer the transport gave first already holds }
+    if I < 0 then
+    begin
+      Hold;
+      Owner.Done.Add(Self);
+    end;
+  finally
+    LeaveCriticalSection(Owner.Lock);
+  end;
+  RTLEventSetEvent(Owner.Wake);
+end;
+
+function TFetchExchange.Respond(const AResponse: THTTPResponse): Boolean;
+var R: THTTPResponse; Err: string; I: Integer;
+begin
+  Result := Claim;
+  if not Result then Exit;
+  Err := TransportResponseError(AResponse, IsHead, MaxBytes);
+  R := Default(THTTPResponse);
+  if Err = '' then
+  begin
+    R.StatusCode := AResponse.StatusCode;
+    R.StatusText := AResponse.StatusText;
+    { copies of its own: a dynamic array is shared, not copied on write, and the transport may go on using its own on
+      another thread }
+    R.Headers := Copy(AResponse.Headers);
+    for I := 0 to High(R.Headers) do R.Headers[I].Value := NormalizeHeaderValue(R.Headers[I].Value);
+    { WHATWG Fetch, HTTP-network fetch: a HEAD response and a null body status's have a null body, whatever the
+      transport gave }
+    if IsHead or IsNullBodyStatus(AResponse.StatusCode) then R.Body := nil else R.Body := Copy(AResponse.Body);
+    { Response.url reads as from the built-in client: its final URL normalized, or the request's }
+    if AResponse.FinalURL = '' then R.FinalURL := URL else R.FinalURL := NormalizeHTTPRequestURL(AResponse.FinalURL);
+    R.Redirected := AResponse.Redirected;
+  end;
+  Post(Err = '', R, Err, '');
+end;
+
+function TFetchExchange.Fail(const AMessage: string; const ADeniedScope: string): Boolean;
+begin
+  Result := Claim;
+  if not Result then Exit;
+  Post(False, Default(THTTPResponse), AMessage, ADeniedScope);
+end;
+
+{ ---------------- FetchOverNetwork ---------------- }
+
+type
+  { the net rules a forwarded request's hops are held to, a worker's (TFetchWorker.CheckDestination), unaudited }
+  TNetworkHopCheck = class
+  public
+    Caps: TGocciaCapabilities;
+    function CheckDestination(const AHost: string; const APort: Integer; const AResolvedAddress: string;
+      out AReason: string): Boolean;
+  end;
+
+function TNetworkHopCheck.CheckDestination(const AHost: string; const APort: Integer; const AResolvedAddress: string;
+  out AReason: string): Boolean;
+begin
+  if AResolvedAddress = '' then
+  begin
+    Result := Caps.AllowsNetHost(AHost, APort);
+    if Result then AReason := 'redirect target is allowed by the net capability'
+    else AReason := 'redirect target is not allowed by the net capability';
+  end
+  else
+  begin
+    Result := Caps.AllowsNetAddress(AHost, APort, AResolvedAddress);
+    if Result then AReason := 'resolved to ' + AResolvedAddress + ', which the net capability allows'
+    else AReason := 'resolved to ' + AResolvedAddress +
+      ', a private or denied address the net capability does not allow';
+  end;
+end;
+
+procedure FetchOverNetwork(const ARequest: TGocciaFetchTransportRequest; const AResponder: IGocciaFetchResponder);
+var Check: TNetworkHopCheck; Ok: Boolean; Response: THTTPResponse; Error, Scope: string; Timeout, MaxBytes: Integer;
+begin
+  { the slack a worker's socket has: the engine's own deadline ends the request first }
+  Timeout := ARequest.TimeoutMilliseconds;
+  if Timeout > 0 then Timeout := Integer(Min(Int64(Timeout) + FETCH_DEADLINE_SLACK_MS, High(Integer)));
+  MaxBytes := ARequest.MaxResponseBytes;
+  if MaxBytes <= 0 then MaxBytes := DEFAULT_MAX_RESPONSE_BODY_BYTES;
+  Check := TNetworkHopCheck.Create;
+  try
+    Check.Caps := ARequest.Capabilities;
+    PerformRequest(ARequest.URL, ARequest.Method, ARequest.Headers, ARequest.Redirect, Timeout, MaxBytes,
+      Check.CheckDestination, nil, Ok, Response, Error, Scope);
+  finally
+    Check.Free;
+  end;
+  if Ok then AResponder.Respond(Response) else AResponder.Fail(Error, Scope);
+end;
+
 { ---------------- the policy and the checks ---------------- }
 
-procedure SetFetchPolicy(const Caps: TGocciaCapabilities; MaxResponseBytes: Integer);
+procedure SetFetchPolicy(const Caps: TGocciaCapabilities; MaxResponseBytes: Integer;
+  const Transport: IGocciaFetchTransport);
 begin
   Goccia.Fetch.Caps := Caps;
+  Goccia.Fetch.Transport := Transport;
   if MaxResponseBytes > 0 then Goccia.Fetch.MaxResponseBytes := MaxResponseBytes
   else Goccia.Fetch.MaxResponseBytes := DEFAULT_MAX_RESPONSE_BODY_BYTES;
 end;
@@ -352,8 +708,12 @@ begin
     try
       Keep := TList.Create;
       try
+        { an exchange is never listed cancelled: an abort takes it off the list }
         for I := 0 to Owner.Done.Count - 1 do
-          if TFetchWorker(Owner.Done[I]).Cancelled then Free_.Add(Owner.Done[I]) else Keep.Add(Owner.Done[I]);
+          if (TObject(Owner.Done[I]) is TFetchWorker) and TFetchWorker(Owner.Done[I]).Cancelled then
+            Free_.Add(Owner.Done[I])
+          else
+            Keep.Add(Owner.Done[I]);
         Owner.Done.Assign(Keep);
       finally
         Keep.Free;
@@ -374,13 +734,65 @@ begin
   end;
 end;
 
-{ the number of entries with a worker, finished or not: the slots taken }
+{ whether entry P has started: on its worker, or with the transport }
+function Started(const P: TPendingFetch): Boolean; inline;
+begin
+  Result := (P.Worker <> nil) or (P.Exchange <> nil);
+end;
+
+{ the number of entries that started, finished or not: the slots taken }
 function RunningCount: Integer;
 var I: Integer;
 begin
   Result := 0;
   for I := 0 to High(Pendings) do
-    if Pendings[I].Worker <> nil then Inc(Result);
+    if Started(Pendings[I]) then Inc(Result);
+end;
+
+{ the waiting request P handed to the engine's transport ATransport, with an exchange for its answer: the time left
+  before the run's deadline or the signal's, whichever is sooner. A request the built-in client would refuse to send
+  fails with its error without reaching the transport; a transport that raises cancels the request, which fails with
+  that error }
+procedure StartExchange(var P: TPendingFetch; const ATransport: IGocciaFetchTransport);
+var X: TFetchExchange; Request: TGocciaFetchTransportRequest; Timeout, SignalMs: Int64; Now_: QWord;
+  Refusal: string;
+begin
+  Timeout := LimitRemainingMs;
+  if P.SignalDeadline <> 0 then
+  begin
+    { the entry's deadline is a tick past the signal's own (Fetch_Start) }
+    Now_ := GetTickCount64;
+    if P.SignalDeadline > Now_ + 1 then SignalMs := P.SignalDeadline - Now_ - 1 else SignalMs := 0;
+    if (Timeout <= 0) or (SignalMs < Timeout) then Timeout := Max(SignalMs, 1);
+  end;
+  X := TFetchExchange.Create(Owner, P.Id, P.URL, P.Method = 'HEAD', MaxResponseBytes);
+  { the entry's reference }
+  X.Hold;
+  P.Exchange := X;
+  Request.Method := P.Method;
+  Request.URL := P.URL;
+  Request.Headers := P.Headers;
+  Request.Body := nil;
+  Request.Redirect := P.Redirect;
+  Request.TimeoutMilliseconds := Integer(Min(Max(Timeout, 0), High(Integer)));
+  Request.MaxResponseBytes := MaxResponseBytes;
+  Request.Capabilities := Caps;
+  P.Headers := nil;
+  Refusal := RequestRefusal(Request.URL, Request.Headers);
+  if Refusal <> '' then
+  begin
+    X.Fail(Refusal);
+    Exit;
+  end;
+  try
+    ATransport.Fetch(Request, X);
+  except
+    on E: Exception do
+    begin
+      if IsEngineFault(E) then AbortOnEngineFault('<fetch transport>', E);
+      X.FailRaised('fetch failed: ' + E.Message);
+    end;
+  end;
 end;
 
 { the waiting request P handed to a worker. Its socket's timeout runs past the run's deadline, or past the signal's.
@@ -390,8 +802,14 @@ end;
   so on a loaded runner the script then catches a TypeError instead. The slack keeps each deadline first. Both are
   read when the request starts: the time it waited for a slot is already off them }
 procedure StartWorker(var P: TPendingFetch);
-var W: TFetchWorker; Timeout, SignalMs: Int64; Now_: QWord;
+var W: TFetchWorker; Timeout, SignalMs: Int64; Now_: QWord; T: IGocciaFetchTransport;
 begin
+  T := Transport;
+  if T <> nil then
+  begin
+    StartExchange(P, T);
+    Exit;
+  end;
   Timeout := LimitRemainingMs;
   if Timeout > 0 then Timeout := Timeout + FETCH_DEADLINE_SLACK_MS;
   if P.SignalDeadline <> 0 then
@@ -439,7 +857,7 @@ begin
   for I := 0 to High(Pendings) do
   begin
     if Running >= MAX_FETCH_WORKERS then Exit;
-    if (Pendings[I].Worker = nil) and ((Pendings[I].SignalDeadline = 0) or (Pendings[I].SignalDeadline > Now_)) then
+    if not Started(Pendings[I]) and ((Pendings[I].SignalDeadline = 0) or (Pendings[I].SignalDeadline > Now_)) then
     begin
       StartWorker(Pendings[I]);
       Inc(Running);
@@ -508,6 +926,7 @@ begin
   SetLength(Pendings, N + 1);
   Pendings[N].Id := Id;
   Pendings[N].Worker := nil;
+  Pendings[N].Exchange := nil;
   Pendings[N].URL := URL;
   Pendings[N].Method := Method;
   Pendings[N].Headers := Headers;
@@ -538,6 +957,8 @@ procedure RemovePending(I: Integer);
 var J: Integer;
 begin
   Charge.Release(Pendings[I].Bytes);
+  { the entry's reference to its exchange: the finished list and the transport hold their own }
+  if Pendings[I].Exchange <> nil then Pendings[I].Exchange.Drop;
   for J := I to High(Pendings) - 1 do Pendings[J] := Pendings[J + 1];
   SetLength(Pendings, Length(Pendings) - 1);
 end;
@@ -545,8 +966,26 @@ end;
 { the script stopped waiting for entry I: a waiting request is dropped before it starts, and a running one's answer
   will be }
 procedure CancelRequest(I: Integer);
-var Request: ^TPendingFetch;
+var Request: ^TPendingFetch; X: TFetchExchange; K: Integer;
 begin
+  X := Pendings[I].Exchange;
+  if X <> nil then
+  begin
+    { the transport sees IsCancelled, an answer it gives later is refused, and one it gave is taken off the list:
+      the entry leaves the pending set now, and its slot with it }
+    X.Cancel;
+    EnterCriticalSection(Owner.Lock);
+    try
+      X.Dropped := True;
+      K := Owner.Done.IndexOf(X);
+      if K >= 0 then Owner.Done.Delete(K);
+    finally
+      LeaveCriticalSection(Owner.Lock);
+    end;
+    if K >= 0 then X.Drop;
+    RemovePending(I);
+    Exit;
+  end;
   if Pendings[I].Worker = nil then
   begin
     RemovePending(I);
@@ -648,35 +1087,37 @@ begin
   PopRoots(TempTop - Base);
 end;
 
-{ a finished request's answer for the script, with the hop decisions it made audited at its fetch() call }
-function SettleWorker(W: TFetchWorker; const P: TPendingFetch): Boolean;
+{ a finished request's answer for the script (a worker's or the transport's), with the hop decisions it made audited
+  at its fetch() call }
+function SettleAnswer(AOk: Boolean; const AResponse: THTTPResponse; const AError, AScope: string;
+  const AHops: array of THop; const P: TPendingFetch): Boolean;
 var I, Base: Integer; B: PObj; HasBody: Boolean; Len: Int64; E, Pair: TValue; URL: string;
 begin
-  for I := 0 to High(W.Hops) do
+  for I := 0 to High(AHops) do
   begin
     SetAuditSite(P.Site, P.Line, P.Column);
     try
-      if not AuditDecision(akNetFetch, W.Hops[I].Allowed, W.Hops[I].Host, W.Hops[I].Reason) then Exit(False);
+      if not AuditDecision(akNetFetch, AHops[I].Allowed, AHops[I].Host, AHops[I].Reason) then Exit(False);
     finally
       ClearAuditSite;
     end;
   end;
   Base := TempTop;
   try
-    if not W.Ok then
+    if not AOk then
     begin
-      if W.DeniedScope <> '' then
+      if AScope <> '' then
       begin
-        if not NewPermissionDenied('net', W.DeniedScope, '', E) then Exit(False);
+        if not NewPermissionDenied('net', AScope, '', E) then Exit(False);
       end
       else
-        E := MakeError(TypeErrorProto, W.ErrorMessage);
+        E := MakeError(TypeErrorProto, AError);
       PushRoot(E);
       Exit(Settle([MkInt(P.Id), MkInt(1), RootAt(TempTop - 1)]));
     end;
     { a HEAD response, and a 204, 205 or 304, has no body; the body's bytes count against the memory limit }
-    HasBody := (W.Method <> 'HEAD') and not (W.Response.StatusCode in [204, 205, 304]);
-    Len := Length(W.Response.Body);
+    HasBody := (P.Method <> 'HEAD') and not (AResponse.StatusCode in [204, 205, 304]);
+    Len := Length(AResponse.Body);
     if HasBody and not HeapReserve(Len) then
     begin
       PushRoot(MakeError(RangeErrorProto,
@@ -685,14 +1126,14 @@ begin
       SetErrorHostSuggestion(RootAt(TempTop - 1), SSuggestMemoryLimitExceeded);
       Exit(Settle([MkInt(P.Id), MkInt(1), RootAt(TempTop - 1)]));
     end;
-    PushRoot(MkPtr(NewArray(0, Length(W.Response.Headers))));
-    for I := 0 to High(W.Response.Headers) do
+    PushRoot(MkPtr(NewArray(0, Length(AResponse.Headers))));
+    for I := 0 to High(AResponse.Headers) do
     begin
       PushRoot(MkPtr(NewArray(0, 2)));
-      PushRoot(StrFromUnicode(W.Response.Headers[I].Name));
+      PushRoot(StrFromUnicode(AResponse.Headers[I].Name));
       DefineElemRaw(RootAt(TempTop - 2), 0, RootAt(TempTop - 1));
       PopRoots(1);
-      PushRoot(StrFromUnicode(W.Response.Headers[I].Value));
+      PushRoot(StrFromUnicode(AResponse.Headers[I].Value));
       DefineElemRaw(RootAt(TempTop - 2), 1, RootAt(TempTop - 1));
       PopRoots(1);
       Pair := RootAt(TempTop - 1);
@@ -704,26 +1145,27 @@ begin
       // the realm's intrinsic prototype, never what a script assigned to the global (this buffer is the one
       // arrayBuffer() hands over), read without running a getter
       B := NewArrayBuffer(Len, RealmArrayBufferProto);
-      if Len > 0 then Move(W.Response.Body[0], BufferData(B)^, Len);
+      if Len > 0 then Move(AResponse.Body[0], BufferData(B)^, Len);
       PushRoot(MkPtr(B));
     end
     else
       PushRoot(VNull);
-    URL := W.Response.FinalURL;
-    if URL = '' then URL := W.URL;
+    URL := AResponse.FinalURL;
+    if URL = '' then URL := P.URL;
     { every value rooted before the next allocation: a collection inside StrFromUnicode moves what it reaches, so
       the arguments are read from the root slots only after the last of them is made }
-    PushRoot(StrFromUnicode(W.Response.StatusText));
+    PushRoot(StrFromUnicode(AResponse.StatusText));
     PushRoot(StrFromUnicode(URL));
-    Result := Settle([MkInt(P.Id), MkInt(0), MkInt(W.Response.StatusCode), RootAt(TempTop - 2),
-      RootAt(TempTop - 4), RootAt(TempTop - 3), RootAt(TempTop - 1), MkBool(W.Response.Redirected)]);
+    Result := Settle([MkInt(P.Id), MkInt(0), MkInt(AResponse.StatusCode), RootAt(TempTop - 2),
+      RootAt(TempTop - 4), RootAt(TempTop - 3), RootAt(TempTop - 1), MkBool(AResponse.Redirected)]);
   finally
     PopRoots(TempTop - Base);
   end;
 end;
 
 function FetchPump(Block: Boolean; Until_: QWord): Boolean;
-var Taken: TList; I, K, Waits: Integer; W: TFetchWorker; P: TPendingFetch; Now_, Earliest: QWord; Slice: Cardinal;
+var Taken: TList; I, K, Waits: Integer; W: TFetchWorker; X: TFetchExchange; P: TPendingFetch; Now_, Earliest: QWord;
+  Slice: Cardinal;
 begin
   Result := True;
   if Owner = nil then Exit;
@@ -773,6 +1215,27 @@ begin
   try
     for I := 0 to Taken.Count - 1 do
     begin
+      if TObject(Taken[I]) is TFetchExchange then
+      begin
+        { the transport's answer: the list's reference is released once it settled }
+        X := TFetchExchange(Taken[I]);
+        Taken[I] := nil;
+        K := PendingIndex(X.Id);
+        if X.Dropped or (K < 0) then
+        begin
+          X.Drop;
+          Continue;
+        end;
+        P := Pendings[K];
+        RemovePending(K);
+        try
+          if not SettleAnswer(X.Ok, X.Response, X.ErrorMessage, X.DeniedScope, [], P) then Result := False;
+        finally
+          X.Drop;
+        end;
+        if not Result then Break;
+        Continue;
+      end;
       W := TFetchWorker(Taken[I]);
       Taken[I] := nil;
       W.WaitFor;
@@ -787,7 +1250,7 @@ begin
       P := Pendings[K];
       RemovePending(K);
       try
-        if not SettleWorker(W, P) then Result := False;
+        if not SettleAnswer(W.Ok, W.Response, W.ErrorMessage, W.DeniedScope, W.Hops, P) then Result := False;
       finally
         W.Free;
       end;
@@ -810,26 +1273,41 @@ begin
 end;
 
 procedure FetchDone;
-var I: Integer; W: TFetchWorker;
+var I: Integer; W: TFetchWorker; Listed: TList;
 begin
   SettleFn := VUndefined;
   PendingCompletions := VUndefined;
+  { the transport goes with its engine: a pooled thread's next engine installs its own }
+  Transport := nil;
   if Owner = nil then Exit;
-  EnterCriticalSection(Owner.Lock);
+  Listed := TList.Create;
   try
-    Owner.Detached := True;
-    for I := 0 to High(Pendings) do
-      if Pendings[I].Worker <> nil then Pendings[I].Worker.Cancel;
-    for I := 0 to Owner.Done.Count - 1 do
-    begin
-      W := TFetchWorker(Owner.Done[I]);
-      W.WaitFor;
-      W.Free;
+    EnterCriticalSection(Owner.Lock);
+    try
+      Owner.Detached := True;
+      for I := 0 to High(Pendings) do
+        if Pendings[I].Worker <> nil then Pendings[I].Worker.Cancel
+        else if Pendings[I].Exchange <> nil then Pendings[I].Exchange.Cancel;
+      for I := 0 to Owner.Done.Count - 1 do
+        if TObject(Owner.Done[I]) is TFetchExchange then Listed.Add(Owner.Done[I])
+        else
+        begin
+          W := TFetchWorker(Owner.Done[I]);
+          W.WaitFor;
+          W.Free;
+        end;
+      Owner.Done.Clear;
+    finally
+      LeaveCriticalSection(Owner.Lock);
     end;
-    Owner.Done.Clear;
+    { the references of the finished list and of the entries to their exchanges, outside the lock: an exchange's end
+      releases the owner }
+    for I := 0 to Listed.Count - 1 do TFetchExchange(Listed[I]).Drop;
   finally
-    LeaveCriticalSection(Owner.Lock);
+    Listed.Free;
   end;
+  for I := 0 to High(Pendings) do
+    if Pendings[I].Exchange <> nil then Pendings[I].Exchange.Drop;
   Pendings := nil;
   Charge.Clear;
   Owner.Release;
@@ -841,6 +1319,7 @@ end;
 procedure GocciaFetchThreadvarCleanup;
 begin
   Caps := Default(TGocciaCapabilities);
+  Transport := nil;
   Pendings := nil;
 end;
 
