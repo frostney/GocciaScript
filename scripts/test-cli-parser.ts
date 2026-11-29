@@ -894,6 +894,8 @@ console.log("A for-in head's var initializer leaves for(;;) loops gated...");
     ["a var initializer", "var i = 0; i < 1; i++"],
     ["an in member name in the initializer", "var j = ({ in: 0 }).in; j < 1; j++"],
     ["an in in a conditional's consequent", 'var k = true ? "x" in {} : false; k !== 2; k = 2'],
+    // the warning-recovery scan reads this regular expression as `/ } in /`, so the parse refuses the head and skips it
+    ["a regular expression holding }in after an if condition", "var x = () => { if (true) /}in/; return 1; }; false; "],
   ]) {
     const source = `for (${head}) console.log("skip");\nconsole.log("after");\n`;
     const refused = runLoaderJson(source, flags);

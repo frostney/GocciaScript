@@ -8467,11 +8467,13 @@ var
   DeclLine, DeclColumn: Integer;
   I, J: Integer;
   BindingNames, VariableBindingNames: TUnicodeStringList;
+  HeadStart: Integer;
 begin
   InitStmt := nil;
   CondExpr := nil;
   UpdateExpr := nil;
 
+  HeadStart := FCurrent;
   Consume(gttLeftParen, 'Expected ''('' after ''for''',
     SSuggestOpenParenExpression);
 
@@ -8595,12 +8597,25 @@ begin
     end;
 
     // LooksLikeForInInitializerHead sent a head here that is not that form: a
-    // traditional for loop stays behind --compat-traditional-for-loop
+    // traditional for loop stays behind --compat-traditional-for-loop. Under
+    // warning recovery it is skipped with its warning from the head's '(', as
+    // ForStatement skips one; the tokens read so far keep their goals
     if AForInOnly then
-      raise TGocciaSyntaxError.Create(
+    begin
+      AddUnsupportedFeatureWarning(
         'Traditional ''for(;;)'' loops are not supported by default in GocciaScript',
-        ALine, AColumn, FFileName, FSourceLines,
-        'Use for...of/array methods, or enable --compat-traditional-for-loop');
+        'Use for...of/array methods, or enable --compat-traditional-for-loop',
+        ALine, AColumn);
+      for I := 0 to High(Variables) do
+      begin
+        Variables[I].Pattern.Free;
+        Variables[I].Initializer.Free;
+      end;
+      FCurrent := HeadStart;
+      SkipBalancedParens;
+      SkipStatementOrBlock;
+      Exit(TGocciaEmptyStatement.Create(SourceSpanAtPosition(ALine, AColumn)));
+    end;
 
     Consume(gttSemicolon, 'Expected '';'' after for-init declaration',
       SSuggestAddSemicolon);
