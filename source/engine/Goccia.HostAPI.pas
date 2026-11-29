@@ -641,7 +641,23 @@ const
   { the bytes a decode pass reads between two polls of the run's limits }
   UTF8_DECODE_CHUNK = 4096;
 
-{ WHATWG Encoding's UTF-8 decoder over the PL bytes of Prefix (those a streaming decode kept) followed by the N bytes
+{ the K-th byte of the PL bytes at Prefix followed by those at Data. This helper and DecodePut take what they read as
+  arguments instead of being nested in the decoder: FPC 3.3.1 on aarch64 inlines a nested routine with the parent's
+  sp as its frame, while the parent's parameters past the eighth argument slot sit above its frame pointer, so an
+  inlined nested Put read Dest, DestCap and Units from other slots (an access violation on every decode) }
+function DecodeByteAt(Prefix: PByte; PL: Integer; Data: PByte; K: SizeInt): Byte; inline;
+begin
+  if K < PL then Result := Prefix[K] else Result := Data[K - PL];
+end;
+
+{ the code unit W written at Dest[Units] while Units is under DestCap (with Dest nil it is only counted) }
+procedure DecodePut(Dest: PWideChar; DestCap: SizeInt; var Units: SizeInt; W: Cardinal); inline;
+begin
+  if (Dest <> nil) and (Units < DestCap) then Dest[Units] := WideChar(W);
+  Inc(Units);
+end;
+
+{ WHATWG Encoding's UTF-8 decoder over the PL bytes at Prefix (those a streaming decode kept) followed by the N bytes
   at Data, each maximal subpart of an ill-formed sequence one U+FFFD. With Dest nil it only counts the code units;
   with Dest it writes no more than DestCap of them. A stream leaves an incomplete sequence at the end undecoded:
   Consumed is where that sequence starts (PL + N when there is none). Bad: an ill-formed sequence was replaced; a
@@ -649,21 +665,9 @@ const
   once more: with Charge (the counting pass) the bytes it read are charged to an instruction limit, one unit each
   through the furthest one read, otherwise the polls only check the limits. False when a limit refused, with its
   abort pending. }
-function Utf8DecodeInto(const Prefix: array of Byte; PL: Integer; Data: PByte; N: SizeInt; Stream, Fatal,
-  Charge: Boolean; Dest: PWideChar; DestCap: SizeInt; out Units, Consumed: SizeInt; out Bad: Boolean): Boolean;
+function Utf8DecodeInto(Prefix: PByte; PL: Integer; Data: PByte; N: SizeInt; Stream, Fatal, Charge: Boolean;
+  Dest: PWideChar; DestCap: SizeInt; out Units, Consumed: SizeInt; out Bad: Boolean): Boolean;
 var I, Total, NextPoll, Charged, Far: SizeInt; B, C, Lower, Upper: Byte; Need, J: Integer; CP: Cardinal;
-
-  function ByteAt(K: SizeInt): Byte; inline;
-  begin
-    if K < PL then Result := Prefix[K] else Result := Data[K - PL];
-  end;
-
-  procedure Put(W: Cardinal); inline;
-  begin
-    if (Dest <> nil) and (Units < DestCap) then Dest[Units] := WideChar(W);
-    Inc(Units);
-  end;
-
 begin
   Result := True;
   Units := 0;
@@ -682,10 +686,10 @@ begin
       Charged := I;
       Inc(NextPoll, UTF8_DECODE_CHUNK);
     end;
-    B := ByteAt(I);
+    B := DecodeByteAt(Prefix, PL, Data, I);
     if B < $80 then
     begin
-      Put(B);
+      DecodePut(Dest, DestCap, Units, B);
       Inc(I);
       Continue;
     end;
@@ -712,7 +716,7 @@ begin
     end
     else
     begin
-      Put($FFFD);
+      DecodePut(Dest, DestCap, Units, $FFFD);
       Bad := True;
       Inc(I);
       if Fatal then Break;
@@ -722,7 +726,7 @@ begin
     while J <= Need do
     begin
       if I + J >= Total then Break;
-      C := ByteAt(I + J);
+      C := DecodeByteAt(Prefix, PL, Data, I + J);
       { a byte read past the sequence's end is charged too: a kept suffix's, or the one that ended it }
       if I + J >= Far then Far := I + J + 1;
       if (C < Lower) or (C > Upper) then Break;
@@ -735,16 +739,16 @@ begin
     begin
       if CP >= $10000 then
       begin
-        Put($D800 + ((CP - $10000) shr 10));
-        Put($DC00 + ((CP - $10000) and $3FF));
+        DecodePut(Dest, DestCap, Units, $D800 + ((CP - $10000) shr 10));
+        DecodePut(Dest, DestCap, Units, $DC00 + ((CP - $10000) and $3FF));
       end
-      else Put(CP);
+      else DecodePut(Dest, DestCap, Units, CP);
       Inc(I, Need + 1);
     end
     else if (I + J >= Total) and Stream then Break
     else
     begin
-      Put($FFFD);
+      DecodePut(Dest, DestCap, Units, $FFFD);
       Bad := True;
       Inc(I, J);
       if Fatal then Break;
@@ -785,11 +789,6 @@ function Host_Utf8Decode(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var O: PObj; Kept, Rest: array[0..2] of Byte; PL, I, At, RestLen: Integer; N, Units, Written, Consumed: SizeInt;
   Bad, Stream, Fatal, Shared: Boolean; S: PStr; Snap, Data: PByte;
 
-  function ByteAt(K: SizeInt): Byte;
-  begin
-    if K < PL then Result := Kept[K] else Result := Data[K - PL];
-  end;
-
   function Fail: Boolean;
   begin
     if Snap <> nil then FreeMem(Snap);
@@ -817,7 +816,7 @@ begin
     Data := Snap;
   end
   else Data := TAData(ObjOf(Args[2]));
-  if not Utf8DecodeInto(Kept, PL, Data, N, Stream, Fatal, True, nil, 0, Units, Consumed, Bad) then Exit(Fail);
+  if not Utf8DecodeInto(@Kept[0], PL, Data, N, Stream, Fatal, True, nil, 0, Units, Consumed, Bad) then Exit(Fail);
   if Bad and Fatal then
   begin
     Fail;
@@ -834,15 +833,15 @@ begin
   PushRoot(MkPtr(S));
   { the allocation may have moved the view's cell: its bytes are found again (a copy stays where it is) }
   if not Shared then Data := TAData(ObjOf(Args[2]));
-  if (Units > 0) and not Utf8DecodeInto(Kept, PL, Data, N, Stream, False, False, StrChars(S), Units, Written, Consumed,
-    Bad) then
+  if (Units > 0) and not Utf8DecodeInto(@Kept[0], PL, Data, N, Stream, False, False, StrChars(S), Units, Written,
+    Consumed, Bad) then
   begin
     PopRoots(1);
     Exit(Fail);
   end;
   { the incomplete sequence's bytes, read before the result's allocations can move the view }
   RestLen := PL + N - Consumed;
-  for I := 0 to RestLen - 1 do Rest[I] := ByteAt(Consumed + I);
+  for I := 0 to RestLen - 1 do Rest[I] := DecodeByteAt(@Kept[0], PL, Data, Consumed + I);
   if Snap <> nil then FreeMem(Snap);
   PushRoot(MkPtr(NewArray(0, 2)));
   PushRoot(MkPtr(NewArray(0, RestLen)));
