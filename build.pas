@@ -21,13 +21,13 @@ type
   TBuildTarget = (btTests, btRunner, btLoaderBare, btFuzzHarness,
     btTestRunner, btTest262Runner, btTOMLComplianceRunner,
     btYAMLComplianceRunner,
-    btBenchmarkRunner, btBundler, btREPL, btEngine, btFlagScan);
+    btBenchmarkRunner, btBundler, btREPL, btEngine, btListingScan);
 
 const
   BUILD_TARGET_NAMES: array[TBuildTarget] of string = (
     'tests', 'runner', 'loaderbare', 'fuzzharness', 'testrunner',
     'test262runner', 'tomlcompliancerunner', 'yamlcompliancerunner',
-    'benchmarkrunner', 'bundler', 'repl', 'engine', 'flagscan');
+    'benchmarkrunner', 'bundler', 'repl', 'engine', 'listingscan');
 
   { The JS preludes compiled into the engine, as (source in source/engine/prelude, include, constant) }
   GOCCIA_PRELUDES: array[0..23, 0..2] of string = (
@@ -1125,11 +1125,13 @@ begin
   BuildEngineProgram('source/app/GocciaScriptLoaderBare.dpr', 'loaderbare', 'build' + DirectorySeparator + 'GocciaScriptLoaderBare');
 end;
 
-{ flagscan: FPC 3.3.1's peephole optimizer drops the test in `Inc(N); if (N and 255) = 0` when N is in memory and
-  branches on the add's own flags, so the guarded code runs only when N wraps (frostney/fpc-toolchain#23). This
-  compiles every engine program for the build's target as its build does, with assembler listings (-al) and without
-  assembling or linking (-s), and fails when scripts/engine/flagscan.py finds such a jump in them. }
-procedure ScanFlagReuse;
+{ listingscan: two FPC miscompiles that only the generated code shows. 3.3.1's peephole optimizer drops the test in
+  `Inc(N); if (N and 255) = 0` when N is in memory and branches on the add's own flags, so the guarded code runs only
+  when N wraps (frostney/fpc-toolchain#23, scripts/engine/flagscan.py). And at -O2 and above (3.2.4 too) an Exit
+  taken before the function result moves to another register returns the new register's stale value
+  (frostney/fpc-toolchain#24, #2232, scripts/engine/resultscan.py). This compiles every engine program for the build's target as its build does, with
+  assembler listings (-al) and without assembling or linking (-s), and fails when either script finds a case. }
+procedure ScanListings;
 const
   PROGRAMS: array[0..8, 0..1] of string = (
     ('source/engine/goccia.dpr', 'engine'),
@@ -1149,7 +1151,7 @@ var
 begin
   CheckEngineCompiler;
   GenerateEnginePreludes;
-  UnitDir := TargetUnitOutputDirectory('flagscan');
+  UnitDir := TargetUnitOutputDirectory('listingscan');
   if BuildMode <> bmProd then
     UnitDir := UnitDir + '-dev';
   if GetEnvironmentVariable('FPC_TARGET_CPU') <> '' then
@@ -1179,12 +1181,20 @@ begin
     Args[N - 1] := '-s';
     Args[N] := '-al';
     if not RunCommand('fpc', Args, Output, [poRunIdle]) then
-      PrintBuildFailureAndExit(Output, PROGRAMS[K, 0] + ' did not compile for the flag scan');
+      PrintBuildFailureAndExit(Output, PROGRAMS[K, 0] + ' did not compile for the listing scan');
   end;
   if not RunCommand('python3', ['scripts/engine/flagscan.py', UnitDir], Output) then
   begin
     WriteLn(Output);
     WriteLn('A masked test FPC compiled away; rewrite it as a countdown (Goccia.VM''s StringToBigIntV does)');
+    Halt(1);
+  end;
+  Write(Output);
+  if not RunCommand('python3', ['scripts/engine/resultscan.py', UnitDir], Output) then
+  begin
+    WriteLn(Output);
+    WriteLn('A function result FPC returns from the wrong place after an early Exit; give the function one exit ',
+      '(Goccia.Promise''s TakeRejections does)');
     Halt(1);
   end;
   Write(Output);
@@ -1465,7 +1475,7 @@ begin
     btBundler: BuildGocciaBundler;
     btREPL: BuildREPL;
     btEngine: BuildEngine;
-    btFlagScan: ScanFlagReuse;
+    btListingScan: ScanListings;
   end;
 end;
 
@@ -1547,8 +1557,8 @@ begin
     so engine signature changes cannot leave the nightly harness broken. }
   if BuildTriggers.Count = 0 then
     for I := Ord(Low(TBuildTarget)) to Ord(High(TBuildTarget)) do
-      { flagscan checks the compiler's output and builds nothing: CI and ./build.pas flagscan run it }
-      if TBuildTarget(I) <> btFlagScan then
+      { listingscan checks the compiler's output and builds nothing: CI and ./build.pas listingscan run it }
+      if TBuildTarget(I) <> btListingScan then
         BuildTriggers.Add(BUILD_TARGET_NAMES[TBuildTarget(I)]);
 
   { Resolve and validate the complete selection before removing any cache. }

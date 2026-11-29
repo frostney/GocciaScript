@@ -265,19 +265,25 @@ begin
   Result := ArrayLen(ObjOf(Rejected));
 end;
 
+{ one exit, not an Exit before the loop: with one, FPC (3.2.4 and 3.3.1) at -O2 and above moved the result to
+  another register for the loop and returned that register's stale value on the early path (a callee-saved register's
+  value from the caller on x86_64-linux, an unwritten stack slot on x86_64-darwin; #2232, frostney/fpc-toolchain#24;
+  scripts/engine/resultscan.py) }
 function TakeRejections(From: Integer): TValue;
 var I, N: Integer; A: PObj;
 begin
   A := NewArray(0, 4);
   Result := MkPtr(A);
-  if not SameEngine(RejectedRootedGen) or not IsObject(Rejected) then Exit;
-  N := ArrayLen(ObjOf(Rejected));
-  if From < 0 then From := 0;
-  PushRoot(Result);
-  for I := From to N - 1 do ArrayPush(ObjOf(RootAt(TempTop - 1)), ObjOf(Rejected)^.Elements^.Data[I]);
-  if From < N then ObjOf(Rejected)^.Elements^.Len := From;
-  Result := RootAt(TempTop - 1);
-  PopRoots(1);
+  if SameEngine(RejectedRootedGen) and IsObject(Rejected) then
+  begin
+    N := ArrayLen(ObjOf(Rejected));
+    if From < 0 then From := 0;
+    PushRoot(Result);
+    for I := From to N - 1 do ArrayPush(ObjOf(RootAt(TempTop - 1)), ObjOf(Rejected)^.Elements^.Data[I]);
+    if From < N then ObjOf(Rejected)^.Elements^.Len := From;
+    Result := RootAt(TempTop - 1);
+    PopRoots(1);
+  end;
 end;
 
 procedure DiscardRejections;
