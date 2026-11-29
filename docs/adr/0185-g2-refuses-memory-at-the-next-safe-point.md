@@ -55,3 +55,7 @@ The refusal moves to the next safe point and stays catchable:
 - Tests of the old collector's internals (the pressure reserve, its back-off,
   the growth gate's capacity) measure heuristics G2 does not have. They go with
   the old runtime and are replaced by engine-neutral tests of this contract.
+
+**Superseded in part by [ADR 0210](0210-a-refused-reservation-counts-toward-the-memory-limits-end.md):** a reservation
+refused after a collection that ended within the limit counts toward the eight refusals too, and a collection that
+ends within the limit resets the count only when it leaves less than the last refusal's.
