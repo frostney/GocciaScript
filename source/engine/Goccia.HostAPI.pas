@@ -2176,22 +2176,28 @@ begin
     Res := StrFromUnicode(ResolveRelativeVirtualAddress(UnicodeString(Spec), Ref));
     Exit;
   end;
+  if IsVirtualKey(Ref) or (Ref = '') or (Ref[1] = '<') then RefPath := ''
+  { a sandbox's paths are its own, as HostResolveSpec has them }
+  else if SandboxActive then RefPath := UTF8Encode(Ref)
+  else RefPath := ExpandFileName(UTF8Encode(Ref));
+  { an import-map entry, a bare or a path key, that maps it to a provider package answers with the provider address:
+    resolving it would grant, download and audit a package the script only asked the name of
+    (docs/provider-imports.md) }
+  try
+    if CurrentResolver.TryExternalAliasTarget(Spec, RefPath, Path) then
+    begin
+      Res := StrFromUnicode(UTF8Decode(Path));
+      Exit;
+    end;
+  except
+    on E: Exception do
+      if IsEngineFault(E) then raise;
+  end;
   { a bare specifier through the run's resolver (its aliases and import map); the file need not exist }
   if not IsRelativeSpecifier(Spec) and (Spec <> '') and (Spec[1] <> '/') and (Spec[1] <> '\') and
      not ((Length(Spec) >= 2) and (Spec[2] = ':')) then
   begin
-    if IsVirtualKey(Ref) or (Ref = '') or (Ref[1] = '<') then RefPath := ''
-    { a sandbox's paths are its own, as HostResolveSpec has them }
-    else if SandboxActive then RefPath := UTF8Encode(Ref)
-    else RefPath := ExpandFileName(UTF8Encode(Ref));
     try
-      { an entry that maps it to a provider package answers with the provider address: resolving it would grant,
-        download and audit a package the script only asked the name of (docs/provider-imports.md) }
-      if CurrentResolver.TryExternalAliasTarget(Spec, RefPath, Path) then
-      begin
-        Res := StrFromUnicode(UTF8Decode(Path));
-        Exit;
-      end;
       Path := CurrentResolver.Resolve(Spec, RefPath);
       if IsVirtualModuleURI(UnicodeString(Path)) then Res := StrFromUnicode(UnicodeString(Path))
       else Res := StrFromUnicode(UTF8Decode(ModuleFileURL(Path)));
