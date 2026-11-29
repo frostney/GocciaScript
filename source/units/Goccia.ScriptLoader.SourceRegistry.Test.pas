@@ -7,6 +7,7 @@ uses
   SysUtils,
 
   TestingPascalLibrary,
+  TextSemantics,
 
   Goccia.ScriptLoader.SourceRegistry,
   Goccia.TestSetup;
@@ -20,6 +21,7 @@ type
     procedure TestRegisteredNameWinsOverDiskFile;
     procedure TestIsRegisteredReflectsRegistration;
     procedure TestRegisterTakesOwnership;
+    procedure TestLoadKeepsTheRegisteredText;
   public
     procedure SetupTests; override;
   end;
@@ -38,6 +40,8 @@ begin
     TestIsRegisteredReflectsRegistration);
   Test('Register transfers ownership; destructor frees registered sources',
     TestRegisterTakesOwnership);
+  Test('Load keeps the registered text whatever the code page',
+    TestLoadKeepsTheRegisteredText);
 end;
 
 procedure TSourceRegistryTests.TestLoadOfRegisteredNameReturnsClone;
@@ -201,6 +205,34 @@ begin
   Registry.Free;
 
   Expect<Boolean>(True).ToBe(True);
+end;
+
+{ A registered stdin source reaches the engine as it was read, though the
+  code page of LC_ALL=C turns each of its non-ASCII lines into '?'. }
+procedure TSourceRegistryTests.TestLoadKeepsTheRegisteredText;
+const
+  SOURCE_TEXT = 'const s = "'#$00E9#$00FC'";'#10'[s.length];'#10;
+var
+  Registry: TGocciaSourceRegistry;
+  Loaded: TStringList;
+  SavedCodePage: TSystemCodePage;
+begin
+  SavedCodePage := DefaultSystemCodePage;
+  DefaultSystemCodePage := CP_ASCII;
+  Registry := TGocciaSourceRegistry.Create;
+  try
+    Registry.Register('<stdin>', CreateFileTextLines(SOURCE_TEXT));
+    Loaded := Registry.Load('<stdin>');
+    try
+      Expect<Integer>(Loaded.Count).ToBe(3);
+      Expect<string>(StringListToEngineSourceText(Loaded)).ToBe(SOURCE_TEXT);
+    finally
+      Loaded.Free;
+    end;
+  finally
+    Registry.Free;
+    DefaultSystemCodePage := SavedCodePage;
+  end;
 end;
 
 begin

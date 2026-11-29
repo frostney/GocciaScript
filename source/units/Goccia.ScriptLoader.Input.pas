@@ -18,7 +18,10 @@ const
   MULTIFILE_SEPARATOR = '---';
 
 function IsStdinPath(const APath: string): Boolean;
-function ReadSourceFromText(var AInput: Text): TStringList;
+{ The program on standard input, decoded as UTF-8 and split into lines as a
+  file named on the command line is (StandardInput). Raises EConvertError at
+  the first byte that is not UTF-8. }
+function ReadSourceFromStdin: TStringList;
 
 { True iff ALine is a multifile separator (its trimmed content equals
   MULTIFILE_SEPARATOR exactly). }
@@ -70,7 +73,10 @@ implementation
 
 uses
   StrUtils,
-  SysUtils;
+  SysUtils,
+
+  StandardInput,
+  TextSemantics;
 
 const
   PART_INFIX_OPEN  = '[part';
@@ -81,16 +87,9 @@ begin
   Result := Trim(APath) = STDIN_PATH_MARKER;
 end;
 
-function ReadSourceFromText(var AInput: Text): TStringList;
-var
-  Line: string;
+function ReadSourceFromStdin: TStringList;
 begin
-  Result := TStringList.Create;
-  while not EOF(AInput) do
-  begin
-    ReadLn(AInput, Line);
-    Result.Add(Line);
-  end;
+  Result := CreateFileTextLines(ReadStandardInputText(STDIN_FILE_NAME));
 end;
 
 function IsMultifileSeparator(const ALine: string): Boolean;
@@ -110,42 +109,52 @@ end;
 
 function SplitMultifileSource(const ASource: TStringList): TObjectList<TStringList>;
 var
-  I: Integer;
-  Current: TStringList;
+  Text: string;
+  SectionStart, LineStart, LineEnd, NextLineStart, PreviousLineEnd: Integer;
 
-  function HasNonBlankLine(const ALines: TStringList): Boolean;
+  { Each section keeps its exact text, so no line passes through the
+    process code page (TStringList holds AnsiString). The line break before
+    a separator ends the separator's line, not the section. }
+  procedure AddSection(const AEnd: Integer);
   var
-    K: Integer;
+    SectionText: string;
   begin
-    for K := 0 to ALines.Count - 1 do
-      if Trim(ALines[K]) <> '' then
-        Exit(True);
-    Result := False;
-  end;
-
-  procedure FlushCurrent;
-  begin
-    if HasNonBlankLine(Current) then
-      Result.Add(Current)
-    else
-      Current.Free;
-    Current := TStringList.Create;
+    SectionText := Copy(Text, SectionStart, AEnd - SectionStart);
+    if Trim(SectionText) <> '' then
+      Result.Add(CreateFileTextLines(SectionText));
   end;
 
 begin
   Result := TObjectList<TStringList>.Create(True);
-  Current := TStringList.Create;
   try
-    for I := 0 to ASource.Count - 1 do
+    Text := StringListToEngineSourceText(ASource);
+    SectionStart := 1;
+    LineStart := 1;
+    PreviousLineEnd := 1;
+    while LineStart <= Length(Text) do
     begin
-      if IsMultifileSeparator(ASource[I]) then
-        FlushCurrent
-      else
-        Current.Add(ASource[I]);
+      { a line ends at CR, LF or CR LF, as CreateTextLines splits it }
+      LineEnd := LineStart;
+      while (LineEnd <= Length(Text)) and (Text[LineEnd] <> #13) and
+        (Text[LineEnd] <> #10) do
+        Inc(LineEnd);
+      NextLineStart := LineEnd + 1;
+      if (LineEnd < Length(Text)) and (Text[LineEnd] = #13) and
+        (Text[LineEnd + 1] = #10) then
+        Inc(NextLineStart);
+      if IsMultifileSeparator(Copy(Text, LineStart, LineEnd - LineStart)) then
+      begin
+        if LineStart > SectionStart then
+          AddSection(PreviousLineEnd);
+        SectionStart := NextLineStart;
+      end;
+      PreviousLineEnd := LineEnd;
+      LineStart := NextLineStart;
     end;
-    FlushCurrent;
-  finally
-    Current.Free;
+    AddSection(Length(Text) + 1);
+  except
+    Result.Free;
+    raise;
   end;
 end;
 

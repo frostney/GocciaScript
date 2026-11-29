@@ -5,7 +5,9 @@ unit Goccia.REPL.LineEditor;
 interface
 
 uses
-  Classes;
+  Classes{$IFNDEF UNIX},
+
+  StandardInput{$ENDIF};
 
 type
   TLineReadResult = (lrLine, lrExit);
@@ -21,6 +23,10 @@ type
     function ReadCharacter(out ACharacter: string): Boolean;
     procedure RedrawLine(const APrompt, ABuffer: string; ACursorPos: Integer);
     function ReadLineRaw(const APrompt: string; out ALine: string): TLineReadResult;
+    {$ELSE}
+    { UTF-8 bytes from a pipe or file, and a Windows console's characters,
+      whatever the code page; the RTL's ReadLn decodes with the console's }
+    FInput: TStandardInputLineReader;
     {$ENDIF}
   public
     constructor Create;
@@ -346,10 +352,16 @@ constructor TLineEditor.Create;
 begin
   FHistory := TStringList.Create;
   FHistoryIndex := 0;
+  {$IFNDEF UNIX}
+  FInput := TStandardInputLineReader.Create(StandardInputHandle);
+  {$ENDIF}
 end;
 
 destructor TLineEditor.Destroy;
 begin
+  {$IFNDEF UNIX}
+  FInput.Free;
+  {$ENDIF}
   FHistory.Free;
   inherited;
 end;
@@ -359,15 +371,15 @@ begin
   {$IFDEF UNIX}
   Result := ReadLineRaw(APrompt, ALine);
   {$ELSE}
-  if System.Eof(Input) then
-  begin
-    Result := lrExit;
-    ALine := '';
-    Exit;
-  end;
-  Result := lrLine;
+  ALine := '';
+  if FInput.AtEnd then
+    Exit(lrExit);
   Write(APrompt);
-  System.ReadLn(ALine);
+  Flush(Output);
+  if FInput.ReadLine(ALine) then
+    Result := lrLine
+  else
+    Result := lrExit;
   {$ENDIF}
 end;
 

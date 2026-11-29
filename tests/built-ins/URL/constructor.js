@@ -131,6 +131,28 @@ describe("URL constructor", () => {
   test("U+0000 in a host is a forbidden host code point", () => {
     expect(() => new URL("http://a\u0000b/")).toThrow(TypeError);
     expect(() => new URL("foo://a\u0000b/")).toThrow(TypeError);
+    expect(() => new URL("http://[::\u0000]/")).toThrow(TypeError);
+    expect(() => new URL("foo://[::\u0000]/")).toThrow(TypeError);
+    expect(() => new URL("file://[::\u0000]/")).toThrow(TypeError);
+  });
+
+  test("a U+0000 at either end is removed with the other C0 controls", () => {
+    expect(new URL("https://x/a\u0000").href).toBe("https://x/a");
+    expect(new URL("http://x\u0000").href).toBe("http://x/");
+    expect(new URL("\u0000http://x/").href).toBe("http://x/");
+  });
+
+  test("leading and trailing C0 controls and spaces are removed", () => {
+    expect(new URL("\u0000\u001b\u0004\u0012 http://example.com/\u001f \r ").href).toBe(
+      "http://example.com/",
+    );
+    expect(new URL("\u000c http://h/\u0001").href).toBe("http://h/");
+  });
+
+  test("U+007F DELETE and controls past U+0020 are not removed from the ends", () => {
+    expect(() => new URL("\u007fhttp://h/")).toThrow(TypeError);
+    expect(new URL("http://h/\u007f").pathname).toBe("/%7F");
+    expect(new URL("http://h/\u0085").pathname).toBe("/%C2%85");
   });
 
   test("removing tabs and newlines does not join two unpaired surrogates", () => {
