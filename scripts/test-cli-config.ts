@@ -335,6 +335,82 @@ console.log("Config max-stack...");
   }
 }
 
+// -- Per-file limits across runtime apps -----------------------------------------
+
+console.log("Per-file timeout, max-instructions and max-stack across runtime apps...");
+{
+  // Each app runs the parent directory, which has no config, so only the
+  // subdirectory's goccia.json can set the limit.
+  const forever =
+    "const iterable = { [Symbol.iterator]: () => ({ next: () => ({ done: false, value: 1 }) }) }; for (const x of iterable) { }";
+  const deep = "const f = (n) => n === 0 ? 0 : 1 + f(n - 1); f(500);";
+  const cases: { name: string; config: string; body: string; message: string }[] = [
+    { name: "timeout", config: '{"timeout": "50ms"}', body: forever, message: "file timed out after 50ms" },
+    {
+      name: "max-instructions",
+      config: '{"max-instructions": 1000}',
+      body: forever,
+      message: "Execution exceeded instruction limit of 1000",
+    },
+    { name: "max-stack", config: '{"max-stack": 50}', body: deep, message: "Maximum call stack size exceeded" },
+  ];
+  const apps: { name: string; bin: string; file: string; source: (body: string) => string }[] = [
+    { name: "Runner", bin: RUNNER, file: "main.js", source: (body) => `${body}\nconsole.log("ran");\n` },
+    {
+      name: "TestRunner",
+      bin: TESTRUNNER,
+      file: "main.test.js",
+      source: (body) => `test("t", () => { ${body} expect(1).toBe(1); });\n`,
+    },
+    {
+      name: "BenchmarkRunner",
+      bin: BENCHRUNNER,
+      file: "main.js",
+      source: (body) => microbenchScript(['group("g", () => {', `  bench("b", () => { ${body} })`, "})"]),
+    },
+  ];
+  for (const limit of cases) {
+    for (const app of apps) {
+      const tmp = makeTmp();
+      try {
+        const sub = join(tmp, "sub");
+        mkdirSync(sub);
+        writeFileSync(join(sub, "goccia.json"), limit.config + "\n");
+        writeFileSync(join(sub, app.file), app.source(limit.body));
+        const args = app.bin === RUNNER ? ["."] : [".", "--no-progress"];
+        const limited = runCwd(app.bin, args, tmp, { expectFail: true });
+        if (!limited.combined.includes(limit.message))
+          throw new Error(`${app.name} should apply sub/goccia.json's ${limit.name} (${limit.message}), got: ${limited.combined}`);
+      } finally {
+        clean(tmp);
+      }
+    }
+  }
+
+  // the per-file config wins over the root config, and the command line over both
+  const tmp = makeTmp();
+  try {
+    const sub = join(tmp, "sub");
+    mkdirSync(sub);
+    writeFileSync(join(tmp, "goccia.json"), '{"max-instructions": 1000}\n');
+    writeFileSync(join(sub, "goccia.json"), '{"max-instructions": 0}\n');
+    writeFileSync(
+      join(sub, "main.test.js"),
+      'test("t", () => { let x = 0; Array.from({ length: 2000 }).forEach((_, i) => { x += i; }); expect(x).toBe(1999000); });\n',
+    );
+    const fileWins = runCwd(TESTRUNNER, [".", "--no-progress"], tmp);
+    if (!fileWins.stdout.includes("Passed: 1"))
+      throw new Error(`sub/goccia.json's max-instructions should win over the root config's, got: ${fileWins.combined}`);
+    writeFileSync(join(sub, "goccia.json"), '{"max-instructions": 1000}\n');
+    writeFileSync(join(tmp, "goccia.json"), "{}\n");
+    const cliWins = runCwd(TESTRUNNER, [".", "--no-progress", "--max-instructions=0"], tmp);
+    if (!cliWins.stdout.includes("Passed: 1"))
+      throw new Error(`--max-instructions=0 should win over sub/goccia.json, got: ${cliWins.combined}`);
+  } finally {
+    clean(tmp);
+  }
+}
+
 // -- Config without imports field -----------------------------------------------
 
 console.log("Config without imports field...");
@@ -1330,8 +1406,10 @@ console.log("--config=<missing path> is a hard error...");
 // -- --config skips auto-discovery ---------------------------------------------
 //
 // With --config given, the root-config walk-up MUST be skipped.  We prove
-// this by placing a hostile goccia.json near the entry file (which would
-// lower max-stack) and showing that the explicit config wins.
+// this by placing a hostile goccia.json near the entry file whose `silent`
+// (read from the root config only) would hide the output, and showing that
+// the explicit config is the root.  The nearby file is still the entry's
+// per-file config, which ranks above the root config.
 
 console.log("--config skips auto-discovery of nearby goccia.*...");
 {
@@ -1339,8 +1417,8 @@ console.log("--config skips auto-discovery of nearby goccia.*...");
   const cfgDir = makeTmp();
   try {
     // Hostile config alongside the script; auto-discovery would pick this up.
-    writeFileSync(join(tmp, "goccia.json"), '{"compat-asi": true, "max-stack": 10}\n');
-    writeFileSync(join(tmp, "test.js"), "const x = 101\nx\n");
+    writeFileSync(join(tmp, "goccia.json"), '{"compat-asi": true, "silent": true}\n');
+    writeFileSync(join(tmp, "test.js"), "const x = 101\nconsole.log(x)\n");
     writeFileSync(
       join(tmp, "stack.js"),
       "let n=0; const f=()=>{n++;f()}; try{f()}catch(e){console.log(n)};\n",
@@ -1350,8 +1428,16 @@ console.log("--config skips auto-discovery of nearby goccia.*...");
 
     const stackOut = await $`${RUNNER} ${join(tmp, "stack.js")} --config=${join(cfgDir, "good.toml")} 2>&1`.text();
     if (!containsLine(stackOut, "50")) throw new Error(`--config should skip nearby goccia.json, got: ${stackOut}`);
-    const out = await $`${RUNNER} --print ${join(tmp, "test.js")} --config=${join(cfgDir, "good.toml")} 2>&1`.text();
+    const out = await $`${RUNNER} ${join(tmp, "test.js")} --config=${join(cfgDir, "good.toml")} 2>&1`.text();
     if (!containsLine(out, "101")) throw new Error(`--config should still apply ASI, got: ${out}`);
+    const silent = await $`${RUNNER} ${join(tmp, "test.js")} 2>&1`.text();
+    if (containsLine(silent, "101")) throw new Error(`without --config the nearby goccia.json is the root, got: ${silent}`);
+
+    // the nearby goccia.json, the entry's per-file config, outranks --config
+    writeFileSync(join(tmp, "goccia.json"), '{"compat-asi": true, "max-stack": 10}\n');
+    const perFile = await $`${RUNNER} ${join(tmp, "stack.js")} --config=${join(cfgDir, "good.toml")} 2>&1`.text();
+    if (!containsLine(perFile, "10"))
+      throw new Error(`the nearby goccia.json's max-stack should win over --config's, got: ${perFile}`);
   } finally {
     clean(tmp);
     clean(cfgDir);
