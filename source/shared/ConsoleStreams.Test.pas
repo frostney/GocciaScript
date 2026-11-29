@@ -23,6 +23,7 @@ type
   private
     procedure TestSerializeIsIdempotent;
     procedure TestHandlesShareAFile;
+    procedure TestUnopenedStreamsDropTheLine;
     {$IFDEF LINUX}
     procedure TestThreadsLoseNoLineOnAMemfd;
     {$ENDIF}
@@ -84,6 +85,37 @@ begin
   if not DuplicateHandle(GetCurrentProcess, AHandle, GetCurrentProcess, @Result, 0, False, DUPLICATE_SAME_ACCESS) then
     Result := THandle(-1);
   {$ENDIF}
+end;
+
+type
+  { Logs a console line to each standard stream with both marked not open, as a Windows GUI host's are, before
+    anything serialized them }
+  TUnopenedWriterThread = class(TThread)
+  protected
+    procedure Execute; override;
+  end;
+
+procedure TUnopenedWriterThread.Execute;
+begin
+  TextRec(Output).Mode := fmClosed;
+  TextRec(ErrOutput).Mode := fmClosed;
+  WriteConsoleLine(False, 'dropped');
+  WriteConsoleLine(True, 'dropped');
+end;
+
+{ a line to a stream that is not open is dropped, as a failed write is; nothing else happens }
+procedure TConsoleStreamsTests.TestUnopenedStreamsDropTheLine;
+var
+  Thread: TUnopenedWriterThread;
+begin
+  Thread := TUnopenedWriterThread.Create(True);
+  try
+    Thread.Start;
+    Thread.WaitFor;
+    Expect<Boolean>(Thread.FatalException = nil).ToBe(True);
+  finally
+    Thread.Free;
+  end;
 end;
 
 { standard error takes standard output's lock when the two are one file (2>&1) }
@@ -198,6 +230,7 @@ procedure TConsoleStreamsTests.SetupTests;
 begin
   Test('Serializing the standard streams again changes nothing', TestSerializeIsIdempotent);
   Test('A handle, its duplicate and another file are told apart', TestHandlesShareAFile);
+  Test('A console line to a stream that is not open is dropped', TestUnopenedStreamsDropTheLine);
   {$IFDEF LINUX}
   Test('Threads writing one memfd through every standard output record lose no line', TestThreadsLoseNoLineOnAMemfd);
   {$ENDIF}

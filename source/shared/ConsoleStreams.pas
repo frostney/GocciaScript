@@ -209,26 +209,27 @@ begin
       if InOutRes <> 0 then
         DiscardUnwritten(Output);
       InOutRes := 0;
-      EnterCriticalSection(LockOf(TextRec(ErrOutput))^);
+      { the streams' own locks, which SerializeStandardStreams gave them; a record not open for output has none }
+      EnterCriticalSection(GErrorLockOf^);
       try
         WriteLn(ErrOutput, ALine);
         Flush(ErrOutput);
         if InOutRes <> 0 then
           DiscardUnwritten(ErrOutput);
       finally
-        LeaveCriticalSection(LockOf(TextRec(ErrOutput))^);
+        LeaveCriticalSection(GErrorLockOf^);
       end;
     end
     else
     begin
-      EnterCriticalSection(LockOf(TextRec(Output))^);
+      EnterCriticalSection(GOutputLock);
       try
         WriteLn(Output, ALine);
         Flush(Output);
         if InOutRes <> 0 then
           DiscardUnwritten(Output);
       finally
-        LeaveCriticalSection(LockOf(TextRec(Output))^);
+        LeaveCriticalSection(GOutputLock);
       end;
     end;
     {$I+}
