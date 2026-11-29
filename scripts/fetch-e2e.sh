@@ -210,6 +210,26 @@ const val = data.headers['X-Goccia-Test'] || data.headers['x-goccia-test']
 console.log(val)
 " "hello123"
 
+# --- Headers init: pairs and a record's enumerable keys (WHATWG Fetch HeadersInit) ---
+check "headers given as name/value pairs are sent by name" 0 "
+const r = await fetch('${BASE}/echo-headers', { headers: [['X-One', '1'], ['x-two', '2'], ['X-One', '3']] })
+const h = Object.fromEntries(Object.entries((await r.json()).headers).map(([k, v]) => [k.toLowerCase(), v]))
+console.log(h['x-one'], h['x-two'], '0' in h, 'length' in h)
+" "1, 3 2 false false"
+
+check "a record's non-enumerable keys are not sent" 0 "
+const init = { 'X-Shown': 'yes' }
+Object.defineProperty(init, 'X-Hidden', { value: 'no', enumerable: false })
+const r = await fetch('${BASE}/echo-headers', { headers: init })
+const h = Object.fromEntries(Object.entries((await r.json()).headers).map(([k, v]) => [k.toLowerCase(), v]))
+console.log(h['x-shown'], 'x-hidden' in h)
+" "yes false"
+
+check "a response header value with a NUL rejects the fetch" 0 "
+const outcome = await fetch('${BASE}/nul-header').then(() => 'fulfilled', (e) => e.name)
+console.log(outcome)
+" "TypeError"
+
 # --- HEAD ---
 check "HEAD returns empty body" 0 "
 const r = await fetch('${BASE}/', { method: 'HEAD' })

@@ -2,6 +2,7 @@
 
 Endpoints:
   GET  /text          — 200 "hello world" (text/plain)
+  GET  /nul-header    — 200 "ok" with a header whose value holds a NUL (X-Nul: a<NUL>b)
   GET  /json          — 200 {"url":"/json","method":"GET"} (application/json)
   GET  /echo-headers  — 200 {"headers":{...}} reflecting request headers
   GET  /redirect      — 302 → /json
@@ -197,6 +198,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_response(code)
             self.send_header("Content-Length", "0")
             self.end_headers()
+        elif self.path == "/nul-header":
+            body = b"ok"
+            self.send_response(200)
+            self.send_header("X-Nul", "a\x00b")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
         elif self.path == "/text":
             body = b"hello world"
             self.send_response(200)
