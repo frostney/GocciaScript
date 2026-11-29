@@ -592,6 +592,7 @@ type
     function VarStatement: TGocciaStatement;
     function ForStatement: TGocciaStatement;
     function LooksLikeTraditionalForHeader: Boolean;
+    function LooksLikeForInInitializerHead: Boolean;
     function ParseTraditionalForBody(const ALine, AColumn: Integer): TGocciaStatement;
     function WhileStatement: TGocciaStatement;
     function DoWhileStatement: TGocciaStatement;
@@ -8157,7 +8158,12 @@ begin
     FCurrent := SavedCurrent;
   end;
 
-  if FTraditionalForLoopsEnabled then
+  // ES2026 B.3.5: `for (var x = init in obj)` is a for-in statement, which
+  // ParseTraditionalForBody reads, so it takes the for-in, var and
+  // non-strict flags and not --compat-traditional-for-loop
+  if FTraditionalForLoopsEnabled or
+     (not IsAwait and FForInLoopsEnabled and FVarDeclarationsEnabled and
+      EffectiveNonStrictModeEnabled and LooksLikeForInInitializerHead) then
   begin
     Result := ParseTraditionalForBody(Line, Column);
     Exit;
@@ -8304,6 +8310,85 @@ begin
         gttRightBrace:
           begin
             Dec(BraceCount);
+            NeedsOperand := False;
+          end;
+      else
+        NeedsOperand := TokenRequiresFollowingOperand(CurrentType);
+      end;
+      Advance;
+    end;
+  finally
+    FCurrent := SavedCurrent;
+    if Assigned(FLexer) and
+       FLexer.HasGoalSensitiveTokenSince(SavedLexer.TokenCount) then
+      FLexer.RestoreCheckpoint(SavedLexer);
+  end;
+end;
+
+// ES2026 B.3.5 Initializers in ForIn Statement Heads: from the head's '(',
+// `var`, one binding identifier, `=`, and an initializer (Initializer[~In])
+// that reaches `in` at the head's top level before a `;` or the closing `)`.
+function TGocciaParser.LooksLikeForInInitializerHead: Boolean;
+var
+  SavedCurrent: Integer;
+  SavedLexer: TGocciaLexerCheckpoint;
+  Depth: Integer;
+  CurrentType: TGocciaTokenType;
+  NeedsOperand: Boolean;
+begin
+  Result := False;
+  SavedCurrent := FCurrent;
+  if Assigned(FLexer) then
+    SavedLexer := FLexer.CreateCheckpoint;
+
+  try
+    if not Check(gttLeftParen) then
+      Exit;
+    Advance;
+    if not Check(gttVar) then
+      Exit;
+    Advance;
+    if not IsIdentifierBindingToken(Peek.TokenType) then
+      Exit;
+    Advance;
+    if not Check(gttAssign) then
+      Exit;
+    Advance;
+    Depth := 0;
+    NeedsOperand := True;
+
+    while True do
+    begin
+      if NeedsOperand then
+        CurrentType := PeekWithLexicalGoal(glgInputElementRegExp).TokenType
+      else
+        CurrentType := PeekWithLexicalGoal(glgInputElementDiv).TokenType;
+      if CurrentType = gttEOF then
+        Exit;
+      if Depth = 0 then
+      begin
+        if CurrentType = gttIn then
+          Exit(True);
+        if CurrentType in [gttSemicolon, gttRightParen] then
+          Exit;
+      end;
+
+      if CurrentType in [gttTemplateHead, gttTemplate] then
+      begin
+        SkipTemplateLiteral;
+        NeedsOperand := False;
+        Continue;
+      end;
+
+      case CurrentType of
+        gttLeftParen, gttLeftBracket, gttLeftBrace:
+          begin
+            Inc(Depth);
+            NeedsOperand := True;
+          end;
+        gttRightParen, gttRightBracket, gttRightBrace:
+          begin
+            Dec(Depth);
             NeedsOperand := False;
           end;
       else
