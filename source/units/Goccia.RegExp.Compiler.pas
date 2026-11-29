@@ -248,6 +248,8 @@ type
       ARangeCount: Integer; ANegated: Boolean);
     procedure EmitClassContents(var AContents: TRegExpClassContents;
       ANegated: Boolean);
+    procedure EmitClassMembers(var AContents: TRegExpClassContents;
+      ANegated: Boolean; AMultiStringCount: Integer);
     procedure AddBuiltinCharClass(AEscapeChar: Char; var ARanges: array of TRegExpCharRange; var ARangeCount: Integer);
     procedure AddWordCharacterRanges(var ARanges: array of TRegExpCharRange; var ARangeCount: Integer);
     procedure AddCaseFoldedWordComplementRanges(var ARanges: array of TRegExpCharRange; var ARangeCount: Integer);
@@ -2015,7 +2017,8 @@ begin
       end;
       if CodePointCount <> 1 then
         AMayContainStrings := True;
-      // §22.2.2.9 CompileToCharSet: every ClassString is a member of the
+      // ES2026 §22.2.2.9 CompileToCharSet(rer),
+      // ClassStringDisjunctionContents: every ClassString is a member of the
       // set, the empty one included.
       if CodePointCount = 1 then
         AddClassRange(AContents, CodePoints[0], CodePoints[0])
@@ -2217,101 +2220,102 @@ begin
   LeaveNesting;
 end;
 
-// ES2026 §22.2.2.7 CompileAtom, Atom :: CharacterClass: the strings of two
-// or more characters longest first, then the single characters, then, when
-// the set holds the empty string, an EmptyMatcher.
+// ES2026 §22.2.2.7 CompileAtom(rer, direction), Atom :: CharacterClass and
+// AtomEscape :: CharacterClassEscape: the strings of two or more characters
+// longest first, then the single characters, then, when the set holds the
+// empty string, an EmptyMatcher.
 procedure TRegExpCompiler.EmitClassContents(
   var AContents: TRegExpClassContents; ANegated: Boolean);
 var
-  I: Integer;
-  EmptyCount: Integer;
-  EmptyHole: Integer;
-  MultiCount: Integer;
-
-  procedure EmitMembers;
-  var
-    I, J: Integer;
-    SplitHoles: array of Integer;
-    SplitCount: Integer;
-    JumpHoles: array of Integer;
-    JumpCount: Integer;
-  begin
-    if (MultiCount > 128) and (not ANegated) and (not FBackward) then
-    begin
-      Emit(EncodeOpBx(RX_STRING_SET, AddStringSet(AContents)));
-      Exit;
-    end;
-
-    if (MultiCount = 0) or ANegated then
-    begin
-      EmitCharClassRanges(AContents.Ranges, AContents.RangeCount, ANegated);
-      Exit;
-    end;
-    CheckTableResize(0, AContents.StringCount + 1, 2 * SizeOf(Integer));
-    try
-      SplitCount := 0;
-      JumpCount := 0;
-      SetLength(SplitHoles, AContents.StringCount + 1);
-      SetLength(JumpHoles, AContents.StringCount + 1);
-      for I := AContents.StringCount - 1 downto 0 do
-      begin
-        if Length(AContents.Strings[I].CodePoints) > 1 then
-        begin
-          SplitHoles[SplitCount] := CurrentPC;
-          Inc(SplitCount);
-          Emit(EncodeOpBx(RX_SPLIT, 0));
-          if FBackward then
-          begin
-            for J := High(AContents.Strings[I].CodePoints) downto 0 do
-              EmitCharMatch(AContents.Strings[I].CodePoints[J]);
-          end
-          else
-          begin
-            for J := 0 to High(AContents.Strings[I].CodePoints) do
-              EmitCharMatch(AContents.Strings[I].CodePoints[J]);
-          end;
-          JumpHoles[JumpCount] := CurrentPC;
-          Inc(JumpCount);
-          Emit(EncodeOpBx(RX_JUMP, 0));
-          PatchHole(SplitHoles[SplitCount - 1], CurrentPC);
-        end;
-      end;
-      if AContents.RangeCount > 0 then
-        EmitCharClassRanges(AContents.Ranges, AContents.RangeCount, False)
-      else
-        Emit(EncodeOp(RX_FAIL));
-      for I := 0 to JumpCount - 1 do
-        FCode[JumpHoles[I]] := EncodeOpBx(RX_JUMP, CurrentPC);
-    finally
-      Dec(FTableBytes, Int64(Length(SplitHoles) + Length(JumpHoles)) * SizeOf(Integer));
-    end;
-  end;
-
+  I, EmptyCount, EmptyHole: Integer;
 begin
-  // The strings are tried from the last one back, so the longest is last.
+  // ES2026 §22.2.2.7 step 6: the strings in descending order of length.
+  // EmitClassMembers and AddStringSet read them from the last one back.
   SortClassStringsByLength(AContents);
-  // §22.2.2.9 CompileToCharSet keeps an empty ClassString as a member; the
-  // set's other strings all have two or more code points, because single
-  // ones are kept as ranges.
+  // An empty ClassString is a member of the set (§22.2.2.9). The set's other
+  // strings all have two or more code points: single ones are kept as ranges.
   EmptyCount := 0;
   for I := 0 to AContents.StringCount - 1 do
     if Length(AContents.Strings[I].CodePoints) = 0 then
       Inc(EmptyCount);
-  MultiCount := AContents.StringCount - EmptyCount;
   if EmptyCount = 0 then
   begin
-    EmitMembers;
+    EmitClassMembers(AContents, ANegated, AContents.StringCount);
     Exit;
   end;
   // A set whose only members are empty strings matches empty everywhere.
-  if (MultiCount = 0) and (AContents.RangeCount = 0) then
+  if (AContents.StringCount = EmptyCount) and (AContents.RangeCount = 0) then
     Exit;
-  // The EmptyMatcher is the last alternative: try the other members first,
-  // and on backtracking go on with nothing consumed.
+  // ES2026 §22.2.2.7 step 9: the EmptyMatcher is the last alternative. Try
+  // the other members first, and on backtracking go on with nothing consumed.
   EmptyHole := CurrentPC;
   Emit(EncodeOpBx(RX_SPLIT, 0));
-  EmitMembers;
+  EmitClassMembers(AContents, ANegated, AContents.StringCount - EmptyCount);
   PatchHole(EmptyHole, CurrentPC);
+end;
+
+// The class's members other than the empty string, which AMultiStringCount
+// strings of two or more code points are among.
+procedure TRegExpCompiler.EmitClassMembers(
+  var AContents: TRegExpClassContents; ANegated: Boolean;
+  AMultiStringCount: Integer);
+var
+  I, J: Integer;
+  SplitHoles: array of Integer;
+  SplitCount: Integer;
+  JumpHoles: array of Integer;
+  JumpCount: Integer;
+begin
+  if (AMultiStringCount > 128) and (not ANegated) and
+     (not FBackward) then
+  begin
+    Emit(EncodeOpBx(RX_STRING_SET, AddStringSet(AContents)));
+    Exit;
+  end;
+
+  if (AMultiStringCount = 0) or ANegated then
+  begin
+    EmitCharClassRanges(AContents.Ranges, AContents.RangeCount, ANegated);
+    Exit;
+  end;
+  CheckTableResize(0, AContents.StringCount + 1, 2 * SizeOf(Integer));
+  try
+    SplitCount := 0;
+    JumpCount := 0;
+    SetLength(SplitHoles, AContents.StringCount + 1);
+    SetLength(JumpHoles, AContents.StringCount + 1);
+    for I := AContents.StringCount - 1 downto 0 do
+    begin
+      if Length(AContents.Strings[I].CodePoints) > 1 then
+      begin
+        SplitHoles[SplitCount] := CurrentPC;
+        Inc(SplitCount);
+        Emit(EncodeOpBx(RX_SPLIT, 0));
+        if FBackward then
+        begin
+          for J := High(AContents.Strings[I].CodePoints) downto 0 do
+            EmitCharMatch(AContents.Strings[I].CodePoints[J]);
+        end
+        else
+        begin
+          for J := 0 to High(AContents.Strings[I].CodePoints) do
+            EmitCharMatch(AContents.Strings[I].CodePoints[J]);
+        end;
+        JumpHoles[JumpCount] := CurrentPC;
+        Inc(JumpCount);
+        Emit(EncodeOpBx(RX_JUMP, 0));
+        PatchHole(SplitHoles[SplitCount - 1], CurrentPC);
+      end;
+    end;
+    if AContents.RangeCount > 0 then
+      EmitCharClassRanges(AContents.Ranges, AContents.RangeCount, False)
+    else
+      Emit(EncodeOp(RX_FAIL));
+    for I := 0 to JumpCount - 1 do
+      FCode[JumpHoles[I]] := EncodeOpBx(RX_JUMP, CurrentPC);
+  finally
+    Dec(FTableBytes, Int64(Length(SplitHoles) + Length(JumpHoles)) * SizeOf(Integer));
+  end;
 end;
 
 // ES2026 §22.2.1 CharacterClass[+UnicodeMode, +UnicodeSetsMode], after `[`
