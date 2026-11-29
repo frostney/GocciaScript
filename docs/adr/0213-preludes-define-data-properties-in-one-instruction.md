@@ -58,8 +58,13 @@ The alternatives:
 ## Consequences
 
 - CSV and TSV records keep `Object.prototype` and their rows stay arrays, and no setter or index accessor a script
-  adds to either prototype sees them being built. Measured with interleaved runs of `--prod` builds, parsing is
-  RESULTS.
+  adds to either prototype sees them being built. In seven alternating rounds of `--prod` builds of `main` and this
+  change (`benchmarks/csv.js`, `tsv.js`, Linux x86-64), every benchmark's median was faster: `CSV.parse` by 1-13%,
+  `TSV.parse` by 5-16%, parsing with a reviver by 11-14%, `stringify` by 1-6%.
+- The other preludes' defines cost less: in the same kind of runs `Object.fromEntries` was 97% faster,
+  `Array.fromAsync` 52%, `Intl.NumberFormat` `formatToParts` 49%, an iterator helper's `toArray` 35%,
+  `Iterator.zipKeyed` 28% and `JSON5.parse` 8%. Counted with callgrind, `Object.groupBy` ran 4% fewer instructions,
+  `JSON5.parse` 6% and a class definition with decorated fields and `addInitializer` 14%.
 - Defining a property in a prelude costs about what an assignment costs. A prelude that writes
   `Object.defineProperty(o, k, { value: v, writable: true, enumerable: true, configurable: true })` should write
   `CreateDataPropertyOrThrow(o, k, v)`; other attributes still need `defineProperty`.

@@ -88,7 +88,11 @@
   var setProto = Object.setPrototypeOf;
   function list() { return setProto([], null); }
   function copyList(list_, first) { var a = list(), n = 0; if (first !== undefined) a[n++] = first; for (var i = 0; i < list_.length; i++) a[n++] = list_[i]; return a; }
-  function arrayOf(list) { var a = [], n = list.length; for (var i = 0; i < n; i++) CreateDataPropertyOrThrow(a, i, list[i]); return a; }
+  function arrayOf(list) {
+    var a = [], n = list.length;
+    for (var i = 0; i < n; i++) CreateDataPropertyOrThrow(a, i, list[i]);
+    return a;
+  }
 
   // %IteratorHelperPrototype% objects and %WrapForValidIteratorPrototype% objects: internal slots as private fields
   class Stamp { constructor(o) { return o; } }
