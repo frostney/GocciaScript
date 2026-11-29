@@ -4,6 +4,7 @@ program Goccia.Packages.Store.Test;
 
 uses
   {$IFDEF UNIX}
+  cthreads,
   BaseUnix,
   {$ENDIF}
   Classes,
@@ -53,17 +54,32 @@ type
     property StatusCode: Integer read FStatusCode write FStatusCode;
   end;
 
-  { The real transport with the request itself captured. }
+  { A real request that answers 200 without sending anything. }
+  TCapturingRequest = class(TGocciaProviderRequest)
+  private
+    FSent: Boolean;
+  protected
+    function Send: THTTPResponse; override;
+  end;
+
+  { The real transport with its last request kept, its answer captured. }
   TCapturingHTTPTransport = class(TGocciaHTTPProviderTransport)
   private
-    FAllowedHosts: string;
-    FPolicy: THTTPRequestPolicy;
-    FSent: Boolean;
-    FTimeout: Integer;
+    FLast: TCapturingRequest;
+    function GetAllowedHosts: string;
+    function GetPolicy: THTTPRequestPolicy;
+    function GetSent: Boolean;
+    function GetTimeout: Integer;
   protected
-    function Send(const AURL: string; const AAllowedHosts: TStrings;
-      const ATimeoutMilliseconds: Integer;
-      const APolicy: THTTPRequestPolicy): THTTPResponse; override;
+    function NewRequest(const AURL, APinnedHost: string;
+      const ATimeoutMilliseconds, AMaxBytes: Integer):
+      TGocciaProviderRequest; override;
+  public
+    destructor Destroy; override;
+    property AllowedHosts: string read GetAllowedHosts;
+    property Policy: THTTPRequestPolicy read GetPolicy;
+    property Sent: Boolean read GetSent;
+    property Timeout: Integer read GetTimeout;
   end;
 
   TPackageStoreTests = class(TTestSuite)
@@ -153,18 +169,57 @@ begin
     raise Exception.Create('fixture encoding');
 end;
 
-{ TCapturingHTTPTransport }
+{ TCapturingRequest }
 
-function TCapturingHTTPTransport.Send(const AURL: string;
-  const AAllowedHosts: TStrings; const ATimeoutMilliseconds: Integer;
-  const APolicy: THTTPRequestPolicy): THTTPResponse;
+function TCapturingRequest.Send: THTTPResponse;
 begin
   FSent := True;
-  FAllowedHosts := AAllowedHosts.CommaText;
-  FTimeout := ATimeoutMilliseconds;
-  FPolicy := APolicy;
   Result := Default(THTTPResponse);
   Result.StatusCode := 200;
+end;
+
+{ TCapturingHTTPTransport }
+
+function TCapturingHTTPTransport.NewRequest(const AURL, APinnedHost: string;
+  const ATimeoutMilliseconds, AMaxBytes: Integer): TGocciaProviderRequest;
+begin
+  if Assigned(FLast) then
+    FLast.Release;
+  FLast := TCapturingRequest.Create(AURL, APinnedHost, ATimeoutMilliseconds,
+    AMaxBytes);
+  FLast.AddReference;
+  Result := FLast;
+end;
+
+destructor TCapturingHTTPTransport.Destroy;
+begin
+  if Assigned(FLast) then
+    FLast.Release;
+  inherited Destroy;
+end;
+
+function TCapturingHTTPTransport.GetAllowedHosts: string;
+begin
+  Result := FLast.AllowedHosts.CommaText;
+end;
+
+function TCapturingHTTPTransport.GetPolicy: THTTPRequestPolicy;
+begin
+  Result := FLast.Policy;
+end;
+
+{ read after Get returned, when the worker has finished }
+function TCapturingHTTPTransport.GetSent: Boolean;
+begin
+  Result := Assigned(FLast) and FLast.Finished and FLast.FSent;
+end;
+
+function TCapturingHTTPTransport.GetTimeout: Integer;
+begin
+  if Assigned(FLast) then
+    Result := FLast.TimeoutMilliseconds
+  else
+    Result := 0;
 end;
 
 { The timeout the HTTP transport gives its request under ADeadline; False
@@ -183,8 +238,8 @@ begin
       on EGocciaProviderTransportError do
         ;
     end;
-    ASent := Transport.FSent;
-    Result := Transport.FTimeout;
+    ASent := Transport.Sent;
+    Result := Transport.Timeout;
   finally
     Transport.Free;
   end;
@@ -662,21 +717,21 @@ begin
   try
     Transport.Get('https://raw.githubusercontent.com/o/r/' + COMMIT + '/x.ts',
       GITHUB_RAW_HOST, PROVIDER_MAX_ARTIFACT_BYTES);
-    Expect<Boolean>(Transport.FSent).ToBe(True);
-    Expect<string>(Transport.FAllowedHosts).ToBe(GITHUB_RAW_HOST);
-    Expect<Integer>(Transport.FTimeout)
+    Expect<Boolean>(Transport.Sent).ToBe(True);
+    Expect<string>(Transport.AllowedHosts).ToBe(GITHUB_RAW_HOST);
+    Expect<Integer>(Transport.Timeout)
       .ToBe(PROVIDER_REQUEST_TIMEOUT_MILLISECONDS);
-    Expect<Boolean>(Transport.FPolicy.DenyPrivateRanges).ToBe(True);
-    Expect<Integer>(Transport.FPolicy.MaxResponseBytes)
+    Expect<Boolean>(Transport.Policy.DenyPrivateRanges).ToBe(True);
+    Expect<Integer>(Transport.Policy.MaxResponseBytes)
       .ToBe(PROVIDER_MAX_ARTIFACT_BYTES);
     { Every hop is judged: another host, or the pinned host on another
       port (a downgrade to http), is refused. }
-    Expect<Boolean>(Assigned(Transport.FPolicy.HostCheck)).ToBe(True);
-    Expect<Boolean>(Transport.FPolicy.HostCheck(GITHUB_RAW_HOST, 443, '',
+    Expect<Boolean>(Assigned(Transport.Policy.HostCheck)).ToBe(True);
+    Expect<Boolean>(Transport.Policy.HostCheck(GITHUB_RAW_HOST, 443, '',
       Reason)).ToBe(True);
-    Expect<Boolean>(Transport.FPolicy.HostCheck('evil.example', 443, '',
+    Expect<Boolean>(Transport.Policy.HostCheck('evil.example', 443, '',
       Reason)).ToBe(False);
-    Expect<Boolean>(Transport.FPolicy.HostCheck(GITHUB_RAW_HOST, 80, '',
+    Expect<Boolean>(Transport.Policy.HostCheck(GITHUB_RAW_HOST, 80, '',
       Reason)).ToBe(False);
   finally
     Transport.Free;
@@ -736,7 +791,7 @@ procedure TPackageStoreTests.TestTransportRefusesOtherURLs;
         Result := False;
       except
         on EGocciaProviderTransportError do
-          Result := not Transport.FSent;
+          Result := not Transport.Sent;
       end;
     finally
       Transport.Free;

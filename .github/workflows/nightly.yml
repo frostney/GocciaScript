@@ -15,6 +15,12 @@ name: Nightly
 # and recreating the `nightly` release. A cancelled or failed CI run is never
 # published, because only a successful run is looked for.
 #
+# Only a commit whose `.github/workflows` files are main's is a candidate:
+# GitHub refuses to move the tag to any other, and the job token can never
+# have the `workflows` permission it would take. After a workflow change on
+# main, the run skips until a commit with the new workflow files passes CI,
+# and the published nightly stays as it is.
+#
 # "Run workflow" publishes the newest passing build at once, without asking
 # whether it is ahead of the last nightly.
 #
@@ -52,8 +58,9 @@ jobs:
         shell: bash
     steps:
       # Which build to publish, and whether there is anything new: the newest
-      # CI run that succeeded for a push to main, and whether its commit is
-      # ahead of (or diverged from) the one the `nightly` tag points at.
+      # CI run that succeeded for a push to main on a commit with main's
+      # workflow files, and whether its commit is ahead of (or diverged from)
+      # the one the `nightly` release names.
       - name: Find the newest passing build
         id: check
         env:
@@ -71,16 +78,47 @@ jobs:
           # (set -e) instead of leaving the loop below with nothing to
           # check and reporting that nothing has passed.
           SHAS="$(gh api "repos/${GITHUB_REPOSITORY}/commits?sha=main&per_page=30" --jq '.[].sha')"
+          MAIN_SHA="${SHAS%%$'\n'*}"
+
+          # Only a commit whose `.github/workflows` tree is main's can be
+          # published. GitHub refuses to move a tag to a commit whose
+          # workflow files differ from main's ("refusing to allow a GitHub
+          # App to create or update workflow ... without `workflows`
+          # permission"), and the job token can never have that permission.
+          # The directory's tree SHA, from the contents listing of
+          # `.github`, is equal exactly when every workflow file is.
+          workflows_tree() {
+            gh api "repos/${GITHUB_REPOSITORY}/contents/.github?ref=$1" \
+              --jq '.[] | select(.name == "workflows" and .type == "dir") | .sha'
+          }
+          MAIN_TREE="$(workflows_tree "$MAIN_SHA")"
+          if [ -z "$MAIN_TREE" ]; then
+            echo "::error::Could not read the .github/workflows tree of main (${MAIN_SHA::8})."
+            exit 1
+          fi
+
           RUN=""
+          PASSED=0
           for SHA in $SHAS; do
             RUN="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?head_sha=${SHA}&event=push&per_page=20" \
               --jq '[.workflow_runs[] | select(.conclusion == "success")] | sort_by(.created_at) | last | select(. != null) | "\(.id) \(.head_sha)"')"
-            if [ -n "$RUN" ]; then
+            if [ -z "$RUN" ]; then
+              continue
+            fi
+            PASSED=$((PASSED + 1))
+            TREE="$(workflows_tree "$SHA")"
+            if [ "$TREE" = "$MAIN_TREE" ]; then
               break
             fi
+            echo "${SHA::8} passed CI, but its .github/workflows differs from main's (${MAIN_SHA::8}): GitHub would refuse to move the tag there."
+            RUN=""
           done
           if [ -z "$RUN" ]; then
-            echo "None of the newest 30 commits on main has a successful CI run: nothing to publish."
+            if [ "$PASSED" -eq 0 ]; then
+              echo "None of the newest 30 commits on main has a successful CI run: nothing to publish."
+            else
+              echo "::notice::None of the ${PASSED} commits with a successful CI run among the newest 30 on main has main's .github/workflows: nothing to publish, and the nightly release was not changed."
+            fi
             echo "skip=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -217,8 +255,11 @@ jobs:
           # wants a `workflows` permission the job token cannot have: it
           # answered "HTTP 403: Resource not accessible by integration"
           # after the old release was already deleted. A git push of the tag
-          # needs only `contents: write`. If GitHub refuses the push anyway,
-          # the step stops here and the published nightly stays as it was.
+          # needs only `contents: write`, provided the commit's workflow
+          # files are main's, which the check step made sure of. If GitHub
+          # refuses the push anyway (a workflow change landed on main since
+          # that check), the step stops here and the published nightly stays
+          # as it was.
           AUTH="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
           git -c "http.https://github.com/.extraheader=${AUTH}" \
             push --force origin "${TARGET_SHA}:refs/tags/nightly"

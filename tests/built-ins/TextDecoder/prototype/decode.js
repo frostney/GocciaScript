@@ -275,3 +275,58 @@ describe("TextDecoder.prototype.decode", () => {
     expect(() => dec.decode([104, 105])).toThrow(TypeError);
   });
 });
+
+describe("TextDecoder.prototype.decode with stream", () => {
+  test("keeps a sequence split across three calls and finishes it in the third", () => {
+    const d = new TextDecoder();
+    expect(d.decode(new Uint8Array([0xF0, 0x9F]), { stream: true })).toBe("");
+    expect(d.decode(new Uint8Array([0x98]), { stream: true })).toBe("");
+    expect(d.decode(new Uint8Array([0x80, 0x41]), { stream: true })).toBe("\u{1F600}A");
+    expect(d.decode()).toBe("");
+  });
+
+  test("finishes a kept sequence in a call without stream", () => {
+    const d = new TextDecoder();
+    expect(d.decode(new Uint8Array([0x41, 0xE4]), { stream: true })).toBe("A");
+    expect(d.decode(new Uint8Array([0xB8, 0xAD]))).toBe("\u4E2D");
+  });
+
+  test("replaces a kept sequence the next bytes do not continue", () => {
+    const d = new TextDecoder();
+    expect(d.decode(new Uint8Array([0xE4, 0xB8]), { stream: true })).toBe("");
+    expect(d.decode(new Uint8Array([0x41]))).toBe("\uFFFDA");
+  });
+
+  test("replaces a kept sequence when the stream ends", () => {
+    const d = new TextDecoder();
+    expect(d.decode(new Uint8Array([0xF0, 0x9F]), { stream: true })).toBe("");
+    expect(d.decode()).toBe("\uFFFD");
+    // the decoder starts afresh after the end
+    expect(d.decode(new Uint8Array([0x41]))).toBe("A");
+  });
+
+  test("fatal mode throws for a kept sequence the next bytes do not continue", () => {
+    const d = new TextDecoder("utf-8", { fatal: true });
+    expect(d.decode(new Uint8Array([0xE4, 0xB8]), { stream: true })).toBe("");
+    expect(() => d.decode(new Uint8Array([0x41]))).toThrow(TypeError);
+    // nothing is kept after the error
+    expect(d.decode(new Uint8Array([0x41]))).toBe("A");
+  });
+
+  test("decodes the bytes as they are after the options' stream getter ran", () => {
+    // Web IDL converts the options before decode copies its input
+    const shared = new Uint8Array(new SharedArrayBuffer(1));
+    shared[0] = 0x41;
+    expect(new TextDecoder().decode(shared, { get stream() { shared[0] = 0x42; return false; } })).toBe("B");
+    const plain = new Uint8Array([0x41]);
+    expect(new TextDecoder().decode(plain, { get stream() { plain[0] = 0x43; return false; } })).toBe("C");
+  });
+
+  test("strips a BOM split across calls only at the start of the stream", () => {
+    const d = new TextDecoder();
+    expect(d.decode(new Uint8Array([0xEF, 0xBB]), { stream: true })).toBe("");
+    expect(d.decode(new Uint8Array([0xBF, 0x41]), { stream: true })).toBe("A");
+    expect(d.decode(new Uint8Array([0xEF, 0xBB, 0xBF]), { stream: true })).toBe("\uFEFF");
+    expect(d.decode()).toBe("");
+  });
+});
