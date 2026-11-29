@@ -70,7 +70,7 @@ const
   MAX_CELLS = 16 * 1024 * 1024;
 
   okTypedArray = 14; okArrayBuffer = 15; okDataView = 16; okRegExp = 17; okDate = 18; okPromise = 20;
-  okAsyncGen = 26;
+  okAsyncGen = 26; okRegExpStrIter = 29;
 
 threadvar
   { the built-ins, in the order SnapshotNameBuiltins met them (a rooted value array), and their names }
@@ -522,6 +522,7 @@ begin
     okDataView: Result := 'TGocciaDataViewValue';
     okPromise: Result := 'TGocciaPromiseValue';
     okRegExp: Result := 'TGocciaRegExpValue';
+    okRegExpStrIter: Result := 'TGocciaRegExpStringIteratorValue';
     okDate: Result := 'TGocciaDateValue';
     okProxy: Result := 'TGocciaProxyValue';
     okGenerator: Result := 'TGocciaBytecodeGeneratorObjectValue';
