@@ -60,7 +60,8 @@ procedure FetchOverNetwork(const ARequest: TGocciaFetchTransportRequest; const A
 implementation
 
 uses
-  SysUtils, Classes, Math, HTTPTypes, HTTPClient, NetworkAddress, NetworkCancellation, Goccia.Builtins, Goccia.Error.Messages,
+  SysUtils, Classes, Math, HTTPTypes, HTTPClient, NetworkAddress, NetworkCancellation, Goccia.URL.Parser, Goccia.Builtins,
+  Goccia.Error.Messages,
   Goccia.Error.Suggestions, Goccia.VM, Goccia.Typed, Goccia.TypedArrays, Goccia.ThreadCleanupRegistry, Goccia.EngineFault;
 
 const
@@ -170,6 +171,9 @@ type
     { the engine's, when the transport's Fetch raised: the request is cancelled and fails with AError, listed in place
       of anything the transport answered }
     procedure FailRaised(const AError: string);
+    { the engine's, once it settled the answer or will not: the copies go, so a responder the transport keeps (to
+      read IsCancelled, say) holds no body }
+    procedure ReleaseAnswer;
     function Respond(const AResponse: THTTPResponse): Boolean;
     function Fail(const AMessage: string; const ADeniedScope: string = ''): Boolean;
     function IsCancelled: Boolean;
@@ -242,26 +246,37 @@ end;
 
 { ---------------- the worker ---------------- }
 
+{ the engine's net rules for one hop: its name before it is looked up (AResolvedAddress empty), or an address it
+  resolved to; the reason the audit records }
+function DestinationVerdict(const ACaps: TGocciaCapabilities; const AHost: string; const APort: Integer;
+  const AResolvedAddress: string; out AReason: string): Boolean;
+begin
+  if AResolvedAddress = '' then
+  begin
+    Result := ACaps.AllowsNetHost(AHost, APort);
+    if Result then AReason := 'redirect target is allowed by the net capability'
+    else AReason := 'redirect target is not allowed by the net capability';
+  end
+  else
+  begin
+    Result := ACaps.AllowsNetAddress(AHost, APort, AResolvedAddress);
+    if Result then AReason := 'resolved to ' + AResolvedAddress + ', which the net capability allows'
+    else AReason := 'resolved to ' + AResolvedAddress +
+      ', a private or denied address the net capability does not allow';
+  end;
+end;
+
 { the engine's net rules on every hop: before the name is looked up, and again for the address it resolved to; the
   first hop's name was judged by fetchCheck, so only later hops record a name decision }
 function TFetchWorker.CheckDestination(const AHost: string; const APort: Integer; const AResolvedAddress: string;
   out AReason: string): Boolean;
 var N: Integer;
 begin
+  Result := DestinationVerdict(Caps, AHost, APort, AResolvedAddress, AReason);
   if AResolvedAddress = '' then
   begin
     Inc(NameChecks);
-    Result := Caps.AllowsNetHost(AHost, APort);
-    if Result then AReason := 'redirect target is allowed by the net capability'
-    else AReason := 'redirect target is not allowed by the net capability';
     if NameChecks = 1 then Exit;
-  end
-  else
-  begin
-    Result := Caps.AllowsNetAddress(AHost, APort, AResolvedAddress);
-    if Result then AReason := 'resolved to ' + AResolvedAddress + ', which the net capability allows'
-    else AReason := 'resolved to ' + AResolvedAddress +
-      ', a private or denied address the net capability does not allow';
   end;
   N := Length(Hops);
   SetLength(Hops, N + 1);
@@ -399,12 +414,14 @@ begin
   Result := (AStatus = 204) or (AStatus = 205) or (AStatus = 304);
 end;
 
-{ a final URL the built-in client could have reported: an absolute http(s) URL its parser accepts }
+{ a final URL the built-in client could have reported: an absolute http(s) URL its own parser accepts, and the URL
+  Standard's parser too, which NormalizeHTTPRequestURL serializes it with (an authority the client's parser takes, a
+  host with a space in it say, would otherwise reach Response.url as written) }
 function IsClientResponseURL(const AURL: string): Boolean;
 begin
   try
     ParseHTTPURL(AURL);
-    Result := True;
+    Result := ParseURL(AURL).IsValid;
   except
     on EHTTPError do Result := False;
   end;
@@ -427,14 +444,29 @@ begin
     Exit(Format(RESPONSE_BODY_LIMIT, [AMaxBytes]));
 end;
 
-{ why the built-in client would refuse to send the request (an unsupported scheme, a malformed URL, a control
-  character in the request target or a header), in its words, or '' when it would send it }
-function RequestRefusal(const AURL: string; const AHeaders: THTTPHeaders): string;
-var Parsed: THTTPParsedURL;
+function NetDenialScope(const Parsed: THTTPParsedURL): string; forward;
+
+{ why the built-in client would refuse the request before it connects, in its words, or '' when it would send it: an
+  unsupported scheme or a malformed URL, the net capability refusing the host of the URL it sends (fetchCheck judged
+  the URL as the script gave it, and normalizing it can change the host), an empty host or a scoped IPv6 literal, a
+  control character in the request target or a header. AScope is the refused destination when the capability refused
+  it (the fetch then rejects with PermissionDenied), as the client's host check reports it; like the worker's first
+  name check, it is not audited }
+function RequestRefusal(const AURL: string; const AHeaders: THTTPHeaders; out AScope: string): string;
+var Parsed: THTTPParsedURL; Reason: string; Address: TNetworkAddress;
 begin
   Result := '';
+  AScope := '';
   try
     Parsed := ParseHTTPURL(AURL);
+    if not DestinationVerdict(Caps, Parsed.Host, Parsed.Port, '', Reason) then
+    begin
+      AScope := NetDenialScope(Parsed);
+      Exit('fetch destination not allowed: ' + AScope + ' (' + Reason + ')');
+    end;
+    if Parsed.Host = '' then Exit('Failed to resolve host: (empty)');
+    if TryParseIPAddress(Parsed.Host, Address) and (Pos('%', Parsed.Host) > 0) then
+      Exit('Scoped IPv6 literals are not supported by HTTP');
     ValidateHTTPRequestText(Parsed.Path, 'request target', False);
     ValidateHTTPRequestHeaders(AHeaders);
   except
@@ -535,6 +567,13 @@ begin
   RTLEventSetEvent(Owner.Wake);
 end;
 
+procedure TFetchExchange.ReleaseAnswer;
+begin
+  Response := Default(THTTPResponse);
+  ErrorMessage := '';
+  DeniedScope := '';
+end;
+
 function TFetchExchange.Respond(const AResponse: THTTPResponse): Boolean;
 var R: THTTPResponse; Err: string; I: Integer;
 begin
@@ -581,19 +620,7 @@ type
 function TNetworkHopCheck.CheckDestination(const AHost: string; const APort: Integer; const AResolvedAddress: string;
   out AReason: string): Boolean;
 begin
-  if AResolvedAddress = '' then
-  begin
-    Result := Caps.AllowsNetHost(AHost, APort);
-    if Result then AReason := 'redirect target is allowed by the net capability'
-    else AReason := 'redirect target is not allowed by the net capability';
-  end
-  else
-  begin
-    Result := Caps.AllowsNetAddress(AHost, APort, AResolvedAddress);
-    if Result then AReason := 'resolved to ' + AResolvedAddress + ', which the net capability allows'
-    else AReason := 'resolved to ' + AResolvedAddress +
-      ', a private or denied address the net capability does not allow';
-  end;
+  Result := DestinationVerdict(Caps, AHost, APort, AResolvedAddress, AReason);
 end;
 
 procedure FetchOverNetwork(const ARequest: TGocciaFetchTransportRequest; const AResponder: IGocciaFetchResponder);
@@ -755,7 +782,7 @@ end;
   that error }
 procedure StartExchange(var P: TPendingFetch; const ATransport: IGocciaFetchTransport);
 var X: TFetchExchange; Request: TGocciaFetchTransportRequest; Timeout, SignalMs: Int64; Now_: QWord;
-  Refusal: string;
+  Refusal, Scope: string;
 begin
   Timeout := LimitRemainingMs;
   if P.SignalDeadline <> 0 then
@@ -778,10 +805,10 @@ begin
   Request.MaxResponseBytes := MaxResponseBytes;
   Request.Capabilities := Caps;
   P.Headers := nil;
-  Refusal := RequestRefusal(Request.URL, Request.Headers);
+  Refusal := RequestRefusal(Request.URL, Request.Headers, Scope);
   if Refusal <> '' then
   begin
-    X.Fail(Refusal);
+    X.Fail(Refusal, Scope);
     Exit;
   end;
   try
@@ -798,9 +825,10 @@ end;
 { the waiting request P handed to a worker. Its socket's timeout runs past the run's deadline, or past the signal's.
   Each deadline is the event loop's to act on: the run's ends the run (the loop sees its interrupt), and the signal's
   aborts the signal, which rejects the request with the signal's reason (Fetch, "abort fetch"). A socket timeout at
-  the same moment must not settle the request first: the pump takes a finished worker before it looks at deadlines,
-  so on a loaded runner the script then catches a TypeError instead. The slack keeps each deadline first. Both are
-  read when the request starts: the time it waited for a slot is already off them }
+  the same moment must not settle the request first: the pump observes a passed signal deadline before it takes a
+  finished worker, but a worker that timed out just before the deadline passed would still be taken, so on a loaded
+  runner the script would catch a TypeError instead. The slack keeps each deadline first. Both are read when the
+  request starts: the time it waited for a slot is already off them }
 procedure StartWorker(var P: TPendingFetch);
 var W: TFetchWorker; Timeout, SignalMs: Int64; Now_: QWord; T: IGocciaFetchTransport;
 begin
@@ -853,10 +881,12 @@ begin
     ReapCancelled;
     Running := RunningCount;
   end;
-  Now_ := GetTickCount64;
   for I := 0 to High(Pendings) do
   begin
     if Running >= MAX_FETCH_WORKERS then Exit;
+    { read for each request: handing one to a transport takes the time its Fetch takes }
+    if Interrupt <> 0 then Exit;
+    Now_ := GetTickCount64;
     if not Started(Pendings[I]) and ((Pendings[I].SignalDeadline = 0) or (Pendings[I].SignalDeadline > Now_)) then
     begin
       StartWorker(Pendings[I]);
@@ -982,7 +1012,11 @@ begin
     finally
       LeaveCriticalSection(Owner.Lock);
     end;
-    if K >= 0 then X.Drop;
+    if K >= 0 then
+    begin
+      X.ReleaseAnswer;
+      X.Drop;
+    end;
     RemovePending(I);
     Exit;
   end;
@@ -1163,6 +1197,17 @@ begin
   end;
 end;
 
+{ the requests whose signal deadline passed, before their signals are observed: a started one is observed once, and a
+  waiting one again shortly, until its signal aborts it (it never starts) }
+procedure ObserveDue(Now_: QWord);
+var I: Integer;
+begin
+  for I := 0 to High(Pendings) do
+    if (Pendings[I].Deadline <> 0) and (Pendings[I].Deadline <= Now_) then
+      if not Started(Pendings[I]) then Pendings[I].Deadline := Now_ + SIGNAL_RECHECK_MS
+      else Pendings[I].Deadline := 0;
+end;
+
 function FetchPump(Block: Boolean; Until_: QWord): Boolean;
 var Taken: TList; I, K, Waits: Integer; W: TFetchWorker; X: TFetchExchange; P: TPendingFetch; Now_, Earliest: QWord;
   Slice: Cardinal;
@@ -1190,10 +1235,7 @@ begin
         request is observed again shortly, until its signal aborts: it never starts }
       if (Earliest <> 0) and (Earliest <= Now_) then
       begin
-        for I := 0 to High(Pendings) do
-          if (Pendings[I].Deadline <> 0) and (Pendings[I].Deadline <= Now_) then
-            if Pendings[I].Worker = nil then Pendings[I].Deadline := Now_ + SIGNAL_RECHECK_MS
-            else Pendings[I].Deadline := 0;
+        ObserveDue(Now_);
         Exit(Settle([MkInt(-1), MkInt(2)]));
       end;
       { the caller's own deadline (an async wait's timeout): it waits no longer }
@@ -1203,6 +1245,16 @@ begin
       if (Until_ <> 0) and (Until_ - Now_ < Slice) then Slice := Until_ - Now_;
       WaitForRunEvent(Owner.Wake, Slice);
       RTLEventResetEvent(Owner.Wake);
+    end;
+  { a signal whose deadline passed is observed before any answer is delivered: its abort rejects the request with the
+    signal's reason and cancels it, so an answer that arrived late (a transport can answer at any moment) does not
+    fulfil it first. The answers wait for the next pump }
+  Now_ := GetTickCount64;
+  for I := 0 to High(Pendings) do
+    if (Pendings[I].Deadline <> 0) and (Pendings[I].Deadline <= Now_) then
+    begin
+      ObserveDue(Now_);
+      Exit(Settle([MkInt(-1), MkInt(2)]));
     end;
   EnterCriticalSection(Owner.Lock);
   Taken := TList.Create;
@@ -1223,14 +1275,22 @@ begin
         K := PendingIndex(X.Id);
         if X.Dropped or (K < 0) then
         begin
+          X.ReleaseAnswer;
           X.Drop;
           Continue;
         end;
         P := Pendings[K];
         RemovePending(K);
         try
-          if not SettleAnswer(X.Ok, X.Response, X.ErrorMessage, X.DeniedScope, [], P) then Result := False;
+          if not SettleAnswer(X.Ok, X.Response, X.ErrorMessage, X.DeniedScope, [], P) then
+          begin
+            { the script did not get it (the run's interrupt, or script failed): the entry is gone, so the run's
+              discard cannot cancel it, and a recording host must still see it was not delivered }
+            X.Cancel;
+            Result := False;
+          end;
         finally
+          X.ReleaseAnswer;
           X.Drop;
         end;
         if not Result then Break;
@@ -1302,7 +1362,11 @@ begin
     end;
     { the references of the finished list and of the entries to their exchanges, outside the lock: an exchange's end
       releases the owner }
-    for I := 0 to Listed.Count - 1 do TFetchExchange(Listed[I]).Drop;
+    for I := 0 to Listed.Count - 1 do
+    begin
+      TFetchExchange(Listed[I]).ReleaseAnswer;
+      TFetchExchange(Listed[I]).Drop;
+    end;
   finally
     Listed.Free;
   end;

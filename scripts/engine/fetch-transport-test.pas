@@ -1,27 +1,33 @@
 program FetchTransportTest;
 
 { An embedder's fetch transport (ADR 0146, Goccia.FetchTransport, TGocciaEngine.FetchTransport): the request it
-  receives after fetch()'s own checks; an answer given inside Fetch and one given later from another thread, settled
-  after the fetch() call returns; Fail with and without a denied scope; the response rules; the first answer winning;
-  an abort and a failed run cancelling the responder; a raising transport; a request the client would refuse; the
-  16-request cap; a pooled thread's next engine going to the network; and FetchOverNetwork forwarding to the
-  network with the redirect mode and the hop checks. Takes the fetch test server's base URL
-  (scripts/fetch_test_server.py); prints "Fetch transport: passed". }
+  receives after fetch()'s own checks, and its audit trail; an answer given inside Fetch and one given later from
+  another thread, settled at the pump, after the script's microtasks; Fail with and without a denied scope; the
+  response rules; the first answer winning; an abort and a failed run cancelling the responder, also after an answer
+  was taken; a raising transport; the requests fetch() or the client refuses before the transport; the 16-request
+  cap and the order requests reach the transport; a pooled thread's next engine going to the network; a sandbox
+  child with no transport unless its host gives it one; and FetchOverNetwork forwarding to the network with the
+  redirect mode and the hop checks. Builds against the runner target (the sandbox host); takes the fetch test
+  server's base URL (scripts/fetch_test_server.py); prints "Fetch transport: passed". }
 
 {$mode delphiunicode}{$H+}
 
 uses
   {$IFDEF UNIX}cthreads,{$ENDIF}
   Classes, SysUtils, HTTPTypes,
+  Goccia.CapabilityAudit,
   Goccia.Capabilities,
+  Goccia.CLI.SandboxHost,
   Goccia.Core,
+  Goccia.Sandbox,
+  Goccia.Sandbox.Context,
   Goccia.Embed,
   Goccia.VM,
   Goccia.Fetch,
   Goccia.FetchTransport;
 
 type
-  TMode = (mRespond, mFail, mHold, mLater, mRaise, mRespondRaise, mTwice, mForward);
+  TMode = (mRespond, mRespondHold, mFail, mHold, mLater, mRaise, mRespondRaise, mTwice, mForward);
 
   TTestTransport = class(TInterfacedObject, IGocciaFetchTransport)
   public
@@ -31,6 +37,8 @@ type
     Answer: THTTPResponse;
     FailMessage, FailScope: string;
     Held: array of IGocciaFetchResponder;
+    { the requests' URLs in the order they reached the transport }
+    URLs: array of string;
     Threads: TList;
     { mTwice: what the first and the second answer returned }
     FirstTaken, SecondTaken: Boolean;
@@ -58,20 +66,40 @@ type
 
   TSink = class
   public
-    Lines: TStringList;
+    Lines, AuditLines: TStringList;
     constructor Create;
     destructor Destroy; override;
     procedure Console(const AMethod, ALine: UnicodeString);
+    { the run's net decisions, "<kind> <decision>" }
+    procedure Audit(const AEvent: TGocciaCapabilityAuditEvent);
+  end;
+
+  { gives the root engine of a sandbox run the transport, and its children too when Children }
+  TSandboxFixture = class
+  public
+    Transport: IGocciaFetchTransport;
+    Children: Boolean;
+    procedure Configure(const ARun: TGocciaSandboxRun);
   end;
 
 var
   BaseURL: string;
+  { the last run's net audit events, comma-separated }
+  LastAudit: string;
   { the calls the current engine's transport received, which the script reads as transportCalls() }
   TransportCalls: Integer;
 
 function TransportCallsNative(AArgs: PValue; AArgc: Integer; var AValue: TValue): Boolean;
 begin
   AValue := MkInt(TransportCalls);
+  Result := True;
+end;
+
+{ sleepMs(n): the script's thread blocked for n milliseconds, running nothing }
+function SleepNative(AArgs: PValue; AArgc: Integer; var AValue: TValue): Boolean;
+begin
+  if AArgc >= 1 then Sleep(Trunc(NumOf(AArgs[1])));
+  AValue := VUndefined;
   Result := True;
 end;
 
@@ -130,8 +158,16 @@ begin
   Inc(Calls);
   TransportCalls := Calls;
   Last := ARequest;
+  SetLength(URLs, Length(URLs) + 1);
+  URLs[High(URLs)] := ARequest.URL;
   case Mode of
     mRespond: AResponder.Respond(Answer);
+    mRespondHold:
+      begin
+        AResponder.Respond(Answer);
+        SetLength(Held, Length(Held) + 1);
+        Held[High(Held)] := AResponder;
+      end;
     mFail: AResponder.Fail(FailMessage, FailScope);
     mHold:
       begin
@@ -187,12 +223,26 @@ constructor TSink.Create;
 begin
   inherited Create;
   Lines := TStringList.Create;
+  AuditLines := TStringList.Create;
 end;
 
 destructor TSink.Destroy;
 begin
   Lines.Free;
+  AuditLines.Free;
   inherited Destroy;
+end;
+
+procedure TSink.Audit(const AEvent: TGocciaCapabilityAuditEvent);
+var Kind: string;
+begin
+  Kind := CapabilityKindName(AEvent.Kind);
+  if Copy(Kind, 1, 4) = 'net.' then AuditLines.Add(Kind + ' ' + CapabilityDecisionName(AEvent.Decision));
+end;
+
+procedure TSandboxFixture.Configure(const ARun: TGocciaSandboxRun);
+begin
+  if (ARun.Parent = nil) or Children then ARun.Engine.FetchTransport := Transport;
 end;
 
 procedure TSink.Console(const AMethod, ALine: UnicodeString);
@@ -203,25 +253,34 @@ end;
 { runs ABody, an async function body, on an engine with ATransport, the net capability for example.test and the
   server's host; its console lines, the last of them what the body returned (as JSON) or what it threw }
 function RunWith(const ATransport: IGocciaFetchTransport; const ABody: string; AMaxBytes: Integer = 0;
-  ATimeoutMs: Int64 = 0): string;
-var Engine: TGocciaEngine; Sink: TSink; R: TGocciaRunResult; Err: UnicodeString;
+  ATimeoutMs: Int64 = 0; AAllowAll: Boolean = False): string;
+var Engine: TGocciaEngine; Sink: TSink; R: TGocciaRunResult; Err: UnicodeString; I: Integer;
 begin
   Sink := TSink.Create;
   Engine := TGocciaEngine.Create;
   try
-    Engine.Capabilities := TGocciaCapabilities.None.Allow(gcNet, 'example.test').Allow(gcNet, '127.0.0.1');
+    if AAllowAll then Engine.Capabilities := TGocciaCapabilities.None.Allow(gcNet)
+    else Engine.Capabilities := TGocciaCapabilities.None.Allow(gcNet, 'example.test').Allow(gcNet, '127.0.0.1');
+    Engine.AuditSink := Sink.Audit;
     Engine.FetchTransport := ATransport;
     Engine.FetchMaxResponseBytes := AMaxBytes;
     Engine.TimeoutMs := ATimeoutMs;
     Engine.OnConsole := Sink.Console;
     Check(Engine.PrepareHost(Err), 'host setup: ' + Err);
     DefineNative(GlobalObj, 'transportCalls', @TransportCallsNative, 0);
+    DefineNative(GlobalObj, 'sleepMs', @SleepNative, 1);
     R := Engine.Run('/transport.js', 'globalThis.base = ' + '"' + BaseURL + '";' +
       '(async () => { try { const v = await (async () => {' + ABody + '})(); console.log(JSON.stringify(v)); }' +
       ' catch (e) { console.log("threw " + e.name + ": " + e.message); } })();');
     Check(R.Ok, 'the run failed: ' + R.ErrorMessage);
     Check(Sink.Lines.Count > 0, 'the run printed nothing');
     Result := Sink.Lines[Sink.Lines.Count - 1];
+    LastAudit := '';
+    for I := 0 to Sink.AuditLines.Count - 1 do
+    begin
+      if I > 0 then LastAudit := LastAudit + ',';
+      LastAudit := LastAudit + Sink.AuditLines[I];
+    end;
   finally
     Engine.Free;
     Sink.Free;
@@ -248,14 +307,17 @@ begin
   Ref := T;
   T.Answer := Response(201, 'Made Here', [Header('X-Kind', '  plain'#9), Header('Set', 'a')], 'hello', '');
   Out_ := RunWith(Ref,
-    'const order = ["start"];' +
+    'let settled = false;' +
     'const p = fetch("http://EXAMPLE.test/a/b/../c#frag", { headers: { "X-One": "1", "x-two": "2" } })' +
-    '  .then((r) => { order.push("settled"); return r; });' +
-    'order.push("after");' +
+    '  .then((r) => { settled = true; return r; });' +
+    { a fetch settled inside the call would have run its reaction within these turns }
+    'for (const _ of [1, 2, 3, 4, 5, 6]) await null;' +
+    'const early = settled;' +
     'const r = await p;' +
-    'return [order.join(","), r.status, r.statusText, r.headers.get("x-kind"), await r.text(), r.url, r.redirected];');
-  Expect(Out_, '["start,after,settled",201,"Made Here","plain","hello","http://example.test/a/c",false]',
-    'an answer inside Fetch');
+    'return [early, r.status, r.statusText, r.headers.get("x-kind"), await r.text(), r.url, r.redirected];');
+  Expect(Out_, '[false,201,"Made Here","plain","hello","http://example.test/a/c",false]',
+    'an answer inside Fetch, settled after the script''s microtasks');
+  Expect(LastAudit, 'net.fetch allow,net.dispatch allow', 'a transport request''s audit trail');
   Check(T.Calls = 1, 'the transport should be called once');
   Expect(T.Last.Method, 'GET', 'the method');
   Expect(T.Last.URL, 'http://example.test/a/c', 'the request URL');
@@ -282,7 +344,8 @@ begin
   Check(T.Last.MaxResponseBytes = 1234, 'the engine''s ceiling');
 end;
 
-{ an answer from another thread, later }
+{ an answer from another thread, later; one that arrives after the signal's deadline, while the script is busy,
+  loses to the signal }
 procedure CheckLaterAnswer;
 var T: TTestTransport; Ref: IGocciaFetchTransport;
 begin
@@ -291,6 +354,12 @@ begin
   T.Answer := Response(200, 'OK', [], 'later', 'http://example.test/moved');
   Expect(RunWith(Ref, 'const r = await fetch("http://example.test/x"); return [await r.text(), r.url];'),
     '["later","http://example.test/moved"]', 'an answer from another thread');
+  { the answer comes at 50 ms, the deadline at 20 ms, and the script holds the thread for 300 ms: both are due when
+    the pump next looks }
+  Expect(RunWith(Ref, 'const p = fetch("http://example.test/x", { signal: AbortSignal.timeout(20) });' +
+    'sleepMs(300); try { await p; return "fulfilled"; } catch (e) { return e.name; }'),
+    '"TimeoutError"', 'a due signal wins over an answer that is already in');
+  T.WaitThreads;
 end;
 
 { Fail: a TypeError, or PermissionDenied for a denied scope }
@@ -330,6 +399,8 @@ begin
   Refused(Response(200, 'OK', [], '', 'ftp://example.test/x'), 'fetch transport answered an invalid URL',
     'a final URL that is not http(s)');
   Refused(Response(200, 'OK', [], '', '/relative'), 'fetch transport answered an invalid URL', 'a relative final URL');
+  Refused(Response(200, 'OK', [], '', 'http://exa mple.test/'), 'fetch transport answered an invalid URL',
+    'a final URL whose host the URL parser refuses');
   Refused(Response(200, 'OK', [], 'hello', ''), 'HTTP response body exceeds 4 byte limit', 'a body over the ceiling', 4);
   { a body the response does not keep is not held to the ceiling }
   T.Answer := Response(204, 'No Content', [], 'hello', '');
@@ -348,8 +419,8 @@ begin
   Check(T.FirstTaken and not T.SecondTaken, 'the first answer is taken and the second refused');
 end;
 
-{ a run whose script throws while its request is unanswered }
-procedure CheckFailedRun(const ATransport: IGocciaFetchTransport);
+{ a run whose script throws while its request is unanswered: the run's discard, before the engine ends, cancels it }
+procedure CheckFailedRun(ATransport: TTestTransport);
 var Engine: TGocciaEngine; R: TGocciaRunResult; Err: UnicodeString;
 begin
   Engine := TGocciaEngine.Create;
@@ -359,6 +430,8 @@ begin
     Check(Engine.PrepareHost(Err), 'host setup: ' + Err);
     R := Engine.Run('/fail.js', 'fetch("http://example.test/x"); throw new Error("stop");');
     Check(not R.Ok, 'the run should fail');
+    Check((Length(ATransport.Held) = 1) and ATransport.Held[0].IsCancelled,
+      'the failed run''s discard cancels the responder while the engine lives');
   finally
     Engine.Free;
   end;
@@ -390,37 +463,55 @@ begin
   Expect(RunWith(Ref, 'await fetch("http://example.test/x");'), 'threw TypeError: fetch failed: the transport broke',
     'a raising transport');
 
-  T.Mode := mRespond;
+  { answered inside Fetch, aborted before the pump settled it }
+  T.Mode := mRespondHold;
   T.Held := nil;
   T.Answer := Response(200, 'OK', [], 'x', '');
   Out_ := RunWith(Ref,
     'const c = new AbortController(); const p = fetch("http://example.test/x", { signal: c.signal });' +
     'c.abort(); try { await p; return "settled"; } catch (e) { return e.name; }');
   Expect(Out_, '"AbortError"', 'an abort wins over an answer not yet settled');
+  Check((Length(T.Held) = 1) and T.Held[0].IsCancelled, 'an answer the script never saw is cancelled');
+  { one the script saw is not }
+  T.Held := nil;
+  Expect(RunWith(Ref, 'return await (await fetch("http://example.test/x")).text();'), '"x"', 'a settled answer');
+  Check((Length(T.Held) = 1) and not T.Held[0].IsCancelled, 'a settled request is not cancelled');
 
   { a run that fails discards its request: the responder is cancelled and refuses a late answer }
   T.Mode := mHold;
   T.Held := nil;
-  CheckFailedRun(Ref);
+  CheckFailedRun(T);
   Check((Length(T.Held) = 1) and T.Held[0].IsCancelled, 'a failed run cancels the responder');
   Check(not T.Held[0].Fail('late'), 'an answer after the run discarded its request is refused');
   T.Held := nil;
 end;
 
-{ a request the built-in client would refuse never reaches the transport }
-procedure CheckClientRefusal;
-var T: TTestTransport; Ref: IGocciaFetchTransport;
+{ what fetch() or the built-in client refuses never reaches the transport }
+procedure CheckRefusedFirst;
+var T: TTestTransport; Ref: IGocciaFetchTransport; Out_: string;
 begin
   T := TTestTransport.Create(mRespond);
   Ref := T;
+  Check(Pos('threw TypeError: Invalid fetch URL', RunWith(Ref, 'await fetch("http://");')) = 1, 'an invalid URL');
+  Out_ := RunWith(Ref, 'await fetch("http://other.test/x");');
+  Check(Pos('threw PermissionDenied', Out_) = 1, 'a host the capability does not allow: ' + Out_);
+  Expect(LastAudit, 'net.fetch deny', 'a refused host''s audit trail');
+  Check(Pos('threw TypeError', RunWith(Ref, 'await fetch("http://example.test/x", { method: "POST" });')) = 1,
+    'an unsupported method');
+  Expect(RunWith(Ref, 'const c = new AbortController(); c.abort();' +
+    'try { await fetch("http://example.test/x", { signal: c.signal }); } catch (e) { return e.name; }'),
+    '"AbortError"', 'a signal aborted before the call');
   Check(Pos('threw TypeError', RunWith(Ref, 'await fetch("ftp://example.test/x");')) = 1,
-    'an unsupported scheme is a TypeError');
-  Check(T.Calls = 0, 'the transport never sees it');
+    'an unsupported scheme is the client''s TypeError');
+  Out_ := RunWith(Ref, 'await fetch("http://[2606:4700::1%25eth0]:8080/");', 0, 0, True);
+  Check(Pos('threw TypeError: Scoped IPv6 literals are not supported by HTTP', Out_) = 1,
+    'a scoped IPv6 literal is the client''s refusal: ' + Out_);
+  Check(T.Calls = 0, 'the transport never sees a refused request');
 end;
 
 { the thread's cap: 16 requests reach the transport at once, the rest as slots free, in order }
 procedure CheckCap;
-var T: TTestTransport; Ref: IGocciaFetchTransport;
+var T: TTestTransport; Ref: IGocciaFetchTransport; I: Integer;
 begin
   T := TTestTransport.Create(mRespond);
   Ref := T;
@@ -432,7 +523,8 @@ begin
     '[16,"/n0,/n1,/n2,/n3,/n4,/n5,/n6,/n7,/n8,/n9,n10,n11,n12,n13,n14,n15,n16,n17,n18,n19"]',
     'twenty requests: sixteen at once, the rest as slots free');
   Check(T.Calls = 20, 'every request reached the transport');
-  Expect(T.Last.URL, 'http://example.test/n19', 'the last request reached it last');
+  for I := 0 to 19 do
+    Expect(T.URLs[I], 'http://example.test/n' + IntToStr(I), 'request ' + IntToStr(I) + ' reached it in order');
 end;
 
 { a pooled thread's next engine without a transport goes to the network }
@@ -447,6 +539,53 @@ begin
   Expect(RunWith(nil, 'return await (await fetch(base + "/text")).text();'), '"hello world"',
     'the next engine goes to the network');
   Check(T.Calls = 1, 'the next engine does not reach the old transport');
+end;
+
+{ a sandbox child: none unless its host gives it the transport (TGocciaSandboxHost.OnConfigureEngine) }
+procedure CheckSandboxChild;
+var T: TTestTransport; Ref: IGocciaFetchTransport; Fixture: TSandboxFixture;
+  function RunHost(AChildren: Boolean): TGocciaSandboxRunResult;
+  var Host: TGocciaSandboxHost;
+  begin
+    Host := TGocciaSandboxHost.Create(DEFAULT_SANDBOX_BYTE_QUOTA, DEFAULT_SANDBOX_NODE_QUOTA);
+    try
+      Host.RootCapabilities := TGocciaCapabilities.None.Allow(gcNet, 'example.test');
+      Host.TimeoutMilliseconds := 20000;
+      Fixture.Children := AChildren;
+      Host.OnConfigureEngine := Fixture.Configure;
+      Host.Context.Fs.WriteAllText('/child.js',
+        'const r = await fetch("http://example.test/child").then((x) => x.text(), (e) => e.name); console.log(r);');
+      Host.Context.Fs.WriteAllText('/main.js',
+        'import { runScript } from "goccia";' +
+        'console.log(await (await fetch("http://example.test/root")).text());' +
+        'const child = runScript("/child.js");' +
+        'console.log("child " + child.stdout.trim());');
+      Result := Host.Run('/main.js');
+    finally
+      Host.Free;
+    end;
+  end;
+var R: TGocciaSandboxRunResult;
+begin
+  T := TTestTransport.Create(mRespond);
+  Ref := T;
+  T.Answer := Response(200, 'OK', [], 'from the transport', '');
+  Fixture := TSandboxFixture.Create;
+  try
+    Fixture.Transport := Ref;
+    R := RunHost(False);
+    Check(R.Ok, 'the sandbox run failed: ' + R.ErrorMessage);
+    Check(Pos('from the transport', R.Output) = 1, 'the root engine uses the transport: ' + R.Output);
+    Check(Pos('child from the transport', R.Output) = 0, 'the child has no transport by default: ' + R.Output);
+    Expect(T.URLs[High(T.URLs)], 'http://example.test/root', 'only the root''s request reached the transport');
+    Check(T.Calls = 1, 'only the root reaches the transport');
+    R := RunHost(True);
+    Check(R.Ok, 'the sandbox run failed: ' + R.ErrorMessage);
+    Check(Pos('child from the transport', R.Output) > 0, 'a child its host gives the transport uses it: ' + R.Output);
+    Check(T.Calls = 3, 'the root and the child reach the transport');
+  finally
+    Fixture.Free;
+  end;
 end;
 
 { FetchOverNetwork: the network's answer, the redirect mode, and the hop checks }
@@ -480,9 +619,10 @@ begin
     CheckRules;
     CheckFirstAnswerWins;
     CheckCancel;
-    CheckClientRefusal;
+    CheckRefusedFirst;
     CheckCap;
     CheckNextEngine;
+    CheckSandboxChild;
     CheckForward;
     WriteLn('Fetch transport: passed');
   except

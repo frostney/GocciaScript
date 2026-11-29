@@ -4,6 +4,7 @@ unit Goccia.FetchTransport;
   when it has one, in place of a worker thread, and has FetchOverNetwork, the built-in client a transport forwards
   to. }
 {$mode delphiunicode}{$H+}
+{$I Goccia.Checks.inc}
 
 interface
 
