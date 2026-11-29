@@ -3104,6 +3104,9 @@ begin
         MovRM(jCX, jSI, PtrInt(@PPropIC(nil)^.NewShape));
         AluRR($85, jCX, jCX, True);
         L1 := JccFwd(ccE);
+        { an add transition: an object that is not extensible may have the cached shape (XSetPropSlow's) }
+        TestBMI(jAX, PtrInt(@PObj(nil)^.OFlags), 8);
+        JccExit(ccNE, PC);
         MovMR(jAX, PtrInt(@PObj(nil)^.Shape), jCX);
         PatchHere(L1);
         MovRM(jCX, jBX, B * 8);
@@ -5033,7 +5036,10 @@ begin
           if PC + 1 < Length(JitNative) then JmpPC(PC + 1) else JmpExit(PC);
           PatchHere(L1);
           { an add transition (r8 the new shape) into an overflow array with room for the slot (AddPropertyTo's case
-            without an allocation): its length raised to take it, the shape, the store; anything else the helper's }
+            without an allocation): its length raised to take it, the shape, the store; anything else the helper's,
+            an object that is not extensible included (XSetPropSlow's) }
+          TestBMI(jAX, PtrInt(@PObj(nil)^.OFlags), 8);
+          L1 := JccFwd(ccNE);
           AluRR($29, jDX, jCX, False);                              { sub edx, ecx: the overflow index }
           MovRM(jR9, jAX, PtrInt(@PObj(nil)^.Overflow));
           AluRR($85, jR9, jR9, True);
@@ -5051,7 +5057,7 @@ begin
           MovMRIdx(jAX, jDX, PtrInt(@PValueArray(nil)^.Data), jCX);
           Barrier(jAX, jCX);
           if PC + 1 < Length(JitNative) then JmpPC(PC + 1) else JmpExit(PC);
-          PatchHere(L2); PatchHere(L3);
+          PatchHere(L1); PatchHere(L2); PatchHere(L3);
         end;
       2, 3:
         begin

@@ -1153,6 +1153,8 @@ begin
     Len := Length(AResponse.Body);
     if HasBody and not HeapReserve(Len) then
     begin
+      { a refusal the script gets, as the promise's rejection: it counts toward the run's end (ADR 0210) }
+      NoteReserveRefusal;
       PushRoot(MakeError(RangeErrorProto,
         'Allocation failed: GC heap size exceeds the configured memory limit'));
       { the suggestion every early refusal carries (ThrowMemoryLimit's) }

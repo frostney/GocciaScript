@@ -238,3 +238,5 @@ Do not take the highest number in your checkout plus one: another open branch ma
 - [0206 — A delete keeps shared shapes within a budget and otherwise makes the object a dictionary](0206-deletes-keep-shared-shapes-within-a-budget.md)
 - [0209 — A collection clears the dead pointers past the value stack's top](0209-a-collection-clears-the-dead-pointers-past-the-stack-top.md)
 - [0207 — A run's limits live in the engine, and code below it reaches them through one hook](0207-a-runs-limits-live-in-the-engine.md)
+- [0208 — A cached add transition checks that the receiver is extensible](0208-cached-add-transitions-check-extensibility.md)
+- [0210 — A refused reservation that frees nothing counts toward the memory limit's end](0210-a-refused-reservation-counts-toward-the-memory-limits-end.md)
