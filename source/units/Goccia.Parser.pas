@@ -345,6 +345,7 @@ type
     function EffectiveNonStrictModeEnabled: Boolean;
     function IsModuleDeclarationStart: Boolean;
     procedure RaiseImportMetaOutsideModuleError(const ALine, AColumn: Integer);
+    procedure RaiseDecoratorsBothSidesOfExport;
     procedure RaiseModuleWithStatementError(const ALine, AColumn: Integer);
     procedure SettleDetectedModuleGoal;
     function IsLexicalDeclarationStart: Boolean;
@@ -616,7 +617,9 @@ type
     function ParseDecoratorExpression: TGocciaExpression;
     function EnumDeclaration: TGocciaStatement;
     function ImportDeclaration: TGocciaStatement;
-    function ExportDeclaration: TGocciaStatement;
+    function ExportDeclaration(
+      const ALeadingDecorators: TGocciaDecoratorList;
+      const ALeadingStart: TGocciaToken): TGocciaStatement;
     function ParseClassBody(const AClassName: string): TGocciaClassDefinition;
     function ParseClassBodyImpl(const AClassName: string): TGocciaClassDefinition;
     function UsingStatement: TGocciaStatement;
@@ -6710,6 +6713,7 @@ var
   Line, Column: Integer;
   TypeStart: Integer;
   DecoratorStart: TGocciaToken;
+  Decorators: TGocciaDecoratorList;
   function FindMatchingToken(const AStart: Integer; const AOpen,
     AClose: TGocciaTokenType): Integer;
   var
@@ -6841,7 +6845,13 @@ begin
   else if Check(gttAt) then
   begin
     DecoratorStart := Peek;
-    Result := DecoratedClassDeclaration(ParseDecorators, DecoratorStart);
+    Decorators := ParseDecorators;
+    // proposal-decorators: `DecoratorList? export Declaration` and
+    // `DecoratorList? export default ClassDeclaration` (ExportDeclaration)
+    if Match(gttExport) then
+      Result := ExportDeclaration(Decorators, DecoratorStart)
+    else
+      Result := DecoratedClassDeclaration(Decorators, DecoratorStart);
   end
   else if Match(gttClass) then
     Result := ClassDeclaration
@@ -6861,7 +6871,7 @@ begin
   else if Match(gttImport) then
     Result := ImportDeclaration
   else if Match(gttExport) then
-    Result := ExportDeclaration
+    Result := ExportDeclaration(nil, nil)
   else if Match(gttIf) then
     Result := IfStatement
   else if Match(gttFor) then
@@ -9499,9 +9509,14 @@ begin
   TGocciaImportDeclaration(Result).DuplicateBinding := DuplicateBinding;
 end;
 
-function TGocciaParser.ExportDeclaration: TGocciaStatement;
+{ ALeadingDecorators are the decorators before `export` (ALeadingStart is the
+  first of them), or nil. }
+function TGocciaParser.ExportDeclaration(
+  const ALeadingDecorators: TGocciaDecoratorList;
+  const ALeadingStart: TGocciaToken): TGocciaStatement;
 var
   AbstractStart: TGocciaToken;
+  DecoratorStart: TGocciaToken;
   ErasedFirstToken: Integer;
   ExportsTable: TStringStringMap;
   LocalName, ExportedName, ModulePath, NamespaceName, AttributeType: string;
@@ -9625,6 +9640,40 @@ begin
   Line := Previous.Line;
   Column := Previous.Column;
 
+  // proposal-decorators ExportDeclaration early errors: decorators before
+  // `export` decorate the class after it, and a class cannot have decorators
+  // both before and after `export` (or `export default`).
+  if Assigned(ALeadingStart) then
+  begin
+    Line := ALeadingStart.Line;
+    Column := ALeadingStart.Column;
+    if Match(gttDefault) then
+    begin
+      if Check(gttAt) then
+        RaiseDecoratorsBothSidesOfExport;
+      MatchAbstractClassModifier;
+      Consume(gttClass, 'Decorators before "export default" can only be applied to a class declaration',
+        SSuggestDecoratorsOnlyClasses);
+      DefaultValue := ClassExpression(ALeadingStart);
+      TGocciaClassExpression(DefaultValue).ClassDefinition.FDecorators :=
+        ALeadingDecorators;
+      DefaultLocalName :=
+        TGocciaClassExpression(DefaultValue).ClassDefinition.Name;
+      if DefaultLocalName = '' then
+        DefaultLocalName := GOCCIA_DEFAULT_EXPORT_BINDING;
+      Result := TGocciaExportDefaultDeclaration.Create(DefaultValue,
+        DefaultLocalName, True, SourceSpanAtPosition(Line, Column));
+      Exit;
+    end;
+    if Check(gttAt) then
+      RaiseDecoratorsBothSidesOfExport;
+    ClassDecl := TGocciaClassDeclaration(
+      DecoratedClassDeclaration(ALeadingDecorators, ALeadingStart));
+    Result := TGocciaExportClassDeclaration.Create(ClassDecl,
+      SourceSpanAtPosition(Line, Column));
+    Exit;
+  end;
+
   if CheckUnescapedIdentifierKeyword(KEYWORD_TYPE) then
   begin
     Advance;
@@ -9671,7 +9720,11 @@ begin
     Advance;
     MatchAbstractClassModifier;
     EnsureToken(FCurrent + 1, glgInputElementRegExp);
-    DirectDefaultDeclaration := Check(gttClass) or Check(gttFunction) or
+    // `@` is in the lookahead exclusion of `export default
+    // AssignmentExpression` (proposal-decorators): a decorated class after
+    // `export default` is a ClassDeclaration.
+    DirectDefaultDeclaration := Check(gttClass) or Check(gttAt) or
+      Check(gttFunction) or
       (Check(gttIdentifier) and (Peek.Lexeme = KEYWORD_ASYNC) and
       not Peek.ContainsEscape and (FCurrent + 1 < FTokens.Count) and
       (FTokens[FCurrent + 1].TokenType = gttFunction) and
@@ -9711,6 +9764,16 @@ begin
   begin
     InnerDecl := EnumDeclaration;
     Result := TGocciaExportEnumDeclaration.Create(TGocciaEnumDeclaration(InnerDecl), SourceSpanAtPosition(Line, Column));
+    Exit;
+  end;
+
+  if Check(gttAt) then
+  begin
+    DecoratorStart := Peek;
+    ClassDecl := TGocciaClassDeclaration(
+      DecoratedClassDeclaration(ParseDecorators, DecoratorStart));
+    Result := TGocciaExportClassDeclaration.Create(ClassDecl,
+      SourceSpanAtPosition(Line, Column));
     Exit;
   end;
 
@@ -10757,6 +10820,17 @@ begin
     ALine, AColumn, FFileName, FSourceLines, SSuggestImportMetaSyntax);
 end;
 
+{ proposal-decorators, ExportDeclaration early errors: a class with
+  decorators before `export` cannot have decorators after it too. Called with
+  the second list's `@` current. }
+procedure TGocciaParser.RaiseDecoratorsBothSidesOfExport;
+begin
+  raise TGocciaSyntaxError.Create(
+    'Decorators cannot appear both before and after "export"',
+    Peek.Line, Peek.Column, FFileName, FSourceLines,
+    SSuggestDecoratorsOneSideOfExport);
+end;
+
 procedure TGocciaParser.RaiseModuleWithStatementError(const ALine,
   AColumn: Integer);
 begin
@@ -10902,6 +10976,12 @@ begin
           FModuleSyntaxDetected := True;
         Stmt := Statement;
         Statements.Add(Stmt);
+        // `@dec export class C {}` starts with its decorators, which
+        // IsModuleDeclarationStart does not look past.
+        if FDetectModuleGoal and not FModuleSyntaxDetected and
+           ((Stmt is TGocciaExportClassDeclaration) or
+            (Stmt is TGocciaExportDefaultDeclaration)) then
+          FModuleSyntaxDetected := True;
         if InDirectivePrologue then
         begin
           if StatementIsDirective(Stmt, IsUseStrict,
