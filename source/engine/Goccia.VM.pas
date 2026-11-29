@@ -7678,9 +7678,15 @@ begin
   PushRoot(T);
   if Assigned(TemplateFreezeHook) and not TemplateFreezeHook(RootAt(TempTop - 1)) then begin PopRoots(1); Exit(False); end;
   if not IsObject(TemplateCache) then TemplateCache := MkPtr(NewArray(0, 16));
-  Result := SetElemV(TemplateCache, MkInt(Site), RootAt(TempTop - 1));
+  { step 16: append to [[TemplateMap]], a List no script observes. The store goes into the cache's elements, not
+    through [[Set]], so it reaches no index setter a script put on Array.prototype or Object.prototype }
+  if Site >= ArrayLen(ObjOf(TemplateCache)) then ArraySetLength(ObjOf(TemplateCache), Site + 1);
+  E := ObjOf(TemplateCache)^.Elements;
+  E^.Data[Site] := RootAt(TempTop - 1);
+  WriteBarrier(@E^.Hdr, E^.Data[Site]);
   Res := RootAt(TempTop - 1);
   PopRoots(1);
+  Result := True;
 end;
 
 { the immediate bitwise and shift instructions outside FastLoop: the binary operator with a Number constant }
