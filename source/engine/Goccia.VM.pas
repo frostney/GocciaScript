@@ -1872,9 +1872,29 @@ begin
       end;
 end;
 
+{ the pointers past StackTop, up to the end of the registers of the frame that reaches furthest (its template's
+  MaxRegs, or CoverRegs), undefined: a collection does not scan them, and a return to a larger frame, an unwind or
+  ORaiseTop raises StackTop over them again (docs/garbage-collector.md, Collections) }
+procedure ClearDeadPastStackTop;
+var I, Hi, E: Integer; T: PFuncTemplate;
+begin
+  Hi := StackTop;
+  for I := 0 to FrameTop - 1 do
+  begin
+    T := Frames[I].Tpl;
+    if T = nil then Continue;
+    E := Frames[I].Base + Max(T^.MaxRegs, T^.CoverRegs);
+    if E > Hi then Hi := E;
+  end;
+  if Hi > STACK_MAX then Hi := STACK_MAX;
+  for I := StackTop to Hi - 1 do
+    if IsPtr(VStack[I]) then VStack[I] := VUndefined;
+end;
+
 procedure ScanRoots;
 var I: Integer;
 begin
+  ClearDeadPastStackTop;
   if GCVerify then
   begin
     for I := 0 to StackTop - 1 do CheckRoot(VStack[I], 'stack', I);
@@ -8111,9 +8131,10 @@ begin
 end;
 
 { A native call runs with StackTop lowered to its last argument (Lo), so the frames it makes reuse the caller's
-  registers above that, which are dead at the call. A collection meanwhile neither scans nor updates them: once
-  StackTop is back at Top they would hold stale pointers (moved or freed objects) the next collection follows.
-  Epoch: the collections counted before the call; nothing moved when it is unchanged. }
+  registers above that, which are dead at the call. A collection meanwhile neither scans nor updates them, and
+  clears the pointers among them (ClearDeadPastStackTop), so none is stale once StackTop is back at Top; what the
+  call's frames wrote there after the last collection would still be scanned as the caller's registers, keeping
+  it alive, so a call that collected leaves them undefined. Epoch: the collections counted before the call. }
 procedure ClearDeadAfterNative(Lo, Top, Epoch: Integer); inline;
 begin
   if (Epoch <> GCEpochNow) and (Top > Lo) then FillQWord(VStack[Lo], Top - Lo, VUndefined);
@@ -8453,6 +8474,17 @@ end;
 function OpdModCells(V: TValue; C: Integer): Boolean;
 begin
   Result := OpdArray(V) and (ObjOf(V)^.Elements <> nil) and (C >= 0) and (C < Integer(ObjOf(V)^.Elements^.Len));
+end;
+
+{ a module's cell table whose entry C is a cell or holds none yet (opModGet reads the entry as a cell): an array
+  a file's code names in its place can hold any value there }
+function OpdModCell(V: TValue; C: Integer): Boolean;
+var E: TValue;
+begin
+  Result := OpdModCells(V, C);
+  if not Result then Exit;
+  E := ObjOf(V)^.Elements^.Data[C];
+  Result := not IsPtr(E) or (PCell(PtrOf(E))^.Kind = ckUpval);
 end;
 
 { an object a literal's or a class's raw define (AddProperty, DefineOwn) may write Key on as
@@ -11030,7 +11062,7 @@ LReload:
         end;
       opModGet:
         begin
-          if Tpl^.Loaded and not (OpdModCells(R[(I shr 24) and $FFFF], I shr 40)) then begin Fr^.PC := PC; XBadOperand; goto LThrow; end;
+          if Tpl^.Loaded and not (OpdModCell(R[(I shr 24) and $FFFF], I shr 40)) then begin Fr^.PC := PC; XBadOperand; goto LThrow; end;
           V := ObjOf(R[(I shr 24) and $FFFF])^.Elements^.Data[I shr 40];
           if IsPtr(V) then
           begin

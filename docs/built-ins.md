@@ -320,7 +320,7 @@ Current default shims:
 | `Date` | `globalThis.Date` | `Goccia.Date`, ES2026 §21.4 |
 | `numberArrayToLocaleString` | `Number.prototype.toLocaleString`, `Array.prototype.toLocaleString` | `Intl.NumberFormat` (`source/engine/prelude/intl.js`); `Array.prototype.toLocaleString` calls each element's `toLocaleString` |
 | `hasOwnProperty` | `Object.prototype.hasOwnProperty` | `Goccia.ObjModel`, as `Object.hasOwn` |
-| `__proto__` | `Object.prototype.__proto__` | `Goccia.Builtins2`, ES2026 §B.2.2.1 |
+| `__proto__` | `Object.prototype.__proto__` | `Goccia.Builtins2`, ES2026 §20.1.3.8 |
 | `defineGetter` | `Object.prototype.__defineGetter__` | `source/engine/prelude/builtins5.js`, an `Object.defineProperty` accessor descriptor |
 | `defineSetter` | `Object.prototype.__defineSetter__` | `source/engine/prelude/builtins5.js`, an `Object.defineProperty` accessor descriptor |
 | `lookupGetter` | `Object.prototype.__lookupGetter__` | `source/engine/prelude/builtins5.js`, a prototype-chain descriptor lookup |
@@ -998,6 +998,8 @@ Implements the [Encoding Standard TextDecoder](https://developer.mozilla.org/en-
 **GocciaScript differences:** Only `"utf-8"` encoding is supported. The `fatal` and `ignoreBOM` options are accepted.
 
 `decode`'s input converts as Web IDL's `AllowSharedBufferSource`: an `ArrayBuffer`, a `SharedArrayBuffer`, a typed array or a `DataView`. A resizable `ArrayBuffer`, a growable `SharedArrayBuffer` and every view of one are a `TypeError`, because the signature has no `[AllowResizable]`; `buffer.slice()` or `transferToFixedLength()` gives a fixed-length copy that decodes. A detached fixed-length buffer decodes as `""`.
+
+The host decodes the bytes natively (`utf8Decode` in `Goccia.HostAPI`): it counts the text's code units, then writes them into one string of that length, which is charged against the memory limit before it is made. A `fatal` decoder that meets an ill-formed sequence stops there and throws before any text is made. The decoder charges each byte it reads to an instruction limit and checks the run's limits as it goes, so a deadline or an abort ends a long decode. It decodes a copy of a `SharedArrayBuffer`'s bytes (Encoding's `decode()` takes a copy of its input), since another thread can write them meanwhile; the copy is taken after the options are converted, is checked against the memory limit, and is charged and polled as it is made. With `{ stream: true }`, the bytes of a sequence that the input ends in the middle of are kept and decoded at the start of the next call.
 
 ### Blob
 

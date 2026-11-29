@@ -10,7 +10,12 @@
  */
 
 import { $ } from "bun";
-import { verifyErrorReportEncoding, verifyOutputEncoding, verifyReporterEncoding } from "./test-cli-output-encoding";
+import {
+  verifyErrorReportEncoding,
+  verifyOutputEncoding,
+  verifyReporterEncoding,
+  verifySourceInputEncoding,
+} from "./test-cli-output-encoding";
 import {
   writeFileSync,
   readFileSync,
@@ -38,6 +43,7 @@ import { verifyModuleIdentity } from "./test-cli/module-identity";
 verifyOutputEncoding();
 verifyErrorReportEncoding();
 verifyReporterEncoding();
+verifySourceInputEncoding();
 verifyModuleIdentity();
 
 // -- Stdin smoke (Loader) ------------------------------------------------------
@@ -1530,8 +1536,7 @@ console.log("Entry source-type detection (Runner, TestRunner, BenchmarkRunner, B
         'var dynamicVar = 1;\nconst m = await import("./lib.js");\nconsole.log(m.v, typeof globalThis.dynamicVar, this === globalThis);\n',
       "lib.js": 'export const v = "lib";\n',
       // A detected Module's top-level lexical declarations stay in the module
-      // scope, so one may share a global's name. CompileModule clears
-      // GlobalBackedTopLevel for it, which the host set for a Script entry.
+      // scope, so one may share a global's name.
       "shadow-global.js": "export {};\nconst NaN = 1;\nconsole.log(NaN);\n",
       "meta.js": "console.log(typeof import.meta.url);\n",
       "with-module.js": "with ({}) {}\nexport {};\n",
@@ -1628,6 +1633,39 @@ console.log("Entry source-type detection (Runner, TestRunner, BenchmarkRunner, B
       if (bare.exitCode !== 0 || bare.stdout.trim() !== expected)
         throw new Error(`LoaderBare detection for ${JSON.stringify(source)} expected ${expected}, got: ${bare.output}`);
     }
+
+    // detect asks for the default goal (#1690): it undoes a root config's
+    // script for one run or, as a per-file value, for one directory, and an
+    // .mjs entry stays a Module.
+    expectLine("--source-type=detect detects a Module", run(RUNNER, ["cyc.js", "--source-type=detect"]), "y");
+    writeFileSync(join(tmp, "script-root.json"), '{ "source-type": "script" }\n');
+    expectFailure("a root config's script keeps the Script entry",
+      run(RUNNER, ["cyc.js", "--config=script-root.json"]), "Cannot access 'y' before initialization");
+    expectLine("--source-type=detect overrides a root config's script",
+      run(RUNNER, ["cyc.js", "--config=script-root.json", "--source-type=detect"]), "y");
+    mkdirSync(join(tmp, "detected"));
+    for (const name of ["cyc.js", "d.js"]) writeFileSync(join(tmp, "detected", name), files[name]);
+    writeFileSync(join(tmp, "detected", "goccia.json"), '{ "source-type": "detect" }\n');
+    expectLine("a per-file detect overrides a root config's script",
+      run(RUNNER, ["detected/cyc.js", "--config=script-root.json"]), "y");
+    writeFileSync(join(tmp, "plain.mjs"), "console.log(this === undefined);\n");
+    expectLine("--source-type=detect keeps an .mjs entry a Module",
+      run(RUNNER, ["plain.mjs", "--source-type=detect"]), "true");
+    expectLine("--source-type=detect keeps a Script entry without module syntax",
+      run(RUNNER, ["script.js", "--compat-var", "--source-type=detect"]), "number true");
+    const detectedBare = run(BARE, ["--print", "--source-type=detect", join(tmp, "bare-true.js")]);
+    if (detectedBare.exitCode !== 0 || detectedBare.stdout.trim() !== "true")
+      throw new Error(`LoaderBare --source-type=detect should detect a Module, got: ${detectedBare.output}`);
+    const detectedHost = Bun.spawnSync([resolve(TEST262RUNNER), "--eval-host", "--source-type=detect"], {
+      cwd: tmp,
+      stdin: new TextEncoder().encode("export {};\nprint(this === undefined);\n"),
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    if (detectedHost.exitCode !== 0 || !containsLine(normalizeLineEndings(detectedHost.stdout.toString()), "true"))
+      throw new Error(`Test262 --eval-host --source-type=detect should detect a Module: ${detectedHost.stdout}${detectedHost.stderr}`);
+    const invalidRun = run(RUNNER, ["cyc.js", "--source-type=auto"]);
+    expectFailure("an invalid --source-type lists detect", invalidRun, "valid: script, module, detect");
 
     expectFailure("Bundler: a detected Module is strict",
       run(BUNDLER, ["with-module.js", "--compat-non-strict-mode", "--output=with-module.gbc"]),
@@ -2950,8 +2988,8 @@ console.log("--max-memory (builtin result builders survive mid-build collections
 // refusals in a row that free nothing, with the uncatchable MemoryLimitError.
 // Each shape below catches the refusal in a different place: the guest's own
 // try/catch, an async function, a promise executor, Promise.all's and
-// Promise.race's iteration, and an async generator's finally run by
-// `for await ... break`.
+// Promise.race's iteration, an async generator's finally run by
+// `for await ... break`, and an async generator's own await.
 {
   const hold = 'for (const j of Array(1000).keys()) keep.push({ j, s: "x" + j });';
   const loop = "for (const _ of Array(100000).keys())";
@@ -2977,14 +3015,20 @@ console.log("--max-memory (builtin result builders survive mid-build collections
       "async generator return/finally",
       `const keep = []; const obj = { async *g() { try { yield 1; } finally { ${hold} } } }; const main = async () => { ${loop} { try { for await (const v of obj.g()) { break; } } catch (e) {} } }; main();\n`,
     ],
+    [
+      "async generator await",
+      `const keep = []; const grow = async () => { ${hold} }; const obj = { async *g() { ${loop} { let r; try { r = await grow(); } catch (e) { r = 0; } if (r === "WRONG") throw new Error("an await resumed with the next request's value"); yield r; } } }; const main = async () => { const it = obj.g(); ${loop} { try { await it.next("WRONG"); } catch (e) { if (!(e instanceof RangeError)) throw e; } } }; main();\n`,
+    ],
   ];
 
-  // Which kind of refusal a shape meets depends on the heap's accounting to the byte: at some limits every refusal the
-  // sync loop and the finally shape meet is a reservation's (keep's elements), whose full collection ends within the
-  // limit (#2355). Those count toward the eight too (ADR 0210), so both shapes run at several limits.
-  const reserving = new Set(["sync try/catch", "async generator return/finally"]);
+  // Where a refusal lands, and which kind it is, depends on the heap's accounting to the byte, so one limit proves
+  // little. A refusal met where a job resumes an async function or an async generator at an await, before its frame
+  // is back, escaped its try/catch as an uncaught RangeError at some limits only (#2330); at others every refusal the
+  // sync loop and the finally shape meet is a reservation's, which counts toward the eight too (#2355, ADR 0210). So
+  // every shape runs at several limits; each run takes about a second.
+  const limits = [10_000_000, 14_000_000, 16_777_216, 16_900_000, 23_000_000, 29_000_000, 32_000_000];
   for (const [shape, src] of shapes) {
-    for (const limit of reserving.has(shape) ? [14_000_000, 16_777_216, 23_000_000, 29_000_000] : [16_777_216]) {
+    for (const limit of limits) {
       console.log(`--max-memory=${limit} (a refusal caught in a loop still ends the run: ${shape})...`);
       const { exitCode, json } = runLoaderJson(src, [`--max-memory=${limit}`], { timeout: 120_000 });
       if (exitCode !== 1)

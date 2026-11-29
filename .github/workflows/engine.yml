@@ -18,9 +18,13 @@ on:
   pull_request:
   workflow_dispatch:
 
+# A dispatched run (the default-branch coverage sampler, or a run on a branch)
+# has a concurrency group of its own, so no later push or dispatch cancels it
+# through concurrency; pushes and pull requests still cancel their own
+# superseded runs.
 concurrency:
-  group: engine-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: engine-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || 'latest' }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 
 permissions:
   contents: read
@@ -168,8 +172,28 @@ jobs:
           python3 scripts/engine/flagscan.py --self-test
           ./build.pas --prod flagscan
 
+      - name: An await whose PromiseResolve throws, under small nurseries with heap verification
+        # AsyncStep and AsyncGenResume threw the error back into the body with a generator object a collection had
+        # moved (#2330's review); the JavaScript suite's default nursery seldom collects at that moment. The script's
+        # checks run in an async function, whose rejection goccia does not turn into an exit status: its last line is
+        # the result, as scripts/engine/gcstress.sh reads it.
+        run: |
+          for kb in 16 64; do
+            out=$(GOCCIA_NURSERY_KB=$kb build/engine/goccia --gc-verify scripts/engine/regress/await-resolve-throws-moves.js)
+            test "$(printf '%s\n' "$out" | tail -1)" = ok
+          done
+
       - name: Execution limits
         run: bash scripts/engine/limits-test.sh build/engine/goccia
+
+      - name: Dead registers past StackTop under small nurseries with heap verification
+        # A return or a compiled field initializer that raises StackTop over slots a collection skipped meets stale
+        # pointers (#2325); the JavaScript suite's default nursery seldom collects at that moment.
+        run: |
+          for kb in 16 64; do
+            GOCCIA_NURSERY_KB=$kb build/engine/goccia --gc-verify scripts/engine/regress/return-dead-registers.js
+          done
+          GOCCIA_NURSERY_KB=16 build/engine/goccia --gc-verify scripts/engine/regress/jit-field-init-gap.js
 
       - name: Install the JIT permissions trace tool
         run: |
@@ -258,6 +282,12 @@ jobs:
           fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
             -obuild/prelude-private-names-test scripts/engine/prelude-private-names-test.pas
           timeout 20 build/prelude-private-names-test
+
+      - name: TextDecoder.decode and String.fromCharCode make no RTL allocation per byte or call, and decode charges its bytes
+        run: |
+          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+            -obuild/text-decode-test scripts/engine/text-decode-test.pas
+          timeout 20 build/text-decode-test
 
       - name: Native module factories preserve module and engine identity
         run: |
@@ -506,13 +536,15 @@ jobs:
         if: matrix.target == 'x86_64-win64'
         run: gcc -shared -o fixtures/ffi/libfixture.dll fixtures/ffi/fixture.c
 
-      - name: Realm setup under a 16 KB nursery with heap verification (i386-win32)
+      - name: Realm setup and dead registers under a 16 KB nursery with heap verification (i386-win32)
         # Linux's GC stress runs never see what i386 does differently, such as the order it evaluates a call's
         # arguments in: a root read before an allocating argument went stale there (#2311).
         if: matrix.target == 'i386-win32'
         env:
           GOCCIA_NURSERY_KB: "16"
-        run: build/engine/goccia.exe --gc-verify --unsafe-shadowrealm scripts/engine/regress/realm-setup-moves.js
+        run: |
+          build/engine/goccia.exe --gc-verify --unsafe-shadowrealm scripts/engine/regress/realm-setup-moves.js
+          build/engine/goccia.exe --gc-verify scripts/engine/regress/return-dead-registers.js
 
       - name: Run all JavaScript tests
         # --timeout=120s: these runners are several times slower than the Linux ones (the bytecode-limits

@@ -627,6 +627,14 @@ begin
   if not IsPromise(P) then Exit;
   PushRoot(G); PushRoot(P);
   Ok := GeneratorResume(G, V, Mode, Res, Done);
+  if not Ok and ResumeRefused and not Aborting then
+  begin
+    { refused before the body ran, with the function left suspended at its await: a memory refusal delivered at the
+      frame's push (the next call after the collection that refused), or the call limit. The error is thrown into the
+      body at the await, where its own handlers see it, as at a safe point inside it; refused again, it rejects }
+    Res := TakePending;
+    Ok := GeneratorResume(RootAt(TempTop - 2), Res, 1, Res, Done);
+  end;
   if not Ok then RejectPromise(RootAt(TempTop - 1), TakePending)
   else if Done then ResolvePromise(RootAt(TempTop - 1), Res)
   else
@@ -637,6 +645,7 @@ begin
     begin
       { an abrupt PromiseResolve throws into the async function at once }
       Res := TakePending;
+      G := RootAt(TempTop - 2);   { (the body ran and PromiseResolve allocated: G read again from its root) }
       PopRoots(2);
       AsyncStep(G, Res, 1);
       Exit;
@@ -781,13 +790,23 @@ end;
 
 { runs the body from its suspension with V (Mode 0 next, 1 throw, 2 return) until it awaits, yields or ends }
 procedure AsyncGenResume(G, V: TValue; Mode: Integer);
-var Res, Aw, Req: TValue; Done, Ok: Boolean;
+var Res, Aw, Req: TValue; Done, Ok, AtAwait: Boolean;
 begin
   PushRoot(G);
+  { agExec here: the body awaits (its await's job resumes it), rather than waiting at a yield for the next request }
+  AtAwait := KindFlags(ObjOf(G)) = agExec;
   SetKindFlags(ObjOf(G), agYield * Ord(KindFlags(ObjOf(G)) <> agStart));   { GeneratorResume's states: 0 start, 1 suspended }
   Ok := GeneratorResume(G, V, Mode, Res, Done);
   G := RootAt(TempTop - 1);
-  if not Ok and ResumeRefused then
+  if not Ok and ResumeRefused and AtAwait and not Aborting then
+  begin
+    { refused at the body's await, before the body ran (as AsyncStep's): thrown into the body there, where its own
+      handlers see it. Left suspended, the next request would resume the await with that request's value }
+    Res := TakePending;
+    Ok := GeneratorResume(G, Res, 1, Res, Done);
+    G := RootAt(TempTop - 1);
+  end;
+  if not Ok and ResumeRefused and not AtAwait then
   begin
     { refused before the body ran (the call limit, the native stack): the request is rejected, and the generator
       stays as it was for the next one }
@@ -813,6 +832,7 @@ begin
     else
     begin
       Res := TakePending;
+      G := RootAt(TempTop - 1);   { (PromiseResolve allocated: G read again from its root) }
       PopRoots(1);
       AsyncGenResume(G, Res, 1);
       Exit;
