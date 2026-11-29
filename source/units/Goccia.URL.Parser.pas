@@ -473,14 +473,9 @@ begin
   for I := 1 to Length(S) do
   begin
     C := S[I];
-    if (C >= '0') and (C <= '9') then
-      Digit := Ord(C) - Ord('0')
-    else if (C >= 'a') and (C <= 'f') then
-      Digit := Ord(C) - Ord('a') + 10
-    else if (C >= 'A') and (C <= 'F') then
-      Digit := Ord(C) - Ord('A') + 10
-    else
+    if not IsASCIIHexDigit(C) then
       Exit;
+    Digit := HexVal(C);
     if Digit >= Radix then
       Exit;
     if AValue < IPV4_NUMBER_SATURATED then
@@ -588,7 +583,7 @@ end;
 // §3.5 IPv6 parser, on the input without its brackets
 function ParseIPv6(const AInput: string; out AAddress: TIPv6Address): Boolean;
 var
-  PieceIndex, Compress, Pointer, Len, Value, Length_, NumbersSeen,
+  PieceIndex, Compress, Pointer, Len, Value, PieceLength, NumbersSeen,
     IPv4Piece, Swaps, Temp: Integer;
 
   function C: Char;
@@ -602,19 +597,6 @@ var
   function AtEOF: Boolean;
   begin
     Result := Pointer > Len;
-  end;
-
-  function HexValue(const AChar: Char; out AValue: Integer): Boolean;
-  begin
-    Result := True;
-    if (AChar >= '0') and (AChar <= '9') then
-      AValue := Ord(AChar) - Ord('0')
-    else if (AChar >= 'a') and (AChar <= 'f') then
-      AValue := Ord(AChar) - Ord('a') + 10
-    else if (AChar >= 'A') and (AChar <= 'F') then
-      AValue := Ord(AChar) - Ord('A') + 10
-    else
-      Result := False;
   end;
 
 var
@@ -650,18 +632,18 @@ begin
       Continue;
     end;
     Value := 0;
-    Length_ := 0;
-    while (Length_ < 4) and not AtEOF and HexValue(C, Digit) do
+    PieceLength := 0;
+    while (PieceLength < 4) and not AtEOF and IsASCIIHexDigit(C) do
     begin
-      Value := Value * $10 + Digit;
+      Value := Value * $10 + HexVal(C);
       Inc(Pointer);
-      Inc(Length_);
+      Inc(PieceLength);
     end;
     if not AtEOF and (C = '.') then
     begin
-      if Length_ = 0 then
+      if PieceLength = 0 then
         Exit;
-      Dec(Pointer, Length_);
+      Dec(Pointer, PieceLength);
       if PieceIndex > 6 then
         Exit;
       NumbersSeen := 0;
@@ -766,24 +748,24 @@ end;
 function SerializeIPv6(const AAddress: TIPv6Address): string;
 var
   Compress, PieceIndex: Integer;
-  Ignore0: Boolean;
+  IgnoringZeroPieces: Boolean;
 begin
   Result := '';
   Compress := IPv6CompressedPieceIndex(AAddress);
-  Ignore0 := False;
+  IgnoringZeroPieces := False;
   for PieceIndex := 0 to 7 do
   begin
-    if Ignore0 and (AAddress[PieceIndex] = 0) then
+    if IgnoringZeroPieces and (AAddress[PieceIndex] = 0) then
       Continue
-    else if Ignore0 then
-      Ignore0 := False;
+    else if IgnoringZeroPieces then
+      IgnoringZeroPieces := False;
     if Compress = PieceIndex then
     begin
       if PieceIndex = 0 then
         Result := Result + '::'
       else
         Result := Result + ':';
-      Ignore0 := True;
+      IgnoringZeroPieces := True;
       Continue;
     end;
     Result := Result + LowerCase(IntToHex(AAddress[PieceIndex], 1));
