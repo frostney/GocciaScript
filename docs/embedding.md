@@ -622,7 +622,9 @@ path and leave `HasInstructionCount` false. Counter-enabled entries run in the i
 On the engine's thread, call `Engine.CaptureAbortHandle` before `Run` or `RunArtifact`. Hold the returned
 `IGocciaAbortHandle` in the thread that may call `Request`. A request made before the run prevents it from starting.
 A request during execution ends it past guest handlers with `Aborted = gaHostAbort`, even when a native function
-that made the request returns an error. The engine interrupts its fetch and Atomics waits, then discards pending guest
+that made the request returns an error. The engine interrupts its fetch and Atomics waits and a stalled provider
+package download, whose worker is left to finish without the engine
+([ADR 0211](adr/0211-a-provider-download-runs-on-a-worker-the-run-stops-waiting-for.md)), then discards pending guest
 work under the same rules as a timeout. A module evaluation that the run started and the request cut short loads
 again on a later run, where a limit's abort leaves the limit's error in it instead. A module the run only loaded or
 linked without starting it, such as a source phase import's or an unread `import.defer` namespace's, stays, and so

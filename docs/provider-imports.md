@@ -168,17 +168,23 @@ missing or mismatching one is fetched from its derived URL:
 - anything but HTTP 200, or bytes that do not match the pin, fail the import
   and are never written.
 
-A download made during a run also waits no longer than the run's
-`--timeout` has left. The download blocks the run, so its own socket deadline
-ends it, at most 100 ms past the run's, and no download starts after that:
-a package's remaining files are not fetched. The run then ends with the
-uncatchable [`TimeoutError`](json-output.md#timeouterror-in-json), as any
-other timeout does, rather than with a fetch error that `import()` could
-catch. Install mode has no run deadline and keeps the 60-second bound.
-Neither bound covers the DNS lookup of `raw.githubusercontent.com`: the
-platform resolver cannot be interrupted, so a stalled lookup lasts as long as
-the resolver's own timeouts allow, as for
-[`fetch`](built-ins-fetch.md).
+A download made during a run, for an import or for
+`import.meta.resolve()`, also waits no longer than the run's `--timeout` has
+left, and no longer than the host lets the run go on: an embedder's abort
+handle ends it too. The download runs on a worker thread that the run waits
+for, so the run stops waiting at most 100 ms past its deadline, or at the
+abort, whatever the download is waiting on, the DNS lookup of
+`raw.githubusercontent.com` included, and no download starts after that: a
+package's remaining files are not fetched. The run then ends with the
+uncatchable [`TimeoutError`](json-output.md#timeouterror-in-json), or as
+cancelled by the host, as any other timeout or abort does, rather than with a
+fetch error that `import()` could catch. The abandoned download is cancelled
+and ends on its own, within 50 ms, or when a stalled lookup returns; it uses
+nothing of the run's, and its answer is never written to the package cache.
+Install mode has no run deadline and keeps the 60-second bound, which does not
+cover the DNS lookup: the platform resolver cannot be interrupted, as for
+[`fetch`](built-ins-fetch.md)
+([ADR 0211](adr/0211-a-provider-download-runs-on-a-worker-the-run-stops-waiting-for.md)).
 
 A verified file is written to a temporary created exclusively beside it and
 renamed into place. The walk from `.goccia` down opens each directory without

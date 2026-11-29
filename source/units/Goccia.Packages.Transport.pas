@@ -9,9 +9,18 @@ unit Goccia.Packages.Transport;
   private, loopback, and link-local destinations refused, a body ceiling,
   and a deadline: its own, or the run's (Deadline) when that comes first.
 
-  Tests substitute a fixture transport. Nothing in a shipped binary can
-  redirect a provider host: there is no option or environment variable for
-  it. }
+  The request runs on a worker thread of its own, which the requesting
+  thread waits for (WaitForNativeEvent, so a host's abort wakes it). The
+  run's deadline or its host's abort ends that wait at once, whatever the request is waiting on, its name lookup included;
+  the request is then cancelled and left to end on its own. The worker
+  shares only a counted TGocciaProviderRequest with the thread that gave up
+  on it, which owns everything the request uses, so it never reaches the
+  transport, the package store or the engine. The package cache is written
+  by the requesting thread alone, with an answer it received.
+
+  Tests substitute a fixture transport, or a request of their own through
+  NewRequest. Nothing in a shipped binary can redirect a provider host:
+  there is no option or environment variable for it. }
 
 {$I Goccia.inc}
 
@@ -21,7 +30,8 @@ uses
   Classes,
   SysUtils,
 
-  HTTPTypes;
+  HTTPTypes,
+  NetworkCancellation;
 
 const
   { Bounds one request, connect through body. }
@@ -29,6 +39,9 @@ const
   { Ceiling on one package file. }
   PROVIDER_MAX_ARTIFACT_BYTES = 64 * 1024 * 1024;
   PROVIDER_HTTPS_PORT = 443;
+  { The longest the requesting thread waits before it looks at the deadline
+    again. The request's end and a host's abort wake it at once. }
+  PROVIDER_WAIT_SLICE_MILLISECONDS = 1000;
 
 type
   EGocciaProviderTransportError = class(Exception);
@@ -52,18 +65,69 @@ type
     property Deadline: QWord read FDeadline write FDeadline;
   end;
 
-  TGocciaHTTPProviderTransport = class(TGocciaProviderTransport)
+  { One provider request, shared by the thread that waits for it and the
+    worker that makes it; the last of them to release it frees it. It owns
+    everything the request uses: its URL, its pinned host and the check that
+    holds every hop to it, its cancellation, and its answer. }
+  TGocciaProviderRequest = class
   private
+    FReferenceCount: Integer;
+    FFinished: Integer;
+    FDone: PRTLEvent;
+    FCancellation: TNetworkCancellation;
+    FURL: string;
     FPinnedHost: string;
+    FAllowedHosts: TStringList;
+    FTimeoutMilliseconds: Integer;
+    FPolicy: THTTPRequestPolicy;
+    FResponse: THTTPResponse;
+    FFailed: Boolean;
+    FErrorMessage: string;
     function CheckHost(const AHost: string; const APort: Integer;
       const AResolvedAddress: string; out AReason: string): Boolean;
-    function RequestTimeoutMilliseconds: Integer;
   protected
-    { The request itself. Tests override it to observe the pinning without
-      network access. }
-    function Send(const AURL: string; const AAllowedHosts: TStrings;
-      const ATimeoutMilliseconds: Integer;
-      const APolicy: THTTPRequestPolicy): THTTPResponse; virtual;
+    { The request itself, on the worker. Tests override it to send the
+      request elsewhere or to observe it without network access. It may use
+      only the request's own state. }
+    function Send: THTTPResponse; virtual;
+  public
+    { One GET of AURL, pinned to APinnedHost on PROVIDER_HTTPS_PORT, with a
+      body of at most AMaxBytes, bounded by ATimeoutMilliseconds. }
+    constructor Create(const AURL, APinnedHost: string;
+      const ATimeoutMilliseconds, AMaxBytes: Integer);
+    destructor Destroy; override;
+    procedure AddReference;
+    procedure Release;
+    { On the worker: Send, its answer or its failure kept, then Finished set
+      and Done signalled. }
+    procedure Perform;
+    { The waiting thread no longer waits: the request ends wherever it waits
+      on the network within one poll, or when its name lookup returns. }
+    procedure Cancel;
+    function Finished: Boolean;
+    property Done: PRTLEvent read FDone;
+    property URL: string read FURL;
+    property PinnedHost: string read FPinnedHost;
+    property AllowedHosts: TStringList read FAllowedHosts;
+    property TimeoutMilliseconds: Integer read FTimeoutMilliseconds;
+    property Policy: THTTPRequestPolicy read FPolicy;
+    { Read once Finished. }
+    property Response: THTTPResponse read FResponse;
+    property Failed: Boolean read FFailed;
+    property ErrorMessage: string read FErrorMessage;
+  end;
+
+  TGocciaHTTPProviderTransport = class(TGocciaProviderTransport)
+  private
+    function RequestTimeoutMilliseconds: Integer;
+    function Await(const ARequest: TGocciaProviderRequest;
+      out AReason: string): Boolean;
+  protected
+    { The request for one GET, made on the requesting thread. Tests override
+      it to return a request of their own. }
+    function NewRequest(const AURL, APinnedHost: string;
+      const ATimeoutMilliseconds, AMaxBytes: Integer):
+      TGocciaProviderRequest; virtual;
   public
     function Get(const AURL, AHost: string;
       const AMaxBytes: Integer): TGocciaProviderResponse; override;
@@ -72,14 +136,69 @@ type
 implementation
 
 uses
+  CriticalSections,
   HTTPClient,
 
-  Goccia.EngineFault;
+  Goccia.EngineFault,
+  Goccia.NativeLimits;
 
 const
   HTTPS_SCHEME = 'https';
 
-function TGocciaHTTPProviderTransport.CheckHost(const AHost: string;
+type
+  { Makes one request and lets it go. It holds a reference of its own, so it
+    may outlive the thread that started it and everything that thread
+    owns. }
+  TGocciaProviderWorker = class(TThread)
+  private
+    FRequest: TGocciaProviderRequest;
+  protected
+    procedure Execute; override;
+  public
+    constructor Create(const ARequest: TGocciaProviderRequest);
+  end;
+
+{ TGocciaProviderRequest }
+
+constructor TGocciaProviderRequest.Create(const AURL, APinnedHost: string;
+  const ATimeoutMilliseconds, AMaxBytes: Integer);
+begin
+  inherited Create;
+  FReferenceCount := 1;
+  FURL := AURL;
+  FPinnedHost := LowerCase(APinnedHost);
+  FTimeoutMilliseconds := ATimeoutMilliseconds;
+  FAllowedHosts := TStringList.Create;
+  FAllowedHosts.Add(FPinnedHost);
+  FCancellation := TNetworkCancellation.Create;
+  FDone := RTLEventCreate;
+  FPolicy := DefaultHTTPPolicy;
+  FPolicy.DenyPrivateRanges := True;
+  FPolicy.MaxResponseBytes := AMaxBytes;
+  FPolicy.HostCheck := CheckHost;
+  FPolicy.Cancellation := FCancellation;
+end;
+
+destructor TGocciaProviderRequest.Destroy;
+begin
+  RTLEventDestroy(FDone);
+  FCancellation.Release;
+  FAllowedHosts.Free;
+  inherited Destroy;
+end;
+
+procedure TGocciaProviderRequest.AddReference;
+begin
+  AtomicIncrementInt32(FReferenceCount);
+end;
+
+procedure TGocciaProviderRequest.Release;
+begin
+  if AtomicDecrementInt32(FReferenceCount) = 0 then
+    Free;
+end;
+
+function TGocciaProviderRequest.CheckHost(const AHost: string;
   const APort: Integer; const AResolvedAddress: string;
   out AReason: string): Boolean;
 begin
@@ -89,6 +208,70 @@ begin
     AReason := 'a provider request may reach only ' + FPinnedHost + ':' +
       IntToStr(PROVIDER_HTTPS_PORT);
 end;
+
+function TGocciaProviderRequest.Send: THTTPResponse;
+var
+  Headers: THTTPHeaders;
+begin
+  SetLength(Headers, 0);
+  Result := HTTPGet(FURL, Headers, FAllowedHosts, FTimeoutMilliseconds,
+    FPolicy);
+end;
+
+procedure TGocciaProviderRequest.Perform;
+begin
+  try
+    FResponse := Send;
+  except
+    on E: Exception do
+    begin
+      { a fault stops the process (ADR 0201); escaping the worker, it would
+        end the thread silently }
+      if IsEngineFault(E) then
+        AbortOnEngineFault('<provider download>', E);
+      FFailed := True;
+      FErrorMessage := E.Message;
+    end;
+  end;
+  { the answer before the flag: the waiting thread reads it once the flag is
+    set }
+  WriteMemoryBarrier;
+  AtomicExchangeInt32(FFinished, 1);
+  RTLEventSetEvent(FDone);
+end;
+
+procedure TGocciaProviderRequest.Cancel;
+begin
+  FCancellation.Cancel;
+end;
+
+function TGocciaProviderRequest.Finished: Boolean;
+begin
+  Result := AtomicLoadInt32(FFinished) <> 0;
+  if Result then
+    ReadMemoryBarrier;
+end;
+
+{ TGocciaProviderWorker }
+
+constructor TGocciaProviderWorker.Create(
+  const ARequest: TGocciaProviderRequest);
+begin
+  FRequest := ARequest;
+  inherited Create(True);
+  FreeOnTerminate := True;
+end;
+
+procedure TGocciaProviderWorker.Execute;
+begin
+  try
+    FRequest.Perform;
+  finally
+    FRequest.Release;
+  end;
+end;
+
+{ TGocciaHTTPProviderTransport }
 
 { PROVIDER_REQUEST_TIMEOUT_MILLISECONDS, or what is left before Deadline when
   that is less. A request is not started once Deadline has passed: the run
@@ -108,25 +291,50 @@ begin
     Result := Integer(Deadline - Now);
 end;
 
-function TGocciaHTTPProviderTransport.Send(const AURL: string;
-  const AAllowedHosts: TStrings; const ATimeoutMilliseconds: Integer;
-  const APolicy: THTTPRequestPolicy): THTTPResponse;
-var
-  Headers: THTTPHeaders;
+function TGocciaHTTPProviderTransport.NewRequest(const AURL,
+  APinnedHost: string; const ATimeoutMilliseconds, AMaxBytes: Integer):
+  TGocciaProviderRequest;
 begin
-  SetLength(Headers, 0);
-  Result := HTTPGet(AURL, Headers, AAllowedHosts, ATimeoutMilliseconds,
-    APolicy);
+  Result := TGocciaProviderRequest.Create(AURL, APinnedHost,
+    ATimeoutMilliseconds, AMaxBytes);
+end;
+
+{ Waits for ARequest's answer: False, with the reason, when Deadline passes
+  or the run is aborted first. }
+function TGocciaHTTPProviderTransport.Await(
+  const ARequest: TGocciaProviderRequest; out AReason: string): Boolean;
+var
+  Now: QWord;
+  Slice: Cardinal;
+begin
+  while not ARequest.Finished do
+  begin
+    Now := GetTickCount64;
+    if (Deadline <> 0) and (Now >= Deadline) then
+    begin
+      AReason := 'the run''s deadline has passed';
+      Exit(False);
+    end;
+    Slice := PROVIDER_WAIT_SLICE_MILLISECONDS;
+    if (Deadline <> 0) and (Deadline - Now < Slice) then
+      Slice := Cardinal(Deadline - Now);
+    if not WaitForNativeEvent(ARequest.Done, Slice) then
+    begin
+      AReason := 'the run was aborted';
+      Exit(False);
+    end;
+  end;
+  Result := True;
 end;
 
 function TGocciaHTTPProviderTransport.Get(const AURL, AHost: string;
   const AMaxBytes: Integer): TGocciaProviderResponse;
 var
-  AllowedHosts: TStringList;
   Parsed: THTTPParsedURL;
-  Policy: THTTPRequestPolicy;
-  Response: THTTPResponse;
+  Reason: string;
+  Request: TGocciaProviderRequest;
   Timeout: Integer;
+  Worker: TGocciaProviderWorker;
 begin
   try
     Parsed := ParseHTTPURL(AURL);
@@ -145,32 +353,41 @@ begin
     raise EGocciaProviderTransportError.CreateFmt(
       'a provider request may reach only https://%s/: %s', [AHost, AURL]);
 
-  FPinnedHost := LowerCase(AHost);
+  { no request starts for a run that has been aborted }
+  if not WaitForNativeEvent(nil, 0) then
+    raise EGocciaProviderTransportError.Create('the run was aborted');
   Timeout := RequestTimeoutMilliseconds;
-  Policy := DefaultHTTPPolicy;
-  Policy.DenyPrivateRanges := True;
-  Policy.MaxResponseBytes := AMaxBytes;
-  Policy.HostCheck := CheckHost;
-  AllowedHosts := TStringList.Create;
+  Request := NewRequest(AURL, AHost, Timeout, AMaxBytes);
   try
-    AllowedHosts.Add(FPinnedHost);
+    { the worker's reference, which it releases as it ends }
+    Request.AddReference;
     try
-      Response := Send(AURL, AllowedHosts, Timeout, Policy);
+      Worker := TGocciaProviderWorker.Create(Request);
     except
-      on E: EGocciaProviderTransportError do
-        raise;
       on E: Exception do
       begin
+        Request.Release;
         if IsEngineFault(E) then
           raise;
-        raise EGocciaProviderTransportError.Create(E.Message);
+        raise EGocciaProviderTransportError.Create(
+          'the request could not start: ' + E.Message);
       end;
     end;
+    Worker.Start;
+    if not Await(Request, Reason) then
+    begin
+      { the worker ends within one poll, or when its name lookup returns,
+        and frees what it holds }
+      Request.Cancel;
+      raise EGocciaProviderTransportError.Create(Reason);
+    end;
+    if Request.Failed then
+      raise EGocciaProviderTransportError.Create(Request.ErrorMessage);
+    Result.StatusCode := Request.Response.StatusCode;
+    Result.Body := Request.Response.Body;
   finally
-    AllowedHosts.Free;
+    Request.Release;
   end;
-  Result.StatusCode := Response.StatusCode;
-  Result.Body := Response.Body;
 end;
 
 end.
