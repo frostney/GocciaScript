@@ -98,13 +98,42 @@ describe("fetch", () => {
     expect(() => fetch("http://0.0.0.0:1/", { headers: [["X-One", "1", "2"]] })).toThrow(TypeError);
   });
 
-  test("throws TypeError for an invalid header name", () => {
+  test("throws TypeError for an invalid header name in a record", () => {
     expect(() => fetch("http://0.0.0.0:1/", { headers: { "bad name": "1" } })).toThrow(TypeError);
+  });
+
+  test("throws TypeError for an invalid header name in a pair", () => {
     expect(() => fetch("http://0.0.0.0:1/", { headers: [["bad name", "1"]] })).toThrow(TypeError);
   });
 
   test("throws TypeError for headers that are neither a sequence nor a record", () => {
     expect(() => fetch("http://0.0.0.0:1/", { headers: "X-One: 1" })).toThrow(TypeError);
+  });
+
+  test("throws TypeError for null headers", () => {
+    expect(() => fetch("http://0.0.0.0:1/", { headers: null })).toThrow(TypeError);
+  });
+
+  test("throws TypeError for a header value that is not a ByteString", () => {
+    expect(() => fetch("http://0.0.0.0:1/", { headers: { "X-One": "\u0100" } })).toThrow(TypeError);
+    expect(() => fetch("http://0.0.0.0:1/", { headers: [["X-One", Symbol("v")]] })).toThrow(TypeError);
+  });
+
+  test("throws TypeError for a header value with a line break", () => {
+    expect(() => fetch("http://0.0.0.0:1/", { headers: { "X-One": "a\nb" } })).toThrow(TypeError);
+  });
+
+  test("throws TypeError for a pair that is a string, not a sequence", () => {
+    expect(() => fetch("http://0.0.0.0:1/", { headers: ["ab"] })).toThrow(TypeError);
+  });
+
+  test("throws TypeError for an @@iterator that is not callable", () => {
+    expect(() => fetch("http://0.0.0.0:1/", { headers: { [Symbol.iterator]: 1 } })).toThrow(TypeError);
+  });
+
+  test("converts every value before it checks a name", () => {
+    const init = { "bad name": "1", get "X-Later"() { throw new RangeError("read before the name check"); } };
+    expect(() => fetch("http://0.0.0.0:1/", { headers: init })).toThrow(RangeError);
   });
 
   test("reads a record's own enumerable keys only", () => {

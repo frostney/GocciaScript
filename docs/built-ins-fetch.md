@@ -18,7 +18,7 @@
 The `options` object supports:
 
 - `method`: `"GET"` or `"HEAD"` (case-insensitive);
-- `headers`: a plain object or `Headers` instance;
+- `headers`: anything [`new Headers(init)`](#headers) accepts: a `Headers` instance, a sequence of name/value pairs, or a record (a plain object's own enumerable keys); `null` or an init `Headers` refuses is a `TypeError`;
 - `redirect`: `"follow"` (the default), `"error"`, or `"manual"`; any other value throws `TypeError`;
 - `signal`: an `AbortSignal`, `null`, or `undefined`.
 
@@ -222,9 +222,18 @@ GocciaScript has no node tree, so `bubbles` and `capture` are recorded and repor
 
 ## Headers
 
-`Headers` implements the [WHATWG Fetch `Headers` interface](https://fetch.spec.whatwg.org/#headers-class) with `get`, `has`, `forEach`, `entries`, `keys`, `values`, and `[Symbol.iterator]`. Construction accepts no argument, a plain object, or another `Headers` instance.
+`Headers` implements the [WHATWG Fetch `Headers` interface](https://fetch.spec.whatwg.org/#headers-class) with `append`, `set`, `delete`, `get`, `getSetCookie`, `has`, `forEach`, `entries`, `keys`, `values`, and `[Symbol.iterator]`.
 
-Response headers are read-only. Mutation methods (`append`, `set`, and `delete`) are not implemented.
+`new Headers(init)` converts `init` as Web IDL's `(sequence<sequence<ByteString>> or record<ByteString, ByteString>)`, the whole init before any header is added:
+
+- no argument, or `undefined`, is empty; `null` and any other non-object are a `TypeError`;
+- another `Headers` instance is copied;
+- an object with a callable `[Symbol.iterator]` is a sequence: each item must itself be an iterable object (a string is not), and each must have exactly two items;
+- any other object is a record: its own enumerable keys in property order, an enumerable Symbol key being a `TypeError`.
+
+Every name and value is a ByteString: a Symbol, or a code unit above U+00FF, is a `TypeError`. A name must be an HTTP token, and a value, once its surrounding tabs, spaces, CRs and LFs are trimmed, must contain no NUL, CR or LF. Repeated names are combined with `, `. `fetch` fills a request's headers the same way.
+
+A `Headers` object has no guard: the mutation methods work on every instance, a response's included, where WHATWG Fetch makes a fetched response's headers immutable.
 
 ## Response
 

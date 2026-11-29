@@ -227,6 +227,30 @@
     for (let i = a; i < b; i++) r += v[i];
     return r;
   };
+  // Web IDL ByteString: ToString (a Symbol is a TypeError), then every code unit at most U+00FF
+  const NON_BYTE = /[^\x00-\xff]/;
+  const byteString = (v, what) => {
+    if (typeof v === 'symbol') throw new TypeError(`Failed to ${what}: a Symbol cannot be converted to a ByteString`);
+    const s = String(v);
+    if (RegExpPrototypeExec(NON_BYTE, s) !== null)
+      throw new TypeError(`Failed to ${what}: the value contains a character greater than 255`);
+    return s;
+  };
+  // WHATWG Fetch, a header value: no NUL, CR or LF once normalized
+  const BAD_VALUE = /[\x00\r\n]/;
+  // the values an iterable gives, through the iterator method it was looked up with (Web IDL, create a sequence
+  // from an iterable)
+  const sequenceOf = (iterable, method, what) => {
+    const it = apply(method, iterable, []);
+    if (!isObject(it)) throw new TypeError(`Failed to ${what}: the iterator is not an object`);
+    const next = it.next, items = [];
+    for (;;) {
+      const r = apply(next, it, []);
+      if (!isObject(r)) throw new TypeError(`Failed to ${what}: the iterator result is not an object`);
+      if (r.done) return items;
+      append(items, r.value);
+    }
+  };
   // a header list's index of name, or -1
   const findHeader = (list, k) => { for (let i = 0; i < list.length; i++) if (list[i][0] === k) return i; return -1; };
   // the list without the entries of name, after index keep
@@ -239,42 +263,65 @@
   class Headers {
     #list = [];   // [lower-cased name, value], in insertion order
     constructor(init = undefined) {
-      if (init === undefined || init === null) return;
+      // HeadersInit is not nullable: only undefined (an omitted argument) is no init
+      if (init === undefined) return;
+      const what = "construct 'Headers'";
       if (!isObject(init)) throw new TypeError("Failed to construct 'Headers': The provided value is not of type '(record<ByteString, ByteString> or sequence<sequence<ByteString>>)'.");
       if (#list in init) { const l = init.#list; for (let i = 0; i < l.length; i++) append(this.#list, [l[i][0], l[i][1]]); return; }
-      if (typeof init[SymIterator] === 'function') {
-        // Web IDL sequence<sequence<ByteString>>: the argument's and each pair's own iterator
-        for (const pair of init) {
-          const items = [...pair];
-          if (items.length !== 2) throw new TypeError("Failed to construct 'Headers': Invalid value");
-          this.#append(items[0], items[1], 'append');
+      // Web IDL union conversion: the iterator method read once, a sequence when there is one, a record otherwise;
+      // the whole init converted (every ByteString, every getter) before any header is filled in
+      const pairs = [];
+      const method = init[SymIterator];
+      if (method !== undefined && method !== null) {
+        if (typeof method !== 'function') throw new TypeError(`Failed to ${what}: the value's @@iterator is not callable`);
+        const outer = sequenceOf(init, method, what);
+        for (let i = 0; i < outer.length; i++) {
+          const pair = outer[i];
+          // sequence<ByteString>: an object with an iterator, not a string spread into characters
+          if (!isObject(pair)) throw new TypeError(`Failed to ${what}: a header pair is not a sequence`);
+          const inner = pair[SymIterator];
+          if (typeof inner !== 'function') throw new TypeError(`Failed to ${what}: a header pair is not a sequence`);
+          const items = sequenceOf(pair, inner, what);
+          for (let j = 0; j < items.length; j++) items[j] = byteString(items[j], what);
+          append(pairs, items);
         }
       } else {
+        // record<ByteString, ByteString>: the own enumerable keys in property order, a Symbol key a TypeError
         const keys = ownKeys(init);
         for (let i = 0; i < keys.length; i++) {
           const key = keys[i];
-          if (typeof key !== 'string') continue;
           const d = getOwnPropertyDescriptor(init, key);
           if (d === undefined || !d.enumerable) continue;
-          this.#append(key, init[key], 'append');
+          const name = byteString(key, what);
+          append(pairs, [name, byteString(init[key], what)]);
         }
+      }
+      // WHATWG Fetch, fill: each pair exactly two items, then appended
+      for (let i = 0; i < pairs.length; i++) {
+        if (pairs[i].length !== 2) throw new TypeError("Failed to construct 'Headers': Invalid value");
+        this.#append(pairs[i][0], pairs[i][1], 'append');
       }
     }
     static #check(h, what) {
       if (!isObject(h) || !(#list in h)) throw new TypeError(`Failed to execute '${what}' on 'Headers': Illegal invocation`);
     }
     static #name(name, what) {
-      const k = String(name);
+      const k = byteString(name, `execute '${what}' on 'Headers'`);
       if (RegExpPrototypeExec(TOKEN, k) === null) throw new TypeError(`Failed to execute '${what}' on 'Headers': Invalid name`);
       return StringPrototypeToLowerCase(k);
     }
+    static #value(value, what) {
+      const v = normalizeValue(byteString(value, `execute '${what}' on 'Headers'`));
+      if (RegExpPrototypeExec(BAD_VALUE, v) !== null) throw new TypeError(`Failed to execute '${what}' on 'Headers': Invalid value`);
+      return v;
+    }
     #append(name, value, what) {
-      const k = Headers.#name(name, what), v = normalizeValue(value);
+      const k = Headers.#name(name, what), v = Headers.#value(value, what);
       const at = findHeader(this.#list, k);
       if (at >= 0) this.#list[at][1] += ', ' + v; else append(this.#list, [k, v]);
     }
     #set(name, value) {
-      const k = Headers.#name(name, 'set'), v = normalizeValue(value);
+      const k = Headers.#name(name, 'set'), v = Headers.#value(value, 'set');
       const at = findHeader(this.#list, k);
       if (at >= 0) { this.#list[at][1] = v; this.#list = withoutHeader(this.#list, k, at); }
       else append(this.#list, [k, v]);
@@ -498,17 +545,15 @@
     let method = 'GET';
     let redirect = 0;
     let signal = null;
-    const headers = [];
+    let headers = [];
     if (isObject(init)) {
       const m = init.method;
       if (m !== undefined) method = StringPrototypeToUpperCase(String(m));
       const h = init.headers;
-      if (h !== undefined && h !== null) {
-        // HeadersInit (WHATWG Fetch, a Request's headers): a Headers object as it is, anything else filled as new
-        // Headers(init) fills it: a sequence of name/value pairs, or a record of its own enumerable string keys
-        const l = headersList(isObject(h) && brandHeaders(h) ? h : new Headers(h));
-        for (let i = 0; i < l.length; i++) append(headers, [l[i][0], l[i][1]]);
-      }
+      // HeadersInit (WHATWG Fetch, a Request's headers), filled as new Headers(init) fills it: a Headers object's
+      // list, a sequence of name/value pairs, or a record of its own enumerable keys (null is a TypeError). The new
+      // object's list is the request's own, which nothing else reaches
+      if (h !== undefined) headers = headersList(new Headers(h));
       const r = init.redirect;
       if (r !== undefined) {
         const t = String(r);
@@ -534,7 +579,6 @@
       if (signal !== null) shared.onAbort(signal, onFetchAbort(id));
     });
   }
-  function brandHeaders(h) { try { headersList(h); return true; } catch { return false; } }
   // kind 0: a response; 1: a rejection; 2: a signal deadline passed (its signal is observed, which aborts it);
   // 3: nothing (the run's interrupt ends the run at this call)
   n.fetchRegister((id, kind, a, b, c, d, e, f) => {
