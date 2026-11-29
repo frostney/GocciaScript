@@ -898,6 +898,33 @@ console.log("Unsupported/default-disabled syntax errors by default...");
     throw new Error(`Expected SyntaxError without ASI, got: ${compatVarNoAsiRes.json.error?.type}`);
 }
 
+// -- An import or export declaration inside a statement ----------------------
+
+// ES2026 §16.2: an import or export declaration is a ModuleItem, so one in a
+// block or a function body is a SyntaxError at its keyword, in a Module and in
+// a Script alike (a Script once reported the compiler's internal statement
+// kind). A type-only one there is erased, as before.
+console.log("An import or export declaration inside a statement...");
+{
+  for (const sourceType of ["module", "script"]) {
+    for (const [desc, source, keyword, line, column] of [
+      ["an import in a block", '{ import { x } from "./x.js"; }\n', "import", 1, 3],
+      ["an import in an arrow body", 'const f = () => {\n  import "./x.js";\n};\n', "import", 2, 3],
+      ["an export in an if body", "if (true) { export const a = 1; }\n", "export", 1, 13],
+      ["a decorated export in a block", "const d = (c) => c;\n{ @d export class C {} }\n", "export", 2, 6],
+    ] as const) {
+      const { exitCode, json } = runLoaderJson(source, [`--source-type=${sourceType}`]);
+      const message = `An ${keyword} declaration may only appear at the top level of a module`;
+      if (exitCode !== 1 || json.error?.type !== "SyntaxError" || json.error?.message !== message ||
+          json.error?.line !== line || json.error?.column !== column)
+        throw new Error(`${desc} (${sourceType}) should be "${message}" at ${line}:${column}, got ${JSON.stringify(json.error)}`);
+    }
+    const erased = runLoaderJson('{ import type { T } from "./x.js"; }\nconsole.log("ran");\n', [`--source-type=${sourceType}`]);
+    if (erased.exitCode !== 0 || normalizeLineEndings(erased.json.output) !== "ran\n")
+      throw new Error(`a type-only import in a block (${sourceType}) should stay erased, got ${JSON.stringify(erased.json)}`);
+  }
+}
+
 // -- Unsupported syntax in imported modules follows the entry policy ------------
 
 console.log("Unsupported syntax in imported modules follows the entry policy...");
