@@ -10,10 +10,12 @@
 // once, as before, and no JavaScript handler has to wait for the event loop of
 // a script that runs its samples synchronously.
 //
-// Only a reaper that is itself killed, a power loss, or a signal in the moment
-// between making the directory and starting its reaper leaves a directory
-// behind. Its marker (pid, start time, PID namespace and boot of the owner;
-// machine id and host) then shows that its owner has ended.
+// A directory is left behind only when its reaper is killed too, the machine
+// loses power, a signal lands between making the directory and starting its
+// reaper, or the reaper cannot remove a file within its retries (one a sample
+// that outlived the driver still holds open on Windows). Removal takes the
+// marker last, so what is left keeps it: the owner's pid, start time and PID
+// namespace, and the machine id and host.
 //
 // A leftover is removed by its marker, never by a prefix glob: several runs of
 // one script share a prefix, so `rm -rf /tmp/goccia-awfy-*` also deletes the
@@ -21,11 +23,8 @@
 //
 //   node scripts/lib/owned-temp-dir.js --clean-stale [--dry-run] [--include-kept]
 //
-// to remove the directories whose owner has ended. A directory its script was
-// told to keep (--keep-temp) stays unless --include-kept is given. A directory
-// whose marker is missing, unreadable or of another version, or whose owner
-// this process cannot judge (another machine or PID namespace), is listed and
-// left alone.
+// to remove the directories whose owner has ended; docs/contributing/
+// temp-directories.md says which those are.
 
 const fs = require('fs');
 const os = require('os');
@@ -33,7 +32,7 @@ const path = require('path');
 const { spawn } = require('child_process');
 
 const OWNER_FILE = '.goccia-temp-owner.json';
-const OWNER_VERSION = 2;
+const OWNER_VERSION = 3;
 // A marker is a few hundred bytes; a larger file is not one.
 const MAX_OWNER_FILE_BYTES = 64 * 1024;
 const REAP_ARG = '--reap';
@@ -57,28 +56,52 @@ function readLink(file) {
   }
 }
 
-// What tells this process's machine, boot and PID namespace from another's
-// (Linux; null elsewhere).
-function identity() {
-  const machine = readText('/etc/machine-id');
-  const boot = readText('/proc/sys/kernel/random/boot_id');
-  return {
-    host: os.hostname(),
-    machineId: machine ? machine.trim() : null,
-    bootId: boot ? boot.trim() : null,
-    pidNamespace: readLink('/proc/self/ns/pid'),
-  };
-}
+const MACHINE_ID_PATTERN = /^[0-9a-f]{32}$/;
+const PID_NAMESPACE_PATTERN = /^pid:\[\d+\]$/;
+const TICKS_PATTERN = /^\d+$/;
 
-// The start time of a process in clock ticks since boot (field 22 of
-// /proc/<pid>/stat), which tells a process from a later one given the same
-// pid; null where /proc is not there.
-function processStartTicks(pid) {
-  const text = readText(`/proc/${pid}/stat`);
+// The pid and start time of a process as /proc/<which>/stat gives them: the
+// start in clock ticks since boot (field 22), which tells a process from a
+// later one given the same pid. null where /proc is not there.
+function procStat(which) {
+  const text = readText(`/proc/${which}/stat`);
   if (!text) return null;
   // The command name (field 2) is in parentheses and may hold spaces.
   const fields = text.slice(text.lastIndexOf(')') + 2).split(' ');
-  return fields[19] || null;
+  const pid = Number(text.slice(0, text.indexOf(' ')));
+  return TICKS_PATTERN.test(fields[19] || '') ? { pid, startTicks: fields[19] } : null;
+}
+
+// What tells this process's machine and PID namespace from another's, and
+// whether /proc shows the pids of that namespace (its /proc/self is this
+// process). Linux; the fields are null elsewhere.
+function identity() {
+  const machine = (readText('/etc/machine-id') || '').trim();
+  const namespace = readLink('/proc/self/ns/pid');
+  const self = procStat('self');
+  return {
+    host: os.hostname(),
+    machineId: MACHINE_ID_PATTERN.test(machine) ? machine : null,
+    pidNamespace: namespace && PID_NAMESPACE_PATTERN.test(namespace) ? namespace : null,
+    procShowsOwnPids: Boolean(self && self.pid === process.pid),
+    startTicks: self && self.pid === process.pid ? self.startTicks : null,
+  };
+}
+
+// Removes a directory with its marker last, so a removal that fails part way
+// leaves the marker that lets --clean-stale finish it later.
+function removeOwnedDir(dir) {
+  let entries;
+  try {
+    entries = fs.readdirSync(dir);
+  } catch (error) {
+    if (error.code === 'ENOENT') return;
+    throw error;
+  }
+  for (const name of entries)
+    if (name !== OWNER_FILE) fs.rmSync(path.join(dir, name), { recursive: true, force: true });
+  fs.rmSync(path.join(dir, OWNER_FILE), { force: true });
+  fs.rmdirSync(dir);
 }
 
 // Removes what the process still tracks when it exits normally or by an
@@ -87,7 +110,7 @@ function processStartTicks(pid) {
 function removeTrackedAtExit() {
   for (const entry of tracked) {
     try {
-      fs.rmSync(entry.dir, { recursive: true, force: true });
+      removeOwnedDir(entry.dir);
     } catch (error) {
       console.error(`owned-temp-dir: could not remove ${entry.dir}: ${error.message}; its reaper retries`);
     }
@@ -100,10 +123,14 @@ function startReaper(dir) {
     stdio: ['pipe', 'ignore', 'ignore'],
     windowsHide: true,
   });
+  // A failed start also reports itself as an event, after the synchronous
+  // work this is for; it is handled here, by the missing pid.
+  reaper.on('error', () => {});
+  reaper.stdin.on('error', () => {});
+  if (!reaper.pid) throw new Error(`could not start the reaper for ${dir}`);
   // Neither the reaper nor its pipe keeps the owner's event loop alive.
   reaper.unref();
   reaper.stdin.unref?.();
-  reaper.stdin.on('error', () => {});
   return reaper;
 }
 
@@ -116,11 +143,14 @@ function makeOwnedTempDir(prefix, { keep = false } = {}) {
   let reaper = null;
   const entry = { dir };
   try {
+    const { host, machineId, pidNamespace, startTicks } = identity();
     const owner = {
       version: OWNER_VERSION,
       pid: process.pid,
-      startTicks: processStartTicks(process.pid),
-      ...identity(),
+      startTicks,
+      host,
+      machineId,
+      pidNamespace,
       script: process.argv[1] ? path.relative(process.cwd(), process.argv[1]) : null,
       startedAt: new Date().toISOString(),
       kept: keep,
@@ -143,7 +173,7 @@ function makeOwnedTempDir(prefix, { keep = false } = {}) {
     // Removes the directory. When that fails, the reaper stays and retries
     // once the owner ends, and the error is reported here.
     release() {
-      fs.rmSync(dir, { recursive: true, force: true });
+      removeOwnedDir(dir);
       tracked.delete(entry);
       if (reaper) reaper.stdin.destroy();
     },
@@ -151,13 +181,15 @@ function makeOwnedTempDir(prefix, { keep = false } = {}) {
 }
 
 // The reaper: waits for the owner's end of the pipe to close, then removes the
-// directory, a few times if the removal fails (a file still open on Windows).
+// directory, up to ten times half a second apart if the removal fails (a file
+// still open on Windows). After that the directory and its marker stay for
+// --clean-stale.
 function reap(dir) {
   const done = () => {
     let attempt = 0;
     const tryRemove = () => {
       try {
-        fs.rmSync(dir, { recursive: true, force: true });
+        removeOwnedDir(dir);
       } catch {
         attempt += 1;
         if (attempt < 10) setTimeout(tryRemove, 500);
@@ -174,15 +206,28 @@ function reap(dir) {
 // null for anything else.
 function readOwner(dir) {
   const file = path.join(dir, OWNER_FILE);
-  let stats;
+  const { O_RDONLY, O_NOFOLLOW = 0, O_NONBLOCK = 0 } = fs.constants;
+  let text;
+  let fd;
   try {
-    stats = fs.lstatSync(file);
+    // One descriptor, checked and read: a link is not followed, a FIFO does
+    // not block, and no more than the limit is read.
+    fd = fs.openSync(file, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+    if (!fs.fstatSync(fd).isFile()) return null;
+    const buffer = Buffer.alloc(MAX_OWNER_FILE_BYTES + 1);
+    let length = 0;
+    for (;;) {
+      const read = fs.readSync(fd, buffer, length, buffer.length - length, null);
+      if (read === 0) break;
+      length += read;
+      if (length > MAX_OWNER_FILE_BYTES) return null;
+    }
+    text = buffer.toString('utf8', 0, length);
   } catch {
     return null;
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
   }
-  if (!stats.isFile() || stats.size > MAX_OWNER_FILE_BYTES) return null;
-  const text = readText(file);
-  if (text === null) return null;
   let owner;
   try {
     owner = JSON.parse(text);
@@ -192,6 +237,10 @@ function readOwner(dir) {
   if (!owner || typeof owner !== 'object' || owner.version !== OWNER_VERSION) return null;
   if (!Number.isSafeInteger(owner.pid) || owner.pid <= 0) return null;
   if (typeof owner.kept !== 'boolean' || typeof owner.host !== 'string') return null;
+  // Each identity field is what the writer records, or null.
+  const nullOr = (value, pattern) => value === null || (typeof value === 'string' && pattern.test(value));
+  if (!nullOr(owner.machineId, MACHINE_ID_PATTERN) || !nullOr(owner.pidNamespace, PID_NAMESPACE_PATTERN) ||
+      !nullOr(owner.startTicks, TICKS_PATTERN)) return null;
   return owner;
 }
 
@@ -209,27 +258,25 @@ function processState(pid) {
 }
 
 // Whether the process that made the directory has ended: true only when this
-// process can tell. An owner on another machine, or in another PID namespace,
-// or one whose identity this process cannot read, is never judged ended.
-function ownerEnded(owner, { current = identity(), state = processState, startTicks = processStartTicks } = {}) {
-  if (owner.host !== current.host) return false;
-  if (!owner.machineId || owner.machineId !== current.machineId) {
-    // Without a machine id on both sides, the host name alone names the
-    // machine (macOS, Windows); two machines of one name then share a marker
-    // only if they share the temp directory, which no supported setup does.
-    if (owner.machineId || current.machineId) return false;
+// process can tell. It can tell for an owner on this host and machine (the
+// same machine id, or none on either side where there is none to read), in
+// this PID namespace on Linux, with /proc showing that namespace's pids: then
+// the owner's pid is gone, or holds a process that started at another time.
+// Anything else (another machine or namespace, an identity this process
+// cannot read, an unclear process lookup) is never judged ended.
+function ownerEnded(owner, { current = identity(), platform = process.platform, state = processState, stat = procStat } = {}) {
+  if (owner.host !== current.host || owner.machineId !== current.machineId) return false;
+  if (platform === 'linux') {
+    if (!current.pidNamespace || owner.pidNamespace !== current.pidNamespace || !current.procShowsOwnPids) return false;
+  } else if (owner.pidNamespace !== null) {
+    return false;
   }
-  if (owner.bootId && current.bootId && owner.bootId !== current.bootId) return true;
-  if ((owner.pidNamespace || current.pidNamespace) && owner.pidNamespace !== current.pidNamespace) return false;
   const now = state(owner.pid);
   if (now === 'gone') return true;
-  if (now !== 'running') return false;
+  if (now !== 'running' || platform !== 'linux' || !owner.startTicks) return false;
   // The pid is in use: by the owner, or by a later process that got its pid.
-  if (owner.startTicks) {
-    const ticks = startTicks(owner.pid);
-    if (ticks && ticks !== owner.startTicks) return true;
-  }
-  return false;
+  const seen = stat(owner.pid);
+  return Boolean(seen && seen.pid === owner.pid && seen.startTicks !== owner.startTicks);
 }
 
 // The directories under root (os.tmpdir() by default) that carry a marker,
@@ -262,7 +309,7 @@ function cleanStaleOwnedTempDirs({ root = os.tmpdir(), dryRun = false, includeKe
       continue;
     }
     try {
-      if (!dryRun) fs.rmSync(entry.dir, { recursive: true, force: true });
+      if (!dryRun) removeOwnedDir(entry.dir);
       removed.push(entry);
     } catch (error) {
       failed.push({ ...entry, error });
