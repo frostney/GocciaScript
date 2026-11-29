@@ -92,7 +92,7 @@ An object is a `TObj`:
 | `Aux1`, `Aux2` | two traced values for the kind's internal slots |
 | `InlineCap` | the number of inline slots |
 | `OKind` | the object kind |
-| `OFlags` | flags; bit 8 means not extensible for every kind, the others depend on the kind |
+| `OFlags` | flags; bit 8 means not extensible for every kind, and bit 64 (`ofElemGuard`) is set on an object with elements, an array or arguments object (`ofObjectBits` names both); the others depend on the kind (`KindFlags`) |
 | `Pad` | 32 untraced bits (a function's realm and native data, a typed array's byte offset, a promise's state) |
 | `Slots` | the inline property slots |
 
@@ -128,7 +128,7 @@ Built-ins written as JavaScript preludes (WeakMap, WeakRef, Temporal, Intl, ...)
 
 ### Shapes and Property Storage
 
-A shape (`TShape`) maps each key to a slot index and attribute byte and names the object's prototype. Adding a property moves the object along a transition edge to a child shape (`ShapeAdd`, `AddProperty`); objects built the same way share shapes, which is what the inline caches key on. A shape with more than 8 transitions hashes them. An object that reaches 64 properties gets a private dictionary shape (`IsDict`), changed in place and retired by the major collection after its object dies ([Garbage Collector — Prototypes and Shapes](garbage-collector.md#prototypes-and-shapes)). Deleting a property (`DeleteProperty`) or changing its attributes (`ChangeFlags`) rebuilds the object's shape from its prototype's root shape (`RootShapeFor`).
+A shape (`TShape`) maps each key to a slot index and attribute byte and names the object's prototype. Adding a property moves the object along a transition edge to a child shape (`ShapeAdd`, `AddProperty`); objects built the same way share shapes, which is what the inline caches key on. A shape with more than 8 transitions hashes them. An object that reaches 64 properties gets a private dictionary shape (`IsDict`), changed in place and retired by the major collection after its object dies ([Garbage Collector — Prototypes and Shapes](garbage-collector.md#prototypes-and-shapes)). Deleting a property (`DeleteProperty`) moves the object to the shape without it: its ancestor holding the keys before the deleted one, then that ancestor's transitions for the keys after it, so deleting the last key added goes back to the parent shape. Only the first four deletes in an object's line may add new transition shapes (`TShape.DeleteDepth`); otherwise the object becomes a dictionary, and a delete from a dictionary gives it a new identity that takes over its arrays ([ADR 0206](adr/0206-deletes-keep-shared-shapes-within-a-budget.md)). Changing a property's attributes (`ChangeFlags`) rebuilds the object's shape from its prototype's root shape (`RootShapeFor`).
 
 Attribute bits (`Goccia.Core`):
 

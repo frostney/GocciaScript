@@ -66,7 +66,9 @@ const
                            non-pointer for an unmapped index); Aux2, when a string, holds one strict type code per
                            index (opMapArgTypes, #0 untyped) that a store through a mapped index is checked against }
   okMap = 10; okSet = 11;   { Aux1 = backing table cell }
-  okIterator = 12;  { array/string iterator: Aux1 = iterated, Aux2 = index/kind }
+  { an array, string, typed array, Map or Set iterator: its kind in OFlags (KindFlags) }
+  okIterator = 12;
+  { a generator: its state in OFlags (KindFlags) }
   okGenerator = 13;
   okProxy = 21;     { Aux1 = target, Aux2 = handler (not an object once revoked); OFlags 16 = callable }
   { Goccia.RegExpV: Native = its compiled pattern (nil until RegExpInitialize), whose first field, an Integer, a major
@@ -74,6 +76,16 @@ const
   okRegExp = 17;
   { 29: Goccia.RegExpV's RegExp String Iterator (okRegExpStrIter) }
   ofBigLen = 32;    { an array whose length is past its dense elements (see ArrayLength) }
+  { the OFlags bits the object model sets whatever an object's kind: not extensible (8), which [[PreventExtensions]]
+    sets, and ofElemGuard (64, Goccia.ObjModel), which an object with elements gets (only arrays and arguments objects
+    have any; a typed array keeps its kind there). An object kind that keeps a code of its
+    own in OFlags (an iterator's kind, a generator's state) uses the other bits: it writes the code with these kept
+    (SetKindFlags) and reads it with these masked (KindFlags). A fast path may compare OFlags with a code itself: an
+    object with either bit set then takes the slow path }
+  ofObjectBits = 8 or 64;
+  { an iterator's kind (KindFlags): 0 array values, 1 string code points, 2 array keys, 3 array entries, 4 typed
+    array values; a Map's keys 5, values 6, entries 7; a Set's values and entries }
+  ikSetValues = 16; ikSetEntries = 17;
   ArrayDenseMax = 64 * 1024 * 1024;   { the longest an array's elements grow }
 
   { cell flags }
@@ -193,6 +205,9 @@ type
     { baked into machine code (Goccia.Jit.inc JitPin): once retired, its record is kept (its prototype reads
       VRetiredProto there), not freed }
     Pinned: Boolean;
+    { how many deletes in an object's line made new shapes for it (DeleteProperty): the shapes a delete made have its
+      object's count plus one, and a shape's children have its count. Beside the flags, in what was their padding }
+    DeleteDepth: Byte;
     { a dictionary's in-place adds: an inline cache that passed it records this. Every shape and every in-place
       add takes a version no shape of this engine has had (ShapeVersionNext), so a cache that holds a shape's
       address and version never matches a later shape at the same address }
@@ -485,6 +500,8 @@ function NewValueArray(Cap: Integer): PValueArray;
 function NewArray(Len: Integer; Cap: Integer): PObj;
 function NewUpval: PUpval;
 function NewAccessor(Getter, Setter: TValue): PAccessor;
+function KindFlags(O: PObj): Byte; inline;
+procedure SetKindFlags(O: PObj; Code: Byte); inline;
 function GetSlot(O: PObj; I: Integer): TValue; inline;
 procedure SetSlot(O: PObj; I: Integer; V: TValue); inline;
 function AddProperty(O: PObj; Key: PStr; V: TValue; Flags: Byte): Integer;
@@ -2808,6 +2825,7 @@ begin
     end;
     N^.HasAccessors := S^.HasAccessors;
     N^.HasIndexKeys := S^.HasIndexKeys;
+    N^.DeleteDepth := S^.DeleteDepth;
     if MakeDict then
     begin
       N^.IsDict := True;   { unregistered: no other object can reach it }
@@ -2873,6 +2891,28 @@ begin
         if (E[I].Key = Key) and (E[I].Flags = Flags) then Exit(E[I].Child);
   end;
   Result := ShapeAddSlow(S, Key, Flags);
+end;
+
+{ S's existing transition for Key with Flags, or nil: ShapeAdd's lookup, making nothing }
+function ShapeFindEdge(S: PShape; Key: PStr; Flags: Byte): PShape;
+var I, J: Integer; E: ^TShapeEdge; H: PInteger;
+begin
+  Result := nil;
+  E := Pointer(S^.Edges);
+  if (S^.EdgeCount > 8) and (Key^.Hash <> 0) then
+  begin
+    H := Pointer(S^.EdgeHash);
+    J := EdgeSlot(Key, Flags) and S^.EdgeMask;
+    while H[J] <> 0 do
+    begin
+      I := H[J] - 1;
+      if (E[I].Key = Key) and (E[I].Flags = Flags) then Exit(E[I].Child);
+      J := (J + 1) and S^.EdgeMask;
+    end;
+  end
+  else
+    for I := 0 to S^.EdgeCount - 1 do
+      if (E[I].Key = Key) and (E[I].Flags = Flags) then Exit(E[I].Child);
 end;
 
 { ---------------- objects ---------------- }
@@ -2948,6 +2988,16 @@ begin
   WriteBarrier(@VA^.Hdr, V);
 end;
 
+function KindFlags(O: PObj): Byte; inline;
+begin
+  Result := O^.OFlags and not ofObjectBits;
+end;
+
+procedure SetKindFlags(O: PObj; Code: Byte); inline;
+begin
+  O^.OFlags := (O^.OFlags and ofObjectBits) or Code;
+end;
+
 function GetSlot(O: PObj; I: Integer): TValue; inline;
 begin
   if I < O^.InlineCap then Result := O^.Slots[I]
@@ -3007,25 +3057,119 @@ begin
   Result := Idx;
 end;
 
+const
+  { the deletes in an object's line that may add shapes to its prototype's transition tree (see DeleteProperty) }
+  DELETE_REBUILDS_MAX = 4;
+
+{ 10.1.10.1 OrdinaryDelete step 3.a: removes Key's slot, keeping the other keys in their order (10.1.11.1
+  OrdinaryOwnPropertyKeys lists string keys in creation order). An extensible object on the transition tree goes to the shape
+  without Key there: the keys before Key are its ancestor's, and the keys after it follow that ancestor's
+  transitions. Deleting the last key added is its parent, and similar objects that lose the same key share the same
+  shape. Transition shapes live as long as their prototype, so only DELETE_REBUILDS_MAX deletes in an object's line
+  (DeleteDepth) may add shapes for the keys after the deleted one: rebuilding them on every delete made deletes grow
+  memory quadratically, outside the heap (#2297). Otherwise the object becomes a dictionary, or, when it is one
+  already, leaves it under a new identity (inline caches holding the old one must miss, its slots having moved) that
+  takes over the old one's arrays: one shape record per delete, retired by the next major collection }
 procedure DeleteProperty(O: PObj; Key: PStr);
-var Idx, I, J: Integer; Old: PShape; N: PShape; Vals: array of TValue;
+var Idx, I, J, Last: Integer; Old, N, A, P: PShape;
 begin
   Idx := ShapeLookup(O^.Shape, Key);
   if Idx < 0 then Exit;
   Old := O^.Shape;
-  SetLength(Vals, Old^.Count);
-  for I := 0 to Old^.Count - 1 do Vals[I] := GetSlot(O, I);
-  { rebuild along the transition tree from the prototype's root shape without Key }
-  N := RootShapeFor(Old^.Proto);
-  O^.Shape := N;
-  J := 0;
-  for I := 0 to Old^.Count - 1 do
-    if I <> Idx then
+  Last := Old^.Count - 1;
+  { a non-extensible object stays off the tree shapes extensible objects share: a cached add transition from one of
+    them would extend it }
+  if not Old^.IsDict and ((O^.OFlags and 8) = 0) then
+  begin
+    { the ancestor with the keys before Key: up the parent chain, while each parent is the shape one key shorter }
+    A := Old;
+    while (A <> nil) and (A^.Count > Idx) do
     begin
-      O^.Shape := ShapeAdd(O^.Shape, Old^.Keys[I], Old^.PFlags[I]);
-      SetSlot(O, J, Vals[I]);
-      Inc(J);
+      P := A^.Parent;
+      if (P = nil) or P^.IsDict or (P^.Count <> A^.Count - 1) or (P^.Proto <> Old^.Proto) then A := nil
+      else A := P;
     end;
+    if A <> nil then
+    begin
+      { the keys after Key along existing transitions; from the first one missing, each needs a new shape }
+      I := Idx + 1;
+      while I <= Last do
+      begin
+        P := ShapeFindEdge(A, Old^.Keys[I], Old^.PFlags[I]);
+        if P = nil then Break;
+        A := P;
+        Inc(I);
+      end;
+      if (I > Last) or (Old^.DeleteDepth < DELETE_REBUILDS_MAX) then
+      begin
+        while I <= Last do
+        begin
+          A := ShapeAdd(A, Old^.Keys[I], Old^.PFlags[I]);
+          A^.DeleteDepth := Old^.DeleteDepth + 1;
+          Inc(I);
+        end;
+        for I := Idx to Last - 1 do SetSlot(O, I, GetSlot(O, I + 1));
+        SetSlot(O, Last, VUndefined);
+        O^.Shape := A;
+        Exit;
+      end;
+    end;
+  end;
+  N := NewShape(nil, Old^.Proto);
+  N^.IsDict := True;
+  FreshDict := N;
+  N^.HasAccessors := Old^.HasAccessors;
+  N^.HasIndexKeys := Old^.HasIndexKeys;
+  if Old^.IsDict then
+  begin
+    { a dictionary belongs to its object alone: the new identity takes its arrays, and the record left behind holds
+      nothing until the next major collection retires it }
+    N^.Keys := Old^.Keys;
+    N^.PFlags := Old^.PFlags;
+    N^.HashKeys := Old^.HashKeys;
+    N^.HashSlots := Old^.HashSlots;
+    N^.HashMask := Old^.HashMask;
+    Old^.Keys := nil; Old^.PFlags := nil; Old^.HashKeys := nil; Old^.HashSlots := nil;
+    Old^.Count := 0; Old^.HashMask := -1;
+    ShapeRecharge(Old);
+    for I := Idx to Last - 1 do
+    begin
+      N^.Keys[I] := N^.Keys[I + 1];
+      N^.PFlags[I] := N^.PFlags[I + 1];
+    end;
+    N^.Keys[Last] := nil;
+  end
+  else
+  begin
+    SetLength(N^.Keys, Last);
+    SetLength(N^.PFlags, Last);
+    J := 0;
+    for I := 0 to Last do
+      if I <> Idx then
+      begin
+        N^.Keys[J] := Old^.Keys[I];
+        N^.PFlags[J] := Old^.PFlags[I];
+        Inc(J);
+      end;
+    N^.HashMask := -1;
+  end;
+  N^.Count := Last;
+  if N^.HashMask >= 0 then
+  begin
+    { the slots after Idx moved down one: the table is filled again in place }
+    for I := 0 to N^.HashMask do N^.HashKeys[I] := nil;
+    for I := 0 to Last - 1 do
+    begin
+      J := Integer(N^.Keys[I]^.Hash) and N^.HashMask;
+      while N^.HashKeys[J] <> nil do J := (J + 1) and N^.HashMask;
+      N^.HashKeys[J] := N^.Keys[I];
+      N^.HashSlots[J] := I;
+    end;
+  end;
+  ShapeRecharge(N);
+  for I := Idx to Last - 1 do SetSlot(O, I, GetSlot(O, I + 1));
+  SetSlot(O, Last, VUndefined);
+  O^.Shape := N;
 end;
 
 { same keys in the same order, one key's attributes changed }

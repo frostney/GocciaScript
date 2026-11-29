@@ -101,6 +101,13 @@ const CROSS_SURFACE_CONTRACT_ALLOWLIST = new Map<string, AllowlistEntry>([
     },
   ],
   [
+    "tests/built-ins/Goccia/gc/native-memory/deletes.js",
+    {
+      reason:
+        "one memory-limit contract that deleting properties costs memory in proportion to what it removes, across wide objects, objects used as caches and Object.prototype",
+    },
+  ],
+  [
     "tests/built-ins/Goccia/gc/native-memory/index-keys.js",
     {
       reason:
@@ -154,6 +161,13 @@ const CROSS_SURFACE_CONTRACT_ALLOWLIST = new Map<string, AllowlistEntry>([
     {
       reason:
         "one new-realm installation contract for escape and unescape under compat-annex-b",
+    },
+  ],
+  [
+    "tests/built-ins/Iterator/extensibility.js",
+    {
+      reason:
+        "one contract that built-in iterators, generators and async generators are ordinary extensible objects that stay iterable once made non-extensible, across every iterator kind and preventExtensions, seal and freeze",
     },
   ],
   [

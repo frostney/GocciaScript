@@ -2524,9 +2524,9 @@ begin
   if (IsString(V) or (IsObject(V) and (ObjOf(V)^.OKind in [okArguments, okTypedArray]))) and ArrayIterationIntact then
   begin
     if not GetIterator(V, It) then Exit(False);
-    if IsObject(It) and (ObjOf(It)^.OKind = okIterator) and ((ObjOf(It)^.OFlags <> 1) or StringIterationIntact) then
+    if IsObject(It) and (ObjOf(It)^.OKind = okIterator) and ((KindFlags(ObjOf(It)) <> 1) or StringIterationIntact) then
     begin
-      if ObjOf(It)^.OFlags = 1 then NextM := StringIterNextFn else NextM := ArrayIterNextFn;
+      if KindFlags(ObjOf(It)) = 1 then NextM := StringIterNextFn else NextM := ArrayIterNextFn;
     end
     else
     begin
@@ -2559,13 +2559,17 @@ begin
 end;
 
 function IteratorStepRec(It, NextM: TValue; var Value: TValue; var Done: Boolean): Boolean;
-var R: TValue;
+var R: TValue; K: Byte;
 begin
   { the record's next is the intrinsic one (read once, at GetIterator): the iterator steps itself }
   if ((NextM = ArrayIterNextFn) or (NextM = MapIterNextFn) or (NextM = SetIterNextFn)) and IsObject(It) and
-     (ObjOf(It)^.OKind = okIterator) and ((ObjOf(It)^.OFlags >= 5) = (NextM <> ArrayIterNextFn)) and
-     ((ObjOf(It)^.OFlags >= 8) = (NextM = SetIterNextFn)) and (ObjOf(It)^.OFlags <> 1) then
-    Exit(IntrinsicIteratorStep(It, Value, Done));
+     (ObjOf(It)^.OKind = okIterator) then
+  begin
+    K := KindFlags(ObjOf(It));
+    if ((K >= 5) = (NextM <> ArrayIterNextFn)) and ((K >= ikSetValues) = (NextM = SetIterNextFn)) and (K <> 1) then
+      Exit(IntrinsicIteratorStep(It, Value, Done));
+  end;
+  { OFlags itself (see ofObjectBits): a string iterator with an object bit set calls its next }
   if (NextM = StringIterNextFn) and IsObject(It) and (ObjOf(It)^.OKind = okIterator) and (ObjOf(It)^.OFlags = 1) then
     Exit(IntrinsicIteratorStep(It, Value, Done));
   if (NextM = GenNextFn) and IsObject(It) and (ObjOf(It)^.OKind = okGenerator) then
@@ -4805,7 +4809,7 @@ begin
   else O := NewObject(RootShapeFor(ArrayIteratorProto), 0, okIterator);
   O^.Aux1 := RootAt(TempTop - 1);
   O^.Aux2 := MkInt(0);
-  O^.OFlags := Kind;   { 0 array values, 1 string code points, 2 keys, 3 entries }
+  SetKindFlags(O, Kind);   { 0 array values, 1 string code points, 2 keys, 3 entries }
   PopRoots(1);
   Result := MkPtr(O);
 end;
@@ -4888,17 +4892,18 @@ begin
 end;
 
 function IteratorStepImpl(It: TValue; var Value: TValue; var Done: Boolean; Raw: Boolean): Boolean;
-var O: PObj; I: Integer; Src: TValue; S: PStr; NextF, R: TValue; C: Integer; Len: Int64; E: PValueArray;
+var O: PObj; I: Integer; Src: TValue; S: PStr; NextF, R: TValue; C: Integer; Len: Int64; E: PValueArray; K: Byte;
 begin
   Value := VUndefined;   { a done step's value }
   O := ObjOf(It);
+  K := KindFlags(O);   { an iterator's kind, when O is one: it never changes, though O may move }
   { an intrinsic iterator steps without a call while its prototype's next is the intrinsic one }
-  if (O^.OKind = okIterator) and (Raw or ((O^.OFlags = 1) and StringIterationIntact) or
-     ((O^.OFlags in [0, 2, 3, 4]) and ArrayIterationIntact) or (O^.OFlags >= 5)) then
+  if (O^.OKind = okIterator) and (Raw or ((K = 1) and StringIterationIntact) or
+     ((K in [0, 2, 3, 4]) and ArrayIterationIntact) or (K >= 5)) then
   begin
     I := IntOf(O^.Aux2);
     Src := O^.Aux1;
-    if O^.OFlags = 1 then
+    if K = 1 then
     begin
       S := StrOf(Src);
       if I >= S^.Len then begin Done := True; Exit(True); end;
@@ -4910,7 +4915,7 @@ begin
       Done := False;
       Exit(True);
     end;
-    if O^.OFlags >= 5 then
+    if K >= 5 then
     begin
       { a Map or Set iterator (Goccia.Builtins MapIterKind): Aux1 the map (undefined once done), Aux2 the entry list
         it is in, Native its data index there (24.1.5.1 CreateMapIterator's index: the next entry to look at) }
@@ -4944,8 +4949,8 @@ begin
       end;
       O^.Native := Pointer(PtrUInt(I + 2));
       Done := False;
-      case O^.OFlags of
-        5, 8: Value := E^.Data[I];
+      case K of
+        5, ikSetValues: Value := E^.Data[I];
         6: Value := E^.Data[I + 1];
       else
         begin
@@ -4953,7 +4958,7 @@ begin
           O := NewArray(2, 2);
           E := PValueArray(PtrOf(ObjOf(RootAt(TempTop - 1))^.Aux2));
           O^.Elements^.Data[0] := E^.Data[I];
-          if ObjOf(RootAt(TempTop - 1))^.OFlags = 7 then O^.Elements^.Data[1] := E^.Data[I + 1]
+          if K = 7 then O^.Elements^.Data[1] := E^.Data[I + 1]
           else O^.Elements^.Data[1] := E^.Data[I];
           PopRoots(1);
           Value := MkPtr(O);
@@ -4961,7 +4966,7 @@ begin
       end;
       Exit(True);
     end;
-    if O^.OFlags = 4 then
+    if K = 4 then
     begin
       { 23.1.5.1 step 2.b.ii: a typed array out of bounds (detached, or its resizable buffer shrunk) throws }
       if (Src <> VUndefined) and TAOutOfBounds(ObjOf(Src)) then
@@ -4983,7 +4988,7 @@ begin
         Done := True;
         Exit(True);
       end;
-      if O^.OFlags = 2 then
+      if K = 2 then
       begin
         O^.Aux2 := MkInt(I + 1);
         Value := MkInt(I);
@@ -4991,7 +4996,7 @@ begin
         Exit(True);
       end;
       Value := ObjOf(Src)^.Elements^.Data[I];
-      if (Value <> VHole) and (O^.OFlags = 0) then
+      if (Value <> VHole) and (K = 0) then
       begin
         O^.Aux2 := MkInt(I + 1);
         Done := False;
@@ -5022,11 +5027,11 @@ begin
       Exit(True);
     end;
     O^.Aux2 := MkInt(I + 1);
-    if O^.OFlags = 2 then Value := MkInt(I)
+    if K = 2 then Value := MkInt(I)
     else if not GetElemV(O^.Aux1, MkInt(I), Value) then begin PopRoots(1); Exit(False); end;
     { the read can collect (a BigInt64Array's element is a new BigInt, a getter runs) and move the iterator }
     O := ObjOf(RootAt(TempTop - 1));
-    if O^.OFlags = 3 then
+    if K = 3 then
     begin
       { entries: CreateArrayFromList(« index, value ») }
       PushRoot(Value);
@@ -6832,7 +6837,7 @@ begin
   G^.Aux1 := Fr^.Closure;
   G^.Aux2 := RootAt(TempTop - 1);
   G^.Pad := 0;
-  G^.OFlags := 0;
+  SetKindFlags(G, 0);
   PopRoots(1);
   CloseUpvals(Fr^.Base);
   Dec(FrameTop);
@@ -6843,7 +6848,7 @@ end;
   its queue of requests) }
 procedure GenDone(G: PObj); inline;
 begin
-  G^.OFlags := 3;
+  SetKindFlags(G, 3);
   if G^.OKind = okGenerator then G^.Aux2 := VUndefined;
 end;
 
@@ -6855,7 +6860,7 @@ var G: PObj; State: PValueArray; T: PFuncTemplate; Base, I, NH, NU, J, ResumeReg
 begin
   if not IsObject(Gen) or not (ObjOf(Gen)^.OKind in [okGenerator, okAsyncGen]) then Exit(ThrowTypeError('next method called on incompatible receiver'));
   G := ObjOf(Gen);
-  case G^.OFlags of
+  case KindFlags(G) of
     2: Exit(ThrowTypeError('Generator is already running'));
     3:
       begin
@@ -6866,7 +6871,7 @@ begin
       end;
   end;
   ResumeRefused := False;
-  if (G^.OFlags = 0) and (Mode <> 0) then
+  if (KindFlags(G) = 0) and (Mode <> 0) then
   begin
     GenDone(G);
     Done := True;
@@ -6946,7 +6951,7 @@ begin
   end
   else if (ResumeReg >= 0) and (Mode = 0) then VStack[Base + ResumeReg] := Arg;
   if StackTop < Base + T^.MaxRegs then StackTop := Base + T^.MaxRegs;   { (never below the caller's registers: a collection scans them) }
-  G^.OFlags := 2;
+  SetKindFlags(G, 2);
   if Mode = 1 then
   begin
     Pending := Arg;
@@ -7120,7 +7125,7 @@ begin
   end
   else if ResumeReg >= 0 then VStack[Base + ResumeReg] := VUndefined;
   if StackTop < Base + T^.MaxRegs then StackTop := Base + T^.MaxRegs;   { (never below the caller's registers: a collection scans them) }
-  G^.OFlags := 2;
+  SetKindFlags(G, 2);
   GenYielded := False;
   Result := True;
 end;
@@ -7362,7 +7367,7 @@ begin
   if (E^.Hdr.Flags and (cfOld or cfRemembered)) = cfOld then Remember(@E^.Hdr);
   Dec(HandlerTop, NP);
   O^.Pad := ResumePC;
-  O^.OFlags := 1;
+  SetKindFlags(O, 1);
   CloseUpvals(Fr^.Base);
   Dec(FrameTop);
   GenYielded := True;
@@ -8093,9 +8098,10 @@ begin
     Majors := GCMajorCount;
     if not SetOnObjectS(VA, IC^.Key, V, Strict) then Exit(False);
     O := ObjOf(Reg^);
-    if (Majors = GCMajorCount) and (O^.OKind = okPlain) and (O^.Shape^.Parent = PShape(PtrOf(VB))) and
-       (O^.Shape^.Count > 0) and (O^.Shape^.Keys[O^.Shape^.Count - 1] = IC^.Key) and (IC^.Depth = ProtoEpoch) and
-       not AddICUnsafe then
+    { not into a dictionary: it belongs to one object (another object of VB's shape taking it would share it) }
+    if (Majors = GCMajorCount) and (O^.OKind = okPlain) and not O^.Shape^.IsDict and
+       (O^.Shape^.Parent = PShape(PtrOf(VB))) and (O^.Shape^.Count > 0) and
+       (O^.Shape^.Keys[O^.Shape^.Count - 1] = IC^.Key) and (IC^.Depth = ProtoEpoch) and not AddICUnsafe then
     begin
       { Goccia.Core ProtoChanged forgets it when a prototype gains a setter or read-only property }
       IC^.Shape := PShape(PtrOf(VB));
@@ -11574,7 +11580,7 @@ LReload:
           SaveSuspension(Fr, Tpl, R, -1, PC, Integer(Code[PC - 1] shr 40));
           GenYielded := False;
           V := Fr^.NewTarget;
-          ObjOf(V)^.OFlags := 0;   { suspended start }
+          SetKindFlags(ObjOf(V), 0);   { suspended start }
           if Tpl^.IsAsync then V := CallAsyncGenStartHook(V);
           if FrameTop = StopFrame then
           begin

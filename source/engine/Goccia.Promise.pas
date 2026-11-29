@@ -662,8 +662,9 @@ end;
 
 { ---------------- async generators (27.6) ----------------
   An async generator is an okAsyncGen object run by the generator machinery. Its request queue (a JS array of
-  [kind, value, promise] quads; kind 0 next, 1 throw, 2 return) is an internal-key property. OFlags is the
-  state: 0 suspended-start, 1 suspended-yield, 2 executing, 3 completed, 4 awaiting-return. }
+  [kind, value, promise] quads; kind 0 next, 1 throw, 2 return) is an internal-key property. Its state is in
+  OFlags beside the bits every object has (KindFlags): 0 suspended-start, 1 suspended-yield, 2 executing,
+  3 completed, 4 awaiting-return. }
 const
   agStart = 0; agYield = 1; agExec = 2; agDone = 3; agAwaitReturn = 4;
   rkAwaitReturn = 2;      { AsyncGeneratorAwaitReturn: settles the front request }
@@ -729,7 +730,7 @@ begin
   PushRoot(G);
   if not PromiseResolveC(PromiseCtor, VA(Req)^.Data[1], P) then
   begin
-    ObjOf(RootAt(TempTop - 1))^.OFlags := agDone;
+    SetKindFlags(ObjOf(RootAt(TempTop - 1)), agDone);
     AGCompleteStep(RootAt(TempTop - 1), True, TakePending, True);
     AsyncGenDrain(RootAt(TempTop - 1));
     PopRoots(1);
@@ -749,7 +750,7 @@ begin
     K := IntOf(VA(Req)^.Data[0]);
     if K = 2 then
     begin
-      ObjOf(RootAt(TempTop - 1))^.OFlags := agAwaitReturn;
+      SetKindFlags(ObjOf(RootAt(TempTop - 1)), agAwaitReturn);
       AsyncGenAwaitReturn(RootAt(TempTop - 1));
       Break;
     end;
@@ -767,12 +768,12 @@ begin
   K := IntOf(VA(Req)^.Data[0]);
   if K <> 2 then begin AsyncGenResume(G, VA(Req)^.Data[1], K); Exit; end;
   PushRoot(G);
-  ObjOf(G)^.OFlags := agExec;
+  SetKindFlags(ObjOf(G), agExec);
   if PromiseResolveC(PromiseCtor, VA(Req)^.Data[1], P) then
     PerformThen(P, rkYieldReturn, RootAt(TempTop - 1), VUndefined, VUndefined)
   else
   begin
-    ObjOf(RootAt(TempTop - 1))^.OFlags := agYield;
+    SetKindFlags(ObjOf(RootAt(TempTop - 1)), agYield);
     AsyncGenResume(RootAt(TempTop - 1), TakePending, 1);
   end;
   PopRoots(1);
@@ -783,7 +784,7 @@ procedure AsyncGenResume(G, V: TValue; Mode: Integer);
 var Res, Aw, Req: TValue; Done, Ok: Boolean;
 begin
   PushRoot(G);
-  ObjOf(G)^.OFlags := agYield * Ord(ObjOf(G)^.OFlags <> agStart);   { GeneratorResume's states: 0 start, 1 suspended }
+  SetKindFlags(ObjOf(G), agYield * Ord(KindFlags(ObjOf(G)) <> agStart));   { GeneratorResume's states: 0 start, 1 suspended }
   Ok := GeneratorResume(G, V, Mode, Res, Done);
   G := RootAt(TempTop - 1);
   if not Ok and ResumeRefused then
@@ -795,19 +796,19 @@ begin
   end
   else if not Ok then
   begin
-    ObjOf(G)^.OFlags := agDone;
+    SetKindFlags(ObjOf(G), agDone);
     AGCompleteStep(G, True, TakePending, True);
     AsyncGenDrain(RootAt(TempTop - 1));
   end
   else if Done then
   begin
-    ObjOf(G)^.OFlags := agDone;
+    SetKindFlags(ObjOf(G), agDone);
     AGCompleteStep(G, False, Res, True);
     AsyncGenDrain(RootAt(TempTop - 1));
   end
   else if SuspendedByAwait then
   begin
-    ObjOf(G)^.OFlags := agExec;
+    SetKindFlags(ObjOf(G), agExec);
     if PromiseResolveC(PromiseCtor, Res, Aw) then PerformThen(Aw, rkAwait, RootAt(TempTop - 1), VUndefined, VUndefined)
     else
     begin
@@ -820,7 +821,7 @@ begin
   else
   begin
     { a yield: the front request gets an iterator result (done false); the next one, if any, resumes the body }
-    ObjOf(G)^.OFlags := agYield;
+    SetKindFlags(ObjOf(G), agYield);
     AGCompleteStep(G, False, Res, False);
     if AGFront(RootAt(TempTop - 1), Req) then AGResumeWith(RootAt(TempTop - 1), Req);
   end;
@@ -856,10 +857,10 @@ begin
     PopRoots(3);
     Exit(True);
   end;
-  State := ObjOf(G)^.OFlags;
+  State := KindFlags(ObjOf(G));
   if Kind = 1 then
   begin
-    if State = agStart then begin ObjOf(G)^.OFlags := agDone; State := agDone; end;
+    if State = agStart then begin SetKindFlags(ObjOf(G), agDone); State := agDone; end;
     if State = agDone then
     begin
       RejectPromise(RootAt(TempTop - 1), RootAt(TempTop - 2));
@@ -882,7 +883,7 @@ begin
   begin
     if (State = agStart) or (State = agDone) then
     begin
-      ObjOf(G)^.OFlags := agAwaitReturn;
+      SetKindFlags(ObjOf(G), agAwaitReturn);
       AsyncGenAwaitReturn(G);
     end
     else if State = agYield then
@@ -906,7 +907,7 @@ begin
   Q := MkPtr(NewArray(0, 2));
   G := RootAt(TempTop - 1);
   ObjOf(G)^.OKind := okAsyncGen;
-  ObjOf(G)^.OFlags := agStart;
+  SetKindFlags(ObjOf(G), agStart);
   AddProperty(ObjOf(G), AtomAGQueue, Q, 0);
   Result := RootAt(TempTop - 1);
   PopRoots(1);
@@ -1080,7 +1081,7 @@ begin
       begin
         H := VA(Rec)^.Data[1];
         PushRoot(H);
-        ObjOf(H)^.OFlags := agDone;
+        SetKindFlags(ObjOf(H), agDone);
         AGCompleteStep(H, State = psRejected, V, True);
         AsyncGenDrain(RootAt(TempTop - 1));
         PopRoots(1);
@@ -1089,7 +1090,7 @@ begin
     rkYieldReturn:
       begin
         H := VA(Rec)^.Data[1];
-        ObjOf(H)^.OFlags := agYield;
+        SetKindFlags(ObjOf(H), agYield);
         if State = psRejected then AsyncGenResume(H, V, 1) else AsyncGenResume(H, V, 2);
         Exit;
       end;
