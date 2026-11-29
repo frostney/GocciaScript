@@ -1005,10 +1005,9 @@ begin
             Buffer := '%40' + Buffer;
           AtSignSeen := True;
 
-          // §4.4.10 step 2: parse buffer as credentials (username[:password])
-          URL.Username := '';
-          URL.Password := '';
-          PasswordTokenSeen := False;
+          // §4.4 authority state: each code point of the buffer is appended
+          // to the username, or to the password after the first ':' of the
+          // whole userinfo, so the parts before every '@' are kept.
           J := 1;
           while J <= Length(Buffer) do
           begin
