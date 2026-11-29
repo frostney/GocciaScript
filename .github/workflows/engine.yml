@@ -18,9 +18,13 @@ on:
   pull_request:
   workflow_dispatch:
 
+# A dispatched run (the default-branch coverage sampler, or a run on a branch)
+# has a concurrency group of its own, so no later push or dispatch cancels it
+# through concurrency; pushes and pull requests still cancel their own
+# superseded runs.
 concurrency:
-  group: engine-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: engine-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || 'latest' }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 
 permissions:
   contents: read
