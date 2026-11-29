@@ -1155,10 +1155,11 @@ begin
 end;
 
 { a refusal the script got counts toward the run's end (ADR 0185, ADR 0210): what its collection left (Old), against
-  the last refusal's; True once MEM_STRIKES_MAX refusals in a row left no less }
+  the last refusal's; True at the MEM_STRIKES_MAXth refusal in a row that left no less (the first of a row counts
+  one) }
 function CountMemoryRefusal(Old: Int64): Boolean;
 begin
-  if (MemStrikeBytes > 0) and (Old >= MemStrikeBytes) then Inc(MemStrikes) else MemStrikes := 0;
+  if (MemStrikeBytes > 0) and (Old >= MemStrikeBytes) then Inc(MemStrikes) else MemStrikes := 1;
   MemStrikeBytes := Old;
   Result := MemStrikes >= MEM_STRIKES_MAX;
 end;

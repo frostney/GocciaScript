@@ -66,4 +66,6 @@ Johannes chose the second (29 November 2026, "Count, not oversized").
 - A script that holds the heap near the limit and keeps asking for a request an empty heap would hold ends after the
   row of refusals, where it ran on before; a test that caught 51 such refusals in a row now catches 7. One that asks
   for more than the limit in a catch loop runs on as before, and `scripts/test-cli.ts` checks that too.
-- Safe-point refusals and reservation refusals share one count (`CountMemoryRefusal`).
+- Safe-point refusals and reservation refusals share one count (`CountMemoryRefusal`). The row counts from its first
+  refusal, so the eighth ends the run, as "eight refusals in a row" says; before, the first set the baseline and the
+  ninth ended it. `scripts/test-cli.ts` checks that seven leave the run going and the eighth ends it.

@@ -2994,6 +2994,23 @@ console.log("--max-memory (builtin result builders survive mid-build collections
       throw new Error(`Refused reservations (${limit}) should report "${want}", got "${json.error?.message}"`);
   }
 
+  // The row's length, exactly. After the fill, one block dropped and a collection that frees it start a row of
+  // their own (the fill's refusal may have left the heap over the limit); then seven refused 1 MiB requests leave the
+  // run going, also once the script has dropped everything and filled the heap again, and the eighth ends it.
+  for (const [count, ends] of [[7, false], [8, true]] as const) {
+    console.log(`--max-memory (the row of refusals: ${count} ${ends ? "end" : "leave"} the run)...`);
+    const row = `keep.pop(); Goccia.gc(); for (const _ of Array(${count}).keys()) { try { new Uint8Array(1048576); } catch (e) {} }`;
+    const src = ends
+      ? `${fill} ${row} console.log("ran on");\n`
+      : `${fill} ${row} keep.length = 0; Goccia.gc(); { ${fill} ${row} } console.log("ran on");\n`;
+    const { exitCode, json } = runLoaderJson(src, ["--max-memory=16777216"], { timeout: 120_000 });
+    const ranOn = JSON.stringify(json.output ?? []).includes("ran on");
+    if (ends && (exitCode !== 1 || json.error?.type !== "MemoryLimitError" || ranOn))
+      throw new Error(`Eight refused reservations in a row should end the run, got exit ${exitCode}: ${JSON.stringify(json)}`);
+    if (!ends && (exitCode !== 0 || json.error || !ranOn))
+      throw new Error(`Seven refused reservations in a row should leave the run going, got exit ${exitCode}: ${JSON.stringify(json)}`);
+  }
+
   // A request larger than the whole limit, which no collection can make room for, stays a catchable RangeError and
   // never counts: a script that keeps asking for one, with the heap near the limit, runs to its end.
   {
