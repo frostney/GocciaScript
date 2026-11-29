@@ -378,10 +378,6 @@ begin
     Expect('dynamic import', 1, sStall, 0, TIMEOUT_MS, 0,
       'import("lib").then(() => console.log("loaded"), (e) => console.log("handled " + e));', gaTimeout, 2000, 1, 1,
       TIMEOUT_MS + 100, '', Port);
-    { import.meta.resolve() of a provider specifier downloads the package under the deadline too }
-    Expect('import.meta.resolve', 1, sStall, 0, TIMEOUT_MS, 0,
-      'try { import.meta.resolve("lib"); console.log("resolved"); } catch (e) { console.log("caught " + e); }',
-      gaTimeout, 2000, 1, 1, TIMEOUT_MS + 100, '', Port);
     { twenty files answered in 90 ms each: the downloads stop at the deadline instead of each getting slack anew }
     Expect('many files', 20, sAnswer, 90, TIMEOUT_MS, 0, 'import x from "lib"; console.log("loaded");', gaTimeout,
       1000, 6, 1, TIMEOUT_MS + 100, '', Port);

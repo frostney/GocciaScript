@@ -179,10 +179,13 @@ begin
   FPolicy.Cancellation := FCancellation;
 end;
 
+{ also after a constructor that failed part way }
 destructor TGocciaProviderRequest.Destroy;
 begin
-  RTLEventDestroy(FDone);
-  FCancellation.Release;
+  if FDone <> nil then
+    RTLEventDestroy(FDone);
+  if FCancellation <> nil then
+    FCancellation.Release;
   FAllowedHosts.Free;
   inherited Destroy;
 end;

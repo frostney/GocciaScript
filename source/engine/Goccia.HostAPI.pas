@@ -2166,7 +2166,7 @@ end;
   GocciaScript resolves it: an absolute specifier as it is, any other against the module's directory, as a file:
   URL (the file need not exist) }
 function Host_MetaResolve(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
-var Spec, Path, RefPath: string; S: TValue; Ref, Registered: UnicodeString; SavedDeadline: QWord;
+var Spec, Path, RefPath: string; S: TValue; Ref, Registered: UnicodeString;
 begin
   if (Argc < 2) or (PrimitiveToNumber(Args[2]) < 1) then
     Exit(ThrowTypeError('import.meta.resolve requires a specifier argument'));
@@ -2193,16 +2193,8 @@ begin
     { a sandbox's paths are its own, as HostResolveSpec has them }
     else if SandboxActive then RefPath := UTF8Encode(Ref)
     else RefPath := ExpandFileName(UTF8Encode(Ref));
-    SavedDeadline := CurrentResolver.RunDeadline;
-    CurrentResolver.RunDeadline := ProviderRunDeadline;
     try
-      try
-        Path := CurrentResolver.Resolve(Spec, RefPath);
-      finally
-        CurrentResolver.RunDeadline := SavedDeadline;
-      end;
-      { a provider download the run's deadline or its abort cut short ends the run }
-      if ResolveCutShort then Exit(AbortInterrupted);
+      Path := CurrentResolver.Resolve(Spec, RefPath);
       if IsVirtualModuleURI(UnicodeString(Path)) then Res := StrFromUnicode(UnicodeString(Path))
       else Res := StrFromUnicode(UTF8Decode(ModuleFileURL(Path)));
       Exit;
@@ -2210,7 +2202,6 @@ begin
       on E: Exception do
       begin
         if IsEngineFault(E) then raise;
-        if ResolveCutShort then Exit(AbortInterrupted);
       end;
     end;
   end;

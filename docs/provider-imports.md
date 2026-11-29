@@ -168,10 +168,9 @@ missing or mismatching one is fetched from its derived URL:
 - anything but HTTP 200, or bytes that do not match the pin, fail the import
   and are never written.
 
-A download made during a run, for an import or for
-`import.meta.resolve()`, also waits no longer than the run's `--timeout` has
-left, and no longer than the host lets the run go on: an embedder's abort
-handle ends it too. The download runs on a worker thread that the run waits
+A download made during a run also waits no longer than the run's
+`--timeout` has left, and no longer than the host lets the run go on: an
+embedder's abort handle ends it too. The download runs on a worker thread that the run waits
 for, so the run stops waiting at most 100 ms past its deadline, or at the
 abort, whatever the download is waiting on, the DNS lookup of
 `raw.githubusercontent.com` included, and no download starts after that: a

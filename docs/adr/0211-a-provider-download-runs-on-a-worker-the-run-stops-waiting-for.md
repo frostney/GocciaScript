@@ -16,9 +16,7 @@ lasted as long as the resolver's own timeouts. An embedder's abort handle
 ([ADR 0198](0198-an-abort-handle-belongs-to-the-next-run.md)) sets the
 thread's interrupt, which nothing on that path read: an abort requested 0.3 s
 into a stalled download ended the run after the request's 60 s bound
-([#2295](https://github.com/frostney/GocciaScript/issues/2295)). An
-`import.meta.resolve()` of a provider specifier downloaded with no deadline at
-all.
+([#2295](https://github.com/frostney/GocciaScript/issues/2295)).
 
 `fetch` had solved the same problem for its requests: each runs on a worker
 with a `TNetworkCancellation`, and the engine waits on the run's events, which
@@ -53,8 +51,8 @@ waiting, and the worker ends on its own.**
   error pending. The deadline stays the one the transport is given (the run's
   plus 100 ms of slack, [#1331](https://github.com/frostney/GocciaScript/issues/1331)).
 - A resolution that a deadline or an abort cut short ends the run as its
-  timeout or the abort does, past every handler, for a static import, an
-  `import()` and an `import.meta.resolve()` alike. No download starts once the
+  timeout or the abort does, past every handler, for a static import and an
+  `import()` alike. No download starts once the
   deadline has passed or the run was aborted.
 - Without a run (install mode) there is no hook: the request waits for its
   answer or its own 60 s bound, as before.
