@@ -53,6 +53,10 @@
   // a new Uint8Array holding a copy of length bytes of buffer from offset (slice would look up the species)
   const copyBytes = (buffer, offset, length) => new Uint8Array(new Uint8Array(buffer, offset, length));
   const sliceBytes = (bytes, from, to) => copyBytes(taBuffer(bytes), taByteOffset(bytes) + from, to - from);
+  // bytes a response took over as an ArrayBuffer of their own: the view's buffer when it covers all of it (every
+  // body a response holds is its own: extractBody and clone copy, a network body is fresh), else a copy of its part
+  const ownBuffer = (bytes) => (taByteOffset(bytes) === 0 && taByteLength(bytes) === apply(abByteLength, taBuffer(bytes), [])
+    ? taBuffer(bytes) : taBuffer(sliceBytes(bytes, 0, taLength(bytes))));
   // a list append that defines the index (a setter on Array.prototype must not see it)
   const append = (list, v) => { defineProperty(list, list.length, { __proto__: null, value: v, writable: true, enumerable: true, configurable: true }); };
   // whether a type string has a character outside U+0020 to U+007E
@@ -118,7 +122,7 @@
   function nativeEndings(s) {
     let r = '';
     for (let i = 0; i < s.length; i++) {
-      if (s[i] === '\r') { r += '\n'; if (s[i + 1] === '\n') i++; } else r += s[i];
+      if (s[i] === '\r') { r += '\n'; if (i + 1 < s.length && s[i + 1] === '\n') i++; } else r += s[i];
     }
     return r;
   }
@@ -384,19 +388,22 @@
     get redirected() { Response.#check(this, 'redirected'); return this.#redirected; }
     get bodyUsed() { Response.#check(this, 'bodyUsed'); return this.#used; }
     get body() { Response.#check(this, 'body'); return null; }
+    // the body's bytes, taken: a used body is never read again (clone refuses it too), so the response lets go of them
     #consume(what) {
       Response.#check(this, what);
       if (this.#used) throw new TypeError(`Failed to execute '${what}' on 'Response': body stream already read`);
       this.#used = true;
-      return this.#body === null ? new Uint8Array(0) : this.#body;
+      const bytes = this.#body;
+      this.#body = null;
+      return bytes === null ? new Uint8Array(0) : bytes;
     }
     text() { try { return PromiseResolve(decode(this.#consume('text'))); } catch (e) { return PromiseReject(e); } }
     json() {
       try { const t = decode(this.#consume('json')); return PromiseResolve(JSONParse(t)); }
       catch (e) { return PromiseReject(e); }
     }
-    arrayBuffer() { try { const b = this.#consume('arrayBuffer'); return PromiseResolve(taBuffer(sliceBytes(b, 0, taLength(b)))); } catch (e) { return PromiseReject(e); } }
-    bytes() { try { const b = this.#consume('bytes'); return PromiseResolve(sliceBytes(b, 0, taLength(b))); } catch (e) { return PromiseReject(e); } }
+    arrayBuffer() { try { return PromiseResolve(ownBuffer(this.#consume('arrayBuffer'))); } catch (e) { return PromiseReject(e); } }
+    bytes() { try { return PromiseResolve(new Uint8Array(ownBuffer(this.#consume('bytes')))); } catch (e) { return PromiseReject(e); } }
     blob() {
       try {
         const bytes = this.#consume('blob');
@@ -408,13 +415,15 @@
     clone() {
       Response.#check(this, 'clone');
       if (this.#used) throw new TypeError("Failed to execute 'clone' on 'Response': Response body is already used");
-      const r = new Response(null, { status: this.#status, statusText: this.#statusText, headers: this.#headers });
+      const r = new Response(null, { __proto__: null, status: this.#status, statusText: this.#statusText, headers: this.#headers });
       r.#body = this.#body === null ? null : sliceBytes(this.#body, 0, taLength(this.#body));
       r.#type = this.#type; r.#url = this.#url; r.#redirected = this.#redirected;
       return r;
     }
+    // the prelude's own init dictionaries have no prototype: a member they leave out (statusText, headers) is not read
+    // from one a script put on Object.prototype
     static error() {
-      const r = new Response(null, { status: 200 });
+      const r = new Response(null, { __proto__: null, status: 200 });
       r.#status = 0; r.#type = 'error';
       return r;
     }
@@ -430,14 +439,14 @@
       const u = urlHref(new URLCtor(String(url)));
       const s = Number(status);
       if (s !== 301 && s !== 302 && s !== 303 && s !== 307 && s !== 308) throw new RangeError("Failed to execute 'redirect' on 'Response': Invalid status code");
-      const r = new Response(null, { status: s });
+      const r = new Response(null, { __proto__: null, status: s });
       headersSet(r.#headers, 'location', u);
       return r;
     }
     static {
       // a network response for fetch: status, status text, headers (pairs), body bytes, URL, redirected
       makeResponse = (status, statusText, headers, bytes, url, redirected) => {
-        const r = new Response(null, { status: 200 });
+        const r = new Response(null, { __proto__: null, status: 200 });
         r.#status = status; r.#statusText = statusText;
         for (let i = 0; i < headers.length; i++) headersAppend(r.#headers, headers[i][0], headers[i][1]);
         r.#body = bytes; r.#url = url; r.#redirected = redirected; r.#type = 'basic';
@@ -451,7 +460,9 @@
 
   // the global Blob: its [[Construct]] converts the arguments, then Blob's own makes the object and copies the bytes
   const reflectConstruct = Reflect.construct;
+  // the handler has no prototype: a trap it lacks is not looked up on Object.prototype
   const BlobCtor = new Proxy(Blob, {
+    __proto__: null,
     construct(target, args, newTarget) {
       const c = convertBlobArgs(args.length > 0 ? args[0] : undefined, args.length > 1 ? args[1] : undefined);
       return reflectConstruct(target, [BLOB_INIT, c.pieces, c.type, c.native], newTarget);

@@ -116,7 +116,8 @@
     if (arguments.length < 1) throw new TypeError("Failed to execute 'atob': 1 argument required, but only 0 present.");
     let s = String(data);
     if (RegExpPrototypeExec(/[\t\n\f\r ]/, s) !== null) s = strip(s, true);
-    if (s.length % 4 === 0) s = s[s.length - 1] !== '=' ? s : StringPrototypeSlice(s, 0, s[s.length - 2] === '=' ? -2 : -1);
+    // (an empty string has no last character to read: s[-1] would be looked up on Object.prototype)
+    if (s.length > 0 && s.length % 4 === 0) s = s[s.length - 1] !== '=' ? s : StringPrototypeSlice(s, 0, s[s.length - 2] === '=' ? -2 : -1);
     if (s.length % 4 === 1 || RegExpPrototypeExec(/[^A-Za-z0-9+/]/, s) !== null)
       throw new DOMException("Failed to execute 'atob': The string to be decoded is not correctly encoded.", 'InvalidCharacterError');
     const bytes = fromBase64(s, { __proto__: null, lastChunkHandling: 'loose' });

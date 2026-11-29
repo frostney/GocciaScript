@@ -461,6 +461,24 @@ for (const _ of [1, 2, 3, 4]) {
 console.log(total)
 " "12582912"
 
+check_with "a body is in memory once while arrayBuffer() and bytes() read it" \
+  "--max-memory=10MiB --max-fetch-bytes=16MiB" 0 "
+let total = 0
+for (const read of ['arrayBuffer', 'bytes']) {
+  const body = await (await fetch('${BASE}/bytes/6291456'))[read]()
+  total += body.byteLength
+}
+console.log(total)
+" "12582912"
+
+check "a body's buffer keeps the realm's ArrayBuffer.prototype when the global is replaced" 0 "
+const realPrototype = ArrayBuffer.prototype
+globalThis.ArrayBuffer = class ArrayBuffer { then(resolve) { resolve('replaced') } }
+const buffer = await (await fetch('${BASE}/text')).arrayBuffer()
+const bytes = await (await fetch('${BASE}/text')).bytes()
+console.log(Object.getPrototypeOf(buffer) === realPrototype, Object.getPrototypeOf(bytes.buffer) === realPrototype, buffer.byteLength)
+" "true true 11"
+
 check_with "an uncaught over-limit body ends the run with RangeError" \
   "--max-memory=8MiB --max-fetch-bytes=16MiB" 1 "
 await fetch('${BASE}/bytes/12582912')

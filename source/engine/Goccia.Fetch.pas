@@ -46,7 +46,7 @@ implementation
 
 uses
   SysUtils, Classes, Math, HTTPTypes, HTTPClient, NetworkAddress, NetworkCancellation, Goccia.Builtins, Goccia.Error.Messages,
-  Goccia.Error.Suggestions, Goccia.VM, Goccia.Typed, Goccia.ThreadCleanupRegistry, Goccia.EngineFault;
+  Goccia.Error.Suggestions, Goccia.VM, Goccia.Typed, Goccia.TypedArrays, Goccia.ThreadCleanupRegistry, Goccia.EngineFault;
 
 const
   MAX_FETCH_WORKERS = 16;
@@ -648,15 +648,6 @@ begin
   PopRoots(TempTop - Base);
 end;
 
-{ the realm's ArrayBuffer.prototype }
-function ArrayBufferProtoOf: TValue;
-var C: TValue;
-begin
-  if GetV(GlobalObj, AtomOf('ArrayBuffer'), C) and GetV(C, AtomPrototype, C) then Result := C
-  else Result := ObjectProto;
-  Pending := VUndefined;
-end;
-
 { a finished request's answer for the script, with the hop decisions it made audited at its fetch() call }
 function SettleWorker(W: TFetchWorker; const P: TPendingFetch): Boolean;
 var I, Base: Integer; B: PObj; HasBody: Boolean; Len: Int64; E, Pair: TValue; URL: string;
@@ -710,7 +701,9 @@ begin
     end;
     if HasBody then
     begin
-      B := NewArrayBuffer(Len, ArrayBufferProtoOf);
+      // the realm's intrinsic prototype, never what a script assigned to the global (this buffer is the one
+      // arrayBuffer() hands over), read without running a getter
+      B := NewArrayBuffer(Len, RealmArrayBufferProto);
       if Len > 0 then Move(W.Response.Body[0], BufferData(B)^, Len);
       PushRoot(MkPtr(B));
     end

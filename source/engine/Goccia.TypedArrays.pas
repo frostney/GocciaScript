@@ -24,6 +24,10 @@ function DetachArrayBufferV(B: TValue): Boolean;
   realm's intrinsics are all made }
 procedure RecordTypedArrayGuard;
 
+{ the realm's own ArrayBuffer.prototype (the intrinsic, whatever the global ArrayBuffer is now): for a buffer native
+  code makes for the running engine's script }
+function RealmArrayBufferProto: TValue;
+
 { an ArrayBuffer of the running realm (its %ArrayBuffer.prototype%) over the embedder's Bytes, without a copy
   (Goccia.Typed NewArrayBufferOverBytes): an embedder's native object shares its bytes with a script through it.
   False with a RangeError pending past Goccia.Typed's MAX_BUFFER_BYTES, as an ordinary buffer's allocation is. }
@@ -619,6 +623,11 @@ begin
 end;
 
 {$I Goccia.TypedArrays2.inc}
+
+function RealmArrayBufferProto: TValue;
+begin
+  Result := ArrayBufferProtoV;
+end;
 
 procedure RecordTypedArrayGuard;
 begin

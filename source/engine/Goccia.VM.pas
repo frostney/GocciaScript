@@ -503,6 +503,19 @@ function GetIterator(V: TValue; var It: TValue): Boolean;
 function IteratorStep(It: TValue; var Value: TValue; var Done: Boolean): Boolean;
 { an intrinsic iterator's own step (its next native): never through a replaced next }
 function IntrinsicIteratorStep(It: TValue; var Value: TValue; var Done: Boolean): Boolean;
+
+const
+  { a Map or Set entry list's Hdr.Extra (Goccia.Builtins: [k0, v0, k1, v1, ...], a deleted entry's key a hole).
+    MEL_ITERATED: an iterator not done may hold a position in it, or come to it from a list it replaced, so the
+    map replaces it rather than rewriting it when it compacts or grows. MEL_FORWARD: a list the map replaced while
+    iterated, kept only for the iterators still in it: Data[0] is the list that took its place and
+    Data[1 .. Len - 1] the numbers of the entries it dropped, ascending (MapListFollow) }
+  MEL_ITERATED = 1;
+  MEL_FORWARD = 2;
+
+{ the list a Map or Set iterator at entry list E, data index I (a key's), continues in: E and I moved through every
+  list that replaced E, I less two for each dropped entry before it }
+procedure MapListFollow(var E: PValueArray; var I: Integer);
 function FunctionPrototypeOf(F: TValue): TValue;
 { for preludes: marks a class as a built-in (its own prototype is its default prototype) }
 function MarkIntrinsicClass(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
@@ -4855,6 +4868,25 @@ begin
   Result := IteratorStepImpl(It, Value, Done, True);
 end;
 
+procedure MapListFollow(var E: PValueArray; var I: Integer);
+var Lo, Hi, Mid, Entry: Integer;
+begin
+  while (E^.Hdr.Extra and MEL_FORWARD) <> 0 do
+  begin
+    { the dropped entries before entry I div 2 (a binary search: Data[1 ..] is ascending) }
+    Entry := I div 2;
+    Lo := 1;
+    Hi := Integer(E^.Len);
+    while Lo < Hi do
+    begin
+      Mid := (Lo + Hi) div 2;
+      if IntOf(E^.Data[Mid]) < Entry then Lo := Mid + 1 else Hi := Mid;
+    end;
+    Dec(I, (Lo - 1) * 2);
+    E := PValueArray(PtrOf(E^.Data[0]));
+  end;
+end;
+
 function IteratorStepImpl(It: TValue; var Value: TValue; var Done: Boolean; Raw: Boolean): Boolean;
 var O: PObj; I: Integer; Src: TValue; S: PStr; NextF, R: TValue; C: Integer; Len: Int64; E: PValueArray;
 begin
@@ -4880,26 +4912,37 @@ begin
     end;
     if O^.OFlags >= 5 then
     begin
-      { a Map or Set iterator (Goccia.Builtins): the next live entry of the map's entry list (Aux1 [k0, v0, k1, ...]),
-        undefined once done }
+      { a Map or Set iterator (Goccia.Builtins MapIterKind): Aux1 the map (undefined once done), Aux2 the entry list
+        it is in, Native its data index there (24.1.5.1 CreateMapIterator's index: the next entry to look at) }
       if Src = VUndefined then begin Done := True; Exit(True); end;
-      { a clear since the last step emptied the list: the entries added after it start at 0 (24.1.3.1) }
+      I := Integer(PtrUInt(O^.Native));
+      E := PValueArray(PtrOf(O^.Aux2));
       if O^.Pad <> ObjOf(Src)^.Pad then
       begin
+        { a clear since the last step emptied the list: the entries added after it start at 0 (24.1.3.1) }
         I := 0;
         O^.Pad := ObjOf(Src)^.Pad;
+        E := PValueArray(PtrOf(ObjOf(Src)^.Aux1));
+      end
+      else if (E^.Hdr.Extra and MEL_FORWARD) <> 0 then
+        MapListFollow(E, I);
+      if E <> PValueArray(PtrOf(O^.Aux2)) then
+      begin
+        O^.Aux2 := MkPtr(E);
+        WriteBarrier(@O^.Hdr, MkPtr(E));
+        E^.Hdr.Extra := E^.Hdr.Extra or MEL_ITERATED;
       end;
-      E := PValueArray(PtrOf(ObjOf(Src)^.Aux1));
       while (I < Integer(E^.Len)) and (E^.Data[I] = VHole) do Inc(I, 2);
       if I >= Integer(E^.Len) then
       begin
-        { done: the map may compact again (Goccia.Builtins MapCompactIfIdle) }
-        if PtrUInt(ObjOf(Src)^.Native) > 0 then ObjOf(Src)^.Native := Pointer(PtrUInt(ObjOf(Src)^.Native) - 1);
+        { done: it holds neither the map nor a list any longer }
         O^.Aux1 := VUndefined;
+        O^.Aux2 := VUndefined;
+        O^.Native := nil;
         Done := True;
         Exit(True);
       end;
-      O^.Aux2 := MkInt(I + 2);
+      O^.Native := Pointer(PtrUInt(I + 2));
       Done := False;
       case O^.OFlags of
         5, 8: Value := E^.Data[I];
@@ -4908,7 +4951,7 @@ begin
         begin
           PushRoot(It);
           O := NewArray(2, 2);
-          E := PValueArray(PtrOf(ObjOf(ObjOf(RootAt(TempTop - 1))^.Aux1)^.Aux1));
+          E := PValueArray(PtrOf(ObjOf(RootAt(TempTop - 1))^.Aux2));
           O^.Elements^.Data[0] := E^.Data[I];
           if ObjOf(RootAt(TempTop - 1))^.OFlags = 7 then O^.Elements^.Data[1] := E^.Data[I + 1]
           else O^.Elements^.Data[1] := E^.Data[I];
