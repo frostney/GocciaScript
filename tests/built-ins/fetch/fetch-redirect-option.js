@@ -25,31 +25,31 @@ describe("fetch redirect option", () => {
   });
 
   test.each(["", "Follow", "MANUAL", "deny", "null"])(
-    "throws TypeError for %s",
-    (mode) => {
-      expect(() => fetch(unreachable, { redirect: mode })).toThrow(TypeError);
+    "rejects with TypeError for %s",
+    async (mode) => {
+      await expect(fetch(unreachable, { redirect: mode })).rejects.toThrow(TypeError);
     },
   );
 
-  test("throws TypeError for null, which converts to \"null\"", () => {
-    expect(() => fetch(unreachable, { redirect: null })).toThrow(TypeError);
+  test("rejects with TypeError for null, which converts to \"null\"", async () => {
+    await expect(fetch(unreachable, { redirect: null })).rejects.toThrow(TypeError);
   });
 
-  test("names the refused value", () => {
+  test("names the refused value", async () => {
     let message = "";
     try {
-      fetch(unreachable, { redirect: "deny" });
+      await fetch(unreachable, { redirect: "deny" });
     } catch (error) {
       message = error.message;
     }
     expect(message).toContain("'deny'");
   });
 
-  test("an invalid value throws synchronously, before any request starts", () => {
+  test("an invalid value rejects without throwing", async () => {
     let promise;
     expect(() => {
       promise = fetch(unreachable, { redirect: "deny" });
-    }).toThrow(TypeError);
-    expect(promise).toBeUndefined();
+    }).not.toThrow();
+    await expect(promise).rejects.toThrow(TypeError);
   });
 });

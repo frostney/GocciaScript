@@ -543,8 +543,10 @@
     pending.reject(shared.abortReason(pending.signal));
   };
   const REDIRECT_MODES = { follow: 0, error: 1, manual: 2 };
-  function fetch(input, init = undefined) {
-    if (arguments.length === 0) throw new TypeError('fetch requires a URL argument');
+  // fetch's arguments converted and checked, the net capability judging the URL: everything that can fail before the
+  // request exists. Its errors throw from here, and fetch turns them into a rejected promise
+  function fetchRequest(argc, input, init) {
+    if (argc === 0) throw new TypeError('fetch requires a URL argument');
     const url = String(input);
     n.fetchCheck(url);
     let method = 'GET';
@@ -574,6 +576,15 @@
     }
     if (method !== 'GET' && method !== 'HEAD')
       throw new TypeError(`fetch does not support method '${method}'; only GET and HEAD are allowed`);
+    return { url, method, headers, redirect, signal };
+  }
+  // A promise-returning operation (Web IDL): an error converting or checking the arguments, or the net capability's
+  // refusal, rejects the returned promise; fetch itself never throws
+  function fetch(input, init = undefined) {
+    let request;
+    try { request = fetchRequest(arguments.length, input, init); } catch (error) { return PromiseReject(error); }
+    const url = request.url, method = request.method, headers = request.headers;
+    const redirect = request.redirect, signal = request.signal;
     return new Promise((resolve, reject) => {
       if (signal !== null && shared.isAborted(signal)) { reject(shared.abortReason(signal)); return; }
       const remaining = signal !== null ? shared.signalRemaining(signal) : -1;

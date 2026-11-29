@@ -22,7 +22,7 @@ describe("fetch of an .invalid host", () => {
     );
   });
 
-  test("a refused .invalid host still throws PermissionDenied synchronously", () => {
-    expect(() => fetch("http://other.invalid/")).toThrow(PermissionDenied);
+  test("a refused .invalid host still rejects with PermissionDenied", async () => {
+    await expect(fetch("http://other.invalid/")).rejects.toThrow(PermissionDenied);
   });
 });

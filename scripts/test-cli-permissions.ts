@@ -632,7 +632,7 @@ console.log("Nothing beyond the project's module graph is granted by default..."
     const probes = join(project, "probes.js");
     writeFileSync(probes, [
       'console.log("ffi", typeof FFI);',
-      'try { fetch("http://example.com/"); } catch (e) { console.log("fetch", e.name, e.message); }',
+      'fetch("http://example.com/").catch((e) => console.log("fetch", e.name, e.message));',
       "",
     ].join("\n"));
     const probe = run(RUNNER, [probes]);
@@ -662,9 +662,10 @@ console.log("Private network ranges need an explicit address or private...");
   const tmp = makeTmp();
   try {
     // Port 1 on loopback refuses the connection, so an allowed request fails
-    // with a network TypeError, while a refused one throws PermissionDenied
-    // (synchronously for the URL's own host, as a rejection once a name
-    // resolves) before any connection is attempted.
+    // with a network TypeError, while a refused one rejects with
+    // PermissionDenied (for the URL's own host before the request exists, and
+    // once a name resolves for its addresses) before any connection is
+    // attempted.
     const script = (url: string) =>
       `try { fetch(${JSON.stringify(url)}).then(() => console.log("reached"), (e) => console.log(e.name, e.message)); } catch (e) { console.log(e.name, e.message); }\n`;
     writeFileSync(join(tmp, "ip.js"), script("http://127.0.0.1:1/"));

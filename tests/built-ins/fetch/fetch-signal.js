@@ -91,12 +91,10 @@ describe("fetch signal option", () => {
     expect(rejected.code).toBe(23);
   });
 
-  test("accepts null and rejects non-AbortSignal values", () => {
+  test("accepts null and rejects non-AbortSignal values", async () => {
     const request = fetch("http://0.0.0.0:1/", { signal: null });
     request.catch(() => {});
     expect(typeof request.then).toBe("function");
-    expect(() =>
-      fetch("http://0.0.0.0:1/", { signal: {} })
-    ).toThrow(TypeError);
+    await expect(fetch("http://0.0.0.0:1/", { signal: {} })).rejects.toThrow(TypeError);
   });
 });

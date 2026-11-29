@@ -1083,20 +1083,19 @@ console.log("CLI --allow-net adds to and --deny-net subtracts from config permis
 {
   const tmp = makeTmp();
   try {
-    // The net check runs synchronously in fetch() and throws PermissionDenied
-    // for a refused host. An allowed .invalid host fails at once without a DNS
-    // query (RFC 6761 section 6.4), so the run does not wait on the network.
+    // The net check refuses a host before the request exists, and fetch()
+    // rejects with PermissionDenied. An allowed .invalid host fails at once
+    // without a DNS query (RFC 6761 section 6.4), with a TypeError, so the run
+    // does not wait on the network.
     writeFileSync(join(tmp, "goccia.json"), '{"permissions": {"allow-net": ["config.invalid"]}}\n');
     writeFileSync(
       join(tmp, "test.js"),
       [
         'for (const host of ["config.invalid", "cli.invalid", "other.invalid"]) {',
-        "  try {",
-        '    fetch("http://" + host + "/").catch(() => {});',
-        '    console.log(host + " allowed");',
-        "  } catch (error) {",
-        '    console.log(host + " " + error.name);',
-        "  }",
+        '  fetch("http://" + host + "/").then(',
+        '    () => console.log(host + " allowed"),',
+        '    (error) => console.log(host + " " + (error.name === "PermissionDenied" ? error.name : "allowed")),',
+        "  );",
         "}",
       ].join("\n") + "\n",
     );
@@ -1144,8 +1143,8 @@ console.log("Config allow-net TestRunner integration...");
       join(tmp, "test.js"),
       [
         'describe("allow-net", () => {',
-        '  test("blocks unlisted host", () => {',
-        '    expect(() => fetch("http://blocked.test")).toThrow(PermissionDenied);',
+        '  test("blocks unlisted host", async () => {',
+        '    await expect(fetch("http://blocked.test")).rejects.toThrow(PermissionDenied);',
         "  });",
         "});",
       ].join("\n") + "\n",
