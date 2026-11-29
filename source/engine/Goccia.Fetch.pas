@@ -772,14 +772,6 @@ procedure StartExchange(var P: TPendingFetch; const ATransport: IGocciaFetchTran
 var X: TFetchExchange; Request: TGocciaFetchTransportRequest; Timeout, SignalMs: Int64; Now_: QWord;
   Refusal, Scope: string;
 begin
-  Timeout := LimitRemainingMs;
-  if P.SignalDeadline <> 0 then
-  begin
-    { the entry's deadline is a tick past the signal's own (Fetch_Start) }
-    Now_ := GetTickCount64;
-    if P.SignalDeadline > Now_ + 1 then SignalMs := P.SignalDeadline - Now_ - 1 else SignalMs := 0;
-    if (Timeout <= 0) or (SignalMs < Timeout) then Timeout := Max(SignalMs, 1);
-  end;
   X := TFetchExchange.Create(Owner, P.Id, P.Method = 'HEAD', MaxResponseBytes);
   { the entry's reference }
   X.Hold;
@@ -789,7 +781,6 @@ begin
   Request.Headers := P.Headers;
   Request.Body := nil;
   Request.Redirect := P.Redirect;
-  Request.TimeoutMilliseconds := Integer(Min(Max(Timeout, 0), High(Integer)));
   Request.MaxResponseBytes := MaxResponseBytes;
   Request.Capabilities := Caps;
   P.Headers := nil;
@@ -799,6 +790,20 @@ begin
     X.Fail(Refusal, Scope);
     Exit;
   end;
+  { the time left, read at the hand-over: the run's deadline, or the signal's when that is sooner (the entry's
+    deadline is a tick past the signal's own, Fetch_Start). A deadline that passed meanwhile hands nothing over: the
+    run's ends the run, whose discard cancels the exchange, and the signal's aborts the request when the pump observes
+    it }
+  if LimitDeadlinePassed then Exit;
+  Timeout := LimitRemainingMs;
+  if P.SignalDeadline <> 0 then
+  begin
+    Now_ := GetTickCount64;
+    if P.SignalDeadline <= Now_ + 1 then Exit;
+    SignalMs := P.SignalDeadline - Now_ - 1;
+    if (Timeout <= 0) or (SignalMs < Timeout) then Timeout := SignalMs;
+  end;
+  Request.TimeoutMilliseconds := Integer(Min(Max(Timeout, 0), High(Integer)));
   try
     ATransport.Fetch(Request, X);
   except
@@ -1198,15 +1203,16 @@ begin
   Result := False;
 end;
 
-{ the requests whose signal deadline passed, before their signals are observed: a started one is observed once, and a
-  waiting one again shortly, until its signal aborts it (it never starts) }
+{ the requests whose signal deadline passed, before their signals are observed: each is observed again shortly while
+  it is still pending, until its signal aborts it. That covers a signal whose clock is a tick behind, and the requests
+  left unobserved when an abort listener the observation ran threw. An abort takes the request out (a waiting one,
+  and an exchange), or cancels it and clears its deadline (a worker's) }
 procedure ObserveDue(Now_: QWord);
 var I: Integer;
 begin
   for I := 0 to High(Pendings) do
     if (Pendings[I].Deadline <> 0) and (Pendings[I].Deadline <= Now_) then
-      if not Started(Pendings[I]) then Pendings[I].Deadline := Now_ + SIGNAL_RECHECK_MS
-      else Pendings[I].Deadline := 0;
+      Pendings[I].Deadline := Now_ + SIGNAL_RECHECK_MS;
 end;
 
 function FetchPump(Block: Boolean; Until_: QWord): Boolean;

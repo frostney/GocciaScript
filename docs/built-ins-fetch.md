@@ -9,11 +9,12 @@
 - **Bounded concurrency** — each host thread runs at most 16 requests at once; later ones wait their turn in call order instead of failing.
 - **No general event loop** — timeout state is observed at signal access and fetch-completion pump checkpoints.
 - **Real EventTarget base** — `EventTarget` and `Event` are runtime globals, and `AbortSignal` inherits from `EventTarget` for `addEventListener`, `onabort`, and the `abort` event.
+- **The network client is the built-in one** — redirects, credentials, TLS, DNS and the address checks below are the built-in client's. An embedder's [fetch transport](embedding.md#fetch-transport) answers requests after every check `fetch` makes, and its own I/O has only the guarantees it gives.
 - **Focused object model** — `Request`, streaming bodies, CORS, event propagation, and `AbortSignal.any` are not implemented.
 
 ## fetch
 
-`fetch(url, options?)` implements a subset of the [WHATWG Fetch Standard](https://fetch.spec.whatwg.org/#fetch-method) and returns `Promise<Response>`.
+`fetch(url, options?)` implements a subset of the [WHATWG Fetch Standard](https://fetch.spec.whatwg.org/#fetch-method) and returns `Promise<Response>`. Without an embedder's fetch transport, each request goes over the network with the built-in client, as this page's sections on redirects, credentials, transport security, the threat model and runtime limits describe. With one, the transport answers each request after the checks `fetch` makes, and what it does on the network is its own ([Embedding — Fetch Transport](embedding.md#fetch-transport)).
 
 The `options` object supports:
 
