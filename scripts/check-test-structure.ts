@@ -101,6 +101,13 @@ const CROSS_SURFACE_CONTRACT_ALLOWLIST = new Map<string, AllowlistEntry>([
     },
   ],
   [
+    "tests/built-ins/Goccia/gc/native-memory/deletes.js",
+    {
+      reason:
+        "one memory-limit contract that deleting properties costs memory in proportion to what it removes, across wide objects, objects used as caches and Object.prototype",
+    },
+  ],
+  [
     "tests/built-ins/Goccia/gc/native-memory/index-keys.js",
     {
       reason:

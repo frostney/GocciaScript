@@ -8093,9 +8093,10 @@ begin
     Majors := GCMajorCount;
     if not SetOnObjectS(VA, IC^.Key, V, Strict) then Exit(False);
     O := ObjOf(Reg^);
-    if (Majors = GCMajorCount) and (O^.OKind = okPlain) and (O^.Shape^.Parent = PShape(PtrOf(VB))) and
-       (O^.Shape^.Count > 0) and (O^.Shape^.Keys[O^.Shape^.Count - 1] = IC^.Key) and (IC^.Depth = ProtoEpoch) and
-       not AddICUnsafe then
+    { not into a dictionary: it belongs to one object (another object of VB's shape taking it would share it) }
+    if (Majors = GCMajorCount) and (O^.OKind = okPlain) and not O^.Shape^.IsDict and
+       (O^.Shape^.Parent = PShape(PtrOf(VB))) and (O^.Shape^.Count > 0) and
+       (O^.Shape^.Keys[O^.Shape^.Count - 1] = IC^.Key) and (IC^.Depth = ProtoEpoch) and not AddICUnsafe then
     begin
       { Goccia.Core ProtoChanged forgets it when a prototype gains a setter or read-only property }
       IC^.Shape := PShape(PtrOf(VB));
