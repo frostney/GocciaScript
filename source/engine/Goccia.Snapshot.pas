@@ -42,7 +42,9 @@ uses
 {$I Goccia.PreludeSnapshot.inc}
 
 const
-  SNAP_MAGIC = $32533247;   { 'GocciaS2' }
+  { 'GocciaS3': version 3 stores each upvalue's name after its descriptor; an include of another version is not read
+    (the preludes compile) }
+  SNAP_MAGIC = $33533247;
 
 { identifies the prelude source a snapshot entry was made from: its length and about 4096 of its characters,
   evenly spaced (the build makes the snapshot from the same sources; startup hashes every prelude) }

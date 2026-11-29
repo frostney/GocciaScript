@@ -7,7 +7,7 @@ unit Goccia.Artifact;
   verifier (VerifyTemplate) then checks the code before anything of it runs.
 
   Layout, little-endian:
-    header   magic 'GBC'#0, u16 format version (202), the runtime tag
+    header   magic 'GBC'#0, u16 format version (GOCCIA_GBC_VERSION), the runtime tag
              'goccia-engine', u64 engine fingerprint (the instruction set: a build whose opcodes differ rejects
              the file), source path (its extension gives the module's logical address), the compile profile
              (Goccia.Bytecode.Profile's wire fields, then the engine's unrestricted flag), u8 kind (0 Script,
@@ -15,7 +15,8 @@ unit Goccia.Artifact;
     sources  the source texts the templates' Function.prototype.toString ranges point into (usually one)
     module   a Module's record (TModuleInfo); a Script's import text (ScriptImportSource, an explicit Script's
              imports run as a module first)
-    template the top-level template and, nested, every function in it
+    template the top-level template and, nested, every function in it (each upvalue: its descriptor, then the
+             name of the binding it captures)
   Strings are UTF-16 code units, a u32 length first (-1: none). Constants carry an explicit kind (a double,
   an int32, undefined, null, a boolean, a string or a BigInt's decimal text): never raw value bits, which
   could forge a pointer or a hole. A tagged template's site number is stored relative to the file's first

@@ -3,9 +3,9 @@ program ClosureCaptureTest;
 { A host reads what a script function closed over (Goccia.VM's ScriptFunctionTemplate, ClosureCaptureCount,
   ClosureCaptureName, ClosureCaptureValue, ScriptFunctionSource): the names and current values of an arrow's, an
   async arrow's, a nested arrow's (an upvalue of an upvalue) and a class method's captures, a write after the closure
-  was made, a binding in its temporal dead zone, a lazily compiled arrow before and after its first call, the same
-  functions run from a bytecode file, and the answers for what is not a script function. Prints
-  "Closure captures: passed". }
+  was made, a binding in its temporal dead zone, a capture read by a host callback while the frame that owns it runs
+  (an open cell), a lazily compiled arrow before and after its first call, the same functions run from a bytecode
+  file, and the answers for what is not a script function. Prints "Closure captures: passed". }
 
 {$mode delphiunicode}{$H+}
 
@@ -34,7 +34,10 @@ const
     'globalThis.bump = () => { later = 41; counter = 12; };' + LineEnding +
     'globalThis.bound = arrow.bind(null, 1);' + LineEnding +
     'globalThis.plain = {};' + LineEnding +
-    'globalThis.proxyFn = new Proxy(arrow, {});' + LineEnding;
+    'globalThis.proxyFn = new Proxy(arrow, {});' + LineEnding +
+    // read while the arrow's frame runs: live's cell is open, its value the frame's register
+    'globalThis.liveRead = (() => { let live = 3; const f = () => live; live = 4; const seen = peek(f, "live");' +
+      ' live = 5; return seen; })();' + LineEnding;
 
 procedure Check(ACondition: Boolean; const AMessage: UnicodeString);
 begin
@@ -70,12 +73,41 @@ begin
     begin
       V := ClosureCaptureValue(F, I);
       if V = VHole then Exit('hole');
-      if IsNumber(V) then Exit(FloatToStr(NumOf(V)));
+      if IsNumber(V) then Exit(IntToStr(Round(NumOf(V))));
       if IsString(V) then Exit(StrToUnicode(StrOf(V)));
       if V = VUndefined then Exit('undefined');
       Exit('other');
     end;
   Result := 'missing';
+end;
+
+{ peek(fn, name): the host's read of fn's capture name, made during the call (undefined when there is none) }
+function PeekNative(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+var
+  I: Integer;
+  Name: UnicodeString;
+begin
+  Res := VUndefined;
+  if (Argc >= 2) and IsString(Args[2]) then
+  begin
+    Name := StrToUnicode(StrOf(Args[2]));
+    for I := 0 to ClosureCaptureCount(Args[1]) - 1 do
+      if ClosureCaptureName(Args[1], I) = Name then Res := ClosureCaptureValue(Args[1], I);
+  end;
+  Result := True;
+end;
+
+procedure InjectPeek;
+var
+  F: TValue;
+begin
+  F := NewNativeFunction(@PeekNative, 'peek', 2);
+  PushRoot(F);
+  try
+    Check(InjectGlobalBinding('peek', RootAt(TempTop - 1)), 'inject peek');
+  finally
+    PopRoots(1);
+  end;
 end;
 
 procedure CheckFunctions(const AWhere: UnicodeString; const AFromArtifact: Boolean);
@@ -121,13 +153,20 @@ begin
   try
     R := VUndefined;
     Check(CallValue(RootAt(TempTop - 1), VUndefined, nil, 0, R), AWhere + ': lazy call');
-    Check(IsNumber(R) and (NumOf(R) = 8), AWhere + ': lazy returned ' + FloatToStr(NumOf(R)));
+    Check(IsNumber(R) and (NumOf(R) = 8), AWhere + ': lazy did not return 8');
     Check(ScriptFunctionTemplate(RootAt(TempTop - 1))^.Lazy = nil, AWhere + ': lazy compiled at its call');
     Check(Names(RootAt(TempTop - 1)) = 'seen,later', AWhere + ': lazy captures after the call ' +
       Names(RootAt(TempTop - 1)));
+    Check((ValueOf(RootAt(TempTop - 1), 'seen') = '7') and (ValueOf(RootAt(TempTop - 1), 'later') = '1'),
+      AWhere + ': lazy values after the call ' + ValueOf(RootAt(TempTop - 1), 'seen') + ' ' +
+      ValueOf(RootAt(TempTop - 1), 'later'));
   finally
     PopRoots(1);
   end;
+
+  // read during the call, while the cell was open: the value the frame held then
+  F := Global('liveRead');
+  Check(IsNumber(F) and (NumOf(F) = 4), AWhere + ': an open capture read during the call');
 
   // a write after the closures were made shows
   F := Global('bump');
@@ -177,6 +216,7 @@ begin
     Profile.Restricted := False;
     Engine.Profile := Profile;
     Check(Engine.PrepareHost(Err), Err);
+    InjectPeek;
     R := Engine.Run('/closures.js', SOURCE);
     Check(R.Ok, 'the script failed: ' + R.ErrorMessage);
     CheckFunctions('source', False);
@@ -197,6 +237,7 @@ begin
   try
     Engine.SourceKind := gskModule;
     Check(Engine.PrepareHost(Err), Err);
+    InjectPeek;
     Check(Engine.CompileArtifact('/closures.js', SOURCE, Bytes, R), 'could not compile: ' + R.ErrorMessage);
   finally
     Engine.Free;
@@ -206,6 +247,7 @@ begin
   try
     Engine.SourceKind := gskModule;
     Check(Engine.PrepareHost(Err), Err);
+    InjectPeek;
     R := Engine.RunArtifact('/closures.gbc', Data);
     Check(R.Ok, 'the bytecode file failed: ' + R.ErrorMessage);
     CheckFunctions('bytecode file', True);
