@@ -92,6 +92,8 @@ The host's globals and modules are installed once, by `PrepareHost(Err)` or by t
 
 `TGocciaRunResult.IsModule` reports the goal the run settled on. After the entry, `Run` runs the jobs the script queued, then its timers in due order on the virtual timer clock, each followed by its jobs (`Goccia.HostAPI` `RunEventLoop`; [ADR 0113](adr/0113-deterministic-virtual-timer-queue.md)), and waits for its `fetch` requests. An entry Module that is still waiting once nothing is left to settle it fails with `TypeError: await: Promise did not settle`.
 
+An engine runs one entry at a time. `Run`, `RunArtifact`, `RunTests` or `RunBenchmarks` called while the engine runs an entry, for example from a [native function](#injecting-a-native-function), a [native module](#native-modules) factory or a [module provider](#provided-modules), runs nothing and changes nothing: it fails with the message `Run cannot be called while the engine runs an entry`, naming the method called, in `ErrorMessage` or `Err`. The outer entry goes on. To run other code from a callback, run it on an engine of its own on another thread ([Threading](#threading)), as a nested sandbox run (`runScript`) does.
+
 ### Long-Lived Engine
 
 Runs on one engine share its realm. A Script's top-level `let`, `const` and `class` declarations become global lexical bindings (ES2026 §16.1.7 GlobalDeclarationInstantiation), so a later Script sees them, and declaring one again is a `SyntaxError`. `GocciaREPL` runs every input this way with `SourceKind := gskScript`:
@@ -622,7 +624,9 @@ path and leave `HasInstructionCount` false. Counter-enabled entries run in the i
 On the engine's thread, call `Engine.CaptureAbortHandle` before `Run` or `RunArtifact`. Hold the returned
 `IGocciaAbortHandle` in the thread that may call `Request`. A request made before the run prevents it from starting.
 A request during execution ends it past guest handlers with `Aborted = gaHostAbort`, even when a native function
-that made the request returns an error. The engine interrupts its fetch and Atomics waits, then discards pending guest
+that made the request returns an error. The engine interrupts its fetch and Atomics waits and a stalled provider
+package download, whose worker is left to finish without the engine
+([ADR 0211](adr/0211-a-provider-download-runs-on-a-worker-the-run-stops-waiting-for.md)), then discards pending guest
 work under the same rules as a timeout. A module evaluation that the run started and the request cut short loads
 again on a later run, where a limit's abort leaves the limit's error in it instead. A module the run only loaded or
 linked without starting it, such as a source phase import's or an unread `import.defer` namespace's, stays, and so

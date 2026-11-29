@@ -247,6 +247,7 @@ procedure TGocciaBenchmarkRunnerApp.RunBenchmarkFile(AIndex: Integer; ASource: T
 var
   FileName, FileConfigPath, AliasBaseDirectory, SetupError: string;
   FileConfig: TConfigEntryArray;
+  Settings: TGocciaFileSettings;
   Verdict: TGocciaConfigTrustVerdict;
   Capabilities: TGocciaCapabilities;
   Grant: TGocciaImportGrant;
@@ -270,9 +271,9 @@ var
   begin
     if not FParallel then
       WriteLn(ErrOutput, FailureText(FileName, AResult, ASource, Engine, '', nil, True, True, IsColorTerminal,
-        Engine.TimeoutMs, EngineOptions.MaxInstructions.ValueOr(0)));
+        Engine.TimeoutMs, Engine.MaxInstructions));
     AssignErrorFileResult(Res, FileName, FailureText(FileName, AResult, ASource, Engine, '', nil, True, True, False,
-      Engine.TimeoutMs, EngineOptions.MaxInstructions.ValueOr(0)));
+      Engine.TimeoutMs, Engine.MaxInstructions));
   end;
 
 begin
@@ -342,13 +343,9 @@ begin
         Engine.AuditSink := HandleCapabilityAudit;
         Grant.Engine := Engine;
       end;
-      ApplySettings(Engine, ResolveFileSettings(EngineOptions, FileConfig, FileName, Verdict.AcceptedUnsafe));
-      if EngineOptions.Timeout.Present then
-        Engine.TimeoutMs := EngineOptions.Timeout.Value;
-      if EngineOptions.MaxInstructions.Present then
-        Engine.MaxInstructions := EngineOptions.MaxInstructions.Value;
-      if EngineOptions.MaxStack.Present then
-        Engine.MaxFrames := Integer(EngineOptions.MaxStack.Value);
+      Settings := ResolveFileSettings(EngineOptions, FileConfig, FileName, Verdict.AcceptedUnsafe);
+      ApplySettings(Engine, Settings);
+      ApplyLimits(Engine, Settings);
       Err := '';
       if FShowProgress then
         BenchProgress := @BenchmarkProgress
@@ -407,7 +404,7 @@ begin
               Failure.ErrorLine := Entries[I].ErrorLine;
               Failure.ErrorColumn := Entries[I].ErrorColumn;
               Res.Entries[I].Error := FailureText(FileName, Failure, ASource, Engine, '', nil, False, True, False,
-                Engine.TimeoutMs, EngineOptions.MaxInstructions.ValueOr(0));
+                Engine.TimeoutMs, Engine.MaxInstructions);
             end
             else
             begin

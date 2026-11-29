@@ -39,6 +39,15 @@ type
       suggested limit applies }
     MaxMemorySet: Boolean;
     MaxMemory: Int64;
+    { the run's time limit in milliseconds (0: none), its instruction budget
+      (0: none) and its call stack depth (0: the engine's bound), each when
+      one is given; otherwise the runner's default applies }
+    TimeoutSet: Boolean;
+    Timeout: Int64;
+    MaxInstructionsSet: Boolean;
+    MaxInstructions: Int64;
+    MaxStackSet: Boolean;
+    MaxStack: Int64;
     { the largest fetch response in bytes, 0 for the default }
     FetchMaxResponseBytes: Integer;
     { console output's inspection depth (--inspect-depth), 0 for the default }
@@ -53,9 +62,9 @@ function ResolveFileSettings(const AEngineOptions: TGocciaEngineOptions;
   const AFileConfig: TConfigEntryArray; const AFileName: string;
   const AAcceptedUnsafe: TGocciaUnsafeRequests): TGocciaFileSettings;
 
-{ source-type alone, by the same rules: a per-file value other than script or
-  module warns on stderr and falls back to the file-extension default (.mjs
-  and .mts are modules) }
+{ source-type alone, by the same rules: detect, and a per-file value other
+  than script, module or detect after a warning on stderr, take the default
+  (.mjs and .mts are modules, and any other entry's goal is detected) }
 function ResolveFileSourceType(
   const AOption: TEnumOption<Goccia.CLI.Options.TGocciaSourceType>;
   const AFileConfig: TConfigEntryArray;
@@ -69,6 +78,13 @@ function InspectDepthOf(const AEngineOptions: TGocciaEngineOptions): Integer;
   units and bounds }
 function ParseConfigValue(const AOption: TInt64Option;
   const AEntry: TConfigEntry): Int64;
+
+{ a limit by the settings' priority: the command line, then the file's own
+  config, then the root config (already applied to AOption). False when none
+  gives it, or when the runner ignores the option in a config and only a
+  config gives it. }
+function ResolveLimitOption(const AOption: TInt64Option;
+  const AFileConfig: TConfigEntryArray; out AValue: Int64): Boolean;
 
 implementation
 
@@ -86,6 +102,18 @@ begin
   Result := fstDetect;
 end;
 
+{ the source type a validated option value names for AFileName }
+function OptionSourceType(
+  const AOption: TEnumOption<Goccia.CLI.Options.TGocciaSourceType>;
+  const AFileName: string): TGocciaFileSourceType;
+begin
+  if AOption.Matches(Goccia.CLI.Options.stModule) then
+    Exit(fstModule);
+  if AOption.Matches(Goccia.CLI.Options.stScript) then
+    Exit(fstScript);
+  Result := DefaultSourceTypeForFileName(AFileName);
+end;
+
 function ResolveFileSourceType(
   const AOption: TEnumOption<Goccia.CLI.Options.TGocciaSourceType>;
   const AFileConfig: TConfigEntryArray;
@@ -96,11 +124,7 @@ begin
   { command-line and root-config values were validated by TEnumOption.Apply;
     per-file values arrive as raw strings }
   if AOption.FromCommandLine then
-  begin
-    if AOption.Matches(Goccia.CLI.Options.stModule) then
-      Exit(fstModule);
-    Exit(fstScript);
-  end;
+    Exit(OptionSourceType(AOption, AFileName));
 
   if FindConfigEntry(AFileConfig, 'source-type', ValueStr) then
   begin
@@ -109,19 +133,16 @@ begin
       Exit(fstModule);
     if NormalizedValue = 'script' then
       Exit(fstScript);
-    WriteLn(ErrOutput, Format(
-      'Warning: invalid per-file config value for "source-type": %s '
-      + '(valid: script, module). Falling back to file extension default.',
-      [ValueStr]));
+    if NormalizedValue <> 'detect' then
+      WriteLn(ErrOutput, Format(
+        'Warning: invalid per-file config value for "source-type": %s '
+        + '(valid: script, module, detect). Falling back to file extension '
+        + 'default.', [ValueStr]));
     Exit(DefaultSourceTypeForFileName(AFileName));
   end;
 
   if AOption.Present then
-  begin
-    if AOption.Matches(Goccia.CLI.Options.stModule) then
-      Exit(fstModule);
-    Exit(fstScript);
-  end;
+    Exit(OptionSourceType(AOption, AFileName));
 
   Result := DefaultSourceTypeForFileName(AFileName);
 end;
@@ -148,11 +169,29 @@ begin
   end;
 end;
 
+function ResolveLimitOption(const AOption: TInt64Option;
+  const AFileConfig: TConfigEntryArray; out AValue: Int64): Boolean;
+var
+  Entry: TConfigEntry;
+begin
+  AValue := 0;
+  Result := True;
+  if AOption.FromCommandLine then
+    AValue := AOption.Value
+  else if (not AOption.ConfigIgnored) and
+    TryFindConfigEntry(AFileConfig, AOption.LongName, Entry) then
+    AValue := ParseConfigValue(AOption, Entry)
+  else if AOption.Present then
+    AValue := AOption.Value
+  else
+    Result := False;
+end;
+
 function ResolveFileSettings(const AEngineOptions: TGocciaEngineOptions;
   const AFileConfig: TConfigEntryArray; const AFileName: string;
   const AAcceptedUnsafe: TGocciaUnsafeRequests): TGocciaFileSettings;
 var
-  Entry: TConfigEntry;
+  Value: Int64;
 begin
   Result := Default(TGocciaFileSettings);
   Result.SourceType := ResolveFileSourceType(AEngineOptions.SourceType,
@@ -179,37 +218,19 @@ begin
   Result.ShadowRealm := AEngineOptions.UnsafeShadowRealm.Present or
     (gurShadowRealm in AAcceptedUnsafe);
 
-  if AEngineOptions.MaxMemory.FromCommandLine then
-  begin
-    Result.MaxMemorySet := True;
-    Result.MaxMemory := AEngineOptions.MaxMemory.Value;
-  end
-  else if (not AEngineOptions.MaxMemory.ConfigIgnored) and
-    TryFindConfigEntry(AFileConfig, AEngineOptions.MaxMemory.LongName,
-    Entry) then
-  begin
-    Result.MaxMemorySet := True;
-    Result.MaxMemory := ParseConfigValue(AEngineOptions.MaxMemory, Entry);
-  end
-  else if AEngineOptions.MaxMemory.Present then
-  begin
-    Result.MaxMemorySet := True;
-    Result.MaxMemory := AEngineOptions.MaxMemory.Value;
-  end;
+  Result.MaxMemorySet := ResolveLimitOption(AEngineOptions.MaxMemory,
+    AFileConfig, Result.MaxMemory);
+  Result.TimeoutSet := ResolveLimitOption(AEngineOptions.Timeout,
+    AFileConfig, Result.Timeout);
+  Result.MaxInstructionsSet := ResolveLimitOption(
+    AEngineOptions.MaxInstructions, AFileConfig, Result.MaxInstructions);
+  Result.MaxStackSet := ResolveLimitOption(AEngineOptions.MaxStack,
+    AFileConfig, Result.MaxStack);
 
   { An engine setting, not a capability; the option's Maximum keeps the value
     within Integer. }
-  if AEngineOptions.MaxFetchBytes.FromCommandLine then
-    Result.FetchMaxResponseBytes :=
-      Integer(AEngineOptions.MaxFetchBytes.Value)
-  else if (not AEngineOptions.MaxFetchBytes.ConfigIgnored) and
-    TryFindConfigEntry(AFileConfig, AEngineOptions.MaxFetchBytes.LongName,
-    Entry) then
-    Result.FetchMaxResponseBytes := Integer(ParseConfigValue(
-      AEngineOptions.MaxFetchBytes, Entry))
-  else if AEngineOptions.MaxFetchBytes.Present then
-    Result.FetchMaxResponseBytes :=
-      Integer(AEngineOptions.MaxFetchBytes.Value);
+  if ResolveLimitOption(AEngineOptions.MaxFetchBytes, AFileConfig, Value) then
+    Result.FetchMaxResponseBytes := Integer(Value);
 
   Result.InspectDepth := InspectDepthOf(AEngineOptions);
 end;

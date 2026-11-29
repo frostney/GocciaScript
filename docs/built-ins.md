@@ -320,7 +320,7 @@ Current default shims:
 | `Date` | `globalThis.Date` | `Goccia.Date`, ES2026 §21.4 |
 | `numberArrayToLocaleString` | `Number.prototype.toLocaleString`, `Array.prototype.toLocaleString` | `Intl.NumberFormat` (`source/engine/prelude/intl.js`); `Array.prototype.toLocaleString` calls each element's `toLocaleString` |
 | `hasOwnProperty` | `Object.prototype.hasOwnProperty` | `Goccia.ObjModel`, as `Object.hasOwn` |
-| `__proto__` | `Object.prototype.__proto__` | `Goccia.Builtins2`, ES2026 §B.2.2.1 |
+| `__proto__` | `Object.prototype.__proto__` | `Goccia.Builtins2`, ES2026 §20.1.3.8 |
 | `defineGetter` | `Object.prototype.__defineGetter__` | `source/engine/prelude/builtins5.js`, an `Object.defineProperty` accessor descriptor |
 | `defineSetter` | `Object.prototype.__defineSetter__` | `source/engine/prelude/builtins5.js`, an `Object.defineProperty` accessor descriptor |
 | `lookupGetter` | `Object.prototype.__lookupGetter__` | `source/engine/prelude/builtins5.js`, a prototype-chain descriptor lookup |
@@ -999,6 +999,8 @@ Implements the [Encoding Standard TextDecoder](https://developer.mozilla.org/en-
 
 `decode`'s input converts as Web IDL's `AllowSharedBufferSource`: an `ArrayBuffer`, a `SharedArrayBuffer`, a typed array or a `DataView`. A resizable `ArrayBuffer`, a growable `SharedArrayBuffer` and every view of one are a `TypeError`, because the signature has no `[AllowResizable]`; `buffer.slice()` or `transferToFixedLength()` gives a fixed-length copy that decodes. A detached fixed-length buffer decodes as `""`.
 
+The host decodes the bytes natively (`utf8Decode` in `Goccia.HostAPI`): it counts the text's code units, then writes them into one string of that length, which is charged against the memory limit before it is made. A `fatal` decoder that meets an ill-formed sequence stops there and throws before any text is made. The decoder charges each byte it reads to an instruction limit and checks the run's limits as it goes, so a deadline or an abort ends a long decode. It decodes a copy of a `SharedArrayBuffer`'s bytes (Encoding's `decode()` takes a copy of its input), since another thread can write them meanwhile; the copy is taken after the options are converted, is checked against the memory limit, and is charged and polled as it is made. With `{ stream: true }`, the bytes of a sequence that the input ends in the middle of are kept and decoded at the start of the next call.
+
 ### Blob
 
 Implements the [File API `Blob`](https://w3c.github.io/FileAPI/#blob-section): `new Blob(blobParts?, options?)`, `size`, `type`, `slice(start?, end?, contentType?)`, `text()`, `arrayBuffer()` and `bytes()`. **Not implemented:** `stream()` and `textStream()`, which return a `ReadableStream`, which the engine does not have; `File`, `FileReader` and blob URLs; `structuredClone` of a Blob, which throws `DataCloneError`.
@@ -1011,7 +1013,9 @@ A Blob's bytes live on the engine's heap and count against `--max-memory`: a Blo
 
 Implements the [WHATWG URL Standard](https://developer.mozilla.org/en-US/docs/Web/API/URL). See [MDN URL reference](https://developer.mozilla.org/en-US/docs/Web/API/URL) for the full API. A path, query, fragment, userinfo, opaque path and non-special host are percent-encoded as UTF-8 (a surrogate pair is one code point, a lone surrogate is U+FFFD); `URLSearchParams` encodes and decodes names and values as UTF-8 too.
 
-**GocciaScript differences:** Host parsing is simplified. A special-scheme domain is percent-decoded and lowercased, but there is no IDNA or Punycode processing (a non-ASCII domain stays as written, where the standard gives its `xn--` form), and IPv4 and IPv6 addresses are kept as written rather than canonicalised.
+A special-scheme host is parsed as the standard's host parser does: percent-decoded, refused when it holds a forbidden domain code point (a C0 control, space, `#`, `%`, `/`, `:`, `<`, `>`, `?`, `@`, `[`, `\`, `]`, `^`, `|` or DEL), and read as an IPv4 address when its last label is a number, so `http://0x7f.1/` is `http://127.0.0.1/`. An IPv6 address, in any scheme, is serialized in its compressed form (`http://[0:0::1]/` is `http://[::1]/`).
+
+**GocciaScript differences:** A special-scheme domain with a non-ASCII code point has no IDNA (UTS #46) processing: its ASCII letters are lowercased and the rest stays as written, where the standard gives its `xn--` form.
 
 ### URLSearchParams
 
