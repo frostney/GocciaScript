@@ -102,6 +102,11 @@ type
     function HasAlias(const AModulePath: string): Boolean;
     procedure SetExtensions(const AExtensions: array of string);
     function Resolve(const AModulePath, AImportingFilePath: string): string; virtual;
+    { The external target (a provider address) an alias maps AModulePath to,
+      which names the module without resolving it: nothing is granted,
+      fetched or probed. False when no alias maps it to one. }
+    function TryExternalAliasTarget(const AModulePath,
+      AImportingFilePath: string; out ATarget: string): Boolean; virtual;
     procedure ValidateCompanionSourcePath(const ASourcePath: string);
 
     property Aliases: TStringStringMap read FAliases;
@@ -573,6 +578,15 @@ begin
 
   FLastPackageDirectory := PackageDirectory;
   Result := True;
+end;
+
+function TModuleResolver.TryExternalAliasTarget(const AModulePath,
+  AImportingFilePath: string; out ATarget: string): Boolean;
+begin
+  ATarget := ApplyAliases(AModulePath, AImportingFilePath);
+  Result := (ATarget <> AModulePath) and IsExternalAliasTarget(ATarget);
+  if not Result then
+    ATarget := '';
 end;
 
 function TModuleResolver.Resolve(const AModulePath, AImportingFilePath: string): string;

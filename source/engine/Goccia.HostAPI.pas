@@ -2185,6 +2185,13 @@ begin
     else if SandboxActive then RefPath := UTF8Encode(Ref)
     else RefPath := ExpandFileName(UTF8Encode(Ref));
     try
+      { an entry that maps it to a provider package answers with the provider address: resolving it would grant,
+        download and audit a package the script only asked the name of (docs/provider-imports.md) }
+      if CurrentResolver.TryExternalAliasTarget(Spec, RefPath, Path) then
+      begin
+        Res := StrFromUnicode(UTF8Decode(Path));
+        Exit;
+      end;
       Path := CurrentResolver.Resolve(Spec, RefPath);
       if IsVirtualModuleURI(UnicodeString(Path)) then Res := StrFromUnicode(UnicodeString(Path))
       else Res := StrFromUnicode(UTF8Decode(ModuleFileURL(Path)));

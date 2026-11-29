@@ -2058,6 +2058,18 @@ console.log("Provider imports: import scopes, the lockfile, the cache, and --cac
     expectIncludes(refused.combined, `PermissionDenied: import: ${KEY}`, "provider import without a grant");
     expectIncludes(refused.combined, "--allow-import=github:frostney/raylib (or github:frostney, or github)", "provider import suggestion");
 
+    // import.meta.resolve of a specifier a provider entry maps answers with
+    // the provider address: no grant, no audit event, no download, no cache.
+    rmSync(join(project, ".goccia"), { recursive: true, force: true });
+    const named = join(project, "named.mjs");
+    writeFileSync(named, 'console.log(import.meta.resolve("raylib") + "|" + import.meta.resolve("ray/lib/detail.ts"));\n');
+    const resolved = run(RUNNER, ["--audit-log=named.jsonl", named], { cwd: tmp });
+    expectExit(resolved, 0, "import.meta.resolve of a provider entry");
+    expectIncludes(resolved.stdout, `${KEY}/bindings/raylib.ts|${KEY}/bindings/lib/detail.ts`, "import.meta.resolve of a provider entry");
+    expectExcludes(readFileSync(join(tmp, "named.jsonl"), "utf8"), "import.provider", "import.meta.resolve of a provider entry");
+    if (existsSync(join(project, ".goccia"))) throw new Error("import.meta.resolve of a provider entry must not materialize it");
+    seed(project);
+
     for (const scope of ["github", "github:frostney", "github:Frostney/Raylib"]) {
       const granted = run(RUNNER, [`--allow-import=${scope}`, app]);
       expectExit(granted, 0, `--allow-import=${scope}`);
