@@ -4,6 +4,10 @@
 **Area:** `embedding`, `garbage collector`, `bytecode runtime`, `modules`
 **Related:** [Heap snapshot prototype spike](../spikes/heap-snapshot-prototype.md), [ADR 0103](0103-layered-untrusted-execution-boundaries.md), [ADR 0133](0133-modules-root-their-value-exports.md), [ADR 0142](0142-the-run-waits-until-no-extension-has-pending-work.md), [ADR 0146](0146-embedder-fetch-transport.md), [ADR 0147](0147-marking-spills-to-an-explicit-mark-stack.md)
 
+**Superseded in part by [ADR 0207](0207-a-runs-limits-live-in-the-engine.md):** the native-loop rule this record cites from `Goccia.Timeout` is the engine's: code
+below the engine polls `CheckNativeWork`, which reaches the run's limits through the hook the engine installs, and
+`Goccia.Timeout` is gone.
+
 ## Context
 
 An embedder can pause a run while it waits for a host answer: a tool result,

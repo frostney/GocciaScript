@@ -1162,6 +1162,71 @@ await section("test262 runner: annexB runs by default and $262 leaves a test's t
   }
 });
 
+await section("test262 runner: --filter takes brace sets and repeats, and a selection of nothing fails...", async () => {
+  const tmp = makeTmp();
+  try {
+    const suite = join(tmp, "suite");
+    mkdirSync(join(suite, "harness"), { recursive: true });
+    writeFileSync(join(suite, "harness", "sta.js"), "");
+    writeFileSync(join(suite, "harness", "assert.js"), "");
+    for (const id of ["built-ins/RegExp/a.js", "built-ins/RegExp/sub/b.js", "built-ins/Array/c.js", "language/literals/regexp/d.js"]) {
+      mkdirSync(dirname(join(suite, "test", id)), { recursive: true });
+      writeFileSync(join(suite, "test", id), "1;\n");
+    }
+    const runWith = (args: string[]) => {
+      const out = join(tmp, "report.json");
+      rmSync(out, { force: true });
+      const proc = Bun.spawnSync(
+        [TEST262RUNNER, "--suite-dir", suite, "--categories", "built-ins,language", "--jobs=1", "--output", out, ...args],
+        { stdout: "pipe", stderr: "pipe", timeout: 30_000 },
+      );
+      const ids = existsSync(out)
+        ? [...test262RunsByFile(JSON.parse(readFileSync(out, "utf8"))).keys()].sort()
+        : null;
+      return { proc, ids };
+    };
+    const regexp = ["built-ins/RegExp/a.js", "built-ins/RegExp/sub/b.js", "language/literals/regexp/d.js"];
+    for (const args of [
+      ["--filter", "{built-ins/RegExp/**,language/literals/regexp/**}"],
+      ["--filter=built-ins/RegExp/**", "--filter", "language/literals/regexp/**"],
+      ["--filter", "{built-ins/RegExp,language/literals/regexp}/**"],
+    ]) {
+      const { proc, ids } = runWith(args);
+      if (proc.exitCode !== 0 || JSON.stringify(ids) !== JSON.stringify(regexp))
+        throw new Error(`${args.join(" ")} should select ${JSON.stringify(regexp)}, got exit ${proc.exitCode} and ${JSON.stringify(ids)}: ${proc.stderr.toString()}`);
+    }
+    for (const [args, message] of [
+      [["--filter", "built-ins/Nope/**"], "no test file in built-ins,language matches --filter built-ins/Nope/**"],
+      [["--filter", "{built-ins/Nope/**,x/**}", "--filter", "y.js"], "matches --filter {built-ins/Nope/**,x/**} or y.js"],
+      [["--filter", "{built-ins/RegExp/**"], "matches --filter {built-ins/RegExp/**"],
+    ] as [string[], string][]) {
+      const { proc, ids } = runWith(args);
+      if (proc.exitCode !== 1 || !proc.stderr.toString().includes(message) || ids !== null)
+        throw new Error(`${args.join(" ")} selects nothing and should fail with "${message}" and no report, got exit ${proc.exitCode}, report ${JSON.stringify(ids)}: ${proc.stderr.toString()}`);
+    }
+    // A filter past the expansion limits is an invalid value, not a filter
+    // that matches nothing.
+    const invalid = runWith(["--filter", "{a,b}".repeat(11)]);
+    if (invalid.proc.exitCode !== 1 || !invalid.proc.stderr.toString().includes("Invalid value for --filter") ||
+        !invalid.proc.stderr.toString().includes("expands to more than 1024 alternatives") || invalid.ids !== null)
+      throw new Error(`a filter of 2048 alternatives should be refused as invalid with no report, got exit ${invalid.proc.exitCode}: ${invalid.proc.stderr.toString()}`);
+    // A selection that leaves a shard no run is an ordinary run of that shard.
+    const shard = runWith(["--filter", "built-ins/RegExp/a.js", "--shard-index=0", "--shard-count=2"]);
+    const other = runWith(["--filter", "built-ins/RegExp/a.js", "--shard-index=1", "--shard-count=2"]);
+    const shardRuns = [shard, other].map(({ ids }) => ids?.length);
+    if (shard.proc.exitCode !== 0 || other.proc.exitCode !== 0 || JSON.stringify(shardRuns.sort()) !== JSON.stringify([0, 1]))
+      throw new Error(`a one-file selection over two shards should run it in one and nothing in the other, both exiting 0; got exits ${shard.proc.exitCode}/${other.proc.exitCode} and runs ${JSON.stringify(shardRuns)}`);
+    const empty = Bun.spawnSync(
+      [TEST262RUNNER, "--suite-dir", suite, "--categories", "intl402", "--jobs=1"],
+      { stdout: "pipe", stderr: "pipe", timeout: 30_000 },
+    );
+    if (empty.exitCode !== 1 || !empty.stderr.toString().includes("no test file in intl402"))
+      throw new Error(`a category with no test files should fail, got exit ${empty.exitCode}: ${empty.stderr.toString()}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
 await section("test262 runner: engine timeout is classified as TIMEOUT...", async () => {
   const tmp = makeTmp();
   try {
@@ -7316,9 +7381,9 @@ await section("TestRunner: Vitest-compatible snapshot lifecycle...", async () =>
 });
 
 await section("TestRunner: an expired deadline inside a toThrow callable is not a thrown error...", async () => {
-  // A per-test deadline is not something the callable threw. If toThrow's
-  // generic exception arm absorbs TGocciaTimeoutError the assertion reports a
-  // pass and the deadline never unwinds to ExecuteSuite, so the run finishes
+  // A per-test deadline is not something the callable threw. If toThrow
+  // caught the deadline's abort the assertion would report a pass and the
+  // deadline would never reach the test runner, so the run would finish
   // green while having blown straight past the limit.
   const tmp = makeTmp();
   try {

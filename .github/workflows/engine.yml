@@ -217,6 +217,12 @@ jobs:
             -obuild/shared-instruction-budget-test scripts/engine/shared-instruction-budget-test.pas
           timeout 60 build/shared-instruction-budget-test
 
+      - name: Native work below the engine is charged to the run's limits outside a sandbox
+        run: |
+          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+            -obuild/native-work-hook-test scripts/engine/native-work-hook-test.pas
+          timeout 30 build/native-work-hook-test
+
       - name: Host threads can abort a run without affecting the next run
         run: |
           fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
@@ -234,6 +240,12 @@ jobs:
           fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
             -obuild/module-only-vitest-test scripts/engine/module-only-vitest-test.pas
           timeout 20 build/module-only-vitest-test
+
+      - name: Each evaluation of a prelude's class makes private names that every realm's same evaluation shares
+        run: |
+          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+            -obuild/prelude-private-names-test scripts/engine/prelude-private-names-test.pas
+          timeout 20 build/prelude-private-names-test
 
       - name: Native module factories preserve module and engine identity
         run: |
