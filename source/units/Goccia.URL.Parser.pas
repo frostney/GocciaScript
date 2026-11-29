@@ -431,16 +431,6 @@ begin
     (Ord(C) = $7F);
 end;
 
-function IsASCIIString(const S: string): Boolean;
-var
-  I: Integer;
-begin
-  for I := 1 to Length(S) do
-    if Ord(S[I]) > $7F then
-      Exit(False);
-  Result := True;
-end;
-
 const
   // An IPv4 number past every limit the IPv4 parser checks (the largest is
   // 2^32), so counting stops there instead of overflowing.
