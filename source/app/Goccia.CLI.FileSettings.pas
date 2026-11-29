@@ -53,9 +53,9 @@ function ResolveFileSettings(const AEngineOptions: TGocciaEngineOptions;
   const AFileConfig: TConfigEntryArray; const AFileName: string;
   const AAcceptedUnsafe: TGocciaUnsafeRequests): TGocciaFileSettings;
 
-{ source-type alone, by the same rules: a per-file value other than script or
-  module warns on stderr and falls back to the file-extension default (.mjs
-  and .mts are modules) }
+{ source-type alone, by the same rules: detect, and a per-file value other
+  than script, module or detect after a warning on stderr, take the default
+  (.mjs and .mts are modules, and any other entry's goal is detected) }
 function ResolveFileSourceType(
   const AOption: TEnumOption<Goccia.CLI.Options.TGocciaSourceType>;
   const AFileConfig: TConfigEntryArray;
@@ -86,6 +86,18 @@ begin
   Result := fstDetect;
 end;
 
+{ the source type a validated option value names for AFileName }
+function OptionSourceType(
+  const AOption: TEnumOption<Goccia.CLI.Options.TGocciaSourceType>;
+  const AFileName: string): TGocciaFileSourceType;
+begin
+  if AOption.Matches(Goccia.CLI.Options.stModule) then
+    Exit(fstModule);
+  if AOption.Matches(Goccia.CLI.Options.stScript) then
+    Exit(fstScript);
+  Result := DefaultSourceTypeForFileName(AFileName);
+end;
+
 function ResolveFileSourceType(
   const AOption: TEnumOption<Goccia.CLI.Options.TGocciaSourceType>;
   const AFileConfig: TConfigEntryArray;
@@ -96,11 +108,7 @@ begin
   { command-line and root-config values were validated by TEnumOption.Apply;
     per-file values arrive as raw strings }
   if AOption.FromCommandLine then
-  begin
-    if AOption.Matches(Goccia.CLI.Options.stModule) then
-      Exit(fstModule);
-    Exit(fstScript);
-  end;
+    Exit(OptionSourceType(AOption, AFileName));
 
   if FindConfigEntry(AFileConfig, 'source-type', ValueStr) then
   begin
@@ -109,19 +117,16 @@ begin
       Exit(fstModule);
     if NormalizedValue = 'script' then
       Exit(fstScript);
-    WriteLn(ErrOutput, Format(
-      'Warning: invalid per-file config value for "source-type": %s '
-      + '(valid: script, module). Falling back to file extension default.',
-      [ValueStr]));
+    if NormalizedValue <> 'detect' then
+      WriteLn(ErrOutput, Format(
+        'Warning: invalid per-file config value for "source-type": %s '
+        + '(valid: script, module, detect). Falling back to file extension '
+        + 'default.', [ValueStr]));
     Exit(DefaultSourceTypeForFileName(AFileName));
   end;
 
   if AOption.Present then
-  begin
-    if AOption.Matches(Goccia.CLI.Options.stModule) then
-      Exit(fstModule);
-    Exit(fstScript);
-  end;
+    Exit(OptionSourceType(AOption, AFileName));
 
   Result := DefaultSourceTypeForFileName(AFileName);
 end;
