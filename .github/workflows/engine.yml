@@ -235,6 +235,12 @@ jobs:
             -obuild/module-only-vitest-test scripts/engine/module-only-vitest-test.pas
           timeout 20 build/module-only-vitest-test
 
+      - name: Each evaluation of a prelude's class makes private names that every realm's same evaluation shares
+        run: |
+          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+            -obuild/prelude-private-names-test scripts/engine/prelude-private-names-test.pas
+          timeout 20 build/prelude-private-names-test
+
       - name: Native module factories preserve module and engine identity
         run: |
           fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \

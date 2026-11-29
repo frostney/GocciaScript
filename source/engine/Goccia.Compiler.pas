@@ -101,6 +101,9 @@ threadvar
   { goal 3: the module info of the last CompileProgram (the caller owns it), and the module id its templates get }
   LastModuleInfo: TModuleInfo;
   CompilingModuleId: Integer;
+  { the templates being made are a prelude's (TFuncTemplate.Prelude): set by Goccia.Snapshot's CompilePrelude, and
+    by a lazy compile from its stub's }
+  CompilingPrelude: Boolean;
 
 implementation
 
@@ -341,6 +344,11 @@ procedure PatternNames(P: TGocciaDestructuringPattern; L: TStringList); forward;
 function CompilingModuleIdOf: Integer; noinline;
 begin
   Result := CompilingModuleId;
+end;
+
+function CompilingPreludeOf: Boolean; noinline;
+begin
+  Result := CompilingPrelude;
 end;
 
 threadvar
@@ -2377,6 +2385,7 @@ begin
   T^.IsGenerator := IsGenerator; T^.IsAsync := IsAsync;
   T^.RestReg := -1; T^.ArgsReg := -1; T^.HomeReg := -1; T^.NewTargetReg := -1; T^.AsyncReg := -1;
   T^.ModuleId := CompilingModuleIdOf;
+  T^.Prelude := CompilingPreludeOf;
   T^.SourceName := SourceName;
   if PendingStrict >= 0 then T^.IsStrict := PendingStrict = 1
   else if FS <> nil then T^.IsStrict := FS.Tpl^.IsStrict

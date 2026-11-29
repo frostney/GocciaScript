@@ -254,6 +254,27 @@ console.log("A computed static field's initializer is named from its key...");
     throw new Error(`Computed static field names expected ${expected}, got: ${proc.stdout.toString()}${proc.stderr.toString()}`);
 }
 
+console.log("A script read from stdin makes new private names each time it evaluates a class...");
+{
+  // ES2026 §15.7.14 ClassDefinitionEvaluation: each evaluation of a class
+  // makes a new Private Name for each private identifier, so one class
+  // expression evaluated twice gives two brands, whatever the source is named.
+  const source = [
+    "const slotsClass = () => class { #s; static has(o) { return #s in o; } };",
+    "const A = slotsClass(), B = slotsClass();",
+    "console.log([A.has(new A()), A.has(new B()), B.has(new A())].join(','));",
+    "",
+  ].join("\n");
+  const proc = Bun.spawnSync([RUNNER], {
+    stdin: new TextEncoder().encode(source),
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const out = proc.stdout.toString().trim().split(/\r?\n/)[0];
+  if (proc.exitCode !== 0 || out !== "true,false,false")
+    throw new Error(`A class evaluated twice from stdin expected two brands (true,false,false), got: ${proc.stdout.toString()}${proc.stderr.toString()}`);
+}
+
 console.log("--output=json reports where a thrown error was created...");
 {
   const { exitCode, json } = runLoaderJson(

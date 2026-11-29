@@ -1626,6 +1626,28 @@ type
 procedure NativeStackLend(var L: TNativeStackLoan); forward;
 procedure NativeStackReturn(const L: TNativeStackLoan); forward;
 
+type
+  { an opNewPrivName instruction of prelude code (XPrivateKeyAt): its place, the private names its evaluations made
+    in order (KeyCount of Keys), and per realm how many of them that realm's evaluations have taken }
+  TPreludePriv = record
+    At: UnicodeString;
+    Keys: array of PStr;
+    KeyCount: Integer;
+    Taken: array of Integer;
+  end;
+
+threadvar
+  PreludePriv: array of TPreludePriv;
+  PreludePrivCount: Integer;
+
+{ realm R is new (or its index is again, after AbandonRealm): its preludes' classes start at their first evaluation }
+procedure PreludePrivNewRealm(R: Integer);
+var I: Integer;
+begin
+  for I := 0 to PreludePrivCount - 1 do
+    if R < Length(PreludePriv[I].Taken) then PreludePriv[I].Taken[R] := 0;
+end;
+
 { a realm whose set-up could not finish (its preludes ran out of native stack): dropped, and the caller's realm back }
 procedure AbandonRealm(Old, NewR: Integer);
 begin
@@ -1658,6 +1680,7 @@ begin
   NewR := Length(Realms);
   SaveRealm(Old);
   SetLength(Realms, NewR + 1);
+  PreludePrivNewRealm(NewR);
   for I := 0 to High(RealmValSlots) do RealmValSlots[I]^ := VUndefined;
   for I := 0 to High(RealmPtrSlots) do RealmPtrSlots[I]^ := nil;
   for I := 0 to High(RealmIntSlots) do RealmIntSlots[I]^ := 0;
@@ -7457,36 +7480,46 @@ begin
   Result := NewKeyAtom(StrToUnicode(Name), kfPrivate);
 end;
 
-threadvar
-  PreludePrivAt: array of UnicodeString;   { the opNewPrivName instructions of prelude code, and their names }
-  PreludePrivKey: array of PStr;
-  PreludePrivCount: Integer;
-
-{ a private name of a prelude's class: one per instruction for all of this agent's realms, so a built-in's internal
-  slots (private fields) are the same slots whichever realm's methods check them (an iterator helper's next from
-  another realm, say). The prelude's classes are evaluated once per realm. }
+{ a private name of a prelude's class (15.7.14 ClassDefinitionEvaluation makes a new Private Name for each of the
+  class body's private identifiers each time the class is evaluated). A prelude's private names stand for a
+  built-in's internal slots, which are the same slots whichever realm's methods check them (an iterator helper's next
+  from another realm, say), and each realm runs its own copy of the prelude's templates. The preludes evaluate
+  their classes in the same order in every realm (CreateRealm runs the same Init procedures), so the Nth evaluation
+  of an instruction in a realm makes the same class as the Nth in any other realm: it takes that evaluation's private
+  names, and every evaluation within a realm takes names of its own (several slots classes from one factory's class
+  expression, a class a prelude function makes for each call). }
 function XPrivateKeyAt(Tpl: PFuncTemplate; PC: Integer; Name: PStr): PStr; noinline;
-var SN, At: UnicodeString; I: Integer;
+var At: UnicodeString; I, N: Integer; E: ^TPreludePriv;
 begin
-  SN := Tpl^.SourceName;
-  if (SN = '') or (SN[1] <> '<') or (SN = '<eval>') or (SN = '<Function>') or (SN = '<shadow-realm-eval>') then
-    Exit(XPrivateKey(Name));
-  { a realm runs its own copy of the prelude's templates: the instruction is named by the prelude, the function
-    and its index }
-  At := SN + '/';
+  if not Tpl^.Prelude then Exit(XPrivateKey(Name));
+  { the instruction: named by the prelude, the function and its index }
+  At := Tpl^.SourceName + '/';
   if Tpl^.Name <> nil then At := At + StrToUnicode(Tpl^.Name);
   At := At + '/' + IntToStr(PC) + '/' + StrToUnicode(Name);
-  for I := 0 to PreludePrivCount - 1 do
-    if PreludePrivAt[I] = At then Exit(PreludePrivKey[I]);
-  Result := XPrivateKey(Name);
-  if PreludePrivCount >= Length(PreludePrivAt) then
+  I := 0;
+  while (I < PreludePrivCount) and (PreludePriv[I].At <> At) do Inc(I);
+  if I = PreludePrivCount then
   begin
-    SetLength(PreludePrivAt, PreludePrivCount * 2 + 32);
-    SetLength(PreludePrivKey, PreludePrivCount * 2 + 32);
+    if PreludePrivCount >= Length(PreludePriv) then SetLength(PreludePriv, PreludePrivCount * 2 + 32);
+    PreludePriv[I].At := At;
+    PreludePriv[I].KeyCount := 0;
+    Inc(PreludePrivCount);
   end;
-  PreludePrivAt[PreludePrivCount] := At;
-  PreludePrivKey[PreludePrivCount] := Result;
-  Inc(PreludePrivCount);
+  E := @PreludePriv[I];
+  { (SetLength zeroes the new counts: a realm that has not evaluated the instruction yet) }
+  if Length(E^.Taken) <= CurRealm then SetLength(E^.Taken, CurRealm + 1);
+  N := E^.Taken[CurRealm];
+  if N = E^.KeyCount then
+  begin
+    { the first realm to evaluate the instruction an Nth time }
+    Result := XPrivateKey(Name);
+    E := @PreludePriv[I];
+    if E^.KeyCount >= Length(E^.Keys) then SetLength(E^.Keys, E^.KeyCount * 2 + 4);
+    E^.Keys[E^.KeyCount] := Result;
+    Inc(E^.KeyCount);
+  end
+  else Result := E^.Keys[N];
+  E^.Taken[CurRealm] := N + 1;
 end;
 
 function XThrowInitTwice(Key: PStr): Boolean; noinline;
@@ -11805,8 +11838,7 @@ begin
   TypeofAtomsInit;
   { the preludes' private names (XPrivateKeyAt): key atoms of the thread's previous engine, freed with its heap }
   PreludePrivCount := 0;
-  PreludePrivAt := nil;
-  PreludePrivKey := nil;
+  PreludePriv := nil;
   ConstructProto := VUndefined;
   NativeSelf := VUndefined;
   GCRootScanner := @ScanRoots;
@@ -11971,8 +12003,7 @@ begin
   RealmIntSlots := nil;
   InjectedGLex := nil;
   SymbolKeys := nil;
-  PreludePrivAt := nil;
-  PreludePrivKey := nil;
+  PreludePriv := nil;
   CovFile := nil;
   CovSource := nil;
   CovSerial := 0;

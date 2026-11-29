@@ -2191,8 +2191,6 @@
   // returns it stamped by the class's slots class (DurationSlots and the others). The operations create their
   // values the same way without the constructor, as new DurationSlots(ObjectCreate(Duration.prototype), slots).
   // Stamp extends null too, so a slots class's super(o) only hands o back for the slots class to give it #s.
-  // Each slots class is written out: a prelude's private name is one per instruction for all realms
-  // (XPrivateKeyAt), so one class expression evaluated for several classes would give them all one brand.
   class Stamp extends null { constructor(o) { return o; } }
   // 10.1.13 OrdinaryCreateFromConstructor(newTarget, intrinsicDefaultProto): an object whose [[Prototype]] is
   // newTarget's "prototype", or the intrinsic of newTarget's realm when that is not an object

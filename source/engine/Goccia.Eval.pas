@@ -692,7 +692,7 @@ end;
 function LazyCompileIn(T: PFuncTemplate): Boolean;
 var St: PLazyStub; LS, PrevSrc: TLazySource; R: ^TLazyRec; L: TGocciaLexer; P: TGocciaParser; E: TGocciaExpression;
   NT: PFuncTemplate; SaveUp: array of TUpvalDesc; SaveName: PStr; SaveRange: TGocciaLazySourceText;
-  Finder: TBodyFinder; IsMethod: Boolean; PrevModule: Integer;
+  Finder: TBodyFinder; IsMethod, PrevPrelude: Boolean; PrevModule: Integer;
   Arena, PrevArena: TGocciaASTArena; Msg, ErrorName: UnicodeString; TS0, TS1, TSa, TSb: Int64; RStart, RStop: Integer;
 begin
   TS0 := GetNanoseconds;
@@ -766,7 +766,9 @@ begin
           BoolToStr(Finder.Found, True) + ' at end ' + BoolToStr(P.AtEnd, True) + ')');
       PrevSrc := CurLazySource;
       PrevModule := CompilingModuleId;
+      PrevPrelude := CompilingPrelude;
       CurLazySource := LS;
+      CompilingPrelude := T^.Prelude;
       { a Script's functions keep the stub's ModuleId (Goccia.Modules MarkScriptTemplates) }
       if LS.IsModule then CompilingModuleId := LS.ModuleId else CompilingModuleId := T^.ModuleId;
       try
@@ -774,6 +776,7 @@ begin
       finally
         CurLazySource := PrevSrc;
         CompilingModuleId := PrevModule;
+        CompilingPrelude := PrevPrelude;
       end;
       SaveUp := T^.Upvals;
       SaveName := T^.Name;
