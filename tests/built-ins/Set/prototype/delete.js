@@ -44,3 +44,36 @@ test("throws TypeError when called on non-Set", () => {
   expect(() => del.call({}, 1)).toThrow(TypeError);
   expect(() => del.call(new Map(), 1)).toThrow(TypeError);
 });
+
+test("a for...of left with break does not hold the deleted values, and an iterator left part-way goes on where it was", () => {
+  const range = (from, to) => Array.from({ length: to - from }, (_, k) => from + k);
+  const set = new Set([-2, -1]);
+  const held = set.entries();
+  expect(held.next().value).toEqual([-2, -2]);
+  // a cache evicting its oldest value: each for...of is left part-way, and the list compacts under all of them
+  for (const i of range(0, 5000)) {
+    set.add(i);
+    if (set.size > 100) {
+      for (const first of set) {
+        set.delete(first);
+        break;
+      }
+    }
+  }
+  expect(set.size).toBe(100);
+  expect([...held]).toEqual(range(4900, 5000).map((v) => [v, v]));
+  expect([...set]).toEqual(range(4900, 5000));
+});
+
+test("an iterator keeps its place while the list grows and compacts", () => {
+  const range = (from, to) => Array.from({ length: to - from }, (_, k) => from + k);
+  const set = new Set(["a", "b", "c"]);
+  const it = set.values();
+  expect(it.next().value).toBe("a");
+  for (const i of range(0, 1000)) set.add(i);
+  expect(it.next().value).toBe("b");
+  set.delete("c");
+  for (const i of range(0, 990)) set.delete(i);
+  set.add("late");
+  expect([...it]).toEqual([...range(990, 1000), "late"]);
+});

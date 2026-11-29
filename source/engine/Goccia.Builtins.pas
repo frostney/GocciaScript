@@ -3037,16 +3037,65 @@ begin
   WriteBarrier(@ObjOf(M)^.Hdr, MkPtr(Ix));
 end;
 
-{ more holes than live entries in a list long enough to matter, and no iterator part-way through it (the map's Native
-  counts the ones not done: a position in the list must keep its meaning for them): the live entries move down
-  over the holes and the index is built again, so a map that keeps adding and deleting does not grow without
-  bound (an iterator left unfinished keeps the holes, as before) }
+{ E, a list New replaced, made the record its iterators follow (Goccia.VM MEL_FORWARD, MapListFollow): New, then
+  the numbers of E's holes, which New dropped (none when New kept them all) }
+procedure MapListForward(E, New: PValueArray; DroppedHoles: Boolean);
+var I, K, N: Integer;
+begin
+  N := Integer(E^.Len) div 2;
+  K := 0;
+  { entry I's number goes at most to Data[I + 1], past the key at Data[2 * I] it was just told from }
+  if DroppedHoles then
+    for I := 0 to N - 1 do
+      if E^.Data[I * 2] = VHole then
+      begin
+        E^.Data[K + 1] := MkInt(I);
+        Inc(K);
+      end;
+  for I := K + 1 to Integer(E^.Len) - 1 do E^.Data[I] := VUndefined;
+  E^.Data[0] := MkPtr(New);
+  WriteBarrier(@E^.Hdr, MkPtr(New));
+  E^.Len := K + 1;
+  E^.Hdr.Extra := MEL_FORWARD;
+  { E's iterators go on in New before they step again: New is replaced the same way, so the chain reaches the list
+    the map has }
+  New^.Hdr.Extra := New^.Hdr.Extra or MEL_ITERATED;
+end;
+
+{ more holes than live entries in a list long enough to matter, and no forEach part-way through it (the map's Native
+  counts those: a forEach holds a data index): the live entries move down over the holes and the index is built
+  again, so a map that keeps adding and deleting does not grow without bound. A list an iterator may be in
+  (MEL_ITERATED) keeps its place for it: the live entries go to a new list, and the old one becomes the record that
+  takes the iterator's position there (MapListForward), so an iterator left unfinished never stops the compaction }
 procedure MapCompactIfIdle(M: TValue);
-var E: PValueArray; I, J, N: Integer;
+var E, NE: PValueArray; I, J, N: Integer;
 begin
   E := MapEntries(M);
   N := Integer(E^.Len) div 2;
   if (N < 64) or (N - MapCount(M) <= MapCount(M)) or (PtrUInt(ObjOf(M)^.Native) <> 0) then Exit;
+  if (E^.Hdr.Extra and MEL_ITERATED) <> 0 then
+  begin
+    PushRoot(M);
+    NE := NewValueArray(E^.Cap);
+    M := RootAt(TempTop - 1);
+    PopRoots(1);
+    E := MapEntries(M);
+    J := 0;
+    for I := 0 to N - 1 do
+      if E^.Data[I * 2] <> VHole then
+      begin
+        NE^.Data[J * 2] := E^.Data[I * 2];
+        NE^.Data[J * 2 + 1] := E^.Data[I * 2 + 1];
+        Inc(J);
+      end;
+    NE^.Len := J * 2;
+    if (NE^.Hdr.Flags and cfOld) <> 0 then Remember(@NE^.Hdr);
+    MapListForward(E, NE, True);
+    ObjOf(M)^.Aux1 := MkPtr(NE);
+    WriteBarrier(@ObjOf(M)^.Hdr, MkPtr(NE));
+    MapRebuild(M, J);
+    Exit;
+  end;
   J := 0;
   for I := 0 to N - 1 do
     if E^.Data[I * 2] <> VHole then
@@ -3107,6 +3156,8 @@ begin
     ObjOf(M)^.Aux1 := MkPtr(NE);
     WriteBarrier(@ObjOf(M)^.Hdr, MkPtr(NE));
     if (NE^.Hdr.Flags and cfOld) <> 0 then Remember(@NE^.Hdr);
+    { the entries keep their places: an iterator in the old list goes on at the same index in the new one }
+    if (E^.Hdr.Extra and MEL_ITERATED) <> 0 then MapListForward(E, NE, False);
   end;
   { room in the index for one more entry, current for this GC epoch }
   Ix := MapIndex(RootAt(TempTop - 3));
@@ -3360,19 +3411,22 @@ threadvar
 
 { 24.1.5.1 CreateMapIterator / 24.2.6.1 CreateSetIterator: a live position in the entry list, which deletions
   leave holes in and additions append to (okIterator, OFlags 5 keys, 6 values, 7 entries; a Set's values 8,
-  entries 9) }
+  entries 9). Aux1 is the map, Aux2 the entry list the iterator is in and Native its data index there: a list the
+  map replaces takes it on to the next (Goccia.VM MapListFollow) }
 function MapIterKind(Args: TArgs; Kind: Integer; var Res: TValue): Boolean;
-var O: PObj; IsSet: Boolean;
+var O: PObj; IsSet: Boolean; E: PValueArray;
 begin
   if not MapLikeThis(Args) then Exit(False);
   IsSet := ObjOf(Args[0])^.OKind = okSet;
   if IsSet then O := NewObject(RootShapeFor(SetIterProto), 0, okIterator)
   else O := NewObject(RootShapeFor(MapIterProto), 0, okIterator);
   O^.Aux1 := Args[0];
-  O^.Aux2 := MkInt(0);
-  { the map's clear count as the iterator last saw it, and one more iterator the map must not compact under }
+  E := MapEntries(Args[0]);
+  O^.Aux2 := MkPtr(E);
+  E^.Hdr.Extra := E^.Hdr.Extra or MEL_ITERATED;
+  O^.Native := nil;
+  { the map's clear count as the iterator last saw it }
   O^.Pad := ObjOf(Args[0])^.Pad;
-  ObjOf(Args[0])^.Native := Pointer(PtrUInt(ObjOf(Args[0])^.Native) + 1);
   if IsSet then begin if Kind = 2 then O^.OFlags := 9 else O^.OFlags := 8; end
   else O^.OFlags := 5 + Kind;
   Res := MkPtr(O);
