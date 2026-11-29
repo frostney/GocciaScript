@@ -76,9 +76,9 @@ const
   okRegExp = 17;
   { 29: Goccia.RegExpV's RegExp String Iterator (okRegExpStrIter) }
   ofBigLen = 32;    { an array whose length is past its dense elements (see ArrayLength) }
-  { the OFlags bits an object of any kind can be given: not extensible (8), which [[PreventExtensions]] sets, and
-    ofElemGuard (64, Goccia.ObjModel), which an object with elements gets (an index property gives an ordinary
-    object elements; a typed array, which never has any, keeps its kind there). An object kind that keeps a code of its
+  { the OFlags bits the object model sets whatever an object's kind: not extensible (8), which [[PreventExtensions]]
+    sets, and ofElemGuard (64, Goccia.ObjModel), which an object with elements gets (only arrays and arguments objects
+    have any; a typed array keeps its kind there). An object kind that keeps a code of its
     own in OFlags (an iterator's kind, a generator's state) uses the other bits: it writes the code with these kept
     (SetKindFlags) and reads it with these masked (KindFlags). A fast path may compare OFlags with a code itself: an
     object with either bit set then takes the slow path }
