@@ -504,15 +504,10 @@
       if (m !== undefined) method = StringPrototypeToUpperCase(String(m));
       const h = init.headers;
       if (h !== undefined && h !== null) {
-        if (isObject(h) && brandHeaders(h)) { const l = headersList(h); for (let i = 0; i < l.length; i++) append(headers, [l[i][0], l[i][1]]); }
-        else if (isObject(h)) {
-          const keys = ownKeys(h);
-          for (let i = 0; i < keys.length; i++) {
-            const k = keys[i];
-            if (typeof k !== 'string') continue;
-            append(headers, [StringPrototypeToLowerCase(k), String(h[k])]);
-          }
-        }
+        // HeadersInit (WHATWG Fetch, a Request's headers): a Headers object as it is, anything else filled as new
+        // Headers(init) fills it: a sequence of name/value pairs, or a record of its own enumerable string keys
+        const l = headersList(isObject(h) && brandHeaders(h) ? h : new Headers(h));
+        for (let i = 0; i < l.length; i++) append(headers, [l[i][0], l[i][1]]);
       }
       const r = init.redirect;
       if (r !== undefined) {

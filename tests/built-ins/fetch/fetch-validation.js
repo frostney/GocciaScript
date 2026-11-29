@@ -87,4 +87,31 @@ describe("fetch", () => {
     p.catch(() => {});
     expect(typeof p.then).toBe("function");
   });
+  test("accepts headers as a sequence of name/value pairs", () => {
+    const p = fetch("http://0.0.0.0:1/", { headers: [["X-One", "1"], ["x-two", "2"]] });
+    p.catch(() => {});
+    expect(typeof p.then).toBe("function");
+  });
+
+  test("throws TypeError for a header pair that is not two items", () => {
+    expect(() => fetch("http://0.0.0.0:1/", { headers: [["X-One"]] })).toThrow(TypeError);
+    expect(() => fetch("http://0.0.0.0:1/", { headers: [["X-One", "1", "2"]] })).toThrow(TypeError);
+  });
+
+  test("throws TypeError for an invalid header name", () => {
+    expect(() => fetch("http://0.0.0.0:1/", { headers: { "bad name": "1" } })).toThrow(TypeError);
+    expect(() => fetch("http://0.0.0.0:1/", { headers: [["bad name", "1"]] })).toThrow(TypeError);
+  });
+
+  test("throws TypeError for headers that are neither a sequence nor a record", () => {
+    expect(() => fetch("http://0.0.0.0:1/", { headers: "X-One: 1" })).toThrow(TypeError);
+  });
+
+  test("reads a record's own enumerable keys only", () => {
+    const init = { "X-One": "1" };
+    Object.defineProperty(init, "X-Hidden", { get() { throw new Error("read a non-enumerable key"); }, enumerable: false });
+    const p = fetch("http://0.0.0.0:1/", { headers: init });
+    p.catch(() => {});
+    expect(typeof p.then).toBe("function");
+  });
 });
