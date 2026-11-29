@@ -2173,6 +2173,21 @@ console.log("--max-memory (Blob bytes are charged and given back)...");
   }
 }
 
+// The largest buffer that fits under the limit, to 16 KiB, as `lo`. Each try runs in a call of its own, so the
+// buffer that fit is unreachable once the call returns. Made in the loop itself, it stays in the loop's register
+// until the next try, and when the room it leaves is smaller than what the loop allocates next, the collection that
+// allocation runs cannot free it: the refusal then arrives at the loop's next back edge, outside the try. How close
+// the last buffer that fits comes to the limit varies from run to run with the address layout.
+const ROOM_PROBE = `
+const fits = (bytes) => { try { new ArrayBuffer(bytes); return true; } catch { return false; } };
+let lo = 0;
+let hi = Goccia.gc.maxBytes;
+for (const _ of Array.from({ length: 40 })) {
+  if (hi - lo <= 16 * 1024) break;
+  const mid = Math.floor((lo + hi) / 2);
+  if (fits(mid)) lo = mid; else hi = mid;
+}`;
+
 console.log("--max-memory (compiled RegExp storage shares the allocation budget)...");
 {
   const dir = mkdtemp("goccia-regexp-budget-");
@@ -2186,18 +2201,13 @@ console.log("--max-memory (compiled RegExp storage shares the allocation budget)
     const path = join(dir, "regexp.js");
     // The room left with no compiled RegExp, measured: the largest buffer that
     // fits, to 16 KiB. The engine's own keys and shapes count against the
-    // limit beside bytesAllocated, so it is not read from that.
+    // limit beside bytesAllocated, so it is not read from that. Each buffer is
+    // made in a call of its own (ROOM_PROBE), so it is garbage once it fits.
     writeFileSync(path, `
 const pattern = ${JSON.stringify(pattern)};
 if (!(${expressions.control})) throw new Error('expected a match');
 Goccia.gc();
-let lo = 0;
-let hi = Goccia.gc.maxBytes;
-for (const _ of Array.from({ length: 40 })) {
-  if (hi - lo <= 16 * 1024) break;
-  const mid = Math.floor((lo + hi) / 2);
-  try { new ArrayBuffer(mid); lo = mid; } catch { hi = mid; }
-}
+${ROOM_PROBE}
 console.log('fits', lo);
 `);
     const control = Bun.spawnSync([RUNNER, "--max-memory=16MiB", "--timeout=10000", path], { stdout: "pipe", stderr: "pipe" });
@@ -2236,13 +2246,7 @@ console.log('buffer allocated', re.source.length);
     const limits: Record<string, string> = { compile: "4MiB", "compile literal": "2MiB", match: "4MiB" };
     for (const [name, operation] of Object.entries(operations)) {
       writeFileSync(path, `
-let lo = 0;
-let hi = Goccia.gc.maxBytes;
-for (const _ of Array.from({ length: 40 })) {
-  if (hi - lo <= 16 * 1024) break;
-  const mid = Math.floor((lo + hi) / 2);
-  try { new ArrayBuffer(mid); lo = mid; } catch { hi = mid; }
-}
+${ROOM_PROBE}
 const padding = new ArrayBuffer(Math.max(lo - 1024 * 1024, 0));
 ${operation}
 console.log(padding.byteLength);
