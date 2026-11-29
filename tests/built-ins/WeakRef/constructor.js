@@ -43,9 +43,14 @@ const recordingNewTarget = (log) =>
     },
   });
 
-test("WeakRef rejects its target before it reads new.target.prototype", () => {
+test("WeakRef rejects a primitive target before it reads new.target.prototype", () => {
   const log = [];
   expect(() => Reflect.construct(WeakRef, [1], recordingNewTarget(log))).toThrow(TypeError);
+  expect(log).toEqual([]);
+});
+
+test("WeakRef rejects a registered symbol before it reads new.target.prototype", () => {
+  const log = [];
   expect(() => Reflect.construct(WeakRef, [Symbol.for("registered")], recordingNewTarget(log))).toThrow(TypeError);
   expect(log).toEqual([]);
 });
