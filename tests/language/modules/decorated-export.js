@@ -1,7 +1,8 @@
 /*---
 description: >
-  A class's decorators may come before or after `export` and `export default`,
-  but not on both sides (proposal-decorators, ExportDeclaration)
+  A class's decorators may come before or after `export` and `export default`
+  (proposal-decorators, ExportDeclaration); scripts/test-cli-parser.ts covers
+  the early errors
 features: [modules, decorators]
 ---*/
 
@@ -62,15 +63,5 @@ describe("decorators and export", () => {
     expect(beforeDefaultNames).toEqual(["BeforeDefault"]);
     expect(BeforeDefault.replaced).toBe(true);
     expect(localBeforeDefault()).toBe(BeforeDefault);
-  });
-
-  test("decorators on both sides of export are a SyntaxError", async () => {
-    await expect(import("../../../fixtures/modules/decorators-both-sides-of-export.js")).rejects.toThrow(SyntaxError);
-    await expect(import("../../../fixtures/modules/decorators-both-sides-of-export-default.js")).rejects.toThrow(SyntaxError);
-  });
-
-  test("decorators before export apply only to a class declaration", async () => {
-    await expect(import("../../../fixtures/modules/decorators-before-export-variable.js")).rejects.toThrow(SyntaxError);
-    await expect(import("../../../fixtures/modules/decorators-before-export-default-expression.js")).rejects.toThrow(SyntaxError);
   });
 });
