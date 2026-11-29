@@ -1072,9 +1072,11 @@ const
     TA_C9, TA_C10, TA_C11);
 var I: Integer; F, AP, Tmp: TValue;
   procedure Def(Target: TValue; const Name: UnicodeString; Fn: TNativeFn; Len: Integer);
+  var Fun: TValue;
   begin
     PushRoot(Target);
-    DefineOwn(RootAt(TempTop - 1), AtomOf(Name), NewNativeFunction(Fn, Name, Len), pfHidden);
+    Fun := NewNativeFunction(Fn, Name, Len);
+    DefineOwn(RootAt(TempTop - 1), AtomOf(Name), Fun, pfHidden);
     PopRoots(1);
   end;
   procedure Getter(Target: TValue; const Name: UnicodeString; Fn: TNativeFn);
