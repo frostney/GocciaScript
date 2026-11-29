@@ -4,6 +4,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
+const { makeOwnedTempDir } = require('./lib/owned-temp-dir.js');
 const {
   DEFAULT_ENGINE_ORDER,
   buildGeomeanRatios,
@@ -346,7 +347,11 @@ function main(argv = process.argv.slice(2)) {
   if (targets.length === 0) throw new Error('No targets selected. Use --benchmark or --list.');
   const engines = resolveEngines(options);
   const metadata = collectMetadata(options, manifest, engines);
-  const temporaryDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'goccia-jetstream-'));
+  // Removed when the driver ends, a signal included, unless --keep-temp
+  // (scripts/lib/owned-temp-dir.js).
+  const temporary = makeOwnedTempDir('goccia-jetstream-', { keep: options.keepTemp });
+  const temporaryDirectory = temporary.dir;
+  if (options.keepTemp) console.error(`keeping generated files in ${temporaryDirectory}`);
   const targetReports = [];
   try {
     for (const target of targets) {
@@ -395,7 +400,7 @@ function main(argv = process.argv.slice(2)) {
       targetReports.push(buildTargetReport(target, samples, generatedBundle));
     }
   } finally {
-    if (!options.keepTemp) fs.rmSync(temporaryDirectory, { recursive: true, force: true });
+    if (!options.keepTemp) temporary.release();
   }
   const report = buildReport(metadata, targetReports);
   if (options.output) writeReport(options.output, report);

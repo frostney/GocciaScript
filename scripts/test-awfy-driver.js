@@ -46,6 +46,12 @@ const {
   targetSpecs,
   validateReport,
 } = require('./awfy-ci-report.js');
+const {
+  OWNER_FILE,
+  cleanStaleOwnedTempDirs,
+  makeOwnedTempDir,
+  ownerEnded,
+} = require('./lib/owned-temp-dir.js');
 
 let passed = 0;
 
@@ -554,7 +560,8 @@ console.log('awfy-driver: hardware counters...');
   assertThrows(() => parseArgs(['--measured-iterations', '0']), '--measured-iterations rejects zero');
   assertThrows(() => parseArgs(['--engine-order', 'random']), '--engine-order rejects an unknown mode');
 
-  const copyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'goccia-awfy-copies-'));
+  const copies = makeOwnedTempDir('goccia-awfy-copies-');
+  const copyDir = copies.dir;
   try {
     const binary = path.join(copyDir, 'runner');
     fs.writeFileSync(binary, 'binary bytes');
@@ -570,7 +577,7 @@ console.log('awfy-driver: hardware counters...');
     assert(!fs.existsSync(first) && !fs.existsSync(second), 'a finished target releases its copies');
     assertEqual(engines[0].sampleCommand, null, 'after release the engine runs its own binary');
   } finally {
-    fs.rmSync(copyDir, { recursive: true, force: true });
+    copies.release();
   }
 }
 
@@ -597,7 +604,8 @@ console.log('awfy-driver: counted samples through a stand-in perf...');
   const ciOptions = parseCiReportArgs(['--awfy-dir', 'x', '--counters']);
   assertEqual(ciOptions.counters, true, 'awfy-ci-report takes --counters');
 
-  const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'goccia-awfy-perf-'));
+  const sandboxDir = makeOwnedTempDir('goccia-awfy-perf-');
+  const sandbox = sandboxDir.dir;
   try {
     // A stand-in perf: it writes fixed counts to its -o file, then runs the
     // command after `--`, so the whole path from probe to report is exercised.
@@ -652,7 +660,7 @@ console.log('awfy-driver: counted samples through a stand-in perf...');
       assert(proc.status === 0 || proc.status === 1, 'driver run outside Linux ends');
     }
   } finally {
-    fs.rmSync(sandbox, { recursive: true, force: true });
+    sandboxDir.release();
   }
 }
 
@@ -979,6 +987,96 @@ console.log('cross-engine-report: the JavaScriptCore version from its package...
   } finally {
     process.env.PATH = savedPath;
     fs.rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
+console.log('awfy-driver: temp dirs are owned, removed on a signal, and cleaned by marker...');
+{
+  const ownerScript = path.join(__dirname, 'lib', 'owned-temp-dir.js');
+  // Every directory below lives in a root of its own, through TMPDIR, so the
+  // checks never see another run's directories.
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'owned-temp-dir-test-'));
+  const savedTmpdir = process.env.TMPDIR;
+  try {
+    process.env.TMPDIR = root;
+    const own = makeOwnedTempDir('goccia-awfy-');
+    const marker = JSON.parse(fs.readFileSync(path.join(own.dir, OWNER_FILE), 'utf8'));
+    assertEqual(marker.pid, process.pid, 'the marker names the process that made the directory');
+    assertEqual(marker.host, os.hostname(), 'the marker names the host');
+    assertEqual(marker.kept, false, 'a directory made to be removed says so');
+    assertEqual(path.dirname(own.dir), root, 'the directory is made under os.tmpdir()');
+    own.release();
+    assert(!fs.existsSync(own.dir), 'release() removes the directory');
+
+    const ended = { host: 'h', pid: 10, startTicks: '500', bootId: 'b' };
+    const probe = (overrides) => ({ host: 'h', currentBootId: 'b', exists: () => true, startTicks: () => '500', ...overrides });
+    assertEqual(ownerEnded(ended, probe({})), false, 'a running owner has not ended');
+    assertEqual(ownerEnded(ended, probe({ exists: () => false })), true, 'an owner whose pid is gone has ended');
+    assertEqual(ownerEnded(ended, probe({ startTicks: () => '900' })), true, 'a later process with the owner\'s pid is not the owner');
+    assertEqual(ownerEnded(ended, probe({ currentBootId: 'c' })), true, 'an owner from an earlier boot has ended');
+    assertEqual(ownerEnded(ended, probe({ host: 'other', exists: () => false })), false, 'an owner on another host is never judged ended');
+
+    if (process.platform !== 'win32') {
+      // A child that makes its directory, prints it, and then waits: in the
+      // event loop, or inside a synchronous child process as a sample does.
+      const childSource = (wait) => [
+        `const { makeOwnedTempDir } = require(${JSON.stringify(ownerScript)});`,
+        `const dir = makeOwnedTempDir('goccia-awfy-', { keep: process.argv[2] === 'keep' }).dir;`,
+        `require('fs').writeFileSync(process.argv[3], dir);`,
+        wait,
+      ].join('\n');
+      const runChild = (wait, signal, mode = 'remove') => {
+        const ready = path.join(root, `ready-${signal}-${mode}-${wait.length}`);
+        const script = path.join(root, `child-${signal}-${mode}-${wait.length}.js`);
+        fs.writeFileSync(script, childSource(wait));
+        const result = spawnSync('/bin/sh', ['-c', [
+          `'${process.execPath}' '${script}' ${mode} '${ready}' &`,
+          'child=$!',
+          `while [ ! -s '${ready}' ]; do sleep 0.05; done`,
+          `kill -${signal} $child`,
+          'wait $child',
+          'echo "status $?"',
+        ].join('\n')], { encoding: 'utf8', env: { ...process.env, TMPDIR: root }, timeout: 30000 });
+        return { dir: fs.readFileSync(ready, 'utf8'), stdout: result.stdout };
+      };
+      for (const signal of ['TERM', 'INT', 'HUP']) {
+        const { dir, stdout } = runChild('setInterval(() => {}, 1000);', signal);
+        assert(!fs.existsSync(dir), `SIG${signal} removes the directory (${stdout.trim()})`);
+        assert(stdout.includes(`status ${128 + os.constants.signals[`SIG${signal}`]}`),
+          `the driver still ends by SIG${signal}: ${stdout.trim()}`);
+      }
+      const blocked = runChild("require('child_process').spawnSync('sleep', ['1']);setInterval(() => {}, 1000);", 'TERM');
+      assert(!fs.existsSync(blocked.dir), 'SIGTERM during a synchronous sample removes the directory once the sample ends');
+
+      // SIGKILL leaves the directory, and its marker shows it stale.
+      const killed = runChild('setInterval(() => {}, 1000);', 'KILL');
+      const kept = runChild('setInterval(() => {}, 1000);', 'KILL', 'keep');
+      assert(fs.existsSync(killed.dir) && fs.existsSync(kept.dir), 'SIGKILL leaves the directory behind');
+      const live = makeOwnedTempDir('goccia-awfy-');
+      const unmarked = fs.mkdtempSync(path.join(root, 'goccia-awfy-'));
+      const dry = cleanStaleOwnedTempDirs({ root, dryRun: true });
+      assertEqual(dry.removed.map((entry) => entry.dir).join(), killed.dir, 'a dry run names only the stale directory');
+      assert(fs.existsSync(killed.dir), 'a dry run removes nothing');
+      const cleaned = cleanStaleOwnedTempDirs({ root });
+      assertEqual(cleaned.removed.map((entry) => entry.dir).join(), killed.dir, 'only the directory of an ended owner is removed');
+      assert(!fs.existsSync(killed.dir), 'the stale directory is gone');
+      assert(fs.existsSync(live.dir), 'a live run\'s directory with the same prefix stays');
+      assert(fs.existsSync(kept.dir), 'a directory kept on request stays');
+      assertEqual(cleaned.unmarked.join(), unmarked, 'a directory without a marker is listed');
+      assert(fs.existsSync(unmarked), 'and left alone');
+      assertEqual(cleanStaleOwnedTempDirs({ root, includeKept: true }).removed.map((entry) => entry.dir).join(), kept.dir,
+        '--include-kept also removes a kept directory of an ended owner');
+      live.release();
+
+      const cli = spawnSync(process.execPath, [ownerScript, '--clean-stale', '--dry-run'], { encoding: 'utf8', env: { ...process.env, TMPDIR: root } });
+      assertEqual(cli.status, 0, `the cleanup command runs: ${cli.stderr}`);
+      assert(cli.stdout.includes(`left ${unmarked} (no owner marker`), 'the cleanup command reports what it leaves');
+      assertEqual(spawnSync(process.execPath, [ownerScript], { encoding: 'utf8' }).status, 2, 'the cleanup command needs --clean-stale');
+    }
+  } finally {
+    if (savedTmpdir === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = savedTmpdir;
+    fs.rmSync(root, { recursive: true, force: true });
   }
 }
 
