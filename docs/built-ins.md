@@ -1011,7 +1011,9 @@ A Blob's bytes live on the engine's heap and count against `--max-memory`: a Blo
 
 Implements the [WHATWG URL Standard](https://developer.mozilla.org/en-US/docs/Web/API/URL). See [MDN URL reference](https://developer.mozilla.org/en-US/docs/Web/API/URL) for the full API. A path, query, fragment, userinfo, opaque path and non-special host are percent-encoded as UTF-8 (a surrogate pair is one code point, a lone surrogate is U+FFFD); `URLSearchParams` encodes and decodes names and values as UTF-8 too.
 
-**GocciaScript differences:** Host parsing is simplified. A special-scheme domain is percent-decoded and lowercased, but there is no IDNA or Punycode processing (a non-ASCII domain stays as written, where the standard gives its `xn--` form), and IPv4 and IPv6 addresses are kept as written rather than canonicalised.
+A special-scheme host is parsed as the standard's host parser does: percent-decoded, refused when it holds a forbidden domain code point (a C0 control, space, `#`, `%`, `/`, `:`, `<`, `>`, `?`, `@`, `[`, `\`, `]`, `^`, `|` or DEL), and read as an IPv4 address when its last label is a number, so `http://0x7f.1/` is `http://127.0.0.1/`. An IPv6 address, in any scheme, is serialized in its compressed form (`http://[0:0::1]/` is `http://[::1]/`).
+
+**GocciaScript differences:** A special-scheme domain with a non-ASCII code point has no IDNA (UTS #46) processing: its ASCII letters are lowercased and the rest stays as written, where the standard gives its `xn--` form.
 
 ### URLSearchParams
 

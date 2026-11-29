@@ -2049,6 +2049,13 @@ begin
 end;
 
 procedure THTTPClientTests.TestNormalizesRequestURL;
+const
+  TWICE_INPUTS: array[0..7] of string = ('http://a%2541/x',
+    'http://EX%2541MPLE.test/', 'http://a%252e/', 'http://xn--a%2525/',
+    'http://ex%41mple.test/', 'http://0x7f.1/a', 'http://[0:0::1]/',
+    'HTTP://Example.COM/a/./b');
+var
+  I: Integer;
 begin
   Expect<string>(NormalizeHTTPRequestURL('HTTP://Example.COM/a/./b/../c?x=1#f'))
     .ToBe('http://example.com/a/c?x=1');
@@ -2070,6 +2077,27 @@ begin
   // U+012F has the low byte of '/', and is still part of the host.
   Expect<string>(NormalizeHTTPRequestURL('http://h' + WideChar($012F) +
     'x/a/./b')).ToBe('http://h' + WideChar($012F) + 'x/a/./b');
+  // An IPv4 or IPv6 host is serialized as the URL Standard serializes it.
+  Expect<string>(NormalizeHTTPRequestURL('http://0x7f.1/a'))
+    .ToBe('http://127.0.0.1/a');
+  Expect<string>(NormalizeHTTPRequestURL('http://[0:0::1]:8080/a'))
+    .ToBe('http://[::1]:8080/a');
+  // A host the parser refuses, such as one that percent-decodes to a
+  // forbidden domain code point, stays as given.
+  Expect<string>(NormalizeHTTPRequestURL('http://a%2541/x'))
+    .ToBe('http://a%2541/x');
+  Expect<string>(NormalizeHTTPRequestURL('http://EX%2541MPLE.test/'))
+    .ToBe('http://EX%2541MPLE.test/');
+  Expect<string>(NormalizeHTTPRequestURL('http://a%252e/'))
+    .ToBe('http://a%252e/');
+  Expect<string>(NormalizeHTTPRequestURL('http://xn--a%2525/'))
+    .ToBe('http://xn--a%2525/');
+  // So normalizing a second time changes nothing.
+  for I := Low(TWICE_INPUTS) to High(TWICE_INPUTS) do
+    Expect<string>(NormalizeHTTPRequestURL(NormalizeHTTPRequestURL(
+      TWICE_INPUTS[I]))).ToBe(NormalizeHTTPRequestURL(TWICE_INPUTS[I]));
+  Expect<string>(NormalizeHTTPRequestURL('http://ex%41mple.test/'))
+    .ToBe('http://example.test/');
 end;
 
 procedure THTTPClientTests.TestHostRefusals;
