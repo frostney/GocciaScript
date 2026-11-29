@@ -1,8 +1,10 @@
 /*---
 description: >
   Built-in iterators, generators and async generators are ordinary extensible
-  objects (ES2026 §27.1.2.1 CreateIteratorFromClosure, §27.5.3.1
-  GeneratorStart, §27.6.3.2 AsyncGeneratorStart). Object.preventExtensions,
+  objects (ES2026 §27.5.3.8 CreateIteratorFromClosure makes the built-in
+  iterators with OrdinaryObjectCreate, §15.5.2 EvaluateGeneratorBody and
+  §15.6.2 EvaluateAsyncGeneratorBody make generators with
+  OrdinaryCreateFromConstructor). Object.preventExtensions,
   Object.seal and Object.freeze make them non-extensible and leave them
   iterable, through next, for...of and spread, and they stay non-extensible
   while they run.
