@@ -197,3 +197,139 @@ test("RegExp string iterator prototype inherits from Iterator.prototype", () => 
   expect(tagDescriptor.enumerable).toBe(false);
   expect(tagDescriptor.configurable).toBe(true);
 });
+
+test("matchAll starts the matcher at the regex's lastIndex and leaves the regex as it was", () => {
+  const regex = /a/g;
+  regex.lastIndex = 2;
+  expect([..."aaaa".matchAll(regex)].map((match) => match.index)).toEqual([2, 3]);
+  expect(regex.lastIndex).toBe(2);
+  regex.lastIndex = -3;
+  expect([..."aaaa".matchAll(regex)].map((match) => match.index)).toEqual([0, 1, 2, 3]);
+  expect(regex.lastIndex).toBe(-3);
+});
+
+test("matchAll constructs the matcher through a patched Symbol.species", () => {
+  const descriptor = Object.getOwnPropertyDescriptor(RegExp, Symbol.species);
+  const made = [];
+  class Species extends RegExp {
+    constructor(source, flags) {
+      super(source, flags);
+      made.push(flags);
+    }
+  }
+  Object.defineProperty(RegExp, Symbol.species, { get: () => Species, configurable: true });
+  let matches;
+  try {
+    matches = [..."a1a2".matchAll(/a(\d)/g)].map((match) => match[1]);
+  } finally {
+    Object.defineProperty(RegExp, Symbol.species, descriptor);
+  }
+  expect(matches).toEqual(["1", "2"]);
+  expect(made).toEqual(["g"]);
+});
+
+test("matchAll reads a patched flags getter and Symbol.matchAll", () => {
+  const flags = Object.getOwnPropertyDescriptor(RegExp.prototype, "flags");
+  const reads = [];
+  Object.defineProperty(RegExp.prototype, "flags", {
+    get() {
+      reads.push("flags");
+      return flags.get.call(this);
+    },
+    configurable: true,
+  });
+  let matches;
+  try {
+    matches = [..."abab".matchAll(/b/g)].map((match) => match.index);
+  } finally {
+    Object.defineProperty(RegExp.prototype, "flags", flags);
+  }
+  expect(matches).toEqual([1, 3]);
+  expect(reads).toEqual(["flags", "flags"]);
+
+  const original = RegExp.prototype[Symbol.matchAll];
+  RegExp.prototype[Symbol.matchAll] = {
+    [Symbol.matchAll](string) {
+      return ["patched", string];
+    },
+  }[Symbol.matchAll];
+  let result;
+  try {
+    result = "abc".matchAll(/b/g);
+  } finally {
+    RegExp.prototype[Symbol.matchAll] = original;
+  }
+  expect(result).toEqual(["patched", "abc"]);
+});
+
+test("matchAll with a primitive pattern reads a patched Symbol.matchAll", () => {
+  const original = RegExp.prototype[Symbol.matchAll];
+  const seen = [];
+  RegExp.prototype[Symbol.matchAll] = {
+    [Symbol.matchAll](string) {
+      seen.push([this.source, this.flags, string]);
+      return original.call(this, string);
+    },
+  }[Symbol.matchAll];
+  let matches;
+  try {
+    matches = [..."a.b.c".matchAll(".")].map((match) => match.index);
+  } finally {
+    RegExp.prototype[Symbol.matchAll] = original;
+  }
+  expect(matches).toEqual([0, 1, 2, 3, 4]);
+  expect(seen).toEqual([[".", "g", "a.b.c"]]);
+});
+
+test("matchAll throws a TypeError for a Symbol pattern and a SyntaxError for an invalid one", () => {
+  expect(() => "a".matchAll(Symbol("x"))).toThrow(TypeError);
+  expect(() => "a".matchAll("(")).toThrow(SyntaxError);
+});
+
+test("matchAll empty matches advance by code point under the u and v flags", () => {
+  const subject = "\u{1F600}a";
+  expect([...subject.matchAll(/(?:)/g)].map((match) => match.index)).toEqual([0, 1, 2, 3]);
+  expect([...subject.matchAll(/(?:)/gu)].map((match) => match.index)).toEqual([0, 2, 3]);
+  expect([...subject.matchAll(/(?:)/gv)].map((match) => match.index)).toEqual([0, 2, 3]);
+});
+
+test("matchAll iteration updates the legacy RegExp statics", () => {
+  const iterator = "x1y2".matchAll(/[a-z](\d)/g);
+  iterator.next();
+  expect(RegExp.$1).toBe("1");
+  iterator.next();
+  expect(RegExp.$1).toBe("2");
+  expect(RegExp.lastMatch).toBe("y2");
+});
+
+test("a finished RegExp String Iterator stays done", () => {
+  const regex = /a/g;
+  const iterator = "a".matchAll(regex);
+  expect(iterator.next().value[0]).toBe("a");
+  expect(iterator.next()).toEqual({ value: undefined, done: true });
+  expect(iterator.next()).toEqual({ value: undefined, done: true });
+});
+
+test("%RegExpStringIteratorPrototype%.next checks its receiver", () => {
+  const next = Object.getPrototypeOf("a".matchAll(/a/g)).next;
+  expect(next.name).toBe("next");
+  expect(next.length).toBe(0);
+  expect(() => new next()).toThrow(TypeError);
+  for (const receiver of [undefined, null, 1, "a", {}, [][Symbol.iterator](), Object.create(Object.getPrototypeOf("a".matchAll(/a/g)))]) {
+    expect(() => next.call(receiver)).toThrow(TypeError);
+  }
+  const other = "bb".matchAll(/b/g);
+  expect(next.call(other).value.index).toBe(0);
+});
+
+test("a RegExp String Iterator is an ordinary extensible object", () => {
+  const iterator = "a".matchAll(/a/g);
+  expect(Object.isExtensible(iterator)).toBe(true);
+  expect(Reflect.ownKeys(iterator)).toEqual([]);
+  iterator.extra = 1;
+  expect(iterator.extra).toBe(1);
+  Object.preventExtensions(iterator);
+  expect(Object.isExtensible(iterator)).toBe(false);
+  expect(iterator.next().value[0]).toBe("a");
+  expect(Object.prototype.toString.call(iterator)).toBe("[object RegExp String Iterator]");
+});

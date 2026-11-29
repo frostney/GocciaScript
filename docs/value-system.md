@@ -117,6 +117,7 @@ An object is a `TObj`:
 | `okModuleNS` | `Goccia.Core` | module namespace: `Aux1` the sorted export cells |
 | `okTypedArray`, `okArrayBuffer`, `okDataView` | `Goccia.Typed` | see [Binary Data](#binary-data) |
 | `okRegExp` | `Goccia.RegExpV` | a RegExp |
+| `okRegExpStrIter` | `Goccia.RegExpV` | a RegExp String Iterator: `Aux1` the matcher, `Aux2` the string, `Pad` the global, unicode and done flags |
 | `okDate` | `Goccia.Date` | `Aux1` the time value |
 | `okPromise` | `Goccia.Promise` | `Aux1` the result, `Aux2` the reactions, `Pad` the state |
 | `okAsyncGen` | `Goccia.VM` | an async generator object |

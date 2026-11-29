@@ -72,6 +72,7 @@ const
   { Goccia.RegExpV: Native = its compiled pattern (nil until RegExpInitialize), whose first field, an Integer, a major
     collection sets to GCMajorCount when it finds the RegExp alive: the patterns it leaves unset are freed }
   okRegExp = 17;
+  { 29: Goccia.RegExpV's RegExp String Iterator (okRegExpStrIter) }
   ofBigLen = 32;    { an array whose length is past its dense elements (see ArrayLength) }
   ArrayDenseMax = 64 * 1024 * 1024;   { the longest an array's elements grow }
 

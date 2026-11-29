@@ -373,7 +373,8 @@ threadvar
 
 const
   JSF_Construct = 0; JSF_Test = 1; JSF_Match = 2; JSF_MatchAll = 3; JSF_Replace = 4; JSF_ReplaceAll = 5;
-  JSF_Search = 6; JSF_Split = 7;
+  JSF_Search = 6; JSF_Split = 7; JSF_Exec = 8;
+  JSFCount = 9;
 
 { RegExp.prototype still holds the original value of every slot in Mask (bit I: IntactKeys[I]) }
 function ProtoIntact(Mask: Cardinal): Boolean;
@@ -403,13 +404,18 @@ const
   { the slots each operation's spec steps read: exec, the flags getter and the flag getters it reads, the
     Symbol method that String.prototype dispatches to, constructor (SpeciesConstructor) }
   MK_Exec = 1; MK_Flags = $3FE; MK_Match = 1 shl 10; MK_Replace = 1 shl 12; MK_Search = 1 shl 13;
-  MK_Split = 1 shl 14; MK_Ctor = 1 shl 15;
+  MK_MatchAll = 1 shl 11; MK_Split = 1 shl 14; MK_Ctor = 1 shl 15;
+  MaskExec = MK_Exec;
   MaskTest = MK_Exec;
   MaskMatch = MK_Exec or MK_Flags or MK_Match;
   MaskSearch = MK_Exec or MK_Search;
   MaskReplace = MK_Exec or MK_Flags or MK_Replace;
   MaskReplaceAll = MK_Exec or MK_Flags or MK_Match or MK_Replace;
   MaskSplit = MK_Exec or MK_Flags or MK_Split or MK_Ctor;
+  { String.prototype.matchAll and RegExp.prototype[@@matchAll] up to the iterator: IsRegExp (@@match), the flags,
+    GetMethod(@@matchAll), SpeciesConstructor (constructor) and the RegExp constructor's IsRegExp; the iterator's
+    next reads exec, and checks it on every step }
+  MaskMatchAll = MK_Flags or MK_Match or MK_MatchAll or MK_Ctor;
 
 { R is an unmodified RegExp: its own lastIndex an integer, its prototype RegExp.prototype as built }
 function FastRe(R: TValue; Mask: Cardinal): Boolean; inline;
@@ -798,7 +804,105 @@ begin
   if NT <> VUndefined then ConstructProtoTaken := True;
 end;
 
+{ ---- 22.2.9 RegExp String Iterator objects ---- }
+
+const
+  { this unit's object kind: Aux1 [[IteratingRegExp]], Aux2 [[IteratedString]], and in Pad [[Global]], [[Unicode]]
+    and [[Done]] (OFlags holds the flags every object has, such as not extensible) }
+  okRegExpStrIter = 29;
+  rsiGlobal = 1; rsiUnicode = 2; rsiDone = 4;
+
+threadvar
+  RSIterProto: TValue;   { %RegExpStringIteratorPrototype% }
+
+{ 22.2.9.1 CreateRegExpStringIterator }
+function NewRegExpStrIter(R, S: TValue; Global, Unicode: Boolean): TValue;
+var O: PObj;
+begin
+  PushRoot(R); PushRoot(S);
+  O := NewObject(RootShapeFor(RSIterProto), 0, okRegExpStrIter);
+  O^.Aux1 := RootAt(TempTop - 2);
+  WriteBarrier(@O^.Hdr, O^.Aux1);
+  O^.Aux2 := RootAt(TempTop - 1);
+  WriteBarrier(@O^.Hdr, O^.Aux2);
+  PopRoots(2);
+  O^.Pad := 0;
+  if Global then O^.Pad := rsiGlobal;
+  if Unicode then O^.Pad := O^.Pad or rsiUnicode;
+  Result := MkPtr(O);
+end;
+
+{ 7.4.14 CreateIteratorResultObject }
+function IterResult(V: TValue; Done: Boolean; var Res: TValue): Boolean;
+var O: PObj;
+begin
+  PushRoot(V);
+  O := NewPlainObject(ObjectProto, 2);
+  V := RootAt(TempTop - 1);
+  PopRoots(1);
+  AddProperty(O, AtomValue, V, pfDefault);
+  AddProperty(O, AtomDone, MkBool(Done), pfDefault);
+  Res := MkPtr(O);
+  Result := True;
+end;
+
+{ 22.2.9.2.1 %RegExpStringIteratorPrototype%.next ( ): RegExpExec is RegExpBuiltinExec for an unmodified RegExp
+  (its exec the intrinsic), else the prelude's. Args[0], the iterator, keeps R and S; read them from it again after
+  anything that can run code or collect }
+function RSI_Next(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+var R, M, V: TValue; Matched: Boolean; CA: array[0..1] of TValue; LI, NI: Int64; S: PStr;
+begin
+  if not IsObject(Args[0]) or (ObjOf(Args[0])^.OKind <> okRegExpStrIter) then
+    Exit(ThrowTypeError('%RegExpStringIteratorPrototype%.next called on an incompatible receiver'));
+  if (ObjOf(Args[0])^.Pad and rsiDone) <> 0 then Exit(IterResult(VUndefined, True, Res));
+  R := ObjOf(Args[0])^.Aux1;
+  if FastRe(R, MaskExec) then
+  begin
+    if not BuiltinExec(R, StrOf(ObjOf(Args[0])^.Aux2), True, M, Matched) then Exit(False);
+  end
+  else
+  begin
+    CA[0] := R;
+    CA[1] := ObjOf(Args[0])^.Aux2;
+    if not CallJS(JSF_Exec, VUndefined, @CA[0], 2, M) then Exit(False);
+  end;
+  if M = VNull then
+  begin
+    ObjOf(Args[0])^.Pad := ObjOf(Args[0])^.Pad or rsiDone;
+    Exit(IterResult(VUndefined, True, Res));
+  end;
+  if (ObjOf(Args[0])^.Pad and rsiGlobal) = 0 then
+  begin
+    ObjOf(Args[0])^.Pad := ObjOf(Args[0])^.Pad or rsiDone;
+    Exit(IterResult(M, False, Res));
+  end;
+  { ToString(Get(match, "0")): RegExpBuiltinExec's own array holds the matched string at index 0 }
+  PushRoot(M);
+  if not GetElemV(M, MkInt(0), V) then begin PopRoots(1); Exit(False); end;
+  if not ToStringV(V, V) then begin PopRoots(1); Exit(False); end;
+  if StrOf(V)^.Len = 0 then
+  begin
+    R := ObjOf(Args[0])^.Aux1;
+    if not GetLastIndex(R, LI) then begin PopRoots(1); Exit(False); end;
+    { AdvanceStringIndex }
+    S := StrOf(ObjOf(Args[0])^.Aux2);
+    if ((ObjOf(Args[0])^.Pad and rsiUnicode) = 0) or (LI + 1 >= S^.Len) then NI := LI + 1
+    else NI := NextIndex(S, Integer(LI), True);
+    if not SetLastIndex(ObjOf(Args[0])^.Aux1, NI) then begin PopRoots(1); Exit(False); end;
+  end;
+  M := RootAt(TempTop - 1);
+  PopRoots(1);
+  Result := IterResult(M, False, Res);
+end;
+
 { ---- the prelude's natives ---- }
+
+{ iter(R, S, global, fullUnicode): 22.2.9.1 CreateRegExpStringIterator }
+function N_Iter(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+begin
+  Res := NewRegExpStrIter(Arg(Args, Argc, 1), Arg(Args, Argc, 2), ToBool(Arg(Args, Argc, 3)), ToBool(Arg(Args, Argc, 4)));
+  Result := True;
+end;
 
 function N_Exec(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var M: Boolean;
@@ -928,10 +1032,30 @@ begin
   Result := MatchGlobal(Args, C, Res);
 end;
 
-{ 22.1.3.14 String.prototype.matchAll: the RegExp String Iterator is the prelude's }
+{ 22.1.3.14 String.prototype.matchAll. With an unmodified global RegExp, or a primitive pattern (RegExpCreate(pattern,
+  "g")), and RegExp.prototype and RegExp[@@species] as built, RegExp.prototype[@@matchAll]'s matcher is a new RegExp
+  with the same pattern and flags: it shares the compiled pattern, and takes the RegExp's lastIndex }
 function Str_MatchAll(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+var C: PCompiled; PS: UnicodeString; V: TValue; LI: Int64;
 begin
-  Result := CallJSMethod(JSF_MatchAll, Args, Argc, Res);
+  if FastStrPattern(Args, Argc, MaskMatchAll) and SpeciesIntact then
+  begin
+    if Arg(Args, Argc, 1) = VUndefined then PS := ''
+    else begin if not ToStringV(Args[1], V) then Exit(False); PS := StrToUnicode(StrOf(V)); end;
+    if not GetCompiled(PS, 'g', C) then Exit(False);
+    LI := 0;
+  end
+  else if FastStrRe(Args, Argc, MaskMatchAll) and CompiledOf(Args[1])^.Global and SpeciesIntact then
+  begin
+    C := CompiledOf(Args[1]);
+    LI := IntOf(ObjOf(Args[1])^.Slots[0]);
+    if LI < 0 then LI := 0;
+  end
+  else Exit(CallJSMethod(JSF_MatchAll, Args, Argc, Res));
+  if not NewRegExpObject(C, V) then Exit(False);
+  ObjOf(V)^.Slots[0] := MkInt(LI);
+  Res := NewRegExpStrIter(V, Args[0], True, C^.Unicode);
+  Result := True;
 end;
 
 { 22.1.3.22 String.prototype.search }
@@ -1331,11 +1455,11 @@ begin
     FreeAllLegacy;
   end;
   RealmVals([@RegExpProto, @StrReplaceOrig, @StrSplitOrig, @StrReplaceAllOrig, @IntactOrig, @SpeciesOrig,
-    @RegExpCtorV, @JSFns]);
+    @RegExpCtorV, @JSFns, @RSIterProto]);
   RealmPtrs([@RegExpShape, @MatchShape, @IntactShape, @Legacy]);
   RealmInts([@IntactVersion]);
   AddRoot(@RegExpProto); AddRoot(@StrReplaceOrig); AddRoot(@StrSplitOrig); AddRoot(@StrReplaceAllOrig); AddRoot(@Scratch);
-  AddRoot(@IntactOrig); AddRoot(@SpeciesOrig); AddRoot(@RegExpCtorV); AddRoot(@JSFns);
+  AddRoot(@IntactOrig); AddRoot(@SpeciesOrig); AddRoot(@RegExpCtorV); AddRoot(@JSFns); AddRoot(@RSIterProto);
   New(Legacy);
   SetLength(LegacyAll, Length(LegacyAll) + 1);
   LegacyAll[High(LegacyAll)] := Legacy;
@@ -1393,6 +1517,10 @@ begin
   DefineNative(StringProto, 'match', Str_Match, 1);
   DefineNative(StringProto, 'matchAll', Str_MatchAll, 1);
   DefineNative(StringProto, 'search', Str_Search, 1);
+  { 22.2.9.2 %RegExpStringIteratorPrototype% }
+  RSIterProto := MkPtr(NewPlainObject(IteratorProto, 4));
+  DefineNative(RSIterProto, 'next', RSI_Next, 0);
+  DefineOwn(RSIterProto, SymKey(SymToStringTagW), MkPtr(AtomOf('RegExp String Iterator')), pfConfigurable);
   RegExpCreateHook := CreateRegExp;
   RegExpValidateHook := ValidateLiteral;
 end;
@@ -1401,8 +1529,8 @@ end;
 procedure InitRegExpPrelude;
 var T: PFuncTemplate; Err: UnicodeString; Clo, Fn, R, NObj, V: TValue; I, S: Integer; CA: array[0..1] of TValue;
 const
-  JSNames: array[0..7] of UnicodeString = ('construct', 'test', 'match', 'matchAll', 'replace', 'replaceAll',
-    'search', 'split');
+  JSNames: array[0..JSFCount - 1] of UnicodeString = ('construct', 'test', 'match', 'matchAll', 'replace',
+    'replaceAll', 'search', 'split', 'exec');
   procedure Nat(const Name: UnicodeString; F: TNativeFn; Len: Integer);
   begin
     V := NewNativeFunction(F, Name, Len);
@@ -1427,6 +1555,7 @@ begin
   Nat('source', N_Source, 1);
   Nat('flags', N_Flags, 1);
   Nat('legacy', N_Legacy, 1);
+  Nat('iter', N_Iter, 4);
   Val('proto', RegExpProto);
   Val('ctor', RegExpCtorV);
   Val('strReplace', StrReplaceOrig);
@@ -1443,8 +1572,8 @@ begin
   end;
   PopRoots(2);
   PushRoot(R);
-  JSFns := MkPtr(NewArray(8, 8));
-  for I := 0 to 7 do
+  JSFns := MkPtr(NewArray(JSFCount, JSFCount));
+  for I := 0 to JSFCount - 1 do
   begin
     if not GetV(RootAt(TempTop - 1), AtomOf(JSNames[I]), V) then raise Exception.Create('regexp prelude result');
     ValueArrayStore(ObjOf(JSFns)^.Elements, I, V);
