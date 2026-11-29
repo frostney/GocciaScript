@@ -23,13 +23,15 @@ EXPECT = "TypeError: Invalid bytecode: an instruction's operand is not the kind 
 
 
 def opcode(name):
+    # comments go first: one may hold "));", which would end the enumeration early
     src = open(os.path.join('source', 'engine', 'Goccia.Instructions.pas')).read()
+    src = re.sub(r'//[^\n]*', '', re.sub(r'\{.*?\}', '', src, flags=re.S))
     body = re.search(r'TOp\s*=\s*\((.*?)\);', src, re.S).group(1)
-    body = re.sub(r'//[^\n]*', '', re.sub(r'\{.*?\}', '', body, flags=re.S))
     return [x.strip() for x in body.split(',') if x.strip()].index(name)
 
 
 OP_DEFFIELD = opcode('opDefField')
+OP_MODGET = opcode('opModGet')
 
 # (case, switch point, program): the field x's value comes from g() or G, an object until the switch point
 CASES = []
@@ -96,6 +98,59 @@ def run_case(tmp, name, n, program):
     return None
 
 
+MODGET_EXPECT = "TypeError: Invalid bytecode: an instruction's operand is not the kind it requires"
+
+
+def run_modget_case(tmp):
+    """an import's read (opModGet: R[A] := the value of cell R[B][C]) pointed at the register of an array the
+    module made, whose element C is an object: Execute must refuse it as a cell table rather than read the object
+    as a cell. Each of the module function's registers is tried in place of the read's own: one that
+    holds the module's cell table reads f, and any other, the array's among them, must be refused."""
+    lib = os.path.join(tmp, 'modget-lib.mjs')
+    js = os.path.join(tmp, 'modget.mjs')
+    gbc = os.path.join(tmp, 'modget.gbc')
+    open(lib, 'w').write('export const f = 1;\n')
+    open(js, 'w').write('const arr = [{ a: 1, b: 2 }];\nimport { f } from "./modget-lib.mjs";\n'
+                        'const g = f;\nconsole.log("read", typeof g, arr.length);\n')
+    p = subprocess.run([BUNDLER, js, '--output=' + gbc], capture_output=True, timeout=120)
+    if p.returncode != 0:
+        return 'compile failed: ' + p.stdout.decode('utf-8', 'replace')[-200:]
+    data = open(gbc, 'rb').read()
+    hits = []
+    for off in range(len(data) - 8):
+        if data[off] != OP_MODGET:
+            continue
+        (ins,) = struct.unpack_from('<Q', data, off)
+        a, b, c = (ins >> 8) & 0xFFFF, (ins >> 24) & 0xFFFF, ins >> 40
+        if a < 32 and b < 32 and c < 8:
+            hits.append((off, ins, b))
+    if len(hits) != 1:
+        return 'found %d opModGet instructions, expected the read of f (has the encoding changed?)' % len(hits)
+    off, ins, b = hits[0]
+    refused = 0
+    for reg in range(256):
+        if reg == b:
+            continue
+        tampered = bytearray(data)
+        struct.pack_into('<Q', tampered, off, (ins & ~(0xFFFF << 24)) | (reg << 24))
+        open(gbc, 'wb').write(tampered)
+        p = subprocess.run(['bash', '-c', 'ulimit -v 4000000; exec "$@"', 'goccia', RUNNER, gbc],
+                           capture_output=True, timeout=120)
+        out = p.stdout.decode('utf-8', 'replace').splitlines()
+        lines = [l for l in out if not l.startswith('Running ') and 'Lex:' not in l]
+        if lines and lines[0].startswith('Error: invalid bytecode') and 'outside' in lines[0]:
+            break      # past the function's registers: the verifier refuses the file
+        if p.returncode == 0 and lines == ['read number 1']:
+            continue   # a register that holds the module's cell table too (the %modcells parameter)
+        if p.returncode != 1 or not lines or not lines[0].startswith(MODGET_EXPECT):
+            return 'table register %d: rc %d, got %r, expected %r' % (
+                reg, p.returncode, (lines + [p.stderr.decode('utf-8', 'replace')])[:3], MODGET_EXPECT)
+        refused += 1
+    if refused == 0:
+        return 'no register was refused (has the encoding changed?)'
+    return None
+
+
 TYPED_NAME = 'qzxTypedGlobal'
 TYPED_FLAGS = ['--strict-types', '--compat-var']
 
@@ -133,6 +188,12 @@ with tempfile.TemporaryDirectory() as tmp:
             print('BAD %s: %s' % (name, why))
         else:
             print('OK %s' % name)
+    why = run_modget_case(tmp)
+    if why:
+        bad += 1
+        print('BAD import read from an array that is no cell table: %s' % why)
+    else:
+        print('OK import read from an array that is no cell table')
     why = run_typed_global_case(tmp)
     if why:
         bad += 1
