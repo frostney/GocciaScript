@@ -5,6 +5,7 @@ program ConsoleStreams.Test;
 uses
   {$IFDEF UNIX}cthreads, BaseUnix,{$ENDIF}
   {$IFDEF LINUX}Syscall,{$ENDIF}
+  {$IFDEF MSWINDOWS}Windows,{$ENDIF}
   Classes,
   SysUtils,
 
@@ -14,11 +15,14 @@ uses
 const
   WRITER_THREADS = 8;
   LINES_PER_THREAD = 2000;
+  { a console line longer than a text file's 256-byte buffer, which the RTL writes in several writes }
+  LONG_LINE_PADDING = 700;
 
 type
   TConsoleStreamsTests = class(TTestSuite)
   private
     procedure TestSerializeIsIdempotent;
+    procedure TestHandlesShareAFile;
     {$IFDEF LINUX}
     procedure TestThreadsLoseNoLineOnAMemfd;
     {$ENDIF}
@@ -50,7 +54,7 @@ begin
   case FKind of
     wkConsoleLine:
       for I := 1 to LINES_PER_THREAD do
-        WriteConsoleLine(False, UnicodeString(Format('t%d l%d', [FIndex, I])));
+        WriteConsoleLine(False, UnicodeString(Format('t%d l%d %s', [FIndex, I, StringOfChar('x', LONG_LINE_PADDING)])));
     wkOutput:
       begin
         SerializeStandardStreams;
@@ -69,6 +73,41 @@ begin
           Flush(StdOut);
         end;
       end;
+  end;
+end;
+
+function DuplicateFileHandle(const AHandle: THandle): THandle;
+begin
+  {$IFDEF UNIX}
+  Result := THandle(FpDup(cint(AHandle)));
+  {$ELSE}
+  if not DuplicateHandle(GetCurrentProcess, AHandle, GetCurrentProcess, @Result, 0, False, DUPLICATE_SAME_ACCESS) then
+    Result := THandle(-1);
+  {$ENDIF}
+end;
+
+{ standard error takes standard output's lock when the two are one file (2>&1) }
+procedure TConsoleStreamsTests.TestHandlesShareAFile;
+var
+  FirstPath, SecondPath: string;
+  First, Second, Duplicate: THandle;
+begin
+  { each name is free when it is asked for, so the first file exists before the second name is }
+  FirstPath := GetTempFileName;
+  First := FileCreate(FirstPath);
+  SecondPath := GetTempFileName;
+  Second := FileCreate(SecondPath);
+  Duplicate := DuplicateFileHandle(First);
+  try
+    Expect<Boolean>(HandlesShareAFile(First, First)).ToBe(True);
+    Expect<Boolean>(HandlesShareAFile(First, Duplicate)).ToBe(True);
+    Expect<Boolean>(HandlesShareAFile(First, Second)).ToBe(False);
+  finally
+    FileClose(Duplicate);
+    FileClose(Second);
+    FileClose(First);
+    DeleteFile(SecondPath);
+    DeleteFile(FirstPath);
   end;
 end;
 
@@ -138,7 +177,10 @@ begin
       { every line exactly once: the two lists sorted (Sort keeps duplicates) are the same }
       for I := 0 to WRITER_THREADS - 1 do
         for Line := 1 to LINES_PER_THREAD do
-          Expected.Add(Format('t%d l%d', [I, Line]));
+          if TWriterKind(I mod 3) = wkConsoleLine then
+            Expected.Add(Format('t%d l%d %s', [I, Line, StringOfChar('x', LONG_LINE_PADDING)]))
+          else
+            Expected.Add(Format('t%d l%d', [I, Line]));
       Lines.Sort;
       Expected.Sort;
       Expect<Boolean>(Lines.Text = Expected.Text).ToBe(True);
@@ -155,6 +197,7 @@ end;
 procedure TConsoleStreamsTests.SetupTests;
 begin
   Test('Serializing the standard streams again changes nothing', TestSerializeIsIdempotent);
+  Test('A handle, its duplicate and another file are told apart', TestHandlesShareAFile);
   {$IFDEF LINUX}
   Test('Threads writing one memfd through every standard output record lose no line', TestThreadsLoseNoLineOnAMemfd);
   {$ENDIF}

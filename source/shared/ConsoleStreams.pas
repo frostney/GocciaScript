@@ -42,10 +42,16 @@ procedure WriteConsoleLine(const AToStderr: Boolean; const ALine: UnicodeString)
   nothing. }
 procedure SerializeStandardStreams;
 
+{ True when AFirst and ASecond are one open file, as standard output and standard error are after 2>&1: the same
+  device and inode on Unix; on Windows the same handle, or the same kernel object (CompareObjectHandles, where the
+  system has it) }
+function HandlesShareAFile(const AFirst, ASecond: THandle): Boolean;
+
 implementation
 
 uses
   {$IFDEF UNIX}BaseUnix,{$ENDIF}
+  {$IFDEF MSWINDOWS}Windows,{$ENDIF}
   { initialized first: on Windows it replaces the main thread's write functions for a console, which
     SerializeStandardStreams then wraps }
   ProcessEncoding,
@@ -116,21 +122,34 @@ begin
   SerializeTextWrites(StdErr, GErrorLockOf);
 end;
 
-{ True when standard output and standard error are one file, as with 2>&1 }
-function StandardStreamsShareAFile: Boolean;
-{$IFDEF UNIX}
+function HandlesShareAFile(const AFirst, ASecond: THandle): Boolean;
+{$IF DEFINED(UNIX)}
 var
-  OutInfo, ErrInfo: Stat;
+  FirstInfo, SecondInfo: Stat;
 begin
-  Result := (FpFStat(StdOutputHandle, OutInfo) = 0) and (FpFStat(StdErrorHandle, ErrInfo) = 0) and
-    (OutInfo.st_dev = ErrInfo.st_dev) and (OutInfo.st_ino = ErrInfo.st_ino);
+  Result := (FpFStat(cint(AFirst), FirstInfo) = 0) and (FpFStat(cint(ASecond), SecondInfo) = 0) and
+    (FirstInfo.st_dev = SecondInfo.st_dev) and (FirstInfo.st_ino = SecondInfo.st_ino);
+end;
+{$ELSEIF DEFINED(MSWINDOWS)}
+type
+  TCompareObjectHandles = function(AFirst, ASecond: THandle): LongBool; stdcall;
+var
+  Library_: HMODULE;
+  Compare: TCompareObjectHandles;
+begin
+  if AFirst = ASecond then
+    Exit(True);
+  Library_ := GetModuleHandleW('kernelbase.dll');
+  Compare := nil;
+  if Library_ <> 0 then
+    Compare := TCompareObjectHandles(GetProcAddress(Library_, 'CompareObjectHandles'));
+  Result := Assigned(Compare) and Compare(AFirst, ASecond);
 end;
 {$ELSE}
 begin
-  { a Windows handle's synchronous writes keep their own order; only the lines are kept whole }
-  Result := False;
+  Result := AFirst = ASecond;
 end;
-{$ENDIF}
+{$IFEND}
 
 {$IFDEF DARWIN}
 const
@@ -230,7 +249,7 @@ end;
 initialization
   InitCriticalSection(GOutputLock);
   InitCriticalSection(GErrorLock);
-  if StandardStreamsShareAFile then
+  if HandlesShareAFile(StdOutputHandle, StdErrorHandle) then
     GErrorLockOf := @GOutputLock
   else
     GErrorLockOf := @GErrorLock;

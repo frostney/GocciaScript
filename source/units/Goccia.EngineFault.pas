@@ -192,10 +192,9 @@ procedure RaiseRuntimeError(AErrno: LongInt);
 
 implementation
 
-{$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
 uses
-  BaseUnix;
-{$IFEND}
+  {$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}BaseUnix,{$IFEND}
+  ConsoleStreams;
 
 procedure FpcHandleError(AErrno: LongInt); external name 'FPC_HANDLEERROR';
 
@@ -314,6 +313,9 @@ begin
   if InterlockedExchange(GFaultReported, 1) = 0 then
     GOwnsReport := True;
   ArmEngineFaultExit;
+  { the finding is written on this thread's standard streams, which any thread may report from (a fetch worker, an
+    agent): their writes take the streams' locks, so they overwrite no other thread's }
+  SerializeStandardStreams;
 end;
 
 function EngineFaultReported: Boolean;
@@ -342,6 +344,8 @@ begin
   if GOwnsReport or (InterlockedExchange(GFaultReported, 1) = 0) then
   begin
     ArmEngineFaultExit;
+    { any thread may report (a fetch worker, an agent): its writes take the streams' locks (ConsoleStreams) }
+    SerializeStandardStreams;
     { a failed write before this one (a check's finding, written with I/O
       checks off) leaves its error pending: cleared, so these writes run }
     IOResult;
