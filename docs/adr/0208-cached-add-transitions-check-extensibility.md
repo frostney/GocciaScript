@@ -50,8 +50,9 @@ The alternatives:
 - An adding store's fast path reads one more byte of the object header. An own store's fast path is unchanged.
 - A new path that applies a cached add transition must test the bit as well.
   `tests/language/expressions/assignment-non-extensible-receiver.js` warms a store site for each kind of receiver,
-  with properties in inline and overflow slots. `GocciaTestRunner` runs it in FastLoop, the same cases under
-  `tests/language/expressions/instruction-budget/` (an instruction budget in its `goccia.json`) in `Execute`, and
-  `goccia --test` (the engine gate) in the baseline and optimizing tiers. Taking out any one of the tests above
-  made a case of these fail in the tier it serves. `tests/language/classes/field-definition-non-extensible-receiver.js`
-  covers the class-field site.
+  with properties in inline and overflow slots. `GocciaTestRunner` runs it in FastLoop, and `goccia --test` (the
+  engine gate) in the baseline and optimizing tiers; taking out any one of those tiers' tests made a case fail in
+  that tier. `Execute` runs only under an instruction budget, coverage or profiling, and the suite cannot give one
+  directory a budget yet (#2347): its two tests were checked by running the same cases under
+  `--max-instructions`. `tests/language/classes/field-definition-non-extensible-receiver.js` covers the class-field
+  site.

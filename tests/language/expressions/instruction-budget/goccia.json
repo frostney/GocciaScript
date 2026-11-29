@@ -1,6 +1,0 @@
-{
-  "max-instructions": 10000000000,
-  "permissions": {
-    "allow-read": ["../assignment-non-extensible-receiver.js"]
-  }
-}
