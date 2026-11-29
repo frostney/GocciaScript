@@ -2943,11 +2943,25 @@ console.log("--max-memory (builtin result builders survive mid-build collections
     ],
   ];
 
+  // Where a refusal lands depends on the heap's accounting to the byte, so one limit proves little: a refusal met where
+  // a job resumes an async function, before its frame is back, escaped its try/catch as an uncaught RangeError at
+  // some limits only (#2330). The shapes that await run at several limits; each run takes about a second.
+  const awaiting = new Set([
+    "async function body",
+    "promise executor",
+    "Promise.all iterator allocation",
+    "Promise.race iterator allocation",
+  ]);
+  const limits = [10_000_000, 14_000_000, 16_777_216, 16_900_000, 23_000_000, 32_000_000];
   for (const [shape, src] of shapes) {
-    console.log(`--max-memory (a refusal caught in a loop still ends the run: ${shape})...`);
-    const { exitCode, json } = runLoaderJson(src, ["--max-memory=16777216"], { timeout: 120_000 });
-    if (exitCode !== 1) throw new Error(`Memory limit refusal (${shape}) should exit 1, got ${exitCode}: ${JSON.stringify(json)}`);
-    if (json.error?.type !== "MemoryLimitError") throw new Error(`Memory limit refusal (${shape}) should report MemoryLimitError, got ${json.error?.type}`);
+    for (const limit of awaiting.has(shape) ? limits : [16_777_216]) {
+      console.log(`--max-memory=${limit} (a refusal caught in a loop still ends the run: ${shape})...`);
+      const { exitCode, json } = runLoaderJson(src, [`--max-memory=${limit}`], { timeout: 120_000 });
+      if (exitCode !== 1)
+        throw new Error(`Memory limit refusal (${shape}, ${limit}) should exit 1, got ${exitCode}: ${JSON.stringify(json)}`);
+      if (json.error?.type !== "MemoryLimitError")
+        throw new Error(`Memory limit refusal (${shape}, ${limit}) should report MemoryLimitError, got ${json.error?.type}`);
+    }
   }
 }
 

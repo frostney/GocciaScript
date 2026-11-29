@@ -627,6 +627,14 @@ begin
   if not IsPromise(P) then Exit;
   PushRoot(G); PushRoot(P);
   Ok := GeneratorResume(G, V, Mode, Res, Done);
+  if not Ok and ResumeRefused and not Aborting then
+  begin
+    { refused before the body ran, with the function left suspended at its await: a memory refusal delivered at the
+      frame's push (the next call after the collection that refused), or the call limit. The error is thrown into the
+      body at the await, where its own handlers see it, as at a safe point inside it; refused again, it rejects }
+    Res := TakePending;
+    Ok := GeneratorResume(RootAt(TempTop - 2), Res, 1, Res, Done);
+  end;
   if not Ok then RejectPromise(RootAt(TempTop - 1), TakePending)
   else if Done then ResolvePromise(RootAt(TempTop - 1), Res)
   else
