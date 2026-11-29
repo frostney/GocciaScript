@@ -160,6 +160,10 @@ type
     // StatementListItem): `let` there is an identifier when a line break follows it
     FSubStatementNext: Boolean;
     FSubStatement: Boolean;
+    { the next Statement is one of the program's own (Parse sets it), where an
+      import or export declaration may appear (ES2026 §16.2 ModuleItem) }
+    FTopLevelStatementNext: Boolean;
+    FTopLevelStatement: Boolean;
     { Where the last module specifier consumed was, for the declaration that
       is built after it (RecordModuleSpecifier). }
     FModuleSpecifierStart: Integer;
@@ -6701,6 +6705,8 @@ begin
   EnterNesting;
   FSubStatement := FSubStatementNext;
   FSubStatementNext := False;
+  FTopLevelStatement := FTopLevelStatementNext;
+  FTopLevelStatementNext := False;
   Result := UnguardedStatement;
   if not FEarlyErrorsChecked then
     ValidateScopedStatementBindings(Result, FFileName, GetSourceLinesLazily);
@@ -6716,6 +6722,31 @@ var
   TypeStart: Integer;
   DecoratorStart: TGocciaToken;
   Decorators: TGocciaDecoratorList;
+  AtTopLevel: Boolean;
+  DeclarationToken: TGocciaToken;
+
+  // ES2026 §16.2: an ImportDeclaration or ExportDeclaration is a ModuleItem,
+  // so one inside a block, a function body or another statement is a
+  // SyntaxError in either goal. A type-only one, which the parse erases, stays
+  // accepted there (types as comments). AStatement is what the declaration
+  // parsed to, AToken its `import` or `export`.
+  procedure RefuseNestedModuleDeclaration(const AStatement: TGocciaStatement;
+    const AToken: TGocciaToken);
+  var
+    What: string;
+  begin
+    if AtTopLevel or (AStatement is TGocciaEmptyStatement) then
+      Exit;
+    if AToken.TokenType = gttImport then
+      What := 'An import'
+    else
+      What := 'An export';
+    raise TGocciaSyntaxError.Create(
+      What + ' declaration may only appear at the top level of a module',
+      AToken.Line, AToken.Column, FFileName, FSourceLines,
+      'Move it to the top level of the file; import() loads a module anywhere');
+  end;
+
   function FindMatchingToken(const AStart: Integer; const AOpen,
     AClose: TGocciaTokenType): Integer;
   var
@@ -6799,6 +6830,7 @@ var
     end;
   end;
 begin
+  AtTopLevel := FTopLevelStatement;
   { a block first: no other statement starts with "{", and the checks below cost a token lookup each }
   if Match(gttLeftBrace) then
     Exit(BlockStatement);
@@ -6851,7 +6883,11 @@ begin
     // proposal-decorators: `DecoratorList? export Declaration` and
     // `DecoratorList? export default ClassDeclaration` (ExportDeclaration)
     if Match(gttExport) then
-      Result := ExportDeclaration(Decorators, DecoratorStart)
+    begin
+      DeclarationToken := Previous;
+      Result := ExportDeclaration(Decorators, DecoratorStart);
+      RefuseNestedModuleDeclaration(Result, DeclarationToken);
+    end
     else
       Result := DecoratedClassDeclaration(Decorators, DecoratorStart);
   end
@@ -6871,9 +6907,17 @@ begin
   else if Check(gttImport) and CheckNext(gttLeftParen) then
     Result := ExpressionStatement
   else if Match(gttImport) then
-    Result := ImportDeclaration
+  begin
+    DeclarationToken := Previous;
+    Result := ImportDeclaration;
+    RefuseNestedModuleDeclaration(Result, DeclarationToken);
+  end
   else if Match(gttExport) then
-    Result := ExportDeclaration(nil, nil)
+  begin
+    DeclarationToken := Previous;
+    Result := ExportDeclaration(nil, nil);
+    RefuseNestedModuleDeclaration(Result, DeclarationToken);
+  end
   else if Match(gttIf) then
     Result := IfStatement
   else if Match(gttFor) then
@@ -11131,6 +11175,7 @@ begin
         if FDetectModuleGoal and not FModuleSyntaxDetected and
            IsModuleDeclarationStart then
           FModuleSyntaxDetected := True;
+        FTopLevelStatementNext := True;
         Stmt := Statement;
         Statements.Add(Stmt);
         // `@dec export class C {}` starts with its decorators, which
