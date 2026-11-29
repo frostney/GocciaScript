@@ -310,8 +310,9 @@ Built-ins whose specification steps matter more than their speed are written in 
 ```javascript
 (function (G, N) {
   "use strict";
-  // 22.2 RegExp by the spec's steps ... Goccia.RegExpV keeps native fast paths for an unmodified RegExp
-  // and calls these otherwise. N holds the natives: exec (RegExpBuiltinExec), isRE, alloc, init, source, flags.
+  // 22.2 RegExp by the spec's steps ... Goccia.RegExpV keeps native fast paths for an unmodified RegExp and
+  // calls these otherwise. N holds the natives: exec (RegExpBuiltinExec), isRE, alloc, init, source, flags, and
+  // iter (22.2.9.1 CreateRegExpStringIterator: ...)
   var apply = Reflect.apply, construct = Reflect.construct, defineProperty = Object.defineProperty;
   // ...
 ```

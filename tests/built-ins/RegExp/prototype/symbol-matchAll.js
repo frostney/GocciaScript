@@ -314,3 +314,43 @@ test("Symbol.matchAll steps re-find the subject after other regular expressions 
   }
   expect(indices).toEqual([50001, 50003, 50005]);
 });
+
+test("Symbol.matchAll advances lastIndex past a custom exec's empty match by ToString of its 0", () => {
+  const regex = /a/g;
+  const log = [];
+  let calls = 0;
+  regex.exec = {
+    exec() {
+      calls++;
+      log.push(this.lastIndex);
+      if (calls > 2) return null;
+      return { 0: { toString() { log.push("toString"); return ""; } } };
+    },
+  }.exec;
+  regex.constructor = { [Symbol.species]: class { constructor() { return regex; } } };
+  const results = [...regex[Symbol.matchAll]("abc")];
+  expect(results.length).toBe(2);
+  expect(log).toEqual([0, "toString", 1, "toString", 2]);
+  expect(regex.lastIndex).toBe(2);
+});
+
+test("Symbol.matchAll on a non-global regex yields its first match and stops without reading 0", () => {
+  const regex = /a/;
+  let reads = 0;
+  regex.exec = () => ({ get 0() { reads++; return ""; } });
+  regex.constructor = { [Symbol.species]: class { constructor() { return regex; } } };
+  const iterator = regex[Symbol.matchAll]("aaa");
+  expect(iterator.next().done).toBe(false);
+  expect(iterator.next().done).toBe(true);
+  expect(reads).toBe(0);
+});
+
+test("Symbol.matchAll throws a TypeError when exec returns a primitive, and the iterator can be stepped again", () => {
+  const regex = /a/g;
+  let calls = 0;
+  regex.exec = () => (++calls === 1 ? 1 : null);
+  regex.constructor = { [Symbol.species]: class { constructor() { return regex; } } };
+  const iterator = regex[Symbol.matchAll]("a");
+  expect(() => iterator.next()).toThrow(TypeError);
+  expect(iterator.next().done).toBe(true);
+});

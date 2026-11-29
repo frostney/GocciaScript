@@ -1,17 +1,17 @@
 (function (G, N) {
   "use strict";
   // 22.2 RegExp by the spec's steps: the constructor's general path, RegExpExec, the Symbol.match / matchAll /
-  // replace / search / split methods, the flags getter, toString, test, the RegExp String Iterator,
-  // RegExp.escape, and the String.prototype methods that dispatch on their argument. Goccia.RegExpV keeps native
-  // fast paths for an unmodified RegExp and calls these otherwise. N holds the natives: exec
-  // (RegExpBuiltinExec), isRE, alloc, init, source, flags.
+  // replace / search / split methods, the flags getter, toString, test, RegExp.escape, and the String.prototype
+  // methods that dispatch on their argument. Goccia.RegExpV keeps native fast paths for an unmodified RegExp and
+  // calls these otherwise. N holds the natives: exec (RegExpBuiltinExec), isRE, alloc, init, source, flags, and
+  // iter (22.2.9.1 CreateRegExpStringIterator: the RegExp String Iterator and its prototype are Goccia.RegExpV's,
+  // whose next calls regExpExec here for a RegExp it has no fast path for).
   var apply = Reflect.apply, construct = Reflect.construct, defineProperty = Object.defineProperty;
   var getProto = Object.getPrototypeOf, setProto = Object.setPrototypeOf;
   var TypeErr = TypeError, Str = String, MathMin = Math.min, MathMax = Math.max, MathTrunc = Math.trunc;
   var SymMatch = Symbol.match, SymMatchAll = Symbol.matchAll, SymReplace = Symbol.replace;
   var SymSearch = Symbol.search, SymSplit = Symbol.split, SymSpecies = Symbol.species;
-  var SymToStringTag = Symbol.toStringTag, SymIterator = Symbol.iterator;
-  var nativeExec = N.exec, isRE = N.isRE, alloc = N.alloc, initRE = N.init;
+  var nativeExec = N.exec, isRE = N.isRE, alloc = N.alloc, initRE = N.init, createIterator = N.iter;
   var RP = N.proto, RegExpCtor = N.ctor;
   var strIndexOf = Str.prototype.indexOf, strSlice = Str.prototype.slice, charCodeAt = Str.prototype.charCodeAt;
   var strReplacePlain = N.strReplace, strReplaceAllPlain = N.strReplaceAll, strSplitPlain = N.strSplit;
@@ -205,7 +205,8 @@
       var flags = toStr(R.flags);
       var matcher = construct(C, [R, flags]);
       matcher.lastIndex = toLength(R.lastIndex);
-      return new RegExpStringIterator(matcher, S, has(flags, "g"), has(flags, "u") || has(flags, "v"));
+      // 22.2.9.1 CreateRegExpStringIterator
+      return createIterator(matcher, S, has(flags, "g"), has(flags, "u") || has(flags, "v"));
     },
     // 22.2.6.11 RegExp.prototype [ %Symbol.replace% ] ( string, replaceValue )
     [SymReplace](string, replaceValue) {
@@ -359,33 +360,6 @@
     return result;
   }
 
-  // 22.2.9 RegExp String Iterator Objects
-  var IteratorProto = getProto(getProto([][SymIterator]()));
-  class RegExpStringIterator {
-    #R; #S; #global; #unicode; #done = false;
-    constructor(R, S, global, unicode) { this.#R = R; this.#S = S; this.#global = global; this.#unicode = unicode; }
-    static #check(O) {
-      if (!isObject(O) || !(#R in O)) throw new TypeErr("%RegExpStringIteratorPrototype%.next called on an incompatible receiver");
-    }
-    next() {
-      RegExpStringIterator.#check(this);
-      if (this.#done) return { value: undefined, done: true };
-      var R = this.#R, S = this.#S;
-      var match = regExpExec(R, S);
-      if (match === null) { this.#done = true; return { value: undefined, done: true }; }
-      if (this.#global) {
-        if (toStr(match[0]) === "") R.lastIndex = advance(S, toLength(R.lastIndex), this.#unicode);
-        return { value: match, done: false };
-      }
-      this.#done = true;
-      return { value: match, done: false };
-    }
-  }
-  var RSIP = RegExpStringIterator.prototype;
-  delete RSIP.constructor;
-  setProto(RSIP, IteratorProto);
-  defineProperty(RSIP, SymToStringTag, { __proto__: null, value: "RegExp String Iterator", writable: false, enumerable: false, configurable: true });
-
   // 22.2.5.1 RegExp.escape ( string )
   var HEX = "0123456789abcdef";
   function hex2(n) { return HEX[n >> 4] + HEX[n & 15]; }
@@ -533,7 +507,7 @@
   def(SP, "trimLeft", SP.trimStart);
   def(SP, "trimRight", SP.trimEnd);
   return {
-    construct: regExpConstruct, test: methods.test, match: strMethods.match, matchAll: strMethods.matchAll,
+    construct: regExpConstruct, exec: regExpExec, test: methods.test, match: strMethods.match, matchAll: strMethods.matchAll,
     replace: strMethods.replace, replaceAll: strMethods.replaceAll, search: strMethods.search, split: strMethods.split
   };
 })
