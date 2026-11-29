@@ -1,8 +1,9 @@
 (function (G, nowNs, tzData, tzIndex, systemTZ, markIntrinsic, calOp) {
   "use strict";
   // Temporal (ECMA-262 Temporal): the abstract operations and the objects. Each Temporal class keeps its
-  // internal slots in one private field (#s) and exports a brand check and a slot reader from a static block, so
-  // the operations below can test any class's brand. Exact times and time durations are BigInt nanoseconds.
+  // internal slots in one private field (#s) of a slots class of its own, which exports a brand check and a slot
+  // reader from a static block, so the operations below can test any class's brand. Exact times and time
+  // durations are BigInt nanoseconds.
   // Goccia.Temporal gives nowNs (the clock), tzData (a zone's TZif bytes), tzIndex (tzdata.zi) and systemTZ.
 
   // ---------------- primordials ----------------
@@ -26,7 +27,7 @@
   var ObjectPrototypeHasOwnProperty = uncurryThis(Object.prototype.hasOwnProperty);
   // the operations' own lists: arrays without a prototype, so an index store reaches no setter a script put on
   // Array.prototype or Object.prototype, and is as fast as push (none of them is handed to a script)
-  var ObjectSetPrototypeOf = Object.setPrototypeOf;
+  var ObjectSetPrototypeOf = Object.setPrototypeOf, ObjectProto = Object.prototype;
   function newList() { return ObjectSetPrototypeOf([], null); }
   function append(list, v) { list[list.length] = v; }
   // a new list of a's elements then b's (concat would look up a's constructor and Symbol.species)
@@ -2183,7 +2184,23 @@
   }
 
   // ---------------- classes ----------------
-  var TOKEN = {};   // internal creation: new C(TOKEN, slots) skips the constructor's argument conversion
+  // A Temporal constructor converts and checks its arguments, then creates its object last: CreateTemporalDate(...,
+  // NewTarget) and the others call OrdinaryCreateFromConstructor, so a rejected argument never reads
+  // new.target.prototype. A class constructor would create its object before its body runs, so each public class
+  // extends null, whose constructor creates nothing: once the checks pass it makes the object with createFrom and
+  // returns it stamped by the class's slots class (DurationSlots and the others). The operations create their
+  // values the same way without the constructor, as new DurationSlots(ObjectCreate(Duration.prototype), slots).
+  // Stamp extends null too, so a slots class's super(o) only hands o back for the slots class to give it #s.
+  // Each slots class is written out: a prelude's private name is one per instruction for all realms
+  // (XPrivateKeyAt), so one class expression evaluated for several classes would give them all one brand.
+  class Stamp extends null { constructor(o) { return o; } }
+  // 10.1.13 OrdinaryCreateFromConstructor(newTarget, intrinsicDefaultProto): an object whose [[Prototype]] is
+  // newTarget's "prototype", or the intrinsic of newTarget's realm when that is not an object
+  function createFrom(newTarget, fallback) {
+    var p = newTarget.prototype;
+    if (!isObject(p)) p = markIntrinsic(fallback, newTarget);   // the intrinsic of newTarget's realm
+    return ObjectCreate(p);
+  }
   function tagged(C, tag) { ObjectDefineProperty(C.prototype, SymToStringTag, { __proto__: null, value: tag, writable: false, enumerable: false, configurable: true }); }
   function throwValueOf() { throw typeError("use compare() or equals() to compare Temporal values"); }
   var isDuration, getDur, isPlainTime, getPT, isPlainDate, getPD, isPlainDateTime, getPDT, isPlainYearMonth, getPYM,
@@ -2216,20 +2233,22 @@
 
   // ---------------- Temporal.Duration ----------------
   var DUR_KEYS = ["years", "months", "weeks", "days", "hours", "minutes", "seconds", "milliseconds", "microseconds", "nanoseconds"];
-  class Duration {
+  class DurationSlots extends Stamp {
     #s;
+    constructor(o, s) { super(o); this.#s = s; }
+    static { isDuration = function (o) { return isObject(o) && #s in o; }; getDur = function (o) { return o.#s; }; }
+  }
+  class Duration extends null {
     constructor(years = undefined, months = undefined, weeks = undefined, days = undefined, hours = undefined, minutes = undefined,
       seconds = undefined, milliseconds = undefined, microseconds = undefined, nanoseconds = undefined) {
-      if (years === TOKEN) { this.#s = months; return; }
       // the parameters themselves: arguments[i] past the arguments given would read Object.prototype
       var a = [years, months, weeks, days, hours, minutes, seconds, milliseconds, microseconds, nanoseconds], v = newList();
       for (var i = 0; i < 10; i++) append(v, a[i] === undefined ? 0 : ToIntegerIfIntegral(a[i]));
       if (!IsValidDuration(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9])) throw rangeError("invalid duration");
       var s = ObjectCreate(null);
       for (i = 0; i < 10; i++) s[DUR_KEYS[i]] = v[i];
-      this.#s = s;
+      return new DurationSlots(createFrom(new.target, Duration.prototype), s);
     }
-    static { isDuration = function (o) { return isObject(o) && #s in o; }; getDur = function (o) { return o.#s; }; }
     static from(item) { return ToTemporalDuration(item); }
     static compare(one, two, options = undefined) {
       one = getDur(ToTemporalDuration(one)); two = getDur(ToTemporalDuration(two));
@@ -2381,7 +2400,7 @@
   tagged(Duration, "Temporal.Duration");
   function CreateTemporalDuration(y, mo, w, d, h, mi, s, ms, us, ns) {
     if (!IsValidDuration(y, mo, w, d, h, mi, s, ms, us, ns)) throw rangeError("invalid duration");
-    return new Duration(TOKEN, { years: y + 0, months: mo + 0, weeks: w + 0, days: d + 0, hours: h + 0, minutes: mi + 0,
+    return new DurationSlots(ObjectCreate(Duration.prototype), { years: y + 0, months: mo + 0, weeks: w + 0, days: d + 0, hours: h + 0, minutes: mi + 0,
       seconds: s + 0, milliseconds: ms + 0, microseconds: us + 0, nanoseconds: ns + 0 });
   }
   function CreateNegatedTemporalDuration(r) {
@@ -2496,18 +2515,20 @@
   }
 
   // ---------------- Temporal.PlainTime ----------------
-  class PlainTime {
+  class PlainTimeSlots extends Stamp {
     #s;
+    constructor(o, s) { super(o); this.#s = s; }
+    static { isPlainTime = function (o) { return isObject(o) && #s in o; }; getPT = function (o) { return o.#s; }; }
+  }
+  class PlainTime extends null {
     constructor(hour = undefined, minute = undefined, second = undefined, millisecond = undefined, microsecond = undefined,
       nanosecond = undefined) {
-      if (hour === TOKEN) { this.#s = minute; return; }
       // the parameters themselves: arguments[i] past the arguments given would read Object.prototype
       var a = [hour, minute, second, millisecond, microsecond, nanosecond], v = newList();
       for (var i = 0; i < 6; i++) append(v, a[i] === undefined ? 0 : ToIntegerWithTruncation(a[i]));
       if (!IsValidTime(v[0], v[1], v[2], v[3], v[4], v[5])) throw rangeError("invalid time");
-      this.#s = { time: Time(v[0], v[1], v[2], v[3], v[4], v[5]) };
+      return new PlainTimeSlots(createFrom(new.target, PlainTime.prototype), { time: Time(v[0], v[1], v[2], v[3], v[4], v[5]) });
     }
-    static { isPlainTime = function (o) { return isObject(o) && #s in o; }; getPT = function (o) { return o.#s; }; }
     static from(item, options = undefined) { return ToTemporalTime(item, options); }
     static compare(one, two) { return CompareTimeRecord(getPT(ToTemporalTime(one)).time, getPT(ToTemporalTime(two)).time); }
     get hour() { return getPT(this).time.hour; }
@@ -2560,7 +2581,7 @@
     valueOf() { throwValueOf(); }
   }
   tagged(PlainTime, "Temporal.PlainTime");
-  function CreateTemporalTime(t) { return new PlainTime(TOKEN, { time: Time(t.hour, t.minute, t.second, t.millisecond, t.microsecond, t.nanosecond) }); }
+  function CreateTemporalTime(t) { return new PlainTimeSlots(ObjectCreate(PlainTime.prototype), { time: Time(t.hour, t.minute, t.second, t.millisecond, t.microsecond, t.nanosecond) }); }
   function subSecondNs(t) { return t.millisecond * 1e6 + t.microsecond * 1e3 + t.nanosecond; }
   function TimeRecordToString(t, precision) { return FormatTimeString(t.hour, t.minute, t.second, subSecondNs(t), precision); }
   function ToTemporalTimeRecord(v, completeness) {
@@ -2650,18 +2671,20 @@
   }
   var DATE_GETTERS = ["calendarId", "era", "eraYear", "year", "month", "monthCode", "day", "dayOfWeek", "dayOfYear",
     "weekOfYear", "yearOfWeek", "daysInWeek", "daysInMonth", "daysInYear", "monthsInYear", "inLeapYear"];
-  class PlainDate {
+  class PlainDateSlots extends Stamp {
     #s;
+    constructor(o, s) { super(o); this.#s = s; }
+    static { isPlainDate = function (o) { return isObject(o) && #s in o; }; getPD = function (o) { return o.#s; }; }
+  }
+  class PlainDate extends null {
     constructor(isoYear, isoMonth, isoDay, calendar = undefined) {
-      if (isoYear === TOKEN) { this.#s = isoMonth; return; }
       var y = ToIntegerWithTruncation(isoYear), m = ToIntegerWithTruncation(isoMonth), d = ToIntegerWithTruncation(isoDay);
       var c = toCalendarArg(calendar);
       if (!IsValidISODate(y, m, d)) throw rangeError("invalid date");
       var dd = ISODate(y, m, d);
       if (!ISODateWithinLimits(dd)) throw rangeError("date out of range");
-      this.#s = { isoDate: dd, calendar: c };
+      return new PlainDateSlots(createFrom(new.target, PlainDate.prototype), { isoDate: dd, calendar: c });
     }
-    static { isPlainDate = function (o) { return isObject(o) && #s in o; }; getPD = function (o) { return o.#s; }; }
     static from(item, options = undefined) { return ToTemporalDate(item, options); }
     static compare(one, two) { return CompareISODate(getPD(ToTemporalDate(one)).isoDate, getPD(ToTemporalDate(two)).isoDate); }
     toPlainYearMonth() {
@@ -2727,7 +2750,7 @@
   installGetters(PlainDate, DATE_GETTERS, dateGetters(PlainDate, function (o) { return getPD(o); }, function (s) { return s.isoDate; }));
   function CreateTemporalDate(d, calendar) {
     if (!ISODateWithinLimits(d)) throw rangeError("date out of range");
-    return new PlainDate(TOKEN, { isoDate: ISODate(d.year, d.month, d.day), calendar: calendar });
+    return new PlainDateSlots(ObjectCreate(PlainDate.prototype), { isoDate: ISODate(d.year, d.month, d.day), calendar: calendar });
   }
   function dateString(d) { return PadISOYear(d.year) + "-" + pad(d.month, 2) + "-" + pad(d.day, 2); }
   function TemporalDateToString(s, show) { return dateString(s.isoDate) + FormatCalendarAnnotation(s.calendar, show); }
@@ -2775,10 +2798,13 @@
   }
 
   // ---------------- Temporal.PlainDateTime ----------------
-  class PlainDateTime {
+  class PlainDateTimeSlots extends Stamp {
     #s;
+    constructor(o, s) { super(o); this.#s = s; }
+    static { isPlainDateTime = function (o) { return isObject(o) && #s in o; }; getPDT = function (o) { return o.#s; }; }
+  }
+  class PlainDateTime extends null {
     constructor(isoYear, isoMonth, isoDay, hour = 0, minute = 0, second = 0, millisecond = 0, microsecond = 0, nanosecond = 0, calendar = undefined) {
-      if (isoYear === TOKEN) { this.#s = isoMonth; return; }
       var y = ToIntegerWithTruncation(isoYear), mo = ToIntegerWithTruncation(isoMonth), d = ToIntegerWithTruncation(isoDay);
       var h = hour === undefined ? 0 : ToIntegerWithTruncation(hour);
       var mi = minute === undefined ? 0 : ToIntegerWithTruncation(minute);
@@ -2791,9 +2817,8 @@
       if (!IsValidTime(h, mi, s, ms, us, ns)) throw rangeError("invalid time");
       var dt = DateTime(ISODate(y, mo, d), Time(h, mi, s, ms, us, ns));
       if (!ISODateTimeWithinLimits(dt)) throw rangeError("date-time out of range");
-      this.#s = { isoDateTime: dt, calendar: c };
+      return new PlainDateTimeSlots(createFrom(new.target, PlainDateTime.prototype), { isoDateTime: dt, calendar: c });
     }
-    static { isPlainDateTime = function (o) { return isObject(o) && #s in o; }; getPDT = function (o) { return o.#s; }; }
     static from(item, options = undefined) { return ToTemporalDateTime(item, options); }
     static compare(one, two) { return CompareISODateTime(getPDT(ToTemporalDateTime(one)).isoDateTime, getPDT(ToTemporalDateTime(two)).isoDateTime); }
     get hour() { return getPDT(this).isoDateTime.time.hour; }
@@ -2871,7 +2896,7 @@
   function CreateTemporalDateTime(dt, calendar) {
     if (!ISODateTimeWithinLimits(dt)) throw rangeError("date-time out of range");
     var t = dt.time;
-    return new PlainDateTime(TOKEN, { isoDateTime: DateTime(ISODate(dt.isoDate.year, dt.isoDate.month, dt.isoDate.day),
+    return new PlainDateTimeSlots(ObjectCreate(PlainDateTime.prototype), { isoDateTime: DateTime(ISODate(dt.isoDate.year, dt.isoDate.month, dt.isoDate.day),
       Time(t.hour, t.minute, t.second, t.millisecond, t.microsecond, t.nanosecond)), calendar: calendar });
   }
   function ISODateTimeToString(dt, calendar, precision, show) {
@@ -2928,19 +2953,21 @@
 
   // ---------------- Temporal.PlainYearMonth ----------------
   var YM_GETTERS = ["calendarId", "era", "eraYear", "year", "month", "monthCode", "daysInYear", "daysInMonth", "monthsInYear", "inLeapYear"];
-  class PlainYearMonth {
+  class PlainYearMonthSlots extends Stamp {
     #s;
+    constructor(o, s) { super(o); this.#s = s; }
+    static { isPlainYearMonth = function (o) { return isObject(o) && #s in o; }; getPYM = function (o) { return o.#s; }; }
+  }
+  class PlainYearMonth extends null {
     constructor(isoYear, isoMonth, calendar = undefined, referenceISODay = undefined) {
-      if (isoYear === TOKEN) { this.#s = isoMonth; return; }
       var y = ToIntegerWithTruncation(isoYear), m = ToIntegerWithTruncation(isoMonth);
       var c = toCalendarArg(calendar);
       var rd = referenceISODay === undefined ? 1 : ToIntegerWithTruncation(referenceISODay);
       if (!IsValidISODate(y, m, rd)) throw rangeError("invalid year-month");
       var d = ISODate(y, m, rd);
       if (!ISOYearMonthWithinLimits(d)) throw rangeError("year-month out of range");
-      this.#s = { isoDate: d, calendar: c };
+      return new PlainYearMonthSlots(createFrom(new.target, PlainYearMonth.prototype), { isoDate: d, calendar: c });
     }
-    static { isPlainYearMonth = function (o) { return isObject(o) && #s in o; }; getPYM = function (o) { return o.#s; }; }
     static from(item, options = undefined) { return ToTemporalYearMonth(item, options); }
     static compare(one, two) { return CompareISODate(getPYM(ToTemporalYearMonth(one)).isoDate, getPYM(ToTemporalYearMonth(two)).isoDate); }
     with(temporalYearMonthLike, options = undefined) {
@@ -2977,7 +3004,7 @@
   installGetters(PlainYearMonth, YM_GETTERS, dateGetters(PlainYearMonth, function (o) { return getPYM(o); }, function (s) { return s.isoDate; }));
   function CreateTemporalYearMonth(d, calendar) {
     if (!ISOYearMonthWithinLimits(d)) throw rangeError("year-month out of range");
-    return new PlainYearMonth(TOKEN, { isoDate: ISODate(d.year, d.month, d.day), calendar: calendar });
+    return new PlainYearMonthSlots(ObjectCreate(PlainYearMonth.prototype), { isoDate: ISODate(d.year, d.month, d.day), calendar: calendar });
   }
   function TemporalYearMonthToString(s, show) {
     var r = PadISOYear(s.isoDate.year) + "-" + pad(s.isoDate.month, 2);
@@ -3036,19 +3063,21 @@
   }
 
   // ---------------- Temporal.PlainMonthDay ----------------
-  class PlainMonthDay {
+  class PlainMonthDaySlots extends Stamp {
     #s;
+    constructor(o, s) { super(o); this.#s = s; }
+    static { isPlainMonthDay = function (o) { return isObject(o) && #s in o; }; getPMD = function (o) { return o.#s; }; }
+  }
+  class PlainMonthDay extends null {
     constructor(isoMonth, isoDay, calendar = undefined, referenceISOYear = undefined) {
-      if (isoMonth === TOKEN) { this.#s = isoDay; return; }
       var m = ToIntegerWithTruncation(isoMonth), d = ToIntegerWithTruncation(isoDay);
       var c = toCalendarArg(calendar);
       var ry = referenceISOYear === undefined ? 1972 : ToIntegerWithTruncation(referenceISOYear);
       if (!IsValidISODate(ry, m, d)) throw rangeError("invalid month-day");
       var dd = ISODate(ry, m, d);
       if (!ISODateWithinLimits(dd)) throw rangeError("month-day out of range");
-      this.#s = { isoDate: dd, calendar: c };
+      return new PlainMonthDaySlots(createFrom(new.target, PlainMonthDay.prototype), { isoDate: dd, calendar: c });
     }
-    static { isPlainMonthDay = function (o) { return isObject(o) && #s in o; }; getPMD = function (o) { return o.#s; }; }
     static from(item, options = undefined) { return ToTemporalMonthDay(item, options); }
     with(temporalMonthDayLike, options = undefined) {
       var s = getPMD(this);
@@ -3080,7 +3109,7 @@
   installGetters(PlainMonthDay, ["calendarId", "monthCode", "day"], dateGetters(PlainMonthDay, function (o) { return getPMD(o); }, function (s) { return s.isoDate; }));
   function CreateTemporalMonthDay(d, calendar) {
     if (!ISODateWithinLimits(d)) throw rangeError("month-day out of range");
-    return new PlainMonthDay(TOKEN, { isoDate: ISODate(d.year, d.month, d.day), calendar: calendar });
+    return new PlainMonthDaySlots(ObjectCreate(PlainMonthDay.prototype), { isoDate: ISODate(d.year, d.month, d.day), calendar: calendar });
   }
   function TemporalMonthDayToString(s, show) {
     var r = pad(s.isoDate.month, 2) + "-" + pad(s.isoDate.day, 2);
@@ -3133,15 +3162,17 @@
     }
     throw typeError("Cannot convert object to primitive value");
   }
-  class Instant {
+  class InstantSlots extends Stamp {
     #s;
+    constructor(o, s) { super(o); this.#s = s; }
+    static { isInstant = function (o) { return isObject(o) && #s in o; }; getInst = function (o) { return o.#s; }; }
+  }
+  class Instant extends null {
     constructor(epochNanoseconds) {
-      if (epochNanoseconds === TOKEN) { this.#s = arguments[1]; return; }
       var ns = ToBigIntV(epochNanoseconds);
       if (!IsValidEpochNanoseconds(ns)) throw rangeError("instant out of range");
-      this.#s = { ns: ns };
+      return new InstantSlots(createFrom(new.target, Instant.prototype), { ns: ns });
     }
-    static { isInstant = function (o) { return isObject(o) && #s in o; }; getInst = function (o) { return o.#s; }; }
     static from(item) { return ToTemporalInstant(item); }
     static fromEpochMilliseconds(epochMilliseconds) {
       var n = ToNumberV(epochMilliseconds);
@@ -3197,7 +3228,7 @@
     }
   }
   tagged(Instant, "Temporal.Instant");
-  function CreateTemporalInstant(ns) { return new Instant(TOKEN, { ns: ns }); }
+  function CreateTemporalInstant(ns) { return new InstantSlots(ObjectCreate(Instant.prototype), { ns: ns }); }
   function TemporalInstantToString(ns, tz, precision) {
     var outTz = tz === undefined ? "UTC" : tz;
     var dt = GetISODateTimeFor(outTz, ns);
@@ -3237,10 +3268,13 @@
   }
 
   // ---------------- Temporal.ZonedDateTime ----------------
-  class ZonedDateTime {
+  class ZonedDateTimeSlots extends Stamp {
     #s;
+    constructor(o, s) { super(o); this.#s = s; }
+    static { isZonedDateTime = function (o) { return isObject(o) && #s in o; }; getZDT = function (o) { return o.#s; }; }
+  }
+  class ZonedDateTime extends null {
     constructor(epochNanoseconds, timeZone, calendar = undefined) {
-      if (epochNanoseconds === TOKEN) { this.#s = timeZone; return; }
       var ns = ToBigIntV(epochNanoseconds);
       if (!IsValidEpochNanoseconds(ns)) throw rangeError("instant out of range");
       if (typeof timeZone !== "string") throw typeError("time zone must be a string");
@@ -3251,9 +3285,8 @@
         tz = rec.identifier;
       } else tz = FormatOffsetTimeZoneIdentifier(p.offsetMinutes);
       var c = toCalendarArg(calendar);
-      this.#s = { ns: ns, timeZone: tz, calendar: c };
+      return new ZonedDateTimeSlots(createFrom(new.target, ZonedDateTime.prototype), { ns: ns, timeZone: tz, calendar: c });
     }
-    static { isZonedDateTime = function (o) { return isObject(o) && #s in o; }; getZDT = function (o) { return o.#s; }; }
     static from(item, options = undefined) { return ToTemporalZonedDateTime(item, options); }
     static compare(one, two) { var a = getZDT(ToTemporalZonedDateTime(one)).ns, b = getZDT(ToTemporalZonedDateTime(two)).ns; return a > b ? 1 : a < b ? -1 : 0; }
     get timeZoneId() { return getZDT(this).timeZone; }
@@ -3378,7 +3411,7 @@
   tagged(ZonedDateTime, "Temporal.ZonedDateTime");
   installGetters(ZonedDateTime, DATE_GETTERS, dateGetters(ZonedDateTime, function (o) { return getZDT(o); }, function (s) { return zdtDateTime(s).isoDate; }));
   function zdtDateTime(s) { return GetISODateTimeFor(s.timeZone, s.ns); }
-  function CreateTemporalZonedDateTime(ns, tz, calendar) { return new ZonedDateTime(TOKEN, { ns: ns, timeZone: tz, calendar: calendar }); }
+  function CreateTemporalZonedDateTime(ns, tz, calendar) { return new ZonedDateTimeSlots(ObjectCreate(ZonedDateTime.prototype), { ns: ns, timeZone: tz, calendar: calendar }); }
   function TemporalZonedDateTimeToString(s, precision, showCal, showTz, showOff, increment, unit, mode) {
     if (increment === undefined) increment = 1;
     if (unit === undefined) unit = "nanosecond";
@@ -3484,7 +3517,10 @@
   ObjectDefineProperty(NowObj, SymToStringTag, { __proto__: null, value: "Temporal.Now", writable: false, enumerable: false, configurable: true });
 
   var CLASSES = [Instant, PlainDateTime, Duration, PlainDate, PlainTime, PlainYearMonth, PlainMonthDay, ZonedDateTime];
-  for (var ci = 0; ci < CLASSES.length; ci++) markIntrinsic(CLASSES[ci]);
+  for (var ci = 0; ci < CLASSES.length; ci++) {
+    ObjectSetPrototypeOf(CLASSES[ci].prototype, ObjectProto);   // extends null left it null
+    markIntrinsic(CLASSES[ci]);
+  }
   var Temporal = {};
   def(Temporal, "Instant", Instant);
   def(Temporal, "PlainDateTime", PlainDateTime);
