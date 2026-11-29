@@ -7,8 +7,8 @@ uses
   Generics.Collections,
   SysUtils,
 
-  FileUtils,
   TestingPascalLibrary,
+  TextSemantics,
 
   Goccia.ScriptLoader.Input,
   Goccia.TestSetup;
@@ -16,8 +16,6 @@ uses
 type
   TScriptLoaderInputTests = class(TTestSuite)
   private
-    procedure TestReadSourceFromTextPreservesLines;
-    procedure TestReadSourceFromTextHandlesEmptyInput;
     procedure TestIsStdinPath;
     procedure TestIsMultifileSeparator;
     procedure TestSplitMultifileSourceSingleSection;
@@ -26,6 +24,7 @@ type
     procedure TestSplitMultifileSourceLeadingSeparatorDropped;
     procedure TestSplitMultifileSourceTrailingSeparatorDropped;
     procedure TestSplitMultifileSourceConsecutiveSeparatorsDropped;
+    procedure TestSplitMultifileSourceKeepsExactText;
     procedure TestBuildMultifileSectionNameFile;
     procedure TestBuildMultifileSectionNameStdin;
     procedure TestBuildMultifileSectionNamePreservesExtractFileExt;
@@ -36,10 +35,25 @@ type
     procedure SetupTests; override;
   end;
 
+{ A source as the runners read one: its lines joined by LF, as a list that
+  keeps the text (CreateFileTextLines). }
+function SourceOf(const ALines: array of string): TStringList;
+var
+  Text: string;
+  I: Integer;
+begin
+  Text := '';
+  for I := 0 to High(ALines) do
+  begin
+    if I > 0 then
+      Text := Text + #10;
+    Text := Text + ALines[I];
+  end;
+  Result := CreateFileTextLines(Text);
+end;
+
 procedure TScriptLoaderInputTests.SetupTests;
 begin
-  Test('Read source from text preserves lines', TestReadSourceFromTextPreservesLines);
-  Test('Read source from text handles empty input', TestReadSourceFromTextHandlesEmptyInput);
   Test('Is stdin path', TestIsStdinPath);
   Test('IsMultifileSeparator matches only canonical separator',
     TestIsMultifileSeparator);
@@ -55,6 +69,8 @@ begin
     TestSplitMultifileSourceTrailingSeparatorDropped);
   Test('SplitMultifileSource drops empty sections between consecutive separators',
     TestSplitMultifileSourceConsecutiveSeparatorsDropped);
+  Test('SplitMultifileSource keeps each section''s exact text',
+    TestSplitMultifileSourceKeepsExactText);
   Test('BuildMultifileSectionName inserts before extension for files',
     TestBuildMultifileSectionNameFile);
   Test('BuildMultifileSectionName appends suffix for extension-less names',
@@ -67,66 +83,6 @@ begin
     TestMultifileOriginalPath);
   Test('MultifileOriginalPath is idempotent on non-section names',
     TestMultifileOriginalPathIdempotent);
-end;
-
-procedure TScriptLoaderInputTests.TestReadSourceFromTextPreservesLines;
-var
-  TempFileName: string;
-  InputFile: Text;
-  Source: TStringList;
-  Text: string;
-begin
-  TempFileName := GetTempFileName;
-  Text := 'const x = 2 + 2;' + sLineBreak + 'x;';
-  FileUtils.WriteUTF8FileText(TempFileName, Text);
-
-  AssignFile(InputFile, TempFileName);
-  Reset(InputFile);
-  try
-    Source := ReadSourceFromText(InputFile);
-    try
-      Expect<Integer>(Source.Count).ToBe(2);
-      Expect<string>(Source[0]).ToBe('const x = 2 + 2;');
-      Expect<string>(Source[1]).ToBe('x;');
-      Expect<string>(Source.Text).ToBe('const x = 2 + 2;' + sLineBreak + 'x;' + sLineBreak);
-    finally
-      Source.Free;
-    end;
-  finally
-    CloseFile(InputFile);
-    DeleteFile(TempFileName);
-  end;
-end;
-
-procedure TScriptLoaderInputTests.TestReadSourceFromTextHandlesEmptyInput;
-var
-  TempFileName: string;
-  InputFile: Text;
-  Source: TStringList;
-  EmptySource: TStringList;
-begin
-  TempFileName := GetTempFileName;
-  EmptySource := TStringList.Create;
-  try
-    EmptySource.SaveToFile(TempFileName);
-  finally
-    EmptySource.Free;
-  end;
-
-  AssignFile(InputFile, TempFileName);
-  Reset(InputFile);
-  try
-    Source := ReadSourceFromText(InputFile);
-    try
-      Expect<Integer>(Source.Count).ToBe(0);
-      Expect<string>(Source.Text).ToBe('');
-    finally
-      Source.Free;
-    end;
-  finally
-    CloseFile(InputFile);
-    DeleteFile(TempFileName);
-  end;
 end;
 
 procedure TScriptLoaderInputTests.TestIsStdinPath;
@@ -152,10 +108,8 @@ var
   Source: TStringList;
   Sections: TObjectList<TStringList>;
 begin
-  Source := TStringList.Create;
+  Source := SourceOf(['const x = 1;', 'const y = 2;']);
   try
-    Source.Add('const x = 1;');
-    Source.Add('const y = 2;');
     Sections := SplitMultifileSource(Source);
     try
       Expect<Integer>(Sections.Count).ToBe(1);
@@ -175,12 +129,8 @@ var
   Source: TStringList;
   Sections: TObjectList<TStringList>;
 begin
-  Source := TStringList.Create;
+  Source := SourceOf(['section A line 1', 'section A line 2', '---', 'section B line 1']);
   try
-    Source.Add('section A line 1');
-    Source.Add('section A line 2');
-    Source.Add('---');
-    Source.Add('section B line 1');
     Sections := SplitMultifileSource(Source);
     try
       Expect<Integer>(Sections.Count).ToBe(2);
@@ -202,13 +152,8 @@ var
   Source: TStringList;
   Sections: TObjectList<TStringList>;
 begin
-  Source := TStringList.Create;
+  Source := SourceOf(['A', '---', 'B', '---', 'C']);
   try
-    Source.Add('A');
-    Source.Add('---');
-    Source.Add('B');
-    Source.Add('---');
-    Source.Add('C');
     Sections := SplitMultifileSource(Source);
     try
       Expect<Integer>(Sections.Count).ToBe(3);
@@ -228,12 +173,8 @@ var
   Source: TStringList;
   Sections: TObjectList<TStringList>;
 begin
-  Source := TStringList.Create;
+  Source := SourceOf(['---', 'A', '---', 'B']);
   try
-    Source.Add('---');
-    Source.Add('A');
-    Source.Add('---');
-    Source.Add('B');
     Sections := SplitMultifileSource(Source);
     try
       Expect<Integer>(Sections.Count).ToBe(2);
@@ -252,12 +193,8 @@ var
   Source: TStringList;
   Sections: TObjectList<TStringList>;
 begin
-  Source := TStringList.Create;
+  Source := SourceOf(['A', '---', 'B', '---']);
   try
-    Source.Add('A');
-    Source.Add('---');
-    Source.Add('B');
-    Source.Add('---');
     Sections := SplitMultifileSource(Source);
     try
       Expect<Integer>(Sections.Count).ToBe(2);
@@ -276,12 +213,8 @@ var
   Source: TStringList;
   Sections: TObjectList<TStringList>;
 begin
-  Source := TStringList.Create;
+  Source := SourceOf(['A', '---', '---', 'B']);
   try
-    Source.Add('A');
-    Source.Add('---');
-    Source.Add('---');
-    Source.Add('B');
     Sections := SplitMultifileSource(Source);
     try
       Expect<Integer>(Sections.Count).ToBe(2);
@@ -292,6 +225,37 @@ begin
     end;
   finally
     Source.Free;
+  end;
+end;
+
+{ Non-ASCII text and CR LF line breaks reach each section's engine text
+  unchanged, whatever the process code page (a section's lines do not pass
+  through TStringList's AnsiString items). }
+procedure TScriptLoaderInputTests.TestSplitMultifileSourceKeepsExactText;
+var
+  Source: TStringList;
+  Sections: TObjectList<TStringList>;
+  SavedCodePage: TSystemCodePage;
+begin
+  { the code page of LC_ALL=C, which turns every non-ASCII line into '?' }
+  SavedCodePage := DefaultSystemCodePage;
+  DefaultSystemCodePage := CP_ASCII;
+  Source := CreateFileTextLines('a = "'#$00E9'";'#13#10'b;'#13#10'---'#13#10 +
+    'c = "'#$20AC#$D83D#$DE00'";'#13#10);
+  try
+    Sections := SplitMultifileSource(Source);
+    try
+      Expect<Integer>(Sections.Count).ToBe(2);
+      Expect<string>(StringListToEngineSourceText(Sections[0]))
+        .ToBe('a = "'#$00E9'";'#13#10'b;');
+      Expect<string>(StringListToEngineSourceText(Sections[1]))
+        .ToBe('c = "'#$20AC#$D83D#$DE00'";'#13#10);
+    finally
+      Sections.Free;
+    end;
+  finally
+    Source.Free;
+    DefaultSystemCodePage := SavedCodePage;
   end;
 end;
 
