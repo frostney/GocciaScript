@@ -54,6 +54,23 @@ group("Set operations", () => {
     const arr = [1, 2, 3, 1, 2, 3, 4, 5, 4, 5, 6, 7, 6, 7, 8, 9, 8, 9, 10, 10];
     const unique = [...new Set(arr)];
   });
+
+  // a cache evicting its oldest value through a for...of it leaves with break
+  bench("evict first value with for...of break (2,000 adds, 100 kept)", ({ *setup() {
+    const values = (() => Array.from({ length: 2000 }, (_, i) => i))();
+    yield () => {
+      const s = new Set();
+      for (const v of values) {
+        s.add(v);
+        if (s.size > 100) {
+          for (const first of s) {
+            s.delete(first);
+            break;
+          }
+        }
+      }
+    };
+  } }).setup);
 });
 
 group("Map operations", () => {
@@ -110,6 +127,18 @@ group("Map operations", () => {
       const keys = [...m.keys()];
       const vals = [...m.values()];
       const ents = [...m.entries()];
+    };
+  } }).setup);
+
+  // an LRU cache evicting its oldest entry through an iterator it leaves unfinished
+  bench("evict first key (2,000 sets, 100 kept)", ({ *setup() {
+    const keys = (() => Array.from({ length: 2000 }, (_, i) => i))();
+    yield () => {
+      const m = new Map();
+      for (const k of keys) {
+        m.set(k, k);
+        if (m.size > 100) m.delete(m.keys().next().value);
+      }
     };
   } }).setup);
 });
