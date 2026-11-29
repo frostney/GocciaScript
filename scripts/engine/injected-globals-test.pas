@@ -3,7 +3,8 @@ program InjectedGlobalsTest;
 { A thread that runs engine after engine, each with host-injected globals (Goccia.VM's InjectGlobalBinding), keeps the
   heap flat: the list of the names a host injected belongs to the engine and goes with it. Within one engine a host may
   inject a name again, which replaces its value, and in the next engine injecting a name that engine's script declared
-  with let is still the TypeError for overriding a global, whatever an earlier engine injected. Prints "Injected
+  with let is still the TypeError for overriding a global, which leaves the binding as it was, whatever an earlier engine
+  injected. Prints "Injected
   globals: passed". }
 
 {$mode delphiunicode}{$H+}
@@ -48,7 +49,8 @@ begin
   try
     for N := 0 to NAMES_PER_ENGINE - 1 do
       Check(InjectGlobalBinding('host' + IntToStr(N), MkInt(I + N)), 'inject host' + IntToStr(N));
-    R := E.Run('/main.js', 'if (host0 + host63 !== ' + IntToStr(2 * I + 63) + ') throw new Error("injected values");');
+    R := E.Run('/main.js', 'if (host0 + host' + IntToStr(NAMES_PER_ENGINE - 1) + ' !== ' +
+      IntToStr(2 * I + NAMES_PER_ENGINE - 1) + ') throw new Error("injected values");');
     Check(R.Ok, 'run ' + IntToStr(I) + ': ' + R.ErrorMessage);
   finally
     E.Free;
@@ -72,6 +74,7 @@ procedure EarlierInjectionDoesNotCarryOver;
 var
   E: TGocciaEngine;
   R: TGocciaRunResult;
+  ErrName: TValue;
 begin
   E := NewEngine;
   try
@@ -89,6 +92,12 @@ begin
     Check(R.Ok, 'second engine declares: ' + R.ErrorMessage);
     Check(not InjectGlobalBinding('carried', MkInt(4)),
       'the second engine let a host override its script''s let binding, injected only by the first engine');
+    ErrName := VUndefined;
+    Check(IsObject(Pending) and GetV(Pending, AtomOf('name'), ErrName) and IsString(ErrName) and
+      (StrToUnicode(StrOf(ErrName)) = 'TypeError'), 'the refused injection left no TypeError');
+    Pending := VUndefined;
+    R := E.Run('/main.js', 'if (carried !== 3) throw new Error("carried is " + carried);');
+    Check(R.Ok, 'the refused injection changed the binding: ' + R.ErrorMessage);
   finally
     E.Free;
   end;
