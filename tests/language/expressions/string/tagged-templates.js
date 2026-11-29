@@ -516,4 +516,32 @@ describe("tagged templates", () => {
     expect(cooked[1]).toBe("end");
     expect(values[0]).toBe("}");
   });
+
+  test("making and caching a template object reaches no property of Array.prototype or Object.prototype", () => {
+    // every [[Set]] that walks past Array.prototype reaches the spy, at whatever index the site's cache entry has
+    // (the keys are kept in a string: storing them in an array would reach the spy too)
+    let keys = "";
+    const spy = new Proxy(Object.prototype, {
+      set(target, key, value, receiver) {
+        keys += String(key) + " ";
+        return Reflect.set(target, key, value, receiver);
+      },
+    });
+    const tag = (strings) => strings;
+    Object.setPrototypeOf(Array.prototype, spy);
+    let first, second, other;
+    try {
+      const site = () => tag`a${1}b`;
+      first = site();
+      second = site();
+      other = tag`x`;
+    } finally {
+      Object.setPrototypeOf(Array.prototype, Object.prototype);
+    }
+    expect(keys).toBe("");
+    expect(second).toBe(first);
+    expect(other).not.toBe(first);
+    expect([...first]).toEqual(["a", "b"]);
+    expect(Object.isFrozen(first)).toBe(true);
+  });
 });
