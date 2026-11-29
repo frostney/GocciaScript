@@ -4,6 +4,12 @@
 **Area:** `runtime`, `embedding`
 **Related:** [ADR 0109](0109-engine-integrity-faults-are-uncatchable.md), [#1541](https://github.com/frostney/GocciaScript/issues/1541), [#1862](https://github.com/frostney/GocciaScript/issues/1862), [#1509](https://github.com/frostney/GocciaScript/issues/1509), [#864](https://github.com/frostney/GocciaScript/issues/864), [#867](https://github.com/frostney/GocciaScript/issues/867)
 
+**Superseded in part by [ADR 0198](0198-an-abort-handle-belongs-to-the-next-run.md) and
+[ADR 0207](0207-a-runs-limits-live-in-the-engine.md):** `Goccia.ExecutionAbort` and the polls this record names
+(`CheckExecutionTimeout`, `CheckExecutionTimeoutNow`, `CheckInstructionLimit`, `GThreadPolls`) belonged to the
+interpreter and are gone. A run's limits and its abort live in the engine (`Goccia.VM`); its abort handle is ADR
+0198's, and code below the engine reaches the limits through `CheckNativeWork` (ADR 0207).
+
 ## Context
 
 A host that runs scripts on worker threads has two limits it can set before a

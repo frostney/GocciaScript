@@ -37,12 +37,14 @@ function MaterializeSnapshotTemplate(T: PFuncTemplate): Boolean;
 implementation
 
 uses
-  BigInteger, Goccia.BigIntV, Goccia.Eval, Goccia.Lazy;
+  BigInteger, Goccia.BigIntV, Goccia.Eval, Goccia.Lazy, Goccia.Compiler;
 
 {$I Goccia.PreludeSnapshot.inc}
 
 const
-  SNAP_MAGIC = $32533247;   { 'GocciaS2' }
+  { 'GocciaS3': version 3 stores each upvalue's name after its descriptor; an include of another version is not read
+    (the preludes compile) }
+  SNAP_MAGIC = $33533247;
 
 { identifies the prelude source a snapshot entry was made from: its length and about 4096 of its characters,
   evenly spaced (the build makes the snapshot from the same sources; startup hashes every prelude) }
@@ -127,7 +129,14 @@ begin
     Ord(T^.IsGenerator) shl 4 or Ord(T^.IsAsync) shl 5 or Ord(T^.IsStrict) shl 6 or Ord(T^.SimpleParams) shl 7;
   WriteU8(S, Flags);
   WriteI32(S, Length(T^.Upvals));
-  for I := 0 to High(T^.Upvals) do begin WriteU8(S, Ord(T^.Upvals[I].FromParentLocal)); WriteI32(S, T^.Upvals[I].Index); end;
+  for I := 0 to High(T^.Upvals) do
+  begin
+    WriteU8(S, Ord(T^.Upvals[I].FromParentLocal));
+    WriteI32(S, T^.Upvals[I].Index);
+    if (I > High(T^.UpvalNames)) or (T^.UpvalNames[I] = nil) then
+      raise Exception.Create('internal: a prelude upvalue without the name of the binding it captures');
+    WriteStr(S, T^.UpvalNames[I]);
+  end;
   Body := TMemoryStream.Create;
   try
     WriteBody(Body, T);
@@ -270,6 +279,7 @@ begin
     start empty) }
   FillChar(T^, SizeOf(TFuncTemplate), 0);
   RegisterTemplate(T);
+  T^.Prelude := True;   { a snapshot holds only the preludes }
   T^.Name := R.Str;
   T^.NumParams := R.I32; T^.MaxRegs := R.I32;
   T^.RestReg := R.I32; T^.ArgsReg := R.I32; T^.HomeReg := R.I32; T^.NewTargetReg := R.I32;
@@ -280,7 +290,13 @@ begin
   T^.IsMethod := Flags and 8 <> 0; T^.IsGenerator := Flags and 16 <> 0; T^.IsAsync := Flags and 32 <> 0;
   T^.IsStrict := Flags and 64 <> 0; T^.SimpleParams := Flags and 128 <> 0;
   SetLength(T^.Upvals, R.I32);
-  for I := 0 to High(T^.Upvals) do begin T^.Upvals[I].FromParentLocal := R.U8 <> 0; T^.Upvals[I].Index := R.I32; end;
+  SetLength(T^.UpvalNames, Length(T^.Upvals));
+  for I := 0 to High(T^.Upvals) do
+  begin
+    T^.Upvals[I].FromParentLocal := R.U8 <> 0;
+    T^.Upvals[I].Index := R.I32;
+    T^.UpvalNames[I] := R.Str;
+  end;
   BodyLen := R.I32;
   if Lazy and not T^.IsClassCtor and (GetSnapshotEager = 0) then
   begin
@@ -342,14 +358,17 @@ end;
 { a prelude is the engine's own code: it compiles under the unrestricted profile, whatever profile an earlier run
   on this thread left active (a second engine on a thread compiles its preludes after the first engine's runs) }
 function CompilePrelude(const Name, Source: UnicodeString; var T: PFuncTemplate; var Err: UnicodeString): Boolean;
-var Saved: TLangProfile;
+var Saved: TLangProfile; SavedPrelude: Boolean;
 begin
   if FromSnapshot(Name, Source, T) then Exit(True);
   Saved := ActiveProfile;
+  SavedPrelude := CompilingPrelude;
   SetActiveProfile(Default(TLangProfile));
+  CompilingPrelude := True;
   try
     Result := ParseAndCompile(Source, Name, True, T, Err);
   finally
+    CompilingPrelude := SavedPrelude;
     SetActiveProfile(Saved);
   end;
   if Result then
