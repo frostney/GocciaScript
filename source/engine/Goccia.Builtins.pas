@@ -801,7 +801,7 @@ begin
 end;
 
 function FuncProto_ToString(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
-var O: PObj; T: PFuncTemplate; Nm: UnicodeString;
+var O: PObj; T: PFuncTemplate; Nm, Src: UnicodeString;
 begin
   if not IsCallable(Args[0]) then Exit(ThrowTypeError('Function.prototype.toString requires that ''this'' be a Function'));
   O := ObjOf(Args[0]);
@@ -809,9 +809,10 @@ begin
   if O^.OKind = okFunction then
   begin
     T := PFuncTemplate(O^.Native);
-    if not T^.SourceRange.IsEmpty then
+    { the source a host reads too (Goccia.VM ScriptFunctionSource) }
+    if ScriptFunctionSource(Args[0], Src) then
     begin
-      Res := StrFromUnicode(UTF8Decode(T^.SourceRange.Get));
+      Res := StrFromUnicode(Src);
       Exit(True);
     end;
     { a built-in written in a prelude: its name property (set by SetFunctionName: "[Symbol.match]", "get x") }

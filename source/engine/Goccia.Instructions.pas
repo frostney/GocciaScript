@@ -177,6 +177,9 @@ type
     Consts: array of TValue;
     Children: array of PFuncTemplate;
     Upvals: array of TUpvalDesc;
+    { the name of the binding each upvalue captures, index for index with Upvals (atoms); a host reads them through
+      Goccia.VM's ClosureCaptureName }
+    UpvalNames: array of PStr;
     ICs: array of TPropIC;
     Lines: array of Integer;
     Cols: array of Integer;   { each instruction's source column (1-based, 0 unknown), beside Lines }
