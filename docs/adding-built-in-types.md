@@ -187,6 +187,7 @@ def(G, "WeakMap", WeakMap);
 ```
 
 - **`markIntrinsic`** marks the class a built-in, so a construction whose new.target has no object `prototype` falls back to the class's own prototype, as a built-in constructor's does.
+- **A check before the object exists.** A class constructor, like a `function` one, creates its object from new.target before its body runs, which reads `new.target.prototype`. When the specification checks an argument before OrdinaryCreateFromConstructor (`WeakRef`, `FinalizationRegistry`), the public class `extends null`, so its constructor creates nothing: once the check passes it makes the object with `createFrom(new.target, fallback)` and returns it, and a class around the public one, whose `static` block defines it, gives that object the private fields its methods read (`WeakRefSlots` in `builtins5.js`).
 - **Non-enumerable globals.** `def` defines the global writable, configurable and not enumerable, as built-ins are.
 - **Captured intrinsics.** Call only what the prelude captured when it ran, never a global or a prototype method a script can replace; see [Captured intrinsics](#captured-intrinsics).
 - **Native source.** A prelude's functions keep no source text: `Function.prototype.toString` gives them native-function syntax.

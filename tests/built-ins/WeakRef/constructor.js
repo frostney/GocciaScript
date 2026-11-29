@@ -33,3 +33,34 @@ test("WeakRef.length is 1 with spec descriptor", () => {
   expect(descriptor.enumerable).toBe(false);
   expect(descriptor.configurable).toBe(true);
 });
+
+// a new.target that records each property read of it
+const recordingNewTarget = (log) =>
+  new Proxy(class {}, {
+    get(target, key, receiver) {
+      log.push(String(key));
+      return Reflect.get(target, key, receiver);
+    },
+  });
+
+test("WeakRef rejects its target before it reads new.target.prototype", () => {
+  const log = [];
+  expect(() => Reflect.construct(WeakRef, [1], recordingNewTarget(log))).toThrow(TypeError);
+  expect(() => Reflect.construct(WeakRef, [Symbol.for("registered")], recordingNewTarget(log))).toThrow(TypeError);
+  expect(log).toEqual([]);
+});
+
+test("WeakRef reads new.target.prototype once for a valid target", () => {
+  const log = [];
+  const newTarget = recordingNewTarget(log);
+  const target = {};
+  const ref = Reflect.construct(WeakRef, [target], newTarget);
+  expect(log).toEqual(["prototype"]);
+  expect(Object.getPrototypeOf(ref)).toBe(newTarget.prototype);
+  expect(WeakRef.prototype.deref.call(ref)).toBe(target);
+});
+
+test("WeakRef takes %WeakRef.prototype% when new.target.prototype is not an object", () => {
+  const ref = Reflect.construct(WeakRef, [{}], (class {}).bind());
+  expect(Object.getPrototypeOf(ref)).toBe(WeakRef.prototype);
+});

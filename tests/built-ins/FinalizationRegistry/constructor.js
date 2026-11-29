@@ -29,3 +29,33 @@ test("FinalizationRegistry.length is 1 with spec descriptor", () => {
   expect(descriptor.enumerable).toBe(false);
   expect(descriptor.configurable).toBe(true);
 });
+
+// a new.target that records each property read of it
+const recordingNewTarget = (log) =>
+  new Proxy(class {}, {
+    get(target, key, receiver) {
+      log.push(String(key));
+      return Reflect.get(target, key, receiver);
+    },
+  });
+
+test("FinalizationRegistry rejects its callback before it reads new.target.prototype", () => {
+  const log = [];
+  expect(() => Reflect.construct(FinalizationRegistry, [1], recordingNewTarget(log))).toThrow(TypeError);
+  expect(() => Reflect.construct(FinalizationRegistry, [{}], recordingNewTarget(log))).toThrow(TypeError);
+  expect(log).toEqual([]);
+});
+
+test("FinalizationRegistry reads new.target.prototype once for a callable callback", () => {
+  const log = [];
+  const newTarget = recordingNewTarget(log);
+  const registry = Reflect.construct(FinalizationRegistry, [() => {}], newTarget);
+  expect(log).toEqual(["prototype"]);
+  expect(Object.getPrototypeOf(registry)).toBe(newTarget.prototype);
+  expect(FinalizationRegistry.prototype.unregister.call(registry, {})).toBe(false);
+});
+
+test("FinalizationRegistry takes %FinalizationRegistry.prototype% when new.target.prototype is not an object", () => {
+  const registry = Reflect.construct(FinalizationRegistry, [() => {}], (class {}).bind());
+  expect(Object.getPrototypeOf(registry)).toBe(FinalizationRegistry.prototype);
+});
