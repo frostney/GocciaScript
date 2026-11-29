@@ -7211,6 +7211,20 @@ await section("TestRunner: Vitest-compatible snapshot lifecycle...", async () =>
           'toMatchInlineSnapshot\u00a0(`"value"`)'))
       throw new Error(`Unicode inline snapshot update failed: ${proc.stdout}${proc.stderr}`);
 
+    // a division right after a name that ends above U+007F: `in` once took '\u00e9' for '?' and the '/' for the
+    // start of a regular expression, so the scan for the matcher's closing parenthesis read past it
+    const divisionInline = join(tmp, "inline-division.test.js");
+    writeFileSync(divisionInline,
+      'const caf\u00e9 = 8;\n' +
+      'test("division", () => expect({ n: 4 }).toMatchInlineSnapshot({ n: caf\u00e9 / 2 }));\n');
+    proc = run([divisionInline]);
+    if (proc.exitCode !== 0 ||
+        !readFileSync(divisionInline, "utf-8").includes("toMatchInlineSnapshot({ n: caf\u00e9 / 2 }, `"))
+      throw new Error(`Inline snapshot after a non-ASCII name and a division failed: ${proc.stdout}${proc.stderr}\n${readFileSync(divisionInline, "utf-8")}`);
+    proc = run([divisionInline]);
+    if (proc.exitCode !== 0)
+      throw new Error(`The rewritten division snapshot should compare: ${proc.stdout}${proc.stderr}\n${readFileSync(divisionInline, "utf-8")}`);
+
     writeFileSync(inline, expectedInline.replace('`"hello"`', '`"wrong"`'));
     proc = run([inline, "--update-snapshots"]);
     if (proc.exitCode !== 0 || readFileSync(inline, "utf-8") !== expectedInline)
@@ -14212,7 +14226,9 @@ await section("Loader: a denied non-ASCII fetch host is audited and refused whol
     // a character above U+007F once ended the authority, so the capability judged and audited "ex"
     for (const host of ["ex\u00e4mple.test", "ex\u0100mple.test", "\u65e5\u672c.test"]) {
       const audit = join(tmp, `non-ascii-${[...host].map((c) => c.codePointAt(0)).join("-")}.jsonl`);
-      const res = await $`echo ${`fetch("http://${host}/a");`} | ${RUNNER} --allow-net=example.test --audit-log=${audit} 2>&1`.nothrow();
+      // the denial's text is written in the locale's encoding: pin UTF-8 so the check reads the host as it is
+      const res = await $`echo ${`fetch("http://${host}/a");`} | ${RUNNER} --allow-net=example.test --audit-log=${audit} 2>&1`
+        .env({ ...process.env, LC_ALL: "C.UTF-8" }).nothrow();
       if (res.exitCode === 0) throw new Error(`Fetch to ${host} should fail`);
       if (!res.text().includes(`PermissionDenied: net: ${host}`))
         throw new Error(`The denial should name the whole host ${host}, got: ${res.text()}`);
