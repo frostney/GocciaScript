@@ -245,9 +245,6 @@ var
   GSnapshotInput: TBytes;
   GSnapshotRefused: Boolean;
   GSnapshotRefusal: string;
-  { the heap bytes the reader allocated in a restore run; -1 when the reader
-    did not return (it raised) }
-  GRestoreBytes: Int64;
   GSetupError: UnicodeString;
 
 procedure TFuzzConsole.Discard(const AMethod, ALine: UnicodeString);
@@ -629,7 +626,10 @@ begin
 end;
 
 { restored(): in a restore run, the input restored; undefined when the
-  reader refuses it }
+  reader refuses it. With --verbose it prints the heap bytes the reader
+  allocated, work the run's limits do not bound by themselves:
+  test-cli-heap-snapshots.ts checks it against the input's size. A reader
+  that raises prints nothing. }
 function Native_Restored(AArgs: PValue; AArgc: Integer;
   var ARes: TValue): Boolean;
 var
@@ -646,7 +646,13 @@ begin
   Root := VUndefined;
   Before := HeapAllocatedBytes;
   Restored := SnapshotRestore(GSnapshotInput, Root, Refusal);
-  GRestoreBytes := HeapAllocatedBytes - Before;
+  if GVerbose then
+  begin
+    WriteLn(ErrOutput, Format('[heap-snapshot] restore allocated %d heap ' +
+      'bytes for %d input bytes', [HeapAllocatedBytes - Before,
+      Length(GSnapshotInput)]));
+    Flush(ErrOutput);
+  end;
   if not Restored then
   begin
     GSnapshotRefused := True;
@@ -728,19 +734,12 @@ begin
   Result := GSeedsWritten;
 end;
 
-{ With --verbose, a restore run also prints what the reader allocated, the
-  work a restore does that the engine's limits do not see by themselves:
-  test-cli-heap-snapshots.ts checks it against the input's size. }
 function RestoreOnce(const AFileName: string;
   out ADetail: string): TFuzzOutcome;
 begin
   if not ReadBoundedFile(AFileName, GSnapshotInput, ADetail) then
     Exit(foInputRejected);
-  GRestoreBytes := -1;
   Result := RunSnapshotProgram(1, ADetail);
-  if GVerbose and (GRestoreBytes >= 0) then
-    WriteLn(ErrOutput, Format('[heap-snapshot] restore allocated %d heap ' +
-      'bytes for %d input bytes', [GRestoreBytes, Length(GSnapshotInput)]));
 end;
 
 { ---- the invocation ---- }

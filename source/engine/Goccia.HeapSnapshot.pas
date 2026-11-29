@@ -1177,13 +1177,11 @@ begin
               OKind := R.U8;
               if not (OKind in [okPlain, okArray, okFunction, okBound, okError, okBoolean, okNumber, okStringObj,
                 okSymbolObj, okArgumentsOrd]) then raise ERefused.Create('the snapshot is malformed');
+              { flags, header flags }
               R.U8; R.U8;
               InlineCap := R.I32;
-              { the rest is read in the second pass }
-              R.Pos := Starts[I];
-              K := 0;
-              { skip: kind, flags, header flags, extra, inline cap, pad, template, proto, keys, elements, aux }
-              R.U8; R.U8; R.U8; R.I32; R.I32; R.I32;
+              { the rest is read in the second pass; skip: pad, template, proto, keys, elements, aux }
+              R.I32; R.I32;
               case R.U8 of vtRaw: R.U64; vtCell, vtBuiltin: R.I32; else raise ERefused.Create('the snapshot is malformed'); end;
               Cnt := R.I32;
               if (Cnt < 0) or (Cnt > (Length(Data) - R.Pos) div 3) then raise ERefused.Create('the snapshot is malformed');
