@@ -1,5 +1,5 @@
 // Evaluates before cycle-a's body, so cycle-a's `late` is uninitialized here
-// (ES2026 16.2.1.6.4 InitializeEnvironment created it when the modules were
+// (ES2026 16.2.1.7.3.1 InitializeEnvironment created it when the modules were
 // linked): every read on these hot paths must throw a ReferenceError.
 import { late } from "./hot-import-reads-cycle-a.js";
 
