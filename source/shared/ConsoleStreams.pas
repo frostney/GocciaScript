@@ -2,13 +2,16 @@
   warn, error, assert and trace to standard error, as in Node, and every other
   method to standard output, each line flushed as it is logged.
 
-  Every thread that writes the standard streams takes one process-wide lock
-  for each write. Standard output and standard error are thread variables in
-  FPC, so each thread writes the same descriptors through a buffer of its own,
-  and two threads can write at the same moment. Linux serialises those writes
-  on a file's shared offset only for a file opened by path: a memfd, which is
-  what Bun's spawnSync gives a child for its piped output, takes both writes
-  at one offset, and the second overwrites the first (#2352). }
+  Every thread that writes a standard stream takes that stream's lock for
+  each write. Standard output and standard error are thread variables in FPC
+  (Output and StdOut, ErrOutput and StdErr), so each thread writes the same
+  descriptors through buffers of its own, and two threads can write at the
+  same moment. Linux serialises those writes on a file's shared offset only
+  for a file opened by path: a memfd, which is what Bun's spawnSync gives a
+  child for its piped output, takes both writes at one offset, and the second
+  overwrites the first (#2352). Standard output and standard error have a
+  lock each, one for both when they are the same file, so a writer blocked
+  on a full stdout does not hold up stderr. }
 
 unit ConsoleStreams;
 
@@ -31,16 +34,18 @@ function ConsoleMethodWritesToStderr(const AMethod: string): Boolean;
 procedure WriteConsoleLine(const AToStderr: Boolean; const ALine: UnicodeString);
 
 { Makes every write of the calling thread's standard output and standard error
-  take the lock WriteConsoleLine holds for a whole line, so no two threads'
-  writes to them overlap. The main thread's are set up as this unit starts; a
-  thread that writes them while others may calls this before its first write.
-  Calling it again does nothing. }
+  (Output, StdOut, ErrOutput and StdErr) take that stream's lock, the one
+  WriteConsoleLine holds for a whole line, so no two threads' writes to a
+  stream overlap. The main thread's are set up as this unit starts, and
+  WriteConsoleLine sets up its caller's; a thread that writes them otherwise
+  while others may calls this before its first write. Calling it again does
+  nothing. }
 procedure SerializeStandardStreams;
 
 implementation
 
 uses
-  {$IFDEF DARWIN}BaseUnix,{$ENDIF}
+  {$IFDEF UNIX}BaseUnix,{$ENDIF}
   { initialized first: on Windows it replaces the main thread's write functions for a console, which
     SerializeStandardStreams then wraps }
   ProcessEncoding,
@@ -51,55 +56,81 @@ type
   PTextFunc = ^TTextFunc;
 
 const
-  { where a serialized text file keeps the write and flush functions it had, in its UserData: past the
+  { where a serialized text file keeps, in its UserData, the write function it had and its stream's lock: past the
     console writer ConsoleOutput keeps at the start }
   SAVED_WRITE_OFFSET = 17;
-  SAVED_FLUSH_OFFSET = SAVED_WRITE_OFFSET + SizeOf(CodePointer);
+  SAVED_LOCK_OFFSET = SAVED_WRITE_OFFSET + SizeOf(CodePointer);
 
 var
-  { recursive, so a whole line can hold it while each flush in it takes it again; never freed, since the main
-    thread's output is flushed after the units are finalized }
-  GStandardStreamLock: TRTLCriticalSection;
+  { recursive, so a whole line can hold its stream's lock while each flush in it takes it again; never freed, since
+    the main thread's output is flushed after the units are finalized }
+  GOutputLock, GErrorLock: TRTLCriticalSection;
+  { standard error's lock: standard output's when the two are the same file }
+  GErrorLockOf: PRTLCriticalSection;
 
-procedure LockedWrite(var ATextRec: TextRec);
+function LockOf(var ATextRec: TextRec): PRTLCriticalSection;
 begin
-  EnterCriticalSection(GStandardStreamLock);
+  Result := PPointer(@ATextRec.UserData[SAVED_LOCK_OFFSET])^;
+end;
+
+{ A file's write function and its flush function (the RTL's, a terminal's): an empty buffer writes nothing and takes
+  no lock, so a thread flushing nothing never waits for another's write }
+procedure LockedWrite(var ATextRec: TextRec);
+var
+  Lock: PRTLCriticalSection;
+begin
+  if ATextRec.BufPos = 0 then
+  begin
+    PTextFunc(@ATextRec.UserData[SAVED_WRITE_OFFSET])^(ATextRec);
+    Exit;
+  end;
+  Lock := LockOf(ATextRec);
+  EnterCriticalSection(Lock^);
   try
     PTextFunc(@ATextRec.UserData[SAVED_WRITE_OFFSET])^(ATextRec);
   finally
-    LeaveCriticalSection(GStandardStreamLock);
+    LeaveCriticalSection(Lock^);
   end;
 end;
 
-procedure LockedFlush(var ATextRec: TextRec);
-begin
-  EnterCriticalSection(GStandardStreamLock);
-  try
-    PTextFunc(@ATextRec.UserData[SAVED_FLUSH_OFFSET])^(ATextRec);
-  finally
-    LeaveCriticalSection(GStandardStreamLock);
-  end;
-end;
-
-procedure SerializeTextWrites(var F: Text);
+procedure SerializeTextWrites(var F: Text; const ALock: PRTLCriticalSection);
+var
+  Write: CodePointer;
 begin
   if (TextRec(F).Mode <> fmOutput) or (TextRec(F).InOutFunc = @LockedWrite) then
     Exit;
-  PCodePointer(@TextRec(F).UserData[SAVED_WRITE_OFFSET])^ := TextRec(F).InOutFunc;
+  Write := TextRec(F).InOutFunc;
+  PCodePointer(@TextRec(F).UserData[SAVED_WRITE_OFFSET])^ := Write;
+  PPointer(@TextRec(F).UserData[SAVED_LOCK_OFFSET])^ := ALock;
   TextRec(F).InOutFunc := @LockedWrite;
-  { the RTL flushes a terminal after each WriteLn (FlushFunc); a file or a pipe has none }
-  if TextRec(F).FlushFunc <> nil then
-  begin
-    PCodePointer(@TextRec(F).UserData[SAVED_FLUSH_OFFSET])^ := TextRec(F).FlushFunc;
-    TextRec(F).FlushFunc := @LockedFlush;
-  end;
+  { the RTL flushes a terminal after each WriteLn with the same function (FlushFunc); a file or a pipe has none }
+  if TextRec(F).FlushFunc = Write then
+    TextRec(F).FlushFunc := @LockedWrite;
 end;
 
 procedure SerializeStandardStreams;
 begin
-  SerializeTextWrites(Output);
-  SerializeTextWrites(ErrOutput);
+  SerializeTextWrites(Output, @GOutputLock);
+  SerializeTextWrites(StdOut, @GOutputLock);
+  SerializeTextWrites(ErrOutput, GErrorLockOf);
+  SerializeTextWrites(StdErr, GErrorLockOf);
 end;
+
+{ True when standard output and standard error are one file, as with 2>&1 }
+function StandardStreamsShareAFile: Boolean;
+{$IFDEF UNIX}
+var
+  OutInfo, ErrInfo: Stat;
+begin
+  Result := (FpFStat(StdOutputHandle, OutInfo) = 0) and (FpFStat(StdErrorHandle, ErrInfo) = 0) and
+    (OutInfo.st_dev = ErrInfo.st_dev) and (OutInfo.st_ino = ErrInfo.st_ino);
+end;
+{$ELSE}
+begin
+  { a Windows handle's synchronous writes keep their own order; only the lines are kept whole }
+  Result := False;
+end;
+{$ENDIF}
 
 {$IFDEF DARWIN}
 const
@@ -144,31 +175,42 @@ var
   OutHeld, ErrHeld: Boolean;
   {$ENDIF}
 begin
+  SerializeStandardStreams;
   {$IFDEF DARWIN}
   OutHeld := HoldOffPipeSignal(TextRec(Output).Handle);
   ErrHeld := AToStderr and HoldOffPipeSignal(TextRec(ErrOutput).Handle);
   {$ENDIF}
-  EnterCriticalSection(GStandardStreamLock);
   BeginSigPipeGuard(Guard);
   try
     {$I-}
     if AToStderr then
     begin
+      { what this thread still holds for stdout goes first, under stdout's lock (LockedWrite) }
       Flush(Output);
       if InOutRes <> 0 then
         DiscardUnwritten(Output);
       InOutRes := 0;
-      WriteLn(ErrOutput, ALine);
-      Flush(ErrOutput);
-      if InOutRes <> 0 then
-        DiscardUnwritten(ErrOutput);
+      EnterCriticalSection(LockOf(TextRec(ErrOutput))^);
+      try
+        WriteLn(ErrOutput, ALine);
+        Flush(ErrOutput);
+        if InOutRes <> 0 then
+          DiscardUnwritten(ErrOutput);
+      finally
+        LeaveCriticalSection(LockOf(TextRec(ErrOutput))^);
+      end;
     end
     else
     begin
-      WriteLn(Output, ALine);
-      Flush(Output);
-      if InOutRes <> 0 then
-        DiscardUnwritten(Output);
+      EnterCriticalSection(LockOf(TextRec(Output))^);
+      try
+        WriteLn(Output, ALine);
+        Flush(Output);
+        if InOutRes <> 0 then
+          DiscardUnwritten(Output);
+      finally
+        LeaveCriticalSection(LockOf(TextRec(Output))^);
+      end;
     end;
     {$I+}
     InOutRes := 0;
@@ -182,12 +224,16 @@ begin
     if AToStderr then
       ReleasePipeSignal(TextRec(ErrOutput).Handle, ErrHeld);
     {$ENDIF}
-    LeaveCriticalSection(GStandardStreamLock);
   end;
 end;
 
 initialization
-  InitCriticalSection(GStandardStreamLock);
+  InitCriticalSection(GOutputLock);
+  InitCriticalSection(GErrorLock);
+  if StandardStreamsShareAFile then
+    GErrorLockOf := @GOutputLock
+  else
+    GErrorLockOf := @GErrorLock;
   SerializeStandardStreams;
 
 end.

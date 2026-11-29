@@ -26,13 +26,17 @@ type
     procedure SetupTests; override;
   end;
 
-  { Writes LINES_PER_THREAD numbered lines to its own standard output, pointed at FHandle: through
-    WriteConsoleLine, or WriteLn and Flush once its standard streams are serialized }
+  { how a writer thread writes its lines: console lines, or WriteLn and Flush to Output or to StdOut, the RTL's other
+    standard output record (what Goccia.Compiler's template dump writes, on StdErr) }
+  TWriterKind = (wkConsoleLine, wkOutput, wkStdOut);
+
+  { Writes LINES_PER_THREAD numbered lines to its own standard output, pointed at FHandle, as FKind says, its
+    standard streams serialized first unless WriteConsoleLine does it }
   TWriterThread = class(TThread)
   private
     FHandle: THandle;
     FIndex: Integer;
-    FConsoleLines: Boolean;
+    FKind: TWriterKind;
   protected
     procedure Execute; override;
   end;
@@ -42,17 +46,29 @@ var
   I: Integer;
 begin
   TextRec(Output).Handle := FHandle;
-  if FConsoleLines then
-    for I := 1 to LINES_PER_THREAD do
-      WriteConsoleLine(False, UnicodeString(Format('t%d l%d', [FIndex, I])))
-  else
-  begin
-    SerializeStandardStreams;
-    for I := 1 to LINES_PER_THREAD do
-    begin
-      WriteLn(Format('t%d l%d', [FIndex, I]));
-      Flush(Output);
-    end;
+  TextRec(StdOut).Handle := FHandle;
+  case FKind of
+    wkConsoleLine:
+      for I := 1 to LINES_PER_THREAD do
+        WriteConsoleLine(False, UnicodeString(Format('t%d l%d', [FIndex, I])));
+    wkOutput:
+      begin
+        SerializeStandardStreams;
+        for I := 1 to LINES_PER_THREAD do
+        begin
+          WriteLn(Output, Format('t%d l%d', [FIndex, I]));
+          Flush(Output);
+        end;
+      end;
+    wkStdOut:
+      begin
+        SerializeStandardStreams;
+        for I := 1 to LINES_PER_THREAD do
+        begin
+          WriteLn(StdOut, Format('t%d l%d', [FIndex, I]));
+          Flush(StdOut);
+        end;
+      end;
   end;
 end;
 
@@ -85,10 +101,10 @@ var
   Name: AnsiString;
   Handle: cint;
   Threads: array[0..WRITER_THREADS - 1] of TWriterThread;
-  I, Count: Integer;
+  I, Line, Count: Integer;
   Size: off_t;
   Bytes: RawByteString;
-  Lines: TStringList;
+  Lines, Expected: TStringList;
 begin
   if SYS_MEMFD_CREATE < 0 then
     Exit;
@@ -101,7 +117,7 @@ begin
       Threads[I] := TWriterThread.Create(True);
       Threads[I].FHandle := Handle;
       Threads[I].FIndex := I;
-      Threads[I].FConsoleLines := Odd(I);
+      Threads[I].FKind := TWriterKind(I mod 3);
     end;
     for I := 0 to High(Threads) do
       Threads[I].Start;
@@ -115,13 +131,19 @@ begin
     Count := FpPread(Handle, PAnsiChar(Bytes), Size, 0);
     Expect<Integer>(Count).ToBe(Integer(Size));
     Lines := TStringList.Create;
+    Expected := TStringList.Create;
     try
       Lines.Text := Bytes;
       Expect<Integer>(Lines.Count).ToBe(WRITER_THREADS * LINES_PER_THREAD);
-      Lines.Sorted := True;
-      Lines.Duplicates := dupIgnore;
-      Expect<Integer>(Lines.Count).ToBe(WRITER_THREADS * LINES_PER_THREAD);
+      { every line exactly once: the two lists sorted (Sort keeps duplicates) are the same }
+      for I := 0 to WRITER_THREADS - 1 do
+        for Line := 1 to LINES_PER_THREAD do
+          Expected.Add(Format('t%d l%d', [I, Line]));
+      Lines.Sort;
+      Expected.Sort;
+      Expect<Boolean>(Lines.Text = Expected.Text).ToBe(True);
     finally
+      Expected.Free;
       Lines.Free;
     end;
   finally
@@ -134,7 +156,7 @@ procedure TConsoleStreamsTests.SetupTests;
 begin
   Test('Serializing the standard streams again changes nothing', TestSerializeIsIdempotent);
   {$IFDEF LINUX}
-  Test('Threads writing one memfd through the standard streams lose no line', TestThreadsLoseNoLineOnAMemfd);
+  Test('Threads writing one memfd through every standard output record lose no line', TestThreadsLoseNoLineOnAMemfd);
   {$ENDIF}
 end;
 

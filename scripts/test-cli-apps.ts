@@ -14609,9 +14609,10 @@ await section("Runner: parallel --multifile sections lose no console line on std
     const proc = Bun.spawnSync([RUNNER, "--multifile", "--jobs=8", file], { stdout: "pipe", stderr: "pipe" });
     if (proc.exitCode !== 0) throw new Error(`Runner parallel --multifile should exit 0, got ${proc.exitCode}`);
     for (const [stream, prefix] of [[proc.stdout, "s"], [proc.stderr, "Error: e"]] as const) {
-      const lines = new Set(stream.toString().split(/\r?\n/).filter((line) => line.startsWith(prefix)));
-      if (lines.size !== 4000)
-        throw new Error(`Runner parallel --multifile should write all 4000 "${prefix}" lines once each, got ${lines.size}`);
+      const lines = stream.toString().split(/\r?\n/).filter((line) => line !== "" && !line.startsWith("Running "));
+      const expected = Array.from({ length: 8 }, (_, n) => Array.from({ length: 500 }, (_, i) => `${prefix}${n} ${i}`)).flat();
+      if (lines.length !== expected.length || lines.sort().join("\n") !== expected.sort().join("\n"))
+        throw new Error(`Runner parallel --multifile should write each of the 4000 "${prefix}" lines once, got ${lines.length} lines`);
     }
   } finally {
     clean(tmp);
