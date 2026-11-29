@@ -82,15 +82,12 @@ begin
   inherited Destroy;
 end;
 
+{ The clone keeps the source's exact text (CopySourceLines), so it reaches
+  the engine unchanged whatever the process code page. }
 function TGocciaSourceRegistry.CloneSource(
   const ASource: TStringList): TStringList;
-var
-  I: Integer;
 begin
-  Result := TStringList.Create;
-  Result.Capacity := ASource.Count;
-  for I := 0 to ASource.Count - 1 do
-    Result.Add(ASource[I]);
+  Result := CopySourceLines(ASource);
 end;
 
 procedure TGocciaSourceRegistry.Register(const AName: string;

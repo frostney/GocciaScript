@@ -24,6 +24,7 @@ uses
   CLI.Units,
   FileUtils,
   GlobBraces,
+  StandardInput,
   TextSemantics,
   TimingUtils,
 
@@ -2201,17 +2202,13 @@ end;
   against. What print printed goes to stdout on every exit path, an uncaught error to stderr with exit code 1. }
 function TTest262App.RunHostEval: Integer;
 var
-  Source, Line: string;
+  Source: string;
   ProbePath, HostPath: string;
   Outcome: TGocciaT262Outcome;
 begin
   Result := 0;
-  Source := '';
-  while not EOF(Input) do
-  begin
-    ReadLn(Input, Line);
-    Source := Source + Line + #10;
-  end;
+  { UTF-8 whatever the locale, and written as it was read }
+  Source := ReadStandardInputText('<stdin>');
   HostPath := HarnessFilePath('$262.js');
   if not FOptions.HostEvalSourceTypeSet then
     FOptions.HostEvalModule := SourceDetectsModule(Source);
@@ -2221,13 +2218,7 @@ begin
   else
     ProbePath := IncludeTrailingPathDelimiter(GetTempDir(False)) +
       Format('goccia-test262-host-eval-%d.js', [GetProcessID]);
-  with TStringList.Create do
-  try
-    Text := Source;
-    SaveToFile(ProbePath);
-  finally
-    Free;
-  end;
+  WriteUTF8FileText(ProbePath, Source);
   try
     HeapCeiling := FOptions.MaxMemoryBytes;
     InitTest262Engine(False);

@@ -131,4 +131,6 @@ layer's own run failed; the
 [stack reference](https://github.com/frostney/known-good-route/blob/main/address-feedback/references/stack.md)
 owns what happens next. A dispatched run's checks do not appear on the pull
 request, and it belongs to the commit it started from, so check the run for
-the branch's current head SHA rather than the newest run.
+the branch's current head SHA rather than the newest run. The Engine workflow
+(`engine.yml`) can be dispatched the same way; the engine guide's
+[Gate](../engine/README.md#gate) says what it runs and which runs cancel which.

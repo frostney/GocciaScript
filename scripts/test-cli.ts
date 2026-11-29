@@ -10,7 +10,12 @@
  */
 
 import { $ } from "bun";
-import { verifyErrorReportEncoding, verifyOutputEncoding, verifyReporterEncoding } from "./test-cli-output-encoding";
+import {
+  verifyErrorReportEncoding,
+  verifyOutputEncoding,
+  verifyReporterEncoding,
+  verifySourceInputEncoding,
+} from "./test-cli-output-encoding";
 import {
   writeFileSync,
   readFileSync,
@@ -38,6 +43,7 @@ import { verifyModuleIdentity } from "./test-cli/module-identity";
 verifyOutputEncoding();
 verifyErrorReportEncoding();
 verifyReporterEncoding();
+verifySourceInputEncoding();
 verifyModuleIdentity();
 
 // -- Stdin smoke (Loader) ------------------------------------------------------
@@ -2935,8 +2941,8 @@ console.log("--max-memory (builtin result builders survive mid-build collections
 // refusals in a row that free nothing, with the uncatchable MemoryLimitError.
 // Each shape below catches the refusal in a different place: the guest's own
 // try/catch, an async function, a promise executor, Promise.all's and
-// Promise.race's iteration, and an async generator's finally run by
-// `for await ... break`.
+// Promise.race's iteration, an async generator's finally run by
+// `for await ... break`, and an async generator's own await.
 {
   const hold = 'for (const j of Array(1000).keys()) keep.push({ j, s: "x" + j });';
   const loop = "for (const _ of Array(100000).keys())";
@@ -2962,14 +2968,20 @@ console.log("--max-memory (builtin result builders survive mid-build collections
       "async generator return/finally",
       `const keep = []; const obj = { async *g() { try { yield 1; } finally { ${hold} } } }; const main = async () => { ${loop} { try { for await (const v of obj.g()) { break; } } catch (e) {} } }; main();\n`,
     ],
+    [
+      "async generator await",
+      `const keep = []; const grow = async () => { ${hold} }; const obj = { async *g() { ${loop} { let r; try { r = await grow(); } catch (e) { r = 0; } if (r === "WRONG") throw new Error("an await resumed with the next request's value"); yield r; } } }; const main = async () => { const it = obj.g(); ${loop} { try { await it.next("WRONG"); } catch (e) { if (!(e instanceof RangeError)) throw e; } } }; main();\n`,
+    ],
   ];
 
-  // Which kind of refusal a shape meets depends on the heap's accounting to the byte: at some limits every refusal the
-  // sync loop and the finally shape meet is a reservation's (keep's elements), whose full collection ends within the
-  // limit (#2355). Those count toward the eight too (ADR 0210), so both shapes run at several limits.
-  const reserving = new Set(["sync try/catch", "async generator return/finally"]);
+  // Where a refusal lands, and which kind it is, depends on the heap's accounting to the byte, so one limit proves
+  // little. A refusal met where a job resumes an async function or an async generator at an await, before its frame
+  // is back, escaped its try/catch as an uncaught RangeError at some limits only (#2330); at others every refusal the
+  // sync loop and the finally shape meet is a reservation's, which counts toward the eight too (#2355, ADR 0210). So
+  // every shape runs at several limits; each run takes about a second.
+  const limits = [10_000_000, 14_000_000, 16_777_216, 16_900_000, 23_000_000, 29_000_000, 32_000_000];
   for (const [shape, src] of shapes) {
-    for (const limit of reserving.has(shape) ? [14_000_000, 16_777_216, 23_000_000, 29_000_000] : [16_777_216]) {
+    for (const limit of limits) {
       console.log(`--max-memory=${limit} (a refusal caught in a loop still ends the run: ${shape})...`);
       const { exitCode, json } = runLoaderJson(src, [`--max-memory=${limit}`], { timeout: 120_000 });
       if (exitCode !== 1)

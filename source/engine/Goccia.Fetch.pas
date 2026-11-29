@@ -916,6 +916,8 @@ begin
       if not GetElemV(Args[3], MkInt(I), P) then Exit(False);
       if not GetElemV(P, MkInt(0), E) or not ToStringV(E, S) then Exit(False);
       Headers[I].Name := StrToUnicode(StrOf(S));
+      { the pair again: the name's conversion can run script and collect, which moves a young pair }
+      if not GetElemV(Args[3], MkInt(I), P) then Exit(False);
       if not GetElemV(P, MkInt(1), E) or not ToStringV(E, S) then Exit(False);
       Headers[I].Value := StrToUnicode(StrOf(S));
     end;

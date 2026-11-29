@@ -1083,9 +1083,9 @@ console.log("CLI --allow-net adds to and --deny-net subtracts from config permis
 {
   const tmp = makeTmp();
   try {
-    // The .invalid hosts never resolve, so an allowed request fails fast at
-    // lookup; the net check itself runs synchronously in fetch() and throws
-    // PermissionDenied for a refused host.
+    // The net check runs synchronously in fetch() and throws PermissionDenied
+    // for a refused host. An allowed .invalid host fails at once without a DNS
+    // query (RFC 6761 section 6.4), so the run does not wait on the network.
     writeFileSync(join(tmp, "goccia.json"), '{"permissions": {"allow-net": ["config.invalid"]}}\n');
     writeFileSync(
       join(tmp, "test.js"),

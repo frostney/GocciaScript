@@ -88,17 +88,17 @@ begin
 end;
 
 { peek(fn, name): the host's read of fn's capture name, made during the call (undefined when there is none) }
-function PeekNative(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+function PeekNative(AArgs: PValue; AArgc: Integer; var ARes: TValue): Boolean;
 var
   I: Integer;
   Name: UnicodeString;
 begin
-  Res := VUndefined;
-  if (Argc >= 2) and IsString(Args[2]) then
+  ARes := VUndefined;
+  if (AArgc >= 2) and IsString(AArgs[2]) then
   begin
-    Name := StrToUnicode(StrOf(Args[2]));
-    for I := 0 to ClosureCaptureCount(Args[1]) - 1 do
-      if ClosureCaptureName(Args[1], I) = Name then Res := ClosureCaptureValue(Args[1], I);
+    Name := StrToUnicode(StrOf(AArgs[2]));
+    for I := 0 to ClosureCaptureCount(AArgs[1]) - 1 do
+      if ClosureCaptureName(AArgs[1], I) = Name then ARes := ClosureCaptureValue(AArgs[1], I);
   end;
   Result := True;
 end;
