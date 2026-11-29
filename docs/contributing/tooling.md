@@ -558,8 +558,8 @@ run also prints the heap bytes the reader allocated and the input's size
 (`restore allocated <n> heap bytes for <n> input bytes`), which the run's
 limits do not bound: `scripts/test-cli-heap-snapshots.ts` restores every
 one-bit change of a stretch of a seed and fails one whose restore allocates
-more than 16 heap bytes per input byte, or that is still running after 30 s. The scheduled workflow runs
-this as its `fuzz-heap-snapshot` job. The Pascal hardening programs the
+more than 16 heap bytes per input byte, or that is still running after 30 s.
+The scheduled workflow runs this as its `fuzz-heap-snapshot` job. The Pascal hardening programs the
 `heap-snapshot-hardening` job names belonged to the previous engine and are
 gone.
 

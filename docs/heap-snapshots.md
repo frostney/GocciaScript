@@ -104,10 +104,11 @@ with the reason; none is a fault.
   one per 5 bytes left, an object's inline slots at most 4,096 and at most its key count, a value array's length at
   most the longest dense array (`ArrayDenseMax`), and every string, BigInt, value array and key count within the bytes
   left. A short input is `the snapshot is truncated`.
-- **Allocation** — What a restore allocates follows the input's size: every table, cell and slot it allocates is one
-  the input's bytes describe. The format holds no spare capacity (a value array's beyond its length, an object's
-  inline slots beyond its keys), so a count cannot ask for memory the input does not pay for; a capacity it once held
-  let a 318-byte snapshot allocate 128 MB.
+- **Allocation** — The cells a restore allocates, and its tables of cells and templates, follow the input's size: each
+  is sized by a count checked against the bytes left. The format holds no spare capacity (a value array's beyond its
+  length, an object's inline slots beyond its keys), so a count cannot ask for cells the input does not pay for; a
+  capacity it once held let a 318-byte snapshot allocate 128 MB. What else a restore allocates is bounded by a fixed
+  limit instead (a template path, the code root and built-in tables) or by the code it compiles.
 - **Values** — An immediate must be one the engine makes: a number (a NaN only as the canonical one), an Int32 in its
   tag, or one of the five special constants; a pointer is never an immediate. A cell or built-in reference must be in
   range, and a prototype must be `null` or an object.

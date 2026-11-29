@@ -129,9 +129,12 @@ if (collected.exitCode !== 0 || JSON.parse(collected.stdout.toString()).ok !== t
 // restores take under 2). A run that does not end by itself, such as native
 // code that never polls the harness's 1 s deadline, is still running at
 // HANG_MS and fails; a run that ends under the limits takes milliseconds.
+// After MAX_HANGS hangs the sweep stops, so a regression that hangs every
+// change fails in minutes rather than hours.
 {
   const HEAP_BYTES_PER_INPUT_BYTE = 16;
   const HANG_MS = 30_000;
+  const MAX_HANGS = 3;
   const dir = mkdtempSync(join(tmpdir(), "goccia-snapshot-flips-"));
   try {
     const seeds = Bun.spawnSync([FUZZHARNESS, "--write-heap-snapshot-seeds", dir], { stdout: "pipe", stderr: "pipe", timeout: 120_000 });
@@ -139,7 +142,8 @@ if (collected.exitCode !== 0 || JSON.parse(collected.stdout.toString()).ok !== t
     const seed = readFileSync(join(dir, "heap-snapshot-1.ghsn"));
     const mutant = join(dir, "mutant.ghsn");
     const failures: string[] = [];
-    for (let pos = 150; pos < Math.min(seed.length, 260); pos++) {
+    let hangs = 0;
+    for (let pos = 150; pos < Math.min(seed.length, 260) && hangs < MAX_HANGS; pos++) {
       for (let bit = 0; bit < 8; bit++) {
         const bytes = Buffer.from(seed);
         bytes[pos] ^= 1 << bit;
@@ -147,8 +151,13 @@ if (collected.exitCode !== 0 || JSON.parse(collected.stdout.toString()).ok !== t
         const run = Bun.spawnSync([FUZZHARNESS, "--verbose", "--heap-snapshot", mutant], { stdout: "pipe", stderr: "pipe", timeout: HANG_MS });
         const where = `byte ${pos} bit ${bit}`;
         const stderr = run.stderr.toString();
-        if (run.exitCode === null) {
+        if (run.exitedDueToTimeout) {
           failures.push(`${where}: still running after ${HANG_MS} ms`);
+          if (++hangs === MAX_HANGS) break;
+          continue;
+        }
+        if (run.exitCode === null) {
+          failures.push(`${where}: killed by ${run.signalCode}: ${stderr}`);
           continue;
         }
         if (run.exitCode !== 0) {
