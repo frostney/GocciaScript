@@ -245,6 +245,9 @@ var
   GSnapshotInput: TBytes;
   GSnapshotRefused: Boolean;
   GSnapshotRefusal: string;
+  { the heap bytes the reader allocated in a restore run; -1 when the reader
+    did not return (it raised) }
+  GRestoreBytes: Int64;
   GSetupError: UnicodeString;
 
 procedure TFuzzConsole.Discard(const AMethod, ALine: UnicodeString);
@@ -632,6 +635,8 @@ function Native_Restored(AArgs: PValue; AArgc: Integer;
 var
   Refusal: UnicodeString;
   Root: TValue;
+  Restored: Boolean;
+  Before: Int64;
 begin
   ARes := VUndefined;
   Result := True;
@@ -639,7 +644,10 @@ begin
     Exit;
   Refusal := '';
   Root := VUndefined;
-  if not SnapshotRestore(GSnapshotInput, Root, Refusal) then
+  Before := HeapAllocatedBytes;
+  Restored := SnapshotRestore(GSnapshotInput, Root, Refusal);
+  GRestoreBytes := HeapAllocatedBytes - Before;
+  if not Restored then
   begin
     GSnapshotRefused := True;
     GSnapshotRefusal := UTF8Encode(Refusal);
@@ -720,12 +728,19 @@ begin
   Result := GSeedsWritten;
 end;
 
+{ With --verbose, a restore run also prints what the reader allocated, the
+  work a restore does that the engine's limits do not see by themselves:
+  test-cli-heap-snapshots.ts checks it against the input's size. }
 function RestoreOnce(const AFileName: string;
   out ADetail: string): TFuzzOutcome;
 begin
   if not ReadBoundedFile(AFileName, GSnapshotInput, ADetail) then
     Exit(foInputRejected);
+  GRestoreBytes := -1;
   Result := RunSnapshotProgram(1, ADetail);
+  if GVerbose and (GRestoreBytes >= 0) then
+    WriteLn(ErrOutput, Format('[heap-snapshot] restore allocated %d heap ' +
+      'bytes for %d input bytes', [GRestoreBytes, Length(GSnapshotInput)]));
 end;
 
 { ---- the invocation ---- }

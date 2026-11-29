@@ -118,27 +118,50 @@ if (collected.exitCode !== 0 || JSON.parse(collected.stdout.toString()).ok !== t
 // upvalue, an accessor) used to restore, and String() of it then converted
 // that cell forever without polling the deadline: the fuzz job's hangs. Every
 // one-bit change of a stretch of a seed that holds such references must be
-// refused or restored and exercised within the harness's own budget.
+// refused or restored and exercised under the harness's own limits.
+//
+// What is checked is work, not time. A value array's capacity, once read from
+// the input, let a one-bit change of a 318-byte seed allocate 128 MB: 0.16 s
+// on a Linux host, 6.5 s on a macOS CI runner short of memory. The harness's
+// limits bound the program it runs, not what the reader allocates, so the
+// harness reports that (--verbose), and it must follow the input's size: at
+// most HEAP_BYTES_PER_INPUT_BYTE heap bytes per input byte (the seeds' own
+// restores take under 2). A run that does not end by itself, such as native
+// code that never polls the harness's 1 s deadline, is still running at
+// HANG_MS and fails; a run that ends under the limits takes milliseconds.
 {
+  const HEAP_BYTES_PER_INPUT_BYTE = 16;
+  const HANG_MS = 30_000;
   const dir = mkdtempSync(join(tmpdir(), "goccia-snapshot-flips-"));
   try {
     const seeds = Bun.spawnSync([FUZZHARNESS, "--write-heap-snapshot-seeds", dir], { stdout: "pipe", stderr: "pipe", timeout: 120_000 });
     if (seeds.exitCode !== 0) throw new Error(`Writing the heap snapshot seeds failed: ${seeds.stderr}`);
     const seed = readFileSync(join(dir, "heap-snapshot-1.ghsn"));
     const mutant = join(dir, "mutant.ghsn");
-    const slow: string[] = [];
+    const failures: string[] = [];
     for (let pos = 150; pos < Math.min(seed.length, 260); pos++) {
       for (let bit = 0; bit < 8; bit++) {
         const bytes = Buffer.from(seed);
         bytes[pos] ^= 1 << bit;
         writeFileSync(mutant, bytes);
-        const started = performance.now();
-        const run = Bun.spawnSync([FUZZHARNESS, "--heap-snapshot", mutant], { stdout: "pipe", stderr: "pipe", timeout: 10_000 });
-        const ms = performance.now() - started;
-        if (run.exitCode !== 0 || ms > 4000) slow.push(`byte ${pos} bit ${bit}: exit ${run.exitCode} after ${Math.round(ms)} ms`);
+        const run = Bun.spawnSync([FUZZHARNESS, "--verbose", "--heap-snapshot", mutant], { stdout: "pipe", stderr: "pipe", timeout: HANG_MS });
+        const where = `byte ${pos} bit ${bit}`;
+        const stderr = run.stderr.toString();
+        if (run.exitCode === null) {
+          failures.push(`${where}: still running after ${HANG_MS} ms`);
+          continue;
+        }
+        if (run.exitCode !== 0) {
+          failures.push(`${where}: exit ${run.exitCode}: ${stderr}`);
+          continue;
+        }
+        const work = /restore allocated (\d+) heap bytes for (\d+) input bytes/.exec(stderr);
+        if (work === null) failures.push(`${where}: the reader did not return: ${stderr}`);
+        else if (Number(work[1]) > HEAP_BYTES_PER_INPUT_BYTE * Number(work[2]))
+          failures.push(`${where}: the restore allocated ${work[1]} heap bytes for ${work[2]} input bytes`);
       }
     }
-    if (slow.length > 0) throw new Error(`One-bit changes of a heap snapshot seed hang or fail:\n${slow.join("\n")}`);
+    if (failures.length > 0) throw new Error(`One-bit changes of a heap snapshot seed hang, fail or overallocate:\n${failures.join("\n")}`);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
