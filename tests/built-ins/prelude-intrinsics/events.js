@@ -49,9 +49,9 @@ test("AbortController and AbortSignal", () => {
   expect(any.reason).toBe("why");
   expectClean(wire.watch(() => wire.call(setOnabort, signal, null)));
   expect(expectClean(wire.invoke("AbortSignal.abort", AbortSignal, "r")).reason).toBe("r");
-  // a timeout no run reaches before the check: the getter aborts a signal whose time has passed when it is read, and a
-  // stressed run can take longer than a few milliseconds between the two (#2362)
-  expect(expectClean(wire.invoke("AbortSignal.timeout", AbortSignal, 60000)).aborted).toBe(false);
+  // the largest timeout, which no run reaches: the getter aborts a signal whose deadline has passed when it is read
+  // (ADR 0104), and a stressed run can take longer than any short timeout between the call and the check (#2362)
+  expect(expectClean(wire.invoke("AbortSignal.timeout", AbortSignal, Number.MAX_SAFE_INTEGER)).aborted).toBe(false);
   const owners = ["Event.prototype", "EventTarget.prototype", "AbortSignal", "AbortSignal.prototype", "AbortController.prototype"];
   expect(owners.flatMap((o) => wire.uncovered(o))).toEqual([]);
 });
