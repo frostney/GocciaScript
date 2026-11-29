@@ -1407,6 +1407,17 @@ begin
   TerminateProcessNow(Result);
 end;
 
+{ APath as a started worker's argument. It ends in no separator, because Windows reads '\"' at the end of a quoted
+  argument as an escaped quote; a root keeps naming itself as '/.' or 'C:\.', where stripped it would name the working
+  directory ('') or that drive's ('C:'). }
+function WorkerPathArgument(const APath: string): string;
+begin
+  if IsHostRootPath(APath) then
+    Result := IncludeTrailingPathDelimiter(APath) + '.'
+  else
+    Result := ExcludeTrailingHostPathDelimiter(APath);
+end;
+
 { The result file of the worker in ASlot }
 function TTest262App.WorkerResultPath(const ASlot: Integer): string;
 begin
@@ -1672,9 +1683,8 @@ begin
         Worker := TChildProcess.Create(nil);
         Worker.Executable := Executable;
         Worker.Parameters.Add('--worker');
-        { no trailing separator: Windows would read '\"' at the end of a quoted argument as an escaped quote }
         Worker.Parameters.Add('--suite-dir=' +
-          ExcludeTrailingPathDelimiter(FOptions.SuiteDir));
+          WorkerPathArgument(FOptions.SuiteDir));
         Worker.Parameters.Add('--case=' + FCases[ResultIndex].Path);
         Worker.Parameters.Add('--case-mode=' +
           RunModeName(FCases[ResultIndex].Mode));
@@ -1684,7 +1694,7 @@ begin
         if FOptions.ProfileDir <> '' then
         begin
           Worker.Parameters.Add('--profile-dir=' +
-            ExcludeTrailingPathDelimiter(FOptions.ProfileDir));
+            WorkerPathArgument(FOptions.ProfileDir));
           case FOptions.ProfileMode of
             tpmOpcodes: Worker.Parameters.Add('--profile-mode=opcodes');
             tpmFunctions: Worker.Parameters.Add('--profile-mode=functions');

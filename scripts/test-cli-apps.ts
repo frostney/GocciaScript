@@ -1253,6 +1253,18 @@ await section("test262 runner: --isolation picks how each run gets its worker pr
       if (r.code !== 0 || report.summary.totalRun !== 2 || report.summary.passed !== 2)
         throw new Error(`--isolation=${isolation} should pass both runs, got exit ${r.code}: ${JSON.stringify(report.summary)} ${r.stderr}`);
     }
+    // A root passed on to a started worker still names the root: stripped of its separator it would be '' (or 'C:',
+    // that drive's working directory). '/' cannot take the profile, so both isolations grade the run the same way.
+    if (process.platform !== "win32" && process.getuid?.() !== 0) {
+      const graded = ["fork", "process"].map((isolation) => {
+        const out = join(tmp, `root-${isolation}.json`);
+        runner("--jobs=1", `--isolation=${isolation}`, "--profile-dir=/", "--output", out);
+        return JSON.stringify(JSON.parse(readFileSync(out, "utf8")).results.map(
+          (r: { status: string; message: string }) => [r.status, r.message]));
+      });
+      if (graded[0] !== graded[1] || !graded[0].includes("profile write failed"))
+        throw new Error(`--profile-dir=/ should grade the same under fork and process, got ${graded.join(" and ")}`);
+    }
     if (process.platform === "win32")
       expectError(runner("--isolation=fork"), 1, "--isolation=fork needs POSIX fork", "--isolation=fork on Windows");
     expectError(runner("--isolation=thread"), 1, "--isolation requires fork or process", "an unknown isolation");
