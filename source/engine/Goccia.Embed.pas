@@ -33,7 +33,8 @@ type
     of object;
 
   { how the entry is compiled: a script, a module, or as the source shows (a top-level import or export
-    declaration makes a module); a .mjs file is a module unless the kind says otherwise }
+    declaration makes a module); a .mjs file is a module unless the kind says otherwise, and a .cjs file is always a
+    script, whatever the kind, in which an import or export declaration is a SyntaxError (ADR 0212) }
   TGocciaSourceKind = (gskDetect, gskScript, gskModule);
   { a run ended by a spent limit (Goccia.VM LimitsArm) rather than by the script }
   TGocciaAbort = (gaNone, gaTimeout, gaInstructionLimit,
@@ -399,6 +400,22 @@ threadvar
     report }
   StringifyFn: TValue;
   StringifyRootedGen: Integer;
+
+{ the entry's goal as HostCompileEntry takes it (0 detected, 1 Script, 2 Module, 3 a Script that refuses module
+  syntax): a .cjs file is always the last, as Node.js makes it CommonJS whatever else asks (ADR 0212); else the
+  host's kind, and without one a .mjs file is a Module }
+function EntryGoal(Kind: TGocciaSourceKind; const FileName: string): Integer;
+var Ext: string;
+begin
+  Ext := LowerCase(ExtractFileExt(FileName));
+  if Ext = '.cjs' then Exit(3);
+  case Kind of
+    gskScript: Result := 1;
+    gskModule: Result := 2;
+  else
+    if Ext = '.mjs' then Result := 2 else Result := 0;
+  end;
+end;
 
 function JSONQuoted(const S: UnicodeString): UnicodeString;
 var I: Integer; C: WideChar;
@@ -1173,12 +1190,7 @@ begin
   InjectFaultAt('compile');
   {$ENDIF}
   SetActiveProfile(FProfile);
-  case FSourceKind of
-    gskScript: Kind := 1;
-    gskModule: Kind := 2;
-  else
-    if LowerCase(ExtractFileExt(FileName)) = '.mjs' then Kind := 2 else Kind := 0;
-  end;
+  Kind := EntryGoal(FSourceKind, FileName);
   A := Default(TGocciaArtifact);
   T := nil;
   Err := '';
@@ -1559,12 +1571,7 @@ begin
   end;
   FModuleMark := ModuleCount;
   SetEntryModuleMark(FModuleMark);
-  case FSourceKind of
-    gskScript: Kind := 1;
-    gskModule: Kind := 2;
-  else
-    if LowerCase(ExtractFileExt(FileName)) = '.mjs' then Kind := 2 else Kind := 0;
-  end;
+  Kind := EntryGoal(FSourceKind, FileName);
   T := nil;
   { the built-ins a heap snapshot names, as the engine has them before the entry's code }
   if FHeapSnapshots then SnapshotNameBuiltins;
@@ -1922,12 +1929,7 @@ begin
   SetProviderGraphCheck(FProviderGraph);
   Base := TempTop;
   try
-    case FSourceKind of
-      gskScript: Kind := 1;
-      gskModule: Kind := 2;
-    else
-      if LowerCase(ExtractFileExt(FileName)) = '.mjs' then Kind := 2 else Kind := 0;
-    end;
+    Kind := EntryGoal(FSourceKind, FileName);
     SnapshotNameBuiltins;
     SnapshotSetEntry(UnicodeString(FileName), Source, Kind);
     if not SnapshotRestore(Root.Data, V, Refusal) then

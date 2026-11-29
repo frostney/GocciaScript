@@ -240,3 +240,4 @@ Do not take the highest number in your checkout plus one: another open branch ma
 - [0207 — A run's limits live in the engine, and code below it reaches them through one hook](0207-a-runs-limits-live-in-the-engine.md)
 - [0208 — A cached add transition checks that the receiver is extensible](0208-cached-add-transitions-check-extensibility.md)
 - [0210 — A refused reservation that frees nothing counts toward the memory limit's end](0210-a-refused-reservation-counts-toward-the-memory-limits-end.md)
+- [0212 — A .cjs entry is always a Script, and an import or export declaration in it is a SyntaxError](0212-a-cjs-entry-is-always-a-script.md)

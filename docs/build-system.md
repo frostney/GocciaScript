@@ -302,7 +302,7 @@ The first file found is loaded and applied as the **root config**. When running 
 1. **CLI options** (highest priority — always win)
 2. **Per-file config** (`goccia.toml`, `goccia.json5`, or `goccia.json` nearest to the file being processed)
 3. **Root config** (discovered from the entry file's directory at startup, or supplied via `--config`)
-4. **File extension default** (`.mjs` and `.mts` infer module source)
+4. **File extension default** (`.mjs` and `.mts` infer module source; a `.cjs` entry is always script source, above every other level, and an import or export declaration in it is a `SyntaxError`, see [Entry source type](language.md#modules))
 5. **System default** (engine defaults)
 
 `GocciaTestRunner` keeps explicit multi-file test invocations isolated: when you pass more than one input path and do not pass `--config`, the first file's auto-discovered config is not promoted to a root config for the rest of the list. Each file still gets its nearest per-file config. Pass `--config=<path>` when you intentionally want one shared root config across an explicit test file list.
