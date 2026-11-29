@@ -505,8 +505,10 @@ test262 fixtures' computed `import()` specifiers load from the checkout.
 ## Known engine crashes
 
 The native runner has no crash skip list and no generic eligibility filter.
-On every platform, a crash is contained to one worker and classified as wrapper
-infrastructure while the runner continues the shard. Any future quarantine
+On every platform, a crash that ends its worker's process is contained to that
+worker and classified as wrapper infrastructure while the runner continues the
+shard; a Pascal exception the engine catches stays the run's `crash` outcome, a
+conformance fail. Any future quarantine
 must name the exact test and link an engine issue; it must not become a
 feature-level filter.
 
