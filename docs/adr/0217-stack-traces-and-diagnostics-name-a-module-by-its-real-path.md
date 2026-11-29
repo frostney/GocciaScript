@@ -26,11 +26,12 @@ A host file module's code is compiled under its real path, the address its recor
 frames, the uncaught error's location and code frame, and the JSON envelope's `fileName` therefore name the real file,
 whichever spelling loaded the module first.
 
-The entry keeps the name it was run under, whether the host provided its source or its bytecode. That is the name the
-user or host gave the run (a relative one stays relative); it is a module the host named, not one the program reached.
-Node canonicalizes its entry too unless `--preserve-symlinks-main` is given; GocciaScript keeps the name to avoid
-turning every entry diagnostic into an absolute path. Virtual modules and a Script's imports keep their addresses, and
-sandbox mode, which has no host paths to canonicalize, is unchanged.
+The entry keeps the name it was run under, whether the host provided its source or its bytecode: the spelling the user
+or host gave the run, with symlinks kept (a host may make it absolute). It is a module the host named, not one the
+program reached. Node canonicalizes its entry too unless `--preserve-symlinks-main` is given; that is not decided here.
+Virtual modules and a Script's imports keep their addresses, and a file whose real path a virtual module's address
+claims keeps its own spelling, so one name never stands for two modules. Sandbox mode, which has no host paths to
+canonicalize, is unchanged.
 
 ## Consequences
 

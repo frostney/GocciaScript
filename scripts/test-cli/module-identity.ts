@@ -179,6 +179,22 @@ export function verifyModuleIdentity() {
       const brokenOutput = failing("broken-main.mjs");
       assert.match(brokenOutput, /^ {2}--> \S*\/fb\/broken\.mjs:1:\d+$/m, brokenOutput);
       assert.ok(!/\/fa\/broken\.mjs/.test(brokenOutput), brokenOutput);
+      // A virtual module at the real path takes that name: the file reached through the link keeps its own, so its
+      // error still has its code frame and never shows the virtual module's.
+      write("fb/claimed.mjs", ['export const boom = () => { throw new TypeError("thrown by the linked file"); };']);
+      symlinkSync(join(project, "fb", "claimed.mjs"), join(project, "fa", "claimed.mjs"));
+      write("claimed-main.mjs", [
+        'import * as virtual from "./fb/claimed.mjs";',
+        'import { boom } from "./fa/claimed.mjs";',
+        'console.log("virtual:", virtual.kind);',
+        "boom();",
+      ]);
+      const claimedOutput = failing(
+        "claimed-main.mjs", "--module", `${join(project, "fb", "claimed.mjs")}=export const kind = "virtual";`,
+      );
+      assert.ok(claimedOutput.includes("virtual: virtual\n"), claimedOutput);
+      assert.match(claimedOutput, /^ {2}--> \S*\/fa\/claimed\.mjs:1:\d+$/m, claimedOutput);
+      assert.ok(claimedOutput.includes('throw new TypeError("thrown by the linked file")'), claimedOutput);
       const entryOutput = failing("fa/throws-main-link.mjs", "--allow-read=.");
       assert.match(entryOutput, /^ {4}at <module> \(\S*\/fa\/throws-main-link\.mjs:3:\d+\)$/m, entryOutput);
 
