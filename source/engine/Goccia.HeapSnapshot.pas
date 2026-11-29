@@ -1077,9 +1077,9 @@ begin
       if (NC < 0) or (NC > MAX_CELLS) or (NC > (Length(Data) - R.Pos) div 5) then
         raise ERefused.Create('the snapshot is malformed');
       { first every cell, empty, in a rooted table; then each cell's contents }
-      Table := NewValueArray(Max(NC, 1));
+      { NewValueArray fills every slot with undefined }
+      Table := NewValueArray(NC);
       Table^.Len := NC;
-      for I := 0 to NC - 1 do Table^.Data[I] := VUndefined;
       PushRoot(MkPtr(Table));
       SetLength(Kinds, NC);
       SetLength(Starts, NC);
@@ -1136,9 +1136,8 @@ begin
               Len := R.I32;
               if (Len < 0) or (Len > (Length(Data) - R.Pos) div 5) or (Len > ArrayDenseMax) then
                 raise ERefused.Create('the snapshot is malformed');
-              V := MkPtr(NewValueArray(Max(Len, 1)));
+              V := MkPtr(NewValueArray(Len));
               PValueArray(PtrOf(V))^.Len := Len;
-              for K := 0 to Len - 1 do PValueArray(PtrOf(V))^.Data[K] := VUndefined;
               for K := 0 to Len - 1 do
               begin
                 case R.U8 of

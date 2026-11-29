@@ -106,8 +106,8 @@ with the reason; none is a fault.
   left. A field read past the end is `the snapshot is truncated`; a count larger than the bytes left can hold is
   `the snapshot is malformed`, so a cut-off input can give either.
 - **Allocation** — The heap cells a restore allocates follow the input's size, as do its own tables (the cell table,
-  each cell's kind and start, the templates) and the shapes the restored keys build: each is sized by a count checked
-  against the bytes left, or by the keys read. The format holds no spare capacity (a value array's beyond its length,
+  each cell's kind and start, the templates), the text buffers it decodes strings and keys into, and the shapes the
+  restored keys build: each is sized by a count or length checked against the bytes left, or by the keys read. The format holds no spare capacity (a value array's beyond its length,
   an object's inline slots beyond its keys), so a count cannot ask for memory the input does not pay for; a capacity
   it once held let a 318-byte snapshot allocate 128 MB. The rest is bounded by a fixed limit (a template's path, the
   code root and built-in tables) or by the code a restore compiles.

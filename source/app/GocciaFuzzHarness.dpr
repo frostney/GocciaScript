@@ -45,6 +45,11 @@ program GocciaFuzzHarness;
                                       # restore <file> as a heap snapshot
     GocciaFuzzHarness --write-heap-snapshot-seeds <dir>
                                       # write real snapshots to seed with
+    GocciaFuzzHarness --no-deadline --heap-snapshot <file>
+                                      # either heap snapshot mode without
+                                      # the run's wall deadline, under its
+                                      # other limits: for checks that must
+                                      # not depend on the host's speed
 
   A heap snapshot names the engine build that wrote it and the code of the
   entry its closures were compiled from, so the seeds and the restore run
@@ -380,7 +385,8 @@ begin
   Result.AnnexB := True;
 end;
 
-function NewFuzzEngine(ABounded: Boolean): TGocciaEngine;
+function NewFuzzEngine(ABounded: Boolean;
+  ADeadline: Boolean = True): TGocciaEngine;
 begin
   Result := TGocciaEngine.Create;
   Result.Profile := FuzzProfile;
@@ -389,7 +395,8 @@ begin
   Result.MaxMemory := FUZZ_MAX_MEMORY_BYTES;
   if ABounded then
   begin
-    Result.TimeoutMs := FUZZ_TIMEOUT_MS;
+    if ADeadline then
+      Result.TimeoutMs := FUZZ_TIMEOUT_MS;
     Result.MaxInstructions := FUZZ_MAX_INSTRUCTIONS;
     Result.MaxFrames := FUZZ_MAX_FRAMES;
   end;
@@ -663,9 +670,12 @@ begin
 end;
 
 { An engine with the heap snapshot program's natives, run on it, bounded as
-  a script run is. Both modes set it up the same way, so a seed run's
-  built-ins and code are the ones the restore run names. }
-function RunSnapshotProgram(AMode: Integer; out ADetail: string): TFuzzOutcome;
+  a script run is, or without the wall deadline when ADeadline is False (the
+  instruction, frame and memory limits still hold). Both modes set it up the
+  same way, so a seed run's built-ins and code are the ones the restore run
+  names. }
+function RunSnapshotProgram(AMode: Integer; ADeadline: Boolean;
+  out ADetail: string): TFuzzOutcome;
 var
   Engine: TGocciaEngine;
   RunResult: TGocciaRunResult;
@@ -675,7 +685,7 @@ begin
   GSnapshotRefused := False;
   GSnapshotRefusal := '';
   GDeniedPath := '';
-  Engine := NewFuzzEngine(True);
+  Engine := NewFuzzEngine(True, ADeadline);
   try
     Engine.HeapSnapshots := True;
     Err := '';
@@ -710,7 +720,7 @@ end;
 
 { Writes the seeds into ADirectory: the number written, or -1 when a seed
   could not be written (ADetail says why). }
-function WriteHeapSnapshotSeeds(const ADirectory: string;
+function WriteHeapSnapshotSeeds(const ADirectory: string; ADeadline: Boolean;
   out ADetail: string): Integer;
 var
   Outcome: TFuzzOutcome;
@@ -719,7 +729,7 @@ begin
   GSeedDirectory := ADirectory;
   GSeedsWritten := 0;
   GSeedFailure := '';
-  Outcome := RunSnapshotProgram(0, ADetail);
+  Outcome := RunSnapshotProgram(0, ADeadline, ADetail);
   if Outcome <> foCompleted then
   begin
     ADetail := OutcomeName(Outcome) + ': ' + ADetail;
@@ -734,12 +744,12 @@ begin
   Result := GSeedsWritten;
 end;
 
-function RestoreOnce(const AFileName: string;
+function RestoreOnce(const AFileName: string; ADeadline: Boolean;
   out ADetail: string): TFuzzOutcome;
 begin
   if not ReadBoundedFile(AFileName, GSnapshotInput, ADetail) then
     Exit(foInputRejected);
-  Result := RunSnapshotProgram(1, ADetail);
+  Result := RunSnapshotProgram(1, ADeadline, ADetail);
 end;
 
 { ---- the invocation ---- }
@@ -768,9 +778,9 @@ procedure PrintUsage;
 begin
   WriteLn(ErrOutput, 'Usage: ', FUZZ_PROGRAM_NAME, ' [--verbose] <file>|-');
   WriteLn(ErrOutput, '       ', FUZZ_PROGRAM_NAME,
-    ' [--verbose] --heap-snapshot <file>');
+    ' [--verbose] [--no-deadline] --heap-snapshot <file>');
   WriteLn(ErrOutput, '       ', FUZZ_PROGRAM_NAME,
-    ' --write-heap-snapshot-seeds <dir>');
+    ' [--no-deadline] --write-heap-snapshot-seeds <dir>');
   WriteLn(ErrOutput, '       ', FUZZ_PROGRAM_NAME,
     ' [--verbose] --grammar [--print-program] <file>|-');
   WriteLn(ErrOutput);
@@ -946,13 +956,15 @@ var
   Arg, FileName, RunName, Detail, Trace, SeedDirectory: string;
   Source: UnicodeString;
   Outcome: TFuzzOutcome;
-  SelfTestFault, HeapSnapshot, Grammar, PrintProgram, Readable: Boolean;
+  SelfTestFault, HeapSnapshot, Grammar, PrintProgram, Readable,
+    Deadline: Boolean;
   Written: Integer;
   Bytes: TBytes;
 begin
   FileName := '';
   SelfTestFault := False;
   HeapSnapshot := False;
+  Deadline := True;
   Grammar := False;
   PrintProgram := False;
   SeedDirectory := '';
@@ -966,6 +978,8 @@ begin
       SelfTestFault := True
     else if Arg = '--heap-snapshot' then
       HeapSnapshot := True
+    else if Arg = '--no-deadline' then
+      Deadline := False
     else if Arg = '--grammar' then
       Grammar := True
     else if Arg = '--print-program' then
@@ -1008,7 +1022,7 @@ begin
 
   if SeedDirectory <> '' then
   begin
-    Written := WriteHeapSnapshotSeeds(SeedDirectory, Detail);
+    Written := WriteHeapSnapshotSeeds(SeedDirectory, Deadline, Detail);
     if Written < 0 then
     begin
       WriteLn(ErrOutput, FUZZ_PROGRAM_NAME,
@@ -1026,7 +1040,7 @@ begin
   begin
     Trace := '';
     try
-      Outcome := RestoreOnce(FileName, Detail);
+      Outcome := RestoreOnce(FileName, Deadline, Detail);
     except
       { fault-guard: reported as a finding, exit 1 (AFL_CRASH_EXITCODE) }
       on E: Exception do
