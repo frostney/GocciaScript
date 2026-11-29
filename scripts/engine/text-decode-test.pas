@@ -4,8 +4,9 @@ program TextDecodeTest;
   script over 100,000 bytes or calls asks the RTL heap for no more blocks than over 1,000, give or take the engine's
   own heap pages. A loop that allocated once per byte or call cost about 8 million allocations for an 8 MB Response
   body, which heaptrc, taking one lock for each, made time out with the memory-safety job's four workers.
-  The host's decoder charges its bytes to an instruction limit, as the prelude's loop did: 100,000 bytes cost at least
-  99,000 more than 1,000, a limit below that ends the run, and a fatal decoder stops at the first ill-formed byte.
+  The host's decoder charges each byte it reads to an instruction limit, as the prelude's loop was charged for its
+  steps: 100,000 bytes cost at least 99,000 more than 1,000, exactly a chunk and calls shorter than one are charged
+  too, a limit below the charge ends the run, and a fatal decoder stops at the first ill-formed byte.
   Prints "Text decode: passed". }
 
 {$mode delphiunicode}{$H+}
@@ -112,18 +113,37 @@ begin
 end;
 
 procedure CheckDecodeCharges;
+const
+  REPEATS = 100;
+  { decodes of 0 or of 100 bytes, REPEATS times: each shorter than a chunk }
+  REPEATED = 'Array.from({ length: %d }, () => new TextDecoder().decode(new Uint8Array(%d).fill(97)).length).length';
 var
   R: TGocciaRunResult;
-  AtSmall, AtLarge, FatalSmall, FatalLarge: Int64;
+  AtNone, AtChunk, AtSmall, AtLarge, FatalSmall, FatalLarge, ShortNone, ShortSome: Int64;
 begin
+  AtNone := DecodeCharge(0, 97, False, 0, R);
+  Check(R.Ok and (R.ResultText = '0'), 'the empty decode gave ' + R.ResultText + R.ErrorMessage);
+  AtChunk := DecodeCharge(UTF8_CHUNK, 97, False, 0, R);
+  Check(R.Ok and (R.ResultText = IntToStr(UTF8_CHUNK)), 'the chunk decode gave ' + R.ResultText + R.ErrorMessage);
   AtSmall := DecodeCharge(SMALL_N, 97, False, 0, R);
   Check(R.Ok and (R.ResultText = IntToStr(SMALL_N)), 'the small decode gave ' + R.ResultText + R.ErrorMessage);
   AtLarge := DecodeCharge(LARGE_N, 97, False, 0, R);
   Check(R.Ok and (R.ResultText = IntToStr(LARGE_N)), 'the large decode gave ' + R.ResultText + R.ErrorMessage);
-  WriteLn('TextDecoder.prototype.decode: ', AtSmall, ' instructions for ', SMALL_N, ' bytes, ', AtLarge, ' for ',
-    LARGE_N);
-  Check(AtLarge - AtSmall >= LARGE_N - SMALL_N - UTF8_CHUNK, 'decoding ' + IntToStr(LARGE_N - SMALL_N) +
+  WriteLn('TextDecoder.prototype.decode: ', AtNone, ' instructions for 0 bytes, ', AtChunk, ' for ', UTF8_CHUNK, ', ',
+    AtSmall, ' for ', SMALL_N, ', ', AtLarge, ' for ', LARGE_N);
+  { one unit for each byte read, a chunk exactly and the bytes after the last chunk included }
+  Check(AtChunk - AtNone >= UTF8_CHUNK, 'decoding exactly a chunk charged only ' + IntToStr(AtChunk - AtNone));
+  Check(AtLarge - AtSmall >= LARGE_N - SMALL_N, 'decoding ' + IntToStr(LARGE_N - SMALL_N) +
     ' more bytes charged only ' + IntToStr(AtLarge - AtSmall) + ' more instructions');
+  ShortNone := MeasureRun(UnicodeString(Format(REPEATED, [REPEATS, 0])), 0, R);
+  Check(R.Ok, 'the repeated empty decodes failed: ' + R.ErrorMessage);
+  ShortSome := MeasureRun(UnicodeString(Format(REPEATED, [REPEATS, 100])), 0, R);
+  Check(R.Ok, 'the repeated short decodes failed: ' + R.ErrorMessage);
+  WriteLn('TextDecoder.prototype.decode, ', REPEATS, ' calls: ', ShortNone, ' instructions for 0 bytes each, ',
+    ShortSome, ' for 100');
+  { the fills charge one unit a byte too: the decodes at least as much again }
+  Check(ShortSome - ShortNone >= 2 * REPEATS * 100, IntToStr(REPEATS) + ' decodes of 100 bytes charged only ' +
+    IntToStr(ShortSome - ShortNone) + ' more instructions than of none, their fills included');
   { a limit the bytes fit under but the decode does not }
   MeasureRun('new TextDecoder().decode(new Uint8Array(' + IntToStr(LARGE_N) + ').fill(97)).length',
     LARGE_N + AtSmall + 2 * UTF8_CHUNK, R);
@@ -134,7 +154,7 @@ begin
   Check(R.Ok and (R.ResultText = 'TypeError'), 'the large fatal decode gave ' + R.ResultText + R.ErrorMessage);
   WriteLn('fatal TextDecoder.prototype.decode: ', FatalSmall, ' instructions for 1 ill-formed byte, ', FatalLarge,
     ' for ', LARGE_N);
-  Check(FatalLarge - FatalSmall < UTF8_CHUNK, 'a fatal decode charged ' + IntToStr(FatalLarge - FatalSmall) +
+  Check(FatalLarge = FatalSmall, 'a fatal decode charged ' + IntToStr(FatalLarge - FatalSmall) +
     ' more instructions for bytes after its first error');
 end;
 

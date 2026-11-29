@@ -429,10 +429,11 @@
           : new Uint8Array(buffer, viewOffset(input), viewLength(input));
       }
       else throw new TypeError("Failed to execute 'decode' on 'TextDecoder': The provided value is not of type '(ArrayBuffer or ArrayBufferView)'.");
-      // decode takes a copy of the input (Encoding's decode(), step 3): another thread can write a SharedArrayBuffer's
-      // bytes while they are decoded, so the host and the kept bytes below read one copy of them
-      if (isSAB(buffer)) bytes = new Uint8Array(bytes);
       const stream = options !== undefined && options !== null && !!options.stream;
+      // decode takes a copy of the input (Encoding's decode(), step 3), after Web IDL has converted the options (a
+      // stream getter can write the bytes first): another thread can write a SharedArrayBuffer's bytes while they are
+      // decoded, so the host and the kept bytes below read one copy of them
+      if (isSAB(buffer)) bytes = new Uint8Array(bytes);
       // the host decodes the bytes an earlier streaming call kept, then these: [text, bytes decoded], or null for a
       // fatal decoder's error
       const kept = this.#pending;

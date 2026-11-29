@@ -313,6 +313,15 @@ describe("TextDecoder.prototype.decode with stream", () => {
     expect(d.decode(new Uint8Array([0x41]))).toBe("A");
   });
 
+  test("decodes the bytes as they are after the options' stream getter ran", () => {
+    // Web IDL converts the options before decode copies its input
+    const shared = new Uint8Array(new SharedArrayBuffer(1));
+    shared[0] = 0x41;
+    expect(new TextDecoder().decode(shared, { get stream() { shared[0] = 0x42; return false; } })).toBe("B");
+    const plain = new Uint8Array([0x41]);
+    expect(new TextDecoder().decode(plain, { get stream() { plain[0] = 0x43; return false; } })).toBe("C");
+  });
+
   test("strips a BOM split across calls only at the start of the stream", () => {
     const d = new TextDecoder();
     expect(d.decode(new Uint8Array([0xEF, 0xBB]), { stream: true })).toBe("");

@@ -574,13 +574,18 @@ begin
   Result := True;
 end;
 
+{ a byte array argument: a Uint8Array (or another view of one-byte elements) }
+function IsByteArray(const V: TValue): Boolean; inline;
+begin
+  Result := IsObject(V) and (ObjOf(V)^.OKind = okTypedArray) and (TAElemSize[TAKind(ObjOf(V))] = 1);
+end;
+
 { utf8Write(s, bytes, at): s in UTF-8 into the Uint8Array bytes from index at, whole characters while they fit
   (WHATWG Encoding's encodeInto); [the code units read, the bytes written] }
 function Host_Utf8Write(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var S: PStr; O: PObj; P: PWideChar; D: PByte; N, I, Units, K: Integer; Room, W, At: Int64; C: Cardinal;
 begin
-  if (Argc < 3) or not IsString(Args[1]) or not IsObject(Args[2]) or (ObjOf(Args[2])^.OKind <> okTypedArray) or
-     (TAElemSize[TAKind(ObjOf(Args[2]))] <> 1) or not IsNumber(Args[3]) then
+  if (Argc < 3) or not IsString(Args[1]) or not IsByteArray(Args[2]) or not IsNumber(Args[3]) then
     Exit(ThrowTypeError('utf8Write: the arguments are not a string, a byte array and an index'));
   S := StrOf(Args[1]);
   O := ObjOf(Args[2]);
@@ -640,12 +645,12 @@ const
   at Data, each maximal subpart of an ill-formed sequence one U+FFFD. With Dest nil it only counts the code units;
   with Dest it writes no more than DestCap of them. A stream leaves an incomplete sequence at the end undecoded:
   Consumed is where that sequence starts (PL + N when there is none). Bad: an ill-formed sequence was replaced; a
-  Fatal pass stops at the first. Every UTF8_DECODE_CHUNK bytes it polls the run's limits, charging the bytes to an
-  instruction limit when Charge (the counting pass) and only checking the limits otherwise. False when a limit
-  refused, with its abort pending. }
+  Fatal pass stops at the first. Every UTF8_DECODE_CHUNK bytes it polls the run's limits, and when it ends it polls
+  once more: with Charge (the counting pass) each byte it read is charged to an instruction limit, one unit each,
+  otherwise the polls only check the limits. False when a limit refused, with its abort pending. }
 function Utf8DecodeInto(const Prefix: array of Byte; PL: Integer; Data: PByte; N: SizeInt; Stream, Fatal,
   Charge: Boolean; Dest: PWideChar; DestCap: SizeInt; out Units, Consumed: SizeInt; out Bad: Boolean): Boolean;
-var I, Total, NextPoll: SizeInt; B, C, Lower, Upper: Byte; Need, J: Integer; CP: Cardinal;
+var I, Total, NextPoll, Charged: SizeInt; B, C, Lower, Upper: Byte; Need, J: Integer; CP: Cardinal;
 
   function ByteAt(K: SizeInt): Byte; inline;
   begin
@@ -665,12 +670,14 @@ begin
   Total := PL + N;
   I := 0;
   NextPoll := UTF8_DECODE_CHUNK;
+  Charged := 0;
   while I < Total do
   begin
     if I >= NextPoll then
     begin
-      if Charge then Result := PollInstructionUnits(UTF8_DECODE_CHUNK) else Result := PollInstructionUnits(0);
-      if not Result then Break;
+      if Charge then Result := PollInstructionUnits(QWord(I - Charged)) else Result := PollInstructionUnits(0);
+      if not Result then Exit;
+      Charged := I;
       Inc(NextPoll, UTF8_DECODE_CHUNK);
     end;
     B := ByteAt(I);
@@ -740,12 +747,8 @@ begin
     end;
   end;
   Consumed := I;
-end;
-
-{ a byte array argument: a Uint8Array (or another view of one-byte elements) }
-function IsByteArray(const V: TValue): Boolean; inline;
-begin
-  Result := IsObject(V) and (ObjOf(V)^.OKind = okTypedArray) and (TAElemSize[TAKind(ObjOf(V))] = 1);
+  { the bytes read since the last poll (a decode shorter than a chunk is charged too) }
+  if Charge then Result := PollInstructionUnits(QWord(I - Charged)) else Result := PollInstructionUnits(0);
 end;
 
 { utf8Decode(kept, bytes, stream, fatal): the byte arrays kept (the at most three bytes of the incomplete sequence a
@@ -755,8 +758,8 @@ end;
   must not change between the passes: the prelude gives it a copy of a SharedArrayBuffer's, which another thread can
   write (were they to change, the writing pass still writes no more than it counted). }
 function Host_Utf8Decode(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
-var O: PObj; Kept: array[0..2] of Byte; PL, I: Integer; N, Units, Written, Consumed: SizeInt; Bad, Stream, Fatal: Boolean;
-  S: PStr;
+var O: PObj; Kept: array[0..2] of Byte; PL, I, At: Integer; N, Units, Written, Consumed: SizeInt;
+  Bad, Stream, Fatal: Boolean; S: PStr;
 begin
   if (Argc < 4) or not IsByteArray(Args[1]) or not IsByteArray(Args[2]) then
     Exit(ThrowTypeError('utf8Decode: the arguments are not two byte arrays and two flags'));
@@ -786,9 +789,11 @@ begin
     Exit(False);
   end;
   PushRoot(MkPtr(NewArray(0, 2)));
-  PushAt(TempTop - 1, RootAt(TempTop - 2));
-  PushAt(TempTop - 1, MkNumber(Consumed));
-  Res := RootAt(TempTop - 1);
+  { TempTop read once: each threadvar read in a statement of its own }
+  At := TempTop - 1;
+  PushAt(At, RootAt(At - 1));
+  PushAt(At, MkNumber(Consumed));
+  Res := RootAt(At);
   PopRoots(2);
   Result := True;
 end;
