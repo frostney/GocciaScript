@@ -557,13 +557,15 @@ begin
         StartsStr('--source-type=', Argument) then
     begin
       Value := ArgumentValue('--source-type');
+      FOptions.HostEvalSourceTypeSet := True;
       if Value = 'script' then
         FOptions.HostEvalModule := False
       else if Value = 'module' then
         FOptions.HostEvalModule := True
+      else if Value = 'detect' then
+        FOptions.HostEvalSourceTypeSet := False
       else
-        raise TParseError.Create('--source-type requires script or module');
-      FOptions.HostEvalSourceTypeSet := True;
+        raise TParseError.Create('--source-type requires script, module or detect');
     end
     else if (Argument = '--suite-dir') or
         StartsStr('--suite-dir=', Argument) then
