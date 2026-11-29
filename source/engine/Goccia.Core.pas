@@ -3038,7 +3038,7 @@ const
   DELETE_REBUILDS_MAX = 4;
 
 { 10.1.10.1 OrdinaryDelete step 3.a: removes Key's slot, keeping the other keys in their order (10.1.11.1
-  OrdinaryOwnPropertyKeys lists string keys in creation order). An object on the transition tree goes to the shape
+  OrdinaryOwnPropertyKeys lists string keys in creation order). An extensible object on the transition tree goes to the shape
   without Key there: the keys before Key are its ancestor's, and the keys after it follow that ancestor's
   transitions. Deleting the last key added is its parent, and similar objects that lose the same key share the same
   shape. Transition shapes live as long as their prototype, so only DELETE_REBUILDS_MAX deletes in an object's line
@@ -3053,7 +3053,9 @@ begin
   if Idx < 0 then Exit;
   Old := O^.Shape;
   Last := Old^.Count - 1;
-  if not Old^.IsDict then
+  { a non-extensible object stays off the tree shapes extensible objects share: a cached add transition from one of
+    them would extend it }
+  if not Old^.IsDict and ((O^.OFlags and 8) = 0) then
   begin
     { the ancestor with the keys before Key: up the parent chain, while each parent is the shape one key shorter }
     A := Old;

@@ -174,6 +174,33 @@ describe("inline caches after delete", () => {
     expect(Object.isExtensible(middle)).toBe(false);
   });
 
+  test("a non-extensible object whose attributes changed stays non-extensible after a delete", () => {
+    const add = (o) => { o.z = 1; };
+    for (const _ of range(20)) add({ a: 1, b: 2 });
+    const x = Object.preventExtensions({ a: 1, b: 2, c: 3 });
+    Object.defineProperty(x, "c", { enumerable: false });
+    delete x.c;
+    expect(() => add(x)).toThrow(TypeError);
+    expect(keys(x)).toEqual(["a", "b"]);
+  });
+
+  test("objects that reach 65 keys through one store site keep their own keys", () => {
+    const add = (o) => { o.x = 1; };
+    const c = wide(64);
+    const d = wide(64);
+    add(c);
+    add(d);
+    c.y = 5;
+    expect("y" in d).toBe(false);
+    delete c.k0;
+    expect(Object.keys(d).length).toBe(65);
+    expect(d.k0).toBe(0);
+    expect(d.k5).toBe(5);
+    expect(d.x).toBe(1);
+    expect(Object.keys(c).length).toBe(65);
+    expect("k0" in c).toBe(false);
+  });
+
   test("a prototype read site misses once the prototype's property is deleted", () => {
     const proto = { a: 1, m: "inherited", z: 2 };
     const child = Object.create(proto);

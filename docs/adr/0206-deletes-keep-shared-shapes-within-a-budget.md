@@ -26,8 +26,10 @@ The alternatives:
 - **Always make the object a dictionary on a delete other than its last key's,** as V8 does. Dictionary shapes
   belong to one object, and the inline caches skip them. 20,000 similar objects that each lost one key were read
   13 times slower than with shared shapes.
-- **Delete from a dictionary in place.** Several caches keep a dictionary shape's address without its version, such
-  as the RegExp prototype's intact check, so a key's slot moving under the same address would go unseen.
+- **Delete from a dictionary in place, under a new version.** A key's slot would move while the shape keeps its
+  address. That is safe only while every cache that can hold a dictionary shape also compares its version or skips
+  dictionaries, an invariant on every cache, present and future. An in-place add keeps every slot where it was, and
+  `ChangeFlags` already gives a dictionary a new identity for the same reason.
 - **Rebuild, but limit how many keys may follow the deleted one.** With a limit of 8, similar 12-key objects that
   each lost their second key all became dictionaries, and their reads were 13 times slower. A cache of 8 keys still
   made 7 shapes on every eviction.
@@ -40,8 +42,11 @@ The alternatives:
 - **New shapes for the keys after it are made only in an object's first four rebuilds** (`DELETE_REBUILDS_MAX`).
   `TShape.DeleteDepth` counts them: a shape a delete makes has its object's count plus one, and a shape's children
   have its count. A delete that can follow existing transitions all the way needs no budget.
-- **Otherwise the object becomes a dictionary.** A forked shape, one with no parent chain such as a non-extensible
-  object's, becomes one too, so it is never put back on a shape that extensible objects share.
+- **Otherwise the object becomes a dictionary.** So does every non-extensible object, and every object whose shape was
+  forked (no parent chain), so a non-extensible object is never put on a shape that extensible objects share.
+- **A dictionary belongs to its object alone.** The add-transition cache of `XSetPropSlow` no longer records a
+  transition into a dictionary, as the other two fill sites already did not: a second object of the same 64-key
+  shape took the first one's dictionary through it, and then saw the first object's keys.
 - **A delete from a dictionary gives it a new identity that takes over the old one's arrays.** The keys after the
   deleted one move down in place, and the hash table is filled again in place. The record left behind holds nothing
   and is retired by the next major collection, as ADR 0202 retires a dictionary no object has.
@@ -54,6 +59,9 @@ The alternatives:
 - A delete moves the values of the keys after the deleted one down a slot, as before, and clears the slot it frees, so
   a deleted value no longer stays reachable through the object's overflow slots.
 - A delete on a non-extensible object no longer gives it a shared tree shape. Before, an add-transition cache filled
-  by an extensible object of the same shape could add a property to it.
+  by an extensible object of the same shape could add a property to it. Freezing and sealing still rebuild the shape
+  in `ChangeFlags` and leave the same opening, which #2321 tracks.
+- Objects that reach their 65th key through the same store site no longer share a dictionary, so a key added to
+  one no longer shows in the other.
 - An object whose deletes used up its budget, or whose shape was forked, stays a dictionary. The inline caches skip
   it, and its property accesses take the uncached lookup.
