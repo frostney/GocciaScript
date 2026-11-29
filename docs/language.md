@@ -474,6 +474,7 @@ TC39 Stage 2.7 decorators ([proposal-decorators](https://github.com/tc39/proposa
 **Supported decorator targets:**
 
 - Class declarations (`@decorator class C {}`)
+- Exported class declarations, with the decorators before or after `export` or `export default` (`export @decorator class C {}`, `@decorator export class C {}`, `export default @decorator class {}`, `@decorator export default class {}`). Decorators may not appear on both sides of `export` in one declaration, and decorators before `export` must decorate a class: both are a `SyntaxError` ([tc39/ecma262#2417](https://github.com/tc39/ecma262/pull/2417), Exports, Static Semantics: Early Errors)
 - Instance and static methods (`@decorator method() {}`)
 - Getters and setters (`@decorator get x() {}`, `@decorator set x(v) {}`)
 - Class fields (`@decorator field = value;`)
