@@ -12,16 +12,19 @@ from the caller, or a stack slot never written. FPC 3.2.4 and fpc-toolchain's 3.
     PushRoot(Result);            { inline, the result its value parameter }
     for I := 0 to N - 1 do ...;  { any loop after it }
 
-on x86_64-linux and x86_64-darwin; the aarch64 and win64 builds kept the result in one place for it. A single exit compiles correctly: put the rest under `if Ready then begin ... end`.
+on x86_64-linux and x86_64-darwin; the aarch64 and win64 builds kept the result in one place for it. A single exit
+compiles correctly: put the rest under `if Ready then begin ... end`.
 
 This reads assembler listings (fpc -al) and follows each function's control flow with the places its result is in,
 taking the place from each `# Var $result located ...` comment and from each instruction that writes the last place
-the listing names, the one its epilogue reads (a path that sets the result there, such as `xorb %al,%al`). It reports each return that a path
-reaches with the result in more than one place. An indirect jump (a case statement's table) is taken to reach every
-label of its function. Restores of callee-saved registers in the epilogue (pop, ldp) do not count as writes. A path
-that writes the last place with an unrelated value would hide a finding; FPC's register allocator does not reuse
-that place for another value while it considers the result live there. A write to an earlier place (an argument
-register the result was in before it moved) does not count.
+the listing names, the one the epilogue returns (a path that sets the result there, such as `xorb %al,%al`). A write
+to an earlier place (an argument register the result was in before it moved) does not count. It reports each copy of
+that last place into the return register (rax, x0) that a path reaches with the result in more than one place, and
+each return that does when the last place is the return register itself. The copy comes before the epilogue restores
+the callee-saved registers, so a restore (pop, a load from the slot the prologue saved to, ldp, a post-indexed ldr)
+cannot hide a finding. An indirect jump (a case statement's table) is taken to reach every label of its function. A
+path that writes the last place with an unrelated value would hide a finding; FPC's register allocator does not reuse
+that place for another value while it considers the result live there.
 
 `./build.pas listingscan` compiles every engine program for the build's target with listings and runs this on them.
 It reads x86 (AT&T syntax) and aarch64 listings.
@@ -48,6 +51,9 @@ for _n in range(8, 16):
 # x86 instructions that write no register operand, or only restore one
 X86_NO_WRITE = re.compile(r'^(cmp|test|push|pop|j|call|ret|nop|bt[^a-z]|ud2|leave|lock|rep|stos|movs[bwlq]?$)')
 # aarch64 instructions whose first operand is not written (stores, compares, branches) or that only restore
+RETURN_REGISTER = {'x86': 'rax', 'a64': 'x0'}
+# the registers an x86 prologue saves and its epilogue restores (rsi and rdi on win64)
+X86_CALLEE_SAVED = {'rbx', 'rbp', 'r12', 'r13', 'r14', 'r15', 'rsi', 'rdi'}
 A64_NO_WRITE = re.compile(r'^(st|cmp|cmn|tst|b$|b\.|bl|br|blr|cb|tb|ret|ldp|prfm|nop|dmb|dsb|isb|fcmp|ccmp|ccmn)')
 
 
@@ -84,24 +90,38 @@ def split_operands(text):
     return [p.strip() for p in re.split(r',(?![^(\[]*[)\]])', text) if p.strip()]
 
 
-def written(op, args, arch):
-    """the place an instruction writes, or None"""
+def place_of(operand, arch):
+    """the register or stack slot an operand names, or None"""
+    operand = operand.strip()
+    if arch == 'x86':
+        return norm(operand[1:]) if re.match(r'^%[a-z0-9]+$', operand) else x86_slot(operand)
+    m = re.match(r'^[wx](\d+)$', operand)
+    return 'x' + m.group(1) if m else a64_slot(operand)
+
+
+def effect(op, args, arch):
+    """(the place an instruction writes or None, the places a plain copy reads)"""
     ops = split_operands(args)
     if not ops:
-        return None
+        return None, []
     if arch == 'x86':
         if X86_NO_WRITE.match(op):
-            return None
+            return None, []
         dst = ops[-1]
+        reads = [place_of(o, arch) for o in ops[:-1]] if op.startswith('mov') else []
         if dst.startswith('%'):
-            return norm(dst[1:])
-        return x86_slot(dst) if op.startswith('mov') else None
+            return norm(dst[1:]), reads
+        return (x86_slot(dst) if op.startswith('mov') else None), reads
     if op in ('str', 'stur', 'strb', 'strh', 'sturb', 'sturh') and len(ops) >= 2:
-        return a64_slot(ops[1])
+        return a64_slot(ops[1]), []
     if A64_NO_WRITE.match(op):
-        return None
+        return None, []
+    # a post-indexed load from the stack pointer (ldr x24,[sp], #16) restores a register the prologue saved
+    if op.startswith('ldr') and len(ops) >= 3 and ops[1] == '[sp]':
+        return None, []
     m = re.match(r'^([wxsd])(\d+)$', ops[0])
-    return 'x' + m.group(2) if m and m.group(1) in 'wx' else None
+    reads = [place_of(o, 'a64') for o in ops[1:2]] if op in ('mov', 'ldr', 'ldur') else []
+    return ('x' + m.group(2) if m and m.group(1) in 'wx' else None), reads
 
 
 def functions(lines):
@@ -122,8 +142,10 @@ def functions(lines):
 
 
 def instructions(body):
-    """the function as (kind, argument, source line) items: label, loc, jmp, jcc, ijmp, ret, write, op"""
+    """the function as (kind, argument, source line) items: label, loc, jmp, jcc, ijmp, ret, and insn with
+    (the place it writes, the places it copies from, the architecture); also the labels' indexes"""
     items, labels, arch, src = [], {}, None, None
+    saved = {}   # a register, the stack slots a mov stored it to
     for line in body:
         m = SOURCE_LINE.match(line)
         if m:
@@ -161,13 +183,20 @@ def instructions(body):
         elif op == 'br':
             items.append(('ijmp', None, src))
         else:
-            w = written(op, args, arch or 'x86')
-            items.append(('write', w, src) if w else ('op', None, src))
+            w, reads = effect(op, args, arch or 'x86')
+            # a restore from the slot the prologue saved a callee-saved register to (FastLoop's movq -304(%rbp),%rbx)
+            if (arch or 'x86') == 'x86' and w in X86_CALLEE_SAVED and reads and reads[0] in saved.get(w, ()):
+                w = None
+            if (arch or 'x86') == 'x86' and op.startswith('mov'):
+                ops = split_operands(args)
+                if len(ops) == 2 and re.match(r'^%[a-z0-9]+$', ops[0]):
+                    saved.setdefault(norm(ops[0][1:]), set()).add(x86_slot(ops[1]))
+            items.append(('insn', (w, [r for r in reads if r], arch or 'x86'), src))
     return items, labels
 
 
 def scan_function(body):
-    """the returns reached with the result in more than one place: (source line of the return, places)"""
+    """the epilogue's reads of the result reached with it in more than one place: (source line, places)"""
     items, labels = instructions(body)
     places = [a for k, a, _ in items if k == 'loc']
     if len(set(places)) < 2:
@@ -186,8 +215,10 @@ def scan_function(body):
             continue
         state[i] = new
         kind, arg, _ = items[i]
-        if kind == 'loc' or (kind == 'write' and arg == final):
+        if kind == 'loc':
             work.append((i + 1, frozenset([arg])))
+        elif kind == 'insn' and arg[0] == final:
+            work.append((i + 1, frozenset([final])))
         elif kind == 'jmp':
             if arg in labels:
                 work.append((labels[arg], new))
@@ -199,8 +230,15 @@ def scan_function(body):
             work.extend((t, new) for t in every_label)
         elif kind != 'ret':
             work.append((i + 1, new))
-    return [(items[i][2], sorted(state[i])) for i, (k, _, _) in enumerate(items)
-            if k == 'ret' and i in state and len(state[i]) > 1]
+    found = []
+    for i, (kind, arg, src) in enumerate(items):
+        if i not in state or len(state[i]) < 2:
+            continue
+        if kind == 'insn' and arg[0] == RETURN_REGISTER[arg[2]] and final in arg[1] and final != arg[0]:
+            found.append((src, sorted(state[i])))
+        elif kind == 'ret' and final in RETURN_REGISTER.values():
+            found.append((src, sorted(state[i])))
+    return found
 
 
 def scan(name, lines):
@@ -267,6 +305,9 @@ SELF_TEST = [
 \tmovq\t%r12,(%rsp)
 # Var $result located in stack [rsp+0]
 \tmovq\t%r12,(%rax,%rdx,8)
+# [279] Result := RootAt(TempTop - 1);
+\tmovq\t(%rax,%r12,8),%rax
+\tmovq\t%rax,(%rsp)
 Lj302:
 # [281] end;
 \tmovq\t(%rsp),%rax
@@ -342,6 +383,52 @@ Lj91:
 # [62] end;
 \tmov\tx0,x24
 \tldp\tx23,x24,[sp], #16
+\tret
+"""),
+    # the same with the register restored by a post-indexed ldr (GrowValueCap's epilogue form), not ldp: the restore
+    # comes after the copy into x0 and does not hide it
+    ('aarch64: a post-indexed ldr restore', True, """_F:
+# Var $result located in register x23
+\torr\tx23,x22,x0
+\tcbz\tw0,Lj91
+\tmov\tx24,x23
+# Var $result located in register x24
+\tbl\t_G
+Lj91:
+# [62] end;
+\tmov\tx0,x24
+\tldr\tx24,[sp], #16
+\tret
+"""),
+    # x86 restoring a callee-saved register with a mov from the slot the prologue saved it to (FastLoop's epilogue)
+    ('x86: a mov restore', True, """F:
+\tmovq\t%r15,-8(%rbp)
+# Var $result located in register r12
+\tmovq\t%rax,%r12
+\tje\t.Lj5
+\tmovq\t%r12,%r15
+# Var $result located in register r15
+\tcall\tG
+.Lj5:
+\tmovq\t%r15,%rax
+\tmovq\t-8(%rbp),%r15
+\tret
+"""),
+    # the result spilled and reloaded on one path: the reload from its own slot is not a new value
+    ('a spill and reload', False, """F:
+# Var $result located in register r12
+\tmovq\t%rax,%r12
+\tje\t.Lj6
+\tmovq\t%r12,%r15
+# Var $result located in register r15
+\tmovq\t%r15,8(%rsp)
+\tcall\tG
+\tmovq\t8(%rsp),%r15
+\tjmp\t.Lj7
+.Lj6:
+\tmovq\t%r12,%r15
+.Lj7:
+\tmovq\t%r15,%rax
 \tret
 """),
     # a case statement's table: the indirect jump reaches every label, here one the result reaches in the new place
