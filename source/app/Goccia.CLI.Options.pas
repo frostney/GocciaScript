@@ -13,7 +13,9 @@ uses
   Goccia.SourcePipeline;
 
 type
-  TGocciaSourceType = (stScript, stModule);
+  { detect asks for the default: an .mjs or .mts entry is a Module, and any
+    other entry's goal is detected from its source (ADR 0140) }
+  TGocciaSourceType = (stScript, stModule, stDetect);
 
 const
   { The release that removed --mode and the "mode" config key, when bytecode
@@ -757,7 +759,7 @@ var
 begin
   inherited Create;
   FSourceType := TEnumOption<TGocciaSourceType>.Create('source-type',
-    'Source loading kind (default: module if the file has a top-level import or export, else script; .mjs and .mts infer module)', 'Engine');
+    'Source loading kind (default: detect, which is module if the file has a top-level import or export, else script; .mjs and .mts infer module)', 'Engine');
   for Flag := Low(TGocciaCompatibility) to High(TGocciaCompatibility) do
     FCompatibilityFlags[Flag] := TFlagOption.Create(
       SOURCE_COMPATIBILITY_FLAGS[Flag].OptionName,

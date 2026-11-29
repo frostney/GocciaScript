@@ -283,6 +283,12 @@ jobs:
             -obuild/prelude-private-names-test scripts/engine/prelude-private-names-test.pas
           timeout 20 build/prelude-private-names-test
 
+      - name: TextDecoder.decode and String.fromCharCode make no RTL allocation per byte or call, and decode charges its bytes
+        run: |
+          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+            -obuild/text-decode-test scripts/engine/text-decode-test.pas
+          timeout 20 build/text-decode-test
+
       - name: Native module factories preserve module and engine identity
         run: |
           fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \

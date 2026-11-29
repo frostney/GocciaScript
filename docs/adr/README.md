@@ -241,3 +241,4 @@ Do not take the highest number in your checkout plus one: another open branch ma
 - [0208 — A cached add transition checks that the receiver is extensible](0208-cached-add-transitions-check-extensibility.md)
 - [0210 — A refused reservation that frees nothing counts toward the memory limit's end](0210-a-refused-reservation-counts-toward-the-memory-limits-end.md)
 - [0215 — Every test262 run has a worker process of its own on every platform](0215-every-test262-run-has-a-worker-process-of-its-own.md)
+- [0211 — A provider download runs on a worker the run stops waiting for](0211-a-provider-download-runs-on-a-worker-the-run-stops-waiting-for.md)
