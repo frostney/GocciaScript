@@ -1009,7 +1009,7 @@ begin
     if UseStdin then
     begin
       ValidateFileConfig(STDIN_FILE_NAME);
-      StdinSource := ReadSourceFromText(Input);
+      StdinSource := ReadSourceFromStdin;
       if MultifileEnabled then
       begin
         StdinNames := SplitStdinMultifile(StdinSource);

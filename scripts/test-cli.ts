@@ -10,7 +10,12 @@
  */
 
 import { $ } from "bun";
-import { verifyErrorReportEncoding, verifyOutputEncoding, verifyReporterEncoding } from "./test-cli-output-encoding";
+import {
+  verifyErrorReportEncoding,
+  verifyOutputEncoding,
+  verifyReporterEncoding,
+  verifySourceInputEncoding,
+} from "./test-cli-output-encoding";
 import {
   writeFileSync,
   readFileSync,
@@ -38,6 +43,7 @@ import { verifyModuleIdentity } from "./test-cli/module-identity";
 verifyOutputEncoding();
 verifyErrorReportEncoding();
 verifyReporterEncoding();
+verifySourceInputEncoding();
 verifyModuleIdentity();
 
 // -- Stdin smoke (Loader) ------------------------------------------------------
