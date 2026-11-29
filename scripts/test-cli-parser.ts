@@ -922,6 +922,8 @@ console.log("An import or export declaration inside a statement...");
     const erased = runLoaderJson('{ import type { T } from "./x.js"; }\nconsole.log("ran");\n', [`--source-type=${sourceType}`]);
     if (erased.exitCode !== 0 || normalizeLineEndings(erased.json.output) !== "ran\n")
       throw new Error(`a type-only import in a block (${sourceType}) should stay erased, got ${JSON.stringify(erased.json)}`);
+  }
+}
 
 // -- A for-in head's var initializer (Annex B.3.5) leaves for(;;) loops gated ---
 
