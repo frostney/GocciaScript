@@ -743,7 +743,8 @@ threadvar
     refusal's collection left, MemStrikes how many refusals in a row left no less: past MEM_STRIKES_MAX the limit
     ends the run as a spent one (AbortKind 3). A reservation that does not fit after a collection that ended within
     the limit counts the same way once its refusal reaches the script (NoteReserveRefusal); a collection that ends
-    within the limit and leaves less than the last refusal's clears both (MemoryLimitClear). MemDelivering: the refusal's error is being made (its allocation does not refuse again) }
+    within the limit and leaves less than the last refusal's clears both (MemoryLimitClear). MemDelivering: the
+    refusal's error is being made (its allocation does not refuse again) }
   MemRefusePending, MemDelivering: Boolean;
   MemStrikeBytes: Int64;
   MemStrikes: Integer;
@@ -1405,6 +1406,7 @@ begin
   MemStrikes := 0;
   MemStrikeBytes := 0;
   LimitRefusedBytes := 0;
+  ReserveRefusedBytes := 0;
   RestoreRunAbort;
   JitBlocked := (FrameLimitBase <> FRAME_MAX) or CoverageOn or ProfileOn or RunAbortArmed;
 end;
@@ -2991,6 +2993,7 @@ begin
     this error is it, delivered here rather than again at the next safe point (its strike already counted) }
   if MemRefusePending and (AbortKind = 0) and DeliverMemoryRefusal(False) then
   begin
+    ReserveRefusedBytes := 0;   { (that refusal's strike is the one counted) }
     if Msg <> '' then
     begin
       MemDelivering := True;
