@@ -2968,22 +2968,14 @@ console.log("--max-memory (builtin result builders survive mid-build collections
     ],
   ];
 
-  // Where a refusal lands depends on the heap's accounting to the byte, so one limit proves little: a refusal met where
-  // a job resumes an async function or an async generator at an await, before its frame is back, escaped its
-  // try/catch as an uncaught RangeError at some limits only (#2330). The shapes that await run at several limits;
-  // each run takes about a second. The other two stay at one: at some limits each refusal they meet is a reservation's
-  // (an array's elements), whose full collection ends within the limit and resets the strike count
-  // (MemoryLimitClear), so the run goes on to the end of its loop, which takes minutes.
-  const awaiting = new Set([
-    "async function body",
-    "promise executor",
-    "Promise.all iterator allocation",
-    "Promise.race iterator allocation",
-    "async generator await",
-  ]);
-  const limits = [10_000_000, 14_000_000, 16_777_216, 16_900_000, 23_000_000, 32_000_000];
+  // Where a refusal lands, and which kind it is, depends on the heap's accounting to the byte, so one limit proves
+  // little. A refusal met where a job resumes an async function or an async generator at an await, before its frame
+  // is back, escaped its try/catch as an uncaught RangeError at some limits only (#2330); at others every refusal the
+  // sync loop and the finally shape meet is a reservation's, which counts toward the eight too (#2355, ADR 0210). So
+  // every shape runs at several limits; each run takes about a second.
+  const limits = [10_000_000, 14_000_000, 16_777_216, 16_900_000, 23_000_000, 29_000_000, 32_000_000];
   for (const [shape, src] of shapes) {
-    for (const limit of awaiting.has(shape) ? limits : [16_777_216]) {
+    for (const limit of limits) {
       console.log(`--max-memory=${limit} (a refusal caught in a loop still ends the run: ${shape})...`);
       const { exitCode, json } = runLoaderJson(src, [`--max-memory=${limit}`], { timeout: 120_000 });
       if (exitCode !== 1)
@@ -2991,6 +2983,51 @@ console.log("--max-memory (builtin result builders survive mid-build collections
       if (json.error?.type !== "MemoryLimitError")
         throw new Error(`Memory limit refusal (${shape}, ${limit}) should report MemoryLimitError, got ${json.error?.type}`);
     }
+  }
+
+  // A reservation that does not fit after a collection that ended within the limit is a refusal like any other: the
+  // script keeps the heap near the limit and keeps asking for 1 MiB, which an empty heap would hold, so the row of
+  // refusals ends the run, naming the request. Goccia.gc() in the catch frees nothing, so it does not undo the row.
+  const fill = "const keep = []; for (const _ of Array(100000).keys()) { try { keep.push(new Uint8Array(65536)); } catch (e) { break; } }";
+  for (const [limit, recover] of [[16_777_216, ""], [33_554_432, ""], [16_777_216, "Goccia.gc();"]] as const) {
+    console.log(`--max-memory=${limit} (a refused reservation that frees nothing counts toward the end${recover ? ", with " + recover : ""})...`);
+    const src = `${fill} for (const _ of Array(100).keys()) { try { new Uint8Array(1048576); } catch (e) { ${recover} } } console.log("ran on");\n`;
+    const { exitCode, json } = runLoaderJson(src, [`--max-memory=${limit}`], { timeout: 120_000 });
+    if (exitCode !== 1 || json.error?.type !== "MemoryLimitError")
+      throw new Error(`Refused reservations (${limit}) should end the run with MemoryLimitError, got ${exitCode}: ${JSON.stringify(json)}`);
+    const want = `An allocation of 1048576 bytes does not fit under the memory limit of ${limit} bytes`;
+    if (json.error?.message !== want)
+      throw new Error(`Refused reservations (${limit}) should report "${want}", got "${json.error?.message}"`);
+  }
+
+  // The row's length, exactly. After the fill, one block dropped and a collection that frees it start a row of
+  // their own (the fill's refusal may have left the heap over the limit); then seven refused 1 MiB requests leave the
+  // run going, also once the script has dropped everything and filled the heap again, and the eighth ends it.
+  for (const [count, ends] of [[7, false], [8, true]] as const) {
+    console.log(`--max-memory (the row of refusals: ${count} ${ends ? "end" : "leave"} the run)...`);
+    const row = `keep.pop(); Goccia.gc(); for (const _ of Array(${count}).keys()) { try { new Uint8Array(1048576); } catch (e) {} }`;
+    const src = ends
+      ? `${fill} ${row} console.log("ran on");\n`
+      : `${fill} ${row} keep.length = 0; Goccia.gc(); { ${fill} ${row} } console.log("ran on");\n`;
+    const { exitCode, json } = runLoaderJson(src, ["--max-memory=16777216"], { timeout: 120_000 });
+    const ranOn = JSON.stringify(json.output ?? []).includes("ran on");
+    if (ends && (exitCode !== 1 || json.error?.type !== "MemoryLimitError" || ranOn))
+      throw new Error(`Eight refused reservations in a row should end the run, got exit ${exitCode}: ${JSON.stringify(json)}`);
+    if (!ends && (exitCode !== 0 || json.error || !ranOn))
+      throw new Error(`Seven refused reservations in a row should leave the run going, got exit ${exitCode}: ${JSON.stringify(json)}`);
+  }
+
+  // A request larger than the whole limit, which no collection can make room for, stays a catchable RangeError and
+  // never counts: a script that keeps asking for one, with the heap near the limit, runs to its end.
+  {
+    console.log("--max-memory (a request larger than the whole limit never ends the run)...");
+    const src = `${fill} let refused = 0; for (const _ of Array(100).keys()) { try { new Uint8Array(33554432); } catch (e) { if (e instanceof RangeError) refused++; } } console.log("refused", refused);\n`;
+    const { exitCode, json } = runLoaderJson(src, ["--max-memory=16777216"], { timeout: 120_000 });
+    const printed = JSON.stringify(json.output ?? json.stdout ?? json);
+    if (exitCode !== 0 || json.error)
+      throw new Error(`Oversized requests should leave the run going, got exit ${exitCode}: ${JSON.stringify(json)}`);
+    if (!printed.includes("refused 100"))
+      throw new Error(`Oversized requests should each be a caught RangeError (refused 100), got ${printed}`);
   }
 }
 

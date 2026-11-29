@@ -20,10 +20,10 @@ The engine's heap snapshots copy cells as they are. The writer handles these kin
 | String | Its text. A private name or an engine key no source text names refuses |
 | BigInt | Its sign and limbs |
 | Symbol | A registered symbol by its registry key; any other by its description |
-| Value array | Its capacity, length and values |
+| Value array | Its length and values |
 | Closed binding (upvalue) | Its value. A binding a running frame still holds open refuses |
 | Accessor pair | Its getter and setter |
-| Object | Its kind, flags, prototype, keys with their attribute flags and values, elements, and its two internal values (`Aux1`, `Aux2`) |
+| Object | Its kind, flags, the inline slots its keys fill, prototype, keys with their attribute flags and values, elements, and its two internal values (`Aux1`, `Aux2`) |
 
 An object is written only when it is an ordinary object, an array, a closure, a bound function, an error, a
 `Boolean`, `Number`, `String` or `Symbol` wrapper, or an unmapped arguments object, and holds no native state outside
@@ -56,7 +56,7 @@ entry compiles, notes the entry once compiled, and `HeapSnapshotObserved` writes
 
 ### The format
 
-A snapshot starts with the magic number `2GH1` and then holds, in order:
+A snapshot starts with the magic number `2GH2` and then holds, in order:
 
 - **The built-ins it refers to**, each as its path and a 64-bit fingerprint. A fingerprint covers the built-in's
   kind, flags, prototype, keys with their flags and values, the elements present, a native function's entry point and
@@ -100,10 +100,17 @@ The reader treats a snapshot as hostile input. Every refusal is `ERefused` insid
 with the reason; none is a fault.
 
 - **Counts and lengths** — Built-ins at most what this engine named, code roots at most 4,096, templates at most
-  1,048,576 with paths of at most 4,096 steps, cells at most 16,777,216 (`MAX_CELLS`) and never more than the input's
-  bytes, an inline capacity at most 4,096, a value array's length at most its capacity and its capacity at most the
-  longest dense array (`ArrayDenseMax`), and every string, BigInt, value array and key count within the bytes left. A
-  short input is `the snapshot is truncated`.
+  1,048,576 and one per 20 bytes left, with paths of at most 4,096 steps, cells at most 16,777,216 (`MAX_CELLS`) and
+  one per 5 bytes left, an object's inline slots at most 4,096 and at most its key count, a value array's length at
+  most the longest dense array (`ArrayDenseMax`), and every string, BigInt, value array and key count within the bytes
+  left. A field read past the end is `the snapshot is truncated`; a count larger than the bytes left can hold is
+  `the snapshot is malformed`, so a cut-off input can give either.
+- **Allocation** — The heap cells a restore allocates follow the input's size, as do its own tables (the cell table,
+  each cell's kind and start, the templates), the text buffers it decodes strings and keys into, and the shapes the
+  restored keys build: each is sized by a count or length checked against the bytes left, or by the keys read. The format holds no spare capacity (a value array's beyond its length,
+  an object's inline slots beyond its keys), so a count cannot ask for memory the input does not pay for; a capacity
+  it once held let a 318-byte snapshot allocate 128 MB. The rest is bounded by a fixed limit (a template's path, the
+  code root and built-in tables) or by the code a restore compiles.
 - **Values** — An immediate must be one the engine makes: a number (a NaN only as the canonical one), an Int32 in its
   tag, or one of the five special constants; a pointer is never an immediate. A cell or built-in reference must be in
   range, and a prototype must be `null` or an object.
