@@ -4,6 +4,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
+const { makeOwnedTempDir } = require('./lib/owned-temp-dir.js');
 
 const DRIVER_VERSION = 4;
 const DEFAULT_MANIFEST = path.join('perf', 'web-tooling', 'manifest.json');
@@ -574,7 +575,11 @@ function main(argv = process.argv.slice(2)) {
 
   const targets = resolveTargets(options, manifest);
   prepareWebToolingBuildDependencies(options.webToolingDir);
-  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'goccia-web-tooling-'));
+  // Removed when the driver ends, a signal included, unless --keep-bundles
+  // (scripts/lib/owned-temp-dir.js).
+  const temp = makeOwnedTempDir('goccia-web-tooling-', { keep: options.keepBundles });
+  const tempDir = temp.dir;
+  if (options.keepBundles) console.error(`keeping generated bundles in ${tempDir}`);
   const targetReports = [];
 
   try {
@@ -623,7 +628,7 @@ function main(argv = process.argv.slice(2)) {
       });
     }
   } finally {
-    if (!options.keepBundles) fs.rmSync(tempDir, { recursive: true, force: true });
+    if (!options.keepBundles) temp.release();
   }
 
   const report = {
