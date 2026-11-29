@@ -61,6 +61,18 @@ var
   Count, I, Len, Start: Integer;
   Quote: Char;
 
+  { the characters of a name or a number: a case compares the code point, as the token's own case label does (`in`
+    would convert a character above U+007F through the string manager, which makes it '?' under a UTF-8 code page,
+    so the loop below would not advance) }
+  function IsWordChar(const C: Char): Boolean;
+  begin
+    case C of
+      'A'..'Z', 'a'..'z', '0'..'9', '_', '$', '.', '-', #128..#255: Result := True;
+    else
+      Result := False;
+    end;
+  end;
+
   procedure Add(const AToken: string);
   begin
     if Count = Length(Result) then
@@ -101,9 +113,7 @@ begin
         else
           Inc(I);
       'A'..'Z', 'a'..'z', '0'..'9', '_', '$', '.', '-', #128..#255:
-        while (I <= Len) and
-              (AAnnotation[I] in ['A'..'Z', 'a'..'z', '0'..'9', '_', '$',
-                '.', '-', #128..#255]) do
+        while (I <= Len) and IsWordChar(AAnnotation[I]) do
           Inc(I);
     else
       Inc(I);

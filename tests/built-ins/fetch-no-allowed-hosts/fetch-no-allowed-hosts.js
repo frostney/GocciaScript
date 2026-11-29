@@ -36,6 +36,20 @@ describe("fetch without allowed hosts", () => {
     expect(() => fetch(url)).toThrow(PermissionDenied);
   });
 
+  test("a non-ASCII host is denied whole, not cut at its first non-ASCII character", async () => {
+    for (const host of ["ex\u00e4mple.test", "ex\u0100mple.test", "\u65e5\u672c.test"]) {
+      let caught;
+      try {
+        await fetch(`http://${host}/a`);
+      } catch (e) {
+        caught = e;
+      }
+      expect(caught instanceof PermissionDenied).toBe(true);
+      expect(caught.message).toBe(`net: ${host}`);
+      expect(caught.scope).toBe(host);
+    }
+  });
+
   test("PermissionDenied is an Error and never names the request path", () => {
     let caught;
     try {

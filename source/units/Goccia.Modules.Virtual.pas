@@ -110,6 +110,8 @@ function VirtualModuleContentTypeName(
 implementation
 
 uses
+  StringIndex,
+
   Goccia.Base64;
 
 function IsRelativeSpecifier(const AValue: string): Boolean;
@@ -142,7 +144,8 @@ var
   I: Integer;
 begin
   for I := 1 to Length(AValue) do
-    if AValue[I] in ['?', '#'] then
+    // CharInSet: `in` would convert a non-ASCII character to '?' first and take it for a query
+    if CharInSet(AValue[I], ['?', '#']) then
       Exit(I);
   Result := 0;
 end;
@@ -237,7 +240,7 @@ begin
   SuffixStart := FindAddressSuffixStart(BaseAddress);
   if SuffixStart > 0 then
     BaseAddress := Copy(BaseAddress, 1, SuffixStart - 1);
-  DelimiterPosition := LastDelimiter('/', BaseAddress);
+  DelimiterPosition := LastCharIndex('/', BaseAddress);
   if (DelimiterPosition = 0) and IsVirtualModuleURI(BaseAddress) then
     DelimiterPosition := Pos(':', BaseAddress);
   BaseAddress := Copy(BaseAddress, 1, DelimiterPosition);

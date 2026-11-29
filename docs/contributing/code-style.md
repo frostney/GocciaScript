@@ -140,6 +140,20 @@ FormatSettings := CreateInvariantFormatSettings;
 Result := FormatFloat('0.###', AValue, FormatSettings);
 ```
 
+### Characters Above U+007F
+
+A `string` is UTF-16, and FPC tests a `Char` against a set of characters by converting it through the string manager first. A character the conversion cannot map becomes `'?'`: under a UTF-8 process code page ([`ProcessEncoding`](../../source/shared/ProcessEncoding.pas)) that is every character above U+007F. So `C in ['/', '?', '#']` is true for `ä` and `日`, and `C in [#128..#255]` is false for `é`. Test a `Char` with `CharInSet`, which compares the code point, or with a `case`, never with `in`. `SysUtils.LastDelimiter` and `IsDelimiter` convert the whole string the same way and answer an index into its bytes; use `LastCharIndex` from [`StringIndex`](../../source/shared/StringIndex.pas). `scripts/check-char-set-tests.ts` refuses both in `source/`.
+
+```pascal
+// Wrong — true for every character above U+007F under a UTF-8 code page
+if Rest[I] in ['/', '?', '#'] then
+I := LastDelimiter('@', Rest);
+
+// Correct — the code point itself
+if CharInSet(Rest[I], ['/', '?', '#']) then
+I := LastCharIndex('@', Rest);
+```
+
 ### ECMAScript Spec Annotations
 
 When implementing ECMAScript-specified behavior, annotate each function or method with a comment referencing the relevant specification section. Place the annotation immediately above the function body in the `implementation` section. For multi-step spec algorithms, also annotate individual steps inline within the function body:

@@ -14206,6 +14206,25 @@ await section("Loader: --allow-net blocks unlisted host...", async () => {
   }
 });
 
+await section("Loader: a denied non-ASCII fetch host is audited and refused whole...", async () => {
+  const tmp = makeTmp();
+  try {
+    // a character above U+007F once ended the authority, so the capability judged and audited "ex"
+    for (const host of ["ex\u00e4mple.test", "ex\u0100mple.test", "\u65e5\u672c.test"]) {
+      const audit = join(tmp, `non-ascii-${[...host].map((c) => c.codePointAt(0)).join("-")}.jsonl`);
+      const res = await $`echo ${`fetch("http://${host}/a");`} | ${RUNNER} --allow-net=example.test --audit-log=${audit} 2>&1`.nothrow();
+      if (res.exitCode === 0) throw new Error(`Fetch to ${host} should fail`);
+      if (!res.text().includes(`PermissionDenied: net: ${host}`))
+        throw new Error(`The denial should name the whole host ${host}, got: ${res.text()}`);
+      const { events } = readCapabilityEvents(audit);
+      if (events.length !== 1 || events[0].decision !== "deny" || events[0].subject !== host)
+        throw new Error(`The denial of ${host} should be audited for the whole host: ${JSON.stringify(events)}`);
+    }
+  } finally {
+    clean(tmp);
+  }
+});
+
 await section("Loader: a denied fetch host is audited with the reason it was refused...", async () => {
   const tmp = makeTmp();
   try {
