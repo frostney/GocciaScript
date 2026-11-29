@@ -1117,6 +1117,20 @@ begin
   Result := HostReady(Err) and Goccia.HostAPI.DefineInlineVirtualModule(Definition, Base, Err);
 end;
 
+{ an entry asked for while the engine runs one (from a host callback: a native function, a module provider): the
+  run's frames, limits and per-run state are the outer entry's and cannot be shared, so it is refused before anything
+  changes }
+function EntryRefused(const Name: UnicodeString): UnicodeString;
+begin
+  Result := Name + ' cannot be called while the engine runs an entry';
+end;
+
+procedure ReportEntryRefused(var R: TGocciaRunResult; const Name: UnicodeString);
+begin
+  R := Default(TGocciaRunResult);
+  R.ErrorMessage := EntryRefused(Name);
+end;
+
 function TGocciaEngine.InjectModuleGlobals(const Path: UnicodeString; var Err: UnicodeString): Boolean;
 var WeakMark, ModuleMark: Int64; Previous: TArtifactCheck; PreviousSources: Boolean;
 begin
@@ -1125,7 +1139,7 @@ begin
     such as a module provider) that would take the entry's own limits away, so it is refused before anything changes }
   if FEntryDepth > 0 then
   begin
-    Err := 'InjectModuleGlobals cannot be called while the engine runs an entry';
+    Err := EntryRefused('InjectModuleGlobals');
     Exit(False);
   end;
   if not HostReady(Err) then Exit(False);
@@ -1327,6 +1341,12 @@ end;
 
 function TGocciaEngine.RunArtifact(const FileName: string; const Bytes: RawByteString): TGocciaRunResult;
 begin
+  { refused before the artifact fields change: they are the outer entry's }
+  if FEntryDepth > 0 then
+  begin
+    ReportEntryRefused(Result, 'RunArtifact');
+    Exit;
+  end;
   FArtifactEntry := True;
   FArtifactBytes := Bytes;
   try
@@ -1364,6 +1384,11 @@ end;
 
 function TGocciaEngine.Run(const FileName: string; const Source: UnicodeString): TGocciaRunResult;
 begin
+  if FEntryDepth > 0 then
+  begin
+    ReportEntryRefused(Result, 'Run');
+    Exit;
+  end;
   Inc(FEntryDepth);
   try
     Result := RunEntered(FileName, Source);
@@ -1374,6 +1399,13 @@ end;
 
 function TGocciaEngine.RunTests(var Json, Err: UnicodeString; var Aborted: TGocciaAbort): Boolean;
 begin
+  if FEntryDepth > 0 then
+  begin
+    Json := '';
+    Aborted := gaNone;
+    Err := EntryRefused('RunTests');
+    Exit(False);
+  end;
   Inc(FEntryDepth);
   try
     Result := RunTestsEntered(Json, Err, Aborted);
@@ -1385,6 +1417,15 @@ end;
 function TGocciaEngine.RunBenchmarks(Deterministic: Boolean; out Entries: TGocciaBenchEntries; out Total: Integer;
   out DurationNanoseconds: Int64; var Err: UnicodeString; var Aborted: TGocciaAbort): Boolean;
 begin
+  if FEntryDepth > 0 then
+  begin
+    Entries := nil;
+    Total := 0;
+    DurationNanoseconds := 0;
+    Aborted := gaNone;
+    Err := EntryRefused('RunBenchmarks');
+    Exit(False);
+  end;
   Inc(FEntryDepth);
   try
     Result := RunBenchmarksEntered(Deterministic, Entries, Total, DurationNanoseconds, Err, Aborted);

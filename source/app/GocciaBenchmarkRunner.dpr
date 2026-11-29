@@ -686,7 +686,7 @@ begin
     begin
       { source from stdin is governed by the working directory's config }
       ValidateFileConfig(STDIN_FILE_NAME);
-      StdinSource := ReadSourceFromText(Input);
+      StdinSource := ReadSourceFromStdin;
       if MultifileEnabled then
       begin
         StdinNames := SplitStdinMultifile(StdinSource);

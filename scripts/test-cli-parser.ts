@@ -634,6 +634,26 @@ console.log("Class static block declaration early errors...");
   }
 }
 
+// -- Decorators before and after export (#2368) --------------------------------
+
+console.log("Decorators before and after export early errors...");
+{
+  // proposal-decorators (tc39/ecma262#2417), Exports, Static Semantics: Early
+  // Errors: a class's decorators come before `export` or after it, not both,
+  // and decorators before `export` decorate a ClassDeclaration. The error is
+  // reported at the token that breaks the rule, on its own line here.
+  const args = ["--source-type=module"];
+  const bothSides = 'Decorators cannot appear both before and after "export"';
+  const rejected = [
+    ["const d = (c) => c;\n@d export\n@d class C {}\n", "decorators on both sides of export", bothSides],
+    ["const d = (c) => c;\n@d export default\n@d class C {}\n", "decorators on both sides of export default", bothSides],
+    ["const d = (c) => c;\n@d export\nconst x = 1;\n", "decorators before export on a lexical declaration", "Decorators can only be applied to class declarations"],
+    ["const d = (c) => c;\n@d export default\n1;\n", "decorators before export default on an expression", 'Decorators before "export default" can only be applied to a class declaration'],
+  ] as const;
+  for (const [source, desc, message] of rejected)
+    assertSyntaxError(source, desc, args, { messageIncludes: message, line: 3 });
+}
+
 // -- Strict-mode legacy octal literal rejection ---------------------------------
 
 console.log("Strict-mode legacy octal literal rejection...");

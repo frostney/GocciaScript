@@ -551,6 +551,10 @@ script is parsed.
 - Keep strings, dynamic arrays and other managed temporaries out of hot functions and out of `Execute`:
   FPC gives such a function an exception frame and initialize / finalize calls on every call. Put the cold
   path in a `noinline` helper, and check hot functions' disassembly for `fpc_pushexceptaddr`.
+- Do not mark a nested routine `inline` when it reads its parent's parameters: FPC 3.3.1 on aarch64 inlines it
+  with the parent's sp as its frame, while parameters past the eighth argument slot sit above the parent's frame
+  pointer, so the inlined code reads other slots (x86-64 is unaffected). Pass what it needs to a top-level `inline`
+  routine instead (`DecodePut` in `Goccia.HostAPI`).
 - The engine's Pascal is outside `./format.pas` (which covers `source/app`, `source/units` and `source/shared`), and
   the pre-commit format hook skips `source/engine`: the formatter's parameter renaming does not follow the engine's nested
   routines and `with` blocks.
