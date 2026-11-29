@@ -62,10 +62,11 @@ test("Response", async () => {
 
 test("fetch argument handling", async () => {
   const signal = new AbortController().signal;
-  const r = await wire.invokeAsync("globalThis.fetch", undefined, "https://example.com/", { method: "get", headers: new Headers({ a: "1" }), redirect: "manual", signal });
-  // without a network grant fetch rejects with PermissionDenied, the realm's own constructor (Goccia.VM
-  // NewPermissionDenied), never the global binding, through the realm's own Promise.reject
-  expect(r.threw).toBe(true);
-  expect(r.error instanceof PermissionDenied).toBe(true);
+  const r = wire.invoke("globalThis.fetch", undefined, "https://example.com/", { method: "get", headers: new Headers({ a: "1" }), redirect: "manual", signal });
+  // without a network grant fetch returns, without throwing, a promise rejected with PermissionDenied: the realm's
+  // own constructor (Goccia.VM NewPermissionDenied), never the global binding, through the realm's own Promise.reject
+  expect(r.threw).toBe(false);
   expect(r.hits).toEqual([]);
+  expect(r.value instanceof Promise).toBe(true);
+  await expect(r.value).rejects.toThrow(PermissionDenied);
 });

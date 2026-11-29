@@ -1093,7 +1093,7 @@ console.log("CLI --allow-net adds to and --deny-net subtracts from config permis
       [
         'for (const host of ["config.invalid", "cli.invalid", "other.invalid"]) {',
         '  fetch("http://" + host + "/").then(',
-        '    () => console.log(host + " allowed"),',
+        '    () => console.log(host + " unexpected fulfilment"),',
         '    (error) => console.log(host + " " + (error.name === "PermissionDenied" ? error.name' +
           ' : error.message.includes("an .invalid name never resolves") ? "allowed" : "unexpected " + error.message)),',
         "  );",

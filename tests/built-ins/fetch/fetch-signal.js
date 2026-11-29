@@ -3,6 +3,12 @@ description: fetch cancellation with AbortSignal
 features: [fetch, AbortController, AbortSignal, DOMException]
 ---*/
 
+// a rejection with the error the check itself raises: its constructor and its message, on the same promise
+const rejectsWith = async (promise, ErrorType, message) => {
+  await expect(promise).rejects.toThrow(ErrorType);
+  await expect(promise).rejects.toThrow(message);
+};
+
 describe("fetch signal option", () => {
   test("rejects immediately with a pre-aborted signal reason", async () => {
     const reason = { kind: "cancelled" };
@@ -95,6 +101,6 @@ describe("fetch signal option", () => {
     const request = fetch("http://0.0.0.0:1/", { signal: null });
     request.catch(() => {});
     expect(typeof request.then).toBe("function");
-    await expect(fetch("http://0.0.0.0:1/", { signal: {} })).rejects.toThrow(/signal must be an AbortSignal/);
+    await rejectsWith(fetch("http://0.0.0.0:1/", { signal: {} }), TypeError, /signal must be an AbortSignal/);
   });
 });

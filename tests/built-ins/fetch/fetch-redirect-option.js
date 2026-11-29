@@ -3,6 +3,12 @@ description: fetch's redirect option accepts the RequestRedirect values and refu
 features: [fetch]
 ---*/
 
+// a rejection with the error the check itself raises: its constructor and its message, on the same promise
+const rejectsWith = async (promise, ErrorType, message) => {
+  await expect(promise).rejects.toThrow(ErrorType);
+  await expect(promise).rejects.toThrow(message);
+};
+
 describe("fetch redirect option", () => {
   const unreachable = "http://0.0.0.0:1/";
 
@@ -27,12 +33,12 @@ describe("fetch redirect option", () => {
   test.each(["", "Follow", "MANUAL", "deny", "null"])(
     "rejects with TypeError for %s",
     async (mode) => {
-      await expect(fetch(unreachable, { redirect: mode })).rejects.toThrow(/is not a valid redirect mode/);
+      await rejectsWith(fetch(unreachable, { redirect: mode }), TypeError, /is not a valid redirect mode/);
     },
   );
 
   test("rejects with TypeError for null, which converts to \"null\"", async () => {
-    await expect(fetch(unreachable, { redirect: null })).rejects.toThrow(/'null' is not a valid redirect mode/);
+    await rejectsWith(fetch(unreachable, { redirect: null }), TypeError, /'null' is not a valid redirect mode/);
   });
 
   test("names the refused value", async () => {
@@ -50,6 +56,6 @@ describe("fetch redirect option", () => {
     expect(() => {
       promise = fetch(unreachable, { redirect: "deny" });
     }).not.toThrow();
-    await expect(promise).rejects.toThrow(/is not a valid redirect mode/);
+    await rejectsWith(promise, TypeError, /is not a valid redirect mode/);
   });
 });

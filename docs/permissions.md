@@ -11,7 +11,7 @@
 - **Deny by default, deny wins** — an engine created without a set gets `None`, and a deny always beats an allow regardless of the order they were added in
 - **The module graph is exempt** — static imports with literal specifiers of files inside the project need no `read` grant; every other host read does
 - **Nested contexts only narrow** — ShadowRealm children, sandbox `runScript` children, and test262 realms inherit their parent's set and can never reach more
-- **Denials are catchable and auditable** — a denied operation fails with `PermissionDenied` (thrown, or the rejection of a `fetch` promise) naming the capability and the requested scope, never a host path, and emits an audit event
+- **Denials are catchable and auditable** — a denied operation fails with `PermissionDenied` (thrown, or the rejection of the promise a dynamic `import()` or `fetch` returns) naming the capability and the requested scope, never a host path, and emits an audit event
 - **One command-line grammar** — `--allow-<cap>[=scope,...]` and `--deny-<cap>[=scope,...]`, a `permissions` block in config files, and `--max-*` limits with units
 - **Config grants need trust** — a config's `allow-*` and `unsafe-*` requests apply only once the user trusts them (`--trust`) or accepts them for one run (`-P`); its denies always apply
 - **Sandbox mode grants only `net`** — `GocciaRunner`'s sandbox mode sees only a virtual filesystem of copied inputs, and writes back to the host only inputs copied with `--copy-rw`, after a successful run
@@ -227,8 +227,8 @@ path the alias maps it to.
 ## PermissionDenied
 
 A denial raises a `PermissionDenied`, an `Error` subclass registered with the
-core error constructors; a refused `fetch` rejects its promise with it rather
-than throwing. It is always the realm's own constructor, the one the
+core error constructors; a refused dynamic `import()` or `fetch` rejects its
+promise with it rather than throwing. It is always the realm's own constructor, the one the
 host installed before any script ran: a script that replaces or deletes
 `globalThis.PermissionDenied` does not change the error a denial raises, and
 none of its code runs during the check.
