@@ -1,6 +1,6 @@
 /*---
 description: Intl.Locale constructor
-features: [Intl]
+features: [Intl, Proxy, Reflect]
 ---*/
 
 const isIntl = typeof Intl !== "undefined";
@@ -83,5 +83,49 @@ describe.runIf(isIntl && typeof Intl.Locale !== "undefined")("Intl.Locale constr
 
   test("throws TypeError when called without new", () => {
     expect(() => Intl.Locale("en-US")).toThrow(TypeError);
+  });
+});
+
+// a new.target that records each property read of it
+const recordingNewTarget = (log) =>
+  new Proxy(class {}, {
+    get(target, key, receiver) {
+      log.push(String(key));
+      return Reflect.get(target, key, receiver);
+    },
+  });
+
+describe.runIf(isIntl)("Intl.Locale constructor and new.target", () => {
+  test("reads new.target.prototype once", () => {
+    const log = [];
+    const newTarget = recordingNewTarget(log);
+    const value = Reflect.construct(Intl.Locale, ["en"], newTarget);
+    expect(log).toEqual(["prototype"]);
+    expect(Object.getPrototypeOf(value)).toBe(newTarget.prototype);
+    expect(Intl.Locale.prototype.toString.call(value)).toBe("en");
+  });
+
+  test("reads new.target.prototype once before it rejects a tag that is not a string or an object", () => {
+    const log = [];
+    expect(() => Reflect.construct(Intl.Locale, [1], recordingNewTarget(log))).toThrow(TypeError);
+    expect(log).toEqual(["prototype"]);
+  });
+
+  test("takes Intl.Locale.prototype when new.target.prototype is not an object", () => {
+    const value = Reflect.construct(Intl.Locale, ["en"], (class {}).bind());
+    expect(Object.getPrototypeOf(value)).toBe(Intl.Locale.prototype);
+  });
+
+  test("a subclass constructs through super()", () => {
+    class Sub extends Intl.Locale {
+      constructor(...args) {
+        super(...args);
+        this.extra = 1;
+      }
+    }
+    const sub = new Sub(...["en"]);
+    expect(Object.getPrototypeOf(sub)).toBe(Sub.prototype);
+    expect(sub.extra).toBe(1);
+    expect(Object.prototype.toString.call(sub)).toBe("[object Intl.Locale]");
   });
 });

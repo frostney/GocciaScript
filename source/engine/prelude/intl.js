@@ -100,12 +100,12 @@
     if (s === undefined || s.kind !== kind) throw typeError(method + " called on an incompatible receiver");
     return s;
   }
-  // 10.1.13 OrdinaryCreateFromConstructor, with the intrinsic prototype as the fallback
-  function createFrom(newTarget, fallback) {
-    var p = newTarget.prototype;
-    if (!isObject(p)) p = markIntrinsic(fallback, newTarget);   // the intrinsic of newTarget's realm
-    return ObjectCreate(p);
-  }
+  // The object of an Intl constructor: each creates it first, with OrdinaryCreateFromConstructor(NewTarget, ...)
+  // (10.1.13) right after the NewTarget check, so a constructor called with new uses the this its own [[Construct]]
+  // made. That read new.target.prototype once, and markIntrinsic on the constructor makes it fall back to the
+  // constructor's prototype of new.target's realm when new.target.prototype is not an object. NumberFormat,
+  // DateTimeFormat and Collator called without new take the constructor itself as newTarget: an object of its
+  // prototype.
 
   // ---------------- 9.2 locale and parameter negotiation ----------------
   var available = null;
@@ -353,6 +353,8 @@
     ObjectDefineProperty(C, "length", { __proto__: null, value: length, configurable: true });
     ObjectDefineProperty(C, "name", { __proto__: null, value: name, configurable: true });
     ObjectDefineProperty(C, "prototype", { __proto__: null, value: proto, writable: false, enumerable: false, configurable: false });
+    // C and its prototype are intrinsics: new C with a new.target whose prototype is not an object falls back to C's
+    markIntrinsic(C);
     def(proto, "constructor", C);
     def(C, "supportedLocalesOf", { supportedLocalesOf(locales, options = undefined) { return supportedLocalesOf(locales, options); } }.supportedLocalesOf);
     tag(proto, "Intl." + name);
@@ -514,10 +516,9 @@
 
   // ---------------- 17 PluralRules ----------------
   var PluralRulesProto = {};
-  markIntrinsic(PluralRulesProto);
   function PluralRules(locales = undefined, options = undefined) {
     if (new.target === undefined) throw typeError("Constructor Intl.PluralRules requires 'new'");
-    var o = createFrom(new.target, PluralRulesProto);
+    var o = this;
     var res = ResolveOptions(availableLocales(), noData, [], [], locales, options, true);
     options = res.options;
     var s = rec();
@@ -589,10 +590,9 @@
 
   // ---------------- 14 ListFormat ----------------
   var ListFormatProto = {};
-  markIntrinsic(ListFormatProto);
   function ListFormat(locales = undefined, options = undefined) {
     if (new.target === undefined) throw typeError("Constructor Intl.ListFormat requires 'new'");
-    var o = createFrom(new.target, ListFormatProto);
+    var o = this;
     var res = ResolveOptions(availableLocales(), noData, [], [], locales, options, false);
     options = res.options;
     var s = rec();
@@ -747,11 +747,9 @@
     return r;
   }
   var NumberFormatProto = {};
-  markIntrinsic(NumberFormatProto);
   // 16.1.2 InitializeNumberFormat (with 16.1.1's ChainNumberFormat for a call)
   function NumberFormat(locales = undefined, options = undefined) {
-    var nt = new.target === undefined ? NumberFormat : new.target;
-    var o = createFrom(nt, NumberFormatProto);
+    var o = new.target === undefined ? ObjectCreate(NumberFormatProto) : this;
     var s = initNumberFormat(locales, options);
     new Slots(o, s);
     if (new.target === undefined && OrdinaryHasInstance(NumberFormat, this)) {
@@ -1017,10 +1015,9 @@
     return result;
   }
   var LocaleProto = {};
-  markIntrinsic(LocaleProto);
   function Locale(tag, options = undefined) {
     if (new.target === undefined) throw typeError("Constructor Intl.Locale requires 'new'");
-    var o = createFrom(new.target, LocaleProto);
+    var o = this;
     if (typeof tag !== "string" && !isObject(tag)) throw typeError("First argument to Intl.Locale must be a string or an object");
     var ts = Slots.get(tag);
     if (ts !== undefined && ts.kind === "Locale") tag = ts.locale; else tag = ToString(tag);
@@ -1058,6 +1055,7 @@
   ObjectDefineProperty(Locale, "length", { __proto__: null, value: 1, configurable: true });
   ObjectDefineProperty(Locale, "name", { __proto__: null, value: "Locale", configurable: true });
   ObjectDefineProperty(Locale, "prototype", { __proto__: null, value: LocaleProto, writable: false, enumerable: false, configurable: false });
+  markIntrinsic(Locale);
   def(LocaleProto, "constructor", Locale);
   tag(LocaleProto, "Intl.Locale");
   def(Intl, "Locale", Locale);
@@ -1234,7 +1232,6 @@
   }
   function DefaultTimeZone() { var z = intlOp(27); return z ? z : "UTC"; }
   var DateTimeFormatProto = {};
-  markIntrinsic(DateTimeFormatProto);
   // Temporal: GetDateTimeFormat(formats, matcher, options, required, defaults, inherit) as a components record
   // (ICU picks the pattern), or null
   var DT_REQUIRED = { date: ["weekday", "year", "month", "day"], time: ["dayPeriod", "hour", "minute", "second", "fractionalSecondDigits"],
@@ -1356,8 +1353,7 @@
     return s;
   }
   function DateTimeFormat(locales = undefined, options = undefined) {
-    var nt = new.target === undefined ? DateTimeFormat : new.target;
-    var o = createFrom(nt, DateTimeFormatProto);
+    var o = new.target === undefined ? ObjectCreate(DateTimeFormatProto) : this;
     new Slots(o, CreateDateTimeFormat(locales, options, "any", "date"));
     if (new.target === undefined && OrdinaryHasInstance(DateTimeFormat, this)) {
       ObjectDefineProperty(this, FallbackSymbol, { __proto__: null, value: o, writable: false, enumerable: false, configurable: false });
@@ -1621,10 +1617,8 @@
     return r;
   }
   var CollatorProto = {};
-  markIntrinsic(CollatorProto);
   function Collator(locales = undefined, options = undefined) {
-    var nt = new.target === undefined ? Collator : new.target;
-    var o = createFrom(nt, CollatorProto);
+    var o = new.target === undefined ? ObjectCreate(CollatorProto) : this;
     var requested = CanonicalizeLocaleList(locales);
     options = CoerceOptionsToObject(options);
     var s = rec();
@@ -1705,10 +1699,9 @@
 
   // ---------------- 18 RelativeTimeFormat ----------------
   var RelativeTimeFormatProto = {};
-  markIntrinsic(RelativeTimeFormatProto);
   function RelativeTimeFormat(locales = undefined, options = undefined) {
     if (new.target === undefined) throw typeError("Constructor Intl.RelativeTimeFormat requires 'new'");
-    var o = createFrom(new.target, RelativeTimeFormatProto);
+    var o = this;
     var res = ResolveOptions(availableLocales(), nuData, ["nu"], [["numberingSystem", "nu", "string", undefined]], locales, options, true);
     options = res.options;
     var s = rec();
@@ -1836,10 +1829,9 @@
 
   // ---------------- 12 DisplayNames ----------------
   var DisplayNamesProto = {};
-  markIntrinsic(DisplayNamesProto);
   function DisplayNames(locales, options) {
     if (new.target === undefined) throw typeError("Constructor Intl.DisplayNames requires 'new'");
-    var o = createFrom(new.target, DisplayNamesProto);
+    var o = this;
     var res = ResolveOptions(availableLocales(), noData, [], [], locales, options, false, true);
     options = res.options;
     var s = rec();
@@ -1906,10 +1898,9 @@
 
   // ---------------- 19 Segmenter ----------------
   var SegmenterProto = {};
-  markIntrinsic(SegmenterProto);
   function Segmenter(locales = undefined, options = undefined) {
     if (new.target === undefined) throw typeError("Constructor Intl.Segmenter requires 'new'");
-    var o = createFrom(new.target, SegmenterProto);
+    var o = this;
     var res = ResolveOptions(availableLocales(), noData, [], [], locales, options, false);
     options = res.options;
     var s = rec();
@@ -2047,10 +2038,9 @@
     return r;
   }
   var DurationFormatProto = {};
-  markIntrinsic(DurationFormatProto);
   function DurationFormat(locales = undefined, options = undefined) {
     if (new.target === undefined) throw typeError("Constructor Intl.DurationFormat requires 'new'");
-    var o = createFrom(new.target, DurationFormatProto);
+    var o = this;
     var res = ResolveOptions(availableLocales(), nuData, ["nu"], [["numberingSystem", "nu", "string", undefined]], locales, options, false);
     options = res.options;
     var s = rec();

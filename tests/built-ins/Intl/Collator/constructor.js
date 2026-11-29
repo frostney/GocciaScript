@@ -1,6 +1,6 @@
 /*---
 description: Intl.Collator constructor
-features: [Intl]
+features: [Intl, Proxy, Reflect]
 ---*/
 
 const isIntl = typeof Intl !== "undefined";
@@ -92,5 +92,47 @@ describe.runIf(isIntl)("Intl.Collator constructor", () => {
   test("object-coerces non-undefined options", () => {
     expect(() => new Intl.Collator("en", null)).toThrow(TypeError);
     expect(new Intl.Collator("en", true)).toBeInstanceOf(Intl.Collator);
+  });
+});
+
+// a new.target that records each property read of it
+const recordingNewTarget = (log) =>
+  new Proxy(class {}, {
+    get(target, key, receiver) {
+      log.push(String(key));
+      return Reflect.get(target, key, receiver);
+    },
+  });
+
+describe.runIf(isIntl)("Intl.Collator constructor and new.target", () => {
+  test("reads new.target.prototype once", () => {
+    const log = [];
+    const newTarget = recordingNewTarget(log);
+    const value = Reflect.construct(Intl.Collator, [], newTarget);
+    expect(log).toEqual(["prototype"]);
+    expect(Object.getPrototypeOf(value)).toBe(newTarget.prototype);
+    expect(typeof Intl.Collator.prototype.resolvedOptions.call(value).locale).toBe("string");
+  });
+
+  test("called without new, creates an object of Intl.Collator.prototype", () => {
+    expect(Object.getPrototypeOf(Intl.Collator(...[]))).toBe(Intl.Collator.prototype);
+  });
+
+  test("takes Intl.Collator.prototype when new.target.prototype is not an object", () => {
+    const value = Reflect.construct(Intl.Collator, [], (class {}).bind());
+    expect(Object.getPrototypeOf(value)).toBe(Intl.Collator.prototype);
+  });
+
+  test("a subclass constructs through super()", () => {
+    class Sub extends Intl.Collator {
+      constructor(...args) {
+        super(...args);
+        this.extra = 1;
+      }
+    }
+    const sub = new Sub(...[]);
+    expect(Object.getPrototypeOf(sub)).toBe(Sub.prototype);
+    expect(sub.extra).toBe(1);
+    expect(Object.prototype.toString.call(sub)).toBe("[object Intl.Collator]");
   });
 });
