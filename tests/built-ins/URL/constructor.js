@@ -120,6 +120,19 @@ describe("URL constructor", () => {
     expect(new URL("http://h/?q=é€").searchParams.get("q")).toBe("é€");
   });
 
+  test("leading and trailing C0 controls and spaces are removed", () => {
+    expect(new URL("\u0000\u001b\u0004\u0012 http://example.com/\u001f \r ").href).toBe(
+      "http://example.com/",
+    );
+    expect(new URL("\u000c http://h/\u0001").href).toBe("http://h/");
+  });
+
+  test("U+007F DELETE and controls past U+0020 are not removed from the ends", () => {
+    expect(() => new URL("\u007fhttp://h/")).toThrow(TypeError);
+    expect(new URL("http://h/\u007f").pathname).toBe("/%7F");
+    expect(new URL("http://h/\u0085").pathname).toBe("/%C2%85");
+  });
+
   test("removing tabs and newlines does not join two unpaired surrogates", () => {
     expect(new URL("http://h/\ud83d\t\ude00").pathname).toBe("/%EF%BF%BD%EF%BF%BD");
     expect(new URL("http://h/?\ud83d\n\ude00").search).toBe("?%EF%BF%BD%EF%BF%BD");

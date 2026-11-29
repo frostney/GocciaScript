@@ -103,12 +103,6 @@ begin
             ((C >= 'a') and (C <= 'f'));
 end;
 
-function IsASCIIWhitespace(const C: Char): Boolean; {$IFDEF FPC}inline;{$ENDIF}
-begin
-  // ASCII tab, LF, CR, space
-  Result := (C = #9) or (C = #10) or (C = #13) or (C = ' ');
-end;
-
 function ASCIILower(const C: Char): Char; {$IFDEF FPC}inline;{$ENDIF}
 begin
   if (C >= 'A') and (C <= 'Z') then
@@ -661,7 +655,7 @@ var
   PortNum: Integer;
   Host: string;
   Segment: string;
-  J, K: Integer;
+  J, K, Start, Stop: Integer;
 
   function Peek(const AOffset: Integer): Char;
   begin
@@ -703,11 +697,15 @@ begin
   // cannot join two unpaired halves into a pair.
   Input := ToWellFormedUTF16(AInput);
 
-  // §4.4 step 1: strip leading/trailing ASCII whitespace
-  while (Length(Input) > 0) and IsASCIIWhitespace(Input[1]) do
-    Delete(Input, 1, 1);
-  while (Length(Input) > 0) and IsASCIIWhitespace(Input[Length(Input)]) do
-    SetLength(Input, Length(Input) - 1);
+  // §4.4 step 1.2: remove any leading and trailing C0 control or space
+  // (U+0000 to U+0020)
+  Start := 1;
+  while (Start <= Length(Input)) and (Ord(Input[Start]) <= $20) do
+    Inc(Start);
+  Stop := Length(Input);
+  while (Stop >= Start) and (Ord(Input[Stop]) <= $20) do
+    Dec(Stop);
+  Input := Copy(Input, Start, Stop - Start + 1);
 
   // §4.4 step 2: remove ASCII tabs and newlines
   J := 1;
