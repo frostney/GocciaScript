@@ -120,6 +120,19 @@ describe("URL constructor", () => {
     expect(new URL("http://h/?q=é€").searchParams.get("q")).toBe("é€");
   });
 
+  test("U+0000 is a code point of the input, not its end", () => {
+    expect(new URL("https://x/\u0000y").href).toBe("https://x/%00y");
+    expect(new URL("https://x/?\u0000y").href).toBe("https://x/?%00y");
+    expect(new URL("https://x/#\u0000y").href).toBe("https://x/#%00y");
+    expect(new URL("foo:\u0000y").href).toBe("foo:%00y");
+    expect(new URL("http://u\u0000v@h/").username).toBe("u%00v");
+  });
+
+  test("U+0000 in a host is a forbidden host code point", () => {
+    expect(() => new URL("http://a\u0000b/")).toThrow(TypeError);
+    expect(() => new URL("foo://a\u0000b/")).toThrow(TypeError);
+  });
+
   test("removing tabs and newlines does not join two unpaired surrogates", () => {
     expect(new URL("http://h/\ud83d\t\ude00").pathname).toBe("/%EF%BF%BD%EF%BF%BD");
     expect(new URL("http://h/?\ud83d\n\ude00").search).toBe("?%EF%BF%BD%EF%BF%BD");
