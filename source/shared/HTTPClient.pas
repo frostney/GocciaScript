@@ -1795,8 +1795,8 @@ begin
     Exit;
   end;
   { RFC 6761 section 6.4: invalid and its subdomains never exist, so the
-    answer is negative at once, before getaddrinfo: a platform resolver would
-    still send a query and wait as long as its DNS servers take to answer. }
+    answer is negative at once, before getaddrinfo: a platform resolver can
+    send a query and wait until a DNS server replies or it times out. }
   if IsInvalidHostName(AHost) then
     raise EHTTPError.CreateFmt(INVALID_NAME_REFUSAL, [AHost]);
   { HTTPHostRefusal refused a non-ASCII name above }
