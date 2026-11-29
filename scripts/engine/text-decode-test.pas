@@ -1,10 +1,12 @@
-program TextDecodeAllocationsTest;
+program TextDecodeTest;
 
 { TextDecoder.prototype.decode and String.fromCharCode make no RTL allocation for each byte or call (#2351): the same
   script over 100,000 bytes or calls asks the RTL heap for no more blocks than over 1,000, give or take the engine's
   own heap pages. A loop that allocated once per byte or call cost about 8 million allocations for an 8 MB Response
-  body, which heaptrc, taking one lock for each, made time out with the memory-safety job's four workers. Prints
-  "Text decode allocations: passed". }
+  body, which heaptrc, taking one lock for each, made time out with the memory-safety job's four workers.
+  The host's decoder charges its bytes to an instruction limit, as the prelude's loop did: 100,000 bytes cost at least
+  99,000 more than 1,000, a limit below that ends the run, and a fatal decoder stops at the first ill-formed byte.
+  Prints "Text decode: passed". }
 
 {$mode delphiunicode}{$H+}
 
@@ -19,6 +21,8 @@ const
   { the engine's heap pages for 100,000 more one-character strings and the array holding them, with room to spare:
     one allocation per byte or call would be 99,000 more }
   ALLOWED_GROWTH = 2000;
+  { the bytes the host's decoder reads between two charges of an instruction limit (Goccia.HostAPI) }
+  UTF8_CHUNK = 4096;
 
 var
   PreviousManager: TMemoryManager;
@@ -72,6 +76,68 @@ begin
     'the script gave ' + Text);
 end;
 
+// the instructions one run of Source takes, measured on an engine of its own
+function MeasureRun(const ASource: UnicodeString; ACap: Int64; out AResult: TGocciaRunResult): Int64;
+var
+  Engine: TGocciaEngine;
+begin
+  Engine := TGocciaEngine.Create;
+  try
+    Engine.ResultForm := grfString;
+    Engine.MaxInstructions := ACap;
+    Engine.MeasureInstructions := True;
+    AResult := Engine.Run('/measure.js', ASource);
+    Check(AResult.HasInstructionCount, 'the run was not measured');
+    Result := AResult.InstructionCount;
+  finally
+    Engine.Free;
+  end;
+end;
+
+// the instructions decoding N bytes of Fill (a fatal decoder when Fatal) takes beyond making the bytes, and the result
+function DecodeCharge(N, Fill: Integer; Fatal: Boolean; ACap: Int64; out AResult: TGocciaRunResult): Int64;
+const
+  BYTES_SOURCE = 'new Uint8Array(%d).fill(%d)';
+var
+  Bytes, Source: UnicodeString;
+  Baseline: TGocciaRunResult;
+begin
+  Bytes := UnicodeString(Format(BYTES_SOURCE, [N, Fill]));
+  if Fatal then
+    Source := '(() => { try { return new TextDecoder("utf-8", { fatal: true }).decode(' + Bytes + ').length; } ' +
+      'catch (e) { return e.name; } })()'
+  else Source := 'new TextDecoder().decode(' + Bytes + ').length';
+  Result := MeasureRun(Source, ACap, AResult) - MeasureRun('new TextDecoder(); ' + Bytes + '.length', 0, Baseline);
+  Check(Baseline.Ok, 'the baseline failed: ' + Baseline.ErrorMessage);
+end;
+
+procedure CheckDecodeCharges;
+var
+  R: TGocciaRunResult;
+  AtSmall, AtLarge, FatalSmall, FatalLarge: Int64;
+begin
+  AtSmall := DecodeCharge(SMALL_N, 97, False, 0, R);
+  Check(R.Ok and (R.ResultText = IntToStr(SMALL_N)), 'the small decode gave ' + R.ResultText + R.ErrorMessage);
+  AtLarge := DecodeCharge(LARGE_N, 97, False, 0, R);
+  Check(R.Ok and (R.ResultText = IntToStr(LARGE_N)), 'the large decode gave ' + R.ResultText + R.ErrorMessage);
+  WriteLn('TextDecoder.prototype.decode: ', AtSmall, ' instructions for ', SMALL_N, ' bytes, ', AtLarge, ' for ',
+    LARGE_N);
+  Check(AtLarge - AtSmall >= LARGE_N - SMALL_N - UTF8_CHUNK, 'decoding ' + IntToStr(LARGE_N - SMALL_N) +
+    ' more bytes charged only ' + IntToStr(AtLarge - AtSmall) + ' more instructions');
+  { a limit the bytes fit under but the decode does not }
+  MeasureRun('new TextDecoder().decode(new Uint8Array(' + IntToStr(LARGE_N) + ').fill(97)).length',
+    LARGE_N + AtSmall + 2 * UTF8_CHUNK, R);
+  Check(R.Aborted = gaInstructionLimit, 'a limit below the large decode''s charge did not end the run');
+  FatalSmall := DecodeCharge(1, $FF, True, 0, R);
+  Check(R.Ok and (R.ResultText = 'TypeError'), 'the small fatal decode gave ' + R.ResultText + R.ErrorMessage);
+  FatalLarge := DecodeCharge(LARGE_N, $FF, True, 0, R);
+  Check(R.Ok and (R.ResultText = 'TypeError'), 'the large fatal decode gave ' + R.ResultText + R.ErrorMessage);
+  WriteLn('fatal TextDecoder.prototype.decode: ', FatalSmall, ' instructions for 1 ill-formed byte, ', FatalLarge,
+    ' for ', LARGE_N);
+  Check(FatalLarge - FatalSmall < UTF8_CHUNK, 'a fatal decode charged ' + IntToStr(FatalLarge - FatalSmall) +
+    ' more instructions for bytes after its first error');
+end;
+
 procedure CheckGrowth(AEngine: TGocciaEngine; const AName, ASource, AExpected: UnicodeString);
 var
   AtSmall, AtLarge: Int64;
@@ -113,5 +179,6 @@ begin
   finally
     SetMemoryManager(PreviousManager);
   end;
-  WriteLn('Text decode allocations: passed');
+  CheckDecodeCharges;
+  WriteLn('Text decode: passed');
 end.

@@ -632,13 +632,20 @@ begin
   Result := True;
 end;
 
+const
+  { the bytes a decode pass reads between two polls of the run's limits }
+  UTF8_DECODE_CHUNK = 4096;
+
 { WHATWG Encoding's UTF-8 decoder over the PL bytes of Prefix (those a streaming decode kept) followed by the N bytes
-  at Data, each maximal subpart of an ill-formed sequence one U+FFFD. With Dest nil it only counts the code units.
-  A stream leaves an incomplete sequence at the end undecoded: Consumed is where that sequence starts (PL + N when
-  there is none). Bad: an ill-formed sequence was replaced (a fatal decoder's error). }
-procedure Utf8DecodeInto(const Prefix: array of Byte; PL: Integer; Data: PByte; N: SizeInt; Stream: Boolean;
-  Dest: PWideChar; out Units, Consumed: SizeInt; out Bad: Boolean);
-var I, Total: SizeInt; B, C, Lower, Upper: Byte; Need, J: Integer; CP: Cardinal;
+  at Data, each maximal subpart of an ill-formed sequence one U+FFFD. With Dest nil it only counts the code units;
+  with Dest it writes no more than DestCap of them. A stream leaves an incomplete sequence at the end undecoded:
+  Consumed is where that sequence starts (PL + N when there is none). Bad: an ill-formed sequence was replaced; a
+  Fatal pass stops at the first. Every UTF8_DECODE_CHUNK bytes it polls the run's limits, charging the bytes to an
+  instruction limit when Charge (the counting pass) and only checking the limits otherwise. False when a limit
+  refused, with its abort pending. }
+function Utf8DecodeInto(const Prefix: array of Byte; PL: Integer; Data: PByte; N: SizeInt; Stream, Fatal,
+  Charge: Boolean; Dest: PWideChar; DestCap: SizeInt; out Units, Consumed: SizeInt; out Bad: Boolean): Boolean;
+var I, Total, NextPoll: SizeInt; B, C, Lower, Upper: Byte; Need, J: Integer; CP: Cardinal;
 
   function ByteAt(K: SizeInt): Byte; inline;
   begin
@@ -647,17 +654,25 @@ var I, Total: SizeInt; B, C, Lower, Upper: Byte; Need, J: Integer; CP: Cardinal;
 
   procedure Put(W: Cardinal); inline;
   begin
-    if Dest <> nil then Dest[Units] := WideChar(W);
+    if (Dest <> nil) and (Units < DestCap) then Dest[Units] := WideChar(W);
     Inc(Units);
   end;
 
 begin
+  Result := True;
   Units := 0;
   Bad := False;
   Total := PL + N;
   I := 0;
+  NextPoll := UTF8_DECODE_CHUNK;
   while I < Total do
   begin
+    if I >= NextPoll then
+    begin
+      if Charge then Result := PollInstructionUnits(UTF8_DECODE_CHUNK) else Result := PollInstructionUnits(0);
+      if not Result then Break;
+      Inc(NextPoll, UTF8_DECODE_CHUNK);
+    end;
     B := ByteAt(I);
     if B < $80 then
     begin
@@ -691,6 +706,7 @@ begin
       Put($FFFD);
       Bad := True;
       Inc(I);
+      if Fatal then Break;
       Continue;
     end;
     J := 1;
@@ -720,6 +736,7 @@ begin
       Put($FFFD);
       Bad := True;
       Inc(I, J);
+      if Fatal then Break;
     end;
   end;
   Consumed := I;
@@ -734,9 +751,12 @@ end;
 { utf8Decode(kept, bytes, stream, fatal): the byte arrays kept (the at most three bytes of the incomplete sequence a
   streaming decode left) and bytes, one after the other, decoded as TextDecoder decodes UTF-8;
   [the text, the bytes decoded (of kept and bytes together)], or null when fatal and a sequence is ill-formed.
-  Counted first, then written into a string of that length: one allocation, charged before it is made. }
+  Counted first, then written into a string of that length: one allocation, charged before it is made. The bytes
+  must not change between the passes: the prelude gives it a copy of a SharedArrayBuffer's, which another thread can
+  write (were they to change, the writing pass still writes no more than it counted). }
 function Host_Utf8Decode(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
-var O: PObj; Kept: array[0..2] of Byte; PL, I: Integer; N, Units, Consumed: SizeInt; Bad, Stream: Boolean; S: PStr;
+var O: PObj; Kept: array[0..2] of Byte; PL, I: Integer; N, Units, Written, Consumed: SizeInt; Bad, Stream, Fatal: Boolean;
+  S: PStr;
 begin
   if (Argc < 4) or not IsByteArray(Args[1]) or not IsByteArray(Args[2]) then
     Exit(ThrowTypeError('utf8Decode: the arguments are not two byte arrays and two flags'));
@@ -745,10 +765,11 @@ begin
   if PL > Length(Kept) then Exit(ThrowTypeError('utf8Decode: more than three kept bytes'));
   for I := 0 to PL - 1 do Kept[I] := TAData(O)[I];
   Stream := Args[3] = VTrue;
+  Fatal := Args[4] = VTrue;
   O := ObjOf(Args[2]);
   if TAOutOfBounds(O) then N := 0 else N := TALength(O);
-  Utf8DecodeInto(Kept, PL, TAData(O), N, Stream, nil, Units, Consumed, Bad);
-  if Bad and (Args[4] = VTrue) then
+  if not Utf8DecodeInto(Kept, PL, TAData(O), N, Stream, Fatal, True, nil, 0, Units, Consumed, Bad) then Exit(False);
+  if Bad and Fatal then
   begin
     Res := VNull;
     Exit(True);
@@ -758,7 +779,12 @@ begin
   S := NewString(Units);
   PushRoot(MkPtr(S));
   { the allocation may have moved the view's cell: its bytes are found again }
-  if Units > 0 then Utf8DecodeInto(Kept, PL, TAData(ObjOf(Args[2])), N, Stream, StrChars(S), Units, Consumed, Bad);
+  if (Units > 0) and not Utf8DecodeInto(Kept, PL, TAData(ObjOf(Args[2])), N, Stream, False, False, StrChars(S), Units,
+    Written, Consumed, Bad) then
+  begin
+    PopRoots(1);
+    Exit(False);
+  end;
   PushRoot(MkPtr(NewArray(0, 2)));
   PushAt(TempTop - 1, RootAt(TempTop - 2));
   PushAt(TempTop - 1, MkNumber(Consumed));
