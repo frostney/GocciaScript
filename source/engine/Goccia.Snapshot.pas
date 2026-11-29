@@ -37,7 +37,7 @@ function MaterializeSnapshotTemplate(T: PFuncTemplate): Boolean;
 implementation
 
 uses
-  BigInteger, Goccia.BigIntV, Goccia.Eval, Goccia.Lazy;
+  BigInteger, Goccia.BigIntV, Goccia.Eval, Goccia.Lazy, Goccia.Compiler;
 
 {$I Goccia.PreludeSnapshot.inc}
 
@@ -270,6 +270,7 @@ begin
     start empty) }
   FillChar(T^, SizeOf(TFuncTemplate), 0);
   RegisterTemplate(T);
+  T^.Prelude := True;   { a snapshot holds only the preludes }
   T^.Name := R.Str;
   T^.NumParams := R.I32; T^.MaxRegs := R.I32;
   T^.RestReg := R.I32; T^.ArgsReg := R.I32; T^.HomeReg := R.I32; T^.NewTargetReg := R.I32;
@@ -342,14 +343,17 @@ end;
 { a prelude is the engine's own code: it compiles under the unrestricted profile, whatever profile an earlier run
   on this thread left active (a second engine on a thread compiles its preludes after the first engine's runs) }
 function CompilePrelude(const Name, Source: UnicodeString; var T: PFuncTemplate; var Err: UnicodeString): Boolean;
-var Saved: TLangProfile;
+var Saved: TLangProfile; SavedPrelude: Boolean;
 begin
   if FromSnapshot(Name, Source, T) then Exit(True);
   Saved := ActiveProfile;
+  SavedPrelude := CompilingPrelude;
   SetActiveProfile(Default(TLangProfile));
+  CompilingPrelude := True;
   try
     Result := ParseAndCompile(Source, Name, True, T, Err);
   finally
+    CompilingPrelude := SavedPrelude;
     SetActiveProfile(Saved);
   end;
   if Result then
