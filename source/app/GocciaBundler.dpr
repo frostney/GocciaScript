@@ -530,7 +530,7 @@ begin
             '--output must be a file when compiling from stdin.');
         ValidateFileConfig(STDIN_FILE_NAME);
         if StdinNames = nil then
-          StdinNames := SplitStdinMultifile(ReadSourceFromText(Input));
+          StdinNames := SplitStdinMultifile(ReadSourceFromStdin);
         AddPlannedFiles(StdinNames, '', True);
         Continue;
       end;

@@ -66,6 +66,17 @@ or `AddRootRange`, the global object, the pending exception, the current and con
 the host's `HostRootScanner` visits. `Goccia.Core` adds the temporary roots natives push (`TempRoots`) and, in a minor
 collection, the remembered cells and every shape's prototype.
 
+The value stack past its top is not a root, but it is not empty either. A return sets the top to the end of the
+caller's registers, which can be below the end of a frame further out (a small function called from a large one), and
+a native call lowers it to its last argument. The registers left past the top are dead, since they lie above every
+live frame's call window. A later return, an unwind to a handler or an optimized region's `ORaiseTop` raises the top
+over them again without writing them. So before it scans, `ScanRoots` sets to `undefined` every pointer past the top,
+up to the end of the registers of the frame that reaches furthest (its template's `MaxRegs`, or `CoverRegs` for the
+registers an optimized region of it covers). Those are the values this collection would otherwise leave pointing at
+moved or freed cells (`ClearDeadPastStackTop`). A raise past every frame's end, such as a compiled field
+initializer's frame placed past its constructor's registers, writes the slots it exposes instead
+([ADR 0209](adr/0209-a-collection-clears-the-dead-pointers-past-the-stack-top.md)).
+
 `GCMinorCount` and `GCMajorCount` count collections; `GCEpochNow` changes at every collection of either kind, so a
 native that reads the same epoch before and after a call knows that nothing moved or was freed meanwhile.
 
@@ -188,7 +199,10 @@ refuses at the next safe point, not at the allocation
    `RangeError: Allocation failed: GC heap size exceeds the configured memory limit`, with the suggestion to call
    `Goccia.gc()` or raise `--max-memory` (`DeliverMemoryRefusal`). Compiled loops poll the same `Interrupt` at every
    back edge. A refusal met at a call with at least 1,024 frames on the stack is the call stack's:
-   `RangeError: Maximum call stack size exceeded`, with the stack-memory suggestion.
+   `RangeError: Maximum call stack size exceeded`, with the stack-memory suggestion. A refusal met where a job
+   resumes an async function or an async generator at an `await`, before its frame is back on the stack, is thrown
+   into it at that `await` (`AsyncStep`, `AsyncGenResume`), so its own `try`/`catch` sees it as it sees one met inside
+   it.
 3. A deadline already passed wins: the timeout aborts the run instead.
 4. Each refusal records what its collection left. Eight refusals in a row (`MEM_STRIKES_MAX`), each leaving no less
    than the one before, end the run past every handler with `Live heap of N bytes exceeds the memory limit of M bytes`
