@@ -107,11 +107,9 @@ uses
   StringBuffer,
 
   Goccia.Error,
-  Goccia.InstructionLimit,
   Goccia.JSON.Utils,
   Goccia.MemoryLimit,
   Goccia.Platform,
-  Goccia.Timeout,
   Goccia.Version;
 
 function SerializeNullableInteger(const AValue: Integer): string;
@@ -415,18 +413,7 @@ end;
 
 function ExceptionClassToErrorType(const E: Exception): string;
 begin
-  if E is TGocciaTimeoutError then
-    Result := 'TimeoutError'
-  { Ahead of its parent: a host's abort is a stop, not a spent budget. }
-  else if E is TGocciaAbortError then
-    Result := 'RunAbortedError'
-  else if E is TGocciaInstructionLimitError then
-    Result := 'InstructionLimitError'
-  { Named alongside the other two limits: now that a refused allocation
-    unwinds to the host instead of being caught by the script, this is the
-    channel the host reads it on, and "the sandbox hit its ceiling" has to be
-    distinguishable from an ordinary native failure. }
-  else if E is TGocciaMemoryLimitError then
+  if E is TGocciaMemoryLimitError then
     Result := 'MemoryLimitError'
   else if E is TGocciaError then
     Result := ErrorDisplayName(TGocciaError(E))
