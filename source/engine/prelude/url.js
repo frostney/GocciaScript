@@ -16,6 +16,7 @@
   const uncurryThis = Function.prototype.bind.bind(Function.prototype.call);
   const toWellFormed = uncurryThis(String.prototype.toWellFormed);
   const StringPrototypeSlice = uncurryThis(String.prototype.slice), StringPrototypeIndexOf = uncurryThis(String.prototype.indexOf);
+  const StringPrototypeStartsWith = uncurryThis(String.prototype.startsWith);
   const StringPrototypeToLowerCase = uncurryThis(String.prototype.toLowerCase), StringPrototypeTrim = uncurryThis(String.prototype.trim);
   const ArrayPrototypeJoin = uncurryThis(Array.prototype.join), RegExpPrototypeExec = uncurryThis(RegExp.prototype.exec);
   const WeakMapPrototypeGet = uncurryThis(WeakMap.prototype.get), WeakMapPrototypeSet = uncurryThis(WeakMap.prototype.set);
@@ -234,6 +235,9 @@
         s += r[3];
         if (r[5] !== -1) s += ':' + r[5];
       } else if (r[0] === 'file') s += '//';
+      // URL serializer (URL Standard 4.5): without a host, a path that starts with an empty segment is written after
+      // "/." so that it is not read back as an authority
+      else if (!r[7] && StringPrototypeStartsWith(r[6], '//')) s += '/.';
       s += r[6];
       if (!r[9]) s += '?' + r[8];
       if (!r[11]) s += '#' + r[10];
