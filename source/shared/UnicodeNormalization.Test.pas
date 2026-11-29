@@ -13,6 +13,7 @@ type
     procedure TestCanonicalComposition;
     procedure TestCompatibilityForms;
     procedure TestCanonicalOrdering;
+    procedure TestLongNonStarterRun;
     procedure TestHangul;
     procedure TestSurrogates;
   public
@@ -28,6 +29,8 @@ begin
     TestCompatibilityForms);
   Test('all forms apply canonical combining-class ordering',
     TestCanonicalOrdering);
+  Test('a long run of non-starters is ordered stably by class',
+    TestLongNonStarterRun);
   Test('Hangul syllables decompose and compose algorithmically', TestHangul);
   Test('unpaired UTF-16 surrogates remain unchanged', TestSurrogates);
 end;
@@ -56,6 +59,40 @@ procedure TUnicodeNormalizationTests.TestCanonicalOrdering;
 begin
   Expect<string>(NormalizeUnicode('q' + #$0307 + #$0323, unfNFD)).ToBe(
     'q' + #$0323 + #$0307);
+end;
+
+procedure TUnicodeNormalizationTests.TestLongNonStarterRun;
+var
+  Input, Expected, Acutes, Graves: string;
+  I: Integer;
+begin
+  // 20 pairs of U+0301 (class 230) and U+0316 (class 220), past the length
+  // ordered in place: every U+0316 moves before every U+0301, each kind
+  // keeping its order, and a starter ends the run.
+  Input := 'a';
+  Acutes := '';
+  Graves := '';
+  for I := 1 to 20 do
+  begin
+    Input := Input + WideChar($0301) + WideChar($0316);
+    Acutes := Acutes + WideChar($0301);
+    Graves := Graves + WideChar($0316);
+  end;
+  Expected := 'a' + Graves + Acutes + 'b' + WideChar($0316) + WideChar($0301);
+  Input := Input + 'b' + WideChar($0301) + WideChar($0316);
+  Expect<string>(NormalizeUnicode(Input, unfNFD)).ToBe(Expected);
+  // U+0F71 (129), U+0F72 (130) and U+0F74 (132) sort among themselves too.
+  Input := 'a';
+  Expected := 'a';
+  for I := 1 to 10 do
+    Input := Input + WideChar($0F74) + WideChar($0F72) + WideChar($0F71);
+  for I := 1 to 10 do
+    Expected := Expected + WideChar($0F71);
+  for I := 1 to 10 do
+    Expected := Expected + WideChar($0F72);
+  for I := 1 to 10 do
+    Expected := Expected + WideChar($0F74);
+  Expect<string>(NormalizeUnicode(Input, unfNFD)).ToBe(Expected);
 end;
 
 procedure TUnicodeNormalizationTests.TestHangul;
