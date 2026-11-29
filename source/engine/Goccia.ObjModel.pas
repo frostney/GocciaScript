@@ -1816,9 +1816,11 @@ end;
 procedure InitObjModel;
 var O, R: TValue; Ok_: Boolean;
   procedure Def(Target: TValue; const Name: UnicodeString; Fn: TNativeFn; Len: Integer; Data: UInt32 = 0);
+  var Fun: TValue;
   begin
     PushRoot(Target);
-    DefineOwn(RootAt(TempTop - 1), AtomOf(Name), NewNativeFunctionData(Fn, Name, Len, Data), pfHidden);
+    Fun := NewNativeFunctionData(Fn, Name, Len, Data);
+    DefineOwn(RootAt(TempTop - 1), AtomOf(Name), Fun, pfHidden);
     PopRoots(1);
   end;
 begin

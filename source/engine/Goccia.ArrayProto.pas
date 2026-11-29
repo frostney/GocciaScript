@@ -1825,9 +1825,11 @@ const
 procedure InitArrayProto;
 var Ctor, U: TValue; Key: PStr; I: Integer;
   procedure Def(Target: TValue; const Name: UnicodeString; Fn: TNativeFn; Len: Integer);
+  var Fun: TValue;
   begin
     PushRoot(Target);
-    DefineOwn(RootAt(TempTop - 1), AtomOf(Name), NewNativeFunction(Fn, Name, Len), pfHidden);
+    Fun := NewNativeFunction(Fn, Name, Len);
+    DefineOwn(RootAt(TempTop - 1), AtomOf(Name), Fun, pfHidden);
     PopRoots(1);
   end;
   procedure Unscop(const Name: UnicodeString);
