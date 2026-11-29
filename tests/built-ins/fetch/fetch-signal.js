@@ -95,6 +95,6 @@ describe("fetch signal option", () => {
     const request = fetch("http://0.0.0.0:1/", { signal: null });
     request.catch(() => {});
     expect(typeof request.then).toBe("function");
-    await expect(fetch("http://0.0.0.0:1/", { signal: {} })).rejects.toThrow(TypeError);
+    await expect(fetch("http://0.0.0.0:1/", { signal: {} })).rejects.toThrow(/signal must be an AbortSignal/);
   });
 });

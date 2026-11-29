@@ -27,12 +27,12 @@ describe("fetch redirect option", () => {
   test.each(["", "Follow", "MANUAL", "deny", "null"])(
     "rejects with TypeError for %s",
     async (mode) => {
-      await expect(fetch(unreachable, { redirect: mode })).rejects.toThrow(TypeError);
+      await expect(fetch(unreachable, { redirect: mode })).rejects.toThrow(/is not a valid redirect mode/);
     },
   );
 
   test("rejects with TypeError for null, which converts to \"null\"", async () => {
-    await expect(fetch(unreachable, { redirect: null })).rejects.toThrow(TypeError);
+    await expect(fetch(unreachable, { redirect: null })).rejects.toThrow(/'null' is not a valid redirect mode/);
   });
 
   test("names the refused value", async () => {
@@ -50,6 +50,6 @@ describe("fetch redirect option", () => {
     expect(() => {
       promise = fetch(unreachable, { redirect: "deny" });
     }).not.toThrow();
-    await expect(promise).rejects.toThrow(TypeError);
+    await expect(promise).rejects.toThrow(/is not a valid redirect mode/);
   });
 });

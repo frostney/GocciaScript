@@ -667,7 +667,7 @@ console.log("Private network ranges need an explicit address or private...");
     // once a name resolves for its addresses) before any connection is
     // attempted.
     const script = (url: string) =>
-      `try { fetch(${JSON.stringify(url)}).then(() => console.log("reached"), (e) => console.log(e.name, e.message)); } catch (e) { console.log(e.name, e.message); }\n`;
+      `fetch(${JSON.stringify(url)}).then(() => console.log("reached"), (e) => console.log(e.name, e.message));\n`;
     writeFileSync(join(tmp, "ip.js"), script("http://127.0.0.1:1/"));
     writeFileSync(join(tmp, "name.js"), script("http://localhost:1/"));
 
@@ -1304,7 +1304,7 @@ console.log("-P and --ignore-config-permissions decide for one run...");
     mkdirSync(project);
     writeFileSync(join(project, "goccia.json"), '{"permissions": {"allow-net": ["127.0.0.1"], "deny-net": ["10.0.0.0/8"]}}\n');
     const probe = (url: string) =>
-      `try { fetch(${JSON.stringify(url)}).then(() => console.log("reached"), (e) => console.log(e.name, e.message)); } catch (e) { console.log(e.name, e.message); }\n`;
+      `fetch(${JSON.stringify(url)}).then(() => console.log("reached"), (e) => console.log(e.name, e.message));\n`;
     writeFileSync(join(project, "loopback.js"), probe("http://127.0.0.1:1/"));
     writeFileSync(join(project, "ten.js"), probe("http://10.1.2.3:1/"));
 

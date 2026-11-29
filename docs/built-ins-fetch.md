@@ -4,8 +4,7 @@
 
 ## Executive Summary
 
-- **Network authority stays explicit** — `fetch` supports only `GET` and `HEAD`, and every destination needs the engine's `net` capability; a refusal rejects with `PermissionDenied`.
-- **`fetch` never throws** — an invalid argument, or a destination the capability refuses, rejects the returned promise, as Web IDL makes every promise-returning operation do.
+- **Network authority stays explicit** — `fetch` supports only `GET` and `HEAD`, and every destination needs the engine's `net` capability. `fetch` never throws: a refusal rejects the returned promise with `PermissionDenied`, and an invalid argument with its error, as Web IDL makes every promise-returning operation do.
 - **Cancellation is fetch-scoped** — `AbortController`, `AbortSignal.abort`, and `AbortSignal.timeout` reject associated fetch promises with the signal's exact reason.
 - **Bounded concurrency** — each host thread runs at most 16 requests at once; later ones wait their turn in call order instead of failing.
 - **No general event loop** — timeout state is observed at signal access and fetch-completion pump checkpoints.
