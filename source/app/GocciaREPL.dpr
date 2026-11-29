@@ -200,12 +200,7 @@ begin
       --source-type the REPL runs Script }
     if Engine.SourceKind = gskDetect then
       Engine.SourceKind := gskScript;
-    if EngineOptions.Timeout.Present then
-      Engine.TimeoutMs := EngineOptions.Timeout.Value;
-    if EngineOptions.MaxInstructions.Present then
-      Engine.MaxInstructions := EngineOptions.MaxInstructions.Value;
-    if EngineOptions.MaxStack.Present then
-      Engine.MaxFrames := Integer(EngineOptions.MaxStack.Value);
+    ApplyLimits(Engine, Settings);
     Engine.Deterministic := ResolveFlagOption(EngineOptions.Deterministic, FileConfig);
     { an input that leaves a rejection nothing handles reports it as its error, and the session goes on }
     Engine.FailOnUnhandledRejection := True;
@@ -248,7 +243,7 @@ begin
       end
       else
         WriteLn(FailureText(REPL_FILE_NAME, RunResult, Source, Engine, '', nil, True, True, IsColorTerminal,
-          EngineOptions.Timeout.ValueOr(0), EngineOptions.MaxInstructions.ValueOr(0)));
+          Engine.TimeoutMs, Engine.MaxInstructions));
       if FTiming.Present then
         WriteLn(Format('  Lex: (in Compile) | Parse: (in Compile) | Compile: %s | Execute: %s | Total: %s',
           [FormatDuration(RunResult.CompileNanoseconds), FormatDuration(RunResult.ExecuteNanoseconds),
