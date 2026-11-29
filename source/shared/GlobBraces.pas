@@ -13,6 +13,12 @@ interface
 uses
   SysUtils;
 
+const
+  { The messages of EGlobBraceLimit, for a caller that checks the same limits
+    before it expands }
+  GLOB_TOO_MANY_ALTERNATIVES = 'glob pattern expands to more than %d alternatives';
+  GLOB_TOO_LONG = 'glob patterns expand to more than %d characters';
+
 type
   { An expansion past its caller's limits; the message names the limit. }
   EGlobBraceLimit = class(Exception);
@@ -35,7 +41,11 @@ type
   end;
 
 { Appends APattern's alternatives to AExpansion. Raises EGlobBraceLimit when
-  they pass its MaxAlternatives or MaxTotalLength. }
+  they would pass its MaxAlternatives or MaxTotalLength, before it holds more
+  than MaxAlternatives levels of recursion, each with a prefix and suffix no
+  longer than MaxTotalLength. Each level also holds its own pattern, no
+  longer than APattern, so a caller bounds Length(APattern) too, reporting
+  GLOB_TOO_LONG for it. }
 procedure ExpandGlobBraces(const APattern: string;
   var AExpansion: TGlobBraceExpansion);
 
@@ -46,8 +56,20 @@ function GlobBraceAlternatives(const APattern: string;
 
 implementation
 
-procedure ExpandGlobBraces(const APattern: string;
-  var AExpansion: TGlobBraceExpansion);
+procedure RaiseTooManyAlternatives(const AExpansion: TGlobBraceExpansion);
+begin
+  raise EGlobBraceLimit.CreateFmt(GLOB_TOO_MANY_ALTERNATIVES,
+    [AExpansion.MaxAlternatives]);
+end;
+
+{ APending is the number of alternatives the levels above APattern have still
+  to expand. Each yields at least one result, as APattern does, so the
+  expansion ends with at least Count + APending + 1 results, and the limit is
+  known to be passed before the recursion goes deeper. Every level above holds
+  a sibling counted in Count or in APending, so the recursion is never deeper
+  than MaxAlternatives. }
+procedure ExpandFrom(const APattern: string;
+  var AExpansion: TGlobBraceExpansion; const APending: Integer);
 var
   Closing: array of Integer;
   HasComma: array of Boolean;
@@ -58,6 +80,8 @@ var
 begin
   if Assigned(AExpansion.Progress) then
     AExpansion.Progress;
+  if AExpansion.Count + APending >= AExpansion.MaxAlternatives then
+    RaiseTooManyAlternatives(AExpansion);
   { Pair every brace in one pass: Closing[i] is the index of the brace that
     closes the one at i (0 when nothing does), HasComma[i] whether a comma
     sits directly inside it. }
@@ -114,24 +138,39 @@ begin
     Bounds[High(Bounds)] := Closing[OpenIndex];
     Prefix := Copy(APattern, 1, OpenIndex - 1);
     Suffix := Copy(APattern, Closing[OpenIndex] + 1, MaxInt);
+    { Every alternative holds the prefix and the suffix, so a set whose
+      first alternative would already pass the length limit stops here. The
+      pairing is not needed below this level: released, so the recursion
+      keeps only each level's prefix and suffix. }
+    if AExpansion.TotalLength + Length(Prefix) + Length(Suffix) >
+       AExpansion.MaxTotalLength then
+      raise EGlobBraceLimit.CreateFmt(GLOB_TOO_LONG,
+        [AExpansion.MaxTotalLength]);
+    Closing := nil;
+    HasComma := nil;
+    Stack := nil;
     for Part := 0 to Length(Bounds) - 2 do
-      ExpandGlobBraces(Prefix + Copy(APattern, Bounds[Part] + 1,
-        Bounds[Part + 1] - Bounds[Part] - 1) + Suffix, AExpansion);
+      ExpandFrom(Prefix + Copy(APattern, Bounds[Part] + 1,
+        Bounds[Part + 1] - Bounds[Part] - 1) + Suffix, AExpansion,
+        APending + Length(Bounds) - 2 - Part);
     Exit;
   end;
   if AExpansion.Count >= AExpansion.MaxAlternatives then
-    raise EGlobBraceLimit.CreateFmt(
-      'glob pattern expands to more than %d alternatives',
-      [AExpansion.MaxAlternatives]);
+    RaiseTooManyAlternatives(AExpansion);
   Inc(AExpansion.TotalLength, Length(APattern));
   if AExpansion.TotalLength > AExpansion.MaxTotalLength then
-    raise EGlobBraceLimit.CreateFmt(
-      'glob patterns expand to more than %d characters',
+    raise EGlobBraceLimit.CreateFmt(GLOB_TOO_LONG,
       [AExpansion.MaxTotalLength]);
   if AExpansion.Count >= Length(AExpansion.Results) then
     SetLength(AExpansion.Results, AExpansion.Count * 2 + 4);
   AExpansion.Results[AExpansion.Count] := APattern;
   Inc(AExpansion.Count);
+end;
+
+procedure ExpandGlobBraces(const APattern: string;
+  var AExpansion: TGlobBraceExpansion);
+begin
+  ExpandFrom(APattern, AExpansion, 0);
 end;
 
 function GlobBraceAlternatives(const APattern: string;

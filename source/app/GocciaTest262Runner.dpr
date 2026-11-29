@@ -534,6 +534,10 @@ var
     Alternatives: TStringArray;
     K: Integer;
   begin
+    { the raw pattern too: the expansion holds a copy of it per level }
+    if Length(APattern) > MAX_FILTER_EXPANDED_LENGTH then
+      raise TParseError.Create('Invalid value for --filter: ' +
+        Format(GLOB_TOO_LONG, [MAX_FILTER_EXPANDED_LENGTH]));
     try
       Alternatives := GlobBraceAlternatives(APattern,
         MAX_FILTER_ALTERNATIVES, MAX_FILTER_EXPANDED_LENGTH);

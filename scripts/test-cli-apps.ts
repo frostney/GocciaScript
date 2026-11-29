@@ -1204,6 +1204,12 @@ await section("test262 runner: --filter takes brace sets and repeats, and a sele
       if (proc.exitCode !== 1 || !proc.stderr.toString().includes(message) || ids !== null)
         throw new Error(`${args.join(" ")} selects nothing and should fail with "${message}" and no report, got exit ${proc.exitCode}, report ${JSON.stringify(ids)}: ${proc.stderr.toString()}`);
     }
+    // A selection that leaves a shard no run is an ordinary run of that shard.
+    const shard = runWith(["--filter", "built-ins/RegExp/a.js", "--shard-index=0", "--shard-count=2"]);
+    const other = runWith(["--filter", "built-ins/RegExp/a.js", "--shard-index=1", "--shard-count=2"]);
+    const shardRuns = [shard, other].map(({ ids }) => ids?.length);
+    if (shard.proc.exitCode !== 0 || other.proc.exitCode !== 0 || JSON.stringify(shardRuns.sort()) !== JSON.stringify([0, 1]))
+      throw new Error(`a one-file selection over two shards should run it in one and nothing in the other, both exiting 0; got exits ${shard.proc.exitCode}/${other.proc.exitCode} and runs ${JSON.stringify(shardRuns)}`);
     const empty = Bun.spawnSync(
       [TEST262RUNNER, "--suite-dir", suite, "--categories", "intl402", "--jobs=1"],
       { stdout: "pipe", stderr: "pipe", timeout: 30_000 },

@@ -790,10 +790,13 @@ Each workflow reuses a fixed branch (`chore/<suite>-bump`), so an unmerged PR is
 
 The native runner accepts an existing checkout via `--suite-dir`; CI checks out
 the SHA pinned in `scripts/test262-suite-sha.txt`. `--filter` is a glob over
-test IDs (paths under `test/`): `*` stays within one directory, `**` crosses
-directories, `?` matches one character, and a brace set `{a,b}` takes either alternative, so
-`--filter='{built-ins/RegExp/**,language/literals/regexp/**}'` selects both
-trees. Repeating `--filter` adds to the selection. A run whose filter and
+test IDs (paths under `test/`), matched against the whole ID and against every
+part of it after a `/`, so `built-ins/RegExp/**` also selects
+`annexB/built-ins/RegExp/…`. `*` stays within one directory, `**` crosses
+directories, `?` matches one character, and a brace set `{a,b}` takes either
+alternative: `--categories=built-ins,language
+--filter='{built-ins/RegExp/**,language/literals/regexp/**}'` selects just
+those two trees. Repeating `--filter` adds to the selection. A run whose filter and
 categories select no test file exits 1 with an error instead of reporting an
 empty run. Run
 `./build/GocciaTest262Runner --help` for execution options including

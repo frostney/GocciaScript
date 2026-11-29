@@ -260,8 +260,7 @@ begin
   for PatternIndex := 0 to High(APatterns) do
     Inc(RawLength, Length(APatterns[PatternIndex]));
   if RawLength > MAX_SANDBOX_GLOB_EXPANDED_LENGTH then
-    raise ESandboxGlobError.CreateFmt(
-      'glob patterns expand to more than %d characters',
+    raise ESandboxGlobError.CreateFmt(GLOB_TOO_LONG,
       [MAX_SANDBOX_GLOB_EXPANDED_LENGTH]);
   Expansion := Default(TGlobBraceExpansion);
   Expansion.MaxAlternatives := MAX_SANDBOX_GLOB_ALTERNATIVES;

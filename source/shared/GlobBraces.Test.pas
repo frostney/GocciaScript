@@ -17,6 +17,7 @@ type
     procedure TestLiteralBraces;
     procedure TestAlternativesLimit;
     procedure TestLengthLimit;
+    procedure TestManySetsRefusedEarly;
   public
     procedure SetupTests; override;
   end;
@@ -50,6 +51,8 @@ begin
     TestLiteralBraces);
   Test('Too many alternatives are refused', TestAlternativesLimit);
   Test('Too many expanded characters are refused', TestLengthLimit);
+  Test('A pattern of many sets is refused before it recurses deeply',
+    TestManySetsRefusedEarly);
 end;
 
 procedure TGlobBracesTests.TestPlainPatternIsItsOwnAlternative;
@@ -107,6 +110,36 @@ begin
       Refused := True;
   end;
   Expect<Boolean>(Refused).ToBe(True);
+end;
+
+procedure TGlobBracesTests.TestManySetsRefusedEarly;
+var
+  Pattern, Message: string;
+  I: Integer;
+begin
+  { 16,000 sets of two empty alternatives: 2^16000 results. Followed to its
+    first result one level per set, the recursion would hold gigabytes. }
+  Pattern := '';
+  for I := 1 to 16000 do
+    Pattern := Pattern + '{,}';
+  Message := '';
+  try
+    GlobBraceAlternatives(Pattern, 1024, 65536);
+  except
+    on E: EGlobBraceLimit do
+      Message := E.Message;
+  end;
+  Expect<string>(Message).ToBe(
+    'glob pattern expands to more than 1024 alternatives');
+  Message := '';
+  try
+    GlobBraceAlternatives(StringOfChar('a', 70000), 1024, 65536);
+  except
+    on E: EGlobBraceLimit do
+      Message := E.Message;
+  end;
+  Expect<string>(Message).ToBe(
+    'glob patterns expand to more than 65536 characters');
 end;
 
 begin
