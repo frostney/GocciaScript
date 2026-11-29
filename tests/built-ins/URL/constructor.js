@@ -120,6 +120,21 @@ describe("URL constructor", () => {
     expect(new URL("http://h/?q=é€").searchParams.get("q")).toBe("é€");
   });
 
+  test("a relative reference that starts with a drive letter replaces a file: base's path", () => {
+    expect(new URL("C|/foo/bar", "file:///tmp/mock/path").href).toBe("file:///C:/foo/bar");
+    expect(new URL("file:c:\\foo\\bar.html", "file:///tmp/mock/path").href).toBe(
+      "file:///c:/foo/bar.html",
+    );
+    expect(new URL("C|", "file://host/dir/file").href).toBe("file://host/C:");
+    expect(new URL("file:C:/", "file://host/").href).toBe("file://host/C:/");
+  });
+
+  test("an absolute path with its own drive letter does not keep the base's", () => {
+    expect(new URL("/c:/foo/bar", "file:///c:/baz/qux").href).toBe("file:///c:/foo/bar");
+    expect(new URL("/c|/foo/bar", "file:///c:/baz/qux").href).toBe("file:///c:/foo/bar");
+    expect(new URL("/foo/bar", "file:///c:/baz/qux").href).toBe("file:///c:/foo/bar");
+  });
+
   test("removing tabs and newlines does not join two unpaired surrogates", () => {
     expect(new URL("http://h/\ud83d\t\ude00").pathname).toBe("/%EF%BF%BD%EF%BF%BD");
     expect(new URL("http://h/?\ud83d\n\ude00").search).toBe("?%EF%BF%BD%EF%BF%BD");

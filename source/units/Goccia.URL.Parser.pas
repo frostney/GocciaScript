@@ -1199,9 +1199,12 @@ begin
           begin
             URL.Query := '';
             URL.HasNullQuery := True;
-            // If input does not start with windows drive letter
+            // A relative reference that starts with a Windows drive letter
+            // replaces the base's path; any other drops its last segment.
             if not StartsWithWindowsDriveLetter(Copy(Input, I, Length(Input))) then
-              ShortenPath(URL.Scheme, URL.PathSegments);
+              ShortenPath(URL.Scheme, URL.PathSegments)
+            else
+              SetLength(URL.PathSegments, 0);
             State := upsPath;
             // Do not advance
           end
@@ -1232,8 +1235,10 @@ begin
             // Copy base host
             URL.Host := ABase.Host;
             URL.HasNullHost := ABase.HasNullHost;
-            // If base has Windows drive letter, keep it
-            if (Length(ABase.PathSegments) > 0) and
+            // The base's drive letter is kept, unless the input names its
+            // own.
+            if not StartsWithWindowsDriveLetter(Copy(Input, I, Length(Input))) and
+               (Length(ABase.PathSegments) > 0) and
                IsNormalizedWindowsDriveLetter(ABase.PathSegments[0]) then
               AppendPathSegment(URL.PathSegments, ABase.PathSegments[0]);
           end;
