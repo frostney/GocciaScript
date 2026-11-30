@@ -8,6 +8,7 @@
 - **Bare specifiers are sealed by default** — `import "zod"` fails until the engine's `import` capability grants `node_modules` (`--allow-import=node_modules` on the command line), keeping the default profile free of ambient package lookup
 - **A subset of Node's ESM resolver** — the `exports` map with the `import` and `default` conditions, wildcard patterns, and the legacy entry fields; no `require`/`node` conditions, no `imports` map, no self-reference
 - **Two deliberate deviations** — the bundler-only `module` field is honoured (Node ignores it), and a package that resolves to CommonJS is refused by name instead of being parsed
+- **An imported `.cjs` file is refused** — whatever it holds and whichever specifier reaches it, as CommonJS GocciaScript does not load; a `.cjs` entry runs as a Script
 - **The sandbox stays sealed** — `GocciaRunner`'s sandbox mode offers no `node_modules` opt-in, because its filesystem holds only copied inputs rather than a tree to walk
 
 ## Resolution order
@@ -254,11 +255,27 @@ short-circuits both fields.
 
 ## CommonJS is refused, not parsed
 
+An imported `.cjs` file is CommonJS whatever it holds, as in Node.js, and no
+import loads one. A relative, absolute or aliased specifier, an import-map
+entry, a provider package's own import, a static `import` and a dynamic
+`import()` alike end in a resolution failure before the file is read:
+
+```text
+Module "./legacy.cjs" is a CommonJS file; GocciaScript loads only ES modules
+```
+
+That includes a `.cjs` file with no CommonJS in it: a file of ES module syntax,
+or a plain script imported only for its side effects (`import "./setup.cjs"`).
+Such a file loads once it is renamed to `.js` or `.mjs`, as module code. A
+`.cjs` file named as the entry is not imported: it runs as a Script
+([Entry source type](language.md#modules)). The rule is
+[ADR 0223](adr/0223-an-imported-cjs-file-is-refused-as-commonjs.md), which
+amends ADR 0212.
+
 A resolved file inside a package is classified before it is loaded:
 
 - `.mjs` and `.mts` are ES modules, and `.cjs` is CommonJS, both regardless of
-  content. A `.cjs` file named as the entry runs as a Script
-  ([Entry source type](language.md#modules)).
+  content.
 - A package whose manifest declares `"type": "module"` ships ES modules.
 - Otherwise the source text decides: a file carrying CommonJS markers
   (a `require(...)` call, `module.exports`, `exports.x`) and no ES module
@@ -316,7 +333,8 @@ is the deliberate direction of the asymmetry: the file is loaded rather than
 refused, and removing the last of them would cost a parse of every resolved
 package entry.
 
-A file classified as CommonJS raises:
+A package file classified as CommonJS is refused by the package's name rather
+than the specifier:
 
 ```text
 Package "async-channel" resolved to a CommonJS file (index.js); GocciaScript loads only ES modules

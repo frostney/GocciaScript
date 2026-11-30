@@ -199,7 +199,8 @@ implementation
 uses
   SysUtils, Classes, Generics.Collections, FileUtils, Goccia.Error.Messages, Goccia.Error.Suggestions, Goccia.VM,
   Goccia.Weak,
-  Goccia.Compiler, Goccia.Eval, Goccia.FileExtensions, Goccia.Promise, Goccia.ThreadCleanupRegistry, TextEncoding, Goccia.EngineFault;
+  Goccia.Compiler, Goccia.Eval, Goccia.FileExtensions, Goccia.ModuleResolver, Goccia.Promise,
+  Goccia.ThreadCleanupRegistry, TextEncoding, Goccia.EngineFault;
 
 
 const
@@ -623,10 +624,16 @@ begin
     Result.VirtualKey := True;
     Exit;
   end;
-  if IsAbsoluteFilePath(Spec) then Exit(HostFileAddress(UnicodeString(ExpandFileName(string(Spec)))));
-  if (Referrer = '') or (Referrer[1] = '<') then Base := UnicodeString(GetCurrentDir) + '/'
-  else Base := UnicodeString(ExtractFilePath(ExpandFileName(string(Referrer))));
-  Result := HostFileAddress(UnicodeString(ExpandFileName(string(Base + Spec))));
+  if IsAbsoluteFilePath(Spec) then Result := HostFileAddress(UnicodeString(ExpandFileName(string(Spec))))
+  else
+  begin
+    if (Referrer = '') or (Referrer[1] = '<') then Base := UnicodeString(GetCurrentDir) + '/'
+    else Base := UnicodeString(ExtractFilePath(ExpandFileName(string(Referrer))));
+    Result := HostFileAddress(UnicodeString(ExpandFileName(string(Base + Spec))));
+  end;
+  { an imported .cjs file is CommonJS, which no import loads (ADR 0223); the host's resolver refuses it too }
+  if (Referrer <> '') and IsCommonJSFileName(string(Result.Path)) then
+    Result.Path := #0 + UTF8Decode(Format(COMMONJS_FILE_MESSAGE_FORMAT, [UTF8Encode(Spec)]));
 end;
 
 function ResolveModuleSpecifier(const Spec, Referrer: UnicodeString): UnicodeString;

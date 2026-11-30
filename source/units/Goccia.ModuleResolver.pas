@@ -27,6 +27,13 @@ const
   COMMONJS_MODULE_MESSAGE_FORMAT =
     'Package "%s" resolved to a CommonJS file (%s); GocciaScript loads only ES modules';
 
+  { An imported .cjs file outside a package, named by a relative, absolute or
+    aliased specifier or reached through an import map. `.cjs` names CommonJS
+    whatever the file holds (ADR 0223), so it is refused before it is read.
+    The message names the specifier only (ADR 0108). }
+  COMMONJS_FILE_MESSAGE_FORMAT =
+    'Module "%s" is a CommonJS file; GocciaScript loads only ES modules';
+
 type
   TModuleResolverExtensionArray = array of string;
 
@@ -156,7 +163,17 @@ type
   public
     constructor CreateCommonJS(const APackageName, APackageRelativePath,
       AResolvedCandidatePath: string);
+    constructor CreateCommonJSFile(const AModulePath,
+      AResolvedCandidatePath: string);
   end;
+
+{ Whether APath names a .cjs file, which is CommonJS whatever it holds. }
+function IsCommonJSFileName(const APath: string): Boolean;
+
+{ Raises EModuleIsCommonJS when AModulePath resolved to a .cjs file. An import
+  never loads one: a package's is refused by the node_modules resolver with
+  its package name, any other here (ADR 0223). }
+procedure RefuseCommonJSFile(const AModulePath, AResolvedPath: string);
 
 implementation
 
@@ -273,6 +290,24 @@ constructor EModuleIsCommonJS.CreateCommonJS(const APackageName,
 begin
   inherited CreateWithCandidate(Format(COMMONJS_MODULE_MESSAGE_FORMAT,
     [APackageName, APackageRelativePath]), AResolvedCandidatePath);
+end;
+
+constructor EModuleIsCommonJS.CreateCommonJSFile(const AModulePath,
+  AResolvedCandidatePath: string);
+begin
+  inherited CreateWithCandidate(Format(COMMONJS_FILE_MESSAGE_FORMAT,
+    [AModulePath]), AResolvedCandidatePath);
+end;
+
+function IsCommonJSFileName(const APath: string): Boolean;
+begin
+  Result := LowerCase(ExtractFileExt(APath)) = EXT_CJS;
+end;
+
+procedure RefuseCommonJSFile(const AModulePath, AResolvedPath: string);
+begin
+  if IsCommonJSFileName(AResolvedPath) then
+    raise EModuleIsCommonJS.CreateCommonJSFile(AModulePath, AResolvedPath);
 end;
 
 constructor TModuleResolver.Create(const ABaseDirectory: string);
