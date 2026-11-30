@@ -100,7 +100,7 @@ interface Animal { name: string; speak(): string; }
 // export, they belong at the top level of a file: inside a block or a function
 // body each one, and an `export type`, `export interface` or `export declare`
 // declaration, is a SyntaxError at its `import` or `export`, as TypeScript
-// reports it. A nested `type` or `interface` without `export` is skipped.
+// reports it (ADR 0224). A nested `type` or `interface` without `export` is skipped.
 import type { Foo } from './types.js';
 export type { Bar };
 

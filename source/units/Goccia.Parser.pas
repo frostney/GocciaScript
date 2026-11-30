@@ -6742,8 +6742,8 @@ var
   // ES2026 §16.2: an ImportDeclaration or ExportDeclaration is a ModuleItem,
   // so one inside a block, a function body or another statement is a
   // SyntaxError in either goal. A type-only one, which the parse erases, is
-  // refused the same way, as tsc refuses it (TS1232, TS1233, TS1184). AToken
-  // is the declaration's `import` or `export`.
+  // refused the same way, as tsc refuses it (TS1232, TS1233, TS1184; ADR 0224).
+  // AToken is the declaration's `import` or `export`.
   procedure RefuseNestedModuleDeclaration(const AToken: TGocciaToken);
   var
     What: string;
