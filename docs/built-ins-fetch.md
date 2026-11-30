@@ -35,6 +35,8 @@ A redirect status is 301, 302, 303, 307 or 308; any other status, a 300 or 306 w
 
 A redirect's `Location` is parsed by the URL Standard's parser with the redirecting response's URL as the base (relative, `./`, `../`, absolute-path, query-only and scheme-relative forms), and the URL sent, for the first request and every hop, has its dot segments removed (`https://h/a/./b/../c` is requested as `https://h/a/c`); a `Location` that does not parse is a network error.
 
+A host with a non-ASCII code point, in the request's URL or a `Location`, written as it is or percent-encoded, is given its UTS #46 ToASCII form before the `net` checks, as `new URL()` gives it: `fetch("https://bücher.example/")` checks, resolves and requests `xn--bcher-kva.example`, an embedder's transport receives that URL, and `PermissionDenied` and `Response.url` name that form. A name ToASCII refuses keeps its code points, and the client refuses it with `TypeError: HTTP host contains a non-ASCII code unit at offset <n>` ([ADR 0221](adr/0221-fetch-and-net-scopes-give-a-non-ascii-host-its-ascii-form.md)).
+
 A redirect to the same origin is sent over the connection that carried the redirect when that response ended cleanly ([ADR 0170](adr/0170-fetch-reuses-the-connection-within-an-origin.md)): it is HTTP/1.1 without `Connection: close`, and its body is framed by `Content-Length` with nothing after it, by `chunked` read to its end with nothing after it, or it has none (a `HEAD` response, a 204 or a 304). `chunked` counts only as the final coding of a single `Transfer-Encoding` field with no `Content-Length` beside it. The hop's checks run against the address that connection was opened to, without a second lookup. A hop on a reused connection is sent once more, on a new connection, when its request cannot be written, when the connection ends or fails before the first byte of the response, or when what arrives first is not an HTTP/1.x status line (bytes the previous response left behind); a response that did arrive is never requested again. Any other hop opens a connection of its own, and no connection outlives the `fetch` call.
 
 Under `"manual"` and `"error"`, and on the request that reaches the redirect limit, the request asks the server to close the connection. Every other request leaves it open for a redirect, so a server that answers with neither `Content-Length` nor `chunked` and keeps the connection open holds the fetch until its timeout.
@@ -61,9 +63,9 @@ try {
 }
 ```
 
-`fetch` checks the URL as given before the request exists: a host refused
-there rejects with `PermissionDenied` before lookup, and that request is never
-pending and never takes a worker. The request keeps the URL normalized, and its
+`fetch` checks the URL before the request exists, normalized as it is sent: a
+host refused there rejects with `PermissionDenied` before lookup, and that
+request is never pending and never takes a worker. The request keeps the URL normalized, and its
 worker checks the host again, as it does on every redirect hop; a host refused
 there rejects the pending request's promise with `PermissionDenied` too. The
 request skips any resolved address the capability refuses and rejects the

@@ -22,7 +22,8 @@ type
     { "GET" or "HEAD", upper case }
     Method: string;
     { the URL the built-in client would send: the URL fetch() received, normalized as the client normalizes it
-      (NormalizeHTTPRequestURL: the host lower case, dot segments removed, no fragment) }
+      (NormalizeHTTPRequestURL: the host lower case and a non-ASCII one in its UTS #46 ToASCII form, dot segments
+      removed, no fragment) }
     URL: string;
     { the request's header list in the order fetch() collected it; the built-in client adds its own connection
       headers (Host, Connection, ...) on the wire }

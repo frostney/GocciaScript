@@ -406,8 +406,9 @@ end;
 
 { a final URL the built-in client could have reported: an absolute http(s) URL its own parser accepts, and the URL
   Standard's parser too as NormalizeHTTPRequestURL runs it, which serializes it (an authority the client's parser
-  takes, a host with a space in it say, would otherwise reach Response.url as written). Like the client's, that parse
-  keeps a non-ASCII domain without UTS #46 (ADR 0216), so a final URL with one is taken as the client would take it }
+  takes, a host with a space in it say, would otherwise reach Response.url as written). The parse keeps a non-ASCII
+  domain, which accepts every domain UTS #46 ToASCII accepts and the ones it refuses, as the client's fallback does;
+  Respond then gives an accepted one its ASCII form }
 function IsClientResponseURL(const AURL: string): Boolean;
 begin
   try
@@ -678,15 +679,16 @@ begin
   end;
 end;
 
-{ fetchCheck(url): the URL parsed and its host judged by the net capability, before any lookup, so a refused
-  request has no observable side effect }
+{ fetchCheck(url): the URL normalized as fetchStart sends it, its non-ASCII host in its UTS #46 ToASCII form, then
+  parsed and its host judged by the net capability, before any lookup, so a refused request has no observable side
+  effect }
 function Fetch_Check(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var URL, Host: string; Parsed: THTTPParsedURL; S: TValue;
 begin
   if not ToStringV(ArgOf(Args, Argc, 1), S) then Exit(False);
   URL := StrToUnicode(StrOf(S));
   try
-    Parsed := ParseHTTPURL(URL, False);
+    Parsed := ParseHTTPURL(NormalizeHTTPRequestURL(URL), False);
   except
     on E: EHTTPError do
     begin

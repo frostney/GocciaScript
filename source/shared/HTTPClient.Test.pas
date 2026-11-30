@@ -73,6 +73,7 @@ type
     procedure TestReturnToOriginDoesNotRestoreCredentials;
     procedure TestManualRedirectModeAnswersWithTheRedirect;
     procedure TestErrorRedirectModeRefusesAnyRedirect;
+    procedure TestRedirectToNonASCIIHostChecksItsASCIIForm;
     procedure TestTwentyRedirectsAreFollowed;
     procedure TestTwentyFirstRedirectIsANetworkError;
     procedure TestOnlyRedirectStatusesAreFollowed;
@@ -454,7 +455,9 @@ type
   public
     NameChecks: Integer;
     AddressChecks: Integer;
+    DenyNameCheck: Integer;
     DenyAddressCheck: Integer;
+    CheckedNames: string;
     CheckedAddresses: string;
     OnRedirectHop: TThreadMethod;
     function Check(const AHost: string; const APort: Integer;
@@ -521,6 +524,12 @@ begin
   if AResolvedAddress = '' then
   begin
     Inc(NameChecks);
+    CheckedNames := CheckedNames + AHost + ';';
+    if NameChecks = DenyNameCheck then
+    begin
+      AReason := 'denied by the test';
+      Exit(False);
+    end;
     if (NameChecks = 2) and Assigned(OnRedirectHop) then
       OnRedirectHop;
   end
@@ -1078,6 +1087,8 @@ begin
     TestManualRedirectModeAnswersWithTheRedirect);
   Test('Redirect mode "error" refuses any redirect status',
     TestErrorRedirectModeRefusesAnyRedirect);
+  Test('A redirect to a non-ASCII host checks its ToASCII form',
+    TestRedirectToNonASCIIHostChecksItsASCIIForm);
   Test('Twenty redirects are followed', TestTwentyRedirectsAreFollowed);
   Test('A twenty-first redirect is a network error',
     TestTwentyFirstRedirectIsANetworkError);
@@ -2099,12 +2110,18 @@ begin
   Expect<string>(NormalizeHTTPRequestURL(
     'http://h/caf' + WideChar($00E9) + '/../x/' + WideChar($0100) +
     '?q=' + WideChar($00E9) + '#f')).ToBe('http://h/x/%C4%80?q=%C3%A9');
-  // A non-ASCII host stays the client's own to decide.
+  // A non-ASCII domain takes its UTS #46 ToASCII form, as new URL() gives it.
   Expect<string>(NormalizeHTTPRequestURL('http://h' + WideChar($00E9) +
-    '/a/./b')).ToBe('http://h' + WideChar($00E9) + '/a/./b');
+    '/a/./b')).ToBe('http://xn--h-bga/a/b');
+  Expect<string>(NormalizeHTTPRequestURL('https://B' + WideChar($00DC) +
+    'cher.example/')).ToBe('https://xn--bcher-kva.example/');
   // U+012F has the low byte of '/', and is still part of the host.
   Expect<string>(NormalizeHTTPRequestURL('http://h' + WideChar($012F) +
-    'x/a/./b')).ToBe('http://h' + WideChar($012F) + 'x/a/./b');
+    'x/a/./b')).ToBe('http://xn--hx-bpa/a/b');
+  // One ToASCII refuses, a label that starts with a combining mark, keeps its
+  // code points for the client to refuse.
+  Expect<string>(NormalizeHTTPRequestURL('http://' + WideChar($0300) +
+    'x.test/a/./b')).ToBe('http://' + WideChar($0300) + 'x.test/a/b');
   // An IPv4 or IPv6 host is serialized as the URL Standard serializes it.
   Expect<string>(NormalizeHTTPRequestURL('http://0x7f.1/a'))
     .ToBe('http://127.0.0.1/a');
@@ -2126,10 +2143,16 @@ begin
       TWICE_INPUTS[I]))).ToBe(NormalizeHTTPRequestURL(TWICE_INPUTS[I]));
   Expect<string>(NormalizeHTTPRequestURL('http://ex%41mple.test/'))
     .ToBe('http://example.test/');
-  // A percent-encoded non-ASCII host is decoded, not given its IDNA form, so
-  // the client judges the name as written too.
+  // A percent-encoded non-ASCII host is decoded, then given its ASCII form.
   Expect<string>(NormalizeHTTPRequestURL('http://caf%C3%A9/a/./b'))
-    .ToBe('http://caf' + WideChar($00E9) + '/a/b');
+    .ToBe('http://xn--caf-dma/a/b');
+  Expect<string>(NormalizeHTTPRequestURL('http://%CC%80x.test/'))
+    .ToBe('http://' + WideChar($0300) + 'x.test/');
+  // Both stay as they are when normalized again.
+  Expect<string>(NormalizeHTTPRequestURL('http://xn--caf-dma/a/b'))
+    .ToBe('http://xn--caf-dma/a/b');
+  Expect<string>(NormalizeHTTPRequestURL('http://' + WideChar($0300) +
+    'x.test/')).ToBe('http://' + WideChar($0300) + 'x.test/');
 end;
 
 procedure THTTPClientTests.TestHostRefusals;
@@ -2169,11 +2192,15 @@ begin
   // A header value's bytes: UTF-8 for e-acute.
   Expect<string>(ResolveHTTPRedirectURL(BASE, 'caf' + Chr($C3) + Chr($A9)))
     .ToBe('http://h:81/dir/caf%C3%A9');
-  // A non-ASCII host keeps its name, not its IDNA form, for the client's own
-  // checks.
+  // A non-ASCII host takes its ToASCII form, so the next hop's net check
+  // and the client see the name new URL() would.
   Expect<string>(ResolveHTTPRedirectURL(BASE,
     'http://caf' + Chr($C3) + Chr($A9) + '/x'))
-    .ToBe('http://caf' + WideChar($00E9) + '/x');
+    .ToBe('http://xn--caf-dma/x');
+  // One ToASCII refuses keeps its code points for the client to refuse.
+  Expect<string>(ResolveHTTPRedirectURL(BASE,
+    'http://' + Chr($CC) + Chr($80) + 'x.test/x'))
+    .ToBe('http://' + WideChar($0300) + 'x.test/x');
   Raised := False;
   try
     ResolveHTTPRedirectURL(BASE, 'http://');
@@ -2534,6 +2561,41 @@ begin
     Server.WaitFor;
   finally
     Server.Free;
+  end;
+end;
+
+{ A Location naming a non-ASCII host, its UTF-8 bytes as the header carries
+  them: the hop's name check sees the host's UTS #46 ToASCII form, the name
+  the hop would look up. }
+procedure THTTPClientTests.TestRedirectToNonASCIIHostChecksItsASCIIForm;
+var
+  Gate: THopGate;
+  Policy: THTTPRequestPolicy;
+  Response: THTTPResponse;
+  Server: TCannedResponseServer;
+  Redirect: RawByteString;
+begin
+  Redirect := 'HTTP/1.1 307 Temporary Redirect'#13#10'Location: http://b';
+  Redirect := Redirect + AnsiChar($C3) + AnsiChar($BC);
+  Redirect := Redirect + 'cher.example/x'#13#10 +
+    'Content-Length: 0'#13#10'Connection: close'#13#10#13#10;
+  Gate := THopGate.Create;
+  try
+    Gate.DenyNameCheck := 2;
+    Server := TCannedResponseServer.Create([Redirect]);
+    try
+      Policy := DefaultHTTPPolicy;
+      Policy.HostCheck := Gate.Check;
+      Expect<Boolean>(Pos('error: ', FetchStart(Server, Policy, Response)) = 1)
+        .ToBe(True);
+      Server.WaitFor;
+      Expect<string>(Gate.CheckedNames)
+        .ToBe('127.0.0.1;xn--bcher-kva.example;');
+    finally
+      Server.Free;
+    end;
+  finally
+    Gate.Free;
   end;
 end;
 

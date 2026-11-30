@@ -40,8 +40,9 @@ type
 // WHATWG URL Standard §4.4 URL parsing
 // With AKeepNonASCIIDomain a special-scheme domain with a non-ASCII code
 // point skips UTS #46 and keeps that code point, its ASCII letters
-// lowercased: the HTTP client's own parse (HTTPClient), whose `net` checks and
-// non-ASCII host refusal judge the name as written.
+// lowercased: the HTTP client's parse of a domain ToASCII refuses
+// (HTTPClient), so its `net` checks and non-ASCII host refusal judge the name
+// as written (ADR 0221).
 function ParseURL(const AInput: string;
   const AKeepNonASCIIDomain: Boolean = False): TGocciaURLRecord; overload;
 function ParseURLWithBase(const AInput: string;

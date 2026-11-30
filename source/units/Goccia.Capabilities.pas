@@ -203,7 +203,8 @@ uses
   NetworkAddress,
 
   Goccia.JSON.Utils,
-  Goccia.Packages.Address;
+  Goccia.Packages.Address,
+  Goccia.URL.IDNA;
 
 const
   { Port argument that matches a scope whatever port it names. }
@@ -364,6 +365,21 @@ begin
   Result := Pos('..', AHost) = 0;
 end;
 
+{ A host name with a non-ASCII code point, in a net scope or in a request,
+  is matched in its UTS #46 ToASCII form, the form fetch() sends (ADR 0221),
+  so bücher.example and xn--bcher-kva.example name the same host. False when
+  ToASCII refuses the name; an ASCII name comes back as it is. }
+function TryHostNameToASCII(const AHost: string; out AResult: string): Boolean;
+var
+  I: Integer;
+begin
+  AResult := AHost;
+  for I := 1 to Length(AHost) do
+    if Ord(AHost[I]) > 127 then
+      Exit(TryDomainToASCII(AHost, AResult));
+  Result := True;
+end;
+
 function TryParsePort(const AText: string; out APort: Integer): Boolean;
 begin
   Result := TryStrToInt(AText, APort) and (APort >= 1) and
@@ -383,7 +399,7 @@ end;
 function TryParseNetScope(const AScope: string;
   out ANetScope: TGocciaNetScope): Boolean;
 var
-  Text, HostPart, PortPart: string;
+  Text, HostPart, PortPart, ASCIIHost: string;
   CloseBracket, ColonPos, ColonCount, I: Integer;
 begin
   Result := False;
@@ -443,6 +459,12 @@ begin
       Exit;
   end;
 
+  { A name in Unicode, an IP literal in full-width digits included, is read
+    in its ToASCII form, as NormalizeRequestHost reads a request's. }
+  if not TryHostNameToASCII(HostPart, ASCIIHost) then
+    Exit;
+  HostPart := ASCIIHost;
+
   { One trailing dot is dropped for an IP literal as for a name, matching
     NormalizeRequestHost on the request side. }
   if TryParseIPAddress(StripTrailingDot(HostPart), ANetScope.Address) then
@@ -478,12 +500,18 @@ begin
   Result := LowerCase(Trim(AScope));
 end;
 
+{ A name ToASCII refuses keeps its spelling: the client refuses it before
+  any lookup. }
 function NormalizeRequestHost(const AHost: string): string;
+var
+  ASCIIHost: string;
 begin
   Result := LowerCase(Trim(AHost));
   if (Length(Result) >= 2) and (Result[1] = '[') and
      (Result[Length(Result)] = ']') then
     Result := Copy(Result, 2, Length(Result) - 2);
+  if TryHostNameToASCII(Result, ASCIIHost) then
+    Result := ASCIIHost;
   Result := StripTrailingDot(Result);
 end;
 
