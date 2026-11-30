@@ -1,5 +1,5 @@
 /*---
-description: An annotation whose type name has a character from U+0080 to U+00FF is read to its end
+description: An annotation's type name is one token whatever characters above U+007F it holds, and white space above U+007F separates tokens
 features: [types-as-comments, strict-type-enforcement]
 ---*/
 
@@ -10,6 +10,32 @@ describe("a non-ASCII type name", () => {
     type Café = number;
     let x: Café = 1;
     expect(x).toBe(1);
+  });
+
+  test("a name mixing ASCII and letters above U+00FF is one token, so its array annotation is enforced", () => {
+    // `keyof日本` was split into `keyof`, `日` and `本`, read as the keyof operator, and its array check skipped
+    type keyof日本 = number;
+    expect(() => {
+      let x: keyof日本[] = 1;
+    }).toThrow(TypeError);
+  });
+
+  test("a name of letters above U+00FF in an array annotation is enforced as an ASCII one is", () => {
+    type 日本 = number;
+    type Ab = number;
+    expect(() => {
+      let x: 日本[] = 1;
+    }).toThrow(TypeError);
+    expect(() => {
+      let y: Ab[] = 1;
+    }).toThrow(TypeError);
+  });
+
+  test("white space above U+007F separates an annotation's tokens as a space does", () => {
+    // an ideographic space (U+3000) between the name and its brackets
+    expect(() => {
+      let x: number　[] = 1;
+    }).toThrow(TypeError);
   });
 
   test("a name of letters above U+00FF still compiles", () => {
