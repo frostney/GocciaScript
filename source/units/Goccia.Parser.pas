@@ -6741,15 +6741,14 @@ var
 
   // ES2026 §16.2: an ImportDeclaration or ExportDeclaration is a ModuleItem,
   // so one inside a block, a function body or another statement is a
-  // SyntaxError in either goal. A type-only one, which the parse erases, stays
-  // accepted there (types as comments). AStatement is what the declaration
-  // parsed to, AToken its `import` or `export`.
-  procedure RefuseNestedModuleDeclaration(const AStatement: TGocciaStatement;
-    const AToken: TGocciaToken);
+  // SyntaxError in either goal. A type-only one, which the parse erases, is
+  // refused the same way, as tsc refuses it (TS1232, TS1233, TS1184). AToken
+  // is the declaration's `import` or `export`.
+  procedure RefuseNestedModuleDeclaration(const AToken: TGocciaToken);
   var
     What: string;
   begin
-    if AtTopLevel or (AStatement is TGocciaEmptyStatement) then
+    if AtTopLevel then
       Exit;
     if AToken.TokenType = gttImport then
       What := 'An import'
@@ -6900,7 +6899,7 @@ begin
     begin
       DeclarationToken := Previous;
       Result := ExportDeclaration(Decorators, DecoratorStart);
-      RefuseNestedModuleDeclaration(Result, DeclarationToken);
+      RefuseNestedModuleDeclaration(DeclarationToken);
     end
     else
       Result := DecoratedClassDeclaration(Decorators, DecoratorStart);
@@ -6924,13 +6923,13 @@ begin
   begin
     DeclarationToken := Previous;
     Result := ImportDeclaration;
-    RefuseNestedModuleDeclaration(Result, DeclarationToken);
+    RefuseNestedModuleDeclaration(DeclarationToken);
   end
   else if Match(gttExport) then
   begin
     DeclarationToken := Previous;
     Result := ExportDeclaration(nil, nil);
-    RefuseNestedModuleDeclaration(Result, DeclarationToken);
+    RefuseNestedModuleDeclaration(DeclarationToken);
   end
   else if Match(gttIf) then
     Result := IfStatement
