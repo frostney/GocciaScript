@@ -2570,11 +2570,16 @@ var
   Response: THTTPResponse;
   Server: TCannedResponseServer;
   Redirect: RawByteString;
+  Marker: Integer;
 begin
-  Redirect := 'HTTP/1.1 307 Temporary Redirect'#13#10'Location: http://b';
-  Redirect := Redirect + AnsiChar($C3) + AnsiChar($BC);
-  Redirect := Redirect + 'cher.example/x'#13#10 +
+  { the two bytes are put in place, not concatenated: a concatenation converts
+    them through the process's code page, which under the C locale is ASCII }
+  Redirect := 'HTTP/1.1 307 Temporary Redirect'#13#10 +
+    'Location: http://b__cher.example/x'#13#10 +
     'Content-Length: 0'#13#10'Connection: close'#13#10#13#10;
+  Marker := Pos('__', Redirect);
+  Redirect[Marker] := AnsiChar($C3);
+  Redirect[Marker + 1] := AnsiChar($BC);
   Gate := THopGate.Create;
   try
     Gate.DenyNameCheck := 2;
