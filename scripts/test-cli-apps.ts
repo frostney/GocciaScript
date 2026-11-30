@@ -1227,6 +1227,57 @@ await section("test262 runner: --filter takes brace sets and repeats, and a sele
   }
 });
 
+await section("test262 runner: --isolation picks how each run gets its worker process, and the worker's options need --worker...", async () => {
+  const tmp = makeTmp();
+  try {
+    const suite = join(tmp, "suite");
+    mkdirSync(join(suite, "harness"), { recursive: true });
+    mkdirSync(join(suite, "test", "built-ins"), { recursive: true });
+    writeFileSync(join(suite, "harness", "sta.js"), "");
+    writeFileSync(join(suite, "harness", "assert.js"), "");
+    writeFileSync(join(suite, "test", "built-ins", "pass.js"), "1;\n");
+    const runner = (...args: string[]) => {
+      const proc = Bun.spawnSync([TEST262RUNNER, "--suite-dir", suite, ...args], { stdout: "pipe", stderr: "pipe", timeout: 30_000 });
+      return { code: proc.exitCode, stdout: proc.stdout.toString(), stderr: proc.stderr.toString() };
+    };
+    const expectError = (r: { code: number | null; stderr: string }, code: number, text: string, what: string) => {
+      if (r.code !== code || !r.stderr.includes(text))
+        throw new Error(`${what} should exit ${code} naming "${text}", got exit ${r.code}: ${r.stderr}`);
+    };
+    // Windows has no fork, so process is its only isolation and its default
+    const isolations = process.platform === "win32" ? ["process"] : ["fork", "process"];
+    for (const isolation of isolations) {
+      const out = join(tmp, `${isolation}.json`);
+      const r = runner("--jobs=2", `--isolation=${isolation}`, "--output", out);
+      const report = JSON.parse(readFileSync(out, "utf8"));
+      if (r.code !== 0 || report.summary.totalRun !== 2 || report.summary.passed !== 2)
+        throw new Error(`--isolation=${isolation} should pass both runs, got exit ${r.code}: ${JSON.stringify(report.summary)} ${r.stderr}`);
+    }
+    // A root passed on to a started worker still names the root: stripped of its separator it would be '' (or 'C:',
+    // that drive's working directory). '/' cannot take the profile, so both isolations grade the run the same way.
+    if (process.platform !== "win32" && process.getuid?.() !== 0) {
+      const graded = ["fork", "process"].map((isolation) => {
+        const out = join(tmp, `root-${isolation}.json`);
+        runner("--jobs=1", `--isolation=${isolation}`, "--profile-dir=/", "--output", out);
+        return JSON.stringify(JSON.parse(readFileSync(out, "utf8")).results.map(
+          (r: { status: string; message: string }) => [r.status, r.message]));
+      });
+      if (graded[0] !== graded[1] || !graded[0].includes("profile write failed"))
+        throw new Error(`--profile-dir=/ should grade the same under fork and process, got ${graded.join(" and ")}`);
+    }
+    if (process.platform === "win32")
+      expectError(runner("--isolation=fork"), 1, "--isolation=fork needs POSIX fork", "--isolation=fork on Windows");
+    expectError(runner("--isolation=thread"), 1, "--isolation requires fork or process", "an unknown isolation");
+    expectError(runner("--case=x.js"), 2, "--case, --case-mode and --result are only for --worker", "--case without --worker");
+    expectError(runner("--worker"), 2, "--worker requires --case, --case-mode and --result", "--worker without a case");
+    expectError(runner("--worker=1"), 2, "--worker does not take a value", "--worker with a value");
+    expectError(runner("--worker", "--case=x.js", "--case-mode=sloppy", "--result=r"), 1,
+      "--case-mode requires non-strict or strict", "an unknown case mode");
+  } finally {
+    clean(tmp);
+  }
+});
+
 await section("test262 runner: engine timeout is classified as TIMEOUT...", async () => {
   const tmp = makeTmp();
   try {

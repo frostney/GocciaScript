@@ -2081,9 +2081,7 @@ begin
     end;
     Exit(True);
   end;
-  if not ToPropKey(R[I shr 40], Key) then Exit(False);
-  R := @VStack[Fr^.Base];
-  Result := CreateDataPropOrThrow(R[A], Key, R[(I shr 24) and $FFFF]);
+  Result := XDefFieldC(Fr^.Base, A, (I shr 24) and $FFFF, I shr 40);
 end;
 
 { instanceof's walks, cached by the receiver's shape and the prototype looked for (main thread only): valid while no

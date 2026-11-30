@@ -9,7 +9,8 @@
   // method later does not reach into these built-ins (nor see their internal records)
   var strCharCodeAt = String.prototype.charCodeAt;
   var strSlice = String.prototype.slice;
-  function push(a) { var n = arguments.length; for (var i = 1; i < n; i++) defineProperty(a, a.length, { __proto__: null, value: arguments[i], writable: true, enumerable: true, configurable: true }); return a.length; }
+  // an append that no index setter on Array.prototype sees: CreateDataPropertyOrThrow, one instruction in a prelude
+  function push(a, v) { CreateDataPropertyOrThrow(a, a.length, v); }
   var SymIterator = Symbol.iterator, SymAsyncIterator = Symbol.asyncIterator;
   var TypeErr = TypeError, RangeErr = RangeError, PromiseCtor = Promise;
   var StringCtor = String, NumberCtor = Number, BooleanCtor = Boolean, ArrayCtor = Array, FunctionCtor = Function;
@@ -48,9 +49,6 @@
     if (f === undefined || f === null) return undefined;
     if (!isCallable(f)) throw new TypeErr("not a function");
     return f;
-  }
-  function createDataProperty(o, k, v) {
-    defineProperty(o, k, { __proto__: null, value: v, writable: true, enumerable: true, configurable: true });
   }
   function closeAsync(it) {
     var r;
@@ -94,7 +92,7 @@
             try { v = await apply(mapfn, thisArg, [v, k]); }
             catch (e) { await closeAfterThrow(it, sync); throw e; }
           }
-          try { createDataProperty(A, k, v); }
+          try { CreateDataPropertyOrThrow(A, k, v); }
           catch (e) { await closeAfterThrow(it, sync); throw e; }
           k++;
         }
@@ -105,7 +103,7 @@
       for (; k < len; k++) {
         v = await arrayLike[k];
         if (mapping) v = await apply(mapfn, thisArg, [v, k]);
-        createDataProperty(A, k, v);
+        CreateDataPropertyOrThrow(A, k, v);
       }
       A.length = len;
       return A;
@@ -159,7 +157,7 @@
   var statics = {
     groupBy(items, callback) {
       var r = groupBy(items, callback, true), o = create(null);
-      for (var i = 0; i < r.keys.length; i++) createDataProperty(o, r.keys[i], r.groups[i]);
+      for (var i = 0; i < r.keys.length; i++) CreateDataPropertyOrThrow(o, r.keys[i], r.groups[i]);
       return o;
     }
   };
@@ -331,7 +329,7 @@
       if (apply(setSize, O, []) <= rec.size) {
         // step 6: the elements of the copy as it was (has may change the this-value, not the copy)
         var elems = [], n = 0;
-        eachOf(r, function (e) { defineProperty(elems, n++, { __proto__: null, value: e, writable: true, enumerable: true, configurable: true }); });
+        eachOf(r, function (e) { CreateDataPropertyOrThrow(elems, n++, e); });
         for (var i = 0; i < n; i++) if (apply(rec.has, rec.set, [elems[i]])) apply(setDelete, r, [elems[i]]);
       } else {
         var k = keysIter(rec);
@@ -400,7 +398,7 @@
   }
   function keyedResult(keys, values) {
     var r = create(null);
-    for (var i = 0; i < keys.length; i++) createDataProperty(r, keys[i], values[i]);
+    for (var i = 0; i < keys.length; i++) CreateDataPropertyOrThrow(r, keys[i], values[i]);
     return r;
   }
   function keyedCombinator(C, promises, settled) {
@@ -463,8 +461,8 @@
       if (state.called) return undefined;
       state.called = true;
       var obj = {};
-      createDataProperty(obj, "status", status);
-      createDataProperty(obj, status === "fulfilled" ? "value" : "reason", x);
+      CreateDataPropertyOrThrow(obj, "status", status);
+      CreateDataPropertyOrThrow(obj, status === "fulfilled" ? "value" : "reason", x);
       values[index] = obj;
       if (--remaining.n === 0) return apply(cap.resolve, undefined, [keyedResult(keys, values)]);
       return undefined;
@@ -997,7 +995,7 @@
         try {
           if (!isObject(e)) throw new TypeErr("Object.fromEntries: an entry is not an object");
           var k = e[0], v = e[1];
-          defineProperty(o, k, { __proto__: null, value: v, writable: true, enumerable: true, configurable: true });
+          CreateDataPropertyOrThrow(o, k, v);
         } catch (err) {
           // IteratorClose with a throw completion: the error of return() is not observed
           try { var ret = it["return"]; if (ret !== undefined && ret !== null) apply(ret, it, []); } catch (ignored) {}
@@ -1261,14 +1259,14 @@
       if (skip) continue;
       var d = getOwnPropertyDescriptor(src, k);
       if (d !== undefined && d.enumerable)
-        defineProperty(out, k, { __proto__: null, value: src[k], writable: true, enumerable: true, configurable: true });
+        CreateDataPropertyOrThrow(out, k, src[k]);
     }
     return out;
   }
   // a new array of a's elements from start on (Array.prototype.slice would look up a's constructor and Symbol.species)
   function matchSlice(a, start) {
     var r = [];
-    for (var i = start; i < a.length; i++) createDataProperty(r, r.length, a[i]);
+    for (var i = start; i < a.length; i++) CreateDataPropertyOrThrow(r, r.length, a[i]);
     return r;
   }
   function matchFail() { throw new TypeErr("No pattern matched"); }

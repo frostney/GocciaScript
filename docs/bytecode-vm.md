@@ -84,7 +84,7 @@ Bytecode files use the `.gbc` extension (`Goccia.Artifact`).
 - module cells, `import()`, `import.meta`, `with` object environments, direct-eval hints
 - `opIntrinsic` (calls into the `builtins5` prelude for constructs the compiler lowers), `opCheckType`, `opMapArgTypes`, and the coverage counters `opCovStmt`, `opCovBranch` and `opCovFn`
 
-The hot set is a table, not a range: `InitFastOps` marks the 80 opcodes `FastLoop` has fast paths for (`FastOp`). Opcode numbers are the enum's order, so adding, removing or renaming an opcode changes `EngineFingerprint` and every `.gbc` file written before it is refused.
+The hot set is a table, not a range: `InitFastOps` marks the 81 opcodes `FastLoop` has fast paths for (`FastOp`). Opcode numbers are the enum's order, so adding, removing or renaming an opcode changes `EngineFingerprint` and every `.gbc` file written before it is refused.
 
 ## Execution Tiers
 
@@ -102,7 +102,7 @@ The hot set is a table, not a range: `InitFastOps` marks the 80 opcodes `FastLoo
 
 On Linux x86-64 (`GOCCIA_JIT` in `Goccia.Checks.inc`), `FastLoop` enters a template's machine code through `XJitRun`. A template is compiled after `JIT_HOT` (20) entries (`GOCCIA_JIT_HOT` overrides; `GOCCIA_JIT=0` turns the JIT off) by `JitCompile`, which emits straight-line code for each instruction's fast path. The frame stays the interpreter's: registers live in the value stack and no machine register holds a value across instructions, so the code can stop before any instruction. A failed guard jumps to that instruction's exit, which returns its PC to `FastLoop` or `Execute`.
 
-Compiled code calls a compiled callee through a shared call stub (`JitBuildCallStub`, `XJitCall`), one native activation per call. The stub, `Execute` and `CallValue` call `Function.prototype.call.bind(f)` with no bound arguments (a prelude's uncurried method, [Captured intrinsics](adding-built-in-types.md#captured-intrinsics)) as `f.call`: the registers shift down a place and `f` is called directly (`XJitUncurry`, `XUncurriedNative`), so the stub's inline `String.prototype.charCodeAt` serves it too. `FastLoop` leaves such a call to `Execute`. `JitTooDeep` bounds that nesting by the native stack (`JIT_STACK_MARGIN` above the thread's limit, or `JIT_MAX_DEPTH` activations where the bounds are unknown); past it the interpreter runs the frames. Async functions are not compiled; a generator's body runs compiled between its suspensions. `JitPublish` seals each [code mapping](engine/README.md#build) read-execute and serializes every core before the code runs ([ADR 0186](adr/0186-g2-serializes-every-core-before-new-jit-code-runs.md)). Only the thread that holds the JIT (`JitTakeThread`) compiles; the applications give it to one file thread at a time.
+Compiled code calls a compiled callee through a shared call stub (`JitBuildCallStub`, `XJitCall`), one native activation per call. The stub, `Execute` and `CallValue` call `Function.prototype.call.bind(f)` with no bound arguments (a prelude's uncurried method, [Captured intrinsics](adding-built-in-types.md#captured-intrinsics)) as `f.call`: the registers shift down a place and `f` is called directly (`XJitUncurry`, `XUncurriedNative`), so the stub's inline `String.prototype.charCodeAt` serves it too. `FastLoop` leaves such a call to `Execute`. `JitTooDeep` bounds that nesting by the native stack (`JIT_STACK_MARGIN` above the thread's limit, or `JIT_MAX_DEPTH` activations where the bounds are unknown); past it the interpreter runs the frames. Async functions are not compiled; a generator's body runs compiled between its suspensions. `JitPublish` seals each [code mapping](engine/README.md#build) read-execute and serializes every core before the code runs ([ADR 0186](adr/0186-g2-serializes-every-core-before-new-jit-code-runs.md)). Only the thread that holds the JIT (`JitTakeThread`) compiles; the applications give it to one file thread at a time. On every other thread `JitBlockedNow` sets `JitBlocked` from its first engine (`VMInit`) on and whenever the run's limits are armed or disarmed, so that thread's code stays in the interpreter instead of entering the JIT on every call and back edge only to be handed back.
 
 Nothing is compiled while a timeout, an instruction budget, a `--max-stack` bound, coverage or the runtime profile is in force (`JitBlocked`): compiled code polls only the thread's interrupt flag at back edges and checks the fixed frame bound.
 
@@ -223,6 +223,9 @@ The compiler lowers syntax to existing instructions where a dedicated opcode wou
 - `for-of` uses `opGetIter`, `opIterNext` and `opIterClose`; `for-in` uses `opForIn`, whose key iterator steps without a call
 - `using` and `await using` call the disposal helpers (`Goccia.Disposal`) held under internal keys on the global object
 - decorators, enums and pattern matching call helpers of the `builtins5` prelude through `opIntrinsic` (`INTRINSIC_*` in `Goccia.VM`)
+- in a prelude, a call of `CreateDataPropertyOrThrow(O, P, V)`, a name no declaration shadows, is `opDefFieldC`, the
+  instruction a class's computed field uses: the engine's own code defines a data property without a call
+  ([Adding built-in types](adding-built-in-types.md#captured-intrinsics), [ADR 0213](adr/0213-preludes-define-data-properties-in-one-instruction.md))
 
 ### Compatibility Scope Helpers
 
