@@ -6,12 +6,20 @@
 # and this script prints it with the install time.
 #
 # apt reads only a sources list of its own here, holding the Ubuntu archive
-# for the runner's release and architecture, with its own package lists. A
-# runner image's third-party sources (packages.microsoft.com answering 403
-# "no longer signed") or a sources list missing the Ubuntu archive line
-# ("Unable to locate package") then cannot fail the install. The runner's
-# configured sources and package indexes are neither read nor changed; the
-# package itself is installed into the system as before.
+# for the runner's release, with its own package lists. A runner image's
+# third-party sources (packages.microsoft.com answering 403 "no longer
+# signed") or a sources list missing the Ubuntu archive line ("Unable to
+# locate package") then cannot fail the install. The runner's configured
+# sources and package indexes are neither read nor changed; the package
+# itself is installed into the system as before.
+#
+# The archive is reached through apt's mirror method, from a list of Ubuntu
+# mirrors that apt tries in order. On x86 that list is the Ubuntu hosts of the
+# runner image's own mirror list (/etc/apt/apt-mirrors.txt: its cloud's
+# in-region mirror, then archive.ubuntu.com and security.ubuntu.com), which is
+# several times faster than the archive itself, and the archive alone when the
+# image has none. Elsewhere it is ports.ubuntu.com, then the archive, which
+# carries arm64 from Ubuntu 26.04 on.
 set -euo pipefail
 
 package="libjavascriptcoregtk-bin"
@@ -21,16 +29,6 @@ started="$(date +%s)"
 . /etc/os-release
 codename="${VERSION_CODENAME:?/etc/os-release names no VERSION_CODENAME}"
 architecture="$(dpkg --print-architecture)"
-case "$architecture" in
-  amd64 | i386)
-    archive="http://archive.ubuntu.com/ubuntu"
-    security="http://security.ubuntu.com/ubuntu"
-    ;;
-  *)
-    archive="http://ports.ubuntu.com/ubuntu-ports"
-    security="$archive"
-    ;;
-esac
 keyring=""
 for candidate in /usr/share/keyrings/ubuntu-archive-keyring.gpg /usr/share/keyrings/ubuntu-archive-keyring.pgp; do
   if [ -f "$candidate" ]; then
@@ -48,27 +46,39 @@ trap 'sudo rm -rf "$state"' EXIT
 # apt downloads as its unprivileged _apt user, which must reach the lists
 chmod 0755 "$state"
 mkdir -p "$state/sources.list.d" "$state/lists/partial"
+mirrors="$state/mirrors.txt"
+case "$architecture" in
+  amd64 | i386)
+    if [ -r /etc/apt/apt-mirrors.txt ]; then
+      grep -E '^https?://([a-z0-9-]+\.)*ubuntu\.com/ubuntu/?([[:space:]]|$)' /etc/apt/apt-mirrors.txt >"$mirrors" || true
+    fi
+    if [ ! -s "$mirrors" ]; then
+      printf '%s\n' "http://archive.ubuntu.com/ubuntu/" "http://security.ubuntu.com/ubuntu/" >"$mirrors"
+    fi
+    ;;
+  *)
+    printf '%s\n' "http://ports.ubuntu.com/ubuntu-ports/" "http://archive.ubuntu.com/ubuntu/" >"$mirrors"
+    ;;
+esac
 cat >"$state/sources.list.d/ubuntu.sources" <<EOF
 Types: deb
-URIs: $archive
-Suites: $codename $codename-updates
-Components: main universe
-Signed-By: $keyring
-
-Types: deb
-URIs: $security
-Suites: $codename-security
+URIs: mirror+file:$mirrors
+Suites: $codename $codename-updates $codename-security
 Components: main universe
 Signed-By: $keyring
 EOF
 
+# Only the package indexes: no translations, command-not-found or AppStream
+# metadata, which the install never reads
 apt_options=(
   -o "Dir::Etc::SourceList=/dev/null"
   -o "Dir::Etc::SourceParts=$state/sources.list.d"
   -o "Dir::State::Lists=$state/lists"
   -o "Dir::Cache::pkgcache="
   -o "Dir::Cache::srcpkgcache="
-  -o "Acquire::Retries=5"
+  -o "Acquire::Languages=none"
+  -o "Acquire::IndexTargets::deb::CNF::DefaultEnabled=false"
+  -o "Acquire::IndexTargets::deb::DEP-11::DefaultEnabled=false"
 )
 # The index is refreshed first, so that the parallel JetStream shards, whose
 # reports the merge requires to name one JSC version, install the archive's
@@ -78,5 +88,6 @@ sudo DEBIAN_FRONTEND=noninteractive apt-get "${apt_options[@]}" install -y --no-
 finished="$(date +%s)"
 
 version="$(dpkg-query -W -f='${Version}' "$package")"
-echo "Installed $package $version for $codename ($architecture) in $((finished - started)) s"
+echo "Installed $package $version for $codename ($architecture) in $((finished - started)) s, from the mirrors:"
+sed 's/^/  /' "$mirrors"
 jsc --useJIT=false -e 'print("JavaScriptCore " + (1 + 2))'
