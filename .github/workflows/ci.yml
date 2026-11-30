@@ -170,6 +170,11 @@ jobs:
           bun run scripts/check-fault-guards.ts --self-test
           bun run scripts/check-fault-guards.ts
 
+      - name: Check that no set test or index a non-ASCII character can answer wrongly
+        run: |
+          bun run scripts/check-char-set-tests.ts --self-test
+          bun run scripts/check-char-set-tests.ts
+
       - name: Check parallel CI compilation
         run: python3 .github/scripts/test-compile-programs.py
 

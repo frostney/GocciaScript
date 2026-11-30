@@ -1921,6 +1921,21 @@ if (!canCapMemory) {
   }
 }
 
+console.log("--max-instructions (a URL host's Punycode encoding)...");
+{
+  // Encoding a label takes a pass over it for each code point value it holds,
+  // and each pass is a unit of native work: a label of 3,000 different code
+  // points trips a budget of 1,000, one of 3,000 copies of a code point does
+  // not. The label is a literal, so building it costs no instructions.
+  const distinct = Array.from({ length: 3000 }, (_, i) => String.fromCharCode(0x4e00 + i)).join("");
+  const repeated = "\u4e00".repeat(3000);
+  const budget = ["--max-instructions=1000"];
+  const control = runLoaderJson(`new URL("https://${repeated}/");\n0;\n`, budget, { timeout: 10_000 });
+  if (control.exitCode !== 0) throw new Error(`a URL host of one repeated code point should stay within --max-instructions=1000, got exit ${control.exitCode}: ${JSON.stringify(control.json.error)}`);
+  const run = runLoaderJson(`new URL("https://${distinct}/");\n0;\n`, budget, { timeout: 10_000 });
+  if (run.exitCode !== 1 || run.json.error?.type !== "InstructionLimitError") throw new Error(`a URL host of 3,000 different code points should end with InstructionLimitError, got exit ${run.exitCode}: ${JSON.stringify(run.json.error)}`);
+}
+
 console.log("--max-instructions (native work counted once, and by what it covers)...");
 {
   // Work that already counts itself is not charged a second time by the poll.
@@ -2289,6 +2304,25 @@ console.log("--max-memory (Blob bytes are charged and given back)...");
   }
 }
 
+// The largest buffer that fits under the limit, to 16 KiB, as `lo`. Each try clears its own reference to the
+// buffer it made before it returns. A register still holding the buffer that fit (the loop's, or a scratch register
+// its call left behind, since a callee reuses its caller's) keeps it live until something overwrites that register.
+// When the room it leaves is smaller than the next allocation, such as the loop iterator's result, the collection
+// that allocation runs cannot free it, and the refusal arrives at the next back edge, outside the try; the padding
+// below would be refused too. How close the last buffer that fits comes to the limit varies from run to run with
+// the address layout.
+const ROOM_PROBE = `
+const fits = (bytes) => {
+  try { let buffer = new ArrayBuffer(bytes); buffer = null; return true; } catch { return false; }
+};
+let lo = 0;
+let hi = Goccia.gc.maxBytes;
+for (const _ of Array.from({ length: 40 })) {
+  if (hi - lo <= 16 * 1024) break;
+  const mid = Math.floor((lo + hi) / 2);
+  if (fits(mid)) lo = mid; else hi = mid;
+}`;
+
 console.log("--max-memory (compiled RegExp storage shares the allocation budget)...");
 {
   const dir = mkdtemp("goccia-regexp-budget-");
@@ -2302,18 +2336,13 @@ console.log("--max-memory (compiled RegExp storage shares the allocation budget)
     const path = join(dir, "regexp.js");
     // The room left with no compiled RegExp, measured: the largest buffer that
     // fits, to 16 KiB. The engine's own keys and shapes count against the
-    // limit beside bytesAllocated, so it is not read from that.
+    // limit beside bytesAllocated, so it is not read from that. No reference
+    // to a buffer it made outlives its try (ROOM_PROBE).
     writeFileSync(path, `
 const pattern = ${JSON.stringify(pattern)};
 if (!(${expressions.control})) throw new Error('expected a match');
 Goccia.gc();
-let lo = 0;
-let hi = Goccia.gc.maxBytes;
-for (const _ of Array.from({ length: 40 })) {
-  if (hi - lo <= 16 * 1024) break;
-  const mid = Math.floor((lo + hi) / 2);
-  try { new ArrayBuffer(mid); lo = mid; } catch { hi = mid; }
-}
+${ROOM_PROBE}
 console.log('fits', lo);
 `);
     const control = Bun.spawnSync([RUNNER, "--max-memory=16MiB", "--timeout=10000", path], { stdout: "pipe", stderr: "pipe" });
@@ -2352,13 +2381,7 @@ console.log('buffer allocated', re.source.length);
     const limits: Record<string, string> = { compile: "4MiB", "compile literal": "2MiB", match: "4MiB" };
     for (const [name, operation] of Object.entries(operations)) {
       writeFileSync(path, `
-let lo = 0;
-let hi = Goccia.gc.maxBytes;
-for (const _ of Array.from({ length: 40 })) {
-  if (hi - lo <= 16 * 1024) break;
-  const mid = Math.floor((lo + hi) / 2);
-  try { new ArrayBuffer(mid); lo = mid; } catch { hi = mid; }
-}
+${ROOM_PROBE}
 const padding = new ArrayBuffer(Math.max(lo - 1024 * 1024, 0));
 ${operation}
 console.log(padding.byteLength);

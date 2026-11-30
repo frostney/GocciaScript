@@ -426,13 +426,18 @@ function Host_URLParse(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var R, B: TGocciaURLRecord;
 begin
   Result := True;
-  if Argc >= 2 then
-  begin
-    B := ParseURL(U8(ArgStr(Args, Argc, 2)));
-    if not B.IsValid then begin Res := MkInt(-1); Exit; end;
-    R := ParseURLWithBase(U8(ArgStr(Args, Argc, 1)), B);
-  end
-  else R := ParseURL(U8(ArgStr(Args, Argc, 1)));
+  { a host's IDNA polls the run's limits (CheckNativeWork); a refusal leaves the engine's error pending }
+  try
+    if Argc >= 2 then
+    begin
+      B := ParseURL(U8(ArgStr(Args, Argc, 2)));
+      if not B.IsValid then begin Res := MkInt(-1); Exit; end;
+      R := ParseURLWithBase(U8(ArgStr(Args, Argc, 1)), B);
+    end
+    else R := ParseURL(U8(ArgStr(Args, Argc, 1)));
+  except
+    on ENativeWorkStopped do Exit(False);
+  end;
   if R.IsValid then Res := RecordValue(R) else Res := VNull;
 end;
 
@@ -2924,8 +2929,13 @@ begin
     LimitsDropTimer;
     ClearTimeoutAbort;
     Pending := VUndefined;
-    { the requests the body started are not waited for after it: their promises stay pending }
-    FetchCancelFrom(Mark);
+    { the requests the body started are not waited for after it: their promises stay pending. An abandoned event the
+      sink could not record ends the run, as any failed audit does }
+    if not FetchCancelFrom(Mark) then
+    begin
+      PopRoots(1);
+      Exit(False);
+    end;
     if (Work <> nil) and (Work = EmbedderWork) then Work.DiscardFrom(HostMark);
     Status := 'timeout';
   end
@@ -3203,7 +3213,7 @@ begin
 end;
 
 function RunEventLoopIn(Intervals: Boolean): Boolean;
-var R: TValue; A: array[0..1] of TValue; Due, Cap: QWord; HostPending, TimersIdle: Boolean; IdleCounter: Int64;
+var R: TValue; A: array[0..2] of TValue; Due, Cap: QWord; HostPending, TimersIdle: Boolean; IdleCounter: Int64;
 begin
   { set once the timers had nothing runnable while host work waits, with the instruction counter then: under an
     instruction limit, idle turns do not run the timers' bytecode again until some guest code (a job, a getter a pump
@@ -3279,7 +3289,10 @@ begin
       { real outstanding host work comes before virtual time, as an in-flight fetch does (ADR 0113): while it waits,
         only a timer already due runs }
       A[1] := MkBool(HostPending);
-      if not CallValue(FireNextV, VUndefined, @A[0], 2, R) then Exit(False);
+      { a test runner keeps a callback's exception for the unit that scheduled it, as it does a queued callback's;
+        otherwise it ends the loop as an uncaught error and fails the run }
+      A[2] := MkBool(JobErrorsToHost);
+      if not CallValue(FireNextV, VUndefined, @A[0], 3, R) then Exit(False);
       if R = VTrue then Continue;
       { only intervals or fake timers wait: nothing changes for them until guest code runs }
       TimersIdle := HostPending and InstrCounted;

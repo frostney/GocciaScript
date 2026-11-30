@@ -273,7 +273,7 @@ var
 begin
   Previous := PreviousSignificantChar(ASource, AIndex);
   Result := (Previous = #0) or
-    (Previous in ['(', '[', '{', ',', ':', ';', '=', '!', '&', '|', '?',
+    CharInSet(Previous, ['(', '[', '{', ',', ':', ';', '=', '!', '&', '|', '?',
       '+', '-', '*', '%', '^', '~', '<', '>']);
   if Result then
     Exit;

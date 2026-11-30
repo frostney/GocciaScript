@@ -28,8 +28,9 @@ The engine's heap snapshots copy cells as they are. The writer handles these kin
 An object is written only when it is an ordinary object, an array, a closure, a bound function, an error, a
 `Boolean`, `Number`, `String` or `Symbol` wrapper, or an unmapped arguments object, and holds no native state outside
 its fields. Everything else refuses with `no snapshot codec for ...`: a Map, a Set, an `ArrayBuffer`, a typed array,
-a `DataView`, a promise, a RegExp, a Date, a Proxy, a generator, an async generator, a module namespace, an array
-iterator, a mapped arguments object and a native function the engine did not have before the run. The refusal names
+a `DataView`, a promise, a RegExp, a Date, a Proxy, a generator, an async generator, a module namespace, a module's
+cell table (which a closure that reads an import holds), an array iterator, a mapped arguments object and a native
+function the engine did not have before the run. The refusal names
 the kind as the old engine's class name, so refusal reports stay comparable.
 
 What the old engine's heap snapshots also had and the engine does not: the embedder session and restore classes, the pause
@@ -116,7 +117,10 @@ with the reason; none is a fault.
   range, and a prototype must be `null` or an object.
 - **Kinds** — Only the object kinds the writer writes, and each object's internal values must fit its kind: a
   wrapper's primitive, a bound function's callable target and argument array, a closure's home object and at least as
-  many closed bindings as its code has, an array's elements and, past them, a length up to 2^32 - 1.
+  many closed bindings as its code has, no binding of a module's cell table (`%modcells`, which its code trusts and the
+  writer never writes) and code that is not a Script's or module's own (whose `%modcells` is its caller's argument;
+  `scripts/engine/module-cell-table-snapshot-test.pas` forges both), an array's elements and, past them, a length up
+  to 2^32 - 1.
 - **Keys and attributes** — A symbol key must be a symbol, a key may not repeat on one object, and an accessor flag
   must come with an accessor pair.
 - **Chains** — A prototype chain or bound-target chain that loops is refused; ordinary objects cannot have such a

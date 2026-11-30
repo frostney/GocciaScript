@@ -45,7 +45,7 @@
   let installOrigin = 0;     // fake timers: the instant they were installed at, which clearAllTimers rewinds to
   let frozenDate = null;     // setSystemTime without fake timers: the frozen epoch ms
   let ticking = 0;           // > 0 while an advance runs (a zero delay is then due at now + 1)
-  let parked = null;         // real timers: the first exception a callback threw, for the runner
+  let parked = null;         // real timers: the first exception a callback threw while a test runner attributes it
   let banked = 0;            // fake timers: the fraction of a millisecond the advances have not yet moved
   const hostTasks = [];      // resolvers of the async advances' yields, run once the microtasks drain
 
@@ -101,14 +101,18 @@
 
   // ---------------- real timers: the event loop and the runner ----------------
   // the next host task, else under real timers the next timer (intervals too when asked); false when neither runs.
-  // dueOnly: only a timer due at the current virtual time, so the clock does not jump while real work is pending
+  // dueOnly: only a timer due at the current virtual time, so the clock does not jump while real work is pending.
+  // park: a test runner attributes the work's errors to the unit that left it (Goccia.Promise's JobErrorsToHost), so
+  // a callback's exception is kept for drainTest; otherwise it propagates out of the event loop and fails the run as
+  // an uncaught error, as a throwing queued callback does and as Node treats an exception that reaches its event loop
   let budget = LOOP_LIMIT;
-  function fireNext(intervals, dueOnly) {
+  function fireNext(intervals, dueOnly, park) {
     if (hostTasks.length > 0) { ArrayPrototypeShift(hostTasks)(); return true; }
     if (fake) return false;
     const t = earliest(dueOnly ? now : Infinity, intervals);
     if (t === undefined || budget <= 0) return false;
     budget--;
+    if (!park) { run(t); return true; }
     try { run(t); } catch (e) { if (parked === null) parked = { error: e }; }
     return true;
   }
