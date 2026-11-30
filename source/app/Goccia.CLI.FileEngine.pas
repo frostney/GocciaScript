@@ -36,6 +36,8 @@ type
     FStderrLines: TStringList;
   public
     FileName: string;
+    { the directory warnings show files relative to (--hide-paths), '' to show them as they are }
+    PathRoot: string;
     { the console's lines go to the capture (a JSON report), are dropped (--silent), or go to stdout; and to the
       --log file through LogLine when it is open }
     Capturing, Silent: Boolean;
@@ -137,6 +139,7 @@ uses
   TextSemantics,
 
   Goccia.Core,
+  Goccia.DiagnosticPaths,
   Goccia.EngineFault,
   Goccia.Error,
   Goccia.Error.Suggestions,
@@ -183,6 +186,7 @@ begin
   end;
   AEngine.FetchMaxResponseBytes := ASettings.FetchMaxResponseBytes;
   AEngine.InspectDepth := ASettings.InspectDepth;
+  AEngine.DiagnosticPathRoot := UTF8Decode(ASettings.DiagnosticPathRoot);
   AEngine.JSModuleSources := ASettings.ExperimentalJSModuleSource;
   if ASettings.MaxMemorySet then
     AEngine.MaxMemory := ASettings.MaxMemory
@@ -283,7 +287,7 @@ begin
   WriteLn('Warning: ', UTF8Encode(AMessage));
   if ASuggestion <> '' then
     WriteLn('  Suggestion: ', UTF8Encode(ASuggestion));
-  WriteLn(Format('  --> %s:%d:%d', [FileName, ALine, AColumn]));
+  WriteLn(Format('  --> %s:%d:%d', [HiddenDiagnosticPath(FileName, PathRoot), ALine, AColumn]));
 end;
 
 procedure TGocciaConsoleCapture.PrintModuleWarning(const AFileName, AMessage, ASuggestion: UnicodeString;
@@ -292,7 +296,7 @@ begin
   WriteLn('Warning: ', UTF8Encode(AMessage));
   if ASuggestion <> '' then
     WriteLn('  Suggestion: ', UTF8Encode(ASuggestion));
-  WriteLn(Format('  --> %s:%d:%d', [UTF8Encode(AFileName), ALine, AColumn]));
+  WriteLn(Format('  --> %s:%d:%d', [HiddenDiagnosticPath(UTF8Encode(AFileName), PathRoot), ALine, AColumn]));
 end;
 
 function TGocciaConsoleCapture.OutputText: string;
@@ -763,9 +767,14 @@ function FailureText(const AFileName: string; const AResult: TGocciaRunResult; c
   AEngine: TGocciaEngine; const AWithheld: string; const AFrameSource: TSandboxVirtualFileSystem;
   AFrames, ASuggestions, AColor: Boolean; ATimeoutMs, AMaxInstructions: Int64): string;
 var
-  Name, Suggestion, ErrorPath, FramePath: string;
+  Name, Suggestion, ErrorPath, FramePath, Root: string;
   Source, Loaded: TStringList;
 begin
+  { under --hide-paths the paths the report prints are shown relative to the root (Goccia.DiagnosticPaths); the
+    code frame is still found by the real ones }
+  Root := '';
+  if Assigned(AEngine) and not Assigned(AFrameSource) then
+    Root := UTF8Encode(AEngine.DiagnosticPathRoot);
   case AResult.Aborted of
     gaTimeout:
       Exit(Format('Fatal error: file timed out after %dms', [ATimeoutMs]));
@@ -781,9 +790,9 @@ begin
     Name := 'Error';
   { a static import that did not load, located at its declaration (FormatHostErrorDiagnostic: no code frame) }
   if AResult.ErrorResolvedPath <> '' then
-    Exit(FormatErrorWithSourceContext(Name, ToWellFormedUTF16(AResult.ErrorText), UTF8Encode(AResult.ErrorFile),
-      AResult.ErrorLine, AResult.ErrorColumn, nil, AColor, '') +
-      '  Resolved to: ' + UTF8Encode(AResult.ErrorResolvedPath) + sLineBreak);
+    Exit(FormatErrorWithSourceContext(Name, ToWellFormedUTF16(AResult.ErrorText),
+      HiddenDiagnosticPath(UTF8Encode(AResult.ErrorFile), Root), AResult.ErrorLine, AResult.ErrorColumn, nil, AColor,
+      '') + '  Resolved to: ' + HiddenDiagnosticPath(UTF8Encode(AResult.ErrorResolvedPath), Root) + sLineBreak);
   Suggestion := '';
   if ASuggestions then
   begin
@@ -832,7 +841,7 @@ begin
     end;
     try
       Result := FormatErrorWithSourceContext(Name, ToWellFormedUTF16(AResult.ErrorText),
-        ErrorPath, AResult.ErrorLine, AResult.ErrorColumn,
+        HiddenDiagnosticPath(ErrorPath, Root), AResult.ErrorLine, AResult.ErrorColumn,
         Source, AColor, Suggestion);
     finally
       Loaded.Free;

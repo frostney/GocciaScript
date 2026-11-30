@@ -593,6 +593,7 @@ begin
   end;
   Settings := ResolveFileSettings(EngineOptions, C.FileConfig, C.FileName, C.Verdict.AcceptedUnsafe);
   ApplySettings(AEngine, Settings);
+  C.Capture.PathRoot := Settings.DiagnosticPathRoot;
   { the limits by the command line, the file's config, then the root config; a file has 30 s by default }
   AEngine.TimeoutMs := DEFAULT_TIMEOUT_MS;
   ApplyLimits(AEngine, Settings);

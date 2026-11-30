@@ -345,6 +345,7 @@ begin
       end;
       Settings := ResolveFileSettings(EngineOptions, FileConfig, FileName, Verdict.AcceptedUnsafe);
       ApplySettings(Engine, Settings);
+      Capture.PathRoot := Settings.DiagnosticPathRoot;
       ApplyLimits(Engine, Settings);
       Err := '';
       if FShowProgress then

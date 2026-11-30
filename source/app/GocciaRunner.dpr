@@ -48,6 +48,7 @@ uses
   Goccia.Coverage,
   Goccia.Coverage.Report,
   Goccia.EngineFault,
+  Goccia.DiagnosticPaths,
   Goccia.Error,
   Goccia.Error.Suggestions,
   Goccia.FileExtensions,
@@ -765,6 +766,8 @@ begin
   Result.Message := ToWellFormedUTF16(AResult.ErrorText);
   if AResult.ErrorFile <> '' then
     Result.FileName := UTF8Encode(AResult.ErrorFile);
+  { under --hide-paths the file is named as a diagnostic names it (Goccia.DiagnosticPaths) }
+  Result.FileName := HiddenDiagnosticPath(Result.FileName, UTF8Encode(AEngine.DiagnosticPathRoot));
   Result.Line := AResult.ErrorLine;
   Result.Column := AResult.ErrorColumn;
 end;
@@ -1138,6 +1141,7 @@ begin
       end;
       Settings := ResolveFileSettings(EngineOptions, FileConfig, AFileName, Verdict.AcceptedUnsafe);
       ApplySettings(Engine, Settings);
+      Capture.PathRoot := Settings.DiagnosticPathRoot;
       { the engine's own limits, its frame bound included, unless one is given }
       ApplyLimits(Engine, Settings);
       { a refused or unreadable global fails the file before it runs, as the old engine's RuntimeError }
@@ -1194,10 +1198,10 @@ begin
         { an error without a location of its own (a refused import's PermissionDenied) keeps its name }
         else if HostError.ErrorIsError and (HostError.ErrorName <> '') then
           WriteLn(FormatErrorWithSourceContext(ToWellFormedUTF16(HostError.ErrorName), ToWellFormedUTF16(HostError.ErrorText),
-            AFileName, 0, 0, ASource, IsColorTerminal, ''))
+            HiddenDiagnosticPath(AFileName, Settings.DiagnosticPathRoot), 0, 0, ASource, IsColorTerminal, ''))
         else
-          WriteLn(FormatErrorWithSourceContext('RuntimeError', GlobalsError, AFileName, 0, 0,
-            ASource, IsColorTerminal, ''));
+          WriteLn(FormatErrorWithSourceContext('RuntimeError', GlobalsError,
+            HiddenDiagnosticPath(AFileName, Settings.DiagnosticPathRoot), 0, 0, ASource, IsColorTerminal, ''));
         ExitCode := 1;
         Exit;
       end;
@@ -1211,7 +1215,7 @@ begin
       if IsJsonOutput then
       begin
         Report := Default(TGocciaFileReport);
-        Report.FileName := AFileName;
+        Report.FileName := HiddenDiagnosticPath(AFileName, Settings.DiagnosticPathRoot);
         Report.Ok := RunResult.Ok;
         Report.OutputText := Capture.OutputText;
         Report.StdoutText := Capture.StdoutText;
@@ -1404,12 +1408,17 @@ var
   Report: TGocciaFileReport;
 begin
   Report := Default(TGocciaFileReport);
-  Report.FileName := AFileName;
+  { a setup failure comes before a file's own config is read: --hide-paths from the command line or the root
+    config names it }
+  if EngineOptions.HidePaths.Present then
+    Report.FileName := HiddenDiagnosticPath(AFileName, EngineOptions.DiagnosticPathRoot)
+  else
+    Report.FileName := AFileName;
   Report.Ok := False;
   Report.ErrorInfo := DefaultCLIJSONErrorInfo;
   Report.ErrorInfo.ErrorType := AErrorType;
   Report.ErrorInfo.Message := AMessage;
-  Report.ErrorInfo.FileName := AFileName;
+  Report.ErrorInfo.FileName := Report.FileName;
   Report.Timing.TotalTimeNanoseconds := GetNanoseconds - AStart;
   Report.Timing.ExecuteTimeNanoseconds := Report.Timing.TotalTimeNanoseconds;
   { one after another, the reports are appended }
@@ -1665,6 +1674,8 @@ begin
   Verdict := FileConfigVerdict('');
   ApplySettings(ARun.Engine, ResolveFileSettings(EngineOptions, EmptyConfig, ARun.EntryPath,
     Verdict.AcceptedUnsafe));
+  { the sandbox's paths are virtual, the guest's own namespace: --hide-paths has nothing to hide }
+  ARun.Engine.DiagnosticPathRoot := '';
   ARun.Engine.ConfigJson := HostConfigJson(EngineOptions, EmptyConfig);
   { --prefer-bytecode: the sandbox's imports take .gbc companions in its virtual filesystem too }
   if Assigned(ARun.Engine.Resolver) then

@@ -161,7 +161,7 @@ Each file runs on an engine of its own, freed when the file is done. For a run o
 | `error.message` | `string` | Error message text |
 | `error.line` | `number \| null` | Source line number (1-based), or `null` if unavailable. For a parse error, where parsing failed. For a thrown error, where the engine recorded the error was created, the location the human-readable `-->` line shows. A thrown value that is not an engine-created error has no location |
 | `error.column` | `number \| null` | Source column number (1-based), or `null` if unavailable, as for `error.line` |
-| `error.fileName` | `string \| null` | Source file path, or `null` if unavailable. For a thrown error with a recorded location, the file that location is in, which can be a module the input imported |
+| `error.fileName` | `string \| null` | Source file path, or `null` if unavailable. For a thrown error with a recorded location, the file that location is in, which can be a module the input imported. Under `--hide-paths`, relative to the root or `<external>/<name>` ([Errors — Hidden paths](errors.md#hidden-paths)) |
 | `timing` | `object` | Cumulative phase-level timings in nanoseconds (`*_ns`). The engine lexes, parses and compiles in one step, so `compile_ns` includes lexing and parsing and `lex_ns` and `parse_ns` are 0; a failed run reports its whole time as `exec_ns` |
 | `memory` | `object \| null` | GC and application heap measurements for the run |
 | `memory.gc.liveBytes` | `number` | GC-managed bytes live at the measurement endpoint. This is the report equivalent of `Goccia.gc.bytesAllocated` |
@@ -172,7 +172,7 @@ Each file runs on an engine of its own, freed when the file is done. For a run o
 | `memory.heap.deltaFreeBytes` | `number` | Change in FreePascal memory-manager free space. Negative values are valid and mean the process heap had less reusable free space at the end |
 | `workers` | `object` | Worker logistics: used worker count, available worker count, and whether the run was parallel |
 | `files` | `object[]` | Per-input results. Single-file runs use the same structure with one element |
-| `files[].fileName` | `string` | Input file path or `<stdin>` |
+| `files[].fileName` | `string` | Input file path or `<stdin>`; under `--hide-paths`, shown as `error.fileName` is |
 | `files[].result` | any | The script completion value for that input. Serializes as `null` for both errors and JavaScript `undefined`; use `files[].ok` and `files[].error` to distinguish those cases. |
 
 ### Compact JSON Output

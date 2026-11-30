@@ -662,7 +662,7 @@ implementation
 
 uses
   {$IFDEF LINUX}Syscall, {$ENDIF}Classes, NumericText, NativeStackBounds, Goccia.Coverage, Goccia.Error.Messages,
-  Goccia.Error.Suggestions, Goccia.NativeLimits, Goccia.ThreadCleanupRegistry, Goccia.EngineFault;
+  Goccia.Error.Suggestions, Goccia.NativeLimits, Goccia.ThreadCleanupRegistry, Goccia.EngineFault, Goccia.DiagnosticPaths;
 
 { FPC 3.3.1 writes a call of a procedural threadvar as a direct call of the variable in its GNU assembler output
   (`call U_$...`, for the AFL build, -Aas): called through a local copy, it is called through a register }
@@ -3119,7 +3119,7 @@ begin
 end;
 
 procedure AttachStack(E: TValue);
-var V: TValue; Name, Msg, Text, Src: UnicodeString; Line, Column: Integer;
+var V: TValue; Name, Msg, Text, Src, Frames: UnicodeString; Line, Column: Integer; Hidden: Boolean;
 begin
   if not IsObject(E) then Exit;
   if not ProfileStackTraces then
@@ -3142,14 +3142,19 @@ begin
   Msg := '';
   if DataPropertyOf(ObjOf(E), AtomMessage, V) and IsString(V) then Msg := StrToUnicode(StrOf(V));
   if Msg = '' then Text := Name else if Name = '' then Text := Msg else Text := Name + ': ' + Msg;
-  Text := Text + StackFramesText;
+  Frames := StackFramesText;
+  { under hidden paths (Goccia.DiagnosticPaths) the script's stack shows each frame's file as a diagnostic does }
+  Hidden := StackPathRoot <> '';
   PushRoot(E);
+  if Hidden then PushRoot(StrFromUnicode(Text + StackTextForDisplay(Frames, 0)));
+  Text := Text + Frames;
   PushRoot(StrFromUnicode(Text));
-  DefineOwn(RootAt(TempTop - 2), AtomStack, RootAt(TempTop - 1), pfHidden);
-  { the provenance a host reads (ErrorStackProvenance): the stack as made, which the script cannot rewrite }
-  ObjOf(RootAt(TempTop - 2))^.Aux2 := RootAt(TempTop - 1);
-  WriteBarrier(PCell(ObjOf(RootAt(TempTop - 2))), RootAt(TempTop - 1));
-  PopRoots(2);
+  DefineOwn(RootAt(TempTop - 2 - Ord(Hidden)), AtomStack, RootAt(TempTop - 1 - Ord(Hidden)), pfHidden);
+  { the provenance a host reads (ErrorStackProvenance): the stack as made, its files by the names they were compiled
+    under, which the script cannot rewrite }
+  ObjOf(RootAt(TempTop - 2 - Ord(Hidden)))^.Aux2 := RootAt(TempTop - 1);
+  WriteBarrier(PCell(ObjOf(RootAt(TempTop - 2 - Ord(Hidden)))), RootAt(TempTop - 1));
+  PopRoots(2 + Ord(Hidden));
 end;
 
 { Aux2 is undefined, a stack string, or [stack, source, line, column]. Its values
@@ -3178,7 +3183,14 @@ begin
   Base := TempTop;
   PushRoot(E);
   PushRoot(StrFromUnicode(Text));
-  if ExposeToGuest then DefineOwn(RootAt(Base), AtomStack, RootAt(Base + 1), pfHidden);
+  { under hidden paths the script's stack shows each frame's file as a diagnostic does; the provenance keeps them }
+  if ExposeToGuest and (StackPathRoot <> '') then
+  begin
+    PushRoot(StrFromUnicode(StackTextForDisplay(Text, 1)));
+    DefineOwn(RootAt(Base), AtomStack, RootAt(Base + 2), pfHidden);
+    PopRoots(1);
+  end
+  else if ExposeToGuest then DefineOwn(RootAt(Base), AtomStack, RootAt(Base + 1), pfHidden);
   if ObjOf(RootAt(Base))^.OKind = okError then
   begin
     Provenance := RootAt(Base + 1);

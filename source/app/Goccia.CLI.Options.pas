@@ -85,6 +85,8 @@ type
     FUnsafeFunctionConstructor: TFlagOption;
     FUnsafeShadowRealm: TFlagOption;
     FDeterministic: TFlagOption;
+    FHidePaths: TFlagOption;
+    FDiagnosticPathRoot: string;
     FWarningUnsupportedFeatures: TFlagOption;
     FStrictTypes: TFlagOption;
     FExperimentalAST: TFlagOption;
@@ -116,6 +118,12 @@ type
     property UnsafeFunctionConstructor: TFlagOption read FUnsafeFunctionConstructor;
     property UnsafeShadowRealm: TFlagOption read FUnsafeShadowRealm;
     property Deterministic: TFlagOption read FDeterministic;
+    property HidePaths: TFlagOption read FHidePaths;
+    { the directory --hide-paths shows files relative to: the root config's,
+      or the working directory without one (Goccia.CLI.Application sets it
+      once the root config is read) }
+    property DiagnosticPathRoot: string read FDiagnosticPathRoot
+      write FDiagnosticPathRoot;
     property WarningUnsupportedFeatures: TFlagOption read FWarningUnsupportedFeatures;
     property StrictTypes: TFlagOption read FStrictTypes;
     property ExperimentalAST: TFlagOption read FExperimentalAST;
@@ -261,7 +269,7 @@ uses
   CLI.Parser;
 
 const
-  ENGINE_FIXED_OPTION_COUNT = 18;
+  ENGINE_FIXED_OPTION_COUNT = 19;
   PERMISSIONS_GROUP = 'Permissions';
   LIMITS_GROUP = 'Limits';
   PERMISSIONS_CONFIG_HINT =
@@ -801,6 +809,10 @@ begin
   FUnsafeShadowRealm.RequiresTrust := True;
   FDeterministic := TFlagOption.Create('deterministic',
     'Use fixed script-visible time, UTC, and seeded randomness', 'Engine');
+  FHidePaths := TFlagOption.Create('hide-paths',
+    'Show files in stack traces and error locations relative to the ' +
+    'config''s directory (or the working directory), and files outside it ' +
+    'as <external>/<name>', 'Engine');
   FWarningUnsupportedFeatures := TFlagOption.Create(
     'warning-unsupported-features',
     'Warn and recover for unsupported/default-disabled syntax instead of failing parsing',
@@ -839,6 +851,7 @@ begin
   FUnsafeFunctionConstructor.Free;
   FUnsafeShadowRealm.Free;
   FDeterministic.Free;
+  FHidePaths.Free;
   FWarningUnsupportedFeatures.Free;
   FStrictTypes.Free;
   FExperimentalAST.Free;
@@ -891,6 +904,8 @@ begin
   Trailing[Index] := FUnsafeShadowRealm;
   Inc(Index);
   Trailing[Index] := FDeterministic;
+  Inc(Index);
+  Trailing[Index] := FHidePaths;
   Inc(Index);
   Trailing[Index] := FWarningUnsupportedFeatures;
   Inc(Index);
