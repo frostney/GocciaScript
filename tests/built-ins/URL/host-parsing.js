@@ -209,6 +209,7 @@ describe("URL constructor host parsing", () => {
     test("a domain mixing Punycode and Unicode labels validates the Punycode", () => {
       expect(new URL("http://xn--zca.\u00df/").host).toBe("xn--zca.xn--zca");
       throwsTypeError("http://xn--a.\u00df/");
+      throwsTypeError("http://xn---9ca.\u00e9/");
     });
 
     test("a domain that IDNA refuses is refused", () => {

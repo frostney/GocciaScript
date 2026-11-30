@@ -47,9 +47,18 @@ function parseArguments() {
   };
 }
 
-async function download(version, name) {
-  const url = `https://www.unicode.org/Public/${version}/${name}`;
-  console.log(`Downloading ${name}...`);
+// Unicode publishes the IDNA files of 17.0.0 and later beside the UCD
+// (Public/17.0.0/idna/), and earlier ones apart (Public/idna/16.0.0/).
+function idnaTablePath(version) {
+  const major = parseInt(version.split(".")[0], 10);
+  return major >= 17
+    ? `${version}/idna/IdnaMappingTable.txt`
+    : `idna/${version}/IdnaMappingTable.txt`;
+}
+
+async function download(path) {
+  const url = `https://www.unicode.org/Public/${path}`;
+  console.log(`Downloading ${path}...`);
   return downloadText(url);
 }
 
@@ -269,10 +278,10 @@ async function main() {
   const { unicodeVersion, outputFile } = parseArguments();
   const [mappingTable, bidiClass, joiningType, generalCategory] =
     await Promise.all([
-      download(unicodeVersion, "idna/IdnaMappingTable.txt"),
-      download(unicodeVersion, "ucd/extracted/DerivedBidiClass.txt"),
-      download(unicodeVersion, "ucd/extracted/DerivedJoiningType.txt"),
-      download(unicodeVersion, "ucd/extracted/DerivedGeneralCategory.txt"),
+      download(idnaTablePath(unicodeVersion)),
+      download(`${unicodeVersion}/ucd/extracted/DerivedBidiClass.txt`),
+      download(`${unicodeVersion}/ucd/extracted/DerivedJoiningType.txt`),
+      download(`${unicodeVersion}/ucd/extracted/DerivedGeneralCategory.txt`),
     ]);
   const table = parseMappingTable(mappingTable);
   const properties = buildPropertyRanges(

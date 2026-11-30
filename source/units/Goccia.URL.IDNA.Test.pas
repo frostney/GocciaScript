@@ -120,6 +120,10 @@ begin
   Expect<string>(Decoded('9')).ToBe('(failure)');
   // "8b9b" decodes to U+D81A, which is no scalar value.
   Expect<string>(Decoded('8b9b')).ToBe('(failure)');
+  // A delimiter with no basic code points before it is read as a digit.
+  Expect<string>(Decoded('-9ca')).ToBe('(failure)');
+  Expect<string>(Decoded('9ca')).ToBe('00E9');
+  Expect<string>(Decoded('a-9ca')).ToBe('0061 00B4');
 end;
 
 procedure TIDNATests.TestDomainToASCII;

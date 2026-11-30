@@ -341,8 +341,10 @@ begin
   for J := 1 to Length(AInput) do
     if Ord(AInput[J]) >= $80 then
       Exit;
+  // RFC 3492 §6.2: the last delimiter ends the basic code points only when
+  // some precede it; a leading one is read as a digit, and is not one.
   BasicEnd := 0;
-  for J := Length(AInput) downto 1 do
+  for J := Length(AInput) downto 2 do
     if AInput[J] = '-' then
     begin
       BasicEnd := J;
@@ -617,14 +619,18 @@ begin
 
   // Step 2, Normalize to NFC; step 3, Break into labels at U+002E.
   Domain := ToCodePoints(NormalizeUnicode(Mapped.ToString, unfNFC));
-  SetLength(Labels, 0);
+  Count := 1;
+  for I := 0 to High(Domain) do
+    if Domain[I] = Ord('.') then
+      Inc(Count);
+  SetLength(Labels, Count);
+  Count := 0;
   Start := 0;
   for I := 0 to Length(Domain) do
     if (I = Length(Domain)) or (Domain[I] = Ord('.')) then
     begin
-      Count := Length(Labels);
-      SetLength(Labels, Count + 1);
       Labels[Count] := Copy(Domain, Start, I - Start);
+      Inc(Count);
       Start := I + 1;
     end;
 

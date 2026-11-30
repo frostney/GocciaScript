@@ -66,16 +66,16 @@ var
   Input, Expected, Acutes, Graves: string;
   I: Integer;
 begin
-  // 20 pairs of U+0301 (class 230) and U+0316 (class 220), past the length
-  // ordered in place: every U+0316 moves before every U+0301, each kind
-  // keeping its order, and a starter ends the run.
+  // 20 pairs of a class 230 mark, U+0300 and U+0301 in turn, and U+0316
+  // (class 220), past the length ordered in place: every U+0316 moves before
+  // the class 230 marks, which keep their order, and a starter ends the run.
   Input := 'a';
   Acutes := '';
   Graves := '';
   for I := 1 to 20 do
   begin
-    Input := Input + WideChar($0301) + WideChar($0316);
-    Acutes := Acutes + WideChar($0301);
+    Input := Input + WideChar($0300 + (I mod 2)) + WideChar($0316);
+    Acutes := Acutes + WideChar($0300 + (I mod 2));
     Graves := Graves + WideChar($0316);
   end;
   Expected := 'a' + Graves + Acutes + 'b' + WideChar($0316) + WideChar($0301);
