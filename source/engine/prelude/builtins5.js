@@ -27,6 +27,7 @@
   var StringPrototypeCharCodeAt = uncurryThis(String.prototype.charCodeAt), StringPrototypeCharAt = uncurryThis(String.prototype.charAt);
   var BigIntPrototypeToString = uncurryThis(BigInt.prototype.toString), ArrayPrototypeShift = uncurryThis(Array.prototype.shift);
   var MapCtor = Map, MP = Map.prototype, mapHas = MP.has, mapGet = MP.get, mapSet = MP.set;
+  var MapPrototypeGet = uncurryThis(mapGet), MapPrototypeSet = uncurryThis(mapSet);
 
   function def(o, k, v) { defineProperty(o, k, { __proto__: null, value: v, writable: true, enumerable: false, configurable: true }); }
   // an Object: typeof says "object" or "function", or "undefined" for an [[IsHTMLDDA]] object (B.3.6)
@@ -120,7 +121,8 @@
     if (!isCallable(callback)) throw new TypeErr("groupBy: the callback is not a function");
     // index: each key's place in keys and groups. A Map compares keys by SameValueZero, which here is the spec's
     // SameValue: Object.groupBy's keys are property keys, and Map.groupBy turns -0 into +0 first (NaN finds NaN in
-    // both). A search of keys for every value made a call over n values with g groups O(n * g).
+    // both). A search of keys for every value made a call over n values with g groups O(n * g); through the Map it
+    // is linear, except for Map.groupBy's BigInt keys, which the Map still keeps in one hash bucket.
     var keys = newList(), groups = newList(), index = new MapCtor();
     var m = getMethod(items, SymIterator);
     if (m === undefined) throw new TypeErr("groupBy: items is not iterable");
@@ -140,11 +142,11 @@
         closeQuiet(it);
         throw e;
       }
-      var found = apply(mapGet, index, [key]);
+      var found = MapPrototypeGet(index, key);
       if (found === undefined) {
         var g0 = newList();
         g0[0] = value;
-        apply(mapSet, index, [key, keys.length]);
+        MapPrototypeSet(index, key, keys.length);
         keys[keys.length] = key;
         groups[groups.length] = g0;
       } else { var g = groups[found]; g[g.length] = value; }
