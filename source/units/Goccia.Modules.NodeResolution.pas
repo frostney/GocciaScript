@@ -1413,7 +1413,7 @@ begin
   Extension := LowerCase(ExtractFileExt(AResolvedPath));
   if (Extension = EXT_MJS) or (Extension = EXT_MTS) then
     Exit(False);
-  if Extension = EXT_CJS then
+  if IsCommonJSFileName(AResolvedPath) then
     Exit(True);
   { An explicit `"type": "module"` is the author's declaration and outranks any
     heuristic; only a package that declares nothing (or declares commonjs) is

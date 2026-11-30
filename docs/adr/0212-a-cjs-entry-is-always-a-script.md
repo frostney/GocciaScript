@@ -63,3 +63,5 @@ ADR 0140 lets `--source-type=script` do. That keeps code Node.js rejects running
   `Goccia.FileExtensions`), so only a `.cjs` file named on the command line is an entry.
 - `scripts/test-cli.ts` checks the rule in each host, against `--source-type=module`, `--source-type=script` and a
   config's `"source-type": "module"`.
+
+**Refined by [ADR 0223](0223-an-imported-cjs-file-is-refused-as-commonjs.md):** a `.cjs` file imported as module code is refused as CommonJS, so a relative or absolute import no longer loads one as a module.

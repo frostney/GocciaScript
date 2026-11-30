@@ -1,4 +1,4 @@
-# Hidden paths show a diagnostic's file relative to the config's directory, and any other as <external>/<name>
+# Hidden paths show a diagnostic's file relative to the config's directory, and any other as `<external>/<name>`
 
 **Date:** 2026-11-30
 **Area:** `errors`, `cli`, `modules`

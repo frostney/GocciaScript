@@ -27,6 +27,13 @@ const
   COMMONJS_MODULE_MESSAGE_FORMAT =
     'Package "%s" resolved to a CommonJS file (%s); GocciaScript loads only ES modules';
 
+  { An imported .cjs file outside a package, named by a relative, absolute or
+    aliased specifier or reached through an import map. `.cjs` names CommonJS
+    whatever the file holds (ADR 0223), so it is refused before it is read.
+    The message names the specifier only (ADR 0108). }
+  COMMONJS_FILE_MESSAGE_FORMAT =
+    'Module "%s" is a CommonJS file; GocciaScript loads only ES modules';
+
 type
   TModuleResolverExtensionArray = array of string;
 
@@ -156,7 +163,13 @@ type
   public
     constructor CreateCommonJS(const APackageName, APackageRelativePath,
       AResolvedCandidatePath: string);
+    constructor CreateCommonJSFile(const AModulePath,
+      AResolvedCandidatePath: string);
   end;
+
+{ The refusal of an import that resolved to a .cjs file outside a package,
+  naming AModulePath as the import wrote it (ADR 0223). }
+function CommonJSFileMessage(const AModulePath: string): string;
 
 implementation
 
@@ -273,6 +286,18 @@ constructor EModuleIsCommonJS.CreateCommonJS(const APackageName,
 begin
   inherited CreateWithCandidate(Format(COMMONJS_MODULE_MESSAGE_FORMAT,
     [APackageName, APackageRelativePath]), AResolvedCandidatePath);
+end;
+
+constructor EModuleIsCommonJS.CreateCommonJSFile(const AModulePath,
+  AResolvedCandidatePath: string);
+begin
+  inherited CreateWithCandidate(CommonJSFileMessage(AModulePath),
+    AResolvedCandidatePath);
+end;
+
+function CommonJSFileMessage(const AModulePath: string): string;
+begin
+  Result := Format(COMMONJS_FILE_MESSAGE_FORMAT, [AModulePath]);
 end;
 
 constructor TModuleResolver.Create(const ABaseDirectory: string);

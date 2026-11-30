@@ -183,6 +183,9 @@ function ArtifactModulePath(const GbcPath, SourcePath: UnicodeString): UnicodeSt
 { whether the request being resolved now is only a source phase import's (import source x): its module's source
   text is what it needs, so a resolver takes no bytecode companion for it }
 function ResolvingSourcePhase: Boolean;
+{ whether the request being resolved now names an import type (a with clause's type): a typed import loads the file as
+  bytes, text or data, never as module code, so a .cjs file is refused only to an untyped one (ADR 0223) }
+function ResolvingTypedImport: Boolean;
 { an entry module given as bytecode (a .gbc entry): Bytes load as the module keyed Path (its ArtifactModulePath)
   when RunModuleFile runs it; '' clears it }
 procedure SetProvidedArtifact(const Path, GbcPath: UnicodeString; const Bytes: RawByteString);
@@ -199,7 +202,8 @@ implementation
 uses
   SysUtils, Classes, Generics.Collections, FileUtils, Goccia.Error.Messages, Goccia.Error.Suggestions, Goccia.VM,
   Goccia.Weak,
-  Goccia.Compiler, Goccia.Eval, Goccia.FileExtensions, Goccia.Promise, Goccia.ThreadCleanupRegistry, TextEncoding, Goccia.EngineFault;
+  Goccia.Compiler, Goccia.Eval, Goccia.FileExtensions, Goccia.ModuleResolver, Goccia.Promise,
+  Goccia.ThreadCleanupRegistry, TextEncoding, Goccia.EngineFault;
 
 
 const
@@ -605,6 +609,10 @@ begin
   Result.RealPath := HostRealFilePath(Path);
 end;
 
+threadvar
+  { ResolvingTypedImport: ResolveRequest sets it while it resolves a request with an import type }
+  TypedImportRequest: Boolean;
+
 { a resolution failure travels as its key: #0 and the message (LoadModule throws it) }
 function ResolvePath(const Spec, Referrer: UnicodeString): TModuleAddress;
 var Base: UnicodeString;
@@ -623,10 +631,19 @@ begin
     Result.VirtualKey := True;
     Exit;
   end;
-  if IsAbsoluteFilePath(Spec) then Exit(HostFileAddress(UnicodeString(ExpandFileName(string(Spec)))));
-  if (Referrer = '') or (Referrer[1] = '<') then Base := UnicodeString(GetCurrentDir) + '/'
-  else Base := UnicodeString(ExtractFilePath(ExpandFileName(string(Referrer))));
-  Result := HostFileAddress(UnicodeString(ExpandFileName(string(Base + Spec))));
+  if IsAbsoluteFilePath(Spec) then Result := HostFileAddress(UnicodeString(ExpandFileName(string(Spec))))
+  else
+  begin
+    if (Referrer = '') or (Referrer[1] = '<') then Base := UnicodeString(GetCurrentDir) + '/'
+    else Base := UnicodeString(ExtractFilePath(ExpandFileName(string(Referrer))));
+    Result := HostFileAddress(UnicodeString(ExpandFileName(string(Base + Spec))));
+  end;
+  { a .cjs file is CommonJS, which no import loads as module code, judged by the file it is (ADR 0223); the host's
+    resolver refuses it too }
+  if (Referrer <> '') and not TypedImportRequest and
+     (((Result.RealPath <> '') and IsCommonJSFileName(UTF8Encode(Result.RealPath))) or
+      ((Result.RealPath = '') and IsCommonJSFileName(UTF8Encode(Result.Path)))) then
+    Result.Path := #0 + UTF8Decode(CommonJSFileMessage(UTF8Encode(Spec)));
 end;
 
 function ResolveModuleSpecifier(const Spec, Referrer: UnicodeString): UnicodeString;
@@ -786,7 +803,12 @@ begin
   end;
   P := Pos(#1, Req);
   if P = 0 then Exit(ResolvePath(Req, Referrer));
-  Result := ResolvePath(Copy(Req, 1, P - 1), Referrer);
+  TypedImportRequest := True;
+  try
+    Result := ResolvePath(Copy(Req, 1, P - 1), Referrer);
+  finally
+    TypedImportRequest := False;
+  end;
   Result.ModuleType := Copy(Req, P + 1, MaxInt);
 end;
 
@@ -994,6 +1016,11 @@ end;
 function ResolvingSourcePhase: Boolean;
 begin
   Result := SourcePhaseRequest;
+end;
+
+function ResolvingTypedImport: Boolean;
+begin
+  Result := TypedImportRequest;
 end;
 
 { request Req of M is evaluated (an eager or deferred import, a re-export), not only a source phase import }

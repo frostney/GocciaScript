@@ -3,7 +3,7 @@
  * test-cli.ts
  *
  * Common CLI options tested across all apps: stdin smoke, --help, --allow-ffi,
- * --compat-asi, --source-type, .mjs source-type inference, .cjs Script entries, --compat-var, --compat-loose-equality, --compat-non-strict-mode,
+ * --compat-asi, --source-type, .mjs source-type inference, .cjs Script entries, imported .cjs refusals, --compat-var, --compat-loose-equality, --compat-non-strict-mode,
  * --compat-for-in-loop, --compat-while-loops, --compat-annex-b, --warning-unsupported-features,
  * --timeout, --max-instructions, --max-memory, --max-stack, --log,
  * example scripts.
@@ -1789,6 +1789,91 @@ console.log("A .cjs entry is always a Script (Runner, TestRunner, BenchmarkRunne
 
     expectFailure("sandbox: an export declaration in a .cjs entry",
       run(RUNNER, ["--copy", `${tmp}=/`, "--entry=/export.cjs"]), exportRefused);
+  } finally {
+    clean(tmp);
+  }
+}
+
+// -- An imported .cjs file is refused as CommonJS (#2414) -----------------------
+
+// .cjs names CommonJS whatever the file holds, and GocciaScript loads no
+// CommonJS. An import of one fails to resolve, with the specifier in the
+// message, in every host and through every specifier kind; the file never runs.
+console.log("An imported .cjs file is refused as CommonJS (Runner, TestRunner, bytecode, LoaderBare, sandbox)...");
+{
+  const tmp = mkdtemp("goccia-cjs-import-");
+  try {
+    const files: Record<string, string> = {
+      "lib.cjs": 'console.log("lib.cjs ran");\nexport const v = 1;\n',
+      "plain.cjs": 'console.log("plain.cjs ran");\n',
+      "relative.mjs": 'import { v } from "./lib.cjs";\nconsole.log(v);\n',
+      "side-effect.mjs": 'import "./plain.cjs";\nconsole.log("after");\n',
+      "aliased.mjs": 'import { v } from "legacy";\nconsole.log(v);\n',
+      "dynamic.mjs": 'import("./lib.cjs").catch((e) => console.log(e.message));\n',
+      "imports.json": '{ "imports": { "legacy": "./lib.cjs" } }\n',
+      "lib.test.js": 'import { v } from "./lib.cjs";\ntest("never runs", () => { expect(v).toBe(1); });\n',
+    };
+    for (const [name, source] of Object.entries(files)) writeFileSync(join(tmp, name), source);
+    writeFileSync(join(tmp, "absolute.mjs"), `import { v } from ${JSON.stringify(join(tmp, "lib.cjs"))};\nconsole.log(v);\n`);
+
+    const run = (binary: string, args: string[]) => {
+      const proc = Bun.spawnSync([resolve(binary), ...args], { cwd: tmp, stdout: "pipe", stderr: "pipe" });
+      return {
+        exitCode: proc.exitCode,
+        stdout: normalizeLineEndings(proc.stdout.toString()),
+        output: normalizeLineEndings(proc.stdout.toString() + proc.stderr.toString()),
+      };
+    };
+    const refusal = (specifier: string) => `Module "${specifier}" is a CommonJS file; GocciaScript loads only ES modules`;
+    const expectRefused = (label: string, result: ReturnType<typeof run>, ...texts: string[]) => {
+      if (result.exitCode === 0 || !texts.every((text) => result.output.includes(text)) ||
+          result.output.includes(" ran") || result.output.includes("SyntaxError"))
+        throw new Error(`${label}: expected a refusal mentioning ${JSON.stringify(texts)} and no run of the file, ` +
+          `got exit ${result.exitCode}: ${result.output}`);
+    };
+
+    // the host line names the file the specifier resolved to
+    expectRefused("a relative import", run(RUNNER, ["relative.mjs"]), refusal("./lib.cjs"), "Resolved to: ");
+    expectRefused("a side-effect import of a plain script", run(RUNNER, ["side-effect.mjs"]), refusal("./plain.cjs"));
+    expectRefused("an absolute import", run(RUNNER, ["absolute.mjs"]), refusal(join(tmp, "lib.cjs")));
+    expectRefused("an --alias to a .cjs file", run(RUNNER, ["aliased.mjs", "--alias", "legacy=./lib.cjs"]),
+      refusal("legacy"));
+    expectRefused("an import map entry to a .cjs file", run(RUNNER, ["aliased.mjs", "--import-map=imports.json"]),
+      refusal("legacy"));
+    const dynamic = run(RUNNER, ["dynamic.mjs"]);
+    if (dynamic.exitCode !== 0 || !containsLine(dynamic.stdout, refusal("./lib.cjs")) || dynamic.output.includes(" ran"))
+      throw new Error(`import() of a .cjs file should reject catchably, got exit ${dynamic.exitCode}: ${dynamic.output}`);
+
+    expectRefused("TestRunner: a test file importing a .cjs file", run(TESTRUNNER, ["lib.test.js", "--no-progress"]),
+      refusal("./lib.cjs"));
+    // the bundler compiles one file and leaves its imports to the run, which refuses the .cjs file
+    const bundled = run(BUNDLER, ["relative.mjs", "--output=relative.gbc"]);
+    if (bundled.exitCode !== 0 || !existsSync(join(tmp, "relative.gbc")))
+      throw new Error(`Bundler should compile an entry that imports a .cjs file: ${bundled.output}`);
+    expectRefused("bytecode importing a .cjs file", run(RUNNER, ["relative.gbc"]), refusal("./lib.cjs"));
+    expectRefused("LoaderBare: an entry importing a .cjs file", run(BARE, ["relative.mjs"]), refusal("./lib.cjs"));
+    expectRefused("sandbox: a relative import", run(RUNNER, ["--copy", `${tmp}=/`, "--entry=/relative.mjs"]),
+      refusal("./lib.cjs"));
+
+    // The file decides, not its name: a .js symlink to a .cjs file is refused and a .cjs symlink to an ES module
+    // loads, as Node.js judges the real path. Some filesystems refuse symlinks; skip rather than false-fail there.
+    let linked = false;
+    try {
+      writeFileSync(join(tmp, "real.mjs"), "export const v = 2;\n");
+      symlinkSync(join(tmp, "lib.cjs"), join(tmp, "shim.js"));
+      symlinkSync(join(tmp, "real.mjs"), join(tmp, "alias.cjs"));
+      linked = true;
+    } catch {
+      // symlinks unavailable here
+    }
+    if (linked) {
+      writeFileSync(join(tmp, "shim.mjs"), 'import { v } from "./shim.js";\nconsole.log(v);\n');
+      writeFileSync(join(tmp, "via-alias.mjs"), 'import { v } from "./alias.cjs";\nconsole.log("alias", v);\n');
+      expectRefused("a .js symlink to a .cjs file", run(RUNNER, ["shim.mjs"]), refusal("./shim.js"));
+      const viaAlias = run(RUNNER, ["via-alias.mjs"]);
+      if (viaAlias.exitCode !== 0 || !containsLine(viaAlias.stdout, "alias 2"))
+        throw new Error(`a .cjs symlink to an ES module should load, got exit ${viaAlias.exitCode}: ${viaAlias.output}`);
+    }
   } finally {
     clean(tmp);
   }
