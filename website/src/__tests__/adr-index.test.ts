@@ -8,7 +8,11 @@ import {
   insertAdrIndex,
   remarkAdrIndex,
 } from "@/lib/remark-adr-index";
-import { adrIndexMarkdown, adrTitle } from "../../../scripts/lib/adr-index";
+import {
+  adrIndex,
+  adrIndexMarkdown,
+  adrTitle,
+} from "../../../scripts/lib/adr-index";
 import sourceConfig from "../../source.config";
 
 const REPO_ROOT = resolve(import.meta.dir, "../../..");
@@ -31,6 +35,15 @@ describe("ADR index page", () => {
       throw new Error("source.config.ts sets no MDX options object");
     }
     expect(options.remarkPlugins).toContain(remarkAdrIndex);
+  });
+
+  test("has no raw HTML tag in any ADR title", () => {
+    // A placeholder such as <external> outside a code span is read as an HTML
+    // tag, and the docs build then fails (#2463): write it as `<external>`.
+    const raw = adrIndex(REPO_ROOT).filter((adr) =>
+      /<[A-Za-z][^>]*>/.test(adr.title.replace(/`[^`]*`/g, "")),
+    );
+    expect(raw.map((adr) => adr.fileName)).toEqual([]);
   });
 
   test("titles an ADR by its first heading", () => {
