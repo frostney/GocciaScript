@@ -10,9 +10,7 @@ uses
 
   UnicodeStringList,
 
-  Goccia.AST.Expressions,
   Goccia.AST.Node,
-  Goccia.Constants,
   Goccia.JSX.Transformer,
   Goccia.Lexer,
   Goccia.OriginMap,
@@ -71,11 +69,6 @@ type
   end;
 
   TGocciaSourceTokenArray = array of TGocciaSourceToken;
-
-  TGocciaFunctionBodyParseResult = record
-    IsValid: Boolean;
-    HasUseStrictDirective: Boolean;
-  end;
 
   TGocciaSourcePipelineWarning = record
     Message: string;
@@ -185,17 +178,6 @@ type
     class function ParseModuleSource(const ASource: string;
       const AFileName: string;
       const AOptions: TGocciaSourcePipelineOptions): TGocciaSourcePipelineModuleResult; static;
-    class function ParseFunctionParameters(const AParametersSource,
-      AFileName: string; const AOptions: TGocciaSourcePipelineOptions;
-      const AKind: TGocciaDynamicFunctionKind = dfkNormal): Boolean; static;
-    class function ParseFunctionBodyWrapper(const ABodySource,
-      AFileName: string;
-      const AOptions: TGocciaSourcePipelineOptions;
-      const AKind: TGocciaDynamicFunctionKind = dfkNormal): TGocciaFunctionBodyParseResult; static;
-    class function ParseDynamicFunctionWrapper(const AParametersSource,
-      ABodySource, AFileName: string;
-      const AOptions: TGocciaSourcePipelineOptions;
-      const AKind: TGocciaDynamicFunctionKind = dfkNormal): TGocciaProgram; static;
   end;
 
 implementation
@@ -284,52 +266,6 @@ begin
     (cfForIn in AOptions.Compatibility);
   AParserOptions.WarningUnsupportedFeatures := AOptions.WarningUnsupportedFeatures;
   AParserOptions.RecordTypeRanges := AOptions.RecordTypeRanges;
-end;
-
-procedure ConfigureParser(const AParser: TGocciaParser;
-  const AOptions: TGocciaSourcePipelineOptions);
-var
-  ParserOptions: TGocciaParserOptions;
-begin
-  BuildParserOptionsForSourcePipeline(AOptions, ParserOptions);
-  AParser.ApplyOptions(ParserOptions);
-end;
-
-function HasSingleArrowFunctionProgram(const AProgramNode: TGocciaProgram;
-  out AArrowFunction: TGocciaArrowFunctionExpression): Boolean;
-var
-  ExpressionStatement: TGocciaExpressionStatement;
-begin
-  AArrowFunction := nil;
-  Result := Assigned(AProgramNode) and (AProgramNode.Body.Count = 1) and
-    (AProgramNode.Body[0] is TGocciaExpressionStatement);
-  if not Result then
-    Exit;
-
-  ExpressionStatement := TGocciaExpressionStatement(AProgramNode.Body[0]);
-  Result := ExpressionStatement.Expression is TGocciaArrowFunctionExpression;
-  if Result then
-    AArrowFunction := TGocciaArrowFunctionExpression(
-      ExpressionStatement.Expression);
-end;
-
-function DynamicFunctionWrapperSource(const AParametersSource,
-  ABodySource: string; const AKind: TGocciaDynamicFunctionKind): string;
-var
-  Prefix: string;
-begin
-  case AKind of
-    dfkGenerator:
-      Prefix := 'function*';
-    dfkAsync:
-      Prefix := 'async function';
-    dfkAsyncGenerator:
-      Prefix := 'async function*';
-  else
-    Prefix := 'function';
-  end;
-  Result := '(' + Prefix + ' anonymous(' + AParametersSource + #10 + ') {' +
-    #10 + ABodySource + #10 + '})';
 end;
 
 type
@@ -905,141 +841,6 @@ begin
     end;
   finally
     SourceLines.Free;
-  end;
-end;
-
-class function TGocciaSourcePipeline.ParseFunctionParameters(
-  const AParametersSource, AFileName: string;
-  const AOptions: TGocciaSourcePipelineOptions;
-  const AKind: TGocciaDynamicFunctionKind): Boolean;
-var
-  PipelineResult: TGocciaSourcePipelineResult;
-  Source: TStringList;
-begin
-  Source := CreateECMAScriptSourceLines(
-    DynamicFunctionWrapperSource(AParametersSource, '', AKind));
-  try
-    PipelineResult := Parse(Source, AFileName, AOptions);
-    try
-      Result := Assigned(PipelineResult.ProgramNode) and
-        (PipelineResult.ProgramNode.Body.Count = 1) and
-        (PipelineResult.ProgramNode.Body[0] is TGocciaExpressionStatement) and
-        (TGocciaExpressionStatement(
-          PipelineResult.ProgramNode.Body[0]).Expression is
-          TGocciaFunctionExpression);
-    finally
-      PipelineResult.Free;
-    end;
-  finally
-    Source.Free;
-  end;
-end;
-
-class function TGocciaSourcePipeline.ParseFunctionBodyWrapper(
-  const ABodySource, AFileName: string;
-  const AOptions: TGocciaSourcePipelineOptions;
-  const AKind: TGocciaDynamicFunctionKind): TGocciaFunctionBodyParseResult;
-var
-  ExpressionStatement: TGocciaExpressionStatement;
-  FunctionExpression: TGocciaFunctionExpression;
-  PipelineResult: TGocciaSourcePipelineResult;
-  Source: TStringList;
-begin
-  Result.IsValid := False;
-  Result.HasUseStrictDirective := False;
-  Source := CreateECMAScriptSourceLines(
-    DynamicFunctionWrapperSource('', ABodySource, AKind));
-  try
-    PipelineResult := Parse(Source, AFileName, AOptions);
-    try
-      FunctionExpression := nil;
-      if Assigned(PipelineResult.ProgramNode) and
-         (PipelineResult.ProgramNode.Body.Count = 1) and
-         (PipelineResult.ProgramNode.Body[0] is TGocciaExpressionStatement) then
-      begin
-        ExpressionStatement := TGocciaExpressionStatement(
-          PipelineResult.ProgramNode.Body[0]);
-        if ExpressionStatement.Expression is TGocciaFunctionExpression then
-          FunctionExpression := TGocciaFunctionExpression(
-            ExpressionStatement.Expression);
-      end;
-      Result.IsValid := Assigned(FunctionExpression);
-      if Result.IsValid then
-        Result.HasUseStrictDirective := HasUseStrictDirective(
-          FunctionExpression.Body);
-    finally
-      PipelineResult.Free;
-    end;
-  finally
-    Source.Free;
-  end;
-end;
-
-class function TGocciaSourcePipeline.ParseDynamicFunctionWrapper(
-  const AParametersSource, ABodySource, AFileName: string;
-  const AOptions: TGocciaSourcePipelineOptions;
-  const AKind: TGocciaDynamicFunctionKind): TGocciaProgram;
-var
-  Lexer: TGocciaLexer;
-  Parser: TGocciaParser;
-  Source: string;
-  OriginalSourceLines: TStringList;
-  SourceMap: TGocciaSourceMap;
-  OriginMap: TGocciaOriginMap;
-  JSXTokens: TGocciaJSXTokenArray;
-  OrigLine, OrigCol: Integer;
-begin
-  Source := DynamicFunctionWrapperSource(AParametersSource, ABodySource, AKind);
-
-  OriginalSourceLines := CreateECMAScriptSourceLines(Source);
-  try
-    try
-      Source := ApplyPreprocessors(Source, AFileName, AOptions, SourceMap,
-        OriginMap, JSXTokens);
-    except
-      on E: TGocciaError do
-      begin
-        // A preprocessor error is positioned in the wrapper source, which is
-        // exactly what OriginalSourceLines holds — attach it so the caret
-        // display matches the coordinates the error already carries.
-        E.TranslatePosition(E.Line, E.Column, OriginalSourceLines);
-        raise;
-      end;
-    end;
-    try
-      Lexer := TGocciaLexer.Create(Source, AFileName);
-      Lexer.MeasureScanTime := True;
-      // a dynamic function's source is Script code (ES2026 B.1.1)
-      Lexer.HTMLComments := cfAnnexB in AOptions.Compatibility;
-      try
-        Parser := TGocciaParser.CreateFromLexer(Lexer, AFileName,
-          Lexer.SourceLines);
-        Parser.PreprocessorOriginMap := OriginMap;
-        ConfigureParser(Parser, AOptions);
-        try
-          try
-            Result := Parser.ParseUnchecked;
-          except
-            on E: TGocciaError do
-            begin
-              if Assigned(SourceMap) and
-                 SourceMap.Translate(E.Line, E.Column, OrigLine, OrigCol) then
-                E.TranslatePosition(OrigLine, OrigCol, OriginalSourceLines);
-              raise;
-            end;
-          end;
-        finally
-          Parser.Free;
-        end;
-      finally
-        Lexer.Free;
-      end;
-    finally
-      SourceMap.Free;
-      OriginMap.Free;
-    end;
-  finally
-    OriginalSourceLines.Free;
   end;
 end;
 
