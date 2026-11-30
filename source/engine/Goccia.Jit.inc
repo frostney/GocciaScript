@@ -2754,22 +2754,7 @@ begin
     opGetUpv:
       begin
         { Fr^.Closure's upvalue array (Aux2), its cell B, then the register it is open on or its value }
-        MovRM(jAX, jR12, PtrInt(@PFrame(nil)^.Closure));
-        MovRI(jDX, PTR_MASK);
-        AluRR($21, jAX, jDX, True);
-        MovRM(jAX, jAX, PtrInt(@PObj(nil)^.Aux2));
-        AluRR($21, jAX, jDX, True);
-        MovRM(jAX, jAX, PtrInt(@PValueArray(nil)^.Data) + B * 8);
-        AluRR($21, jAX, jDX, True);
-        MovRM(jCX, jAX, PtrInt(@PUpval(nil)^.StackIndex));
-        AluRR($85, jCX, jCX, True);
-        L1 := JccFwd(ccS);
-        MovRFs(jDX, JitFsVStack);
-        MovRMIdx(jAX, jDX, jCX, 0);
-        L2 := JmpFwd;
-        PatchHere(L1);
-        MovRM(jAX, jAX, PtrInt(@PUpval(nil)^.Value));
-        PatchHere(L2);
+        EmitUpvalRead(B);
         MovMR(jBX, A * 8, jAX);
       end;
     opModGetC:
@@ -2811,23 +2796,7 @@ begin
           (Aux1, a value array), its slot C, then the register the cell is open on or its value; no cell yet, or
           the hole (its TDZ), is the interpreter's ReferenceError }
         MovRM(jAX, jBX, B * 8);
-        AluRR($31, jAX, jR13, True);
-        MovRM(jAX, jAX, PtrInt(@PObj(nil)^.Aux1));
-        AluRR($31, jAX, jR13, True);
-        MovRM(jAX, jAX, PtrInt(@PValueArray(nil)^.Data) + PtrInt(CU) * 8);
-        UntagPtr(jAX, PC);
-        MovRI(jR11, VHole);
-        MovRM(jCX, jAX, PtrInt(@PUpval(nil)^.StackIndex));
-        AluRR($85, jCX, jCX, True);
-        L1 := JccFwd(ccS);
-        MovRFs(jDX, JitFsVStack);
-        MovRMIdx(jAX, jDX, jCX, 0);
-        L2 := JmpFwd;
-        PatchHere(L1);
-        MovRM(jAX, jAX, PtrInt(@PUpval(nil)^.Value));
-        PatchHere(L2);
-        AluRR($39, jAX, jR11, True);
-        JccExit(ccE, PC);
+        EmitModSlotRead(PtrInt(CU), PC, False);
         MovMR(jBX, A * 8, jAX);
       end;
     opSetUpv:
