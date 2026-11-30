@@ -46,3 +46,6 @@ paths to canonicalize and is unchanged.
 - `new URL("./x", import.meta.url)` and `import.meta.resolve("./x")` agree with `import "./x"`.
 - A Script entry reached through a symlink reads its imports from the real directory, so the read capability
   must cover that directory, as it already had to for the same file run as a Module.
+
+**Superseded in part by [ADR 0217](0217-stack-traces-and-diagnostics-name-a-module-by-its-real-path.md):** stack
+traces and diagnostics of an imported module name its real path too; the entry keeps the name it was run under.

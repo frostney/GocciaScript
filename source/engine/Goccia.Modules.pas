@@ -249,6 +249,9 @@ type
     Superseded: Boolean;
     { the source it was compiled from (SourceHash), 0 for none }
     Hash: QWord;
+    { the name its code reports in stack frames and diagnostics (DiagnosticPathOf), set when it is compiled; '' for
+      its address }
+    DiagPath: UnicodeString;
     constructor Create;
     destructor Destroy; override;
   end;
@@ -880,9 +883,10 @@ begin
   M.Info.LocalExports[0].ExportName := 'default';
   M.Info.LocalExports[0].Slot := 0;
   M.Info.SlotCount := 1;
-  Tbl := MkPtr(NewArray(0, 1));
+  Tbl := MkPtr(NewModCells(1));
   SetRoot(M, rTable, Tbl);
-  ArrayPush(ObjOf(GetRoot(M, rTable)), ClosedCell(RootAt(TempTop - 1)));
+  Tbl := ClosedCell(RootAt(TempTop - 1));
+  ValueArrayStore(ModCellsOf(ObjOf(GetRoot(M, rTable))), 0, Tbl);
   PopRoots(1);
   M.Status := msEvaluated;
   Result := True;
@@ -927,12 +931,12 @@ begin
   Base := TempTop;
   PushRoot(Exp);
   try
-    PushRoot(MkPtr(NewArray(0, N)));
+    PushRoot(MkPtr(NewModCells(N)));
     for I := 0 to N - 1 do
     begin
       E := ObjOf(RootAt(Base))^.Elements;
       V := ClosedCell(E^.Data[2 * I + 1]);
-      ArrayPush(ObjOf(RootAt(Base + 1)), V);
+      ValueArrayStore(ModCellsOf(ObjOf(RootAt(Base + 1))), I, V);
     end;
     NewModule := TModRec.Create;
     try
@@ -1070,9 +1074,37 @@ end;
 function LoadModule(const Address: TModuleAddress; var M: TModRec;
   const CompanionSource: UnicodeString = ''): Boolean; forward;
 
+{ the name a module's code reports in stack frames and diagnostics: a host file's real path (ADR 0217), the file
+  its import.meta and relative imports already use, so a module reached through a symlink names its target; the
+  entry the host provided (its source or its bytecode) keeps the name it was run under, and a virtual module or a
+  Script's imports their address. A real path a virtual module's address claims is not taken: the file keeps its own
+  spelling, so a frame never names two modules }
+function DiagnosticPathOf(const Address: TModuleAddress): UnicodeString;
+var IsHostKey: THostModuleKeyHook;
+begin
+  Result := Address.Path;
+  if (Address.RealPath = '') or (Address.RealPath = Address.Path) or Address.VirtualKey or
+     (Address.ScriptOrigin <> '') or (Address.Path = ProvidedPath) or (Address.Path = ProvidedArtifactPath) then Exit;
+  IsHostKey := HostModuleKey;
+  if Assigned(IsHostKey) then
+  begin
+    { the lookup may run the host's code: what is pending stays as it was }
+    PushRoot(Pending);
+    try
+      Pending := VUndefined;
+      if IsHostKey(Address.RealPath) then Exit;
+    finally
+      Pending := RootAt(TempTop - 1);
+      PopRoots(1);
+    end;
+  end;
+  Result := Address.RealPath;
+end;
+
 function DiagnosticSource(M: TModRec): UnicodeString;
 begin
   Result := M.Address.ScriptOrigin;
+  if Result = '' then Result := M.DiagPath;
   if Result = '' then Result := M.Address.Path;
 end;
 
@@ -1151,7 +1183,8 @@ begin
   SetRoot(M, rError, VUndefined);
   Err := Refusal;
   { a refused answer is recorded as the file's error, as a file that fails verification is }
-  if (Refusal = '') and LoadArtifact(PByte(B), Length(B), Address.Path, M.Id + 1, A, Err) then
+  M.DiagPath := DiagnosticPathOf(Address);
+  if (Refusal = '') and LoadArtifact(PByte(B), Length(B), M.DiagPath, M.Id + 1, A, Err) then
   begin
     if A.Info = nil then
     begin
@@ -1279,7 +1312,7 @@ begin
     SetRoot(M, rError, VUndefined);
     M.Info := TModuleInfo.Create;
     M.Info.SlotCount := 0;
-    SetRoot(M, rTable, MkPtr(NewArray(0, 0)));
+    SetRoot(M, rTable, MkPtr(NewModCells(0)));
     M.Status := msEvaluated;
     Exit(True);
   end;
@@ -1320,11 +1353,13 @@ begin
   M.HasModified := FromFile;
   if FromFile then M.Modified := Modified;
   M.Hash := SourceHashOf(Src);
+  M.DiagPath := DiagnosticPathOf(Address);
   Mods.Add(M);
   SetRoot(M, rError, VUndefined);
   ModuleReturnLast := IsCompletionEntry(M);
   try
-    Compiled := ParseAndCompileModule(Src, Path, M.Id + 1, M.Tpl, M.Info, Err, ErrName, Address.ScriptOrigin <> '');
+    Compiled := ParseAndCompileModule(Src, M.DiagPath, M.Id + 1, M.Tpl, M.Info, Err, ErrName,
+      Address.ScriptOrigin <> '');
   finally
     ModuleReturnLast := False;
   end;
@@ -1537,7 +1572,7 @@ begin
   if R.Kind = rkSource then Exit(ClosedCell(ModuleSourceOf(R.Module)));
   if R.Kind = rkNamespace then Exit(ClosedCell(GetNamespace(R.Module)));
   if R.Kind = rkDeferNS then Exit(ClosedCell(GetDeferredNamespace(R.Module)));
-  Result := ObjOf(GetRoot(R.Module, rTable))^.Elements^.Data[R.Slot];
+  Result := ModCellsOf(ObjOf(GetRoot(R.Module, rTable)))^.Data[R.Slot];
 end;
 
 { ---- 16.2.1.5.2 Link ---- }
@@ -1594,7 +1629,7 @@ begin
     { every module's InitializeEnvironment start: its table, then its function run to its first suspension }
     for M in L do
     begin
-      Tbl := MkPtr(NewArray(M.Info.SlotCount, M.Info.SlotCount));
+      Tbl := MkPtr(NewModCells(M.Info.SlotCount));
       SetRoot(M, rTable, Tbl);
       if not MakeScriptClosure(M.Tpl, Clo) then Exit(LinkFail(L));
       PushRoot(Clo);
@@ -1611,7 +1646,7 @@ begin
         if (M.Info.Imports[I].ImportName = ModNamespace) or (M.Info.Imports[I].ImportName = ModDeferNamespace) then
         begin
           Tbl := ClosedCell(VHole);
-          ValueArrayStore(ObjOf(GetRoot(M, rTable))^.Elements, M.Info.Imports[I].Slot, Tbl);
+          ValueArrayStore(ModCellsOf(ObjOf(GetRoot(M, rTable))), M.Info.Imports[I].Slot, Tbl);
         end;
     for M in L do
       for I := 0 to High(M.Info.Imports) do
@@ -1619,7 +1654,7 @@ begin
         begin
           if M.Info.Imports[I].ImportName = ModNamespace then Clo := GetNamespace(DepOf(M, M.Info.Imports[I].Request))
           else Clo := GetDeferredNamespace(DepOf(M, M.Info.Imports[I].Request));
-          U := PUpval(PtrOf(ObjOf(GetRoot(M, rTable))^.Elements^.Data[M.Info.Imports[I].Slot]));
+          U := PUpval(PtrOf(ModCellsOf(ObjOf(GetRoot(M, rTable)))^.Data[M.Info.Imports[I].Slot]));
           U^.Value := Clo;
           WriteBarrier(@U^.Hdr, Clo);
         end;
@@ -1673,7 +1708,7 @@ begin
         end;
         J := M.Info.Imports[I].Slot;
         Tbl := CellOf(R);
-        ValueArrayStore(ObjOf(GetRoot(M, rTable))^.Elements, J, Tbl);
+        ValueArrayStore(ModCellsOf(ObjOf(GetRoot(M, rTable))), J, Tbl);
       end;
     end;
     for M in L do M.Status := msLinked;
@@ -2138,7 +2173,7 @@ begin
   for I := 0 to High(M.Info.Imports) do
     if M.Info.Imports[I].LocalName <> '' then
       if not BindGlobalImport(AtomOf(M.Info.Imports[I].LocalName),
-        ObjOf(GetRoot(M, rTable))^.Elements^.Data[M.Info.Imports[I].Slot]) then Exit(False);
+        ModCellsOf(ObjOf(GetRoot(M, rTable)))^.Data[M.Info.Imports[I].Slot]) then Exit(False);
   Result := True;
 end;
 
@@ -2707,10 +2742,20 @@ begin
 end;
 
 function ModuleSourcePathSince(const Path: UnicodeString; Mark: Integer): UnicodeString;
-var M: TModRec;
+var M, Candidate: TModRec;
 begin
   Result := '';
   M := FindModuleByPath(Path);
+  { a frame names a host file by its real path (DiagnosticPathOf) }
+  if (M = nil) and (Mods <> nil) then
+    for Candidate in Mods do
+      if (Candidate.Address.RealPath = Path) and (Candidate.DiagPath = Path) and
+         (Candidate.Address.ModuleType = '') and (Candidate.Address.ScriptOrigin = '') and
+         (Candidate.Realm = CurRealm) and not Candidate.Superseded then
+      begin
+        M := Candidate;
+        Break;
+      end;
   if (M = nil) or (M.Id < Mark) or M.HostOwned or M.Address.VirtualKey then Exit;
   { Use the stored load path for the frame. The diagnostic spelling may now name a different file. }
   if M.Address.RealPath <> '' then

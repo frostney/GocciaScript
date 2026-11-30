@@ -15,7 +15,8 @@ const
   KIND_TRUSTING_OPS = [opArrPush, opArrHole, opArrSpread, opCallV, opNewV, opSuperCallV, opObjSpread, opCopyDataProps,
     opDefProp, opDefPropC, opDefMethod, opDefMethodC, opDefGetter, opDefSetter, opDefGetterC, opDefSetterC,
     opDefFieldC, opSetProtoLit, opSetFnName, opSetHome, opClassSetup, opClassField, opSuperCallUp,
-    opGetPriv, opSetPriv, opDefPrivField, opAddPriv, opPrivIn, opModGet, opMakeModCell];
+    opGetPriv, opSetPriv, opDefPrivField, opAddPriv, opPrivIn, opModGet, opModGetC, opModGetUC, opModGetU,
+    opMakeModCell];
   { an object literal's inline slots (the compiler asks for at most 60) }
   MAX_NEWOBJ_HINT = 64;
   { a handler PC is packed with its kind into an int32 at a suspension (PC or Kind shl 28) }
@@ -314,6 +315,10 @@ begin
         end;
       opSetProtoLit: begin Reg(A); Reg(B); end;
       opMakeModCell, opModGet: begin Reg(A); Reg(B); end;
+      { C: the slot below 4096, then the cache register (opModGetC) or the table's upvalue (opModGetUC) }
+      opModGetC: begin Reg(A); Reg(B); Reg(C shr 12); end;
+      opModGetUC: begin Reg(A); Upv(B); Upv(C shr 12); end;
+      opModGetU: begin Reg(A); Upv(B); end;
       opImport:
         begin
           Reg(A);

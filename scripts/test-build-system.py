@@ -37,6 +37,8 @@ with tempfile.TemporaryDirectory(prefix="goccia-build-check-") as directory:
     # traced and delayed.
     wrapper.write_text("#!/usr/bin/env python3\n" +
         "import json, os, pathlib, subprocess, sys, time\n" +
+        "if sys.argv[1:] == ['-iV'] and os.environ.get('GOCCIA_BUILD_CHECK_FPC_VERSION'):\n" +
+        "    print(os.environ['GOCCIA_BUILD_CHECK_FPC_VERSION']); sys.exit(0)\n" +
         f"if any(a.startswith('-i') for a in sys.argv[1:]): os.execv({FPC!r}, [{FPC!r}] + sys.argv[1:])\n" +
         f"trace = pathlib.Path({str(root / 'trace')!r}) / str(os.getpid())\n" +
         "start = time.monotonic()\n" +
@@ -152,6 +154,47 @@ with tempfile.TemporaryDirectory(prefix="goccia-build-check-") as directory:
     run("tests", "--test=Alpha")
     output = run("tests", "--test=Alpha", "--run-tests", success=False)
     assert "Test program failed:" in output
+
+    # A prelude is UTF-8 text: build.pas writes it as a Pascal constant that
+    # holds its UTF-16 code units, which a delphiunicode program compiles to
+    # the same text. The engine's sources are absent here, so the build fails
+    # after the preludes are written; only the include and the refusal matter.
+    # The engine targets first check for FPC 3.3.1, which the wrapper reports
+    # here, so the check also runs on a host with FPC 3.2.
+    env["GOCCIA_BUILD_CHECK_FPC_VERSION"] = "3.3.1"
+    prelude_dir = root / "source/engine/prelude"
+    shutil.copytree(REPO / "source/engine/prelude", prelude_dir)
+    text = "// URL Standard \u00a74.5\r\nG.p = '\u00a7\u00e9\u20ac\U0001F600\\'';\n\n"
+    (prelude_dir / "url.js").write_bytes(text.encode("utf-8"))
+    clear_trace()
+    output = run("engine", success=False)
+    # Every prelude was written, so the build went on to compile the engine
+    assert "Building build/engine/goccia" in output and traces(), output
+    probe = root / "PreludeProbe.pas"
+    probe.write_text("program PreludeProbe;\n{$mode delphiunicode}{$H+}\n"
+                     "{$I build/engine/gen/Goccia.UrlPrelude.inc}\n"
+                     "var I: Integer;\nbegin\n"
+                     "  for I := 1 to Length(UrlSrc) do Write(Ord(UrlSrc[I]), ' ');\n"
+                     "end.\n")
+    subprocess.run([FPC, f"-FE{root}", f"-FU{root}", str(probe)], cwd=root,
+                   check=True, capture_output=True)
+    units = subprocess.run(
+        [str(root / "PreludeProbe")], check=True, capture_output=True, text=True).stdout.split()
+    expected = text.replace("\r\n", "\n").rstrip("\n") + "\n"
+    expected_units = [int.from_bytes(expected.encode("utf-16-le")[i:i + 2], "little")
+                      for i in range(0, len(expected.encode("utf-16-le")), 2)]
+    assert [int(unit) for unit in units] == expected_units, (units, expected_units)
+    # Text that is not UTF-8 stops the build before any compile, with its
+    # file, line and column on standard error only.
+    (prelude_dir / "url.js").write_bytes(b"void 0;\n// \xa74.5\n")
+    clear_trace()
+    result = subprocess.run([str(tool), "engine"], cwd=root, env=env,
+                            capture_output=True, text=True, timeout=60)
+    refusal = "source/engine/prelude/url.js(2,4) Error: not valid UTF-8"
+    assert result.returncode == 1, (result.returncode, result.stdout, result.stderr)
+    assert refusal in result.stderr and refusal not in result.stdout, (result.stdout, result.stderr)
+    assert not traces()
+    del env["GOCCIA_BUILD_CHECK_FPC_VERSION"]
 
 # Two checkouts launch the real ./build.pas, shebang and all, at the same
 # moment. instantfpc caches a compiled script under its file name, so a cache

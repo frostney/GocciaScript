@@ -33,7 +33,8 @@ type
     of object;
 
   { how the entry is compiled: a script, a module, or as the source shows (a top-level import or export
-    declaration makes a module); a .mjs file is a module unless the kind says otherwise }
+    declaration makes a module); a .mjs file is a module unless the kind says otherwise, and a .cjs file is always a
+    script, whatever the kind, in which an import or export declaration is a SyntaxError (ADR 0212) }
   TGocciaSourceKind = (gskDetect, gskScript, gskModule);
   { a run ended by a spent limit (Goccia.VM LimitsArm) rather than by the script }
   TGocciaAbort = (gaNone, gaTimeout, gaInstructionLimit,
@@ -399,6 +400,22 @@ threadvar
     report }
   StringifyFn: TValue;
   StringifyRootedGen: Integer;
+
+{ the entry's goal as HostCompileEntry takes it (0 detected, 1 Script, 2 Module, 3 a Script that refuses module
+  syntax): a .cjs file is always the last, as Node.js makes it CommonJS whatever else asks (ADR 0212); else the
+  host's kind, and without one a .mjs file is a Module }
+function EntryGoal(Kind: TGocciaSourceKind; const FileName: string): Integer;
+var Ext: string;
+begin
+  Ext := LowerCase(ExtractFileExt(FileName));
+  if Ext = '.cjs' then Exit(3);
+  case Kind of
+    gskScript: Result := 1;
+    gskModule: Result := 2;
+  else
+    if Ext = '.mjs' then Result := 2 else Result := 0;
+  end;
+end;
 
 function JSONQuoted(const S: UnicodeString): UnicodeString;
 var I: Integer; C: WideChar;
@@ -1100,6 +1117,20 @@ begin
   Result := HostReady(Err) and Goccia.HostAPI.DefineInlineVirtualModule(Definition, Base, Err);
 end;
 
+{ an entry asked for while the engine runs one (from a host callback: a native function, a module provider): the
+  run's frames, limits and per-run state are the outer entry's and cannot be shared, so it is refused before anything
+  changes }
+function EntryRefused(const Name: UnicodeString): UnicodeString;
+begin
+  Result := Name + ' cannot be called while the engine runs an entry';
+end;
+
+procedure ReportEntryRefused(var R: TGocciaRunResult; const Name: UnicodeString);
+begin
+  R := Default(TGocciaRunResult);
+  R.ErrorMessage := EntryRefused(Name);
+end;
+
 function TGocciaEngine.InjectModuleGlobals(const Path: UnicodeString; var Err: UnicodeString): Boolean;
 var WeakMark, ModuleMark: Int64; Previous: TArtifactCheck; PreviousSources: Boolean;
 begin
@@ -1108,7 +1139,7 @@ begin
     such as a module provider) that would take the entry's own limits away, so it is refused before anything changes }
   if FEntryDepth > 0 then
   begin
-    Err := 'InjectModuleGlobals cannot be called while the engine runs an entry';
+    Err := EntryRefused('InjectModuleGlobals');
     Exit(False);
   end;
   if not HostReady(Err) then Exit(False);
@@ -1173,12 +1204,7 @@ begin
   InjectFaultAt('compile');
   {$ENDIF}
   SetActiveProfile(FProfile);
-  case FSourceKind of
-    gskScript: Kind := 1;
-    gskModule: Kind := 2;
-  else
-    if LowerCase(ExtractFileExt(FileName)) = '.mjs' then Kind := 2 else Kind := 0;
-  end;
+  Kind := EntryGoal(FSourceKind, FileName);
   A := Default(TGocciaArtifact);
   T := nil;
   Err := '';
@@ -1315,6 +1341,12 @@ end;
 
 function TGocciaEngine.RunArtifact(const FileName: string; const Bytes: RawByteString): TGocciaRunResult;
 begin
+  { refused before the artifact fields change: they are the outer entry's }
+  if FEntryDepth > 0 then
+  begin
+    ReportEntryRefused(Result, 'RunArtifact');
+    Exit;
+  end;
   FArtifactEntry := True;
   FArtifactBytes := Bytes;
   try
@@ -1352,6 +1384,11 @@ end;
 
 function TGocciaEngine.Run(const FileName: string; const Source: UnicodeString): TGocciaRunResult;
 begin
+  if FEntryDepth > 0 then
+  begin
+    ReportEntryRefused(Result, 'Run');
+    Exit;
+  end;
   Inc(FEntryDepth);
   try
     Result := RunEntered(FileName, Source);
@@ -1362,6 +1399,13 @@ end;
 
 function TGocciaEngine.RunTests(var Json, Err: UnicodeString; var Aborted: TGocciaAbort): Boolean;
 begin
+  if FEntryDepth > 0 then
+  begin
+    Json := '';
+    Aborted := gaNone;
+    Err := EntryRefused('RunTests');
+    Exit(False);
+  end;
   Inc(FEntryDepth);
   try
     Result := RunTestsEntered(Json, Err, Aborted);
@@ -1373,6 +1417,15 @@ end;
 function TGocciaEngine.RunBenchmarks(Deterministic: Boolean; out Entries: TGocciaBenchEntries; out Total: Integer;
   out DurationNanoseconds: Int64; var Err: UnicodeString; var Aborted: TGocciaAbort): Boolean;
 begin
+  if FEntryDepth > 0 then
+  begin
+    Entries := nil;
+    Total := 0;
+    DurationNanoseconds := 0;
+    Aborted := gaNone;
+    Err := EntryRefused('RunBenchmarks');
+    Exit(False);
+  end;
   Inc(FEntryDepth);
   try
     Result := RunBenchmarksEntered(Deterministic, Entries, Total, DurationNanoseconds, Err, Aborted);
@@ -1559,12 +1612,7 @@ begin
   end;
   FModuleMark := ModuleCount;
   SetEntryModuleMark(FModuleMark);
-  case FSourceKind of
-    gskScript: Kind := 1;
-    gskModule: Kind := 2;
-  else
-    if LowerCase(ExtractFileExt(FileName)) = '.mjs' then Kind := 2 else Kind := 0;
-  end;
+  Kind := EntryGoal(FSourceKind, FileName);
   T := nil;
   { the built-ins a heap snapshot names, as the engine has them before the entry's code }
   if FHeapSnapshots then SnapshotNameBuiltins;
@@ -1922,12 +1970,7 @@ begin
   SetProviderGraphCheck(FProviderGraph);
   Base := TempTop;
   try
-    case FSourceKind of
-      gskScript: Kind := 1;
-      gskModule: Kind := 2;
-    else
-      if LowerCase(ExtractFileExt(FileName)) = '.mjs' then Kind := 2 else Kind := 0;
-    end;
+    Kind := EntryGoal(FSourceKind, FileName);
     SnapshotNameBuiltins;
     SnapshotSetEntry(UnicodeString(FileName), Source, Kind);
     if not SnapshotRestore(Root.Data, V, Refusal) then

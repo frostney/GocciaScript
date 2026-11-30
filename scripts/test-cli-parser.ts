@@ -634,6 +634,26 @@ console.log("Class static block declaration early errors...");
   }
 }
 
+// -- Decorators before and after export (#2368) --------------------------------
+
+console.log("Decorators before and after export early errors...");
+{
+  // proposal-decorators (tc39/ecma262#2417), Exports, Static Semantics: Early
+  // Errors: a class's decorators come before `export` or after it, not both,
+  // and decorators before `export` decorate a ClassDeclaration. The error is
+  // reported at the token that breaks the rule, on its own line here.
+  const args = ["--source-type=module"];
+  const bothSides = 'Decorators cannot appear both before and after "export"';
+  const rejected = [
+    ["const d = (c) => c;\n@d export\n@d class C {}\n", "decorators on both sides of export", bothSides],
+    ["const d = (c) => c;\n@d export default\n@d class C {}\n", "decorators on both sides of export default", bothSides],
+    ["const d = (c) => c;\n@d export\nconst x = 1;\n", "decorators before export on a lexical declaration", "Decorators can only be applied to class declarations"],
+    ["const d = (c) => c;\n@d export default\n1;\n", "decorators before export default on an expression", 'Decorators before "export default" can only be applied to a class declaration'],
+  ] as const;
+  for (const [source, desc, message] of rejected)
+    assertSyntaxError(source, desc, args, { messageIncludes: message, line: 3 });
+}
+
 // -- Strict-mode legacy octal literal rejection ---------------------------------
 
 console.log("Strict-mode legacy octal literal rejection...");
@@ -876,6 +896,63 @@ console.log("Unsupported/default-disabled syntax errors by default...");
     throw new Error(`compat-var without ASI should fail, got: ${JSON.stringify(compatVarNoAsiRes.json)}`);
   if (compatVarNoAsiRes.json.error?.type !== "SyntaxError")
     throw new Error(`Expected SyntaxError without ASI, got: ${compatVarNoAsiRes.json.error?.type}`);
+}
+
+// -- An import or export declaration inside a statement ----------------------
+
+// ES2026 §16.2: an import or export declaration is a ModuleItem, so one in a
+// block or a function body is a SyntaxError at its keyword, in a Module and in
+// a Script alike (a Script once reported the compiler's internal statement
+// kind). A type-only one there is erased, as before.
+console.log("An import or export declaration inside a statement...");
+{
+  for (const sourceType of ["module", "script"]) {
+    for (const [desc, source, keyword, line, column] of [
+      ["an import in a block", '{ import { x } from "./x.js"; }\n', "import", 1, 3],
+      ["an import in an arrow body", 'const f = () => {\n  import "./x.js";\n};\n', "import", 2, 3],
+      ["an export in an if body", "if (true) { export const a = 1; }\n", "export", 1, 13],
+      ["a decorated export in a block", "const d = (c) => c;\n{ @d export class C {} }\n", "export", 2, 6],
+    ] as const) {
+      const { exitCode, json } = runLoaderJson(source, [`--source-type=${sourceType}`]);
+      const message = `An ${keyword} declaration may only appear at the top level of a module`;
+      if (exitCode !== 1 || json.error?.type !== "SyntaxError" || json.error?.message !== message ||
+          json.error?.line !== line || json.error?.column !== column)
+        throw new Error(`${desc} (${sourceType}) should be "${message}" at ${line}:${column}, got ${JSON.stringify(json.error)}`);
+    }
+    const erased = runLoaderJson('{ import type { T } from "./x.js"; }\nconsole.log("ran");\n', [`--source-type=${sourceType}`]);
+    if (erased.exitCode !== 0 || normalizeLineEndings(erased.json.output) !== "ran\n")
+      throw new Error(`a type-only import in a block (${sourceType}) should stay erased, got ${JSON.stringify(erased.json)}`);
+  }
+}
+
+// -- A for-in head's var initializer (Annex B.3.5) leaves for(;;) loops gated ---
+
+// With --compat-for-in-loop, --compat-var and --compat-non-strict-mode, a
+// `for (var x = init in obj)` head runs without --compat-traditional-for-loop
+// (#2374), and a traditional loop with a var initializer is still refused, or
+// skipped with a warning under --warning-unsupported-features.
+console.log("A for-in head's var initializer leaves for(;;) loops gated...");
+{
+  const flags = ["--source-type=script", "--compat-for-in-loop", "--compat-var", "--compat-non-strict-mode"];
+  const ran = runLoaderJson('for (var a = 7 in { x: 0 });\nconsole.log(a);\n', flags);
+  if (ran.exitCode !== 0 || normalizeLineEndings(ran.json.output) !== "x\n")
+    throw new Error(`B.3.5 head should run without --compat-traditional-for-loop, got ${JSON.stringify(ran.json)}`);
+  for (const [desc, head] of [
+    ["a var initializer", "var i = 0; i < 1; i++"],
+    ["an in member name in the initializer", "var j = ({ in: 0 }).in; j < 1; j++"],
+    ["an in in a conditional's consequent", 'var k = true ? "x" in {} : false; k !== 2; k = 2'],
+    // the warning-recovery scan reads this regular expression as `/ } in /`, so the parse refuses the head and skips it
+    ["a regular expression holding }in after an if condition", "var x = () => { if (true) /}in/; return 1; }; false; "],
+  ]) {
+    const source = `for (${head}) console.log("skip");\nconsole.log("after");\n`;
+    const refused = runLoaderJson(source, flags);
+    if (refused.exitCode === 0 || refused.json.error?.type !== "SyntaxError" ||
+        !String(refused.json.error?.message ?? "").includes("Traditional 'for(;;)' loops are not supported"))
+      throw new Error(`for(;;) with ${desc} should stay refused, got ${JSON.stringify(refused.json)}`);
+    const skipped = runLoaderJson(source, [...flags, "--warning-unsupported-features"]);
+    if (skipped.exitCode !== 0 || normalizeLineEndings(skipped.json.output) !== "after\n")
+      throw new Error(`for(;;) with ${desc} should be skipped with a warning, got ${JSON.stringify(skipped.json)}`);
+  }
 }
 
 // -- Unsupported syntax in imported modules follows the entry policy ------------

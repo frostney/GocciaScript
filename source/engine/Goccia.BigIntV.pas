@@ -30,6 +30,9 @@ function BigToString(V: TValue; Radix: Integer = 10): UnicodeString;
 function BigCompare(A, B: TValue): Integer;
 function BigEquals(A, B: TValue): Boolean;
 function BigIsZero(V: TValue): Boolean;
+{ a hash of V's value: equal BigInts (BigEquals) hash alike, whatever limbs above the value's highest set one their
+  cells hold }
+function BigHash(V: TValue): UInt32;
 
 implementation
 
@@ -89,6 +92,23 @@ end;
 function BigIsZero(V: TValue): Boolean;
 begin
   Result := PBigCell(PtrOf(V))^.Count = 0;
+end;
+
+function BigHash(V: TValue): UInt32;
+var C: PBigCell; N, I: Integer; H: QWord;
+begin
+  C := PBigCell(PtrOf(V));
+  { the value's limbs: a cell may keep zero limbs above its highest set one, which BigEquals ignores }
+  N := C^.Count;
+  while (N > 0) and (C^.Limbs[N - 1] = 0) do Dec(N);
+  { the seed holds the limb count and the sign (a zero's sign is ignored, as BigEquals ignores it, though a cell read
+    from a heap snapshot can carry one), so x and x shifted by whole limbs, or -x and a value whose low bit differs,
+    start apart; mixed before each limb, so zero limbs move the hash too }
+  H := (QWord(N) * 2 + 1) * QWord($9E3779B97F4A7C15);
+  if (N > 0) and (C^.Negative <> 0) then H := (H xor 1) * QWord($9E3779B97F4A7C15);
+  for I := 0 to N - 1 do
+    H := (H xor C^.Limbs[I]) * QWord($9E3779B97F4A7C15);
+  Result := UInt32(H shr 32);
 end;
 
 end.

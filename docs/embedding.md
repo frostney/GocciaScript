@@ -90,7 +90,11 @@ The host's globals and modules are installed once, by `PrepareHost(Err)` or by t
 | `gskScript` | A Script; GocciaScript's [Script imports](language.md#modules) are linked first and bound as its globals |
 | `gskModule` | A Module |
 
+A `.cjs` entry is a Script whatever `SourceKind` says, and an import or export declaration in it fails the compile with a `SyntaxError` instead of being linked as `gskScript`'s Script imports are ([ADR 0212](adr/0212-a-cjs-entry-is-always-a-script.md)).
+
 `TGocciaRunResult.IsModule` reports the goal the run settled on. After the entry, `Run` runs the jobs the script queued, then its timers in due order on the virtual timer clock, each followed by its jobs (`Goccia.HostAPI` `RunEventLoop`; [ADR 0113](adr/0113-deterministic-virtual-timer-queue.md)), and waits for its `fetch` requests. An entry Module that is still waiting once nothing is left to settle it fails with `TypeError: await: Promise did not settle`.
+
+An engine runs one entry at a time. `Run`, `RunArtifact`, `RunTests` or `RunBenchmarks` called while the engine runs an entry, for example from a [native function](#injecting-a-native-function), a [native module](#native-modules) factory or a [module provider](#provided-modules), runs nothing and changes nothing: it fails with the message `Run cannot be called while the engine runs an entry`, naming the method called, in `ErrorMessage` or `Err`. The outer entry goes on. To run other code from a callback, run it on an engine of its own on another thread ([Threading](#threading)), as a nested sandbox run (`runScript`) does.
 
 ### Long-Lived Engine
 
@@ -160,7 +164,7 @@ A `ShadowRealm` (with `Profile.ShadowRealm`) is a realm of its own inside the en
 
 One engine exists per thread at a time; values never cross threads. Engines on different threads run in parallel: `GocciaRunner`, `GocciaTestRunner` and `GocciaBenchmarkRunner` run each file on a thread of its own with its own engine, and `TGocciaSandboxHost` runs each nested `runScript` on a new thread, passing the child's value back as text.
 
-- The JIT compiles on one thread at a time: the thread that loaded `Goccia.VM`, until another thread calls `JitTakeThread` (`Goccia.VM`). The CLI hosts hand it to the first file thread that claims it; code on other threads runs in the interpreter.
+- The JIT compiles on one thread at a time: the thread that loaded `Goccia.VM`, until another thread calls `JitTakeThread` (`Goccia.VM`). The CLI hosts hand it to the first file thread that claims it. Code on other threads runs in the interpreter and does not enter the JIT, from the thread's next engine or run on, so it runs as fast as with `GOCCIA_JIT=0`. `TGocciaSandboxHost` runs a sandbox run on a thread of its own that does not take the JIT, so `GocciaRunner --sandbox` runs are interpreted.
 - The VM checks the native stack (`Goccia.Core` `NativeStackLow`) and throws `RangeError: Maximum call stack size exceeded` before it runs out, whatever the thread's stack size. The CLI hosts give a file thread a 64 MiB stack (`FILE_THREAD_STACK`), so native recursion reaches as deep as on the main thread.
 
 ## Preprocessors and Compatibility
@@ -414,7 +418,7 @@ A host that runs a script function somewhere else, in another engine or on anoth
 
 - `ScriptFunctionTemplate(F)` is the function's template (`PFuncTemplate`, `Goccia.Instructions`), or `nil` when `F` is not a script function. A native function, a bound function, a proxy, a plain object and a primitive are not.
 - `ClosureCaptureCount(F)` is the number of bindings it captured (its upvalues), or -1 when `F` is not a script function.
-- `ClosureCaptureName(F, I)` is the name of the binding capture `I` is, such as `counter`. A name that starts with `%` is the engine's own: `%this` is an arrow's `this`, and `%modcells` is a module's import cells.
+- `ClosureCaptureName(F, I)` is the name of the binding capture `I` is, such as `counter`. A name that starts with `%` is the engine's own: `%this` is an arrow's `this`, `%modcells` is a module's cell table, an `okModCells` object that gives no path to its cells, and `%modcache <slot>` is the cache of an import's value (the hole until a read of an `export const` fills it).
 - `ClosureCaptureValue(F, I)` is capture `I`'s current value, which is what the function would read now. It is `VHole` while the binding is in its temporal dead zone.
 - `ScriptFunctionSource(F, Text)` gives the source text `Function.prototype.toString` returns. It returns `False` for a built-in that a prelude wrote, which has no source.
 
@@ -582,6 +586,8 @@ if not R.Ok then
 
 **Unhandled rejections.** A promise left rejected with no handler (ES2026 §27.2.1.9 HostPromiseRejectionTracker) fails the run only when `FailOnUnhandledRejection` is set; its reason is then the uncaught error. It is off by default, so an embedder that wants the CLI behaviour ([ADR 0124](adr/0124-unhandled-rejections-fail-the-run.md)) sets it, as `GocciaRunner`, `GocciaREPL` and `TGocciaSandboxHost` do. What a run left rejected is cleared with it, so the next run on the engine is not blamed; a run that fails also takes its other pending work with it ([Execution Limits](#execution-limits)).
 
+**Timer callbacks.** A timer callback that throws, whether a script's `setTimeout` or the host's own `AbortSignal.timeout`, fails the run with its exception, as a throwing queued callback does: `Run` returns it as the run's uncaught error, located where it was thrown, with no completion value, and the work still pending goes with the run, so no later timer fires. Only a test runner keeps it for the test that scheduled the timer ([Errors — Timer callbacks](errors.md#timer-callbacks)).
+
 **Host exceptions.** Pascal exceptions can still reach the host from host-level failures, such as a constructor that cannot build the engine (see [Building an Embedding](#building-an-embedding)).
 
 ## Execution Limits
@@ -622,7 +628,9 @@ path and leave `HasInstructionCount` false. Counter-enabled entries run in the i
 On the engine's thread, call `Engine.CaptureAbortHandle` before `Run` or `RunArtifact`. Hold the returned
 `IGocciaAbortHandle` in the thread that may call `Request`. A request made before the run prevents it from starting.
 A request during execution ends it past guest handlers with `Aborted = gaHostAbort`, even when a native function
-that made the request returns an error. The engine interrupts its fetch and Atomics waits, then discards pending guest
+that made the request returns an error. The engine interrupts its fetch and Atomics waits and a stalled provider
+package download, whose worker is left to finish without the engine
+([ADR 0211](adr/0211-a-provider-download-runs-on-a-worker-the-run-stops-waiting-for.md)), then discards pending guest
 work under the same rules as a timeout. A module evaluation that the run started and the request cut short loads
 again on a later run, where a limit's abort leaves the limit's error in it instead. A module the run only loaded or
 linked without starting it, such as a source phase import's or an unread `import.defer` namespace's, stays, and so
@@ -704,7 +712,7 @@ Each engine has a generational heap (`Goccia.Core`): a nursery of 8 MiB by defau
 
 ## Existing Embeddings
 
-Every application in `source/app` embeds the engine through `TGocciaEngine`, except `GocciaTest262Runner`, which runs each test in a forked process on the engine's conformance host (`Goccia.Test262`):
+Every application in `source/app` embeds the engine through `TGocciaEngine`, except `GocciaTest262Runner`, which runs each test in a worker process of its own (forked on POSIX, started again on Windows) on the engine's conformance host (`Goccia.Test262`):
 
 | Program | File | How it embeds |
 |---------|------|---------------|

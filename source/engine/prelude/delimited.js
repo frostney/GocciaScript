@@ -13,11 +13,14 @@
   const uncurryThis = Function.prototype.bind.bind(Function.prototype.call);
   const StringPrototypeSlice = uncurryThis(String.prototype.slice), StringPrototypeIncludes = uncurryThis(String.prototype.includes);
   const StringPrototypeSplit = uncurryThis(String.prototype.split), ArrayPrototypeJoin = uncurryThis(Array.prototype.join);
-  // lists and records as push and assignment would build them (a property a script adds to Array.prototype or
-  // Object.prototype is #2218's)
-  const append = (list, v) => { list[list.length] = v; };
-  // the values of a row's fields
-  const valuesOf = (fields) => { const r = []; for (let i = 0; i < fields.length; i++) append(r, fields[i].value); return r; };
+  // lists and records are filled with CreateDataPropertyOrThrow, which the compiler makes one instruction for a
+  // prelude: no setter or index accessor a script adds to Array.prototype or Object.prototype sees their elements
+  // and fields. The values of a row's fields:
+  const valuesOf = (fields) => {
+    const r = [];
+    for (let i = 0; i < fields.length; i++) CreateDataPropertyOrThrow(r, i, fields[i].value);
+    return r;
+  };
   // every occurrence of a in s replaced by b
   const replaceAll = (s, a, b) => ArrayPrototypeJoin(StringPrototypeSplit(s, a), b);
   const isArray = Array.isArray;
@@ -59,18 +62,18 @@
         inQuotes = true;
         pos++;
       } else if (ch === delimiter) {
-        append(fields, { value: builder, quoted });
+        CreateDataPropertyOrThrow(fields, fields.length, { value: builder, quoted });
         builder = ''; quoted = false;
         pos++;
       } else if (ch === '\r' || ch === '\n') {
-        append(fields, { value: builder, quoted });
+        CreateDataPropertyOrThrow(fields, fields.length, { value: builder, quoted });
         pos++;
         if (ch === '\r' && pos < end && text[pos] === '\n') pos++;
         return { fields, pos, consumed: true };
       } else { builder += ch; pos++; }
     }
     if (inQuotes) return null;
-    append(fields, { value: builder, quoted });
+    CreateDataPropertyOrThrow(fields, fields.length, { value: builder, quoted });
     return { fields, pos, consumed: true };
   }
   const csvEmpty = (fields) => fields.length === 1 && fields[0].value === '' && !fields[0].quoted;
@@ -97,17 +100,20 @@
     while (pos < end) {
       const ch = text[pos];
       if (ch === '\t') {
-        append(fields, { value: tsvUnescape(StringPrototypeSlice(text, start, pos)), quoted: false });
+        CreateDataPropertyOrThrow(fields, fields.length,
+          { value: tsvUnescape(StringPrototypeSlice(text, start, pos)), quoted: false });
         pos++;
         start = pos;
       } else if (ch === '\r' || ch === '\n') {
-        append(fields, { value: tsvUnescape(StringPrototypeSlice(text, start, pos)), quoted: false });
+        CreateDataPropertyOrThrow(fields, fields.length,
+          { value: tsvUnescape(StringPrototypeSlice(text, start, pos)), quoted: false });
         pos++;
         if (ch === '\r' && pos < end && text[pos] === '\n') pos++;
         return { fields, pos, consumed: true };
       } else pos++;
     }
-    append(fields, { value: tsvUnescape(StringPrototypeSlice(text, start, pos)), quoted: false });
+    CreateDataPropertyOrThrow(fields, fields.length,
+      { value: tsvUnescape(StringPrototypeSlice(text, start, pos)), quoted: false });
     return { fields, pos, consumed: false };
   }
   const tsvEmpty = (fields) => fields.length === 0 || (fields.length === 1 && fields[0].value === '');
@@ -119,7 +125,8 @@
     const isEmpty = csv ? csvEmpty : tsvEmpty;
     const record = (header, fields) => {
       const obj = {};
-      for (let i = 0; i < header.length; i++) obj[header[i].value] = i < fields.length ? fields[i].value : '';
+      for (let i = 0; i < header.length; i++)
+        CreateDataPropertyOrThrow(obj, header[i].value, i < fields.length ? fields[i].value : '');
       return obj;
     };
 
@@ -136,7 +143,7 @@
         rowNumber++;
         pos = r.pos;
         if (o.skipEmptyLines && isEmpty(r.fields)) continue;
-        append(out, r.fields);
+        CreateDataPropertyOrThrow(out, out.length, r.fields);
       }
       return out;
     }
@@ -161,9 +168,10 @@
             for (let j = 0; j < header.length; j++) {
               const f = all[i][j];
               const context = csv ? { quoted: f !== undefined && f.quoted, row: i - 1, column: j } : { row: i - 1, column: j };
-              obj[header[j].value] = apply(fn, undefined, [header[j].value, f !== undefined ? f.value : '', context]);
+              const v = apply(fn, undefined, [header[j].value, f !== undefined ? f.value : '', context]);
+              CreateDataPropertyOrThrow(obj, header[j].value, v);
             }
-            append(result, obj);
+            CreateDataPropertyOrThrow(result, result.length, obj);
           }
           return result;
         }
@@ -184,9 +192,10 @@
           const fields = all[i], values = [];
           for (let j = 0; j < fields.length; j++) {
             const f = fields[j];
-            append(values, apply(fn, undefined, [j, f.value, csv ? { quoted: f.quoted, row: i, column: j } : { row: i, column: j }]));
+            const context = csv ? { quoted: f.quoted, row: i, column: j } : { row: i, column: j };
+            CreateDataPropertyOrThrow(values, values.length, apply(fn, undefined, [j, f.value, context]));
           }
-          append(result, values);
+          CreateDataPropertyOrThrow(result, result.length, values);
         }
         return result;
       }
@@ -196,7 +205,7 @@
         rowNumber++;
         pos = r.pos;
         if (o.skipEmptyLines && isEmpty(r.fields)) continue;
-        append(result, o.headers ? record(header, r.fields) : valuesOf(r.fields));
+        CreateDataPropertyOrThrow(result, result.length, o.headers ? record(header, r.fields) : valuesOf(r.fields));
       }
       return result;
     }
@@ -231,7 +240,8 @@
         rowNumber++;
         pos = r.pos;
         if (o.skipEmptyLines && isEmpty(r.fields)) { resume = pos; continue; }
-        append(values, o.headers && header !== undefined ? record(header, r.fields) : valuesOf(r.fields));
+        const row = o.headers && header !== undefined ? record(header, r.fields) : valuesOf(r.fields);
+        CreateDataPropertyOrThrow(values, values.length, row);
         resume = pos;
       }
       return result(end, true);
@@ -249,16 +259,17 @@
           const item = data[i];
           if (item === null || typeof item !== 'object') continue;
           const o = {};
-          for (let k = 0; k < keys.length; k++) o[keys[k]] = apply(fn, undefined, [keys[k], item[keys[k]]]);
-          append(out, o);
+          for (let k = 0; k < keys.length; k++)
+            CreateDataPropertyOrThrow(o, keys[k], apply(fn, undefined, [keys[k], item[keys[k]]]));
+          CreateDataPropertyOrThrow(out, out.length, o);
         }
       } else {
         for (let i = 0; i < data.length; i++) {
           const row = data[i];
           if (!isArray(row)) continue;
           const r = [];
-          for (let j = 0; j < row.length; j++) append(r, apply(fn, undefined, [j, row[j]]));
-          append(out, r);
+          for (let j = 0; j < row.length; j++) CreateDataPropertyOrThrow(r, r.length, apply(fn, undefined, [j, row[j]]));
+          CreateDataPropertyOrThrow(out, out.length, r);
         }
       }
       return out;
@@ -275,11 +286,12 @@
       if (isPlainRecord(rows[0]) && o.headers) {
         const keys = getOwnPropertyNames(rows[0]);
         const line = (cell, length) => { let s = ''; for (let j = 0; j < length; j++) s += (j > 0 ? d : '') + cell(j); return s; };
-        append(lines, line((j) => escape(keys[j], d), keys.length));
+        CreateDataPropertyOrThrow(lines, lines.length, line((j) => escape(keys[j], d), keys.length));
         for (let i = 0; i < rows.length; i++) {
           const item = rows[i];
           if (item === null || typeof item !== 'object') continue;
-          append(lines, line((j) => { const v = item[keys[j]]; return v === undefined ? '' : escape(String(v), d); }, keys.length));
+          const cell = (j) => { const v = item[keys[j]]; return v === undefined ? '' : escape(String(v), d); };
+          CreateDataPropertyOrThrow(lines, lines.length, line(cell, keys.length));
         }
       } else {
         for (let i = 0; i < rows.length; i++) {
@@ -287,7 +299,7 @@
           if (!isArray(row)) continue;
           let s = '';
           for (let j = 0; j < row.length; j++) s += (j > 0 ? d : '') + escape(String(row[j]), d);
-          append(lines, s);
+          CreateDataPropertyOrThrow(lines, lines.length, s);
         }
       }
       return ArrayPrototypeJoin(lines, '\n');
@@ -302,7 +314,10 @@
   const indexed = (rowsOf) => (text) => {
     const records = rowsOf(text);
     const out = [];
-    for (let i = 0; i < records.length; i++) { append(out, String(i)); append(out, records[i]); }
+    for (let i = 0; i < records.length; i++) {
+      CreateDataPropertyOrThrow(out, out.length, String(i));
+      CreateDataPropertyOrThrow(out, out.length, records[i]);
+    }
     return shared.exportList(out);
   };
   shared.dataFormats['.csv'] = indexed((t) => csvModule.parse(t));

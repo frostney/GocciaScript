@@ -38,6 +38,8 @@ function InferLocalType(const AExpr: TGocciaExpression): TGocciaLocalType;
 implementation
 
 uses
+  TextSemantics,
+
   Goccia.Constants.TypeNames,
   Goccia.Keywords.Contextual,
   Goccia.Keywords.Reserved;
@@ -60,6 +62,28 @@ function TokenizeTypeAnnotation(const AAnnotation: string): TTypeAnnotationToken
 var
   Count, I, Len, Start: Integer;
   Quote: Char;
+
+  { white space or a line terminator above U+007F (ECMAScript's WhiteSpace and LineTerminator), which separates
+    tokens as a space does. Defensive: the parser joins an annotation's lexemes with spaces, so white space reaches
+    this tokenizer only inside a string or template literal type, which the quote branch reads; this keeps such a
+    character out of a name for any other caller }
+  function IsWideSpace(const C: Char): Boolean;
+  begin
+    Result := (Ord(C) > $7F) and IsECMAScriptWhitespaceCodePoint(Ord(C));
+  end;
+
+  { the characters of a name or a number after its first: the ASCII ones, and every code unit above U+007F that is
+    not white space, so a name such as `keyof日本` is one token (an identifier may hold any ID_Continue character).
+    A case compares the code point (`in` would convert a character above U+007F through the string manager, which
+    makes it '?' under a UTF-8 code page) }
+  function IsWordChar(const C: Char): Boolean;
+  begin
+    case C of
+      'A'..'Z', 'a'..'z', '0'..'9', '_', '$', '.', '-': Result := True;
+    else
+      Result := (Ord(C) > $7F) and not IsWideSpace(C);
+    end;
+  end;
 
   procedure Add(const AToken: string);
   begin
@@ -100,13 +124,25 @@ begin
           Inc(I, 2)
         else
           Inc(I);
-      'A'..'Z', 'a'..'z', '0'..'9', '_', '$', '.', '-', #128..#255:
-        while (I <= Len) and
-              (AAnnotation[I] in ['A'..'Z', 'a'..'z', '0'..'9', '_', '$',
-                '.', '-', #128..#255]) do
+      'A'..'Z', 'a'..'z', '0'..'9', '_', '$', '.', '-':
+        begin
+          // the first character is taken whatever IsWordChar says, so the two lists can never disagree into a loop
+          // that does not advance
           Inc(I);
+          while (I <= Len) and IsWordChar(AAnnotation[I]) do
+            Inc(I);
+        end;
     else
+      if IsWideSpace(AAnnotation[I]) then
+      begin
+        Inc(I);
+        Continue;
+      end;
+      // a name that starts above U+007F reads on as an ASCII one does; any other character is a token of its own
       Inc(I);
+      if Ord(AAnnotation[Start]) > $7F then
+        while (I <= Len) and IsWordChar(AAnnotation[I]) do
+          Inc(I);
     end;
     if I > Len + 1 then
       I := Len + 1;

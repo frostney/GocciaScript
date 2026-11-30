@@ -225,6 +225,14 @@ const h = Object.fromEntries(Object.entries((await r.json()).headers).map(([k, v
 console.log(h['x-shown'], 'x-hidden' in h)
 " "yes false"
 
+# a ByteString's U+0080..U+00FF are sent as the bytes 80..FF, as browsers send them; the server reads header bytes as
+# ISO-8859-1, so UTF-8 bytes would echo back as two characters each
+check "a header value from U+0080 to U+00FF is sent one byte per character" 0 "
+const r = await fetch('${BASE}/echo-headers', { headers: { 'X-Latin': '\\u00e9 \\u00ff' } })
+const h = Object.fromEntries(Object.entries((await r.json()).headers).map(([k, v]) => [k.toLowerCase(), v]))
+console.log([...h['x-latin']].map((c) => c.codePointAt(0).toString(16)).join(' '))
+" "e9 20 ff"
+
 check "a response header value with a NUL rejects the fetch" 0 "
 const outcome = await fetch('${BASE}/nul-header').then(() => 'fulfilled', (e) => e.name)
 console.log(outcome)

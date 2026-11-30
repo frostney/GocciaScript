@@ -303,14 +303,33 @@ begin
 end;
 ```
 
-`./build.pas flagscan` compiles every engine program for the build's target
+`./build.pas listingscan` compiles every engine program for the build's target
 with assembler listings and fails when `scripts/engine/flagscan.py` finds an
 add or subtract on memory followed directly by a conditional jump whose
 condition, read from the source, has an `and`: however the mask is spelled or
 broken over lines. A logical `and` in such a condition is reported too; test
-the counter in a statement of its own. The Engine workflow runs it for each x86 target; with
+the counter in a statement of its own. The Engine workflow runs it for each target; with
 `FPC_TARGET_CPU=i386 FPC_TARGET_OS=win32` it checks the `-O1` build locally
-without a Windows toolchain, since it neither assembles nor links.
+without a Windows toolchain, since it neither assembles nor links. The same
+listings go through the check of the next section.
+
+### FPC Returns a Moved Result From Its Old Register After an Early Exit
+
+At `-O2` and above FPC (3.2.4 and 3.3.1) can move a function result to another
+register or a stack slot partway through the function. An `Exit` taken before
+the move reaches the epilogue with the result still in the old place, and the
+function returns what the new place held
+([frostney/fpc-toolchain#24](https://github.com/frostney/fpc-toolchain/issues/24)).
+On x86_64-linux and x86_64-darwin it does this when an inlined call takes the
+result as a value parameter ahead of a loop (`if not Ready then Exit;
+PushRoot(Result); for ...`). The stale value depends on the code that ran
+before, so unrelated changes move the symptom: in
+[#2232](https://github.com/frostney/GocciaScript/issues/2232) a line that never
+ran in `FastLoop` broke `TakeRejections` on x86_64-darwin. Give such a function
+one exit (`if Ready then begin ... end`). `./build.pas listingscan` also runs
+`scripts/engine/resultscan.py`, which follows each function's control flow in
+its listing and fails when a return can be reached with the result in more
+than one place (x86 and aarch64).
 
 ### `WideChar in [set]` Allocates
 

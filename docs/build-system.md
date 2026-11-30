@@ -300,10 +300,10 @@ All CLI options can also be set via a project configuration file. The CLI discov
 The first file found is loaded and applied as the **root config**. When running multiple files (e.g. via `GocciaTestRunner` or `GocciaBundler`), a **per-file config** is also discovered from each file's directory. The full precedence is:
 
 1. **CLI options** (highest priority — always win)
-2. **Per-file config** (`goccia.toml`, `goccia.json5`, or `goccia.json` nearest to the file being processed)
+2. **Per-file config** (`goccia.toml`, `goccia.json5`, or `goccia.json` nearest to the file being processed), limits included: its `timeout`, `max-memory`, `max-instructions`, `max-stack`, and `max-fetch-bytes` bound the files it governs in `GocciaRunner`, `GocciaTestRunner`, and `GocciaBenchmarkRunner`, so a directory can set an instruction budget for its own tests
 3. **Root config** (discovered from the entry file's directory at startup, or supplied via `--config`)
-4. **File extension default** (`.mjs` and `.mts` infer module source)
-5. **System default** (engine defaults)
+4. **File extension default** (`.mjs` and `.mts` infer module source; a `.cjs` entry is always script source, above every other level, and an import or export declaration in it is a `SyntaxError`, see [Entry source type](language.md#modules))
+5. **System default** (engine defaults; `GocciaTestRunner` gives a file 30 s when no `timeout` is set)
 
 `GocciaTestRunner` keeps explicit multi-file test invocations isolated: when you pass more than one input path and do not pass `--config`, the first file's auto-discovered config is not promoted to a root config for the rest of the list. Each file still gets its nearest per-file config. Pass `--config=<path>` when you intentionally want one shared root config across an explicit test file list.
 
@@ -320,9 +320,9 @@ The path may be either a **file** (any registered extension — `.json`, `.json5
 ./build/GocciaRunner example.js --config=./configs/
 ```
 
-Relative paths are resolved against the current working directory. A missing file or a directory with no recognised `goccia.*` is a hard error so a typo is not silently ignored. CLI options still take precedence over values from the file, and per-file configs continue to be discovered normally for individual files.
+Relative paths are resolved against the current working directory. A missing file or a directory with no recognised `goccia.*` is a hard error so a typo is not silently ignored. CLI options still take precedence over values from the file, and per-file configs continue to be discovered normally for individual files: the nearest `goccia.*` to an entry file is that file's per-file config and outranks the `--config` file.
 
-`source-type` follows that same precedence. Without an explicit CLI or config value, `.mjs` and `.mts` entry files are parsed and evaluated as module source, and any other entry, stdin included, uses [automatic source-goal detection](language.md#modules), including Module-first detection of ambiguous top-level `await`. `"source-type": "script"` keeps such an entry script source. The REPL runs script source unless `--source-type=module` names otherwise. A `.gbc` entry adopts its recorded compile-time goal unless an explicit source type is supplied; a conflicting explicit goal is rejected.
+`source-type` follows that same precedence. Without an explicit CLI or config value, `.mjs` and `.mts` entry files are parsed and evaluated as module source, and any other entry, stdin included, uses [automatic source-goal detection](language.md#modules), including Module-first detection of ambiguous top-level `await`. `"source-type": "script"` keeps such an entry script source, and `detect`, on the command line or as a per-file value, asks for the default again for one run or one directory. The REPL runs script source unless `--source-type=module` names otherwise. A `.gbc` entry adopts its recorded compile-time goal unless an explicit source type is supplied; a conflicting explicit goal is rejected. A `.cjs` entry is script source whatever any of these name.
 
 ```json
 {
@@ -727,7 +727,7 @@ Intl embeds this generated CLDR resource by default through `source/units/Goccia
 
 `source/generated/Generated.UnicodeData.pas` and `source/generated/Generated.UnicodeData.res` are produced by `scripts/generate-unicode-data.js`. By default, the generator downloads Unicode Character Database (UCD) files for a given Unicode version, packs General_Category, Script, Script_Extensions, and binary property range tables into a single resource payload, and emits a small Pascal unit that links the resource.
 
-`source/generated/Generated.UnicodeCaseData.pas` and `source/generated/Generated.UnicodeNormalizationData.pas` are produced by their namesake scripts. They keep ECMAScript default casing and normalization semantics identical across FPC and Delphi without making ICU or an operating-system locale service a runtime dependency.
+`source/generated/Generated.UnicodeCaseData.pas` and `source/generated/Generated.UnicodeNormalizationData.pas` are produced by their namesake scripts. They keep ECMAScript default casing and normalization semantics identical across FPC and Delphi without making ICU or an operating-system locale service a runtime dependency. `source/generated/Generated.IDNAData.pas` is produced by `scripts/generate-idna-data.js` from the same version's `idna/IdnaMappingTable.txt` and the `ucd/extracted` Bidi_Class, Joining_Type and General_Category files: constant tables of each code point's UTS #46 status and mapping and of the properties UTS #46's validity criteria read, which `source/units/Goccia.URL.IDNA.pas` runs ToASCII over for the URL host parser ([ADR 0216](adr/0216-idna-tables-are-generated-constants.md)).
 
 The generator requires `fpcres`. `fpcres` writes the FreePascal resource consumed by `{$R Generated.UnicodeData.res}`.
 
