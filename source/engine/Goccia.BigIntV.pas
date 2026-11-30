@@ -101,9 +101,9 @@ begin
   { the value's limbs: a cell may keep zero limbs above its highest set one, which BigEquals ignores }
   N := C^.Count;
   while (N > 0) and (C^.Limbs[N - 1] = 0) do Dec(N);
-  { the seed holds the limb count and the sign (a zero is never negative, TBigInteger.Normalize), so x and x shifted
-    by whole limbs, or -x and a value whose low bit differs, start apart; mixed before each limb, so zero limbs move
-    the hash too }
+  { the seed holds the limb count and the sign (a zero's sign is ignored, as BigEquals ignores it, though a cell read
+    from a heap snapshot can carry one), so x and x shifted by whole limbs, or -x and a value whose low bit differs,
+    start apart; mixed before each limb, so zero limbs move the hash too }
   H := (QWord(N) * 2 + 1) * QWord($9E3779B97F4A7C15);
   if (N > 0) and (C^.Negative <> 0) then H := (H xor 1) * QWord($9E3779B97F4A7C15);
   for I := 0 to N - 1 do
