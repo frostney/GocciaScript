@@ -1077,6 +1077,19 @@ begin
   Result := -1;
 end;
 
+{ Each code unit of AText as the byte it stands for (WHATWG Infra's isomorphic
+  encode), appended to ABytes: a header's name and value are byte sequences,
+  and ValidateHTTPRequestHeaders has refused a code unit above U+00FF. }
+procedure AppendIsomorphicEncoded(var ABytes: TBytes; const AText: string);
+var
+  I, Start: Integer;
+begin
+  Start := Length(ABytes);
+  SetLength(ABytes, Start + Length(AText));
+  for I := 1 to Length(AText) do
+    ABytes[Start + I - 1] := Byte(Ord(AText[I]));
+end;
+
 function IsomorphicDecode(const ABytes: TBytes; const AOffset,
   ALength: Integer): string;
 var
@@ -2144,8 +2157,10 @@ begin
       if not HasUserAgent then
         RequestText := RequestText + 'User-Agent: GocciaScript/1.0' + CRLF;
 
-      // Add custom headers (skip Host since we already set it)
+      // the request line and the client's own headers as text; the custom
+      // headers after them byte for byte (skip Host since we already set it)
       ValidateHTTPRequestHeaders(AHeaders);
+      Request := EncodeUTF8WithReplacement(RequestText);
       for I := 0 to High(AHeaders) do
       begin
         HeaderName := AHeaders[I].Name;
@@ -2156,12 +2171,9 @@ begin
            ((HeaderNameLower = 'authorization') or
             (HeaderNameLower = 'cookie') or
             (HeaderNameLower = 'proxy-authorization')) then Continue;
-        RequestText := RequestText + HeaderName + ': ' +
-          HeaderValue + CRLF;
+        AppendIsomorphicEncoded(Request, HeaderName + ': ' + HeaderValue + CRLF);
       end;
-
-      RequestText := RequestText + CRLF;
-      Request := EncodeUTF8WithReplacement(RequestText);
+      AppendIsomorphicEncoded(Request, CRLF);
 
       try
         try
