@@ -28,6 +28,7 @@
   var StringPrototypeCharCodeAt = uncurryThis(String.prototype.charCodeAt), StringPrototypeCharAt = uncurryThis(String.prototype.charAt);
   var BigIntPrototypeToString = uncurryThis(BigInt.prototype.toString), ArrayPrototypeShift = uncurryThis(Array.prototype.shift);
   var MapCtor = Map, MP = Map.prototype, mapHas = MP.has, mapGet = MP.get, mapSet = MP.set;
+  var MapPrototypeGet = uncurryThis(mapGet), MapPrototypeSet = uncurryThis(mapSet);
 
   function def(o, k, v) { defineProperty(o, k, { __proto__: null, value: v, writable: true, enumerable: false, configurable: true }); }
   // an Object: typeof says "object" or "function", or "undefined" for an [[IsHTMLDDA]] object (B.3.6)
@@ -116,7 +117,11 @@
   function groupBy(items, callback, property) {
     if (items === undefined || items === null) throw new TypeErr("groupBy called on null or undefined");
     if (!isCallable(callback)) throw new TypeErr("groupBy: the callback is not a function");
-    var keys = newList(), groups = newList();
+    // index: each key's place in keys and groups. A Map compares keys by SameValueZero, which here is the spec's
+    // SameValue: Object.groupBy's keys are property keys, and Map.groupBy turns -0 into +0 first (NaN finds NaN in
+    // both). A search of keys for every value made a call over n values with g groups O(n * g); through the Map it
+    // is linear.
+    var keys = newList(), groups = newList(), index = new MapCtor();
     var m = getMethod(items, SymIterator);
     if (m === undefined) throw new TypeErr("groupBy: items is not iterable");
     var it = apply(m, items, []);
@@ -135,10 +140,14 @@
         closeQuiet(it);
         throw e;
       }
-      var found = -1;
-      for (var i = 0; i < keys.length; i++) if (keys[i] === key || (key !== key && keys[i] !== keys[i])) { found = i; break; }
-      if (found < 0) { var g0 = newList(); g0[0] = value; keys[keys.length] = key; groups[groups.length] = g0; }
-      else { var g = groups[found]; g[g.length] = value; }
+      var found = MapPrototypeGet(index, key);
+      if (found === undefined) {
+        var g0 = newList();
+        g0[0] = value;
+        MapPrototypeSet(index, key, keys.length);
+        keys[keys.length] = key;
+        groups[groups.length] = g0;
+      } else { var g = groups[found]; g[g.length] = value; }
     }
     // each group a script receives as an array (CreateArrayFromList)
     for (var j = 0; j < groups.length; j++) listToArray(groups[j]);
@@ -156,7 +165,7 @@
   var mapStatics = {
     groupBy(items, callback) {
       var r = groupBy(items, callback, false), m = new MapCtor();
-      for (var i = 0; i < r.keys.length; i++) apply(mapSet, m, [r.keys[i], r.groups[i]]);
+      for (var i = 0; i < r.keys.length; i++) MapPrototypeSet(m, r.keys[i], r.groups[i]);
       return m;
     }
   };

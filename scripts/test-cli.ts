@@ -1936,6 +1936,22 @@ console.log("--max-instructions (a URL host's Punycode encoding)...");
   if (run.exitCode !== 1 || run.json.error?.type !== "InstructionLimitError") throw new Error(`a URL host of 3,000 different code points should end with InstructionLimitError, got exit ${run.exitCode}: ${JSON.stringify(run.json.error)}`);
 }
 
+console.log("--max-instructions (Object.groupBy and Map.groupBy over many groups)...");
+{
+  // Each value finds its group through a Map, not a search of the keys seen
+  // so far: 4,000 values in 4,000 groups take under 1,000,000 units in both
+  // calls, where the search took more than 50,000,000.
+  const source = [
+    "const items = Array.from({ length: 4000 }, (_, i) => i);",
+    "Object.groupBy(items, (i) => \"k\" + i);",
+    "Map.groupBy(items, (i) => i);",
+    "0;",
+    "",
+  ].join("\n");
+  const run = runLoaderJson(source, ["--max-instructions=2000000"], { timeout: 30_000 });
+  if (run.exitCode !== 0) throw new Error(`groupBy over 4,000 groups should stay within --max-instructions=2000000, got exit ${run.exitCode}: ${JSON.stringify(run.json.error)}`);
+}
+
 console.log("--timeout (a Map and Sets of thousands of BigInt keys)...");
 {
   // A BigInt key is hashed by its value, its limb count and its sign, so each
