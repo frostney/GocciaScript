@@ -3,7 +3,7 @@
  * test-cli.ts
  *
  * Common CLI options tested across all apps: stdin smoke, --help, --allow-ffi,
- * --compat-asi, --source-type, .mjs source-type inference, --compat-var, --compat-loose-equality, --compat-non-strict-mode,
+ * --compat-asi, --source-type, .mjs source-type inference, .cjs Script entries, --compat-var, --compat-loose-equality, --compat-non-strict-mode,
  * --compat-for-in-loop, --compat-while-loops, --compat-annex-b, --warning-unsupported-features,
  * --timeout, --max-instructions, --max-memory, --max-stack, --log,
  * example scripts.
@@ -1673,6 +1673,122 @@ console.log("Entry source-type detection (Runner, TestRunner, BenchmarkRunner, B
     const bundledScript = run(BUNDLER, ["with-script.js", "--compat-non-strict-mode", "--output=with-script.gbc"]);
     if (bundledScript.exitCode !== 0 || !existsSync(join(tmp, "with-script.gbc")))
       throw new Error(`Bundler should bundle a detected Script with a with statement: ${bundledScript.output}`);
+  } finally {
+    clean(tmp);
+  }
+}
+
+// -- A .cjs entry is always a Script (#1690, ADR 0212) --------------------------
+
+// Node.js makes a .cjs file CommonJS whatever else asks, and rejects ES module
+// syntax in it. A .cjs entry is a Script in every host, whatever --source-type
+// or a config says, and an import or export declaration in it is a SyntaxError.
+console.log("A .cjs entry is always a Script (Runner, TestRunner, BenchmarkRunner, Bundler, LoaderBare, sandbox)...");
+{
+  const tmp = mkdtemp("goccia-cjs-script-");
+  try {
+    const files: Record<string, string> = {
+      "script.cjs": "var scriptVar = 1;\nconsole.log(typeof globalThis.scriptVar, this === globalThis);\n",
+      "export.cjs": "const a = 1;\nexport { a };\nconsole.log(a);\n",
+      "import.cjs": 'const a = 1;\n  import { v } from "./lib.js";\nconsole.log(v);\n',
+      "reexport.cjs": 'export * from "./lib.js";\n',
+      "dynamic.cjs": 'import("./lib.js").then((m) => console.log(m.v, this === globalThis));\n',
+      "await.cjs": 'const m = await import("./lib.js");\nconsole.log(m.v);\n',
+      "lib.js": 'export const v = "lib";\n',
+      "entry.test.cjs": 'const topLevelThis = this;\ntest(".cjs test file is a Script", () => { expect(topLevelThis === globalThis).toBe(true); });\n',
+      "export.test.cjs": 'export const x = 1;\ntest("never runs", () => {});\n',
+      "bare.cjs": "this === globalThis;\n",
+      "erased-export.cjs": 'export function f() {}\nconsole.log("ran");\n',
+      "type-import.cjs": 'import type { T } from "./lib.js";\nconsole.log("ran");\n',
+      "jsx-export.cjs": "const el = <div />; export {};\n",
+      "decorated-export.cjs": "const d = (c) => c;\n@d export class C {}\n",
+      "bench-import.cjs": 'import { bench } from "goccia:microbench";\nbench("never runs", () => 1);\n',
+      "bench-dynamic.cjs": 'import("goccia:microbench").then(({ bench }) => bench("cjs dynamic bench", () => 1));\n',
+    };
+    for (const [name, source] of Object.entries(files)) writeFileSync(join(tmp, name), source);
+    const configDir = join(tmp, "module-config");
+    mkdirSync(configDir);
+    writeFileSync(join(configDir, "goccia.json"), '{ "source-type": "module" }\n');
+    writeFileSync(join(configDir, "script.cjs"), "console.log(this === globalThis);\n");
+    writeFileSync(join(configDir, "export.cjs"), "export {};\n");
+
+    const run = (binary: string, args: string[], cwd = tmp) => {
+      const proc = Bun.spawnSync([resolve(binary), ...args], { cwd, stdout: "pipe", stderr: "pipe" });
+      return {
+        exitCode: proc.exitCode,
+        stdout: normalizeLineEndings(proc.stdout.toString()),
+        output: normalizeLineEndings(proc.stdout.toString() + proc.stderr.toString()),
+      };
+    };
+    const expectLine = (label: string, result: ReturnType<typeof run>, line: string) => {
+      if (result.exitCode !== 0 || !containsLine(result.stdout, line))
+        throw new Error(`${label}: expected exit 0 and the line "${line}", got exit ${result.exitCode}: ${result.output}`);
+    };
+    const expectFailure = (label: string, result: ReturnType<typeof run>, ...texts: string[]) => {
+      if (result.exitCode === 0 || !texts.every((text) => result.output.includes(text)))
+        throw new Error(`${label}: expected a failure mentioning ${JSON.stringify(texts)}, got exit ${result.exitCode}: ${result.output}`);
+    };
+    const exportRefused = "A .cjs file is always a Script, and an export declaration belongs to a module";
+    const importRefused = "A .cjs file is always a Script, and an import declaration belongs to a module";
+
+    expectLine("a .cjs entry without module syntax is a Script", run(RUNNER, ["script.cjs", "--compat-var"]), "number true");
+    expectFailure("an export declaration in a .cjs entry", run(RUNNER, ["export.cjs"]), exportRefused, "export.cjs:2:1");
+    expectFailure("an import declaration in a .cjs entry", run(RUNNER, ["import.cjs"]), importRefused, "import.cjs:2:3");
+    expectFailure("a re-export in a .cjs entry", run(RUNNER, ["reexport.cjs"]), exportRefused);
+    expectFailure("--source-type=module does not make a .cjs entry a Module",
+      run(RUNNER, ["export.cjs", "--source-type=module"]), exportRefused);
+    expectFailure("--source-type=script keeps refusing module syntax in a .cjs entry",
+      run(RUNNER, ["export.cjs", "--source-type=script"]), exportRefused);
+    expectFailure("--source-type=detect does not detect a .cjs entry as a Module",
+      run(RUNNER, ["export.cjs", "--source-type=detect"]), exportRefused);
+    expectLine("a config's source-type module does not make a .cjs entry a Module",
+      run(RUNNER, ["script.cjs"], configDir), "true");
+    expectFailure("a config's source-type module keeps refusing module syntax in a .cjs entry",
+      run(RUNNER, ["export.cjs"], configDir), exportRefused);
+    // The parse notes the declaration before it parses it, so one it erases is refused too
+    expectFailure("an export declaration that warning recovery skips",
+      run(RUNNER, ["erased-export.cjs", "--warning-unsupported-features"]), exportRefused, "erased-export.cjs:1:1");
+    expectFailure("a type-only import declaration", run(RUNNER, ["type-import.cjs"]), importRefused, "type-import.cjs:1:1");
+    expectFailure("an export after JSX on its line, at its column as written",
+      run(RUNNER, ["jsx-export.cjs"]), exportRefused, "jsx-export.cjs:1:21");
+    expectFailure("a decorated export declaration", run(RUNNER, ["decorated-export.cjs"]), exportRefused);
+    expectLine("import() works in a .cjs entry", run(RUNNER, ["dynamic.cjs"]), "lib true");
+    // Detection would make a .js entry with top-level await a Module; a .cjs entry stays a Script, where await is an
+    // identifier outside async functions.
+    const awaited = run(RUNNER, ["await.cjs"]);
+    if (awaited.exitCode === 0 || !awaited.output.includes("SyntaxError"))
+      throw new Error(`top-level await in a .cjs entry should be a SyntaxError, got exit ${awaited.exitCode}: ${awaited.output}`);
+
+    const testRun = run(TESTRUNNER, ["entry.test.cjs", "--no-progress"]);
+    if (testRun.exitCode !== 0 || !testRun.output.includes("Passed: 1"))
+      throw new Error(`TestRunner should run a .cjs test file as a Script: ${testRun.output}`);
+    expectFailure("TestRunner: an export declaration in a .cjs test file",
+      run(TESTRUNNER, ["export.test.cjs", "--no-progress"]), exportRefused);
+
+    expectFailure("BenchmarkRunner: an import declaration in a .cjs entry",
+      run(BENCHRUNNER, ["bench-import.cjs", "--no-progress"]), importRefused);
+    const benchRun = run(BENCHRUNNER, ["bench-dynamic.cjs", "--no-progress"]);
+    if (benchRun.exitCode !== 0 || !benchRun.output.includes("cjs dynamic bench"))
+      throw new Error(`BenchmarkRunner should run a .cjs entry as a Script: ${benchRun.output}`);
+
+    expectFailure("Bundler: an export declaration in a .cjs entry",
+      run(BUNDLER, ["export.cjs", "--source-type=module", "--output=export.gbc"]), exportRefused);
+    const bundled = run(BUNDLER, ["script.cjs", "--compat-var", "--output=script.gbc"]);
+    if (bundled.exitCode !== 0 || !existsSync(join(tmp, "script.gbc")))
+      throw new Error(`Bundler should compile a .cjs entry as a Script: ${bundled.output}`);
+    expectLine("a .cjs entry's bytecode runs as a Script", run(RUNNER, ["script.gbc", "--compat-var"]), "number true");
+
+    expectFailure("LoaderBare: an export declaration in a .cjs entry",
+      run(BARE, ["export.cjs", "--source-type=module"]), exportRefused);
+    // --source-name names stdin, so it cannot give a named .cjs file another extension
+    expectFailure("LoaderBare: --source-name leaves a named .cjs entry a Script",
+      run(BARE, ["export.cjs", "--source-name=renamed.js", "--source-type=module"]), exportRefused, "export.cjs:2:1");
+    const bare = run(BARE, ["--print", "--source-type=module", "bare.cjs"]);
+    if (bare.exitCode !== 0 || bare.stdout.trim() !== "true")
+      throw new Error(`LoaderBare should run a .cjs entry as a Script: ${bare.output}`);
+
+    expectFailure("sandbox: an export declaration in a .cjs entry",
+      run(RUNNER, ["--copy", `${tmp}=/`, "--entry=/export.cjs"]), exportRefused);
   } finally {
     clean(tmp);
   }
