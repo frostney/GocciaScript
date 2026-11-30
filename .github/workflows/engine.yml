@@ -205,7 +205,10 @@ jobs:
         # An out-of-range double (NaN, ±Infinity, past 2^63) in a bitwise operand deopts; with no frame state of its
         # own, the region resumed the function at its first instruction and ran its loops again (#2459). The
         # JavaScript suite's timeout keeps the JIT off, so the suite does not reach this code.
-        run: test "$(build/engine/goccia scripts/engine/regress/opt-toint32-deopt.js | tail -1)" = ok
+        run: |
+          out=$(build/engine/goccia scripts/engine/regress/opt-toint32-deopt.js)
+          printf '%s\n' "$out"
+          test "$(printf '%s\n' "$out" | tail -1)" = ok
 
       - name: Install the JIT permissions trace tool
         run: |
