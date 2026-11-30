@@ -1,4 +1,4 @@
-// URL and URLSearchParams (WHATWG URL Standard) for the CLI host. The parser, serializers and
+// URL and URLSearchParams (WHATWG URL Standard) for the CLI host. The parser, the origin serializer and the
 // percent-encoders are Goccia.URL.Parser's, reached through Goccia.HostAPI's natives (n): urlParse(input, base)
 // returns the URL record as an array, null for a failure, or -1 for an invalid base; urlOrigin, urlEncode(kind,
 // input, special) with kind 0 userinfo, 1 query, 2 fragment; formParse (names and values interleaved) and
@@ -227,6 +227,7 @@
       if (o === null || typeof o !== 'object' || !(#r in o)) throw new TypeError(`URL ${what}: not a URL`);
       return o.#r;
     }
+    // The URL serializer, step for step as Goccia.URL.Parser's SerializeURL: a change to one belongs in the other.
     static #href(r) {
       let s = r[0] + ':';
       if (!r[4]) {
@@ -235,8 +236,8 @@
         s += r[3];
         if (r[5] !== -1) s += ':' + r[5];
       } else if (r[0] === 'file') s += '//';
-      // URL serializer (URL Standard 4.5): without a host, a path that starts with an empty segment is written after
-      // "/." so that it is not read back as an authority
+      // WHATWG URL Standard section 4.5, URL serializer: without a host, a path that starts with an empty segment is
+      // written after "/." so that it is not read back as an authority
       else if (!r[7] && StringPrototypeStartsWith(r[6], '//')) s += '/.';
       s += r[6];
       if (!r[9]) s += '?' + r[8];
