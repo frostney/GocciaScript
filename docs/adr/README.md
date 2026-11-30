@@ -241,3 +241,5 @@ Do not take the highest number in your checkout plus one: another open branch ma
 - [0208 — A cached add transition checks that the receiver is extensible](0208-cached-add-transitions-check-extensibility.md)
 - [0210 — A refused reservation that frees nothing counts toward the memory limit's end](0210-a-refused-reservation-counts-toward-the-memory-limits-end.md)
 - [0216 — The IDNA tables are generated Pascal constants at the Unicode version of the other Unicode data](0216-idna-tables-are-generated-constants.md)
+- [0212 — A .cjs entry is always a Script, and an import or export declaration in it is a SyntaxError](0212-a-cjs-entry-is-always-a-script.md)
+- [0211 — A provider download runs on a worker the run stops waiting for](0211-a-provider-download-runs-on-a-worker-the-run-stops-waiting-for.md)

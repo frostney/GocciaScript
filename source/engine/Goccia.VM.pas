@@ -1143,6 +1143,15 @@ begin
   Result := PollInstructionUnits(AUnits);
 end;
 
+{ Goccia.NativeLimits' NativeWaitHook while this thread has a VM: a unit below the engine waiting for another thread
+  (a provider download's worker) waits as the run's own waits do, so the host's abort wakes it and ends it }
+function WaitNativeEvent(const AEvent: PRTLEvent; const ATimeoutMilliseconds: Cardinal): Boolean;
+begin
+  if RunAbortRequested then Exit(False);
+  if (AEvent <> nil) and (ATimeoutMilliseconds > 0) then WaitForRunEvent(AEvent, ATimeoutMilliseconds);
+  Result := not RunAbortRequested;
+end;
+
 function MemoryLimitMessage: UnicodeString;
 var Bytes: Int64;
 begin
@@ -3912,7 +3921,7 @@ begin
     { each digit costs the length of the value so far: a long string stops at a spent limit, False as for no
       literal, and the caller polls before it reads False as one. A countdown, not `if (I and 255) = 0`: FPC 3.3.1
       drops that test after an add to the same variable in memory and branches on the add's flags
-      (frostney/fpc-toolchain#23), so the i386 build never polled here. ./build.pas flagscan finds the pattern }
+      (frostney/fpc-toolchain#23), so the i386 build never polled here. ./build.pas listingscan finds the pattern }
     Dec(PollLeft);
     if PollLeft = 0 then
     begin
@@ -11979,6 +11988,7 @@ var Atoms: PTypeofAtoms;
 begin
   ReleaseSharedBudget;
   NativeWorkHook := nil;
+  NativeWaitHook := nil;
   JitEngineDone;
   Atoms := TypeofAtoms;
   if Atoms <> nil then Dispose(Atoms);
@@ -12038,6 +12048,7 @@ begin
   GCLimitHook := @MemoryLimitHit;
   GCLimitClearHook := @MemoryLimitClear;
   NativeWorkHook := @ChargeNativeWork;
+  NativeWaitHook := @WaitNativeEvent;
   AtomLength := AtomOf('length');
   AtomPrototype := AtomOf('prototype');
   AtomConstructor := AtomOf('constructor');

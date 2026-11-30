@@ -62,7 +62,7 @@ implementation
 uses
   SysUtils, Classes, Math, HTTPTypes, HTTPClient, NetworkAddress, NetworkCancellation, Goccia.URL.Parser, Goccia.Builtins,
   Goccia.Error.Messages,
-  Goccia.Error.Suggestions, Goccia.VM, Goccia.Typed, Goccia.TypedArrays, Goccia.ThreadCleanupRegistry, Goccia.EngineFault;
+  Goccia.Error.Suggestions, Goccia.VM, Goccia.Typed, Goccia.TypedArrays, Goccia.ThreadCleanupRegistry, Goccia.EngineFault, CriticalSections;
 
 const
   MAX_FETCH_WORKERS = 16;
@@ -240,7 +240,8 @@ end;
 
 procedure TFetchOwner.Release;
 begin
-  if InterlockedDecrement(Refs) = 0 then Free;
+  { fenced: a worker's last use of the owner happens before the engine's free, and the other way round }
+  if AtomicDecrementInt32(Refs) = 0 then Free;
 end;
 
 { ---------------- the worker ---------------- }

@@ -1918,15 +1918,22 @@ const
   PROVIDER_DEADLINE_SLACK_MS = 100;
 
 { the tick a resolution's provider downloads may not wait past (TModuleResolver.RunDeadline), 0 for none. A download
-  blocks this thread, so the limit timer cannot end it: its own socket deadline does, and none starts after it }
+  runs on a worker this thread waits for, and this thread stops waiting at that tick, whatever the download is
+  waiting on, and starts none after it }
 function ProviderRunDeadline: QWord;
 begin
   Result := LimitDeadline;
   if Result <> 0 then Result := Result + PROVIDER_DEADLINE_SLACK_MS;
 end;
 
-{ a resolution that outlived the run's deadline (a provider download it ended): the run ends as its timeout ends it,
-  past every handler, instead of with the resolution's own error }
+{ the run's deadline passed or its host aborted it while it resolved (a provider download it ended) }
+function ResolveCutShort: Boolean;
+begin
+  Result := LimitDeadlinePassed or RunAbortRequested;
+end;
+
+{ a resolution that outlived the run's deadline or its abort (a provider download either ended): the run ends as its
+  timeout or the abort ends it, past every handler, instead of with the resolution's own error }
 function ResolveTimedOut: Integer;
 begin
   AbortInterrupted;
@@ -2004,8 +2011,9 @@ begin
       if Guard then Resolver.ProbeGuard := SavedGuard;
       Resolver.PreferBytecodeCompanions := SavedPrefer;
     end;
-    { checked before the result is used: a download can finish after the deadline that the timer has already fired }
-    if LimitDeadlinePassed then Exit(ResolveTimedOut);
+    { checked before the result is used: a download can finish after the deadline that the timer has already fired,
+      or after the run's abort }
+    if ResolveCutShort then Exit(ResolveTimedOut);
     { a .gbc companion (--prefer-bytecode) is held to its source's package policy: a CommonJS file's companion is
       refused as the file would be }
     if SameText(ExtractFileExt(UTF8Encode(Resolved)), '.gbc') and (Resolver.LastCompanionSourcePath <> '') then
@@ -2059,8 +2067,9 @@ begin
     on E: Exception do
     begin
       if IsEngineFault(E) then raise;
-      { a provider download the run's deadline cut short fails as the timeout, not as an error import() can catch }
-      if LimitDeadlinePassed then Exit(ResolveTimedOut);
+      { a provider download the run's deadline or its abort cut short fails as the timeout or the abort, not as an
+        error import() can catch }
+      if ResolveCutShort then Exit(ResolveTimedOut);
       Resolved := UTF8Decode(E.Message);
       if E is EModuleNotFound then ResolveCandidate := UTF8Decode(EModuleNotFound(E).ResolvedCandidatePath);
       Result := -1;
@@ -2404,14 +2413,31 @@ begin
     Res := StrFromUnicode(ResolveRelativeVirtualAddress(UnicodeString(Spec), Ref));
     Exit;
   end;
+  if IsVirtualKey(Ref) or (Ref = '') or (Ref[1] = '<') then RefPath := ''
+  { a sandbox's paths are its own, as HostResolveSpec has them }
+  else if SandboxActive then RefPath := UTF8Encode(Ref)
+  else RefPath := ExpandFileName(UTF8Encode(Ref));
+  { an import-map entry, a bare or a path key, that maps it to a provider package answers with the provider address:
+    resolving it would grant, download and audit a package the script only asked the name of
+    (docs/provider-imports.md). A registered relative address goes first, as HostResolveSpec has it: importing the
+    specifier loads that module, so its address is the answer below }
+  try
+    if not (IsRelativeSpecifier(Spec) and (Ref <> '') and (Ref[1] <> '<') and not IsVirtualKey(Ref) and
+       not SandboxActive and FindHostModuleKey(UnicodeString(ExpandFileName(IncludeTrailingPathDelimiter(
+       ExtractFileDir(ExpandFileName(UTF8Encode(Ref)))) + Spec)), Registered)) and
+       CurrentResolver.TryExternalAliasTarget(Spec, RefPath, Path) then
+    begin
+      Res := StrFromUnicode(UTF8Decode(Path));
+      Exit;
+    end;
+  except
+    on E: Exception do
+      if IsEngineFault(E) then raise;
+  end;
   { a bare specifier through the run's resolver (its aliases and import map); the file need not exist }
   if not IsRelativeSpecifier(Spec) and (Spec <> '') and (Spec[1] <> '/') and (Spec[1] <> '\') and
      not ((Length(Spec) >= 2) and (Spec[2] = ':')) then
   begin
-    if IsVirtualKey(Ref) or (Ref = '') or (Ref[1] = '<') then RefPath := ''
-    { a sandbox's paths are its own, as HostResolveSpec has them }
-    else if SandboxActive then RefPath := UTF8Encode(Ref)
-    else RefPath := ExpandFileName(UTF8Encode(Ref));
     try
       Path := CurrentResolver.Resolve(Spec, RefPath);
       if IsVirtualModuleURI(UnicodeString(Path)) then Res := StrFromUnicode(UnicodeString(Path))
