@@ -15,9 +15,10 @@ export const ADR_FILE_NAME = /^(\d{4,})-([a-z0-9]+(?:-[a-z0-9]+)*)\.md$/;
 
 export type AdrIndexEntry = { number: number; title: string; fileName: string };
 
-/** an ADR's title: its first level-1 heading, without the "NNNN - " some older ADRs start it with */
+/** an ADR's title: its first level-1 heading, without a closing run of # (CommonMark: only after a space) or the
+    "NNNN - " some older ADRs start it with */
 export function adrTitle(markdown: string, fileName: string): string {
-  const heading = /^#[ \t]+(.+?)[ \t]*#*[ \t]*$/m.exec(markdown)?.[1];
+  const heading = /^#[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$/m.exec(markdown)?.[1];
   if (!heading) throw new Error(`${ADR_DIR}/${fileName} has no level-1 heading to title it`);
   return heading.replace(/^\d{4,}[ \t]+[-—][ \t]+/, "");
 }

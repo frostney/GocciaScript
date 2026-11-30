@@ -1,9 +1,13 @@
 import { join } from "node:path";
 import type { Heading, Root, RootContent } from "mdast";
 import { fromMarkdown } from "mdast-util-from-markdown";
-import { adrIndex, adrIndexMarkdown } from "../../../scripts/lib/adr-index";
+import {
+  ADR_DIR,
+  adrIndex,
+  adrIndexMarkdown,
+} from "../../../scripts/lib/adr-index";
 
-const ADR_README = "docs/adr/README.md";
+const ADR_README = `${ADR_DIR}/README.md`;
 const RECORDS_HEADING = "Records";
 
 function headingText(heading: Heading): string {
@@ -57,7 +61,7 @@ export function remarkAdrIndex() {
     insertAdrIndex(tree, root);
     const compiler = (file.data as CompilerData)._compiler;
     for (const adr of adrIndex(root)) {
-      compiler?.addDependency(join(root, "docs/adr", adr.fileName));
+      compiler?.addDependency(join(root, ADR_DIR, adr.fileName));
     }
   };
 }
