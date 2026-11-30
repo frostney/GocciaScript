@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Finds a masked test that FPC 3.3.1 compiled away (frostney/fpc-toolchain#23).
 
-FPC 3.3.1's peephole optimizer drops the test in
+The peephole optimizer of FPC 3.3.1 before fpc-toolchain's 3.3.1+10 drops the test in
 
     Inc(N);
     if (N and 255) = 0 then

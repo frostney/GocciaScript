@@ -3926,7 +3926,7 @@ begin
     Inc(I);
     { each digit costs the length of the value so far: a long string stops at a spent limit, False as for no
       literal, and the caller polls before it reads False as one. A countdown, not `if (I and 255) = 0`: FPC 3.3.1
-      drops that test after an add to the same variable in memory and branches on the add's flags
+      before 3.3.1+10 drops that test after an add to the same variable in memory and branches on the add's flags
       (frostney/fpc-toolchain#23), so the i386 build never polled here. ./build.pas listingscan finds the pattern }
     Dec(PollLeft);
     if PollLeft = 0 then

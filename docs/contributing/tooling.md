@@ -100,7 +100,7 @@ for explicit targets, test selection, parallelism and scoped cleaning.
 
 ### FPC 3.2.2 and 3.2.4
 
-CI builds with FPC 3.3.1 from fpc-toolchain (`3.3.1+9`), which the engine in `source/engine` needs (see [Build System — How `build.pas` Works](../build-system.md#how-buildpas-works)). The source outside `source/engine` must keep building on FPC 3.2.2 and 3.2.4 as well. Three RTL interfaces differ between those two, and `Shared.inc` defines a symbol for each on 3.2.2 only:
+CI builds with FPC 3.3.1 from fpc-toolchain (`3.3.1+10`), which the engine in `source/engine` needs (see [Build System — How `build.pas` Works](../build-system.md#how-buildpas-works)). The source outside `source/engine` must keep building on FPC 3.2.2 and 3.2.4 as well. Three RTL interfaces differ between those two, and `Shared.inc` defines a symbol for each on 3.2.2 only:
 
 - `GOCCIA_FPC_CONSTREF_COMPARERS` — `Generics.Defaults` comparers take `constref` arguments on 3.2.2 and `const` on 3.2.4 (and Delphi). Declare a comparison function as `{$IFDEF GOCCIA_FPC_CONSTREF_COMPARERS}constref{$ELSE}const{$ENDIF} A, B: T`.
 - `GOCCIA_FPC_CONSTREF_COLLECTION_NOTIFY` — a `Generics.Collections` list's virtual `Notify` takes its value as `constref` on 3.2.2 and `const` on 3.2.4 (and Delphi); an override declares it the same way (`TUnicodeStringList`).
@@ -277,7 +277,7 @@ input that large, before it reserves anything.
 
 ### FPC 3.3.1 Drops a Masked Test After an Add
 
-FPC 3.3.1 compiles
+FPC 3.3.1 before fpc-toolchain's 3.3.1+10 compiles
 
 ```pascal
 Inc(N);
@@ -292,7 +292,8 @@ runs only when `N` wraps to 0
 It happens for byte and word masks, for `<> 0` as well as `= 0`, after an add
 or a subtract of any amount, for a local at `-O1` (the `i386-win32` build) and
 for a field or a global at `-O2` and above (every other x86 build). FPC 3.2.4
-compiles it correctly. Count down instead:
+and 3.3.1+10 compile it correctly. Count down instead, so no build depends on
+it:
 
 ```pascal
 Dec(PollLeft);
@@ -315,10 +316,10 @@ listings go through the check of the next section.
 
 ### FPC Returns a Moved Result From Its Old Register After an Early Exit
 
-At `-O2` and above FPC (3.2.4 and 3.3.1) can move a function result to another
-register or a stack slot partway through the function. An `Exit` taken before
-the move reaches the epilogue with the result still in the old place, and the
-function returns what the new place held
+At `-O2` and above FPC 3.2.4, and 3.3.1 before fpc-toolchain's 3.3.1+10, can
+move a function result to another register or a stack slot partway through the
+function. An `Exit` taken before the move reaches the epilogue with the result
+still in the old place, and the function returns what the new place held
 ([frostney/fpc-toolchain#24](https://github.com/frostney/fpc-toolchain/issues/24)).
 On x86_64-linux and x86_64-darwin it does this when an inlined call takes the
 result as a value parameter ahead of a loop (`if not Ready then Exit;

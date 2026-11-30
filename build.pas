@@ -1053,8 +1053,8 @@ var
 begin
   if not RunCommand('fpc', ['-iV'], Version) or (CompareStr(Trim(Version), '3.3.1') < 0) then
   begin
-    WriteLn('The engine needs FPC 3.3.1 from fpc-toolchain (build 3.3.1+5 or later; CI uses 3.3.1+9); found ', Trim(Version));
-    WriteLn('Select it with: eval "$(fpc-toolchain env 3.3.1+9)"');
+    WriteLn('The engine needs FPC 3.3.1 from fpc-toolchain (build 3.3.1+5 or later; CI uses 3.3.1+10); found ', Trim(Version));
+    WriteLn('Select it with: eval "$(fpc-toolchain env 3.3.1+10)"');
     Halt(1);
   end;
 end;
@@ -1114,7 +1114,8 @@ begin
   BuildEngineProgram('source/app/GocciaScriptLoaderBare.dpr', 'loaderbare', 'build' + DirectorySeparator + 'GocciaScriptLoaderBare');
 end;
 
-{ listingscan: two FPC miscompiles that only the generated code shows. 3.3.1's peephole optimizer drops the test in
+{ listingscan: two FPC miscompiles that only the generated code shows, both fixed in fpc-toolchain's 3.3.1+10 and kept
+  out by this check. Before it, 3.3.1's peephole optimizer drops the test in
   `Inc(N); if (N and 255) = 0` when N is in memory and branches on the add's own flags, so the guarded code runs only
   when N wraps (frostney/fpc-toolchain#23, scripts/engine/flagscan.py). And at -O2 and above (3.2.4 too) an Exit
   taken before the function result moves to another register returns the new register's stale value
