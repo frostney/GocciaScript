@@ -45,8 +45,8 @@ uses
   Goccia.Terminal.Colors,
   Goccia.TextFiles,
 
-  Goccia.Embed,
   Goccia.DiagnosticPaths,
+  Goccia.Embed,
   Goccia.EngineFault,
   Goccia.HostAPI,
   Goccia.VM,
@@ -262,6 +262,8 @@ var
   Duration, ExecStart, BenchStart: Int64;
   Aborted: TGocciaAbort;
   Res: TBenchmarkFileResult;
+  { the file as its reports name it: under --hide-paths, as diagnostics show it (Goccia.DiagnosticPaths) }
+  ShownName: string;
   MemoryStart: TGocciaMemoryStats;
   HeapStart: THeapStatus;
   Deterministic: Boolean;
@@ -273,15 +275,19 @@ var
     if not FParallel then
       WriteLn(ErrOutput, FailureText(FileName, AResult, ASource, Engine, '', nil, True, True, IsColorTerminal,
         Engine.TimeoutMs, Engine.MaxInstructions));
-    AssignErrorFileResult(Res, HiddenDiagnosticPath(FileName, UTF8Encode(Engine.DiagnosticPathRoot)),
-      FailureText(FileName, AResult, ASource, Engine, '', nil, True, True, False, Engine.TimeoutMs,
-      Engine.MaxInstructions));
+    AssignErrorFileResult(Res, ShownName, FailureText(FileName, AResult, ASource, Engine, '', nil, True, True,
+      False, Engine.TimeoutMs, Engine.MaxInstructions));
   end;
 
 begin
   FileName := FResults[AIndex].Result.FileName;
+  { before the file's own config is read: --hide-paths from the command line or the root config }
+  if EngineOptions.HidePaths.Present then
+    ShownName := HiddenDiagnosticPath(FileName, EngineOptions.DiagnosticPathRoot)
+  else
+    ShownName := FileName;
   Res := Default(TBenchmarkFileResult);
-  Res.FileName := FileName;
+  Res.FileName := ShownName;
   Deterministic := FProfileDeterministic.Present;
   Capture := TGocciaConsoleCapture.Create;
   Capture.FileName := FileName;
@@ -296,6 +302,11 @@ begin
       FileConfig := LoadFileConfig(FileConfigPath)
     else
       SetLength(FileConfig, 0);
+    if ResolveFlagOption(EngineOptions.HidePaths, FileConfig) then
+      ShownName := HiddenDiagnosticPath(FileName, EngineOptions.DiagnosticPathRoot)
+    else
+      ShownName := FileName;
+    Res.FileName := ShownName;
     Verdict := FileConfigVerdict(FileConfigPath, FileName);
     Capabilities := ResolveEngineCapabilities(FileConfigPath, FileName);
     Grant := TGocciaImportGrant.Create(Capabilities);
@@ -348,8 +359,6 @@ begin
       Settings := ResolveFileSettings(EngineOptions, FileConfig, FileName, Verdict.AcceptedUnsafe);
       ApplySettings(Engine, Settings);
       Capture.PathRoot := Settings.DiagnosticPathRoot;
-      { the report names the file as diagnostics do (--hide-paths) }
-      Res.FileName := HiddenDiagnosticPath(FileName, Settings.DiagnosticPathRoot);
       ApplyLimits(Engine, Settings);
       Err := '';
       if FShowProgress then
@@ -469,7 +478,7 @@ begin
       { a file the host could not set up is one failed file (GocciaBenchmarkRunner's "Error loading") }
       if not FParallel then
         WriteLn(ErrOutput, 'Error: ', E.Message);
-      AssignErrorFileResult(Res, FileName, E.Message);
+      AssignErrorFileResult(Res, ShownName, E.Message);
     end;
   end;
   Resolver.Free;

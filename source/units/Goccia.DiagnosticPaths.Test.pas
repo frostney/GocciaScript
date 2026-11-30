@@ -148,6 +148,13 @@ begin
     Expect<string>(UTF8Encode(StackTextForDisplay(Text, 1))).ToBe(
       'Error: a' + #10'    at f (src/a.mjs:2:5)' +
       #10'    at <module> (<external>/b.mjs:9:1)' + #10'    at map (native)');
+    { the shown names a thread keeps are dropped when its root changes }
+    Expect<string>(UTF8Encode(StackSourceForDisplay(UnicodeString(
+      InRoot('src/a.mjs'))))).ToBe('src/a.mjs');
+    SetStackPathRoot(UnicodeString(DiagnosticPathRootOf(InRoot('src'))));
+    Expect<string>(UTF8Encode(StackSourceForDisplay(UnicodeString(
+      InRoot('src/a.mjs'))))).ToBe('a.mjs');
+    SetStackPathRoot(UnicodeString(FRoot));
     { a header line is never read as a frame }
     Expect<string>(UTF8Encode(StackTextForDisplay('    at x (' +
       UnicodeString(InRoot('h.js')) + ':1:1)', 1))).ToBe('    at x (' +

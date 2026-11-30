@@ -119,8 +119,10 @@ begin
   Result := ARelative <> '';
 end;
 
-{ AName under ARoot, whose real path is ARealRoot ('' when unknown) }
-function HiddenPathUnder(const AName, ARoot, ARealRoot: string): string;
+{ AName under ARoot, whose real path is ARealRoot; AKnowsRealRoot False: it
+  is resolved only when the spelling alone does not place AName inside ARoot }
+function HiddenPathUnder(const AName, ARoot: string; ARealRoot: string;
+  const AKnowsRealRoot: Boolean): string;
 var
   Absolute, Relative, RealPath: string;
 begin
@@ -135,6 +137,8 @@ begin
     Exit;
   if TryRelativeTo(Absolute, ARoot, Relative) then
     Exit(Relative);
+  if not AKnowsRealRoot then
+    ARealRoot := CanonicalHostPath(ARoot);
   if (ARealRoot <> '') and TryRelativeTo(Absolute, ARealRoot, Relative) then
     Exit(Relative);
   { a path spelled through a link }
@@ -149,7 +153,7 @@ function HiddenDiagnosticPath(const AName, ARoot: string): string;
 begin
   if (ARoot = '') or (AName = '') or (AName[1] = '<') then
     Exit(AName);
-  Result := HiddenPathUnder(AName, ARoot, CanonicalHostPath(ARoot));
+  Result := HiddenPathUnder(AName, ARoot, '', False);
 end;
 
 procedure ClearShownNames;
@@ -180,20 +184,32 @@ begin
   Result := CurrentStackPathRoot;
 end;
 
+{ each threadvar is read in a statement of its own (docs/core-patterns.md,
+  Thread Variables on Hot Paths): the VM's stack writer calls this }
 function StackSourceForDisplay(const ASource: UnicodeString): UnicodeString;
 var
-  I: Integer;
+  I, Slot: Integer;
+  Root: UnicodeString;
+  RealRoot: string;
+  Entry: TShownName;
 begin
-  if (CurrentStackPathRoot = '') or (ASource = '') or (ASource[1] = '<') then
+  Root := CurrentStackPathRoot;
+  if (Root = '') or (ASource = '') or (ASource[1] = '<') then
     Exit(ASource);
   for I := 0 to High(ShownNames) do
-    if (ShownNames[I].Source = ASource) and (ShownNames[I].Shown <> '') then
-      Exit(ShownNames[I].Shown);
-  Result := UTF8Decode(HiddenPathUnder(UTF8Encode(ASource),
-    UTF8Encode(CurrentStackPathRoot), CurrentStackRealRoot));
-  ShownNames[NextShownName].Source := ASource;
-  ShownNames[NextShownName].Shown := Result;
-  NextShownName := (NextShownName + 1) mod SHOWN_NAME_CACHE_SIZE;
+  begin
+    Entry := ShownNames[I];
+    if (Entry.Source = ASource) and (Entry.Shown <> '') then
+      Exit(Entry.Shown);
+  end;
+  RealRoot := CurrentStackRealRoot;
+  Result := UTF8Decode(HiddenPathUnder(UTF8Encode(ASource), UTF8Encode(Root),
+    RealRoot, True));
+  Entry.Source := ASource;
+  Entry.Shown := Result;
+  Slot := NextShownName;
+  ShownNames[Slot] := Entry;
+  NextShownName := (Slot + 1) mod SHOWN_NAME_CACHE_SIZE;
 end;
 
 { ALine's file shown as StackSourceForDisplay shows it, when ALine is a frame
@@ -245,11 +261,12 @@ end;
 function StackTextForDisplay(const AText: UnicodeString;
   const AFirstFrameLine: Integer): UnicodeString;
 var
-  Line: UnicodeString;
+  Line, Root: UnicodeString;
   Buffer: TStringBuffer;
   Start, I, LineIndex: Integer;
 begin
-  if (CurrentStackPathRoot = '') or (Pos(FRAME_PREFIX, AText) = 0) then
+  Root := CurrentStackPathRoot;
+  if (Root = '') or (Pos(FRAME_PREFIX, AText) = 0) then
     Exit(AText);
   Buffer := TStringBuffer.Create(Length(AText));
   Start := 1;

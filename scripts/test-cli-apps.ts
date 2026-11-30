@@ -14416,6 +14416,29 @@ await section("Runner: --hide-paths shows diagnostic files relative to the confi
     if (!testText.includes("\"fileName\":\"a.test.js\"") || testText.includes(tmp) || testText.includes(realTmp))
       throw new Error(`The test runner's JSON should name a.test.js relative to the root: ${testText}`);
 
+    // A file that throws before its tests, by absolute path: the JSON's fileName and failedTests entry.
+    writeFileSync(join(proj, "top.test.js"), "throw new Error(\"top\");\n");
+    const topJson = Bun.spawnSync([resolve(TESTRUNNER), "-P", join(proj, "top.test.js"), "--hide-paths", "--output=json"],
+      { cwd: proj, stdout: "pipe", stderr: "pipe" });
+    const topText = topJson.stdout.toString();
+    if (!topText.includes("top.test.js: ") || topText.includes(tmp) || topText.includes(realTmp))
+      throw new Error(`A file that throws should be named relative to the root in the JSON: ${topText}`);
+
+    // GocciaBenchmarkRunner: a file that throws, by absolute path, in its JSON report.
+    writeFileSync(join(proj, "b.bench.js"), "throw new Error(\"bench\");\n");
+    const benchJson = Bun.spawnSync([resolve(BENCHRUNNER), join(proj, "b.bench.js"), "--hide-paths", "--format=json"],
+      { cwd: proj, stdout: "pipe", stderr: "pipe" });
+    const benchText = benchJson.stdout.toString();
+    if (!benchText.includes("b.bench.js") || benchText.includes(tmp) || benchText.includes(realTmp))
+      throw new Error(`The benchmark runner's JSON should name b.bench.js relative to the root: ${benchText}`);
+
+    // A stack an import() failure carries, made as text from the module's link error.
+    writeFileSync(join(proj, "dyn.mjs"),
+      "await import(\"./link.mjs\").catch((e) => console.log(e.stack));\n");
+    const dyn = run(["dyn.mjs", "--hide-paths"], proj);
+    expectIn(dyn.out, "(link.mjs:1:", "an import() failure's stack");
+    for (const base of [tmp, realTmp]) expectNot(dyn.out, base, "no absolute path in an import() failure's stack");
+
     // Off by default: the real paths.
     const shown = run(["main.mjs", readExt], proj);
     expectIn(shown.out, `${join("src", "lib.mjs")}:1:28)`, "the default frame");

@@ -49,8 +49,8 @@ uses
   Goccia.Builtins.Testing.Snapshots,
 
   Goccia.Core,
-  Goccia.Embed,
   Goccia.DiagnosticPaths,
+  Goccia.Embed,
   Goccia.EngineFault,
   Goccia.HostAPI,
   Goccia.VM,
@@ -723,6 +723,18 @@ var
     end;
   end;
 
+  { the file as its reports name it: before the file's own config is read, as --hide-paths from the command line or
+    the root config shows it }
+  function ShownName: string;
+  begin
+    if Res.ShownFileName <> '' then
+      Result := Res.ShownFileName
+    else if EngineOptions.HidePaths.Present then
+      Result := HiddenDiagnosticPath(FileName, EngineOptions.DiagnosticPathRoot)
+    else
+      Result := FileName;
+  end;
+
 begin
   FileName := FResults[AIndex].FileName;
   Res := FResults[AIndex];
@@ -738,6 +750,11 @@ begin
       FileConfig := LoadFileConfig(FileConfigPath)
     else
       SetLength(FileConfig, 0);
+    { the name the file's reports give it: under --hide-paths, as diagnostics show it (Goccia.DiagnosticPaths) }
+    if ResolveFlagOption(EngineOptions.HidePaths, FileConfig) then
+      Res.ShownFileName := HiddenDiagnosticPath(FileName, EngineOptions.DiagnosticPathRoot)
+    else
+      Res.ShownFileName := FileName;
     Verdict := FileConfigVerdict(FileConfigPath, FileName);
     Capabilities := ResolveEngineCapabilities(FileConfigPath, FileName);
     Grant := TGocciaImportGrant.Create(Capabilities);
@@ -772,7 +789,6 @@ begin
       MemoryStart := Engine.Memory;
       Engine.HeapSnapshots := FHeapSnapshots.Present;
       SetUpEngine(Engine);
-      Res.ShownFileName := HiddenDiagnosticPath(FileName, UTF8Encode(Engine.DiagnosticPathRoot));
       SrcText := StringListToEngineSourceText(ASource);
       HoistTestMocks(FileName, SrcText);
       RunResult := Engine.Run(FileName, SrcText);
@@ -819,7 +835,7 @@ begin
         Res.Failed := 1;
         Res.TotalRunTests := 1;
         SetLength(Res.FailedTests, 1);
-        Res.FailedTests[0] := FileName + ': ' + Res.ErrorMessage;
+        Res.FailedTests[0] := ShownName + ': ' + Res.ErrorMessage;
       end
       else if not ReadSuiteReport(UTF8Encode(Json), Res) then
       begin
@@ -836,7 +852,7 @@ begin
           Inc(Res.Failed);
           Inc(Res.TotalRunTests);
           SetLength(Res.FailedTests, Length(Res.FailedTests) + 1);
-          Res.FailedTests[High(Res.FailedTests)] := FileName + ': ' + Late;
+          Res.FailedTests[High(Res.FailedTests)] := ShownName + ': ' + Late;
         end;
       end;
     finally
@@ -881,7 +897,7 @@ begin
       Res.Failed := 1;
       Res.TotalRunTests := 1;
       SetLength(Res.FailedTests, 1);
-      Res.FailedTests[0] := FileName + ': ' + E.Message;
+      Res.FailedTests[0] := ShownName + ': ' + E.Message;
     end;
   end;
   Resolver.Free;
@@ -1333,6 +1349,8 @@ var
       end;
       if FResults[K].ShownFileName <> '' then
         Entry := FResults[K].ShownFileName
+      else if EngineOptions.HidePaths.Present then
+        Entry := HiddenDiagnosticPath(FResults[K].FileName, EngineOptions.DiagnosticPathRoot)
       else
         Entry := FResults[K].FileName;
       Entry := '    {' + BuildCLIFileBaseJSON(Entry,
