@@ -14329,16 +14329,24 @@ await section("Loader: --allow-net blocks unlisted host...", async () => {
   }
 });
 
-await section("Loader: a denied non-ASCII fetch host is audited and refused whole...", async () => {
+await section("Loader: a denied non-ASCII fetch host is audited and refused whole, in its ToASCII form...", async () => {
   const tmp = makeTmp();
   try {
-    // a character above U+007F once ended the authority, so the capability judged and audited "ex"
-    for (const host of ["ex\u00e4mple.test", "ex\u0100mple.test", "\u65e5\u672c.test"]) {
-      const audit = join(tmp, `non-ascii-${[...host].map((c) => c.codePointAt(0)).join("-")}.jsonl`);
+    // a character above U+007F once ended the authority, so the capability judged and audited "ex". The host is
+    // judged in its UTS #46 ToASCII form (ADR 0221); one ToASCII refuses, here a zero width joiner out of its context,
+    // keeps its spelling
+    const hosts: Array<[string, string]> = [
+      ["ex\u00e4mple.test", "xn--exmple-cua.test"],
+      ["ex\u0100mple.test", "xn--exmple-4za.test"],
+      ["\u65e5\u672c.test", "xn--wgv71a.test"],
+      ["ex\u200dmple.test", "ex\u200dmple.test"],
+    ];
+    for (const [written, host] of hosts) {
+      const audit = join(tmp, `non-ascii-${[...written].map((c) => c.codePointAt(0)).join("-")}.jsonl`);
       // the denial's text is written in the locale's encoding: pin UTF-8 so the check reads the host as it is
-      const res = await $`echo ${`fetch("http://${host}/a");`} | ${RUNNER} --allow-net=example.test --audit-log=${audit} 2>&1`
+      const res = await $`echo ${`fetch("http://${written}/a");`} | ${RUNNER} --allow-net=example.test --audit-log=${audit} 2>&1`
         .env({ ...process.env, LC_ALL: "C.UTF-8" }).nothrow();
-      if (res.exitCode === 0) throw new Error(`Fetch to ${host} should fail`);
+      if (res.exitCode === 0) throw new Error(`Fetch to ${written} should fail`);
       if (!res.text().includes(`PermissionDenied: net: ${host}`))
         throw new Error(`The denial should name the whole host ${host}, got: ${res.text()}`);
       const { events } = readCapabilityEvents(audit);
