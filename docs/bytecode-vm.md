@@ -84,7 +84,7 @@ Bytecode files use the `.gbc` extension (`Goccia.Artifact`).
 - module cells, `import()`, `import.meta`, `with` object environments, direct-eval hints
 - `opIntrinsic` (calls into the `builtins5` prelude for constructs the compiler lowers), `opCheckType`, `opMapArgTypes`, and the coverage counters `opCovStmt`, `opCovBranch` and `opCovFn`
 
-The hot set is a table, not a range: `InitFastOps` marks the 80 opcodes `FastLoop` has fast paths for (`FastOp`). Opcode numbers are the enum's order, so adding, removing or renaming an opcode changes `EngineFingerprint` and every `.gbc` file written before it is refused.
+The hot set is a table, not a range: `InitFastOps` marks the 81 opcodes `FastLoop` has fast paths for (`FastOp`). Opcode numbers are the enum's order, so adding, removing or renaming an opcode changes `EngineFingerprint` and every `.gbc` file written before it is refused.
 
 ## Execution Tiers
 
@@ -223,6 +223,9 @@ The compiler lowers syntax to existing instructions where a dedicated opcode wou
 - `for-of` uses `opGetIter`, `opIterNext` and `opIterClose`; `for-in` uses `opForIn`, whose key iterator steps without a call
 - `using` and `await using` call the disposal helpers (`Goccia.Disposal`) held under internal keys on the global object
 - decorators, enums and pattern matching call helpers of the `builtins5` prelude through `opIntrinsic` (`INTRINSIC_*` in `Goccia.VM`)
+- in a prelude, a call of `CreateDataPropertyOrThrow(O, P, V)`, a name no declaration shadows, is `opDefFieldC`, the
+  instruction a class's computed field uses: the engine's own code defines a data property without a call
+  ([Adding built-in types](adding-built-in-types.md#captured-intrinsics), [ADR 0213](adr/0213-preludes-define-data-properties-in-one-instruction.md))
 
 ### Compatibility Scope Helpers
 
