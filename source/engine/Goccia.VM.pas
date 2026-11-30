@@ -485,6 +485,7 @@ function ValidErrorStackProvenance(V: TValue): Boolean;
 function ThrowIterResultNotObject(V: TValue): Boolean;
 { a value as an error message names it (a primitive as its string, an object as [object Object]) }
 function ValueDisplayText(V: TValue): UnicodeString;
+function ThrowSetProtoFailed(O: TValue): Boolean;
 function PrivateGet(Obj: TValue; Key: PStr; var V: TValue): Boolean;
 function PrivateSet(Obj: TValue; Key: PStr; V: TValue): Boolean;
 { records the realm's %TypedArray%.prototype and the prototype of each kind of typed array (Goccia.Core's TAWatched) }
@@ -4178,10 +4179,59 @@ begin
   Result := SetOnObjectOk(Obj, Key, V, Ok);
 end;
 
-{ cold: the message's strings out of SetOnObjectS's frame }
-function ThrowReadOnly(Key: PStr): Boolean; noinline;
+{ cold: the TypeError of a strict write whose [[Set]] returned false, naming the step that refused it. The write has
+  already failed, so the reason is read back here (the own property, then the prototype chain, then the object's
+  extensibility) and the write's own path pays nothing. A proxy's trap, a module namespace, a string object's
+  characters, a typed array's elements and the rest keep the read-only text }
+function ThrowSetFailed(Obj: TValue; Key: PStr): Boolean; noinline;
+var O, W: PObj; S: Integer; P: TValue; Idx: Int64; Name: UnicodeString; Found: Boolean;
 begin
-  Result := ThrowTypeError('Cannot assign to read only property ''' + StrToUnicode(Key) + ''' of object');
+  Name := StrToUnicode(Key);
+  O := ObjOf(Obj);
+  if O^.OKind = okProxy then
+    Exit(ThrowTypeError('''set'' on proxy: trap returned falsish for property ''' + Name + ''''));
+  if O^.OKind in [okModuleNS, okStringObj, okTypedArray] then
+    Exit(ThrowTypeError('Cannot assign to read only property ''' + Name + ''' of object'));
+  Found := False;
+  P := Obj;
+  while IsObject(P) do
+  begin
+    W := ObjOf(P);
+    if W^.OKind = okProxy then
+      Exit(ThrowTypeError('''set'' on proxy: trap returned falsish for property ''' + Name + ''''));
+    if W^.OKind = okTypedArray then begin Found := True; Break; end;
+    S := ShapeLookup(W^.Shape, Key);
+    if S >= 0 then
+    begin
+      if (W^.Shape^.PFlags[S] and pfAccessor) <> 0 then
+        Exit(ThrowTypeError('Cannot set property ' + Name + ' of ' + ValueDisplayText(Obj) + ' which has only a getter'));
+      Found := True;
+      Break;
+    end;
+    if (W^.Elements <> nil) and IndexFromString(Key, Idx) and (Idx < W^.Elements^.Len) and
+       (W^.Elements^.Data[Idx] <> VHole) then
+    begin
+      Found := True;
+      Break;
+    end;
+    P := W^.Shape^.Proto;
+  end;
+  { no property anywhere refuses the write: adding the key to a non-extensible object is what failed }
+  if not Found and ((O^.OFlags and 8) <> 0) then
+    Exit(ThrowTypeError('Cannot add property ' + Name + ', object is not extensible'));
+  Result := ThrowTypeError('Cannot assign to read only property ''' + Name + ''' of object');
+end;
+
+{ cold: the TypeError of a [[SetPrototypeOf]] that returned false (Object.setPrototypeOf, the __proto__ setter) }
+function ThrowSetProtoFailed(O: TValue): Boolean;
+begin
+  if ObjOf(O)^.OKind = okProxy then
+    Exit(ThrowTypeError('''setPrototypeOf'' on proxy: trap returned falsish'));
+  if O = ObjectProto then
+    Exit(ThrowTypeError('Immutable prototype object ''Object.prototype'' cannot have their prototype set'));
+  if (ObjOf(O)^.OFlags and 8) <> 0 then
+    Exit(ThrowTypeError(ValueDisplayText(O) + ' is not extensible'));
+  Result := ThrowTypeError('Cyclic __proto__ value');
 end;
 
 { PutValue: in strict code a failed [[Set]] is a TypeError }
@@ -4189,7 +4239,7 @@ function SetOnObjectS(Obj: TValue; Key: PStr; V: TValue; Strict: Boolean): Boole
 var Ok: Boolean;
 begin
   if not SetOnObjectOk(Obj, Key, V, Ok) then Exit(False);
-  if not Ok and Strict then Exit(ThrowReadOnly(Key));
+  if not Ok and Strict then Exit(ThrowSetFailed(Obj, Key));
   Result := True;
 end;
 

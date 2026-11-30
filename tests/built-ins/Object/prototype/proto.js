@@ -61,4 +61,27 @@ describe.runIf(hasProtoAccessor)('Object.prototype.__proto__', () => {
     expect(() => descriptor.set.call(null, {})).toThrow(TypeError);
     expect(() => descriptor.set.call(undefined, {})).toThrow(TypeError);
   });
+
+  const protoMessage = (fn) => {
+    try {
+      fn();
+    } catch (e) {
+      expect(e instanceof TypeError).toBe(true);
+      return e.message;
+    }
+    throw new Error("expected a TypeError");
+  };
+
+  test('setter names a cycle', () => {
+    const a = {};
+    const b = Object.create(a);
+    expect(protoMessage(() => { a.__proto__ = b; })).toBe('Cyclic __proto__ value');
+  });
+
+  test('setter names a non-extensible object', () => {
+    const o = Object.preventExtensions({});
+    expect(protoMessage(() => { o.__proto__ = {}; })).toBe('[object Object] is not extensible');
+    const descriptor = Object.getOwnPropertyDescriptor(Object.prototype, '__proto__');
+    expect(protoMessage(() => descriptor.set.call(o, {}))).toBe('[object Object] is not extensible');
+  });
 });

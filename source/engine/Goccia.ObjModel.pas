@@ -1509,7 +1509,7 @@ begin
   Res := Args[1];
   if not IsObject(Res) then Exit(True);
   if not SetPrototypeOfV(Args[1], Args[2], Ok) then Exit(False);
-  if not Ok then Exit(ThrowTypeError('Cannot set the prototype of this object'));
+  if not Ok then Exit(ThrowSetProtoFailed(Args[1]));
   Res := Args[1];
   Result := True;
 end;
