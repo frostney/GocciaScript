@@ -558,8 +558,9 @@ type
   TLangProfile = record
     Restricted: Boolean;
     Asi, VarDecl, FuncDecl, ForLoop, WhileLoop, LooseEq, NonStrict, ArgumentsObject, Labels, ForIn,
-      { the Annex B surfaces the recommended profile leaves out: the globals escape and unescape (ADR 0177);
-        read when the host is installed }
+      { the Annex B surfaces the recommended profile leaves out: the globals escape and unescape (ADR 0177), read
+        when the host is installed, and B.1.1 HTML-like comments in Script code (ADR 0222), which only this switch
+        turns on, in an unrestricted profile too }
       AnnexB,
       WarningUnsupported, FunctionCtor, ShadowRealm, StrictTypes: Boolean;
   end;
@@ -572,6 +573,9 @@ procedure SetActiveProfile(const P: TLangProfile); noinline;
 function ProfileNonStrict: Boolean; noinline;
 function ProfileArgumentsObject: Boolean; noinline;
 function ProfileFunctionCtor: Boolean; noinline;
+{ ES2026 B.1.1 HTML-like comments in Script code (a Script, eval code, a Function's parameters and body): only under
+  compat-annex-b, whether the profile is restricted or not (ADR 0222). Module code never has them. }
+function ProfileHTMLComments: Boolean; noinline;
 { types-as-comments annotations checked at run time (strict-types; off for an unrestricted profile) }
 function ProfileStrictTypes: Boolean; noinline;
 { errors carry a stack trace (GocciaScript's hosts; not the conformance host) }
@@ -848,6 +852,11 @@ end;
 function ProfileNonStrict: Boolean;
 begin
   Result := not CurProfile.Restricted or CurProfile.NonStrict;
+end;
+
+function ProfileHTMLComments: Boolean;
+begin
+  Result := CurProfile.AnnexB;
 end;
 
 function ProfileArgumentsObject: Boolean;

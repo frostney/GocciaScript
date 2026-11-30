@@ -671,7 +671,7 @@ const
     (OptionName: 'compat-for-in-loop';
      HelpText: 'Enable for...in property enumeration loops (compatibility)'),
     (OptionName: 'compat-annex-b';
-     HelpText: 'Enable the Annex B legacy globals escape and unescape (compatibility)'),
+     HelpText: 'Enable the Annex B globals escape and unescape and HTML-like comments in Script code (compatibility)'),
     (OptionName: 'experimental-js-module-source';
      HelpText: 'Enable experimental JavaScript ModuleSource objects')
   );

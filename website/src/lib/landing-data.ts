@@ -237,6 +237,14 @@ export const PROFILE_DISABLED_FEATURES: ProfileDisabledFeature[] = [
     standardsSource: "ECMA-262 Annex B",
     why: "legacy string encoding; prefer encodeURIComponent",
   },
+  {
+    name: "HTML-like comments",
+    implemented: true,
+    defaultProfile: "Disabled",
+    enablement: "--compat-annex-b",
+    standardsSource: "ECMA-262 Annex B",
+    why: "legacy browser comment syntax, Script code only; prefer //",
+  },
 ];
 
 export type FeatureIcon = "drop" | "shield" | "leaf" | "clock" | "test";
