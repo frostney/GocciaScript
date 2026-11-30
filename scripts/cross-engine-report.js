@@ -14,8 +14,8 @@ const DEFAULT_GOCCIA_FLAGS = [
 ];
 
 // The Goccia engines a run can name. `goccia` is the default production build
-// as it runs with no JIT switch set (a `GOCCIA_JIT` in the driver's own
-// environment is not passed on): on Linux x86-64 that includes the JIT
+// as it runs with no JIT or optimizer setting (the driver's own GOCCIA_JIT* and
+// GOCCIA_OPT* variables are not passed on): on Linux x86-64 that includes the JIT
 // (`GOCCIA_JIT` in Goccia.Checks.inc). `goccia-interpreter` is the same binary
 // with `GOCCIA_JIT=0`, the bytecode interpreter alone, which the first
 // performance target is judged on (ADR 0176, refined by ADR 0226).
@@ -62,6 +62,23 @@ function gocciaEngineLabel(name) {
   if (!parts) return null;
   const binary = { goccia: '', baseline: ' main', candidate: ' PR' }[parts.binary];
   return `Goccia${binary}${parts.base === 'goccia-interpreter' ? ' interpreter' : ''}`;
+}
+
+// The reference engines a Goccia ratio is taken against, in the order the PR
+// comments show them: QuickJS (the first performance target's comparator),
+// the interpreter-class context engines, then JIT-enabled Node.js (ADR 0178),
+// and the name each comment gives them.
+const REFERENCE_ENGINES = ['qjs', 'node-jitless', 'jsc', 'node'];
+const REFERENCE_ENGINE_LABELS = {
+  qjs: 'QuickJS',
+  'node-jitless': 'Node.js --jitless',
+  jsc: 'JSC (no JIT)',
+  node: 'Node.js',
+};
+
+// The name a PR comment gives any engine.
+function engineLabel(name) {
+  return gocciaEngineLabel(name) || REFERENCE_ENGINE_LABELS[name] || name;
 }
 
 // Whether an engine name is a Goccia interpreter engine (GOCCIA_JIT=0).
@@ -383,10 +400,8 @@ function classifyProcessOutcome(proc, parsed, stdout, stderr) {
   return 'ok';
 }
 
-function withoutJitSwitch(environment) {
-  const copy = { ...environment };
-  delete copy.GOCCIA_JIT;
-  return copy;
+function withoutTierSettings(environment) {
+  return Object.fromEntries(Object.entries(environment).filter(([key]) => !/^GOCCIA_(JIT|OPT)/.test(key)));
 }
 
 // One process sample. `position` is the sample's place in its repetition's
@@ -421,9 +436,10 @@ function runEngineSample({ engine, target, fileName, repetition, position = null
   const startedAt = new Date().toISOString();
   const spawned = spawnSync(invocation.command, invocation.args, {
     encoding: 'utf8',
-    // A Goccia engine's JIT switch comes from the engine alone: one the
-    // driver inherited would make `goccia` measure the interpreter.
-    ...(engine.kind === 'goccia' ? { env: withoutJitSwitch(process.env) } : {}),
+    // A Goccia engine's JIT and optimizer settings come from the engine
+    // alone: GOCCIA_JIT=0 inherited from the driver would make `goccia`
+    // measure the interpreter, and GOCCIA_JIT_HOT or GOCCIA_OPT a tuned JIT.
+    ...(engine.kind === 'goccia' ? { env: withoutTierSettings(process.env) } : {}),
     // Under perf, `timeout` ends the sample; this only catches perf itself.
     timeout: counting ? options.timeoutMs + 5000 : options.timeoutMs,
     maxBuffer: 16 * 1024 * 1024,
@@ -610,6 +626,8 @@ module.exports = {
   ENGINE_ORDERS,
   GOCCIA_ENGINES,
   GOCCIA_ENGINES_NOTE,
+  REFERENCE_ENGINES,
+  engineLabel,
   gocciaEngineLabel,
   gocciaEngineParts,
   isGocciaInterpreterEngine,

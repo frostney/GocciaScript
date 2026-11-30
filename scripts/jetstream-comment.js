@@ -4,21 +4,14 @@ const fs = require('fs');
 const {
   GOCCIA_ENGINES,
   GOCCIA_ENGINES_NOTE,
-  gocciaEngineLabel,
+  REFERENCE_ENGINES,
+  engineLabel,
   isGocciaInterpreterEngine,
 } = require('./cross-engine-report.js');
 
 const MARKER = '<!-- jetstream-results -->';
-const ENGINE_LABELS = {
-  qjs: 'QuickJS',
-  'node-jitless': 'Node.js --jitless',
-  jsc: 'JSC (no JIT)',
-  node: 'Node.js',
-};
-// The comparators Goccia gets a ratio against, each in a column of its own:
-// QuickJS for the first performance target, the interpreter-class context
-// engines, then JIT-enabled Node.js as the outside reference (ADR 0178).
-const COMPARATOR_ENGINES = ['qjs', 'node-jitless', 'jsc', 'node'];
+// The comparators Goccia gets a ratio against, each in a column of its own.
+const COMPARATOR_ENGINES = REFERENCE_ENGINES;
 
 function reportEngines(report) {
   const names = (report.metadata?.engines || []).map((engine) => engine.name);
@@ -70,7 +63,7 @@ function buildJetStreamComment(report) {
   const engines = reportEngines(report);
   const gocciaEngines = ratioGocciaEngines(engines);
   const comparators = comparatorEngines(engines);
-  const label = (engine) => gocciaEngineLabel(engine) || ENGINE_LABELS[engine] || engine;
+  const label = engineLabel;
   // With one Goccia engine a ratio column is named after its comparator alone.
   const pairs = gocciaEngines.flatMap((goccia) => comparators.map((reference) => ({ goccia, reference })));
   const pairLabel = ({ goccia, reference }) => (gocciaEngines.length > 1

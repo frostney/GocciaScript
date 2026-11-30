@@ -4,7 +4,8 @@ const fs = require('fs');
 const {
   GOCCIA_ENGINES,
   GOCCIA_ENGINES_NOTE,
-  gocciaEngineLabel,
+  REFERENCE_ENGINES,
+  engineLabel,
   isGocciaInterpreterEngine,
 } = require('./cross-engine-report.js');
 
@@ -18,21 +19,14 @@ const DEFAULT_COMPARISON_COMMENT_ENGINES = ['goccia-baseline', 'goccia-candidate
 // Goccia interpreter (GOCCIA_JIT=0, which the first performance target counts),
 // QuickJS (that target's comparator), the interpreter-class context engines,
 // then JIT-enabled Node.js (ADR 0178, ADR 0226).
-const REFERENCE_COMMENT_ENGINES = ['qjs', 'node-jitless', 'jsc', 'node'];
-const ALL_COMMENT_ENGINES = [...GOCCIA_ENGINES, ...REFERENCE_COMMENT_ENGINES];
+const ALL_COMMENT_ENGINES = [...GOCCIA_ENGINES, ...REFERENCE_ENGINES];
 const COMPARISON_COMMENT_ENGINES = [
   ...GOCCIA_ENGINES.flatMap((engine) => [`${engine}-baseline`, `${engine}-candidate`]),
-  ...REFERENCE_COMMENT_ENGINES,
+  ...REFERENCE_ENGINES,
 ];
-const ENGINE_LABELS = {
-  ...Object.fromEntries(COMPARISON_COMMENT_ENGINES.concat(GOCCIA_ENGINES)
-    .filter((engine) => gocciaEngineLabel(engine))
-    .map((engine) => [engine, gocciaEngineLabel(engine)])),
-  qjs: 'QuickJS',
-  'node-jitless': 'NodeJS --jitless',
-  jsc: 'JSC (no JIT)',
-  node: 'NodeJS',
-};
+const ENGINE_LABELS = Object.fromEntries(
+  [...GOCCIA_ENGINES, ...COMPARISON_COMMENT_ENGINES].map((engine) => [engine, engineLabel(engine)]),
+);
 
 function formatMicros(value) {
   if (typeof value !== 'number') return '-';
@@ -286,7 +280,7 @@ function buildAwfyReportComment(report) {
   if (hasInterpreterComparison) body += 'Δ interpreter does the same for the two binaries run with GOCCIA_JIT=0. ';
   if (hasComparison) body += counterNote(report, hasCounters);
   if (engines.some(isGocciaInterpreterEngine)) body += GOCCIA_ENGINES_NOTE;
-  body += 'QuickJS is the bar for the interpreter-speed target; NodeJS --jitless and JSC with its JIT off are interpreter-class context that the target does not count, and NodeJS, with its JIT, is shown for scale. ';
+  body += 'QuickJS is the bar for the interpreter-speed target; Node.js --jitless and JSC with its JIT off are interpreter-class context that the target does not count, and Node.js, with its JIT, is shown for scale. ';
   body += warm
     ? 'Times are per iteration; the 0.5ms timer floor applies to each sample\'s measured window, which holds many iterations.</sub>\n'
     : 'Rows below 0.5ms are timer-floor sensitive.</sub>\n';

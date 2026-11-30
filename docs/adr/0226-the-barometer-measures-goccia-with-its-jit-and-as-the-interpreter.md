@@ -1,4 +1,4 @@
-# 0226 - The barometer measures Goccia with its JIT and as the interpreter, and target 1 counts the interpreter
+# The barometer measures Goccia with its JIT and as the interpreter, and target 1 counts the interpreter
 
 **Date:** 2026-11-30
 **Area:** `performance`, `benchmarking`, `ci`, `website`
@@ -53,9 +53,10 @@ the two measure the same thing. Goccia with its JIT is shown beside the
 interpreter and is not a target-1 measurement.
 
 **The barometer charts each engine relative to QuickJS.** This replaces ADR
-0091's convention of one ratio of Goccia over each reference engine on the
-dashboard; the reports still carry every pair of engines, and the PR comments
-keep Goccia's ratio over each reference. QuickJS is the 1.00× line, and the
+0091's convention of one ratio of Goccia over each reference engine in the
+dashboard's charts and headline; the reports still carry every pair of
+engines, and the dashboard's workload table and the PR comments keep Goccia's
+ratio over each reference. QuickJS is the 1.00× line, and the
 Goccia interpreter, Goccia with its JIT, `node --jitless`, JSC with its JIT
 off and Node.js each get a line of their own.
 Daily summaries carry `quickjsRatios`, each engine's geomean over QuickJS.
