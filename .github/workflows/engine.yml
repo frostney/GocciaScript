@@ -206,7 +206,7 @@ jobs:
         # own, the region resumed the function at its first instruction and ran its loops again (#2459). The
         # JavaScript suite's timeout keeps the JIT off, so the suite does not reach this code.
         run: |
-          out=$(build/engine/goccia scripts/engine/regress/opt-toint32-deopt.js)
+          out=$(build/engine/goccia scripts/engine/regress/opt-toint32-deopt.js 2>&1) || true
           printf '%s\n' "$out"
           test "$(printf '%s\n' "$out" | tail -1)" = ok
 
