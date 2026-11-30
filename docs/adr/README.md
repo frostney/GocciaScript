@@ -240,7 +240,7 @@ Do not take the highest number in your checkout plus one: another open branch ma
 - [0207 — A run's limits live in the engine, and code below it reaches them through one hook](0207-a-runs-limits-live-in-the-engine.md)
 - [0208 — A cached add transition checks that the receiver is extensible](0208-cached-add-transitions-check-extensibility.md)
 - [0210 — A refused reservation that frees nothing counts toward the memory limit's end](0210-a-refused-reservation-counts-toward-the-memory-limits-end.md)
-- [0214 — A timer callback's exception outside a test runner fails the run](0214-a-timer-callbacks-exception-outside-a-test-runner-fails-the-run.md)
 - [0212 — A .cjs entry is always a Script, and an import or export declaration in it is a SyntaxError](0212-a-cjs-entry-is-always-a-script.md)
 - [0211 — A provider download runs on a worker the run stops waiting for](0211-a-provider-download-runs-on-a-worker-the-run-stops-waiting-for.md)
 - [0217 — Stack traces and diagnostics name a module by its real path](0217-stack-traces-and-diagnostics-name-a-module-by-its-real-path.md)
+- [0214 — A timer callback's exception outside a test runner fails the run](0214-a-timer-callbacks-exception-outside-a-test-runner-fails-the-run.md)
