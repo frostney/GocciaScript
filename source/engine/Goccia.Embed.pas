@@ -153,6 +153,7 @@ type
     FFetchMaxResponseBytes: Integer;
     FFetchTransport: IGocciaFetchTransport;
     FInspectDepth: Integer;
+    FDiagnosticPathRoot: UnicodeString;
     FCoverage: Boolean;
     FRandomRoot: IGocciaHostRandom;
     FProfileOpcodes, FProfileFunctions: Boolean;
@@ -329,6 +330,9 @@ type
     property FetchTransport: IGocciaFetchTransport read FFetchTransport write FFetchTransport;
     { how many levels deep console output renders objects (--inspect-depth), 1 to 64; 0 for the default (5) }
     property InspectDepth: Integer read FInspectDepth write FInspectDepth;
+    { the root diagnostics show host files under (Goccia.DiagnosticPaths, --hide-paths): '' shows them as they are.
+      The script's stack traces follow it; the host maps the paths it prints itself (an error's location) }
+    property DiagnosticPathRoot: UnicodeString read FDiagnosticPathRoot write FDiagnosticPathRoot;
     { coverage of the run's code (Goccia.Coverage): its lines, branches and functions recorded in the calling
       thread's TGocciaCoverageTracker, which the host creates and enables; the run takes the interpreter only }
     property Coverage: Boolean read FCoverage write FCoverage;
@@ -389,7 +393,7 @@ implementation
 uses
   Math, TimingUtils, BigInteger, Goccia.Temporal.TimeZone, Goccia.Engine, Goccia.Eval,
   Goccia.Promise, Goccia.Builtins, Goccia.BigIntV, Goccia.ObjModel, Goccia.FFI, Goccia.Fetch, Goccia.Compiler, Goccia.Sandbox, Goccia.Profile, Goccia.Profiler.Compile, Goccia.Weak,
-  Goccia.HeapSnapshot, Goccia.Bytecode.Profile, Goccia.EngineFault{$IFDEF GOCCIA_FAULT_INJECTION}, Goccia.FaultInjection{$ENDIF};
+  Goccia.HeapSnapshot, Goccia.Bytecode.Profile, Goccia.EngineFault, Goccia.DiagnosticPaths{$IFDEF GOCCIA_FAULT_INJECTION}, Goccia.FaultInjection{$ENDIF};
 
 var
   { the Math.random seeds InstallHost made in this process (FreshRandomSeed's count), shared by every engine thread }
@@ -1042,6 +1046,7 @@ begin
   if FHasCapabilities then SetFetchPolicy(FCapabilities, FFetchMaxResponseBytes, FFetchTransport)
   else SetFetchPolicy(TGocciaCapabilities.None, FFetchMaxResponseBytes, FFetchTransport);
   SetInspectDepth(FInspectDepth);
+  SetStackPathRoot(FDiagnosticPathRoot);
   SetModuleLoadingUnsupported(FBare);
   Result := InstallHostGlobals(FProfile.ShadowRealm, FTestMode, FConfigJson, Err, FExposeTimers, FBare,
     not FProfile.Restricted or FProfile.AnnexB);
@@ -1060,7 +1065,11 @@ end;
 function TGocciaEngine.HostReady(var Err: UnicodeString): Boolean;
 begin
   Result := PrepareHost(Err);
-  if Result then SetActiveProfile(FProfile);
+  if Result then
+  begin
+    SetActiveProfile(FProfile);
+    SetStackPathRoot(FDiagnosticPathRoot);
+  end;
 end;
 
 function TGocciaEngine.PrepareHost(var Err: UnicodeString): Boolean;
@@ -1204,6 +1213,7 @@ begin
   InjectFaultAt('compile');
   {$ENDIF}
   SetActiveProfile(FProfile);
+  SetStackPathRoot(FDiagnosticPathRoot);
   Kind := EntryGoal(FSourceKind, FileName);
   A := Default(TGocciaArtifact);
   T := nil;
@@ -1278,6 +1288,7 @@ function TGocciaEngine.CheckArtifact(const A: TGocciaArtifact; var Err: UnicodeS
 var P: TGocciaCompileProfile; Unr: Boolean;
 begin
   SetActiveProfile(FProfile);
+  SetStackPathRoot(FDiagnosticPathRoot);
   P := CurrentArtifactProfile(A.Profile.SourceType = bstModule, FJSModuleSources, Unr);
   Result := P.Matches(A.Profile) and (Unr = A.Unrestricted);
   if not Result then Err := 'Bytecode compile profile does not match the engine';
@@ -1525,6 +1536,7 @@ begin
   if FMaxMemory > 0 then HeapCeiling := FMaxMemory else HeapCeiling := DefaultHeapCeiling;
   NurseryFitCeiling;
   SetActiveProfile(FProfile);
+  SetStackPathRoot(FDiagnosticPathRoot);
   SetConsoleSink(FOnConsole);
   SetJSModuleSources(FJSModuleSources);
   { the project the entry is in, unless the host named one }
@@ -1961,6 +1973,7 @@ begin
   if FMaxMemory > 0 then HeapCeiling := FMaxMemory else HeapCeiling := DefaultHeapCeiling;
   NurseryFitCeiling;
   SetActiveProfile(FProfile);
+  SetStackPathRoot(FDiagnosticPathRoot);
   SetJSModuleSources(FJSModuleSources);
   if (FProjectRoot = '') and FHasCapabilities and not SandboxActive then FProjectRoot := DiscoverProjectRoot(FileName);
   SetReadPolicy(FHasCapabilities and not SandboxActive, FCapabilities, FProjectRoot, AuditRead);

@@ -302,6 +302,7 @@ uses
   Goccia.CLI.Help,
   Goccia.Coverage,
   Goccia.DataTree,
+  Goccia.DiagnosticPaths,
   Goccia.EngineFault,
   Goccia.Error.Suggestions,
   Goccia.FileExtensions,
@@ -1900,6 +1901,14 @@ begin
     end
     else
       FRootConfigPath := '';
+    if Assigned(FEngineOptions) then
+    begin
+      if FRootConfigPath <> '' then
+        FEngineOptions.DiagnosticPathRoot :=
+          DiagnosticPathRootOf(ExtractFileDir(ExpandFileName(FRootConfigPath)))
+      else
+        FEngineOptions.DiagnosticPathRoot := DiagnosticPathRootOf(GetCurrentDir);
+    end;
 
     { Every config's permission requests are checked against the trust store
       (or -P / --ignore-config-permissions) before any file runs, in the

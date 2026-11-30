@@ -52,6 +52,9 @@ type
     FetchMaxResponseBytes: Integer;
     { console output's inspection depth (--inspect-depth), 0 for the default }
     InspectDepth: Integer;
+    { the directory diagnostics show files relative to (--hide-paths), '' to
+      show them as they are }
+    DiagnosticPathRoot: string;
   end;
 
 { AFileConfig is the file's own config (empty when it has none); the root
@@ -234,6 +237,8 @@ begin
     Result.FetchMaxResponseBytes := Integer(Value);
 
   Result.InspectDepth := InspectDepthOf(AEngineOptions);
+  if ResolveFlagOption(AEngineOptions.HidePaths, AFileConfig) then
+    Result.DiagnosticPathRoot := AEngineOptions.DiagnosticPathRoot;
 end;
 
 end.

@@ -434,6 +434,23 @@ V8 decides a call's position by the token before its `(`, so a reserved-word pro
 
 A trace lists at most 100 frames, the innermost ones. A deeper stack ends with one `... N more frames` line, indented like the `at` lines (`... 1 more frame` for one), so a stack-overflow `RangeError` still shows where the recursion is: at the default bound of 200,000 frames, `const f = () => { f(); }; f();` gives the header, 100 `at f` lines and `... 199901 more frames`, and with `--max-stack=2200` `... 2101 more frames`. Frames past the limit are only counted, neither named nor located. The limit applies to every error that captures a stack and is fixed (`STACK_TRACE_FRAME_LIMIT`, used by `StackFramesText` in `Goccia.VM`); GocciaScript has no `Error.stackTraceLimit`, which is a V8 extension. JavaScriptCore's default `Error.stackTraceLimit` is also 100, SpiderMonkey keeps 128 frames and V8 10.
 
+### Hidden paths
+
+`--hide-paths` (or `"hide-paths": true` in a config file) keeps host file paths out of diagnostics, for a deployed or shared run whose error output should not show the host's directories. It is off by default and works for any run. A file inside the root is shown by its path relative to the root, with `/` separators on every platform; any other file is shown as `<external>/<its file name>`:
+
+```text
+Error: s
+    at stack (src/lib.mjs:1:28)
+    at where (<external>/other.mjs:1:28)
+    at <module> (main.mjs:3:13)
+```
+
+The root is the directory of the root config, the one `--config` names or the one found from the entry, or the working directory when there is none; a nested config that governs a file does not move it. The setting resolves per file like any flag: the command line, then the file's own config, then the root config, so a nested config's `"hide-paths": false` turns it off for its files. A path spelled through a link, such as macOS's `/var` for `/private/var`, counts as inside the root when its real path is inside the root's real path.
+
+It covers stack traces (the `stack` a script reads and the frames printed from it), the uncaught error's `-->` location and its `Resolved to:` line, parse warnings, the JSON reports' file names (`--output=json`'s `error.fileName` and `files[].fileName`, the test runner's per-file `fileName` and the file named in its `failedTests`, and the file the benchmark runner's reports name in every format), and parse and link errors, for the entry and for imported modules. The code frame is still read from the real file. A name that is not a host file, such as `<stdin>` or a virtual module's address, is shown as it is.
+
+What the program computes for itself is unchanged: `import.meta.url`, `import.meta.resolve()` and a module's relative imports keep the real path. So do error messages, a permission error's `Suggestion:` line, the lines that echo an input as it was given (GocciaRunner's `Running script` line, the test runner's progress lines), the audit log and coverage and profile reports. Sandbox mode already shows only virtual paths, so the option changes nothing there ([ADR 0225](adr/0225-hidden-paths-show-files-relative-to-the-config.md)).
+
 ## Error.cause
 
 Most error constructors accept an options object with a `cause` property, following [ES2022 Error Cause](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Error/cause). The options argument position varies by constructor: second for `Error`, `TypeError`, `RangeError`, `ReferenceError`, `SyntaxError`, and `URIError`; third for `AggregateError` (`new AggregateError(errors, message, options)`); fourth for `SuppressedError` (`new SuppressedError(error, suppressed, message, options)`).

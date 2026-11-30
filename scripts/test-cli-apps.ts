@@ -14305,6 +14305,167 @@ await section("Runner: --help lists the sandbox options and explains sandbox mod
 });
 
 // ============================================================================
+// --hide-paths option (ADR 0225)
+// ============================================================================
+
+await section("Runner: --hide-paths shows diagnostic files relative to the config's directory...", async () => {
+  // proj/goccia.json is the root config; ext/ is outside it. The temporary directory is used as the OS spells it, so on
+  // macOS the entry is under /var/... while imported modules are named by their real path under /private/var/...
+  const tmp = makeTmp();
+  try {
+    const proj = join(tmp, "proj");
+    const ext = join(tmp, "ext");
+    mkdirSync(join(proj, "src"), { recursive: true });
+    mkdirSync(ext, { recursive: true });
+    writeFileSync(join(proj, "goccia.json"), "{}\n");
+    writeFileSync(join(proj, "src", "lib.mjs"), [
+      "export const stack = () => new Error(\"s\").stack;",
+      "export const meta = import.meta.url;",
+      "export const boom = () => {",
+      "  throw new Error(\"boom\");",
+      "};",
+      "",
+    ].join("\n"));
+    writeFileSync(join(ext, "other.mjs"), "export const where = () => new Error(\"ext\").stack;\n");
+    writeFileSync(join(proj, "main.mjs"), [
+      "import { stack, meta, boom } from \"./src/lib.mjs\";",
+      "import { where } from \"../ext/other.mjs\";",
+      "console.log(stack());",
+      "console.log(where());",
+      "console.log(meta);",
+      "boom();",
+      "",
+    ].join("\n"));
+    writeFileSync(join(proj, "bad.mjs"), "import \"./src/broken.mjs\";\n");
+    writeFileSync(join(proj, "src", "broken.mjs"), "export const x = ;\n");
+    writeFileSync(join(proj, "link.mjs"), "import { nope } from \"./src/lib.mjs\";\n");
+    writeFileSync(join(proj, "throws.js"), "const f = () => { throw new TypeError(\"t\"); };\nf();\n");
+    const run = (args: string[], cwd: string) => {
+      const proc = Bun.spawnSync([resolve(RUNNER), ...args], { cwd, stdout: "pipe", stderr: "pipe" });
+      return {
+        exitCode: proc.exitCode,
+        out: normalizeLineEndings(proc.stdout.toString() + proc.stderr.toString()),
+        stdout: proc.stdout.toString(),
+      };
+    };
+    const readExt = `--allow-read=${ext}`;
+    const expectIn = (text: string, needle: string, label: string) => {
+      if (!text.includes(needle)) throw new Error(`${label}: expected ${JSON.stringify(needle)} in:\n${text}`);
+    };
+    const expectNot = (text: string, needle: string, label: string) => {
+      if (text.includes(needle)) throw new Error(`${label}: expected no ${JSON.stringify(needle)} in:\n${text}`);
+    };
+
+    // Frames, the uncaught error's location and its code frame, from proj/ with the config in use.
+    const hidden = run(["main.mjs", readExt, "--hide-paths"], proj);
+    if (hidden.exitCode === 0) throw new Error(`The run should fail on boom(): ${hidden.out}`);
+    expectIn(hidden.out, "    at stack (src/lib.mjs:1:28)", "an imported module's frame");
+    expectIn(hidden.out, "    at <module> (main.mjs:3:13)", "the entry's frame");
+    expectIn(hidden.out, "    at where (<external>/other.mjs:1:28)", "a module outside the root");
+    expectIn(hidden.out, "  --> src/lib.mjs:4:9", "the uncaught error's location");
+    expectIn(hidden.out, "   4 |   throw new Error(\"boom\");", "the code frame still reads the real file");
+    // Modules are named by their real path (/private/var/... on macOS for a /var/... temporary directory).
+    const realTmp = realpathSync(tmp);
+    for (const base of [tmp, realTmp]) {
+      expectNot(hidden.out, `(${base}`, "no absolute frame path");
+      expectNot(hidden.out, `--> ${base}`, "no absolute location");
+    }
+    // import.meta.url is the program's own value and keeps the real path.
+    expectIn(hidden.out, "file://", "import.meta.url");
+    expectIn(hidden.out, "/proj/src/lib.mjs", "import.meta.url names the module's real file");
+
+    // The same through the config key, and a Script entry named by its absolute path.
+    writeFileSync(join(proj, "goccia.json"), "{ \"hide-paths\": true }\n");
+    const fromConfig = run([join(proj, "throws.js")], tmp);
+    expectIn(fromConfig.out, "  --> throws.js:1:25", "a Script entry named by its absolute path");
+    writeFileSync(join(proj, "goccia.json"), "{}\n");
+
+    // --output=json's file names.
+    const json = run(["main.mjs", readExt, "--hide-paths", "--output=json"], proj);
+    const report = JSON.parse(json.stdout);
+    if (report.error?.fileName !== "src/lib.mjs")
+      throw new Error(`The JSON error's fileName should be src/lib.mjs: ${JSON.stringify(report.error)}`);
+    if (report.files?.[0]?.fileName !== "main.mjs")
+      throw new Error(`The JSON file's fileName should be main.mjs: ${JSON.stringify(report.files?.[0])}`);
+    const output = (report.output ?? []).join("\n");
+    expectIn(output, "    at stack (src/lib.mjs:1:28)", "a stack the script printed into the JSON output");
+
+    // A parse error in an imported module and a link error.
+    expectIn(run(["bad.mjs", "--hide-paths"], proj).out, "  --> src/broken.mjs:1:18", "an imported parse error");
+    expectIn(run(["link.mjs", "--hide-paths"], proj).out, "  --> link.mjs:1:1", "a link error");
+
+    // Without a config file the working directory is the root.
+    rmSync(join(proj, "goccia.json"));
+    const noConfig = run([join("proj", "main.mjs"), readExt, "--hide-paths"], tmp);
+    expectIn(noConfig.out, "    at stack (proj/src/lib.mjs:1:28)", "relative to the working directory");
+    expectIn(noConfig.out, "    at where (ext/other.mjs:1:28)", "inside the working directory");
+
+    // GocciaTestRunner: a failing test's frame.
+    writeFileSync(join(proj, "a.test.js"), "test(\"fails\", () => { throw new TypeError(\"nope\"); });\n");
+    const testProc = Bun.spawnSync([resolve(TESTRUNNER), "-P", "a.test.js", "--hide-paths"],
+      { cwd: proj, stdout: "pipe", stderr: "pipe" });
+    const testOut = normalizeLineEndings(testProc.stdout.toString() + testProc.stderr.toString());
+    expectIn(testOut, "    at <anonymous> (a.test.js:1:29)", "a failing test's frame");
+    expectNot(testOut, `(${tmp}`, "no absolute frame path in a test report");
+    expectNot(testOut, `(${realTmp}`, "no real absolute frame path in a test report");
+    // Its JSON report names the file as given on the command line, absolute here, relative to the root.
+    const testJson = Bun.spawnSync([resolve(TESTRUNNER), "-P", join(proj, "a.test.js"), "--hide-paths", "--output=json"],
+      { cwd: proj, stdout: "pipe", stderr: "pipe" });
+    const testText = testJson.stdout.toString();
+    if (!testText.includes("\"fileName\":\"a.test.js\"") || testText.includes(tmp) || testText.includes(realTmp))
+      throw new Error(`The test runner's JSON should name a.test.js relative to the root: ${testText}`);
+
+    // A file that throws before its tests, by absolute path: the JSON's fileName and failedTests entry.
+    writeFileSync(join(proj, "top.test.js"), "throw new Error(\"top\");\n");
+    const topJson = Bun.spawnSync([resolve(TESTRUNNER), "-P", join(proj, "top.test.js"), "--hide-paths", "--output=json"],
+      { cwd: proj, stdout: "pipe", stderr: "pipe" });
+    const topText = topJson.stdout.toString();
+    if (!topText.includes("top.test.js: ") || topText.includes(tmp) || topText.includes(realTmp))
+      throw new Error(`A file that throws should be named relative to the root in the JSON: ${topText}`);
+
+    // A thrown value that is not an Error, by absolute path: the JSON's error.fileName on that way out too.
+    writeFileSync(join(proj, "t1.mjs"), "throw 1;\n");
+    const t1 = run([join(proj, "t1.mjs"), "--hide-paths", "--output=json"], proj);
+    if (!t1.stdout.includes("\"fileName\":\"t1.mjs\"") || t1.stdout.includes(tmp) || t1.stdout.includes(realTmp))
+      throw new Error(`A thrown non-Error should be named relative to the root in the JSON: ${t1.stdout}`);
+
+    // A nested vi.mock's hoisting warning names the test file as diagnostics do.
+    writeFileSync(join(proj, "m.test.js"),
+      "test(\"t\", () => { vi.mock(\"./src/lib.mjs\"); expect(1).toBe(1); });\n");
+    const hoist = Bun.spawnSync([resolve(TESTRUNNER), "-P", join(proj, "m.test.js"), "--hide-paths"],
+      { cwd: proj, stdout: "pipe", stderr: "pipe" });
+    const hoistOut = normalizeLineEndings(hoist.stdout.toString() + hoist.stderr.toString());
+    expectIn(hoistOut, "  --> m.test.js:1:", "a nested vi.mock's warning");
+    // the progress line echoes the input as given; the warning's own lines name it as diagnostics do
+    const warning = hoistOut.split("\n").filter((line) => line.startsWith("Warning:") || line.startsWith("  --> ")).join("\n");
+    for (const base of [tmp, realTmp]) expectNot(warning, base, "no absolute path in a vi.mock warning");
+
+    // GocciaBenchmarkRunner: a file that throws, by absolute path, in its JSON report.
+    writeFileSync(join(proj, "b.bench.js"), "throw new Error(\"bench\");\n");
+    const benchJson = Bun.spawnSync([resolve(BENCHRUNNER), join(proj, "b.bench.js"), "--hide-paths", "--format=json"],
+      { cwd: proj, stdout: "pipe", stderr: "pipe" });
+    const benchText = benchJson.stdout.toString();
+    if (!benchText.includes("b.bench.js") || benchText.includes(tmp) || benchText.includes(realTmp))
+      throw new Error(`The benchmark runner's JSON should name b.bench.js relative to the root: ${benchText}`);
+
+    // A stack an import() failure carries, made as text from the module's link error.
+    writeFileSync(join(proj, "dyn.mjs"),
+      "await import(\"./link.mjs\").catch((e) => console.log(e.stack));\n");
+    const dyn = run(["dyn.mjs", "--hide-paths"], proj);
+    expectIn(dyn.out, "(link.mjs:1:", "an import() failure's stack");
+    for (const base of [tmp, realTmp]) expectNot(dyn.out, base, "no absolute path in an import() failure's stack");
+
+    // Off by default: the real paths.
+    const shown = run(["main.mjs", readExt], proj);
+    expectIn(shown.out, `${join("src", "lib.mjs")}:1:28)`, "the default frame");
+    expectNot(shown.out, "<external>", "the default names no file <external>");
+    expectNot(shown.out, "(src/lib.mjs:1:28)", "the default frame is not relative");
+  } finally {
+    clean(tmp);
+  }
+});
+
+// ============================================================================
 // --allow-net option
 // ============================================================================
 
