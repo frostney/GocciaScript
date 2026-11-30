@@ -533,7 +533,11 @@ begin
   PV := RootAt(TempTop - 4);
   DR.Value := RootAt(TempTop - 3); DR.Get := RootAt(TempTop - 2); DR.Set_ := RootAt(TempTop - 1);
   PopRoots(4);
-  if IsNullish(Trap) then Exit(DefineOwnPropertyV(ObjOf(PV)^.Aux1, Key, DR, Ok));
+  if IsNullish(Trap) then
+  begin
+    SetFailReason := sfReadOnly;   { the handler's lookup may have run code that failed a write }
+    Exit(DefineOwnPropertyV(ObjOf(PV)^.Aux1, Key, DR, Ok));
+  end;
   { nothing allocates between the pop above and these pushes }
   PushRoot(PV);
   PushRoot(Trap);
@@ -542,7 +546,7 @@ begin
   if not ProxyCallTrap(RootAt(TempTop - 5), RootAt(TempTop - 4), 2, KeyToValue(Key), DO_, VUndefined, R) then
   begin PopRoots(5); Exit(False); end;
   Ok := ToBool(R);
-  if not Ok then begin PopRoots(5); Exit(True); end;
+  if not Ok then begin SetFailReason := sfProxyDefine; PopRoots(5); Exit(True); end;
   { 10.5.6 steps 9-16: the trap cannot report a definition the target contradicts }
   if not GetOwnPropertyV(ObjOf(RootAt(TempTop - 5))^.Aux1, Key, TD, TF) then begin PopRoots(5); Exit(False); end;
   PushRoot(TD.Value); PushRoot(TD.Get); PushRoot(TD.Set_);
@@ -1148,13 +1152,19 @@ begin
   if IsDataDesc(D) or not IsAccessorDesc(D) then
   begin
     if not D.Writable then begin PopRoots(3); Exit(True); end;
-    if not IsObject(RootAt(TempTop - 1)) then begin PopRoots(3); Exit(True); end;
+    if not IsObject(RootAt(TempTop - 1)) then begin SetFailReason := sfPrimitiveBase; PopRoots(3); Exit(True); end;
     if not GetOwnPropertyV(RootAt(TempTop - 1), Key, Ex, FoundEx) then begin PopRoots(3); Exit; end;
     EmptyDesc(ND);
     ND.HasValue := True; ND.Value := RootAt(TempTop - 2);
     if FoundEx then
     begin
-      if IsAccessorDesc(Ex) or not Ex.Writable then begin PopRoots(3); Exit(True); end;
+      if IsAccessorDesc(Ex) or not Ex.Writable then
+      begin
+        { recorded after the receiver's traps ran: a failed write inside one would have replaced an earlier reason }
+        SetFailReason := sfReadOnly;
+        PopRoots(3);
+        Exit(True);
+      end;
     end
     else
     begin
@@ -1162,19 +1172,31 @@ begin
       ND.HasEnumerable := True; ND.Enumerable := True;
       ND.HasConfigurable := True; ND.Configurable := True;
     end;
+    SetFailReason := sfReadOnly;
     Result := DefineOwnPropertyV(RootAt(TempTop - 1), Key, ND, Ok);
-    { a new key the receiver refused: its extensibility is the reason (read through the root, which a collection
-      during the define kept current) }
-    if Result and not Ok and not FoundEx then
+    { the receiver refused the definition: ProxyDefineOwnProperty recorded a trap's refusal; otherwise name the step
+      from the receiver (through its proxies to the target), read through the root, which a collection kept current }
+    if Result and not Ok and (SetFailReason <> sfProxyDefine) then
     begin
       R := RootAt(TempTop - 1);
       while IsObject(R) and (ObjOf(R)^.OKind = okProxy) do R := ObjOf(R)^.Aux1;
-      if IsObject(R) and ((ObjOf(R)^.OFlags and 8) <> 0) then SetFailReason := sfNotExtensible;
+      SetFailReason := sfReadOnly;
+      if IsObject(R) and not FoundEx then
+        if (ObjOf(R)^.OFlags and 8) <> 0 then SetFailReason := sfNotExtensible
+        else if (ObjOf(R)^.OKind = okArray) and ((ObjOf(R)^.OFlags and ofLenReadOnly) <> 0) and
+                IndexFromString(Key, Idx) and (Idx >= ArrayLength(ObjOf(R))) then
+          SetFailReason := sfReadOnlyLength;
     end;
     PopRoots(3);
     Exit;
   end;
-  if not IsCallable(D.Set_) then begin SetFailReason := sfGetterOnly; PopRoots(3); Exit(True); end;
+  if not IsCallable(D.Set_) then
+  begin
+    SetFailReason := sfGetterOnly;
+    if IsObject(RootAt(TempTop - 1)) then NoteSetFailName(RootAt(TempTop - 1)) else NoteSetFailName(RootAt(TempTop - 3));
+    PopRoots(3);
+    Exit(True);
+  end;
   { strict-types: the setter of a typed var's accessor on a global object takes only a value of the var's type,
     whatever the receiver (a proxy forwarding to the global object, an object inheriting from it) }
   if not GlobalTypeOK(ObjOf(RootAt(TempTop - 3)), Key, RootAt(TempTop - 2)) then begin PopRoots(3); Exit(False); end;
@@ -1497,7 +1519,7 @@ begin
   if ObjOf(O)^.Shape^.Proto = V then begin Ok := True; Exit; end;
   if O = ObjectProto then begin SetFailReason := sfProtoImmutable; Exit; end;
   if not IsExtensibleOM(O, Ext) then Exit(False);
-  if not Ext then begin SetFailReason := sfProtoNotExtensible; Exit; end;
+  if not Ext then begin SetFailReason := sfProtoNotExtensible; NoteSetFailName(O); Exit; end;
   P := V;
   while IsObject(P) do
   begin

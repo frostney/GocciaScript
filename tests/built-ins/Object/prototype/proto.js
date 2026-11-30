@@ -80,8 +80,8 @@ describe.runIf(hasProtoAccessor)('Object.prototype.__proto__', () => {
 
   test('setter names a non-extensible object', () => {
     const o = Object.preventExtensions({});
-    expect(protoMessage(() => { o.__proto__ = {}; })).toBe('[object Object] is not extensible');
+    expect(protoMessage(() => { o.__proto__ = {}; })).toBe('#<Object> is not extensible');
     const descriptor = Object.getOwnPropertyDescriptor(Object.prototype, '__proto__');
-    expect(protoMessage(() => descriptor.set.call(o, {}))).toBe('[object Object] is not extensible');
+    expect(protoMessage(() => descriptor.set.call(o, {}))).toBe('#<Object> is not extensible');
   });
 });

@@ -107,8 +107,8 @@ describe("Object.setPrototypeOf", () => {
 
   test("a non-extensible object names its reason", () => {
     const o = Object.preventExtensions({});
-    expect(protoMessage(() => Object.setPrototypeOf(o, {}))).toBe("[object Object] is not extensible");
-    expect(protoMessage(() => Object.setPrototypeOf(Object.freeze({}), null))).toBe("[object Object] is not extensible");
+    expect(protoMessage(() => Object.setPrototypeOf(o, {}))).toBe("#<Object> is not extensible");
+    expect(protoMessage(() => Object.setPrototypeOf(Object.freeze({}), null))).toBe("#<Object> is not extensible");
   });
 
   test("Object.prototype's prototype is immutable", () => {
