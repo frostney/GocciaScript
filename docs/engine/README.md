@@ -145,7 +145,8 @@ Whatever the frame bound, a call that native code makes (a getter, a `toString`,
 ### Script entries with imports
 
 An explicit `--source-type=script` entry keeps GocciaScript's acceptance of import and export declarations
-([language.md](../language.md#modules)). The engine takes the entry's import declarations and re-exports out of the
+([language.md](../language.md#modules)); a `.cjs` entry, always a Script, refuses them with a `SyntaxError`
+(`RefuseModuleDeclarations` in `Goccia.Eval`, [ADR 0212](../adr/0212-a-cjs-entry-is-always-a-script.md)). The engine takes the entry's import declarations and re-exports out of the
 Script and runs them, each at its own line and column, as a module of their own keyed by the entry's path plus
 `#script-imports`, so its requests resolve as the entry's would, from the entry file's real directory when a symlink
 names it. That module's graph links as one, so a missing

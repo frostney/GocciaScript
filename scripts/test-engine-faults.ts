@@ -130,6 +130,22 @@ function runWithFullStderr(command: string[], env: Record<string, string> = {}, 
   ].join("\n"), ...command], { env });
 }
 
+/** Runs `command` (POSIX only) with stdout a pipe nobody reads, so a write past its capacity blocks, and stderr
+ * captured; prints the stderr text and `status=<code>`, or `status=hung` when the process outlives 30 seconds. */
+function runWithUnreadStdout(command: string[], env: Record<string, string> = {}): Run {
+  return run(["python3", "-I", "-c", [
+    "import os, subprocess, sys",
+    "r, w = os.pipe()",
+    "p = subprocess.Popen(sys.argv[1:], stdout=w, stderr=subprocess.PIPE)",
+    "try:",
+    "    _, err = p.communicate(timeout=30)",
+    "    sys.stdout.write(err.decode('utf-8', 'replace'))",
+    "    print('status=%d' % p.returncode)",
+    "except subprocess.TimeoutExpired:",
+    "    p.kill(); p.wait(); print('status=hung')",
+  ].join("\n"), ...command], { env });
+}
+
 /** Runs `command` (POSIX only) with stderr a pipe whose reader has gone, so the fault's report fails to write;
  * prints `status=<code>`. */
 function runWithClosedStderr(command: string[], env: Record<string, string> = {}): Run {
@@ -247,6 +263,28 @@ await section("GocciaRunner: no JSON report, in sandbox mode too, and across par
     writeFileSync(join(tmp, "tree", "main.js"), "__gocciaInjectFault('access-violation');\n");
     r = run([F.runner, "--copy", `${join(tmp, "tree")}=/`, "--entry=/main.js"]);
     expectFault(r, "EAccessViolation", "main.js");
+  } finally {
+    clean(tmp);
+  }
+});
+
+// Each standard stream has a lock of its own (ConsoleStreams), so a worker blocked writing a full stdout holds up
+// nobody's stderr (#2352).
+await section("GocciaRunner: a parallel worker blocked on a full stdout does not keep a fault's report off stderr", () => {
+  if (process.platform === "win32") return;
+  const tmp = makeTmp();
+  try {
+    const file = join(tmp, "sections.js");
+    writeFileSync(file, [
+      'console.log("x".repeat(1048576));',
+      "---",
+      "Array.from({ length: 300000 }, (_, i) => i).reduce((a, b) => a + b, 0);",
+      "__gocciaInjectFault('access-violation');",
+    ].join("\n") + "\n");
+    const r = runWithUnreadStdout([F.runner, "--multifile", "--jobs=2", file]);
+    const lines = r.stdout.split("\n").filter((line) => line.startsWith(PREFIX));
+    if (!r.stdout.includes(`status=${EXIT_ENGINE_FAULT}`) || lines.length !== 2 || lines[1] !== SECOND_LINE)
+      throw new Error(`expected exit 70 and both diagnostic lines on stderr, got ${describe(r)}`);
   } finally {
     clean(tmp);
   }

@@ -22,6 +22,7 @@ uses
   ChildProcess,
   CLI.Options,
   CLI.Units,
+  ConsoleStreams,
   FileUtils,
   GlobBraces,
   StandardInput,

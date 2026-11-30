@@ -385,7 +385,7 @@ provider.
 
 ### Stack Traces
 
-The `stack` property contains a V8-style formatted string with the error header followed by `at` frames. Each frame shows the function name (or `<anonymous>`), the file path, and the line and column number. Frames are listed from innermost (most recent) to outermost.
+The `stack` property contains a V8-style formatted string with the error header followed by `at` frames. Each frame shows the function name (or `<anonymous>`), the file path, and the line and column number. Frames are listed from innermost (most recent) to outermost. A module imported through a symlink is named by its real file, as its `import.meta.url` is; the entry keeps the name it was run under ([ADR 0217](adr/0217-stack-traces-and-diagnostics-name-a-module-by-its-real-path.md)).
 
 ```javascript
 const inner = (obj) => {
