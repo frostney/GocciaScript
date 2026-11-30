@@ -42,6 +42,7 @@ uses
 const
   LINE_INDENT = '    ';
   QUOTE = '''';
+  INITIAL_LINE_CAPACITY = 16;
 
 { The line and column of the byte at AOffset, the first one TryDecodeUTF8
   could not decode. Line breaks before it count as PreludeConstantBody counts
@@ -116,7 +117,7 @@ function PreludeConstantBody(const AText: TBytes; out ABody: string;
 var
   Text: string;
   Starts, Stops: array of Integer;
-  Count, Index, LineStart, ErrorOffset, Last, L: Integer;
+  Count, Capacity, Index, LineStart, ErrorOffset, Last, L: Integer;
 begin
   Result := False;
   ABody := '';
@@ -140,8 +141,9 @@ begin
       begin
         if Count = Length(Starts) then
         begin
-          SetLength(Starts, Count * 2 + 16);
-          SetLength(Stops, Count * 2 + 16);
+          Capacity := Count * 2 + INITIAL_LINE_CAPACITY;
+          SetLength(Starts, Capacity);
+          SetLength(Stops, Capacity);
         end;
         Starts[Count] := LineStart;
         Stops[Count] := Index;

@@ -191,7 +191,7 @@ def(G, "WeakMap", WeakMap);
 - **Non-enumerable globals.** `def` defines the global writable, configurable and not enumerable, as built-ins are.
 - **Captured intrinsics.** Call only what the prelude captured when it ran, never a global or a prototype method a script can replace; see [Captured intrinsics](#captured-intrinsics).
 - **Native source.** A prelude's functions keep no source text: `Function.prototype.toString` gives them native-function syntax.
-- **UTF-8.** The build turns each prelude into a Pascal string constant (`PreludeConstant`), with any non-ASCII character as its UTF-16 code units, so `§` in a comment or `é` in a string is fine. A prelude that is not valid UTF-8 stops the build with `<file>(<line>,<column>) Error: not valid UTF-8` on standard error. Write a character that is invisible or easy to mistake, such as a no-break space, as a `\u` escape.
+- **UTF-8.** The build turns each prelude into a Pascal string constant (`PreludeConstant`), with any non-ASCII character as its UTF-16 code units, so `§` in a comment or `é` in a string is fine. A prelude that is not valid UTF-8 stops the build with `<file>(<line>,<column>) Error: not valid UTF-8` on standard error. In a string literal, write a character that is invisible or easy to mistake, such as a no-break space, as a `\u` escape; between tokens, use an ordinary space, since an escape is not allowed there.
 - **The whole language.** Preludes compile under the unrestricted language profile, whatever the host's compatibility flags.
 
 ### Captured intrinsics
