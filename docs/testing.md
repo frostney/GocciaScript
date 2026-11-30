@@ -504,12 +504,20 @@ node scripts/regenerate-json5-tests.js /path/to/json5 <pinned-sha> tests/built-i
 
 Regeneration uses Node.js to execute the upstream reference tests, verifies and records the checkout commit, and is intentionally separate from normal compliance runs.
 
-**web-platform-tests IDNA host cases**
+**web-platform-tests URL cases**
 
-`tests/built-ins/URL/wpt-idna.js` is generated from web-platform-tests' `url/resources/toascii.json`, `IdnaTestV2.json` and `IdnaTestV2-removed.json` at the revision in `tests/compliance/wpt-url.pin`, and runs with the rest of the JavaScript suite. It checks each case as WPT's own drivers do: `new URL("https://" + input + "/x")` has the expected host or throws a `TypeError`, and for `toascii.json` the `host` and `hostname` setters too. A case that expects success through a code point the IDNA data's Unicode version does not assign is left out, and the file says how many. Maintainers regenerate it with network access:
+Three suites in `tests/built-ins/URL/` are generated from web-platform-tests' `url/resources/` data at the revision in `tests/compliance/wpt-url.pin`, and run with the rest of the JavaScript suite. Each checks every case of its data files as WPT's own drivers do, one test per case, named by its input, and its header says how many cases it holds:
+
+| Suite | WPT data | Checked as |
+|---|---|---|
+| `wpt-urltestdata.js` | `urltestdata.json`, `urltestdata-javascript-only.json` | `url-constructor.any.js`: `new URL(input, base)` throws a `TypeError` for a failure case, and otherwise has the expected `href`, `protocol`, `username`, `password`, `host`, `hostname`, `port`, `pathname`, `search`, `searchParams` (where the case lists it) and `hash`. `url-origin.any.js`: each case that lists an `origin` has it. |
+| `wpt-setters.js` | `setters_tests.json` | `url-setters.any.js`: setting the attribute on `new URL(href)` leaves each expected attribute with its value. |
+| `wpt-idna.js` | `toascii.json`, `IdnaTestV2.json`, `IdnaTestV2-removed.json` | `toascii.window.js`, `IdnaTestV2.any.js`, `IdnaTestV2-removed.any.js`: `new URL("https://" + input + "/x")` has the expected host or throws a `TypeError`, and for `toascii.json` the `host` and `hostname` setters too. A case that expects success through a code point the IDNA data's Unicode version does not assign is left out, and the file says how many. |
+
+WPT's `<a>` and `<area>` variants of these drivers need a DOM and are not run. To move to a new WPT revision, change the pin and regenerate all three suites with network access:
 
 ```bash
-node scripts/regenerate-wpt-url-tests.js "$(cat tests/compliance/wpt-url.pin)" tests/built-ins/URL/wpt-idna.js
+node scripts/regenerate-wpt-url-tests.js "$(cat tests/compliance/wpt-url.pin)" tests/built-ins/URL
 ```
 
 ### Pinned es-toolkit library probes
