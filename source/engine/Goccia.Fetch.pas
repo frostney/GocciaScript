@@ -219,6 +219,9 @@ threadvar
   RootedGen: Integer;
   { the entries' storage, charged against the memory limit }
   Charge: THeapExternalCharge;
+  { the URL fetchCheck last allowed, as the script gave it and normalized: fetchStart, called next for the same
+    fetch(), takes the normalized one rather than normalizing the URL again (#2466) }
+  CheckedURL, CheckedNormalizedURL: string;
 
 { ---------------- the owner ---------------- }
 
@@ -681,31 +684,18 @@ begin
   end;
 end;
 
-{ AURL's scheme and authority, with '/' for its path: all a host check reads. The authority ends where the URL
-  Standard's parser ends it for a special scheme, at '/', '\', '?' or '#' }
-function URLOriginPart(const AURL: string): string;
-var I: Integer;
-begin
-  Result := AURL;
-  I := Pos('://', AURL);
-  if I = 0 then Exit;
-  Inc(I, 3);
-  while (I <= Length(AURL)) and not CharInSet(AURL[I], ['/', '\', '?', '#']) do Inc(I);
-  Result := Copy(AURL, 1, I - 1) + '/';
-end;
-
-{ fetchCheck(url): the URL parsed as the client parses it, then the host and port of its scheme and authority,
-  normalized as fetchStart normalizes them (a non-ASCII host in its UTS #46 ToASCII form), judged by the net
-  capability before any lookup, so a refused request has no observable side effect. Only the authority is normalized
-  here: fetchStart normalizes the whole URL, path and query included, once (#2466) }
+{ fetchCheck(url): the URL normalized as it is sent, its non-ASCII host in its UTS #46 ToASCII form, then parsed and
+  its host judged by the net capability, before any lookup, so a refused request has no observable side effect. The
+  normalized URL is kept for fetchStart, which takes it rather than normalizing the same URL again (#2466) }
 function Fetch_Check(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
-var URL, Host: string; Parsed: THTTPParsedURL; S: TValue;
+var URL, Host, Normalized: string; Parsed: THTTPParsedURL; S: TValue;
 begin
   if not ToStringV(ArgOf(Args, Argc, 1), S) then Exit(False);
   URL := StrToUnicode(StrOf(S));
+  Normalized := '';
   try
-    ParseHTTPURL(URL, False);
-    Parsed := ParseHTTPURL(NormalizeHTTPRequestURL(URLOriginPart(URL)), False);
+    Normalized := NormalizeHTTPRequestURL(URL);
+    Parsed := ParseHTTPURL(Normalized, False);
   except
     { a host's IDNA polls the run's limits (CheckNativeWork); a refusal leaves the engine's error pending }
     on ENativeWorkStopped do Exit(False);
@@ -729,6 +719,8 @@ begin
     Exit(False);
   end;
   if not AuditDecision(akNetFetch, True, Parsed.Host, 'the net capability allows this host') then Exit(False);
+  CheckedURL := URL;
+  CheckedNormalizedURL := Normalized;
   Res := VUndefined;
   Result := True;
 end;
@@ -945,7 +937,7 @@ end;
   headers is an array of [name, value] pairs; redirect 0 follow, 1 error, 2 manual; signalTimeoutMs the time left on
   the request's AbortSignal.timeout (-1 none). A RangeError when the request's storage would pass the memory limit }
 function Fetch_Start(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
-var URL, Method: string; S, H, P, E: TValue; I, N, Id: Integer; Len, Bytes, SignalMs: Int64;
+var URL, Method, Checked: string; S, H, P, E: TValue; I, N, Id: Integer; Len, Bytes, SignalMs: Int64;
   Src: UnicodeString; Line, Col: Integer; Headers: THTTPHeaders; Redirect: THTTPRedirectMode; Entered: QWord;
 begin
   { the signal's time left was read just before this call: its deadline runs from here, before the audit sink, the
@@ -985,13 +977,20 @@ begin
   else
     SignalMs := -1;
   if not AuditDecision(akNetDispatch, True, URL, 'fetch dispatch is allowed') then Exit(False);
-  { the entry keeps the normalized URL, which percent-encoding can make several times longer; a host's IDNA polls the
-    run's limits, and a refusal leaves the engine's error pending }
-  try
-    URL := NormalizeHTTPRequestURL(URL);
-  except
-    on ENativeWorkStopped do Exit(False);
-  end;
+  { the entry keeps the normalized URL, which percent-encoding can make several times longer: the one fetchCheck kept
+    for this URL, or else (script that ran in between started another fetch()) the URL normalized here, where a
+    host's IDNA polls the run's limits and a refusal leaves the engine's error pending }
+  Checked := CheckedURL;
+  if URL = Checked then
+    URL := CheckedNormalizedURL
+  else
+    try
+      URL := NormalizeHTTPRequestURL(URL);
+    except
+      on ENativeWorkStopped do Exit(False);
+    end;
+  CheckedURL := '';
+  CheckedNormalizedURL := '';
   Bytes := SizeOf(TPendingFetch) + (Int64(Length(URL)) + Length(Method)) * SizeOf(Char);
   for I := 0 to High(Headers) do
     Inc(Bytes, (Int64(Length(Headers[I].Name)) + Length(Headers[I].Value)) * SizeOf(Char) + SizeOf(THTTPHeader));
@@ -1519,6 +1518,8 @@ begin
   Caps := Default(TGocciaCapabilities);
   Transport := nil;
   Pendings := nil;
+  CheckedURL := '';
+  CheckedNormalizedURL := '';
 end;
 
 initialization
