@@ -196,12 +196,12 @@ begin
   Result := DecodeUTF8WithReplacement(PercentDecodeBytes(AInput, False));
 end;
 
-// WHATWG URL Standard §4.1 Percent-encode sets
+// WHATWG URL Standard §1.3 Percent-encode sets
 
-// C0 percent-encode set: U+0000–U+001F and > U+007E
+// C0 control percent-encode set: U+0000–U+001F and > U+007E
 function InC0PercentEncodeSet(const B: Byte): Boolean; {$IFDEF FPC}inline;{$ENDIF}
 begin
-  Result := (B < $21) or (B > $7E);
+  Result := (B < $20) or (B > $7E);
 end;
 
 // Fragment percent-encode set: C0 + {space U+0020, " U+0022, < U+003C, > U+003E, ` U+0060}
@@ -224,20 +224,20 @@ begin
   Result := InQueryPercentEncodeSet(B) or (B = $27);
 end;
 
-// Path percent-encode set: query + {?, `, {, }}
+// Path percent-encode set: query + {?, ^, `, {, }}
 function InPathPercentEncodeSet(const B: Byte): Boolean; {$IFDEF FPC}inline;{$ENDIF}
 begin
   Result := InQueryPercentEncodeSet(B) or
-            (B = $3F) or (B = $60) or (B = $7B) or (B = $7D);
+            (B = $3F) or (B = $5E) or (B = $60) or (B = $7B) or (B = $7D);
 end;
 
-// Userinfo percent-encode set: path + {/, :, ;, =, @, [, \, ], ^, |}
+// Userinfo percent-encode set: path + {/, :, ;, =, @, [, \, ], |}
 function InUserinfoPercentEncodeSet(const B: Byte): Boolean; {$IFDEF FPC}inline;{$ENDIF}
 begin
   Result := InPathPercentEncodeSet(B) or
             (B = $2F) or (B = $3A) or (B = $3B) or (B = $3D) or
             (B = $40) or (B = $5B) or (B = $5C) or (B = $5D) or
-            (B = $5E) or (B = $7C);
+            (B = $7C);
 end;
 
 // application/x-www-form-urlencoded percent-encode set (for form data)
@@ -1812,6 +1812,16 @@ begin
           State := upsFragment;
           Inc(I);
         end
+        else if C = ' ' then
+        begin
+          // A space before the query or fragment is percent-encoded, so the
+          // serialization keeps it.
+          if (Peek(1) = '?') or (Peek(1) = '#') then
+            URL.OpaquePath := URL.OpaquePath + '%20'
+          else
+            URL.OpaquePath := URL.OpaquePath + ' ';
+          Inc(I);
+        end
         else if AtEOF then
         begin
           State := upsDone;
@@ -1820,7 +1830,7 @@ begin
         begin
           K := CodePointSequenceLengthAt(Input, I);
           URL.OpaquePath := URL.OpaquePath +
-            PercentEncodeForPath(Copy(Input, I, K));
+            UTF8PercentEncode(Copy(Input, I, K), InC0PercentEncodeSet);
           Inc(I, K);
         end;
       end;
