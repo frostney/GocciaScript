@@ -48,4 +48,11 @@ describe("URL.prototype.username", () => {
     url.username = "üĀ\u{1F600}";
     expect(url.username).toBe("%C3%BC%C4%80%F0%9F%98%80");
   });
+
+  test("^ in a userinfo is percent-encoded, by the parser and the setter", () => {
+    expect(new URL("http://u^v@h/").username).toBe("u%5Ev");
+    const url = new URL("https://example.com/");
+    url.username = "a^b";
+    expect(url.username).toBe("a%5Eb");
+  });
 });
