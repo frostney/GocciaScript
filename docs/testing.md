@@ -504,6 +504,14 @@ node scripts/regenerate-json5-tests.js /path/to/json5 <pinned-sha> tests/built-i
 
 Regeneration uses Node.js to execute the upstream reference tests, verifies and records the checkout commit, and is intentionally separate from normal compliance runs.
 
+**web-platform-tests IDNA host cases**
+
+`tests/built-ins/URL/wpt-idna.js` is generated from web-platform-tests' `url/resources/toascii.json`, `IdnaTestV2.json` and `IdnaTestV2-removed.json` at the revision in `tests/compliance/wpt-url.pin`, and runs with the rest of the JavaScript suite. It checks each case as WPT's own drivers do: `new URL("https://" + input + "/x")` has the expected host or throws a `TypeError`, and for `toascii.json` the `host` and `hostname` setters too. A case that expects success through a code point the IDNA data's Unicode version does not assign is left out, and the file says how many. Maintainers regenerate it with network access:
+
+```bash
+node scripts/regenerate-wpt-url-tests.js "$(cat tests/compliance/wpt-url.pin)" tests/built-ins/URL/wpt-idna.js
+```
+
 ### Pinned es-toolkit library probes
 
 The bounded es-toolkit lane runs named public-package probes and emits classified JSON without making a whole-suite percentage claim.
@@ -706,7 +714,7 @@ supersede → build → test         → artifacts (main), release (tags)
 docs, test-structure (no build)
 ```
 
-**`build`** — Installs FPC 3.3.1 (the pinned build `FPC_VERSION`, `3.3.1-b9`) through `frostney/fpc-toolchain`, which ships every target for its runner's host: only the Darwin targets need a macOS runner, and the Linux and Windows targets cross-compile on Linux. It builds all binaries for its target and uploads them as intermediate artifacts. **`test-structure`** runs `scripts/check-test-structure.ts`, `scripts/check-fault-guards.ts` (every catch-all exception handler in `source/engine`, `source/units` and `source/app` re-raises, tests for an engine fault, or says in a `fault-guard:` comment why it does neither) and the report-publishing helper tests without a build.
+**`build`** — Installs FPC 3.3.1 (the pinned build `FPC_VERSION`, `3.3.1-b9`) through `frostney/fpc-toolchain`, which ships every target for its runner's host: only the Darwin targets need a macOS runner, and the Linux and Windows targets cross-compile on Linux. It builds all binaries for its target and uploads them as intermediate artifacts. **`test-structure`** runs `scripts/check-test-structure.ts`, `scripts/check-fault-guards.ts` (every catch-all exception handler in `source/engine`, `source/units` and `source/app` re-raises, tests for an engine fault, or says in a `fault-guard:` comment why it does neither), `scripts/check-char-set-tests.ts` (in `source/`, no set literal after `in` that holds `'?'`, a range over it or a character above U+007F, and no `LastDelimiter` or `IsDelimiter` call) and the report-publishing helper tests without a build.
 
 **`test`** (needs build, all platforms) — Downloads pre-built binaries, runs all JavaScript tests and Pascal unit tests. Outputs JSON files via `--output=<file>` for CI timing comparison. Before the Pascal unit tests, Linux and macOS add the names only the hosts file lists (`.github/scripts/add-hosts-file-fixtures.sh`), so the resolver test in `HTTPClient.Test.pas` runs; `GOCCIA_HOSTS_FILE_FIXTURE` makes it fail, rather than skip, when its name is missing. The job then runs the three data-format compliance suites, which take seconds each, even when a step before them failed:
 

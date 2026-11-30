@@ -4,17 +4,17 @@ features: [fetch]
 ---*/
 
 describe("fetch allowed hosts", () => {
-  // Blocked-host tests hit the real allowlist: ValidateHost throws
-  // synchronously before any socket work, so no mock is needed.
+  // Blocked-host tests hit the real allowlist: the refusal comes before any
+  // socket work and rejects the returned promise, so no mock is needed.
   describe("blocked hosts (real fetch)", () => {
-    test("throws PermissionDenied for host not in allowed list", () => {
-      expect(() => fetch("http://blocked.example.com")).toThrow(PermissionDenied);
+    test("rejects with PermissionDenied for host not in allowed list", async () => {
+      await expect(fetch("http://blocked.example.com")).rejects.toThrow(PermissionDenied);
     });
 
-    test("error message mentions blocked host", () => {
+    test("error message mentions blocked host", async () => {
       let caught = false;
       try {
-        fetch("http://blocked.example.com");
+        await fetch("http://blocked.example.com");
       } catch (e) {
         caught = true;
         expect(e.message).toContain("blocked.example.com");
@@ -22,14 +22,14 @@ describe("fetch allowed hosts", () => {
       expect(caught).toBe(true);
     });
 
-    test("throws PermissionDenied for HTTPS host not in allowed list", () => {
-      expect(() => fetch("https://not-allowed.test")).toThrow(PermissionDenied);
+    test("rejects with PermissionDenied for HTTPS host not in allowed list", async () => {
+      await expect(fetch("https://not-allowed.test")).rejects.toThrow(PermissionDenied);
     });
 
-    test("an allowed host on a denied scope is caught synchronously", () => {
+    test("an allowed host on a denied scope rejects with PermissionDenied", async () => {
       let caught;
       try {
-        fetch("http://blocked.example.com:8080/x");
+        await fetch("http://blocked.example.com:8080/x");
       } catch (e) {
         caught = e;
       }

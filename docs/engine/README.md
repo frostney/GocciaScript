@@ -63,7 +63,8 @@ The other targets run the interpreter. With `FPC_TARGET_CPU` and
 make its prelude snapshot, which holds the same bytes on every platform, then builds the target once with it;
 `GOCCIA_FPC_FLAGS` adds the target's library options. aarch64 needs 3.3.1+7: earlier builds form a `tbz` or `tbnz`
 past its 32 KiB reach (patches 0131 to 0134). Without `fork` (Windows),
-GocciaTest262Runner runs each case on a thread of its own, bounded by the engine's deadline instead of a kill.
+GocciaTest262Runner starts itself again for each case (`--isolation=process`), killed at the deadline as a forked
+case is ([ADR 0215](../adr/0215-every-test262-run-has-a-worker-process-of-its-own.md)).
 
 ### Proper tail calls
 
@@ -125,6 +126,11 @@ a VM (`PollInstructionUnits`): it observes the same deadline, instruction budget
 spent limit or the catchable `RangeError` of a memory refusal, and the native returns `False` with it pending. On a
 thread with no engine there is no run, and `CheckNativeWork` checks nothing
 ([ADR 0207](../adr/0207-a-runs-limits-live-in-the-engine.md)). `scripts/engine/native-work-hook-test.pas` checks this.
+Code below the engine that waits for another thread, such as a provider download waiting for its worker, waits
+through `WaitForNativeEvent` (`Goccia.NativeLimits`) and the `NativeWaitHook` the engine installs beside
+`NativeWorkHook`: the wait is the engine's `WaitForRunEvent`, so a host's abort wakes it, and it returns `False` once
+the host has aborted the run. It reads the run's deadline from the deadline it was given
+([ADR 0211](../adr/0211-a-provider-download-runs-on-a-worker-the-run-stops-waiting-for.md)).
 
 BigInt multiplication, division, exponentiation, radix conversion and parsing take time that grows faster than
 their operands, so `TBigInteger` asks the engine through `BigIntegerAbortCheck` as it goes: a spent limit stops the
@@ -139,7 +145,8 @@ Whatever the frame bound, a call that native code makes (a getter, a `toString`,
 ### Script entries with imports
 
 An explicit `--source-type=script` entry keeps GocciaScript's acceptance of import and export declarations
-([language.md](../language.md#modules)). The engine takes the entry's import declarations and re-exports out of the
+([language.md](../language.md#modules)); a `.cjs` entry, always a Script, refuses them with a `SyntaxError`
+(`RefuseModuleDeclarations` in `Goccia.Eval`, [ADR 0212](../adr/0212-a-cjs-entry-is-always-a-script.md)). The engine takes the entry's import declarations and re-exports out of the
 Script and runs them, each at its own line and column, as a module of their own keyed by the entry's path plus
 `#script-imports`, so its requests resolve as the entry's would, from the entry file's real directory when a symlink
 names it. That module's graph links as one, so a missing
@@ -391,7 +398,10 @@ checks every operand of every instruction, the jump targets, a terminator at the
 depth at each instruction, the prologue and direct eval descriptions. It refuses instructions the compiler never
 emits, and makes every suspension keep all its registers. What the code cannot show, a register holding the
 array, object, closure, private name or module cell table an instruction trusts it to hold, is checked at run
-time in code read from a file (`TFuncTemplate.Loaded`): `Execute` checks it, FastLoop and the baseline JIT hand
+time in code read from a file (`TFuncTemplate.Loaded`), an import's read also that its entry is a cell or holds
+none yet. A module's cell table is an object of its own kind (`okModCells`), so a file whose code copies it into a
+register JavaScript reads hands over only an empty object with no prototype, no properties and no path to a cell:
+`Execute` checks it, FastLoop and the baseline JIT hand
 those instructions to `Execute`, and the optimizing tier leaves such templates alone. An async function's
 promise register is checked each time the function resumes, and a function whose promise is gone is not resumed. A class field's definition
 (`opDefField`) is checked in every tier instead: FastLoop and the baseline JIT test that the receiver is an object
@@ -430,7 +440,8 @@ sections of `scripts/test-cli-apps.ts` pass against the runner and bundler.
 `./build.pas test262runner` builds `build/GocciaTest262Runner` from `source/app/GocciaTest262Runner.dpr`:
 the old runner's options, discovery, sharding, run modes, JSON report and per-test profiles (`--profile-dir`), on
 the engine's test262 host (`Goccia.Test262`, which `goccia --test262` also runs). `$262.js`, the host object, is compiled in
-(`source/engine/prelude/test262host.js`), so the runner works from any directory. Each run is a forked process with a fresh engine, killed at `--timeout` (the engine's
+(`source/engine/prelude/test262host.js`), so the runner works from any directory. Each run is a worker process with a fresh engine (forked on POSIX, the
+runner started again with `--worker` on Windows or with `--isolation=process`), killed at `--timeout` (the engine's
 test262 host has no cooperative timeout) and graded as `scripts/engine/run262.py` grades it; `--max-memory` is the
 child's heap limit. Its statuses match `run262.py`'s for every run of the suite. `--eval-host` runs stdin after
 `$262.js`, so a probe reaches the hooks as `$262`; the old runner's probes read its own `Goccia.test262` object,

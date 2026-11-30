@@ -25,7 +25,7 @@
   const NumberValueOf = uncurryThis(Number.prototype.valueOf), StringValueOf = uncurryThis(String.prototype.valueOf);
   const BooleanValueOf = uncurryThis(Boolean.prototype.valueOf), BigIntValueOf = uncurryThis(BigInt.prototype.valueOf);
   // a list append that defines the index (a setter on Array.prototype must not see it)
-  const append = (list, v) => { defineProperty(list, list.length, { __proto__: null, value: v, writable: true, enumerable: true, configurable: true }); };
+  const append = (list, v) => { CreateDataPropertyOrThrow(list, list.length, v); };
   const isArray = Array.isArray, fromCodePoint = String.fromCodePoint;
   const ID_START = /[\p{L}\p{Nl}$_]/u;
   const ID_CONTINUE = /[\p{L}\p{Nl}$_\p{Mn}\p{Mc}\p{Nd}\p{Pc}\u200C\u200D]/u;
@@ -205,7 +205,7 @@
           if (at(pos) !== ':') { if (at(pos) === undefined) fail('invalid end of input'); fail(); }
           pos++;
           const v = value();
-          defineProperty(o, key, { __proto__: null, value: v, writable: true, enumerable: true, configurable: true });
+          CreateDataPropertyOrThrow(o, key, v);
           skipSpace();
           if (at(pos) === ',') {
             pos++;

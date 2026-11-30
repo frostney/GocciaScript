@@ -377,10 +377,14 @@ begin
     opGetElem, opInstanceof, opIn, opAdd, opSub, opMul, opDiv, opMod, opBitAnd, opBitOr, opBitXor, opShl, opShr,
     opUShr, opEq, opNe, opSEq, opSNe, opLt, opLe, opGt, opGe:
       begin R(B); R(C); WFrom := A; WTo := A; end;
-    opSetElem: begin R(A); R(B); R(C); end;
+    opSetElem, opDefFieldC: begin R(A); R(B); R(C); end;
     opGetGlobal, opTypeofGlobal, opGetUpv, opNewObj, opLoadHole: begin WFrom := A; WTo := A; end;
     { an import binding (the cell table in B) }
     opModGet: begin R(B); WFrom := A; WTo := A; end;
+    { an import read through its cache register (C shr 12) and the table in B, or through upvalues: the baseline's
+      read leaves the cache to the interpreter, which fills it, so embedded it writes only A }
+    opModGetC: begin R(B); R(Integer(C shr 12)); WFrom := A; WTo := A; end;
+    opModGetUC, opModGetU: begin WFrom := A; WTo := A; end;
     opNewArr: begin for K := C to C + B - 1 do R(K); WFrom := A; WTo := A; end;
     opCall, opNew:
       begin
@@ -1858,8 +1862,8 @@ begin
         opCall, opNew: for R := OA(I) to ORegs - 1 do Written[R] := True;
         opGetMethod: if OA(I) + 1 < ORegs then Written[OA(I) + 1] := True;
         opNop, opJmp, opJT, opJF, opJNullish, opJNotNullish, opJUndef, opJNotUndef, opJNLt, opJNLe, opJNGt, opJNGe,
-        opJNSEq, opJSEq, opSetProp, opSetElem, opDefProp, opDefField, opCheckHole, opRet, opRetUndef, opThrow,
-        opThrowConst: ;
+        opJNSEq, opJSEq, opSetProp, opSetElem, opDefProp, opDefField, opDefFieldC, opCheckHole, opRet, opRetUndef,
+        opThrow, opThrowConst: ;
       else
         if (OWrites(I) < 0) and (OA(I) < ORegs) then Written[OA(I)] := True;
       end;
@@ -4415,7 +4419,7 @@ begin
             if OOpOf(OIns(ON[N].PC)) <> opGetMethod then Inc(Calls);
           end
           { an import binding's read: the baseline's cell read, as onUpvGet's, from and into tagged registers }
-          else if OOpOf(OIns(ON[N].PC)) <> opModGet then Inc(Cost);
+          else if not (OOpOf(OIns(ON[N].PC)) in [opModGet, opModGetC, opModGetUC, opModGetU]) then Inc(Cost);
       end;
     end;
     if (OB[B].Term = otBr) and (OB[B].TermTest in [otbCmpI, otbCmpD, otbTruthyI, otbTruthyD, otbTruthyB]) then Inc(Gain);

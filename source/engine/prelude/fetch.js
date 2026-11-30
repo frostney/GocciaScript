@@ -543,37 +543,45 @@
     pending.reject(shared.abortReason(pending.signal));
   };
   const REDIRECT_MODES = { follow: 0, error: 1, manual: 2 };
+  // A promise-returning operation (Web IDL): an error converting or checking the arguments, or the net capability's
+  // refusal, rejects the returned promise; fetch itself never throws. The checks run in fetch's own frame and the
+  // rejection goes through the captured Promise.reject, so a call enters no more frames than the checks themselves
   function fetch(input, init = undefined) {
-    if (arguments.length === 0) throw new TypeError('fetch requires a URL argument');
-    const url = String(input);
-    n.fetchCheck(url);
+    let url;
     let method = 'GET';
     let redirect = 0;
     let signal = null;
     let headers = [];
-    if (isObject(init)) {
-      const m = init.method;
-      if (m !== undefined) method = StringPrototypeToUpperCase(String(m));
-      const h = init.headers;
-      // HeadersInit (WHATWG Fetch, a Request's headers), filled as new Headers(init) fills it: a Headers object's
-      // list, a sequence of name/value pairs, or a record of its own enumerable keys (null is a TypeError). The new
-      // object's list is the request's own, which nothing else reaches
-      if (h !== undefined) headers = headersList(new Headers(h));
-      const r = init.redirect;
-      if (r !== undefined) {
-        const t = String(r);
-        if (!ObjectPrototypeHasOwnProperty(REDIRECT_MODES, t))
-          throw new TypeError(`fetch redirect option '${t}' is not a valid redirect mode`);
-        redirect = REDIRECT_MODES[t];
+    try {
+      if (arguments.length === 0) throw new TypeError('fetch requires a URL argument');
+      url = String(input);
+      n.fetchCheck(url);
+      if (isObject(init)) {
+        const m = init.method;
+        if (m !== undefined) method = StringPrototypeToUpperCase(String(m));
+        const h = init.headers;
+        // HeadersInit (WHATWG Fetch, a Request's headers), filled as new Headers(init) fills it: a Headers object's
+        // list, a sequence of name/value pairs, or a record of its own enumerable keys (null is a TypeError). The new
+        // object's list is the request's own, which nothing else reaches
+        if (h !== undefined) headers = headersList(new Headers(h));
+        const r = init.redirect;
+        if (r !== undefined) {
+          const t = String(r);
+          if (!ObjectPrototypeHasOwnProperty(REDIRECT_MODES, t))
+            throw new TypeError(`fetch redirect option '${t}' is not a valid redirect mode`);
+          redirect = REDIRECT_MODES[t];
+        }
+        const s = init.signal;
+        if (s !== undefined && s !== null) {
+          if (!shared.isAbortSignal(s)) throw new TypeError('fetch signal must be an AbortSignal');
+          signal = s;
+        }
       }
-      const s = init.signal;
-      if (s !== undefined && s !== null) {
-        if (!shared.isAbortSignal(s)) throw new TypeError('fetch signal must be an AbortSignal');
-        signal = s;
-      }
+      if (method !== 'GET' && method !== 'HEAD')
+        throw new TypeError(`fetch does not support method '${method}'; only GET and HEAD are allowed`);
+    } catch (error) {
+      return apply(promiseReject, Promise, [error]);
     }
-    if (method !== 'GET' && method !== 'HEAD')
-      throw new TypeError(`fetch does not support method '${method}'; only GET and HEAD are allowed`);
     return new Promise((resolve, reject) => {
       if (signal !== null && shared.isAborted(signal)) { reject(shared.abortReason(signal)); return; }
       const remaining = signal !== null ? shared.signalRemaining(signal) : -1;

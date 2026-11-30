@@ -10,6 +10,7 @@ uses
   FileUtils,
   SandboxHostInputs,
   SandboxVirtualFileSystem,
+  StringIndex,
   TestingPascalLibrary;
 
 type
@@ -1371,7 +1372,7 @@ begin
     Expect<string>(Path).ToBe(Canonical);
 
     Baseline := FFs.Fork;
-    FFs.MakeDirectory(Copy(SandboxPath, 1, LastDelimiter('/', SandboxPath) -
+    FFs.MakeDirectory(Copy(SandboxPath, 1, LastCharIndex('/', SandboxPath) -
       1), True);
     FFs.WriteAllText(SandboxPath, 'changed');
     Plan := Inputs.PlanWriteBack(Baseline);
