@@ -445,11 +445,11 @@ Error: s
     at <module> (main.mjs:3:13)
 ```
 
-The root is the directory of the root config, the one `--config` names or the one found from the entry, or the working directory when there is none. A path spelled through a link, such as macOS's `/var` for `/private/var`, counts as inside the root when its real path is inside the root's real path.
+The root is the directory of the root config, the one `--config` names or the one found from the entry, or the working directory when there is none; a nested config that governs a file does not move it. The setting resolves per file like any flag: the command line, then the file's own config, then the root config, so a nested config's `"hide-paths": false` turns it off for its files. A path spelled through a link, such as macOS's `/var` for `/private/var`, counts as inside the root when its real path is inside the root's real path.
 
-It covers stack traces (the `stack` a script reads and the frames printed from it), the uncaught error's `-->` location and its `Resolved to:` line, parse warnings, `--output=json`'s `error.fileName` and `files[].fileName`, and parse and link errors, for the entry and for imported modules. The code frame is still read from the real file. A name that is not a host file, such as `<stdin>` or a virtual module's address, is shown as it is.
+It covers stack traces (the `stack` a script reads and the frames printed from it), the uncaught error's `-->` location and its `Resolved to:` line, parse warnings, the JSON reports' file names (`--output=json`'s `error.fileName` and `files[].fileName`, and the test and benchmark runners' per-file `fileName`), and parse and link errors, for the entry and for imported modules. The code frame is still read from the real file. A name that is not a host file, such as `<stdin>` or a virtual module's address, is shown as it is.
 
-What the program computes for itself is unchanged: `import.meta.url`, `import.meta.resolve()` and a module's relative imports keep the real path. So do error messages, a permission error's `Suggestion:` line, the audit log and coverage and profile reports. Sandbox mode already shows only virtual paths, so the option changes nothing there ([ADR 0225](adr/0225-hidden-paths-show-files-relative-to-the-config.md)).
+What the program computes for itself is unchanged: `import.meta.url`, `import.meta.resolve()` and a module's relative imports keep the real path. So do error messages, a permission error's `Suggestion:` line, the lines that echo an input as it was given (GocciaRunner's `Running script` line, the test runner's progress and summary lines), the audit log and coverage and profile reports. Sandbox mode already shows only virtual paths, so the option changes nothing there ([ADR 0225](adr/0225-hidden-paths-show-files-relative-to-the-config.md)).
 
 ## Error.cause
 

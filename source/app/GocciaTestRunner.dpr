@@ -50,6 +50,7 @@ uses
 
   Goccia.Core,
   Goccia.Embed,
+  Goccia.DiagnosticPaths,
   Goccia.EngineFault,
   Goccia.HostAPI,
   Goccia.VM,
@@ -67,6 +68,8 @@ type
   { one file's results, plain data so they cross from its thread }
   TGocciaTestFileResult = record
     FileName: string;
+    { the file as its JSON report names it: under --hide-paths, relative to the root (Goccia.DiagnosticPaths) }
+    ShownFileName: string;
     Ran: Boolean;
     Passed, Failed, Skipped, SuiteErrors, TotalTests, TotalRunTests, Assertions: Integer;
     DurationNanoseconds: Int64;
@@ -769,6 +772,7 @@ begin
       MemoryStart := Engine.Memory;
       Engine.HeapSnapshots := FHeapSnapshots.Present;
       SetUpEngine(Engine);
+      Res.ShownFileName := HiddenDiagnosticPath(FileName, UTF8Encode(Engine.DiagnosticPathRoot));
       SrcText := StringListToEngineSourceText(ASource);
       HoistTestMocks(FileName, SrcText);
       RunResult := Engine.Run(FileName, SrcText);
@@ -1327,7 +1331,11 @@ var
         ErrorInfo.Message := FResults[K].ErrorMessage;
         ErrorJSON := BuildCLIErrorObjectJSON(ErrorInfo);
       end;
-      Entry := '    {' + BuildCLIFileBaseJSON(FResults[K].FileName,
+      if FResults[K].ShownFileName <> '' then
+        Entry := FResults[K].ShownFileName
+      else
+        Entry := FResults[K].FileName;
+      Entry := '    {' + BuildCLIFileBaseJSON(Entry,
         (FResults[K].Failed = 0) and (FResults[K].ErrorMessage = '') and (FResults[K].SuiteErrors = 0),
         '', '', '', ErrorJSON, Timing, '"memory":null', ACompact) +
         Format(', "passed": %d, "failed": %d, "skipped": %d, "suiteErrors": %d, "totalTests": %d, ',

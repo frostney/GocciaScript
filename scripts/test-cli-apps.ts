@@ -14365,8 +14365,12 @@ await section("Runner: --hide-paths shows diagnostic files relative to the confi
     expectIn(hidden.out, "    at where (<external>/other.mjs:1:28)", "a module outside the root");
     expectIn(hidden.out, "  --> src/lib.mjs:4:9", "the uncaught error's location");
     expectIn(hidden.out, "   4 |   throw new Error(\"boom\");", "the code frame still reads the real file");
-    expectNot(hidden.out, `(${tmp}`, "no absolute frame path");
-    expectNot(hidden.out, `--> ${tmp}`, "no absolute location");
+    // Modules are named by their real path (/private/var/... on macOS for a /var/... temporary directory).
+    const realTmp = realpathSync(tmp);
+    for (const base of [tmp, realTmp]) {
+      expectNot(hidden.out, `(${base}`, "no absolute frame path");
+      expectNot(hidden.out, `--> ${base}`, "no absolute location");
+    }
     // import.meta.url is the program's own value and keeps the real path.
     expectIn(hidden.out, "file://", "import.meta.url");
     expectIn(hidden.out, "/proj/src/lib.mjs", "import.meta.url names the module's real file");
@@ -14404,6 +14408,13 @@ await section("Runner: --hide-paths shows diagnostic files relative to the confi
     const testOut = normalizeLineEndings(testProc.stdout.toString() + testProc.stderr.toString());
     expectIn(testOut, "    at <anonymous> (a.test.js:1:29)", "a failing test's frame");
     expectNot(testOut, `(${tmp}`, "no absolute frame path in a test report");
+    expectNot(testOut, `(${realTmp}`, "no real absolute frame path in a test report");
+    // Its JSON report names the file as given on the command line, absolute here, relative to the root.
+    const testJson = Bun.spawnSync([resolve(TESTRUNNER), "-P", join(proj, "a.test.js"), "--hide-paths", "--output=json"],
+      { cwd: proj, stdout: "pipe", stderr: "pipe" });
+    const testText = testJson.stdout.toString();
+    if (!testText.includes("\"fileName\":\"a.test.js\"") || testText.includes(tmp) || testText.includes(realTmp))
+      throw new Error(`The test runner's JSON should name a.test.js relative to the root: ${testText}`);
 
     // Off by default: the real paths.
     const shown = run(["main.mjs", readExt], proj);

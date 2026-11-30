@@ -2929,7 +2929,7 @@ end;
   innermost when the built-in raised the error); frames of the preludes and of field initializers are left out,
   and past STACK_TRACE_FRAME_LIMIT a last line counts the rest. The frames past the limit are only counted, with no
   string made for them: a throw from a deep recursion (one under the tail-call floor, TAIL_FLOOR) walks them all. }
-function StackFramesText: UnicodeString;
+function StackFramesText(AShown: Boolean = False): UnicodeString;
 var I, N, Skipped, PC, L, C: Integer; T: PFuncTemplate; Nm: UnicodeString; Raising, UserSrc: Boolean;
   B: TTraceText;
 begin
@@ -2978,7 +2978,8 @@ begin
     TracePut(B, TRACE_AT);
     TracePut(B, Nm);
     TracePut(B, TRACE_OPEN);
-    TracePut(B, T^.SourceName);
+    { AShown: the file as diagnostics show it under hidden paths (Goccia.DiagnosticPaths) }
+    if AShown then TracePut(B, StackSourceForDisplay(T^.SourceName)) else TracePut(B, T^.SourceName);
     TracePut(B, TRACE_COLON);
     TracePutInt(B, L);
     TracePut(B, TRACE_COLON);
@@ -3146,7 +3147,7 @@ begin
   { under hidden paths (Goccia.DiagnosticPaths) the script's stack shows each frame's file as a diagnostic does }
   Hidden := StackPathRoot <> '';
   PushRoot(E);
-  if Hidden then PushRoot(StrFromUnicode(Text + StackTextForDisplay(Frames, 0)));
+  if Hidden then PushRoot(StrFromUnicode(Text + StackFramesText(True)));
   Text := Text + Frames;
   PushRoot(StrFromUnicode(Text));
   DefineOwn(RootAt(TempTop - 2 - Ord(Hidden)), AtomStack, RootAt(TempTop - 1 - Ord(Hidden)), pfHidden);

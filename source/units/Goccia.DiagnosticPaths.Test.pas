@@ -3,8 +3,10 @@ program Goccia.DiagnosticPaths.Test;
 {$I Goccia.inc}
 
 uses
+  {$IFDEF UNIX}BaseUnix,{$ENDIF}
   SysUtils,
 
+  FileUtils,
   TestingPascalLibrary,
 
   Goccia.DiagnosticPaths;
@@ -19,8 +21,9 @@ type
     procedure TestOutsideTheRoot;
     procedure TestNamesThatAreNotHostFiles;
     procedure TestRelativeNameOfAnExistingFile;
-    procedure TestPartSuffix;
+    procedure TestSectionName;
     procedure TestStackText;
+    procedure TestLinkedRootAndParentheses;
   public
     procedure SetupTests; override;
   end;
@@ -47,9 +50,11 @@ begin
     TestNamesThatAreNotHostFiles);
   Test('A relative name of an existing file is read against the working ' +
     'directory', TestRelativeNameOfAnExistingFile);
-  Test('A multifile section keeps its [partN] suffix', TestPartSuffix);
+  Test('A multifile section''s name maps as the path it is', TestSectionName);
   Test('A stack shows each frame''s file under the thread''s root',
     TestStackText);
+  Test('A root spelled through a link, and a directory with " (" in its name',
+    TestLinkedRootAndParentheses);
 end;
 
 procedure TDiagnosticPathsTests.TestOffShowsEveryName;
@@ -119,10 +124,11 @@ begin
   end;
 end;
 
-procedure TDiagnosticPathsTests.TestPartSuffix;
+procedure TDiagnosticPathsTests.TestSectionName;
 begin
-  Expect<string>(HiddenDiagnosticPath(InRoot('suite.js') + '[part2]', FRoot))
-    .ToBe('suite.js[part2]');
+  { GocciaRunner --multifile names a section suite[part2].js }
+  Expect<string>(HiddenDiagnosticPath(InRoot('suite[part2].js'), FRoot))
+    .ToBe('suite[part2].js');
   Expect<string>(HiddenDiagnosticPath('<stdin>[part1]', FRoot))
     .ToBe('<stdin>[part1]');
 end;
@@ -148,6 +154,59 @@ begin
       InRoot('h.js') + ':1:1)');
   finally
     SetStackPathRoot('');
+  end;
+end;
+
+procedure TDiagnosticPathsTests.TestLinkedRootAndParentheses;
+var
+  Base, Real, Linked, Root: string;
+  Text: UnicodeString;
+  F: TextFile;
+begin
+  Base := IncludeTrailingPathDelimiter(GetTempDir(False)) +
+    'goccia-diagnostic-roots-' + IntToStr(GetProcessID);
+  Real := Base + PathDelim + 'proj (2)';
+  ForceDirectories(Real + PathDelim + 'src');
+  AssignFile(F, Real + PathDelim + 'src' + PathDelim + 'lib.mjs');
+  Rewrite(F);
+  CloseFile(F);
+  try
+    { a " (" in the root's own path, in a frame line too }
+    Root := DiagnosticPathRootOf(Real);
+    Expect<string>(HiddenDiagnosticPath(Real + PathDelim + 'src' + PathDelim +
+      'lib.mjs', Root)).ToBe('src/lib.mjs');
+    SetStackPathRoot(UnicodeString(Root));
+    try
+      Text := 'Error: a' + #10'    at g (' + UnicodeString(Real) + PathDelim +
+        'src' + PathDelim + 'lib.mjs:1:24)';
+      Expect<string>(UTF8Encode(StackTextForDisplay(Text, 1)))
+        .ToBe('Error: a' + #10'    at g (src/lib.mjs:1:24)');
+      { a name with " (" in it, before the file }
+      Text := 'Error: a' + #10'    at a (b (' + UnicodeString(Real) +
+        PathDelim + 'x.mjs:2:3)';
+      Expect<string>(UTF8Encode(StackTextForDisplay(Text, 1)))
+        .ToBe('Error: a' + #10'    at a (b (x.mjs:2:3)');
+    finally
+      SetStackPathRoot('');
+    end;
+    {$IFDEF UNIX}
+    { the root named through a link: a file named by its real path is inside
+      it, as macOS names a module under /private/var for a root under /var }
+    Linked := Base + PathDelim + 'linked';
+    Expect<Integer>(fpSymlink(PAnsiChar(AnsiString(Real)),
+      PAnsiChar(AnsiString(Linked)))).ToBe(0);
+    Expect<string>(HiddenDiagnosticPath(CanonicalHostPath(Real) + PathDelim +
+      'src' + PathDelim + 'lib.mjs', DiagnosticPathRootOf(Linked)))
+      .ToBe('src/lib.mjs');
+    Expect<string>(HiddenDiagnosticPath(Linked + PathDelim + 'src' +
+      PathDelim + 'lib.mjs', DiagnosticPathRootOf(Real))).ToBe('src/lib.mjs');
+    DeleteFile(Linked);
+    {$ENDIF}
+  finally
+    DeleteFile(Real + PathDelim + 'src' + PathDelim + 'lib.mjs');
+    RemoveDir(Real + PathDelim + 'src');
+    RemoveDir(Real);
+    RemoveDir(Base);
   end;
 end;
 

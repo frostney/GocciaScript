@@ -162,8 +162,9 @@ type
     { a parallel file whose source does not load: its report, the class and message of the failure (as
       GocciaRunner's worker reports it) }
     { a file that failed before it ran, in a JSON report: not ok, with the error's type and message }
+    { ARoot: the directory --hide-paths shows the file relative to, '' to show it as it is }
     procedure ReportSetupFailure(AReportIndex: Integer; const AFileName, AErrorType, AMessage: string;
-      AStart: Int64);
+      AStart: Int64; const ARoot: string);
     procedure ReportLoadFailure(AReportIndex: Integer; const AFileName: string; const E: Exception;
       AStart: Int64);
     procedure RunOnWorker(const AFileName: string; const ASource: TStringList);
@@ -1154,12 +1155,12 @@ begin
         begin
           if IsJsonOutput then
             ReportSetupFailure(AReportIndex, AFileName, ToWellFormedUTF16(HostError.ErrorName),
-              ToWellFormedUTF16(HostError.ErrorText), Start)
+              ToWellFormedUTF16(HostError.ErrorText), Start, Settings.DiagnosticPathRoot)
           else
             WriteLn('Fatal error: ', ToWellFormedUTF16(HostError.ErrorName), ': ', ToWellFormedUTF16(HostError.ErrorText));
         end
         else if IsJsonOutput then
-          ReportSetupFailure(AReportIndex, AFileName, 'Exception', GlobalsError, Start)
+          ReportSetupFailure(AReportIndex, AFileName, 'Exception', GlobalsError, Start, Settings.DiagnosticPathRoot)
         else
           WriteLn('Fatal error: ', GlobalsError);
         ExitCode := 1;
@@ -1175,7 +1176,7 @@ begin
           SetupAbort.ErrorText := UnicodeString(GlobalsError);
           SetupInfo := ErrorInfoOf(AFileName, SetupAbort, Engine);
           if IsJsonOutput then
-            ReportSetupFailure(AReportIndex, AFileName, SetupInfo.ErrorType, SetupInfo.Message, Start)
+            ReportSetupFailure(AReportIndex, AFileName, SetupInfo.ErrorType, SetupInfo.Message, Start, Settings.DiagnosticPathRoot)
           else
             WriteLn('Fatal error: ', SetupInfo.Message);
           ExitCode := 1;
@@ -1186,9 +1187,9 @@ begin
           { the file's entry in the JSON report carries the error, by its name when it has one }
           if Engine.DescribeHostError(HostError) and HostError.ErrorIsError and (HostError.ErrorName <> '') then
             ReportSetupFailure(AReportIndex, AFileName, ToWellFormedUTF16(HostError.ErrorName),
-              ToWellFormedUTF16(HostError.ErrorText), Start)
+              ToWellFormedUTF16(HostError.ErrorText), Start, Settings.DiagnosticPathRoot)
           else
-            ReportSetupFailure(AReportIndex, AFileName, 'RuntimeError', GlobalsError, Start);
+            ReportSetupFailure(AReportIndex, AFileName, 'RuntimeError', GlobalsError, Start, Settings.DiagnosticPathRoot);
           Exit;
         end;
         { a globals module that threw is reported as the run's error would be, located where it threw }
@@ -1399,21 +1400,20 @@ end;
 procedure TGocciaRunnerApp.ReportLoadFailure(AReportIndex: Integer; const AFileName: string;
   const E: Exception; AStart: Int64);
 begin
-  ReportSetupFailure(AReportIndex, AFileName, E.ClassName, E.Message, AStart);
+  { a file that did not load has no settings of its own: --hide-paths from the command line or the root config }
+  if EngineOptions.HidePaths.Present then
+    ReportSetupFailure(AReportIndex, AFileName, E.ClassName, E.Message, AStart, EngineOptions.DiagnosticPathRoot)
+  else
+    ReportSetupFailure(AReportIndex, AFileName, E.ClassName, E.Message, AStart, '');
 end;
 
 procedure TGocciaRunnerApp.ReportSetupFailure(AReportIndex: Integer; const AFileName, AErrorType,
-  AMessage: string; AStart: Int64);
+  AMessage: string; AStart: Int64; const ARoot: string);
 var
   Report: TGocciaFileReport;
 begin
   Report := Default(TGocciaFileReport);
-  { a setup failure comes before a file's own config is read: --hide-paths from the command line or the root
-    config names it }
-  if EngineOptions.HidePaths.Present then
-    Report.FileName := HiddenDiagnosticPath(AFileName, EngineOptions.DiagnosticPathRoot)
-  else
-    Report.FileName := AFileName;
+  Report.FileName := HiddenDiagnosticPath(AFileName, ARoot);
   Report.Ok := False;
   Report.ErrorInfo := DefaultCLIJSONErrorInfo;
   Report.ErrorInfo.ErrorType := AErrorType;

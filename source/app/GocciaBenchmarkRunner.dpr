@@ -46,6 +46,7 @@ uses
   Goccia.TextFiles,
 
   Goccia.Embed,
+  Goccia.DiagnosticPaths,
   Goccia.EngineFault,
   Goccia.HostAPI,
   Goccia.VM,
@@ -272,8 +273,9 @@ var
     if not FParallel then
       WriteLn(ErrOutput, FailureText(FileName, AResult, ASource, Engine, '', nil, True, True, IsColorTerminal,
         Engine.TimeoutMs, Engine.MaxInstructions));
-    AssignErrorFileResult(Res, FileName, FailureText(FileName, AResult, ASource, Engine, '', nil, True, True, False,
-      Engine.TimeoutMs, Engine.MaxInstructions));
+    AssignErrorFileResult(Res, HiddenDiagnosticPath(FileName, UTF8Encode(Engine.DiagnosticPathRoot)),
+      FailureText(FileName, AResult, ASource, Engine, '', nil, True, True, False, Engine.TimeoutMs,
+      Engine.MaxInstructions));
   end;
 
 begin
@@ -346,6 +348,8 @@ begin
       Settings := ResolveFileSettings(EngineOptions, FileConfig, FileName, Verdict.AcceptedUnsafe);
       ApplySettings(Engine, Settings);
       Capture.PathRoot := Settings.DiagnosticPathRoot;
+      { the report names the file as diagnostics do (--hide-paths) }
+      Res.FileName := HiddenDiagnosticPath(FileName, Settings.DiagnosticPathRoot);
       ApplyLimits(Engine, Settings);
       Err := '';
       if FShowProgress then
