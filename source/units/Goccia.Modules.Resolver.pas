@@ -59,6 +59,10 @@ type
   public
     constructor Create(const ABaseDirectory: string = '');
     destructor Destroy; override;
+    { No alias applies to a provider package's own imports (Resolve), so
+      none names a module for one. }
+    function TryExternalAliasTarget(const AModulePath,
+      AImportingFilePath: string; out ATarget: string): Boolean; override;
     class function DiscoverProjectConfig(const AStartDirectory: string): string; static;
     procedure LoadImportMap(const APath: string);
     function Resolve(const AModulePath,
@@ -304,6 +308,16 @@ begin
     raise EGocciaProviderResolutionError.CreateWithCandidate(Format(
       'Provider package %s cannot import "%s": a package imports only its ' +
       'own files', [Package.Key, AModulePath]), ACandidatePath);
+end;
+
+function TGocciaModuleResolver.TryExternalAliasTarget(const AModulePath,
+  AImportingFilePath: string; out ATarget: string): Boolean;
+begin
+  ATarget := '';
+  if Assigned(ProviderPackageOf(AImportingFilePath)) then
+    Exit(False);
+  Result := inherited TryExternalAliasTarget(AModulePath, AImportingFilePath,
+    ATarget);
 end;
 
 function TGocciaModuleResolver.Resolve(const AModulePath,

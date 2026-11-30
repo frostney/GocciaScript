@@ -74,7 +74,7 @@ The [Performance Barometer](docs/benchmarks.md) measures progress against QuickJ
 AI agents need to run the code they generate in a constrained environment. `GocciaRunner`'s sandbox mode is that environment, and it is built on what the engine offers any embedder: the capability model, the virtual filesystem and the runtime extensions. It is a reference host and an example of what an embedder can build, not the limit of the engine. It runs on the engine's defaults above and adds:
 
 - **A filesystem of copied inputs** — Scripts see a bounded virtual filesystem filled only from inputs the caller copies in, with no ambient host-filesystem access, and written back only for inputs copied with `--copy-rw`
-- **Network as the only grant** — `net` is the one capability sandbox mode can grant: a WHATWG `fetch` (GET/HEAD only) that throws `PermissionDenied` without an effective `net` grant (`--allow-net`, or a trusted config), and that refuses private or loopback destinations unless the grant names them
+- **Network as the only grant** — `net` is the one capability sandbox mode can grant: a WHATWG `fetch` (GET/HEAD only) whose promise rejects with `PermissionDenied` without an effective `net` grant (`--allow-net`, or a trusted config), and that refuses private or loopback destinations unless the grant names them
 
 See [Permissions — Sandbox mode](docs/permissions.md#sandbox-mode) for the full contract.
 

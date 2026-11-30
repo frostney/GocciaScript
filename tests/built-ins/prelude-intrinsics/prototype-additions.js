@@ -116,11 +116,47 @@ describe("disposal", () => {
 });
 
 describe("csv and tsv", () => {
-  // CSV and TSV still build their records and rows by assignment and index stores, as plain objects and arrays
-  // are faster to fill (#2218); only the chunk reader's byte-order-mark check is covered
+  // the parsers' own records and lists (fields, rows, options, chunk results) and the rows a script receives, whose
+  // fields and elements are defined (CreateDataPropertyOrThrow), not assigned; "0" to "63" are trapped as indices
+  const NAMES = ["fields", "pos", "consumed", "value", "quoted", "delimiter", "headers", "skipEmptyLines", "values",
+    "read", "done", "error", "row", "column", "name", "age"];
+  const isPlain = (rows) => rows.every((r) => Object.getPrototypeOf(r) === Object.prototype);
   test("an empty chunk's byte-order mark", () => {
     expect(clean(() => CSV.parseChunk("", { __proto__: null })).done).toBe(true);
     expect(clean(() => TSV.parseChunk("", { __proto__: null })).done).toBe(true);
+  });
+  test("CSV.parse and TSV.parse records", () => {
+    const csv = clean(() => CSV.parse("name,age,0\nAl,3,x\n\"B, o\",4,y\nCy"), NAMES);
+    expect(csv).toEqual([{ name: "Al", age: "3", 0: "x" }, { name: "B, o", age: "4", 0: "y" }, { name: "Cy", age: "", 0: "" }]);
+    expect(isPlain(csv)).toBe(true);
+    const tsv = clean(() => TSV.parse("name\tage\nAl\t3\nBo\t4"), NAMES);
+    expect(tsv).toEqual([{ name: "Al", age: "3" }, { name: "Bo", age: "4" }]);
+    expect(isPlain(tsv)).toBe(true);
+  });
+  test("CSV.parse and TSV.parse rows without headers", () => {
+    const options = { __proto__: null, headers: false };
+    const csv = clean(() => CSV.parse("a,b,c\nd,e,f", options), NAMES);
+    expect(csv).toEqual([["a", "b", "c"], ["d", "e", "f"]]);
+    expect(Array.isArray(csv) && csv.every((r) => Array.isArray(r))).toBe(true);
+    expect(clean(() => TSV.parse("a\tb\nc\td", options), NAMES)).toEqual([["a", "b"], ["c", "d"]]);
+  });
+  test("a reviver's records and rows", () => {
+    const up = (k, v) => v + "!";
+    expect(clean(() => CSV.parse("name,age\nAl,3", undefined, up), NAMES)).toEqual([{ name: "Al!", age: "3!" }]);
+    expect(clean(() => CSV.parse("a,b", { __proto__: null, headers: false }, up), NAMES)).toEqual([["a!", "b!"]]);
+    expect(clean(() => TSV.parse("name\nAl", undefined, up), NAMES)).toEqual([{ name: "Al!" }]);
+  });
+  test("parseChunk's values", () => {
+    const r = clean(() => CSV.parseChunk("name,age\nAl,3\nBo,4\n"), NAMES);
+    expect([r.values, r.done, r.error]).toEqual([[{ name: "Al", age: "3" }, { name: "Bo", age: "4" }], true, null]);
+    const t = clean(() => TSV.parseChunk("a\tb\nc\td\n", { __proto__: null, headers: false }), NAMES);
+    expect(t.values).toEqual([["a", "b"], ["c", "d"]]);
+  });
+  test("stringify and its replacer", () => {
+    const records = [{ name: "a", age: 1 }, { name: "b", age: 2 }];
+    expect(clean(() => CSV.stringify(records), NAMES)).toBe("name,age\na,1\nb,2");
+    expect(clean(() => CSV.stringify(records, undefined, (k, v) => v), NAMES)).toBe("name,age\na,1\nb,2");
+    expect(clean(() => TSV.stringify([["a", "b"]], undefined, (k, v) => v), NAMES)).toBe("a\tb");
   });
 });
 

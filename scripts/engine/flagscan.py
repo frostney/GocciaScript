@@ -21,7 +21,7 @@ it is not reported; a logical `and` in such a condition, or a masked test on the
 in a statement of its own line). A jump whose condition cannot be read, such as an RTL generic's, one behind a comment
 left open or one on a line where no condition starts, is reported too, as it cannot be checked.
 
-`./build.pas flagscan` compiles every engine program for the build's target with listings and runs this on them.
+`./build.pas listingscan` compiles every engine program for the build's target with listings and runs this on them.
 
 Usage: flagscan.py <listing directory> ...   prints one line per finding and exits 1 when there is one
        flagscan.py --self-test"""

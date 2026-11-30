@@ -90,4 +90,53 @@ describe("Map.groupBy", () => {
     const result = Map.groupBy(new Set(), () => "a");
     expect(result.size).toBe(0);
   });
+
+  test("NaN keys share one group, and -0 joins +0 under the key +0", () => {
+    const result = Map.groupBy([1, 2, 3, 4], (n) => (n < 3 ? NaN : n === 3 ? -0 : 0));
+    expect(result.size).toBe(2);
+    expect(result.get(NaN)).toEqual([1, 2]);
+    expect(result.get(0)).toEqual([3, 4]);
+    expect(Object.is([...result.keys()][1], 0)).toBe(true);
+  });
+
+  test("object keys group by identity", () => {
+    const a = {};
+    const b = {};
+    const result = Map.groupBy([1, 2, 3], (n) => (n === 2 ? b : a));
+    expect(result.size).toBe(2);
+    expect(result.get(a)).toEqual([1, 3]);
+    expect(result.get(b)).toEqual([2]);
+  });
+
+  test("groups keep the order of each key's first value", () => {
+    const result = Map.groupBy(["b1", "a1", "c1", "a2", "b2"], (s) => s[0]);
+    expect([...result.keys()]).toEqual(["b", "a", "c"]);
+    expect(result.get("a")).toEqual(["a1", "a2"]);
+  });
+
+  test("groupBy does not call get or set methods a script puts on Map's prototype", () => {
+    const { get, set } = Map.prototype;
+    let calls = 0;
+    const patched = {
+      get(k) { calls++; return get.call(this, k); },
+      set(k, v) { calls++; return set.call(this, k, v); },
+    };
+    Map.prototype.get = patched.get;
+    Map.prototype.set = patched.set;
+    try {
+      const result = Map.groupBy([1, 2, 3], (n) => n % 2);
+      expect(calls).toBe(0);
+      expect(get.call(result, 1)).toEqual([1, 3]);
+    } finally {
+      Map.prototype.get = get;
+      Map.prototype.set = set;
+    }
+  });
+
+  test("many distinct keys", () => {
+    const items = Array.from({ length: 5000 }, (_, i) => i);
+    const result = Map.groupBy(items, (i) => i % 2500);
+    expect(result.size).toBe(2500);
+    expect(result.get(2499)).toEqual([2499, 4999]);
+  });
 });

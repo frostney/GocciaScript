@@ -126,10 +126,15 @@ function HTTPURLAuditHost(const AURL: string): string;
 procedure ValidateHTTPRequestText(const AValue, AKind: string;
   const AAllowTab: Boolean);
 { The client's checks on a request's header list, header by header, in the
-  order it makes them while writing the request. }
+  order it makes them while writing the request. A name or value is a
+  ByteString, written one byte per code unit: a code unit above U+00FF
+  raises `Invalid HTTP header name` or `Invalid HTTP header value`. }
 procedure ValidateHTTPRequestHeaders(const AHeaders: THTTPHeaders);
 
 implementation
+
+uses
+  StringIndex;
 
 function DefaultHTTPPolicy: THTTPRequestPolicy;
 begin
@@ -260,7 +265,8 @@ begin
 
   AuthorityEnd := Length(Rest) + 1;
   for I := 1 to Length(Rest) do
-    if Rest[I] in ['/', '?', '#'] then
+    // CharInSet: `in` would convert a non-ASCII character to '?' first and end the authority at it
+    if CharInSet(Rest[I], ['/', '?', '#']) then
     begin
       AuthorityEnd := I;
       Break;
@@ -276,7 +282,7 @@ begin
       Result.Path := '/' + Result.Path;
   end;
 
-  I := LastDelimiter('@', Rest);
+  I := LastCharIndex('@', Rest);
   if I > 0 then
   begin
     if not AAllowUserInfo then
@@ -382,6 +388,19 @@ begin
   end;
 end;
 
+{ every code unit is one byte: U+0000 to U+00FF (Web IDL's ByteString) }
+function IsByteString(const AValue: string): Boolean;
+const
+  LAST_BYTE = $FF;
+var
+  I: Integer;
+begin
+  for I := 1 to Length(AValue) do
+    if Ord(AValue[I]) > LAST_BYTE then
+      Exit(False);
+  Result := True;
+end;
+
 procedure ValidateHTTPRequestHeaders(const AHeaders: THTTPHeaders);
 var
   I: Integer;
@@ -392,6 +411,10 @@ begin
     HeaderName := AHeaders[I].Name;
     ValidateHTTPRequestText(HeaderName, 'header name', False);
     ValidateHTTPRequestText(AHeaders[I].Value, 'header value', True);
+    if not IsByteString(HeaderName) then
+      raise EHTTPError.Create('Invalid HTTP header name');
+    if not IsByteString(AHeaders[I].Value) then
+      raise EHTTPError.Create('Invalid HTTP header value');
     if (HeaderName = '') or (Pos(':', HeaderName) > 0) or
        (Pos(' ', HeaderName) > 0) or (Pos(#9, HeaderName) > 0) then
       raise EHTTPError.Create('Invalid HTTP header name');

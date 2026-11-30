@@ -1505,10 +1505,11 @@ begin
   Result := True;
 end;
 
-function String_FromCharCode(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
-var S: PStr; I: Integer; D: Double; Codes: array of Word;
+{ 22.1.2.1 String.fromCharCode's steps over the codes buffer Codes, which holds Argc of them: each argument ToUint16,
+  in order, then the string }
+function FromCharCodesInto(Args: TArgs; Argc: Integer; Codes: PWord; var Res: TValue): Boolean; inline;
+var S: PStr; I: Integer; D: Double;
 begin
-  SetLength(Codes, Argc);
   for I := 1 to Argc do
   begin
     if not NumArg(Args, Argc, I, D) then Exit(False);
@@ -1520,6 +1521,26 @@ begin
   for I := 1 to Argc do StrChars(S)[I - 1] := WideChar(Codes[I - 1]);
   Res := MkPtr(S);
   Result := True;
+end;
+
+{ a call with more codes than the stack buffer holds (apply over a chunk of bytes): the codes in a heap block, whose
+  managed local stays out of the frame of every other call }
+function FromManyCharCodes(Args: TArgs; Argc: Integer; var Res: TValue): Boolean; noinline;
+var Many: array of Word;
+begin
+  SetLength(Many, Argc);
+  Result := FromCharCodesInto(Args, Argc, @Many[0], Res);
+end;
+
+function String_FromCharCode(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
+const
+  SMALL_CODES = 64;
+var Small: array[0..SMALL_CODES - 1] of Word;
+begin
+  { the codes are kept on the stack for a call with few arguments: a heap block for each call made a loop of
+    fromCharCode(c) one RTL allocation per character }
+  if Argc > SMALL_CODES then Exit(FromManyCharCodes(Args, Argc, Res));
+  Result := FromCharCodesInto(Args, Argc, @Small[0], Res);
 end;
 
 function StrProto_CharAt(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
@@ -2955,7 +2976,7 @@ begin
   if IsPtr(K) then
   begin
     case PCell(PtrOf(K))^.Kind of
-      9: Exit(9);   { BigInt: compared by value, one bucket }
+      ckBigInt: Exit(BigHash(K));   { compared by value, so hashed by value }
       ckSymbol: ;   { permanent: its address never changes }
     else ByAddr := True;
     end;

@@ -110,6 +110,8 @@ function VirtualModuleContentTypeName(
 implementation
 
 uses
+  StringIndex,
+
   Goccia.Base64;
 
 function IsRelativeSpecifier(const AValue: string): Boolean;
@@ -142,18 +144,33 @@ var
   I: Integer;
 begin
   for I := 1 to Length(AValue) do
-    if AValue[I] in ['?', '#'] then
+    // CharInSet: `in` would convert a non-ASCII character to '?' first and take it for a query
+    if CharInSet(AValue[I], ['?', '#']) then
       Exit(I);
   Result := 0;
 end;
 
 function NormalizeVirtualAddress(const AValue: string): string;
+const
+  // the segments the array grows by when it fills, past doubling its count
+  SEGMENT_CAPACITY_STEP = 4;
 var
-  I, LeadingSlashCount, ProtectedSegmentCount, SegmentStart: Integer;
+  I, LeadingSlashCount, PartCount, ProtectedSegmentCount, SegmentStart: Integer;
   IsLastSegment: Boolean;
-  ResultParts: TStringList;
+  { the segments as the string's own UTF-16 text: a TStringList keeps the process code page's strings, which turn
+    every character above U+007F into '?' under an ASCII locale, so two addresses that differ there would become one }
+  ResultParts: array of string;
   PathPart, Prefix, Remainder, Segment, Suffix: string;
   SchemeEnd, SuffixStart: NativeInt;
+
+  procedure AddPart(const APart: string);
+  begin
+    if PartCount = Length(ResultParts) then
+      SetLength(ResultParts, PartCount * 2 + SEGMENT_CAPACITY_STEP);
+    ResultParts[PartCount] := APart;
+    Inc(PartCount);
+  end;
+
 begin
   Prefix := '';
   Remainder := AValue;
@@ -186,43 +203,39 @@ begin
   else
     ProtectedSegmentCount := 0;
 
-  ResultParts := TStringList.Create;
-  try
-    SegmentStart := 1;
-    for I := 1 to Length(PathPart) + 1 do
+  PartCount := 0;
+  SegmentStart := 1;
+  for I := 1 to Length(PathPart) + 1 do
+  begin
+    if (I <= Length(PathPart)) and (PathPart[I] <> '/') then
+      Continue;
+    Segment := Copy(PathPart, SegmentStart, I - SegmentStart);
+    SegmentStart := I + 1;
+    IsLastSegment := I > Length(PathPart);
+    if Segment = '.' then
     begin
-      if (I <= Length(PathPart)) and (PathPart[I] <> '/') then
-        Continue;
-      Segment := Copy(PathPart, SegmentStart, I - SegmentStart);
-      SegmentStart := I + 1;
-      IsLastSegment := I > Length(PathPart);
-      if Segment = '.' then
-      begin
-        if IsLastSegment then
-          ResultParts.Add('');
-        Continue;
-      end;
-      if Segment = '..' then
-      begin
-        if ResultParts.Count > ProtectedSegmentCount then
-          ResultParts.Delete(ResultParts.Count - 1);
-        if IsLastSegment then
-          ResultParts.Add('');
-        Continue;
-      end;
-      ResultParts.Add(Segment);
+      if IsLastSegment then
+        AddPart('');
+      Continue;
     end;
-    Result := Prefix + StringOfChar('/', LeadingSlashCount);
-    for I := 0 to ResultParts.Count - 1 do
+    if Segment = '..' then
     begin
-      if I > 0 then
-        Result := Result + '/';
-      Result := Result + ResultParts[I];
+      if PartCount > ProtectedSegmentCount then
+        Dec(PartCount);
+      if IsLastSegment then
+        AddPart('');
+      Continue;
     end;
-    Result := Result + Suffix;
-  finally
-    ResultParts.Free;
+    AddPart(Segment);
   end;
+  Result := Prefix + StringOfChar('/', LeadingSlashCount);
+  for I := 0 to PartCount - 1 do
+  begin
+    if I > 0 then
+      Result := Result + '/';
+    Result := Result + ResultParts[I];
+  end;
+  Result := Result + Suffix;
 end;
 
 function ResolveRelativeVirtualAddress(const AModulePath,
@@ -237,7 +250,7 @@ begin
   SuffixStart := FindAddressSuffixStart(BaseAddress);
   if SuffixStart > 0 then
     BaseAddress := Copy(BaseAddress, 1, SuffixStart - 1);
-  DelimiterPosition := LastDelimiter('/', BaseAddress);
+  DelimiterPosition := LastCharIndex('/', BaseAddress);
   if (DelimiterPosition = 0) and IsVirtualModuleURI(BaseAddress) then
     DelimiterPosition := Pos(':', BaseAddress);
   BaseAddress := Copy(BaseAddress, 1, DelimiterPosition);

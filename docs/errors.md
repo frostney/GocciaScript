@@ -162,6 +162,10 @@ An error's name, message and suggestion are written as console output is: each u
 
 A promise that is still rejected with no handler once the run has nothing left to do is an uncaught error (ES2026 §27.2.1.9 HostPromiseRejectionTracker). `GocciaRunner` prints the reason in the format above and exits 1, so `Promise.reject(new Error("x"));` and an un-awaited `async` call that throws both fail the run; with `--output=json` the reason is the envelope's `error`. A handler that arrives before the queue drains (a `.catch` attached from a later job, an `await`, a combinator such as `Promise.all`) cancels the report. When several promises are left, the first one rejected is reported; a rejected top-level `await` is an uncaught throw of its own and is reported ahead of them. A `runScript` child that leaves one fails with `failureKind: "script-error"`, the [test runner](testing-api.md#async-tests-promises) fails the test, hook, or file that left it, and the REPL reports it and keeps the session. Embedders choose with `TGocciaEngine.FailOnUnhandledRejection`, off by default ([Embedding](embedding.md#error-handling)); [ADR 0124](adr/0124-unhandled-rejections-fail-the-run.md) records the decision.
 
+### Timer callbacks
+
+A timer callback that throws is an uncaught error, as a throwing `queueMicrotask` callback is, and as Node treats an exception that reaches its event loop. It is never delivered to a frame that was awaiting, so no `try` in the script catches it. The run fails with it, located where it was thrown, and the work still pending goes with the run, so no later timer fires. `GocciaRunner`, which has no timer globals but runs `AbortSignal.timeout`'s abort on the timer queue, prints it in the format above and exits 1; with `--output=json` it is the envelope's `error`. The REPL reports it as it reports a line that throws and keeps the session. An embedder's `Run` returns it as the run's error. Under the [test runner](testing-api.md#without-fake-timers) it fails the test that scheduled the timer instead. [ADR 0214](adr/0214-a-timer-callbacks-exception-outside-a-test-runner-fails-the-run.md) records the decision.
+
 ## Error Properties
 
 Every error object has the following properties:
@@ -385,7 +389,7 @@ provider.
 
 ### Stack Traces
 
-The `stack` property contains a V8-style formatted string with the error header followed by `at` frames. Each frame shows the function name (or `<anonymous>`), the file path, and the line and column number. Frames are listed from innermost (most recent) to outermost.
+The `stack` property contains a V8-style formatted string with the error header followed by `at` frames. Each frame shows the function name (or `<anonymous>`), the file path, and the line and column number. Frames are listed from innermost (most recent) to outermost. A module imported through a symlink is named by its real file, as its `import.meta.url` is; the entry keeps the name it was run under ([ADR 0217](adr/0217-stack-traces-and-diagnostics-name-a-module-by-its-real-path.md)).
 
 ```javascript
 const inner = (obj) => {

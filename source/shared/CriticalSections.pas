@@ -101,10 +101,20 @@ begin
   {$ENDIF}
 end;
 
+{ A full fence on each side on every non-x86 target, as
+  AtomicCompareExchangeInt32 has: a count that drops to zero here frees what
+  it counts, and FPC's AArch64 decrement orders nothing, so a holder's last
+  use of the object could otherwise follow another holder's free. }
 function AtomicDecrementInt32(var AValue: Integer): Integer;
 begin
   {$IFDEF FPC}
+  {$IF not (defined(CPUX86_64) or defined(CPUI386))}
+  System.ReadWriteBarrier;
+  {$IFEND}
   Result := System.InterlockedDecrement(AValue);
+  {$IF not (defined(CPUX86_64) or defined(CPUI386))}
+  System.ReadWriteBarrier;
+  {$IFEND}
   {$ELSE}
   Result := TInterlocked.Decrement(AValue);
   {$ENDIF}

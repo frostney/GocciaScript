@@ -10,6 +10,7 @@ uses
   Goccia.Core,
   Goccia.Embed,
   Goccia.Fetch,
+  Goccia.HostAPI,
   Goccia.Promise,
   Goccia.VM,
   Goccia.Weak;
@@ -160,6 +161,63 @@ begin
     QueueCallbacks;
     RunResult := Engine.Run('normal.js', '1 + 1;');
     Check(RunResult.Ok and (CallbackCount = 2), ALabel + ' should allow new work to drain');
+  finally
+    Engine.Free;
+  end;
+end;
+
+{ a timer callback that throws fails the run with its exception, as a queued callback does: the run's error is the
+  timer's, located where it was thrown, and the timers behind it do not run (Node exits on an exception that reaches
+  its event loop) }
+procedure CheckTimerThrow;
+var
+  Engine: TGocciaEngine;
+  RunResult: TGocciaRunResult;
+begin
+  Engine := NewWhileEngine;
+  try
+    RunResult := Engine.Run('timer-setup.js', 'globalThis.log = [];');
+    Check(RunResult.Ok, 'timer setup: ' + RunResult.ErrorMessage);
+    RunResult := Engine.Run('timer-throws.js', 'setTimeout(() => log.push("before"), 0);' + LineEnding +
+      'setTimeout(() => { throw new TypeError("from a timer"); }, 0);' + LineEnding +
+      'setTimeout(() => log.push("after"), 0);' + LineEnding + '"completed";');
+    Check(not RunResult.Ok and (RunResult.Aborted = gaNone), 'a throwing timer should fail the run: ' +
+      RunResult.ResultText + RunResult.ErrorMessage);
+    Check((RunResult.ErrorMessage = 'TypeError: from a timer') and RunResult.ErrorIsError and
+      (RunResult.ErrorName = 'TypeError') and (RunResult.ErrorText = 'from a timer'),
+      'a throwing timer reported ' + RunResult.ErrorMessage);
+    Check((RunResult.ErrorFile = 'timer-throws.js') and (RunResult.ErrorLine = 2),
+      'a throwing timer was located at ' + RunResult.ErrorFile + ':' + IntToStr(RunResult.ErrorLine));
+    Check(not RunResult.HasResult, 'a run a timer failed reported a completion value: ' + RunResult.ResultText);
+    RunResult := Engine.Run('timer-next.js', 'log.join();');
+    Check(RunResult.Ok and (RunResult.ResultText = 'before'),
+      'only the timers before the throwing one should have run, got ' + RunResult.ResultText + RunResult.ErrorMessage);
+  finally
+    Engine.Free;
+  end;
+end;
+
+{ a test host's attribution of callback errors is its engine's: an ordinary engine made after one on the same thread
+  still fails the run with a throwing timer }
+procedure CheckTimerThrowAfterTestHost;
+var
+  Engine: TGocciaEngine;
+  RunResult: TGocciaRunResult;
+  ErrorText: UnicodeString;
+begin
+  Engine := TGocciaEngine.Create;
+  try
+    Engine.TestMode := True;
+    Check(Engine.PrepareHost(ErrorText), 'test host setup: ' + ErrorText);
+    Check(InstallTestingAPI(ErrorText), 'testing API: ' + ErrorText);
+  finally
+    Engine.Free;
+  end;
+  Engine := NewWhileEngine;
+  try
+    RunResult := Engine.Run('after-test-host.js', 'setTimeout(() => { throw new Error("after a test host"); }, 0);');
+    Check(not RunResult.Ok and (RunResult.ErrorMessage = 'Error: after a test host'),
+      'a throwing timer after a test host should fail the run, got ' + RunResult.ErrorMessage);
   finally
     Engine.Free;
   end;
@@ -613,6 +671,11 @@ begin
     CheckFailedRun('a microtask that throws', 'microtask-throws.js',
       'queueMicrotask(() => { Promise.resolve().then(() => log.push("job")); setTimeout(() => log.push("timer"), 0);' +
       'throw new Error("from a microtask"); });', 'Error: from a microtask', False);
+    CheckFailedRun('a timer callback that throws', 'timer-throws.js',
+      'setTimeout(() => { Promise.resolve().then(() => log.push("job")); setTimeout(() => log.push("timer"), 0);' +
+      'throw new Error("from a timer"); }, 0);', 'Error: from a timer', False);
+    CheckTimerThrow;
+    CheckTimerThrowAfterTestHost;
     CheckAbortMessage('a limit met in the entry', 'entry.js', 'while (true) {}');
     CheckAbortMessage('a limit met in a timer', 'timer.js', 'setTimeout(() => { while (true) {} }, 0);');
     CheckAbortMessage('a limit met in a promise job', 'job.js', 'Promise.resolve().then(() => { while (true) {} });');
