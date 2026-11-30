@@ -16,9 +16,8 @@
 # The archive is reached through apt's mirror method, from a list of Ubuntu
 # mirrors that apt tries in order. On x86 that list is the Ubuntu hosts of the
 # runner image's own mirror list (/etc/apt/apt-mirrors.txt: its cloud's
-# in-region mirror, then archive.ubuntu.com and security.ubuntu.com), which is
-# several times faster than the archive itself, and the archive alone when the
-# image has none. Elsewhere it is ports.ubuntu.com, then the archive, which
+# in-region mirror, which is several times faster than the archive itself),
+# followed always by archive.ubuntu.com and security.ubuntu.com. Elsewhere it is ports.ubuntu.com, then the archive, which
 # carries arm64 from Ubuntu 26.04 on.
 set -euo pipefail
 
@@ -52,9 +51,8 @@ case "$architecture" in
     if [ -r /etc/apt/apt-mirrors.txt ]; then
       grep -E '^https?://([a-z0-9-]+\.)*ubuntu\.com/ubuntu/?([[:space:]]|$)' /etc/apt/apt-mirrors.txt >"$mirrors" || true
     fi
-    if [ ! -s "$mirrors" ]; then
-      printf '%s\n' "http://archive.ubuntu.com/ubuntu/" "http://security.ubuntu.com/ubuntu/" >"$mirrors"
-    fi
+    # The archive always follows, so an image list without it still fails over
+    printf '%s\n' "http://archive.ubuntu.com/ubuntu/" "http://security.ubuntu.com/ubuntu/" >>"$mirrors"
     ;;
   *)
     printf '%s\n' "http://ports.ubuntu.com/ubuntu-ports/" "http://archive.ubuntu.com/ubuntu/" >"$mirrors"
