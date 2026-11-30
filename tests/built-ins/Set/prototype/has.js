@@ -72,3 +72,15 @@ test("keeps thousands of BigInts apart", () => {
   set.add(0n);
   expect(set.size).toBe(5000);
 });
+
+test("keeps BigInts apart that differ by whole 32-bit limbs or by sign", () => {
+  const powers = Array.from({ length: 512 }, (_, i) => 1n << BigInt(i));
+  const set = new Set(powers);
+  expect(set.size).toBe(512);
+  expect(powers.every((k) => set.has(k))).toBe(true);
+  expect(set.has(3n << 64n)).toBe(false);
+  const signed = new Set([-2n, 3n, -4n, 5n]);
+  expect(signed.size).toBe(4);
+  expect(signed.has(2n)).toBe(false);
+  expect(signed.has(-3n)).toBe(false);
+});
