@@ -903,7 +903,9 @@ console.log("Unsupported/default-disabled syntax errors by default...");
 // ES2026 §16.2: an import or export declaration is a ModuleItem, so one in a
 // block or a function body is a SyntaxError at its keyword, in a Module and in
 // a Script alike (a Script once reported the compiler's internal statement
-// kind). A type-only one there is erased, as before.
+// kind). A type-only one there is refused the same way, as tsc refuses it
+// (TS1232, TS1233, TS1184); at the top level, and as a nested type alias or
+// interface without export, it is erased.
 console.log("An import or export declaration inside a statement...");
 {
   for (const sourceType of ["module", "script"]) {
@@ -912,6 +914,16 @@ console.log("An import or export declaration inside a statement...");
       ["an import in an arrow body", 'const f = () => {\n  import "./x.js";\n};\n', "import", 2, 3],
       ["an export in an if body", "if (true) { export const a = 1; }\n", "export", 1, 13],
       ["a decorated export in a block", "const d = (c) => c;\n{ @d export class C {} }\n", "export", 2, 6],
+      ["an import type in a block", '{ import type { T } from "./x.js"; }\n', "import", 1, 3],
+      ["a default import type in a block", '{ import type T from "./x.js"; }\n', "import", 1, 3],
+      ["a namespace import type in a block", '{ import type * as ns from "./x.js"; }\n', "import", 1, 3],
+      ["an import type in an arrow body", 'const f = () => {\n  import type { T } from "./x.js";\n};\n', "import", 2, 3],
+      ["an export type list in a block", "{ type T = 1; export type { T }; }\n", "export", 1, 15],
+      ["an export type re-export in a block", '{ export type { T } from "./x.js"; }\n', "export", 1, 3],
+      ["an export type star in a block", '{ export type * from "./x.js"; }\n', "export", 1, 3],
+      ["an exported type alias in a block", "{ export type T = number; }\n", "export", 1, 3],
+      ["an exported interface in an if body", "if (true) {\n  export interface I {}\n}\n", "export", 2, 3],
+      ["an exported ambient declaration in a block", "{ export declare const d: number; }\n", "export", 1, 3],
     ] as const) {
       const { exitCode, json } = runLoaderJson(source, [`--source-type=${sourceType}`]);
       const message = `An ${keyword} declaration may only appear at the top level of a module`;
@@ -919,9 +931,17 @@ console.log("An import or export declaration inside a statement...");
           json.error?.line !== line || json.error?.column !== column)
         throw new Error(`${desc} (${sourceType}) should be "${message}" at ${line}:${column}, got ${JSON.stringify(json.error)}`);
     }
-    const erased = runLoaderJson('{ import type { T } from "./x.js"; }\nconsole.log("ran");\n', [`--source-type=${sourceType}`]);
+    // An export the parse skips under --warning-unsupported-features is refused nested, as every nested export is
+    const skipped = runLoaderJson("{ export function f() {} }\n", [`--source-type=${sourceType}`, "--warning-unsupported-features"]);
+    if (skipped.exitCode !== 1 || skipped.json.error?.type !== "SyntaxError" ||
+        skipped.json.error?.message !== "An export declaration may only appear at the top level of a module" ||
+        skipped.json.error?.line !== 1 || skipped.json.error?.column !== 3)
+      throw new Error(`a skipped nested export (${sourceType}) should be refused at 1:3, got ${JSON.stringify(skipped.json.error)}`);
+    const erased = runLoaderJson(
+      'import type { T } from "./x.js";\nexport type { T };\n{ type U = 1; interface I {} }\nconsole.log("ran");\n',
+      [`--source-type=${sourceType}`]);
     if (erased.exitCode !== 0 || normalizeLineEndings(erased.json.output) !== "ran\n")
-      throw new Error(`a type-only import in a block (${sourceType}) should stay erased, got ${JSON.stringify(erased.json)}`);
+      throw new Error(`top-level type-only declarations and a nested type alias (${sourceType}) should stay erased, got ${JSON.stringify(erased.json)}`);
   }
 }
 
