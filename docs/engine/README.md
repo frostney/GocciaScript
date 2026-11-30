@@ -144,12 +144,11 @@ Whatever the frame bound, a call that native code makes (a getter, a `toString`,
 
 ### HTML-like comments
 
-The `goccia` host runs the whole language (an unrestricted profile) with one exception: it reads ES2026 B.1.1
-HTML-like comments only under `--compat-annex-b`, in the entry, a body compiled on its first call (the pre-parse
-lexes as the parse does, and the lazy source keeps the setting for its later compiles), `eval` code and a
-`Function`'s parameters and body. The flag sets the profile's `AnnexB` switch, which `ProfileHTMLComments` in
-`Goccia.Core` reads; a module never reads them. The test262 host (`InitTest262Engine`) turns `AnnexB` on for every
-case, and `goccia --test` reads `compat-annex-b` from the test file's configuration.
+The `goccia` host runs the whole language (an unrestricted profile), but reads HTML-like comments
+([Annex B](../language.md#annex-b-web-browser-legacy-features)) only under `--compat-annex-b`, which sets the profile's
+`AnnexB` switch (`ProfileHTMLComments` in `Goccia.Core`). The pre-parse lexes as the parse does, and `BuildLazySource`
+keeps its setting for the lazy compiles, which run under a default profile. The test262 host (`InitTest262Engine`)
+turns `AnnexB` on for every case, and `goccia --test` reads `compat-annex-b` from the test file's configuration.
 `scripts/engine/html-like-comments-test.sh` checks the host with and without the flag
 ([ADR 0222](../adr/0222-html-like-comments-are-read-in-script-code-only-under-compat-annex-b.md)).
 

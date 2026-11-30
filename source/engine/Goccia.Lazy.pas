@@ -76,7 +76,8 @@ type
   its own source (methods, accessors, constructors, an arrow's super, new.target or arguments), or its body is an
   expression }
 function LazyEligible(const R: TFuncRecord): Boolean;
-{ the pre-parse's functions; nil when no function is eligible }
+{ the pre-parse's functions; nil when no function is eligible. The source's lazy compiles lex HTML-like comments as
+  the pre-parse's scanner did. }
 function BuildLazySource(const Source, FileName: UnicodeString; P: TPreParser): TLazySource;
 { TGocciaParser's body skipper (Data: the TLazySource) }
 function LazyBodySkipper(const AData: Pointer; const ABodyOffset: Integer; out ACloseOffset,
@@ -159,6 +160,7 @@ begin
     if LazyEligible(P.Funcs[I]) then Inc(Eligible);
   if Eligible = 0 then Exit;
   Result := TLazySource.Create;
+  Result.HTMLComments := P.Scanner.HTMLComments;
   Result.Text := Source;
   Result.FileName := FileName;
   Result.Compiling := -1;

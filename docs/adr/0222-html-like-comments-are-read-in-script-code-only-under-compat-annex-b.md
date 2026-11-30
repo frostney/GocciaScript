@@ -2,9 +2,10 @@
 
 **Date:** 2026-11-30
 **Area:** `language`, `source pipeline`, `engine`, `test262`
-**Related:** [ADR 0177](0177-annex-b-is-part-of-the-test262-conformance-target.md),
-[ADR 0140](0140-an-entry-with-module-syntax-runs-as-a-module.md),
-[#2376](https://github.com/frostney/GocciaScript/issues/2376), [#2373](https://github.com/frostney/GocciaScript/issues/2373),
+**Refines:** [ADR 0177](0177-annex-b-is-part-of-the-test262-conformance-target.md)'s "Annex B surfaces that already
+ship stay as they are", for HTML-like comments only, and [ADR 0140](0140-an-entry-with-module-syntax-runs-as-a-module.md)'s
+reparse of a detected Module, which gains a second reason; their other decisions stand.
+**Related:** [#2376](https://github.com/frostney/GocciaScript/issues/2376), [#2373](https://github.com/frostney/GocciaScript/issues/2373),
 [#2074](https://github.com/frostney/GocciaScript/issues/2074)
 
 ## Context

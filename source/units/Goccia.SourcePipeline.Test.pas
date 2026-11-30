@@ -39,7 +39,6 @@ type
     function ParseErrorOf(const ASource: string;
       const ASourceType: TGocciaSourceType;
       const ACompatibility: TGocciaCompatibilityFlags): string;
-    procedure TestHTMLLikeCommentsNeedAnnexB;
     procedure TestHTMLLikeCommentsDetection;
   public
     procedure SetupTests; override;
@@ -80,8 +79,6 @@ procedure TSourcePipelineTests.SetupTests;
 begin
   Test('Explicit source goals parse once', TestExplicitGoalsParseOnce);
   Test('Detection respects parse pass bounds', TestDetectionParsePassBounds);
-  Test('HTML-like comments need compat-annex-b and a Script',
-    TestHTMLLikeCommentsNeedAnnexB);
   Test('A detected Module that read an HTML-like comment parses again',
     TestHTMLLikeCommentsDetection);
   Test('Sloppy ambiguous await falls back after strict Module failure', TestSloppyAwaitFallback);
@@ -280,33 +277,17 @@ begin
   end;
 end;
 
-{ ES2026 B.1.1 (sec-html-like-comments) extends the comment syntax "except
-  that this extension is not allowed when parsing source text using the goal
-  symbol Module"; GocciaScript reads them only under compat-annex-b (ADR
-  0222). --> at the start of a line is a comment there and two operators, --
-  and >, with nothing to apply them to, everywhere else. }
-procedure TSourcePipelineTests.TestHTMLLikeCommentsNeedAnnexB;
-const
-  OPEN_COMMENT = 'const a = 1; <!-- a comment';
-  CLOSE_COMMENT = 'const a = 1;' + LineEnding + '--> a comment';
-begin
-  Expect<string>(ParseErrorOf(OPEN_COMMENT, stScript, [cfAnnexB])).ToBe('');
-  Expect<string>(ParseErrorOf(CLOSE_COMMENT, stScript, [cfAnnexB])).ToBe('');
-  Expect<string>(ParseErrorOf(CLOSE_COMMENT, stDetect, [cfAnnexB])).ToBe('');
-  Expect<Boolean>(ParseErrorOf(OPEN_COMMENT, stScript, []) <> '').ToBe(True);
-  Expect<Boolean>(ParseErrorOf(CLOSE_COMMENT, stScript, []) <> '').ToBe(True);
-  Expect<Boolean>(ParseErrorOf(CLOSE_COMMENT, stDetect, []) <> '').ToBe(True);
-  Expect<Boolean>(ParseErrorOf(CLOSE_COMMENT, stModule, [cfAnnexB]) <> '')
-    .ToBe(True);
-  // In a Module, <!-- is the operators <, ! and --: a comparison
-  ExpectParsePasses('let b = 1; 2 <!--b;', stModule, stModule, [cfAnnexB], 1);
-end;
-
 { A detected entry is lexed with HTML-like comments under compat-annex-b, and
   parsed again without them when it settles on Module after reading one: its
   source is then read under the goal detection chose (ADR 0222). }
 procedure TSourcePipelineTests.TestHTMLLikeCommentsDetection;
+const
+  CLOSE_COMMENT = 'const a = 1;' + LineEnding + '--> a comment';
 begin
+  // ES2026 B.1.1: --> at the start of a line is a comment in Script code
+  // under compat-annex-b, and -- followed by > (a SyntaxError) otherwise
+  Expect<string>(ParseErrorOf(CLOSE_COMMENT, stDetect, [cfAnnexB])).ToBe('');
+  Expect<Boolean>(ParseErrorOf(CLOSE_COMMENT, stDetect, []) <> '').ToBe(True);
   // No HTML-like comment read: no second parse
   ExpectParsePasses('export {};', stDetect, stModule, [cfAnnexB], 1);
   ExpectParsePasses('1; <!-- a comment', stDetect, stScript, [cfAnnexB], 1);
@@ -325,6 +306,17 @@ begin
   // Script as when the Module reading fails (ADR 0140)
   ExpectParsePasses('await[0]; <!-- a comment', stDetect, stScript,
     [cfAnnexB], 3);
+  // The Script reading decides two entries a Module reading would parse as
+  // Modules (ADR 0222, Consequences): its SyntaxError is reported ...
+  Expect<Boolean>(ParseErrorOf('let b = 1;' + LineEnding +
+    'if (b <!--b) {}' + LineEnding + 'export {};', stDetect, [cfAnnexB]) <> '')
+    .ToBe(True);
+  Expect<string>(ParseErrorOf('let b = 1;' + LineEnding +
+    'if (b <!--b) {}' + LineEnding + 'export {};', stModule, [cfAnnexB]))
+    .ToBe('');
+  // ... and module syntax after <!-- on the same line is part of a comment
+  ExpectParsePasses('let b = 1; 2 <!--b; export { b };', stDetect, stScript,
+    [cfAnnexB], 1);
 end;
 
 procedure TSourcePipelineTests.TestAwaitSourceGoal;

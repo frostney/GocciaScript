@@ -612,7 +612,6 @@ begin
     try
       PP.ParseProgram;
       LS := BuildLazySource(Source, FileName, PP);
-      if LS <> nil then LS.HTMLComments := PP.Scanner.HTMLComments;
     except
       on E: EHeapExternalMemoryLimit do
       begin

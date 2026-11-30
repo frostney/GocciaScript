@@ -75,7 +75,8 @@ type
     function ReadHexDigits(Count: Integer; out V: Cardinal): Boolean;
     function ReadBracedCodePoint(out V: Cardinal): Boolean;
   public
-    { HTML-like comments (B.1.1): on for Scripts, eval and Function code, off for modules }
+    { HTML-like comments (B.1.1): set by the caller, on for Script code under compat-annex-b (ADR 0222) and off
+      for modules; the default (on) serves the tools }
     HTMLComments: Boolean;
     { the current token }
     Kind: TTok;

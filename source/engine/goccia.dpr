@@ -524,7 +524,6 @@ begin
       try
         PP.ParseProgram;
         LazySrc := BuildLazySource(SrcText, FileName, PP);
-        if LazySrc <> nil then LazySrc.HTMLComments := PP.Scanner.HTMLComments;
       except
         on EScanError do LazySrc := nil;
       end;
