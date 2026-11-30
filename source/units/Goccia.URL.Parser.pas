@@ -12,6 +12,10 @@ const
   URL_NULL_PORT = -1;
 
 type
+  // The state overrides the URL API's setters pass (URL Standard §6.1).
+  TGocciaURLStateOverride = (usoSchemeStart, usoHost, usoHostname, usoPort,
+    usoPathStart, usoQuery, usoFragment);
+
   // WHATWG URL Standard §4.1 URL representation
   // The path is stored as segments for normal URLs, or as an opaque string
   TGocciaURLPathSegments = array of string;
@@ -44,11 +48,6 @@ function ParseURLWithBase(const AInput: string;
   const ABase: TGocciaURLRecord;
   const AKeepNonASCIIDomain: Boolean = False): TGocciaURLRecord;
 
-type
-  // The state overrides the URL API's setters pass (URL Standard §6.1).
-  TGocciaURLStateOverride = (usoSchemeStart, usoHost, usoHostname, usoPort,
-    usoPathStart, usoQuery, usoFragment);
-
 // WHATWG URL Standard §4.4 basic URL parser with a URL given and a state
 // override, as the URL API's setters run it. It changes AURL in place, and
 // returns False when the parser returns failure; AURL then keeps what the
@@ -66,17 +65,8 @@ function SerializePath(const AURL: TGocciaURLRecord): string;
 // WHATWG URL Standard §4.6 URL origin
 function SerializeOrigin(const AURL: TGocciaURLRecord): string;
 
-// Scheme utilities
-function IsSpecialScheme(const AScheme: string): Boolean;
-function DefaultPortForScheme(const AScheme: string): Integer;
-function URLHasCredentials(const AURL: TGocciaURLRecord): Boolean;
-
 // Percent-encode/decode
 function PercentEncodeForUserinfo(const AInput: string): string;
-function PercentEncodeForPath(const AInput: string): string;
-function PercentEncodeForQuery(const AInput: string;
-  const AIsSpecial: Boolean): string;
-function PercentEncodeForFragment(const AInput: string): string;
 function PercentDecodeString(const AInput: string): string;
 
 // application/x-www-form-urlencoded serialization
@@ -1522,7 +1512,8 @@ begin
           else if AHasStateOverride and (Buffer = '') and
                   (URLHasCredentials(URL) or (URL.Port <> URL_NULL_PORT)) then
           begin
-            State := upsDone;
+            // step 3.2: a URL with credentials or a port keeps its host
+            State := upsFailure;
           end
           else
           begin

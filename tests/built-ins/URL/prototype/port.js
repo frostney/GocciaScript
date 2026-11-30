@@ -58,6 +58,10 @@ describe("URL.prototype.port", () => {
     const url = new URL("http://example.net/p");
     url.port = "8080stuff";
     expect(url.href).toBe("http://example.net:8080/p");
+  });
+
+  test("setter takes the digits before a slash", () => {
+    const url = new URL("http://example.net/p");
     url.port = "81/x";
     expect(url.port).toBe("81");
   });
@@ -68,10 +72,14 @@ describe("URL.prototype.port", () => {
     expect(url.port).toBe("8080");
   });
 
-  test("setter leaves the port for a value with no leading digit or out of range", () => {
+  test("setter leaves the port for a value with no leading digit", () => {
     const url = new URL("http://example.net:8080/");
     url.port = "x1";
     expect(url.port).toBe("8080");
+  });
+
+  test("setter leaves the port for a value out of range", () => {
+    const url = new URL("http://example.net:8080/");
     url.port = "65536";
     expect(url.port).toBe("8080");
   });

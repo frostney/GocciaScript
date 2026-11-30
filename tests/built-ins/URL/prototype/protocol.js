@@ -44,24 +44,34 @@ describe("URL.prototype.protocol", () => {
     expect(url.href).toBe("https://test/");
   });
 
-  test("setter keeps a special scheme special and a non-special one non-special", () => {
-    const special = new URL("http://h/");
-    special.protocol = "foo";
-    expect(special.protocol).toBe("http:");
-    const other = new URL("foo://h/");
-    other.protocol = "https";
-    expect(other.protocol).toBe("foo:");
-    other.protocol = "view-source+foo";
-    expect(other.href).toBe("view-source+foo://h/");
+  test("setter keeps a special scheme special", () => {
+    const url = new URL("http://h/");
+    url.protocol = "foo";
+    expect(url.protocol).toBe("http:");
   });
 
-  test("setter does not make a URL with credentials or a port a file URL", () => {
+  test("setter keeps a non-special scheme non-special", () => {
+    const url = new URL("foo://h/");
+    url.protocol = "https";
+    expect(url.protocol).toBe("foo:");
+  });
+
+  test("setter changes a non-special scheme to another non-special one", () => {
+    const url = new URL("foo://h/");
+    url.protocol = "view-source+foo";
+    expect(url.href).toBe("view-source+foo://h/");
+  });
+
+  test("setter does not make a URL with credentials a file URL", () => {
     const url = new URL("http://u@h/");
     url.protocol = "file";
     expect(url.protocol).toBe("http:");
-    const withPort = new URL("http://h:8080/");
-    withPort.protocol = "file";
-    expect(withPort.protocol).toBe("http:");
+  });
+
+  test("setter does not make a URL with a port a file URL", () => {
+    const url = new URL("http://h:8080/");
+    url.protocol = "file";
+    expect(url.protocol).toBe("http:");
   });
 
   test("setter clears a port that is the new scheme's default", () => {

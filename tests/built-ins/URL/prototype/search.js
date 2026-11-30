@@ -55,10 +55,15 @@ describe("URL.prototype.search", () => {
     expect(url.search).toBe("?q=%C3%A9%C4%80%F0%9F%98%80");
   });
 
-  test("setter removes tabs and newlines and keeps # in the query", () => {
+  test("setter removes tabs and newlines from the value", () => {
+    const url = new URL("http://h/");
+    url.search = "a\tb\nc";
+    expect(url.search).toBe("?abc");
+  });
+
+  test("setter percent-encodes # in the value and keeps the fragment", () => {
     const url = new URL("http://h/#f");
-    url.search = "a\tb#c";
-    expect(url.search).toBe("?ab%23c");
-    expect(url.hash).toBe("#f");
+    url.search = "a#c";
+    expect(url.href).toBe("http://h/?a%23c#f");
   });
 });

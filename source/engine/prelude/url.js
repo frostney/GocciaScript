@@ -276,7 +276,7 @@
     // through urlSet, after their own checks.
     #set(kind, s) { const p = n.urlSet(this.#r, kind, s); if (p !== null) this.#r = p; }
     // a URL cannot have a username, password or port when its host is null or empty, or its scheme is file
-    static #noCredentials(r) { return r[4] || r[3] === '' || r[0] === 'file'; }
+    static #cannotHaveUsernamePasswordPort(r) { return r[4] || r[3] === '' || r[0] === 'file'; }
     set protocol(v) {
       URL.#check(this, 'protocol setter');
       this.#set(0, usv(v));
@@ -284,13 +284,13 @@
     get username() { return URL.#check(this, 'username getter')[1]; }
     set username(v) {
       const r = URL.#check(this, 'username setter');
-      if (URL.#noCredentials(r)) return;
+      if (URL.#cannotHaveUsernamePasswordPort(r)) return;
       r[1] = n.urlEncodeUserinfo(usv(v));
     }
     get password() { return URL.#check(this, 'password getter')[2]; }
     set password(v) {
       const r = URL.#check(this, 'password setter');
-      if (URL.#noCredentials(r)) return;
+      if (URL.#cannotHaveUsernamePasswordPort(r)) return;
       r[2] = n.urlEncodeUserinfo(usv(v));
     }
     get host() { const r = URL.#check(this, 'host getter'); return r[5] === -1 ? r[3] : r[3] + ':' + r[5]; }
@@ -308,7 +308,7 @@
     get port() { const r = URL.#check(this, 'port getter'); return r[5] === -1 ? '' : String(r[5]); }
     set port(v) {
       const r = URL.#check(this, 'port setter');
-      if (URL.#noCredentials(r)) return;
+      if (URL.#cannotHaveUsernamePasswordPort(r)) return;
       const s = usv(v);
       if (s === '') { r[5] = -1; return; }
       this.#set(3, s);
