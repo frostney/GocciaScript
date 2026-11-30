@@ -2929,8 +2929,13 @@ begin
     LimitsDropTimer;
     ClearTimeoutAbort;
     Pending := VUndefined;
-    { the requests the body started are not waited for after it: their promises stay pending }
-    FetchCancelFrom(Mark);
+    { the requests the body started are not waited for after it: their promises stay pending. An abandoned event the
+      sink could not record ends the run, as any failed audit does }
+    if not FetchCancelFrom(Mark) then
+    begin
+      PopRoots(1);
+      Exit(False);
+    end;
     if (Work <> nil) and (Work = EmbedderWork) then Work.DiscardFrom(HostMark);
     Status := 'timeout';
   end
