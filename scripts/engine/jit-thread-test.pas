@@ -26,7 +26,8 @@ begin
 end;
 
 { runs the hot loop on a new engine and returns the hot function's JIT state: 'compiled', or 'interpreted, N entries
-  counted' }
+  counted'; with ', blocked at creation' when JitBlocked was already set once the engine was made, before its first
+  run armed any limit (its preludes run then) }
 function RunFixture: UnicodeString;
 var
   Engine: TGocciaEngine;
@@ -34,9 +35,11 @@ var
   RunResult: TGocciaRunResult;
   Closure: TValue;
   T: PFuncTemplate;
+  Blocked: Boolean;
 begin
   Engine := TGocciaEngine.Create;
   try
+    Blocked := JitBlocked;
     Profile := Engine.Profile;
     Profile.ForLoop := True;
     Engine.Profile := Profile;
@@ -49,6 +52,7 @@ begin
     T := PFuncTemplate(ObjOf(Closure)^.Native);
     if (T^.JitState = 1) and (T^.Jit <> nil) then Result := 'compiled'
     else Result := UnicodeString(Format('interpreted, %d entries counted', [T^.JitCount]));
+    if Blocked then Result := Result + ', blocked at creation';
   finally
     Engine.Free;
   end;
@@ -89,18 +93,20 @@ end;
 
 var
   Thread: TFixtureThread;
+  Outcome: UnicodeString;
 begin
   if GetEnvironmentVariable('GOCCIA_JIT') = '0' then
   begin
     WriteLn('JIT thread: skipped (GOCCIA_JIT=0)');
     Exit;
   end;
-  Check(RunFixture = 'compiled', 'the thread that loaded Goccia.VM did not compile: ' + RunFixture);
+  Outcome := RunFixture;
+  Check(Outcome = 'compiled', 'the thread that loaded Goccia.VM did not compile: ' + Outcome);
 
   { another thread, which never takes the JIT }
   Thread := RunThread(False);
   try
-    Check(Thread.Before = 'interpreted, 0 entries counted',
+    Check(Thread.Before = 'interpreted, 0 entries counted, blocked at creation',
       'a thread without the JIT entered it: ' + Thread.Before);
   finally
     Thread.Free;
@@ -109,16 +115,18 @@ begin
   { another thread takes the JIT: its next run compiles, and this thread's next run is interpreted }
   Thread := RunThread(True);
   try
-    Check(Thread.Before = 'interpreted, 0 entries counted',
+    Check(Thread.Before = 'interpreted, 0 entries counted, blocked at creation',
       'a thread without the JIT entered it: ' + Thread.Before);
     Check(Thread.After = 'compiled', 'the thread that took the JIT did not compile: ' + Thread.After);
   finally
     Thread.Free;
   end;
-  Check(RunFixture = 'interpreted, 0 entries counted',
-    'the thread that gave up the JIT entered it: ' + RunFixture);
+  Outcome := RunFixture;
+  Check(Outcome = 'interpreted, 0 entries counted, blocked at creation',
+    'the thread that gave up the JIT entered it: ' + Outcome);
 
   JitTakeThread;
-  Check(RunFixture = 'compiled', 'the thread that took the JIT back did not compile: ' + RunFixture);
+  Outcome := RunFixture;
+  Check(Outcome = 'compiled', 'the thread that took the JIT back did not compile: ' + Outcome);
   WriteLn('JIT thread: passed');
 end.

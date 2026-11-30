@@ -12042,6 +12042,9 @@ begin
   FrameTop := 0;
   FrameLimitBase := FRAME_MAX;
   FrameLimit := FRAME_MAX;
+  { a new thread's first engine runs its preludes before any limit is armed: blocked from here on a thread that does
+    not hold the JIT }
+  JitBlocked := JitBlockedNow;
   SetLength(Handlers, 256);
   HandlerTop := 0;
   OpenUpvals := GetMem(256 * SizeOf(TValue));
