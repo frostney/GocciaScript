@@ -1936,24 +1936,29 @@ console.log("--max-instructions (a URL host's Punycode encoding)...");
   if (run.exitCode !== 1 || run.json.error?.type !== "InstructionLimitError") throw new Error(`a URL host of 3,000 different code points should end with InstructionLimitError, got exit ${run.exitCode}: ${JSON.stringify(run.json.error)}`);
 }
 
-console.log("--timeout (a Map and a Set of 8,000 BigInt keys)...");
+console.log("--timeout (a Map and Sets of thousands of BigInt keys)...");
 {
-  // A BigInt key is hashed by its value, so each lookup takes constant
-  // expected time: the whole case takes milliseconds. With every BigInt in one
-  // bucket each lookup compared with the keys before it, and the same case
-  // took about 8 seconds. Map lookups are native work the instruction budget
-  // does not see, so the deadline is the check.
+  // A BigInt key is hashed by its value, its limb count and its sign, so each
+  // lookup takes constant expected time: the whole case takes about 0.1 s.
+  // With every BigInt in one bucket each lookup compared with the keys before
+  // it (8,000 keys took about 8 s), and a hash that ignored low zero limbs put
+  // the 16,000 powers of two into 32 buckets (about 4 s). Map lookups are
+  // native work the instruction budget does not see, so the deadline is the
+  // check.
   const source = [
     "const keys = Array.from({ length: 8000 }, (_, i) => BigInt(i) << 64n);",
     "const map = new Map(keys.map((k, i) => [k, i]));",
     "const set = new Set(keys);",
     "let found = 0;",
     "for (const k of keys) found += map.get(k) >= 0 && set.has(k) ? 1 : 0;",
+    "const powers = Array.from({ length: 16000 }, (_, i) => 1n << BigInt(i));",
+    "const powerSet = new Set(powers);",
+    "for (const k of powers) found += powerSet.has(k) ? 1 : 0;",
     "found;",
     "",
   ].join("\n");
   const run = runLoaderJson(source, ["--timeout=2000"], { timeout: 30_000 });
-  if (run.exitCode !== 0) throw new Error(`8,000 BigInt Map and Set keys should finish within --timeout=2000, got exit ${run.exitCode}: ${JSON.stringify(run.json.error)}`);
+  if (run.exitCode !== 0) throw new Error(`thousands of BigInt Map and Set keys should finish within --timeout=2000, got exit ${run.exitCode}: ${JSON.stringify(run.json.error)}`);
 }
 
 console.log("--max-instructions (native work counted once, and by what it covers)...");
