@@ -53,4 +53,22 @@ describe("URL.prototype.pathname", () => {
     url.pathname = "/é/Ā/\u{1F600}";
     expect(url.pathname).toBe("/%C3%A9/%C4%80/%F0%9F%98%80");
   });
+
+  test("setter keeps C0 controls and spaces at the ends of the value", () => {
+    const url = new URL("https://example.com/old?q");
+    url.pathname = "/a\u0001";
+    expect(url.pathname).toBe("/a%01");
+    url.pathname = "\u0000";
+    expect(url.pathname).toBe("/%00");
+    url.pathname = "/a \u001f";
+    expect(url.pathname).toBe("/a%20%1F");
+    expect(url.href).toBe("https://example.com/a%20%1F?q");
+  });
+
+  test("setter on a URL with no host keeps a control at the end of the value", () => {
+    const url = new URL("non-spec:/old");
+    url.pathname = "/a\u0001";
+    expect(url.pathname).toBe("/a%01");
+    expect(url.href).toBe("non-spec:/a%01");
+  });
 });

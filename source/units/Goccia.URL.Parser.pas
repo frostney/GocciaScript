@@ -1089,8 +1089,10 @@ begin
   // cannot join two unpaired halves into a pair.
   Input := ToWellFormedUTF16(AInput);
 
-  // §4.4 step 1.2: remove any leading and trailing C0 control or space
-  // (U+0000 to U+0020)
+  // §4.4 step 1.3: remove any leading and trailing C0 control or space
+  // (U+0000 to U+0020). The step runs only when no URL is given, which every
+  // caller here is: the prelude's pathname setter, which the standard parses
+  // with a URL given, ends its input with # so its path's end is kept.
   Start := 1;
   while (Start <= Length(Input)) and (Ord(Input[Start]) <= $20) do
     Inc(Start);
