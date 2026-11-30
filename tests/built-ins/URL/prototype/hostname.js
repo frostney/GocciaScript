@@ -51,4 +51,10 @@ describe("URL.prototype.hostname", () => {
     url.hostname = "example.com/x";
     expect(url.href).toBe("http://example.com/p");
   });
+
+  test("setter on a file URL turns localhost into the empty host", () => {
+    const url = new URL("file://h/p");
+    url.hostname = "localhost";
+    expect(url.href).toBe("file:///p");
+  });
 });

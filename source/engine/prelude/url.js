@@ -19,6 +19,8 @@
   const StringPrototypeStartsWith = uncurryThis(String.prototype.startsWith);
   const WeakMapPrototypeGet = uncurryThis(WeakMap.prototype.get), WeakMapPrototypeSet = uncurryThis(WeakMap.prototype.set);
   const usv = v => toWellFormed(String(v));
+  // urlSet's setter kinds: Goccia.URL.Parser's TGocciaURLStateOverride ordinals
+  const SET_PROTOCOL = 0, SET_HOST = 1, SET_HOSTNAME = 2, SET_PORT = 3, SET_PATHNAME = 4, SET_SEARCH = 5, SET_HASH = 6;
   // a list append that defines the index (a setter on Array.prototype must not see it)
   const append = (list, v) => { defineProperty(list, list.length, { __proto__: null, value: v, writable: true, enumerable: true, configurable: true }); };
   // the pairs' index of name, or -1
@@ -280,58 +282,70 @@
     }
     get protocol() { return URL.#check(this, 'protocol getter')[0] + ':'; }
     // The setters (URL Standard section 6.1) run the basic URL parser with this URL given and a state override,
-    // through urlSet, after their own checks.
+    // through urlSet, after their own checks. Each converts its value first, as Web IDL does before a setter runs.
     #set(kind, s) { const p = n.urlSet(this.#r, kind, s); if (p !== null) this.#r = p; }
     // a URL cannot have a username, password or port when its host is null or empty, or its scheme is file
     static #cannotHaveUsernamePasswordPort(r) { return r[4] || r[3] === '' || r[0] === 'file'; }
     set protocol(v) {
       URL.#check(this, 'protocol setter');
-      this.#set(0, usv(v));
+      this.#set(SET_PROTOCOL, usv(v));
     }
     get username() { return URL.#check(this, 'username getter')[1]; }
     set username(v) {
-      const r = URL.#check(this, 'username setter');
+      URL.#check(this, 'username setter');
+      const s = usv(v);
+      const r = this.#r;
       if (URL.#cannotHaveUsernamePasswordPort(r)) return;
-      r[1] = n.urlEncodeUserinfo(usv(v));
+      r[1] = n.urlEncodeUserinfo(s);
     }
     get password() { return URL.#check(this, 'password getter')[2]; }
     set password(v) {
-      const r = URL.#check(this, 'password setter');
+      URL.#check(this, 'password setter');
+      const s = usv(v);
+      const r = this.#r;
       if (URL.#cannotHaveUsernamePasswordPort(r)) return;
-      r[2] = n.urlEncodeUserinfo(usv(v));
+      r[2] = n.urlEncodeUserinfo(s);
     }
     get host() { const r = URL.#check(this, 'host getter'); return r[5] === -1 ? r[3] : r[3] + ':' + r[5]; }
     set host(v) {
-      const r = URL.#check(this, 'host setter');
+      URL.#check(this, 'host setter');
+      const s = usv(v);
+      const r = this.#r;
       if (r[7]) return;
-      this.#set(1, usv(v));
+      this.#set(SET_HOST, s);
     }
     get hostname() { return URL.#check(this, 'hostname getter')[3]; }
     set hostname(v) {
-      const r = URL.#check(this, 'hostname setter');
+      URL.#check(this, 'hostname setter');
+      const s = usv(v);
+      const r = this.#r;
       if (r[7]) return;
-      this.#set(2, usv(v));
+      this.#set(SET_HOSTNAME, s);
     }
     get port() { const r = URL.#check(this, 'port getter'); return r[5] === -1 ? '' : String(r[5]); }
     set port(v) {
-      const r = URL.#check(this, 'port setter');
-      if (URL.#cannotHaveUsernamePasswordPort(r)) return;
+      URL.#check(this, 'port setter');
       const s = usv(v);
+      const r = this.#r;
+      if (URL.#cannotHaveUsernamePasswordPort(r)) return;
       if (s === '') { r[5] = -1; return; }
-      this.#set(3, s);
+      this.#set(SET_PORT, s);
     }
     get pathname() { return URL.#check(this, 'pathname getter')[6]; }
     set pathname(v) {
-      const r = URL.#check(this, 'pathname setter');
+      URL.#check(this, 'pathname setter');
+      const s = usv(v);
+      const r = this.#r;
       if (r[7]) return;
-      this.#set(4, usv(v));
+      this.#set(SET_PATHNAME, s);
     }
     get search() { const r = URL.#check(this, 'search getter'); return r[9] || r[8] === '' ? '' : '?' + r[8]; }
     set search(v) {
-      const r = URL.#check(this, 'search setter');
+      URL.#check(this, 'search setter');
       const s = usv(v);
+      const r = this.#r;
       if (s === '') { r[9] = true; r[8] = ''; }
-      else this.#set(5, s[0] === '?' ? StringPrototypeSlice(s, 1) : s);
+      else this.#set(SET_SEARCH, s[0] === '?' ? StringPrototypeSlice(s, 1) : s);
       this.#syncParams();
     }
     get searchParams() {
@@ -344,10 +358,11 @@
     }
     get hash() { const r = URL.#check(this, 'hash getter'); return r[11] || r[10] === '' ? '' : '#' + r[10]; }
     set hash(v) {
-      const r = URL.#check(this, 'hash setter');
+      URL.#check(this, 'hash setter');
       const s = usv(v);
+      const r = this.#r;
       if (s === '') { r[11] = true; r[10] = ''; }
-      else this.#set(6, s[0] === '#' ? StringPrototypeSlice(s, 1) : s);
+      else this.#set(SET_HASH, s[0] === '#' ? StringPrototypeSlice(s, 1) : s);
     }
     toString() { return URL.#href(URL.#check(this, 'prototype.toString')); }
     toJSON() { return URL.#href(URL.#check(this, 'prototype.toJSON')); }

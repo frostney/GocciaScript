@@ -85,4 +85,10 @@ describe("URL.prototype.host", () => {
     url.host = "localhost";
     expect(url.href).toBe("file:///p");
   });
+
+  test("setter on a file URL leaves the host for a value that is not a host", () => {
+    const url = new URL("file://h/p");
+    url.host = "h2:80";
+    expect(url.href).toBe("file://h/p");
+  });
 });

@@ -1759,7 +1759,7 @@ begin
         end
         else
         begin
-          // step 4: a pathname setter's empty value on a URL with no host
+          // step 5: a pathname setter's empty value on a URL with no host
           // leaves one empty segment
           if AHasStateOverride and URL.HasNullHost then
             AppendPathSegment(URL.PathSegments, '');

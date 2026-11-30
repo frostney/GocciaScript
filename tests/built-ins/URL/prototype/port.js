@@ -89,4 +89,10 @@ describe("URL.prototype.port", () => {
     url.port = "12";
     expect(url.href).toBe("sc:///");
   });
+
+  test("setter converts the value even on a URL that cannot have a port", () => {
+    const url = new URL("sc:///");
+    const value = { toString() { throw new RangeError("converted"); } };
+    expect(() => { url.port = value; }).toThrow(RangeError);
+  });
 });

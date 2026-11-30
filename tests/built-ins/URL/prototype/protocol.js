@@ -80,4 +80,16 @@ describe("URL.prototype.protocol", () => {
     expect(url.port).toBe("");
     expect(url.href).toBe("https://h/");
   });
+
+  test("setter keeps the scheme of a file URL with an empty host", () => {
+    const url = new URL("file:///p");
+    url.protocol = "http";
+    expect(url.href).toBe("file:///p");
+  });
+
+  test("setter changes the scheme of a file URL with a host", () => {
+    const url = new URL("file://h/p");
+    url.protocol = "http";
+    expect(url.href).toBe("http://h/p");
+  });
 });

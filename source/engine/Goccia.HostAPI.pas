@@ -399,11 +399,27 @@ begin
   PopRoots(1);
 end;
 
-{ the URL record as url.js reads it }
+const
+  { the slots of the URL record array url.js holds (RecordValue pushes them in this order) }
+  URL_SLOT_SCHEME = 0;
+  URL_SLOT_USERNAME = 1;
+  URL_SLOT_PASSWORD = 2;
+  URL_SLOT_HOST = 3;
+  URL_SLOT_HAS_NULL_HOST = 4;
+  URL_SLOT_PORT = 5;
+  URL_SLOT_PATH = 6;
+  URL_SLOT_HAS_OPAQUE_PATH = 7;
+  URL_SLOT_QUERY = 8;
+  URL_SLOT_HAS_NULL_QUERY = 9;
+  URL_SLOT_FRAGMENT = 10;
+  URL_SLOT_HAS_NULL_FRAGMENT = 11;
+  URL_RECORD_LENGTH = 12;
+
+{ the URL record as url.js reads it, its fields in URL_SLOT_ order }
 function RecordValue(const R: TGocciaURLRecord): TValue;
 var Slot: Integer;
 begin
-  PushRoot(MkPtr(NewArray(0, 12)));
+  PushRoot(MkPtr(NewArray(0, URL_RECORD_LENGTH)));
   Slot := TempTop - 1;
   PushAt(Slot, FromU8(R.Scheme));
   PushAt(Slot, FromU8(R.Username));
@@ -457,17 +473,17 @@ var A: PObj; Path: RawByteString; I, Start, N: Integer;
 
 begin
   R := Default(TGocciaURLRecord);
-  Result := IsObject(V) and (ObjOf(V)^.OKind = okArray) and (ArrayLen(ObjOf(V)) = 12);
+  Result := IsObject(V) and (ObjOf(V)^.OKind = okArray) and (ArrayLen(ObjOf(V)) = URL_RECORD_LENGTH);
   if not Result then Exit;
   A := ObjOf(V);
-  R.Scheme := FieldStr(0);
-  R.Username := FieldStr(1);
-  R.Password := FieldStr(2);
-  R.Host := FieldStr(3);
-  R.HasNullHost := Field(4) = VTrue;
-  R.Port := Round(PrimitiveToNumber(Field(5)));
-  Path := FieldStr(6);
-  R.HasOpaquePath := Field(7) = VTrue;
+  R.Scheme := FieldStr(URL_SLOT_SCHEME);
+  R.Username := FieldStr(URL_SLOT_USERNAME);
+  R.Password := FieldStr(URL_SLOT_PASSWORD);
+  R.Host := FieldStr(URL_SLOT_HOST);
+  R.HasNullHost := Field(URL_SLOT_HAS_NULL_HOST) = VTrue;
+  R.Port := Round(PrimitiveToNumber(Field(URL_SLOT_PORT)));
+  Path := FieldStr(URL_SLOT_PATH);
+  R.HasOpaquePath := Field(URL_SLOT_HAS_OPAQUE_PATH) = VTrue;
   if R.HasOpaquePath then
     R.OpaquePath := Path
   else if Path <> '' then
@@ -484,49 +500,47 @@ begin
         Start := I + 1;
       end;
   end;
-  R.Query := FieldStr(8);
-  R.HasNullQuery := Field(9) = VTrue;
-  R.Fragment := FieldStr(10);
-  R.HasNullFragment := Field(11) = VTrue;
+  R.Query := FieldStr(URL_SLOT_QUERY);
+  R.HasNullQuery := Field(URL_SLOT_HAS_NULL_QUERY) = VTrue;
+  R.Fragment := FieldStr(URL_SLOT_FRAGMENT);
+  R.HasNullFragment := Field(URL_SLOT_HAS_NULL_FRAGMENT) = VTrue;
   R.IsValid := True;
 end;
 
-{ urlSet(record, kind, value): the record after the URL API setter of kind (0 protocol, 1 host, 2 hostname, 3 port,
-  4 pathname, 5 search, 6 hash) parses value with the record as its URL and the setter's state override (URL
-  Standard 6.1), or null for a record that is not one. The caller has made the setter's own checks and removed a
-  search's leading ? or a hash's leading #. }
+{ urlSet(record, kind, value): the record after a URL API setter (URL Standard 6.1) parses value with the record as
+  its URL and the state override whose TGocciaURLStateOverride ordinal is kind: 0 protocol, 1 host, 2 hostname, 3 port,
+  4 pathname, 5 search, 6 hash, as url.js's SET_ constants name them. Null for a record or kind that is not one. The
+  caller has made the setter's own checks and removed a search's leading ? or a hash's leading #. }
 function Host_URLSet(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
-var R: TGocciaURLRecord; Input: RawByteString; Kind: Integer;
+var R: TGocciaURLRecord; Input: RawByteString; Kind: Integer; StateOverride: TGocciaURLStateOverride;
 begin
   Result := True;
   if (Argc < 3) or not RecordFromValue(Args[1], R) then begin Res := VNull; Exit; end;
   Kind := Round(PrimitiveToNumber(Args[2]));
+  if (Kind < Ord(Low(TGocciaURLStateOverride))) or (Kind > Ord(High(TGocciaURLStateOverride))) then
+  begin
+    Res := VNull;
+    Exit;
+  end;
+  StateOverride := TGocciaURLStateOverride(Kind);
   Input := U8(ArgStr(Args, Argc, 3));
+  case StateOverride of
+    usoSchemeStart: Input := Input + ':';
+    usoPathStart: SetLength(R.PathSegments, 0);
+    usoQuery:
+      begin
+        R.Query := '';
+        R.HasNullQuery := False;
+      end;
+    usoFragment:
+      begin
+        R.Fragment := '';
+        R.HasNullFragment := False;
+      end;
+  end;
   { a host's IDNA polls the run's limits (CheckNativeWork); a refusal leaves the engine's error pending }
   try
-    case Kind of
-      0: ParseURLWithStateOverride(Input + ':', R, usoSchemeStart);
-      1: ParseURLWithStateOverride(Input, R, usoHost);
-      2: ParseURLWithStateOverride(Input, R, usoHostname);
-      3: ParseURLWithStateOverride(Input, R, usoPort);
-      4:
-        begin
-          SetLength(R.PathSegments, 0);
-          ParseURLWithStateOverride(Input, R, usoPathStart);
-        end;
-      5:
-        begin
-          R.Query := '';
-          R.HasNullQuery := False;
-          ParseURLWithStateOverride(Input, R, usoQuery);
-        end;
-      6:
-        begin
-          R.Fragment := '';
-          R.HasNullFragment := False;
-          ParseURLWithStateOverride(Input, R, usoFragment);
-        end;
-    end;
+    ParseURLWithStateOverride(Input, R, StateOverride);
   except
     on ENativeWorkStopped do Exit(False);
   end;

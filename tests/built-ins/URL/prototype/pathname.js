@@ -90,4 +90,11 @@ describe("URL.prototype.pathname", () => {
     url.pathname = "";
     expect(url.href).toBe("foo:/");
   });
+
+  test("setter on a URL with no host writes /. before a path that starts with an empty segment", () => {
+    const url = new URL("sc:/a");
+    url.pathname = "//x";
+    expect(url.pathname).toBe("//x");
+    expect(url.href).toBe("sc:/.//x");
+  });
 });
