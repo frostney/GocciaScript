@@ -174,7 +174,6 @@ function check(ctx: Context, offline: boolean): string[] {
     if (files.length > 1) problems.push(`ADR ${pad(n)} is used by ${files.length} files: ${files.join(", ")}`);
   }
 
-
   if (!offline) {
     const reserved = fetchReservations(ctx);
     for (const adr of adrs) {
