@@ -104,6 +104,7 @@ uses
   SysUtils,
 
   ChildProcess,
+  ConsoleStreams,
   FileUtils,
   Pipes,
   ProcessorDetection,
@@ -456,6 +457,8 @@ end;
 
 procedure TComplianceWorker.Execute;
 begin
+  { its standard streams' writes take the process's lock, so no other thread's overlap them (ConsoleStreams) }
+  SerializeStandardStreams;
   FCoordinator.RunCases;
 end;
 

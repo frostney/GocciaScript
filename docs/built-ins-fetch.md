@@ -4,7 +4,7 @@
 
 ## Executive Summary
 
-- **Network authority stays explicit** — `fetch` supports only `GET` and `HEAD`, and every destination needs the engine's `net` capability; a refusal throws `PermissionDenied`.
+- **Network authority stays explicit** — `fetch` supports only `GET` and `HEAD`, and every destination needs the engine's `net` capability. `fetch` never throws: a refusal rejects the returned promise with `PermissionDenied`, and an invalid argument with its error, as Web IDL makes every promise-returning operation do.
 - **Cancellation is fetch-scoped** — `AbortController`, `AbortSignal.abort`, and `AbortSignal.timeout` reject associated fetch promises with the signal's exact reason.
 - **Bounded concurrency** — each host thread runs at most 16 requests at once; later ones wait their turn in call order instead of failing.
 - **No general event loop** — timeout state is observed at signal access and fetch-completion pump checkpoints.
@@ -20,7 +20,7 @@ The `options` object supports:
 
 - `method`: `"GET"` or `"HEAD"` (case-insensitive);
 - `headers`: anything [`new Headers(init)`](#headers) accepts: a `Headers` instance, a sequence of name/value pairs, or a record (a plain object's own enumerable keys); `null` or an init `Headers` refuses is a `TypeError`;
-- `redirect`: `"follow"` (the default), `"error"`, or `"manual"`; any other value throws `TypeError`;
+- `redirect`: `"follow"` (the default), `"error"`, or `"manual"`; any other value is a `TypeError`;
 - `signal`: an `AbortSignal`, `null`, or `undefined`.
 
 ### Redirects
@@ -49,22 +49,25 @@ With OpenSSL the process keeps one client context, so the trust store is read on
 
 Every destination needs the engine's `net` capability; see
 [Permissions](permissions.md#net-scopes-and-private-ranges) for the scopes and
-how they combine. A refused request throws a `PermissionDenied` whose message
-names the host (and a non-default port), never the request path:
+how they combine. A refused request rejects with a `PermissionDenied` whose
+message names the host (and a non-default port), never the request path:
 
 ```js
 try {
-  fetch("http://blocked.example/data");
+  await fetch("http://blocked.example/data");
 } catch (error) {
   error instanceof PermissionDenied; // true
   error.message;                     // "net: blocked.example"
 }
 ```
 
-A refused host name throws `PermissionDenied` before lookup. The request
-skips any resolved address the capability refuses and rejects the promise
-with `PermissionDenied` if no address is permitted. The checks repeat on
-every redirect hop.
+`fetch` checks the URL as given before the request exists: a host refused
+there rejects with `PermissionDenied` before lookup, and that request is never
+pending and never takes a worker. The request keeps the URL normalized, and its
+worker checks the host again, as it does on every redirect hop; a host refused
+there rejects the pending request's promise with `PermissionDenied` too. The
+request skips any resolved address the capability refuses and rejects the
+promise with `PermissionDenied` if no address is permitted.
 
 On the command line `--allow-net` and `--deny-net` fill the capability. A
 trusted config file or a config accepted for the run with `-P` can set the
@@ -237,7 +240,7 @@ GocciaScript has no node tree, so `bubbles` and `capture` are recorded and repor
 - an object whose `[Symbol.iterator]` is callable is a sequence, each item converted as the iterator yields it: each must itself be an iterable object (a string is not), with exactly two items; a `[Symbol.iterator]` that is neither callable nor `undefined` or `null` is a `TypeError`;
 - an object whose `[Symbol.iterator]` is `undefined` or `null` is a record: its own enumerable keys in property order, an enumerable Symbol key being a `TypeError`.
 
-Every name and value is a ByteString: a Symbol, or a code unit above U+00FF, is a `TypeError`. `append` and `set` convert both arguments before they check either. A name must be an HTTP token, and a value, once its surrounding tabs, spaces, CRs and LFs are trimmed, must contain no NUL, CR or LF. Repeated names are combined into one value, joined by a comma and a space. `fetch` fills a request's headers the same way, and throws the same errors synchronously, as it does for its other arguments. A response whose header fields these rules refuse rejects its `fetch` with the `TypeError`.
+Every name and value is a ByteString: a Symbol, or a code unit above U+00FF, is a `TypeError`. `append` and `set` convert both arguments before they check either. A name must be an HTTP token, and a value, once its surrounding tabs, spaces, CRs and LFs are trimmed, must contain no NUL, CR or LF. Repeated names are combined into one value, joined by a comma and a space. `fetch` fills a request's headers the same way, and rejects with the same errors, as it does for its other arguments. A response whose header fields these rules refuse rejects its `fetch` with the `TypeError`.
 
 A `Headers` object has no guard: the mutation methods work on every instance, a response's included, where WHATWG Fetch makes a fetched response's headers immutable.
 

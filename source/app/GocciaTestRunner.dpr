@@ -19,6 +19,7 @@ uses
 
   CLI.ConfigFile,
   CLI.Options,
+  ConsoleStreams,
   FileUtils,
   HostOutputFiles,
   TextSemantics,
@@ -165,6 +166,8 @@ procedure TGocciaTestThread.Execute;
 var
   OwnsJit: Boolean;
 begin
+  { its standard streams' writes take the process's lock, so no other thread's overlap them (ConsoleStreams) }
+  SerializeStandardStreams;
   { a file that would start while another thread reports a fault does not (ADR 0201) }
   StopIfEngineFaultReported;
   try

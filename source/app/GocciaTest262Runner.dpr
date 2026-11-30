@@ -17,6 +17,7 @@ uses
 
   CLI.Options,
   CLI.Units,
+  ConsoleStreams,
   FileUtils,
   GlobBraces,
   StandardInput,
@@ -1340,6 +1341,8 @@ procedure TTest262Worker.Execute;
 var
   UsesAgents: Boolean;
 begin
+  { its standard streams' writes take the process's lock, so no other thread's overlap them (ConsoleStreams) }
+  SerializeStandardStreams;
   { a fault anywhere in the thread's body, its teardown included, stops the process: escaping Execute it would
     end the thread silently in FatalException (ADR 0201) }
   try
