@@ -7,9 +7,9 @@ import {
   awfyBlobReportPathForArtifactId,
   publishAwfyReportsToBlob,
 } from "../src/lib/awfy-blob-store";
+import { finitePositive } from "../src/lib/performance-engines";
 import {
   currentRunMetadata,
-  finiteRatio,
   quickjsRatiosFromGeomeans,
   requiredReportEngines,
   timestampFromEnv,
@@ -146,12 +146,12 @@ export function summaryFromReport(report: AwfyReport) {
         ? report.metadata.options.repetitions
         : null,
     referenceRatios: {
-      quickjs: finiteRatio(report.geomeanRatios?.goccia_over_qjs),
-      node: finiteRatio(report.geomeanRatios?.goccia_over_node),
-      nodeJitless: finiteRatio(
+      quickjs: finitePositive(report.geomeanRatios?.goccia_over_qjs),
+      node: finitePositive(report.geomeanRatios?.goccia_over_node),
+      nodeJitless: finitePositive(
         report.geomeanRatios?.["goccia_over_node-jitless"],
       ),
-      jsc: finiteRatio(report.geomeanRatios?.goccia_over_jsc),
+      jsc: finitePositive(report.geomeanRatios?.goccia_over_jsc),
     },
     quickjsRatios: quickjsRatiosFromGeomeans(report.geomeanRatios),
     engineVersions,

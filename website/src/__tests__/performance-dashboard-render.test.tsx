@@ -6,6 +6,10 @@ import type {
   PerformanceSuiteData,
   PerformanceTimelinePoint,
 } from "@/lib/performance-dashboard";
+import {
+  GOCCIA_JIT_DEFAULT_SINCE,
+  GOCCIA_JIT_DEFAULT_SINCE_LABEL,
+} from "@/lib/performance-engines";
 
 function point(
   runId: number,
@@ -124,5 +128,15 @@ describe("Performance Barometer page", () => {
     expect(text).toContain(
       "Runs before #2187 merged (November 26, 2026 at 19:53 UTC) measured a Goccia build without a JIT",
     );
+  });
+
+  test("states the cutoff's own minute", () => {
+    const minute = new Intl.DateTimeFormat("en-US", {
+      dateStyle: "long",
+      timeStyle: "short",
+      hourCycle: "h23",
+      timeZone: "UTC",
+    }).format(new Date(GOCCIA_JIT_DEFAULT_SINCE));
+    expect(GOCCIA_JIT_DEFAULT_SINCE_LABEL).toBe(`#2187 merged (${minute} UTC)`);
   });
 });

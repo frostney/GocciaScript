@@ -40,7 +40,7 @@ const SERIES = [
     label: "Goccia with JIT",
     shortLabel: "Goccia with JIT",
     color: "var(--perf-goccia-jit)",
-    dash: undefined,
+    dash: "10 4",
   },
   {
     key: "nodeJitlessOverQuickjs",
@@ -171,8 +171,9 @@ function tickLabel(value: number): string {
   return value >= 1 ? value.toFixed(1) : value.toPrecision(2);
 }
 
-// A legend swatch drawn like its line: colour, dash pattern and point, so a
-// series is told apart by more than its colour.
+// A legend swatch drawn like its line: colour, dash pattern and point. The
+// two Goccia lines differ in dash as well as colour; the solid interpreter
+// and Node.js lines are far apart in hue and lightness.
 function LegendLine({
   color,
   dash,

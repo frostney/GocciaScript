@@ -689,8 +689,8 @@ Reports retain raw scores, subscores, medians, IQR/min/max/CV, explicit upstream
 validation availability and outcomes, failure stdout/stderr, corpus and driver
 versions, per-binary Goccia source revisions/FPC, and the QuickJS, Node.js and
 JavaScriptCore package versions.
-Driver version 2 runs `node-jitless` by default, accepts `jsc` like the AWFY
-driver (CI adds it through the manifest's `ciReport.engines`), and alternates the engine order from one repetition to the next; each
+Driver version 2 runs `node-jitless` by default, accepts `jsc` and `goccia-interpreter` like the AWFY
+driver (CI adds both through the manifest's `ciReport.engines`; merging shards compares each engine's recorded `env`), and alternates the engine order from one repetition to the next; each
 sample records its `position` and each target its `executionOrder`
 ([ADR 0178](adr/0178-awfy-is-timed-warm-engines-alternate-and-interpreter-class-comparators-run-beside-quickjs.md)).
 Workloads without an upstream `validate()` hook are labeled `execution-only`; the

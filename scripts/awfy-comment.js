@@ -1,7 +1,12 @@
 #!/usr/bin/env node
 
 const fs = require('fs');
-const { GOCCIA_ENGINES_NOTE } = require('./cross-engine-report.js');
+const {
+  GOCCIA_ENGINES,
+  GOCCIA_ENGINES_NOTE,
+  gocciaEngineLabel,
+  isGocciaInterpreterEngine,
+} = require('./cross-engine-report.js');
 
 const MARKER = '<!-- awfy-results -->';
 const COMPARISON_PAIR = 'goccia-candidate_over_goccia-baseline';
@@ -13,18 +18,16 @@ const DEFAULT_COMPARISON_COMMENT_ENGINES = ['goccia-baseline', 'goccia-candidate
 // Goccia interpreter (GOCCIA_JIT=0, which the first performance target counts),
 // QuickJS (that target's comparator), the interpreter-class context engines,
 // then JIT-enabled Node.js (ADR 0178, ADR 0226).
-const ALL_COMMENT_ENGINES = ['goccia', 'goccia-interpreter', 'qjs', 'node-jitless', 'jsc', 'node'];
+const REFERENCE_COMMENT_ENGINES = ['qjs', 'node-jitless', 'jsc', 'node'];
+const ALL_COMMENT_ENGINES = [...GOCCIA_ENGINES, ...REFERENCE_COMMENT_ENGINES];
 const COMPARISON_COMMENT_ENGINES = [
-  'goccia-baseline', 'goccia-candidate', 'goccia-interpreter-baseline', 'goccia-interpreter-candidate',
-  'qjs', 'node-jitless', 'jsc', 'node',
+  ...GOCCIA_ENGINES.flatMap((engine) => [`${engine}-baseline`, `${engine}-candidate`]),
+  ...REFERENCE_COMMENT_ENGINES,
 ];
 const ENGINE_LABELS = {
-  goccia: 'Goccia',
-  'goccia-interpreter': 'Goccia interpreter',
-  'goccia-baseline': 'Goccia main',
-  'goccia-candidate': 'Goccia PR',
-  'goccia-interpreter-baseline': 'Goccia main interpreter',
-  'goccia-interpreter-candidate': 'Goccia PR interpreter',
+  ...Object.fromEntries(COMPARISON_COMMENT_ENGINES.concat(GOCCIA_ENGINES)
+    .filter((engine) => gocciaEngineLabel(engine))
+    .map((engine) => [engine, gocciaEngineLabel(engine)])),
   qjs: 'QuickJS',
   'node-jitless': 'NodeJS --jitless',
   jsc: 'JSC (no JIT)',
@@ -282,7 +285,7 @@ function buildAwfyReportComment(report) {
   if (hasComparison) body += 'Δ compares PR Goccia median against the same-runner main Goccia median; overlapping min/max ranges are treated as unchanged noise. ';
   if (hasInterpreterComparison) body += 'Δ interpreter does the same for the two binaries run with GOCCIA_JIT=0. ';
   if (hasComparison) body += counterNote(report, hasCounters);
-  if (engines.some((engine) => engine.startsWith('goccia-interpreter'))) body += GOCCIA_ENGINES_NOTE;
+  if (engines.some(isGocciaInterpreterEngine)) body += GOCCIA_ENGINES_NOTE;
   body += 'QuickJS is the bar for the interpreter-speed target; NodeJS --jitless and JSC with its JIT off are interpreter-class context that the target does not count, and NodeJS, with its JIT, is shown for scale. ';
   body += warm
     ? 'Times are per iteration; the 0.5ms timer floor applies to each sample\'s measured window, which holds many iterations.</sub>\n'

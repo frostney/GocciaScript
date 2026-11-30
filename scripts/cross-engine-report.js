@@ -14,7 +14,8 @@ const DEFAULT_GOCCIA_FLAGS = [
 ];
 
 // The Goccia engines a run can name. `goccia` is the default production build
-// as it runs with no environment set: on Linux x86-64 that includes the JIT
+// as it runs with no JIT switch set (a `GOCCIA_JIT` in the driver's own
+// environment is not passed on): on Linux x86-64 that includes the JIT
 // (`GOCCIA_JIT` in Goccia.Checks.inc). `goccia-interpreter` is the same binary
 // with `GOCCIA_JIT=0`, the bytecode interpreter alone, which the first
 // performance target is judged on (ADR 0176, refined by ADR 0226).
@@ -51,6 +52,21 @@ function gocciaEngineParts(name) {
     if (name === `${base}-candidate`) return { base, binary: 'candidate' };
   }
   return null;
+}
+
+// The name a report or comment shows for a Goccia engine: "Goccia", with
+// " main" or " PR" for a baseline or candidate binary and " interpreter" for
+// the GOCCIA_JIT=0 engine. Null for any other engine.
+function gocciaEngineLabel(name) {
+  const parts = gocciaEngineParts(name);
+  if (!parts) return null;
+  const binary = { goccia: '', baseline: ' main', candidate: ' PR' }[parts.binary];
+  return `Goccia${binary}${parts.base === 'goccia-interpreter' ? ' interpreter' : ''}`;
+}
+
+// Whether an engine name is a Goccia interpreter engine (GOCCIA_JIT=0).
+function isGocciaInterpreterEngine(name) {
+  return gocciaEngineParts(name)?.base === 'goccia-interpreter';
 }
 
 // The engines a run measures when --engines is not given. QuickJS is the
@@ -117,9 +133,9 @@ function ciProtocolFailures(report, { repetitions, driverVersion }, engines) {
   }
   // An interpreter engine that ran with the JIT allowed would measure the JIT
   // under the interpreter's name.
-  for (const name of engines.filter((engine) => gocciaEngineParts(engine)?.base === 'goccia-interpreter')) {
+  for (const name of engines.filter(isGocciaInterpreterEngine)) {
     const entry = (report.metadata?.engines || []).find((engine) => engine.name === name);
-    if (entry?.env?.GOCCIA_JIT !== '0') {
+    if (entry?.env?.GOCCIA_JIT !== GOCCIA_ENGINE_ENV['goccia-interpreter'].GOCCIA_JIT) {
       failures.push(`${name}: the report does not record GOCCIA_JIT=0 for it`);
     }
   }
@@ -367,6 +383,12 @@ function classifyProcessOutcome(proc, parsed, stdout, stderr) {
   return 'ok';
 }
 
+function withoutJitSwitch(environment) {
+  const copy = { ...environment };
+  delete copy.GOCCIA_JIT;
+  return copy;
+}
+
 // One process sample. `position` is the sample's place in its repetition's
 // engine order (0 is first), recorded with the engine's name so that a report
 // shows the order every sample ran in.
@@ -399,6 +421,9 @@ function runEngineSample({ engine, target, fileName, repetition, position = null
   const startedAt = new Date().toISOString();
   const spawned = spawnSync(invocation.command, invocation.args, {
     encoding: 'utf8',
+    // A Goccia engine's JIT switch comes from the engine alone: one the
+    // driver inherited would make `goccia` measure the interpreter.
+    ...(engine.kind === 'goccia' ? { env: withoutJitSwitch(process.env) } : {}),
     // Under perf, `timeout` ends the sample; this only catches perf itself.
     timeout: counting ? options.timeoutMs + 5000 : options.timeoutMs,
     maxBuffer: 16 * 1024 * 1024,
@@ -583,7 +608,11 @@ module.exports = {
   DEFAULT_ENGINES,
   DEFAULT_GOCCIA_FLAGS,
   ENGINE_ORDERS,
+  GOCCIA_ENGINES,
   GOCCIA_ENGINES_NOTE,
+  gocciaEngineLabel,
+  gocciaEngineParts,
+  isGocciaInterpreterEngine,
   JSC_JITLESS_ARGS,
   NODE_JITLESS_ARGS,
   engineOrderForRepetition,

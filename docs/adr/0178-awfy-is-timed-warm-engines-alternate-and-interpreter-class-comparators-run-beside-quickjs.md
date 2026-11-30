@@ -115,3 +115,5 @@ barometer as an outside reference.
   ADR 0091's lanes, frozen JetStream subset, ratio convention and segmentation.
   The JetStream lane's in-process protocol (three iterations with
   First/Worst/Average sub-scores) is unchanged.
+
+**Refined by [ADR 0226](0226-the-barometer-measures-goccia-with-its-jit-and-as-the-interpreter.md):** both lanes also run `goccia-interpreter`, the Goccia binary with `GOCCIA_JIT=0`, in the alternating engine order, and the dashboard charts each engine relative to QuickJS.

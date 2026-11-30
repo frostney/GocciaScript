@@ -408,14 +408,14 @@ describe("createSiteMarkdown", () => {
     expect(markdown).toContain("# Performance Barometer");
     expect(markdown).toContain("## Are We Fast Yet");
     expect(markdown).toContain(
-      "- Goccia interpreter (the target, below 1.00x): **1.50x**",
+      "- Goccia interpreter (the target: below 1.00x): **1.50x**",
     );
     expect(markdown).toContain("- Goccia with JIT: **0.25x**");
     expect(markdown).toContain(
-      "- Node.js --jitless (interpreter-class context): **0.60x**",
+      "- Node.js --jitless, interpreter-class context: **0.60x**",
     );
     expect(markdown).toContain(
-      "- JSC (no JIT) (interpreter-class context): **0.70x**",
+      "- JSC (no JIT), interpreter-class context: **0.70x**",
     );
     expect(markdown).toContain("- Node.js with JIT (for scale): **0.08x**");
     expect(markdown).toContain(

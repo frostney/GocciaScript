@@ -28,14 +28,15 @@ export type QuickjsRatios = {
 // (GOCCIA_JIT=0), since ADR 0226.
 export const GOCCIA_JIT_DEFAULT_SINCE = "2026-11-26T19:53:50Z";
 
-// The moment above as the page states it: "#2187 merged (November 26, 2026,
-// 19:53 UTC)".
-export const GOCCIA_JIT_DEFAULT_SINCE_LABEL = `#2187 merged (${new Intl.DateTimeFormat(
-  "en-US",
-  {
-    dateStyle: "long",
-    timeStyle: "short",
-    hourCycle: "h23",
-    timeZone: "UTC",
-  },
-).format(new Date(GOCCIA_JIT_DEFAULT_SINCE))} UTC)`;
+// The moment above as the page states it. A literal, so the server and the
+// browser render the same text whatever their Intl data; a test checks that
+// it names the same minute as GOCCIA_JIT_DEFAULT_SINCE.
+export const GOCCIA_JIT_DEFAULT_SINCE_LABEL =
+  "#2187 merged (November 26, 2026 at 19:53 UTC)";
+
+// A ratio or measurement worth showing: a finite positive number, else null.
+export function finitePositive(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) && value > 0
+    ? value
+    : null;
+}

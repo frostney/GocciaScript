@@ -11,6 +11,7 @@ import {
   readJetStreamBlobReportJson,
 } from "@/lib/jetstream-blob-store";
 import {
+  finitePositive,
   GOCCIA_JIT_DEFAULT_SINCE,
   LATER_REPORT_ENGINES,
   type QuickjsRatios,
@@ -142,12 +143,6 @@ type RunSummary = {
 };
 
 type RunWithSummary = RunMeta & { summary: RunSummary };
-
-function finitePositive(value: unknown): number | null {
-  return typeof value === "number" && Number.isFinite(value) && value > 0
-    ? value
-    : null;
-}
 
 function nonNegativeInteger(value: unknown): number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0
@@ -403,11 +398,11 @@ function timelinePoint(
     quickjs: engineVersions.qjs ?? "unknown",
     node: engineVersions.node ?? "unknown",
     jsc: engineVersions.jsc ?? "unknown",
-    // Adding the Goccia interpreter engine changes the engine set and its
-    // alternating order, so every line breaks where it joined. Where the
-    // default build gained the JIT, the Goccia lines break by themselves:
-    // each is empty on one side.
-    gocciaInterpreter: "goccia-interpreter" in engineVersions,
+    // A change to the measured engines changes the alternating order every
+    // engine runs in, so every line breaks there, as where the Goccia
+    // interpreter engine joined. Where the default build gained the JIT, the
+    // Goccia lines break by themselves: each is empty on one side.
+    engines: Object.keys(engineVersions).sort(),
     protocol:
       typeof summary?.protocolKey === "string" ? summary.protocolKey : null,
     targets: targetNames.sort(),

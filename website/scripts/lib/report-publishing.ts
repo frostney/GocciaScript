@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { GITHUB_REPO_URL } from "../../src/lib/github";
 import {
+  finitePositive,
   LATER_REPORT_ENGINES,
   type QuickjsRatios,
 } from "../../src/lib/performance-engines";
@@ -124,12 +125,6 @@ export function requiredReportEngines(
   ];
 }
 
-export function finiteRatio(value: unknown): number | null {
-  return typeof value === "number" && Number.isFinite(value) && value > 0
-    ? value
-    : null;
-}
-
 // Each engine's geomean ratio over QuickJS, which the barometer charts: 1.00×
 // is QuickJS, above it the engine was proportionally slower. `goccia` is the
 // default production build (with the JIT on Linux x86-64) and
@@ -139,7 +134,7 @@ export function quickjsRatiosFromGeomeans(
   geomeanRatios: Record<string, unknown> | undefined,
 ): QuickjsRatios {
   const overQuickjs = (engine: string) =>
-    finiteRatio(geomeanRatios?.[`${engine}_over_qjs`]);
+    finitePositive(geomeanRatios?.[`${engine}_over_qjs`]);
   return {
     goccia: overQuickjs("goccia"),
     gocciaInterpreter: overQuickjs("goccia-interpreter"),

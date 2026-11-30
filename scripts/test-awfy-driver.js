@@ -852,6 +852,7 @@ console.log('awfy-driver: a run records engine order and positions...');
     ].join('\n'));
     fs.chmodSync(fakeGoccia, 0o755);
     const modesOutput = path.join(tmp, 'modes.json');
+    // The driver's own GOCCIA_JIT=0 does not reach `goccia`.
     const modes = spawnSync(process.execPath, [
       path.join(__dirname, 'awfy-driver.js'),
       '--manifest', manifestFile,
@@ -861,11 +862,11 @@ console.log('awfy-driver: a run records engine order and positions...');
       '--goccia', fakeGoccia,
       '--repetitions', '1',
       '--output', modesOutput,
-    ], { encoding: 'utf8' });
+    ], { encoding: 'utf8', env: { ...process.env, GOCCIA_JIT: '0' } });
     assertEqual(modes.status, 0, `the driver runs both Goccia engines: ${modes.stderr}`);
     const modesReport = JSON.parse(fs.readFileSync(modesOutput, 'utf8'));
     const byEngine = Object.fromEntries(modesReport.targets[0].samples.map((sample) => [sample.engine, sample]));
-    assertEqual(byEngine.goccia.outcome, 'ok', 'goccia runs without GOCCIA_JIT set');
+    assertEqual(byEngine.goccia.outcome, 'ok', 'goccia runs without GOCCIA_JIT set, even when the driver has it');
     assert(!byEngine.goccia.command.includes('GOCCIA_JIT=0'), 'the goccia sample\'s command sets no JIT switch');
     assertEqual(byEngine['goccia-interpreter'].outcome, 'crash', 'goccia-interpreter runs with GOCCIA_JIT=0');
     assert(byEngine['goccia-interpreter'].stderr.includes('interpreter: GOCCIA_JIT=0'), 'the interpreter sample saw GOCCIA_JIT=0');
