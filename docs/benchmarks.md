@@ -474,7 +474,11 @@ reports run the engines each manifest's `ciReport.engines` lists, which adds
 `jsc`. `jsc` needs a JavaScriptCore shell: on Ubuntu the
 `libjavascriptcoregtk-bin` package installs one as `/usr/bin/jsc`, which is
 how `.github/scripts/install-jsc.sh` provides it to every AWFY and JetStream CI
-job, and macOS has one inside its JavaScriptCore framework (macOS runners stay
+job. The script points apt at a sources list of its own, holding only the
+Ubuntu archive for the runner's release, reached through the Ubuntu mirrors of
+the runner image's mirror list (`/etc/apt/apt-mirrors.txt`) or the archive
+itself, so a runner image's broken third-party source or missing archive line
+cannot fail the install. macOS has one inside its JavaScriptCore framework (macOS runners stay
 with [#2102](https://github.com/frostney/GocciaScript/issues/2102)). The JIT flags are passed as
 arguments, so each sample's recorded command shows them. The report records the
 JavaScriptCore version from the package or framework that provides the shell,

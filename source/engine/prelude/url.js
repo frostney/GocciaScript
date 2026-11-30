@@ -264,7 +264,17 @@
       this.#r = p;
       this.#syncParams();
     }
-    get origin() { const r = URL.#check(this, 'origin getter'); return n.urlOrigin(r[0], r[3], r[4], r[5]); }
+    get origin() {
+      const r = URL.#check(this, 'origin getter');
+      // URL Standard 4.7: a blob: URL's origin is that of the URL its path parses as, when that is http, https or
+      // file, and opaque otherwise (no blob URL entry is ever registered here)
+      if (r[0] === 'blob') {
+        const p = n.urlParse(r[6]);
+        if (p === null || (p[0] !== 'http' && p[0] !== 'https' && p[0] !== 'file')) return 'null';
+        return n.urlOrigin(p[0], p[3], p[4], p[5]);
+      }
+      return n.urlOrigin(r[0], r[3], r[4], r[5]);
+    }
     get protocol() { return URL.#check(this, 'protocol getter')[0] + ':'; }
     set protocol(v) {
       const r = URL.#check(this, 'protocol setter');
