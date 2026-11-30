@@ -8,10 +8,11 @@
  * file is written with a number nobody else holds, and nothing is renamed later.
  *
  *   npx tsx scripts/adr.ts new "<title>" [--slug <slug>]
- *       reserves the next number, writes docs/adr/<NNNN>-<slug>.md from the template, and adds it to the index
+ *       reserves the next number and writes docs/adr/<NNNN>-<slug>.md from the template
  *   npx tsx scripts/adr.ts check [--offline]
- *       fails on two ADRs with one number, on an ADR after 0202 whose reservation is missing or names another file,
- *       and on an index (docs/adr/README.md) that does not list every ADR exactly once
+ *       fails on two ADRs with one number and on an ADR after 0202 whose reservation is missing or names another file
+ *   npx tsx scripts/adr.ts index
+ *       prints the ADR index, generated from the files (scripts/lib/adr-index.ts); it is not committed
  *   npx tsx scripts/adr.ts --self-test
  *
  * --remote <name> (default origin) names the remote that holds the reservations. ADRs up to 0202 were numbered before
@@ -21,19 +22,16 @@
 
 import { execFileSync, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { ADR_DIR, ADR_FILE_NAME, adrIndexMarkdown } from "./lib/adr-index";
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
-const ADR_DIR = "docs/adr";
-const INDEX = `${ADR_DIR}/README.md`;
 const RESERVATIONS = "refs/adr";
 /** the last ADR numbered before reservations: every later one holds one */
 const LAST_UNRESERVED = 202;
-const FILE_NAME = /^(\d{4,})-([a-z0-9]+(?:-[a-z0-9]+)*)\.md$/;
-const INDEX_ENTRY = /^- \[(\d{4,}) — (.+)\]\(([^)\s]+)\)$/;
 const MAX_ATTEMPTS = 50;
 
 type Context = { root: string; remote: string };
@@ -69,7 +67,7 @@ function adrFiles(ctx: Context): { adrs: Adr[]; misnamed: string[] } {
   const misnamed: string[] = [];
   for (const name of readdirSync(join(ctx.root, ADR_DIR)).sort()) {
     if (name === "README.md") continue;
-    const m = FILE_NAME.exec(name);
+    const m = ADR_FILE_NAME.exec(name);
     if (m) adrs.push({ number: Number(m[1]), file: `${ADR_DIR}/${name}` });
     else misnamed.push(`${ADR_DIR}/${name}`);
   }
@@ -122,20 +120,6 @@ function pushReservation(ctx: Context, n: number, commit: string): boolean {
   throw new Error(`could not push ${ref}:\n${push.stdout}${push.stderr}`);
 }
 
-function addIndexEntry(ctx: Context, n: number, title: string, fileName: string): void {
-  const path = join(ctx.root, INDEX);
-  const lines = readFileSync(path, "utf8").split("\n");
-  const entry = `- [${pad(n)} — ${title}](${fileName})`;
-  let insertAt = -1;
-  for (let i = 0; i < lines.length; i++) {
-    const m = INDEX_ENTRY.exec(lines[i]);
-    if (m && Number(m[1]) < n) insertAt = i + 1;
-  }
-  if (insertAt < 0) throw new Error(`${INDEX} has no ADR list to add ${fileName} to`);
-  lines.splice(insertAt, 0, entry);
-  writeFileSync(path, lines.join("\n"));
-}
-
 function template(title: string): string {
   const date = new Date().toISOString().slice(0, 10);
   return `# ${title}
@@ -173,7 +157,6 @@ function create(ctx: Context, title: string, slugOption?: string): string {
     const fileName = `${pad(n)}-${slug}.md`;
     if (pushReservation(ctx, n, reservationCommit(ctx, n, `${ADR_DIR}/${fileName}`))) {
       writeFileSync(join(ctx.root, ADR_DIR, fileName), template(title));
-      addIndexEntry(ctx, n, title, fileName);
       return `${ADR_DIR}/${fileName}`;
     }
   }
@@ -191,22 +174,6 @@ function check(ctx: Context, offline: boolean): string[] {
     if (files.length > 1) problems.push(`ADR ${pad(n)} is used by ${files.length} files: ${files.join(", ")}`);
   }
 
-  const listed = new Map<string, number>();
-  readFileSync(join(ctx.root, INDEX), "utf8")
-    .split("\n")
-    .forEach((line, i) => {
-      const m = INDEX_ENTRY.exec(line);
-      if (!m) return;
-      const target = m[3];
-      listed.set(target, (listed.get(target) ?? 0) + 1);
-      if (!existsSync(join(ctx.root, ADR_DIR, target))) problems.push(`${INDEX}:${i + 1}: ${target} does not exist`);
-      else if (!target.startsWith(`${m[1]}-`)) problems.push(`${INDEX}:${i + 1}: entry ${m[1]} links to ${target}`);
-    });
-  for (const adr of adrs) {
-    const name = adr.file.slice(ADR_DIR.length + 1);
-    const count = listed.get(name) ?? 0;
-    if (count !== 1) problems.push(`${INDEX} lists ${name} ${count} times; it lists every ADR once`);
-  }
 
   if (!offline) {
     const reserved = fetchReservations(ctx);
@@ -248,7 +215,6 @@ function selfTest(): number {
     mkdirSync(join(seed.root, ADR_DIR), { recursive: true });
     const legacy = `${pad(LAST_UNRESERVED)}-the-last-legacy-decision.md`;
     writeFileSync(join(seed.root, ADR_DIR, legacy), "# The last legacy decision\n");
-    writeFileSync(join(seed.root, INDEX), `# ADRs\n\n## Records\n\n- [${pad(LAST_UNRESERVED)} — The last legacy decision](${legacy})\n`);
     git(seed, ["add", "."]);
     git(seed, ["commit", "--quiet", "-m", "seed"]);
     git(seed, ["push", "--quiet", "origin", "HEAD:main"]);
@@ -263,6 +229,14 @@ function selfTest(): number {
     expect(check(a, false).length === 0, `lane A's check: ${check(a, false).join("; ")}`);
     expect(check(b, false).length === 0, `lane B's check: ${check(b, false).join("; ")}`);
 
+    // the index is generated from the files: every ADR once, in number order, titled by its heading
+    writeFileSync(join(a.root, ADR_DIR, legacy), `# ${pad(LAST_UNRESERVED)} - The last legacy decision\n`);
+    const index = adrIndexMarkdown(a.root);
+    const expected =
+      `- [${pad(LAST_UNRESERVED)} — The last legacy decision](${legacy})\n` +
+      `- [${pad(LAST_UNRESERVED + 1)} — Lane A decides](${pad(LAST_UNRESERVED + 1)}-lane-a-decides.md)\n`;
+    expect(index === expected, `lane A's index:\n${index}`);
+
     // a race for the same number: the remote accepts one create and refuses the other
     const n = LAST_UNRESERVED + 10;
     const first = pushReservation(a, n, reservationCommit(a, n, `${ADR_DIR}/${pad(n)}-x.md`));
@@ -273,15 +247,13 @@ function selfTest(): number {
     const c = clone("c");
     const picked = `${pad(LAST_UNRESERVED + 1)}-lane-c-guesses.md`;
     writeFileSync(join(c.root, ADR_DIR, picked), "# Lane C guesses\n");
-    writeFileSync(join(c.root, INDEX), readFileSync(join(c.root, INDEX), "utf8") + `- [${pad(LAST_UNRESERVED + 1)} — Lane C guesses](${picked})\n`);
     const guessed = check(c, false);
     expect(guessed.some((p) => p.includes("is reserved for")), `a guessed number passed: ${guessed.join("; ")}`);
 
-    // two files with one number, and an index that misses a file
+    // two files with one number
     writeFileSync(join(a.root, ADR_DIR, `${pad(LAST_UNRESERVED + 1)}-twin.md`), "# Twin\n");
     const twin = check(a, true);
     expect(twin.some((p) => p.includes("is used by 2 files")), `a duplicate number passed: ${twin.join("; ")}`);
-    expect(twin.some((p) => p.includes("lists 0203-twin.md 0 times")), `an unlisted ADR passed: ${twin.join("; ")}`);
     rmSync(join(a.root, ADR_DIR, `${pad(LAST_UNRESERVED + 1)}-twin.md`));
 
     // two attempts with one file name, identity and second still push different commits, so only one takes it
@@ -313,7 +285,12 @@ function main(argv: string[]): number {
       const problems = check(ctx, rest.includes("--offline"));
       for (const p of problems) console.error(p);
       if (problems.length) return 1;
-      console.log("ADR numbers: every ADR has a number of its own and is listed once");
+      console.log("ADR numbers: every ADR has a number of its own");
+      return 0;
+    }
+    case "index": {
+      if (rest.length) break;
+      process.stdout.write(adrIndexMarkdown(ctx.root));
       return 0;
     }
     case "--self-test": {
@@ -323,7 +300,7 @@ function main(argv: string[]): number {
       return 0;
     }
   }
-  console.error('usage: adr.ts new "<title>" [--slug s] | check [--offline] | --self-test');
+  console.error('usage: adr.ts new "<title>" [--slug s] | check [--offline] | index | --self-test');
   return 2;
 }
 
