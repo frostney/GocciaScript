@@ -880,7 +880,7 @@ begin
       begin
         Inc(Res.SuiteErrors);
         SetLength(Res.FailedTests, Length(Res.FailedTests) + 1);
-        Res.FailedTests[High(Res.FailedTests)] := FileName + ': Heap snapshot round-trip failed';
+        Res.FailedTests[High(Res.FailedTests)] := ShownName + ': Heap snapshot round-trip failed';
         if Res.ErrorMessage = '' then Res.ErrorMessage := 'Heap snapshot round-trip failed';
       end;
     end;

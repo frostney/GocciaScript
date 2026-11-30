@@ -724,7 +724,8 @@ function ErrorInfoOf(const AFileName: string;
   const AResult: TGocciaRunResult; const AEngine: TGocciaEngine): TCLIJSONErrorInfo;
 begin
   Result := DefaultCLIJSONErrorInfo;
-  Result.FileName := AFileName;
+  { under --hide-paths the file is named as a diagnostic names it (Goccia.DiagnosticPaths), on every way out }
+  Result.FileName := HiddenDiagnosticPath(AFileName, UTF8Encode(AEngine.DiagnosticPathRoot));
   case AResult.Aborted of
     gaTimeout:
       begin

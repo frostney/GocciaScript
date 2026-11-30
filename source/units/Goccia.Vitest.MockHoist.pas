@@ -49,6 +49,7 @@ uses
   Goccia.AST.Expressions,
   Goccia.AST.Node,
   Goccia.AST.Statements,
+  Goccia.DiagnosticPaths,
   Goccia.EngineFault,
   Goccia.Keywords.Reserved;
 
@@ -438,7 +439,12 @@ end;
 
 procedure TGocciaVitestMockHoister.WarnNestedDirective(const AMemberName,
   ASpecifier: string; const ACall: TGocciaCallExpression);
+var
+  Shown: string;
 begin
+  { the file as diagnostics show it under --hide-paths: the root of the
+    engine set up on this thread (Goccia.DiagnosticPaths) }
+  Shown := UTF8Encode(StackSourceForDisplay(UTF8Decode(FSourcePath)));
   { Written to ErrOutput, like the loader's virtual-module shadow warning: the
     runner's JSON envelope goes to stdout, and this warning is produced before
     the runner has had a chance to set SuppressWarnings on the engine. }
@@ -447,9 +453,9 @@ begin
     'module. Although it appears nested, it will be hoisted and executed ' +
     'before any tests run. Move it to the top level to reflect its actual ' +
     'execution order. This will become an error in a future version.',
-    [AMemberName, ASpecifier, FSourcePath]));
+    [AMemberName, ASpecifier, Shown]));
   WriteLn(ErrOutput, Format('  --> %s:%d:%d',
-    [FSourcePath, ACall.Span.StartLine, ACall.Span.StartColumn]));
+    [Shown, ACall.Span.StartLine, ACall.Span.StartColumn]));
 end;
 
 procedure TGocciaVitestMockHoister.CollectCall(

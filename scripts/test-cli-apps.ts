@@ -14424,6 +14424,23 @@ await section("Runner: --hide-paths shows diagnostic files relative to the confi
     if (!topText.includes("top.test.js: ") || topText.includes(tmp) || topText.includes(realTmp))
       throw new Error(`A file that throws should be named relative to the root in the JSON: ${topText}`);
 
+    // A thrown value that is not an Error, by absolute path: the JSON's error.fileName on that way out too.
+    writeFileSync(join(proj, "t1.mjs"), "throw 1;\n");
+    const t1 = run([join(proj, "t1.mjs"), "--hide-paths", "--output=json"], proj);
+    if (!t1.stdout.includes("\"fileName\":\"t1.mjs\"") || t1.stdout.includes(tmp) || t1.stdout.includes(realTmp))
+      throw new Error(`A thrown non-Error should be named relative to the root in the JSON: ${t1.stdout}`);
+
+    // A nested vi.mock's hoisting warning names the test file as diagnostics do.
+    writeFileSync(join(proj, "m.test.js"),
+      "test(\"t\", () => { vi.mock(\"./src/lib.mjs\"); expect(1).toBe(1); });\n");
+    const hoist = Bun.spawnSync([resolve(TESTRUNNER), "-P", join(proj, "m.test.js"), "--hide-paths"],
+      { cwd: proj, stdout: "pipe", stderr: "pipe" });
+    const hoistOut = normalizeLineEndings(hoist.stdout.toString() + hoist.stderr.toString());
+    expectIn(hoistOut, "  --> m.test.js:1:", "a nested vi.mock's warning");
+    // the progress line echoes the input as given; the warning's own lines name it as diagnostics do
+    const warning = hoistOut.split("\n").filter((line) => line.startsWith("Warning:") || line.startsWith("  --> ")).join("\n");
+    for (const base of [tmp, realTmp]) expectNot(warning, base, "no absolute path in a vi.mock warning");
+
     // GocciaBenchmarkRunner: a file that throws, by absolute path, in its JSON report.
     writeFileSync(join(proj, "b.bench.js"), "throw new Error(\"bench\");\n");
     const benchJson = Bun.spawnSync([resolve(BENCHRUNNER), join(proj, "b.bench.js"), "--hide-paths", "--format=json"],
