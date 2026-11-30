@@ -1668,8 +1668,7 @@ await section("test262 runner: negative tests need the expected error in the exp
       // still opens the Script, which a wrapper in front of it would end.
       ["runtime-raw.js", ['"use strict";', ...negative("runtime", "ReferenceError", ["raw"]), "undeclaredInRaw = 1;"], "PASS", ""],
       // #2069: a runtime negative whose source does not parse is a
-      // conformance failure, not wrapper-infra, raw or not (the annexB
-      // HTML-like comment tests until the parser accepts them).
+      // conformance failure, not wrapper-infra, raw or not.
       ["runtime-parse-error.js", [...negative("runtime", "Test262Error"), "var = ;"], "FAIL", "expected Test262Error, got SyntaxError"],
       ["runtime-raw-parse-error.js", [...negative("runtime", "Test262Error", ["raw"]), "var = ;"], "FAIL", "expected Test262Error, got SyntaxError"],
     ];

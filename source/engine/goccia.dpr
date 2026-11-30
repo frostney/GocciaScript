@@ -424,15 +424,19 @@ end;
 
 var
   FS: TFileStream; Raw: RawByteString; SrcText: UnicodeString; PP: TPreParser; LazySrc: TLazySource; L: TGocciaLexer; P: TGocciaParser; Prog: TGocciaProgram; T: PFuncTemplate;
-  Opts: TGocciaParserOptions; Ok, TestMode: Boolean; MaxMem, TimeoutMs, MaxInstr, MaxStack: Int64; SizeErr: string; S: TValue; FileName: string; I, NTokens: Integer; T0, T1, T2, T3, T4, H0, H1: QWord;
+  Opts: TGocciaParserOptions; Ok, TestMode: Boolean; EntryProfile: TLangProfile; MaxMem, TimeoutMs, MaxInstr, MaxStack: Int64; SizeErr: string; S: TValue; FileName: string; I, NTokens: Integer; T0, T1, T2, T3, T4, H0, H1: QWord;
 begin
   SetExceptionMask([exInvalidOp, exDenormalized, exZeroDivide, exOverflow, exUnderflow, exPrecision]);
   if ParamStr(1) = '--test262' then begin RunTest262Host; Halt(0); end;
   FileName := '';
   TestMode := False;
   TimeoutMs := 0; MaxInstr := 0; MaxStack := 0;
+  { the whole language (an unrestricted profile); --compat-annex-b adds B.1.1 HTML-like comments, which only that
+    switch turns on (ADR 0222) }
+  EntryProfile := Default(TLangProfile);
   for I := 1 to ParamCount do
     if ParamStr(I) = '--test' then TestMode := True
+    else if ParamStr(I) = '--compat-annex-b' then EntryProfile.AnnexB := True
     else if ParamStr(I) = '--gc-stress' then GCStress := True
     else if ParamStr(I) = '--gc-verify' then GCVerify := True
     else if ParamStr(I) = '--trace-throw' then ThrowTrace := True
@@ -483,6 +487,7 @@ begin
     WriteLn(ErrOutput, 'Error: Path not found: ', FileName);
     Halt(1);
   end;
+  SetActiveProfile(EntryProfile);
   T0 := GetTickCount64;
   { the file's bytes, decoded once (a string list would decode, split and join the lines again) }
   try
@@ -514,6 +519,7 @@ begin
   if GetEnvironmentVariable('GOCCIA_LAZY') <> '0' then
   begin
     PP := TPreParser.Create(PWideChar(SrcText), Length(SrcText), pgScript, False);
+    PP.Scanner.HTMLComments := ProfileHTMLComments;
     try
       try
         PP.ParseProgram;
@@ -533,7 +539,7 @@ begin
     LazySrc.Coords := L.SourceCoordinates;
     LazySrc.CoordsRef := LazySrc.Coords;
   end;
-  L.HTMLComments := True;   { B.1.1: a Script }
+  L.HTMLComments := ProfileHTMLComments;   { B.1.1: a Script, under --compat-annex-b }
   L.StandardIdentifiers := True;
   L.MeasureScanTime := GetEnvironmentVariable('GOCCIA_PHASES') <> '';
   P := TGocciaParser.CreateFromLexer(L, FileName, nil);   { source lines: built only if an error needs them }

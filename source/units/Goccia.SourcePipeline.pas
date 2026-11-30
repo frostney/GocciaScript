@@ -636,7 +636,8 @@ end;
   settles the goal (ADR 0140), and the result records it. AParseAsModule
   reports a detected Module whose parse is not usable as one:
   --compat-non-strict-mode parsed it as sloppy Script code, and a Module is
-  strict throughout. }
+  strict throughout; or compat-annex-b read an HTML-like comment, which a
+  Module does not have (ES2026 B.1.1, ADR 0222). }
 function ParseSourceWithGoal(const ASource: TStringList;
   const AFileName: string;
   const AOptions: TGocciaSourcePipelineOptions;
@@ -698,6 +699,10 @@ begin
       Lexer := TGocciaLexer.Create(SourceText, AFileName);
       Lexer.MeasureScanTime := True;
       Lexer.CollectComments := AOptions.CollectComments;
+      // ES2026 B.1.1: Script code only, and only under compat-annex-b. A
+      // detected entry is read as a Script until its goal is known.
+      Lexer.HTMLComments := (cfAnnexB in AOptions.Compatibility) and
+        (AOptions.SourceType <> stModule);
       try
         Parser := TGocciaParser.CreateFromLexer(Lexer, AFileName,
           Lexer.SourceLines);
@@ -724,7 +729,7 @@ begin
               else
                 Result.FSourceType := stScript;
               AParseAsModule := (Result.FSourceType = stModule) and
-                ParserOptions.NonStrictModeEnabled;
+                (ParserOptions.NonStrictModeEnabled or Lexer.HTMLCommentRead);
             end;
             // ES2027 §16.1.1 / §8.6.6: ScriptBody must not ContainsUsing.
             // Wait for source-goal detection: a later export makes this a module.
@@ -840,8 +845,10 @@ begin
   end;
   if not ParseAsModule then
     Exit;
-  { A detected Module under --compat-non-strict-mode needs a strict parse.
-    Only ambiguous await may fall back to Script if that strict parse fails. }
+  { A detected Module under --compat-non-strict-mode needs a strict parse, and
+    one whose parse read an HTML-like comment under compat-annex-b a parse
+    without them. Only ambiguous await may fall back to Script if that Module
+    parse fails. }
   FreeAndNil(Result);
   ModuleOptions := AOptions;
   ModuleOptions.SourceType := stModule;
@@ -852,10 +859,9 @@ begin
   except
     on E: TGocciaSyntaxError do
     begin
-      if (AOptions.SourceType <> stDetect) or
-         not (cfNonStrictMode in AOptions.Compatibility) or not AmbiguousAwait then
+      if (AOptions.SourceType <> stDetect) or not AmbiguousAwait then
         raise;
-      // The strict Module diagnostic wins if Script also fails.
+      // The Module diagnostic wins if Script also fails.
       try
         Result := ParseSourceWithGoal(ASource, AFileName, AOptions,
           ADeclaredPrivateNames, LexTime, ParseTime, ParsePassCount,
@@ -1003,6 +1009,8 @@ begin
     try
       Lexer := TGocciaLexer.Create(Source, AFileName);
       Lexer.MeasureScanTime := True;
+      // a dynamic function's source is Script code (ES2026 B.1.1)
+      Lexer.HTMLComments := cfAnnexB in AOptions.Compatibility;
       try
         Parser := TGocciaParser.CreateFromLexer(Lexer, AFileName,
           Lexer.SourceLines);

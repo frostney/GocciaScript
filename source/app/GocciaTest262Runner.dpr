@@ -2184,7 +2184,7 @@ begin
   Result := False;
   Options := TGocciaSourcePipeline.DefaultOptions;
   Options.Compatibility := [cfASI, cfVar, cfFunction, cfTraditionalFor, cfWhileLoops, cfLooseEquality,
-    cfNonStrictMode, cfArgumentsObject, cfLabel, cfForIn];
+    cfNonStrictMode, cfArgumentsObject, cfLabel, cfForIn, cfAnnexB];
   Options.SourceType := stDetect;
   Lines := CreateFileTextLines(ASource);
   try

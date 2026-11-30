@@ -73,6 +73,7 @@ type
     FMeasureScanTime: Boolean;
     FCollectComments: Boolean;
     FHTMLComments: Boolean;
+    FHTMLCommentRead: Boolean;
     FStandardIdentifiers: Boolean;
     FComments: TGocciaCommentSpanArray;
     FCommentCount: Integer;
@@ -183,8 +184,12 @@ type
       write FCollectComments;
     // ES2026 B.1.1 HTML-like comments (Script code of a web-compatible host):
     // <!-- starts a single-line comment anywhere, --> at the start of a line
-    // or of the input. Off by default: module code and GocciaScript have none.
+    // or of the input. Off by default: module code never has them, and Script
+    // code has them only under compat-annex-b (ADR 0222).
     property HTMLComments: Boolean read FHTMLComments write FHTMLComments;
+    // An HTML-like comment was skipped: a detected entry that settles on
+    // Module is parsed again without them (ADR 0222).
+    property HTMLCommentRead: Boolean read FHTMLCommentRead;
     // ES2026 12.7: a source identifier's non-ASCII characters are ID_Start /
     // ID_Continue only. Off by default: GocciaScript keeps its extension that
     // accepts any non-ASCII character (emoji identifiers).
@@ -911,13 +916,19 @@ begin
       '<':
         if (FCurrent + 3 <= FLimit) and (FSource[FCurrent + 1] = '!') and
            (FSource[FCurrent + 2] = '-') and (FSource[FCurrent + 3] = '-') then
-          SkipUntilLineTerminator
+        begin
+          FHTMLCommentRead := True;
+          SkipUntilLineTerminator;
+        end
         else
           Break;
       '-':
         if LineStart and (FCurrent + 2 <= FLimit) and
            (FSource[FCurrent + 1] = '-') and (FSource[FCurrent + 2] = '>') then
-          SkipUntilLineTerminator
+        begin
+          FHTMLCommentRead := True;
+          SkipUntilLineTerminator;
+        end
         else
           Break;
     else

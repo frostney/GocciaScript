@@ -6,7 +6,7 @@
 
 - **Profile table** — Implemented semantics, recommended defaults, exposure paths, and standards sources are separate fields
 - **Generated evidence** — Core ECMAScript coverage is tracked by generated test262 reports rather than a hand-maintained feature inventory
-- **Annex B policy** — Annex B is part of the test262 conformance target; new Annex B surfaces go behind a compatibility flag, and the ones that already ship stay as they are
+- **Annex B policy** — Annex B is part of the test262 conformance target; new Annex B surfaces go behind a compatibility flag, and the ones that already ship stay as they are, except HTML-like comments, which moved behind it
 - **Parser policy** — Disabled parser syntax is a `SyntaxError` by default; `--warning-unsupported-features` restores warning/no-op recovery without enabling compatibility semantics
 - **Beyond core ECMAScript** — Separate tables cover Web Platform APIs and active TC39 proposals
 - **Canonical source** — Detailed semantics, examples, and rationale live in [language.md](language.md)
@@ -33,6 +33,7 @@ profile exposes them, not whether the engine contains their semantics.
 | `Function()` | Yes | Disabled | `--unsafe-function-constructor` | ECMA-262 core |
 | `ShadowRealm` | Yes | Not installed | `--unsafe-shadowrealm` | TC39 Stage 2.7 |
 | `escape` / `unescape` | Yes | Not installed | `--compat-annex-b` | ECMA-262 Annex B |
+| HTML-like comments (`<!--`, `-->`) | Yes | Disabled | `--compat-annex-b`, in Script code only; a module never reads them | ECMA-262 Annex B |
 
 ## Core ECMAScript Evidence
 
@@ -44,7 +45,9 @@ profile policy.
 
 Annex B's legacy browser features are part of the test262 conformance target.
 New Annex B surfaces go behind `--compat-annex-b`, which the test262 runner's
-profile has on, and the ones that already ship stay as they are; see
+profile has on, and the ones that already ship stay as they are, except
+HTML-like comments, which moved behind it
+([ADR 0222](adr/0222-html-like-comments-are-read-in-script-code-only-under-compat-annex-b.md)); see
 [ADR 0177](adr/0177-annex-b-is-part-of-the-test262-conformance-target.md).
 
 ## Web Platform APIs

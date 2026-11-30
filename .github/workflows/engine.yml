@@ -189,6 +189,9 @@ jobs:
       - name: Execution limits
         run: bash scripts/engine/limits-test.sh build/engine/goccia
 
+      - name: HTML-like comments only under compat-annex-b
+        run: bash scripts/engine/html-like-comments-test.sh build/engine/goccia
+
       - name: Dead registers past StackTop under small nurseries with heap verification
         # A return or a compiled field initializer that raises StackTop over slots a collection skipped meets stale
         # pointers (#2325); the JavaScript suite's default nursery seldom collects at that moment.
