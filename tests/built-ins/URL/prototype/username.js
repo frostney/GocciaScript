@@ -55,6 +55,12 @@ describe("URL.prototype.username", () => {
     expect(url.href).toBe("sc:///");
   });
 
+  test("the parts before every @ of the userinfo are kept", () => {
+    expect(new URL("https://@test@test@example:800/").username).toBe("%40test%40test");
+    expect(new URL("https://@@@example").username).toBe("%40%40");
+    expect(new URL("foo://a@b@host/").username).toBe("a%40b");
+  });
+
   test("^ in a userinfo is percent-encoded, by the parser and the setter", () => {
     expect(new URL("http://u^v@h/").username).toBe("u%5Ev");
     const url = new URL("https://example.com/");

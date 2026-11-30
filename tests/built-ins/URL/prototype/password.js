@@ -54,4 +54,11 @@ describe("URL.prototype.password", () => {
     url.password = "x";
     expect(url.href).toBe("sc:///");
   });
+
+  test("the first : of the whole userinfo starts the password, whichever @ follows it", () => {
+    const url = new URL("http://::@c@d:2");
+    expect(url.username).toBe("");
+    expect(url.password).toBe("%3A%40c");
+    expect(new URL("http://u:p@q@h/").password).toBe("p%40q");
+  });
 });
