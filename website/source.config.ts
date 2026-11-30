@@ -1,5 +1,6 @@
 import { defineConfig, defineDocs } from "fumadocs-mdx/config";
 import { z } from "zod";
+import { remarkAdrIndex } from "./src/lib/remark-adr-index";
 
 function titleFromMarkdown(source: string, path: string): string {
   const heading = source.match(/^#\s+(.+)$/m)?.[1]?.trim();
@@ -50,4 +51,10 @@ export const docs = defineDocs({
   },
 });
 
-export default defineConfig();
+export default defineConfig({
+  mdxOptions: {
+    // The ADR index's list is generated from the ADR files rather than
+    // committed (docs/adr/README.md#records).
+    remarkPlugins: [remarkAdrIndex],
+  },
+});
