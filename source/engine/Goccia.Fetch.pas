@@ -63,7 +63,7 @@ implementation
 uses
   SysUtils, Classes, Math, HTTPTypes, HTTPClient, NetworkAddress, NetworkCancellation, Goccia.URL.Parser, Goccia.Builtins,
   Goccia.Error.Messages,
-  Goccia.Error.Suggestions, Goccia.VM, Goccia.Typed, Goccia.TypedArrays, Goccia.ThreadCleanupRegistry, Goccia.EngineFault, CriticalSections;
+  Goccia.Error.Suggestions, Goccia.VM, Goccia.Typed, Goccia.TypedArrays, Goccia.ThreadCleanupRegistry, Goccia.EngineFault, Goccia.NativeLimits, CriticalSections;
 
 const
   MAX_FETCH_WORKERS = 16;
@@ -406,8 +406,10 @@ end;
 
 { a final URL the built-in client could have reported: an absolute http(s) URL its own parser accepts, and the URL
   Standard's parser too as NormalizeHTTPRequestURL runs it, which serializes it (an authority the client's parser
-  takes, a host with a space in it say, would otherwise reach Response.url as written). Like the client's, that parse
-  keeps a non-ASCII domain without UTS #46 (ADR 0216), so a final URL with one is taken as the client would take it }
+  takes, a host with a space in it say, would otherwise reach Response.url as written). The parse keeps a non-ASCII
+  domain as written, as the client's fallback for a domain ToASCII refuses does, so it runs no IDNA; a host only
+  ToASCII makes valid, such as an IPv4 address in full-width digits, is refused. Settling the answer gives the rest
+  their ASCII form }
 function IsClientResponseURL(const AURL: string): Boolean;
 begin
   try
@@ -438,8 +440,8 @@ end;
 function NetDenialScope(const Parsed: THTTPParsedURL): string; forward;
 
 { why the built-in client would refuse the request before it connects, in its words, or '' when it would send it: an
-  unsupported scheme or a malformed URL, the net capability refusing the host of the URL it sends (fetchCheck judged
-  the URL as the script gave it, and normalizing it can change the host), the host refusals the client makes before
+  unsupported scheme or a malformed URL, the net capability refusing the host of the URL it sends (as the worker's own
+  check does), the host refusals the client makes before
   it resolves a name (HTTPHostRefusal), a control character in the request target or a header. AScope is the refused destination when the capability refused
   it (the fetch then rejects with PermissionDenied), as the client's host check reports it; like the worker's first
   name check, it is not audited }
@@ -582,9 +584,10 @@ begin
     { WHATWG Fetch, HTTP-network fetch: a HEAD response and a null body status's have a null body, whatever the
       transport gave }
     if IsHead or IsNullBodyStatus(AResponse.StatusCode) then R.Body := nil else R.Body := Copy(AResponse.Body);
-    { Response.url reads as from the built-in client: its final URL normalized, or (empty) the request's, which
-      SettleAnswer supplies as for a worker }
-    if AResponse.FinalURL <> '' then R.FinalURL := NormalizeHTTPRequestURL(AResponse.FinalURL);
+    { Response.url reads as from the built-in client: its final URL normalized when the answer is settled, on the
+      engine's thread (a host's IDNA polls the run's limits there), or (empty) the request's, which SettleAnswer
+      supplies as for a worker }
+    R.FinalURL := AResponse.FinalURL;
     R.Redirected := AResponse.Redirected;
   end;
   Post(Err = '', R, Err, '');
@@ -678,16 +681,19 @@ begin
   end;
 end;
 
-{ fetchCheck(url): the URL parsed and its host judged by the net capability, before any lookup, so a refused
-  request has no observable side effect }
+{ fetchCheck(url): the URL normalized as fetchStart sends it, its non-ASCII host in its UTS #46 ToASCII form, then
+  parsed and its host judged by the net capability, before any lookup, so a refused request has no observable side
+  effect }
 function Fetch_Check(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var URL, Host: string; Parsed: THTTPParsedURL; S: TValue;
 begin
   if not ToStringV(ArgOf(Args, Argc, 1), S) then Exit(False);
   URL := StrToUnicode(StrOf(S));
   try
-    Parsed := ParseHTTPURL(URL, False);
+    Parsed := ParseHTTPURL(NormalizeHTTPRequestURL(URL), False);
   except
+    { a host's IDNA polls the run's limits (CheckNativeWork); a refusal leaves the engine's error pending }
+    on ENativeWorkStopped do Exit(False);
     on E: EHTTPError do
     begin
       try
@@ -964,8 +970,13 @@ begin
   else
     SignalMs := -1;
   if not AuditDecision(akNetDispatch, True, URL, 'fetch dispatch is allowed') then Exit(False);
-  { the entry keeps the normalized URL, which percent-encoding can make several times longer }
-  URL := NormalizeHTTPRequestURL(URL);
+  { the entry keeps the normalized URL, which percent-encoding can make several times longer; a host's IDNA polls the
+    run's limits, and a refusal leaves the engine's error pending }
+  try
+    URL := NormalizeHTTPRequestURL(URL);
+  except
+    on ENativeWorkStopped do Exit(False);
+  end;
   Bytes := SizeOf(TPendingFetch) + (Int64(Length(URL)) + Length(Method)) * SizeOf(Char);
   for I := 0 to High(Headers) do
     Inc(Bytes, (Int64(Length(Headers[I].Name)) + Length(Headers[I].Value)) * SizeOf(Char) + SizeOf(THTTPHeader));
@@ -1281,6 +1292,7 @@ end;
 
 function FetchPump(Block: Boolean; Until_: QWord): Boolean;
 var Taken: TList; I, K, Waits: Integer; W: TFetchWorker; X: TFetchExchange; P: TPendingFetch; Now_, Earliest: QWord;
+  Settled: Boolean;
   Slice: Cardinal;
 begin
   Result := True;
@@ -1365,7 +1377,15 @@ begin
         P := Pendings[K];
         RemovePending(K);
         try
-          if not SettleAnswer(X.Ok, X.Response, X.ErrorMessage, X.DeniedScope, [], P) then
+          try
+            if X.Ok and (X.Response.FinalURL <> '') then
+              X.Response.FinalURL := NormalizeHTTPRequestURL(X.Response.FinalURL);
+            Settled := SettleAnswer(X.Ok, X.Response, X.ErrorMessage, X.DeniedScope, [], P);
+          except
+            { the final URL's IDNA met the run's limits: the engine's error is pending }
+            on ENativeWorkStopped do Settled := False;
+          end;
+          if not Settled then
           begin
             { the script did not get it (the run's interrupt, or script failed): the entry is gone, so the run's
               discard cannot cancel it, and a recording host must still see it was not delivered }

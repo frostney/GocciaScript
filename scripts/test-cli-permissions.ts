@@ -402,6 +402,8 @@ console.log("Boolean flags reject values; scope lists validate...");
     [["--allow-read=a,,b"], "Empty scope in --allow-read=a,,b"],
     [["--allow-import"], "--allow-import needs a scope: node_modules[=<dir>], github, github:<owner>, or github:<owner>/<repo>"],
     [["--allow-net=http://x"], 'Invalid scope for --allow-net: "http://x" (use host, host:port, *.domain, an IP, a CIDR range, or private)'],
+    // a label that starts with a combining mark: UTS #46 ToASCII refuses it (ADR 0221)
+    [["--deny-net=\u0300x.example"], 'Invalid scope for --deny-net: "\u0300x.example" (use host, host:port, *.domain, an IP, a CIDR range, or private)'],
     [["--timeout=5h"], "Invalid value for --timeout: 5h (use a duration such as 500ms, 5s, or 2m, or plain milliseconds)"],
     [["--max-memory=64MB"], 'Invalid value for --max-memory: 64MB ("MB" is ambiguous; use KiB, MiB, or GiB, or a plain byte count)'],
     [["--max-stack=-1"], "Invalid value for --max-stack: -1 (use a non-negative whole number)"],
@@ -410,6 +412,29 @@ console.log("Boolean flags reject values; scope lists validate...");
     const result = run(RUNNER, [...args, "missing.js"]);
     expectExit(result, 1, args.join(" "));
     expectIncludes(result.combined, message, args.join(" "));
+  }
+}
+
+console.log("A net scope written in Unicode matches the host's ToASCII form...");
+{
+  const tmp = makeTmp();
+  try {
+    // .invalid names are answered as never resolving without a DNS lookup, so an allowed request fails to resolve
+    // and a refused one is PermissionDenied (ADR 0221)
+    writeFileSync(join(tmp, "main.js"), [
+      'for (const url of ["http://xn--bcher-kva.invalid/", "http://a.xn--strae-oqa.invalid/", "http://z\u00fcrich.invalid/"]) {',
+      "  try { await fetch(url); } catch (e) { console.log(e.name, e.message); }",
+      "}",
+      "",
+    ].join("\n"));
+    const result = run(RUNNER, ["--allow-net=b\u00fccher.invalid,*.stra\u00dfe.invalid,*.invalid",
+      "--deny-net=xn--zrich-kva.invalid", "main.js"], { cwd: tmp });
+    expectExit(result, 0, "Unicode net scopes");
+    expectIncludes(result.stdout, "TypeError Failed to resolve host: xn--bcher-kva.invalid", "Unicode allow");
+    expectIncludes(result.stdout, "TypeError Failed to resolve host: a.xn--strae-oqa.invalid", "Unicode wildcard allow");
+    expectIncludes(result.stdout, "PermissionDenied net: xn--zrich-kva.invalid", "ASCII deny of a Unicode request");
+  } finally {
+    clean(tmp);
   }
 }
 

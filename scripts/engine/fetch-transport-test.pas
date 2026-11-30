@@ -344,6 +344,19 @@ begin
   Check(T.Last.MaxResponseBytes = 1234, 'the engine''s ceiling');
 end;
 
+{ a non-ASCII host reaches the transport in its UTS #46 ToASCII form (ADR 0221), and a final URL the transport gives
+  with one, percent-encoded, reaches Response.url in that form too }
+procedure CheckNonASCIIHost;
+var T: TTestTransport; Ref: IGocciaFetchTransport;
+begin
+  T := TTestTransport.Create(mRespond);
+  Ref := T;
+  T.Answer := Response(200, 'OK', [], 'idn', 'http://b%C3%BCcher.example/f');
+  Expect(RunWith(Ref, 'const r = await fetch("http://b\u00fccher.example/a"); return [await r.text(), r.url];',
+    0, 0, True), '["idn","http://xn--bcher-kva.example/f"]', 'a non-ASCII host''s answer');
+  Expect(T.Last.URL, 'http://xn--bcher-kva.example/a', 'a non-ASCII host''s request URL');
+end;
+
 { an answer from another thread, later; one that arrives after the signal's deadline, while the script is busy,
   loses to the signal }
 procedure CheckLaterAnswer;
@@ -636,6 +649,7 @@ begin
   BaseURL := ParamStr(1);
   try
     CheckRequestAndAnswer;
+    CheckNonASCIIHost;
     CheckLaterAnswer;
     CheckFail;
     CheckRules;

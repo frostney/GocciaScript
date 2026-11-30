@@ -36,8 +36,15 @@ describe("fetch without allowed hosts", () => {
     await expect(fetch(url)).rejects.toThrow(PermissionDenied);
   });
 
-  test("a non-ASCII host is denied whole, not cut at its first non-ASCII character", async () => {
-    for (const host of ["ex\u00e4mple.test", "ex\u0100mple.test", "\u65e5\u672c.test"]) {
+  test("a non-ASCII host is denied whole, in its UTS #46 ToASCII form", async () => {
+    const hosts = [
+      ["ex\u00e4mple.test", "xn--exmple-cua.test"],
+      ["ex\u0100mple.test", "xn--exmple-4za.test"],
+      ["\u65e5\u672c.test", "xn--wgv71a.test"],
+      // a zero width joiner outside the context it needs: ToASCII refuses it, so the name stays as written
+      ["ex\u200dmple.test", "ex\u200dmple.test"],
+    ];
+    for (const [host, checked] of hosts) {
       let caught;
       try {
         await fetch(`http://${host}/a`);
@@ -45,8 +52,8 @@ describe("fetch without allowed hosts", () => {
         caught = e;
       }
       expect(caught instanceof PermissionDenied).toBe(true);
-      expect(caught.message).toBe(`net: ${host}`);
-      expect(caught.scope).toBe(host);
+      expect(caught.message).toBe(`net: ${checked}`);
+      expect(caught.scope).toBe(checked);
     }
   });
 

@@ -203,7 +203,8 @@ uses
   NetworkAddress,
 
   Goccia.JSON.Utils,
-  Goccia.Packages.Address;
+  Goccia.Packages.Address,
+  Goccia.URL.Parser;
 
 const
   { Port argument that matches a scope whatever port it names. }
@@ -364,6 +365,22 @@ begin
   Result := Pos('..', AHost) = 0;
 end;
 
+{ A net scope's host name with a non-ASCII code point is read in the ASCII
+  form the URL Standard's host parser gives it (UTS #46 ToASCII), the form
+  fetch() sends (ADR 0221), so bücher.example and xn--bcher-kva.example name
+  the same host. False when the host parser refuses the name; an ASCII name
+  comes back as it is. }
+function TryHostNameToASCII(const AHost: string; out AResult: string): Boolean;
+var
+  I: Integer;
+begin
+  AResult := AHost;
+  for I := 1 to Length(AHost) do
+    if Ord(AHost[I]) > 127 then
+      Exit(TryURLDomainToASCII(AHost, AResult));
+  Result := True;
+end;
+
 function TryParsePort(const AText: string; out APort: Integer): Boolean;
 begin
   Result := TryStrToInt(AText, APort) and (APort >= 1) and
@@ -380,15 +397,20 @@ begin
     Delete(Result, Length(Result), 1);
 end;
 
+{ AASCIIText: the scope as written, lower case, with a host name in Unicode
+  in its ASCII form (ADR 0221): what a stored scope keeps, so matching it
+  never runs UTS #46 again. }
 function TryParseNetScope(const AScope: string;
-  out ANetScope: TGocciaNetScope): Boolean;
+  out ANetScope: TGocciaNetScope; out AASCIIText: string): Boolean; overload;
 var
-  Text, HostPart, PortPart: string;
+  Text, HostPart, PortPart, ASCIIHost: string;
   CloseBracket, ColonPos, ColonCount, I: Integer;
+  Wildcard: Boolean;
 begin
   Result := False;
   ANetScope := Default(TGocciaNetScope);
   Text := LowerCase(Trim(AScope));
+  AASCIIText := Text;
   if Text = '' then
     Exit;
 
@@ -443,9 +465,34 @@ begin
       Exit;
   end;
 
+  { The scope's syntax (private, a CIDR's '/', a port's ':' and a wildcard's
+    leading "*.") is read on the text as written. Only then is a host name in
+    Unicode, an IP literal in full-width digits included, read in its ToASCII
+    form (ADR 0221); a '*', ':' or '/' that only mapping makes is refused
+    below as a character no host name has. }
+  Wildcard := Copy(HostPart, 1, 2) = '*.';
+  if Wildcard then
+    Delete(HostPart, 1, 2);
+  if not TryHostNameToASCII(HostPart, ASCIIHost) then
+    Exit;
+  if ASCIIHost <> HostPart then
+  begin
+    { "private" spelled in full-width letters is not the private grant, and
+      no host is named that }
+    if StripTrailingDot(ASCIIHost) = NET_PRIVATE_SCOPE then
+      Exit;
+    AASCIIText := ASCIIHost;
+    if Wildcard then
+      AASCIIText := '*.' + AASCIIText;
+    if PortPart <> '' then
+      AASCIIText := AASCIIText + ':' + PortPart;
+  end;
+  HostPart := ASCIIHost;
+
   { One trailing dot is dropped for an IP literal as for a name, matching
     NormalizeRequestHost on the request side. }
-  if TryParseIPAddress(StripTrailingDot(HostPart), ANetScope.Address) then
+  if not Wildcard and TryParseIPAddress(StripTrailingDot(HostPart),
+     ANetScope.Address) then
   begin
     ANetScope.Kind := nskAddress;
     Exit(True);
@@ -455,10 +502,10 @@ begin
     Exit;
 
   HostPart := StripTrailingDot(HostPart);
-  if Copy(HostPart, 1, 2) = '*.' then
+  if Wildcard then
   begin
     ANetScope.Kind := nskWildcard;
-    ANetScope.Host := Copy(HostPart, 3, MaxInt);
+    ANetScope.Host := HostPart;
     Exit(IsValidHostName(ANetScope.Host));
   end;
 
@@ -467,17 +514,30 @@ begin
   Result := IsValidHostName(HostPart);
 end;
 
+function TryParseNetScope(const AScope: string;
+  out ANetScope: TGocciaNetScope): Boolean; overload;
+var
+  ASCIIText: string;
+begin
+  Result := TryParseNetScope(AScope, ANetScope, ASCIIText);
+end;
+
+{ The scope as it is stored: its host name in its ASCII form, so matching
+  it, which can run on the engine's thread during a fetch() check, never runs
+  UTS #46, whose work polls the run's limits (ADR 0221). }
 function NormalizeNetScope(const AScope: string): string;
 var
   NetScope: TGocciaNetScope;
 begin
-  if not TryParseNetScope(AScope, NetScope) then
+  if not TryParseNetScope(AScope, NetScope, Result) then
     raise EGocciaCapabilityScopeError.CreateFmt(
       'net scope is not a host, host:port, *.domain, IP, CIDR, or private: %s',
       [AScope]);
-  Result := LowerCase(Trim(AScope));
 end;
 
+{ A request's host is matched as given: fetch() gives a non-ASCII one its
+  ASCII form before it asks (ADR 0221), and one ToASCII refuses keeps its
+  spelling, which the client refuses before any lookup. }
 function NormalizeRequestHost(const AHost: string): string;
 begin
   Result := LowerCase(Trim(AHost));

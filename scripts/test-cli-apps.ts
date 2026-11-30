@@ -14328,16 +14328,24 @@ await section("Loader: --allow-net blocks unlisted host...", async () => {
   }
 });
 
-await section("Loader: a denied non-ASCII fetch host is audited and refused whole...", async () => {
+await section("Loader: a denied non-ASCII fetch host is audited and refused whole, in its ToASCII form...", async () => {
   const tmp = makeTmp();
   try {
-    // a character above U+007F once ended the authority, so the capability judged and audited "ex"
-    for (const host of ["ex\u00e4mple.test", "ex\u0100mple.test", "\u65e5\u672c.test"]) {
-      const audit = join(tmp, `non-ascii-${[...host].map((c) => c.codePointAt(0)).join("-")}.jsonl`);
+    // a character above U+007F once ended the authority, so the capability judged and audited "ex". The host is
+    // judged in its UTS #46 ToASCII form (ADR 0221); one ToASCII refuses, here a zero width joiner out of its context,
+    // keeps its spelling
+    const hosts: Array<[string, string]> = [
+      ["ex\u00e4mple.test", "xn--exmple-cua.test"],
+      ["ex\u0100mple.test", "xn--exmple-4za.test"],
+      ["\u65e5\u672c.test", "xn--wgv71a.test"],
+      ["ex\u200dmple.test", "ex\u200dmple.test"],
+    ];
+    for (const [written, host] of hosts) {
+      const audit = join(tmp, `non-ascii-${[...written].map((c) => c.codePointAt(0)).join("-")}.jsonl`);
       // the denial's text is written in the locale's encoding: pin UTF-8 so the check reads the host as it is
-      const res = await $`echo ${`fetch("http://${host}/a");`} | ${RUNNER} --allow-net=example.test --audit-log=${audit} 2>&1`
+      const res = await $`echo ${`fetch("http://${written}/a");`} | ${RUNNER} --allow-net=example.test --audit-log=${audit} 2>&1`
         .env({ ...process.env, LC_ALL: "C.UTF-8" }).nothrow();
-      if (res.exitCode === 0) throw new Error(`Fetch to ${host} should fail`);
+      if (res.exitCode === 0) throw new Error(`Fetch to ${written} should fail`);
       if (!res.text().includes(`PermissionDenied: net: ${host}`))
         throw new Error(`The denial should name the whole host ${host}, got: ${res.text()}`);
       const { events } = readCapabilityEvents(audit);
@@ -14659,6 +14667,49 @@ await section("Loader: fetch re-checks the net capability on every redirect hop.
     if (!events.some((event) =>
       event.kind === "net.fetch" && event.decision === "deny" && event.subject === "localhost"))
       throw new Error(`The refused redirect hop should be audited: ${JSON.stringify(events)}`);
+  } finally {
+    server?.stop(true);
+    clean(tmp);
+  }
+});
+
+await section("Loader: a redirect to a non-ASCII host is checked in its ToASCII form against Unicode net scopes...", async () => {
+  // The Location names b\u00fccher.invalid percent-encoded (a header value is bytes). The hop is checked as
+  // xn--bcher-kva.invalid (ADR 0221): a Unicode deny refuses it, and a Unicode allow lets it reach name resolution,
+  // which an .invalid name never passes.
+  const tmp = makeTmp();
+  const audit = join(tmp, "idna-redirect-audit.jsonl");
+  let server: ReturnType<typeof Bun.serve> | undefined;
+  try {
+    server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: () => new Response(null, { status: 302, headers: { location: "http://b%C3%BCcher.invalid/final" } }),
+    });
+    const script = [
+      "globalThis.outcome = \"pending\";",
+      `await fetch("http://127.0.0.1:${server.port}/redirect").then(`,
+      "  () => { globalThis.outcome = \"followed\"; },",
+      "  (e) => { globalThis.outcome = e.name + \"|\" + e.message; });",
+      "globalThis.outcome;",
+      "",
+    ].join("\n");
+    const denied = await runLoaderJsonAsync(script,
+      ["--compat-asi", "--allow-net=127.0.0.1,*.invalid", "--deny-net=b\u00fccher.invalid", `--audit-log=${audit}`],
+      { timeout: 10_000 });
+    if (denied.exitCode !== 0) throw new Error(`Denied redirect run should exit 0, got ${denied.exitCode}: ${denied.stderr}`);
+    if (denied.json.files?.[0]?.result !== "PermissionDenied|net: xn--bcher-kva.invalid")
+      throw new Error(`A Unicode deny should refuse the hop's ASCII form, got ${denied.json.files?.[0]?.result}`);
+    const { events } = readCapabilityEvents(audit);
+    if (!events.some((event) =>
+      event.kind === "net.fetch" && event.decision === "deny" && event.subject === "xn--bcher-kva.invalid"))
+      throw new Error(`The refused hop should be audited in its ASCII form: ${JSON.stringify(events)}`);
+    const allowed = await runLoaderJsonAsync(script,
+      ["--compat-asi", "--allow-net=127.0.0.1,b\u00fccher.invalid"], { timeout: 10_000 });
+    if (allowed.exitCode !== 0) throw new Error(`Allowed redirect run should exit 0, got ${allowed.exitCode}: ${allowed.stderr}`);
+    const result = String(allowed.json.files?.[0]?.result);
+    if (!result.startsWith("TypeError|Failed to resolve host: xn--bcher-kva.invalid"))
+      throw new Error(`A Unicode allow should let the hop's ASCII form reach name resolution, got ${result}`);
   } finally {
     server?.stop(true);
     clean(tmp);

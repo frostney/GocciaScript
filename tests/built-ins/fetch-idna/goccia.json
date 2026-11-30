@@ -1,0 +1,16 @@
+{
+  "permissions": {
+    "allow-net": [
+      "bücher.invalid",
+      "xn--caf-dma.invalid",
+      "*.straße.invalid",
+      "*.xn--kln-sna.invalid",
+      "*.blocked.invalid"
+    ],
+    "deny-net": [
+      "zürich.blocked.invalid",
+      "xn--genve-6ra.blocked.invalid",
+      "*.köln.blocked.invalid"
+    ]
+  }
+}
