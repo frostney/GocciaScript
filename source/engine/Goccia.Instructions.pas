@@ -21,6 +21,14 @@ const
   { prototype hops a get IC's entry follows to the property's holder (VerMask has a bit for each) }
   IC_MAX_DEPTH = 8;
 
+  { opMakeModCell's C: the binding is immutable once initialized (an export const): an importer may cache its value
+    (opModGetC, opModGetUC) }
+  MODCELL_CONST = $800000;
+  { a cell's Hdr.Extra: MODCELL_CONST's binding }
+  UPVAL_CONST = 1;
+  { opModGetC's and opModGetUC's packed C: a slot and a register or upvalue index below 4096 each }
+  MODCACHE_LIMIT = 4096;
+
 type
   TOp = (
     opNop, opMov, opLoadK, opLoadI, opLoadUndef, opLoadNull, opLoadTrue, opLoadFalse, opLoadHole,
@@ -88,6 +96,13 @@ type
     ,opSetProtoLit           { 13.2.5.5 __proto__: v in an object literal: R[A]'s prototype becomes R[B] if an object or null }
     ,opMakeModCell           { module: R[B] (the cell table)[C] := the cell of this frame's register A }
     ,opModGet                { module: R[A] := the value of cell R[B][C] (an import), ReferenceError before its initialization }
+    ,opModGetC               { module: an import read with a cache register R[C shr 12]: R[A] := the cache unless it
+                               holds the hole, else opModGet's read of R[B][C and $FFF], which also fills the cache when
+                               the cell is an immutable binding's (an export const, MODCELL_CONST) }
+    ,opModGetUC              { module: opModGetC in a nested function: the cache is upvalue B, the table upvalue
+                               C shr 12 and the slot C and $FFF }
+    ,opModGetU               { module: opModGet of the table upvalue B (what opModGetUC becomes for a binding that is
+                               not immutable) }
     ,opImport                { 13.3.10 import(R[B], R[C]): a promise (C = 0xFFFF: no options) }
     ,opImportMeta            { 13.3.12 import.meta of this code's module }
     ,opWithObj               { 14.11.2 with: R[A] := ToObject(R[A]) }

@@ -115,6 +115,7 @@ uses
   FileUtils,
   JSONParser,
   StringBuffer,
+  StringIndex,
   TextEncoding,
 
   Goccia.EngineFault,
@@ -359,12 +360,12 @@ begin
           'case', [FPackage.Key, Other, Path]));
       Folded.Add(LowerCase(Path), Path);
       Directory := LowerCase(Path);
-      SlashIndex := LastDelimiter('/', Directory);
+      SlashIndex := LastCharIndex('/', Directory);
       while SlashIndex > 0 do
       begin
         Directory := Copy(Directory, 1, SlashIndex - 1);
         Directories.AddOrSetValue(Directory, True);
-        SlashIndex := LastDelimiter('/', Directory);
+        SlashIndex := LastCharIndex('/', Directory);
       end;
     end;
     for I := 0 to FPackage.ArtifactCount - 1 do

@@ -108,6 +108,17 @@ type
   TGocciaFunctionBodySkipper = function(const AData: Pointer;
     const ABodyOffset: Integer; out ACloseOffset, ALazyId: Integer): Boolean;
 
+  { The first top-level statement of the last Parse that starts as an import
+    or export declaration, where it starts: met before the statement is
+    parsed, so a declaration the parse erases (a type-only one, or one warning
+    recovery skips) is found too. Offsets are in the parsed text. }
+  TGocciaModuleDeclarationStart = record
+    Found: Boolean;
+    IsImport: Boolean;
+    Line, Column: Integer;
+    StartOffset, EndOffset: Integer;
+  end;
+
   TGocciaParser = class
   private
     type
@@ -160,6 +171,10 @@ type
     // StatementListItem): `let` there is an identifier when a line break follows it
     FSubStatementNext: Boolean;
     FSubStatement: Boolean;
+    { the next Statement is one of the program's own (Parse sets it), where an
+      import or export declaration may appear (ES2026 §16.2 ModuleItem) }
+    FTopLevelStatementNext: Boolean;
+    FTopLevelStatement: Boolean;
     { Where the last module specifier consumed was, for the declaration that
       is built after it (RecordModuleSpecifier). }
     FModuleSpecifierStart: Integer;
@@ -197,6 +212,7 @@ type
     FSignatureParameters: TGocciaParameterArray;
     FSignatureTypeRanges: TGocciaTypeRangeArray;
     FModuleSyntaxDetected: Boolean;
+    FModuleDeclarationStart: TGocciaModuleDeclarationStart;
     FDeferredImportMetaLine: Integer;
     FDeferredImportMetaColumn: Integer;
     FDeferredWithLine: Integer;
@@ -345,6 +361,7 @@ type
     function EffectiveNonStrictModeEnabled: Boolean;
     function IsModuleDeclarationStart: Boolean;
     procedure RaiseImportMetaOutsideModuleError(const ALine, AColumn: Integer);
+    procedure RaiseDecoratorsBothSidesOfExport;
     procedure RaiseModuleWithStatementError(const ALine, AColumn: Integer);
     procedure SettleDetectedModuleGoal;
     function IsLexicalDeclarationStart: Boolean;
@@ -592,7 +609,9 @@ type
     function VarStatement: TGocciaStatement;
     function ForStatement: TGocciaStatement;
     function LooksLikeTraditionalForHeader: Boolean;
-    function ParseTraditionalForBody(const ALine, AColumn: Integer): TGocciaStatement;
+    function LooksLikeForInInitializerHead(const AScanInitializer: Boolean): Boolean;
+    function ParseTraditionalForBody(const ALine, AColumn: Integer;
+      const AForInOnly: Boolean = False): TGocciaStatement;
     function WhileStatement: TGocciaStatement;
     function DoWhileStatement: TGocciaStatement;
     function WithStatement: TGocciaStatement;
@@ -616,7 +635,9 @@ type
     function ParseDecoratorExpression: TGocciaExpression;
     function EnumDeclaration: TGocciaStatement;
     function ImportDeclaration: TGocciaStatement;
-    function ExportDeclaration: TGocciaStatement;
+    function ExportDeclaration(
+      const ALeadingDecorators: TGocciaDecoratorList;
+      const ALeadingStart: TGocciaToken): TGocciaStatement;
     function ParseClassBody(const AClassName: string): TGocciaClassDefinition;
     function ParseClassBodyImpl(const AClassName: string): TGocciaClassDefinition;
     function UsingStatement: TGocciaStatement;
@@ -670,6 +691,8 @@ type
       or export declaration, so the source is a Module. }
     property AmbiguousTopLevelAwait: Boolean read FAmbiguousTopLevelAwait;
     property ModuleSyntaxDetected: Boolean read FModuleSyntaxDetected;
+    property ModuleDeclarationStart: TGocciaModuleDeclarationStart
+      read FModuleDeclarationStart;
   end;
 
 implementation
@@ -6696,6 +6719,8 @@ begin
   EnterNesting;
   FSubStatement := FSubStatementNext;
   FSubStatementNext := False;
+  FTopLevelStatement := FTopLevelStatementNext;
+  FTopLevelStatementNext := False;
   Result := UnguardedStatement;
   if not FEarlyErrorsChecked then
     ValidateScopedStatementBindings(Result, FFileName, GetSourceLinesLazily);
@@ -6710,6 +6735,32 @@ var
   Line, Column: Integer;
   TypeStart: Integer;
   DecoratorStart: TGocciaToken;
+  Decorators: TGocciaDecoratorList;
+  AtTopLevel: Boolean;
+  DeclarationToken: TGocciaToken;
+
+  // ES2026 §16.2: an ImportDeclaration or ExportDeclaration is a ModuleItem,
+  // so one inside a block, a function body or another statement is a
+  // SyntaxError in either goal. A type-only one, which the parse erases, stays
+  // accepted there (types as comments). AStatement is what the declaration
+  // parsed to, AToken its `import` or `export`.
+  procedure RefuseNestedModuleDeclaration(const AStatement: TGocciaStatement;
+    const AToken: TGocciaToken);
+  var
+    What: string;
+  begin
+    if AtTopLevel or (AStatement is TGocciaEmptyStatement) then
+      Exit;
+    if AToken.TokenType = gttImport then
+      What := 'An import'
+    else
+      What := 'An export';
+    raise TGocciaSyntaxError.Create(
+      What + ' declaration may only appear at the top level of a module',
+      AToken.Line, AToken.Column, FFileName, FSourceLines,
+      'Move it to the top level of the file; import() loads a module anywhere');
+  end;
+
   function FindMatchingToken(const AStart: Integer; const AOpen,
     AClose: TGocciaTokenType): Integer;
   var
@@ -6793,6 +6844,7 @@ var
     end;
   end;
 begin
+  AtTopLevel := FTopLevelStatement;
   { a block first: no other statement starts with "{", and the checks below cost a token lookup each }
   if Match(gttLeftBrace) then
     Exit(BlockStatement);
@@ -6841,7 +6893,17 @@ begin
   else if Check(gttAt) then
   begin
     DecoratorStart := Peek;
-    Result := DecoratedClassDeclaration(ParseDecorators, DecoratorStart);
+    Decorators := ParseDecorators;
+    // proposal-decorators: `DecoratorList? export Declaration` and
+    // `DecoratorList? export default ClassDeclaration` (ExportDeclaration)
+    if Match(gttExport) then
+    begin
+      DeclarationToken := Previous;
+      Result := ExportDeclaration(Decorators, DecoratorStart);
+      RefuseNestedModuleDeclaration(Result, DeclarationToken);
+    end
+    else
+      Result := DecoratedClassDeclaration(Decorators, DecoratorStart);
   end
   else if Match(gttClass) then
     Result := ClassDeclaration
@@ -6859,9 +6921,17 @@ begin
   else if Check(gttImport) and CheckNext(gttLeftParen) then
     Result := ExpressionStatement
   else if Match(gttImport) then
-    Result := ImportDeclaration
+  begin
+    DeclarationToken := Previous;
+    Result := ImportDeclaration;
+    RefuseNestedModuleDeclaration(Result, DeclarationToken);
+  end
   else if Match(gttExport) then
-    Result := ExportDeclaration
+  begin
+    DeclarationToken := Previous;
+    Result := ExportDeclaration(nil, nil);
+    RefuseNestedModuleDeclaration(Result, DeclarationToken);
+  end
   else if Match(gttIf) then
     Result := IfStatement
   else if Match(gttFor) then
@@ -8163,6 +8233,20 @@ begin
     Exit;
   end;
 
+  // ES2026 B.3.5: `for (var x = init in obj)` is a for-in statement, which
+  // ParseTraditionalForBody reads, so it takes the for-in, var and
+  // non-strict flags and not --compat-traditional-for-loop. Without warning
+  // recovery a `for (var x = init` head that is not that form is a
+  // SyntaxError either way, so the committed parse decides; with it, the
+  // probe decides, so a for(;;) loop is still skipped with a warning
+  if not IsAwait and FForInLoopsEnabled and FVarDeclarationsEnabled and
+     EffectiveNonStrictModeEnabled and
+     LooksLikeForInInitializerHead(FWarningUnsupportedFeatures) then
+  begin
+    Result := ParseTraditionalForBody(Line, Column, True);
+    Exit;
+  end;
+
   AddUnsupportedFeatureWarning('Traditional ''for(;;)'' loops are not supported by default in GocciaScript',
     'Use for...of/array methods, or enable --compat-traditional-for-loop',
     Line, Column);
@@ -8319,8 +8403,126 @@ begin
   end;
 end;
 
+// ES2026 B.3.5 Initializers in ForIn Statement Heads: from the head's '(',
+// `var`, one binding identifier and `=`. With AScanInitializer (warning
+// recovery only) also an initializer (Initializer[~In]) whose
+// AssignmentExpression ends at `in`: a depth-0 `in` in a conditional's
+// consequent (`a ? b in c : d`, [+In]) or after `.` (a member name) is not
+// that `in`, and a depth-0 `,`, `;` or `)` ends the scan. The scan is a
+// token-level guess at each `/`: one after a `)` closing an `if` condition or
+// after `await` is read as division, and a lexer error means "not this head",
+// so such a head is skipped with the traditional loop's warning.
+function TGocciaParser.LooksLikeForInInitializerHead(
+  const AScanInitializer: Boolean): Boolean;
+var
+  SavedCurrent: Integer;
+  SavedLexer: TGocciaLexerCheckpoint;
+  Depth, QuestionDepth: Integer;
+  CurrentType: TGocciaTokenType;
+  NeedsOperand, LexError: Boolean;
+begin
+  Result := False;
+  LexError := False;
+  SavedCurrent := FCurrent;
+  if Assigned(FLexer) then
+    SavedLexer := FLexer.CreateCheckpoint;
+
+  try
+    try
+      if not Check(gttLeftParen) then
+        Exit;
+      Advance;
+      if not Check(gttVar) then
+        Exit;
+      Advance;
+      // the binding names ConsumeVarBindingName takes, `let` in non-strict code
+      if not (IsIdentifierBindingToken(Peek.TokenType) or
+              (Check(gttLet) and EffectiveNonStrictModeEnabled)) then
+        Exit;
+      Advance;
+      if not Check(gttAssign) then
+        Exit;
+      if not AScanInitializer then
+        Exit(True);
+      Advance;
+      Depth := 0;
+      QuestionDepth := 0;
+      NeedsOperand := True;
+
+      while True do
+      begin
+        if NeedsOperand then
+          CurrentType := PeekWithLexicalGoal(glgInputElementRegExp).TokenType
+        else
+          CurrentType := PeekWithLexicalGoal(glgInputElementDiv).TokenType;
+        if CurrentType = gttEOF then
+          Exit;
+        if Depth = 0 then
+          case CurrentType of
+            gttIn:
+              if (QuestionDepth = 0) and
+                 not (Previous.TokenType in [gttDot, gttOptionalChaining]) then
+                Exit(not CheckEscapedIdentifierKeyword(KEYWORD_IN));
+            gttComma, gttSemicolon, gttRightParen:
+              Exit;
+            gttQuestion:
+              Inc(QuestionDepth);
+            gttColon:
+              begin
+                if QuestionDepth = 0 then
+                  Exit;
+                Dec(QuestionDepth);
+              end;
+          end;
+
+        if CurrentType in [gttTemplateHead, gttTemplate] then
+        begin
+          SkipTemplateLiteral;
+          NeedsOperand := False;
+          Continue;
+        end;
+
+        case CurrentType of
+          gttLeftParen, gttLeftBracket, gttLeftBrace:
+            begin
+              Inc(Depth);
+              NeedsOperand := True;
+            end;
+          gttRightParen, gttRightBracket, gttRightBrace:
+            begin
+              Dec(Depth);
+              NeedsOperand := False;
+            end;
+        else
+          // a keyword after `.` is a member name, a complete operand; an
+          // expression or a statement starts after return, throw, case, `;`,
+          // else and do, so a `/` there begins a regular expression
+          if Previous.TokenType in [gttDot, gttOptionalChaining] then
+            NeedsOperand := False
+          else
+            NeedsOperand := TokenRequiresFollowingOperand(CurrentType) or
+              (CurrentType in [gttReturn, gttThrow, gttCase, gttSemicolon,
+                gttElse, gttDo]);
+        end;
+        Advance;
+      end;
+    except
+      on E: TGocciaLexerError do
+      begin
+        LexError := True;
+        Result := False;
+      end;
+    end;
+  finally
+    FCurrent := SavedCurrent;
+    if Assigned(FLexer) and
+       (LexError or FLexer.HasGoalSensitiveTokenSince(SavedLexer.TokenCount)) then
+      FLexer.RestoreCheckpoint(SavedLexer);
+  end;
+end;
+
 function TGocciaParser.ParseTraditionalForBody(
-  const ALine, AColumn: Integer): TGocciaStatement;
+  const ALine, AColumn: Integer; const AForInOnly: Boolean): TGocciaStatement;
 var
   InitStmt: TGocciaStatement;
   InExpr: TGocciaExpression;
@@ -8333,11 +8535,13 @@ var
   DeclLine, DeclColumn: Integer;
   I, J: Integer;
   BindingNames, VariableBindingNames: TUnicodeStringList;
+  HeadStart: Integer;
 begin
   InitStmt := nil;
   CondExpr := nil;
   UpdateExpr := nil;
 
+  HeadStart := FCurrent;
   Consume(gttLeftParen, 'Expected ''('' after ''for''',
     SSuggestOpenParenExpression);
 
@@ -8458,6 +8662,27 @@ begin
         BodyStmt, SourceSpanAtPosition(ALine, AColumn));
       TGocciaForInStatement(Result).IsVar := True;
       Exit;
+    end;
+
+    // LooksLikeForInInitializerHead sent a head here that is not that form: a
+    // traditional for loop stays behind --compat-traditional-for-loop. Under
+    // warning recovery it is skipped with its warning from the head's '(', as
+    // ForStatement skips one; the tokens read so far keep their goals
+    if AForInOnly then
+    begin
+      AddUnsupportedFeatureWarning(
+        'Traditional ''for(;;)'' loops are not supported by default in GocciaScript',
+        'Use for...of/array methods, or enable --compat-traditional-for-loop',
+        ALine, AColumn);
+      for I := 0 to High(Variables) do
+      begin
+        Variables[I].Pattern.Free;
+        Variables[I].Initializer.Free;
+      end;
+      FCurrent := HeadStart;
+      SkipBalancedParens;
+      SkipStatementOrBlock;
+      Exit(TGocciaEmptyStatement.Create(SourceSpanAtPosition(ALine, AColumn)));
     end;
 
     Consume(gttSemicolon, 'Expected '';'' after for-init declaration',
@@ -9499,9 +9724,14 @@ begin
   TGocciaImportDeclaration(Result).DuplicateBinding := DuplicateBinding;
 end;
 
-function TGocciaParser.ExportDeclaration: TGocciaStatement;
+{ ALeadingDecorators are the decorators before `export` (ALeadingStart is the
+  first of them), or nil. }
+function TGocciaParser.ExportDeclaration(
+  const ALeadingDecorators: TGocciaDecoratorList;
+  const ALeadingStart: TGocciaToken): TGocciaStatement;
 var
   AbstractStart: TGocciaToken;
+  DecoratorStart: TGocciaToken;
   ErasedFirstToken: Integer;
   ExportsTable: TStringStringMap;
   LocalName, ExportedName, ModulePath, NamespaceName, AttributeType: string;
@@ -9625,6 +9855,40 @@ begin
   Line := Previous.Line;
   Column := Previous.Column;
 
+  // proposal-decorators ExportDeclaration early errors: decorators before
+  // `export` decorate the class after it, and a class cannot have decorators
+  // both before and after `export` (or `export default`).
+  if Assigned(ALeadingStart) then
+  begin
+    Line := ALeadingStart.Line;
+    Column := ALeadingStart.Column;
+    if Match(gttDefault) then
+    begin
+      if Check(gttAt) then
+        RaiseDecoratorsBothSidesOfExport;
+      MatchAbstractClassModifier;
+      Consume(gttClass, 'Decorators before "export default" can only be applied to a class declaration',
+        SSuggestDecoratorsOnlyClasses);
+      DefaultValue := ClassExpression(ALeadingStart);
+      TGocciaClassExpression(DefaultValue).ClassDefinition.FDecorators :=
+        ALeadingDecorators;
+      DefaultLocalName :=
+        TGocciaClassExpression(DefaultValue).ClassDefinition.Name;
+      if DefaultLocalName = '' then
+        DefaultLocalName := GOCCIA_DEFAULT_EXPORT_BINDING;
+      Result := TGocciaExportDefaultDeclaration.Create(DefaultValue,
+        DefaultLocalName, True, SourceSpanAtPosition(Line, Column));
+      Exit;
+    end;
+    if Check(gttAt) then
+      RaiseDecoratorsBothSidesOfExport;
+    ClassDecl := TGocciaClassDeclaration(
+      DecoratedClassDeclaration(ALeadingDecorators, ALeadingStart));
+    Result := TGocciaExportClassDeclaration.Create(ClassDecl,
+      SourceSpanAtPosition(Line, Column));
+    Exit;
+  end;
+
   if CheckUnescapedIdentifierKeyword(KEYWORD_TYPE) then
   begin
     Advance;
@@ -9671,7 +9935,11 @@ begin
     Advance;
     MatchAbstractClassModifier;
     EnsureToken(FCurrent + 1, glgInputElementRegExp);
-    DirectDefaultDeclaration := Check(gttClass) or Check(gttFunction) or
+    // `@` is in the lookahead exclusion of `export default
+    // AssignmentExpression` (proposal-decorators): a decorated class after
+    // `export default` is a ClassDeclaration.
+    DirectDefaultDeclaration := Check(gttClass) or Check(gttAt) or
+      Check(gttFunction) or
       (Check(gttIdentifier) and (Peek.Lexeme = KEYWORD_ASYNC) and
       not Peek.ContainsEscape and (FCurrent + 1 < FTokens.Count) and
       (FTokens[FCurrent + 1].TokenType = gttFunction) and
@@ -9711,6 +9979,16 @@ begin
   begin
     InnerDecl := EnumDeclaration;
     Result := TGocciaExportEnumDeclaration.Create(TGocciaEnumDeclaration(InnerDecl), SourceSpanAtPosition(Line, Column));
+    Exit;
+  end;
+
+  if Check(gttAt) then
+  begin
+    DecoratorStart := Peek;
+    ClassDecl := TGocciaClassDeclaration(
+      DecoratedClassDeclaration(ParseDecorators, DecoratorStart));
+    Result := TGocciaExportClassDeclaration.Create(ClassDecl,
+      SourceSpanAtPosition(Line, Column));
     Exit;
   end;
 
@@ -10757,6 +11035,17 @@ begin
     ALine, AColumn, FFileName, FSourceLines, SSuggestImportMetaSyntax);
 end;
 
+{ proposal-decorators, ExportDeclaration early errors: a class with
+  decorators before `export` cannot have decorators after it too. Called with
+  the second list's `@` current. }
+procedure TGocciaParser.RaiseDecoratorsBothSidesOfExport;
+begin
+  raise TGocciaSyntaxError.Create(
+    'Decorators cannot appear both before and after "export"',
+    Peek.Line, Peek.Column, FFileName, FSourceLines,
+    SSuggestDecoratorsOneSideOfExport);
+end;
+
 procedure TGocciaParser.RaiseModuleWithStatementError(const ALine,
   AColumn: Integer);
 begin
@@ -10884,6 +11173,7 @@ begin
   FStrictModeSourceActive := FInheritedStrictMode;
   FHasTopLevelAwait := False;
   FModuleSyntaxDetected := False;
+  FModuleDeclarationStart := Default(TGocciaModuleDeclarationStart);
   FAmbiguousTopLevelAwait := False;
   FDeferredAwaitIdentifier := nil;
   FDeferredImportMetaLine := 0;
@@ -10897,11 +11187,38 @@ begin
     try
       while not IsAtEnd do
       begin
+        if not FModuleDeclarationStart.Found and IsModuleDeclarationStart then
+        begin
+          FModuleDeclarationStart.Found := True;
+          FModuleDeclarationStart.IsImport := Check(gttImport);
+          FModuleDeclarationStart.Line := Peek.Line;
+          FModuleDeclarationStart.Column := Peek.Column;
+          FModuleDeclarationStart.StartOffset := Peek.Span.StartOffset;
+          FModuleDeclarationStart.EndOffset := Peek.Span.EndOffset;
+        end;
         if FDetectModuleGoal and not FModuleSyntaxDetected and
            IsModuleDeclarationStart then
           FModuleSyntaxDetected := True;
+        FTopLevelStatementNext := True;
         Stmt := Statement;
         Statements.Add(Stmt);
+        // `@dec export class C {}` starts with its decorators, which
+        // IsModuleDeclarationStart does not look past.
+        if not FModuleDeclarationStart.Found and
+           ((Stmt is TGocciaExportClassDeclaration) or
+            (Stmt is TGocciaExportDefaultDeclaration)) then
+        begin
+          FModuleDeclarationStart.Found := True;
+          FModuleDeclarationStart.IsImport := False;
+          FModuleDeclarationStart.Line := Stmt.Line;
+          FModuleDeclarationStart.Column := Stmt.Column;
+          FModuleDeclarationStart.StartOffset := Stmt.Span.StartOffset;
+          FModuleDeclarationStart.EndOffset := Stmt.Span.StartOffset + 1;
+        end;
+        if FDetectModuleGoal and not FModuleSyntaxDetected and
+           ((Stmt is TGocciaExportClassDeclaration) or
+            (Stmt is TGocciaExportDefaultDeclaration)) then
+          FModuleSyntaxDetected := True;
         if InDirectivePrologue then
         begin
           if StatementIsDirective(Stmt, IsUseStrict,

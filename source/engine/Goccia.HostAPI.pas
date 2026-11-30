@@ -426,13 +426,18 @@ function Host_URLParse(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var R, B: TGocciaURLRecord;
 begin
   Result := True;
-  if Argc >= 2 then
-  begin
-    B := ParseURL(U8(ArgStr(Args, Argc, 2)));
-    if not B.IsValid then begin Res := MkInt(-1); Exit; end;
-    R := ParseURLWithBase(U8(ArgStr(Args, Argc, 1)), B);
-  end
-  else R := ParseURL(U8(ArgStr(Args, Argc, 1)));
+  { a host's IDNA polls the run's limits (CheckNativeWork); a refusal leaves the engine's error pending }
+  try
+    if Argc >= 2 then
+    begin
+      B := ParseURL(U8(ArgStr(Args, Argc, 2)));
+      if not B.IsValid then begin Res := MkInt(-1); Exit; end;
+      R := ParseURLWithBase(U8(ArgStr(Args, Argc, 1)), B);
+    end
+    else R := ParseURL(U8(ArgStr(Args, Argc, 1)));
+  except
+    on ENativeWorkStopped do Exit(False);
+  end;
   if R.IsValid then Res := RecordValue(R) else Res := VNull;
 end;
 
@@ -574,13 +579,18 @@ begin
   Result := True;
 end;
 
+{ a byte array argument: a Uint8Array (or another view of one-byte elements) }
+function IsByteArray(const V: TValue): Boolean; inline;
+begin
+  Result := IsObject(V) and (ObjOf(V)^.OKind = okTypedArray) and (TAElemSize[TAKind(ObjOf(V))] = 1);
+end;
+
 { utf8Write(s, bytes, at): s in UTF-8 into the Uint8Array bytes from index at, whole characters while they fit
   (WHATWG Encoding's encodeInto); [the code units read, the bytes written] }
 function Host_Utf8Write(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var S: PStr; O: PObj; P: PWideChar; D: PByte; N, I, Units, K: Integer; Room, W, At: Int64; C: Cardinal;
 begin
-  if (Argc < 3) or not IsString(Args[1]) or not IsObject(Args[2]) or (ObjOf(Args[2])^.OKind <> okTypedArray) or
-     (TAElemSize[TAKind(ObjOf(Args[2]))] <> 1) or not IsNumber(Args[3]) then
+  if (Argc < 3) or not IsString(Args[1]) or not IsByteArray(Args[2]) or not IsNumber(Args[3]) then
     Exit(ThrowTypeError('utf8Write: the arguments are not a string, a byte array and an index'));
   S := StrOf(Args[1]);
   O := ObjOf(Args[2]);
@@ -629,6 +639,224 @@ begin
   PushAt(TempTop - 1, MkNumber(W));
   Res := RootAt(TempTop - 1);
   PopRoots(1);
+  Result := True;
+end;
+
+const
+  { the bytes a decode pass reads between two polls of the run's limits }
+  UTF8_DECODE_CHUNK = 4096;
+
+{ the K-th byte of the PL bytes at Prefix followed by those at Data. This helper and DecodePut take what they read as
+  arguments instead of being nested in the decoder: FPC 3.3.1 on aarch64 inlines a nested routine with the parent's
+  sp as its frame, while the parent's parameters past the eighth argument slot sit above its frame pointer, so an
+  inlined nested Put read Dest, DestCap and Units from other slots (an access violation on every decode) }
+function DecodeByteAt(Prefix: PByte; PL: Integer; Data: PByte; K: SizeInt): Byte; inline;
+begin
+  if K < PL then Result := Prefix[K] else Result := Data[K - PL];
+end;
+
+{ the code unit W written at Dest[Units] while Units is under DestCap (with Dest nil it is only counted) }
+procedure DecodePut(Dest: PWideChar; DestCap: SizeInt; var Units: SizeInt; W: Cardinal); inline;
+begin
+  if (Dest <> nil) and (Units < DestCap) then Dest[Units] := WideChar(W);
+  Inc(Units);
+end;
+
+{ WHATWG Encoding's UTF-8 decoder over the PL bytes at Prefix (those a streaming decode kept) followed by the N bytes
+  at Data, each maximal subpart of an ill-formed sequence one U+FFFD. With Dest nil it only counts the code units;
+  with Dest it writes no more than DestCap of them. A stream leaves an incomplete sequence at the end undecoded:
+  Consumed is where that sequence starts (PL + N when there is none). Bad: an ill-formed sequence was replaced; a
+  Fatal pass stops at the first. Every UTF8_DECODE_CHUNK bytes it polls the run's limits, and when it ends it polls
+  once more: with Charge (the counting pass) the bytes it read are charged to an instruction limit, one unit each
+  through the furthest one read, otherwise the polls only check the limits. False when a limit refused, with its
+  abort pending. }
+function Utf8DecodeInto(Prefix: PByte; PL: Integer; Data: PByte; N: SizeInt; Stream, Fatal, Charge: Boolean;
+  Dest: PWideChar; DestCap: SizeInt; out Units, Consumed: SizeInt; out Bad: Boolean): Boolean;
+var I, Total, NextPoll, Charged, Far: SizeInt; B, C, Lower, Upper: Byte; Need, J: Integer; CP: Cardinal;
+begin
+  Result := True;
+  Units := 0;
+  Bad := False;
+  Total := PL + N;
+  I := 0;
+  NextPoll := UTF8_DECODE_CHUNK;
+  Charged := 0;
+  Far := 0;
+  while I < Total do
+  begin
+    if I >= NextPoll then
+    begin
+      if Charge then Result := PollInstructionUnits(QWord(I - Charged)) else Result := PollInstructionUnits(0);
+      if not Result then Exit;
+      Charged := I;
+      Inc(NextPoll, UTF8_DECODE_CHUNK);
+    end;
+    B := DecodeByteAt(Prefix, PL, Data, I);
+    if B < $80 then
+    begin
+      DecodePut(Dest, DestCap, Units, B);
+      Inc(I);
+      Continue;
+    end;
+    Lower := $80;
+    Upper := $BF;
+    if (B >= $C2) and (B <= $DF) then
+    begin
+      Need := 1;
+      CP := B and $1F;
+    end
+    else if (B >= $E0) and (B <= $EF) then
+    begin
+      Need := 2;
+      CP := B and $F;
+      if B = $E0 then Lower := $A0;
+      if B = $ED then Upper := $9F;
+    end
+    else if (B >= $F0) and (B <= $F4) then
+    begin
+      Need := 3;
+      CP := B and 7;
+      if B = $F0 then Lower := $90;
+      if B = $F4 then Upper := $8F;
+    end
+    else
+    begin
+      DecodePut(Dest, DestCap, Units, $FFFD);
+      Bad := True;
+      Inc(I);
+      if Fatal then Break;
+      Continue;
+    end;
+    J := 1;
+    while J <= Need do
+    begin
+      if I + J >= Total then Break;
+      C := DecodeByteAt(Prefix, PL, Data, I + J);
+      { a byte read past the sequence's end is charged too: a kept suffix's, or the one that ended it }
+      if I + J >= Far then Far := I + J + 1;
+      if (C < Lower) or (C > Upper) then Break;
+      Lower := $80;
+      Upper := $BF;
+      CP := (CP shl 6) or (C and $3F);
+      Inc(J);
+    end;
+    if J > Need then
+    begin
+      if CP >= $10000 then
+      begin
+        DecodePut(Dest, DestCap, Units, $D800 + ((CP - $10000) shr 10));
+        DecodePut(Dest, DestCap, Units, $DC00 + ((CP - $10000) and $3FF));
+      end
+      else DecodePut(Dest, DestCap, Units, CP);
+      Inc(I, Need + 1);
+    end
+    else if (I + J >= Total) and Stream then Break
+    else
+    begin
+      DecodePut(Dest, DestCap, Units, $FFFD);
+      Bad := True;
+      Inc(I, J);
+      if Fatal then Break;
+    end;
+  end;
+  Consumed := I;
+  { the bytes read since the last poll, through the furthest one read (a decode shorter than a chunk is charged too) }
+  if Far < I then Far := I;
+  if Charge then Result := PollInstructionUnits(QWord(Far - Charged)) else Result := PollInstructionUnits(0);
+end;
+
+{ the N bytes at Data copied to Snap UTF8_DECODE_CHUNK at a time, each chunk charged to an instruction limit (one
+  unit a byte) before it is copied; the view in Args[2] is read again for each, since a poll can collect. False when
+  a limit refused, with its abort pending }
+function SnapshotSharedBytes(Args: PValue; Snap: PByte; N: SizeInt): Boolean;
+var Done, Len: SizeInt;
+begin
+  Done := 0;
+  while Done < N do
+  begin
+    Len := N - Done;
+    if Len > UTF8_DECODE_CHUNK then Len := UTF8_DECODE_CHUNK;
+    if not PollInstructionUnits(QWord(Len)) then Exit(False);
+    Move((TAData(ObjOf(Args[2])) + Done)^, (Snap + Done)^, Len);
+    Inc(Done, Len);
+  end;
+  Result := True;
+end;
+
+{ utf8Decode(kept, bytes, stream, fatal): the byte arrays kept (the at most three bytes of the incomplete sequence a
+  streaming decode left) and bytes, one after the other, decoded as TextDecoder decodes UTF-8;
+  [the text, the bytes of an incomplete sequence a stream ends in, as an array of numbers], or null when fatal and a
+  sequence is ill-formed. Counted first, then written into a string of that length: one allocation, charged before it
+  is made. Another thread can write a SharedArrayBuffer's bytes meanwhile, so those are decoded from a copy taken
+  here, charged and polled as it is made and checked against the memory limit first; the writing pass also writes
+  no more than the counting pass made room for. }
+function Host_Utf8Decode(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+var O: PObj; Kept, Rest: array[0..2] of Byte; PL, I, At, RestLen: Integer; N, Units, Written, Consumed: SizeInt;
+  Bad, Stream, Fatal, Shared: Boolean; S: PStr; Snap, Data: PByte;
+
+  function Fail: Boolean;
+  begin
+    if Snap <> nil then FreeMem(Snap);
+    Result := False;
+  end;
+
+begin
+  if (Argc < 4) or not IsByteArray(Args[1]) or not IsByteArray(Args[2]) then
+    Exit(ThrowTypeError('utf8Decode: the arguments are not two byte arrays and two flags'));
+  O := ObjOf(Args[1]);
+  if TAOutOfBounds(O) then PL := 0 else PL := TALength(O);
+  if PL > Length(Kept) then Exit(ThrowTypeError('utf8Decode: more than three kept bytes'));
+  for I := 0 to PL - 1 do Kept[I] := TAData(O)[I];
+  Stream := Args[3] = VTrue;
+  Fatal := Args[4] = VTrue;
+  O := ObjOf(Args[2]);
+  if TAOutOfBounds(O) then N := 0 else N := TALength(O);
+  Shared := (N > 0) and IsSharedBuffer(O^.Aux1);
+  Snap := nil;
+  if Shared then
+  begin
+    if not ReserveHeap(N) then Exit(False);
+    Snap := GetMem(N);
+    if not SnapshotSharedBytes(Args, Snap, N) then Exit(Fail);
+    Data := Snap;
+  end
+  else Data := TAData(ObjOf(Args[2]));
+  if not Utf8DecodeInto(@Kept[0], PL, Data, N, Stream, Fatal, True, nil, 0, Units, Consumed, Bad) then Exit(Fail);
+  if Bad and Fatal then
+  begin
+    Fail;
+    Res := VNull;
+    Exit(True);
+  end;
+  if Units > MAX_STRING_LENGTH then
+  begin
+    Fail;
+    Exit(ThrowError('RangeError', 'Invalid string length'));
+  end;
+  if not ReserveHeap(StringBytes(Units)) then Exit(Fail);
+  S := NewString(Units);
+  PushRoot(MkPtr(S));
+  { the allocation may have moved the view's cell: its bytes are found again (a copy stays where it is) }
+  if not Shared then Data := TAData(ObjOf(Args[2]));
+  if (Units > 0) and not Utf8DecodeInto(@Kept[0], PL, Data, N, Stream, False, False, StrChars(S), Units, Written,
+    Consumed, Bad) then
+  begin
+    PopRoots(1);
+    Exit(Fail);
+  end;
+  { the incomplete sequence's bytes, read before the result's allocations can move the view }
+  RestLen := PL + N - Consumed;
+  for I := 0 to RestLen - 1 do Rest[I] := DecodeByteAt(@Kept[0], PL, Data, Consumed + I);
+  if Snap <> nil then FreeMem(Snap);
+  PushRoot(MkPtr(NewArray(0, 2)));
+  PushRoot(MkPtr(NewArray(0, RestLen)));
+  { TempTop read once: each threadvar read in a statement of its own }
+  At := TempTop - 1;
+  for I := 0 to RestLen - 1 do PushAt(At, MkNumber(Rest[I]));
+  PushAt(At - 1, RootAt(At - 2));
+  PushAt(At - 1, RootAt(At));
+  Res := RootAt(At - 1);
+  PopRoots(3);
   Result := True;
 end;
 
@@ -1690,15 +1918,22 @@ const
   PROVIDER_DEADLINE_SLACK_MS = 100;
 
 { the tick a resolution's provider downloads may not wait past (TModuleResolver.RunDeadline), 0 for none. A download
-  blocks this thread, so the limit timer cannot end it: its own socket deadline does, and none starts after it }
+  runs on a worker this thread waits for, and this thread stops waiting at that tick, whatever the download is
+  waiting on, and starts none after it }
 function ProviderRunDeadline: QWord;
 begin
   Result := LimitDeadline;
   if Result <> 0 then Result := Result + PROVIDER_DEADLINE_SLACK_MS;
 end;
 
-{ a resolution that outlived the run's deadline (a provider download it ended): the run ends as its timeout ends it,
-  past every handler, instead of with the resolution's own error }
+{ the run's deadline passed or its host aborted it while it resolved (a provider download it ended) }
+function ResolveCutShort: Boolean;
+begin
+  Result := LimitDeadlinePassed or RunAbortRequested;
+end;
+
+{ a resolution that outlived the run's deadline or its abort (a provider download either ended): the run ends as its
+  timeout or the abort ends it, past every handler, instead of with the resolution's own error }
 function ResolveTimedOut: Integer;
 begin
   AbortInterrupted;
@@ -1776,8 +2011,9 @@ begin
       if Guard then Resolver.ProbeGuard := SavedGuard;
       Resolver.PreferBytecodeCompanions := SavedPrefer;
     end;
-    { checked before the result is used: a download can finish after the deadline that the timer has already fired }
-    if LimitDeadlinePassed then Exit(ResolveTimedOut);
+    { checked before the result is used: a download can finish after the deadline that the timer has already fired,
+      or after the run's abort }
+    if ResolveCutShort then Exit(ResolveTimedOut);
     { a .gbc companion (--prefer-bytecode) is held to its source's package policy: a CommonJS file's companion is
       refused as the file would be }
     if SameText(ExtractFileExt(UTF8Encode(Resolved)), '.gbc') and (Resolver.LastCompanionSourcePath <> '') then
@@ -1831,8 +2067,9 @@ begin
     on E: Exception do
     begin
       if IsEngineFault(E) then raise;
-      { a provider download the run's deadline cut short fails as the timeout, not as an error import() can catch }
-      if LimitDeadlinePassed then Exit(ResolveTimedOut);
+      { a provider download the run's deadline or its abort cut short fails as the timeout or the abort, not as an
+        error import() can catch }
+      if ResolveCutShort then Exit(ResolveTimedOut);
       Resolved := UTF8Decode(E.Message);
       if E is EModuleNotFound then ResolveCandidate := UTF8Decode(EModuleNotFound(E).ResolvedCandidatePath);
       Result := -1;
@@ -2176,14 +2413,31 @@ begin
     Res := StrFromUnicode(ResolveRelativeVirtualAddress(UnicodeString(Spec), Ref));
     Exit;
   end;
+  if IsVirtualKey(Ref) or (Ref = '') or (Ref[1] = '<') then RefPath := ''
+  { a sandbox's paths are its own, as HostResolveSpec has them }
+  else if SandboxActive then RefPath := UTF8Encode(Ref)
+  else RefPath := ExpandFileName(UTF8Encode(Ref));
+  { an import-map entry, a bare or a path key, that maps it to a provider package answers with the provider address:
+    resolving it would grant, download and audit a package the script only asked the name of
+    (docs/provider-imports.md). A registered relative address goes first, as HostResolveSpec has it: importing the
+    specifier loads that module, so its address is the answer below }
+  try
+    if not (IsRelativeSpecifier(Spec) and (Ref <> '') and (Ref[1] <> '<') and not IsVirtualKey(Ref) and
+       not SandboxActive and FindHostModuleKey(UnicodeString(ExpandFileName(IncludeTrailingPathDelimiter(
+       ExtractFileDir(ExpandFileName(UTF8Encode(Ref)))) + Spec)), Registered)) and
+       CurrentResolver.TryExternalAliasTarget(Spec, RefPath, Path) then
+    begin
+      Res := StrFromUnicode(UTF8Decode(Path));
+      Exit;
+    end;
+  except
+    on E: Exception do
+      if IsEngineFault(E) then raise;
+  end;
   { a bare specifier through the run's resolver (its aliases and import map); the file need not exist }
   if not IsRelativeSpecifier(Spec) and (Spec <> '') and (Spec[1] <> '/') and (Spec[1] <> '\') and
      not ((Length(Spec) >= 2) and (Spec[2] = ':')) then
   begin
-    if IsVirtualKey(Ref) or (Ref = '') or (Ref[1] = '<') then RefPath := ''
-    { a sandbox's paths are its own, as HostResolveSpec has them }
-    else if SandboxActive then RefPath := UTF8Encode(Ref)
-    else RefPath := ExpandFileName(UTF8Encode(Ref));
     try
       Path := CurrentResolver.Resolve(Spec, RefPath);
       if IsVirtualModuleURI(UnicodeString(Path)) then Res := StrFromUnicode(UnicodeString(Path))
@@ -2340,6 +2594,7 @@ begin
   DefineNative(RootAt(TempTop - 1), 'viewInfo', Host_ViewInfo, 1);
   DefineNative(RootAt(TempTop - 1), 'utf8Length', Host_Utf8Length, 1);
   DefineNative(RootAt(TempTop - 1), 'utf8Write', Host_Utf8Write, 3);
+  DefineNative(RootAt(TempTop - 1), 'utf8Decode', Host_Utf8Decode, 4);
   DefineNative(RootAt(TempTop - 1), 'isBytecode', Host_IsBytecode, 1);
   DefineNative(RootAt(TempTop - 1), 'hrNow', Host_HrNow, 0);
   DefineNative(RootAt(TempTop - 1), 'writeLine', Host_WriteLine, 1);
@@ -2674,8 +2929,13 @@ begin
     LimitsDropTimer;
     ClearTimeoutAbort;
     Pending := VUndefined;
-    { the requests the body started are not waited for after it: their promises stay pending }
-    FetchCancelFrom(Mark);
+    { the requests the body started are not waited for after it: their promises stay pending. An abandoned event the
+      sink could not record ends the run, as any failed audit does }
+    if not FetchCancelFrom(Mark) then
+    begin
+      PopRoots(1);
+      Exit(False);
+    end;
     if (Work <> nil) and (Work = EmbedderWork) then Work.DiscardFrom(HostMark);
     Status := 'timeout';
   end
@@ -2953,7 +3213,7 @@ begin
 end;
 
 function RunEventLoopIn(Intervals: Boolean): Boolean;
-var R: TValue; A: array[0..1] of TValue; Due, Cap: QWord; HostPending, TimersIdle: Boolean; IdleCounter: Int64;
+var R: TValue; A: array[0..2] of TValue; Due, Cap: QWord; HostPending, TimersIdle: Boolean; IdleCounter: Int64;
 begin
   { set once the timers had nothing runnable while host work waits, with the instruction counter then: under an
     instruction limit, idle turns do not run the timers' bytecode again until some guest code (a job, a getter a pump
@@ -3029,7 +3289,10 @@ begin
       { real outstanding host work comes before virtual time, as an in-flight fetch does (ADR 0113): while it waits,
         only a timer already due runs }
       A[1] := MkBool(HostPending);
-      if not CallValue(FireNextV, VUndefined, @A[0], 2, R) then Exit(False);
+      { a test runner keeps a callback's exception for the unit that scheduled it, as it does a queued callback's;
+        otherwise it ends the loop as an uncaught error and fails the run }
+      A[2] := MkBool(JobErrorsToHost);
+      if not CallValue(FireNextV, VUndefined, @A[0], 3, R) then Exit(False);
       if R = VTrue then Continue;
       { only intervals or fake timers wait: nothing changes for them until guest code runs }
       TimersIdle := HostPending and InstrCounted;

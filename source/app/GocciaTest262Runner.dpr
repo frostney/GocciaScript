@@ -3,20 +3,26 @@ program GocciaTest262Runner;
 {$I Goccia.inc}
 
 { GocciaTest262Runner: the command line, discovery, sharding, grading contract 4 and JSON
-  report, with each run on the engine's test262 host (Goccia.Test262): in a forked process on Unix, elsewhere on a
-  thread of its own. }
+  report, with each run on the engine's test262 host (Goccia.Test262) in a worker process of its own: forked on POSIX
+  (--isolation=fork, the default there), or this program started again with --worker for that one run
+  (--isolation=process, the only one on Windows). Either way a crash ends only its run's process, which the
+  coordinator grades the same way. }
 
 uses
   {$IFDEF UNIX}cthreads, BaseUnix,{$ENDIF}
+  {$IFDEF MSWINDOWS}Windows,{$ENDIF}
   Classes,
   Generics.Collections,
   Generics.Defaults,
   Math,
+  Process,
   StrUtils,
   SysUtils,
 
+  ChildProcess,
   CLI.Options,
   CLI.Units,
+  ConsoleStreams,
   FileUtils,
   GlobBraces,
   StandardInput,
@@ -79,6 +85,12 @@ type
     strict, so a module test's one run is a strict run. }
   TTest262RunMode = (trmNonStrict, trmStrict);
   TTest262RunModes = set of TTest262RunMode;
+  { how each run gets a process of its own: forked from the coordinator (POSIX only), or a new process of this
+    program in --worker mode }
+  TTest262Isolation = (tiFork, tiProcess);
+  { how a worker process ended, as its coordinator saw it: by exiting (with a status), by a signal (POSIX), or in
+    a way it could not tell }
+  TTest262WorkerEnd = (tweExited, tweSignaled, tweUnknown);
 
   TTest262Counts = record
     Run: Integer;
@@ -146,23 +158,15 @@ type
     HostEvalModule: Boolean;
     { --source-type was given: otherwise the goal is the source's (ADR 0140), as GocciaRunner settles it }
     HostEvalSourceTypeSet: Boolean;
+    Isolation: TTest262Isolation;
+    { --worker: run the one case --case and --case-mode name and write its result to --result, as the coordinator
+      started this process to (--isolation=process) }
+    Worker: Boolean;
+    WorkerCasePath: string;
+    WorkerMode: TTest262RunMode;
+    WorkerModeSet: Boolean;
+    WorkerResultPath: string;
   end;
-
-  TTest262App = class;
-
-  {$IFNDEF UNIX}
-  { a run without fork: each case on a thread of its own (a thread's engine state is made once), as
-    GocciaTestRunner runs each file }
-  TTest262Worker = class(TThread)
-  private
-    FApp: TTest262App;
-    FIndex: Integer;
-  protected
-    procedure Execute; override;
-  public
-    constructor Create(AApp: TTest262App; AIndex: Integer);
-  end;
-  {$ENDIF}
 
   TTest262App = class
   private
@@ -191,6 +195,18 @@ type
       const AMode: TTest262RunMode): string;
     procedure ExecuteOne(const ACase: TTest262Case;
       out AResult: TTest262Result);
+    function RunInWorker(const ACase: TTest262Case;
+      const AResultPath: string): Integer;
+    function RunWorker: Integer;
+    procedure RecordWorkerEnd(const AIndex: Integer;
+      const AResultPath: string; const ATimedOut: Boolean;
+      const AEnd: TTest262WorkerEnd; const AStatus: Int64);
+    procedure ReportProgress(const ACompleted: Integer);
+    function WorkerResultPath(const ASlot: Integer): string;
+    {$IFDEF UNIX}
+    procedure ExecuteInForks;
+    {$ENDIF}
+    procedure ExecuteInProcesses;
     procedure ExecuteAll;
     procedure PrintSummary;
     procedure WriteReport;
@@ -449,6 +465,11 @@ begin
   FOptions.ShardIndex := -1;
   FOptions.ShardCount := 0;
   FOptions.HostEvalModule := False;
+  {$IFDEF UNIX}
+  FOptions.Isolation := tiFork;
+  {$ELSE}
+  FOptions.Isolation := tiProcess;
+  {$ENDIF}
   FCases := TObjectList<TTest262Case>.Create(True);
   FSelectedPaths := TStringList.Create;
 end;
@@ -473,8 +494,11 @@ begin
   WriteLn('  --filter=GLOB                Test ID glob: * within a directory, ** across them,');
   WriteLn('                               ? one character, {a,b} either; repeat to add more');
   WriteLn('  --max-tests=N                Cap before sharding (0 = unlimited)');
-  WriteLn('  --jobs=N                     Concurrent native workers (default: 4)');
-  WriteLn('  --timeout=DURATION           Per-test cooperative timeout: 500ms, 20s, 2m, or plain milliseconds');
+  WriteLn('  --jobs=N                     Concurrent worker processes (default: 4)');
+  WriteLn('  --isolation=MODE             fork (POSIX only, its default) or process: how each run');
+  WriteLn('                               gets a worker process of its own (Windows: process)');
+  WriteLn('  --timeout=DURATION           Per-test timeout, after which the worker is killed:');
+  WriteLn('                               500ms, 20s, 2m, or plain milliseconds');
   WriteLn('  --max-memory=BYTES           Per-test GC heap ceiling: 512MiB, 1GiB, or plain bytes');
   WriteLn('  --shard-index=N              Zero-based shard index');
   WriteLn('  --shard-count=N              Total shard count');
@@ -488,9 +512,9 @@ end;
 procedure TTest262App.ParseArguments;
 const
   TEST262_PROGRAM_NAME = 'GocciaTest262Runner';
-  TEST262_BOOLEAN_FLAGS: array[0..6] of string = ('--help', '--verbose',
+  TEST262_BOOLEAN_FLAGS: array[0..7] of string = ('--help', '--verbose',
     '--eval-host', '--deterministic', '--warning-unsupported-features',
-    '--unsafe-function-constructor', '--unsafe-shadowrealm');
+    '--unsafe-function-constructor', '--unsafe-shadowrealm', '--worker');
 var
   Argument: string;
   I: Integer;
@@ -580,6 +604,42 @@ begin
       FOptions.Verbose := True
     else if Argument = '--eval-host' then
       FOptions.HostEval := True
+    else if Argument = '--worker' then
+      FOptions.Worker := True
+    else if (Argument = '--case') or StartsStr('--case=', Argument) then
+      FOptions.WorkerCasePath := ExpandFileName(ArgumentValue('--case'))
+    else if (Argument = '--case-mode') or
+        StartsStr('--case-mode=', Argument) then
+    begin
+      Value := ArgumentValue('--case-mode');
+      if Value = RunModeName(trmNonStrict) then
+        FOptions.WorkerMode := trmNonStrict
+      else if Value = RunModeName(trmStrict) then
+        FOptions.WorkerMode := trmStrict
+      else
+        raise TParseError.Create('--case-mode requires non-strict or strict');
+      FOptions.WorkerModeSet := True;
+    end
+    else if (Argument = '--result') or StartsStr('--result=', Argument) then
+      FOptions.WorkerResultPath := ExpandFileName(ArgumentValue('--result'))
+    else if (Argument = '--isolation') or
+        StartsStr('--isolation=', Argument) then
+    begin
+      Value := ArgumentValue('--isolation');
+      if Value = 'process' then
+        FOptions.Isolation := tiProcess
+      else if Value = 'fork' then
+      begin
+        {$IFDEF UNIX}
+        FOptions.Isolation := tiFork;
+        {$ELSE}
+        raise TParseError.Create('--isolation=fork needs POSIX fork; ' +
+          'this platform runs each case with --isolation=process');
+        {$ENDIF}
+      end
+      else
+        raise TParseError.Create('--isolation requires fork or process');
+    end
     else if Argument = '--deterministic' then
       FOptions.HostEvalDeterministic := True
     else if Argument = '--warning-unsupported-features' then
@@ -594,13 +654,15 @@ begin
         StartsStr('--source-type=', Argument) then
     begin
       Value := ArgumentValue('--source-type');
+      FOptions.HostEvalSourceTypeSet := True;
       if Value = 'script' then
         FOptions.HostEvalModule := False
       else if Value = 'module' then
         FOptions.HostEvalModule := True
+      else if Value = 'detect' then
+        FOptions.HostEvalSourceTypeSet := False
       else
-        raise TParseError.Create('--source-type requires script or module');
-      FOptions.HostEvalSourceTypeSet := True;
+        raise TParseError.Create('--source-type requires script, module or detect');
     end
     else if (Argument = '--suite-dir') or
         StartsStr('--suite-dir=', Argument) then
@@ -683,6 +745,14 @@ begin
 
   if (FOptions.SuiteDir = '') and not FOptions.HostEval then
     raise TCLIUsageError.Create('--suite-dir is required');
+  if FOptions.Worker and ((FOptions.WorkerCasePath = '') or
+     not FOptions.WorkerModeSet or (FOptions.WorkerResultPath = '')) then
+    raise TCLIUsageError.Create(
+      '--worker requires --case, --case-mode and --result');
+  if not FOptions.Worker and ((FOptions.WorkerCasePath <> '') or
+     FOptions.WorkerModeSet or (FOptions.WorkerResultPath <> '')) then
+    raise TCLIUsageError.Create(
+      '--case, --case-mode and --result are only for --worker');
   if not FOptions.HostEval and
      not DirectoryExists(IncludeTrailingPathDelimiter(FOptions.SuiteDir) +
       'test') then
@@ -1205,7 +1275,7 @@ begin
   AStatus := toPass;
 end;
 
-{ One run, in the forked process ExecuteAll made for it: the engine, its test262 host and the harness, then the
+{ One run, in the worker process ExecuteAll made for it: the engine, its test262 host and the harness, then the
   test. The process ends after it, so nothing here is torn down. }
 procedure TTest262App.ExecuteOne(const ACase: TTest262Case;
   out AResult: TTest262Result);
@@ -1220,10 +1290,8 @@ var
   SourceText: string;
   StartNanoseconds: Int64;
   StrictMode: Boolean;
-  {$IFNDEF UNIX}TimedOut, EngineMade: Boolean;{$ENDIF}
 begin
   AResult := Default(TTest262Result);
-  {$IFNDEF UNIX}EngineMade := False;{$ENDIF}
   AResult.Id := ACase.Id;
   AResult.Mode := ACase.Mode;
   StartNanoseconds := GetNanoseconds;
@@ -1253,31 +1321,16 @@ begin
       StrictMode := (ACase.Mode = trmStrict) and not Metadata.HasFlag('module');
       HeapCeiling := FOptions.MaxMemoryBytes;
       InitTest262Engine(Metadata.HasFlag('CanBlockIsFalse'));
-      {$IFNDEF UNIX}EngineMade := True;{$ENDIF}
       if FOptions.ProfileDir <> '' then
       begin
         ProfilePath := ProfilePathForTest(ACase.Id, ACase.Mode);
         ForceHostDirectories(ExtractFileDir(ProfilePath));
         ConfigureProfiler;
       end;
-      {$IFNDEF UNIX}
-      { no fork: the run shares the process, so its deadline is the engine's own (LimitsArm), not a kill }
-      LimitsArm(FOptions.TimeoutMs, 0);
-      {$ENDIF}
       Outcome := RunTest262Case(Harness, ACase.Path, StrictMode,
         Metadata.HasFlag('module'));
       if FOptions.ProfileDir <> '' then
         ProfileStop;
-      {$IFNDEF UNIX}
-      TimedOut := LimitAbortKind = 1;
-      if TimedOut then
-      begin
-        AResult.Status := toTimeout;
-        AResult.Message := Format('TIMEOUT after %dms', [FOptions.TimeoutMs]);
-        AResult.Diagnostic := AResult.Message;
-      end
-      else
-      {$ENDIF}
       ClassifyResult(Kind, Metadata.NegativeType, Outcome,
         string(Test262PrintText), AResult.Status, AResult.Message,
         AResult.Diagnostic);
@@ -1291,8 +1344,6 @@ begin
       end;
     end;
   finally
-    { no fork: the next case on this thread makes its own engine }
-    {$IFNDEF UNIX}if EngineMade then DoneTest262Engine;{$ENDIF}
     if (ProfilePath <> '') and Assigned(TGocciaProfiler.Instance) then
     begin
       try
@@ -1318,114 +1369,141 @@ begin
   end;
 end;
 
-{$IFNDEF UNIX}
-const
-  { the native stack of a worker: as GocciaTestRunner's file threads (deep recursion tests) }
-  T262_THREAD_STACK = 64 * 1024 * 1024;
-
-constructor TTest262Worker.Create(AApp: TTest262App; AIndex: Integer);
+{ One run in a worker process: graded, and its result written for the coordinator. 0, or 2 when the result could not
+  be written, which the coordinator records as a wrapper-infrastructure result. }
+function TTest262App.RunInWorker(const ACase: TTest262Case;
+  const AResultPath: string): Integer;
+var
+  RunResult: TTest262Result;
 begin
-  FApp := AApp;
-  FIndex := AIndex;
-  inherited Create(True, T262_THREAD_STACK);
+  try
+    ExecuteOne(ACase, RunResult);
+    WriteWorkerResult(AResultPath, RunResult);
+    Result := 0;
+  except
+    { fault-guard: the worker's status 2 is recorded as a wrapper-infrastructure result, which CI gates at zero
+      (docs/test262.md) }
+    Result := 2;
+  end;
 end;
 
+{ --worker: the one run the coordinator started this process for (--isolation=process). Its standard streams are
+  the null device, as a forked worker's are. It ends at once after writing its result, as a forked worker does,
+  running no unit finalization on the state the run left. }
+function TTest262App.RunWorker: Integer;
 var
-  { held by a run of a test that starts agents: their reports share one process-wide queue (Goccia.Agent) }
-  AgentRunLock: TRTLCriticalSection;
-
-procedure TTest262Worker.Execute;
-var
-  UsesAgents: Boolean;
+  WorkerCase: TTest262Case;
 begin
-  { a fault anywhere in the thread's body, its teardown included, stops the process: escaping Execute it would
-    end the thread silently in FatalException (ADR 0201) }
+  {$IFDEF MSWINDOWS}
+  { a crash ends this process at once, with no error dialog to wait out the coordinator's timeout }
+  SetErrorMode(SEM_FAILCRITICALERRORS or SEM_NOGPFAULTERRORBOX or
+    SEM_NOOPENFILEERRORBOX);
+  {$ENDIF}
+  WorkerCase := TTest262Case.Create;
   try
-    try
+    WorkerCase.Path := FOptions.WorkerCasePath;
+    WorkerCase.Id := NormalizeId(WorkerCase.Path);
+    WorkerCase.Mode := FOptions.WorkerMode;
+    Result := RunInWorker(WorkerCase, FOptions.WorkerResultPath);
+  finally
+    WorkerCase.Free;
+  end;
+  TerminateProcessNow(Result);
+end;
+
+{ APath as a started worker's argument. It ends in no separator, because Windows reads '\"' at the end of a quoted
+  argument as an escaped quote; a root keeps naming itself as '/.' or 'C:\.', where stripped it would name the working
+  directory ('') or that drive's ('C:'). }
+function WorkerPathArgument(const APath: string): string;
+begin
+  if IsHostRootPath(APath) then
+    Result := IncludeTrailingPathDelimiter(APath) + '.'
+  else
+    Result := ExcludeTrailingHostPathDelimiter(APath);
+end;
+
+{ The result file of the worker in ASlot }
+function TTest262App.WorkerResultPath(const ASlot: Integer): string;
+begin
+  Result := IncludeTrailingPathDelimiter(GetTempDir(False)) +
+    Format('goccia-test262-%d-%d.result', [GetProcessID, ASlot]);
+end;
+
+{ Grades the run AIndex from how its worker process ended, the same way for a forked worker and a started one: its
+  result file when it exited with 0, TIMEOUT when the coordinator killed it at the deadline, and otherwise a
+  wrapper-infrastructure result naming how it ended. AStatus is the exit status (tweExited) or the signal
+  (tweSignaled). }
+procedure TTest262App.RecordWorkerEnd(const AIndex: Integer;
+  const AResultPath: string; const ATimedOut: Boolean;
+  const AEnd: TTest262WorkerEnd; const AStatus: Int64);
+var
+  WorkerMessage: string;
+begin
+  WorkerMessage := '';
+  if ATimedOut then
+  begin
+    FResults[AIndex].Id := FCases[AIndex].Id;
+    FResults[AIndex].Status := toTimeout;
+    WorkerMessage := Format('TIMEOUT after %dms', [FOptions.TimeoutMs]);
+  end
+  else if AEnd = tweExited then
+  begin
+    if (AStatus = 0) and FileExists(AResultPath) then
       try
-        UsesAgents := Pos('$262.agent', ReadUTF8FileText(FApp.FCases[FIndex].Path)) > 0;
+        ReadWorkerResult(AResultPath, FResults[AIndex]);
       except
         on E: Exception do
         begin
-          { a case thread: re-raised, the fault would end the thread silently }
           if IsEngineFault(E) then
-            AbortOnEngineFault(FApp.FCases[FIndex].Path, E);
-          UsesAgents := False;
+            raise;
+          WorkerMessage := 'Invalid worker result: ' + E.Message;
         end;
-      end;
-      if UsesAgents then
-        EnterCriticalSection(AgentRunLock);
-      try
-        FApp.ExecuteOne(FApp.FCases[FIndex], FApp.FResults[FIndex]);
-      finally
-        if UsesAgents then
-          LeaveCriticalSection(AgentRunLock);
-      end;
-      FApp.FResults[FIndex].Mode := FApp.FCases[FIndex].Mode;
-    finally
-      { this thread's engine state: FPC does not finalize managed threadvars }
-      RunThreadvarCleanupsOrAbort(FApp.FCases[FIndex].Path);
-    end;
-  except
-    on E: Exception do
-    begin
-      if IsEngineFault(E) then
-        AbortOnEngineFault(FApp.FCases[FIndex].Path, E);
-      raise;
-    end;
+      end
+    { a Windows exception code (an NTSTATUS such as 0xC0000005): POSIX statuses stop at 255 }
+    else if AStatus > 255 then
+      WorkerMessage := Format(
+        'Test262 worker exited with status %d (0x%.8X)', [AStatus, AStatus])
+    else
+      WorkerMessage := Format(
+        'Test262 worker exited with status %d', [AStatus]);
+  end
+  else if AEnd = tweSignaled then
+    WorkerMessage := Format('Test262 worker terminated by signal %d',
+      [AStatus])
+  else
+    WorkerMessage := 'Test262 worker terminated unexpectedly';
+  if WorkerMessage <> '' then
+  begin
+    FResults[AIndex].Id := FCases[AIndex].Id;
+    if not ATimedOut then
+      FResults[AIndex].Status := toWrapperInfra;
+    FResults[AIndex].Message := WorkerMessage;
+    FResults[AIndex].Diagnostic := WorkerMessage;
   end;
+  { The case owns its ID and mode: the worker result file does not carry the mode, and a started worker derives
+    the ID from the paths on its command line. }
+  FResults[AIndex].Id := FCases[AIndex].Id;
+  FResults[AIndex].Mode := FCases[AIndex].Mode;
+  DeleteFile(AResultPath);
 end;
 
-{ no fork: up to Jobs cases at a time, each on its own thread, each run bounded by its engine's deadline }
-procedure TTest262App.ExecuteAll;
-var
-  Workers: array of TTest262Worker;
-  Next, Oldest, Done: Integer;
-  StartNanoseconds: Int64;
-
-  procedure Finish(I: Integer);
-  begin
-    Workers[I].WaitFor;
-    FreeAndNil(Workers[I]);
-    Inc(Done);
-    if FOptions.Verbose or (Done = FCases.Count) or ((Done mod 1024) = 0) then
-      WriteLn('[', Done, '/', FCases.Count, ']');
-  end;
-
+procedure TTest262App.ReportProgress(const ACompleted: Integer);
 begin
-  SetLength(FResults, FCases.Count);
-  if FCases.Count = 0 then
-    Exit;
-  StartNanoseconds := GetNanoseconds;
-  InitCriticalSection(AgentRunLock);
-  SetLength(Workers, FCases.Count);
-  Oldest := 0;
-  Done := 0;
-  for Next := 0 to FCases.Count - 1 do
+  if FOptions.Verbose or (ACompleted = FCases.Count) or
+     ((ACompleted mod 1024) = 0) then
   begin
-    if Next - Oldest >= Max(1, FOptions.Jobs) then
-    begin
-      Finish(Oldest);
-      Inc(Oldest);
-    end;
-    Workers[Next] := TTest262Worker.Create(Self, Next);
-    Workers[Next].Start;
+    WriteLn('[', ACompleted, '/', FCases.Count, ']');
+    Flush(Output);
   end;
-  while Oldest < FCases.Count do
-  begin
-    Finish(Oldest);
-    Inc(Oldest);
-  end;
-  DoneCriticalSection(AgentRunLock);
-  FDurationNanoseconds := GetNanoseconds - StartNanoseconds;
 end;
-{$ELSE}
-procedure TTest262App.ExecuteAll;
+
+{$IFDEF UNIX}
+{ --isolation=fork: each run in a process forked from the coordinator, up to Jobs at a time, killed at the deadline }
+procedure TTest262App.ExecuteInForks;
 var
   ActiveWorkers: Integer;
   ChildPid: TPid;
   CompletedCount: Integer;
-  ExitCode: Integer;
   I: Integer;
   NextIndex: Integer;
   ResultIndex: Integer;
@@ -1436,22 +1514,16 @@ var
   SlotStartedNanoseconds: array of Int64;
   SlotTimedOut: array of Boolean;
   WaitStatus: cint;
-  WorkerMessage: string;
   DevNull: cint;
-  StartNanoseconds: Int64;
+  NowNanoseconds: Int64;
 begin
-  SetLength(FResults, FCases.Count);
-  if FCases.Count = 0 then
-    Exit;
-  StartNanoseconds := GetNanoseconds;
   SetLength(SlotPids, FOptions.Jobs);
   SetLength(SlotIndices, FOptions.Jobs);
   SetLength(SlotStartedNanoseconds, FOptions.Jobs);
   SetLength(SlotTimedOut, FOptions.Jobs);
   SetLength(ResultPaths, FOptions.Jobs);
   for Slot := 0 to FOptions.Jobs - 1 do
-    ResultPaths[Slot] := IncludeTrailingPathDelimiter(GetTempDir(False)) +
-      Format('goccia-test262-%d-%d.result', [fpGetPid, Slot]);
+    ResultPaths[Slot] := WorkerResultPath(Slot);
   ActiveWorkers := 0;
   CompletedCount := 0;
   NextIndex := 0;
@@ -1475,15 +1547,7 @@ begin
           fpDup2(DevNull, 1);
           fpDup2(DevNull, 2);
         end;
-        try
-          ExecuteOne(FCases[ResultIndex], FResults[ResultIndex]);
-          WriteWorkerResult(ResultPaths[Slot], FResults[ResultIndex]);
-          fpExit(0);
-        except
-          { fault-guard: the forked worker's status 2 is recorded as a wrapper-infrastructure result, which CI gates
-            at zero (docs/test262.md) }
-          fpExit(2);
-        end;
+        fpExit(RunInWorker(FCases[ResultIndex], ResultPaths[Slot]));
       end;
       if ChildPid < 0 then
       begin
@@ -1505,13 +1569,16 @@ begin
       Inc(NextIndex);
     end;
 
+    { read before the wait: a worker found overdue was still running after its deadline, so a run that ends while it
+      is being killed is a timeout, and one that ended in time is not }
+    NowNanoseconds := GetNanoseconds;
     ChildPid := fpWaitPid(-1, @WaitStatus, WNOHANG);
     if ChildPid = 0 then
     begin
       for Slot := 0 to High(SlotPids) do
         if (SlotPids[Slot] <> 0) and
            (not SlotTimedOut[Slot]) and
-           (GetNanoseconds - SlotStartedNanoseconds[Slot] >
+           (NowNanoseconds - SlotStartedNanoseconds[Slot] >
              Int64(FOptions.TimeoutMs) * 1000000) then
         begin
           SlotTimedOut[Slot] := True;
@@ -1531,65 +1598,270 @@ begin
       end;
     if Slot < 0 then
       Continue;
-    ResultIndex := SlotIndices[Slot];
-    WorkerMessage := '';
-    if SlotTimedOut[Slot] then
+    if WIFEXITED(WaitStatus) then
+      RecordWorkerEnd(SlotIndices[Slot], ResultPaths[Slot],
+        SlotTimedOut[Slot], tweExited, WEXITSTATUS(WaitStatus))
+    else if WIFSIGNALED(WaitStatus) then
+      RecordWorkerEnd(SlotIndices[Slot], ResultPaths[Slot],
+        SlotTimedOut[Slot], tweSignaled, WTERMSIG(WaitStatus))
+    else
+      RecordWorkerEnd(SlotIndices[Slot], ResultPaths[Slot],
+        SlotTimedOut[Slot], tweUnknown, 0);
+    SlotPids[Slot] := 0;
+    Dec(ActiveWorkers);
+    Inc(CompletedCount);
+    ReportProgress(CompletedCount);
+  end;
+  for Slot := 0 to High(ResultPaths) do
+    DeleteFile(ResultPaths[Slot]);
+end;
+{$ENDIF}
+
+{ --isolation=process: each run in a new process of this program, started with --worker for that one run, up to
+  Jobs at a time and killed at the deadline. The worker gets the run on its command line and writes its result to
+  the slot's result file, which RecordWorkerEnd reads as it reads a forked worker's. Its standard output and error
+  are the null device, and it inherits standard input, as a forked worker does. The memory limit is the engine's heap
+  ceiling inside the worker (--max-memory), as in a forked one. }
+procedure TTest262App.ExecuteInProcesses;
+var
+  ActiveWorkers: Integer;
+  CompletedCount: Integer;
+  Executable: string;
+  NextIndex: Integer;
+  ResultIndex: Integer;
+  ResultPaths: array of string;
+  Slot: Integer;
+  SlotIndices: array of Integer;
+  SlotProcesses: array of TChildProcess;
+  SlotStartedNanoseconds: array of Int64;
+  SlotTimedOut: array of Boolean;
+  Worker: TChildProcess;
+  NullHandle: THandle;
+  NowNanoseconds: Int64;
+  {$IFDEF MSWINDOWS}
+  NullAttributes: TSecurityAttributes;
+  {$ENDIF}
+  {$IFDEF UNIX}
+  RawStatus: cint;
+  Collected: Boolean;
+  {$ELSE}
+  Handles: array of THandle;
+  HandleCount: Integer;
+  WaitMilliseconds, LeftMilliseconds: Int64;
+  {$ENDIF}
+begin
+  Executable := ExpandFileName(ParamStr(0));
+  { one null device for every worker's output, opened here: TProcess's iotNull opens it per worker with a lock
+    (FileOpen on POSIX takes an exclusive flock for reading) that each worker would hold for its whole life, so only
+    one could start at a time }
+  {$IFDEF UNIX}
+  NullHandle := fpOpen('/dev/null', O_RDWR);
+  if cint(NullHandle) < 0 then
+    raise Exception.Create('Unable to open /dev/null for the Test262 workers');
+  {$ELSE}
+  NullAttributes := Default(TSecurityAttributes);
+  NullAttributes.nLength := SizeOf(NullAttributes);
+  NullAttributes.bInheritHandle := True;
+  NullHandle := CreateFileW('NUL', GENERIC_READ or GENERIC_WRITE,
+    FILE_SHARE_READ or FILE_SHARE_WRITE, @NullAttributes, OPEN_EXISTING, 0, 0);
+  if NullHandle = INVALID_HANDLE_VALUE then
+    raise Exception.Create('Unable to open NUL for the Test262 workers');
+  {$ENDIF}
+  SetLength(SlotProcesses, FOptions.Jobs);
+  SetLength(SlotIndices, FOptions.Jobs);
+  SetLength(SlotStartedNanoseconds, FOptions.Jobs);
+  SetLength(SlotTimedOut, FOptions.Jobs);
+  SetLength(ResultPaths, FOptions.Jobs);
+  for Slot := 0 to FOptions.Jobs - 1 do
+    ResultPaths[Slot] := WorkerResultPath(Slot);
+  ActiveWorkers := 0;
+  CompletedCount := 0;
+  NextIndex := 0;
+  try
+    while CompletedCount < FCases.Count do
     begin
-      FResults[ResultIndex].Id := FCases[ResultIndex].Id;
-      FResults[ResultIndex].Status := toTimeout;
-      WorkerMessage := Format('TIMEOUT after %dms', [FOptions.TimeoutMs]);
-    end
-    else if WIFEXITED(WaitStatus) then
-    begin
-      ExitCode := WEXITSTATUS(WaitStatus);
-      if (ExitCode = 0) and FileExists(ResultPaths[Slot]) then
+      while (NextIndex < FCases.Count) and
+        (ActiveWorkers < FOptions.Jobs) do
+      begin
+        Slot := 0;
+        while SlotProcesses[Slot] <> nil do
+          Inc(Slot);
+        DeleteFile(ResultPaths[Slot]);
+        ResultIndex := NextIndex;
+        Inc(NextIndex);
+        Worker := TChildProcess.Create(nil);
+        Worker.Executable := Executable;
+        Worker.Parameters.Add('--worker');
+        Worker.Parameters.Add('--suite-dir=' +
+          WorkerPathArgument(FOptions.SuiteDir));
+        Worker.Parameters.Add('--case=' + FCases[ResultIndex].Path);
+        Worker.Parameters.Add('--case-mode=' +
+          RunModeName(FCases[ResultIndex].Mode));
+        Worker.Parameters.Add('--result=' + ResultPaths[Slot]);
+        Worker.Parameters.Add('--max-memory=' +
+          IntToStr(FOptions.MaxMemoryBytes));
+        if FOptions.ProfileDir <> '' then
+        begin
+          Worker.Parameters.Add('--profile-dir=' +
+            WorkerPathArgument(FOptions.ProfileDir));
+          case FOptions.ProfileMode of
+            tpmOpcodes: Worker.Parameters.Add('--profile-mode=opcodes');
+            tpmFunctions: Worker.Parameters.Add('--profile-mode=functions');
+            tpmAll: Worker.Parameters.Add('--profile-mode=all');
+          end;
+        end;
+        { the run's own console output is not the runner's: print records into the host, the rest is dropped }
+        Worker.OutputDescriptor.IOType := iotHandle;
+        Worker.OutputDescriptor.CustomHandle := NullHandle;
+        Worker.OutputDescriptor.AutoCloseCustomHandle := False;
+        Worker.ErrorDescriptor.IOType := iotHandle;
+        Worker.ErrorDescriptor.CustomHandle := NullHandle;
+        Worker.ErrorDescriptor.AutoCloseCustomHandle := False;
+        {$IFDEF MSWINDOWS}
+        Worker.OutputDescriptor.CustomHandleIsInheritable := True;
+        Worker.ErrorDescriptor.CustomHandleIsInheritable := True;
+        {$ENDIF}
         try
-          ReadWorkerResult(ResultPaths[Slot], FResults[ResultIndex]);
+          Worker.Execute;
         except
           on E: Exception do
           begin
             if IsEngineFault(E) then
               raise;
-            WorkerMessage := 'Invalid worker result: ' + E.Message;
+            Worker.Free;
+            FResults[ResultIndex].Id := FCases[ResultIndex].Id;
+            FResults[ResultIndex].Mode := FCases[ResultIndex].Mode;
+            FResults[ResultIndex].Status := toWrapperInfra;
+            FResults[ResultIndex].Message :=
+              'Unable to start Test262 worker: ' + E.Message;
+            FResults[ResultIndex].Diagnostic := FResults[ResultIndex].Message;
+            Inc(CompletedCount);
+            ReportProgress(CompletedCount);
+            Continue;
           end;
-        end
-      else
-        WorkerMessage := Format(
-          'Test262 worker exited with status %d', [ExitCode]);
-    end
-    else if WIFSIGNALED(WaitStatus) then
-      WorkerMessage := Format(
-        'Test262 worker terminated by signal %d',
-        [WTERMSIG(WaitStatus)])
-    else
-      WorkerMessage := 'Test262 worker terminated unexpectedly';
-    if WorkerMessage <> '' then
-    begin
-      FResults[ResultIndex].Id := FCases[ResultIndex].Id;
-      if not SlotTimedOut[Slot] then
-        FResults[ResultIndex].Status := toWrapperInfra;
-      FResults[ResultIndex].Message := WorkerMessage;
-      FResults[ResultIndex].Diagnostic := WorkerMessage;
+        end;
+        SlotProcesses[Slot] := Worker;
+        SlotIndices[Slot] := ResultIndex;
+        SlotStartedNanoseconds[Slot] := GetNanoseconds;
+        SlotTimedOut[Slot] := False;
+        Inc(ActiveWorkers);
+      end;
+      if ActiveWorkers = 0 then
+        Continue;
+
+      {$IFDEF MSWINDOWS}
+      { until a worker ends or the nearest deadline: Sleep(1) lasts a whole timer tick (about 15.6ms) on Windows }
+      SetLength(Handles, 0);
+      WaitMilliseconds := FOptions.TimeoutMs;
+      for Slot := 0 to High(SlotProcesses) do
+        if SlotProcesses[Slot] <> nil then
+        begin
+          if Length(Handles) < MAXIMUM_WAIT_OBJECTS then
+          begin
+            SetLength(Handles, Length(Handles) + 1);
+            Handles[High(Handles)] := SlotProcesses[Slot].ProcessHandle;
+          end
+          else
+            { more workers than one wait takes: the rest are polled }
+            WaitMilliseconds := 1;
+          if not SlotTimedOut[Slot] then
+          begin
+            LeftMilliseconds := Int64(FOptions.TimeoutMs) -
+              (GetNanoseconds - SlotStartedNanoseconds[Slot]) div 1000000;
+            if LeftMilliseconds < WaitMilliseconds then
+              WaitMilliseconds := LeftMilliseconds;
+          end;
+        end;
+      HandleCount := Length(Handles);
+      if WaitMilliseconds < 1 then
+        WaitMilliseconds := 1;
+      WaitForMultipleObjects(HandleCount, PWOHandleArray(@Handles[0]), False,
+        DWORD(WaitMilliseconds));
+      {$ENDIF}
+
+      {$IFDEF UNIX}
+      Collected := False;
+      {$ENDIF}
+      { read before each worker's Running: a worker found overdue was still running after its deadline, so a run that
+        ends while it is being killed is a timeout, and one that ended in time is not }
+      NowNanoseconds := GetNanoseconds;
+      for Slot := 0 to High(SlotProcesses) do
+      begin
+        Worker := SlotProcesses[Slot];
+        if Worker = nil then
+          Continue;
+        if Worker.Running then
+        begin
+          if (not SlotTimedOut[Slot]) and
+             (NowNanoseconds - SlotStartedNanoseconds[Slot] >
+               Int64(FOptions.TimeoutMs) * 1000000) then
+          begin
+            SlotTimedOut[Slot] := True;
+            {$IFDEF UNIX}
+            fpKill(Worker.ProcessID, SIGKILL);
+            {$ELSE}
+            Worker.Terminate(1);
+            {$ENDIF}
+          end;
+          Continue;
+        end;
+        {$IFDEF UNIX}
+        RawStatus := cint(Worker.ExitStatus);
+        if WIFEXITED(RawStatus) then
+          RecordWorkerEnd(SlotIndices[Slot], ResultPaths[Slot],
+            SlotTimedOut[Slot], tweExited, WEXITSTATUS(RawStatus))
+        else if WIFSIGNALED(RawStatus) then
+          RecordWorkerEnd(SlotIndices[Slot], ResultPaths[Slot],
+            SlotTimedOut[Slot], tweSignaled, WTERMSIG(RawStatus))
+        else
+          RecordWorkerEnd(SlotIndices[Slot], ResultPaths[Slot],
+            SlotTimedOut[Slot], tweUnknown, 0);
+        {$ELSE}
+        RecordWorkerEnd(SlotIndices[Slot], ResultPaths[Slot],
+          SlotTimedOut[Slot], tweExited, LongWord(Worker.ExitStatus));
+        {$ENDIF}
+        FreeAndNil(SlotProcesses[Slot]);
+        Dec(ActiveWorkers);
+        Inc(CompletedCount);
+        ReportProgress(CompletedCount);
+        {$IFDEF UNIX}
+        Collected := True;
+        {$ENDIF}
+      end;
+      {$IFDEF UNIX}
+      if not Collected then
+        Sleep(1);
+      {$ENDIF}
     end;
-    { The worker result file does not carry the mode; the case owns it. }
-    FResults[ResultIndex].Mode := FCases[ResultIndex].Mode;
-    DeleteFile(ResultPaths[Slot]);
-    SlotPids[Slot] := 0;
-    Dec(ActiveWorkers);
-    Inc(CompletedCount);
-    if FOptions.Verbose or
-       (CompletedCount = FCases.Count) or
-       ((CompletedCount mod 1024) = 0) then
-    begin
-      WriteLn('[', CompletedCount, '/', FCases.Count, ']');
-      Flush(Output);
-    end;
+  finally
+    for Slot := 0 to High(SlotProcesses) do
+      SlotProcesses[Slot].Free;
+    for Slot := 0 to High(ResultPaths) do
+      DeleteFile(ResultPaths[Slot]);
+    {$IFDEF UNIX}
+    fpClose(NullHandle);
+    {$ELSE}
+    CloseHandle(NullHandle);
+    {$ENDIF}
   end;
-  for Slot := 0 to High(ResultPaths) do
-    DeleteFile(ResultPaths[Slot]);
+end;
+
+procedure TTest262App.ExecuteAll;
+var
+  StartNanoseconds: Int64;
+begin
+  SetLength(FResults, FCases.Count);
+  if FCases.Count = 0 then
+    Exit;
+  StartNanoseconds := GetNanoseconds;
+  {$IFDEF UNIX}
+  if FOptions.Isolation = tiFork then
+    ExecuteInForks
+  else
+  {$ENDIF}
+    ExecuteInProcesses;
   FDurationNanoseconds := GetNanoseconds - StartNanoseconds;
 end;
-{$ENDIF}
 
 function CategoryForId(const AId: string): string;
 var
@@ -1985,6 +2257,8 @@ var
   Joined: string;
 begin
   ParseArguments;
+  if FOptions.Worker then
+    Exit(RunWorker);
   if FOptions.HostEval then
     Exit(RunHostEval);
   WriteLn('Suite:         ', FOptions.SuiteDir);
