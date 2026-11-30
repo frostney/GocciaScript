@@ -46,6 +46,11 @@ const awfyPoint = {
   nodeRatio: 12.25,
   nodeJitlessRatio: 3.5,
   jscRatio: 2.75,
+  gocciaJitOverQuickjs: 0.25,
+  gocciaInterpreterOverQuickjs: 1.5,
+  nodeJitlessOverQuickjs: 0.6,
+  jscOverQuickjs: 0.7,
+  nodeOverQuickjs: 0.08,
   failedWorkloadCount: 0,
   workloadCount: 14,
   repetitions: 3,
@@ -76,6 +81,7 @@ const performanceData: PerformanceDashboardData = {
         failure: "goccia: timeout",
         unit: "microseconds",
         goccia: null,
+        gocciaInterpreter: null,
         quickjs: 10,
         node: 1,
         nodeJitless: null,
@@ -84,6 +90,7 @@ const performanceData: PerformanceDashboardData = {
         nodeRatio: null,
         nodeJitlessRatio: null,
         jscRatio: null,
+        gocciaInterpreterQuickjsRatio: null,
       },
     ],
   },
@@ -404,14 +411,17 @@ describe("createSiteMarkdown", () => {
 
     expect(markdown).toContain("# Performance Barometer");
     expect(markdown).toContain("## Are We Fast Yet");
-    expect(markdown).toContain("- QuickJS reference ratio: **1.50x**");
     expect(markdown).toContain(
-      "- Node.js --jitless reference ratio (interpreter-class context): **3.50x**",
+      "- Goccia interpreter (the target, below 1.00x): **1.50x**",
+    );
+    expect(markdown).toContain("- Goccia with JIT: **0.25x**");
+    expect(markdown).toContain(
+      "- Node.js --jitless (interpreter-class context): **0.60x**",
     );
     expect(markdown).toContain(
-      "- JSC (no JIT) reference ratio (interpreter-class context): **2.75x**",
+      "- JSC (no JIT) (interpreter-class context): **0.70x**",
     );
-    expect(markdown).toContain("- Node.js reference ratio: **12.25x**");
+    expect(markdown).toContain("- Node.js with JIT (for scale): **0.08x**");
     expect(markdown).toContain(
       "Node.js with --jitless and JavaScriptCore (JSC) with its JIT off are interpreter-class context comparators that the target does not count",
     );

@@ -389,6 +389,39 @@ console.log('jetstream-comment: barometer framing...');
   assert(withJitless.includes('| vs QuickJS | vs Node.js --jitless | vs Node.js |'), 'shows a ratio column per comparator, QuickJS first');
   assert(withJitless.includes('| 2.00× | 3.00× | 4.00× |'), 'renders each comparator ratio separately');
   assert(withJitless.includes('Node.js --jitless 3.00×'), 'shows the node-jitless geomean');
+  assert(!withJitless.includes('GOCCIA_JIT=0'), 'a report without the interpreter engine does not describe it');
+
+  const withInterpreter = buildJetStreamComment({
+    metadata: { engines: [{ name: 'goccia' }, { name: 'goccia-interpreter' }, { name: 'qjs' }] },
+    targets: [{
+      name: 'tiny',
+      summary: {
+        checksumAgreement: { ok: true },
+        engineStats: {
+          goccia: { ok: 1, medianScore: 40 },
+          'goccia-interpreter': { ok: 1, medianScore: 10 },
+          qjs: { ok: 1, medianScore: 20 },
+        },
+        ratios: { goccia_over_qjs: 0.5, 'goccia-interpreter_over_qjs': 2 },
+      },
+    }],
+    geomeanRatios: { goccia_over_qjs: 0.5, 'goccia-interpreter_over_qjs': 2 },
+  });
+  assert(withInterpreter.includes('| Goccia | Goccia interpreter | QuickJS | Goccia vs QuickJS | Goccia interpreter vs QuickJS |'),
+    'both Goccia engines get a score column and a ratio column per comparator');
+  assert(withInterpreter.includes('| 0.50× | 2.00× |'), 'renders each Goccia engine\'s ratio');
+  assert(withInterpreter.includes('**Geomean reference ratio, Goccia interpreter:** QuickJS 2.00×'), 'shows the interpreter geomean on a line of its own');
+  assert(withInterpreter.includes('Goccia interpreter is the same binary run with GOCCIA_JIT=0'), 'says what the interpreter engine ran');
+
+  const prComparison = buildJetStreamComment({
+    metadata: {
+      engines: ['goccia-baseline', 'goccia-candidate', 'goccia-interpreter-baseline', 'goccia-interpreter-candidate', 'qjs']
+        .map((name) => ({ name })),
+    },
+    targets: [],
+    geomeanRatios: { 'goccia-candidate_over_qjs': 0.5, 'goccia-interpreter-candidate_over_qjs': 2 },
+  });
+  assert(prComparison.includes('| Goccia PR vs QuickJS | Goccia PR interpreter vs QuickJS |'), 'a PR comparison gives ratios for the PR binary in both modes');
 }
 
 console.log(`jetstream-driver: ${passed} assertions passed.`);

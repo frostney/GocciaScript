@@ -10,6 +10,7 @@ import {
 } from "../src/lib/jetstream-blob-store";
 import {
   currentRunMetadata,
+  quickjsRatiosFromGeomeans,
   requiredReportEngines,
   timestampFromEnv,
 } from "./lib/report-publishing";
@@ -129,6 +130,7 @@ export function summaryFromReport(report: JetStreamReport) {
       ),
       jsc: finiteRatio(report.geomeanRatios?.goccia_over_jsc),
     },
+    quickjsRatios: quickjsRatiosFromGeomeans(report.geomeanRatios),
     engineVersions,
     corpusCommit:
       typeof report.metadata?.corpus?.jetStream?.commit === "string"

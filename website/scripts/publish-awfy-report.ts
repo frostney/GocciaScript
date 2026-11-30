@@ -9,6 +9,7 @@ import {
 } from "../src/lib/awfy-blob-store";
 import {
   currentRunMetadata,
+  quickjsRatiosFromGeomeans,
   requiredReportEngines,
   timestampFromEnv,
 } from "./lib/report-publishing";
@@ -157,6 +158,7 @@ export function summaryFromReport(report: AwfyReport) {
       ),
       jsc: finiteRatio(report.geomeanRatios?.goccia_over_jsc),
     },
+    quickjsRatios: quickjsRatiosFromGeomeans(report.geomeanRatios),
     engineVersions,
     corpusCommit:
       typeof report.metadata?.corpus?.awfy?.commit === "string"

@@ -106,9 +106,9 @@ export async function readProfileFiles(
 }
 
 // The engines a published report must have complete stats for. The
-// interpreter-class comparators joined later (ADR 0178), so a report counts
-// them only when its metadata lists them, and older reports are not marked
-// failed for lacking them.
+// interpreter-class comparators (ADR 0178) and the Goccia interpreter engine
+// (ADR 0226) joined later, so a report counts them only when its metadata
+// lists them, and older reports are not marked failed for lacking them.
 export function requiredReportEngines(
   engines: ReadonlyArray<{ name?: unknown }> | undefined,
 ): string[] {
@@ -117,6 +117,33 @@ export function requiredReportEngines(
     "goccia",
     "qjs",
     "node",
-    ...["node-jitless", "jsc"].filter((comparator) => listed.has(comparator)),
+    ...["goccia-interpreter", "node-jitless", "jsc"].filter((engine) =>
+      listed.has(engine),
+    ),
   ];
+}
+
+function finitePositiveRatio(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) && value > 0
+    ? value
+    : null;
+}
+
+// Each engine's geomean ratio over QuickJS, which the barometer charts: 1.00×
+// is QuickJS, above it the engine was proportionally slower. `goccia` is the
+// default production build (with the JIT on Linux x86-64) and
+// `gocciaInterpreter` the same binary with GOCCIA_JIT=0, which the first
+// performance target counts (ADR 0226).
+export function quickjsRatiosFromGeomeans(
+  geomeanRatios: Record<string, unknown> | undefined,
+) {
+  const overQuickjs = (engine: string) =>
+    finitePositiveRatio(geomeanRatios?.[`${engine}_over_qjs`]);
+  return {
+    goccia: overQuickjs("goccia"),
+    gocciaInterpreter: overQuickjs("goccia-interpreter"),
+    nodeJitless: overQuickjs("node-jitless"),
+    jsc: overQuickjs("jsc"),
+    node: overQuickjs("node"),
+  };
 }

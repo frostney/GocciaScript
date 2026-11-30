@@ -5,8 +5,11 @@ const fs = require('fs');
 const MARKER = '<!-- jetstream-results -->';
 const ENGINE_LABELS = {
   goccia: 'Goccia',
+  'goccia-interpreter': 'Goccia interpreter',
   'goccia-baseline': 'Goccia main',
   'goccia-candidate': 'Goccia PR',
+  'goccia-interpreter-baseline': 'Goccia main interpreter',
+  'goccia-interpreter-candidate': 'Goccia PR interpreter',
   qjs: 'QuickJS',
   'node-jitless': 'Node.js --jitless',
   jsc: 'JSC (no JIT)',
@@ -24,6 +27,18 @@ function reportEngines(report) {
 
 function comparatorEngines(engines) {
   return COMPARATOR_ENGINES.filter((engine) => engines.includes(engine));
+}
+
+// The Goccia engines that get ratios: the PR's binary when the report compares
+// two, else the one binary; each as the default build (with the JIT on Linux
+// x86-64) and, when the report ran it, as the interpreter (GOCCIA_JIT=0).
+function ratioGocciaEngines(engines) {
+  const comparison = engines.includes('goccia-candidate');
+  const candidates = comparison
+    ? ['goccia-candidate', 'goccia-interpreter-candidate']
+    : ['goccia', 'goccia-interpreter'];
+  const present = candidates.filter((engine) => engines.includes(engine));
+  return present.length > 0 ? present : [candidates[0]];
 }
 
 function formatScore(value) {
@@ -55,22 +70,35 @@ function ratioFor(target, gocciaEngine, referenceEngine) {
 
 function buildJetStreamComment(report) {
   const engines = reportEngines(report);
-  const gocciaEngine = engines.includes('goccia-candidate') ? 'goccia-candidate' : 'goccia';
+  const gocciaEngines = ratioGocciaEngines(engines);
   const comparators = comparatorEngines(engines);
   const label = (engine) => ENGINE_LABELS[engine] || engine;
+  // With one Goccia engine a ratio column is named after its comparator alone.
+  const pairs = gocciaEngines.flatMap((goccia) => comparators.map((reference) => ({ goccia, reference })));
+  const pairLabel = ({ goccia, reference }) => (gocciaEngines.length > 1
+    ? `${label(goccia)} vs ${label(reference)}`
+    : `vs ${label(reference)}`);
   let body = `${MARKER}\n## JetStream 3 Performance Barometer\n\n`;
-  body += `| Workload | Status | ${engines.map(label).join(' | ')} | ${comparators.map((engine) => `vs ${label(engine)}`).join(' | ')} |\n`;
-  body += `|---|---|${engines.map(() => '---').join('|')}|${comparators.map(() => '---').join('|')}|\n`;
+  body += `| Workload | Status | ${engines.map(label).join(' | ')} | ${pairs.map(pairLabel).join(' | ')} |\n`;
+  body += `|---|---|${engines.map(() => '---').join('|')}|${pairs.map(() => '---').join('|')}|\n`;
   for (const target of report.targets || []) {
     const scores = engines.map((engine) => formatScore(target.summary?.engineStats?.[engine]?.medianScore));
-    const ratios = comparators.map((engine) => formatRatio(ratioFor(target, gocciaEngine, engine)));
+    const ratios = pairs.map(({ goccia, reference }) => formatRatio(ratioFor(target, goccia, reference)));
     body += `| ${target.name} | ${targetStatus(target, engines)} | ${scores.join(' | ')} | ${ratios.join(' | ')} |\n`;
   }
   const geomean = report.geomeanRatios || {};
-  body += `\n**Geomean reference ratio:** ${comparators
-    .map((engine) => `${label(engine)} ${formatRatio(geomean[`${gocciaEngine}_over_${engine}`])}`)
-    .join('; ')}.\n`;
-  body += '\n<sub>1.00× means aligned; values above 1.00× mean Goccia was proportionally slower after normalizing JetStream’s higher-is-better score. QuickJS is the bar for the interpreter-speed target; Node.js --jitless and JSC with its JIT off are interpreter-class context that the target does not count, and Node.js, with its JIT, is shown for scale. Engines alternate their order from one repetition to the next. Raw samples, each with its place in that order, and failure details remain in the `jetstream-report` artifact.</sub>\n';
+  for (const goccia of gocciaEngines) {
+    const heading = gocciaEngines.length > 1 ? `Geomean reference ratio, ${label(goccia)}` : 'Geomean reference ratio';
+    body += `\n**${heading}:** ${comparators
+      .map((engine) => `${label(engine)} ${formatRatio(geomean[`${goccia}_over_${engine}`])}`)
+      .join('; ')}.\n`;
+  }
+  const interpreter = gocciaEngines.some((engine) => engine.startsWith('goccia-interpreter'));
+  body += '\n<sub>1.00× means aligned; values above 1.00× mean Goccia was proportionally slower after normalizing JetStream’s higher-is-better score. '
+    + (interpreter
+      ? 'Goccia is the default build, which on Linux x86-64 runs hot code through its JIT; Goccia interpreter is the same binary run with GOCCIA_JIT=0, and the interpreter-speed target counts it. '
+      : '')
+    + 'QuickJS is the bar for the interpreter-speed target; Node.js --jitless and JSC with its JIT off are interpreter-class context that the target does not count, and Node.js, with its JIT, is shown for scale. Engines alternate their order from one repetition to the next. Raw samples, each with its place in that order, and failure details remain in the `jetstream-report` artifact.</sub>\n';
   return body;
 }
 
@@ -94,4 +122,4 @@ function main(argv) {
 
 if (require.main === module) process.exitCode = main(process.argv.slice(2));
 
-module.exports = { COMPARATOR_ENGINES, MARKER, buildJetStreamComment, comparatorEngines, formatRatio, formatScore, targetStatus };
+module.exports = { COMPARATOR_ENGINES, MARKER, buildJetStreamComment, comparatorEngines, formatRatio, formatScore, ratioGocciaEngines, targetStatus };

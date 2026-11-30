@@ -8,14 +8,22 @@ const LEGACY_MARKER = '<!-- awfy-smoke -->';
 // The engines a report without engine metadata is read as having run.
 const DEFAULT_COMMENT_ENGINES = ['goccia', 'qjs', 'node'];
 const DEFAULT_COMPARISON_COMMENT_ENGINES = ['goccia-baseline', 'goccia-candidate', 'qjs', 'node'];
-// Column order: Goccia, QuickJS (the first performance target's comparator),
-// the interpreter-class context engines, then JIT-enabled Node.js (ADR 0178).
-const ALL_COMMENT_ENGINES = ['goccia', 'qjs', 'node-jitless', 'jsc', 'node'];
-const COMPARISON_COMMENT_ENGINES = ['goccia-baseline', 'goccia-candidate', 'qjs', 'node-jitless', 'jsc', 'node'];
+// Column order: Goccia (the default build, with the JIT on Linux x86-64), the
+// Goccia interpreter (GOCCIA_JIT=0, which the first performance target counts),
+// QuickJS (that target's comparator), the interpreter-class context engines,
+// then JIT-enabled Node.js (ADR 0178, ADR 0226).
+const ALL_COMMENT_ENGINES = ['goccia', 'goccia-interpreter', 'qjs', 'node-jitless', 'jsc', 'node'];
+const COMPARISON_COMMENT_ENGINES = [
+  'goccia-baseline', 'goccia-candidate', 'goccia-interpreter-baseline', 'goccia-interpreter-candidate',
+  'qjs', 'node-jitless', 'jsc', 'node',
+];
 const ENGINE_LABELS = {
   goccia: 'Goccia',
+  'goccia-interpreter': 'Goccia interpreter',
   'goccia-baseline': 'Goccia main',
   'goccia-candidate': 'Goccia PR',
+  'goccia-interpreter-baseline': 'Goccia main interpreter',
+  'goccia-interpreter-candidate': 'Goccia PR interpreter',
   qjs: 'QuickJS',
   'node-jitless': 'NodeJS --jitless',
   jsc: 'JSC (no JIT)',
@@ -136,10 +144,10 @@ function formatDeltaPercent(delta) {
   return `${delta >= 0 ? '+' : ''}${delta.toFixed(2)}%`;
 }
 
-function gocciaComparisonClassification(target) {
+function gocciaComparisonClassification(target, baselineEngine = 'goccia-baseline', candidateEngine = 'goccia-candidate') {
   const stats = target.summary?.engineStats || {};
-  const baseline = stats['goccia-baseline'];
-  const candidate = stats['goccia-candidate'];
+  const baseline = stats[baselineEngine];
+  const candidate = stats[candidateEngine];
   if (
     !finiteNumber(baseline?.minMicros) ||
     !finiteNumber(baseline?.maxMicros) ||
@@ -154,12 +162,14 @@ function gocciaComparisonClassification(target) {
   return 'unchanged';
 }
 
-function deltaCell(target) {
-  const ratio = target.summary?.ratios?.[COMPARISON_PAIR];
+// The PR's time saved against main for one Goccia engine: `goccia` by
+// default, or `goccia-interpreter`.
+function deltaCell(target, engine = 'goccia') {
+  const ratio = target.summary?.ratios?.[`${engine}-candidate_over_${engine}-baseline`];
   if (typeof ratio !== 'number' || !Number.isFinite(ratio) || ratio <= 0) return '-';
   const delta = (1 - ratio) * 100;
   const formatted = formatDeltaPercent(delta);
-  const classification = gocciaComparisonClassification(target);
+  const classification = gocciaComparisonClassification(target, `${engine}-baseline`, `${engine}-candidate`);
   if (classification === 'improved') return `🟢 ${formatted}`;
   if (classification === 'regressed') return `🔴 ${formatted}`;
   if (classification === 'unchanged') return `~ overlap (${formatted})`;
@@ -231,19 +241,24 @@ function buildAwfyReportComment(report) {
   const engines = commentEngines(report);
   const hasComparison = reportHasGocciaComparison(report);
   const hasCounters = hasComparison && reportHasCounterComparison(report);
+  const hasInterpreterComparison = hasComparison
+    && engines.includes('goccia-interpreter-baseline') && engines.includes('goccia-interpreter-candidate');
 
   body += `| Target | Status | ${engines.map((engine) => labels[engine]).join(' | ')}`;
   if (hasComparison) body += ' | Δ PR vs main';
+  if (hasInterpreterComparison) body += ' | Δ interpreter';
   if (hasCounters) body += ' | Instructions | L1i misses';
   body += ' |\n';
   body += `|--------|--------|${engines.map(() => '--------').join('|')}`;
   if (hasComparison) body += '|-------------';
+  if (hasInterpreterComparison) body += '|--------------';
   if (hasCounters) body += '|-------------|-----------';
   body += '|\n';
   for (const target of report.targets || []) {
     const cells = engineCells(target, engines);
     body += `| ${target.name} | ${targetStatus(target, engines)} | ${cells.join(' | ')}`;
     if (hasComparison) body += ` | ${deltaCell(target)}`;
+    if (hasInterpreterComparison) body += ` | ${deltaCell(target, 'goccia-interpreter')}`;
     if (hasCounters) body += ` | ${counterDeltaCell(target, 'instructions')} | ${counterDeltaCell(target, 'icacheMisses')}`;
     body += ' |\n';
   }
@@ -264,7 +279,11 @@ function buildAwfyReportComment(report) {
   }
   body += 'raw JSON includes min/max/CV and is attached as the `awfy-report` artifact. ';
   if (hasComparison) body += 'Δ compares PR Goccia median against the same-runner main Goccia median; overlapping min/max ranges are treated as unchanged noise. ';
+  if (hasInterpreterComparison) body += 'Δ interpreter does the same for the two binaries run with GOCCIA_JIT=0. ';
   if (hasComparison) body += counterNote(report, hasCounters);
+  if (engines.some((engine) => engine.startsWith('goccia-interpreter'))) {
+    body += 'Goccia is the default build, which on Linux x86-64 runs hot code through its JIT; Goccia interpreter is the same binary run with GOCCIA_JIT=0, and the interpreter-speed target counts it. ';
+  }
   body += 'QuickJS is the bar for the interpreter-speed target; NodeJS --jitless and JSC with its JIT off are interpreter-class context that the target does not count, and NodeJS, with its JIT, is shown for scale. ';
   body += warm
     ? 'Times are per iteration; the 0.5ms timer floor applies to each sample\'s measured window, which holds many iterations.</sub>\n'

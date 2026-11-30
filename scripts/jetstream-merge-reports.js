@@ -34,11 +34,12 @@ function parseArgs(argv) {
 }
 
 function comparableEngineMetadata(report) {
-  return (report.metadata?.engines || []).map(({ name, kind, version, sourceCommit }) => ({
+  return (report.metadata?.engines || []).map(({ name, kind, version, sourceCommit, env }) => ({
     name,
     kind,
     version,
     sourceCommit: sourceCommit || null,
+    env: env || null,
   }));
 }
 

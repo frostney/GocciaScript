@@ -519,7 +519,7 @@ A test262 result class for a run that failed outside the conformance contract â€
 _Avoid_: Conformance fail, flaky test, harness error.
 
 **Performance Barometer**:
-The public view of GocciaScript performance against selected reference engines using retained, versioned benchmark reports. For the first performance target, an interpreter faster than QuickJS, QuickJS is the bar it measures progress against, not only a reference for scale. See [ADR 0176](docs/adr/0176-the-interpreter-beats-quickjs-before-gcbundle-a-jit-and-a-compiled-executable.md).
+The public view of GocciaScript performance against selected reference engines using retained, versioned benchmark reports. For the first performance target, an interpreter faster than QuickJS, QuickJS is the bar it measures progress against, not only a reference for scale. It charts each engine relative to QuickJS and measures GocciaScript twice: as the interpreter (`GOCCIA_JIT=0`), which the target counts, and as the default build, which runs its JIT on Linux x86-64. See [ADR 0176](docs/adr/0176-the-interpreter-beats-quickjs-before-gcbundle-a-jit-and-a-compiled-executable.md) and [ADR 0226](docs/adr/0226-the-barometer-measures-goccia-with-its-jit-and-as-the-interpreter.md).
 _Avoid_: Leaderboard, competitor ranking.
 
 **Reference engine**:

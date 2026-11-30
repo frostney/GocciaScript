@@ -1,3 +1,4 @@
+import type { QuickjsRatios } from "./awfy-blob-store";
 import {
   listBlobHistory,
   publishBlobHistorySnapshots,
@@ -28,6 +29,9 @@ export type JetStreamBlobRunSummary = {
   failedWorkloadCount: number;
   repetitions: number | null;
   referenceRatios: JetStreamReferenceRatios;
+  // Each engine over QuickJS. Absent from summaries published before ADR
+  // 0226; the dashboard derives it from referenceRatios for those.
+  quickjsRatios?: QuickjsRatios;
   engineVersions: Record<string, string>;
   corpusCommit: string;
   driverVersion: number | null;

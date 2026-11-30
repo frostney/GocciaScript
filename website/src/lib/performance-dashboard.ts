@@ -51,6 +51,7 @@ export type PerformanceTarget = {
   failure: string | null;
   unit: PerformanceMeasurementUnit;
   goccia: number | null;
+  gocciaInterpreter: number | null;
   quickjs: number | null;
   node: number | null;
   nodeJitless: number | null;
@@ -59,6 +60,7 @@ export type PerformanceTarget = {
   nodeRatio: number | null;
   nodeJitlessRatio: number | null;
   jscRatio: number | null;
+  gocciaInterpreterQuickjsRatio: number | null;
 };
 
 export type PerformanceTimelinePoint = {
@@ -76,6 +78,13 @@ export type PerformanceTimelinePoint = {
   nodeRatio: number | null;
   nodeJitlessRatio: number | null;
   jscRatio: number | null;
+  // Each engine relative to QuickJS (1.00× is QuickJS; above it the engine
+  // was proportionally slower): what the chart draws, one line per engine.
+  gocciaJitOverQuickjs: number | null;
+  gocciaInterpreterOverQuickjs: number | null;
+  nodeJitlessOverQuickjs: number | null;
+  jscOverQuickjs: number | null;
+  nodeOverQuickjs: number | null;
   failedWorkloadCount: number;
   workloadCount: number;
   repetitions: number | null;
@@ -122,6 +131,13 @@ type RunSummary = {
     node?: unknown;
     nodeJitless?: unknown;
     jsc?: unknown;
+  };
+  quickjsRatios?: {
+    goccia?: unknown;
+    gocciaInterpreter?: unknown;
+    nodeJitless?: unknown;
+    jsc?: unknown;
+    node?: unknown;
   };
   engineVersions?: Record<string, unknown>;
   corpusCommit?: unknown;
@@ -256,9 +272,10 @@ function targetFailure(
 ): string | null {
   const failures: string[] = [];
   const engines = ["goccia", "qjs", "node"];
-  // Reports from before the node-jitless and jsc comparators carry no stats
-  // for them and are not degraded for lacking them.
-  for (const comparator of ["node-jitless", "jsc"]) {
+  // Reports from before the Goccia interpreter engine and the node-jitless and
+  // jsc comparators carry no stats for them and are not degraded for lacking
+  // them.
+  for (const comparator of ["goccia-interpreter", "node-jitless", "jsc"]) {
     if (
       target.engineStats[comparator] ||
       reportEngineNames.includes(comparator)
@@ -300,6 +317,9 @@ function targetsFromReport(
       failure,
       unit: suite === "awfy" ? "microseconds" : "score",
       goccia: finitePositive(target.engineStats.goccia?.[field]),
+      gocciaInterpreter: finitePositive(
+        target.engineStats["goccia-interpreter"]?.[field],
+      ),
       quickjs: finitePositive(target.engineStats.qjs?.[field]),
       node: finitePositive(target.engineStats.node?.[field]),
       nodeJitless: finitePositive(target.engineStats["node-jitless"]?.[field]),
@@ -310,8 +330,26 @@ function targetsFromReport(
         target.ratios["goccia_over_node-jitless"],
       ),
       jscRatio: finitePositive(target.ratios.goccia_over_jsc),
+      gocciaInterpreterQuickjsRatio: finitePositive(
+        target.ratios["goccia-interpreter_over_qjs"],
+      ),
     };
   });
+}
+
+// Main CI's `goccia` engine is the default production build, measured on
+// Linux x86-64. That build has run hot code through the JIT since #2187
+// (e938dfa5) merged at this time; before it, the build had no JIT, so a
+// `goccia` measurement from an earlier run measured the interpreter. CI has
+// measured the interpreter of a JIT build on its own, as `goccia-interpreter`
+// (GOCCIA_JIT=0), since ADR 0226.
+export const GOCCIA_JIT_DEFAULT_SINCE = "2026-11-26T19:53:50Z";
+
+function measuredJitBuild(createdAt: string): boolean {
+  const created = Date.parse(createdAt);
+  return (
+    Number.isFinite(created) && created >= Date.parse(GOCCIA_JIT_DEFAULT_SINCE)
+  );
 }
 
 function timelinePoint(
@@ -329,6 +367,28 @@ function timelinePoint(
     summary?.referenceRatios?.nodeJitless,
   );
   const jscRatio = finitePositive(summary?.referenceRatios?.jsc);
+  // Summaries published before ADR 0226 carry only Goccia's ratio over each
+  // engine. Over the same workloads, a geomean of ratios divides like the
+  // ratios do, so an engine over QuickJS is (Goccia / QuickJS) / (Goccia /
+  // engine).
+  const overQuickjs = (explicit: unknown, gocciaOverEngine: number | null) =>
+    finitePositive(explicit) ??
+    (quickjsRatio !== null && gocciaOverEngine !== null
+      ? quickjsRatio / gocciaOverEngine
+      : null);
+  const jitBuild = measuredJitBuild(run.createdAt);
+  const gocciaOverQuickjs =
+    finitePositive(summary?.quickjsRatios?.goccia) ?? quickjsRatio;
+  const gocciaJitOverQuickjs = jitBuild ? gocciaOverQuickjs : null;
+  const gocciaInterpreterOverQuickjs =
+    finitePositive(summary?.quickjsRatios?.gocciaInterpreter) ??
+    (jitBuild ? null : gocciaOverQuickjs);
+  const nodeJitlessOverQuickjs = overQuickjs(
+    summary?.quickjsRatios?.nodeJitless,
+    nodeJitlessRatio,
+  );
+  const jscOverQuickjs = overQuickjs(summary?.quickjsRatios?.jsc, jscRatio);
+  const nodeOverQuickjs = overQuickjs(summary?.quickjsRatios?.node, nodeRatio);
   const engineVersions = Object.fromEntries(
     Object.entries(summary?.engineVersions ?? {}).filter(
       (entry): entry is [string, string] => typeof entry[1] === "string",
@@ -356,6 +416,10 @@ function timelinePoint(
     quickjs: engineVersions.qjs ?? "unknown",
     node: engineVersions.node ?? "unknown",
     jsc: engineVersions.jsc ?? "unknown",
+    // Lines also break where the default build gained the JIT and where the
+    // Goccia interpreter engine joined.
+    gocciaJit: jitBuild,
+    gocciaInterpreter: "goccia-interpreter" in engineVersions,
     protocol:
       typeof summary?.protocolKey === "string" ? summary.protocolKey : null,
     targets: targetNames.sort(),
@@ -378,6 +442,13 @@ function timelinePoint(
     nodeRatio: complete ? nodeRatio : null,
     nodeJitlessRatio: complete ? nodeJitlessRatio : null,
     jscRatio: complete ? jscRatio : null,
+    gocciaJitOverQuickjs: complete ? gocciaJitOverQuickjs : null,
+    gocciaInterpreterOverQuickjs: complete
+      ? gocciaInterpreterOverQuickjs
+      : null,
+    nodeJitlessOverQuickjs: complete ? nodeJitlessOverQuickjs : null,
+    jscOverQuickjs: complete ? jscOverQuickjs : null,
+    nodeOverQuickjs: complete ? nodeOverQuickjs : null,
     failedWorkloadCount,
     workloadCount,
     repetitions:

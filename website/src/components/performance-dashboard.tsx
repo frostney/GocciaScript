@@ -4,7 +4,7 @@ import {
   SegmentedControl,
   SegmentedControlItem,
 } from "@astryxdesign/core/SegmentedControl";
-import { useMemo, useState } from "react";
+import { Fragment, useMemo, useState } from "react";
 import type {
   PerformanceDashboardData,
   PerformanceSuite,
@@ -25,28 +25,40 @@ const RANGE_OPTIONS: Array<{
   { value: "all", label: "All time", days: Number.POSITIVE_INFINITY },
 ];
 
+// One line per engine, each relative to QuickJS, which is the 1.00× line.
 const SERIES = [
   {
-    key: "quickjsRatio",
-    label: "QuickJS (interpreter target)",
-    color: "var(--perf-quickjs)",
+    key: "gocciaInterpreterOverQuickjs",
+    label: "Goccia interpreter (the target)",
+    shortLabel: "Goccia interpreter",
+    color: "var(--perf-goccia)",
     dash: undefined,
   },
   {
-    key: "nodeJitlessRatio",
+    key: "gocciaJitOverQuickjs",
+    label: "Goccia with JIT",
+    shortLabel: "Goccia with JIT",
+    color: "var(--perf-goccia-jit)",
+    dash: undefined,
+  },
+  {
+    key: "nodeJitlessOverQuickjs",
     label: "Node.js --jitless, interpreter-class context",
+    shortLabel: "Node.js --jitless",
     color: "var(--perf-node-jitless)",
     dash: "6 4",
   },
   {
-    key: "jscRatio",
+    key: "jscOverQuickjs",
     label: "JSC (no JIT), interpreter-class context",
+    shortLabel: "JSC (no JIT)",
     color: "var(--perf-jsc)",
     dash: "2 4",
   },
   {
-    key: "nodeRatio",
+    key: "nodeOverQuickjs",
     label: "Node.js with JIT (for scale)",
+    shortLabel: "Node.js",
     color: "var(--perf-node)",
     dash: undefined,
   },
@@ -105,7 +117,9 @@ function pointLabel(point: PerformanceTimelinePoint): string {
   if (!point.complete) {
     return `${dateLabel(point.createdAt)}: incomplete; ${point.failedWorkloadCount} failed workload${point.failedWorkloadCount === 1 ? "" : "s"}`;
   }
-  return `${dateLabel(point.createdAt)}: QuickJS ${ratio(point.quickjsRatio)}, Node.js --jitless ${ratio(point.nodeJitlessRatio)}, JSC (no JIT) ${ratio(point.jscRatio)}, Node.js ${ratio(point.nodeRatio)}`;
+  return `${dateLabel(point.createdAt)}, relative to QuickJS: ${SERIES.map(
+    (series) => `${series.shortLabel} ${ratio(point[series.key])}`,
+  ).join(", ")}`;
 }
 
 function timelineSegments(
@@ -169,12 +183,9 @@ function PerformanceChart({
   const padX = 58;
   const padY = 40;
   const values = points.flatMap((point) =>
-    [
-      point.quickjsRatio,
-      point.nodeJitlessRatio,
-      point.jscRatio,
-      point.nodeRatio,
-    ].filter((value): value is number => value !== null),
+    SERIES.map((series) => point[series.key]).filter(
+      (value): value is number => value !== null,
+    ),
   );
   const maximum = Math.max(1, ...values);
   const minimum = Math.min(1, ...values);
@@ -207,15 +218,18 @@ function PerformanceChart({
       >
         <title
           id={`${suite}-chart-title`}
-        >{`${suiteLabel(suite)} reference ratio over time`}</title>
+        >{`${suiteLabel(suite)} engines relative to QuickJS over time`}</title>
         <desc id={`${suite}-chart-description`}>
-          QuickJS, Node.js --jitless, JSC (no JIT) and Node.js reference ratios
-          on a logarithmic scale. QuickJS is the bar for the interpreter-speed
-          target; Node.js --jitless and JSC with its JIT off are
-          interpreter-class context the target does not count; Node.js with its
-          JIT is shown for scale. One means aligned; values above one mean
-          Goccia was proportionally slower. Lines break when a run is incomplete
-          or measurement versions change.
+          The Goccia interpreter, Goccia with its JIT, Node.js --jitless, JSC
+          (no JIT) and Node.js, each relative to QuickJS on a logarithmic scale.
+          The dashed line at one is QuickJS; values above one mean the engine
+          was proportionally slower than QuickJS, below one faster. The
+          interpreter-speed target is the Goccia interpreter below one; Node.js
+          --jitless and JSC with its JIT off are interpreter-class context the
+          target does not count; Node.js with its JIT is shown for scale. Runs
+          before November 26, 2026 measured a Goccia build without a JIT, so
+          they count as the interpreter. Lines break when a run is incomplete or
+          measurement versions change.
         </desc>
         {ticks.map((tick) => (
           <g key={tick}>
@@ -238,6 +252,14 @@ function PerformanceChart({
           y2={y(1)}
           className="perf-chart-parity"
         />
+        <text
+          x={width - padX}
+          y={y(1) - 6}
+          textAnchor="end"
+          className="perf-chart-label"
+        >
+          QuickJS
+        </text>
         {SERIES.flatMap((series) =>
           segments.flatMap((segment, segmentIndex) =>
             // A run without this series (an older report) splits the line.
@@ -312,6 +334,10 @@ function PerformanceChart({
         </text>
       </svg>
       <ul className="perf-legend" aria-label="Chart legend">
+        <li>
+          <span className="perf-legend-parity" aria-hidden="true" />
+          QuickJS = 1.00× (the target bar)
+        </li>
         {SERIES.map((series) => (
           <li key={series.key}>
             <span
@@ -342,15 +368,13 @@ function LatestMetric({
   const point = data.latestComplete;
   return (
     <article className="compat-metric perf-metric">
-      <span>{suiteLabel(suite)}</span>
-      <strong>{point ? ratio(point.quickjsRatio) : "—"}</strong>
-      <small>QuickJS (interpreter target)</small>
-      <strong>{point ? ratio(point.nodeJitlessRatio) : "—"}</strong>
-      <small>Node.js --jitless, interpreter-class context</small>
-      <strong>{point ? ratio(point.jscRatio) : "—"}</strong>
-      <small>JSC (no JIT), interpreter-class context</small>
-      <strong>{point ? ratio(point.nodeRatio) : "—"}</strong>
-      <small>Node.js with JIT (for scale)</small>
+      <span>{suiteLabel(suite)}, relative to QuickJS</span>
+      {SERIES.map((series) => (
+        <Fragment key={series.key}>
+          <strong>{point ? ratio(point[series.key]) : "—"}</strong>
+          <small>{series.label}</small>
+        </Fragment>
+      ))}
       <p>
         {point
           ? `${point.stale ? "Last complete" : "Latest"} · ${dateLabel(point.createdAt)}`
@@ -375,10 +399,11 @@ function TimelineTable({
           <thead>
             <tr>
               <th scope="col">Date</th>
-              <th scope="col">QuickJS</th>
-              <th scope="col">Node.js --jitless</th>
-              <th scope="col">JSC (no JIT)</th>
-              <th scope="col">Node.js</th>
+              {SERIES.map((series) => (
+                <th scope="col" key={series.key}>
+                  {series.shortLabel} ÷ QuickJS
+                </th>
+              ))}
               <th scope="col">Status</th>
               <th scope="col">Commit</th>
             </tr>
@@ -387,10 +412,9 @@ function TimelineTable({
             {points.map((point) => (
               <tr key={point.runId}>
                 <th scope="row">{dateLabel(point.createdAt)}</th>
-                <td>{ratio(point.quickjsRatio)}</td>
-                <td>{ratio(point.nodeJitlessRatio)}</td>
-                <td>{ratio(point.jscRatio)}</td>
-                <td>{ratio(point.nodeRatio)}</td>
+                {SERIES.map((series) => (
+                  <td key={series.key}>{ratio(point[series.key])}</td>
+                ))}
                 <td>{point.complete ? "Complete" : "Incomplete"}</td>
                 <td>
                   <a href={point.runUrl}>{point.shortSha}</a>
@@ -420,15 +444,17 @@ function WorkloadTable({
           <thead>
             <tr>
               <th scope="col">Workload</th>
-              <th scope="col">Goccia</th>
+              <th scope="col">Goccia with JIT</th>
+              <th scope="col">Goccia interpreter</th>
               <th scope="col">QuickJS</th>
               <th scope="col">Node.js --jitless</th>
               <th scope="col">JSC (no JIT)</th>
               <th scope="col">Node.js</th>
-              <th scope="col">QJS ratio</th>
-              <th scope="col">Node --jitless ratio</th>
-              <th scope="col">JSC ratio</th>
-              <th scope="col">Node ratio</th>
+              <th scope="col">Interpreter ÷ QJS</th>
+              <th scope="col">JIT ÷ QJS</th>
+              <th scope="col">JIT ÷ Node --jitless</th>
+              <th scope="col">JIT ÷ JSC</th>
+              <th scope="col">JIT ÷ Node</th>
               <th scope="col">Status</th>
             </tr>
           </thead>
@@ -437,10 +463,12 @@ function WorkloadTable({
               <tr key={target.name}>
                 <th scope="row">{target.name}</th>
                 <td>{measurement(target, target.goccia)}</td>
+                <td>{measurement(target, target.gocciaInterpreter)}</td>
                 <td>{measurement(target, target.quickjs)}</td>
                 <td>{measurement(target, target.nodeJitless)}</td>
                 <td>{measurement(target, target.jsc)}</td>
                 <td>{measurement(target, target.node)}</td>
+                <td>{ratio(target.gocciaInterpreterQuickjsRatio)}</td>
                 <td>{ratio(target.quickjsRatio)}</td>
                 <td>{ratio(target.nodeJitlessRatio)}</td>
                 <td>{ratio(target.jscRatio)}</td>
@@ -490,12 +518,13 @@ export function PerformanceDashboard({
           <h1>Performance Barometer</h1>
           <p>
             The first performance target is an interpreter faster than QuickJS:
-            both QuickJS geomean ratios (AWFY and JetStream) below 1.00× on
-            every shipped platform. This page tracks it on Linux x64 with pinned
-            AWFY and JetStream 3 workloads. Node.js with --jitless and
-            JavaScriptCore with its JIT off are interpreter-class context
-            comparators that the target does not count; Node.js, with its JIT,
-            is shown for scale.
+            the Goccia interpreter's QuickJS geomean ratios (AWFY and JetStream)
+            both below 1.00× on every shipped platform. This page tracks it on
+            Linux x64 with pinned AWFY and JetStream 3 workloads, beside Goccia
+            with its JIT, which the Linux x64 build runs by default. Node.js
+            with --jitless and JavaScriptCore with its JIT off are
+            interpreter-class context comparators that the target does not
+            count; Node.js, with its JIT, is shown for scale.
           </p>
         </div>
         <div className="compat-hero-actions">
@@ -506,15 +535,18 @@ export function PerformanceDashboard({
 
       <section
         className="compat-metrics perf-metrics"
-        aria-label="Latest reference ratios"
+        aria-label="Latest ratios to QuickJS"
       >
         <LatestMetric suite="awfy" data={data.awfy} />
         <LatestMetric suite="jetstream" data={data.jetstream} />
         <article className="compat-metric perf-explainer">
           <span>How to read it</span>
           <strong>1.00×</strong>
-          <small>aligned measurement</small>
-          <p>Above 1.00× means Goccia was proportionally slower.</p>
+          <small>QuickJS</small>
+          <p>
+            Each engine is shown relative to QuickJS: above 1.00× it was
+            proportionally slower, below 1.00× faster.
+          </p>
         </article>
       </section>
 
@@ -582,9 +614,12 @@ export function PerformanceDashboard({
       </section>
 
       <p className="compat-note">
-        QuickJS is the bar for the interpreter-speed target. Node.js --jitless
-        and JSC with its JIT off are interpreter-class context the target does
-        not count, and Node.js with its JIT is shown for scale. Incomplete runs
+        QuickJS is the bar for the interpreter-speed target, which the Goccia
+        interpreter (GOCCIA_JIT=0) has to beat; Goccia with its JIT is the
+        default Linux x64 build. Runs before November 26, 2026 measured a Goccia
+        build without a JIT and count as the interpreter. Node.js --jitless and
+        JSC with its JIT off are interpreter-class context the target does not
+        count, and Node.js with its JIT is shown for scale. Incomplete runs
         remain visible as gaps. The last complete measurement is labeled stale
         rather than carried forward as current.
       </p>
