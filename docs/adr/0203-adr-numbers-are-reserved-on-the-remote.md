@@ -45,3 +45,5 @@ Taking a number needs push access to `origin` and the network. A contributor wit
 and a maintainer reserves its number. A number whose pull request never merges stays reserved and leaves a gap in
 the sequence, as 0121 already does. Reservation refs sit outside `refs/heads` and `refs/tags`: a clone does not fetch
 them, GitHub does not list them, and creating one starts no workflow.
+
+**Refined by [ADR 0220](0220-the-adr-index-is-generated-not-committed.md):** the ADR index is generated from the ADR files, so `scripts/adr.ts new` adds no index entry, `check` no longer checks an index, and `.gitattributes` sets no merge driver.

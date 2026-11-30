@@ -61,6 +61,9 @@ type
   TFileExtensionArray = array of string;
 
 function IsScriptExtension(const AExtension: string): Boolean;
+{ Whether AFileName is a .cjs file, which is CommonJS whatever it holds: a
+  .cjs entry is a Script (ADR 0212), and no import loads one (ADR 0223). }
+function IsCommonJSFileName(const AFileName: string): Boolean;
 function IsCSVExtension(const AExtension: string): Boolean;
 function IsJSON5Extension(const AExtension: string): Boolean;
 function IsJSONLExtension(const AExtension: string): Boolean;
@@ -130,6 +133,11 @@ end;
 function IsModuleSourceFileName(const AFileName: string): Boolean;
 begin
   Result := IsModuleSourceExtension(ExtractFileExt(AFileName));
+end;
+
+function IsCommonJSFileName(const AFileName: string): Boolean;
+begin
+  Result := LowerCase(ExtractFileExt(AFileName)) = EXT_CJS;
 end;
 
 function IsCSVExtension(const AExtension: string): Boolean;
