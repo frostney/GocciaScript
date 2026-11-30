@@ -73,13 +73,15 @@
           }
         }
       } else {
-        this.#parse(usv(init));
+        // a string init drops one leading "?"; a URL's query, read by #parse too, keeps it
+        let s = usv(init);
+        if (s.length > 0 && s[0] === '?') s = StringPrototypeSlice(s, 1);
+        this.#parse(s);
       }
     }
 
     #parse(s) {
       this.#list = [];
-      if (s.length > 0 && s[0] === '?') s = StringPrototypeSlice(s, 1);
       const flat = n.formParse(s);
       for (let i = 0; i < flat.length; i += 2) append(this.#list, [flat[i], flat[i + 1]]);
     }
