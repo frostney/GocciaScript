@@ -42,4 +42,17 @@ describe("URL.prototype.href", () => {
     url.pathname = "/updated";
     expect(url.href).toBe("https://example.com/updated");
   });
+
+  test("a path that starts with an empty segment and has no host is written after /.", () => {
+    const url = new URL("non-spec:/.//p");
+    expect(url.href).toBe("non-spec:/.//p");
+    expect(url.pathname).toBe("//p");
+    expect(new URL("non-spec:/a/..//path").href).toBe("non-spec:/.//path");
+    expect(new URL("..//path", "non-spec:/p").href).toBe("non-spec:/.//path");
+    expect(new URL(url.href).href).toBe(url.href);
+  });
+
+  test("a URL with a host writes its path as it is", () => {
+    expect(new URL("non-spec://h//p").href).toBe("non-spec://h//p");
+  });
 });
