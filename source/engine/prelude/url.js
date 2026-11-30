@@ -268,7 +268,7 @@
       // file, and opaque otherwise (no blob URL entry is ever registered here)
       if (r[0] === 'blob') {
         const p = n.urlParse(r[6]);
-        if (p === null || p === -1 || (p[0] !== 'http' && p[0] !== 'https' && p[0] !== 'file')) return 'null';
+        if (p === null || (p[0] !== 'http' && p[0] !== 'https' && p[0] !== 'file')) return 'null';
         return n.urlOrigin(p[0], p[3], p[4], p[5]);
       }
       return n.urlOrigin(r[0], r[3], r[4], r[5]);

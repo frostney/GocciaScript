@@ -44,13 +44,17 @@ describe("URL.prototype.origin", () => {
     expect(url.origin).toBe("null");
   });
 
-  test("a blob: URL has the origin of the http, https or file URL its path names", () => {
+  test("a blob: URL has the origin of the http or https URL its path names", () => {
     expect(new URL("blob:https://example.com:443/").origin).toBe("https://example.com");
     expect(new URL("blob:http://example.org:88/").origin).toBe("http://example.org:88");
+  });
+
+  test("a blob: URL has the opaque origin of the file URL its path names", () => {
+    // a file: URL's own origin is opaque here, so the blob: URL's is too
     expect(new URL("blob:file:///p").origin).toBe("null");
   });
 
-  test("a blob: URL whose path is not an http or https URL has an opaque origin", () => {
+  test("a blob: URL whose path is not an http, https or file URL has an opaque origin", () => {
     expect(new URL("blob:ftp://host/path").origin).toBe("null");
     expect(new URL("blob:blob:https://example.org/").origin).toBe("null");
     expect(new URL("blob:not a url").origin).toBe("null");
