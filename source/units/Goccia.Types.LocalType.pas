@@ -64,7 +64,9 @@ var
   Quote: Char;
 
   { white space or a line terminator above U+007F (ECMAScript's WhiteSpace and LineTerminator), which separates
-    tokens as a space does }
+    tokens as a space does. Defensive: the parser joins an annotation's lexemes with spaces, so white space reaches
+    this tokenizer only inside a string or template literal type, which the quote branch reads; this keeps such a
+    character out of a name for any other caller }
   function IsWideSpace(const C: Char): Boolean;
   begin
     Result := (Ord(C) > $7F) and IsECMAScriptWhitespaceCodePoint(Ord(C));

@@ -1,5 +1,5 @@
 /*---
-description: An annotation's type name is one token whatever characters above U+007F it holds, and white space above U+007F separates tokens
+description: An annotation's type name is one token whatever characters above U+007F it holds
 features: [types-as-comments, strict-type-enforcement]
 ---*/
 
@@ -31,8 +31,8 @@ describe("a non-ASCII type name", () => {
     }).toThrow(TypeError);
   });
 
-  test("white space above U+007F separates an annotation's tokens as a space does", () => {
-    // an ideographic space (U+3000) between the name and its brackets
+  test("an ideographic space in source still separates a name from its brackets", () => {
+    // the lexer reads U+3000 as white space and the parser joins the lexemes with spaces, so the name stays a name
     expect(() => {
       let x: number　[] = 1;
     }).toThrow(TypeError);
