@@ -636,8 +636,10 @@ await section("GocciaTest262Runner: a crash inside a run ends only that run's wo
           throw new Error(`the run printed no summary or wrote no report after the crash, ${what}`);
         const report = JSON.parse(readFileSync(out, "utf8"));
         const results: { id: string; status: string; message: string }[] = report.results;
-        if (results.length !== Object.keys(expected).length)
-          throw new Error(`expected ${Object.keys(expected).length} graded runs, got ${JSON.stringify(results)}, ${what}`);
+        // every case graded exactly once: a duplicate must not stand in for a case the crash kept from running
+        const ids = results.map((result) => result.id).sort();
+        if (JSON.stringify(ids) !== JSON.stringify(Object.keys(expected).sort()))
+          throw new Error(`expected each of ${Object.keys(expected).join(", ")} graded once, got ${JSON.stringify(results)}, ${what}`);
         for (const result of results) {
           const [status, message] = expected[result.id] ?? ["(none)", /^$/];
           if (result.status !== status || !message.test(result.message))

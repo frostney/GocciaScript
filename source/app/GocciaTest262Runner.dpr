@@ -1515,6 +1515,7 @@ var
   SlotTimedOut: array of Boolean;
   WaitStatus: cint;
   DevNull: cint;
+  NowNanoseconds: Int64;
 begin
   SetLength(SlotPids, FOptions.Jobs);
   SetLength(SlotIndices, FOptions.Jobs);
@@ -1568,13 +1569,16 @@ begin
       Inc(NextIndex);
     end;
 
+    { read before the wait: a worker found overdue was still running after its deadline, so a run that ends while it
+      is being killed is a timeout, and one that ended in time is not }
+    NowNanoseconds := GetNanoseconds;
     ChildPid := fpWaitPid(-1, @WaitStatus, WNOHANG);
     if ChildPid = 0 then
     begin
       for Slot := 0 to High(SlotPids) do
         if (SlotPids[Slot] <> 0) and
            (not SlotTimedOut[Slot]) and
-           (GetNanoseconds - SlotStartedNanoseconds[Slot] >
+           (NowNanoseconds - SlotStartedNanoseconds[Slot] >
              Int64(FOptions.TimeoutMs) * 1000000) then
         begin
           SlotTimedOut[Slot] := True;
@@ -1633,6 +1637,7 @@ var
   SlotTimedOut: array of Boolean;
   Worker: TChildProcess;
   NullHandle: THandle;
+  NowNanoseconds: Int64;
   {$IFDEF MSWINDOWS}
   NullAttributes: TSecurityAttributes;
   {$ENDIF}
@@ -1777,6 +1782,9 @@ begin
       {$IFDEF UNIX}
       Collected := False;
       {$ENDIF}
+      { read before each worker's Running: a worker found overdue was still running after its deadline, so a run that
+        ends while it is being killed is a timeout, and one that ended in time is not }
+      NowNanoseconds := GetNanoseconds;
       for Slot := 0 to High(SlotProcesses) do
       begin
         Worker := SlotProcesses[Slot];
@@ -1785,7 +1793,7 @@ begin
         if Worker.Running then
         begin
           if (not SlotTimedOut[Slot]) and
-             (GetNanoseconds - SlotStartedNanoseconds[Slot] >
+             (NowNanoseconds - SlotStartedNanoseconds[Slot] >
                Int64(FOptions.TimeoutMs) * 1000000) then
           begin
             SlotTimedOut[Slot] := True;
