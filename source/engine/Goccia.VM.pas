@@ -244,7 +244,8 @@ var ICHit0, ICHitOther, ICMissN, ICMissFill, ICMissDepthFail: Int64;
 procedure VMInit;
 { the JIT compiles on one thread only (its emitter's buffers are shared): the thread that loaded Goccia.VM, until a
   host that runs its engine on another thread hands compiling to that one. Only while no other thread compiles.
-  A run on any other thread runs in the interpreter, from the next time its limits are armed or disarmed. }
+  A run on any other thread runs in the interpreter: from that thread's first engine (VMInit) and from each time its
+  limits are armed or disarmed. }
 procedure JitTakeThread;
 type
   IGocciaAbortHandle = interface
