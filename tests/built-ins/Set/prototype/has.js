@@ -54,3 +54,21 @@ test("throws TypeError when called on non-Set", () => {
   expect(() => has.call({}, 1)).toThrow(TypeError);
   expect(() => has.call(new Map(), 1)).toThrow(TypeError);
 });
+
+test("finds a BigInt by its value", () => {
+  const set = new Set([3n, 2n ** 96n, -7n]);
+  expect(set.has(1n + 2n)).toBe(true);
+  expect(set.has(BigInt("79228162514264337593543950336"))).toBe(true);
+  expect(set.has(-(3n + 4n))).toBe(true);
+  expect(set.has(7n)).toBe(false);
+  expect(set.has(3)).toBe(false);
+});
+
+test("keeps thousands of BigInts apart", () => {
+  const set = new Set(Array.from({ length: 5000 }, (_, i) => BigInt(i) * 1000003n));
+  expect(set.size).toBe(5000);
+  expect(set.has(4999n * 1000003n)).toBe(true);
+  expect(set.has(4999n * 1000003n + 1n)).toBe(false);
+  set.add(0n);
+  expect(set.size).toBe(5000);
+});
