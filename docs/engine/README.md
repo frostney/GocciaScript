@@ -566,7 +566,7 @@ script is parsed.
   pointer, so the inlined code reads other slots (x86-64 is unaffected). Pass what it needs to a top-level `inline`
   routine instead (`DecodePut` in `Goccia.HostAPI`).
 - The engine's Pascal is outside `./format.pas` (which covers `source/app`, `source/units` and `source/shared`), and
-  the pre-commit format hook skips `source/engine`: the formatter's parameter renaming does not follow the engine's nested
-  routines and `with` blocks.
+  the pre-commit format hook skips `source/engine` and the engine's test programs in `scripts/engine`: the formatter's
+  parameter renaming does not follow the engine's nested routines and `with` blocks.
 - Write a built-in in a prelude when its spec steps are what matter and its speed does not; keep a native fast
   path, guarded on the objects involved being unmodified, where it does.
