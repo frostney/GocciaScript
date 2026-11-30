@@ -1672,6 +1672,11 @@ begin
     for I := 0 to 255 do Q^.Data[I] := VUndefined;
     Jobs := MkPtr(Q);
     JobHead := 0; JobCount := 0;
+    { a test runner's attribution is its engine's: an engine made after a test host on this thread reports a
+      throwing callback as uncaught }
+    JobErrorsToHost := False;
+    JobErrorsDropWork := False;
+    JobErrorDropsTimers := False;
   end;
   AsyncStartHook := @AsyncStart;
   AsyncGenStartHook := @AsyncGenStart;

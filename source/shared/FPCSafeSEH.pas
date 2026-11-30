@@ -42,7 +42,8 @@ uses
   ChildProcess,
   FileUtils,
   FPCRoutineSource,
-  SHA256;
+  SHA256,
+  StringIndex;
 
 const
   MANIFEST_NAME = 'config/win32-safeseh/fpc-3.3.1.manifest';
@@ -168,7 +169,7 @@ var
   Path: string;
 begin
   Path := NormalPath(APath);
-  Result := LowerCase(Copy(Path, LastDelimiter('/', Path) + 1, MaxInt));
+  Result := LowerCase(Copy(Path, LastCharIndex('/', Path) + 1, MaxInt));
 end;
 
 function FindObject(const AManifest: TManifest; const AName: string): Integer;
@@ -588,7 +589,7 @@ begin
         Require(not InMap, 'Discarded section after memory map');
         Delete(Line, 1, Length(REMOVE_SECTION));
         // Reviewed handler sections contain no parentheses; object paths may.
-        Position := LastDelimiter('(', Line);
+        Position := LastCharIndex('(', Line);
         if (Position > 0) and (Line[Length(Line)] = ')') then
         begin
           Name := Copy(Line, 1, Position - 1);

@@ -418,7 +418,7 @@ A host that runs a script function somewhere else, in another engine or on anoth
 
 - `ScriptFunctionTemplate(F)` is the function's template (`PFuncTemplate`, `Goccia.Instructions`), or `nil` when `F` is not a script function. A native function, a bound function, a proxy, a plain object and a primitive are not.
 - `ClosureCaptureCount(F)` is the number of bindings it captured (its upvalues), or -1 when `F` is not a script function.
-- `ClosureCaptureName(F, I)` is the name of the binding capture `I` is, such as `counter`. A name that starts with `%` is the engine's own: `%this` is an arrow's `this`, and `%modcells` is a module's import cells.
+- `ClosureCaptureName(F, I)` is the name of the binding capture `I` is, such as `counter`. A name that starts with `%` is the engine's own: `%this` is an arrow's `this`, and `%modcells` is a module's cell table, an `okModCells` object that gives no path to its cells.
 - `ClosureCaptureValue(F, I)` is capture `I`'s current value, which is what the function would read now. It is `VHole` while the binding is in its temporal dead zone.
 - `ScriptFunctionSource(F, Text)` gives the source text `Function.prototype.toString` returns. It returns `False` for a built-in that a prelude wrote, which has no source.
 
@@ -585,6 +585,8 @@ if not R.Ok then
 `FailureText` (`Goccia.CLI.FileEngine`) formats a failed run as `GocciaRunner` prints it, with a code frame.
 
 **Unhandled rejections.** A promise left rejected with no handler (ES2026 §27.2.1.9 HostPromiseRejectionTracker) fails the run only when `FailOnUnhandledRejection` is set; its reason is then the uncaught error. It is off by default, so an embedder that wants the CLI behaviour ([ADR 0124](adr/0124-unhandled-rejections-fail-the-run.md)) sets it, as `GocciaRunner`, `GocciaREPL` and `TGocciaSandboxHost` do. What a run left rejected is cleared with it, so the next run on the engine is not blamed; a run that fails also takes its other pending work with it ([Execution Limits](#execution-limits)).
+
+**Timer callbacks.** A timer callback that throws, whether a script's `setTimeout` or the host's own `AbortSignal.timeout`, fails the run with its exception, as a throwing queued callback does: `Run` returns it as the run's uncaught error, located where it was thrown, with no completion value, and the work still pending goes with the run, so no later timer fires. Only a test runner keeps it for the test that scheduled the timer ([Errors — Timer callbacks](errors.md#timer-callbacks)).
 
 **Host exceptions.** Pascal exceptions can still reach the host from host-level failures, such as a constructor that cannot build the engine (see [Building an Embedding](#building-an-embedding)).
 

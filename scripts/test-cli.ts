@@ -1921,6 +1921,21 @@ if (!canCapMemory) {
   }
 }
 
+console.log("--max-instructions (a URL host's Punycode encoding)...");
+{
+  // Encoding a label takes a pass over it for each code point value it holds,
+  // and each pass is a unit of native work: a label of 3,000 different code
+  // points trips a budget of 1,000, one of 3,000 copies of a code point does
+  // not. The label is a literal, so building it costs no instructions.
+  const distinct = Array.from({ length: 3000 }, (_, i) => String.fromCharCode(0x4e00 + i)).join("");
+  const repeated = "\u4e00".repeat(3000);
+  const budget = ["--max-instructions=1000"];
+  const control = runLoaderJson(`new URL("https://${repeated}/");\n0;\n`, budget, { timeout: 10_000 });
+  if (control.exitCode !== 0) throw new Error(`a URL host of one repeated code point should stay within --max-instructions=1000, got exit ${control.exitCode}: ${JSON.stringify(control.json.error)}`);
+  const run = runLoaderJson(`new URL("https://${distinct}/");\n0;\n`, budget, { timeout: 10_000 });
+  if (run.exitCode !== 1 || run.json.error?.type !== "InstructionLimitError") throw new Error(`a URL host of 3,000 different code points should end with InstructionLimitError, got exit ${run.exitCode}: ${JSON.stringify(run.json.error)}`);
+}
+
 console.log("--max-instructions (native work counted once, and by what it covers)...");
 {
   // Work that already counts itself is not charged a second time by the poll.

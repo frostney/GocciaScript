@@ -133,6 +133,9 @@ procedure ValidateHTTPRequestHeaders(const AHeaders: THTTPHeaders);
 
 implementation
 
+uses
+  StringIndex;
+
 function DefaultHTTPPolicy: THTTPRequestPolicy;
 begin
   Result.DenyPrivateRanges := False;
@@ -262,7 +265,8 @@ begin
 
   AuthorityEnd := Length(Rest) + 1;
   for I := 1 to Length(Rest) do
-    if Rest[I] in ['/', '?', '#'] then
+    // CharInSet: `in` would convert a non-ASCII character to '?' first and end the authority at it
+    if CharInSet(Rest[I], ['/', '?', '#']) then
     begin
       AuthorityEnd := I;
       Break;
@@ -278,7 +282,7 @@ begin
       Result.Path := '/' + Result.Path;
   end;
 
-  I := LastDelimiter('@', Rest);
+  I := LastCharIndex('@', Rest);
   if I > 0 then
   begin
     if not AAllowUserInfo then

@@ -2717,12 +2717,13 @@ begin
       end;
     opModGet:
       begin
-        { an import binding: the cell table R[B] (the compiler's; a bytecode file's code exits above), its entry
-          C, then the register the cell is open on or its value; no cell yet, or the hole (its TDZ), is the
-          interpreter's ReferenceError }
+        { an import binding: the cell table R[B] (the compiler's; a bytecode file's code exits above), its slots
+          (Aux1, a value array), its slot C, then the register the cell is open on or its value; no cell yet, or
+          the hole (its TDZ), is the interpreter's ReferenceError }
         MovRM(jAX, jBX, B * 8);
         AluRR($31, jAX, jR13, True);
-        MovRM(jAX, jAX, PtrInt(@PObj(nil)^.Elements));
+        MovRM(jAX, jAX, PtrInt(@PObj(nil)^.Aux1));
+        AluRR($31, jAX, jR13, True);
         MovRM(jAX, jAX, PtrInt(@PValueArray(nil)^.Data) + PtrInt(CU) * 8);
         UntagPtr(jAX, PC);
         MovRI(jR11, VHole);

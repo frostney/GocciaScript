@@ -8523,20 +8523,22 @@ begin
   Result := IsString(V) and ((PStr(PtrOf(V))^.Hdr.Extra and kfPrivate) <> 0);
 end;
 
-{ a module's cell table with a cell C }
+{ a module's cell table (okModCells) with a slot C }
 function OpdModCells(V: TValue; C: Integer): Boolean;
 begin
-  Result := OpdArray(V) and (ObjOf(V)^.Elements <> nil) and (C >= 0) and (C < Integer(ObjOf(V)^.Elements^.Len));
+  Result := IsObject(V) and (ObjOf(V)^.OKind = okModCells) and (C >= 0) and
+    (C < Integer(ModCellsOf(ObjOf(V))^.Len));
 end;
 
-{ a module's cell table whose entry C is a cell or holds none yet (opModGet reads the entry as a cell): an array
-  a file's code names in its place can hold any value there }
+{ a module's cell table whose slot C is a cell or holds none yet (opModGet reads the slot as a cell): only
+  opMakeModCell and the module loader write a slot, but a file's code can make opMakeModCell store into a table
+  any cell of its frame, so this stays a check }
 function OpdModCell(V: TValue; C: Integer): Boolean;
 var E: TValue;
 begin
   Result := OpdModCells(V, C);
   if not Result then Exit;
-  E := ObjOf(V)^.Elements^.Data[C];
+  E := ModCellsOf(ObjOf(V))^.Data[C];
   Result := not IsPtr(E) or (PCell(PtrOf(E))^.Kind = ckUpval);
 end;
 
@@ -8637,7 +8639,7 @@ begin
       opModGet:
         begin
           if Fr^.Tpl^.Loaded then goto LBail;
-          V := ObjOf(R[PWord(PByte(IP) - 5)^])^.Elements^.Data[PCardinal(PByte(IP) - 4)^ shr 8];
+          V := ModCellsOf(ObjOf(R[PWord(PByte(IP) - 5)^]))^.Data[PCardinal(PByte(IP) - 4)^ shr 8];
           if (V shr 48) <> TAG_PTR_HI then goto LBail;
           U := PUpval(PtrUInt(V and PTR_MASK));
           if U^.StackIndex >= 0 then V := VS[U^.StackIndex] else V := U^.Value;
@@ -11144,12 +11146,12 @@ LReload:
         begin
           if Tpl^.Loaded and not (OpdModCells(R[(I shr 24) and $FFFF], I shr 40)) then begin Fr^.PC := PC; XBadOperand; goto LThrow; end;
           V := FindOrOpenUpval(Fr^.Base + A);
-          ValueArrayStore(ObjOf(R[(I shr 24) and $FFFF])^.Elements, I shr 40, V);
+          ValueArrayStore(ModCellsOf(ObjOf(R[(I shr 24) and $FFFF])), I shr 40, V);
         end;
       opModGet:
         begin
           if Tpl^.Loaded and not (OpdModCell(R[(I shr 24) and $FFFF], I shr 40)) then begin Fr^.PC := PC; XBadOperand; goto LThrow; end;
-          V := ObjOf(R[(I shr 24) and $FFFF])^.Elements^.Data[I shr 40];
+          V := ModCellsOf(ObjOf(R[(I shr 24) and $FFFF]))^.Data[I shr 40];
           if IsPtr(V) then
           begin
             if PUpval(PtrOf(V))^.StackIndex >= 0 then V := VStack[PUpval(PtrOf(V))^.StackIndex]

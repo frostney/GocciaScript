@@ -13,6 +13,7 @@ uses
   HTTPTypes,
   NetworkAddress,
   NetworkCancellation,
+  ProcessEncoding,
   TestingPascalLibrary,
   TimingUtils,
   TransportSecurity;
@@ -22,6 +23,7 @@ type
   public
     procedure SetupTests; override;
     procedure TestCanonicalAuthorityParsing;
+    procedure TestNonASCIIHostKeepsItsWholeAuthority;
     procedure TestAuditAuthorityOmitsUserInfo;
     procedure TestConnectionDeadlineBoundsBlockingWork;
     {$IFDEF UNIX}
@@ -1001,6 +1003,7 @@ end;
 procedure THTTPClientTests.SetupTests;
 begin
   Test('Canonical authority parsing', TestCanonicalAuthorityParsing);
+  Test('A non-ASCII host keeps its whole authority', TestNonASCIIHostKeepsItsWholeAuthority);
   Test('Audit authority omits userinfo', TestAuditAuthorityOmitsUserInfo);
   Test('Connection deadline bounds blocking work',
     TestConnectionDeadlineBoundsBlockingWork);
@@ -1144,6 +1147,22 @@ begin
     'http://API.Example.COM:8080/path?q=1')).ToBe('api.example.com');
   Expect<string>(HTTPURLHost(
     'https://[2001:db8::1]/resource')).ToBe('2001:db8::1');
+end;
+
+{ under the applications' string manager (ProcessEncoding, which this program uses) a character outside the code
+  page converts to '?' in an `in` test, so a non-ASCII host once ended at its first non-ASCII character }
+procedure THTTPClientTests.TestNonASCIIHostKeepsItsWholeAuthority;
+var
+  Parsed: THTTPParsedURL;
+begin
+  Parsed := ParseHTTPURL('http://ex' + #$00E4 + 'mple.test/a?b#c');
+  Expect<string>(Parsed.Host).ToBe('ex' + #$00E4 + 'mple.test');
+  Expect<string>(Parsed.Path).ToBe('/a?b');
+  Expect<string>(ParseHTTPURL('http://ex' + #$0100 + 'mple.test/').Host).ToBe('ex' + #$0100 + 'mple.test');
+  Expect<string>(ParseHTTPURL('http://' + #$65E5 + #$672C + '.test:8080/').Host).ToBe(#$65E5 + #$672C + '.test');
+  Expect<Integer>(ParseHTTPURL('http://' + #$65E5 + #$672C + '.test:8080/').Port).ToBe(8080);
+  // the userinfo ends at the authority's last '@', counted in the string's own code units
+  Expect<string>(HTTPURLAuditHost('http://us' + #$00E4 + 'er:p' + #$00E4 + 'ss@Blocked.Test/x')).ToBe('blocked.test');
 end;
 
 procedure THTTPClientTests.TestAuditAuthorityOmitsUserInfo;
@@ -2107,6 +2126,10 @@ begin
       TWICE_INPUTS[I]))).ToBe(NormalizeHTTPRequestURL(TWICE_INPUTS[I]));
   Expect<string>(NormalizeHTTPRequestURL('http://ex%41mple.test/'))
     .ToBe('http://example.test/');
+  // A percent-encoded non-ASCII host is decoded, not given its IDNA form, so
+  // the client judges the name as written too.
+  Expect<string>(NormalizeHTTPRequestURL('http://caf%C3%A9/a/./b'))
+    .ToBe('http://caf' + WideChar($00E9) + '/a/b');
 end;
 
 procedure THTTPClientTests.TestHostRefusals;
@@ -2146,6 +2169,11 @@ begin
   // A header value's bytes: UTF-8 for e-acute.
   Expect<string>(ResolveHTTPRedirectURL(BASE, 'caf' + Chr($C3) + Chr($A9)))
     .ToBe('http://h:81/dir/caf%C3%A9');
+  // A non-ASCII host keeps its name, not its IDNA form, for the client's own
+  // checks.
+  Expect<string>(ResolveHTTPRedirectURL(BASE,
+    'http://caf' + Chr($C3) + Chr($A9) + '/x'))
+    .ToBe('http://caf' + WideChar($00E9) + '/x');
   Raised := False;
   try
     ResolveHTTPRedirectURL(BASE, 'http://');
