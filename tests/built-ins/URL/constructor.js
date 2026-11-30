@@ -120,6 +120,26 @@ describe("URL constructor", () => {
     expect(new URL("http://h/?q=é€").searchParams.get("q")).toBe("é€");
   });
 
+  test("an opaque path keeps spaces and percent-encodes only C0 controls and non-ASCII", () => {
+    expect(new URL("javascript:alert(\t 1 \n\r)").href).toBe("javascript:alert( 1 )");
+    expect(new URL("lolscheme:x x#x x").href).toBe("lolscheme:x x#x%20x");
+    expect(new URL('javascript:alert(" \u0001 \u03b2 ")').href).toBe(
+      'javascript:alert(" %01 %CE%B2 ")',
+    );
+    expect(new URL("non-special:a<b>`{}^\"").href).toBe('non-special:a<b>`{}^"');
+  });
+
+  test("an opaque path's space before a query or fragment is percent-encoded", () => {
+    expect(new URL("non-special:opaque  ?hi").href).toBe("non-special:opaque %20?hi");
+    expect(new URL("non-special:opaque  #hi").href).toBe("non-special:opaque %20#hi");
+    expect(new URL("non-special:opaque  x?hi").href).toBe("non-special:opaque  x?hi");
+  });
+
+  test("a path percent-encodes ^", () => {
+    expect(new URL("http://h/a^b").pathname).toBe("/a%5Eb");
+    expect(new URL("foo://h/a^b").pathname).toBe("/a%5Eb");
+  });
+
   test("U+0000 is a code point of the input, not its end", () => {
     expect(new URL("https://x/\u0000y").href).toBe("https://x/%00y");
     expect(new URL("https://x/?\u0000y").href).toBe("https://x/?%00y");
