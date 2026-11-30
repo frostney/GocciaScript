@@ -2126,6 +2126,10 @@ begin
       TWICE_INPUTS[I]))).ToBe(NormalizeHTTPRequestURL(TWICE_INPUTS[I]));
   Expect<string>(NormalizeHTTPRequestURL('http://ex%41mple.test/'))
     .ToBe('http://example.test/');
+  // A percent-encoded non-ASCII host is decoded, not given its IDNA form, so
+  // the client judges the name as written too.
+  Expect<string>(NormalizeHTTPRequestURL('http://caf%C3%A9/a/./b'))
+    .ToBe('http://caf' + WideChar($00E9) + '/a/b');
 end;
 
 procedure THTTPClientTests.TestHostRefusals;
@@ -2165,6 +2169,11 @@ begin
   // A header value's bytes: UTF-8 for e-acute.
   Expect<string>(ResolveHTTPRedirectURL(BASE, 'caf' + Chr($C3) + Chr($A9)))
     .ToBe('http://h:81/dir/caf%C3%A9');
+  // A non-ASCII host keeps its name, not its IDNA form, for the client's own
+  // checks.
+  Expect<string>(ResolveHTTPRedirectURL(BASE,
+    'http://caf' + Chr($C3) + Chr($A9) + '/x'))
+    .ToBe('http://caf' + WideChar($00E9) + '/x');
   Raised := False;
   try
     ResolveHTTPRedirectURL(BASE, 'http://');

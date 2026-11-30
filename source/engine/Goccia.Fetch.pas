@@ -404,13 +404,14 @@ begin
 end;
 
 { a final URL the built-in client could have reported: an absolute http(s) URL its own parser accepts, and the URL
-  Standard's parser too, which NormalizeHTTPRequestURL serializes it with (an authority the client's parser takes, a
-  host with a space in it say, would otherwise reach Response.url as written) }
+  Standard's parser too as NormalizeHTTPRequestURL runs it, which serializes it (an authority the client's parser
+  takes, a host with a space in it say, would otherwise reach Response.url as written). Like the client's, that parse
+  keeps a non-ASCII domain without UTS #46 (ADR 0216), so a final URL with one is taken as the client would take it }
 function IsClientResponseURL(const AURL: string): Boolean;
 begin
   try
     ParseHTTPURL(AURL);
-    Result := ParseURL(AURL).IsValid;
+    Result := ParseURL(AURL, True).IsValid;
   except
     on EHTTPError do Result := False;
   end;
