@@ -38,7 +38,7 @@ consulted it, allow and deny alike:
 | `capabilities.effective` | The engine's capability set, as JSON in `subject`; once per root engine |
 | `read.file` | A host read that needed the `read` capability; `subject` is the canonical path |
 | `net.fetch` | A `net` decision for a fetch destination: the host name, the address it resolved to, and every redirect hop |
-| `net.dispatch` | An allowed fetch request reached the dispatch boundary |
+| `net.dispatch` | An allowed fetch request reached the dispatch boundary; `subject` is the URL as the script passed it, before the host's ASCII form ([ADR 0221](adr/0221-fetch-and-net-scopes-give-a-non-ascii-host-its-ascii-form.md)) |
 | `ffi.open` | An `ffi` decision for a library-open attempt |
 | `import.node-modules` | An `import` decision for a bare specifier resolved against `node_modules`; one a virtual module, import-map alias, or host module serves never reaches `node_modules` and emits none |
 | `import.provider` | A [provider import](provider-imports.md) decision: the grant for a package, each file fetched, and each cached or loaded file checked against its pin |

@@ -1,0 +1,225 @@
+program Goccia.DiagnosticPaths.Test;
+
+{$I Goccia.inc}
+
+uses
+  {$IFDEF UNIX}BaseUnix,{$ENDIF}
+  SysUtils,
+
+  FileUtils,
+  TestingPascalLibrary,
+
+  Goccia.DiagnosticPaths;
+
+type
+  TDiagnosticPathsTests = class(TTestSuite)
+  private
+    FRoot: string;
+    function InRoot(const ARelative: string): string;
+    procedure TestOffShowsEveryName;
+    procedure TestInsideTheRoot;
+    procedure TestOutsideTheRoot;
+    procedure TestNamesThatAreNotHostFiles;
+    procedure TestRelativeNameOfAnExistingFile;
+    procedure TestSectionName;
+    procedure TestStackText;
+    procedure TestLinkedRootAndParentheses;
+  public
+    procedure SetupTests; override;
+  end;
+
+function TDiagnosticPathsTests.InRoot(const ARelative: string): string;
+begin
+  Result := IncludeTrailingPathDelimiter(FRoot) +
+    StringReplace(ARelative, '/', PathDelim, [rfReplaceAll]);
+end;
+
+procedure TDiagnosticPathsTests.SetupTests;
+begin
+  {$IFDEF MSWINDOWS}
+  FRoot := DiagnosticPathRootOf('C:\diag\project');
+  {$ELSE}
+  FRoot := DiagnosticPathRootOf('/diag/project/');
+  {$ENDIF}
+  Test('With no root every name is shown as it is', TestOffShowsEveryName);
+  Test('A file inside the root is shown relative to it with / separators',
+    TestInsideTheRoot);
+  Test('A file outside the root is <external>/<its name>',
+    TestOutsideTheRoot);
+  Test('A name that is not a host file is shown as it is',
+    TestNamesThatAreNotHostFiles);
+  Test('A relative name of an existing file is read against the working ' +
+    'directory', TestRelativeNameOfAnExistingFile);
+  Test('A multifile section''s name maps as the path it is', TestSectionName);
+  Test('A stack shows each frame''s file under the thread''s root',
+    TestStackText);
+  Test('A root spelled through a link, and a directory with " (" in its name',
+    TestLinkedRootAndParentheses);
+end;
+
+procedure TDiagnosticPathsTests.TestOffShowsEveryName;
+begin
+  Expect<string>(HiddenDiagnosticPath(InRoot('src/lib.mjs'), ''))
+    .ToBe(InRoot('src/lib.mjs'));
+  Expect<string>(DiagnosticPathRootOf('')).ToBe('');
+end;
+
+procedure TDiagnosticPathsTests.TestInsideTheRoot;
+begin
+  Expect<string>(HiddenDiagnosticPath(InRoot('src/lib.mjs'), FRoot))
+    .ToBe('src/lib.mjs');
+  Expect<string>(HiddenDiagnosticPath(InRoot('main.js'), FRoot))
+    .ToBe('main.js');
+  { a dot segment is collapsed before the comparison }
+  Expect<string>(HiddenDiagnosticPath(InRoot('src/../other/x.js'), FRoot))
+    .ToBe('other/x.js');
+end;
+
+procedure TDiagnosticPathsTests.TestOutsideTheRoot;
+begin
+  { a sibling whose name starts with the root's is not inside it }
+  Expect<string>(HiddenDiagnosticPath(FRoot + '-old' + PathDelim + 'a.js',
+    FRoot)).ToBe('<external>/a.js');
+  Expect<string>(HiddenDiagnosticPath(InRoot('../shared/util.mjs'), FRoot))
+    .ToBe('<external>/util.mjs');
+  { the root itself is not a file inside it }
+  Expect<string>(HiddenDiagnosticPath(FRoot, FRoot))
+    .ToBe('<external>/project');
+end;
+
+procedure TDiagnosticPathsTests.TestNamesThatAreNotHostFiles;
+begin
+  Expect<string>(HiddenDiagnosticPath('<stdin>', FRoot)).ToBe('<stdin>');
+  Expect<string>(HiddenDiagnosticPath('<eval>', FRoot)).ToBe('<eval>');
+  Expect<string>(HiddenDiagnosticPath('', FRoot)).ToBe('');
+  Expect<string>(HiddenDiagnosticPath('goccia:test', FRoot))
+    .ToBe('goccia:test');
+  Expect<string>(HiddenDiagnosticPath('no-such-module-name', FRoot))
+    .ToBe('no-such-module-name');
+end;
+
+procedure TDiagnosticPathsTests.TestRelativeNameOfAnExistingFile;
+var
+  Directory, Name, Saved: string;
+  F: TextFile;
+begin
+  Saved := GetCurrentDir;
+  Directory := IncludeTrailingPathDelimiter(GetTempDir(False)) +
+    'goccia-diagnostic-paths-' + IntToStr(GetProcessID);
+  ForceDirectories(Directory);
+  Name := 'entry.js';
+  AssignFile(F, IncludeTrailingPathDelimiter(Directory) + Name);
+  Rewrite(F);
+  CloseFile(F);
+  try
+    SetCurrentDir(Directory);
+    Expect<string>(HiddenDiagnosticPath(Name,
+      DiagnosticPathRootOf(Directory))).ToBe('entry.js');
+    Expect<string>(HiddenDiagnosticPath(Name, FRoot))
+      .ToBe('<external>/entry.js');
+  finally
+    SetCurrentDir(Saved);
+    DeleteFile(IncludeTrailingPathDelimiter(Directory) + Name);
+    RemoveDir(Directory);
+  end;
+end;
+
+procedure TDiagnosticPathsTests.TestSectionName;
+begin
+  { GocciaRunner --multifile names a section suite[part2].js }
+  Expect<string>(HiddenDiagnosticPath(InRoot('suite[part2].js'), FRoot))
+    .ToBe('suite[part2].js');
+  Expect<string>(HiddenDiagnosticPath('<stdin>[part1]', FRoot))
+    .ToBe('<stdin>[part1]');
+end;
+
+procedure TDiagnosticPathsTests.TestStackText;
+var
+  Text: UnicodeString;
+begin
+  Text := 'Error: a' + #10'    at f (' + UnicodeString(InRoot('src/a.mjs')) +
+    ':2:5)' + #10'    at <module> (' + UnicodeString(InRoot('../b.mjs')) +
+    ':9:1)' + #10'    at map (native)';
+  SetStackPathRoot('');
+  Expect<string>(UTF8Encode(StackTextForDisplay(Text, 1)))
+    .ToBe(UTF8Encode(Text));
+  SetStackPathRoot(UnicodeString(FRoot));
+  try
+    Expect<string>(UTF8Encode(StackTextForDisplay(Text, 1))).ToBe(
+      'Error: a' + #10'    at f (src/a.mjs:2:5)' +
+      #10'    at <module> (<external>/b.mjs:9:1)' + #10'    at map (native)');
+    { the shown names a thread keeps are dropped when its root changes }
+    Expect<string>(UTF8Encode(StackSourceForDisplay(UnicodeString(
+      InRoot('src/a.mjs'))))).ToBe('src/a.mjs');
+    SetStackPathRoot(UnicodeString(DiagnosticPathRootOf(InRoot('src'))));
+    Expect<string>(UTF8Encode(StackSourceForDisplay(UnicodeString(
+      InRoot('src/a.mjs'))))).ToBe('a.mjs');
+    SetStackPathRoot(UnicodeString(FRoot));
+    { a header line is never read as a frame }
+    Expect<string>(UTF8Encode(StackTextForDisplay('    at x (' +
+      UnicodeString(InRoot('h.js')) + ':1:1)', 1))).ToBe('    at x (' +
+      InRoot('h.js') + ':1:1)');
+  finally
+    SetStackPathRoot('');
+  end;
+end;
+
+procedure TDiagnosticPathsTests.TestLinkedRootAndParentheses;
+var
+  Base, Real, Linked, Root: string;
+  Text: UnicodeString;
+  F: TextFile;
+begin
+  Base := IncludeTrailingPathDelimiter(GetTempDir(False)) +
+    'goccia-diagnostic-roots-' + IntToStr(GetProcessID);
+  Real := Base + PathDelim + 'proj (2)';
+  ForceDirectories(Real + PathDelim + 'src');
+  AssignFile(F, Real + PathDelim + 'src' + PathDelim + 'lib.mjs');
+  Rewrite(F);
+  CloseFile(F);
+  try
+    { a " (" in the root's own path, in a frame line too }
+    Root := DiagnosticPathRootOf(Real);
+    Expect<string>(HiddenDiagnosticPath(Real + PathDelim + 'src' + PathDelim +
+      'lib.mjs', Root)).ToBe('src/lib.mjs');
+    SetStackPathRoot(UnicodeString(Root));
+    try
+      Text := 'Error: a' + #10'    at g (' + UnicodeString(Real) + PathDelim +
+        'src' + PathDelim + 'lib.mjs:1:24)';
+      Expect<string>(UTF8Encode(StackTextForDisplay(Text, 1)))
+        .ToBe('Error: a' + #10'    at g (src/lib.mjs:1:24)');
+      { a name with " (" in it, before the file }
+      Text := 'Error: a' + #10'    at a (b (' + UnicodeString(Real) +
+        PathDelim + 'x.mjs:2:3)';
+      Expect<string>(UTF8Encode(StackTextForDisplay(Text, 1)))
+        .ToBe('Error: a' + #10'    at a (b (x.mjs:2:3)');
+    finally
+      SetStackPathRoot('');
+    end;
+    {$IFDEF UNIX}
+    { the root named through a link: a file named by its real path is inside
+      it, as macOS names a module under /private/var for a root under /var }
+    Linked := Base + PathDelim + 'linked';
+    Expect<Integer>(fpSymlink(PAnsiChar(AnsiString(Real)),
+      PAnsiChar(AnsiString(Linked)))).ToBe(0);
+    Expect<string>(HiddenDiagnosticPath(CanonicalHostPath(Real) + PathDelim +
+      'src' + PathDelim + 'lib.mjs', DiagnosticPathRootOf(Linked)))
+      .ToBe('src/lib.mjs');
+    Expect<string>(HiddenDiagnosticPath(Linked + PathDelim + 'src' +
+      PathDelim + 'lib.mjs', DiagnosticPathRootOf(Real))).ToBe('src/lib.mjs');
+    DeleteFile(Linked);
+    {$ENDIF}
+  finally
+    DeleteFile(Real + PathDelim + 'src' + PathDelim + 'lib.mjs');
+    RemoveDir(Real + PathDelim + 'src');
+    RemoveDir(Real);
+    RemoveDir(Base);
+  end;
+end;
+
+begin
+  TestRunnerProgram.AddSuite(TDiagnosticPathsTests.Create('DiagnosticPaths'));
+  TestRunnerProgram.Run;
+
+  ExitCode := TestResultToExitCode;
+end.

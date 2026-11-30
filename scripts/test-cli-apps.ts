@@ -14305,6 +14305,167 @@ await section("Runner: --help lists the sandbox options and explains sandbox mod
 });
 
 // ============================================================================
+// --hide-paths option (ADR 0225)
+// ============================================================================
+
+await section("Runner: --hide-paths shows diagnostic files relative to the config's directory...", async () => {
+  // proj/goccia.json is the root config; ext/ is outside it. The temporary directory is used as the OS spells it, so on
+  // macOS the entry is under /var/... while imported modules are named by their real path under /private/var/...
+  const tmp = makeTmp();
+  try {
+    const proj = join(tmp, "proj");
+    const ext = join(tmp, "ext");
+    mkdirSync(join(proj, "src"), { recursive: true });
+    mkdirSync(ext, { recursive: true });
+    writeFileSync(join(proj, "goccia.json"), "{}\n");
+    writeFileSync(join(proj, "src", "lib.mjs"), [
+      "export const stack = () => new Error(\"s\").stack;",
+      "export const meta = import.meta.url;",
+      "export const boom = () => {",
+      "  throw new Error(\"boom\");",
+      "};",
+      "",
+    ].join("\n"));
+    writeFileSync(join(ext, "other.mjs"), "export const where = () => new Error(\"ext\").stack;\n");
+    writeFileSync(join(proj, "main.mjs"), [
+      "import { stack, meta, boom } from \"./src/lib.mjs\";",
+      "import { where } from \"../ext/other.mjs\";",
+      "console.log(stack());",
+      "console.log(where());",
+      "console.log(meta);",
+      "boom();",
+      "",
+    ].join("\n"));
+    writeFileSync(join(proj, "bad.mjs"), "import \"./src/broken.mjs\";\n");
+    writeFileSync(join(proj, "src", "broken.mjs"), "export const x = ;\n");
+    writeFileSync(join(proj, "link.mjs"), "import { nope } from \"./src/lib.mjs\";\n");
+    writeFileSync(join(proj, "throws.js"), "const f = () => { throw new TypeError(\"t\"); };\nf();\n");
+    const run = (args: string[], cwd: string) => {
+      const proc = Bun.spawnSync([resolve(RUNNER), ...args], { cwd, stdout: "pipe", stderr: "pipe" });
+      return {
+        exitCode: proc.exitCode,
+        out: normalizeLineEndings(proc.stdout.toString() + proc.stderr.toString()),
+        stdout: proc.stdout.toString(),
+      };
+    };
+    const readExt = `--allow-read=${ext}`;
+    const expectIn = (text: string, needle: string, label: string) => {
+      if (!text.includes(needle)) throw new Error(`${label}: expected ${JSON.stringify(needle)} in:\n${text}`);
+    };
+    const expectNot = (text: string, needle: string, label: string) => {
+      if (text.includes(needle)) throw new Error(`${label}: expected no ${JSON.stringify(needle)} in:\n${text}`);
+    };
+
+    // Frames, the uncaught error's location and its code frame, from proj/ with the config in use.
+    const hidden = run(["main.mjs", readExt, "--hide-paths"], proj);
+    if (hidden.exitCode === 0) throw new Error(`The run should fail on boom(): ${hidden.out}`);
+    expectIn(hidden.out, "    at stack (src/lib.mjs:1:28)", "an imported module's frame");
+    expectIn(hidden.out, "    at <module> (main.mjs:3:13)", "the entry's frame");
+    expectIn(hidden.out, "    at where (<external>/other.mjs:1:28)", "a module outside the root");
+    expectIn(hidden.out, "  --> src/lib.mjs:4:9", "the uncaught error's location");
+    expectIn(hidden.out, "   4 |   throw new Error(\"boom\");", "the code frame still reads the real file");
+    // Modules are named by their real path (/private/var/... on macOS for a /var/... temporary directory).
+    const realTmp = realpathSync(tmp);
+    for (const base of [tmp, realTmp]) {
+      expectNot(hidden.out, `(${base}`, "no absolute frame path");
+      expectNot(hidden.out, `--> ${base}`, "no absolute location");
+    }
+    // import.meta.url is the program's own value and keeps the real path.
+    expectIn(hidden.out, "file://", "import.meta.url");
+    expectIn(hidden.out, "/proj/src/lib.mjs", "import.meta.url names the module's real file");
+
+    // The same through the config key, and a Script entry named by its absolute path.
+    writeFileSync(join(proj, "goccia.json"), "{ \"hide-paths\": true }\n");
+    const fromConfig = run([join(proj, "throws.js")], tmp);
+    expectIn(fromConfig.out, "  --> throws.js:1:25", "a Script entry named by its absolute path");
+    writeFileSync(join(proj, "goccia.json"), "{}\n");
+
+    // --output=json's file names.
+    const json = run(["main.mjs", readExt, "--hide-paths", "--output=json"], proj);
+    const report = JSON.parse(json.stdout);
+    if (report.error?.fileName !== "src/lib.mjs")
+      throw new Error(`The JSON error's fileName should be src/lib.mjs: ${JSON.stringify(report.error)}`);
+    if (report.files?.[0]?.fileName !== "main.mjs")
+      throw new Error(`The JSON file's fileName should be main.mjs: ${JSON.stringify(report.files?.[0])}`);
+    const output = (report.output ?? []).join("\n");
+    expectIn(output, "    at stack (src/lib.mjs:1:28)", "a stack the script printed into the JSON output");
+
+    // A parse error in an imported module and a link error.
+    expectIn(run(["bad.mjs", "--hide-paths"], proj).out, "  --> src/broken.mjs:1:18", "an imported parse error");
+    expectIn(run(["link.mjs", "--hide-paths"], proj).out, "  --> link.mjs:1:1", "a link error");
+
+    // Without a config file the working directory is the root.
+    rmSync(join(proj, "goccia.json"));
+    const noConfig = run([join("proj", "main.mjs"), readExt, "--hide-paths"], tmp);
+    expectIn(noConfig.out, "    at stack (proj/src/lib.mjs:1:28)", "relative to the working directory");
+    expectIn(noConfig.out, "    at where (ext/other.mjs:1:28)", "inside the working directory");
+
+    // GocciaTestRunner: a failing test's frame.
+    writeFileSync(join(proj, "a.test.js"), "test(\"fails\", () => { throw new TypeError(\"nope\"); });\n");
+    const testProc = Bun.spawnSync([resolve(TESTRUNNER), "-P", "a.test.js", "--hide-paths"],
+      { cwd: proj, stdout: "pipe", stderr: "pipe" });
+    const testOut = normalizeLineEndings(testProc.stdout.toString() + testProc.stderr.toString());
+    expectIn(testOut, "    at <anonymous> (a.test.js:1:29)", "a failing test's frame");
+    expectNot(testOut, `(${tmp}`, "no absolute frame path in a test report");
+    expectNot(testOut, `(${realTmp}`, "no real absolute frame path in a test report");
+    // Its JSON report names the file as given on the command line, absolute here, relative to the root.
+    const testJson = Bun.spawnSync([resolve(TESTRUNNER), "-P", join(proj, "a.test.js"), "--hide-paths", "--output=json"],
+      { cwd: proj, stdout: "pipe", stderr: "pipe" });
+    const testText = testJson.stdout.toString();
+    if (!testText.includes("\"fileName\":\"a.test.js\"") || testText.includes(tmp) || testText.includes(realTmp))
+      throw new Error(`The test runner's JSON should name a.test.js relative to the root: ${testText}`);
+
+    // A file that throws before its tests, by absolute path: the JSON's fileName and failedTests entry.
+    writeFileSync(join(proj, "top.test.js"), "throw new Error(\"top\");\n");
+    const topJson = Bun.spawnSync([resolve(TESTRUNNER), "-P", join(proj, "top.test.js"), "--hide-paths", "--output=json"],
+      { cwd: proj, stdout: "pipe", stderr: "pipe" });
+    const topText = topJson.stdout.toString();
+    if (!topText.includes("top.test.js: ") || topText.includes(tmp) || topText.includes(realTmp))
+      throw new Error(`A file that throws should be named relative to the root in the JSON: ${topText}`);
+
+    // A thrown value that is not an Error, by absolute path: the JSON's error.fileName on that way out too.
+    writeFileSync(join(proj, "t1.mjs"), "throw 1;\n");
+    const t1 = run([join(proj, "t1.mjs"), "--hide-paths", "--output=json"], proj);
+    if (!t1.stdout.includes("\"fileName\":\"t1.mjs\"") || t1.stdout.includes(tmp) || t1.stdout.includes(realTmp))
+      throw new Error(`A thrown non-Error should be named relative to the root in the JSON: ${t1.stdout}`);
+
+    // A nested vi.mock's hoisting warning names the test file as diagnostics do.
+    writeFileSync(join(proj, "m.test.js"),
+      "test(\"t\", () => { vi.mock(\"./src/lib.mjs\"); expect(1).toBe(1); });\n");
+    const hoist = Bun.spawnSync([resolve(TESTRUNNER), "-P", join(proj, "m.test.js"), "--hide-paths"],
+      { cwd: proj, stdout: "pipe", stderr: "pipe" });
+    const hoistOut = normalizeLineEndings(hoist.stdout.toString() + hoist.stderr.toString());
+    expectIn(hoistOut, "  --> m.test.js:1:", "a nested vi.mock's warning");
+    // the progress line echoes the input as given; the warning's own lines name it as diagnostics do
+    const warning = hoistOut.split("\n").filter((line) => line.startsWith("Warning:") || line.startsWith("  --> ")).join("\n");
+    for (const base of [tmp, realTmp]) expectNot(warning, base, "no absolute path in a vi.mock warning");
+
+    // GocciaBenchmarkRunner: a file that throws, by absolute path, in its JSON report.
+    writeFileSync(join(proj, "b.bench.js"), "throw new Error(\"bench\");\n");
+    const benchJson = Bun.spawnSync([resolve(BENCHRUNNER), join(proj, "b.bench.js"), "--hide-paths", "--format=json"],
+      { cwd: proj, stdout: "pipe", stderr: "pipe" });
+    const benchText = benchJson.stdout.toString();
+    if (!benchText.includes("b.bench.js") || benchText.includes(tmp) || benchText.includes(realTmp))
+      throw new Error(`The benchmark runner's JSON should name b.bench.js relative to the root: ${benchText}`);
+
+    // A stack an import() failure carries, made as text from the module's link error.
+    writeFileSync(join(proj, "dyn.mjs"),
+      "await import(\"./link.mjs\").catch((e) => console.log(e.stack));\n");
+    const dyn = run(["dyn.mjs", "--hide-paths"], proj);
+    expectIn(dyn.out, "(link.mjs:1:", "an import() failure's stack");
+    for (const base of [tmp, realTmp]) expectNot(dyn.out, base, "no absolute path in an import() failure's stack");
+
+    // Off by default: the real paths.
+    const shown = run(["main.mjs", readExt], proj);
+    expectIn(shown.out, `${join("src", "lib.mjs")}:1:28)`, "the default frame");
+    expectNot(shown.out, "<external>", "the default names no file <external>");
+    expectNot(shown.out, "(src/lib.mjs:1:28)", "the default frame is not relative");
+  } finally {
+    clean(tmp);
+  }
+});
+
+// ============================================================================
 // --allow-net option
 // ============================================================================
 
@@ -14328,16 +14489,24 @@ await section("Loader: --allow-net blocks unlisted host...", async () => {
   }
 });
 
-await section("Loader: a denied non-ASCII fetch host is audited and refused whole...", async () => {
+await section("Loader: a denied non-ASCII fetch host is audited and refused whole, in its ToASCII form...", async () => {
   const tmp = makeTmp();
   try {
-    // a character above U+007F once ended the authority, so the capability judged and audited "ex"
-    for (const host of ["ex\u00e4mple.test", "ex\u0100mple.test", "\u65e5\u672c.test"]) {
-      const audit = join(tmp, `non-ascii-${[...host].map((c) => c.codePointAt(0)).join("-")}.jsonl`);
+    // a character above U+007F once ended the authority, so the capability judged and audited "ex". The host is
+    // judged in its UTS #46 ToASCII form (ADR 0221); one ToASCII refuses, here a zero width joiner out of its context,
+    // keeps its spelling
+    const hosts: Array<[string, string]> = [
+      ["ex\u00e4mple.test", "xn--exmple-cua.test"],
+      ["ex\u0100mple.test", "xn--exmple-4za.test"],
+      ["\u65e5\u672c.test", "xn--wgv71a.test"],
+      ["ex\u200dmple.test", "ex\u200dmple.test"],
+    ];
+    for (const [written, host] of hosts) {
+      const audit = join(tmp, `non-ascii-${[...written].map((c) => c.codePointAt(0)).join("-")}.jsonl`);
       // the denial's text is written in the locale's encoding: pin UTF-8 so the check reads the host as it is
-      const res = await $`echo ${`fetch("http://${host}/a");`} | ${RUNNER} --allow-net=example.test --audit-log=${audit} 2>&1`
+      const res = await $`echo ${`fetch("http://${written}/a");`} | ${RUNNER} --allow-net=example.test --audit-log=${audit} 2>&1`
         .env({ ...process.env, LC_ALL: "C.UTF-8" }).nothrow();
-      if (res.exitCode === 0) throw new Error(`Fetch to ${host} should fail`);
+      if (res.exitCode === 0) throw new Error(`Fetch to ${written} should fail`);
       if (!res.text().includes(`PermissionDenied: net: ${host}`))
         throw new Error(`The denial should name the whole host ${host}, got: ${res.text()}`);
       const { events } = readCapabilityEvents(audit);
@@ -14659,6 +14828,49 @@ await section("Loader: fetch re-checks the net capability on every redirect hop.
     if (!events.some((event) =>
       event.kind === "net.fetch" && event.decision === "deny" && event.subject === "localhost"))
       throw new Error(`The refused redirect hop should be audited: ${JSON.stringify(events)}`);
+  } finally {
+    server?.stop(true);
+    clean(tmp);
+  }
+});
+
+await section("Loader: a redirect to a non-ASCII host is checked in its ToASCII form against Unicode net scopes...", async () => {
+  // The Location names b\u00fccher.invalid percent-encoded (a header value is bytes). The hop is checked as
+  // xn--bcher-kva.invalid (ADR 0221): a Unicode deny refuses it, and a Unicode allow lets it reach name resolution,
+  // which an .invalid name never passes.
+  const tmp = makeTmp();
+  const audit = join(tmp, "idna-redirect-audit.jsonl");
+  let server: ReturnType<typeof Bun.serve> | undefined;
+  try {
+    server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: () => new Response(null, { status: 302, headers: { location: "http://b%C3%BCcher.invalid/final" } }),
+    });
+    const script = [
+      "globalThis.outcome = \"pending\";",
+      `await fetch("http://127.0.0.1:${server.port}/redirect").then(`,
+      "  () => { globalThis.outcome = \"followed\"; },",
+      "  (e) => { globalThis.outcome = e.name + \"|\" + e.message; });",
+      "globalThis.outcome;",
+      "",
+    ].join("\n");
+    const denied = await runLoaderJsonAsync(script,
+      ["--compat-asi", "--allow-net=127.0.0.1,*.invalid", "--deny-net=b\u00fccher.invalid", `--audit-log=${audit}`],
+      { timeout: 10_000 });
+    if (denied.exitCode !== 0) throw new Error(`Denied redirect run should exit 0, got ${denied.exitCode}: ${denied.stderr}`);
+    if (denied.json.files?.[0]?.result !== "PermissionDenied|net: xn--bcher-kva.invalid")
+      throw new Error(`A Unicode deny should refuse the hop's ASCII form, got ${denied.json.files?.[0]?.result}`);
+    const { events } = readCapabilityEvents(audit);
+    if (!events.some((event) =>
+      event.kind === "net.fetch" && event.decision === "deny" && event.subject === "xn--bcher-kva.invalid"))
+      throw new Error(`The refused hop should be audited in its ASCII form: ${JSON.stringify(events)}`);
+    const allowed = await runLoaderJsonAsync(script,
+      ["--compat-asi", "--allow-net=127.0.0.1,b\u00fccher.invalid"], { timeout: 10_000 });
+    if (allowed.exitCode !== 0) throw new Error(`Allowed redirect run should exit 0, got ${allowed.exitCode}: ${allowed.stderr}`);
+    const result = String(allowed.json.files?.[0]?.result);
+    if (!result.startsWith("TypeError|Failed to resolve host: xn--bcher-kva.invalid"))
+      throw new Error(`A Unicode allow should let the hop's ASCII form reach name resolution, got ${result}`);
   } finally {
     server?.stop(true);
     clean(tmp);

@@ -59,19 +59,23 @@ function WaitForHTTPConnectionWorkers(
   a request's URL is what the URL Standard's parser returns): an absolute
   http(s) URL parsed and serialized without its fragment, so the scheme and
   host are lowercase and dot segments are removed (https://h/a/./b/../c is
-  https://h/a/c). Anything the URL Standard's parser refuses, a URL with a
-  control character and a scheme other than http and https come back as given,
-  for the client's own checks to refuse or accept as before. Host parsing is
-  the engine's (Goccia.URL.Parser). Every request and every redirect hop goes
-  through it, and so does a request handed to an embedder's transport. }
+  https://h/a/c), and a domain with a non-ASCII code point takes its UTS #46
+  ToASCII form, as new URL() gives it (https://bücher.example/ is
+  https://xn--bcher-kva.example/). A domain ToASCII refuses keeps its code
+  points, for the client to refuse. Anything else the URL Standard's parser
+  refuses, a URL with a control character and a scheme other than http and
+  https come back as given, for the client's own checks to refuse or accept
+  as before. Host parsing is the engine's (Goccia.URL.Parser). Every request
+  and every redirect hop goes through it, and so does a request handed to an
+  embedder's transport. }
 function NormalizeHTTPRequestURL(const AURL: string): string;
 
 { Why the client refuses a request's host before it resolves it, in the words it
   fails with, or '' when it would resolve it: an empty host, a scoped IPv6
-  literal (with a zone), or a DNS name with a non-ASCII code unit (the client
-  has no IDNA). Socket-free, so a layer that hands a request to something
-  other than the client (an embedder's fetch transport) refuses the same
-  hosts. }
+  literal (with a zone), or a DNS name with a non-ASCII code unit (one UTS #46
+  ToASCII refused, as NormalizeHTTPRequestURL converts every other).
+  Socket-free, so a layer that hands a request to something other than the
+  client (an embedder's fetch transport) refuses the same hosts. }
 function HTTPHostRefusal(const AHost: string): string;
 
 { True for `invalid` and any name under it, in any case and with one trailing
@@ -83,7 +87,8 @@ function IsInvalidHostName(const AHost: string): Boolean;
   parsed by the URL Standard's parser with the redirecting response's URL as
   the base, so a relative, ./, ../, absolute-path, query-only and
   scheme-relative Location are resolved against that URL, then serialized
-  without its fragment. Raises EHTTPError when the value does not parse (a
+  without its fragment, its host converted as NormalizeHTTPRequestURL
+  converts one. Raises EHTTPError when the value does not parse (a
   network error). }
 function ResolveHTTPRedirectURL(const ABaseURL, ALocation: string): string;
 
@@ -2300,33 +2305,40 @@ begin
   end;
 end;
 
+{ An http(s) URL parsed as fetch() sends it: a non-ASCII domain through
+  UTS #46 ToASCII, as the URL Standard's host parser does. A domain ToASCII
+  refuses is parsed again keeping its code points (AKeepNonASCIIDomain), so
+  it reaches the client's own refusal of a non-ASCII host, and the `net`
+  checks, as the name the script wrote. }
+function ParseHTTPRequestURL(const AURL: string): TGocciaURLRecord; overload;
+begin
+  Result := ParseURL(AURL);
+  if not Result.IsValid then
+    Result := ParseURL(AURL, True);
+end;
+
+{ As ParseHTTPRequestURL, against ABase (a redirect's Location) }
+function ParseHTTPRequestURL(const AURL: string;
+  const ABase: TGocciaURLRecord): TGocciaURLRecord; overload;
+begin
+  Result := ParseURLWithBase(AURL, ABase);
+  if not Result.IsValid then
+    Result := ParseURLWithBase(AURL, ABase, True);
+end;
+
 function NormalizeHTTPRequestURL(const AURL: string): string;
 var
   Parsed: TGocciaURLRecord;
-  I, AuthorityStart: Integer;
+  I: Integer;
 begin
   Result := AURL;
   for I := 1 to Length(AURL) do
     if (Ord(AURL[I]) < 32) or (Ord(AURL[I]) = 127) then
       Exit;
-  { A non-ASCII host is the client's own to accept or refuse. Written as it
-    is, the URL stays as given; percent-encoded, the parse below keeps it
-    without UTS #46, so the `net` capability judges the name the script wrote
-    rather than its Punycode form. }
-  AuthorityStart := Pos('://', AURL);
-  if AuthorityStart = 0 then
-    Exit;
-  I := AuthorityStart + 3;
-  while (I <= Length(AURL)) and (AURL[I] <> '/') and (AURL[I] <> '?') and
-        (AURL[I] <> '#') do
-  begin
-    if Ord(AURL[I]) > 127 then
-      Exit;
-    Inc(I);
-  end;
   { The parser percent-encodes the path's and the query's non-ASCII code
-    points as UTF-8. }
-  Parsed := ParseURL(AURL, True);
+    points as UTF-8, and gives a non-ASCII domain its UTS #46 ToASCII form,
+    so the `net` checks and the client see the name new URL() would. }
+  Parsed := ParseHTTPRequestURL(AURL);
   if Parsed.IsValid and ((Parsed.Scheme = 'http') or
      (Parsed.Scheme = 'https')) then
     Result := SerializeURL(Parsed, True);
@@ -2338,13 +2350,13 @@ var
   Location: string;
 begin
   Location := PercentEncodeHeaderBytes(ALocation);
-  { As for a request URL, a non-ASCII host stays as written for the client's
-    own checks. }
-  Base := ParseURL(ABaseURL, True);
+  { As for a request URL, a non-ASCII domain gets its ToASCII form, and one
+    ToASCII refuses keeps its name for the client to refuse. }
+  Base := ParseHTTPRequestURL(ABaseURL);
   if Base.IsValid then
-    Target := ParseURLWithBase(Location, Base, True)
+    Target := ParseHTTPRequestURL(Location, Base)
   else
-    Target := ParseURL(Location, True);
+    Target := ParseHTTPRequestURL(Location);
   if not Target.IsValid then
     raise EHTTPError.Create('Invalid URL: malformed redirect location');
   Result := SerializeURL(Target, True);

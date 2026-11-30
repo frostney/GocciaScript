@@ -49,6 +49,7 @@ uses
   Goccia.Builtins.Testing.Snapshots,
 
   Goccia.Core,
+  Goccia.DiagnosticPaths,
   Goccia.Embed,
   Goccia.EngineFault,
   Goccia.HostAPI,
@@ -67,6 +68,8 @@ type
   { one file's results, plain data so they cross from its thread }
   TGocciaTestFileResult = record
     FileName: string;
+    { the file as its JSON report names it: under --hide-paths, relative to the root (Goccia.DiagnosticPaths) }
+    ShownFileName: string;
     Ran: Boolean;
     Passed, Failed, Skipped, SuiteErrors, TotalTests, TotalRunTests, Assertions: Integer;
     DurationNanoseconds: Int64;
@@ -593,6 +596,7 @@ begin
   end;
   Settings := ResolveFileSettings(EngineOptions, C.FileConfig, C.FileName, C.Verdict.AcceptedUnsafe);
   ApplySettings(AEngine, Settings);
+  C.Capture.PathRoot := Settings.DiagnosticPathRoot;
   { the limits by the command line, the file's config, then the root config; a file has 30 s by default }
   AEngine.TimeoutMs := DEFAULT_TIMEOUT_MS;
   ApplyLimits(AEngine, Settings);
@@ -719,6 +723,18 @@ var
     end;
   end;
 
+  { the file as its reports name it: before the file's own config is read, as --hide-paths from the command line or
+    the root config shows it }
+  function ShownName: string;
+  begin
+    if Res.ShownFileName <> '' then
+      Result := Res.ShownFileName
+    else if EngineOptions.HidePaths.Present then
+      Result := HiddenDiagnosticPath(FileName, EngineOptions.DiagnosticPathRoot)
+    else
+      Result := FileName;
+  end;
+
 begin
   FileName := FResults[AIndex].FileName;
   Res := FResults[AIndex];
@@ -734,6 +750,11 @@ begin
       FileConfig := LoadFileConfig(FileConfigPath)
     else
       SetLength(FileConfig, 0);
+    { the name the file's reports give it: under --hide-paths, as diagnostics show it (Goccia.DiagnosticPaths) }
+    if ResolveFlagOption(EngineOptions.HidePaths, FileConfig) then
+      Res.ShownFileName := HiddenDiagnosticPath(FileName, EngineOptions.DiagnosticPathRoot)
+    else
+      Res.ShownFileName := FileName;
     Verdict := FileConfigVerdict(FileConfigPath, FileName);
     Capabilities := ResolveEngineCapabilities(FileConfigPath, FileName);
     Grant := TGocciaImportGrant.Create(Capabilities);
@@ -814,7 +835,7 @@ begin
         Res.Failed := 1;
         Res.TotalRunTests := 1;
         SetLength(Res.FailedTests, 1);
-        Res.FailedTests[0] := FileName + ': ' + Res.ErrorMessage;
+        Res.FailedTests[0] := ShownName + ': ' + Res.ErrorMessage;
       end
       else if not ReadSuiteReport(UTF8Encode(Json), Res) then
       begin
@@ -831,7 +852,7 @@ begin
           Inc(Res.Failed);
           Inc(Res.TotalRunTests);
           SetLength(Res.FailedTests, Length(Res.FailedTests) + 1);
-          Res.FailedTests[High(Res.FailedTests)] := FileName + ': ' + Late;
+          Res.FailedTests[High(Res.FailedTests)] := ShownName + ': ' + Late;
         end;
       end;
     finally
@@ -859,7 +880,7 @@ begin
       begin
         Inc(Res.SuiteErrors);
         SetLength(Res.FailedTests, Length(Res.FailedTests) + 1);
-        Res.FailedTests[High(Res.FailedTests)] := FileName + ': Heap snapshot round-trip failed';
+        Res.FailedTests[High(Res.FailedTests)] := ShownName + ': Heap snapshot round-trip failed';
         if Res.ErrorMessage = '' then Res.ErrorMessage := 'Heap snapshot round-trip failed';
       end;
     end;
@@ -876,7 +897,7 @@ begin
       Res.Failed := 1;
       Res.TotalRunTests := 1;
       SetLength(Res.FailedTests, 1);
-      Res.FailedTests[0] := FileName + ': ' + E.Message;
+      Res.FailedTests[0] := ShownName + ': ' + E.Message;
     end;
   end;
   Resolver.Free;
@@ -1326,7 +1347,13 @@ var
         ErrorInfo.Message := FResults[K].ErrorMessage;
         ErrorJSON := BuildCLIErrorObjectJSON(ErrorInfo);
       end;
-      Entry := '    {' + BuildCLIFileBaseJSON(FResults[K].FileName,
+      if FResults[K].ShownFileName <> '' then
+        Entry := FResults[K].ShownFileName
+      else if EngineOptions.HidePaths.Present then
+        Entry := HiddenDiagnosticPath(FResults[K].FileName, EngineOptions.DiagnosticPathRoot)
+      else
+        Entry := FResults[K].FileName;
+      Entry := '    {' + BuildCLIFileBaseJSON(Entry,
         (FResults[K].Failed = 0) and (FResults[K].ErrorMessage = '') and (FResults[K].SuiteErrors = 0),
         '', '', '', ErrorJSON, Timing, '"memory":null', ACompact) +
         Format(', "passed": %d, "failed": %d, "skipped": %d, "suiteErrors": %d, "totalTests": %d, ',

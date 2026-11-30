@@ -40,8 +40,9 @@ type
 // WHATWG URL Standard §4.4 URL parsing
 // With AKeepNonASCIIDomain a special-scheme domain with a non-ASCII code
 // point skips UTS #46 and keeps that code point, its ASCII letters
-// lowercased: the HTTP client's own parse (HTTPClient), whose `net` checks and
-// non-ASCII host refusal judge the name as written.
+// lowercased: the HTTP client's parse of a domain ToASCII refuses
+// (HTTPClient), so its `net` checks and non-ASCII host refusal judge the name
+// as written (ADR 0221).
 function ParseURL(const AInput: string;
   const AKeepNonASCIIDomain: Boolean = False): TGocciaURLRecord; overload;
 function ParseURLWithBase(const AInput: string;
@@ -56,6 +57,14 @@ function ParseURLWithBase(const AInput: string;
 function ParseURLWithStateOverride(const AInput: string;
   var AURL: TGocciaURLRecord;
   const AStateOverride: TGocciaURLStateOverride): Boolean;
+
+// WHATWG URL Standard §3.3 domain to ASCII with beStrict false, the step the
+// host parser runs on a special-scheme domain: an ASCII domain lowercased, any
+// other through UTS #46 ToASCII (Goccia.URL.IDNA). False when ToASCII refuses
+// it, or when the result is empty or holds a forbidden domain code point. The
+// `net` capability reads a host name with it (ADR 0221).
+function TryURLDomainToASCII(const ADomain: string;
+  out AResult: string): Boolean;
 
 // WHATWG URL Standard §4.5 URL serializing
 function SerializeURL(const AURL: TGocciaURLRecord;
@@ -807,6 +816,12 @@ begin
     if IsForbiddenDomainCodePoint(AResult[I]) then
       Exit(False);
   Result := True;
+end;
+
+function TryURLDomainToASCII(const ADomain: string;
+  out AResult: string): Boolean;
+begin
+  Result := DomainToASCII(ADomain, False, AResult);
 end;
 
 // §3.5 opaque-host parser

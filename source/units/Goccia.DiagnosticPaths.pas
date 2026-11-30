@@ -1,0 +1,299 @@
+unit Goccia.DiagnosticPaths;
+
+{$I Goccia.inc}
+
+{ The names diagnostics show for host files when paths are hidden
+  (--hide-paths, ADR 0225): a file inside the root as its path relative to
+  the root, with '/' separators, and any other file as <external>/<its name>.
+  The names the engine and the host keep for themselves (a template's source
+  name, a module's address, an error's provenance) are never changed: only
+  what a diagnostic prints, and the stack a script reads, are. }
+
+interface
+
+{ ADirectory as a diagnostic root: expanded against the working directory,
+  without a trailing separator. '' stays '' (paths are shown as they are). }
+function DiagnosticPathRootOf(const ADirectory: string): string;
+
+{ AName as a diagnostic shows it under ARoot; under '' every name is shown as
+  it is. A name is a host file's when it is an absolute path, or a relative
+  one naming an existing file (an entry as it was typed); any other name
+  (<stdin>, a prelude's, a virtual module's address, a URL) is shown as it is.
+  A path spelled through a link (macOS's /var for /private/var, a Windows
+  short name) is inside the root when its real path is inside the root's. }
+function HiddenDiagnosticPath(const AName, ARoot: string): string;
+
+{ the root this thread's stack traces show paths under, '' for none: the
+  running engine's (TGocciaEngine.DiagnosticPathRoot), set when it runs }
+procedure SetStackPathRoot(const ARoot: UnicodeString); noinline;
+function StackPathRoot: UnicodeString; noinline;
+
+{ ASource, a stack frame's file, as this thread's stack root shows it; ASource
+  as it is without a root. The last names shown are kept for the thread, so a
+  stack of many frames from a few files costs a few lookups. }
+function StackSourceForDisplay(const ASource: UnicodeString): UnicodeString;
+  noinline;
+
+{ AText with the file of each frame line from line AFirstFrameLine on
+  (counting from 0; a line "    at <name> (<file>:<line>:<column>)") shown as
+  StackSourceForDisplay shows it; AText as it is without a root. For a stack
+  made as text (a link error's, an import()'s frames appended to an error's);
+  a stack made from its frames maps each file as it writes it. }
+function StackTextForDisplay(const AText: UnicodeString;
+  const AFirstFrameLine: Integer): UnicodeString;
+
+implementation
+
+uses
+  SysUtils,
+
+  FileUtils,
+  StringBuffer,
+
+  Goccia.ThreadCleanupRegistry;
+
+const
+  EXTERNAL_DIAGNOSTIC_PATH = '<external>/';
+  FRAME_PREFIX = '    at ';
+  { how many shown names a thread keeps (StackSourceForDisplay) }
+  SHOWN_NAME_CACHE_SIZE = 16;
+
+type
+  TShownName = record
+    Source, Shown: UnicodeString;
+  end;
+
+threadvar
+  CurrentStackPathRoot: UnicodeString;
+  { the root's real path, '' when the host cannot say, resolved once per
+    root }
+  CurrentStackRealRoot: string;
+  ShownNames: array[0..SHOWN_NAME_CACHE_SIZE - 1] of TShownName;
+  NextShownName: Integer;
+
+function DiagnosticPathRootOf(const ADirectory: string): string;
+begin
+  if ADirectory = '' then
+    Exit('');
+  Result := ExcludeTrailingHostPathDelimiter(ExpandHostFileName(ADirectory));
+end;
+
+{ as the host compares a path's spelling: without case on Windows and macOS,
+  whose file systems ignore it by default (SandboxHostInputs'
+  HostPathIsWithin) }
+function SameHostPathText(const A, B: string): Boolean;
+begin
+  {$IF DEFINED(DARWIN) OR DEFINED(MSWINDOWS)}
+  Result := SameText(A, B);
+  {$ELSE}
+  Result := A = B;
+  {$ENDIF}
+end;
+
+{ the part of APath below ARoot with '/' separators, when APath is inside
+  ARoot }
+function TryRelativeTo(const APath, ARoot: string;
+  out ARelative: string): Boolean;
+var
+  RootLength: Integer;
+begin
+  ARelative := '';
+  Result := False;
+  if ARoot = '' then
+    Exit;
+  RootLength := Length(ARoot);
+  { a root that is a filesystem root ('/', 'C:\') ends in its separator }
+  if CharInSet(ARoot[RootLength], AllowDirectorySeparators) then
+    Dec(RootLength);
+  if Length(APath) <= RootLength + 1 then
+    Exit;
+  if not CharInSet(APath[RootLength + 1], AllowDirectorySeparators) then
+    Exit;
+  if not SameHostPathText(Copy(APath, 1, RootLength),
+     Copy(ARoot, 1, RootLength)) then
+    Exit;
+  ARelative := Copy(APath, RootLength + 2, MaxInt);
+  {$IFDEF MSWINDOWS}
+  ARelative := StringReplace(ARelative, '\', '/', [rfReplaceAll]);
+  {$ENDIF}
+  Result := ARelative <> '';
+end;
+
+{ AName under ARoot, whose real path is ARealRoot; AKnowsRealRoot False: it
+  is resolved only when the spelling alone does not place AName inside ARoot }
+function HiddenPathUnder(const AName, ARoot: string; ARealRoot: string;
+  const AKnowsRealRoot: Boolean): string;
+var
+  Absolute, Relative, RealPath: string;
+begin
+  Result := AName;
+  if (ARoot = '') or (AName = '') or (AName[1] = '<') then
+    Exit;
+  if IsAbsoluteHostPath(AName) then
+    Absolute := ExpandHostFileName(AName)
+  else if (Pos(':', AName) = 0) and HostFileExists(AName) then
+    Absolute := ExpandHostFileName(AName)
+  else
+    Exit;
+  if TryRelativeTo(Absolute, ARoot, Relative) then
+    Exit(Relative);
+  if not AKnowsRealRoot then
+    ARealRoot := CanonicalHostPath(ARoot);
+  if (ARealRoot <> '') and TryRelativeTo(Absolute, ARealRoot, Relative) then
+    Exit(Relative);
+  { a path spelled through a link }
+  RealPath := CanonicalHostPath(Absolute);
+  if (ARealRoot <> '') and (RealPath <> '') and
+     TryRelativeTo(RealPath, ARealRoot, Relative) then
+    Exit(Relative);
+  Result := EXTERNAL_DIAGNOSTIC_PATH + ExtractFileName(Absolute);
+end;
+
+function HiddenDiagnosticPath(const AName, ARoot: string): string;
+begin
+  if (ARoot = '') or (AName = '') or (AName[1] = '<') then
+    Exit(AName);
+  Result := HiddenPathUnder(AName, ARoot, '', False);
+end;
+
+procedure ClearShownNames;
+var
+  I: Integer;
+begin
+  for I := 0 to High(ShownNames) do
+  begin
+    ShownNames[I].Source := '';
+    ShownNames[I].Shown := '';
+  end;
+  NextShownName := 0;
+end;
+
+procedure SetStackPathRoot(const ARoot: UnicodeString);
+begin
+  if ARoot = CurrentStackPathRoot then
+    Exit;
+  CurrentStackPathRoot := ARoot;
+  CurrentStackRealRoot := '';
+  if ARoot <> '' then
+    CurrentStackRealRoot := CanonicalHostPath(UTF8Encode(ARoot));
+  ClearShownNames;
+end;
+
+function StackPathRoot: UnicodeString;
+begin
+  Result := CurrentStackPathRoot;
+end;
+
+{ each threadvar is read in a statement of its own (docs/core-patterns.md,
+  Thread Variables on Hot Paths): the VM's stack writer calls this }
+function StackSourceForDisplay(const ASource: UnicodeString): UnicodeString;
+var
+  I, Slot: Integer;
+  Root: UnicodeString;
+  RealRoot: string;
+  Entry: TShownName;
+begin
+  Root := CurrentStackPathRoot;
+  if (Root = '') or (ASource = '') or (ASource[1] = '<') then
+    Exit(ASource);
+  for I := 0 to High(ShownNames) do
+  begin
+    Entry := ShownNames[I];
+    if (Entry.Source = ASource) and (Entry.Shown <> '') then
+      Exit(Entry.Shown);
+  end;
+  RealRoot := CurrentStackRealRoot;
+  Result := UTF8Decode(HiddenPathUnder(UTF8Encode(ASource), UTF8Encode(Root),
+    RealRoot, True));
+  Entry.Source := ASource;
+  Entry.Shown := Result;
+  Slot := NextShownName;
+  ShownNames[Slot] := Entry;
+  NextShownName := (Slot + 1) mod SHOWN_NAME_CACHE_SIZE;
+end;
+
+{ ALine's file shown as StackSourceForDisplay shows it, when ALine is a frame
+  "    at <name> (<file>:<line>:<column>)". A name or a file can hold " (":
+  the file is the first candidate after a " (" that is an absolute path, and
+  otherwise the one after the last " (". }
+function FrameLineForDisplay(const ALine: UnicodeString): UnicodeString;
+var
+  Open, Colon, I, Count: Integer;
+begin
+  Result := ALine;
+  if (Copy(ALine, 1, Length(FRAME_PREFIX)) <> FRAME_PREFIX) or
+     (Length(ALine) < Length(FRAME_PREFIX) + 4) or
+     (ALine[Length(ALine)] <> ')') then
+    Exit;
+  { the file ends at the second ':' from the end: a Windows path has a ':' of
+    its own }
+  Colon := 0;
+  Count := 0;
+  for I := Length(ALine) - 1 downto Length(FRAME_PREFIX) + 1 do
+    if ALine[I] = ':' then
+    begin
+      Inc(Count);
+      if Count = 2 then
+      begin
+        Colon := I;
+        Break;
+      end;
+    end
+    else if (Count < 2) and not CharInSet(ALine[I], ['0'..'9']) then
+      Exit;
+  if Colon = 0 then
+    Exit;
+  Open := 0;
+  for I := Length(FRAME_PREFIX) + 2 to Colon - 1 do
+    if (ALine[I] = '(') and (ALine[I - 1] = ' ') then
+    begin
+      Open := I;
+      if IsAbsoluteHostPath(UTF8Encode(Copy(ALine, I + 1, Colon - I - 1))) then
+        Break;
+    end;
+  if (Open = 0) or (Colon <= Open + 1) then
+    Exit;
+  Result := Copy(ALine, 1, Open) +
+    StackSourceForDisplay(Copy(ALine, Open + 1, Colon - Open - 1)) +
+    Copy(ALine, Colon, MaxInt);
+end;
+
+function StackTextForDisplay(const AText: UnicodeString;
+  const AFirstFrameLine: Integer): UnicodeString;
+var
+  Line, Root: UnicodeString;
+  Buffer: TStringBuffer;
+  Start, I, LineIndex: Integer;
+begin
+  Root := CurrentStackPathRoot;
+  if (Root = '') or (Pos(FRAME_PREFIX, AText) = 0) then
+    Exit(AText);
+  Buffer := TStringBuffer.Create(Length(AText));
+  Start := 1;
+  LineIndex := 0;
+  for I := 1 to Length(AText) + 1 do
+    if (I > Length(AText)) or (AText[I] = #10) then
+    begin
+      Line := Copy(AText, Start, I - Start);
+      if LineIndex >= AFirstFrameLine then
+        Line := FrameLineForDisplay(Line);
+      Buffer.Append(Line);
+      if I <= Length(AText) then
+        Buffer.AppendChar(#10);
+      Start := I + 1;
+      Inc(LineIndex);
+    end;
+  Result := Buffer.ToString;
+end;
+
+procedure ClearStackPathState;
+begin
+  CurrentStackPathRoot := '';
+  CurrentStackRealRoot := '';
+  ClearShownNames;
+end;
+
+initialization
+  RegisterThreadvarCleanup(@ClearStackPathState);
+
+end.
