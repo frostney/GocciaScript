@@ -52,4 +52,11 @@ describe("URL.prototype.searchParams", () => {
     const p2 = url.searchParams;
     expect(p1).toBe(p2);
   });
+
+  test("a query that starts with ? keeps it as part of the first name", () => {
+    const url = new URL("??a=b&c=d", "http://example.org/foo/bar");
+    expect(url.search).toBe("??a=b&c=d");
+    expect(url.searchParams.get("?a")).toBe("b");
+    expect(url.searchParams.toString()).toBe("%3Fa=b&c=d");
+  });
 });
