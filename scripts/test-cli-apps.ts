@@ -5883,6 +5883,40 @@ await section("Loader: jobs a --globals JS module leaves pending run with the sc
   }
 });
 
+await section("Loader: a timer callback that throws fails the run...", async () => {
+  const tmp = makeTmp();
+  try {
+    // GocciaRunner exposes no timer globals, but the queue still runs its own
+    // users: AbortSignal.timeout's abort dispatches to a listener from a timer.
+    // An exception that reaches the event loop is an uncaught error (Node:
+    // printed, exit 1, and nothing else runs), as a queued callback's is.
+    const file = join(tmp, "timer-throws.js");
+    writeFileSync(
+      file,
+      [
+        'AbortSignal.timeout(0).addEventListener("abort", () => { throw new TypeError("from the abort listener"); });',
+        'AbortSignal.timeout(0).addEventListener("abort", () => console.log("LATER " + "TIMER RAN"));',
+        'console.log("end of script");',
+        "",
+      ].join("\n"),
+    );
+    const proc = Bun.spawnSync([RUNNER, file], { stdout: "pipe", stderr: "pipe" });
+    const output = normalizeLineEndings(proc.stdout.toString() + proc.stderr.toString());
+    if (proc.exitCode !== 1 || !output.includes("end of script") || !output.includes("TypeError: from the abort listener"))
+      throw new Error(`A throwing timer callback should fail the run with exit 1, got ${proc.exitCode}: ${output}`);
+    if (!output.includes("timer-throws.js:1:"))
+      throw new Error(`A throwing timer callback should be located where it threw, got: ${output}`);
+    if (output.includes("LATER TIMER RAN"))
+      throw new Error(`The timers behind a throwing one should not run, got: ${output}`);
+
+    const { json } = runLoaderJson('AbortSignal.timeout(0).onabort = () => { throw new RangeError("in json"); };\n');
+    if (json.ok !== false || json.error?.type !== "RangeError" || json.error?.message !== "in json")
+      throw new Error(`A throwing timer callback should be the JSON envelope's error, got: ${JSON.stringify({ ok: json.ok, error: json.error })}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
 await section("Loader: an unhandled promise rejection fails the run...", async () => {
   const tmp = makeTmp();
   try {
@@ -9800,6 +9834,30 @@ await section("REPL: a line that throws takes its queued jobs and timers with it
     throw new Error(`REPL did not report the thrown line and go on: ${stdout}\n${stderr}`);
   if (lines.includes("JOB FROM THROWN LINE") || lines.includes("TIMER FROM THROWN LINE"))
     throw new Error(`REPL ran a thrown line's queued work with the next line: ${stdout}\n${stderr}`);
+});
+
+await section("REPL: a timer callback that throws is reported like a line that throws, and the session continues...", async () => {
+  // Without a test runner a timer's exception is an uncaught error, as a
+  // throwing queued callback is: the line fails with it, located where it
+  // was thrown, and the timers behind it go with the line (Node stops at the
+  // first one too).
+  const proc = Bun.spawnSync([REPL], {
+    stdin: new TextEncoder().encode(
+      'setTimeout(() => console.log("TIMER " + "BEFORE"), 0); setTimeout(() => { throw new Error("from a timer") }, 0); setTimeout(() => console.log("TIMER " + "AFTER"), 0); "line " + "value"\n6 * 7\n',
+    ),
+    stdout: "pipe",
+    stderr: "pipe",
+    timeout: 10_000,
+  });
+  const stdout = proc.stdout.toString();
+  const stderr = proc.stderr.toString();
+  const lines = replOutputLines(`${stdout}\n${stderr}`);
+  if (proc.exitCode !== 0 || !lines.includes("Error: from a timer") || !lines.includes("42"))
+    throw new Error(`REPL did not report the timer's exception and go on: ${stdout}\n${stderr}`);
+  if (!stdout.includes("--> REPL:1:"))
+    throw new Error(`REPL did not locate the timer's exception: ${stdout}\n${stderr}`);
+  if (!lines.includes("TIMER BEFORE") || lines.includes("TIMER AFTER") || lines.includes("line value"))
+    throw new Error(`REPL should run the timers before the throw and drop the rest: ${stdout}\n${stderr}`);
 });
 
 await section("REPL: an unhandled promise rejection is reported and the session continues...", async () => {
