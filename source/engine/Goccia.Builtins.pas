@@ -2976,7 +2976,7 @@ begin
   if IsPtr(K) then
   begin
     case PCell(PtrOf(K))^.Kind of
-      9: Exit(9);   { BigInt: compared by value, one bucket }
+      ckBigInt: Exit(BigHash(K));   { compared by value, so hashed by value }
       ckSymbol: ;   { permanent: its address never changes }
     else ByAddr := True;
     end;

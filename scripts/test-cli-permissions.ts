@@ -632,7 +632,7 @@ console.log("Nothing beyond the project's module graph is granted by default..."
     const probes = join(project, "probes.js");
     writeFileSync(probes, [
       'console.log("ffi", typeof FFI);',
-      'try { fetch("http://example.com/"); } catch (e) { console.log("fetch", e.name, e.message); }',
+      'fetch("http://example.com/").catch((e) => console.log("fetch", e.name, e.message));',
       "",
     ].join("\n"));
     const probe = run(RUNNER, [probes]);
@@ -662,11 +662,12 @@ console.log("Private network ranges need an explicit address or private...");
   const tmp = makeTmp();
   try {
     // Port 1 on loopback refuses the connection, so an allowed request fails
-    // with a network TypeError, while a refused one throws PermissionDenied
-    // (synchronously for the URL's own host, as a rejection once a name
-    // resolves) before any connection is attempted.
+    // with a network TypeError, while a refused one rejects with
+    // PermissionDenied (for the URL's own host before the request exists, and
+    // once a name resolves for its addresses) before any connection is
+    // attempted.
     const script = (url: string) =>
-      `try { fetch(${JSON.stringify(url)}).then(() => console.log("reached"), (e) => console.log(e.name, e.message)); } catch (e) { console.log(e.name, e.message); }\n`;
+      `fetch(${JSON.stringify(url)}).then(() => console.log("reached"), (e) => console.log(e.name, e.message));\n`;
     writeFileSync(join(tmp, "ip.js"), script("http://127.0.0.1:1/"));
     writeFileSync(join(tmp, "name.js"), script("http://localhost:1/"));
 
@@ -1303,7 +1304,7 @@ console.log("-P and --ignore-config-permissions decide for one run...");
     mkdirSync(project);
     writeFileSync(join(project, "goccia.json"), '{"permissions": {"allow-net": ["127.0.0.1"], "deny-net": ["10.0.0.0/8"]}}\n');
     const probe = (url: string) =>
-      `try { fetch(${JSON.stringify(url)}).then(() => console.log("reached"), (e) => console.log(e.name, e.message)); } catch (e) { console.log(e.name, e.message); }\n`;
+      `fetch(${JSON.stringify(url)}).then(() => console.log("reached"), (e) => console.log(e.name, e.message));\n`;
     writeFileSync(join(project, "loopback.js"), probe("http://127.0.0.1:1/"));
     writeFileSync(join(project, "ten.js"), probe("http://10.1.2.3:1/"));
 
@@ -2057,6 +2058,35 @@ console.log("Provider imports: import scopes, the lockfile, the cache, and --cac
     expectExit(refused, 1, "provider import without a grant");
     expectIncludes(refused.combined, `PermissionDenied: import: ${KEY}`, "provider import without a grant");
     expectIncludes(refused.combined, "--allow-import=github:frostney/raylib (or github:frostney, or github)", "provider import suggestion");
+
+    // import.meta.resolve of a specifier a provider entry maps, by a bare or a
+    // path key, answers with the provider address: no grant, no audit event,
+    // no download, no cache.
+    rmSync(join(project, ".goccia"), { recursive: true, force: true });
+    // A virtual module registered at a relative address the map also maps
+    // goes first, as importing it does: its own address is the answer.
+    const virtualPath = join(project, "vmapped.mjs");
+    writeFileSync(join(project, "goccia.json"), JSON.stringify({
+      imports: {
+        raylib: `${KEY}/bindings/raylib.ts`,
+        "ray/": `${KEY}/bindings/`,
+        "./mapped.ts": `${KEY}/bindings/raylib.ts`,
+        "./vmapped.mjs": `${KEY}/bindings/raylib.ts`,
+      },
+      modules: { [virtualPath]: { content: "export default 42;" } },
+    }));
+    const named = join(project, "named.mjs");
+    writeFileSync(named, `import v from "./vmapped.mjs";\nconsole.log([import.meta.resolve("raylib"), import.meta.resolve("ray/lib/detail.ts"), import.meta.resolve("./mapped.ts"), import.meta.resolve(${JSON.stringify(join(project, "mapped.ts"))}), import.meta.resolve("./vmapped.mjs"), v].join("|"));\n`);
+    const resolved = run(RUNNER, ["--audit-log=named.jsonl", named], { cwd: tmp });
+    expectExit(resolved, 0, "import.meta.resolve of a provider entry");
+    const answers = resolved.stdout.trim().split("\n")[0].split("|");
+    const expected = [`${KEY}/bindings/raylib.ts`, `${KEY}/bindings/lib/detail.ts`, `${KEY}/bindings/raylib.ts`, `${KEY}/bindings/raylib.ts`];
+    if (answers.slice(0, 4).join("|") !== expected.join("|")) throw new Error(`import.meta.resolve of a provider entry: got ${resolved.stdout}`);
+    if (!answers[4]?.startsWith("file:") || !answers[4].endsWith("/vmapped.mjs") || answers[5] !== "42")
+      throw new Error(`import.meta.resolve of a registered relative address the map also maps: got ${resolved.stdout}`);
+    expectExcludes(readFileSync(join(tmp, "named.jsonl"), "utf8"), "import.provider", "import.meta.resolve of a provider entry");
+    if (existsSync(join(project, ".goccia"))) throw new Error("import.meta.resolve of a provider entry must not materialize it");
+    seed(project);
 
     for (const scope of ["github", "github:frostney", "github:Frostney/Raylib"]) {
       const granted = run(RUNNER, [`--allow-import=${scope}`, app]);

@@ -62,9 +62,17 @@ begin
   AtomicIncrementInt32(FReferenceCount);
 end;
 
+{ The count drops through the fenced compare-exchange: on a weakly ordered
+  target (AArch64) a plain atomic decrement has no fence, so one holder's
+  last use could follow the other's free. }
 procedure TNetworkCancellation.Release;
+var
+  Count: Integer;
 begin
-  if AtomicDecrementInt32(FReferenceCount) = 0 then
+  repeat
+    Count := AtomicLoadInt32(FReferenceCount);
+  until AtomicCompareExchangeInt32(FReferenceCount, Count - 1, Count) = Count;
+  if Count = 1 then
     Free;
 end;
 

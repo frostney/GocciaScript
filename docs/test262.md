@@ -148,9 +148,10 @@ GocciaTest262Runner
   → optionally select one deterministic --shard-index/--shard-count partition
   → read each selected file's flags and expand it into its runs, one per mode
     (see "Strict mode")
-  → run up to --jobs=N runs at once
-  → on POSIX, fork one short-lived child per run without starting a new binary;
-    without fork (Windows), run each on a thread of its own
+  → run up to --jobs=N runs at once, each in a worker process of its own:
+    on POSIX, by default, a child forked from the runner (--isolation=fork);
+    on Windows, and on POSIX with --isolation=process, the runner started
+    again with --worker for that one run
   → for each run in its owning worker:
       → create one engine (InitTest262Engine in Goccia.Test262): heap and realm
       → read frontmatter, classify by phase (parse / runtime / positive)
@@ -158,7 +159,7 @@ GocciaTest262Runner
         own Script, then evaluate the test file (prefixed with "use strict";
         in a strict run) as a Script or Module, in process
       → classify into PASS / FAIL / WRAPPER_INFRA / TIMEOUT
-      → hand the result back (a result file from a forked child) and exit
+      → hand the result back in a result file and exit at once
   → aggregate per top-level category and per mode
   → emit JSON and a console summary
 scripts/run_test262_suite.ts --merge-shards
@@ -303,17 +304,22 @@ is the same grading the test262 interpretation rules and other runners apply.
 | Body throws another value                             | JS throw escapes the engine              | conformance fail   |
 | Async body never calls `$DONE`                        | no captured `Test262:Async*` marker      | conformance fail   |
 | Body leaves a promise rejected with no handler        | none: the test262 host does not track unhandled rejections | not a failure |
-| Run exceeds `--timeout`                               | POSIX: the runner kills the worker; without fork: the engine's deadline | timeout |
+| Run exceeds `--timeout`                               | the runner kills the worker              | timeout            |
 | Pascal-side exception during engine execution         | `crash` outcome naming the exception class | conformance fail |
 | The compiler refuses the parsed test                  | `compile` outcome                         | conformance fail   |
 | Runner/harness protocol exception                     | outside engine execution                   | wrapper infra     |
 | A harness Script fails to parse or throws             | `harness include <name> failed`           | wrapper infra      |
 
 `ClassifyResult` receives the structured engine outcome (`TGocciaT262Outcome`)
-and the captured output. On POSIX, a native signal terminates only the current
-worker process. The runner records a wrapper-infrastructure result for that
-test and continues the shard; a worker it killed at the timeout is recorded as
-a timeout.
+and the captured output. A crash that ends a run's process (a signal on POSIX,
+an exception code on Windows, or an exit with a status other than `0`, such as
+an engine check's `70`) ends only that run's worker. The runner records a
+wrapper-infrastructure result naming how the worker ended (`Test262 worker
+terminated by signal 11` or `Test262 worker exited with status 70`; a Windows
+exception code above 255 also shows in hex) and continues the
+shard; a worker it killed at the timeout is recorded as a timeout. The runs
+after a crash run in a runner the crash never touched, on every platform
+([ADR 0215](adr/0215-every-test262-run-has-a-worker-process-of-its-own.md)).
 
 `summary.wrapperInfraFailures` is gated to zero in CI. Any non-zero count
 fails the run because the conformance numbers are not trustworthy when
@@ -484,13 +490,13 @@ staging`, every top-level category in `suite/test`.
 
 There is no eligibility filter. Every discovered test runs. Tests
 that depend on missing features fail with a real diagnostic, not an
-invisible skip. On POSIX, each worker process owns exactly one run, so its
+invisible skip. Each worker process owns exactly one run, so its
 heap, roots, queues, VM, engine, and realm cannot leak into the next case.
 Process exit also returns allocator-retained storage to the operating system.
-Without fork, each run makes its engine on its own thread and ends it after
-the run (`DoneTest262Engine`). Timeouts (`--timeout`, default `20s`) and
+Timeouts (`--timeout`, default `20s`, a kill of the worker by the runner) and
 per-test heap ceilings (`--max-memory`, a size such as `512MiB`, default
-2 GiB) bound ordinary hangs and memory growth. The runner accepts no capability flags: it
+2 GiB, the engine's own ceiling inside the worker) bound ordinary hangs and
+memory growth. The runner accepts no capability flags: it
 rejects `--allow-*` and accepts `--deny-*` as a no-op (see
 [Permissions](permissions.md#what-each-binary-honors)). The test engines do
 not apply the CLI hosts' read policy (`SetReadPolicy` in `Goccia.HostAPI`), so
@@ -499,8 +505,10 @@ test262 fixtures' computed `import()` specifiers load from the checkout.
 ## Known engine crashes
 
 The native runner has no crash skip list and no generic eligibility filter.
-On POSIX, a native signal is contained to one worker and classified as wrapper
-infrastructure while the runner continues the shard. Any future quarantine
+On every platform, a crash that ends its worker's process is contained to that
+worker and classified as wrapper infrastructure while the runner continues the
+shard; a Pascal exception the engine catches stays the run's `crash` outcome, a
+conformance fail. Any future quarantine
 must name the exact test and link an engine issue; it must not become a
 feature-level filter.
 

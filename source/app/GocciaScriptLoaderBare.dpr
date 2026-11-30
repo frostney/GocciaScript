@@ -122,7 +122,7 @@ begin
   WriteLn(AOut, '  --source-type=script|module|detect');
   WriteLn(AOut, '                                Load entry as script source or module source (default: detect, which is');
   WriteLn(AOut, '                                module if the source has a top-level import or export; .mjs and .mts');
-  WriteLn(AOut, '                                infer module)');
+  WriteLn(AOut, '                                infer module; a .cjs entry is always script)');
   WriteLn(AOut, '  --source-name=PATH            Name stdin source as PATH for diagnostics and module resolution');
   WriteLn(AOut, '  --unsafe-function-constructor Enable dynamic Function constructor');
   WriteLn(AOut, '  --unsafe-shadowrealm          Enable the ShadowRealm constructor');
@@ -456,12 +456,14 @@ begin
   Source := ReadBareSource(AOptions.FileName);
   Warnings := TBareWarnings.Create;
   try
-    if AOptions.SourceName <> '' then
+    { --source-name names stdin; a named file keeps its own name, whose extension the engine reads its goal from
+      (a .cjs entry is always a Script, ADR 0212) }
+    if not IsStdinPath(AOptions.FileName) then
+      DisplayName := AOptions.FileName
+    else if AOptions.SourceName <> '' then
       DisplayName := AOptions.SourceName
-    else if IsStdinPath(AOptions.FileName) then
-      DisplayName := STDIN_FILE_NAME
     else
-      DisplayName := AOptions.FileName;
+      DisplayName := STDIN_FILE_NAME;
     Warnings.FileName := DisplayName;
     { the old engine's default resolution (relative and absolute paths; a bare
       specifier is refused), against the entry's directory }

@@ -9,6 +9,12 @@ holds the field's value, and runs the file with GocciaRunner. The value is an ob
 gets hot in the tier the case names, and then a number: the run must end in Execute's TypeError ("Invalid
 bytecode: ...") at that point, not a crash or a write through a number.
 
+Three cases tamper with a module's import reads (opModGetC, and opModGetUC in a nested function): one points a read
+at an array the module made, which must be refused as a cell table; one turns every read into a copy of the table,
+which must hand JavaScript only an inert object, with no array, property or cell to reach (#2421); and one points
+a read's cache register, then a nested read's cache and table upvalues, outside what the function has, which the
+verifier must refuse (#2384).
+
 A last case drops the name of a Script's typed global var (strict-types) from the file: the verifier must refuse
 the file rather than declare a var with no name.
 
@@ -32,6 +38,10 @@ def opcode(name):
 
 OP_DEFFIELD = opcode('opDefField')
 OP_MODGET = opcode('opModGet')
+OP_MODGETC = opcode('opModGetC')
+OP_MODGETUC = opcode('opModGetUC')
+OP_MOV = opcode('opMov')
+OP_GETUPV = opcode('opGetUpv')
 
 # (case, switch point, program): the field x's value comes from g() or G, an object until the switch point
 CASES = []
@@ -102,7 +112,7 @@ MODGET_EXPECT = "TypeError: Invalid bytecode: an instruction's operand is not th
 
 
 def run_modget_case(tmp):
-    """an import's read (opModGet: R[A] := the value of cell R[B][C]) pointed at the register of an array the
+    """an import's read (opModGetC: R[A] := the value of cell R[B][C], its cache empty) pointed at the register of an array the
     module made, whose element C is an object: Execute must refuse it as a cell table rather than read the object
     as a cell. Each of the module function's registers is tried in place of the read's own: one that
     holds the module's cell table reads f, and any other, the array's among them, must be refused."""
@@ -118,14 +128,14 @@ def run_modget_case(tmp):
     data = open(gbc, 'rb').read()
     hits = []
     for off in range(len(data) - 8):
-        if data[off] != OP_MODGET:
+        if data[off] != OP_MODGETC:
             continue
         (ins,) = struct.unpack_from('<Q', data, off)
         a, b, c = (ins >> 8) & 0xFFFF, (ins >> 24) & 0xFFFF, ins >> 40
-        if a < 32 and b < 32 and c < 8:
+        if a < 32 and b < 32 and (c & 0xFFF) < 8 and (c >> 12) < 32:
             hits.append((off, ins, b))
     if len(hits) != 1:
-        return 'found %d opModGet instructions, expected the read of f (has the encoding changed?)' % len(hits)
+        return 'found %d opModGetC instructions, expected the read of f (has the encoding changed?)' % len(hits)
     off, ins, b = hits[0]
     refused = 0
     for reg in range(256):
@@ -148,6 +158,104 @@ def run_modget_case(tmp):
         refused += 1
     if refused == 0:
         return 'no register was refused (has the encoding changed?)'
+    return None
+
+
+LEAK_PROGRAM = '''import { f } from "./leak-lib.mjs";
+const tryIt = (fn) => { try { return fn(); } catch (e) { return e.constructor.name; } };
+const look = (g) => [Array.isArray(g), typeof g, String(Object.getPrototypeOf(g)), JSON.stringify(Reflect.ownKeys(g)),
+  typeof g[0], Object.isExtensible(g), tryIt(() => { new WeakMap().set(g[0], 1); return "weak key"; }),
+  tryIt(() => { g[0] = 5; return "wrote"; }), tryIt(() => { Object.defineProperty(g, "0", { value: 5 }); return "defined"; }),
+  JSON.stringify(g)].join(" ");
+const top = f;
+const inner = () => f;
+console.log("top", look(top));
+console.log("inner", look(inner()));
+'''
+LEAK_EXPECT = ['%s false object null [] undefined false TypeError TypeError TypeError {}' % w for w in ('top', 'inner')]
+
+
+def run_leak_case(tmp):
+    """every import read turned into a copy of the table: the module's own (opModGetC A, B) into opMov A, B, which
+    copies its %modcells parameter, and the arrow's (opModGetUC A, cache, slot | table << 12) into opGetUpv A, table. JavaScript then holds the cell table,
+    which must be an empty object of its own kind: no array, no own property, no cell to index (a WeakMap key), and
+    neither a write nor a definition can replace a cell."""
+    lib = os.path.join(tmp, 'leak-lib.mjs')
+    js = os.path.join(tmp, 'leak.mjs')
+    gbc = os.path.join(tmp, 'leak.gbc')
+    open(lib, 'w').write('export const f = 1;\n')
+    open(js, 'w').write(LEAK_PROGRAM)
+    p = subprocess.run([BUNDLER, js, '--output=' + gbc], capture_output=True, timeout=120)
+    if p.returncode != 0:
+        return 'compile failed: ' + p.stdout.decode('utf-8', 'replace')[-200:]
+    data = bytearray(open(gbc, 'rb').read())
+    hits = []
+    for off in range(len(data) - 8):
+        if data[off] not in (OP_MODGETC, OP_MODGETUC):
+            continue
+        (ins,) = struct.unpack_from('<Q', data, off)
+        a, b, c = (ins >> 8) & 0xFFFF, (ins >> 24) & 0xFFFF, ins >> 40
+        if a < 32 and b < 32 and (c & 0xFFF) < 8 and (c >> 12) < 32:
+            hits.append((off, data[off], a, b, c >> 12))
+    if sorted(h[1] for h in hits) != sorted([OP_MODGETC, OP_MODGETUC]):
+        return 'found %r import reads, expected the module\'s and the arrow\'s reads of f (has the encoding changed?)' % (
+            [h[1] for h in hits],)
+    for off, op, a, b, table in hits:
+        if op == OP_MODGETC:
+            struct.pack_into('<Q', data, off, OP_MOV | (a << 8) | (b << 24))
+        else:
+            struct.pack_into('<Q', data, off, OP_GETUPV | (a << 8) | (table << 24))
+    open(gbc, 'wb').write(data)
+    p = subprocess.run(['bash', '-c', 'ulimit -v 4000000; exec "$@"', 'goccia', RUNNER, gbc],
+                       capture_output=True, timeout=120)
+    out = p.stdout.decode('utf-8', 'replace').splitlines()
+    lines = [l for l in out if not l.startswith('Running ') and 'Lex:' not in l]
+    if p.returncode != 0 or lines != LEAK_EXPECT:
+        return 'rc %d, got %r, expected %r' % (p.returncode, (lines + [p.stderr.decode('utf-8', 'replace')])[:3],
+                                               LEAK_EXPECT)
+    return None
+
+
+def run_cache_operand_case(tmp):
+    """opModGetC's cache register (C >> 12) past the module function's registers, and opModGetUC's cache upvalue
+    (B) and table upvalue (C >> 12) past the arrow's upvalues: the verifier refuses each file before it runs"""
+    lib = os.path.join(tmp, 'cache-lib.mjs')
+    js = os.path.join(tmp, 'cache.mjs')
+    gbc = os.path.join(tmp, 'cache.gbc')
+    open(lib, 'w').write('export const f = 1;\n')
+    open(js, 'w').write('import { f } from "./cache-lib.mjs";\nconst top = f;\nconst inner = () => f;\n'
+                        'console.log(top, inner());\n')
+    p = subprocess.run([BUNDLER, js, '--output=' + gbc], capture_output=True, timeout=120)
+    if p.returncode != 0:
+        return 'compile failed: ' + p.stdout.decode('utf-8', 'replace')[-200:]
+    data = open(gbc, 'rb').read()
+    hits = {}
+    for off in range(len(data) - 8):
+        if data[off] not in (OP_MODGETC, OP_MODGETUC):
+            continue
+        (ins,) = struct.unpack_from('<Q', data, off)
+        a, b, c = (ins >> 8) & 0xFFFF, (ins >> 24) & 0xFFFF, ins >> 40
+        if a < 32 and b < 32 and (c & 0xFFF) < 8 and (c >> 12) < 32:
+            hits.setdefault(data[off], []).append((off, ins))
+    if sorted(hits) != sorted([OP_MODGETC, OP_MODGETUC]) or any(len(v) != 1 for v in hits.values()):
+        return 'found %r, expected one opModGetC and one opModGetUC (has the encoding changed?)' % hits
+    (offc, insc), = hits[OP_MODGETC]
+    (offu, insu), = hits[OP_MODGETUC]
+    slot_c, slot_u = (insc >> 40) & 0xFFF, (insu >> 40) & 0xFFF
+    tampers = [
+        ('cache register', offc, (insc & ((1 << 40) - 1)) | ((slot_c | (4000 << 12)) << 40), 'register 4000 outside'),
+        ('cache upvalue', offu, (insu & ~(0xFFFF << 24)) | (999 << 24), 'upvalue 999 outside'),
+        ('table upvalue', offu, (insu & ((1 << 40) - 1)) | ((slot_u | (999 << 12)) << 40), 'upvalue 999 outside'),
+    ]
+    for what, off, ins, want in tampers:
+        tampered = bytearray(data)
+        struct.pack_into('<Q', tampered, off, ins)
+        open(gbc, 'wb').write(tampered)
+        p = subprocess.run(['bash', '-c', 'ulimit -v 4000000; exec "$@"', 'goccia', RUNNER, gbc],
+                           capture_output=True, timeout=120)
+        out = p.stdout.decode('utf-8', 'replace') + p.stderr.decode('utf-8', 'replace')
+        if p.returncode == 0 or want not in out:
+            return '%s: rc %d, expected the verifier to refuse it (%r), got %r' % (what, p.returncode, want, out[-300:])
     return None
 
 
@@ -194,6 +302,18 @@ with tempfile.TemporaryDirectory() as tmp:
         print('BAD import read from an array that is no cell table: %s' % why)
     else:
         print('OK import read from an array that is no cell table')
+    why = run_leak_case(tmp)
+    if why:
+        bad += 1
+        print('BAD a cell table copied into JavaScript: %s' % why)
+    else:
+        print('OK a cell table copied into JavaScript')
+    why = run_cache_operand_case(tmp)
+    if why:
+        bad += 1
+        print('BAD an import read whose cache is outside its function: %s' % why)
+    else:
+        print('OK an import read whose cache is outside its function')
     why = run_typed_global_case(tmp)
     if why:
         bad += 1

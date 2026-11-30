@@ -164,3 +164,7 @@ What this does not reach:
 - **The unwind before the handler.** The `finally` blocks between the faulting
   instruction and the handler that catches it still run, as they did under ADR
   0109: the abort happens at the first handler, not at the fault.
+
+**Superseded in part by [ADR 0215](0215-every-test262-run-has-a-worker-process-of-its-own.md):** `GocciaTest262Runner`
+runs each case in a worker process of its own on Windows too (the runner started again with `--worker`), so a fault
+inside a case ends only that case's worker there as well, and the run goes on in a coordinator it never touched.

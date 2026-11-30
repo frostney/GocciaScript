@@ -243,7 +243,9 @@ var ICHit0, ICHitOther, ICMissN, ICMissFill, ICMissDepthFail: Int64;
   ICWhy: array[0..7] of Int64;   { 0 dict receiver, 1 index key, 2 absent, 3 accessor, 4 virtual, 5 dict/deep proto, 6 proxy, 7 fn prototype }
 procedure VMInit;
 { the JIT compiles on one thread only (its emitter's buffers are shared): the thread that loaded Goccia.VM, until a
-  host that runs its engine on another thread hands compiling to that one. Only while no other thread compiles. }
+  host that runs its engine on another thread hands compiling to that one. Only while no other thread compiles.
+  A run on any other thread runs in the interpreter: from that thread's first engine (VMInit) and from each time its
+  limits are armed or disarmed. }
 procedure JitTakeThread;
 type
   IGocciaAbortHandle = interface
@@ -874,6 +876,12 @@ begin
   Result := TRunAbortSignal.Create;
 end;
 
+{ JitBlocked's value once nothing stops the run: compiled code runs only while no limit, frame bound, coverage, profile
+  or armed abort handle is set, and only on the thread that compiles (JitTakeThread). Code on another thread runs in
+  the interpreter; left unblocked there, every hot call and loop back edge would go to the JIT's entry only to be
+  handed back. }
+function JitBlockedNow: Boolean; forward;
+
 procedure BeginRunAbort(const ASignal: IRunAbortSignal);
 begin
   if ActiveRunAbort <> nil then raise Exception.Create('A run abort handle is already active on this thread');
@@ -887,8 +895,7 @@ begin
   Result := ActiveRunAbort.Unbind;
   ActiveRunAbort := nil;
   if Result then LimitsDisarm
-  else JitBlocked := (FrameLimitBase <> FRAME_MAX) or CoverageOn or ProfileOn or
-    InstrCounted or (LimitTimer <> nil);
+  else JitBlocked := JitBlockedNow;
 end;
 
 function RunAbortArmed: Boolean;
@@ -1141,6 +1148,15 @@ end;
 function ChargeNativeWork(const AUnits: QWord): Boolean;
 begin
   Result := PollInstructionUnits(AUnits);
+end;
+
+{ Goccia.NativeLimits' NativeWaitHook while this thread has a VM: a unit below the engine waiting for another thread
+  (a provider download's worker) waits as the run's own waits do, so the host's abort wakes it and ends it }
+function WaitNativeEvent(const AEvent: PRTLEvent; const ATimeoutMilliseconds: Cardinal): Boolean;
+begin
+  if RunAbortRequested then Exit(False);
+  if (AEvent <> nil) and (ATimeoutMilliseconds > 0) then WaitForRunEvent(AEvent, ATimeoutMilliseconds);
+  Result := not RunAbortRequested;
 end;
 
 function MemoryLimitMessage: UnicodeString;
@@ -1409,7 +1425,7 @@ begin
   LimitRefusedBytes := 0;
   ReserveRefusedBytes := 0;
   RestoreRunAbort;
-  JitBlocked := (FrameLimitBase <> FRAME_MAX) or CoverageOn or ProfileOn or RunAbortArmed;
+  JitBlocked := JitBlockedNow;
 end;
 
 procedure LimitsSetDeadline(Ms: Int64);
@@ -1438,7 +1454,7 @@ begin
   if not InstrCounted then Exit;
   InstrCounted := False;
   InstrLeft := 0;
-  JitBlocked := (FrameLimitBase <> FRAME_MAX) or CoverageOn or ProfileOn or (LimitTimer <> nil) or RunAbortArmed;
+  JitBlocked := JitBlockedNow;
 end;
 
 procedure LimitsDropTimer;
@@ -1446,7 +1462,7 @@ begin
   if LimitTimer = nil then Exit;
   StopLimitTimer;
   LimitTimeoutMs := 0;
-  JitBlocked := (FrameLimitBase <> FRAME_MAX) or CoverageOn or ProfileOn or InstrCounted or RunAbortArmed;
+  JitBlocked := JitBlockedNow;
 end;
 
 procedure ClearTimeoutAbort;
@@ -1515,8 +1531,7 @@ begin
   { a request another thread published between the test and the write: the signal publishes it again under its
     lock, so the frame bound stays 0 while the interrupt is set }
   RestoreRunAbort;
-  if (FrameLimitBase <> FRAME_MAX) or CoverageOn or ProfileOn or RunAbortArmed then JitBlocked := True
-  else if (LimitTimer = nil) and not InstrCounted then JitBlocked := False;
+  JitBlocked := JitBlockedNow;
 end;
 
 { N registers from P set to undefined: a frame's registers past its arguments. A call clears about ten, which
@@ -3912,7 +3927,7 @@ begin
     { each digit costs the length of the value so far: a long string stops at a spent limit, False as for no
       literal, and the caller polls before it reads False as one. A countdown, not `if (I and 255) = 0`: FPC 3.3.1
       drops that test after an add to the same variable in memory and branches on the add's flags
-      (frostney/fpc-toolchain#23), so the i386 build never polled here. ./build.pas flagscan finds the pattern }
+      (frostney/fpc-toolchain#23), so the i386 build never polled here. ./build.pas listingscan finds the pattern }
     Dec(PollLeft);
     if PollLeft = 0 then
     begin
@@ -7450,12 +7465,43 @@ begin
   Result := True;
 end;
 
-{ 7.3.7 CreateDataPropertyOrThrow for class fields }
+{ CreateDataPropertyOrThrow's store of index Idx into an object's elements, when it is one: an existing element
+  (always a default data property while no element is guarded), a hole of an extensible object with no index in its
+  shape, or an append to an extensible dense array within its capacity. False: the full [[DefineOwnProperty]] has to
+  run. No prototype is consulted. }
+function DefineElemFast(O: PObj; Idx: Int64; V: TValue): Boolean; inline;
+var E: PValueArray;
+begin
+  Result := False;
+  E := O^.Elements;
+  { ofElemGuard (64): a frozen, sealed or non-extensible object's elements, or an array whose length is read-only }
+  if (E = nil) or ((O^.OFlags and 64) <> 0) or not (O^.OKind in [okPlain, okArray]) or (Idx < 0) then Exit;
+  if Idx < E^.Len then
+  begin
+    if (E^.Data[Idx] = VHole) and (((O^.OFlags and 8) <> 0) or O^.Shape^.HasIndexKeys) then Exit;
+  end
+  else if (Idx <> E^.Len) or (Idx >= E^.Cap) or (O^.OKind <> okArray) or ((O^.OFlags and (8 or ofBigLen)) <> 0) or
+          O^.Shape^.HasIndexKeys then Exit;
+  E^.Data[Idx] := V;
+  WriteBarrier(@E^.Hdr, V);
+  if Idx = E^.Len then E^.Len := Idx + 1;
+  Result := True;
+end;
+
+{ 7.3.6 CreateDataPropertyOrThrow: a class field's (opDefField, opDefFieldC) and a prelude's (opDefFieldC, the
+  compiler's CreateDataPropertyOrThrow(O, P, V)); nothing on the prototype chain is consulted }
 function CreateDataPropOrThrow(Obj: TValue; Key: PStr; V: TValue): Boolean;
 var O: PObj; CI: Integer; Idx: Int64;
 begin
   O := ObjOf(Obj);
-  if (O^.OKind = okArray) and IndexFromString(Key, Idx) then Exit(SetElemV(Obj, MkPtr(Key), V));
+  { an array's index or length, or an index of an object with elements: an element store when it is one, else the
+    object's [[DefineOwnProperty]] (10.4.2.1 for an array) }
+  if ((O^.OKind = okArray) or (O^.Elements <> nil)) and IndexFromString(Key, Idx) then
+  begin
+    if DefineElemFast(O, Idx, V) then Exit(True);
+    Exit(CreateDataHook(Obj, Key, V));
+  end;
+  if (O^.OKind = okArray) and (Key = AtomLength) then Exit(CreateDataHook(Obj, Key, V));
   if O^.OKind in [okProxy, okModuleNS, okTypedArray, okArguments, okArgumentsOrd, okStringObj] then
     Exit(CreateDataHook(Obj, Key, V));
   CI := ShapeLookup(O^.Shape, Key);
@@ -7469,6 +7515,18 @@ begin
   if (GTypeCount <> 0) and not GlobalTypeOK(O, Key, V) then Exit(False);
   DefineOwn(Obj, Key, V, pfDefault);
   Result := True;
+end;
+
+{ opDefFieldC: CreateDataPropertyOrThrow(R[A], ToPropertyKey(R[C]), R[B]), the registers VStack[Base + ...]; an
+  index key of an array or of an object's elements is stored without making its string }
+function XDefFieldC(Base, A, B, C: Integer): Boolean; noinline;
+var K: TValue; Key: PStr;
+begin
+  if not IsObject(VStack[Base + A]) then Exit(ThrowTypeError('CreateDataPropertyOrThrow called on non-object'));
+  K := VStack[Base + C];
+  if IsInt(K) and DefineElemFast(ObjOf(VStack[Base + A]), IntOf(K), VStack[Base + B]) then Exit(True);
+  if not ToPropKey(K, Key) then Exit(False);
+  Result := CreateDataPropOrThrow(VStack[Base + A], Key, VStack[Base + B]);
 end;
 
 { 7.2.4 IsConstructor }
@@ -8060,11 +8118,12 @@ var
 
 procedure InitFastOps;
 const
-  Ops: array[0..79] of TOp = (opSuperCall, opSuperCallV, opClosure, opNew, opNewObj, opDefProp, opIterNext, opYield, opNop, opMov, opLoadK, opLoadI, opLoadUndef, opLoadNull, opLoadTrue, opLoadFalse,
-    opLoadHole, opGetUpv, opSetUpv, opModGet, opGetProp, opGetLength, opGetMethod, opSetProp, opGetElem, opSetElem, opAdd, opAddI, opSubI, opIncI, opBitAndI, opBitOrI, opBitXorI, opShlI, opShrI, opUShrI, opCheckHole, opGetGlobal, opInstanceof, opSub,
+  Ops: array[0..83] of TOp = (opSuperCall, opSuperCallV, opClosure, opNew, opNewObj, opDefProp, opIterNext, opYield, opNop, opMov, opLoadK, opLoadI, opLoadUndef, opLoadNull, opLoadTrue, opLoadFalse,
+    opLoadHole, opGetUpv, opSetUpv, opModGet, opModGetC, opModGetUC, opModGetU, opGetProp, opGetLength, opGetMethod, opSetProp, opGetElem, opSetElem, opAdd, opAddI, opSubI, opIncI, opBitAndI, opBitOrI, opBitXorI, opShlI, opShrI, opUShrI, opCheckHole, opGetGlobal, opInstanceof, opSub,
     opMul, opDiv, opMod, opShr, opUShr, opBitAnd, opBitOr, opBitXor, opShl, opNeg, opBitNot, opNot, opSEq, opSNe,
     opLt, opLe, opGt, opGe, opJmp, opJT, opJF, opJNullish, opJNotNullish, opJUndef, opJNotUndef, opJNLt, opJNLe,
-    opJNGt, opJNGe, opJNSEq, opJSEq, opCall, opRet, opRetUndef, opToNum, opToNumeric, opEq, opNe, opTypeof, opDefField);
+    opJNGt, opJNGe, opJNSEq, opJSEq, opCall, opRet, opRetUndef, opToNum, opToNumeric, opEq, opNe, opTypeof, opDefField,
+    opDefFieldC);
 var Op: TOp;
 begin
   for Op in Ops do FastOp[Ord(Op)] := True;
@@ -8432,6 +8491,15 @@ begin
   {$IFDEF GOCCIA_JIT}JitMainThread := GetCurrentThreadId;{$ENDIF}
 end;
 
+function JitBlockedNow: Boolean;
+begin
+  Result := (FrameLimitBase <> FRAME_MAX) or CoverageOn or ProfileOn or InstrCounted or (LimitTimer <> nil) or
+    RunAbortArmed;
+  {$IFDEF GOCCIA_JIT}
+  if GetCurrentThreadId <> JitMainThread then Result := True;
+  {$ENDIF}
+end;
+
 { ---- a bytecode file's code (Goccia.Artifact; TFuncTemplate.Loaded): the instructions that trust a register's kind
   check it there, since the file can put anything in a register. The compiler's code always passes, so its
   templates skip the checks (FastLoop hands these instructions to Execute for a loaded template, the baseline JIT
@@ -8470,20 +8538,22 @@ begin
   Result := IsString(V) and ((PStr(PtrOf(V))^.Hdr.Extra and kfPrivate) <> 0);
 end;
 
-{ a module's cell table with a cell C }
+{ a module's cell table (okModCells) with a slot C }
 function OpdModCells(V: TValue; C: Integer): Boolean;
 begin
-  Result := OpdArray(V) and (ObjOf(V)^.Elements <> nil) and (C >= 0) and (C < Integer(ObjOf(V)^.Elements^.Len));
+  Result := IsObject(V) and (ObjOf(V)^.OKind = okModCells) and (C >= 0) and
+    (C < Integer(ModCellsOf(ObjOf(V))^.Len));
 end;
 
-{ a module's cell table whose entry C is a cell or holds none yet (opModGet reads the entry as a cell): an array
-  a file's code names in its place can hold any value there }
+{ a module's cell table whose slot C is a cell or holds none yet (opModGet reads the slot as a cell): only
+  opMakeModCell and the module loader write a slot, but a file's code can make opMakeModCell store into a table
+  any cell of its frame, so this stays a check }
 function OpdModCell(V: TValue; C: Integer): Boolean;
 var E: TValue;
 begin
   Result := OpdModCells(V, C);
   if not Result then Exit;
-  E := ObjOf(V)^.Elements^.Data[C];
+  E := ModCellsOf(ObjOf(V))^.Data[C];
   Result := not IsPtr(E) or (PCell(PtrOf(E))^.Kind = ckUpval);
 end;
 
@@ -8584,7 +8654,37 @@ begin
       opModGet:
         begin
           if Fr^.Tpl^.Loaded then goto LBail;
-          V := ObjOf(R[PWord(PByte(IP) - 5)^])^.Elements^.Data[PCardinal(PByte(IP) - 4)^ shr 8];
+          V := ModCellsOf(ObjOf(R[PWord(PByte(IP) - 5)^]))^.Data[PCardinal(PByte(IP) - 4)^ shr 8];
+          if (V shr 48) <> TAG_PTR_HI then goto LBail;
+          U := PUpval(PtrUInt(V and PTR_MASK));
+          if U^.StackIndex >= 0 then V := VS[U^.StackIndex] else V := U^.Value;
+          if V = VHole then goto LBail;
+          R[A] := V;
+        end;
+      { an import read through its cache register (Execute's opModGetC, opModGetUC): a cache that holds a value
+        is the read; one that holds the hole, which Execute fills or keeps, and a bytecode file's code are Execute's }
+      opModGetC:
+        begin
+          if Fr^.Tpl^.Loaded then goto LBail;
+          V := R[PCardinal(PByte(IP) - 4)^ shr 20];
+          if V = VHole then goto LBail;
+          R[A] := V;
+        end;
+      opModGetUC:
+        begin
+          if Fr^.Tpl^.Loaded then goto LBail;
+          U := PUpval(PtrOf(PValueArray(PtrOf(ObjOf(Fr^.Closure)^.Aux2))^.Data[PWord(PByte(IP) - 5)^]));
+          if U^.StackIndex >= 0 then V := VS[U^.StackIndex] else V := U^.Value;
+          if V = VHole then goto LBail;
+          R[A] := V;
+        end;
+      { opModGet of the table upvalue B (Execute's opModGetU) }
+      opModGetU:
+        begin
+          if Fr^.Tpl^.Loaded then goto LBail;
+          U := PUpval(PtrOf(PValueArray(PtrOf(ObjOf(Fr^.Closure)^.Aux2))^.Data[PWord(PByte(IP) - 5)^]));
+          if U^.StackIndex >= 0 then V := VS[U^.StackIndex] else V := U^.Value;
+          V := ModCellsOf(ObjOf(V))^.Data[PCardinal(PByte(IP) - 4)^ shr 8];
           if (V shr 48) <> TAG_PTR_HI then goto LBail;
           U := PUpval(PtrUInt(V and PTR_MASK));
           if U^.StackIndex >= 0 then V := VS[U^.StackIndex] else V := U^.Value;
@@ -8808,6 +8908,40 @@ LSetPropSlow:
              (PByte(PtrUInt(V and PTR_MASK)) >= NS) and (PByte(PtrUInt(V and PTR_MASK)) < NL) then Remember(@O^.Hdr);
           O^.Shape := IC^.NewShape;
           O^.Slots[IC^.Slot] := V;
+        end;
+      opDefFieldC:
+        begin
+          { CreateDataPropertyOrThrow(R[A], R[C], R[B]): an index stored into the elements in place (DefineElemFast's
+            cases), anything else through XDefFieldC; a receiver that is no object is Execute's (a bytecode file's
+            TypeError) }
+          VA := R[A];
+          if not IsObject(VA) then goto LBail;
+          VB := R[(PCardinal(PByte(IP) - 4)^ shr 8)];
+          if IsInt(VB) then
+          begin
+            O := ObjOf(VA);
+            E := O^.Elements;
+            CI := IntOf(VB);
+            if (E <> nil) and (CI >= 0) and ((O^.OFlags and 64) = 0) and (O^.OKind in [okPlain, okArray]) and
+               (((CI < Integer(E^.Len)) and
+                 ((E^.Data[CI] <> VHole) or (((O^.OFlags and 8) = 0) and not O^.Shape^.HasIndexKeys))) or
+                ((CI = Integer(E^.Len)) and (CI < Integer(E^.Cap)) and (O^.OKind = okArray) and
+                 ((O^.OFlags and (8 or ofBigLen)) = 0) and not O^.Shape^.HasIndexKeys)) then
+            begin
+              V := R[PWord(PByte(IP) - 5)^];
+              if ((E^.Hdr.Flags and (cfOld or cfRemembered)) = cfOld) and ((V shr 48) = TAG_PTR_HI) and
+                 (PByte(PtrUInt(V and PTR_MASK)) >= NS) and (PByte(PtrUInt(V and PTR_MASK)) < NL) then Remember(@E^.Hdr);
+              E^.Data[CI] := V;
+              if CI = Integer(E^.Len) then E^.Len := CI + 1;
+              Continue;
+            end;
+          end;
+          Fr^.PC := Integer((PtrUInt(IP) - PtrUInt(Code)) shr 3);
+          if not XDefFieldC(Fr^.Base, A, PWord(PByte(IP) - 5)^, PCardinal(PByte(IP) - 4)^ shr 8) then
+          begin
+            InjectThrow := True;
+            Exit(-1);
+          end;
         end;
       opGetElem:
         begin
@@ -9766,7 +9900,7 @@ var
   D: Double;
   E: PValueArray;
   Idx: Int64;
-  U: PUpval;
+  U, U2: PUpval;
   Ups: PValueArray;
   T: PFuncTemplate;
   CI, NP, Argc, Base, J, Cmp: Integer;
@@ -10060,8 +10194,7 @@ LReload:
             end;
             Continue;
           end
-          else if not ToPropKey(R[I shr 40], Key) then goto LThrow;
-          if not CreateDataPropOrThrow(R[A], Key, R[(I shr 24) and $FFFF]) then goto LThrow;
+          else if not XDefFieldC(Fr^.Base, A, (I shr 24) and $FFFF, I shr 40) then goto LThrow;
         end;
       opSetHome:
         begin
@@ -11056,14 +11189,18 @@ LReload:
         end;
       opMakeModCell:
         begin
-          if Tpl^.Loaded and not (OpdModCells(R[(I shr 24) and $FFFF], I shr 40)) then begin Fr^.PC := PC; XBadOperand; goto LThrow; end;
+          C := (I shr 40) and not MODCELL_CONST;
+          if Tpl^.Loaded and not (OpdModCells(R[(I shr 24) and $FFFF], C)) then begin Fr^.PC := PC; XBadOperand; goto LThrow; end;
           V := FindOrOpenUpval(Fr^.Base + A);
-          ValueArrayStore(ObjOf(R[(I shr 24) and $FFFF])^.Elements, I shr 40, V);
+          { an export const's: immutable once initialized, which an importer's cache relies on }
+          if ((I shr 40) and MODCELL_CONST) <> 0 then
+            PUpval(PtrOf(V))^.Hdr.Extra := PUpval(PtrOf(V))^.Hdr.Extra or UPVAL_CONST;
+          ValueArrayStore(ModCellsOf(ObjOf(R[(I shr 24) and $FFFF])), C, V);
         end;
       opModGet:
         begin
           if Tpl^.Loaded and not (OpdModCell(R[(I shr 24) and $FFFF], I shr 40)) then begin Fr^.PC := PC; XBadOperand; goto LThrow; end;
-          V := ObjOf(R[(I shr 24) and $FFFF])^.Elements^.Data[I shr 40];
+          V := ModCellsOf(ObjOf(R[(I shr 24) and $FFFF]))^.Data[I shr 40];
           if IsPtr(V) then
           begin
             if PUpval(PtrOf(V))^.StackIndex >= 0 then V := VStack[PUpval(PtrOf(V))^.StackIndex]
@@ -11074,6 +11211,95 @@ LReload:
           begin
             Fr^.PC := PC;
             ThrowModTDZ(R[(I shr 24) and $FFFF], Integer(I shr 40));
+            goto LThrow;
+          end;
+          R[A] := V;
+        end;
+      { an import read through its cache register R[C shr 12]: the cache when it holds a value, else the read of
+        slot C and $FFF of the table R[B] (opModGet's), which an immutable binding's value fills the cache with }
+      opModGetC:
+        begin
+          V := R[I shr 52];
+          if V = VHole then
+          begin
+            B := (I shr 24) and $FFFF;
+            C := (I shr 40) and $FFF;
+            if Tpl^.Loaded and not (OpdModCell(R[B], C)) then begin Fr^.PC := PC; XBadOperand; goto LThrow; end;
+            VB := ModCellsOf(ObjOf(R[B]))^.Data[C];
+            if IsPtr(VB) then
+            begin
+              if PUpval(PtrOf(VB))^.StackIndex >= 0 then V := VStack[PUpval(PtrOf(VB))^.StackIndex]
+              else V := PUpval(PtrOf(VB))^.Value;
+            end;
+            if V = VHole then
+            begin
+              Fr^.PC := PC;
+              ThrowModTDZ(R[B], C);
+              goto LThrow;
+            end;
+            { an immutable binding's value fills the cache; any other binding is read from its cell each time,
+              so the instruction becomes the plain read (opModGet, the same table and slot) }
+            if (PUpval(PtrOf(VB))^.Hdr.Extra and UPVAL_CONST) <> 0 then R[I shr 52] := V
+            else Code[PC - 1] := Ins(opModGet, A, B, C);
+          end;
+          R[A] := V;
+        end;
+      { opModGetC in a nested function: the cache is upvalue B, the table upvalue C shr 12 }
+      opModGetUC:
+        begin
+          Ups := PValueArray(PtrOf(ObjOf(Fr^.Closure)^.Aux2));
+          U := PUpval(PtrOf(Ups^.Data[(I shr 24) and $FFFF]));
+          if U^.StackIndex >= 0 then V := VStack[U^.StackIndex] else V := U^.Value;
+          if V = VHole then
+          begin
+            C := (I shr 40) and $FFF;
+            U2 := PUpval(PtrOf(Ups^.Data[I shr 52]));
+            if U2^.StackIndex >= 0 then VA := VStack[U2^.StackIndex] else VA := U2^.Value;
+            if Tpl^.Loaded and not (OpdModCell(VA, C)) then begin Fr^.PC := PC; XBadOperand; goto LThrow; end;
+            VB := ModCellsOf(ObjOf(VA))^.Data[C];
+            if IsPtr(VB) then
+            begin
+              if PUpval(PtrOf(VB))^.StackIndex >= 0 then V := VStack[PUpval(PtrOf(VB))^.StackIndex]
+              else V := PUpval(PtrOf(VB))^.Value;
+            end;
+            if V = VHole then
+            begin
+              Fr^.PC := PC;
+              ThrowModTDZ(VA, C);
+              goto LThrow;
+            end;
+            if (PUpval(PtrOf(VB))^.Hdr.Extra and UPVAL_CONST) <> 0 then
+            begin
+              if U^.StackIndex >= 0 then VStack[U^.StackIndex] := V
+              else
+              begin
+                U^.Value := V;
+                WriteBarrier(@U^.Hdr, V);
+              end;
+            end
+            else Code[PC - 1] := Ins(opModGetU, A, Integer(I shr 52), C);
+          end;
+          R[A] := V;
+        end;
+      { opModGet of the table upvalue B }
+      opModGetU:
+        begin
+          Ups := PValueArray(PtrOf(ObjOf(Fr^.Closure)^.Aux2));
+          U := PUpval(PtrOf(Ups^.Data[(I shr 24) and $FFFF]));
+          if U^.StackIndex >= 0 then VA := VStack[U^.StackIndex] else VA := U^.Value;
+          C := I shr 40;
+          if Tpl^.Loaded and not (OpdModCell(VA, C)) then begin Fr^.PC := PC; XBadOperand; goto LThrow; end;
+          V := ModCellsOf(ObjOf(VA))^.Data[C];
+          if IsPtr(V) then
+          begin
+            if PUpval(PtrOf(V))^.StackIndex >= 0 then V := VStack[PUpval(PtrOf(V))^.StackIndex]
+            else V := PUpval(PtrOf(V))^.Value;
+          end
+          else V := VHole;
+          if V = VHole then
+          begin
+            Fr^.PC := PC;
+            ThrowModTDZ(VA, C);
             goto LThrow;
           end;
           R[A] := V;
@@ -11979,6 +12205,7 @@ var Atoms: PTypeofAtoms;
 begin
   ReleaseSharedBudget;
   NativeWorkHook := nil;
+  NativeWaitHook := nil;
   JitEngineDone;
   Atoms := TypeofAtoms;
   if Atoms <> nil then Dispose(Atoms);
@@ -12016,6 +12243,9 @@ begin
   FrameTop := 0;
   FrameLimitBase := FRAME_MAX;
   FrameLimit := FRAME_MAX;
+  { a new thread's first engine runs its preludes before any limit is armed: blocked from here on a thread that does
+    not hold the JIT }
+  JitBlocked := JitBlockedNow;
   SetLength(Handlers, 256);
   HandlerTop := 0;
   OpenUpvals := GetMem(256 * SizeOf(TValue));
@@ -12038,6 +12268,7 @@ begin
   GCLimitHook := @MemoryLimitHit;
   GCLimitClearHook := @MemoryLimitClear;
   NativeWorkHook := @ChargeNativeWork;
+  NativeWaitHook := @WaitNativeEvent;
   AtomLength := AtomOf('length');
   AtomPrototype := AtomOf('prototype');
   AtomConstructor := AtomOf('constructor');

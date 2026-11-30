@@ -759,7 +759,7 @@ var
 begin
   inherited Create;
   FSourceType := TEnumOption<TGocciaSourceType>.Create('source-type',
-    'Source loading kind (default: detect, which is module if the file has a top-level import or export, else script; .mjs and .mts infer module)', 'Engine');
+    'Source loading kind (default: detect, which is module if the file has a top-level import or export, else script; .mjs and .mts infer module; a .cjs entry is always script)', 'Engine');
   for Flag := Low(TGocciaCompatibility) to High(TGocciaCompatibility) do
     FCompatibilityFlags[Flag] := TFlagOption.Create(
       SOURCE_COMPATIBILITY_FLAGS[Flag].OptionName,

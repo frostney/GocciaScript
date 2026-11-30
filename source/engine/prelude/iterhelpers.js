@@ -88,7 +88,11 @@
   var setProto = Object.setPrototypeOf;
   function list() { return setProto([], null); }
   function copyList(list_, first) { var a = list(), n = 0; if (first !== undefined) a[n++] = first; for (var i = 0; i < list_.length; i++) a[n++] = list_[i]; return a; }
-  function arrayOf(list) { var a = [], n = list.length; for (var i = 0; i < n; i++) defineProperty(a, i, { __proto__: null, value: list[i], writable: true, enumerable: true, configurable: true }); return a; }
+  function arrayOf(list) {
+    var a = [], n = list.length;
+    for (var i = 0; i < n; i++) CreateDataPropertyOrThrow(a, i, list[i]);
+    return a;
+  }
 
   // %IteratorHelperPrototype% objects and %WrapForValidIteratorPrototype% objects: internal slots as private fields
   class Stamp { constructor(o) { return o; } }
@@ -410,7 +414,7 @@
   function ignoringSetter(thisV, key, v) {
     if (!isObject(thisV)) throw new TypeErr("setter called on a non-object");
     if (thisV === IterProto) throw new TypeErr("Cannot assign to read only property of Iterator.prototype");
-    if (getOwnDesc(thisV, key) === undefined) defineProperty(thisV, key, { __proto__: null, value: v, writable: true, enumerable: true, configurable: true });
+    if (getOwnDesc(thisV, key) === undefined) CreateDataPropertyOrThrow(thisV, key, v);
     else thisV[key] = v;
   }
   var Iterator;
@@ -529,7 +533,7 @@
       }
       var finish = function (results) {
         var o = create(null);
-        for (var m = 0; m < n; m++) defineProperty(o, keys[m], { __proto__: null, value: results[m], writable: true, enumerable: true, configurable: true });
+        for (var m = 0; m < n; m++) CreateDataPropertyOrThrow(o, keys[m], results[m]);
         return o;
       };
       var open = copyList(iters);
