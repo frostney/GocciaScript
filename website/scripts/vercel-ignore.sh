@@ -5,8 +5,9 @@
 #
 # Two reasons to build:
 #   1. A file the site is built from changed between the last built commit and
-#      this one: anything under website/, or the repository Markdown that
-#      website/source.config.ts compiles into the docs (README.md and docs/).
+#      this one: anything under website/, the repository Markdown that
+#      website/source.config.ts compiles into the docs (README.md and docs/),
+#      or scripts/lib/adr-index.ts, which generates the ADR index page's list.
 #      Checking website/ alone left docs-only merges off the live site.
 #   2. The newest published stable release is not among the tags the *live*
 #      site vendored. Release commits touch only CHANGELOG.md, so reason 1
@@ -35,7 +36,7 @@ base="${VERCEL_GIT_PREVIOUS_SHA:-HEAD^}"
 # Pathspecs relative to the repository root, so they hold whether Vercel runs
 # this from website/ (its Root Directory) or from the root. Keep them in step
 # with what website/source.config.ts reads.
-site_paths=(":(top)website" ":(top)README.md" ":(top)docs")
+site_paths=(":(top)website" ":(top)README.md" ":(top)docs" ":(top)scripts/lib/adr-index.ts")
 
 repo="${GOCCIA_REPO:-frostney/GocciaScript}"
 latest_release_url="${GOCCIA_LATEST_RELEASE_URL:-https://api.github.com/repos/${repo}/releases/latest}"

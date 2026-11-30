@@ -103,6 +103,7 @@ let websiteChangeSha: string;
 let releaseOnlySha: string;
 let docsChangeSha: string;
 let readmeChangeSha: string;
+let adrIndexChangeSha: string;
 let engineOnlySha: string;
 
 beforeAll(() => {
@@ -119,6 +120,8 @@ beforeAll(() => {
   // site, so these change it as much as a website/ edit does.
   docsChangeSha = commit("docs/guide.md", "# Guide\n");
   readmeChangeSha = commit("README.md", "changed\n");
+  // The docs site's ADR index page lists what this module generates.
+  adrIndexChangeSha = commit("scripts/lib/adr-index.ts", "export {};\n");
   // An engine-only commit: nothing the site is built from.
   engineOnlySha = commit("source/units/Engine.pas", "unit Engine;\n");
 });
@@ -169,10 +172,23 @@ for (const cwdCase of CWD_CASES) {
       expect(code).toBe(1);
     });
 
-    test("skips a commit that touches only engine source", () => {
+    test("builds when the ADR index generator changed", () => {
       const { code, output } = runIgnore(
         {
           VERCEL_GIT_PREVIOUS_SHA: readmeChangeSha,
+          VERCEL_GIT_COMMIT_SHA: adrIndexChangeSha,
+          GOCCIA_SKIP_RELEASE_CHECK: "1",
+        },
+        cwdCase.dir(),
+      );
+      expect(output).toContain("Website or docs changes detected; building.");
+      expect(code).toBe(1);
+    });
+
+    test("skips a commit that touches only engine source", () => {
+      const { code, output } = runIgnore(
+        {
+          VERCEL_GIT_PREVIOUS_SHA: adrIndexChangeSha,
           VERCEL_GIT_COMMIT_SHA: engineOnlySha,
           GOCCIA_SKIP_RELEASE_CHECK: "1",
         },
