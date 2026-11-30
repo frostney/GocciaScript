@@ -91,7 +91,7 @@ begin
   P := Arg(Args, Argc, 1);
   if (not IsObject(P) and (P <> VNull)) or not IsObject(Args[0]) then Exit(True);
   if not SetProtoHook(Args[0], P, Ok) then Exit(False);
-  if not Ok then Exit(ThrowSetProtoFailed(Args[0]));
+  if not Ok then Exit(ThrowSetProtoFailed);
   Result := True;
 end;
 

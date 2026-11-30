@@ -1111,12 +1111,12 @@ begin
     if (U <> nil) and not ArgsMapStore(ObjOf(O), U, Idx, V) then Exit(False);
   end;
   { 10.4.6.9 a namespace's [[Set]]: false }
-  if ObjOf(O)^.OKind = okModuleNS then begin Ok := False; Exit(True); end;
+  if ObjOf(O)^.OKind = okModuleNS then begin SetFailReason := sfReadOnly; Ok := False; Exit(True); end;
   { 10.4.5.5 a typed array's [[Set]] of a canonical numeric key: its own receiver stores (TypedArraySetElement,
     true); another receiver gets nothing for an invalid index (true), OrdinarySet for a valid one }
   if (ObjOf(O)^.OKind = okTypedArray) and (CanonicalNumericNonIndex(Key) or IndexFromString(Key, Idx)) then
   begin
-    if ViewImmutable(ObjOf(O)) then begin Ok := False; Exit(True); end;
+    if ViewImmutable(ObjOf(O)) then begin SetFailReason := sfReadOnly; Ok := False; Exit(True); end;
     if O = Receiver then
     begin
       Ok := True;
@@ -1130,6 +1130,7 @@ begin
     end;
   end;
   Ok := False;
+  SetFailReason := sfReadOnly;
   PushRoot(O); PushRoot(V); PushRoot(Receiver);
   Result := False;
   if not GetOwnPropertyV(O, Key, D, Found) then begin PopRoots(3); Exit; end;
@@ -1162,10 +1163,18 @@ begin
       ND.HasConfigurable := True; ND.Configurable := True;
     end;
     Result := DefineOwnPropertyV(RootAt(TempTop - 1), Key, ND, Ok);
+    { a new key the receiver refused: its extensibility is the reason (read through the root, which a collection
+      during the define kept current) }
+    if Result and not Ok and not FoundEx then
+    begin
+      R := RootAt(TempTop - 1);
+      while IsObject(R) and (ObjOf(R)^.OKind = okProxy) do R := ObjOf(R)^.Aux1;
+      if IsObject(R) and ((ObjOf(R)^.OFlags and 8) <> 0) then SetFailReason := sfNotExtensible;
+    end;
     PopRoots(3);
     Exit;
   end;
-  if not IsCallable(D.Set_) then begin PopRoots(3); Exit(True); end;
+  if not IsCallable(D.Set_) then begin SetFailReason := sfGetterOnly; PopRoots(3); Exit(True); end;
   { strict-types: the setter of a typed var's accessor on a global object takes only a value of the var's type,
     whatever the receiver (a proxy forwarding to the global object, an object inheriting from it) }
   if not GlobalTypeOK(ObjOf(RootAt(TempTop - 3)), Key, RootAt(TempTop - 2)) then begin PopRoots(3); Exit(False); end;
@@ -1193,7 +1202,7 @@ begin
   end;
   if not ProxyCallTrap(RootAt(Base), Trap, 3, KeyToValue(Key), RootAt(Base + 1), RootAt(Base + 2), R) then
   begin PopRoots(4); Exit; end;
-  if not ToBool(R) then begin PopRoots(4); Exit(True); end;
+  if not ToBool(R) then begin SetFailReason := sfProxyTrap; PopRoots(4); Exit(True); end;
   if not GetOwnPropertyV(RootAt(Base + 3), Key, D, Found) then begin PopRoots(4); Exit; end;
   if Found and not D.Configurable then
   begin
@@ -1470,6 +1479,7 @@ begin
     PushRoot(O); PushRoot(V);
     if not ProxyCallTrap(O, Trap, 1, V, VUndefined, VUndefined, R) then begin PopRoots(2); Exit(False); end;
     Ok := ToBool(R);
+    if not Ok then SetFailReason := sfProtoProxyTrap;
     { 10.5.2 steps 9-14 }
     if Ok then
     begin
@@ -1485,13 +1495,13 @@ begin
   end;
   Result := True;
   if ObjOf(O)^.Shape^.Proto = V then begin Ok := True; Exit; end;
-  if O = ObjectProto then Exit;
+  if O = ObjectProto then begin SetFailReason := sfProtoImmutable; Exit; end;
   if not IsExtensibleOM(O, Ext) then Exit(False);
-  if not Ext then Exit;
+  if not Ext then begin SetFailReason := sfProtoNotExtensible; Exit; end;
   P := V;
   while IsObject(P) do
   begin
-    if P = O then Exit;
+    if P = O then begin SetFailReason := sfProtoCycle; Exit; end;
     if ObjOf(P)^.OKind = okProxy then Break;
     P := ObjOf(P)^.Shape^.Proto;
   end;
@@ -1509,7 +1519,7 @@ begin
   Res := Args[1];
   if not IsObject(Res) then Exit(True);
   if not SetPrototypeOfV(Args[1], Args[2], Ok) then Exit(False);
-  if not Ok then Exit(ThrowSetProtoFailed(Args[1]));
+  if not Ok then Exit(ThrowSetProtoFailed);
   Res := Args[1];
   Result := True;
 end;
