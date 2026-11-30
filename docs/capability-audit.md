@@ -103,9 +103,11 @@ makes for resolved addresses and redirect hops are recorded with the request
 and delivered when its completion arrives, attributed to the `fetch()` call
 that started it. The HTTP worker never calls the sink.
 
-An engine does not wait for requests the script aborted: when `Execute`
-returns it discards them, and a worker that reports afterwards has no one to
-report to. So an abort records a `net.fetch` event of its own. Its subject is
+An engine does not wait for requests the script stopped waiting for: a
+request its signal aborted, one a failed or aborted run discards, and one a
+timed-out test drops. A worker that reports after the engine has ended has no
+one to report to. So each of these records a `net.fetch` event of its own when
+the engine lets go of the request, attributed to its `fetch()` call. Its subject is
 the request's host, as for every `net.fetch` event (never the URL's path or
 query), and its reason starts with `abandoned:` and says that hop decisions
 reported after the engine ends are not audited. Its decision is `allow`,

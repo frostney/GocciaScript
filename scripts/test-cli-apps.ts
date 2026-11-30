@@ -14369,6 +14369,77 @@ await section("Loader: local fetch smoke with --allow-net...", () => withFetchTe
   }
 }));
 
+// An aborted or discarded request records its own net.fetch event (docs/capability-audit.md): allow, the request's
+// host, and a reason starting "abandoned:", so the log never stops at its net.dispatch. A decision the worker reports
+// while the engine still runs follows it.
+function checkAbandonedAudit(label: string, events: any[]): void {
+  if (events.length < 3 ||
+      events[0].kind !== "net.fetch" || events[0].decision !== "allow" || events[0].subject !== "127.0.0.1" ||
+      events[1].kind !== "net.dispatch" ||
+      events[2].kind !== "net.fetch" || events[2].decision !== "allow" || events[2].subject !== "127.0.0.1" ||
+      typeof events[2].reason !== "string" || !events[2].reason.startsWith("abandoned:"))
+    throw new Error(`${label}: the log should go on from net.dispatch to an abandoned net.fetch: ${JSON.stringify(events)}`);
+  for (const event of events.slice(3))
+    if (event.kind !== "net.fetch" || event.subject !== "127.0.0.1" || String(event.reason).startsWith("abandoned:"))
+      throw new Error(`${label}: only the request's own decisions may follow its abandoned event: ${JSON.stringify(events)}`);
+}
+
+await section("Loader: an aborted fetch records an abandoned audit event...", () => withFetchTestServer(async (baseUrl) => {
+  const tmp = makeTmp();
+  const audit = join(tmp, "aborted-audit.jsonl");
+  try {
+    const { exitCode, json, stderr } = await runLoaderJsonAsync(
+      `const c = new AbortController();\n` +
+      `const p = fetch("${baseUrl}/sleep/300/aborted", { signal: c.signal });\n` +
+      `c.abort();\n` +
+      `let name = "";\ntry { await p; } catch (e) { name = e.name; }\nname;\n`,
+      ["--compat-asi", "--allow-net=127.0.0.1", `--audit-log=${audit}`],
+      { timeout: 10_000 },
+    );
+    if (exitCode !== 0 || json.files?.[0]?.result !== "AbortError")
+      throw new Error(`An aborted fetch should reject with AbortError, got ${exitCode} ${JSON.stringify(json.files?.[0]?.result)}: ${stderr}`);
+    checkAbandonedAudit("Aborted fetch", readCapabilityEvents(audit).events);
+  } finally {
+    clean(tmp);
+  }
+}));
+
+await section("Loader: a fetch a failed run discards records an abandoned audit event...", () => withFetchTestServer(async (baseUrl) => {
+  const tmp = makeTmp();
+  const audit = join(tmp, "discarded-audit.jsonl");
+  try {
+    const { exitCode, stderr } = await runLoaderJsonAsync(
+      `fetch("${baseUrl}/sleep/2000/discarded");\nthrow new Error("the run fails with the request in flight");\n`,
+      ["--compat-asi", "--allow-net=127.0.0.1", `--audit-log=${audit}`],
+      { timeout: 10_000 },
+    );
+    if (exitCode !== 1) throw new Error(`The failing run should exit 1, got ${exitCode}: ${stderr}`);
+    checkAbandonedAudit("Discarded fetch", readCapabilityEvents(audit).events);
+  } finally {
+    clean(tmp);
+  }
+}));
+
+await section("TestRunner: a fetch a timed-out test drops records an abandoned audit event...", () => withFetchTestServer(async (baseUrl) => {
+  const tmp = makeTmp();
+  const audit = join(tmp, "dropped-audit.jsonl");
+  try {
+    const file = join(tmp, "dropped.test.js");
+    writeFileSync(file, `test("waits past its timeout", async () => { await fetch("${baseUrl}/sleep/3000/dropped"); });\n`);
+    const proc = Bun.spawnSync(
+      [TESTRUNNER, file, "--no-progress", "--test-timeout=200", "--allow-net=127.0.0.1", `--audit-log=${audit}`],
+      { stdout: "pipe", stderr: "pipe", timeout: 30_000 },
+    );
+    const output = proc.stdout.toString() + proc.stderr.toString();
+    if (!output.includes("TIMEOUT") && !/timed out/i.test(output))
+      throw new Error(`The test should time out: ${output}`);
+    // the test runner's log has no capabilities.effective line, so its events are read as they are
+    checkAbandonedAudit("Dropped fetch", readJsonLines(audit).filter((event) => event.kind !== "capabilities.effective"));
+  } finally {
+    clean(tmp);
+  }
+}));
+
 await section("Loader: fetch re-checks the net capability on every redirect hop...", async () => {
   // The first hop names an allowed address; the redirect names a host the
   // capability does not allow, so the request is refused mid-flight.

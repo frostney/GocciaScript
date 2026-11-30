@@ -993,12 +993,39 @@ begin
   SetLength(Pendings, Length(Pendings) - 1);
 end;
 
+const
+  ABANDONED_REASON = 'abandoned: the script stopped waiting for the request; hop decisions reported after the ' +
+    'engine ends are not audited';
+
+{ the abort's own net.fetch event for entry I (docs/capability-audit.md): the request was allowed and dispatched, so
+  its decision is allow, and the `abandoned:` reason tells it apart from a destination check. Attributed to the
+  fetch() call; False when the sink could not record it (the run then ends) }
+function AuditAbandoned(const P: TPendingFetch): Boolean;
+var Host: string;
+begin
+  try
+    Host := HTTPURLAuditHost(P.URL);
+  except
+    on EHTTPError do Host := '<invalid URL>';
+  end;
+  SetAuditSite(P.Site, P.Line, P.Column);
+  try
+    Result := AuditDecision(akNetFetch, True, Host, ABANDONED_REASON);
+  finally
+    ClearAuditSite;
+  end;
+end;
+
 { the script stopped waiting for entry I: a waiting request is dropped before it starts, and a running one's answer
-  will be }
-procedure CancelRequest(I: Integer);
+  will be. A request the built-in client runs or would run records its abandoned event first; one a transport
+  answers makes no hop decisions the engine sees, so it records none. False when the event could not be recorded }
+function CancelRequest(I: Integer): Boolean;
 var Request: ^TPendingFetch; X: TFetchExchange; K: Integer;
 begin
+  Result := True;
   X := Pendings[I].Exchange;
+  if X = nil then
+    Result := AuditAbandoned(Pendings[I]);
   if X <> nil then
   begin
     { the transport sees IsCancelled, an answer it gives later is refused, and one it gave is taken off the list:
@@ -1047,7 +1074,7 @@ begin
   Result := True;
   I := PendingIndex(Trunc(NumOf(ArgOf(Args, Argc, 1))));
   if I < 0 then Exit;
-  CancelRequest(I);
+  Result := CancelRequest(I);
 end;
 
 function FetchMark: Integer;
@@ -1221,7 +1248,7 @@ begin
 end;
 
 function FetchPump(Block: Boolean; Until_: QWord): Boolean;
-var Taken: TList; I, K, Waits: Integer; W: TFetchWorker; X: TFetchExchange; P: TPendingFetch; Now_, Earliest: QWord;
+var Taken: TList; I, J, K, Waits: Integer; W: TFetchWorker; X: TFetchExchange; P: TPendingFetch; Now_, Earliest: QWord;
   Slice: Cardinal;
 begin
   Result := True;
@@ -1326,9 +1353,26 @@ begin
       K := PendingIndex(W.Id);
       if W.Cancelled or (K < 0) then
       begin
-        { a cancelled request's worker finished: its slot frees now }
-        if K >= 0 then RemovePending(K);
+        { a cancelled request's worker finished: the hop decisions it made follow the abandoned event its abort
+          recorded, attributed to the same fetch() call, and its slot frees now }
+        if K >= 0 then
+        begin
+          P := Pendings[K];
+          RemovePending(K);
+          for J := 0 to High(W.Hops) do
+          begin
+            SetAuditSite(P.Site, P.Line, P.Column);
+            try
+              if not AuditDecision(akNetFetch, W.Hops[J].Allowed, W.Hops[J].Host, W.Hops[J].Reason) then
+                Result := False;
+            finally
+              ClearAuditSite;
+            end;
+            if not Result then Break;
+          end;
+        end;
         W.Free;
+        if not Result then Break;
         Continue;
       end;
       P := Pendings[K];
