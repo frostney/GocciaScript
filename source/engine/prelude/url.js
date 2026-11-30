@@ -1,5 +1,5 @@
-// URL and URLSearchParams (WHATWG URL Standard) for the CLI host. The parser, serializers and
-// percent-encoders are Goccia.URL.Parser's, reached through Goccia.HostAPI's natives (n): urlParse(input, base)
+// URL and URLSearchParams (WHATWG URL Standard) for the CLI host. The parser, the path and origin serializers and
+// the percent-encoders are Goccia.URL.Parser's, reached through Goccia.HostAPI's natives (n): urlParse(input, base)
 // returns the URL record as an array, null for a failure, or -1 for an invalid base; urlSet(record, kind, value) runs a
 // setter's parse; urlOrigin, urlEncodeUserinfo, formParse (names and values interleaved) and formSerialize. Called
 // once per realm with the global object; installs URL and URLSearchParams.
@@ -16,6 +16,7 @@
   const uncurryThis = Function.prototype.bind.bind(Function.prototype.call);
   const toWellFormed = uncurryThis(String.prototype.toWellFormed);
   const StringPrototypeSlice = uncurryThis(String.prototype.slice), ArrayPrototypeJoin = uncurryThis(Array.prototype.join);
+  const StringPrototypeStartsWith = uncurryThis(String.prototype.startsWith);
   const WeakMapPrototypeGet = uncurryThis(WeakMap.prototype.get), WeakMapPrototypeSet = uncurryThis(WeakMap.prototype.set);
   const usv = v => toWellFormed(String(v));
   // a list append that defines the index (a setter on Array.prototype must not see it)
@@ -226,6 +227,7 @@
       if (o === null || typeof o !== 'object' || !(#r in o)) throw new TypeError(`URL ${what}: not a URL`);
       return o.#r;
     }
+    // The URL serializer, step for step as Goccia.URL.Parser's SerializeURL: a change to one belongs in the other.
     static #href(r) {
       let s = r[0] + ':';
       if (!r[4]) {
@@ -234,6 +236,9 @@
         s += r[3];
         if (r[5] !== -1) s += ':' + r[5];
       } else if (r[0] === 'file') s += '//';
+      // WHATWG URL Standard section 4.5, URL serializer: without a host, a path that starts with an empty segment is
+      // written after "/." so that it is not read back as an authority
+      else if (!r[7] && StringPrototypeStartsWith(r[6], '//')) s += '/.';
       s += r[6];
       if (!r[9]) s += '?' + r[8];
       if (!r[11]) s += '#' + r[10];
