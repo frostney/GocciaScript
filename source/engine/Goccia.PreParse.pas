@@ -298,7 +298,7 @@ type
     procedure ParseUsing(IsAwait: Boolean);
     { modules }
     procedure ParseImportDecl;
-    procedure ParseExportDecl;
+    procedure ParseExportDecl(Decorated: Boolean);
     procedure ParseWithClause;
     function ParseModuleExportName(out IsString: Boolean): PStr;
     procedure AddExport(A: PStr; Pos: Integer);
@@ -3139,7 +3139,7 @@ begin
         if Ctx <> scList then Unexpected;
         Start := S.TokStart;
         ParseDecorators;
-        if (S.Kind = tkExport) and (Scopes[ScopeTop - 1].Kind = skModule) then ParseExportDecl
+        if (S.Kind = tkExport) and (Scopes[ScopeTop - 1].Kind = skModule) then ParseExportDecl(True)
         else
         begin
           if S.Kind <> tkClass then Unexpected;
@@ -3158,7 +3158,7 @@ begin
         else ErrHere('Cannot use import statement outside a module');
       end;
     tkExport:
-      if (Ctx = scList) and (Scopes[ScopeTop - 1].Kind = skModule) then ParseExportDecl
+      if (Ctx = scList) and (Scopes[ScopeTop - 1].Kind = skModule) then ParseExportDecl(False)
       else if FGoal = pgModule then ErrHere('An export declaration may only appear at the top level of a module')
       else ErrHere('Unexpected token ''export''');
     tkIdent:
@@ -3371,12 +3371,28 @@ begin
   Semi;
 end;
 
-procedure TPreParser.ParseExportDecl;
+{ Decorated: decorators came before `export`. proposal-decorators,
+  ExportDeclaration: they decorate the ClassDeclaration after `export` or
+  `export default`, which then has no decorators of its own. }
+procedure TPreParser.ParseExportDecl(Decorated: Boolean);
 var IsString: Boolean; A, L: PStr; Pos, D0, V0, I, Start, Count, Missing: Integer; HasInit, IsPattern: Boolean;
   M: TMark; LocalStart: Integer; LocalAtoms: array of PStr; LocalPos: array of Integer; LocalBad: array of Integer;
   N: Integer;
 begin
   S.Next(sgRegExp);
+  if Decorated then
+  begin
+    if S.Kind = tkDefault then
+    begin
+      M := Mark;
+      S.Next(sgRegExp);
+      if S.Kind = tkAt then ErrHere('Decorators cannot appear both before and after "export"');
+      if S.Kind <> tkClass then ErrHere('Decorators before "export default" can only be applied to a class declaration');
+      Reset(M);
+    end
+    else if S.Kind = tkAt then ErrHere('Decorators cannot appear both before and after "export"')
+    else if S.Kind <> tkClass then ErrHere('Decorators can only be applied to class declarations');
+  end;
   case S.Kind of
     tkStar:
       begin
