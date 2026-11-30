@@ -398,7 +398,9 @@ depth at each instruction, the prologue and direct eval descriptions. It refuses
 emits, and makes every suspension keep all its registers. What the code cannot show, a register holding the
 array, object, closure, private name or module cell table an instruction trusts it to hold, is checked at run
 time in code read from a file (`TFuncTemplate.Loaded`), an import's read also that its entry is a cell or holds
-none yet: `Execute` checks it, FastLoop and the baseline JIT hand
+none yet. A module's cell table is an object of its own kind (`okModCells`), so a file whose code copies it into a
+register JavaScript reads hands over only an empty object with no prototype, no properties and no path to a cell:
+`Execute` checks it, FastLoop and the baseline JIT hand
 those instructions to `Execute`, and the optimizing tier leaves such templates alone. An async function's
 promise register is checked each time the function resumes, and a function whose promise is gone is not resumed. A class field's definition
 (`opDefField`) is checked in every tier instead: FastLoop and the baseline JIT test that the receiver is an object

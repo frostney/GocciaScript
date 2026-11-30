@@ -9,6 +9,10 @@ holds the field's value, and runs the file with GocciaRunner. The value is an ob
 gets hot in the tier the case names, and then a number: the run must end in Execute's TypeError ("Invalid
 bytecode: ...") at that point, not a crash or a write through a number.
 
+Two cases tamper with a module's import reads (opModGet): one points a read at an array the module made, which
+must be refused as a cell table, and one turns every read into a copy (opMov) of the table register, which must
+hand JavaScript only an inert object, with no array, property or cell to reach (#2421).
+
 A last case drops the name of a Script's typed global var (strict-types) from the file: the verifier must refuse
 the file rather than declare a var with no name.
 
@@ -32,6 +36,7 @@ def opcode(name):
 
 OP_DEFFIELD = opcode('opDefField')
 OP_MODGET = opcode('opModGet')
+OP_MOV = opcode('opMov')
 
 # (case, switch point, program): the field x's value comes from g() or G, an object until the switch point
 CASES = []
@@ -151,6 +156,57 @@ def run_modget_case(tmp):
     return None
 
 
+LEAK_PROGRAM = '''import { f } from "./leak-lib.mjs";
+const tryIt = (fn) => { try { return fn(); } catch (e) { return e.constructor.name; } };
+const look = (g) => [Array.isArray(g), typeof g, String(Object.getPrototypeOf(g)), JSON.stringify(Reflect.ownKeys(g)),
+  typeof g[0], Object.isExtensible(g), tryIt(() => { new WeakMap().set(g[0], 1); return "weak key"; }),
+  tryIt(() => { g[0] = 5; return "wrote"; }), tryIt(() => { Object.defineProperty(g, "0", { value: 5 }); return "defined"; }),
+  JSON.stringify(g)].join(" ");
+const top = f;
+const inner = () => f;
+console.log("top", look(top));
+console.log("inner", look(inner()));
+'''
+LEAK_EXPECT = ['%s false object null [] undefined false TypeError TypeError TypeError {}' % w for w in ('top', 'inner')]
+
+
+def run_leak_case(tmp):
+    """every import read (opModGet A, B, C) turned into opMov A, B: the module's own read copies its %modcells
+    parameter, and a nested function's read the table it took from its upvalue. JavaScript then holds the cell table,
+    which must be an empty object of its own kind: no array, no own property, no cell to index (a WeakMap key), and
+    neither a write nor a definition can replace a cell."""
+    lib = os.path.join(tmp, 'leak-lib.mjs')
+    js = os.path.join(tmp, 'leak.mjs')
+    gbc = os.path.join(tmp, 'leak.gbc')
+    open(lib, 'w').write('export const f = 1;\n')
+    open(js, 'w').write(LEAK_PROGRAM)
+    p = subprocess.run([BUNDLER, js, '--output=' + gbc], capture_output=True, timeout=120)
+    if p.returncode != 0:
+        return 'compile failed: ' + p.stdout.decode('utf-8', 'replace')[-200:]
+    data = bytearray(open(gbc, 'rb').read())
+    hits = []
+    for off in range(len(data) - 8):
+        if data[off] != OP_MODGET:
+            continue
+        (ins,) = struct.unpack_from('<Q', data, off)
+        a, b, c = (ins >> 8) & 0xFFFF, (ins >> 24) & 0xFFFF, ins >> 40
+        if a < 32 and b < 32 and c < 8:
+            hits.append((off, a, b))
+    if len(hits) != 2:
+        return 'found %d opModGet instructions, expected the two reads of f (has the encoding changed?)' % len(hits)
+    for off, a, b in hits:
+        struct.pack_into('<Q', data, off, OP_MOV | (a << 8) | (b << 24))
+    open(gbc, 'wb').write(data)
+    p = subprocess.run(['bash', '-c', 'ulimit -v 4000000; exec "$@"', 'goccia', RUNNER, gbc],
+                       capture_output=True, timeout=120)
+    out = p.stdout.decode('utf-8', 'replace').splitlines()
+    lines = [l for l in out if not l.startswith('Running ') and 'Lex:' not in l]
+    if p.returncode != 0 or lines != LEAK_EXPECT:
+        return 'rc %d, got %r, expected %r' % (p.returncode, (lines + [p.stderr.decode('utf-8', 'replace')])[:3],
+                                               LEAK_EXPECT)
+    return None
+
+
 TYPED_NAME = 'qzxTypedGlobal'
 TYPED_FLAGS = ['--strict-types', '--compat-var']
 
@@ -194,6 +250,12 @@ with tempfile.TemporaryDirectory() as tmp:
         print('BAD import read from an array that is no cell table: %s' % why)
     else:
         print('OK import read from an array that is no cell table')
+    why = run_leak_case(tmp)
+    if why:
+        bad += 1
+        print('BAD a cell table copied into JavaScript: %s' % why)
+    else:
+        print('OK a cell table copied into JavaScript')
     why = run_typed_global_case(tmp)
     if why:
         bad += 1
