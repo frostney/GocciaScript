@@ -26,6 +26,9 @@ type
     procedure TestARunCommandChildDoesNotSeeAParentDescriptor;
     procedure TestOneByOneCloseReachesAboveALoweredLimit;
     {$ENDIF}
+    {$IFDEF DARWIN}
+    procedure TestAMacOSChildClosesWhatItListsWithoutTheSweep;
+    {$ENDIF}
   protected
     procedure BeforeEach; override;
     procedure AfterEach; override;
@@ -57,6 +60,30 @@ function TOneByOneChildProcess.CloseDescriptorsFrom(
 begin
   Result := False;
 end;
+
+{$IFDEF DARWIN}
+const
+  // The status a TListingOnlyChildProcess child exits with, instead of
+  // starting its program, when it would fall back to the one-by-one close.
+  SWEEP_EXIT_STATUS = 97;
+
+type
+  { Ends the child before exec when CloseDescriptorsFrom cannot close its
+    descriptors from the child's own list, so the parent sees which way they
+    were closed. }
+  TListingOnlyChildProcess = class(TChildProcess)
+  protected
+    function CloseDescriptorsFrom(const AFirst: LongInt): Boolean; override;
+  end;
+
+function TListingOnlyChildProcess.CloseDescriptorsFrom(
+  const AFirst: LongInt): Boolean;
+begin
+  Result := inherited CloseDescriptorsFrom(AFirst);
+  if not Result then
+    FpExit(SWEEP_EXIT_STATUS);
+end;
+{$ENDIF}
 
 function StartChild(const AExecutable: string;
   const AArguments: array of string; const AOptions: TProcessOptions;
@@ -145,6 +172,10 @@ begin
     TestARunCommandChildDoesNotSeeAParentDescriptor);
   Test('Without close_range, a child closes a descriptor above a lowered limit',
     TestOneByOneCloseReachesAboveALoweredLimit);
+  {$ENDIF}
+  {$IFDEF DARWIN}
+  Test('On macOS, a child closes the descriptors it lists, a high one included, without the one-by-one close',
+    TestAMacOSChildClosesWhatItListsWithoutTheSweep);
   {$ENDIF}
 end;
 
@@ -291,6 +322,51 @@ begin
     StopHolder(Holder);
     FpClose(HIGH_DESCRIPTOR);
     FpClose(Ends[0]);
+  end;
+end;
+{$ENDIF}
+
+{$IFDEF DARWIN}
+{ The one-by-one close tries every number below the descriptor limit, which
+  took seconds per child under the limit of 1,048,576 that Bun gives the
+  processes it starts. On macOS the child closes the descriptors it lists
+  itself as holding instead: here the write end of a pipe at a descriptor far
+  above the others, which the child must close for the reader to see end of
+  file while the child still runs. TListingOnlyChildProcess ends the child
+  with SWEEP_EXIT_STATUS if the list cannot be used. }
+procedure TChildProcessTests.TestAMacOSChildClosesWhatItListsWithoutTheSweep;
+const
+  HIGH_DESCRIPTOR = 5000;
+var
+  Ends: TFilDes;
+  Saved, Raised: TRLimit;
+  Holder: TChildProcess;
+begin
+  Holder := nil;
+  Expect<Integer>(FpGetRLimit(RLIMIT_NOFILE, @Saved)).ToBe(0);
+  Raised := Saved;
+  if QWord(Raised.rlim_cur) <= HIGH_DESCRIPTOR then
+    Raised.rlim_cur := HIGH_DESCRIPTOR + 1;
+  Expect<Integer>(FpSetRLimit(RLIMIT_NOFILE, @Raised)).ToBe(0);
+  try
+    Expect<Integer>(FpPipe(Ends)).ToBe(0);
+    Expect<Integer>(FpDup2(Ends[1], HIGH_DESCRIPTOR)).ToBe(HIGH_DESCRIPTOR);
+    FpClose(Ends[1]);
+    try
+      Holder := StartHolder(TListingOnlyChildProcess);
+      FpClose(HIGH_DESCRIPTOR);
+      Expect<Boolean>(ReachesEndOfFile(Ends[0], DEADLINE_MS)).ToBe(True);
+      Expect<Boolean>(Holder.Running).ToBe(True);
+      Holder.CloseInput;
+      Expect<Boolean>(ExitsWithin(Holder, DEADLINE_MS)).ToBe(True);
+      Expect<Integer>(Holder.ExitStatus).ToBe(0);
+    finally
+      StopHolder(Holder);
+      FpClose(HIGH_DESCRIPTOR);
+      FpClose(Ends[0]);
+    end;
+  finally
+    FpSetRLimit(RLIMIT_NOFILE, @Saved);
   end;
 end;
 {$ENDIF}

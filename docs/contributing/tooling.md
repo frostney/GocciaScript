@@ -387,12 +387,18 @@ end was open has exited.
 Start processes with `TChildProcess` from `source/shared/ChildProcess.pas`.
 It closes every descriptor above standard error in the child, just before
 exec. On Linux 5.9 and later on x86-64, i386 and AArch64 it does so with one
-`close_range(2)` call. Elsewhere it closes them one by one, up to the higher
-of the descriptor limit (at least 65,536 when unlimited) and the parent's
-highest open descriptor, which it lists from `/proc/self/fd` or `/dev/fd`
-before the fork. Linux's and macOS's lists are complete; FreeBSD's `/dev/fd`
-names only descriptors 0 to 2 unless `fdescfs` is mounted, so there a
-descriptor opened above the limit before the limit was lowered can stay open.
+`close_range(2)` call. On macOS the child lists the descriptors it holds
+(`proc_pidinfo` with `PROC_PIDLISTFDS`, into a buffer sized before the fork)
+and closes those. Trying every number instead is slow there: Bun raises the
+soft descriptor limit of the processes it starts to 1,048,576, and closing up
+to it took about half a second per child on an idle macOS runner and over two
+seconds under load (#2444). Elsewhere, and on macOS when the list may be
+incomplete, it closes them one by one, up to the higher of the descriptor
+limit (at least 65,536 when unlimited) and the parent's highest open
+descriptor, which it lists from `/proc/self/fd` or `/dev/fd` before the fork.
+Linux's and macOS's lists are complete; FreeBSD's `/dev/fd` names only
+descriptors 0 to 2 unless `fdescfs` is mounted, so there a descriptor opened
+above the limit before the limit was lowered can stay open.
 Listing the unit in a program's uses also makes `RunCommand` and its
 variants create a `TChildProcess`. The child still holds the parent's
 descriptors between the fork and that close, so a parent that reopens a file
