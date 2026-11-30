@@ -506,7 +506,7 @@ Regeneration uses Node.js to execute the upstream reference tests, verifies and 
 
 **web-platform-tests URL cases**
 
-Three suites in `tests/built-ins/URL/` are generated from web-platform-tests' `url/resources/` data at the revision in `tests/compliance/wpt-url.pin`, and run with the rest of the JavaScript suite. Each checks every case of its data files as WPT's own drivers do. A test is one case under one driver check and is named by the case's input, so a case that a second check also covers, such as a parsing case with an origin, has a test for each. Each file's header says how many cases it holds:
+Three suites in `tests/built-ins/URL/` are generated from web-platform-tests' `url/resources/` data at the revision in `tests/compliance/wpt-url.pin`, and run with the rest of the JavaScript suite. Each checks the cases of its data files as WPT's own drivers do. A test is one case under one driver check and is named by the case's input (for a setter case, its URL, attribute and new value), so a case that a second check also covers, such as a parsing case with an origin, has a test for each. Each file's header says how many cases it holds:
 
 | Suite | WPT data | Checked as |
 |---|---|---|
