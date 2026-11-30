@@ -60,6 +60,10 @@ const
   okBoolean = 6; okNumber = 7; okStringObj = 8;  { Aux1 = primitive }
   okArguments = 9;
   okModuleNS = 24;       { a module namespace (10.4.6): Aux1 = [key, cell, ...] sorted by key; Goccia.Modules }
+  { a module's cell table (Goccia.Modules; opModGet's and opMakeModCell's): Aux1 = a value array of its slots, each a
+    cell or no cell yet. Only those instructions and the module loader read or write them; to JavaScript, which code
+    from a bytecode file can hand one to, it is an empty object with a null prototype that cannot be extended }
+  okModCells = 30;
   okSymbolObj = 23;      { a Symbol wrapper (ToObject of a symbol): Aux1 = the symbol }
   okArgumentsOrd = 22;   { an arguments object turned ordinary: length and indices are shape properties. A mapped
                            one's Aux1 is its parameter map (a value array of the parameters' upvalue cells, a
@@ -503,6 +507,10 @@ function NewObject(Shape: PShape; InlineCap: Integer; OKind: Byte): PObj;
 function NewPlainObject(Proto: TValue; InlineCap: Integer): PObj;
 function NewValueArray(Cap: Integer): PValueArray;
 function NewArray(Len: Integer; Cap: Integer): PObj;
+{ a module's cell table (okModCells) of N slots, each with no cell yet }
+function NewModCells(N: Integer): PObj;
+{ its slots }
+function ModCellsOf(O: PObj): PValueArray; inline;
 function NewUpval: PUpval;
 function NewAccessor(Getter, Setter: TValue): PAccessor;
 function KindFlags(O: PObj): Byte; inline;
@@ -3001,6 +3009,24 @@ begin
   for I := 0 to Len - 1 do E^.Data[I] := VHole;
   Result^.Elements := E;
   WriteBarrier(@Result^.Hdr, MkPtr(E));
+end;
+
+function NewModCells(N: Integer): PObj;
+var E: PValueArray;
+begin
+  E := NewValueArray(N);
+  E^.Len := N;
+  PushRoot(MkPtr(E));
+  Result := NewObject(RootShapeFor(VNull), 0, okModCells);
+  Result^.OFlags := 8;   { not extensible }
+  Result^.Aux1 := RootAt(TempTop - 1);
+  PopRoots(1);
+  WriteBarrier(@Result^.Hdr, Result^.Aux1);
+end;
+
+function ModCellsOf(O: PObj): PValueArray;
+begin
+  Result := PValueArray(PtrOf(O^.Aux1));
 end;
 
 function NewUpval: PUpval;

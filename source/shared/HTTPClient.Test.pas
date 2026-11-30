@@ -13,6 +13,7 @@ uses
   HTTPTypes,
   NetworkAddress,
   NetworkCancellation,
+  ProcessEncoding,
   TestingPascalLibrary,
   TimingUtils,
   TransportSecurity;
@@ -22,6 +23,7 @@ type
   public
     procedure SetupTests; override;
     procedure TestCanonicalAuthorityParsing;
+    procedure TestNonASCIIHostKeepsItsWholeAuthority;
     procedure TestAuditAuthorityOmitsUserInfo;
     procedure TestConnectionDeadlineBoundsBlockingWork;
     {$IFDEF UNIX}
@@ -63,6 +65,9 @@ type
     procedure TestHostRefusals;
     procedure TestResolvesRedirectLocation;
     {$IFDEF UNIX}
+    procedure TestHeaderValuesAreSentOneBytePerCodeUnit;
+    procedure TestHeaderValueAboveU00FFIsRefused;
+    procedure TestHeaderNameAboveU00FFIsRefused;
     procedure TestSameOriginRedirectKeepsCredentials;
     procedure TestCrossOriginRedirectDropsCredentials;
     procedure TestReturnToOriginDoesNotRestoreCredentials;
@@ -998,6 +1003,7 @@ end;
 procedure THTTPClientTests.SetupTests;
 begin
   Test('Canonical authority parsing', TestCanonicalAuthorityParsing);
+  Test('A non-ASCII host keeps its whole authority', TestNonASCIIHostKeepsItsWholeAuthority);
   Test('Audit authority omits userinfo', TestAuditAuthorityOmitsUserInfo);
   Test('Connection deadline bounds blocking work',
     TestConnectionDeadlineBoundsBlockingWork);
@@ -1056,6 +1062,12 @@ begin
   Test('Resolves a redirect Location against the response URL',
     TestResolvesRedirectLocation);
   {$IFDEF UNIX}
+  Test('Header values are sent one byte per code unit',
+    TestHeaderValuesAreSentOneBytePerCodeUnit);
+  Test('A header value above U+00FF is refused before any of the request is sent',
+    TestHeaderValueAboveU00FFIsRefused);
+  Test('A header name above U+00FF is refused before any of the request is sent',
+    TestHeaderNameAboveU00FFIsRefused);
   Test('Same-origin redirects retain request credentials',
     TestSameOriginRedirectKeepsCredentials);
   Test('Cross-origin redirects drop request credentials',
@@ -1135,6 +1147,22 @@ begin
     'http://API.Example.COM:8080/path?q=1')).ToBe('api.example.com');
   Expect<string>(HTTPURLHost(
     'https://[2001:db8::1]/resource')).ToBe('2001:db8::1');
+end;
+
+{ under the applications' string manager (ProcessEncoding, which this program uses) a character outside the code
+  page converts to '?' in an `in` test, so a non-ASCII host once ended at its first non-ASCII character }
+procedure THTTPClientTests.TestNonASCIIHostKeepsItsWholeAuthority;
+var
+  Parsed: THTTPParsedURL;
+begin
+  Parsed := ParseHTTPURL('http://ex' + #$00E4 + 'mple.test/a?b#c');
+  Expect<string>(Parsed.Host).ToBe('ex' + #$00E4 + 'mple.test');
+  Expect<string>(Parsed.Path).ToBe('/a?b');
+  Expect<string>(ParseHTTPURL('http://ex' + #$0100 + 'mple.test/').Host).ToBe('ex' + #$0100 + 'mple.test');
+  Expect<string>(ParseHTTPURL('http://' + #$65E5 + #$672C + '.test:8080/').Host).ToBe(#$65E5 + #$672C + '.test');
+  Expect<Integer>(ParseHTTPURL('http://' + #$65E5 + #$672C + '.test:8080/').Port).ToBe(8080);
+  // the userinfo ends at the authority's last '@', counted in the string's own code units
+  Expect<string>(HTTPURLAuditHost('http://us' + #$00E4 + 'er:p' + #$00E4 + 'ss@Blocked.Test/x')).ToBe('blocked.test');
 end;
 
 procedure THTTPClientTests.TestAuditAuthorityOmitsUserInfo;
@@ -2049,6 +2077,13 @@ begin
 end;
 
 procedure THTTPClientTests.TestNormalizesRequestURL;
+const
+  TWICE_INPUTS: array[0..7] of string = ('http://a%2541/x',
+    'http://EX%2541MPLE.test/', 'http://a%252e/', 'http://xn--a%2525/',
+    'http://ex%41mple.test/', 'http://0x7f.1/a', 'http://[0:0::1]/',
+    'HTTP://Example.COM/a/./b');
+var
+  I: Integer;
 begin
   Expect<string>(NormalizeHTTPRequestURL('HTTP://Example.COM/a/./b/../c?x=1#f'))
     .ToBe('http://example.com/a/c?x=1');
@@ -2070,6 +2105,31 @@ begin
   // U+012F has the low byte of '/', and is still part of the host.
   Expect<string>(NormalizeHTTPRequestURL('http://h' + WideChar($012F) +
     'x/a/./b')).ToBe('http://h' + WideChar($012F) + 'x/a/./b');
+  // An IPv4 or IPv6 host is serialized as the URL Standard serializes it.
+  Expect<string>(NormalizeHTTPRequestURL('http://0x7f.1/a'))
+    .ToBe('http://127.0.0.1/a');
+  Expect<string>(NormalizeHTTPRequestURL('http://[0:0::1]:8080/a'))
+    .ToBe('http://[::1]:8080/a');
+  // A host the parser refuses, such as one that percent-decodes to a
+  // forbidden domain code point, stays as given.
+  Expect<string>(NormalizeHTTPRequestURL('http://a%2541/x'))
+    .ToBe('http://a%2541/x');
+  Expect<string>(NormalizeHTTPRequestURL('http://EX%2541MPLE.test/'))
+    .ToBe('http://EX%2541MPLE.test/');
+  Expect<string>(NormalizeHTTPRequestURL('http://a%252e/'))
+    .ToBe('http://a%252e/');
+  Expect<string>(NormalizeHTTPRequestURL('http://xn--a%2525/'))
+    .ToBe('http://xn--a%2525/');
+  // So normalizing a second time changes nothing.
+  for I := Low(TWICE_INPUTS) to High(TWICE_INPUTS) do
+    Expect<string>(NormalizeHTTPRequestURL(NormalizeHTTPRequestURL(
+      TWICE_INPUTS[I]))).ToBe(NormalizeHTTPRequestURL(TWICE_INPUTS[I]));
+  Expect<string>(NormalizeHTTPRequestURL('http://ex%41mple.test/'))
+    .ToBe('http://example.test/');
+  // A percent-encoded non-ASCII host is decoded, not given its IDNA form, so
+  // the client judges the name as written too.
+  Expect<string>(NormalizeHTTPRequestURL('http://caf%C3%A9/a/./b'))
+    .ToBe('http://caf' + WideChar($00E9) + '/a/b');
 end;
 
 procedure THTTPClientTests.TestHostRefusals;
@@ -2109,6 +2169,11 @@ begin
   // A header value's bytes: UTF-8 for e-acute.
   Expect<string>(ResolveHTTPRedirectURL(BASE, 'caf' + Chr($C3) + Chr($A9)))
     .ToBe('http://h:81/dir/caf%C3%A9');
+  // A non-ASCII host keeps its name, not its IDNA form, for the client's own
+  // checks.
+  Expect<string>(ResolveHTTPRedirectURL(BASE,
+    'http://caf' + Chr($C3) + Chr($A9) + '/x'))
+    .ToBe('http://caf' + WideChar($00E9) + '/x');
   Raised := False;
   try
     ResolveHTTPRedirectURL(BASE, 'http://');
@@ -2163,6 +2228,90 @@ begin
         RequestHead) > 0).ToBe(True);
       Expect<Boolean>(Pos('X-Trace: keep-me', RequestHead) > 0).ToBe(True);
     end;
+  finally
+    Server.Free;
+  end;
+end;
+
+{ a ByteString's code units U+0080 to U+00FF are the bytes $80 to $FF on the wire, not their UTF-8 encoding }
+procedure THTTPClientTests.TestHeaderValuesAreSentOneBytePerCodeUnit;
+var
+  Headers: THTTPHeaders;
+  Response: THTTPResponse;
+  Server: TCannedResponseServer;
+  RequestHead: RawByteString;
+begin
+  SetLength(Headers, 2);
+  Headers[0].Name := 'X-B';
+  Headers[0].Value := 'caf' + #$00E9 + ' ' + #$00FF;
+  Headers[1].Name := 'X-Ascii';
+  Headers[1].Value := 'plain';
+  Server := TCannedResponseServer.Create([
+    'HTTP/1.1 200 OK'#13#10'Content-Length: 0'#13#10 +
+      'Connection: close'#13#10#13#10]);
+  try
+    Response := HTTPGet(Format('http://127.0.0.1:%d/', [Server.Port]),
+      Headers, nil, 5000);
+    Server.WaitFor;
+    Expect<Integer>(Response.StatusCode).ToBe(200);
+    RequestHead := Server.RequestHead(1);
+    Expect<Boolean>(Pos(RawByteString('X-B: caf'#$E9' '#$FF#13#10), RequestHead) > 0).ToBe(True);
+    Expect<Boolean>(Pos(RawByteString(#$C3#$A9), RequestHead) > 0).ToBe(False);
+    Expect<Boolean>(Pos(RawByteString('X-Ascii: plain'#13#10), RequestHead) > 0).ToBe(True);
+  finally
+    Server.Free;
+  end;
+end;
+
+procedure THTTPClientTests.TestHeaderValueAboveU00FFIsRefused;
+var
+  Headers: THTTPHeaders;
+  Message: string;
+  Server: TCannedResponseServer;
+begin
+  SetLength(Headers, 1);
+  Headers[0].Name := 'X-B';
+  Headers[0].Value := #$0100;
+  Message := '';
+  Server := TCannedResponseServer.Create(['']);
+  try
+    try
+      HTTPGet(Format('http://127.0.0.1:%d/', [Server.Port]), Headers, nil, 5000);
+    except
+      on E: EHTTPError do
+        Message := E.Message;
+    end;
+    Server.WaitFor;
+    Expect<string>(Message).ToBe('Invalid HTTP header value');
+    // refused while the request is written: not a byte of it reaches the server
+    Expect<Integer>(Length(Server.RequestHead(1))).ToBe(0);
+  finally
+    Server.Free;
+  end;
+end;
+
+{ a name the client writes byte for byte, so a code unit above U+00FF would otherwise lose its high byte }
+procedure THTTPClientTests.TestHeaderNameAboveU00FFIsRefused;
+var
+  Headers: THTTPHeaders;
+  Message: string;
+  Server: TCannedResponseServer;
+begin
+  SetLength(Headers, 1);
+  Headers[0].Name := 'X-' + #$0100;
+  Headers[0].Value := 'v';
+  Message := '';
+  Server := TCannedResponseServer.Create(['']);
+  try
+    try
+      HTTPGet(Format('http://127.0.0.1:%d/', [Server.Port]), Headers, nil, 5000);
+    except
+      on E: EHTTPError do
+        Message := E.Message;
+    end;
+    Server.WaitFor;
+    Expect<string>(Message).ToBe('Invalid HTTP header name');
+    Expect<Integer>(Length(Server.RequestHead(1))).ToBe(0);
   finally
     Server.Free;
   end;

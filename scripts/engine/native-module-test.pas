@@ -92,6 +92,117 @@ begin
   if not ACondition then raise Exception.Create(AMessage);
 end;
 
+var
+  { the engine a native function enters again (CheckNestedEntry) and what each of its nested entries returned }
+  NestedEngine: TGocciaEngine;
+  NestedRun, NestedArtifact: TGocciaRunResult;
+  NestedTestsOk, NestedBenchOk: Boolean;
+  NestedTestsErr, NestedBenchErr: UnicodeString;
+  NestedCalls: Integer;
+
+{ a host native that starts each entry again while the engine runs one: every one is refused, and the native
+  returns normally }
+function Reenter(AArgs: PValue; AArgc: Integer; var AResult: TValue): Boolean;
+var
+  Json: UnicodeString;
+  Aborted: TGocciaAbort;
+  Entries: TGocciaBenchEntries;
+  Total: Integer;
+  Duration: Int64;
+begin
+  Inc(NestedCalls);
+  NestedRun := NestedEngine.Run('/inner.js', '1 + 1');
+  NestedArtifact := NestedEngine.RunArtifact('/inner.gbc', 'not bytecode');
+  NestedTestsOk := NestedEngine.RunTests(Json, NestedTestsErr, Aborted);
+  NestedBenchOk := NestedEngine.RunBenchmarks(False, Entries, Total, Duration, NestedBenchErr, Aborted);
+  AResult := MkInt(7);
+  Result := True;
+end;
+
+function NestedExports(var AExports: TValue): Boolean;
+var
+  Base: Integer;
+begin
+  Base := TempTop;
+  PushRoot(MkPtr(NewArray(0, 2)));
+  try
+    PushRoot(StrFromUnicode('reenter'));
+    PushRoot(NewNativeFunction(@Reenter, 'reenter', 0));
+    ArrayPush(ObjOf(RootAt(Base)), RootAt(Base + 1));
+    ArrayPush(ObjOf(RootAt(Base)), RootAt(Base + 2));
+    AExports := RootAt(Base);
+  finally
+    PopRoots(TempTop - Base);
+  end;
+  Result := True;
+end;
+
+type
+  TNestedFactory = class
+    function CreateExports(var AExports: TValue): Boolean;
+  end;
+
+function TNestedFactory.CreateExports(var AExports: TValue): Boolean;
+begin
+  Result := NestedExports(AExports);
+end;
+
+procedure CheckNestedRefusals(const ALabel: UnicodeString);
+const
+  REFUSED = ' cannot be called while the engine runs an entry';
+begin
+  Check((not NestedRun.Ok) and (NestedRun.ErrorMessage = 'Run' + REFUSED),
+    ALabel + ': a nested Run was not refused: ' + NestedRun.ErrorMessage);
+  Check((not NestedArtifact.Ok) and (NestedArtifact.ErrorMessage = 'RunArtifact' + REFUSED),
+    ALabel + ': a nested RunArtifact was not refused: ' + NestedArtifact.ErrorMessage);
+  Check((not NestedTestsOk) and (NestedTestsErr = 'RunTests' + REFUSED),
+    ALabel + ': a nested RunTests was not refused: ' + NestedTestsErr);
+  Check((not NestedBenchOk) and (NestedBenchErr = 'RunBenchmarks' + REFUSED),
+    ALabel + ': a nested RunBenchmarks was not refused: ' + NestedBenchErr);
+end;
+
+{ a host native function that calls Run, RunArtifact, RunTests or RunBenchmarks on the engine running it gets a
+  failed result instead of a second entry on the first one's frames; the outer entry (a source or a bytecode one)
+  finishes and the engine runs again after }
+procedure CheckNestedEntry;
+const
+  OUTER = 'import { reenter } from "host:reenter"; const a = [1, 2, 3]; const v = reenter(); ' +
+    'a.map(x => x * v).join(",");';
+var
+  Factory: TNestedFactory;
+  ErrorText: UnicodeString;
+  RunResult: TGocciaRunResult;
+  Bytes: TBytes;
+  Artifact: RawByteString;
+begin
+  Factory := TNestedFactory.Create;
+  NestedEngine := TGocciaEngine.Create;
+  try
+    NestedEngine.ResultForm := grfString;
+    NestedEngine.SourceKind := gskModule;
+    Check(NestedEngine.DefineNativeModule('host:reenter', Factory.CreateExports, ErrorText), ErrorText);
+    RunResult := NestedEngine.Run('/outer.mjs', OUTER);
+    Check(RunResult.Ok and (RunResult.ResultText = '7,14,21') and (NestedCalls = 1),
+      'the outer run did not finish after its nested entries: ' + RunResult.ResultText + RunResult.ErrorMessage);
+    CheckNestedRefusals('source entry');
+    Check(NestedEngine.CompileArtifact('/outer-artifact.mjs', OUTER, Bytes, RunResult),
+      'could not compile: ' + RunResult.ErrorMessage);
+    SetString(Artifact, PAnsiChar(@Bytes[0]), Length(Bytes));
+    RunResult := NestedEngine.RunArtifact('/outer-artifact.gbc', Artifact);
+    Check(RunResult.Ok and (RunResult.ResultText = '7,14,21') and (NestedCalls = 2),
+      'the outer bytecode entry did not finish after its nested entries: ' + RunResult.ResultText +
+      RunResult.ErrorMessage);
+    CheckNestedRefusals('bytecode entry');
+    RunResult := NestedEngine.Run('/after.mjs', '"after:" + (2 * 3);');
+    Check(RunResult.Ok and (RunResult.ResultText = 'after:6'),
+      'the engine did not run again after a refused nested entry: ' + RunResult.ResultText + RunResult.ErrorMessage);
+  finally
+    NestedEngine.Free;
+    NestedEngine := nil;
+    Factory.Free;
+  end;
+end;
+
 procedure CheckRecursiveFactory;
 var
   Engine: TGocciaEngine;
@@ -280,6 +391,7 @@ begin
   {$IFDEF UNIX}CheckBareFileIdentity;{$ENDIF}
   CheckOptionalHostConflicts;
   CheckRecursiveFactory;
+  CheckNestedEntry;
   CheckRegistration(False);
   CheckRegistration(True);
   WriteLn('Native module factories: passed');

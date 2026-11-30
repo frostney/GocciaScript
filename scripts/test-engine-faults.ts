@@ -130,6 +130,22 @@ function runWithFullStderr(command: string[], env: Record<string, string> = {}, 
   ].join("\n"), ...command], { env });
 }
 
+/** Runs `command` (POSIX only) with stdout a pipe nobody reads, so a write past its capacity blocks, and stderr
+ * captured; prints the stderr text and `status=<code>`, or `status=hung` when the process outlives 30 seconds. */
+function runWithUnreadStdout(command: string[], env: Record<string, string> = {}): Run {
+  return run(["python3", "-I", "-c", [
+    "import os, subprocess, sys",
+    "r, w = os.pipe()",
+    "p = subprocess.Popen(sys.argv[1:], stdout=w, stderr=subprocess.PIPE)",
+    "try:",
+    "    _, err = p.communicate(timeout=30)",
+    "    sys.stdout.write(err.decode('utf-8', 'replace'))",
+    "    print('status=%d' % p.returncode)",
+    "except subprocess.TimeoutExpired:",
+    "    p.kill(); p.wait(); print('status=hung')",
+  ].join("\n"), ...command], { env });
+}
+
 /** Runs `command` (POSIX only) with stderr a pipe whose reader has gone, so the fault's report fails to write;
  * prints `status=<code>`. */
 function runWithClosedStderr(command: string[], env: Record<string, string> = {}): Run {
@@ -247,6 +263,28 @@ await section("GocciaRunner: no JSON report, in sandbox mode too, and across par
     writeFileSync(join(tmp, "tree", "main.js"), "__gocciaInjectFault('access-violation');\n");
     r = run([F.runner, "--copy", `${join(tmp, "tree")}=/`, "--entry=/main.js"]);
     expectFault(r, "EAccessViolation", "main.js");
+  } finally {
+    clean(tmp);
+  }
+});
+
+// Each standard stream has a lock of its own (ConsoleStreams), so a worker blocked writing a full stdout holds up
+// nobody's stderr (#2352).
+await section("GocciaRunner: a parallel worker blocked on a full stdout does not keep a fault's report off stderr", () => {
+  if (process.platform === "win32") return;
+  const tmp = makeTmp();
+  try {
+    const file = join(tmp, "sections.js");
+    writeFileSync(file, [
+      'console.log("x".repeat(1048576));',
+      "---",
+      "Array.from({ length: 300000 }, (_, i) => i).reduce((a, b) => a + b, 0);",
+      "__gocciaInjectFault('access-violation');",
+    ].join("\n") + "\n");
+    const r = runWithUnreadStdout([F.runner, "--multifile", "--jobs=2", file]);
+    const lines = r.stdout.split("\n").filter((line) => line.startsWith(PREFIX));
+    if (!r.stdout.includes(`status=${EXIT_ENGINE_FAULT}`) || lines.length !== 2 || lines[1] !== SECOND_LINE)
+      throw new Error(`expected exit 70 and both diagnostic lines on stderr, got ${describe(r)}`);
   } finally {
     clean(tmp);
   }
@@ -555,6 +593,65 @@ await section("GocciaScriptLoaderBare: a fault in the script, and at startup", (
 
 await section("GocciaTest262Runner: a fault in the coordinator, outside every case", () => {
   expectFault(run([F.test262Runner, "--help"], { env: STARTUP }), "EAccessViolation", "GocciaTest262Runner");
+});
+
+// Each run has a worker process of its own on every platform: forked on POSIX (--isolation=fork, its default) or
+// started again with --worker (--isolation=process, Windows' only one). A crash inside a run ends only its worker, is
+// graded the same way on each platform, and the runs after it go on in a coordinator the crash never touched. The
+// engine check ends its worker's process at once (exit 70), which a run on a thread of the coordinator would have
+// turned into the end of the whole run.
+await section("GocciaTest262Runner: a crash inside a run ends only that run's worker, graded as on POSIX", () => {
+  const tmp = makeTmp();
+  try {
+    const suite = join(tmp, "suite");
+    const tests = join(suite, "test", "built-ins", "Fault");
+    mkdirSync(join(suite, "harness"), { recursive: true });
+    mkdirSync(tests, { recursive: true });
+    writeFileSync(join(suite, "harness", "sta.js"), "");
+    writeFileSync(join(suite, "harness", "assert.js"), "");
+    // one run each, so the order of the runs is the order of the files
+    const body = (code: string) => `/*---\nflags: [noStrict]\n---*/\n${code}\n`;
+    writeFileSync(join(tests, "a-before.js"), body("1;"));
+    writeFileSync(join(tests, "b-access-violation.js"), body("__gocciaInjectFault('access-violation');"));
+    writeFileSync(join(tests, "c-engine-check.js"), body("__gocciaInjectFault('engine-check');"));
+    writeFileSync(join(tests, "d-hang.js"), body("for (;;) {}"));
+    writeFileSync(join(tests, "e-after.js"), body("1;"));
+    const expected: Record<string, [string, RegExp]> = {
+      "built-ins/Fault/a-before.js": ["PASS", /^$/],
+      "built-ins/Fault/b-access-violation.js": ["FAIL", /^crash EAccessViolation: /],
+      "built-ins/Fault/c-engine-check.js": ["WRAPPER_INFRA", /^Test262 worker exited with status 70$/],
+      "built-ins/Fault/d-hang.js": ["TIMEOUT", /^TIMEOUT after 2000ms$/],
+      "built-ins/Fault/e-after.js": ["PASS", /^$/],
+    };
+    const isolations = process.platform === "win32" ? [[]] : [[], ["--isolation=process"]];
+    const graded: string[] = [];
+    for (const isolation of isolations)
+      for (const jobs of ["--jobs=1", "--jobs=2"]) {
+        const out = join(tmp, "report.json");
+        const r = run([F.test262Runner, "--suite-dir", suite, jobs, "--timeout=2s", "--output", out, ...isolation]);
+        const what = `${[jobs, ...isolation].join(" ")}: ${describe(r)}`;
+        // the run's failures, not a stopped run: exit 1, its summary and its report, and no engine-fault diagnostic
+        expectNoFault(r, 1);
+        if (!r.stdout.includes("test262 conformance") || !existsSync(out))
+          throw new Error(`the run printed no summary or wrote no report after the crash, ${what}`);
+        const report = JSON.parse(readFileSync(out, "utf8"));
+        const results: { id: string; status: string; message: string }[] = report.results;
+        // every case graded exactly once: a duplicate must not stand in for a case the crash kept from running
+        const ids = results.map((result) => result.id).sort();
+        if (JSON.stringify(ids) !== JSON.stringify(Object.keys(expected).sort()))
+          throw new Error(`expected each of ${Object.keys(expected).join(", ")} graded once, got ${JSON.stringify(results)}, ${what}`);
+        for (const result of results) {
+          const [status, message] = expected[result.id] ?? ["(none)", /^$/];
+          if (result.status !== status || !message.test(result.message))
+            throw new Error(`${result.id} graded ${result.status} "${result.message}", expected ${status} ${message}, ${what}`);
+        }
+        graded.push(JSON.stringify(results.map(({ id, status, message }) => ({ id, status, message }))));
+      }
+    if (new Set(graded).size !== 1)
+      throw new Error(`the isolations or job counts graded the runs differently:\n${graded.join("\n")}`);
+  } finally {
+    clean(tmp);
+  }
 });
 
 if (failures > 0) {

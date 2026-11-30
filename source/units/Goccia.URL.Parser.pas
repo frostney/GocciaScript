@@ -34,9 +34,15 @@ type
   end;
 
 // WHATWG URL Standard §4.4 URL parsing
-function ParseURL(const AInput: string): TGocciaURLRecord; overload;
+// With AKeepNonASCIIDomain a special-scheme domain with a non-ASCII code
+// point skips UTS #46 and keeps that code point, its ASCII letters
+// lowercased: the HTTP client's own parse (HTTPClient), whose `net` checks and
+// non-ASCII host refusal judge the name as written.
+function ParseURL(const AInput: string;
+  const AKeepNonASCIIDomain: Boolean = False): TGocciaURLRecord; overload;
 function ParseURLWithBase(const AInput: string;
-  const ABase: TGocciaURLRecord): TGocciaURLRecord;
+  const ABase: TGocciaURLRecord;
+  const AKeepNonASCIIDomain: Boolean = False): TGocciaURLRecord;
 
 // WHATWG URL Standard §4.5 URL serializing
 function SerializeURL(const AURL: TGocciaURLRecord;
@@ -71,7 +77,9 @@ uses
 
   StringBuffer,
   TextEncoding,
-  TextSemantics;
+  TextSemantics,
+
+  Goccia.URL.IDNA;
 
 // ---------------------------------------------------------------------------
 // Character helpers
@@ -416,69 +424,447 @@ begin
     Result[2] := ':';
 end;
 
-// WHATWG §3.5 host parsing (simplified: no IDNA/Punycode, no IP address
-// canonicalisation; see docs/built-ins.md, URL)
-// Returns false if the host is invalid
-function ParseHost(const AInput: string; const AIsSpecial: Boolean;
-  out AHost: string): Boolean;
+// WHATWG URL Standard §3.1 hosts: a forbidden host code point, and a
+// forbidden domain code point, which adds the C0 controls, U+0025 (%) and
+// U+007F DELETE.
+function IsForbiddenHostCodePoint(const C: Char): Boolean;
+begin
+  Result := CharInSet(C, [#0, #9, #10, #13, ' ', '#', '/', ':', '<', '>', '?',
+    '@', '[', '\', ']', '^', '|']);
+end;
+
+function IsForbiddenDomainCodePoint(const C: Char): Boolean;
+begin
+  Result := IsForbiddenHostCodePoint(C) or (Ord(C) <= $1F) or (C = '%') or
+    (Ord(C) = $7F);
+end;
+
+const
+  // An IPv4 number past every limit the IPv4 parser checks (the largest is
+  // 2^32), so counting stops there instead of overflowing.
+  IPV4_NUMBER_SATURATED: QWord = QWord($100000000);
+
+type
+  TIPv6Address = array[0..7] of Word;
+
+// §3.5 IPv4 number parser. AValue saturates at IPV4_NUMBER_SATURATED, which
+// every limit the IPv4 parser applies already rejects.
+function ParseIPv4Number(const AInput: string; out AValue: QWord;
+  out AValidationError: Boolean): Boolean;
+var
+  S: string;
+  Radix, Digit, I: Integer;
+  C: Char;
+begin
+  AValue := 0;
+  AValidationError := False;
+  Result := False;
+  if AInput = '' then
+    Exit;
+  S := AInput;
+  Radix := 10;
+  if (Length(S) >= 2) and (S[1] = '0') and ((S[2] = 'x') or (S[2] = 'X')) then
+  begin
+    AValidationError := True;
+    Delete(S, 1, 2);
+    Radix := 16;
+  end
+  else if (Length(S) >= 2) and (S[1] = '0') then
+  begin
+    AValidationError := True;
+    Delete(S, 1, 1);
+    Radix := 8;
+  end;
+  if S = '' then
+    Exit(True);
+  for I := 1 to Length(S) do
+  begin
+    C := S[I];
+    if not IsASCIIHexDigit(C) then
+      Exit;
+    Digit := HexVal(C);
+    if Digit >= Radix then
+      Exit;
+    if AValue < IPV4_NUMBER_SATURATED then
+    begin
+      AValue := AValue * QWord(Radix) + QWord(Digit);
+      if AValue > IPV4_NUMBER_SATURATED then
+        AValue := IPV4_NUMBER_SATURATED;
+    end;
+  end;
+  Result := True;
+end;
+
+// Strictly splits AInput on '.', as the standard's "strictly split" does:
+// every '.' ends a part, so "a." gives "a" and "".
+function SplitOnDots(const AInput: string): TArray<string>;
+var
+  I, Start, Count: Integer;
+begin
+  SetLength(Result, 1);
+  Count := 0;
+  Start := 1;
+  for I := 1 to Length(AInput) do
+    if AInput[I] = '.' then
+    begin
+      Result[Count] := Copy(AInput, Start, I - Start);
+      Inc(Count);
+      SetLength(Result, Count + 1);
+      Start := I + 1;
+    end;
+  Result[Count] := Copy(AInput, Start, Length(AInput) - Start + 1);
+end;
+
+// §3.5 ends in a number checker
+function EndsInANumber(const AInput: string): Boolean;
+var
+  Parts: TArray<string>;
+  Last: string;
+  I: Integer;
+  AllDigits: Boolean;
+  Value: QWord;
+  NonDecimal: Boolean;
+begin
+  Parts := SplitOnDots(AInput);
+  if (Parts[High(Parts)] = '') and (Length(Parts) > 1) then
+    SetLength(Parts, Length(Parts) - 1);
+  Last := Parts[High(Parts)];
+  if Last <> '' then
+  begin
+    AllDigits := True;
+    for I := 1 to Length(Last) do
+      if not IsASCIIDigit(Last[I]) then
+      begin
+        AllDigits := False;
+        Break;
+      end;
+    if AllDigits then
+      Exit(True);
+  end;
+  Result := ParseIPv4Number(Last, Value, NonDecimal);
+end;
+
+// §3.5 IPv4 parser
+function ParseIPv4(const AInput: string; out AAddress: Cardinal): Boolean;
+var
+  Parts: TArray<string>;
+  Numbers: array[0..3] of QWord;
+  Count, I: Integer;
+  NonDecimal: Boolean;
+  IPv4, Limit: QWord;
+begin
+  AAddress := 0;
+  Result := False;
+  Parts := SplitOnDots(AInput);
+  if (Parts[High(Parts)] = '') and (Length(Parts) > 1) then
+    SetLength(Parts, Length(Parts) - 1);
+  Count := Length(Parts);
+  if Count > 4 then
+    Exit;
+  for I := 0 to Count - 1 do
+    if not ParseIPv4Number(Parts[I], Numbers[I], NonDecimal) then
+      Exit;
+  for I := 0 to Count - 2 do
+    if Numbers[I] > 255 then
+      Exit;
+  // The last number is below 256^(5 - count).
+  Limit := QWord(1) shl (8 * (5 - Count));
+  if Numbers[Count - 1] >= Limit then
+    Exit;
+  IPv4 := Numbers[Count - 1];
+  for I := 0 to Count - 2 do
+    IPv4 := IPv4 + Numbers[I] * (QWord(1) shl (8 * (3 - I)));
+  AAddress := Cardinal(IPv4);
+  Result := True;
+end;
+
+// §3.6 IPv4 serializer
+function SerializeIPv4(const AAddress: Cardinal): string;
+begin
+  Result := IntToStr((AAddress shr 24) and $FF) + '.' +
+    IntToStr((AAddress shr 16) and $FF) + '.' +
+    IntToStr((AAddress shr 8) and $FF) + '.' +
+    IntToStr(AAddress and $FF);
+end;
+
+// §3.5 IPv6 parser, on the input without its brackets
+function ParseIPv6(const AInput: string; out AAddress: TIPv6Address): Boolean;
+var
+  PieceIndex, Compress, Pointer, Len, Value, PieceLength, NumbersSeen,
+    IPv4Piece, Swaps, Temp: Integer;
+
+  function C: Char;
+  begin
+    if Pointer <= Len then
+      Result := AInput[Pointer]
+    else
+      Result := #0;
+  end;
+
+  function AtEOF: Boolean;
+  begin
+    Result := Pointer > Len;
+  end;
+
+var
+  Digit: Integer;
+begin
+  Result := False;
+  FillChar(AAddress, SizeOf(AAddress), 0);
+  PieceIndex := 0;
+  Compress := -1;
+  Pointer := 1;
+  Len := Length(AInput);
+
+  if not AtEOF and (C = ':') then
+  begin
+    if (Pointer + 1 > Len) or (AInput[Pointer + 1] <> ':') then
+      Exit;
+    Inc(Pointer, 2);
+    Inc(PieceIndex);
+    Compress := PieceIndex;
+  end;
+
+  while not AtEOF do
+  begin
+    if PieceIndex = 8 then
+      Exit;
+    if C = ':' then
+    begin
+      if Compress <> -1 then
+        Exit;
+      Inc(Pointer);
+      Inc(PieceIndex);
+      Compress := PieceIndex;
+      Continue;
+    end;
+    Value := 0;
+    PieceLength := 0;
+    while (PieceLength < 4) and not AtEOF and IsASCIIHexDigit(C) do
+    begin
+      Value := Value * $10 + HexVal(C);
+      Inc(Pointer);
+      Inc(PieceLength);
+    end;
+    if not AtEOF and (C = '.') then
+    begin
+      if PieceLength = 0 then
+        Exit;
+      Dec(Pointer, PieceLength);
+      if PieceIndex > 6 then
+        Exit;
+      NumbersSeen := 0;
+      while not AtEOF do
+      begin
+        IPv4Piece := -1;
+        if NumbersSeen > 0 then
+        begin
+          if (C = '.') and (NumbersSeen < 4) then
+            Inc(Pointer)
+          else
+            Exit;
+        end;
+        if AtEOF or not IsASCIIDigit(C) then
+          Exit;
+        while not AtEOF and IsASCIIDigit(C) do
+        begin
+          Digit := Ord(C) - Ord('0');
+          if IPv4Piece = -1 then
+            IPv4Piece := Digit
+          else if IPv4Piece = 0 then
+            Exit
+          else
+            IPv4Piece := IPv4Piece * 10 + Digit;
+          if IPv4Piece > 255 then
+            Exit;
+          Inc(Pointer);
+        end;
+        AAddress[PieceIndex] := Word(AAddress[PieceIndex] * $100 + IPv4Piece);
+        Inc(NumbersSeen);
+        if (NumbersSeen = 2) or (NumbersSeen = 4) then
+          Inc(PieceIndex);
+      end;
+      if NumbersSeen <> 4 then
+        Exit;
+      Break;
+    end
+    else if not AtEOF and (C = ':') then
+    begin
+      Inc(Pointer);
+      if AtEOF then
+        Exit;
+    end
+    else if not AtEOF then
+      Exit;
+    AAddress[PieceIndex] := Word(Value);
+    Inc(PieceIndex);
+  end;
+
+  if Compress <> -1 then
+  begin
+    Swaps := PieceIndex - Compress;
+    PieceIndex := 7;
+    while (PieceIndex <> 0) and (Swaps > 0) do
+    begin
+      Temp := AAddress[PieceIndex];
+      AAddress[PieceIndex] := AAddress[Compress + Swaps - 1];
+      AAddress[Compress + Swaps - 1] := Word(Temp);
+      Dec(PieceIndex);
+      Dec(Swaps);
+    end;
+  end
+  else if PieceIndex <> 8 then
+    Exit;
+  Result := True;
+end;
+
+// §3.6 find the IPv6 address compressed piece index: the first longest run
+// of two or more zero pieces, or -1.
+function IPv6CompressedPieceIndex(const AAddress: TIPv6Address): Integer;
+var
+  LongestIndex, LongestSize, FoundIndex, FoundSize, PieceIndex: Integer;
+begin
+  LongestIndex := -1;
+  LongestSize := 1;
+  FoundIndex := -1;
+  FoundSize := 0;
+  for PieceIndex := 0 to 7 do
+    if AAddress[PieceIndex] <> 0 then
+    begin
+      if FoundSize > LongestSize then
+      begin
+        LongestIndex := FoundIndex;
+        LongestSize := FoundSize;
+      end;
+      FoundIndex := -1;
+      FoundSize := 0;
+    end
+    else
+    begin
+      if FoundIndex = -1 then
+        FoundIndex := PieceIndex;
+      Inc(FoundSize);
+    end;
+  if FoundSize > LongestSize then
+    Result := FoundIndex
+  else
+    Result := LongestIndex;
+end;
+
+// §3.6 IPv6 serializer
+function SerializeIPv6(const AAddress: TIPv6Address): string;
+var
+  Compress, PieceIndex: Integer;
+  IgnoringZeroPieces: Boolean;
+begin
+  Result := '';
+  Compress := IPv6CompressedPieceIndex(AAddress);
+  IgnoringZeroPieces := False;
+  for PieceIndex := 0 to 7 do
+  begin
+    if IgnoringZeroPieces and (AAddress[PieceIndex] = 0) then
+      Continue
+    else if IgnoringZeroPieces then
+      IgnoringZeroPieces := False;
+    if Compress = PieceIndex then
+    begin
+      if PieceIndex = 0 then
+        Result := Result + '::'
+      else
+        Result := Result + ':';
+      IgnoringZeroPieces := True;
+      Continue;
+    end;
+    Result := Result + LowerCase(IntToHex(AAddress[PieceIndex], 1));
+    if PieceIndex <> 7 then
+      Result := Result + ':';
+  end;
+end;
+
+function IsASCIIString(const S: string): Boolean;
 var
   I: Integer;
-  S: string;
+begin
+  for I := 1 to Length(S) do
+    if Ord(S[I]) > $7F then
+      Exit(False);
+  Result := True;
+end;
+
+// §3.3 domain to ASCII: the domain parser with beStrict false. An ASCII
+// domain is lowercased, whatever UTS #46 would say of it; any other goes
+// through UTS #46 ToASCII (Goccia.URL.IDNA.TryDomainToASCII), unless AKeepNonASCII.
+function DomainToASCII(const ADomain: string; const AKeepNonASCII: Boolean;
+  out AResult: string): Boolean;
+var
+  I: Integer;
+begin
+  if AKeepNonASCII or IsASCIIString(ADomain) then
+    AResult := ASCIILowerString(ADomain)
+  else if not TryDomainToASCII(ADomain, AResult) then
+    Exit(False);
+  if AResult = '' then
+    Exit(False);
+  for I := 1 to Length(AResult) do
+    if IsForbiddenDomainCodePoint(AResult[I]) then
+      Exit(False);
+  Result := True;
+end;
+
+// §3.5 opaque-host parser
+function ParseOpaqueHost(const AInput: string; out AHost: string): Boolean;
+var
+  I: Integer;
 begin
   AHost := '';
-  if AInput = '' then
+  for I := 1 to Length(AInput) do
+    if IsForbiddenHostCodePoint(AInput[I]) then
+      Exit(False);
+  AHost := UTF8PercentEncode(AInput, InC0PercentEncodeSet);
+  Result := True;
+end;
+
+// §3.5 host parser, returning the host serialized (§3.6). AIsSpecial is the
+// inverse of the standard's isOpaque.
+function ParseHost(const AInput: string; const AIsSpecial,
+  AKeepNonASCIIDomain: Boolean; out AHost: string): Boolean;
+var
+  Domain, ASCIIDomain: string;
+  IPv4: Cardinal;
+  IPv6: TIPv6Address;
+begin
+  AHost := '';
+  if (AInput <> '') and (AInput[1] = '[') then
   begin
-    Result := not AIsSpecial; // empty host allowed for non-special only
-    Exit;
+    if AInput[Length(AInput)] <> ']' then
+      Exit(False);
+    if not ParseIPv6(Copy(AInput, 2, Length(AInput) - 2), IPv6) then
+      Exit(False);
+    AHost := '[' + SerializeIPv6(IPv6) + ']';
+    Exit(True);
   end;
 
-  // IPv6 address
-  if (Length(AInput) > 0) and (AInput[1] = '[') then
-  begin
-    if (Length(AInput) < 2) or (AInput[Length(AInput)] <> ']') then
-    begin
-      Result := False;
-      Exit;
-    end;
-    // For now, keep IPv6 as-is (simplified)
-    AHost := AInput;
-    Result := True;
-    Exit;
-  end;
-
-  // Opaque host (for non-special schemes): just validate no forbidden chars
   if not AIsSpecial then
+    Exit(ParseOpaqueHost(AInput, AHost));
+
+  // The host state refuses an empty special host before parsing it.
+  if AInput = '' then
+    Exit(False);
+
+  Domain := PercentDecodeString(AInput);
+  if not DomainToASCII(Domain, AKeepNonASCIIDomain, ASCIIDomain) then
+    Exit(False);
+
+  if EndsInANumber(ASCIIDomain) then
   begin
-    for I := 1 to Length(AInput) do
-    begin
-      if CharInSet(AInput[I], [#0, ' ', '#', '/', ':', '<', '>', '?', '@', '[', '\', ']', '^', '|']) then
-      begin
-        Result := False;
-        Exit;
-      end;
-    end;
-    // §3.5 opaque-host parser step 3: UTF-8 percent-encode with the C0
-    // control percent-encode set
-    AHost := UTF8PercentEncode(AInput, InC0PercentEncodeSet);
-    Result := True;
-    Exit;
+    if not ParseIPv4(ASCIIDomain, IPv4) then
+      Exit(False);
+    AHost := SerializeIPv4(IPv4);
+    Exit(True);
   end;
 
-  // Domain: percent-decode and lowercase
-  S := PercentDecodeString(AInput);
-  AHost := ASCIILowerString(S);
-
-  // Validate: no forbidden host code points
-  for I := 1 to Length(AHost) do
-  begin
-    if CharInSet(AHost[I], [#0, #9, #10, #13, ' ', '#', '/', '<', '>', '?', '@', '[', '\', ']', '^', '|']) then
-    begin
-      Result := False;
-      Exit;
-    end;
-  end;
-
-  Result := AHost <> '';
+  AHost := ASCIIDomain;
+  Result := True;
 end;
 
 // ---------------------------------------------------------------------------
@@ -648,7 +1034,7 @@ const
 
 function ParseURLInternal(const AInput: string; const AHasBase: Boolean;
   const ABase: TGocciaURLRecord; const AStateOverride: TURLParserState;
-  const AHasStateOverride: Boolean): TGocciaURLRecord;
+  const AHasStateOverride, AKeepNonASCIIDomain: Boolean): TGocciaURLRecord;
 var
   Input: string;
   URL: TGocciaURLRecord;
@@ -1056,7 +1442,8 @@ begin
       begin
         if (C = ':') and not InsideBrackets then
         begin
-          if IsSpecial and (Buffer = '') then
+          // host-missing: a port needs a host, whatever the scheme
+          if Buffer = '' then
           begin
             State := upsFailure;
           end
@@ -1066,7 +1453,7 @@ begin
           end
           else
           begin
-            if not ParseHost(Buffer, IsSpecial, Host) then
+            if not ParseHost(Buffer, IsSpecial, AKeepNonASCIIDomain, Host) then
             begin
               State := upsFailure;
             end
@@ -1093,7 +1480,7 @@ begin
           end
           else
           begin
-            if not ParseHost(Buffer, IsSpecial, Host) then
+            if not ParseHost(Buffer, IsSpecial, AKeepNonASCIIDomain, Host) then
             begin
               State := upsFailure;
             end
@@ -1266,7 +1653,7 @@ begin
           end
           else
           begin
-            if not ParseHost(Buffer, IsSpecial, Host) then
+            if not ParseHost(Buffer, IsSpecial, AKeepNonASCIIDomain, Host) then
             begin
               State := upsFailure;
             end
@@ -1522,19 +1909,23 @@ end;
 // ---------------------------------------------------------------------------
 
 // WHATWG URL §4.4 basic URL parser — no base URL
-function ParseURL(const AInput: string): TGocciaURLRecord;
+function ParseURL(const AInput: string;
+  const AKeepNonASCIIDomain: Boolean): TGocciaURLRecord;
 var
   DummyBase: TGocciaURLRecord;
 begin
   FillChar(DummyBase, SizeOf(DummyBase), 0);
-  Result := ParseURLInternal(AInput, False, DummyBase, upsSchemeStart, False);
+  Result := ParseURLInternal(AInput, False, DummyBase, upsSchemeStart, False,
+    AKeepNonASCIIDomain);
 end;
 
 // WHATWG URL §4.4 basic URL parser — with base URL
 function ParseURLWithBase(const AInput: string;
-  const ABase: TGocciaURLRecord): TGocciaURLRecord;
+  const ABase: TGocciaURLRecord;
+  const AKeepNonASCIIDomain: Boolean): TGocciaURLRecord;
 begin
-  Result := ParseURLInternal(AInput, True, ABase, upsSchemeStart, False);
+  Result := ParseURLInternal(AInput, True, ABase, upsSchemeStart, False,
+    AKeepNonASCIIDomain);
 end;
 
 end.

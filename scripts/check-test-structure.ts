@@ -94,6 +94,13 @@ const PROHIBITED_COMBINED_FILES = new Map<string, string>([
 // remain present; stale entries fail the check.
 const CROSS_SURFACE_CONTRACT_ALLOWLIST = new Map<string, AllowlistEntry>([
   [
+    "tests/built-ins/URL/wpt-idna.js",
+    {
+      reason:
+        "one generated web-platform-tests IDNA contract that a host gets the same UTS #46 result through the URL constructor and the host and hostname setters, as WPT's toascii.window.js checks it",
+    },
+  ],
+  [
     "tests/built-ins/Goccia/gc/native-memory/dictionary-shapes.js",
     {
       reason:

@@ -16,6 +16,7 @@ uses
   Goccia.JSX.Transformer,
   Goccia.Lexer,
   Goccia.OriginMap,
+  Goccia.Parser,
   Goccia.SourceMap,
   Goccia.Token;
 
@@ -98,6 +99,7 @@ type
     FTokens: TGocciaSourceTokenArray;
     FJSXTokens: TGocciaJSXTokenArray;
     FSourceType: TGocciaSourceType;
+    FModuleDeclarationStart: TGocciaModuleDeclarationStart;
     FWarnings: array of TGocciaSourcePipelineWarning;
     FWarningCount: Integer;
 
@@ -117,6 +119,10 @@ type
       Assigned exactly when a preprocessor rewrote the text; nil means the two
       are the same string. }
     property OriginMap: TGocciaOriginMap read FOriginMap;
+    { The program's first top-level import or export declaration, where its
+      parse met it (TGocciaParser.ModuleDeclarationStart) }
+    property ModuleDeclarationStart: TGocciaModuleDeclarationStart
+      read FModuleDeclarationStart;
     property GeneratedSourceLines: TStringList read FGeneratedSourceLines;
     { Empty unless the run asked for comments. Ordered by start offset. }
     property Comments: TGocciaCommentSpanArray read FComments;
@@ -205,8 +211,7 @@ uses
   Goccia.AST.Statements,
   Goccia.Error,
   Goccia.Error.Messages,
-  Goccia.FileExtensions,
-  Goccia.Parser;
+  Goccia.FileExtensions;
 
 threadvar
   // Non-owning "active scope" pointer, save/restored around each pipeline run
@@ -711,6 +716,7 @@ begin
             else
               Result.FProgramNode := Parser.Parse;
             Result.FSourceType := AOptions.SourceType;
+            Result.FModuleDeclarationStart := Parser.ModuleDeclarationStart;
             if AOptions.SourceType = stDetect then
             begin
               if Parser.ModuleSyntaxDetected then

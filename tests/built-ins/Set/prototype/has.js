@@ -54,3 +54,33 @@ test("throws TypeError when called on non-Set", () => {
   expect(() => has.call({}, 1)).toThrow(TypeError);
   expect(() => has.call(new Map(), 1)).toThrow(TypeError);
 });
+
+test("finds a BigInt by its value", () => {
+  const set = new Set([3n, 2n ** 96n, -7n]);
+  expect(set.has(1n + 2n)).toBe(true);
+  expect(set.has(BigInt("79228162514264337593543950336"))).toBe(true);
+  expect(set.has(-(3n + 4n))).toBe(true);
+  expect(set.has(7n)).toBe(false);
+  expect(set.has(3)).toBe(false);
+});
+
+test("keeps thousands of BigInts apart", () => {
+  const set = new Set(Array.from({ length: 5000 }, (_, i) => BigInt(i) * 1000003n));
+  expect(set.size).toBe(5000);
+  expect(set.has(4999n * 1000003n)).toBe(true);
+  expect(set.has(4999n * 1000003n + 1n)).toBe(false);
+  set.add(0n);
+  expect(set.size).toBe(5000);
+});
+
+test("keeps BigInts apart that differ by whole 32-bit limbs or by sign", () => {
+  const powers = Array.from({ length: 512 }, (_, i) => 1n << BigInt(i));
+  const set = new Set(powers);
+  expect(set.size).toBe(512);
+  expect(powers.every((k) => set.has(k))).toBe(true);
+  expect(set.has(3n << 64n)).toBe(false);
+  const signed = new Set([-2n, 3n, -4n, 5n]);
+  expect(signed.size).toBe(4);
+  expect(signed.has(2n)).toBe(false);
+  expect(signed.has(-3n)).toBe(false);
+});

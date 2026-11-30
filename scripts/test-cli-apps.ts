@@ -1227,6 +1227,57 @@ await section("test262 runner: --filter takes brace sets and repeats, and a sele
   }
 });
 
+await section("test262 runner: --isolation picks how each run gets its worker process, and the worker's options need --worker...", async () => {
+  const tmp = makeTmp();
+  try {
+    const suite = join(tmp, "suite");
+    mkdirSync(join(suite, "harness"), { recursive: true });
+    mkdirSync(join(suite, "test", "built-ins"), { recursive: true });
+    writeFileSync(join(suite, "harness", "sta.js"), "");
+    writeFileSync(join(suite, "harness", "assert.js"), "");
+    writeFileSync(join(suite, "test", "built-ins", "pass.js"), "1;\n");
+    const runner = (...args: string[]) => {
+      const proc = Bun.spawnSync([TEST262RUNNER, "--suite-dir", suite, ...args], { stdout: "pipe", stderr: "pipe", timeout: 30_000 });
+      return { code: proc.exitCode, stdout: proc.stdout.toString(), stderr: proc.stderr.toString() };
+    };
+    const expectError = (r: { code: number | null; stderr: string }, code: number, text: string, what: string) => {
+      if (r.code !== code || !r.stderr.includes(text))
+        throw new Error(`${what} should exit ${code} naming "${text}", got exit ${r.code}: ${r.stderr}`);
+    };
+    // Windows has no fork, so process is its only isolation and its default
+    const isolations = process.platform === "win32" ? ["process"] : ["fork", "process"];
+    for (const isolation of isolations) {
+      const out = join(tmp, `${isolation}.json`);
+      const r = runner("--jobs=2", `--isolation=${isolation}`, "--output", out);
+      const report = JSON.parse(readFileSync(out, "utf8"));
+      if (r.code !== 0 || report.summary.totalRun !== 2 || report.summary.passed !== 2)
+        throw new Error(`--isolation=${isolation} should pass both runs, got exit ${r.code}: ${JSON.stringify(report.summary)} ${r.stderr}`);
+    }
+    // A root passed on to a started worker still names the root: stripped of its separator it would be '' (or 'C:',
+    // that drive's working directory). '/' cannot take the profile, so both isolations grade the run the same way.
+    if (process.platform !== "win32" && process.getuid?.() !== 0) {
+      const graded = ["fork", "process"].map((isolation) => {
+        const out = join(tmp, `root-${isolation}.json`);
+        runner("--jobs=1", `--isolation=${isolation}`, "--profile-dir=/", "--output", out);
+        return JSON.stringify(JSON.parse(readFileSync(out, "utf8")).results.map(
+          (r: { status: string; message: string }) => [r.status, r.message]));
+      });
+      if (graded[0] !== graded[1] || !graded[0].includes("profile write failed"))
+        throw new Error(`--profile-dir=/ should grade the same under fork and process, got ${graded.join(" and ")}`);
+    }
+    if (process.platform === "win32")
+      expectError(runner("--isolation=fork"), 1, "--isolation=fork needs POSIX fork", "--isolation=fork on Windows");
+    expectError(runner("--isolation=thread"), 1, "--isolation requires fork or process", "an unknown isolation");
+    expectError(runner("--case=x.js"), 2, "--case, --case-mode and --result are only for --worker", "--case without --worker");
+    expectError(runner("--worker"), 2, "--worker requires --case, --case-mode and --result", "--worker without a case");
+    expectError(runner("--worker=1"), 2, "--worker does not take a value", "--worker with a value");
+    expectError(runner("--worker", "--case=x.js", "--case-mode=sloppy", "--result=r"), 1,
+      "--case-mode requires non-strict or strict", "an unknown case mode");
+  } finally {
+    clean(tmp);
+  }
+});
+
 await section("test262 runner: engine timeout is classified as TIMEOUT...", async () => {
   const tmp = makeTmp();
   try {
@@ -5883,6 +5934,40 @@ await section("Loader: jobs a --globals JS module leaves pending run with the sc
   }
 });
 
+await section("Loader: a timer callback that throws fails the run...", async () => {
+  const tmp = makeTmp();
+  try {
+    // GocciaRunner exposes no timer globals, but the queue still runs its own
+    // users: AbortSignal.timeout's abort dispatches to a listener from a timer.
+    // An exception that reaches the event loop is an uncaught error (Node:
+    // printed, exit 1, and nothing else runs), as a queued callback's is.
+    const file = join(tmp, "timer-throws.js");
+    writeFileSync(
+      file,
+      [
+        'AbortSignal.timeout(0).addEventListener("abort", () => { throw new TypeError("from the abort listener"); });',
+        'AbortSignal.timeout(0).addEventListener("abort", () => console.log("LATER " + "TIMER RAN"));',
+        'console.log("end of script");',
+        "",
+      ].join("\n"),
+    );
+    const proc = Bun.spawnSync([RUNNER, file], { stdout: "pipe", stderr: "pipe" });
+    const output = normalizeLineEndings(proc.stdout.toString() + proc.stderr.toString());
+    if (proc.exitCode !== 1 || !output.includes("end of script") || !output.includes("TypeError: from the abort listener"))
+      throw new Error(`A throwing timer callback should fail the run with exit 1, got ${proc.exitCode}: ${output}`);
+    if (!output.includes("timer-throws.js:1:"))
+      throw new Error(`A throwing timer callback should be located where it threw, got: ${output}`);
+    if (output.includes("LATER TIMER RAN"))
+      throw new Error(`The timers behind a throwing one should not run, got: ${output}`);
+
+    const { json } = runLoaderJson('AbortSignal.timeout(0).onabort = () => { throw new RangeError("in json"); };\n');
+    if (json.ok !== false || json.error?.type !== "RangeError" || json.error?.message !== "in json")
+      throw new Error(`A throwing timer callback should be the JSON envelope's error, got: ${JSON.stringify({ ok: json.ok, error: json.error })}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
 await section("Loader: an unhandled promise rejection fails the run...", async () => {
   const tmp = makeTmp();
   try {
@@ -7210,6 +7295,20 @@ await section("TestRunner: Vitest-compatible snapshot lifecycle...", async () =>
         !readFileSync(unicodeInline, "utf-8").includes(
           'toMatchInlineSnapshot\u00a0(`"value"`)'))
       throw new Error(`Unicode inline snapshot update failed: ${proc.stdout}${proc.stderr}`);
+
+    // a division right after a name that ends above U+007F: `in` once took '\u00e9' for '?' and the '/' for the
+    // start of a regular expression, so the scan for the matcher's closing parenthesis read past it
+    const divisionInline = join(tmp, "inline-division.test.js");
+    writeFileSync(divisionInline,
+      'const caf\u00e9 = 8;\n' +
+      'test("division", () => expect({ n: 4 }).toMatchInlineSnapshot({ n: caf\u00e9 / 2 }));\n');
+    proc = run([divisionInline]);
+    if (proc.exitCode !== 0 ||
+        !readFileSync(divisionInline, "utf-8").includes("toMatchInlineSnapshot({ n: caf\u00e9 / 2 }, `"))
+      throw new Error(`Inline snapshot after a non-ASCII name and a division failed: ${proc.stdout}${proc.stderr}\n${readFileSync(divisionInline, "utf-8")}`);
+    proc = run([divisionInline]);
+    if (proc.exitCode !== 0)
+      throw new Error(`The rewritten division snapshot should compare: ${proc.stdout}${proc.stderr}\n${readFileSync(divisionInline, "utf-8")}`);
 
     writeFileSync(inline, expectedInline.replace('`"hello"`', '`"wrong"`'));
     proc = run([inline, "--update-snapshots"]);
@@ -9800,6 +9899,30 @@ await section("REPL: a line that throws takes its queued jobs and timers with it
     throw new Error(`REPL did not report the thrown line and go on: ${stdout}\n${stderr}`);
   if (lines.includes("JOB FROM THROWN LINE") || lines.includes("TIMER FROM THROWN LINE"))
     throw new Error(`REPL ran a thrown line's queued work with the next line: ${stdout}\n${stderr}`);
+});
+
+await section("REPL: a timer callback that throws is reported like a line that throws, and the session continues...", async () => {
+  // Without a test runner a timer's exception is an uncaught error, as a
+  // throwing queued callback is: the line fails with it, located where it
+  // was thrown, and the timers behind it go with the line (Node stops at the
+  // first one too).
+  const proc = Bun.spawnSync([REPL], {
+    stdin: new TextEncoder().encode(
+      'setTimeout(() => console.log("TIMER " + "BEFORE"), 0); setTimeout(() => { throw new Error("from a timer") }, 0); setTimeout(() => console.log("TIMER " + "AFTER"), 0); "line " + "value"\n6 * 7\n',
+    ),
+    stdout: "pipe",
+    stderr: "pipe",
+    timeout: 10_000,
+  });
+  const stdout = proc.stdout.toString();
+  const stderr = proc.stderr.toString();
+  const lines = replOutputLines(`${stdout}\n${stderr}`);
+  if (proc.exitCode !== 0 || !lines.includes("Error: from a timer") || !lines.includes("42"))
+    throw new Error(`REPL did not report the timer's exception and go on: ${stdout}\n${stderr}`);
+  if (!stdout.includes("--> REPL:1:"))
+    throw new Error(`REPL did not locate the timer's exception: ${stdout}\n${stderr}`);
+  if (!lines.includes("TIMER BEFORE") || lines.includes("TIMER AFTER") || lines.includes("line value"))
+    throw new Error(`REPL should run the timers before the throw and drop the rest: ${stdout}\n${stderr}`);
 });
 
 await section("REPL: an unhandled promise rejection is reported and the session continues...", async () => {
@@ -14206,6 +14329,27 @@ await section("Loader: --allow-net blocks unlisted host...", async () => {
   }
 });
 
+await section("Loader: a denied non-ASCII fetch host is audited and refused whole...", async () => {
+  const tmp = makeTmp();
+  try {
+    // a character above U+007F once ended the authority, so the capability judged and audited "ex"
+    for (const host of ["ex\u00e4mple.test", "ex\u0100mple.test", "\u65e5\u672c.test"]) {
+      const audit = join(tmp, `non-ascii-${[...host].map((c) => c.codePointAt(0)).join("-")}.jsonl`);
+      // the denial's text is written in the locale's encoding: pin UTF-8 so the check reads the host as it is
+      const res = await $`echo ${`fetch("http://${host}/a");`} | ${RUNNER} --allow-net=example.test --audit-log=${audit} 2>&1`
+        .env({ ...process.env, LC_ALL: "C.UTF-8" }).nothrow();
+      if (res.exitCode === 0) throw new Error(`Fetch to ${host} should fail`);
+      if (!res.text().includes(`PermissionDenied: net: ${host}`))
+        throw new Error(`The denial should name the whole host ${host}, got: ${res.text()}`);
+      const { events } = readCapabilityEvents(audit);
+      if (events.length !== 1 || events[0].decision !== "deny" || events[0].subject !== host)
+        throw new Error(`The denial of ${host} should be audited for the whole host: ${JSON.stringify(events)}`);
+    }
+  } finally {
+    clean(tmp);
+  }
+});
+
 await section("Loader: a denied fetch host is audited with the reason it was refused...", async () => {
   const tmp = makeTmp();
   try {
@@ -14364,6 +14508,113 @@ await section("Loader: local fetch smoke with --allow-net...", () => withFetchTe
         events[2].decision !== "allow" ||
         events[2].subject !== "127.0.0.1")
       throw new Error(`Local fetch audit events mismatch: ${JSON.stringify(events)}`);
+  } finally {
+    clean(tmp);
+  }
+}));
+
+// An aborted or discarded request records its own net.fetch event (docs/capability-audit.md): allow, the request's
+// host, and a reason starting "abandoned:", so the log never stops at its net.dispatch. A decision the worker reports
+// while the engine still runs follows it.
+function checkAbandonedAudit(label: string, events: any[]): void {
+  if (events.length < 3 ||
+      events[0].kind !== "net.fetch" || events[0].decision !== "allow" || events[0].subject !== "127.0.0.1" ||
+      events[1].kind !== "net.dispatch" ||
+      events[2].kind !== "net.fetch" || events[2].decision !== "allow" || events[2].subject !== "127.0.0.1" ||
+      typeof events[2].reason !== "string" || !events[2].reason.startsWith("abandoned:"))
+    throw new Error(`${label}: the log should go on from net.dispatch to an abandoned net.fetch: ${JSON.stringify(events)}`);
+  for (const event of events.slice(3))
+    if (event.kind !== "net.fetch" || event.subject !== "127.0.0.1" || String(event.reason).startsWith("abandoned:"))
+      throw new Error(`${label}: only the request's own decisions may follow its abandoned event: ${JSON.stringify(events)}`);
+}
+
+await section("Loader: an aborted fetch records an abandoned audit event...", () => withFetchTestServer(async (baseUrl) => {
+  const tmp = makeTmp();
+  const audit = join(tmp, "aborted-audit.jsonl");
+  try {
+    const { exitCode, json, stderr } = await runLoaderJsonAsync(
+      `const c = new AbortController();\n` +
+      `const p = fetch("${baseUrl}/sleep/300/aborted", { signal: c.signal });\n` +
+      `c.abort();\n` +
+      `let name = "";\ntry { await p; } catch (e) { name = e.name; }\nname;\n`,
+      ["--compat-asi", "--allow-net=127.0.0.1", `--audit-log=${audit}`],
+      { timeout: 10_000 },
+    );
+    if (exitCode !== 0 || json.files?.[0]?.result !== "AbortError")
+      throw new Error(`An aborted fetch should reject with AbortError, got ${exitCode} ${JSON.stringify(json.files?.[0]?.result)}: ${stderr}`);
+    checkAbandonedAudit("Aborted fetch", readCapabilityEvents(audit).events);
+  } finally {
+    clean(tmp);
+  }
+}));
+
+await section("Loader: an aborted fetch's worker reports its address decision after the abandoned event...", () => withFetchTestServer(async (baseUrl) => {
+  const tmp = makeTmp();
+  const audit = join(tmp, "aborted-hops-audit.jsonl");
+  try {
+    // the fixture answers at once: line 2's worker connects (its resolved-address decision is made) and finishes
+    // during line 3's busy wait, which runs no pump, so line 4's abort cancels a request whose worker is done. Line
+    // 6's fetch pumps again while the engine runs, and the finished worker's decision follows the abandoned event
+    const { exitCode, json, stderr } = await runLoaderJsonAsync(
+      `const c = new AbortController();\n` +
+      `const p = fetch("${baseUrl}/aborted-hops", { signal: c.signal });\n` +
+      `const t0 = Date.now(); for (const _ of Array(1e9).keys()) { if (Date.now() - t0 >= 300) break; }\n` +
+      `c.abort();\n` +
+      `let name = "";\ntry { await p; } catch (e) { name = e.name; }\n` +
+      `await fetch("${baseUrl}/after-abort");\nname;\n`,
+      ["--compat-asi", "--allow-net=127.0.0.1", `--audit-log=${audit}`],
+      { timeout: 15_000 },
+    );
+    if (exitCode !== 0 || json.files?.[0]?.result !== "AbortError")
+      throw new Error(`An aborted fetch should reject with AbortError, got ${exitCode} ${JSON.stringify(json.files?.[0]?.result)}: ${stderr} ${JSON.stringify(json.error ?? json.files?.[0]?.error)}`);
+    // the aborted request's own events, by its fetch() call's line
+    const events = readCapabilityEvents(audit).events.filter((event) => event.source?.line === 2);
+    checkAbandonedAudit("Aborted fetch whose worker had finished", events);
+    if (events.length !== 4 || events[3].kind !== "net.fetch" || events[3].decision !== "allow")
+      throw new Error(`The worker's address decision should follow the abandoned event: ${JSON.stringify(events)}`);
+  } finally {
+    clean(tmp);
+  }
+}));
+
+await section("Loader: a fetch a failed run discards records an abandoned audit event...", () => withFetchTestServer(async (baseUrl) => {
+  const tmp = makeTmp();
+  const audit = join(tmp, "discarded-audit.jsonl");
+  try {
+    const { exitCode, stderr } = await runLoaderJsonAsync(
+      `fetch("${baseUrl}/sleep/2000/discarded");\nthrow new Error("the run fails with the request in flight");\n`,
+      ["--compat-asi", "--allow-net=127.0.0.1", `--audit-log=${audit}`],
+      { timeout: 10_000 },
+    );
+    if (exitCode !== 1) throw new Error(`The failing run should exit 1, got ${exitCode}: ${stderr}`);
+    checkAbandonedAudit("Discarded fetch", readCapabilityEvents(audit).events);
+  } finally {
+    clean(tmp);
+  }
+}));
+
+await section("TestRunner: a fetch a timed-out test drops records an abandoned audit event...", () => withFetchTestServer(async (baseUrl) => {
+  const tmp = makeTmp();
+  const audit = join(tmp, "dropped-audit.jsonl");
+  try {
+    const file = join(tmp, "dropped.test.js");
+    // afterEach aborts the dropped request's signal: the request was let go of once, so it records one event
+    writeFileSync(file,
+      `const c = new AbortController();\n` +
+      `afterEach(() => c.abort());\n` +
+      `test("waits past its timeout", async () => { await fetch("${baseUrl}/sleep/3000/dropped", { signal: c.signal }); });\n`);
+    const proc = Bun.spawnSync(
+      [TESTRUNNER, file, "--no-progress", "--test-timeout=200", "--allow-net=127.0.0.1", `--audit-log=${audit}`],
+      { stdout: "pipe", stderr: "pipe", timeout: 30_000 },
+    );
+    const output = proc.stdout.toString() + proc.stderr.toString();
+    if (!output.includes("TIMEOUT") && !/timed out/i.test(output))
+      throw new Error(`The test should time out: ${output}`);
+    // the test runner's log has no capabilities.effective line, so its events are read as they are
+    const events = readJsonLines(audit).filter((event) => event.kind !== "capabilities.effective");
+    checkAbandonedAudit("Dropped fetch", events);
+    if (events.filter((event) => String(event.reason).startsWith("abandoned:")).length !== 1)
+      throw new Error(`A dropped request whose signal then aborts should record one abandoned event: ${JSON.stringify(events)}`);
   } finally {
     clean(tmp);
   }
@@ -14592,6 +14843,28 @@ await section("Loader: --multifile dispatches sections in parallel with --jobs..
     const out = proc.stdout.toString();
     if (!/Running 3 files with 3 workers/.test(out))
       throw new Error(`Loader --multifile --jobs should report 3-worker dispatch, got: ${out}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
+// Each worker writes the standard streams from its own thread. A child's output on a memfd (what Bun 1.3's
+// spawnSync gives it) takes two threads' writes at one offset unless they take turns (#2352).
+await section("Runner: parallel --multifile sections lose no console line on stdout or stderr...", async () => {
+  const tmp = makeTmp();
+  try {
+    const file = join(tmp, "parallel-console.js");
+    const sections = Array.from({ length: 8 }, (_, n) =>
+      `for (const i of Array.from({ length: 500 }, (_, k) => k)) { console.log("s${n} " + i); console.error("e${n} " + i); }\n`);
+    writeFileSync(file, sections.join("---\n"));
+    const proc = Bun.spawnSync([RUNNER, "--multifile", "--jobs=8", file], { stdout: "pipe", stderr: "pipe" });
+    if (proc.exitCode !== 0) throw new Error(`Runner parallel --multifile should exit 0, got ${proc.exitCode}`);
+    for (const [stream, prefix] of [[proc.stdout, "s"], [proc.stderr, "Error: e"]] as const) {
+      const lines = stream.toString().split(/\r?\n/).filter((line) => line !== "" && !line.startsWith("Running "));
+      const expected = Array.from({ length: 8 }, (_, n) => Array.from({ length: 500 }, (_, i) => `${prefix}${n} ${i}`)).flat();
+      if (lines.length !== expected.length || lines.sort().join("\n") !== expected.sort().join("\n"))
+        throw new Error(`Runner parallel --multifile should write each of the 4000 "${prefix}" lines once, got ${lines.length} lines`);
+    }
   } finally {
     clean(tmp);
   }
@@ -14831,6 +15104,41 @@ await section("Loader: hierarchical virtual module addresses preserve canonical 
   if (!containsLine(proc.stdout.toString(),
       "https://example.test/pkg/main?redirect/a/../b|https://example.test/pkg/dep"))
     throw new Error(`Hierarchical virtual address was not preserved: ${proc.stdout.toString()}`);
+});
+
+await section("Loader: virtual modules under a non-ASCII directory import and stay apart...", async () => {
+  // a character above U+007F once ended a virtual address at what looked like a query, and its segments went through
+  // the code page's strings, so mem:/\u65e5/a.js and mem:/\u672c/a.js could meet
+  const proc = Bun.spawnSync(
+    [
+      RUNNER,
+      "-",
+      "--source-type=module",
+      "--module",
+      'mem:/caf\u00e9/main.js=import { v } from "./dep.js"; export const out = "main+" + v;',
+      "--module",
+      'mem:/caf\u00e9/dep.js=export const v = "dep";',
+      "--module",
+      'mem:/\u65e5/a.js=export const which = "first";',
+      "--module",
+      'mem:/\u672c/a.js=export const which = "second";',
+    ],
+    {
+      stdin: new TextEncoder().encode(
+        'import { out } from "mem:/caf\u00e9/main.js";\n' +
+        'import { which as a } from "mem:/\u65e5/a.js";\n' +
+        'import { which as b } from "mem:/\u672c/a.js";\n' +
+        'console.log([out, a, b].join("|"));\n',
+      ),
+      stdout: "pipe",
+      stderr: "pipe",
+      env: { ...process.env, LC_ALL: "C.UTF-8" },
+    },
+  );
+  if (proc.exitCode !== 0)
+    throw new Error(`Non-ASCII virtual modules failed: ${proc.stderr.toString()}`);
+  if (!containsLine(proc.stdout.toString(), "main+dep|first|second"))
+    throw new Error(`Non-ASCII virtual modules resolved wrongly: ${proc.stdout.toString()}`);
 });
 
 await section("Loader: virtual import.meta.resolve uses aliases for bare specifiers...", async () => {
