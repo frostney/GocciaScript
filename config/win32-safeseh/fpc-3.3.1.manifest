@@ -32,7 +32,18 @@ FPC-SAFESEH 2
 #
 # 3.3.1+9 (patches 0142 and 0143: an inlined function's MM-register result):
 # each object below hashes the same as in 3.3.1+8, so the 3.3.1+8 audit holds.
-version 3.3.1+9
+#
+# 3.3.1+10 (patches 0144 to 0146: aarch64 and mips nested inlining, an x86 test
+# kept after an add, a function result kept in place after an early exit):
+# rtl-objpas/strutils.o and rtl/classes.o, heaptrc.o, lnfodwrf.o, sysutils.o,
+# system.o, types.o and unicodedata.o changed. Compared with 3.3.1+9 by objdump
+# -dr: each has the same FS accesses section by section, apart from one restore
+# in unicodedata.o's ComputeRawSortKey that pops the saved frame into edx
+# instead of eax (`xor eax,eax; pop edx; mov fs:[eax],edx`), the same sections
+# and the same handler symbols. In system.o only TGuid.Create changed (one more
+# register move), so the nine routines that write FS are as before, and the
+# audit holds.
+version 3.3.1+10
 target i386-win32
 
 object fcl-base/contnrs.o d428913b0f1e5df6305e272ea1f0761e4b1cc9920caa64d7bb259255c9e7482d
@@ -64,7 +75,7 @@ object rtl-objpas/dateutils.o a376fe8329c98dc2a644982f3f7597bf9ec68cee61b6456192
 object rtl-objpas/fmtbcd.o 07d38232e4a340fb00470ca3f7b4ad8711a57e3373d35ce45388edc6700cf50a
 object rtl-objpas/rtti.o 04c62308080e25c72e2973aa1cde49243ed867a1ee16c03ecc5cf6422ff87b37
 object rtl-objpas/stdconvs.o 283436dccc5cd9e08fc6a2cdbd7b0affff5933f88221e7fa22ab821b06b71394
-object rtl-objpas/strutils.o c583fb529422549ad19f0e50eb1ad846792260b37e060077aec3a092b943be33
+object rtl-objpas/strutils.o 18806eb91bbeb70795b5633464625c01599c548780cfa23ca6998327533455de
 object rtl-objpas/system.timespan.o e2ed8153af3e19935593f09dc04809f4c8ea9734d04f7fa8ca721b9e3d678a5f
 object rtl-objpas/system.uiconsts.o 5646f413f341d771f173d000c363bad311f8936db781b2eefe5f720c06ad7016
 object rtl-objpas/system.uitypes.o fada3337322d197b551bc60f21c4a5093e3ef3c2a43aaee1c779a0cb77d44e9f
@@ -87,7 +98,7 @@ object rtl-unicode/cp950.o a46852224e8780b9554631a47033ca1a0661afcda47e73926703f
 object rtl-unicode/unicodeducet.o 40e4831cb687c1fd303c884e35307566e483cf65bd94e0d8b56b0840b14d0398
 object rtl/character.o ca0eed8e7a38c96860a3dde9a789048932523f8e953a1ce442a42ddb8b4df12f
 object rtl/charset.o bbdb96e4b6882585bc07042c2fa916d6f54a910391f523983a8db7840a7e285c
-object rtl/classes.o cff0745dfd7ba70bba868fc51dabd2dde8f079ad3ac858debf52789c7cbb8f7a
+object rtl/classes.o 436994d99a7b7f740f964584e57c1960532594ea881b05ab3c595dc5d240dddb
 object rtl/cmem.o 97d554215ad29a709044d64467bc0506db7cdddc7db320b2d642bef94fc7fb54
 object rtl/cp1250.o 2444509a7b60a8328348f48a5bd6954a18d12a555323167d5303c556e8801ec9
 object rtl/cp1251.o ac3022c607cb71d7c510ffc25fb19ec184492ade671702963f7f66c3b6f92904
@@ -144,11 +155,11 @@ object rtl/fgl.o e3792570d592df6f373f5938025b64ee8483daa9f7954d4bfa23fac2c09fb8f
 object rtl/fpintres.o 1000dc0ebc4feb1fce5241b8a9addad7375fd80adc857fec0541d638fc55c954
 object rtl/fpwidestring.o 25fe17b4239b2ef1a619562562ad3c870d65dc620dc4bd6462ec5bdfa9529326
 object rtl/getopts.o 0952928472af7a32fa7cc473301823bdc14771be4a7b848de595d5fceaffe557
-object rtl/heaptrc.o c2cb1c3057491fd17dad7e672f44275207b99b2b359fd99ee1d2342b7b1978c7
+object rtl/heaptrc.o 34836771149cf9e5260f96a113aec1ff2257aca32d2e4e9913612319956d815a
 object rtl/initc.o 733412aa64bb0534b6dbdb42bd7ff47d664dbaba077cd5a7f8f4fc2003b5a17c
 object rtl/iso7185.o 3674db05214efd4faa3ff92167df37b0c586801112f24b217202b361e4b6fe1f
 object rtl/lineinfo.o 2aa2ca225eac68cd59a755bac78932ece9953a3401bbe68a5c37c9ddab107784
-object rtl/lnfodwrf.o 1791e6ca981557b703bde9eef913334d85b4937d6fe0c8e1e349d98032a1ad57
+object rtl/lnfodwrf.o d01621ebcc4f1ee2a13d861a1ab0c4d96785a19447f23fe6871aae7bc3b93c74
 object rtl/macpas.o f09ca09b1851304067330caac61d941b97783da5a6217917efe2fa859deeb1d0
 object rtl/math.o 9052971f85e800196454c6f44233e8a5b359e09c119a8336e4fd796f1b841ccd
 object rtl/messages.o 412ffb19d77e41f6656d91dac147a4b7673bd8a47cc63fe06e7cb76dfea359af
@@ -166,13 +177,13 @@ object rtl/sysconst.o 9ecb10b522de31b9c93920bf7f43959cedab4e6fccb97525b653bc3e1d
 object rtl/sysinitcyg.o baf99743161d4323401d2bd27818af25dc66808ec4cee27194836624b6e771a8
 object rtl/sysinitgprof.o 4093aba09313945c703896fe3df9aeea632cc5a682566c911d9c3206b4ce7580
 required-object rtl/sysinitpas.o c55421c0d0cb456e33b74dfee2610ef219a7662e717773e43a72953ae9e6beff
-required-object rtl/system.o 9151c97d72f82b90e8e1503a4b57da539a92d5cb8f7842021b9a30e5447c5147
-object rtl/sysutils.o 42fbd3c55314c5f004eda901727b767eebedd6c177b2f7df3a2e1d257eca99b6
-object rtl/types.o 386e08654728e4f3c37fea24037723743463b3f00ffca3c45b9bdc7af089d9db
+required-object rtl/system.o c840ad1064a5d50f1285d77b367fb37e7c065f50edbc2a498469f018c39d2efb
+object rtl/sysutils.o bd78ecbc8983da77013578cfec34b4b2e6d2481e3e94fac2786335f567679344
+object rtl/types.o 89de977f7e244b7138944b9bd234737b1e09bec746037e647c317cfbe7917c88
 object rtl/typinfo.o ec8715f5f13b7ae8156acea7aabc2c77229c6663b3857d1921bbdc241951825e
 object rtl/ufloat128.o fc451db6dc298ede5243fc6ee88c91f2f778c400700fb6f10a4ac44a341f9551
 object rtl/ufloatx80.o cbd7b93cc6740130f97ce8df2c33b6c02b64ab205e78000862dabe1bed686de6
-object rtl/unicodedata.o db4ffa2252b24a4b180b9b8ee2c143f6abfa44996ed48257f7e2c31bc515cd49
+object rtl/unicodedata.o 2ff4f4b278d3ef900cf02aa63f3a4f1029d5f5707d3cb25ba92505a8bdcd5997
 object rtl/uuchar.o 0cd55a55c4e6be76b75df66588bd08dab915813d8ee492f215ce4a05978e551c
 object rtl/windirs.o 4b54232c7c51c0874b9675ee43009ac401dd880dc1e49d98c4db917ecade7884
 object rtl/windows.o 7a3185c8815117fed67efbcaafc28aa953e622d42bf7c1c0686f288765a9948c

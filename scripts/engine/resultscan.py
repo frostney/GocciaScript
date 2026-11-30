@@ -5,7 +5,7 @@ At -O2 and above FPC keeps a function result in a register (REGVAR) and can move
 slot partway through the function, which its listing records as a second `# Var $result located ...` comment. The
 epilogue then returns the result from the new place. An Exit taken before the move jumps to that epilogue with the
 result still in the old place, so the function returns whatever the new place held: a callee-saved register's value
-from the caller, or a stack slot never written. FPC 3.2.4 and fpc-toolchain's 3.3.1 both do this for
+from the caller, or a stack slot never written. FPC 3.2.4 and fpc-toolchain's 3.3.1 before 3.3.1+10 both do this for
 
     Result := MkPtr(A);
     if not Ready then Exit;      { or Exit(MkPtr(A)) }
