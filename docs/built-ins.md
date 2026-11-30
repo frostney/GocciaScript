@@ -1015,6 +1015,8 @@ Implements the [WHATWG URL Standard](https://developer.mozilla.org/en-US/docs/We
 
 A special-scheme host is parsed as the standard's host parser does: percent-decoded, refused when it holds a forbidden domain code point (a C0 control, space, `#`, `%`, `/`, `:`, `<`, `>`, `?`, `@`, `[`, `\`, `]`, `^`, `|` or DEL), and read as an IPv4 address when its last label is a number, so `http://0x7f.1/` is `http://127.0.0.1/`. An IPv6 address, in any scheme, is serialized in its compressed form (`http://[0:0::1]/` is `http://[::1]/`). A domain with a non-ASCII code point goes through UTS #46 ToASCII with the options the standard names, so `http://café/` is `http://xn--caf-dma/` and a domain IDNA refuses is a `TypeError`; the IDNA tables are Unicode 17.0.0's.
 
+The `protocol`, `host`, `hostname`, `port`, `pathname`, `search` and `hash` setters run the standard's parser on the value with the URL given and the setter's state override, as its API section says: tabs and newlines are removed, leading and trailing spaces are kept, and the parse stops where that state ends. So `url.port = "8080stuff"` sets port 8080, `url.pathname = "/a?b"` gives the path `/a%3Fb`, and `url.hostname = "h:1"` leaves the URL as it was. What the parse changed before it failed stays, as in the standard: `url.host = "h:99999"` sets the host and keeps the port.
+
 ### URLSearchParams
 
 Implements the [WHATWG URLSearchParams](https://developer.mozilla.org/en-US/docs/Web/API/URLSearchParams). See [MDN URLSearchParams reference](https://developer.mozilla.org/en-US/docs/Web/API/URLSearchParams) for the full API.

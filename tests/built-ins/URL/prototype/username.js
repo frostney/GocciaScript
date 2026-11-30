@@ -48,4 +48,10 @@ describe("URL.prototype.username", () => {
     url.username = "üĀ\u{1F600}";
     expect(url.username).toBe("%C3%BC%C4%80%F0%9F%98%80");
   });
+
+  test("setter does nothing on a URL with an empty host", () => {
+    const url = new URL("sc:///");
+    url.username = "x";
+    expect(url.href).toBe("sc:///");
+  });
 });

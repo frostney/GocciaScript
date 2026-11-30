@@ -43,4 +43,40 @@ describe("URL.prototype.host", () => {
     url.host = "newhost.com:3000";
     expect(url.href).toBe("https://newhost.com:3000/path");
   });
+
+  test("setter keeps the port when the value has none", () => {
+    const url = new URL("http://example.net:8080/p");
+    url.host = "example.com";
+    expect(url.href).toBe("http://example.com:8080/p");
+  });
+
+  test("setter takes the digits before the first non-digit as the port", () => {
+    const url = new URL("http://example.net/p");
+    url.host = "example.com:8080stuff";
+    expect(url.href).toBe("http://example.com:8080/p");
+  });
+
+  test("setter keeps the host it set when the port is out of range", () => {
+    const url = new URL("http://example.net/p");
+    url.host = "example.com:65536";
+    expect(url.href).toBe("http://example.com/p");
+  });
+
+  test("setter ignores what follows the host and keeps the path", () => {
+    const url = new URL("http://example.net/p?q");
+    url.host = "example.com/other";
+    expect(url.href).toBe("http://example.com/p?q");
+  });
+
+  test("setter leaves a URL with credentials or a port with its host when the value is empty", () => {
+    const url = new URL("sc://user@h/");
+    url.host = "";
+    expect(url.href).toBe("sc://user@h/");
+  });
+
+  test("setter on a file URL turns localhost into the empty host", () => {
+    const url = new URL("file://h/p");
+    url.host = "localhost";
+    expect(url.href).toBe("file:///p");
+  });
 });

@@ -54,4 +54,11 @@ describe("URL.prototype.search", () => {
     url.search = "?q=éĀ\u{1F600}";
     expect(url.search).toBe("?q=%C3%A9%C4%80%F0%9F%98%80");
   });
+
+  test("setter removes tabs and newlines and keeps # in the query", () => {
+    const url = new URL("http://h/#f");
+    url.search = "a\tb#c";
+    expect(url.search).toBe("?ab%23c");
+    expect(url.hash).toBe("#f");
+  });
 });

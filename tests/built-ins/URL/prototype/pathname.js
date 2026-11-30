@@ -71,4 +71,23 @@ describe("URL.prototype.pathname", () => {
     expect(url.pathname).toBe("/a%01");
     expect(url.href).toBe("non-spec:/a%01");
   });
+
+  test("setter percent-encodes ? and # in the value", () => {
+    const url = new URL("http://example.net/a?q#f");
+    url.pathname = "/b?c#d";
+    expect(url.pathname).toBe("/b%3Fc%23d");
+    expect(url.href).toBe("http://example.net/b%3Fc%23d?q#f");
+  });
+
+  test("setter reads backslashes and dot segments of a special URL's path", () => {
+    const url = new URL("http://example.net/home");
+    url.pathname = "\\a\\%2E\\b\\%2e.\\c";
+    expect(url.pathname).toBe("/a/c");
+  });
+
+  test("setter with an empty value on a URL with no host leaves one empty segment", () => {
+    const url = new URL("foo:/some/path");
+    url.pathname = "";
+    expect(url.href).toBe("foo:/");
+  });
 });

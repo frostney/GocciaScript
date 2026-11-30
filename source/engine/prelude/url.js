@@ -1,8 +1,8 @@
 // URL and URLSearchParams (WHATWG URL Standard) for the CLI host. The parser, serializers and
 // percent-encoders are Goccia.URL.Parser's, reached through Goccia.HostAPI's natives (n): urlParse(input, base)
-// returns the URL record as an array, null for a failure, or -1 for an invalid base; urlOrigin, urlEncode(kind,
-// input, special) with kind 0 userinfo, 1 query, 2 fragment; formParse (names and values interleaved) and
-// formSerialize. Called once per realm with the global object; installs URL and URLSearchParams.
+// returns the URL record as an array, null for a failure, or -1 for an invalid base; urlSet(record, kind, value) runs a
+// setter's parse; urlOrigin, urlEncodeUserinfo, formParse (names and values interleaved) and formSerialize. Called
+// once per realm with the global object; installs URL and URLSearchParams.
 (function (G, n, shared) {
   void shared;
   'use strict';
@@ -10,14 +10,12 @@
   const getOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
   // what the functions below call, captured before any script runs: a script that replaces a prototype method or a
   // global does not reach into URL or URLSearchParams
-  const { TypeError, String, Number } = G;
+  const { TypeError, String } = G;
   const ObjectCreate = Object.create, ownKeys = Reflect.ownKeys, ReflectApply = Reflect.apply;
   const SymIterator = Symbol.iterator;
   const uncurryThis = Function.prototype.bind.bind(Function.prototype.call);
   const toWellFormed = uncurryThis(String.prototype.toWellFormed);
-  const StringPrototypeSlice = uncurryThis(String.prototype.slice), StringPrototypeIndexOf = uncurryThis(String.prototype.indexOf);
-  const StringPrototypeToLowerCase = uncurryThis(String.prototype.toLowerCase), StringPrototypeTrim = uncurryThis(String.prototype.trim);
-  const ArrayPrototypeJoin = uncurryThis(Array.prototype.join), RegExpPrototypeExec = uncurryThis(RegExp.prototype.exec);
+  const StringPrototypeSlice = uncurryThis(String.prototype.slice), ArrayPrototypeJoin = uncurryThis(Array.prototype.join);
   const WeakMapPrototypeGet = uncurryThis(WeakMap.prototype.get), WeakMapPrototypeSet = uncurryThis(WeakMap.prototype.set);
   const usv = v => toWellFormed(String(v));
   // a list append that defines the index (a setter on Array.prototype must not see it)
@@ -274,76 +272,59 @@
       return n.urlOrigin(r[0], r[3], r[4], r[5]);
     }
     get protocol() { return URL.#check(this, 'protocol getter')[0] + ':'; }
+    // The setters (URL Standard section 6.1) run the basic URL parser with this URL given and a state override,
+    // through urlSet, after their own checks.
+    #set(kind, s) { const p = n.urlSet(this.#r, kind, s); if (p !== null) this.#r = p; }
+    // a URL cannot have a username, password or port when its host is null or empty, or its scheme is file
+    static #noCredentials(r) { return r[4] || r[3] === '' || r[0] === 'file'; }
     set protocol(v) {
-      const r = URL.#check(this, 'protocol setter');
-      let s = usv(v);
-      const colon = StringPrototypeIndexOf(s, ':');
-      if (colon >= 0) s = StringPrototypeSlice(s, 0, colon);
-      s = StringPrototypeToLowerCase(s);
-      if (s === '' || RegExpPrototypeExec(/^[a-z][a-z0-9+\-.]*$/, s) === null) return;
-      if (n.isSpecial(r[0]) !== n.isSpecial(s)) return;
-      if ((r[0] === 'file') !== (s === 'file')) return;
-      r[0] = s;
-      if (r[5] === n.defaultPort(s)) r[5] = -1;
+      URL.#check(this, 'protocol setter');
+      this.#set(0, usv(v));
     }
     get username() { return URL.#check(this, 'username getter')[1]; }
     set username(v) {
       const r = URL.#check(this, 'username setter');
-      if (r[4] || r[0] === 'file') return;
-      r[1] = n.urlEncode(0, usv(v), false);
+      if (URL.#noCredentials(r)) return;
+      r[1] = n.urlEncodeUserinfo(usv(v));
     }
     get password() { return URL.#check(this, 'password getter')[2]; }
     set password(v) {
       const r = URL.#check(this, 'password setter');
-      if (r[4] || r[0] === 'file') return;
-      r[2] = n.urlEncode(0, usv(v), false);
+      if (URL.#noCredentials(r)) return;
+      r[2] = n.urlEncodeUserinfo(usv(v));
     }
     get host() { const r = URL.#check(this, 'host getter'); return r[5] === -1 ? r[3] : r[3] + ':' + r[5]; }
     set host(v) {
       const r = URL.#check(this, 'host setter');
       if (r[7]) return;
-      const p = n.urlParse(r[0] + '://' + usv(v) + '/');
-      if (p !== null && p !== -1 && !p[4]) { r[3] = p[3]; r[4] = false; r[5] = p[5]; }
+      this.#set(1, usv(v));
     }
     get hostname() { return URL.#check(this, 'hostname getter')[3]; }
     set hostname(v) {
       const r = URL.#check(this, 'hostname setter');
       if (r[7]) return;
-      const p = n.urlParse(r[0] + '://' + usv(v) + '/');
-      if (p !== null && p !== -1 && !p[4]) { r[3] = p[3]; r[4] = false; }
+      this.#set(2, usv(v));
     }
     get port() { const r = URL.#check(this, 'port getter'); return r[5] === -1 ? '' : String(r[5]); }
     set port(v) {
       const r = URL.#check(this, 'port setter');
-      if (r[4] || r[0] === 'file') return;
-      const s = StringPrototypeTrim(usv(v));
+      if (URL.#noCredentials(r)) return;
+      const s = usv(v);
       if (s === '') { r[5] = -1; return; }
-      if (RegExpPrototypeExec(/^[+-]?\d+$/, s) === null) return;
-      const port = Number(s);
-      if (port < 0 || port > 65535) return;
-      r[5] = port === n.defaultPort(r[0]) ? -1 : port;
+      this.#set(3, s);
     }
     get pathname() { return URL.#check(this, 'pathname getter')[6]; }
     set pathname(v) {
       const r = URL.#check(this, 'pathname setter');
       if (r[7]) return;
-      let s = usv(v);
-      if (s.length > 0 && s[0] !== '/') s = '/' + s;
-      // The setter parses with a URL given, so the C0 controls and spaces at the end of the value are not removed
-      // (URL Standard 4.4 step 1.3); the closing # keeps the parse of the whole string from removing them.
-      const p = n.urlParse((r[4] ? r[0] + ':' + s : r[0] + '://' + r[3] + s) + '#');
-      if (p !== null && p !== -1) r[6] = p[6];
+      this.#set(4, usv(v));
     }
     get search() { const r = URL.#check(this, 'search getter'); return r[9] || r[8] === '' ? '' : '?' + r[8]; }
     set search(v) {
       const r = URL.#check(this, 'search setter');
-      let s = usv(v);
+      const s = usv(v);
       if (s === '') { r[9] = true; r[8] = ''; }
-      else {
-        if (s[0] === '?') s = StringPrototypeSlice(s, 1);
-        r[9] = false;
-        r[8] = n.urlEncode(1, s, n.isSpecial(r[0]));
-      }
+      else this.#set(5, s[0] === '?' ? StringPrototypeSlice(s, 1) : s);
       this.#syncParams();
     }
     get searchParams() {
@@ -357,13 +338,9 @@
     get hash() { const r = URL.#check(this, 'hash getter'); return r[11] || r[10] === '' ? '' : '#' + r[10]; }
     set hash(v) {
       const r = URL.#check(this, 'hash setter');
-      let s = usv(v);
+      const s = usv(v);
       if (s === '') { r[11] = true; r[10] = ''; }
-      else {
-        if (s[0] === '#') s = StringPrototypeSlice(s, 1);
-        r[11] = false;
-        r[10] = n.urlEncode(2, s, false);
-      }
+      else this.#set(6, s[0] === '#' ? StringPrototypeSlice(s, 1) : s);
     }
     toString() { return URL.#href(URL.#check(this, 'prototype.toString')); }
     toJSON() { return URL.#href(URL.#check(this, 'prototype.toJSON')); }

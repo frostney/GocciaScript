@@ -26,11 +26,12 @@ describe("URL.prototype.hostname", () => {
     expect(url.port).toBe("8080");
   });
 
-  test("setter does not accept port in hostname", () => {
+  test("setter leaves the URL unchanged for a value with a port", () => {
     const url = new URL("https://example.com/path");
+    // the hostname state returns failure at a ":" when the hostname setter runs it
     url.hostname = "other.org:9000";
-    // port embedded in hostname string is ignored
-    expect(url.hostname).toBe("other.org");
+    expect(url.hostname).toBe("example.com");
+    expect(url.href).toBe("https://example.com/path");
   });
 
   test("href reflects updated hostname", () => {
@@ -43,5 +44,11 @@ describe("URL.prototype.hostname", () => {
     const url = new URL("https://example.com:3000/path");
     url.hostname = "other.org";
     expect(url.href).toBe("https://other.org:3000/path");
+  });
+
+  test("setter ignores what follows a host and keeps the path", () => {
+    const url = new URL("http://example.net/p");
+    url.hostname = "example.com/x";
+    expect(url.href).toBe("http://example.com/p");
   });
 });

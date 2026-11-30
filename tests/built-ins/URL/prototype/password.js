@@ -48,4 +48,10 @@ describe("URL.prototype.password", () => {
     url.password = "üĀ\u{1F600}";
     expect(url.password).toBe("%C3%BC%C4%80%F0%9F%98%80");
   });
+
+  test("setter does nothing on a URL with an empty host", () => {
+    const url = new URL("sc:///");
+    url.password = "x";
+    expect(url.href).toBe("sc:///");
+  });
 });
