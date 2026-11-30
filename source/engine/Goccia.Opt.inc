@@ -4065,8 +4065,12 @@ begin
   for K := 0 to OGJCount - 1 do
   begin
     G := OGJ[K].G;
-    { a guard node with no frame state (never OGuard's) would resume the template at PC 0: the region is not used }
-    if (G >= 0) and (ON[G].FS < 0) then Exit;
+    { a guard node with no frame state (FS < 0) would resume the template at PC 0: the region is not used }
+    if (G >= 0) and (ON[G].FS < 0) then
+    begin
+      if OptLog then WriteLn(ErrOutput, 'opt: guard node ', G, ' op ', ON[G].Op, ' has no frame state');
+      Exit;
+    end;
     if G >= 0 then J := G else J := ONCount + (-1 - G);
     if OGJ[K].Fb <> 0 then
     begin

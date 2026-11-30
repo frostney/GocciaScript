@@ -28,22 +28,54 @@ for (let k = 0; k < CALLS; k++) {
   check('nested count ' + k, counter, 20);
 }
 
-// each out-of-range value, met only after warm-up
-for (const [name, value] of [['Infinity', 1 / 0], ['-Infinity', -1 / 0], ['NaN', 0 / 0], ['2 ** 64', 2 ** 64],
-                             ['-(2 ** 70)', -(2 ** 70)]]) {
-  let count = 0, sum = 0;
-  const run = (x) => {
+// each out-of-range value, met only after warm-up, in a function of its own: a template that deopts at every call
+// gives up on the optimizing tier, so a function shared by the cases would leave the later ones in baseline code
+let count = 0, sum = 0;
+const runs = [
+  (x) => {
     for (let i = 0; i < 5; i++)
       for (let j = 0; j < 4; j++) {
         sum = sum + (x | 0);
         count = count + 1;
       }
-  };
+  },
+  (x) => {
+    for (let i = 0; i < 5; i++)
+      for (let j = 0; j < 4; j++) {
+        sum = sum + (x | 0);
+        count = count + 1;
+      }
+  },
+  (x) => {
+    for (let i = 0; i < 5; i++)
+      for (let j = 0; j < 4; j++) {
+        sum = sum + (x | 0);
+        count = count + 1;
+      }
+  },
+  (x) => {
+    for (let i = 0; i < 5; i++)
+      for (let j = 0; j < 4; j++) {
+        sum = sum + (x | 0);
+        count = count + 1;
+      }
+  },
+  (x) => {
+    for (let i = 0; i < 5; i++)
+      for (let j = 0; j < 4; j++) {
+        sum = sum + (x | 0);
+        count = count + 1;
+      }
+  },
+];
+const values = [['Infinity', 1 / 0], ['-Infinity', -1 / 0], ['NaN', 0 / 0], ['2 ** 64', 2 ** 64], ['-(2 ** 70)', -(2 ** 70)]];
+for (let c = 0; c < values.length; c++) {
+  const [name, value] = values[c];
+  const run = runs[c];
   for (let k = 0; k < CALLS; k++) {
     count = 0;
     sum = 0;
-    const x = k < CALLS - 1 ? k + 0.5 : value;
-    run(x);
+    run(k < CALLS - 1 ? k + 0.5 : value);
     check(name + ' count ' + k, count, 20);
     check(name + ' sum ' + k, sum, k < CALLS - 1 ? 20 * k : 0);
   }
