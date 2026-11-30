@@ -262,7 +262,17 @@
       this.#r = p;
       this.#syncParams();
     }
-    get origin() { const r = URL.#check(this, 'origin getter'); return n.urlOrigin(r[0], r[3], r[4], r[5]); }
+    get origin() {
+      const r = URL.#check(this, 'origin getter');
+      // URL Standard 4.7: a blob: URL's origin is that of the URL its path parses as, when that is http, https or
+      // file, and opaque otherwise (no blob URL entry is ever registered here)
+      if (r[0] === 'blob') {
+        const p = n.urlParse(r[6]);
+        if (p === null || (p[0] !== 'http' && p[0] !== 'https' && p[0] !== 'file')) return 'null';
+        return n.urlOrigin(p[0], p[3], p[4], p[5]);
+      }
+      return n.urlOrigin(r[0], r[3], r[4], r[5]);
+    }
     get protocol() { return URL.#check(this, 'protocol getter')[0] + ':'; }
     set protocol(v) {
       const r = URL.#check(this, 'protocol setter');
@@ -319,7 +329,9 @@
       if (r[7]) return;
       let s = usv(v);
       if (s.length > 0 && s[0] !== '/') s = '/' + s;
-      const p = n.urlParse(r[4] ? r[0] + ':' + s : r[0] + '://' + r[3] + s);
+      // The setter parses with a URL given, so the C0 controls and spaces at the end of the value are not removed
+      // (URL Standard 4.4 step 1.3); the closing # keeps the parse of the whole string from removing them.
+      const p = n.urlParse((r[4] ? r[0] + ':' + s : r[0] + '://' + r[3] + s) + '#');
       if (p !== null && p !== -1) r[6] = p[6];
     }
     get search() { const r = URL.#check(this, 'search getter'); return r[9] || r[8] === '' ? '' : '?' + r[8]; }

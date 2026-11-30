@@ -111,12 +111,6 @@ begin
             ((C >= 'a') and (C <= 'f'));
 end;
 
-function IsASCIIWhitespace(const C: Char): Boolean; {$IFDEF FPC}inline;{$ENDIF}
-begin
-  // ASCII tab, LF, CR, space
-  Result := (C = #9) or (C = #10) or (C = #13) or (C = ' ');
-end;
-
 function ASCIILower(const C: Char): Char; {$IFDEF FPC}inline;{$ENDIF}
 begin
   if (C >= 'A') and (C <= 'Z') then
@@ -1047,7 +1041,7 @@ var
   PortNum: Integer;
   Host: string;
   Segment: string;
-  J, K: Integer;
+  J, K, Start, Stop: Integer;
 
   function Peek(const AOffset: Integer): Char;
   begin
@@ -1055,6 +1049,12 @@ var
       Result := Input[I + AOffset]
     else
       Result := EOF_CHAR;
+  end;
+
+  // The end of the input, which a U+0000 in it is not.
+  function AtEOF: Boolean;
+  begin
+    Result := I > Len;
   end;
 
   function CurrentChar: Char;
@@ -1089,11 +1089,17 @@ begin
   // cannot join two unpaired halves into a pair.
   Input := ToWellFormedUTF16(AInput);
 
-  // §4.4 step 1: strip leading/trailing ASCII whitespace
-  while (Length(Input) > 0) and IsASCIIWhitespace(Input[1]) do
-    Delete(Input, 1, 1);
-  while (Length(Input) > 0) and IsASCIIWhitespace(Input[Length(Input)]) do
-    SetLength(Input, Length(Input) - 1);
+  // §4.4 step 1.3: remove any leading and trailing C0 control or space
+  // (U+0000 to U+0020). The step runs only when no URL is given, which every
+  // caller here is: the prelude's pathname setter, which the standard parses
+  // with a URL given, ends its input with # so its path's end is kept.
+  Start := 1;
+  while (Start <= Length(Input)) and (Ord(Input[Start]) <= $20) do
+    Inc(Start);
+  Stop := Length(Input);
+  while (Stop >= Start) and (Ord(Input[Stop]) <= $20) do
+    Dec(Stop);
+  Input := Copy(Input, Start, Stop - Start + 1);
 
   // §4.4 step 2: remove ASCII tabs and newlines
   J := 1;
@@ -1122,7 +1128,8 @@ begin
   while State <> upsDone do
   begin
     C := CurrentChar;
-    // EOF is represented as a sentinel EOF_CHAR when I > Len
+    // At the end of the input C is EOF_CHAR, which a U+0000 in the input is
+    // as well, so the end is tested with AtEOF.
 
     case State of
       // §4.4.1 scheme start state
@@ -1316,7 +1323,7 @@ begin
             State := upsFragment;
             Inc(I);
           end
-          else if C <> EOF_CHAR then
+          else if not AtEOF then
           begin
             URL.Query := '';
             URL.HasNullQuery := True;
@@ -1413,7 +1420,7 @@ begin
           Buffer := '';
           Inc(I);
         end
-        else if CharInSet(C, [EOF_CHAR, '/', '?', '#']) or (IsSpecial and (C = '\')) then
+        else if AtEOF or CharInSet(C, ['/', '?', '#']) or (IsSpecial and (C = '\')) then
         begin
           // End of authority — buffer contains host[:port] accumulated since last '@'
           if AtSignSeen and (Buffer = '') then
@@ -1467,7 +1474,7 @@ begin
             end;
           end;
         end
-        else if CharInSet(C, [EOF_CHAR, '/', '?', '#']) or (IsSpecial and (C = '\')) then
+        else if AtEOF or CharInSet(C, ['/', '?', '#']) or (IsSpecial and (C = '\')) then
         begin
           if IsSpecial and (Buffer = '') then
           begin
@@ -1511,7 +1518,7 @@ begin
           Buffer := Buffer + C;
           Inc(I);
         end
-        else if CharInSet(C, [EOF_CHAR, '/', '?', '#']) or (IsSpecial and (C = '\')) or
+        else if AtEOF or CharInSet(C, ['/', '?', '#']) or (IsSpecial and (C = '\')) or
                 AHasStateOverride then
         begin
           if Buffer <> '' then
@@ -1582,7 +1589,7 @@ begin
             State := upsFragment;
             Inc(I);
           end
-          else if C <> EOF_CHAR then
+          else if not AtEOF then
           begin
             URL.Query := '';
             URL.HasNullQuery := True;
@@ -1632,7 +1639,7 @@ begin
       // §4.4.16 file host state
       upsFileHost:
       begin
-        if CharInSet(C, [EOF_CHAR, '/', '\', '?', '#']) then
+        if AtEOF or CharInSet(C, ['/', '\', '?', '#']) then
         begin
           // end of host
           if IsWindowsDriveLetter(Buffer) then
@@ -1707,7 +1714,7 @@ begin
           State := upsFragment;
           Inc(I);
         end
-        else if C <> EOF_CHAR then
+        else if not AtEOF then
         begin
           State := upsPath;
           if C <> '/' then
@@ -1724,7 +1731,7 @@ begin
       // §4.4.18 path state
       upsPath:
       begin
-        if (C = EOF_CHAR) or (C = '/') or (IsSpecial and (C = '\')) or
+        if AtEOF or (C = '/') or (IsSpecial and (C = '\')) or
            (not AHasStateOverride and ((C = '?') or (C = '#'))) then
         begin
           // Process buffer as a path segment
@@ -1769,7 +1776,7 @@ begin
             State := upsFragment;
             Inc(I);
           end
-          else if C = EOF_CHAR then
+          else if AtEOF then
           begin
             State := upsDone;
           end
@@ -1815,7 +1822,7 @@ begin
             URL.OpaquePath := URL.OpaquePath + ' ';
           Inc(I);
         end
-        else if C = EOF_CHAR then
+        else if AtEOF then
         begin
           State := upsDone;
         end
@@ -1841,7 +1848,7 @@ begin
           State := upsFragment;
           Inc(I);
         end
-        else if C = EOF_CHAR then
+        else if AtEOF then
         begin
           URL.Query := URL.Query + PercentEncodeForQuery(Buffer, IsSpecial);
           Buffer := '';
@@ -1857,7 +1864,7 @@ begin
       // §4.4.21 fragment state
       upsFragment:
       begin
-        if C = EOF_CHAR then
+        if AtEOF then
         begin
           URL.Fragment := URL.Fragment + PercentEncodeForFragment(Buffer);
           Buffer := '';
