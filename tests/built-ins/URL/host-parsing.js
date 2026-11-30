@@ -175,6 +175,70 @@ describe("URL constructor host parsing", () => {
     });
   });
 
+  describe("IDNA (UTS #46 ToASCII)", () => {
+    test("a non-ASCII domain becomes its Punycode form", () => {
+      expect(new URL("http://café/").host).toBe("xn--caf-dma");
+      expect(new URL("https://faß.ExAmPlE/").host).toBe("xn--fa-hia.example");
+      expect(new URL("http://你好你好/").host).toBe("xn--6qqa088eba");
+      expect(new URL("http://\u2603.example/").href).toBe("http://xn--n3h.example/");
+    });
+
+    test("a percent-encoded domain is decoded before it is mapped", () => {
+      expect(new URL("https://%e2%98%83/").host).toBe("xn--n3h");
+    });
+
+    test("mapping lowercases, folds width and turns ideographic dots into dots", () => {
+      expect(new URL("http://\uff27\uff4f.com/").host).toBe("go.com");
+      expect(new URL("http://www.foo\u3002bar.com/").host).toBe("www.foo.bar.com");
+      expect(
+        new URL("http://\uff10\uff38\uff43\uff10\uff0e\uff10\uff12\uff15\uff10\uff0e\uff10\uff11/").host,
+      ).toBe("192.168.0.1");
+    });
+
+    test("ignored code points are removed", () => {
+      expect(new URL("https://a\u00adb/").host).toBe("ab");
+      expect(new URL("https://a%C2%ADb/").host).toBe("ab");
+      expect(new URL("http://GOO\u200b\u2060\ufeffgoo.com/").host).toBe("googoo.com");
+    });
+
+    test("an ASCII domain is lowercased whatever its labels hold", () => {
+      expect(new URL("http://xn--a/").host).toBe("xn--a");
+      expect(new URL("http://-x.XN--zca/").host).toBe("-x.xn--zca");
+    });
+
+    test("a domain mixing Punycode and Unicode labels validates the Punycode", () => {
+      expect(new URL("http://xn--zca.\u00df/").host).toBe("xn--zca.xn--zca");
+      throwsTypeError("http://xn--a.\u00df/");
+      throwsTypeError("http://xn---9ca.\u00e9/");
+    });
+
+    test("a domain that IDNA refuses is refused", () => {
+      throwsTypeError("https://\ufffd/");
+      throwsTypeError("https://%EF%BF%BD/");
+      throwsTypeError("https://example.com%80/");
+      throwsTypeError("http://\ufdd0zyx.com/");
+      throwsTypeError("https://\u00ad/");
+      throwsTypeError("http://GOO\u00a0\u3000goo.com/");
+      throwsTypeError("http://a\u200cb/");
+      throwsTypeError("http://\u064aa/");
+    });
+
+    test("a mapping that yields a forbidden domain code point is refused", () => {
+      throwsTypeError("http://\uff05\uff14\uff11.com/");
+      throwsTypeError("http://example.com\uff0ffoo/");
+      throwsTypeError("http://www.lookout.net\uff1a80/");
+    });
+
+    test("a file host goes through IDNA too", () => {
+      expect(new URL("file://a\u00adb/p").host).toBe("ab");
+      throwsTypeError("file://\u00ad/p");
+    });
+
+    test("a non-special host is not mapped", () => {
+      expect(new URL("foo://caf\u00e9/").host).toBe("caf%C3%A9");
+    });
+  });
+
   describe("an empty host", () => {
     test("before a port is refused, whatever the scheme", () => {
       throwsTypeError("http://:80/");

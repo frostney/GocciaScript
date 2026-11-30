@@ -830,6 +830,8 @@ type
     procedure RaiseUnsupported(const AWhat: UnicodeString; N: TObject);
     function ExprAny(E: TGocciaExpression): Integer;
     function IsDiscardable(E: TGocciaExpression): Boolean;
+    function IsPreludeDefine(E: TGocciaExpression): Boolean;
+    procedure CompilePreludeDefine(E: TGocciaCallExpression; Dest: Integer);
     function PureRead(E: TGocciaExpression): Boolean;
     function StableBase(E: TGocciaExpression): Boolean;
     function NewICSlot: Integer;
@@ -6103,7 +6105,44 @@ function TCompiler.IsDiscardable(E: TGocciaExpression): Boolean;
 begin
   Result := (E is TGocciaAssignmentExpression) or (E is TGocciaIncrementExpression) or
     (E is TGocciaPropertyAssignmentExpression) or (E is TGocciaComputedPropertyAssignmentExpression) or
-    (E is TGocciaCompoundAssignmentExpression);
+    (E is TGocciaCompoundAssignmentExpression) or IsPreludeDefine(E);
+end;
+
+{ a prelude's CreateDataPropertyOrThrow(O, P, V) (7.3.6): the engine's own code defines a data property in one
+  instruction (opDefFieldC, ToPropertyKey(P) included), without a call and without consulting O's prototypes, as
+  JavaScriptCore's builtins write @putByValDirect. The name is no binding: only a call of it compiles, in a
+  prelude, where no declaration of the name shadows it (docs/adr, prelude CreateDataPropertyOrThrow) }
+function TCompiler.IsPreludeDefine(E: TGocciaExpression): Boolean;
+var F: TFuncState; S: TScope; J: Integer;
+begin
+  Result := CompilingPrelude and (E is TGocciaCallExpression) and
+    (TGocciaCallExpression(E).Callee is TGocciaIdentifierExpression) and
+    (TGocciaIdentifierExpression(TGocciaCallExpression(E).Callee).Name = 'CreateDataPropertyOrThrow') and
+    not FindBinding('CreateDataPropertyOrThrow', F, S, J);
+end;
+
+{ O, then P, then V, each read in place where nothing evaluated after it can change it (as O[P] = V); the call's
+  value is undefined }
+procedure TCompiler.CompilePreludeDefine(E: TGocciaCallExpression; Dest: Integer);
+var Save, O, K, V, I: Integer; OE, KE, VE: TGocciaExpression; Discard: Boolean;
+begin
+  Discard := TopDiscard;
+  TopDiscard := False;
+  if E.Arguments.Count <> 3 then raise ECompileError.Create('CreateDataPropertyOrThrow takes three arguments');
+  for I := 0 to 2 do
+    if E.Arguments[I] is TGocciaSpreadExpression then
+      raise ECompileError.Create('CreateDataPropertyOrThrow takes three arguments');
+  OE := E.Arguments[0]; KE := E.Arguments[1]; VE := E.Arguments[2];
+  Save := FS.FreeReg;
+  if (PureRead(KE) and PureRead(VE)) or StableBase(OE) then O := ExprAny(OE)
+  else begin O := AllocReg; ExprTo(OE, O); end;
+  if PureRead(VE) or StableBase(KE) then K := ExprAny(KE)
+  else begin K := AllocReg; ExprTo(KE, K); end;
+  V := ExprAny(VE);
+  NotePosition(E, False);
+  Emit(Ins(opDefFieldC, O, V, K));
+  FreeTo(Save);
+  if not Discard then Emit(Ins(opLoadUndef, Dest, 0, 0));
 end;
 
 function TCompiler.ExprAny(E: TGocciaExpression): Integer;
@@ -7138,6 +7177,11 @@ var Base, Argc, K: Integer; M: TGocciaMemberExpression; Spread: Boolean; J: Inte
   Reuse: Boolean; EvalHint, EvalDescConst: Integer; F: TFuncState; Callee: TGocciaExpression; ParenChain: Boolean;
   IsLink: Boolean; SavedJ: TJumpList; Tail: Boolean;
 begin
+  if IsPreludeDefine(E) then
+  begin
+    CompilePreludeDefine(E, Dest);
+    Exit;
+  end;
   IsLink := ChainBegin(SavedJ);
   UndefThis := False;
   EvalHint := 0;

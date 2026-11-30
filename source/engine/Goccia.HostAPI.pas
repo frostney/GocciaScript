@@ -426,13 +426,18 @@ function Host_URLParse(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var R, B: TGocciaURLRecord;
 begin
   Result := True;
-  if Argc >= 2 then
-  begin
-    B := ParseURL(U8(ArgStr(Args, Argc, 2)));
-    if not B.IsValid then begin Res := MkInt(-1); Exit; end;
-    R := ParseURLWithBase(U8(ArgStr(Args, Argc, 1)), B);
-  end
-  else R := ParseURL(U8(ArgStr(Args, Argc, 1)));
+  { a host's IDNA polls the run's limits (CheckNativeWork); a refusal leaves the engine's error pending }
+  try
+    if Argc >= 2 then
+    begin
+      B := ParseURL(U8(ArgStr(Args, Argc, 2)));
+      if not B.IsValid then begin Res := MkInt(-1); Exit; end;
+      R := ParseURLWithBase(U8(ArgStr(Args, Argc, 1)), B);
+    end
+    else R := ParseURL(U8(ArgStr(Args, Argc, 1)));
+  except
+    on ENativeWorkStopped do Exit(False);
+  end;
   if R.IsValid then Res := RecordValue(R) else Res := VNull;
 end;
 
@@ -2924,8 +2929,13 @@ begin
     LimitsDropTimer;
     ClearTimeoutAbort;
     Pending := VUndefined;
-    { the requests the body started are not waited for after it: their promises stay pending }
-    FetchCancelFrom(Mark);
+    { the requests the body started are not waited for after it: their promises stay pending. An abandoned event the
+      sink could not record ends the run, as any failed audit does }
+    if not FetchCancelFrom(Mark) then
+    begin
+      PopRoots(1);
+      Exit(False);
+    end;
     if (Work <> nil) and (Work = EmbedderWork) then Work.DiscardFrom(HostMark);
     Status := 'timeout';
   end

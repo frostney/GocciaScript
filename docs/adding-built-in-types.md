@@ -215,24 +215,31 @@ captures alone. Its CLI test watches the import with the tripwire below and expe
   the same way (`uncurryThis(getOwnPropertyDescriptor(Map.prototype, 'size').get)`), including a typed array's
   `length`, `buffer` and `byteOffset`. `ReflectApply(f, this, args)` replaces `f.call` and `f.apply`. The VM and the
   baseline JIT call an uncurried method as fast as a method call ([Bytecode VM](bytecode-vm.md)).
-- **Lists.** Append with `defineProperty` (an index setter on `Array.prototype` must not see the value), or make a
-  list that never reaches a script without a prototype (`setPrototypeOf([], null)`) and store by index, which is as
-  fast as `push`. Do not call
+- **Defining a property.** `CreateDataPropertyOrThrow(O, P, V)` defines a writable, enumerable, configurable data
+  property as ECMA-262 §7.3.6 does: through O's `[[DefineOwnProperty]]`, never a setter or index accessor on its
+  prototypes, and a `TypeError` when O refuses it. It is no binding but a name the compiler knows in a prelude, which
+  makes a call of it one instruction (`opDefFieldC`, as a class's computed field): no call, no descriptor object, and
+  an index of an array stored straight into its elements. It is as fast as an assignment and several times faster
+  than `defineProperty` with a descriptor ([ADR 0213](adr/0213-preludes-define-data-properties-in-one-instruction.md)).
+  Use it wherever the specification says CreateDataProperty or CreateDataPropertyOrThrow, and to fill a prelude's
+  own records and lists.
+- **Lists.** Append with `CreateDataPropertyOrThrow(list, list.length, v)` (an index setter on `Array.prototype` must
+  not see the value), or make a list that never reaches a script without a prototype (`setPrototypeOf([], null)`) and
+  store by index. Do not call
   `map`, `filter`, `slice`, `concat`, `splice` or `flat` on a list the prelude made: they look up the array's
   `constructor` and `Symbol.species`; write the loop. The same holds for a typed array's `slice` and `subarray`
   and an `ArrayBuffer`'s `slice`.
-- **Arrays a script receives.** Fill them as lists without a prototype and give them `Array.prototype` once they
-  are full (`setPrototypeOf(list, ArrayPrototype)`), or append with `defineProperty`: the specification creates its
-  results with `CreateDataProperty`, which no setter sees. The same holds for a record a script receives
-  (`{ __proto__: null }` filled by assignment, then `setPrototypeOf(record, ObjectPrototype)`). Each
-  `setPrototypeOf` is a native call that rebuilds the object's shape, so on a path that makes one per row or
-  element (CSV and TSV parsing) it costs a measurable share of the work: measure it there.
+- **Arrays and records a script receives.** Fill them with `CreateDataPropertyOrThrow`, as the specification
+  creates its results: no setter sees their elements or fields, and they keep `Array.prototype` or
+  `Object.prototype` throughout (CSV and TSV rows). Filling one without a prototype and giving it its prototype
+  once it is full (`setPrototypeOf`) also works, but each `setPrototypeOf` is a native call that rebuilds the
+  object's shape, which costs a measurable share on a path that makes one per row or element.
 - **Records, options and tables.** A record the prelude builds and reads, an options object it passes to its own
   code and a lookup table read by a key it does not control have no prototype (`{ __proto__: null, ... }`), or
   every record of one kind has every field its readers read: a field a record lacks is read from
   `Object.prototype`, where a script may have put one. Define a field on an object that has a prototype
-  (`defineProperty`, an object literal) rather than assigning it: an assignment reaches a setter of that name. The
-  bags a script passes in are read with `Get`, as the specifications read them.
+  (`CreateDataPropertyOrThrow`, an object literal) rather than assigning it: an assignment reaches a setter of that
+  name. The bags a script passes in are read with `Get`, as the specifications read them.
 - **Strings.** Bound a string index by its length before reading it: past the end, `s[i]` is looked up on
   `String.prototype` and `Object.prototype`.
 - **Iteration.** No `for...of`, spread or array destructuring over a list, string, `Map` or `Set` the prelude
