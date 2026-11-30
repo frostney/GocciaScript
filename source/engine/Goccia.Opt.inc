@@ -1213,8 +1213,9 @@ begin
   end;
   if (ON[V].Kind = vkDbl) and (K = vkInt) then
   begin
-    { ToInt32 (a bitwise operand) }
+    { ToInt32 (a bitwise operand): its code deopts past 2^63 (Infinity, NaN), so it is a guard at this instruction }
     Result := OEmitNode(B, onD2I, vkInt, V, -1, 0);
+    if not OFail then OGuard(Result, OCurPC);
     Exit;
   end;
   if (ON[V].Kind = vkBool) and (K = vkInt) then Exit(V);
@@ -4064,6 +4065,8 @@ begin
   for K := 0 to OGJCount - 1 do
   begin
     G := OGJ[K].G;
+    { a guard node with no frame state (never OGuard's) would resume the template at PC 0: the region is not used }
+    if (G >= 0) and (ON[G].FS < 0) then Exit;
     if G >= 0 then J := G else J := ONCount + (-1 - G);
     if OGJ[K].Fb <> 0 then
     begin
