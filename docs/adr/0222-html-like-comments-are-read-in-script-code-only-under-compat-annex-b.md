@@ -65,9 +65,11 @@ agreed to it ("Agreed").
   of `annexB` with the `eval`, global, module, `Function` and `ShadowRealm` areas.
 - Detection's maximum parse counts (ADR 0140) gain no new case: the second parse for an HTML-like comment is the same
   second parse a strict Module needs, and the Script fallback after it stays the third.
-- A detected entry with module syntax whose Script reading fails because of an HTML-like comment, for example
-  `if (a <!--b) {}` beside an `export`, reports that `SyntaxError`, though a Module reading would parse. Detection
-  reads the entry as Script code first; `--source-type=module` reads it as a Module from the start.
+- Detection reads an entry as Script code first, so under the flag that reading decides two cases a Module reading
+  would decide otherwise. An entry whose Script reading fails because of an HTML-like comment, for example
+  `if (a <!--b) {}` beside an `export`, reports that `SyntaxError`, though a Module reading would parse. And module
+  syntax after `<!--` on the same line is part of the comment, so `let b = 1; 2 <!--b; export { b };` settles on
+  Script and runs as one. `--source-type=module` reads either entry as a Module from the start.
 - `scripts/engine/html-like-comments-test.sh` checks the `goccia` host with and without the flag; the source
   pipeline's unit tests, `scripts/test-cli-lexer.ts` and `tests/language/html-like-comments` check the
   applications.
