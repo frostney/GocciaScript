@@ -202,7 +202,7 @@ begin
   Result := DecodeUTF8WithReplacement(PercentDecodeBytes(AInput, False));
 end;
 
-// WHATWG URL Standard §4.1 Percent-encode sets
+// WHATWG URL Standard §1.3 Percent-encode sets
 
 // C0 control percent-encode set: U+0000–U+001F and > U+007E
 function InC0PercentEncodeSet(const B: Byte): Boolean; {$IFDEF FPC}inline;{$ENDIF}
@@ -237,13 +237,13 @@ begin
             (B = $3F) or (B = $5E) or (B = $60) or (B = $7B) or (B = $7D);
 end;
 
-// Userinfo percent-encode set: path + {/, :, ;, =, @, [, \, ], ^, |}
+// Userinfo percent-encode set: path + {/, :, ;, =, @, [, \, ], |}
 function InUserinfoPercentEncodeSet(const B: Byte): Boolean; {$IFDEF FPC}inline;{$ENDIF}
 begin
   Result := InPathPercentEncodeSet(B) or
             (B = $2F) or (B = $3A) or (B = $3B) or (B = $3D) or
             (B = $40) or (B = $5B) or (B = $5C) or (B = $5D) or
-            (B = $5E) or (B = $7C);
+            (B = $7C);
 end;
 
 // application/x-www-form-urlencoded percent-encode set (for form data)
