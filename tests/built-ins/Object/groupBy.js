@@ -24,6 +24,38 @@ describe("Object.groupBy", () => {
     expect(indices).toEqual([0, 1]);
   });
 
+  test("a key and its string form are one group", () => {
+    const result = Object.groupBy([1, 2, 3], (n) => (n === 2 ? "1" : 1));
+    expect(Object.keys(result)).toEqual(["1"]);
+    expect(result["1"]).toEqual([1, 2, 3]);
+  });
+
+  test("groupBy does not call get or set methods a script puts on Map's prototype", () => {
+    const { get, set } = Map.prototype;
+    let calls = 0;
+    const patched = {
+      get(k) { calls++; return get.call(this, k); },
+      set(k, v) { calls++; return set.call(this, k, v); },
+    };
+    Map.prototype.get = patched.get;
+    Map.prototype.set = patched.set;
+    try {
+      const result = Object.groupBy(["x", "y", "x"], (s) => s);
+      expect(calls).toBe(0);
+      expect(result.x).toEqual(["x", "x"]);
+    } finally {
+      Map.prototype.get = get;
+      Map.prototype.set = set;
+    }
+  });
+
+  test("many distinct keys", () => {
+    const items = Array.from({ length: 5000 }, (_, i) => i);
+    const result = Object.groupBy(items, (i) => "k" + (i % 2500));
+    expect(Object.keys(result).length).toBe(2500);
+    expect(result.k2499).toEqual([2499, 4999]);
+  });
+
   test("result has null prototype", () => {
     const result = Object.groupBy([1], () => "a");
     expect(Object.getPrototypeOf(result)).toBe(null);

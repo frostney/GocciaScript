@@ -106,30 +106,70 @@ begin
   AppendCodePoint(ACodePoints, ACount, ACodePoint);
 end;
 
+const
+  // A run of non-starters this long or shorter is ordered in place; a longer
+  // one by counting, so a run of any length takes time in proportion to it.
+  SHORT_NON_STARTER_RUN = 16;
+
+// Unicode §3.11 canonical ordering: each maximal run of code points whose
+// Canonical_Combining_Class is not 0 is sorted, stably, by that class.
 procedure CanonicallyOrder(var ACodePoints: TUnicodeCodePoints;
   const ACount: Integer);
 var
-  CombiningClass, PreviousClass: Byte;
+  Classes: array of Byte;
+  Sorted: TUnicodeCodePoints;
+  Counts: array[0..256] of Integer;
+  RunStart, RunEnd, Index, Position, ClassValue: Integer;
   CodePoint: Cardinal;
-  Index, Position: Integer;
+  CombiningClass: Byte;
 begin
-  for Index := 1 to ACount - 1 do
+  SetLength(Classes, ACount);
+  for Index := 0 to ACount - 1 do
+    Classes[Index] := UnicodeCanonicalCombiningClass(ACodePoints[Index]);
+  RunStart := 0;
+  while RunStart < ACount do
   begin
-    CombiningClass := UnicodeCanonicalCombiningClass(ACodePoints[Index]);
-    if CombiningClass = 0 then
-      Continue;
-    CodePoint := ACodePoints[Index];
-    Position := Index;
-    while Position > 0 do
+    if Classes[RunStart] = 0 then
     begin
-      PreviousClass := UnicodeCanonicalCombiningClass(
-        ACodePoints[Position - 1]);
-      if (PreviousClass = 0) or (PreviousClass <= CombiningClass) then
-        Break;
-      ACodePoints[Position] := ACodePoints[Position - 1];
-      Dec(Position);
+      Inc(RunStart);
+      Continue;
     end;
-    ACodePoints[Position] := CodePoint;
+    RunEnd := RunStart;
+    while (RunEnd + 1 < ACount) and (Classes[RunEnd + 1] <> 0) do
+      Inc(RunEnd);
+    if RunEnd - RunStart + 1 <= SHORT_NON_STARTER_RUN then
+      for Index := RunStart + 1 to RunEnd do
+      begin
+        CodePoint := ACodePoints[Index];
+        CombiningClass := Classes[Index];
+        Position := Index;
+        while (Position > RunStart) and
+              (Classes[Position - 1] > CombiningClass) do
+        begin
+          ACodePoints[Position] := ACodePoints[Position - 1];
+          Classes[Position] := Classes[Position - 1];
+          Dec(Position);
+        end;
+        ACodePoints[Position] := CodePoint;
+        Classes[Position] := CombiningClass;
+      end
+    else
+    begin
+      FillChar(Counts, SizeOf(Counts), 0);
+      for Index := RunStart to RunEnd do
+        Inc(Counts[Classes[Index] + 1]);
+      for ClassValue := 1 to 256 do
+        Inc(Counts[ClassValue], Counts[ClassValue - 1]);
+      SetLength(Sorted, RunEnd - RunStart + 1);
+      for Index := RunStart to RunEnd do
+      begin
+        Sorted[Counts[Classes[Index]]] := ACodePoints[Index];
+        Inc(Counts[Classes[Index]]);
+      end;
+      for Index := RunStart to RunEnd do
+        ACodePoints[Index] := Sorted[Index - RunStart];
+    end;
+    RunStart := RunEnd + 1;
   end;
 end;
 

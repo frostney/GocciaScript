@@ -48,4 +48,18 @@ describe("URL.canParse", () => {
   test("returns true for a URL with non-ASCII path, query and fragment", () => {
     expect(URL.canParse("http://h/éĀ?é#\u{1F600}")).toBe(true);
   });
+
+  test("returns true for IPv4 and IPv6 hosts in any form the host parser reads", () => {
+    expect(URL.canParse("http://0x7f.1/")).toBe(true);
+    expect(URL.canParse("http://[::127.0.0.1]/")).toBe(true);
+  });
+
+  test("returns false for a host the host parser refuses", () => {
+    expect(URL.canParse("http://256.256.256.256/")).toBe(false);
+    expect(URL.canParse("http://foo.0x4/")).toBe(false);
+    expect(URL.canParse("http://[0::0::0]/")).toBe(false);
+    expect(URL.canParse("http://a%2541/x")).toBe(false);
+    expect(URL.canParse("http://ho%01st/")).toBe(false);
+    expect(URL.canParse("foo://:80/")).toBe(false);
+  });
 });

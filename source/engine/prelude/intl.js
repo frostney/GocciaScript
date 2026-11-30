@@ -50,7 +50,7 @@
   // internal records have no prototype, so a setter on Object.prototype never sees their fields
   function rec() { return ObjectCreate(null); }
   // CreateDataPropertyOrThrow, for objects handed to user code
-  function cdp(o, k, v) { ObjectDefineProperty(o, k, { __proto__: null, value: v, writable: true, enumerable: true, configurable: true }); }
+  function cdp(o, k, v) { CreateDataPropertyOrThrow(o, k, v); }
   // a list append that defines the index (a setter on Object.prototype must not see it)
   function append(list, v) { cdp(list, list.length, v); }
   // internal lists use the primordial Array methods: the user may replace Array.prototype's

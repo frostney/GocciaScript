@@ -87,6 +87,10 @@ var
 function HostConfigJson(const AEngineOptions: TGocciaEngineOptions; const AFileConfig: TConfigEntryArray): UnicodeString;
 { a file's resolved settings on its engine: the language profile, the source type and the per-file limits }
 procedure ApplySettings(const AEngine: TGocciaEngine; const ASettings: TGocciaFileSettings);
+{ a file's time, instruction and stack limits, each where ASettings gives one: the others keep the engine's value,
+  so a runner sets its own default first. Apart from ApplySettings because a sandbox run's limits come from its
+  host, not the file's settings. }
+procedure ApplyLimits(const AEngine: TGocciaEngine; const ASettings: TGocciaFileSettings);
 
 { a path a config names, against the config's directory (Goccia.CLI.Application's ConfigInputPath) }
 function ConfigInputPath(const AWritten, AConfigPath: string): string;
@@ -184,6 +188,17 @@ begin
     AEngine.MaxMemory := ASettings.MaxMemory
   else
     AEngine.MaxMemory := 0;
+end;
+
+procedure ApplyLimits(const AEngine: TGocciaEngine; const ASettings: TGocciaFileSettings);
+begin
+  if ASettings.TimeoutSet then
+    AEngine.TimeoutMs := ASettings.Timeout;
+  if ASettings.MaxInstructionsSet then
+    AEngine.MaxInstructions := ASettings.MaxInstructions;
+  { The option's Maximum keeps the depth within Integer; a bound keeps compiled code out (Goccia.VM SetMaxFrames). }
+  if ASettings.MaxStackSet then
+    AEngine.MaxFrames := Integer(ASettings.MaxStack);
 end;
 
 constructor TGocciaConsoleCapture.Create;
