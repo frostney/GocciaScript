@@ -483,6 +483,9 @@ begin
   end;
   PushRoot(O);
   if not ToNumberV(D.Value, D1) or not ToNumberV(D.Value, D2) then begin PopRoots(1); Exit(False); end;
+  { the conversions ran the value's valueOf, which may have failed a write of its own: this define's refusals below
+    are read-only ones }
+  SetFailReason := sfReadOnly;
   O := RootAt(TempTop - 1);
   PopRoots(1);
   if IsNaN(D2) or (D2 < 0) or (D2 > 4294967295.0) or (Frac(D2) <> 0) or (D1 <> D2) then

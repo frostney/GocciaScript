@@ -244,6 +244,23 @@ describe("failed property write messages", () => {
     );
   });
 
+  test("a length write whose valueOf fails a proxy define and freezes the array", () => {
+    let arr;
+    class A extends Array {
+      f(v) { arr = this; super.length = v; }
+    }
+    const value = {
+      valueOf() {
+        Reflect.defineProperty(new Proxy({}, { defineProperty: () => false }), "q", { value: 1 });
+        Object.freeze(arr);
+        return 0;
+      },
+    };
+    expect(messageOf(() => { new A(1, 2).f(value); })).toBe(
+      "Cannot assign to read only property 'length' of object through super"
+    );
+  });
+
   test("a write to a property of a primitive", () => {
     Object.defineProperty(String.prototype, "getterOnly", { get() { return 1; }, configurable: true });
     try {
