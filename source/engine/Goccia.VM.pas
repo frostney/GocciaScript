@@ -8069,8 +8069,8 @@ var
 
 procedure InitFastOps;
 const
-  Ops: array[0..79] of TOp = (opSuperCall, opSuperCallV, opClosure, opNew, opNewObj, opDefProp, opIterNext, opYield, opNop, opMov, opLoadK, opLoadI, opLoadUndef, opLoadNull, opLoadTrue, opLoadFalse,
-    opLoadHole, opGetUpv, opSetUpv, opModGet, opGetProp, opGetLength, opGetMethod, opSetProp, opGetElem, opSetElem, opAdd, opAddI, opSubI, opIncI, opBitAndI, opBitOrI, opBitXorI, opShlI, opShrI, opUShrI, opCheckHole, opGetGlobal, opInstanceof, opSub,
+  Ops: array[0..82] of TOp = (opSuperCall, opSuperCallV, opClosure, opNew, opNewObj, opDefProp, opIterNext, opYield, opNop, opMov, opLoadK, opLoadI, opLoadUndef, opLoadNull, opLoadTrue, opLoadFalse,
+    opLoadHole, opGetUpv, opSetUpv, opModGet, opModGetC, opModGetUC, opModGetU, opGetProp, opGetLength, opGetMethod, opSetProp, opGetElem, opSetElem, opAdd, opAddI, opSubI, opIncI, opBitAndI, opBitOrI, opBitXorI, opShlI, opShrI, opUShrI, opCheckHole, opGetGlobal, opInstanceof, opSub,
     opMul, opDiv, opMod, opShr, opUShr, opBitAnd, opBitOr, opBitXor, opShl, opNeg, opBitNot, opNot, opSEq, opSNe,
     opLt, opLe, opGt, opGe, opJmp, opJT, opJF, opJNullish, opJNotNullish, opJUndef, opJNotUndef, opJNLt, opJNLe,
     opJNGt, opJNGe, opJNSEq, opJSEq, opCall, opRet, opRetUndef, opToNum, opToNumeric, opEq, opNe, opTypeof, opDefField);
@@ -8596,6 +8596,36 @@ begin
         begin
           if Fr^.Tpl^.Loaded then goto LBail;
           V := ModCellsOf(ObjOf(R[PWord(PByte(IP) - 5)^]))^.Data[PCardinal(PByte(IP) - 4)^ shr 8];
+          if (V shr 48) <> TAG_PTR_HI then goto LBail;
+          U := PUpval(PtrUInt(V and PTR_MASK));
+          if U^.StackIndex >= 0 then V := VS[U^.StackIndex] else V := U^.Value;
+          if V = VHole then goto LBail;
+          R[A] := V;
+        end;
+      { an import read through its cache register (Execute's opModGetC, opModGetUC): a cache that holds a value
+        is the read; one that holds the hole, which Execute fills or keeps, and a bytecode file's code are Execute's }
+      opModGetC:
+        begin
+          if Fr^.Tpl^.Loaded then goto LBail;
+          V := R[PCardinal(PByte(IP) - 4)^ shr 20];
+          if V = VHole then goto LBail;
+          R[A] := V;
+        end;
+      opModGetUC:
+        begin
+          if Fr^.Tpl^.Loaded then goto LBail;
+          U := PUpval(PtrOf(PValueArray(PtrOf(ObjOf(Fr^.Closure)^.Aux2))^.Data[PWord(PByte(IP) - 5)^]));
+          if U^.StackIndex >= 0 then V := VS[U^.StackIndex] else V := U^.Value;
+          if V = VHole then goto LBail;
+          R[A] := V;
+        end;
+      { opModGet of the table upvalue B (Execute's opModGetU) }
+      opModGetU:
+        begin
+          if Fr^.Tpl^.Loaded then goto LBail;
+          U := PUpval(PtrOf(PValueArray(PtrOf(ObjOf(Fr^.Closure)^.Aux2))^.Data[PWord(PByte(IP) - 5)^]));
+          if U^.StackIndex >= 0 then V := VS[U^.StackIndex] else V := U^.Value;
+          V := ModCellsOf(ObjOf(V))^.Data[PCardinal(PByte(IP) - 4)^ shr 8];
           if (V shr 48) <> TAG_PTR_HI then goto LBail;
           U := PUpval(PtrUInt(V and PTR_MASK));
           if U^.StackIndex >= 0 then V := VS[U^.StackIndex] else V := U^.Value;
@@ -9777,7 +9807,7 @@ var
   D: Double;
   E: PValueArray;
   Idx: Int64;
-  U: PUpval;
+  U, U2: PUpval;
   Ups: PValueArray;
   T: PFuncTemplate;
   CI, NP, Argc, Base, J, Cmp: Integer;
@@ -11067,9 +11097,13 @@ LReload:
         end;
       opMakeModCell:
         begin
-          if Tpl^.Loaded and not (OpdModCells(R[(I shr 24) and $FFFF], I shr 40)) then begin Fr^.PC := PC; XBadOperand; goto LThrow; end;
+          C := (I shr 40) and not MODCELL_CONST;
+          if Tpl^.Loaded and not (OpdModCells(R[(I shr 24) and $FFFF], C)) then begin Fr^.PC := PC; XBadOperand; goto LThrow; end;
           V := FindOrOpenUpval(Fr^.Base + A);
-          ValueArrayStore(ModCellsOf(ObjOf(R[(I shr 24) and $FFFF])), I shr 40, V);
+          { an export const's: immutable once initialized, which an importer's cache relies on }
+          if ((I shr 40) and MODCELL_CONST) <> 0 then
+            PUpval(PtrOf(V))^.Hdr.Extra := PUpval(PtrOf(V))^.Hdr.Extra or UPVAL_CONST;
+          ValueArrayStore(ModCellsOf(ObjOf(R[(I shr 24) and $FFFF])), C, V);
         end;
       opModGet:
         begin
@@ -11085,6 +11119,95 @@ LReload:
           begin
             Fr^.PC := PC;
             ThrowModTDZ(R[(I shr 24) and $FFFF], Integer(I shr 40));
+            goto LThrow;
+          end;
+          R[A] := V;
+        end;
+      { an import read through its cache register R[C shr 12]: the cache when it holds a value, else the read of
+        slot C and $FFF of the table R[B] (opModGet's), which an immutable binding's value fills the cache with }
+      opModGetC:
+        begin
+          V := R[I shr 52];
+          if V = VHole then
+          begin
+            B := (I shr 24) and $FFFF;
+            C := (I shr 40) and $FFF;
+            if Tpl^.Loaded and not (OpdModCell(R[B], C)) then begin Fr^.PC := PC; XBadOperand; goto LThrow; end;
+            VB := ModCellsOf(ObjOf(R[B]))^.Data[C];
+            if IsPtr(VB) then
+            begin
+              if PUpval(PtrOf(VB))^.StackIndex >= 0 then V := VStack[PUpval(PtrOf(VB))^.StackIndex]
+              else V := PUpval(PtrOf(VB))^.Value;
+            end;
+            if V = VHole then
+            begin
+              Fr^.PC := PC;
+              ThrowModTDZ(R[B], C);
+              goto LThrow;
+            end;
+            { an immutable binding's value fills the cache; any other binding is read from its cell each time,
+              so the instruction becomes the plain read (opModGet, the same table and slot) }
+            if (PUpval(PtrOf(VB))^.Hdr.Extra and UPVAL_CONST) <> 0 then R[I shr 52] := V
+            else Code[PC - 1] := Ins(opModGet, A, B, C);
+          end;
+          R[A] := V;
+        end;
+      { opModGetC in a nested function: the cache is upvalue B, the table upvalue C shr 12 }
+      opModGetUC:
+        begin
+          Ups := PValueArray(PtrOf(ObjOf(Fr^.Closure)^.Aux2));
+          U := PUpval(PtrOf(Ups^.Data[(I shr 24) and $FFFF]));
+          if U^.StackIndex >= 0 then V := VStack[U^.StackIndex] else V := U^.Value;
+          if V = VHole then
+          begin
+            C := (I shr 40) and $FFF;
+            U2 := PUpval(PtrOf(Ups^.Data[I shr 52]));
+            if U2^.StackIndex >= 0 then VA := VStack[U2^.StackIndex] else VA := U2^.Value;
+            if Tpl^.Loaded and not (OpdModCell(VA, C)) then begin Fr^.PC := PC; XBadOperand; goto LThrow; end;
+            VB := ModCellsOf(ObjOf(VA))^.Data[C];
+            if IsPtr(VB) then
+            begin
+              if PUpval(PtrOf(VB))^.StackIndex >= 0 then V := VStack[PUpval(PtrOf(VB))^.StackIndex]
+              else V := PUpval(PtrOf(VB))^.Value;
+            end;
+            if V = VHole then
+            begin
+              Fr^.PC := PC;
+              ThrowModTDZ(VA, C);
+              goto LThrow;
+            end;
+            if (PUpval(PtrOf(VB))^.Hdr.Extra and UPVAL_CONST) <> 0 then
+            begin
+              if U^.StackIndex >= 0 then VStack[U^.StackIndex] := V
+              else
+              begin
+                U^.Value := V;
+                WriteBarrier(@U^.Hdr, V);
+              end;
+            end
+            else Code[PC - 1] := Ins(opModGetU, A, Integer(I shr 52), C);
+          end;
+          R[A] := V;
+        end;
+      { opModGet of the table upvalue B }
+      opModGetU:
+        begin
+          Ups := PValueArray(PtrOf(ObjOf(Fr^.Closure)^.Aux2));
+          U := PUpval(PtrOf(Ups^.Data[(I shr 24) and $FFFF]));
+          if U^.StackIndex >= 0 then VA := VStack[U^.StackIndex] else VA := U^.Value;
+          C := I shr 40;
+          if Tpl^.Loaded and not (OpdModCell(VA, C)) then begin Fr^.PC := PC; XBadOperand; goto LThrow; end;
+          V := ModCellsOf(ObjOf(VA))^.Data[C];
+          if IsPtr(V) then
+          begin
+            if PUpval(PtrOf(V))^.StackIndex >= 0 then V := VStack[PUpval(PtrOf(V))^.StackIndex]
+            else V := PUpval(PtrOf(V))^.Value;
+          end
+          else V := VHole;
+          if V = VHole then
+          begin
+            Fr^.PC := PC;
+            ThrowModTDZ(VA, C);
             goto LThrow;
           end;
           R[A] := V;

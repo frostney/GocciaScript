@@ -18,7 +18,7 @@ The engine keeps GocciaScript's front end (`Goccia.Lexer`, `Goccia.Parser`, the 
 
 Compilation is lazy by default (`Goccia.Lazy`, `GOCCIA_LAZY=0` turns it off). `Goccia.PreParse` checks a Script or Module's whole syntax and early errors and records, per function, its source range and the free names it uses. The parser then skips the bodies of eligible functions and the compiler makes a stub template for each; its first call compiles it (`LazyCompileHook`). The JavaScript preludes in `source/engine/prelude` are compiled at build time and embedded as a snapshot (`Goccia.Snapshot`); their nested bodies are read on first call too.
 
-A Script's top level runs its global declarations through one `opDeclGlobals` instruction (ES2026 §16.1.7 GlobalDeclarationInstantiation). A module compiles to a generator over a table of binding cells (`opMakeModCell`, `opModGet`), linked and evaluated by `Goccia.Modules`. A direct `eval` in function code compiles its source as an arrow inside a stand-in for the caller, reaching the caller's bindings as upvalues; indirect `eval` and the `Function` constructor compile through `Goccia.Eval`.
+A Script's top level runs its global declarations through one `opDeclGlobals` instruction (ES2026 §16.1.7 GlobalDeclarationInstantiation). A module compiles to a generator over a table of binding cells (`opMakeModCell`, `opModGet`), linked and evaluated by `Goccia.Modules`; an import's read goes through a cache register that an `export const`'s value fills (`opModGetC`, `opModGetUC`). A direct `eval` in function code compiles its source as an arrow inside a stand-in for the caller, reaching the caller's bindings as upvalues; indirect `eval` and the `Function` constructor compile through `Goccia.Eval`.
 
 ## Pipeline
 
@@ -84,7 +84,7 @@ Bytecode files use the `.gbc` extension (`Goccia.Artifact`).
 - module cells, `import()`, `import.meta`, `with` object environments, direct-eval hints
 - `opIntrinsic` (calls into the `builtins5` prelude for constructs the compiler lowers), `opCheckType`, `opMapArgTypes`, and the coverage counters `opCovStmt`, `opCovBranch` and `opCovFn`
 
-The hot set is a table, not a range: `InitFastOps` marks the 80 opcodes `FastLoop` has fast paths for (`FastOp`). Opcode numbers are the enum's order, so adding, removing or renaming an opcode changes `EngineFingerprint` and every `.gbc` file written before it is refused.
+The hot set is a table, not a range: `InitFastOps` marks the 83 opcodes `FastLoop` has fast paths for (`FastOp`). Opcode numbers are the enum's order, so adding, removing or renaming an opcode changes `EngineFingerprint` and every `.gbc` file written before it is refused.
 
 ## Execution Tiers
 
