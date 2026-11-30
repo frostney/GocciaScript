@@ -14404,6 +14404,35 @@ await section("Loader: an aborted fetch records an abandoned audit event...", ()
   }
 }));
 
+await section("Loader: an aborted fetch's worker reports its address decision after the abandoned event...", () => withFetchTestServer(async (baseUrl) => {
+  const tmp = makeTmp();
+  const audit = join(tmp, "aborted-hops-audit.jsonl");
+  try {
+    // the fixture answers at once: line 2's worker connects (its resolved-address decision is made) and finishes
+    // during line 3's busy wait, which runs no pump, so line 4's abort cancels a request whose worker is done. Line
+    // 6's fetch pumps again while the engine runs, and the finished worker's decision follows the abandoned event
+    const { exitCode, json, stderr } = await runLoaderJsonAsync(
+      `const c = new AbortController();\n` +
+      `const p = fetch("${baseUrl}/aborted-hops", { signal: c.signal });\n` +
+      `const t0 = Date.now(); for (const _ of Array(1e9).keys()) { if (Date.now() - t0 >= 300) break; }\n` +
+      `c.abort();\n` +
+      `let name = "";\ntry { await p; } catch (e) { name = e.name; }\n` +
+      `await fetch("${baseUrl}/after-abort");\nname;\n`,
+      ["--compat-asi", "--allow-net=127.0.0.1", `--audit-log=${audit}`],
+      { timeout: 15_000 },
+    );
+    if (exitCode !== 0 || json.files?.[0]?.result !== "AbortError")
+      throw new Error(`An aborted fetch should reject with AbortError, got ${exitCode} ${JSON.stringify(json.files?.[0]?.result)}: ${stderr} ${JSON.stringify(json.error ?? json.files?.[0]?.error)}`);
+    // the aborted request's own events, by its fetch() call's line
+    const events = readCapabilityEvents(audit).events.filter((event) => event.source?.line === 2);
+    checkAbandonedAudit("Aborted fetch with its worker reaped", events);
+    if (events.length !== 4 || events[3].kind !== "net.fetch" || events[3].decision !== "allow")
+      throw new Error(`The worker's address decision should follow the abandoned event: ${JSON.stringify(events)}`);
+  } finally {
+    clean(tmp);
+  }
+}));
+
 await section("Loader: a fetch a failed run discards records an abandoned audit event...", () => withFetchTestServer(async (baseUrl) => {
   const tmp = makeTmp();
   const audit = join(tmp, "discarded-audit.jsonl");
@@ -14425,7 +14454,11 @@ await section("TestRunner: a fetch a timed-out test drops records an abandoned a
   const audit = join(tmp, "dropped-audit.jsonl");
   try {
     const file = join(tmp, "dropped.test.js");
-    writeFileSync(file, `test("waits past its timeout", async () => { await fetch("${baseUrl}/sleep/3000/dropped"); });\n`);
+    // afterEach aborts the dropped request's signal: the request was let go of once, so it records one event
+    writeFileSync(file,
+      `const c = new AbortController();\n` +
+      `afterEach(() => c.abort());\n` +
+      `test("waits past its timeout", async () => { await fetch("${baseUrl}/sleep/3000/dropped", { signal: c.signal }); });\n`);
     const proc = Bun.spawnSync(
       [TESTRUNNER, file, "--no-progress", "--test-timeout=200", "--allow-net=127.0.0.1", `--audit-log=${audit}`],
       { stdout: "pipe", stderr: "pipe", timeout: 30_000 },
@@ -14434,7 +14467,10 @@ await section("TestRunner: a fetch a timed-out test drops records an abandoned a
     if (!output.includes("TIMEOUT") && !/timed out/i.test(output))
       throw new Error(`The test should time out: ${output}`);
     // the test runner's log has no capabilities.effective line, so its events are read as they are
-    checkAbandonedAudit("Dropped fetch", readJsonLines(audit).filter((event) => event.kind !== "capabilities.effective"));
+    const events = readJsonLines(audit).filter((event) => event.kind !== "capabilities.effective");
+    checkAbandonedAudit("Dropped fetch", events);
+    if (events.filter((event) => String(event.reason).startsWith("abandoned:")).length !== 1)
+      throw new Error(`A dropped request whose signal then aborts should record one abandoned event: ${JSON.stringify(events)}`);
   } finally {
     clean(tmp);
   }

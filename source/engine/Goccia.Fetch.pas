@@ -40,8 +40,9 @@ function FetchPending: Boolean;
 { the id the next request gets: FetchCancelFrom(FetchMark) later cancels every request started since }
 function FetchMark: Integer;
 { the requests started since Mark stop being waited for, as their signals' aborts stop them (fetchCancel): a test
-  that timed out leaves no request for the next one to wait on }
-procedure FetchCancelFrom(Mark: Integer);
+  that timed out leaves no request for the next one to wait on. False when the sink could not record their abandoned
+  events (the run then ends) }
+function FetchCancelFrom(Mark: Integer): Boolean;
 { ends the aborted run's requests and drops their JS completions without settling them }
 procedure DiscardFetches;
 { settles the requests that finished; with Block, first waits for one to finish, for a request's signal deadline
@@ -713,10 +714,31 @@ end;
 function PendingIndex(Id: Integer): Integer; forward;
 procedure RemovePending(I: Integer); forward;
 
-{ the finished workers of cancelled requests freed, with their entries }
-procedure ReapCancelled;
+{ the hop decisions a cancelled request's worker made, audited after the abandoned event its cancel recorded,
+  attributed to the same fetch() call (docs/capability-audit.md: decisions that arrive while the engine still runs
+  follow it); False when the sink could not record one (the run then ends) }
+function AuditCancelledHops(W: TFetchWorker; const P: TPendingFetch): Boolean;
+var J: Integer;
+begin
+  Result := True;
+  for J := 0 to High(W.Hops) do
+  begin
+    SetAuditSite(P.Site, P.Line, P.Column);
+    try
+      Result := AuditDecision(akNetFetch, W.Hops[J].Allowed, W.Hops[J].Host, W.Hops[J].Reason);
+    finally
+      ClearAuditSite;
+    end;
+    if not Result then Exit;
+  end;
+end;
+
+{ the finished workers of cancelled requests freed, with their entries, their hop decisions audited first; False when
+  the sink could not record one (every worker is freed all the same) }
+function ReapCancelled: Boolean;
 var I, K: Integer; W: TFetchWorker; Keep, Free_: TList;
 begin
+  Result := True;
   if Owner = nil then Exit;
   Free_ := TList.Create;
   try
@@ -742,7 +764,11 @@ begin
       W := TFetchWorker(Free_[I]);
       W.WaitFor;
       K := PendingIndex(W.Id);
-      if K >= 0 then RemovePending(K);
+      if K >= 0 then
+      begin
+        if Result then Result := AuditCancelledHops(W, Pendings[K]);
+        RemovePending(K);
+      end;
       W.Free;
     end;
   finally
@@ -864,15 +890,17 @@ end;
   finished free first. None starts once the run is interrupted (its abort discards them), and none whose signal's
   deadline passed: observing its signal aborts it, which drops it unstarted, and an abort listener that calls fetch()
   before the pump observes the rest must not start them }
-procedure StartWaiting;
+function StartWaiting: Boolean;
 var I, Running: Integer; Now_: QWord;
 begin
+  Result := True;
   if (Interrupt <> 0) or LimitDeadlinePassed then Exit;
   Running := RunningCount;
   if Running = Length(Pendings) then Exit;
   if Running >= MAX_FETCH_WORKERS then
   begin
-    ReapCancelled;
+    Result := ReapCancelled;
+    if not Result then Exit;
     Running := RunningCount;
   end;
   for I := 0 to High(Pendings) do
@@ -970,9 +998,8 @@ begin
   Pendings[N].Line := Line;
   Pendings[N].Column := Col;
   Pendings[N].Cancelled := False;
-  StartWaiting;
   Res := MkInt(Id);
-  Result := True;
+  Result := StartWaiting;
 end;
 
 function PendingIndex(Id: Integer): Integer;
@@ -994,12 +1021,12 @@ begin
 end;
 
 const
-  ABANDONED_REASON = 'abandoned: the script stopped waiting for the request; hop decisions reported after the ' +
+  ABANDONED_REASON = 'abandoned: the engine stopped waiting for the request; hop decisions reported after the ' +
     'engine ends are not audited';
 
-{ the abort's own net.fetch event for entry I (docs/capability-audit.md): the request was allowed and dispatched, so
-  its decision is allow, and the `abandoned:` reason tells it apart from a destination check. Attributed to the
-  fetch() call; False when the sink could not record it (the run then ends) }
+{ the net.fetch event of P, a request the engine stopped waiting for (docs/capability-audit.md): it was allowed and
+  dispatched, so its decision is allow, and the `abandoned:` reason tells it apart from a destination check.
+  Attributed to the fetch() call; False when the sink could not record it (the run then ends) }
 function AuditAbandoned(const P: TPendingFetch): Boolean;
 var Host: string;
 begin
@@ -1016,16 +1043,17 @@ begin
   end;
 end;
 
-{ the script stopped waiting for entry I: a waiting request is dropped before it starts, and a running one's answer
-  will be. A request the built-in client runs or would run records its abandoned event first; one a transport
-  answers makes no hop decisions the engine sees, so it records none. False when the event could not be recorded }
+{ the engine stopped waiting for entry I: a waiting request is dropped before it starts, and a running one's answer
+  will be. A request the built-in client runs or would run records its abandoned event, once; one a transport answers
+  or would answer makes no hop decisions the engine sees, so it records none. False when the event could not be
+  recorded }
 function CancelRequest(I: Integer): Boolean;
 var Request: ^TPendingFetch; X: TFetchExchange; K: Integer;
 begin
   Result := True;
+  { a request already let go of (a timed-out test's drop, then its signal's abort) keeps its one event }
+  if Pendings[I].Cancelled then Exit;
   X := Pendings[I].Exchange;
-  if X = nil then
-    Result := AuditAbandoned(Pendings[I]);
   if X <> nil then
   begin
     { the transport sees IsCancelled, an answer it gives later is refused, and one it gave is taken off the list:
@@ -1047,6 +1075,8 @@ begin
     RemovePending(I);
     Exit;
   end;
+  if Transport = nil then
+    Result := AuditAbandoned(Pendings[I]);
   if Pendings[I].Worker = nil then
   begin
     RemovePending(I);
@@ -1082,13 +1112,14 @@ begin
   Result := NextId;
 end;
 
-procedure FetchCancelFrom(Mark: Integer);
+function FetchCancelFrom(Mark: Integer): Boolean;
 var I: Integer;
 begin
-  { from the end: a waiting entry is removed }
+  Result := True;
+  { from the end: a waiting entry is removed; every request is let go of, whatever the sink answers }
   for I := High(Pendings) downto 0 do
     if (Pendings[I].Id >= Mark) and not Pendings[I].Cancelled then
-      CancelRequest(I);
+      if not CancelRequest(I) then Result := False;
 end;
 
 procedure DiscardFetches;
@@ -1248,13 +1279,13 @@ begin
 end;
 
 function FetchPump(Block: Boolean; Until_: QWord): Boolean;
-var Taken: TList; I, J, K, Waits: Integer; W: TFetchWorker; X: TFetchExchange; P: TPendingFetch; Now_, Earliest: QWord;
+var Taken: TList; I, K, Waits: Integer; W: TFetchWorker; X: TFetchExchange; P: TPendingFetch; Now_, Earliest: QWord;
   Slice: Cardinal;
 begin
   Result := True;
   if Owner = nil then Exit;
   { a slot a failed pump left free }
-  StartWaiting;
+  if not StartWaiting then Exit(False);
   if Block then
     while True do
     begin
@@ -1359,17 +1390,7 @@ begin
         begin
           P := Pendings[K];
           RemovePending(K);
-          for J := 0 to High(W.Hops) do
-          begin
-            SetAuditSite(P.Site, P.Line, P.Column);
-            try
-              if not AuditDecision(akNetFetch, W.Hops[J].Allowed, W.Hops[J].Host, W.Hops[J].Reason) then
-                Result := False;
-            finally
-              ClearAuditSite;
-            end;
-            if not Result then Break;
-          end;
+          Result := AuditCancelledHops(W, P);
         end;
         W.Free;
         if not Result then Break;
@@ -1406,7 +1427,7 @@ begin
     Taken.Free;
   end;
   { the slots that freed go to the requests waiting for one, unless the run failed: its abort discards them }
-  if Result then StartWaiting;
+  if Result then Result := StartWaiting;
 end;
 
 procedure FetchDone;
