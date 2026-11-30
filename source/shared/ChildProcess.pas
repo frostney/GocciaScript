@@ -102,7 +102,7 @@ const
 
 { libproc's wrapper of the proc_info system call: it fills ABuffer and returns
   the bytes filled, or 0 on failure, and allocates nothing }
-function Proc_pidinfo(APid: cint; AFlavor: cint; AArgument: UInt64;
+function HostProcPidInfo(APid: cint; AFlavor: cint; AArgument: UInt64;
   ABuffer: Pointer; ABufferSize: cint): cint; cdecl;
   external 'c' name 'proc_pidinfo';
 {$ENDIF}
@@ -174,7 +174,7 @@ begin
     entries: room for every descriptor open now. A table that grows past it
     before the fork fills the buffer, which the child takes as a list that may
     be cut short. }
-  Needed := Proc_pidinfo(FpGetpid, PROC_PIDLISTFDS, 0, nil, 0);
+  Needed := HostProcPidInfo(FpGetpid, PROC_PIDLISTFDS, 0, nil, 0);
   if Needed > 0 then
     SetLength(FOpenDescriptors, Needed div SizeOf(TProcFdInfo))
   else
@@ -199,7 +199,7 @@ begin
   Result := False;
   if Length(FOpenDescriptors) = 0 then
     Exit;
-  Filled := Proc_pidinfo(FpGetpid, PROC_PIDLISTFDS, 0, @FOpenDescriptors[0],
+  Filled := HostProcPidInfo(FpGetpid, PROC_PIDLISTFDS, 0, @FOpenDescriptors[0],
     Length(FOpenDescriptors) * SizeOf(TProcFdInfo));
   Listed := Filled div SizeOf(TProcFdInfo);
   { a full buffer may have left descriptors out }
