@@ -94,6 +94,20 @@ const PROHIBITED_COMBINED_FILES = new Map<string, string>([
 // remain present; stale entries fail the check.
 const CROSS_SURFACE_CONTRACT_ALLOWLIST = new Map<string, AllowlistEntry>([
   [
+    "tests/built-ins/URL/wpt-setters.js",
+    {
+      reason:
+        "one generated web-platform-tests contract that every URL setter gives the attributes setters_tests.json expects, as WPT's url-setters.any.js checks it",
+    },
+  ],
+  [
+    "tests/built-ins/URL/wpt-urltestdata.js",
+    {
+      reason:
+        "one generated web-platform-tests contract that the URL constructor gives every attribute and the origin urltestdata.json expects, as WPT's url-constructor.any.js and url-origin.any.js check it",
+    },
+  ],
+  [
     "tests/built-ins/URL/wpt-idna.js",
     {
       reason:

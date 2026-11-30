@@ -1017,6 +1017,8 @@ A special-scheme host is parsed as the standard's host parser does: percent-deco
 
 The `protocol`, `host`, `hostname`, `port`, `pathname`, `search` and `hash` setters run the standard's parser on the value with the URL given and the setter's state override, as its API section says: tabs and newlines are removed, leading and trailing spaces are kept, and the parse stops where that state ends. So `url.port = "8080stuff"` sets port 8080, `url.pathname = "/a?b"` gives the path `/a%3Fb`, and `url.hostname = "h:1"` leaves the URL as it was. What the parse changed before it failed stays, as in the standard: `url.host = "h:99999"` sets the host and keeps the port.
 
+web-platform-tests' URL parsing, origin, setter and IDNA data run as generated suites in `tests/built-ins/URL/wpt-*.js`, at the WPT revision in `tests/compliance/wpt-url.pin`; [Testing](testing.md) lists what each one checks.
+
 ### URLSearchParams
 
 Implements the [WHATWG URLSearchParams](https://developer.mozilla.org/en-US/docs/Web/API/URLSearchParams). See [MDN URLSearchParams reference](https://developer.mozilla.org/en-US/docs/Web/API/URLSearchParams) for the full API.
