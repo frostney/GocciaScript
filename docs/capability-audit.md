@@ -107,21 +107,21 @@ An engine does not wait for requests the script stopped waiting for: a
 request its signal aborted, one a failed or aborted run discards, and one a
 timed-out test drops. A worker that reports after the engine has ended has no
 one to report to. So each of these records a `net.fetch` event of its own when
-the engine lets go of the request, attributed to its `fetch()` call. Its subject is
-the request's host, as for every `net.fetch` event (never the URL's path or
-query), and its reason starts with `abandoned:` and says that hop decisions
-reported after the engine ends are not audited. Its decision is `allow`,
-because the request was allowed and dispatched; the `abandoned:` tag is what
-tells it apart from a destination check. Decisions
-that do arrive while the engine still runs follow it as usual. The log never
-silently stops at an aborted request's `net.dispatch`.
+the engine lets go of the request, attributed to its `fetch()` call. Its
+subject is the request's host, as for every `net.fetch` event (never the URL's
+path or query), and its reason starts with `abandoned:` and says that hop
+decisions reported after the engine ends are not audited. Its decision is
+`allow`, because the request was allowed and dispatched; the `abandoned:` tag
+is what tells it apart from a destination check. Decisions that do arrive while
+the engine still runs follow it as usual. The log never silently stops at such
+a request's `net.dispatch`. A request is let go of once: a signal that aborts
+after a timed-out test dropped the request adds no second event.
 
 A request an embedder's [fetch transport](embedding.md#fetch-transport)
 answers, or would answer once a slot frees, makes no hop decisions the engine
 sees: its events are the `net.dispatch` and the `net.fetch` name check
-`fetch()` records before handing it over, and an abort adds no `abandoned:`
-event. A request is let go of once: a signal that aborts after a timed-out
-test dropped it adds no second event.
+`fetch()` records before handing it over, and none of the three cases adds an
+`abandoned:` event.
 
 ## Embedding
 

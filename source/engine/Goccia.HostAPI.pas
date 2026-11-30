@@ -2929,7 +2929,6 @@ begin
     if not FetchCancelFrom(Mark) then
     begin
       PopRoots(1);
-      if Binding and NoOuter then LimitsDropTimer;
       Exit(False);
     end;
     if (Work <> nil) and (Work = EmbedderWork) then Work.DiscardFrom(HostMark);

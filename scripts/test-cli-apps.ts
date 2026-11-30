@@ -14425,7 +14425,7 @@ await section("Loader: an aborted fetch's worker reports its address decision af
       throw new Error(`An aborted fetch should reject with AbortError, got ${exitCode} ${JSON.stringify(json.files?.[0]?.result)}: ${stderr} ${JSON.stringify(json.error ?? json.files?.[0]?.error)}`);
     // the aborted request's own events, by its fetch() call's line
     const events = readCapabilityEvents(audit).events.filter((event) => event.source?.line === 2);
-    checkAbandonedAudit("Aborted fetch with its worker reaped", events);
+    checkAbandonedAudit("Aborted fetch whose worker had finished", events);
     if (events.length !== 4 || events[3].kind !== "net.fetch" || events[3].decision !== "allow")
       throw new Error(`The worker's address decision should follow the abandoned event: ${JSON.stringify(events)}`);
   } finally {
