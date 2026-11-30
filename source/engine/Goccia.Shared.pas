@@ -88,7 +88,7 @@ function SharedNotify(Block: PSharedBlock; ByteIndex: Int64; Count: Int64): Int6
 implementation
 
 uses
-  Math, Goccia.ThreadCleanupRegistry;
+  Math, CriticalSections, Goccia.ThreadCleanupRegistry;
 
 function WaitDeadline(TimeoutMs: Double): QWord;
 const LongestWaitMs = 1e15;
@@ -130,7 +130,8 @@ end;
 
 procedure ReleaseBlock(B: PSharedBlock);
 begin
-  if InterLockedDecrement(B^.RefCount) = 0 then
+  { fenced: another agent's last access to the block happens before this free }
+  if AtomicDecrementInt32(B^.RefCount) = 0 then
   begin
     HeapExternalAdd(-B^.Reserved);
     FreeMem(B^.Data);

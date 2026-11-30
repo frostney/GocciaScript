@@ -31,22 +31,22 @@ var
   Allocations: Int64;
   Counting: Boolean;
 
-function CountingGetMem(Size: PtrUInt): Pointer;
+function CountingGetMem(ASize: PtrUInt): Pointer;
 begin
   if Counting then Inc(Allocations);
-  Result := PreviousManager.GetMem(Size);
+  Result := PreviousManager.GetMem(ASize);
 end;
 
-function CountingAllocMem(Size: PtrUInt): Pointer;
+function CountingAllocMem(ASize: PtrUInt): Pointer;
 begin
   if Counting then Inc(Allocations);
-  Result := PreviousManager.AllocMem(Size);
+  Result := PreviousManager.AllocMem(ASize);
 end;
 
-function CountingReAllocMem(var P: Pointer; Size: PtrUInt): Pointer;
+function CountingReAllocMem(var P: Pointer; ASize: PtrUInt): Pointer;
 begin
   if Counting then Inc(Allocations);
-  Result := PreviousManager.ReAllocMem(P, Size);
+  Result := PreviousManager.ReAllocMem(P, ASize);
 end;
 
 procedure Check(ACondition: Boolean; const AMessage: UnicodeString);
@@ -97,23 +97,23 @@ begin
 end;
 
 // the instructions decoding the bytes Bytes makes (a fatal decoder when Fatal) takes beyond making them, and the result
-function DecodeChargeOf(const Bytes: UnicodeString; Fatal: Boolean; ACap: Int64; out AResult: TGocciaRunResult): Int64;
+function DecodeChargeOf(const ABytes: UnicodeString; AFatal: Boolean; ACap: Int64; out AResult: TGocciaRunResult): Int64;
 var
   Source: UnicodeString;
   Baseline: TGocciaRunResult;
 begin
-  if Fatal then
-    Source := '(() => { try { return new TextDecoder("utf-8", { fatal: true }).decode(' + Bytes + ').length; } ' +
+  if AFatal then
+    Source := '(() => { try { return new TextDecoder("utf-8", { fatal: true }).decode(' + ABytes + ').length; } ' +
       'catch (e) { return e.name; } })()'
-  else Source := 'new TextDecoder().decode(' + Bytes + ').length';
-  Result := MeasureRun(Source, ACap, AResult) - MeasureRun('new TextDecoder(); ' + Bytes + '.length', 0, Baseline);
+  else Source := 'new TextDecoder().decode(' + ABytes + ').length';
+  Result := MeasureRun(Source, ACap, AResult) - MeasureRun('new TextDecoder(); ' + ABytes + '.length', 0, Baseline);
   Check(Baseline.Ok, 'the baseline failed: ' + Baseline.ErrorMessage);
 end;
 
 // DecodeChargeOf for N bytes of Fill
-function DecodeCharge(N, Fill: Integer; Fatal: Boolean; ACap: Int64; out AResult: TGocciaRunResult): Int64;
+function DecodeCharge(N, AFill: Integer; AFatal: Boolean; ACap: Int64; out AResult: TGocciaRunResult): Int64;
 begin
-  Result := DecodeChargeOf(UnicodeString(Format('new Uint8Array(%d).fill(%d)', [N, Fill])), Fatal, ACap, AResult);
+  Result := DecodeChargeOf(UnicodeString(Format('new Uint8Array(%d).fill(%d)', [N, AFill])), AFatal, ACap, AResult);
 end;
 
 procedure CheckDecodeCharges;

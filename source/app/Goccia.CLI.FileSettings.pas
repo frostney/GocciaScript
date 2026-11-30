@@ -64,7 +64,8 @@ function ResolveFileSettings(const AEngineOptions: TGocciaEngineOptions;
 
 { source-type alone, by the same rules: detect, and a per-file value other
   than script, module or detect after a warning on stderr, take the default
-  (.mjs and .mts are modules, and any other entry's goal is detected) }
+  (.mjs and .mts are modules, and any other entry's goal is detected); the
+  engine makes a .cjs entry a Script whatever this returns (ADR 0212) }
 function ResolveFileSourceType(
   const AOption: TEnumOption<Goccia.CLI.Options.TGocciaSourceType>;
   const AFileConfig: TConfigEntryArray;

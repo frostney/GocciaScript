@@ -48,8 +48,11 @@ entry reached through a symlink, and a ShadowRealm's `importValue`.
 `import.meta.url` names the canonical path and `import.meta.resolve` resolves
 against it, as in Node, whichever spelling loaded the module first; it computes
 its result lexically, without following symlinks in the result. Coverage
-records use the canonical path too. Diagnostics and stack traces name the path
-the module was first loaded under. The loader can reload an on-disk source
+records use the canonical path too, and so do an imported module's stack frames
+and diagnostics, whichever spelling loaded it first: its error location, code
+frame, parse and link errors. The entry keeps the name it was run under
+([ADR 0217](adr/0217-stack-traces-and-diagnostics-name-a-module-by-its-real-path.md)).
+The loader can reload an on-disk source
 module when it detects a newer version.
 
 Read permissions are checked for each import before the module cache is
@@ -254,7 +257,8 @@ short-circuits both fields.
 A resolved file inside a package is classified before it is loaded:
 
 - `.mjs` and `.mts` are ES modules, and `.cjs` is CommonJS, both regardless of
-  content.
+  content. A `.cjs` file named as the entry runs as a Script
+  ([Entry source type](language.md#modules)).
 - A package whose manifest declares `"type": "module"` ships ES modules.
 - Otherwise the source text decides: a file carrying CommonJS markers
   (a `require(...)` call, `module.exports`, `exports.x`) and no ES module
