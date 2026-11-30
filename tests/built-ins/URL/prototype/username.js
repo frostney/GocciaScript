@@ -67,4 +67,10 @@ describe("URL.prototype.username", () => {
     url.username = "a^b";
     expect(url.username).toBe("a%5Eb");
   });
+
+  test("setter converts the value even where it then does nothing", () => {
+    const url = new URL("sc:///");
+    const value = { toString() { throw new RangeError("converted"); } };
+    expect(() => { url.username = value; }).toThrow(RangeError);
+  });
 });

@@ -57,4 +57,10 @@ describe("URL.prototype.hostname", () => {
     url.hostname = "localhost";
     expect(url.href).toBe("file:///p");
   });
+
+  test("setter converts the value even where it then does nothing", () => {
+    const url = new URL("sc:opaque");
+    const value = { toString() { throw new RangeError("converted"); } };
+    expect(() => { url.hostname = value; }).toThrow(RangeError);
+  });
 });

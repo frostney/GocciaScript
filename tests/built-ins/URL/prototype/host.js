@@ -91,4 +91,10 @@ describe("URL.prototype.host", () => {
     url.host = "h2:80";
     expect(url.href).toBe("file://h/p");
   });
+
+  test("setter converts the value even where it then does nothing", () => {
+    const url = new URL("sc:opaque");
+    const value = { toString() { throw new RangeError("converted"); } };
+    expect(() => { url.host = value; }).toThrow(RangeError);
+  });
 });

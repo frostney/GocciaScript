@@ -95,4 +95,10 @@ describe("URL.prototype.port", () => {
     const value = { toString() { throw new RangeError("converted"); } };
     expect(() => { url.port = value; }).toThrow(RangeError);
   });
+
+  test("setter does not remove spaces from the value", () => {
+    const url = new URL("http://example.net:8080/");
+    url.port = " 81";
+    expect(url.port).toBe("8080");
+  });
 });

@@ -61,4 +61,10 @@ describe("URL.prototype.password", () => {
     expect(url.password).toBe("%3A%40c");
     expect(new URL("http://u:p@q@h/").password).toBe("p%40q");
   });
+
+  test("setter converts the value even where it then does nothing", () => {
+    const url = new URL("sc:///");
+    const value = { toString() { throw new RangeError("converted"); } };
+    expect(() => { url.password = value; }).toThrow(RangeError);
+  });
 });
