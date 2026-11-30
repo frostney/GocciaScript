@@ -9,6 +9,7 @@ import {
 } from "../src/lib/awfy-blob-store";
 import {
   currentRunMetadata,
+  finiteRatio,
   quickjsRatiosFromGeomeans,
   requiredReportEngines,
   timestampFromEnv,
@@ -55,12 +56,6 @@ type AwfyReport = {
 
 function log(message: string) {
   console.log(`[publish-awfy] ${message}`);
-}
-
-function finiteRatio(value: unknown): number | null {
-  return typeof value === "number" && Number.isFinite(value) && value > 0
-    ? value
-    : null;
 }
 
 // The measurement protocol (engine order and per-target iteration counts)

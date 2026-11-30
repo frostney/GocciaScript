@@ -27,6 +27,7 @@ import {
   type PerformanceSuite,
   type PerformanceSuiteData,
 } from "@/lib/performance-dashboard";
+import { GOCCIA_JIT_DEFAULT_SINCE_LABEL } from "@/lib/performance-engines";
 import {
   ECMASCRIPT_SCOPE_ANSWER,
   GOCCIASCRIPT_SUMMARY,
@@ -553,7 +554,7 @@ export function renderPerformanceMarkdown(
     "",
     "This is the concise Markdown representation of the GocciaScript Performance Barometer page. It is generated from the same retained main-branch AWFY and JetStream 3 reports as the HTML dashboard.",
     "",
-    "A ratio compares an engine with QuickJS on the same pinned workloads: 1.00x means aligned, and above 1.00x means the engine was proportionally slower. The first performance target is an interpreter faster than QuickJS: the GocciaScript interpreter's two QuickJS ratios below 1.00x on every shipped platform. These reports measure Linux x64, where the default GocciaScript build runs hot code through its JIT; the interpreter is the same build run with GOCCIA_JIT=0, and runs before November 26, 2026 measured a build without a JIT, so they count as the interpreter. Node.js with --jitless and JavaScriptCore (JSC) with its JIT off are interpreter-class context comparators that the target does not count; Node.js, with its JIT, is shown for scale.",
+    `A ratio compares an engine with QuickJS on the same pinned workloads: 1.00x means aligned, and above 1.00x means the engine was proportionally slower. The first performance target is an interpreter faster than QuickJS: the GocciaScript interpreter's two QuickJS ratios below 1.00x on every shipped platform. These reports measure Linux x64, where the default GocciaScript build runs hot code through its JIT; the interpreter is the same build run with GOCCIA_JIT=0, and runs before ${GOCCIA_JIT_DEFAULT_SINCE_LABEL} measured a build without a JIT, so they count as the interpreter. Node.js with --jitless and JavaScriptCore (JSC) with its JIT off are interpreter-class context comparators that the target does not count; Node.js, with its JIT, is shown for scale.`,
     "",
     ...body,
     "",

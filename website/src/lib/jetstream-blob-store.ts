@@ -1,9 +1,9 @@
-import type { QuickjsRatios } from "./awfy-blob-store";
 import {
   listBlobHistory,
   publishBlobHistorySnapshots,
   rebuildBlobHistorySnapshots,
 } from "./blob-history";
+import type { QuickjsRatios } from "./performance-engines";
 import {
   type BlobAccess,
   type BlobReport,

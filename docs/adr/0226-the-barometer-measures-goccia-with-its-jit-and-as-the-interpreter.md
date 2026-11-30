@@ -2,6 +2,7 @@
 
 **Date:** 2026-11-30
 **Area:** `performance`, `benchmarking`, `ci`, `website`
+**Supersedes:** in part [ADR 0091](0091-unified-performance-barometer.md) (the dashboard's ratio convention)
 **Related:** refines [ADR 0176](0176-the-interpreter-beats-quickjs-before-gcbundle-a-jit-and-a-compiled-executable.md) and [ADR 0178](0178-awfy-is-timed-warm-engines-alternate-and-interpreter-class-comparators-run-beside-quickjs.md), [#2187](https://github.com/frostney/GocciaScript/pull/2187), [#2061](https://github.com/frostney/GocciaScript/issues/2061)
 
 ## Context
@@ -43,19 +44,28 @@ with main's.
 **Target 1 counts the interpreter.** Its ratios are
 `geomeanRatios["goccia-interpreter_over_qjs"]` in the AWFY and JetStream
 reports, both below 1.00× on every shipped platform, as ADR 0176 sets out.
+ADR 0176's default production build is measured with `GOCCIA_JIT=0` in its
+environment, a switch that selects the tier being judged rather than a
+performance option, and that environment is part of the build and flags that
+define a target-1 segment.
 `goccia_over_qjs` is the default build, and on a platform without the JIT
 the two measure the same thing. Goccia with its JIT is shown beside the
 interpreter and is not a target-1 measurement.
 
-**The barometer charts each engine relative to QuickJS.** QuickJS is the
-1.00× line, and the Goccia interpreter, Goccia with its JIT, `node
---jitless`, JSC with its JIT off and Node.js each get a line of their own.
+**The barometer charts each engine relative to QuickJS.** This replaces ADR
+0091's convention of one ratio of Goccia over each reference engine on the
+dashboard; the reports still carry every pair of engines, and the PR comments
+keep Goccia's ratio over each reference. QuickJS is the 1.00× line, and the
+Goccia interpreter, Goccia with its JIT, `node --jitless`, JSC with its JIT
+off and Node.js each get a line of their own.
 Daily summaries carry `quickjsRatios`, each engine's geomean over QuickJS.
 For summaries published before this decision, the dashboard derives the
 reference engines' lines from the stored Goccia ratios, because over the same
 workloads a geomean of ratios divides like the ratios do. It plots a `goccia`
 result from a run created before #2187 merged as the interpreter and one from
-a later run as the JIT. The lines break at both boundaries.
+a later run as the JIT. Every line breaks where the interpreter engine joins,
+since a new engine changes the alternating order the others run in, and the
+Goccia lines break where the default build gained the JIT.
 
 ## Consequences
 

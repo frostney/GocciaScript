@@ -153,6 +153,19 @@ describe("report publisher commands", () => {
     }
   });
 
+  test("reads a push event's Unix-seconds run time in every lane", () => {
+    // GitHub gives `repository.pushed_at` of a push event in Unix seconds.
+    for (const [script, envPrefix] of [
+      ["awfy-report", "AWFY"],
+      ["jetstream-report", "JETSTREAM"],
+    ]) {
+      const calls = publish(script, {
+        [`${envPrefix}_RUN_CREATED_AT`]: "1795722830",
+      });
+      expect(calls[1].body.createdAt).toBe("2026-11-26T19:53:50.000Z");
+    }
+  });
+
   test("preserves local defaults and test262 profile timestamp fallback", () => {
     const calls = publish(
       "test262-profile-reports",
@@ -180,11 +193,10 @@ describe("report publisher commands", () => {
     expect(calls[0].options.access).toBe("public");
   });
 
-  test("keeps JetStream's date-only timestamp parser and artifact fallback", () => {
+  test("keeps JetStream's artifact fallback", () => {
     const calls = publish("jetstream-report", {
       GITHUB_RUN_ID: "101",
       JETSTREAM_ARTIFACT_ID: "0",
-      JETSTREAM_RUN_CREATED_AT: "1788483600",
     });
     expect(calls[1].body.artifactId).toBe(101);
     expect(calls[1].body.createdAt).toBe(calls[1].body.updatedAt);

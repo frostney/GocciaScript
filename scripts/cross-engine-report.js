@@ -45,7 +45,7 @@ function expandGocciaEngines(requested, options) {
 // binary it takes (`goccia`, `baseline` or `candidate`). Null for any other
 // engine.
 function gocciaEngineParts(name) {
-  for (const base of [...GOCCIA_ENGINES].reverse()) {
+  for (const base of GOCCIA_ENGINES) {
     if (name === base) return { base, binary: 'goccia' };
     if (name === `${base}-baseline`) return { base, binary: 'baseline' };
     if (name === `${base}-candidate`) return { base, binary: 'candidate' };
@@ -93,6 +93,10 @@ function ciReportEngines(config) {
   const configured = config?.engines;
   return Array.isArray(configured) && configured.length > 0 ? configured : DEFAULT_ENGINES;
 }
+
+// What the PR comments say the two Goccia engines ran.
+const GOCCIA_ENGINES_NOTE = 'Goccia is the default build, which on Linux x86-64 runs hot code through its JIT; '
+  + 'Goccia interpreter is the same binary run with GOCCIA_JIT=0, and the interpreter-speed target counts it. ';
 
 // The protocol checks every CI report makes before it reads any target: the
 // repetition count and driver version its manifest names, the alternate engine
@@ -579,9 +583,7 @@ module.exports = {
   DEFAULT_ENGINES,
   DEFAULT_GOCCIA_FLAGS,
   ENGINE_ORDERS,
-  GOCCIA_ENGINE_ENV,
-  GOCCIA_ENGINES,
-  gocciaEngineParts,
+  GOCCIA_ENGINES_NOTE,
   JSC_JITLESS_ARGS,
   NODE_JITLESS_ARGS,
   engineOrderForRepetition,

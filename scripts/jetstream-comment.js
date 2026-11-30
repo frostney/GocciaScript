@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
 const fs = require('fs');
+const { GOCCIA_ENGINES_NOTE } = require('./cross-engine-report.js');
 
 const MARKER = '<!-- jetstream-results -->';
 const ENGINE_LABELS = {
@@ -95,9 +96,7 @@ function buildJetStreamComment(report) {
   }
   const interpreter = gocciaEngines.some((engine) => engine.startsWith('goccia-interpreter'));
   body += '\n<sub>1.00× means aligned; values above 1.00× mean Goccia was proportionally slower after normalizing JetStream’s higher-is-better score. '
-    + (interpreter
-      ? 'Goccia is the default build, which on Linux x86-64 runs hot code through its JIT; Goccia interpreter is the same binary run with GOCCIA_JIT=0, and the interpreter-speed target counts it. '
-      : '')
+    + (interpreter ? GOCCIA_ENGINES_NOTE : '')
     + 'QuickJS is the bar for the interpreter-speed target; Node.js --jitless and JSC with its JIT off are interpreter-class context that the target does not count, and Node.js, with its JIT, is shown for scale. Engines alternate their order from one repetition to the next. Raw samples, each with its place in that order, and failure details remain in the `jetstream-report` artifact.</sub>\n';
   return body;
 }
@@ -122,4 +121,4 @@ function main(argv) {
 
 if (require.main === module) process.exitCode = main(process.argv.slice(2));
 
-module.exports = { COMPARATOR_ENGINES, MARKER, buildJetStreamComment, comparatorEngines, formatRatio, formatScore, ratioGocciaEngines, targetStatus };
+module.exports = { COMPARATOR_ENGINES, MARKER, buildJetStreamComment, comparatorEngines, formatRatio, formatScore, targetStatus };

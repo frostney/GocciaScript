@@ -12,6 +12,7 @@ import type {
   PerformanceTarget,
   PerformanceTimelinePoint,
 } from "@/lib/performance-dashboard";
+import { GOCCIA_JIT_DEFAULT_SINCE_LABEL } from "@/lib/performance-engines";
 
 type TimelineRange = "14d" | "30d" | "all";
 
@@ -164,6 +165,42 @@ function seriesRuns(
   return runs;
 }
 
+// A gridline's value: small ratios need more than one decimal (0.048×, not
+// 0.0×).
+function tickLabel(value: number): string {
+  return value >= 1 ? value.toFixed(1) : value.toPrecision(2);
+}
+
+// A legend swatch drawn like its line: colour, dash pattern and point, so a
+// series is told apart by more than its colour.
+function LegendLine({
+  color,
+  dash,
+  className,
+}: {
+  color?: string;
+  dash?: string;
+  className?: string;
+}) {
+  return (
+    <svg
+      className={`perf-legend-line ${className ?? ""}`}
+      viewBox="0 0 28 10"
+      aria-hidden="true"
+    >
+      <line
+        x1={1}
+        x2={27}
+        y1={5}
+        y2={5}
+        stroke={color}
+        strokeDasharray={dash}
+      />
+      {color ? <circle cx={14} cy={5} r={3.5} fill={color} /> : null}
+    </svg>
+  );
+}
+
 function PerformanceChart({
   suite,
   points,
@@ -227,9 +264,9 @@ function PerformanceChart({
           interpreter-speed target is the Goccia interpreter below one; Node.js
           --jitless and JSC with its JIT off are interpreter-class context the
           target does not count; Node.js with its JIT is shown for scale. Runs
-          before November 26, 2026 measured a Goccia build without a JIT, so
-          they count as the interpreter. Lines break when a run is incomplete or
-          measurement versions change.
+          before {GOCCIA_JIT_DEFAULT_SINCE_LABEL} measured a Goccia build
+          without a JIT, so they count as the interpreter. Lines break when a
+          run is incomplete or measurement versions change.
         </desc>
         {ticks.map((tick) => (
           <g key={tick}>
@@ -241,7 +278,7 @@ function PerformanceChart({
               className="perf-chart-grid"
             />
             <text x={8} y={y(tick) + 4} className="perf-chart-label">
-              {tick.toFixed(1)}×
+              {tickLabel(tick)}×
             </text>
           </g>
         ))}
@@ -252,12 +289,7 @@ function PerformanceChart({
           y2={y(1)}
           className="perf-chart-parity"
         />
-        <text
-          x={width - padX}
-          y={y(1) - 6}
-          textAnchor="end"
-          className="perf-chart-label"
-        >
+        <text x={padX + 4} y={y(1) - 6} className="perf-chart-label">
           QuickJS
         </text>
         {SERIES.flatMap((series) =>
@@ -335,15 +367,12 @@ function PerformanceChart({
       </svg>
       <ul className="perf-legend" aria-label="Chart legend">
         <li>
-          <span className="perf-legend-parity" aria-hidden="true" />
+          <LegendLine className="perf-legend-parity" dash="6 5" />
           QuickJS = 1.00× (the target bar)
         </li>
         {SERIES.map((series) => (
           <li key={series.key}>
-            <span
-              style={{ backgroundColor: series.color }}
-              aria-hidden="true"
-            />
+            <LegendLine color={series.color} dash={series.dash} />
             {series.label}
           </li>
         ))}
@@ -444,8 +473,8 @@ function WorkloadTable({
           <thead>
             <tr>
               <th scope="col">Workload</th>
-              <th scope="col">Goccia with JIT</th>
               <th scope="col">Goccia interpreter</th>
+              <th scope="col">Goccia with JIT</th>
               <th scope="col">QuickJS</th>
               <th scope="col">Node.js --jitless</th>
               <th scope="col">JSC (no JIT)</th>
@@ -462,8 +491,8 @@ function WorkloadTable({
             {targets.map((target) => (
               <tr key={target.name}>
                 <th scope="row">{target.name}</th>
-                <td>{measurement(target, target.goccia)}</td>
                 <td>{measurement(target, target.gocciaInterpreter)}</td>
+                <td>{measurement(target, target.goccia)}</td>
                 <td>{measurement(target, target.quickjs)}</td>
                 <td>{measurement(target, target.nodeJitless)}</td>
                 <td>{measurement(target, target.jsc)}</td>
@@ -559,9 +588,10 @@ export function PerformanceDashboard({
               : RANGE_OPTIONS.find((option) => option.value === range)?.label}
           </strong>
           <small>
-            Lines break when the corpus, driver, subset, reference-engine
-            versions, engine-order mode or per-benchmark iteration counts
-            change.
+            Lines break when the corpus, driver, subset, measured engines,
+            reference-engine versions, engine-order mode or per-benchmark
+            iteration counts change, and the Goccia lines where the default
+            build gained its JIT.
           </small>
         </div>
         <SegmentedControl
@@ -616,12 +646,12 @@ export function PerformanceDashboard({
       <p className="compat-note">
         QuickJS is the bar for the interpreter-speed target, which the Goccia
         interpreter (GOCCIA_JIT=0) has to beat; Goccia with its JIT is the
-        default Linux x64 build. Runs before November 26, 2026 measured a Goccia
-        build without a JIT and count as the interpreter. Node.js --jitless and
-        JSC with its JIT off are interpreter-class context the target does not
-        count, and Node.js with its JIT is shown for scale. Incomplete runs
-        remain visible as gaps. The last complete measurement is labeled stale
-        rather than carried forward as current.
+        default Linux x64 build. Runs before {GOCCIA_JIT_DEFAULT_SINCE_LABEL}{" "}
+        measured a Goccia build without a JIT and count as the interpreter.
+        Node.js --jitless and JSC with its JIT off are interpreter-class context
+        the target does not count, and Node.js with its JIT is shown for scale.
+        Incomplete runs remain visible as gaps. The last complete measurement is
+        labeled stale rather than carried forward as current.
       </p>
     </div>
   );

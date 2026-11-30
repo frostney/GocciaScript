@@ -1,5 +1,9 @@
 import { readFile } from "node:fs/promises";
 import { GITHUB_REPO_URL } from "../../src/lib/github";
+import {
+  LATER_REPORT_ENGINES,
+  type QuickjsRatios,
+} from "../../src/lib/performance-engines";
 
 function numberFromEnv(name: string): number | null {
   const value = process.env[name];
@@ -8,13 +12,12 @@ function numberFromEnv(name: string): number | null {
   return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
 }
 
-export function timestampFromEnv(
-  name: string,
-  unixSeconds = true,
-): string | null {
+// A run's time from the environment: GitHub gives a push event's
+// `repository.pushed_at` as Unix seconds and other events' as an ISO string.
+export function timestampFromEnv(name: string): string | null {
   const value = process.env[name]?.trim();
   if (!value) return null;
-  if (unixSeconds && /^\d+$/.test(value)) {
+  if (/^\d+$/.test(value)) {
     const seconds = Number(value);
     if (Number.isSafeInteger(seconds) && seconds > 0) {
       const date = new Date(seconds * 1000);
@@ -117,13 +120,11 @@ export function requiredReportEngines(
     "goccia",
     "qjs",
     "node",
-    ...["goccia-interpreter", "node-jitless", "jsc"].filter((engine) =>
-      listed.has(engine),
-    ),
+    ...LATER_REPORT_ENGINES.filter((engine) => listed.has(engine)),
   ];
 }
 
-function finitePositiveRatio(value: unknown): number | null {
+export function finiteRatio(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) && value > 0
     ? value
     : null;
@@ -136,9 +137,9 @@ function finitePositiveRatio(value: unknown): number | null {
 // performance target counts (ADR 0226).
 export function quickjsRatiosFromGeomeans(
   geomeanRatios: Record<string, unknown> | undefined,
-) {
+): QuickjsRatios {
   const overQuickjs = (engine: string) =>
-    finitePositiveRatio(geomeanRatios?.[`${engine}_over_qjs`]);
+    finiteRatio(geomeanRatios?.[`${engine}_over_qjs`]);
   return {
     goccia: overQuickjs("goccia"),
     gocciaInterpreter: overQuickjs("goccia-interpreter"),

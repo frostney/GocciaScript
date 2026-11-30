@@ -3,6 +3,7 @@ import {
   publishBlobHistorySnapshots,
   rebuildBlobHistorySnapshots,
 } from "./blob-history";
+import type { QuickjsRatios } from "./performance-engines";
 import {
   type BlobAccess,
   type BlobReport,
@@ -15,14 +16,6 @@ import {
 } from "./report-blob";
 
 export type AwfyBlobAccess = BlobAccess;
-
-export type QuickjsRatios = {
-  goccia: number | null;
-  gocciaInterpreter: number | null;
-  nodeJitless: number | null;
-  jsc: number | null;
-  node: number | null;
-};
 
 export type AwfyBlobReport = BlobReport;
 

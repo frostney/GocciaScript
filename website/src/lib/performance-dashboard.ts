@@ -10,6 +10,11 @@ import {
   listJetStreamBlobDailyRuns,
   readJetStreamBlobReportJson,
 } from "@/lib/jetstream-blob-store";
+import {
+  GOCCIA_JIT_DEFAULT_SINCE,
+  LATER_REPORT_ENGINES,
+  type QuickjsRatios,
+} from "@/lib/performance-engines";
 
 export const PERFORMANCE_DASHBOARD_CACHE_SECONDS = 900;
 export const PERFORMANCE_DASHBOARD_CACHE_CONTROL =
@@ -74,10 +79,6 @@ export type PerformanceTimelinePoint = {
   createdAt: string;
   complete: boolean;
   stale: boolean;
-  quickjsRatio: number | null;
-  nodeRatio: number | null;
-  nodeJitlessRatio: number | null;
-  jscRatio: number | null;
   // Each engine relative to QuickJS (1.00× is QuickJS; above it the engine
   // was proportionally slower): what the chart draws, one line per engine.
   gocciaJitOverQuickjs: number | null;
@@ -132,13 +133,7 @@ type RunSummary = {
     nodeJitless?: unknown;
     jsc?: unknown;
   };
-  quickjsRatios?: {
-    goccia?: unknown;
-    gocciaInterpreter?: unknown;
-    nodeJitless?: unknown;
-    jsc?: unknown;
-    node?: unknown;
-  };
+  quickjsRatios?: { [Key in keyof QuickjsRatios]?: unknown };
   engineVersions?: Record<string, unknown>;
   corpusCommit?: unknown;
   driverVersion?: unknown;
@@ -275,7 +270,7 @@ function targetFailure(
   // Reports from before the Goccia interpreter engine and the node-jitless and
   // jsc comparators carry no stats for them and are not degraded for lacking
   // them.
-  for (const comparator of ["goccia-interpreter", "node-jitless", "jsc"]) {
+  for (const comparator of LATER_REPORT_ENGINES) {
     if (
       target.engineStats[comparator] ||
       reportEngineNames.includes(comparator)
@@ -336,14 +331,6 @@ function targetsFromReport(
     };
   });
 }
-
-// Main CI's `goccia` engine is the default production build, measured on
-// Linux x86-64. That build has run hot code through the JIT since #2187
-// (e938dfa5) merged at this time; before it, the build had no JIT, so a
-// `goccia` measurement from an earlier run measured the interpreter. CI has
-// measured the interpreter of a JIT build on its own, as `goccia-interpreter`
-// (GOCCIA_JIT=0), since ADR 0226.
-export const GOCCIA_JIT_DEFAULT_SINCE = "2026-11-26T19:53:50Z";
 
 function measuredJitBuild(createdAt: string): boolean {
   const created = Date.parse(createdAt);
@@ -416,9 +403,10 @@ function timelinePoint(
     quickjs: engineVersions.qjs ?? "unknown",
     node: engineVersions.node ?? "unknown",
     jsc: engineVersions.jsc ?? "unknown",
-    // Lines also break where the default build gained the JIT and where the
-    // Goccia interpreter engine joined.
-    gocciaJit: jitBuild,
+    // Adding the Goccia interpreter engine changes the engine set and its
+    // alternating order, so every line breaks where it joined. Where the
+    // default build gained the JIT, the Goccia lines break by themselves:
+    // each is empty on one side.
     gocciaInterpreter: "goccia-interpreter" in engineVersions,
     protocol:
       typeof summary?.protocolKey === "string" ? summary.protocolKey : null,
@@ -438,10 +426,6 @@ function timelinePoint(
     createdAt: run.createdAt,
     complete,
     stale: false,
-    quickjsRatio: complete ? quickjsRatio : null,
-    nodeRatio: complete ? nodeRatio : null,
-    nodeJitlessRatio: complete ? nodeJitlessRatio : null,
-    jscRatio: complete ? jscRatio : null,
     gocciaJitOverQuickjs: complete ? gocciaJitOverQuickjs : null,
     gocciaInterpreterOverQuickjs: complete
       ? gocciaInterpreterOverQuickjs

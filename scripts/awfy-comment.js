@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
 const fs = require('fs');
+const { GOCCIA_ENGINES_NOTE } = require('./cross-engine-report.js');
 
 const MARKER = '<!-- awfy-results -->';
 const COMPARISON_PAIR = 'goccia-candidate_over_goccia-baseline';
@@ -201,7 +202,7 @@ function counterNote(report, hasCounters) {
   if (!counters) return '';
   if (!counters.available) return `Hardware counters were requested but not recorded: ${String(counters.reason).replace(/\.$/, '')}. `;
   if (!hasCounters) return 'Hardware counters were requested but no sample of both Goccia binaries recorded them. ';
-  return 'The Instructions and L1i misses columns are the PR\'s change in the median perf_event count against main, '
+  return 'The Instructions and L1i misses columns are the PR\'s change in the median perf_event count against main for the default Goccia build, '
     + 'so there negative is fewer (Δ PR vs main is the time saved, so there positive is faster). Instructions do not depend '
     + 'on code placement: a time Δ with no instruction Δ and a moved L1i miss count is layout, not work. '
     + ((report?.targets || []).some(countersMultiplexed)
@@ -281,9 +282,7 @@ function buildAwfyReportComment(report) {
   if (hasComparison) body += 'Δ compares PR Goccia median against the same-runner main Goccia median; overlapping min/max ranges are treated as unchanged noise. ';
   if (hasInterpreterComparison) body += 'Δ interpreter does the same for the two binaries run with GOCCIA_JIT=0. ';
   if (hasComparison) body += counterNote(report, hasCounters);
-  if (engines.some((engine) => engine.startsWith('goccia-interpreter'))) {
-    body += 'Goccia is the default build, which on Linux x86-64 runs hot code through its JIT; Goccia interpreter is the same binary run with GOCCIA_JIT=0, and the interpreter-speed target counts it. ';
-  }
+  if (engines.some((engine) => engine.startsWith('goccia-interpreter'))) body += GOCCIA_ENGINES_NOTE;
   body += 'QuickJS is the bar for the interpreter-speed target; NodeJS --jitless and JSC with its JIT off are interpreter-class context that the target does not count, and NodeJS, with its JIT, is shown for scale. ';
   body += warm
     ? 'Times are per iteration; the 0.5ms timer floor applies to each sample\'s measured window, which holds many iterations.</sub>\n'

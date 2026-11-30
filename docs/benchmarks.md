@@ -532,10 +532,10 @@ Sampling is interleaved as target -> repetition -> engine, so every repetition
 runs the selected engines next to each other instead of collecting engine-sized
 batches, and the engine order alternates from one repetition to the next. The
 CI report fails when the report's driver version differs from the manifest's,
-its engine order is not `alternate`, or it measured JSC without recording its
-version. The workflow uploads the normalized JSON report and posts an
-`AWFY Results` PR comment with main/PR Goccia medians, the per-target PR-vs-main
-delta, and a median column per comparator; min/max/CV and raw samples stay in the
+its engine order is not `alternate`, it measured JSC without recording its
+version, or a Goccia interpreter engine did not record `GOCCIA_JIT=0`. The workflow uploads the normalized JSON report and posts an
+`AWFY Results` PR comment with main/PR Goccia medians in both modes, a per-target PR-vs-main
+delta for each mode, and a median column per comparator; min/max/CV and raw samples stay in the
 `awfy-report` artifact. Diagnostic probes remain available through the same
 driver for focused engine work, but they are not mixed into the PR AWFY summary.
 

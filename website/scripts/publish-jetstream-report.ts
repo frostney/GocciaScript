@@ -10,6 +10,7 @@ import {
 } from "../src/lib/jetstream-blob-store";
 import {
   currentRunMetadata,
+  finiteRatio,
   quickjsRatiosFromGeomeans,
   requiredReportEngines,
   timestampFromEnv,
@@ -46,12 +47,6 @@ export type JetStreamReport = {
   }>;
   geomeanRatios?: Record<string, unknown>;
 };
-
-function finiteRatio(value: unknown): number | null {
-  return typeof value === "number" && Number.isFinite(value) && value > 0
-    ? value
-    : null;
-}
 
 // The engine order and per-target iteration counts can change without a
 // driver-version bump, so the trend line also breaks on this key. Reports
@@ -154,7 +149,7 @@ async function readEntry(filePath: string): Promise<JetStreamBlobPublishEntry> {
   return {
     ...currentRunMetadata(
       "JETSTREAM_ARTIFACT_ID",
-      timestampFromEnv("JETSTREAM_RUN_CREATED_AT", false),
+      timestampFromEnv("JETSTREAM_RUN_CREATED_AT"),
     ),
     summary: summaryFromReport(report),
     reportJson: `${JSON.stringify(report, null, 2)}\n`,

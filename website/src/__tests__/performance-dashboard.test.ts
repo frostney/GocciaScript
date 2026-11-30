@@ -103,10 +103,11 @@ describe("Performance Barometer data", () => {
       null,
     );
     expect(point.complete).toBe(false);
-    expect(point.quickjsRatio).toBeNull();
-    expect(point.nodeRatio).toBeNull();
-    expect(point.nodeJitlessRatio).toBeNull();
-    expect(point.jscRatio).toBeNull();
+    expect(point.gocciaJitOverQuickjs).toBeNull();
+    expect(point.gocciaInterpreterOverQuickjs).toBeNull();
+    expect(point.nodeOverQuickjs).toBeNull();
+    expect(point.nodeJitlessOverQuickjs).toBeNull();
+    expect(point.jscOverQuickjs).toBeNull();
   });
 
   test("normalizes a driver 2 report with node-jitless and jsc", async () => {
@@ -246,12 +247,14 @@ describe("Performance Barometer data", () => {
         targetNames: ["Tiny"],
       },
     );
+    // A run before #2187 measured the interpreter as `goccia`.
     expect(point).toMatchObject({
       complete: true,
-      quickjsRatio: 2,
-      nodeRatio: 4,
-      nodeJitlessRatio: null,
-      jscRatio: null,
+      gocciaInterpreterOverQuickjs: 2,
+      gocciaJitOverQuickjs: null,
+      nodeOverQuickjs: 0.5,
+      nodeJitlessOverQuickjs: null,
+      jscOverQuickjs: null,
     });
   });
 
@@ -278,7 +281,7 @@ describe("Performance Barometer data", () => {
     };
     const point = (value: typeof summary) =>
       performanceDashboardTestApi.timelinePoint("awfy", run, value);
-    expect(point(summary).jscRatio).toBe(1.6);
+    expect(point(summary).jscOverQuickjs).toBe(1.25);
     expect(
       point({
         ...summary,
@@ -325,11 +328,12 @@ describe("Performance Barometer data", () => {
     expect(key(summary)).toBe(base);
     expect(
       performanceDashboardTestApi.timelinePoint("awfy", run, summary)
-        .nodeJitlessRatio,
-    ).toBe(3);
+        .nodeJitlessOverQuickjs,
+    ).toBe(2 / 3);
     expect(
-      performanceDashboardTestApi.timelinePoint("awfy", run, summary).jscRatio,
-    ).toBe(1.6);
+      performanceDashboardTestApi.timelinePoint("awfy", run, summary)
+        .jscOverQuickjs,
+    ).toBe(1.25);
   });
 
   test("builds retained history from daily summaries and reads only the latest report", async () => {
@@ -453,10 +457,6 @@ describe("Performance Barometer data", () => {
         "createdAt",
         "complete",
         "stale",
-        "quickjsRatio",
-        "nodeRatio",
-        "nodeJitlessRatio",
-        "jscRatio",
         "gocciaJitOverQuickjs",
         "gocciaInterpreterOverQuickjs",
         "nodeJitlessOverQuickjs",
@@ -739,8 +739,12 @@ describe("Performance Barometer data", () => {
   });
 
   test("charts each engine relative to QuickJS, the Goccia build by when it had the JIT", async () => {
-    const { GOCCIA_JIT_DEFAULT_SINCE, performanceDashboardTestApi } =
-      await import("@/lib/performance-dashboard");
+    const { performanceDashboardTestApi } = await import(
+      "@/lib/performance-dashboard"
+    );
+    const { GOCCIA_JIT_DEFAULT_SINCE } = await import(
+      "@/lib/performance-engines"
+    );
     const run = (createdAt: string) => ({
       runId: 1,
       runNumber: 1,
@@ -780,7 +784,9 @@ describe("Performance Barometer data", () => {
       gocciaJitOverQuickjs: 2,
       nodeJitlessOverQuickjs: 0.5,
     });
-    expect(after.compatibilityKey).not.toBe(before.compatibilityKey);
+    // Node.js over QuickJS does not depend on Goccia, so its line runs on;
+    // the Goccia lines break by themselves, each empty on one side.
+    expect(after.compatibilityKey).toBe(before.compatibilityKey);
 
     const current = performanceDashboardTestApi.timelinePoint(
       "awfy",
@@ -805,6 +811,7 @@ describe("Performance Barometer data", () => {
       jscOverQuickjs: 0.7,
       nodeOverQuickjs: 0.08,
     });
+    // A new engine in the alternating order changes the protocol.
     expect(current.compatibilityKey).not.toBe(after.compatibilityKey);
 
     const incomplete = performanceDashboardTestApi.timelinePoint(
