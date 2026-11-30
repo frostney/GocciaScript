@@ -65,6 +65,7 @@ type
     {$IFDEF UNIX}
     procedure TestHeaderValuesAreSentOneBytePerCodeUnit;
     procedure TestHeaderValueAboveU00FFIsRefused;
+    procedure TestHeaderNameAboveU00FFIsRefused;
     procedure TestSameOriginRedirectKeepsCredentials;
     procedure TestCrossOriginRedirectDropsCredentials;
     procedure TestReturnToOriginDoesNotRestoreCredentials;
@@ -1062,6 +1063,8 @@ begin
     TestHeaderValuesAreSentOneBytePerCodeUnit);
   Test('A header value above U+00FF is refused before any of the request is sent',
     TestHeaderValueAboveU00FFIsRefused);
+  Test('A header name above U+00FF is refused before any of the request is sent',
+    TestHeaderNameAboveU00FFIsRefused);
   Test('Same-origin redirects retain request credentials',
     TestSameOriginRedirectKeepsCredentials);
   Test('Cross-origin redirects drop request credentials',
@@ -2253,6 +2256,33 @@ begin
     Server.WaitFor;
     Expect<string>(Message).ToBe('Invalid HTTP header value');
     // refused while the request is written: not a byte of it reaches the server
+    Expect<Integer>(Length(Server.RequestHead(1))).ToBe(0);
+  finally
+    Server.Free;
+  end;
+end;
+
+{ a name the client writes byte for byte, so a code unit above U+00FF would otherwise lose its high byte }
+procedure THTTPClientTests.TestHeaderNameAboveU00FFIsRefused;
+var
+  Headers: THTTPHeaders;
+  Message: string;
+  Server: TCannedResponseServer;
+begin
+  SetLength(Headers, 1);
+  Headers[0].Name := 'X-' + #$0100;
+  Headers[0].Value := 'v';
+  Message := '';
+  Server := TCannedResponseServer.Create(['']);
+  try
+    try
+      HTTPGet(Format('http://127.0.0.1:%d/', [Server.Port]), Headers, nil, 5000);
+    except
+      on E: EHTTPError do
+        Message := E.Message;
+    end;
+    Server.WaitFor;
+    Expect<string>(Message).ToBe('Invalid HTTP header name');
     Expect<Integer>(Length(Server.RequestHead(1))).ToBe(0);
   finally
     Server.Free;
