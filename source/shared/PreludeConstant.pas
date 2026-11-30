@@ -2,14 +2,14 @@ unit PreludeConstant;
 
 { A JS prelude's text as the body of a Pascal string constant, which build.pas
   writes into each prelude's include (source/engine/prelude). The text is
-  UTF-8. Its ASCII stays as quoted literals, so an ASCII prelude makes the same
-  include as before; every other character becomes the UTF-16 code units it
-  stands for, as #$XXXX (a surrogate pair above U+FFFF). Always four hex
-  digits: FPC takes a character constant of more than two digits as a wide
-  character, which makes the whole constant UTF-16, while #$A7 or #167 is an
-  ANSI character that the conversion to UnicodeString turns into '?'
-  (checked with 3.2.4 and 3.3.1). Text that is not UTF-8 is refused with the
-  line and column where it stops being so. }
+  UTF-8, decoded by TextEncoding's strict decoder. Its ASCII stays as quoted
+  literals, so an ASCII prelude makes the same include as before; every other
+  UTF-16 code unit it decodes to becomes #$XXXX (a surrogate pair above
+  U+FFFF). Always four hex digits: FPC takes a character constant of more than
+  two digits as a wide character, which makes the whole constant UTF-16, while
+  #$A7 or #167 is an ANSI character that the conversion to UnicodeString
+  turns into '?' (checked with 3.2.4 and 3.3.1). Text that is not UTF-8 is
+  refused with the line and column where it stops being so. }
 
 {$I Shared.inc}
 
@@ -36,177 +36,133 @@ function PreludeConstantBody(const AText: TBytes; out ABody: string;
 
 implementation
 
+uses
+  TextEncoding;
+
 const
   LINE_INDENT = '    ';
+  QUOTE = '''';
 
-{ The code point of the UTF-8 sequence at AText[AIndex], and the number of
-  bytes it takes in ALength; False for a byte that does not start a
-  well-formed sequence (RFC 3629, section 4), an overlong form or a
-  surrogate included }
-function DecodeUTF8(const AText: TBytes; const AIndex, AEnd: Integer;
-  out ACodePoint: Cardinal; out ALength: Integer): Boolean;
+{ The line and column of the byte at AOffset, the first one TryDecodeUTF8
+  could not decode. Line breaks before it count as PreludeConstantBody counts
+  them. The bytes before it decoded, so each character before it on its line
+  starts with a byte that is not a continuation byte. }
+procedure LocateProblem(const AText: TBytes; const AOffset: Integer;
+  out AProblem: TPreludeTextProblem);
 var
-  Lead: Byte;
-  Low, High: Byte;
-  I: Integer;
+  Index, LineStart: Integer;
 begin
-  Result := False;
-  Lead := AText[AIndex];
-  Low := $80;
-  High := $BF;
-  case Lead of
-    $C2..$DF:
-      begin
-        ALength := 2;
-        ACodePoint := Lead and $1F;
-      end;
-    $E0..$EF:
-      begin
-        ALength := 3;
-        ACodePoint := Lead and $0F;
-        if Lead = $E0 then
-          Low := $A0
-        else if Lead = $ED then
-          High := $9F;
-      end;
-    $F0..$F4:
-      begin
-        ALength := 4;
-        ACodePoint := Lead and $07;
-        if Lead = $F0 then
-          Low := $90
-        else if Lead = $F4 then
-          High := $8F;
-      end;
-  else
-    Exit;
-  end;
-  if AIndex + ALength > AEnd then
-    Exit;
-  for I := 1 to ALength - 1 do
+  AProblem.Line := 1;
+  LineStart := 0;
+  Index := 0;
+  while Index < AOffset do
   begin
-    if (I = 1) and ((AText[AIndex + 1] < Low) or (AText[AIndex + 1] > High)) then
-      Exit;
-    if (AText[AIndex + I] and $C0) <> $80 then
-      Exit;
-    ACodePoint := (ACodePoint shl 6) or (AText[AIndex + I] and $3F);
+    if (AText[Index] = 10) or (AText[Index] = 13) then
+    begin
+      if (AText[Index] = 13) and (Index + 1 < AOffset) and
+         (AText[Index + 1] = 10) then
+        Inc(Index);
+      Inc(AProblem.Line);
+      LineStart := Index + 1;
+    end;
+    Inc(Index);
   end;
-  Result := True;
+  AProblem.Column := 1;
+  for Index := LineStart to AOffset - 1 do
+    if (AText[Index] and $C0) <> $80 then
+      Inc(AProblem.Column);
+  AProblem.Message := 'not valid UTF-8';
 end;
 
-function CodeUnitLiteral(const AUnit: Cardinal): string;
-begin
-  Result := '#$' + IntToHex(AUnit, 4);
-end;
-
-{ The line AText[AStart..AEnd - 1] as quoted literals and code units; False
-  when it is not UTF-8, with AColumn the character where it stops being so }
-function LineLiteral(const AText: TBytes; const AStart, AEnd: Integer;
-  out ALiteral: string; out AColumn: Integer): Boolean;
+{ AText[AStart..AStop - 1] as quoted literals for its ASCII and four-digit
+  code units for every other code unit }
+function LineLiteral(const AText: string; const AStart, AStop: Integer): string;
 var
-  Index, SequenceLength: Integer;
-  CodePoint: Cardinal;
+  Index: Integer;
   Quoted: Boolean;
 begin
-  Result := False;
-  ALiteral := '';
+  Result := '';
   Quoted := False;
-  AColumn := 1;
-  Index := AStart;
-  while Index < AEnd do
-  begin
-    if AText[Index] < $80 then
+  for Index := AStart to AStop - 1 do
+    if Ord(AText[Index]) < $80 then
     begin
       if not Quoted then
       begin
-        ALiteral := ALiteral + '''';
+        Result := Result + QUOTE;
         Quoted := True;
       end;
-      if AText[Index] = Ord('''') then
-        ALiteral := ALiteral + ''''''
+      if AText[Index] = QUOTE then
+        Result := Result + QUOTE + QUOTE
       else
-        ALiteral := ALiteral + Char(AText[Index]);
-      Inc(Index);
+        Result := Result + AText[Index];
     end
     else
     begin
-      if not DecodeUTF8(AText, Index, AEnd, CodePoint, SequenceLength) then
-        Exit;
       if Quoted then
       begin
-        ALiteral := ALiteral + '''';
+        Result := Result + QUOTE;
         Quoted := False;
       end;
-      if CodePoint > $FFFF then
-        ALiteral := ALiteral +
-          CodeUnitLiteral($D800 + ((CodePoint - $10000) shr 10)) +
-          CodeUnitLiteral($DC00 + ((CodePoint - $10000) and $3FF))
-      else
-        ALiteral := ALiteral + CodeUnitLiteral(CodePoint);
-      Inc(Index, SequenceLength);
+      Result := Result + '#$' + IntToHex(Ord(AText[Index]), 4);
     end;
-    Inc(AColumn);
-  end;
   if Quoted then
-    ALiteral := ALiteral + ''''
-  else if ALiteral = '' then
-    ALiteral := '''''';
-  Result := True;
+    Result := Result + QUOTE
+  else if Result = '' then
+    Result := QUOTE + QUOTE;
 end;
 
 function PreludeConstantBody(const AText: TBytes; out ABody: string;
   out AProblem: TPreludeTextProblem): Boolean;
 var
-  Starts, Ends: array of Integer;
-  Count, Index, LineStart, Last, L, Column: Integer;
-  Literal: string;
+  Text: string;
+  Starts, Stops: array of Integer;
+  Count, Index, LineStart, ErrorOffset, Last, L: Integer;
 begin
   Result := False;
   ABody := '';
   AProblem := Default(TPreludeTextProblem);
-  Starts := nil;
-  Ends := nil;
-  { Split at LF, CR LF and CR; text after the last break is a line too }
-  Count := 0;
-  LineStart := 0;
-  Index := 0;
-  while Index <= Length(AText) do
+  if not TryDecodeUTF8(AText, Text, ErrorOffset) then
   begin
-    if (Index = Length(AText)) or (AText[Index] = 10) or (AText[Index] = 13) then
+    LocateProblem(AText, ErrorOffset, AProblem);
+    Exit;
+  end;
+  { Split at LF, CR LF and CR; text after the last break is a line too }
+  Starts := nil;
+  Stops := nil;
+  Count := 0;
+  LineStart := 1;
+  Index := 1;
+  while Index <= Length(Text) + 1 do
+  begin
+    if (Index > Length(Text)) or (Text[Index] = #10) or (Text[Index] = #13) then
     begin
-      if (Index < Length(AText)) or (LineStart < Index) then
+      if (Index <= Length(Text)) or (LineStart < Index) then
       begin
         if Count = Length(Starts) then
         begin
           SetLength(Starts, Count * 2 + 16);
-          SetLength(Ends, Count * 2 + 16);
+          SetLength(Stops, Count * 2 + 16);
         end;
         Starts[Count] := LineStart;
-        Ends[Count] := Index;
+        Stops[Count] := Index;
         Inc(Count);
       end;
-      if (Index < Length(AText) - 1) and (AText[Index] = 13) and
-         (AText[Index + 1] = 10) then
+      if (Index < Length(Text)) and (Text[Index] = #13) and
+         (Text[Index + 1] = #10) then
         Inc(Index);
       LineStart := Index + 1;
     end;
     Inc(Index);
   end;
   Last := Count - 1;
-  while (Last >= 0) and (Starts[Last] = Ends[Last]) do
+  while (Last >= 0) and (Starts[Last] = Stops[Last]) do
     Dec(Last);
   for L := 0 to Last do
   begin
-    if not LineLiteral(AText, Starts[L], Ends[L], Literal, Column) then
-    begin
-      AProblem.Line := L + 1;
-      AProblem.Column := Column;
-      AProblem.Message := 'not valid UTF-8';
-      Exit;
-    end;
     if L > 0 then
       ABody := ABody + ' +' + LineEnding;
-    ABody := ABody + LINE_INDENT + Literal + '#10';
+    ABody := ABody + LINE_INDENT + LineLiteral(Text, Starts[L], Stops[L]) +
+      '#10';
   end;
   Result := True;
 end;
