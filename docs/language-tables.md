@@ -33,6 +33,7 @@ profile exposes them, not whether the engine contains their semantics.
 | `Function()` | Yes | Disabled | `--unsafe-function-constructor` | ECMA-262 core |
 | `ShadowRealm` | Yes | Not installed | `--unsafe-shadowrealm` | TC39 Stage 2.7 |
 | `escape` / `unescape` | Yes | Not installed | `--compat-annex-b` | ECMA-262 Annex B |
+| HTML-like comments (`<!--`, `-->`) | Yes | Disabled | `--compat-annex-b`, in Script code only; a module never reads them | ECMA-262 Annex B |
 
 ## Core ECMAScript Evidence
 

@@ -606,10 +606,13 @@ begin
   Ok := False;
   LS := nil;
   PP := TPreParser.Create(PWideChar(Source), Length(Source), pgScript, False);
+  { the pre-parse finds the bodies the parse skips: it lexes as the parse does }
+  PP.Scanner.HTMLComments := ProfileHTMLComments;
   try
     try
       PP.ParseProgram;
       LS := BuildLazySource(Source, FileName, PP);
+      if LS <> nil then LS.HTMLComments := PP.Scanner.HTMLComments;
     except
       on E: EHeapExternalMemoryLimit do
       begin
@@ -632,7 +635,7 @@ begin
       L := TGocciaLexer.Create(LS.Text, FileName);
       LS.Coords := L.SourceCoordinates;
       LS.CoordsRef := LS.Coords;
-      L.HTMLComments := True;
+      L.HTMLComments := LS.HTMLComments;
       L.StandardIdentifiers := True;
       P := TGocciaParser.CreateFromLexer(L, FileName, nil);
       ScriptOptions(P);
@@ -768,7 +771,7 @@ begin
       else
       begin
         L := TGocciaLexer.Create(LS.Text, LS.FileName, LS.Coords);
-        L.HTMLComments := not LS.IsModule;
+        L.HTMLComments := LS.HTMLComments;
         L.StandardIdentifiers := True;
         L.SetRange(RStart, RStop);
         if LS.Lexer = nil then LS.Lexer := L;
@@ -956,7 +959,7 @@ begin
       else
       begin
         L := TGocciaLexer.Create(Source, FileName);
-        L.HTMLComments := True;   { B.1.1: Script, eval and Function code }
+        L.HTMLComments := ProfileHTMLComments;   { B.1.1: Script, eval and Function code, under compat-annex-b }
         L.StandardIdentifiers := True;
         P := TGocciaParser.CreateFromLexer(L, FileName, nil);   { source lines: built only if an error needs them }
         ScriptOptions(P);

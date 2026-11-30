@@ -41,6 +41,9 @@ type
     TargetStart, TargetStop: Integer;
     { a module (goal 3): its id (Goccia.Modules) and its import names in slot order, set by the first stub }
     IsModule: Boolean;
+    { the source was lexed with B.1.1 HTML-like comments (a Script under compat-annex-b, ADR 0222): its lazy
+      compiles lex the same way, whatever profile is active then }
+    HTMLComments: Boolean;
     ModuleId: Integer;
     ModImports: array of UnicodeString;
     HaveImports: Boolean;

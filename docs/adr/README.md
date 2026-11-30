@@ -249,3 +249,4 @@ Do not take the highest number in your checkout plus one: another open branch ma
 - [0217 — Stack traces and diagnostics name a module by its real path](0217-stack-traces-and-diagnostics-name-a-module-by-its-real-path.md)
 - [0214 — A timer callback's exception outside a test runner fails the run](0214-a-timer-callbacks-exception-outside-a-test-runner-fails-the-run.md)
 - [0219 — A const import is read through a register its first read fills](0219-a-const-import-is-read-through-a-register-its-first-read-fills.md)
+- [0222 — HTML-like comments are read in Script code only under compat-annex-b](0222-html-like-comments-are-read-in-script-code-only-under-compat-annex-b.md)

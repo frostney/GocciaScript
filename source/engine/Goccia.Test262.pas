@@ -270,8 +270,13 @@ begin
 end;
 
 procedure InitTest262Engine(CannotBlock: Boolean);
-var H, Agent: TValue;
+var H, Agent: TValue; Prof: TLangProfile;
 begin
+  { the whole language (an unrestricted profile) with compat-annex-b on, which B.1.1 HTML-like comments need (ADRs
+    0177 and 0222) }
+  Prof := Default(TLangProfile);
+  Prof.AnnexB := True;
+  SetActiveProfile(Prof);
   GCVerify := GetEnvironmentVariable('GOCCIA_GC_VERIFY') <> '';
   if GetEnvironmentVariable('GOCCIA_NURSERY_KB') <> '' then EngineInit(StrToInt(GetEnvironmentVariable('GOCCIA_NURSERY_KB')) * 1024)
   else EngineInit;

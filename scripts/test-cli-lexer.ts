@@ -134,4 +134,41 @@ console.log("Template literal errors are SyntaxError...");
   }
 }
 
+// -- HTML-like comments (ES2026 B.1.1, ADR 0222) ----------------------------------
+
+console.log("HTML-like comments...");
+{
+  // Read in Script code under --compat-annex-b: an explicit Script and a
+  // detected one alike.
+  const scriptCases: [string, string[], string][] = [
+    ["const a = 1; <!-- a comment\na;\n", ["--source-type=script"], "<!-- in an explicit Script"],
+    ["const a = 2;\n--> a comment\na;\n", ["--source-type=script"], "--> in an explicit Script"],
+    ["const a = 3; <!-- a comment\na;\n", [], "<!-- in a detected Script"],
+    ["/* a\n*/ --> a comment\n4;\n", [], "--> after a multi-line comment in a detected Script"],
+  ];
+  const expected = [1, 2, 3, 4];
+  scriptCases.forEach(([source, args, desc], i) => {
+    const { exitCode, json, stderr } = runLoaderJson(source, ["--print", "--compat-annex-b", ...args]);
+    if (exitCode !== 0) throw new Error(`HTML-like comment ${desc} should succeed, but failed: ${stderr.trim()}`);
+    const result = json.files?.[0]?.result;
+    if (result !== expected[i])
+      throw new Error(`HTML-like comment ${desc} should produce ${expected[i]}, got ${JSON.stringify(result)}`);
+  });
+
+  // Without the flag no Script reads them; a Module never does (B.1.1 leaves
+  // out the Module goal). A detected entry that settles on Module is parsed
+  // again without them, so --> at the start of a line is a SyntaxError there.
+  // Each source has its --> on line 2, where the error is reported.
+  const rejected: [string, string[], string][] = [
+    ["const a = 1;\n--> a comment\n", ["--source-type=script"], "--> in a Script without --compat-annex-b"],
+    ["const a = 1;\n--> a comment\n", [], "--> in a detected Script without --compat-annex-b"],
+    ["const a = 1;\n--> a comment\n", ["--source-type=module", "--compat-annex-b"], "--> in a Module under --compat-annex-b"],
+    ["const a = 1;\n--> a comment\nexport {};\n", ["--compat-annex-b"], "--> in a detected Module under --compat-annex-b"],
+    ["const a = 1;\n--> a comment\nexport {};\n", ["--compat-annex-b", "--compat-non-strict-mode"], "--> in a detected Module under --compat-annex-b and --compat-non-strict-mode"],
+  ];
+  for (const [source, args, desc] of rejected) {
+    assertSyntaxError(source, `HTML-like comment ${desc}`, args, { line: 2 });
+  }
+}
+
 console.log("\nAll test-cli-lexer.ts tests passed.");

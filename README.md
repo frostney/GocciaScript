@@ -210,10 +210,11 @@ explicit compatibility paths:
 | `Function()` | Disabled | `--unsafe-function-constructor` |
 | `ShadowRealm` | Not installed | `--unsafe-shadowrealm` |
 | `escape` / `unescape` | Not installed | `--compat-annex-b` |
+| HTML-like comments (`<!--`, `-->`) | Disabled | `--compat-annex-b` (Script code only) |
 
 Annex B's legacy browser features are part of the test262 conformance target.
-The ones that already ship stay as they are, and new ones, such as `escape`
-and `unescape`, go behind `--compat-annex-b`, which the test262 runner's
+The ones that already ship stay as they are, and new ones, such as `escape`,
+`unescape` and HTML-like comments, go behind `--compat-annex-b`, which the test262 runner's
 profile has on; see
 [ADR 0177](docs/adr/0177-annex-b-is-part-of-the-test262-conformance-target.md).
 See [Language](docs/language.md) and [Language Tables](docs/language-tables.md)

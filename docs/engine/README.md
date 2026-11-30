@@ -142,6 +142,17 @@ and a left shift of a nonzero value is that RangeError. A power of two raised to
 Whatever the frame bound, a call that native code makes (a getter, a `toString`, a sort comparator, a generator's
 `next()`) nests the interpreter on the native stack, so it is refused with a `RangeError` once that stack runs low.
 
+### HTML-like comments
+
+The `goccia` host runs the whole language (an unrestricted profile) with one exception: it reads ES2026 B.1.1
+HTML-like comments only under `--compat-annex-b`, in the entry, a body compiled on its first call (the pre-parse
+lexes as the parse does, and the lazy source keeps the setting for its later compiles), `eval` code and a
+`Function`'s parameters and body. The flag sets the profile's `AnnexB` switch, which `ProfileHTMLComments` in
+`Goccia.Core` reads; a module never reads them. The test262 host (`InitTest262Engine`) turns `AnnexB` on for every
+case, and `goccia --test` reads `compat-annex-b` from the test file's configuration.
+`scripts/engine/html-like-comments-test.sh` checks the host with and without the flag
+([ADR 0222](../adr/0222-html-like-comments-are-read-in-script-code-only-under-compat-annex-b.md)).
+
 ### Script entries with imports
 
 An explicit `--source-type=script` entry keeps GocciaScript's acceptance of import and export declarations
