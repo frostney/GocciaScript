@@ -111,12 +111,6 @@ begin
             ((C >= 'a') and (C <= 'f'));
 end;
 
-function IsASCIIWhitespace(const C: Char): Boolean; {$IFDEF FPC}inline;{$ENDIF}
-begin
-  // ASCII tab, LF, CR, space
-  Result := (C = #9) or (C = #10) or (C = #13) or (C = ' ');
-end;
-
 function ASCIILower(const C: Char): Char; {$IFDEF FPC}inline;{$ENDIF}
 begin
   if (C >= 'A') and (C <= 'Z') then
@@ -202,12 +196,12 @@ begin
   Result := DecodeUTF8WithReplacement(PercentDecodeBytes(AInput, False));
 end;
 
-// WHATWG URL Standard §4.1 Percent-encode sets
+// WHATWG URL Standard §1.3 Percent-encode sets
 
-// C0 percent-encode set: U+0000–U+001F and > U+007E
+// C0 control percent-encode set: U+0000–U+001F and > U+007E
 function InC0PercentEncodeSet(const B: Byte): Boolean; {$IFDEF FPC}inline;{$ENDIF}
 begin
-  Result := (B < $21) or (B > $7E);
+  Result := (B < $20) or (B > $7E);
 end;
 
 // Fragment percent-encode set: C0 + {space U+0020, " U+0022, < U+003C, > U+003E, ` U+0060}
@@ -230,20 +224,20 @@ begin
   Result := InQueryPercentEncodeSet(B) or (B = $27);
 end;
 
-// Path percent-encode set: query + {?, `, {, }}
+// Path percent-encode set: query + {?, ^, `, {, }}
 function InPathPercentEncodeSet(const B: Byte): Boolean; {$IFDEF FPC}inline;{$ENDIF}
 begin
   Result := InQueryPercentEncodeSet(B) or
-            (B = $3F) or (B = $60) or (B = $7B) or (B = $7D);
+            (B = $3F) or (B = $5E) or (B = $60) or (B = $7B) or (B = $7D);
 end;
 
-// Userinfo percent-encode set: path + {/, :, ;, =, @, [, \, ], ^, |}
+// Userinfo percent-encode set: path + {/, :, ;, =, @, [, \, ], |}
 function InUserinfoPercentEncodeSet(const B: Byte): Boolean; {$IFDEF FPC}inline;{$ENDIF}
 begin
   Result := InPathPercentEncodeSet(B) or
             (B = $2F) or (B = $3A) or (B = $3B) or (B = $3D) or
             (B = $40) or (B = $5B) or (B = $5C) or (B = $5D) or
-            (B = $5E) or (B = $7C);
+            (B = $7C);
 end;
 
 // application/x-www-form-urlencoded percent-encode set (for form data)
@@ -1047,7 +1041,7 @@ var
   PortNum: Integer;
   Host: string;
   Segment: string;
-  J, K: Integer;
+  J, K, Start, Stop: Integer;
 
   function Peek(const AOffset: Integer): Char;
   begin
@@ -1055,6 +1049,12 @@ var
       Result := Input[I + AOffset]
     else
       Result := EOF_CHAR;
+  end;
+
+  // The end of the input, which a U+0000 in it is not.
+  function AtEOF: Boolean;
+  begin
+    Result := I > Len;
   end;
 
   function CurrentChar: Char;
@@ -1089,11 +1089,17 @@ begin
   // cannot join two unpaired halves into a pair.
   Input := ToWellFormedUTF16(AInput);
 
-  // §4.4 step 1: strip leading/trailing ASCII whitespace
-  while (Length(Input) > 0) and IsASCIIWhitespace(Input[1]) do
-    Delete(Input, 1, 1);
-  while (Length(Input) > 0) and IsASCIIWhitespace(Input[Length(Input)]) do
-    SetLength(Input, Length(Input) - 1);
+  // §4.4 step 1.3: remove any leading and trailing C0 control or space
+  // (U+0000 to U+0020). The step runs only when no URL is given, which every
+  // caller here is: the prelude's pathname setter, which the standard parses
+  // with a URL given, ends its input with # so its path's end is kept.
+  Start := 1;
+  while (Start <= Length(Input)) and (Ord(Input[Start]) <= $20) do
+    Inc(Start);
+  Stop := Length(Input);
+  while (Stop >= Start) and (Ord(Input[Stop]) <= $20) do
+    Dec(Stop);
+  Input := Copy(Input, Start, Stop - Start + 1);
 
   // §4.4 step 2: remove ASCII tabs and newlines
   J := 1;
@@ -1122,7 +1128,8 @@ begin
   while State <> upsDone do
   begin
     C := CurrentChar;
-    // EOF is represented as a sentinel EOF_CHAR when I > Len
+    // At the end of the input C is EOF_CHAR, which a U+0000 in the input is
+    // as well, so the end is tested with AtEOF.
 
     case State of
       // §4.4.1 scheme start state
@@ -1316,7 +1323,7 @@ begin
             State := upsFragment;
             Inc(I);
           end
-          else if C <> EOF_CHAR then
+          else if not AtEOF then
           begin
             URL.Query := '';
             URL.HasNullQuery := True;
@@ -1391,10 +1398,9 @@ begin
             Buffer := '%40' + Buffer;
           AtSignSeen := True;
 
-          // §4.4.10 step 2: parse buffer as credentials (username[:password])
-          URL.Username := '';
-          URL.Password := '';
-          PasswordTokenSeen := False;
+          // §4.4 authority state: each code point of the buffer is appended
+          // to the username, or to the password after the first ':' of the
+          // whole userinfo, so the parts before every '@' are kept.
           J := 1;
           while J <= Length(Buffer) do
           begin
@@ -1413,7 +1419,7 @@ begin
           Buffer := '';
           Inc(I);
         end
-        else if CharInSet(C, [EOF_CHAR, '/', '?', '#']) or (IsSpecial and (C = '\')) then
+        else if AtEOF or CharInSet(C, ['/', '?', '#']) or (IsSpecial and (C = '\')) then
         begin
           // End of authority — buffer contains host[:port] accumulated since last '@'
           if AtSignSeen and (Buffer = '') then
@@ -1467,7 +1473,7 @@ begin
             end;
           end;
         end
-        else if CharInSet(C, [EOF_CHAR, '/', '?', '#']) or (IsSpecial and (C = '\')) then
+        else if AtEOF or CharInSet(C, ['/', '?', '#']) or (IsSpecial and (C = '\')) then
         begin
           if IsSpecial and (Buffer = '') then
           begin
@@ -1511,7 +1517,7 @@ begin
           Buffer := Buffer + C;
           Inc(I);
         end
-        else if CharInSet(C, [EOF_CHAR, '/', '?', '#']) or (IsSpecial and (C = '\')) or
+        else if AtEOF or CharInSet(C, ['/', '?', '#']) or (IsSpecial and (C = '\')) or
                 AHasStateOverride then
         begin
           if Buffer <> '' then
@@ -1582,7 +1588,7 @@ begin
             State := upsFragment;
             Inc(I);
           end
-          else if C <> EOF_CHAR then
+          else if not AtEOF then
           begin
             URL.Query := '';
             URL.HasNullQuery := True;
@@ -1632,7 +1638,7 @@ begin
       // §4.4.16 file host state
       upsFileHost:
       begin
-        if CharInSet(C, [EOF_CHAR, '/', '\', '?', '#']) then
+        if AtEOF or CharInSet(C, ['/', '\', '?', '#']) then
         begin
           // end of host
           if IsWindowsDriveLetter(Buffer) then
@@ -1707,7 +1713,7 @@ begin
           State := upsFragment;
           Inc(I);
         end
-        else if C <> EOF_CHAR then
+        else if not AtEOF then
         begin
           State := upsPath;
           if C <> '/' then
@@ -1724,7 +1730,7 @@ begin
       // §4.4.18 path state
       upsPath:
       begin
-        if (C = EOF_CHAR) or (C = '/') or (IsSpecial and (C = '\')) or
+        if AtEOF or (C = '/') or (IsSpecial and (C = '\')) or
            (not AHasStateOverride and ((C = '?') or (C = '#'))) then
         begin
           // Process buffer as a path segment
@@ -1769,7 +1775,7 @@ begin
             State := upsFragment;
             Inc(I);
           end
-          else if C = EOF_CHAR then
+          else if AtEOF then
           begin
             State := upsDone;
           end
@@ -1805,7 +1811,17 @@ begin
           State := upsFragment;
           Inc(I);
         end
-        else if C = EOF_CHAR then
+        else if C = ' ' then
+        begin
+          // A space before the query or fragment is percent-encoded, so the
+          // serialization keeps it.
+          if (Peek(1) = '?') or (Peek(1) = '#') then
+            URL.OpaquePath := URL.OpaquePath + '%20'
+          else
+            URL.OpaquePath := URL.OpaquePath + ' ';
+          Inc(I);
+        end
+        else if AtEOF then
         begin
           State := upsDone;
         end
@@ -1813,7 +1829,7 @@ begin
         begin
           K := CodePointSequenceLengthAt(Input, I);
           URL.OpaquePath := URL.OpaquePath +
-            PercentEncodeForPath(Copy(Input, I, K));
+            UTF8PercentEncode(Copy(Input, I, K), InC0PercentEncodeSet);
           Inc(I, K);
         end;
       end;
@@ -1831,7 +1847,7 @@ begin
           State := upsFragment;
           Inc(I);
         end
-        else if C = EOF_CHAR then
+        else if AtEOF then
         begin
           URL.Query := URL.Query + PercentEncodeForQuery(Buffer, IsSpecial);
           Buffer := '';
@@ -1847,7 +1863,7 @@ begin
       // §4.4.21 fragment state
       upsFragment:
       begin
-        if C = EOF_CHAR then
+        if AtEOF then
         begin
           URL.Fragment := URL.Fragment + PercentEncodeForFragment(Buffer);
           Buffer := '';

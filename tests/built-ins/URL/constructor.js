@@ -120,6 +120,61 @@ describe("URL constructor", () => {
     expect(new URL("http://h/?q=é€").searchParams.get("q")).toBe("é€");
   });
 
+  test("an opaque path keeps spaces and percent-encodes only C0 controls and non-ASCII", () => {
+    expect(new URL("javascript:alert(\t 1 \n\r)").href).toBe("javascript:alert( 1 )");
+    expect(new URL("lolscheme:x x#x x").href).toBe("lolscheme:x x#x%20x");
+    expect(new URL('javascript:alert(" \u0001 \u03b2 ")').href).toBe(
+      'javascript:alert(" %01 %CE%B2 ")',
+    );
+    expect(new URL("non-special:a<b>`{}^\"").href).toBe('non-special:a<b>`{}^"');
+  });
+
+  test("an opaque path's space before a query or fragment is percent-encoded", () => {
+    expect(new URL("non-special:opaque  ?hi").href).toBe("non-special:opaque %20?hi");
+    expect(new URL("non-special:opaque  #hi").href).toBe("non-special:opaque %20#hi");
+    expect(new URL("non-special:opaque  x?hi").href).toBe("non-special:opaque  x?hi");
+  });
+
+  test("a path percent-encodes ^", () => {
+    expect(new URL("http://h/a^b").pathname).toBe("/a%5Eb");
+    expect(new URL("foo://h/a^b").pathname).toBe("/a%5Eb");
+  });
+
+  test("U+0000 is a code point of the input, not its end", () => {
+    expect(new URL("https://x/\u0000y").href).toBe("https://x/%00y");
+    expect(new URL("https://x/?\u0000y").href).toBe("https://x/?%00y");
+    expect(new URL("https://x/#\u0000y").href).toBe("https://x/#%00y");
+    expect(new URL("foo:\u0000y").href).toBe("foo:%00y");
+    expect(new URL("http://u\u0000v@h/").username).toBe("u%00v");
+  });
+
+  test("U+0000 in a host is a forbidden host code point", () => {
+    expect(() => new URL("http://a\u0000b/")).toThrow(TypeError);
+    expect(() => new URL("foo://a\u0000b/")).toThrow(TypeError);
+    expect(() => new URL("http://[::\u0000]/")).toThrow(TypeError);
+    expect(() => new URL("foo://[::\u0000]/")).toThrow(TypeError);
+    expect(() => new URL("file://[::\u0000]/")).toThrow(TypeError);
+  });
+
+  test("a U+0000 at either end is removed with the other C0 controls", () => {
+    expect(new URL("https://x/a\u0000").href).toBe("https://x/a");
+    expect(new URL("http://x\u0000").href).toBe("http://x/");
+    expect(new URL("\u0000http://x/").href).toBe("http://x/");
+  });
+
+  test("leading and trailing C0 controls and spaces are removed", () => {
+    expect(new URL("\u0000\u001b\u0004\u0012 http://example.com/\u001f \r ").href).toBe(
+      "http://example.com/",
+    );
+    expect(new URL("\u000c http://h/\u0001").href).toBe("http://h/");
+  });
+
+  test("U+007F DELETE and controls past U+0020 are not removed from the ends", () => {
+    expect(() => new URL("\u007fhttp://h/")).toThrow(TypeError);
+    expect(new URL("http://h/\u007f").pathname).toBe("/%7F");
+    expect(new URL("http://h/\u0085").pathname).toBe("/%C2%85");
+  });
+
   test("removing tabs and newlines does not join two unpaired surrogates", () => {
     expect(new URL("http://h/\ud83d\t\ude00").pathname).toBe("/%EF%BF%BD%EF%BF%BD");
     expect(new URL("http://h/?\ud83d\n\ude00").search).toBe("?%EF%BF%BD%EF%BF%BD");

@@ -1,5 +1,5 @@
-// URL and URLSearchParams (WHATWG URL Standard) for the CLI host. The parser, serializers and
-// percent-encoders are Goccia.URL.Parser's, reached through Goccia.HostAPI's natives (n): urlParse(input, base)
+// URL and URLSearchParams (WHATWG URL Standard) for the CLI host. The parser, the path and origin serializers and
+// the percent-encoders are Goccia.URL.Parser's, reached through Goccia.HostAPI's natives (n): urlParse(input, base)
 // returns the URL record as an array, null for a failure, or -1 for an invalid base; urlOrigin, urlEncode(kind,
 // input, special) with kind 0 userinfo, 1 query, 2 fragment; formParse (names and values interleaved) and
 // formSerialize. Called once per realm with the global object; installs URL and URLSearchParams.
@@ -16,6 +16,7 @@
   const uncurryThis = Function.prototype.bind.bind(Function.prototype.call);
   const toWellFormed = uncurryThis(String.prototype.toWellFormed);
   const StringPrototypeSlice = uncurryThis(String.prototype.slice), StringPrototypeIndexOf = uncurryThis(String.prototype.indexOf);
+  const StringPrototypeStartsWith = uncurryThis(String.prototype.startsWith);
   const StringPrototypeToLowerCase = uncurryThis(String.prototype.toLowerCase), StringPrototypeTrim = uncurryThis(String.prototype.trim);
   const ArrayPrototypeJoin = uncurryThis(Array.prototype.join), RegExpPrototypeExec = uncurryThis(RegExp.prototype.exec);
   const WeakMapPrototypeGet = uncurryThis(WeakMap.prototype.get), WeakMapPrototypeSet = uncurryThis(WeakMap.prototype.set);
@@ -75,13 +76,15 @@
           }
         }
       } else {
-        this.#parse(usv(init));
+        // a string init drops one leading "?"; a URL's query, read by #parse too, keeps it
+        let s = usv(init);
+        if (s.length > 0 && s[0] === '?') s = StringPrototypeSlice(s, 1);
+        this.#parse(s);
       }
     }
 
     #parse(s) {
       this.#list = [];
-      if (s.length > 0 && s[0] === '?') s = StringPrototypeSlice(s, 1);
       const flat = n.formParse(s);
       for (let i = 0; i < flat.length; i += 2) append(this.#list, [flat[i], flat[i + 1]]);
     }
@@ -226,6 +229,7 @@
       if (o === null || typeof o !== 'object' || !(#r in o)) throw new TypeError(`URL ${what}: not a URL`);
       return o.#r;
     }
+    // The URL serializer, step for step as Goccia.URL.Parser's SerializeURL: a change to one belongs in the other.
     static #href(r) {
       let s = r[0] + ':';
       if (!r[4]) {
@@ -234,6 +238,9 @@
         s += r[3];
         if (r[5] !== -1) s += ':' + r[5];
       } else if (r[0] === 'file') s += '//';
+      // WHATWG URL Standard section 4.5, URL serializer: without a host, a path that starts with an empty segment is
+      // written after "/." so that it is not read back as an authority
+      else if (!r[7] && StringPrototypeStartsWith(r[6], '//')) s += '/.';
       s += r[6];
       if (!r[9]) s += '?' + r[8];
       if (!r[11]) s += '#' + r[10];
@@ -262,7 +269,17 @@
       this.#r = p;
       this.#syncParams();
     }
-    get origin() { const r = URL.#check(this, 'origin getter'); return n.urlOrigin(r[0], r[3], r[4], r[5]); }
+    get origin() {
+      const r = URL.#check(this, 'origin getter');
+      // URL Standard 4.7: a blob: URL's origin is that of the URL its path parses as, when that is http, https or
+      // file, and opaque otherwise (no blob URL entry is ever registered here)
+      if (r[0] === 'blob') {
+        const p = n.urlParse(r[6]);
+        if (p === null || (p[0] !== 'http' && p[0] !== 'https' && p[0] !== 'file')) return 'null';
+        return n.urlOrigin(p[0], p[3], p[4], p[5]);
+      }
+      return n.urlOrigin(r[0], r[3], r[4], r[5]);
+    }
     get protocol() { return URL.#check(this, 'protocol getter')[0] + ':'; }
     set protocol(v) {
       const r = URL.#check(this, 'protocol setter');
@@ -319,7 +336,9 @@
       if (r[7]) return;
       let s = usv(v);
       if (s.length > 0 && s[0] !== '/') s = '/' + s;
-      const p = n.urlParse(r[4] ? r[0] + ':' + s : r[0] + '://' + r[3] + s);
+      // The setter parses with a URL given, so the C0 controls and spaces at the end of the value are not removed
+      // (URL Standard 4.4 step 1.3); the closing # keeps the parse of the whole string from removing them.
+      const p = n.urlParse((r[4] ? r[0] + ':' + s : r[0] + '://' + r[3] + s) + '#');
       if (p !== null && p !== -1) r[6] = p[6];
     }
     get search() { const r = URL.#check(this, 'search getter'); return r[9] || r[8] === '' ? '' : '?' + r[8]; }
