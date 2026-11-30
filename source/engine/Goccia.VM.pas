@@ -243,7 +243,9 @@ var ICHit0, ICHitOther, ICMissN, ICMissFill, ICMissDepthFail: Int64;
   ICWhy: array[0..7] of Int64;   { 0 dict receiver, 1 index key, 2 absent, 3 accessor, 4 virtual, 5 dict/deep proto, 6 proxy, 7 fn prototype }
 procedure VMInit;
 { the JIT compiles on one thread only (its emitter's buffers are shared): the thread that loaded Goccia.VM, until a
-  host that runs its engine on another thread hands compiling to that one. Only while no other thread compiles. }
+  host that runs its engine on another thread hands compiling to that one. Only while no other thread compiles.
+  A run on any other thread runs in the interpreter: from that thread's first engine (VMInit) and from each time its
+  limits are armed or disarmed. }
 procedure JitTakeThread;
 type
   IGocciaAbortHandle = interface
@@ -874,6 +876,12 @@ begin
   Result := TRunAbortSignal.Create;
 end;
 
+{ JitBlocked's value once nothing stops the run: compiled code runs only while no limit, frame bound, coverage, profile
+  or armed abort handle is set, and only on the thread that compiles (JitTakeThread). Code on another thread runs in
+  the interpreter; left unblocked there, every hot call and loop back edge would go to the JIT's entry only to be
+  handed back. }
+function JitBlockedNow: Boolean; forward;
+
 procedure BeginRunAbort(const ASignal: IRunAbortSignal);
 begin
   if ActiveRunAbort <> nil then raise Exception.Create('A run abort handle is already active on this thread');
@@ -887,8 +895,7 @@ begin
   Result := ActiveRunAbort.Unbind;
   ActiveRunAbort := nil;
   if Result then LimitsDisarm
-  else JitBlocked := (FrameLimitBase <> FRAME_MAX) or CoverageOn or ProfileOn or
-    InstrCounted or (LimitTimer <> nil);
+  else JitBlocked := JitBlockedNow;
 end;
 
 function RunAbortArmed: Boolean;
@@ -1418,7 +1425,7 @@ begin
   LimitRefusedBytes := 0;
   ReserveRefusedBytes := 0;
   RestoreRunAbort;
-  JitBlocked := (FrameLimitBase <> FRAME_MAX) or CoverageOn or ProfileOn or RunAbortArmed;
+  JitBlocked := JitBlockedNow;
 end;
 
 procedure LimitsSetDeadline(Ms: Int64);
@@ -1447,7 +1454,7 @@ begin
   if not InstrCounted then Exit;
   InstrCounted := False;
   InstrLeft := 0;
-  JitBlocked := (FrameLimitBase <> FRAME_MAX) or CoverageOn or ProfileOn or (LimitTimer <> nil) or RunAbortArmed;
+  JitBlocked := JitBlockedNow;
 end;
 
 procedure LimitsDropTimer;
@@ -1455,7 +1462,7 @@ begin
   if LimitTimer = nil then Exit;
   StopLimitTimer;
   LimitTimeoutMs := 0;
-  JitBlocked := (FrameLimitBase <> FRAME_MAX) or CoverageOn or ProfileOn or InstrCounted or RunAbortArmed;
+  JitBlocked := JitBlockedNow;
 end;
 
 procedure ClearTimeoutAbort;
@@ -1524,8 +1531,7 @@ begin
   { a request another thread published between the test and the write: the signal publishes it again under its
     lock, so the frame bound stays 0 while the interrupt is set }
   RestoreRunAbort;
-  if (FrameLimitBase <> FRAME_MAX) or CoverageOn or ProfileOn or RunAbortArmed then JitBlocked := True
-  else if (LimitTimer = nil) and not InstrCounted then JitBlocked := False;
+  JitBlocked := JitBlockedNow;
 end;
 
 { N registers from P set to undefined: a frame's registers past its arguments. A call clears about ten, which
@@ -8485,6 +8491,15 @@ begin
   {$IFDEF GOCCIA_JIT}JitMainThread := GetCurrentThreadId;{$ENDIF}
 end;
 
+function JitBlockedNow: Boolean;
+begin
+  Result := (FrameLimitBase <> FRAME_MAX) or CoverageOn or ProfileOn or InstrCounted or (LimitTimer <> nil) or
+    RunAbortArmed;
+  {$IFDEF GOCCIA_JIT}
+  if GetCurrentThreadId <> JitMainThread then Result := True;
+  {$ENDIF}
+end;
+
 { ---- a bytecode file's code (Goccia.Artifact; TFuncTemplate.Loaded): the instructions that trust a register's kind
   check it there, since the file can put anything in a register. The compiler's code always passes, so its
   templates skip the checks (FastLoop hands these instructions to Execute for a loaded template, the baseline JIT
@@ -12105,6 +12120,9 @@ begin
   FrameTop := 0;
   FrameLimitBase := FRAME_MAX;
   FrameLimit := FRAME_MAX;
+  { a new thread's first engine runs its preludes before any limit is armed: blocked from here on a thread that does
+    not hold the JIT }
+  JitBlocked := JitBlockedNow;
   SetLength(Handlers, 256);
   HandlerTop := 0;
   OpenUpvals := GetMem(256 * SizeOf(TValue));
