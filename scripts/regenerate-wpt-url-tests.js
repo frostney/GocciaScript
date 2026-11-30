@@ -76,7 +76,6 @@ async function wptJSON(name) {
 // Comments in the data files are strings; every other entry is a case.
 const casesOf = (data) => data.filter((item) => typeof item !== "string");
 
-
 async function urlTestDataSuite() {
   // url-constructor.any.js and url-origin.any.js both run the two files as one list.
   const cases = [
