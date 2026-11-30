@@ -79,7 +79,7 @@ Generated units should contain generated data, generated resource links, and the
 
 **When to use `Goccia.*`:** Any GocciaScript-specific unit (parser, modules, CLI wiring, reports, etc.). The engine's own units live in `source/engine/` and use `Goccia.*` too.
 
-**`source/engine/` is outside these Pascal rules.** `./format.pas` covers `source/app`, `source/units` and `source/shared`, and the pre-commit format hook skips `source/engine` and the engine's test programs in `scripts/engine`. The engine's units and those programs keep their own style (parameters without the `A` prefix, short type names such as `TValue` and `PObj`, threadvars for engine state) and follow the engine's own [working rules](../engine/README.md#working-rules).
+**`source/engine/` is outside these Pascal rules.** `./format.pas` covers `source/app`, `source/units`, `source/shared`, `build.pas` and `format.pas`, and the pre-commit format hook skips `source/engine` and the engine's test programs in `scripts/engine`. The engine's units and those programs keep their own style (parameters without the `A` prefix, short type names such as `TValue` and `PObj`, threadvars for engine state) and follow the engine's own [working rules](../engine/README.md#working-rules).
 
 **When to omit the prefix:** Generic data structures, utilities, and framework code that could be extracted to a standalone library. These live in `source/shared/` and use `{$I Shared.inc}` instead of `{$I Goccia.inc}`.
 
