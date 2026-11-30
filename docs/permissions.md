@@ -99,11 +99,13 @@ Host scopes are matched against the URL's host before any name lookup, so a
 refused request never becomes an observable side effect. One trailing dot is
 ignored on both sides, for names and IPv4 literals alike, so
 `tracker.example.com.` is the host `tracker.example.com` and `127.0.0.1.` the
-address `127.0.0.1`. A name with a non-ASCII code point, in a scope (the
-`*.` form included) or in a request, is matched in its UTS #46 ToASCII form, the
-one `new URL()` and `fetch` give it, so `bücher.example` and
-`xn--bcher-kva.example` name the same host in either place; a scope ToASCII
-refuses is invalid ([ADR 0221](adr/0221-fetch-and-net-scopes-give-a-non-ascii-host-its-ascii-form.md)). An IP or CIDR scope matches only a URL that names an
+address `127.0.0.1`. A scope's host name with a non-ASCII code point (the
+`*.` form included) is read in its UTS #46 ToASCII form, the one `new URL()`
+and `fetch` give a request's host, so `bücher.example` and
+`xn--bcher-kva.example` name the same host in the list and in the request, and
+a denial names the scope in that form. A scope ToASCII refuses is invalid, and
+so is one whose `*`, `/` or `private` only mapping makes, such as a full-width
+`＊` ([ADR 0221](adr/0221-fetch-and-net-scopes-give-a-non-ascii-host-its-ascii-form.md)). An IP or CIDR scope matches only a URL that names an
 address; host names are never resolved to match one. An IPv4-mapped IPv6
 address (`::ffff:169.254.169.254`) is judged as the IPv4 address it names. An IP
 or CIDR **deny** also matches the IPv4 host a NAT64 (`64:ff9b::/96`) or 6to4

@@ -407,8 +407,9 @@ end;
 { a final URL the built-in client could have reported: an absolute http(s) URL its own parser accepts, and the URL
   Standard's parser too as NormalizeHTTPRequestURL runs it, which serializes it (an authority the client's parser
   takes, a host with a space in it say, would otherwise reach Response.url as written). The parse keeps a non-ASCII
-  domain, which accepts every domain UTS #46 ToASCII accepts and the ones it refuses, as the client's fallback does;
-  Respond then gives an accepted one its ASCII form }
+  domain as written, as the client's fallback for a domain ToASCII refuses does, so it runs no IDNA; a host only
+  ToASCII makes valid, such as an IPv4 address in full-width digits, is refused. Settling the answer gives the rest
+  their ASCII form }
 function IsClientResponseURL(const AURL: string): Boolean;
 begin
   try
@@ -439,8 +440,8 @@ end;
 function NetDenialScope(const Parsed: THTTPParsedURL): string; forward;
 
 { why the built-in client would refuse the request before it connects, in its words, or '' when it would send it: an
-  unsupported scheme or a malformed URL, the net capability refusing the host of the URL it sends (fetchCheck judged
-  the URL as the script gave it, and normalizing it can change the host), the host refusals the client makes before
+  unsupported scheme or a malformed URL, the net capability refusing the host of the URL it sends (as the worker's own
+  check does), the host refusals the client makes before
   it resolves a name (HTTPHostRefusal), a control character in the request target or a header. AScope is the refused destination when the capability refused
   it (the fetch then rejects with PermissionDenied), as the client's host check reports it; like the worker's first
   name check, it is not audited }
@@ -583,16 +584,10 @@ begin
     { WHATWG Fetch, HTTP-network fetch: a HEAD response and a null body status's have a null body, whatever the
       transport gave }
     if IsHead or IsNullBodyStatus(AResponse.StatusCode) then R.Body := nil else R.Body := Copy(AResponse.Body);
-    { Response.url reads as from the built-in client: its final URL normalized, or (empty) the request's, which
-      SettleAnswer supplies as for a worker }
-    if AResponse.FinalURL <> '' then
-      try
-        R.FinalURL := NormalizeHTTPRequestURL(AResponse.FinalURL);
-      except
-        { an answer given inside Fetch, on the engine's thread, where a host's IDNA polls the run's limits: the run
-          ends at its next check, so the URL is kept as given }
-        on ENativeWorkStopped do R.FinalURL := AResponse.FinalURL;
-      end;
+    { Response.url reads as from the built-in client: its final URL normalized when the answer is settled, on the
+      engine's thread (a host's IDNA polls the run's limits there), or (empty) the request's, which SettleAnswer
+      supplies as for a worker }
+    R.FinalURL := AResponse.FinalURL;
     R.Redirected := AResponse.Redirected;
   end;
   Post(Err = '', R, Err, '');
@@ -1297,6 +1292,7 @@ end;
 
 function FetchPump(Block: Boolean; Until_: QWord): Boolean;
 var Taken: TList; I, K, Waits: Integer; W: TFetchWorker; X: TFetchExchange; P: TPendingFetch; Now_, Earliest: QWord;
+  Settled: Boolean;
   Slice: Cardinal;
 begin
   Result := True;
@@ -1381,7 +1377,15 @@ begin
         P := Pendings[K];
         RemovePending(K);
         try
-          if not SettleAnswer(X.Ok, X.Response, X.ErrorMessage, X.DeniedScope, [], P) then
+          try
+            if X.Ok and (X.Response.FinalURL <> '') then
+              X.Response.FinalURL := NormalizeHTTPRequestURL(X.Response.FinalURL);
+            Settled := SettleAnswer(X.Ok, X.Response, X.ErrorMessage, X.DeniedScope, [], P);
+          except
+            { the final URL's IDNA met the run's limits: the engine's error is pending }
+            on ENativeWorkStopped do Settled := False;
+          end;
+          if not Settled then
           begin
             { the script did not get it (the run's interrupt, or script failed): the entry is gone, so the run's
               discard cannot cancel it, and a recording host must still see it was not delivered }

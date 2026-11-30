@@ -439,62 +439,82 @@ begin
 end;
 
 procedure TCapabilitiesTests.TestNetNonASCIIHost;
+const
+  PRIVATE_SCOPE_TEXT = 'private';
 var
   Capabilities: TGocciaCapabilities;
-  Unicode, Wildcard, Refused: string;
-  Raised: Boolean;
+  Unicode, Hebrew, Scope: string;
+  I: Integer;
+
+  function Refuses(const AScope: string): Boolean;
+  begin
+    Result := False;
+    try
+      TGocciaCapabilities.None.Allow(gcNet, AScope);
+    except
+      on E: EGocciaCapabilityScopeError do
+        Result := True;
+    end;
+  end;
+
 begin
   Unicode := 'b' + WideChar($00FC) + 'cher.example';
-  Wildcard := '*.' + Unicode;
-  { A scope written in Unicode matches either spelling of the request. }
+  { A scope written in Unicode matches the ASCII form fetch() asks with, and
+    is kept in that form, which a denial names. }
   Capabilities := TGocciaCapabilities.None.Allow(gcNet, Unicode);
   Expect<Boolean>(Capabilities.AllowsNetHost('xn--bcher-kva.example',
     443)).ToBe(True);
-  Expect<Boolean>(Capabilities.AllowsNetHost(Unicode, 443)).ToBe(True);
-  Expect<Boolean>(Capabilities.AllowsNetHost('B' + WideChar($00DC) +
-    'CHER.example', 443)).ToBe(True);
   Expect<Boolean>(Capabilities.AllowsNetHost('bucher.example',
     443)).ToBe(False);
-  { So does one written in its ASCII form. }
   Capabilities := TGocciaCapabilities.None.Allow(gcNet,
-    'xn--bcher-kva.example:8443');
-  Expect<Boolean>(Capabilities.AllowsNetHost(Unicode, 8443)).ToBe(True);
-  Expect<Boolean>(Capabilities.AllowsNetHost(Unicode, 443)).ToBe(False);
-  { The wildcard form, in either spelling. }
-  Capabilities := TGocciaCapabilities.None.Allow(gcNet, Wildcard);
+    'B' + WideChar($00DC) + 'CHER.example:8443');
+  Expect<Boolean>(Capabilities.AllowsNetHost('xn--bcher-kva.example',
+    8443)).ToBe(True);
+  Expect<Boolean>(Capabilities.AllowsNetHost('xn--bcher-kva.example',
+    443)).ToBe(False);
+  { The wildcard form: its "*." is read before the name is converted, so a
+    right-to-left domain, whose every label UTS #46's Bidi rule checks, takes
+    one too. }
+  Capabilities := TGocciaCapabilities.None.Allow(gcNet, '*.' + Unicode);
   Expect<Boolean>(Capabilities.AllowsNetHost('a.xn--bcher-kva.example',
     443)).ToBe(True);
-  Expect<Boolean>(Capabilities.AllowsNetHost('a.' + Unicode, 443)).ToBe(True);
-  Expect<Boolean>(Capabilities.AllowsNetHost(Unicode, 443)).ToBe(False);
-  Capabilities := TGocciaCapabilities.None.Allow(gcNet,
-    '*.xn--bcher-kva.example');
-  Expect<Boolean>(Capabilities.AllowsNetHost('a.' + Unicode, 443)).ToBe(True);
-  { A deny in either spelling refuses the other. }
+  Expect<Boolean>(Capabilities.AllowsNetHost('xn--bcher-kva.example',
+    443)).ToBe(False);
+  Hebrew := WideChar($05E9) + WideChar($05DC) + WideChar($05D5) +
+    WideChar($05DD) + '.example';
+  Capabilities := TGocciaCapabilities.None.Allow(gcNet, '*.' + Hebrew);
+  Expect<Boolean>(Capabilities.AllowsNetHost('a.xn--9dbne9b.example',
+    443)).ToBe(True);
+  { A deny written in Unicode refuses the ASCII form, and names it. }
   Capabilities := TGocciaCapabilities.None.Allow(gcNet, '*.example')
     .Deny(gcNet, Unicode);
   Expect<Boolean>(Capabilities.AllowsNetHost('xn--bcher-kva.example',
     443)).ToBe(False);
+  Expect<Boolean>(Capabilities.NetDenyScope('xn--bcher-kva.example', 443,
+    Scope)).ToBe(True);
+  Expect<string>(Scope).ToBe('xn--bcher-kva.example');
   Expect<Boolean>(Capabilities.AllowsNetHost('other.example', 443)).ToBe(True);
   Capabilities := TGocciaCapabilities.None.Allow(gcNet, '*.example')
-    .Deny(gcNet, '*.xn--bcher-kva.example');
-  Expect<Boolean>(Capabilities.AllowsNetHost('a.' + Unicode, 443)).ToBe(False);
+    .Deny(gcNet, '*.' + Unicode);
+  Expect<Boolean>(Capabilities.AllowsNetHost('a.xn--bcher-kva.example',
+    443)).ToBe(False);
   { An IP literal in full-width digits is that address, as new URL() reads
     it. }
   Capabilities := TGocciaCapabilities.None.Allow(gcNet, WideChar($FF11) +
     WideChar($FF12) + WideChar($FF17) + '.0.0.1');
   Expect<Boolean>(Capabilities.AllowsNetHost('127.0.0.1', 80)).ToBe(True);
   Expect<Boolean>(Capabilities.AllowsNetHost('localhost', 80)).ToBe(False);
-  { A name ToASCII refuses, here a label that starts with a combining mark,
-    is not a scope. }
-  Refused := WideChar($0300) + 'x.example';
-  Raised := False;
-  try
-    TGocciaCapabilities.None.Allow(gcNet, Refused);
-  except
-    on E: EGocciaCapabilityScopeError do
-      Raised := True;
-  end;
-  Expect<Boolean>(Raised).ToBe(True);
+  { Not scopes: a name ToASCII refuses (a label that starts with a combining
+    mark), and syntax that only mapping makes: a full-width '*' or '/', and
+    "private" in full-width letters, which is not the private grant. }
+  Expect<Boolean>(Refuses(WideChar($0300) + 'x.example')).ToBe(True);
+  Expect<Boolean>(Refuses(WideChar($FF0A) + '.example')).ToBe(True);
+  Expect<Boolean>(Refuses('10.0.0.0' + WideChar($FF0F) + '8')).ToBe(True);
+  Scope := '';
+  { U+FF41 is the full-width 'a' }
+  for I := 1 to Length(PRIVATE_SCOPE_TEXT) do
+    Scope := Scope + WideChar($FF41 + Ord(PRIVATE_SCOPE_TEXT[I]) - Ord('a'));
+  Expect<Boolean>(Refuses(Scope)).ToBe(True);
 end;
 
 procedure TCapabilitiesTests.TestNetCIDR;

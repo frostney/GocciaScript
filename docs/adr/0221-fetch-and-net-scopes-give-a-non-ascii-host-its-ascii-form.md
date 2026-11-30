@@ -25,10 +25,12 @@ all. Johannes chose on 2026-11-30 to convert the host in `fetch()` and in the sc
   `fetchCheck` judges the URL normalized as `fetchStart` sends it, so the first `net` check, every redirect hop's
   check, the built-in client and an embedder's transport all see the ASCII form, and `PermissionDenied`'s scope and
   `Response.url` name it.
-- **A `net` scope or request host written in Unicode is matched in its ToASCII form.** `TryParseNetScope` converts a
-  scope's host, the `*.` form included, when it is read, and `NormalizeRequestHost` converts a request's host, so
-  `bücher.example` and `xn--bcher-kva.example` match each other in either place. A scope keeps the spelling it was
-  written in for messages.
+- **A `net` scope written in Unicode is read in its ToASCII form.** `TryParseNetScope` reads the scope's syntax
+  (`private`, a CIDR's `/`, a port and a wildcard's `*.`) on the text as written, then converts the host name with
+  the URL parser's own domain step (`TryURLDomainToASCII`), and a scope is stored in that form. So `bücher.example`
+  and `xn--bcher-kva.example` name the same host, in the list and, through `fetch()`'s conversion, in the request;
+  matching a stored scope runs no UTS #46, whose loops poll the run's limits on the engine's thread. Syntax that only
+  mapping makes, such as a full-width `*` or `private` in full-width letters, is not a scope.
 - **A host ToASCII refuses stays refused.** The parse falls back to keeping the domain's code points
   (`AKeepNonASCIIDomain`), so such a host reaches the `net` checks as the name the script wrote and the client refuses
   it before any lookup, as before. A scope ToASCII refuses is an invalid scope.
@@ -37,6 +39,8 @@ all. Johannes chose on 2026-11-30 to convert the host in `fetch()` and in the sc
 
 - A request's host, its denial and its `Response.url` use the form `new URL()` gives; a script that compared
   `PermissionDenied.scope` with a Unicode name sees the ASCII one.
-- `AKeepNonASCIIDomain` remains only for that fallback and for the check of a transport's final URL, which accepts
-  every domain ToASCII accepts and the ones it refuses; the accepted ones reach `Response.url` in their ASCII form.
-- A scope is converted on every match, which costs a ToASCII pass only for a scope with a non-ASCII code point.
+- `AKeepNonASCIIDomain` remains only for that fallback and for the check of a transport's final URL, which takes a
+  domain as written and so runs no IDNA where the transport answers; a host only ToASCII makes valid there, such as an
+  IPv4 address in full-width digits, is refused. The URL is given its ASCII form when the answer is settled.
+- A denial or an explanation names a scope in its ASCII form, and a request's host is matched as given: an embedder
+  that asks `AllowsNetHost` itself converts a Unicode host first, as `fetch()` does.
