@@ -28,7 +28,10 @@ describe("an imported .cjs file", () => {
   });
 
   test("is refused through an absolute specifier", async () => {
-    const absolute = new URL("./helpers/side-effect.cjs", import.meta.url).pathname;
+    // a file URL's path, decoded, without the "/" a Windows drive letter follows
+    const absolute = decodeURIComponent(
+      new URL("./helpers/side-effect.cjs", import.meta.url).pathname,
+    ).replace(/^\/([A-Za-z]:)/, "$1");
     const message = await messageOf(absolute);
     expect(message.endsWith("is a CommonJS file; GocciaScript loads only ES modules")).toBe(true);
     expect(globalThis.__cjsSideEffectLoaded).toBe(undefined);
