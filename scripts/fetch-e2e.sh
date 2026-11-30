@@ -594,6 +594,13 @@ const all = await Promise.allSettled([first, ...plain, waiting])
 console.log(all.map((r) => r.status === 'fulfilled' ? r.value.status : r.reason.message).join(' ') === Array(17).fill(200).join(' '))
 " "true"
 
+# fetchCheck keeps the URL it normalized for fetchStart (#2466). Script that runs between them, here an init getter,
+# can check another URL that never starts (a POST is refused after its check); the outer fetch still goes to its own.
+check "a fetch started from an init getter between the check and the start does not change the outer URL" 0 "
+const outer = await fetch('${BASE}/text', { get method() { fetch('${BASE}/json', { method: 'POST' }).catch(() => {}); return 'GET' } })
+console.log('outer', new URL(outer.url).pathname)
+" "outer /text"
+
 echo ""
 echo "=== Results: $PASS passed, $FAIL failed ==="
 

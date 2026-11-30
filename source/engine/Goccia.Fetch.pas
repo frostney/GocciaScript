@@ -1472,6 +1472,9 @@ begin
   PendingCompletions := VUndefined;
   { the transport goes with its engine: a pooled thread's next engine installs its own }
   Transport := nil;
+  { so does a URL fetchCheck kept for a fetch() that never started }
+  CheckedURL := '';
+  CheckedNormalizedURL := '';
   if Owner = nil then Exit;
   Listed := TList.Create;
   try
