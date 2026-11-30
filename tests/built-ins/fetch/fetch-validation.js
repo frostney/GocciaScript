@@ -3,29 +3,35 @@ description: fetch argument validation and method restrictions
 features: [fetch]
 ---*/
 
+// a rejection with the error the check itself raises: its constructor and its message, on the same promise
+const rejectsWith = async (promise, ErrorType, message) => {
+  await expect(promise).rejects.toThrow(ErrorType);
+  await expect(promise).rejects.toThrow(message);
+};
+
 describe("fetch", () => {
   test("is a function", () => {
     expect(typeof fetch).toBe("function");
   });
 
-  test("throws TypeError when called with no arguments", () => {
-    expect(() => fetch()).toThrow(TypeError);
+  test("rejects with TypeError when called with no arguments", async () => {
+    await rejectsWith(fetch(), TypeError, /requires a URL argument/);
   });
 
-  test("throws TypeError for POST method", () => {
-    expect(() => fetch("http://example.com", { method: "POST" })).toThrow(TypeError);
+  test("rejects with TypeError for POST method", async () => {
+    await rejectsWith(fetch("http://example.com", { method: "POST" }), TypeError, /does not support method 'POST'/);
   });
 
-  test("throws TypeError for PUT method", () => {
-    expect(() => fetch("http://example.com", { method: "PUT" })).toThrow(TypeError);
+  test("rejects with TypeError for PUT method", async () => {
+    await rejectsWith(fetch("http://example.com", { method: "PUT" }), TypeError, /does not support method 'PUT'/);
   });
 
-  test("throws TypeError for DELETE method", () => {
-    expect(() => fetch("http://example.com", { method: "DELETE" })).toThrow(TypeError);
+  test("rejects with TypeError for DELETE method", async () => {
+    await rejectsWith(fetch("http://example.com", { method: "DELETE" }), TypeError, /does not support method 'DELETE'/);
   });
 
-  test("throws TypeError for PATCH method", () => {
-    expect(() => fetch("http://example.com", { method: "PATCH" })).toThrow(TypeError);
+  test("rejects with TypeError for PATCH method", async () => {
+    await rejectsWith(fetch("http://example.com", { method: "PATCH" }), TypeError, /does not support method 'PATCH'/);
   });
 
   test("returns a thenable for GET", () => {
@@ -87,53 +93,70 @@ describe("fetch", () => {
     p.catch(() => {});
     expect(typeof p.then).toBe("function");
   });
-  test("throws TypeError for a header pair that is not two items", () => {
-    expect(() => fetch("http://0.0.0.0:1/", { headers: [["X-One"]] })).toThrow(TypeError);
-    expect(() => fetch("http://0.0.0.0:1/", { headers: [["X-One", "1", "2"]] })).toThrow(TypeError);
+  test("rejects with TypeError for a header pair that is not two items", async () => {
+    await rejectsWith(fetch("http://0.0.0.0:1/", { headers: [["X-One"]] }), TypeError, /construct 'Headers': Invalid value/);
+    await rejectsWith(fetch("http://0.0.0.0:1/", { headers: [["X-One", "1", "2"]] }), TypeError, /construct 'Headers': Invalid value/);
   });
 
-  test("throws TypeError for an invalid header name in a record", () => {
-    expect(() => fetch("http://0.0.0.0:1/", { headers: { "bad name": "1" } })).toThrow(TypeError);
+  test("rejects with TypeError for an invalid header name in a record", async () => {
+    await rejectsWith(fetch("http://0.0.0.0:1/", { headers: { "bad name": "1" } }), TypeError, /Invalid name/);
   });
 
-  test("throws TypeError for an invalid header name in a pair", () => {
-    expect(() => fetch("http://0.0.0.0:1/", { headers: [["bad name", "1"]] })).toThrow(TypeError);
+  test("rejects with TypeError for an invalid header name in a pair", async () => {
+    await rejectsWith(fetch("http://0.0.0.0:1/", { headers: [["bad name", "1"]] }), TypeError, /Invalid name/);
   });
 
-  test("throws TypeError for headers that are neither a sequence nor a record", () => {
-    expect(() => fetch("http://0.0.0.0:1/", { headers: "X-One: 1" })).toThrow(TypeError);
+  test("rejects with TypeError for headers that are neither a sequence nor a record", async () => {
+    await rejectsWith(fetch("http://0.0.0.0:1/", { headers: "X-One: 1" }), TypeError, /is not of type/);
   });
 
-  test("throws TypeError for null headers", () => {
-    expect(() => fetch("http://0.0.0.0:1/", { headers: null })).toThrow(TypeError);
+  test("rejects with TypeError for null headers", async () => {
+    await rejectsWith(fetch("http://0.0.0.0:1/", { headers: null }), TypeError, /is not of type/);
   });
 
-  test("throws TypeError for a header value above U+00FF", () => {
-    expect(() => fetch("http://0.0.0.0:1/", { headers: { "X-One": "\u0100" } })).toThrow(TypeError);
+  test("rejects with TypeError for a header value above U+00FF", async () => {
+    await rejectsWith(fetch("http://0.0.0.0:1/", { headers: { "X-One": "\u0100" } }), TypeError, /greater than 255/);
   });
 
-  test("throws TypeError for a Symbol header value", () => {
-    expect(() => fetch("http://0.0.0.0:1/", { headers: [["X-One", Symbol("v")]] })).toThrow(TypeError);
+  test("rejects with TypeError for a Symbol header value", async () => {
+    await rejectsWith(fetch("http://0.0.0.0:1/", { headers: [["X-One", Symbol("v")]] }), TypeError, /a Symbol cannot be converted to a ByteString/);
   });
 
-  test("throws TypeError for a header value with a line break", () => {
-    expect(() => fetch("http://0.0.0.0:1/", { headers: { "X-One": "a\nb" } })).toThrow(TypeError);
+  test("rejects with TypeError for a header value with a line break", async () => {
+    await rejectsWith(fetch("http://0.0.0.0:1/", { headers: { "X-One": "a\nb" } }), TypeError, /Headers': Invalid value/);
   });
 
-  test("throws TypeError for a pair that is a string, not a sequence", () => {
-    expect(() => fetch("http://0.0.0.0:1/", { headers: ["ab"] })).toThrow(TypeError);
+  test("rejects with TypeError for a pair that is a string, not a sequence", async () => {
+    await rejectsWith(fetch("http://0.0.0.0:1/", { headers: ["ab"] }), TypeError, /a header pair is not a sequence/);
   });
 
-  test("throws TypeError for an @@iterator that is not callable", () => {
+  test("rejects with TypeError for an @@iterator that is not callable", async () => {
     // non-enumerable, so a record conversion would accept the object: only the iterator rule refuses it
     const init = { "X-One": "1" };
     Object.defineProperty(init, Symbol.iterator, { value: 1, enumerable: false });
-    expect(() => fetch("http://0.0.0.0:1/", { headers: init })).toThrow(TypeError);
+    await rejectsWith(fetch("http://0.0.0.0:1/", { headers: init }), TypeError, /@@iterator is not callable/);
   });
 
-  test("converts every value before it checks a name", () => {
-    const init = { "bad name": "1", get "X-Later"() { throw new RangeError("read before the name check"); } };
-    expect(() => fetch("http://0.0.0.0:1/", { headers: init })).toThrow(RangeError);
+  test("converts every value before it checks a name", async () => {
+    const sentinel = new RangeError("read before the name check");
+    const init = { "bad name": "1", get "X-Later"() { throw sentinel; } };
+    await expect(fetch("http://0.0.0.0:1/", { headers: init })).rejects.toBe(sentinel);
+  });
+
+  test("rejects with the error a URL's conversion throws", async () => {
+    const sentinel = new Error("the URL does not convert");
+    let promise;
+    expect(() => { promise = fetch({ toString() { throw sentinel; } }); }).not.toThrow();
+    expect(promise instanceof Promise).toBe(true);
+    let caught;
+    try { await promise; } catch (error) { caught = error; }
+    expect(caught).toBe(sentinel);
+  });
+
+  test("rejects with TypeError for a malformed URL", async () => {
+    let promise;
+    expect(() => { promise = fetch("http://[bad"); }).not.toThrow();
+    await rejectsWith(promise, TypeError, /Invalid fetch URL/);
   });
 
   test("reads a record's own enumerable keys only", () => {
