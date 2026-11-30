@@ -120,6 +120,21 @@ describe("URL constructor", () => {
     expect(new URL("http://h/?q=é€").searchParams.get("q")).toBe("é€");
   });
 
+  test("a relative reference that starts with a drive letter replaces a file: base's path", () => {
+    expect(new URL("C|/foo/bar", "file:///tmp/mock/path").href).toBe("file:///C:/foo/bar");
+    expect(new URL("file:c:\\foo\\bar.html", "file:///tmp/mock/path").href).toBe(
+      "file:///c:/foo/bar.html",
+    );
+    expect(new URL("C|", "file://host/dir/file").href).toBe("file://host/C:");
+    expect(new URL("file:C:/", "file://host/").href).toBe("file://host/C:/");
+  });
+
+  test("an absolute path with its own drive letter does not keep the base's", () => {
+    expect(new URL("/c:/foo/bar", "file:///c:/baz/qux").href).toBe("file:///c:/foo/bar");
+    expect(new URL("/c|/foo/bar", "file:///c:/baz/qux").href).toBe("file:///c:/foo/bar");
+    expect(new URL("/foo/bar", "file:///c:/baz/qux").href).toBe("file:///c:/foo/bar");
+  });
+
   test("an opaque path keeps spaces and percent-encodes only C0 controls and non-ASCII", () => {
     expect(new URL("javascript:alert(\t 1 \n\r)").href).toBe("javascript:alert( 1 )");
     expect(new URL("lolscheme:x x#x x").href).toBe("lolscheme:x x#x%20x");
