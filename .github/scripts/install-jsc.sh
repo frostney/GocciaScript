@@ -9,8 +9,9 @@
 # for the runner's release and architecture, with its own package lists. A
 # runner image's third-party sources (packages.microsoft.com answering 403
 # "no longer signed") or a sources list missing the Ubuntu archive line
-# ("Unable to locate package") then cannot fail the install, and the
-# runner's own apt state is left as it was.
+# ("Unable to locate package") then cannot fail the install. The runner's
+# configured sources and package indexes are neither read nor changed; the
+# package itself is installed into the system as before.
 set -euo pipefail
 
 package="libjavascriptcoregtk-bin"
@@ -77,5 +78,5 @@ sudo DEBIAN_FRONTEND=noninteractive apt-get "${apt_options[@]}" install -y --no-
 finished="$(date +%s)"
 
 version="$(dpkg-query -W -f='${Version}' "$package")"
-echo "Installed $package $version from $archive ($codename, $architecture) in $((finished - started)) s"
+echo "Installed $package $version for $codename ($architecture) in $((finished - started)) s"
 jsc --useJIT=false -e 'print("JavaScriptCore " + (1 + 2))'
