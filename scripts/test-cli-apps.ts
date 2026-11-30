@@ -14674,6 +14674,49 @@ await section("Loader: fetch re-checks the net capability on every redirect hop.
   }
 });
 
+await section("Loader: a redirect to a non-ASCII host is checked in its ToASCII form against Unicode net scopes...", async () => {
+  // The Location names b\u00fccher.invalid percent-encoded (a header value is bytes). The hop is checked as
+  // xn--bcher-kva.invalid (ADR 0221): a Unicode deny refuses it, and a Unicode allow lets it reach name resolution,
+  // which an .invalid name never passes.
+  const tmp = makeTmp();
+  const audit = join(tmp, "idna-redirect-audit.jsonl");
+  let server: ReturnType<typeof Bun.serve> | undefined;
+  try {
+    server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: () => new Response(null, { status: 302, headers: { location: "http://b%C3%BCcher.invalid/final" } }),
+    });
+    const script = [
+      "globalThis.outcome = \"pending\";",
+      `await fetch("http://127.0.0.1:${server.port}/redirect").then(`,
+      "  () => { globalThis.outcome = \"followed\"; },",
+      "  (e) => { globalThis.outcome = e.name + \"|\" + e.message; });",
+      "globalThis.outcome;",
+      "",
+    ].join("\n");
+    const denied = await runLoaderJsonAsync(script,
+      ["--compat-asi", "--allow-net=127.0.0.1,*.invalid", "--deny-net=b\u00fccher.invalid", `--audit-log=${audit}`],
+      { timeout: 10_000 });
+    if (denied.exitCode !== 0) throw new Error(`Denied redirect run should exit 0, got ${denied.exitCode}: ${denied.stderr}`);
+    if (denied.json.files?.[0]?.result !== "PermissionDenied|net: xn--bcher-kva.invalid")
+      throw new Error(`A Unicode deny should refuse the hop's ASCII form, got ${denied.json.files?.[0]?.result}`);
+    const { events } = readCapabilityEvents(audit);
+    if (!events.some((event) =>
+      event.kind === "net.fetch" && event.decision === "deny" && event.subject === "xn--bcher-kva.invalid"))
+      throw new Error(`The refused hop should be audited in its ASCII form: ${JSON.stringify(events)}`);
+    const allowed = await runLoaderJsonAsync(script,
+      ["--compat-asi", "--allow-net=127.0.0.1,b\u00fccher.invalid"], { timeout: 10_000 });
+    if (allowed.exitCode !== 0) throw new Error(`Allowed redirect run should exit 0, got ${allowed.exitCode}: ${allowed.stderr}`);
+    const result = String(allowed.json.files?.[0]?.result);
+    if (!result.startsWith("TypeError|Failed to resolve host: xn--bcher-kva.invalid"))
+      throw new Error(`A Unicode allow should let the hop's ASCII form reach name resolution, got ${result}`);
+  } finally {
+    server?.stop(true);
+    clean(tmp);
+  }
+});
+
 // The first HTTPS handshake in a process loads OpenSSL on a fetch worker
 // thread. FPC 3.2.2's loader is not safe when several workers reach it at once:
 // the losers reported "HTTPS requires OpenSSL but it could not be loaded" for

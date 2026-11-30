@@ -204,7 +204,7 @@ uses
 
   Goccia.JSON.Utils,
   Goccia.Packages.Address,
-  Goccia.URL.IDNA;
+  Goccia.URL.Parser;
 
 const
   { Port argument that matches a scope whatever port it names. }
@@ -366,9 +366,10 @@ begin
 end;
 
 { A host name with a non-ASCII code point, in a net scope or in a request,
-  is matched in its UTS #46 ToASCII form, the form fetch() sends (ADR 0221),
-  so bücher.example and xn--bcher-kva.example name the same host. False when
-  ToASCII refuses the name; an ASCII name comes back as it is. }
+  is matched in the ASCII form the URL Standard's host parser gives it (UTS
+  #46 ToASCII), the form fetch() sends (ADR 0221), so bücher.example and
+  xn--bcher-kva.example name the same host. False when the host parser
+  refuses the name; an ASCII name comes back as it is. }
 function TryHostNameToASCII(const AHost: string; out AResult: string): Boolean;
 var
   I: Integer;
@@ -376,7 +377,7 @@ begin
   AResult := AHost;
   for I := 1 to Length(AHost) do
     if Ord(AHost[I]) > 127 then
-      Exit(TryDomainToASCII(AHost, AResult));
+      Exit(TryURLDomainToASCII(AHost, AResult));
   Result := True;
 end;
 

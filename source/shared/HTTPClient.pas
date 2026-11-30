@@ -2310,11 +2310,20 @@ end;
   refuses is parsed again keeping its code points (AKeepNonASCIIDomain), so
   it reaches the client's own refusal of a non-ASCII host, and the `net`
   checks, as the name the script wrote. }
-function ParseHTTPRequestURL(const AURL: string): TGocciaURLRecord;
+function ParseHTTPRequestURL(const AURL: string): TGocciaURLRecord; overload;
 begin
   Result := ParseURL(AURL);
   if not Result.IsValid then
     Result := ParseURL(AURL, True);
+end;
+
+{ As ParseHTTPRequestURL, against ABase (a redirect's Location) }
+function ParseHTTPRequestURL(const AURL: string;
+  const ABase: TGocciaURLRecord): TGocciaURLRecord; overload;
+begin
+  Result := ParseURLWithBase(AURL, ABase);
+  if not Result.IsValid then
+    Result := ParseURLWithBase(AURL, ABase, True);
 end;
 
 function NormalizeHTTPRequestURL(const AURL: string): string;
@@ -2345,11 +2354,7 @@ begin
     ToASCII refuses keeps its name for the client to refuse. }
   Base := ParseHTTPRequestURL(ABaseURL);
   if Base.IsValid then
-  begin
-    Target := ParseURLWithBase(Location, Base);
-    if not Target.IsValid then
-      Target := ParseURLWithBase(Location, Base, True);
-  end
+    Target := ParseHTTPRequestURL(Location, Base)
   else
     Target := ParseHTTPRequestURL(Location);
   if not Target.IsValid then

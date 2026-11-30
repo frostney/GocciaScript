@@ -2089,10 +2089,11 @@ end;
 
 procedure THTTPClientTests.TestNormalizesRequestURL;
 const
-  TWICE_INPUTS: array[0..7] of string = ('http://a%2541/x',
+  TWICE_INPUTS: array[0..9] of string = ('http://a%2541/x',
     'http://EX%2541MPLE.test/', 'http://a%252e/', 'http://xn--a%2525/',
     'http://ex%41mple.test/', 'http://0x7f.1/a', 'http://[0:0::1]/',
-    'HTTP://Example.COM/a/./b');
+    'HTTP://Example.COM/a/./b', 'http://caf%C3%A9/a/./b',
+    'http://%CC%80x.test/');
 var
   I: Integer;
 begin
@@ -2148,11 +2149,6 @@ begin
     .ToBe('http://xn--caf-dma/a/b');
   Expect<string>(NormalizeHTTPRequestURL('http://%CC%80x.test/'))
     .ToBe('http://' + WideChar($0300) + 'x.test/');
-  // Both stay as they are when normalized again.
-  Expect<string>(NormalizeHTTPRequestURL('http://xn--caf-dma/a/b'))
-    .ToBe('http://xn--caf-dma/a/b');
-  Expect<string>(NormalizeHTTPRequestURL('http://' + WideChar($0300) +
-    'x.test/')).ToBe('http://' + WideChar($0300) + 'x.test/');
 end;
 
 procedure THTTPClientTests.TestHostRefusals;

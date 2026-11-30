@@ -63,7 +63,7 @@ implementation
 uses
   SysUtils, Classes, Math, HTTPTypes, HTTPClient, NetworkAddress, NetworkCancellation, Goccia.URL.Parser, Goccia.Builtins,
   Goccia.Error.Messages,
-  Goccia.Error.Suggestions, Goccia.VM, Goccia.Typed, Goccia.TypedArrays, Goccia.ThreadCleanupRegistry, Goccia.EngineFault, CriticalSections;
+  Goccia.Error.Suggestions, Goccia.VM, Goccia.Typed, Goccia.TypedArrays, Goccia.ThreadCleanupRegistry, Goccia.EngineFault, Goccia.NativeLimits, CriticalSections;
 
 const
   MAX_FETCH_WORKERS = 16;
@@ -585,7 +585,14 @@ begin
     if IsHead or IsNullBodyStatus(AResponse.StatusCode) then R.Body := nil else R.Body := Copy(AResponse.Body);
     { Response.url reads as from the built-in client: its final URL normalized, or (empty) the request's, which
       SettleAnswer supplies as for a worker }
-    if AResponse.FinalURL <> '' then R.FinalURL := NormalizeHTTPRequestURL(AResponse.FinalURL);
+    if AResponse.FinalURL <> '' then
+      try
+        R.FinalURL := NormalizeHTTPRequestURL(AResponse.FinalURL);
+      except
+        { an answer given inside Fetch, on the engine's thread, where a host's IDNA polls the run's limits: the run
+          ends at its next check, so the URL is kept as given }
+        on ENativeWorkStopped do R.FinalURL := AResponse.FinalURL;
+      end;
     R.Redirected := AResponse.Redirected;
   end;
   Post(Err = '', R, Err, '');
@@ -690,6 +697,8 @@ begin
   try
     Parsed := ParseHTTPURL(NormalizeHTTPRequestURL(URL), False);
   except
+    { a host's IDNA polls the run's limits (CheckNativeWork); a refusal leaves the engine's error pending }
+    on ENativeWorkStopped do Exit(False);
     on E: EHTTPError do
     begin
       try
@@ -966,8 +975,13 @@ begin
   else
     SignalMs := -1;
   if not AuditDecision(akNetDispatch, True, URL, 'fetch dispatch is allowed') then Exit(False);
-  { the entry keeps the normalized URL, which percent-encoding can make several times longer }
-  URL := NormalizeHTTPRequestURL(URL);
+  { the entry keeps the normalized URL, which percent-encoding can make several times longer; a host's IDNA polls the
+    run's limits, and a refusal leaves the engine's error pending }
+  try
+    URL := NormalizeHTTPRequestURL(URL);
+  except
+    on ENativeWorkStopped do Exit(False);
+  end;
   Bytes := SizeOf(TPendingFetch) + (Int64(Length(URL)) + Length(Method)) * SizeOf(Char);
   for I := 0 to High(Headers) do
     Inc(Bytes, (Int64(Length(Headers[I].Name)) + Length(Headers[I].Value)) * SizeOf(Char) + SizeOf(THTTPHeader));
