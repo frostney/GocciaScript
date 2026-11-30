@@ -242,3 +242,4 @@ Do not take the highest number in your checkout plus one: another open branch ma
 - [0210 — A refused reservation that frees nothing counts toward the memory limit's end](0210-a-refused-reservation-counts-toward-the-memory-limits-end.md)
 - [0212 — A .cjs entry is always a Script, and an import or export declaration in it is a SyntaxError](0212-a-cjs-entry-is-always-a-script.md)
 - [0211 — A provider download runs on a worker the run stops waiting for](0211-a-provider-download-runs-on-a-worker-the-run-stops-waiting-for.md)
+- [0217 — Stack traces and diagnostics name a module by its real path](0217-stack-traces-and-diagnostics-name-a-module-by-its-real-path.md)

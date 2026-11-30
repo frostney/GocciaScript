@@ -48,8 +48,11 @@ entry reached through a symlink, and a ShadowRealm's `importValue`.
 `import.meta.url` names the canonical path and `import.meta.resolve` resolves
 against it, as in Node, whichever spelling loaded the module first; it computes
 its result lexically, without following symlinks in the result. Coverage
-records use the canonical path too. Diagnostics and stack traces name the path
-the module was first loaded under. The loader can reload an on-disk source
+records use the canonical path too, and so do an imported module's stack frames
+and diagnostics, whichever spelling loaded it first: its error location, code
+frame, parse and link errors. The entry keeps the name it was run under
+([ADR 0217](adr/0217-stack-traces-and-diagnostics-name-a-module-by-its-real-path.md)).
+The loader can reload an on-disk source
 module when it detects a newer version.
 
 Read permissions are checked for each import before the module cache is
