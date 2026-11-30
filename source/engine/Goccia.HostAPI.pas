@@ -399,11 +399,27 @@ begin
   PopRoots(1);
 end;
 
-{ the URL record as url.js reads it }
+const
+  { the slots of the URL record array url.js holds (RecordValue pushes them in this order) }
+  URL_SLOT_SCHEME = 0;
+  URL_SLOT_USERNAME = 1;
+  URL_SLOT_PASSWORD = 2;
+  URL_SLOT_HOST = 3;
+  URL_SLOT_HAS_NULL_HOST = 4;
+  URL_SLOT_PORT = 5;
+  URL_SLOT_PATH = 6;
+  URL_SLOT_HAS_OPAQUE_PATH = 7;
+  URL_SLOT_QUERY = 8;
+  URL_SLOT_HAS_NULL_QUERY = 9;
+  URL_SLOT_FRAGMENT = 10;
+  URL_SLOT_HAS_NULL_FRAGMENT = 11;
+  URL_RECORD_LENGTH = 12;
+
+{ the URL record as url.js reads it, its fields in URL_SLOT_ order }
 function RecordValue(const R: TGocciaURLRecord): TValue;
 var Slot: Integer;
 begin
-  PushRoot(MkPtr(NewArray(0, 12)));
+  PushRoot(MkPtr(NewArray(0, URL_RECORD_LENGTH)));
   Slot := TempTop - 1;
   PushAt(Slot, FromU8(R.Scheme));
   PushAt(Slot, FromU8(R.Username));
@@ -441,6 +457,96 @@ begin
   if R.IsValid then Res := RecordValue(R) else Res := VNull;
 end;
 
+{ the URL record url.js holds (RecordValue's array) as a TGocciaURLRecord; its path is the serialized one }
+function RecordFromValue(const V: TValue; out R: TGocciaURLRecord): Boolean;
+var A: PObj; Path: RawByteString; I, Start, N: Integer;
+
+  function Field(Index: Integer): TValue;
+  begin
+    Result := A^.Elements^.Data[Index];
+  end;
+
+  function FieldStr(Index: Integer): RawByteString;
+  begin
+    if IsString(Field(Index)) then Result := U8(StrToUnicode(StrOf(Field(Index)))) else Result := '';
+  end;
+
+begin
+  R := Default(TGocciaURLRecord);
+  Result := IsObject(V) and (ObjOf(V)^.OKind = okArray) and (ArrayLen(ObjOf(V)) = URL_RECORD_LENGTH);
+  if not Result then Exit;
+  A := ObjOf(V);
+  R.Scheme := FieldStr(URL_SLOT_SCHEME);
+  R.Username := FieldStr(URL_SLOT_USERNAME);
+  R.Password := FieldStr(URL_SLOT_PASSWORD);
+  R.Host := FieldStr(URL_SLOT_HOST);
+  R.HasNullHost := Field(URL_SLOT_HAS_NULL_HOST) = VTrue;
+  R.Port := Round(PrimitiveToNumber(Field(URL_SLOT_PORT)));
+  Path := FieldStr(URL_SLOT_PATH);
+  R.HasOpaquePath := Field(URL_SLOT_HAS_OPAQUE_PATH) = VTrue;
+  if R.HasOpaquePath then
+    R.OpaquePath := Path
+  else if Path <> '' then
+  begin
+    { a serialized path is "/" before each segment }
+    N := 0;
+    Start := 2;
+    for I := 2 to Length(Path) + 1 do
+      if (I > Length(Path)) or (Path[I] = '/') then
+      begin
+        SetLength(R.PathSegments, N + 1);
+        R.PathSegments[N] := Copy(Path, Start, I - Start);
+        Inc(N);
+        Start := I + 1;
+      end;
+  end;
+  R.Query := FieldStr(URL_SLOT_QUERY);
+  R.HasNullQuery := Field(URL_SLOT_HAS_NULL_QUERY) = VTrue;
+  R.Fragment := FieldStr(URL_SLOT_FRAGMENT);
+  R.HasNullFragment := Field(URL_SLOT_HAS_NULL_FRAGMENT) = VTrue;
+  R.IsValid := True;
+end;
+
+{ urlSet(record, kind, value): the record after a URL API setter (URL Standard 6.1) parses value with the record as
+  its URL and the state override whose TGocciaURLStateOverride ordinal is kind: 0 protocol, 1 host, 2 hostname, 3 port,
+  4 pathname, 5 search, 6 hash, as url.js's SET_ constants name them. Null for a record or kind that is not one. The
+  caller has made the setter's own checks and removed a search's leading ? or a hash's leading #. }
+function Host_URLSet(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+var R: TGocciaURLRecord; Input: RawByteString; Kind: Integer; StateOverride: TGocciaURLStateOverride;
+begin
+  Result := True;
+  if (Argc < 3) or not RecordFromValue(Args[1], R) then begin Res := VNull; Exit; end;
+  Kind := Round(PrimitiveToNumber(Args[2]));
+  if (Kind < Ord(Low(TGocciaURLStateOverride))) or (Kind > Ord(High(TGocciaURLStateOverride))) then
+  begin
+    Res := VNull;
+    Exit;
+  end;
+  StateOverride := TGocciaURLStateOverride(Kind);
+  Input := U8(ArgStr(Args, Argc, 3));
+  case StateOverride of
+    usoSchemeStart: Input := Input + ':';
+    usoPathStart: SetLength(R.PathSegments, 0);
+    usoQuery:
+      begin
+        R.Query := '';
+        R.HasNullQuery := False;
+      end;
+    usoFragment:
+      begin
+        R.Fragment := '';
+        R.HasNullFragment := False;
+      end;
+  end;
+  { a host's IDNA polls the run's limits (CheckNativeWork); a refusal leaves the engine's error pending }
+  try
+    ParseURLWithStateOverride(Input, R, StateOverride);
+  except
+    on ENativeWorkStopped do Exit(False);
+  end;
+  Res := RecordValue(R);
+end;
+
 { urlOrigin(scheme, host, hasNullHost, port) }
 function Host_URLOrigin(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var R: TGocciaURLRecord;
@@ -454,31 +560,11 @@ begin
   Result := True;
 end;
 
-{ urlEncode(kind, input, special): kind 0 userinfo, 1 query, 2 fragment, 3 path }
-function Host_URLEncode(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
-var S: RawByteString;
+{ urlEncodeUserinfo(input): input percent-encoded with the userinfo percent-encode set, as the username and password
+  setters set it }
+function Host_URLEncodeUserinfo(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
-  S := U8(ArgStr(Args, Argc, 2));
-  case Round(PrimitiveToNumber(Args[1])) of
-    0: S := PercentEncodeForUserinfo(S);
-    1: S := PercentEncodeForQuery(S, (Argc >= 3) and (Args[3] = VTrue));
-    2: S := PercentEncodeForFragment(S);
-  else
-    S := PercentEncodeForPath(S);
-  end;
-  Res := FromU8(S);
-  Result := True;
-end;
-
-function Host_URLIsSpecial(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
-begin
-  Res := MkBool(IsSpecialScheme(U8(ArgStr(Args, Argc, 1))));
-  Result := True;
-end;
-
-function Host_URLDefaultPort(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
-begin
-  Res := MkInt(DefaultPortForScheme(U8(ArgStr(Args, Argc, 1))));
+  Res := FromU8(PercentEncodeForUserinfo(U8(ArgStr(Args, Argc, 1))));
   Result := True;
 end;
 
@@ -2585,9 +2671,8 @@ begin
   DefineNative(RootAt(TempTop - 1), 'gcSuggestedMaxBytes', Host_GCSuggestedMaxBytes, 0);
   DefineNative(RootAt(TempTop - 1), 'urlParse', Host_URLParse, 2);
   DefineNative(RootAt(TempTop - 1), 'urlOrigin', Host_URLOrigin, 4);
-  DefineNative(RootAt(TempTop - 1), 'urlEncode', Host_URLEncode, 3);
-  DefineNative(RootAt(TempTop - 1), 'isSpecial', Host_URLIsSpecial, 1);
-  DefineNative(RootAt(TempTop - 1), 'defaultPort', Host_URLDefaultPort, 1);
+  DefineNative(RootAt(TempTop - 1), 'urlSet', Host_URLSet, 3);
+  DefineNative(RootAt(TempTop - 1), 'urlEncodeUserinfo', Host_URLEncodeUserinfo, 1);
   DefineNative(RootAt(TempTop - 1), 'formParse', Host_FormParse, 1);
   DefineNative(RootAt(TempTop - 1), 'formSerialize', Host_FormSerialize, 2);
   DefineNative(RootAt(TempTop - 1), 'plainCloneable', Host_PlainCloneable, 1);

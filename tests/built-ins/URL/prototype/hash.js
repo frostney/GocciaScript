@@ -54,4 +54,10 @@ describe("URL.prototype.hash", () => {
     url.hash = "#éĀ\u{1F600}";
     expect(url.hash).toBe("#%C3%A9%C4%80%F0%9F%98%80");
   });
+
+  test("setter removes tabs and newlines from the value", () => {
+    const url = new URL("http://h/");
+    url.hash = "a\nb\tc";
+    expect(url.hash).toBe("#abc");
+  });
 });

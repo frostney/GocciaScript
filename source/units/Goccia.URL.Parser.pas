@@ -12,6 +12,10 @@ const
   URL_NULL_PORT = -1;
 
 type
+  // The state overrides the URL API's setters pass (URL Standard §6.1).
+  TGocciaURLStateOverride = (usoSchemeStart, usoHost, usoHostname, usoPort,
+    usoPathStart, usoQuery, usoFragment);
+
   // WHATWG URL Standard §4.1 URL representation
   // The path is stored as segments for normal URLs, or as an opaque string
   TGocciaURLPathSegments = array of string;
@@ -44,6 +48,15 @@ function ParseURLWithBase(const AInput: string;
   const ABase: TGocciaURLRecord;
   const AKeepNonASCIIDomain: Boolean = False): TGocciaURLRecord;
 
+// WHATWG URL Standard §4.4 basic URL parser with a URL given and a state
+// override, as the URL API's setters run it. It changes AURL in place, and
+// returns False when the parser returns failure; AURL then keeps what the
+// parser changed before it failed, as the standard's URL does (the host
+// setter's "h:99999" sets the host and fails on the port).
+function ParseURLWithStateOverride(const AInput: string;
+  var AURL: TGocciaURLRecord;
+  const AStateOverride: TGocciaURLStateOverride): Boolean;
+
 // WHATWG URL Standard §4.5 URL serializing
 function SerializeURL(const AURL: TGocciaURLRecord;
   const AExcludeFragment: Boolean = False): string;
@@ -52,17 +65,8 @@ function SerializePath(const AURL: TGocciaURLRecord): string;
 // WHATWG URL Standard §4.6 URL origin
 function SerializeOrigin(const AURL: TGocciaURLRecord): string;
 
-// Scheme utilities
-function IsSpecialScheme(const AScheme: string): Boolean;
-function DefaultPortForScheme(const AScheme: string): Integer;
-function URLHasCredentials(const AURL: TGocciaURLRecord): Boolean;
-
 // Percent-encode/decode
 function PercentEncodeForUserinfo(const AInput: string): string;
-function PercentEncodeForPath(const AInput: string): string;
-function PercentEncodeForQuery(const AInput: string;
-  const AIsSpecial: Boolean): string;
-function PercentEncodeForFragment(const AInput: string): string;
 function PercentDecodeString(const AInput: string): string;
 
 // application/x-www-form-urlencoded serialization
@@ -1026,9 +1030,11 @@ const
   // Sentinel for EOF
   EOF_CHAR = #0;
 
+// With AHasStateOverride the parser starts from AURL, the URL given.
 function ParseURLInternal(const AInput: string; const AHasBase: Boolean;
   const ABase: TGocciaURLRecord; const AStateOverride: TURLParserState;
-  const AHasStateOverride, AKeepNonASCIIDomain: Boolean): TGocciaURLRecord;
+  const AHasStateOverride, AKeepNonASCIIDomain: Boolean;
+  const AURL: TGocciaURLRecord): TGocciaURLRecord;
 var
   Input: string;
   URL: TGocciaURLRecord;
@@ -1077,29 +1083,35 @@ var
   end;
 
 begin
-  // Initialize the URL record
-  FillChar(URL, SizeOf(URL), 0);
-  URL.HasNullHost := True;
-  URL.HasNullQuery := True;
-  URL.HasNullFragment := True;
-  URL.Port := URL_NULL_PORT;
+  if AHasStateOverride then
+    URL := AURL
+  else
+  begin
+    // Initialize the URL record
+    FillChar(URL, SizeOf(URL), 0);
+    URL.HasNullHost := True;
+    URL.HasNullQuery := True;
+    URL.HasNullFragment := True;
+    URL.Port := URL_NULL_PORT;
+  end;
 
   // The URL API converts its argument to USVString before the parser runs,
   // so a lone surrogate is U+FFFD here, and removing tabs and newlines below
   // cannot join two unpaired halves into a pair.
   Input := ToWellFormedUTF16(AInput);
 
-  // §4.4 step 1.3: remove any leading and trailing C0 control or space
-  // (U+0000 to U+0020). The step runs only when no URL is given, which every
-  // caller here is: the prelude's pathname setter, which the standard parses
-  // with a URL given, ends its input with # so its path's end is kept.
-  Start := 1;
-  while (Start <= Length(Input)) and (Ord(Input[Start]) <= $20) do
-    Inc(Start);
-  Stop := Length(Input);
-  while (Stop >= Start) and (Ord(Input[Stop]) <= $20) do
-    Dec(Stop);
-  Input := Copy(Input, Start, Stop - Start + 1);
+  // §4.4 step 1.3: when no URL is given, remove any leading and trailing C0
+  // control or space (U+0000 to U+0020)
+  if not AHasStateOverride then
+  begin
+    Start := 1;
+    while (Start <= Length(Input)) and (Ord(Input[Start]) <= $20) do
+      Inc(Start);
+    Stop := Length(Input);
+    while (Stop >= Start) and (Ord(Input[Stop]) <= $20) do
+      Dec(Stop);
+    Input := Copy(Input, Start, Stop - Start + 1);
+  end;
 
   // §4.4 step 2: remove ASCII tabs and newlines
   J := 1;
@@ -1122,7 +1134,7 @@ begin
   InsideBrackets := False;
   PasswordTokenSeen := False;
   I := 1;
-  IsSpecial := False;
+  IsSpecial := AHasStateOverride and IsSpecialScheme(URL.Scheme);
 
   // Main state machine loop
   while State <> upsDone do
@@ -1160,19 +1172,30 @@ begin
           Buffer := Buffer + ASCIILower(C);
           Inc(I);
         end
+        else if (C = ':') and AHasStateOverride then
+        begin
+          // §4.4.2 step 2.1 with a state override: a special scheme stays
+          // special, a URL with credentials or a port does not become file,
+          // and a file URL with an empty host keeps its scheme
+          if (IsSpecialScheme(URL.Scheme) = IsSpecialScheme(Buffer)) and
+             not ((URLHasCredentials(URL) or (URL.Port <> URL_NULL_PORT)) and
+                  (Buffer = 'file')) and
+             not ((URL.Scheme = 'file') and not URL.HasNullHost and
+                  (URL.Host = '')) then
+          begin
+            URL.Scheme := Buffer;
+            if URL.Port = DefaultPortForScheme(URL.Scheme) then
+              URL.Port := URL_NULL_PORT;
+          end;
+          State := upsDone;
+        end
         else if C = ':' then
         begin
           URL.Scheme := Buffer;
           Buffer := '';
           IsSpecial := IsSpecialScheme(URL.Scheme);
 
-          if AHasStateOverride then
-          begin
-            // State override: just update scheme and return
-            // (simplified — skip full state override logic for setters)
-            State := upsDone;
-          end
-          else if URL.Scheme = 'file' then
+          if URL.Scheme = 'file' then
           begin
             State := upsFile;
             Inc(I);
@@ -1446,7 +1469,12 @@ begin
       // §4.4.11 host state / §4.4.12 hostname state
       upsHost, upsHostname:
       begin
-        if (C = ':') and not InsideBrackets then
+        if AHasStateOverride and (URL.Scheme = 'file') then
+        begin
+          // step 1: a file URL's host setter parses in the file host state
+          State := upsFileHost;
+        end
+        else if (C = ':') and not InsideBrackets then
         begin
           // host-missing: a port needs a host, whatever the scheme
           if Buffer = '' then
@@ -1455,7 +1483,8 @@ begin
           end
           else if AHasStateOverride and (State = upsHostname) then
           begin
-            State := upsDone;
+            // the hostname setter takes no port
+            State := upsFailure;
           end
           else
           begin
@@ -1482,7 +1511,8 @@ begin
           else if AHasStateOverride and (Buffer = '') and
                   (URLHasCredentials(URL) or (URL.Port <> URL_NULL_PORT)) then
           begin
-            State := upsDone;
+            // step 3.2: a URL with credentials or a port keeps its host
+            State := upsFailure;
           end
           else
           begin
@@ -1495,7 +1525,10 @@ begin
               URL.Host := Host;
               URL.HasNullHost := False;
               Buffer := '';
-              State := upsPathStart;
+              if AHasStateOverride then
+                State := upsDone
+              else
+                State := upsPathStart;
               // Do not advance
             end;
           end;
@@ -1535,16 +1568,16 @@ begin
                 URL.Port := URL_NULL_PORT
               else
                 URL.Port := PortNum;
+              if AHasStateOverride then
+                State := upsDone;
             end;
-          end;
-          if State <> upsFailure then
-          begin
-            if AHasStateOverride then
-              State := upsDone
-            else
-              State := upsPathStart;
-            // Do not advance
-          end;
+          end
+          else if AHasStateOverride then
+            // step 2.2: a state override with no digits is failure
+            State := upsFailure;
+          if State = upsPort then
+            State := upsPathStart;
+          // Do not advance
         end
         else
         begin
@@ -1646,7 +1679,7 @@ begin
         if AtEOF or CharInSet(C, ['/', '\', '?', '#']) then
         begin
           // end of host
-          if IsWindowsDriveLetter(Buffer) then
+          if not AHasStateOverride and IsWindowsDriveLetter(Buffer) then
           begin
             // Buffer looks like a drive letter — treat as path
             State := upsPath;
@@ -1729,7 +1762,13 @@ begin
             Inc(I);
         end
         else
+        begin
+          // step 5: a pathname setter's empty value on a URL with no host
+          // leaves one empty segment
+          if AHasStateOverride and URL.HasNullHost then
+            AppendPathSegment(URL.PathSegments, '');
           State := upsDone;
+        end;
       end;
 
       // §4.4.18 path state
@@ -1842,7 +1881,7 @@ begin
       // §4.4.20 query state
       upsQuery:
       begin
-        if C = '#' then
+        if (C = '#') and not AHasStateOverride then
         begin
           // Encode query up to this point
           URL.Query := URL.Query + PercentEncodeForQuery(Buffer, IsSpecial);
@@ -1927,7 +1966,7 @@ var
 begin
   FillChar(DummyBase, SizeOf(DummyBase), 0);
   Result := ParseURLInternal(AInput, False, DummyBase, upsSchemeStart, False,
-    AKeepNonASCIIDomain);
+    AKeepNonASCIIDomain, DummyBase);
 end;
 
 // WHATWG URL §4.4 basic URL parser — with base URL
@@ -1936,7 +1975,25 @@ function ParseURLWithBase(const AInput: string;
   const AKeepNonASCIIDomain: Boolean): TGocciaURLRecord;
 begin
   Result := ParseURLInternal(AInput, True, ABase, upsSchemeStart, False,
-    AKeepNonASCIIDomain);
+    AKeepNonASCIIDomain, ABase);
+end;
+
+// WHATWG URL §4.4 basic URL parser — with a URL given and a state override
+function ParseURLWithStateOverride(const AInput: string;
+  var AURL: TGocciaURLRecord;
+  const AStateOverride: TGocciaURLStateOverride): Boolean;
+const
+  STATES: array[TGocciaURLStateOverride] of TURLParserState = (
+    upsSchemeStart, upsHost, upsHostname, upsPort, upsPathStart, upsQuery,
+    upsFragment);
+var
+  Parsed: TGocciaURLRecord;
+begin
+  Parsed := ParseURLInternal(AInput, False, AURL, STATES[AStateOverride], True,
+    False, AURL);
+  Result := Parsed.IsValid;
+  AURL := Parsed;
+  AURL.IsValid := True;
 end;
 
 end.

@@ -37,4 +37,59 @@ describe("URL.prototype.protocol", () => {
     url.protocol = "http:";
     expect(url.origin).toBe("http://example.com");
   });
+
+  test("setter removes tabs and newlines from the value", () => {
+    const url = new URL("http://test/");
+    url.protocol = "h\r\ntt\tps";
+    expect(url.href).toBe("https://test/");
+  });
+
+  test("setter keeps a special scheme special", () => {
+    const url = new URL("http://h/");
+    url.protocol = "foo";
+    expect(url.protocol).toBe("http:");
+  });
+
+  test("setter keeps a non-special scheme non-special", () => {
+    const url = new URL("foo://h/");
+    url.protocol = "https";
+    expect(url.protocol).toBe("foo:");
+  });
+
+  test("setter changes a non-special scheme to another non-special one", () => {
+    const url = new URL("foo://h/");
+    url.protocol = "view-source+foo";
+    expect(url.href).toBe("view-source+foo://h/");
+  });
+
+  test("setter does not make a URL with credentials a file URL", () => {
+    const url = new URL("http://u@h/");
+    url.protocol = "file";
+    expect(url.protocol).toBe("http:");
+  });
+
+  test("setter does not make a URL with a port a file URL", () => {
+    const url = new URL("http://h:8080/");
+    url.protocol = "file";
+    expect(url.protocol).toBe("http:");
+  });
+
+  test("setter clears a port that is the new scheme's default", () => {
+    const url = new URL("http://h:443/");
+    url.protocol = "https";
+    expect(url.port).toBe("");
+    expect(url.href).toBe("https://h/");
+  });
+
+  test("setter keeps the scheme of a file URL with an empty host", () => {
+    const url = new URL("file:///p");
+    url.protocol = "http";
+    expect(url.href).toBe("file:///p");
+  });
+
+  test("setter changes the scheme of a file URL with a host", () => {
+    const url = new URL("file://h/p");
+    url.protocol = "http";
+    expect(url.href).toBe("http://h/p");
+  });
 });

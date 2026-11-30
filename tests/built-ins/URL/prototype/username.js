@@ -49,6 +49,12 @@ describe("URL.prototype.username", () => {
     expect(url.username).toBe("%C3%BC%C4%80%F0%9F%98%80");
   });
 
+  test("setter does nothing on a URL with an empty host", () => {
+    const url = new URL("sc:///");
+    url.username = "x";
+    expect(url.href).toBe("sc:///");
+  });
+
   test("the parts before every @ of the userinfo are kept", () => {
     expect(new URL("https://@test@test@example:800/").username).toBe("%40test%40test");
     expect(new URL("https://@@@example").username).toBe("%40%40");
@@ -60,5 +66,11 @@ describe("URL.prototype.username", () => {
     const url = new URL("https://example.com/");
     url.username = "a^b";
     expect(url.username).toBe("a%5Eb");
+  });
+
+  test("setter converts the value even where it then does nothing", () => {
+    const url = new URL("sc:///");
+    const value = { toString() { throw new RangeError("converted"); } };
+    expect(() => { url.username = value; }).toThrow(RangeError);
   });
 });

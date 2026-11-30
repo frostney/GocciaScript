@@ -18,7 +18,7 @@ test("URL", () => {
     ["hostname", [], "example.com"], ["port", [], "8080"], ["pathname", [], "/b"], ["search", [], "?x=1"],
     ["searchParams", []], ["hash", [], "#h"], ["toString", []], ["toJSON", []],
   ]);
-  for (const [k, v] of [["protocol", "HTTP:"], ["port", " 81 "], ["search", "?y=2"], ["hash", "#z"], ["pathname", "/p"],
+  for (const [k, v] of [["protocol", "HTTP:"], ["port", "81"], ["search", "?y=2"], ["hash", "#z"], ["pathname", "/p"],
     ["host", "example.org"], ["hostname", "example.net"], ["username", "u"], ["password", "p"], ["href", "https://x.test/"]]) set(k, v);
   expect(u.href).toBe("https://x.test/");
   expect(expectClean(wire.invoke("URL.canParse", URL, "https://a.test/"))).toBe(true);

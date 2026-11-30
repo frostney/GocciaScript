@@ -53,4 +53,52 @@ describe("URL.prototype.port", () => {
     expect(url.port).toBe("");
     expect(url.href).toBe("https://example.com/path");
   });
+
+  test("setter takes the digits before the first non-digit", () => {
+    const url = new URL("http://example.net/p");
+    url.port = "8080stuff";
+    expect(url.href).toBe("http://example.net:8080/p");
+  });
+
+  test("setter takes the digits before a slash", () => {
+    const url = new URL("http://example.net/p");
+    url.port = "81/x";
+    expect(url.port).toBe("81");
+  });
+
+  test("setter removes tabs and newlines from the value", () => {
+    const url = new URL("https://domain.com:3000");
+    url.port = "\n\t80\n\t80\n\t";
+    expect(url.port).toBe("8080");
+  });
+
+  test("setter leaves the port for a value with no leading digit", () => {
+    const url = new URL("http://example.net:8080/");
+    url.port = "x1";
+    expect(url.port).toBe("8080");
+  });
+
+  test("setter leaves the port for a value out of range", () => {
+    const url = new URL("http://example.net:8080/");
+    url.port = "65536";
+    expect(url.port).toBe("8080");
+  });
+
+  test("setter does nothing on a URL with an empty host", () => {
+    const url = new URL("sc:///");
+    url.port = "12";
+    expect(url.href).toBe("sc:///");
+  });
+
+  test("setter converts the value even on a URL that cannot have a port", () => {
+    const url = new URL("sc:///");
+    const value = { toString() { throw new RangeError("converted"); } };
+    expect(() => { url.port = value; }).toThrow(RangeError);
+  });
+
+  test("setter does not remove spaces from the value", () => {
+    const url = new URL("http://example.net:8080/");
+    url.port = " 81";
+    expect(url.port).toBe("8080");
+  });
 });

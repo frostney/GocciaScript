@@ -49,10 +49,22 @@ describe("URL.prototype.password", () => {
     expect(url.password).toBe("%C3%BC%C4%80%F0%9F%98%80");
   });
 
+  test("setter does nothing on a URL with an empty host", () => {
+    const url = new URL("sc:///");
+    url.password = "x";
+    expect(url.href).toBe("sc:///");
+  });
+
   test("the first : of the whole userinfo starts the password, whichever @ follows it", () => {
     const url = new URL("http://::@c@d:2");
     expect(url.username).toBe("");
     expect(url.password).toBe("%3A%40c");
     expect(new URL("http://u:p@q@h/").password).toBe("p%40q");
+  });
+
+  test("setter converts the value even where it then does nothing", () => {
+    const url = new URL("sc:///");
+    const value = { toString() { throw new RangeError("converted"); } };
+    expect(() => { url.password = value; }).toThrow(RangeError);
   });
 });
