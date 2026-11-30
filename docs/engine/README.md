@@ -63,7 +63,8 @@ The other targets run the interpreter. With `FPC_TARGET_CPU` and
 make its prelude snapshot, which holds the same bytes on every platform, then builds the target once with it;
 `GOCCIA_FPC_FLAGS` adds the target's library options. aarch64 needs 3.3.1+7: earlier builds form a `tbz` or `tbnz`
 past its 32 KiB reach (patches 0131 to 0134). Without `fork` (Windows),
-GocciaTest262Runner runs each case on a thread of its own, bounded by the engine's deadline instead of a kill.
+GocciaTest262Runner starts itself again for each case (`--isolation=process`), killed at the deadline as a forked
+case is ([ADR 0215](../adr/0215-every-test262-run-has-a-worker-process-of-its-own.md)).
 
 ### Proper tail calls
 
@@ -439,7 +440,8 @@ sections of `scripts/test-cli-apps.ts` pass against the runner and bundler.
 `./build.pas test262runner` builds `build/GocciaTest262Runner` from `source/app/GocciaTest262Runner.dpr`:
 the old runner's options, discovery, sharding, run modes, JSON report and per-test profiles (`--profile-dir`), on
 the engine's test262 host (`Goccia.Test262`, which `goccia --test262` also runs). `$262.js`, the host object, is compiled in
-(`source/engine/prelude/test262host.js`), so the runner works from any directory. Each run is a forked process with a fresh engine, killed at `--timeout` (the engine's
+(`source/engine/prelude/test262host.js`), so the runner works from any directory. Each run is a worker process with a fresh engine (forked on POSIX, the
+runner started again with `--worker` on Windows or with `--isolation=process`), killed at `--timeout` (the engine's
 test262 host has no cooperative timeout) and graded as `scripts/engine/run262.py` grades it; `--max-memory` is the
 child's heap limit. Its statuses match `run262.py`'s for every run of the suite. `--eval-host` runs stdin after
 `$262.js`, so a probe reaches the hooks as `$262`; the old runner's probes read its own `Goccia.test262` object,
