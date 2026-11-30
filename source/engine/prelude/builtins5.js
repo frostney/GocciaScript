@@ -167,7 +167,7 @@
   var mapStatics = {
     groupBy(items, callback) {
       var r = groupBy(items, callback, false), m = new MapCtor();
-      for (var i = 0; i < r.keys.length; i++) apply(mapSet, m, [r.keys[i], r.groups[i]]);
+      for (var i = 0; i < r.keys.length; i++) MapPrototypeSet(m, r.keys[i], r.groups[i]);
       return m;
     }
   };

@@ -30,7 +30,7 @@ describe("Object.groupBy", () => {
     expect(result["1"]).toEqual([1, 2, 3]);
   });
 
-  test("a script's Map.prototype.get and set are not called", () => {
+  test("groupBy does not call get or set methods a script puts on Map's prototype", () => {
     const { get, set } = Map.prototype;
     let calls = 0;
     const patched = {
