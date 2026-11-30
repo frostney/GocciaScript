@@ -191,7 +191,7 @@ def(G, "WeakMap", WeakMap);
 - **Non-enumerable globals.** `def` defines the global writable, configurable and not enumerable, as built-ins are.
 - **Captured intrinsics.** Call only what the prelude captured when it ran, never a global or a prototype method a script can replace; see [Captured intrinsics](#captured-intrinsics).
 - **Native source.** A prelude's functions keep no source text: `Function.prototype.toString` gives them native-function syntax.
-- **ASCII only.** The build turns each prelude into a Pascal string constant and fails on a non-ASCII character; write `\u` escapes instead.
+- **UTF-8.** The build turns each prelude into a Pascal string constant (`PreludeConstant`), with any non-ASCII character as its UTF-16 code units, so `§` in a comment or `é` in a string is fine. A prelude that is not valid UTF-8 stops the build with `<file>(<line>,<column>) Error: not valid UTF-8` on standard error. In a string literal, write a character that is invisible or easy to mistake, such as a no-break space, as a `\u` escape; between tokens, use an ordinary space, since an escape is not allowed there.
 - **The whole language.** Preludes compile under the unrestricted language profile, whatever the host's compatibility flags.
 
 ### Captured intrinsics
@@ -438,7 +438,7 @@ Use this checklist when adding a new built-in type:
 - [ ] Native: every method brand-checks `this`; values rooted across allocation and calls; write barrier on direct pointer stores
 - [ ] Native: Init procedure with `AddRoot` and `RealmVals` for each threadvar it fills
 - [ ] Native: Init procedure called from `InitIntrinsics` in `Goccia.Engine`, after what it reads
-- [ ] Prelude: internal slots as private fields, `markIntrinsic` on the class, intrinsics captured, ASCII only
+- [ ] Prelude: internal slots as private fields, `markIntrinsic` on the class, intrinsics captured, UTF-8 text
 - [ ] New prelude file: `GOCCIA_PRELUDES` row and bound in `build.pas`, `{$I}` of the generated include, installed by an Init procedure or `InstallHostGlobals`
 - [ ] `Symbol.toStringTag` on the prototype
 - [ ] structuredClone branch in `web.js` (if cloneable); `KindName` entry in `Goccia.HeapSnapshot` (native kinds)
