@@ -931,6 +931,12 @@ console.log("An import or export declaration inside a statement...");
           json.error?.line !== line || json.error?.column !== column)
         throw new Error(`${desc} (${sourceType}) should be "${message}" at ${line}:${column}, got ${JSON.stringify(json.error)}`);
     }
+    // An export the parse skips under --warning-unsupported-features is refused nested, as every nested export is
+    const skipped = runLoaderJson("{ export function f() {} }\n", [`--source-type=${sourceType}`, "--warning-unsupported-features"]);
+    if (skipped.exitCode !== 1 || skipped.json.error?.type !== "SyntaxError" ||
+        skipped.json.error?.message !== "An export declaration may only appear at the top level of a module" ||
+        skipped.json.error?.line !== 1 || skipped.json.error?.column !== 3)
+      throw new Error(`a skipped nested export (${sourceType}) should be refused at 1:3, got ${JSON.stringify(skipped.json.error)}`);
     const erased = runLoaderJson(
       'import type { T } from "./x.js";\nexport type { T };\n{ type U = 1; interface I {} }\nconsole.log("ran");\n',
       [`--source-type=${sourceType}`]);

@@ -96,11 +96,11 @@ class Counter {
 type Point = { x: number, y: number };
 interface Animal { name: string; speak(): string; }
 
-// import type / export type (skipped entirely). Like a value import or
-// export, they belong at the top level of a file: inside a block or a function
-// body each one, and an `export type`, `export interface` or `export declare`
-// declaration, is a SyntaxError at its `import` or `export`, as TypeScript
-// reports it (ADR 0224). A nested `type` or `interface` without `export` is skipped.
+// import type / export type (skipped entirely). `import type`, `export type`,
+// `export interface` and `export declare` belong at the top level of a file, as
+// a value import or export does. Inside a block or a function body each is a
+// SyntaxError at its `import` or `export`, as in TypeScript (ADR 0224). A
+// nested `type` or `interface` without `export` is skipped.
 import type { Foo } from './types.js';
 export type { Bar };
 
