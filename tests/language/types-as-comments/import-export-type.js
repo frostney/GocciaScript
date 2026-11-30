@@ -16,17 +16,15 @@ import type * as MissingNamespace from "./helpers/nonexistent-namespace.js";
 export type { MissingValueType } from "./helpers/nonexistent-re-export.js";
 export type * from "./helpers/nonexistent-star.js";
 export type * as MissingStar from "./helpers/nonexistent-star.js";
+import type { Foo } from "./nonexistent.js";
+export type { Bar };
 
-test("import type is skipped", () => {
-  import type { Foo } from './nonexistent.js';
-  const x = 42;
-  expect(x).toBe(42);
-});
-
-test("export type is skipped", () => {
-  export type { Bar };
-  const y = "hello";
-  expect(y).toBe("hello");
+// A type-only import or export belongs at the top level, as a value one does:
+// inside a block or a function body it is a SyntaxError at its keyword, as tsc
+// reports it (scripts/test-cli-parser.ts checks the nested forms).
+test("import type and export type at the top level are skipped", () => {
+  expect(typeof Foo).toBe("undefined");
+  expect(typeof Bar).toBe("undefined");
 });
 
 test("mixed import keeps runtime bindings and skips type-only bindings", () => {
