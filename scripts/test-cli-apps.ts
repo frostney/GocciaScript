@@ -7245,6 +7245,20 @@ await section("TestRunner: Vitest-compatible snapshot lifecycle...", async () =>
           'toMatchInlineSnapshot\u00a0(`"value"`)'))
       throw new Error(`Unicode inline snapshot update failed: ${proc.stdout}${proc.stderr}`);
 
+    // a division right after a name that ends above U+007F: `in` once took '\u00e9' for '?' and the '/' for the
+    // start of a regular expression, so the scan for the matcher's closing parenthesis read past it
+    const divisionInline = join(tmp, "inline-division.test.js");
+    writeFileSync(divisionInline,
+      'const caf\u00e9 = 8;\n' +
+      'test("division", () => expect({ n: 4 }).toMatchInlineSnapshot({ n: caf\u00e9 / 2 }));\n');
+    proc = run([divisionInline]);
+    if (proc.exitCode !== 0 ||
+        !readFileSync(divisionInline, "utf-8").includes("toMatchInlineSnapshot({ n: caf\u00e9 / 2 }, `"))
+      throw new Error(`Inline snapshot after a non-ASCII name and a division failed: ${proc.stdout}${proc.stderr}\n${readFileSync(divisionInline, "utf-8")}`);
+    proc = run([divisionInline]);
+    if (proc.exitCode !== 0)
+      throw new Error(`The rewritten division snapshot should compare: ${proc.stdout}${proc.stderr}\n${readFileSync(divisionInline, "utf-8")}`);
+
     writeFileSync(inline, expectedInline.replace('`"hello"`', '`"wrong"`'));
     proc = run([inline, "--update-snapshots"]);
     if (proc.exitCode !== 0 || readFileSync(inline, "utf-8") !== expectedInline)
@@ -14264,6 +14278,27 @@ await section("Loader: --allow-net blocks unlisted host...", async () => {
   }
 });
 
+await section("Loader: a denied non-ASCII fetch host is audited and refused whole...", async () => {
+  const tmp = makeTmp();
+  try {
+    // a character above U+007F once ended the authority, so the capability judged and audited "ex"
+    for (const host of ["ex\u00e4mple.test", "ex\u0100mple.test", "\u65e5\u672c.test"]) {
+      const audit = join(tmp, `non-ascii-${[...host].map((c) => c.codePointAt(0)).join("-")}.jsonl`);
+      // the denial's text is written in the locale's encoding: pin UTF-8 so the check reads the host as it is
+      const res = await $`echo ${`fetch("http://${host}/a");`} | ${RUNNER} --allow-net=example.test --audit-log=${audit} 2>&1`
+        .env({ ...process.env, LC_ALL: "C.UTF-8" }).nothrow();
+      if (res.exitCode === 0) throw new Error(`Fetch to ${host} should fail`);
+      if (!res.text().includes(`PermissionDenied: net: ${host}`))
+        throw new Error(`The denial should name the whole host ${host}, got: ${res.text()}`);
+      const { events } = readCapabilityEvents(audit);
+      if (events.length !== 1 || events[0].decision !== "deny" || events[0].subject !== host)
+        throw new Error(`The denial of ${host} should be audited for the whole host: ${JSON.stringify(events)}`);
+    }
+  } finally {
+    clean(tmp);
+  }
+});
+
 await section("Loader: a denied fetch host is audited with the reason it was refused...", async () => {
   const tmp = makeTmp();
   try {
@@ -14911,6 +14946,41 @@ await section("Loader: hierarchical virtual module addresses preserve canonical 
   if (!containsLine(proc.stdout.toString(),
       "https://example.test/pkg/main?redirect/a/../b|https://example.test/pkg/dep"))
     throw new Error(`Hierarchical virtual address was not preserved: ${proc.stdout.toString()}`);
+});
+
+await section("Loader: virtual modules under a non-ASCII directory import and stay apart...", async () => {
+  // a character above U+007F once ended a virtual address at what looked like a query, and its segments went through
+  // the code page's strings, so mem:/\u65e5/a.js and mem:/\u672c/a.js could meet
+  const proc = Bun.spawnSync(
+    [
+      RUNNER,
+      "-",
+      "--source-type=module",
+      "--module",
+      'mem:/caf\u00e9/main.js=import { v } from "./dep.js"; export const out = "main+" + v;',
+      "--module",
+      'mem:/caf\u00e9/dep.js=export const v = "dep";',
+      "--module",
+      'mem:/\u65e5/a.js=export const which = "first";',
+      "--module",
+      'mem:/\u672c/a.js=export const which = "second";',
+    ],
+    {
+      stdin: new TextEncoder().encode(
+        'import { out } from "mem:/caf\u00e9/main.js";\n' +
+        'import { which as a } from "mem:/\u65e5/a.js";\n' +
+        'import { which as b } from "mem:/\u672c/a.js";\n' +
+        'console.log([out, a, b].join("|"));\n',
+      ),
+      stdout: "pipe",
+      stderr: "pipe",
+      env: { ...process.env, LC_ALL: "C.UTF-8" },
+    },
+  );
+  if (proc.exitCode !== 0)
+    throw new Error(`Non-ASCII virtual modules failed: ${proc.stderr.toString()}`);
+  if (!containsLine(proc.stdout.toString(), "main+dep|first|second"))
+    throw new Error(`Non-ASCII virtual modules resolved wrongly: ${proc.stdout.toString()}`);
 });
 
 await section("Loader: virtual import.meta.resolve uses aliases for bare specifiers...", async () => {

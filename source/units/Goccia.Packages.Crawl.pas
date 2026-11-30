@@ -132,6 +132,7 @@ function IsRelativeSpecifier(const ASpecifier: string): Boolean;
 implementation
 
 uses
+  StringIndex,
   TextEncoding,
   TextSemantics,
 
@@ -165,7 +166,7 @@ var
 begin
   APath := '';
   Result := False;
-  SlashIndex := LastDelimiter('/', AFromFile);
+  SlashIndex := LastCharIndex('/', AFromFile);
   Directory := Copy(AFromFile, 1, SlashIndex);
   Parts := TStringList.Create;
   try
