@@ -660,6 +660,60 @@ begin
   JccExit(ccNE, PC);
 end;
 
+{ rax := the value of Fr^.Closure's upvalue K: the register it is open on, or its value (opGetUpv's read) }
+procedure EmitUpvalRead(K: Integer);
+var L1, L2: Integer;
+begin
+  MovRM(jAX, jR12, PtrInt(@PFrame(nil)^.Closure));
+  MovRI(jDX, PTR_MASK);
+  AluRR($21, jAX, jDX, True);
+  MovRM(jAX, jAX, PtrInt(@PObj(nil)^.Aux2));
+  AluRR($21, jAX, jDX, True);
+  MovRM(jAX, jAX, PtrInt(@PValueArray(nil)^.Data) + K * 8);
+  AluRR($21, jAX, jDX, True);
+  MovRM(jCX, jAX, PtrInt(@PUpval(nil)^.StackIndex));
+  AluRR($85, jCX, jCX, True);
+  L1 := JccFwd(ccS);
+  MovRFs(jDX, JitFsVStack);
+  MovRMIdx(jAX, jDX, jCX, 0);
+  L2 := JmpFwd;
+  PatchHere(L1);
+  MovRM(jAX, jAX, PtrInt(@PUpval(nil)^.Value));
+  PatchHere(L2);
+end;
+
+{ rax holds a module's cell table (the compiler's, okModCells): rax := the value of its slot Slot's cell; no cell or
+  the hole (its TDZ) goes to the interpreter at PC, and so does an immutable binding's cell (UPVAL_CONST) when
+  ToCache, whose read fills a cache there (opModGetC's and opModGetUC's read past an empty cache; opModGetU has no
+  cache) }
+procedure EmitModSlotRead(Slot, PC: Integer; ToCache: Boolean);
+var L1, L2: Integer;
+begin
+  AluRR($31, jAX, jR13, True);
+  MovRM(jAX, jAX, PtrInt(@PObj(nil)^.Aux1));
+  AluRR($31, jAX, jR13, True);
+  MovRM(jAX, jAX, PtrInt(@PValueArray(nil)^.Data) + Slot * 8);
+  UntagPtr(jAX, PC);
+  if ToCache then
+  begin
+    MovzxWRM(jDX, jAX, PtrInt(@PUpval(nil)^.Hdr.Extra));
+    AluRI(4, jDX, UPVAL_CONST, False);
+    JccExit(ccNE, PC);
+  end;
+  MovRI(jR11, VHole);
+  MovRM(jCX, jAX, PtrInt(@PUpval(nil)^.StackIndex));
+  AluRR($85, jCX, jCX, True);
+  L1 := JccFwd(ccS);
+  MovRFs(jDX, JitFsVStack);
+  MovRMIdx(jAX, jDX, jCX, 0);
+  L2 := JmpFwd;
+  PatchHere(L1);
+  MovRM(jAX, jAX, PtrInt(@PUpval(nil)^.Value));
+  PatchHere(L2);
+  AluRR($39, jAX, jR11, True);
+  JccExit(ccE, PC);
+end;
+
 { the write barrier after a store of V (in Val) into the container cell in Cell (rdi-safe registers): an old cell
   not yet remembered that now points into the nursery is remembered }
 procedure Barrier(Cell, Val: Integer);
@@ -2662,7 +2716,8 @@ begin
   if T^.Loaded and (Op in [opArrPush, opArrHole, opArrSpread, opCallV, opNewV, opSuperCallV, opObjSpread,
     opCopyDataProps, opDefProp, opDefPropC, opDefMethod, opDefMethodC, opDefGetter, opDefSetter, opDefGetterC,
     opDefSetterC, opDefFieldC, opSetProtoLit, opSetFnName, opSetHome, opClassSetup, opClassField,
-    opSuperCallUp, opGetPriv, opSetPriv, opDefPrivField, opAddPriv, opPrivIn, opModGet, opMakeModCell]) then
+    opSuperCallUp, opGetPriv, opSetPriv, opDefPrivField, opAddPriv, opPrivIn, opModGet, opModGetC, opModGetUC,
+    opModGetU, opMakeModCell]) then
   begin
     JmpExit(PC);
     JitTaken := False;
@@ -2697,22 +2752,40 @@ begin
     opGetUpv:
       begin
         { Fr^.Closure's upvalue array (Aux2), its cell B, then the register it is open on or its value }
-        MovRM(jAX, jR12, PtrInt(@PFrame(nil)^.Closure));
-        MovRI(jDX, PTR_MASK);
-        AluRR($21, jAX, jDX, True);
-        MovRM(jAX, jAX, PtrInt(@PObj(nil)^.Aux2));
-        AluRR($21, jAX, jDX, True);
-        MovRM(jAX, jAX, PtrInt(@PValueArray(nil)^.Data) + B * 8);
-        AluRR($21, jAX, jDX, True);
-        MovRM(jCX, jAX, PtrInt(@PUpval(nil)^.StackIndex));
-        AluRR($85, jCX, jCX, True);
-        L1 := JccFwd(ccS);
-        MovRFs(jDX, JitFsVStack);
-        MovRMIdx(jAX, jDX, jCX, 0);
-        L2 := JmpFwd;
-        PatchHere(L1);
-        MovRM(jAX, jAX, PtrInt(@PUpval(nil)^.Value));
-        PatchHere(L2);
+        EmitUpvalRead(B);
+        MovMR(jBX, A * 8, jAX);
+      end;
+    opModGetC:
+      begin
+        { an import read through its cache register R[C shr 12]: the cache when it holds a value; else the read of
+          slot C and $FFF of the table R[B], as opModGet's, of a binding that is not immutable (one that is goes to
+          the interpreter, which fills the cache; its TDZ is the interpreter's ReferenceError) }
+        MovRM(jAX, jBX, PtrInt(CU shr 12) * 8);
+        MovRI(jCX, VHole);
+        AluRR($39, jAX, jCX, True);
+        L3 := JccFwd(ccNE);
+        MovRM(jAX, jBX, B * 8);
+        EmitModSlotRead(PtrInt(CU and $FFF), PC, True);
+        PatchHere(L3);
+        MovMR(jBX, A * 8, jAX);
+      end;
+    opModGetUC:
+      begin
+        { opModGetC in a nested function: the cache is upvalue B, the table upvalue C shr 12 }
+        EmitUpvalRead(B);
+        MovRI(jCX, VHole);
+        AluRR($39, jAX, jCX, True);
+        L3 := JccFwd(ccNE);
+        EmitUpvalRead(PtrInt(CU shr 12));
+        EmitModSlotRead(PtrInt(CU and $FFF), PC, True);
+        PatchHere(L3);
+        MovMR(jBX, A * 8, jAX);
+      end;
+    opModGetU:
+      begin
+        { opModGet of the table upvalue B }
+        EmitUpvalRead(B);
+        EmitModSlotRead(PtrInt(CU), PC, False);
         MovMR(jBX, A * 8, jAX);
       end;
     opModGet:
@@ -2721,23 +2794,7 @@ begin
           (Aux1, a value array), its slot C, then the register the cell is open on or its value; no cell yet, or
           the hole (its TDZ), is the interpreter's ReferenceError }
         MovRM(jAX, jBX, B * 8);
-        AluRR($31, jAX, jR13, True);
-        MovRM(jAX, jAX, PtrInt(@PObj(nil)^.Aux1));
-        AluRR($31, jAX, jR13, True);
-        MovRM(jAX, jAX, PtrInt(@PValueArray(nil)^.Data) + PtrInt(CU) * 8);
-        UntagPtr(jAX, PC);
-        MovRI(jR11, VHole);
-        MovRM(jCX, jAX, PtrInt(@PUpval(nil)^.StackIndex));
-        AluRR($85, jCX, jCX, True);
-        L1 := JccFwd(ccS);
-        MovRFs(jDX, JitFsVStack);
-        MovRMIdx(jAX, jDX, jCX, 0);
-        L2 := JmpFwd;
-        PatchHere(L1);
-        MovRM(jAX, jAX, PtrInt(@PUpval(nil)^.Value));
-        PatchHere(L2);
-        AluRR($39, jAX, jR11, True);
-        JccExit(ccE, PC);
+        EmitModSlotRead(PtrInt(CU), PC, False);
         MovMR(jBX, A * 8, jAX);
       end;
     opSetUpv:

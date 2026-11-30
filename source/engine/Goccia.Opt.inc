@@ -381,6 +381,10 @@ begin
     opGetGlobal, opTypeofGlobal, opGetUpv, opNewObj, opLoadHole: begin WFrom := A; WTo := A; end;
     { an import binding (the cell table in B) }
     opModGet: begin R(B); WFrom := A; WTo := A; end;
+    { an import read through its cache register (C shr 12) and the table in B, or through upvalues: the baseline's
+      read leaves the cache to the interpreter, which fills it, so embedded it writes only A }
+    opModGetC: begin R(B); R(Integer(C shr 12)); WFrom := A; WTo := A; end;
+    opModGetUC, opModGetU: begin WFrom := A; WTo := A; end;
     opNewArr: begin for K := C to C + B - 1 do R(K); WFrom := A; WTo := A; end;
     opCall, opNew:
       begin
@@ -4415,7 +4419,7 @@ begin
             if OOpOf(OIns(ON[N].PC)) <> opGetMethod then Inc(Calls);
           end
           { an import binding's read: the baseline's cell read, as onUpvGet's, from and into tagged registers }
-          else if OOpOf(OIns(ON[N].PC)) <> opModGet then Inc(Cost);
+          else if not (OOpOf(OIns(ON[N].PC)) in [opModGet, opModGetC, opModGetUC, opModGetU]) then Inc(Cost);
       end;
     end;
     if (OB[B].Term = otBr) and (OB[B].TermTest in [otbCmpI, otbCmpD, otbTruthyI, otbTruthyD, otbTruthyB]) then Inc(Gain);

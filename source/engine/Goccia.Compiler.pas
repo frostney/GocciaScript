@@ -705,6 +705,7 @@ type
     function ModImportsVisible: Boolean;
     function ModImportSlot(const N: UnicodeString): Integer;
     procedure EmitModGet(Slot: Integer; Dest: Integer);
+    procedure EmitModuleCaches;
     procedure EmitModulePrologue;
     procedure EmitUsingDispose(Cap: Integer; Async: Boolean; ExcReg: Integer);
     procedure CompileUsingList(L: TList<TGocciaASTNode>; Stmts: TObjectList<TGocciaStatement>; Body: Boolean = False);
@@ -1668,6 +1669,12 @@ begin
 end;
 
 { upvalue index of N in F (creating descriptors along the chain), -1 if N is global }
+{ the module function's cache register of import slot Slot (EmitModuleCaches) }
+function ModCacheName(Slot: Integer): UnicodeString;
+begin
+  Result := '%modcache ' + UnicodeString(IntToStr(Slot));
+end;
+
 function TCompiler.ResolveUpval(F: TFuncState; const N: UnicodeString): Integer;
 var I, Reg, PIdx: Integer; T: PFuncTemplate;
 begin
@@ -2256,9 +2263,12 @@ begin
     (LastChildUsesHome); the compiled template's own value replaces this }
   if (IsMethod or ObjMeth) and (ffSuperProp in R^.Flags) then T^.HomeReg := 0;
   for I := 0 to High(R^.Free) do
-    { a module's import: read through the module's cell table (EmitModGet) }
+    { a module's import: read through the module's cell table and the import's cache register (EmitModGet) }
     if (ResolveUpval(FS, R^.Free[I]) < 0) and ModImportsVisible and (ModImportSlot(R^.Free[I]) >= 0) then
+    begin
+      ResolveUpval(FS, ModCacheName(ModImportSlot(R^.Free[I])));
       ResolveUpval(FS, '%modcells');
+    end;
   if ModImportsVisible and not Src.HaveImports and (ModImportNames <> nil) then
   begin
     SetLength(Src.ModImports, ModImportNames.Count);
@@ -2860,6 +2870,8 @@ begin
         FreeTo(Tmp);
         FreeAndNil(EvalEnvNames);
       end;
+      { before the hoisted functions, which capture them }
+      if (Outer = nil) and (Goal = 3) then EmitModuleCaches;
       HoistBlock(Nodes);
       FreeAndNil(EvalSkipLocal);
       if (Outer = nil) and (Goal = 3) then EmitModulePrologue;
@@ -9024,20 +9036,52 @@ begin
 end;
 
 { an import binding: the exporter's cell, read through this module's cell table (the %modcells parameter of the
-  module function, an upvalue in nested functions) }
+  module function, an upvalue in nested functions). Its read goes through the import's cache register (opModGetC,
+  in a nested function the register's upvalue with opModGetUC), which holds the value once the read found an
+  immutable binding initialized (16.2.1.7.3.1 InitializeEnvironment: an export const's binding is
+  CreateImmutableBinding's, and 9.1.1.5.1 GetBindingValue reads an indirect binding through its target, so its
+  value never changes once it is not the hole); any other binding is read from its cell each time }
 procedure TCompiler.EmitModGet(Slot: Integer; Dest: Integer);
-var T: Integer;
+var T, C, U: Integer;
 begin
   { the module function's own %modcells parameter is read in place: no copy into a temporary first }
   if ResolveLocal(FS, '%modcells', T) then
   begin
-    Emit(Ins(opModGet, Dest, T, Slot));
+    if (Slot < MODCACHE_LIMIT) and ResolveLocal(FS, ModCacheName(Slot), C) and (C < MODCACHE_LIMIT) then
+      Emit(Ins(opModGetC, Dest, T, Slot or (C shl 12)))
+    else Emit(Ins(opModGet, Dest, T, Slot));
     Exit;
+  end;
+  if Slot < MODCACHE_LIMIT then
+  begin
+    C := ResolveUpval(FS, ModCacheName(Slot));
+    if (C >= 0) and (C < $10000) then
+    begin
+      U := ResolveUpval(FS, '%modcells');
+      if (U >= 0) and (U < MODCACHE_LIMIT) then
+      begin
+        Emit(Ins(opModGetUC, Dest, C, Slot or (U shl 12)));
+        Exit;
+      end;
+    end;
   end;
   T := AllocReg;
   LoadIdent('%modcells', T);
   Emit(Ins(opModGet, Dest, T, Slot));
   FreeTo(T);
+end;
+
+{ a cache register for each import of the module function, the hole until a read fills it (EmitModGet); declared
+  first, so suspensions keep them (they sit below every temporary) and the hoisted functions capture them }
+procedure TCompiler.EmitModuleCaches;
+var I, R: Integer;
+begin
+  if ModImportNames = nil then Exit;
+  for I := 0 to Min(ModImportNames.Count, MODCACHE_LIMIT) - 1 do
+  begin
+    R := DeclareLocal(ModCacheName(I), False);
+    Emit(Ins(opLoadHole, R, 0, 0));
+  end;
 end;
 
 { 16.2.1.6.4 InitializeEnvironment, the module's own part: after FunctionDeclarationInstantiation of its top level
@@ -9073,9 +9117,11 @@ begin
   begin
     if not ResolveLocal(FS, ModPublish[I], R) then
       raise EEarlySyntaxError.Create('Export ''' + ModPublish[I] + ''' is not defined in module');
-    { the cell reaches other modules and namespaces before the declaration runs: its entry stores the hole }
+    { the cell reaches other modules and namespaces before the declaration runs: its entry stores the hole. An
+      export const's cell is marked immutable, for its importers' caches }
     InTDZ(ModPublish[I]);
-    Emit(Ins(opMakeModCell, R, TR, ModImportNames.Count + I));
+    if BindingIsConst(ModPublish[I]) then Emit(Ins(opMakeModCell, R, TR, (ModImportNames.Count + I) or MODCELL_CONST))
+    else Emit(Ins(opMakeModCell, R, TR, ModImportNames.Count + I));
   end;
 end;
 
