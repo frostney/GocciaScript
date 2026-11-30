@@ -56,3 +56,29 @@ test("throws TypeError when called on non-Map", () => {
   expect(() => get.call({}, "key")).toThrow(TypeError);
   expect(() => get.call(new Set(), "key")).toThrow(TypeError);
 });
+
+test("finds a BigInt key by its value", () => {
+  const map = new Map();
+  map.set(10n, "ten");
+  map.set(2n ** 64n + 1n, "big");
+  map.set(-(2n ** 64n) - 1n, "negative big");
+  map.set(5n - 5n, "zero");
+  expect(map.get(5n * 2n)).toBe("ten");
+  expect(map.get(BigInt("18446744073709551617"))).toBe("big");
+  expect(map.get(-(2n ** 64n + 1n))).toBe("negative big");
+  expect(map.get(0n)).toBe("zero");
+  expect(map.get(2n ** 64n - 1n)).toBe(undefined);
+  expect(map.get(1n)).toBe(undefined);
+  expect(map.get(10)).toBe(undefined);
+});
+
+test("keeps thousands of BigInt keys apart", () => {
+  const map = new Map();
+  for (const i of Array.from({ length: 5000 }, (_, i) => i)) map.set(BigInt(i) << 64n, i);
+  expect(map.size).toBe(5000);
+  expect(map.get(4999n << 64n)).toBe(4999);
+  expect(map.get(4999n)).toBe(undefined);
+  expect(map.delete(2500n << 64n)).toBe(true);
+  expect(map.has(2500n << 64n)).toBe(false);
+  expect(map.get(2501n << 64n)).toBe(2501);
+});
