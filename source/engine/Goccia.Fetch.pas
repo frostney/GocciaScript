@@ -681,16 +681,31 @@ begin
   end;
 end;
 
-{ fetchCheck(url): the URL normalized as fetchStart sends it, its non-ASCII host in its UTS #46 ToASCII form, then
-  parsed and its host judged by the net capability, before any lookup, so a refused request has no observable side
-  effect }
+{ AURL's scheme and authority, with '/' for its path: all a host check reads. The authority ends where the URL
+  Standard's parser ends it for a special scheme, at '/', '\', '?' or '#' }
+function URLOriginPart(const AURL: string): string;
+var I: Integer;
+begin
+  Result := AURL;
+  I := Pos('://', AURL);
+  if I = 0 then Exit;
+  Inc(I, 3);
+  while (I <= Length(AURL)) and not CharInSet(AURL[I], ['/', '\', '?', '#']) do Inc(I);
+  Result := Copy(AURL, 1, I - 1) + '/';
+end;
+
+{ fetchCheck(url): the URL parsed as the client parses it, then the host and port of its scheme and authority,
+  normalized as fetchStart normalizes them (a non-ASCII host in its UTS #46 ToASCII form), judged by the net
+  capability before any lookup, so a refused request has no observable side effect. Only the authority is normalized
+  here: fetchStart normalizes the whole URL, path and query included, once (#2466) }
 function Fetch_Check(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var URL, Host: string; Parsed: THTTPParsedURL; S: TValue;
 begin
   if not ToStringV(ArgOf(Args, Argc, 1), S) then Exit(False);
   URL := StrToUnicode(StrOf(S));
   try
-    Parsed := ParseHTTPURL(NormalizeHTTPRequestURL(URL), False);
+    ParseHTTPURL(URL, False);
+    Parsed := ParseHTTPURL(NormalizeHTTPRequestURL(URLOriginPart(URL)), False);
   except
     { a host's IDNA polls the run's limits (CheckNativeWork); a refusal leaves the engine's error pending }
     on ENativeWorkStopped do Exit(False);

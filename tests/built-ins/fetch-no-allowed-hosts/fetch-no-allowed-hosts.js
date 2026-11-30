@@ -57,6 +57,23 @@ describe("fetch without allowed hosts", () => {
     }
   });
 
+  test("the host judged is the one the URL parser reads: a backslash ends the authority, the path does not count", async () => {
+    for (const [url, scope] of [
+      ["http://ex\u00e4mple.test\\path", "xn--exmple-cua.test"],
+      [`http://EXAMPLE.test/${"\u20ac".repeat(2000)}?q#f`, "example.test"],
+      ["http://ex%41mple.test:8080/a", "example.test:8080"],
+    ]) {
+      let caught;
+      try {
+        await fetch(url);
+      } catch (e) {
+        caught = e;
+      }
+      expect(caught instanceof PermissionDenied).toBe(true);
+      expect(caught.scope).toBe(scope);
+    }
+  });
+
   test("PermissionDenied is an Error and never names the request path", async () => {
     let caught;
     try {
