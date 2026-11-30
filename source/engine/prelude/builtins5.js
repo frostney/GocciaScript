@@ -120,7 +120,7 @@
     // index: each key's place in keys and groups. A Map compares keys by SameValueZero, which here is the spec's
     // SameValue: Object.groupBy's keys are property keys, and Map.groupBy turns -0 into +0 first (NaN finds NaN in
     // both). A search of keys for every value made a call over n values with g groups O(n * g); through the Map it
-    // is linear, except for Map.groupBy's BigInt keys, which the Map still keeps in one hash bucket.
+    // is linear.
     var keys = newList(), groups = newList(), index = new MapCtor();
     var m = getMethod(items, SymIterator);
     if (m === undefined) throw new TypeErr("groupBy: items is not iterable");
