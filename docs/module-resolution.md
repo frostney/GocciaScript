@@ -256,9 +256,9 @@ short-circuits both fields.
 ## CommonJS is refused, not parsed
 
 An imported `.cjs` file is CommonJS whatever it holds, as in Node.js, and no
-import loads one. A relative, absolute or aliased specifier, an import-map
-entry, a provider package's own import, a static `import` and a dynamic
-`import()` alike end in a resolution failure before the file is read:
+import loads one as module code. A relative, absolute or aliased specifier, an
+import-map entry, a provider package's own import, a static `import` and a
+dynamic `import()` alike end in a resolution failure before the file is read:
 
 ```text
 Module "./legacy.cjs" is a CommonJS file; GocciaScript loads only ES modules
@@ -266,8 +266,11 @@ Module "./legacy.cjs" is a CommonJS file; GocciaScript loads only ES modules
 
 That includes a `.cjs` file with no CommonJS in it: a file of ES module syntax,
 or a plain script imported only for its side effects (`import "./setup.cjs"`).
-Such a file loads once it is renamed to `.js` or `.mjs`, as module code. A
-`.cjs` file named as the entry is not imported: it runs as a Script
+Such a file loads once it is renamed to `.js` or `.mjs`, as module code. The
+real path decides, so a `.js` symlink to a `.cjs` file is refused too. An
+import with a type (`with { type: "text" }`, `"bytes"`) still reads a `.cjs`
+file, since it runs nothing. A `.cjs` file named as the entry is not imported:
+it runs as a Script
 ([Entry source type](language.md#modules)). The rule is
 [ADR 0223](adr/0223-an-imported-cjs-file-is-refused-as-commonjs.md), which
 amends ADR 0212.

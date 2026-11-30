@@ -389,7 +389,7 @@ implementation
 uses
   Math, TimingUtils, BigInteger, Goccia.Temporal.TimeZone, Goccia.Engine, Goccia.Eval,
   Goccia.Promise, Goccia.Builtins, Goccia.BigIntV, Goccia.ObjModel, Goccia.FFI, Goccia.Fetch, Goccia.Compiler, Goccia.Sandbox, Goccia.Profile, Goccia.Profiler.Compile, Goccia.Weak,
-  Goccia.HeapSnapshot, Goccia.Bytecode.Profile, Goccia.EngineFault{$IFDEF GOCCIA_FAULT_INJECTION}, Goccia.FaultInjection{$ENDIF};
+  Goccia.HeapSnapshot, Goccia.Bytecode.Profile, Goccia.EngineFault, Goccia.FileExtensions{$IFDEF GOCCIA_FAULT_INJECTION}, Goccia.FaultInjection{$ENDIF};
 
 var
   { the Math.random seeds InstallHost made in this process (FreshRandomSeed's count), shared by every engine thread }
@@ -407,8 +407,8 @@ threadvar
 function EntryGoal(Kind: TGocciaSourceKind; const FileName: string): Integer;
 var Ext: string;
 begin
+  if IsCommonJSFileName(FileName) then Exit(3);
   Ext := LowerCase(ExtractFileExt(FileName));
-  if Ext = '.cjs' then Exit(3);
   case Kind of
     gskScript: Result := 1;
     gskModule: Result := 2;

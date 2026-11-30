@@ -167,13 +167,9 @@ type
       AResolvedCandidatePath: string);
   end;
 
-{ Whether APath names a .cjs file, which is CommonJS whatever it holds. }
-function IsCommonJSFileName(const APath: string): Boolean;
-
-{ Raises EModuleIsCommonJS when AModulePath resolved to a .cjs file. An import
-  never loads one: a package's is refused by the node_modules resolver with
-  its package name, any other here (ADR 0223). }
-procedure RefuseCommonJSFile(const AModulePath, AResolvedPath: string);
+{ The refusal of an import that resolved to a .cjs file outside a package,
+  naming AModulePath as the import wrote it (ADR 0223). }
+function CommonJSFileMessage(const AModulePath: string): string;
 
 implementation
 
@@ -295,19 +291,13 @@ end;
 constructor EModuleIsCommonJS.CreateCommonJSFile(const AModulePath,
   AResolvedCandidatePath: string);
 begin
-  inherited CreateWithCandidate(Format(COMMONJS_FILE_MESSAGE_FORMAT,
-    [AModulePath]), AResolvedCandidatePath);
+  inherited CreateWithCandidate(CommonJSFileMessage(AModulePath),
+    AResolvedCandidatePath);
 end;
 
-function IsCommonJSFileName(const APath: string): Boolean;
+function CommonJSFileMessage(const AModulePath: string): string;
 begin
-  Result := LowerCase(ExtractFileExt(APath)) = EXT_CJS;
-end;
-
-procedure RefuseCommonJSFile(const AModulePath, AResolvedPath: string);
-begin
-  if IsCommonJSFileName(AResolvedPath) then
-    raise EModuleIsCommonJS.CreateCommonJSFile(AModulePath, AResolvedPath);
+  Result := Format(COMMONJS_FILE_MESSAGE_FORMAT, [AModulePath]);
 end;
 
 constructor TModuleResolver.Create(const ABaseDirectory: string);

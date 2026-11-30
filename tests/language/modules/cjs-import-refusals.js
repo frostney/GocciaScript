@@ -1,7 +1,8 @@
-// .cjs names CommonJS, which GocciaScript does not load. A package's .cjs file
-// is refused by the node_modules resolver with its package name; any other
-// imported .cjs file is refused with its specifier. Either way the failure is a
-// catchable resolution error, never a SyntaxError and never a run of the file.
+// .cjs names CommonJS, which GocciaScript does not load as module code. A
+// package's .cjs file is refused by the node_modules resolver with its package
+// name; any other imported .cjs file is refused with its specifier. Either way
+// the failure is a catchable resolution error, never a SyntaxError and never a
+// run of the file. A text or bytes import runs nothing and still loads it.
 const messageOf = async (specifier) => {
   try {
     await import(specifier);
@@ -30,6 +31,14 @@ describe("an imported .cjs file", () => {
     const absolute = new URL("./helpers/side-effect.cjs", import.meta.url).pathname;
     const message = await messageOf(absolute);
     expect(message.endsWith("is a CommonJS file; GocciaScript loads only ES modules")).toBe(true);
+    expect(globalThis.__cjsSideEffectLoaded).toBe(undefined);
+  });
+
+  test("still loads as text or bytes, which runs nothing", async () => {
+    const text = await import("./helpers/side-effect.cjs", { with: { type: "text" } });
+    expect(text.default.includes("__cjsSideEffectLoaded")).toBe(true);
+    const bytes = await import("./helpers/side-effect.cjs", { with: { type: "bytes" } });
+    expect(bytes.default.byteLength).toBe(text.default.length);
     expect(globalThis.__cjsSideEffectLoaded).toBe(undefined);
   });
 

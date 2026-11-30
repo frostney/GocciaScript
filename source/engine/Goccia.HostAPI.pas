@@ -2138,9 +2138,15 @@ begin
         Exit(-2);
       end;
     end;
-    { an imported .cjs file is CommonJS, which no import loads, wherever it resolved from (ADR 0223); an entry, which
-      has no referrer, is a Script (ADR 0212) }
-    if not VirtualKey and (Referrer <> '') then RefuseCommonJSFile(UTF8Encode(Spec), UTF8Encode(Resolved));
+    { a .cjs file is CommonJS, which no import loads as module code, wherever it resolved from (ADR 0223): judged by
+      the file it is, through a symlink too. A typed import (bytes, text, data) runs nothing; an entry, which has no
+      referrer, is a Script (ADR 0212) }
+    if not VirtualKey and (Referrer <> '') and not ResolvingTypedImport then
+    begin
+      if RealPath <> '' then Canonical := UTF8Encode(RealPath) else Canonical := UTF8Encode(Resolved);
+      if IsCommonJSFileName(Canonical) then
+        raise EModuleIsCommonJS.CreateCommonJSFile(UTF8Encode(Spec), UTF8Encode(Resolved));
+    end;
     { the first specifier a module is imported by names it in its load errors (specifierOf) }
     if ImportSpecifiers = nil then ImportSpecifiers := TStringList.Create;
     if ImportSpecifiers.IndexOfName(UTF8Encode(Resolved)) < 0 then

@@ -1854,6 +1854,26 @@ console.log("An imported .cjs file is refused as CommonJS (Runner, TestRunner, b
     expectRefused("LoaderBare: an entry importing a .cjs file", run(BARE, ["relative.mjs"]), refusal("./lib.cjs"));
     expectRefused("sandbox: a relative import", run(RUNNER, ["--copy", `${tmp}=/`, "--entry=/relative.mjs"]),
       refusal("./lib.cjs"));
+
+    // The file decides, not its name: a .js symlink to a .cjs file is refused and a .cjs symlink to an ES module
+    // loads, as Node.js judges the real path. Some filesystems refuse symlinks; skip rather than false-fail there.
+    let linked = false;
+    try {
+      writeFileSync(join(tmp, "real.mjs"), "export const v = 2;\n");
+      symlinkSync(join(tmp, "lib.cjs"), join(tmp, "shim.js"));
+      symlinkSync(join(tmp, "real.mjs"), join(tmp, "alias.cjs"));
+      linked = true;
+    } catch {
+      // symlinks unavailable here
+    }
+    if (linked) {
+      writeFileSync(join(tmp, "shim.mjs"), 'import { v } from "./shim.js";\nconsole.log(v);\n');
+      writeFileSync(join(tmp, "via-alias.mjs"), 'import { v } from "./alias.cjs";\nconsole.log("alias", v);\n');
+      expectRefused("a .js symlink to a .cjs file", run(RUNNER, ["shim.mjs"]), refusal("./shim.js"));
+      const viaAlias = run(RUNNER, ["via-alias.mjs"]);
+      if (viaAlias.exitCode !== 0 || !containsLine(viaAlias.stdout, "alias 2"))
+        throw new Error(`a .cjs symlink to an ES module should load, got exit ${viaAlias.exitCode}: ${viaAlias.output}`);
+    }
   } finally {
     clean(tmp);
   }
