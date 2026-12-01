@@ -214,7 +214,8 @@ uses
   Goccia.DiagnosticPaths, Goccia.Spec.Data, Goccia.Version, Goccia.Platform, Goccia.URL.Parser, Goccia.SourcePipeline, Goccia.Vitest.MockHoist,
   Goccia.AST.Report, Goccia.FileExtensions, TextSemantics, TextEncoding, Goccia.HostSemver, Goccia.DataTree,
   Goccia.YAML, Goccia.TOML, Goccia.URI, Goccia.NativeLimits, Goccia.Modules.Virtual, Goccia.Packages.Address, Goccia.Error.Suggestions,
-  Goccia.Fetch, Goccia.Sandbox, TimingUtils, Goccia.ThreadCleanupRegistry, ConsoleStreams, Goccia.EngineFault;
+  Goccia.Fetch, Goccia.Sandbox, TimingUtils, Goccia.ThreadCleanupRegistry, ConsoleStreams, Goccia.EngineFault,
+  Generated.EncodingData;
 
 { FPC 3.3.1 writes a call of a procedural threadvar as a direct call of the variable in its GNU assembler output
   (`call U_$...`, for the AFL build, -Aas): called through a local copy, it is called through a register }
@@ -943,6 +944,164 @@ begin
   PushAt(At - 1, RootAt(At));
   Res := RootAt(At - 1);
   PopRoots(3);
+  Result := True;
+end;
+
+{ encodingFor(label): the encoding a TextDecoder label names (WHATWG Encoding's "get an encoding": the label without
+  ASCII whitespace at its ends, ASCII lowercased, looked up among the labels of Generated.EncodingData's encodings),
+  as its index there, or -1. Every label is printable ASCII, so a label with any other code unit inside names none;
+  lowercasing only ASCII keeps, say, the Kelvin sign from matching a "k" as a full lowercasing would. }
+function Host_EncodingFor(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+const LONGEST_LABEL = 32;
+var S: PStr; P: PWideChar; A, B, I, Lo, Hi, Mid, C: Integer; W: Word; Key: string;
+
+  function IsASCIIWhitespace(U: Word): Boolean; inline;
+  begin
+    Result := (U = 9) or (U = 10) or (U = 12) or (U = 13) or (U = 32);
+  end;
+
+begin
+  if (Argc < 1) or not IsString(Args[1]) then Exit(ThrowTypeError('encodingFor: the argument is not a string'));
+  Res := MkNumber(-1);
+  Result := True;
+  S := StrOf(Args[1]);
+  P := StrChars(S);
+  A := 0;
+  B := S^.Len;
+  while (A < B) and IsASCIIWhitespace(Word(P[A])) do Inc(A);
+  while (B > A) and IsASCIIWhitespace(Word(P[B - 1])) do Dec(B);
+  if (B = A) or (B - A > LONGEST_LABEL) then Exit;
+  SetLength(Key, B - A);
+  for I := A to B - 1 do
+  begin
+    W := Word(P[I]);
+    if (W < $21) or (W > $7E) then Exit;
+    if (W >= Ord('A')) and (W <= Ord('Z')) then Inc(W, 32);
+    Key[I - A + 1] := Chr(W);
+  end;
+  Lo := 0;
+  Hi := ENCODING_LABEL_COUNT - 1;
+  while Lo <= Hi do
+  begin
+    Mid := (Lo + Hi) div 2;
+    C := CompareStr(ENCODING_LABELS[Mid], Key);
+    if C = 0 then
+    begin
+      Res := MkNumber(ENCODING_LABEL_TARGETS[Mid]);
+      Exit;
+    end;
+    if C < 0 then Lo := Mid + 1 else Hi := Mid - 1;
+  end;
+end;
+
+{ an encoding encodingFor answered, from a call's argument: False when V is not one at or above First }
+function EncodingArg(V: TValue; First: Integer; out Enc: Integer): Boolean;
+var E: Double;
+begin
+  Result := False;
+  if not IsNumber(V) then Exit;
+  E := NumOf(V);
+  if (E < First) or (E >= ENCODING_COUNT) or (Frac(E) <> 0) then Exit;
+  Enc := Trunc(E);
+  Result := True;
+end;
+
+{ encodingName(encoding): the name, ASCII lowercased, of an encoding encodingFor answered }
+function Host_EncodingName(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+var Enc: Integer;
+begin
+  if (Argc < 1) or not EncodingArg(Args[1], ENCODING_UTF8, Enc) then
+    Exit(ThrowTypeError('encodingName: the argument is not an encoding'));
+  Res := StrFromUnicode(UnicodeString(ENCODING_NAMES[Enc]));
+  Result := True;
+end;
+
+{ singleByteDecode(encoding, bytes, fatal): bytes decoded with a single-byte encoding encodingFor answered (WHATWG
+  Encoding's single-byte decoder: a byte below $80 is itself, any other the code point its encoding's index gives, or
+  U+FFFD where the index has none); null when fatal and a byte has none. A first pass charges the bytes to an
+  instruction limit, one unit each, a chunk at a time before it reads them, and a fatal decode looks there for a byte
+  with no code point, so nothing is allocated for a decode that fails. The text is one code unit a byte: one
+  allocation at the input's length, charged before it is made, written by a second pass that only checks the limits.
+  A SharedArrayBuffer's bytes are decoded from a copy, as utf8Decode decodes them. The view and the string are found
+  again after each poll. }
+function Host_SingleByteDecode(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+var O: PObj; Enc: Integer; N, I, Done, Len: SizeInt; Fatal, Shared: Boolean; S: PStr; Snap, Data: PByte;
+  D: PWideChar; B: Byte; CP: Word;
+
+  function Fail: Boolean;
+  begin
+    if Snap <> nil then FreeMem(Snap);
+    Result := False;
+  end;
+
+begin
+  if (Argc < 3) or not EncodingArg(Args[1], ENCODING_UTF8 + 1, Enc) or not IsByteArray(Args[2]) then
+    Exit(ThrowTypeError('singleByteDecode: the arguments are not a single-byte encoding, a byte array and a flag'));
+  Fatal := Args[3] = VTrue;
+  O := ObjOf(Args[2]);
+  if TAOutOfBounds(O) then N := 0 else N := TALength(O);
+  if N > MAX_STRING_LENGTH then Exit(ThrowError('RangeError', 'Invalid string length'));
+  Shared := (N > 0) and IsSharedBuffer(O^.Aux1);
+  Snap := nil;
+  if Shared then
+  begin
+    { the copy charges its bytes as it is made, which is this decode's charge }
+    if not ReserveHeap(N) then Exit(False);
+    Snap := GetMem(N);
+    if not SnapshotSharedBytes(Args, Snap, N) then Exit(Fail);
+  end;
+  Done := 0;
+  while Done < N do
+  begin
+    Len := N - Done;
+    if Len > UTF8_DECODE_CHUNK then Len := UTF8_DECODE_CHUNK;
+    if not Shared and not PollInstructionUnits(QWord(Len)) then Exit(Fail);
+    if Fatal then
+    begin
+      if Shared then Data := Snap else Data := TAData(ObjOf(Args[2]));
+      for I := Done to Done + Len - 1 do
+        if (Data[I] >= $80) and (SINGLE_BYTE_INDEXES[Enc, Data[I] - $80] = 0) then
+        begin
+          Fail;
+          Res := VNull;
+          Exit(True);
+        end;
+    end;
+    Inc(Done, Len);
+  end;
+  if not ReserveHeap(StringBytes(N)) then Exit(Fail);
+  S := NewString(N);
+  PushRoot(MkPtr(S));
+  Done := 0;
+  while Done < N do
+  begin
+    Len := N - Done;
+    if Len > UTF8_DECODE_CHUNK then Len := UTF8_DECODE_CHUNK;
+    if (Done > 0) and not PollInstructionUnits(0) then
+    begin
+      PopRoots(1);
+      Exit(Fail);
+    end;
+    { the allocation, or a poll, may have moved the view's cell or the string: both are found again (a copy stays
+      where it is) }
+    if Shared then Data := Snap else Data := TAData(ObjOf(Args[2]));
+    D := StrChars(StrOf(RootAt(TempTop - 1)));
+    for I := Done to Done + Len - 1 do
+    begin
+      B := Data[I];
+      if B < $80 then CP := B
+      else
+      begin
+        CP := SINGLE_BYTE_INDEXES[Enc, B - $80];
+        if CP = 0 then CP := $FFFD;
+      end;
+      D[I] := WideChar(CP);
+    end;
+    Inc(Done, Len);
+  end;
+  if Snap <> nil then FreeMem(Snap);
+  Res := RootAt(TempTop - 1);
+  PopRoots(1);
   Result := True;
 end;
 
@@ -2708,6 +2867,9 @@ begin
   DefineNative(RootAt(TempTop - 1), 'utf8Length', Host_Utf8Length, 1);
   DefineNative(RootAt(TempTop - 1), 'utf8Write', Host_Utf8Write, 3);
   DefineNative(RootAt(TempTop - 1), 'utf8Decode', Host_Utf8Decode, 4);
+  DefineNative(RootAt(TempTop - 1), 'encodingFor', Host_EncodingFor, 1);
+  DefineNative(RootAt(TempTop - 1), 'encodingName', Host_EncodingName, 1);
+  DefineNative(RootAt(TempTop - 1), 'singleByteDecode', Host_SingleByteDecode, 3);
   DefineNative(RootAt(TempTop - 1), 'isBytecode', Host_IsBytecode, 1);
   DefineNative(RootAt(TempTop - 1), 'hrNow', Host_HrNow, 0);
   DefineNative(RootAt(TempTop - 1), 'writeLine', Host_WriteLine, 1);

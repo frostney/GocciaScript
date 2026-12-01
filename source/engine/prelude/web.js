@@ -16,8 +16,6 @@
   const ToObject = Object, isView = ArrayBuffer.isView, SetCtor = Set, ArrayCtor = Array;
   const uncurryThis = Function.prototype.bind.bind(Function.prototype.call);
   const StringPrototypeCharCodeAt = uncurryThis(String.prototype.charCodeAt), StringPrototypeSlice = uncurryThis(String.prototype.slice);
-  const StringPrototypeToLowerCase = uncurryThis(String.prototype.toLowerCase);
-  const ArrayPrototypeIncludes = uncurryThis(Array.prototype.includes);
   const RegExpPrototypeExec = uncurryThis(RegExp.prototype.exec);
   const ObjectPrototypeHasOwnProperty = uncurryThis(Object.prototype.hasOwnProperty);
   const ObjectPrototypeToString = uncurryThis(Object.prototype.toString);
@@ -356,7 +354,7 @@
     return clone(value);
   }
 
-  // ---------------- TextEncoder / TextDecoder (WHATWG Encoding, UTF-8) ----------------
+  // ---------------- TextEncoder / TextDecoder (WHATWG Encoding: UTF-8, and the single-byte encodings to decode) ----------------
   const sabGrowable = getter(SharedArrayBuffer.prototype, 'growable');
   // Web IDL without [AllowResizable]: a resizable ArrayBuffer or a growable SharedArrayBuffer is refused, whatever
   // has happened to it since
@@ -365,7 +363,6 @@
     if (isSAB(b)) return apply(sabGrowable, b, []);
     return false;
   }
-  const UTF8_LABELS = ['unicode-1-1-utf-8', 'unicode11utf8', 'unicode20utf8', 'utf-8', 'utf8', 'x-unicode20utf8'];
   class TextEncoder {
     #brand = true;
     constructor() {}
@@ -393,24 +390,33 @@
   defineProperty(TextEncoder.prototype, Symbol.toStringTag, { __proto__: null, value: 'TextEncoder', configurable: true });
 
   const EMPTY_BYTES = new Uint8Array(0);
+  // the encodings the host's encodingFor answers: UTF-8 is 0, every other one a single-byte encoding
+  const UTF8 = 0;
   class TextDecoder {
+    #encoding;
+    #name;
     #fatal;
     #ignoreBOM;
     #pending = EMPTY_BYTES;   // the bytes of an incomplete sequence a streaming decode kept
     #bomSeen = false;
     constructor(label = 'utf-8', options = undefined) {
-      const l = StringPrototypeToLowerCase(strip(String(label), false));
-      if (!ArrayPrototypeIncludes(UTF8_LABELS, l)) throw new RangeError(`The encoding label provided ('${String(label)}') is invalid.`);
+      // the host strips ASCII whitespace from the label's ends and lowercases ASCII only, as "get an encoding" does;
+      // a label it does not know, the replacement encoding's among them, is refused
+      const l = String(label);
+      const encoding = n.encodingFor(l);
+      if (encoding < 0) throw new RangeError(`The encoding label provided ('${l}') is invalid.`);
       if (options !== undefined && options !== null && typeof options !== 'object' && typeof options !== 'function')
         throw new TypeError("Failed to construct 'TextDecoder': The provided value is not of type 'TextDecoderOptions'.");
       const o = options === undefined || options === null ? { __proto__: null } : options;
       this.#fatal = !!o.fatal;
       this.#ignoreBOM = !!o.ignoreBOM;
+      this.#encoding = encoding;
+      this.#name = n.encodingName(encoding);
     }
     static #check(d, what) {
       if (d === null || typeof d !== 'object' || !(#fatal in d)) throw new TypeError(`TextDecoder.prototype.${what}: Illegal invocation`);
     }
-    get encoding() { TextDecoder.#check(this, 'encoding'); return 'utf-8'; }
+    get encoding() { TextDecoder.#check(this, 'encoding'); return this.#name; }
     get fatal() { TextDecoder.#check(this, 'fatal'); return this.#fatal; }
     get ignoreBOM() { TextDecoder.#check(this, 'ignoreBOM'); return this.#ignoreBOM; }
     decode(input = undefined, options = undefined) {
@@ -430,6 +436,13 @@
       }
       else throw new TypeError("Failed to execute 'decode' on 'TextDecoder': The provided value is not of type '(ArrayBuffer or ArrayBufferView)'.");
       const stream = options !== undefined && options !== null && !!options.stream;
+      // a single-byte decoder keeps nothing between calls and has no BOM to sniff (Encoding's decode() sniffs only
+      // UTF-8's and UTF-16's): each byte is one code point, or U+FFFD, or a fatal decoder's error (null)
+      if (this.#encoding !== UTF8) {
+        const text = n.singleByteDecode(this.#encoding, bytes, this.#fatal);
+        if (text === null) throw new TypeError("Failed to execute 'decode' on 'TextDecoder': The encoded data was not valid.");
+        return text;
+      }
       // the host decodes the bytes an earlier streaming call kept, then these, after Web IDL has converted the options
       // (a stream getter can write the bytes first): [text, the bytes of an incomplete sequence the stream ends in], or
       // null for a fatal decoder's error. It decodes a copy of a SharedArrayBuffer's bytes (Encoding's decode(), step

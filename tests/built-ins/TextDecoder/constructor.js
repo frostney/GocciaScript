@@ -49,8 +49,44 @@ describe("TextDecoder constructor", () => {
     expect(dec.ignoreBOM).toBe(true);
   });
 
-  test("throws RangeError for unknown encoding label", () => {
-    expect(() => new TextDecoder("latin1")).toThrow(RangeError);
+  test("accepts 'latin1', a label of windows-1252", () => {
+    expect(new TextDecoder("latin1").encoding).toBe("windows-1252");
+  });
+
+  test("strips ASCII whitespace from the label's ends", () => {
+    expect(new TextDecoder(" \t\n\f\rlatin1 \t\n\f\r").encoding).toBe("windows-1252");
+    expect(new TextDecoder("\n utf-8\t").encoding).toBe("utf-8");
+  });
+
+  test("lowercases only ASCII letters in the label", () => {
+    expect(new TextDecoder("LaTiN1").encoding).toBe("windows-1252");
+    expect(new TextDecoder("KOI8-R").encoding).toBe("koi8-r");
+    // the Kelvin sign lowercases to "k", which an ASCII lowercasing does not do
+    expect(() => new TextDecoder("\u212Aoi8-r")).toThrow(RangeError);
+  });
+
+  test("throws RangeError for whitespace other than ASCII's around a label", () => {
+    expect(() => new TextDecoder("\u00A0latin1")).toThrow(RangeError);
+    expect(() => new TextDecoder("latin1\v")).toThrow(RangeError);
+  });
+
+  test("throws RangeError for whitespace inside a label", () => {
+    expect(() => new TextDecoder("latin 1")).toThrow(RangeError);
+  });
+
+  test("throws RangeError for the replacement encoding's labels", () => {
+    for (const label of ["replacement", "csiso2022kr", "hz-gb-2312", "iso-2022-cn", "iso-2022-cn-ext", "iso-2022-kr"]) {
+      expect(() => new TextDecoder(label)).toThrow(RangeError);
+    }
+  });
+
+  test("throws RangeError for an empty label", () => {
+    expect(() => new TextDecoder("")).toThrow(RangeError);
+    expect(() => new TextDecoder(" ")).toThrow(RangeError);
+  });
+
+  test("converts the label to a string", () => {
+    expect(new TextDecoder({ toString: () => "latin1" }).encoding).toBe("windows-1252");
   });
 
   test("throws RangeError for completely invalid label", () => {
