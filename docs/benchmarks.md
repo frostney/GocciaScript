@@ -291,13 +291,13 @@ The non-zero exit code ensures CI pipelines fail when benchmarks crash or produc
 | `benchmarks/base64.js` | `btoa`, `atob`, and round-trips |
 | `benchmarks/property-access.js` | Cross-instance field reads and method dispatch (shape-sensitive patterns) |
 | `benchmarks/for-in/for-in.js` | for...in enumeration and prototype-chain key dedup; its directory's `goccia.json` enables `compat-for-in-loop` |
+| `benchmarks/ast/ast.js` | `goccia:ast` `parse` of a TypeScript module and a TSX component, with and without tokens; its directory's `goccia.json` enables `experimental-ast` |
 | `benchmarks/jsx.jsx` | JSX element creation, children, components, fragments, spread and shorthand props, and complex trees |
 | `benchmarks/modules.js` | Script and JSON module imports from `benchmarks/helpers/` |
 
 ## Sample Output
 
-Console format (default). This excerpt is from a run of a
-scratch file with three benchmarks, using the default calibration and rounds:
+Console format (default). This excerpt is from a run of a scratch file with three benchmarks, using the default calibration and rounds:
 
 ```text
 Running 1 files
