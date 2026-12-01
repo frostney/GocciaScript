@@ -20,12 +20,14 @@
 # followed always by archive.ubuntu.com and security.ubuntu.com. Elsewhere it is ports.ubuntu.com, then the archive, which
 # carries arm64 from Ubuntu 26.04 on.
 #
-# When the download fails on every mirror, as in an Ubuntu-side outage, the
-# refresh and install run again after a wait that grows (30, 60, then 120 s),
-# until an attempt would start more than 8 minutes after the first; an attempt
-# that has started runs to its end. Only a failure in which every apt error is
-# a failed download is retried; any other error, such as an unknown package or
-# a bad signature, fails at once.
+# When the download fails on every mirror, the refresh and install run again
+# after 30 s, then every 60 s, until an attempt would start more than 12
+# minutes after the first; an attempt that has started runs to its end. On AWS
+# runners the EC2 mirror and the archive have refused the download for 20
+# minutes and more while some attempts still got through, and one failed
+# attempt takes about 3 minutes, so the bound allows several. Only a failure in
+# which every apt error is a failed download is retried; any other error, such
+# as an unknown package or a bad signature, fails at once.
 set -euo pipefail
 
 package="libjavascriptcoregtk-bin"
@@ -108,8 +110,8 @@ download_failed() {
     ! grep -v -E '^E: (Failed to fetch |Unable to fetch some archives|Some index files failed to download)' <<<"$errors" >/dev/null
 }
 
-deadline=$((started + 480))
-waits=(30 60 120)
+deadline=$((started + 720))
+waits=(30)
 attempt=1
 # The index is refreshed first, so that the parallel JetStream shards, whose
 # reports the merge requires to name one JSC version, install the archive's
@@ -119,7 +121,7 @@ until run_apt update && run_apt install -y --no-install-recommends "$package"; d
     echo "install-jsc.sh: attempt $attempt failed with an error other than a failed download; not retrying" >&2
     exit 1
   fi
-  wait_seconds="${waits[$((attempt - 1))]:-120}"
+  wait_seconds="${waits[$((attempt - 1))]:-60}"
   if [ $(($(date +%s) + wait_seconds)) -gt "$deadline" ]; then
     echo "install-jsc.sh: attempt $attempt could not download from any mirror; giving up after $(($(date +%s) - started)) s" >&2
     exit 1
