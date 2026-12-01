@@ -1799,7 +1799,8 @@ console.log("A .cjs entry is always a Script (Runner, TestRunner, BenchmarkRunne
 // .cjs names CommonJS whatever the file holds, and GocciaScript loads no
 // CommonJS. An import of one fails to resolve, with the specifier in the
 // message, in every host and through every specifier kind; the file never runs.
-console.log("An imported .cjs file is refused as CommonJS (Runner, TestRunner, bytecode, LoaderBare, sandbox)...");
+// An import with a text or bytes type reads it without running it (ADR 0223).
+console.log("An imported .cjs file is refused as CommonJS, and loads as text or bytes (Runner, TestRunner, bytecode, LoaderBare, sandbox)...");
 {
   const tmp = mkdtemp("goccia-cjs-import-");
   try {
