@@ -183,8 +183,8 @@ describe("Number.prototype.toString radix at the ends of the Number range", () =
   test("integers near Number.MAX_VALUE return every integer digit in radix 7 and 36", () => {
     // Only the digit count: in a radix that is not a power of two the engine's digits for these values do not yet
     // read back to the number (V8 prints the same digits)
-    expect((-1.5e300).toString(7)).toEqual(expect.stringMatching(/^-[0-6]{356}$/));
-    expect((1.7976931348623157e308).toString(36)).toEqual(expect.stringMatching(/^[0-9a-z]{199}$/));
+    expect((-1.5e300).toString(7)).toEqual(expect.stringMatching(/^-[1-6][0-6]{355}$/));
+    expect((1.7976931348623157e308).toString(36)).toEqual(expect.stringMatching(/^[1-9a-z][0-9a-z]{198}$/));
   });
 
   test("integers just past 2^53 keep every exact digit", () => {
