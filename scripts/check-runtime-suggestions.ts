@@ -9,16 +9,24 @@
  * a row's suggestion for a runtime error whose message the template matches
  * (`%s`, `%d` and `%x` match any text). The check fails when:
  *
- * - a row names a constant the catalogue does not have;
+ * - the table has no rows, or a row names a constant the catalogue does not
+ *   have;
  * - a template or suggestion has non-ASCII text, or a template has fewer than
  *   8 characters besides its placeholders, too little to tell it apart;
  * - two rows have the same template text;
  * - nothing throws a template: no Pascal source under source/engine or
  *   source/units (the catalogues and Pascal tests aside) names its constant,
  *   and no one such source or prelude script holds each run of its text
- *   between placeholders inside a string literal (`'...'`, `"..."` or a
+ *   between placeholders in its string literals (`'...'`, `"..."` or a
  *   template literal's text between `${...}`), the way a message built with
- *   `+`, `Format` or interpolation does.
+ *   `+`, `Format` or interpolation does. A template's first run starts a
+ *   literal and its last run ends one. A run may also be the end of one
+ *   literal followed by the start of a literal that continues an expression
+ *   (one after `+` or after a template literal's substitution), split at a
+ *   word boundary and each part meeting the rest of its literal at one.
+ *
+ * The check shows that a template's text is thrown, not that the row's
+ * suggestion fits every site that throws it.
  *
  * Usage:
  *   bun run scripts/check-runtime-suggestions.ts
@@ -37,10 +45,14 @@ const TREES = ["source/engine", "source/units"];
 // the engine's own development programs, which no application runs
 const SKIPPED_DIRECTORIES = new Set(["source/engine/tools"]);
 const MIN_LITERAL = 8;
+// the runner's placeholders, as IsPlaceholderAt in source/app/Goccia.CLI.FileEngine.pas reads them
 const PLACEHOLDER = /%[sdx]/;
 
 type Finding = { line: number; message: string };
 type Row = { line: number; template: string; suggestion: string };
+/** a string literal's text, and whether it continues an expression: it comes right after a `+`, or after a template
+ * literal's substitution */
+export type Literal = { text: string; continues: boolean };
 type Scanned = { identifiers: Set<string>; literals: Literals };
 
 /** the `S...` constants of a catalogue unit, by name: each one's text, its quoted parts joined */
@@ -67,11 +79,13 @@ export function tableRows(text: string): Row[] {
 
 /** a Pascal source's identifiers outside comments and strings, and its string literals (a run of quoted parts and
  * `#n` characters is one literal) */
-export function scanPascal(text: string): { identifiers: Set<string>; literals: string[] } {
+export function scanPascal(text: string): { identifiers: Set<string>; literals: Literal[] } {
   const identifiers = new Set<string>();
-  const literals: string[] = [];
+  const literals: Literal[] = [];
   let i = 0;
   const n = text.length;
+  // the last character outside comments and whitespace: `+` before a literal makes it continue an expression
+  let previous = "";
   while (i < n) {
     const c = text[i];
     if (c === "{") {
@@ -104,26 +118,33 @@ export function scanPascal(text: string): { identifiers: Set<string>; literals: 
           i += m[0].length;
         }
       }
-      literals.push(literal);
+      literals.push({ text: literal, continues: previous === "+" });
+      previous = "a";
     } else if (/[A-Za-z_]/.test(c)) {
       let j = i + 1;
       while (j < n && /\w/.test(text[j])) j++;
       identifiers.add(text.slice(i, j));
+      previous = "a";
       i = j;
-    } else i++;
+    } else {
+      if (!/\s/.test(c)) previous = c;
+      i++;
+    }
   }
   return { identifiers, literals };
 }
 
 const JS_ESCAPES: Record<string, string> = { n: "\n", r: "\r", t: "\t", b: "\b", f: "\f", v: "\v", "0": "\0" };
+const KEYWORDS_BEFORE_EXPRESSION = ["return", "typeof", "case", "do", "else", "in", "of", "void", "yield", "await", "throw", "new", "delete"];
 
 /** a prelude script's string literals: quoted strings and each run of a template literal's text between its
  * substitutions; comments and regular expression literals are skipped */
-export function scanScript(text: string): string[] {
-  const literals: string[] = [];
+export function scanScript(text: string): Literal[] {
+  const literals: Literal[] = [];
   const n = text.length;
   let i = 0;
-  // the last significant character before a `/`: after an operand it divides, otherwise it opens a regex
+  // the last significant character, an operand as "a": after an operand `/` divides, otherwise it opens a regex;
+  // after `+` a literal continues an expression
   let previous = "";
   const readEscape = (): string => {
     const e = text[i + 1] ?? "";
@@ -145,6 +166,7 @@ export function scanScript(text: string): string[] {
   };
   // a template literal from its opening backtick; returns at the closing one
   const readTemplate = (): void => {
+    let continues = previous === "+";
     i++;
     let literal = "";
     while (i < n) {
@@ -153,13 +175,15 @@ export function scanScript(text: string): string[] {
         i++;
         break;
       } else if (text[i] === "$" && text[i + 1] === "{") {
-        literals.push(literal);
+        literals.push({ text: literal, continues });
         literal = "";
         i += 2;
+        previous = "(";
         readCode("}");
+        continues = true;
       } else literal += text[i++];
     }
-    literals.push(literal);
+    literals.push({ text: literal, continues });
   };
   // code up to the closing character (a substitution's `}`) or the end
   const readCode = (close: string | null): void => {
@@ -173,6 +197,7 @@ export function scanScript(text: string): string[] {
         const end = text.indexOf("*/", i + 2);
         i = end < 0 ? n : end + 2;
       } else if (c === "'" || c === '"') {
+        const continues = previous === "+";
         i++;
         let literal = "";
         while (i < n && text[i] !== c && text[i] !== "\n") {
@@ -180,7 +205,7 @@ export function scanScript(text: string): string[] {
           else literal += text[i++];
         }
         i++;
-        literals.push(literal);
+        literals.push({ text: literal, continues });
         previous = "a";
       } else if (c === "`") {
         readTemplate();
@@ -191,8 +216,8 @@ export function scanScript(text: string): string[] {
         let inClass = false;
         while (i < n && text[i] !== "\n") {
           if (text[i] === "\\") i += 2;
-          else if (text[i] === "[") inClass = true, i++;
-          else if (text[i] === "]") inClass = false, i++;
+          else if (text[i] === "[") (inClass = true), i++;
+          else if (text[i] === "]") (inClass = false), i++;
           else if (text[i] === "/" && !inClass) break;
           else i++;
         }
@@ -206,20 +231,15 @@ export function scanScript(text: string): string[] {
       } else if (close !== null && c === close && depth === 0) {
         i++;
         return;
+      } else if (/[A-Za-z_$]/.test(c)) {
+        let j = i + 1;
+        while (j < n && /[\w$]/.test(text[j])) j++;
+        // a keyword before `/` (return, typeof) opens a regex as an operator does
+        previous = KEYWORDS_BEFORE_EXPRESSION.includes(text.slice(i, j)) ? "(" : "a";
+        i = j;
       } else {
         if (c === "}") depth--;
         if (!/\s/.test(c)) previous = /\w/.test(c) || c === ")" || c === "]" ? "a" : c;
-        // a keyword before `/` (return, typeof) opens a regex as an operator does
-        if (/[A-Za-z_$]/.test(c)) {
-          let j = i + 1;
-          while (j < n && /[\w$]/.test(text[j])) j++;
-          const word = text.slice(i, j);
-          previous = ["return", "typeof", "case", "do", "else", "in", "of", "void", "yield", "await", "throw", "new", "delete"].includes(word)
-            ? "("
-            : "a";
-          i = j;
-          continue;
-        }
         i++;
       }
     }
@@ -233,13 +253,28 @@ export function fragments(template: string): string[] {
   return template.split(PLACEHOLDER).filter((f) => f.trim() !== "");
 }
 
-/** a source's literals: as written, as a set, and sorted for prefix searches, as written and each reversed */
-export type Literals = { all: string[]; whole: Set<string>; sorted: string[]; reversed: string[] };
+/** a source's literals: their texts, as sets (all, and those that continue an expression), and sorted for prefix
+ * searches: the continuing ones as written, and all of them reversed */
+export type Literals = {
+  all: string[];
+  whole: Set<string>;
+  continuing: Set<string>;
+  continuingSorted: string[];
+  reversed: string[];
+};
 
 const reverse = (s: string) => [...s].reverse().join("");
 
-export function literalIndex(literals: string[]): Literals {
-  return { all: literals, whole: new Set(literals), sorted: [...literals].sort(), reversed: literals.map(reverse).sort() };
+export function literalIndex(literals: Literal[]): Literals {
+  const texts = literals.map((l) => l.text);
+  const continuing = literals.filter((l) => l.continues).map((l) => l.text);
+  return {
+    all: texts,
+    whole: new Set(texts),
+    continuing: new Set(continuing),
+    continuingSorted: [...continuing].sort(),
+    reversed: texts.map(reverse).sort(),
+  };
 }
 
 const isWord = (c: string) => /\w/.test(c);
@@ -262,10 +297,11 @@ function hasPrefixAtBoundary(sorted: string[], prefix: string): boolean {
 
 /**
  * Whether the literals hold a run of a template's text: inside one literal, or as the end of one literal followed
- * by the start of another, as `(a ? "Map" : "Object") + ".groupBy requires ..."` writes it. Each part of a split
- * meets the rest of its literal at a word boundary, so "PlainMonthDay" and " is required" do not hold
- * "Day is required". The template's first run starts a literal and its last run ends one, so "Invalid time value"
- * does not hold "Invalid time".
+ * by the start of a literal that continues an expression, as `(a ? "Map" : "Object") + ".groupBy requires ..."`
+ * writes it. The split falls at a word boundary, and each part meets the rest of its literal at one, so
+ * "PlainMonthDay" and " is required" do not hold "Day is required", and a literal that no `+` or substitution comes before cannot finish
+ * one, so `"Invalid " + d` and `x === "time"` do not hold "Invalid time". The template's first run starts a literal
+ * and its last run ends one, so "Invalid time value" does not hold "Invalid time".
  */
 function holds(index: Literals, run: string, first: boolean, last: boolean): boolean {
   const inside = index.all.some(
@@ -274,10 +310,11 @@ function holds(index: Literals, run: string, first: boolean, last: boolean): boo
   if (inside) return true;
   const reversed = reverse(run);
   for (let split = 1; split < run.length; split++) {
+    if (isWord(run[split - 1]) === isWord(run[split])) continue;
     const head = run.slice(0, split);
     const tail = run.slice(split);
     const headHeld = first ? index.whole.has(head) : hasPrefixAtBoundary(index.reversed, reversed.slice(run.length - split));
-    const tailHeld = last ? index.whole.has(tail) : hasPrefixAtBoundary(index.sorted, tail);
+    const tailHeld = last ? index.continuing.has(tail) : hasPrefixAtBoundary(index.continuingSorted, tail);
     if (headHeld && tailHeld) return true;
   }
   return false;
@@ -300,7 +337,8 @@ function sourceFiles(directory: string): string[] {
   return out;
 }
 
-/** the throw sites' sources: each Pascal source's identifiers and literals, and each prelude script's literals */
+/** the throw sites' sources: each Pascal source's identifiers and literals, and each prelude script's literals; the
+ * catalogues, which name every constant, and Pascal tests are left out */
 export function throwSources(files: { path: string; text: string }[]): Scanned[] {
   const out: Scanned[] = [];
   for (const { path, text } of files) {
@@ -323,9 +361,6 @@ export function check(
   const findings: Finding[] = [];
   const rows = tableRows(tableText);
   if (rows.length === 0) findings.push({ line: 1, message: "the table has no rows" });
-  const count = /RUNTIME_SUGGESTION_COUNT\s*=\s*(\d+)/.exec(tableText);
-  if (!count || Number(count[1]) !== rows.length)
-    findings.push({ line: 1, message: `RUNTIME_SUGGESTION_COUNT is ${count?.[1] ?? "missing"}, the table has ${rows.length} rows` });
   const seen = new Map<string, number>();
   for (const row of rows) {
     const template = messages.get(row.template);
@@ -358,35 +393,77 @@ function selfTest(): void {
       failures.push(`${label}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
   };
 
+  expect(
+    "catalogue joins a constant's quoted parts across lines",
+    [...catalogue("const\n  SErrorOne = 'one';\n  SErrorTwo = 'first ' +\n    'second';\n  SSuggestA = 'it''s';\n")],
+    [
+      ["SErrorOne", "one"],
+      ["SErrorTwo", "first second"],
+      ["SSuggestA", "it's"],
+    ],
+  );
+
   const pascal = scanPascal(
     "{ SErrorInComment 'not a literal' }\n(* SErrorOld *)\n// SErrorLine 'x'\n" +
       "ThrowTypeError(SErrorUsed); ThrowTypeError('it''s ' + Name + #39' gone'#10);",
   );
   expect("Pascal identifiers skip comments", ["SErrorInComment", "SErrorOld", "SErrorLine"].filter((x) => pascal.identifiers.has(x)), []);
   expect("Pascal identifier", pascal.identifiers.has("SErrorUsed"), true);
-  expect("Pascal literals", pascal.literals, ["it's ", "' gone\n"]);
+  expect("Pascal literals", pascal.literals, [
+    { text: "it's ", continues: false },
+    { text: "' gone\n", continues: true },
+  ]);
 
   const script = scanScript(
     "// 'comment'\n/* \"block\" */\nconst re = /['\"]/g; const half = a / 2; const q = b / c;\n" +
       "throw new TypeError(`Invalid URL: ${String(x)} at ${`inner ${y}`}!`);\n" +
       "throw new TypeError('spyOn: \\'' + p + '\\' failed'); if (x) return /a'b/.test(s);\n\"done\";",
   );
-  expect("script literals", script, ["Invalid URL: ", " at ", "inner ", "", "!", "spyOn: '", "' failed", "done"]);
+  expect(
+    "script literals",
+    script.map((l) => `${l.continues ? "+" : ""}${l.text}`),
+    ["Invalid URL: ", "+ at ", "inner ", "+", "+!", "spyOn: '", "+' failed", "done"],
+  );
 
   expect("fragments", fragments("Cannot set property %s of #<%s> which has only a getter"), [
     "Cannot set property ",
     " of #<",
     "> which has only a getter",
   ]);
-  const hold = (literals: string[], template: string) => literalsHold(literalIndex(literals), template);
+  // each literal written "+text" continues an expression
+  const hold = (literals: string[], template: string) =>
+    literalsHold(
+      literalIndex(literals.map((l) => (l.startsWith("+") ? { text: l.slice(1), continues: true } : { text: l, continues: false }))),
+      template,
+    );
   expect("literals hold a concatenated template", hold(["Invalid URL: "], "Invalid URL: %s"), true);
-  expect("literals hold a text split across two", hold(["Map", ".groupBy requires an iterable"], "Map.groupBy requires an iterable"), true);
+  expect("literals hold a text split across two", hold(["Map", "+.groupBy requires an iterable"], "Map.groupBy requires an iterable"), true);
+  expect("literals miss a split whose second literal continues nothing", hold(["Invalid ", "time"], "Invalid time"), false);
   expect("literals miss a different text", hold(["value is not iterable"], "'%s' is not iterable"), false);
-  expect("literals miss a text split across three", hold(["Map", ".groupBy", " requires"], "Map.groupBy requires"), false);
+  expect("literals miss a text split across three", hold(["Map", "+.groupBy", "+ requires"], "Map.groupBy requires"), false);
   expect("literals miss a run inside a longer text", hold(["Invalid time value"], "Invalid time"), false);
   expect("literals miss a first run that does not start a literal", hold(["x: Invalid URL: "], "Invalid URL: %s"), false);
-  expect("literals miss a text split inside a word", hold(["PlainMonthDay", " is required"], "Day is required"), false);
-  expect("literals hold a text split after a space", hold(["Class constructor ", "cannot be invoked"], "Class constructor cannot be invoked"), true);
+  expect("literals hold a last run split after a space", hold(["Class constructor ", "+cannot be invoked"], "Class constructor %s cannot be invoked"), true);
+  expect("literals hold a middle run split at a word boundary", hold(["a ", "x of ", "+the y", " end"], "a %s of the y%s end"), true);
+  expect("literals miss a middle run split inside a word", hold(["a ", "x of t", "+he y", " end"], "a %s of the y%s end"), false);
+  expect("literals miss a middle run split before a literal that continues nothing", hold(["a ", "x of ", "the y", " end"], "a %s of the y%s end"), false);
+  expect("literals miss a text split inside a word", hold(["PlainMonthDay", "+ is required"], "Day is required"), false);
+  expect("literals miss a text split in the middle of a word", hold(["Invalid ti", "+me"], "Invalid time"), false);
+
+  const files = [
+    { path: MESSAGES, text: "const SErrorFromCatalogue = 'x';" },
+    { path: SUGGESTIONS, text: "const SSuggestFromCatalogue = 'x';" },
+    { path: "source/units/Goccia.Thing.Test.pas", text: "ThrowTypeError(SErrorFromTest);" },
+    { path: "source/engine/Goccia.Thing.pas", text: "ThrowTypeError(SErrorFromEngine);" },
+  ];
+  const scanned = throwSources(files);
+  expect(
+    "throw sources leave out the catalogues and Pascal tests",
+    ["SErrorFromCatalogue", "SSuggestFromCatalogue", "SErrorFromTest", "SErrorFromEngine"].filter((name) =>
+      scanned.some((s) => s.identifiers.has(name)),
+    ),
+    ["SErrorFromEngine"],
+  );
 
   const messages = new Map([
     ["SErrorThrown", "Thrown by name %s"],
@@ -394,33 +471,45 @@ function selfTest(): void {
     ["SErrorDead", "Nobody throws this"],
     ["SErrorShort", "%s: %s"],
     ["SErrorSame", "Thrown by name %s"],
+    ["SErrorAccented", "Thrown by name é %s"],
   ]);
   const suggestions = new Map([["SSuggestA", "do this"]]);
   const sources: Scanned[] = [
-    { identifiers: new Set(["SErrorThrown", "SErrorShort", "SErrorSame"]), literals: literalIndex([]) },
-    { identifiers: new Set(), literals: literalIndex(["Thrown as text ", " here"]) },
+    { identifiers: new Set(["SErrorThrown", "SErrorShort", "SErrorSame", "SErrorAccented"]), literals: literalIndex([]) },
+    {
+      identifiers: new Set(),
+      literals: literalIndex([
+        { text: "Thrown as text ", continues: false },
+        { text: " here", continues: true },
+      ]),
+    },
   ];
-  const table = (names: string[]) =>
-    `const\n  RUNTIME_SUGGESTION_COUNT = ${names.length};\n  RUNTIME_SUGGESTIONS: array[0..${names.length - 1}, 0..1] of string = (\n` +
-    names.map((name) => `    (${name}, SSuggestA)`).join(",\n") +
+  const table = (rows: string[]) =>
+    `const\n  RUNTIME_SUGGESTIONS: array[0..${rows.length - 1}, 0..1] of string = (\n` +
+    rows.map((row) => `    (${row.includes(",") ? row : `${row}, SSuggestA`})`).join(",\n") +
     "\n  );\n";
   expect("clean table", check(table(["SErrorThrown", "SErrorLiteral"]), messages, suggestions, sources), []);
   expect(
     "findings",
-    check(table(["SErrorThrown", "SErrorDead", "SErrorShort", "SErrorSame", "SErrorMissing"]), messages, suggestions, sources).map(
-      (f) => `${f.line}: ${f.message}`,
-    ),
+    check(
+      table(["SErrorThrown", "SErrorDead", "SErrorShort", "SErrorSame", "SErrorMissing", "SErrorAccented", "SErrorLiteral, SSuggestMissing"]),
+      messages,
+      suggestions,
+      sources,
+    ).map((f) => `${f.line}: ${f.message}`),
     [
-      "5: nothing throws SErrorDead ('Nobody throws this'): no engine source names it or holds its text",
-      "6: SErrorShort ('%s: %s') has too little text to tell apart",
-      "7: SErrorSame ('Thrown by name %s') repeats the template of line 4",
-      "8: SErrorMissing is not in source/units/Goccia.Error.Messages.pas",
+      "4: nothing throws SErrorDead ('Nobody throws this'): no engine source names it or holds its text",
+      "5: SErrorShort ('%s: %s') has too little text to tell apart",
+      "6: SErrorSame ('Thrown by name %s') repeats the template of line 3",
+      "7: SErrorMissing is not in source/units/Goccia.Error.Messages.pas",
+      "8: SErrorAccented or SSuggestA has non-ASCII text",
+      "9: SSuggestMissing is not in source/units/Goccia.Error.Suggestions.pas",
     ],
   );
   expect(
-    "count",
-    check(table(["SErrorThrown"]).replace("= 1;", "= 2;"), messages, suggestions, sources).map((f) => f.message),
-    ["RUNTIME_SUGGESTION_COUNT is 2, the table has 1 rows"],
+    "empty table",
+    check("const\n  RUNTIME_SUGGESTIONS: array[0..0, 0..1] of string = (\n  );\n", messages, suggestions, sources).map((f) => f.message),
+    ["the table has no rows"],
   );
 
   if (failures.length > 0) {

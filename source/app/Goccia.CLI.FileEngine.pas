@@ -713,6 +713,13 @@ end;
 
 {$I GocciaRunner.Suggestions.inc}
 
+{ whether a %s, %d or %x placeholder starts at AIndex of a template (scripts/check-runtime-suggestions.ts reads them
+  with the same /%[sdx]/) }
+function IsPlaceholderAt(const ATemplate: string; const AIndex: Integer): Boolean;
+begin
+  Result := (AIndex < Length(ATemplate)) and (ATemplate[AIndex] = '%') and (ATemplate[AIndex + 1] in ['s', 'd', 'x']);
+end;
+
 { Msg is Template with each %s, %d or %x standing for any text }
 function TemplateMatches(const ATemplate, AMsg: string): Boolean;
 var
@@ -724,7 +731,7 @@ begin
   StarM := 0;
   while M <= Length(AMsg) do
   begin
-    if (T < Length(ATemplate)) and (ATemplate[T] = '%') and (ATemplate[T + 1] in ['s', 'd', 'x']) then
+    if IsPlaceholderAt(ATemplate, T) then
     begin
       Inc(T, 2);
       StarT := T;
@@ -744,7 +751,7 @@ begin
     else
       Exit(False);
   end;
-  while (T < Length(ATemplate)) and (ATemplate[T] = '%') and (ATemplate[T + 1] in ['s', 'd', 'x']) do
+  while IsPlaceholderAt(ATemplate, T) do
     Inc(T, 2);
   Result := T > Length(ATemplate);
 end;
@@ -756,7 +763,7 @@ var
 begin
   Result := Length(ATemplate);
   for I := 1 to Length(ATemplate) - 1 do
-    if (ATemplate[I] = '%') and (ATemplate[I + 1] in ['s', 'd', 'x']) then
+    if IsPlaceholderAt(ATemplate, I) then
       Dec(Result, 2);
 end;
 
@@ -769,7 +776,7 @@ var
 begin
   Best := -1;
   BestLength := -1;
-  for I := 0 to RUNTIME_SUGGESTION_COUNT - 1 do
+  for I := Low(RUNTIME_SUGGESTIONS) to High(RUNTIME_SUGGESTIONS) do
     if TemplateMatches(RUNTIME_SUGGESTIONS[I, 0], AMessage) then
     begin
       TextLength := TemplateTextLength(RUNTIME_SUGGESTIONS[I, 0]);

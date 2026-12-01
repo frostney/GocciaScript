@@ -5195,6 +5195,8 @@ console.log("Runtime suggestions come from the most specific matching template, 
         "Suggestion: only arrays, strings, sets, maps, and objects with Symbol.iterator can be iterated",
       ],
       ["null.js", "const o = null;\no.x;\n", "Suggestion: check that the value is not null or undefined before accessing properties"],
+      // a class without a name leaves no name between the words of its message
+      ["anonymous-class.js", "(class {})();\n", "Suggestion: class constructors must be called with 'new'"],
     ];
     for (const [name, source, suggestion] of cases) {
       const path = join(tmp, name);
@@ -5204,6 +5206,12 @@ console.log("Runtime suggestions come from the most specific matching template, 
       if (run.exitCode !== 1) throw new Error(`${name} should exit 1, got ${run.exitCode}: ${out}`);
       if (!out.includes(suggestion)) throw new Error(`${name} should print "${suggestion}", got: ${out}`);
     }
+    // Array's out-of-range index shares its text with no suggestion that fits it
+    const index = join(tmp, "index.js");
+    writeFileSync(index, "[1, 2].with(5, 0);\n");
+    const indexRun = await $`${RUNNER} ${index} 2>&1`.nothrow().quiet();
+    if (indexRun.exitCode !== 1 || !indexRun.text().includes("RangeError: Invalid index") || indexRun.text().includes("Suggestion:"))
+      throw new Error(`index.js should print RangeError: Invalid index without a suggestion, got: ${indexRun.text()}`);
   } finally {
     clean(tmp);
   }

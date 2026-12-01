@@ -1,10 +1,10 @@
 { GocciaRunner's Suggestion line for a runtime error, by the message the engine throws it with: each row names a
   message template from Goccia.Error.Messages and a suggestion from Goccia.Error.Suggestions. A template's %s, %d and
   %x match any text, and of the templates that match a message the one with the most text besides them wins.
-  scripts/check-runtime-suggestions.ts checks that the engine throws every template (CI's test-structure job). }
+  scripts/check-runtime-suggestions.ts checks that the engine throws every template (CI's test-structure job); the
+  compiler checks the array's bound against its rows. }
 const
-  RUNTIME_SUGGESTION_COUNT = 181;
-  RUNTIME_SUGGESTIONS: array[0..180, 0..1] of string = (
+  RUNTIME_SUGGESTIONS: array[0..179, 0..1] of string = (
     (SErrorMapConstructorNotIterable, SSuggestNotIterable),
     (SErrorStructuredCloneNotCloneable, SSuggestStructuredClone),
     (SErrorFunctionExpectsFunctionArg, SSuggestTestUsage),
@@ -40,6 +40,7 @@ const
     (SErrorFFICallbackClosed, SSuggestFFIUsage),
     (SErrorFFIPointerLibraryClosed, SSuggestFFIUsage),
     (SErrorClassConstructorRequiresNew, SSuggestRequiresNew),
+    (SErrorAnonymousClassConstructorRequiresNew, SSuggestRequiresNew),
     (SErrorClassDecoratorReturn, SSuggestDecoratorFunction),
     (SErrorProxyRequiresNew, SSuggestRequiresNew),
     (SErrorJSONCircularStructure, SSuggestJSONFormat),
@@ -110,9 +111,7 @@ const
     (SErrorInvalidArrayLength, SSuggestArrayLengthRange),
     (SErrorInvalidBaseURL, SSuggestURLFormat),
     (SErrorInvalidRepeatCount, SSuggestRepeatCountRange),
-    (SErrorBigIntInvalidIndex, SSuggestBigIntInvalidIndex),
     (SErrorMathClampInvalidRange, SSuggestNumberRange),
-    (SErrorInvalidTime, SSuggestTemporalDateRange),
     (SErrorInvalidTypedArrayLength, SSuggestTypedArrayLength),
     (SErrorIteratorReturnMustBeCallable, SSuggestIteratorProtocol),
     (SErrorIteratorConcatNotIterable, SSuggestNotIterable),
