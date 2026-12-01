@@ -14319,9 +14319,12 @@ const expectIncludes = (text: string, needle: string, label: string) => {
 const expectExcludes = (text: string, needle: string, label: string) => {
   if (text.includes(needle)) throw new Error(`${label}: expected no ${JSON.stringify(needle)} in:\n${text}`);
 };
-/** Fails when `text` names `dir` as the OS spells it or as its real path (/private/var/... on macOS). */
+/**
+ * Fails when `text` names `dir` as the OS spells it or as its real path (/private/var/... on macOS, the long name
+ * for an 8.3 short name on Windows).
+ */
 const expectNoDirectory = (text: string, dir: string, label: string) => {
-  for (const base of new Set([dir, realpathSync(dir)])) expectExcludes(text, base, label);
+  for (const base of new Set([dir, realpathSync(dir), realpathSync.native(dir)])) expectExcludes(text, base, label);
 };
 
 await section("Runner: --hide-paths shows diagnostic files relative to the config's directory...", async () => {
@@ -14482,7 +14485,6 @@ await section("Runner: --hide-paths also hides paths in messages, suggestions an
   // directory as the OS spells it and as its real path (/private/var/... on macOS).
   const tmp = makeTmp();
   try {
-    const realTmp = realpathSync(tmp);
     const proj = join(tmp, "proj");
     const ext = join(tmp, "ext");
     mkdirSync(join(proj, "src"), { recursive: true });
@@ -14629,9 +14631,13 @@ await section("Runner: --hide-paths also hides paths in messages, suggestions an
     expectIn(replOut, "does not cover <external>/x.mjs; grant it with --allow-read=<external>/ext,", "the REPL's Suggestion");
     expectNoPaths(replOut, "the REPL's Suggestion");
 
-    // Off by default: the Suggestion names the real paths.
+    // Off by default: the Suggestion names the full path (spelled as the host spells it: its real path on macOS, its
+    // long name on Windows, so only its end is compared).
     const shown = spawn(RUNNER, ["outside.mjs"], proj);
-    expectIn(shown.out, `--allow-read=${realTmp}`, "the default Suggestion");
+    expectIn(shown.out, `${sep}ext, or "allow-read"`, "the default Suggestion");
+    expectExcludes(shown.out, "<external>", "the default Suggestion");
+    if (!/--allow-read=(\/|[A-Za-z]:\\)/.test(shown.out))
+      throw new Error(`The default Suggestion should name an absolute directory:\n${shown.out}`);
   } finally {
     clean(tmp);
   }
