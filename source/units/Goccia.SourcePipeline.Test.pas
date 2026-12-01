@@ -225,6 +225,16 @@ end;
 
 procedure TSourcePipelineTests.TestExplicitGoalsParseOnce;
 begin
+  // ES2026 §14.7.5: a Script has no top-level for await; neither for
+  // (await using ...), which a detected Script refuses too
+  Expect<string>(ParseErrorOf('for await (const x of []) {}', stScript, []))
+    .ToBe('''for await'' is only valid in async functions and modules');
+  Expect<string>(ParseErrorOf('for (await using x of []) {}', stScript, []))
+    .ToBe('''for (await using ...)'' is only valid in async functions and modules');
+  Expect<string>(ParseErrorOf('for (await using x of []) {}', stDetect, []))
+    .ToBe('''for (await using ...)'' is only valid in async functions and modules');
+  Expect<string>(ParseErrorOf('for (await using x of []) {}', stModule, []))
+    .ToBe('');
   ExpectParsePasses('const await = {0: 1}; await[0];',
     stScript, stScript, [], 1);
   ExpectParsePasses('await[0]; export {};', stModule, stModule, [], 1);
@@ -236,6 +246,13 @@ end;
 
 procedure TSourcePipelineTests.TestDetectionParsePassBounds;
 begin
+  // A top-level for await is top-level await: it selects Module at once
+  ExpectParsePasses('for await (const x of []) {}', stDetect, stModule, [], 1);
+  ExpectParsePasses('{ for await (const x of []) {} }', stDetect, stModule,
+    [cfNonStrictMode], 2);
+  // ... but not inside a function or class body
+  ExpectParsePasses('const f = async () => { for await (const x of []) {} };',
+    stDetect, stScript, [], 1);
   ExpectParsePasses('1;', stDetect, stScript, [], 1);
   ExpectParsePasses('export {};', stDetect, stModule, [], 1);
   ExpectParsePasses('await[0];', stDetect, stModule, [], 1);
