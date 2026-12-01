@@ -150,7 +150,8 @@ type
     function ReadJSXTagName: string;
     function SkipTriviaAt(const AIndex: Integer): Integer;
     function SkipQuotedAt(const AIndex, ADepth: Integer): Integer;
-    function ContainerEndAt(const AIndex: Integer): Integer;
+    function ContainerEndAt(const AIndex, ADepth: Integer): Integer;
+    function JSXElementEndAt(const AIndex, ADepth: Integer): Integer;
     function JSXTypeArgumentsStart(const AIndex: Integer): Integer;
     function JSXTypeArgumentsEnd(const AStart: Integer;
       out AStoppedAt: Integer): Integer;
@@ -1256,22 +1257,20 @@ end;
   starts a regular expression where an operand may start: at the start,
   after a punctuator other than a closing bracket, or after a keyword that
   takes an operand. A regular expression runs to its unescaped `/` outside
-  a class, and one that meets a line break first was a division. *)
-function TGocciaJSXTransformer.ContainerEndAt(const AIndex: Integer): Integer;
-
-  function IdentifierEndAt(const AStart: Integer): Integer;
-  begin
-    Result := AStart;
-    while (Result <= Length(FSource)) and IsIdentifierPart(FSource[Result]) do
-      Inc(Result);
-  end;
-
+  a class, and one that meets a line break first was a division. A `<` there
+  that opens a JSX element is skipped as JSX (JSXElementEndAt), so the text
+  and tags inside it are not read as code; one that opens none is an
+  operator. ADepth bounds how deep containers and elements nest. *)
+function TGocciaJSXTransformer.ContainerEndAt(const AIndex,
+  ADepth: Integer): Integer;
 var
   Depth, Next, WordStart: Integer;
   C, LastSignificant: Char;
   InClass, IsRegex: Boolean;
   LastWord: string;
 begin
+  if ADepth > MAX_JSX_DEPTH then
+    Exit(Length(FSource) + 1);
   Result := AIndex;
   Depth := 1;
   LastSignificant := '{';
@@ -1281,7 +1280,7 @@ begin
     C := FSource[Result];
     if CharInSet(C, ['''', '"', '`']) then
     begin
-      Next := SkipQuotedAt(Result, 0);
+      Next := SkipQuotedAt(Result, ADepth);
       if Next = 0 then
         Exit(Length(FSource) + 1);
       Result := Next;
@@ -1308,7 +1307,7 @@ begin
       LastSignificant := 'a';
       Continue;
     end;
-    if C = '/' then
+    if CharInSet(C, ['/', '<']) then
     begin
       if LastSignificant = 'a' then
         IsRegex := (LastWord = KEYWORD_RETURN) or (LastWord = KEYWORD_TYPEOF) or
@@ -1319,7 +1318,18 @@ begin
           (LastWord = KEYWORD_YIELD) or (LastWord = KEYWORD_AWAIT)
       else
         IsRegex := not CharInSet(LastSignificant, [')', ']', '}', '''', '"', '`']);
-      if IsRegex then
+      if IsRegex and (C = '<') then
+      begin
+        Next := JSXElementEndAt(Result, ADepth + 1);
+        if Next > 0 then
+        begin
+          Result := Next;
+          LastSignificant := ')';
+          LastWord := '';
+          Continue;
+        end;
+      end
+      else if IsRegex then
       begin
         Next := Result + 1;
         InClass := False;
@@ -1356,6 +1366,154 @@ begin
     LastWord := '';
     Inc(Result);
   end;
+end;
+
+(* The index after the JSX element or fragment whose `<` is at AIndex, or 0
+  when none opens there or it does not close: what ContainerEndAt skips. A
+  tag's attribute values are strings, which in JSX have no escapes,
+  expression containers, or elements; a child is text, a container or an
+  element, and text holds no brace. ADepth bounds how deep they nest. *)
+function TGocciaJSXTransformer.JSXElementEndAt(const AIndex,
+  ADepth: Integer): Integer;
+
+  function NameEndAt(const AStart: Integer): Integer;
+  begin
+    Result := AStart;
+    while (Result <= Length(FSource)) and
+          (IsIdentifierPart(FSource[Result]) or
+           CharInSet(FSource[Result], ['.', '-', ':'])) do
+      Inc(Result);
+  end;
+
+var
+  I, NameEnd, TypeArgumentsStart, StoppedAt, Quoted: Integer;
+  Name: string;
+  Quote: Char;
+begin
+  Result := 0;
+  if ADepth > MAX_JSX_DEPTH then
+    Exit;
+  I := AIndex + 1;
+  if I > Length(FSource) then
+    Exit;
+  if FSource[I] = '>' then
+  begin
+    Name := '';
+    Inc(I);
+  end
+  else
+  begin
+    if not IsIdentifierStart(FSource[I]) then
+      Exit;
+    NameEnd := NameEndAt(I);
+    Name := Copy(FSource, I, NameEnd - I);
+    I := NameEnd;
+    TypeArgumentsStart := JSXTypeArgumentsStart(I);
+    if TypeArgumentsStart > 0 then
+    begin
+      I := JSXTypeArgumentsEnd(TypeArgumentsStart, StoppedAt);
+      if I = 0 then
+        Exit;
+    end;
+    while True do
+    begin
+      I := SkipTriviaAt(I);
+      if I > Length(FSource) then
+        Exit;
+      case FSource[I] of
+        '/':
+          begin
+            if (I < Length(FSource)) and (FSource[I + 1] = '>') then
+              Exit(I + 2);
+            Exit;
+          end;
+        '>':
+          begin
+            Inc(I);
+            Break;
+          end;
+        '{':
+          begin
+            I := ContainerEndAt(I + 1, ADepth + 1);
+            if I > Length(FSource) then
+              Exit;
+            Inc(I);
+          end;
+      else
+        if not IsIdentifierStart(FSource[I]) then
+          Exit;
+        I := SkipTriviaAt(NameEndAt(I));
+        if (I <= Length(FSource)) and (FSource[I] = '=') then
+        begin
+          I := SkipTriviaAt(I + 1);
+          if I > Length(FSource) then
+            Exit;
+          case FSource[I] of
+            '"', '''':
+              begin
+                Quote := FSource[I];
+                Quoted := I + 1;
+                while (Quoted <= Length(FSource)) and
+                      (FSource[Quoted] <> Quote) do
+                  Inc(Quoted);
+                if Quoted > Length(FSource) then
+                  Exit;
+                I := Quoted + 1;
+              end;
+            '{':
+              begin
+                I := ContainerEndAt(I + 1, ADepth + 1);
+                if I > Length(FSource) then
+                  Exit;
+                Inc(I);
+              end;
+            '<':
+              begin
+                I := JSXElementEndAt(I, ADepth + 1);
+                if I = 0 then
+                  Exit;
+              end;
+          else
+            Exit;
+          end;
+        end;
+      end;
+    end;
+  end;
+
+  // Children, up to the closing tag that names this element.
+  while I <= Length(FSource) do
+    case FSource[I] of
+      '{':
+        begin
+          I := ContainerEndAt(I + 1, ADepth + 1);
+          if I > Length(FSource) then
+            Exit;
+          Inc(I);
+        end;
+      '}':
+        Exit;
+      '<':
+        if (I < Length(FSource)) and (FSource[I + 1] = '/') then
+        begin
+          I := SkipTriviaAt(I + 2);
+          NameEnd := NameEndAt(I);
+          if Copy(FSource, I, NameEnd - I) <> Name then
+            Exit;
+          I := SkipTriviaAt(NameEnd);
+          if (I > Length(FSource)) or (FSource[I] <> '>') then
+            Exit;
+          Exit(I + 1);
+        end
+        else
+        begin
+          I := JSXElementEndAt(I, ADepth + 1);
+          if I = 0 then
+            Exit;
+        end;
+    else
+      Inc(I);
+    end;
 end;
 
 // Where the type arguments after a tag name at AIndex open, as in
@@ -1836,7 +1994,7 @@ begin
       AdvanceInput;
 
       ValueStart := FPos;
-      ValueEnd := ContainerEndAt(FPos);
+      ValueEnd := ContainerEndAt(FPos, 0);
       while not IsAtEnd and (FPos < ValueEnd) do
         AdvanceInput;
       Inc(SegmentCount);
@@ -1948,7 +2106,7 @@ begin
         ValueStart := FPos;
         ValueLine := FLine;
         ValueColumn := FColumn;
-        ValueEnd := ContainerEndAt(FPos);
+        ValueEnd := ContainerEndAt(FPos, 0);
         while not IsAtEnd and (FPos < ValueEnd) do
           AdvanceInput;
         RawSlice := Copy(FSource, ValueStart, FPos - ValueStart);

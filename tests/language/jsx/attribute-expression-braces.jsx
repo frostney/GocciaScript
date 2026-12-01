@@ -1,0 +1,106 @@
+/*---
+description: A JSX attribute expression and a spread attribute end at their own closing brace, whatever braces the strings, templates, comments and regular expressions inside them hold
+features: [jsx]
+---*/
+
+const createElement = (tag, props, ...children) => ({ tag, props, children });
+
+describe("braces inside a JSX attribute expression", () => {
+  test("a closing brace in a double-quoted string", () => {
+    const el = <div title={"}"} />;
+    expect(el.props.title).toBe("}");
+  });
+
+  test("an opening brace in a single-quoted string", () => {
+    const el = <div title={'{'} />;
+    expect(el.props.title).toBe("{");
+  });
+
+  test("a closing brace in a template literal", () => {
+    const el = <div title={`}`} />;
+    expect(el.props.title).toBe("}");
+  });
+
+  test("braces in a template literal's substitution and text", () => {
+    const close = "}";
+    const el = <div title={`${close}{`} />;
+    expect(el.props.title).toBe("}{");
+  });
+
+  test("a closing brace in a regular expression literal", () => {
+    const el = <div title={/}/.source} />;
+    expect(el.props.title).toBe("}");
+  });
+
+  test("braces in a regular expression's character class", () => {
+    const el = <div matches={/[{}]/.test("{")} />;
+    expect(el.props.matches).toBe(true);
+  });
+
+  test("a regular expression after a keyword that takes an operand", () => {
+    const el = <div kind={typeof /}/} />;
+    expect(el.props.kind).toBe("object");
+  });
+
+  test("a closing brace in a block comment", () => {
+    const el = <div count={/* } */ 1} />;
+    expect(el.props.count).toBe(1);
+  });
+
+  test("a closing brace in a line comment", () => {
+    const el = <div count={// }
+      1} />;
+    expect(el.props.count).toBe(1);
+  });
+
+  test("division is not read as a regular expression", () => {
+    const el = <div half={4 / 2 / 1} mapped={[2].map((x) => x / 2)[0]} />;
+    expect(el.props.half).toBe(2);
+    expect(el.props.mapped).toBe(1);
+  });
+
+  test("a closing brace in a string attribute of a nested element", () => {
+    const el = <div child={<b title="}" />} />;
+    expect(el.props.child.props.title).toBe("}");
+  });
+
+  test("an apostrophe in a nested element's text", () => {
+    const el = <div child={<p>It's here</p>} id="next" />;
+    expect(el.props.child.children).toEqual(["It's here"]);
+    expect(el.props.id).toBe("next");
+  });
+
+  test("a nested element with a closing tag and a container of its own", () => {
+    const el = <div child={<p>{"}"}</p>} />;
+    expect(el.props.child.children).toEqual(["}"]);
+  });
+
+  test("a generic arrow is not read as a nested element", () => {
+    const el = <div pick={<T,>(x: T) => x} />;
+    expect(el.props.pick(3)).toBe(3);
+  });
+
+  test("a comparison is not read as a nested element", () => {
+    const a = 1;
+    const b = 2;
+    const el = <div less={a < b} />;
+    expect(el.props.less).toBe(true);
+  });
+
+  test("the attribute after one with a brace in a string still reads", () => {
+    const el = <div title={"}"} id="next" />;
+    expect(el.props).toEqual({ title: "}", id: "next" });
+  });
+});
+
+describe("braces inside a JSX spread attribute", () => {
+  test("a closing brace in a string", () => {
+    const el = <div {...{ title: "}" }} />;
+    expect(el.props.title).toBe("}");
+  });
+
+  test("a closing brace in a template literal", () => {
+    const el = <div {...{ title: `}` }} />;
+    expect(el.props.title).toBe("}");
+  });
+});
