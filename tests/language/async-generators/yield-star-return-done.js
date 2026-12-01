@@ -54,16 +54,18 @@ describe("yield* receiving a return completion", () => {
     expect(result.done).toBe(true);
   });
 
-  test("without a return method, the received thenable is awaited", async () => {
-    const thenable = { then(resolve) { resolve("unwrapped"); } };
+  test("without a return method, the received value is awaited before the return", async () => {
+    const log = [];
     const delegate = {
       [Symbol.asyncIterator]() { return this; },
       next() { return { value: 1, done: false }; },
     };
     const g = ({ async *g() { yield* delegate; } }).g();
     await g.next();
-    const result = await g.return(thenable);
-    expect(result.value).toBe("unwrapped");
-    expect(result.done).toBe(true);
+    log.push("ret");
+    const ticks = tick(log, 6);
+    const steps = g.return(2).then((r) => { log.push("done:" + r.value + ":" + r.done); });
+    await Promise.all([ticks, steps]);
+    expect(log).toEqual(["ret", "t1", "t2", "t3", "done:2:true", "t4", "t5", "t6"]);
   });
 });
