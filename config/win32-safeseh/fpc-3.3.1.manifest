@@ -1,5 +1,6 @@
 FPC-SAFESEH 2
-# Reviewed input identities for the supplied FPC 3.3.1+7 Win32 units.
+# Reviewed input identities for the supplied FPC 3.3.1 Win32 units of the
+# build the version line names (see the notes per build below).
 # Hashes cover whole objects, including registrations through pointer stores.
 # Only linked objects are required and hashed. A new unit must be audited.
 # handler = OS SEH entry; nonseh = reviewed ordinary function/callback.
