@@ -86,9 +86,9 @@ apt_options=(
   # A failed index download is an error, not a warning, so that it is retried
   # rather than leaving install to report "Unable to locate package"
   -o "APT::Update::Error-Mode=any"
-  # Runner images allow 1 retry for each file; apt's own default is 3
-  -o "Acquire::Retries=3"
 )
+# The runner image's Acquire::Retries (1) stays: apt spends each retry on the
+# same mirror before it tries the next, so more would slow the failover
 
 # Runs apt-get with its output shown and kept in $apt_log, in English so that
 # its errors can be read
