@@ -954,7 +954,7 @@ begin
         Workers[Next].FSource := AStdinSource
       else
       begin
-        Workers[Next].FSource := SourceRegistry.Load(AFiles[Next]);
+        Workers[Next].FSource := LoadSourceFile(AFiles[Next]);
         Workers[Next].FOwnsSource := True;
       end;
       Workers[Next].Start;
@@ -1191,7 +1191,7 @@ begin
     begin
       if SourceRegistry.IsRegistered(AFiles[0]) then
       begin
-        Source := SourceRegistry.Load(AFiles[0]);
+        Source := LoadSourceFile(AFiles[0]);
         try
           PrintCoverageDetail(FCoverageMain, AFiles[0], Source);
         finally

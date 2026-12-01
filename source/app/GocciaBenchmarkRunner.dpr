@@ -527,7 +527,7 @@ begin
         Workers[Next].FSource := AStdinSource
       else
       begin
-        Workers[Next].FSource := SourceRegistry.Load(AFiles[Next]);
+        Workers[Next].FSource := LoadSourceFile(AFiles[Next]);
         Workers[Next].FOwnsSource := True;
       end;
       Workers[Next].Start;

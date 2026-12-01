@@ -243,6 +243,9 @@ type
       Returns a caller-owned TStringList — registered virtual sections
       return a fresh clone, unregistered names read from disk. }
     function SourceRegistry: TGocciaSourceRegistry;
+    { SourceRegistry.Load(AFileName), whose error (a file that cannot be read,
+      or is not UTF-8) names the file as ShownPath shows it }
+    function LoadSourceFile(const AFileName: string): TStringList;
     { When --multifile is set, walks AFiles, reads each input file,
       splits on --- separators, and replaces the original entry with
       its section names.  Sections are registered with SourceRegistry
@@ -841,7 +844,7 @@ var
 begin
   Result := ParseConfigFile(APath);
   ValidateConfigEntries(Result, FAllOptions);
-  { --hide-paths holds for the whole run (ADR 0225): a nested config cannot
+  { --hide-paths holds for the whole run (ADR 0228): a nested config cannot
     turn it on or off, so a value that disagrees is reported as ignored }
   if Assigned(FEngineOptions) and
      FindConfigEntry(Result, FEngineOptions.HidePaths.LongName, Value) and
@@ -1593,6 +1596,34 @@ begin
   Result := FSourceRegistry;
 end;
 
+function TGocciaCLIApplication.LoadSourceFile(
+  const AFileName: string): TStringList;
+var
+  Shown: string;
+begin
+  try
+    Result := FSourceRegistry.Load(AFileName);
+  except
+    on E: Exception do
+    begin
+      if IsEngineFault(E) then
+        raise;
+      Shown := ShownPath(AFileName);
+      { the message names the file as given or expanded, never both }
+      if Shown <> AFileName then
+      begin
+        if Pos(ExpandFileName(AFileName), E.Message) > 0 then
+          E.Message := StringReplace(E.Message, ExpandFileName(AFileName),
+            Shown, [rfReplaceAll])
+        else
+          E.Message := StringReplace(E.Message, AFileName, Shown,
+            [rfReplaceAll]);
+      end;
+      raise;
+    end;
+  end;
+end;
+
 function TGocciaCLIApplication.ExpandMultifileFiles(
   const AFiles: TStringList): TStringList;
 var
@@ -1928,7 +1959,7 @@ begin
     else
       FRootConfigPath := '';
     { --hide-paths holds for the whole run: only the command line and the root
-      config, both applied by now, turn it on (ADR 0225) }
+      config, both applied by now, turn it on (ADR 0228) }
     if Assigned(FEngineOptions) then
     begin
       if not FEngineOptions.HidePaths.Present then
@@ -1938,6 +1969,9 @@ begin
           DiagnosticPathRootOf(ExtractFileDir(ExpandFileName(FRootConfigPath)))
       else
         FEngineOptions.DiagnosticPathRoot := DiagnosticPathRootOf(GetCurrentDir);
+      { the main thread's messages are shown under it before any engine runs
+        (an engine sets the same root for its own thread) }
+      SetStackPathRoot(UTF8Decode(FEngineOptions.DiagnosticPathRoot));
     end;
 
     { Every config's permission requests are checked against the trust store

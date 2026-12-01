@@ -14514,6 +14514,36 @@ await section("Runner: --hide-paths also hides paths in messages, suggestions an
     expectIn(caught.out, "PermissionDenied read: ../ext/x.mjs", "an import() rejection's message is the specifier");
     expectNoPaths(caught.out, "an import() rejection");
 
+    // Engine messages that name a host file: an absolute specifier that is not there, and a file that cannot be read.
+    writeFileSync(join(proj, "absMissing.mjs"), `import ${JSON.stringify(join(proj, "missing.mjs"))};\n`);
+    const absMissing = spawn(RUNNER, ["absMissing.mjs", "--hide-paths"], proj);
+    expectIn(absMissing.out, "Module not found: \"missing.mjs\"", "an absolute specifier in Module not found");
+    expectNoPaths(absMissing.out.replace(/^ +\d+ \|.*$/gm, ""), "an absolute specifier in Module not found");
+    writeFileSync(join(proj, "outsideAbs.mjs"), `import ${JSON.stringify(join(ext, "x.mjs"))};\n`);
+    const outsideAbs = spawn(RUNNER, ["outsideAbs.mjs", "--hide-paths"], proj);
+    expectIn(outsideAbs.out, "PermissionDenied: read: <external>/x.mjs", "an absolute specifier in PermissionDenied");
+    expectNoPaths(outsideAbs.out.replace(/^ +\d+ \|.*$/gm, ""), "an absolute specifier in PermissionDenied");
+    if (process.platform !== "win32" && process.getuid?.() !== 0) {
+      writeFileSync(join(proj, "src", "locked.mjs"), "export const l = 1;\n");
+      chmodSync(join(proj, "src", "locked.mjs"), 0o000);
+      writeFileSync(join(proj, "locked.mjs"), "import { l } from \"./src/locked.mjs\";\n");
+      try {
+        const locked = spawn(RUNNER, ["locked.mjs", "--hide-paths"], proj);
+        expectIn(locked.out, "Cannot find module 'src/locked.mjs'", "Cannot find module");
+        expectNoPaths(locked.out, "Cannot find module");
+      } finally {
+        chmodSync(join(proj, "src", "locked.mjs"), 0o644);
+      }
+      // The test runner refuses a snapshot directory that is a link, naming it as diagnostics do.
+      mkdirSync(join(ext, "snaps"), { recursive: true });
+      symlinkSync(join(ext, "snaps"), join(proj, "__snapshots__"));
+      writeFileSync(join(proj, "snap.test.js"), "test(\"s\", () => { expect({ a: 1 }).toMatchSnapshot(); });\n");
+      const snap = spawn(TESTRUNNER, ["-P", "snap.test.js", "--hide-paths"], proj);
+      expectIn(snap.out, "Refusing to use snapshot directory __snapshots__: it is a symbolic link", "a refused snapshot directory");
+      expectNoPaths(snap.out, "a refused snapshot directory");
+      rmSync(join(proj, "__snapshots__"));
+    }
+
     // GocciaRunner's Running script line, inside and outside the root, and a path that is not there.
     const okInside = spawn(RUNNER, [join(proj, "ok.mjs"), "--hide-paths"], proj);
     expectIn(okInside.out, "Running script (bytecode): ok.mjs", "the Running script line inside the root");
@@ -14524,6 +14554,14 @@ await section("Runner: --hide-paths also hides paths in messages, suggestions an
     const missing = spawn(RUNNER, [join(proj, "missing.mjs"), "--hide-paths"], proj);
     expectIn(missing.out, "Path not found: missing.mjs", "a path that is not there");
     expectNoPaths(missing.out, "a path that is not there");
+    // An entry that cannot be read as UTF-8, named by its absolute path.
+    writeFileSync(join(proj, "latin1.mjs"), Buffer.from([0x63, 0x6f, 0x6e, 0x73, 0x6f, 0x6c, 0x65, 0x2e, 0x6c, 0x6f, 0x67,
+      0x28, 0x22, 0xff, 0x22, 0x29, 0x3b, 0x0a]));
+    const latin1 = spawn(RUNNER, [join(proj, "latin1.mjs"), "--hide-paths"], proj);
+    expectIn(latin1.out, "in file \"latin1.mjs\"", "an entry that is not UTF-8");
+    expectNoPaths(latin1.out, "an entry that is not UTF-8");
+    const latin1Test = spawn(TESTRUNNER, ["-P", join(proj, "latin1.mjs"), "--hide-paths"], proj);
+    expectNoPaths(latin1Test.out, "the test runner's entry that is not UTF-8");
 
     // The test runner's progress lines, inside and outside the root.
     writeFileSync(join(proj, "a.test.js"), "test(\"a\", () => { expect(1).toBe(1); });\n");

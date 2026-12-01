@@ -237,7 +237,7 @@ begin
     Result.FetchMaxResponseBytes := Integer(Value);
 
   Result.InspectDepth := InspectDepthOf(AEngineOptions);
-  { the run's, never a nested config's (ADR 0225) }
+  { the run's, never a nested config's (ADR 0228) }
   Result.DiagnosticPathRoot := AEngineOptions.DiagnosticPathRoot;
 end;
 

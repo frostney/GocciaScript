@@ -122,6 +122,7 @@ uses
 
   Goccia.DataTree,
   Goccia.DataTree.JSON,
+  Goccia.DiagnosticPaths,
   Goccia.Execution.CallSite,
   Goccia.FileExtensions,
   Goccia.TextFiles;
@@ -155,10 +156,16 @@ function FormatHostErrorDiagnostic(const AError: TGocciaError;
   const AUseColor: Boolean): string;
 begin
   Result := AError.GetDetailedMessage(AUseColor);
+  { the location's file and the candidate as this thread's diagnostics show
+    them (--hide-paths, Goccia.DiagnosticPaths) }
+  if AError.FileName <> '' then
+    Result := StringReplace(Result, '--> ' + AError.FileName + ':',
+      '--> ' + ShownHostPath(AError.FileName) + ':', []);
   if (AError is TGocciaModuleResolutionError) and
      (TGocciaModuleResolutionError(AError).ResolvedCandidatePath <> '') then
     Result := Result + Format(RESOLVED_CANDIDATE_DIAGNOSTIC_FORMAT,
-      [TGocciaModuleResolutionError(AError).ResolvedCandidatePath]) + sLineBreak;
+      [ShownHostPath(TGocciaModuleResolutionError(AError).ResolvedCandidatePath)]) +
+      sLineBreak;
 end;
 
 function TGocciaModuleResolver.IsAbsoluteImportMapPath(

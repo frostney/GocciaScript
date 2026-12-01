@@ -1253,6 +1253,13 @@ begin
   PopRoots(1);
 end;
 
+{ Spec (or a host file's path) as an error's message shows it: an absolute path (the host's own loads, or one the source wrote) as diagnostics
+  show it (--hide-paths, Goccia.DiagnosticPaths); a relative specifier as written }
+function ShownSpecifier(const Spec: UnicodeString): UnicodeString;
+begin
+  if IsAbsoluteFilePath(Spec) then Result := StackSourceForDisplay(Spec) else Result := Spec;
+end;
+
 function InjectDataGlobals(const Text, Ext, Path: UnicodeString; var Err: UnicodeString): Boolean;
 var Obj, Keys, V: TValue; I, N: Integer; Name: UnicodeString;
 begin
@@ -1260,7 +1267,7 @@ begin
   if not DataValue(Text, Ext, Obj) then begin Err := TakePendingText; Exit; end;
   if not IsObject(Obj) or (ObjOf(Obj)^.OKind = okArray) then
   begin
-    Err := 'Globals file ' + Path + ' must contain an object';
+    Err := 'Globals file ' + ShownSpecifier(Path) + ' must contain an object';
     Exit;
   end;
   PushRoot(Obj);
@@ -1334,7 +1341,7 @@ begin
   Result := False;
   if not ReadFileUnicode(ManifestPath, Text) then
   begin
-    Err := 'Cannot read the module manifest ' + ManifestPath;
+    Err := 'Cannot read the module manifest ' + ShownSpecifier(ManifestPath);
     Exit;
   end;
   if not DataValue(Text, UnicodeString(ExtractFileExt(UTF8Encode(ManifestPath))), V) then
@@ -1606,8 +1613,9 @@ function DefineConfigVirtualModulesAt(const ConfigPath: UnicodeString; Depth: In
 var Text, Dir, P, W: UnicodeString; Cfg, M, E, S: TValue; I, N: Integer; SavedScope: string;
 begin
   Result := False;
-  if Depth > 32 then begin Err := 'Circular or too-deeply-nested extends in virtual module config: ' + ConfigPath; Exit; end;
-  if not ReadFileUnicode(ConfigPath, Text) then begin Err := 'Cannot read ' + ConfigPath; Exit; end;
+  if Depth > 32 then begin Err := 'Circular or too-deeply-nested extends in virtual module config: ' +
+    ShownSpecifier(ConfigPath); Exit; end;
+  if not ReadFileUnicode(ConfigPath, Text) then begin Err := 'Cannot read ' + ShownSpecifier(ConfigPath); Exit; end;
   if not DataValue(Text, UnicodeString(ExtractFileExt(UTF8Encode(ConfigPath))), Cfg) then
   begin
     Err := TakePendingText;
@@ -1988,7 +1996,7 @@ begin
   else
     Suggestion := Format(SSuggestReadComputed, [ShownHostPath(Canonical), ShownHostPath(ExtractFileDir(Canonical))]);
   end;
-  Result := DenyResolution('read', Spec, Suggestion);
+  Result := DenyResolution('read', UTF8Encode(ShownSpecifier(UTF8Decode(Spec))), Suggestion);
 end;
 
 procedure WarnVirtualShadow(const Key, Path: UnicodeString);
@@ -2169,6 +2177,8 @@ begin
         error import() can catch }
       if ResolveCutShort then Exit(ResolveTimedOut);
       Resolved := UTF8Decode(E.Message);
+      if IsAbsoluteFilePath(Spec) then
+        Resolved := StringReplace(Resolved, Spec, ShownSpecifier(Spec), [rfReplaceAll]);
       if E is EModuleNotFound then ResolveCandidate := UTF8Decode(EModuleNotFound(E).ResolvedCandidatePath);
       Result := -1;
     end;
@@ -2575,15 +2585,16 @@ begin
   PopRoots(2);
 end;
 
-{ specifierOf(key): the specifier the module at key was first imported by (key itself when none was recorded) }
+{ specifierOf(key): the specifier the module at key was first imported by (key itself when none was recorded), as a
+  load error's message shows it (ShownSpecifier) }
 function Host_SpecifierOf(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var Key: string; I: Integer;
 begin
   Key := UTF8Encode(ArgStr(Args, Argc, 1));
   I := -1;
   if ImportSpecifiers <> nil then I := ImportSpecifiers.IndexOfName(Key);
-  if I >= 0 then Res := StrFromUnicode(UTF8Decode(ImportSpecifiers.ValueFromIndex[I]))
-  else Res := StrFromUnicode(UTF8Decode(Key));
+  if I >= 0 then Res := StrFromUnicode(ShownSpecifier(UTF8Decode(ImportSpecifiers.ValueFromIndex[I])))
+  else Res := StrFromUnicode(ShownSpecifier(UTF8Decode(Key)));
   Result := True;
 end;
 

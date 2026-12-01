@@ -283,7 +283,7 @@ procedure TBundlerApp.EmitPlannedFile(const AIndex: Integer; AQuiet: Boolean);
 var
   Source: TStringList;
 begin
-  Source := SourceRegistry.Load(FPlan[AIndex].InputFile);
+  Source := LoadSourceFile(FPlan[AIndex].InputFile);
   try
     EmitBytecode(Source, FPlan[AIndex], AQuiet);
   finally

@@ -18,22 +18,36 @@ the option.
 ## Decision
 
 - **Every line a run prints that names a host file shows it hidden**, in the form ADR 0225 set (relative to the root
-  inside it, `<external>/<name>` outside it): error messages and warnings, a permission error's `Suggestion:` line
-  (the path and the directory a grant would name), the lines that name an input or an output (`Running script`, the
-  test runner's `[n/m]` lines, the bundler's `Compiling:` and `Compiled to`, `Source map written to`,
-  `Path not found`) and the warnings about a config. The root itself, which a suggestion can name as a directory, is
-  shown as `.`.
-- **Where a path is mapped:** text the engine makes during a run (a suggestion, a message) maps it with
-  `ShownHostPath` under the root the running engine sets for its thread, so an embedder's `DiagnosticPathRoot` hides
-  it too. Text the CLI prints maps it with `TGocciaEngineOptions.ShownPath`.
+  inside it, `<external>/<name>` outside it):
+  - error messages the engine makes (`Cannot find module '<path>'`, `Cannot load bytecode module`, `The module <path>
+    did not finish evaluating`, a data module's parse error, a globals file, manifest or virtual-module config that
+    cannot be read, a snapshot file the test runner refuses or cannot write);
+  - an absolute specifier, whether the source wrote it or the host loads a file of its own (a config's globals module,
+    a manifest, `--host-environment`), in a `PermissionDenied` message and scope and in `Module not found`. A relative
+    specifier is the program's own text and stays as written;
+  - a permission error's `Suggestion:` line: the path and the directory a grant would name;
+  - the lines that name an input or an output (`Running script`, the test runner's `[n/m]` lines, the bundler's
+    `Compiling:` and `Compiled to`, `Source map written to`, `Path not found`, `Error in <file>`, an input that
+    cannot be read) and the warnings about a config or a virtual module.
+
+  The root itself, which a suggestion can name as a directory, is shown as `.`.
+- **Where a path is mapped:** text the engine makes during a run maps it with `ShownHostPath` or
+  `StackSourceForDisplay` under the root the running engine sets for its thread, so an embedder's
+  `DiagnosticPathRoot` hides it too. The CLI sets the same root for its main thread once the root config is read, and
+  maps the text it prints with `TGocciaEngineOptions.ShownPath`.
 - **The setting holds for the whole run.** `--hide-paths` and the root config's `"hide-paths": true` turn it on;
   `TGocciaEngineOptions.DiagnosticPathRoot` is `''` when it is off and every file of the run uses the same root. A
   nested config's `"hide-paths"` is ignored, with a warning when its value disagrees with the run's.
-- **Unchanged:** what the program computes for itself (`import.meta.url`, `import.meta.resolve()`, relative imports,
-  and an import specifier as the source wrote it, which a `PermissionDenied` message quotes and the code frame shows),
-  the report files an operator asks for (audit log, coverage, profile output), the path stored in a `.gbc` header,
-  sandbox mode, and the trust-management commands (`--trust` and the commands that list or remove trusts), whose
-  output is the list of config paths the operator asked for.
+- **Unchanged:**
+  - what the program computes for itself: `import.meta.url`, `import.meta.resolve()` and a relative specifier as the
+    source wrote it;
+  - the report files an operator asks for (audit log, coverage, profile output), an error in writing one, and the path
+    stored in a `.gbc` header;
+  - errors in the configuration itself, which stop the run: an invalid config value, a missing `extends` target or
+    import map, and the report of configs whose permissions are not trusted, whose commands are meant to be pasted;
+  - commands that are not a script run: the trust commands (`--trust` and the commands that list or remove trusts)
+    and `--install`, whose output is the operator's own files;
+  - sandbox mode, whose paths are already virtual, and the host paths of its copy inputs and write-back report.
 
 ## Consequences
 

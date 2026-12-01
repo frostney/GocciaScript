@@ -1328,7 +1328,7 @@ begin
     Result := TStringList.Create;
   end
   else
-    Result := SourceRegistry.Load(AFileName);
+    Result := LoadSourceFile(AFileName);
 end;
 
 procedure TGocciaRunnerApp.RunFile(const AFileName: string);
@@ -1548,7 +1548,7 @@ begin
         begin
           if (I > 0) and not IsJsonOutput then
             WriteLn;
-          Source := SourceRegistry.Load(Names[I]);
+          Source := LoadSourceFile(Names[I]);
           try
             RunOnWorker(Names[I], Source);
           finally

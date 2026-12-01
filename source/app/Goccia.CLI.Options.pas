@@ -122,7 +122,7 @@ type
     { the directory files are shown relative to when --hide-paths is on: the
       root config's, or the working directory without one; '' when it is off.
       Only the command line and the root config turn it on, for the whole run
-      (ADR 0225); Goccia.CLI.Application sets it once the root config is
+      (ADR 0228); Goccia.CLI.Application sets it once the root config is
       read. }
     property DiagnosticPathRoot: string read FDiagnosticPathRoot
       write FDiagnosticPathRoot;
@@ -818,9 +818,9 @@ begin
   FDeterministic := TFlagOption.Create('deterministic',
     'Use fixed script-visible time, UTC, and seeded randomness', 'Engine');
   FHidePaths := TFlagOption.Create('hide-paths',
-    'Show files in stack traces and error locations relative to the ' +
-    'config''s directory (or the working directory), and files outside it ' +
-    'as <external>/<name>', 'Engine');
+    'Show host files in stack traces, error messages and progress lines ' +
+    'relative to the root config''s directory (or the working directory), ' +
+    'and files outside it as <external>/<name>', 'Engine');
   FWarningUnsupportedFeatures := TFlagOption.Create(
     'warning-unsupported-features',
     'Warn and recover for unsupported/default-disabled syntax instead of failing parsing',

@@ -450,13 +450,13 @@ The root is the directory of the root config, the one `--config` names or the on
 It covers every line a run prints that names a host file:
 
 - stack traces (the `stack` a script reads and the frames printed from it), the uncaught error's `-->` location and its `Resolved to:` line, parse warnings, and parse and link errors, for the entry and for imported modules;
-- error messages and warnings that name a host file, and a permission error's `Suggestion:` line, which names the path a grant would cover (`--allow-read=<external>/ext`, `--allow-read=src`);
-- the lines that name an input or an output: GocciaRunner's `Running script` line, the test runner's `[n/m]` progress lines, the bundler's `Compiling:` and `Compiled to` lines, the `Source map written to` line, and `Path not found`;
+- error messages and warnings that name a host file (`Cannot find module '<path>'`, a data module's parse error, a snapshot file the test runner cannot write), an absolute import specifier in a `PermissionDenied` or `Module not found` message, and a permission error's `Suggestion:` line, which names the path a grant would cover (`--allow-read=<external>/ext`, `--allow-read=src`);
+- the lines that name an input or an output: GocciaRunner's `Running script` line, the test runner's `[n/m]` progress lines, the bundler's `Compiling:` and `Compiled to` lines, the `Source map written to` line, `Path not found`, and the error for an input that cannot be read;
 - the JSON reports' file names (`--output=json`'s `error.fileName` and `files[].fileName`, the test runner's per-file `fileName` and the file named in its `failedTests`, and the file the benchmark runner's reports name in every format).
 
 The code frame is still read from the real file. A name that is not a host file, such as `<stdin>` or a virtual module's address, is shown as it is.
 
-What the program computes for itself is unchanged: `import.meta.url`, `import.meta.resolve()`, a module's relative imports, and an import specifier as the source wrote it, which a `PermissionDenied` message quotes and the code frame shows anyway. The report files an operator asks for are unchanged too: the audit log and coverage and profile reports, as is the path stored in a `.gbc` header. Sandbox mode already shows only virtual paths, so the option changes nothing there ([ADR 0225](adr/0225-hidden-paths-show-files-relative-to-the-config.md), [ADR 0228](adr/0228-hidden-paths-cover-every-line-and-hold-for-the-run.md)).
+What the program computes for itself is unchanged: `import.meta.url`, `import.meta.resolve()`, and a relative import specifier as the source wrote it, which a `PermissionDenied` message quotes. The report files an operator asks for are unchanged too: the audit log and coverage and profile reports, as is the path stored in a `.gbc` header. So are errors in the configuration itself, which stop the run (an invalid config value, a missing `extends` target or import map, configs whose permissions are not trusted), and commands that are not a script run, such as `--trust` and `--install`. Sandbox mode already shows only virtual paths, so the option changes nothing there ([ADR 0225](adr/0225-hidden-paths-show-files-relative-to-the-config.md), [ADR 0228](adr/0228-hidden-paths-cover-every-line-and-hold-for-the-run.md)).
 
 ## Error.cause
 

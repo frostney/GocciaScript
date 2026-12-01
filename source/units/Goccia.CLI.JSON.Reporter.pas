@@ -106,6 +106,7 @@ uses
 
   StringBuffer,
 
+  Goccia.DiagnosticPaths,
   Goccia.Error,
   Goccia.JSON.Utils,
   Goccia.MemoryLimit,
@@ -432,7 +433,9 @@ begin
     GocciaError := TGocciaError(E);
     Result.ErrorType := ExceptionClassToErrorType(E);
     Result.Message := E.Message;
-    Result.FileName := GocciaError.FileName;
+    { as this thread's diagnostics show it (--hide-paths,
+      Goccia.DiagnosticPaths) }
+    Result.FileName := ShownHostPath(GocciaError.FileName);
     Result.Line := GocciaError.Line;
     Result.Column := GocciaError.Column;
     Exit;
