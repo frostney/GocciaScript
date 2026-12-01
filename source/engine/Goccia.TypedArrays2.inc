@@ -9,6 +9,8 @@ begin
   if not IsConstructorV(Args[0]) then Exit(ThrowTypeError('%TypedArray%.from: this is not a constructor'));
   Mapping := Arg(Args, Argc, 2) <> VUndefined;
   if Mapping and not IsCallable(Args[2]) then Exit(ThrowTypeError('%TypedArray%.from: the mapper is not a function'));
+  { a nullish source throws in GetV, as one that is not iterable }
+  if IsNullish(Arg(Args, Argc, 1)) then Exit(ThrowNotIterable(Arg(Args, Argc, 1), ''));
   if not GetElemV(Arg(Args, Argc, 1), SymIterator, M) then Exit(False);
   Base := TempTop;
   if not ((M = VUndefined) or (M = VNull)) then

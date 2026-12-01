@@ -93,9 +93,11 @@
     if (!isCallable(f)) throw notIterable(v, text);
     return f;
   }
-  // 7.4.3 GetIteratorFlattenable (text: Iterator.from's own, else the engine's not-iterable text)
+  // 7.4.3 GetIteratorFlattenable (text: Iterator.from's own). A primitive it rejects is not "not iterable" (a string
+  // is), so flatMap and zip keep their own text for one; an @@iterator that is not callable is the engine's
   function flattenable(obj, allowStrings, text) {
-    if (!isObject(obj) && !(allowStrings && typeof obj === "string")) throw notIterable(obj, text);
+    if (!isObject(obj) && !(allowStrings && typeof obj === "string"))
+      throw new TypeErr(text !== undefined ? text : "not an iterable or iterator object");
     var m = iteratorMethod(obj, text), it;
     if (m === undefined) it = obj;
     else it = apply(m, obj, []);

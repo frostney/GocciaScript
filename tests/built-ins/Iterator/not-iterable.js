@@ -1,6 +1,6 @@
 /*---
 description: A value that is not iterable gets the engine's catalogue text, whichever syntax or built-in meets it
-features: [Symbol.iterator, Map, Set, WeakMap, WeakSet, Map.groupBy, Object.groupBy, Object.fromEntries, Array.from, Array.fromAsync, TypedArray, Iterator.from, Iterator.concat, Iterator.zip, AggregateError, Promise.all, generators]
+features: [Symbol.iterator, Symbol.asyncIterator, Map, Set, WeakMap, WeakSet, Map.groupBy, Object.groupBy, Object.fromEntries, Array.from, Array.fromAsync, TypedArray, Iterator.from, Iterator.concat, Iterator.zip, Iterator.zipKeyed, iterator-helpers, AggregateError, Promise.all, generators, async-iteration]
 ---*/
 
 // ES2026 §7.4.2 GetIterator and §7.3.11 GetMethod throw a TypeError when a value has no callable @@iterator. Syntax
@@ -47,6 +47,9 @@ describe("a value that is not iterable", () => {
     ["for...of", (v) => {
       for (const _ of v);
     }],
+    ["array destructuring", (v) => {
+      const [_] = v;
+    }],
     ["yield*", (v) => ({ *g() { yield* v; } }).g().next()],
   ])("%s names a primitive's type and null as null", (_name, f) => {
     expect(messageOf(() => f(5))).toBe("TypeError: 'number' is not iterable");
@@ -68,9 +71,11 @@ describe("a value that is not iterable", () => {
     ["Map.groupBy", (v) => Map.groupBy(v, (x) => x), "Map.groupBy requires an iterable as first argument"],
     ["Object.groupBy", (v) => Object.groupBy(v, (x) => x), "Object.groupBy requires an iterable as first argument"],
     ["Object.fromEntries", (v) => Object.fromEntries(v), "Object.fromEntries requires an iterable of key-value pairs"],
-    ["Iterator.from", (v) => Iterator.from(v), "Iterator.from requires an iterable or iterator-like object"],
-  ])("%s says its own text", (_name, f, text) => {
+    // (a null @@iterator leaves Iterator.from's object as the iterator itself: GetIteratorFlattenable)
+    ["Iterator.from", (v) => Iterator.from(v), "Iterator.from requires an iterable or iterator-like object", false],
+  ])("%s says its own text", (_name, f, text, nullIsNotIterable = true) => {
     expect(messageOf(() => f(withIterator({}, 4)))).toBe(`TypeError: ${text}`);
+    if (nullIsNotIterable) expect(messageOf(() => f(withIterator({}, null)))).toBe(`TypeError: ${text}`);
     expect(messageOf(() => f(5))).toBe(`TypeError: ${text}`);
   });
 
@@ -88,6 +93,27 @@ describe("a value that is not iterable", () => {
     }
   });
 
+  test("Array.from and %TypedArray%.from name null and undefined", () => {
+    expect(messageOf(() => Array.from(null))).toBe("TypeError: 'null' is not iterable");
+    expect(messageOf(() => Array.from(undefined))).toBe("TypeError: 'undefined' is not iterable");
+    expect(messageOf(() => Uint8Array.from(null))).toBe("TypeError: 'null' is not iterable");
+  });
+
+  test("Iterator.zip's iterables, and an iterable among them, are named", () => {
+    expect(messageOf(() => Iterator.zip(withIterator({}, 4)))).toBe("TypeError: 'object' is not iterable");
+    expect(messageOf(() => Iterator.zip([withIterator({}, 4)]))).toBe("TypeError: 'object' is not iterable");
+  });
+
+  test("flatMap, zip and zipKeyed reject a primitive with their own text, a string included", () => {
+    const primitive = "TypeError: not an iterable or iterator object";
+    expect(messageOf(() => [1].values().flatMap(() => "ab").next())).toBe(primitive);
+    expect(messageOf(() => Iterator.zip(["ab"]))).toBe(primitive);
+    expect(messageOf(() => Iterator.zipKeyed({ a: 5 }))).toBe(primitive);
+    expect(messageOf(() => [1].values().flatMap(() => withIterator({}, 4)).next())).toBe(
+      "TypeError: 'object' is not iterable"
+    );
+  });
+
   test.each([["all"], ["allSettled"], ["any"], ["race"]])("Promise.%s rejects with it", async (name) => {
     let message = "fulfilled";
     await Promise[name](5).catch((e) => {
@@ -96,14 +122,39 @@ describe("a value that is not iterable", () => {
     expect(message).toBe("TypeError: 'number' is not iterable");
   });
 
-  test("Array.fromAsync rejects with it for an @@asyncIterator or @@iterator that is not callable", async () => {
-    for (const key of [Symbol.asyncIterator, Symbol.iterator]) {
+  test("Array.fromAsync rejects with it for an @@asyncIterator or @@iterator that is not callable, and for null", async () => {
+    for (const [items, text] of [
+      [{ [Symbol.asyncIterator]: 4 }, "'object' is not iterable"],
+      [{ [Symbol.iterator]: 4 }, "'object' is not iterable"],
+      [null, "'null' is not iterable"],
+    ]) {
       let message = "fulfilled";
-      await Array.fromAsync({ [key]: 4 }).catch((e) => {
+      await Array.fromAsync(items).catch((e) => {
         message = `${e.constructor.name}: ${e.message}`;
       });
-      expect(message).toBe("TypeError: 'object' is not iterable");
+      expect(message).toBe(`TypeError: ${text}`);
     }
+  });
+
+  test("for await and an async generator's yield* reject with it", async () => {
+    const forAwait = async (v) => {
+      for await (const _ of v);
+    };
+    const asyncYieldStar = (v) => ({ async *g() { yield* v; } }).g().next();
+    for (const f of [forAwait, asyncYieldStar])
+      for (const [v, text] of [
+        [null, "'null' is not iterable"],
+        [undefined, "'undefined' is not iterable"],
+        [5, "'number' is not iterable"],
+        [{ [Symbol.asyncIterator]: 4 }, "'object' is not iterable"],
+        [withIterator({}, 4), "'object' is not iterable"],
+      ]) {
+        let message = "fulfilled";
+        await f(v).catch((e) => {
+          message = `${e.constructor.name}: ${e.message}`;
+        });
+        expect(message).toBe(`TypeError: ${text}`);
+      }
   });
 });
 

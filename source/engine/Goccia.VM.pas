@@ -11790,6 +11790,7 @@ LReload:
         begin
           Fr^.PC := PC;
           VB := R[(I shr 24) and $FFFF];
+          if IsNullish(VB) then begin ThrowNotIterable(VB, ''); goto LThrow; end;
           if not GetElemV(VB, SymAsyncIterator, V) then goto LThrow;
           if IsNullish(V) then
           begin
@@ -11800,7 +11801,7 @@ LReload:
           end
           else
           begin
-            if not IsCallable(V) then begin ThrowTypeError('Symbol.asyncIterator is not a function'); goto LThrow; end;
+            if not IsCallable(V) then begin ThrowNotIterable(R[(I shr 24) and $FFFF], ''); goto LThrow; end;
             if not CallValue(V, R[(I shr 24) and $FFFF], nil, 0, V) then goto LThrow;
             if not IsObject(V) then begin ThrowTypeError('async iterator is not an object'); goto LThrow; end;
           end;
