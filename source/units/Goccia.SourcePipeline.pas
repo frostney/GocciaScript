@@ -756,8 +756,7 @@ end;
   `a < !--b` there, and a line-leading `-->` is `-- >`. The Module reading
   counts only when it parses and has what makes a detected entry a Module
   (ADR 0140): an import or export declaration, a top-level await expression,
-  or a top-level for await statement, which the engine runs as a Module
-  (HasTopLevelForAwait in Goccia.Eval). A top-level await using, which a
+  or a top-level for await statement. A top-level await using, which a
   detected Script refuses, does not count. Otherwise nil, and the Script
   reading's error stands. }
 function ParseModuleReadingAfterHTMLComment(const ASource: TStringList;

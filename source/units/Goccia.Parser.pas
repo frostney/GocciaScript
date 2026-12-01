@@ -218,6 +218,8 @@ type
     FDeferredImportMetaLine: Integer;
     FDeferredImportMetaColumn: Integer;
     FDeferredWithLine: Integer;
+    FDeferredForAwaitUsingLine: Integer;
+    FDeferredForAwaitUsingColumn: Integer;
     FDeferredWithColumn: Integer;
     FLabelStatementsEnabled: Boolean;
     FForInLoopsEnabled: Boolean;
@@ -365,6 +367,10 @@ type
     procedure RaiseImportMetaOutsideModuleError(const ALine, AColumn: Integer);
     procedure RaiseDecoratorsBothSidesOfExport;
     procedure RaiseModuleWithStatementError(const ALine, AColumn: Integer);
+    function ScriptRefusesTopLevelAwait: Boolean;
+    procedure RaiseAwaitInClassStaticBlock(const ALine, AColumn: Integer);
+    procedure RaiseScriptTopLevelAwait(const AConstruct: string;
+      const ALine, AColumn: Integer);
     procedure SettleDetectedModuleGoal;
     function IsLexicalDeclarationStart: Boolean;
     function IsForHeadLexicalDeclarationStart: Boolean;
@@ -697,8 +703,8 @@ type
       await using sets HasTopLevelAwait on the program, not this. }
     property TopLevelAwaitExpression: Boolean read FTopLevelAwaitExpression;
     { Whether the last Parse met a top-level for await statement, outside
-      functions and class bodies: the engine runs a detected entry with one as
-      a Module (HasTopLevelForAwait in Goccia.Eval). }
+      functions and class bodies: top-level await, which settles a detected
+      entry on Module (SettleDetectedModuleGoal). }
     property TopLevelForAwait: Boolean read FTopLevelForAwait;
     property ModuleSyntaxDetected: Boolean read FModuleSyntaxDetected;
     property ModuleDeclarationStart: TGocciaModuleDeclarationStart
@@ -7914,6 +7920,10 @@ begin
   // for-await-of: 'await' appears between 'for' and '(' (async or top-level)
   if ((FInAsyncFunction > 0) or (FFunctionDepth = 0)) and CheckUnescapedIdentifierKeyword(KEYWORD_AWAIT) then
   begin
+    if FStaticBlockFunctionDepth = FFunctionDepth then
+      RaiseAwaitInClassStaticBlock(Peek.Line, Peek.Column);
+    if ScriptRefusesTopLevelAwait then
+      RaiseScriptTopLevelAwait('for await', Peek.Line, Peek.Column);
     IsAwait := True;
     if FFunctionDepth = 0 then
     begin
@@ -7942,8 +7952,22 @@ begin
           Peek.Line, Peek.Column, FFileName, FSourceLines,
           'Wrap in an async function or use ''using'' for synchronous disposal');
 
+      if FStaticBlockFunctionDepth = FFunctionDepth then
+        RaiseAwaitInClassStaticBlock(Peek.Line, Peek.Column);
+      if ScriptRefusesTopLevelAwait then
+        RaiseScriptTopLevelAwait('for (await using ...)', Peek.Line, Peek.Column);
       if FFunctionDepth = 0 then
+      begin
         FHasTopLevelAwait := True;
+        // detection settles it: a detected Script refuses it, as a Script
+        // refuses a top-level await using declaration
+        if FDetectModuleGoal and (FStaticBlockFunctionDepth < 0) and
+           (FInAsyncFunction = 0) and (FDeferredForAwaitUsingLine = 0) then
+        begin
+          FDeferredForAwaitUsingLine := Peek.Line;
+          FDeferredForAwaitUsingColumn := Peek.Column;
+        end;
+      end;
       Advance; // consume 'await'
       Advance; // consume 'using'
       Token := Advance;
@@ -11065,6 +11089,37 @@ begin
     SSuggestDecoratorsOneSideOfExport);
 end;
 
+{ ES2026 §14.7.5: `for await` is a ForInOfStatement[+Await] production, and
+  so is ES2027's `for (await using … of …)`; a ScriptBody is [~Await]. At the
+  top level of explicit Script code they are SyntaxErrors; directly in a class
+  static block RaiseAwaitInClassStaticBlock refuses them first. Detection
+  settles them itself (SettleDetectedModuleGoal). }
+function TGocciaParser.ScriptRefusesTopLevelAwait: Boolean;
+begin
+  Result := (FFunctionDepth = 0) and (FInAsyncFunction = 0) and
+    (FStaticBlockFunctionDepth < 0) and not FModuleSource and
+    not FDetectModuleGoal;
+end;
+
+{ ES2026 §15.7.1: it is a SyntaxError if a ClassStaticBlockStatementList
+  Contains await, a for await or for (await using … of …) head included; the
+  compiler refuses an await expression there with the same message }
+procedure TGocciaParser.RaiseAwaitInClassStaticBlock(const ALine,
+  AColumn: Integer);
+begin
+  raise TGocciaSyntaxError.Create('await is not allowed in a class static block',
+    ALine, AColumn, FFileName, FSourceLines);
+end;
+
+procedure TGocciaParser.RaiseScriptTopLevelAwait(const AConstruct: string;
+  const ALine, AColumn: Integer);
+begin
+  raise TGocciaSyntaxError.Create(
+    '''' + AConstruct + ''' is only valid in async functions and modules',
+    ALine, AColumn, FFileName, FSourceLines,
+    'Wrap it in an async function, or run the file as a module');
+end;
+
 procedure TGocciaParser.RaiseModuleWithStatementError(const ALine,
   AColumn: Integer);
 begin
@@ -11080,10 +11135,12 @@ end;
   raise the one the settled goal makes an error. }
 procedure TGocciaParser.SettleDetectedModuleGoal;
 begin
-  if FScriptAwaitFallback and FModuleSyntaxDetected then
+  if FScriptAwaitFallback and (FModuleSyntaxDetected or FTopLevelForAwait) then
     raise TGocciaSyntaxError.Create('Module declarations prevent Script fallback',
       Peek.Line, Peek.Column, FFileName, FSourceLines);
-  if FAmbiguousTopLevelAwait then
+  // a top-level for await is top-level await too (ES2026 §14.7.5: only with
+  // [+Await], which a ScriptBody lacks), so it selects Module
+  if FAmbiguousTopLevelAwait or FTopLevelForAwait then
     FModuleSyntaxDetected := True;
   if FModuleSyntaxDetected then
   begin
@@ -11098,6 +11155,9 @@ begin
   if FDeferredImportMetaLine > 0 then
     RaiseImportMetaOutsideModuleError(FDeferredImportMetaLine,
       FDeferredImportMetaColumn);
+  if FDeferredForAwaitUsingLine > 0 then
+    RaiseScriptTopLevelAwait('for (await using ...)', FDeferredForAwaitUsingLine,
+      FDeferredForAwaitUsingColumn);
   // With --warning-unsupported-features the warning was recorded in place.
   if (FDeferredWithLine > 0) and not FWarningUnsupportedFeatures then
     AddUnsupportedFeatureWarning(SWithStatementNeedsNonStrictMode,
@@ -11201,6 +11261,8 @@ begin
   FDeferredImportMetaColumn := 0;
   FDeferredWithLine := 0;
   FDeferredWithColumn := 0;
+  FDeferredForAwaitUsingLine := 0;
+  FDeferredForAwaitUsingColumn := 0;
   InDirectivePrologue := True;
   PrologueHasForbiddenEscape := False;
   Statements := TObjectList<TGocciaStatement>.Create(False);
