@@ -380,6 +380,7 @@ type
     procedure ValidateAwaitIdentifier(const AToken: TGocciaToken);
     procedure ValidateIdentifierReference(const AToken: TGocciaToken);
     procedure ValidateIdentifierBinding(const AToken: TGocciaToken);
+    procedure ValidateShorthandImportBinding(const AToken: TGocciaToken);
     // Raised out of line: a message built by concatenation is a managed
     // temporary, which in FPC gives the routine that holds it an implicit
     // exception frame on every call, not only when it raises.
@@ -2662,6 +2663,19 @@ begin
      ((AToken.Lexeme = 'eval') or
       (AToken.Lexeme = IDENTIFIER_ARGUMENTS)) then
     RaiseReservedWordError(AToken, 'Strict mode code must not bind ''', '''');
+end;
+
+// An import specifier without `as` (`import { x }`, `import { type x }`): its name is also its ImportedBinding, a
+// BindingIdentifier (ES2026 16.2.2), so a reserved word such as `default` must be renamed with `as`, as TypeScript
+// requires of a type-only one too.
+procedure TGocciaParser.ValidateShorthandImportBinding(const AToken: TGocciaToken);
+begin
+  if not IsIdentifierBindingToken(AToken.TokenType) then
+    raise TGocciaSyntaxError.Create(
+      Format('''%s'' is a reserved word and cannot be an import binding', [AToken.Lexeme]),
+      AToken.Line, AToken.Column, FFileName, FSourceLines,
+      SSuggestImportReservedWordAs);
+  ValidateIdentifierBinding(AToken);
 end;
 
 procedure TGocciaParser.RaiseReservedWordError(const AToken: TGocciaToken;
@@ -7778,12 +7792,38 @@ begin
   Result := afcReady;
 end;
 
+// Whether the `type` at the cursor is the type-only modifier of the import or export specifier it starts, as
+// TypeScript's parseImportOrExportSpecifier reads it. `type` followed by a module export name (any IdentifierName,
+// reserved words included, or a string) is the modifier: `{ type default as T }`. After `type as`, the modifier
+// needs what follows to be a whole specifier: `{ type as }` and `{ type as as x }` are type-only (the name `as`),
+// while `{ type as x }` and `{ type as as }` import or export the name `type`.
 function TGocciaParser.IsTypeOnlySpecifierModifier: Boolean;
+
+  function IsNameAt(const AOffset: Integer): Boolean;
+  begin
+    EnsureToken(FCurrent + AOffset, glgInputElementRegExp);
+    Result := (FCurrent + AOffset < FTokens.Count) and
+      ((FTokens[FCurrent + AOffset].TokenType = gttString) or
+       IsIdentifierNameToken(FTokens[FCurrent + AOffset].TokenType));
+  end;
+
+  function IsAsAt(const AOffset: Integer): Boolean;
+  begin
+    EnsureToken(FCurrent + AOffset, glgInputElementRegExp);
+    Result := (FCurrent + AOffset < FTokens.Count) and
+      (FTokens[FCurrent + AOffset].TokenType = gttAs);
+  end;
+
 begin
-  EnsureToken(FCurrent + 1, glgInputElementRegExp);
-  Result := CheckUnescapedIdentifierKeyword(KEYWORD_TYPE) and
-    (FCurrent + 1 < FTokens.Count) and
-    (FTokens[FCurrent + 1].TokenType in [gttIdentifier, gttString]);
+  if not CheckUnescapedIdentifierKeyword(KEYWORD_TYPE) then
+    Exit(False);
+  if not IsAsAt(1) then
+    Exit(IsNameAt(1));
+  // `type as as <name>` is type-only; `type as as` names `type`
+  if IsAsAt(2) then
+    Exit(IsNameAt(3));
+  // `type as <name>` names `type`; `type as` alone is type-only
+  Result := not IsNameAt(2);
 end;
 
 function TGocciaParser.VarStatement: TGocciaStatement;
@@ -9627,7 +9667,10 @@ begin
               FSourceLines,
               SSuggestStringImportAs)
           else
+          begin
+            ValidateShorthandImportBinding(ImportedNameToken);
             LocalName := ImportedName;
+          end;
 
           AddSpecifierRange(apkImportSpecifier, SpecifierStart,
             Previous.Span.EndOffset, IsTypeOnlyBinding);
@@ -9704,7 +9747,10 @@ begin
           FSourceLines,
           SSuggestStringImportAs)
       else
+      begin
+        ValidateShorthandImportBinding(ImportedNameToken);
         LocalName := ImportedName;
+      end;
 
       AddSpecifierRange(apkImportSpecifier, SpecifierStart,
         Previous.Span.EndOffset, IsTypeOnlyBinding);

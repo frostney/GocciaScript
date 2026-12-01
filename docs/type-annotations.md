@@ -115,6 +115,15 @@ import type, * as ns from './x.js';
 import { parseSourceFile, type SourceFile } from "./parser.js";
 export { value, type ValueShape };
 
+// After the `type` modifier any module export name may follow, reserved words
+// and strings included, and the specifier is erased. `type as` reads as in
+// TypeScript: `{ type as }` and `{ type as as x }` are type-only (the name
+// `as`), while `{ type as x }` and `{ type as as }` import the name `type`.
+// Without `as`, the name is also the binding, so `{ type default }` is a
+// SyntaxError, as `{ default }` is.
+import { type default as DefaultShape, type "kebab-name" as Kebab } from "./types.js";
+export { type if } from "./keywords.js";
+
 // export interface declarations are skipped entirely
 export interface Serializable {
   toJSON(): string;

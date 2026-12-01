@@ -985,6 +985,31 @@ console.log("An import or export declaration inside a statement...");
   }
 }
 
+// -- A reserved word as an import specifier's own binding ---------------------
+
+// ES2026 §16.2.2: an ImportSpecifier without `as` is an ImportedBinding, a
+// BindingIdentifier, so `import { default }` is a SyntaxError at the name, as
+// a type-only one is (tsc: "Identifier expected"). With `as`, any module
+// export name may come first.
+console.log("A reserved word as an import specifier's own binding...");
+{
+  for (const [desc, source, column] of [
+    ["import { default }", 'import { default } from "./x.js";\n', 10],
+    ["import { if }", 'import { if } from "./x.js";\n', 10],
+    ["import { let }", 'import { let } from "./x.js";\n', 10],
+    ["import d, { default }", 'import d, { default } from "./x.js";\n', 13],
+    ["import { x, default }", 'import { x, default } from "./x.js";\n', 13],
+    ["import { type default }", 'import { type default } from "./x.js";\n', 15],
+  ] as const) {
+    const { exitCode, json } = runLoaderJson(source, ["--source-type=module"]);
+    const name = desc.replace(/.*\{ (?:x, |type )?/, "").replace(" }", "");
+    const message = `'${name}' is a reserved word and cannot be an import binding`;
+    if (exitCode !== 1 || json.error?.type !== "SyntaxError" || json.error?.message !== message ||
+        json.error?.line !== 1 || json.error?.column !== column)
+      throw new Error(`${desc} should be "${message}" at 1:${column}, got ${JSON.stringify(json.error)}`);
+  }
+}
+
 // -- A for-in head's var initializer (Annex B.3.5) leaves for(;;) loops gated ---
 
 // With --compat-for-in-loop, --compat-var and --compat-non-strict-mode, a
