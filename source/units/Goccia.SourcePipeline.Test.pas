@@ -335,6 +335,9 @@ const
     LineEnding + 'for await (const x of b) {}';
   AWAIT_USING_ONLY = 'let b = 1;' + LineEnding + 'if (b <!--b) {}' +
     LineEnding + 'await using r = null;';
+  // nor an await in a class static block, an early error
+  STATIC_BLOCK_AWAIT_ONLY = 'let b = 1;' + LineEnding + 'if (b <!--b) {}' +
+    LineEnding + 'class C { static { await 0; } }';
   INVALID_EITHER_WAY = '<!-- c' + LineEnding + 'if (1 {}' + LineEnding +
     'export {};';
 begin
@@ -365,6 +368,10 @@ begin
   Expect<string>(ParseErrorOf(AWAIT_USING_ONLY, stDetect, [cfAnnexB]))
     .ToBe(ParseErrorOf(AWAIT_USING_ONLY, stScript, [cfAnnexB]));
   Expect<Boolean>(ParseErrorOf(AWAIT_USING_ONLY, stDetect, [cfAnnexB]) <> '')
+    .ToBe(True);
+  Expect<string>(ParseErrorOf(STATIC_BLOCK_AWAIT_ONLY, stDetect, [cfAnnexB]))
+    .ToBe(ParseErrorOf(STATIC_BLOCK_AWAIT_ONLY, stScript, [cfAnnexB]));
+  Expect<Boolean>(ParseErrorOf(STATIC_BLOCK_AWAIT_ONLY, stDetect, [cfAnnexB]) <> '')
     .ToBe(True);
   // Invalid either way: the Script reading's error, not the Module reading's
   Expect<string>(ParseErrorOf(INVALID_EITHER_WAY, stDetect, [cfAnnexB]))

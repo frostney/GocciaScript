@@ -3291,7 +3291,10 @@ begin
     if FFunctionDepth = 0 then
     begin
       FHasTopLevelAwait := True;
-      FTopLevelAwaitExpression := True;
+      // detection does not count an await in a class static block, an early
+      // error (ES2026 §15.7.1), as module syntax
+      if FStaticBlockFunctionDepth < 0 then
+        FTopLevelAwaitExpression := True;
     end;
     Operator := Advance; // consume 'await'
     if Check(gttHash) then
