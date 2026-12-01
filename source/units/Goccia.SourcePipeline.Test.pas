@@ -250,17 +250,31 @@ begin
   ExpectParsePasses('for await (const x of []) {}', stDetect, stModule, [], 1);
   ExpectParsePasses('{ for await (const x of []) {} }', stDetect, stModule,
     [cfNonStrictMode], 2);
-  // ... but not inside a function or class body, a class static block
-  // included (whose own early error applies)
+  // ... but not inside a function body
   ExpectParsePasses('const f = async () => { for await (const x of []) {} };',
     stDetect, stScript, [], 1);
-  ExpectParsePasses('class C { static { for await (const x of []) {} } }',
-    stDetect, stScript, [], 1);
+  // ES2026 §15.7.1: a class static block refuses both for-await heads, in
+  // every goal and inside an async function too
+  Expect<string>(ParseErrorOf('class C { static { for await (const x of []) {} } }',
+    stDetect, [])).ToBe('await is not allowed in a class static block');
+  Expect<string>(ParseErrorOf('class C { static { for await (const x of []) {} } }',
+    stModule, [])).ToBe('await is not allowed in a class static block');
+  Expect<string>(ParseErrorOf('const f = async () => { class C { static { ' +
+    'for (await using x of []) {} } } };', stScript, []))
+    .ToBe('await is not allowed in a class static block');
+  // A for await in a static block's nested async function is that function's
+  ExpectParsePasses('class C { static { const f = async () => { ' +
+    'for await (const x of []) {} }; } }', stDetect, stScript, [], 1);
   // It stops the ambiguous await Script retry, so the first reading's error
   // stands
   Expect<string>(ParseErrorOf('const await = {0: 1}; await[0];' + LineEnding +
     'for await (const x of []) {}', stDetect, []))
     .ToBe('Module code must not use await as an identifier');
+  // ... and when the strict Module parse fails, here on the legacy octal,
+  // the Script retry does not turn the entry into a Script or a Module read
+  // with `await (x)` as a call
+  Expect<Boolean>(ParseErrorOf('await (x); for await (const y of []) {} 010;',
+    stDetect, [cfNonStrictMode]) <> '').ToBe(True);
   ExpectParsePasses('1;', stDetect, stScript, [], 1);
   ExpectParsePasses('export {};', stDetect, stModule, [], 1);
   ExpectParsePasses('await[0];', stDetect, stModule, [], 1);
