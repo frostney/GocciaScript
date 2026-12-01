@@ -239,7 +239,6 @@ describe("Number.prototype.toString radix fractions", () => {
   test("fractions from 2^-5 have the fewest digits that read back to the number", () => {
     expect((0.1).toString(3)).toBe("0.0022002200220022002200220022002201");
     expect((0.1).toString(36)).toBe("0.3lllllllllm");
-    expect((0.5).toString(36)).toBe("0.i");
   });
 
   test("fractions with an integer part keep its digits", () => {
@@ -261,6 +260,7 @@ describe("Number.prototype.toString radix fractions", () => {
 
   test("below a power of two from 2^-4 the gap is half the gap above", () => {
     expect((0.5).toString(3)).toBe("0." + "1".repeat(33) + "2");
+    expect((0.5).toString(36)).toBe("0.i");
   });
 
   test("below a power of two between 2^-68 and 2^-5 the gap is half the gap above", () => {
