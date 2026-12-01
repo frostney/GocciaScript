@@ -100,7 +100,7 @@ function TStandardInputTests.OpenWith(const ABytes: TBytes): THandle;
 var
   Stream: TFileStream;
 begin
-  FPath := GetTempFileName;
+  FPath := UniqueTempFileName('goccia-standard-input-');
   Stream := TFileStream.Create(FPath, fmCreate);
   try
     if Length(ABytes) > 0 then

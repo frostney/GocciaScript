@@ -29,7 +29,7 @@ procedure TTextFilesTests.TestReadUTF8FileTextDecodesUnicode;
 var
   FilePath, FileText, ReadText: string;
 begin
-  FilePath := GetTempFileName;
+  FilePath := UniqueTempFileName('goccia-text-files-');
   FileText := 'cafe' + #13#10 + 'na' + #$00EF + 've' + #13#10;
   WriteUTF8FileText(FilePath, FileText);
   try

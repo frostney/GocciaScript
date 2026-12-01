@@ -65,15 +65,9 @@ type
   end;
 
 constructor TFPCSafeSEHTests.Create;
-var
-  Temporary: string;
 begin
   inherited Create('FPCSafeSEH');
-  Temporary := string(GetTempFileName('', 'seh'));
-  DeleteFile(Temporary);
-  FDirectory := Temporary;
-  if not CreateDir(FDirectory) then
-    raise Exception.Create('Cannot create SafeSEH test directory');
+  FDirectory := CreateUniqueTempDir('goccia-safeseh-');
   FObjectFile := FDirectory + PathDelim + 'system.o';
   FOptionalFile := FDirectory + PathDelim + 'signals.o';
   ForceDirectories(FDirectory + PathDelim + 'config' + PathDelim + 'win32-safeseh');

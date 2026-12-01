@@ -15,7 +15,8 @@ type
     procedure TestAnsiStringMismatchShowsBothStrings;
     procedure TestWideStringMismatchShowsBothStrings;
     procedure TestShortStringMismatchShowsBothStrings;
-    procedure TestUniqueTempDirsDifferUnderOneSeed;
+    procedure TestUniqueTempDirsSkipATakenName;
+    procedure TestUniqueTempDirFailsAtOnceWithoutATempDir;
   public
     procedure SetupTests; override;
   end;
@@ -39,8 +40,10 @@ begin
     TestWideStringMismatchShowsBothStrings);
   Test('A failing ShortString assertion shows both strings in full',
     TestShortStringMismatchShowsBothStrings);
-  Test('CreateUniqueTempDir makes a new directory even when the seed repeats',
-    TestUniqueTempDirsDifferUnderOneSeed);
+  Test('CreateUniqueTempDir skips exactly the name already taken',
+    TestUniqueTempDirsSkipATakenName);
+  Test('CreateUniqueTempDir fails at once, naming the cause, without a temp directory',
+    TestUniqueTempDirFailsAtOnceWithoutATempDir);
 end;
 
 procedure TTestingPascalLibraryTests.TestStringMismatchShowsBothStrings;
@@ -122,7 +125,7 @@ begin
   Expect<string>(Message).ToBe(MISMATCH_MESSAGE);
 end;
 
-procedure TTestingPascalLibraryTests.TestUniqueTempDirsDifferUnderOneSeed;
+procedure TTestingPascalLibraryTests.TestUniqueTempDirsSkipATakenName;
 const
   PREFIX = 'goccia-unique-temp-';
 var
@@ -136,18 +139,14 @@ begin
     Stem := PREFIX + IntToStr(GetProcessID) + '-';
     Expect<Boolean>(Pos(Stem, ExtractFileName(First)) = 1).ToBe(True);
     Expect<Boolean>(DirectoryExists(First)).ToBe(True);
-    // the name the next call tries first, under a seed it will also get, as
-    // another run or a dead one could have left it: the call must skip it
+    // the name the next call tries first, as a run that died under a pid now
+    // reused could have left it: the call must skip exactly that one name
     Rest := Copy(ExtractFileName(First), Length(Stem) + 1, MaxInt);
-    Count := StrToInt(Copy(Rest, 1, Pos('-', Rest) - 1));
-    RandSeed := 42;
-    Taken := ExtractFilePath(First) + Stem + IntToStr(Count + 1) + '-' +
-      IntToStr(Random(MaxInt));
+    Count := StrToInt(Rest);
+    Taken := ExtractFilePath(First) + Stem + IntToStr(Count + 1);
     Expect<Boolean>(CreateDir(Taken)).ToBe(True);
-    RandSeed := 42;
     Second := CreateUniqueTempDir(PREFIX);
-    Expect<Boolean>(Second <> Taken).ToBe(True);
-    Expect<Boolean>(Second <> First).ToBe(True);
+    Expect<string>(Second).ToBe(ExtractFilePath(First) + Stem + IntToStr(Count + 2));
     Expect<Boolean>(DirectoryExists(Second)).ToBe(True);
   finally
     RemoveDir(First);
@@ -156,6 +155,34 @@ begin
     if Second <> '' then
       RemoveDir(Second);
   end;
+end;
+
+// OnGetTempDir's type returns an AnsiString
+function MissingTempDir(AGlobal: Boolean): AnsiString;
+begin
+  Result := AnsiString(IncludeTrailingPathDelimiter(GetCurrentDir) + 'goccia-no-such-temp-dir' + PathDelim);
+end;
+
+procedure TTestingPascalLibraryTests.TestUniqueTempDirFailsAtOnceWithoutATempDir;
+var
+  Saved: TGetTempDirEvent;
+  Message: string;
+begin
+  Saved := OnGetTempDir;
+  OnGetTempDir := MissingTempDir;
+  Message := '';
+  try
+    try
+      CreateUniqueTempDir('goccia-unique-temp-');
+    except
+      on E: Exception do
+        Message := E.Message;
+    end;
+  finally
+    OnGetTempDir := Saved;
+  end;
+  // the first failure names the path and its cause; it does not try 100 names
+  Expect<Boolean>(Pos('Could not create the temp directory ' + string(MissingTempDir(False)), Message) = 1).ToBe(True);
 end;
 
 begin
