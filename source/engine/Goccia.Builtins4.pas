@@ -226,8 +226,8 @@ const
   { 2^53: every integer below it is a Double, and so is every remainder of dividing one by a radix }
   ExactIntegerLimit = 9007199254740992.0;
   { the limbs of a natural number the shortest-digits conversion holds. Its largest value is a subnormal's scale,
-    2^1075, times the radix while a digit is made, under 1081 bits; a value past 2^52 is f x 2^(e+2) with
-    e <= 971 and its scale 4 x radix^n below 2^1033. 40 limbs are 1280 bits. }
+    2^1075, times the radix once more while Point settles and again while a digit is made, under 1086 bits; a value
+    past 2^52 is f x 2^(e+2) with e <= 971 and its scale 4 x radix^n below 2^1033. 40 limbs are 1280 bits. }
   RadixNatLimbs = 40;
   { digits ShortestRadixDigits makes: each digit multiplies the lower half-gap by the radix, and the last digit
     comes once the half-gap reaches the remainder's scale, which starts at most 2^55 x radix above it; in radix 3
@@ -237,7 +237,9 @@ const
   RadixTextMax = 2200;
 
 type
-  { a natural number as 32-bit limbs, least significant first; Count limbs are in use, none for zero }
+  { a natural number as 32-bit limbs, least significant first; Count limbs are in use, none for zero. Not
+    TBigInteger, which allocates its limbs on the heap at almost every operation: a conversion makes a few
+    operations per digit, and its numbers have a fixed bound (RadixNatLimbs), so these live on the stack. }
   TRadixNat = record
     Count: Integer;
     Limbs: array[0..RadixNatLimbs - 1] of LongWord;
@@ -540,6 +542,8 @@ begin
     end;
     Digits[Count] := RadixDigitChars[Digit + 1];
     Inc(Count);
+    { only an even radix has ties on the numbers that come here (2^53 and up, and below 2^-68: in an odd radix a tie
+      needs X to be an odd multiple of 1/2); the digit sum is kept so the routine is the whole rule for any X }
     if Odd(Digit) then SumOdd := not SumOdd;
   until LowEnough or HighEnough;
 end;
@@ -633,9 +637,9 @@ begin
 end;
 
 { Text.Chars[Last + 1] := Digit, the digit TryFractionRadixText decided on. Only the first digit can carry (Digit is
-  the radix): X then rounds to radix^-(zeros after the point - 1), so the 1 replaces the last zero. With an integer
-  part it cannot carry, since the next integer lies a whole gap from X, and below 1 it cannot reach 1, which is a
-  Double of its own. }
+  the radix): X then rounds to radix^-Z, where Z counts the zeros written after the point, so the 1 replaces the
+  last of them. With an integer part it cannot carry, since the next integer lies a whole gap from X, and below 1 it
+  cannot reach 1, which is a Double of its own. }
 procedure PutFractionDigit(var Text: TRadixText; var Last: Integer; var SumOdd: Boolean;
   Digit, Radix: Integer); inline;
 begin
@@ -653,8 +657,10 @@ end;
   takes in all of Math.random's values in practice). Below 2^53 the integer digits are X's own: a value with fewer
   digits is a multiple of the radix, at least X's gap from X, and the values that round to X lie within half the
   gap. So this is ShortestRadixDigits on the fraction, after the integer part: the fraction is exactly an integer
-  over 2^-Exponent, so the scale S is a power of two and a digit is a shift. S times the radix stays below 2^64 for
-  an exponent of -56 and above, and below 2^128 for the rest. }
+  over 2^-Exponent, so the scale S is a power of two and a digit is a shift. S times the radix stays below 2^64 while
+  S is at most 2^58 (an exponent of -57 and above, -56 below a power of two), and below 2^128 for the rest.
+  ShortestRadixDigits and the two loops here are one algorithm: a change to the end test, the tie rule or the carry
+  in one of them goes in all three. }
 function TryFractionRadixText(X: Double; Radix: Integer; var Text: TRadixText): Boolean;
 const
   FractionExponentMin = -120;

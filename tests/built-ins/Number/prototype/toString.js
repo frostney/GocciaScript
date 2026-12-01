@@ -189,10 +189,20 @@ describe("Number.prototype.toString radix at the ends of the Number range", () =
     expect((2 ** 60 + 2 ** 8).toString(16)).toBe("1000000000000100");
   });
 
-  test("2^53 in radix 3 is the shorter 2^53 + 1, which reads back to it", () => {
-    // 2^53 + 1 is a multiple of 3 and rounds to 2^53 (ties to even), so it needs one digit fewer
-    expect((2 ** 53).toString(3)).toBe("1121202011211211122211100012101120");
+  test("integers below 2^53 keep their own digits", () => {
     expect((2 ** 53 - 1).toString(3)).toBe("1121202011211211122211100012101111");
+    expect((2 ** 53 - 1).toString(36)).toBe("2gosa7pa2gv");
+  });
+
+  test("2^53 in radix 3 is the shorter 2^53 + 1, which reads back to it", () => {
+    // 2^53 + 1 is a multiple of 3 and rounds to 2^53 (ties to even), so it needs one digit fewer than 2^53's own
+    // digits, which end in 2
+    expect((2 ** 53).toString(3)).toBe("1121202011211211122211100012101120");
+  });
+
+  test("an odd mantissa's interval leaves out its ends", () => {
+    // 5^23 lies exactly halfway to the next Number down, which has the even mantissa and so takes it
+    expect((11920928955078126).toString(5)).toBe("100000000000000000000001");
   });
 
   test("Number.MAX_VALUE in radix 2 and 16 is exact", () => {
@@ -201,9 +211,12 @@ describe("Number.prototype.toString radix at the ends of the Number range", () =
     expect(Number.MAX_VALUE.toString(16)).toBe("fffffffffffff8" + "0".repeat(242));
   });
 
-  test("subnormals keep their first non-zero digit", () => {
+  test("subnormals in radix 2 are exact", () => {
     expect((5e-324).toString(2)).toBe("0." + "0".repeat(1073) + "1");
     expect((-5e-324).toString(2)).toBe("-0." + "0".repeat(1073) + "1");
+  });
+
+  test("subnormals keep their first non-zero digit", () => {
     expect((5e-324).toString(36)).toBe("0." + "0".repeat(207) + "3");
     expect((5e-324).toString(3)).toBe("0." + "0".repeat(677) + "2");
   });
@@ -212,29 +225,67 @@ describe("Number.prototype.toString radix at the ends of the Number range", () =
     // "1" one place up also reads back to 5e-324, but b one place down is closer
     expect((5e-324).toString(14)).toBe("0." + "0".repeat(282) + "b");
   });
+
+  test("the smallest normal Number has equal gaps above and below", () => {
+    expect((2 ** -1022).toString(5)).toBe("0." + "0".repeat(440) + "342440101322233302231");
+  });
+
+  test("below a power of two under 2^-68 the gap is half the gap above", () => {
+    expect((2 ** -1010).toString(3)).toBe("0." + "0".repeat(637) + "2022021212111012211001020101212121");
+  });
 });
 
 describe("Number.prototype.toString radix fractions", () => {
-  test("fractions have the fewest digits that read back to the number", () => {
-    expect((1e-5).toString(7)).toBe("0.0000011143516050460505612");
+  test("fractions from 2^-5 have the fewest digits that read back to the number", () => {
     expect((0.1).toString(3)).toBe("0.0022002200220022002200220022002201");
     expect((0.1).toString(36)).toBe("0.3lllllllllm");
+    expect((0.5).toString(36)).toBe("0.i");
+  });
+
+  test("fractions with an integer part keep its digits", () => {
     expect((123.456).toString(36)).toBe("3f.gez4w97ry");
     expect((-123.456).toString(36)).toBe("-3f.gez4w97ry");
-    expect((0.5).toString(36)).toBe("0.i");
+  });
+
+  test("fractions between 2^-10 and 2^-5 have the fewest digits that read back to the number", () => {
+    expect((0.01).toString(7)).toBe("0.00330033003300330033");
+  });
+
+  test("fractions between 2^-68 and 2^-10 have the fewest digits that read back to the number", () => {
+    expect((1e-5).toString(7)).toBe("0.0000011143516050460505612");
+  });
+
+  test("fractions below 2^-68 have the fewest digits that read back to the number", () => {
+    expect((1e-30).toString(7)).toBe("0." + "0".repeat(35) + "2436354324265202613");
+  });
+
+  test("below a power of two from 2^-4 the gap is half the gap above", () => {
+    expect((0.5).toString(3)).toBe("0." + "1".repeat(33) + "2");
+  });
+
+  test("below a power of two between 2^-68 and 2^-5 the gap is half the gap above", () => {
+    expect((2 ** -7).toString(7)).toBe("0.0024520633611543002452");
   });
 
   test("a fraction whose digits round up into a shorter number takes it", () => {
     expect((1 / 3).toString(3)).toBe("0.1");
+    expect((1 / 343).toString(7)).toBe("0.001");
+  });
+
+  test("with an integer part, a fraction that rounds up into a shorter number takes it", () => {
+    // the zeros after the point count as digits, so 1.000000000000000a is longer
     expect((1.0000000000000002).toString(11)).toBe("1.000000000000001");
   });
 
-  test("of two equally close last digits, the one that makes the digits an even number", () => {
-    // 1.5 is 1.111... in radix 3, so the last digit 1 and 2 are equally close; in an odd radix the number is even
+  test("of two equally close last digits in an odd radix, the one that makes the digit sum even", () => {
+    // 1.5 is 1.111... in radix 3, so the last digit 1 and 2 are equally close; in an odd radix a number is even
     // when its digit sum is
     expect((1.5).toString(3)).toBe("1." + "1".repeat(33));
     expect((2.5).toString(3)).toBe("2." + "1".repeat(32) + "2");
     expect((3.5).toString(3)).toBe("10." + "1".repeat(33));
+  });
+
+  test("of two equally close last digits in an even radix, the even one", () => {
     expect((7.275957614183426e-12).toString(36)).toBe("0.0000000kiy1xrzlg14");
   });
 });
