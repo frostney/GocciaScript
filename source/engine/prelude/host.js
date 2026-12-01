@@ -72,16 +72,16 @@
   // goccia:ast (experimental-ast): the parse tree as Goccia.AST.Report reports it, its objects with null
   // prototypes and its tokens ordinary objects, as the Pascal engines materialize them
   if (configFlag('experimental-ast')) {
-    const rebuild = (v, plain) => {
+    const rebuild = (v) => {
       if (ArrayIsArray(v)) {
         const a = [];
-        for (let i = 0; i < v.length; i++) append(a, rebuild(v[i], plain));
+        for (let i = 0; i < v.length; i++) append(a, rebuild(v[i]));
         return a;
       }
       if (v === null || typeof v !== 'object') return v;
-      const o = plain ? {} : ObjectCreate(null);
+      const o = ObjectCreate(null);
       const keys = ObjectKeys(v);
-      for (let i = 0; i < keys.length; i++) defineProperty(o, keys[i], { __proto__: null, value: rebuild(v[keys[i]], plain), writable: true, enumerable: true, configurable: true });
+      for (let i = 0; i < keys.length; i++) defineProperty(o, keys[i], { __proto__: null, value: rebuild(v[keys[i]]), writable: true, enumerable: true, configurable: true });
       return o;
     };
     const parse = {
@@ -94,10 +94,12 @@
           flag('expressions', false), fileName));
         const result = ObjectCreate(null);
         result.source = raw.source;
-        result.comments = rebuild(raw.comments, false);
-        result.root = rebuild(raw.root, false);
-        // the report lists tokens only when asked (an absent field must not find one a script put on Object.prototype)
-        if (ObjectHasOwn(raw, 'tokens')) result.tokens = rebuild(raw.tokens, true);
+        result.comments = rebuild(raw.comments);
+        result.root = rebuild(raw.root);
+        // the report lists tokens only when asked (an absent field must not find one a script put on Object.prototype).
+        // JSONParse already made them what a token is, an ordinary object of writable, enumerable, configurable data
+        // properties in an ordinary array, so they are not copied: a file has tens of thousands of them.
+        if (ObjectHasOwn(raw, 'tokens')) result.tokens = raw.tokens;
         return result;
       }
     }.parse;
