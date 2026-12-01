@@ -717,7 +717,7 @@ end;
   with the same /%[sdx]/) }
 function IsPlaceholderAt(const ATemplate: string; const AIndex: Integer): Boolean;
 begin
-  Result := (AIndex < Length(ATemplate)) and (ATemplate[AIndex] = '%') and (ATemplate[AIndex + 1] in ['s', 'd', 'x']);
+  Result := (AIndex < Length(ATemplate)) and (ATemplate[AIndex] = '%') and CharInSet(ATemplate[AIndex + 1], ['s', 'd', 'x']);
 end;
 
 { Msg is Template with each %s, %d or %x standing for any text }

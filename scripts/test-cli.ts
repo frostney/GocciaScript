@@ -5206,12 +5206,17 @@ console.log("Runtime suggestions come from the most specific matching template, 
       if (run.exitCode !== 1) throw new Error(`${name} should exit 1, got ${run.exitCode}: ${out}`);
       if (!out.includes(suggestion)) throw new Error(`${name} should print "${suggestion}", got: ${out}`);
     }
-    // Array's out-of-range index shares its text with no suggestion that fits it
-    const index = join(tmp, "index.js");
-    writeFileSync(index, "[1, 2].with(5, 0);\n");
-    const indexRun = await $`${RUNNER} ${index} 2>&1`.nothrow().quiet();
-    if (indexRun.exitCode !== 1 || !indexRun.text().includes("RangeError: Invalid index") || indexRun.text().includes("Suggestion:"))
-      throw new Error(`index.js should print RangeError: Invalid index without a suggestion, got: ${indexRun.text()}`);
+    // errors whose catalogue text has no suggestion that fits them print none
+    for (const [name, source, error] of [
+      ["index.js", "[1, 2].with(5, 0);\n", "RangeError: Invalid index"],
+      ["circular.js", "const o = {};\no.o = o;\nJSON.stringify(o);\n", "TypeError: Converting circular structure to JSON"],
+    ]) {
+      const path = join(tmp, name);
+      writeFileSync(path, source);
+      const run = await $`${RUNNER} ${path} 2>&1`.nothrow().quiet();
+      if (run.exitCode !== 1 || !run.text().includes(error) || run.text().includes("Suggestion:"))
+        throw new Error(`${name} should print ${error} without a suggestion, got: ${run.text()}`);
+    }
   } finally {
     clean(tmp);
   }

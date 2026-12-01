@@ -4,7 +4,7 @@
   scripts/check-runtime-suggestions.ts checks that the engine throws every template (CI's test-structure job); the
   compiler checks the array's bound against its rows. }
 const
-  RUNTIME_SUGGESTIONS: array[0..179, 0..1] of string = (
+  RUNTIME_SUGGESTIONS: array[0..174, 0..1] of string = (
     (SErrorMapConstructorNotIterable, SSuggestNotIterable),
     (SErrorStructuredCloneNotCloneable, SSuggestStructuredClone),
     (SErrorFunctionExpectsFunctionArg, SSuggestTestUsage),
@@ -43,9 +43,6 @@ const
     (SErrorAnonymousClassConstructorRequiresNew, SSuggestRequiresNew),
     (SErrorClassDecoratorReturn, SSuggestDecoratorFunction),
     (SErrorProxyRequiresNew, SSuggestRequiresNew),
-    (SErrorJSONCircularStructure, SSuggestJSONFormat),
-    (SErrorCircularStructureToJSON5, SSuggestJSONFormat),
-    (SErrorSetPrototypeOfCyclic, SSuggestObjectArgType),
     (SErrorCannotUseDetachedDataView, SSuggestArrayBufferDetached),
     (SErrorDecoratorMustBeFunction, SSuggestDecoratorFunction),
     (SErrorEnumMemberType, SSuggestEnumValueType),
@@ -160,8 +157,6 @@ const
     (SErrorSemverInvalidIncrement, SSuggestSemverUsage),
     (SErrorMockExpectsFunctionOrNoArgs, SSuggestTestUsage),
     (SErrorOnTestFinishedExpectsFunction, SSuggestTestUsage),
-    (SErrorRoundingIncrementMax, SSuggestTemporalRoundArg),
-    (SErrorRoundingIncrementMin, SSuggestTemporalRoundArg),
     (SErrorFFISigArgsMustBeArray, SSuggestFFIUsage),
     (SErrorFFIVariadicFlagBoolean, SSuggestFFIUsage),
     (SErrorSpyOnExpectsObject, SSuggestTestUsage),

@@ -21,9 +21,14 @@
  *   template literal's text between `${...}`), the way a message built with
  *   `+`, `Format` or interpolation does. A template's first run starts a
  *   literal and its last run ends one. A run may also be the end of one
- *   literal followed by the start of a literal that continues an expression
- *   (one after `+` or after a template literal's substitution), split at a
- *   word boundary and each part meeting the rest of its literal at one.
+ *   literal and the start of another anywhere in the same source, as long as
+ *   the second continues an expression (it comes after `+` or after a template
+ *   literal's substitution), the split falls at a word boundary and each part
+ *   meets the rest of its literal at one.
+ *
+ * The Pascal scanner ends a `{ }` comment at its first `}`, as Delphi mode
+ * reads it; a nested `{ }` in a comment before a unit's `{$mode}` directive
+ * (FPC mode nests them) can make the rest of that comment read as code.
  *
  * The check shows that a template's text is thrown, not that the row's
  * suggestion fits every site that throws it.
@@ -296,8 +301,8 @@ function hasPrefixAtBoundary(sorted: string[], prefix: string): boolean {
 }
 
 /**
- * Whether the literals hold a run of a template's text: inside one literal, or as the end of one literal followed
- * by the start of a literal that continues an expression, as `(a ? "Map" : "Object") + ".groupBy requires ..."`
+ * Whether the literals hold a run of a template's text: inside one literal, or as the end of one literal and the
+ * start of a literal that continues an expression, anywhere in the same source, as `(a ? "Map" : "Object") + ".groupBy requires ..."`
  * writes it. The split falls at a word boundary, and each part meets the rest of its literal at one, so
  * "PlainMonthDay" and " is required" do not hold "Day is required", and a literal that no `+` or substitution comes before cannot finish
  * one, so `"Invalid " + d` and `x === "time"` do not hold "Invalid time". The template's first run starts a literal
@@ -446,6 +451,10 @@ function selfTest(): void {
   expect("literals hold a last run split after a space", hold(["Class constructor ", "+cannot be invoked"], "Class constructor %s cannot be invoked"), true);
   expect("literals hold a middle run split at a word boundary", hold(["a ", "x of ", "+the y", " end"], "a %s of the y%s end"), true);
   expect("literals miss a middle run split inside a word", hold(["a ", "x of t", "+he y", " end"], "a %s of the y%s end"), false);
+  expect("literals hold a middle run whose head starts a word in its literal", hold(["a ", "x of ", "+the y", " end"], "a %sof the y%s end"), true);
+  expect("literals miss a middle run whose head starts inside a word", hold(["a ", "xof ", "+the y", " end"], "a %sof the y%s end"), false);
+  expect("literals hold %d and %x placeholders", [hold(["Day ", "+ out of range"], "Day %d out of range"), hold(["Code ", "+ is bad"], "Code %x is bad")], [true, true]);
+  expect("fragments split on %d and %x", fragments("a %d b %x c"), ["a ", " b ", " c"]);
   expect("literals miss a middle run split before a literal that continues nothing", hold(["a ", "x of ", "the y", " end"], "a %s of the y%s end"), false);
   expect("literals miss a text split inside a word", hold(["PlainMonthDay", "+ is required"], "Day is required"), false);
   expect("literals miss a text split in the middle of a word", hold(["Invalid ti", "+me"], "Invalid time"), false);
