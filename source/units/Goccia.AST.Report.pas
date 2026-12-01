@@ -1257,9 +1257,10 @@ end;
 
 { Collects the file's tokens from the three places they are decided, in the
   file's offsets: the lexer's committed stream (the goals the parser chose
-  settle regex versus division and every template part), the lexer's comment
-  trivia, and — when the JSX transformer rewrote the text — the JSX the lexer
-  never saw. Allocates no managed value. }
+  settle regex versus division and every template part), the file's comments
+  (OriginalComments: the lexer's and those the JSX transformer removed), and
+  — when the JSX transformer rewrote the text — the JSX the lexer never saw.
+  Allocates no managed value. }
 
 procedure TASTTokenCollector.Add(const ATokenType: TASTTokenType;
   const AStartOffset, AEndOffset: Integer);

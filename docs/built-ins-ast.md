@@ -242,7 +242,7 @@ count one LF for each CRLF.
 
 With `jsx` on, a token the JSX transformer synthesized is not reported, and
 JSX's own names, punctuation, strings and text are, measured in the file.
-The comment tokens are the comments in `comments`, at the same ranges.
+The line and block comment tokens are the comments in `comments`, at the same ranges.
 
 ## JSX sources
 

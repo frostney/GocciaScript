@@ -531,8 +531,9 @@ begin
   Inc(FCommentCount);
 end;
 
-{ Records comments measured elsewhere, shifted as NoteNestedTokens shifts
-  tokens. }
+{ Records comments measured elsewhere: an attribute expression's, shifted as
+  NoteNestedTokens shifts its tokens, or a comment-only container's, already
+  in this input (no shift). }
 procedure TGocciaJSXTransformer.NoteNestedComments(
   const AComments: TGocciaCommentSpanArray; const AOriginalShift: Integer);
 var
@@ -543,9 +544,9 @@ begin
       AComments[I].EndOffset + AOriginalShift + 1);
 end;
 
-{ Records tokens measured elsewhere: an attribute expression's, which was
-  transformed on its own and is shifted by the same amount as its origin
-  runs, or a comment-only container's, already in this input (no shift). }
+{ Records an attribute expression's tokens, which were measured when it was
+  transformed on its own and are shifted by the same amount as its origin
+  runs. }
 procedure TGocciaJSXTransformer.NoteNestedTokens(
   const ATokens: TGocciaJSXTokenArray; const AOriginalShift: Integer);
 var

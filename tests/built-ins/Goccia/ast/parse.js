@@ -262,6 +262,7 @@ describe("ast.parse", () => {
       "    // biome-ignore lint: reason",
       "    id={/* lexed */ a}",
       "    child={<b /* nested */ />}",
+      "    other={<i>{/* nested container */}</i>}",
       "  >",
       "    {/* only a comment */}",
       "    {value /* kept */}",
@@ -276,12 +277,22 @@ describe("ast.parse", () => {
       ["Line", "// biome-ignore lint: reason"],
       ["Block", "/* lexed */"],
       ["Block", "/* nested */"],
+      ["Block", "/* nested container */"],
       ["Block", "/* only a comment */"],
       ["Block", "/* kept */"],
       ["Line", "// after"],
     ]);
     const comment = result.comments[1];
     expect(comment.loc.start).toEqual({ line: 4, column: 5 });
+  });
+
+  test("with jsx on, a removed comment in a CRLF file is measured in the normalized source", () => {
+    const source = "const el = <div\r\n  /* why */ id=\"b\"\r\n/>;\r\n";
+    const result = parse(source, { jsx: true, fileName: "a.tsx" });
+    const [comment] = result.comments;
+
+    expect(result.source.slice(comment.start, comment.end)).toBe("/* why */");
+    expect(comment.loc.start).toEqual({ line: 2, column: 3 });
   });
 
   test("an expression statement starts at its first token", () => {

@@ -26,8 +26,8 @@ differed in 87 files, all `.tsx`, and asking for tokens cost most of that tool's
   offsets, through an opt-in sink beside its token sink, when the run asks for comments. `goccia:ast` merges them with
   the lexer's comments, mapped back to the file, in source order. Each has its kind, range and `loc`, as a lexed one
   does.
-- **The comment tokens are the comments.** With `tokens`, the comment tokens come from that merged list, so their
-  ranges are the comments' ranges. The transformer's token sink holds no comments.
+- **The comment tokens are the comments.** With `tokens`, the line and block comment tokens come from that merged
+  list, so their ranges are the comments' ranges. A hashbang stays a token only, as before. The transformer's token sink holds no comments.
 - **A comment in an attribute's expression counts once.** An attribute expression is transformed on its own; the
   comments its transform removes, such as one between the attributes of an element nested in the expression, are
   shifted into the file's offsets as its tokens are.
