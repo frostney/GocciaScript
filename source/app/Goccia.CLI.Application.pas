@@ -223,7 +223,9 @@ type
     { APath as a line about AFileName shows it (its progress line, a load
       error, a file it writes): hidden under the run's root when
       HidesPathsFor(AFileName), as it is otherwise }
-    function ShownPathFor(const AFileName, APath: string): string;
+    function ShownPathFor(const AFileName, APath: string): string; overload;
+    { AFileName as its own lines show it: ShownPathFor(AFileName, AFileName) }
+    function ShownPathFor(const AFileName: string): string; overload;
     { Loads and validates, on the calling thread, the config and permissions
       block of every distinct config governing AFiles (each file's nearest
       config, else the root config), so a config error stops the run before
@@ -864,7 +866,6 @@ end;
 function TGocciaCLIApplication.HidesPathsFor(
   const AFileName: string): Boolean;
 var
-  ConfigPath: string;
   FileConfig: TConfigEntryArray;
 begin
   if not Assigned(FEngineOptions) then
@@ -873,9 +874,7 @@ begin
     Exit(True);
   SetLength(FileConfig, 0);
   try
-    ConfigPath := DiscoverFileConfigPath(AFileName);
-    if ConfigPath <> '' then
-      FileConfig := ParseConfigFile(ConfigPath);
+    FileConfig := DiscoverFileConfig(AFileName);
   except
     on E: Exception do
     begin
@@ -895,6 +894,11 @@ begin
     Result := FEngineOptions.ShownPathWhen(APath, HidesPathsFor(AFileName))
   else
     Result := APath;
+end;
+
+function TGocciaCLIApplication.ShownPathFor(const AFileName: string): string;
+begin
+  Result := ShownPathFor(AFileName, AFileName);
 end;
 
 procedure TGocciaCLIApplication.ValidateFileConfigs(const AFiles: TStrings);
@@ -1641,7 +1645,7 @@ begin
       if IsEngineFault(E) then
         raise;
       { the message names the file, as given or expanded, in quotes }
-      Shown := ShownPathFor(AFileName, AFileName);
+      Shown := ShownPathFor(AFileName);
       E.Message := MessageNamingFileAs(MessageNamingFileAs(E.Message,
         ExpandFileName(AFileName), Shown), AFileName, Shown);
       raise;

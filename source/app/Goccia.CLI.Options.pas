@@ -130,11 +130,11 @@ type
     property DiagnosticPathRoot: string read FDiagnosticPathRoot
       write FDiagnosticPathRoot;
     { APath as a line that belongs to no single file shows it (a config's
-      warning, a path that is not there, a run's summary): hidden relative to
-      DiagnosticPathRoot, or as <external>/<name> (Goccia.DiagnosticPaths),
-      when the command line or the root config turns --hide-paths on; as it
-      is otherwise. A line about one file uses that file's setting instead
-      (TGocciaCLIApplication.ShownPathFor). }
+      warning, a path that is not there, an output two bundler inputs share):
+      hidden relative to DiagnosticPathRoot, or as <external>/<name>
+      (Goccia.DiagnosticPaths), when the command line or the root config
+      turns --hide-paths on; as it is otherwise. A line about one file uses
+      that file's setting instead (TGocciaCLIApplication.ShownPathFor). }
     function ShownPath(const APath: string): string;
     { APath hidden under DiagnosticPathRoot when AHide, as it is otherwise }
     function ShownPathWhen(const APath: string; const AHide: Boolean): string;

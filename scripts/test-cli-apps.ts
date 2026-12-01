@@ -14707,6 +14707,19 @@ await section("Runner: --hide-paths resolves per file: the command line, then th
     expectIn(testMixed, `[2/2] ${join(proj, "sub", "n.test.js")}`, "the nested config's file in a mixed test run");
     expectIn(testMixed, `${sep}sub${sep}n.test.js:1:`, "the nested config's file's frame in a mixed test run");
     expectExcludes(testMixed, "hide-paths", "a mixed test run");
+    // GocciaRunner's JSON report names the nested config's file in full and the root config's file relatively.
+    const jsonOff = spawn(RUNNER, ["--config=goccia.json", join(proj, "sub", "throws.mjs"), "--output=json"]);
+    expectIn(jsonOff, JSON.stringify(join(proj, "sub", "throws.mjs")).slice(1, -1), "a nested config's false in JSON");
+    const jsonOn = spawn(RUNNER, ["--config=goccia.json", join(proj, "throws.mjs"), "--output=json"]);
+    expectIn(jsonOn, "\"fileName\":\"throws.mjs\"", "the root config's true in JSON");
+    expectNoPath(jsonOn, "the root config's true in JSON");
+    // The bundler's lines about one input follow that input's config.
+    const bundleOff = spawn(BUNDLER, ["--config=goccia.json", join(proj, "sub", "throws.mjs")]);
+    expectIn(bundleOff, `Compiling: ${join(proj, "sub", "throws.mjs")}`, "a nested config's false in the bundler");
+    const bundleOn = spawn(BUNDLER, ["--config=goccia.json", join(proj, "throws.mjs")]);
+    expectIn(bundleOn, "Compiling: throws.mjs", "the root config's true in the bundler");
+    expectIn(bundleOn, "Compiled to throws.gbc", "the root config's true for the bundler's output");
+    expectNoPath(bundleOn, "the root config's true in the bundler");
 
     // The command line turns it on over both a root config's and a nested config's false.
     writeFileSync(join(proj, "goccia.json"), "{ \"hide-paths\": false }\n");
@@ -14728,6 +14741,13 @@ await section("Runner: --hide-paths resolves per file: the command line, then th
     const topOff = spawn(RUNNER, ["--config=goccia.json", join(proj, "throws.mjs")]);
     expectIn(topOff, `${sep}throws.mjs:1:7`, "the root config's false for its own file");
     expectPath(topOff, "the root config's false for its own file");
+    // A host file the nested config's file loads is named as that file's lines name it.
+    const hostEnvironment = spawn(RUNNER,
+      ["--config=goccia.json", join(proj, "sub", "throws.mjs"), `--host-environment=${join(tmp, "nope.js")}`]);
+    expectIn(hostEnvironment, "Module not found: \"<external>/nope.js\"", "a nested config's true for a host file");
+    // An input that is not there belongs to no file: it follows the root config's false.
+    const missing = spawn(RUNNER, ["--config=goccia.json", join(proj, "sub", "missing.mjs")]);
+    expectIn(missing, `Path not found: ${join(proj, "sub", "missing.mjs")}`, "a missing input follows the root config");
   } finally {
     clean(tmp);
   }

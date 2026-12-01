@@ -281,7 +281,7 @@ var
 
 begin
   FileName := FResults[AIndex].Result.FileName;
-  ShownName := ShownPathFor(FileName, FileName);
+  ShownName := ShownPathFor(FileName);
   Res := Default(TBenchmarkFileResult);
   Res.FileName := ShownName;
   Deterministic := FProfileDeterministic.Present;

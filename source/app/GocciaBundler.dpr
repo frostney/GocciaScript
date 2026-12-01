@@ -207,9 +207,8 @@ var
   Failure: EGocciaBundleFailure;
   Stream: TFileStream;
   SnapshotErr: UnicodeString;
+  Hide: Boolean;
 begin
-  if not AQuiet then
-    WriteLn('Compiling: ', ShownPathFor(AOutput.InputFile, AOutput.InputFile));
   StartTime := GetNanoseconds;
   { CLI flag > per-file config > root config > default }
   FileConfigPath := DiscoverFileConfigPath(AOutput.InputFile);
@@ -217,6 +216,10 @@ begin
     FileConfig := LoadFileConfig(FileConfigPath)
   else
     SetLength(FileConfig, 0);
+  { the file's lines name it and its outputs as its settings say (--hide-paths) }
+  Hide := ResolveFlagOption(EngineOptions.HidePaths, FileConfig);
+  if not AQuiet then
+    WriteLn('Compiling: ', EngineOptions.ShownPathWhen(AOutput.InputFile, Hide));
   { The bundler grants nothing, so a permissions block is only validated and
     any grant it requests reported as ignored. }
   FilePermissionRequest(FileConfigPath, AOutput.InputFile);
@@ -247,7 +250,7 @@ begin
     on E: EFCreateError do
     begin
       E.Message := MessageNamingFileAs(E.Message, AOutput.OutputPath,
-        ShownPathFor(AOutput.InputFile, AOutput.OutputPath));
+        EngineOptions.ShownPathWhen(AOutput.OutputPath, Hide));
       raise;
     end;
   end;
@@ -261,7 +264,7 @@ begin
   EndTime := GetNanoseconds;
   if not AQuiet then
     WriteLn(SysUtils.Format('  Compiled to %s (%s)',
-      [ShownPathFor(AOutput.InputFile, AOutput.OutputPath), FormatDuration(EndTime - StartTime)]));
+      [EngineOptions.ShownPathWhen(AOutput.OutputPath, Hide), FormatDuration(EndTime - StartTime)]));
 end;
 
 function TBundlerApp.ResolveOutputPath(const AInputFile,
@@ -333,7 +336,7 @@ begin
   for I := 0 to AFiles.Count - 1 do
   begin
     if LowerCase(ExtractFileExt(AFiles[I])) = EXT_GBC then
-      raise Exception.CreateFmt('Cannot compile bytecode file: %s', [ShownPathFor(AFiles[I], AFiles[I])]);
+      raise Exception.CreateFmt('Cannot compile bytecode file: %s', [ShownPathFor(AFiles[I])]);
     Index := Length(FPlan);
     SetLength(FPlan, Index + 1);
     FPlan[Index].InputFile := AFiles[I];
@@ -389,11 +392,10 @@ begin
     {$IFEND}
     for I := 0 to High(FPlan) do
     begin
-      { each input as its own output names it (--hide-paths); the destination two inputs share, which belongs to
-        neither, as the run's lines name it }
-      ReserveDestination(FPlan[I].OutputPath, ShownPathFor(FPlan[I].InputFile, FPlan[I].InputFile) + ' (bytecode)');
-      ReserveDestination(FPlan[I].MapOutputPath,
-        ShownPathFor(FPlan[I].InputFile, FPlan[I].InputFile) + ' (source map)');
+      { a collision names two inputs and the output they share, a line that belongs to no single file: as the
+        command line and the root config say (--hide-paths, ADR 0229) }
+      ReserveDestination(FPlan[I].OutputPath, EngineOptions.ShownPath(FPlan[I].InputFile) + ' (bytecode)');
+      ReserveDestination(FPlan[I].MapOutputPath, EngineOptions.ShownPath(FPlan[I].InputFile) + ' (source map)');
     end;
     // A planned file cannot also be a directory needed by another output.
     // Check after collecting all destinations so input order does not matter.
@@ -469,7 +471,7 @@ begin
       begin
         if Parallel then
         begin
-          WriteLn('Error in ', ShownPathFor(FPlan[I].InputFile, FPlan[I].InputFile), ': ', Workers[I].FErrorDetail);
+          WriteLn('Error in ', ShownPathFor(FPlan[I].InputFile), ': ', Workers[I].FErrorDetail);
           ExitCode := 1;
         end
         else if ErrorClass = nil then

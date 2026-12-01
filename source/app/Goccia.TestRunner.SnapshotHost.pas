@@ -36,14 +36,14 @@ type
     property SnapshotPath: string read FSnapshotPath;
   end;
 
-{ Inline edits are process-wide because several test engines can execute the
-  same imported source or different virtual sections of one multifile source.
-  Engines only enqueue edits; the runner applies the combined descending edit
-  set after every engine has finished reading the original source. }
 type
   { a source file's path as its own lines show it (--hide-paths, resolved per file) }
   TGocciaShownSourcePath = function(const APath: string): string of object;
 
+{ Inline edits are process-wide because several test engines can execute the
+  same imported source or different virtual sections of one multifile source.
+  Engines only enqueue edits; the runner applies the combined descending edit
+  set after every engine has finished reading the original source. }
 procedure ResetPendingInlineSnapshots;
 procedure DiscardPendingInlineSnapshots;
 { an error names the source as AShownPath shows it, or as this thread's diagnostics show it without one }
