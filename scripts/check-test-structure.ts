@@ -192,6 +192,20 @@ const CROSS_SURFACE_CONTRACT_ALLOWLIST = new Map<string, AllowlistEntry>([
     },
   ],
   [
+    "tests/built-ins/Iterator/next-not-callable.js",
+    {
+      reason:
+        "one IteratorStep contract that every built-in stepping a user iterator reports a next that is not callable with the same TypeError",
+    },
+  ],
+  [
+    "tests/built-ins/Iterator/not-iterable.js",
+    {
+      reason:
+        "one GetIterator contract that syntax and the built-ins taking an iterable report a value that is not iterable, an entry that is not an object and a return that is not callable with the catalogue's texts",
+    },
+  ],
+  [
     "tests/built-ins/Date/prototype/receiver-branding.js",
     {
       reason:
