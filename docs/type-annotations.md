@@ -183,7 +183,7 @@ A leading `<` is ambiguous: it can open a JSX element or a type parameter list. 
   const literal = <const T,>(v: T) => v;
   ```
 
-  `extends` followed by `=`, `>` or `/` is an attribute instead, so `<T extends />`, `<T extends="a" />` and `<T extends>…</T>` stay elements, as they do in TypeScript, and so does a tag that is a reserved word, such as `<var extends x />`. Unlike Babel, which has no type parameters in JSX, `<Foo extends bar />` therefore opens a type parameter list in every extension above: give `extends` a value or write it after another attribute.
+  `extends` followed by `=`, `>` or `/` is an attribute instead, so `<T extends />`, `<T extends="a" />` and `<T extends>…</T>` stay elements, as they do in TypeScript, and so does a tag that is a reserved word, such as `<var extends x />`. Unlike Babel, which tries an element first, `<Foo extends bar />` therefore opens a type parameter list in every extension above: give `extends` a value or write it after another attribute.
 
   Use a `.ts` or `.mts` source when an annotation needs the bare `<T>` form.
 

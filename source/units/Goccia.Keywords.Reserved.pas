@@ -101,8 +101,39 @@ const
 
 function IsReservedKeyword(const AName: string): Boolean; {$IFDEF FPC}inline;{$ENDIF}
 function IsStrictModeReservedKeyword(const AName: string): Boolean; {$IFDEF FPC}inline;{$ENDIF}
+{ ES2026 §12.7.2 ReservedWord, the spelling a token is classified by. The
+  reserved keyword list above answers a different question, which names a
+  binding may not use in this language profile: it holds `let` and leaves
+  out `await`, `yield` and `debugger`. }
+function IsReservedWord(const AName: string): Boolean;
 
 implementation
+
+uses
+  Goccia.Keywords.Contextual;
+
+const
+  ReservedWords: array[0..37] of string = (
+    KEYWORD_AWAIT, KEYWORD_BREAK, KEYWORD_CASE, KEYWORD_CATCH, KEYWORD_CLASS,
+    KEYWORD_CONST, KEYWORD_CONTINUE, KEYWORD_DEBUGGER, KEYWORD_DEFAULT,
+    KEYWORD_DELETE, KEYWORD_DO, KEYWORD_ELSE, KEYWORD_ENUM, KEYWORD_EXPORT,
+    KEYWORD_EXTENDS, KEYWORD_FALSE, KEYWORD_FINALLY, KEYWORD_FOR,
+    KEYWORD_FUNCTION, KEYWORD_IF, KEYWORD_IMPORT, KEYWORD_IN,
+    KEYWORD_INSTANCEOF, KEYWORD_NEW, KEYWORD_NULL, KEYWORD_RETURN,
+    KEYWORD_SUPER, KEYWORD_SWITCH, KEYWORD_THIS, KEYWORD_THROW, KEYWORD_TRUE,
+    KEYWORD_TRY, KEYWORD_TYPEOF, KEYWORD_VAR, KEYWORD_VOID, KEYWORD_WHILE,
+    KEYWORD_WITH, KEYWORD_YIELD
+  );
+
+function IsReservedWord(const AName: string): Boolean;
+var
+  I: Integer;
+begin
+  for I := Low(ReservedWords) to High(ReservedWords) do
+    if AName = ReservedWords[I] then
+      Exit(True);
+  Result := False;
+end;
 
 function IsReservedKeyword(const AName: string): Boolean;
 var

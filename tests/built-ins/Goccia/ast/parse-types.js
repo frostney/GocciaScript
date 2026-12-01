@@ -721,53 +721,81 @@ describe("ast.parse with expressions: type syntax", () => {
     }
   };
 
-  test("with jsx on, extends before ==, => or /= is not an attribute, as in TypeScript", () => {
-    for (const source of [
-      "const f = <T extends == 1>(x: T) => x;\n",
-      "const f = <T extends => 1>(x: T) => x;\n",
-      "const f = <T extends /= 1>(x: T) => x;\n",
-    ]) {
-      expect(readsElement(source)).toBe(false);
-    }
+  test("with jsx on, extends before == or => is not an attribute, as in TypeScript", () => {
+    expect(readsElement("const f = <T extends == 1>(x: T) => x;\n")).toBe(false);
+    expect(readsElement("const f = <T extends => 1>(x: T) => x;\n")).toBe(false);
+  });
+
+  test("with jsx on, extends before /= is not an attribute, as in TypeScript", () => {
+    expect(readsElement("const f = <T extends /= 1>(x: T) => x;\n")).toBe(false);
   });
 
   test("with jsx on, a line break between extends and its constraint is skipped", () => {
     expect(opensArrow("const f = <T extends\n  object>(x: T) => x;\n")).toBe("<T extends\n  object>");
   });
 
-  test("with jsx on, a const type parameter list opens a generic arrow", () => {
+  test("with jsx on, a constrained const type parameter opens a generic arrow", () => {
     expect(opensArrow("const f = <const K extends keyof P>(field: K) => field;\n")).toBe(
       "<const K extends keyof P>",
     );
+  });
+
+  test("with jsx on, a const type parameter with a trailing comma opens a generic arrow", () => {
     expect(opensArrow("const f = <const T,>(x: T) => x;\n")).toBe("<const T,>");
   });
 
-  test("with jsx on, a comment before , = or extends is skipped", () => {
+  test("with jsx on, a comment before a trailing comma is skipped", () => {
     expect(opensArrow("const f = <T /* c */ ,>(x: T) => x;\n")).toBe("<T /* c */ ,>");
+  });
+
+  test("with jsx on, a comment before a default is skipped", () => {
     expect(opensArrow("const f = <T /* c */ = string,>(x: T) => x;\n")).toBe("<T /* c */ = string,>");
+  });
+
+  test("with jsx on, a comment before extends is skipped", () => {
     expect(opensArrow("const f = <T // c\n  extends object>(x: T) => x;\n")).toBe("<T // c\n  extends object>");
   });
 
-  test("with jsx on, extends written as an attribute keeps the element", () => {
-    for (const source of [
-      "const e = <T extends />;\n",
-      "const e = <T extends=\"a\" />;\n",
-      "const e = <T extends>x</T>;\n",
-      "const e = <T /* c */ extends>x</T>;\n",
-      "const e = <T extends // c\n/>;\n",
-    ]) {
-      keepsElement(source);
-    }
+  test("with jsx on, extends before /> is an attribute", () => {
+    keepsElement("const e = <T extends />;\n");
+    keepsElement("const e = <T extends // c\n/>;\n");
+  });
+
+  test("with jsx on, extends before = is an attribute", () => {
+    keepsElement("const e = <T extends=\"a\" />;\n");
+  });
+
+  test("with jsx on, extends before > is an attribute", () => {
+    keepsElement("const e = <T extends>x</T>;\n");
+    keepsElement("const e = <T /* c */ extends>x</T>;\n");
   });
 
   test("with jsx on, a tag that is a reserved word keeps the element", () => {
     keepsElement("const e = <var extends x />;\n");
     keepsElement("const e = <switch extends a b />;\n");
+    keepsElement("const e = <debugger extends x />;\n");
+  });
+
+  test("with jsx on, let is a name, as in TypeScript", () => {
+    expect(readsElement("const e = <let extends x />;\n")).toBe(false);
+  });
+
+  test("with jsx on, const before anything but a name keeps the element", () => {
     keepsElement("const e = <const />;\n");
   });
 
   test("with jsx on, extends with another attribute after it opens a type parameter list, as in TypeScript", () => {
-    expect(readsElement("const e = <Foo extends bar />;\n")).toBe(false);
+    for (const fileName of ["C.tsx", "C.jsx", "C.js", "C.mjs"]) {
+      const result = (() => {
+        try {
+          return find(parseTypes("const e = <Foo extends bar />;\n", { jsx: true, fileName }).root, "JSXElement");
+        } catch (error) {
+          return error.message.startsWith("JSX:") ? "JSX scan" : undefined;
+        }
+      })();
+
+      expect(result).toBe(undefined);
+    }
   });
 
   test("children nest inside their parent and siblings do not overlap", () => {

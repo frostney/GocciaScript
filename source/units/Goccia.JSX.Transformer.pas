@@ -944,13 +944,13 @@ function TGocciaJSXTransformer.OpensTypeParameterList(
       Result := #0;
   end;
 
-  { TypeScript's reserved words, ECMAScript's ReservedWord less `await` and
-    `yield`: IsReservedKeyword's list also holds `let`, which TypeScript
-    reads as a name, and leaves out `debugger`. }
+  { TypeScript's reserved words: ECMAScript's ReservedWord less `await` and
+    `yield`, which TypeScript reads as names outside the functions that
+    give them meaning. }
   function IsTypeScriptReservedWord(const AWord: string): Boolean;
   begin
-    Result := (IsReservedKeyword(AWord) and (AWord <> KEYWORD_LET)) or
-      (AWord = KEYWORD_DEBUGGER);
+    Result := IsReservedWord(AWord) and (AWord <> KEYWORD_AWAIT) and
+      (AWord <> KEYWORD_YIELD);
   end;
 
 var
