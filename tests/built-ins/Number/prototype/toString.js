@@ -176,10 +176,13 @@ describe("Number.prototype.toString radix at the ends of the Number range", () =
   // Past a Number's 53 bits of precision the digits are implementation-approximated (ES2026 6.1.6.1.20). The
   // engine follows V8's DoubleToRadixCString, so the expected strings are V8's (Node 24.21). In radix 2 and 16
   // every digit is exact.
-  test("magnitudes past 2^53 return their digits instead of ending the process", () => {
+  test("integers whose digits run past 53 bits of precision end in zeros", () => {
     expect((1e100).toString(36)).toBe("2hqbczu2ow6" + "0".repeat(54));
     expect((-1.5e300).toString(7)).toBe("-13160051451131103204" + "0".repeat(336));
     expect((1.7976931348623157e308).toString(36)).toBe("1a1e4vngaiqo" + "0".repeat(187));
+  });
+
+  test("integers just past 2^53 keep every exact digit", () => {
     expect((-9007199254740994).toString(36)).toBe("-2gosa7pa2gy");
     expect((2 ** 60 + 2 ** 8).toString(16)).toBe("1000000000000100");
   });
