@@ -1561,7 +1561,7 @@ begin
       Result := DefineModuleManifestVirtualModules(P, Err)
     else if not GuestReadAllowed(P, Err) then
     begin
-      Err := 'PermissionDenied: read: ' + Written;
+      Err := 'PermissionDenied: read: ' + ShownSpecifier(Written);
       Result := False;
     end
     else Result := DefineManifestVirtualModules(P, Err);
@@ -1887,7 +1887,7 @@ begin
   if Assigned(ReadPolicy.Audit) then
     ReadPolicy.Audit(False, Canonical, 'the path is outside the project and no read grant covers it');
   Pending := VUndefined;
-  Err := 'PermissionDenied: read: ' + Path;
+  Err := 'PermissionDenied: read: ' + ShownSpecifier(Path);
   Result := False;
 end;
 

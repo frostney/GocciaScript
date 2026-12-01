@@ -162,9 +162,9 @@ type
     { a parallel file whose source does not load: its report, the class and message of the failure (as
       GocciaRunner's worker reports it) }
     { a file that failed before it ran, in a JSON report: not ok, with the error's type and message }
-    { ARoot: the directory --hide-paths shows the file relative to, '' to show it as it is }
+    { the file named as the run's output names it (--hide-paths) }
     procedure ReportSetupFailure(AReportIndex: Integer; const AFileName, AErrorType, AMessage: string;
-      AStart: Int64; const ARoot: string);
+      AStart: Int64);
     procedure ReportLoadFailure(AReportIndex: Integer; const AFileName: string; const E: Exception;
       AStart: Int64);
     procedure RunOnWorker(const AFileName: string; const ASource: TStringList);
@@ -917,7 +917,7 @@ begin
   except
     on E: EFOpenError do
     begin
-      E.Message := StringReplace(E.Message, AFileName, AShownName, [rfReplaceAll]);
+      E.Message := MessageNamingFileAs(E.Message, AFileName, AShownName);
       raise;
     end;
   end;
@@ -950,7 +950,8 @@ begin
     MapPath := FSourceMap.ValueOr('');
     if MapPath = '' then
       MapPath := AFileName + EXT_MAP;
-    if WriteSourceMapIfAvailable(Transformed.SourceMap, MapPath, AFileName, AFileName) and not IsJsonOutput then
+    if WriteSourceMapIfAvailable(Transformed.SourceMap, MapPath, AFileName, AFileName, EngineOptions.ShownPath(MapPath)) and
+      not IsJsonOutput then
       WriteLn(Format('  Source map written to %s', [EngineOptions.ShownPath(MapPath)]));
   finally
     Transformed.SourceMap.Free;
@@ -994,7 +995,12 @@ begin
   if ADeterministic then
     raise TParseError.Create('--host-environment cannot be combined with --deterministic.');
   if not FileExists(Result) then
+  begin
+    { an absolute path as diagnostics show it (--hide-paths); a relative one as written }
+    if IsAbsoluteHostPath(Written) then
+      Written := EngineOptions.ShownPath(Written);
     raise EFOpenError.Create('Module not found: "' + Written + '"');
+  end;
 end;
 
 procedure TGocciaRunnerApp.RunSource(const AFileName: string;
@@ -1166,12 +1172,12 @@ begin
         begin
           if IsJsonOutput then
             ReportSetupFailure(AReportIndex, AFileName, ToWellFormedUTF16(HostError.ErrorName),
-              ToWellFormedUTF16(HostError.ErrorText), Start, Settings.DiagnosticPathRoot)
+              ToWellFormedUTF16(HostError.ErrorText), Start)
           else
             WriteLn('Fatal error: ', ToWellFormedUTF16(HostError.ErrorName), ': ', ToWellFormedUTF16(HostError.ErrorText));
         end
         else if IsJsonOutput then
-          ReportSetupFailure(AReportIndex, AFileName, 'Exception', GlobalsError, Start, Settings.DiagnosticPathRoot)
+          ReportSetupFailure(AReportIndex, AFileName, 'Exception', GlobalsError, Start)
         else
           WriteLn('Fatal error: ', GlobalsError);
         ExitCode := 1;
@@ -1187,7 +1193,7 @@ begin
           SetupAbort.ErrorText := UnicodeString(GlobalsError);
           SetupInfo := ErrorInfoOf(AFileName, SetupAbort, Engine);
           if IsJsonOutput then
-            ReportSetupFailure(AReportIndex, AFileName, SetupInfo.ErrorType, SetupInfo.Message, Start, Settings.DiagnosticPathRoot)
+            ReportSetupFailure(AReportIndex, AFileName, SetupInfo.ErrorType, SetupInfo.Message, Start)
           else
             WriteLn('Fatal error: ', SetupInfo.Message);
           ExitCode := 1;
@@ -1198,9 +1204,9 @@ begin
           { the file's entry in the JSON report carries the error, by its name when it has one }
           if Engine.DescribeHostError(HostError) and HostError.ErrorIsError and (HostError.ErrorName <> '') then
             ReportSetupFailure(AReportIndex, AFileName, ToWellFormedUTF16(HostError.ErrorName),
-              ToWellFormedUTF16(HostError.ErrorText), Start, Settings.DiagnosticPathRoot)
+              ToWellFormedUTF16(HostError.ErrorText), Start)
           else
-            ReportSetupFailure(AReportIndex, AFileName, 'RuntimeError', GlobalsError, Start, Settings.DiagnosticPathRoot);
+            ReportSetupFailure(AReportIndex, AFileName, 'RuntimeError', GlobalsError, Start);
           Exit;
         end;
         { a globals module that threw is reported as the run's error would be, located where it threw }
@@ -1210,10 +1216,10 @@ begin
         { an error without a location of its own (a refused import's PermissionDenied) keeps its name }
         else if HostError.ErrorIsError and (HostError.ErrorName <> '') then
           WriteLn(FormatErrorWithSourceContext(ToWellFormedUTF16(HostError.ErrorName), ToWellFormedUTF16(HostError.ErrorText),
-            HiddenDiagnosticPath(AFileName, Settings.DiagnosticPathRoot), 0, 0, ASource, IsColorTerminal, ''))
+            EngineOptions.ShownPath(AFileName), 0, 0, ASource, IsColorTerminal, ''))
         else
           WriteLn(FormatErrorWithSourceContext('RuntimeError', GlobalsError,
-            HiddenDiagnosticPath(AFileName, Settings.DiagnosticPathRoot), 0, 0, ASource, IsColorTerminal, ''));
+            EngineOptions.ShownPath(AFileName), 0, 0, ASource, IsColorTerminal, ''));
         ExitCode := 1;
         Exit;
       end;
@@ -1227,7 +1233,7 @@ begin
       if IsJsonOutput then
       begin
         Report := Default(TGocciaFileReport);
-        Report.FileName := HiddenDiagnosticPath(AFileName, Settings.DiagnosticPathRoot);
+        Report.FileName := EngineOptions.ShownPath(AFileName);
         Report.Ok := RunResult.Ok;
         Report.OutputText := Capture.OutputText;
         Report.StdoutText := Capture.StdoutText;
@@ -1411,17 +1417,16 @@ end;
 procedure TGocciaRunnerApp.ReportLoadFailure(AReportIndex: Integer; const AFileName: string;
   const E: Exception; AStart: Int64);
 begin
-  { the run's --hide-paths root: '' when it is off }
-  ReportSetupFailure(AReportIndex, AFileName, E.ClassName, E.Message, AStart, EngineOptions.DiagnosticPathRoot);
+  ReportSetupFailure(AReportIndex, AFileName, E.ClassName, E.Message, AStart);
 end;
 
 procedure TGocciaRunnerApp.ReportSetupFailure(AReportIndex: Integer; const AFileName, AErrorType,
-  AMessage: string; AStart: Int64; const ARoot: string);
+  AMessage: string; AStart: Int64);
 var
   Report: TGocciaFileReport;
 begin
   Report := Default(TGocciaFileReport);
-  Report.FileName := HiddenDiagnosticPath(AFileName, ARoot);
+  Report.FileName := EngineOptions.ShownPath(AFileName);
   Report.Ok := False;
   Report.ErrorInfo := DefaultCLIJSONErrorInfo;
   Report.ErrorInfo.ErrorType := AErrorType;

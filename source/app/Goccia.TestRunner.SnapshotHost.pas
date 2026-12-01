@@ -941,7 +941,7 @@ begin
       if Existing.Snapshot <> NormalizedEdit.Snapshot then
         raise Exception.CreateFmt(
           'Conflicting inline snapshots at %s:%d:%d',
-          [NormalizedEdit.SourcePath, NormalizedEdit.Line,
+          [ShownHostPath(NormalizedEdit.SourcePath), NormalizedEdit.Line,
           NormalizedEdit.Column]);
       Exit;
     end;
@@ -986,7 +986,7 @@ begin
           begin
             PendingInlineError := Format(
               'Conflicting inline snapshots at %s:%d:%d',
-              [Edit.SourcePath, Edit.Line, Edit.Column]);
+              [ShownHostPath(Edit.SourcePath), Edit.Line, Edit.Column]);
             PendingInlineEdits.Clear;
             Exit;
           end;
@@ -1042,22 +1042,34 @@ begin
     PendingInlineEdits.Sort(
       TComparer<TGocciaInlineSnapshotEdit>.Construct(CompareInlineEdits));
     CurrentPath := '';
-    for Edit in PendingInlineEdits do
-    begin
-      if Edit.SourcePath <> CurrentPath then
+    try
+      for Edit in PendingInlineEdits do
+      begin
+        if Edit.SourcePath <> CurrentPath then
+        begin
+          if CurrentPath <> '' then
+            WriteUTF8TextFile(CurrentPath, string(Source));
+          CurrentPath := Edit.SourcePath;
+          if not FileExists(CurrentPath) then
+            raise Exception.Create('Inline snapshot source does not exist: ' +
+              ShownHostPath(CurrentPath));
+          Source := ReadUTF8FileText(CurrentPath);
+        end;
+        Source := ApplyInlineEdit(Source, Edit);
+      end;
+      if CurrentPath <> '' then
+        WriteUTF8TextFile(CurrentPath, string(Source));
+    except
+      { a read or write error names the file as diagnostics show it
+        (--hide-paths) }
+      on E: Exception do
       begin
         if CurrentPath <> '' then
-          WriteUTF8TextFile(CurrentPath, string(Source));
-        CurrentPath := Edit.SourcePath;
-        if not FileExists(CurrentPath) then
-          raise Exception.Create('Inline snapshot source does not exist: ' +
-            CurrentPath);
-        Source := ReadUTF8FileText(CurrentPath);
+          E.Message := MessageNamingFileAs(E.Message, CurrentPath,
+            ShownHostPath(CurrentPath));
+        raise;
       end;
-      Source := ApplyInlineEdit(Source, Edit);
     end;
-    if CurrentPath <> '' then
-      WriteUTF8TextFile(CurrentPath, string(Source));
   finally
     PendingInlineEdits.Clear;
     PendingInlineError := '';

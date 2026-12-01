@@ -29,6 +29,7 @@ uses
   Goccia.CLI.Permissions,
   Goccia.CLI.SourceMaps,
   Goccia.CLI.Stdin,
+  Goccia.DiagnosticPaths,
   Goccia.FileExtensions,
   Goccia.JSX.Transformer,
   Goccia.ScriptLoader.Input,
@@ -186,7 +187,7 @@ begin
     if Assigned(Transformed.SourceMap) then
       Transformed.SourceMap.SetSourceContent(0, Text);
     WriteSourceMapIfAvailable(Transformed.SourceMap, AOutput.MapOutputPath,
-      AOutput.OutputPath, SourceName);
+      AOutput.OutputPath, SourceName, EngineOptions.ShownPath(AOutput.MapOutputPath));
   finally
     Transformed.SourceMap.Free;
     Transformed.OriginMap.Free;
@@ -240,7 +241,15 @@ begin
   end;
   if AOutput.CreateParents then
     EnsureHostOutputParent(AOutput.OutputPath);
-  Stream := TFileStream.Create(AOutput.OutputPath, fmCreate);
+  try
+    Stream := TFileStream.Create(AOutput.OutputPath, fmCreate);
+  except
+    on E: EFCreateError do
+    begin
+      E.Message := MessageNamingFileAs(E.Message, AOutput.OutputPath, EngineOptions.ShownPath(AOutput.OutputPath));
+      raise;
+    end;
+  end;
   try
     if Length(Bytes) > 0 then
       Stream.WriteBuffer(Bytes[0], Length(Bytes));
@@ -363,7 +372,7 @@ var
     if Destinations.Find(Canonical, Index) then
       raise TParseError.CreateFmt(
         'Output collision: %s and %s both write to %s',
-        [Sources[PtrInt(Destinations.Objects[Index])], ASource, APath]);
+        [Sources[PtrInt(Destinations.Objects[Index])], ASource, EngineOptions.ShownPath(APath)]);
     Destinations.AddObject(Canonical, TObject(PtrInt(Sources.Add(ASource))));
   end;
 
@@ -379,8 +388,9 @@ begin
     {$IFEND}
     for I := 0 to High(FPlan) do
     begin
-      ReserveDestination(FPlan[I].OutputPath, FPlan[I].InputFile + ' (bytecode)');
-      ReserveDestination(FPlan[I].MapOutputPath, FPlan[I].InputFile + ' (source map)');
+      { the files as the run's output names them (--hide-paths) }
+      ReserveDestination(FPlan[I].OutputPath, EngineOptions.ShownPath(FPlan[I].InputFile) + ' (bytecode)');
+      ReserveDestination(FPlan[I].MapOutputPath, EngineOptions.ShownPath(FPlan[I].InputFile) + ' (source map)');
     end;
     // A planned file cannot also be a directory needed by another output.
     // Check after collecting all destinations so input order does not matter.
@@ -393,7 +403,7 @@ begin
           raise TParseError.CreateFmt(
             'Output collision: %s and %s require %s as both a file and a directory',
             [Sources[PtrInt(Destinations.Objects[Index])],
-             Sources[PtrInt(Destinations.Objects[I])], ParentPath]);
+             Sources[PtrInt(Destinations.Objects[I])], EngineOptions.ShownPath(ParentPath)]);
         NextParent := ExtractFileDir(ParentPath);
         if NextParent = ParentPath then
           Break;

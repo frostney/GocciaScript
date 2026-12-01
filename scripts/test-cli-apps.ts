@@ -38,7 +38,7 @@ import {
   renameSync,
   unlinkSync,
 } from "fs";
-import { dirname, join, resolve } from "path";
+import { dirname, join, resolve, sep } from "path";
 import { fileURLToPath } from "url";
 import {
   RUNNER,
@@ -14308,6 +14308,22 @@ await section("Runner: --help lists the sandbox options and explains sandbox mod
 // --hide-paths option (ADR 0225)
 // ============================================================================
 
+/** Runs `binary` with `args` in `cwd`; its exit code and its stdout and stderr together. */
+const spawnOutput = (binary: string, args: string[], cwd: string) => {
+  const proc = Bun.spawnSync([resolve(binary), ...args], { cwd, stdout: "pipe", stderr: "pipe" });
+  return { exitCode: proc.exitCode, out: normalizeLineEndings(proc.stdout.toString() + proc.stderr.toString()) };
+};
+const expectIncludes = (text: string, needle: string, label: string) => {
+  if (!text.includes(needle)) throw new Error(`${label}: expected ${JSON.stringify(needle)} in:\n${text}`);
+};
+const expectExcludes = (text: string, needle: string, label: string) => {
+  if (text.includes(needle)) throw new Error(`${label}: expected no ${JSON.stringify(needle)} in:\n${text}`);
+};
+/** Fails when `text` names `dir` as the OS spells it or as its real path (/private/var/... on macOS). */
+const expectNoDirectory = (text: string, dir: string, label: string) => {
+  for (const base of new Set([dir, realpathSync(dir)])) expectExcludes(text, base, label);
+};
+
 await section("Runner: --hide-paths shows diagnostic files relative to the config's directory...", async () => {
   // proj/goccia.json is the root config; ext/ is outside it. The temporary directory is used as the OS spells it, so on
   // macOS the entry is under /var/... while imported modules are named by their real path under /private/var/...
@@ -14349,12 +14365,8 @@ await section("Runner: --hide-paths shows diagnostic files relative to the confi
       };
     };
     const readExt = `--allow-read=${ext}`;
-    const expectIn = (text: string, needle: string, label: string) => {
-      if (!text.includes(needle)) throw new Error(`${label}: expected ${JSON.stringify(needle)} in:\n${text}`);
-    };
-    const expectNot = (text: string, needle: string, label: string) => {
-      if (text.includes(needle)) throw new Error(`${label}: expected no ${JSON.stringify(needle)} in:\n${text}`);
-    };
+    const expectIn = expectIncludes;
+    const expectNot = expectExcludes;
 
     // Frames, the uncaught error's location and its code frame, from proj/ with the config in use.
     const hidden = run(["main.mjs", readExt, "--hide-paths"], proj);
@@ -14484,17 +14496,9 @@ await section("Runner: --hide-paths also hides paths in messages, suggestions an
     writeFileSync(join(proj, "outside.mjs"), "import { x } from \"../ext/x.mjs\";\nconsole.log(x);\n");
     writeFileSync(join(proj, "computed.mjs"), "const p = \"./src/\" + \"data.mjs\";\nawait import(p);\n");
     writeFileSync(join(proj, "computedRoot.mjs"), "const p = \"./\" + \"here.mjs\";\nawait import(p);\n");
-    const spawn = (binary: string, args: string[], cwd: string) => {
-      const proc = Bun.spawnSync([resolve(binary), ...args], { cwd, stdout: "pipe", stderr: "pipe" });
-      return { exitCode: proc.exitCode, out: normalizeLineEndings(proc.stdout.toString() + proc.stderr.toString()) };
-    };
-    const expectIn = (text: string, needle: string, label: string) => {
-      if (!text.includes(needle)) throw new Error(`${label}: expected ${JSON.stringify(needle)} in:\n${text}`);
-    };
-    const expectNoPaths = (text: string, label: string) => {
-      for (const base of [tmp, realTmp])
-        if (text.includes(base)) throw new Error(`${label}: expected no ${JSON.stringify(base)} in:\n${text}`);
-    };
+    const spawn = spawnOutput;
+    const expectIn = expectIncludes;
+    const expectNoPaths = (text: string, label: string) => expectNoDirectory(text, tmp, label);
 
     // A permission error's Suggestion line: a file outside the root, one inside it, and the root itself.
     const outside = spawn(RUNNER, ["outside.mjs", "--hide-paths"], proj);
@@ -14507,6 +14511,7 @@ await section("Runner: --hide-paths also hides paths in messages, suggestions an
     expectNoPaths(inside.out, "a Suggestion for a file inside the root");
     const root = spawn(RUNNER, ["computedRoot.mjs", "--hide-paths"], proj);
     expectIn(root.out, "so here.mjs needs a read grant: --allow-read=.,", "a Suggestion that names the root");
+    expectNoPaths(root.out, "a Suggestion that names the root");
     // The same Suggestion through an import() rejection the program catches and reports itself.
     writeFileSync(join(proj, "caught.mjs"),
       "try { await import(\"../ext/x.mjs\"); } catch (e) { console.log(e.name, e.message); }\n");
@@ -14561,7 +14566,26 @@ await section("Runner: --hide-paths also hides paths in messages, suggestions an
     expectIn(latin1.out, "in file \"latin1.mjs\"", "an entry that is not UTF-8");
     expectNoPaths(latin1.out, "an entry that is not UTF-8");
     const latin1Test = spawn(TESTRUNNER, ["-P", join(proj, "latin1.mjs"), "--hide-paths"], proj);
+    expectIn(latin1Test.out, "in file \"latin1.mjs\"", "the test runner's entry that is not UTF-8");
     expectNoPaths(latin1Test.out, "the test runner's entry that is not UTF-8");
+
+    // A bytecode module that does not load, the source map's line, a --globals file and a --host-environment module
+    // that are not there.
+    writeFileSync(join(proj, "bad.gbc"), "garbage");
+    writeFileSync(join(proj, "gbc.mjs"), "import \"./bad.gbc\";\n");
+    const gbc = spawn(RUNNER, ["gbc.mjs", "--hide-paths"], proj);
+    expectIn(gbc.out, "Cannot load bytecode module 'bad.gbc'", "a bytecode module that does not load");
+    expectNoPaths(gbc.out, "a bytecode module that does not load");
+    writeFileSync(join(proj, "j.jsx"), "const x = 1;\nconsole.log(<b>{x}</b>);\n");
+    const map = spawn(RUNNER, [join(proj, "j.jsx"), "--source-map", "--hide-paths"], proj);
+    expectIn(map.out, "  Source map written to j.jsx.map", "the source map's line");
+    expectNoPaths(map.out, "the source map's line");
+    const globals = spawn(RUNNER, ["ok.mjs", `--globals=${join(ext, "missing.json")}`, "--hide-paths"], proj);
+    expectIn(globals.out, "\"<external>/missing.json\"", "a --globals file that is not there");
+    expectNoPaths(globals.out, "a --globals file that is not there");
+    const hostEnvironment = spawn(RUNNER, ["ok.mjs", `--host-environment=${join(ext, "nope.js")}`, "--hide-paths"], proj);
+    expectIn(hostEnvironment.out, "Module not found: \"<external>/nope.js\"", "a --host-environment module that is not there");
+    expectNoPaths(hostEnvironment.out, "a --host-environment module that is not there");
 
     // The test runner's progress lines, inside and outside the root.
     writeFileSync(join(proj, "a.test.js"), "test(\"a\", () => { expect(1).toBe(1); });\n");
@@ -14621,13 +14645,8 @@ await section("Runner: only the command line and the root config set --hide-path
     mkdirSync(join(proj, "sub"), { recursive: true });
     writeFileSync(join(proj, "sub", "throws.mjs"), "throw new Error(\"nested\");\n");
     writeFileSync(join(proj, "sub", "n.test.js"), "test(\"n\", () => { throw new Error(\"nested\"); });\n");
-    const spawn = (binary: string, args: string[]) => {
-      const proc = Bun.spawnSync([resolve(binary), ...args], { cwd: proj, stdout: "pipe", stderr: "pipe" });
-      return normalizeLineEndings(proc.stdout.toString() + proc.stderr.toString());
-    };
-    const expectIn = (text: string, needle: string, label: string) => {
-      if (!text.includes(needle)) throw new Error(`${label}: expected ${JSON.stringify(needle)} in:\n${text}`);
-    };
+    const spawn = (binary: string, args: string[]) => spawnOutput(binary, args, proj).out;
+    const expectIn = expectIncludes;
     const hasPath = (text: string) => text.includes(tmp) || text.includes(realTmp);
 
     // The root config turns it on; the nested config's false does not turn it off, and says so.
@@ -14657,6 +14676,22 @@ await section("Runner: only the command line and the root config set --hide-path
     writeFileSync(join(proj, "sub", "goccia.json"), "{ \"hide-paths\": false }\n");
     const agrees = spawn(RUNNER, ["--config=goccia.json", join(proj, "sub", "throws.mjs")]);
     if (agrees.includes("hide-paths")) throw new Error(`A nested config that agrees should not warn:\n${agrees}`);
+
+    // GocciaTestRunner given several files and no --config has no root config: the project's own "hide-paths": true
+    // is reported as ignored, with how to turn it on.
+    writeFileSync(join(proj, "goccia.json"), "{ \"hide-paths\": true }\n");
+    rmSync(join(proj, "sub", "goccia.json"));
+    writeFileSync(join(proj, "a.test.js"), "test(\"a\", () => { expect(1).toBe(1); });\n");
+    writeFileSync(join(proj, "b.test.js"), "test(\"b\", () => { expect(1).toBe(1); });\n");
+    const several = spawn(TESTRUNNER, ["-P", "a.test.js", "b.test.js"]);
+    // the option is off for that run, so the warning names the config by its full path (its real path on macOS)
+    expectIn(several,
+      `${sep}goccia.json sets "hide-paths": true, which only the command line and the root config set; ignoring it (no root config applies to this run: pass --config or --hide-paths)`,
+      "several test files without --config");
+    const severalOn = spawn(TESTRUNNER, ["-P", "--config=goccia.json", join(proj, "a.test.js"), join(proj, "b.test.js")]);
+    expectIn(severalOn, "] a.test.js", "several test files with --config");
+    if (hasPath(severalOn) || severalOn.includes("ignoring it"))
+      throw new Error(`--config should hide the paths of several test files without a warning:\n${severalOn}`);
 
     // The trust commands run no script, so they never report a config's "hide-paths" as ignored.
     writeFileSync(join(proj, "goccia.json"), `{ "hide-paths": true, "permissions": { "allow-read": ["./sub"] } }\n`);

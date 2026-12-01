@@ -57,5 +57,8 @@ the option.
   not showing where the file is. Without `--hide-paths` the suggestion names the real path.
 - A nested config can no longer turn the option off for a directory of test fixtures; run without `--hide-paths` to
   see their full paths.
+- GocciaTestRunner given several files and no `--config` applies no root config, so a project's `"hide-paths": true`
+  no longer hides that run's paths as it did when each file's own config set the option. The warning names
+  `--config` and `--hide-paths`, either of which turns it on.
 - Output written before the root config is read (an error in reading the root config itself, `--config` naming a path
   that is not there) cannot know the setting and keeps the path as given.

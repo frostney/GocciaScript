@@ -445,7 +445,7 @@ Error: s
     at <module> (main.mjs:3:13)
 ```
 
-The root is the directory of the root config, the one `--config` names or the one found from the entry, or the working directory when there is none; a nested config that governs a file does not move it. The setting holds for the whole run: only `--hide-paths` and the root config's `"hide-paths": true` turn it on. A nested config's `"hide-paths"` is ignored, with a warning when its value disagrees with the run's. A path spelled through a link, such as macOS's `/var` for `/private/var`, counts as inside the root when its real path is inside the root's real path; the root itself, when a line names it as a directory, is shown as `.`.
+The root is the directory of the root config, the one `--config` names or the one found from the entry, or the working directory when there is none; a nested config that governs a file does not move it. The setting holds for the whole run: only `--hide-paths` and the root config's `"hide-paths": true` turn it on. A nested config's `"hide-paths"` is ignored, with a warning when its value disagrees with the run's. A test runner given several files and no `--config` has no root config ([Build System](build-system.md#configuration-file-gocciajson)), so a project's `"hide-paths": true` applies to it only through `--config` or `--hide-paths`; the warning says so. A path spelled through a link, such as macOS's `/var` for `/private/var`, counts as inside the root when its real path is inside the root's real path; the root itself, when a line names it as a directory, is shown as `.`.
 
 It covers every line a run prints that names a host file:
 

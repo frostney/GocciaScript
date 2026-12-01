@@ -844,7 +844,7 @@ end;
 function TGocciaCLIApplication.LoadFileConfig(
   const APath: string): TConfigEntryArray;
 var
-  Value: string;
+  Value, Hint: string;
 begin
   Result := ParseConfigFile(APath);
   ValidateConfigEntries(Result, FAllOptions);
@@ -856,10 +856,19 @@ begin
      ((Value = 'true') <> FEngineOptions.HidePaths.Present) and
      ((FRootConfigPath = '') or
       (TrustKeyForPath(APath) <> TrustKeyForPath(FRootConfigPath))) then
+  begin
+    { a run without a root config (several test files and no --config) says
+      how to give it one }
+    if FRootConfigPath = '' then
+      Hint := Format(' (no root config applies to this run: pass --config ' +
+        'or --%s)', [FEngineOptions.HidePaths.LongName])
+    else
+      Hint := '';
     WarnOnce(TrustKeyForPath(APath) + #0 + FEngineOptions.HidePaths.LongName,
       Format('Warning: %s sets "%s": %s, which only the command line and the ' +
-      'root config set; ignoring it', [ShownPath(APath),
-      FEngineOptions.HidePaths.LongName, Value]));
+      'root config set; ignoring it%s', [ShownPath(APath),
+      FEngineOptions.HidePaths.LongName, Value, Hint]));
+  end;
 end;
 
 function TGocciaCLIApplication.ShownPath(const APath: string): string;
@@ -1613,17 +1622,10 @@ begin
     begin
       if IsEngineFault(E) then
         raise;
+      { the message names the file, as given or expanded, in quotes }
       Shown := ShownPath(AFileName);
-      { the message names the file as given or expanded, never both }
-      if Shown <> AFileName then
-      begin
-        if Pos(ExpandFileName(AFileName), E.Message) > 0 then
-          E.Message := StringReplace(E.Message, ExpandFileName(AFileName),
-            Shown, [rfReplaceAll])
-        else
-          E.Message := StringReplace(E.Message, AFileName, Shown,
-            [rfReplaceAll]);
-      end;
+      E.Message := MessageNamingFileAs(MessageNamingFileAs(E.Message,
+        ExpandFileName(AFileName), Shown), AFileName, Shown);
       raise;
     end;
   end;

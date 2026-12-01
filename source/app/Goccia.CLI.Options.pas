@@ -123,7 +123,10 @@ type
       root config's, or the working directory without one; '' when it is off.
       Only the command line and the root config turn it on, for the whole run
       (ADR 0228); Goccia.CLI.Application sets it once the root config is
-      read. }
+      read, and for the main thread's diagnostics. Every engine of the run
+      gets the same root (ResolveFileSettings), so ShownPath and an engine
+      thread's ShownHostPath agree; a sandbox engine gets '' instead, its
+      paths being virtual. }
     property DiagnosticPathRoot: string read FDiagnosticPathRoot
       write FDiagnosticPathRoot;
     { APath as the run's output shows it: under --hide-paths relative to

@@ -39,6 +39,10 @@ function StackSourceForDisplay(const ASource: UnicodeString): UnicodeString;
   APath as it is without a root }
 function ShownHostPath(const APath: string): string;
 
+{ AText, an error's message that names APath in double quotes (FileUtils'
+  and the RTL's file errors), naming it "AShown" instead }
+function MessageNamingFileAs(const AText, APath, AShown: string): string;
+
 { AText with the file of each frame line from line AFirstFrameLine on
   (counting from 0; a line "    at <name> (<file>:<line>:<column>)") shown as
   StackSourceForDisplay shows it; AText as it is without a root. For a stack
@@ -233,9 +237,15 @@ end;
 
 function ShownHostPath(const APath: string): string;
 begin
-  if StackPathRoot = '' then
-    Exit(APath);
   Result := UTF8Encode(StackSourceForDisplay(UTF8Decode(APath)));
+end;
+
+function MessageNamingFileAs(const AText, APath, AShown: string): string;
+begin
+  if (APath = '') or (AShown = APath) then
+    Exit(AText);
+  Result := StringReplace(AText, '"' + APath + '"', '"' + AShown + '"',
+    [rfReplaceAll]);
 end;
 
 { ALine's file shown as StackSourceForDisplay shows it, when ALine is a frame
