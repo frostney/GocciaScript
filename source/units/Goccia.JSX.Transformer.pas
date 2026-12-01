@@ -1804,24 +1804,9 @@ begin
     begin
       if PeekAt(1) = '/' then
       begin
-        if ATagName = '' then
-        begin
-          NoteToken(jtkPunctuator, FPos, FPos + 1);
-          NoteToken(jtkPunctuator, FPos + 1, FPos + 2);
-          AdvanceInput;
-          AdvanceInput;
-          SkipWhitespace;
-          if not IsAtEnd and IsIdentifierStart(CurrentChar) then
-            RaiseJSXError(Format(
-              'JSX: Expected closing tag </> but found </%s>',
-              [ReadJSXTagName]));
-          if IsAtEnd or (CurrentChar <> '>') then
-            RaiseJSXError('JSX: Expected ">" to end the closing tag </>');
-          NoteToken(jtkPunctuator, FPos, FPos + 1);
-          AdvanceInput;
-        end
-        else
-          ExpectJSXClosingTag(ATagName);
+        // A fragment's tag name is '', so `</>` closes it and any other
+        // closing tag is a mismatch.
+        ExpectJSXClosingTag(ATagName);
         Exit;
       end;
 

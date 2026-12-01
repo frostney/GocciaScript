@@ -259,10 +259,13 @@ describe("ast.parse", () => {
     );
   });
 
-  test("with jsx on, an element whose child container reaches the end of the input is a SyntaxError at its <", () => {
+  test("with jsx on, an element whose text after a child container reaches the end of the input is a SyntaxError at its <", () => {
     expect(jsxSyntaxError("const a = <div>{1}\nuse(a);\n")).toBe(
       "JSX: Element <div> has no closing tag </div> (1:11)",
     );
+  });
+
+  test("with jsx on, an element whose child container does not close is a SyntaxError at its <", () => {
     expect(jsxSyntaxError("const a = <div>{use(\n")).toBe(
       "JSX: Element <div> has no closing tag </div> (1:11)",
     );
@@ -294,13 +297,16 @@ describe("ast.parse", () => {
     );
   });
 
-  test("with jsx on, a closing tag the input ends inside is a SyntaxError", () => {
+  test("with jsx on, an element's closing tag the input ends inside is a SyntaxError", () => {
     expect(jsxSyntaxError("const a = <div>hi</div")).toBe('JSX: Expected ">" to end the closing tag </div> (1:23)');
+  });
+
+  test("with jsx on, a fragment's closing tag the input ends inside is a SyntaxError", () => {
     expect(jsxSyntaxError("const a = <>hi</")).toBe('JSX: Expected ">" to end the closing tag </> (1:17)');
   });
 
   test("with jsx on, a fragment closed by a named tag is a SyntaxError", () => {
-    expect(jsxSyntaxError("const a = <>hi</div>;\n")).toBe("JSX: Expected closing tag </> but found </div> (1:20)");
+    expect(jsxSyntaxError("const a = <>hi</div>;\n")).toBe("JSX: Expected closing tag </> but found </div> (1:21)");
   });
 
   test("with jsx on, the open element is reported in every JSX extension", () => {
