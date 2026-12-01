@@ -103,10 +103,11 @@ describe("Performance Barometer data", () => {
       null,
     );
     expect(point.complete).toBe(false);
-    expect(point.quickjsRatio).toBeNull();
-    expect(point.nodeRatio).toBeNull();
-    expect(point.nodeJitlessRatio).toBeNull();
-    expect(point.jscRatio).toBeNull();
+    expect(point.gocciaJitOverQuickjs).toBeNull();
+    expect(point.gocciaInterpreterOverQuickjs).toBeNull();
+    expect(point.nodeOverQuickjs).toBeNull();
+    expect(point.nodeJitlessOverQuickjs).toBeNull();
+    expect(point.jscOverQuickjs).toBeNull();
   });
 
   test("normalizes a driver 2 report with node-jitless and jsc", async () => {
@@ -246,12 +247,14 @@ describe("Performance Barometer data", () => {
         targetNames: ["Tiny"],
       },
     );
+    // A run before #2187 measured the interpreter as `goccia`.
     expect(point).toMatchObject({
       complete: true,
-      quickjsRatio: 2,
-      nodeRatio: 4,
-      nodeJitlessRatio: null,
-      jscRatio: null,
+      gocciaInterpreterOverQuickjs: 2,
+      gocciaJitOverQuickjs: null,
+      nodeOverQuickjs: 0.5,
+      nodeJitlessOverQuickjs: null,
+      jscOverQuickjs: null,
     });
   });
 
@@ -278,7 +281,7 @@ describe("Performance Barometer data", () => {
     };
     const point = (value: typeof summary) =>
       performanceDashboardTestApi.timelinePoint("awfy", run, value);
-    expect(point(summary).jscRatio).toBe(1.6);
+    expect(point(summary).jscOverQuickjs).toBe(1.25);
     expect(
       point({
         ...summary,
@@ -325,11 +328,12 @@ describe("Performance Barometer data", () => {
     expect(key(summary)).toBe(base);
     expect(
       performanceDashboardTestApi.timelinePoint("awfy", run, summary)
-        .nodeJitlessRatio,
-    ).toBe(3);
+        .nodeJitlessOverQuickjs,
+    ).toBe(2 / 3);
     expect(
-      performanceDashboardTestApi.timelinePoint("awfy", run, summary).jscRatio,
-    ).toBe(1.6);
+      performanceDashboardTestApi.timelinePoint("awfy", run, summary)
+        .jscOverQuickjs,
+    ).toBe(1.25);
   });
 
   test("builds retained history from daily summaries and reads only the latest report", async () => {
@@ -453,10 +457,11 @@ describe("Performance Barometer data", () => {
         "createdAt",
         "complete",
         "stale",
-        "quickjsRatio",
-        "nodeRatio",
-        "nodeJitlessRatio",
-        "jscRatio",
+        "gocciaJitOverQuickjs",
+        "gocciaInterpreterOverQuickjs",
+        "nodeJitlessOverQuickjs",
+        "jscOverQuickjs",
+        "nodeOverQuickjs",
         "failedWorkloadCount",
         "workloadCount",
         "repetitions",
@@ -515,6 +520,13 @@ describe("Performance Barometer data", () => {
       failedWorkloadCount: 2,
       repetitions: 5,
       referenceRatios: { quickjs: 2, node: 4, nodeJitless: null, jsc: null },
+      quickjsRatios: {
+        goccia: 2,
+        gocciaInterpreter: null,
+        nodeJitless: null,
+        jsc: null,
+        node: null,
+      },
       engineVersions: {
         goccia: "0.8",
         qjs: "2026-06-04",
@@ -665,6 +677,231 @@ describe("Performance Barometer data", () => {
       engineVersions: { jsc: "2.52.6" },
       driverVersion: 2,
       protocolKey: "alternate|Bounce:100/2/4,Richards:10/3/5",
+    });
+  });
+
+  test("summarizes the Goccia interpreter beside the default build", () => {
+    const stats = {
+      goccia: { ok: 6 },
+      "goccia-interpreter": { ok: 6 },
+      qjs: { ok: 6 },
+      node: { ok: 6 },
+    };
+    const report = {
+      metadata: {
+        driver: { version: 2 },
+        corpus: { awfy: { commit: "awfy-sha" } },
+        engines: [
+          { name: "goccia", version: "0.18" },
+          {
+            name: "goccia-interpreter",
+            version: "0.18",
+            env: { GOCCIA_JIT: "0" },
+          },
+          { name: "qjs", version: "2026-06-04" },
+          { name: "node", version: "v26" },
+        ],
+        options: { repetitions: 6, engineOrder: "alternate" },
+      },
+      targets: [
+        { name: "Richards", kind: "awfy", summary: { engineStats: stats } },
+        {
+          name: "Bounce",
+          kind: "awfy",
+          summary: {
+            engineStats: { ...stats, "goccia-interpreter": { crash: 1 } },
+          },
+        },
+      ],
+      geomeanRatios: {
+        goccia_over_qjs: 0.25,
+        "goccia-interpreter_over_qjs": 0.75,
+        goccia_over_node: 3,
+        node_over_qjs: 0.08,
+      },
+    };
+    const summary = summaryFromAwfyReport(report);
+    // The interpreter is listed, so its failed workload counts.
+    expect(summary.failedWorkloadCount).toBe(1);
+    expect(summary.quickjsRatios).toEqual({
+      goccia: 0.25,
+      gocciaInterpreter: 0.75,
+      nodeJitless: null,
+      jsc: null,
+      node: 0.08,
+    });
+    expect(
+      summaryFromReport({
+        ...report,
+        metadata: { ...report.metadata, corpus: {} },
+      }).quickjsRatios.gocciaInterpreter,
+    ).toBe(0.75);
+  });
+
+  test("charts each engine relative to QuickJS, the Goccia build by when it had the JIT", async () => {
+    const { performanceDashboardTestApi } = await import(
+      "@/lib/performance-dashboard"
+    );
+    const { GOCCIA_JIT_DEFAULT_SINCE } = await import(
+      "@/lib/performance-engines"
+    );
+    const run = (createdAt: string) => ({
+      runId: 1,
+      runNumber: 1,
+      artifactId: 1,
+      runUrl: "https://example.test/run/1",
+      headSha: "abcdef01",
+      shortSha: "abcdef01",
+      createdAt,
+    });
+    const legacySummary = {
+      workloadCount: 14,
+      failedWorkloadCount: 0,
+      referenceRatios: { quickjs: 2, node: 25, nodeJitless: 4, jsc: 2.5 },
+    };
+    const before = performanceDashboardTestApi.timelinePoint(
+      "awfy",
+      run("2026-11-26T19:00:00Z"),
+      legacySummary,
+    );
+    // A run before the JIT shipped measured the interpreter as `goccia`.
+    expect(before).toMatchObject({
+      gocciaInterpreterOverQuickjs: 2,
+      gocciaJitOverQuickjs: null,
+      // (Goccia / QuickJS) / (Goccia / engine) = engine / QuickJS.
+      nodeJitlessOverQuickjs: 0.5,
+      jscOverQuickjs: 0.8,
+      nodeOverQuickjs: 0.08,
+    });
+    const after = performanceDashboardTestApi.timelinePoint(
+      "awfy",
+      run(GOCCIA_JIT_DEFAULT_SINCE),
+      legacySummary,
+    );
+    // From then on `goccia` is the JIT build, and no interpreter ran.
+    expect(after).toMatchObject({
+      gocciaInterpreterOverQuickjs: null,
+      gocciaJitOverQuickjs: 2,
+      nodeJitlessOverQuickjs: 0.5,
+    });
+    // #2187's own run records its push, 19:53:49, a second before GitHub's
+    // merged_at; it measured the JIT. A run a second earlier did not.
+    expect(
+      performanceDashboardTestApi.timelinePoint(
+        "awfy",
+        run("2026-11-26T19:53:49Z"),
+        legacySummary,
+      ).gocciaJitOverQuickjs,
+    ).toBe(2);
+    expect(
+      performanceDashboardTestApi.timelinePoint(
+        "awfy",
+        run("2026-11-26T19:53:48Z"),
+        legacySummary,
+      ),
+    ).toMatchObject({
+      gocciaJitOverQuickjs: null,
+      gocciaInterpreterOverQuickjs: 2,
+    });
+    // Node.js over QuickJS does not depend on Goccia, so its line runs on;
+    // the Goccia lines break by themselves, each empty on one side.
+    expect(after.compatibilityKey).toBe(before.compatibilityKey);
+
+    const current = performanceDashboardTestApi.timelinePoint(
+      "awfy",
+      run("2026-12-01T00:00:00Z"),
+      {
+        ...legacySummary,
+        referenceRatios: { quickjs: 0.25, node: 3, nodeJitless: 0.4, jsc: 0.3 },
+        quickjsRatios: {
+          goccia: 0.25,
+          gocciaInterpreter: 0.75,
+          nodeJitless: 0.6,
+          jsc: 0.7,
+          node: 0.08,
+        },
+        engineVersions: { goccia: "0.18", "goccia-interpreter": "0.18" },
+      },
+    );
+    expect(current).toMatchObject({
+      gocciaJitOverQuickjs: 0.25,
+      gocciaInterpreterOverQuickjs: 0.75,
+      nodeJitlessOverQuickjs: 0.6,
+      jscOverQuickjs: 0.7,
+      nodeOverQuickjs: 0.08,
+    });
+    // A new engine in the alternating order changes the protocol.
+    expect(current.compatibilityKey).not.toBe(after.compatibilityKey);
+
+    const incomplete = performanceDashboardTestApi.timelinePoint(
+      "awfy",
+      run("2026-12-01T00:00:00Z"),
+      { ...legacySummary, failedWorkloadCount: 1 },
+    );
+    expect(incomplete).toMatchObject({
+      complete: false,
+      gocciaJitOverQuickjs: null,
+      nodeOverQuickjs: null,
+    });
+  });
+
+  test("shows the Goccia interpreter in workload detail and degrades without it", async () => {
+    const { performanceDashboardTestApi } = await import(
+      "@/lib/performance-dashboard"
+    );
+    const report = performanceDashboardTestApi.normalizeReport(
+      {
+        metadata: {
+          driver: { version: 2 },
+          engines: ["goccia", "goccia-interpreter", "qjs", "node"].map(
+            (name) => ({ name, version: "v" }),
+          ),
+        },
+        targets: [
+          {
+            name: "Tiny",
+            summary: {
+              engineStats: {
+                goccia: { ok: 6, medianMicros: 25 },
+                "goccia-interpreter": { ok: 6, medianMicros: 75 },
+                qjs: { ok: 6, medianMicros: 100 },
+                node: { ok: 6, medianMicros: 8 },
+              },
+              ratios: {
+                goccia_over_qjs: 0.25,
+                "goccia-interpreter_over_qjs": 0.75,
+              },
+            },
+          },
+          {
+            name: "Broken",
+            summary: {
+              engineStats: {
+                goccia: { ok: 6, medianMicros: 25 },
+                qjs: { ok: 6, medianMicros: 100 },
+                node: { ok: 6, medianMicros: 8 },
+              },
+            },
+          },
+        ],
+      },
+      "awfy",
+    );
+    const [tiny, broken] = performanceDashboardTestApi.targetsFromReport(
+      report,
+      "awfy",
+    );
+    expect(tiny).toMatchObject({
+      status: "complete",
+      goccia: 25,
+      gocciaInterpreter: 75,
+      quickjsRatio: 0.25,
+      gocciaInterpreterQuickjsRatio: 0.75,
+    });
+    expect(broken).toMatchObject({
+      status: "degraded",
+      failure: "goccia-interpreter: missing",
+      gocciaInterpreter: null,
     });
   });
 

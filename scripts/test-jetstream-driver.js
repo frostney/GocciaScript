@@ -124,6 +124,30 @@ console.log('jetstream-driver: engine order and positions...');
     assert(target.samples.find((sample) => sample.engine === 'node-jitless').command.includes('--jitless'),
       'the jitless sample\'s command shows the flag');
     assert(typeof report.geomeanRatios['node_over_node-jitless'] === 'number', 'the report has a ratio for each pair');
+
+    // goccia-interpreter runs the Goccia binary with GOCCIA_JIT=0, and the
+    // report records it. The stand-in binary runs the bundle under Node.js.
+    const fakeGoccia = path.join(temporaryDirectory, 'fake-goccia');
+    fs.writeFileSync(fakeGoccia, `#!/bin/sh\nexec "${process.execPath}" "$1"\n`);
+    fs.chmodSync(fakeGoccia, 0o755);
+    const modesOutput = path.join(temporaryDirectory, 'modes.json');
+    const modes = spawnSync(process.execPath, [
+      path.join(__dirname, 'jetstream-driver.js'),
+      '--manifest', manifestFile,
+      '--jetstream-dir', temporaryDirectory,
+      '--benchmark', 'tiny',
+      '--engines', 'goccia,goccia-interpreter',
+      '--goccia', fakeGoccia,
+      '--repetitions', '1',
+      '--output', modesOutput,
+    ], { encoding: 'utf8' });
+    equal(modes.status, 0, `runs both Goccia engines: ${modes.stderr}`);
+    const modesReport = JSON.parse(fs.readFileSync(modesOutput, 'utf8'));
+    const engine = (name) => modesReport.metadata.engines.find((entry) => entry.name === name);
+    equal(JSON.stringify(engine('goccia-interpreter').env), '{"GOCCIA_JIT":"0"}', 'the report records the interpreter engine\'s environment');
+    assert(!('env' in engine('goccia')), 'goccia records no environment');
+    equal(modesReport.targets[0].samples.find((sample) => sample.engine === 'goccia-interpreter').command.slice(0, 2).join(' '),
+      'env GOCCIA_JIT=0', 'the interpreter sample\'s command shows GOCCIA_JIT=0');
   } finally {
     fs.rmSync(temporaryDirectory, { recursive: true, force: true });
   }
@@ -291,7 +315,7 @@ console.log('jetstream-merge-reports: deterministic shard merge...');
         targets: [target('small', 5, 20)],
       },
     ], manifest),
-    /reference-engine versions do not match/,
+    /engine versions, sources or environments do not match/,
     'rejects incompatible shard engine versions',
   );
   throws(
@@ -307,8 +331,24 @@ console.log('jetstream-merge-reports: deterministic shard merge...');
         targets: [target('small', 5, 20)],
       },
     ], manifest),
-    /reference-engine versions do not match/,
+    /engine versions, sources or environments do not match/,
     'rejects mismatched Goccia binary source revisions',
+  );
+  throws(
+    () => mergeReports([
+      {
+        schemaVersion: 1,
+        metadata: { ...metadata, engines: [...metadata.engines, { name: 'goccia-interpreter', kind: 'goccia', version: '0.8.1', sourceCommit: 'source123', env: { GOCCIA_JIT: '0' } }] },
+        targets: [target('tiny', 10, 20)],
+      },
+      {
+        schemaVersion: 1,
+        metadata: { ...metadata, engines: [...metadata.engines, { name: 'goccia-interpreter', kind: 'goccia', version: '0.8.1', sourceCommit: 'source123' }] },
+        targets: [target('small', 5, 20)],
+      },
+    ], manifest),
+    /engine versions, sources or environments do not match/,
+    'rejects shards whose Goccia interpreter ran with a different environment',
   );
   throws(
     () => mergeReports([
@@ -389,6 +429,39 @@ console.log('jetstream-comment: barometer framing...');
   assert(withJitless.includes('| vs QuickJS | vs Node.js --jitless | vs Node.js |'), 'shows a ratio column per comparator, QuickJS first');
   assert(withJitless.includes('| 2.00× | 3.00× | 4.00× |'), 'renders each comparator ratio separately');
   assert(withJitless.includes('Node.js --jitless 3.00×'), 'shows the node-jitless geomean');
+  assert(!withJitless.includes('GOCCIA_JIT=0'), 'a report without the interpreter engine does not describe it');
+
+  const withInterpreter = buildJetStreamComment({
+    metadata: { engines: [{ name: 'goccia' }, { name: 'goccia-interpreter' }, { name: 'qjs' }] },
+    targets: [{
+      name: 'tiny',
+      summary: {
+        checksumAgreement: { ok: true },
+        engineStats: {
+          goccia: { ok: 1, medianScore: 40 },
+          'goccia-interpreter': { ok: 1, medianScore: 10 },
+          qjs: { ok: 1, medianScore: 20 },
+        },
+        ratios: { goccia_over_qjs: 0.5, 'goccia-interpreter_over_qjs': 2 },
+      },
+    }],
+    geomeanRatios: { goccia_over_qjs: 0.5, 'goccia-interpreter_over_qjs': 2 },
+  });
+  assert(withInterpreter.includes('| Goccia | Goccia interpreter | QuickJS | Goccia vs QuickJS | Goccia interpreter vs QuickJS |'),
+    'both Goccia engines get a score column and a ratio column per comparator');
+  assert(withInterpreter.includes('| 0.50× | 2.00× |'), 'renders each Goccia engine\'s ratio');
+  assert(withInterpreter.includes('**Geomean reference ratio, Goccia interpreter:** QuickJS 2.00×'), 'shows the interpreter geomean on a line of its own');
+  assert(withInterpreter.includes('Goccia interpreter is the same binary run with GOCCIA_JIT=0'), 'says what the interpreter engine ran');
+
+  const prComparison = buildJetStreamComment({
+    metadata: {
+      engines: ['goccia-baseline', 'goccia-candidate', 'goccia-interpreter-baseline', 'goccia-interpreter-candidate', 'qjs']
+        .map((name) => ({ name })),
+    },
+    targets: [],
+    geomeanRatios: { 'goccia-candidate_over_qjs': 0.5, 'goccia-interpreter-candidate_over_qjs': 2 },
+  });
+  assert(prComparison.includes('| Goccia PR vs QuickJS | Goccia PR interpreter vs QuickJS |'), 'a PR comparison gives ratios for the PR binary in both modes');
 }
 
 console.log(`jetstream-driver: ${passed} assertions passed.`);

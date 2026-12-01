@@ -1445,12 +1445,14 @@ p {
 
 /* ---------- performance barometer ---------- */
 .perf-page {
-  --perf-quickjs: var(--amber);
+  --perf-goccia: var(--amber);
+  --perf-goccia-jit: #a8324f;
   --perf-node: #4d7fb8;
   --perf-node-jitless: #3f8a6e;
   --perf-jsc: #8a5aa8;
 }
 [data-theme="espresso"] .perf-page {
+  --perf-goccia-jit: #d9506f;
   --perf-node: #86b5e5;
   --perf-node-jitless: #7fcfae;
   --perf-jsc: #c39be0;
@@ -1549,6 +1551,16 @@ p {
   width: 0.85rem;
   height: 0.85rem;
   border-radius: 999px;
+}
+.perf-legend .perf-legend-line {
+  flex: none;
+  width: 1.75rem;
+  height: 0.65rem;
+  stroke-width: 2.5;
+}
+.perf-legend .perf-legend-parity line {
+  stroke: var(--ink-3);
+  stroke-width: 1.5;
 }
 .perf-legend .perf-legend-failure {
   border-radius: 0;

@@ -10,6 +10,12 @@ import {
   listJetStreamBlobDailyRuns,
   readJetStreamBlobReportJson,
 } from "@/lib/jetstream-blob-store";
+import {
+  finitePositive,
+  GOCCIA_JIT_DEFAULT_SINCE,
+  LATER_REPORT_ENGINES,
+  type QuickjsRatios,
+} from "@/lib/performance-engines";
 
 export const PERFORMANCE_DASHBOARD_CACHE_SECONDS = 900;
 export const PERFORMANCE_DASHBOARD_CACHE_CONTROL =
@@ -51,6 +57,7 @@ export type PerformanceTarget = {
   failure: string | null;
   unit: PerformanceMeasurementUnit;
   goccia: number | null;
+  gocciaInterpreter: number | null;
   quickjs: number | null;
   node: number | null;
   nodeJitless: number | null;
@@ -59,6 +66,7 @@ export type PerformanceTarget = {
   nodeRatio: number | null;
   nodeJitlessRatio: number | null;
   jscRatio: number | null;
+  gocciaInterpreterQuickjsRatio: number | null;
 };
 
 export type PerformanceTimelinePoint = {
@@ -72,10 +80,13 @@ export type PerformanceTimelinePoint = {
   createdAt: string;
   complete: boolean;
   stale: boolean;
-  quickjsRatio: number | null;
-  nodeRatio: number | null;
-  nodeJitlessRatio: number | null;
-  jscRatio: number | null;
+  // Each engine relative to QuickJS (1.00× is QuickJS; above it the engine
+  // was proportionally slower): what the chart draws, one line per engine.
+  gocciaJitOverQuickjs: number | null;
+  gocciaInterpreterOverQuickjs: number | null;
+  nodeJitlessOverQuickjs: number | null;
+  jscOverQuickjs: number | null;
+  nodeOverQuickjs: number | null;
   failedWorkloadCount: number;
   workloadCount: number;
   repetitions: number | null;
@@ -123,6 +134,7 @@ type RunSummary = {
     nodeJitless?: unknown;
     jsc?: unknown;
   };
+  quickjsRatios?: { [Key in keyof QuickjsRatios]?: unknown };
   engineVersions?: Record<string, unknown>;
   corpusCommit?: unknown;
   driverVersion?: unknown;
@@ -131,12 +143,6 @@ type RunSummary = {
 };
 
 type RunWithSummary = RunMeta & { summary: RunSummary };
-
-function finitePositive(value: unknown): number | null {
-  return typeof value === "number" && Number.isFinite(value) && value > 0
-    ? value
-    : null;
-}
 
 function nonNegativeInteger(value: unknown): number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0
@@ -256,9 +262,10 @@ function targetFailure(
 ): string | null {
   const failures: string[] = [];
   const engines = ["goccia", "qjs", "node"];
-  // Reports from before the node-jitless and jsc comparators carry no stats
-  // for them and are not degraded for lacking them.
-  for (const comparator of ["node-jitless", "jsc"]) {
+  // Reports from before the Goccia interpreter engine and the node-jitless and
+  // jsc comparators carry no stats for them and are not degraded for lacking
+  // them.
+  for (const comparator of LATER_REPORT_ENGINES) {
     if (
       target.engineStats[comparator] ||
       reportEngineNames.includes(comparator)
@@ -300,6 +307,9 @@ function targetsFromReport(
       failure,
       unit: suite === "awfy" ? "microseconds" : "score",
       goccia: finitePositive(target.engineStats.goccia?.[field]),
+      gocciaInterpreter: finitePositive(
+        target.engineStats["goccia-interpreter"]?.[field],
+      ),
       quickjs: finitePositive(target.engineStats.qjs?.[field]),
       node: finitePositive(target.engineStats.node?.[field]),
       nodeJitless: finitePositive(target.engineStats["node-jitless"]?.[field]),
@@ -310,8 +320,18 @@ function targetsFromReport(
         target.ratios["goccia_over_node-jitless"],
       ),
       jscRatio: finitePositive(target.ratios.goccia_over_jsc),
+      gocciaInterpreterQuickjsRatio: finitePositive(
+        target.ratios["goccia-interpreter_over_qjs"],
+      ),
     };
   });
+}
+
+function measuredJitBuild(createdAt: string): boolean {
+  const created = Date.parse(createdAt);
+  return (
+    Number.isFinite(created) && created >= Date.parse(GOCCIA_JIT_DEFAULT_SINCE)
+  );
 }
 
 function timelinePoint(
@@ -329,6 +349,28 @@ function timelinePoint(
     summary?.referenceRatios?.nodeJitless,
   );
   const jscRatio = finitePositive(summary?.referenceRatios?.jsc);
+  // Summaries published before ADR 0226 carry only Goccia's ratio over each
+  // engine. Over the same workloads, a geomean of ratios divides like the
+  // ratios do, so an engine over QuickJS is (Goccia / QuickJS) / (Goccia /
+  // engine).
+  const overQuickjs = (explicit: unknown, gocciaOverEngine: number | null) =>
+    finitePositive(explicit) ??
+    (quickjsRatio !== null && gocciaOverEngine !== null
+      ? quickjsRatio / gocciaOverEngine
+      : null);
+  const jitBuild = measuredJitBuild(run.createdAt);
+  const gocciaOverQuickjs =
+    finitePositive(summary?.quickjsRatios?.goccia) ?? quickjsRatio;
+  const gocciaJitOverQuickjs = jitBuild ? gocciaOverQuickjs : null;
+  const gocciaInterpreterOverQuickjs =
+    finitePositive(summary?.quickjsRatios?.gocciaInterpreter) ??
+    (jitBuild ? null : gocciaOverQuickjs);
+  const nodeJitlessOverQuickjs = overQuickjs(
+    summary?.quickjsRatios?.nodeJitless,
+    nodeJitlessRatio,
+  );
+  const jscOverQuickjs = overQuickjs(summary?.quickjsRatios?.jsc, jscRatio);
+  const nodeOverQuickjs = overQuickjs(summary?.quickjsRatios?.node, nodeRatio);
   const engineVersions = Object.fromEntries(
     Object.entries(summary?.engineVersions ?? {}).filter(
       (entry): entry is [string, string] => typeof entry[1] === "string",
@@ -356,6 +398,11 @@ function timelinePoint(
     quickjs: engineVersions.qjs ?? "unknown",
     node: engineVersions.node ?? "unknown",
     jsc: engineVersions.jsc ?? "unknown",
+    // A change to the measured engines changes the alternating order every
+    // engine runs in, so every line breaks there, as where the Goccia
+    // interpreter engine joined. Where the default build gained the JIT, the
+    // Goccia lines break by themselves: each is empty on one side.
+    engines: Object.keys(engineVersions).sort(),
     protocol:
       typeof summary?.protocolKey === "string" ? summary.protocolKey : null,
     targets: targetNames.sort(),
@@ -374,10 +421,13 @@ function timelinePoint(
     createdAt: run.createdAt,
     complete,
     stale: false,
-    quickjsRatio: complete ? quickjsRatio : null,
-    nodeRatio: complete ? nodeRatio : null,
-    nodeJitlessRatio: complete ? nodeJitlessRatio : null,
-    jscRatio: complete ? jscRatio : null,
+    gocciaJitOverQuickjs: complete ? gocciaJitOverQuickjs : null,
+    gocciaInterpreterOverQuickjs: complete
+      ? gocciaInterpreterOverQuickjs
+      : null,
+    nodeJitlessOverQuickjs: complete ? nodeJitlessOverQuickjs : null,
+    jscOverQuickjs: complete ? jscOverQuickjs : null,
+    nodeOverQuickjs: complete ? nodeOverQuickjs : null,
     failedWorkloadCount,
     workloadCount,
     repetitions:

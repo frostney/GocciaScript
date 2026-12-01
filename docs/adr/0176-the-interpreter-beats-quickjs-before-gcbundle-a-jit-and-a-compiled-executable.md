@@ -166,3 +166,5 @@ and 0.22.0 carry targets 1 and 2.
   1.1.0.
 
 **Refined by [ADR 0178](0178-awfy-is-timed-warm-engines-alternate-and-interpreter-class-comparators-run-beside-quickjs.md):** the measurement protocol #2066 settles: AWFY is timed warm, both lanes alternate the engine order over six repetitions and record each sample's place, and `node --jitless` and JavaScriptCore with its JIT off run as context comparators that target 1 does not count.
+
+**Refined by [ADR 0226](0226-the-barometer-measures-goccia-with-its-jit-and-as-the-interpreter.md):** the Linux x86-64 build has run its JIT by default since #2187, so the barometer measures Goccia twice, as `goccia` (the default build, with the JIT) and as `goccia-interpreter` (the same binary with `GOCCIA_JIT=0`), and target 1 is judged on `geomeanRatios["goccia-interpreter_over_qjs"]`: the default production build run with `GOCCIA_JIT=0`, an environment that is part of a target-1 segment.

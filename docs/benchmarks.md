@@ -9,10 +9,10 @@
 - **Profiler-backed runs** — Bytecode benchmark runs can emit opcode/function profiles with `--profile`, including deterministic single-run capture
 - **CI integration** — PR workflow posts benchmark comparison comments with range-overlap classification; main CI retains deterministic profile reports
 - **Environment tuning** — Calibration time, warmup iterations, and measurement rounds configurable via environment variables
-- **Cross-engine AWFY lane** — `scripts/awfy-driver.js` runs pinned AWFY and `perf/probes/` diagnostics under GocciaScript, QuickJS, `node --jitless`, JavaScriptCore with its JIT off, and Node, timed warm with the engine order alternating, without mixing them into the benchmark-runner corpus
+- **Cross-engine AWFY lane** — `scripts/awfy-driver.js` runs pinned AWFY and `perf/probes/` diagnostics under GocciaScript (with its JIT and as the interpreter), QuickJS, `node --jitless`, JavaScriptCore with its JIT off, and Node, timed warm with the engine order alternating, without mixing them into the benchmark-runner corpus
 - **Work and placement** — `--counters` records instructions retired and instruction-cache, iTLB and branch misses per Goccia sample through Linux `perf_event`, and `--fresh-copies` samples page placements, so an A/B tells work from code layout
 - **JetStream 3 reference lane** — `scripts/jetstream-driver.js` runs a frozen, shell-portable subset of the pinned JetStream 3 corpus under the same engines while preserving upstream workload source
-- **Performance Barometer** — Main-branch AWFY and JetStream reports feed the unified `/performance` dashboard with version-bounded history and visible failed-run gaps; the AWFY and JetStream QuickJS ratios are what the first performance target is judged on ([ADR 0176](adr/0176-the-interpreter-beats-quickjs-before-gcbundle-a-jit-and-a-compiled-executable.md))
+- **Performance Barometer** — Main-branch AWFY and JetStream reports feed the unified `/performance` dashboard, which charts each engine relative to QuickJS with version-bounded history and visible failed-run gaps; the Goccia interpreter's AWFY and JetStream QuickJS ratios are what the first performance target is judged on ([ADR 0176](adr/0176-the-interpreter-beats-quickjs-before-gcbundle-a-jit-and-a-compiled-executable.md), [ADR 0226](adr/0226-the-barometer-measures-goccia-with-its-jit-and-as-the-interpreter.md))
 - **Web Tooling Goccia lane** — `scripts/web-tooling-driver.js` runs every pinned V8 Web Tooling workload under GocciaScript only and publishes retained JSON artifacts
 
 GocciaScript includes a benchmark runner for measuring execution performance. Benchmarks live in the `benchmarks/` directory and import the benchmark API from `"goccia:microbench"`.
@@ -463,6 +463,8 @@ mode and its base order. The JetStream driver alternates the same way.
 
 | Engine | What runs | Role |
 |---|---|---|
+| `goccia` | The `--goccia` binary with no environment set: the default build, which on Linux x86-64 runs hot code through its JIT | The engine under test |
+| `goccia-interpreter` | The same binary run as `env GOCCIA_JIT=0`, so each sample's command and the report's engine `env` show it: the bytecode interpreter alone. With `--goccia-baseline`/`--goccia-candidate` it runs for each binary, like `goccia` | What the first performance target counts ([ADR 0226](adr/0226-the-barometer-measures-goccia-with-its-jit-and-as-the-interpreter.md)); runs in CI, opt-in locally |
 | `qjs` | QuickJS at the version `.github/scripts/install-quickjs.sh` pins | The comparator for the first performance target ([ADR 0176](adr/0176-the-interpreter-beats-quickjs-before-gcbundle-a-jit-and-a-compiled-executable.md)) |
 | `node-jitless` | `node --jitless`: V8's Ignition interpreter, no JIT tier, from the `--node` binary | Interpreter-class context; runs in CI |
 | `jsc` | The `--jsc` shell with `--useJIT=false` (as `JSC_useJIT=false`): JavaScriptCore's LLInt | Interpreter-class context; runs in CI, opt-in locally |
@@ -471,7 +473,7 @@ mode and its base order. The JetStream driver alternates the same way.
 Both drivers run `goccia,qjs,node,node-jitless` unless `--engines` says
 otherwise, because a local machine may have no JavaScriptCore shell. The CI
 reports run the engines each manifest's `ciReport.engines` lists, which adds
-`jsc`. `jsc` needs a JavaScriptCore shell: on Ubuntu the
+`goccia-interpreter` (failing a report that does not record its `GOCCIA_JIT=0`) and `jsc`. `jsc` needs a JavaScriptCore shell: on Ubuntu the
 `libjavascriptcoregtk-bin` package installs one as `/usr/bin/jsc`, which is
 how `.github/scripts/install-jsc.sh` provides it to every AWFY and JetStream CI
 job. The script points apt at a sources list of its own, holding only the
@@ -523,17 +525,17 @@ The normalized report records:
 
 Pull requests run an AWFY report lane from `.github/workflows/pr.yml`.
 The target set is recorded in `perf/awfy/manifest.json` under `ciReport`: all
-pinned AWFY benchmarks under the production-built PR `GocciaRunner`, the production-built `main` baseline `GocciaRunner`, QuickJS, `node --jitless`, JavaScriptCore with its JIT off, and the latest Node Current
+pinned AWFY benchmarks under the production-built PR `GocciaRunner` and the production-built `main` baseline `GocciaRunner`, each with its JIT and as the interpreter (`GOCCIA_JIT=0`), QuickJS, `node --jitless`, JavaScriptCore with its JIT off, and the latest Node Current
 release resolved by `actions/setup-node` at workflow time, with six raw samples
 per engine, so each engine order runs three times, each timed warm under the manifest's `warmProtocol`.
 Sampling is interleaved as target -> repetition -> engine, so every repetition
 runs the selected engines next to each other instead of collecting engine-sized
 batches, and the engine order alternates from one repetition to the next. The
 CI report fails when the report's driver version differs from the manifest's,
-its engine order is not `alternate`, or it measured JSC without recording its
-version. The workflow uploads the normalized JSON report and posts an
-`AWFY Results` PR comment with main/PR Goccia medians, the per-target PR-vs-main
-delta, and a median column per comparator; min/max/CV and raw samples stay in the
+its engine order is not `alternate`, it measured JSC without recording its
+version, or a Goccia interpreter engine did not record `GOCCIA_JIT=0`. The workflow uploads the normalized JSON report and posts an
+`AWFY Results` PR comment with main/PR Goccia medians in both modes, a per-target PR-vs-main
+delta for each mode, and a median column per comparator; min/max/CV and raw samples stay in the
 `awfy-report` artifact. Diagnostic probes remain available through the same
 driver for focused engine work, but they are not mixed into the PR AWFY summary.
 
@@ -687,8 +689,8 @@ Reports retain raw scores, subscores, medians, IQR/min/max/CV, explicit upstream
 validation availability and outcomes, failure stdout/stderr, corpus and driver
 versions, per-binary Goccia source revisions/FPC, and the QuickJS, Node.js and
 JavaScriptCore package versions.
-Driver version 2 runs `node-jitless` by default, accepts `jsc` like the AWFY
-driver (CI adds it through the manifest's `ciReport.engines`), and alternates the engine order from one repetition to the next; each
+Driver version 2 runs `node-jitless` by default, accepts `jsc` and `goccia-interpreter` like the AWFY
+driver (CI adds both through the manifest's `ciReport.engines`; merging shards compares each engine's recorded `env`), and alternates the engine order from one repetition to the next; each
 sample records its `position` and each target its `executionOrder`
 ([ADR 0178](adr/0178-awfy-is-timed-warm-engines-alternate-and-interpreter-class-comparators-run-beside-quickjs.md)).
 Workloads without an upstream `validate()` hook are labeled `execution-only`; the
@@ -700,16 +702,14 @@ repetition-to-engine interleaving inside each workload, then validates metadata
 and recomputes geomean ratios in manifest order. Shards checkpoint after every
 sample so an outer cancellation still leaves diagnostic report data.
 
-The public Performance Barometer normalizes both external lanes so `1.00×` means
-aligned performance and values above one mean GocciaScript was proportionally
-slower. AWFY uses `Goccia time / reference time`; JetStream uses
-`reference score / Goccia score`. QuickJS, `node --jitless`, JSC (no JIT) and Node.js stay
-separate reference engines, each with its own ratio. Main publishes JetStream reports under the independent `jetstream/`
+The public Performance Barometer charts every engine relative to QuickJS, so
+`1.00×` is QuickJS and values above one mean the engine was proportionally
+slower (AWFY: `engine time / QuickJS time`; JetStream: `QuickJS score / engine score`), with a line each for the Goccia interpreter (which the first performance target counts), Goccia with its JIT, `node --jitless`, JSC (no JIT) and Node.js. Daily summaries carry these as `quickjsRatios`; for older summaries the dashboard derives them and reads `goccia` as the interpreter before #2187 (2026-11-26) and as the JIT after ([ADR 0226](adr/0226-the-barometer-measures-goccia-with-its-jit-and-as-the-interpreter.md)). Main publishes JetStream reports under the independent `jetstream/`
 Blob namespace, and `/performance` combines their history with AWFY. Daily
 pointers carry the normalized timeline summary, so the dashboard reads retained
 history without downloading every full report; only the latest report is fetched
 for the workload-detail tables. Trend lines break when corpus, subset, driver, or
-reference-engine versions change, and when a summary's `protocolKey` (the
+reference-engine versions change, where Goccia gained its JIT or its interpreter engine joined, and when a summary's `protocolKey` (the
 engine order plus each target's iteration counts) changes. Failed runs remain visible as gaps; the most
 recent complete point is labeled stale instead of being silently carried forward.
 

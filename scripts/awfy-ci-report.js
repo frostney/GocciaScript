@@ -23,8 +23,10 @@ function usage() {
     '  --jsc <path>         JavaScriptCore shell path for the jsc engine (default: jsc)',
     '  --goccia-baseline <path>',
     '                       Optional baseline Goccia binary, interleaved as goccia-baseline',
+    '                       (and goccia-interpreter-baseline when goccia-interpreter runs)',
     '  --goccia-candidate <path>',
     '                       Optional candidate Goccia binary, interleaved as goccia-candidate',
+    '                       (and goccia-interpreter-candidate when goccia-interpreter runs)',
     '  --timeout-ms <n>     Per-sample timeout (default: 300000)',
     '  --counters           Record perf_event counters per Goccia sample where available',
   ].join('\n');

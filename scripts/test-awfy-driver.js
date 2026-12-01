@@ -351,13 +351,13 @@ console.log('awfy-driver: PR comment markdown...');
   assert(comment.includes(MARKER), 'comment includes stable marker');
   assert(comment.includes('## AWFY Results'), 'comment uses results title');
   assert(comment.includes('NBody'), 'comment includes target name');
-  assert(comment.includes('| Target | Status | Goccia | QuickJS 2026-06-04 | NodeJS v26.4.0 |'), 'comment table header includes reference engine versions');
+  assert(comment.includes('| Target | Status | Goccia | QuickJS 2026-06-04 | Node.js v26.4.0 |'), 'comment table header includes reference engine versions');
   assert(!comment.includes('| Kind |'), 'comment does not need a kind column for the PR AWFY lane');
   assert(!comment.includes('Checksum'), 'comment avoids ambiguous checksum wording');
   assert(!comment.includes('| Outcome |'), 'comment avoids separate outcome and verification columns');
   assert(!comment.includes('| Verify |'), 'comment avoids separate outcome and verification columns');
   assert(comment.includes('| NBody | pass | 1.00ms | 0.50ms | 250.00µs |'), 'comment renders status and timings');
-  assert(comment.includes('| Ratio (row / column) | Goccia | QuickJS 2026-06-04 | NodeJS v26.4.0 |'), 'geomean matrix header includes reference engine versions');
+  assert(comment.includes('| Ratio (row / column) | Goccia | QuickJS 2026-06-04 | Node.js v26.4.0 |'), 'geomean matrix header includes reference engine versions');
   assert(comment.includes('| Goccia | 1.000 | 2.000 | 4.000 |'), 'comment includes geomean matrix row');
   assert(comment.includes('1 pinned AWFY benchmark'), 'comment summarizes AWFY count');
   assert(comment.includes('Medians from 5 interleaved samples per engine'), 'comment reports interleaved sample count');
@@ -443,13 +443,13 @@ console.log('awfy-driver: PR comment markdown...');
       'goccia-candidate_over_goccia-baseline': 0.9,
     },
   });
-  assert(comparisonComment.includes('| Target | Status | Goccia main | Goccia PR | QuickJS 2026-06-04 | NodeJS v26.4.0 | Δ PR vs main |'), 'comparison comment shows main and PR Goccia columns');
+  assert(comparisonComment.includes('| Target | Status | Goccia main | Goccia PR | QuickJS 2026-06-04 | Node.js v26.4.0 | Δ PR vs main |'), 'comparison comment shows main and PR Goccia columns');
   assert(comparisonComment.includes('| NBody | pass | 1.00ms | 0.90ms | 0.50ms | 250.00µs | 🟢 +10.00% |'), 'comparison comment renders non-overlapping improvement delta');
   assert(comparisonComment.includes('| Noisy | pass | 1.00ms | 0.90ms | 0.50ms | 250.00µs | ~ overlap (+10.00%) |'), 'comparison comment marks overlapping ranges as unchanged noise');
   assert(comparisonComment.includes('| Goccia main | 1.000 | 1.111 | - | - |'), 'comparison geomean rows use main label');
   assert(comparisonComment.includes('| Goccia PR | 0.900 | 1.000 | - | - |'), 'comparison geomean rows use PR label');
   assert(comparisonComment.includes('| QuickJS 2026-06-04 | - | - | 1.000 | - |'), 'comparison geomean rows use versioned QuickJS label');
-  assert(comparisonComment.includes('| NodeJS v26.4.0 | - | - | - | 1.000 |'), 'comparison geomean rows use versioned Node label');
+  assert(comparisonComment.includes('| Node.js v26.4.0 | - | - | - | 1.000 |'), 'comparison geomean rows use versioned Node label');
   assert(comparisonComment.includes('Δ compares PR Goccia median against the same-runner main Goccia median; overlapping min/max ranges are treated as unchanged noise'), 'comparison comment explains delta basis and overlap classifier');
 }
 
@@ -737,6 +737,21 @@ console.log('cross-engine-report: comparators and engine order...');
   assertEqual(byName.node.baseArgs.length, 0, 'node keeps its JIT');
   assertThrows(() => resolveEngines({ engines: ['spidermonkey'] }), 'an unknown engine is rejected');
 
+  const goccia = resolveEngines({ engines: ['goccia', 'goccia-interpreter'], goccia: 'g' });
+  assertEqual(goccia.map((engine) => `${engine.name}:${engine.kind}:${engine.command}`).join(','),
+    'goccia:goccia:g,goccia-interpreter:goccia:g', 'goccia-interpreter runs the same Goccia binary');
+  assertEqual(JSON.stringify(goccia[0].env), '{}', 'goccia runs with the JIT the build has');
+  assertEqual(JSON.stringify(goccia[1].env), '{"GOCCIA_JIT":"0"}', 'goccia-interpreter turns the JIT off');
+  assertEqual(goccia[1].baseArgs.join(' '), goccia[0].baseArgs.join(' '), 'both Goccia engines take the same flags');
+  const comparison = resolveEngines({
+    engines: ['goccia', 'goccia-interpreter', 'qjs'], gocciaBaseline: 'main', gocciaCandidate: 'pr', qjs: 'q',
+  });
+  assertEqual(comparison.map((engine) => `${engine.name}:${engine.command}:${engine.env?.GOCCIA_JIT ?? '-'}`).join(','),
+    'goccia-baseline:main:-,goccia-candidate:pr:-,goccia-interpreter-baseline:main:0,goccia-interpreter-candidate:pr:0,qjs:q:-',
+    'with two binaries each Goccia engine runs once for each');
+  assertThrows(() => resolveEngines({ engines: ['goccia-interpreter-candidate'] }),
+    'a candidate interpreter engine needs --goccia-candidate');
+
   const names = (order) => order.map((engine) => engine.name ?? engine).join(',');
   const four = ['goccia', 'qjs', 'node', 'node-jitless'];
   assertEqual(names(engineOrderForRepetition(four, 0, 'alternate')), 'goccia,qjs,node,node-jitless', 'the first repetition runs the given order');
@@ -824,6 +839,43 @@ console.log('awfy-driver: a run records engine order and positions...');
       ['node-jitless', 'node'],
       ['node', 'node-jitless'],
     ]), 'executionOrder records only the recorded rounds, which follow the warm-up round\'s order');
+
+    // goccia-interpreter runs the Goccia binary with GOCCIA_JIT=0 in its
+    // environment. The stand-in binary refuses to run when it sees it, so the
+    // goccia samples pass and the interpreter's fail with its message.
+    const fakeGoccia = path.join(tmp, 'fake-goccia');
+    fs.writeFileSync(fakeGoccia, [
+      '#!/bin/sh',
+      'if [ "$GOCCIA_JIT" = 0 ]; then echo "interpreter: GOCCIA_JIT=0" >&2; exit 3; fi',
+      'if [ -n "$GOCCIA_JIT_HOT$GOCCIA_OPT" ]; then echo "tuned: GOCCIA_JIT_HOT or GOCCIA_OPT" >&2; exit 4; fi',
+      `exec "${process.execPath}" "$1"`,
+      '',
+    ].join('\n'));
+    fs.chmodSync(fakeGoccia, 0o755);
+    const modesOutput = path.join(tmp, 'modes.json');
+    // The driver's own GOCCIA_JIT=0, GOCCIA_JIT_HOT and GOCCIA_OPT do not reach
+    // `goccia`.
+    const modes = spawnSync(process.execPath, [
+      path.join(__dirname, 'awfy-driver.js'),
+      '--manifest', manifestFile,
+      '--awfy-dir', tmp,
+      '--benchmark', 'Tiny',
+      '--engines', 'goccia,goccia-interpreter',
+      '--goccia', fakeGoccia,
+      '--repetitions', '1',
+      '--output', modesOutput,
+    ], { encoding: 'utf8', env: { ...process.env, GOCCIA_JIT: '0', GOCCIA_JIT_HOT: '1', GOCCIA_OPT: '0' } });
+    assertEqual(modes.status, 0, `the driver runs both Goccia engines: ${modes.stderr}`);
+    const modesReport = JSON.parse(fs.readFileSync(modesOutput, 'utf8'));
+    const byEngine = Object.fromEntries(modesReport.targets[0].samples.map((sample) => [sample.engine, sample]));
+    assertEqual(byEngine.goccia.outcome, 'ok', 'goccia runs without GOCCIA_JIT, GOCCIA_JIT_HOT or GOCCIA_OPT, even when the driver has them');
+    assert(!byEngine.goccia.command.includes('GOCCIA_JIT=0'), 'the goccia sample\'s command sets no JIT switch');
+    assertEqual(byEngine['goccia-interpreter'].outcome, 'crash', 'goccia-interpreter runs with GOCCIA_JIT=0');
+    assert(byEngine['goccia-interpreter'].stderr.includes('interpreter: GOCCIA_JIT=0'), 'the interpreter sample saw GOCCIA_JIT=0');
+    assertEqual(byEngine['goccia-interpreter'].command.slice(0, 2).join(' '), 'env GOCCIA_JIT=0', 'the interpreter sample\'s command shows GOCCIA_JIT=0');
+    assertEqual(JSON.stringify(modesReport.metadata.engines.find((engine) => engine.name === 'goccia-interpreter').env), '{"GOCCIA_JIT":"0"}',
+      'the report records the interpreter engine\'s environment');
+    assert(!('env' in modesReport.metadata.engines.find((engine) => engine.name === 'goccia')), 'goccia records no environment');
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
@@ -837,6 +889,38 @@ console.log('awfy-comment: a column per comparator...');
   assertEqual(commentEngines(ran(['goccia-baseline', 'goccia-candidate', 'qjs', 'node', 'node-jitless', 'jsc'])).join(','),
     'goccia-baseline,goccia-candidate,qjs,node-jitless,jsc,node', 'a PR comparison shows every comparator it ran');
   assertEqual(commentEngines(ran(['goccia', 'qjs', 'node'])).join(','), 'goccia,qjs,node', 'a report without the new comparators has no empty columns');
+  assertEqual(commentEngines(ran(['goccia', 'goccia-interpreter', 'qjs', 'node', 'node-jitless', 'jsc'])).join(','),
+    'goccia,goccia-interpreter,qjs,node-jitless,jsc,node', 'the Goccia interpreter follows the default build');
+
+  const stats = (median) => ({ ok: 2, rawCount: 2, medianMicros: median, minMicros: median - 1, maxMicros: median + 1 });
+  const comparisonEngines = ['goccia-baseline', 'goccia-candidate', 'goccia-interpreter-baseline', 'goccia-interpreter-candidate', 'qjs'];
+  const comment = buildAwfyReportComment({
+    metadata: { engines: comparisonEngines.map((name) => ({ name })), options: { repetitions: 2 } },
+    targets: [{
+      kind: 'awfy',
+      name: 'NBody',
+      summary: {
+        checksumAgreement: { ok: true, checksums: ['verified'] },
+        engineStats: {
+          'goccia-baseline': stats(100),
+          'goccia-candidate': stats(100),
+          'goccia-interpreter-baseline': stats(400),
+          'goccia-interpreter-candidate': stats(300),
+          qjs: stats(500),
+        },
+        ratios: {
+          'goccia-candidate_over_goccia-baseline': 1,
+          'goccia-interpreter-candidate_over_goccia-interpreter-baseline': 0.75,
+        },
+      },
+    }],
+    geomeanRatios: {},
+  });
+  assert(comment.includes('| Target | Status | Goccia main | Goccia PR | Goccia main interpreter | Goccia PR interpreter | QuickJS | Δ PR vs main | Δ interpreter |'),
+    'a PR comparison shows both binaries in both Goccia modes, with a Δ for each mode');
+  assert(comment.includes('| NBody | pass | 100.00µs | 100.00µs | 400.00µs | 300.00µs | 0.50ms | ~ overlap (+0.00%) | 🟢 +25.00% |'),
+    'the interpreter Δ compares the two interpreter runs');
+  assert(comment.includes('Goccia interpreter is the same binary run with GOCCIA_JIT=0'), 'the comment says what the interpreter columns ran');
 }
 
 console.log('awfy-ci-report: manifest helpers...');
@@ -858,6 +942,15 @@ console.log('awfy-ci-report: manifest helpers...');
     }).join(','),
     'goccia-baseline,goccia-candidate,qjs,node',
     'ci report validation expands goccia into baseline/candidate engines',
+  );
+  assertEqual(
+    expectedEnginesForRun({
+      engines: 'goccia,goccia-interpreter,qjs',
+      gocciaBaseline: 'main-loader',
+      gocciaCandidate: 'pr-loader',
+    }).join(','),
+    'goccia-baseline,goccia-candidate,goccia-interpreter-baseline,goccia-interpreter-candidate,qjs',
+    'ci report validation expands goccia-interpreter into baseline/candidate engines too',
   );
 }
 
@@ -946,13 +1039,22 @@ console.log('awfy-ci-report: validation...');
   assertThrows(() => validateReport(withJsc(''), manifest, ['goccia', 'jsc']),
     'ci report validation requires a recorded JavaScriptCore version');
   assertEqual(ciProtocolFailures(withJsc(''), { repetitions: 5, driverVersion: 2 }, ['goccia']).length, 0, 'the JSC version is required only when JSC was measured');
+  const withInterpreter = (env) => {
+    const report = withJsc('libjavascriptcoregtk-bin 2.52.6-0ubuntu0.24.04.1');
+    report.metadata.engines.push({ name: 'goccia-interpreter', version: 'g', ...(env ? { env } : {}) });
+    return report;
+  };
+  assertEqual(ciProtocolFailures(withInterpreter({ GOCCIA_JIT: '0' }), { repetitions: 5, driverVersion: 2 }, ['goccia', 'goccia-interpreter']).length, 0,
+    'an interpreter engine that recorded GOCCIA_JIT=0 passes');
+  assertEqual(ciProtocolFailures(withInterpreter(null), { repetitions: 5, driverVersion: 2 }, ['goccia', 'goccia-interpreter']).join('\n'),
+    'goccia-interpreter: the report does not record GOCCIA_JIT=0 for it', 'an interpreter engine must record GOCCIA_JIT=0');
 }
 
 console.log('ci reports: the CI comparator set and repetitions...');
 for (const lane of ['awfy', 'jetstream']) {
   const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'perf', lane, 'manifest.json'), 'utf8'));
   const engines = ciReportEngines(manifest.ciReport);
-  assertEqual(engines.join(','), 'goccia,qjs,node,node-jitless,jsc', `${lane} CI adds JSC with its JIT off to the default engines`);
+  assertEqual(engines.join(','), 'goccia,goccia-interpreter,qjs,node,node-jitless,jsc', `${lane} CI runs Goccia with its JIT and as the interpreter, and adds JSC with its JIT off to the default comparators`);
   const repetitions = manifest.ciReport.repetitions;
   assertEqual(repetitions, 6, `${lane} CI runs six repetitions`);
   // With the alternate order, each engine runs before each other engine in

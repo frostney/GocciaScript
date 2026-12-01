@@ -15,12 +15,16 @@ Improve execution speed without trading away conformance. Treat every change
 as a candidate until repeatable measurement and unchanged correctness accept
 it.
 
-Adapted from Wasmlight's `optimize-runtime` playbook. GocciaScript has one
-execution engine: the bytecode VM, which the performance targets call the
-interpreter. The tree-walk interpreter was removed in 0.15.0 (ADR 0138), and
-there is no JIT or AOT tier yet. ADR 0176 sets the performance targets in
-order: the interpreter beats QuickJS, then `.gcbundle` bytecode artifacts, an
-opt-in baseline JIT, and a compiled executable.
+Adapted from Wasmlight's `optimize-runtime` playbook. GocciaScript executes
+through the bytecode VM, which the performance targets call the interpreter.
+The tree-walk interpreter was removed in 0.15.0 (ADR 0138). On Linux x86-64
+the build also has a template JIT (`GOCCIA_JIT` in `Goccia.Checks.inc`), on by
+default since #2187: it compiles hot code unless the environment sets
+`GOCCIA_JIT=0`, and there is no command-line switch for it. Other platforms
+have no JIT, and there is no AOT tier. ADR 0176 sets the performance targets
+in order: the interpreter beats QuickJS, then `.gcbundle` bytecode artifacts,
+an opt-in baseline JIT, and a compiled executable. Target 1 counts the
+interpreter alone, measured as `GOCCIA_JIT=0` (ADR 0226).
 
 ## Establish the experiment
 
@@ -30,7 +34,7 @@ opt-in baseline JIT, and a compiled executable.
    `docs/testing.md`, `docs/benchmarks.md`,
    `docs/profiling.md`, `docs/bytecode-vm.md`, and the ADRs governing the
    affected seam (especially 0005, 0065, 0076, 0081, 0087, 0088, 0091, 0138,
-   0176, 0178).
+   0176, 0178, 0226).
 2. Apply `git-workflow`. Never benchmark an unexplained dirty or
    mixed-revision tree.
 3. State the target workload, expected invariant, guard workloads, platforms,
@@ -46,10 +50,15 @@ opt-in baseline JIT, and a compiled executable.
    oracles above.
 
 Default wave target unless the user overrides it: ADR 0176's target 1, an
-interpreter **faster than QuickJS**. On AWFY that is a `Goccia time / QuickJS
-time` geomean below `1.00×`; on the JetStream subset it is a `QuickJS score /
-Goccia score` geomean below `1.00×`. The target counts only when both hold on
-every shipped platform, so name the platform each measurement covers. A wave
+interpreter **faster than QuickJS**. It is measured on the drivers'
+`goccia-interpreter` engine, the Goccia binary run as `env GOCCIA_JIT=0`, and
+read from `geomeanRatios["goccia-interpreter_over_qjs"]`: on AWFY a
+`Goccia time / QuickJS time` geomean below `1.00×`, on the JetStream subset a
+`QuickJS score / Goccia score` geomean below `1.00×` (ADR 0226). The drivers'
+`goccia` engine is the default build, which on Linux x86-64 runs the JIT, so
+its `goccia_over_qjs` is not target-1 evidence there. The target counts only
+when both hold on every shipped platform, so name the platform each
+measurement covers. A wave
 that narrows the gap without closing it still reports the remaining ratio.
 Record the exact convention used in the wave handoff. QuickJS is the target-1
 comparator. `node --jitless` and `jsc --useJIT=false` are interpreter-class
@@ -80,7 +89,10 @@ for scale ([ADR 0178](../../../docs/adr/0178-awfy-is-timed-warm-engines-alternat
      `Storage`, `Mandelbrot`, `NBody`, `Sieve`, `Json`) as transfer guards;
    - a JetStream workload when the change is likely to show there;
    - `GocciaBenchmarkRunner` files only as supporting signal, never as the
-     sole merge criterion for a VM change.
+     sole merge criterion for a VM change;
+   - on Linux x86-64, the `goccia` engine (the default build, with the JIT)
+     beside `goccia-interpreter`, since an interpreter change can move the
+     JIT's numbers too: run `--engines goccia-interpreter,goccia,qjs`.
    Keep iteration counts large enough to escape timer quantization.
 5. Record the exact commit, command, OS, architecture, workload size, warm-up
    count, sample count, order, median, spread, QuickJS version (and the
@@ -95,7 +107,9 @@ for scale ([ADR 0178](../../../docs/adr/0178-awfy-is-timed-warm-engines-alternat
    settled, do not report them as target-1 evidence.
 
 Use interleaved `--goccia-baseline` / `--goccia-candidate` for Goccia-vs-Goccia
-A/B. Do not compare sequential batches on a noisy laptop as accept evidence.
+A/B; with `goccia-interpreter` in `--engines`, each binary also runs as
+`goccia-interpreter-baseline` / `goccia-interpreter-candidate`. Do not compare
+sequential batches on a noisy laptop as accept evidence.
 
 ## Find the bottleneck
 
@@ -103,7 +117,9 @@ A/B. Do not compare sequential batches on a noisy laptop as accept evidence.
    - language-level VM profiles (`--profile=opcodes|functions|all`, see
      `docs/profiling.md`);
    - host samples of the `--prod` binary (`sample` on macOS, `perf` on Linux)
-     of the interpreter dispatch path.
+     of the interpreter dispatch path. On Linux x86-64 run it with
+     `GOCCIA_JIT=0`, or the samples show JIT-compiled code instead of the
+     interpreter. `--profile` turns the JIT off for its run by itself.
 2. Trace the dominant samples to source and state the suspected cost in
    mechanism terms: dispatch, register-file traffic, helper crossings, frame
    publication, boxing, property resolution, call/return, allocation, GC, or

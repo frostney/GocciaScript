@@ -34,11 +34,12 @@ function parseArgs(argv) {
 }
 
 function comparableEngineMetadata(report) {
-  return (report.metadata?.engines || []).map(({ name, kind, version, sourceCommit }) => ({
+  return (report.metadata?.engines || []).map(({ name, kind, version, sourceCommit, env }) => ({
     name,
     kind,
     version,
     sourceCommit: sourceCommit || null,
+    env: env || null,
   }));
 }
 
@@ -72,7 +73,7 @@ function mergeReports(reports, manifest) {
       throw new Error('JetStream shard engine orders do not match');
     }
     if (JSON.stringify(comparableEngineMetadata(report)) !== firstEngines) {
-      throw new Error('JetStream shard reference-engine versions do not match');
+      throw new Error('JetStream shard engine versions, sources or environments do not match');
     }
     for (const target of report.targets || []) {
       if (names.has(target.name)) throw new Error(`Duplicate JetStream shard: ${target.name}`);

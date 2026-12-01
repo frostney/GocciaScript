@@ -44,7 +44,7 @@
   },
   "ciReport": {
     "repetitions": 6,
-    "engines": ["goccia", "qjs", "node", "node-jitless", "jsc"],
+    "engines": ["goccia", "goccia-interpreter", "qjs", "node", "node-jitless", "jsc"],
     "benchmarks": [
       "Bounce",
       "CD",

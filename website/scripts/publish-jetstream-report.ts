@@ -8,8 +8,10 @@ import {
   jetStreamBlobReportPathForArtifactId,
   publishJetStreamReportsToBlob,
 } from "../src/lib/jetstream-blob-store";
+import { finitePositive } from "../src/lib/performance-engines";
 import {
   currentRunMetadata,
+  quickjsRatiosFromGeomeans,
   requiredReportEngines,
   timestampFromEnv,
 } from "./lib/report-publishing";
@@ -45,12 +47,6 @@ export type JetStreamReport = {
   }>;
   geomeanRatios?: Record<string, unknown>;
 };
-
-function finiteRatio(value: unknown): number | null {
-  return typeof value === "number" && Number.isFinite(value) && value > 0
-    ? value
-    : null;
-}
 
 // The engine order and per-target iteration counts can change without a
 // driver-version bump, so the trend line also breaks on this key. Reports
@@ -122,13 +118,14 @@ export function summaryFromReport(report: JetStreamReport) {
         ? report.metadata.options.repetitions
         : null,
     referenceRatios: {
-      quickjs: finiteRatio(report.geomeanRatios?.goccia_over_qjs),
-      node: finiteRatio(report.geomeanRatios?.goccia_over_node),
-      nodeJitless: finiteRatio(
+      quickjs: finitePositive(report.geomeanRatios?.goccia_over_qjs),
+      node: finitePositive(report.geomeanRatios?.goccia_over_node),
+      nodeJitless: finitePositive(
         report.geomeanRatios?.["goccia_over_node-jitless"],
       ),
-      jsc: finiteRatio(report.geomeanRatios?.goccia_over_jsc),
+      jsc: finitePositive(report.geomeanRatios?.goccia_over_jsc),
     },
+    quickjsRatios: quickjsRatiosFromGeomeans(report.geomeanRatios),
     engineVersions,
     corpusCommit:
       typeof report.metadata?.corpus?.jetStream?.commit === "string"
@@ -152,7 +149,7 @@ async function readEntry(filePath: string): Promise<JetStreamBlobPublishEntry> {
   return {
     ...currentRunMetadata(
       "JETSTREAM_ARTIFACT_ID",
-      timestampFromEnv("JETSTREAM_RUN_CREATED_AT", false),
+      timestampFromEnv("JETSTREAM_RUN_CREATED_AT"),
     ),
     summary: summaryFromReport(report),
     reportJson: `${JSON.stringify(report, null, 2)}\n`,
