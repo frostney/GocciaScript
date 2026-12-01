@@ -1875,7 +1875,7 @@ console.log("An imported .cjs file is refused as CommonJS (Runner, TestRunner, b
     expectTyped("bytecode with a static typed import", run(RUNNER, ["typed.gbc"]));
     expectTyped("sandbox: a static typed import", run(RUNNER, ["--copy", `${tmp}=/`, "--entry=/typed.mjs"]));
     const typedTest = run(TESTRUNNER, ["typed.test.js", "--no-progress"]);
-    if (typedTest.exitCode !== 0 || typedTest.output.includes(" ran"))
+    if (typedTest.exitCode !== 0 || !typedTest.output.includes("Passed: 1") || typedTest.output.includes(" ran"))
       throw new Error(`TestRunner should load typed .cjs imports: ${typedTest.output}`);
 
     // The file decides, not its name: a .js symlink to a .cjs file is refused and a .cjs symlink to an ES module
