@@ -1799,7 +1799,8 @@ console.log("A .cjs entry is always a Script (Runner, TestRunner, BenchmarkRunne
 // .cjs names CommonJS whatever the file holds, and GocciaScript loads no
 // CommonJS. An import of one fails to resolve, with the specifier in the
 // message, in every host and through every specifier kind; the file never runs.
-console.log("An imported .cjs file is refused as CommonJS (Runner, TestRunner, bytecode, LoaderBare, sandbox)...");
+// An import with a text or bytes type reads it without running it (ADR 0223).
+console.log("An imported .cjs file is refused as CommonJS, and loads as text or bytes (Runner, TestRunner, bytecode, LoaderBare, sandbox)...");
 {
   const tmp = mkdtemp("goccia-cjs-import-");
   try {
@@ -1812,6 +1813,12 @@ console.log("An imported .cjs file is refused as CommonJS (Runner, TestRunner, b
       "dynamic.mjs": 'import("./lib.cjs").catch((e) => console.log(e.message));\n',
       "imports.json": '{ "imports": { "legacy": "./lib.cjs" } }\n',
       "lib.test.js": 'import { v } from "./lib.cjs";\ntest("never runs", () => { expect(v).toBe(1); });\n',
+      // a typed import runs nothing, so it still reads a .cjs file (ADR 0223)
+      "typed.mjs": 'import t from "./lib.cjs" with { type: "text" };\n' +
+        'import b from "./lib.cjs" with { type: "bytes" };\nconsole.log("typed", t.length, b.byteLength);\n',
+      "typed.test.js": 'import t from "./lib.cjs" with { type: "text" };\n' +
+        'import b from "./lib.cjs" with { type: "bytes" };\n' +
+        'test("typed .cjs imports", () => { expect(t.startsWith("console.log")).toBe(true); expect(b.byteLength).toBe(t.length); });\n',
     };
     for (const [name, source] of Object.entries(files)) writeFileSync(join(tmp, name), source);
     writeFileSync(join(tmp, "absolute.mjs"), `import { v } from ${JSON.stringify(join(tmp, "lib.cjs"))};\nconsole.log(v);\n`);
@@ -1854,6 +1861,23 @@ console.log("An imported .cjs file is refused as CommonJS (Runner, TestRunner, b
     expectRefused("LoaderBare: an entry importing a .cjs file", run(BARE, ["relative.mjs"]), refusal("./lib.cjs"));
     expectRefused("sandbox: a relative import", run(RUNNER, ["--copy", `${tmp}=/`, "--entry=/relative.mjs"]),
       refusal("./lib.cjs"));
+
+    // text and bytes imports of the same file load it, unrun, in every host that loads modules
+    const typedLine = `typed ${files["lib.cjs"].length} ${files["lib.cjs"].length}`;
+    const expectTyped = (label: string, result: ReturnType<typeof run>) => {
+      if (result.exitCode !== 0 || !containsLine(result.stdout, typedLine) || result.output.includes(" ran"))
+        throw new Error(`${label}: expected ${JSON.stringify(typedLine)} and no run of the file, ` +
+          `got exit ${result.exitCode}: ${result.output}`);
+    };
+    expectTyped("a static typed import", run(RUNNER, ["typed.mjs"]));
+    const typedBundle = run(BUNDLER, ["typed.mjs", "--output=typed.gbc"]);
+    if (typedBundle.exitCode !== 0 || !existsSync(join(tmp, "typed.gbc")))
+      throw new Error(`Bundler should compile an entry with typed .cjs imports: ${typedBundle.output}`);
+    expectTyped("bytecode with a static typed import", run(RUNNER, ["typed.gbc"]));
+    expectTyped("sandbox: a static typed import", run(RUNNER, ["--copy", `${tmp}=/`, "--entry=/typed.mjs"]));
+    const typedTest = run(TESTRUNNER, ["typed.test.js", "--no-progress"]);
+    if (typedTest.exitCode !== 0 || !typedTest.output.includes("Passed: 1") || typedTest.output.includes(" ran"))
+      throw new Error(`TestRunner should load typed .cjs imports: ${typedTest.output}`);
 
     // The file decides, not its name: a .js symlink to a .cjs file is refused and a .cjs symlink to an ES module
     // loads, as Node.js judges the real path. Some filesystems refuse symlinks; skip rather than false-fail there.
