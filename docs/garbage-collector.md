@@ -69,7 +69,7 @@ collection, the remembered cells and every shape's prototype.
 The value stack past its top is not a root, but it is not empty either. A return sets the top to the end of the caller's
 registers, which can be below the end of a frame further out (a small function called from a large one). The interpreter
 runs a frame with the top at the end of that frame's registers, which can be below its caller's registers above the call
-(the JIT's direct call to compiled code keeps the caller's end). A native call lowers it to its last argument. The
+(the JIT's direct call to compiled code keeps the caller's end). A native call lowers the top to its last argument. The
 registers left past the top are dead, since they lie above every live frame's call window. A later return, an unwind to
 a handler or an optimized region's `ORaiseTop` raises the top over them again without writing them. So before it scans,
 `ScanRoots` sets to `undefined` every pointer past the top, up to the end of the registers of the frame that reaches
