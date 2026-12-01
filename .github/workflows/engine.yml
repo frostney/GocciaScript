@@ -75,9 +75,9 @@ jobs:
         # A per-file timeout keeps the JIT off (compiled code does not poll a deadline, JitBlockedNow), and only the
         # worker thread that holds the JIT runs compiled code, so the step above tests the interpreter. One worker and
         # no per-file timeout let every file's hot code reach the baseline JIT and the optimizing tier (#2465); this
-        # step's own timeout ends a run that hangs.
+        # step's own timeout ends a run that hangs, and the progress lines name the file it was in.
         timeout-minutes: 30
-        run: build/GocciaTestRunner -P tests --jobs=1 --timeout=0 --silent --no-progress
+        run: build/GocciaTestRunner -P tests --jobs=1 --timeout=0 --silent --output=engine-jit-test-results.json
 
       - name: Upload results
         if: always()
@@ -89,6 +89,7 @@ jobs:
           path: |
             engine-test-results.json
             engine-heap-snapshots.log
+            engine-jit-test-results.json
 
   test262:
     name: test262
