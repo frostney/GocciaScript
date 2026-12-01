@@ -1739,10 +1739,11 @@ var Mapping, Done: Boolean; UsingIt, A, It, NextM, V, AL: TValue; K, Len: Int64;
 begin
   Mapping := Arg(Args, Argc, 2) <> VUndefined;
   if Mapping and not IsCallable(Args[2]) then Exit(ThrowTypeError('Array.from: the mapper is not a function'));
-  { 7.3.11 GetMethod(items, @@iterator): a nullish items throws in GetV }
+  { 7.3.11 GetMethod(items, @@iterator): a nullish items throws in GetV, as one that is not iterable }
+  if IsNullish(Arg(Args, Argc, 1)) then Exit(ThrowNotIterable(Arg(Args, Argc, 1), ''));
   if not GetElemV(Arg(Args, Argc, 1), SymIterator, UsingIt) then Exit(False);
   if IsNullish(UsingIt) then UsingIt := VUndefined
-  else if not IsCallable(UsingIt) then Exit(ThrowTypeError('Array.from: @@iterator is not a function'));
+  else if not IsCallable(UsingIt) then Exit(ThrowNotIterable(Args[1], ''));
   Base := TempTop;
   if UsingIt <> VUndefined then
   begin

@@ -24,11 +24,11 @@
   function def(o, k, v) { defineProperty(o, k, { __proto__: null, value: v, writable: true, enumerable: false, configurable: true }); }
   function sameValueZero(a, b) { return a === b || (a !== a && b !== b); }
 
-  // 7.3.11 GetMethod
-  function getMethod(v, k) {
-    var f = v[k];
+  // 7.3.11 GetMethod(iterator, "return"), as IteratorClose reads it
+  function returnMethod(it) {
+    var f = it.return;
     if (f === undefined || f === null) return undefined;
-    if (!isCallable(f)) throw new TypeErr("not a function");
+    if (!isCallable(f)) throw new TypeErr("Iterator return property must be callable");
     return f;
   }
   // 7.4.2 GetIteratorDirect
@@ -51,11 +51,11 @@
   function stepValue(rec) { return step(rec, true); }
   // 7.4.11 IteratorClose with a throw completion: errors of return() are dropped
   function closeThrow(it) {
-    try { var f = getMethod(it, "return"); if (f !== undefined) apply(f, it, []); } catch (e) {}
+    try { var f = returnMethod(it); if (f !== undefined) apply(f, it, []); } catch (e) {}
   }
   // 7.4.11 IteratorClose with a normal or return completion
   function closeNormal(it) {
-    var f = getMethod(it, "return");
+    var f = returnMethod(it);
     if (f === undefined) return;
     var r = apply(f, it, []);
     if (!isObject(r)) throw new TypeErr("iterator return() result is not an object");
@@ -71,19 +71,44 @@
   function removeRec(list, rec) {
     for (var i = 0; i < list.length; i++) if (list[i] === rec) { for (var j = i; j < list.length - 1; j++) list[j] = list[j + 1]; list.length--; return; }
   }
-  // 7.4.3 GetIteratorFlattenable
-  function flattenable(obj, allowStrings) {
-    if (!isObject(obj) && !(allowStrings && typeof obj === "string")) throw new TypeErr("not an iterable or iterator object");
-    var m = getMethod(obj, SymIterator), it;
+  // the TypeError for a value that is not iterable: text, or else the engine's '%s' is not iterable naming the value's
+  // type (null for null, a Map's or a Set's class), as its own iteration names it
+  var mapSizeGetter = getOwnDesc(Map.prototype, "size").get, setSizeGetter = getOwnDesc(Set.prototype, "size").get;
+  function notIterable(v, text) {
+    if (text !== undefined) return new TypeErr(text);
+    var name = v === null ? "null" : typeof v;
+    if (name === "object") {
+      try { apply(mapSizeGetter, v, []); name = "Map"; } catch (e) {
+        try { apply(setSizeGetter, v, []); name = "Set"; } catch (e2) {}
+      }
+    }
+    return new TypeErr("'" + name + "' is not iterable");
+  }
+  // GetMethod(v, @@iterator): undefined when absent; a value that cannot have one, or one that is not callable, is not
+  // iterable (text, or the engine's own)
+  function iteratorMethod(v, text) {
+    if (v === undefined || v === null) throw notIterable(v, text);
+    var f = v[SymIterator];
+    if (f === undefined || f === null) return undefined;
+    if (!isCallable(f)) throw notIterable(v, text);
+    return f;
+  }
+  // 7.4.3 GetIteratorFlattenable: text for an @@iterator that is not callable (the caller's own, else the engine's),
+  // primitiveText for a primitive it rejects, which is not "not iterable" (a string is): Iterator.from's own text for
+  // both, flatMap's and zip's a text of their own
+  function flattenable(obj, allowStrings, text, primitiveText) {
+    if (!isObject(obj) && !(allowStrings && typeof obj === "string"))
+      throw new TypeErr(primitiveText !== undefined ? primitiveText : "not an iterable or iterator object");
+    var m = iteratorMethod(obj, text), it;
     if (m === undefined) it = obj;
     else it = apply(m, obj, []);
     if (!isObject(it)) throw new TypeErr("iterator is not an object");
     return direct(it);
   }
   // 7.4.2 GetIterator(obj, sync)
-  function getIterator(obj) {
-    var m = getMethod(obj, SymIterator);
-    if (m === undefined) throw new TypeErr("object is not iterable");
+  function getIterator(obj, text) {
+    var m = iteratorMethod(obj, text);
+    if (m === undefined) throw notIterable(obj, text);
     var it = apply(m, obj, []);
     if (!isObject(it)) throw new TypeErr("iterator is not an object");
     return direct(it);
@@ -140,7 +165,7 @@
     // 27.1.3.2.2.1.2
     static return() {
       if (!isObject(this) || !(#rec in this)) throw new TypeErr("return method called on an incompatible receiver");
-      var it = this.#rec.it, f = getMethod(it, "return");
+      var it = this.#rec.it, f = returnMethod(it);
       if (f === undefined) return { value: undefined, done: true };
       return apply(f, it, []);
     }
@@ -410,7 +435,7 @@
       }
     },
     // 27.1.3.3.17
-    [SymDispose]() { var f = getMethod(this, "return"); if (f !== undefined) apply(f, this, []); }
+    [SymDispose]() { var f = returnMethod(this); if (f !== undefined) apply(f, this, []); }
   };
   var keys = ownKeys(methods);
   for (var i = 0; i < keys.length; i++) def(IterProto, keys[i], methods[keys[i]]);
@@ -454,7 +479,8 @@
   var statics = {
     // 27.1.3.2.2
     from(O) {
-      var rec = flattenable(O, true);
+      var rec = flattenable(O, true, "Iterator.from requires an iterable or iterator-like object",
+        "Iterator.from requires an iterable or iterator-like object");
       if (apply(isProtoOf, IterProto, [rec.it])) return rec.it;
       var w = create(WrapProto);
       new Wrap(w, rec);
@@ -466,8 +492,8 @@
       for (var i = 0; i < items.length; i++) {
         var item = items[i];
         if (!isObject(item)) throw new TypeErr("Iterator.concat: not an object");
-        var m = getMethod(item, SymIterator);
-        if (m === undefined) throw new TypeErr("Iterator.concat: not iterable");
+        var m = iteratorMethod(item, "Iterator.concat requires all arguments to be iterable");
+        if (m === undefined) throw notIterable(item, "Iterator.concat requires all arguments to be iterable");
         iterables[iterables.length] = { open: m, iterable: item };
       }
       return helper(concatGen, [iterables], []);
@@ -480,12 +506,13 @@
         padOpt = options.padding;
         if (padOpt !== undefined && !isObject(padOpt)) throw new TypeErr("padding must be an object");
       }
-      var iters = list(), padding = list(), input = getIterator(iterables), next;
+      var iters = list(), padding = list(), input = getIterator(iterables, "Iterator.zip: first argument must be iterable"), next;
       for (;;) {
         try { next = stepValue(input); } catch (e) { closeAll(iters, { e: e }); }
         if (next === DONE) break;
         var it;
-        try { it = flattenable(next, false); } catch (e) { closeAll(copyList(iters, input), { e: e }); }
+        try { it = flattenable(next, false, "Iterator.zip: all items in iterables must be iterable"); }
+        catch (e) { closeAll(copyList(iters, input), { e: e }); }
         iters[iters.length] = it;
       }
       var n = iters.length;
@@ -493,7 +520,8 @@
         if (padOpt === undefined) { for (var i = 0; i < n; i++) padding[i] = undefined; }
         else {
           var pi;
-          try { pi = getIterator(padOpt); } catch (e) { closeAll(iters, { e: e }); }
+          try { pi = getIterator(padOpt, "Iterator.zip: padding must be iterable"); }
+          catch (e) { closeAll(iters, { e: e }); }
           var using = true;
           for (var j = 0; j < n; j++) {
             if (using) {
@@ -526,7 +554,8 @@
           if (v !== undefined) {
             keys[keys.length] = key;
             var it;
-            try { it = flattenable(v, false); } catch (e) { closeAll(iters, { e: e }); }
+            try { it = flattenable(v, false, "Iterator.zipKeyed: property \"" + Str(key) + "\" value must be iterable"); }
+            catch (e) { closeAll(iters, { e: e }); }
             iters[iters.length] = it;
           }
         }
