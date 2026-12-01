@@ -31,26 +31,55 @@ const
     '}' + #10 +
     'export const boxes = [1, 2, 3].map((n) => new Box(n, n + 1));' + #10 +
     'export const total = (): number => { let t = 0; for (const b of boxes) t += b.size(); return t; };' + #10;
+  { the same module without its types: the lazy compile's pre-parser reads JavaScript (a TypeScript file compiles now) }
+  SOURCE_JS =
+    'export const area = (w, h) => w * h;' + #10 +
+    'export class Box {' + #10 +
+    '  w; h;' + #10 +
+    '  constructor(w, h) { this.w = w; this.h = h; }' + #10 +
+    '  size() { return area(this.w, this.h); }' + #10 +
+    '}' + #10 +
+    'export const boxes = [1, 2, 3].map((n) => new Box(n, n + 1));' + #10 +
+    'export const total = () => { let t = 0; for (const b of boxes) t += b.size(); return t; };' + #10;
 
 procedure Check(ACondition: Boolean; const AMessage: UnicodeString);
 begin
   if not ACondition then raise Exception.Create(AMessage);
 end;
 
-{ One compile of SOURCE into templates the caller never runs: the number of templates it registered. }
+{ Whether a compiled module's functions wait as lazy stubs (compiled on their first call). }
+function HasLazyChild(T: PFuncTemplate): Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  for I := 0 to High(T^.Children) do
+    if (T^.Children[I] <> nil) and (T^.Children[I]^.Lazy <> nil) then Exit(True);
+end;
+
+{ One compile of SOURCE into templates the caller never runs: the number of templates it registered. A lazy compile
+  runs under an unrestricted profile (a restricted one compiles every function now) and must make stubs. }
 function CompileOnly(AEager: Boolean): Integer;
 var
   T: PFuncTemplate;
   Info: TModuleInfo;
   Err, ErrName: UnicodeString;
   Before: Integer;
+  Saved: TLangProfile;
 begin
   Before := TemplateMark;
+  Saved := ActiveProfile;
+  if not AEager then SetActiveProfile(Default(TLangProfile));
   SetEagerCompile(AEager);
   try
-    Check(ParseAndCompileModule(SOURCE, '/compiled.ts', 0, T, Info, Err, ErrName), 'compile: ' + Err);
+    if AEager then
+      Check(ParseAndCompileModule(SOURCE, '/compiled.ts', 0, T, Info, Err, ErrName), 'compile: ' + Err)
+    else
+      Check(ParseAndCompileModule(SOURCE_JS, '/compiled.js', 0, T, Info, Err, ErrName), 'compile: ' + Err);
+    if not AEager then Check(HasLazyChild(T), 'the lazy compile made no lazy stub');
   finally
     SetEagerCompile(False);
+    SetActiveProfile(Saved);
     Info.Free;
   end;
   Result := TemplateMark - Before;
@@ -73,7 +102,7 @@ begin
 end;
 
 var
-  KeptByOne: PtrInt;
+  KeptByOne, LazyKept, LazyReleasedKeeps: PtrInt;
 
 procedure ReleasedCompilesLeaveTheHeapFlat(AEngine: TGocciaEngine);
 var
@@ -102,11 +131,26 @@ begin
   Run(AEngine, 'if (globalThis.earlier(6, 7) !== 42) throw new Error("earlier code after the releases");');
 end;
 
+{ A lazy compile's release frees its templates and stubs; only the source it records stays until the engine ends,
+  so a released lazy compile keeps far less than an unreleased one. }
 procedure LazyCompileReleases;
 var
-  I: Integer;
+  I, M: Integer;
+  Before, Kept, PerCompile: PtrInt;
 begin
-  for I := 1 to 10 do CompileAndRelease(False);
+  for I := 1 to WARM_UP do CompileAndRelease(False);
+  Before := GetFPCHeapStatus.CurrHeapUsed;
+  M := TemplateMark;
+  CompileOnly(False);
+  Kept := GetFPCHeapStatus.CurrHeapUsed - Before;
+  FreeTemplatesFrom(M);
+  Before := GetFPCHeapStatus.CurrHeapUsed;
+  for I := 1 to COMPILES do CompileAndRelease(False);
+  PerCompile := (GetFPCHeapStatus.CurrHeapUsed - Before) div COMPILES;
+  LazyKept := Kept;
+  LazyReleasedKeeps := PerCompile;
+  Check(PerCompile * 2 < Kept, 'a released lazy compile kept ' + IntToStr(PerCompile) + ' bytes, an unreleased one ' +
+    IntToStr(Kept));
 end;
 
 procedure MarkOutsideTheListIsRefused;
@@ -148,5 +192,6 @@ begin
   finally
     E.Free;
   end;
-  WriteLn('Free templates: passed (one compile kept ', KeptByOne, ' bytes until released)');
+  WriteLn('Free templates: passed (one compile kept ', KeptByOne, ' bytes until released; a lazy one ', LazyKept,
+    ', of which its recorded source keeps ', LazyReleasedKeeps, ' after the release)');
 end.

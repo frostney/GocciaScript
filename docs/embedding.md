@@ -439,7 +439,7 @@ end;
 
 A template lives as long as the engine: `ParseAndCompileModule` and `ParseAndCompile` (`Goccia.Eval`) register every template they make with the thread's list, and `EngineDone` frees the list, since a closure or a running frame can point at any of them. A host that compiles source only to read its bytecode, and never runs it, can give the templates back sooner. It takes `TemplateMark` (`Goccia.Instructions`) before the compile and calls `FreeTemplatesFrom(Mark)` once it has read the result. That frees the templates registered since the mark, as `EngineDone` would, and leaves every earlier one untouched.
 
-The host must keep nothing made from those templates: no function, and no running frame. Release marks in the reverse order you took them. A mark outside the list raises `EArgumentOutOfRangeException`. A lazy compile's release frees its stubs, but the source a lazy compile records stays until the engine ends. `scripts/engine/free-templates-test.pas` exercises the contract.
+The host must keep nothing made from those templates: no function, and no running frame. Between the mark and the release the thread must run no script and compile nothing else. A lazy compile of older code, `eval`, `Function`, an import or a prelude would register templates after the mark that live code then points at, and the release would free them. So take the mark right before the compile and release right after reading its result. Release marks in the reverse order you took them. A mark outside the list raises `EArgumentOutOfRangeException`. A lazy compile's release frees its stubs, but the source a lazy compile records stays until the engine ends. `scripts/engine/free-templates-test.pas` exercises the contract.
 
 ## Module Resolution
 

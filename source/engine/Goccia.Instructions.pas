@@ -295,7 +295,10 @@ procedure FreeAllTemplates;
 function TemplateMark: Integer;
 { Frees the templates registered since Mark, as FreeAllTemplates frees each, and leaves the list at Mark. Only for an
   embedder that compiled code it never ran and keeps nothing made from it (no function, no running frame); templates
-  registered before Mark are untouched. Marks are released in the reverse order they were taken. }
+  registered before Mark are untouched. Between the mark and this call the thread runs no script and compiles nothing
+  else: a lazy compile of older code, eval, Function, an import or a prelude would register templates after the mark
+  that live code points at. Take the mark right before the compile and release right after reading its result. Marks
+  are released in the reverse order they were taken. }
 procedure FreeTemplatesFrom(Mark: Integer);
 var
   { Goccia.Lazy's: frees a template's lazy stub (TFuncTemplate.Lazy), one a function never called still holds }
