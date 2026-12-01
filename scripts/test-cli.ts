@@ -5181,6 +5181,49 @@ console.log("Undeclared name: Suggestion line...");
   }
 }
 
+console.log("Runtime suggestions come from the most specific matching template, for VM and prelude throws...");
+{
+  const tmp = mkdtemp("goccia-runtime-suggestion-");
+  try {
+    const cases: [string, string, string][] = [
+      // 'Symbol is not a constructor' wins over the general '%s is not a constructor'
+      ["symbol.js", "new Symbol();\n", "Suggestion: call Symbol(description) without 'new'"],
+      // thrown by the prelude, with the catalogue's text built from two literals
+      [
+        "groupby.js",
+        "Map.groupBy(5, (v) => v);\n",
+        "Suggestion: only arrays, strings, sets, maps, and objects with Symbol.iterator can be iterated",
+      ],
+      ["null.js", "const o = null;\no.x;\n", "Suggestion: check that the value is not null or undefined before accessing properties"],
+      // a class without a name leaves no name between the words of its message
+      ["anonymous-class.js", "(class {})();\n", "Suggestion: class constructors must be called with 'new'"],
+    ];
+    for (const [name, source, suggestion] of cases) {
+      const path = join(tmp, name);
+      writeFileSync(path, source);
+      const run = await $`${RUNNER} ${path} 2>&1`.nothrow().quiet();
+      const out = run.text();
+      if (run.exitCode !== 1) throw new Error(`${name} should exit 1, got ${run.exitCode}: ${out}`);
+      if (!out.includes(suggestion)) throw new Error(`${name} should print "${suggestion}", got: ${out}`);
+    }
+    // errors whose catalogue text has no suggestion that fits them print none
+    for (const [name, source, error] of [
+      ["index.js", "[1, 2].with(5, 0);\n", "RangeError: Invalid index"],
+      ["circular.js", "const o = {};\no.o = o;\nJSON.stringify(o);\n", "TypeError: Converting circular structure to JSON"],
+      ["bigint.js", 'BigInt("abc");\n', "SyntaxError: Cannot convert abc to a BigInt"],
+      ["primitive-write.js", 'const s = "x";\ns.foo = 1;\n', "TypeError: Cannot set property on non-object"],
+    ]) {
+      const path = join(tmp, name);
+      writeFileSync(path, source);
+      const run = await $`${RUNNER} ${path} 2>&1`.nothrow().quiet();
+      if (run.exitCode !== 1 || !run.text().includes(error) || run.text().includes("Suggestion:"))
+        throw new Error(`${name} should print ${error} without a suggestion, got: ${run.text()}`);
+    }
+  } finally {
+    clean(tmp);
+  }
+}
+
 console.log("console.log renders functions, classes and errors as util.inspect does...");
 {
   // Functions, classes and errors printed as `{}` (#1494 item 9). The
