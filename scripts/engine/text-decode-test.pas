@@ -203,7 +203,7 @@ end;
 procedure CheckSingleByteCharges;
 var
   R: TGocciaRunResult;
-  AtNone, AtSmall, AtLarge, FatalFirst, FatalAtStart, FatalAtEnd: Int64;
+  AtNone, AtSmall, AtLarge, FatalFirst, FatalAtStart, FatalAtEnd, SharedLarge, SharedFatal: Int64;
 begin
   AtNone := SingleByteChargeOf('latin1', 'new Uint8Array(0)', False, 0, R);
   Check(R.Ok and (R.ResultText = '0'), 'the empty latin1 decode gave ' + R.ResultText + R.ErrorMessage);
@@ -217,6 +217,8 @@ begin
     ', ', AtLarge, ' for ', LARGE_N);
   Check(AtLarge - AtSmall >= LARGE_N - SMALL_N, 'decoding ' + IntToStr(LARGE_N - SMALL_N) +
     ' more latin1 bytes charged only ' + IntToStr(AtLarge - AtSmall) + ' more instructions');
+  Check(AtSmall - AtNone >= SMALL_N, 'decoding ' + IntToStr(SMALL_N) + ' latin1 bytes charged only ' +
+    IntToStr(AtSmall - AtNone));
   MeasureRun('new TextDecoder("latin1").decode(new Uint8Array(' + IntToStr(LARGE_N) + ').fill(0xE9)).length',
     LARGE_N + AtSmall + 2 * UTF8_CHUNK, R);
   Check(R.Aborted = gaInstructionLimit, 'a limit below the large latin1 decode''s charge did not end the run');
@@ -236,6 +238,25 @@ begin
     ' more instructions for the bytes after the chunk holding its first error');
   Check(FatalAtEnd - FatalAtStart >= LARGE_N - UTF8_CHUNK, 'a fatal decode that scanned ' + IntToStr(LARGE_N) +
     ' bytes charged only ' + IntToStr(FatalAtEnd - FatalAtStart) + ' more than one that stopped in the first chunk');
+  { a SharedArrayBuffer's bytes are charged once, as they are copied: the decode costs what a plain buffer's does,
+    a fatal decoder that stops in the first chunk still pays for the whole copy, and a limit below the copy ends the
+    run }
+  SharedLarge := SingleByteChargeOf('latin1',
+    UnicodeString(Format('new Uint8Array(new SharedArrayBuffer(%d)).fill(0xE9)', [LARGE_N])), False, 0, R);
+  Check(R.Ok and (R.ResultText = IntToStr(LARGE_N)), 'the shared latin1 decode gave ' + R.ResultText + R.ErrorMessage);
+  SharedFatal := SingleByteChargeOf('iso-8859-3',
+    UnicodeString(Format('new Uint8Array(new SharedArrayBuffer(%d)).fill(0x41).fill(0xA5, 0, 1)', [LARGE_N])), True,
+    0, R);
+  Check(R.Ok and (R.ResultText = 'TypeError'), 'the shared fatal decode gave ' + R.ResultText + R.ErrorMessage);
+  WriteLn('latin1 TextDecoder.prototype.decode of shared bytes: ', SharedLarge, ' instructions for ', LARGE_N,
+    '; fatal iso-8859-3 of shared bytes starting with A5: ', SharedFatal);
+  Check(Abs(SharedLarge - AtLarge) <= UTF8_CHUNK, 'decoding ' + IntToStr(LARGE_N) + ' shared bytes charged ' +
+    IntToStr(SharedLarge) + ', not about the ' + IntToStr(AtLarge) + ' a plain buffer''s cost');
+  Check(SharedFatal - FatalFirst >= LARGE_N - UTF8_CHUNK, 'copying ' + IntToStr(LARGE_N) +
+    ' shared bytes for a fatal decode charged only ' + IntToStr(SharedFatal - FatalFirst));
+  MeasureRun(UnicodeString(Format('new TextDecoder("latin1").decode(' +
+    'new Uint8Array(new SharedArrayBuffer(%d)).fill(0xE9)).length', [LARGE_N])), LARGE_N + LARGE_N div 2, R);
+  Check(R.Aborted = gaInstructionLimit, 'a limit below the shared latin1 copy''s charge did not end the run');
 end;
 
 procedure CheckGrowth(AEngine: TGocciaEngine; const AName, ASource, AExpected: UnicodeString);

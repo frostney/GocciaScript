@@ -441,8 +441,8 @@
       }
       else throw new TypeError("Failed to execute 'decode' on 'TextDecoder': The provided value is not of type '(ArrayBuffer or ArrayBufferView)'.");
       const stream = options !== undefined && options !== null && !!options.stream;
-      // a single-byte decoder keeps nothing between calls and has no BOM to sniff (Encoding's decode() sniffs only
-      // UTF-8's and UTF-16's): each byte is one code point, or U+FFFD, or a fatal decoder's error (null)
+      // a single-byte decoder keeps nothing between calls and strips no byte order mark (TextDecoder strips a leading
+      // U+FEFF only for UTF-8 and UTF-16): each byte is one code point, or U+FFFD, or a fatal decoder's error (null)
       if (this.#encoding !== UTF8) {
         const text = n.singleByteDecode(this.#encoding, bytes, this.#fatal);
         if (text === null) throw new TypeError("Failed to execute 'decode' on 'TextDecoder': The encoded data was not valid.");

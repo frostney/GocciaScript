@@ -648,30 +648,49 @@ describe("TextDecoder.prototype.decode with a single-byte encoding", () => {
     expect(reads).toBe(1);
   });
 
-  test("decodes an ArrayBuffer, a DataView and views of other element types", () => {
-    const d = new TextDecoder("latin1");
+  test("decodes an ArrayBuffer", () => {
     const buffer = new Uint8Array([0x41, 0xE9, 0x80, 0x42]).buffer;
-    expect(d.decode(buffer)).toBe("Aé€B");
-    expect(d.decode(new DataView(buffer, 1, 2))).toBe("é€");
-    expect(d.decode(new Uint16Array(buffer, 2, 1))).toBe("€B");
-    expect(d.decode(new Uint8Array(buffer).subarray(1, 3))).toBe("é€");
+    expect(new TextDecoder("latin1").decode(buffer)).toBe("A\u00E9\u20ACB");
   });
 
-  test("decodes a SharedArrayBuffer and a view of one", () => {
+  test("decodes a DataView", () => {
+    const buffer = new Uint8Array([0x41, 0xE9, 0x80, 0x42]).buffer;
+    expect(new TextDecoder("latin1").decode(new DataView(buffer, 1, 2))).toBe("\u00E9\u20AC");
+  });
+
+  test("decodes the bytes of a view of another element type", () => {
+    const buffer = new Uint8Array([0x41, 0xE9, 0x80, 0x42]).buffer;
+    expect(new TextDecoder("latin1").decode(new Uint16Array(buffer, 2, 1))).toBe("\u20ACB");
+  });
+
+  test("decodes a subarray's bytes only", () => {
+    const bytes = new Uint8Array([0x41, 0xE9, 0x80, 0x42]);
+    expect(new TextDecoder("latin1").decode(bytes.subarray(1, 3))).toBe("\u00E9\u20AC");
+  });
+
+  test("decodes a SharedArrayBuffer", () => {
     const shared = new SharedArrayBuffer(3);
     new Uint8Array(shared).set([0x80, 0x41, 0xFF]);
-    const d = new TextDecoder("latin1");
-    expect(d.decode(shared)).toBe("€Aÿ");
-    expect(d.decode(new Uint8Array(shared, 1))).toBe("Aÿ");
+    expect(new TextDecoder("latin1").decode(shared)).toBe("\u20ACA\u00FF");
   });
 
-  test("decodes a detached buffer and a view of one as nothing", () => {
+  test("decodes a view of a SharedArrayBuffer", () => {
+    const shared = new SharedArrayBuffer(3);
+    new Uint8Array(shared).set([0x80, 0x41, 0xFF]);
+    expect(new TextDecoder("latin1").decode(new Uint8Array(shared, 1))).toBe("A\u00FF");
+  });
+
+  test("decodes a detached buffer as nothing", () => {
+    const buffer = new Uint8Array([0x80]).buffer;
+    buffer.transfer();
+    expect(new TextDecoder("latin1").decode(buffer)).toBe("");
+  });
+
+  test("decodes a view of a detached buffer as nothing", () => {
     const buffer = new Uint8Array([0x80]).buffer;
     const view = new Uint8Array(buffer);
     buffer.transfer();
-    const d = new TextDecoder("latin1");
-    expect(d.decode(buffer)).toBe("");
-    expect(d.decode(view)).toBe("");
+    expect(new TextDecoder("latin1").decode(view)).toBe("");
   });
 
   test("throws TypeError for a resizable buffer", () => {

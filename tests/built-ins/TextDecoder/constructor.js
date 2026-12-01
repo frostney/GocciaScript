@@ -89,6 +89,14 @@ describe("TextDecoder constructor", () => {
     }
   });
 
+  test("converts the label before the options", () => {
+    const log = [];
+    const label = { toString() { log.push("label"); throw new SyntaxError("label"); } };
+    const options = { get fatal() { log.push("fatal"); return false; } };
+    expect(() => new TextDecoder(label, options)).toThrow(SyntaxError);
+    expect(log).toEqual(["label"]);
+  });
+
   test("throws TypeError for a Symbol label", () => {
     expect(() => new TextDecoder(Symbol("latin1"))).toThrow(TypeError);
   });
