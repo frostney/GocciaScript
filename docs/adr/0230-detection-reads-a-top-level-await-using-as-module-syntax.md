@@ -30,7 +30,9 @@ The same entry runs with `--source-type=module`. The maintainer agreed on 2026-1
 
 - **A top-level `await using` selects Module.** Outside functions and class static blocks, an `await using`
   declaration or a `for (await using … of …)` head makes a detected entry a Module, as a top-level `for await` does,
-  in a block as at the top level. Inside a function, async or not, it is that function's and does not count.
+  in a block as at the top level. A C-style `for (await using x = …; …; …)` head counts too: its `LexicalDeclaration`
+  is `[+Await]` grammar as well (§14.7.4 `sec-for-statement`). Inside a function, async or not, it is that function's
+  and does not count.
 - **It is read as a Module from the first parse.** The parser settles the goal at the end of the parse
   (`SettleDetectedModuleGoal`), so the entry's Module rules apply to the parse that found it: `import.meta` is
   available and `await` is not an identifier. Under `--compat-non-strict-mode` the detected Module gets its strict

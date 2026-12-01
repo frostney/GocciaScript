@@ -94,8 +94,7 @@ type
     FSourceType: TGocciaSourceType;
     FModuleDeclarationStart: TGocciaModuleDeclarationStart;
     FTopLevelAwaitExpression: Boolean;
-    FTopLevelForAwait: Boolean;
-    FTopLevelAwaitUsing: Boolean;
+    FTopLevelAwaitStatement: Boolean;
     FWarnings: array of TGocciaSourcePipelineWarning;
     FWarningCount: Integer;
 
@@ -665,8 +664,7 @@ begin
             Result.FSourceType := AOptions.SourceType;
             Result.FModuleDeclarationStart := Parser.ModuleDeclarationStart;
             Result.FTopLevelAwaitExpression := Parser.TopLevelAwaitExpression;
-            Result.FTopLevelForAwait := Parser.TopLevelForAwait;
-            Result.FTopLevelAwaitUsing := Parser.TopLevelAwaitUsing;
+            Result.FTopLevelAwaitStatement := Parser.TopLevelAwaitStatement;
             if AOptions.SourceType = stDetect then
             begin
               if Parser.ModuleSyntaxDetected then
@@ -782,8 +780,8 @@ begin
       Exit(nil);
   end;
   if not Result.FModuleDeclarationStart.Found and
-     not Result.FTopLevelAwaitExpression and not Result.FTopLevelForAwait and
-     not Result.FTopLevelAwaitUsing then
+     not Result.FTopLevelAwaitExpression and
+     not Result.FTopLevelAwaitStatement then
     FreeAndNil(Result);
 end;
 

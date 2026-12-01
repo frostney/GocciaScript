@@ -319,8 +319,9 @@ begin
   // --compat-non-strict-mode reparses a detected Module strictly
   ExpectParsePasses('await using x = null;', stDetect, stModule,
     [cfNonStrictMode], 2);
-  Expect<Boolean>(ParseErrorOf('await using x = null; delete x;', stDetect,
-    [cfNonStrictMode]) <> '').ToBe(True);
+  Expect<string>(ParseErrorOf('await using x = null; delete x;', stDetect,
+    [cfNonStrictMode]))
+    .ToBe('Delete of an unqualified identifier in strict mode');
   // Inside a function it is that function's
   ExpectParsePasses('const f = async () => { await using x = null; };',
     stDetect, stScript, [], 1);
@@ -336,8 +337,8 @@ begin
   // ADR 0140, and neither reading parses `await\nusing x`
   ExpectParsePasses('await using' + LineEnding + 'x = null;', stDetect,
     stModule, [], 1);
-  Expect<Boolean>(ParseErrorOf('await' + LineEnding + 'using x = null;',
-    stDetect, []) <> '').ToBe(True);
+  Expect<string>(ParseErrorOf('await' + LineEnding + 'using x = null;',
+    stDetect, [])).ToBe('Expected ";" between expressions');
   // The ambiguous await Script retry cannot take it, so the Module reading's
   // error stands
   Expect<string>(ParseErrorOf('const await = {0: 1}; await[0];' + LineEnding +
@@ -352,6 +353,17 @@ begin
     .ToBe('');
   ExpectParsePasses('const f = async () => { { await using x = null; } };',
     stScript, stScript, [], 1);
+  // A C-style for head's LexicalDeclaration is [+Await] grammar too
+  // (§14.7.4)
+  ExpectParsePasses('{ for (await using x = null; ;) break; }', stDetect,
+    stModule, [cfTraditionalFor], 1);
+  Expect<string>(ParseErrorOf('{ for (await using x = null; ;) break; }',
+    stScript, [cfTraditionalFor]))
+    .ToBe('''for (await using ...)'' is only valid in async functions and modules');
+  // A synchronous function has no await
+  Expect<string>(ParseErrorOf('const f = () => { await using x = null; };',
+    stModule, []))
+    .ToBe('''await using'' is only valid in async functions and at the top level of modules');
   // ES2026 §15.7.1: a class static block refuses an await using declaration
   // in every goal, in a nested block and inside an async function too
   Expect<string>(ParseErrorOf('class C { static { await using x = null; } }',
@@ -360,6 +372,13 @@ begin
     stModule, [])).ToBe('await is not allowed in a class static block');
   Expect<string>(ParseErrorOf('const f = async () => { class C { static { ' +
     '{ await using x = null; } } } };', stScript, []))
+    .ToBe('await is not allowed in a class static block');
+  // ... and in a synchronous function, whose own refusal comes second
+  Expect<string>(ParseErrorOf('const f = () => { class C { static { ' +
+    'await using x = null; } } };', stModule, []))
+    .ToBe('await is not allowed in a class static block');
+  Expect<string>(ParseErrorOf('const f = () => { class C { static { ' +
+    'for (await using x of []) {} } } };', stModule, []))
     .ToBe('await is not allowed in a class static block');
   // ... but not one in a static block's nested async function
   ExpectParsePasses('class C { static { const f = async () => { ' +
@@ -450,7 +469,7 @@ const
     LineEnding + 'await using r = null;';
   FOR_AWAIT_USING_MODULE = 'let b = [];' + LineEnding + 'if (b <!--b) {}' +
     LineEnding + 'for (await using r of b) {}';
-  // nor an await in a class static block, an early error
+  // an await in a class static block, an early error, does not count
   STATIC_BLOCK_AWAIT_ONLY = 'let b = 1;' + LineEnding + 'if (b <!--b) {}' +
     LineEnding + 'class C { static { await 0; } }';
   INVALID_EITHER_WAY = '<!-- c' + LineEnding + 'if (1 {}' + LineEnding +
