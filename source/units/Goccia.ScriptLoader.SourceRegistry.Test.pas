@@ -106,7 +106,7 @@ var
   Text: AnsiString;
   Loaded: TStringList;
 begin
-  TempPath := GetTempFileName;
+  TempPath := UniqueTempFileName('goccia-source-registry-');
   Text := 'const v = 42;' + sLineBreak + 'v;';
   TempStream := TFileStream.Create(TempPath, fmCreate);
   try
@@ -140,7 +140,7 @@ var
   RegisteredSource: TStringList;
   Loaded: TStringList;
 begin
-  TempPath := GetTempFileName;
+  TempPath := UniqueTempFileName('goccia-source-registry-');
   DiskText := 'from-disk';
   TempStream := TFileStream.Create(TempPath, fmCreate);
   try

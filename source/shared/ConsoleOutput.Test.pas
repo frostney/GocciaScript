@@ -166,7 +166,7 @@ end;
 
 procedure TConsoleOutputTests.OpenTarget;
 begin
-  FPath := GetTempFileName(GetTempDir, 'goccia-console-output');
+  FPath := UniqueTempFileName('goccia-console-output-');
   AssignFile(FTarget, FPath);
   Rewrite(FTarget);
   SetTextCodePage(FTarget, CONSOLE_CODE_PAGE);

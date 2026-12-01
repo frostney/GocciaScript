@@ -156,8 +156,7 @@ end;
 
 procedure TFileUtilsTests.BeforeEach;
 begin
-  FTempDir := GetTempDir + 'goccia_fileutils_test_' + IntToStr(Random(MaxInt));
-  ForceDirectories(FTempDir);
+  FTempDir := CreateUniqueTempDir('goccia_fileutils_test_');
 end;
 
 procedure TFileUtilsTests.AfterEach;
@@ -1017,7 +1016,6 @@ end;
 {$ENDIF}
 
 begin
-  Randomize;
   TestRunnerProgram.AddSuite(TFileUtilsTests.Create('FileUtils'));
   TestRunnerProgram.Run;
   ExitCode := TestResultToExitCode;

@@ -121,6 +121,7 @@ const
   SSuggestDynamicImportSyntax = 'Use import("./module-path") to dynamically load a module';
   SSuggestConfigureModuleContentProvider = 'Install a module content provider on the engine (or attach a runtime) before importing modules';
   SSuggestStringImportAs = 'Use: import { "name" as localName } from "module"';
+  SSuggestImportReservedWordAs = 'Rename it with "as": import { name as localName } from "module"';
   SSuggestStringExportAs = 'Use: export { localName as "export-name" }';
   SSuggestDestructuringExportDeclareFirst = 'Declare first, then export: const x = ...; export { x };';
 

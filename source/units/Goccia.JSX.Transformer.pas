@@ -111,7 +111,9 @@ type
     procedure AdvanceInput; {$IFDEF FPC}inline;{$ENDIF}
     function CurrentChar: Char; {$IFDEF FPC}inline;{$ENDIF}
 
-    procedure RaiseJSXError(const AMessage: string);
+    procedure RaiseJSXError(const AMessage: string); overload;
+    procedure RaiseJSXError(const AMessage: string;
+      const ALine, AColumn: Integer); overload;
     procedure RequireScanProgress(var AGuardPosition: Integer;
       const AContext: TScanContext);
     function ScanContextName(const AContext: TScanContext): string;
@@ -170,7 +172,8 @@ type
     procedure CopyJSXTypeArguments(const ATagName: string);
     procedure EmitJSXAttributes(const ALeadingNewlines: Integer;
       out AHadAttributes: Boolean);
-    procedure EmitJSXChildren(const ATagName: string);
+    procedure EmitJSXChildren(const ATagName: string;
+      const AStartLine, AStartColumn: Integer);
     function CollectJSXText: string;
     function IsCommentOnlyJSXExpression(out AClosingBrace: Integer;
       var AComments: TGocciaCommentSpanArray): Boolean;
@@ -337,12 +340,20 @@ begin
   Result := FSource[FPos];
 end;
 
-// Every transformer diagnostic goes through here, so preprocessor failures
-// reach the host as ordinary positioned syntax errors instead of a bare
-// Exception the CLI can only print as "Error: <message>".
+// A diagnostic at the scan position.
 procedure TGocciaJSXTransformer.RaiseJSXError(const AMessage: string);
 begin
-  raise TGocciaSyntaxError.Create(AMessage, FLine, FColumn, FFileName, nil);
+  RaiseJSXError(AMessage, FLine, FColumn);
+end;
+
+// Every transformer diagnostic is raised here, through one overload or the
+// other, so preprocessor failures reach the host as ordinary positioned
+// syntax errors instead of a bare Exception the CLI can only print as
+// "Error: <message>".
+procedure TGocciaJSXTransformer.RaiseJSXError(const AMessage: string;
+  const ALine, AColumn: Integer);
+begin
+  raise TGocciaSyntaxError.Create(AMessage, ALine, AColumn, FFileName, nil);
 end;
 
 function TGocciaJSXTransformer.ScanContextName(
@@ -1564,7 +1575,7 @@ begin
     begin
       Emit(FFragmentName);
       Emit(', null');
-      EmitJSXChildren('');
+      EmitJSXChildren('', StartLine, StartColumn);
       Emit(')');
       AnchorOrigin;
       FLastTokenKind := ltkExpressionEnd;
@@ -1602,7 +1613,7 @@ begin
       NoteToken(jtkPunctuator, FPos, FPos + 1);
       AdvanceInput;
       Emit(', null');
-      EmitJSXChildren(TagName);
+      EmitJSXChildren(TagName, StartLine, StartColumn);
       Emit(')');
       AnchorOrigin;
       FLastTokenKind := ltkExpressionEnd;
@@ -1633,7 +1644,7 @@ begin
       AdvanceInput;
       if not HadAttributes then
         Emit('null');
-      EmitJSXChildren(TagName);
+      EmitJSXChildren(TagName, StartLine, StartColumn);
       Emit(')');
       AnchorOrigin;
       FLastTokenKind := ltkExpressionEnd;
@@ -1970,7 +1981,13 @@ begin
   end;
 end;
 
-procedure TGocciaJSXTransformer.EmitJSXChildren(const ATagName: string);
+{ The children of the element whose `<` is at AStartLine:AStartColumn, up to
+  and including its closing tag. Children that run to the end of the input
+  are an error at that `<`; TypeScript rejects the same cases (TS17008 for an
+  element, TS17014 for a fragment). Without that error, a missing closing tag
+  would turn the rest of the file into text. }
+procedure TGocciaJSXTransformer.EmitJSXChildren(const ATagName: string;
+  const AStartLine, AStartColumn: Integer);
 var
   Text: string;
   ChildStartLine, ChildStartColumn: Integer;
@@ -1978,6 +1995,7 @@ var
   GuardPosition: Integer;
   TextStart: Integer;
   ContainerComments: TGocciaCommentSpanArray;
+  Message: string;
 begin
   GuardPosition := 0;
   while not IsAtEnd do
@@ -1987,20 +2005,9 @@ begin
     begin
       if PeekAt(1) = '/' then
       begin
-        if ATagName = '' then
-        begin
-          NoteToken(jtkPunctuator, FPos, FPos + 1);
-          NoteToken(jtkPunctuator, FPos + 1, FPos + 2);
-          AdvanceInput;
-          AdvanceInput;
-          if not IsAtEnd and (CurrentChar = '>') then
-          begin
-            NoteToken(jtkPunctuator, FPos, FPos + 1);
-            AdvanceInput;
-          end;
-        end
-        else
-          ExpectJSXClosingTag(ATagName);
+        // A fragment's tag name is '', so `</>` closes it and any other
+        // closing tag is a mismatch.
+        ExpectJSXClosingTag(ATagName);
         Exit;
       end;
 
@@ -2053,6 +2060,13 @@ begin
       end;
     end;
   end;
+
+  if ATagName = '' then
+    Message := 'JSX: Fragment <> has no closing tag </>'
+  else
+    Message := Format('JSX: Element <%s> has no closing tag </%s>',
+      [ATagName, ATagName]);
+  RaiseJSXError(Message, AStartLine, AStartColumn);
 end;
 
 function TGocciaJSXTransformer.CollectJSXText: string;
@@ -2119,7 +2133,8 @@ begin
             not ((FSource[Scan] = '*') and (FSource[Scan + 1] = '/')) do
         Inc(Scan);
       // Unterminated block comment: leave it to the ordinary copy path, which
-      // reports the container as unterminated where it actually opened.
+      // copies it to the end of the input, where the enclosing element's
+      // missing closing tag is reported.
       if Scan >= Length(FSource) then
         Exit;
       Inc(Scan, 2);
@@ -2367,7 +2382,10 @@ begin
   begin
     NoteToken(jtkPunctuator, FPos, FPos + 1);
     AdvanceInput;
-  end;
+  end
+  else if ClosingTag = ATagName then
+    RaiseJSXError(Format('JSX: Expected ">" to end the closing tag </%s>',
+      [ATagName]));
   if ClosingTag <> ATagName then
     RaiseJSXError(Format('JSX: Expected closing tag </%s> but found </%s>',
       [ATagName, ClosingTag]));

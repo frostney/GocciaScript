@@ -45,10 +45,7 @@ end;
 
 function MakeTempDir(const APrefix: string): string;
 begin
-  Result := GetTempFileName(GetTempDir, APrefix);
-  DeleteFile(Result);
-  if not ForceDirectories(Result) then
-    raise Exception.CreateFmt('Failed to create test fixture directory: %s', [Result]);
+  Result := CreateUniqueTempDir(APrefix + '-');
 end;
 
 procedure TICUTests.SetupTests;

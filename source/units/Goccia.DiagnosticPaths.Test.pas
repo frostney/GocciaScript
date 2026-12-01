@@ -108,9 +108,7 @@ var
   F: TextFile;
 begin
   Saved := GetCurrentDir;
-  Directory := IncludeTrailingPathDelimiter(GetTempDir(False)) +
-    'goccia-diagnostic-paths-' + IntToStr(GetProcessID);
-  ForceDirectories(Directory);
+  Directory := CreateUniqueTempDir('goccia-diagnostic-paths-');
   Name := 'entry.js';
   AssignFile(F, IncludeTrailingPathDelimiter(Directory) + Name);
   Rewrite(F);
@@ -181,8 +179,7 @@ var
   Text: UnicodeString;
   F: TextFile;
 begin
-  Base := IncludeTrailingPathDelimiter(GetTempDir(False)) +
-    'goccia-diagnostic-roots-' + IntToStr(GetProcessID);
+  Base := CreateUniqueTempDir('goccia-diagnostic-roots-');
   Real := Base + PathDelim + 'proj (2)';
   ForceDirectories(Real + PathDelim + 'src');
   AssignFile(F, Real + PathDelim + 'src' + PathDelim + 'lib.mjs');
