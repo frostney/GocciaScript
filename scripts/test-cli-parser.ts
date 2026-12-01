@@ -1230,6 +1230,24 @@ console.log("JSX preprocessor termination...");
       messageIncludes: "Expected closing tag",
     },
     {
+      desc: "JSX element whose children reach the end of the input",
+      source: "const a = 1;\nconst element = <div>hello;\nconsole.log(element);\n",
+      messageIncludes: "Element <div> has no closing tag </div>",
+      line: 2,
+    },
+    {
+      desc: "JSX closing tag the input ends inside",
+      source: "const a = 1;\nconst element = <div>hi</div",
+      messageIncludes: 'Expected ">" to end the closing tag </div>',
+      line: 2,
+    },
+    {
+      desc: "JSX fragment whose children reach the end of the input",
+      source: "const a = 1;\nconst element = <>text\n",
+      messageIncludes: "Fragment <> has no closing tag </>",
+      line: 2,
+    },
+    {
       desc: "JSX nesting beyond the depth bound",
       source: `const element = ${"<a>".repeat(300)};\n`,
       messageIncludes: "Nesting depth exceeded",
