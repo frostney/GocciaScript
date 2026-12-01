@@ -142,6 +142,30 @@ begin
   Result := TryRelativeTo(APath, ARoot, AShown);
 end;
 
+{ APath's real path, through its nearest existing ancestor for a file that
+  is not there (an absolute specifier or an output path, spelled through a
+  link such as macOS's /var): that ancestor's real path and the rest as
+  written; '' when no ancestor resolves }
+function RealPathOfNearestAncestor(const APath: string): string;
+var
+  Ancestor, Parent, Rest: string;
+begin
+  Result := CanonicalHostPath(APath);
+  if Result <> '' then
+    Exit;
+  Ancestor := ExcludeTrailingHostPathDelimiter(APath);
+  Rest := '';
+  repeat
+    Parent := ExtractFileDir(Ancestor);
+    if (Parent = '') or (Parent = Ancestor) then
+      Exit('');
+    Rest := PathDelim + ExtractFileName(Ancestor) + Rest;
+    Ancestor := Parent;
+    Result := CanonicalHostPath(Ancestor);
+  until Result <> '';
+  Result := ExcludeTrailingHostPathDelimiter(Result) + Rest;
+end;
+
 { AName under ARoot, whose real path is ARealRoot; AKnowsRealRoot False: it
   is resolved only when the spelling alone does not place AName inside ARoot }
 function HiddenPathUnder(const AName, ARoot: string; ARealRoot: string;
@@ -165,7 +189,7 @@ begin
   if (ARealRoot <> '') and TryShownUnder(Absolute, ARealRoot, Relative) then
     Exit(Relative);
   { a path spelled through a link }
-  RealPath := CanonicalHostPath(Absolute);
+  RealPath := RealPathOfNearestAncestor(Absolute);
   if (ARealRoot <> '') and (RealPath <> '') and
      TryShownUnder(RealPath, ARealRoot, Relative) then
     Exit(Relative);

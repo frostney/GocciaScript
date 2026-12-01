@@ -218,6 +218,11 @@ begin
       .ToBe('src/lib.mjs');
     Expect<string>(HiddenDiagnosticPath(Linked + PathDelim + 'src' +
       PathDelim + 'lib.mjs', DiagnosticPathRootOf(Real))).ToBe('src/lib.mjs');
+    { a file that is not there, spelled through the link: its nearest
+      existing ancestor's real path places it }
+    Expect<string>(HiddenDiagnosticPath(Linked + PathDelim + 'src' +
+      PathDelim + 'missing' + PathDelim + 'gone.mjs',
+      DiagnosticPathRootOf(Real))).ToBe('src/missing/gone.mjs');
     DeleteFile(Linked);
     {$ENDIF}
   finally
