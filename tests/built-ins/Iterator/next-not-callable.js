@@ -1,6 +1,6 @@
 /*---
 description: Every built-in that steps a user iterator reports a next that is not callable with the same TypeError
-features: [Iterator, Map.groupBy, Object.groupBy, Object.fromEntries, WeakMap, Set.prototype.union, Promise.all, Headers, Intl.ListFormat]
+features: [Iterator, Iterator.from, Iterator.concat, Map.groupBy, Object.groupBy, Object.fromEntries, WeakMap, Set.prototype.union, Promise.all, Array.fromAsync, Headers, Intl.ListFormat]
 ---*/
 
 // ES2026 §7.4.8 IteratorStep calls the iterator record's [[NextMethod]]; Call throws a TypeError when it is not
@@ -35,6 +35,9 @@ describe("a next that is not callable", () => {
     ["Set.prototype.symmetricDifference", (next) => new Set([1]).symmetricDifference(setLike(next))],
     ["Set.prototype.isSupersetOf", (next) => new Set([1]).isSupersetOf(setLike(next))],
     ["Intl.ListFormat.prototype.format", (next) => new Intl.ListFormat("en").format(iterable(next))],
+    ["Iterator.from's wrapper", (next) => Iterator.from({ next }).next()],
+    ["an iterator helper", (next) => Iterator.prototype.map.call({ next }, (x) => x).next()],
+    ["Iterator.concat", (next) => Iterator.concat(iterable(next)).next()],
   ])("%s", (_name, f) => {
     for (const next of nexts) expect(messageOf(() => f(next))).toBe(NOT_CALLABLE);
   });
@@ -46,13 +49,25 @@ describe("a next that is not callable", () => {
       );
   });
 
-  test("Promise.all rejects with it", async () => {
+  test.each([["all"], ["allSettled"], ["any"], ["race"]])("Promise.%s rejects with it", async (name) => {
     for (const next of nexts) {
       let message = "fulfilled";
-      await Promise.all(iterable(next)).catch((e) => {
+      await Promise[name](iterable(next)).catch((e) => {
         message = `${e.constructor.name}: ${e.message}`;
       });
       expect(message).toBe(NOT_CALLABLE);
     }
+  });
+
+  test("Array.fromAsync rejects with it, for a sync and an async iterator", async () => {
+    const asyncIterable = (next) => ({ [Symbol.asyncIterator]: () => ({ next }) });
+    for (const make of [iterable, asyncIterable])
+      for (const next of nexts) {
+        let message = "fulfilled";
+        await Array.fromAsync(make(next)).catch((e) => {
+          message = `${e.constructor.name}: ${e.message}`;
+        });
+        expect(message).toBe(NOT_CALLABLE);
+      }
   });
 });

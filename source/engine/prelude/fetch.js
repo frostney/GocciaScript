@@ -245,7 +245,9 @@
     if (!isObject(it)) throw new TypeError(`Failed to ${what}: the iterator is not an object`);
     const next = it.next, items = [];
     for (;;) {
-      if (typeof next !== "function") throw new TypeError(`Failed to ${what}: iterator.next is not a function`);
+      // IsCallable: "function", or "undefined" for a callable [[IsHTMLDDA]] object (B.3.6)
+      if (typeof next !== "function" && (typeof next !== "undefined" || next === undefined))
+        throw new TypeError(`Failed to ${what}: iterator.next is not a function`);
       const r = apply(next, it, []);
       if (!isObject(r)) throw new TypeError(`Failed to ${what}: the iterator result is not an object`);
       if (r.done) return items;

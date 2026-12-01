@@ -38,13 +38,13 @@
   }
   // IsCallable: typeof says "function", or "undefined" for a callable [[IsHTMLDDA]] object (B.3.6)
   function isCallable(f) { var t = typeof f; return t === "function" || (t === "undefined" && f !== undefined); }
-  // 7.4.11 IteratorClose with a throw completion: the return method's lookup and call errors are dropped
   // IteratorStep's Call of a user iterator's next: the engine's own text for one that is not callable, never
   // Reflect.apply's (which would name this helper's machinery, not the script's iterator)
   function callNext(next, it) {
     if (!isCallable(next)) throw new TypeErr("iterator.next is not a function");
     return apply(next, it, []);
   }
+  // 7.4.11 IteratorClose with a throw completion: the return method's lookup and call errors are dropped
   function closeQuiet(it) { try { var r = it.return; if (r !== undefined && r !== null) apply(r, it, []); } catch (e) {} }
   function isConstructor(f) {
     if (!isCallable(f)) return false;
@@ -1231,9 +1231,8 @@
     var it = apply(m, v, []);
     if (!isObject(it)) throw new TypeErr("Result of the Symbol.iterator method is not an object");
     var next = it.next, out = [];
-    if (!isCallable(next)) throw new TypeErr("Iterator does not have a next method");
     for (;;) {
-      var r = apply(next, it, []);
+      var r = callNext(next, it);
       if (!isObject(r)) throw new TypeErr("Iterator result is not an object");
       if (r.done) return out;
       push(out, r.value);

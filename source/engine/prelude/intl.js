@@ -609,7 +609,7 @@
     var list = [], it = iterable[Sym.iterator]();
     var next = it.next;
     while (true) {
-      if (typeof next !== "function") throw typeError("iterator.next is not a function");
+      if (!isCallable(next)) throw typeError("iterator.next is not a function");
       var r = ReflectApply(next, it, []);
       if (!isObject(r)) throw typeError("iterator result is not an object");
       if (r.done) return list;
