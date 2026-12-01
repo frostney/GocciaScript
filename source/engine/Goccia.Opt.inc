@@ -4744,6 +4744,9 @@ begin
   O := ObjOf(V);
   { (a class constructor only through new) }
   if (O^.OKind <> okFunction) or (((O^.OFlags and 1) <> 0) and (OOpOf(I) <> opNew)) then Exit;
+  { an inlined body runs in the region's realm, the current one: another realm's function is the baseline's call
+    (which leaves it to the interpreter). The guard's template is one realm's: each realm has its own templates }
+  if MultiRealmAny and (FnRealm(O) <> CurRealm) then Exit;
   T := PFuncTemplate(O^.Native);
   if (T = OT) or not OInlEligible(T, OOpOf(I) = opNew) or ((OOpOf(I) = opNew) and (OptAlloc = 0)) then Exit;
   if OOpOf(I) = opNew then
