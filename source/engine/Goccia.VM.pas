@@ -24,6 +24,20 @@ const
   STACK_MAX = 4 * 1024 * 1024;
   INTRINSIC_CLASS = $80000000;   { TObj.Pad of a function: a built-in class (MarkIntrinsicClass) }
 
+const
+  sfReadOnly = 0;          { a read-only data property or an exotic key the object refuses }
+  sfNotExtensible = 1;     { a new key on a non-extensible object }
+  sfGetterOnly = 2;        { an accessor without a setter }
+  sfProxyTrap = 3;         { a proxy's trap answered false }
+  sfReadOnlyLength = 4;    { a new index past an array's read-only length }
+  sfProtoImmutable = 5;    { Object.prototype's prototype }
+  sfProtoNotExtensible = 6;
+  sfProtoCycle = 7;
+  sfProtoProxyTrap = 8;
+  sfProxyDefine = 9;       { a proxy receiver's defineProperty trap answered false }
+  sfDeleteStopped = 10;    { a length shrink stopped by a non-configurable element (SetFailIndex) }
+  sfPrimitiveBase = 11;    { a write to a property of a primitive, which has nowhere to keep it }
+
 type
   PFrame = ^TFrame;
   TFrame = record
@@ -75,6 +89,14 @@ var
   { CopyDataProperties with excludedItems (an array of property keys), for an object rest (Goccia.ObjModel) }
   CopyDataPropsExclHook: function(Target, Src, Excl: TValue): Boolean = nil;
 threadvar
+  { why the last [[Set]] or [[SetPrototypeOf]] returned false (the sf* values), written only on those failing exits
+    and read by the strict write's TypeError (ThrowSetFailed, ThrowSetProtoFailed) }
+  SetFailReason: Byte;
+  { the constructor name the getter-only and non-extensible-prototype texts give the object (#<Name>), copied where
+    the reason is recorded, and the index a stopped length shrink names }
+  SetFailName: array[0..63] of WideChar;
+  SetFailNameLen: Integer;
+  SetFailIndex: Int64;
   { opImport: the import call's phase while the hook runs (0 evaluation, 1 source, 2 defer) }
   ImportPhase: Integer;
   { the import() running has a specifier computed at run time, not a string literal: the host's read policy
@@ -485,6 +507,8 @@ function ValidErrorStackProvenance(V: TValue): Boolean;
 function ThrowIterResultNotObject(V: TValue): Boolean;
 { a value as an error message names it (a primitive as its string, an object as [object Object]) }
 function ValueDisplayText(V: TValue): UnicodeString;
+function ThrowSetProtoFailed: Boolean;
+procedure NoteSetFailName(Obj: TValue);
 function PrivateGet(Obj: TValue; Key: PStr; var V: TValue): Boolean;
 function PrivateSet(Obj: TValue; Key: PStr; V: TValue): Boolean;
 { records the realm's %TypedArray%.prototype and the prototype of each kind of typed array (Goccia.Core's TAWatched) }
@@ -4012,6 +4036,20 @@ begin
   Result := True;
 end;
 
+{ cold: the name an error message gives Obj, its constructor's name as V8 writes it (#<Name>): copied now, because the
+  object may move before the message is built. Reads no accessor and runs no code }
+procedure NoteSetFailName(Obj: TValue);
+var C, N: TValue; Nm: UnicodeString; I: Integer;
+begin
+  Nm := 'Object';
+  if IsObject(Obj) and (ObjOf(Obj)^.OKind <> okProxy) and DataPropertyOf(ObjOf(Obj), AtomConstructor, C) and
+     IsObject(C) and DataPropertyOf(ObjOf(C), AtomName, N) and IsString(N) and (StrOf(N)^.Len > 0) then
+    Nm := StrToUnicode(StrOf(N));
+  SetFailNameLen := Length(Nm);
+  if SetFailNameLen > 64 then SetFailNameLen := 64;
+  for I := 0 to SetFailNameLen - 1 do SetFailName[I] := Nm[I + 1];
+end;
+
 { 10.1.9.2 OrdinarySetWithOwnDescriptor (receiver = the object): Ok False where [[Set]] returns false }
 function SetOnObjectOk(Obj: TValue; Key: PStr; V: TValue; var Ok: Boolean): Boolean;
 var O, W: PObj; S: Integer; Flags: Byte; P: TValue; Acc: PAccessor; Idx: Int64; Dummy: TValue; D1, D2: Double;
@@ -4020,19 +4058,20 @@ begin
   Ok := True;
   O := ObjOf(Obj);
   if O^.OKind = okProxy then Exit(ProxySetHook(Obj, Key, V, Obj, Ok));
-  if O^.OKind = okModuleNS then begin Ok := False; Exit(True); end;   { 10.4.6.9 [[Set]]: false }
+  if O^.OKind = okModuleNS then begin SetFailReason := sfReadOnly; Ok := False; Exit(True); end;   { 10.4.6.9 [[Set]]: false }
   { strict-types: a typed var's property of a global object, whether a data property or an accessor whose setter
     would take the value }
   if (GTypeCount <> 0) and not GlobalTypeOK(O, Key, V) then Exit(False);
   { 10.4.3: a String object's characters and length are non-writable own properties }
   if (O^.OKind = okStringObj) and ((Key = AtomLength) or (IndexFromString(Key, Idx) and (Idx < StrOf(O^.Aux1)^.Len))) then
-  begin Ok := False; Exit(True); end;
+  begin SetFailReason := sfReadOnly; Ok := False; Exit(True); end;
   { 10.4.5.5 [[Set]] with the typed array as its own receiver: TypedArraySetElement, always true (false on an
     immutable buffer) }
   if O^.OKind = okTypedArray then
   begin
     if ViewImmutable(O) and (IndexFromString(Key, Idx) or CanonicalNumericNonIndex(Key)) then
     begin
+      SetFailReason := sfReadOnly;
       Ok := False;
       Exit(True);
     end;
@@ -4060,10 +4099,10 @@ begin
     if (Flags and pfAccessor) <> 0 then
     begin
       Acc := PAccessor(PtrOf(GetSlot(O, S)));
-      if Acc^.Setter = VUndefined then begin Ok := False; Exit(True); end;
+      if Acc^.Setter = VUndefined then begin SetFailReason := sfGetterOnly; NoteSetFailName(Obj); Ok := False; Exit(True); end;
       Exit(CallValue(Acc^.Setter, Obj, @V, 1, Dummy));
     end;
-    if (Flags and pfWritable) = 0 then begin Ok := False; Exit(True); end;
+    if (Flags and pfWritable) = 0 then begin SetFailReason := sfReadOnly; Ok := False; Exit(True); end;
     SetSlot(O, S, V);
     Exit(True);
   end;
@@ -4086,7 +4125,7 @@ begin
   begin
     if Key = AtomLength then
     begin
-      if (O^.OFlags and 128) <> 0 then begin Ok := False; Exit(True); end;   { a read-only length }
+      if (O^.OFlags and 128) <> 0 then begin SetFailReason := sfReadOnly; Ok := False; Exit(True); end;   { a read-only length }
       { 10.4.2.4 ArraySetLength: ToUint32 and ToNumber of the value must agree }
       PushRoot(Obj); PushRoot(V);
       if not ToNumberV(V, D1) or not ToNumberV(RootAt(TempTop - 1), D2) then begin PopRoots(2); Exit(False); end;
@@ -4094,7 +4133,7 @@ begin
       PopRoots(2);
       if IsNaN(D2) or (D2 < 0) or (D2 > 4294967295.0) or (Frac(D2) <> 0) then Exit(ThrowError('RangeError', 'Invalid array length'));
       { 10.2.4.? a read-only length the conversion made (a valueOf that froze the array): false }
-      if (O^.OFlags and 128) <> 0 then begin Ok := False; Exit(True); end;
+      if (O^.OFlags and 128) <> 0 then begin SetFailReason := sfReadOnly; Ok := False; Exit(True); end;
       if Trunc(D2) < ArrayLength(O) then
       begin
         { index properties in the shape: the deletion from the end, stopped by a non-configurable one }
@@ -4102,6 +4141,8 @@ begin
         if Idx > Trunc(D2) then
         begin
           ArraySetLengthAny(O, Idx);
+          SetFailReason := sfDeleteStopped;
+          SetFailIndex := Idx - 1;
           Ok := False;
           Exit(True);
         end;
@@ -4123,6 +4164,7 @@ begin
       if W^.OKind = okTypedArray then
         if ViewImmutable(W) and (CanonicalNumericNonIndex(Key) or IndexFromString(Key, Idx)) then
         begin
+          SetFailReason := sfReadOnly;
           Ok := False;
           Exit(True);
         end
@@ -4139,25 +4181,26 @@ begin
         if (Flags and pfAccessor) <> 0 then
         begin
           Acc := PAccessor(PtrOf(GetSlot(W, S)));
-          if Acc^.Setter = VUndefined then begin Ok := False; Exit(True); end;
+          if Acc^.Setter = VUndefined then begin SetFailReason := sfGetterOnly; NoteSetFailName(Obj); Ok := False; Exit(True); end;
           { strict-types: a typed var's accessor on a global object the receiver inherits from }
           if (GTypeCount <> 0) and not GlobalTypeOK(W, Key, V) then Exit(False);
           Exit(CallValue(Acc^.Setter, Obj, @V, 1, Dummy));
         end;
         { an inherited read-only data property: the assignment fails (10.1.9.2 step 2.a) }
-        if (Flags and pfWritable) = 0 then begin Ok := False; Exit(True); end;
+        if (Flags and pfWritable) = 0 then begin SetFailReason := sfReadOnly; Ok := False; Exit(True); end;
         Break;
       end;
       P := W^.Shape^.Proto;
     end;
   end;
   O := ObjOf(Obj);
-  if (O^.OFlags and 8) <> 0 then begin Ok := False; Exit(True); end;   { not extensible }
+  if (O^.OFlags and 8) <> 0 then begin SetFailReason := sfNotExtensible; Ok := False; Exit(True); end;   { not extensible }
   { a new index past a read-only length fails (10.4.2.1 [[DefineOwnProperty]], reached once no setter on the
     prototype chain took the assignment) }
   if (O^.OKind = okArray) and ((O^.OFlags and 128) <> 0) and IndexFromString(Key, Idx) and
      (Idx >= ArrayLength(O)) then
   begin
+    SetFailReason := sfReadOnlyLength;
     Ok := False;
     Exit(True);
   end;
@@ -4191,10 +4234,43 @@ begin
   Result := SetOnObjectOk(Obj, Key, V, Ok);
 end;
 
-{ cold: the message's strings out of SetOnObjectS's frame }
-function ThrowReadOnly(Key: PStr): Boolean; noinline;
+{ cold: the TypeError of a strict write whose [[Set]] returned false, naming the step that refused it. The step
+  recorded SetFailReason where it failed, so nothing is looked up again here and the object, which a trap or a
+  valueOf may have moved, is never read. A module namespace, a string object's characters, a typed array's elements
+  and the rest keep the read-only text; a write through super adds " through super" to that text }
+function ThrowSetFailed(Key: PStr; ThroughSuper: Boolean): Boolean; noinline;
+var Name, Ctor, Suffix: UnicodeString;
 begin
-  Result := ThrowTypeError('Cannot assign to read only property ''' + StrToUnicode(Key) + ''' of object');
+  Name := StrToUnicode(Key);
+  SetString(Ctor, PWideChar(@SetFailName[0]), SetFailNameLen);
+  Suffix := '';
+  if ThroughSuper then Suffix := ' through super';
+  case SetFailReason of
+    sfNotExtensible: Result := ThrowTypeError('Cannot add property ''' + Name + ''', object is not extensible');
+    sfGetterOnly: Result := ThrowTypeError('Cannot set property ' + Name + ' of #<' + Ctor + '> which has only a getter');
+    sfProxyTrap: Result := ThrowTypeError('''set'' on proxy: trap returned falsish for property ''' + Name + '''');
+    sfProxyDefine: Result := ThrowTypeError('''defineProperty'' on proxy: trap returned falsish for property ''' + Name + '''');
+    sfReadOnlyLength: Result := ThrowTypeError('Cannot assign to read only property ''length'' of object' + Suffix);
+    sfDeleteStopped: Result := ThrowTypeError('Cannot delete property ''' + IntToStr(SetFailIndex) + ''' of [object Array]');
+    sfPrimitiveBase: Result := ThrowTypeError('Cannot set property on non-object');
+  else
+    Result := ThrowTypeError('Cannot assign to read only property ''' + Name + ''' of object' + Suffix);
+  end;
+end;
+
+{ cold: the TypeError of a [[SetPrototypeOf]] that returned false (Object.setPrototypeOf, the __proto__ setter),
+  from the reason SetPrototypeOfV recorded }
+function ThrowSetProtoFailed: Boolean;
+var Ctor: UnicodeString;
+begin
+  SetString(Ctor, PWideChar(@SetFailName[0]), SetFailNameLen);
+  case SetFailReason of
+    sfProtoProxyTrap: Result := ThrowTypeError('''setPrototypeOf'' on proxy: trap returned falsish');
+    sfProtoImmutable: Result := ThrowTypeError('Immutable prototype object ''Object.prototype'' cannot have their prototype set');
+    sfProtoNotExtensible: Result := ThrowTypeError('#<' + Ctor + '> is not extensible');
+  else
+    Result := ThrowTypeError('Cyclic __proto__ value');
+  end;
 end;
 
 { PutValue: in strict code a failed [[Set]] is a TypeError }
@@ -4202,7 +4278,7 @@ function SetOnObjectS(Obj: TValue; Key: PStr; V: TValue; Strict: Boolean): Boole
 var Ok: Boolean;
 begin
   if not SetOnObjectOk(Obj, Key, V, Ok) then Exit(False);
-  if not Ok and Strict then Exit(ThrowReadOnly(Key));
+  if not Ok and Strict then Exit(ThrowSetFailed(Key, False));
   Result := True;
 end;
 
@@ -4223,7 +4299,7 @@ begin
   Obj := RootAt(TempTop - 1);
   PopRoots(2);
   if Result and not Ok and Strict then
-    Result := ThrowTypeError('Cannot set property on non-object');
+    Result := ThrowSetFailed(Key, False);
 end;
 
 function SetVT(Obj: TValue; Key: PStr; V: TValue): Boolean;
@@ -7842,7 +7918,7 @@ end;
 
 function XThrowReadOnlySuper(Key: PStr): Boolean; noinline;
 begin
-  Result := ThrowTypeError('Cannot assign to read only property ''' + StrToUnicode(Key) + ''' through super');
+  Result := ThrowSetFailed(Key, True);
 end;
 
 function XThrowUnimplemented(Op: Integer): Boolean; noinline;

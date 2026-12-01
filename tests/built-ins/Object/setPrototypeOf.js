@@ -87,4 +87,38 @@ describe("Object.setPrototypeOf", () => {
     Object.setPrototypeOf(a, b);
     expect(Object.getPrototypeOf(a)).toBe(b);
   });
+
+  const protoMessage = (fn) => {
+    try {
+      fn();
+    } catch (e) {
+      expect(e instanceof TypeError).toBe(true);
+      return e.message;
+    }
+    throw new Error("expected a TypeError");
+  };
+
+  test("a cycle names its reason", () => {
+    const a = {};
+    const b = Object.create(a);
+    expect(protoMessage(() => Object.setPrototypeOf(a, b))).toBe("Cyclic __proto__ value");
+    expect(protoMessage(() => Object.setPrototypeOf(a, a))).toBe("Cyclic __proto__ value");
+  });
+
+  test("a non-extensible object names its reason", () => {
+    const o = Object.preventExtensions({});
+    expect(protoMessage(() => Object.setPrototypeOf(o, {}))).toBe("#<Object> is not extensible");
+    expect(protoMessage(() => Object.setPrototypeOf(Object.freeze({}), null))).toBe("#<Object> is not extensible");
+  });
+
+  test("Object.prototype's prototype is immutable", () => {
+    expect(protoMessage(() => Object.setPrototypeOf(Object.prototype, {}))).toBe(
+      "Immutable prototype object 'Object.prototype' cannot have their prototype set"
+    );
+  });
+
+  test("a proxy whose trap returns false names the trap", () => {
+    const p = new Proxy({}, { setPrototypeOf() { return false; } });
+    expect(protoMessage(() => Object.setPrototypeOf(p, {}))).toBe("'setPrototypeOf' on proxy: trap returned falsish");
+  });
 });
