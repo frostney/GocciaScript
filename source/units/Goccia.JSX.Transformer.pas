@@ -91,6 +91,9 @@ type
     // Where the last type argument list that did not close stopped scanning.
     // A list that starts before it would stop there too (IsJSXStart).
     FTypeArgumentsScannedTo: Integer;
+    // The last character copied that is neither whitespace nor part of a
+    // comment, 0 before the first: the end of the token before a `<`.
+    FLastSignificant: Integer;
 
     function Peek: Char; {$IFDEF FPC}inline;{$ENDIF}
     function PeekAt(const AOffset: Integer): Char; {$IFDEF FPC}inline;{$ENDIF}
@@ -98,7 +101,9 @@ type
     procedure AdvanceInput; {$IFDEF FPC}inline;{$ENDIF}
     function CurrentChar: Char; {$IFDEF FPC}inline;{$ENDIF}
 
-    procedure RaiseJSXError(const AMessage: string);
+    procedure RaiseJSXError(const AMessage: string); overload;
+    procedure RaiseJSXError(const AMessage: string;
+      const ALine, AColumn: Integer); overload;
     procedure RequireScanProgress(var AGuardPosition: Integer;
       const AContext: TScanContext);
     function ScanContextName(const AContext: TScanContext): string;
@@ -137,6 +142,9 @@ type
 
     function IsJSXContext: Boolean;
     function IsJSXStart: Boolean;
+    function OpensTypeParameterList(const ANameStart: Integer): Boolean;
+    function StartsAssignmentExpression: Boolean;
+    function IdentifierEndAt(const AIndex: Integer): Integer;
     function IsIdentifierStart(const AChar: Char): Boolean; {$IFDEF FPC}inline;{$ENDIF}
     function IsIdentifierPart(const AChar: Char): Boolean; {$IFDEF FPC}inline;{$ENDIF}
 
@@ -150,7 +158,8 @@ type
     procedure CopyJSXTypeArguments(const ATagName: string);
     procedure EmitJSXAttributes(const ALeadingNewlines: Integer;
       out AHadAttributes: Boolean);
-    procedure EmitJSXChildren(const ATagName: string);
+    procedure EmitJSXChildren(const ATagName: string;
+      const AStartLine, AStartColumn: Integer);
     function CollectJSXText: string;
     function IsCommentOnlyJSXExpression(out AClosingBrace: Integer;
       var AComments: TGocciaJSXTokenArray): Boolean;
@@ -310,12 +319,20 @@ begin
   Result := FSource[FPos];
 end;
 
-// Every transformer diagnostic goes through here, so preprocessor failures
-// reach the host as ordinary positioned syntax errors instead of a bare
-// Exception the CLI can only print as "Error: <message>".
+// A diagnostic at the scan position.
 procedure TGocciaJSXTransformer.RaiseJSXError(const AMessage: string);
 begin
-  raise TGocciaSyntaxError.Create(AMessage, FLine, FColumn, FFileName, nil);
+  RaiseJSXError(AMessage, FLine, FColumn);
+end;
+
+// Every transformer diagnostic is raised here, through one overload or the
+// other, so preprocessor failures reach the host as ordinary positioned
+// syntax errors instead of a bare Exception the CLI can only print as
+// "Error: <message>".
+procedure TGocciaJSXTransformer.RaiseJSXError(const AMessage: string;
+  const ALine, AColumn: Integer);
+begin
+  raise TGocciaSyntaxError.Create(AMessage, ALine, AColumn, FFileName, nil);
 end;
 
 function TGocciaJSXTransformer.ScanContextName(
@@ -454,6 +471,8 @@ begin
   C := FSource[FPos];
   FOriginRuns.NoteCopy(FOutput.Length, FPos - 1, 1);
   FOutput.AppendChar(C);
+  if C > ' ' then
+    FLastSignificant := FPos;
   if C = #10 then
   begin
     Inc(FOutputLine);
@@ -624,13 +643,20 @@ begin
 end;
 
 procedure TGocciaJSXTransformer.CopyLineComment;
+var
+  LastSignificant: Integer;
 begin
+  LastSignificant := FLastSignificant;
   while not IsAtEnd and (CurrentChar <> #10) do
     CopyChar;
+  FLastSignificant := LastSignificant;
 end;
 
 procedure TGocciaJSXTransformer.CopyBlockComment;
+var
+  LastSignificant: Integer;
 begin
+  LastSignificant := FLastSignificant;
   CopyChar;
   CopyChar;
   while not IsAtEnd do
@@ -639,10 +665,11 @@ begin
     begin
       CopyChar;
       CopyChar;
-      Exit;
+      Break;
     end;
     CopyChar;
   end;
+  FLastSignificant := LastSignificant;
 end;
 
 function TGocciaJSXTransformer.CopyIdentifierOrKeyword: string;
@@ -868,17 +895,16 @@ begin
   if not IsIdentifierStart(PeekAt(1)) then
     Exit(False);
 
-  Index := FPos + 2;
-  while (Index <= Length(FSource)) and IsIdentifierPart(FSource[Index]) do
-    Inc(Index);
+  if StartsAssignmentExpression and OpensTypeParameterList(FPos + 1) then
+    Exit(False);
+
+  Index := IdentifierEndAt(FPos + 1);
   while (Index <= Length(FSource)) and (FSource[Index] = '.') do
   begin
     Inc(Index);
     if (Index > Length(FSource)) or not IsIdentifierStart(FSource[Index]) then
       Exit(False);
-    Inc(Index);
-    while (Index <= Length(FSource)) and IsIdentifierPart(FSource[Index]) do
-      Inc(Index);
+    Index := IdentifierEndAt(Index);
   end;
 
   // `<Foo<string> ...`: the tag's type arguments, which only a list that
@@ -921,6 +947,141 @@ begin
     Exit(False);
   Tail := FSource[Index];
   Result := IsIdentifierStart(Tail) or CharInSet(Tail, ['{', '/', '>']);
+end;
+
+{ Whether the `<` before ANameStart opens a generic arrow's type parameter
+  list rather than an element, by TypeScript's rule for JSX sources
+  (parser.ts, isParenthesizedArrowFunctionExpressionWorker): a name that is
+  not a reserved word, or `const` and a name, followed by `,` or `=`, or by
+  `extends` and then anything but `=`, `>` or `/`. So `<T,>`, `<T = U>` and
+  `<K extends keyof P>` open a list, while `<T extends>`, `<T extends="a">`,
+  `<T extends />` and `<var extends x />` are elements. Whitespace and
+  comments between the tokens are skipped, as TypeScript's scanner skips
+  them. }
+function TGocciaJSXTransformer.OpensTypeParameterList(
+  const ANameStart: Integer): Boolean;
+
+  function CharAt(const AIndex: Integer): Char;
+  begin
+    if AIndex <= Length(FSource) then
+      Result := FSource[AIndex]
+    else
+      Result := #0;
+  end;
+
+  { TypeScript's reserved words: ECMAScript's ReservedWord less `await` and
+    `yield`, which TypeScript reads as names outside the functions that
+    give them meaning. }
+  function IsTypeScriptReservedWord(const AWord: string): Boolean;
+  begin
+    Result := IsReservedWord(AWord) and (AWord <> KEYWORD_AWAIT) and
+      (AWord <> KEYWORD_YIELD);
+  end;
+
+var
+  Name: string;
+  NameEnd, Next: Integer;
+begin
+  NameEnd := IdentifierEndAt(ANameStart);
+  Name := Copy(FSource, ANameStart, NameEnd - ANameStart);
+  Next := SkipTriviaAt(NameEnd);
+  if Name = KEYWORD_CONST then
+  begin
+    if not IsIdentifierStart(CharAt(Next)) then
+      Exit(False);
+    NameEnd := IdentifierEndAt(Next);
+    Next := SkipTriviaAt(NameEnd);
+  end
+  else if IsTypeScriptReservedWord(Name) then
+    Exit(False);
+
+  case CharAt(Next) of
+    ',':
+      Exit(True);
+    // `=` alone, not the `==`, `===` or `=>` it starts.
+    '=':
+      Exit(not CharInSet(CharAt(Next + 1), ['=', '>']));
+  end;
+
+  NameEnd := IdentifierEndAt(Next);
+  if Copy(FSource, Next, NameEnd - Next) <> KEYWORD_EXTENDS then
+    Exit(False);
+
+  Next := SkipTriviaAt(NameEnd);
+  case CharAt(Next) of
+    '>':
+      Result := False;
+    // `=` and `/` alone; `==`, `=>` and `/=` are other tokens.
+    '=':
+      Result := CharInSet(CharAt(Next + 1), ['=', '>']);
+    '/':
+      Result := CharAt(Next + 1) = '=';
+  else
+    Result := True;
+  end;
+end;
+
+{ Whether a `<` here starts an AssignmentExpression, the one place
+  TypeScript looks for a generic arrow (parser.ts,
+  parseAssignmentExpressionOrHigher). After a binary or unary operator it
+  parses an element without that lookahead, so `ok && <Foo extends bar />`
+  stays an element. The start of the input, a line break, which may start a
+  statement, and an expression container's `{` count; so do the
+  punctuators and keywords an AssignmentExpression follows. }
+function TGocciaJSXTransformer.StartsAssignmentExpression: Boolean;
+var
+  Last, WordStart: Integer;
+  C, Before: Char;
+  Word: string;
+begin
+  if FLastTokenKind <> ltkOperator then
+    Exit(FLastTokenKind in [ltkNone, ltkLineBreak]);
+  Last := FLastSignificant;
+  if Last = 0 then
+    Exit(True);
+  C := FSource[Last];
+  if IsIdentifierPart(C) then
+  begin
+    WordStart := Last;
+    while (WordStart > 1) and IsIdentifierPart(FSource[WordStart - 1]) do
+      Dec(WordStart);
+    Word := Copy(FSource, WordStart, Last - WordStart + 1);
+    Exit((Word = KEYWORD_RETURN) or (Word = KEYWORD_THROW) or
+      (Word = KEYWORD_CASE) or (Word = KEYWORD_YIELD) or (Word = KEYWORD_OF));
+  end;
+  if Last > 1 then
+    Before := FSource[Last - 1]
+  else
+    Before := #0;
+  case C of
+    '(', '[', '{', ',', ';', ':':
+      Result := True;
+    // `?` but not `??`; `?.` is no operator before a `<`.
+    '?':
+      Result := Before <> '?';
+    // `...`, a spread or rest element.
+    '.':
+      Result := Before = '.';
+    // `=>`, but not `>`, `>>` or `>>>`.
+    '>':
+      Result := Before = '=';
+    // `=` and every compound assignment, but not `==`, `!=`, `<=` or `>=`
+    // (`<<=`, `>>=` and `>>>=` are assignments).
+    '=':
+      Result := not CharInSet(Before, ['=', '!', '<', '>']) or
+        ((Last > 2) and CharInSet(Before, ['<', '>']) and
+         (FSource[Last - 2] = Before));
+  else
+    Result := False;
+  end;
+end;
+
+// The index after the identifier characters that start at AIndex.
+function TGocciaJSXTransformer.IdentifierEndAt(const AIndex: Integer): Integer;
+begin
+  Result := AIndex;
+  while (Result <= Length(FSource)) and IsIdentifierPart(FSource[Result]) do
+    Inc(Result);
 end;
 
 function TGocciaJSXTransformer.IsIdentifierStart(const AChar: Char): Boolean;
@@ -1364,7 +1525,7 @@ begin
     begin
       Emit(FFragmentName);
       Emit(', null');
-      EmitJSXChildren('');
+      EmitJSXChildren('', StartLine, StartColumn);
       Emit(')');
       AnchorOrigin;
       FLastTokenKind := ltkExpressionEnd;
@@ -1402,7 +1563,7 @@ begin
       NoteToken(jtkPunctuator, FPos, FPos + 1);
       AdvanceInput;
       Emit(', null');
-      EmitJSXChildren(TagName);
+      EmitJSXChildren(TagName, StartLine, StartColumn);
       Emit(')');
       AnchorOrigin;
       FLastTokenKind := ltkExpressionEnd;
@@ -1433,7 +1594,7 @@ begin
       AdvanceInput;
       if not HadAttributes then
         Emit('null');
-      EmitJSXChildren(TagName);
+      EmitJSXChildren(TagName, StartLine, StartColumn);
       Emit(')');
       AnchorOrigin;
       FLastTokenKind := ltkExpressionEnd;
@@ -1769,7 +1930,13 @@ begin
   end;
 end;
 
-procedure TGocciaJSXTransformer.EmitJSXChildren(const ATagName: string);
+{ The children of the element whose `<` is at AStartLine:AStartColumn, up to
+  and including its closing tag. Children that run to the end of the input
+  are an error at that `<`; TypeScript rejects the same cases (TS17008 for an
+  element, TS17014 for a fragment). Without that error, a missing closing tag
+  would turn the rest of the file into text. }
+procedure TGocciaJSXTransformer.EmitJSXChildren(const ATagName: string;
+  const AStartLine, AStartColumn: Integer);
 var
   Text: string;
   ChildStartLine, ChildStartColumn: Integer;
@@ -1777,6 +1944,7 @@ var
   GuardPosition: Integer;
   TextStart: Integer;
   ContainerComments: TGocciaJSXTokenArray;
+  Message: string;
 begin
   GuardPosition := 0;
   while not IsAtEnd do
@@ -1786,20 +1954,9 @@ begin
     begin
       if PeekAt(1) = '/' then
       begin
-        if ATagName = '' then
-        begin
-          NoteToken(jtkPunctuator, FPos, FPos + 1);
-          NoteToken(jtkPunctuator, FPos + 1, FPos + 2);
-          AdvanceInput;
-          AdvanceInput;
-          if not IsAtEnd and (CurrentChar = '>') then
-          begin
-            NoteToken(jtkPunctuator, FPos, FPos + 1);
-            AdvanceInput;
-          end;
-        end
-        else
-          ExpectJSXClosingTag(ATagName);
+        // A fragment's tag name is '', so `</>` closes it and any other
+        // closing tag is a mismatch.
+        ExpectJSXClosingTag(ATagName);
         Exit;
       end;
 
@@ -1852,6 +2009,13 @@ begin
       end;
     end;
   end;
+
+  if ATagName = '' then
+    Message := 'JSX: Fragment <> has no closing tag </>'
+  else
+    Message := Format('JSX: Element <%s> has no closing tag </%s>',
+      [ATagName, ATagName]);
+  RaiseJSXError(Message, AStartLine, AStartColumn);
 end;
 
 function TGocciaJSXTransformer.CollectJSXText: string;
@@ -1918,7 +2082,8 @@ begin
             not ((FSource[Scan] = '*') and (FSource[Scan + 1] = '/')) do
         Inc(Scan);
       // Unterminated block comment: leave it to the ordinary copy path, which
-      // reports the container as unterminated where it actually opened.
+      // copies it to the end of the input, where the enclosing element's
+      // missing closing tag is reported.
       if Scan >= Length(FSource) then
         Exit;
       Inc(Scan, 2);
@@ -1947,6 +2112,9 @@ begin
   GuardPosition := 0;
   SavedTokenKind := FLastTokenKind;
   FLastTokenKind := ltkOperator;
+  // The container's `{`, consumed with the element: what follows it starts
+  // an AssignmentExpression.
+  FLastSignificant := FPos - 1;
   while not IsAtEnd do
   begin
     RequireScanProgress(GuardPosition, scExpression);
@@ -2163,7 +2331,10 @@ begin
   begin
     NoteToken(jtkPunctuator, FPos, FPos + 1);
     AdvanceInput;
-  end;
+  end
+  else if ClosingTag = ATagName then
+    RaiseJSXError(Format('JSX: Expected ">" to end the closing tag </%s>',
+      [ATagName]));
   if ClosingTag <> ATagName then
     RaiseJSXError(Format('JSX: Expected closing tag </%s> but found </%s>',
       [ATagName, ClosingTag]));

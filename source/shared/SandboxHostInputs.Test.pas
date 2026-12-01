@@ -244,9 +244,7 @@ procedure TSandboxHostInputsTests.BeforeEach;
 begin
   inherited BeforeEach;
   FRoot := ExcludeTrailingPathDelimiter(ExpandFileName(
-    IncludeTrailingPathDelimiter(GetTempDir(False)) + 'goccia-host-inputs-' +
-    IntToStr(Random(MaxInt))));
-  ForceDirectories(FRoot);
+    CreateUniqueTempDir('goccia-host-inputs-')));
   FFs := TSandboxVirtualFileSystem.Create;
   FInputs := TSandboxHostInputs.Create(FFs);
 end;
@@ -1456,7 +1454,6 @@ begin
 end;
 
 begin
-  Randomize;
   TestRunnerProgram.AddSuite(TSandboxHostInputsTests.Create(
     'Sandbox Host Inputs'));
   TestRunnerProgram.Run;

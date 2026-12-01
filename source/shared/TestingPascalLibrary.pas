@@ -115,6 +115,21 @@ var
 
 function TestResultToExitCode: Integer;
 
+// A new, empty directory under the system temp directory, named APrefix, the
+// process id and a count of the names this process has tried, so no other
+// running process can pick it. A random name is not enough: Randomize seeds
+// from the clock in whole seconds on Linux and macOS, so processes started in
+// the same second draw the same numbers, and GetTempFileName's Unix names
+// (TMP00000.tmp, TMP00001.tmp, ...) are the first free one for every process.
+// CreateDir claims the name, so a directory already there (one a run that died
+// left behind under a pid now reused) is never used; the next name is tried.
+function CreateUniqueTempDir(const APrefix: string): string;
+
+// A path under the system temp directory for a test file, named as
+// CreateUniqueTempDir names a directory, that nothing is at yet; the caller
+// creates the file and deletes it.
+function UniqueTempFileName(const APrefix: string): string;
+
 implementation
 
 uses
@@ -126,6 +141,51 @@ uses
 
 var
   CurrentDescribeSuite: TTestSuite;
+  UniqueTempDirCount: Integer = 0;
+
+const
+  UNIQUE_TEMP_ATTEMPTS = 100;
+
+function NextUniqueTempName(const APrefix: string): string;
+begin
+  Inc(UniqueTempDirCount);
+  Result := IncludeTrailingPathDelimiter(GetTempDir(False)) + APrefix +
+    IntToStr(GetProcessID) + '-' + IntToStr(UniqueTempDirCount);
+end;
+
+function UniqueTempFileName(const APrefix: string): string;
+var
+  Attempt: Integer;
+begin
+  for Attempt := 1 to UNIQUE_TEMP_ATTEMPTS do
+  begin
+    Result := NextUniqueTempName(APrefix);
+    if not FileExists(Result) and not DirectoryExists(Result) then
+      Exit;
+  end;
+  raise Exception.CreateFmt('Could not name a temp file %s... in %s: ' +
+    'every name tried was taken', [APrefix, GetTempDir(False)]);
+end;
+
+function CreateUniqueTempDir(const APrefix: string): string;
+var
+  Attempt, Error: Integer;
+begin
+  for Attempt := 1 to UNIQUE_TEMP_ATTEMPTS do
+  begin
+    Result := NextUniqueTempName(APrefix);
+    if CreateDir(Result) then
+      Exit;
+    // only a name that is taken is worth another try; anything else (a
+    // missing or read-only temp directory) fails the same way every time
+    Error := GetLastOSError;
+    if not DirectoryExists(Result) then
+      raise Exception.CreateFmt('Could not create the temp directory %s: %s',
+        [Result, SysErrorMessage(Error)]);
+  end;
+  raise Exception.CreateFmt('Could not create a temp directory named %s... in %s: ' +
+    'every name tried was taken', [APrefix, GetTempDir(False)]);
+end;
 
 function TestResultToExitCode: Integer;
 var

@@ -175,6 +175,11 @@ jobs:
           bun run scripts/check-char-set-tests.ts --self-test
           bun run scripts/check-char-set-tests.ts
 
+      - name: Check that the engine throws every runtime suggestion's message
+        run: |
+          bun run scripts/check-runtime-suggestions.ts --self-test
+          bun run scripts/check-runtime-suggestions.ts
+
       - name: Check parallel CI compilation
         run: python3 .github/scripts/test-compile-programs.py
 

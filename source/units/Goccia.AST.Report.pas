@@ -1109,32 +1109,6 @@ begin
 end;
 
 
-const
-  // ES2026 §12.7.2 ReservedWord. The engine's own reserved-word list answers
-  // a different question — which names a binding may not use in this
-  // language profile — so it is not the one a token is classified by.
-  RESERVED_WORDS: array[0..37] of string = (
-    KEYWORD_AWAIT, KEYWORD_BREAK, KEYWORD_CASE, KEYWORD_CATCH, KEYWORD_CLASS,
-    KEYWORD_CONST, KEYWORD_CONTINUE, KEYWORD_DEBUGGER, KEYWORD_DEFAULT,
-    KEYWORD_DELETE, KEYWORD_DO, KEYWORD_ELSE, KEYWORD_ENUM, KEYWORD_EXPORT,
-    KEYWORD_EXTENDS, KEYWORD_FALSE, KEYWORD_FINALLY, KEYWORD_FOR,
-    KEYWORD_FUNCTION, KEYWORD_IF, KEYWORD_IMPORT, KEYWORD_IN,
-    KEYWORD_INSTANCEOF, KEYWORD_NEW, KEYWORD_NULL, KEYWORD_RETURN,
-    KEYWORD_SUPER, KEYWORD_SWITCH, KEYWORD_THIS, KEYWORD_THROW, KEYWORD_TRUE,
-    KEYWORD_TRY, KEYWORD_TYPEOF, KEYWORD_VAR, KEYWORD_VOID, KEYWORD_WHILE,
-    KEYWORD_WITH, KEYWORD_YIELD
-  );
-
-function IsReservedWordSpelling(const AText: string): Boolean;
-var
-  I: Integer;
-begin
-  for I := Low(RESERVED_WORDS) to High(RESERVED_WORDS) do
-    if AText = RESERVED_WORDS[I] then
-      Exit(True);
-  Result := False;
-end;
-
 { Every token the lexer produces for an IdentifierName, whichever keyword
   token type it chose: the lexer promotes some contextual words (`let`,
   `static`, `as`, `from`) and not others, so its token type is not what a
@@ -1172,7 +1146,7 @@ begin
       Result := atPunctuator
     // ES2026 §12.7.2 Note 1: a keyword cannot be spelled with an escape.
     else if (not AToken.ContainsEscape) and
-            IsReservedWordSpelling(AToken.Lexeme) then
+            IsReservedWord(AToken.Lexeme) then
       Result := atKeyword
     else
       Result := atIdentifier;

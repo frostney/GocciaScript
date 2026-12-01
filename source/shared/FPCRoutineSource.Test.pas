@@ -65,15 +65,9 @@ type
   end;
 
 constructor TFPCRoutineSourceTests.Create;
-var
-  Temporary: string;
 begin
   inherited Create('FPCRoutineSource');
-  Temporary := string(GetTempFileName('', 'routine'));
-  DeleteFile(Temporary);
-  FDirectory := Temporary;
-  if not CreateDir(FDirectory) then
-    raise Exception.Create('Cannot create routine source test directory');
+  FDirectory := CreateUniqueTempDir('goccia-routine-source-');
   ForceDirectories(FDirectory + PathDelim + 'includes');
   ForceDirectories(FDirectory + PathDelim + 'cwd');
   ForceDirectories(FDirectory + PathDelim + 'absolute');
