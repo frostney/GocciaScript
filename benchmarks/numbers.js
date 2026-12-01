@@ -16,8 +16,8 @@ const ToStringNonIntegerSamples = [
   5.7016275775556e-8,
 ];
 
-// Math.random-like fractions and decimals for toString(36), and integers past 2^53 for toString(7): the shortest
-// digits in a radix that is not a power of two.
+// Math.random-like fractions and decimals for toString(36), 0.01 and 1e-5 among them for its 128-bit path, and
+// integers past 2^53 for toString(7): the shortest digits in a radix that is not a power of two.
 const ToStringRadixFractionSamples = [
   0.7135602286120461,
   0.06422843170016624,
@@ -25,6 +25,8 @@ const ToStringRadixFractionSamples = [
   0.9987281468510647,
   0.1,
   123.456,
+  0.01,
+  1e-5,
 ];
 const ToStringRadixLargeSamples = [1e20, 1.5e300, 2 ** 60 + 2 ** 12, 9.18742501042e222];
 

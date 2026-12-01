@@ -581,16 +581,16 @@ begin
   Text.Count := At;
 end;
 
-{ the digits of an integer below 2^53, which are exact and so the fewest, ending at Text's last place }
-procedure IntegerRadixText(N: QWord; Radix: Integer; var Text: TRadixText);
+{ the digits of an integer below 2^53, which are exact and so the fewest, ending before Text.Chars[EndPlace] }
+procedure IntegerRadixText(N: QWord; Radix, EndPlace: Integer; var Text: TRadixText);
 begin
-  Text.First := RadixTextMax;
+  Text.First := EndPlace;
   repeat
     Dec(Text.First);
     Text.Chars[Text.First] := RadixDigitChars[N mod QWord(Radix) + 1];
     N := N div QWord(Radix);
   until N = 0;
-  Text.Count := RadixTextMax - Text.First;
+  Text.Count := EndPlace - Text.First;
 end;
 
 type
@@ -696,12 +696,7 @@ begin
   { in an odd radix, an integer's digit sum is as odd as the integer }
   SumOdd := Odd(Whole);
   { the integer digits, then the point }
-  Text.First := PointPlace;
-  repeat
-    Dec(Text.First);
-    Text.Chars[Text.First] := RadixDigitChars[Whole mod QWord(Radix) + 1];
-    Whole := Whole div QWord(Radix);
-  until Whole = 0;
+  IntegerRadixText(Whole, Radix, PointPlace, Text);
   Last := PointPlace;
   Text.Chars[Last] := '.';
   if Shift <= NarrowShiftMax then
@@ -789,55 +784,29 @@ begin
   Result := True;
 end;
 
-function NextDoubleUp(X: Double): Double;
-var B: QWord;
-begin
-  B := PQWord(@X)^ + 1;   { X > 0 and finite }
-  Result := PDouble(@B)^;
-end;
-
-{ the text of |X| in a radix that is a power of two (V8's DoubleToRadixCString). Multiplying and dividing by such a
-  radix is exact in Double arithmetic, so this writes X's whole expansion, which ends at X's lowest set bit. That
-  expansion is the only shortest one: a value with fewer digits is a multiple of twice that bit, at least that bit
-  away from X, and the values that round to X lie within half of X's gap, which is no larger. The integer digits
-  run back from the middle of Text, the fraction's forward from it. }
+{ the text of |X| in a radix that is a power of two. Multiplying and dividing by such a radix is exact in Double
+  arithmetic, so this writes X's whole expansion, which ends at X's lowest set bit. That expansion is the only
+  shortest one: a value with fewer digits is a multiple of twice that bit, at least that bit away from X, and the
+  values that round to X lie within half of X's gap, which is no larger. (V8's DoubleToRadixCString, which this
+  followed, also stops once the fraction left is below half the gap and rounds up past half; in such a radix
+  neither can happen before the fraction is 0.) The integer digits run back from the middle of Text, the
+  fraction's forward from it. }
 procedure PowerOfTwoRadixText(D: Double; Radix: Integer; var Text: TRadixText);
-var IntPart, Frac_, Delta, Rem: Double; Digit, IC, FC: Integer; C: Char;
+var IntPart, Frac_, Rem: Double; Digit, IC, FC: Integer;
 begin
   IC := RadixTextMax div 2;
   FC := IC;
   IntPart := Int(D);
   Frac_ := D - IntPart;
-  Delta := 0.5 * (NextDoubleUp(D) - D);
-  if Delta < 4.9406564584124654e-324 then Delta := 4.9406564584124654e-324;
-  if Frac_ >= Delta then
+  if Frac_ > 0 then
   begin
     Text.Chars[FC] := '.'; Inc(FC);
     repeat
       Frac_ := Frac_ * Radix;
-      Delta := Delta * Radix;
       Digit := Trunc(Frac_);
       Text.Chars[FC] := RadixDigitChars[Digit + 1]; Inc(FC);
       Frac_ := Frac_ - Digit;
-      if (Frac_ > 0.5) or ((Frac_ = 0.5) and ((Digit and 1) <> 0)) then
-        if Frac_ + Delta > 1 then
-        begin
-          { round up, carrying through the digits already written }
-          while True do
-          begin
-            Dec(FC);
-            if FC = RadixTextMax div 2 then begin IntPart := IntPart + 1; Break; end;
-            C := Text.Chars[FC];
-            if C > '9' then Digit := Ord(C) - Ord('a') + 10 else Digit := Ord(C) - Ord('0');
-            if Digit + 1 < Radix then
-            begin
-              Text.Chars[FC] := RadixDigitChars[Digit + 2]; Inc(FC);
-              Break;
-            end;
-          end;
-          Break;
-        end;
-    until Frac_ < Delta;
+    until Frac_ = 0;
   end;
   { the integer digits; those below the double's precision are zeros }
   while IntPart / Radix >= ExactIntegerLimit do
@@ -874,7 +843,7 @@ begin
   Magnitude := Abs(D);
   { Trunc, not Frac: below 2^53 it is exact, and FPC's Frac and Int reload the x87 control word on every call }
   if (Magnitude < ExactIntegerLimit) and (Trunc(Magnitude) = Magnitude) then
-    IntegerRadixText(QWord(Trunc(Magnitude)), Radix, Text)
+    IntegerRadixText(QWord(Trunc(Magnitude)), Radix, RadixTextMax, Text)
   else if (Radix and (Radix - 1)) = 0 then PowerOfTwoRadixText(Magnitude, Radix, Text)
   else if (Magnitude >= ExactIntegerLimit) or not TryFractionRadixText(Magnitude, Radix, Text) then
     ShortestRadixText(Magnitude, Radix, Text);
@@ -886,7 +855,7 @@ begin
     Inc(Text.Count);
   end;
   P := NewString(Text.Count);
-  Move(Text.Chars[Text.First], StrChars(P)[0], Text.Count * SizeOf(Char));
+  Move(Text.Chars[Text.First], StrChars(P)[0], Text.Count * SizeOf(WideChar));
   Res := MkPtr(P);
   Result := True;
 end;
