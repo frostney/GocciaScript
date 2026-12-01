@@ -414,7 +414,7 @@ describe("ast.parse tokens", () => {
     expect(uncovered(parse(source, { jsx: true, fileName: "a.tsx", tokens: true }))).toEqual([]);
   });
 
-  test("with jsx on, comments the transformer drops are still tokens", () => {
+  test("with jsx on, the comment tokens are the comments, removed ones included, at the same ranges", () => {
     const source = [
       "const el = (",
       "  <div",
@@ -428,9 +428,8 @@ describe("ast.parse tokens", () => {
       "",
     ].join("\n");
     const result = parse(source, { jsx: true, fileName: "a.tsx", tokens: true });
-    const commentTexts = result.tokens
-      .filter((token) => token.type.endsWith("Comment"))
-      .map((token) => source.slice(token.start, token.end));
+    const commentTokens = result.tokens.filter((token) => token.type.endsWith("Comment"));
+    const commentTexts = commentTokens.map((token) => source.slice(token.start, token.end));
 
     expect(commentTexts).toEqual([
       "// biome-ignore lint: reason",
@@ -439,6 +438,9 @@ describe("ast.parse tokens", () => {
       "/* kept */",
     ]);
     expect(uncovered(result)).toEqual([]);
+    expect(commentTokens.map((token) => [token.type, token.start, token.end])).toEqual(
+      result.comments.map((comment) => [`${comment.kind}Comment`, comment.start, comment.end]),
+    );
   });
 
   test("with jsx on, an element's type arguments are tokens in the file, comments included", () => {

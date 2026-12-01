@@ -142,6 +142,7 @@ uses
   Goccia.DiagnosticPaths,
   Goccia.EngineFault,
   Goccia.Error,
+  Goccia.Error.Messages,
   Goccia.Error.Suggestions,
   Goccia.HostAPI,
   Goccia.Packages.Store,
@@ -712,6 +713,13 @@ end;
 
 {$I GocciaRunner.Suggestions.inc}
 
+{ whether a %s, %d or %x placeholder starts at AIndex of a template (scripts/check-runtime-suggestions.ts reads them
+  with the same /%[sdx]/) }
+function IsPlaceholderAt(const ATemplate: string; const AIndex: Integer): Boolean;
+begin
+  Result := (AIndex < Length(ATemplate)) and (ATemplate[AIndex] = '%') and CharInSet(ATemplate[AIndex + 1], ['s', 'd', 'x']);
+end;
+
 { Msg is Template with each %s, %d or %x standing for any text }
 function TemplateMatches(const ATemplate, AMsg: string): Boolean;
 var
@@ -723,7 +731,7 @@ begin
   StarM := 0;
   while M <= Length(AMsg) do
   begin
-    if (T < Length(ATemplate)) and (ATemplate[T] = '%') and (ATemplate[T + 1] in ['s', 'd', 'x']) then
+    if IsPlaceholderAt(ATemplate, T) then
     begin
       Inc(T, 2);
       StarT := T;
@@ -743,20 +751,44 @@ begin
     else
       Exit(False);
   end;
-  while (T < Length(ATemplate)) and (ATemplate[T] = '%') and (ATemplate[T + 1] in ['s', 'd', 'x']) do
+  while IsPlaceholderAt(ATemplate, T) do
     Inc(T, 2);
   Result := T > Length(ATemplate);
 end;
 
-{ GocciaScript's suggestion for a runtime error's message, '' for none }
-function RuntimeSuggestion(const AMessage: string): string;
+{ the text of a template besides its %s, %d and %x placeholders, as a length }
+function TemplateTextLength(const ATemplate: string): Integer;
 var
   I: Integer;
 begin
-  for I := 0 to RUNTIME_SUGGESTION_COUNT - 1 do
+  Result := Length(ATemplate);
+  for I := 1 to Length(ATemplate) - 1 do
+    if IsPlaceholderAt(ATemplate, I) then
+      Dec(Result, 2);
+end;
+
+{ GocciaScript's suggestion for a runtime error's message, '' for none: the row of the most specific template that
+  matches it, the one with the most text besides its placeholders ('Symbol is not a constructor' before
+  '%s is not a constructor'); the first such row on a tie }
+function RuntimeSuggestion(const AMessage: string): string;
+var
+  I, Best, BestLength, TextLength: Integer;
+begin
+  Best := -1;
+  BestLength := -1;
+  for I := Low(RUNTIME_SUGGESTIONS) to High(RUNTIME_SUGGESTIONS) do
     if TemplateMatches(RUNTIME_SUGGESTIONS[I, 0], AMessage) then
-      Exit(RUNTIME_SUGGESTIONS[I, 1]);
-  Result := '';
+    begin
+      TextLength := TemplateTextLength(RUNTIME_SUGGESTIONS[I, 0]);
+      if TextLength > BestLength then
+      begin
+        Best := I;
+        BestLength := TextLength;
+      end;
+    end;
+  if Best < 0 then
+    Exit('');
+  Result := RUNTIME_SUGGESTIONS[Best, 1];
 end;
 
 { the key a module of APath is loaded under: a sandbox run's paths (AFrameSource assigned) are its own, rooted at /,

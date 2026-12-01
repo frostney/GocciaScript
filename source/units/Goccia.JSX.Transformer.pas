@@ -13,6 +13,7 @@ uses
   Goccia.Error,
   Goccia.Keywords.Contextual,
   Goccia.Keywords.Reserved,
+  Goccia.Lexer,
   Goccia.OriginMap,
   Goccia.SourceMap;
 
@@ -25,9 +26,10 @@ type
     is rewritten whole, so its tag names, attribute names, punctuation, text
     and attribute strings exist only in the input. Recorded only when a caller
     opts in, as the lexer records comments. The code inside an expression
-    container is copied, so the lexer tokenizes it and none of it is here. }
+    container is copied, so the lexer tokenizes it and none of it is here.
+    The comments the rewrite removes are in the result's Comments. }
   TGocciaJSXTokenKind = (jtkPunctuator, jtkJSXIdentifier, jtkIdentifier,
-    jtkJSXText, jtkString, jtkLineComment, jtkBlockComment);
+    jtkJSXText, jtkString);
 
   TGocciaJSXToken = record
     Kind: TGocciaJSXTokenKind;
@@ -47,6 +49,11 @@ type
     { In source order, and empty unless tokens were asked for. See
       [ADR 0163](../../docs/adr/0163-goccia-ast-reports-the-committed-token-stream.md). }
     Tokens: TGocciaJSXTokenArray;
+    { The comments the rewrite removed, so the lexer never sees them: those
+      between attributes and those in a container that holds nothing else.
+      Measured in the input, in source order, and empty unless comments were
+      asked for. Every other comment is copied and the lexer records it. }
+    Comments: TGocciaCommentSpanArray;
   end;
 
 procedure WarnIfJSXExtensionMismatch(const AFilePath: string);
@@ -97,6 +104,9 @@ type
     FCollectTokens: Boolean;
     FTokens: TGocciaJSXTokenArray;
     FTokenCount: Integer;
+    FCollectComments: Boolean;
+    FComments: TGocciaCommentSpanArray;
+    FCommentCount: Integer;
     // Where the last type argument list that did not close stopped scanning.
     // A list that starts before it would stop there too (IsJSXStart).
     FTypeArgumentsScannedTo: Integer;
@@ -128,6 +138,9 @@ type
       how every scan loop here holds them. }
     procedure NoteToken(const AKind: TGocciaJSXTokenKind;
       const AStart, AEnd: Integer);
+    procedure NoteComment(const AKind: TGocciaCommentKind;
+      const AStart, AEnd: Integer);
+    procedure NoteNestedComments(const AComments: TGocciaCommentSpanArray);
     procedure NoteNestedTokens(const ATokens: TGocciaJSXTokenArray);
 
     procedure CopyChar;
@@ -170,7 +183,7 @@ type
       const AStartLine, AStartColumn: Integer);
     function CollectJSXText: string;
     function IsCommentOnlyJSXExpression(out AClosingBrace: Integer;
-      var AComments: TGocciaJSXTokenArray): Boolean;
+      var AComments: TGocciaCommentSpanArray): Boolean;
     procedure CopyJSXExpression;
     function TransformContainerAt(
       out AResult: TGocciaJSXTransformResult): Integer;
@@ -184,13 +197,14 @@ type
     procedure ScanPragmas;
     procedure TransformSource(const AContainer: Boolean);
     procedure Initialize(const ASource, AFileName, AFactoryName,
-      AFragmentName: string; const ACollectTokens: Boolean);
+      AFragmentName: string; const ACollectTokens, ACollectComments: Boolean);
   public
     class function Transform(const ASource: string;
       const AFileName: string = '';
       const AFactoryName: string = DEFAULT_JSX_FACTORY_NAME;
       const AFragmentName: string = DEFAULT_JSX_FRAGMENT_NAME;
-      const ACollectTokens: Boolean = False): TGocciaJSXTransformResult;
+      const ACollectTokens: Boolean = False;
+      const ACollectComments: Boolean = False): TGocciaJSXTransformResult;
   end;
 
 implementation
@@ -236,14 +250,15 @@ class function TGocciaJSXTransformer.Transform(const ASource: string;
   const AFileName: string;
   const AFactoryName: string;
   const AFragmentName: string;
-  const ACollectTokens: Boolean): TGocciaJSXTransformResult;
+  const ACollectTokens: Boolean;
+  const ACollectComments: Boolean): TGocciaJSXTransformResult;
 var
   Transformer: TGocciaJSXTransformer;
 begin
   Transformer := TGocciaJSXTransformer.Create;
   try
     Transformer.Initialize(ASource, AFileName, AFactoryName, AFragmentName,
-      ACollectTokens);
+      ACollectTokens, ACollectComments);
     try
       Transformer.ScanPragmas;
       Transformer.TransformSource(False);
@@ -259,6 +274,8 @@ begin
           Length(ASource));
         SetLength(Transformer.FTokens, Transformer.FTokenCount);
         Result.Tokens := Transformer.FTokens;
+        SetLength(Transformer.FComments, Transformer.FCommentCount);
+        Result.Comments := Transformer.FComments;
       end
       else
       begin
@@ -268,6 +285,7 @@ begin
         Result.SourceMap := nil;
         Result.OriginMap := nil;
         Result.Tokens := nil;
+        Result.Comments := nil;
       end;
     finally
       Transformer.FSourceMap.Free;
@@ -279,7 +297,8 @@ end;
 
 // The state a transformer starts from, at the start of ASource.
 procedure TGocciaJSXTransformer.Initialize(const ASource, AFileName,
-  AFactoryName, AFragmentName: string; const ACollectTokens: Boolean);
+  AFactoryName, AFragmentName: string; const ACollectTokens,
+  ACollectComments: Boolean);
 begin
   FFileName := AFileName;
   FSource := ASource;
@@ -295,6 +314,8 @@ begin
   FJSXDepth := 0;
   FCollectTokens := ACollectTokens;
   FTokenCount := 0;
+  FCollectComments := ACollectComments;
+  FCommentCount := 0;
   FOutput := TStringBuffer.Create(Length(ASource));
   FSourceMap := TGocciaSourceMap.Create('');
   FSourceMap.AddSource('');
@@ -502,9 +523,37 @@ begin
   Inc(FTokenCount);
 end;
 
-{ Records tokens measured elsewhere in this input: an attribute
-  expression's, which an inner transformer measured in this source, or a
+procedure TGocciaJSXTransformer.NoteComment(const AKind: TGocciaCommentKind;
+  const AStart, AEnd: Integer);
+begin
+  if not FCollectComments or (AEnd <= AStart) then
+    Exit;
+  if FCommentCount = Length(FComments) then
+    if FCommentCount = 0 then
+      SetLength(FComments, INITIAL_TOKEN_CAPACITY)
+    else
+      SetLength(FComments, FCommentCount * 2);
+  FComments[FCommentCount].Kind := AKind;
+  FComments[FCommentCount].StartOffset := AStart - 1;
+  FComments[FCommentCount].EndOffset := AEnd - 1;
+  Inc(FCommentCount);
+end;
+
+{ Records comments measured elsewhere in this input: those an attribute
+  expression's inner transformer removed, measured in this source, or a
   comment-only container's. }
+procedure TGocciaJSXTransformer.NoteNestedComments(
+  const AComments: TGocciaCommentSpanArray);
+var
+  I: Integer;
+begin
+  for I := 0 to High(AComments) do
+    NoteComment(AComments[I].Kind, AComments[I].StartOffset + 1,
+      AComments[I].EndOffset + 1);
+end;
+
+{ Records tokens measured elsewhere in this input: an attribute
+  expression's, which an inner transformer measured in this source. }
 procedure TGocciaJSXTransformer.NoteNestedTokens(
   const ATokens: TGocciaJSXTokenArray);
 var
@@ -1179,7 +1228,7 @@ begin
     begin
       while not IsAtEnd and (CurrentChar <> #10) do
         AdvanceInput;
-      NoteToken(jtkLineComment, CommentStart, FPos);
+      NoteComment(gckLine, CommentStart, FPos);
     end
     else if PeekAt(1) = '*' then
     begin
@@ -1192,7 +1241,7 @@ begin
       begin
         AdvanceInput;
         AdvanceInput;
-        NoteToken(jtkBlockComment, CommentStart, FPos);
+        NoteComment(gckBlock, CommentStart, FPos);
       end;
     end
     else
@@ -1799,6 +1848,7 @@ begin
         Segments[SegmentCount - 1].Runs.AppendShifted(SubResult.OriginMap.Runs,
           0, 0);
         NoteNestedTokens(SubResult.Tokens);
+        NoteNestedComments(SubResult.Comments);
       finally
         SubResult.OriginMap.Free;
       end;
@@ -1907,6 +1957,7 @@ begin
           NoteAttributeValue(CurrentObjAttrs.Length + Length(ValuePrefix),
             SubResult);
           NoteNestedTokens(SubResult.Tokens);
+          NoteNestedComments(SubResult.Comments);
           CurrentObjAttrs.Append(ValuePrefix + SubResult.Source);
         finally
           SubResult.OriginMap.Free;
@@ -1963,7 +2014,7 @@ var
   ContainerEnd: Integer;
   GuardPosition: Integer;
   TextStart: Integer;
-  ContainerComments: TGocciaJSXTokenArray;
+  ContainerComments: TGocciaCommentSpanArray;
   Message: string;
 begin
   GuardPosition := 0;
@@ -2000,7 +2051,7 @@ begin
       ContainerComments := nil;
       if IsCommentOnlyJSXExpression(ContainerEnd, ContainerComments) then
       begin
-        NoteNestedTokens(ContainerComments);
+        NoteNestedComments(ContainerComments);
         NoteToken(jtkPunctuator, ContainerEnd, ContainerEnd + 1);
         while FPos <= ContainerEnd do
           AdvanceInput;
@@ -2061,16 +2112,16 @@ end;
 // container that turns out to hold an expression must still be copied from its
 // first character, comments included.
 function TGocciaJSXTransformer.IsCommentOnlyJSXExpression(
-  out AClosingBrace: Integer; var AComments: TGocciaJSXTokenArray): Boolean;
+  out AClosingBrace: Integer; var AComments: TGocciaCommentSpanArray): Boolean;
 var
   Scan, CommentStart: Integer;
 
   { The comments are dropped with the container, so the lexer never sees
     them; they are kept here for the caller to record once the container is
     known to hold nothing else. }
-  procedure KeepComment(const AKind: TGocciaJSXTokenKind);
+  procedure KeepComment(const AKind: TGocciaCommentKind);
   begin
-    if not FCollectTokens then
+    if not FCollectComments then
       Exit;
     SetLength(AComments, Length(AComments) + 1);
     AComments[High(AComments)].Kind := AKind;
@@ -2092,7 +2143,7 @@ begin
     begin
       while (Scan <= Length(FSource)) and (FSource[Scan] <> #10) do
         Inc(Scan);
-      KeepComment(jtkLineComment);
+      KeepComment(gckLine);
     end
     else if (FSource[Scan] = '/') and (Scan < Length(FSource)) and
             (FSource[Scan + 1] = '*') then
@@ -2107,7 +2158,7 @@ begin
       if Scan >= Length(FSource) then
         Exit;
       Inc(Scan, 2);
-      KeepComment(jtkBlockComment);
+      KeepComment(gckBlock);
     end
     else
     begin
@@ -2135,7 +2186,7 @@ begin
   Inner := TGocciaJSXTransformer.Create;
   try
     Inner.Initialize(FSource, FFileName, FFactoryName, FFragmentName,
-      FCollectTokens);
+      FCollectTokens, FCollectComments);
     Inner.FPos := FPos;
     Inner.FLine := FLine;
     Inner.FColumn := FColumn;
@@ -2152,6 +2203,8 @@ begin
         Length(FSource));
       SetLength(Inner.FTokens, Inner.FTokenCount);
       AResult.Tokens := Inner.FTokens;
+      SetLength(Inner.FComments, Inner.FCommentCount);
+      AResult.Comments := Inner.FComments;
       Result := Inner.FPos;
     finally
       Inner.FSourceMap.Free;

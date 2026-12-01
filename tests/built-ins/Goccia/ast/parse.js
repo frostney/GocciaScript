@@ -235,11 +235,66 @@ describe("ast.parse", () => {
   });
 
   test("with jsx on, a comment inside a copied expression keeps its offsets", () => {
-    const source = "const a = <div>{/* gone */ value /* kept */}</div>;\n";
+    const source = "const a = <div>{/* lead */ value /* kept */}</div>;\n";
     const result = parse(source, { jsx: true });
-    const kept = result.comments[result.comments.length - 1];
 
-    expect(source.slice(kept.start, kept.end)).toBe("/* kept */");
+    expect(result.comments.map((comment) => source.slice(comment.start, comment.end))).toEqual([
+      "/* lead */",
+      "/* kept */",
+    ]);
+  });
+
+  test("with jsx on, comments holds a comment between attributes and one in a container of its own", () => {
+    const source =
+      'export const Box = () => <div /* why */ id="b" />;\nexport const L = () => <p>{/* inside braces */}x</p>;\n';
+    const result = parse(source, { fileName: "Box.tsx", jsx: true });
+
+    expect(result.comments.map((comment) => source.slice(comment.start, comment.end))).toEqual([
+      "/* why */",
+      "/* inside braces */",
+    ]);
+    expect(result.comments.map((comment) => comment.kind)).toEqual(["Block", "Block"]);
+  });
+
+  test("with jsx on, comments the transformer removes are in source order among the lexed ones", () => {
+    const source = [
+      "// before",
+      "const el = (",
+      "  <div",
+      "    // biome-ignore lint: reason",
+      "    id={/* lexed */ a}",
+      "    child={<b /* nested */ />}",
+      "    other={<i>{/* nested container */}</i>}",
+      "  >",
+      "    {/* only a comment */}",
+      "    {value /* kept */}",
+      "  </div>",
+      "); // after",
+      "",
+    ].join("\n");
+    const result = parse(source, { jsx: true, fileName: "a.tsx" });
+
+    expect(result.comments.map((comment) => [comment.kind, source.slice(comment.start, comment.end)])).toEqual([
+      ["Line", "// before"],
+      ["Line", "// biome-ignore lint: reason"],
+      ["Block", "/* lexed */"],
+      ["Block", "/* nested */"],
+      ["Block", "/* nested container */"],
+      ["Block", "/* only a comment */"],
+      ["Block", "/* kept */"],
+      ["Line", "// after"],
+    ]);
+    const comment = result.comments[1];
+    expect(comment.loc.start).toEqual({ line: 4, column: 5 });
+  });
+
+  test("with jsx on, a removed comment in a CRLF file is measured in the normalized source", () => {
+    const source = "const el = <div\r\n  /* why */ id=\"b\"\r\n/>;\r\n";
+    const result = parse(source, { jsx: true, fileName: "a.tsx" });
+    const [comment] = result.comments;
+
+    expect(result.source.slice(comment.start, comment.end)).toBe("/* why */");
+    expect(comment.loc.start).toEqual({ line: 2, column: 3 });
   });
 
   /** The message of the SyntaxError parsing `source` with jsx on throws. */
@@ -315,6 +370,13 @@ describe("ast.parse", () => {
         "JSX: Element <div> has no closing tag </div> (1:11)",
       );
     }
+  });
+
+  test("with jsx on, a comment removed inside an element in a spread attribute is in comments", () => {
+    const source = "const el = <div {...{ child: <b /* in spread */ /> }} />;\n";
+    const result = parse(source, { jsx: true, fileName: "a.tsx" });
+
+    expect(result.comments.map((comment) => source.slice(comment.start, comment.end))).toEqual(["/* in spread */"]);
   });
 
   test("an expression statement starts at its first token", () => {

@@ -633,6 +633,8 @@ const
   // Class errors
   SErrorClassSetterOnlyAccessor = 'Cannot set property on class with getter-only accessor';
   SErrorClassConstructorRequiresNew = 'Class constructor %s cannot be invoked without ''new''';
+  // a class without a name: no name between the words
+  SErrorAnonymousClassConstructorRequiresNew = 'Class constructor cannot be invoked without ''new''';
 
   // JSON errors
   SErrorJSONParseArgMustBeString = 'JSON.parse: argument must be a string';
