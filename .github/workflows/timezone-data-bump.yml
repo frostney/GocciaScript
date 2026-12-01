@@ -13,7 +13,7 @@ on:
 
 env:
   # The frostney/fpc-toolchain build, as in ci.yml.
-  FPC_VERSION: "3.3.1-b10"
+  FPC_VERSION: "3.3.1-b11"
 
 jobs:
   bump:
@@ -28,7 +28,7 @@ jobs:
 
       # The generator writes the resource with fpcres.
       - name: Install FPC
-        uses: frostney/fpc-toolchain@1b4efeeddbbcdfc662e29b98695a69660751cdad # v1
+        uses: frostney/fpc-toolchain@fdd9d6123d52976a6f4261d21ee7dc5649160104 # v1
         with:
           version: ${{ env.FPC_VERSION }}
 

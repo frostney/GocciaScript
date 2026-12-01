@@ -27,7 +27,7 @@ permissions:
 env:
   FUZZ_SECONDS: ${{ github.event.inputs.fuzz-seconds || '900' }}
   # The frostney/fpc-toolchain build, as in ci.yml.
-  FPC_VERSION: "3.3.1-b10"
+  FPC_VERSION: "3.3.1-b11"
 
 jobs:
   # ── Coverage-guided fuzzing ──────────────────────────────────────────
@@ -64,7 +64,7 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
 
       - name: Install FPC
-        uses: frostney/fpc-toolchain@1b4efeeddbbcdfc662e29b98695a69660751cdad # v1
+        uses: frostney/fpc-toolchain@fdd9d6123d52976a6f4261d21ee7dc5649160104 # v1
         with:
           version: ${{ env.FPC_VERSION }}
 
@@ -203,7 +203,7 @@ jobs:
           persist-credentials: false
 
       - name: Install FPC
-        uses: frostney/fpc-toolchain@1b4efeeddbbcdfc662e29b98695a69660751cdad # v1
+        uses: frostney/fpc-toolchain@fdd9d6123d52976a6f4261d21ee7dc5649160104 # v1
         with:
           version: ${{ env.FPC_VERSION }}
 
@@ -390,7 +390,7 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
 
       - name: Install FPC
-        uses: frostney/fpc-toolchain@1b4efeeddbbcdfc662e29b98695a69660751cdad # v1
+        uses: frostney/fpc-toolchain@fdd9d6123d52976a6f4261d21ee7dc5649160104 # v1
         with:
           version: ${{ env.FPC_VERSION }}
 
