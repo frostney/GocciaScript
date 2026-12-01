@@ -2572,15 +2572,20 @@ begin
   PopRoots(2);
 end;
 
-{ specifierOf(key): the specifier the module at key was first imported by (key itself when none was recorded) }
-function Host_SpecifierOf(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
-var Key: string; I: Integer;
+{ the specifier the module at Key was first imported by (Key itself when none was recorded) }
+function HostModuleSpecifier(const Key: UnicodeString): UnicodeString;
+var I: Integer;
 begin
-  Key := UTF8Encode(ArgStr(Args, Argc, 1));
   I := -1;
-  if ImportSpecifiers <> nil then I := ImportSpecifiers.IndexOfName(Key);
-  if I >= 0 then Res := StrFromUnicode(UTF8Decode(ImportSpecifiers.ValueFromIndex[I]))
-  else Res := StrFromUnicode(UTF8Decode(Key));
+  if ImportSpecifiers <> nil then I := ImportSpecifiers.IndexOfName(UTF8Encode(Key));
+  if I >= 0 then Result := UTF8Decode(ImportSpecifiers.ValueFromIndex[I])
+  else Result := Key;
+end;
+
+{ specifierOf(key): HostModuleSpecifier }
+function Host_SpecifierOf(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+begin
+  Res := StrFromUnicode(HostModuleSpecifier(ArgStr(Args, Argc, 1)));
   Result := True;
 end;
 
@@ -2854,6 +2859,7 @@ begin
       SetHostModuleHook(@HostModule, @IsHostModuleKey, @NativeModuleWithoutSource, IsObject(LoadHostModuleV));
       ImportMetaInitHook := @HostInitImportMeta;
       JSONExportsHook := @HostJSONExports;
+      ModuleSpecifierHook := @HostModuleSpecifier;
       SetHostResolveHook(@HostResolveSpec);
     end;
   end;
