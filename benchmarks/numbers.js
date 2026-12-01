@@ -16,6 +16,18 @@ const ToStringNonIntegerSamples = [
   5.7016275775556e-8,
 ];
 
+// Math.random-like fractions and decimals for toString(36), and integers past 2^53 for toString(7): the shortest
+// digits in a radix that is not a power of two.
+const ToStringRadixFractionSamples = [
+  0.7135602286120461,
+  0.06422843170016624,
+  0.40597497532751384,
+  0.9987281468510647,
+  0.1,
+  123.456,
+];
+const ToStringRadixLargeSamples = [1e20, 1.5e300, 2 ** 60 + 2 ** 12, 9.18742501042e222];
+
 // Read through an array so the exponentiations run instead of folding.
 const PowerBases = [1.5, 3, 10, 0.75, 1e20, 7.25];
 
@@ -64,6 +76,18 @@ group("number prototype methods", () => {
   bench("toString non-integer (shortest round-trip)", () => {
     let total = 0;
     for (const x of ToStringNonIntegerSamples) total += x.toString().length;
+    return total;
+  });
+
+  bench("toString radix 36 of fractions (shortest digits)", () => {
+    let total = 0;
+    for (const x of ToStringRadixFractionSamples) total += x.toString(36).length;
+    return total;
+  });
+
+  bench("toString radix 7 past 2^53 (shortest digits)", () => {
+    let total = 0;
+    for (const x of ToStringRadixLargeSamples) total += x.toString(7).length;
     return total;
   });
 

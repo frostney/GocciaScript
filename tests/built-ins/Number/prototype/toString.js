@@ -173,23 +173,26 @@ describe("Number.prototype.toString non-finite radix", () => {
 });
 
 describe("Number.prototype.toString radix at the ends of the Number range", () => {
-  // ES2026 §6.1.6.1.20 step 5: the fewest digits that read back to the number. Only the last digit may differ
-  // between implementations, so where two last digits both read back, both are accepted.
+  // ES2026 §6.1.6.1.20 step 5: the fewest digits that read back to the number, and by Note 2 the closest of them
   test("integers whose digits run past 53 bits of precision end in zeros", () => {
-    const zeros = "0".repeat(54);
-    expect(["2hqbczu2ow5" + zeros, "2hqbczu2ow6" + zeros]).toContain((1e100).toString(36));
+    expect((1e100).toString(36)).toBe("2hqbczu2ow5" + "0".repeat(54));
+    expect((1e20).toString(7)).toBe("3440153135616210015" + "0".repeat(5));
   });
 
-  test("integers near Number.MAX_VALUE return every integer digit in radix 7 and 36", () => {
-    // Only the digit count: in a radix that is not a power of two the engine's digits for these values do not yet
-    // read back to the number (V8 prints the same digits)
-    expect((-1.5e300).toString(7)).toEqual(expect.stringMatching(/^-[1-6][0-6]{355}$/));
-    expect((1.7976931348623157e308).toString(36)).toEqual(expect.stringMatching(/^[1-9a-z][0-9a-z]{198}$/));
+  test("integers near Number.MAX_VALUE in radix 7 and 36", () => {
+    expect((-1.5e300).toString(7)).toBe("-1316005145113110322" + "0".repeat(337));
+    expect((1.7976931348623157e308).toString(36)).toBe("1a1e4vngail" + "0".repeat(188));
   });
 
   test("integers just past 2^53 keep every exact digit", () => {
     expect((-9007199254740994).toString(36)).toBe("-2gosa7pa2gy");
     expect((2 ** 60 + 2 ** 8).toString(16)).toBe("1000000000000100");
+  });
+
+  test("2^53 in radix 3 is the shorter 2^53 + 1, which reads back to it", () => {
+    // 2^53 + 1 is a multiple of 3 and rounds to 2^53 (ties to even), so it needs one digit fewer
+    expect((2 ** 53).toString(3)).toBe("1121202011211211122211100012101120");
+    expect((2 ** 53 - 1).toString(3)).toBe("1121202011211211122211100012101111");
   });
 
   test("Number.MAX_VALUE in radix 2 and 16 is exact", () => {
@@ -201,7 +204,37 @@ describe("Number.prototype.toString radix at the ends of the Number range", () =
   test("subnormals keep their first non-zero digit", () => {
     expect((5e-324).toString(2)).toBe("0." + "0".repeat(1073) + "1");
     expect((-5e-324).toString(2)).toBe("-0." + "0".repeat(1073) + "1");
-    const zeros = "0".repeat(207);
-    expect(["0." + zeros + "2", "0." + zeros + "3"]).toContain((5e-324).toString(36));
+    expect((5e-324).toString(36)).toBe("0." + "0".repeat(207) + "3");
+    expect((5e-324).toString(3)).toBe("0." + "0".repeat(677) + "2");
+  });
+
+  test("a subnormal whose one-digit forms lie on both sides of a power of the radix takes the closest", () => {
+    // "1" one place up also reads back to 5e-324, but b one place down is closer
+    expect((5e-324).toString(14)).toBe("0." + "0".repeat(282) + "b");
+  });
+});
+
+describe("Number.prototype.toString radix fractions", () => {
+  test("fractions have the fewest digits that read back to the number", () => {
+    expect((1e-5).toString(7)).toBe("0.0000011143516050460505612");
+    expect((0.1).toString(3)).toBe("0.0022002200220022002200220022002201");
+    expect((0.1).toString(36)).toBe("0.3lllllllllm");
+    expect((123.456).toString(36)).toBe("3f.gez4w97ry");
+    expect((-123.456).toString(36)).toBe("-3f.gez4w97ry");
+    expect((0.5).toString(36)).toBe("0.i");
+  });
+
+  test("a fraction whose digits round up into a shorter number takes it", () => {
+    expect((1 / 3).toString(3)).toBe("0.1");
+    expect((1.0000000000000002).toString(11)).toBe("1.000000000000001");
+  });
+
+  test("of two equally close last digits, the one that makes the digits an even number", () => {
+    // 1.5 is 1.111... in radix 3, so the last digit 1 and 2 are equally close; in an odd radix the number is even
+    // when its digit sum is
+    expect((1.5).toString(3)).toBe("1." + "1".repeat(33));
+    expect((2.5).toString(3)).toBe("2." + "1".repeat(32) + "2");
+    expect((3.5).toString(3)).toBe("10." + "1".repeat(33));
+    expect((7.275957614183426e-12).toString(36)).toBe("0.0000000kiy1xrzlg14");
   });
 });
