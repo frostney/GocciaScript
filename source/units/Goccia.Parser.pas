@@ -163,6 +163,8 @@ type
     FInGeneratorFunction: Integer;
     FFunctionDepth: Integer;
     FHasTopLevelAwait: Boolean;
+    FTopLevelAwaitExpression: Boolean;
+    FTopLevelForAwait: Boolean;
     FPrivateClassContexts: TObjectList<TGocciaPrivateClassContext>;
     FActiveLabels: TUnicodeStringList;
     FActiveIterationLabels: TUnicodeStringList;
@@ -690,6 +692,14 @@ type
     { With DetectModuleGoal: whether the last Parse found a top-level import
       or export declaration, so the source is a Module. }
     property AmbiguousTopLevelAwait: Boolean read FAmbiguousTopLevelAwait;
+    { Whether the last Parse met a top-level await expression, the await that
+      makes detection settle on Module (ADR 0140). A top-level for await or
+      await using sets HasTopLevelAwait on the program, not this. }
+    property TopLevelAwaitExpression: Boolean read FTopLevelAwaitExpression;
+    { Whether the last Parse met a top-level for await statement, outside
+      functions and class bodies: the engine runs a detected entry with one as
+      a Module (HasTopLevelForAwait in Goccia.Eval). }
+    property TopLevelForAwait: Boolean read FTopLevelForAwait;
     property ModuleSyntaxDetected: Boolean read FModuleSyntaxDetected;
     property ModuleDeclarationStart: TGocciaModuleDeclarationStart
       read FModuleDeclarationStart;
@@ -3284,7 +3294,13 @@ begin
      IsAwaitOperandStart then
   begin
     if FFunctionDepth = 0 then
+    begin
       FHasTopLevelAwait := True;
+      // detection does not count an await in a class static block, an early
+      // error (ES2026 §15.7.1), as module syntax
+      if FStaticBlockFunctionDepth < 0 then
+        FTopLevelAwaitExpression := True;
+    end;
     Operator := Advance; // consume 'await'
     if Check(gttHash) then
     begin
@@ -7900,7 +7916,11 @@ begin
   begin
     IsAwait := True;
     if FFunctionDepth = 0 then
+    begin
       FHasTopLevelAwait := True;
+      if FStaticBlockFunctionDepth < 0 then
+        FTopLevelForAwait := True;
+    end;
     Advance; // consume 'await'
   end;
 
@@ -11171,6 +11191,8 @@ begin
   FStrictModeActive := FInheritedStrictMode or not FNonStrictModeEnabled;
   FStrictModeSourceActive := FInheritedStrictMode;
   FHasTopLevelAwait := False;
+  FTopLevelAwaitExpression := False;
+  FTopLevelForAwait := False;
   FModuleSyntaxDetected := False;
   FModuleDeclarationStart := Default(TGocciaModuleDeclarationStart);
   FAmbiguousTopLevelAwait := False;
