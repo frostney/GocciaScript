@@ -199,6 +199,13 @@ const CROSS_SURFACE_CONTRACT_ALLOWLIST = new Map<string, AllowlistEntry>([
     },
   ],
   [
+    "tests/built-ins/Generator/prototype/receiver-branding.js",
+    {
+      reason:
+        "one [[GeneratorBrand]] receiver contract (GeneratorValidate) shared by Generator.prototype.next, return and throw",
+    },
+  ],
+  [
     "tests/built-ins/Intl/Locale/prototype/receiver-branding.js",
     {
       reason:
