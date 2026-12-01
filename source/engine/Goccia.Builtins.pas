@@ -1580,18 +1580,21 @@ begin
   Result := True;
 end;
 
-function FindIn(S, Sub: PStr; From: Integer): Integer;
+{ the first index at or after From (an Int64: a script's position is clamped here, never truncated first) where Sub
+  starts in S, or -1 }
+function FindIn(S, Sub: PStr; From: Int64): Integer;
 var I, J, N, Last: Integer; P, Q: PWideChar; F: WideChar;
 begin
   if From > S^.Len then From := S^.Len;
-  if Sub^.Len = 0 then Exit(Max(From, 0));
+  if From < 0 then From := 0;
+  if Sub^.Len = 0 then Exit(Integer(From));
   { nothing here allocates: the character pointers stay valid }
   P := StrChars(S);
   Q := StrChars(Sub);
   N := Sub^.Len;
   F := Q[0];
   Last := S^.Len - N;
-  I := Max(From, 0);
+  I := Integer(From);
   while I <= Last do
   begin
     if P[I] = F then
@@ -1674,7 +1677,6 @@ begin
   if not RejectRegExp(Arg(Args, Argc, 1), 'includes') then Exit(False);
   if not StrArg(Args, Argc, 1, Sub) then Exit(False);
   if not IntArg(Args, Argc, 2, 0, X) then Exit(False);
-  if X < 0 then X := 0;
   Res := MkBool(FindIn(StrOf(Args[0]), Sub, X) >= 0);
   Result := True;
 end;
