@@ -250,9 +250,17 @@ begin
   ExpectParsePasses('for await (const x of []) {}', stDetect, stModule, [], 1);
   ExpectParsePasses('{ for await (const x of []) {} }', stDetect, stModule,
     [cfNonStrictMode], 2);
-  // ... but not inside a function or class body
+  // ... but not inside a function or class body, a class static block
+  // included (whose own early error applies)
   ExpectParsePasses('const f = async () => { for await (const x of []) {} };',
     stDetect, stScript, [], 1);
+  ExpectParsePasses('class C { static { for await (const x of []) {} } }',
+    stDetect, stScript, [], 1);
+  // It stops the ambiguous await Script retry, so the first reading's error
+  // stands
+  Expect<string>(ParseErrorOf('const await = {0: 1}; await[0];' + LineEnding +
+    'for await (const x of []) {}', stDetect, []))
+    .ToBe('Module code must not use await as an identifier');
   ExpectParsePasses('1;', stDetect, stScript, [], 1);
   ExpectParsePasses('export {};', stDetect, stModule, [], 1);
   ExpectParsePasses('await[0];', stDetect, stModule, [], 1);
