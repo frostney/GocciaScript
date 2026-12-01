@@ -53,10 +53,26 @@ describe("braces inside a JSX attribute expression", () => {
     expect(el.props.count).toBe(1);
   });
 
-  test("division is not read as a regular expression", () => {
-    const el = <div half={4 / 2 / 1} mapped={[2].map((x) => x / 2)[0]} />;
+  test("division after a number is not read as a regular expression", () => {
+    const el = <div half={4 / 2 / 1} />;
     expect(el.props.half).toBe(2);
+  });
+
+  test("division after a call's closing parenthesis is not read as a regular expression", () => {
+    const el = <div mapped={[2].map((x) => x / 2)[0]} />;
     expect(el.props.mapped).toBe(1);
+  });
+
+  test("division after a non-ASCII name", () => {
+    const π = 4;
+    const el = <div half={π / 2} id="next" />;
+    expect(el.props).toEqual({ half: 2, id: "next" });
+  });
+
+  test("division after a parenthesized value under a key named for", () => {
+    const n = 4;
+    const el = <div value={{ for: (n) / 2 }} id="next" />;
+    expect(el.props).toEqual({ value: { for: 2 }, id: "next" });
   });
 
   test("a closing brace in a string attribute of a nested element", () => {
@@ -148,6 +164,12 @@ describe("braces inside a JSX spread attribute", () => {
   test("a closing brace in a template literal", () => {
     const el = <div {...{ title: `}` }} />;
     expect(el.props.title).toBe("}");
+  });
+
+  test("division after a non-ASCII name", () => {
+    const größe = 4;
+    const el = <div {...{ half: größe / 2 }} />;
+    expect(el.props.half).toBe(2);
   });
 
   test("a closing brace in a regular expression and a comment", () => {

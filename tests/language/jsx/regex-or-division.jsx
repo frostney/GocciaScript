@@ -53,6 +53,18 @@ describe("a / in a JSX source", () => {
     expect(el.children).toEqual([4]);
   });
 
+  test("divides after a non-ASCII name in a child container", () => {
+    const π = 4;
+    const el = <p>{π / 2}</p>;
+    expect(el.children).toEqual([2]);
+  });
+
+  test("divides after a non-ASCII name in a template substitution", () => {
+    const π = 4;
+    const el = <p>{`${π / 2}`}</p>;
+    expect(el.children).toEqual(["2"]);
+  });
+
   test("divides after a parenthesized operand", () => {
     const el = <p>{(4) / 2}</p>;
     expect(el.children).toEqual([2]);

@@ -643,12 +643,16 @@ begin
   FLastSignificant := LastSignificant;
 end;
 
+// A word: an identifier or keyword. A byte at or above #128 is part of a
+// non-ASCII name (`π`, `größe`), which the engine reads as an identifier, so
+// it ends an operand too: `π / 2` divides.
 function TGocciaJSXTransformer.CopyIdentifierOrKeyword: string;
 var
   Start: Integer;
 begin
   Start := FPos;
-  while not IsAtEnd and IsIdentifierPart(CurrentChar) do
+  while not IsAtEnd and (IsIdentifierPart(CurrentChar) or
+        (CurrentChar >= #128)) do
     CopyChar;
   Result := Copy(FSource, Start, FPos - Start);
   FLastTokenKind := TokenKindAfterWord(Result, Start);
@@ -822,6 +826,13 @@ var
 begin
   C := CurrentChar;
   Next := PeekAt(1);
+  // Only a `(` right after `for`, `if`, `while` or `with` opens a header: in
+  // `{ for: (n) / 2 }` the `:` ends the chance.
+  if C <> '(' then
+  begin
+    FForPending := False;
+    FHeaderPending := False;
+  end;
 
   if ((C = '+') and (Next = '+')) or ((C = '-') and (Next = '-')) then
   begin
@@ -884,10 +895,6 @@ begin
     FLastTokenKind := ltkOperator;
 end;
 
-(* Whether a `!` here is TypeScript's non-null assertion (`size! / 2`): right
-  after an operand on the same line, which a prefix `!` never follows. A
-  block's `}` and a line break end no operand, so `} !/re/` and a `!` on the
-  next line are prefixes. *)
 (* Whether a `/` here starts a regular expression rather than dividing:
   where an operand may start. A line break after an expression's end does
   not end it, since no statement can start with `/` there (`a` and `/ 2` on
@@ -905,6 +912,10 @@ begin
   end;
 end;
 
+(* Whether a `!` here is TypeScript's non-null assertion (`size! / 2`): right
+  after an operand on the same line, which a prefix `!` never follows. A
+  block's `}` and a line break end no operand, so `} !/re/` and a `!` on the
+  next line are prefixes. *)
 function TGocciaJSXTransformer.FollowsOperand: Boolean;
 begin
   Result := (FLastTokenKind = ltkExpressionEnd) and (FLastSignificant > 0) and
@@ -1719,8 +1730,7 @@ var
   end;
 
   { An attribute value reaches the output unchanged apart from the JSX inside
-    it, so its own map is the sub-transform's — or, when there was no JSX to
-    rewrite, one run over the whole slice. }
+    it, so its own map is the inner transformer's, measured in this source. }
   procedure NoteAttributeValue(const ABufferOffset: Integer;
     const AResult: TGocciaJSXTransformResult);
   begin
@@ -2385,7 +2395,7 @@ begin
         Continue;
       end;
 
-      if IsIdentifierStart(C) then
+      if IsIdentifierStart(C) or (C >= #128) then
       begin
         CopyIdentifierOrKeyword;
         Continue;
