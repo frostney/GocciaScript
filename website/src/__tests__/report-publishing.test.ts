@@ -160,9 +160,10 @@ describe("report publisher commands", () => {
       ["jetstream-report", "JETSTREAM"],
     ]) {
       const calls = publish(script, {
-        [`${envPrefix}_RUN_CREATED_AT`]: "1795722830",
+        // #2187's own push, as its CI run recorded it.
+        [`${envPrefix}_RUN_CREATED_AT`]: "1795722829",
       });
-      expect(calls[1].body.createdAt).toBe("2026-11-26T19:53:50.000Z");
+      expect(calls[1].body.createdAt).toBe("2026-11-26T19:53:49.000Z");
     }
   });
 

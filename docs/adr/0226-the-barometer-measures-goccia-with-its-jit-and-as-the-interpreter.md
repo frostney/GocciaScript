@@ -12,7 +12,7 @@ JIT tier", measured as the default production build, through
 `geomeanRatios.goccia_over_qjs` in the AWFY and JetStream reports. It expected
 the JIT to be opt-in.
 
-Since #2187 (`e938dfa5`, merged 2026-11-26 19:53:50 UTC) the Linux x86-64 build
+Since #2187 (`e938dfa5`, pushed to main 2026-11-26 19:53:49 UTC) the Linux x86-64 build
 has the JIT (`GOCCIA_JIT` in `Goccia.Checks.inc`) and runs it unless the
 environment sets `GOCCIA_JIT=0` (`Goccia.Jit.inc`); no command-line option
 turns it off. Main CI measures the barometer on ubuntu-latest x64 and sets no
@@ -63,7 +63,7 @@ Daily summaries carry `quickjsRatios`, each engine's geomean over QuickJS.
 For summaries published before this decision, the dashboard derives the
 reference engines' lines from the stored Goccia ratios, because over the same
 workloads a geomean of ratios divides like the ratios do. It plots a `goccia`
-result from a run created before #2187 merged as the interpreter and one from
+result from a run created before #2187's push as the interpreter and one from
 a later run as the JIT. Every line breaks where the interpreter engine joins,
 since a new engine changes the alternating order the others run in, and the
 Goccia lines break where the default build gained the JIT.

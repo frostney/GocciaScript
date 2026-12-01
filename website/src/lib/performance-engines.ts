@@ -22,11 +22,13 @@ export type QuickjsRatios = {
 
 // Main CI's `goccia` engine is the default production build, measured on
 // Linux x86-64. That build has run hot code through the JIT since #2187
-// (e938dfa5) merged at this time; before it the build had no JIT, so a
+// (e938dfa5). Its merge commit was pushed at this time, which is the run time
+// CI records for it (`repository.pushed_at`, a second before GitHub's
+// merged_at); every earlier run's build had no JIT, so a
 // `goccia` result from an earlier run measured the interpreter. CI has
 // measured the interpreter of a JIT build on its own, as `goccia-interpreter`
 // (GOCCIA_JIT=0), since ADR 0226.
-export const GOCCIA_JIT_DEFAULT_SINCE = "2026-11-26T19:53:50Z";
+export const GOCCIA_JIT_DEFAULT_SINCE = "2026-11-26T19:53:49Z";
 
 // The moment above as the page states it. A literal, so the server and the
 // browser render the same text whatever their Intl data; a test checks that

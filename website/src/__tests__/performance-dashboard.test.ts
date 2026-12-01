@@ -784,6 +784,25 @@ describe("Performance Barometer data", () => {
       gocciaJitOverQuickjs: 2,
       nodeJitlessOverQuickjs: 0.5,
     });
+    // #2187's own run records its push, 19:53:49, a second before GitHub's
+    // merged_at; it measured the JIT. A run a second earlier did not.
+    expect(
+      performanceDashboardTestApi.timelinePoint(
+        "awfy",
+        run("2026-11-26T19:53:49Z"),
+        legacySummary,
+      ).gocciaJitOverQuickjs,
+    ).toBe(2);
+    expect(
+      performanceDashboardTestApi.timelinePoint(
+        "awfy",
+        run("2026-11-26T19:53:48Z"),
+        legacySummary,
+      ),
+    ).toMatchObject({
+      gocciaJitOverQuickjs: null,
+      gocciaInterpreterOverQuickjs: 2,
+    });
     // Node.js over QuickJS does not depend on Goccia, so its line runs on;
     // the Goccia lines break by themselves, each empty on one side.
     expect(after.compatibilityKey).toBe(before.compatibilityKey);
