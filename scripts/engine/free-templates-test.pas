@@ -1,0 +1,152 @@
+program FreeTemplatesTest;
+
+{ An embedder that compiles a module only to read its bytecode gives the templates back with a mark taken before the
+  compile (Goccia.Instructions' TemplateMark and FreeTemplatesFrom), while its engine keeps running code compiled
+  before the mark. Compiles released this way leave the heap flat; without the release each one keeps its template
+  tree until the engine ends. A lazy compile's release frees its stubs too. A mark outside the list is refused.
+  Prints "Free templates: passed". }
+
+{$mode delphiunicode}{$H+}
+
+uses
+  {$IFDEF UNIX}cthreads,{$ENDIF}
+  Classes, SysUtils,
+  Goccia.Core,
+  Goccia.Compiler,
+  Goccia.Embed,
+  Goccia.Eval,
+  Goccia.Instructions;
+
+const
+  WARM_UP = 5;
+  COMPILES = 50;
+  { the allocator's own slack over COMPILES released compiles; one compile of SOURCE keeps several kilobytes }
+  MAX_GROWTH = 4 * 1024;
+  SOURCE =
+    'export const area = (w: number, h: number): number => w * h;' + #10 +
+    'export class Box {' + #10 +
+    '  w: number; h: number;' + #10 +
+    '  constructor(w: number, h: number) { this.w = w; this.h = h; }' + #10 +
+    '  size(): number { return area(this.w, this.h); }' + #10 +
+    '}' + #10 +
+    'export const boxes = [1, 2, 3].map((n) => new Box(n, n + 1));' + #10 +
+    'export const total = (): number => { let t = 0; for (const b of boxes) t += b.size(); return t; };' + #10;
+
+procedure Check(ACondition: Boolean; const AMessage: UnicodeString);
+begin
+  if not ACondition then raise Exception.Create(AMessage);
+end;
+
+{ One compile of SOURCE into templates the caller never runs: the number of templates it registered. }
+function CompileOnly(AEager: Boolean): Integer;
+var
+  T: PFuncTemplate;
+  Info: TModuleInfo;
+  Err, ErrName: UnicodeString;
+  Before: Integer;
+begin
+  Before := TemplateMark;
+  SetEagerCompile(AEager);
+  try
+    Check(ParseAndCompileModule(SOURCE, '/compiled.ts', 0, T, Info, Err, ErrName), 'compile: ' + Err);
+  finally
+    SetEagerCompile(False);
+    Info.Free;
+  end;
+  Result := TemplateMark - Before;
+end;
+
+procedure CompileAndRelease(AEager: Boolean);
+var
+  Mark: Integer;
+begin
+  Mark := TemplateMark;
+  Check(CompileOnly(AEager) > 0, 'the compile registered no template');
+  FreeTemplatesFrom(Mark);
+  Check(TemplateMark = Mark, 'the list is back at its mark');
+end;
+
+function Run(AEngine: TGocciaEngine; const ASource: UnicodeString): TGocciaRunResult;
+begin
+  Result := AEngine.Run('/main.js', ASource);
+  Check(Result.Ok, 'run: ' + Result.ErrorMessage);
+end;
+
+var
+  KeptByOne: PtrInt;
+
+procedure ReleasedCompilesLeaveTheHeapFlat(AEngine: TGocciaEngine);
+var
+  I: Integer;
+  Before, Kept, After: PtrInt;
+begin
+  for I := 1 to WARM_UP do CompileAndRelease(True);
+  { what one compile keeps when it is not released: the growth this test would see per compile without the API }
+  Before := GetFPCHeapStatus.CurrHeapUsed;
+  I := TemplateMark;
+  CompileOnly(True);
+  Kept := GetFPCHeapStatus.CurrHeapUsed - Before;
+  FreeTemplatesFrom(I);
+  KeptByOne := Kept;
+  Check(Kept > MAX_GROWTH, 'one compile kept only ' + IntToStr(Kept) + ' bytes, too few for the bound to tell');
+  Before := GetFPCHeapStatus.CurrHeapUsed;
+  for I := 1 to COMPILES do CompileAndRelease(True);
+  After := GetFPCHeapStatus.CurrHeapUsed;
+  Check(After - Before <= MAX_GROWTH, 'the heap grew by ' + IntToStr(After - Before) + ' bytes over ' +
+    IntToStr(COMPILES) + ' released compiles (one unreleased compile keeps ' + IntToStr(Kept) + ')');
+end;
+
+procedure EarlierCodeStillRuns(AEngine: TGocciaEngine);
+begin
+  { a function compiled and run before the marks, called after every release }
+  Run(AEngine, 'if (globalThis.earlier(6, 7) !== 42) throw new Error("earlier code after the releases");');
+end;
+
+procedure LazyCompileReleases;
+var
+  I: Integer;
+begin
+  for I := 1 to 10 do CompileAndRelease(False);
+end;
+
+procedure MarkOutsideTheListIsRefused;
+var
+  Refused: Boolean;
+begin
+  Refused := False;
+  try
+    FreeTemplatesFrom(TemplateMark + 1);
+  except
+    on E: EArgumentOutOfRangeException do Refused := True;
+  end;
+  Check(Refused, 'a mark past the list is refused');
+  Refused := False;
+  try
+    FreeTemplatesFrom(-1);
+  except
+    on E: EArgumentOutOfRangeException do Refused := True;
+  end;
+  Check(Refused, 'a negative mark is refused');
+  { a mark at the end frees nothing }
+  FreeTemplatesFrom(TemplateMark);
+end;
+
+var
+  E: TGocciaEngine;
+  Err: UnicodeString;
+begin
+  E := TGocciaEngine.Create;
+  try
+    E.SourceKind := gskScript;
+    E.ExposeTimers := False;
+    Check(E.PrepareHost(Err), 'prepare: ' + Err);
+    Run(E, 'globalThis.earlier = (a, b) => a * b; earlier(1, 2);');
+    ReleasedCompilesLeaveTheHeapFlat(E);
+    LazyCompileReleases;
+    MarkOutsideTheListIsRefused;
+    EarlierCodeStillRuns(E);
+  finally
+    E.Free;
+  end;
+  WriteLn('Free templates: passed (one compile kept ', KeptByOne, ' bytes until released)');
+end.

@@ -308,6 +308,12 @@ jobs:
             -obuild/injected-globals-test scripts/engine/injected-globals-test.pas
           timeout 60 build/injected-globals-test
 
+      - name: An embedder frees the templates of a compile it never runs
+        run: |
+          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+            -obuild/free-templates-test scripts/engine/free-templates-test.pas
+          timeout 60 build/free-templates-test
+
       - name: Embedders can opt in to Vitest with module-only tests
         run: |
           fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
