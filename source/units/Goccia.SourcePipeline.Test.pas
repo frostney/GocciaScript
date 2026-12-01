@@ -40,6 +40,7 @@ type
       const ASourceType: TGocciaSourceType;
       const ACompatibility: TGocciaCompatibilityFlags): string;
     procedure TestHTMLLikeCommentsDetection;
+    procedure TestHTMLLikeCommentModuleFallback;
   public
     procedure SetupTests; override;
   end;
@@ -81,6 +82,8 @@ begin
   Test('Detection respects parse pass bounds', TestDetectionParsePassBounds);
   Test('A detected Module that read an HTML-like comment parses again',
     TestHTMLLikeCommentsDetection);
+  Test('A Script reading that fails on an HTML-like comment falls back to a Module',
+    TestHTMLLikeCommentModuleFallback);
   Test('Sloppy ambiguous await falls back after strict Module failure', TestSloppyAwaitFallback);
   Test('Ambiguous bare await selects Module', TestAwaitSourceGoal);
   Test('Failed await fallback preserves Module error', TestAwaitModuleError);
@@ -306,17 +309,81 @@ begin
   // Script as when the Module reading fails (ADR 0140)
   ExpectParsePasses('await[0]; <!-- a comment', stDetect, stScript,
     [cfAnnexB], 3);
-  // The Script reading decides two entries a Module reading would parse as
-  // Modules (ADR 0222, Consequences): its SyntaxError is reported ...
-  Expect<Boolean>(ParseErrorOf('let b = 1;' + LineEnding +
-    'if (b <!--b) {}' + LineEnding + 'export {};', stDetect, [cfAnnexB]) <> '')
-    .ToBe(True);
-  Expect<string>(ParseErrorOf('let b = 1;' + LineEnding +
-    'if (b <!--b) {}' + LineEnding + 'export {};', stModule, [cfAnnexB]))
-    .ToBe('');
-  // ... and module syntax after <!-- on the same line is part of a comment
+  // Module syntax after <!-- on the same line is part of a comment, so the
+  // Script reading parses and settles the entry (ADR 0222, Consequences)
   ExpectParsePasses('let b = 1; 2 <!--b; export { b };', stDetect, stScript,
     [cfAnnexB], 1);
+end;
+
+{ A detected entry whose Script reading fails after reading an HTML-like
+  comment is read again as a Module, without them, and runs as one when that
+  reading parses and has module syntax; otherwise the Script reading's error
+  stands (ADR 0227). }
+procedure TSourcePipelineTests.TestHTMLLikeCommentModuleFallback;
+const
+  OPEN_MODULE = 'let b = 1;' + LineEnding + 'if (b <!--b) {}' + LineEnding +
+    'export {};';
+  CLOSE_COMMENT_MODULE = 'let x = 5;' + LineEnding + 'if (x' + LineEnding +
+    '--> 0) {}' + LineEnding + 'export {};';
+  AWAIT_MODULE = 'let b = 1;' + LineEnding + 'if (b <!--b) {}' + LineEnding +
+    'await 0;';
+  AMBIGUOUS_AWAIT_MODULE = 'let b = 1;' + LineEnding + 'await 0;' +
+    LineEnding + 'if (b <!--b) {}';
+  NO_MODULE_SYNTAX = 'let b = 1;' + LineEnding + 'if (b <!--b) {}';
+  // the engine runs a detected entry with a top-level for await as a Module
+  FOR_AWAIT_MODULE = 'let b = [];' + LineEnding + 'if (b <!--b) {}' +
+    LineEnding + 'for await (const x of b) {}';
+  // a detected Script refuses a top-level await using
+  AWAIT_USING_ONLY = 'let b = 1;' + LineEnding + 'if (b <!--b) {}' +
+    LineEnding + 'await using r = null;';
+  // nor an await in a class static block, an early error
+  STATIC_BLOCK_AWAIT_ONLY = 'let b = 1;' + LineEnding + 'if (b <!--b) {}' +
+    LineEnding + 'class C { static { await 0; } }';
+  INVALID_EITHER_WAY = '<!-- c' + LineEnding + 'if (1 {}' + LineEnding +
+    'export {};';
+begin
+  // `b <!--b` is `b < !--b` in a Module: the Script reading fails, the
+  // Module reading parses
+  ExpectParsePasses(OPEN_MODULE, stDetect, stModule, [cfAnnexB], 2);
+  ExpectParsePasses(OPEN_MODULE, stDetect, stModule,
+    [cfAnnexB, cfNonStrictMode], 2);
+  // Top-level await is module syntax too, and so is a top-level for await
+  ExpectParsePasses(AWAIT_MODULE, stDetect, stModule, [cfAnnexB], 2);
+  ExpectParsePasses(FOR_AWAIT_MODULE, stDetect, stModule, [cfAnnexB], 2);
+  // An ambiguous await read before the failure keeps its Script retry, which
+  // comes first: three parses, the most ADR 0140 allows
+  ExpectParsePasses(AMBIGUOUS_AWAIT_MODULE, stDetect, stModule, [cfAnnexB], 3);
+  // Without the flag no reading reads the comment: one parse, as before
+  ExpectParsePasses(OPEN_MODULE, stDetect, stModule, [], 1);
+  // An explicit Script keeps its error
+  Expect<Boolean>(ParseErrorOf(OPEN_MODULE, stScript, [cfAnnexB]) <> '')
+    .ToBe(True);
+  // No module syntax: never a detected Module, so the Script reading's error
+  Expect<string>(ParseErrorOf(NO_MODULE_SYNTAX, stDetect, [cfAnnexB]))
+    .ToBe(ParseErrorOf(NO_MODULE_SYNTAX, stScript, [cfAnnexB]));
+  Expect<Boolean>(ParseErrorOf(NO_MODULE_SYNTAX, stDetect, [cfAnnexB]) <> '')
+    .ToBe(True);
+  Expect<string>(ParseErrorOf(AWAIT_USING_ONLY, stDetect, [cfAnnexB]))
+    .ToBe(ParseErrorOf(AWAIT_USING_ONLY, stScript, [cfAnnexB]));
+  Expect<Boolean>(ParseErrorOf(AWAIT_USING_ONLY, stDetect, [cfAnnexB]) <> '')
+    .ToBe(True);
+  Expect<string>(ParseErrorOf(STATIC_BLOCK_AWAIT_ONLY, stDetect, [cfAnnexB]))
+    .ToBe(ParseErrorOf(STATIC_BLOCK_AWAIT_ONLY, stScript, [cfAnnexB]));
+  Expect<Boolean>(ParseErrorOf(STATIC_BLOCK_AWAIT_ONLY, stDetect, [cfAnnexB]) <> '')
+    .ToBe(True);
+  // Invalid either way: the Script reading's error, not the Module reading's
+  Expect<string>(ParseErrorOf(INVALID_EITHER_WAY, stDetect, [cfAnnexB]))
+    .ToBe(ParseErrorOf(INVALID_EITHER_WAY, stScript, [cfAnnexB]));
+  Expect<Boolean>(ParseErrorOf(INVALID_EITHER_WAY, stDetect, [cfAnnexB]) =
+    ParseErrorOf(INVALID_EITHER_WAY, stModule, [cfAnnexB])).ToBe(False);
+  // A line-leading `-->` follows a line terminator, where a Module has no
+  // postfix `--` (§13.4 [no LineTerminator here]) and a prefix `--` cannot
+  // take `>`: the Module reading fails too, and the Script reading's error
+  // stands
+  Expect<Boolean>(ParseErrorOf(CLOSE_COMMENT_MODULE, stModule, []) <> '')
+    .ToBe(True);
+  Expect<string>(ParseErrorOf(CLOSE_COMMENT_MODULE, stDetect, [cfAnnexB]))
+    .ToBe(ParseErrorOf(CLOSE_COMMENT_MODULE, stScript, [cfAnnexB]));
 end;
 
 procedure TSourcePipelineTests.TestAwaitSourceGoal;

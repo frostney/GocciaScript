@@ -90,6 +90,9 @@ var ImportMetaInitHook: function(Meta: TValue; const Path: UnicodeString): Boole
 { the host's exports of a JSON module (type: 'json') from its value, names and values interleaved (GocciaScript
   exports the top-level object's properties besides default); nil: default only, as ECMA-262 has it }
 var JSONExportsHook: function(V: TValue; var Exp: TValue): Boolean = nil;
+{ the specifier the module at Path was first imported by, which names it in a load error instead of a host path
+  (ADR 0108); nil: Path itself }
+var ModuleSpecifierHook: function(const Path: UnicodeString): UnicodeString = nil;
 { this thread's host resolution hook (nil: none) }
 procedure SetHostResolveHook(Hook: THostResolveHook);
 { Spec as an import in Referrer resolves it: a host module's key, or an absolute path }
@@ -859,6 +862,21 @@ function HasModuleSource(M: TModRec): Boolean; forward;
 function ModuleSourceOf(M: TModRec): TValue; forward;
 function MakeHostModule(const Address: TModuleAddress; Exp: TValue; var M: TModRec): Boolean; forward;
 
+{ a JSON module's parse failure: ParseJSONModule's SyntaxError (16.2.1.8.2), named after the module as the host's
+  data formats name theirs, `Failed to parse JSON module "<specifier>": <detail>` (docs/errors.md). Any other
+  pending error stays as it is. }
+function JSONModuleParseFailed(const Path: UnicodeString): Boolean;
+var E, M: TValue; IsSyntax: Boolean; Spec: UnicodeString;
+begin
+  Result := False;
+  E := Pending;
+  IsSyntax := False;
+  if not IsObject(E) or not ProtoChainHas(E, SyntaxErrorProto, IsSyntax) or not IsSyntax then Exit;
+  if not GetV(E, AtomOf('message'), M) or not IsString(M) then Exit;
+  if Assigned(ModuleSpecifierHook) then Spec := ModuleSpecifierHook(Path) else Spec := Path;
+  Result := ThrowError('SyntaxError', 'Failed to parse JSON module "' + Spec + '": ' + StrToUnicode(StrOf(M)));
+end;
+
 { a module of a non-JavaScript type, a Synthetic Module Record with the one export default, evaluated at once:
   'json' (ParseJSONModule), 'text' (the import text proposal: the source decoded as UTF-8) and 'bytes' (the
   import bytes proposal: a Uint8Array over an immutable ArrayBuffer) }
@@ -887,7 +905,7 @@ begin
   begin
     if not Address.VirtualKey and not ReadSource(Address, Src) then Exit(ModuleReadFailed(Address.Path));
     if AType = 'text' then V := StrFromUnicode(Src)
-    else if not JSONTextHook(Src, V) then Exit(False);
+    else if not JSONTextHook(Src, V) then Exit(JSONModuleParseFailed(Address.Path));
   end;
   if (AType = 'json') and Assigned(JSONExportsHook) then
   begin

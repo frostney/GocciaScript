@@ -14571,6 +14571,14 @@ await section("Runner: --hide-paths also hides paths in messages, suggestions an
     expectIn(latin1Test.out, "in file \"latin1.mjs\"", "the test runner's entry that is not UTF-8");
     expectNoPaths(latin1Test.out, "the test runner's entry that is not UTF-8");
 
+    // A typed JSON import that does not parse, by its absolute specifier.
+    writeFileSync(join(proj, "bad.json"), "{ \"a\": \n");
+    writeFileSync(join(proj, "dataAbs.mjs"),
+      `import d from ${JSON.stringify(join(proj, "bad.json"))} with { type: "json" };\n`);
+    const dataAbs = spawn(RUNNER, ["dataAbs.mjs", "--hide-paths"], proj);
+    expectIn(dataAbs.out, "Failed to parse JSON module \"bad.json\"", "a typed JSON import that does not parse");
+    expectNoPaths(dataAbs.out.replace(/^ +\d+ \|.*$/gm, ""), "a typed JSON import that does not parse");
+
     // A bytecode module that does not load, the source map's line, a --globals file and a --host-environment module
     // that are not there.
     writeFileSync(join(proj, "bad.gbc"), "garbage");
