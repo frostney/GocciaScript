@@ -62,8 +62,8 @@ The same entry runs with `--source-type=module`. The maintainer agreed on 2026-1
 
 - Every entry point that detects (ADR 0140's table: the runner's file, directory, stdin and sandbox entries, the test
   runner, the benchmark runner, the bundler and `GocciaScriptLoaderBare`) settles its goal in the source pipeline, so
-  each one follows. The test262 runner names each case's goal and does not detect, so its
-  results do not change.
+  each one follows. The test262 runner's cases name their goal, so their results do not change; its `--eval-host`
+  mode without `--source-type` detects through the source pipeline and follows too.
 - Detection's maximum parse counts (ADR 0140) gain no new case: the goal settles in the first parse.
 - The internal compiler error for an `await using` declaration in a block of Script code or in a class static block is
   gone; both are ordinary `SyntaxError`s from the parser.

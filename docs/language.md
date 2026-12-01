@@ -396,7 +396,7 @@ for (const [a, b] of [[1, 2], [3, 4]]) { console.log(a + b); }
 
 #### `for await...of`
 
-Iterates over async iterables using `[Symbol.asyncIterator]`. Works inside `async` functions and at the top level of a module (with top-level `await`); outside functions, a `for await` or `for (await using ...)` makes a detected entry a module ([Entry source type](#modules)). At the top level of Script source, such as an entry run with `--source-type=script` or the REPL, `for await` and `for (await using ...)` are a `SyntaxError` (ES2026 §14.7.5), since a Script has no top-level `await`:
+Iterates over async iterables using `[Symbol.asyncIterator]`. Works inside `async` functions and at the top level of a module (with top-level `await`); outside functions, a `for await` or `for (await using ...)` makes a detected entry a module ([Entry source type](#modules)). At the top level of Script source, such as an entry run with `--source-type=script` or the REPL, `for await` and `for (await using ...)` are a `SyntaxError` (ES2026 §14.7.5; the ES2027 draft for `await using`), since a Script has no top-level `await`:
 
 ```javascript
 // Inside an async function

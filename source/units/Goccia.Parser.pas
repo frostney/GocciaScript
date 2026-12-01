@@ -7037,8 +7037,6 @@ begin
   // still reach LabelledStatement parsing.
   else if IsAwaitUsingDeclarationStart then
   begin
-    // A top-level await using declaration awaits its disposal when the body
-    // completes, so the module evaluates asynchronously.
     CheckAwaitStatement('await using');
     RefuseAwaitUsingInSyncFunction;
     Result := UsingStatement;
@@ -7348,9 +7346,8 @@ begin
   // Check for 'await using' — consume 'await' first
   if CheckUnescapedIdentifierKeyword(KEYWORD_AWAIT) then
   begin
+    // the caller ran CheckAwaitStatement, which records top-level await
     IsAwait := True;
-    if FFunctionDepth = 0 then
-      FHasTopLevelAwait := True;
     Advance; // consume 'await'
   end;
 
@@ -8714,6 +8711,9 @@ begin
   end
   else if IsAwaitUsingDeclarationStart then
   begin
+    // ForStatement's for-of probe ran CheckAwaitStatement and this refusal on
+    // this head before it rewound here; the refusal stays so this path does
+    // not depend on the probe for it
     RefuseAwaitUsingInSyncFunction;
     InitStmt := UsingStatement;
   end
@@ -11074,7 +11074,9 @@ end;
   declaration (AConstruct names it): a class static block refuses it
   (ES2026 §15.7.1), explicit Script code refuses it outside functions
   (ScriptRefusesTopLevelAwait), and outside functions it is top-level await,
-  which TopLevelAwaitStatement records for detection (ADR 0230). }
+  which TopLevelAwaitStatement records for detection (ADR 0230), and
+  HasTopLevelAwait for the program: a top-level await using awaits its
+  disposal when the body completes, so the module evaluates asynchronously. }
 procedure TGocciaParser.CheckAwaitStatement(const AConstruct: string);
 begin
   if FStaticBlockFunctionDepth = FFunctionDepth then

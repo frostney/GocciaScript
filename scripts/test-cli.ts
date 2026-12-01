@@ -1554,6 +1554,8 @@ console.log("Entry source-type detection (Runner, TestRunner, BenchmarkRunner, B
       "for-await-using.js": "for (await using r of [null]) {}\nconsole.log(this === undefined);\n",
       "block-await-using.js": "{ await using r = null; }\nconsole.log(this === undefined);\n",
       "using.js": "using r = null;\n",
+      "block-await-using.cjs": "{ await using r = null; }\n",
+      "bare-await-using.js": "{ await using r = null; }\nthis === undefined;\n",
       "await-using.test.js":
         'await using r = null;\nconst topLevelThis = this;\ntest("is a Module", () => { expect(topLevelThis).toBeUndefined(); });\n',
       "bench-await-using.js":
@@ -1615,6 +1617,20 @@ console.log("Entry source-type detection (Runner, TestRunner, BenchmarkRunner, B
       "'await using' is only valid in async functions and modules");
     expectFailure("a top-level using stays a Script error",
       run(RUNNER, ["using.js"]), "Using declarations are not allowed at the top level of a script");
+    expectFailure("a .cjs entry refuses an await using in a block",
+      run(RUNNER, ["block-await-using.cjs"]), "'await using' is only valid in async functions and modules");
+    const awaitUsingBare = run(BARE, ["--print", join(tmp, "bare-await-using.js")]);
+    if (awaitUsingBare.exitCode !== 0 || !containsLine(awaitUsingBare.stdout, "true"))
+      throw new Error(`LoaderBare: an entry with an await using in a top-level block should be a Module: ${awaitUsingBare.output}`);
+    const awaitUsingRepl = Bun.spawnSync([resolve(REPL)], {
+      cwd: tmp,
+      stdin: new TextEncoder().encode("{ await using r = null; }\n"),
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    if (!normalizeLineEndings(awaitUsingRepl.stdout.toString() + awaitUsingRepl.stderr.toString())
+      .includes("'await using' is only valid in async functions and modules"))
+      throw new Error(`REPL: a Script line should refuse an await using in a block: ${awaitUsingRepl.stdout}${awaitUsingRepl.stderr}`);
     const awaitUsingTest = run(TESTRUNNER, ["await-using.test.js", "--no-progress"]);
     if (awaitUsingTest.exitCode !== 0 || !awaitUsingTest.output.includes("Passed: 1"))
       throw new Error(`TestRunner: a test file with a top-level await using should be a Module: ${awaitUsingTest.output}`);

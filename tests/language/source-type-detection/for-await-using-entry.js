@@ -1,9 +1,10 @@
 /*---
 description: >
   A top-level for (await using … of …) head is [+Await] grammar only (ES2027
-  §14.7.5: the await using ForDeclaration needs [+Using, +Await]), and so is
-  an await using declaration in a top-level block (§14.3.1); a ScriptBody is
-  [~Await] (§16.1). Either selects Module for a detected entry (ADR 0230).
+  §14.7.5: the await using ForDeclaration needs [+Using, +Await]), and a
+  ScriptBody is [~Await] (§16.1), so the head selects Module for a detected
+  entry (ADR 0230); the await using declaration in the top-level block after
+  it then runs in that Module.
 features: [explicit-resource-management, top-level-await, modules]
 ---*/
 
