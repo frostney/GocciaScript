@@ -528,8 +528,10 @@ holds the expected lines.
 
 `.github/workflows/engine.yml` runs part of this in CI on every pull request and on pushes to `main` and `feat/g2-**`,
 with FPC `3.3.1-b10`, as the rest of CI. On Linux x86-64 three jobs build what they run: GocciaTestRunner over
-`tests/` with `--heap-snapshots`, GocciaTest262Runner over the pinned test262, and the limits test, both
-bytecode-file tests and a 1,000-case grammar fuzz campaign. `platform-build` builds GocciaTestRunner for
+`tests/` with `--heap-snapshots` and then again with the JIT, GocciaTest262Runner over the pinned test262, and the limits test, both
+bytecode-file tests and a 1,000-case grammar fuzz campaign. A per-file timeout keeps the JIT off and only the worker
+thread that holds the JIT runs compiled code, so the second run of `tests/` uses one worker and no per-file timeout
+(`--jobs=1 --timeout=0`), and every file's hot code reaches the baseline JIT and the optimizing tier. `platform-build` builds GocciaTestRunner for
 macOS and Linux on aarch64, x86-64 macOS and the two Windows targets, and `platform-test` runs `tests/` on each target's own runner.
 For i386-win32 it also builds the engine and runs `scripts/engine/regress/realm-setup-moves.js` with a 16 KB nursery and
 `--gc-verify`, since i386 orders a call's arguments differently and the scheduled GC-stress workflow runs on Linux
