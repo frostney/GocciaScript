@@ -15,7 +15,7 @@ const tick = (log, count) => {
 };
 
 describe("yield* receiving a return completion", () => {
-  test("a done return() result settles return() in Node's job order", async () => {
+  test("a done return() result ends yield* without awaiting its value", async () => {
     const log = [];
     const gens = {
       async *inner() {

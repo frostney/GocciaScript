@@ -11859,8 +11859,8 @@ LReload:
           { 15.5.5 yield* for async generators, as phases (R[B + 4]): 0 call the inner method for the received
             mode, then await its result (phase 1, or 3 for return); 1/3 the awaited inner result: done ends the
             yield* (3: with a return completion of its value, which step 7.c does not await) or its value is
-            yielded (phase 0); 2 throw without a throw method: the closing return() result awaited, then a TypeError; 4 return
-            without a return method: the received value awaited, then the return }
+            yielded (phase 0); 2 throw without a throw method: the closing return() result awaited, then a
+            TypeError; 4 return without a return method: the received value awaited, then the return }
           Fr^.PC := PC;
           if (Fr^.Kind <> 3) or (FrameTop - 1 <> StopFrame) then
           begin
