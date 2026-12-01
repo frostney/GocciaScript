@@ -5,6 +5,7 @@ const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const { makeOwnedTempDir } = require('./lib/owned-temp-dir.js');
+const { diagnosticText, hasOomMarker, isMemoryFailure } = require('./lib/process-outcome.js');
 
 const DRIVER_VERSION = 4;
 const DEFAULT_MANIFEST = path.join('perf', 'web-tooling', 'manifest.json');
@@ -365,13 +366,14 @@ function parseMetric(stdout, workload) {
 
 function classifyProcessOutcome(proc, metric, stdout, stderr) {
   if (proc.error && proc.error.code === 'ETIMEDOUT') return 'timeout';
-  const combined = `${stdout}\n${stderr}`.toLowerCase();
-  if (/\bout[\s-]of[\s-]memory\b/.test(combined) || /\boom\b/.test(combined) || proc.signal === 'SIGKILL') return 'oom';
+  const text = diagnosticText(stdout, stderr);
+  if (isMemoryFailure(proc, text)) return 'oom';
   if (proc.status !== 0) {
-    if (/\bsyntaxerror:/.test(combined)) return 'syntax-error';
-    if (/\b(referenceerror|typeerror|rangeerror|urierror|evalerror|aggregateerror):/.test(combined)) return 'runtime-error';
+    if (/\bsyntaxerror:/.test(text)) return 'syntax-error';
+    if (/\b(referenceerror|typeerror|rangeerror|urierror|evalerror|aggregateerror):/.test(text)) return 'runtime-error';
+    if (hasOomMarker(text)) return 'oom';
     if (proc.signal) return 'crash';
-    if (/\bfatal error:/.test(combined)) return 'crash';
+    if (/\bfatal error:/.test(text)) return 'crash';
     return metric ? 'runtime-error' : 'crash';
   }
   if (!metric) return 'missing-result';

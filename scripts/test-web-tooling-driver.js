@@ -141,6 +141,53 @@ console.log('web-tooling-driver: outcome classification...');
     'crash',
     'native fatal errors remain crashes',
   );
+  // #1129: GocciaRunner prints the failing source under an error, and a
+  // minified bundle's source can hold `oom` as a word.
+  const syntaxErrorWithExcerpt = [
+    'SyntaxError: "<<" is not valid type syntax',
+    '  Suggestion: oom',
+    '  --> prettier.js:1:30',
+    '   1 | var oom=1;function f(a){return a<<b oom}',
+    '     |                              ^',
+    '',
+  ].join('\n');
+  assertEqual(
+    classifyProcessOutcome({ status: 1, signal: null }, null, syntaxErrorWithExcerpt, ''),
+    'syntax-error',
+    'a source excerpt holding oom does not turn a syntax error into oom',
+  );
+  assertEqual(
+    classifyProcessOutcome({ status: 0, signal: null }, { runsPerSecond: 1 }, 'oom\n   3 | oom', ''),
+    'ok',
+    'a run that exits 0 with a metric is ok whatever words it prints',
+  );
+  assertEqual(
+    classifyProcessOutcome({ status: 1, signal: null }, null, 'ReferenceError: oom is not defined\n', ''),
+    'runtime-error',
+    'a name quoted in an error message is not an oom report',
+  );
+  assertEqual(
+    classifyProcessOutcome({ status: 1, signal: null }, null, [
+      'RangeError: Allocation failed: GC heap size exceeds the configured memory limit',
+      '  Suggestion: call Goccia.gc() to free unreachable objects, or increase the limit with --max-memory',
+      '  --> postcss.js:2:14',
+      '   2 | for (let i = 0; ; i++) a.push({});',
+      '     |              ^',
+      '',
+    ].join('\n'), ''),
+    'oom',
+    'the engine memory-limit RangeError is oom',
+  );
+  assertEqual(
+    classifyProcessOutcome({ status: null, signal: 'SIGKILL' }, null, syntaxErrorWithExcerpt, ''),
+    'oom',
+    'SIGKILL is oom whatever the output says',
+  );
+  assertEqual(
+    classifyProcessOutcome({ status: 1, signal: null }, null, 'OOM killed\n', ''),
+    'oom',
+    'a standalone OOM marker still counts when nothing else explains the failure',
+  );
 }
 
 console.log('web-tooling-driver: statistics...');

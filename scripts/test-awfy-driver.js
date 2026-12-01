@@ -299,6 +299,28 @@ console.log('awfy-driver: outcome classification...');
     'oom',
     'SIGKILL remains classified as oom',
   );
+  assertEqual(
+    classifyProcessOutcome({ status: 1, signal: null }, null, [
+      'SyntaxError: Expected expression',
+      '  --> bench.js:2:14',
+      '   1 | const oom = 1;',
+      '   2 | let x = a << ;',
+      '     |              ^',
+      '',
+    ].join('\n'), ''),
+    'crash',
+    'oom inside a printed source excerpt is not a memory failure',
+  );
+  assertEqual(
+    classifyProcessOutcome({ status: 1, signal: null }, null, 'SyntaxError: unexpected token oom\n', ''),
+    'crash',
+    'oom quoted in an error message is not a memory failure',
+  );
+  assertEqual(
+    classifyProcessOutcome({ status: 1, signal: null }, null, 'RangeError: Allocation failed: GC heap size exceeds the configured memory limit\n', ''),
+    'oom',
+    'the Goccia memory-limit RangeError is oom',
+  );
 }
 
 console.log('awfy-driver: PR comment markdown...');
