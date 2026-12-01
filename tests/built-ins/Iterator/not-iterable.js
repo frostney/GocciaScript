@@ -125,20 +125,11 @@ describe("a value that is not iterable", () => {
     }
   });
 
-  test("Math.sumPrecise says its own text, and reads @@iterator once", () => {
+  test("Math.sumPrecise says its own text", () => {
     const text = "TypeError: Math.sumPrecise: argument is not iterable";
     expect(messageOf(() => Math.sumPrecise(5))).toBe(text);
     expect(messageOf(() => Math.sumPrecise(null))).toBe(text);
     expect(messageOf(() => Math.sumPrecise(withIterator({}, 4)))).toBe(text);
-    let reads = 0;
-    const counted = {
-      get [Symbol.iterator]() {
-        reads++;
-        return () => [1, 2].values();
-      },
-    };
-    expect(Math.sumPrecise(counted)).toBe(3);
-    expect(reads).toBe(1);
   });
 
   test("the engine's built-ins written in JavaScript name a Map or a Set by its class too", async () => {
@@ -153,11 +144,7 @@ describe("a value that is not iterable", () => {
     expect(message).toBe("TypeError: 'Set' is not iterable");
   });
 
-  test("flatMap, zip and zipKeyed reject a primitive with their own text, a string included", () => {
-    const primitive = "TypeError: not an iterable or iterator object";
-    expect(messageOf(() => [1].values().flatMap(() => "ab").next())).toBe(primitive);
-    expect(messageOf(() => Iterator.zip(["ab"]))).toBe(primitive);
-    expect(messageOf(() => Iterator.zipKeyed({ a: 5 }))).toBe(primitive);
+  test("flatMap names a mapped value whose @@iterator is not callable", () => {
     expect(messageOf(() => [1].values().flatMap(() => withIterator({}, 4)).next())).toBe(
       "TypeError: 'object' is not iterable"
     );

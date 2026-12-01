@@ -60,6 +60,11 @@ describe("Object.fromEntries", () => {
     expect(obj[key]).toBe(42);
     expect(Object.getOwnPropertySymbols(obj)[0]).toBe(key);
   });
+
+  test("an entry that is not an object is named in the TypeError", () => {
+    expect(() => Object.fromEntries([1])).toThrow(new TypeError("Iterator value 1 is not an entry object"));
+    expect(() => Object.fromEntries(["ab"])).toThrow(new TypeError("Iterator value ab is not an entry object"));
+  });
 });
 
 // Both entry reads are accessor calls and ToPropertyKey coerces the key, so
@@ -139,10 +144,5 @@ describe.runIf(typeof Goccia !== "undefined")("Object.fromEntries under explicit
 
     expect(obj.k1.s).toBe("v1");
     expect(obj.k2.s).toBe("v2");
-  });
-
-  test("an entry that is not an object is named in the TypeError", () => {
-    expect(() => Object.fromEntries([1])).toThrow(new TypeError("Iterator value 1 is not an entry object"));
-    expect(() => Object.fromEntries(["ab"])).toThrow(new TypeError("Iterator value ab is not an entry object"));
   });
 });

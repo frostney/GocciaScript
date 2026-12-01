@@ -331,3 +331,9 @@ describe("Iterator.zipKeyed() — table data example", () => {
     ]);
   });
 });
+
+// GetIteratorFlattenable rejects every primitive property value, a string included
+test("a primitive property value is rejected with its own text, a string included", () => {
+  expect(() => Iterator.zipKeyed({ a: 5 })).toThrow(new TypeError("not an iterable or iterator object"));
+  expect(() => Iterator.zipKeyed({ a: "ab" })).toThrow(new TypeError("not an iterable or iterator object"));
+});
