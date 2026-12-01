@@ -1,5 +1,6 @@
 FPC-SAFESEH 2
-# Reviewed input identities for the supplied FPC 3.3.1+7 Win32 units.
+# Reviewed input identities for the supplied FPC 3.3.1 Win32 units of the
+# build the version line names (see the notes per build below).
 # Hashes cover whole objects, including registrations through pointer stores.
 # Only linked objects are required and hashed. A new unit must be audited.
 # handler = OS SEH entry; nonseh = reviewed ordinary function/callback.
@@ -43,7 +44,11 @@ FPC-SAFESEH 2
 # and the same handler symbols. In system.o only TGuid.Create changed (one more
 # register move), so the nine routines that write FS are as before, and the
 # audit holds.
-version 3.3.1+10
+#
+# 3.3.1+11 (patch 0147: the compiler passes its own node type sets by
+# reference): each object below hashes the same as in 3.3.1+10, so the
+# 3.3.1+10 audit holds.
+version 3.3.1+11
 target i386-win32
 
 object fcl-base/contnrs.o d428913b0f1e5df6305e272ea1f0761e4b1cc9920caa64d7bb259255c9e7482d

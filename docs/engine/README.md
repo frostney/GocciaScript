@@ -28,7 +28,7 @@ the Web Tooling Benchmark.
 ## Build
 
 The engine builds with FPC 3.3.1 from fpc-toolchain (native TLS threadvars), build 3.3.1+5 (release `3.3.1-b5`) or
-later; CI and `scripts/engine/build.sh` use 3.3.1+10 (release `3.3.1-b10`), selected by `fpc-toolchain env 3.3.1+10` or
+later; CI and `scripts/engine/build.sh` use 3.3.1+11 (release `3.3.1-b11`), selected by `fpc-toolchain env 3.3.1+11` or
 any command given in `GOCCIA_FPC_ENV`. Builds before 3.3.1+4 hang in the DFA pass on some units and drop the `@tpoff`
 relocation of a threadvar field at -O1; 3.3.1+4 drops the `%fs` prefix of a threadvar the peephole optimizer folds
 into an instruction at -O1 (patch 0123 in 3.3.1+5); 3.3.1+5 can fail an incremental compile after a used unit was
@@ -527,7 +527,7 @@ every collection. `scripts/engine/artifact-roundtrip-tests.py` and `scripts/engi
 holds the expected lines.
 
 `.github/workflows/engine.yml` runs part of this in CI on every pull request and on pushes to `main` and `feat/g2-**`,
-with FPC `3.3.1-b10`, as the rest of CI. On Linux x86-64 three jobs build what they run: GocciaTestRunner over
+with FPC `3.3.1-b11`, as the rest of CI. On Linux x86-64 three jobs build what they run: GocciaTestRunner over
 `tests/` with `--heap-snapshots` and again with the JIT (`--jobs=1 --timeout=0`, so each file's hot code can reach the
 compiled tiers), GocciaTest262Runner over the pinned test262 twice on two runners side by side (the JIT at its default threshold, and at `GOCCIA_JIT_HOT=1`, where every run compiles what it calls), and the limits test, both
 bytecode-file tests and a 1,000-case grammar fuzz campaign. `platform-build` builds GocciaTestRunner for
