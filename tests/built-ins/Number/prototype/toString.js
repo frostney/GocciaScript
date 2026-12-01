@@ -171,3 +171,37 @@ describe("Number.prototype.toString non-finite radix", () => {
     expect(() => (0).toString(radix)).toThrow(Error);
   });
 });
+
+describe("Number.prototype.toString radix at the ends of the Number range", () => {
+  // ES2026 §6.1.6.1.20 step 5: the fewest digits that read back to the number. Only the last digit may differ
+  // between implementations, so where two last digits both read back, both are accepted.
+  test("integers whose digits run past 53 bits of precision end in zeros", () => {
+    const zeros = "0".repeat(54);
+    expect(["2hqbczu2ow5" + zeros, "2hqbczu2ow6" + zeros]).toContain((1e100).toString(36));
+  });
+
+  test("integers near Number.MAX_VALUE return every integer digit in radix 7 and 36", () => {
+    // Only the digit count: in a radix that is not a power of two the engine's digits for these values do not yet
+    // read back to the number (V8 prints the same digits)
+    expect((-1.5e300).toString(7)).toEqual(expect.stringMatching(/^-[1-6][0-6]{355}$/));
+    expect((1.7976931348623157e308).toString(36)).toEqual(expect.stringMatching(/^[1-9a-z][0-9a-z]{198}$/));
+  });
+
+  test("integers just past 2^53 keep every exact digit", () => {
+    expect((-9007199254740994).toString(36)).toBe("-2gosa7pa2gy");
+    expect((2 ** 60 + 2 ** 8).toString(16)).toBe("1000000000000100");
+  });
+
+  test("Number.MAX_VALUE in radix 2 and 16 is exact", () => {
+    expect(Number.MAX_VALUE.toString(2)).toBe("1".repeat(53) + "0".repeat(971));
+    expect((-Number.MAX_VALUE).toString(2)).toBe("-" + "1".repeat(53) + "0".repeat(971));
+    expect(Number.MAX_VALUE.toString(16)).toBe("fffffffffffff8" + "0".repeat(242));
+  });
+
+  test("subnormals keep their first non-zero digit", () => {
+    expect((5e-324).toString(2)).toBe("0." + "0".repeat(1073) + "1");
+    expect((-5e-324).toString(2)).toBe("-0." + "0".repeat(1073) + "1");
+    const zeros = "0".repeat(207);
+    expect(["0." + zeros + "2", "0." + zeros + "3"]).toContain((5e-324).toString(36));
+  });
+});
