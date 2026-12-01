@@ -395,16 +395,17 @@ begin
 end;
 
 // The line with every comment, string literal and compiler directive blanked
-// to spaces, so its code keeps its columns (CodeOutsideComments drops them);
+// to AFill, so its code keeps its columns (CodeOutsideComments drops them);
 // AState carries a { } or (* *) comment from one line to the next
-function StripCodeLine(const ALine: string; var AState: TCommentState): string;
+function StripCodeLine(const ALine: string; var AState: TCommentState;
+  const AFill: Char = ' '): string;
 var
   I: Integer;
   InStr: Boolean;
 begin
   SetLength(Result, Length(ALine));
   for I := 1 to Length(ALine) do
-    Result[I] := ' ';
+    Result[I] := AFill;
 
   I := 1;
   InStr := False;
@@ -467,15 +468,20 @@ begin
   end;
 end;
 
-// Each line of ALines as StripCodeLine leaves it, comments carried across lines
-function StripCodeLines(const ALines: TStringList): TStringList;
+// Lines 0 to ALast of ALines (all of them by default) as StripCodeLine leaves
+// them, comments carried across lines
+function StripCodeLines(const ALines: TStringList;
+  const ALast: Integer = -1): TStringList;
 var
-  I: Integer;
+  I, Last: Integer;
   State: TCommentState;
 begin
   Result := TStringList.Create;
   State := csNone;
-  for I := 0 to ALines.Count - 1 do
+  Last := ALast;
+  if (Last < 0) or (Last >= ALines.Count) then
+    Last := ALines.Count - 1;
+  for I := 0 to Last do
     Result.Add(StripCodeLine(ALines[I], State));
 end;
 
@@ -608,13 +614,15 @@ begin
   Result := False;
   OldNames := TStringList.Create;
   NewNames := TStringList.Create;
-  // a routine starts in code, never in a comment that wraps onto a line
-  // starting with "function"
+  // a routine starts a line, in code: never in a comment that wraps onto a
+  // line starting with "function", nor after a comment or directive, whose
+  // parentheses the parameter list would be read from
   CodeLines := StripCodeLines(ALines);
   try
     for I := 0 to ALines.Count - 1 do
     begin
-      if IsFuncDeclStart(CodeLines[I]) and not IsExternalDeclaration(ALines, I) then
+      if IsFuncDeclStart(ALines[I]) and IsFuncDeclStart(CodeLines[I]) and
+         not IsExternalDeclaration(ALines, I) then
       begin
         FuncName := ExtractFuncName(CodeLines[I]);
         if (FuncName <> '') and not IsPascalCase(FuncName) then
@@ -779,52 +787,52 @@ var
   State: TCommentState;
 begin
   Result := False;
-  // a routine starts in code, never in a comment that wraps onto a line
-  // starting with "function"
+  // a routine starts a line, in code, as in FixFuncNames
   CodeLines := StripCodeLines(ALines);
   try
-  I := 0;
-  while I < ALines.Count do
-  begin
-    if IsFuncDeclStart(CodeLines[I]) and not IsExternalDeclaration(ALines, I) then
+    I := 0;
+    while I < ALines.Count do
     begin
-      DeclEnd := FindDeclEnd(ALines, I);
+      if IsFuncDeclStart(ALines[I]) and IsFuncDeclStart(CodeLines[I]) and
+         not IsExternalDeclaration(ALines, I) then
+      begin
+        DeclEnd := FindDeclEnd(ALines, I);
 
-      DeclText := ALines[I];
-      for J := I + 1 to DeclEnd do
-        DeclText := DeclText + ' ' + Trim(ALines[J]);
+        DeclText := ALines[I];
+        for J := I + 1 to DeclEnd do
+          DeclText := DeclText + ' ' + Trim(ALines[J]);
 
-      OldNames := TStringList.Create;
-      NewNames := TStringList.Create;
-      try
-        ParseParamNames(DeclText, OldNames, NewNames);
+        OldNames := TStringList.Create;
+        NewNames := TStringList.Create;
+        try
+          ParseParamNames(DeclText, OldNames, NewNames);
 
-        if OldNames.Count > 0 then
-        begin
-          Result := True;
-
-          BodyEnd := FindFuncEnd(ALines, DeclEnd);
-          if BodyEnd = -1 then
-            BodyEnd := DeclEnd;
-
-          for K := 0 to OldNames.Count - 1 do
+          if OldNames.Count > 0 then
           begin
-            State := csNone;
-            for J := I to BodyEnd do
-              ALines[J] := ReplaceWordInLine(ALines[J],
-                OldNames[K], NewNames[K], State);
-          end;
-        end;
-      finally
-        OldNames.Free;
-        NewNames.Free;
-      end;
+            Result := True;
 
-      I := DeclEnd + 1;
-    end
-    else
-      Inc(I);
-  end;
+            BodyEnd := FindFuncEnd(ALines, DeclEnd);
+            if BodyEnd = -1 then
+              BodyEnd := DeclEnd;
+
+            for K := 0 to OldNames.Count - 1 do
+            begin
+              State := csNone;
+              for J := I to BodyEnd do
+                ALines[J] := ReplaceWordInLine(ALines[J],
+                  OldNames[K], NewNames[K], State);
+            end;
+          end;
+        finally
+          OldNames.Free;
+          NewNames.Free;
+        end;
+
+        I := DeclEnd + 1;
+      end
+      else
+        Inc(I);
+    end;
   finally
     CodeLines.Free;
   end;
@@ -836,9 +844,8 @@ end;
 
 function FixStraySpaces(const ALines: TStringList): Boolean;
 var
-  I, J, SpaceStart: Integer;
-  Line: string;
-  InStr, InLineComment: Boolean;
+  I, J, RunEnd: Integer;
+  Line, Code: string;
   State: TCommentState;
 begin
   Result := False;
@@ -846,64 +853,27 @@ begin
   for I := 0 to ALines.Count - 1 do
   begin
     Line := ALines[I];
-    InStr := False;
-    InLineComment := False;
-    J := 1;
-    while J <= Length(Line) do
+    // #0 marks comment, string and directive text, so a ' ' left is code
+    Code := StripCodeLine(Line, State, #0);
+    // right to left, so a deletion leaves the columns still to visit in place
+    J := Length(Line);
+    while J >= 1 do
     begin
-      if InLineComment then
-        Break;
-      if InStr then
+      if Code[J] <> ' ' then
       begin
-        if Line[J] = '''' then
-          InStr := False;
-        Inc(J);
+        Dec(J);
         Continue;
       end;
-      if State = csBrace then
+      RunEnd := J;
+      while (J > 1) and (Code[J - 1] = ' ') do
+        Dec(J);
+      if (J > 1) and not (Line[J - 1] in [#9, '(', ',']) and
+         (RunEnd < Length(Line)) and (Line[RunEnd + 1] in [';', ')', ',']) then
       begin
-        if Line[J] = '}' then
-          State := csNone;
-        Inc(J);
-        Continue;
+        Delete(Line, J, RunEnd - J + 1);
+        Result := True;
       end;
-      if State = csParen then
-      begin
-        if (Line[J] = '*') and (J < Length(Line)) and (Line[J + 1] = ')') then
-        begin
-          State := csNone;
-          Inc(J, 2);
-          Continue;
-        end;
-        Inc(J);
-        Continue;
-      end;
-      if Line[J] = '''' then
-        InStr := True
-      else if Line[J] = '{' then
-        State := csBrace
-      else if (Line[J] = '(') and (J < Length(Line)) and (Line[J + 1] = '*') then
-      begin
-        State := csParen;
-        Inc(J, 2);
-        Continue;
-      end
-      else if (J + 1 <= Length(Line)) and (Line[J] = '/') and (Line[J + 1] = '/') then
-        InLineComment := True
-      else if (Line[J] = ' ') and (J > 1) and (Line[J - 1] <> ' ') and (not (Line[J - 1] in [#9, '(', ','])) then
-      begin
-        SpaceStart := J;
-        while (J + 1 <= Length(Line)) and (Line[J + 1] = ' ') do
-          Inc(J);
-        if (J + 1 <= Length(Line)) and (Line[J + 1] in [';', ')', ',']) then
-        begin
-          Delete(Line, SpaceStart, J - SpaceStart + 1);
-          Result := True;
-          J := SpaceStart;
-          Continue;
-        end;
-      end;
-      Inc(J);
+      Dec(J);
     end;
     ALines[I] := Line;
   end;
@@ -1040,10 +1010,11 @@ var
   CodeLines: TStringList;
 begin
   Result := False;
-  CodeLines := StripCodeLines(ALines);
+  CodeLines := StripCodeLines(ALines, ALine);
   try
     for StartLine := ALine downto 0 do
-      if IsFuncDeclStart(CodeLines[StartLine]) then
+      if IsFuncDeclStart(ALines[StartLine]) and
+         IsFuncDeclStart(CodeLines[StartLine]) then
       begin
         Result := FindRoutineDeclarationEnd(ALines, StartLine) = ALine;
         Exit;

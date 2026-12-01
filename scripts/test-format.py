@@ -210,6 +210,61 @@ implementation
 (* A comment whose second line
   procedure starts ({word}) *)
 
+const
+  starts = 1;
+
+end.
+"""
+
+# Code after a comment or directive on a routine's line is left alone: the
+# parentheses in front are not its parameter list.
+COMMENT_BEFORE_ROUTINE = """unit Sample;
+
+interface
+
+implementation
+
+{$IF defined(Total)} procedure Bar(count: Integer); begin Total := count; end; {$ENDIF}
+{ see Baz(value) } function Qux(count: Integer): Integer; begin Result := value + count; end;
+
+end.
+"""
+
+# Spaces before `;`, `)` and `,` go in code, and stay in comments and strings.
+STRAY_SPACES = """unit Sample;
+
+interface
+
+implementation
+
+procedure Run(const AValue: Integer);
+begin
+  WriteLn(AValue , 'a ; b' ) ;
+  { a ; b }
+  (* a ; b , c ) *)
+end;
+
+end.
+"""
+
+STRAY_SPACES_FORMATTED = STRAY_SPACES.replace(
+    "WriteLn(AValue , 'a ; b' ) ;", "WriteLn(AValue, 'a ; b');")
+
+# An inline directive moves up only onto a routine's declaration, never onto a
+# wrapped comment line that reads like one.
+INLINE_AFTER_COMMENT = """unit Sample;
+
+interface
+
+implementation
+
+procedure Run;
+{ a note whose second line
+  function looks; }
+{$IFDEF FPC}inline;{$ENDIF}
+begin
+end;
+
 end.
 """
 
@@ -227,6 +282,10 @@ begin
   // value in a line comment
   WriteLn(value, 'value');
   {$IFDEF FPC}value := value + 1;{$ENDIF}
+  {$IFDEF value}
+  (* end *)
+  WriteLn(value);
+  {$ENDIF}
 end;
 
 end.
@@ -235,7 +294,8 @@ end.
 PARAMETER_IN_COMMENTS_FORMATTED = PARAMETER_IN_COMMENTS.replace(
     "procedure Run(value: Integer);", "procedure Run(AValue: Integer);").replace(
     "WriteLn(value, 'value');", "WriteLn(AValue, 'value');").replace(
-    "{$IFDEF FPC}value := value + 1;", "{$IFDEF FPC}AValue := AValue + 1;")
+    "{$IFDEF FPC}value := value + 1;", "{$IFDEF FPC}AValue := AValue + 1;").replace(
+    "  WriteLn(value);\n", "  WriteLn(AValue);\n")
 
 with tempfile.TemporaryDirectory(prefix="goccia-format-check-") as directory:
     root = Path(directory)
@@ -275,5 +335,10 @@ with tempfile.TemporaryDirectory(prefix="goccia-format-check-") as directory:
 
     assert format_text(PARAMETER_IN_COMMENTS) == PARAMETER_IN_COMMENTS_FORMATTED, (
         format_text(PARAMETER_IN_COMMENTS))
+    assert format_text(COMMENT_BEFORE_ROUTINE) == COMMENT_BEFORE_ROUTINE, (
+        format_text(COMMENT_BEFORE_ROUTINE))
+    assert format_text(STRAY_SPACES) == STRAY_SPACES_FORMATTED, format_text(STRAY_SPACES)
+    assert format_text(INLINE_AFTER_COMMENT) == INLINE_AFTER_COMMENT, (
+        format_text(INLINE_AFTER_COMMENT))
 
 print("format.pas behaves as expected")
