@@ -14756,7 +14756,8 @@ await section("Runner: --hide-paths resolves per file: the command line, then th
       writeFileSync(inline, "test(\"s\", () => { expect(\"hi\").toMatchInlineSnapshot(); });\n");
       chmodSync(inline, 0o444);
       try {
-        const writeBack = spawn(TESTRUNNER, ["-P", inline, "--hide-paths", "--output=json"]);
+        // --update-snapshots writes it in CI too, where a new snapshot is otherwise not written
+        const writeBack = spawn(TESTRUNNER, ["-P", inline, "--hide-paths", "--update-snapshots", "--output=json"]);
         expectIn(writeBack, "\"failedTests\": [\"Snapshot finalization failed:",
           "a write-back failure under --hide-paths is the file's");
         expectIn(writeBack, "\\\"inline.test.js\\\"", "a write-back failure names the file hidden");
