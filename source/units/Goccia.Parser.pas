@@ -2675,14 +2675,14 @@ begin
   if not IsIdentifierBindingToken(AToken.TokenType) then
     RaiseReservedWordError(AToken, '''', ''' is a reserved word and cannot be an import binding',
       SSuggestImportReservedWordAs);
+  ValidateIdentifierBinding(AToken);
   ValidateImportBinding(AToken);
 end;
 
-// An ImportedBinding is a BindingIdentifier in module code, which is strict: beyond what every binding refuses, `yield`
-// is an early error there (ES2026 §13.1.1), as tsc reports it (TS1214).
+// An ImportedBinding is a BindingIdentifier in module code, which is strict: beyond what ValidateIdentifierBinding
+// refuses for every binding, `yield` is an early error there (ES2026 §13.1.1), as tsc reports it (TS1214).
 procedure TGocciaParser.ValidateImportBinding(const AToken: TGocciaToken);
 begin
-  ValidateIdentifierBinding(AToken);
   if FEarlyErrorsChecked then
     Exit;
   if (not EffectiveNonStrictModeEnabled) and (AToken.Lexeme = KEYWORD_YIELD) then

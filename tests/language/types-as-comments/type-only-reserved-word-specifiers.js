@@ -10,13 +10,12 @@ import { type as } from "./helpers/type-value-export.js";
 import { type as as Renamed } from "./helpers/type-value-export.js";
 import { type as as as } from "./helpers/type-value-export.js";
 import { type as as, type as as Erased } from "./helpers/type-value-export.js";
-import { type as as as2 } from "./helpers/type-value-export.js";
 import { type } from "./helpers/type-value-export.js";
 // type-default-export.js does export `default`: AlsoDefault binds nothing
 // because its specifier is erased
 import fallback, { type default as AlsoDefault } from "./helpers/type-default-export.js";
 // the re-export links only because its type-only specifiers are erased
-import { typeAsValue } from "./helpers/type-reserved-word-re-export.js";
+import { typeAsValue, x as typeAsString } from "./helpers/type-reserved-word-re-export.js";
 
 test("a reserved word after the type modifier is erased like any other name", () => {
   expect(typeof DefaultType).toBe("undefined");
@@ -29,7 +28,6 @@ test("a reserved word after the type modifier is erased like any other name", ()
 test("type as and type as as name are type-only, binding nothing", () => {
   expect(typeof Renamed).toBe("undefined");
   expect(typeof Erased).toBe("undefined");
-  expect(typeof as2).toBe("undefined");
 });
 
 test("type, alone or in type as as, imports the export named type", () => {
@@ -37,6 +35,7 @@ test("type, alone or in type as as, imports the export named type", () => {
   expect(as).toBe(7);
 });
 
-test("type-only re-exports of reserved words are erased, and type as name re-exports type", () => {
+test("type-only re-exports of reserved words are erased, and type as name or as a string re-exports type", () => {
   expect(typeAsValue).toBe(7);
+  expect(typeAsString).toBe(7);
 });

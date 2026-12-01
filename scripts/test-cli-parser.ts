@@ -1011,13 +1011,21 @@ console.log("A reserved word as an import binding...");
     ['import { x as yield } from "./x.js";\n', strict("yield"), 15],
     ['import yield from "./x.js";\n', strict("yield"), 8],
     ['import * as yield from "./x.js";\n', strict("yield"), 13],
+    ['import defer * as yield from "./x.js";\n', strict("yield"), 19],
+    ['import source yield from "./x.js";\n', strict("yield"), 15],
+    ['import d, * as yield from "./x.js";\n', strict("yield"), 16],
     ['import { type as if } from "./x.js";\n', 'Expected local name after "as"', 18],
+    ['import { type as "x" } from "./x.js";\n', 'Expected local name after "as"', 18],
   ] as const) {
     const { exitCode, json } = runLoaderJson(source, ["--source-type=module"]);
     if (exitCode !== 1 || json.error?.type !== "SyntaxError" || json.error?.message !== message ||
         json.error?.line !== 1 || json.error?.column !== column)
       throw new Error(`${JSON.stringify(source)} should be "${message}" at 1:${column}, got ${JSON.stringify(json.error)}`);
   }
+  const shorthand = await $`printf '%s\n' ${'import { default } from "./x.js";'} | ${RUNNER} --source-type=module - 2>&1`
+    .nothrow().quiet();
+  if (!shorthand.text().includes('Suggestion: Rename it with "as": import { name as localName } from "module"'))
+    throw new Error(`import { default } should suggest renaming it with "as", got ${shorthand.text()}`);
 }
 
 // -- A for-in head's var initializer (Annex B.3.5) leaves for(;;) loops gated ---
