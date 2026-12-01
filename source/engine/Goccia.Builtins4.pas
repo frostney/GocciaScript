@@ -219,20 +219,615 @@ begin
   Result := True;
 end;
 
-function NextDoubleUp(X: Double): Double;
-var B: QWord;
+{ ---------------- Number.prototype.toString(radix) ---------------- }
+
+const
+  RadixDigitChars: string = '0123456789abcdefghijklmnopqrstuvwxyz';
+  { 2^53: every integer below it is a Double, and so is every remainder of dividing one by a radix }
+  ExactIntegerLimit = 9007199254740992.0;
+  { the limbs of a natural number the shortest-digits conversion holds. Its largest value is a subnormal's scale,
+    2^1075, times the radix once more while Point settles and again while a digit is made, under 1086 bits; a value
+    past 2^52 is f x 2^(e+2) with e <= 971 and its scale 4 x radix^n below 2^1033. 40 limbs are 1280 bits. }
+  RadixNatLimbs = 40;
+  { digits ShortestRadixDigits makes: each digit multiplies the lower half-gap by the radix, and the last digit
+    comes once the half-gap reaches the remainder's scale, which starts at most 2^55 x radix above it; in radix 3
+    that is at most 37 digits }
+  RadixDigitsMax = 64;
+  { the longest text: -5e-324 in radix 2 is "-0.", 1073 zeros and "1"; PowerOfTwoRadixText starts in the middle }
+  RadixTextMax = 2200;
+
+type
+  { a natural number as 32-bit limbs, least significant first; Count limbs are in use, none for zero. Not
+    TBigInteger, which allocates its limbs on the heap at almost every operation: a conversion makes a few
+    operations per digit, and its numbers have a fixed bound (RadixNatLimbs), so these live on the stack. }
+  TRadixNat = record
+    Count: Integer;
+    Limbs: array[0..RadixNatLimbs - 1] of LongWord;
+  end;
+
+  { the text of a number, Chars[First] to Chars[First + Count - 1], with a free place before it for a sign }
+  TRadixText = record
+    First, Count: Integer;
+    Chars: array[0..RadixTextMax - 1] of Char;
+  end;
+
+procedure NatSet(out A: TRadixNat; V: QWord);
 begin
-  B := PQWord(@X)^ + 1;   { X > 0 and finite }
-  Result := PDouble(@B)^;
+  A.Count := 0;
+  while V <> 0 do
+  begin
+    A.Limbs[A.Count] := LongWord(V);
+    V := V shr 32;
+    Inc(A.Count);
+  end;
 end;
 
-{ 21.1.3.6 Number.prototype.toString(radix): for a radix other than 10, the digits of the shortest-enough
-  expansion (V8's DoubleToRadixCString: fraction digits up to the input's precision, rounded to even) }
+{ Copy := A, the limbs in use only }
+procedure NatCopy(const A: TRadixNat; out Copy: TRadixNat);
+var I: Integer;
+begin
+  Copy.Count := A.Count;
+  for I := 0 to A.Count - 1 do Copy.Limbs[I] := A.Limbs[I];
+end;
+
+procedure NatShiftLeft(var A: TRadixNat; Bits: Integer);
+var Words, Rest, I: Integer; Carry, Next: LongWord;
+begin
+  if A.Count = 0 then Exit;
+  Words := Bits shr 5;
+  Rest := Bits and 31;
+  if Rest <> 0 then
+  begin
+    Carry := 0;
+    for I := 0 to A.Count - 1 do
+    begin
+      Next := A.Limbs[I] shr (32 - Rest);
+      A.Limbs[I] := (A.Limbs[I] shl Rest) or Carry;
+      Carry := Next;
+    end;
+    if Carry <> 0 then
+    begin
+      A.Limbs[A.Count] := Carry;
+      Inc(A.Count);
+    end;
+  end;
+  if Words <> 0 then
+  begin
+    for I := A.Count - 1 downto 0 do A.Limbs[I + Words] := A.Limbs[I];
+    for I := 0 to Words - 1 do A.Limbs[I] := 0;
+    Inc(A.Count, Words);
+  end;
+end;
+
+procedure NatMultiplySmall(var A: TRadixNat; M: LongWord);
+var I: Integer; Product, Carry: QWord;
+begin
+  if M = 0 then
+  begin
+    A.Count := 0;
+    Exit;
+  end;
+  Carry := 0;
+  for I := 0 to A.Count - 1 do
+  begin
+    Product := QWord(A.Limbs[I]) * M + Carry;
+    A.Limbs[I] := LongWord(Product);
+    Carry := Product shr 32;
+  end;
+  if Carry <> 0 then
+  begin
+    A.Limbs[A.Count] := LongWord(Carry);
+    Inc(A.Count);
+  end;
+end;
+
+{ A x Radix^Exponent, in steps of the largest power of the radix that fits a limb }
+procedure NatMultiplyPower(var A: TRadixNat; Radix: LongWord; Exponent: Integer);
+var Step: LongWord; StepExponent, I: Integer;
+begin
+  Step := Radix;
+  StepExponent := 1;
+  while QWord(Step) * Radix <= High(LongWord) do
+  begin
+    Step := Step * Radix;
+    Inc(StepExponent);
+  end;
+  while Exponent >= StepExponent do
+  begin
+    NatMultiplySmall(A, Step);
+    Dec(Exponent, StepExponent);
+  end;
+  for I := 1 to Exponent do NatMultiplySmall(A, Radix);
+end;
+
+function NatCompare(const A, B: TRadixNat): Integer;
+var I: Integer;
+begin
+  if A.Count <> B.Count then
+  begin
+    if A.Count < B.Count then Exit(-1);
+    Exit(1);
+  end;
+  for I := A.Count - 1 downto 0 do
+    if A.Limbs[I] <> B.Limbs[I] then
+    begin
+      if A.Limbs[I] < B.Limbs[I] then Exit(-1);
+      Exit(1);
+    end;
+  Result := 0;
+end;
+
+{ Sum := A + B; Sum is neither A nor B }
+procedure NatAdd(const A, B: TRadixNat; out Sum: TRadixNat);
+var I, Longest: Integer; Acc: QWord;
+begin
+  if A.Count > B.Count then Longest := A.Count else Longest := B.Count;
+  Acc := 0;
+  for I := 0 to Longest - 1 do
+  begin
+    if I < A.Count then Acc := Acc + A.Limbs[I];
+    if I < B.Count then Acc := Acc + B.Limbs[I];
+    Sum.Limbs[I] := LongWord(Acc);
+    Acc := Acc shr 32;
+  end;
+  Sum.Count := Longest;
+  if Acc <> 0 then
+  begin
+    Sum.Limbs[Longest] := LongWord(Acc);
+    Inc(Sum.Count);
+  end;
+end;
+
+{ A := A - B, for A >= B }
+procedure NatSubtract(var A: TRadixNat; const B: TRadixNat);
+var I: Integer; Acc: Int64; Borrow: Integer;
+begin
+  Borrow := 0;
+  for I := 0 to A.Count - 1 do
+  begin
+    Acc := Int64(A.Limbs[I]) - Borrow;
+    if I < B.Count then Acc := Acc - B.Limbs[I];
+    if Acc < 0 then
+    begin
+      Acc := Acc + (Int64(1) shl 32);
+      Borrow := 1;
+    end
+    else Borrow := 0;
+    A.Limbs[I] := LongWord(Acc);
+  end;
+  while (A.Count > 0) and (A.Limbs[A.Count - 1] = 0) do Dec(A.Count);
+end;
+
+{ A + B reaches C: A + B >= C when Inclusive, else A + B > C }
+function NatSumReaches(const A, B, C: TRadixNat; Inclusive: Boolean): Boolean;
+var Sum: TRadixNat; Order: Integer;
+begin
+  NatAdd(A, B, Sum);
+  Order := NatCompare(Sum, C);
+  Result := (Order > 0) or (Inclusive and (Order = 0));
+end;
+
+{ the limb at Index, 0 past either end }
+function NatLimb(const A: TRadixNat; Index: Integer): Double; inline;
+begin
+  if (Index < 0) or (Index >= A.Count) then Result := 0 else Result := A.Limbs[Index];
+end;
+
+{ the quotient A div S, which is below 36, leaving A mod S in A. The first guess divides the leading three limbs of
+  A by the leading two of S, aligned on S's top limb: dropping the rest moves each by under one part in 2^32 of
+  itself, so the guess is off by at most one either way, and the subtraction settles it. }
+function NatDivideDigit(var A: TRadixNat; const S: TRadixNat): Integer;
+const LimbScale = 4294967296.0;
+var Top: Integer; Lead, Divisor: Double; Product: TRadixNat;
+begin
+  if NatCompare(A, S) < 0 then Exit(0);
+  Top := S.Count - 1;
+  Lead := (NatLimb(A, Top + 1) * LimbScale + NatLimb(A, Top)) * LimbScale + NatLimb(A, Top - 1);
+  Divisor := NatLimb(S, Top) * LimbScale + NatLimb(S, Top - 1);
+  Result := Trunc(Lead / Divisor);
+  NatCopy(S, Product);
+  NatMultiplySmall(Product, LongWord(Result));
+  while NatCompare(Product, A) > 0 do
+  begin
+    Dec(Result);
+    NatSubtract(Product, S);
+  end;
+  NatSubtract(A, Product);
+  while NatCompare(A, S) >= 0 do
+  begin
+    Inc(Result);
+    NatSubtract(A, S);
+  end;
+end;
+
+{ ES2026 §6.1.6.1.20 Number::toString(x, radix) step 5, with Note 2's choice among the possible last digits: the
+  fewest digits s whose value s x radix^(n - k) rounds to X (to nearest, ties to even, as the conversion to a Number
+  does), the closest such value to X, and an even s when two are equally close. X is finite and above zero. Digits
+  receives the k digits of s and Point is n.
+  This is Steele and White's free-format algorithm with exact arithmetic, as Burger and Dybvig give it ("Printing
+  Floating-Point Numbers Quickly and Accurately", PLDI 1996): R / S is what is left to print, MMinus / S and
+  MPlus / S the distances from X down and up to the ends of the interval of values that round to X, each scaled
+  by radix^(Point - digits made). }
+procedure ShortestRadixDigits(X: Double; Radix: Integer; out Digits: array of Char; out Count, Point: Integer);
+var Bits, Mantissa: QWord; BiasedExponent, Exponent, Digit, Order: Integer;
+  Inclusive, UnequalGaps, LowEnough, HighEnough, SumOdd: Boolean;
+  R, S, MPlus, MMinus, Lifted: TRadixNat;
+begin
+  Bits := PQWord(@X)^;
+  BiasedExponent := Integer((Bits shr 52) and $7FF);
+  Mantissa := Bits and ((QWord(1) shl 52) - 1);
+  if BiasedExponent = 0 then Exponent := -1074
+  else
+  begin
+    Mantissa := Mantissa or (QWord(1) shl 52);
+    Exponent := BiasedExponent - 1075;
+  end;
+  { X = Mantissa x 2^Exponent. A value exactly halfway to a neighbour rounds to X when Mantissa is even. }
+  Inclusive := not Odd(Mantissa);
+  { the gap below a power of two is half the gap above it, except below the smallest normal, where both are 2^-1074 }
+  UnequalGaps := (Mantissa = QWord(1) shl 52) and (BiasedExponent > 1);
+  if Exponent >= 0 then
+  begin
+    NatSet(R, Mantissa);
+    NatShiftLeft(R, Exponent + 1 + Ord(UnequalGaps));
+    NatSet(S, QWord(2) shl Ord(UnequalGaps));
+    NatSet(MMinus, 1);
+    NatShiftLeft(MMinus, Exponent);
+    NatSet(MPlus, 1);
+    NatShiftLeft(MPlus, Exponent + Ord(UnequalGaps));
+  end
+  else
+  begin
+    NatSet(R, Mantissa shl (1 + Ord(UnequalGaps)));
+    NatSet(S, 1);
+    NatShiftLeft(S, 1 - Exponent + Ord(UnequalGaps));
+    NatSet(MMinus, 1);
+    NatSet(MPlus, 1 + Ord(UnequalGaps));
+  end;
+  { Point starts as the n with radix^(n - 1) <= X < radix^n, so the first digit is not 0: estimated from the
+    logarithm, then settled exactly. (Burger and Dybvig place it by the interval's top instead, which avoids a carry
+    but, when the top reaches a power of the radix above X, leaves out the closer one-digit values below it; only a
+    subnormal with a mantissa of a few bits has so wide an interval.) }
+  Point := Ceil(Ln(X) / Ln(Radix) - 1e-9);
+  if Point >= 0 then NatMultiplyPower(S, Radix, Point)
+  else
+  begin
+    NatMultiplyPower(R, Radix, -Point);
+    NatMultiplyPower(MPlus, Radix, -Point);
+    NatMultiplyPower(MMinus, Radix, -Point);
+  end;
+  while NatCompare(R, S) >= 0 do
+  begin
+    NatMultiplySmall(S, Radix);
+    Inc(Point);
+  end;
+  while True do
+  begin
+    NatCopy(R, Lifted);
+    NatMultiplySmall(Lifted, Radix);
+    if NatCompare(Lifted, S) >= 0 then Break;
+    NatMultiplySmall(R, Radix);
+    NatMultiplySmall(MPlus, Radix);
+    NatMultiplySmall(MMinus, Radix);
+    Dec(Point);
+  end;
+  Count := 0;
+  SumOdd := False;
+  repeat
+    NatMultiplySmall(R, Radix);
+    NatMultiplySmall(MPlus, Radix);
+    NatMultiplySmall(MMinus, Radix);
+    Digit := NatDivideDigit(R, S);
+    { LowEnough: the digits so far, ending in Digit, are a value within the interval; HighEnough: ending in
+      Digit + 1, they are }
+    Order := NatCompare(R, MMinus);
+    LowEnough := (Order < 0) or (Inclusive and (Order = 0));
+    HighEnough := NatSumReaches(R, MPlus, S, Inclusive);
+    if LowEnough and HighEnough then
+    begin
+      { both read back to X: the closer, or on a tie the even s. In an odd radix s is even when its digit sum is;
+        in an even radix, when its last digit is. }
+      NatCopy(R, Lifted);
+      NatShiftLeft(Lifted, 1);
+      Order := NatCompare(Lifted, S);
+      if (Order > 0) or ((Order = 0) and (Odd(Digit) <> (Odd(Radix) and SumOdd))) then Inc(Digit);
+    end
+    else if HighEnough then Inc(Digit);
+    { Digit + 1 reaches the radix only as the first digit, and the value is then radix^Point: at a later digit the
+      previous one, rounded up, would have been within the interval and ended the digits }
+    if Digit = Radix then
+    begin
+      Digit := 1;
+      Inc(Point);
+    end;
+    Digits[Count] := RadixDigitChars[Digit + 1];
+    Inc(Count);
+    { only an even radix has ties on the numbers that come here (2^53 and up, and below 2^-68: in an odd radix a tie
+      needs X to be an odd multiple of 1/2); the digit sum is kept so the routine is the whole rule for any X }
+    if Odd(Digit) then SumOdd := not SumOdd;
+  until LowEnough or HighEnough;
+end;
+
+{ the text of |X| in a radix that is not a power of two, for X that is not an integer below 2^53 }
+procedure ShortestRadixText(X: Double; Radix: Integer; var Text: TRadixText);
+var Digits: array[0..RadixDigitsMax - 1] of Char; Count, Point, I, At: Integer;
+begin
+  ShortestRadixDigits(X, Radix, Digits, Count, Point);
+  { ES2026 §6.1.6.1.20 step 6: radix 10 alone uses an exponent }
+  Text.First := 1;
+  At := 0;
+  if Point >= Count then
+  begin
+    for I := 0 to Count - 1 do Text.Chars[1 + I] := Digits[I];
+    for I := Count to Point - 1 do Text.Chars[1 + I] := '0';
+    At := Point;
+  end
+  else if Point > 0 then
+  begin
+    for I := 0 to Point - 1 do Text.Chars[1 + I] := Digits[I];
+    Text.Chars[1 + Point] := '.';
+    for I := Point to Count - 1 do Text.Chars[2 + I] := Digits[I];
+    At := Count + 1;
+  end
+  else
+  begin
+    Text.Chars[1] := '0';
+    Text.Chars[2] := '.';
+    for I := 1 to -Point do Text.Chars[2 + I] := '0';
+    At := 2 - Point;
+    for I := 0 to Count - 1 do Text.Chars[1 + At + I] := Digits[I];
+    Inc(At, Count);
+  end;
+  Text.Count := At;
+end;
+
+{ the digits of an integer below 2^53, which are exact and so the fewest, ending before Text.Chars[EndPlace] }
+procedure IntegerRadixText(N: QWord; Radix, EndPlace: Integer; var Text: TRadixText);
+begin
+  Text.First := EndPlace;
+  repeat
+    Dec(Text.First);
+    Text.Chars[Text.First] := RadixDigitChars[N mod QWord(Radix) + 1];
+    N := N div QWord(Radix);
+  until N = 0;
+  Text.Count := EndPlace - Text.First;
+end;
+
+type
+  { an unsigned 128-bit number, for TryFractionRadixText }
+  TRadixWide = record
+    Lo, Hi: QWord;
+  end;
+
+procedure WideMultiplySmall(var A: TRadixWide; M: QWord); inline;
+var Low, Middle: QWord;
+begin
+  Low := (A.Lo and $FFFFFFFF) * M;
+  Middle := (A.Lo shr 32) * M + (Low shr 32);
+  A.Lo := (Middle shl 32) or (Low and $FFFFFFFF);
+  A.Hi := A.Hi * M + (Middle shr 32);
+end;
+
+function WideCompare(const A, B: TRadixWide): Integer; inline;
+begin
+  if A.Hi <> B.Hi then
+  begin
+    if A.Hi < B.Hi then Exit(-1);
+    Exit(1);
+  end;
+  if A.Lo <> B.Lo then
+  begin
+    if A.Lo < B.Lo then Exit(-1);
+    Exit(1);
+  end;
+  Result := 0;
+end;
+
+function WideAdd(const A, B: TRadixWide): TRadixWide; inline;
+begin
+  Result.Lo := A.Lo + B.Lo;
+  Result.Hi := A.Hi + B.Hi + Ord(Result.Lo < A.Lo);
+end;
+
+function WidePower(Bit: Integer): TRadixWide; inline;
+begin
+  Result.Lo := 0;
+  Result.Hi := 0;
+  if Bit >= 64 then Result.Hi := QWord(1) shl (Bit - 64) else Result.Lo := QWord(1) shl Bit;
+end;
+
+{ Text.Chars[Last + 1] := Digit, the digit TryFractionRadixText decided on. Only the first digit can carry (Digit is
+  the radix): X then rounds to radix^-Z, where Z counts the zeros written after the point, so the 1 replaces the
+  last of them. With an integer part it cannot carry, since the next integer lies a whole gap from X, and below 1 it
+  cannot reach 1, which is a Double of its own. }
+procedure PutFractionDigit(var Text: TRadixText; var Last: Integer; var SumOdd: Boolean;
+  Digit, Radix: Integer); inline;
+begin
+  if Digit = Radix then
+  begin
+    Dec(Last);
+    Digit := 1;
+  end;
+  Inc(Last);
+  Text.Chars[Last] := RadixDigitChars[Digit + 1];
+  if Odd(Digit) then SumOdd := not SumOdd;
+end;
+
+{ the shortest digits of X below 2^53 with a fraction and an exponent of at least -120 (X at least 2^-68, which
+  takes in all of Math.random's values in practice). Below 2^53 the integer digits are X's own: a value with fewer
+  digits is a multiple of the radix, at least X's gap from X, and the values that round to X lie within half the
+  gap. So this is ShortestRadixDigits on the fraction, after the integer part: the fraction is exactly an integer
+  over 2^-Exponent, so the scale S is a power of two and a digit is a shift. S times the radix stays below 2^64 while
+  S is at most 2^58 (an exponent of -57 and above, -56 below a power of two), and below 2^128 for the rest.
+  ShortestRadixDigits and the two loops here are one algorithm: a change to the end test, the tie rule or the carry
+  in one of them goes in all three. }
+function TryFractionRadixText(X: Double; Radix: Integer; var Text: TRadixText): Boolean;
+const
+  FractionExponentMin = -120;
+  { S = 2^58 times the radix 36 is below 2^64 }
+  NarrowShiftMax = 58;
+  { the integer digits end before this place (an integer below 2^53 has at most 34 digits, in radix 3); the point,
+    at most 43 zeros after it (2^-68 in radix 3) and RadixDigitsMax digits follow }
+  PointPlace = 64;
+var Bits, Mantissa, Whole, Fraction, NR, NS, NPlus, NMinus: QWord; R, S, MPlus, MMinus, Half: TRadixWide;
+  Exponent, Shift, Digit, Order, Last: Integer;
+  Inclusive, UnequalGaps, BelowOne, LowEnough, HighEnough, SumOdd: Boolean;
+begin
+  Bits := PQWord(@X)^;
+  Exponent := Integer((Bits shr 52) and $7FF) - 1075;
+  if Exponent < FractionExponentMin then Exit(False);
+  Mantissa := (Bits and ((QWord(1) shl 52) - 1)) or (QWord(1) shl 52);
+  { X has a fraction, so Exponent < 0 }
+  if Exponent > -64 then
+  begin
+    Whole := Mantissa shr -Exponent;
+    Fraction := Mantissa and ((QWord(1) shl -Exponent) - 1);
+  end
+  else
+  begin
+    Whole := 0;
+    Fraction := Mantissa;
+  end;
+  Inclusive := not Odd(Mantissa);
+  UnequalGaps := Mantissa = QWord(1) shl 52;
+  { R / S is the fraction, MMinus / S and MPlus / S the half-gaps below and above X }
+  Shift := 1 - Exponent + Ord(UnequalGaps);
+  BelowOne := Whole = 0;
+  { in an odd radix, an integer's digit sum is as odd as the integer }
+  SumOdd := Odd(Whole);
+  { the integer digits, then the point }
+  IntegerRadixText(Whole, Radix, PointPlace, Text);
+  Last := PointPlace;
+  Text.Chars[Last] := '.';
+  if Shift <= NarrowShiftMax then
+  begin
+    NS := QWord(1) shl Shift;
+    NR := Fraction shl (1 + Ord(UnequalGaps));
+    NMinus := 1;
+    { below 1, the zeros after the point, so the first digit is not 0 (as ShortestRadixDigits places Point). With an
+      integer part every digit counts, zeros too, so each is tested as the last. }
+    if BelowOne then
+      while NR * QWord(Radix) < NS do
+      begin
+        NR := NR * QWord(Radix);
+        NMinus := NMinus * QWord(Radix);
+        Inc(Last);
+        Text.Chars[Last] := '0';
+      end;
+    NPlus := NMinus shl Ord(UnequalGaps);
+    repeat
+      NR := NR * QWord(Radix);
+      NMinus := NMinus * QWord(Radix);
+      if UnequalGaps then NPlus := NPlus * QWord(Radix) else NPlus := NMinus;
+      Digit := Integer(NR shr Shift);
+      NR := NR and (NS - 1);
+      LowEnough := (NR < NMinus) or (Inclusive and (NR = NMinus));
+      HighEnough := (NR + NPlus > NS) or (Inclusive and (NR + NPlus = NS));
+      if LowEnough and HighEnough then
+      begin
+        if (2 * NR > NS) or ((2 * NR = NS) and (Odd(Digit) <> (Odd(Radix) and SumOdd))) then Inc(Digit);
+      end
+      else if HighEnough then Inc(Digit);
+      PutFractionDigit(Text, Last, SumOdd, Digit, Radix);
+    until LowEnough or HighEnough;
+  end
+  else
+  begin
+    S := WidePower(Shift);
+    Half := WidePower(Shift - 1);
+    R.Lo := Fraction;
+    R.Hi := 0;
+    WideMultiplySmall(R, QWord(2) shl Ord(UnequalGaps));
+    MMinus := WidePower(0);
+    if BelowOne then
+      while True do
+      begin
+        MPlus := R;
+        WideMultiplySmall(MPlus, Radix);
+        if WideCompare(MPlus, S) >= 0 then Break;
+        R := MPlus;
+        WideMultiplySmall(MMinus, Radix);
+        Inc(Last);
+        Text.Chars[Last] := '0';
+      end;
+    MPlus := MMinus;
+    if UnequalGaps then MPlus := WideAdd(MMinus, MMinus);
+    repeat
+      WideMultiplySmall(R, Radix);
+      WideMultiplySmall(MMinus, Radix);
+      if UnequalGaps then WideMultiplySmall(MPlus, Radix) else MPlus := MMinus;
+      if Shift >= 64 then
+      begin
+        Digit := Integer(R.Hi shr (Shift - 64));
+        R.Hi := R.Hi and ((QWord(1) shl (Shift - 64)) - 1);
+      end
+      else
+      begin
+        Digit := Integer((R.Hi shl (64 - Shift)) or (R.Lo shr Shift));
+        R.Hi := 0;
+        R.Lo := R.Lo and ((QWord(1) shl Shift) - 1);
+      end;
+      Order := WideCompare(R, MMinus);
+      LowEnough := (Order < 0) or (Inclusive and (Order = 0));
+      Order := WideCompare(WideAdd(R, MPlus), S);
+      HighEnough := (Order > 0) or (Inclusive and (Order = 0));
+      if LowEnough and HighEnough then
+      begin
+        Order := WideCompare(R, Half);
+        if (Order > 0) or ((Order = 0) and (Odd(Digit) <> (Odd(Radix) and SumOdd))) then Inc(Digit);
+      end
+      else if HighEnough then Inc(Digit);
+      PutFractionDigit(Text, Last, SumOdd, Digit, Radix);
+    until LowEnough or HighEnough;
+  end;
+  Text.Count := Last + 1 - Text.First;
+  Result := True;
+end;
+
+{ the text of |X| in a radix that is a power of two. Multiplying and dividing by such a radix is exact in Double
+  arithmetic, so this writes X's whole expansion, which ends at X's lowest set bit. That expansion is the only
+  shortest one: a value with fewer digits is a multiple of twice that bit, at least that bit away from X, and the
+  values that round to X lie within half of X's gap, which is no larger. (V8's DoubleToRadixCString, which this
+  followed, also stops once the fraction left is below half the gap and rounds up past half; in such a radix
+  neither can happen before the fraction is 0.) The integer digits run back from the middle of Text, the
+  fraction's forward from it. }
+procedure PowerOfTwoRadixText(D: Double; Radix: Integer; var Text: TRadixText);
+var IntPart, Frac_, Rem: Double; Digit, IC, FC: Integer;
+begin
+  IC := RadixTextMax div 2;
+  FC := IC;
+  IntPart := Int(D);
+  Frac_ := D - IntPart;
+  if Frac_ > 0 then
+  begin
+    Text.Chars[FC] := '.'; Inc(FC);
+    repeat
+      Frac_ := Frac_ * Radix;
+      Digit := Trunc(Frac_);
+      Text.Chars[FC] := RadixDigitChars[Digit + 1]; Inc(FC);
+      Frac_ := Frac_ - Digit;
+    until Frac_ = 0;
+  end;
+  { the integer digits; those below the double's precision are zeros }
+  while IntPart / Radix >= ExactIntegerLimit do
+  begin
+    IntPart := IntPart / Radix;
+    Dec(IC); Text.Chars[IC] := '0';
+  end;
+  repeat
+    Rem := IntPart - Int(IntPart / Radix) * Radix;
+    if Rem < 0 then Rem := Rem + Radix;
+    if Rem >= Radix then Rem := Rem - Radix;
+    Dec(IC); Text.Chars[IC] := RadixDigitChars[Trunc(Rem) + 1];
+    IntPart := (IntPart - Rem) / Radix;
+  until IntPart <= 0;
+  Text.First := IC;
+  Text.Count := FC - IC;
+end;
+
+{ 21.1.3.6 Number.prototype.toString(radix); radix 10 is NumberToStr, any other Number::toString(x, radix) }
 function NumProto_ToString4(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
-const Chars: string = '0123456789abcdefghijklmnopqrstuvwxyz';
-  BufSize = 2200;
-var D, RD, IntPart, Frac_, Delta, Rem: Double; Radix, Digit, IC, FC: Integer; Neg: Boolean;
-  Buf: array[0..BufSize - 1] of Char; C: Char; S: string;
+var D, RD, Magnitude: Double; Radix: Integer; Text: TRadixText; P: PStr;
 begin
   if not ThisNumber(Args, D) then Exit(False);
   if Arg(Args, Argc, 1) = VUndefined then RD := 10
@@ -245,59 +840,23 @@ begin
   if (RD < 2) or (RD > 36) then Exit(ThrowError('RangeError', 'toString() radix must be between 2 and 36'));
   Radix := Trunc(RD);
   if (Radix = 10) or IsNaN(D) or IsInfinite(D) or (D = 0) then begin Res := NumberToStr(D); Exit(True); end;
-  Neg := D < 0;
-  if Neg then D := -D;
-  IC := BufSize div 2;
-  FC := IC;
-  IntPart := Int(D);
-  Frac_ := D - IntPart;
-  Delta := 0.5 * (NextDoubleUp(D) - D);
-  if Delta < 4.9406564584124654e-324 then Delta := 4.9406564584124654e-324;
-  if Frac_ >= Delta then
+  Magnitude := Abs(D);
+  { Trunc, not Frac: below 2^53 it is exact, and FPC's Frac and Int reload the x87 control word on every call }
+  if (Magnitude < ExactIntegerLimit) and (Trunc(Magnitude) = Magnitude) then
+    IntegerRadixText(QWord(Trunc(Magnitude)), Radix, RadixTextMax, Text)
+  else if (Radix and (Radix - 1)) = 0 then PowerOfTwoRadixText(Magnitude, Radix, Text)
+  else if (Magnitude >= ExactIntegerLimit) or not TryFractionRadixText(Magnitude, Radix, Text) then
+    ShortestRadixText(Magnitude, Radix, Text);
+  { every path leaves a place before its text for the sign }
+  if D < 0 then
   begin
-    Buf[FC] := '.'; Inc(FC);
-    repeat
-      Frac_ := Frac_ * Radix;
-      Delta := Delta * Radix;
-      Digit := Trunc(Frac_);
-      Buf[FC] := Chars[Digit + 1]; Inc(FC);
-      Frac_ := Frac_ - Digit;
-      if (Frac_ > 0.5) or ((Frac_ = 0.5) and ((Digit and 1) <> 0)) then
-        if Frac_ + Delta > 1 then
-        begin
-          { round up, carrying through the digits already written }
-          while True do
-          begin
-            Dec(FC);
-            if FC = BufSize div 2 then begin IntPart := IntPart + 1; Break; end;
-            C := Buf[FC];
-            if C > '9' then Digit := Ord(C) - Ord('a') + 10 else Digit := Ord(C) - Ord('0');
-            if Digit + 1 < Radix then
-            begin
-              Buf[FC] := Chars[Digit + 2]; Inc(FC);
-              Break;
-            end;
-          end;
-          Break;
-        end;
-    until Frac_ < Delta;
+    Dec(Text.First);
+    Text.Chars[Text.First] := '-';
+    Inc(Text.Count);
   end;
-  { the integer digits; those below the double's precision are zeros }
-  while IntPart / Radix >= 9007199254740992.0 do
-  begin
-    IntPart := IntPart / Radix;
-    Dec(IC); Buf[IC] := '0';
-  end;
-  repeat
-    Rem := IntPart - Int(IntPart / Radix) * Radix;
-    if Rem < 0 then Rem := Rem + Radix;
-    if Rem >= Radix then Rem := Rem - Radix;
-    Dec(IC); Buf[IC] := Chars[Trunc(Rem) + 1];
-    IntPart := (IntPart - Rem) / Radix;
-  until IntPart <= 0;
-  SetString(S, PChar(@Buf[IC]), FC - IC);
-  if Neg then S := '-' + S;
-  Res := StrFromUnicode(UnicodeString(S));
+  P := NewString(Text.Count);
+  Move(Text.Chars[Text.First], StrChars(P)[0], Text.Count * SizeOf(WideChar));
+  Res := MkPtr(P);
   Result := True;
 end;
 
