@@ -187,7 +187,7 @@ begin
     if Assigned(Transformed.SourceMap) then
       Transformed.SourceMap.SetSourceContent(0, Text);
     WriteSourceMapIfAvailable(Transformed.SourceMap, AOutput.MapOutputPath,
-      AOutput.OutputPath, SourceName, EngineOptions.ShownPath(AOutput.MapOutputPath));
+      AOutput.OutputPath, SourceName, ShownPathFor(AOutput.InputFile, AOutput.MapOutputPath));
   finally
     Transformed.SourceMap.Free;
     Transformed.OriginMap.Free;
@@ -209,7 +209,7 @@ var
   SnapshotErr: UnicodeString;
 begin
   if not AQuiet then
-    WriteLn('Compiling: ', EngineOptions.ShownPath(AOutput.InputFile));
+    WriteLn('Compiling: ', ShownPathFor(AOutput.InputFile, AOutput.InputFile));
   StartTime := GetNanoseconds;
   { CLI flag > per-file config > root config > default }
   FileConfigPath := DiscoverFileConfigPath(AOutput.InputFile);
@@ -246,7 +246,8 @@ begin
   except
     on E: EFCreateError do
     begin
-      E.Message := MessageNamingFileAs(E.Message, AOutput.OutputPath, EngineOptions.ShownPath(AOutput.OutputPath));
+      E.Message := MessageNamingFileAs(E.Message, AOutput.OutputPath,
+        ShownPathFor(AOutput.InputFile, AOutput.OutputPath));
       raise;
     end;
   end;
@@ -260,7 +261,7 @@ begin
   EndTime := GetNanoseconds;
   if not AQuiet then
     WriteLn(SysUtils.Format('  Compiled to %s (%s)',
-      [EngineOptions.ShownPath(AOutput.OutputPath), FormatDuration(EndTime - StartTime)]));
+      [ShownPathFor(AOutput.InputFile, AOutput.OutputPath), FormatDuration(EndTime - StartTime)]));
 end;
 
 function TBundlerApp.ResolveOutputPath(const AInputFile,
@@ -332,7 +333,7 @@ begin
   for I := 0 to AFiles.Count - 1 do
   begin
     if LowerCase(ExtractFileExt(AFiles[I])) = EXT_GBC then
-      raise Exception.CreateFmt('Cannot compile bytecode file: %s', [EngineOptions.ShownPath(AFiles[I])]);
+      raise Exception.CreateFmt('Cannot compile bytecode file: %s', [ShownPathFor(AFiles[I], AFiles[I])]);
     Index := Length(FPlan);
     SetLength(FPlan, Index + 1);
     FPlan[Index].InputFile := AFiles[I];
@@ -388,9 +389,11 @@ begin
     {$IFEND}
     for I := 0 to High(FPlan) do
     begin
-      { the files as the run's output names them (--hide-paths) }
-      ReserveDestination(FPlan[I].OutputPath, EngineOptions.ShownPath(FPlan[I].InputFile) + ' (bytecode)');
-      ReserveDestination(FPlan[I].MapOutputPath, EngineOptions.ShownPath(FPlan[I].InputFile) + ' (source map)');
+      { each input as its own output names it (--hide-paths); the destination two inputs share, which belongs to
+        neither, as the run's lines name it }
+      ReserveDestination(FPlan[I].OutputPath, ShownPathFor(FPlan[I].InputFile, FPlan[I].InputFile) + ' (bytecode)');
+      ReserveDestination(FPlan[I].MapOutputPath,
+        ShownPathFor(FPlan[I].InputFile, FPlan[I].InputFile) + ' (source map)');
     end;
     // A planned file cannot also be a directory needed by another output.
     // Check after collecting all destinations so input order does not matter.
@@ -466,7 +469,7 @@ begin
       begin
         if Parallel then
         begin
-          WriteLn('Error in ', EngineOptions.ShownPath(FPlan[I].InputFile), ': ', Workers[I].FErrorDetail);
+          WriteLn('Error in ', ShownPathFor(FPlan[I].InputFile, FPlan[I].InputFile), ': ', Workers[I].FErrorDetail);
           ExitCode := 1;
         end
         else if ErrorClass = nil then
