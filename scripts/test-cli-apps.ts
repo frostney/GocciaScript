@@ -14748,6 +14748,23 @@ await section("Runner: --hide-paths resolves per file: the command line, then th
     // An input that is not there belongs to no file: it follows the root config's false.
     const missing = spawn(RUNNER, ["--config=goccia.json", join(proj, "sub", "missing.mjs")]);
     expectIn(missing, `Path not found: ${join(proj, "sub", "missing.mjs")}`, "a missing input follows the root config");
+
+    // An inline snapshot that cannot be written back fails the file its message names, under --hide-paths too
+    // (#2497): the message names the file hidden, and the failure is still that file's.
+    if (process.platform !== "win32" && process.getuid?.() !== 0) {
+      const inline = join(proj, "inline.test.js");
+      writeFileSync(inline, "test(\"s\", () => { expect(\"hi\").toMatchInlineSnapshot(); });\n");
+      chmodSync(inline, 0o444);
+      try {
+        const writeBack = spawn(TESTRUNNER, ["-P", inline, "--hide-paths", "--output=json"]);
+        expectIn(writeBack, "\"failedTests\": [\"Snapshot finalization failed:",
+          "a write-back failure under --hide-paths is the file's");
+        expectIn(writeBack, "\\\"inline.test.js\\\"", "a write-back failure names the file hidden");
+        expectNoPath(writeBack, "a write-back failure under --hide-paths");
+      } finally {
+        chmodSync(inline, 0o644);
+      }
+    }
   } finally {
     clean(tmp);
   }

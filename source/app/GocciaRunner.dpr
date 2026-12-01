@@ -200,7 +200,7 @@ type
     procedure ExecuteWithPaths(const APaths: TStringList); override;
     procedure AfterExecute; override;
     { AHidePaths: --hide-paths as the file's config resolves it }
-    procedure WriteRunSourceMap(const AFileName: string; const ASource: TStringList; AHidePaths: Boolean);
+    procedure WriteRunSourceMap(const AFileName: string; const ASource: TStringList; const AHidePaths: Boolean);
     { an entry's source lines; none for a bytecode file, whose bytes the run reads (ReadBytecodeFile) }
     function LoadEntrySource(const AFileName: string): TStringList;
     procedure RunFileList(const AFiles: TStringList);
@@ -936,7 +936,7 @@ end;
 { --source-map: the JSX transform's map of the file (GocciaRunner's WriteSourceMapIfEnabled), beside it as
   <file>.map or at the path given; nothing for a file the transform leaves alone }
 procedure TGocciaRunnerApp.WriteRunSourceMap(const AFileName: string; const ASource: TStringList;
-  AHidePaths: Boolean);
+  const AHidePaths: Boolean);
 var
   Transformed: TGocciaJSXTransformResult;
   MapPath, Text: string;

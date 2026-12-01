@@ -63,7 +63,7 @@ type
     FPlan: array of TBundlerOutput;
 
     { AHidePaths: --hide-paths as the input's config resolves it }
-    procedure WriteSourceMapIfEnabled(const ASource: TStringList; const AOutput: TBundlerOutput; AHidePaths: Boolean);
+    procedure WriteSourceMapIfEnabled(const ASource: TStringList; const AOutput: TBundlerOutput; const AHidePaths: Boolean);
     procedure EmitBytecode(const ASource: TStringList; const AOutput: TBundlerOutput; AQuiet: Boolean);
     function ResolveOutputPath(const AInputFile, AInputRoot: string): string;
     procedure AddPlannedFiles(const AFiles: TStringList;
@@ -171,7 +171,7 @@ end;
 { --source-map: the JSX transform's map of the file (GocciaBundler's map is its source pipeline's, the same
   transform), at the planned path; nothing for a file the transform leaves alone }
 procedure TBundlerApp.WriteSourceMapIfEnabled(const ASource: TStringList; const AOutput: TBundlerOutput;
-  AHidePaths: Boolean);
+  const AHidePaths: Boolean);
 var
   SourceName, Text: string;
   Transformed: TGocciaJSXTransformResult;

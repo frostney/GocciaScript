@@ -322,20 +322,34 @@ begin
 end;
 
 { GocciaTestRunner.dpr RecordSnapshotFinalizationFailure: the inline write-back's failure fails the file its message
-  names (the longest match, paths compared with forward slashes), and is the envelope's error }
+  names (the longest match, paths compared with forward slashes), and is the envelope's error. The message names the
+  file as its own lines show it (ShownSourcePath: under --hide-paths, hidden), so that name is matched as well as the
+  name as given }
 procedure TGocciaTestRunnerApp.RecordSnapshotFinalizationFailure(const AMessage: string);
 var
-  I, FileIndex: Integer;
-  Message_: string;
+  I, FileIndex, MatchLength, BestLength: Integer;
+  Message_, Given, Shown: string;
 begin
   { the run's totals count it whichever file it names }
   FFinalizationError := AMessage;
   Message_ := StringReplace(AMessage, PathDelim, '/', [rfReplaceAll]);
   FileIndex := -1;
+  BestLength := 0;
   for I := 0 to High(FResults) do
-    if Pos(StringReplace(FResults[I].FileName, PathDelim, '/', [rfReplaceAll]), Message_) > 0 then
-      if (FileIndex < 0) or (Length(FResults[I].FileName) > Length(FResults[FileIndex].FileName)) then
-        FileIndex := I;
+  begin
+    Given := StringReplace(FResults[I].FileName, PathDelim, '/', [rfReplaceAll]);
+    Shown := StringReplace(ShownSourcePath(FResults[I].FileName), PathDelim, '/', [rfReplaceAll]);
+    MatchLength := 0;
+    if (Given <> '') and (Pos(Given, Message_) > 0) then
+      MatchLength := Length(Given);
+    if (Shown <> '') and (Length(Shown) > MatchLength) and (Pos(Shown, Message_) > 0) then
+      MatchLength := Length(Shown);
+    if MatchLength > BestLength then
+    begin
+      FileIndex := I;
+      BestLength := MatchLength;
+    end;
+  end;
   if FileIndex < 0 then
   begin
     FinalizationUnattributed := True;
