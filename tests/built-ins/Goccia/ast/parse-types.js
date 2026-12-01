@@ -684,21 +684,68 @@ describe("ast.parse with expressions: type syntax", () => {
     }
   });
 
+  const opensArrow = (source) => {
+    const result = parseTypes(source, { jsx: true, fileName: "C.tsx" });
+
+    expect(find(result.root, "JSXElement")).toBe(undefined);
+    expect(find(result.root, "ArrowFunctionExpression")).not.toBe(undefined);
+    return text(result, find(result.root, "TSTypeParameterDeclaration"));
+  };
+
+  const keepsElement = (source) => {
+    const result = parseTypes(source, { jsx: true, fileName: "C.tsx" });
+
+    expect(find(result.root, "JSXElement")).not.toBe(undefined);
+    expect(find(result.root, "TSTypeParameterDeclaration")).toBe(undefined);
+  };
+
   test("with jsx on, a constrained type parameter list opens a generic arrow, as in TypeScript", () => {
     const head = "type P = { a: number };\n";
     for (const source of [
       `${head}export const f = <K extends keyof P>(field: K) => field;\nexport const o = { ["x"]: 1 };\n`,
       `${head}export const f = <K extends keyof P>(field: K) => { const o = { [field]: 1 }; return o; };\n`,
       `${head}export const f = <K extends keyof P>(\n  field: K,\n  value: NonNullable<P[K]>,\n) => { return { [field]: value }; };\n`,
-      `${head}export const f = <const K extends keyof P>(field: K) => field;\n`,
     ]) {
-      const result = parseTypes(source, { jsx: true, fileName: "C.tsx" });
-      const parameters = find(result.root, "TSTypeParameterDeclaration");
-
-      expect(find(result.root, "JSXElement")).toBe(undefined);
-      expect(find(result.root, "ArrowFunctionExpression")).not.toBe(undefined);
-      expect(text(result, parameters)).toMatch(/^<(const )?K extends keyof P>$/);
+      expect(opensArrow(source)).toBe("<K extends keyof P>");
     }
+  });
+
+  /** Whether parsing `source` as .tsx reads an element: a JSX node in the tree, or a JSX scan error. */
+  const readsElement = (source) => {
+    try {
+      const result = parseTypes(source, { jsx: true, fileName: "C.tsx" });
+      return find(result.root, "JSXElement") !== undefined;
+    } catch (error) {
+      expect(error instanceof SyntaxError).toBe(true);
+      return error.message.startsWith("JSX:");
+    }
+  };
+
+  test("with jsx on, extends before ==, => or /= is not an attribute, as in TypeScript", () => {
+    for (const source of [
+      "const f = <T extends == 1>(x: T) => x;\n",
+      "const f = <T extends => 1>(x: T) => x;\n",
+      "const f = <T extends /= 1>(x: T) => x;\n",
+    ]) {
+      expect(readsElement(source)).toBe(false);
+    }
+  });
+
+  test("with jsx on, a line break between extends and its constraint is skipped", () => {
+    expect(opensArrow("const f = <T extends\n  object>(x: T) => x;\n")).toBe("<T extends\n  object>");
+  });
+
+  test("with jsx on, a const type parameter list opens a generic arrow", () => {
+    expect(opensArrow("const f = <const K extends keyof P>(field: K) => field;\n")).toBe(
+      "<const K extends keyof P>",
+    );
+    expect(opensArrow("const f = <const T,>(x: T) => x;\n")).toBe("<const T,>");
+  });
+
+  test("with jsx on, a comment before , = or extends is skipped", () => {
+    expect(opensArrow("const f = <T /* c */ ,>(x: T) => x;\n")).toBe("<T /* c */ ,>");
+    expect(opensArrow("const f = <T /* c */ = string,>(x: T) => x;\n")).toBe("<T /* c */ = string,>");
+    expect(opensArrow("const f = <T // c\n  extends object>(x: T) => x;\n")).toBe("<T // c\n  extends object>");
   });
 
   test("with jsx on, extends written as an attribute keeps the element", () => {
@@ -706,12 +753,21 @@ describe("ast.parse with expressions: type syntax", () => {
       "const e = <T extends />;\n",
       "const e = <T extends=\"a\" />;\n",
       "const e = <T extends>x</T>;\n",
+      "const e = <T /* c */ extends>x</T>;\n",
+      "const e = <T extends // c\n/>;\n",
     ]) {
-      const result = parseTypes(source, { jsx: true, fileName: "C.tsx" });
-
-      expect(find(result.root, "JSXElement")).not.toBe(undefined);
-      expect(find(result.root, "TSTypeParameterDeclaration")).toBe(undefined);
+      keepsElement(source);
     }
+  });
+
+  test("with jsx on, a tag that is a reserved word keeps the element", () => {
+    keepsElement("const e = <var extends x />;\n");
+    keepsElement("const e = <switch extends a b />;\n");
+    keepsElement("const e = <const />;\n");
+  });
+
+  test("with jsx on, extends with another attribute after it opens a type parameter list, as in TypeScript", () => {
+    expect(readsElement("const e = <Foo extends bar />;\n")).toBe(false);
   });
 
   test("children nest inside their parent and siblings do not overlap", () => {

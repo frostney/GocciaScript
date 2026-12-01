@@ -138,6 +138,7 @@ type
     function IsJSXContext: Boolean;
     function IsJSXStart: Boolean;
     function OpensTypeParameterList(const ANameStart: Integer): Boolean;
+    function IdentifierEndAt(const AIndex: Integer): Integer;
     function IsIdentifierStart(const AChar: Char): Boolean; {$IFDEF FPC}inline;{$ENDIF}
     function IsIdentifierPart(const AChar: Char): Boolean; {$IFDEF FPC}inline;{$ENDIF}
 
@@ -872,17 +873,13 @@ begin
   if OpensTypeParameterList(FPos + 1) then
     Exit(False);
 
-  Index := FPos + 2;
-  while (Index <= Length(FSource)) and IsIdentifierPart(FSource[Index]) do
-    Inc(Index);
+  Index := IdentifierEndAt(FPos + 1);
   while (Index <= Length(FSource)) and (FSource[Index] = '.') do
   begin
     Inc(Index);
     if (Index > Length(FSource)) or not IsIdentifierStart(FSource[Index]) then
       Exit(False);
-    Inc(Index);
-    while (Index <= Length(FSource)) and IsIdentifierPart(FSource[Index]) do
-      Inc(Index);
+    Index := IdentifierEndAt(Index);
   end;
 
   // `<Foo<string> ...`: the tag's type arguments, which only a list that
@@ -929,21 +926,15 @@ end;
 
 { Whether the `<` before ANameStart opens a generic arrow's type parameter
   list rather than an element, by TypeScript's rule for JSX sources
-  (parser.ts, isParenthesizedArrowFunctionExpressionWorker): a name, after an
-  optional `const`, followed by `,` or `=`, or by `extends` and then anything
-  but `=`, `>` or `/`. So `<T,>`, `<T = U>` and `<K extends keyof P>` open a
-  list, while `<T extends>`, `<T extends="a">` and `<T extends />` are
-  elements with an `extends` attribute. Whitespace and comments between the
-  tokens are skipped, as TypeScript's scanner skips them. }
+  (parser.ts, isParenthesizedArrowFunctionExpressionWorker): a name that is
+  not a reserved word, or `const` and a name, followed by `,` or `=`, or by
+  `extends` and then anything but `=`, `>` or `/`. So `<T,>`, `<T = U>` and
+  `<K extends keyof P>` open a list, while `<T extends>`, `<T extends="a">`,
+  `<T extends />` and `<var extends x />` are elements. Whitespace and
+  comments between the tokens are skipped, as TypeScript's scanner skips
+  them. }
 function TGocciaJSXTransformer.OpensTypeParameterList(
   const ANameStart: Integer): Boolean;
-
-  function WordEnd(const AIndex: Integer): Integer;
-  begin
-    Result := AIndex;
-    while (Result <= Length(FSource)) and IsIdentifierPart(FSource[Result]) do
-      Inc(Result);
-  end;
 
   function CharAt(const AIndex: Integer): Char;
   begin
@@ -953,17 +944,31 @@ function TGocciaJSXTransformer.OpensTypeParameterList(
       Result := #0;
   end;
 
+  { TypeScript's reserved words, ECMAScript's ReservedWord less `await` and
+    `yield`: IsReservedKeyword's list also holds `let`, which TypeScript
+    reads as a name, and leaves out `debugger`. }
+  function IsTypeScriptReservedWord(const AWord: string): Boolean;
+  begin
+    Result := (IsReservedKeyword(AWord) and (AWord <> KEYWORD_LET)) or
+      (AWord = KEYWORD_DEBUGGER);
+  end;
+
 var
+  Name: string;
   NameEnd, Next: Integer;
 begin
-  NameEnd := WordEnd(ANameStart);
+  NameEnd := IdentifierEndAt(ANameStart);
+  Name := Copy(FSource, ANameStart, NameEnd - ANameStart);
   Next := SkipTriviaAt(NameEnd);
-  if (Copy(FSource, ANameStart, NameEnd - ANameStart) = KEYWORD_CONST) and
-     IsIdentifierStart(CharAt(Next)) then
+  if Name = KEYWORD_CONST then
   begin
-    NameEnd := WordEnd(Next);
+    if not IsIdentifierStart(CharAt(Next)) then
+      Exit(False);
+    NameEnd := IdentifierEndAt(Next);
     Next := SkipTriviaAt(NameEnd);
-  end;
+  end
+  else if IsTypeScriptReservedWord(Name) then
+    Exit(False);
 
   case CharAt(Next) of
     ',':
@@ -973,7 +978,7 @@ begin
       Exit(not CharInSet(CharAt(Next + 1), ['=', '>']));
   end;
 
-  NameEnd := WordEnd(Next);
+  NameEnd := IdentifierEndAt(Next);
   if Copy(FSource, Next, NameEnd - Next) <> KEYWORD_EXTENDS then
     Exit(False);
 
@@ -989,6 +994,14 @@ begin
   else
     Result := True;
   end;
+end;
+
+// The index after the identifier characters that start at AIndex.
+function TGocciaJSXTransformer.IdentifierEndAt(const AIndex: Integer): Integer;
+begin
+  Result := AIndex;
+  while (Result <= Length(FSource)) and IsIdentifierPart(FSource[Result]) do
+    Inc(Result);
 end;
 
 function TGocciaJSXTransformer.IsIdentifierStart(const AChar: Char): Boolean;

@@ -48,11 +48,15 @@ describe("generic arrows in .tsx", () => {
     expect(identity("kept")).toBe("kept");
   });
 
-  test("const type parameters", () => {
+  test("a const type parameter with a trailing comma", () => {
     const first = <const T,>(v: T) => v;
-    const tuple = <const T extends readonly unknown[]>(v: T) => v;
 
     expect(first("a")).toBe("a");
+  });
+
+  test("a constrained const type parameter", () => {
+    const tuple = <const T extends readonly unknown[]>(v: T) => v;
+
     expect(tuple([1, 2])).toEqual([1, 2]);
   });
 
