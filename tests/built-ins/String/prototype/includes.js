@@ -50,4 +50,12 @@ describe("String.prototype.includes", () => {
   test("allows object with Symbol.match false", () => {
     expect("hello".includes({ [Symbol.match]: false })).toBe(false);
   });
+
+  test("a position of 2^32 or more is past the end, never wrapped to 32 bits", () => {
+    // ES2026 §22.1.3.8: the position is clamped to the string's length, so nothing is found past it
+    expect("ababa".includes("ba", 4294967296)).toBe(false);
+    expect("ababa".includes("ba", 4294967297)).toBe(false);
+    expect("ababa".includes("ba", 2 ** 53)).toBe(false);
+    expect("ababa".includes("", 4294967296)).toBe(true);
+  });
 });

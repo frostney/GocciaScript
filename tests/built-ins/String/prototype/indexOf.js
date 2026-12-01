@@ -47,4 +47,12 @@ describe("String.prototype.indexOf", () => {
   test("empty string indexOf non-empty returns -1", () => {
     expect("".indexOf("a")).toBe(-1);
   });
+
+  test("a position of 2^32 or more is past the end, never wrapped to 32 bits", () => {
+    // ES2026 §22.1.3.9: the position is clamped to the string's length, so nothing is found past it
+    expect("ababa".indexOf("ba", 4294967296)).toBe(-1);
+    expect("ababa".indexOf("ba", 4294967297)).toBe(-1);
+    expect("ababa".indexOf("ba", 2 ** 53)).toBe(-1);
+    expect("ababa".indexOf("", 4294967296)).toBe(5);
+  });
 });
