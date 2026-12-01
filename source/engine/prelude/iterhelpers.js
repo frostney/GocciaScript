@@ -520,7 +520,8 @@
         if (padOpt === undefined) { for (var i = 0; i < n; i++) padding[i] = undefined; }
         else {
           var pi;
-          try { pi = getIterator(padOpt); } catch (e) { closeAll(iters, { e: e }); }
+          try { pi = getIterator(padOpt, "Iterator.zip: padding must be iterable"); }
+          catch (e) { closeAll(iters, { e: e }); }
           var using = true;
           for (var j = 0; j < n; j++) {
             if (using) {

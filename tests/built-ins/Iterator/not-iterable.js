@@ -108,6 +108,9 @@ describe("a value that is not iterable", () => {
     expect(messageOf(() => Iterator.zip([withIterator({}, 4)]))).toBe(
       "TypeError: Iterator.zip: all items in iterables must be iterable"
     );
+    expect(messageOf(() => Iterator.zip([[1]], { mode: "longest", padding: withIterator({}, 4) }))).toBe(
+      "TypeError: Iterator.zip: padding must be iterable"
+    );
     expect(messageOf(() => Iterator.zipKeyed({ a: withIterator({}, 4) }))).toBe(
       'TypeError: Iterator.zipKeyed: property "a" value must be iterable'
     );
