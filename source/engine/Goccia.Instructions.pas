@@ -291,6 +291,15 @@ function InsCU(I: QWord): Integer; inline;     { unsigned }
 procedure RegisterTemplate(T: PFuncTemplate);
 procedure FinishTemplate(T: PFuncTemplate);
 procedure FreeAllTemplates;
+{ The number of templates registered so far: a mark an embedder takes before compiling code it will not run. }
+function TemplateMark: Integer;
+{ Frees the templates registered since Mark, as FreeAllTemplates frees each, and leaves the list at Mark. Only for an
+  embedder that compiled code it never ran and keeps nothing made from it (no function, no running frame); templates
+  registered before Mark are untouched. Between the mark and this call the thread runs no script and compiles nothing
+  else: a lazy compile of older code, eval, Function, an import or a prelude would register templates after the mark
+  that live code points at. Take the mark right before the compile and release right after reading its result. Marks
+  are released in the reverse order they were taken. }
+procedure FreeTemplatesFrom(Mark: Integer);
 var
   { Goccia.Lazy's: frees a template's lazy stub (TFuncTemplate.Lazy), one a function never called still holds }
   FreeLazyStubHook: procedure(P: Pointer) = nil;
@@ -306,7 +315,7 @@ procedure ForgetRetiredShapes;
 implementation
 
 uses
-  Math, Goccia.ThreadCleanupRegistry;
+  Math, SysUtils, Goccia.ThreadCleanupRegistry;
 
 function Ins(Op: TOp; A, B: Integer; C: Integer): QWord; inline;
 begin
@@ -414,21 +423,42 @@ begin
   end;
 end;
 
-procedure FreeAllTemplates;
-var I, J: Integer; T: PFuncTemplate;
+{ a template and what it owns: its IC side tables, optimizer feedback, lazy stub and JIT state }
+procedure FreeTemplate(T: PFuncTemplate);
+var J: Integer;
 begin
-  for I := 0 to TemplateCount - 1 do
-  begin
-    T := AllTemplates[I];
-    for J := 0 to High(T^.ICs) do if T^.ICs[J].More <> nil then FreeMem(T^.ICs[J].More);
-    if T^.OptFb <> nil then FreeMem(T^.OptFb);
-    if (T^.Lazy <> nil) and Assigned(FreeLazyStubHook) then FreeLazyStubHook(T^.Lazy);
-    if (T^.JitTable <> nil) or (T^.Opt <> nil) then
-      if Assigned(FreeJitStateHook) then FreeJitStateHook(T);
-    Dispose(T);
-  end;
+  for J := 0 to High(T^.ICs) do if T^.ICs[J].More <> nil then FreeMem(T^.ICs[J].More);
+  if T^.OptFb <> nil then FreeMem(T^.OptFb);
+  if (T^.Lazy <> nil) and Assigned(FreeLazyStubHook) then FreeLazyStubHook(T^.Lazy);
+  if (T^.JitTable <> nil) or (T^.Opt <> nil) then
+    if Assigned(FreeJitStateHook) then FreeJitStateHook(T);
+  Dispose(T);
+end;
+
+procedure FreeAllTemplates;
+var I: Integer;
+begin
+  for I := 0 to TemplateCount - 1 do FreeTemplate(AllTemplates[I]);
   AllTemplates := nil;
   TemplateCount := 0;
+end;
+
+function TemplateMark: Integer;
+begin
+  Result := TemplateCount;
+end;
+
+procedure FreeTemplatesFrom(Mark: Integer);
+var I: Integer;
+begin
+  if (Mark < 0) or (Mark > TemplateCount) then
+    raise EArgumentOutOfRangeException.CreateFmt('template mark %d outside 0..%d', [Mark, TemplateCount]);
+  for I := TemplateCount - 1 downto Mark do
+  begin
+    FreeTemplate(AllTemplates[I]);
+    AllTemplates[I] := nil;
+  end;
+  TemplateCount := Mark;
 end;
 { the managed threadvars of this unit, released when the thread ends (Goccia.ThreadCleanupRegistry): FPC does not
   finalize a threadvar, and every engine thread leaves its strings, arrays and objects behind otherwise }
