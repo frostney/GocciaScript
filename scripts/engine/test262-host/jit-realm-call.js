@@ -3,6 +3,9 @@
 // realm called that way ran in the caller's: its global object, its literals' prototypes and its errors' constructors
 // were the caller's. With realms, such a call is the interpreter's. Run with goccia --test262 --harness '$262.js'
 // (for $262.createRealm), with the JIT at its default threshold and at GOCCIA_JIT_HOT=1. The last line is the result.
+// It needs the test262 host, so it is not in scripts/engine/regress (the GC-stress runners run those without it).
+// The optimizing tier's part (OInlTargetOf: no other realm's callee inlined) shows only in GOCCIA_OPTLOG's lines
+// for globals and reads, which engine.yml checks.
 "use strict";
 let bad = 0;
 function check(what, got, want) { if (!Object.is(got, want)) { bad++; console.log('FAIL', what, String(got), String(want)); } }

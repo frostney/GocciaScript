@@ -236,17 +236,24 @@ jobs:
       - name: Another realm's function called from compiled code runs in its own realm
         # Compiled code called a compiled function inline without the interpreter's realm switch, so another realm's
         # function saw the caller's global object, literal prototypes and error constructors (#2505). $262.js gives
-        # the script $262.createRealm; the script's last line before goccia's outcome line is the result. At the JIT's
-        # default threshold and at 1.
+        # the script $262.createRealm (so it is not in scripts/engine/regress, whose scripts the GC-stress runners run
+        # without it); the script's last line before goccia's outcome line is the result. At the JIT's default
+        # threshold and at 1. The optimizing tier inlines only the current realm's functions: its log names the loops
+        # that call the other realm's (globals, reads) as compiled, with no callee inlined.
         env:
           GOCCIA_JIT: "1"
         run: |
+          script=scripts/engine/test262-host/jit-realm-call.js
           for hot in "" 1; do
-            out=$(GOCCIA_JIT_HOT=$hot build/engine/goccia --test262 --harness '$262.js' \
-              scripts/engine/regress/jit-realm-call.js 2>&1) || true
+            out=$(GOCCIA_JIT_HOT=$hot build/engine/goccia --test262 --harness '$262.js' "$script" 2>&1) || true
             printf '%s\n' "$out"
             test "$(printf '%s\n' "$out" | grep -v $'^\x1e' | tail -1)" = ok
           done
+          log=$(GOCCIA_OPTLOG=1 build/engine/goccia --test262 --harness '$262.js' "$script" 2>&1 |
+            grep -E '^opt (globals|reads) .* inlined [0-9]+') || true
+          printf '%s\n' "$log"
+          test -n "$log"
+          ! printf '%s\n' "$log" | grep -qE ' inlined [1-9]'
 
       - name: Install the JIT permissions trace tool
         run: |
