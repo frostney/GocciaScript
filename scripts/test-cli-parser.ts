@@ -985,6 +985,49 @@ console.log("An import or export declaration inside a statement...");
   }
 }
 
+// -- A reserved word as an import binding -----------------------------------
+
+// ES2026 §16.2.2: an ImportSpecifier without `as` is an ImportedBinding, a
+// BindingIdentifier, so `import { default }` is a SyntaxError at the name, as
+// a type-only one is (tsc: "Identifier expected"). With `as`, any module
+// export name may come first. Module code is strict, so every import binding
+// also refuses the strict-mode reserved words, `yield` included (§13.1.1).
+console.log("A reserved word as an import binding...");
+{
+  const reserved = (name: string) => `'${name}' is a reserved word and cannot be an import binding`;
+  const strict = (name: string) => `Strict mode code must not bind reserved word '${name}'`;
+  for (const [source, message, column] of [
+    ['import { default } from "./x.js";\n', reserved("default"), 10],
+    ['import { if } from "./x.js";\n', reserved("if"), 10],
+    ['import { let } from "./x.js";\n', reserved("let"), 10],
+    ['import d, { default } from "./x.js";\n', reserved("default"), 13],
+    ['import { x, default } from "./x.js";\n', reserved("default"), 13],
+    ['import { type default } from "./x.js";\n', reserved("default"), 15],
+    ['import { d\\u0065fault } from "./x.js";\n', "Keyword must not contain escaped characters", 10],
+    ['import { static } from "./x.js";\n', strict("static"), 10],
+    ['import { await } from "./x.js";\n', "Module code must not use await as an identifier", 10],
+    ['import { yield } from "./x.js";\n', strict("yield"), 10],
+    ['import { type yield } from "./x.js";\n', strict("yield"), 15],
+    ['import { x as yield } from "./x.js";\n', strict("yield"), 15],
+    ['import yield from "./x.js";\n', strict("yield"), 8],
+    ['import * as yield from "./x.js";\n', strict("yield"), 13],
+    ['import defer * as yield from "./x.js";\n', strict("yield"), 19],
+    ['import source yield from "./x.js";\n', strict("yield"), 15],
+    ['import d, * as yield from "./x.js";\n', strict("yield"), 16],
+    ['import { type as if } from "./x.js";\n', 'Expected local name after "as"', 18],
+    ['import { type as "x" } from "./x.js";\n', 'Expected local name after "as"', 18],
+  ] as const) {
+    const { exitCode, json } = runLoaderJson(source, ["--source-type=module"]);
+    if (exitCode !== 1 || json.error?.type !== "SyntaxError" || json.error?.message !== message ||
+        json.error?.line !== 1 || json.error?.column !== column)
+      throw new Error(`${JSON.stringify(source)} should be "${message}" at 1:${column}, got ${JSON.stringify(json.error)}`);
+  }
+  const shorthand = await $`printf '%s\n' ${'import { default } from "./x.js";'} | ${RUNNER} --source-type=module - 2>&1`
+    .nothrow().quiet();
+  if (!shorthand.text().includes('Suggestion: Rename it with "as": import { name as localName } from "module"'))
+    throw new Error(`import { default } should suggest renaming it with "as", got ${shorthand.text()}`);
+}
+
 // -- A for-in head's var initializer (Annex B.3.5) leaves for(;;) loops gated ---
 
 // With --compat-for-in-loop, --compat-var and --compat-non-strict-mode, a
@@ -1185,6 +1228,24 @@ console.log("JSX preprocessor termination...");
       desc: "mismatched JSX closing tag",
       source: "const element = <div></span>;\n",
       messageIncludes: "Expected closing tag",
+    },
+    {
+      desc: "JSX element whose children reach the end of the input",
+      source: "const a = 1;\nconst element = <div>hello;\nconsole.log(element);\n",
+      messageIncludes: "Element <div> has no closing tag </div>",
+      line: 2,
+    },
+    {
+      desc: "JSX closing tag the input ends inside",
+      source: "const a = 1;\nconst element = <div>hi</div",
+      messageIncludes: 'Expected ">" to end the closing tag </div>',
+      line: 2,
+    },
+    {
+      desc: "JSX fragment whose children reach the end of the input",
+      source: "const a = 1;\nconst element = <>text\n",
+      messageIncludes: "Fragment <> has no closing tag </>",
+      line: 2,
     },
     {
       desc: "JSX nesting beyond the depth bound",

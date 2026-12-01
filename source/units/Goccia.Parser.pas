@@ -380,11 +380,14 @@ type
     procedure ValidateAwaitIdentifier(const AToken: TGocciaToken);
     procedure ValidateIdentifierReference(const AToken: TGocciaToken);
     procedure ValidateIdentifierBinding(const AToken: TGocciaToken);
+    procedure ValidateShorthandImportBinding(const AToken: TGocciaToken);
+    procedure ValidateImportBinding(const AToken: TGocciaToken);
+    function ConsumeImportBinding(const AMessage, ASuggestion: string): TGocciaToken;
     // Raised out of line: a message built by concatenation is a managed
     // temporary, which in FPC gives the routine that holds it an implicit
     // exception frame on every call, not only when it raises.
     procedure RaiseReservedWordError(const AToken: TGocciaToken;
-      const APrefix, ASuffix: string);
+      const APrefix, ASuffix: string; const ASuggestion: string = '');
     function ConvertFractionLiteral(const ADigits: string): Double;
     function ConsumeIdentifierBinding(const AMessage: string): TGocciaToken; overload;
     function ConsumeIdentifierBinding(const AMessage,
@@ -2664,11 +2667,39 @@ begin
     RaiseReservedWordError(AToken, 'Strict mode code must not bind ''', '''');
 end;
 
+// An import specifier without `as` (`import { x }`, `import { type x }`): its name is also its ImportedBinding, a
+// BindingIdentifier (ES2026 §16.2.2), so a reserved word such as `default` must be renamed with `as`, as TypeScript
+// requires of a type-only one too.
+procedure TGocciaParser.ValidateShorthandImportBinding(const AToken: TGocciaToken);
+begin
+  if not IsIdentifierBindingToken(AToken.TokenType) then
+    RaiseReservedWordError(AToken, '''', ''' is a reserved word and cannot be an import binding',
+      SSuggestImportReservedWordAs);
+  ValidateIdentifierBinding(AToken);
+  ValidateImportBinding(AToken);
+end;
+
+// An ImportedBinding is a BindingIdentifier in module code, which is strict: beyond what ValidateIdentifierBinding
+// refuses for every binding, `yield` is an early error there (ES2026 §13.1.1), as tsc reports it (TS1214).
+procedure TGocciaParser.ValidateImportBinding(const AToken: TGocciaToken);
+begin
+  if FEarlyErrorsChecked then
+    Exit;
+  if (not EffectiveNonStrictModeEnabled) and (AToken.Lexeme = KEYWORD_YIELD) then
+    RaiseReservedWordError(AToken, 'Strict mode code must not bind reserved word ''', '''');
+end;
+
+function TGocciaParser.ConsumeImportBinding(const AMessage, ASuggestion: string): TGocciaToken;
+begin
+  Result := ConsumeIdentifierBinding(AMessage, ASuggestion);
+  ValidateImportBinding(Result);
+end;
+
 procedure TGocciaParser.RaiseReservedWordError(const AToken: TGocciaToken;
-  const APrefix, ASuffix: string);
+  const APrefix, ASuffix: string; const ASuggestion: string);
 begin
   raise TGocciaSyntaxError.Create(APrefix + AToken.Lexeme + ASuffix,
-    AToken.Line, AToken.Column, FFileName, FSourceLines);
+    AToken.Line, AToken.Column, FFileName, FSourceLines, ASuggestion);
 end;
 
 function TGocciaParser.ConvertFractionLiteral(const ADigits: string): Double;
@@ -7778,12 +7809,38 @@ begin
   Result := afcReady;
 end;
 
+// Whether the `type` at the cursor is the type-only modifier of the import or export specifier it starts, as
+// TypeScript's parseImportOrExportSpecifier reads it. `type` followed by a module export name (any IdentifierName,
+// reserved words included, or a string) is the modifier: `{ type default as T }`. After `type as`, the modifier
+// needs what follows to be a whole specifier: `{ type as }` and `{ type as as x }` are type-only (the name `as`),
+// while `{ type as x }` and `{ type as as }` import or export the name `type`.
 function TGocciaParser.IsTypeOnlySpecifierModifier: Boolean;
+
+  function IsNameAt(const AOffset: Integer): Boolean;
+  begin
+    EnsureToken(FCurrent + AOffset, glgInputElementRegExp);
+    Result := (FCurrent + AOffset < FTokens.Count) and
+      ((FTokens[FCurrent + AOffset].TokenType = gttString) or
+       IsIdentifierNameToken(FTokens[FCurrent + AOffset].TokenType));
+  end;
+
+  function IsAsAt(const AOffset: Integer): Boolean;
+  begin
+    EnsureToken(FCurrent + AOffset, glgInputElementRegExp);
+    Result := (FCurrent + AOffset < FTokens.Count) and
+      (FTokens[FCurrent + AOffset].TokenType = gttAs);
+  end;
+
 begin
-  EnsureToken(FCurrent + 1, glgInputElementRegExp);
-  Result := CheckUnescapedIdentifierKeyword(KEYWORD_TYPE) and
-    (FCurrent + 1 < FTokens.Count) and
-    (FTokens[FCurrent + 1].TokenType in [gttIdentifier, gttString]);
+  if not CheckUnescapedIdentifierKeyword(KEYWORD_TYPE) then
+    Exit(False);
+  if not IsAsAt(1) then
+    Exit(IsNameAt(1));
+  // `type as as <name>` is type-only; `type as as` names `type`
+  if IsAsAt(2) then
+    Exit(IsNameAt(3));
+  // `type as <name>` names `type`; `type as` alone is type-only
+  Result := not IsNameAt(2);
 end;
 
 function TGocciaParser.VarStatement: TGocciaStatement;
@@ -9502,7 +9559,7 @@ begin
     Advance;
     Imports := TStringStringMap.Create;
     try
-      LocalName := ConsumeIdentifierBinding('Expected local name after "import source"',
+      LocalName := ConsumeImportBinding('Expected local name after "import source"',
         SSuggestProvideLocalName).Lexeme;
       AddSpecifierRange(apkImportDefaultSpecifier, Previous.Span.StartOffset,
         Previous.Span.EndOffset, False);
@@ -9530,7 +9587,7 @@ begin
     Advance;
     Consume(gttAs, 'Expected "as" after "*" in namespace import',
       SSuggestNamespaceImportAs);
-    NamespaceName := Consume(gttIdentifier,
+    NamespaceName := ConsumeImportBinding(
       'Expected local name after "as"',
       SSuggestProvideLocalName).Lexeme;
     AddSpecifierRange(apkImportNamespaceSpecifier, SpecifierStart,
@@ -9553,7 +9610,7 @@ begin
     Advance;
     Consume(gttAs, 'Expected "as" after "*" in namespace import',
       SSuggestNamespaceImportAs);
-    NamespaceName := ConsumeIdentifierBinding(
+    NamespaceName := ConsumeImportBinding(
       'Expected local name after "as"',
       SSuggestProvideLocalName).Lexeme;
     AddSpecifierRange(apkImportNamespaceSpecifier, SpecifierStart,
@@ -9574,7 +9631,7 @@ begin
   begin
     Imports := TStringStringMap.Create;
     try
-      LocalName := ConsumeIdentifierBinding('Expected import binding',
+      LocalName := ConsumeImportBinding('Expected import binding',
         SSuggestProvideLocalName).Lexeme;
       AddSpecifierRange(apkImportDefaultSpecifier, Previous.Span.StartOffset,
         Previous.Span.EndOffset, False);
@@ -9588,7 +9645,7 @@ begin
           Advance;
           Consume(gttAs, 'Expected "as" after "*" in namespace import',
             SSuggestNamespaceImportAs);
-          NamespaceName := ConsumeIdentifierBinding(
+          NamespaceName := ConsumeImportBinding(
             'Expected local name after "as"',
             SSuggestProvideLocalName).Lexeme;
           AddSpecifierRange(apkImportNamespaceSpecifier, SpecifierStart,
@@ -9618,7 +9675,7 @@ begin
           ImportedName := ImportedNameToken.Lexeme;
 
           if Match(gttAs) then
-            LocalName := ConsumeIdentifierBinding('Expected local name after "as"',
+            LocalName := ConsumeImportBinding('Expected local name after "as"',
               SSuggestProvideLocalName).Lexeme
           else if ImportedNameToken.TokenType = gttString then
             raise TGocciaSyntaxError.Create(
@@ -9627,7 +9684,10 @@ begin
               FSourceLines,
               SSuggestStringImportAs)
           else
+          begin
+            ValidateShorthandImportBinding(ImportedNameToken);
             LocalName := ImportedName;
+          end;
 
           AddSpecifierRange(apkImportSpecifier, SpecifierStart,
             Previous.Span.EndOffset, IsTypeOnlyBinding);
@@ -9695,7 +9755,7 @@ begin
       ImportedName := ImportedNameToken.Lexeme;
 
       if Match(gttAs) then
-        LocalName := ConsumeIdentifierBinding('Expected local name after "as"',
+        LocalName := ConsumeImportBinding('Expected local name after "as"',
           SSuggestProvideLocalName).Lexeme
       else if ImportedNameToken.TokenType = gttString then
         raise TGocciaSyntaxError.Create(
@@ -9704,7 +9764,10 @@ begin
           FSourceLines,
           SSuggestStringImportAs)
       else
+      begin
+        ValidateShorthandImportBinding(ImportedNameToken);
         LocalName := ImportedName;
+      end;
 
       AddSpecifierRange(apkImportSpecifier, SpecifierStart,
         Previous.Span.EndOffset, IsTypeOnlyBinding);

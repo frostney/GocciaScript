@@ -578,6 +578,31 @@ describe("ast.parse tokens", () => {
     expect(() => parse("const a = ;\n", { tokens: true })).toThrow(SyntaxError);
   });
 
+  test("tokens are ordinary objects of data properties, in an ordinary array", () => {
+    const result = parse("const a = 1;\n", { tokens: true });
+    const token = result.tokens[0];
+
+    expect(Object.getPrototypeOf(result.tokens)).toBe(Array.prototype);
+    expect(Object.getPrototypeOf(token)).toBe(Object.prototype);
+    expect(Object.keys(token)).toEqual(["type", "start", "end"]);
+    expect(Object.keys(token).map((key) => Object.getOwnPropertyDescriptor(token, key))).toEqual([
+      { value: "Keyword", writable: true, enumerable: true, configurable: true },
+      { value: 0, writable: true, enumerable: true, configurable: true },
+      { value: 5, writable: true, enumerable: true, configurable: true },
+    ]);
+  });
+
+  test("changing one parse's tokens leaves the next parse's alone", () => {
+    const first = parse("const a = 1;\n", { tokens: true });
+    first.tokens[0].start = -1;
+    first.tokens.length = 0;
+    const second = parse("const a = 1;\n", { tokens: true });
+
+    expect(second.tokens[0]).not.toBe(first.tokens[0]);
+    expect(second.tokens[0].start).toBe(0);
+    expect(second.tokens.length > 0).toBe(true);
+  });
+
   // The tokens array is new, so its elements are created with
   // CreateDataPropertyOrThrow (ES2026 §7.3.6), which never consults the
   // prototype chain.

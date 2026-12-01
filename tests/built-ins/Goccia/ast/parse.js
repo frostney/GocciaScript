@@ -242,6 +242,81 @@ describe("ast.parse", () => {
     expect(source.slice(kept.start, kept.end)).toBe("/* kept */");
   });
 
+  /** The message of the SyntaxError parsing `source` with jsx on throws. */
+  const jsxSyntaxError = (source, fileName = "view.jsx") => {
+    try {
+      parse(source, { jsx: true, fileName });
+    } catch (error) {
+      expect(error instanceof SyntaxError).toBe(true);
+      return error.message;
+    }
+    return `${fileName} parsed: ${JSON.stringify(source)}`;
+  };
+
+  test("with jsx on, an element whose text reaches the end of the input is a SyntaxError at its <", () => {
+    expect(jsxSyntaxError("const a = <div>hello;\nuse(a);\n")).toBe(
+      "JSX: Element <div> has no closing tag </div> (1:11)",
+    );
+  });
+
+  test("with jsx on, an element whose text after a child container reaches the end of the input is a SyntaxError at its <", () => {
+    expect(jsxSyntaxError("const a = <div>{1}\nuse(a);\n")).toBe(
+      "JSX: Element <div> has no closing tag </div> (1:11)",
+    );
+  });
+
+  test("with jsx on, an element whose child container does not close is a SyntaxError at its <", () => {
+    expect(jsxSyntaxError("const a = <div>{use(\n")).toBe(
+      "JSX: Element <div> has no closing tag </div> (1:11)",
+    );
+  });
+
+  test("with jsx on, an element whose closed children reach the end of the input is a SyntaxError at its <", () => {
+    expect(jsxSyntaxError("const a = <ul>\n  <li>one</li>\n")).toBe(
+      "JSX: Element <ul> has no closing tag </ul> (1:11)",
+    );
+  });
+
+  test("with jsx on, the innermost open element is the one reported", () => {
+    expect(jsxSyntaxError("const a = <a><b>x\n")).toBe("JSX: Element <b> has no closing tag </b> (1:14)");
+  });
+
+  test("with jsx on, an open element in an attribute's expression is reported where it is in the file", () => {
+    expect(jsxSyntaxError("const a = (\n  <div a={<b>x} />\n);\n")).toBe(
+      "JSX: Element <b> has no closing tag </b> (2:11)",
+    );
+  });
+
+  test("with jsx on, a fragment whose children reach the end of the input is a SyntaxError at its <", () => {
+    expect(jsxSyntaxError("const a = <>text\nuse(a);\n")).toBe("JSX: Fragment <> has no closing tag </> (1:11)");
+  });
+
+  test("with jsx on, a bare <T> in .tsx is an element, and one with no closing tag is a SyntaxError", () => {
+    expect(jsxSyntaxError("const f = <T>(x: T) => x;\n", "view.tsx")).toBe(
+      "JSX: Element <T> has no closing tag </T> (1:11)",
+    );
+  });
+
+  test("with jsx on, an element's closing tag the input ends inside is a SyntaxError", () => {
+    expect(jsxSyntaxError("const a = <div>hi</div")).toBe('JSX: Expected ">" to end the closing tag </div> (1:23)');
+  });
+
+  test("with jsx on, a fragment's closing tag the input ends inside is a SyntaxError", () => {
+    expect(jsxSyntaxError("const a = <>hi</")).toBe('JSX: Expected ">" to end the closing tag </> (1:17)');
+  });
+
+  test("with jsx on, a fragment closed by a named tag is a SyntaxError", () => {
+    expect(jsxSyntaxError("const a = <>hi</div>;\n")).toBe("JSX: Expected closing tag </> but found </div> (1:21)");
+  });
+
+  test("with jsx on, the open element is reported in every JSX extension", () => {
+    for (const fileName of ["view.tsx", "view.jsx", "view.js", "view.mjs"]) {
+      expect(jsxSyntaxError("const a = <div>hello;\n", fileName)).toBe(
+        "JSX: Element <div> has no closing tag </div> (1:11)",
+      );
+    }
+  });
+
   test("an expression statement starts at its first token", () => {
     const source = "use(next);\nx = 1;\n";
     const result = parse(source);
@@ -279,7 +354,7 @@ describe("ast.parse", () => {
     expect(() => parse(42)).toThrow(TypeError);
   });
 
-  test("nodes, locations, positions and comments hold plain data properties", () => {
+  test("nodes, locations, positions and comments hold plain data properties, in the report's order", () => {
     const result = parse("// c\nconst a = 1;\n");
     const node = result.root.children[0];
     const comment = result.comments[0];
@@ -288,11 +363,31 @@ describe("ast.parse", () => {
       return descriptor.writable && descriptor.enumerable && descriptor.configurable;
     });
 
-    expect(Object.keys(node).sort()).toEqual(["children", "end", "kind", "loc", "start"]);
-    expect(Object.keys(node.loc).sort()).toEqual(["end", "start"]);
-    expect(Object.keys(node.loc.start).sort()).toEqual(["column", "line"]);
-    expect(Object.keys(comment).sort()).toEqual(["end", "kind", "loc", "start"]);
+    expect(Object.keys(node)).toEqual(["children", "kind", "start", "end", "loc"]);
+    expect(Object.keys(node.loc)).toEqual(["start", "end"]);
+    expect(Object.keys(node.loc.start)).toEqual(["line", "column"]);
+    expect(Object.keys(comment)).toEqual(["kind", "start", "end", "loc"]);
     expect([node, node.loc, node.loc.start, node.loc.end, comment, comment.loc].every(isPlainData)).toBe(true);
+  });
+
+  test("nodes, locations, positions and comments have null prototypes", () => {
+    const result = parse("// c\nconst a = 1;\n");
+    const node = result.root.children[0];
+    const comment = result.comments[0];
+
+    expect([result.root, node, node.loc, node.loc.start, comment, comment.loc].map(Object.getPrototypeOf))
+      .toEqual([null, null, null, null, null, null]);
+    expect(Object.getPrototypeOf(result.root.children)).toBe(Array.prototype);
+  });
+
+  test("changing one parse's tree leaves the next parse's alone", () => {
+    const first = parse("const a = 1;\n");
+    first.root.kind = "x";
+    first.root.children.length = 0;
+    const second = parse("const a = 1;\n");
+
+    expect(second.root.kind).toBe("Program");
+    expect(second.root.children.length).toBe(1);
   });
 
   test("positions at the same line and column are still independent objects", () => {
