@@ -35,11 +35,13 @@ reading there.
   the source is parsed once more with the Module goal, without HTML-like comments. That is the only difference in how
   the two goals tokenise the text, so a comment is what such a failure turns on. A failure before any HTML-like
   comment gets no Module reading.
-- **The Module reading counts only as a detected Module.** It is used when it parses and has the syntax detection
-  selects a Module by: a top-level `import` or `export` declaration, or a top-level `await` expression. A top-level
-  `for await` or `await using` does not count, as detection leaves an entry with only those in a Script. An entry with
-  none of them, such as `if (a <!--b) {}` alone, was never going to be detected as a Module, and keeps its Script reading's error, as
-  Script code under the flag must read the comment.
+- **The Module reading counts only as a detected Module.** It is used when it parses and has what makes a detected
+  entry a Module without the flag: a top-level `import` or `export` declaration or a top-level `await` expression
+  (ADR 0140), or a top-level `for await` statement, which the engine runs as a Module (`HasTopLevelForAwait` in
+  `Goccia.Eval`). A top-level `await using` does not count, as a detected Script refuses it, and neither does an
+  `await` in a class static block, an early error. An entry with none of them, such as `if (a <!--b) {}` alone, was
+  never going to be detected as a Module, and keeps its Script reading's error, as Script code under the flag must
+  read the comment.
 - **A line-leading `-->` never gets that far.** B.1.1 reads `-->` as a comment only after a line terminator
   (`SingleLineHTMLCloseComment`, and a `MultiLineComment` that holds one) or at the start of the source. There a
   Module reads `--` `>`, and neither form of `--` parses: the postfix one has `[no LineTerminator here]` before it

@@ -330,9 +330,10 @@ const
   AMBIGUOUS_AWAIT_MODULE = 'let b = 1;' + LineEnding + 'await 0;' +
     LineEnding + 'if (b <!--b) {}';
   NO_MODULE_SYNTAX = 'let b = 1;' + LineEnding + 'if (b <!--b) {}';
-  // detection leaves a top-level for await or await using in a Script
-  FOR_AWAIT_ONLY = 'let b = [];' + LineEnding + 'if (b <!--b) {}' +
+  // the engine runs a detected entry with a top-level for await as a Module
+  FOR_AWAIT_MODULE = 'let b = [];' + LineEnding + 'if (b <!--b) {}' +
     LineEnding + 'for await (const x of b) {}';
+  // a detected Script refuses a top-level await using
   AWAIT_USING_ONLY = 'let b = 1;' + LineEnding + 'if (b <!--b) {}' +
     LineEnding + 'await using r = null;';
   // nor an await in a class static block, an early error
@@ -346,8 +347,9 @@ begin
   ExpectParsePasses(OPEN_MODULE, stDetect, stModule, [cfAnnexB], 2);
   ExpectParsePasses(OPEN_MODULE, stDetect, stModule,
     [cfAnnexB, cfNonStrictMode], 2);
-  // Top-level await is module syntax too
+  // Top-level await is module syntax too, and so is a top-level for await
   ExpectParsePasses(AWAIT_MODULE, stDetect, stModule, [cfAnnexB], 2);
+  ExpectParsePasses(FOR_AWAIT_MODULE, stDetect, stModule, [cfAnnexB], 2);
   // An ambiguous await read before the failure keeps its Script retry, which
   // comes first: three parses, the most ADR 0140 allows
   ExpectParsePasses(AMBIGUOUS_AWAIT_MODULE, stDetect, stModule, [cfAnnexB], 3);
@@ -360,10 +362,6 @@ begin
   Expect<string>(ParseErrorOf(NO_MODULE_SYNTAX, stDetect, [cfAnnexB]))
     .ToBe(ParseErrorOf(NO_MODULE_SYNTAX, stScript, [cfAnnexB]));
   Expect<Boolean>(ParseErrorOf(NO_MODULE_SYNTAX, stDetect, [cfAnnexB]) <> '')
-    .ToBe(True);
-  Expect<string>(ParseErrorOf(FOR_AWAIT_ONLY, stDetect, [cfAnnexB]))
-    .ToBe(ParseErrorOf(FOR_AWAIT_ONLY, stScript, [cfAnnexB]));
-  Expect<Boolean>(ParseErrorOf(FOR_AWAIT_ONLY, stDetect, [cfAnnexB]) <> '')
     .ToBe(True);
   Expect<string>(ParseErrorOf(AWAIT_USING_ONLY, stDetect, [cfAnnexB]))
     .ToBe(ParseErrorOf(AWAIT_USING_ONLY, stScript, [cfAnnexB]));

@@ -94,6 +94,7 @@ type
     FSourceType: TGocciaSourceType;
     FModuleDeclarationStart: TGocciaModuleDeclarationStart;
     FTopLevelAwaitExpression: Boolean;
+    FTopLevelForAwait: Boolean;
     FWarnings: array of TGocciaSourcePipelineWarning;
     FWarningCount: Integer;
 
@@ -663,6 +664,7 @@ begin
             Result.FSourceType := AOptions.SourceType;
             Result.FModuleDeclarationStart := Parser.ModuleDeclarationStart;
             Result.FTopLevelAwaitExpression := Parser.TopLevelAwaitExpression;
+            Result.FTopLevelForAwait := Parser.TopLevelForAwait;
             if AOptions.SourceType = stDetect then
             begin
               if Parser.ModuleSyntaxDetected then
@@ -752,10 +754,12 @@ end;
   comment under compat-annex-b, read again as a Module, which has no such
   comments (ES2026 B.1.1, §16.2.1.7.1 ParseModule; ADR 0227): `a <!--b` is
   `a < !--b` there, and a line-leading `-->` is `-- >`. The Module reading
-  counts only when it parses and has the syntax detection selects a Module by
-  (ADR 0140): an import or export declaration, or a top-level await
-  expression (not a top-level for await or await using, which detection
-  leaves in a Script). Otherwise nil, and the Script reading's error stands. }
+  counts only when it parses and has what makes a detected entry a Module
+  (ADR 0140): an import or export declaration, a top-level await expression,
+  or a top-level for await statement, which the engine runs as a Module
+  (HasTopLevelForAwait in Goccia.Eval). A top-level await using, which a
+  detected Script refuses, does not count. Otherwise nil, and the Script
+  reading's error stands. }
 function ParseModuleReadingAfterHTMLComment(const ASource: TStringList;
   const AFileName: string;
   const AOptions: TGocciaSourcePipelineOptions;
@@ -777,7 +781,7 @@ begin
       Exit(nil);
   end;
   if not Result.FModuleDeclarationStart.Found and
-     not Result.FTopLevelAwaitExpression then
+     not Result.FTopLevelAwaitExpression and not Result.FTopLevelForAwait then
     FreeAndNil(Result);
 end;
 

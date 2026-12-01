@@ -164,6 +164,7 @@ type
     FFunctionDepth: Integer;
     FHasTopLevelAwait: Boolean;
     FTopLevelAwaitExpression: Boolean;
+    FTopLevelForAwait: Boolean;
     FPrivateClassContexts: TObjectList<TGocciaPrivateClassContext>;
     FActiveLabels: TUnicodeStringList;
     FActiveIterationLabels: TUnicodeStringList;
@@ -695,6 +696,10 @@ type
       makes detection settle on Module (ADR 0140). A top-level for await or
       await using sets HasTopLevelAwait on the program, not this. }
     property TopLevelAwaitExpression: Boolean read FTopLevelAwaitExpression;
+    { Whether the last Parse met a top-level for await statement, outside
+      functions and class bodies: the engine runs a detected entry with one as
+      a Module (HasTopLevelForAwait in Goccia.Eval). }
+    property TopLevelForAwait: Boolean read FTopLevelForAwait;
     property ModuleSyntaxDetected: Boolean read FModuleSyntaxDetected;
     property ModuleDeclarationStart: TGocciaModuleDeclarationStart
       read FModuleDeclarationStart;
@@ -7911,7 +7916,11 @@ begin
   begin
     IsAwait := True;
     if FFunctionDepth = 0 then
+    begin
       FHasTopLevelAwait := True;
+      if FStaticBlockFunctionDepth < 0 then
+        FTopLevelForAwait := True;
+    end;
     Advance; // consume 'await'
   end;
 
@@ -11183,6 +11192,7 @@ begin
   FStrictModeSourceActive := FInheritedStrictMode;
   FHasTopLevelAwait := False;
   FTopLevelAwaitExpression := False;
+  FTopLevelForAwait := False;
   FModuleSyntaxDetected := False;
   FModuleDeclarationStart := Default(TGocciaModuleDeclarationStart);
   FAmbiguousTopLevelAwait := False;
