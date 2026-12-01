@@ -19,6 +19,12 @@
 # in-region mirror, which is several times faster than the archive itself),
 # followed always by archive.ubuntu.com and security.ubuntu.com. Elsewhere it is ports.ubuntu.com, then the archive, which
 # carries arm64 from Ubuntu 26.04 on.
+#
+# When the download fails on every mirror, as in an Ubuntu-side outage, the
+# refresh and install run again after a wait that grows (30, 60, then 120 s),
+# until an attempt would start more than 8 minutes after the first. Only a
+# failure in which every apt error is a failed download is retried; any other
+# error, such as an unknown package or a bad signature, fails at once.
 set -euo pipefail
 
 package="libjavascriptcoregtk-bin"
@@ -77,15 +83,51 @@ apt_options=(
   -o "Acquire::Languages=none"
   -o "Acquire::IndexTargets::deb::CNF::DefaultEnabled=false"
   -o "Acquire::IndexTargets::deb::DEP-11::DefaultEnabled=false"
+  # A failed index download is an error, not a warning, so that it is retried
+  # rather than leaving install to report "Unable to locate package"
+  -o "APT::Update::Error-Mode=any"
+  # Runner images allow 1 retry for each file; apt's own default is 3
+  -o "Acquire::Retries=3"
 )
+
+# Runs apt-get with its output shown and kept in $apt_log, in English so that
+# its errors can be read
+apt_log="$state/apt.log"
+run_apt() {
+  sudo DEBIAN_FRONTEND=noninteractive LC_ALL=C apt-get "${apt_options[@]}" "$@" 2>&1 | tee "$apt_log"
+}
+
+# True when apt reported errors and each was a download that failed
+download_failed() {
+  local errors
+  errors="$(grep '^E: ' "$apt_log" || true)"
+  [ -n "$errors" ] &&
+    ! grep -v -E '^E: (Failed to fetch |Unable to fetch some archives|Some index files failed to download)' <<<"$errors" >/dev/null
+}
+
+deadline=$((started + 480))
+waits=(30 60 120)
+attempt=1
 # The index is refreshed first, so that the parallel JetStream shards, whose
 # reports the merge requires to name one JSC version, install the archive's
 # current package rather than whatever each runner image cached.
-sudo apt-get "${apt_options[@]}" update
-sudo DEBIAN_FRONTEND=noninteractive apt-get "${apt_options[@]}" install -y --no-install-recommends "$package"
+until run_apt update && run_apt install -y --no-install-recommends "$package"; do
+  if ! download_failed; then
+    echo "install-jsc.sh: attempt $attempt failed with an error other than a failed download; not retrying" >&2
+    exit 1
+  fi
+  wait_seconds="${waits[$((attempt - 1))]:-120}"
+  if [ $(($(date +%s) + wait_seconds)) -gt "$deadline" ]; then
+    echo "install-jsc.sh: attempt $attempt could not download from any mirror; giving up after $(($(date +%s) - started)) s" >&2
+    exit 1
+  fi
+  echo "install-jsc.sh: attempt $attempt could not download from any mirror; retrying in $wait_seconds s" >&2
+  sleep "$wait_seconds"
+  attempt=$((attempt + 1))
+done
 finished="$(date +%s)"
 
 version="$(dpkg-query -W -f='${Version}' "$package")"
-echo "Installed $package $version for $codename ($architecture) in $((finished - started)) s, from the mirrors:"
+echo "Installed $package $version for $codename ($architecture) in $((finished - started)) s (attempt $attempt), from the mirrors:"
 sed 's/^/  /' "$mirrors"
 jsc --useJIT=false -e 'print("JavaScriptCore " + (1 + 2))'
