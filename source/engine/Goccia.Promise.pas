@@ -1066,10 +1066,10 @@ begin
         ThrowTypeError('The iterator does not provide a ''throw'' method');
         Exit(Reject);
       end;
-      { %AsyncFromSyncIteratorPrototype%.throw: GetMethod refuses a throw that is not callable, with yield*'s text }
+      { %AsyncFromSyncIteratorPrototype%.throw: GetMethod refuses a throw that is not callable, with yield*'s catalogue text }
       if not IsCallable(M) then
       begin
-        ThrowTypeError('Iterator throw is not callable');
+        ThrowTypeError(Format(SErrorIteratorMethodNotCallable, ['throw']));
         Exit(Reject);
       end;
       A := RootAt(TempTop - 3);
