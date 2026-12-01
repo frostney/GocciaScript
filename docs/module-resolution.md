@@ -269,8 +269,10 @@ or a plain script imported only for its side effects (`import "./setup.cjs"`).
 Such a file loads once it is renamed to `.js` or `.mjs`, as module code. The
 real path decides, so a `.js` symlink to a `.cjs` file is refused too. An
 import with a type (`with { type: "text" }`, `"bytes"`) still reads a `.cjs`
-file, since it runs nothing. A `.cjs` file named as the entry is not imported:
-it runs as a Script
+file, since it runs nothing, statically as well as through `import()`:
+`import source from "./legacy.cjs" with { type: "text" }` is the file's text,
+and `with { type: "bytes" }` its bytes. A `.cjs` file named as the entry is not
+imported: it runs as a Script
 ([Entry source type](language.md#modules)). The rule is
 [ADR 0223](adr/0223-an-imported-cjs-file-is-refused-as-commonjs.md), which
 amends ADR 0212.
