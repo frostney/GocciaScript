@@ -563,7 +563,7 @@ begin
   begin
     if not GetElemV(A0, SymIterator, M) then begin PopRoots(1); Exit; end;
     if ((M = VUndefined) or (M = VNull)) then Result := FromValues(Kind, RootAt(TempTop - 1), Args[1], False, Res)
-    else if not IsCallable(M) then Result := ThrowTypeError('@@iterator is not a function')
+    else if not IsCallable(M) then Result := ThrowNotIterable(Args[1], '')
     else if IterToList(Args[1], M, L) then Result := FromValues(Kind, RootAt(TempTop - 1), L, True, Res);
   end;
   PopRoots(1);

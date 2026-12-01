@@ -13,7 +13,7 @@ begin
   Base := TempTop;
   if not ((M = VUndefined) or (M = VNull)) then
   begin
-    if not IsCallable(M) then Exit(ThrowTypeError('@@iterator is not a function'));
+    if not IsCallable(M) then Exit(ThrowNotIterable(Args[1], ''));
     if not IterToList(Args[1], M, L) then Exit(False);
   end
   else if not ToObjectV(Args[1], L) then Exit(False);

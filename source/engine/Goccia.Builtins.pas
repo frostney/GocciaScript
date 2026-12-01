@@ -30,7 +30,7 @@ threadvar
 implementation
 
 uses
-  NumericText, Goccia.ObjModel, BigInteger, Goccia.BigIntV, TextSemantics, UnicodeNormalization
+  NumericText, Goccia.ObjModel, BigInteger, Goccia.BigIntV, TextSemantics, UnicodeNormalization, Goccia.Error.Messages
   {$IFDEF GOCCIA_FAULT_INJECTION}, Goccia.FaultInjection{$ENDIF};
 
 { FPC 3.3.1 writes a call of a procedural threadvar as a direct call of the variable in its GNU assembler output
@@ -3206,7 +3206,7 @@ end;
 { 24.1.1.2 AddEntriesFromIterable (Pairs: [key, value] entry objects) / 24.2.1.1 Set step 8: Adder called on
   Target for each value of Iterable; an abrupt completion closes the iterator }
 function AddFromIterable(Target, Iterable, Adder: TValue; Pairs: Boolean): Boolean;
-var It, NextM, V, R: TValue; Done: Boolean; Base, N: Integer; A: array[0..1] of TValue;
+var It, NextM, V, R: TValue; Done: Boolean; Base, N: Integer; A: array[0..1] of TValue; Text: UnicodeString;
   function Fail(Close: Boolean): Boolean;
   begin
     if Close then IteratorCloseV(RootAt(Base + 2), True);
@@ -3216,7 +3216,9 @@ var It, NextM, V, R: TValue; Done: Boolean; Base, N: Integer; A: array[0..1] of 
 begin
   Base := TempTop;
   PushRoot(Target); PushRoot(Adder);
-  if not GetIteratorRec(Iterable, It, NextM) then Exit(Fail(False));
+  if Pairs then Text := Format(SErrorMapConstructorNotIterable, ['Map'])
+  else Text := Format(SErrorMapConstructorNotIterable, ['Set']);
+  if not GetIteratorRec(Iterable, It, NextM, Text) then Exit(Fail(False));
   PushRoot(It); PushRoot(NextM);
   while True do
   begin
@@ -3227,7 +3229,7 @@ begin
     begin
       if not IsObject(V) then
       begin
-        ThrowTypeError('Iterator value is not an entry object');
+        ThrowTypeError('Iterator value ' + ValueDisplayText(V) + ' is not an entry object');
         Exit(Fail(True));
       end;
       if not GetElemV(V, MkInt(0), R) then Exit(Fail(True));

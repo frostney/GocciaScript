@@ -419,8 +419,13 @@ function GLexIsConst(I: Integer): Boolean;
 function IsConstructorV(V: TValue): Boolean;
 { 7.4.11 IteratorClose: Throwing keeps the pending exception (errors of return() are ignored, False returned) }
 function IteratorCloseV(It: TValue; Throwing: Boolean): Boolean;
-{ 7.4.2 GetIterator(obj, sync) as an iterator record: the iterator and its next method }
-function GetIteratorRec(V: TValue; var It, NextM: TValue): Boolean;
+{ 7.4.2 GetIterator(obj, sync) as an iterator record: the iterator and its next method. A value that is not iterable
+  (nullish, or its @@iterator not callable) throws NotIterable, or the catalogue's '%s' is not iterable when that is
+  empty (ThrowNotIterable) }
+function GetIteratorRec(V: TValue; var It, NextM: TValue; const NotIterable: UnicodeString = ''): Boolean;
+{ the TypeError for a value that is not iterable: Text, or when empty the catalogue's '%s' is not iterable naming V's
+  type (null for null, a Map's or a Set's class) }
+function ThrowNotIterable(V: TValue; const Text: UnicodeString): Boolean;
 { 7.4.8 IteratorStep(record) }
 function IteratorStepRec(It, NextM: TValue; var Value: TValue; var Done: Boolean): Boolean;
 { the key of a Symbol value }
@@ -545,7 +550,7 @@ function OrdinaryHasInstance(C, V: TValue; var Res: Boolean): Boolean;
   trap's error pending }
 function OwnKeys(O: PObj; OnlyEnumerable: Boolean; var Keys: TValue): Boolean;
 function DefineOwn(O: TValue; Key: PStr; V: TValue; Flags: Byte): Boolean;
-function GetIterator(V: TValue; var It: TValue): Boolean;
+function GetIterator(V: TValue; var It: TValue; const NotIterable: UnicodeString = ''): Boolean;
 function IteratorStep(It: TValue; var Value: TValue; var Done: Boolean): Boolean;
 { an intrinsic iterator's own step (its next native): never through a replaced next }
 function IntrinsicIteratorStep(It: TValue; var Value: TValue; var Done: Boolean): Boolean;
@@ -2671,9 +2676,10 @@ begin
   Result := GIOkIP and (GetSlot(IP, GISlotIP) = IterSelfFn);
 end;
 
-function GetIteratorRec(V: TValue; var It, NextM: TValue): Boolean;
+function GetIteratorRec(V: TValue; var It, NextM: TValue; const NotIterable: UnicodeString): Boolean;
 var F: TValue;
 begin
+  if IsNullish(V) then Exit(ThrowNotIterable(V, NotIterable));
   { a generator with the intrinsics in place: itself, its next the intrinsic (stepped without a call) }
   if IsObject(V) and (ObjOf(V)^.OKind = okGenerator) and GenIterationIntact(ObjOf(V)) then
   begin
@@ -2684,7 +2690,7 @@ begin
   { strings, arguments objects and typed arrays iterate like arrays while the intrinsics are in place }
   if (IsString(V) or (IsObject(V) and (ObjOf(V)^.OKind in [okArguments, okTypedArray]))) and ArrayIterationIntact then
   begin
-    if not GetIterator(V, It) then Exit(False);
+    if not GetIterator(V, It, NotIterable) then Exit(False);
     if IsObject(It) and (ObjOf(It)^.OKind = okIterator) and ((KindFlags(ObjOf(It)) <> 1) or StringIterationIntact) then
     begin
       if KindFlags(ObjOf(It)) = 1 then NextM := StringIterNextFn else NextM := ArrayIterNextFn;
@@ -2708,7 +2714,12 @@ begin
   end;
   PushRoot(V);
   if not GetElemV(V, SymIterator, F) then begin PopRoots(1); Exit(False); end;
-  if not IsCallable(F) then begin PopRoots(1); Exit(ThrowTypeError('value is not iterable')); end;
+  if not IsCallable(F) then
+  begin
+    V := RootAt(TempTop - 1);
+    PopRoots(1);
+    Exit(ThrowNotIterable(V, NotIterable));
+  end;
   if not CallValue(F, RootAt(TempTop - 1), nil, 0, It) then begin PopRoots(1); Exit(False); end;
   PopRoots(1);
   if not IsObject(It) then Exit(ThrowTypeError('iterator is not an object'));
@@ -5103,9 +5114,10 @@ begin
   Result := MkPtr(O);
 end;
 
-function GetIterator(V: TValue; var It: TValue): Boolean;
+function GetIterator(V: TValue; var It: TValue; const NotIterable: UnicodeString): Boolean;
 var F: TValue;
 begin
+  if IsNullish(V) then Exit(ThrowNotIterable(V, NotIterable));
   { an array whose @@iterator is the intrinsic one (no own property shadows it) }
   if IsObject(V) and (ObjOf(V)^.OKind = okArray) and (ObjOf(V)^.Shape^.Proto = ArrayProto) and
      (ShapeLookup(ObjOf(V)^.Shape, SymKey(SymIterator)) < 0) and ArrayIterationIntact then
@@ -5137,7 +5149,7 @@ begin
       if IsObject(V) then Write(ErrOutput, ' okind ', ObjOf(V)^.OKind, ' proto=arrayproto ', ObjOf(V)^.Shape^.Proto = ArrayProto, ' F ', IntToHex(F, 16));
       WriteLn(ErrOutput);
     end;
-    Exit(ThrowTypeError('value is not iterable'));
+    Exit(ThrowNotIterable(V, NotIterable));
   end;
   if (F = ArrayValuesFnPublic) and IsObject(V) and (ObjOf(V)^.OKind in [okArray, okArguments]) then
   begin
@@ -7487,6 +7499,17 @@ end;
 function ThrowIterResultNotObject(V: TValue): Boolean;
 begin
   Result := ThrowTypeError('Iterator result ' + ValueDisplayText(V) + ' is not an object');
+end;
+
+function ThrowNotIterable(V: TValue; const Text: UnicodeString): Boolean;
+var Name: UnicodeString;
+begin
+  if Text <> '' then Exit(ThrowTypeError(Text));
+  if V = VNull then Name := 'null'
+  else if IsObject(V) and (ObjOf(V)^.OKind = okMap) then Name := 'Map'
+  else if IsObject(V) and (ObjOf(V)^.OKind = okSet) then Name := 'Set'
+  else Name := TypeOfStr(V);
+  Result := ThrowTypeError(Format(SErrorNotIterable, [Name]));
 end;
 
 function DescribeValue(V: TValue): UnicodeString;

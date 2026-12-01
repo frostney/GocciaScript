@@ -50,10 +50,27 @@
     if (!isCallable(f)) return false;
     try { construct(StringCtor, [], f); return true; } catch (e) { return false; }
   }
-  function getMethod(v, k) {
+  // the TypeError for a value that is not iterable: text, or else the engine's '%s' is not iterable naming the value's
+  // type (null for null, a Map's or a Set's class), as its own iteration names it
+  var mapSizeGetter = Object.getOwnPropertyDescriptor(MP, "size").get;
+  var setSizeGetter = Object.getOwnPropertyDescriptor(Set.prototype, "size").get;
+  function notIterable(v, text) {
+    if (text !== undefined) return new TypeErr(text);
+    var name = v === null ? "null" : typeof v;
+    if (name === "object") {
+      try { apply(mapSizeGetter, v, []); name = "Map"; } catch (e) {
+        try { apply(setSizeGetter, v, []); name = "Set"; } catch (e2) {}
+      }
+    }
+    return new TypeErr("'" + name + "' is not iterable");
+  }
+  // 7.3.11 GetMethod(v, @@iterator or @@asyncIterator): undefined when absent; a value that cannot have one, or one
+  // that is not callable, is not iterable (text, or the engine's own)
+  function getMethod(v, k, text) {
+    if (v === undefined || v === null) throw notIterable(v, text);
     var f = v[k];
     if (f === undefined || f === null) return undefined;
-    if (!isCallable(f)) throw new TypeErr("not a function");
+    if (!isCallable(f)) throw notIterable(v, text);
     return f;
   }
   function closeAsync(it) {
@@ -121,15 +138,16 @@
 
   // 7.3.35 GroupBy ( items, callback, keyCoercion )
   function groupBy(items, callback, property) {
-    if (items === undefined || items === null) throw new TypeErr("groupBy called on null or undefined");
+    var notIterableText = (property ? "Object" : "Map") + ".groupBy requires an iterable as first argument";
+    if (items === undefined || items === null) throw new TypeErr(notIterableText);
     if (!isCallable(callback)) throw new TypeErr("groupBy: the callback is not a function");
     // index: each key's place in keys and groups. A Map compares keys by SameValueZero, which here is the spec's
     // SameValue: Object.groupBy's keys are property keys, and Map.groupBy turns -0 into +0 first (NaN finds NaN in
     // both). A search of keys for every value made a call over n values with g groups O(n * g); through the Map it
     // is linear.
     var keys = newList(), groups = newList(), index = new MapCtor();
-    var m = getMethod(items, SymIterator);
-    if (m === undefined) throw new TypeErr("groupBy: items is not iterable");
+    var m = getMethod(items, SymIterator, notIterableText);
+    if (m === undefined) throw new TypeErr(notIterableText);
     var it = apply(m, items, []);
     if (!isObject(it)) throw new TypeErr("the iterator is not an object");
     var next = it.next;
@@ -203,8 +221,9 @@
   function canHoldWeakly(v) { return isObject(v) || (typeof v === "symbol" && SymbolKeyFor(v) === undefined); }
   // 24.1.1.2 AddEntriesFromIterable / the WeakSet constructor's loop
   function addEntries(target, iterable, adder, pairs) {
-    var m = getMethod(iterable, SymIterator);
-    if (m === undefined) throw new TypeErr((pairs ? "WeakMap" : "WeakSet") + " constructor requires an iterable");
+    var notIterableText = (pairs ? "WeakMap" : "WeakSet") + " constructor requires an iterable";
+    var m = getMethod(iterable, SymIterator, notIterableText);
+    if (m === undefined) throw new TypeErr(notIterableText);
     var it = apply(m, iterable, []);
     if (!isObject(it)) throw new TypeErr("the iterator is not an object");
     var next = it.next;
@@ -987,9 +1006,10 @@
   var hasOwnProp = Object.prototype.hasOwnProperty, ToObj = Object;
   var objectStatics = {
     fromEntries(iterable) {
-      if (iterable === undefined || iterable === null) throw new TypeErr("Object.fromEntries called on null or undefined");
+      var notIterableText = "Object.fromEntries requires an iterable of key-value pairs";
+      if (iterable === undefined || iterable === null) throw new TypeErr(notIterableText);
       var o = {}, m = iterable[SymIterator];
-      if (!isCallable(m)) throw new TypeErr("Object.fromEntries: the argument is not iterable");
+      if (!isCallable(m)) throw new TypeErr(notIterableText);
       var it = apply(m, iterable, []);
       if (!isObject(it)) throw new TypeErr("Object.fromEntries: the iterator is not an object");
       var next = it.next;
@@ -999,7 +1019,7 @@
         if (r.done) return o;
         var e = r.value;
         try {
-          if (!isObject(e)) throw new TypeErr("Object.fromEntries: an entry is not an object");
+          if (!isObject(e)) throw new TypeErr("Iterator value " + StringCtor(e) + " is not an entry object");
           var k = e[0], v = e[1];
           CreateDataPropertyOrThrow(o, k, v);
         } catch (err) {

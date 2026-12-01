@@ -1742,7 +1742,7 @@ begin
   { 7.3.11 GetMethod(items, @@iterator): a nullish items throws in GetV }
   if not GetElemV(Arg(Args, Argc, 1), SymIterator, UsingIt) then Exit(False);
   if IsNullish(UsingIt) then UsingIt := VUndefined
-  else if not IsCallable(UsingIt) then Exit(ThrowTypeError('Array.from: @@iterator is not a function'));
+  else if not IsCallable(UsingIt) then Exit(ThrowNotIterable(Args[1], ''));
   Base := TempTop;
   if UsingIt <> VUndefined then
   begin
