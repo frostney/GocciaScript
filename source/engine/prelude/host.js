@@ -9,6 +9,7 @@
   // what the functions below call, captured before any script runs: a script that replaces a prototype method or a
   // global does not reach into the host's built-ins
   const ObjectCreate = Object.create, ObjectKeys = Object.keys, getOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
+  const ObjectSetPrototypeOf = Object.setPrototypeOf;
   const ObjectHasOwn = Object.hasOwn;
   const ArrayIsArray = Array.isArray, JSONParse = JSON.parse, ReflectApply = Reflect.apply;
   const StringCtor = String, NumberCtor = Number, TypeErrorCtor = TypeError, ErrorCtor = Error;
@@ -72,17 +73,19 @@
   // goccia:ast (experimental-ast): the parse tree as Goccia.AST.Report reports it, its objects with null
   // prototypes and its tokens ordinary objects, as the Pascal engines materialize them
   if (configFlag('experimental-ast')) {
-    const rebuild = (v) => {
+    // the objects JSONParse just made, given null prototypes where they are: nothing else holds them, and their
+    // properties are already the writable, enumerable, configurable data properties a node has, so nothing is copied;
+    // the arrays stay the ordinary arrays JSONParse made
+    const nullPrototypes = (v) => {
       if (ArrayIsArray(v)) {
-        const a = [];
-        for (let i = 0; i < v.length; i++) append(a, rebuild(v[i]));
-        return a;
+        for (let i = 0; i < v.length; i++) nullPrototypes(v[i]);
+        return v;
       }
       if (v === null || typeof v !== 'object') return v;
-      const o = ObjectCreate(null);
+      ObjectSetPrototypeOf(v, null);
       const keys = ObjectKeys(v);
-      for (let i = 0; i < keys.length; i++) defineProperty(o, keys[i], { __proto__: null, value: rebuild(v[keys[i]]), writable: true, enumerable: true, configurable: true });
-      return o;
+      for (let i = 0; i < keys.length; i++) nullPrototypes(v[keys[i]]);
+      return v;
     };
     const parse = {
       parse(source, options = undefined) {
@@ -94,8 +97,8 @@
           flag('expressions', false), fileName));
         const result = ObjectCreate(null);
         result.source = raw.source;
-        result.comments = rebuild(raw.comments);
-        result.root = rebuild(raw.root);
+        result.comments = nullPrototypes(raw.comments);
+        result.root = nullPrototypes(raw.root);
         // the report lists tokens only when asked (an absent field must not find one a script put on Object.prototype).
         // JSONParse already made them what a token is, an ordinary object of writable, enumerable, configurable data
         // properties in an ordinary array, so they are not copied: a file has tens of thousands of them.
