@@ -101,6 +101,9 @@ type
     // Where the last type argument list that did not close stopped scanning.
     // A list that starts before it would stop there too (IsJSXStart).
     FTypeArgumentsScannedTo: Integer;
+    // The last character copied that is neither whitespace nor part of a
+    // comment, 0 before the first: the end of the token before a `<`.
+    FLastSignificant: Integer;
 
     function Peek: Char; {$IFDEF FPC}inline;{$ENDIF}
     function PeekAt(const AOffset: Integer): Char; {$IFDEF FPC}inline;{$ENDIF}
@@ -151,6 +154,9 @@ type
 
     function IsJSXContext: Boolean;
     function IsJSXStart: Boolean;
+    function OpensTypeParameterList(const ANameStart: Integer): Boolean;
+    function StartsAssignmentExpression: Boolean;
+    function IdentifierEndAt(const AIndex: Integer): Integer;
     function IsIdentifierStart(const AChar: Char): Boolean; {$IFDEF FPC}inline;{$ENDIF}
     function IsIdentifierPart(const AChar: Char): Boolean; {$IFDEF FPC}inline;{$ENDIF}
 
@@ -475,6 +481,8 @@ begin
   C := FSource[FPos];
   FOriginRuns.NoteCopy(FOutput.Length, FPos - 1, 1);
   FOutput.AppendChar(C);
+  if C > ' ' then
+    FLastSignificant := FPos;
   if C = #10 then
   begin
     Inc(FOutputLine);
@@ -674,13 +682,20 @@ begin
 end;
 
 procedure TGocciaJSXTransformer.CopyLineComment;
+var
+  LastSignificant: Integer;
 begin
+  LastSignificant := FLastSignificant;
   while not IsAtEnd and (CurrentChar <> #10) do
     CopyChar;
+  FLastSignificant := LastSignificant;
 end;
 
 procedure TGocciaJSXTransformer.CopyBlockComment;
+var
+  LastSignificant: Integer;
 begin
+  LastSignificant := FLastSignificant;
   CopyChar;
   CopyChar;
   while not IsAtEnd do
@@ -689,10 +704,11 @@ begin
     begin
       CopyChar;
       CopyChar;
-      Exit;
+      Break;
     end;
     CopyChar;
   end;
+  FLastSignificant := LastSignificant;
 end;
 
 function TGocciaJSXTransformer.CopyIdentifierOrKeyword: string;
@@ -918,17 +934,16 @@ begin
   if not IsIdentifierStart(PeekAt(1)) then
     Exit(False);
 
-  Index := FPos + 2;
-  while (Index <= Length(FSource)) and IsIdentifierPart(FSource[Index]) do
-    Inc(Index);
+  if StartsAssignmentExpression and OpensTypeParameterList(FPos + 1) then
+    Exit(False);
+
+  Index := IdentifierEndAt(FPos + 1);
   while (Index <= Length(FSource)) and (FSource[Index] = '.') do
   begin
     Inc(Index);
     if (Index > Length(FSource)) or not IsIdentifierStart(FSource[Index]) then
       Exit(False);
-    Inc(Index);
-    while (Index <= Length(FSource)) and IsIdentifierPart(FSource[Index]) do
-      Inc(Index);
+    Index := IdentifierEndAt(Index);
   end;
 
   // `<Foo<string> ...`: the tag's type arguments, which only a list that
@@ -971,6 +986,141 @@ begin
     Exit(False);
   Tail := FSource[Index];
   Result := IsIdentifierStart(Tail) or CharInSet(Tail, ['{', '/', '>']);
+end;
+
+{ Whether the `<` before ANameStart opens a generic arrow's type parameter
+  list rather than an element, by TypeScript's rule for JSX sources
+  (parser.ts, isParenthesizedArrowFunctionExpressionWorker): a name that is
+  not a reserved word, or `const` and a name, followed by `,` or `=`, or by
+  `extends` and then anything but `=`, `>` or `/`. So `<T,>`, `<T = U>` and
+  `<K extends keyof P>` open a list, while `<T extends>`, `<T extends="a">`,
+  `<T extends />` and `<var extends x />` are elements. Whitespace and
+  comments between the tokens are skipped, as TypeScript's scanner skips
+  them. }
+function TGocciaJSXTransformer.OpensTypeParameterList(
+  const ANameStart: Integer): Boolean;
+
+  function CharAt(const AIndex: Integer): Char;
+  begin
+    if AIndex <= Length(FSource) then
+      Result := FSource[AIndex]
+    else
+      Result := #0;
+  end;
+
+  { TypeScript's reserved words: ECMAScript's ReservedWord less `await` and
+    `yield`, which TypeScript reads as names outside the functions that
+    give them meaning. }
+  function IsTypeScriptReservedWord(const AWord: string): Boolean;
+  begin
+    Result := IsReservedWord(AWord) and (AWord <> KEYWORD_AWAIT) and
+      (AWord <> KEYWORD_YIELD);
+  end;
+
+var
+  Name: string;
+  NameEnd, Next: Integer;
+begin
+  NameEnd := IdentifierEndAt(ANameStart);
+  Name := Copy(FSource, ANameStart, NameEnd - ANameStart);
+  Next := SkipTriviaAt(NameEnd);
+  if Name = KEYWORD_CONST then
+  begin
+    if not IsIdentifierStart(CharAt(Next)) then
+      Exit(False);
+    NameEnd := IdentifierEndAt(Next);
+    Next := SkipTriviaAt(NameEnd);
+  end
+  else if IsTypeScriptReservedWord(Name) then
+    Exit(False);
+
+  case CharAt(Next) of
+    ',':
+      Exit(True);
+    // `=` alone, not the `==`, `===` or `=>` it starts.
+    '=':
+      Exit(not CharInSet(CharAt(Next + 1), ['=', '>']));
+  end;
+
+  NameEnd := IdentifierEndAt(Next);
+  if Copy(FSource, Next, NameEnd - Next) <> KEYWORD_EXTENDS then
+    Exit(False);
+
+  Next := SkipTriviaAt(NameEnd);
+  case CharAt(Next) of
+    '>':
+      Result := False;
+    // `=` and `/` alone; `==`, `=>` and `/=` are other tokens.
+    '=':
+      Result := CharInSet(CharAt(Next + 1), ['=', '>']);
+    '/':
+      Result := CharAt(Next + 1) = '=';
+  else
+    Result := True;
+  end;
+end;
+
+{ Whether a `<` here starts an AssignmentExpression, the one place
+  TypeScript looks for a generic arrow (parser.ts,
+  parseAssignmentExpressionOrHigher). After a binary or unary operator it
+  parses an element without that lookahead, so `ok && <Foo extends bar />`
+  stays an element. The start of the input, a line break, which may start a
+  statement, and an expression container's `{` count; so do the
+  punctuators and keywords an AssignmentExpression follows. }
+function TGocciaJSXTransformer.StartsAssignmentExpression: Boolean;
+var
+  Last, WordStart: Integer;
+  C, Before: Char;
+  Word: string;
+begin
+  if FLastTokenKind <> ltkOperator then
+    Exit(FLastTokenKind in [ltkNone, ltkLineBreak]);
+  Last := FLastSignificant;
+  if Last = 0 then
+    Exit(True);
+  C := FSource[Last];
+  if IsIdentifierPart(C) then
+  begin
+    WordStart := Last;
+    while (WordStart > 1) and IsIdentifierPart(FSource[WordStart - 1]) do
+      Dec(WordStart);
+    Word := Copy(FSource, WordStart, Last - WordStart + 1);
+    Exit((Word = KEYWORD_RETURN) or (Word = KEYWORD_THROW) or
+      (Word = KEYWORD_CASE) or (Word = KEYWORD_YIELD) or (Word = KEYWORD_OF));
+  end;
+  if Last > 1 then
+    Before := FSource[Last - 1]
+  else
+    Before := #0;
+  case C of
+    '(', '[', '{', ',', ';', ':':
+      Result := True;
+    // `?` but not `??`; `?.` is no operator before a `<`.
+    '?':
+      Result := Before <> '?';
+    // `...`, a spread or rest element.
+    '.':
+      Result := Before = '.';
+    // `=>`, but not `>`, `>>` or `>>>`.
+    '>':
+      Result := Before = '=';
+    // `=` and every compound assignment, but not `==`, `!=`, `<=` or `>=`
+    // (`<<=`, `>>=` and `>>>=` are assignments).
+    '=':
+      Result := not CharInSet(Before, ['=', '!', '<', '>']) or
+        ((Last > 2) and CharInSet(Before, ['<', '>']) and
+         (FSource[Last - 2] = Before));
+  else
+    Result := False;
+  end;
+end;
+
+// The index after the identifier characters that start at AIndex.
+function TGocciaJSXTransformer.IdentifierEndAt(const AIndex: Integer): Integer;
+begin
+  Result := AIndex;
+  while (Result <= Length(FSource)) and IsIdentifierPart(FSource[Result]) do
+    Inc(Result);
 end;
 
 function TGocciaJSXTransformer.IsIdentifierStart(const AChar: Char): Boolean;
@@ -1998,6 +2148,9 @@ begin
   GuardPosition := 0;
   SavedTokenKind := FLastTokenKind;
   FLastTokenKind := ltkOperator;
+  // The container's `{`, consumed with the element: what follows it starts
+  // an AssignmentExpression.
+  FLastSignificant := FPos - 1;
   while not IsAtEnd do
   begin
     RequireScanProgress(GuardPosition, scExpression);
