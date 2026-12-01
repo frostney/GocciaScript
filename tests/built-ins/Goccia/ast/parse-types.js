@@ -798,6 +798,49 @@ describe("ast.parse with expressions: type syntax", () => {
     }
   });
 
+  test("with jsx on, extends after a binary operator is an attribute, as in TypeScript", () => {
+    keepsElement("const e = ok && <Foo extends bar />;\n");
+    keepsElement("const e = a + <Foo extends bar />;\n");
+    keepsElement("const e = a ?? <Foo extends bar />;\n");
+    keepsElement("const e = ok &&\n  <Foo extends bar />;\n");
+  });
+
+  test("with jsx on, extends after a unary operator or keyword is an attribute, as in TypeScript", () => {
+    keepsElement("const e = !<Foo extends bar />;\n");
+    keepsElement("const e = typeof <Foo extends bar />;\n");
+  });
+
+  test("with jsx on, a constrained generic arrow opens after an assignment operator", () => {
+    expect(opensArrow("let f;\nf ??= <T extends object>(x: T) => x;\n")).toBe("<T extends object>");
+    expect(opensArrow("let f;\nf >>>= <T extends object>(x: T) => x;\n")).toBe("<T extends object>");
+  });
+
+  test("with jsx on, a constrained generic arrow opens after return", () => {
+    expect(opensArrow("function g() { return <T extends object>(x: T) => x; }\n")).toBe("<T extends object>");
+  });
+
+  test("with jsx on, a constrained generic arrow opens as an argument, an element or a spread", () => {
+    expect(opensArrow("use(<T extends object>(x: T) => x);\n")).toBe("<T extends object>");
+    expect(opensArrow("const a = [<T extends object>(x: T) => x];\n")).toBe("<T extends object>");
+    expect(opensArrow("use(a, /* c */ <T extends object>(x: T) => x);\n")).toBe("<T extends object>");
+    expect(opensArrow("use(...<T extends object>(x: T) => [x]);\n")).toBe("<T extends object>");
+  });
+
+  test("with jsx on, a constrained generic arrow opens in a conditional's branches", () => {
+    expect(opensArrow("const f = ok ? <T extends object>(x: T) => x : null;\n")).toBe("<T extends object>");
+  });
+
+  test("with jsx on, a constrained generic arrow opens after an arrow", () => {
+    expect(opensArrow("const f = () => <T extends object>(x: T) => x;\n")).toBe("<T extends object>");
+  });
+
+  test("with jsx on, a constrained generic arrow opens in a child expression container", () => {
+    const source = "const e = ok && <div>{<T extends object>(x: T) => x}</div>;\n";
+    const result = parseTypes(source, { jsx: true, fileName: "C.tsx" });
+
+    expect(text(result, find(result.root, "TSTypeParameterDeclaration"))).toBe("<T extends object>");
+  });
+
   test("children nest inside their parent and siblings do not overlap", () => {
     const source = [
       "type Deep = { a: Map<string, [x: number, y?: Array<{ z: 'q' }>]>; b(c: () => void): Promise<void> };",

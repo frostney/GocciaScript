@@ -125,6 +125,7 @@ const
     KEYWORD_WITH, KEYWORD_YIELD
   );
 
+// ES2026 §12.7.2 ReservedWord
 function IsReservedWord(const AName: string): Boolean;
 var
   I: Integer;
