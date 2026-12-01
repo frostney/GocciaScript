@@ -211,7 +211,7 @@ implementation
 
 uses
   Math, MemoryDetection, Generics.Collections, Goccia.Artifact, Goccia.Builtins, Goccia.Instructions, Goccia.VM, Goccia.Typed, Goccia.Modules, Goccia.Snapshot, Goccia.Promise, Goccia.Atomics, Goccia.Eval, Goccia.Weak, Goccia.HeapSnapshot,
-  Goccia.Spec.Data, Goccia.Version, Goccia.Platform, Goccia.URL.Parser, Goccia.SourcePipeline, Goccia.Vitest.MockHoist,
+  Goccia.DiagnosticPaths, Goccia.Spec.Data, Goccia.Version, Goccia.Platform, Goccia.URL.Parser, Goccia.SourcePipeline, Goccia.Vitest.MockHoist,
   Goccia.AST.Report, Goccia.FileExtensions, TextSemantics, TextEncoding, Goccia.HostSemver, Goccia.DataTree,
   Goccia.YAML, Goccia.TOML, Goccia.URI, Goccia.NativeLimits, Goccia.Modules.Virtual, Goccia.Packages.Address, Goccia.Error.Suggestions,
   Goccia.Fetch, Goccia.Sandbox, TimingUtils, Goccia.ThreadCleanupRegistry, ConsoleStreams, Goccia.EngineFault;
@@ -1253,6 +1253,13 @@ begin
   PopRoots(1);
 end;
 
+{ Spec (or a host file's path) as an error's message shows it: an absolute path (the host's own loads, or one the source wrote) as diagnostics
+  show it (--hide-paths, Goccia.DiagnosticPaths); a relative specifier as written }
+function ShownSpecifier(const Spec: UnicodeString): UnicodeString;
+begin
+  if IsAbsoluteFilePath(Spec) then Result := StackSourceForDisplay(Spec) else Result := Spec;
+end;
+
 function InjectDataGlobals(const Text, Ext, Path: UnicodeString; var Err: UnicodeString): Boolean;
 var Obj, Keys, V: TValue; I, N: Integer; Name: UnicodeString;
 begin
@@ -1260,7 +1267,7 @@ begin
   if not DataValue(Text, Ext, Obj) then begin Err := TakePendingText; Exit; end;
   if not IsObject(Obj) or (ObjOf(Obj)^.OKind = okArray) then
   begin
-    Err := 'Globals file ' + Path + ' must contain an object';
+    Err := 'Globals file ' + ShownSpecifier(Path) + ' must contain an object';
     Exit;
   end;
   PushRoot(Obj);
@@ -1334,7 +1341,7 @@ begin
   Result := False;
   if not ReadFileUnicode(ManifestPath, Text) then
   begin
-    Err := 'Cannot read the module manifest ' + ManifestPath;
+    Err := 'Cannot read the module manifest ' + ShownSpecifier(ManifestPath);
     Exit;
   end;
   if not DataValue(Text, UnicodeString(ExtractFileExt(UTF8Encode(ManifestPath))), V) then
@@ -1554,7 +1561,7 @@ begin
       Result := DefineModuleManifestVirtualModules(P, Err)
     else if not GuestReadAllowed(P, Err) then
     begin
-      Err := 'PermissionDenied: read: ' + Written;
+      Err := 'PermissionDenied: read: ' + ShownSpecifier(Written);
       Result := False;
     end
     else Result := DefineManifestVirtualModules(P, Err);
@@ -1606,8 +1613,9 @@ function DefineConfigVirtualModulesAt(const ConfigPath: UnicodeString; Depth: In
 var Text, Dir, P, W: UnicodeString; Cfg, M, E, S: TValue; I, N: Integer; SavedScope: string;
 begin
   Result := False;
-  if Depth > 32 then begin Err := 'Circular or too-deeply-nested extends in virtual module config: ' + ConfigPath; Exit; end;
-  if not ReadFileUnicode(ConfigPath, Text) then begin Err := 'Cannot read ' + ConfigPath; Exit; end;
+  if Depth > 32 then begin Err := 'Circular or too-deeply-nested extends in virtual module config: ' +
+    ShownSpecifier(ConfigPath); Exit; end;
+  if not ReadFileUnicode(ConfigPath, Text) then begin Err := 'Cannot read ' + ShownSpecifier(ConfigPath); Exit; end;
   if not DataValue(Text, UnicodeString(ExtractFileExt(UTF8Encode(ConfigPath))), Cfg) then
   begin
     Err := TakePendingText;
@@ -1879,7 +1887,7 @@ begin
   if Assigned(ReadPolicy.Audit) then
     ReadPolicy.Audit(False, Canonical, 'the path is outside the project and no read grant covers it');
   Pending := VUndefined;
-  Err := 'PermissionDenied: read: ' + Path;
+  Err := 'PermissionDenied: read: ' + ShownSpecifier(Path);
   Result := False;
 end;
 
@@ -1980,13 +1988,15 @@ begin
     Pending := VUndefined;
     Exit(-2);
   end;
+  { the paths as diagnostics show them (--hide-paths, Goccia.DiagnosticPaths) }
   case Denial of
-    rdDenied: Suggestion := Format(SSuggestReadDenied, [Canonical]);
-    rdOutsideProject: Suggestion := Format(SSuggestReadNotGranted, [Canonical, ExtractFileDir(Canonical)]);
+    rdDenied: Suggestion := Format(SSuggestReadDenied, [ShownHostPath(Canonical)]);
+    rdOutsideProject: Suggestion := Format(SSuggestReadNotGranted, [ShownHostPath(Canonical),
+      ShownHostPath(ExtractFileDir(Canonical))]);
   else
-    Suggestion := Format(SSuggestReadComputed, [Canonical, ExtractFileDir(Canonical)]);
+    Suggestion := Format(SSuggestReadComputed, [ShownHostPath(Canonical), ShownHostPath(ExtractFileDir(Canonical))]);
   end;
-  Result := DenyResolution('read', Spec, Suggestion);
+  Result := DenyResolution('read', UTF8Encode(ShownSpecifier(UTF8Decode(Spec))), Suggestion);
 end;
 
 procedure WarnVirtualShadow(const Key, Path: UnicodeString);
@@ -1995,7 +2005,8 @@ begin
   if ShadowWarned = nil then ShadowWarned := TStringList.Create;
   if ShadowWarned.IndexOf(UTF8Encode(Key)) >= 0 then Exit;
   ShadowWarned.Add(UTF8Encode(Key));
-  WriteLn(ErrOutput, 'Warning: virtual module "', UTF8Encode(Key), '" shadows module "', UTF8Encode(Path), '".');
+  WriteLn(ErrOutput, 'Warning: virtual module "', UTF8Encode(Key), '" shadows module "',
+    UTF8Encode(StackSourceForDisplay(Path)), '".');
 end;
 
 const
@@ -2166,6 +2177,8 @@ begin
         error import() can catch }
       if ResolveCutShort then Exit(ResolveTimedOut);
       Resolved := UTF8Decode(E.Message);
+      if IsAbsoluteFilePath(Spec) then
+        Resolved := StringReplace(Resolved, Spec, ShownSpecifier(Spec), [rfReplaceAll]);
       if E is EModuleNotFound then ResolveCandidate := UTF8Decode(EModuleNotFound(E).ResolvedCandidatePath);
       Result := -1;
     end;
@@ -2572,14 +2585,15 @@ begin
   PopRoots(2);
 end;
 
-{ the specifier the module at Key was first imported by (Key itself when none was recorded) }
+{ the specifier the module at Key was first imported by (Key itself when none was recorded), as a load error's message
+  shows it (ShownSpecifier) }
 function HostModuleSpecifier(const Key: UnicodeString): UnicodeString;
 var I: Integer;
 begin
   I := -1;
   if ImportSpecifiers <> nil then I := ImportSpecifiers.IndexOfName(UTF8Encode(Key));
-  if I >= 0 then Result := UTF8Decode(ImportSpecifiers.ValueFromIndex[I])
-  else Result := Key;
+  if I >= 0 then Result := ShownSpecifier(UTF8Decode(ImportSpecifiers.ValueFromIndex[I]))
+  else Result := ShownSpecifier(Key);
 end;
 
 { specifierOf(key): HostModuleSpecifier }

@@ -58,7 +58,7 @@ implementation
 
 uses
   Generics.Collections, Math, BigInteger, Goccia.VM, Goccia.ObjModel, Goccia.BigIntV, Goccia.Builtins, Goccia.Builtins3, Goccia.Eval,
-  Goccia.Modules, Goccia.ThreadCleanupRegistry;
+  Goccia.Modules, Goccia.ThreadCleanupRegistry, Goccia.DiagnosticPaths;
 
 const
   SNAP_MAGIC = $32484732;   { '2GH2' }
@@ -1056,8 +1056,9 @@ begin
         RootKind := R.U8;
         RootPath := R.Text;
         RootTpls[I] := RootTemplate(RootKind, RootPath, R.U64);
+        { the file as diagnostics show it (--hide-paths, Goccia.DiagnosticPaths) }
         if RootTpls[I] = nil then raise ERefused.Create('the snapshot names code this engine cannot compile: ' +
-          RootPath);
+          StackSourceForDisplay(RootPath));
       end;
       NT := R.I32;
       { each template takes at least 20 bytes (its root, path length, name length, line and column) }

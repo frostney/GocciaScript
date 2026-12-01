@@ -119,11 +119,20 @@ type
     property UnsafeShadowRealm: TFlagOption read FUnsafeShadowRealm;
     property Deterministic: TFlagOption read FDeterministic;
     property HidePaths: TFlagOption read FHidePaths;
-    { the directory --hide-paths shows files relative to: the root config's,
-      or the working directory without one (Goccia.CLI.Application sets it
-      once the root config is read) }
+    { the directory files are shown relative to when --hide-paths is on: the
+      root config's, or the working directory without one; '' when it is off.
+      Only the command line and the root config turn it on, for the whole run
+      (ADR 0228); Goccia.CLI.Application sets it once the root config is
+      read, and for the main thread's diagnostics. Every engine of the run
+      gets the same root (ResolveFileSettings), so ShownPath and an engine
+      thread's ShownHostPath agree; a sandbox engine gets '' instead, its
+      paths being virtual. }
     property DiagnosticPathRoot: string read FDiagnosticPathRoot
       write FDiagnosticPathRoot;
+    { APath as the run's output shows it: under --hide-paths relative to
+      DiagnosticPathRoot, or <external>/<name> (Goccia.DiagnosticPaths); as it
+      is otherwise }
+    function ShownPath(const APath: string): string;
     property WarningUnsupportedFeatures: TFlagOption read FWarningUnsupportedFeatures;
     property StrictTypes: TFlagOption read FStrictTypes;
     property ExperimentalAST: TFlagOption read FExperimentalAST;
@@ -266,7 +275,9 @@ uses
   Classes,
   SysUtils,
 
-  CLI.Parser;
+  CLI.Parser,
+
+  Goccia.DiagnosticPaths;
 
 const
   ENGINE_FIXED_OPTION_COUNT = 19;
@@ -810,9 +821,9 @@ begin
   FDeterministic := TFlagOption.Create('deterministic',
     'Use fixed script-visible time, UTC, and seeded randomness', 'Engine');
   FHidePaths := TFlagOption.Create('hide-paths',
-    'Show files in stack traces and error locations relative to the ' +
-    'config''s directory (or the working directory), and files outside it ' +
-    'as <external>/<name>', 'Engine');
+    'Show host files in stack traces, error messages and progress lines ' +
+    'relative to the root config''s directory (or the working directory), ' +
+    'and files outside it as <external>/<name>', 'Engine');
   FWarningUnsupportedFeatures := TFlagOption.Create(
     'warning-unsupported-features',
     'Warn and recover for unsupported/default-disabled syntax instead of failing parsing',
@@ -830,6 +841,11 @@ begin
   FModules.AcceptsObject := True;
   FRemoved := TOptionList.Create;
   AddRemovedOptions(FRemoved);
+end;
+
+function TGocciaEngineOptions.ShownPath(const APath: string): string;
+begin
+  Result := HiddenDiagnosticPath(APath, FDiagnosticPathRoot);
 end;
 
 destructor TGocciaEngineOptions.Destroy;

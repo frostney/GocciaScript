@@ -436,7 +436,7 @@ A trace lists at most 100 frames, the innermost ones. A deeper stack ends with o
 
 ### Hidden paths
 
-`--hide-paths` (or `"hide-paths": true` in a config file) keeps host file paths out of diagnostics, for a deployed or shared run whose error output should not show the host's directories. It is off by default and works for any run. A file inside the root is shown by its path relative to the root, with `/` separators on every platform; any other file is shown as `<external>/<its file name>`:
+`--hide-paths` (or `"hide-paths": true` in the root config) keeps host file paths out of diagnostics, for a deployed or shared run whose error output should not show the host's directories. It is off by default and works for any run. A file inside the root is shown by its path relative to the root, with `/` separators on every platform; any other file is shown as `<external>/<its file name>`:
 
 ```text
 Error: s
@@ -445,11 +445,18 @@ Error: s
     at <module> (main.mjs:3:13)
 ```
 
-The root is the directory of the root config, the one `--config` names or the one found from the entry, or the working directory when there is none; a nested config that governs a file does not move it. The setting resolves per file like any flag: the command line, then the file's own config, then the root config, so a nested config's `"hide-paths": false` turns it off for its files. A path spelled through a link, such as macOS's `/var` for `/private/var`, counts as inside the root when its real path is inside the root's real path.
+The root is the directory of the root config, the one `--config` names or the one found from the entry, or the working directory when there is none; a nested config that governs a file does not move it. The setting holds for the whole run: only `--hide-paths` and the root config's `"hide-paths": true` turn it on. A nested config's `"hide-paths"` is ignored, with a warning when its value disagrees with the run's. A test runner given several files and no `--config` has no root config ([Build System](build-system.md#configuration-file-gocciajson)), so a project's `"hide-paths": true` applies to it only through `--config` or `--hide-paths`; the warning says so. A path spelled through a link, such as macOS's `/var` for `/private/var`, counts as inside the root when its real path is inside the root's real path; the root itself, when a line names it as a directory, is shown as `.`.
 
-It covers stack traces (the `stack` a script reads and the frames printed from it), the uncaught error's `-->` location and its `Resolved to:` line, parse warnings, the JSON reports' file names (`--output=json`'s `error.fileName` and `files[].fileName`, the test runner's per-file `fileName` and the file named in its `failedTests`, and the file the benchmark runner's reports name in every format), and parse and link errors, for the entry and for imported modules. The code frame is still read from the real file. A name that is not a host file, such as `<stdin>` or a virtual module's address, is shown as it is.
+It covers every line a run prints that names a host file:
 
-What the program computes for itself is unchanged: `import.meta.url`, `import.meta.resolve()` and a module's relative imports keep the real path. So do error messages, a permission error's `Suggestion:` line, the lines that echo an input as it was given (GocciaRunner's `Running script` line, the test runner's progress lines), the audit log and coverage and profile reports. Sandbox mode already shows only virtual paths, so the option changes nothing there ([ADR 0225](adr/0225-hidden-paths-show-files-relative-to-the-config.md)).
+- stack traces (the `stack` a script reads and the frames printed from it), the uncaught error's `-->` location and its `Resolved to:` line, parse warnings, and parse and link errors, for the entry and for imported modules;
+- error messages and warnings that name a host file (`Cannot find module '<path>'`, a data module's parse error, a snapshot file the test runner cannot write), an absolute import specifier in a `PermissionDenied` or `Module not found` message, and a permission error's `Suggestion:` line, which names the path a grant would cover (`--allow-read=<external>/ext`, `--allow-read=src`);
+- the lines that name an input or an output: GocciaRunner's `Running script` line, the test runner's `[n/m]` progress lines, the bundler's `Compiling:` and `Compiled to` lines, the `Source map written to` line, `Path not found`, and the error for an input that cannot be read;
+- the JSON reports' file names (`--output=json`'s `error.fileName` and `files[].fileName`, the test runner's per-file `fileName` and the file named in its `failedTests`, and the file the benchmark runner's reports name in every format).
+
+The code frame is still read from the real file. A name that is not a host file, such as `<stdin>` or a virtual module's address, is shown as it is.
+
+What the program computes for itself is unchanged: `import.meta.url`, `import.meta.resolve()`, and a relative import specifier as the source wrote it, which a `PermissionDenied` message quotes. The report files an operator asks for are unchanged too: the audit log and coverage and profile reports, as is the path stored in a `.gbc` header. So are errors in the configuration itself, which stop the run (an invalid config value, a missing `extends` target or import map, configs whose permissions are not trusted), and commands that are not a script run, such as `--trust` and `--install`. Sandbox mode already shows only virtual paths, so the option changes nothing there ([ADR 0225](adr/0225-hidden-paths-show-files-relative-to-the-config.md), [ADR 0228](adr/0228-hidden-paths-cover-every-line-and-hold-for-the-run.md)).
 
 ## Error.cause
 

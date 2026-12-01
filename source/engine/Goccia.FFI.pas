@@ -29,7 +29,7 @@ implementation
 uses
   {$IFDEF LINUX}BaseUnix,{$ENDIF}
   SysUtils, Math,
-  Goccia.CapabilityAudit, Goccia.Error.Messages, Goccia.Error.Suggestions, Goccia.FFI.ABI, Goccia.FFI.Call, Goccia.FFI.LibraryGuard,
+  Goccia.CapabilityAudit, Goccia.DiagnosticPaths, Goccia.Error.Messages, Goccia.Error.Suggestions, Goccia.FFI.ABI, Goccia.FFI.Call, Goccia.FFI.LibraryGuard,
   Goccia.FFI.CallbackSlots, Goccia.FFI.Types, Goccia.FFI.UTF8String, Goccia.URI,
   Goccia.Core, Goccia.Instructions, Goccia.VM, Goccia.Eval, Goccia.Typed, Goccia.ThreadCleanupRegistry,
   FileUtils, Goccia.ModuleResolver, Goccia.Modules.Resolver, Goccia.HostAPI, Goccia.EngineFault;
@@ -1645,7 +1645,8 @@ function FFI_Open(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 const
   NOT_COVERED_REASON = 'the ffi capability does not cover this library';
   CHANGED_REASON = 'the library changed between the ffi check and the load';
-var LibPath, LoadPath, URLPath, PinnedLoadPath, PinnedPath, Reported, Detail: UnicodeString; Allowed, IsBare: Boolean;
+var LibPath, ShownLib, LoadPath, URLPath, PinnedLoadPath, PinnedPath, Reported, Detail: UnicodeString;
+  Allowed, IsBare: Boolean;
   Guard: TGocciaFFILibraryGuard; Id: Integer; O: PObj; Resolver: TModuleResolver; IsProvider: Boolean;
   LibBytes: TBytes; ReadErr, WinPinned: string;
   {$IFDEF LINUX}Fd: LongInt;{$ENDIF}
@@ -1654,14 +1655,14 @@ var LibPath, LoadPath, URLPath, PinnedLoadPath, PinnedPath, Reported, Detail: Un
   function Deny(const Suggestion, Reason: UnicodeString): Boolean;
   begin
     if not AuditOpen(False, LibPath, Reason) then Exit(False);
-    Result := ThrowPermissionDenied(LibPath, Suggestion);
+    Result := ThrowPermissionDenied(ShownLib, Suggestion);
   end;
 
   { ADR 0122: a library inside a provider package must be the bytes its lockfile pins (read through the pinned
     descriptor or handle where the platform has one; that fixes which file loads, not its contents) }
   function VerifyProvider(BytesRead: Boolean): Boolean;
   begin
-    if not BytesRead then Exit(ThrowTypeError('Failed to load library: ' + LibPath));
+    if not BytesRead then Exit(ThrowTypeError('Failed to load library: ' + ShownLib));
     try
       TGocciaModuleResolver(Resolver).VerifyProviderContent(UTF8Encode(LoadPath), LibBytes);
     except
@@ -1678,6 +1679,8 @@ var LibPath, LoadPath, URLPath, PinnedLoadPath, PinnedPath, Reported, Detail: Un
 begin
   if Argc < 1 then Exit(ThrowTypeError(SErrorFFIOpenRequiresPath));
   if not TextOf(Args[1], LibPath) then Exit(False);
+  { an absolute path in a message as diagnostics show it (--hide-paths, Goccia.DiagnosticPaths); the audit keeps it }
+  if IsAbsoluteFilePath(LibPath) then ShownLib := StackSourceForDisplay(LibPath) else ShownLib := LibPath;
   { a file: URL (a URL object or its string) is judged as the host path it names }
   LoadPath := LibPath;
   if IsFileURL(LibPath) then
@@ -1696,8 +1699,10 @@ begin
   begin
     LoadPath := CanonicalCapabilityPath(LoadPath);
     Allowed := Caps.AllowsPath(gcFFI, LoadPath);
-    if Caps.DeniesPath(gcFFI, LoadPath) then Detail := Format(SSuggestFFIDenied, [LoadPath])
-    else Detail := Format(SSuggestFFINotGranted, [LoadPath, ExtractFileDir(LoadPath)]);
+    { the paths as diagnostics show them (--hide-paths, Goccia.DiagnosticPaths) }
+    if Caps.DeniesPath(gcFFI, LoadPath) then Detail := Format(SSuggestFFIDenied, [ShownHostPath(UTF8Encode(LoadPath))])
+    else Detail := Format(SSuggestFFINotGranted, [ShownHostPath(UTF8Encode(LoadPath)),
+      ShownHostPath(UTF8Encode(ExtractFileDir(LoadPath)))]);
   end;
   if not Allowed then Exit(Deny(Detail, NOT_COVERED_REASON));
   if not AuditOpen(True, LibPath, 'the ffi capability covers this library') then Exit(False);
@@ -1711,13 +1716,14 @@ begin
   if not IsBare then
   begin
     Fd := FpOpen(RawByteString(UTF8Encode(LoadPath)), O_RDONLY);
-    if Fd < 0 then Exit(ThrowTypeError('Failed to load library: ' + LibPath));
+    if Fd < 0 then Exit(ThrowTypeError('Failed to load library: ' + ShownLib));
     PinnedLoadPath := '/proc/self/fd/' + IntToStr(Fd);
     PinnedPath := UnicodeString(fpReadLink(RawByteString(PinnedLoadPath)));
     if (PinnedPath = '') or not Caps.AllowsCanonicalPath(gcFFI, PinnedPath) then
     begin
       FpClose(Fd);
-      Exit(Deny(Format('the ffi capability does not cover %s', [PinnedPath]), CHANGED_REASON));
+      Exit(Deny(Format('the ffi capability does not cover %s', [ShownHostPath(UTF8Encode(PinnedPath))]),
+        CHANGED_REASON));
     end;
     if IsProvider and not VerifyProvider(ReadHostHandleBytes(THandle(Fd), LibBytes, ReadErr)) then
     begin
@@ -1734,13 +1740,14 @@ begin
   if not IsBare then
   begin
     if not OpenPinnedHostFile(UTF8Encode(LoadPath), Pin, WinPinned) then
-      Exit(ThrowTypeError('Failed to load library: ' + LibPath));
+      Exit(ThrowTypeError('Failed to load library: ' + ShownLib));
     HoldingPin := True;
     PinnedPath := UTF8Decode(WinPinned);
     if not Caps.AllowsCanonicalPath(gcFFI, PinnedPath) then
     begin
       ClosePinnedHostFile(Pin);
-      Exit(Deny(Format('the ffi capability does not cover %s', [PinnedPath]), CHANGED_REASON));
+      Exit(Deny(Format('the ffi capability does not cover %s', [ShownHostPath(UTF8Encode(PinnedPath))]),
+        CHANGED_REASON));
     end;
     if IsProvider and not VerifyProvider(ReadHostHandleBytes(Pin, LibBytes, ReadErr)) then
     begin

@@ -34,6 +34,15 @@ function StackPathRoot: UnicodeString; noinline;
 function StackSourceForDisplay(const ASource: UnicodeString): UnicodeString;
   noinline;
 
+{ APath, a host file or directory that an error's message or suggestion or a
+  warning names, as this thread's stack root shows it (StackSourceForDisplay);
+  APath as it is without a root }
+function ShownHostPath(const APath: string): string;
+
+{ AText, an error's message that names APath in double quotes (FileUtils'
+  and the RTL's file errors), naming it "AShown" instead }
+function MessageNamingFileAs(const AText, APath, AShown: string): string;
+
 { AText with the file of each frame line from line AFirstFrameLine on
   (counting from 0; a line "    at <name> (<file>:<line>:<column>)") shown as
   StackSourceForDisplay shows it; AText as it is without a root. For a stack
@@ -119,6 +128,44 @@ begin
   Result := ARelative <> '';
 end;
 
+{ APath as shown under ARoot: '.' for the root itself (a directory a message
+  names), its relative path inside it }
+function TryShownUnder(const APath, ARoot: string;
+  out AShown: string): Boolean;
+begin
+  if SameHostPathText(ExcludeTrailingHostPathDelimiter(APath),
+     ExcludeTrailingHostPathDelimiter(ARoot)) then
+  begin
+    AShown := '.';
+    Exit(True);
+  end;
+  Result := TryRelativeTo(APath, ARoot, AShown);
+end;
+
+{ APath's real path, through its nearest existing ancestor for a file that
+  is not there (an absolute specifier or an output path, spelled through a
+  link such as macOS's /var): that ancestor's real path and the rest as
+  written; '' when no ancestor resolves }
+function RealPathOfNearestAncestor(const APath: string): string;
+var
+  Ancestor, Parent, Rest: string;
+begin
+  Result := CanonicalHostPath(APath);
+  if Result <> '' then
+    Exit;
+  Ancestor := ExcludeTrailingHostPathDelimiter(APath);
+  Rest := '';
+  repeat
+    Parent := ExtractFileDir(Ancestor);
+    if (Parent = '') or (Parent = Ancestor) then
+      Exit('');
+    Rest := PathDelim + ExtractFileName(Ancestor) + Rest;
+    Ancestor := Parent;
+    Result := CanonicalHostPath(Ancestor);
+  until Result <> '';
+  Result := ExcludeTrailingHostPathDelimiter(Result) + Rest;
+end;
+
 { AName under ARoot, whose real path is ARealRoot; AKnowsRealRoot False: it
   is resolved only when the spelling alone does not place AName inside ARoot }
 function HiddenPathUnder(const AName, ARoot: string; ARealRoot: string;
@@ -135,16 +182,16 @@ begin
     Absolute := ExpandHostFileName(AName)
   else
     Exit;
-  if TryRelativeTo(Absolute, ARoot, Relative) then
+  if TryShownUnder(Absolute, ARoot, Relative) then
     Exit(Relative);
   if not AKnowsRealRoot then
     ARealRoot := CanonicalHostPath(ARoot);
-  if (ARealRoot <> '') and TryRelativeTo(Absolute, ARealRoot, Relative) then
+  if (ARealRoot <> '') and TryShownUnder(Absolute, ARealRoot, Relative) then
     Exit(Relative);
   { a path spelled through a link }
-  RealPath := CanonicalHostPath(Absolute);
+  RealPath := RealPathOfNearestAncestor(Absolute);
   if (ARealRoot <> '') and (RealPath <> '') and
-     TryRelativeTo(RealPath, ARealRoot, Relative) then
+     TryShownUnder(RealPath, ARealRoot, Relative) then
     Exit(Relative);
   Result := EXTERNAL_DIAGNOSTIC_PATH + ExtractFileName(Absolute);
 end;
@@ -210,6 +257,19 @@ begin
   Slot := NextShownName;
   ShownNames[Slot] := Entry;
   NextShownName := (Slot + 1) mod SHOWN_NAME_CACHE_SIZE;
+end;
+
+function ShownHostPath(const APath: string): string;
+begin
+  Result := UTF8Encode(StackSourceForDisplay(UTF8Decode(APath)));
+end;
+
+function MessageNamingFileAs(const AText, APath, AShown: string): string;
+begin
+  if (APath = '') or (AShown = APath) then
+    Exit(AText);
+  Result := StringReplace(AText, '"' + APath + '"', '"' + AShown + '"',
+    [rfReplaceAll]);
 end;
 
 { ALine's file shown as StackSourceForDisplay shows it, when ALine is a frame

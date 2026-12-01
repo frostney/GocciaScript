@@ -51,6 +51,10 @@ type
     FSourceRegistry: TGocciaSourceRegistry;
     FRootConfigPath: string;
     FRootConfigExplicit: Boolean;
+    { True once a script run has settled --hide-paths from the command line
+      and the root config (Execute); a nested config's "hide-paths" is warned
+      about only then, never in the trust commands }
+    FHidePathsSettled: Boolean;
     FRootConfigEntries: TConfigEntryArray;
     FWarnLock: TGocciaCriticalSection;
     FWarned: TStringList;
@@ -208,8 +212,13 @@ type
       from worker threads. }
     procedure WarnOnce(const AKey, AMessage: string);
     { Parses the config at APath and rejects removed and command-line-only
-      keys and malformed flag values. }
+      keys and malformed flag values. A nested config's "hide-paths" that
+      disagrees with the run's is warned about as ignored. }
     function LoadFileConfig(const APath: string): TConfigEntryArray;
+    { APath as the run's output shows it: under --hide-paths relative to the
+      root or <external>/<name>, as it is otherwise
+      (TGocciaEngineOptions.ShownPath) }
+    function ShownPath(const APath: string): string;
     { Loads and validates, on the calling thread, the config and permissions
       block of every distinct config governing AFiles (each file's nearest
       config, else the root config), so a config error stops the run before
@@ -238,6 +247,9 @@ type
       Returns a caller-owned TStringList — registered virtual sections
       return a fresh clone, unregistered names read from disk. }
     function SourceRegistry: TGocciaSourceRegistry;
+    { SourceRegistry.Load(AFileName), whose error (a file that cannot be read,
+      or is not UTF-8) names the file as ShownPath shows it }
+    function LoadSourceFile(const AFileName: string): TStringList;
     { When --multifile is set, walks AFiles, reads each input file,
       splits on --- separators, and replaces the original entry with
       its section names.  Sections are registered with SourceRegistry
@@ -831,9 +843,40 @@ end;
 
 function TGocciaCLIApplication.LoadFileConfig(
   const APath: string): TConfigEntryArray;
+var
+  Value, Hint: string;
 begin
   Result := ParseConfigFile(APath);
   ValidateConfigEntries(Result, FAllOptions);
+  { --hide-paths holds for the whole run (ADR 0228): a nested config cannot
+    turn it on or off, so a value that disagrees is reported as ignored once
+    a script run has settled the run's setting }
+  if FHidePathsSettled and Assigned(FEngineOptions) and
+     FindConfigEntry(Result, FEngineOptions.HidePaths.LongName, Value) and
+     ((Value = 'true') <> FEngineOptions.HidePaths.Present) and
+     ((FRootConfigPath = '') or
+      (TrustKeyForPath(APath) <> TrustKeyForPath(FRootConfigPath))) then
+  begin
+    { a run without a root config (several test files and no --config) says
+      how to give it one }
+    if FRootConfigPath = '' then
+      Hint := Format(' (no root config applies to this run: pass --config ' +
+        'or --%s)', [FEngineOptions.HidePaths.LongName])
+    else
+      Hint := '';
+    WarnOnce(TrustKeyForPath(APath) + #0 + FEngineOptions.HidePaths.LongName,
+      Format('Warning: %s sets "%s": %s, which only the command line and the ' +
+      'root config set; ignoring it%s', [ShownPath(APath),
+      FEngineOptions.HidePaths.LongName, Value, Hint]));
+  end;
+end;
+
+function TGocciaCLIApplication.ShownPath(const APath: string): string;
+begin
+  if Assigned(FEngineOptions) then
+    Result := FEngineOptions.ShownPath(APath)
+  else
+    Result := APath;
 end;
 
 procedure TGocciaCLIApplication.ValidateFileConfigs(const AFiles: TStrings);
@@ -999,7 +1042,7 @@ begin
     CapabilityPolicyName, HonorsUnsafeRequests, HonorsSandboxSection);
   for I := 0 to High(Warnings) do
     WarnOnce(Result.ConfigPath + #0 + Warnings[I],
-      'Warning: ' + Result.ConfigPath + ' ' + Warnings[I]);
+      'Warning: ' + ShownPath(Result.ConfigPath) + ' ' + Warnings[I]);
   WarnUnreadSandboxSection(Result);
 end;
 
@@ -1012,7 +1055,7 @@ begin
       (AVerdict.ConfigPath <> TrustKeyForPath(FRootConfigPath))) then
     WarnOnce(AVerdict.ConfigPath + #0 + SANDBOX_CONFIG_KEY, Format(
       'Warning: %s declares a "%s" section, which %s reads only from the ' +
-      'root config; ignoring it', [AVerdict.ConfigPath, SANDBOX_CONFIG_KEY,
+      'root config; ignoring it', [ShownPath(AVerdict.ConfigPath), SANDBOX_CONFIG_KEY,
       Name]));
 end;
 
@@ -1567,6 +1610,27 @@ begin
   Result := FSourceRegistry;
 end;
 
+function TGocciaCLIApplication.LoadSourceFile(
+  const AFileName: string): TStringList;
+var
+  Shown: string;
+begin
+  try
+    Result := FSourceRegistry.Load(AFileName);
+  except
+    on E: Exception do
+    begin
+      if IsEngineFault(E) then
+        raise;
+      { the message names the file, as given or expanded, in quotes }
+      Shown := ShownPath(AFileName);
+      E.Message := MessageNamingFileAs(MessageNamingFileAs(E.Message,
+        ExpandFileName(AFileName), Shown), AFileName, Shown);
+      raise;
+    end;
+  end;
+end;
+
 function TGocciaCLIApplication.ExpandMultifileFiles(
   const AFiles: TStringList): TStringList;
 var
@@ -1901,13 +1965,21 @@ begin
     end
     else
       FRootConfigPath := '';
+    { --hide-paths holds for the whole run: only the command line and the root
+      config, both applied by now, turn it on (ADR 0228) }
     if Assigned(FEngineOptions) then
     begin
-      if FRootConfigPath <> '' then
+      if not FEngineOptions.HidePaths.Present then
+        FEngineOptions.DiagnosticPathRoot := ''
+      else if FRootConfigPath <> '' then
         FEngineOptions.DiagnosticPathRoot :=
           DiagnosticPathRootOf(ExtractFileDir(ExpandFileName(FRootConfigPath)))
       else
         FEngineOptions.DiagnosticPathRoot := DiagnosticPathRootOf(GetCurrentDir);
+      { the main thread's messages are shown under it before any engine runs
+        (an engine sets the same root for its own thread) }
+      SetStackPathRoot(UTF8Decode(FEngineOptions.DiagnosticPathRoot));
+      FHidePathsSettled := True;
     end;
 
     { Every config's permission requests are checked against the trust store

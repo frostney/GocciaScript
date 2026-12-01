@@ -68,8 +68,6 @@ type
   { one file's results, plain data so they cross from its thread }
   TGocciaTestFileResult = record
     FileName: string;
-    { the file as its JSON report names it: under --hide-paths, relative to the root (Goccia.DiagnosticPaths) }
-    ShownFileName: string;
     Ran: Boolean;
     Passed, Failed, Skipped, SuiteErrors, TotalTests, TotalRunTests, Assertions: Integer;
     DurationNanoseconds: Int64;
@@ -723,16 +721,10 @@ var
     end;
   end;
 
-  { the file as its reports name it: before the file's own config is read, as --hide-paths from the command line or
-    the root config shows it }
+  { the file as its reports name it: under --hide-paths, as diagnostics show it (Goccia.DiagnosticPaths) }
   function ShownName: string;
   begin
-    if Res.ShownFileName <> '' then
-      Result := Res.ShownFileName
-    else if EngineOptions.HidePaths.Present then
-      Result := HiddenDiagnosticPath(FileName, EngineOptions.DiagnosticPathRoot)
-    else
-      Result := FileName;
+    Result := EngineOptions.ShownPath(FileName);
   end;
 
 begin
@@ -750,11 +742,6 @@ begin
       FileConfig := LoadFileConfig(FileConfigPath)
     else
       SetLength(FileConfig, 0);
-    { the name the file's reports give it: under --hide-paths, as diagnostics show it (Goccia.DiagnosticPaths) }
-    if ResolveFlagOption(EngineOptions.HidePaths, FileConfig) then
-      Res.ShownFileName := HiddenDiagnosticPath(FileName, EngineOptions.DiagnosticPathRoot)
-    else
-      Res.ShownFileName := FileName;
     Verdict := FileConfigVerdict(FileConfigPath, FileName);
     Capabilities := ResolveEngineCapabilities(FileConfigPath, FileName);
     Grant := TGocciaImportGrant.Create(Capabilities);
@@ -926,7 +913,7 @@ var
   procedure Progress(AIndex: Integer);
   begin
     if not FNoProgress.Present and not IsJsonOutput then
-      WriteLn(Format('[%d/%d] %s', [AIndex + 1, AFiles.Count, AFiles[AIndex]]));
+      WriteLn(Format('[%d/%d] %s', [AIndex + 1, AFiles.Count, EngineOptions.ShownPath(AFiles[AIndex])]));
   end;
 
 begin
@@ -967,7 +954,7 @@ begin
         Workers[Next].FSource := AStdinSource
       else
       begin
-        Workers[Next].FSource := SourceRegistry.Load(AFiles[Next]);
+        Workers[Next].FSource := LoadSourceFile(AFiles[Next]);
         Workers[Next].FOwnsSource := True;
       end;
       Workers[Next].Start;
@@ -1063,7 +1050,7 @@ begin
             RawFiles.Add(APaths[I])
           else
           begin
-            WriteLn(ErrOutput, 'Error: Path not found: ', APaths[I]);
+            WriteLn(ErrOutput, 'Error: Path not found: ', EngineOptions.ShownPath(APaths[I]));
             ExitCode := 1;
             Exit;
           end;
@@ -1173,7 +1160,8 @@ begin
       Inc(Refused, FResults[I].HeapRefused);
       Inc(Failed, FResults[I].HeapFailed);
       for J := 0 to High(FResults[I].HeapFailures) do
-        WriteLn(ErrOutput, 'Heap snapshot failure: ', FResults[I].FileName, ': ', FResults[I].HeapFailures[J]);
+        WriteLn(ErrOutput, 'Heap snapshot failure: ', EngineOptions.ShownPath(FResults[I].FileName), ': ',
+          FResults[I].HeapFailures[J]);
       for J := 0 to High(FResults[I].HeapRefusals) do
       begin
         if not Reasons.Find(FResults[I].HeapRefusals[J], Count) then
@@ -1203,7 +1191,7 @@ begin
     begin
       if SourceRegistry.IsRegistered(AFiles[0]) then
       begin
-        Source := SourceRegistry.Load(AFiles[0]);
+        Source := LoadSourceFile(AFiles[0]);
         try
           PrintCoverageDetail(FCoverageMain, AFiles[0], Source);
         finally
@@ -1347,12 +1335,7 @@ var
         ErrorInfo.Message := FResults[K].ErrorMessage;
         ErrorJSON := BuildCLIErrorObjectJSON(ErrorInfo);
       end;
-      if FResults[K].ShownFileName <> '' then
-        Entry := FResults[K].ShownFileName
-      else if EngineOptions.HidePaths.Present then
-        Entry := HiddenDiagnosticPath(FResults[K].FileName, EngineOptions.DiagnosticPathRoot)
-      else
-        Entry := FResults[K].FileName;
+      Entry := EngineOptions.ShownPath(FResults[K].FileName);
       Entry := '    {' + BuildCLIFileBaseJSON(Entry,
         (FResults[K].Failed = 0) and (FResults[K].ErrorMessage = '') and (FResults[K].SuiteErrors = 0),
         '', '', '', ErrorJSON, Timing, '"memory":null', ACompact) +

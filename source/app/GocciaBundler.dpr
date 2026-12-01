@@ -29,6 +29,7 @@ uses
   Goccia.CLI.Permissions,
   Goccia.CLI.SourceMaps,
   Goccia.CLI.Stdin,
+  Goccia.DiagnosticPaths,
   Goccia.FileExtensions,
   Goccia.JSX.Transformer,
   Goccia.ScriptLoader.Input,
@@ -186,7 +187,7 @@ begin
     if Assigned(Transformed.SourceMap) then
       Transformed.SourceMap.SetSourceContent(0, Text);
     WriteSourceMapIfAvailable(Transformed.SourceMap, AOutput.MapOutputPath,
-      AOutput.OutputPath, SourceName, False);
+      AOutput.OutputPath, SourceName, EngineOptions.ShownPath(AOutput.MapOutputPath));
   finally
     Transformed.SourceMap.Free;
     Transformed.OriginMap.Free;
@@ -208,7 +209,7 @@ var
   SnapshotErr: UnicodeString;
 begin
   if not AQuiet then
-    WriteLn('Compiling: ', AOutput.InputFile);
+    WriteLn('Compiling: ', EngineOptions.ShownPath(AOutput.InputFile));
   StartTime := GetNanoseconds;
   { CLI flag > per-file config > root config > default }
   FileConfigPath := DiscoverFileConfigPath(AOutput.InputFile);
@@ -240,7 +241,15 @@ begin
   end;
   if AOutput.CreateParents then
     EnsureHostOutputParent(AOutput.OutputPath);
-  Stream := TFileStream.Create(AOutput.OutputPath, fmCreate);
+  try
+    Stream := TFileStream.Create(AOutput.OutputPath, fmCreate);
+  except
+    on E: EFCreateError do
+    begin
+      E.Message := MessageNamingFileAs(E.Message, AOutput.OutputPath, EngineOptions.ShownPath(AOutput.OutputPath));
+      raise;
+    end;
+  end;
   try
     if Length(Bytes) > 0 then
       Stream.WriteBuffer(Bytes[0], Length(Bytes));
@@ -251,7 +260,7 @@ begin
   EndTime := GetNanoseconds;
   if not AQuiet then
     WriteLn(SysUtils.Format('  Compiled to %s (%s)',
-      [AOutput.OutputPath, FormatDuration(EndTime - StartTime)]));
+      [EngineOptions.ShownPath(AOutput.OutputPath), FormatDuration(EndTime - StartTime)]));
 end;
 
 function TBundlerApp.ResolveOutputPath(const AInputFile,
@@ -283,7 +292,7 @@ procedure TBundlerApp.EmitPlannedFile(const AIndex: Integer; AQuiet: Boolean);
 var
   Source: TStringList;
 begin
-  Source := SourceRegistry.Load(FPlan[AIndex].InputFile);
+  Source := LoadSourceFile(FPlan[AIndex].InputFile);
   try
     EmitBytecode(Source, FPlan[AIndex], AQuiet);
   finally
@@ -323,7 +332,7 @@ begin
   for I := 0 to AFiles.Count - 1 do
   begin
     if LowerCase(ExtractFileExt(AFiles[I])) = EXT_GBC then
-      raise Exception.CreateFmt('Cannot compile bytecode file: %s', [AFiles[I]]);
+      raise Exception.CreateFmt('Cannot compile bytecode file: %s', [EngineOptions.ShownPath(AFiles[I])]);
     Index := Length(FPlan);
     SetLength(FPlan, Index + 1);
     FPlan[Index].InputFile := AFiles[I];
@@ -363,7 +372,7 @@ var
     if Destinations.Find(Canonical, Index) then
       raise TParseError.CreateFmt(
         'Output collision: %s and %s both write to %s',
-        [Sources[PtrInt(Destinations.Objects[Index])], ASource, APath]);
+        [Sources[PtrInt(Destinations.Objects[Index])], ASource, EngineOptions.ShownPath(APath)]);
     Destinations.AddObject(Canonical, TObject(PtrInt(Sources.Add(ASource))));
   end;
 
@@ -379,8 +388,9 @@ begin
     {$IFEND}
     for I := 0 to High(FPlan) do
     begin
-      ReserveDestination(FPlan[I].OutputPath, FPlan[I].InputFile + ' (bytecode)');
-      ReserveDestination(FPlan[I].MapOutputPath, FPlan[I].InputFile + ' (source map)');
+      { the files as the run's output names them (--hide-paths) }
+      ReserveDestination(FPlan[I].OutputPath, EngineOptions.ShownPath(FPlan[I].InputFile) + ' (bytecode)');
+      ReserveDestination(FPlan[I].MapOutputPath, EngineOptions.ShownPath(FPlan[I].InputFile) + ' (source map)');
     end;
     // A planned file cannot also be a directory needed by another output.
     // Check after collecting all destinations so input order does not matter.
@@ -393,7 +403,7 @@ begin
           raise TParseError.CreateFmt(
             'Output collision: %s and %s require %s as both a file and a directory',
             [Sources[PtrInt(Destinations.Objects[Index])],
-             Sources[PtrInt(Destinations.Objects[I])], ParentPath]);
+             Sources[PtrInt(Destinations.Objects[I])], EngineOptions.ShownPath(ParentPath)]);
         NextParent := ExtractFileDir(ParentPath);
         if NextParent = ParentPath then
           Break;
@@ -456,7 +466,7 @@ begin
       begin
         if Parallel then
         begin
-          WriteLn('Error in ', FPlan[I].InputFile, ': ', Workers[I].FErrorDetail);
+          WriteLn('Error in ', EngineOptions.ShownPath(FPlan[I].InputFile), ': ', Workers[I].FErrorDetail);
           ExitCode := 1;
         end
         else if ErrorClass = nil then
@@ -546,7 +556,7 @@ begin
       else
       begin
         if not FileExists(Inputs[I]) then
-          raise Exception.Create('Path not found: ' + Inputs[I]);
+          raise Exception.Create('Path not found: ' + EngineOptions.ShownPath(Inputs[I]));
         Found := TStringList.Create;
         Found.Add(Inputs[I]);
       end;

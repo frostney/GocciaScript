@@ -55,7 +55,20 @@ implementation
 uses
   SysUtils,
 
+  FileUtils,
+
+  Goccia.DiagnosticPaths,
   Goccia.Error.Messages;
+
+{ APath, the library as the script named it, in a message: an absolute path as
+  diagnostics show it (--hide-paths, Goccia.DiagnosticPaths) }
+function ShownLibraryPath(const APath: string): string;
+begin
+  if IsAbsoluteHostPath(APath) then
+    Result := ShownHostPath(APath)
+  else
+    Result := APath;
+end;
 
 constructor TGocciaFFILibraryGuard.Create(const APath: string);
 begin
@@ -69,7 +82,7 @@ begin
   FOwnerAttached := True;
   FHandle := LoadLibrary(ALoadPath);
   if FHandle = NilHandle then
-    raise Exception.Create('Failed to load library: ' + APath);
+    raise Exception.Create('Failed to load library: ' + ShownLibraryPath(APath));
 end;
 
 destructor TGocciaFFILibraryGuard.Destroy;
@@ -130,10 +143,12 @@ end;
 function TGocciaFFILibraryGuard.FindSymbol(const AName: string): Pointer;
 begin
   if FClosed then
-    raise Exception.Create('Cannot look up symbol in closed library: ' + FPath);
+    raise Exception.Create('Cannot look up symbol in closed library: ' +
+      ShownLibraryPath(FPath));
   Result := GetProcedureAddress(FHandle, AName);
   if not Assigned(Result) then
-    raise Exception.Create('Symbol not found: ' + AName + ' in ' + FPath);
+    raise Exception.Create('Symbol not found: ' + AName + ' in ' +
+      ShownLibraryPath(FPath));
 end;
 
 function TGocciaFFILibraryGuard.ClosedErrorMessage: string;

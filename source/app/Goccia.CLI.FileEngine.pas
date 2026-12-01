@@ -347,7 +347,7 @@ begin
   { an outright deny refuses; a capability never granted keeps the sealed resolution's message }
   if FCapabilities.DeniesNodeModules(AImportingDirectory) then
     raise EGocciaPermissionDenied.CreateDenied(CapabilityName(gcImport), ASpecifier,
-      'node_modules resolution is denied for ' + AImportingDirectory);
+      'node_modules resolution is denied for ' + ShownHostPath(AImportingDirectory));
 end;
 
 { a provider import needs an import scope covering its repository: github, github:<owner> or
@@ -437,13 +437,22 @@ begin
       ExtractFileDir(AConfigPath)) + AWritten);
 end;
 
-function ReadFileUnicode(const APath: string): UnicodeString;
+{ the file at APath; an error names it as diagnostics show it under ARoot (--hide-paths) }
+function ReadFileUnicode(const APath, ARoot: string): UnicodeString;
 var
   Lines: TStringList;
 begin
   Lines := TStringList.Create;
   try
-    Lines.LoadFromFile(APath);
+    try
+      Lines.LoadFromFile(APath);
+    except
+      on E: EFOpenError do
+      begin
+        E.Message := MessageNamingFileAs(E.Message, APath, HiddenDiagnosticPath(APath, ARoot));
+        raise;
+      end;
+    end;
     Result := UTF8DecodeKeepingNoncharacters(Lines.Text);
   finally
     Lines.Free;
@@ -476,7 +485,8 @@ begin
       if IsStructuredGlobalsFile(Path) then
       begin
         if not AEngine.GuestReadAllowed(UnicodeString(Path), Err) or
-           not AEngine.InjectDataGlobals(ReadFileUnicode(Path), UnicodeString(ExtractFileExt(Path)),
+           not AEngine.InjectDataGlobals(ReadFileUnicode(Path, UTF8Encode(AEngine.DiagnosticPathRoot)),
+           UnicodeString(ExtractFileExt(Path)),
            UnicodeString(Path), Err) then
         begin
           AError := ToWellFormedUTF16(Err);
@@ -498,7 +508,8 @@ begin
       Path := AGlobalFiles.Values[I];
       if IsStructuredGlobalsFile(Path) then
       begin
-        if not AEngine.InjectDataGlobals(ReadFileUnicode(Path), UnicodeString(ExtractFileExt(Path)),
+        if not AEngine.InjectDataGlobals(ReadFileUnicode(Path, UTF8Encode(AEngine.DiagnosticPathRoot)),
+           UnicodeString(ExtractFileExt(Path)),
            UnicodeString(Path), Err) then
         begin
           AError := ToWellFormedUTF16(Err);

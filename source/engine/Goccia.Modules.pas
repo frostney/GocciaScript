@@ -206,7 +206,7 @@ uses
   SysUtils, Classes, Generics.Collections, FileUtils, Goccia.Error.Messages, Goccia.Error.Suggestions, Goccia.VM,
   Goccia.Weak,
   Goccia.Compiler, Goccia.Eval, Goccia.FileExtensions, Goccia.ModuleResolver, Goccia.Promise,
-  Goccia.ThreadCleanupRegistry, TextEncoding, Goccia.EngineFault;
+  Goccia.ThreadCleanupRegistry, TextEncoding, Goccia.EngineFault, Goccia.DiagnosticPaths;
 
 
 const
@@ -514,7 +514,8 @@ begin
     ContentRefused := False;
     Exit(False);
   end;
-  Result := ThrowTypeError('Cannot find module ''' + Path + '''');
+  { the path as diagnostics show it (--hide-paths, Goccia.DiagnosticPaths) }
+  Result := ThrowTypeError('Cannot find module ''' + StackSourceForDisplay(Path) + '''');
 end;
 
 function ReadFileBytes(const Path: UnicodeString; var B: RawByteString): Boolean;
@@ -1245,7 +1246,7 @@ begin
   if A.Top = nil then
   begin
     M.Errored := True;
-    ThrowError('Error', 'Cannot load bytecode module ''' + From + ''': ' + Err);
+    ThrowError('Error', 'Cannot load bytecode module ''' + StackSourceForDisplay(From) + ''': ' + Err);
     SetRoot(M, rError, Pending);
     Exit(False);
   end;
@@ -1280,12 +1281,12 @@ begin
   B := '';
   { an oversized file is refused before it is read }
   if HostFileSize(Gbc.FilePath) > GOCCIA_GBC_MAX_FILE_BYTES then
-    Exit(ThrowError('Error', 'Cannot load bytecode module ''' + Gbc.Path + ''': ' +
+    Exit(ThrowError('Error', 'Cannot load bytecode module ''' + StackSourceForDisplay(Gbc.Path) + ''': ' +
       UnicodeString(Format('bytecode file exceeds the %d byte limit', [GOCCIA_GBC_MAX_FILE_BYTES]))));
   if not ReadModuleBytes(Gbc.Path, Gbc.FilePath, B) then Exit(ModuleReadFailed(Gbc.Path));
   Err := '';
   if not ArtifactSourcePath(PByte(B), Length(B), Src, Err) then
-    Exit(ThrowError('Error', 'Cannot load bytecode module ''' + Gbc.Path + ''': ' + Err));
+    Exit(ThrowError('Error', 'Cannot load bytecode module ''' + StackSourceForDisplay(Gbc.Path) + ''': ' + Err));
   Address := Default(TModuleAddress);
   Address.Path := ArtifactModulePath(Gbc.Path, Src);
   Address.RealPath := ArtifactRealModulePath(Gbc, Address.Path);
@@ -1668,7 +1669,8 @@ begin
   try
     if not CollectGraph(Root, L) then
     begin
-      ThrowTypeError('A module of the graph of ' + DiagnosticSource(Root) + ' is still loading its imports');
+      ThrowTypeError('A module of the graph of ' + StackSourceForDisplay(DiagnosticSource(Root)) +
+        ' is still loading its imports');
       Exit(LinkFail(L));
     end;
     { every module's InitializeEnvironment start: its table, then its function run to its first suspension }
@@ -2271,7 +2273,7 @@ begin
     1: ;
     2: begin Pending := R; Exit(False); end;
   else
-    Exit(ThrowTypeError('The module ' + Path + ' did not finish evaluating'));
+    Exit(ThrowTypeError('The module ' + StackSourceForDisplay(Path) + ' did not finish evaluating'));
   end;
   NS := GetNamespace(M);
   Result := True;

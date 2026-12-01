@@ -73,6 +73,10 @@ begin
   { a dot segment is collapsed before the comparison }
   Expect<string>(HiddenDiagnosticPath(InRoot('src/../other/x.js'), FRoot))
     .ToBe('other/x.js');
+  { the root itself, a directory a permission suggestion names, is '.' }
+  Expect<string>(HiddenDiagnosticPath(FRoot, FRoot)).ToBe('.');
+  Expect<string>(HiddenDiagnosticPath(IncludeTrailingPathDelimiter(FRoot),
+    FRoot)).ToBe('.');
 end;
 
 procedure TDiagnosticPathsTests.TestOutsideTheRoot;
@@ -82,9 +86,9 @@ begin
     FRoot)).ToBe('<external>/a.js');
   Expect<string>(HiddenDiagnosticPath(InRoot('../shared/util.mjs'), FRoot))
     .ToBe('<external>/util.mjs');
-  { the root itself is not a file inside it }
-  Expect<string>(HiddenDiagnosticPath(FRoot, FRoot))
-    .ToBe('<external>/project');
+  { the root's parent is outside it }
+  Expect<string>(HiddenDiagnosticPath(ExtractFileDir(FRoot), FRoot))
+    .ToBe('<external>/diag');
 end;
 
 procedure TDiagnosticPathsTests.TestNamesThatAreNotHostFiles;
@@ -143,6 +147,7 @@ begin
   SetStackPathRoot('');
   Expect<string>(UTF8Encode(StackTextForDisplay(Text, 1)))
     .ToBe(UTF8Encode(Text));
+  Expect<string>(ShownHostPath(InRoot('src/a.mjs'))).ToBe(InRoot('src/a.mjs'));
   SetStackPathRoot(UnicodeString(FRoot));
   try
     Expect<string>(UTF8Encode(StackTextForDisplay(Text, 1))).ToBe(
@@ -155,6 +160,12 @@ begin
     Expect<string>(UTF8Encode(StackSourceForDisplay(UnicodeString(
       InRoot('src/a.mjs'))))).ToBe('a.mjs');
     SetStackPathRoot(UnicodeString(FRoot));
+    { a path a message or a suggestion names, under the thread's root }
+    Expect<string>(ShownHostPath(InRoot('src/a.mjs'))).ToBe('src/a.mjs');
+    Expect<string>(ShownHostPath(ExtractFileDir(InRoot('src/a.mjs'))))
+      .ToBe('src');
+    Expect<string>(ShownHostPath(FRoot)).ToBe('.');
+    Expect<string>(ShownHostPath(InRoot('../b.mjs'))).ToBe('<external>/b.mjs');
     { a header line is never read as a frame }
     Expect<string>(UTF8Encode(StackTextForDisplay('    at x (' +
       UnicodeString(InRoot('h.js')) + ':1:1)', 1))).ToBe('    at x (' +
@@ -207,6 +218,11 @@ begin
       .ToBe('src/lib.mjs');
     Expect<string>(HiddenDiagnosticPath(Linked + PathDelim + 'src' +
       PathDelim + 'lib.mjs', DiagnosticPathRootOf(Real))).ToBe('src/lib.mjs');
+    { a file that is not there, spelled through the link: its nearest
+      existing ancestor's real path places it }
+    Expect<string>(HiddenDiagnosticPath(Linked + PathDelim + 'src' +
+      PathDelim + 'missing' + PathDelim + 'gone.mjs',
+      DiagnosticPathRootOf(Real))).ToBe('src/missing/gone.mjs');
     DeleteFile(Linked);
     {$ENDIF}
   finally

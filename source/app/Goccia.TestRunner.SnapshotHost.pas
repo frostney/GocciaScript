@@ -56,6 +56,7 @@ uses
   TextEncoding,
   TextSemantics,
 
+  Goccia.DiagnosticPaths,
   Goccia.ScriptLoader.Input,
   Goccia.TextFiles;
 
@@ -818,7 +819,7 @@ begin
     Lines.Free;
   end;
   raise Exception.Create('Cannot locate multifile snapshot section: ' +
-    ASectionPath);
+    ShownHostPath(ASectionPath));
 end;
 
 { TGocciaTestRunnerSnapshotHost }
@@ -881,10 +882,10 @@ begin
   Directory := ExtractFileDir(FSnapshotPath);
   if HostPathIsSymlink(Directory) then
     raise Exception.CreateFmt('Refusing to use snapshot directory %s: it is ' +
-      'a symbolic link', [Directory]);
+      'a symbolic link', [ShownHostPath(Directory)]);
   if HostPathIsSymlink(FSnapshotPath) then
     raise Exception.CreateFmt('Refusing to use snapshot file %s: it is a ' +
-      'symbolic link', [FSnapshotPath]);
+      'symbolic link', [ShownHostPath(FSnapshotPath)]);
 end;
 
 procedure TGocciaTestRunnerSnapshotHost.WriteSnapshotFile(
@@ -895,7 +896,8 @@ begin
   RequireRealSnapshotPath;
   Directory := ExtractFileDir(FSnapshotPath);
   if not DirectoryExists(Directory) and not ForceDirectories(Directory) then
-    raise Exception.Create('Cannot create snapshot directory: ' + Directory);
+    raise Exception.Create('Cannot create snapshot directory: ' +
+      ShownHostPath(Directory));
   RequireRealSnapshotPath;
   { Written beside the file and renamed over it, so a link at the name is
     replaced rather than followed, and the file is never left half-written.
@@ -904,14 +906,15 @@ begin
        IntToStr(GetProcessID) + '.' + IntToStr(PtrUInt(GetThreadID)) + '.tmp',
        EncodeUTF8WithReplacement(string(AContent)), Error) then
     raise Exception.CreateFmt('Cannot write snapshot file %s: %s',
-      [FSnapshotPath, Error]);
+      [ShownHostPath(FSnapshotPath), Error]);
 end;
 
 procedure TGocciaTestRunnerSnapshotHost.DeleteSnapshotFile;
 begin
   RequireRealSnapshotPath;
   if FileExists(FSnapshotPath) and not SysUtils.DeleteFile(FSnapshotPath) then
-    raise Exception.Create('Cannot delete snapshot file: ' + FSnapshotPath);
+    raise Exception.Create('Cannot delete snapshot file: ' +
+      ShownHostPath(FSnapshotPath));
 end;
 
 procedure TGocciaTestRunnerSnapshotHost.QueueInlineSnapshot(
@@ -938,7 +941,7 @@ begin
       if Existing.Snapshot <> NormalizedEdit.Snapshot then
         raise Exception.CreateFmt(
           'Conflicting inline snapshots at %s:%d:%d',
-          [NormalizedEdit.SourcePath, NormalizedEdit.Line,
+          [ShownHostPath(NormalizedEdit.SourcePath), NormalizedEdit.Line,
           NormalizedEdit.Column]);
       Exit;
     end;
@@ -983,7 +986,7 @@ begin
           begin
             PendingInlineError := Format(
               'Conflicting inline snapshots at %s:%d:%d',
-              [Edit.SourcePath, Edit.Line, Edit.Column]);
+              [ShownHostPath(Edit.SourcePath), Edit.Line, Edit.Column]);
             PendingInlineEdits.Clear;
             Exit;
           end;
@@ -1039,22 +1042,34 @@ begin
     PendingInlineEdits.Sort(
       TComparer<TGocciaInlineSnapshotEdit>.Construct(CompareInlineEdits));
     CurrentPath := '';
-    for Edit in PendingInlineEdits do
-    begin
-      if Edit.SourcePath <> CurrentPath then
+    try
+      for Edit in PendingInlineEdits do
+      begin
+        if Edit.SourcePath <> CurrentPath then
+        begin
+          if CurrentPath <> '' then
+            WriteUTF8TextFile(CurrentPath, string(Source));
+          CurrentPath := Edit.SourcePath;
+          if not FileExists(CurrentPath) then
+            raise Exception.Create('Inline snapshot source does not exist: ' +
+              ShownHostPath(CurrentPath));
+          Source := ReadUTF8FileText(CurrentPath);
+        end;
+        Source := ApplyInlineEdit(Source, Edit);
+      end;
+      if CurrentPath <> '' then
+        WriteUTF8TextFile(CurrentPath, string(Source));
+    except
+      { a read or write error names the file as diagnostics show it
+        (--hide-paths) }
+      on E: Exception do
       begin
         if CurrentPath <> '' then
-          WriteUTF8TextFile(CurrentPath, string(Source));
-        CurrentPath := Edit.SourcePath;
-        if not FileExists(CurrentPath) then
-          raise Exception.Create('Inline snapshot source does not exist: ' +
-            CurrentPath);
-        Source := ReadUTF8FileText(CurrentPath);
+          E.Message := MessageNamingFileAs(E.Message, CurrentPath,
+            ShownHostPath(CurrentPath));
+        raise;
       end;
-      Source := ApplyInlineEdit(Source, Edit);
     end;
-    if CurrentPath <> '' then
-      WriteUTF8TextFile(CurrentPath, string(Source));
   finally
     PendingInlineEdits.Clear;
     PendingInlineError := '';

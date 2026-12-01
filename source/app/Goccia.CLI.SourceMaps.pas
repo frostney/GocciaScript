@@ -7,28 +7,37 @@ interface
 uses
   Goccia.SourceMap;
 
-procedure WriteSourceMapIfAvailable(const ASourceMap: TGocciaSourceMap;
-  const AMapOutputPath, AGeneratedFileName, ASourceName: string;
-  const APrintMessage: Boolean);
+{ True when ASourceMap was written to AMapOutputPath; a write error names the
+  map as AShownMapPath (--hide-paths) }
+function WriteSourceMapIfAvailable(const ASourceMap: TGocciaSourceMap;
+  const AMapOutputPath, AGeneratedFileName, ASourceName,
+  AShownMapPath: string): Boolean;
 
 implementation
 
 uses
   SysUtils;
 
-procedure WriteSourceMapIfAvailable(const ASourceMap: TGocciaSourceMap;
-  const AMapOutputPath, AGeneratedFileName, ASourceName: string;
-  const APrintMessage: Boolean);
+function WriteSourceMapIfAvailable(const ASourceMap: TGocciaSourceMap;
+  const AMapOutputPath, AGeneratedFileName, ASourceName,
+  AShownMapPath: string): Boolean;
 begin
-  if not Assigned(ASourceMap) then
+  Result := Assigned(ASourceMap);
+  if not Result then
     Exit;
 
   ASourceMap.FileName := ExtractFileName(AGeneratedFileName);
   ASourceMap.SetSourcePath(0, ExtractFileName(ASourceName));
-  ASourceMap.SaveToFile(AMapOutputPath);
-
-  if APrintMessage then
-    WriteLn(SysUtils.Format('  Source map written to %s', [AMapOutputPath]));
+  try
+    ASourceMap.SaveToFile(AMapOutputPath);
+  except
+    on E: Exception do
+    begin
+      E.Message := StringReplace(E.Message, AMapOutputPath, AShownMapPath,
+        [rfReplaceAll]);
+      raise;
+    end;
+  end;
 end;
 
 end.
