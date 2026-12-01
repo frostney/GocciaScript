@@ -4239,6 +4239,8 @@ begin
   end;
   if (O^.OKind <> okFunction) or (((O^.OFlags and 1) <> 0) and (OOpOf(T^.Code[K]) <> opNew)) or
      (Depth >= OPT_INLINE_DEPTH) then Exit;
+  { (another realm's function is not inlined: OInlTargetOf) }
+  if MultiRealmAny and (FnRealm(O) <> CurRealm) then Exit;
   C := PFuncTemplate(O^.Native);
   if (C = OT) or (C = T) or not OInlEligible(C, OOpOf(T^.Code[K]) = opNew) then Exit;
   if (OOpOf(T^.Code[K]) = opNew) and (Pointer(O^.Shape) <> C^.CtorFnShape) then Exit;

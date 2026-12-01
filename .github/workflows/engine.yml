@@ -238,8 +238,9 @@ jobs:
         # function saw the caller's global object, literal prototypes and error constructors (#2505). $262.js gives
         # the script $262.createRealm (so it is not in scripts/engine/regress, whose scripts the GC-stress runners run
         # without it); the script's last line before goccia's outcome line is the result. At the JIT's default
-        # threshold and at 1. The optimizing tier inlines only the current realm's functions: its log names the loops
-        # that call the other realm's (globals, reads) as compiled, with no callee inlined.
+        # threshold and at 1. The optimizing tier inlines only the current realm's functions: its log has a line for
+        # each loop that calls the other realm's (globals, reads), a compile or a "not profitable", and none of them
+        # inlines a callee (on a tier that inlined across realms, both logged "inlined 1").
         env:
           GOCCIA_JIT: "1"
         run: |
@@ -250,10 +251,11 @@ jobs:
             test "$(printf '%s\n' "$out" | grep -v $'^\x1e' | tail -1)" = ok
           done
           log=$(GOCCIA_OPTLOG=1 build/engine/goccia --test262 --harness '$262.js' "$script" 2>&1 |
-            grep -E '^opt (globals|reads) .* inlined [0-9]+') || true
+            grep -E '^opt (globals|reads) ') || true
           printf '%s\n' "$log"
-          test -n "$log"
-          ! printf '%s\n' "$log" | grep -qE ' inlined [1-9]'
+          printf '%s\n' "$log" | grep -q '^opt globals '
+          printf '%s\n' "$log" | grep -q '^opt reads '
+          if printf '%s\n' "$log" | grep -E ' inlined [1-9]'; then exit 1; fi
 
       - name: Install the JIT permissions trace tool
         run: |
