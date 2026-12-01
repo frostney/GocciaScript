@@ -15,6 +15,7 @@ uses
   SysUtils,
 
   Goccia.AST.Node,
+  Goccia.Lexer,
   Goccia.OriginMap,
   Goccia.SourcePipeline;
 
@@ -170,12 +171,13 @@ type
     procedure Add(const ATokenType: TASTTokenType;
       const AStartOffset, AEndOffset: Integer);
     procedure AddLexerTokens(const APipelineResult: TGocciaSourcePipelineResult);
-    procedure AddComments(const APipelineResult: TGocciaSourcePipelineResult);
+    procedure AddComments(const AComments: TGocciaCommentSpanArray);
     procedure AddJSXTokens(const APipelineResult: TGocciaSourcePipelineResult);
     procedure SortByStart;
   public
-    function Collect(
-      const APipelineResult: TGocciaSourcePipelineResult): TASTFlatTokenArray;
+    { AComments is OriginalComments' list for the same result. }
+    function Collect(const APipelineResult: TGocciaSourcePipelineResult;
+      const AComments: TGocciaCommentSpanArray): TASTFlatTokenArray;
   end;
 
 { Comment offsets come from the lexer, so they index the parsed text and need
@@ -208,7 +210,6 @@ uses
   Goccia.JSX.Transformer,
   Goccia.Keywords.Contextual,
   Goccia.Keywords.Reserved,
-  Goccia.Lexer,
   Goccia.NestingLimit,
   Goccia.SourceSpan,
   Goccia.Token;
@@ -1108,6 +1109,50 @@ begin
   AOriginMap.Map(AOffset, ABias, Result);
 end;
 
+{ Every comment of the parsed file, measured in the file and in source
+  order: the lexer's, mapped back, merged with the ones the JSX preprocessor
+  removed before the lexer could see them. Empty unless the run asked for
+  comments. }
+function OriginalComments(
+  const APipelineResult: TGocciaSourcePipelineResult): TGocciaCommentSpanArray;
+var
+  Lexed, Removed: TGocciaCommentSpanArray;
+  I, J, K, MappedIndex: Integer;
+  Mapped: TGocciaCommentSpan;
+begin
+  Lexed := APipelineResult.Comments;
+  Removed := APipelineResult.JSXComments;
+  SetLength(Result, Length(Lexed) + Length(Removed));
+  I := 0;
+  J := 0;
+  K := 0;
+  MappedIndex := -1;
+  while (I <= High(Lexed)) or (J <= High(Removed)) do
+  begin
+    if (I <= High(Lexed)) and (MappedIndex <> I) then
+    begin
+      MappedIndex := I;
+      Mapped.Kind := Lexed[I].Kind;
+      Mapped.StartOffset := MappedOffset(APipelineResult.OriginMap,
+        Lexed[I].StartOffset, obStart);
+      Mapped.EndOffset := MappedOffset(APipelineResult.OriginMap,
+        Lexed[I].EndOffset, obEnd);
+    end;
+    if (I <= High(Lexed)) and
+       ((J > High(Removed)) or (Mapped.StartOffset < Removed[J].StartOffset)) then
+    begin
+      Result[K] := Mapped;
+      Inc(I);
+    end
+    else
+    begin
+      Result[K] := Removed[J];
+      Inc(J);
+    end;
+    Inc(K);
+  end;
+end;
+
 
 { Every token the lexer produces for an IdentifierName, whichever keyword
   token type it chose: the lexer promotes some contextual words (`let`,
@@ -1176,20 +1221,17 @@ begin
       Result := atIdentifier;
     jtkJSXText:
       Result := atJSXText;
-    jtkString:
-      Result := atStringLiteral;
-    jtkLineComment:
-      Result := atLineComment;
   else
-    Result := atBlockComment;
+    Result := atStringLiteral;
   end;
 end;
 
 { Collects the file's tokens from the three places they are decided, in the
   file's offsets: the lexer's committed stream (the goals the parser chose
-  settle regex versus division and every template part), the lexer's comment
-  trivia, and — when the JSX transformer rewrote the text — the JSX the lexer
-  never saw. Allocates no managed value. }
+  settle regex versus division and every template part), the file's comments
+  (OriginalComments: the lexer's and those the JSX transformer removed), and
+  — when the JSX transformer rewrote the text — the JSX the lexer never saw.
+  Allocates no managed value. }
 
 procedure TASTTokenCollector.Add(const ATokenType: TASTTokenType;
   const AStartOffset, AEndOffset: Integer);
@@ -1271,16 +1313,13 @@ begin
 end;
 
 procedure TASTTokenCollector.AddComments(
-  const APipelineResult: TGocciaSourcePipelineResult);
+  const AComments: TGocciaCommentSpanArray);
 var
-  Comments: TGocciaCommentSpanArray;
   I: Integer;
 begin
-  Comments := APipelineResult.Comments;
-  for I := 0 to High(Comments) do
-    Add(CommentTokenType(Comments[I].Kind),
-      MappedOffset(APipelineResult.OriginMap, Comments[I].StartOffset, obStart),
-      MappedOffset(APipelineResult.OriginMap, Comments[I].EndOffset, obEnd));
+  for I := 0 to High(AComments) do
+    Add(CommentTokenType(AComments[I].Kind), AComments[I].StartOffset,
+      AComments[I].EndOffset);
 end;
 
 procedure TASTTokenCollector.AddJSXTokens(
@@ -1360,11 +1399,12 @@ begin
 end;
 
 function TASTTokenCollector.Collect(
-  const APipelineResult: TGocciaSourcePipelineResult): TASTFlatTokenArray;
+  const APipelineResult: TGocciaSourcePipelineResult;
+  const AComments: TGocciaCommentSpanArray): TASTFlatTokenArray;
 begin
   FCount := 0;
   AddLexerTokens(APipelineResult);
-  AddComments(APipelineResult);
+  AddComments(AComments);
   AddJSXTokens(APipelineResult);
   SetLength(FTokens, FCount);
   SortByStart;
@@ -1517,7 +1557,7 @@ begin
     Coordinates := TGocciaSourceCoordinates.Create(SourceText);
     Buffer.Append('{"source":').Append(JSONString(SourceText));
     Buffer.Append(',"comments":[');
-    CommentSpans := PipelineResult.Comments;
+    CommentSpans := OriginalComments(PipelineResult);
     First := True;
     for I := 0 to High(CommentSpans) do
     begin
@@ -1526,10 +1566,8 @@ begin
       if not First then
         Buffer.Append(',');
       First := False;
-      StartOffset := MappedOffset(PipelineResult.OriginMap,
-        CommentSpans[I].StartOffset, obStart);
-      EndOffset := MappedOffset(PipelineResult.OriginMap,
-        CommentSpans[I].EndOffset, obEnd);
+      StartOffset := CommentSpans[I].StartOffset;
+      EndOffset := CommentSpans[I].EndOffset;
       if CommentSpans[I].Kind = gckLine then
         Buffer.Append('{"kind":"Line"')
       else
@@ -1551,7 +1589,7 @@ begin
     begin
       TokenCollector := TASTTokenCollector.Create;
       try
-        FlatTokens := TokenCollector.Collect(PipelineResult);
+        FlatTokens := TokenCollector.Collect(PipelineResult, CommentSpans);
       finally
         TokenCollector.Free;
       end;
