@@ -613,9 +613,13 @@ describe("TextDecoder.prototype.decode with a single-byte encoding", () => {
   });
 
   test("a fatal decoder throws TypeError for a byte the index has no code point for", () => {
+    expect(() => new TextDecoder("iso-8859-3", { fatal: true }).decode(new Uint8Array([0x41, 0xA5]))).toThrow(TypeError);
+  });
+
+  test("a fatal decoder decodes after an error", () => {
     const d = new TextDecoder("iso-8859-3", { fatal: true });
-    expect(() => d.decode(new Uint8Array([0x41, 0xA5]))).toThrow(TypeError);
-    expect(d.decode(new Uint8Array([0x41, 0xA4]))).toBe("A¤");
+    expect(() => d.decode(new Uint8Array([0xA5]))).toThrow(TypeError);
+    expect(d.decode(new Uint8Array([0x41, 0xA4]))).toBe("A\u00A4");
   });
 
   test("a fatal decoder throws for such a byte at the end of a long input", () => {
@@ -630,8 +634,12 @@ describe("TextDecoder.prototype.decode with a single-byte encoding", () => {
 
   test("keeps the bytes of a UTF-8 byte order mark", () => {
     const bom = new Uint8Array([0xEF, 0xBB, 0xBF, 0x41]);
-    expect(new TextDecoder("latin1").decode(bom)).toBe("ï»¿A");
-    expect(new TextDecoder("latin1", { ignoreBOM: true }).decode(bom)).toBe("ï»¿A");
+    expect(new TextDecoder("latin1").decode(bom)).toBe("\u00EF\u00BB\u00BFA");
+  });
+
+  test("keeps the bytes of a UTF-8 byte order mark with ignoreBOM", () => {
+    const bom = new Uint8Array([0xEF, 0xBB, 0xBF, 0x41]);
+    expect(new TextDecoder("latin1", { ignoreBOM: true }).decode(bom)).toBe("\u00EF\u00BB\u00BFA");
   });
 
   test("decodes a stream a call at a time, keeping nothing between calls", () => {

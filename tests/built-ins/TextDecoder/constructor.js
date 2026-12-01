@@ -58,9 +58,12 @@ describe("TextDecoder constructor", () => {
     expect(new TextDecoder("\n utf-8\t").encoding).toBe("utf-8");
   });
 
-  test("lowercases only ASCII letters in the label", () => {
+  test("lowercases ASCII letters in the label", () => {
     expect(new TextDecoder("LaTiN1").encoding).toBe("windows-1252");
     expect(new TextDecoder("KOI8-R").encoding).toBe("koi8-r");
+  });
+
+  test("throws RangeError for a label only a non-ASCII lowercasing would match", () => {
     // the Kelvin sign lowercases to "k", which an ASCII lowercasing does not do
     expect(() => new TextDecoder("\u212Aoi8-r")).toThrow(RangeError);
   });
@@ -101,8 +104,11 @@ describe("TextDecoder constructor", () => {
     expect(() => new TextDecoder(Symbol("latin1"))).toThrow(TypeError);
   });
 
-  test("converts the options before it looks the label up", () => {
+  test("throws TypeError for non-object options before it rejects the label", () => {
     expect(() => new TextDecoder("not-an-encoding", 5)).toThrow(TypeError);
+  });
+
+  test("reads the options before it looks the label up", () => {
     const reads = [];
     const options = {
       get fatal() { reads.push("fatal"); return false; },
