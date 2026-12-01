@@ -323,7 +323,7 @@ begin
   for I := 0 to AFiles.Count - 1 do
   begin
     if LowerCase(ExtractFileExt(AFiles[I])) = EXT_GBC then
-      raise Exception.CreateFmt('Cannot compile bytecode file: %s', [AFiles[I]]);
+      raise Exception.CreateFmt('Cannot compile bytecode file: %s', [EngineOptions.ShownPath(AFiles[I])]);
     Index := Length(FPlan);
     SetLength(FPlan, Index + 1);
     FPlan[Index].InputFile := AFiles[I];

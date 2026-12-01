@@ -14577,6 +14577,20 @@ await section("Runner: --hide-paths also hides paths in messages, suggestions an
     expectIn(bundled.out, "Compiling: ok.mjs", "the bundler's input inside the root");
     expectIn(bundled.out, "  Compiled to <external>/ok.gbc", "the bundler's output outside the root");
     expectNoPaths(bundled.out, "the bundler's lines");
+    // A bytecode file the bundler refuses, and one the runner cannot open.
+    const gbcInput = spawn(BUNDLER, [join(ext, "ok.gbc"), "--hide-paths"], proj);
+    expectIn(gbcInput.out, "Cannot compile bytecode file: <external>/ok.gbc", "the bundler's bytecode input");
+    expectNoPaths(gbcInput.out, "the bundler's bytecode input");
+    if (process.platform !== "win32" && process.getuid?.() !== 0) {
+      chmodSync(join(ext, "ok.gbc"), 0o000);
+      try {
+        const gbcLocked = spawn(RUNNER, [join(ext, "ok.gbc"), "--hide-paths"], proj);
+        expectIn(gbcLocked.out, "\"<external>/ok.gbc\"", "a bytecode file the runner cannot open");
+        expectNoPaths(gbcLocked.out, "a bytecode file the runner cannot open");
+      } finally {
+        chmodSync(join(ext, "ok.gbc"), 0o644);
+      }
+    }
 
     // The benchmark runner's Path not found line.
     const bench = spawn(BENCHRUNNER, [join(proj, "nope.bench.js"), "--hide-paths"], proj);
@@ -14643,6 +14657,14 @@ await section("Runner: only the command line and the root config set --hide-path
     writeFileSync(join(proj, "sub", "goccia.json"), "{ \"hide-paths\": false }\n");
     const agrees = spawn(RUNNER, ["--config=goccia.json", join(proj, "sub", "throws.mjs")]);
     if (agrees.includes("hide-paths")) throw new Error(`A nested config that agrees should not warn:\n${agrees}`);
+
+    // The trust commands run no script, so they never report a config's "hide-paths" as ignored.
+    writeFileSync(join(proj, "goccia.json"), `{ "hide-paths": true, "permissions": { "allow-read": ["./sub"] } }\n`);
+    const store = join(tmp, "trust.json");
+    const trusted = spawn(RUNNER, ["--trust", ".", `--trust-store=${store}`, "--yes"]);
+    const listed = spawn(RUNNER, ["--list-trusted", `--trust-store=${store}`]);
+    for (const [label, out] of [["--trust", trusted], ["--list-trusted", listed]])
+      if (out.includes("ignoring it")) throw new Error(`${label} should not warn about "hide-paths":\n${out}`);
   } finally {
     clean(tmp);
   }

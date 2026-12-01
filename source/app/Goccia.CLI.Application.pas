@@ -51,6 +51,10 @@ type
     FSourceRegistry: TGocciaSourceRegistry;
     FRootConfigPath: string;
     FRootConfigExplicit: Boolean;
+    { True once a script run has settled --hide-paths from the command line
+      and the root config (Execute); a nested config's "hide-paths" is warned
+      about only then, never in the trust commands }
+    FHidePathsSettled: Boolean;
     FRootConfigEntries: TConfigEntryArray;
     FWarnLock: TGocciaCriticalSection;
     FWarned: TStringList;
@@ -845,8 +849,9 @@ begin
   Result := ParseConfigFile(APath);
   ValidateConfigEntries(Result, FAllOptions);
   { --hide-paths holds for the whole run (ADR 0228): a nested config cannot
-    turn it on or off, so a value that disagrees is reported as ignored }
-  if Assigned(FEngineOptions) and
+    turn it on or off, so a value that disagrees is reported as ignored once
+    a script run has settled the run's setting }
+  if FHidePathsSettled and Assigned(FEngineOptions) and
      FindConfigEntry(Result, FEngineOptions.HidePaths.LongName, Value) and
      ((Value = 'true') <> FEngineOptions.HidePaths.Present) and
      ((FRootConfigPath = '') or
@@ -1972,6 +1977,7 @@ begin
       { the main thread's messages are shown under it before any engine runs
         (an engine sets the same root for its own thread) }
       SetStackPathRoot(UTF8Decode(FEngineOptions.DiagnosticPathRoot));
+      FHidePathsSettled := True;
     end;
 
     { Every config's permission requests are checked against the trust store

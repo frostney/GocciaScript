@@ -436,7 +436,7 @@ A trace lists at most 100 frames, the innermost ones. A deeper stack ends with o
 
 ### Hidden paths
 
-`--hide-paths` (or `"hide-paths": true` in a config file) keeps host file paths out of diagnostics, for a deployed or shared run whose error output should not show the host's directories. It is off by default and works for any run. A file inside the root is shown by its path relative to the root, with `/` separators on every platform; any other file is shown as `<external>/<its file name>`:
+`--hide-paths` (or `"hide-paths": true` in the root config) keeps host file paths out of diagnostics, for a deployed or shared run whose error output should not show the host's directories. It is off by default and works for any run. A file inside the root is shown by its path relative to the root, with `/` separators on every platform; any other file is shown as `<external>/<its file name>`:
 
 ```text
 Error: s

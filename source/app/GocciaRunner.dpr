@@ -906,13 +906,21 @@ end;
 { --host-environment's module, else a config's "host-environment" (against that config's directory): the path,
   or '' for none. The command line's names a file from the working directory. }
 { a bytecode file's bytes, at most the format's limit (Goccia.Artifact checks them); AShownName: the file as the
-  limit's error names it (--hide-paths) }
+  limit's error and an open error name it (--hide-paths) }
 function ReadBytecodeFile(const AFileName, AShownName: string): RawByteString;
 var
   Stream: TFileStream;
 begin
   Result := '';
-  Stream := TFileStream.Create(AFileName, fmOpenRead or fmShareDenyWrite);
+  try
+    Stream := TFileStream.Create(AFileName, fmOpenRead or fmShareDenyWrite);
+  except
+    on E: EFOpenError do
+    begin
+      E.Message := StringReplace(E.Message, AFileName, AShownName, [rfReplaceAll]);
+      raise;
+    end;
+  end;
   try
     if Stream.Size > GOCCIA_GBC_MAX_FILE_BYTES then
       raise Exception.CreateFmt('Bytecode file %s exceeds the %d byte limit', [AShownName, GOCCIA_GBC_MAX_FILE_BYTES]);
@@ -1403,11 +1411,8 @@ end;
 procedure TGocciaRunnerApp.ReportLoadFailure(AReportIndex: Integer; const AFileName: string;
   const E: Exception; AStart: Int64);
 begin
-  { a file that did not load has no settings of its own: --hide-paths from the command line or the root config }
-  if EngineOptions.HidePaths.Present then
-    ReportSetupFailure(AReportIndex, AFileName, E.ClassName, E.Message, AStart, EngineOptions.DiagnosticPathRoot)
-  else
-    ReportSetupFailure(AReportIndex, AFileName, E.ClassName, E.Message, AStart, '');
+  { the run's --hide-paths root: '' when it is off }
+  ReportSetupFailure(AReportIndex, AFileName, E.ClassName, E.Message, AStart, EngineOptions.DiagnosticPathRoot);
 end;
 
 procedure TGocciaRunnerApp.ReportSetupFailure(AReportIndex: Integer; const AFileName, AErrorType,
