@@ -295,6 +295,33 @@ describe("ast.parse", () => {
     expect([node, node.loc, node.loc.start, node.loc.end, comment, comment.loc].every(isPlainData)).toBe(true);
   });
 
+  test("nodes, locations, positions and comments have null prototypes", () => {
+    const result = parse("// c\nconst a = 1;\n");
+    const node = result.root.children[0];
+    const comment = result.comments[0];
+
+    expect([result.root, node, node.loc, node.loc.start, comment, comment.loc].map(Object.getPrototypeOf))
+      .toEqual([null, null, null, null, null, null]);
+    expect(Object.getPrototypeOf(result.root.children)).toBe(Array.prototype);
+  });
+
+  test("a node's and a comment's keys come in the report's order", () => {
+    const result = parse("// c\nconst a = 1;\n");
+
+    expect(Object.keys(result.root.children[0])).toEqual(["children", "kind", "start", "end", "loc"]);
+    expect(Object.keys(result.comments[0])).toEqual(["kind", "start", "end", "loc"]);
+  });
+
+  test("changing one parse's tree leaves the next parse's alone", () => {
+    const first = parse("const a = 1;\n");
+    first.root.kind = "x";
+    first.root.children.length = 0;
+    const second = parse("const a = 1;\n");
+
+    expect(second.root.kind).toBe("Program");
+    expect(second.root.children.length).toBe(1);
+  });
+
   test("positions at the same line and column are still independent objects", () => {
     const result = parse("a;\nb;\n");
     const rootStart = result.root.loc.start;

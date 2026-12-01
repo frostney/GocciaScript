@@ -297,6 +297,10 @@ describe("goccia:ast", () => {
   test("a parse without tokens", () => {
     expect(clean(() => "tokens" in parse("1", { __proto__: null }), ["tokens"])).toBe(false);
   });
+  test("a parse with tokens", () => {
+    const names = ["tokens", "type", "start", "end", "loc", "line", "column", "children", "kind", "comments", "root", "source"];
+    expect(clean(() => parse("a;\n", { __proto__: null, tokens: true }).tokens.length, names)).toBe(2);
+  });
 });
 
 describe("the preludes' own lists", () => {

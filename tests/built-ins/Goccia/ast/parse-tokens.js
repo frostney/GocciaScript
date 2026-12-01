@@ -578,32 +578,32 @@ describe("ast.parse tokens", () => {
     expect(() => parse("const a = ;\n", { tokens: true })).toThrow(SyntaxError);
   });
 
-  // The tokens array is new, so its elements are created with
-  // CreateDataPropertyOrThrow (ES2026 §7.3.6), which never consults the
-  // prototype chain.
-  test("nodes and comments have null prototypes, and tokens are ordinary objects in ordinary arrays", () => {
-    const result = parse("// c\nconst a = 1;\n", { tokens: true });
+  test("tokens are ordinary objects of data properties, in an ordinary array", () => {
+    const result = parse("const a = 1;\n", { tokens: true });
+    const token = result.tokens[0];
 
-    expect(Object.getPrototypeOf(result.root)).toBe(null);
-    expect(Object.getPrototypeOf(result.root.children[0])).toBe(null);
-    expect(Object.getPrototypeOf(result.comments[0])).toBe(null);
-    expect(Object.getPrototypeOf(result.comments[0].loc.start)).toBe(null);
-    expect(Array.isArray(result.root.children)).toBe(true);
     expect(Object.getPrototypeOf(result.tokens)).toBe(Array.prototype);
-    expect(Object.getPrototypeOf(result.tokens[0])).toBe(Object.prototype);
-    expect(Object.getOwnPropertyDescriptor(result.tokens[0], "start")).toEqual({
+    expect(Object.getPrototypeOf(token)).toBe(Object.prototype);
+    expect(Object.keys(token)).toEqual(["type", "start", "end"]);
+    expect(Object.getOwnPropertyDescriptor(token, "start")).toEqual({
       value: 0, writable: true, enumerable: true, configurable: true,
     });
   });
 
-  test("each parse returns its own objects", () => {
+  test("changing one parse's tokens leaves the next parse's alone", () => {
     const first = parse("const a = 1;\n", { tokens: true });
+    first.tokens[0].start = -1;
+    first.tokens.length = 0;
     const second = parse("const a = 1;\n", { tokens: true });
 
-    expect(first.root === second.root).toBe(false);
-    expect(first.tokens[0] === second.tokens[0]).toBe(false);
+    expect(second.tokens[0]).not.toBe(first.tokens[0]);
+    expect(second.tokens[0].start).toBe(0);
+    expect(second.tokens.length > 0).toBe(true);
   });
 
+  // The tokens array is new, so its elements are created with
+  // CreateDataPropertyOrThrow (ES2026 §7.3.6), which never consults the
+  // prototype chain.
   test("tokens ignore an index setter or a read-only index on Array.prototype", () => {
     let calls = 0;
     Object.defineProperty(Array.prototype, "0", {
