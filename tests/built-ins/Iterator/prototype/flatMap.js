@@ -107,3 +107,10 @@ describe("Iterator.prototype.flatMap()", () => {
     expect(result).toEqual([1, 2, 3, 4, 5, 6]);
   });
 });
+
+// GetIteratorFlattenable rejects every primitive the mapper gives, a string included (a string is iterable, so the
+// text is not the not-iterable one)
+test("a primitive the mapper gives is rejected with its own text, a string included", () => {
+  expect(() => [1].values().flatMap(() => "ab").next()).toThrow(new TypeError("not an iterable or iterator object"));
+  expect(() => [1].values().flatMap(() => 5).next()).toThrow(new TypeError("not an iterable or iterator object"));
+});

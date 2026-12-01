@@ -101,3 +101,16 @@ describe.runIf(hasGoccia)("Math.sumPrecise", () => {
     expect(Math.sumPrecise([100, 200, 300, 400])).toBe(1000);
   });
 });
+
+// GetIterator reads items' @@iterator once
+test("reads @@iterator once", () => {
+  let reads = 0;
+  const counted = {
+    get [Symbol.iterator]() {
+      reads++;
+      return () => [1, 2].values();
+    },
+  };
+  expect(Math.sumPrecise(counted)).toBe(3);
+  expect(reads).toBe(1);
+});

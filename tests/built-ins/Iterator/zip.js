@@ -329,3 +329,9 @@ describe("Iterator.zip() — creating Map from two arrays", () => {
     expect(map.size).toBe(3);
   });
 });
+
+// GetIteratorFlattenable rejects every primitive among the iterables, a string included
+test("a primitive among the iterables is rejected with its own text, a string included", () => {
+  expect(() => Iterator.zip(["ab"])).toThrow(new TypeError("not an iterable or iterator object"));
+  expect(() => Iterator.zip([5])).toThrow(new TypeError("not an iterable or iterator object"));
+});

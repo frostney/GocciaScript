@@ -1,5 +1,5 @@
 /*---
-description: Every built-in that steps a user iterator reports a next that is not callable with the same TypeError
+description: Stepping a user iterator whose next is not callable reports "iterator.next is not a function" (Headers with its Web IDL prefix), in every built-in that steps one and in for await
 features: [Iterator, Iterator.from, Iterator.concat, Map.groupBy, Object.groupBy, Object.fromEntries, WeakMap, Set.prototype.union, Promise.all, Array.fromAsync, AggregateError, async-iteration, Headers, Intl.ListFormat]
 ---*/
 

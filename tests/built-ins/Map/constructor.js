@@ -285,3 +285,8 @@ test("Map constructor observes native iterator @@iterator overrides", () => {
 
   expect(() => new Map(iterator)).toThrow(TypeError);
 });
+
+test("an entry that is not an object is named in the TypeError", () => {
+  expect(() => new Map([1])).toThrow(new TypeError("Iterator value 1 is not an entry object"));
+  expect(() => new Map(["ab"])).toThrow(new TypeError("Iterator value ab is not an entry object"));
+});
