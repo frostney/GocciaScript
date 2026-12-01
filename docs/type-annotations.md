@@ -119,8 +119,8 @@ export { value, type ValueShape };
 // and strings included, and the specifier is erased. `type as` reads as in
 // TypeScript: `{ type as }` and `{ type as as x }` are type-only (the name
 // `as`), while `{ type as x }` and `{ type as as }` import or export the name `type`.
-// Without `as`, the name is also the binding, so `{ type default }` is a
-// SyntaxError, as `{ default }` is.
+// In an import, without `as` the name is also the binding, so
+// `import { type default }` is a SyntaxError, as `import { default }` is.
 import { type default as DefaultShape, type "kebab-name" as Kebab } from "./types.js";
 export { type if } from "./keywords.js";
 
