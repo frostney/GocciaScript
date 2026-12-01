@@ -93,6 +93,7 @@ type
     FJSXTokens: TGocciaJSXTokenArray;
     FSourceType: TGocciaSourceType;
     FModuleDeclarationStart: TGocciaModuleDeclarationStart;
+    FTopLevelAwaitExpression: Boolean;
     FWarnings: array of TGocciaSourcePipelineWarning;
     FWarningCount: Integer;
 
@@ -661,6 +662,7 @@ begin
               Result.FProgramNode := Parser.Parse;
             Result.FSourceType := AOptions.SourceType;
             Result.FModuleDeclarationStart := Parser.ModuleDeclarationStart;
+            Result.FTopLevelAwaitExpression := Parser.TopLevelAwaitExpression;
             if AOptions.SourceType = stDetect then
             begin
               if Parser.ModuleSyntaxDetected then
@@ -751,8 +753,9 @@ end;
   comments (ES2026 B.1.1, §16.2.1.7.1 ParseModule; ADR 0227): `a <!--b` is
   `a < !--b` there, and a line-leading `-->` is `-- >`. The Module reading
   counts only when it parses and has the syntax detection selects a Module by
-  (ADR 0140): an import or export declaration, or top-level await. Otherwise
-  nil, and the Script reading's error stands. }
+  (ADR 0140): an import or export declaration, or a top-level await
+  expression (not a top-level for await or await using, which detection
+  leaves in a Script). Otherwise nil, and the Script reading's error stands. }
 function ParseModuleReadingAfterHTMLComment(const ASource: TStringList;
   const AFileName: string;
   const AOptions: TGocciaSourcePipelineOptions;
@@ -773,8 +776,8 @@ begin
     on ModuleError: TGocciaSyntaxError do
       Exit(nil);
   end;
-  if not Result.ModuleDeclarationStart.Found and
-     not Result.ProgramNode.HasTopLevelAwait then
+  if not Result.FModuleDeclarationStart.Found and
+     not Result.FTopLevelAwaitExpression then
     FreeAndNil(Result);
 end;
 

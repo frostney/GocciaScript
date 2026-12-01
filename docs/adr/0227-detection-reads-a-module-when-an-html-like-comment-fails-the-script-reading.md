@@ -36,8 +36,9 @@ reading there.
   the two goals tokenise the text, so a comment is what such a failure turns on. A failure before any HTML-like
   comment gets no Module reading.
 - **The Module reading counts only as a detected Module.** It is used when it parses and has the syntax detection
-  selects a Module by: a top-level `import` or `export` declaration, or top-level `await`. An entry with neither, such
-  as `if (a <!--b) {}` alone, was never going to be detected as a Module, and keeps its Script reading's error, as
+  selects a Module by: a top-level `import` or `export` declaration, or a top-level `await` expression. A top-level
+  `for await` or `await using` does not count, as detection leaves an entry with only those in a Script. An entry with
+  none of them, such as `if (a <!--b) {}` alone, was never going to be detected as a Module, and keeps its Script reading's error, as
   Script code under the flag must read the comment.
 - **A line-leading `-->` never gets that far.** B.1.1 reads `-->` as a comment only after a line terminator
   (`SingleLineHTMLCloseComment`, and a `MultiLineComment` that holds one) or at the start of the source. There a
@@ -54,8 +55,8 @@ reading there.
 
 ## Consequences
 
-- An entry whose module syntax sits beside `<!--` or a line-leading `-->` used as operators runs as a Module under
-  `--compat-annex-b`, as it does without the flag.
+- An entry whose module syntax sits beside `<!--` used as operators runs as a Module under `--compat-annex-b`, as
+  it does without the flag.
 - Detection's maximum parse counts (ADR 0140) gain no new case. Without ambiguous `await` the fallback is a second
   parse; with it, the Script retry is the second and the Module reading the third, the maximum ADR 0140 already has.
 - The test262 runner runs each case with the goal its `flags` name, never through detection, so its results do not

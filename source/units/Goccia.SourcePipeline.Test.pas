@@ -330,6 +330,11 @@ const
   AMBIGUOUS_AWAIT_MODULE = 'let b = 1;' + LineEnding + 'await 0;' +
     LineEnding + 'if (b <!--b) {}';
   NO_MODULE_SYNTAX = 'let b = 1;' + LineEnding + 'if (b <!--b) {}';
+  // detection leaves a top-level for await or await using in a Script
+  FOR_AWAIT_ONLY = 'let b = [];' + LineEnding + 'if (b <!--b) {}' +
+    LineEnding + 'for await (const x of b) {}';
+  AWAIT_USING_ONLY = 'let b = 1;' + LineEnding + 'if (b <!--b) {}' +
+    LineEnding + 'await using r = null;';
   INVALID_EITHER_WAY = '<!-- c' + LineEnding + 'if (1 {}' + LineEnding +
     'export {};';
 begin
@@ -352,6 +357,14 @@ begin
   Expect<string>(ParseErrorOf(NO_MODULE_SYNTAX, stDetect, [cfAnnexB]))
     .ToBe(ParseErrorOf(NO_MODULE_SYNTAX, stScript, [cfAnnexB]));
   Expect<Boolean>(ParseErrorOf(NO_MODULE_SYNTAX, stDetect, [cfAnnexB]) <> '')
+    .ToBe(True);
+  Expect<string>(ParseErrorOf(FOR_AWAIT_ONLY, stDetect, [cfAnnexB]))
+    .ToBe(ParseErrorOf(FOR_AWAIT_ONLY, stScript, [cfAnnexB]));
+  Expect<Boolean>(ParseErrorOf(FOR_AWAIT_ONLY, stDetect, [cfAnnexB]) <> '')
+    .ToBe(True);
+  Expect<string>(ParseErrorOf(AWAIT_USING_ONLY, stDetect, [cfAnnexB]))
+    .ToBe(ParseErrorOf(AWAIT_USING_ONLY, stScript, [cfAnnexB]));
+  Expect<Boolean>(ParseErrorOf(AWAIT_USING_ONLY, stDetect, [cfAnnexB]) <> '')
     .ToBe(True);
   // Invalid either way: the Script reading's error, not the Module reading's
   Expect<string>(ParseErrorOf(INVALID_EITHER_WAY, stDetect, [cfAnnexB]))
