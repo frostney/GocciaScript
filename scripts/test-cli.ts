@@ -5210,6 +5210,8 @@ console.log("Runtime suggestions come from the most specific matching template, 
     for (const [name, source, error] of [
       ["index.js", "[1, 2].with(5, 0);\n", "RangeError: Invalid index"],
       ["circular.js", "const o = {};\no.o = o;\nJSON.stringify(o);\n", "TypeError: Converting circular structure to JSON"],
+      ["bigint.js", 'BigInt("abc");\n', "SyntaxError: Cannot convert abc to a BigInt"],
+      ["primitive-write.js", 'const s = "x";\ns.foo = 1;\n', "TypeError: Cannot set property on non-object"],
     ]) {
       const path = join(tmp, name);
       writeFileSync(path, source);

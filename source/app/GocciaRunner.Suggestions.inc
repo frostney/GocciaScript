@@ -4,7 +4,7 @@
   scripts/check-runtime-suggestions.ts checks that the engine throws every template (CI's test-structure job); the
   compiler checks the array's bound against its rows. }
 const
-  RUNTIME_SUGGESTIONS: array[0..174, 0..1] of string = (
+  RUNTIME_SUGGESTIONS: array[0..170, 0..1] of string = (
     (SErrorMapConstructorNotIterable, SSuggestNotIterable),
     (SErrorStructuredCloneNotCloneable, SSuggestStructuredClone),
     (SErrorFunctionExpectsFunctionArg, SSuggestTestUsage),
@@ -22,7 +22,6 @@ const
     (SErrorAddInitializerAfterDecoration, SSuggestAddInitializerDuringDecoration),
     (SErrorCannotAddPropertyNotExtensible, SSuggestObjectNotExtensible),
     (SErrorFFIBindLibraryClosed, SSuggestFFILibraryOpen),
-    (SErrorBigIntInvalidConversion, SSuggestBigIntNoImplicitConversion),
     (SErrorCannotConvertToObject, SSuggestCheckNullBeforeAccess),
     (SErrorBigIntToNumber, SSuggestBigIntNoImplicitConversion),
     (SErrorSymbolToNumber, SSuggestSymbolNoImplicitConversion),
@@ -36,7 +35,6 @@ const
     (SErrorCannotSetPropertiesOfNull, SSuggestCheckNullBeforeAccess),
     (SErrorCannotSetPropertiesOfUndefined, SSuggestCheckNullBeforeAccess),
     (SErrorSetPropertyOnlyGetter, SSuggestPropertyHasOnlyGetter),
-    (SErrorCannotSetPropertyOnNonObject, SSuggestCheckNullBeforeAccess),
     (SErrorFFICallbackClosed, SSuggestFFIUsage),
     (SErrorFFIPointerLibraryClosed, SSuggestFFIUsage),
     (SErrorClassConstructorRequiresNew, SSuggestRequiresNew),
@@ -84,7 +82,6 @@ const
     (SErrorFFIMetadataRequiresAggregate, SSuggestFFIUsage),
     (SErrorFFINullableUTF8StringOnly, SSuggestFFIUsage),
     (SErrorFFINullableRequiresType, SSuggestFFIUsage),
-    (SErrorFFIOpenFileURL, SSuggestFFILibraryOpen),
     (SErrorFFIOpenRequiresPath, SSuggestFFILibraryOpen),
     (SErrorFFIStructRequiresDefinition, SSuggestFFIUsage),
     (SErrorFFIUnionRequiresDefinition, SSuggestFFIUsage),
@@ -134,7 +131,6 @@ const
     (SErrorSymbolConstructorRequiresCall, SSuggestSymbolNoNew),
     (SErrorToPrimitiveNotCallable, SSuggestToPrimitiveNotCallable),
     (SErrorTOMLParseArgMustBeString, SSuggestStringArgRequired),
-    (SErrorBigIntNotInteger, SSuggestBigIntNoImplicitConversion),
     (SErrorTypeNotAssignable, SSuggestTypeEnforcement),
     (SErrorURIMalformed, SSuggestURIEncoding),
     (SErrorURLNotURL, SSuggestURLThisType),

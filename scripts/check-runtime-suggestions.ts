@@ -31,7 +31,9 @@
  * (FPC mode nests them) can make the rest of that comment read as code.
  *
  * The check shows that a template's text is thrown, not that the row's
- * suggestion fits every site that throws it.
+ * suggestion fits every site that throws it. A template's first and last runs
+ * can both come from one literal with nothing between them, so a throw site
+ * that leaves a placeholder's text out still counts.
  *
  * Usage:
  *   bun run scripts/check-runtime-suggestions.ts
