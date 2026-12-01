@@ -1454,7 +1454,6 @@ begin
 end;
 
 begin
-  Randomize;
   TestRunnerProgram.AddSuite(TSandboxHostInputsTests.Create(
     'Sandbox Host Inputs'));
   TestRunnerProgram.Run;

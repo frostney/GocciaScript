@@ -127,7 +127,6 @@ end;
 procedure TSandboxModeTests.BeforeAll;
 begin
   inherited BeforeAll;
-  Randomize;
   FRoot := ExcludeTrailingPathDelimiter(ExpandFileName(
     CreateUniqueTempDir('goccia-sandbox-mode-')));
   { Canonical, because a confinement error names the config directory with

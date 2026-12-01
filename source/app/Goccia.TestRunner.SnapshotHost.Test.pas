@@ -607,7 +607,6 @@ begin
 end;
 
 begin
-  Randomize;
   TestRunnerProgram.AddSuite(TSnapshotHostTests.Create('Snapshot file host'));
   TestRunnerProgram.Run;
   ExitCode := TestResultToExitCode;

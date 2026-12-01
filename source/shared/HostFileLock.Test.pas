@@ -149,7 +149,6 @@ end;
 {$IFEND}
 
 begin
-  Randomize;
   TestRunnerProgram.AddSuite(THostFileLockTests.Create('HostFileLock'));
   TestRunnerProgram.Run;
 

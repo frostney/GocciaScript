@@ -123,23 +123,38 @@ begin
 end;
 
 procedure TTestingPascalLibraryTests.TestUniqueTempDirsDifferUnderOneSeed;
+const
+  PREFIX = 'goccia-unique-temp-';
 var
-  First, Second: string;
+  First, Taken, Second, Stem, Rest: string;
+  Count: Integer;
 begin
-  // two programs started in the same second share a seed (Randomize)
-  RandSeed := 42;
-  First := CreateUniqueTempDir('goccia-unique-temp-');
-  RandSeed := 42;
-  Second := CreateUniqueTempDir('goccia-unique-temp-');
+  First := CreateUniqueTempDir(PREFIX);
+  Taken := '';
+  Second := '';
   try
-    Expect<Boolean>(First <> Second).ToBe(True);
+    Stem := PREFIX + IntToStr(GetProcessID) + '-';
+    Expect<Boolean>(Pos(Stem, ExtractFileName(First)) = 1).ToBe(True);
     Expect<Boolean>(DirectoryExists(First)).ToBe(True);
+    // the name the next call tries first, under a seed it will also get, as
+    // another run or a dead one could have left it: the call must skip it
+    Rest := Copy(ExtractFileName(First), Length(Stem) + 1, MaxInt);
+    Count := StrToInt(Copy(Rest, 1, Pos('-', Rest) - 1));
+    RandSeed := 42;
+    Taken := ExtractFilePath(First) + Stem + IntToStr(Count + 1) + '-' +
+      IntToStr(Random(MaxInt));
+    Expect<Boolean>(CreateDir(Taken)).ToBe(True);
+    RandSeed := 42;
+    Second := CreateUniqueTempDir(PREFIX);
+    Expect<Boolean>(Second <> Taken).ToBe(True);
+    Expect<Boolean>(Second <> First).ToBe(True);
     Expect<Boolean>(DirectoryExists(Second)).ToBe(True);
-    Expect<Boolean>(Pos('goccia-unique-temp-' + IntToStr(GetProcessID) + '-',
-      ExtractFileName(First)) = 1).ToBe(True);
   finally
     RemoveDir(First);
-    RemoveDir(Second);
+    if Taken <> '' then
+      RemoveDir(Taken);
+    if Second <> '' then
+      RemoveDir(Second);
   end;
 end;
 

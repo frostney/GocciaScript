@@ -56,7 +56,6 @@ end;
 procedure TModuleConfigurationTests.BeforeAll;
 begin
   inherited BeforeAll;
-  Randomize;
   FTempDirectories := TStringList.Create;
 end;
 

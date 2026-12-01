@@ -696,7 +696,7 @@ On failure, `ToBe` produces descriptive messages like `Expected "hello" to be "w
 
 #### Temp Directories in Pascal Tests
 
-A test that needs files makes its directory with `CreateUniqueTempDir('<prefix>')` from `TestingPascalLibrary`, never a name built from `Random` alone. On Linux `Randomize` seeds from the clock in whole seconds, so test programs started in the same second, such as two worktrees running their unit tests at once, draw the same numbers and share one directory. The helper's name adds the process id and a count of its calls, and it claims the name with `CreateDir`, so a directory already there, another run's or a leftover, is never reused. The test still removes its directory when it is done.
+A test that needs files makes its directory with `CreateUniqueTempDir('<prefix>')` from `TestingPascalLibrary`, never a name built from `Random` or the process id alone. On Linux and macOS `Randomize` seeds from the clock in whole seconds, so test programs started in the same second, such as two worktrees running their unit tests at once, draw the same numbers and share one directory. The helper's name adds the process id and a count of its calls, and it claims the name with `CreateDir`, so a directory already there, another run's or a leftover, is never reused. The test still removes its directory when it is done.
 
 #### FPC 3.2.2 AArch64 Compiler Bug
 

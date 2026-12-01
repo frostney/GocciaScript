@@ -389,7 +389,6 @@ end;
 {$ENDIF}
 
 begin
-  Randomize;
   TestRunnerProgram.AddSuite(THostOutputFilesTests.Create('HostOutputFiles'));
   TestRunnerProgram.Run;
   ExitCode := TestResultToExitCode;

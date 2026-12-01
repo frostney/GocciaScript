@@ -283,7 +283,6 @@ end;
 procedure TPackageStoreTests.BeforeAll;
 begin
   inherited BeforeAll;
-  Randomize;
   FTempDirectories := TStringList.Create;
   FAudit := TStringList.Create;
 end;

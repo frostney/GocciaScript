@@ -118,8 +118,8 @@ function TestResultToExitCode: Integer;
 // A new, empty directory under the system temp directory, named APrefix and a
 // suffix no other process or call shares: the process id, a count of this
 // process's calls and a random number. Random alone is not enough, because
-// Randomize seeds from the clock in whole seconds on Linux, so processes
-// started in the same second draw the same numbers. CreateDir claims the name,
+// Randomize seeds from the clock in whole seconds on Linux and macOS, so
+// processes started in the same second draw the same numbers. CreateDir claims the name,
 // so a directory already there (another run's, or one a run that died left
 // behind) is never used; the next name is tried instead.
 function CreateUniqueTempDir(const APrefix: string): string;
@@ -141,7 +141,7 @@ function CreateUniqueTempDir(const APrefix: string): string;
 const
   ATTEMPTS = 100;
 var
-  Attempt: Integer;
+  Attempt, Error: Integer;
 begin
   for Attempt := 1 to ATTEMPTS do
   begin
@@ -151,9 +151,15 @@ begin
       IntToStr(Random(MaxInt));
     if CreateDir(Result) then
       Exit;
+    // only a name that is taken is worth another try; anything else (a
+    // missing or read-only temp directory) fails the same way every time
+    Error := GetLastOSError;
+    if not DirectoryExists(Result) then
+      raise Exception.CreateFmt('Could not create the temp directory %s: %s',
+        [Result, SysErrorMessage(Error)]);
   end;
-  raise Exception.CreateFmt('Could not create a temp directory named %s... in %s',
-    [APrefix, GetTempDir(False)]);
+  raise Exception.CreateFmt('Could not create a temp directory named %s... in %s: ' +
+    'every name tried was taken', [APrefix, GetTempDir(False)]);
 end;
 
 function TestResultToExitCode: Integer;

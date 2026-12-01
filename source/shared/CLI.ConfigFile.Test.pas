@@ -178,7 +178,6 @@ end;
 procedure TConfigFileTests.BeforeAll;
 begin
   inherited BeforeAll;
-  Randomize;
   FTempDirectories := TStringList.Create;
 end;
 

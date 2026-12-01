@@ -137,7 +137,6 @@ end;
 procedure TPermissionsTests.BeforeAll;
 begin
   inherited BeforeAll;
-  Randomize;
   FRoot := ExcludeTrailingPathDelimiter(ExpandFileName(
     CreateUniqueTempDir('goccia-permissions-')));
   EnsureConfigParsersRegistered;

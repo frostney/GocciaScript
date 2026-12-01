@@ -183,7 +183,6 @@ end;
 procedure TTrustTests.BeforeAll;
 begin
   inherited BeforeAll;
-  Randomize;
   FRoot := ExcludeTrailingPathDelimiter(ExpandFileName(
     CreateUniqueTempDir('goccia-trust-')));
   { Canonical, so keys built from it match the store's. }

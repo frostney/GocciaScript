@@ -1016,7 +1016,6 @@ end;
 {$ENDIF}
 
 begin
-  Randomize;
   TestRunnerProgram.AddSuite(TFileUtilsTests.Create('FileUtils'));
   TestRunnerProgram.Run;
   ExitCode := TestResultToExitCode;
