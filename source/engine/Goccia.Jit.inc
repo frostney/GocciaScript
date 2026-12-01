@@ -4128,6 +4128,11 @@ begin
   MovRM(jSI, jAX, PtrInt(@PObj(nil)^.Native));
   { compiled and callable inline (JitCallKind: FastCall, not a generator, JitState 1) }
   TestBMI(jSI, PtrInt(@PFuncTemplate(nil)^.JitCallKind), 1); AddS(JccFwd(ccE));
+  { one realm: code called here runs in the caller's realm (its global object, its literals' prototypes, its
+    errors' constructors), so with realms the call is XJitCall's, which leaves it to the interpreter's, which
+    switches to the callee's realm (JitEnter's refusal comes here too) }
+  MovRI(jDX, QWord(PtrUInt(@MultiRealmAny)));
+  CmpBMI(jDX, 0, 0); AddS(JccFwd(ccNE));
   { this: a strict or arrow callee takes it as it is (undefined for the flag); a sloppy one an object, the
     global object for none, undefined or null (as XJitCall), a primitive XJitCall's (it is boxed) }
   TestBMI(jSI, PtrInt(@PFuncTemplate(nil)^.JitCallKind), 2); L1 := JccFwd(ccNE);
@@ -4145,9 +4150,6 @@ begin
   CmpBMI(jCX, 4, ckObject); AddS(JccFwd(ccNE));
   LThisDone := JmpFwd;
   PatchHere(LG1); PatchHere(LG2); PatchHere(LG3);
-  { (with realms, the callee's own global object: XJitCall's) }
-  MovRI(jDX, QWord(PtrUInt(@MultiRealmAny)));
-  CmpBMI(jDX, 0, 0); AddS(JccFwd(ccNE));
   MovRFs(jCX, JitFsGlobalObj);
   MovMR(jR13, 8, jCX);
   LThisDone2 := JmpFwd;
@@ -5242,6 +5244,9 @@ begin
   MovRM(jR10, jR10, PtrInt(@PFuncTemplate(nil)^.JitTable));
   MovRM(jR10, jR10, 0);
   AluRR($85, jR10, jR10, True); AddS(JccFwd(ccE));
+  { one realm, as the call stub checks (with realms its -3 is the stub's, which leaves the call to XJitCall) }
+  MovRI(jDX, QWord(PtrUInt(@MultiRealmAny)));
+  CmpBMI(jDX, 0, 0); AddS(JccFwd(ccNE));
   { this: as given (undefined for the flag) for a strict callee, an arrow, or a sloppy one that never reads it; for
     other sloppy ones an object, the global object for none, undefined or null, a primitive the stub's (boxed) }
   if T^.IsStrict or T^.IsArrow or not OReadsThis(T) then
@@ -5264,8 +5269,6 @@ begin
     CmpBMI(jR11, 4, ckObject); AddS(JccFwd(ccNE));
     LDone := JmpFwd;
     PatchHere(L1); PatchHere(L2); PatchHere(L3);
-    MovRI(jDX, QWord(PtrUInt(@MultiRealmAny)));
-    CmpBMI(jDX, 0, 0); AddS(JccFwd(ccNE));
     MovRFs(jR11, JitFsGlobalObj);
     MovMR(jDI, 8, jR11);
     PatchHere(LDone);
