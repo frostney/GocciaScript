@@ -62,7 +62,8 @@ type
     FSourceMap: TStringOption;
     FPlan: array of TBundlerOutput;
 
-    procedure WriteSourceMapIfEnabled(const ASource: TStringList; const AOutput: TBundlerOutput);
+    { AHidePaths: --hide-paths as the input's config resolves it }
+    procedure WriteSourceMapIfEnabled(const ASource: TStringList; const AOutput: TBundlerOutput; AHidePaths: Boolean);
     procedure EmitBytecode(const ASource: TStringList; const AOutput: TBundlerOutput; AQuiet: Boolean);
     function ResolveOutputPath(const AInputFile, AInputRoot: string): string;
     procedure AddPlannedFiles(const AFiles: TStringList;
@@ -169,7 +170,8 @@ end;
 
 { --source-map: the JSX transform's map of the file (GocciaBundler's map is its source pipeline's, the same
   transform), at the planned path; nothing for a file the transform leaves alone }
-procedure TBundlerApp.WriteSourceMapIfEnabled(const ASource: TStringList; const AOutput: TBundlerOutput);
+procedure TBundlerApp.WriteSourceMapIfEnabled(const ASource: TStringList; const AOutput: TBundlerOutput;
+  AHidePaths: Boolean);
 var
   SourceName, Text: string;
   Transformed: TGocciaJSXTransformResult;
@@ -187,7 +189,7 @@ begin
     if Assigned(Transformed.SourceMap) then
       Transformed.SourceMap.SetSourceContent(0, Text);
     WriteSourceMapIfAvailable(Transformed.SourceMap, AOutput.MapOutputPath,
-      AOutput.OutputPath, SourceName, ShownPathFor(AOutput.InputFile, AOutput.MapOutputPath));
+      AOutput.OutputPath, SourceName, EngineOptions.ShownPathWhen(AOutput.MapOutputPath, AHidePaths));
   finally
     Transformed.SourceMap.Free;
     Transformed.OriginMap.Free;
@@ -260,7 +262,7 @@ begin
   finally
     Stream.Free;
   end;
-  WriteSourceMapIfEnabled(ASource, AOutput);
+  WriteSourceMapIfEnabled(ASource, AOutput, Hide);
   EndTime := GetNanoseconds;
   if not AQuiet then
     WriteLn(SysUtils.Format('  Compiled to %s (%s)',

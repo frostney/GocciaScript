@@ -665,6 +665,8 @@ var
   HeapStart: THeapStatus;
   HostError: TGocciaRunResult;
   HeapRoots: TArray<TGocciaHeapRoot>;
+  { --hide-paths as the file's config resolves it, once that config is loaded }
+  ConfigLoaded, HidePaths: Boolean;
 
   { the file's engine before its code runs: its settings, globals and testing API. A heap snapshot's restoring
     engine is set up the same way }
@@ -731,7 +733,10 @@ var
   { the file as its reports name it: under --hide-paths, as diagnostics show it (Goccia.DiagnosticPaths) }
   function ShownName: string;
   begin
-    Result := ShownPathFor(FileName);
+    if ConfigLoaded then
+      Result := EngineOptions.ShownPathWhen(FileName, HidePaths)
+    else
+      Result := ShownPathFor(FileName);
   end;
 
 begin
@@ -743,12 +748,16 @@ begin
   Capture.FileName := FileName;
   Grant := nil;
   Resolver := nil;
+  ConfigLoaded := False;
+  HidePaths := False;
   try
     FileConfigPath := DiscoverFileConfigPath(FileName);
     if FileConfigPath <> '' then
       FileConfig := LoadFileConfig(FileConfigPath)
     else
       SetLength(FileConfig, 0);
+    HidePaths := ResolveFlagOption(EngineOptions.HidePaths, FileConfig);
+    ConfigLoaded := True;
     Verdict := FileConfigVerdict(FileConfigPath, FileName);
     Capabilities := ResolveEngineCapabilities(FileConfigPath, FileName);
     Grant := TGocciaImportGrant.Create(Capabilities);

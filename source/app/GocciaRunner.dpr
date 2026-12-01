@@ -199,7 +199,8 @@ type
     procedure HandleError(const AException: Exception); override;
     procedure ExecuteWithPaths(const APaths: TStringList); override;
     procedure AfterExecute; override;
-    procedure WriteRunSourceMap(const AFileName: string; const ASource: TStringList);
+    { AHidePaths: --hide-paths as the file's config resolves it }
+    procedure WriteRunSourceMap(const AFileName: string; const ASource: TStringList; AHidePaths: Boolean);
     { an entry's source lines; none for a bytecode file, whose bytes the run reads (ReadBytecodeFile) }
     function LoadEntrySource(const AFileName: string): TStringList;
     procedure RunFileList(const AFiles: TStringList);
@@ -934,7 +935,8 @@ end;
 
 { --source-map: the JSX transform's map of the file (GocciaRunner's WriteSourceMapIfEnabled), beside it as
   <file>.map or at the path given; nothing for a file the transform leaves alone }
-procedure TGocciaRunnerApp.WriteRunSourceMap(const AFileName: string; const ASource: TStringList);
+procedure TGocciaRunnerApp.WriteRunSourceMap(const AFileName: string; const ASource: TStringList;
+  AHidePaths: Boolean);
 var
   Transformed: TGocciaJSXTransformResult;
   MapPath, Text: string;
@@ -950,9 +952,9 @@ begin
     MapPath := FSourceMap.ValueOr('');
     if MapPath = '' then
       MapPath := AFileName + EXT_MAP;
-    if WriteSourceMapIfAvailable(Transformed.SourceMap, MapPath, AFileName, AFileName, ShownPathFor(AFileName, MapPath)) and
-      not IsJsonOutput then
-      WriteLn(Format('  Source map written to %s', [ShownPathFor(AFileName, MapPath)]));
+    if WriteSourceMapIfAvailable(Transformed.SourceMap, MapPath, AFileName, AFileName,
+      EngineOptions.ShownPathWhen(MapPath, AHidePaths)) and not IsJsonOutput then
+      WriteLn(Format('  Source map written to %s', [EngineOptions.ShownPathWhen(MapPath, AHidePaths)]));
   finally
     Transformed.SourceMap.Free;
     Transformed.OriginMap.Free;
@@ -1027,6 +1029,7 @@ var
   SetupInfo: TCLIJSONErrorInfo;
   { the file as its own lines name it (--hide-paths, resolved from the config it runs under) }
   ShownName: string;
+  HidePaths: Boolean;
 begin
   Start := GetNanoseconds;
   { the console capture, which also prints the parse warnings (not in a JSON report, as GocciaRunner) }
@@ -1038,7 +1041,8 @@ begin
       FileConfig := LoadFileConfig(FileConfigPath)
     else
       SetLength(FileConfig, 0);
-    ShownName := EngineOptions.ShownPathWhen(AFileName, ResolveFlagOption(EngineOptions.HidePaths, FileConfig));
+    HidePaths := ResolveFlagOption(EngineOptions.HidePaths, FileConfig);
+    ShownName := EngineOptions.ShownPathWhen(AFileName, HidePaths);
     Verdict := FileConfigVerdict(FileConfigPath, AFileName);
     { the file's import resolution, as GocciaRunner's CreateEngine configures it }
     Capabilities := ResolveEngineCapabilities(FileConfigPath, AFileName);
@@ -1227,7 +1231,7 @@ begin
         Exit;
       end;
       if FSourceMap.Present then
-        WriteRunSourceMap(AFileName, ASource);
+        WriteRunSourceMap(AFileName, ASource, HidePaths);
       { a bytecode file (GocciaBundler's output) runs from its bytes }
       if SameText(ExtractFileExt(AFileName), EXT_GBC) then
         RunResult := Engine.RunArtifact(AFileName, ReadBytecodeFile(AFileName, ShownName))

@@ -281,7 +281,8 @@ var
 
 begin
   FileName := FResults[AIndex].Result.FileName;
-  ShownName := ShownPathFor(FileName);
+  { as the run's lines name it until the file's config is loaded, which every config error stops before }
+  ShownName := EngineOptions.ShownPath(FileName);
   Res := Default(TBenchmarkFileResult);
   Res.FileName := ShownName;
   Deterministic := FProfileDeterministic.Present;
@@ -298,6 +299,8 @@ begin
       FileConfig := LoadFileConfig(FileConfigPath)
     else
       SetLength(FileConfig, 0);
+    ShownName := EngineOptions.ShownPathWhen(FileName, ResolveFlagOption(EngineOptions.HidePaths, FileConfig));
+    Res.FileName := ShownName;
     Verdict := FileConfigVerdict(FileConfigPath, FileName);
     Capabilities := ResolveEngineCapabilities(FileConfigPath, FileName);
     Grant := TGocciaImportGrant.Create(Capabilities);
