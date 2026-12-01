@@ -71,6 +71,14 @@ jobs:
           fi
           exit "$status"
 
+      - name: Run all JavaScript tests with the JIT and its optimizing tier
+        # A per-file timeout keeps the JIT off (compiled code does not poll a deadline, JitBlockedNow), so the step
+        # above tests the interpreter. No per-file timeout, and one worker (only the worker thread that holds the JIT
+        # runs compiled code), let every file's hot code reach the baseline JIT and the optimizing tier (#2465); this
+        # step's own timeout ends a run that hangs, and the progress lines name the file it was in.
+        timeout-minutes: 30
+        run: build/GocciaTestRunner -P tests --jobs=1 --timeout=0 --silent --output=engine-jit-test-results.json
+
       - name: Upload results
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
@@ -81,6 +89,7 @@ jobs:
           path: |
             engine-test-results.json
             engine-heap-snapshots.log
+            engine-jit-test-results.json
 
   test262:
     name: test262
@@ -203,8 +212,7 @@ jobs:
 
       - name: A deopt from an optimized loop's ToInt32 resumes at its instruction
         # An out-of-range double (NaN, ±Infinity, past 2^63) in a bitwise operand deopts; with no frame state of its
-        # own, the region resumed the function at its first instruction and ran its loops again (#2459). The
-        # JavaScript suite's timeout keeps the JIT off, so the suite does not reach this code.
+        # own, the region resumed the function at its first instruction and ran its loops again (#2459).
         run: |
           out=$(build/engine/goccia scripts/engine/regress/opt-toint32-deopt.js 2>&1) || true
           printf '%s\n' "$out"

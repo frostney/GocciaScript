@@ -386,7 +386,11 @@ recorded as one failed test with the error's message, and the run goes on with
 the other files. Each file runs under its own `--timeout` (30 seconds by
 default; `--timeout=0` disables it), which the VM checks at every backward jump
 and call and built-in loops poll, so a file stuck in a loop ends at its deadline
-as a failed file instead of holding up the run. An engine fault (an access
+as a failed file instead of holding up the run. Compiled code does not poll the
+deadline, so while a timeout is armed the JIT stays off, and only the worker
+thread that holds the JIT runs compiled code: to test the baseline JIT and the
+optimizing tier (Linux x86-64), run with `--jobs=1 --timeout=0`, as the Engine
+workflow does. An engine fault (an access
 violation, a failed internal assertion, an invalid pointer) is no verdict on the
 file: the run stops there with exit code `70` and the `Engine fault:`
 diagnostic, prints no summary or report, and starts no further file ([CLI
