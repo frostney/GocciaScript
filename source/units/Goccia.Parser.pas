@@ -381,11 +381,13 @@ type
     procedure ValidateIdentifierReference(const AToken: TGocciaToken);
     procedure ValidateIdentifierBinding(const AToken: TGocciaToken);
     procedure ValidateShorthandImportBinding(const AToken: TGocciaToken);
+    procedure ValidateImportBinding(const AToken: TGocciaToken);
+    function ConsumeImportBinding(const AMessage, ASuggestion: string): TGocciaToken;
     // Raised out of line: a message built by concatenation is a managed
     // temporary, which in FPC gives the routine that holds it an implicit
     // exception frame on every call, not only when it raises.
     procedure RaiseReservedWordError(const AToken: TGocciaToken;
-      const APrefix, ASuffix: string);
+      const APrefix, ASuffix: string; const ASuggestion: string = '');
     function ConvertFractionLiteral(const ADigits: string): Double;
     function ConsumeIdentifierBinding(const AMessage: string): TGocciaToken; overload;
     function ConsumeIdentifierBinding(const AMessage,
@@ -2666,23 +2668,38 @@ begin
 end;
 
 // An import specifier without `as` (`import { x }`, `import { type x }`): its name is also its ImportedBinding, a
-// BindingIdentifier (ES2026 16.2.2), so a reserved word such as `default` must be renamed with `as`, as TypeScript
+// BindingIdentifier (ES2026 §16.2.2), so a reserved word such as `default` must be renamed with `as`, as TypeScript
 // requires of a type-only one too.
 procedure TGocciaParser.ValidateShorthandImportBinding(const AToken: TGocciaToken);
 begin
   if not IsIdentifierBindingToken(AToken.TokenType) then
-    raise TGocciaSyntaxError.Create(
-      Format('''%s'' is a reserved word and cannot be an import binding', [AToken.Lexeme]),
-      AToken.Line, AToken.Column, FFileName, FSourceLines,
+    RaiseReservedWordError(AToken, '''', ''' is a reserved word and cannot be an import binding',
       SSuggestImportReservedWordAs);
+  ValidateImportBinding(AToken);
+end;
+
+// An ImportedBinding is a BindingIdentifier in module code, which is strict: beyond what every binding refuses, `yield`
+// is an early error there (ES2026 §13.1.1), as tsc reports it (TS1214).
+procedure TGocciaParser.ValidateImportBinding(const AToken: TGocciaToken);
+begin
   ValidateIdentifierBinding(AToken);
+  if FEarlyErrorsChecked then
+    Exit;
+  if (not EffectiveNonStrictModeEnabled) and (AToken.Lexeme = KEYWORD_YIELD) then
+    RaiseReservedWordError(AToken, 'Strict mode code must not bind reserved word ''', '''');
+end;
+
+function TGocciaParser.ConsumeImportBinding(const AMessage, ASuggestion: string): TGocciaToken;
+begin
+  Result := ConsumeIdentifierBinding(AMessage, ASuggestion);
+  ValidateImportBinding(Result);
 end;
 
 procedure TGocciaParser.RaiseReservedWordError(const AToken: TGocciaToken;
-  const APrefix, ASuffix: string);
+  const APrefix, ASuffix: string; const ASuggestion: string);
 begin
   raise TGocciaSyntaxError.Create(APrefix + AToken.Lexeme + ASuffix,
-    AToken.Line, AToken.Column, FFileName, FSourceLines);
+    AToken.Line, AToken.Column, FFileName, FSourceLines, ASuggestion);
 end;
 
 function TGocciaParser.ConvertFractionLiteral(const ADigits: string): Double;
@@ -9542,7 +9559,7 @@ begin
     Advance;
     Imports := TStringStringMap.Create;
     try
-      LocalName := ConsumeIdentifierBinding('Expected local name after "import source"',
+      LocalName := ConsumeImportBinding('Expected local name after "import source"',
         SSuggestProvideLocalName).Lexeme;
       AddSpecifierRange(apkImportDefaultSpecifier, Previous.Span.StartOffset,
         Previous.Span.EndOffset, False);
@@ -9570,7 +9587,7 @@ begin
     Advance;
     Consume(gttAs, 'Expected "as" after "*" in namespace import',
       SSuggestNamespaceImportAs);
-    NamespaceName := Consume(gttIdentifier,
+    NamespaceName := ConsumeImportBinding(
       'Expected local name after "as"',
       SSuggestProvideLocalName).Lexeme;
     AddSpecifierRange(apkImportNamespaceSpecifier, SpecifierStart,
@@ -9593,7 +9610,7 @@ begin
     Advance;
     Consume(gttAs, 'Expected "as" after "*" in namespace import',
       SSuggestNamespaceImportAs);
-    NamespaceName := ConsumeIdentifierBinding(
+    NamespaceName := ConsumeImportBinding(
       'Expected local name after "as"',
       SSuggestProvideLocalName).Lexeme;
     AddSpecifierRange(apkImportNamespaceSpecifier, SpecifierStart,
@@ -9614,7 +9631,7 @@ begin
   begin
     Imports := TStringStringMap.Create;
     try
-      LocalName := ConsumeIdentifierBinding('Expected import binding',
+      LocalName := ConsumeImportBinding('Expected import binding',
         SSuggestProvideLocalName).Lexeme;
       AddSpecifierRange(apkImportDefaultSpecifier, Previous.Span.StartOffset,
         Previous.Span.EndOffset, False);
@@ -9628,7 +9645,7 @@ begin
           Advance;
           Consume(gttAs, 'Expected "as" after "*" in namespace import',
             SSuggestNamespaceImportAs);
-          NamespaceName := ConsumeIdentifierBinding(
+          NamespaceName := ConsumeImportBinding(
             'Expected local name after "as"',
             SSuggestProvideLocalName).Lexeme;
           AddSpecifierRange(apkImportNamespaceSpecifier, SpecifierStart,
@@ -9658,7 +9675,7 @@ begin
           ImportedName := ImportedNameToken.Lexeme;
 
           if Match(gttAs) then
-            LocalName := ConsumeIdentifierBinding('Expected local name after "as"',
+            LocalName := ConsumeImportBinding('Expected local name after "as"',
               SSuggestProvideLocalName).Lexeme
           else if ImportedNameToken.TokenType = gttString then
             raise TGocciaSyntaxError.Create(
@@ -9738,7 +9755,7 @@ begin
       ImportedName := ImportedNameToken.Lexeme;
 
       if Match(gttAs) then
-        LocalName := ConsumeIdentifierBinding('Expected local name after "as"',
+        LocalName := ConsumeImportBinding('Expected local name after "as"',
           SSuggestProvideLocalName).Lexeme
       else if ImportedNameToken.TokenType = gttString then
         raise TGocciaSyntaxError.Create(

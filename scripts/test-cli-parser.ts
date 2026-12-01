@@ -985,28 +985,38 @@ console.log("An import or export declaration inside a statement...");
   }
 }
 
-// -- A reserved word as an import specifier's own binding ---------------------
+// -- A reserved word as an import binding -----------------------------------
 
 // ES2026 §16.2.2: an ImportSpecifier without `as` is an ImportedBinding, a
 // BindingIdentifier, so `import { default }` is a SyntaxError at the name, as
 // a type-only one is (tsc: "Identifier expected"). With `as`, any module
-// export name may come first.
-console.log("A reserved word as an import specifier's own binding...");
+// export name may come first. Module code is strict, so every import binding
+// also refuses the strict-mode reserved words, `yield` included (§13.1.1).
+console.log("A reserved word as an import binding...");
 {
-  for (const [desc, source, column] of [
-    ["import { default }", 'import { default } from "./x.js";\n', 10],
-    ["import { if }", 'import { if } from "./x.js";\n', 10],
-    ["import { let }", 'import { let } from "./x.js";\n', 10],
-    ["import d, { default }", 'import d, { default } from "./x.js";\n', 13],
-    ["import { x, default }", 'import { x, default } from "./x.js";\n', 13],
-    ["import { type default }", 'import { type default } from "./x.js";\n', 15],
+  const reserved = (name: string) => `'${name}' is a reserved word and cannot be an import binding`;
+  const strict = (name: string) => `Strict mode code must not bind reserved word '${name}'`;
+  for (const [source, message, column] of [
+    ['import { default } from "./x.js";\n', reserved("default"), 10],
+    ['import { if } from "./x.js";\n', reserved("if"), 10],
+    ['import { let } from "./x.js";\n', reserved("let"), 10],
+    ['import d, { default } from "./x.js";\n', reserved("default"), 13],
+    ['import { x, default } from "./x.js";\n', reserved("default"), 13],
+    ['import { type default } from "./x.js";\n', reserved("default"), 15],
+    ['import { d\\u0065fault } from "./x.js";\n', "Keyword must not contain escaped characters", 10],
+    ['import { static } from "./x.js";\n', strict("static"), 10],
+    ['import { await } from "./x.js";\n', "Module code must not use await as an identifier", 10],
+    ['import { yield } from "./x.js";\n', strict("yield"), 10],
+    ['import { type yield } from "./x.js";\n', strict("yield"), 15],
+    ['import { x as yield } from "./x.js";\n', strict("yield"), 15],
+    ['import yield from "./x.js";\n', strict("yield"), 8],
+    ['import * as yield from "./x.js";\n', strict("yield"), 13],
+    ['import { type as if } from "./x.js";\n', 'Expected local name after "as"', 18],
   ] as const) {
     const { exitCode, json } = runLoaderJson(source, ["--source-type=module"]);
-    const name = desc.replace(/.*\{ (?:x, |type )?/, "").replace(" }", "");
-    const message = `'${name}' is a reserved word and cannot be an import binding`;
     if (exitCode !== 1 || json.error?.type !== "SyntaxError" || json.error?.message !== message ||
         json.error?.line !== 1 || json.error?.column !== column)
-      throw new Error(`${desc} should be "${message}" at 1:${column}, got ${JSON.stringify(json.error)}`);
+      throw new Error(`${JSON.stringify(source)} should be "${message}" at 1:${column}, got ${JSON.stringify(json.error)}`);
   }
 }
 
