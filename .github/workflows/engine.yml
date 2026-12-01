@@ -92,9 +92,22 @@ jobs:
             engine-jit-test-results.json
 
   test262:
-    name: test262
+    # Two runs side by side, each on its own runner: the JIT at its default threshold, and at 1
+    # (GOCCIA_JIT_HOT=1), where every run compiles what it calls, against about 43% at the default. The second
+    # catches compiled-code bugs that the suite's short tests never reach (#2505).
+    name: ${{ matrix.name }}
     runs-on: ubuntu-latest
     timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: test262
+            jit-hot: ""
+            results: engine-test262-results
+          - name: test262 (JIT threshold 1)
+            jit-hot: "1"
+            results: engine-test262-jit-hot1-results
     defaults:
       run:
         shell: bash
@@ -137,21 +150,23 @@ jobs:
       - name: Run test262
         # --jobs=4: the runner's four vCPUs. --timeout=20s, as ci.yml's
         # test262 job: the deadline is wall-clock and four workers fill the
-        # runner. TZ=UTC: the expected results were recorded in UTC.
+        # runner. TZ=UTC: the expected results were recorded in UTC. An empty
+        # GOCCIA_JIT_HOT is the engine's default threshold.
         env:
           TZ: UTC
+          GOCCIA_JIT_HOT: ${{ matrix.jit-hot }}
         run: |
           build/GocciaTest262Runner --suite-dir=test262-suite --jobs=4 --timeout=20s \
-            --output=engine-test262-results.json
+            --output=${{ matrix.results }}.json
 
       - name: Upload results
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
-          name: engine-test262-results
+          name: ${{ matrix.results }}
           if-no-files-found: ignore
           retention-days: 7
-          path: engine-test262-results.json
+          path: ${{ matrix.results }}.json
 
   engine:
     name: Limits, bytecode files and generated programs
@@ -221,6 +236,30 @@ jobs:
           out=$(build/engine/goccia scripts/engine/regress/opt-toint32-deopt.js 2>&1) || true
           printf '%s\n' "$out"
           test "$(printf '%s\n' "$out" | tail -1)" = ok
+
+      - name: Another realm's function called from compiled code runs in its own realm
+        # Compiled code called a compiled function inline without the interpreter's realm switch, so another realm's
+        # function saw the caller's global object, literal prototypes and error constructors (#2505). $262.js gives
+        # the script $262.createRealm (so it is not in scripts/engine/regress, whose scripts the GC-stress runners run
+        # without it); the script's last line before goccia's outcome line is the result. At the JIT's default
+        # threshold and at 1. The optimizing tier inlines only the current realm's functions: its log has a line for
+        # each loop that calls the other realm's (globals, reads), a compile or a "not profitable", and none of them
+        # inlines a callee (on a tier that inlined across realms, both logged "inlined 1").
+        env:
+          GOCCIA_JIT: "1"
+        run: |
+          script=scripts/engine/test262-host/jit-realm-call.js
+          for hot in "" 1; do
+            out=$(GOCCIA_JIT_HOT=$hot build/engine/goccia --test262 --harness '$262.js' "$script" 2>&1) || true
+            printf '%s\n' "$out"
+            test "$(printf '%s\n' "$out" | grep -v $'^\x1e' | tail -1)" = ok
+          done
+          log=$(GOCCIA_OPTLOG=1 build/engine/goccia --test262 --harness '$262.js' "$script" 2>&1 |
+            grep -E '^opt (globals|reads) ') || true
+          printf '%s\n' "$log"
+          printf '%s\n' "$log" | grep -q '^opt globals '
+          printf '%s\n' "$log" | grep -q '^opt reads '
+          if printf '%s\n' "$log" | grep -E ' inlined [1-9]'; then exit 1; fi
 
       - name: Install the JIT permissions trace tool
         run: |
