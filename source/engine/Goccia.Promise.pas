@@ -1021,6 +1021,13 @@ begin
     0:
       begin
         A := RootAt(TempTop - 3);
+        { IteratorNext's Call of the sync iterator's next: the text every other step gives, as a rejection
+          (IfAbruptRejectPromise) }
+        if not IsCallable(ObjOf(RootAt(TempTop - 4))^.Aux2) then
+        begin
+          ThrowTypeError('iterator.next is not a function');
+          Exit(Reject);
+        end;
         if Argc >= 1 then Result := CallValue(ObjOf(RootAt(TempTop - 4))^.Aux2, RootAt(TempTop - 1), @A, 1, R)
         else Result := CallValue(ObjOf(RootAt(TempTop - 4))^.Aux2, RootAt(TempTop - 1), nil, 0, R);
         if not Result then Exit(Reject);

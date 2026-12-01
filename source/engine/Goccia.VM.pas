@@ -5353,6 +5353,12 @@ begin
   end;
   PushRoot(It);
   if not GetV(It, AtomNext, NextF) then begin PopRoots(1); Exit(False); end;
+  { IteratorStep's Call of next: the text IteratorStepRec and the preludes give, not CallValue's generic one }
+  if not IsCallable(NextF) then
+  begin
+    PopRoots(1);
+    Exit(ThrowTypeError('iterator.next is not a function'));
+  end;
   if not CallValue(NextF, RootAt(TempTop - 1), nil, 0, R) then begin PopRoots(1); Exit(False); end;
   PopRoots(1);
   if not IsObject(R) then Exit(ThrowIterResultNotObject(R));

@@ -33,10 +33,15 @@
   }
   // 7.4.2 GetIteratorDirect
   function direct(obj) { return { it: obj, next: obj.next, done: false }; }
+  // IteratorStep's Call of a user iterator's next: the engine's own text for one that is not callable
+  function callNext(next, it) {
+    if (!isCallable(next)) throw new TypeErr("iterator.next is not a function");
+    return apply(next, it, []);
+  }
   // 7.4.10 IteratorStepValue (and IteratorStep when wantValue is false)
   function step(rec, wantValue) {
     var r, d;
-    try { r = apply(rec.next, rec.it, []); } catch (e) { rec.done = true; throw e; }
+    try { r = callNext(rec.next, rec.it); } catch (e) { rec.done = true; throw e; }
     if (!isObject(r)) { rec.done = true; throw new TypeErr("iterator result is not an object"); }
     try { d = r.done; } catch (e) { rec.done = true; throw e; }
     if (d) { rec.done = true; return DONE; }
@@ -130,7 +135,7 @@
     static next() {
       if (!isObject(this) || !(#rec in this)) throw new TypeErr("next method called on an incompatible receiver");
       var rec = this.#rec;
-      return apply(rec.next, rec.it, []);
+      return callNext(rec.next, rec.it);
     }
     // 27.1.3.2.2.1.2
     static return() {
