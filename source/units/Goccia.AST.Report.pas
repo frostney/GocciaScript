@@ -185,13 +185,6 @@ type
 function MappedOffset(const AOriginMap: TGocciaOriginMap;
   const AOffset: Integer; const ABias: TGocciaOriginBias): Integer;
 
-{ Every comment of the parsed file, measured in the file and in source
-  order: the lexer's, mapped back, merged with the ones the JSX preprocessor
-  removed before the lexer could see them. Empty unless the run asked for
-  comments. }
-function OriginalComments(
-  const APipelineResult: TGocciaSourcePipelineResult): TGocciaCommentSpanArray;
-
 { `goccia:ast`'s parse(source, options) as JSON text: source (newlines
   normalized to LF), comments, root and, with tokens, tokens. AOptions is the
   host's language profile; jsx, module, tokens, expressions and fileName are
@@ -1116,6 +1109,10 @@ begin
   AOriginMap.Map(AOffset, ABias, Result);
 end;
 
+{ Every comment of the parsed file, measured in the file and in source
+  order: the lexer's, mapped back, merged with the ones the JSX preprocessor
+  removed before the lexer could see them. Empty unless the run asked for
+  comments. }
 function OriginalComments(
   const APipelineResult: TGocciaSourcePipelineResult): TGocciaCommentSpanArray;
 var

@@ -237,9 +237,11 @@ describe("ast.parse", () => {
   test("with jsx on, a comment inside a copied expression keeps its offsets", () => {
     const source = "const a = <div>{/* lead */ value /* kept */}</div>;\n";
     const result = parse(source, { jsx: true });
-    const kept = result.comments[result.comments.length - 1];
 
-    expect(source.slice(kept.start, kept.end)).toBe("/* kept */");
+    expect(result.comments.map((comment) => source.slice(comment.start, comment.end))).toEqual([
+      "/* lead */",
+      "/* kept */",
+    ]);
   });
 
   test("with jsx on, comments holds a comment between attributes and one in a container of its own", () => {
