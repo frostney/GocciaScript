@@ -61,6 +61,10 @@ end;
 function GenResumeNative(Args: TArgs; Argc: Integer; var Res: TValue; Mode: Integer): Boolean;
 var V: TValue; Done: Boolean;
 begin
+  { 27.5.3.2 GeneratorValidate: only a sync generator; GeneratorResume also resumes async generators, for their own
+    machinery, so an async one borrowed onto these methods is refused here, untouched }
+  if not IsObject(Args[0]) or (ObjOf(Args[0])^.OKind <> okGenerator) then
+    Exit(ThrowTypeError('next method called on incompatible receiver'));
   GenYieldRaw := False;
   if not GeneratorResume(Args[0], Arg(Args, Argc, 1), Mode, V, Done) then Exit(False);
   if GenYieldRaw then begin GenYieldRaw := False; Res := V; Exit(True); end;
