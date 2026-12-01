@@ -242,26 +242,72 @@ describe("ast.parse", () => {
     expect(source.slice(kept.start, kept.end)).toBe("/* kept */");
   });
 
-  test("with jsx on, an element or fragment still open at the end of the input is a SyntaxError at its <", () => {
-    for (const [source, message] of [
-      ["const a = <div>hello;\nuse(a);\n", "JSX: Element <div> has no closing tag </div> (1:11)"],
-      ["const a = <div>{1}\nuse(a);\n", "JSX: Element <div> has no closing tag </div> (1:11)"],
-      ["const a = <div>{use(\n", "JSX: Element <div> has no closing tag </div> (1:11)"],
-      ["const a = <ul>\n  <li>one</li>\n", "JSX: Element <ul> has no closing tag </ul> (1:11)"],
-      ["const a = <>text\nuse(a);\n", "JSX: Fragment <> has no closing tag </> (1:11)"],
-      ["const f = <T>(x: T) => x;\n", "JSX: Element <T> has no closing tag </T> (1:11)"],
-    ]) {
-      for (const fileName of ["view.tsx", "view.jsx", "view.js", "view.mjs"]) {
-        let error;
-        try {
-          parse(source, { jsx: true, fileName });
-        } catch (e) {
-          error = e;
-        }
+  /** The message of the SyntaxError parsing `source` with jsx on throws. */
+  const jsxSyntaxError = (source, fileName = "view.jsx") => {
+    try {
+      parse(source, { jsx: true, fileName });
+    } catch (error) {
+      expect(error instanceof SyntaxError).toBe(true);
+      return error.message;
+    }
+    return `${fileName} parsed: ${JSON.stringify(source)}`;
+  };
 
-        expect(error instanceof SyntaxError).toBe(true);
-        expect(error.message).toBe(message);
-      }
+  test("with jsx on, an element whose text reaches the end of the input is a SyntaxError at its <", () => {
+    expect(jsxSyntaxError("const a = <div>hello;\nuse(a);\n")).toBe(
+      "JSX: Element <div> has no closing tag </div> (1:11)",
+    );
+  });
+
+  test("with jsx on, an element whose child container reaches the end of the input is a SyntaxError at its <", () => {
+    expect(jsxSyntaxError("const a = <div>{1}\nuse(a);\n")).toBe(
+      "JSX: Element <div> has no closing tag </div> (1:11)",
+    );
+    expect(jsxSyntaxError("const a = <div>{use(\n")).toBe(
+      "JSX: Element <div> has no closing tag </div> (1:11)",
+    );
+  });
+
+  test("with jsx on, an element whose closed children reach the end of the input is a SyntaxError at its <", () => {
+    expect(jsxSyntaxError("const a = <ul>\n  <li>one</li>\n")).toBe(
+      "JSX: Element <ul> has no closing tag </ul> (1:11)",
+    );
+  });
+
+  test("with jsx on, the innermost open element is the one reported", () => {
+    expect(jsxSyntaxError("const a = <a><b>x\n")).toBe("JSX: Element <b> has no closing tag </b> (1:14)");
+  });
+
+  test("with jsx on, an open element in an attribute's expression is reported where it is in the file", () => {
+    expect(jsxSyntaxError("const a = (\n  <div a={<b>x} />\n);\n")).toBe(
+      "JSX: Element <b> has no closing tag </b> (2:11)",
+    );
+  });
+
+  test("with jsx on, a fragment whose children reach the end of the input is a SyntaxError at its <", () => {
+    expect(jsxSyntaxError("const a = <>text\nuse(a);\n")).toBe("JSX: Fragment <> has no closing tag </> (1:11)");
+  });
+
+  test("with jsx on, a bare <T> in .tsx is an element, and one with no closing tag is a SyntaxError", () => {
+    expect(jsxSyntaxError("const f = <T>(x: T) => x;\n", "view.tsx")).toBe(
+      "JSX: Element <T> has no closing tag </T> (1:11)",
+    );
+  });
+
+  test("with jsx on, a closing tag the input ends inside is a SyntaxError", () => {
+    expect(jsxSyntaxError("const a = <div>hi</div")).toBe('JSX: Expected ">" to end the closing tag </div> (1:23)');
+    expect(jsxSyntaxError("const a = <>hi</")).toBe('JSX: Expected ">" to end the closing tag </> (1:17)');
+  });
+
+  test("with jsx on, a fragment closed by a named tag is a SyntaxError", () => {
+    expect(jsxSyntaxError("const a = <>hi</div>;\n")).toBe("JSX: Expected closing tag </> but found </div> (1:20)");
+  });
+
+  test("with jsx on, the open element is reported in every JSX extension", () => {
+    for (const fileName of ["view.tsx", "view.jsx", "view.js", "view.mjs"]) {
+      expect(jsxSyntaxError("const a = <div>hello;\n", fileName)).toBe(
+        "JSX: Element <div> has no closing tag </div> (1:11)",
+      );
     }
   });
 

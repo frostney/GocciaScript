@@ -313,15 +313,16 @@ begin
   Result := FSource[FPos];
 end;
 
-// Every transformer diagnostic goes through here, so preprocessor failures
-// reach the host as ordinary positioned syntax errors instead of a bare
-// Exception the CLI can only print as "Error: <message>".
+// A diagnostic at the scan position.
 procedure TGocciaJSXTransformer.RaiseJSXError(const AMessage: string);
 begin
   RaiseJSXError(AMessage, FLine, FColumn);
 end;
 
-// The same, positioned where the construct it reports started.
+// Every transformer diagnostic is raised here, through one overload or the
+// other, so preprocessor failures reach the host as ordinary positioned
+// syntax errors instead of a bare Exception the CLI can only print as
+// "Error: <message>".
 procedure TGocciaJSXTransformer.RaiseJSXError(const AMessage: string;
   const ALine, AColumn: Integer);
 begin
@@ -1781,9 +1782,9 @@ end;
 
 { The children of the element whose `<` is at AStartLine:AStartColumn, up to
   and including its closing tag. Children that run to the end of the input
-  are an error at that `<`, as in TypeScript (TS17008 for an element, TS17014
-  for a fragment): without one, a
-  missing closing tag would turn the rest of the file into text. }
+  are an error at that `<`; TypeScript rejects the same cases (TS17008 for an
+  element, TS17014 for a fragment). Without that error, a missing closing tag
+  would turn the rest of the file into text. }
 procedure TGocciaJSXTransformer.EmitJSXChildren(const ATagName: string;
   const AStartLine, AStartColumn: Integer);
 var
@@ -1809,11 +1810,15 @@ begin
           NoteToken(jtkPunctuator, FPos + 1, FPos + 2);
           AdvanceInput;
           AdvanceInput;
-          if not IsAtEnd and (CurrentChar = '>') then
-          begin
-            NoteToken(jtkPunctuator, FPos, FPos + 1);
-            AdvanceInput;
-          end;
+          SkipWhitespace;
+          if not IsAtEnd and IsIdentifierStart(CurrentChar) then
+            RaiseJSXError(Format(
+              'JSX: Expected closing tag </> but found </%s>',
+              [ReadJSXTagName]));
+          if IsAtEnd or (CurrentChar <> '>') then
+            RaiseJSXError('JSX: Expected ">" to end the closing tag </>');
+          NoteToken(jtkPunctuator, FPos, FPos + 1);
+          AdvanceInput;
         end
         else
           ExpectJSXClosingTag(ATagName);
@@ -1942,7 +1947,8 @@ begin
             not ((FSource[Scan] = '*') and (FSource[Scan + 1] = '/')) do
         Inc(Scan);
       // Unterminated block comment: leave it to the ordinary copy path, which
-      // reports the container as unterminated where it actually opened.
+      // copies it to the end of the input, where the enclosing element's
+      // missing closing tag is reported.
       if Scan >= Length(FSource) then
         Exit;
       Inc(Scan, 2);
@@ -2187,7 +2193,10 @@ begin
   begin
     NoteToken(jtkPunctuator, FPos, FPos + 1);
     AdvanceInput;
-  end;
+  end
+  else if ClosingTag = ATagName then
+    RaiseJSXError(Format('JSX: Expected ">" to end the closing tag </%s>',
+      [ATagName]));
   if ClosingTag <> ATagName then
     RaiseJSXError(Format('JSX: Expected closing tag </%s> but found </%s>',
       [ATagName, ClosingTag]));

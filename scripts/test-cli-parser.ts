@@ -1193,6 +1193,12 @@ console.log("JSX preprocessor termination...");
       line: 2,
     },
     {
+      desc: "JSX closing tag the input ends inside",
+      source: "const a = 1;\nconst element = <div>hi</div",
+      messageIncludes: 'Expected ">" to end the closing tag </div>',
+      line: 2,
+    },
+    {
       desc: "JSX fragment whose children reach the end of the input",
       source: "const a = 1;\nconst element = <>text\n",
       messageIncludes: "Fragment <> has no closing tag </>",
