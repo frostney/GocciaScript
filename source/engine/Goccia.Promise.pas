@@ -67,7 +67,7 @@ procedure SetAsyncContext(V: TValue);
 implementation
 
 uses
-  SysUtils, Math, Goccia.Instructions, Goccia.VM, Goccia.Weak;
+  SysUtils, Math, Goccia.Error.Messages, Goccia.Instructions, Goccia.VM, Goccia.Weak;
 
 const
   okPromise = 20;
@@ -1045,6 +1045,12 @@ begin
           PopRoots(NRoots);
           Exit(True);
         end;
+        { %AsyncFromSyncIteratorPrototype%.return: GetMethod refuses a return that is not callable (a rejection) }
+        if not IsCallable(M) then
+        begin
+          ThrowTypeError(SErrorIteratorReturnMustBeCallable);
+          Exit(Reject);
+        end;
         if Argc >= 1 then Result := CallValue(M, RootAt(TempTop - 1), @A, 1, R)
         else Result := CallValue(M, RootAt(TempTop - 1), nil, 0, R);
         if not Result then Exit(Reject);
@@ -1058,6 +1064,12 @@ begin
         { no throw method: close the sync iterator, then a TypeError }
         if not IteratorCloseV(RootAt(TempTop - 1), False) then Exit(Reject);
         ThrowTypeError('The iterator does not provide a ''throw'' method');
+        Exit(Reject);
+      end;
+      { %AsyncFromSyncIteratorPrototype%.throw: GetMethod refuses a throw that is not callable, with yield*'s text }
+      if not IsCallable(M) then
+      begin
+        ThrowTypeError('Iterator throw is not callable');
         Exit(Reject);
       end;
       A := RootAt(TempTop - 3);
