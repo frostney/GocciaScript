@@ -87,6 +87,30 @@ describe("braces inside a JSX attribute expression", () => {
     expect(el.props.less).toBe(true);
   });
 
+  test("division after a postfix increment", () => {
+    let i = 4;
+    const el = <div half={i++ / 2} id="next" />;
+    expect(el.props).toEqual({ half: 2, id: "next" });
+  });
+
+  test("division of a variable named of", () => {
+    const of = 4;
+    const el = <div half={of / 2} id="next" />;
+    expect(el.props).toEqual({ half: 2, id: "next" });
+  });
+
+  test("a regular expression that starts the statement after an if header", () => {
+    const el = <div check={() => { if (true) /'/.test("'"); return 1; }} id="next" />;
+    expect(el.props.check()).toBe(1);
+    expect(el.props.id).toBe("next");
+  });
+
+  test("a constrained generic arrow with a block body", () => {
+    const el = <div pick={<T extends object>(x: T) => { return x; }} id="next" />;
+    expect(el.props.pick({ a: 1 })).toEqual({ a: 1 });
+    expect(el.props.id).toBe("next");
+  });
+
   test("the attribute after one with a brace in a string still reads", () => {
     const el = <div title={"}"} id="next" />;
     expect(el.props).toEqual({ title: "}", id: "next" });
