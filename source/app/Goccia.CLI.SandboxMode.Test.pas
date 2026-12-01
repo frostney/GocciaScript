@@ -127,11 +127,8 @@ end;
 procedure TSandboxModeTests.BeforeAll;
 begin
   inherited BeforeAll;
-  Randomize;
   FRoot := ExcludeTrailingPathDelimiter(ExpandFileName(
-    IncludeTrailingPathDelimiter(GetTempDir(False)) + 'goccia-sandbox-mode-' +
-    IntToStr(Random(MaxInt))));
-  ForceDirectories(FRoot);
+    CreateUniqueTempDir('goccia-sandbox-mode-')));
   { Canonical, because a confinement error names the config directory with
     its links resolved: the temporary directory is a link on macOS
     (/var -> /private/var), and on Windows it can be an 8.3 short name. }

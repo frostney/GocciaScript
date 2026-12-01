@@ -880,8 +880,8 @@ end;
   trust the certificate through SSL_CERT_FILE. The caller deletes both. }
 procedure TrustTestCertificate(out ACertificateFile, AKeyFile: string);
 begin
-  ACertificateFile := GetTempFileName('', 'goccia-tls-cert');
-  AKeyFile := GetTempFileName('', 'goccia-tls-key');
+  ACertificateFile := UniqueTempFileName('goccia-tls-cert-');
+  AKeyFile := UniqueTempFileName('goccia-tls-key-');
   WriteTestFile(ACertificateFile, TEST_CERTIFICATE);
   WriteTestFile(AKeyFile, TEST_PRIVATE_KEY);
   Setenv('SSL_CERT_FILE', PAnsiChar(AnsiString(ACertificateFile)), 1);
@@ -1955,7 +1955,7 @@ var
 
 begin
   TrustTestCertificate(CertificateFile, KeyFile);
-  EmptyFile := GetTempFileName('', 'goccia-tls-none');
+  EmptyFile := UniqueTempFileName('goccia-tls-none-');
   WriteTestFile(EmptyFile, '');
   SetLength(Headers, 0);
   try

@@ -110,9 +110,6 @@ type
     procedure SetupTests; override;
   end;
 
-var
-  ProjectCounter: Integer = 0;
-
 function Pkt(const ALine: string): string;
 begin
   Result := LowerCase(IntToHex(Length(ALine) + 4, 4)) + ALine;
@@ -245,11 +242,7 @@ end;
 procedure TInstallTests.BeforeEach;
 begin
   inherited BeforeEach;
-  Inc(ProjectCounter);
-  FProject := IncludeTrailingPathDelimiter(GetTempDir(False)) +
-    'goccia-install-' + IntToStr(GetProcessID) + '-' +
-    IntToStr(ProjectCounter);
-  ForceDirectories(FProject);
+  FProject := CreateUniqueTempDir('goccia-install-');
   FTransport := TFixtureTransport.Create;
   FLog := TStringList.Create;
   FAudit := TStringList.Create;

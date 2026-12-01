@@ -349,8 +349,7 @@ var
 {$ENDIF}
 begin
   {$IFDEF UNIX}
-  Base := IncludeTrailingPathDelimiter(GetTempDir(False)) +
-    'goccia-capabilities-' + IntToStr(GetProcessID);
+  Base := CreateUniqueTempDir('goccia-capabilities-');
   RealDirectory := Base + '/real';
   LinkDirectory := Base + '/link';
   ForceDirectories(RealDirectory + '/inner');
@@ -1163,8 +1162,7 @@ var
 {$ENDIF}
 begin
   {$IFDEF UNIX}
-  Base := IncludeTrailingPathDelimiter(GetTempDir(False)) +
-    'goccia-ceiling-' + IntToStr(GetProcessID);
+  Base := CreateUniqueTempDir('goccia-ceiling-');
   RealDir := Base + '/private-var/project';
   LinkDir := Base + '/var';
   ForceDirectories(RealDir + '/src');

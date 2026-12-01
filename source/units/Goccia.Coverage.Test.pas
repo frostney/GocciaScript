@@ -95,7 +95,7 @@ var
   Lines: TextFile;
 begin
   Result := IncludeTrailingPathDelimiter(GetCurrentDir) +
-    Format('goccia-cov-%d.js', [Random(1000000)]);
+    Format('goccia-cov-%d-%d.js', [GetProcessID, Random(1000000)]);
   AssignFile(Lines, Result);
   Rewrite(Lines);
   try

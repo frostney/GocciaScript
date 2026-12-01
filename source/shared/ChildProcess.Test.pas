@@ -181,8 +181,7 @@ end;
 
 procedure TChildProcessTests.BeforeEach;
 begin
-  FPath := IncludeTrailingPathDelimiter(GetTempDir(False)) +
-    Format('goccia-child-process-%d-%d.lock', [GetProcessID, Random(MaxInt)]);
+  FPath := UniqueTempFileName('goccia-child-process-lock-');
 end;
 
 procedure TChildProcessTests.AfterEach;
@@ -379,7 +378,6 @@ begin
     Exit;
   end;
   {$ENDIF}
-  Randomize;
   TestRunnerProgram.AddSuite(TChildProcessTests.Create('ChildProcess'));
   TestRunnerProgram.Run;
 

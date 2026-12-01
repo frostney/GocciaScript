@@ -368,7 +368,7 @@ var
   SrcCol: Integer;
   SrcLine: Integer;
 begin
-  FilePath := GetTempFileName(GetTempDir(False), 'gsm');
+  FilePath := UniqueTempFileName('goccia-source-map-');
   WriteFixtureFile(FilePath, JSON_TEXT);
   try
     Consumer := TGocciaSourceMapConsumer.CreateFromFile(FilePath);
