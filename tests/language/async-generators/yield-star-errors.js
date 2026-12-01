@@ -31,11 +31,30 @@ describe("async yield star error messages", () => {
     }
   }
 
+  const notCallable = {
+    return: "Iterator return property must be callable",
+    throw: "Iterator throw is not callable",
+  };
+
   for (const method of ["return", "throw"]) {
     test("identifies non-callable " + method, async () => {
       const it = delegate({ [method]: 5 });
       await it.next();
-      await expectTypeError(it[method](0), "Iterator " + method + " is not callable");
+      await expectTypeError(it[method](0), notCallable[method]);
+    });
+
+    test("identifies a sync delegate's non-callable " + method, async () => {
+      const it = ({
+        async *g() {
+          yield* {
+            [Symbol.iterator]() { return this; },
+            next() { return { value: 1, done: false }; },
+            [method]: 5,
+          };
+        },
+      }).g();
+      await it.next();
+      await expectTypeError(it[method](0), notCallable[method]);
     });
   }
 });

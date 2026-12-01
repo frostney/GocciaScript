@@ -209,7 +209,7 @@ const CROSS_SURFACE_CONTRACT_ALLOWLIST = new Map<string, AllowlistEntry>([
     "tests/built-ins/Iterator/return-not-callable.js",
     {
       reason:
-        "one IteratorClose contract that closing a user iterator whose return is not callable reports the catalogue's text, across syntax, a Set method and an iterator helper",
+        "one GetMethod contract that a user iterator's return that is not callable reports the catalogue's text, across syntax (for...of, for await, destructuring, yield*), a Set method, an iterator helper and an async iterator's disposal",
     },
   ],
   [

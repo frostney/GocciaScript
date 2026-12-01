@@ -276,7 +276,7 @@
       return (async function () {
         var ret = O.return;
         if (ret === undefined || ret === null) return undefined;
-        if (!isCallable(ret)) throw new TypeErr("return is not a function");
+        if (!isCallable(ret)) throw new TypeErr("Iterator return property must be callable");
         await apply(ret, O, []);   // Call(return, O): no arguments
         return undefined;
       })();

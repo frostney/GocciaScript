@@ -11692,7 +11692,11 @@ LReload:
                    ThrowTypeError('The iterator does not provide a ''throw'' method');
                    goto LThrow;
                  end;
-                 if not IsCallable(VB) then begin ThrowTypeError('Iterator throw is not callable'); goto LThrow; end;
+                 if not IsCallable(VB) then
+                 begin
+                   ThrowTypeError(Format(SErrorIteratorMethodNotCallable, ['throw']));
+                   goto LThrow;
+                 end;
                  { the received value from its register: the throw getter may have collected }
                  V := R[B + 2];
                  if not CallValue(VB, R[B], @V, 1, VA) then goto LThrow;
@@ -11701,7 +11705,7 @@ LReload:
             begin
               if not GetV(R[B], AtomReturn, VB) then goto LThrow;
               if IsNullish(VB) then begin Pending := NewRetComp(R[B + 2]); goto LThrow; end;
-              if not IsCallable(VB) then begin ThrowTypeError('Iterator return is not callable'); goto LThrow; end;
+              if not IsCallable(VB) then begin ThrowTypeError(SErrorIteratorReturnMustBeCallable); goto LThrow; end;
               V := R[B + 2];
               if not CallValue(VB, R[B], @V, 1, VA) then goto LThrow;
             end;
@@ -11844,6 +11848,8 @@ LReload:
           if not IsObject(VB) then begin Inc(PC, SarInt64(Int64(I), 40)); Continue; end;
           if not GetV(VB, AtomReturn, V) then goto LThrow;
           if IsNullish(V) then begin Inc(PC, SarInt64(Int64(I), 40)); Continue; end;
+          { AsyncIteratorClose: GetMethod refuses a return that is not callable }
+          if not IsCallable(V) then begin ThrowTypeError(SErrorIteratorReturnMustBeCallable); goto LThrow; end;
           if not CallValue(V, R[(I shr 24) and $FFFF], nil, 0, V) then goto LThrow;
           R[A] := V;
         end;
@@ -11887,13 +11893,17 @@ LReload:
                        begin
                          if not GetV(R[B], AtomReturn, VB) then goto LThrow;
                          if IsNullish(VB) then begin ThrowTypeError('The iterator does not provide a ''throw'' method'); goto LThrow; end;
-                         if not IsCallable(VB) then begin ThrowTypeError('Iterator return is not callable'); goto LThrow; end;
+                         if not IsCallable(VB) then begin ThrowTypeError(SErrorIteratorReturnMustBeCallable); goto LThrow; end;
                          if not CallValue(VB, R[B], nil, 0, VA) then goto LThrow;
                          R[B + 4] := MkInt(2);
                        end
                        else
                        begin
-                         if not IsCallable(VB) then begin ThrowTypeError('Iterator throw is not callable'); goto LThrow; end;
+                         if not IsCallable(VB) then
+                         begin
+                           ThrowTypeError(Format(SErrorIteratorMethodNotCallable, ['throw']));
+                           goto LThrow;
+                         end;
                          { the received value from its register: a getter on the way may have collected }
                          V := R[B + 2];
                          if not CallValue(VB, R[B], @V, 1, VA) then goto LThrow;
@@ -11912,7 +11922,7 @@ LReload:
                     end
                     else
                     begin
-                      if not IsCallable(VB) then begin ThrowTypeError('Iterator return is not callable'); goto LThrow; end;
+                      if not IsCallable(VB) then begin ThrowTypeError(SErrorIteratorReturnMustBeCallable); goto LThrow; end;
                       if not CallValue(VB, R[B], @V, 1, VA) then goto LThrow;
                       R[B + 4] := MkInt(3);
                     end;
