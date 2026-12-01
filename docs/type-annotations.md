@@ -196,7 +196,7 @@ A leading `<` is ambiguous: it can open a JSX element or a type parameter list. 
 
   Use a `.ts` or `.mts` source when an annotation needs the bare `<T>` form.
 
-  An element's tag can carry type arguments, as in TypeScript's `.tsx`. They are erased, in every extension above, so the element is the same call it is without them. A tag name followed by `<` always opens type arguments, because no type parameter list is written that way. As in TypeScript, a `<` on the line after an expression continues that expression, so `a` followed by `<b<c>d` on the next line is a comparison. The JSX transformer does not parse statements, so it reads every line break after a name, literal, `)`, `]` or `}` that way, including after `if (ok)`, `else` or a block: there a typed element that starts a statement is written in parentheses or after a `;`. A closing tag takes none.
+  An element's tag can carry type arguments, as in TypeScript's `.tsx`. They are erased, in every extension above, so the element is the same call it is without them. A tag name followed by `<` always opens type arguments, because no type parameter list is written that way. As in TypeScript, a `<` on the line after an expression continues that expression, so `a` followed by `<b<c>d` on the next line is a comparison. The JSX transformer does not parse statements, so it reads every line break after a name, literal, `)`, `]` or `}` that way, including after a block: there a typed element that starts a statement is written in parentheses or after a `;`. `else`, `do` and the `)` that closes an `if`, `while`, `for` or `with` header are the exceptions, since a statement follows them. A closing tag takes none.
 
   ```javascript
   const choice = <Select<Option> items={options} />;
