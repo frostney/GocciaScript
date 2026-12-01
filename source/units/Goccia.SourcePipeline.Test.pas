@@ -36,6 +36,7 @@ type
       const AExpectedPasses: Integer);
     procedure TestExplicitGoalsParseOnce;
     procedure TestDetectionParsePassBounds;
+    procedure TestAwaitUsingSelectsModule;
     function ParseErrorOf(const ASource: string;
       const ASourceType: TGocciaSourceType;
       const ACompatibility: TGocciaCompatibilityFlags): string;
@@ -80,6 +81,7 @@ procedure TSourcePipelineTests.SetupTests;
 begin
   Test('Explicit source goals parse once', TestExplicitGoalsParseOnce);
   Test('Detection respects parse pass bounds', TestDetectionParsePassBounds);
+  Test('A top-level await using selects Module', TestAwaitUsingSelectsModule);
   Test('A detected Module that read an HTML-like comment parses again',
     TestHTMLLikeCommentsDetection);
   Test('A Script reading that fails on an HTML-like comment falls back to a Module',
@@ -226,14 +228,16 @@ end;
 procedure TSourcePipelineTests.TestExplicitGoalsParseOnce;
 begin
   // ES2026 §14.7.5: a Script has no top-level for await; neither for
-  // (await using ...), which a detected Script refuses too
+  // (await using ...) nor an await using declaration (ES2027 §14.3.1)
   Expect<string>(ParseErrorOf('for await (const x of []) {}', stScript, []))
     .ToBe('''for await'' is only valid in async functions and modules');
   Expect<string>(ParseErrorOf('for (await using x of []) {}', stScript, []))
     .ToBe('''for (await using ...)'' is only valid in async functions and modules');
-  Expect<string>(ParseErrorOf('for (await using x of []) {}', stDetect, []))
-    .ToBe('''for (await using ...)'' is only valid in async functions and modules');
   Expect<string>(ParseErrorOf('for (await using x of []) {}', stModule, []))
+    .ToBe('');
+  Expect<string>(ParseErrorOf('await using x = null;', stScript, []))
+    .ToBe('''await using'' is only valid in async functions and modules');
+  Expect<string>(ParseErrorOf('await using x = null;', stModule, []))
     .ToBe('');
   ExpectParsePasses('const await = {0: 1}; await[0];',
     stScript, stScript, [], 1);
@@ -291,6 +295,75 @@ begin
     stDetect, stScript, [cfNonStrictMode], 2);
   ExpectParsePasses('globalThis.await = {0: 1}; await[0]; delete missing;',
     stDetect, stScript, [cfNonStrictMode], 3);
+end;
+
+{ ES2027 §14.3.1, §14.7.5: an await using declaration and a
+  for (await using … of …) head are [+Await] grammar only, which a ScriptBody
+  lacks (§16.1) and a ModuleItem has (§16.2), so outside functions they
+  select Module for a detected entry (ADR 0230). }
+procedure TSourcePipelineTests.TestAwaitUsingSelectsModule;
+begin
+  // Either form, at the top level or in a top-level block, selects Module
+  // from the first parse
+  ExpectParsePasses('await using x = null;', stDetect, stModule, [], 1);
+  ExpectParsePasses('for (await using x of []) {}', stDetect, stModule, [], 1);
+  ExpectParsePasses('{ await using x = null; }', stDetect, stModule, [], 1);
+  ExpectParsePasses('if (true) { for (await using x of []) {} }', stDetect,
+    stModule, [], 1);
+  // ... whose Module rules apply: import.meta, and await as an identifier
+  ExpectParsePasses('await using x = null; import.meta;', stDetect, stModule,
+    [], 1);
+  Expect<string>(ParseErrorOf('const await = 1;' + LineEnding +
+    'await using x = null;', stDetect, []))
+    .ToBe('Module code must not use await as an identifier');
+  // --compat-non-strict-mode reparses a detected Module strictly
+  ExpectParsePasses('await using x = null;', stDetect, stModule,
+    [cfNonStrictMode], 2);
+  Expect<Boolean>(ParseErrorOf('await using x = null; delete x;', stDetect,
+    [cfNonStrictMode]) <> '').ToBe(True);
+  // Inside a function it is that function's
+  ExpectParsePasses('const f = async () => { await using x = null; };',
+    stDetect, stScript, [], 1);
+  ExpectParsePasses('const f = async () => { for (await using x of []) {} };',
+    stDetect, stScript, [], 1);
+  // using without await is not module syntax: a Script refuses it at its top
+  // level, and accepts it in a block
+  Expect<string>(ParseErrorOf('using x = null;', stDetect, []))
+    .ToBe('Using declarations are not allowed at the top level of a script');
+  ExpectParsePasses('{ using x = null; }', stDetect, stScript, [], 1);
+  // `await [no LineTerminator here] using` (§14.3.1 AwaitUsingDeclarationHead):
+  // split by a line break it is an await expression, the ambiguous await of
+  // ADR 0140, and neither reading parses `await\nusing x`
+  ExpectParsePasses('await using' + LineEnding + 'x = null;', stDetect,
+    stModule, [], 1);
+  Expect<Boolean>(ParseErrorOf('await' + LineEnding + 'using x = null;',
+    stDetect, []) <> '').ToBe(True);
+  // The ambiguous await Script retry cannot take it, so the Module reading's
+  // error stands
+  Expect<string>(ParseErrorOf('const await = {0: 1}; await[0];' + LineEnding +
+    '{ await using x = null; }', stDetect, []))
+    .ToBe('Module code must not use await as an identifier');
+  // Explicit goals: a Script refuses it in a block too, a Module accepts it
+  Expect<string>(ParseErrorOf('{ await using x = null; }', stScript, []))
+    .ToBe('''await using'' is only valid in async functions and modules');
+  Expect<string>(ParseErrorOf('{ for (await using x of []) {} }', stScript, []))
+    .ToBe('''for (await using ...)'' is only valid in async functions and modules');
+  Expect<string>(ParseErrorOf('{ await using x = null; }', stModule, []))
+    .ToBe('');
+  ExpectParsePasses('const f = async () => { { await using x = null; } };',
+    stScript, stScript, [], 1);
+  // ES2026 §15.7.1: a class static block refuses an await using declaration
+  // in every goal, in a nested block and inside an async function too
+  Expect<string>(ParseErrorOf('class C { static { await using x = null; } }',
+    stDetect, [])).ToBe('await is not allowed in a class static block');
+  Expect<string>(ParseErrorOf('class C { static { await using x = null; } }',
+    stModule, [])).ToBe('await is not allowed in a class static block');
+  Expect<string>(ParseErrorOf('const f = async () => { class C { static { ' +
+    '{ await using x = null; } } } };', stScript, []))
+    .ToBe('await is not allowed in a class static block');
+  // ... but not one in a static block's nested async function
+  ExpectParsePasses('class C { static { const f = async () => { ' +
+    'await using x = null; }; } }', stDetect, stScript, [], 1);
 end;
 
 { The parse's SyntaxError message, or '' when ASource parses. }
@@ -372,9 +445,11 @@ const
   // the engine runs a detected entry with a top-level for await as a Module
   FOR_AWAIT_MODULE = 'let b = [];' + LineEnding + 'if (b <!--b) {}' +
     LineEnding + 'for await (const x of b) {}';
-  // a detected Script refuses a top-level await using
-  AWAIT_USING_ONLY = 'let b = 1;' + LineEnding + 'if (b <!--b) {}' +
+  // and so does one with a top-level await using (ADR 0230)
+  AWAIT_USING_MODULE = 'let b = 1;' + LineEnding + 'if (b <!--b) {}' +
     LineEnding + 'await using r = null;';
+  FOR_AWAIT_USING_MODULE = 'let b = [];' + LineEnding + 'if (b <!--b) {}' +
+    LineEnding + 'for (await using r of b) {}';
   // nor an await in a class static block, an early error
   STATIC_BLOCK_AWAIT_ONLY = 'let b = 1;' + LineEnding + 'if (b <!--b) {}' +
     LineEnding + 'class C { static { await 0; } }';
@@ -389,6 +464,8 @@ begin
   // Top-level await is module syntax too, and so is a top-level for await
   ExpectParsePasses(AWAIT_MODULE, stDetect, stModule, [cfAnnexB], 2);
   ExpectParsePasses(FOR_AWAIT_MODULE, stDetect, stModule, [cfAnnexB], 2);
+  ExpectParsePasses(AWAIT_USING_MODULE, stDetect, stModule, [cfAnnexB], 2);
+  ExpectParsePasses(FOR_AWAIT_USING_MODULE, stDetect, stModule, [cfAnnexB], 2);
   // An ambiguous await read before the failure keeps its Script retry, which
   // comes first: three parses, the most ADR 0140 allows
   ExpectParsePasses(AMBIGUOUS_AWAIT_MODULE, stDetect, stModule, [cfAnnexB], 3);
@@ -401,10 +478,6 @@ begin
   Expect<string>(ParseErrorOf(NO_MODULE_SYNTAX, stDetect, [cfAnnexB]))
     .ToBe(ParseErrorOf(NO_MODULE_SYNTAX, stScript, [cfAnnexB]));
   Expect<Boolean>(ParseErrorOf(NO_MODULE_SYNTAX, stDetect, [cfAnnexB]) <> '')
-    .ToBe(True);
-  Expect<string>(ParseErrorOf(AWAIT_USING_ONLY, stDetect, [cfAnnexB]))
-    .ToBe(ParseErrorOf(AWAIT_USING_ONLY, stScript, [cfAnnexB]));
-  Expect<Boolean>(ParseErrorOf(AWAIT_USING_ONLY, stDetect, [cfAnnexB]) <> '')
     .ToBe(True);
   Expect<string>(ParseErrorOf(STATIC_BLOCK_AWAIT_ONLY, stDetect, [cfAnnexB]))
     .ToBe(ParseErrorOf(STATIC_BLOCK_AWAIT_ONLY, stScript, [cfAnnexB]));
