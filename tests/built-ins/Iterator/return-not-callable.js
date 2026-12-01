@@ -3,11 +3,11 @@ description: A user iterator's return that is not callable reports the engine's 
 features: [Symbol.iterator, Symbol.asyncIterator, set-methods, iterator-helpers, destructuring-binding, async-iteration, generators, async-generators, explicit-resource-management]
 ---*/
 
-// ES2026 §7.4.11 IteratorClose and AsyncIteratorClose read the iterator's return with GetMethod, which throws a TypeError
-// when it is present and not callable, as yield* does when it passes a return on and the async-from-sync iterator does
-// for a sync iterator's return, and %AsyncIteratorPrototype%[@@asyncDispose]. for...of, for await, array destructuring, a
-// Set method's early answer, an iterator helper's return, yield* and an async iterator's disposal each call a user
-// iterator's return, and each says the catalogue's "Iterator return property must be callable".
+// ES2026 §7.4.11 IteratorClose, §7.4.13 AsyncIteratorClose, yield* passing a return on, the async-from-sync iterator's
+// return and %AsyncIteratorPrototype%[@@asyncDispose] all read the iterator's return with GetMethod, which throws a
+// TypeError when it is present and not callable. for...of, for await, array destructuring, a Set method's early answer,
+// an iterator helper's return, yield* and an async iterator's disposal each call a user iterator's return, and each says
+// the catalogue's "Iterator return property must be callable".
 
 const messageOf = (f) => {
   try {
