@@ -5181,6 +5181,34 @@ console.log("Undeclared name: Suggestion line...");
   }
 }
 
+console.log("Runtime suggestions come from the most specific matching template, for VM and prelude throws...");
+{
+  const tmp = mkdtemp("goccia-runtime-suggestion-");
+  try {
+    const cases: [string, string, string][] = [
+      // 'Symbol is not a constructor' wins over the general '%s is not a constructor'
+      ["symbol.js", "new Symbol();\n", "Suggestion: call Symbol(description) without 'new'"],
+      // thrown by the prelude, with the catalogue's text built from two literals
+      [
+        "groupby.js",
+        "Map.groupBy(5, (v) => v);\n",
+        "Suggestion: only arrays, strings, sets, maps, and objects with Symbol.iterator can be iterated",
+      ],
+      ["null.js", "const o = null;\no.x;\n", "Suggestion: check that the value is not null or undefined before accessing properties"],
+    ];
+    for (const [name, source, suggestion] of cases) {
+      const path = join(tmp, name);
+      writeFileSync(path, source);
+      const run = await $`${RUNNER} ${path} 2>&1`.nothrow().quiet();
+      const out = run.text();
+      if (run.exitCode !== 1) throw new Error(`${name} should exit 1, got ${run.exitCode}: ${out}`);
+      if (!out.includes(suggestion)) throw new Error(`${name} should print "${suggestion}", got: ${out}`);
+    }
+  } finally {
+    clean(tmp);
+  }
+}
+
 console.log("console.log renders functions, classes and errors as util.inspect does...");
 {
   // Functions, classes and errors printed as `{}` (#1494 item 9). The
