@@ -132,6 +132,7 @@ type
     procedure Emit(const AText: string);
     procedure EmitMapped(const AText: string; const ASourceLine, ASourceColumn: Integer);
     procedure EmitSourceChar; {$IFDEF FPC}inline;{$ENDIF}
+    procedure EmitLineBreaks(const ACount: Integer);
     procedure AddIdentityMapping;
     procedure AnchorOrigin; {$IFDEF FPC}inline;{$ENDIF}
     { AStart and AEnd are 1-based input positions, AEnd exclusive, which is
@@ -193,7 +194,7 @@ type
     function FormatPropertyKey(const AName: string): string;
 
     procedure SkipWhitespace;
-    procedure SkipJSXAttributeTrivia;
+    function SkipTagTrivia: Integer;
     procedure ScanPragmas;
     procedure TransformSource(const AContainer: Boolean);
     procedure Initialize(const ASource, AFileName, AFactoryName,
@@ -490,6 +491,14 @@ begin
   end
   else
     Inc(FOutputColumn);
+end;
+
+procedure TGocciaJSXTransformer.EmitLineBreaks(const ACount: Integer);
+var
+  I: Integer;
+begin
+  for I := 1 to ACount do
+    Emit(#10);
 end;
 
 procedure TGocciaJSXTransformer.AddIdentityMapping;
@@ -989,7 +998,7 @@ end;
 
 function TGocciaJSXTransformer.IsJSXStart: Boolean;
 var
-  Index, TypeArgumentsStart, StoppedAt: Integer;
+  Index, NameStart, TypeArgumentsStart, StoppedAt: Integer;
   Tail: Char;
 begin
   if not IsJSXContext then
@@ -998,15 +1007,29 @@ begin
     Exit(False);
   if CurrentChar <> '<' then
     Exit(False);
-  if PeekAt(1) = '>' then
+  // A comment may follow the `<`, as in TypeScript's JSX (`</* c */div />`),
+  // except on the line after an expression's end, where a `<` is more likely
+  // a comparison. Whitespace alone does not open an element, so a spaced
+  // type parameter list such as `< T>(x: T) => T` stays type syntax.
+  NameStart := FPos + 1;
+  if FLastTokenKind <> ltkLineBreak then
+  begin
+    NameStart := SkipTriviaAt(NameStart);
+    if (NameStart > FPos + 1) and
+       (Pos('/', Copy(FSource, FPos + 1, NameStart - FPos - 1)) = 0) then
+      Exit(False);
+  end;
+  if NameStart > Length(FSource) then
+    Exit(False);
+  if FSource[NameStart] = '>' then
     Exit(True);
-  if not IsIdentifierStart(PeekAt(1)) then
+  if not IsIdentifierStart(FSource[NameStart]) then
     Exit(False);
 
-  if StartsAssignmentExpression and OpensTypeParameterList(FPos + 1) then
+  if StartsAssignmentExpression and OpensTypeParameterList(NameStart) then
     Exit(False);
 
-  Index := IdentifierEndAt(FPos + 1);
+  Index := IdentifierEndAt(NameStart);
   while (Index <= Length(FSource)) and (FSource[Index] = '.') do
   begin
     Inc(Index);
@@ -1208,20 +1231,23 @@ begin
     AdvanceInput;
 end;
 
-// Whitespace and comments between attributes. TSX allows a comment wherever
-// an attribute name could go, and `// biome-ignore ...` on the line above the
-// attribute it covers is the everyday case. Neither the comment nor the
-// whitespace around it reaches the output: an attribute list is collapsed
-// into one object literal, so this region carries no positions of its own.
-procedure TGocciaJSXTransformer.SkipJSXAttributeTrivia;
+// Skips the whitespace and comments inside a tag: after `<`, between and
+// around attributes, inside a spread's or shorthand's braces and inside a
+// closing tag, wherever TSX allows them (`// biome-ignore ...` on the line
+// above the attribute it covers is the everyday case). Each comment is
+// recorded for goccia:ast's comments, as the rewrite removes it. Returns how
+// many line breaks it skipped, which the caller keeps in the output so the
+// code after the element stays on its own lines.
+function TGocciaJSXTransformer.SkipTagTrivia: Integer;
 var
-  CommentStart: Integer;
+  CommentStart, StartLine: Integer;
 begin
+  StartLine := FLine;
   while not IsAtEnd do
   begin
     SkipWhitespace;
     if IsAtEnd or (CurrentChar <> '/') then
-      Exit;
+      Break;
 
     CommentStart := FPos;
     if PeekAt(1) = '/' then
@@ -1247,8 +1273,9 @@ begin
     else
       // A lone '/' is the '/>' of a self-closing tag, or an error the
       // attribute scan reports with its own position.
-      Exit;
+      Break;
   end;
+  Result := FLine - StartLine;
 end;
 
 function TGocciaJSXTransformer.ReadJSXTagName: string;
@@ -1588,7 +1615,8 @@ var
   IsFragment, IsSelfClosing: Boolean;
   HadAttributes: Boolean;
   TagIsLowercase: Boolean;
-  TagEndLine, StartOffset: Integer;
+  TagLineBreaks, StartOffset: Integer;
+  OpenNewlines: Integer;
 begin
   Inc(FJSXDepth);
   try
@@ -1604,6 +1632,7 @@ begin
 
     NoteToken(jtkPunctuator, FPos, FPos + 1);
     AdvanceInput;
+    OpenNewlines := SkipTagTrivia;
 
     if CurrentChar = '>' then
     begin
@@ -1628,6 +1657,9 @@ begin
     if not IsFragment and (JSXTypeArgumentsStart(FPos) > 0) then
       CopyJSXTypeArguments(TagName);
     Emit('(');
+    // Line breaks between `<` and the tag name, kept inside the call's
+    // parentheses so the code after the element stays on its own lines.
+    EmitLineBreaks(OpenNewlines);
 
     if IsFragment then
     begin
@@ -1649,8 +1681,7 @@ begin
     // The gap between the tag name and the first attribute belongs to the
     // attribute list's line accounting, so its line terminators are counted
     // here and handed on rather than silently dropped.
-    TagEndLine := FLine;
-    SkipWhitespace;
+    TagLineBreaks := SkipTagTrivia;
 
     IsSelfClosing := False;
     if not IsAtEnd and (CurrentChar = '/') and (PeekAt(1) = '>') then
@@ -1660,7 +1691,9 @@ begin
       NoteToken(jtkPunctuator, FPos + 1, FPos + 2);
       AdvanceInput;
       AdvanceInput;
-      Emit(', null)');
+      Emit(', ');
+      EmitLineBreaks(TagLineBreaks);
+      Emit('null)');
       AnchorOrigin;
       FLastTokenKind := ltkExpressionEnd;
       Exit;
@@ -1670,7 +1703,9 @@ begin
     begin
       NoteToken(jtkPunctuator, FPos, FPos + 1);
       AdvanceInput;
-      Emit(', null');
+      Emit(', ');
+      EmitLineBreaks(TagLineBreaks);
+      Emit('null');
       EmitJSXChildren(TagName, StartLine, StartColumn);
       Emit(')');
       AnchorOrigin;
@@ -1679,9 +1714,8 @@ begin
     end;
 
     Emit(', ');
-    EmitJSXAttributes(FLine - TagEndLine, HadAttributes);
+    EmitJSXAttributes(TagLineBreaks, HadAttributes);
 
-    SkipWhitespace;
     if not IsAtEnd and (CurrentChar = '/') and (PeekAt(1) = '>') then
     begin
       NoteToken(jtkPunctuator, FPos, FPos + 1);
@@ -1743,7 +1777,9 @@ var
   I: Integer;
   GuardPosition: Integer;
   HasSpread: Boolean;
-  PendingNewlines, TriviaLine: Integer;
+  PendingNewlines, SpreadDots, SpreadLineBreaks: Integer;
+  ShorthandLineBreaks, BraceLine, BraceColumn: Integer;
+  IsSpread: Boolean;
   ValuePrefix: string;
   SubResult: TGocciaJSXTransformResult;
   NameStart, QuoteStart: Integer;
@@ -1810,9 +1846,7 @@ begin
   while not IsAtEnd do
   begin
     RequireScanProgress(GuardPosition, scAttributes);
-    TriviaLine := FLine;
-    SkipJSXAttributeTrivia;
-    Inc(PendingNewlines, FLine - TriviaLine);
+    Inc(PendingNewlines, SkipTagTrivia);
     if IsAtEnd or (CurrentChar = '>') or ((CurrentChar = '/') and (PeekAt(1) = '>')) then
     begin
       if AttrCount > 0 then
@@ -1822,17 +1856,32 @@ begin
 
     AHadAttributes := True;
 
-    if (CurrentChar = '{') and (PeekAt(1) = '.') and (PeekAt(2) = '.') and (PeekAt(3) = '.') then
+    // A spread's `...` may come after whitespace or a comment, as in
+    // TypeScript's JSX (`{ ...props}`, `{/* c */...props}`).
+    IsSpread := False;
+    if CurrentChar = '{' then
+    begin
+      SpreadDots := SkipTriviaAt(FPos + 1);
+      IsSpread := (SpreadDots + 2 <= Length(FSource)) and
+        (FSource[SpreadDots] = '.') and (FSource[SpreadDots + 1] = '.') and
+        (FSource[SpreadDots + 2] = '.');
+    end;
+
+    if IsSpread then
     begin
       HasSpread := True;
       if AttrCount > 0 then
         AppendPendingNewlines;
       FlushObjectAttrs;
+      // The line breaks still pending, and those before the `...`, lead the
+      // spread's own text, as nothing else in this segment can carry them.
+      SpreadLineBreaks := PendingNewlines;
       PendingNewlines := 0;
 
       NoteToken(jtkPunctuator, FPos, FPos + 1);
-      NoteToken(jtkPunctuator, FPos + 1, FPos + 4);
       AdvanceInput;
+      Inc(SpreadLineBreaks, SkipTagTrivia);
+      NoteToken(jtkPunctuator, FPos, FPos + 3);
       AdvanceInput;
       AdvanceInput;
       AdvanceInput;
@@ -1844,9 +1893,10 @@ begin
         Inc(SegmentCount);
         SetLength(Segments, SegmentCount);
         Segments[SegmentCount - 1].Kind := askSpread;
-        Segments[SegmentCount - 1].Content := SubResult.Source;
+        Segments[SegmentCount - 1].Content :=
+          StringOfChar(#10, SpreadLineBreaks) + SubResult.Source;
         Segments[SegmentCount - 1].Runs.AppendShifted(SubResult.OriginMap.Runs,
-          0, 0);
+          SpreadLineBreaks, 0);
         NoteNestedTokens(SubResult.Tokens);
         NoteNestedComments(SubResult.Comments);
       finally
@@ -1860,10 +1910,13 @@ begin
       Continue;
     end;
 
-    if (CurrentChar = '{') and (PeekAt(1) <> '.') then
+    if CurrentChar = '{' then
     begin
+      BraceLine := FLine;
+      BraceColumn := FColumn;
       NoteToken(jtkPunctuator, FPos, FPos + 1);
       AdvanceInput;
+      Inc(PendingNewlines, SkipTagTrivia);
       AttrName := '';
       NameStart := FPos;
       while not IsAtEnd and IsIdentifierPart(CurrentChar) do
@@ -1871,7 +1924,12 @@ begin
         AttrName := AttrName + CurrentChar;
         AdvanceInput;
       end;
+      if AttrName = '' then
+        RaiseJSXError('JSX: Unsupported attribute syntax at "{"', BraceLine,
+          BraceColumn);
       NoteToken(jtkIdentifier, NameStart, FPos);
+      // Line breaks after the name come after its value.
+      ShorthandLineBreaks := SkipTagTrivia;
       if not IsAtEnd and (CurrentChar = '}') then
       begin
         NoteToken(jtkPunctuator, FPos, FPos + 1);
@@ -1879,6 +1937,7 @@ begin
       end;
       AppendAttributeSeparator;
       CurrentObjAttrs.Append(' ' + FormatPropertyKey(AttrName) + ': ' + AttrName);
+      Inc(PendingNewlines, ShorthandLineBreaks);
       Inc(AttrCount);
       Continue;
     end;
@@ -1904,13 +1963,17 @@ begin
 
     AppendAttributeSeparator;
 
-    SkipWhitespace;
+    // Whitespace and comments may stand on either side of `=`, as in
+    // TypeScript's JSX (`id=/* c */"a"`).
+    Inc(PendingNewlines, SkipTagTrivia);
 
     if not IsAtEnd and (CurrentChar = '=') then
     begin
       NoteToken(jtkPunctuator, FPos, FPos + 1);
       AdvanceInput;
-      SkipWhitespace;
+      Inc(PendingNewlines, SkipTagTrivia);
+      // The value starts on the line it is written on.
+      AppendPendingNewlines;
 
       QuoteStart := FPos;
       if not IsAtEnd and (CurrentChar = '"') then
@@ -1977,11 +2040,17 @@ begin
 
   FlushObjectAttrs;
 
+  // Line breaks still pending when the list ended with no plain attribute
+  // after them: before the caller's `null`, or after the last spread.
   if SegmentCount = 0 then
   begin
+    EmitLineBreaks(PendingNewlines);
     AHadAttributes := False;
     Exit;
   end;
+  Segments[SegmentCount - 1].Content := Segments[SegmentCount - 1].Content +
+    StringOfChar(#10, PendingNewlines);
+  PendingNewlines := 0;
 
   if not HasSpread and (SegmentCount = 1) and (Segments[0].Kind = askObject) then
   begin
@@ -2230,14 +2299,15 @@ end;
 procedure TGocciaJSXTransformer.ExpectJSXClosingTag(const ATagName: string);
 var
   ClosingTag: string;
+  LineBreaks: Integer;
 begin
   NoteToken(jtkPunctuator, FPos, FPos + 1);
   NoteToken(jtkPunctuator, FPos + 1, FPos + 2);
   AdvanceInput;
   AdvanceInput;
-  SkipWhitespace;
+  LineBreaks := SkipTagTrivia;
   ClosingTag := ReadJSXTagName;
-  SkipWhitespace;
+  Inc(LineBreaks, SkipTagTrivia);
   if not IsAtEnd and (CurrentChar = '>') then
   begin
     NoteToken(jtkPunctuator, FPos, FPos + 1);
@@ -2249,6 +2319,9 @@ begin
   if ClosingTag <> ATagName then
     RaiseJSXError(Format('JSX: Expected closing tag </%s> but found </%s>',
       [ATagName, ClosingTag]));
+  // Line breaks inside the closing tag, emitted before the call's `)` so the
+  // code after the element stays on its own lines.
+  EmitLineBreaks(LineBreaks);
 end;
 
 procedure TGocciaJSXTransformer.ScanPragmas;

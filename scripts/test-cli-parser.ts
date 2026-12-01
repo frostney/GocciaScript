@@ -1230,6 +1230,12 @@ console.log("JSX preprocessor termination...");
       messageIncludes: "Expected closing tag",
     },
     {
+      desc: "JSX attribute container holding only a comment",
+      source: "const element = <div {/* c */} />;\n",
+      messageIncludes: 'Unsupported attribute syntax at "{"',
+      line: 1,
+    },
+    {
       desc: "JSX element whose children reach the end of the input",
       source: "const a = 1;\nconst element = <div>hello;\nconsole.log(element);\n",
       messageIncludes: "Element <div> has no closing tag </div>",
@@ -1299,6 +1305,23 @@ console.log("JSX preprocessor termination...");
       messageIncludes,
       line,
     });
+
+  // Line breaks the transformer skips inside a tag, after `<`, around `=`,
+  // in a spread or inside a closing tag, are kept, so an error on a later line reports that line.
+  for (const [label, source] of [
+    ["comment and line break after <", "const createElement = (t, p) => p;\nconst el = </* c */\n  div />;\nnotDefined;\n"],
+    ["line break inside a closing tag", "const createElement = (t, p) => p;\nconst el = <div>x</div\n>;\nnotDefined;\n"],
+    ["line break after an attribute's =", "const createElement = (t, p) => p;\nconst el = <div id= // c\n  \"a\" />;\nnotDefined;\n"],
+    ["line break inside a spread's {", "const createElement = (t, p) => p;\nconst el = <div {\n...{ q: 1 }} />;\nnotDefined;\n"],
+    ["comment and line break before />", "const createElement = (t, p) => p;\nconst el = <div /* c */\n/>;\nnotDefined;\n"],
+    ["line break before a tag's only spread", "const createElement = (t, p) => p;\nconst el = <div\n{...{ q: 1 }} />;\nnotDefined;\n"],
+    ["line break after a tag's last spread", "const createElement = (t, p) => p;\nconst el = <div {...{ q: 1 }}\n/>;\nnotDefined;\n"],
+    ["line break after a shorthand's name", "const createElement = (t, p) => p;\nconst q = 1, el = <div {q\n} />;\nnotDefined;\n"],
+  ] as const) {
+    const res = runLoaderJson(source, [], { timeout: JSX_SCAN_TIMEOUT_MS });
+    if (res.json.error?.type !== "ReferenceError" || res.json.error?.line !== 4)
+      throw new Error(`JSX ${label}: expected a ReferenceError on line 4, got ${JSON.stringify(res.json.error)}`);
+  }
 
   // A byte at or above #128 is one byte of a multi-byte character. Embedding it
   // literally would put a truncated sequence into the diagnostic and from there
