@@ -441,6 +441,28 @@ describe("ast.parse tokens", () => {
     expect(uncovered(result)).toEqual([]);
   });
 
+  test("with jsx on, the comment tokens are the comments, at the same ranges", () => {
+    const source = [
+      "const el = (",
+      "  <div",
+      "    // biome-ignore lint: reason",
+      "    /* note */ id=\"a\"",
+      "  >",
+      "    {/* only a comment */}",
+      "    {value /* kept */}",
+      "  </div>",
+      ");",
+      "",
+    ].join("\n");
+    const result = parse(source, { jsx: true, fileName: "a.tsx", tokens: true });
+
+    expect(result.tokens
+      .filter((token) => token.type.endsWith("Comment"))
+      .map((token) => [token.start, token.end])).toEqual(
+      result.comments.map((comment) => [comment.start, comment.end]),
+    );
+  });
+
   test("with jsx on, an element's type arguments are tokens in the file, comments included", () => {
     const source = [
       "const el = <List /* a */ <",

@@ -91,6 +91,7 @@ type
     FComments: TGocciaCommentSpanArray;
     FTokens: TGocciaSourceTokenArray;
     FJSXTokens: TGocciaJSXTokenArray;
+    FJSXComments: TGocciaCommentSpanArray;
     FSourceType: TGocciaSourceType;
     FModuleDeclarationStart: TGocciaModuleDeclarationStart;
     FTopLevelAwaitExpression: Boolean;
@@ -126,6 +127,11 @@ type
     { Empty unless the run asked for tokens and the JSX preprocessor rewrote
       the text. In source order, and measured in the original text. }
     property JSXTokens: TGocciaJSXTokenArray read FJSXTokens;
+    { Empty unless the run asked for comments and the JSX preprocessor
+      removed some: the comments between attributes and in containers that
+      hold nothing else, which the lexer never sees. In source order, and
+      measured in the original text, unlike Comments. }
+    property JSXComments: TGocciaCommentSpanArray read FJSXComments;
     { Totals include failed attempts before a successful fallback. }
     property ParsePassCount: Integer read FParsePassCount;
     property LexTimeNanoseconds: Int64 read FLexTimeNanoseconds;
@@ -219,7 +225,8 @@ function ApplyPreprocessors(const ASource, AFileName: string;
   const AOptions: TGocciaSourcePipelineOptions;
   out ASourceMap: TGocciaSourceMap;
   out AOriginMap: TGocciaOriginMap;
-  out AJSXTokens: TGocciaJSXTokenArray): string;
+  out AJSXTokens: TGocciaJSXTokenArray;
+  out AJSXComments: TGocciaCommentSpanArray): string;
 var
   JSXResult: TGocciaJSXTransformResult;
 begin
@@ -227,6 +234,7 @@ begin
   ASourceMap := nil;
   AOriginMap := nil;
   AJSXTokens := nil;
+  AJSXComments := nil;
 
   // '.ts' sources never contain JSX, so '<' stays type syntax there: running
   // the transformer would rewrite generic annotations such as
@@ -238,11 +246,12 @@ begin
   begin
     JSXResult := TGocciaJSXTransformer.Transform(Result, AFileName,
       DEFAULT_JSX_FACTORY_NAME, DEFAULT_JSX_FRAGMENT_NAME,
-      AOptions.CollectTokens);
+      AOptions.CollectTokens, AOptions.CollectComments);
     Result := JSXResult.Source;
     ASourceMap := JSXResult.SourceMap;
     AOriginMap := JSXResult.OriginMap;
     AJSXTokens := JSXResult.Tokens;
+    AJSXComments := JSXResult.Comments;
   end;
 end;
 
@@ -595,6 +604,7 @@ var
   PreprocessorSourceMap: TGocciaSourceMap;
   PreprocessorOriginMap: TGocciaOriginMap;
   PreprocessorJSXTokens: TGocciaJSXTokenArray;
+  PreprocessorJSXComments: TGocciaCommentSpanArray;
   StartTime, ParseStart, ParseEnd, ParsePhaseTime: Int64;
   OrigLine, OrigCol, I: Integer;
 begin
@@ -612,7 +622,8 @@ begin
 
     try
       SourceText := ApplyPreprocessors(SourceText, AFileName, AOptions,
-        PreprocessorSourceMap, PreprocessorOriginMap, PreprocessorJSXTokens);
+        PreprocessorSourceMap, PreprocessorOriginMap, PreprocessorJSXTokens,
+        PreprocessorJSXComments);
     except
       on E: TGocciaError do
       begin
@@ -626,6 +637,7 @@ begin
     Result.FSourceMap := PreprocessorSourceMap;
     Result.FOriginMap := PreprocessorOriginMap;
     Result.FJSXTokens := PreprocessorJSXTokens;
+    Result.FJSXComments := PreprocessorJSXComments;
     if Assigned(Result.FSourceMap) then
     begin
       Result.FSourceMap.SetSourceContent(0, OriginalSourceText);
