@@ -79,6 +79,12 @@ describe("ShadowRealm.prototype.evaluate", () => {
     ['import x from "./y.js";', "Module declarations are not allowed in eval code"],
     ["export default 1;", "Module declarations are not allowed in eval code"],
     ["using x = null;", "Using declarations are not allowed at the top level of a script"],
+    // ES2027 §14.3.1: await using needs [+Await], which Script code lacks,
+    // in a block too
+    ["await using x = null;", "'await using' is only valid in async functions and modules"],
+    ["{ await using x = null; }", "'await using' is only valid in async functions and modules"],
+    // §15.7.1: a class static block Contains no await
+    ["class C { static { await using x = null; } }", "await is not allowed in a class static block"],
     ["let x; let x;", "Identifier 'x' has already been declared"],
   ])("an early error in %s keeps its message", (source, message) => {
     const realm = new ShadowRealm();

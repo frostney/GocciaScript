@@ -66,3 +66,6 @@ reading there.
   profile (`--compat-annex-b` on), now detects such a source as a Module too.
 - The source pipeline's unit tests, `tests/language/html-like-comments/annex-b` and `scripts/test-cli-lexer.ts` check
   the fallback, an entry that is a Script with HTML-like comments, and an entry invalid either way.
+
+**Refined by [ADR 0230](0230-detection-reads-a-top-level-await-using-as-module-syntax.md):** a top-level `await using`
+declaration or `for (await using …)` head now makes a detected entry a Module, so it counts for the Module reading too.

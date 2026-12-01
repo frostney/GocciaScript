@@ -94,7 +94,7 @@ type
     FSourceType: TGocciaSourceType;
     FModuleDeclarationStart: TGocciaModuleDeclarationStart;
     FTopLevelAwaitExpression: Boolean;
-    FTopLevelForAwait: Boolean;
+    FTopLevelAwaitStatement: Boolean;
     FWarnings: array of TGocciaSourcePipelineWarning;
     FWarningCount: Integer;
 
@@ -664,7 +664,7 @@ begin
             Result.FSourceType := AOptions.SourceType;
             Result.FModuleDeclarationStart := Parser.ModuleDeclarationStart;
             Result.FTopLevelAwaitExpression := Parser.TopLevelAwaitExpression;
-            Result.FTopLevelForAwait := Parser.TopLevelForAwait;
+            Result.FTopLevelAwaitStatement := Parser.TopLevelAwaitStatement;
             if AOptions.SourceType = stDetect then
             begin
               if Parser.ModuleSyntaxDetected then
@@ -756,8 +756,8 @@ end;
   `a < !--b` there, and a line-leading `-->` is `-- >`. The Module reading
   counts only when it parses and has what makes a detected entry a Module
   (ADR 0140): an import or export declaration, a top-level await expression,
-  or a top-level for await statement. A top-level await using, which a
-  detected Script refuses, does not count. Otherwise nil, and the Script
+  a top-level for await statement, or a top-level await using declaration or
+  for (await using … of …) head (ADR 0230). Otherwise nil, and the Script
   reading's error stands. }
 function ParseModuleReadingAfterHTMLComment(const ASource: TStringList;
   const AFileName: string;
@@ -780,7 +780,8 @@ begin
       Exit(nil);
   end;
   if not Result.FModuleDeclarationStart.Found and
-     not Result.FTopLevelAwaitExpression and not Result.FTopLevelForAwait then
+     not Result.FTopLevelAwaitExpression and
+     not Result.FTopLevelAwaitStatement then
     FreeAndNil(Result);
 end;
 

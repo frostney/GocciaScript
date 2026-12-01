@@ -152,3 +152,7 @@ file whose only module syntax is `export type` as CommonJS.
   8,856,019,736 before (+0.005%), and the same file with one `export` added
   ran 12,464,797,818 detected against 12,464,180,646 as an explicit Module
   before.
+
+**Refined by [ADR 0230](0230-detection-reads-a-top-level-await-using-as-module-syntax.md):** outside functions, an
+`await using` declaration or a `for (await using …)` head also makes a detected entry a Module, as a top-level `for await`
+does.

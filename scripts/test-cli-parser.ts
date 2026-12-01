@@ -898,6 +898,46 @@ console.log("Unsupported/default-disabled syntax errors by default...");
     throw new Error(`Expected SyntaxError without ASI, got: ${compatVarNoAsiRes.json.error?.type}`);
 }
 
+// -- await using outside [+Await] code (ADR 0230) ------------------------------
+
+// ES2027 §14.3.1 / §14.7.5: an await using declaration and a
+// for (await using ...) head are [+Await] grammar only. Script code refuses
+// them outside async functions, in a block too, and a class static block
+// refuses them in every goal (§15.7.1); a synchronous function has no await.
+// Each is the parser's SyntaxError at the `await`, with its caret and
+// suggestion, not the compiler's internal error.
+console.log("await using outside [+Await] code...");
+{
+  const SCRIPT_HINT = "Wrap it in an async function, or run the file as a module";
+  const SYNC_HINT = "Wrap in an async function or use 'using' for synchronous disposal";
+  for (const [desc, source, args, message, line, column, hint] of [
+    ["a top-level await using in a Script", "await using r = null;\n", ["--source-type=script"],
+      "'await using' is only valid in async functions and modules", 1, 1, SCRIPT_HINT],
+    ["an await using in a Script's block", "{ await using r = null; }\n", ["--source-type=script"],
+      "'await using' is only valid in async functions and modules", 1, 3, SCRIPT_HINT],
+    ["a for (await using ...) head in a Script's block", "{ for (await using r of []) {} }\n", ["--source-type=script"],
+      "'for (await using ...)' is only valid in async functions and modules", 1, 8, SCRIPT_HINT],
+    ["an await using in a class static block", "class C { static { await using r = null; } }\n", [],
+      "await is not allowed in a class static block", 1, 20, ""],
+    ["an await using in a synchronous function", "const f = () => {\n  await using r = null;\n};\n",
+      ["--source-type=module"],
+      "'await using' is only valid in async functions and at the top level of modules", 2, 3, SYNC_HINT],
+  ] as const) {
+    const { exitCode, json } = runLoaderJson(source, [...args]);
+    if (exitCode !== 1 || json.error?.type !== "SyntaxError" || json.error?.message !== message ||
+        json.error?.line !== line || json.error?.column !== column)
+      throw new Error(`${desc} should be "${message}" at ${line}:${column}, got ${JSON.stringify(json.error)}`);
+    const text = Bun.spawnSync([RUNNER, ...args, "-"], {
+      stdin: new TextEncoder().encode(source),
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const out = normalizeLineEndings(text.stdout.toString() + text.stderr.toString());
+    if (text.exitCode === 0 || !out.includes("^") || (hint !== "" && !out.includes(`Suggestion: ${hint}`)))
+      throw new Error(`${desc} should show a caret${hint ? ` and the suggestion "${hint}"` : ""}, got: ${out}`);
+  }
+}
+
 // -- An import or export declaration inside a statement ----------------------
 
 // ES2026 §16.2: an import or export declaration is a ModuleItem, so one in a

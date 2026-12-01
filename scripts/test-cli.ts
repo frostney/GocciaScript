@@ -1547,6 +1547,19 @@ console.log("Entry source-type detection (Runner, TestRunner, BenchmarkRunner, B
       "bench-cycle.js":
         'import { bench } from "goccia:microbench";\nimport { y } from "./bench-peer.js";\nexport const h = () => "h";\nconst read = y;\nbench("reads the peer", () => read + h());\n',
       "bench-peer.js": 'import { h } from "./bench-cycle.js";\nexport const y = "y";\n',
+      // A top-level await using is [+Await] grammar only (ES2027 §14.3.1,
+      // §14.7.5), so it selects Module too (ADR 0230); using does not.
+      "await-using.js":
+        'await using r = { [Symbol.asyncDispose]() { console.log("disposed"); } };\nconsole.log(this === undefined, typeof import.meta);\n',
+      "for-await-using.js": "for (await using r of [null]) {}\nconsole.log(this === undefined);\n",
+      "block-await-using.js": "{ await using r = null; }\nconsole.log(this === undefined);\n",
+      "using.js": "using r = null;\n",
+      "block-await-using.cjs": "{ await using r = null; }\n",
+      "bare-await-using.js": "{ await using r = null; }\nthis === undefined;\n",
+      "await-using.test.js":
+        'await using r = null;\nconst topLevelThis = this;\ntest("is a Module", () => { expect(topLevelThis).toBeUndefined(); });\n',
+      "bench-await-using.js":
+        'await using r = null;\nconst topLevelThis = this;\nimport("goccia:microbench").then(({ bench }) => bench(`await using entry module ${topLevelThis === undefined}`, () => 1));\n',
     };
     for (const [name, source] of Object.entries(files)) writeFileSync(join(tmp, name), source);
 
@@ -1587,6 +1600,50 @@ console.log("Entry source-type detection (Runner, TestRunner, BenchmarkRunner, B
     expectFailure("a detected Module is strict under --compat-non-strict-mode",
       run(RUNNER, ["with-module.js", "--compat-non-strict-mode"]),
       "'with' statements are not allowed in strict mode");
+
+    expectLine("a top-level await using selects a Module",
+      run(RUNNER, ["await-using.js"]), "true object");
+    expectLine("a top-level for (await using ...) selects a Module",
+      run(RUNNER, ["for-await-using.js"]), "true");
+    expectLine("an await using in a top-level block selects a Module",
+      run(RUNNER, ["block-await-using.js"]), "true");
+    expectLine("a top-level await using is a Module under --compat-non-strict-mode",
+      run(RUNNER, ["await-using.js", "--compat-non-strict-mode"]), "true object");
+    expectFailure("explicit --source-type=script refuses a top-level await using",
+      run(RUNNER, ["await-using.js", "--source-type=script"]),
+      "'await using' is only valid in async functions and modules");
+    expectFailure("explicit --source-type=script refuses an await using in a block",
+      run(RUNNER, ["block-await-using.js", "--source-type=script"]),
+      "'await using' is only valid in async functions and modules");
+    expectFailure("a top-level using stays a Script error",
+      run(RUNNER, ["using.js"]), "Using declarations are not allowed at the top level of a script");
+    expectFailure("a .cjs entry refuses an await using in a block",
+      run(RUNNER, ["block-await-using.cjs"]), "'await using' is only valid in async functions and modules");
+    const awaitUsingBare = run(BARE, ["--print", join(tmp, "bare-await-using.js")]);
+    if (awaitUsingBare.exitCode !== 0 || !containsLine(awaitUsingBare.stdout, "true"))
+      throw new Error(`LoaderBare: an entry with an await using in a top-level block should be a Module: ${awaitUsingBare.output}`);
+    const awaitUsingRepl = Bun.spawnSync([resolve(REPL)], {
+      cwd: tmp,
+      stdin: new TextEncoder().encode("{ await using r = null; }\n"),
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    if (!normalizeLineEndings(awaitUsingRepl.stdout.toString() + awaitUsingRepl.stderr.toString())
+      .includes("'await using' is only valid in async functions and modules"))
+      throw new Error(`REPL: a Script line should refuse an await using in a block: ${awaitUsingRepl.stdout}${awaitUsingRepl.stderr}`);
+    const awaitUsingTest = run(TESTRUNNER, ["await-using.test.js", "--no-progress"]);
+    if (awaitUsingTest.exitCode !== 0 || !awaitUsingTest.output.includes("Passed: 1"))
+      throw new Error(`TestRunner: a test file with a top-level await using should be a Module: ${awaitUsingTest.output}`);
+    const awaitUsingBench = run(BENCHRUNNER, ["bench-await-using.js", "--no-progress"]);
+    if (awaitUsingBench.exitCode !== 0 || !awaitUsingBench.output.includes("await using entry module true"))
+      throw new Error(`BenchmarkRunner: an entry with a top-level await using should be a Module: ${awaitUsingBench.output}`);
+    expectLine("sandbox: a top-level await using selects a Module",
+      run(RUNNER, ["--copy", `${tmp}=/`, "--entry=/await-using.js"]), "true object");
+    const bundledAwaitUsing = run(BUNDLER, ["await-using.js", "--output=await-using.gbc"]);
+    if (bundledAwaitUsing.exitCode !== 0 || !existsSync(join(tmp, "await-using.gbc")))
+      throw new Error(`Bundler should bundle a detected Module with a top-level await using: ${bundledAwaitUsing.output}`);
+    expectLine("Bundler: the bundled await using entry runs as a Module",
+      run(RUNNER, ["await-using.gbc", "--source-type=module"]), "true object");
 
     const testRun = run(TESTRUNNER, ["cycle.test.js", "--no-progress"]);
     if (testRun.exitCode !== 0 || !testRun.output.includes("Passed: 1"))
