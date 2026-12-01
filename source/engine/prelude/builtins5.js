@@ -39,6 +39,12 @@
   // IsCallable: typeof says "function", or "undefined" for a callable [[IsHTMLDDA]] object (B.3.6)
   function isCallable(f) { var t = typeof f; return t === "function" || (t === "undefined" && f !== undefined); }
   // 7.4.11 IteratorClose with a throw completion: the return method's lookup and call errors are dropped
+  // IteratorStep's Call of a user iterator's next: the engine's own text for one that is not callable, never
+  // Reflect.apply's (which would name this helper's machinery, not the script's iterator)
+  function callNext(next, it) {
+    if (!isCallable(next)) throw new TypeErr("iterator.next is not a function");
+    return apply(next, it, []);
+  }
   function closeQuiet(it) { try { var r = it.return; if (r !== undefined && r !== null) apply(r, it, []); } catch (e) {} }
   function isConstructor(f) {
     if (!isCallable(f)) return false;
@@ -80,7 +86,7 @@
         var next = it.next, sync = usingAsync === undefined;
         A = isConstructor(C) ? construct(C, []) : [];
         for (;;) {
-          var r = apply(next, it, []);
+          var r = callNext(next, it);
           if (!sync) r = await r;
           if (!isObject(r)) throw new TypeErr("the iterator result is not an object");
           if (r.done) { A.length = k; return A; }
@@ -128,7 +134,7 @@
     if (!isObject(it)) throw new TypeErr("the iterator is not an object");
     var next = it.next;
     for (var k = 0; ; k++) {
-      var r = apply(next, it, []);
+      var r = callNext(next, it);
       if (!isObject(r)) throw new TypeErr("the iterator result is not an object");
       if (r.done) break;
       var value = r.value, key;
@@ -203,7 +209,7 @@
     if (!isObject(it)) throw new TypeErr("the iterator is not an object");
     var next = it.next;
     for (;;) {
-      var r = apply(next, it, []);
+      var r = callNext(next, it);
       if (!isObject(r)) throw new TypeErr("the iterator result is not an object");
       if (r.done) return target;
       var v = r.value;
@@ -296,7 +302,7 @@
     return { it: it, next: it.next };
   }
   function stepValue(k) {
-    var r = apply(k.next, k.it, []);
+    var r = callNext(k.next, k.it);
     if (!isObject(r)) throw new TypeErr("the iterator result is not an object");
     if (r.done) return DONE;
     return r.value;
@@ -988,7 +994,7 @@
       if (!isObject(it)) throw new TypeErr("Object.fromEntries: the iterator is not an object");
       var next = it.next;
       for (;;) {
-        var r = apply(next, it, []);
+        var r = callNext(next, it);
         if (!isObject(r)) throw new TypeErr("Object.fromEntries: the iterator result is not an object");
         if (r.done) return o;
         var e = r.value;
