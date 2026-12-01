@@ -1,6 +1,6 @@
 /*---
 description: Every built-in that steps a user iterator reports a next that is not callable with the same TypeError
-features: [Iterator, Iterator.from, Iterator.concat, Map.groupBy, Object.groupBy, Object.fromEntries, WeakMap, Set.prototype.union, Promise.all, Array.fromAsync, Headers, Intl.ListFormat]
+features: [Iterator, Iterator.from, Iterator.concat, Map.groupBy, Object.groupBy, Object.fromEntries, WeakMap, Set.prototype.union, Promise.all, Array.fromAsync, AggregateError, async-iteration, Headers, Intl.ListFormat]
 ---*/
 
 // ES2026 §7.4.8 IteratorStep calls the iterator record's [[NextMethod]]; Call throws a TypeError when it is not
@@ -38,6 +38,7 @@ describe("a next that is not callable", () => {
     ["Iterator.from's wrapper", (next) => Iterator.from({ next }).next()],
     ["an iterator helper", (next) => Iterator.prototype.map.call({ next }, (x) => x).next()],
     ["Iterator.concat", (next) => Iterator.concat(iterable(next)).next()],
+    ["the AggregateError constructor", (next) => new AggregateError(iterable(next))],
   ])("%s", (_name, f) => {
     for (const next of nexts) expect(messageOf(() => f(next))).toBe(NOT_CALLABLE);
   });
@@ -55,6 +56,18 @@ describe("a next that is not callable", () => {
       await Promise[name](iterable(next)).catch((e) => {
         message = `${e.constructor.name}: ${e.message}`;
       });
+      expect(message).toBe(NOT_CALLABLE);
+    }
+  });
+
+  test("for await over a sync iterable rejects with it (the async-from-sync wrapper)", async () => {
+    for (const next of nexts) {
+      let message = "completed";
+      try {
+        for await (const _ of iterable(next));
+      } catch (e) {
+        message = `${e.constructor.name}: ${e.message}`;
+      }
       expect(message).toBe(NOT_CALLABLE);
     }
   });

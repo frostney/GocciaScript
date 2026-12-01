@@ -7,7 +7,7 @@ features: [pattern-matching]
 // step of a user iterator gives.
 
 describe("a list pattern over an iterator whose next is not callable", () => {
-  test.each([[5], ["next"], [{}]])("next %p", (next) => {
+  test.each([[5], ["next"], [{}]])("next %s", (next) => {
     const value = { [Symbol.iterator]: () => ({ next }) };
     expect(() => value is [1]).toThrow(new TypeError("iterator.next is not a function"));
   });

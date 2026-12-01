@@ -240,14 +240,14 @@
   const BAD_VALUE = /[\x00\r\n]/;
   // Web IDL, create a sequence from an iterable: each value the iterator gives converted (convert) before the next
   // is asked for, through the iterator method it was looked up with
+  // IsCallable: typeof says "function", or "undefined" for a callable [[IsHTMLDDA]] object (B.3.6)
+  const isCallable = (f) => typeof f === "function" || (typeof f === "undefined" && f !== undefined);
   const sequenceOf = (iterable, method, convert, what) => {
     const it = apply(method, iterable, []);
     if (!isObject(it)) throw new TypeError(`Failed to ${what}: the iterator is not an object`);
     const next = it.next, items = [];
     for (;;) {
-      // IsCallable: "function", or "undefined" for a callable [[IsHTMLDDA]] object (B.3.6)
-      if (typeof next !== "function" && (typeof next !== "undefined" || next === undefined))
-        throw new TypeError(`Failed to ${what}: iterator.next is not a function`);
+      if (!isCallable(next)) throw new TypeError(`Failed to ${what}: iterator.next is not a function`);
       const r = apply(next, it, []);
       if (!isObject(r)) throw new TypeError(`Failed to ${what}: the iterator result is not an object`);
       if (r.done) return items;
