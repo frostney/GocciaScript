@@ -22,9 +22,10 @@
 #
 # When the download fails on every mirror, as in an Ubuntu-side outage, the
 # refresh and install run again after a wait that grows (30, 60, then 120 s),
-# until an attempt would start more than 8 minutes after the first. Only a
-# failure in which every apt error is a failed download is retried; any other
-# error, such as an unknown package or a bad signature, fails at once.
+# until an attempt would start more than 8 minutes after the first; an attempt
+# that has started runs to its end. Only a failure in which every apt error is
+# a failed download is retried; any other error, such as an unknown package or
+# a bad signature, fails at once.
 set -euo pipefail
 
 package="libjavascriptcoregtk-bin"
@@ -86,6 +87,8 @@ apt_options=(
   # A failed index download is an error, not a warning, so that it is retried
   # rather than leaving install to report "Unable to locate package"
   -o "APT::Update::Error-Mode=any"
+  # Error lines start "E: ", which a newer output version writes as "Error: "
+  -o "APT::Output-Version=0"
 )
 # The runner image's Acquire::Retries (1) stays: apt spends each retry on the
 # same mirror before it tries the next, so more would slow the failover
