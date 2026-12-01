@@ -11858,8 +11858,8 @@ LReload:
         begin
           { 15.5.5 yield* for async generators, as phases (R[B + 4]): 0 call the inner method for the received
             mode, then await its result (phase 1, or 3 for return); 1/3 the awaited inner result: done ends the
-            yield* (3: with a return, after awaiting the value: phase 5) or its value is yielded (phase 0);
-            2 throw without a throw method: the closing return() result awaited, then a TypeError; 4 return
+            yield* (3: with a return completion of its value, which step 7.c does not await) or its value is
+            yielded (phase 0); 2 throw without a throw method: the closing return() result awaited, then a TypeError; 4 return
             without a return method: the received value awaited, then the return }
           Fr^.PC := PC;
           if (Fr^.Kind <> 3) or (FrameTop - 1 <> StopFrame) then
@@ -11935,12 +11935,9 @@ LReload:
                   if not GetV(R[B + 2], AtomValue, V) then begin R[B + 4] := MkInt(0); goto LThrow; end;
                   if J = 3 then
                   begin
-                    R[B + 4] := MkInt(5);
-                    SuspendKeep(Fr, Tpl, R, B + 2, PC - 1, Integer(Code[PC - 1] shr 40), V);
-                    SuspendedByAwait := True;
-                    GenYieldRaw := False;
-                    Res := V;
-                    begin Result := True; goto LDone; end;
+                    R[B + 4] := MkInt(0);
+                    Pending := NewRetComp(V);
+                    goto LThrow;
                   end;
                   R[B + 4] := MkInt(0);
                   R[A] := V;
@@ -11963,7 +11960,7 @@ LReload:
               end;
           else
             begin
-              { 4 and 5: the awaited value is returned }
+              { 4: the awaited received value is returned }
               R[B + 4] := MkInt(0);
               Pending := NewRetComp(R[B + 2]);
               goto LThrow;
