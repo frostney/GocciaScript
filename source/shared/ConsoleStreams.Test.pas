@@ -124,10 +124,9 @@ var
   FirstPath, SecondPath: string;
   First, Second, Duplicate: THandle;
 begin
-  { each name is free when it is asked for, so the first file exists before the second name is }
-  FirstPath := GetTempFileName;
+  FirstPath := UniqueTempFileName('goccia-console-streams-');
   First := FileCreate(FirstPath);
-  SecondPath := GetTempFileName;
+  SecondPath := UniqueTempFileName('goccia-console-streams-');
   Second := FileCreate(SecondPath);
   Duplicate := DuplicateFileHandle(First);
   try

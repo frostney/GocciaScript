@@ -56,7 +56,6 @@ end;
 procedure TModuleConfigurationTests.BeforeAll;
 begin
   inherited BeforeAll;
-  Randomize;
   FTempDirectories := TStringList.Create;
 end;
 
@@ -72,9 +71,7 @@ end;
 
 function TModuleConfigurationTests.CreateTempDirectory: string;
 begin
-  Result := IncludeTrailingPathDelimiter(GetTempDir(False)) + 'goccia-import-map-' +
-    IntToStr(Random(MaxInt));
-  ForceDirectories(Result);
+  Result := CreateUniqueTempDir('goccia-import-map-');
   FTempDirectories.Add(Result);
 end;
 
