@@ -144,6 +144,7 @@ type
     function ReadJSXTagName: string;
     function SkipTriviaAt(const AIndex: Integer): Integer;
     function SkipQuotedAt(const AIndex, ADepth: Integer): Integer;
+    function ContainerEndAt(const AIndex: Integer): Integer;
     function JSXTypeArgumentsStart(const AIndex: Integer): Integer;
     function JSXTypeArgumentsEnd(const AStart: Integer;
       out AStoppedAt: Integer): Integer;
@@ -1098,6 +1099,115 @@ begin
   Result := 0;
 end;
 
+(* The index of the `}` that closes the expression container whose contents
+  start at AIndex, past the strings, templates, comments and regular
+  expression literals inside it, so a brace in one of them neither closes
+  nor opens anything; Length(FSource) + 1 when it does not close. A `/`
+  starts a regular expression where an operand may start: at the start,
+  after a punctuator other than a closing bracket, or after a keyword that
+  takes an operand. A regular expression runs to its unescaped `/` outside
+  a class, and one that meets a line break first was a division. *)
+function TGocciaJSXTransformer.ContainerEndAt(const AIndex: Integer): Integer;
+
+  function IdentifierEndAt(const AStart: Integer): Integer;
+  begin
+    Result := AStart;
+    while (Result <= Length(FSource)) and IsIdentifierPart(FSource[Result]) do
+      Inc(Result);
+  end;
+
+var
+  Depth, Next, WordStart: Integer;
+  C, LastSignificant: Char;
+  InClass, IsRegex: Boolean;
+  LastWord: string;
+begin
+  Result := AIndex;
+  Depth := 1;
+  LastSignificant := '{';
+  LastWord := '';
+  while Result <= Length(FSource) do
+  begin
+    C := FSource[Result];
+    if CharInSet(C, ['''', '"', '`']) then
+    begin
+      Next := SkipQuotedAt(Result, 0);
+      if Next = 0 then
+        Exit(Length(FSource) + 1);
+      Result := Next;
+      LastSignificant := C;
+      LastWord := '';
+      Continue;
+    end;
+    if (C = '/') and (Result < Length(FSource)) and
+       CharInSet(FSource[Result + 1], ['/', '*']) then
+    begin
+      Result := SkipTriviaAt(Result);
+      Continue;
+    end;
+    if CharInSet(C, [' ', #9, #10, #13]) then
+    begin
+      Inc(Result);
+      Continue;
+    end;
+    if IsIdentifierPart(C) then
+    begin
+      WordStart := Result;
+      Result := IdentifierEndAt(Result);
+      LastWord := Copy(FSource, WordStart, Result - WordStart);
+      LastSignificant := 'a';
+      Continue;
+    end;
+    if C = '/' then
+    begin
+      if LastSignificant = 'a' then
+        IsRegex := (LastWord = KEYWORD_RETURN) or (LastWord = KEYWORD_TYPEOF) or
+          (LastWord = KEYWORD_INSTANCEOF) or (LastWord = KEYWORD_IN) or
+          (LastWord = KEYWORD_OF) or (LastWord = KEYWORD_NEW) or
+          (LastWord = KEYWORD_DELETE) or (LastWord = KEYWORD_VOID) or
+          (LastWord = KEYWORD_THROW) or (LastWord = KEYWORD_CASE) or
+          (LastWord = KEYWORD_YIELD) or (LastWord = KEYWORD_AWAIT)
+      else
+        IsRegex := not CharInSet(LastSignificant, [')', ']', '}', '''', '"', '`']);
+      if IsRegex then
+      begin
+        Next := Result + 1;
+        InClass := False;
+        while (Next <= Length(FSource)) and (FSource[Next] <> #10) do
+        begin
+          if FSource[Next] = '\' then
+            Inc(Next)
+          else if FSource[Next] = '[' then
+            InClass := True
+          else if FSource[Next] = ']' then
+            InClass := False
+          else if (FSource[Next] = '/') and not InClass then
+            Break;
+          Inc(Next);
+        end;
+        if (Next <= Length(FSource)) and (FSource[Next] = '/') then
+        begin
+          Result := IdentifierEndAt(Next + 1);
+          LastSignificant := ')';
+          LastWord := '';
+          Continue;
+        end;
+      end;
+    end;
+    if C = '{' then
+      Inc(Depth)
+    else if C = '}' then
+    begin
+      Dec(Depth);
+      if Depth = 0 then
+        Exit;
+    end;
+    LastSignificant := C;
+    LastWord := '';
+    Inc(Result);
+  end;
+end;
+
 // Where the type arguments after a tag name at AIndex open, as in
 // `<Foo<string> />`, past whitespace and comments: the index of their `<`,
 // or 0 when there are none.
@@ -1470,8 +1580,7 @@ var
   CurrentObjRuns: TGocciaOriginRuns;
   AttrCount: Integer;
   AttrName: string;
-  Depth: Integer;
-  ValueStart: Integer;
+  ValueStart, ValueEnd: Integer;
   ValueLine, ValueColumn: Integer;
   I: Integer;
   GuardPosition: Integer;
@@ -1576,17 +1685,10 @@ begin
       AdvanceInput;
       AdvanceInput;
 
-      Depth := 1;
       ValueStart := FPos;
-      while not IsAtEnd and (Depth > 0) do
-      begin
-        if CurrentChar = '{' then
-          Inc(Depth)
-        else if CurrentChar = '}' then
-          Dec(Depth);
-        if Depth > 0 then
-          AdvanceInput;
-      end;
+      ValueEnd := ContainerEndAt(FPos);
+      while not IsAtEnd and (FPos < ValueEnd) do
+        AdvanceInput;
       Inc(SegmentCount);
       SetLength(Segments, SegmentCount);
       Segments[SegmentCount - 1].Kind := askSpread;
@@ -1693,19 +1795,12 @@ begin
       begin
         NoteToken(jtkPunctuator, FPos, FPos + 1);
         AdvanceInput;
-        Depth := 1;
         ValueStart := FPos;
         ValueLine := FLine;
         ValueColumn := FColumn;
-        while not IsAtEnd and (Depth > 0) do
-        begin
-          if CurrentChar = '{' then
-            Inc(Depth)
-          else if CurrentChar = '}' then
-            Dec(Depth);
-          if Depth > 0 then
-            AdvanceInput;
-        end;
+        ValueEnd := ContainerEndAt(FPos);
+        while not IsAtEnd and (FPos < ValueEnd) do
+          AdvanceInput;
         RawSlice := Copy(FSource, ValueStart, FPos - ValueStart);
         RawExpr := Trim(RawSlice);
         try
