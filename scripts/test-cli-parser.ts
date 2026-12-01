@@ -1315,6 +1315,7 @@ console.log("JSX preprocessor termination...");
     ["line break inside a spread's {", "const createElement = (t, p) => p;\nconst el = <div {\n...{ q: 1 }} />;\nnotDefined;\n"],
     ["comment and line break before />", "const createElement = (t, p) => p;\nconst el = <div /* c */\n/>;\nnotDefined;\n"],
     ["line break before a tag's only spread", "const createElement = (t, p) => p;\nconst el = <div\n{...{ q: 1 }} />;\nnotDefined;\n"],
+    ["line break after a tag's last spread", "const createElement = (t, p) => p;\nconst el = <div {...{ q: 1 }}\n/>;\nnotDefined;\n"],
     ["line break after a shorthand's name", "const createElement = (t, p) => p;\nconst q = 1, el = <div {q\n} />;\nnotDefined;\n"],
   ] as const) {
     const res = runLoaderJson(source, [], { timeout: JSX_SCAN_TIMEOUT_MS });
