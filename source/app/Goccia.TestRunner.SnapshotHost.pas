@@ -36,13 +36,18 @@ type
     property SnapshotPath: string read FSnapshotPath;
   end;
 
+type
+  { a source file's path as its own lines show it (--hide-paths, resolved per file) }
+  TGocciaShownSourcePath = function(const APath: string): string of object;
+
 { Inline edits are process-wide because several test engines can execute the
   same imported source or different virtual sections of one multifile source.
   Engines only enqueue edits; the runner applies the combined descending edit
   set after every engine has finished reading the original source. }
 procedure ResetPendingInlineSnapshots;
 procedure DiscardPendingInlineSnapshots;
-procedure FlushPendingInlineSnapshots;
+{ an error names the source as AShownPath shows it, or as this thread's diagnostics show it without one }
+procedure FlushPendingInlineSnapshots(const AShownPath: TGocciaShownSourcePath = nil);
 
 implementation
 
@@ -1027,10 +1032,19 @@ begin
   end;
 end;
 
-procedure FlushPendingInlineSnapshots;
+procedure FlushPendingInlineSnapshots(const AShownPath: TGocciaShownSourcePath);
 var
   Edit: TGocciaInlineSnapshotEdit;
   CurrentPath, Source: string;
+
+  function Shown(const APath: string): string;
+  begin
+    if Assigned(AShownPath) then
+      Result := AShownPath(APath)
+    else
+      Result := ShownHostPath(APath);
+  end;
+
 begin
   CriticalSectionEnter(InlineSnapshotWriteLock);
   try
@@ -1052,7 +1066,7 @@ begin
           CurrentPath := Edit.SourcePath;
           if not FileExists(CurrentPath) then
             raise Exception.Create('Inline snapshot source does not exist: ' +
-              ShownHostPath(CurrentPath));
+              Shown(CurrentPath));
           Source := ReadUTF8FileText(CurrentPath);
         end;
         Source := ApplyInlineEdit(Source, Edit);
@@ -1060,13 +1074,13 @@ begin
       if CurrentPath <> '' then
         WriteUTF8TextFile(CurrentPath, string(Source));
     except
-      { a read or write error names the file as diagnostics show it
+      { a read or write error names the file as its own lines show it
         (--hide-paths) }
       on E: Exception do
       begin
         if CurrentPath <> '' then
           E.Message := MessageNamingFileAs(E.Message, CurrentPath,
-            ShownHostPath(CurrentPath));
+            Shown(CurrentPath));
         raise;
       end;
     end;

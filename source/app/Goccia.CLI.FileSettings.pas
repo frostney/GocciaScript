@@ -237,8 +237,10 @@ begin
     Result.FetchMaxResponseBytes := Integer(Value);
 
   Result.InspectDepth := InspectDepthOf(AEngineOptions);
-  { the run's, never a nested config's (ADR 0228) }
-  Result.DiagnosticPathRoot := AEngineOptions.DiagnosticPathRoot;
+  { on by the command line, the file's own config, then the root config, as
+    every option resolves (ADR 0229); the root is the run's either way }
+  if ResolveFlagOption(AEngineOptions.HidePaths, AFileConfig) then
+    Result.DiagnosticPathRoot := AEngineOptions.DiagnosticPathRoot;
 end;
 
 end.

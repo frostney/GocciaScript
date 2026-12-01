@@ -14651,69 +14651,121 @@ await section("Runner: --hide-paths also hides paths in messages, suggestions an
   }
 });
 
-await section("Runner: only the command line and the root config set --hide-paths, not a nested config...", async () => {
+await section("Runner: --hide-paths resolves per file: the command line, then the file's nearest config, then the root config...", async () => {
+  // ADR 0229: "hide-paths" resolves as every option does. The root files are shown relative to stays the root config's
+  // directory (else the working directory); lines that belong to no single file follow the command line and the root
+  // config.
   const tmp = makeTmp();
   try {
-    const realTmp = realpathSync(tmp);
+    // the temporary directory as the OS spells it and as its real path (/private/var/... on macOS, the long name for
+    // an 8.3 short name on Windows)
+    const spellings = [...new Set([tmp, realpathSync(tmp), realpathSync.native(tmp)])];
     const proj = join(tmp, "proj");
     mkdirSync(join(proj, "sub"), { recursive: true });
+    writeFileSync(join(proj, "throws.mjs"), "throw new Error(\"top\");\n");
     writeFileSync(join(proj, "sub", "throws.mjs"), "throw new Error(\"nested\");\n");
+    writeFileSync(join(proj, "a.test.js"), "test(\"a\", () => { throw new Error(\"a\"); });\n");
+    writeFileSync(join(proj, "b.test.js"), "test(\"b\", () => { throw new Error(\"b\"); });\n");
     writeFileSync(join(proj, "sub", "n.test.js"), "test(\"n\", () => { throw new Error(\"nested\"); });\n");
     const spawn = (binary: string, args: string[]) => spawnOutput(binary, args, proj).out;
     const expectIn = expectIncludes;
-    const hasPath = (text: string) => text.includes(tmp) || text.includes(realTmp);
+    const hasPath = (text: string) => spellings.some((dir) => text.includes(dir));
+    const expectNoPath = (text: string, label: string) => {
+      if (hasPath(text)) throw new Error(`${label}: no absolute path expected:\n${text}`);
+    };
+    const expectPath = (text: string, label: string) => {
+      if (!hasPath(text)) throw new Error(`${label}: an absolute path expected:\n${text}`);
+    };
 
-    // The root config turns it on; the nested config's false does not turn it off, and says so.
+    // GocciaTestRunner given several files and no --config applies no root config: each file's nearest config,
+    // which sets "hide-paths": true, hides its paths, with no warning.
     writeFileSync(join(proj, "goccia.json"), "{ \"hide-paths\": true }\n");
+    const several = spawn(TESTRUNNER, ["-P", join(proj, "a.test.js"), join(proj, "b.test.js")]);
+    expectIn(several, "[1/2] a.test.js", "several test files without --config: a's progress line");
+    expectIn(several, "[2/2] b.test.js", "several test files without --config: b's progress line");
+    expectIn(several, "(a.test.js:1:", "several test files without --config: a's stack frame");
+    expectIn(several, "(b.test.js:1:", "several test files without --config: b's stack frame");
+    expectNoPath(several, "several test files without --config");
+    expectExcludes(several, "Warning", "several test files without --config");
+    const severalJson = spawn(TESTRUNNER, ["-P", join(proj, "a.test.js"), join(proj, "b.test.js"), "--output=json"]);
+    expectIn(severalJson, "\"a.test.js\"", "several test files without --config: a's JSON file name");
+    expectNoPath(severalJson, "several test files without --config, JSON");
+
+    // A nested config's false turns it off for its own files and leaves the root config's true for the others,
+    // with no warning.
     writeFileSync(join(proj, "sub", "goccia.json"), "{ \"hide-paths\": false }\n");
-    const runOn = spawn(RUNNER, ["--config=goccia.json", join(proj, "sub", "throws.mjs")]);
-    expectIn(runOn, "  --> sub/throws.mjs:1:7", "a nested config's false does not turn it off");
-    expectIn(runOn, "Warning: sub/goccia.json sets \"hide-paths\": false, which only the command line and the root config set; ignoring it",
-      "the ignored nested value's warning");
-    if (hasPath(runOn)) throw new Error(`No absolute path expected:\n${runOn}`);
-    const testOn = spawn(TESTRUNNER, ["-P", "."]);
-    expectIn(testOn, "(sub/n.test.js:1:", "the test runner keeps the root config's setting for a nested config's file");
-    expectIn(testOn, "Warning: sub/goccia.json sets \"hide-paths\": false", "the test runner's warning");
-    if (hasPath(testOn)) throw new Error(`No absolute path expected from the test runner:\n${testOn}`);
-    // The command line turns it on over a nested config's false too.
-    writeFileSync(join(proj, "goccia.json"), "{}\n");
+    const nestedOff = spawn(RUNNER, ["--config=goccia.json", join(proj, "sub", "throws.mjs")]);
+    expectPath(nestedOff, "a nested config's false");
+    expectIn(nestedOff, `${sep}sub${sep}throws.mjs:1:7`, "a nested config's false: the full path");
+    expectExcludes(nestedOff, "hide-paths", "a nested config's false");
+    const rootOn = spawn(RUNNER, ["--config=goccia.json", join(proj, "throws.mjs")]);
+    expectIn(rootOn, "  --> throws.mjs:1:7", "the root config's true for a file it governs");
+    expectNoPath(rootOn, "the root config's true for a file it governs");
+    const testMixed = spawn(TESTRUNNER, ["-P", "a.test.js", join(proj, "sub", "n.test.js"), "--config=goccia.json"]);
+    expectIn(testMixed, "[1/2] a.test.js", "the root config's file in a mixed test run");
+    expectIn(testMixed, "(a.test.js:1:", "the root config's file's frame in a mixed test run");
+    expectIn(testMixed, `[2/2] ${join(proj, "sub", "n.test.js")}`, "the nested config's file in a mixed test run");
+    expectIn(testMixed, `${sep}sub${sep}n.test.js:1:`, "the nested config's file's frame in a mixed test run");
+    expectExcludes(testMixed, "hide-paths", "a mixed test run");
+    // GocciaRunner's JSON report names the nested config's file in full and the root config's file relatively.
+    const jsonOff = spawn(RUNNER, ["--config=goccia.json", join(proj, "sub", "throws.mjs"), "--output=json"]);
+    expectIn(jsonOff, JSON.stringify(join(proj, "sub", "throws.mjs")).slice(1, -1), "a nested config's false in JSON");
+    const jsonOn = spawn(RUNNER, ["--config=goccia.json", join(proj, "throws.mjs"), "--output=json"]);
+    expectIn(jsonOn, "\"fileName\":\"throws.mjs\"", "the root config's true in JSON");
+    expectNoPath(jsonOn, "the root config's true in JSON");
+    // The bundler's lines about one input follow that input's config.
+    const bundleOff = spawn(BUNDLER, ["--config=goccia.json", join(proj, "sub", "throws.mjs")]);
+    expectIn(bundleOff, `Compiling: ${join(proj, "sub", "throws.mjs")}`, "a nested config's false in the bundler");
+    const bundleOn = spawn(BUNDLER, ["--config=goccia.json", join(proj, "throws.mjs")]);
+    expectIn(bundleOn, "Compiling: throws.mjs", "the root config's true in the bundler");
+    expectIn(bundleOn, "Compiled to throws.gbc", "the root config's true for the bundler's output");
+    expectNoPath(bundleOn, "the root config's true in the bundler");
+
+    // The command line turns it on over both a root config's and a nested config's false.
+    writeFileSync(join(proj, "goccia.json"), "{ \"hide-paths\": false }\n");
     const cliOn = spawn(RUNNER, ["--config=goccia.json", join(proj, "sub", "throws.mjs"), "--hide-paths"]);
     expectIn(cliOn, "  --> sub/throws.mjs:1:7", "--hide-paths over a nested config's false");
+    expectNoPath(cliOn, "--hide-paths over a nested config's false");
+    const cliTest = spawn(TESTRUNNER, ["-P", join(proj, "a.test.js"), join(proj, "sub", "n.test.js"), "--hide-paths"]);
+    expectIn(cliTest, "[2/2] sub/n.test.js", "--hide-paths over the test runner's nested config");
+    expectNoPath(cliTest, "--hide-paths over the test runner's configs");
 
-    // A nested config's true does not turn it on.
-    writeFileSync(join(proj, "sub", "goccia.json"), "{ \"hide-paths\": true }\n");
-    const runOff = spawn(RUNNER, ["--config=goccia.json", join(proj, "sub", "throws.mjs")]);
-    if (!hasPath(runOff)) throw new Error(`A nested config's true should not hide paths:\n${runOff}`);
-    expectIn(runOff, "sets \"hide-paths\": true, which only the command line and the root config set; ignoring it",
-      "the ignored nested true's warning");
-    // A nested config that agrees with the run says nothing.
-    writeFileSync(join(proj, "sub", "goccia.json"), "{ \"hide-paths\": false }\n");
-    const agrees = spawn(RUNNER, ["--config=goccia.json", join(proj, "sub", "throws.mjs")]);
-    if (agrees.includes("hide-paths")) throw new Error(`A nested config that agrees should not warn:\n${agrees}`);
+    // A nested config's true turns it on for its own files, relative to the root config's directory (a nested
+    // config does not move the root), while a line that belongs to no single file (a config's warning) follows
+    // the command line and the root config, which leave it off.
+    writeFileSync(join(proj, "sub", "goccia.json"), "{ \"hide-paths\": true, \"sandbox\": {} }\n");
+    const nestedOn = spawn(RUNNER, ["--config=goccia.json", join(proj, "sub", "throws.mjs")]);
+    expectIn(nestedOn, "  --> sub/throws.mjs:1:7", "a nested config's true, relative to the root config's directory");
+    expectIn(nestedOn, `${sep}sub${sep}goccia.json declares a "sandbox" section`,
+      "the nested config's warning follows the root config");
+    const topOff = spawn(RUNNER, ["--config=goccia.json", join(proj, "throws.mjs")]);
+    expectIn(topOff, `${sep}throws.mjs:1:7`, "the root config's false for its own file");
+    expectPath(topOff, "the root config's false for its own file");
+    // A host file the nested config's file loads is named as that file's lines name it.
+    const hostEnvironment = spawn(RUNNER,
+      ["--config=goccia.json", join(proj, "sub", "throws.mjs"), `--host-environment=${join(tmp, "nope.js")}`]);
+    expectIn(hostEnvironment, "Module not found: \"<external>/nope.js\"", "a nested config's true for a host file");
+    // An input that is not there belongs to no file: it follows the root config's false.
+    const missing = spawn(RUNNER, ["--config=goccia.json", join(proj, "sub", "missing.mjs")]);
+    expectIn(missing, `Path not found: ${join(proj, "sub", "missing.mjs")}`, "a missing input follows the root config");
 
-    // GocciaTestRunner given several files and no --config has no root config: the project's own "hide-paths": true
-    // is reported as ignored, with how to turn it on.
-    writeFileSync(join(proj, "goccia.json"), "{ \"hide-paths\": true }\n");
-    rmSync(join(proj, "sub", "goccia.json"));
-    writeFileSync(join(proj, "a.test.js"), "test(\"a\", () => { expect(1).toBe(1); });\n");
-    writeFileSync(join(proj, "b.test.js"), "test(\"b\", () => { expect(1).toBe(1); });\n");
-    const several = spawn(TESTRUNNER, ["-P", "a.test.js", "b.test.js"]);
-    // the option is off for that run, so the warning names the config by its full path (its real path on macOS)
-    expectIn(several,
-      `${sep}goccia.json sets "hide-paths": true, which only the command line and the root config set; ignoring it (no root config applies to this run: pass --config or --hide-paths)`,
-      "several test files without --config");
-    const severalOn = spawn(TESTRUNNER, ["-P", "--config=goccia.json", join(proj, "a.test.js"), join(proj, "b.test.js")]);
-    expectIn(severalOn, "] a.test.js", "several test files with --config");
-    if (hasPath(severalOn) || severalOn.includes("ignoring it"))
-      throw new Error(`--config should hide the paths of several test files without a warning:\n${severalOn}`);
-
-    // The trust commands run no script, so they never report a config's "hide-paths" as ignored.
-    writeFileSync(join(proj, "goccia.json"), `{ "hide-paths": true, "permissions": { "allow-read": ["./sub"] } }\n`);
-    const store = join(tmp, "trust.json");
-    const trusted = spawn(RUNNER, ["--trust", ".", `--trust-store=${store}`, "--yes"]);
-    const listed = spawn(RUNNER, ["--list-trusted", `--trust-store=${store}`]);
-    for (const [label, out] of [["--trust", trusted], ["--list-trusted", listed]])
-      if (out.includes("ignoring it")) throw new Error(`${label} should not warn about "hide-paths":\n${out}`);
+    // An inline snapshot that cannot be written back fails the file its message names, under --hide-paths too
+    // (#2497): the message names the file hidden, and the failure is still that file's.
+    if (process.platform !== "win32" && process.getuid?.() !== 0) {
+      const inline = join(proj, "inline.test.js");
+      writeFileSync(inline, "test(\"s\", () => { expect(\"hi\").toMatchInlineSnapshot(); });\n");
+      chmodSync(inline, 0o444);
+      try {
+        // --update-snapshots writes it in CI too, where a new snapshot is otherwise not written
+        const writeBack = spawn(TESTRUNNER, ["-P", inline, "--hide-paths", "--update-snapshots", "--output=json"]);
+        expectIn(writeBack, "\"failedTests\": [\"Snapshot finalization failed:",
+          "a write-back failure under --hide-paths is the file's");
+        expectIn(writeBack, "\\\"inline.test.js\\\"", "a write-back failure names the file hidden");
+        expectNoPath(writeBack, "a write-back failure under --hide-paths");
+      } finally {
+        chmodSync(inline, 0o644);
+      }
+    }
   } finally {
     clean(tmp);
   }

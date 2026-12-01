@@ -199,7 +199,8 @@ type
     procedure HandleError(const AException: Exception); override;
     procedure ExecuteWithPaths(const APaths: TStringList); override;
     procedure AfterExecute; override;
-    procedure WriteRunSourceMap(const AFileName: string; const ASource: TStringList);
+    { AHidePaths: --hide-paths as the file's config resolves it }
+    procedure WriteRunSourceMap(const AFileName: string; const ASource: TStringList; const AHidePaths: Boolean);
     { an entry's source lines; none for a bytecode file, whose bytes the run reads (ReadBytecodeFile) }
     function LoadEntrySource(const AFileName: string): TStringList;
     procedure RunFileList(const AFiles: TStringList);
@@ -249,7 +250,7 @@ begin
           else
           begin
             { GocciaRunner's RunScriptsParallel line for a file its worker could not run }
-            WriteLn('Error in ', FApp.EngineOptions.ShownPath(FFileName), ': ', E.Message);
+            WriteLn('Error in ', FApp.ShownPathFor(FFileName), ': ', E.Message);
             ExitCode := 1;
           end;
           Exit;
@@ -934,7 +935,8 @@ end;
 
 { --source-map: the JSX transform's map of the file (GocciaRunner's WriteSourceMapIfEnabled), beside it as
   <file>.map or at the path given; nothing for a file the transform leaves alone }
-procedure TGocciaRunnerApp.WriteRunSourceMap(const AFileName: string; const ASource: TStringList);
+procedure TGocciaRunnerApp.WriteRunSourceMap(const AFileName: string; const ASource: TStringList;
+  const AHidePaths: Boolean);
 var
   Transformed: TGocciaJSXTransformResult;
   MapPath, Text: string;
@@ -950,9 +952,9 @@ begin
     MapPath := FSourceMap.ValueOr('');
     if MapPath = '' then
       MapPath := AFileName + EXT_MAP;
-    if WriteSourceMapIfAvailable(Transformed.SourceMap, MapPath, AFileName, AFileName, EngineOptions.ShownPath(MapPath)) and
-      not IsJsonOutput then
-      WriteLn(Format('  Source map written to %s', [EngineOptions.ShownPath(MapPath)]));
+    if WriteSourceMapIfAvailable(Transformed.SourceMap, MapPath, AFileName, AFileName,
+      EngineOptions.ShownPathWhen(MapPath, AHidePaths)) and not IsJsonOutput then
+      WriteLn(Format('  Source map written to %s', [EngineOptions.ShownPathWhen(MapPath, AHidePaths)]));
   finally
     Transformed.SourceMap.Free;
     Transformed.OriginMap.Free;
@@ -996,9 +998,9 @@ begin
     raise TParseError.Create('--host-environment cannot be combined with --deterministic.');
   if not FileExists(Result) then
   begin
-    { an absolute path as diagnostics show it (--hide-paths); a relative one as written }
+    { an absolute path as the file's diagnostics show it (--hide-paths); a relative one as written }
     if IsAbsoluteHostPath(Written) then
-      Written := EngineOptions.ShownPath(Written);
+      Written := EngineOptions.ShownPathWhen(Written, ResolveFlagOption(EngineOptions.HidePaths, AFileConfig));
     raise EFOpenError.Create('Module not found: "' + Written + '"');
   end;
 end;
@@ -1025,6 +1027,9 @@ var
   Effective: TGocciaCapabilityAuditEvent;
   HostError, SetupAbort: TGocciaRunResult;
   SetupInfo: TCLIJSONErrorInfo;
+  { the file as its own lines name it (--hide-paths, resolved from the config it runs under) }
+  ShownName: string;
+  HidePaths: Boolean;
 begin
   Start := GetNanoseconds;
   { the console capture, which also prints the parse warnings (not in a JSON report, as GocciaRunner) }
@@ -1036,6 +1041,8 @@ begin
       FileConfig := LoadFileConfig(FileConfigPath)
     else
       SetLength(FileConfig, 0);
+    HidePaths := ResolveFlagOption(EngineOptions.HidePaths, FileConfig);
+    ShownName := EngineOptions.ShownPathWhen(AFileName, HidePaths);
     Verdict := FileConfigVerdict(FileConfigPath, AFileName);
     { the file's import resolution, as GocciaRunner's CreateEngine configures it }
     Capabilities := ResolveEngineCapabilities(FileConfigPath, AFileName);
@@ -1216,24 +1223,24 @@ begin
         { an error without a location of its own (a refused import's PermissionDenied) keeps its name }
         else if HostError.ErrorIsError and (HostError.ErrorName <> '') then
           WriteLn(FormatErrorWithSourceContext(ToWellFormedUTF16(HostError.ErrorName), ToWellFormedUTF16(HostError.ErrorText),
-            EngineOptions.ShownPath(AFileName), 0, 0, ASource, IsColorTerminal, ''))
+            ShownName, 0, 0, ASource, IsColorTerminal, ''))
         else
           WriteLn(FormatErrorWithSourceContext('RuntimeError', GlobalsError,
-            EngineOptions.ShownPath(AFileName), 0, 0, ASource, IsColorTerminal, ''));
+            ShownName, 0, 0, ASource, IsColorTerminal, ''));
         ExitCode := 1;
         Exit;
       end;
       if FSourceMap.Present then
-        WriteRunSourceMap(AFileName, ASource);
+        WriteRunSourceMap(AFileName, ASource, HidePaths);
       { a bytecode file (GocciaBundler's output) runs from its bytes }
       if SameText(ExtractFileExt(AFileName), EXT_GBC) then
-        RunResult := Engine.RunArtifact(AFileName, ReadBytecodeFile(AFileName, EngineOptions.ShownPath(AFileName)))
+        RunResult := Engine.RunArtifact(AFileName, ReadBytecodeFile(AFileName, ShownName))
       else
         RunResult := Engine.Run(AFileName, StringListToEngineSourceText(ASource));
       if IsJsonOutput then
       begin
         Report := Default(TGocciaFileReport);
-        Report.FileName := EngineOptions.ShownPath(AFileName);
+        Report.FileName := ShownName;
         Report.Ok := RunResult.Ok;
         Report.OutputText := Capture.OutputText;
         Report.StdoutText := Capture.StdoutText;
@@ -1272,7 +1279,7 @@ begin
       { a parallel worker prints no banner and no value, so it does not convert one either }
       if FQuietWorkers then
         Exit;
-      WriteLn('Running script (bytecode): ', EngineOptions.ShownPath(AFileName));
+      WriteLn('Running script (bytecode): ', ShownName);
       WriteLn('  Lex: (in Compile) | Parse: (in Compile) | Compile: ',
         FormatDuration(RunResult.CompileNanoseconds), ' | Execute: ',
         FormatDuration(RunResult.ExecuteNanoseconds), ' | Total: ',
@@ -1338,7 +1345,7 @@ begin
   if SameText(ExtractFileExt(AFileName), EXT_GBC) then
   begin
     if not FileExists(AFileName) then
-      raise Exception.Create('File not found: ' + EngineOptions.ShownPath(AFileName));
+      raise Exception.Create('File not found: ' + ShownPathFor(AFileName));
     Result := TStringList.Create;
   end
   else
@@ -1426,7 +1433,7 @@ var
   Report: TGocciaFileReport;
 begin
   Report := Default(TGocciaFileReport);
-  Report.FileName := EngineOptions.ShownPath(AFileName);
+  Report.FileName := ShownPathFor(AFileName);
   Report.Ok := False;
   Report.ErrorInfo := DefaultCLIJSONErrorInfo;
   Report.ErrorInfo.ErrorType := AErrorType;

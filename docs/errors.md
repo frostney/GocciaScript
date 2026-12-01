@@ -436,7 +436,7 @@ A trace lists at most 100 frames, the innermost ones. A deeper stack ends with o
 
 ### Hidden paths
 
-`--hide-paths` (or `"hide-paths": true` in the root config) keeps host file paths out of diagnostics, for a deployed or shared run whose error output should not show the host's directories. It is off by default and works for any run. A file inside the root is shown by its path relative to the root, with `/` separators on every platform; any other file is shown as `<external>/<its file name>`:
+`--hide-paths` (or `"hide-paths": true` in a config) keeps host file paths out of diagnostics, for a deployed or shared run whose error output should not show the host's directories. It is off by default and works for any run. A file inside the root is shown by its path relative to the root, with `/` separators on every platform; any other file is shown as `<external>/<its file name>`:
 
 ```text
 Error: s
@@ -445,7 +445,7 @@ Error: s
     at <module> (main.mjs:3:13)
 ```
 
-The root is the directory of the root config, the one `--config` names or the one found from the entry, or the working directory when there is none; a nested config that governs a file does not move it. The setting holds for the whole run: only `--hide-paths` and the root config's `"hide-paths": true` turn it on. A nested config's `"hide-paths"` is ignored, with a warning when its value disagrees with the run's. A test runner given several files and no `--config` has no root config ([Build System](build-system.md#configuration-file-gocciajson)), so a project's `"hide-paths": true` applies to it only through `--config` or `--hide-paths`; the warning says so. A path spelled through a link, such as macOS's `/var` for `/private/var`, counts as inside the root when its real path is inside the root's real path; the root itself, when a line names it as a directory, is shown as `.`.
+The root is the directory of the root config, the one `--config` names or the one found from the entry, or the working directory when there is none; a nested config that governs a file does not move it. Whether a file's paths are hidden resolves as every option does ([Build System](build-system.md#configuration-file-gocciajson)): `--hide-paths` on the command line, then the `"hide-paths"` of the config nearest the file, then the root config's. So a nested config's `"hide-paths": false` turns the option off for the files it governs, and its `true` turns it on for them, still relative to the root. A test runner given several files and no `--config` has no root config, and each file follows its nearest config. A line that belongs to no single file (a config's warning, `Path not found`, a bundler collision between two inputs) follows the command line and the root config; the test runner's `Failed Tests:` summary repeats each file's failure lines as that file shows them. A path spelled through a link, such as macOS's `/var` for `/private/var`, counts as inside the root when its real path is inside the root's real path; the root itself, when a line names it as a directory, is shown as `.`.
 
 It covers every line a run prints that names a host file:
 
@@ -456,7 +456,7 @@ It covers every line a run prints that names a host file:
 
 The code frame is still read from the real file. A name that is not a host file, such as `<stdin>` or a virtual module's address, is shown as it is.
 
-What the program computes for itself is unchanged: `import.meta.url`, `import.meta.resolve()`, and a relative import specifier as the source wrote it, which a `PermissionDenied` message quotes. The report files an operator asks for are unchanged too: the audit log and coverage and profile reports, as is the path stored in a `.gbc` header. So are errors in the configuration itself, which stop the run (an invalid config value, a missing `extends` target or import map, configs whose permissions are not trusted), and commands that are not a script run, such as `--trust` and `--install`. Sandbox mode already shows only virtual paths, so the option changes nothing there ([ADR 0225](adr/0225-hidden-paths-show-files-relative-to-the-config.md), [ADR 0228](adr/0228-hidden-paths-cover-every-line-and-hold-for-the-run.md)).
+What the program computes for itself is unchanged: `import.meta.url`, `import.meta.resolve()`, and a relative import specifier as the source wrote it, which a `PermissionDenied` message quotes. The report files an operator asks for are unchanged too: the audit log and coverage and profile reports, as is the path stored in a `.gbc` header. So are errors in the configuration itself, which stop the run (an invalid config value, a missing `extends` target or import map, configs whose permissions are not trusted), and commands that are not a script run, such as `--trust` and `--install`. Sandbox mode already shows only virtual paths, so the option changes nothing there ([ADR 0225](adr/0225-hidden-paths-show-files-relative-to-the-config.md), [ADR 0228](adr/0228-hidden-paths-cover-every-line-and-hold-for-the-run.md), [ADR 0229](adr/0229-hidden-paths-resolve-per-file.md)).
 
 ## Error.cause
 

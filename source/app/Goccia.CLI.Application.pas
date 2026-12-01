@@ -51,10 +51,6 @@ type
     FSourceRegistry: TGocciaSourceRegistry;
     FRootConfigPath: string;
     FRootConfigExplicit: Boolean;
-    { True once a script run has settled --hide-paths from the command line
-      and the root config (Execute); a nested config's "hide-paths" is warned
-      about only then, never in the trust commands }
-    FHidePathsSettled: Boolean;
     FRootConfigEntries: TConfigEntryArray;
     FWarnLock: TGocciaCriticalSection;
     FWarned: TStringList;
@@ -212,13 +208,24 @@ type
       from worker threads. }
     procedure WarnOnce(const AKey, AMessage: string);
     { Parses the config at APath and rejects removed and command-line-only
-      keys and malformed flag values. A nested config's "hide-paths" that
-      disagrees with the run's is warned about as ignored. }
+      keys and malformed flag values. }
     function LoadFileConfig(const APath: string): TConfigEntryArray;
-    { APath as the run's output shows it: under --hide-paths relative to the
-      root or <external>/<name>, as it is otherwise
+    { APath as a line that belongs to no single file shows it (a config's
+      warning): by the command line's and the root config's --hide-paths
       (TGocciaEngineOptions.ShownPath) }
     function ShownPath(const APath: string): string;
+    { True when AFileName's output hides paths: --hide-paths on the command
+      line, else the "hide-paths" of the config nearest AFileName, else the
+      root config's, as every option resolves (ResolveFileSettings,
+      ADR 0229). A config that cannot be read leaves the run's setting.
+      Thread-safe. }
+    function HidesPathsFor(const AFileName: string): Boolean;
+    { APath as a line about AFileName shows it (its progress line, a load
+      error, a file it writes): hidden under the run's root when
+      HidesPathsFor(AFileName), as it is otherwise }
+    function ShownPathFor(const AFileName, APath: string): string; overload;
+    { AFileName as its own lines show it: ShownPathFor(AFileName, AFileName) }
+    function ShownPathFor(const AFileName: string): string; overload;
     { Loads and validates, on the calling thread, the config and permissions
       block of every distinct config governing AFiles (each file's nearest
       config, else the root config), so a config error stops the run before
@@ -248,7 +255,7 @@ type
       return a fresh clone, unregistered names read from disk. }
     function SourceRegistry: TGocciaSourceRegistry;
     { SourceRegistry.Load(AFileName), whose error (a file that cannot be read,
-      or is not UTF-8) names the file as ShownPath shows it }
+      or is not UTF-8) names the file as ShownPathFor shows it }
     function LoadSourceFile(const AFileName: string): TStringList;
     { When --multifile is set, walks AFiles, reads each input file,
       splits on --- separators, and replaces the original entry with
@@ -843,32 +850,9 @@ end;
 
 function TGocciaCLIApplication.LoadFileConfig(
   const APath: string): TConfigEntryArray;
-var
-  Value, Hint: string;
 begin
   Result := ParseConfigFile(APath);
   ValidateConfigEntries(Result, FAllOptions);
-  { --hide-paths holds for the whole run (ADR 0228): a nested config cannot
-    turn it on or off, so a value that disagrees is reported as ignored once
-    a script run has settled the run's setting }
-  if FHidePathsSettled and Assigned(FEngineOptions) and
-     FindConfigEntry(Result, FEngineOptions.HidePaths.LongName, Value) and
-     ((Value = 'true') <> FEngineOptions.HidePaths.Present) and
-     ((FRootConfigPath = '') or
-      (TrustKeyForPath(APath) <> TrustKeyForPath(FRootConfigPath))) then
-  begin
-    { a run without a root config (several test files and no --config) says
-      how to give it one }
-    if FRootConfigPath = '' then
-      Hint := Format(' (no root config applies to this run: pass --config ' +
-        'or --%s)', [FEngineOptions.HidePaths.LongName])
-    else
-      Hint := '';
-    WarnOnce(TrustKeyForPath(APath) + #0 + FEngineOptions.HidePaths.LongName,
-      Format('Warning: %s sets "%s": %s, which only the command line and the ' +
-      'root config set; ignoring it%s', [ShownPath(APath),
-      FEngineOptions.HidePaths.LongName, Value, Hint]));
-  end;
 end;
 
 function TGocciaCLIApplication.ShownPath(const APath: string): string;
@@ -877,6 +861,44 @@ begin
     Result := FEngineOptions.ShownPath(APath)
   else
     Result := APath;
+end;
+
+function TGocciaCLIApplication.HidesPathsFor(
+  const AFileName: string): Boolean;
+var
+  FileConfig: TConfigEntryArray;
+begin
+  if not Assigned(FEngineOptions) then
+    Exit(False);
+  if FEngineOptions.HidePaths.FromCommandLine then
+    Exit(True);
+  SetLength(FileConfig, 0);
+  try
+    FileConfig := DiscoverFileConfig(AFileName);
+  except
+    on E: Exception do
+    begin
+      if IsEngineFault(E) then
+        raise;
+      { the config's own error is reported where it is read }
+      SetLength(FileConfig, 0);
+    end;
+  end;
+  Result := ResolveFlagOption(FEngineOptions.HidePaths, FileConfig);
+end;
+
+function TGocciaCLIApplication.ShownPathFor(
+  const AFileName, APath: string): string;
+begin
+  if Assigned(FEngineOptions) then
+    Result := FEngineOptions.ShownPathWhen(APath, HidesPathsFor(AFileName))
+  else
+    Result := APath;
+end;
+
+function TGocciaCLIApplication.ShownPathFor(const AFileName: string): string;
+begin
+  Result := ShownPathFor(AFileName, AFileName);
 end;
 
 procedure TGocciaCLIApplication.ValidateFileConfigs(const AFiles: TStrings);
@@ -1623,7 +1645,7 @@ begin
       if IsEngineFault(E) then
         raise;
       { the message names the file, as given or expanded, in quotes }
-      Shown := ShownPath(AFileName);
+      Shown := ShownPathFor(AFileName);
       E.Message := MessageNamingFileAs(MessageNamingFileAs(E.Message,
         ExpandFileName(AFileName), Shown), AFileName, Shown);
       raise;
@@ -1965,21 +1987,23 @@ begin
     end
     else
       FRootConfigPath := '';
-    { --hide-paths holds for the whole run: only the command line and the root
-      config, both applied by now, turn it on (ADR 0228) }
+    { the root --hide-paths shows files relative to: the root config's
+      directory, else the working directory (ADR 0225). Whether a file's paths
+      are hidden resolves per file (ADR 0229); the main thread's messages,
+      which belong to no single file, follow the command line and the root
+      config, both applied by now (an engine sets its file's for its own
+      thread) }
     if Assigned(FEngineOptions) then
     begin
-      if not FEngineOptions.HidePaths.Present then
-        FEngineOptions.DiagnosticPathRoot := ''
-      else if FRootConfigPath <> '' then
+      if FRootConfigPath <> '' then
         FEngineOptions.DiagnosticPathRoot :=
           DiagnosticPathRootOf(ExtractFileDir(ExpandFileName(FRootConfigPath)))
       else
         FEngineOptions.DiagnosticPathRoot := DiagnosticPathRootOf(GetCurrentDir);
-      { the main thread's messages are shown under it before any engine runs
-        (an engine sets the same root for its own thread) }
-      SetStackPathRoot(UTF8Decode(FEngineOptions.DiagnosticPathRoot));
-      FHidePathsSettled := True;
+      if FEngineOptions.HidePaths.Present then
+        SetStackPathRoot(UTF8Decode(FEngineOptions.DiagnosticPathRoot))
+      else
+        SetStackPathRoot('');
     end;
 
     { Every config's permission requests are checked against the trust store

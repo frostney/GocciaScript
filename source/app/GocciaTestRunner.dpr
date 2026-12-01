@@ -139,6 +139,8 @@ type
     procedure PrintResults(const ATiming: TCLIJSONTiming; const AMemory: TCLIJSONMemoryStats);
     procedure WriteResultsJSON(const AFileName: string; ACompact: Boolean; const ATiming: TCLIJSONTiming;
       const AMemory: TCLIJSONMemoryStats);
+    { a test source as its own lines show it (ShownPathFor), for the inline snapshots written back after the run }
+    function ShownSourcePath(const APath: string): string;
   protected
     procedure Configure; override;
     function UsageLine: string; override;
@@ -241,6 +243,11 @@ begin
     'Do not resolve the bare "vitest" specifier to the bundled compatibility shim');
 end;
 
+function TGocciaTestRunnerApp.ShownSourcePath(const APath: string): string;
+begin
+  Result := ShownPathFor(APath);
+end;
+
 { several inputs each take their own config: a discovered root config does not apply to all of them }
 function TGocciaTestRunnerApp.ShouldApplyRootConfig(const APaths: TStringList; const AConfigPath: string;
   const AExplicitConfig: Boolean): Boolean;
@@ -315,20 +322,34 @@ begin
 end;
 
 { GocciaTestRunner.dpr RecordSnapshotFinalizationFailure: the inline write-back's failure fails the file its message
-  names (the longest match, paths compared with forward slashes), and is the envelope's error }
+  names (the longest match, paths compared with forward slashes), and is the envelope's error. The message names the
+  file as its own lines show it (ShownSourcePath: under --hide-paths, hidden), so that name is matched as well as the
+  name as given }
 procedure TGocciaTestRunnerApp.RecordSnapshotFinalizationFailure(const AMessage: string);
 var
-  I, FileIndex: Integer;
-  Message_: string;
+  I, FileIndex, MatchLength, BestLength: Integer;
+  Message_, Given, Shown: string;
 begin
   { the run's totals count it whichever file it names }
   FFinalizationError := AMessage;
   Message_ := StringReplace(AMessage, PathDelim, '/', [rfReplaceAll]);
   FileIndex := -1;
+  BestLength := 0;
   for I := 0 to High(FResults) do
-    if Pos(StringReplace(FResults[I].FileName, PathDelim, '/', [rfReplaceAll]), Message_) > 0 then
-      if (FileIndex < 0) or (Length(FResults[I].FileName) > Length(FResults[FileIndex].FileName)) then
-        FileIndex := I;
+  begin
+    Given := StringReplace(FResults[I].FileName, PathDelim, '/', [rfReplaceAll]);
+    Shown := StringReplace(ShownSourcePath(FResults[I].FileName), PathDelim, '/', [rfReplaceAll]);
+    MatchLength := 0;
+    if (Given <> '') and (Pos(Given, Message_) > 0) then
+      MatchLength := Length(Given);
+    if (Shown <> '') and (Length(Shown) > MatchLength) and (Pos(Shown, Message_) > 0) then
+      MatchLength := Length(Shown);
+    if MatchLength > BestLength then
+    begin
+      FileIndex := I;
+      BestLength := MatchLength;
+    end;
+  end;
   if FileIndex < 0 then
   begin
     FinalizationUnattributed := True;
@@ -658,6 +679,8 @@ var
   HeapStart: THeapStatus;
   HostError: TGocciaRunResult;
   HeapRoots: TArray<TGocciaHeapRoot>;
+  { --hide-paths as the file's config resolves it, once that config is loaded }
+  ConfigLoaded, HidePaths: Boolean;
 
   { the file's engine before its code runs: its settings, globals and testing API. A heap snapshot's restoring
     engine is set up the same way }
@@ -724,7 +747,10 @@ var
   { the file as its reports name it: under --hide-paths, as diagnostics show it (Goccia.DiagnosticPaths) }
   function ShownName: string;
   begin
-    Result := EngineOptions.ShownPath(FileName);
+    if ConfigLoaded then
+      Result := EngineOptions.ShownPathWhen(FileName, HidePaths)
+    else
+      Result := ShownPathFor(FileName);
   end;
 
 begin
@@ -736,12 +762,16 @@ begin
   Capture.FileName := FileName;
   Grant := nil;
   Resolver := nil;
+  ConfigLoaded := False;
+  HidePaths := False;
   try
     FileConfigPath := DiscoverFileConfigPath(FileName);
     if FileConfigPath <> '' then
       FileConfig := LoadFileConfig(FileConfigPath)
     else
       SetLength(FileConfig, 0);
+    HidePaths := ResolveFlagOption(EngineOptions.HidePaths, FileConfig);
+    ConfigLoaded := True;
     Verdict := FileConfigVerdict(FileConfigPath, FileName);
     Capabilities := ResolveEngineCapabilities(FileConfigPath, FileName);
     Grant := TGocciaImportGrant.Create(Capabilities);
@@ -913,7 +943,7 @@ var
   procedure Progress(AIndex: Integer);
   begin
     if not FNoProgress.Present and not IsJsonOutput then
-      WriteLn(Format('[%d/%d] %s', [AIndex + 1, AFiles.Count, EngineOptions.ShownPath(AFiles[AIndex])]));
+      WriteLn(Format('[%d/%d] %s', [AIndex + 1, AFiles.Count, ShownPathFor(AFiles[AIndex])]));
   end;
 
 begin
@@ -1092,7 +1122,7 @@ begin
     StdinSource := nil;
     { the inline snapshots every file queued, written into their sources once none of them runs any more }
     try
-      FlushPendingInlineSnapshots;
+      FlushPendingInlineSnapshots(ShownSourcePath);
     except
       on E: Exception do
       begin
@@ -1160,7 +1190,7 @@ begin
       Inc(Refused, FResults[I].HeapRefused);
       Inc(Failed, FResults[I].HeapFailed);
       for J := 0 to High(FResults[I].HeapFailures) do
-        WriteLn(ErrOutput, 'Heap snapshot failure: ', EngineOptions.ShownPath(FResults[I].FileName), ': ',
+        WriteLn(ErrOutput, 'Heap snapshot failure: ', ShownPathFor(FResults[I].FileName), ': ',
           FResults[I].HeapFailures[J]);
       for J := 0 to High(FResults[I].HeapRefusals) do
       begin
@@ -1335,7 +1365,7 @@ var
         ErrorInfo.Message := FResults[K].ErrorMessage;
         ErrorJSON := BuildCLIErrorObjectJSON(ErrorInfo);
       end;
-      Entry := EngineOptions.ShownPath(FResults[K].FileName);
+      Entry := ShownPathFor(FResults[K].FileName);
       Entry := '    {' + BuildCLIFileBaseJSON(Entry,
         (FResults[K].Failed = 0) and (FResults[K].ErrorMessage = '') and (FResults[K].SuiteErrors = 0),
         '', '', '', ErrorJSON, Timing, '"memory":null', ACompact) +

@@ -120,19 +120,24 @@ type
     property Deterministic: TFlagOption read FDeterministic;
     property HidePaths: TFlagOption read FHidePaths;
     { the directory files are shown relative to when --hide-paths is on: the
-      root config's, or the working directory without one; '' when it is off.
-      Only the command line and the root config turn it on, for the whole run
-      (ADR 0228); Goccia.CLI.Application sets it once the root config is
-      read, and for the main thread's diagnostics. Every engine of the run
-      gets the same root (ResolveFileSettings), so ShownPath and an engine
-      thread's ShownHostPath agree; a sandbox engine gets '' instead, its
-      paths being virtual. }
+      root config's, or the working directory without one. A nested config
+      does not move it (ADR 0225); Goccia.CLI.Application sets it once the
+      root config is read. Whether a file's paths are hidden resolves per file
+      like any other option (ADR 0229): a file whose settings turn it on gets
+      this root (ResolveFileSettings), so its lines and its engine thread's
+      ShownHostPath agree; a sandbox engine gets '' instead, its paths being
+      virtual. }
     property DiagnosticPathRoot: string read FDiagnosticPathRoot
       write FDiagnosticPathRoot;
-    { APath as the run's output shows it: under --hide-paths relative to
-      DiagnosticPathRoot, or <external>/<name> (Goccia.DiagnosticPaths); as it
-      is otherwise }
+    { APath as a line that belongs to no single file shows it (a config's
+      warning, a path that is not there, an output two bundler inputs share):
+      hidden relative to DiagnosticPathRoot, or as <external>/<name>
+      (Goccia.DiagnosticPaths), when the command line or the root config
+      turns --hide-paths on; as it is otherwise. A line about one file uses
+      that file's setting instead (TGocciaCLIApplication.ShownPathFor). }
     function ShownPath(const APath: string): string;
+    { APath hidden under DiagnosticPathRoot when AHide, as it is otherwise }
+    function ShownPathWhen(const APath: string; const AHide: Boolean): string;
     property WarningUnsupportedFeatures: TFlagOption read FWarningUnsupportedFeatures;
     property StrictTypes: TFlagOption read FStrictTypes;
     property ExperimentalAST: TFlagOption read FExperimentalAST;
@@ -845,7 +850,16 @@ end;
 
 function TGocciaEngineOptions.ShownPath(const APath: string): string;
 begin
-  Result := HiddenDiagnosticPath(APath, FDiagnosticPathRoot);
+  Result := ShownPathWhen(APath, FHidePaths.Present);
+end;
+
+function TGocciaEngineOptions.ShownPathWhen(const APath: string;
+  const AHide: Boolean): string;
+begin
+  if AHide then
+    Result := HiddenDiagnosticPath(APath, FDiagnosticPathRoot)
+  else
+    Result := APath;
 end;
 
 destructor TGocciaEngineOptions.Destroy;

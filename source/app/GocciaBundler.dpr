@@ -62,7 +62,8 @@ type
     FSourceMap: TStringOption;
     FPlan: array of TBundlerOutput;
 
-    procedure WriteSourceMapIfEnabled(const ASource: TStringList; const AOutput: TBundlerOutput);
+    { AHidePaths: --hide-paths as the input's config resolves it }
+    procedure WriteSourceMapIfEnabled(const ASource: TStringList; const AOutput: TBundlerOutput; const AHidePaths: Boolean);
     procedure EmitBytecode(const ASource: TStringList; const AOutput: TBundlerOutput; AQuiet: Boolean);
     function ResolveOutputPath(const AInputFile, AInputRoot: string): string;
     procedure AddPlannedFiles(const AFiles: TStringList;
@@ -169,7 +170,8 @@ end;
 
 { --source-map: the JSX transform's map of the file (GocciaBundler's map is its source pipeline's, the same
   transform), at the planned path; nothing for a file the transform leaves alone }
-procedure TBundlerApp.WriteSourceMapIfEnabled(const ASource: TStringList; const AOutput: TBundlerOutput);
+procedure TBundlerApp.WriteSourceMapIfEnabled(const ASource: TStringList; const AOutput: TBundlerOutput;
+  const AHidePaths: Boolean);
 var
   SourceName, Text: string;
   Transformed: TGocciaJSXTransformResult;
@@ -187,7 +189,7 @@ begin
     if Assigned(Transformed.SourceMap) then
       Transformed.SourceMap.SetSourceContent(0, Text);
     WriteSourceMapIfAvailable(Transformed.SourceMap, AOutput.MapOutputPath,
-      AOutput.OutputPath, SourceName, EngineOptions.ShownPath(AOutput.MapOutputPath));
+      AOutput.OutputPath, SourceName, EngineOptions.ShownPathWhen(AOutput.MapOutputPath, AHidePaths));
   finally
     Transformed.SourceMap.Free;
     Transformed.OriginMap.Free;
@@ -207,9 +209,8 @@ var
   Failure: EGocciaBundleFailure;
   Stream: TFileStream;
   SnapshotErr: UnicodeString;
+  Hide: Boolean;
 begin
-  if not AQuiet then
-    WriteLn('Compiling: ', EngineOptions.ShownPath(AOutput.InputFile));
   StartTime := GetNanoseconds;
   { CLI flag > per-file config > root config > default }
   FileConfigPath := DiscoverFileConfigPath(AOutput.InputFile);
@@ -217,6 +218,10 @@ begin
     FileConfig := LoadFileConfig(FileConfigPath)
   else
     SetLength(FileConfig, 0);
+  { the file's lines name it and its outputs as its settings say (--hide-paths) }
+  Hide := ResolveFlagOption(EngineOptions.HidePaths, FileConfig);
+  if not AQuiet then
+    WriteLn('Compiling: ', EngineOptions.ShownPathWhen(AOutput.InputFile, Hide));
   { The bundler grants nothing, so a permissions block is only validated and
     any grant it requests reported as ignored. }
   FilePermissionRequest(FileConfigPath, AOutput.InputFile);
@@ -246,7 +251,8 @@ begin
   except
     on E: EFCreateError do
     begin
-      E.Message := MessageNamingFileAs(E.Message, AOutput.OutputPath, EngineOptions.ShownPath(AOutput.OutputPath));
+      E.Message := MessageNamingFileAs(E.Message, AOutput.OutputPath,
+        EngineOptions.ShownPathWhen(AOutput.OutputPath, Hide));
       raise;
     end;
   end;
@@ -256,11 +262,11 @@ begin
   finally
     Stream.Free;
   end;
-  WriteSourceMapIfEnabled(ASource, AOutput);
+  WriteSourceMapIfEnabled(ASource, AOutput, Hide);
   EndTime := GetNanoseconds;
   if not AQuiet then
     WriteLn(SysUtils.Format('  Compiled to %s (%s)',
-      [EngineOptions.ShownPath(AOutput.OutputPath), FormatDuration(EndTime - StartTime)]));
+      [EngineOptions.ShownPathWhen(AOutput.OutputPath, Hide), FormatDuration(EndTime - StartTime)]));
 end;
 
 function TBundlerApp.ResolveOutputPath(const AInputFile,
@@ -332,7 +338,7 @@ begin
   for I := 0 to AFiles.Count - 1 do
   begin
     if LowerCase(ExtractFileExt(AFiles[I])) = EXT_GBC then
-      raise Exception.CreateFmt('Cannot compile bytecode file: %s', [EngineOptions.ShownPath(AFiles[I])]);
+      raise Exception.CreateFmt('Cannot compile bytecode file: %s', [ShownPathFor(AFiles[I])]);
     Index := Length(FPlan);
     SetLength(FPlan, Index + 1);
     FPlan[Index].InputFile := AFiles[I];
@@ -388,7 +394,8 @@ begin
     {$IFEND}
     for I := 0 to High(FPlan) do
     begin
-      { the files as the run's output names them (--hide-paths) }
+      { a collision names two inputs and the output they share, a line that belongs to no single file: as the
+        command line and the root config say (--hide-paths, ADR 0229) }
       ReserveDestination(FPlan[I].OutputPath, EngineOptions.ShownPath(FPlan[I].InputFile) + ' (bytecode)');
       ReserveDestination(FPlan[I].MapOutputPath, EngineOptions.ShownPath(FPlan[I].InputFile) + ' (source map)');
     end;
@@ -466,7 +473,7 @@ begin
       begin
         if Parallel then
         begin
-          WriteLn('Error in ', EngineOptions.ShownPath(FPlan[I].InputFile), ': ', Workers[I].FErrorDetail);
+          WriteLn('Error in ', ShownPathFor(FPlan[I].InputFile), ': ', Workers[I].FErrorDetail);
           ExitCode := 1;
         end
         else if ErrorClass = nil then
