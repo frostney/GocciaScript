@@ -573,14 +573,16 @@ end;
   reports a detected Module whose parse is not usable as one:
   --compat-non-strict-mode parsed it as sloppy Script code, and a Module is
   strict throughout; or compat-annex-b read an HTML-like comment, which a
-  Module does not have (ES2026 B.1.1, ADR 0222). }
+  Module does not have (ES2026 B.1.1, ADR 0222). AHTMLCommentRead reports,
+  even for a parse that failed, whether the lexer had read an HTML-like
+  comment by then. }
 function ParseSourceWithGoal(const ASource: TStringList;
   const AFileName: string;
   const AOptions: TGocciaSourcePipelineOptions;
   const ADeclaredPrivateNames: TStrings;
   var ALexTime, AParseTime: Int64;
   var AParsePassCount: Integer;
-  out AParseAsModule, AAmbiguousAwait: Boolean;
+  out AParseAsModule, AAmbiguousAwait, AHTMLCommentRead: Boolean;
   const AScriptAwaitFallback: Boolean = False): TGocciaSourcePipelineResult;
 var
   SourceText, OriginalSourceText: string;
@@ -596,6 +598,7 @@ var
 begin
   AParseAsModule := False;
   AAmbiguousAwait := False;
+  AHTMLCommentRead := False;
   Result := TGocciaSourcePipelineResult.Create;
   try
     StartTime := GetNanoseconds;
@@ -719,6 +722,7 @@ begin
           end;
         finally
           AAmbiguousAwait := Parser.AmbiguousTopLevelAwait;
+          AHTMLCommentRead := Lexer.HTMLCommentRead;
           Parser.Free;
         end;
       finally
@@ -742,6 +746,38 @@ begin
   end;
 end;
 
+{ A detected entry whose Script reading failed after reading an HTML-like
+  comment under compat-annex-b, read again as a Module, which has no such
+  comments (ES2026 B.1.1, §16.2.1.7.1 ParseModule; ADR 0227): `a <!--b` is
+  `a < !--b` there, and a line-leading `-->` is `-- >`. The Module reading
+  counts only when it parses and has the syntax detection selects a Module by
+  (ADR 0140): an import or export declaration, or top-level await. Otherwise
+  nil, and the Script reading's error stands. }
+function ParseModuleReadingAfterHTMLComment(const ASource: TStringList;
+  const AFileName: string;
+  const AOptions: TGocciaSourcePipelineOptions;
+  const ADeclaredPrivateNames: TStrings;
+  var ALexTime, AParseTime: Int64;
+  var AParsePassCount: Integer): TGocciaSourcePipelineResult;
+var
+  ModuleOptions: TGocciaSourcePipelineOptions;
+  ParseAsModule, AmbiguousAwait, HTMLCommentRead: Boolean;
+begin
+  ModuleOptions := AOptions;
+  ModuleOptions.SourceType := stModule;
+  try
+    Result := ParseSourceWithGoal(ASource, AFileName, ModuleOptions,
+      ADeclaredPrivateNames, ALexTime, AParseTime, AParsePassCount,
+      ParseAsModule, AmbiguousAwait, HTMLCommentRead);
+  except
+    on ModuleError: TGocciaSyntaxError do
+      Exit(nil);
+  end;
+  if not Result.ModuleDeclarationStart.Found and
+     not Result.ProgramNode.HasTopLevelAwait then
+    FreeAndNil(Result);
+end;
+
 class function TGocciaSourcePipeline.Parse(const ASource: TStringList;
   const AFileName: string;
   const AOptions: TGocciaSourcePipelineOptions;
@@ -749,6 +785,7 @@ class function TGocciaSourcePipeline.Parse(const ASource: TStringList;
 var
   ModuleOptions: TGocciaSourcePipelineOptions;
   ParseAsModule, AmbiguousAwait, RetryAmbiguousAwait: Boolean;
+  HTMLCommentRead, RetryHTMLCommentRead: Boolean;
   LexTime, ParseTime: Int64;
   ParsePassCount: Integer;
 begin
@@ -758,22 +795,30 @@ begin
   try
     Result := ParseSourceWithGoal(ASource, AFileName, AOptions,
       ADeclaredPrivateNames, LexTime, ParseTime, ParsePassCount,
-      ParseAsModule, AmbiguousAwait);
+      ParseAsModule, AmbiguousAwait, HTMLCommentRead);
   except
     on E: TGocciaSyntaxError do
     begin
-      if (AOptions.SourceType <> stDetect) or not AmbiguousAwait then
+      if AOptions.SourceType <> stDetect then
         raise;
+      Result := nil;
+      RetryHTMLCommentRead := False;
       // Only the ambiguous top-level await reading permits a Script retry.
-      // If that also fails, preserve the first (Module reading) diagnostic.
-      try
-        Result := ParseSourceWithGoal(ASource, AFileName, AOptions,
-          ADeclaredPrivateNames, LexTime, ParseTime, ParsePassCount,
-          ParseAsModule, RetryAmbiguousAwait, True);
-      except
-        on ScriptError: TGocciaSyntaxError do
-          Result := nil;
-      end;
+      if AmbiguousAwait then
+        try
+          Result := ParseSourceWithGoal(ASource, AFileName, AOptions,
+            ADeclaredPrivateNames, LexTime, ParseTime, ParsePassCount,
+            ParseAsModule, RetryAmbiguousAwait, RetryHTMLCommentRead, True);
+        except
+          on ScriptError: TGocciaSyntaxError do
+            Result := nil;
+        end;
+      // A Script reading that failed after an HTML-like comment gets a Module
+      // reading without them (ADR 0227).
+      if not Assigned(Result) and (HTMLCommentRead or RetryHTMLCommentRead) then
+        Result := ParseModuleReadingAfterHTMLComment(ASource, AFileName,
+          AOptions, ADeclaredPrivateNames, LexTime, ParseTime, ParsePassCount);
+      // When every reading fails, the first diagnostic stands.
       if not Assigned(Result) then
         raise;
       Exit;
@@ -791,7 +836,7 @@ begin
   try
     Result := ParseSourceWithGoal(ASource, AFileName, ModuleOptions,
       ADeclaredPrivateNames, LexTime, ParseTime, ParsePassCount,
-      ParseAsModule, RetryAmbiguousAwait);
+      ParseAsModule, RetryAmbiguousAwait, RetryHTMLCommentRead);
   except
     on E: TGocciaSyntaxError do
     begin
@@ -801,7 +846,7 @@ begin
       try
         Result := ParseSourceWithGoal(ASource, AFileName, AOptions,
           ADeclaredPrivateNames, LexTime, ParseTime, ParsePassCount,
-          ParseAsModule, RetryAmbiguousAwait, True);
+          ParseAsModule, RetryAmbiguousAwait, RetryHTMLCommentRead, True);
       except
         on ScriptError: TGocciaSyntaxError do
           Result := nil;

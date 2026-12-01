@@ -169,6 +169,21 @@ console.log("HTML-like comments...");
   for (const [source, args, desc] of rejected) {
     assertSyntaxError(source, `HTML-like comment ${desc}`, args, { line: 2 });
   }
+
+  // A detected entry whose Script reading fails after <!-- is read again as a
+  // Module, where `b <!--b` is `b < !--b`, and runs as one when that reading
+  // parses and has module syntax (ADR 0227).
+  const fallback = runLoaderJson("let b = 1;\nif (b <!--b) {}\nexport {};\nb;\n", ["--print", "--compat-annex-b"]);
+  if (fallback.exitCode !== 0)
+    throw new Error(`a Module reading after a failed Script reading should run, but failed: ${fallback.stderr.trim()}`);
+  if (fallback.json.files?.[0]?.result !== 0)
+    throw new Error(`a Module reading should read <!-- as operators, got ${JSON.stringify(fallback.json.files?.[0]?.result)}`);
+  // Otherwise the Script reading's error stands: the source is invalid as a
+  // Module too (whose error would be on line 1), or has no module syntax.
+  assertSyntaxError("<!-- a comment\nif (1 {}\nexport {};\n", "HTML-like comment in an entry invalid either way",
+    ["--compat-annex-b"], { line: 2, messageIncludes: "after if condition" });
+  assertSyntaxError("let b = 1;\nif (b <!--b) {}\n", "HTML-like comment failing a Script reading with no module syntax",
+    ["--compat-annex-b"], { messageIncludes: "after if condition" });
 }
 
 console.log("\nAll test-cli-lexer.ts tests passed.");
