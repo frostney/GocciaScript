@@ -196,6 +196,47 @@ end;
 end.
 """
 
+# A wrapped comment whose next line starts with "function" or "procedure" is
+# prose, not a routine: its words in parentheses keep their text (#1602).
+WRAPPED_COMMENT = """unit Sample;
+
+interface
+
+implementation
+
+{ A comment whose second line
+  function starts ({word}) }
+
+(* A comment whose second line
+  procedure starts ({word}) *)
+
+end.
+"""
+
+# A parameter is renamed in its routine's code, never in its comments.
+PARAMETER_IN_COMMENTS = """unit Sample;
+
+interface
+
+implementation
+
+procedure Run(value: Integer);
+begin
+  { value in a brace comment }
+  (* value in a star comment *)
+  // value in a line comment
+  WriteLn(value, 'value');
+  {$IFDEF FPC}value := value + 1;{$ENDIF}
+end;
+
+end.
+"""
+
+PARAMETER_IN_COMMENTS_FORMATTED = PARAMETER_IN_COMMENTS.replace(
+    "procedure Run(value: Integer);", "procedure Run(AValue: Integer);").replace(
+    "WriteLn(value, 'value');", "WriteLn(AValue, 'value');").replace(
+    "{$IFDEF FPC}value := value + 1;", "{$IFDEF FPC}AValue := AValue + 1;")
+
 with tempfile.TemporaryDirectory(prefix="goccia-format-check-") as directory:
     root = Path(directory)
     tool_source = root / "format-tool.pas"
@@ -227,5 +268,12 @@ with tempfile.TemporaryDirectory(prefix="goccia-format-check-") as directory:
         format_text(TRAILING_PAREN_COMMENT))
     assert format_text(COMMENTED_OUT_CODE) == COMMENTED_OUT_CODE_SORTED, (
         format_text(COMMENTED_OUT_CODE))
+
+    for word in ["§", "§15.7.1", "value", "Value", "x1", "_y"]:
+        text = WRAPPED_COMMENT.replace("{word}", word)
+        assert format_text(text) == text, (word, format_text(text))
+
+    assert format_text(PARAMETER_IN_COMMENTS) == PARAMETER_IN_COMMENTS_FORMATTED, (
+        format_text(PARAMETER_IN_COMMENTS))
 
 print("format.pas behaves as expected")
