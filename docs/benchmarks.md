@@ -480,7 +480,9 @@ job. The script points apt at a sources list of its own, holding only the
 Ubuntu archive for the runner's release, reached through the Ubuntu mirrors of
 the runner image's mirror list (`/etc/apt/apt-mirrors.txt`) or the archive
 itself, so a runner image's broken third-party source or missing archive line
-cannot fail the install. macOS has one inside its JavaScriptCore framework (macOS runners stay
+cannot fail the install. When a download fails on every mirror, as when the EC2 mirror and the archive refuse AWS-hosted runners for 20 minutes and more, the script waits and runs the refresh and install again,
+after 30 s, then every 60 s, until an attempt would start more than 12 minutes after the first, so the jobs that run it allow at least 30 minutes; any other apt error, such as an unknown package or a bad signature, fails the install at once.
+macOS has a JavaScriptCore shell inside its JavaScriptCore framework (macOS runners stay
 with [#2102](https://github.com/frostney/GocciaScript/issues/2102)). The JIT flags are passed as
 arguments, so each sample's recorded command shows them. The report records the
 JavaScriptCore version from the package or framework that provides the shell,

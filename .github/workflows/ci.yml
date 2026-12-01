@@ -1031,7 +1031,7 @@ jobs:
   awfy:
     needs: build
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     defaults:
       run:
         shell: bash
@@ -1141,7 +1141,7 @@ jobs:
     name: jetstream-workload (${{ matrix.workload }})
     needs: [build, jetstream-plan]
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.jetstream-plan.outputs.matrix) }}
