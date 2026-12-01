@@ -59,9 +59,8 @@ end;
 
 { One compile of SOURCE into templates the caller never runs: the number of templates it registered. A lazy compile
   runs under an unrestricted profile (a restricted one compiles every function now) and must make stubs. }
-function CompileOnly(AEager: Boolean): Integer;
+function CompileTop(AEager: Boolean; out T: PFuncTemplate): Integer;
 var
-  T: PFuncTemplate;
   Info: TModuleInfo;
   Err, ErrName: UnicodeString;
   Before: Integer;
@@ -83,6 +82,34 @@ begin
     Info.Free;
   end;
   Result := TemplateMark - Before;
+end;
+
+function CompileOnly(AEager: Boolean): Integer;
+var
+  T: PFuncTemplate;
+begin
+  Result := CompileTop(AEager, T);
+end;
+
+{ The lazy stubs a compiled module holds, in its whole template tree. }
+function LazyStubs(T: PFuncTemplate): Integer;
+var
+  I: Integer;
+begin
+  Result := 0;
+  if T = nil then Exit;
+  if T^.Lazy <> nil then Inc(Result);
+  for I := 0 to High(T^.Children) do Inc(Result, LazyStubs(T^.Children[I]));
+end;
+
+var
+  OriginalFreeLazyStub: procedure(P: Pointer);
+  StubsFreed: Integer;
+
+procedure CountingFreeLazyStub(P: Pointer);
+begin
+  Inc(StubsFreed);
+  OriginalFreeLazyStub(P);
 end;
 
 procedure CompileAndRelease(AEager: Boolean);
@@ -135,10 +162,26 @@ end;
   so a released lazy compile keeps far less than an unreleased one. }
 procedure LazyCompileReleases;
 var
-  I, M: Integer;
+  I, M, Stubs: Integer;
+  Top: PFuncTemplate;
   Before, Kept, PerCompile: PtrInt;
 begin
   for I := 1 to WARM_UP do CompileAndRelease(False);
+  { the release frees every stub the compile made, through the lazy unit's hook }
+  M := TemplateMark;
+  CompileTop(False, Top);
+  Stubs := LazyStubs(Top);
+  Check(Stubs > 0, 'the lazy compile made no stub');
+  OriginalFreeLazyStub := FreeLazyStubHook;
+  StubsFreed := 0;
+  FreeLazyStubHook := @CountingFreeLazyStub;
+  try
+    FreeTemplatesFrom(M);
+  finally
+    FreeLazyStubHook := OriginalFreeLazyStub;
+  end;
+  Check(StubsFreed = Stubs, 'the release freed ' + IntToStr(StubsFreed) + ' of the compile''s ' + IntToStr(Stubs) +
+    ' lazy stubs');
   Before := GetFPCHeapStatus.CurrHeapUsed;
   M := TemplateMark;
   CompileOnly(False);
