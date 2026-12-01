@@ -1677,7 +1677,6 @@ begin
   if not RejectRegExp(Arg(Args, Argc, 1), 'includes') then Exit(False);
   if not StrArg(Args, Argc, 1, Sub) then Exit(False);
   if not IntArg(Args, Argc, 2, 0, X) then Exit(False);
-  if X < 0 then X := 0;
   Res := MkBool(FindIn(StrOf(Args[0]), Sub, X) >= 0);
   Result := True;
 end;
