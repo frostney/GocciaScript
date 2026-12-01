@@ -379,6 +379,18 @@ describe("ast.parse", () => {
     expect(result.comments.map((comment) => source.slice(comment.start, comment.end))).toEqual(["/* in spread */"]);
   });
 
+  test("with jsx on, comments around =, after a spread's {, after < and in a closing tag are in comments", () => {
+    const source = "const el = </* a */div id=/* b */\"x\" {/* c */...p}>t</div /* d */>;\n";
+    const result = parse(source, { jsx: true, fileName: "a.tsx" });
+
+    expect(result.comments.map((comment) => source.slice(comment.start, comment.end))).toEqual([
+      "/* a */",
+      "/* b */",
+      "/* c */",
+      "/* d */",
+    ]);
+  });
+
   test("an expression statement starts at its first token", () => {
     const source = "use(next);\nx = 1;\n";
     const result = parse(source);

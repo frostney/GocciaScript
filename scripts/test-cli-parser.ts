@@ -1300,6 +1300,18 @@ console.log("JSX preprocessor termination...");
       line,
     });
 
+  // Line breaks the transformer skips inside a tag, after `<` or inside a
+  // closing tag, are kept, so an error on a later line reports that line.
+  for (const [label, source] of [
+    ["line break after <", "const createElement = (t, p) => p;\nconst el = <\n  div />;\nnotDefined;\n"],
+    ["line break inside a closing tag", "const createElement = (t, p) => p;\nconst el = <div>x</div\n>;\nnotDefined;\n"],
+    ["line break after an attribute's =", "const createElement = (t, p) => p;\nconst el = <div id= // c\n  \"a\" />;\nnotDefined;\n"],
+  ] as const) {
+    const res = runLoaderJson(source, [], { timeout: JSX_SCAN_TIMEOUT_MS });
+    if (res.json.error?.type !== "ReferenceError" || res.json.error?.line !== 4)
+      throw new Error(`JSX ${label}: expected a ReferenceError on line 4, got ${JSON.stringify(res.json.error)}`);
+  }
+
   // A byte at or above #128 is one byte of a multi-byte character. Embedding it
   // literally would put a truncated sequence into the diagnostic and from there
   // into the JSON error envelope, so the transformer renders it as '\xNN'.
