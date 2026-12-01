@@ -201,6 +201,15 @@ jobs:
           done
           GOCCIA_NURSERY_KB=16 build/engine/goccia --gc-verify scripts/engine/regress/jit-field-init-gap.js
 
+      - name: A deopt from an optimized loop's ToInt32 resumes at its instruction
+        # An out-of-range double (NaN, ±Infinity, past 2^63) in a bitwise operand deopts; with no frame state of its
+        # own, the region resumed the function at its first instruction and ran its loops again (#2459). The
+        # JavaScript suite's timeout keeps the JIT off, so the suite does not reach this code.
+        run: |
+          out=$(build/engine/goccia scripts/engine/regress/opt-toint32-deopt.js 2>&1) || true
+          printf '%s\n' "$out"
+          test "$(printf '%s\n' "$out" | tail -1)" = ok
+
       - name: Install the JIT permissions trace tool
         run: |
           if ! command -v strace >/dev/null; then
