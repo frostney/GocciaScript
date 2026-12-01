@@ -1,0 +1,60 @@
+/*---
+description: In a JSX source, a / starts a regular expression where an operand may start and divides after an operand, in a child container as at the top level
+features: [jsx]
+---*/
+
+const createElement = (tag, props, ...children) => ({ tag, props, children });
+
+describe("a / in a JSX source", () => {
+  test("starts a regular expression after an if header", () => {
+    const el = <p>{(() => { if (true) /}/.test("}"); return "ok"; })()}</p>;
+    expect(el.children).toEqual(["ok"]);
+  });
+
+  test("starts a regular expression after a for-of header", () => {
+    const el = <p>{(() => { for (const x of ["}"]) /}/.test(x); return "ok"; })()}</p>;
+    expect(el.children).toEqual(["ok"]);
+  });
+
+  test("starts a regular expression after else", () => {
+    const el = <p>{(() => { if (false) return "no"; else /}/.test("}"); return "ok"; })()}</p>;
+    expect(el.children).toEqual(["ok"]);
+  });
+
+  test("starts a regular expression after a prefix ! that follows else", () => {
+    const el = <p>{(() => { if (false) return "no"; else !/[{']/.test("x"); return "ok"; })()}</p>;
+    expect(el.children).toEqual(["ok"]);
+  });
+
+  test("starts a regular expression on the line after a block", () => {
+    const el = (
+      <p>
+        {(() => {
+          { void 0; }
+          /'/.test("'");
+          return "ok";
+        })()}
+      </p>
+    );
+    expect(el.children).toEqual(["ok"]);
+  });
+
+  test("divides on the line after an operand", () => {
+    const eight = 8;
+    const half = eight
+      / 2;
+    const el = <p>{half}</p>;
+    expect(el.children).toEqual([4]);
+  });
+
+  test("divides after a property named like a keyword", () => {
+    const o = { return: 8 };
+    const el = <p>{o.return / 2}</p>;
+    expect(el.children).toEqual([4]);
+  });
+
+  test("divides after a parenthesized operand", () => {
+    const el = <p>{(4) / 2}</p>;
+    expect(el.children).toEqual([2]);
+  });
+});

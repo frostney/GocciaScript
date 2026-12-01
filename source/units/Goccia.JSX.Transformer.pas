@@ -88,6 +88,9 @@ type
     // an operand may start there: `if (ok) /re/.test(s)` is a regex.
     FHeaderDepths: array of Integer;
     FHeaderPending: Boolean;
+    // How deep expression containers and template substitutions nest, each
+    // read by a TransformSource of its own.
+    FExpressionDepth: Integer;
     FHasJSX: Boolean;
     FFileName: string;
     FJSXDepth: Integer;
@@ -123,8 +126,7 @@ type
       how every scan loop here holds them. }
     procedure NoteToken(const AKind: TGocciaJSXTokenKind;
       const AStart, AEnd: Integer);
-    procedure NoteNestedTokens(const ATokens: TGocciaJSXTokenArray;
-      const AOriginalShift: Integer);
+    procedure NoteNestedTokens(const ATokens: TGocciaJSXTokenArray);
 
     procedure CopyChar;
     procedure CopyString(const AQuote: Char);
@@ -146,6 +148,8 @@ type
     function IsJSXStart: Boolean;
     function OpensTypeParameterList(const ANameStart: Integer): Boolean;
     function StartsAssignmentExpression: Boolean;
+    function FollowsOperand: Boolean;
+    function RegexMayStart: Boolean;
     function IdentifierEndAt(const AIndex: Integer): Integer;
     function IsIdentifierStart(const AChar: Char): Boolean; {$IFDEF FPC}inline;{$ENDIF}
     function IsIdentifierPart(const AChar: Char): Boolean; {$IFDEF FPC}inline;{$ENDIF}
@@ -175,7 +179,9 @@ type
     procedure SkipWhitespace;
     procedure SkipJSXAttributeTrivia;
     procedure ScanPragmas;
-    procedure TransformSource;
+    procedure TransformSource(const AContainer: Boolean);
+    procedure Initialize(const ASource, AFileName, AFactoryName,
+      AFragmentName: string; const ACollectTokens: Boolean);
   public
     class function Transform(const ASource: string;
       const AFileName: string = '';
@@ -189,7 +195,9 @@ implementation
 uses
   TextSemantics,
 
-  Goccia.FileExtensions;
+  Goccia.Error.Messages,
+  Goccia.FileExtensions,
+  Goccia.NestingLimit;
 
 const
   INITIAL_TOKEN_CAPACITY = 64;
@@ -231,26 +239,11 @@ var
 begin
   Transformer := TGocciaJSXTransformer.Create;
   try
-    Transformer.FFileName := AFileName;
-    Transformer.FSource := ASource;
-    Transformer.FPos := 1;
-    Transformer.FLine := 1;
-    Transformer.FColumn := 1;
-    Transformer.FOutputLine := 1;
-    Transformer.FOutputColumn := 1;
-    Transformer.FFactoryName := AFactoryName;
-    Transformer.FFragmentName := AFragmentName;
-    Transformer.FLastTokenKind := ltkNone;
-    Transformer.FHasJSX := False;
-    Transformer.FJSXDepth := 0;
-    Transformer.FCollectTokens := ACollectTokens;
-    Transformer.FTokenCount := 0;
-    Transformer.FOutput := TStringBuffer.Create(Length(ASource));
-    Transformer.FSourceMap := TGocciaSourceMap.Create('');
-    Transformer.FSourceMap.AddSource('');
+    Transformer.Initialize(ASource, AFileName, AFactoryName, AFragmentName,
+      ACollectTokens);
     try
       Transformer.ScanPragmas;
-      Transformer.TransformSource;
+      Transformer.TransformSource(False);
       // The end of the input is a position every map needs and no copy
       // records: a file whose last construct is JSX ends in synthesized text.
       Transformer.AnchorOrigin;
@@ -279,6 +272,29 @@ begin
   finally
     Transformer.Free;
   end;
+end;
+
+// The state a transformer starts from, at the start of ASource.
+procedure TGocciaJSXTransformer.Initialize(const ASource, AFileName,
+  AFactoryName, AFragmentName: string; const ACollectTokens: Boolean);
+begin
+  FFileName := AFileName;
+  FSource := ASource;
+  FPos := 1;
+  FLine := 1;
+  FColumn := 1;
+  FOutputLine := 1;
+  FOutputColumn := 1;
+  FFactoryName := AFactoryName;
+  FFragmentName := AFragmentName;
+  FLastTokenKind := ltkNone;
+  FHasJSX := False;
+  FJSXDepth := 0;
+  FCollectTokens := ACollectTokens;
+  FTokenCount := 0;
+  FOutput := TStringBuffer.Create(Length(ASource));
+  FSourceMap := TGocciaSourceMap.Create('');
+  FSourceMap.AddSource('');
 end;
 
 function TGocciaJSXTransformer.Peek: Char;
@@ -475,17 +491,17 @@ begin
   Inc(FTokenCount);
 end;
 
-{ Records tokens measured elsewhere: an attribute expression's, which was
-  transformed on its own and is shifted by the same amount as its origin
-  runs, or a comment-only container's, already in this input (no shift). }
+{ Records tokens measured elsewhere in this input: an attribute
+  expression's, which an inner transformer measured in this source, or a
+  comment-only container's. }
 procedure TGocciaJSXTransformer.NoteNestedTokens(
-  const ATokens: TGocciaJSXTokenArray; const AOriginalShift: Integer);
+  const ATokens: TGocciaJSXTokenArray);
 var
   I: Integer;
 begin
   for I := 0 to High(ATokens) do
-    NoteToken(ATokens[I].Kind, ATokens[I].StartOffset + AOriginalShift + 1,
-      ATokens[I].EndOffset + AOriginalShift + 1);
+    NoteToken(ATokens[I].Kind, ATokens[I].StartOffset + 1,
+      ATokens[I].EndOffset + 1);
 end;
 
 procedure TGocciaJSXTransformer.CopyChar;
@@ -510,8 +526,6 @@ begin
 end;
 
 procedure TGocciaJSXTransformer.CopyTemplate;
-var
-  Depth: Integer;
 begin
   CopyChar;
   while not IsAtEnd do
@@ -526,16 +540,11 @@ begin
     begin
       CopyChar;
       CopyChar;
-      Depth := 1;
-      while not IsAtEnd and (Depth > 0) do
-      begin
-        if CurrentChar = '{' then
-          Inc(Depth)
-        else if CurrentChar = '}' then
-          Dec(Depth);
-        if Depth > 0 then
-          CopyChar;
-      end;
+      // A substitution is an expression, read as one: a brace, quote or
+      // backtick in its strings, templates, comments, regular expressions
+      // or elements does not end it, and its elements are transformed.
+      FLastTokenKind := ltkOperator;
+      TransformSource(True);
       if not IsAtEnd then
         CopyChar;
     end
@@ -655,6 +664,15 @@ end;
 function TGocciaJSXTransformer.TokenKindAfterWord(const AWord: string;
   const AStart: Integer): TLastTokenKind;
 begin
+  // A word right after `.` is a property name, whatever it spells:
+  // `obj.return / 2` divides and `obj.for(x)` opens no for header.
+  if (AStart > 1) and (FSource[AStart - 1] = '.') then
+  begin
+    FForPending := False;
+    FHeaderPending := False;
+    Exit(ltkExpressionEnd);
+  end;
+
   if AWord = KEYWORD_FOR then
     FForPending := True
   else if AWord <> KEYWORD_AWAIT then
@@ -668,7 +686,9 @@ begin
   if (AWord = KEYWORD_RETURN) or (AWord = KEYWORD_THROW) or (AWord = KEYWORD_CASE) or
      (AWord = KEYWORD_NEW) or (AWord = KEYWORD_TYPEOF) or (AWord = KEYWORD_VOID) or
      (AWord = KEYWORD_DELETE) or (AWord = KEYWORD_IN) or (AWord = KEYWORD_INSTANCEOF) or
-     (AWord = KEYWORD_YIELD) or (AWord = KEYWORD_AWAIT) then
+     (AWord = KEYWORD_YIELD) or (AWord = KEYWORD_AWAIT) or
+     // A statement follows `else` and `do`, so an operand may start there.
+     (AWord = KEYWORD_ELSE) or (AWord = KEYWORD_DO) then
     Result := ltkOperator
   else if (AWord = KEYWORD_OF) and IsForOfKeyword(AStart) then
     Result := ltkOperator
@@ -798,6 +818,7 @@ end;
 procedure TGocciaJSXTransformer.CopyOperator;
 var
   C, Next: Char;
+  PostfixBang: Boolean;
 begin
   C := CurrentChar;
   Next := PeekAt(1);
@@ -840,6 +861,7 @@ begin
     Exit;
   end;
 
+  PostfixBang := (C = '!') and FollowsOperand;
   CopyChar;
 
   if C = '(' then
@@ -856,13 +878,37 @@ begin
   end
   else if CharInSet(C, [']', '}']) then
     FLastTokenKind := ltkExpressionEnd
-  // A `!` right after an operand is TypeScript's non-null assertion
-  // (`size! / 2`), which ends the expression as the operand did; a prefix
-  // `!` never follows one.
-  else if (C = '!') and (FLastTokenKind = ltkExpressionEnd) then
+  else if PostfixBang then
     FLastTokenKind := ltkExpressionEnd
   else
     FLastTokenKind := ltkOperator;
+end;
+
+(* Whether a `!` here is TypeScript's non-null assertion (`size! / 2`): right
+  after an operand on the same line, which a prefix `!` never follows. A
+  block's `}` and a line break end no operand, so `} !/re/` and a `!` on the
+  next line are prefixes. *)
+(* Whether a `/` here starts a regular expression rather than dividing:
+  where an operand may start. A line break after an expression's end does
+  not end it, since no statement can start with `/` there (`a` and `/ 2` on
+  the next line divide), unless the line ended with a block's `}`, after
+  which the next statement may be a regular expression. *)
+function TGocciaJSXTransformer.RegexMayStart: Boolean;
+begin
+  case FLastTokenKind of
+    ltkNone, ltkOperator:
+      Result := True;
+    ltkLineBreak:
+      Result := (FLastSignificant > 0) and (FSource[FLastSignificant] = '}');
+  else
+    Result := False;
+  end;
+end;
+
+function TGocciaJSXTransformer.FollowsOperand: Boolean;
+begin
+  Result := (FLastTokenKind = ltkExpressionEnd) and (FLastSignificant > 0) and
+    (FSource[FLastSignificant] <> '}');
 end;
 
 function TGocciaJSXTransformer.IsJSXContext: Boolean;
@@ -1675,15 +1721,10 @@ var
   { An attribute value reaches the output unchanged apart from the JSX inside
     it, so its own map is the sub-transform's — or, when there was no JSX to
     rewrite, one run over the whole slice. }
-  procedure NoteAttributeValue(const ABufferOffset, AOriginalOffset: Integer;
+  procedure NoteAttributeValue(const ABufferOffset: Integer;
     const AResult: TGocciaJSXTransformResult);
   begin
-    if Assigned(AResult.OriginMap) then
-      CurrentObjRuns.AppendShifted(AResult.OriginMap.Runs, ABufferOffset,
-        AOriginalOffset)
-    else
-      CurrentObjRuns.NoteCopy(ABufferOffset, AOriginalOffset,
-        Length(AResult.Source));
+    CurrentObjRuns.AppendShifted(AResult.OriginMap.Runs, ABufferOffset, 0);
   end;
 
 begin
@@ -1736,7 +1777,7 @@ begin
         Segments[SegmentCount - 1].Content := SubResult.Source;
         Segments[SegmentCount - 1].Runs.AppendShifted(SubResult.OriginMap.Runs,
           0, 0);
-        NoteNestedTokens(SubResult.Tokens, 0);
+        NoteNestedTokens(SubResult.Tokens);
       finally
         SubResult.OriginMap.Free;
       end;
@@ -1842,9 +1883,9 @@ begin
           while not IsAtEnd and (FPos < ValueEnd) do
             AdvanceInput;
           ValuePrefix := ' ' + FormatPropertyKey(AttrName) + ': ';
-          NoteAttributeValue(CurrentObjAttrs.Length + Length(ValuePrefix), 0,
+          NoteAttributeValue(CurrentObjAttrs.Length + Length(ValuePrefix),
             SubResult);
-          NoteNestedTokens(SubResult.Tokens, 0);
+          NoteNestedTokens(SubResult.Tokens);
           CurrentObjAttrs.Append(ValuePrefix + SubResult.Source);
         finally
           SubResult.OriginMap.Free;
@@ -1942,7 +1983,7 @@ begin
       ContainerComments := nil;
       if IsCommentOnlyJSXExpression(ContainerEnd, ContainerComments) then
       begin
-        NoteNestedTokens(ContainerComments, 0);
+        NoteNestedTokens(ContainerComments);
         NoteToken(jtkPunctuator, ContainerEnd, ContainerEnd + 1);
         while FPos <= ContainerEnd do
           AdvanceInput;
@@ -2068,20 +2109,14 @@ var
 begin
   Inner := TGocciaJSXTransformer.Create;
   try
-    Inner.FFileName := FFileName;
-    Inner.FSource := FSource;
+    Inner.Initialize(FSource, FFileName, FFactoryName, FFragmentName,
+      FCollectTokens);
     Inner.FPos := FPos;
     Inner.FLine := FLine;
     Inner.FColumn := FColumn;
-    Inner.FOutputLine := 1;
-    Inner.FOutputColumn := 1;
-    Inner.FFactoryName := FFactoryName;
-    Inner.FFragmentName := FFragmentName;
-    Inner.FLastTokenKind := ltkOperator;
-    Inner.FCollectTokens := FCollectTokens;
-    Inner.FOutput := TStringBuffer.Create(64);
-    Inner.FSourceMap := TGocciaSourceMap.Create('');
-    Inner.FSourceMap.AddSource('');
+    // Nesting through attributes counts toward the same bounds.
+    Inner.FJSXDepth := FJSXDepth;
+    Inner.FExpressionDepth := FExpressionDepth;
     try
       Inner.AddIdentityMapping;
       Inner.CopyJSXExpression;
@@ -2103,222 +2138,14 @@ end;
 
 procedure TGocciaJSXTransformer.CopyJSXExpression;
 var
-  Depth: Integer;
-  Quote: Char;
   SavedTokenKind: TLastTokenKind;
-  IdStart: Integer;
-  GuardPosition: Integer;
-  Ident: string;
 begin
-  Depth := 0;
-  GuardPosition := 0;
   SavedTokenKind := FLastTokenKind;
   FLastTokenKind := ltkOperator;
   // The container's `{`, consumed with the element: what follows it starts
   // an AssignmentExpression.
   FLastSignificant := FPos - 1;
-  while not IsAtEnd do
-  begin
-    RequireScanProgress(GuardPosition, scExpression);
-    case CurrentChar of
-      '{':
-      begin
-        Inc(Depth);
-        EmitSourceChar;
-        AdvanceInput;
-        FLastTokenKind := ltkOperator;
-      end;
-      '}':
-      begin
-        if Depth = 0 then
-          Break;
-        Dec(Depth);
-        EmitSourceChar;
-        AdvanceInput;
-        FLastTokenKind := ltkExpressionEnd;
-      end;
-      '''', '"':
-      begin
-        Quote := CurrentChar;
-        EmitSourceChar;
-        AdvanceInput;
-        while not IsAtEnd and (CurrentChar <> Quote) do
-        begin
-          if CurrentChar = '\' then
-          begin
-            EmitSourceChar;
-            AdvanceInput;
-          end;
-          if not IsAtEnd then
-          begin
-            EmitSourceChar;
-            AdvanceInput;
-          end;
-        end;
-        if not IsAtEnd then
-        begin
-          EmitSourceChar;
-          AdvanceInput;
-        end;
-        FLastTokenKind := ltkExpressionEnd;
-      end;
-      '`':
-      begin
-        EmitSourceChar;
-        AdvanceInput;
-        while not IsAtEnd and (CurrentChar <> '`') do
-        begin
-          if CurrentChar = '\' then
-          begin
-            EmitSourceChar;
-            AdvanceInput;
-          end
-          else if (CurrentChar = '$') and (PeekAt(1) = '{') then
-          begin
-            // The substitution's own '}' is copied by this same loop, which
-            // runs to the closing backtick — so it never reaches the '}' arm
-            // below, and counting it as an open brace here left the container
-            // one level deep. Its real '}' was then swallowed as a close,
-            // and the scan ran on past the end of the container.
-            EmitSourceChar;
-            AdvanceInput;
-            EmitSourceChar;
-            AdvanceInput;
-          end;
-          if not IsAtEnd and (CurrentChar <> '`') then
-          begin
-            EmitSourceChar;
-            AdvanceInput;
-          end;
-        end;
-        if not IsAtEnd then
-        begin
-          EmitSourceChar;
-          AdvanceInput;
-        end;
-        FLastTokenKind := ltkExpressionEnd;
-      end;
-      '<':
-      begin
-        if IsJSXStart then
-          TransformJSXElement
-        else
-        begin
-          EmitSourceChar;
-          AdvanceInput;
-          FLastTokenKind := ltkOperator;
-        end;
-      end;
-      '/':
-      begin
-        // Inside a JSX `{...}` expression, '/' may begin a regex literal —
-        // exactly the same false-positive trigger as in TransformSource.
-        // Without this case, '<name>' inside a regex body would be picked up
-        // by the '<' arm above and recurse on non-JSX content.
-        //
-        // Comment leads are filtered first, as TransformSource does and as
-        // CopyRegexLiteral's contract assumes. A comment is neither operand
-        // nor operator, so FLastTokenKind carries across it and the token
-        // after the comment is still classified against the token before it.
-        // Without this, `{/* c */ value}` read the comment as a regex body
-        // and scanned on for a closing '/', and `{value /* c */}` read it as
-        // a division — either way swallowing the container's own '}'.
-        if PeekAt(1) = '/' then
-          CopyLineComment
-        else if PeekAt(1) = '*' then
-          CopyBlockComment
-        else if IsJSXContext then
-          CopyRegexLiteral
-        else
-        begin
-          EmitSourceChar;
-          AdvanceInput;
-          if not IsAtEnd and (CurrentChar = '=') then
-          begin
-            EmitSourceChar;
-            AdvanceInput;
-          end;
-          FLastTokenKind := ltkOperator;
-        end;
-      end;
-      ')', ']':
-      begin
-        FLastTokenKind := ltkExpressionEnd;
-        if (CurrentChar = ')') and CloseParen then
-          FLastTokenKind := ltkOperator;
-        EmitSourceChar;
-        AdvanceInput;
-      end;
-      '(', '[', ',', ':', '?', ';', '~', '!':
-      begin
-        if CurrentChar = '(' then
-          OpenParen;
-        // A `!` right after an operand is TypeScript's non-null assertion,
-        // as in CopyOperator.
-        if not ((CurrentChar = '!') and
-                (FLastTokenKind = ltkExpressionEnd)) then
-          FLastTokenKind := ltkOperator;
-        EmitSourceChar;
-        AdvanceInput;
-      end;
-      '+', '-':
-      begin
-        EmitSourceChar;
-        AdvanceInput;
-        if not IsAtEnd and (CurrentChar = PeekAt(-1)) then
-        begin
-          EmitSourceChar;
-          AdvanceInput;
-          FLastTokenKind := ltkExpressionEnd;
-        end
-        else
-          FLastTokenKind := ltkOperator;
-      end;
-      '=':
-      begin
-        EmitSourceChar;
-        AdvanceInput;
-        if not IsAtEnd and (CurrentChar = '>') then
-        begin
-          EmitSourceChar;
-          AdvanceInput;
-        end;
-        FLastTokenKind := ltkOperator;
-      end;
-      ' ', #9, #13, #10:
-      begin
-        EmitSourceChar;
-        AdvanceInput;
-      end;
-    else
-      if IsIdentifierStart(CurrentChar) then
-      begin
-        IdStart := FPos;
-        while not IsAtEnd and IsIdentifierPart(CurrentChar) do
-        begin
-          EmitSourceChar;
-          AdvanceInput;
-        end;
-        Ident := Copy(FSource, IdStart, FPos - IdStart);
-        FLastTokenKind := TokenKindAfterWord(Ident, IdStart);
-      end
-      else if CharInSet(CurrentChar, ['0'..'9']) then
-      begin
-        while not IsAtEnd and CharInSet(CurrentChar, ['0'..'9', '.', '_', 'a'..'f', 'A'..'F', 'n']) do
-        begin
-          EmitSourceChar;
-          AdvanceInput;
-        end;
-        FLastTokenKind := ltkExpressionEnd;
-      end
-      else
-      begin
-        EmitSourceChar;
-        AdvanceInput;
-        FLastTokenKind := ltkOperator;
-      end;
-    end;
-  end;
+  TransformSource(True);
   FLastTokenKind := SavedTokenKind;
 end;
 
@@ -2446,113 +2273,145 @@ begin
   FColumn := SavedColumn;
 end;
 
-procedure TGocciaJSXTransformer.TransformSource;
+(* Copies the source, transforming its elements. With AContainer it reads the
+  contents of an expression container or a template substitution and stops,
+  without consuming it, at the `}` that closes it, or at the end of the
+  input: everything inside is read by the rules the top level is, so a
+  brace in a string, template, comment, regular expression or element is
+  not that `}`. *)
+procedure TGocciaJSXTransformer.TransformSource(const AContainer: Boolean);
 var
   C: Char;
-  GuardPosition: Integer;
+  GuardPosition, BraceDepth: Integer;
+  Context: TScanContext;
 begin
-  AddIdentityMapping;
-  GuardPosition := 0;
-  while not IsAtEnd do
+  if AContainer then
   begin
-    RequireScanProgress(GuardPosition, scSource);
-    C := CurrentChar;
-
-    if (C = '/') and (PeekAt(1) = '/') then
+    Inc(FExpressionDepth);
+    if NestingDepthExceeded(FExpressionDepth) then
+      RaiseJSXError(Format(SErrorNestingLimitExceeded, [MAX_NESTING_DEPTH]));
+    Context := scExpression;
+  end
+  else
+    Context := scSource;
+  try
+    AddIdentityMapping;
+    GuardPosition := 0;
+    BraceDepth := 0;
+    while not IsAtEnd do
     begin
-      CopyLineComment;
-      Continue;
-    end;
+      RequireScanProgress(GuardPosition, Context);
+      C := CurrentChar;
 
-    if (C = '/') and (PeekAt(1) = '*') then
-    begin
-      CopyBlockComment;
-      Continue;
-    end;
-
-    // Regex literal: '/' at an expression-start position. Without this branch,
-    // the transformer would fall into CopyOperator on a single '/' and then
-    // happily scan the regex body as JS source — which means '<name>' inside
-    // a regex (named groups, character classes, etc.) gets mistaken for a
-    // JSX opening tag, sending TransformJSXElement / EmitJSXChildren into a
-    // runaway recursive descent.
-    if (C = '/') and IsJSXContext then
-    begin
-      CopyRegexLiteral;
-      Continue;
-    end;
-
-    if CharInSet(C, ['''', '"']) then
-    begin
-      CopyString(C);
-      Continue;
-    end;
-
-    if C = '`' then
-    begin
-      CopyTemplate;
-      Continue;
-    end;
-
-    // A line break may start a statement, so it reads as an operator —
-    // except at the top level of a for header, where none can start and the
-    // token before still decides what `of` is. After an expression's end it
-    // is ltkLineBreak, since the expression may also go on.
-    if C = #10 then
-    begin
-      CopyChar;
-      AddIdentityMapping;
-      if not InForHeader then
+      if (C = '/') and (PeekAt(1) = '/') then
       begin
-        if FLastTokenKind in [ltkExpressionEnd, ltkLineBreak] then
-          FLastTokenKind := ltkLineBreak
-        else
-          FLastTokenKind := ltkOperator;
+        CopyLineComment;
+        Continue;
       end;
-      Continue;
-    end;
 
-    if C = #13 then
-    begin
-      CopyChar;
-      if not IsAtEnd and (CurrentChar = #10) then
+      if (C = '/') and (PeekAt(1) = '*') then
+      begin
+        CopyBlockComment;
+        Continue;
+      end;
+
+      // Regex literal: '/' at an expression-start position. Without this branch,
+      // the transformer would fall into CopyOperator on a single '/' and then
+      // happily scan the regex body as JS source — which means '<name>' inside
+      // a regex (named groups, character classes, etc.) gets mistaken for a
+      // JSX opening tag, sending TransformJSXElement / EmitJSXChildren into a
+      // runaway recursive descent.
+      if (C = '/') and RegexMayStart then
+      begin
+        CopyRegexLiteral;
+        Continue;
+      end;
+
+      if CharInSet(C, ['''', '"']) then
+      begin
+        CopyString(C);
+        Continue;
+      end;
+
+      if C = '`' then
+      begin
+        CopyTemplate;
+        Continue;
+      end;
+
+      // A line break may start a statement, so it reads as an operator —
+      // except at the top level of a for header, where none can start and the
+      // token before still decides what `of` is. After an expression's end it
+      // is ltkLineBreak, since the expression may also go on.
+      if C = #10 then
+      begin
         CopyChar;
-      AddIdentityMapping;
-      if not InForHeader then
-      begin
-        if FLastTokenKind in [ltkExpressionEnd, ltkLineBreak] then
-          FLastTokenKind := ltkLineBreak
-        else
-          FLastTokenKind := ltkOperator;
+        AddIdentityMapping;
+        if not InForHeader then
+        begin
+          if FLastTokenKind in [ltkExpressionEnd, ltkLineBreak] then
+            FLastTokenKind := ltkLineBreak
+          else
+            FLastTokenKind := ltkOperator;
+        end;
+        Continue;
       end;
-      Continue;
-    end;
 
-    if CharInSet(C, [' ', #9]) then
-    begin
-      CopyChar;
-      Continue;
-    end;
+      if C = #13 then
+      begin
+        CopyChar;
+        if not IsAtEnd and (CurrentChar = #10) then
+          CopyChar;
+        AddIdentityMapping;
+        if not InForHeader then
+        begin
+          if FLastTokenKind in [ltkExpressionEnd, ltkLineBreak] then
+            FLastTokenKind := ltkLineBreak
+          else
+            FLastTokenKind := ltkOperator;
+        end;
+        Continue;
+      end;
 
-    if IsJSXStart then
-    begin
-      TransformJSXElement;
-      Continue;
-    end;
+      if CharInSet(C, [' ', #9]) then
+      begin
+        CopyChar;
+        Continue;
+      end;
 
-    if IsIdentifierStart(C) then
-    begin
-      CopyIdentifierOrKeyword;
-      Continue;
-    end;
+      if IsJSXStart then
+      begin
+        TransformJSXElement;
+        Continue;
+      end;
 
-    if CharInSet(C, ['0'..'9']) then
-    begin
-      CopyNumber;
-      Continue;
-    end;
+      if IsIdentifierStart(C) then
+      begin
+        CopyIdentifierOrKeyword;
+        Continue;
+      end;
 
-    CopyOperator;
+      if CharInSet(C, ['0'..'9']) then
+      begin
+        CopyNumber;
+        Continue;
+      end;
+
+      if AContainer then
+        if C = '{' then
+          Inc(BraceDepth)
+        else if C = '}' then
+        begin
+          if BraceDepth = 0 then
+            Exit;
+          Dec(BraceDepth);
+        end;
+
+      CopyOperator;
+    end;
+  finally
+    if AContainer then
+      Dec(FExpressionDepth);
   end;
 end;
 

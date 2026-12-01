@@ -1166,8 +1166,8 @@ console.log("JSX preprocessor termination...");
   // spin forever at 100% CPU. A regression therefore hangs the loader instead
   // of failing an assertion, so each run is bounded by an explicit timeout.
   // Cases carrying `line` additionally pin where the error is reported, since
-  // nested attribute expressions are transformed from a copied slice whose
-  // positions have to be rebased onto the enclosing source.
+  // an attribute expression is transformed by an inner transformer, which has
+  // to report positions in the enclosing source.
   const JSX_SCAN_TIMEOUT_MS = 30_000;
 
   const cases: readonly {

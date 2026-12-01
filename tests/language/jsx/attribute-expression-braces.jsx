@@ -111,6 +111,28 @@ describe("braces inside a JSX attribute expression", () => {
     expect(el.props.id).toBe("next");
   });
 
+  test("an escaped backtick in a template literal", () => {
+    const el = <div title={`a\`b`} id="next" />;
+    expect(el.props).toEqual({ title: "a`b", id: "next" });
+  });
+
+  test("a backtick in a string in a template substitution", () => {
+    const el = <div title={`${"`"}`} id="next" />;
+    expect(el.props).toEqual({ title: "`", id: "next" });
+  });
+
+  test("an apostrophe in a template nested in a substitution", () => {
+    const el = <div title={`a${`it's`}b`} id="next" />;
+    expect(el.props).toEqual({ title: "ait'sb", id: "next" });
+  });
+
+  test("a left shift is not read as a nested element", () => {
+    const a = 1;
+    const b = 2;
+    const el = <div shifted={a <<b / 2} id="next" />;
+    expect(el.props).toEqual({ shifted: 2, id: "next" });
+  });
+
   test("the attribute after one with a brace in a string still reads", () => {
     const el = <div title={"}"} id="next" />;
     expect(el.props).toEqual({ title: "}", id: "next" });
@@ -125,6 +147,11 @@ describe("braces inside a JSX spread attribute", () => {
 
   test("a closing brace in a template literal", () => {
     const el = <div {...{ title: `}` }} />;
+    expect(el.props.title).toBe("}");
+  });
+
+  test("a closing brace in a regular expression and a comment", () => {
+    const el = <div {...{ title: /}/.source /* } */ }} />;
     expect(el.props.title).toBe("}");
   });
 });
