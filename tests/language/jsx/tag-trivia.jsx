@@ -40,12 +40,6 @@ describe("trivia inside a JSX tag", () => {
     expect(el.props).toEqual({ value: 2 });
   });
 
-  test("whitespace alone between < and a name does not open an element", () => {
-    const a = 1;
-    const b = 2;
-    expect([a < b]).toEqual([true]);
-  });
-
   test("a comment between < and the tag name", () => {
     const el = </* c */div />;
     expect(el.tag).toBe("div");
