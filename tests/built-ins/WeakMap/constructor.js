@@ -211,3 +211,8 @@ test("WeakMap.length is 0 with spec descriptor", () => {
   expect(descriptor.enumerable).toBe(false);
   expect(descriptor.configurable).toBe(true);
 });
+
+test("an entry that is not an object is named in the TypeError", () => {
+  expect(() => new WeakMap([1])).toThrow(new TypeError("Iterator value 1 is not an entry object"));
+  expect(() => new WeakMap(["ab"])).toThrow(new TypeError("Iterator value ab is not an entry object"));
+});

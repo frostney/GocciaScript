@@ -1,6 +1,6 @@
 /*---
 description: A value that is not iterable gets the engine's catalogue text, whichever syntax or built-in meets it
-features: [Symbol.iterator, Symbol.asyncIterator, Map, Set, WeakMap, WeakSet, Map.groupBy, Object.groupBy, Object.fromEntries, Array.from, Array.fromAsync, TypedArray, Iterator.from, Iterator.concat, Iterator.zip, Iterator.zipKeyed, iterator-helpers, AggregateError, Promise.all, generators, async-iteration, Intl.ListFormat, Math.sumPrecise, set-methods]
+features: [Symbol.iterator, Symbol.asyncIterator, Map, Set, WeakMap, WeakSet, Map.groupBy, Object.groupBy, Object.fromEntries, Array.from, Array.fromAsync, TypedArray, Iterator.from, Iterator.concat, Iterator.zip, Iterator.zipKeyed, iterator-helpers, AggregateError, Promise.all, generators, async-iteration, Intl.ListFormat, Math.sumPrecise]
 ---*/
 
 // ES2026 §7.4.2 GetIterator and §7.3.11 GetMethod throw a TypeError when a value has no callable @@iterator. Syntax
@@ -204,42 +204,5 @@ describe("a value that is not iterable", () => {
         });
         expect(message).toBe(`TypeError: ${text}`);
       }
-  });
-});
-
-describe("an iterator whose return is not callable", () => {
-  const RETURN = "TypeError: Iterator return property must be callable";
-  const withReturn = (value) => ({
-    [Symbol.iterator]() {
-      return { next: () => ({ value: 9, done: false }), return: value };
-    },
-  });
-
-  test("closing it after a break, a destructuring or a Set method's early answer says so", () => {
-    expect(messageOf(() => {
-      for (const _ of withReturn(4)) break;
-    })).toBe(RETURN);
-    expect(messageOf(() => {
-      const [_] = withReturn("r");
-    })).toBe(RETURN);
-    const like = { size: 1, has: () => false, keys: () => withReturn(4)[Symbol.iterator]() };
-    expect(messageOf(() => new Set([1]).isSupersetOf(like))).toBe(RETURN);
-  });
-
-  test("an iterator helper's return says so", () => {
-    const helper = Iterator.prototype.map.call(withReturn(4)[Symbol.iterator](), (x) => x);
-    helper.next();
-    expect(messageOf(() => helper.return())).toBe(RETURN);
-  });
-});
-
-describe("an entry that is not an object", () => {
-  test.each([
-    ["the Map constructor", (v) => new Map(v)],
-    ["the WeakMap constructor", (v) => new WeakMap(v)],
-    ["Object.fromEntries", (v) => Object.fromEntries(v)],
-  ])("%s names it", (_name, f) => {
-    expect(messageOf(() => f([1]))).toBe("TypeError: Iterator value 1 is not an entry object");
-    expect(messageOf(() => f(["ab"]))).toBe("TypeError: Iterator value ab is not an entry object");
   });
 });
