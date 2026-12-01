@@ -281,11 +281,7 @@ var
 
 begin
   FileName := FResults[AIndex].Result.FileName;
-  { before the file's own config is read: --hide-paths from the command line or the root config }
-  if EngineOptions.HidePaths.Present then
-    ShownName := HiddenDiagnosticPath(FileName, EngineOptions.DiagnosticPathRoot)
-  else
-    ShownName := FileName;
+  ShownName := EngineOptions.ShownPath(FileName);
   Res := Default(TBenchmarkFileResult);
   Res.FileName := ShownName;
   Deterministic := FProfileDeterministic.Present;
@@ -302,11 +298,6 @@ begin
       FileConfig := LoadFileConfig(FileConfigPath)
     else
       SetLength(FileConfig, 0);
-    if ResolveFlagOption(EngineOptions.HidePaths, FileConfig) then
-      ShownName := HiddenDiagnosticPath(FileName, EngineOptions.DiagnosticPathRoot)
-    else
-      ShownName := FileName;
-    Res.FileName := ShownName;
     Verdict := FileConfigVerdict(FileConfigPath, FileName);
     Capabilities := ResolveEngineCapabilities(FileConfigPath, FileName);
     Grant := TGocciaImportGrant.Create(Capabilities);
@@ -734,7 +725,7 @@ begin
             RawFiles.Add(APaths[P])
           else
           begin
-            WriteLn(ErrOutput, 'Error: Path not found: ', APaths[P]);
+            WriteLn(ErrOutput, 'Error: Path not found: ', EngineOptions.ShownPath(APaths[P]));
             ExitCode := 1;
             Exit;
           end;

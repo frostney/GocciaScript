@@ -255,7 +255,9 @@ for: the specifier as written, the host (plus a non-default port), or the
 library path as passed to `FFI.open`. It never contains an expanded host path
 ([ADR 0108](adr/0108-specifier-only-module-resolution-errors.md)). The host-side
 report — the CLI's `Suggestion:` line, or `TGocciaRunResult.ErrorSuggestion` for an
-embedder — names the canonical path and how to grant it: `--allow-read=<dir>`
+embedder — names the canonical path (under `--hide-paths`, or an engine's
+`DiagnosticPathRoot`, relative to the root or as `<external>/<name>`:
+[Errors — Hidden paths](errors.md#hidden-paths)) and how to grant it: `--allow-read=<dir>`
 or `"allow-read"` in a `permissions` block for a read the capability does not
 cover (with a note that a computed `import()` is outside the module graph),
 `--allow-ffi[=<dir>]` for a library, `--allow-net=<host>` or `private` for a

@@ -208,8 +208,13 @@ type
       from worker threads. }
     procedure WarnOnce(const AKey, AMessage: string);
     { Parses the config at APath and rejects removed and command-line-only
-      keys and malformed flag values. }
+      keys and malformed flag values. A nested config's "hide-paths" that
+      disagrees with the run's is warned about as ignored. }
     function LoadFileConfig(const APath: string): TConfigEntryArray;
+    { APath as the run's output shows it: under --hide-paths relative to the
+      root or <external>/<name>, as it is otherwise
+      (TGocciaEngineOptions.ShownPath) }
+    function ShownPath(const APath: string): string;
     { Loads and validates, on the calling thread, the config and permissions
       block of every distinct config governing AFiles (each file's nearest
       config, else the root config), so a config error stops the run before
@@ -831,9 +836,30 @@ end;
 
 function TGocciaCLIApplication.LoadFileConfig(
   const APath: string): TConfigEntryArray;
+var
+  Value: string;
 begin
   Result := ParseConfigFile(APath);
   ValidateConfigEntries(Result, FAllOptions);
+  { --hide-paths holds for the whole run (ADR 0225): a nested config cannot
+    turn it on or off, so a value that disagrees is reported as ignored }
+  if Assigned(FEngineOptions) and
+     FindConfigEntry(Result, FEngineOptions.HidePaths.LongName, Value) and
+     ((Value = 'true') <> FEngineOptions.HidePaths.Present) and
+     ((FRootConfigPath = '') or
+      (TrustKeyForPath(APath) <> TrustKeyForPath(FRootConfigPath))) then
+    WarnOnce(TrustKeyForPath(APath) + #0 + FEngineOptions.HidePaths.LongName,
+      Format('Warning: %s sets "%s": %s, which only the command line and the ' +
+      'root config set; ignoring it', [ShownPath(APath),
+      FEngineOptions.HidePaths.LongName, Value]));
+end;
+
+function TGocciaCLIApplication.ShownPath(const APath: string): string;
+begin
+  if Assigned(FEngineOptions) then
+    Result := FEngineOptions.ShownPath(APath)
+  else
+    Result := APath;
 end;
 
 procedure TGocciaCLIApplication.ValidateFileConfigs(const AFiles: TStrings);
@@ -999,7 +1025,7 @@ begin
     CapabilityPolicyName, HonorsUnsafeRequests, HonorsSandboxSection);
   for I := 0 to High(Warnings) do
     WarnOnce(Result.ConfigPath + #0 + Warnings[I],
-      'Warning: ' + Result.ConfigPath + ' ' + Warnings[I]);
+      'Warning: ' + ShownPath(Result.ConfigPath) + ' ' + Warnings[I]);
   WarnUnreadSandboxSection(Result);
 end;
 
@@ -1012,7 +1038,7 @@ begin
       (AVerdict.ConfigPath <> TrustKeyForPath(FRootConfigPath))) then
     WarnOnce(AVerdict.ConfigPath + #0 + SANDBOX_CONFIG_KEY, Format(
       'Warning: %s declares a "%s" section, which %s reads only from the ' +
-      'root config; ignoring it', [AVerdict.ConfigPath, SANDBOX_CONFIG_KEY,
+      'root config; ignoring it', [ShownPath(AVerdict.ConfigPath), SANDBOX_CONFIG_KEY,
       Name]));
 end;
 
@@ -1901,9 +1927,13 @@ begin
     end
     else
       FRootConfigPath := '';
+    { --hide-paths holds for the whole run: only the command line and the root
+      config, both applied by now, turn it on (ADR 0225) }
     if Assigned(FEngineOptions) then
     begin
-      if FRootConfigPath <> '' then
+      if not FEngineOptions.HidePaths.Present then
+        FEngineOptions.DiagnosticPathRoot := ''
+      else if FRootConfigPath <> '' then
         FEngineOptions.DiagnosticPathRoot :=
           DiagnosticPathRootOf(ExtractFileDir(ExpandFileName(FRootConfigPath)))
       else

@@ -211,7 +211,7 @@ implementation
 
 uses
   Math, MemoryDetection, Generics.Collections, Goccia.Artifact, Goccia.Builtins, Goccia.Instructions, Goccia.VM, Goccia.Typed, Goccia.Modules, Goccia.Snapshot, Goccia.Promise, Goccia.Atomics, Goccia.Eval, Goccia.Weak, Goccia.HeapSnapshot,
-  Goccia.Spec.Data, Goccia.Version, Goccia.Platform, Goccia.URL.Parser, Goccia.SourcePipeline, Goccia.Vitest.MockHoist,
+  Goccia.DiagnosticPaths, Goccia.Spec.Data, Goccia.Version, Goccia.Platform, Goccia.URL.Parser, Goccia.SourcePipeline, Goccia.Vitest.MockHoist,
   Goccia.AST.Report, Goccia.FileExtensions, TextSemantics, TextEncoding, Goccia.HostSemver, Goccia.DataTree,
   Goccia.YAML, Goccia.TOML, Goccia.URI, Goccia.NativeLimits, Goccia.Modules.Virtual, Goccia.Packages.Address, Goccia.Error.Suggestions,
   Goccia.Fetch, Goccia.Sandbox, TimingUtils, Goccia.ThreadCleanupRegistry, ConsoleStreams, Goccia.EngineFault;
@@ -1980,11 +1980,13 @@ begin
     Pending := VUndefined;
     Exit(-2);
   end;
+  { the paths as diagnostics show them (--hide-paths, Goccia.DiagnosticPaths) }
   case Denial of
-    rdDenied: Suggestion := Format(SSuggestReadDenied, [Canonical]);
-    rdOutsideProject: Suggestion := Format(SSuggestReadNotGranted, [Canonical, ExtractFileDir(Canonical)]);
+    rdDenied: Suggestion := Format(SSuggestReadDenied, [ShownHostPath(Canonical)]);
+    rdOutsideProject: Suggestion := Format(SSuggestReadNotGranted, [ShownHostPath(Canonical),
+      ShownHostPath(ExtractFileDir(Canonical))]);
   else
-    Suggestion := Format(SSuggestReadComputed, [Canonical, ExtractFileDir(Canonical)]);
+    Suggestion := Format(SSuggestReadComputed, [ShownHostPath(Canonical), ShownHostPath(ExtractFileDir(Canonical))]);
   end;
   Result := DenyResolution('read', Spec, Suggestion);
 end;
@@ -1995,7 +1997,8 @@ begin
   if ShadowWarned = nil then ShadowWarned := TStringList.Create;
   if ShadowWarned.IndexOf(UTF8Encode(Key)) >= 0 then Exit;
   ShadowWarned.Add(UTF8Encode(Key));
-  WriteLn(ErrOutput, 'Warning: virtual module "', UTF8Encode(Key), '" shadows module "', UTF8Encode(Path), '".');
+  WriteLn(ErrOutput, 'Warning: virtual module "', UTF8Encode(Key), '" shadows module "',
+    UTF8Encode(StackSourceForDisplay(Path)), '".');
 end;
 
 const

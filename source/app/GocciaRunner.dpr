@@ -249,7 +249,7 @@ begin
           else
           begin
             { GocciaRunner's RunScriptsParallel line for a file its worker could not run }
-            WriteLn('Error in ', FFileName, ': ', E.Message);
+            WriteLn('Error in ', FApp.EngineOptions.ShownPath(FFileName), ': ', E.Message);
             ExitCode := 1;
           end;
           Exit;
@@ -905,8 +905,9 @@ end;
 
 { --host-environment's module, else a config's "host-environment" (against that config's directory): the path,
   or '' for none. The command line's names a file from the working directory. }
-{ a bytecode file's bytes, at most the format's limit (Goccia.Artifact checks them) }
-function ReadBytecodeFile(const AFileName: string): RawByteString;
+{ a bytecode file's bytes, at most the format's limit (Goccia.Artifact checks them); AShownName: the file as the
+  limit's error names it (--hide-paths) }
+function ReadBytecodeFile(const AFileName, AShownName: string): RawByteString;
 var
   Stream: TFileStream;
 begin
@@ -914,7 +915,7 @@ begin
   Stream := TFileStream.Create(AFileName, fmOpenRead or fmShareDenyWrite);
   try
     if Stream.Size > GOCCIA_GBC_MAX_FILE_BYTES then
-      raise Exception.CreateFmt('Bytecode file %s exceeds the %d byte limit', [AFileName, GOCCIA_GBC_MAX_FILE_BYTES]);
+      raise Exception.CreateFmt('Bytecode file %s exceeds the %d byte limit', [AShownName, GOCCIA_GBC_MAX_FILE_BYTES]);
     SetLength(Result, Stream.Size);
     if Stream.Size > 0 then
       Stream.ReadBuffer(Result[1], Stream.Size);
@@ -941,7 +942,8 @@ begin
     MapPath := FSourceMap.ValueOr('');
     if MapPath = '' then
       MapPath := AFileName + EXT_MAP;
-    WriteSourceMapIfAvailable(Transformed.SourceMap, MapPath, AFileName, AFileName, not IsJsonOutput);
+    if WriteSourceMapIfAvailable(Transformed.SourceMap, MapPath, AFileName, AFileName) and not IsJsonOutput then
+      WriteLn(Format('  Source map written to %s', [EngineOptions.ShownPath(MapPath)]));
   finally
     Transformed.SourceMap.Free;
     Transformed.OriginMap.Free;
@@ -1211,7 +1213,7 @@ begin
         WriteRunSourceMap(AFileName, ASource);
       { a bytecode file (GocciaBundler's output) runs from its bytes }
       if SameText(ExtractFileExt(AFileName), EXT_GBC) then
-        RunResult := Engine.RunArtifact(AFileName, ReadBytecodeFile(AFileName))
+        RunResult := Engine.RunArtifact(AFileName, ReadBytecodeFile(AFileName, EngineOptions.ShownPath(AFileName)))
       else
         RunResult := Engine.Run(AFileName, StringListToEngineSourceText(ASource));
       if IsJsonOutput then
@@ -1256,7 +1258,7 @@ begin
       { a parallel worker prints no banner and no value, so it does not convert one either }
       if FQuietWorkers then
         Exit;
-      WriteLn('Running script (bytecode): ', AFileName);
+      WriteLn('Running script (bytecode): ', EngineOptions.ShownPath(AFileName));
       WriteLn('  Lex: (in Compile) | Parse: (in Compile) | Compile: ',
         FormatDuration(RunResult.CompileNanoseconds), ' | Execute: ',
         FormatDuration(RunResult.ExecuteNanoseconds), ' | Total: ',
@@ -1322,7 +1324,7 @@ begin
   if SameText(ExtractFileExt(AFileName), EXT_GBC) then
   begin
     if not FileExists(AFileName) then
-      raise Exception.Create('File not found: ' + AFileName);
+      raise Exception.Create('File not found: ' + EngineOptions.ShownPath(AFileName));
     Result := TStringList.Create;
   end
   else
@@ -1587,7 +1589,7 @@ begin
       else if FileExists(APaths[I]) then
         Files.Add(APaths[I])
       else if IsJsonOutput then
-        raise Exception.Create('Path not found: ' + APaths[I]);
+        raise Exception.Create('Path not found: ' + EngineOptions.ShownPath(APaths[I]));
     if IsJsonOutput then
     begin
       { the files, or with --multifile their sections, as one report }
@@ -1644,7 +1646,7 @@ begin
         RunFile(APaths[I]);
     end
     else
-      raise Exception.Create('Path not found: ' + APaths[I]);
+      raise Exception.Create('Path not found: ' + EngineOptions.ShownPath(APaths[I]));
 end;
 
 { --coverage's reports, as GocciaRunner writes them: the summary (and one file's detail), then the LCOV or JSON

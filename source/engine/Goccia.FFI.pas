@@ -29,7 +29,7 @@ implementation
 uses
   {$IFDEF LINUX}BaseUnix,{$ENDIF}
   SysUtils, Math,
-  Goccia.CapabilityAudit, Goccia.Error.Messages, Goccia.Error.Suggestions, Goccia.FFI.ABI, Goccia.FFI.Call, Goccia.FFI.LibraryGuard,
+  Goccia.CapabilityAudit, Goccia.DiagnosticPaths, Goccia.Error.Messages, Goccia.Error.Suggestions, Goccia.FFI.ABI, Goccia.FFI.Call, Goccia.FFI.LibraryGuard,
   Goccia.FFI.CallbackSlots, Goccia.FFI.Types, Goccia.FFI.UTF8String, Goccia.URI,
   Goccia.Core, Goccia.Instructions, Goccia.VM, Goccia.Eval, Goccia.Typed, Goccia.ThreadCleanupRegistry,
   FileUtils, Goccia.ModuleResolver, Goccia.Modules.Resolver, Goccia.HostAPI, Goccia.EngineFault;
@@ -1696,8 +1696,10 @@ begin
   begin
     LoadPath := CanonicalCapabilityPath(LoadPath);
     Allowed := Caps.AllowsPath(gcFFI, LoadPath);
-    if Caps.DeniesPath(gcFFI, LoadPath) then Detail := Format(SSuggestFFIDenied, [LoadPath])
-    else Detail := Format(SSuggestFFINotGranted, [LoadPath, ExtractFileDir(LoadPath)]);
+    { the paths as diagnostics show them (--hide-paths, Goccia.DiagnosticPaths) }
+    if Caps.DeniesPath(gcFFI, LoadPath) then Detail := Format(SSuggestFFIDenied, [ShownHostPath(UTF8Encode(LoadPath))])
+    else Detail := Format(SSuggestFFINotGranted, [ShownHostPath(UTF8Encode(LoadPath)),
+      ShownHostPath(UTF8Encode(ExtractFileDir(LoadPath)))]);
   end;
   if not Allowed then Exit(Deny(Detail, NOT_COVERED_REASON));
   if not AuditOpen(True, LibPath, 'the ffi capability covers this library') then Exit(False);
@@ -1717,7 +1719,8 @@ begin
     if (PinnedPath = '') or not Caps.AllowsCanonicalPath(gcFFI, PinnedPath) then
     begin
       FpClose(Fd);
-      Exit(Deny(Format('the ffi capability does not cover %s', [PinnedPath]), CHANGED_REASON));
+      Exit(Deny(Format('the ffi capability does not cover %s', [ShownHostPath(UTF8Encode(PinnedPath))]),
+        CHANGED_REASON));
     end;
     if IsProvider and not VerifyProvider(ReadHostHandleBytes(THandle(Fd), LibBytes, ReadErr)) then
     begin
@@ -1740,7 +1743,8 @@ begin
     if not Caps.AllowsCanonicalPath(gcFFI, PinnedPath) then
     begin
       ClosePinnedHostFile(Pin);
-      Exit(Deny(Format('the ffi capability does not cover %s', [PinnedPath]), CHANGED_REASON));
+      Exit(Deny(Format('the ffi capability does not cover %s', [ShownHostPath(UTF8Encode(PinnedPath))]),
+        CHANGED_REASON));
     end;
     if IsProvider and not VerifyProvider(ReadHostHandleBytes(Pin, LibBytes, ReadErr)) then
     begin

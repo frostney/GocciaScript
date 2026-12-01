@@ -34,6 +34,11 @@ function StackPathRoot: UnicodeString; noinline;
 function StackSourceForDisplay(const ASource: UnicodeString): UnicodeString;
   noinline;
 
+{ APath, a host file or directory that an error's message or suggestion or a
+  warning names, as this thread's stack root shows it (StackSourceForDisplay);
+  APath as it is without a root }
+function ShownHostPath(const APath: string): string;
+
 { AText with the file of each frame line from line AFirstFrameLine on
   (counting from 0; a line "    at <name> (<file>:<line>:<column>)") shown as
   StackSourceForDisplay shows it; AText as it is without a root. For a stack
@@ -119,6 +124,20 @@ begin
   Result := ARelative <> '';
 end;
 
+{ APath as shown under ARoot: '.' for the root itself (a directory a message
+  names), its relative path inside it }
+function TryShownUnder(const APath, ARoot: string;
+  out AShown: string): Boolean;
+begin
+  if SameHostPathText(ExcludeTrailingHostPathDelimiter(APath),
+     ExcludeTrailingHostPathDelimiter(ARoot)) then
+  begin
+    AShown := '.';
+    Exit(True);
+  end;
+  Result := TryRelativeTo(APath, ARoot, AShown);
+end;
+
 { AName under ARoot, whose real path is ARealRoot; AKnowsRealRoot False: it
   is resolved only when the spelling alone does not place AName inside ARoot }
 function HiddenPathUnder(const AName, ARoot: string; ARealRoot: string;
@@ -135,16 +154,16 @@ begin
     Absolute := ExpandHostFileName(AName)
   else
     Exit;
-  if TryRelativeTo(Absolute, ARoot, Relative) then
+  if TryShownUnder(Absolute, ARoot, Relative) then
     Exit(Relative);
   if not AKnowsRealRoot then
     ARealRoot := CanonicalHostPath(ARoot);
-  if (ARealRoot <> '') and TryRelativeTo(Absolute, ARealRoot, Relative) then
+  if (ARealRoot <> '') and TryShownUnder(Absolute, ARealRoot, Relative) then
     Exit(Relative);
   { a path spelled through a link }
   RealPath := CanonicalHostPath(Absolute);
   if (ARealRoot <> '') and (RealPath <> '') and
-     TryRelativeTo(RealPath, ARealRoot, Relative) then
+     TryShownUnder(RealPath, ARealRoot, Relative) then
     Exit(Relative);
   Result := EXTERNAL_DIAGNOSTIC_PATH + ExtractFileName(Absolute);
 end;
@@ -210,6 +229,13 @@ begin
   Slot := NextShownName;
   ShownNames[Slot] := Entry;
   NextShownName := (Slot + 1) mod SHOWN_NAME_CACHE_SIZE;
+end;
+
+function ShownHostPath(const APath: string): string;
+begin
+  if StackPathRoot = '' then
+    Exit(APath);
+  Result := UTF8Encode(StackSourceForDisplay(UTF8Decode(APath)));
 end;
 
 { ALine's file shown as StackSourceForDisplay shows it, when ALine is a frame

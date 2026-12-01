@@ -186,7 +186,7 @@ begin
     if Assigned(Transformed.SourceMap) then
       Transformed.SourceMap.SetSourceContent(0, Text);
     WriteSourceMapIfAvailable(Transformed.SourceMap, AOutput.MapOutputPath,
-      AOutput.OutputPath, SourceName, False);
+      AOutput.OutputPath, SourceName);
   finally
     Transformed.SourceMap.Free;
     Transformed.OriginMap.Free;
@@ -208,7 +208,7 @@ var
   SnapshotErr: UnicodeString;
 begin
   if not AQuiet then
-    WriteLn('Compiling: ', AOutput.InputFile);
+    WriteLn('Compiling: ', EngineOptions.ShownPath(AOutput.InputFile));
   StartTime := GetNanoseconds;
   { CLI flag > per-file config > root config > default }
   FileConfigPath := DiscoverFileConfigPath(AOutput.InputFile);
@@ -251,7 +251,7 @@ begin
   EndTime := GetNanoseconds;
   if not AQuiet then
     WriteLn(SysUtils.Format('  Compiled to %s (%s)',
-      [AOutput.OutputPath, FormatDuration(EndTime - StartTime)]));
+      [EngineOptions.ShownPath(AOutput.OutputPath), FormatDuration(EndTime - StartTime)]));
 end;
 
 function TBundlerApp.ResolveOutputPath(const AInputFile,
@@ -456,7 +456,7 @@ begin
       begin
         if Parallel then
         begin
-          WriteLn('Error in ', FPlan[I].InputFile, ': ', Workers[I].FErrorDetail);
+          WriteLn('Error in ', EngineOptions.ShownPath(FPlan[I].InputFile), ': ', Workers[I].FErrorDetail);
           ExitCode := 1;
         end
         else if ErrorClass = nil then
@@ -546,7 +546,7 @@ begin
       else
       begin
         if not FileExists(Inputs[I]) then
-          raise Exception.Create('Path not found: ' + Inputs[I]);
+          raise Exception.Create('Path not found: ' + EngineOptions.ShownPath(Inputs[I]));
         Found := TStringList.Create;
         Found.Add(Inputs[I]);
       end;
