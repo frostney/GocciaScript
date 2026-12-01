@@ -249,8 +249,8 @@ The line and block comment tokens are the comments in `comments`, at the same ra
 With `jsx` on, the text is rewritten before it is parsed, but nothing in the
 result is measured in that rewrite: offsets and positions alike are mapped back
 to the file as written, so `source.slice(node.start, node.end)` is the node's
-own text. Comments the transformer removes — one between JSX attributes, or a
-child container holding nothing else — are in `comments` too, in source order
+own text. Comments the transformer removes — one inside a tag, or a child container
+holding nothing else — are in `comments` too, in source order
 among the others, although the parser never sees them.
 
 In the expression view an element is a `JSXElement` covering the element as

@@ -1,5 +1,5 @@
 /*---
-description: Whitespace and comments may stand wherever TypeScript's JSX allows them inside a tag, around an attribute's =, after a spread's {, after < and inside a closing tag
+description: Whitespace and comments may stand around an attribute's =, after a spread's {, and inside a closing tag, and a comment after <, as TypeScript's JSX allows
 features: [jsx]
 ---*/
 
@@ -40,13 +40,14 @@ describe("trivia inside a JSX tag", () => {
     expect(el.props).toEqual({ value: 2 });
   });
 
-  test("a comment between < and the tag name", () => {
-    const el = </* c */div />;
-    expect(el.tag).toBe("div");
+  test("whitespace alone between < and a name does not open an element", () => {
+    const a = 1;
+    const b = 2;
+    expect([a < b]).toEqual([true]);
   });
 
-  test("whitespace between < and the tag name", () => {
-    const el = < div />;
+  test("a comment between < and the tag name", () => {
+    const el = </* c */div />;
     expect(el.tag).toBe("div");
   });
 
@@ -63,8 +64,9 @@ describe("trivia inside a JSX tag", () => {
   test("a comparison on the line after an expression is still a comparison", () => {
     const a = 1;
     const b = 2;
-    const less = a
-      < b;
-    expect(less).toBe(true);
+    const c = 3;
+    const result = a
+      < /* c */ b > c;
+    expect(result).toBe(false);
   });
 });
