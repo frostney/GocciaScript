@@ -224,11 +224,40 @@ interface
 
 implementation
 
-{$IF defined(Total)} procedure Bar(count: Integer); begin Total := count; end; {$ENDIF}
-{ see Baz(value) } function Qux(count: Integer): Integer; begin Result := value + count; end;
+{$IF defined(Total)} procedure bar(count: Integer); begin Total := count; end; {$ENDIF}
+{ see Baz(value) } function qux(count: Integer): Integer; begin Result := value + count; end;
 
 end.
 """
+
+# A comment's parentheses and words after a declaration do not change where
+# the declaration ends or whether it is external, and a brace in a star
+# comment opens nothing.
+COMMENT_AFTER_DECLARATION = """unit Sample;
+
+interface
+
+implementation
+
+procedure Run(value: Integer); // (see below, was external once
+begin
+  (* const f = () => { *)
+  WriteLn(value , 1) ;
+end;
+
+procedure Walk(steps: Integer);
+begin
+  WriteLn(steps);
+end;
+
+end.
+"""
+
+COMMENT_AFTER_DECLARATION_FORMATTED = COMMENT_AFTER_DECLARATION.replace(
+    "procedure Run(value: Integer);", "procedure Run(AValue: Integer);").replace(
+    "  WriteLn(value , 1) ;", "  WriteLn(AValue, 1);").replace(
+    "procedure Walk(steps: Integer);", "procedure Walk(ASteps: Integer);").replace(
+    "  WriteLn(steps);", "  WriteLn(ASteps);")
 
 # Spaces before `;`, `)` and `,` go in code, and stay in comments and strings.
 STRAY_SPACES = """unit Sample;
@@ -338,6 +367,8 @@ with tempfile.TemporaryDirectory(prefix="goccia-format-check-") as directory:
     assert format_text(COMMENT_BEFORE_ROUTINE) == COMMENT_BEFORE_ROUTINE, (
         format_text(COMMENT_BEFORE_ROUTINE))
     assert format_text(STRAY_SPACES) == STRAY_SPACES_FORMATTED, format_text(STRAY_SPACES)
+    assert format_text(COMMENT_AFTER_DECLARATION) == COMMENT_AFTER_DECLARATION_FORMATTED, (
+        format_text(COMMENT_AFTER_DECLARATION))
     assert format_text(INLINE_AFTER_COMMENT) == INLINE_AFTER_COMMENT, (
         format_text(INLINE_AFTER_COMMENT))
 

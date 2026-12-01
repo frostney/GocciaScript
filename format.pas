@@ -396,7 +396,7 @@ end;
 
 // The line with every comment, string literal and compiler directive blanked
 // to AFill, so its code keeps its columns (CodeOutsideComments drops them);
-// AState carries a { } or (* *) comment from one line to the next
+// AState carries a brace or parenthesised comment from one line to the next
 function StripCodeLine(const ALine: string; var AState: TCommentState;
   const AFill: Char = ' '): string;
 var
@@ -483,6 +483,19 @@ begin
     Last := ALines.Count - 1;
   for I := 0 to Last do
     Result.Add(StripCodeLine(ALines[I], State));
+end;
+
+// Whether line AIndex starts a routine declaration: the line starts with a
+// routine keyword both as written and in its code (ACodeLines, from
+// StripCodeLines). In code alone, a wrapped comment line that starts with
+// "function" reads as a routine; as written alone, so would a line in such a
+// comment. A routine after a comment or directive on its line is left alone,
+// as it always was: FixParamNames reads the parameter list as written, and the
+// parentheses in front would be taken for it.
+function IsRoutineStart(const ALines, ACodeLines: TStringList;
+  const AIndex: Integer): Boolean;
+begin
+  Result := IsFuncDeclStart(ALines[AIndex]) and IsFuncDeclStart(ACodeLines[AIndex]);
 end;
 
 // The line with each whole-word AOld in its code replaced by ANew; comments,
@@ -614,15 +627,12 @@ begin
   Result := False;
   OldNames := TStringList.Create;
   NewNames := TStringList.Create;
-  // a routine starts a line, in code: never in a comment that wraps onto a
-  // line starting with "function", nor after a comment or directive, whose
-  // parentheses the parameter list would be read from
   CodeLines := StripCodeLines(ALines);
   try
     for I := 0 to ALines.Count - 1 do
     begin
-      if IsFuncDeclStart(ALines[I]) and IsFuncDeclStart(CodeLines[I]) and
-         not IsExternalDeclaration(ALines, I) then
+      if IsRoutineStart(ALines, CodeLines, I) and
+         not IsExternalDeclaration(CodeLines, I) then
       begin
         FuncName := ExtractFuncName(CodeLines[I]);
         if (FuncName <> '') and not IsPascalCase(FuncName) then
@@ -787,16 +797,20 @@ var
   State: TCommentState;
 begin
   Result := False;
-  // a routine starts a line, in code, as in FixFuncNames
+  // the declaration's extent and an external directive are read from its code,
+  // so a comment's parentheses or words cannot move them; the parameter list
+  // is read as written, because in code alone a parameter list holding
+  // {$IFDEF X}constref{$ELSE}const{$ENDIF} would read "constref const" and
+  // rename the second modifier
   CodeLines := StripCodeLines(ALines);
   try
     I := 0;
     while I < ALines.Count do
     begin
-      if IsFuncDeclStart(ALines[I]) and IsFuncDeclStart(CodeLines[I]) and
-         not IsExternalDeclaration(ALines, I) then
+      if IsRoutineStart(ALines, CodeLines, I) and
+         not IsExternalDeclaration(CodeLines, I) then
       begin
-        DeclEnd := FindDeclEnd(ALines, I);
+        DeclEnd := FindDeclEnd(CodeLines, I);
 
         DeclText := ALines[I];
         for J := I + 1 to DeclEnd do
@@ -1013,8 +1027,7 @@ begin
   CodeLines := StripCodeLines(ALines, ALine);
   try
     for StartLine := ALine downto 0 do
-      if IsFuncDeclStart(ALines[StartLine]) and
-         IsFuncDeclStart(CodeLines[StartLine]) then
+      if IsRoutineStart(ALines, CodeLines, StartLine) then
       begin
         Result := FindRoutineDeclarationEnd(ALines, StartLine) = ALine;
         Exit;
