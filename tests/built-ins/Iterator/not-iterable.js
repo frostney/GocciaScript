@@ -1,6 +1,6 @@
 /*---
 description: A value that is not iterable gets the engine's catalogue text, whichever syntax or built-in meets it
-features: [Symbol.iterator, Symbol.asyncIterator, Map, Set, WeakMap, WeakSet, Map.groupBy, Object.groupBy, Object.fromEntries, Array.from, Array.fromAsync, TypedArray, Iterator.from, Iterator.concat, Iterator.zip, Iterator.zipKeyed, iterator-helpers, AggregateError, Promise.all, generators, async-iteration]
+features: [Symbol.iterator, Symbol.asyncIterator, Map, Set, WeakMap, WeakSet, Map.groupBy, Object.groupBy, Object.fromEntries, Array.from, Array.fromAsync, TypedArray, Iterator.from, Iterator.concat, Iterator.zip, Iterator.zipKeyed, iterator-helpers, AggregateError, Promise.all, generators, async-iteration, Intl.ListFormat, Math.sumPrecise, set-methods]
 ---*/
 
 // ES2026 §7.4.2 GetIterator and §7.3.11 GetMethod throw a TypeError when a value has no callable @@iterator. Syntax
@@ -36,7 +36,6 @@ describe("a value that is not iterable", () => {
     ["a typed array's constructor", (v) => new Uint8Array(v), false],
     ["%TypedArray%.from", (v) => Uint8Array.from(v), false],
     ["the AggregateError constructor", (v) => new AggregateError(v), true],
-    ["Iterator.concat", (v) => Iterator.concat(v), true],
   ])("%s names its type", (_name, f, nullIsNotIterable) => {
     expect(messageOf(() => f(withIterator({}, 4)))).toBe("TypeError: 'object' is not iterable");
     if (nullIsNotIterable) expect(messageOf(() => f(withIterator({}, null)))).toBe("TypeError: 'object' is not iterable");
@@ -99,9 +98,56 @@ describe("a value that is not iterable", () => {
     expect(messageOf(() => Uint8Array.from(null))).toBe("TypeError: 'null' is not iterable");
   });
 
-  test("Iterator.zip's iterables, and an iterable among them, are named", () => {
-    expect(messageOf(() => Iterator.zip(withIterator({}, 4)))).toBe("TypeError: 'object' is not iterable");
-    expect(messageOf(() => Iterator.zip([withIterator({}, 4)]))).toBe("TypeError: 'object' is not iterable");
+  test("Iterator.concat, Iterator.zip and Iterator.zipKeyed say their own texts", () => {
+    const concat = "TypeError: Iterator.concat requires all arguments to be iterable";
+    expect(messageOf(() => Iterator.concat(withIterator({}, 4)))).toBe(concat);
+    expect(messageOf(() => Iterator.concat(withIterator({}, null)))).toBe(concat);
+    expect(messageOf(() => Iterator.zip(withIterator({}, 4)))).toBe(
+      "TypeError: Iterator.zip: first argument must be iterable"
+    );
+    expect(messageOf(() => Iterator.zip([withIterator({}, 4)]))).toBe(
+      "TypeError: Iterator.zip: all items in iterables must be iterable"
+    );
+    expect(messageOf(() => Iterator.zipKeyed({ a: withIterator({}, 4) }))).toBe(
+      'TypeError: Iterator.zipKeyed: property "a" value must be iterable'
+    );
+  });
+
+  test("Intl.ListFormat's format and formatToParts name it", () => {
+    const lf = new Intl.ListFormat("en");
+    for (const f of [(v) => lf.format(v), (v) => lf.formatToParts(v)]) {
+      expect(messageOf(() => f(5))).toBe("TypeError: 'number' is not iterable");
+      expect(messageOf(() => f(null))).toBe("TypeError: 'null' is not iterable");
+      expect(messageOf(() => f(withIterator({}, 4)))).toBe("TypeError: 'object' is not iterable");
+    }
+  });
+
+  test("Math.sumPrecise says its own text, and reads @@iterator once", () => {
+    const text = "TypeError: Math.sumPrecise: argument is not iterable";
+    expect(messageOf(() => Math.sumPrecise(5))).toBe(text);
+    expect(messageOf(() => Math.sumPrecise(null))).toBe(text);
+    expect(messageOf(() => Math.sumPrecise(withIterator({}, 4)))).toBe(text);
+    let reads = 0;
+    const counted = {
+      get [Symbol.iterator]() {
+        reads++;
+        return () => [1, 2].values();
+      },
+    };
+    expect(Math.sumPrecise(counted)).toBe(3);
+    expect(reads).toBe(1);
+  });
+
+  test("the engine's built-ins written in JavaScript name a Map or a Set by its class too", async () => {
+    const map = withIterator(new Map(), 4);
+    const set = withIterator(new Set(), 4);
+    expect(messageOf(() => [1].values().flatMap(() => map).next())).toBe("TypeError: 'Map' is not iterable");
+    expect(messageOf(() => new Intl.ListFormat("en").format(set))).toBe("TypeError: 'Set' is not iterable");
+    let message = "fulfilled";
+    await Array.fromAsync(set).catch((e) => {
+      message = `${e.constructor.name}: ${e.message}`;
+    });
+    expect(message).toBe("TypeError: 'Set' is not iterable");
   });
 
   test("flatMap, zip and zipKeyed reject a primitive with their own text, a string included", () => {
@@ -155,6 +201,32 @@ describe("a value that is not iterable", () => {
         });
         expect(message).toBe(`TypeError: ${text}`);
       }
+  });
+});
+
+describe("an iterator whose return is not callable", () => {
+  const RETURN = "TypeError: Iterator return property must be callable";
+  const withReturn = (value) => ({
+    [Symbol.iterator]() {
+      return { next: () => ({ value: 9, done: false }), return: value };
+    },
+  });
+
+  test("closing it after a break, a destructuring or a Set method's early answer says so", () => {
+    expect(messageOf(() => {
+      for (const _ of withReturn(4)) break;
+    })).toBe(RETURN);
+    expect(messageOf(() => {
+      const [_] = withReturn("r");
+    })).toBe(RETURN);
+    const like = { size: 1, has: () => false, keys: () => withReturn(4)[Symbol.iterator]() };
+    expect(messageOf(() => new Set([1]).isSupersetOf(like))).toBe(RETURN);
+  });
+
+  test("an iterator helper's return says so", () => {
+    const helper = Iterator.prototype.map.call(withReturn(4)[Symbol.iterator](), (x) => x);
+    helper.next();
+    expect(messageOf(() => helper.return())).toBe(RETURN);
   });
 });
 

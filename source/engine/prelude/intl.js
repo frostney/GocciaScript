@@ -603,10 +603,27 @@
     return o;
   }
   makeService(ListFormat, "ListFormat", 0, ListFormatProto);
-  // 14.5.4 StringListFromIterable
+  // the engine's TypeError for a value that is not iterable ('%s' is not iterable): its type, null for null, a Map's or a
+  // Set's class (the intrinsic size getters, which run no script)
+  var MapSizeGetter = Obj.getOwnPropertyDescriptor(Map.prototype, "size").get;
+  var SetSizeGetter = Obj.getOwnPropertyDescriptor(Set.prototype, "size").get;
+  function notIterable(v) {
+    var name = v === null ? "null" : typeof v;
+    if (name === "object") {
+      try { ReflectApply(MapSizeGetter, v, []); name = "Map"; } catch (e) {
+        try { ReflectApply(SetSizeGetter, v, []); name = "Set"; } catch (e2) {}
+      }
+    }
+    return typeError("'" + name + "' is not iterable");
+  }
+  // 14.5.4 StringListFromIterable (step 2, GetIterator: its method read once)
   function StringListFromIterable(iterable) {
     if (iterable === undefined) return [];
-    var list = [], it = iterable[Sym.iterator]();
+    if (iterable === null) throw notIterable(iterable);
+    var m = iterable[Sym.iterator];
+    if (!isCallable(m)) throw notIterable(iterable);
+    var list = [], it = ReflectApply(m, iterable, []);
+    if (!isObject(it)) throw typeError("iterator is not an object");
     var next = it.next;
     while (true) {
       if (!isCallable(next)) throw typeError("iterator.next is not a function");

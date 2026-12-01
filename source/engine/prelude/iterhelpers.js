@@ -24,11 +24,11 @@
   function def(o, k, v) { defineProperty(o, k, { __proto__: null, value: v, writable: true, enumerable: false, configurable: true }); }
   function sameValueZero(a, b) { return a === b || (a !== a && b !== b); }
 
-  // 7.3.11 GetMethod
-  function getMethod(v, k) {
-    var f = v[k];
+  // 7.3.11 GetMethod(iterator, "return"), as IteratorClose reads it
+  function returnMethod(it) {
+    var f = it.return;
     if (f === undefined || f === null) return undefined;
-    if (!isCallable(f)) throw new TypeErr("not a function");
+    if (!isCallable(f)) throw new TypeErr("Iterator return property must be callable");
     return f;
   }
   // 7.4.2 GetIteratorDirect
@@ -51,11 +51,11 @@
   function stepValue(rec) { return step(rec, true); }
   // 7.4.11 IteratorClose with a throw completion: errors of return() are dropped
   function closeThrow(it) {
-    try { var f = getMethod(it, "return"); if (f !== undefined) apply(f, it, []); } catch (e) {}
+    try { var f = returnMethod(it); if (f !== undefined) apply(f, it, []); } catch (e) {}
   }
   // 7.4.11 IteratorClose with a normal or return completion
   function closeNormal(it) {
-    var f = getMethod(it, "return");
+    var f = returnMethod(it);
     if (f === undefined) return;
     var r = apply(f, it, []);
     if (!isObject(r)) throw new TypeErr("iterator return() result is not an object");
@@ -93,11 +93,12 @@
     if (!isCallable(f)) throw notIterable(v, text);
     return f;
   }
-  // 7.4.3 GetIteratorFlattenable (text: Iterator.from's own). A primitive it rejects is not "not iterable" (a string
-  // is), so flatMap and zip keep their own text for one; an @@iterator that is not callable is the engine's
-  function flattenable(obj, allowStrings, text) {
+  // 7.4.3 GetIteratorFlattenable: text for an @@iterator that is not callable (the caller's own, else the engine's),
+  // primitiveText for a primitive it rejects, which is not "not iterable" (a string is): Iterator.from's own text for
+  // both, flatMap's and zip's a text of their own
+  function flattenable(obj, allowStrings, text, primitiveText) {
     if (!isObject(obj) && !(allowStrings && typeof obj === "string"))
-      throw new TypeErr(text !== undefined ? text : "not an iterable or iterator object");
+      throw new TypeErr(primitiveText !== undefined ? primitiveText : "not an iterable or iterator object");
     var m = iteratorMethod(obj, text), it;
     if (m === undefined) it = obj;
     else it = apply(m, obj, []);
@@ -105,9 +106,9 @@
     return direct(it);
   }
   // 7.4.2 GetIterator(obj, sync)
-  function getIterator(obj) {
-    var m = iteratorMethod(obj);
-    if (m === undefined) throw notIterable(obj);
+  function getIterator(obj, text) {
+    var m = iteratorMethod(obj, text);
+    if (m === undefined) throw notIterable(obj, text);
     var it = apply(m, obj, []);
     if (!isObject(it)) throw new TypeErr("iterator is not an object");
     return direct(it);
@@ -164,7 +165,7 @@
     // 27.1.3.2.2.1.2
     static return() {
       if (!isObject(this) || !(#rec in this)) throw new TypeErr("return method called on an incompatible receiver");
-      var it = this.#rec.it, f = getMethod(it, "return");
+      var it = this.#rec.it, f = returnMethod(it);
       if (f === undefined) return { value: undefined, done: true };
       return apply(f, it, []);
     }
@@ -434,7 +435,7 @@
       }
     },
     // 27.1.3.3.17
-    [SymDispose]() { var f = getMethod(this, "return"); if (f !== undefined) apply(f, this, []); }
+    [SymDispose]() { var f = returnMethod(this); if (f !== undefined) apply(f, this, []); }
   };
   var keys = ownKeys(methods);
   for (var i = 0; i < keys.length; i++) def(IterProto, keys[i], methods[keys[i]]);
@@ -478,7 +479,8 @@
   var statics = {
     // 27.1.3.2.2
     from(O) {
-      var rec = flattenable(O, true, "Iterator.from requires an iterable or iterator-like object");
+      var rec = flattenable(O, true, "Iterator.from requires an iterable or iterator-like object",
+        "Iterator.from requires an iterable or iterator-like object");
       if (apply(isProtoOf, IterProto, [rec.it])) return rec.it;
       var w = create(WrapProto);
       new Wrap(w, rec);
@@ -490,8 +492,8 @@
       for (var i = 0; i < items.length; i++) {
         var item = items[i];
         if (!isObject(item)) throw new TypeErr("Iterator.concat: not an object");
-        var m = iteratorMethod(item);
-        if (m === undefined) throw notIterable(item);
+        var m = iteratorMethod(item, "Iterator.concat requires all arguments to be iterable");
+        if (m === undefined) throw notIterable(item, "Iterator.concat requires all arguments to be iterable");
         iterables[iterables.length] = { open: m, iterable: item };
       }
       return helper(concatGen, [iterables], []);
@@ -504,12 +506,13 @@
         padOpt = options.padding;
         if (padOpt !== undefined && !isObject(padOpt)) throw new TypeErr("padding must be an object");
       }
-      var iters = list(), padding = list(), input = getIterator(iterables), next;
+      var iters = list(), padding = list(), input = getIterator(iterables, "Iterator.zip: first argument must be iterable"), next;
       for (;;) {
         try { next = stepValue(input); } catch (e) { closeAll(iters, { e: e }); }
         if (next === DONE) break;
         var it;
-        try { it = flattenable(next, false); } catch (e) { closeAll(copyList(iters, input), { e: e }); }
+        try { it = flattenable(next, false, "Iterator.zip: all items in iterables must be iterable"); }
+        catch (e) { closeAll(copyList(iters, input), { e: e }); }
         iters[iters.length] = it;
       }
       var n = iters.length;
@@ -550,7 +553,8 @@
           if (v !== undefined) {
             keys[keys.length] = key;
             var it;
-            try { it = flattenable(v, false); } catch (e) { closeAll(iters, { e: e }); }
+            try { it = flattenable(v, false, "Iterator.zipKeyed: property \"" + Str(key) + "\" value must be iterable"); }
+            catch (e) { closeAll(iters, { e: e }); }
             iters[iters.length] = it;
           }
         }

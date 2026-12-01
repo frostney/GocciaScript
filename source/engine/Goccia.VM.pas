@@ -2578,6 +2578,7 @@ begin
   PushRoot(It);
   if not GetV(It, AtomReturn, Ret) then begin PopRoots(1); Exit(False); end;
   if IsNullish(Ret) then begin PopRoots(1); Exit(True); end;
+  if not IsCallable(Ret) then begin PopRoots(1); Exit(ThrowTypeError(SErrorIteratorReturnMustBeCallable)); end;
   if not CallValue(Ret, RootAt(TempTop - 1), nil, 0, R) then begin PopRoots(1); Exit(False); end;
   PopRoots(1);
   if not IsObject(R) then Exit(ThrowIterResultNotObject(R));

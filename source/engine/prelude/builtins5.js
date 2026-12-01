@@ -328,7 +328,14 @@
   }
   var DONE = {};
   function canon(v) { return v === 0 ? 0 : v; }
-  function closeIt(k) { var f = k.it.return; if (f !== undefined && f !== null) { var r = apply(f, k.it, []); if (!isObject(r)) throw new TypeErr("return() result is not an object"); } }
+  function closeIt(k) {
+    var f = k.it.return;
+    if (f !== undefined && f !== null) {
+      if (!isCallable(f)) throw new TypeErr("Iterator return property must be callable");
+      var r = apply(f, k.it, []);
+      if (!isObject(r)) throw new TypeErr("return() result is not an object");
+    }
+  }
   // the receiver's own elements, through the captured iterator step (the receiver's traversal is not observable)
   var setIterNext = Object.getPrototypeOf(new SetCtor().values()).next;
   function copySet(o) { var r = new SetCtor(), it = apply(setValues, o, []), n; while (!(n = apply(setIterNext, it, [])).done) apply(setAdd, r, [n.value]); return r; }
@@ -1108,10 +1115,15 @@
   var MAX_ULP = MAX_DOUBLE - PENULTIMATE_DOUBLE, TWO_1023 = 8.98846567431158e307;
   var mathStatics = {
     sumPrecise(items) {
-      if (items === undefined || items === null) throw new TypeErr("Math.sumPrecise called on null or undefined");
+      // GetIterator(items, sync): its method read once, here; the loop steps it (and closes it on a throw) through a
+      // record of its own
+      var m = getMethod(items, SymIterator, "Math.sumPrecise: argument is not iterable");
+      if (m === undefined) throw new TypeErr("Math.sumPrecise: argument is not iterable");
+      var source = { __proto__: null };
+      source[SymIterator] = function () { return apply(m, items, []); };
       var partials = [], overflow = 0, state = 0;   // 0 minus zero, 1 finite, 2 +Infinity, 3 -Infinity, 4 NaN
       var hi, lo, x, y, t, i, used;
-      for (var value of items) {
+      for (var value of source) {
         if (typeof value !== "number") throw new TypeErr("Math.sumPrecise: an item is not a number");
         if (state === 4) continue;
         if (value !== value) state = 4;
@@ -1247,7 +1259,7 @@
     if (v === undefined || v === null) return undefined;
     var m = ObjectCtor(v)[SymIterator];
     if (m === undefined || m === null) return undefined;
-    if (!isCallable(m)) throw new TypeErr("Object [Symbol.iterator] must be callable");
+    if (!isCallable(m)) throw notIterable(v);
     var it = apply(m, v, []);
     if (!isObject(it)) throw new TypeErr("Result of the Symbol.iterator method is not an object");
     var next = it.next, out = [];
