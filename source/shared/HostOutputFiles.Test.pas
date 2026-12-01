@@ -89,8 +89,7 @@ end;
 procedure THostOutputFilesTests.BeforeEach;
 begin
   ClearConfinedHostOutputs;
-  FTempDir := IncludeTrailingPathDelimiter(GetTempDir) +
-    'goccia_host_output_' + IntToStr(Random(MaxInt));
+  FTempDir := CreateUniqueTempDir('goccia_host_output_');
   FProject := FTempDir + PathDelim + 'project';
   FOutside := FTempDir + PathDelim + 'outside';
   ForceDirectories(FProject + PathDelim + 'out');

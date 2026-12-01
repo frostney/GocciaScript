@@ -86,8 +86,7 @@ end;
 procedure TSnapshotHostTests.BeforeEach;
 begin
   ResetPendingInlineSnapshots;
-  FTempDir := GetTempDir + 'goccia_snapshot_host_' + IntToStr(Random(MaxInt));
-  ForceDirectories(FTempDir);
+  FTempDir := CreateUniqueTempDir('goccia_snapshot_host_');
 end;
 
 procedure TSnapshotHostTests.RemoveTree(const APath: string);

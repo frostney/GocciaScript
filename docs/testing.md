@@ -694,6 +694,10 @@ On failure, `ToBe` produces descriptive messages like `Expected "hello" to be "w
 
 `TTestSuite` also provides a `Fail(Message)` method to force a test failure with a custom message.
 
+#### Temp Directories in Pascal Tests
+
+A test that needs files makes its directory with `CreateUniqueTempDir('<prefix>')` from `TestingPascalLibrary`, never a name built from `Random` alone. On Linux `Randomize` seeds from the clock in whole seconds, so test programs started in the same second, such as two worktrees running their unit tests at once, draw the same numbers and share one directory. The helper's name adds the process id and a count of its calls, and it claims the name with `CreateDir`, so a directory already there, another run's or a leftover, is never reused. The test still removes its directory when it is done.
+
 #### FPC 3.2.2 AArch64 Compiler Bug
 
 `Expect<T>` is intentionally a **standalone generic function** (not a method on `TTestSuite`) and `TExpect<T>` is a **record** (not a class). This design works around a known FPC 3.2.2 AArch64 compiler crash: when a class with a generic method is inherited across compilation units, the compiler raises an internal `EAccessViolation`. The standalone function + record pattern avoids this entirely while preserving the fluent `Expect<T>(...).ToBe(...)` syntax.

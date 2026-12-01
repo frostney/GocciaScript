@@ -66,10 +66,7 @@ end;
 procedure THostFileLockTests.BeforeEach;
 begin
   inherited BeforeEach;
-  FDirectory := IncludeTrailingPathDelimiter(GetTempDir(False)) +
-    'goccia-hostfilelock-' + IntToStr(GetProcessID) + '-' +
-    IntToStr(Random(MaxInt));
-  ForceDirectories(FDirectory);
+  FDirectory := CreateUniqueTempDir('goccia-hostfilelock-');
 end;
 
 procedure THostFileLockTests.AfterEach;

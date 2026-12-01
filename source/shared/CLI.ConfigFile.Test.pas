@@ -194,9 +194,7 @@ end;
 
 function TConfigFileTests.CreateTempDirectory: string;
 begin
-  Result := IncludeTrailingPathDelimiter(GetTempDir(False)) +
-    'cli-config-test-' + IntToStr(Random(MaxInt));
-  ForceDirectories(Result);
+  Result := CreateUniqueTempDir('cli-config-test-');
   FTempDirectories.Add(Result);
 end;
 

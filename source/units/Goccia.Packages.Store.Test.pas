@@ -355,9 +355,7 @@ end;
 
 function TPackageStoreTests.CreateProject: string;
 begin
-  Result := IncludeTrailingPathDelimiter(GetTempDir(False)) +
-    'goccia-package-store-' + IntToStr(Random(MaxInt));
-  ForceDirectories(Result);
+  Result := CreateUniqueTempDir('goccia-package-store-');
   FTempDirectories.Add(Result);
   WriteText(IncludeTrailingPathDelimiter(Result) + 'goccia.json',
     '{"imports": {"raylib": "github:frostney/GocciaScript-Raylib@v0.10.0/' +

@@ -15,6 +15,7 @@ type
     procedure TestAnsiStringMismatchShowsBothStrings;
     procedure TestWideStringMismatchShowsBothStrings;
     procedure TestShortStringMismatchShowsBothStrings;
+    procedure TestUniqueTempDirsDifferUnderOneSeed;
   public
     procedure SetupTests; override;
   end;
@@ -38,6 +39,8 @@ begin
     TestWideStringMismatchShowsBothStrings);
   Test('A failing ShortString assertion shows both strings in full',
     TestShortStringMismatchShowsBothStrings);
+  Test('CreateUniqueTempDir makes a new directory even when the seed repeats',
+    TestUniqueTempDirsDifferUnderOneSeed);
 end;
 
 procedure TTestingPascalLibraryTests.TestStringMismatchShowsBothStrings;
@@ -117,6 +120,27 @@ begin
       Message := E.Message;
   end;
   Expect<string>(Message).ToBe(MISMATCH_MESSAGE);
+end;
+
+procedure TTestingPascalLibraryTests.TestUniqueTempDirsDifferUnderOneSeed;
+var
+  First, Second: string;
+begin
+  // two programs started in the same second share a seed (Randomize)
+  RandSeed := 42;
+  First := CreateUniqueTempDir('goccia-unique-temp-');
+  RandSeed := 42;
+  Second := CreateUniqueTempDir('goccia-unique-temp-');
+  try
+    Expect<Boolean>(First <> Second).ToBe(True);
+    Expect<Boolean>(DirectoryExists(First)).ToBe(True);
+    Expect<Boolean>(DirectoryExists(Second)).ToBe(True);
+    Expect<Boolean>(Pos('goccia-unique-temp-' + IntToStr(GetProcessID) + '-',
+      ExtractFileName(First)) = 1).ToBe(True);
+  finally
+    RemoveDir(First);
+    RemoveDir(Second);
+  end;
 end;
 
 begin

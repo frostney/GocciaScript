@@ -185,9 +185,7 @@ begin
   inherited BeforeAll;
   Randomize;
   FRoot := ExcludeTrailingPathDelimiter(ExpandFileName(
-    IncludeTrailingPathDelimiter(GetTempDir(False)) + 'goccia-trust-' +
-    IntToStr(GetProcessID) + '-' + IntToStr(Random(MaxInt))));
-  ForceDirectories(FRoot);
+    CreateUniqueTempDir('goccia-trust-')));
   { Canonical, so keys built from it match the store's. }
   if CanonicalHostPath(FRoot) <> '' then
     FRoot := CanonicalHostPath(FRoot);

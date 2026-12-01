@@ -114,14 +114,7 @@ end;
 
 function TNodeResolutionTests.CreateTempDirectory: string;
 begin
-  Result := IncludeTrailingPathDelimiter(GetTempDir(False)) +
-    'goccia-node-containment-' + IntToStr(Random(MaxInt));
-  { The name is deterministic — nothing seeds the generator — so a run that
-    died before its teardown would otherwise poison every run after it: a
-    symlink fixture cannot be created over one that is already there, and the
-    test would fail on the leftover rather than on the code. }
-  DeleteDirectoryTree(Result);
-  ForceDirectories(Result);
+  Result := CreateUniqueTempDir('goccia-node-containment-');
   FTempDirectories.Add(Result);
 end;
 
