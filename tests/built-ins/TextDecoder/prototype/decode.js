@@ -618,7 +618,7 @@ describe("TextDecoder.prototype.decode with a single-byte encoding", () => {
     expect(d.decode(new Uint8Array([0x41, 0xA4]))).toBe("A¤");
   });
 
-  test("a fatal decoder throws for such a byte past the first chunk", () => {
+  test("a fatal decoder throws for such a byte at the end of a long input", () => {
     const bytes = new Uint8Array(10000).fill(0x41);
     bytes[9999] = 0xA5;
     expect(() => new TextDecoder("iso-8859-3", { fatal: true }).decode(bytes)).toThrow(TypeError);
@@ -678,7 +678,7 @@ describe("TextDecoder.prototype.decode with a single-byte encoding", () => {
     expect(() => new TextDecoder("latin1").decode(new ArrayBuffer(4, { maxByteLength: 8 }))).toThrow(TypeError);
   });
 
-  test("decodes an input longer than a chunk", () => {
+  test("decodes a long input", () => {
     const bytes = Uint8Array.from({ length: 10000 }, (_, i) => i & 0xFF);
     const all = ASCII + HIGH_HALVES["windows-1252"];
     const expected = Array.from({ length: 10000 }, (_, i) => all[i & 0xFF]).join("");

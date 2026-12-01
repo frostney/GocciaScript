@@ -80,6 +80,30 @@ describe("TextDecoder constructor", () => {
     }
   });
 
+  test("throws RangeError for a label of an encoding it does not decode", () => {
+    // UTF-16, x-user-defined and the legacy multi-byte encodings are not implemented
+    const labels = ["utf-16le", "utf-16be", "utf-16", "x-user-defined", "gbk", "gb18030", "big5", "euc-jp",
+      "iso-2022-jp", "shift_jis", "euc-kr"];
+    for (const label of labels) {
+      expect(() => new TextDecoder(label)).toThrow(RangeError);
+    }
+  });
+
+  test("throws TypeError for a Symbol label", () => {
+    expect(() => new TextDecoder(Symbol("latin1"))).toThrow(TypeError);
+  });
+
+  test("converts the options before it looks the label up", () => {
+    expect(() => new TextDecoder("not-an-encoding", 5)).toThrow(TypeError);
+    const reads = [];
+    const options = {
+      get fatal() { reads.push("fatal"); return false; },
+      get ignoreBOM() { reads.push("ignoreBOM"); return false; },
+    };
+    expect(() => new TextDecoder("not-an-encoding", options)).toThrow(RangeError);
+    expect(reads).toEqual(["fatal", "ignoreBOM"]);
+  });
+
   test("throws RangeError for an empty label", () => {
     expect(() => new TextDecoder("")).toThrow(RangeError);
     expect(() => new TextDecoder(" ")).toThrow(RangeError);

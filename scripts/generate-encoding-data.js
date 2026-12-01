@@ -93,6 +93,7 @@ function generatePascal(commit, encodings) {
     }
   }
 
+  const longest = Math.max(...labels.map((l) => l.label.length));
   const singleByte = encodings.slice(1);
   const lines = [];
   lines.push("unit Generated.EncodingData;");
@@ -132,6 +133,10 @@ function generatePascal(commit, encodings) {
   lines.push("  );");
   lines.push("");
   lines.push(`  ENCODING_LABEL_COUNT = ${labels.length};`);
+  lines.push(
+    "  // the longest label's length: a longer one, without ASCII whitespace at its ends, names none",
+  );
+  lines.push(`  ENCODING_LONGEST_LABEL = ${longest};`);
   lines.push("");
   lines.push(
     "  // every label of those encodings, sorted, and the encoding each one names",

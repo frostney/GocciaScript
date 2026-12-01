@@ -400,16 +400,21 @@
     #pending = EMPTY_BYTES;   // the bytes of an incomplete sequence a streaming decode kept
     #bomSeen = false;
     constructor(label = 'utf-8', options = undefined) {
-      // the host strips ASCII whitespace from the label's ends and lowercases ASCII only, as "get an encoding" does;
-      // a label it does not know, the replacement encoding's among them, is refused
+      // Web IDL converts both arguments before the constructor's steps run: the label as a DOMString (a Symbol is a
+      // TypeError), then the options as a TextDecoderOptions dictionary, its members read in order (fatal, ignoreBOM)
+      if (typeof label === 'symbol') throw new TypeError("Failed to construct 'TextDecoder': Cannot convert a Symbol value to a string.");
       const l = String(label);
-      const encoding = n.encodingFor(l);
-      if (encoding < 0) throw new RangeError(`The encoding label provided ('${l}') is invalid.`);
       if (options !== undefined && options !== null && typeof options !== 'object' && typeof options !== 'function')
         throw new TypeError("Failed to construct 'TextDecoder': The provided value is not of type 'TextDecoderOptions'.");
       const o = options === undefined || options === null ? { __proto__: null } : options;
-      this.#fatal = !!o.fatal;
-      this.#ignoreBOM = !!o.ignoreBOM;
+      const fatal = !!o.fatal;
+      const ignoreBOM = !!o.ignoreBOM;
+      // the host strips ASCII whitespace from the label's ends and lowercases ASCII only, as "get an encoding" does;
+      // a label it does not know, the replacement encoding's among them, is refused
+      const encoding = n.encodingFor(l);
+      if (encoding < 0) throw new RangeError(`The encoding label provided ('${l}') is invalid.`);
+      this.#fatal = fatal;
+      this.#ignoreBOM = ignoreBOM;
       this.#encoding = encoding;
       this.#name = n.encodingName(encoding);
     }

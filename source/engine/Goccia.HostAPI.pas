@@ -952,7 +952,6 @@ end;
   as its index there, or -1. Every label is printable ASCII, so a label with any other code unit inside names none;
   lowercasing only ASCII keeps, say, the Kelvin sign from matching a "k" as a full lowercasing would. }
 function Host_EncodingFor(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
-const LONGEST_LABEL = 32;
 var S: PStr; P: PWideChar; A, B, I, Lo, Hi, Mid, C: Integer; W: Word; Key: string;
 
   function IsASCIIWhitespace(U: Word): Boolean; inline;
@@ -970,7 +969,7 @@ begin
   B := S^.Len;
   while (A < B) and IsASCIIWhitespace(Word(P[A])) do Inc(A);
   while (B > A) and IsASCIIWhitespace(Word(P[B - 1])) do Dec(B);
-  if (B = A) or (B - A > LONGEST_LABEL) then Exit;
+  if (B = A) or (B - A > ENCODING_LONGEST_LABEL) then Exit;
   SetLength(Key, B - A);
   for I := A to B - 1 do
   begin
@@ -1055,7 +1054,12 @@ begin
   begin
     Len := N - Done;
     if Len > UTF8_DECODE_CHUNK then Len := UTF8_DECODE_CHUNK;
-    if not Shared and not PollInstructionUnits(QWord(Len)) then Exit(Fail);
+    { a copy was charged as it was made, so its scan only checks the limits }
+    if Shared then
+    begin
+      if not PollInstructionUnits(0) then Exit(Fail);
+    end
+    else if not PollInstructionUnits(QWord(Len)) then Exit(Fail);
     if Fatal then
     begin
       if Shared then Data := Snap else Data := TAData(ObjOf(Args[2]));

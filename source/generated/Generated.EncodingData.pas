@@ -49,6 +49,8 @@ const
   );
 
   ENCODING_LABEL_COUNT = 174;
+  // the longest label's length: a longer one, without ASCII whitespace at its ends, names none
+  ENCODING_LONGEST_LABEL = 18;
 
   // every label of those encodings, sorted, and the encoding each one names
   ENCODING_LABELS: array[0..173] of string = (
