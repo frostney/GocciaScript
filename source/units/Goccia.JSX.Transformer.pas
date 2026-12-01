@@ -150,7 +150,8 @@ type
     procedure CopyJSXTypeArguments(const ATagName: string);
     procedure EmitJSXAttributes(const ALeadingNewlines: Integer;
       out AHadAttributes: Boolean);
-    procedure EmitJSXChildren(const ATagName: string);
+    procedure EmitJSXChildren(const ATagName: string;
+      const AStartLine, AStartColumn: Integer);
     function CollectJSXText: string;
     function IsCommentOnlyJSXExpression(out AClosingBrace: Integer;
       var AComments: TGocciaJSXTokenArray): Boolean;
@@ -1364,7 +1365,7 @@ begin
     begin
       Emit(FFragmentName);
       Emit(', null');
-      EmitJSXChildren('');
+      EmitJSXChildren('', StartLine, StartColumn);
       Emit(')');
       AnchorOrigin;
       FLastTokenKind := ltkExpressionEnd;
@@ -1402,7 +1403,7 @@ begin
       NoteToken(jtkPunctuator, FPos, FPos + 1);
       AdvanceInput;
       Emit(', null');
-      EmitJSXChildren(TagName);
+      EmitJSXChildren(TagName, StartLine, StartColumn);
       Emit(')');
       AnchorOrigin;
       FLastTokenKind := ltkExpressionEnd;
@@ -1433,7 +1434,7 @@ begin
       AdvanceInput;
       if not HadAttributes then
         Emit('null');
-      EmitJSXChildren(TagName);
+      EmitJSXChildren(TagName, StartLine, StartColumn);
       Emit(')');
       AnchorOrigin;
       FLastTokenKind := ltkExpressionEnd;
@@ -1769,7 +1770,12 @@ begin
   end;
 end;
 
-procedure TGocciaJSXTransformer.EmitJSXChildren(const ATagName: string);
+{ The children of the element whose `<` is at AStartLine:AStartColumn, up to
+  and including its closing tag. Children that run to the end of the input
+  are an error at that `<`, as in TypeScript (TS17008): without one, a
+  missing closing tag would turn the rest of the file into text. }
+procedure TGocciaJSXTransformer.EmitJSXChildren(const ATagName: string;
+  const AStartLine, AStartColumn: Integer);
 var
   Text: string;
   ChildStartLine, ChildStartColumn: Integer;
@@ -1852,6 +1858,15 @@ begin
       end;
     end;
   end;
+
+  if ATagName = '' then
+    raise TGocciaSyntaxError.Create(
+      'JSX: Fragment <> has no closing tag </>', AStartLine, AStartColumn,
+      FFileName, nil)
+  else
+    raise TGocciaSyntaxError.Create(
+      Format('JSX: Element <%s> has no closing tag </%s>',
+        [ATagName, ATagName]), AStartLine, AStartColumn, FFileName, nil);
 end;
 
 function TGocciaJSXTransformer.CollectJSXText: string;

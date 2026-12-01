@@ -242,6 +242,29 @@ describe("ast.parse", () => {
     expect(source.slice(kept.start, kept.end)).toBe("/* kept */");
   });
 
+  test("with jsx on, an element or fragment still open at the end of the input is a SyntaxError at its <", () => {
+    for (const [source, message] of [
+      ["const a = <div>hello;\nuse(a);\n", "JSX: Element <div> has no closing tag </div> (1:11)"],
+      ["const a = <div>{1}\nuse(a);\n", "JSX: Element <div> has no closing tag </div> (1:11)"],
+      ["const a = <div>{use(\n", "JSX: Element <div> has no closing tag </div> (1:11)"],
+      ["const a = <ul>\n  <li>one</li>\n", "JSX: Element <ul> has no closing tag </ul> (1:11)"],
+      ["const a = <>text\nuse(a);\n", "JSX: Fragment <> has no closing tag </> (1:11)"],
+      ["const f = <T>(x: T) => x;\n", "JSX: Element <T> has no closing tag </T> (1:11)"],
+    ]) {
+      for (const fileName of ["view.tsx", "view.jsx", "view.js", "view.mjs"]) {
+        let error;
+        try {
+          parse(source, { jsx: true, fileName });
+        } catch (e) {
+          error = e;
+        }
+
+        expect(error instanceof SyntaxError).toBe(true);
+        expect(error.message).toBe(message);
+      }
+    }
+  });
+
   test("an expression statement starts at its first token", () => {
     const source = "use(next);\nx = 1;\n";
     const result = parse(source);
