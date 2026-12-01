@@ -137,6 +137,7 @@ type
 
     function IsJSXContext: Boolean;
     function IsJSXStart: Boolean;
+    function OpensTypeParameterList(const ANameStart: Integer): Boolean;
     function IsIdentifierStart(const AChar: Char): Boolean; {$IFDEF FPC}inline;{$ENDIF}
     function IsIdentifierPart(const AChar: Char): Boolean; {$IFDEF FPC}inline;{$ENDIF}
 
@@ -868,6 +869,9 @@ begin
   if not IsIdentifierStart(PeekAt(1)) then
     Exit(False);
 
+  if OpensTypeParameterList(FPos + 1) then
+    Exit(False);
+
   Index := FPos + 2;
   while (Index <= Length(FSource)) and IsIdentifierPart(FSource[Index]) do
     Inc(Index);
@@ -921,6 +925,70 @@ begin
     Exit(False);
   Tail := FSource[Index];
   Result := IsIdentifierStart(Tail) or CharInSet(Tail, ['{', '/', '>']);
+end;
+
+{ Whether the `<` before ANameStart opens a generic arrow's type parameter
+  list rather than an element, by TypeScript's rule for JSX sources
+  (parser.ts, isParenthesizedArrowFunctionExpressionWorker): a name, after an
+  optional `const`, followed by `,` or `=`, or by `extends` and then anything
+  but `=`, `>` or `/`. So `<T,>`, `<T = U>` and `<K extends keyof P>` open a
+  list, while `<T extends>`, `<T extends="a">` and `<T extends />` are
+  elements with an `extends` attribute. Whitespace and comments between the
+  tokens are skipped, as TypeScript's scanner skips them. }
+function TGocciaJSXTransformer.OpensTypeParameterList(
+  const ANameStart: Integer): Boolean;
+
+  function WordEnd(const AIndex: Integer): Integer;
+  begin
+    Result := AIndex;
+    while (Result <= Length(FSource)) and IsIdentifierPart(FSource[Result]) do
+      Inc(Result);
+  end;
+
+  function CharAt(const AIndex: Integer): Char;
+  begin
+    if AIndex <= Length(FSource) then
+      Result := FSource[AIndex]
+    else
+      Result := #0;
+  end;
+
+var
+  NameEnd, Next: Integer;
+begin
+  NameEnd := WordEnd(ANameStart);
+  Next := SkipTriviaAt(NameEnd);
+  if (Copy(FSource, ANameStart, NameEnd - ANameStart) = KEYWORD_CONST) and
+     IsIdentifierStart(CharAt(Next)) then
+  begin
+    NameEnd := WordEnd(Next);
+    Next := SkipTriviaAt(NameEnd);
+  end;
+
+  case CharAt(Next) of
+    ',':
+      Exit(True);
+    // `=` alone, not the `==`, `===` or `=>` it starts.
+    '=':
+      Exit(not CharInSet(CharAt(Next + 1), ['=', '>']));
+  end;
+
+  NameEnd := WordEnd(Next);
+  if Copy(FSource, Next, NameEnd - Next) <> KEYWORD_EXTENDS then
+    Exit(False);
+
+  Next := SkipTriviaAt(NameEnd);
+  case CharAt(Next) of
+    '>':
+      Result := False;
+    // `=` and `/` alone; `==`, `=>` and `/=` are other tokens.
+    '=':
+      Result := CharInSet(CharAt(Next + 1), ['=', '>']);
+    '/':
+      Result := CharAt(Next + 1) = '=';
+  else
+    Result := True;
+  end;
 end;
 
 function TGocciaJSXTransformer.IsIdentifierStart(const AChar: Char): Boolean;

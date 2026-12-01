@@ -684,6 +684,36 @@ describe("ast.parse with expressions: type syntax", () => {
     }
   });
 
+  test("with jsx on, a constrained type parameter list opens a generic arrow, as in TypeScript", () => {
+    const head = "type P = { a: number };\n";
+    for (const source of [
+      `${head}export const f = <K extends keyof P>(field: K) => field;\nexport const o = { ["x"]: 1 };\n`,
+      `${head}export const f = <K extends keyof P>(field: K) => { const o = { [field]: 1 }; return o; };\n`,
+      `${head}export const f = <K extends keyof P>(\n  field: K,\n  value: NonNullable<P[K]>,\n) => { return { [field]: value }; };\n`,
+      `${head}export const f = <const K extends keyof P>(field: K) => field;\n`,
+    ]) {
+      const result = parseTypes(source, { jsx: true, fileName: "C.tsx" });
+      const parameters = find(result.root, "TSTypeParameterDeclaration");
+
+      expect(find(result.root, "JSXElement")).toBe(undefined);
+      expect(find(result.root, "ArrowFunctionExpression")).not.toBe(undefined);
+      expect(text(result, parameters)).toMatch(/^<(const )?K extends keyof P>$/);
+    }
+  });
+
+  test("with jsx on, extends written as an attribute keeps the element", () => {
+    for (const source of [
+      "const e = <T extends />;\n",
+      "const e = <T extends=\"a\" />;\n",
+      "const e = <T extends>x</T>;\n",
+    ]) {
+      const result = parseTypes(source, { jsx: true, fileName: "C.tsx" });
+
+      expect(find(result.root, "JSXElement")).not.toBe(undefined);
+      expect(find(result.root, "TSTypeParameterDeclaration")).toBe(undefined);
+    }
+  });
+
   test("children nest inside their parent and siblings do not overlap", () => {
     const source = [
       "type Deep = { a: Map<string, [x: number, y?: Array<{ z: 'q' }>]>; b(c: () => void): Promise<void> };",

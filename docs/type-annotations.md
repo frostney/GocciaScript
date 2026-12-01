@@ -173,13 +173,17 @@ A leading `<` is ambiguous: it can open a JSX element or a type parameter list. 
 
   A `<` after a callee opens call or constructor type arguments only where TypeScript reads it that way: the list closes before `(` or a template, and holds nothing that cannot be type syntax. So `a < b > (c)` is a generic call here, while `a < f() > (c)` and ``a < `x${b + 1}` > (c)`` stay comparisons. A list with a template literal type that has substitutions, such as `` `user-${string}` ``, is erased only when the whole list reads as types: names with type arguments, literals, `keyof`, `typeof`, `readonly`, `infer`, unions, intersections, conditional types, indexed access, arrays, tuples, object types of property signatures, function, generic function and constructor types, import types and templates whose substitutions are such types. Any other list with a template keeps the comparison reading, even where TypeScript would read a rarer type form: a mapped type, a constrained `infer U extends T`, a destructured or computed name, an import type with attributes, a negative number beside the template at the top of the list, or a generic function type written straight after the list's `<` (`f<<T>() => T>`, which lexes as a shift; write `f< <T>() => T>`). A typed tag after `new`, ``new tag<T>`text` ``, is not read either.
 
-- **`.js`, `.jsx`, `.tsx`, `.mjs`** — JSX is recognised, so a bare `<T>` or `<T extends U>` is read as a JSX element. Generic arrows still parse when the type parameter list cannot be mistaken for a tag, which means a trailing comma, a default, or more than one parameter:
+- **`.js`, `.jsx`, `.tsx`, `.mjs`** — JSX is recognised, so a bare `<T>` is read as a JSX element. A type parameter list opens a generic arrow by TypeScript's rule for `.tsx`: a name, after an optional `const`, followed by a trailing comma, a default, another parameter, or `extends` and a constraint:
 
   ```javascript
   const identity = <T,>(v: T): T => v;
   const withDefault = <T = string,>(v: T): T => v;
   const pair = <A, B>(a: A, b: B) => [a, b];
+  const pick = <K extends keyof Props>(key: K) => key;
+  const literal = <const T,>(v: T) => v;
   ```
+
+  `extends` followed by `=`, `>` or `/` is an attribute instead, so `<T extends />`, `<T extends="a" />` and `<T extends>…</T>` stay elements, as they do in TypeScript.
 
   Use a `.ts` or `.mts` source when an annotation needs the bare `<T>` form.
 
