@@ -585,9 +585,11 @@ describe("ast.parse tokens", () => {
     expect(Object.getPrototypeOf(result.tokens)).toBe(Array.prototype);
     expect(Object.getPrototypeOf(token)).toBe(Object.prototype);
     expect(Object.keys(token)).toEqual(["type", "start", "end"]);
-    expect(Object.getOwnPropertyDescriptor(token, "start")).toEqual({
-      value: 0, writable: true, enumerable: true, configurable: true,
-    });
+    expect(Object.keys(token).map((key) => Object.getOwnPropertyDescriptor(token, key))).toEqual([
+      { value: "Keyword", writable: true, enumerable: true, configurable: true },
+      { value: 0, writable: true, enumerable: true, configurable: true },
+      { value: 5, writable: true, enumerable: true, configurable: true },
+    ]);
   });
 
   test("changing one parse's tokens leaves the next parse's alone", () => {

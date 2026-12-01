@@ -279,7 +279,7 @@ describe("ast.parse", () => {
     expect(() => parse(42)).toThrow(TypeError);
   });
 
-  test("nodes, locations, positions and comments hold plain data properties", () => {
+  test("nodes, locations, positions and comments hold plain data properties, in the report's order", () => {
     const result = parse("// c\nconst a = 1;\n");
     const node = result.root.children[0];
     const comment = result.comments[0];
@@ -288,10 +288,10 @@ describe("ast.parse", () => {
       return descriptor.writable && descriptor.enumerable && descriptor.configurable;
     });
 
-    expect(Object.keys(node).sort()).toEqual(["children", "end", "kind", "loc", "start"]);
-    expect(Object.keys(node.loc).sort()).toEqual(["end", "start"]);
-    expect(Object.keys(node.loc.start).sort()).toEqual(["column", "line"]);
-    expect(Object.keys(comment).sort()).toEqual(["end", "kind", "loc", "start"]);
+    expect(Object.keys(node)).toEqual(["children", "kind", "start", "end", "loc"]);
+    expect(Object.keys(node.loc)).toEqual(["start", "end"]);
+    expect(Object.keys(node.loc.start)).toEqual(["line", "column"]);
+    expect(Object.keys(comment)).toEqual(["kind", "start", "end", "loc"]);
     expect([node, node.loc, node.loc.start, node.loc.end, comment, comment.loc].every(isPlainData)).toBe(true);
   });
 
@@ -303,13 +303,6 @@ describe("ast.parse", () => {
     expect([result.root, node, node.loc, node.loc.start, comment, comment.loc].map(Object.getPrototypeOf))
       .toEqual([null, null, null, null, null, null]);
     expect(Object.getPrototypeOf(result.root.children)).toBe(Array.prototype);
-  });
-
-  test("a node's and a comment's keys come in the report's order", () => {
-    const result = parse("// c\nconst a = 1;\n");
-
-    expect(Object.keys(result.root.children[0])).toEqual(["children", "kind", "start", "end", "loc"]);
-    expect(Object.keys(result.comments[0])).toEqual(["kind", "start", "end", "loc"]);
   });
 
   test("changing one parse's tree leaves the next parse's alone", () => {
