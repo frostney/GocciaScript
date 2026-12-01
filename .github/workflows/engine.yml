@@ -203,10 +203,14 @@ jobs:
 
       - name: Dead registers past StackTop under small nurseries with heap verification
         # A return or a compiled field initializer that raises StackTop over slots a collection skipped meets stale
-        # pointers (#2325); the JavaScript suite's default nursery seldom collects at that moment.
+        # pointers (#2325), and so does a return into a caller whose own registers ended past its callee's (#2279), which
+        # the JIT and the interpreter reach at different collections; the JavaScript suite's default nursery seldom
+        # collects at that moment.
         run: |
           for kb in 16 64; do
             GOCCIA_NURSERY_KB=$kb build/engine/goccia --gc-verify scripts/engine/regress/return-dead-registers.js
+            GOCCIA_NURSERY_KB=$kb build/engine/goccia --gc-verify scripts/engine/regress/callee-dead-registers.js
+            GOCCIA_JIT=0 GOCCIA_NURSERY_KB=$kb build/engine/goccia --gc-verify scripts/engine/regress/callee-dead-registers.js
           done
           GOCCIA_NURSERY_KB=16 build/engine/goccia --gc-verify scripts/engine/regress/jit-field-init-gap.js
 
@@ -588,6 +592,7 @@ jobs:
         run: |
           build/engine/goccia.exe --gc-verify --unsafe-shadowrealm scripts/engine/regress/realm-setup-moves.js
           build/engine/goccia.exe --gc-verify scripts/engine/regress/return-dead-registers.js
+          build/engine/goccia.exe --gc-verify scripts/engine/regress/callee-dead-registers.js
 
       - name: A ShadowRealm file, then an ordinary file, in one process
         # A ShadowRealm sets the process-wide MultiRealmAny, so each later file's thread calls natives through
