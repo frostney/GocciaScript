@@ -705,12 +705,12 @@ sample so an outer cancellation still leaves diagnostic report data.
 
 The public Performance Barometer charts every engine relative to QuickJS, so
 `1.00×` is QuickJS and values above one mean the engine was proportionally
-slower (AWFY: `engine time / QuickJS time`; JetStream: `QuickJS score / engine score`), with a line each for the Goccia interpreter (which the first performance target counts), Goccia with its JIT, `node --jitless`, JSC (no JIT), Node.js and JSC with its JIT ([ADR 0234](adr/0234-the-barometer-also-measures-jsc-with-its-jit.md)). Daily summaries carry these as `quickjsRatios`; for older summaries the dashboard derives them and reads `goccia` as the interpreter before #2187 (2026-11-26) and as the JIT after ([ADR 0226](adr/0226-the-barometer-measures-goccia-with-its-jit-and-as-the-interpreter.md)). Main publishes JetStream reports under the independent `jetstream/`
+slower (AWFY: `engine time / QuickJS time`; JetStream: `QuickJS score / engine score`), with a line each for the Goccia interpreter (which the first performance target counts), Goccia with its JIT, `node --jitless`, JSC (no JIT), Node.js and JSC with its JIT ([ADR 0234](adr/0234-the-barometer-also-measures-jsc-with-its-jit.md)). Daily summaries carry these as `quickjsRatios`; for older summaries the dashboard derives them, except JSC with its JIT, which only summaries since ADR 0234 carry, and reads `goccia` as the interpreter before #2187 (2026-11-26) and as the JIT after ([ADR 0226](adr/0226-the-barometer-measures-goccia-with-its-jit-and-as-the-interpreter.md)). Main publishes JetStream reports under the independent `jetstream/`
 Blob namespace, and `/performance` combines their history with AWFY. Daily
 pointers carry the normalized timeline summary, so the dashboard reads retained
 history without downloading every full report; only the latest report is fetched
 for the workload-detail tables. Trend lines break when corpus, subset, driver, or
-reference-engine versions change, where Goccia gained its JIT or its interpreter engine joined, and when a summary's `protocolKey` (the
+reference-engine versions change, where Goccia gained its JIT, its interpreter engine joined or JSC with its JIT joined, and when a summary's `protocolKey` (the
 engine order plus each target's iteration counts) changes. Failed runs remain visible as gaps; the most
 recent complete point is labeled stale instead of being silently carried forward.
 

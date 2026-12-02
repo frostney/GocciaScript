@@ -272,11 +272,12 @@ describe("Performance Barometer data", () => {
       performanceDashboardTestApi.timelinePoint("awfy", run, summary)
         .jscJitOverQuickjs,
     ).toBe(0.25);
-    // A summary from before ADR 0234 has no JIT JSC line.
+    // A summary from before ADR 0234 has no jscJit key and no JIT JSC line.
+    const { jscJit: _jscJit, ...olderQuickjsRatios } = summary.quickjsRatios;
     expect(
       performanceDashboardTestApi.timelinePoint("awfy", run, {
         ...summary,
-        quickjsRatios: { ...summary.quickjsRatios, jscJit: null },
+        quickjsRatios: olderQuickjsRatios,
       }).jscJitOverQuickjs,
     ).toBeNull();
   });
@@ -615,12 +616,7 @@ describe("Performance Barometer data", () => {
       workloadCount: 3,
       failedWorkloadCount: 2,
       repetitions: 5,
-      referenceRatios: {
-        quickjs: 2,
-        node: 4,
-        nodeJitless: null,
-        jsc: null,
-      },
+      referenceRatios: { quickjs: 2, node: 4, nodeJitless: null, jsc: null },
       quickjsRatios: {
         goccia: 2,
         gocciaInterpreter: null,
@@ -1084,12 +1080,7 @@ describe("JetStream Blob store", () => {
         workloadCount: 6,
         failedWorkloadCount: 0,
         repetitions: 5,
-        referenceRatios: {
-          quickjs: 2,
-          node: 4,
-          nodeJitless: null,
-          jsc: null,
-        },
+        referenceRatios: { quickjs: 2, node: 4, nodeJitless: null, jsc: null },
         engineVersions: { qjs: "2026-06-04", node: "v24" },
         corpusCommit: "release-sha",
         driverVersion: 1,

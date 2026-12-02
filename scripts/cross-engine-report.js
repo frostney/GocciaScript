@@ -460,13 +460,14 @@ function runEngineSample({ engine, target, fileName, repetition, position = null
     : { command: executable, args };
   invocation = pinnedCommand(invocation.command, invocation.args, options.cpu);
   const startedAt = new Date().toISOString();
+  const env = sampleEnvironment(engine);
   const spawned = spawnSync(invocation.command, invocation.args, {
     encoding: 'utf8',
     // A Goccia engine's JIT and optimizer settings come from the engine
     // alone: GOCCIA_JIT=0 inherited from the driver would make `goccia`
     // measure the interpreter, and GOCCIA_JIT_HOT or GOCCIA_OPT a tuned JIT.
     // Likewise JSC_* options would change a JSC engine's tiers unseen.
-    ...(sampleEnvironment(engine) ? { env: sampleEnvironment(engine) } : {}),
+    ...(env ? { env } : {}),
     // Under perf, `timeout` ends the sample; this only catches perf itself.
     timeout: counting ? options.timeoutMs + 5000 : options.timeoutMs,
     maxBuffer: 16 * 1024 * 1024,

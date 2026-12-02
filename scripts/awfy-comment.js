@@ -18,7 +18,8 @@ const DEFAULT_COMPARISON_COMMENT_ENGINES = ['goccia-baseline', 'goccia-candidate
 // Column order: Goccia (the default build, with the JIT on Linux x86-64), the
 // Goccia interpreter (GOCCIA_JIT=0, which the first performance target counts),
 // QuickJS (that target's comparator), the interpreter-class context engines,
-// then JIT-enabled Node.js (ADR 0178, ADR 0226).
+// then the JIT-enabled engines shown for scale, Node.js and JSC (ADR 0178,
+// ADR 0226, ADR 0234).
 const ALL_COMMENT_ENGINES = [...GOCCIA_ENGINES, ...REFERENCE_ENGINES];
 const COMPARISON_COMMENT_ENGINES = [
   ...GOCCIA_ENGINES.flatMap((engine) => [`${engine}-baseline`, `${engine}-candidate`]),
