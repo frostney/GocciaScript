@@ -32,12 +32,14 @@ ends the whole module.
   agents. `Atomics.wait` can only time out, at its timeout or the run's deadline.
 - **The deadline has no timer thread.** The instruction counter runs whenever a deadline is set, hands out its budget
   in windows of 4096 instructions and looks at the clock between them; the waits look at it through
-  `LimitDeadlinePassed`, as they already did.
+  `LimitDeadlinePassed`, as they already did, and native loops that poll `Interrupt`, such as the regular expression
+  matcher, through `InterruptPending`.
 - **Without a C math library, the engine uses fdlibm.** `FdLibm` ports fdlibm 5.3, the library V8's and SpiderMonkey's
   `Math` come from, with `log2` and `log10` from FreeBSD's msun. `**` goes through `Goccia.NumberExponentiation`, as
-  on macOS.
+  on macOS, and `%` through `Goccia.NumberRemainder`.
 - **On a hidden call stack, the engine counts nesting.** `CallValue`, `Construct` and `GeneratorResume` count how
-  deeply they nest, and the native stack guard and the re-entry floor refuse past 300 nested calls (`NATIVE_DEPTH_MAX`).
+  deeply they nest: the native stack guard refuses past 300 nested calls (`NATIVE_DEPTH_MAX`), and the re-entry floor
+  past 250.
   At V8's default WebAssembly stack of 984 KB, the deepest recursion through these entries overflowed past 450. The
   recursions outside them that inputs drive get lower limits there: 256 levels of source nesting and trees 1,536
   tall, JSON 1,000 deep and `flat` 2,500.
@@ -50,8 +52,8 @@ ends the whole module.
 
 - Intl has no ICU on WebAssembly yet, and `fetch` fails there until an embedder answers it through its transport
   (ADR 0146).
-- A recursion through built-ins ends in a `RangeError` after 300 nested calls on WebAssembly, where a native build
-  allows far more. Native recursion with no limit of its own can still overflow the host's stack, which ends the
+- A recursion through built-ins ends in a `RangeError` after 300 nested calls on WebAssembly (250 through
+  callbacks), where a native build allows far more. Native recursion with no limit of its own can still overflow the host's stack, which ends the
   module.
 - A run with a timeout counts every instruction on WebAssembly and takes no fast path, about 1.8 times as long on a
   hot loop.

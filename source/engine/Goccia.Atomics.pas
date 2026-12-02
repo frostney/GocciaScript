@@ -498,9 +498,7 @@ begin
   if (LimitRemainingMs > 0) and (LimitRemainingMs < T) then T := LimitRemainingMs;
   {$ENDIF}
   R := SharedWait(SharedBlockOf(O^.Aux1), ByteIdx, @CellStillHolds, @Cell, T, WaitInterrupt);
-  {$IFDEF GOCCIA_NO_THREADS}
-  LimitDeadlinePassed;
-  {$ENDIF}
+  PollDeadline;
   if InterruptWord^ <> 0 then Exit(AbortInterrupted);
   case R of
     wrOk: Res := StrFromUnicode('ok');

@@ -603,6 +603,17 @@ function IsAbsoluteFilePath(const S: UnicodeString): Boolean;
 function OSAllocZeroed(Size: PtrUInt): Pointer;
 procedure OSFree(P: Pointer; Size: PtrUInt);
 
+{ ---- the deadline on a host without threads ---- }
+{$IFDEF GOCCIA_NO_THREADS}
+var
+  { Goccia.VM's PollDeadline, on a host without threads (HostPlatform.inc): the run's own look at its deadline, which
+    sets Interrupt once it passed, as the timer thread does elsewhere; the same routine for every engine }
+  DeadlinePollHook: procedure = nil;
+{$ENDIF}
+{ Interrupt is set: for a native loop that reads it between steps. On a host without threads the deadline is looked
+  at first, as no timer thread sets Interrupt there }
+function InterruptPending: Boolean; inline;
+
 { ---- the native stack ---- }
 { records how far this thread's native stack may grow (its bounds from the system, a margin kept for the
   error path); call it on the thread, before deep recursion is possible }
@@ -677,7 +688,7 @@ implementation
 
 uses
   {$IFDEF UNIX}BaseUnix,{$ENDIF} NumericText, TimingUtils, NativeStackBounds, Goccia.ThreadCleanupRegistry, Goccia.NumberExponentiation,
-  Goccia.EngineFault{$IFDEF GOCCIA_NO_LIBM}, FdLibm{$ENDIF};
+  Goccia.EngineFault{$IFDEF GOCCIA_NO_LIBM}, Goccia.NumberRemainder{$ENDIF};
 
 { FPC 3.3.1 writes a call of a procedural threadvar as a direct call of the variable in its GNU assembler output
   (`call U_$...`, for the AFL build, -Aas): called through a local copy, it is called through a register }
@@ -822,6 +833,16 @@ end;
 function NativeGuardLimit: PtrUInt;
 begin
   Result := NativeStackLimit;
+end;
+
+function InterruptPending: Boolean;
+var Hook: procedure;
+begin
+  {$IFDEF GOCCIA_NO_THREADS}
+  Hook := DeadlinePollHook;
+  if Assigned(Hook) then Hook;
+  {$ENDIF}
+  Result := Interrupt <> 0;
 end;
 
 function NativeStackLow: Boolean;
@@ -981,9 +1002,9 @@ begin
 end;
 function DoubleOf(V: TValue): Double; inline; begin Result := PDouble(@V)^; end;
 {$IFDEF GOCCIA_NO_LIBM}
-{ a host without a C math library (HostPlatform.inc): fdlibm's fmod, ported to Pascal (FdLibm); its exponentiation
-  goes through Goccia.NumberExponentiation, as on macOS }
-function libm_fmod(X, Y: Double): Double; inline; begin Result := FdlibmFmod(X, Y); end;
+{ a host without a C math library (HostPlatform.inc): musl's fmod, ported to Pascal (Goccia.NumberRemainder); its
+  exponentiation goes through Goccia.NumberExponentiation, as on macOS }
+function libm_fmod(X, Y: Double): Double; inline; begin Result := Goccia.NumberRemainder.NumberRemainder(X, Y); end;
 {$ELSE}
 {$IFNDEF DARWIN}
 function libm_pow(X, Y: Double): Double; cdecl; external GOCCIA_LIBM name 'pow';

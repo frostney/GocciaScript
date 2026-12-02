@@ -1910,9 +1910,25 @@ end;
 
 {$ELSE GOCCIA_NO_SOCKETS}
 
+{ Without sockets, a host is refused as the resolver would refuse it before
+  any network work (ResolveHostAddresses), and any other fails for want of a
+  connection }
+procedure RefuseHostWithoutSockets(const AHost: string);
+var
+  Refusal: string;
+begin
+  Refusal := HTTPHostRefusal(AHost);
+  if Refusal <> '' then
+    raise EHTTPError.Create(Refusal);
+  if IsInvalidHostName(AHost) then
+    raise EHTTPError.CreateFmt(INVALID_NAME_REFUSAL, [AHost]);
+  raise EHTTPError.CreateFmt(NO_SOCKETS_MESSAGE, [AHost]);
+end;
+
 function ResolveHostToAddress(const AHost: string): string;
 begin
-  raise EHTTPError.CreateFmt(NO_SOCKETS_MESSAGE, [AHost]);
+  Result := '';
+  RefuseHostWithoutSockets(AHost);
 end;
 
 {$ENDIF GOCCIA_NO_SOCKETS}
@@ -2320,7 +2336,8 @@ function DoRequest(const AMethod, AURL: string;
   const ATimeoutMilliseconds: Integer;
   const APolicy: THTTPRequestPolicy): THTTPResponse;
 begin
-  raise EHTTPError.CreateFmt(NO_SOCKETS_MESSAGE, [HTTPURLHost(AURL)]);
+  Result := Default(THTTPResponse);
+  RefuseHostWithoutSockets(HTTPURLHost(AURL));
 end;
 
 {$ENDIF GOCCIA_NO_SOCKETS}

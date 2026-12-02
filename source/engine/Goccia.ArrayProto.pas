@@ -1860,6 +1860,9 @@ var Ctor, U: TValue; Key: PStr; I: Integer;
     DefineOwn(RootAt(TempTop - 1), AtomOf(Name), VTrue, pfDefault);
   end;
 begin
+  {$IFDEF GOCCIA_HIDDEN_CALL_STACK}
+  FlattenNesting := 0;
+  {$ENDIF}
   AddRoot(@ObjProtoToStringFn); AddRoot(@JoinStack); AddRoot(@SortFn);
   RealmVals([@ObjProtoToStringFn, @JoinStack, @SortFn, @ArrayCtorV, @ArraySpeciesFn]);
   RealmPtrs([@CleanShapeA, @CleanShapeO]);

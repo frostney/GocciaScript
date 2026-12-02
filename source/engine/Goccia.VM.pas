@@ -352,6 +352,9 @@ function LimitRemainingMs: Int64;
 function LimitDeadline: QWord;
 { True once the armed deadline has passed, whether or not the timer thread has fired it yet; spends nothing }
 function LimitDeadlinePassed: Boolean;
+{ on a host without threads (HostPlatform.inc), the timer's work: Interrupt set and the frame bound dropped once the
+  deadline has passed; nothing where a timer thread does it }
+procedure PollDeadline;
 { the run's deadline paused while the host runs something of its own on another thread (a sandbox's nested run,
   which the remaining time bounds): LimitsSuspend returns the milliseconds left (0: no deadline), LimitsResume
   starts that much again }
@@ -1050,6 +1053,11 @@ end;
 begin
 end;
 {$ENDIF}
+
+procedure PollDeadline;
+begin
+  PollLimitTimer;
+end;
 
 { the timer started for a deadline Ms from now, or on a host without threads its deadline set for the run to poll }
 procedure StartLimitTimer(Ms: Int64);
@@ -12598,6 +12606,11 @@ procedure VMInit;
 var OldTypeof: PTypeofAtoms;
 begin
   StackGuardInit;
+  {$IFDEF GOCCIA_HIDDEN_CALL_STACK}
+  { a new engine nests from nothing, whatever an exception that left the counted entries kept counted }
+  NativeDepth := 0;
+  NativeDepthLent := 0;
+  {$ENDIF}
   GCDescribeNative := @DescribeTemplate;
   { Zeroed pages on first touch: an eager GetMem + FillChar of the 32 MB stack
     was 8,192 page faults and 32 MB of RSS in every run, empty script included. }
@@ -12805,6 +12818,7 @@ initialization
   FreeJitStateHook := @FreeTemplateJitState;
   GCShapeSweepHook := @ForgetRetiredShapesVM;
   InitFastOps;
+  {$IFDEF GOCCIA_NO_THREADS}DeadlinePollHook := @PollDeadline;{$ENDIF}
   {$IFDEF GOCCIA_JIT}JitOn;{$ENDIF}
 {$IFDEF GOCCIA_JITSTATS}
 finalization

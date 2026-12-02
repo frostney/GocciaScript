@@ -777,7 +777,7 @@ begin
     for I := 0 to Free_.Count - 1 do
     begin
       W := TFetchWorker(Free_[I]);
-      W.WaitFor;
+      JoinThread(W);
       K := PendingIndex(W.Id);
       if K >= 0 then
       begin
@@ -1323,10 +1323,8 @@ begin
       LeaveCriticalSection(Owner.Lock);
       if Waits > 0 then Break;
       if not FetchPending then Exit;
-      {$IFDEF GOCCIA_NO_THREADS}
       { no timer thread sets the interrupt on a host without threads: the run looks at its deadline itself }
-      LimitDeadlinePassed;
-      {$ENDIF}
+      PollDeadline;
       { the run's deadline passed: a call into script ends the run }
       if Interrupt <> 0 then Exit(Settle([MkInt(-1), MkInt(3)]));
       Now_ := GetTickCount64;
@@ -1421,7 +1419,7 @@ begin
       end;
       W := TFetchWorker(Taken[I]);
       Taken[I] := nil;
-      W.WaitFor;
+      JoinThread(W);
       K := PendingIndex(W.Id);
       if W.Cancelled or (K < 0) then
       begin
@@ -1495,7 +1493,7 @@ begin
         else
         begin
           W := TFetchWorker(Owner.Done[I]);
-          W.WaitFor;
+          JoinThread(W);
           W.Free;
         end;
       Owner.Done.Clear;

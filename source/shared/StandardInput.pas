@@ -77,6 +77,7 @@ uses
   {$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
   BaseUnix,
   {$IFEND}
+  OSErrors,
   TextEncoding;
 
 const
@@ -205,12 +206,7 @@ begin
     BytesRead := FileRead(AHandle, Chunk[0], READ_CHUNK_BYTES);
     if BytesRead >= 0 then
       Break;
-    { FPC's WASI RTL keeps no OS error code (it has no GetLastOSError) }
-    {$IF DECLARED(GetLastOSError)}
-    Error := GetLastOSError;
-    {$ELSE}
-    Error := 0;
-    {$IFEND}
+    Error := LastOSErrorCode;
     if IsEndOfInputError(Error) then
       Exit(False);
     if not WaitedForInput(AHandle, Error) then

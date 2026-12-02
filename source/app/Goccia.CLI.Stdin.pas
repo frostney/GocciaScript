@@ -86,6 +86,9 @@ uses
 {$IFDEF UNIX}
   termio,
 {$ENDIF}
+{$IFDEF WASI}
+  WasiApi,
+{$ENDIF}
 {$IFDEF MSWINDOWS}
   Windows,
 {$ENDIF}
@@ -118,11 +121,15 @@ var
   Handle: THandle;
   Mode: DWORD;
 {$ENDIF}
+{$IFDEF WASI}
+var
+  Stat: __wasi_fdstat_t;
+{$ENDIF}
 begin
   {$IFDEF UNIX}
   Result := IsATTY(StdInputHandle) <> 0;
   {$ELSE}
-  {$IFDEF MSWINDOWS}
+  {$IF DEFINED(MSWINDOWS)}
   Handle := GetStdHandle(STD_INPUT_HANDLE);
   if (Handle = INVALID_HANDLE_VALUE) or (Handle = 0) then
     Exit(False);
@@ -131,6 +138,11 @@ begin
   // redirected handles fail here, which is exactly the "not a terminal"
   // answer we want.
   Result := GetConsoleMode(Handle, Mode);
+  {$ELSEIF DEFINED(WASI)}
+  // WASI has no isatty: a host passes a terminal as a character device,
+  // and a pipe or a file as something else.
+  Result := (__wasi_fd_fdstat_get(0, @Stat) = __WASI_ERRNO_SUCCESS) and
+    (Stat.fs_filetype = __WASI_FILETYPE_CHARACTER_DEVICE);
   {$ELSE}
   Result := False;
   {$ENDIF}

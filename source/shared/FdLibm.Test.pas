@@ -4,8 +4,8 @@ program FdLibm.Test;
   special values, the boundaries of fdlibm's argument reduction and a seeded
   pseudo-random sweep. A special argument or a zero, infinite or NaN result
   must match glibc bit for bit (any NaN matches any NaN); every other result
-  must lie within 1 ulp of glibc's. fmod is exact, so all of its results must
-  match.
+  must lie within 2 ulp of glibc's, as each lies within 1 ulp of the true
+  value.
 
   glibc 2.39 is itself up to 1.6 to 2.8 ulp from the true value for cbrt,
   cosh, sinh, tanh and log10, so those five are measured against a reference
@@ -57,7 +57,6 @@ function c_tanh(X: Double): Double; cdecl; external 'm' name 'tanh';
 function c_acosh(X: Double): Double; cdecl; external 'm' name 'acosh';
 function c_asinh(X: Double): Double; cdecl; external 'm' name 'asinh';
 function c_atanh(X: Double): Double; cdecl; external 'm' name 'atanh';
-function c_fmod(X, Y: Double): Double; cdecl; external 'm' name 'fmod';
 
 type
   TUnaryFunction = function(AX: Double): Double;
@@ -135,7 +134,6 @@ type
     procedure TestAcosh;
     procedure TestAsinh;
     procedure TestAtanh;
-    procedure TestFmod;
   public
     procedure SetupTests; override;
   end;
@@ -146,6 +144,11 @@ const
   { fdlibm's cosh, sinh and tanh measure 1.2, 1.8 and 2.1 ulp from the true
     value; glibc 2.39's sinh and tanh are off by the same }
   COSH_SINH_TANH_BOUND = 2.5;
+  { fdlibm stays within 1 ulp of the true value and a C library within 1 ulp
+    too (a newer glibc is correctly rounded for some functions, such as
+    acosh, where glibc 2.39 returned fdlibm's own bits), so the two may lie
+    2 ulp apart }
+  LIBC_DISTANCE_BOUND = 2;
 
 var
   { special values and the boundaries of fdlibm's argument reduction and
@@ -403,7 +406,6 @@ begin
   Test('acosh', TestAcosh);
   Test('asinh', TestAsinh);
   Test('atanh', TestAtanh);
-  Test('fmod is exact', TestFmod);
 end;
 
 function TFdLibmTests.NextRandom: UInt64;
@@ -526,12 +528,12 @@ begin
     Expect<Boolean>(Abs(AComparison.MaxError) <= ATolerance).ToBe(True);
     Exit;
   end;
-  if AComparison.MaxUlp > 1 then
+  if AComparison.MaxUlp > LIBC_DISTANCE_BOUND then
     Fail(Format('%s: %d ulp at %s: fdlibm %s, libm %s',
       [AComparison.Name, AComparison.MaxUlp, AComparison.WorstArguments,
       FormatDouble(AComparison.WorstGot),
       FormatDouble(AComparison.WorstWant)]));
-  Expect<Boolean>(AComparison.MaxUlp <= 1).ToBe(True);
+  Expect<Boolean>(AComparison.MaxUlp <= LIBC_DISTANCE_BOUND).ToBe(True);
 end;
 
 procedure TFdLibmTests.CheckUnary(const AName: string;
@@ -768,12 +770,6 @@ begin
     Magnitudes(-60, -1), Uniform(0.99, 1)]);
 end;
 
-procedure TFdLibmTests.TestFmod;
-begin
-  CheckBinary('fmod', FdlibmFmod, c_fmod, [AnyFinite, Magnitudes(-30, 30),
-    Magnitudes(-1074, -1000), Uniform(-1000, 1000)], [AnyFinite,
-    Magnitudes(-30, 30), Magnitudes(-1074, -1000), Uniform(-10, 10)], True);
-end;
 {$ELSE}
 type
   { elsewhere: results fdlibm gives exactly, whatever the C library does }
@@ -799,7 +795,6 @@ begin
   Expect<Boolean>(FdlibmLog10(1000.0) = 3.0).ToBe(True);
   Expect<Boolean>(FdlibmCbrt(27.0) = 3.0).ToBe(True);
   Expect<Boolean>(FdlibmHypot(3.0, 4.0) = 5.0).ToBe(True);
-  Expect<Boolean>(FdlibmFmod(5.5, 2.0) = 1.5).ToBe(True);
   Expect<Boolean>(FdlibmAtan2(0.0, -1.0) = Pi).ToBe(True);
   Expect<Boolean>(FdlibmCos(0.0) = 1.0).ToBe(True);
 end;
@@ -813,7 +808,6 @@ begin
   Expect<Boolean>(FdlibmLog(0.0) = NegInfinity).ToBe(True);
   Expect<Boolean>(IsNan(FdlibmLog(-1.0))).ToBe(True);
   Expect<Boolean>(IsNan(FdlibmSin(Infinity))).ToBe(True);
-  Expect<Boolean>(IsNan(FdlibmFmod(1.0, 0.0))).ToBe(True);
 end;
 {$IFEND}
 

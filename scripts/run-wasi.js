@@ -34,6 +34,8 @@ function parseArguments(argv) {
 
 async function main() {
   const { dirs, module, args } = parseArguments(process.argv.slice(2));
+  // the module's path means what it means where the script was started
+  const modulePath = path.resolve(module);
   const preopens = {};
   for (const dir of dirs) preopens[dir] = dir;
   process.chdir(dirs[0]);
@@ -44,7 +46,7 @@ async function main() {
     preopens,
     returnOnExit: true,
   });
-  const compiled = await WebAssembly.compile(fs.readFileSync(path.resolve(module)));
+  const compiled = await WebAssembly.compile(fs.readFileSync(modulePath));
   const instance = await WebAssembly.instantiate(compiled, wasi.getImportObject());
   process.exitCode = wasi.start(instance);
 }

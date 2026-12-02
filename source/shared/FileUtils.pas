@@ -303,6 +303,7 @@ implementation
 
 uses
   {$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}InitC,{$ENDIF}
+  OSErrors,
   ProcessEncoding,
   TextEncoding;
 
@@ -533,17 +534,6 @@ begin
   Result := FileExists(APath) and not DirectoryExists(APath);
 end;
 {$ENDIF}
-
-{ The text of the last OS error. FPC's WASI RTL keeps no OS error code (it has
-  no GetLastOSError), so there the text only says that the host refused. }
-function LastOSErrorMessage: string;
-begin
-  {$IF DECLARED(GetLastOSError)}
-  Result := SysErrorMessage(GetLastOSError);
-  {$ELSE}
-  Result := 'the host refused the operation';
-  {$IFEND}
-end;
 
 function ReadHostHandleBytes(const AHandle: THandle; out ABytes: TBytes;
   out AError: string): Boolean;

@@ -9,8 +9,13 @@
 // overflows the host's stack (which ends the instance) fails alone. The run
 // fails when a file fails that the list does not name, and when a file the
 // list names passes: the list then says more than is true and the entry goes.
-// A file the list names fails for whatever reason; its line says why it was
-// expected to.
+// A listed file may fail its tests, but trapping (exit 134: the instance
+// ended, such as on the host stack's overflow) or an engine fault (exit 70)
+// counts as listed only when its reason names the host stack.
+//
+// Each file gets a 120-second deadline, as the native suite does on slow
+// runners: files run side by side, and the interpreter is slower on
+// WebAssembly.
 
 'use strict';
 
@@ -26,6 +31,9 @@ const RUN_WASI = path.join(__dirname, 'run-wasi.js');
 // GocciaTestRunner's discovery: these extensions, outside node_modules
 const SCRIPT_EXTENSIONS = new Set(['.js', '.jsx', '.ts', '.tsx', '.mjs', '.mts']);
 const FILE_TIMEOUT_MS = 300000;
+const ENGINE_DEADLINE = '--timeout=120s';
+const EXIT_TRAP = 134;
+const EXIT_ENGINE_FAULT = 70;
 
 function parseArguments(argv) {
   let jobs = os.availableParallelism ? os.availableParallelism() : os.cpus().length;
@@ -75,7 +83,8 @@ function readKnownFailures() {
 
 function runFile(module, file) {
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, ['--no-warnings', RUN_WASI, '--dir', REPO_ROOT, module, '-P', file, '--no-progress'], {
+    const child = spawn(process.execPath, ['--no-warnings', RUN_WASI, '--dir', REPO_ROOT, module, '-P', ENGINE_DEADLINE, file,
+      '--no-progress'], {
       cwd: REPO_ROOT,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
@@ -112,7 +121,9 @@ async function main() {
   }
   const started = Date.now();
   const results = await runAll(module, files, jobs);
-  const unexpected = results.filter((r) => !r.ok && !known.has(r.file));
+  const listedAs = (r) => known.has(r.file) &&
+    ((r.code !== EXIT_TRAP && r.code !== EXIT_ENGINE_FAULT) || known.get(r.file).includes('host stack'));
+  const unexpected = results.filter((r) => !r.ok && !listedAs(r));
   const stale = results.filter((r) => r.ok && known.has(r.file));
   const failing = results.filter((r) => !r.ok).length;
   console.log(`${files.length} files in ${((Date.now() - started) / 1000).toFixed(0)} s: ` +

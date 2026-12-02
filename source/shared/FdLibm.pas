@@ -1,7 +1,7 @@
 unit FdLibm;
 
 { An Object Pascal port of fdlibm 5.3 (netlib.org/fdlibm), the C math library
-  that V8's and SpiderMonkey's Math functions derive from, for the 22 double
+  that V8's and SpiderMonkey's Math functions derive from, for the 21 double
   functions the engine takes from the C library: hosts without one, such as
   WASI, use these instead (GOCCIA_NO_LIBM in HostPlatform.inc).
 
@@ -62,7 +62,6 @@ function FdlibmTanh(AX: Double): Double;
 function FdlibmAcosh(AX: Double): Double;
 function FdlibmAsinh(AX: Double): Double;
 function FdlibmAtanh(AX: Double): Double;
-function FdlibmFmod(AX, AY: Double): Double;
 
 implementation
 
@@ -2105,199 +2104,6 @@ begin
     Result := T
   else
     Result := -T;
-end;
-
-{ ---- e_fmod.c ---- }
-
-function FdlibmFmod(AX, AY: Double): Double;
-var
-  N, Hx, Hy, Hz, Ix, Iy, I: Int32;
-  Sx, Lx, Ly, Lz: UInt32;
-begin
-  Hx := HighWord(AX);
-  Lx := LowWord(AX);
-  Hy := HighWord(AY);
-  Ly := LowWord(AY);
-  Sx := UInt32(Hx) and $80000000; { sign of x }
-  Hx := Hx and $7FFFFFFF; { |x| }
-  Hy := Hy and $7FFFFFFF; { |y| }
-
-  { purge off exception values }
-  if IsNaNValue(AX) then
-    Exit(QuietNaN(AX));
-  if IsNaNValue(AY) then
-    Exit(QuietNaN(AY));
-  if ((UInt32(Hy) or Ly) = 0) or (Hx >= $7FF00000) then
-    Exit(DefaultNaN); { y = 0, or x not finite }
-  if Hx <= Hy then
-  begin
-    if (Hx < Hy) or (Lx < Ly) then
-      Exit(AX); { |x| < |y| return x }
-    if Lx = Ly then
-      Exit(FromWords(Sx, 0)); { |x| = |y| return x*0 }
-  end;
-
-  { determine ix = ilogb(x) }
-  if Hx < $00100000 then
-  begin
-    { subnormal x }
-    if Hx = 0 then
-    begin
-      Ix := -1043;
-      I := Int32(Lx);
-      while I > 0 do
-      begin
-        Dec(Ix);
-        I := Int32(UInt32(I) shl 1);
-      end;
-    end
-    else
-    begin
-      Ix := -1022;
-      I := Int32(UInt32(Hx) shl 11);
-      while I > 0 do
-      begin
-        Dec(Ix);
-        I := Int32(UInt32(I) shl 1);
-      end;
-    end;
-  end
-  else
-    Ix := (Hx shr 20) - 1023;
-
-  { determine iy = ilogb(y) }
-  if Hy < $00100000 then
-  begin
-    { subnormal y }
-    if Hy = 0 then
-    begin
-      Iy := -1043;
-      I := Int32(Ly);
-      while I > 0 do
-      begin
-        Dec(Iy);
-        I := Int32(UInt32(I) shl 1);
-      end;
-    end
-    else
-    begin
-      Iy := -1022;
-      I := Int32(UInt32(Hy) shl 11);
-      while I > 0 do
-      begin
-        Dec(Iy);
-        I := Int32(UInt32(I) shl 1);
-      end;
-    end;
-  end
-  else
-    Iy := (Hy shr 20) - 1023;
-
-  { set up (hx,lx), (hy,ly) and align y to x }
-  if Ix >= -1022 then
-    Hx := $00100000 or ($000FFFFF and Hx)
-  else
-  begin
-    { subnormal x, shift x to normal }
-    N := -1022 - Ix;
-    if N <= 31 then
-    begin
-      Hx := Int32((UInt32(Hx) shl N) or (Lx shr (32 - N)));
-      Lx := Lx shl N;
-    end
-    else
-    begin
-      Hx := Int32(Lx shl (N - 32));
-      Lx := 0;
-    end;
-  end;
-  if Iy >= -1022 then
-    Hy := $00100000 or ($000FFFFF and Hy)
-  else
-  begin
-    { subnormal y, shift y to normal }
-    N := -1022 - Iy;
-    if N <= 31 then
-    begin
-      Hy := Int32((UInt32(Hy) shl N) or (Ly shr (32 - N)));
-      Ly := Ly shl N;
-    end
-    else
-    begin
-      Hy := Int32(Ly shl (N - 32));
-      Ly := 0;
-    end;
-  end;
-
-  { fix point fmod }
-  N := Ix - Iy;
-  while N > 0 do
-  begin
-    Dec(N);
-    Hz := Hx - Hy;
-    Lz := UInt32(Lx - Ly);
-    if Lx < Ly then
-      Hz := Hz - 1;
-    if Hz < 0 then
-    begin
-      Hx := Hx + Hx + Int32(Lx shr 31);
-      Lx := UInt32(Lx + Lx);
-    end
-    else
-    begin
-      if (UInt32(Hz) or Lz) = 0 then
-        Exit(FromWords(Sx, 0)); { return sign(x)*0 }
-      Hx := Hz + Hz + Int32(Lz shr 31);
-      Lx := UInt32(Lz + Lz);
-    end;
-  end;
-  Hz := Hx - Hy;
-  Lz := UInt32(Lx - Ly);
-  if Lx < Ly then
-    Hz := Hz - 1;
-  if Hz >= 0 then
-  begin
-    Hx := Hz;
-    Lx := Lz;
-  end;
-
-  { convert back to floating value and restore the sign }
-  if (UInt32(Hx) or Lx) = 0 then
-    Exit(FromWords(Sx, 0)); { return sign(x)*0 }
-  while Hx < $00100000 do
-  begin
-    { normalize x }
-    Hx := Hx + Hx + Int32(Lx shr 31);
-    Lx := UInt32(Lx + Lx);
-    Dec(Iy);
-  end;
-  if Iy >= -1022 then
-  begin
-    { normalize output }
-    Hx := (Hx - $00100000) or ((Iy + 1023) shl 20);
-    Result := FromWords(UInt32(Hx) or Sx, Lx);
-  end
-  else
-  begin
-    { subnormal output }
-    N := -1022 - Iy;
-    if N <= 20 then
-    begin
-      Lx := (Lx shr N) or UInt32(UInt32(Hx) shl (32 - N));
-      Hx := Hx shr N;
-    end
-    else if N <= 31 then
-    begin
-      Lx := UInt32(UInt32(Hx) shl (32 - N)) or (Lx shr N);
-      Hx := Int32(Sx);
-    end
-    else
-    begin
-      Lx := UInt32(Hx) shr (N - 32);
-      Hx := Int32(Sx);
-    end;
-    Result := FromWords(UInt32(Hx) or Sx, Lx); { exact output }
-  end;
 end;
 
 end.
