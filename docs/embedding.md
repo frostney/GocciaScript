@@ -653,10 +653,10 @@ An abort is the host stopping the run, not the module failing, so it leaves no e
 - A cycle member whose cycle root loads again does too. A finished module stays, and so does one the run only loaded
   or linked (a source phase import's, an unread `import.defer` namespace's) with its source object, unless a module it
   links loads again.
-- The record the abort ended is no longer found by imports. It releases its environment, its namespace and its
-  evaluation promise, so what nothing else holds is collected; a namespace, a function or a deferred namespace taken
-  from it before the abort keeps working as that record, and reading such a deferred namespace throws the abort's
-  error.
+- A record that loads again is no longer found by imports. One that evaluated (the abort ended it, or it was a cycle
+  member that finished first) releases its environment, its namespaces and its evaluation promise, so what nothing
+  else holds is collected. A namespace, a function or a deferred namespace taken from it before the abort keeps
+  working as that record, and reading such a deferred namespace throws the abort's error.
 
 ### Aborting a Run from Another Thread
 

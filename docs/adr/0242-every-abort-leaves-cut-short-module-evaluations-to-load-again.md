@@ -38,8 +38,8 @@ cancellation was observed during the run or only reported after it, the engine s
   links one that went.
 
 A superseded record is no longer found by an import, so the next request loads and evaluates the module afresh. A
-record an evaluation ended with the abort's error releases its environment, its generator, its namespace and its
-evaluation promise.
+superseded record that evaluated (one the abort ended, or a cycle member that finished before its root went) releases
+its environment, its generator, its namespace and deferred namespace, and its evaluation promise.
 
 A run that fails on its own uncaught exception keeps ECMA-262's behaviour: the modules it started record the error,
 and a later import rejects with it.

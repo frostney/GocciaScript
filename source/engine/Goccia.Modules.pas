@@ -121,7 +121,8 @@ function ModuleEvaluationStartMark: Int64;
 { after an abort (a timeout, an instruction or memory limit, a host cancellation): the records the aborted work made
   since RecordMark that did not finish, and the older records whose linking it left unfinished or whose evaluation it
   started after EvalMark without finishing it, superseded, so the next request for one loads it again (the abort is not
-  the module's own failure); a superseded evaluation releases its environment, its generator and its promise }
+  the module's own failure); a superseded record that evaluated releases its environment, generator, namespaces and
+  promise }
 procedure SupersedeAbortedModules(RecordMark: Integer; EvalMark: Int64);
 { the file eligible for a code frame at Path, if a guest module loaded after Mark records came from it }
 function ModuleSourcePathSince(const Path: UnicodeString; Mark: Integer): UnicodeString;
@@ -3008,16 +3009,19 @@ begin
         end;
       end;
     until not Changed;
-    { an evaluation that ended with the abort's error never runs again (InnerModuleEvaluation returns the error), so
-      its environment, its generator, its namespace and its promise go: what nothing else references, such as the
-      values it exported, is collected. A namespace or a closure taken from it keeps the cells it reads; the error stays
-      for a deferred namespace read later, and import.meta for the module's own functions. }
+    { an evaluated record never runs again: one the abort ended returns its error (InnerModuleEvaluation), and a
+      cycle member that finished before its root went defers to that root. So its environment, its generator, its
+      namespaces and its promise go, and what nothing else references, such as the values it exported, is collected.
+      A namespace, a deferred namespace or a closure taken from it keeps the cells it reads; the error stays for a
+      deferred namespace read later, and import.meta for the module's own functions. A record that never started
+      keeps all of it: a deferred namespace may still start it. }
     for M in Fresh do
-      if (M.Status = msEvaluated) and M.Errored then
+      if M.Status = msEvaluated then
       begin
         SetRoot(M, rTable, VUndefined);
         SetRoot(M, rGen, VUndefined);
         SetRoot(M, rNS, VUndefined);
+        SetRoot(M, rDNS, VUndefined);
         SetRoot(M, rCap, VUndefined);
       end;
   finally

@@ -369,6 +369,40 @@ begin
   end;
 end;
 
+{ eight runs on one engine that each meet the instruction limit after ASource made about 2 MB a module exports: the
+  heap after a full collection grows by less than one such copy, so the records the aborts ended keep none of it }
+procedure CheckRepeatedAborts(const ALabel, ADir, ASource: string);
+var
+  Engine: TGocciaEngine;
+  RunResult: TGocciaRunResult;
+  Before, After: Int64;
+  I: Integer;
+begin
+  Engine := NewWhileEngine;
+  try
+    Engine.MaxInstructions := 2000000;
+    for I := 0 to 8 do
+    begin
+      RunResult := Engine.Run(ADir + 'retained-entry-' + IntToStr(I) + '.mjs', UnicodeString(ASource));
+      Check(RunResult.Aborted = gaInstructionLimit, ALabel + ': run ' + IntToStr(I) +
+        ' did not meet the instruction limit: ' + RunResult.ErrorMessage);
+      if I = 0 then
+      begin
+        CollectMinor;
+        CollectMajor;
+        Before := HeapUsedBytes;
+      end;
+    end;
+    CollectMinor;
+    CollectMajor;
+    After := HeapUsedBytes;
+    WriteLn('repeated aborts, ', ALabel, ': heap ', Before, ' -> ', After, ' bytes');
+    Check(After - Before < 1000000, ALabel + ': eight aborted evaluations kept ' + IntToStr(After - Before) + ' bytes');
+  finally
+    Engine.Free;
+  end;
+end;
+
 { Every abort kind leaves what it cut short to load again on the same engine (ADR 0242): an entry module a timeout
   stopped, a dependency the memory limit stopped, a deferred namespace's module an earlier run linked and the aborted
   run evaluated, the members of an async cycle whose root the abort interrupted, and a globals module the host's setup
@@ -382,8 +416,6 @@ var
   ErrorText, Json: UnicodeString;
   Aborted: TGocciaAbort;
   Profile: TLangProfile;
-  Before, After: Int64;
-  I: Integer;
 
   procedure Expect(const ALabel, AExpected: UnicodeString);
   begin
@@ -519,32 +551,19 @@ begin
     Engine.Free;
   end;
 
-  { repeated aborts of a module that allocates: what each aborted evaluation made is released }
+  { repeated aborts of a module that allocates: what each aborted evaluation made is released, whether the module the
+    abort ended made it, a cycle member that finished before its root went did, or a deferred namespace held its cells }
   WriteModule(ADir + 'retained.mjs', 'export const big = Array.from({ length: 20000 }, (_, i) => ({ i, s: "x" + i })); ' +
     'while (true) {}');
-  Engine := NewWhileEngine;
-  try
-    Engine.MaxInstructions := 2000000;
-    RunResult := Engine.Run(ADir + 'retained-entry-0.mjs', 'import "./retained.mjs";');
-    Check(RunResult.Aborted = gaInstructionLimit, 'the allocating module should meet the instruction limit: ' +
-      RunResult.ErrorMessage);
-    CollectMinor;
-    CollectMajor;
-    Before := HeapUsedBytes;
-    for I := 1 to 8 do
-    begin
-      RunResult := Engine.Run(ADir + 'retained-entry-' + IntToStr(I) + '.mjs', 'import "./retained.mjs";');
-      Check(RunResult.Aborted = gaInstructionLimit, 'a repeated abort did not meet the instruction limit: ' +
-        RunResult.ErrorMessage);
-    end;
-    CollectMinor;
-    CollectMajor;
-    After := HeapUsedBytes;
-    WriteLn('repeated aborts: heap ', Before, ' -> ', After, ' bytes');
-    Check(After - Before < 1000000, 'eight aborted evaluations kept ' + IntToStr(After - Before) + ' bytes');
-  finally
-    Engine.Free;
-  end;
+  CheckRepeatedAborts('an aborted module''s exports', ADir, 'import "./retained.mjs";');
+  WriteModule(ADir + 'retained-root.mjs', 'import "./retained-member.mjs"; await Promise.resolve(); while (true) {}');
+  WriteModule(ADir + 'retained-member.mjs', 'import "./retained-root.mjs"; ' +
+    'export const big = Array.from({ length: 20000 }, (_, i) => ({ i, s: "x" + i }));');
+  CheckRepeatedAborts('a finished cycle member''s exports', ADir, 'import "./retained-root.mjs";');
+  WriteModule(ADir + 'retained-deferred.mjs', 'export const big = Array.from({ length: 20000 }, (_, i) => ({ i, s: "x" + i })); ' +
+    'while (true) {}');
+  CheckRepeatedAborts('a deferred namespace''s exports', ADir,
+    'globalThis.held = await import.defer("./retained-deferred.mjs"); globalThis.held.big;');
 end;
 
 procedure CheckSyncWaitTimeout;
