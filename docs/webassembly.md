@@ -7,7 +7,7 @@
 - **Two modules** — `GocciaRunner` and `GocciaTestRunner` build as `wasm32-wasip1` modules that import only WASI preview 1
 - **Named host gaps** — `HostPlatform.inc` names what a WASI host lacks; code that works around a gap branches on those symbols
 - **Bounded recursion** — the host's call stack is all native code has; each deep recursion has a limit measured on its own, and recursions combined can still overflow it
-- **Tested in CI** — the `wasm` job runs every test file on the module against `tests/wasm-known-failures.txt`
+- **Tested in CI** — the `wasm` job's three runners run every test file on the module against `tests/wasm-known-failures.txt`
 - **Runs in the playground** — a visitor can run a vendored version's modules in their browser instead of on the server
 
 ## Building
@@ -94,3 +94,7 @@ runs the playground's browser runner on them ([Running in the browser](../websit
 
 A file that overflows the host's stack ends its module instance, so a host runs each script in a fresh instance, or
 starts a new one after such a trap.
+
+The suite takes over 20 minutes on one GitHub runner, so the `wasm` job runs on three, each building the modules and
+running a third of the files with `--shard <i>/3` (every third file of the sorted list); the first also runs
+`scripts/check-wasm-modules.js`, uploads the modules from `ci.yml` and runs the browser runner from `pr.yml`.

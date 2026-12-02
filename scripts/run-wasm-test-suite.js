@@ -3,7 +3,11 @@
 // GocciaTestRunner (docs/webassembly.md) and compares the outcome with
 // tests/wasm-known-failures.txt.
 //
-//   node scripts/run-wasm-test-suite.js <GocciaTestRunner module> [--jobs <n>]
+//   node scripts/run-wasm-test-suite.js <GocciaTestRunner module> [--jobs <n>] [--shard <i>/<n>]
+//
+// --shard <i>/<n> runs every n-th file of the sorted list, starting with the
+// i-th, so n runners together run each file once; the list's entries are
+// checked against the files of that shard.
 //
 // Each test file runs in a module instance of its own, so a file that
 // overflows the host's stack (which ends the instance) fails alone. The run
@@ -34,24 +38,30 @@ const FILE_TIMEOUT_MS = 300000;
 const ENGINE_DEADLINE = '--timeout=120s';
 const EXIT_TRAP = 134;
 const EXIT_ENGINE_FAULT = 70;
+const SLOWEST_SHOWN = 5;
+
+const USAGE = 'usage: node scripts/run-wasm-test-suite.js <GocciaTestRunner module> [--jobs <n>] [--shard <i>/<n>]';
 
 function parseArguments(argv) {
   let jobs = os.availableParallelism ? os.availableParallelism() : os.cpus().length;
+  let shard = { index: 1, count: 1 };
   let module;
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === '--jobs') {
       jobs = Number(argv[++i]);
       if (!Number.isInteger(jobs) || jobs < 1) throw new Error('--jobs needs a positive integer');
+    } else if (argv[i] === '--shard') {
+      const match = /^([1-9][0-9]*)\/([1-9][0-9]*)$/.exec(argv[++i] ?? '');
+      shard = match ? { index: Number(match[1]), count: Number(match[2]) } : null;
+      if (!shard || shard.index > shard.count) throw new Error('--shard needs <i>/<n> with 1 <= i <= n');
     } else if (module === undefined) {
       module = path.resolve(argv[i]);
     } else {
       throw new Error(`unexpected argument: ${argv[i]}`);
     }
   }
-  if (module === undefined) {
-    throw new Error('usage: node scripts/run-wasm-test-suite.js <GocciaTestRunner module> [--jobs <n>]');
-  }
-  return { module, jobs };
+  if (module === undefined) throw new Error(USAGE);
+  return { module, jobs, shard };
 }
 
 function listTestFiles(directory) {
@@ -82,6 +92,7 @@ function readKnownFailures() {
 }
 
 function runFile(module, file) {
+  const started = Date.now();
   return new Promise((resolve) => {
     const child = spawn(process.execPath, ['--no-warnings', RUN_WASI, '--dir', REPO_ROOT, module, '-P', ENGINE_DEADLINE, file,
       '--no-progress'], {
@@ -94,7 +105,7 @@ function runFile(module, file) {
     const timer = setTimeout(() => child.kill('SIGKILL'), FILE_TIMEOUT_MS);
     child.on('close', (code, signal) => {
       clearTimeout(timer);
-      resolve({ file, ok: code === 0, code: signal ?? code, output });
+      resolve({ file, ok: code === 0, code: signal ?? code, output, seconds: (Date.now() - started) / 1000 });
     });
   });
 }
@@ -113,12 +124,14 @@ async function runAll(module, files, jobs) {
 }
 
 async function main() {
-  const { module, jobs } = parseArguments(process.argv.slice(2));
+  const { module, jobs, shard } = parseArguments(process.argv.slice(2));
   const known = readKnownFailures();
-  const files = listTestFiles(TESTS_ROOT);
+  const allFiles = listTestFiles(TESTS_ROOT);
   for (const file of known.keys()) {
-    if (!files.includes(file)) throw new Error(`${KNOWN_FAILURES}: ${file} is not a test file`);
+    if (!allFiles.includes(file)) throw new Error(`${KNOWN_FAILURES}: ${file} is not a test file`);
   }
+  const files = allFiles.filter((_, k) => k % shard.count === shard.index - 1);
+  if (shard.count > 1) console.log(`shard ${shard.index}/${shard.count}: ${files.length} of ${allFiles.length} files`);
   const started = Date.now();
   const results = await runAll(module, files, jobs);
   const listedAs = (r) => known.has(r.file) &&
@@ -129,6 +142,9 @@ async function main() {
   console.log(`${files.length} files in ${((Date.now() - started) / 1000).toFixed(0)} s: ` +
     `${files.length - failing} passed, ${failing - unexpected.length} failed as listed, ` +
     `${unexpected.length} failed unexpectedly, ${stale.length} listed but passed`);
+  // where the time goes, for a run that comes close to the job's timeout
+  const slowest = [...results].sort((a, b) => b.seconds - a.seconds).slice(0, SLOWEST_SHOWN);
+  console.log(`Slowest: ${slowest.map((r) => `${r.file} ${r.seconds.toFixed(1)} s`).join(', ')}`);
   for (const r of unexpected) {
     console.log(`\nUnexpected failure (exit ${r.code}): ${r.file}\n${r.output.trim().split('\n').slice(-40).join('\n')}`);
   }
