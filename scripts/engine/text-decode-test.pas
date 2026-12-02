@@ -8,6 +8,9 @@ program TextDecodeTest;
   steps: 100,000 bytes cost at least 99,000 more than 1,000, exactly a chunk and calls shorter than one are charged
   too, a limit below the charge ends the run, and a fatal decoder stops at the first ill-formed byte, charged for the
   bytes it read. A SharedArrayBuffer's bytes are copied first, and the copy is charged as it is made.
+  A single-byte decoder (latin1) is held to the same: no RTL allocation per byte, one unit a byte, a limit below the
+  charge ends the run, and a fatal decoder (iso-8859-3, whose index has no code point for A5) stops at the chunk
+  holding the first such byte, allocating nothing.
   Prints "Text decode: passed". }
 
 {$mode delphiunicode}{$H+}
@@ -181,6 +184,81 @@ begin
   Check(R.Aborted = gaInstructionLimit, 'a limit below the shared copy''s charge did not end the run');
 end;
 
+// the instructions decoding the bytes Bytes makes with Label (a fatal decoder when Fatal) takes beyond making them
+function SingleByteChargeOf(const ALabel, ABytes: UnicodeString; AFatal: Boolean; ACap: Int64;
+  out AResult: TGocciaRunResult): Int64;
+var
+  Source: UnicodeString;
+  Baseline: TGocciaRunResult;
+begin
+  if AFatal then
+    Source := '(() => { try { return new TextDecoder("' + ALabel + '", { fatal: true }).decode(' + ABytes +
+      ').length; } catch (e) { return e.name; } })()'
+  else Source := 'new TextDecoder("' + ALabel + '").decode(' + ABytes + ').length';
+  Result := MeasureRun(Source, ACap, AResult) -
+    MeasureRun('new TextDecoder("' + ALabel + '"); ' + ABytes + '.length', 0, Baseline);
+  Check(Baseline.Ok, 'the baseline failed: ' + Baseline.ErrorMessage);
+end;
+
+procedure CheckSingleByteCharges;
+var
+  R: TGocciaRunResult;
+  AtNone, AtSmall, AtLarge, FatalFirst, FatalAtStart, FatalAtEnd, SharedLarge, SharedFatal: Int64;
+begin
+  AtNone := SingleByteChargeOf('latin1', 'new Uint8Array(0)', False, 0, R);
+  Check(R.Ok and (R.ResultText = '0'), 'the empty latin1 decode gave ' + R.ResultText + R.ErrorMessage);
+  AtSmall := SingleByteChargeOf('latin1', UnicodeString(Format('new Uint8Array(%d).fill(0xE9)', [SMALL_N])), False,
+    0, R);
+  Check(R.Ok and (R.ResultText = IntToStr(SMALL_N)), 'the small latin1 decode gave ' + R.ResultText + R.ErrorMessage);
+  AtLarge := SingleByteChargeOf('latin1', UnicodeString(Format('new Uint8Array(%d).fill(0xE9)', [LARGE_N])), False,
+    0, R);
+  Check(R.Ok and (R.ResultText = IntToStr(LARGE_N)), 'the large latin1 decode gave ' + R.ResultText + R.ErrorMessage);
+  WriteLn('latin1 TextDecoder.prototype.decode: ', AtNone, ' instructions for 0 bytes, ', AtSmall, ' for ', SMALL_N,
+    ', ', AtLarge, ' for ', LARGE_N);
+  Check(AtLarge - AtSmall >= LARGE_N - SMALL_N, 'decoding ' + IntToStr(LARGE_N - SMALL_N) +
+    ' more latin1 bytes charged only ' + IntToStr(AtLarge - AtSmall) + ' more instructions');
+  Check(AtSmall - AtNone >= SMALL_N, 'decoding ' + IntToStr(SMALL_N) + ' latin1 bytes charged only ' +
+    IntToStr(AtSmall - AtNone));
+  MeasureRun('new TextDecoder("latin1").decode(new Uint8Array(' + IntToStr(LARGE_N) + ').fill(0xE9)).length',
+    LARGE_N + AtSmall + 2 * UTF8_CHUNK, R);
+  Check(R.Aborted = gaInstructionLimit, 'a limit below the large latin1 decode''s charge did not end the run');
+  { a fatal decoder charges the chunks it scanned for a byte with no code point, through the one holding it }
+  FatalFirst := SingleByteChargeOf('iso-8859-3', 'new Uint8Array([0xA5])', True, 0, R);
+  Check(R.Ok and (R.ResultText = 'TypeError'), 'the fatal decode of A5 gave ' + R.ResultText + R.ErrorMessage);
+  FatalAtStart := SingleByteChargeOf('iso-8859-3',
+    UnicodeString(Format('new Uint8Array(%d).fill(0x41).fill(0xA5, 0, 1)', [LARGE_N])), True, 0, R);
+  Check(R.Ok and (R.ResultText = 'TypeError'), 'the fatal decode starting with A5 gave ' + R.ResultText +
+    R.ErrorMessage);
+  FatalAtEnd := SingleByteChargeOf('iso-8859-3',
+    UnicodeString(Format('new Uint8Array(%d).fill(0x41).fill(0xA5, %d)', [LARGE_N, LARGE_N - 1])), True, 0, R);
+  Check(R.Ok and (R.ResultText = 'TypeError'), 'the fatal decode ending with A5 gave ' + R.ResultText + R.ErrorMessage);
+  WriteLn('fatal iso-8859-3 TextDecoder.prototype.decode: ', FatalFirst, ' instructions for A5, ', FatalAtStart,
+    ' for ', LARGE_N, ' bytes starting with it, ', FatalAtEnd, ' for ', LARGE_N, ' ending with it');
+  Check(FatalAtStart - FatalFirst <= UTF8_CHUNK, 'a fatal decode charged ' + IntToStr(FatalAtStart - FatalFirst) +
+    ' more instructions for the bytes after the chunk holding its first error');
+  Check(FatalAtEnd - FatalAtStart >= LARGE_N - UTF8_CHUNK, 'a fatal decode that scanned ' + IntToStr(LARGE_N) +
+    ' bytes charged only ' + IntToStr(FatalAtEnd - FatalAtStart) + ' more than one that stopped in the first chunk');
+  { a SharedArrayBuffer's bytes are charged once, as they are copied: the decode costs what a plain buffer's does,
+    a fatal decoder that stops in the first chunk still pays for the whole copy, and a limit below the copy ends the
+    run }
+  SharedLarge := SingleByteChargeOf('latin1',
+    UnicodeString(Format('new Uint8Array(new SharedArrayBuffer(%d)).fill(0xE9)', [LARGE_N])), False, 0, R);
+  Check(R.Ok and (R.ResultText = IntToStr(LARGE_N)), 'the shared latin1 decode gave ' + R.ResultText + R.ErrorMessage);
+  SharedFatal := SingleByteChargeOf('iso-8859-3',
+    UnicodeString(Format('new Uint8Array(new SharedArrayBuffer(%d)).fill(0x41).fill(0xA5, 0, 1)', [LARGE_N])), True,
+    0, R);
+  Check(R.Ok and (R.ResultText = 'TypeError'), 'the shared fatal decode gave ' + R.ResultText + R.ErrorMessage);
+  WriteLn('latin1 TextDecoder.prototype.decode of shared bytes: ', SharedLarge, ' instructions for ', LARGE_N,
+    '; fatal iso-8859-3 of shared bytes starting with A5: ', SharedFatal);
+  Check(Abs(SharedLarge - AtLarge) <= UTF8_CHUNK, 'decoding ' + IntToStr(LARGE_N) + ' shared bytes charged ' +
+    IntToStr(SharedLarge) + ', not about the ' + IntToStr(AtLarge) + ' a plain buffer''s cost');
+  Check(SharedFatal - FatalFirst >= LARGE_N - UTF8_CHUNK, 'copying ' + IntToStr(LARGE_N) +
+    ' shared bytes for a fatal decode charged only ' + IntToStr(SharedFatal - FatalFirst));
+  MeasureRun(UnicodeString(Format('new TextDecoder("latin1").decode(' +
+    'new Uint8Array(new SharedArrayBuffer(%d)).fill(0xE9)).length', [LARGE_N])), LARGE_N + LARGE_N div 2, R);
+  Check(R.Aborted = gaInstructionLimit, 'a limit below the shared latin1 copy''s charge did not end the run');
+end;
+
 procedure CheckGrowth(AEngine: TGocciaEngine; const AName, ASource, AExpected: UnicodeString);
 var
   AtSmall, AtLarge: Int64;
@@ -214,6 +292,12 @@ begin
         's.charCodeAt(1).toString(16) + ":" + s.charCodeAt(2))' +
         '(new TextDecoder().decode(new Uint8Array({N}).fill(0xFF).fill(0xC3, 1).fill(0xA9, 2).fill(97, 3)))',
         'true:fffd:e9:97');
+      CheckGrowth(Engine, 'latin1 TextDecoder.prototype.decode',
+        // A5, E9 and 80 as windows-1252 decodes them, then ASCII: {N} code units
+        '((s) => (s.length === {N}) + ":" + s.charCodeAt(0).toString(16) + ":" + s.charCodeAt(1).toString(16) + ":" + ' +
+        's.charCodeAt(2).toString(16) + ":" + s.charCodeAt(3))' +
+        '(new TextDecoder("latin1").decode(new Uint8Array({N}).fill(0xA5).fill(0xE9, 1).fill(0x80, 2).fill(97, 3)))',
+        'true:a5:e9:20ac:97');
       CheckGrowth(Engine, 'String.fromCharCode',
         'Array.from({ length: {N} }, (_, i) => String.fromCharCode(97 + (i & 15), 98)).length', '{N}');
     finally
@@ -223,5 +307,6 @@ begin
     SetMemoryManager(PreviousManager);
   end;
   CheckDecodeCharges;
+  CheckSingleByteCharges;
   WriteLn('Text decode: passed');
 end.

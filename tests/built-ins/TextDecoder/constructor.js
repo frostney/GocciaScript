@@ -49,8 +49,82 @@ describe("TextDecoder constructor", () => {
     expect(dec.ignoreBOM).toBe(true);
   });
 
-  test("throws RangeError for unknown encoding label", () => {
-    expect(() => new TextDecoder("latin1")).toThrow(RangeError);
+  test("accepts 'latin1', a label of windows-1252", () => {
+    expect(new TextDecoder("latin1").encoding).toBe("windows-1252");
+  });
+
+  test("strips ASCII whitespace from the label's ends", () => {
+    expect(new TextDecoder(" \t\n\f\rlatin1 \t\n\f\r").encoding).toBe("windows-1252");
+    expect(new TextDecoder("\n utf-8\t").encoding).toBe("utf-8");
+  });
+
+  test("lowercases ASCII letters in the label", () => {
+    expect(new TextDecoder("LaTiN1").encoding).toBe("windows-1252");
+    expect(new TextDecoder("KOI8-R").encoding).toBe("koi8-r");
+  });
+
+  test("throws RangeError for a label only a non-ASCII lowercasing would match", () => {
+    // the Kelvin sign lowercases to "k", which an ASCII lowercasing does not do
+    expect(() => new TextDecoder("\u212Aoi8-r")).toThrow(RangeError);
+  });
+
+  test("throws RangeError for whitespace other than ASCII's around a label", () => {
+    expect(() => new TextDecoder("\u00A0latin1")).toThrow(RangeError);
+    expect(() => new TextDecoder("latin1\v")).toThrow(RangeError);
+  });
+
+  test("throws RangeError for whitespace inside a label", () => {
+    expect(() => new TextDecoder("latin 1")).toThrow(RangeError);
+  });
+
+  test("throws RangeError for the replacement encoding's labels", () => {
+    for (const label of ["replacement", "csiso2022kr", "hz-gb-2312", "iso-2022-cn", "iso-2022-cn-ext", "iso-2022-kr"]) {
+      expect(() => new TextDecoder(label)).toThrow(RangeError);
+    }
+  });
+
+  test("throws RangeError for a label of an encoding it does not decode", () => {
+    // UTF-16, x-user-defined and the legacy multi-byte encodings are not implemented
+    const labels = ["utf-16le", "utf-16be", "utf-16", "x-user-defined", "gbk", "gb18030", "big5", "euc-jp",
+      "iso-2022-jp", "shift_jis", "euc-kr"];
+    for (const label of labels) {
+      expect(() => new TextDecoder(label)).toThrow(RangeError);
+    }
+  });
+
+  test("converts the label before the options", () => {
+    const log = [];
+    const label = { toString() { log.push("label"); throw new SyntaxError("label"); } };
+    const options = { get fatal() { log.push("fatal"); return false; } };
+    expect(() => new TextDecoder(label, options)).toThrow(SyntaxError);
+    expect(log).toEqual(["label"]);
+  });
+
+  test("throws TypeError for a Symbol label", () => {
+    expect(() => new TextDecoder(Symbol("latin1"))).toThrow(TypeError);
+  });
+
+  test("throws TypeError for non-object options before it rejects the label", () => {
+    expect(() => new TextDecoder("not-an-encoding", 5)).toThrow(TypeError);
+  });
+
+  test("reads the options before it looks the label up", () => {
+    const reads = [];
+    const options = {
+      get fatal() { reads.push("fatal"); return false; },
+      get ignoreBOM() { reads.push("ignoreBOM"); return false; },
+    };
+    expect(() => new TextDecoder("not-an-encoding", options)).toThrow(RangeError);
+    expect(reads).toEqual(["fatal", "ignoreBOM"]);
+  });
+
+  test("throws RangeError for an empty label", () => {
+    expect(() => new TextDecoder("")).toThrow(RangeError);
+    expect(() => new TextDecoder(" ")).toThrow(RangeError);
+  });
+
+  test("converts the label to a string", () => {
+    expect(new TextDecoder({ toString: () => "latin1" }).encoding).toBe("windows-1252");
   });
 
   test("throws RangeError for completely invalid label", () => {

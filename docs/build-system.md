@@ -1,6 +1,6 @@
 # Build System
 
-<!-- doc-length-limit: 900 -->
+<!-- doc-length-limit: 905 -->
 <!-- This is the authoritative command reference (build targets, CLI options,
      config-file behaviour) and grows with each runtime feature, so it carries
      a higher line budget than a human-narrative doc. Keep it dense and
@@ -732,6 +732,10 @@ Intl embeds this generated CLDR resource by default through `source/units/Goccia
 The generator requires `fpcres`. `fpcres` writes the FreePascal resource consumed by `{$R Generated.UnicodeData.res}`.
 
 RegExp embeds this generated UCD resource by default through `source/units/Goccia.inc`. Define `GOCCIA_REGEXP_NO_EMBEDDED_UCD` to build without the resource fallback. When system ICU is available, the engine queries ICU directly for Unicode property data; the embedded resource serves as a fallback for systems without ICU.
+
+### Generated Encoding Data
+
+`source/generated/Generated.EncodingData.pas` is produced by `scripts/generate-encoding-data.js` from `encodings.json` and `indexes.json` at one commit of the Encoding Standard's repository (whatwg/encoding; the commit is the script's default and is recorded in the unit): the labels of UTF-8 and of the single-byte encodings, sorted for the label lookup, and each single-byte encoding's index, which `TextDecoder` decodes with ([Built-ins](built-ins.md#textdecoder)). Run it again with a newer commit to take the standard's changes.
 
 ## CI/CD
 
