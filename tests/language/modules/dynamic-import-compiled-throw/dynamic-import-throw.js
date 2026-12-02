@@ -12,16 +12,11 @@ import { importThrowing } from "./helpers/importer.js";
 
 describe("dynamic import() of a module with a throwing top level", () => {
   test("rejects with the thrown value, identity preserved", async () => {
-    // Arm the imported module's top-level throw for this evaluation only.
-    globalThis.__gocciaArmTopLevelThrow = true;
-
     let caught = null;
     try {
       await importThrowing();
     } catch (error) {
       caught = error;
-    } finally {
-      globalThis.__gocciaArmTopLevelThrow = false;
     }
 
     // A mangled rejection would be a plain Error named "Error" with message

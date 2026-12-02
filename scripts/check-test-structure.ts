@@ -2,8 +2,10 @@
 /**
  * Enforces the JavaScript test-suite layout rules documented in
  * docs/testing.md. The checks intentionally stay structural: they catch
- * reliable signs of catch-all files, misplaced prototype-method suites, and
- * parser rejection assertions hidden behind dynamic code generation.
+ * reliable signs of catch-all files, misplaced prototype-method suites,
+ * parser rejection assertions hidden behind dynamic code generation, suites
+ * inside helpers/ or fixtures/ (which the test runner does not collect), and
+ * helpers outside them (which it would run as test files).
  *
  * Usage:
  *   bun run scripts/check-test-structure.ts
@@ -279,6 +281,14 @@ const escapeRegularExpression = (value: string): string =>
 // must not be applied to them either.
 const EXCLUDED_DIRECTORY_NAMES = new Set(["node_modules"]);
 
+// GocciaTestRunner's directory discovery (TEST_DISCOVERY_EXCLUDED_DIRECTORIES
+// in source/app/GocciaTestRunner.dpr): these extensions, outside directories
+// with these names. helpers/ and fixtures/ hold what the tests beside them
+// import or read, so a suite there would never run, and a module outside them
+// would run as a test file of its own.
+const SCRIPT_EXTENSIONS = [".js", ".jsx", ".ts", ".tsx", ".mjs", ".mts"];
+const SUPPORT_DIRECTORY_NAMES = new Set(["helpers", "fixtures"]);
+
 const walkJavaScript = (directory: string, output: string[]): void => {
   for (const entry of readdirSync(directory, { withFileTypes: true })) {
     const path = join(directory, entry.name);
@@ -290,6 +300,35 @@ const walkJavaScript = (directory: string, output: string[]): void => {
     }
   }
 };
+
+const walkScripts = (
+  directory: string,
+  inSupportDirectory: boolean,
+  output: { path: string; inSupportDirectory: boolean }[],
+): void => {
+  for (const entry of readdirSync(directory, { withFileTypes: true })) {
+    const path = join(directory, entry.name);
+    if (entry.isDirectory()) {
+      if (EXCLUDED_DIRECTORY_NAMES.has(entry.name)) continue;
+      walkScripts(
+        path,
+        inSupportDirectory || SUPPORT_DIRECTORY_NAMES.has(entry.name),
+        output,
+      );
+    } else if (SCRIPT_EXTENSIONS.some((extension) => entry.name.endsWith(extension))) {
+      output.push({ path, inSupportDirectory });
+    }
+  }
+};
+
+// A call of describe, test or it (with any modifiers, such as test.runIf(...)
+// or describe.each(...)) outside comments; a method named describe() is not one.
+const declaresTests = (text: string): boolean =>
+  /(?:^|[^.\w$])(?:describe|test|it)(?:\.\w+)*\s*\((?!\s*\)\s*[:{])/m.test(
+    text
+      .replace(/\/\*[\s\S]*?\*\//g, "")
+      .replace(/(^|[^:"'`\\])\/\/[^\n]*/g, "$1"),
+  );
 
 const lineAt = (text: string, index: number): number =>
   text.slice(0, index).split("\n").length;
@@ -597,6 +636,27 @@ for (const path of files) {
           "parser rejection via Function/eval belongs in scripts/test-cli-parser.ts or test-cli-lexer.ts",
       });
     }
+  }
+}
+
+const scripts: { path: string; inSupportDirectory: boolean }[] = [];
+walkScripts(TEST_ROOT, false, scripts);
+scripts.sort((a, b) => a.path.localeCompare(b.path));
+for (const { path, inSupportDirectory } of scripts) {
+  const file = toRepositoryPath(path);
+  const declares = declaresTests(readFileSync(path, "utf8"));
+  if (inSupportDirectory && declares) {
+    findings.push({
+      file,
+      message:
+        "declares tests inside a helpers/ or fixtures/ directory, which GocciaTestRunner does not collect; move the suite out of it so it runs",
+    });
+  } else if (!inSupportDirectory && !declares) {
+    findings.push({
+      file,
+      message:
+        "declares no tests, yet GocciaTestRunner runs it as a test file; move a module the tests import into a helpers/ directory",
+    });
   }
 }
 

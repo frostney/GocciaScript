@@ -238,6 +238,21 @@ Shared setup or table data is not by itself a reason to combine operations.
 Prefer a helper imported by focused files when several operations need the same
 fixtures.
 
+### Helpers and fixtures
+
+A module or data file that tests import or read, and that declares no tests of
+its own, goes in a `helpers/` directory beside them (or in the repository's
+`fixtures/` directory when several folders share it). `GocciaTestRunner -P
+tests` does not collect files under a directory named `helpers` or `fixtures`,
+so a helper may throw, fail to parse or reach outside its folder on load: only
+the tests that import it evaluate it. Every other script file under `tests/` is
+a test file and runs on its own.
+
+`scripts/check-test-structure.ts` enforces the rule both ways: a file under
+`tests/` outside those directories that declares no `describe`, `test` or `it`
+fails the check, and so does a file inside one that declares any, since the
+runner would never run it.
+
 ### Coverage Perspectives
 
 A passing happy-path example proves only that one route works. For every method
@@ -269,8 +284,10 @@ bun run scripts/check-test-structure.ts
 ```
 
 The check rejects catch-all filenames, known multi-operation files, reliably
-detectable prototype-method suites outside `prototype/`, and parser-rejection
-assertions hidden behind `Function(...)` or `eval(...)`. Dynamic-code rejection
+detectable prototype-method suites outside `prototype/`, parser-rejection
+assertions hidden behind `Function(...)` or `eval(...)`, and a test file or helper
+on the wrong side of a `helpers/` or `fixtures/` directory
+([Helpers and fixtures](#helpers-and-fixtures)). Dynamic-code rejection
 tests are allowed only where the dynamic-code API itself is under test.
 
 ### Cross-Platform Newline Rules for Data Format Parsers
@@ -594,7 +611,7 @@ Pascal unit tests (`*.Test.pas`) exist as a tertiary layer for behavior that can
 
 The `GocciaTestRunner` program:
 
-1. Scans the provided path for `.js`, `.jsx`, `.ts`, `.tsx`, `.mjs`, and `.mts` files. A directory named `node_modules` is never descended into: a committed `node_modules` tree is a module-resolution fixture the suites beside it import (see [Module Resolution](module-resolution.md)), not a suite of its own.
+1. Scans the provided path for `.js`, `.jsx`, `.ts`, `.tsx`, `.mjs`, and `.mts` files. A directory named `node_modules`, `helpers` or `fixtures` is never descended into: a committed `node_modules` tree is a module-resolution fixture the suites beside it import (see [Module Resolution](module-resolution.md)), and `helpers/` and `fixtures/` hold the modules and data the tests beside them import or read, some of them made to fail on load ([Helpers and fixtures](#helpers-and-fixtures)). A file in one of them still runs when its path is given directly.
 2. For each file, on a thread of its own (at most `--jobs` at once), creates a fresh `TGocciaEngine` (`Goccia.Embed`) with the capability set its options and `goccia.json` resolve to, applies source type from CLI/config or `.mjs`/`.mts` inference, prepares the host (`TGocciaEngine.PrepareHost`: console, timers, web APIs and the `goccia:*` modules, and the `FFI` global when that set grants `ffi` through `--allow-ffi` or the `permissions` block of the file's `goccia.json`), injects `--global`/`--globals`, and installs the testing API (`InstallTestingAPI` in `Goccia.HostAPI`).
 3. Loads and runs the source (`TGocciaEngine.Run`). The testing prelude calls each test function through the host, so `--max-stack` counts from the test function's frame. After the suites, the runner waits for the work the tests left pending, such as a timer an `afterAll` set, and a rejection that work leaves unhandled fails the file.
 4. Executes the script — `describe`/`test` blocks register themselves during execution. Nested `describe` blocks are supported; suite names are composed with ` > ` separators (e.g., `"Outer > Inner"`). Skip state is inherited by nested describes.
