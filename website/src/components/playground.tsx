@@ -9,6 +9,7 @@ import {
 } from "@astryxdesign/core/SegmentedControl";
 import { useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { captureClientEvent } from "@/components/analytics";
 import { AnimatedOutput } from "@/components/animated-output";
 import { useRunShortcut } from "@/components/command-tabs";
 import { ConsolePanel } from "@/components/console-panel";
@@ -24,15 +25,30 @@ import {
   TerminalIcon,
 } from "@/components/icons";
 import {
+  BrowserEngine,
+  type BrowserRunOutcome,
+  browserRunFailureOutcome,
+  browserRunOutcome,
+  createWasmRunnerWorker,
+  fetchDeployedBrowserEngine,
+  runWithRedeployRetry,
+} from "@/lib/browser-engine";
+import {
   buildAutocompleteTokens,
   EXAMPLES,
   type OutputLine,
 } from "@/lib/examples";
 import { formatError } from "@/lib/format-error";
-import { formatMemorySegments, type MemoryJson } from "@/lib/format-memory";
+import {
+  formatBytes,
+  formatMemorySegments,
+  type MemoryJson,
+} from "@/lib/format-memory";
 import { GITHUB_REPO_URL } from "@/lib/github";
 import { validateGocciaToolInput } from "@/lib/goccia-tool-schema";
 import { loadCode, saveCode } from "@/lib/playground-storage";
+import { runtimeTelemetryProperties } from "@/lib/run-telemetry";
+import { runnerBinaryKind } from "@/lib/runner-protocol";
 import {
   decodeShare,
   effectiveMode,
@@ -41,6 +57,7 @@ import {
   type PlaygroundModeSupport,
 } from "@/lib/share";
 import {
+  type BrowserEngineEntry,
   DEFAULT_EXECUTION_MODE,
   type ExecutionMode,
 } from "@/lib/vendor-manifest";
@@ -446,7 +463,16 @@ type PlaygroundProps = {
    *  check before it sends the flag. Only releases up to 0.14 advertise it; an
    *  unknown tag (a locally built engine) does not. */
   modeSupport?: PlaygroundModeSupport;
+  /** Versions whose WebAssembly modules were vendored, by tag: their module
+   *  URLs and advertised flags. For these the visitor may run the engine in
+   *  this browser instead of on the server. */
+  browserEngines?: Record<string, BrowserEngineEntry>;
 };
+
+/** The file name at the end of a module URL, for the banner. */
+function moduleFileName(url: string): string {
+  return url.split("/").pop() || url;
+}
 
 export function Playground({
   versions: vendoredVersions = [],
@@ -454,6 +480,7 @@ export function Playground({
   asiFlags,
   runnerNames,
   modeSupport,
+  browserEngines,
 }: PlaygroundProps) {
   const params = useSearchParams();
 
@@ -464,6 +491,7 @@ export function Playground({
   const compatVarId = useId();
   const compatFunctionId = useId();
   const versionId = useId();
+  const browserRunId = useId();
   const editorId = useId();
 
   // The dropdown shows whatever `vendor/manifest.json` advertised, in the
@@ -489,6 +517,28 @@ export function Playground({
   const [compatVar, setCompatVar] = useState(false);
   const [compatFunction, setCompatFunction] = useState(false);
   const [runner, setRunner] = useState<Runner>(example.runner ?? "execute");
+  // Off by default: the WebAssembly build has no `fetch` or Intl locale data
+  // yet, which some examples use, so the server stays the default engine.
+  const [runInBrowser, setRunInBrowser] = useState(false);
+  // Engines read again from /api/versions after a redeploy replaced the
+  // modules this page was built with.
+  const [redeployedEngines, setRedeployedEngines] = useState<
+    Record<string, BrowserEngineEntry>
+  >({});
+  const browserEngineEntry =
+    redeployedEngines[version] ?? browserEngines?.[version];
+  const binaryKind = runnerBinaryKind(runner);
+  // The module this runner would load in the browser, and about how much
+  // the first run downloads.
+  const offeredModule = browserEngineEntry
+    ? {
+        url: browserEngineEntry.modules[binaryKind],
+        gzipBytes: browserEngineEntry.modules.gzipBytes?.[binaryKind],
+      }
+    : null;
+  const browserModule = runInBrowser ? offeredModule : null;
+  const useBrowserEngine = browserModule !== null;
+  const browserEngineRef = useRef<BrowserEngine | null>(null);
   const modeSelectable = isModeSelectable(modeSupport, version, runner);
   const [examplesOpen, setExamplesOpen] = useState(true);
   const [hoveredExampleId, setHoveredExampleId] = useState<string | null>(null);
@@ -599,6 +649,15 @@ export function Playground({
     saveCode(exId, code);
   }, [exId, code]);
 
+  // The browser engine's worker goes with the page.
+  useEffect(
+    () => () => {
+      browserEngineRef.current?.dispose();
+      browserEngineRef.current = null;
+    },
+    [],
+  );
+
   const run = useCallback(async () => {
     if (runningRef.current) return;
     runningRef.current = true;
@@ -607,8 +666,7 @@ export function Playground({
     // AND the runner kind (loader vs test runner), and is omitted when the
     // binary advertises neither name. An unknown tag (e.g. a locally built
     // `nightly`) defaults to the modern name; `null` means ASI is omitted.
-    const resolvedAsi =
-      asiFlags?.[version]?.[runner === "test" ? "testRunner" : "loader"];
+    const resolvedAsi = asiFlags?.[version]?.[binaryKind];
     const asiFlag = resolvedAsi === undefined ? "--compat-asi" : resolvedAsi;
     const flagText = [
       asi && asiFlag ? asiFlag : "",
@@ -618,15 +676,16 @@ export function Playground({
       .filter(Boolean)
       .join(" ");
     // An unknown tag is a locally built engine, named as the current binaries.
-    const binary =
-      runner === "test"
-        ? (runnerNames?.[version]?.testRunner ?? "GocciaTestRunner")
-        : (runnerNames?.[version]?.loader ?? "GocciaRunner");
+    // A browser run names the module it loads and says where it ran.
+    const binary = browserModule
+      ? moduleFileName(browserModule.url)
+      : (runnerNames?.[version]?.[binaryKind] ??
+        (runner === "test" ? "GocciaTestRunner" : "GocciaRunner"));
     // A binary without `--mode` gets no mode flag, so the banner names none.
     const modeText = modeSelectable ? ` --mode=${backend}` : "";
     const runnerBanner = `${binary}${modeText}${
       flagText ? ` ${flagText}` : ""
-    } ${version}`;
+    } ${version}${browserModule ? " · WebAssembly in this browser" : ""}`;
     setOutput([{ kind: "meta", text: runnerBanner }]);
 
     try {
@@ -646,36 +705,13 @@ export function Playground({
         return;
       }
 
-      const res = await fetch(
-        runner === "test" ? "/api/test" : "/api/execute",
-        {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify(payload.value),
-        },
-      );
-      // Server tags repeat-input responses with `X-Cache: HIT` so we can
-      // surface "(cached)" in the exit line. Anything else (MISS, missing,
-      // unexpected value) is treated as a fresh run.
-      const cached = res.headers.get("X-Cache") === "HIT";
-      if (res.status === 429) {
-        const retry = res.headers.get("Retry-After") ?? "60";
-        setOutput([
-          { kind: "meta", text: runnerBanner },
-          {
-            kind: "err",
-            text: `Rate limit exceeded — try again in ${retry}s.`,
-          },
-        ]);
-        return;
-      }
       // Two error shapes are possible:
       //   • Transport errors (rate limit, bad body, oversize, spawn failed)
       //     short-circuit with `error: { message, code }` and no other fields.
       //   • Successful runner invocations attach the runner's own structured
       //     error (different schema) inside the same `error` slot.
       // Disambiguate by checking for runner-only fields.
-      const data = (await res.json()) as {
+      type ResponseBody = {
         ok?: boolean;
         output?: string;
         value?: unknown;
@@ -703,7 +739,110 @@ export function Playground({
         files?: unknown[];
         results?: unknown[];
       };
-
+      let data: ResponseBody;
+      let cached = false;
+      if (browserModule && browserEngineEntry) {
+        // The same arguments and response body as the API route, from the
+        // version's WebAssembly module in a worker (src/lib/wasm-runner.ts).
+        if (!browserEngineRef.current) {
+          browserEngineRef.current = new BrowserEngine(createWasmRunnerWorker);
+        }
+        // The first run of a version downloads and compiles its module; the
+        // line goes once the module runs.
+        setOutput([
+          { kind: "meta", text: runnerBanner },
+          {
+            kind: "meta",
+            text: `loading ${binary}${
+              browserModule.gzipBytes
+                ? ` (about ${formatBytes(browserModule.gzipBytes)})`
+                : ""
+            }…`,
+          },
+        ]);
+        const startedAt = performance.now();
+        const telemetry = (outcome: BrowserRunOutcome) =>
+          captureClientEvent(`browser_${runner}_completed`, {
+            outcome,
+            elapsedMs: Math.round(performance.now() - startedAt),
+            ...runtimeTelemetryProperties(
+              payload.value,
+              payload.value.asi,
+              payload.value.compatVar,
+              payload.value.compatFunction,
+              version,
+              new TextEncoder().encode(payload.value.code).length,
+            ),
+          });
+        try {
+          data = (await runWithRedeployRetry(
+            browserEngineRef.current,
+            browserModule.url,
+            {
+              kind: runner,
+              code: payload.value.code,
+              options: {
+                mode: payload.value.mode,
+                asi: payload.value.asi,
+                compatVar: payload.value.compatVar,
+                compatFunction: payload.value.compatFunction,
+              },
+              features: browserEngineEntry.features,
+            },
+            {
+              onStarted: () =>
+                setOutput([{ kind: "meta", text: runnerBanner }]),
+              currentModuleUrl: async () => {
+                const deployed = await fetchDeployedBrowserEngine(version);
+                if (!deployed) return null;
+                setRedeployedEngines((engines) => ({
+                  ...engines,
+                  [version]: deployed,
+                }));
+                return deployed.modules[binaryKind];
+              },
+            },
+          )) as ResponseBody;
+          telemetry(browserRunOutcome(data as Record<string, unknown>));
+        } catch (err) {
+          // A run the page stopped (it went away) has no outcome to report.
+          const outcome = browserRunFailureOutcome(err);
+          if (outcome) telemetry(outcome);
+          setOutput([
+            { kind: "meta", text: runnerBanner },
+            {
+              kind: "err",
+              text: `browser engine error: ${(err as Error).message}`,
+            },
+          ]);
+          return;
+        }
+      } else {
+        const res = await fetch(
+          runner === "test" ? "/api/test" : "/api/execute",
+          {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify(payload.value),
+          },
+        );
+        // Server tags repeat-input responses with `X-Cache: HIT` so we can
+        // surface "(cached)" in the exit line. Anything else (MISS, missing,
+        // unexpected value) is treated as a fresh run.
+        cached = res.headers.get("X-Cache") === "HIT";
+        if (res.status === 429) {
+          const retry = res.headers.get("Retry-After") ?? "60";
+          setOutput([
+            { kind: "meta", text: runnerBanner },
+            {
+              kind: "err",
+              text: `Rate limit exceeded — try again in ${retry}s.`,
+            },
+          ]);
+          return;
+        }
+        data = (await res.json()) as ResponseBody;
+      }
       const lines: OutputLine[] = [{ kind: "meta", text: runnerBanner }];
       if (data.output) {
         for (const line of data.output.replace(/\n$/, "").split("\n")) {
@@ -806,6 +945,9 @@ export function Playground({
     asiFlags,
     runnerNames,
     modeSelectable,
+    binaryKind,
+    browserModule,
+    browserEngineEntry,
   ]);
 
   const buildShareLink = useCallback(() => {
@@ -860,6 +1002,7 @@ export function Playground({
       } |`,
       `| Runner | \`${runner}\` |`,
       `| Version | \`${version}\` |`,
+      `| Engine | ${useBrowserEngine ? "WebAssembly in the browser" : "server"} |`,
       `| ASI | ${onOff(asi)} |`,
       `| Compat \`var\` | ${onOff(compatVar)} |`,
       `| Compat \`function\` | ${onOff(compatFunction)} |`,
@@ -888,6 +1031,7 @@ export function Playground({
     asi,
     compatVar,
     compatFunction,
+    useBrowserEngine,
   ]);
 
   useEffect(() => {
@@ -1180,6 +1324,26 @@ export function Playground({
             </option>
           ))}
         </select>
+
+        {/* Only versions whose release published WebAssembly modules can run
+            in the browser; the visitor opts in, and the server stays the
+            default until the module has `fetch` and Intl. */}
+        {offeredModule ? (
+          <CheckboxInput
+            className="pg-flag-toggle ml-3"
+            id={browserRunId}
+            label="Run in browser"
+            // Say what opting in costs: the first run downloads the module.
+            description={
+              offeredModule?.gzipBytes
+                ? `Downloads about ${formatBytes(offeredModule.gzipBytes)} once`
+                : "Downloads the engine once"
+            }
+            value={runInBrowser}
+            onChange={setRunInBrowser}
+            size="sm"
+          />
+        ) : null}
 
         <div className="ml-auto flex items-center gap-2">
           <Button

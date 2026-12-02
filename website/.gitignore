@@ -35,6 +35,10 @@
 # `prebuild`, never committed)
 /vendor/
 
+# the same engines' WebAssembly modules, staged by `scripts/fetch-binaries.ts`
+# as static files for the playground's browser runner, never committed
+/public/engines/
+
 # production
 /build
 

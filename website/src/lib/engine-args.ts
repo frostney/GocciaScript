@@ -8,6 +8,13 @@ import {
 } from "@/lib/vendor-manifest";
 
 export const TIMEOUT_MS = 5_000;
+/** How long past `TIMEOUT_MS` a host lets a run go before it stops it: the
+ *  engine's own `--timeout` ends a script first, and this catches one that
+ *  never returns to check it. */
+export const KILL_GRACE_MS = 1_500;
+/** The wall-clock limit on one run: the API route's kill timer on a native
+ *  binary, and the browser runner's on its worker. */
+export const WALL_CLOCK_LIMIT_MS = TIMEOUT_MS + KILL_GRACE_MS;
 export const MAX_MEMORY_BYTES = 32 * 1024 * 1024;
 export const MAX_INSTRUCTIONS = 50_000_000;
 export const STACK_SIZE = 2_000;

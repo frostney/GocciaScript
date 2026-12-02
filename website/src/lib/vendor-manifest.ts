@@ -28,6 +28,23 @@ export type VendorEntry = {
     testRunner: string;
   };
   features?: VendorFeatureSet;
+  /** The version's WebAssembly modules, for running it in the visitor's
+   *  browser: site-relative URLs of `GocciaRunner.wasm` and
+   *  `GocciaTestRunner.wasm`, staged under `public/engines/<tag>/<digest>/`
+   *  by `scripts/fetch-binaries.ts`. Absent when the release published no
+   *  `wasm32-wasip1` archive, as every release before it did. */
+  wasm?: VendorWasmModules;
+};
+
+/** Site-relative URLs of a version's two WebAssembly modules. Each path
+ *  carries a prefix of the archive's SHA-256, so a URL never changes content
+ *  and can be cached for good. `gzipBytes` gives each module's gzip size,
+ *  about what a browser downloads, since the host compresses wasm in
+ *  transit; the playground tells the visitor before a first run. */
+export type VendorWasmModules = {
+  loader: string;
+  testRunner: string;
+  gzipBytes?: { loader: number; testRunner: number };
 };
 
 export type VendorManifest = {
@@ -58,7 +75,7 @@ export function normalizeManifest(raw: unknown): VendorManifest {
   if (!raw || typeof raw !== "object") return EMPTY_MANIFEST;
   const r = raw as Partial<VendorManifest>;
   const versions = Array.isArray(r.versions)
-    ? r.versions.filter(isValidEntry)
+    ? r.versions.filter(isValidEntry).map(withValidWasm)
     : [];
   return {
     defaultVersion:
@@ -80,6 +97,46 @@ function isValidEntry(value: unknown): value is VendorEntry {
     typeof entry.binaries.loader === "string" &&
     typeof entry.binaries.testRunner === "string" &&
     isValidFeatures(entry.features)
+  );
+}
+
+/** A malformed `wasm` field drops the field, not the entry: the native
+ *  binaries still run on the server without it. */
+function withValidWasm(entry: VendorEntry): VendorEntry {
+  if (entry.wasm === undefined) return entry;
+  if (!isValidWasm(entry.wasm)) {
+    const { wasm: _malformed, ...rest } = entry;
+    return rest;
+  }
+  if (
+    entry.wasm.gzipBytes === undefined ||
+    isValidSizes(entry.wasm.gzipBytes)
+  ) {
+    return entry;
+  }
+  const { gzipBytes: _malformed, ...wasm } = entry.wasm;
+  return { ...entry, wasm };
+}
+
+function isValidSizes(value: unknown): boolean {
+  if (!value || typeof value !== "object") return false;
+  const b = value as { loader?: unknown; testRunner?: unknown };
+  return (
+    typeof b.loader === "number" &&
+    Number.isFinite(b.loader) &&
+    typeof b.testRunner === "number" &&
+    Number.isFinite(b.testRunner)
+  );
+}
+
+function isValidWasm(value: unknown): value is VendorWasmModules {
+  if (!value || typeof value !== "object") return false;
+  const w = value as Partial<VendorWasmModules>;
+  return (
+    typeof w.loader === "string" &&
+    w.loader.startsWith("/") &&
+    typeof w.testRunner === "string" &&
+    w.testRunner.startsWith("/")
   );
 }
 
@@ -313,6 +370,31 @@ export function listPlaygroundVersions(manifest: VendorManifest): string[] {
   return manifest.versions
     .filter(isPublicExecutionSafe)
     .map((entry) => entry.tag);
+}
+
+/** What the playground needs to run a version in the visitor's browser: its
+ *  modules' URLs and the flags its binaries advertise, from which the browser
+ *  builds the same arguments the API would. */
+export type BrowserEngineEntry = {
+  modules: VendorWasmModules;
+  features: VendorFeatureSet;
+};
+
+/** The versions the playground can run in the browser, by tag: those it
+ *  offers at all (`listPlaygroundVersions`) whose release has WebAssembly
+ *  modules. */
+export function listBrowserEngines(
+  manifest: VendorManifest,
+): Record<string, BrowserEngineEntry> {
+  const engines: Record<string, BrowserEngineEntry> = {};
+  for (const entry of manifest.versions) {
+    // A public-safe entry always has its probed features.
+    if (!entry.wasm || !entry.features || !isPublicExecutionSafe(entry)) {
+      continue;
+    }
+    engines[entry.tag] = { modules: entry.wasm, features: entry.features };
+  }
+  return engines;
 }
 
 export function resolvePublicDefaultVersion(manifest: VendorManifest): string {

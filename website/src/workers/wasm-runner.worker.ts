@@ -1,0 +1,77 @@
+/**
+ * The playground's browser runner: a dedicated worker that loads a version's
+ * WebAssembly module and runs one request at a time on it
+ * (`src/lib/wasm-runner.ts`). A run blocks this thread until the module
+ * exits, so the page enforces the wall-clock limit by terminating the worker
+ * (`src/lib/browser-engine.ts`).
+ *
+ * Compiled modules stay cached by URL for the worker's lifetime; every run
+ * instantiates afresh, so a run that trapped leaves the next one unaffected.
+ * Each URL carries a prefix of its archive's SHA-256 and is served with
+ * long-lived caching, so a new worker gets the module from the HTTP cache.
+ */
+
+import { createModuleCache } from "@/lib/wasm-module-cache";
+import { runWasmRequest } from "@/lib/wasm-runner";
+import {
+  ModuleLoadError,
+  type WasmWorkerRequest,
+  type WasmWorkerResponse,
+} from "@/lib/wasm-worker-protocol";
+
+const scope = globalThis as unknown as {
+  onmessage: ((event: MessageEvent<WasmWorkerRequest>) => void) | null;
+  postMessage: (message: WasmWorkerResponse) => void;
+};
+
+async function compile(url: string): Promise<WebAssembly.Module> {
+  let response = await fetch(url);
+  // A 404 under /engines/ is cached as immutably as a module (next.config.mjs
+  // sets the headers by path), so one that a rollback has made stale would
+  // stay: ask the server again before taking it.
+  if (response.status === 404) response = await fetch(url, { cache: "reload" });
+  if (!response.ok) {
+    throw new ModuleLoadError(
+      `loading ${url} failed: HTTP ${response.status}`,
+      response.status,
+    );
+  }
+  // Streaming compilation needs exactly the application/wasm type, without
+  // parameters; fall back to compiling the bytes when a server sends another.
+  if (
+    typeof WebAssembly.compileStreaming === "function" &&
+    response.headers.get("content-type")?.trim().toLowerCase() ===
+      "application/wasm"
+  ) {
+    return await WebAssembly.compileStreaming(response);
+  }
+  return await WebAssembly.compile(await response.arrayBuffer());
+}
+
+const loadModule = createModuleCache(compile);
+
+scope.onmessage = async (event) => {
+  const message = event.data;
+  if (message?.type !== "run") return;
+  const { id } = message;
+  try {
+    const module = await loadModule(message.moduleUrl);
+    const body = await runWasmRequest(module, message.request, {
+      onStart: () => scope.postMessage({ type: "started", id }),
+      // Passed on as written, so the page keeps what a run printed even when
+      // it has to end the run by terminating this worker.
+      onOutput: (stream, data) =>
+        scope.postMessage({ type: "output", id, stream, data }),
+    });
+    scope.postMessage({ type: "result", id, body });
+  } catch (error) {
+    scope.postMessage({
+      type: "failed",
+      id,
+      message: error instanceof Error ? error.message : String(error),
+      ...(error instanceof ModuleLoadError && error.status !== undefined
+        ? { status: error.status }
+        : {}),
+    });
+  }
+};

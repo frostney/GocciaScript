@@ -16,6 +16,23 @@ const nextConfig = {
           },
         ],
       },
+      // The playground's WebAssembly modules (`scripts/fetch-binaries.ts`).
+      // Each URL names the archive's digest, so its content never changes and
+      // the browser can keep it; compiling it as it streams in needs the
+      // application/wasm type.
+      {
+        source: "/engines/:path*",
+        headers: [
+          {
+            key: "Cache-Control",
+            value: "public, max-age=31536000, immutable",
+          },
+          {
+            key: "Content-Type",
+            value: "application/wasm",
+          },
+        ],
+      },
       {
         source: "/compatibility",
         headers: [

@@ -8,6 +8,7 @@
 - **Named host gaps** — `HostPlatform.inc` names what a WASI host lacks; code that works around a gap branches on those symbols
 - **Bounded recursion** — the host's call stack is all native code has; each deep recursion has a limit measured on its own, and recursions combined can still overflow it
 - **Tested in CI** — the `wasm` job runs every test file on the module against `tests/wasm-known-failures.txt`
+- **Runs in the playground** — a visitor can run a vendored version's modules in their browser instead of on the server
 
 ## Building
 
@@ -66,6 +67,13 @@ tagged release and the nightly publish them as `gocciascript-<label>-wasm32-wasi
 and `GocciaTestRunner.wasm` beside the `tests/`, `benchmarks/` and `examples/` every archive carries
 (`.github/scripts/package-release-archive.sh`).
 
+## The playground
+
+The website vendors each version's `wasm32-wasip1` archive when its release has one, and the playground can run that
+version in the visitor's browser instead of on the server, if the visitor chooses to: see
+[Running in the browser](../website/README.md#running-in-the-browser) and
+[ADR 0236](adr/0236-playground-runs-webassembly-modules-in-the-browser.md).
+
 ## Testing
 
 `scripts/run-wasi.js` runs a module under Node's `node:wasi`, preopening each `--dir` (the current directory by
@@ -81,7 +89,8 @@ It fails on a file the list does not name, and on a listed file that passes, who
 that traps or faults counts as listed only when its reason names the host stack. `scripts/check-wasm-modules.js`
 checks that both modules import only WASI, that `--timeout` ends a script that never stops and one stuck in BigInt
 arithmetic, and that a directory run in one instance fails a file that times out alone. The `wasm` job of
-`pr.yml` and `ci.yml` builds the modules with `--prod` and runs both scripts under Node 24.
+`pr.yml` and `ci.yml` builds the modules with `--prod` and runs both scripts under Node 24; on a pull request it also
+runs the playground's browser runner on them ([Running in the browser](../website/README.md#running-in-the-browser)).
 
 A file that overflows the host's stack ends its module instance, so a host runs each script in a fresh instance, or
 starts a new one after such a trap.

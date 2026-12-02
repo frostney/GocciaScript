@@ -3,6 +3,7 @@ import { Suspense } from "react";
 import { Playground } from "@/components/playground";
 import {
   binaryNames,
+  listBrowserEngines,
   listPlaygroundVersions,
   resolveAsiFlag,
   resolvePublicDefaultVersion,
@@ -64,6 +65,9 @@ export default async function PlaygroundPage() {
       },
     ]),
   );
+  // Versions whose release published WebAssembly modules can also run in the
+  // visitor's browser, when they choose to.
+  const browserEngines = listBrowserEngines(manifest);
   return (
     <Suspense>
       <Playground
@@ -72,6 +76,7 @@ export default async function PlaygroundPage() {
         asiFlags={asiFlags}
         runnerNames={runnerNames}
         modeSupport={modeSupport}
+        browserEngines={browserEngines}
       />
     </Suspense>
   );

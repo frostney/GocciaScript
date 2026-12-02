@@ -12,6 +12,7 @@ import {
   hostFilesystemBoundaryFlag,
   isFlagSupported,
   isPublicExecutionSafe,
+  listBrowserEngines,
   listPlaygroundVersions,
   normalizeManifest,
   parseAdvertisedFlags,
@@ -347,6 +348,90 @@ describe("listPlaygroundVersions", () => {
         ],
       }),
     ).toEqual([]);
+  });
+});
+
+describe("WebAssembly modules", () => {
+  const nightlyWasm = {
+    loader: "/engines/nightly/0123456789abcdef/GocciaRunner.wasm",
+    testRunner: "/engines/nightly/0123456789abcdef/GocciaTestRunner.wasm",
+  };
+  const withWasm: VendorManifest = {
+    ...SAMPLE_MANIFEST,
+    versions: SAMPLE_MANIFEST.versions.map((entry) =>
+      entry.tag === "nightly" || entry.tag === "0.5.1"
+        ? { ...entry, wasm: nightlyWasm }
+        : entry,
+    ),
+  };
+
+  test("normalizeManifest keeps a well-formed wasm field", () => {
+    const nightly = findVersion(normalizeManifest(withWasm), "nightly");
+    expect(nightly?.wasm).toEqual(nightlyWasm);
+  });
+
+  test("a malformed wasm field drops the field, not the entry", () => {
+    for (const wasm of [
+      "nope",
+      { loader: "/a.wasm" },
+      { loader: "relative.wasm", testRunner: "/b.wasm" },
+      { loader: 1, testRunner: "/b.wasm" },
+    ]) {
+      const manifest = normalizeManifest({
+        defaultVersion: "nightly",
+        versions: [
+          {
+            tag: "nightly",
+            binaries: {
+              loader: "nightly/GocciaRunner",
+              testRunner: "nightly/GocciaTestRunner",
+            },
+            features: MODERN_FEATURES,
+            wasm,
+          },
+        ],
+      });
+      expect(manifest.versions).toHaveLength(1);
+      expect(manifest.versions[0].wasm).toBeUndefined();
+      expect(manifest.versions[0].features).toEqual(MODERN_FEATURES);
+    }
+  });
+
+  test("module sizes survive normalization; malformed sizes drop alone", () => {
+    const entry = (gzipBytes: unknown) =>
+      normalizeManifest({
+        defaultVersion: "nightly",
+        versions: [
+          {
+            tag: "nightly",
+            binaries: {
+              loader: "nightly/GocciaRunner",
+              testRunner: "nightly/GocciaTestRunner",
+            },
+            wasm: { ...nightlyWasm, gzipBytes },
+          },
+        ],
+      }).versions[0];
+    expect(entry({ loader: 10, testRunner: 20 }).wasm).toEqual({
+      ...nightlyWasm,
+      gzipBytes: { loader: 10, testRunner: 20 },
+    });
+    expect(entry({ loader: "10" }).wasm).toEqual(nightlyWasm);
+  });
+
+  test("listBrowserEngines offers only public-safe versions with modules", () => {
+    // 0.5.1 has modules here but no host-filesystem boundary, so the
+    // playground does not offer it at all.
+    expect(listBrowserEngines(withWasm)).toEqual({
+      nightly: { modules: nightlyWasm, features: MODERN_FEATURES },
+    });
+    expect(listBrowserEngines(SAMPLE_MANIFEST)).toEqual({});
+  });
+
+  test("the floor ignores wasm modules", () => {
+    expect(checkVendorManifestFloor(withWasm)).toEqual(
+      checkVendorManifestFloor(SAMPLE_MANIFEST),
+    );
   });
 });
 
