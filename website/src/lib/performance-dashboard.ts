@@ -536,11 +536,17 @@ async function loadUncachedPerformanceDashboardData(): Promise<PerformanceDashbo
   };
 }
 
+// The shape of the cached PerformanceDashboardData. The cache outlives a
+// deploy, and the page reads every field it renders, so a deploy that adds or
+// changes a field (as ADR 0234 added JSC with its JIT) bumps this: an entry
+// cached under the old shape is then never read.
+const PERFORMANCE_DASHBOARD_DATA_VERSION = "2";
+
 // A failed read throws out of the cached function so the cache never keeps
 // it: the previous good entry keeps being served while revalidation retries.
 const loadCachedPerformanceDashboardData = unstable_cache(
   loadUncachedPerformanceDashboardData,
-  ["performance-dashboard"],
+  ["performance-dashboard", PERFORMANCE_DASHBOARD_DATA_VERSION],
   {
     revalidate: PERFORMANCE_DASHBOARD_CACHE_SECONDS,
     tags: ["performance-dashboard"],
