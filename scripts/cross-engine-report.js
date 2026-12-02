@@ -336,12 +336,13 @@ function probeCounters({ perf = 'perf', platform = process.platform, spawn = spa
 // itself, so the time limit is enforced under perf by coreutils `timeout`:
 // TERM at the limit (exit 124), KILL a second later. Its own few instructions
 // are counted with the sample's, the same in every sample.
+const KILL_AFTER_MS = 1000;
 function counterCommand(command, args, counterSetup, outputFile, timeoutMs) {
   const seconds = Math.max(0.001, timeoutMs / 1000).toFixed(3).replace(/\.?0+$/, '');
   return {
     command: counterSetup.perf || 'perf',
     args: ['stat', '-x,', '-o', outputFile, '-e', counterSetup.events.map((entry) => entry.event).join(','), '--',
-      'timeout', '--kill-after=1', String(seconds), command, ...args],
+      'timeout', `--kill-after=${KILL_AFTER_MS / 1000}`, String(seconds), command, ...args],
   };
 }
 
@@ -352,7 +353,7 @@ function counterCommand(command, args, counterSetup, outputFile, timeoutMs) {
 // kernel's OOM killer ended does; only the elapsed time tells the two apart.
 function uncountedProcess(proc, elapsedMs = 0, timeoutMs = Infinity) {
   if (proc.error || typeof proc.status !== 'number') return proc;
-  if (proc.status === 124 || (proc.status === 128 + os.constants.signals.SIGKILL && elapsedMs >= timeoutMs)) {
+  if (proc.status === 124 || (proc.status === 128 + os.constants.signals.SIGKILL && elapsedMs >= timeoutMs + KILL_AFTER_MS)) {
     return { ...proc, error: Object.assign(new Error('sample timed out'), { code: 'ETIMEDOUT' }) };
   }
   if (proc.status > 128) {
