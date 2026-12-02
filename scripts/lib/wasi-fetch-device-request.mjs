@@ -1,0 +1,177 @@
+#!/usr/bin/env node
+// Performs one fetch-device request (wasi-fetch-device.js) as the built-in
+// client would (FetchOverNetwork): the request's JSON on stdin, the device's
+// answer on stdout. A separate process, so the WASI host that waits for it can
+// block its own thread.
+//
+// It follows redirects itself and checks every hop against the request's net
+// rules before it looks the name up, then each address the name resolves to,
+// connecting only to an allowed one (fetch-device-net.mjs); a refusal answers
+// with the refused destination as its denied scope. It applies the redirect
+// mode, the timeout and the response ceiling with the client's messages, and
+// drops Authorization, Cookie and Proxy-Authorization once a redirect leaves
+// the request's origin.
+
+import dns from 'node:dns/promises';
+import http from 'node:http';
+import https from 'node:https';
+import {
+  CLIENT_MESSAGES,
+  destinationScope,
+  encodeFetchDeviceAnswer,
+  MAX_REDIRECTS,
+  networkErrorAnswer,
+  parseFetchDeviceRequest,
+} from './fetch-device-codec.mjs';
+import { netVerdict, parseIPAddress } from './fetch-device-net.mjs';
+
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+const CREDENTIAL_HEADERS = new Set(['authorization', 'cookie', 'proxy-authorization']);
+const LOCALHOST_ADDRESSES = ['127.0.0.1', '::1'];
+
+class DeviceError extends Error {
+  /** @param {string} message @param {string} [deniedScope] */
+  constructor(message, deniedScope) {
+    super(message);
+    this.deniedScope = deniedScope;
+  }
+}
+
+/** @param {URL} url */
+const bareHost = (url) => url.hostname.replace(/^\[(.*)\]$/, '$1');
+
+/** @param {URL} url */
+const portOf = (url) => (url.port ? Number(url.port) : url.protocol === 'https:' ? 443 : 80);
+
+/** The addresses a hop may connect to: every one the name resolves to that the net rules allow. */
+async function allowedAddresses(net, url) {
+  const host = bareHost(url);
+  const port = portOf(url);
+  if (netVerdict(net, host, port) !== 'allowed') {
+    throw new DeviceError(CLIENT_MESSAGES.destinationRefused, destinationScope(url));
+  }
+  let candidates;
+  if (parseIPAddress(host)) candidates = [host];
+  else if (host === 'localhost' || host.endsWith('.localhost')) candidates = LOCALHOST_ADDRESSES;
+  else if (host === 'invalid' || host.endsWith('.invalid')) throw new DeviceError(CLIENT_MESSAGES.invalidName(host));
+  else {
+    try {
+      candidates = (await dns.lookup(host, { all: true, verbatim: true })).map((entry) => entry.address);
+    } catch {
+      throw new DeviceError(CLIENT_MESSAGES.resolveFailed(host));
+    }
+  }
+  const allowed = candidates.filter((address) => netVerdict(net, host, port, address) === 'allowed');
+  if (allowed.length === 0) throw new DeviceError(CLIENT_MESSAGES.destinationRefused, destinationScope(url));
+  return allowed;
+}
+
+/** One request to one address; resolves with the response, its body unread. */
+function requestOnce(url, address, method, headers, signal) {
+  const transport = url.protocol === 'https:' ? https : http;
+  const family = address.includes(':') ? 6 : 4;
+  return new Promise((resolve, reject) => {
+    const request = transport.request({
+      protocol: url.protocol,
+      host: bareHost(url),
+      port: portOf(url),
+      path: `${url.pathname}${url.search}`,
+      method,
+      headers: Object.fromEntries(headers),
+      signal,
+      // the connection goes to the address the rules allowed, never to a second lookup's answer
+      lookup: (_hostname, options, callback) =>
+        options && options.all ? callback(null, [{ address, family }]) : callback(null, address, family),
+    });
+    request.on('response', resolve);
+    request.on('error', reject);
+    request.end();
+  });
+}
+
+async function readBody(response, limit) {
+  const chunks = [];
+  let total = 0;
+  for await (const chunk of response) {
+    total += chunk.length;
+    if (total > limit) {
+      response.destroy();
+      throw new DeviceError(CLIENT_MESSAGES.bodyLimit(limit));
+    }
+    chunks.push(chunk);
+  }
+  return new Uint8Array(Buffer.concat(chunks));
+}
+
+async function perform(request) {
+  const signal = request.timeoutMs > 0 ? AbortSignal.timeout(request.timeoutMs) : undefined;
+  const origin = new URL(request.url).origin;
+  let url = new URL(request.url);
+  let headers = request.headers;
+  let redirects = 0;
+  for (;;) {
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+      throw new DeviceError(`Unsupported URL scheme: ${url.protocol.slice(0, -1)}`);
+    }
+    if (url.origin !== origin) headers = headers.filter(([name]) => !CREDENTIAL_HEADERS.has(name.toLowerCase()));
+    const addresses = await allowedAddresses(request.net, url);
+    let response = null;
+    for (const address of addresses) {
+      try {
+        response = await requestOnce(url, address, request.method, headers, signal);
+        break;
+      } catch {
+        if (signal?.aborted) throw new DeviceError(CLIENT_MESSAGES.timedOut);
+      }
+    }
+    if (!response) throw new DeviceError(CLIENT_MESSAGES.connectFailed(bareHost(url)));
+    const location = response.headers.location;
+    if (REDIRECT_STATUSES.has(response.statusCode) && location !== undefined && request.redirect !== 'manual') {
+      response.destroy();
+      if (request.redirect === 'error') throw new DeviceError(CLIENT_MESSAGES.redirectRefused);
+      if (++redirects > MAX_REDIRECTS) throw new DeviceError(CLIENT_MESSAGES.redirectLimit(MAX_REDIRECTS));
+      url = new URL(location, url);
+      continue;
+    }
+    let body;
+    try {
+      body = request.method === 'HEAD' ? new Uint8Array(0) : await readBody(response, request.maxResponseBytes);
+    } catch (error) {
+      if (error instanceof DeviceError) throw error;
+      if (signal?.aborted) throw new DeviceError(CLIENT_MESSAGES.timedOut);
+      throw new DeviceError(`HTTP response failed: ${error.message}`);
+    }
+    const pairs = [];
+    for (let i = 0; i < response.rawHeaders.length; i += 2) {
+      pairs.push([response.rawHeaders[i].toLowerCase(), response.rawHeaders[i + 1]]);
+    }
+    return {
+      ok: true,
+      status: response.statusCode,
+      statusText: response.statusMessage ?? '',
+      url: redirects > 0 ? url.href : request.url,
+      redirected: redirects > 0,
+      headers: pairs,
+      body,
+    };
+  }
+}
+
+async function main() {
+  const chunks = [];
+  for await (const chunk of process.stdin) chunks.push(chunk);
+  let request;
+  try {
+    request = parseFetchDeviceRequest(new Uint8Array(Buffer.concat(chunks)));
+  } catch (error) {
+    return networkErrorAnswer(`fetch device received a malformed request: ${error.message}`);
+  }
+  try {
+    return encodeFetchDeviceAnswer(await perform(request));
+  } catch (error) {
+    if (error instanceof DeviceError) return networkErrorAnswer(error.message, error.deniedScope);
+    return networkErrorAnswer(`fetch device failed: ${error.message}`);
+  }
+}
+
+process.stdout.write(await main());

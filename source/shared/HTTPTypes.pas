@@ -118,6 +118,10 @@ function ParseHTTPURL(const AURL: string;
   const AAllowUserInfo: Boolean = False): THTTPParsedURL;
 function HTTPURLHost(const AURL: string): string;
 function HTTPURLAuditHost(const AURL: string): string;
+{ A destination as a request names it, for a net refusal's scope and the Host
+  header: the host (an IPv6 literal in brackets), plus the port when it is
+  not the scheme's default. Never a resolved address. }
+function HTTPDestinationScope(const AParsed: THTTPParsedURL): string;
 
 { The request text checks the client makes before it writes a request: a
   value with a control character (a tab only where AAllowTab) raises
@@ -419,6 +423,17 @@ begin
        (Pos(' ', HeaderName) > 0) or (Pos(#9, HeaderName) > 0) then
       raise EHTTPError.Create('Invalid HTTP header name');
   end;
+end;
+
+function HTTPDestinationScope(const AParsed: THTTPParsedURL): string;
+begin
+  if Pos(':', AParsed.Host) > 0 then
+    Result := '[' + AParsed.Host + ']'
+  else
+    Result := AParsed.Host;
+  if not (((AParsed.Scheme = 'http') and (AParsed.Port = 80)) or
+          ((AParsed.Scheme = 'https') and (AParsed.Port = 443))) then
+    Result := Result + ':' + IntToStr(AParsed.Port);
 end;
 
 end.

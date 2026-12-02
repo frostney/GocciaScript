@@ -23,13 +23,10 @@ type
       const AResponder: IGocciaFetchResponder);
   end;
 
-{ A transport for the device at APath, or nil when the host offers none. }
+{ A transport for the device at APath, or nil when the host offers none:
+  the file is looked for at each call, one per engine. }
 function CreateFetchDeviceTransport(
   const APath: string = FETCH_DEVICE_PATH): IGocciaFetchTransport;
-{ The transport for the host's device, looked for once per process; nil
-  when the host offers none. Not thread-safe: for the builds without sockets,
-  which have no threads either. }
-function HostFetchDeviceTransport: IGocciaFetchTransport;
 
 implementation
 
@@ -47,12 +44,7 @@ const
     'Failed to connect to host: %s (the host''s fetch device is unavailable)';
   DEVICE_WRITE_FAILED = 'fetch device refused the request';
   DEVICE_READ_FAILED = 'fetch device failed while answering';
-  DEVICE_ANSWER_TOO_LONG =
-    'fetch device answered malformed data: the answer is longer than the response ceiling allows';
-
-var
-  HostTransport: IGocciaFetchTransport;
-  HostTransportProbed: Boolean;
+  ANSWER_TOO_LONG = 'the answer is longer than the response ceiling allows';
 
 constructor TGocciaFetchDeviceTransport.Create(const APath: string);
 begin
@@ -68,8 +60,16 @@ var
   Request, Answer: TBytes;
   Written, Count, Total, Limit, Got: Integer;
   Decoded: TGocciaFetchDeviceAnswer;
-  Refusal, Scope, Host: string;
+  Scope, Reason, Host: string;
 begin
+  { a name only the private scope allows: the host will not report the
+    address it resolves to, so nothing could check it }
+  if FetchDeviceDestinationRefused(ARequest.Capabilities, ARequest.URL, Scope,
+    Reason) then
+  begin
+    AResponder.Fail(Reason, Scope);
+    Exit;
+  end;
   try
     Host := HTTPURLHost(ARequest.URL);
   except
@@ -85,7 +85,7 @@ begin
   try
     Request := EncodeFetchDeviceRequest(ARequest.Method, ARequest.URL,
       ARequest.Headers, ARequest.Redirect, ARequest.TimeoutMilliseconds,
-      ARequest.MaxResponseBytes);
+      ARequest.MaxResponseBytes, ARequest.Capabilities);
     Written := 0;
     while Written < Length(Request) do
     begin
@@ -116,7 +116,8 @@ begin
       Inc(Total, Got);
       if Total > Limit then
       begin
-        AResponder.Fail(DEVICE_ANSWER_TOO_LONG);
+        AResponder.Fail(Format(FETCH_DEVICE_MALFORMED_ANSWER,
+          [ANSWER_TOO_LONG]));
         Exit;
       end;
     until Got = 0;
@@ -138,11 +139,10 @@ begin
     AResponder.Fail(Decoded.ErrorMessage, Decoded.DeniedScope);
     Exit;
   end;
-  Refusal := FetchDeviceFinalURLRefusal(ARequest.Capabilities, ARequest.URL,
-    Decoded.Response.FinalURL, Scope);
-  if Refusal <> '' then
+  if FetchDeviceFinalURLRefused(ARequest.Capabilities, ARequest.URL,
+    Decoded.Response.FinalURL, Scope, Reason) then
   begin
-    AResponder.Fail(Refusal, Scope);
+    AResponder.Fail(Reason, Scope);
     Exit;
   end;
   AResponder.Respond(Decoded.Response);
@@ -155,16 +155,6 @@ begin
     Result := TGocciaFetchDeviceTransport.Create(APath)
   else
     Result := nil;
-end;
-
-function HostFetchDeviceTransport: IGocciaFetchTransport;
-begin
-  if not HostTransportProbed then
-  begin
-    HostTransport := CreateFetchDeviceTransport;
-    HostTransportProbed := True;
-  end;
-  Result := HostTransport;
 end;
 
 end.

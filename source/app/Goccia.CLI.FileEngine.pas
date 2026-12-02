@@ -191,7 +191,7 @@ begin
   {$IFDEF GOCCIA_NO_SOCKETS}
   { no sockets: fetch() goes through the host's device when it offers one,
     and fails without connecting otherwise (Goccia.CLI.FetchDevice) }
-  AEngine.FetchTransport := HostFetchDeviceTransport;
+  AEngine.FetchTransport := CreateFetchDeviceTransport;
   {$ENDIF}
   AEngine.InspectDepth := ASettings.InspectDepth;
   AEngine.DiagnosticPathRoot := UTF8Decode(ASettings.DiagnosticPathRoot);

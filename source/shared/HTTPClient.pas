@@ -2015,17 +2015,6 @@ var
     an observable side effect. The address check runs on the resolved value,
     because that is the only form in which "is this target internal" is a
     meaningful question. }
-  function DestinationScope(const AParsed: THTTPParsedURL): string;
-  begin
-    if Pos(':', AParsed.Host) > 0 then
-      Result := '[' + AParsed.Host + ']'
-    else
-      Result := AParsed.Host;
-    if not (((AParsed.Scheme = 'http') and (AParsed.Port = 80)) or
-            ((AParsed.Scheme = 'https') and (AParsed.Port = 443))) then
-      Result := Result + ':' + IntToStr(AParsed.Port);
-  end;
-
   procedure ValidateName(const AParsed: THTTPParsedURL);
   var
     Reason: string;
@@ -2036,7 +2025,7 @@ var
         [AParsed.Host]);
     if Assigned(APolicy.HostCheck) and
        not APolicy.HostCheck(AParsed.Host, AParsed.Port, '', Reason) then
-      raise EHTTPDestinationDenied.CreateDenied(DestinationScope(AParsed),
+      raise EHTTPDestinationDenied.CreateDenied(HTTPDestinationScope(AParsed),
         Reason);
   end;
 
@@ -2057,7 +2046,7 @@ var
   begin
     case ADenial of
       adCapability:
-        raise EHTTPDestinationDenied.CreateDenied(DestinationScope(AParsed),
+        raise EHTTPDestinationDenied.CreateDenied(HTTPDestinationScope(AParsed),
           AReason);
       adPrivate:
         raise EHTTPError.CreateFmt(
@@ -2192,7 +2181,7 @@ begin
         ConfigureSocketTimeout(Sock, RemainingTimeoutMilliseconds);
 
       // Build Host header value
-      HostHeader := DestinationScope(Parsed);
+      HostHeader := HTTPDestinationScope(Parsed);
 
       RequestText := Method + ' ' + Parsed.Path + ' HTTP/1.1' + CRLF;
       RequestText := RequestText + 'Host: ' + HostHeader + CRLF;

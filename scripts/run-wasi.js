@@ -48,7 +48,8 @@ function parseArguments(argv) {
   if (i >= argv.length) throw new Error(USAGE);
   if (fetchDeviceLog && !fetchDevice) throw new Error('--fetch-device-log needs --fetch-device');
   if (dirs.length === 0) dirs.push(process.cwd());
-  return { dirs, fetchDevice, fetchDeviceLog, module: argv[i], args: argv.slice(i + 1) };
+  // a directory named twice is preopened once, so the device's descriptor follows the distinct ones
+  return { dirs: [...new Set(dirs)], fetchDevice, fetchDeviceLog, module: argv[i], args: argv.slice(i + 1) };
 }
 
 async function main() {

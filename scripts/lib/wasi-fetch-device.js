@@ -7,8 +7,10 @@
 // /.goccia is a preopened scratch directory holding an empty file named
 // fetch, which lets the module find the device, and opening that file gives
 // a descriptor this module serves itself. The request it receives is
-// performed by a child Node process (wasi-fetch-device-request.js), which
-// blocks this thread until it answers, as a WASI call must.
+// performed by a child Node process (wasi-fetch-device-request.mjs), which
+// blocks this thread until it answers, as a WASI call must, and checks each
+// redirect hop and resolved address against the request's net rules. The
+// contract's codec is fetch-device-codec.mjs, which the browser's host shares.
 //
 //   const device = createFetchDevice({ log, directoryFd: 3 + yourPreopenCount });
 //   const preopens = { ...yourPreopens, ...device.preopens };   // device last
@@ -23,9 +25,14 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
-const DEVICE_DIRECTORY = '/.goccia';
-const DEVICE_NAME = 'fetch';
-const REQUEST_HELPER = path.join(__dirname, 'wasi-fetch-device-request.js');
+const {
+  FETCH_DEVICE_DIRECTORY: DEVICE_DIRECTORY,
+  FETCH_DEVICE_NAME: DEVICE_NAME,
+  networkErrorAnswer,
+  parseFetchDeviceRequest,
+} = require('./fetch-device-codec.mjs');
+
+const REQUEST_HELPER = path.join(__dirname, 'wasi-fetch-device-request.mjs');
 // The device's descriptors, far above what node:wasi hands out.
 const FIRST_DEVICE_FD = 0x40000000;
 // How long past the request's own deadline the helper process may take
@@ -39,14 +46,14 @@ const FILETYPE_REGULAR_FILE = 4;
 const ALL_RIGHTS = BigInt('0x1fffffff');
 
 function networkError(message) {
-  return Buffer.from(`${JSON.stringify({ ok: false, error: message })}\n`);
+  return Buffer.from(networkErrorAnswer(message));
 }
 
 // Performs one request through the helper process; the answer's bytes.
 function perform(requestBytes) {
   let request;
   try {
-    request = JSON.parse(requestBytes.toString('utf8'));
+    request = parseFetchDeviceRequest(new Uint8Array(requestBytes));
   } catch (error) {
     return networkError(`fetch device received a malformed request: ${error.message}`);
   }

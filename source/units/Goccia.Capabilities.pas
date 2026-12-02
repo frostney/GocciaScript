@@ -148,6 +148,13 @@ type
     function AllowsNetAddress(const AHost: string; const APort: Integer;
       const AAddress: string): Boolean;
 
+    { net, for a destination whose resolved address nothing will check (a
+      host that performs the request itself and cannot report it): as
+      AllowsNetHost, except that a host name only the `private` scope allows
+      is refused, since nothing confirms it resolves to a private address. }
+    function AllowsNetHostUnresolved(const AHost: string;
+      const APort: Integer): Boolean;
+
     { import: whether a bare specifier imported from AImportingDirectory may be
       resolved against node_modules, and the highest directory the ancestor
       walk may reach (empty = unbounded). }
@@ -174,6 +181,10 @@ type
 
     function LayerCount: Integer;
     function ToJSON: string;
+    (* The net rules alone as JSON, an array of one object per layer with
+      the fields allowAll, allow, denyAll and deny, each scope as it is
+      stored (lower case, a host name in its ASCII form). *)
+    function NetRulesJSON: string;
   end;
 
 const
@@ -1087,7 +1098,8 @@ end;
   scope covering the address to be named. Before resolution a host name that
   only `private` could allow passes provisionally. }
 function NetRuleAllows(const ARule: TGocciaCapabilityRule;
-  const ARequest: TGocciaNetRequest): Boolean;
+  const ARequest: TGocciaNetRequest;
+  const APrivateNeedsAddress: Boolean = False): Boolean;
 var
   I: Integer;
   HostMatches, HasPrivate, NamesAddress: Boolean;
@@ -1115,7 +1127,7 @@ begin
     end;
 
   if not ARequest.HasAddress then
-    Result := HostMatches or HasPrivate
+    Result := HostMatches or (HasPrivate and not APrivateNeedsAddress)
   else if ARequest.AddressIsPrivate then
     Result := HasPrivate or (HostMatches and NamesAddress)
   else
@@ -1181,6 +1193,22 @@ function TGocciaCapabilities.AllowsNetHost(const AHost: string;
   const APort: Integer): Boolean;
 begin
   Result := NetHostVerdict(AHost, APort) = nhvAllowed;
+end;
+
+function TGocciaCapabilities.AllowsNetHostUnresolved(const AHost: string;
+  const APort: Integer): Boolean;
+var
+  Request: TGocciaNetRequest;
+  I: Integer;
+begin
+  if not AllowsNetHost(AHost, APort) then
+    Exit(False);
+  if not TryBuildNetRequest(AHost, APort, Request) then
+    Exit(False);
+  for I := 0 to High(FLayers) do
+    if not NetRuleAllows(FLayers[I].Rules[gcNet], Request, True) then
+      Exit(False);
+  Result := True;
 end;
 
 function TGocciaCapabilities.NetDenyScope(const AHost: string;
@@ -1495,6 +1523,25 @@ begin
     Result := 'true'
   else
     Result := 'false';
+end;
+
+function TGocciaCapabilities.NetRulesJSON: string;
+var
+  I: Integer;
+  Rule: TGocciaCapabilityRule;
+begin
+  Result := '[';
+  for I := 0 to High(FLayers) do
+  begin
+    if I > 0 then
+      Result := Result + ',';
+    Rule := FLayers[I].Rules[gcNet];
+    Result := Result + '{"allowAll":' + BooleanToJSON(Rule.AllowAll) +
+      ',"allow":' + ScopesToJSON(Rule.AllowScopes) +
+      ',"denyAll":' + BooleanToJSON(Rule.DenyAll) +
+      ',"deny":' + ScopesToJSON(Rule.DenyScopes) + '}';
+  end;
+  Result := Result + ']';
 end;
 
 function TGocciaCapabilities.ToJSON: string;

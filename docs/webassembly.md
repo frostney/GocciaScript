@@ -60,12 +60,14 @@ The request is one UTF-8 JSON object:
 
 ```json
 {"version":1,"method":"GET","url":"https://icanhazdadjoke.com/","headers":[["accept","application/json"]],
- "redirect":"follow","timeoutMs":6000,"maxResponseBytes":8388608}
+ "redirect":"follow","timeoutMs":5500,"maxResponseBytes":8388608,
+ "net":[{"allowAll":false,"allow":["icanhazdadjoke.com"],"denyAll":false,"deny":[]}]}
 ```
 
 `headers` are `[name, value]` pairs whose characters are each one byte. `timeoutMs` is the time left before the run's
-deadline or the request's `AbortSignal.timeout()`, whichever is sooner, plus one second, so that the engine's deadline
-ends the run or aborts the signal first (0: neither applies). The answer is one line of UTF-8 JSON ended by a line feed,
+deadline or the request's `AbortSignal.timeout()`, whichever is sooner, plus 500 ms, so that the engine's deadline
+ends the run or aborts the signal first (0: neither applies). `net` is the run's net rules, one object per capability
+layer. The answer is one line of UTF-8 JSON ended by a line feed,
 then the body's bytes:
 
 ```text
@@ -78,11 +80,21 @@ host refused the destination, which rejects the fetch with `PermissionDenied` fo
 not know are skipped (`Goccia.FetchDevice.Protocol`).
 
 Everything `fetch` decides before network work stays in the engine: the device never sees a host `--allow-net`
-refuses. A host that follows redirects itself reports the final URL, and the transport holds its host to `--allow-net`
-as well. A module has one thread, so the run waits in the read while the host performs the request.
+refuses. A host that follows redirects and resolves names itself checks each hop and each resolved address against
+`net` before it requests or connects to it, and answers a refusal with its `deniedScope`; the Node test host does. The
+transport holds the final URL a host reports to `--allow-net` as well, and refuses a name only `private` allows, as
+the request's URL or the final one, since no device reports the address it reached. Each refusal rejects with
+`PermissionDenied` and is audited as a `net.fetch` deny. A module has one thread, so the run waits in the read while
+the host performs the request.
+
+A browser cannot check what it does not show: it follows redirects itself and reports only the final URL, and it
+resolves names itself. In the playground's browser runner, the request's URL is checked before the request (by the
+engine and by the page's own allowed hosts) and the final URL after it; nothing checks a middle hop, which the browser
+has already requested, or the address any hop resolved to.
 
 `scripts/run-wasi.js --fetch-device` offers the device under Node, performing each request in a child Node process, and
-`--fetch-device-log <file>` records each request it receives. The playground's browser runner offers it with a
+`--fetch-device-log <file>` records each request it receives. Both hosts use one codec for the contract,
+`scripts/lib/fetch-device-codec.mjs`. The playground's browser runner offers it with a
 synchronous `XMLHttpRequest` in its worker ([Running in the browser](../website/README.md#running-in-the-browser)).
 
 ## What the host lacks
@@ -131,7 +143,8 @@ that traps or faults counts as listed only when its reason names the host stack.
 checks that both modules import only WASI, that `--timeout` ends a script that never stops and one stuck in BigInt
 arithmetic, and that a directory run in one instance fails a file that times out alone; it also runs
 `scripts/check-wasm-fetch.js`, which runs `fetch` through the device against a local server (a response, a 404,
-redirects, the ceiling, timeouts, a refused host and a redirect to one) and without it. The `wasm` job of
+redirects, the ceiling, timeouts, a refused host, a refused middle hop, an unnamed private address and a name only
+`private` allows) and without it. The `wasm` job of
 `pr.yml` and `ci.yml` builds the modules with `--prod` and runs both scripts under Node 24; on a pull request it also
 runs the playground's browser runner on them ([Running in the browser](../website/README.md#running-in-the-browser)).
 

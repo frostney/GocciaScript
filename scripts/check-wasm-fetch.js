@@ -9,7 +9,11 @@
 //   answer as the built-in client answers them, and a request still waiting
 //   at the run's --timeout ends the run;
 // - a host the net capability refuses is refused before the device sees a
-//   request, and a redirect that ends on one is refused too;
+//   request; the device refuses a redirect hop the capability refuses before
+//   it requests it, even in the middle of a chain, and an address a name
+//   resolves to that the capability does not name; and a name only the
+//   private scope allows is refused before the device sees it, since a
+//   browser's device could not check its address;
 // - without the device, fetch() fails without connecting, as before.
 //
 //   node scripts/check-wasm-fetch.js <GocciaRunner module>
@@ -33,8 +37,12 @@ const RUN_DEADLINE_MS = 1000;
 // The fixture server: each path answers one way. /hang never answers.
 function startServer() {
   const hanging = new Set();
+  // each request as host and path, to tell which hops were requested
+  const requested = [];
   const server = http.createServer((request, response) => {
     const url = new URL(request.url, 'http://fixture');
+    requested.push(`${request.headers.host}${url.pathname}`);
+    const port = server.address().port;
     switch (url.pathname) {
       case '/ok':
         response.writeHead(200, 'OK', { 'content-type': 'text/plain', 'x-fixture': 'device' });
@@ -48,6 +56,19 @@ function startServer() {
         // the same server under another name, which the run does not allow
         response.writeHead(302, 'Found', { location: `http://localhost:${server.address().port}/ok` });
         response.end();
+        return;
+      case '/start':
+        // a chain whose middle hop names the server as localhost, which the run does not allow
+        response.writeHead(302, 'Found', { location: `http://localhost:${port}/mid` });
+        response.end();
+        return;
+      case '/mid':
+        response.writeHead(302, 'Found', { location: `http://127.0.0.1:${port}/end` });
+        response.end();
+        return;
+      case '/end':
+        response.writeHead(200, 'OK', { 'content-type': 'text/plain' });
+        response.end('end of the chain');
         return;
       case '/big':
         response.writeHead(200, 'OK', { 'content-type': 'application/octet-stream' });
@@ -64,6 +85,7 @@ function startServer() {
   return new Promise((resolve) => {
     server.listen(0, '127.0.0.1', () => resolve({
       port: server.address().port,
+      requested,
       close: () => {
         for (const response of hanging) response.destroy();
         server.closeAllConnections();
@@ -148,6 +170,44 @@ async function checkFetch(runner) {
     }
     console.log(`${runner}: fetch() through the device answers as the built-in client (${Date.now() - started} ms); ` +
       `the device received ${requests.length} requests and none for a refused host`);
+
+    const hops = path.join(dir, 'hops.js');
+    fs.writeFileSync(hops, [
+      'const show = async (label, request) => {',
+      '  try { const r = await request; console.log(label, r.status, r.url, await r.text()); }',
+      '  catch (e) { console.log(label, e.name, e.message); }',
+      '};',
+      `await show("chain", fetch("${base}/start"));`,
+      `await show("named", fetch("http://localhost:${server.port}/ok"));`,
+      '',
+    ].join('\n'));
+    server.requested.length = 0;
+    const middle = await runModule(runner, dir, ['--fetch-device'], [`--allow-net=127.0.0.1:${server.port}`, hops]);
+    expectLines('a refused middle hop', middle.output, [`chain PermissionDenied net: localhost:${server.port}`]);
+    if (server.requested.some((hop) => hop.endsWith('/mid') || hop.endsWith('/end'))) {
+      throw new Error(`the device requested a hop the net capability refuses: ${server.requested.join(', ')}`);
+    }
+    // localhost resolves to a loopback address, which a host allow alone does not name
+    server.requested.length = 0;
+    const unnamed = await runModule(runner, dir, ['--fetch-device'], [`--allow-net=localhost:${server.port}`, hops]);
+    expectLines('a private address the capability does not name', unnamed.output,
+      [`named PermissionDenied net: localhost:${server.port}`]);
+    if (server.requested.length > 0) {
+      throw new Error(`the device connected to an address the net capability refuses: ${server.requested.join(', ')}`);
+    }
+    console.log(`${runner}: the device refuses a middle redirect hop and an unnamed private address before ` +
+      'requesting them');
+
+    // a name only the private scope allows: no device could vouch for its address
+    const privateLog = path.join(dir, 'private.log');
+    const privateOnly = await runModule(runner, dir, ['--fetch-device', '--fetch-device-log', privateLog],
+      ['--allow-net=private', hops]);
+    expectLines('a name only the private scope allows', privateOnly.output,
+      [`named PermissionDenied net: localhost:${server.port}`]);
+    if (fs.existsSync(privateLog) && fs.readFileSync(privateLog, 'utf8').includes('localhost')) {
+      throw new Error('the device received a request for a name only the private scope allows');
+    }
+    console.log(`${runner}: a name only the private scope allows is refused before the device sees it`);
 
     const stuck = path.join(dir, 'stuck.js');
     fs.writeFileSync(stuck, `await fetch("${base}/hang");\nconsole.log("answered");\n`);

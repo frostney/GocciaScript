@@ -69,7 +69,9 @@ uses
 const
   MAX_FETCH_WORKERS = 16;
   FETCH_WORKER_STACK_SIZE = 8 * 1024 * 1024;
-  { how long past the run's or its signal's deadline a request's socket may wait: that deadline ends it first }
+  { how long past the run's or its signal's deadline a request's socket may wait: that deadline ends it first. A
+    WebAssembly build's fetch device gets less (FETCH_DEVICE_DEADLINE_SLACK_MS, Goccia.FetchDevice.Protocol), which
+    the playground's kill grace bounds }
   FETCH_DEADLINE_SLACK_MS = 2000;
   { the slice the event loop waits in, so that the run's interrupt is seen }
   WAIT_SLICE_MS = 50;
@@ -81,6 +83,8 @@ const
   TRANSPORT_INVALID_HEADER = 'fetch transport answered an invalid header';
   TRANSPORT_INVALID_STATUS_TEXT = 'fetch transport answered an invalid status text';
   TRANSPORT_INVALID_URL = 'fetch transport answered an invalid URL';
+  { the audit reason of a destination a transport refused without saying why }
+  TRANSPORT_REFUSED_DESTINATION = 'the fetch transport refused this destination';
   { the built-in client's wording, so a transport's oversized answer reads as the network's does }
   RESPONSE_BODY_LIMIT = 'HTTP response body exceeds %d byte limit';
   { an exchange's answer: none yet, taken, or refused for good (cancelled) }
@@ -163,6 +167,9 @@ type
     Ok: Boolean;
     Response: THTTPResponse;
     ErrorMessage, DeniedScope: string;
+    { set on the engine's thread before it fails the request itself, as the built-in client would refuse it: that
+      refusal is not audited (RequestRefusal), where a destination the transport refused is }
+    RefusedByEngine: Boolean;
     constructor Create(AOwner: TFetchOwner; AId: Integer; AIsHead: Boolean; AMaxBytes: Integer);
     destructor Destroy; override;
     procedure Hold;
@@ -441,8 +448,6 @@ begin
     Exit(Format(RESPONSE_BODY_LIMIT, [AMaxBytes]));
 end;
 
-function NetDenialScope(const Parsed: THTTPParsedURL): string; forward;
-
 { why the built-in client would refuse the request before it connects, in its words, or '' when it would send it: an
   unsupported scheme or a malformed URL, the net capability refusing the host of the URL it sends (as the worker's own
   check does), the host refusals the client makes before
@@ -458,7 +463,7 @@ begin
     Parsed := ParseHTTPURL(AURL);
     if not DestinationVerdict(Caps, Parsed.Host, Parsed.Port, '', Reason) then
     begin
-      AScope := NetDenialScope(Parsed);
+      AScope := HTTPDestinationScope(Parsed);
       Exit('fetch destination not allowed: ' + AScope + ' (' + Reason + ')');
     end;
     { the client's own refusals of a host before it resolves it (a scoped IPv6 literal, a non-ASCII name) }
@@ -656,14 +661,6 @@ begin
   if I <= Argc then Result := Args[I] else Result := VUndefined;
 end;
 
-{ the net scope a script sees in a denial: the host, and the port when the URL names a non-default one }
-function NetDenialScope(const Parsed: THTTPParsedURL): string;
-begin
-  if Pos(':', Parsed.Host) > 0 then Result := '[' + Parsed.Host + ']' else Result := Parsed.Host;
-  if not (((Parsed.Scheme = 'http') and (Parsed.Port = 80)) or ((Parsed.Scheme = 'https') and (Parsed.Port = 443))) then
-    Result := Result + ':' + IntToStr(Parsed.Port);
-end;
-
 { the host-side hint for a refused destination: the deny that matched, a private address nothing names, or a
   missing host grant }
 function NetDenialSuggestion(const Host: string; Port: Integer): string;
@@ -715,7 +712,7 @@ begin
   begin
     if not AuditDecision(akNetFetch, False, Parsed.Host, Caps.ExplainNetHostDenial(Parsed.Host, Parsed.Port)) then
       Exit(False);
-    if NewPermissionDenied('net', NetDenialScope(Parsed), NetDenialSuggestion(Parsed.Host, Parsed.Port), S) then
+    if NewPermissionDenied('net', HTTPDestinationScope(Parsed), NetDenialSuggestion(Parsed.Host, Parsed.Port), S) then
       Pending := S;
     Exit(False);
   end;
@@ -829,6 +826,7 @@ begin
   Refusal := RequestRefusal(Request.URL, Request.Headers, Scope);
   if Refusal <> '' then
   begin
+    X.RefusedByEngine := True;
     X.Fail(Refusal, Scope);
     Exit;
   end;
@@ -1207,6 +1205,20 @@ begin
   PopRoots(TempTop - Base);
 end;
 
+{ the host of a denied scope (HTTPDestinationScope): without its port, an IPv6 literal without its brackets }
+function ScopeHost(const AScope: string): string;
+var I: Integer;
+begin
+  if (AScope <> '') and (AScope[1] = '[') then
+  begin
+    I := Pos(']', AScope);
+    if I > 0 then Exit(Copy(AScope, 2, I - 2));
+    Exit(AScope);
+  end;
+  I := Pos(':', AScope);
+  if I > 0 then Result := Copy(AScope, 1, I - 1) else Result := AScope;
+end;
+
 { a finished request's answer for the script (a worker's or the transport's), with the hop decisions it made audited
   at its fetch() call }
 function SettleAnswer(AOk: Boolean; const AResponse: THTTPResponse; const AError, AScope: string;
@@ -1308,6 +1320,7 @@ end;
 
 function FetchPump(Block: Boolean; Until_: QWord): Boolean;
 var Taken: TList; I, K, Waits: Integer; W: TFetchWorker; X: TFetchExchange; P: TPendingFetch; Now_, Earliest: QWord;
+  Refused: array of THop;
   Settled: Boolean;
   Slice: Cardinal;
 begin
@@ -1397,7 +1410,19 @@ begin
           try
             if X.Ok and (X.Response.FinalURL <> '') then
               X.Response.FinalURL := NormalizeHTTPRequestURL(X.Response.FinalURL);
-            Settled := SettleAnswer(X.Ok, X.Response, X.ErrorMessage, X.DeniedScope, [], P);
+            { a destination the transport refused is a capability decision, audited at the fetch() call as a refused
+              hop is, with the transport's message as its reason (ADR 0237) }
+            if not X.Ok and (X.DeniedScope <> '') and not X.RefusedByEngine then
+            begin
+              SetLength(Refused, 1);
+              Refused[0].Allowed := False;
+              Refused[0].Host := ScopeHost(X.DeniedScope);
+              if X.ErrorMessage <> '' then Refused[0].Reason := X.ErrorMessage
+              else Refused[0].Reason := TRANSPORT_REFUSED_DESTINATION;
+            end
+            else
+              Refused := nil;
+            Settled := SettleAnswer(X.Ok, X.Response, X.ErrorMessage, X.DeniedScope, Refused, P);
           except
             { the final URL's IDNA met the run's limits: the engine's error is pending }
             on ENativeWorkStopped do Settled := False;

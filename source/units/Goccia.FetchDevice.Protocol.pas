@@ -22,6 +22,9 @@ unit Goccia.FetchDevice.Protocol;
                       the run's or the signal's deadline ends the request
                       first
     maxResponseBytes  the response-body ceiling in bytes
+    net               the run's net rules, one object per capability layer
+                      (TGocciaCapabilities.NetRulesJSON), for a host that
+                      checks redirect hops and resolved addresses itself
 
   The host performs it at the descriptor's first read and answers with one
   line of UTF-8 JSON ended by LF, then the body's bytes:
@@ -37,9 +40,11 @@ unit Goccia.FetchDevice.Protocol;
 
   A host without the file offers no device: no transport is installed and
   fetch() fails as before, without connecting. Everything fetch() decides
-  before network work stays in the engine (ADR 0146); the transport checks
-  the final URL of a followed redirect against the net capability too,
-  since the host followed it. }
+  before network work stays in the engine (ADR 0146). A host that follows
+  redirects and resolves names itself checks each hop and address against
+  the net rules (the Node test host does; a browser cannot), and the
+  transport checks what it sees: the final URL, and a name only the private
+  scope allows, which it refuses. }
 
 {$I Goccia.inc}
 
@@ -56,12 +61,24 @@ const
   { The device a host offers: a file in a directory it preopens. }
   FETCH_DEVICE_PATH = '/.goccia/fetch';
   FETCH_DEVICE_VERSION = 1;
-  { How long past the engine's deadline the host may still answer: the
-    engine's deadline, which ends the run or aborts the signal, comes first,
-    as a worker's socket timeout runs past it (Goccia.Fetch). }
-  FETCH_DEVICE_DEADLINE_SLACK_MS = 1000;
+  { How long past the engine's deadline the host may still answer, so that
+    the engine's deadline, which ends the run or aborts the signal, comes
+    first, as a worker's socket timeout runs past it by
+    FETCH_DEADLINE_SLACK_MS (Goccia.Fetch, 2000 ms). Shorter than that: the
+    module waits in the device's read on its one thread and looks at its
+    deadline as soon as the read returns, so a little past the deadline
+    suffices, and it must stay at least 500 ms below the playground's kill
+    grace (KILL_GRACE_MS, 1500 ms, in website/src/lib/engine-args.ts), so
+    that a run stuck in a request reports its own --timeout before the page
+    terminates its worker. The device's hosts take the same value from
+    scripts/lib/fetch-device-codec.mjs, and
+    website/src/__tests__/fetch-device.test.ts checks that they agree, that
+    it is below FETCH_DEADLINE_SLACK_MS and that margin. }
+  FETCH_DEVICE_DEADLINE_SLACK_MS = 500;
   { The longest answer line a reader takes before the body. }
   FETCH_DEVICE_MAX_HEAD_BYTES = 1024 * 1024;
+  { The TypeError of an answer that breaks the contract, %s saying how. }
+  FETCH_DEVICE_MALFORMED_ANSWER = 'fetch device answered malformed data: %s';
 
 type
   EGocciaFetchDeviceAnswer = class(Exception);
@@ -76,20 +93,31 @@ type
 
 { The request as the device receives it, UTF-8 JSON. ATimeoutMilliseconds is
   the engine's time left (0: no deadline); the device gets it with
-  FETCH_DEVICE_DEADLINE_SLACK_MS more. }
+  FETCH_DEVICE_DEADLINE_SLACK_MS more. ACapabilities' net rules go with it
+  (NetRulesJSON), for a host that checks redirect hops and resolved addresses
+  itself. }
 function EncodeFetchDeviceRequest(const AMethod, AURL: string;
   const AHeaders: THTTPHeaders; const ARedirect: THTTPRedirectMode;
-  const ATimeoutMilliseconds, AMaxResponseBytes: Integer): TBytes;
+  const ATimeoutMilliseconds, AMaxResponseBytes: Integer;
+  const ACapabilities: TGocciaCapabilities): TBytes;
 { The device's answer. Raises EGocciaFetchDeviceAnswer for one that breaks
   the contract; the engine holds a response to the rules a network response
   meets (the ceiling among them). }
 function DecodeFetchDeviceAnswer(const AAnswer: TBytes): TGocciaFetchDeviceAnswer;
-{ A host that followed a redirect itself has reached its final URL already:
-  the network error the built-in client's hop check would give for AFinalURL
-  when ACapabilities refuse its host, with the denied scope, or '' when they
-  allow it (or it is the request's own URL ARequestURL). }
-function FetchDeviceFinalURLRefusal(const ACapabilities: TGocciaCapabilities;
-  const ARequestURL, AFinalURL: string; out AScope: string): string;
+{ Whether the transport refuses a destination before or after the device
+  sees it: one ACapabilities refuse by name, or a name only the private
+  scope allows (AllowsNetHostUnresolved), since a host that cannot report
+  the address it reached may have reached any. AScope is the refused
+  destination (HTTPDestinationScope), AReason why, host-side text for the
+  audit. False for a URL that does not parse, which the engine refuses
+  itself. }
+function FetchDeviceDestinationRefused(
+  const ACapabilities: TGocciaCapabilities; const AURL: string;
+  out AScope, AReason: string): Boolean;
+{ The same for the final URL of a redirect the host followed; False when
+  there is none (AFinalURL empty or the request's own URL ARequestURL). }
+function FetchDeviceFinalURLRefused(const ACapabilities: TGocciaCapabilities;
+  const ARequestURL, AFinalURL: string; out AScope, AReason: string): Boolean;
 
 implementation
 
@@ -102,12 +130,8 @@ uses
 
 const
   LINE_FEED = 10;
-  HTTP_DEFAULT_PORT = 80;
-  HTTPS_DEFAULT_PORT = 443;
   REDIRECT_MODE_NAMES: array[THTTPRedirectMode] of string = (
     'follow', 'error', 'manual');
-  DEVICE_ANSWER_MALFORMED = 'fetch device answered malformed data: %s';
-  DESTINATION_NOT_ALLOWED = 'fetch destination not allowed: %s (%s)';
 
 type
   TAnswerField = (afNone, afOk, afStatus, afStatusText, afURL, afRedirected,
@@ -145,7 +169,7 @@ type
 
 procedure TFetchDeviceAnswerReader.Malformed(const AProblem: string);
 begin
-  raise EGocciaFetchDeviceAnswer.Create(Format(DEVICE_ANSWER_MALFORMED,
+  raise EGocciaFetchDeviceAnswer.Create(Format(FETCH_DEVICE_MALFORMED_ANSWER,
     [AProblem]));
 end;
 
@@ -335,7 +359,8 @@ end;
 
 function EncodeFetchDeviceRequest(const AMethod, AURL: string;
   const AHeaders: THTTPHeaders; const ARedirect: THTTPRedirectMode;
-  const ATimeoutMilliseconds, AMaxResponseBytes: Integer): TBytes;
+  const ATimeoutMilliseconds, AMaxResponseBytes: Integer;
+  const ACapabilities: TGocciaCapabilities): TBytes;
 var
   Text: string;
   Encoded: UTF8String;
@@ -358,7 +383,8 @@ begin
   Text := Text + '],"redirect":' +
     QuoteJSONString(REDIRECT_MODE_NAMES[ARedirect]) +
     ',"timeoutMs":' + IntToStr(Timeout) +
-    ',"maxResponseBytes":' + IntToStr(AMaxResponseBytes) + '}';
+    ',"maxResponseBytes":' + IntToStr(AMaxResponseBytes) +
+    ',"net":' + ACapabilities.NetRulesJSON + '}';
   Encoded := UTF8Encode(Text);
   SetLength(Result, Length(Encoded));
   if Length(Encoded) > 0 then
@@ -376,7 +402,7 @@ begin
   while (HeadEnd < Length(AAnswer)) and (AAnswer[HeadEnd] <> LINE_FEED) do
     Inc(HeadEnd);
   if HeadEnd >= Length(AAnswer) then
-    raise EGocciaFetchDeviceAnswer.Create(Format(DEVICE_ANSWER_MALFORMED,
+    raise EGocciaFetchDeviceAnswer.Create(Format(FETCH_DEVICE_MALFORMED_ANSWER,
       ['no line feed ends the answer line']));
   SetLength(Head, HeadEnd);
   if HeadEnd > 0 then
@@ -388,33 +414,33 @@ begin
       Reader.Read(UTF8Decode(Head));
     except
       on E: EJSONParseError do
-        raise EGocciaFetchDeviceAnswer.Create(Format(DEVICE_ANSWER_MALFORMED,
+        raise EGocciaFetchDeviceAnswer.Create(Format(FETCH_DEVICE_MALFORMED_ANSWER,
           [E.Message]));
     end;
     if not Reader.HasOk then
-      raise EGocciaFetchDeviceAnswer.Create(Format(DEVICE_ANSWER_MALFORMED,
+      raise EGocciaFetchDeviceAnswer.Create(Format(FETCH_DEVICE_MALFORMED_ANSWER,
         ['no "ok"']));
     Result.Ok := Reader.Ok;
     if not Reader.Ok then
     begin
       if Reader.ErrorMessage = '' then
-        raise EGocciaFetchDeviceAnswer.Create(Format(DEVICE_ANSWER_MALFORMED,
+        raise EGocciaFetchDeviceAnswer.Create(Format(FETCH_DEVICE_MALFORMED_ANSWER,
           ['a network error without "error"']));
       if BodyStart <> Length(AAnswer) then
-        raise EGocciaFetchDeviceAnswer.Create(Format(DEVICE_ANSWER_MALFORMED,
+        raise EGocciaFetchDeviceAnswer.Create(Format(FETCH_DEVICE_MALFORMED_ANSWER,
           ['bytes after a network error']));
       Result.ErrorMessage := Reader.ErrorMessage;
       Result.DeniedScope := Reader.DeniedScope;
       Exit;
     end;
     if not Reader.HasStatus then
-      raise EGocciaFetchDeviceAnswer.Create(Format(DEVICE_ANSWER_MALFORMED,
+      raise EGocciaFetchDeviceAnswer.Create(Format(FETCH_DEVICE_MALFORMED_ANSWER,
         ['no "status"']));
     if not Reader.HasBodyLength or (Reader.BodyLength < 0) then
-      raise EGocciaFetchDeviceAnswer.Create(Format(DEVICE_ANSWER_MALFORMED,
+      raise EGocciaFetchDeviceAnswer.Create(Format(FETCH_DEVICE_MALFORMED_ANSWER,
         ['no "bodyLength"']));
     if Reader.BodyLength <> Length(AAnswer) - BodyStart then
-      raise EGocciaFetchDeviceAnswer.Create(Format(DEVICE_ANSWER_MALFORMED,
+      raise EGocciaFetchDeviceAnswer.Create(Format(FETCH_DEVICE_MALFORMED_ANSWER,
         [Format('"bodyLength" is %d, but %d bytes follow',
         [Reader.BodyLength, Length(AAnswer) - BodyStart])]));
     Result.Response.StatusCode := Reader.Status;
@@ -430,40 +456,44 @@ begin
   end;
 end;
 
-{ The net scope a script sees in a denial: the host, and the port when the
-  URL names a non-default one (Goccia.Fetch NetDenialScope). }
-function DenialScope(const AParsed: THTTPParsedURL): string;
-begin
-  if Pos(':', AParsed.Host) > 0 then
-    Result := '[' + AParsed.Host + ']'
-  else
-    Result := AParsed.Host;
-  if not (((AParsed.Scheme = 'http') and (AParsed.Port = HTTP_DEFAULT_PORT)) or
-    ((AParsed.Scheme = 'https') and (AParsed.Port = HTTPS_DEFAULT_PORT))) then
-    Result := Result + ':' + IntToStr(AParsed.Port);
-end;
+const
+  PRIVATE_NAME_UNCHECKED = 'only the private scope allows this name, and ' +
+    'nothing checks the address it resolves to';
 
-function FetchDeviceFinalURLRefusal(const ACapabilities: TGocciaCapabilities;
-  const ARequestURL, AFinalURL: string; out AScope: string): string;
+function FetchDeviceDestinationRefused(
+  const ACapabilities: TGocciaCapabilities; const AURL: string;
+  out AScope, AReason: string): Boolean;
 var
   Parsed: THTTPParsedURL;
 begin
-  Result := '';
+  Result := False;
   AScope := '';
-  if (AFinalURL = '') or (AFinalURL = ARequestURL) then
-    Exit;
+  AReason := '';
   try
-    Parsed := ParseHTTPURL(AFinalURL);
+    Parsed := ParseHTTPURL(AURL);
   except
-    { the engine refuses an invalid final URL itself }
+    { the engine refuses an invalid URL itself }
     on EHTTPError do
       Exit;
   end;
-  if ACapabilities.AllowsNetHost(Parsed.Host, Parsed.Port) then
+  if ACapabilities.AllowsNetHostUnresolved(Parsed.Host, Parsed.Port) then
     Exit;
-  AScope := DenialScope(Parsed);
-  Result := Format(DESTINATION_NOT_ALLOWED, [AScope,
-    ACapabilities.ExplainNetHostDenial(Parsed.Host, Parsed.Port)]);
+  AScope := HTTPDestinationScope(Parsed);
+  AReason := ACapabilities.ExplainNetHostDenial(Parsed.Host, Parsed.Port);
+  if AReason = '' then
+    AReason := PRIVATE_NAME_UNCHECKED;
+  Result := True;
+end;
+
+function FetchDeviceFinalURLRefused(const ACapabilities: TGocciaCapabilities;
+  const ARequestURL, AFinalURL: string; out AScope, AReason: string): Boolean;
+begin
+  AScope := '';
+  AReason := '';
+  if (AFinalURL = '') or (AFinalURL = ARequestURL) then
+    Exit(False);
+  Result := FetchDeviceDestinationRefused(ACapabilities, AFinalURL, AScope,
+    AReason);
 end;
 
 end.
