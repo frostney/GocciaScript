@@ -229,18 +229,14 @@ jobs:
           DATE="$(date -u +'%Y-%m-%d')"
 
           # Replace the release only when every target's archive exists.
-          # package-release-archive.sh zips every non-Linux target, so the
-          # macOS archives are .zip; published asset names, Homebrew and the
-          # website installers depend on that.
+          # package-release-archive.sh owns the targets and their archive names
+          # (published asset names, Homebrew and the website installers depend
+          # on them), so the list comes from it.
+          targets_list="$(bash ./.github/scripts/package-release-archive.sh --targets)"
+          mapfile -t targets <<< "$targets_list"
           missing=()
-          for archive in \
-            gocciascript-nightly-macos-arm64.zip \
-            gocciascript-nightly-macos-x64.zip \
-            gocciascript-nightly-linux-x64.tar.gz \
-            gocciascript-nightly-linux-arm64.tar.gz \
-            gocciascript-nightly-windows-x64.zip \
-            gocciascript-nightly-windows-x86.zip \
-            gocciascript-nightly-wasm32-wasip1.tar.gz; do
+          for target in "${targets[@]}"; do
+            archive="$(bash ./.github/scripts/package-release-archive.sh --archive-name "$target" nightly)"
             if [ ! -s "$archive" ]; then
               missing+=("$archive")
             fi

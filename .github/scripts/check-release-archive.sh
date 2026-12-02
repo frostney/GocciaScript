@@ -6,7 +6,8 @@
 # carry the executable bit for user, group and other. Windows binaries (.exe)
 # are only checked for presence, since Windows ignores Unix file modes. The
 # WebAssembly archive (gocciascript-<label>-wasm32-wasip1.tar.gz) holds the
-# modules wasm_modules lists instead, as <name>.wasm, checked for presence.
+# modules package-release-archive.sh --wasm-modules lists instead, as
+# <name>.wasm, checked for presence.
 #
 # Run from the repository root, like stage-build-artifacts.sh, so the
 # entrypoint list matches the binaries that script stages.
@@ -30,8 +31,9 @@ if [ "${#entrypoints[@]}" -eq 0 ]; then
   exit 1
 fi
 
-# the applications the wasm32-wasip1 build ships (docs/webassembly.md)
-wasm_modules=(GocciaRunner GocciaTestRunner)
+# the applications the wasm32-wasip1 build ships, as package-release-archive.sh lists them
+wasm_modules_list="$(bash "$(dirname "${BASH_SOURCE[0]}")/package-release-archive.sh" --wasm-modules)"
+mapfile -t wasm_modules <<< "$wasm_modules_list"
 
 status=0
 
