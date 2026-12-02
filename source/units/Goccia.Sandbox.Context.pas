@@ -596,6 +596,17 @@ begin
       sLineBreak + Changes;
 end;
 
+{ The diff's path lists: sorted by ordinal byte order and case-sensitive, so
+  paths that differ only by case are kept apart and the order of the changes
+  depends on the paths alone, not on the process's locale or string manager. }
+function CreatePathList: TStringList;
+begin
+  Result := TStringList.Create;
+  Result.CaseSensitive := True;
+  Result.UseLocale := False;
+  Result.Sorted := True;
+end;
+
 function TGocciaSandboxContext.DiffJson(
   const AIncludeMetadata: Boolean): string;
 var
@@ -609,11 +620,9 @@ var
   BaselineStat: TSandboxFsStat;
 begin
   Builder := TStringList.Create;
-  CurrentPaths := TStringList.Create;
-  BaselinePaths := TStringList.Create;
+  CurrentPaths := CreatePathList;
+  BaselinePaths := CreatePathList;
   try
-    CurrentPaths.Sorted := True;
-    BaselinePaths.Sorted := True;
     if Assigned(FBaseline) then
       CollectPaths(FBaseline, '/', BaselinePaths);
     CollectPaths(FFs, '/', CurrentPaths);
@@ -703,11 +712,9 @@ var
   CurrentStat: TSandboxFsStat;
   BaselineStat: TSandboxFsStat;
 begin
-  CurrentPaths := TStringList.Create;
-  BaselinePaths := TStringList.Create;
+  CurrentPaths := CreatePathList;
+  BaselinePaths := CreatePathList;
   try
-    CurrentPaths.Sorted := True;
-    BaselinePaths.Sorted := True;
     CollectPaths(FFs, '/', CurrentPaths);
     if Assigned(FBaseline) then
       CollectPaths(FBaseline, '/', BaselinePaths);
