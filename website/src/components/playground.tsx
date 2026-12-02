@@ -1327,7 +1327,8 @@ export function Playground({
 
         {/* Only versions whose release published WebAssembly modules can run
             in the browser; the visitor opts in, and the server stays the
-            default until the module has `fetch` and Intl. */}
+            default until the module has Intl data (its `fetch` reaches the
+            allowed hosts through the browser, ADR 0237). */}
         {offeredModule ? (
           <CheckboxInput
             className="pg-flag-toggle ml-3"

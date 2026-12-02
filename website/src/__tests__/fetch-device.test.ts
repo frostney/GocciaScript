@@ -1,8 +1,12 @@
 import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { KILL_GRACE_MS } from "@/lib/engine-args";
 import {
   createXhrFetchDevice,
   DEVICE_MESSAGES,
   encodeFetchDeviceAnswer,
+  FETCH_DEVICE_DEADLINE_SLACK_MS,
   type FetchDeviceRequest,
   parseFetchDeviceRequest,
 } from "@/lib/fetch-device";
@@ -22,6 +26,7 @@ function request(overrides: Partial<FetchDeviceRequest> = {}) {
       redirect: "follow",
       timeoutMs: 6000,
       maxResponseBytes: 64,
+      net: [{ allowAll: false, allow: ALLOWED, denyAll: false, deny: [] }],
       ...overrides,
     }),
   );
@@ -92,6 +97,23 @@ describe("the answer's encoding", () => {
     expect(() => parseFetchDeviceRequest(encoder.encode("{}"))).toThrow();
     expect(() =>
       parseFetchDeviceRequest(request({ redirect: "sideways" as "follow" })),
+    ).toThrow();
+    expect(() => parseFetchDeviceRequest(request({ version: 2 }))).toThrow();
+    expect(() =>
+      parseFetchDeviceRequest(request({ method: "POST" })),
+    ).toThrow();
+    expect(() => parseFetchDeviceRequest(request({ timeoutMs: -1 }))).toThrow();
+    expect(() =>
+      parseFetchDeviceRequest(
+        request({
+          net: [{ allow: [] }] as unknown as FetchDeviceRequest["net"],
+        }),
+      ),
+    ).toThrow();
+    expect(() =>
+      parseFetchDeviceRequest(
+        request({ net: undefined as unknown as FetchDeviceRequest["net"] }),
+      ),
     ).toThrow();
     expect(parseFetchDeviceRequest(request()).url).toBe(
       "https://jokes.example/",
@@ -205,7 +227,7 @@ describe("the XMLHttpRequest device", () => {
     });
     expect(decode(d.handle(request())).head).toEqual({
       ok: false,
-      error: DEVICE_MESSAGES.notAllowed("elsewhere.example:8443"),
+      error: DEVICE_MESSAGES.notAllowed,
       deniedScope: "elsewhere.example:8443",
     });
   });
@@ -216,7 +238,7 @@ describe("the XMLHttpRequest device", () => {
       decode(d.handle(request({ url: "https://playground.example/api" }))).head,
     ).toEqual({
       ok: false,
-      error: DEVICE_MESSAGES.notAllowed("playground.example"),
+      error: DEVICE_MESSAGES.notAllowed,
       deniedScope: "playground.example",
     });
     expect(d.calls).toEqual([]);
@@ -251,6 +273,18 @@ describe("the XMLHttpRequest device", () => {
     }
   });
 
+  test("a header value keeps its characters but the space after the colon", () => {
+    const d = device({
+      "https://jokes.example/": {
+        status: 200,
+        headers: { "X-Edges": "\u000b\u00a0value\u000c" },
+      },
+    });
+    expect(decode(d.handle(request())).head.headers).toEqual([
+      ["x-edges", "\u000b\u00a0value\u000c"],
+    ]);
+  });
+
   test("no deadline sets no timeout", () => {
     const d = device({ "https://jokes.example/": { status: 204 } });
     d.handle(request({ timeoutMs: 0 }));
@@ -273,5 +307,38 @@ describe("the XMLHttpRequest device", () => {
     expect(decode(d.handle(encoder.encode("not json"))).head).toMatchObject({
       ok: false,
     });
+  });
+});
+
+describe("the device's deadline slack", () => {
+  /** A constant's value in a Pascal unit of the repository. */
+  const pascalConstant = (file: string, name: string) => {
+    const source = readFileSync(
+      path.join(import.meta.dir, "../../..", file),
+      "utf8",
+    );
+    const match = source.match(new RegExp(`\\b${name}\\s*=\\s*(\\d+);`));
+    expect(match).not.toBeNull();
+    return Number((match as RegExpMatchArray)[1]);
+  };
+
+  test("is the engine's, shorter than the worker's, and ends before the page's kill timer", () => {
+    expect(
+      pascalConstant(
+        "source/units/Goccia.FetchDevice.Protocol.pas",
+        "FETCH_DEVICE_DEADLINE_SLACK_MS",
+      ),
+    ).toBe(FETCH_DEVICE_DEADLINE_SLACK_MS);
+    expect(FETCH_DEVICE_DEADLINE_SLACK_MS).toBeLessThan(
+      pascalConstant(
+        "source/engine/Goccia.Fetch.pas",
+        "FETCH_DEADLINE_SLACK_MS",
+      ),
+    );
+    // A run stuck in a request reports its own --timeout before the page
+    // terminates the worker, with room for the module to report it.
+    expect(
+      KILL_GRACE_MS - FETCH_DEVICE_DEADLINE_SLACK_MS,
+    ).toBeGreaterThanOrEqual(500);
   });
 });

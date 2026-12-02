@@ -29,32 +29,28 @@
  * No Node or DOM imports: the worker and the tests share it.
  */
 
-export const FETCH_DEVICE_DIRECTORY = "/.goccia";
-export const FETCH_DEVICE_NAME = "fetch";
-export const FETCH_DEVICE_VERSION = 1;
+import {
+  CLIENT_MESSAGES,
+  destinationScope,
+  encodeFetchDeviceAnswer,
+  type FetchDeviceAnswer,
+  type FetchDeviceRequest,
+  networkErrorAnswer,
+  parseFetchDeviceRequest,
+} from "../../../scripts/lib/fetch-device-codec.mjs";
 
-export type FetchDeviceRequest = {
-  version: number;
-  method: string;
-  url: string;
-  headers: [string, string][];
-  redirect: "follow" | "error" | "manual";
-  /** When the host gives up, in milliseconds; 0 for no deadline. */
-  timeoutMs: number;
-  maxResponseBytes: number;
-};
-
-export type FetchDeviceAnswer =
-  | {
-      ok: true;
-      status: number;
-      statusText: string;
-      url: string;
-      redirected: boolean;
-      headers: [string, string][];
-      body: Uint8Array;
-    }
-  | { ok: false; error: string; deniedScope?: string };
+// The contract's codec is shared with the Node test host.
+export {
+  decodeFetchDeviceAnswer,
+  encodeFetchDeviceAnswer,
+  encodeFetchDeviceRequest,
+  FETCH_DEVICE_DEADLINE_SLACK_MS,
+  FETCH_DEVICE_DIRECTORY,
+  FETCH_DEVICE_NAME,
+  type FetchDeviceAnswer,
+  type FetchDeviceRequest,
+  parseFetchDeviceRequest,
+} from "../../../scripts/lib/fetch-device-codec.mjs";
 
 /** Turns the bytes the module wrote into the bytes it reads back. */
 export type FetchDeviceHandler = (request: Uint8Array) => Uint8Array;
@@ -75,93 +71,36 @@ export type XhrLike = {
 
 export type XhrConstructor = new () => XhrLike;
 
-/** The built-in client's wording, so a browser run reads like a server one. */
+/** What the browser's device answers, in the built-in client's words where
+ *  it has them. */
 export const DEVICE_MESSAGES = {
-  timedOut: "HTTP request timed out",
-  redirectRefused: 'redirect refused: the request\'s redirect mode is "error"',
+  timedOut: CLIENT_MESSAGES.timedOut,
+  redirectRefused: CLIENT_MESSAGES.redirectRefused,
   manualRedirect:
     'redirect: "manual" is not available in the browser, which followed the redirect',
-  bodyLimit: (limit: number) =>
-    `HTTP response body exceeds ${limit} byte limit`,
+  bodyLimit: CLIENT_MESSAGES.bodyLimit,
   connectFailed: (host: string) =>
-    `Failed to connect to host: ${host} (the browser refused the request: the network failed or the server's CORS headers did not allow it)`,
+    `${CLIENT_MESSAGES.connectFailed(host)} (the browser refused the request: the network failed or the server's CORS headers did not allow it)`,
   noXhr: (host: string) =>
-    `Failed to connect to host: ${host} (this host cannot make HTTP requests)`,
-  notAllowed: (scope: string) =>
-    `fetch destination not allowed: ${scope} (the page's fetch device does not allow it)`,
+    `${CLIENT_MESSAGES.connectFailed(host)} (this host cannot make HTTP requests)`,
+  /** The audit reason of a host the page does not allow; the script sees
+   *  PermissionDenied for the denied scope. */
+  notAllowed: "the playground's fetch device does not allow this host",
 };
 
-const encoder = new TextEncoder();
-const decoder = new TextDecoder();
-
-export function encodeFetchDeviceAnswer(answer: FetchDeviceAnswer): Uint8Array {
-  if (!answer.ok) {
-    const head: Record<string, string | boolean> = {
-      ok: false,
-      error: answer.error,
-    };
-    if (answer.deniedScope) head.deniedScope = answer.deniedScope;
-    return encoder.encode(`${JSON.stringify(head)}\n`);
-  }
-  const head = encoder.encode(
-    `${JSON.stringify({
-      ok: true,
-      status: answer.status,
-      statusText: answer.statusText,
-      url: answer.url,
-      redirected: answer.redirected,
-      headers: answer.headers,
-      bodyLength: answer.body.length,
-    })}\n`,
-  );
-  const out = new Uint8Array(head.length + answer.body.length);
-  out.set(head);
-  out.set(answer.body, head.length);
-  return out;
-}
-
-/** The request the module wrote; throws on one that breaks the contract. */
-export function parseFetchDeviceRequest(bytes: Uint8Array): FetchDeviceRequest {
-  const value = JSON.parse(
-    decoder.decode(bytes),
-  ) as Partial<FetchDeviceRequest>;
-  if (
-    value.version !== FETCH_DEVICE_VERSION ||
-    typeof value.method !== "string" ||
-    typeof value.url !== "string" ||
-    !Array.isArray(value.headers) ||
-    !value.headers.every(
-      (pair) =>
-        Array.isArray(pair) &&
-        pair.length === 2 &&
-        typeof pair[0] === "string" &&
-        typeof pair[1] === "string",
-    ) ||
-    (value.redirect !== "follow" &&
-      value.redirect !== "error" &&
-      value.redirect !== "manual") ||
-    typeof value.timeoutMs !== "number" ||
-    typeof value.maxResponseBytes !== "number"
-  ) {
-    throw new Error("the request does not follow the device's contract");
-  }
-  return value as FetchDeviceRequest;
-}
-
-/** The net scope a refusal names: the host, and a port that is not the
- *  scheme's default (as the engine names it). */
-function denialScope(url: URL): string {
-  return url.port ? `${url.hostname}:${url.port}` : url.hostname;
-}
-
 /** Response headers as `getAllResponseHeaders` gives them: one
- *  `name: value` per CRLF-ended line, names lower case. */
+ *  `name: value` per CRLF-ended line, names lower case. Only the space after
+ *  the colon goes; the engine trims a value's edges of tabs and spaces as it
+ *  does every response's, and nothing else. */
 function parseHeaders(text: string): [string, string][] {
   const headers: [string, string][] = [];
   for (const line of text.split("\r\n")) {
     const colon = line.indexOf(":");
     if (colon <= 0) continue;
-    headers.push([line.slice(0, colon), line.slice(colon + 1).trim()]);
+    headers.push([
+      line.slice(0, colon),
+      line.slice(colon + 1).replace(/^ /, ""),
+    ]);
   }
   return headers;
 }
@@ -184,11 +123,10 @@ export function createXhrFetchDevice(options: {
   const perform = (request: FetchDeviceRequest): FetchDeviceAnswer => {
     const url = new URL(request.url);
     if (!allowed(url)) {
-      const scope = denialScope(url);
       return {
         ok: false,
-        error: DEVICE_MESSAGES.notAllowed(scope),
-        deniedScope: scope,
+        error: DEVICE_MESSAGES.notAllowed,
+        deniedScope: destinationScope(url),
       };
     }
     if (!Xhr) return { ok: false, error: DEVICE_MESSAGES.noXhr(url.hostname) };
@@ -226,11 +164,10 @@ export function createXhrFetchDevice(options: {
       }
       const final = new URL(finalUrl);
       if (!allowed(final)) {
-        const scope = denialScope(final);
         return {
           ok: false,
-          error: DEVICE_MESSAGES.notAllowed(scope),
-          deniedScope: scope,
+          error: DEVICE_MESSAGES.notAllowed,
+          deniedScope: destinationScope(final),
         };
       }
     }
@@ -261,18 +198,16 @@ export function createXhrFetchDevice(options: {
     try {
       request = parseFetchDeviceRequest(bytes);
     } catch (error) {
-      return encodeFetchDeviceAnswer({
-        ok: false,
-        error: `fetch device received a malformed request: ${error instanceof Error ? error.message : String(error)}`,
-      });
+      return networkErrorAnswer(
+        `fetch device received a malformed request: ${error instanceof Error ? error.message : String(error)}`,
+      );
     }
     try {
       return encodeFetchDeviceAnswer(perform(request));
     } catch (error) {
-      return encodeFetchDeviceAnswer({
-        ok: false,
-        error: `fetch device failed: ${error instanceof Error ? error.message : String(error)}`,
-      });
+      return networkErrorAnswer(
+        `fetch device failed: ${error instanceof Error ? error.message : String(error)}`,
+      );
     }
   };
 }

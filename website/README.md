@@ -78,9 +78,10 @@ When the visitor turns it on, the run never reaches the API:
   [ADR 0237](../docs/adr/0237-webassembly-fetch-goes-through-a-host-device-file.md)).
   `src/lib/fetch-device.ts` performs each request the module writes there
   with a synchronous `XMLHttpRequest` in the worker, within the request's
-  timeout and the response ceiling, for the allowed hosts only. The engine
-  checks `--allow-net` before the device sees a request and the final URL
-  after it.
+  timeout and the response ceiling, for the allowed hosts only, using the
+  contract's codec it shares with the Node test host
+  (`scripts/lib/fetch-device-codec.mjs`). The engine checks `--allow-net`
+  before the device sees a request and the final URL after it.
 - `src/lib/runner-protocol.ts` builds the arguments and the response body for
   both the API routes and the worker, so a browser run reads like a server
   run. The banner names the `.wasm` module and says it ran in the browser.
@@ -101,14 +102,22 @@ When the visitor turns it on, the run never reaches the API:
 
 What still differs from a server run: no Intl locale data; a run that
 overflows the host's stack reports the trap as its error
-([WebAssembly](../docs/webassembly.md)); and `fetch` is the browser's. The
-browser follows redirects itself, so `redirect: "error"` and `"manual"` fail
-only once one was followed and a hop off the allowlist is refused only after
-it was requested; it checks no resolved address; CORS applies, so a server
-that does not allow the page's origin fails as a network error and only the
-response headers it exposes are seen (`icanhazdadjoke.com` sends
-`Access-Control-Allow-Origin: *`); it drops request headers it forbids; and
-it checks the body against the ceiling once all of it has arrived.
+([WebAssembly](../docs/webassembly.md)); and `fetch` is the browser's:
+
+- The browser follows redirects itself and shows only the final URL, so
+  `redirect: "error"` and `"manual"` fail only once one was followed. The
+  request's URL is checked before the request and the final URL after it;
+  nothing checks a middle hop, which the browser has already requested.
+- Nothing checks the address a name resolves to, and a name only `private`
+  allows is refused (the playground allows only public hosts).
+- CORS applies: a server that does not allow the page's origin fails as a
+  network error, and only the response headers it exposes are seen
+  (`icanhazdadjoke.com` sends `Access-Control-Allow-Origin: *`).
+- The browser drops request headers it forbids.
+- A response over HTTP/2 or HTTP/3 has no reason phrase, so its
+  `statusText` is empty where the server's client reports one such as
+  `OK`.
+- The body is checked against the ceiling once all of it has arrived.
 
 `src/__tests__/wasi-shim.test.ts` calls the host's imports directly against a
 `WebAssembly.Memory`, the fetch device included, `src/__tests__/fetch-device.test.ts`

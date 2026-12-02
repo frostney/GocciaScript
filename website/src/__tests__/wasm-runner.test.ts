@@ -12,6 +12,8 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { BrowserEngine, createWasmRunnerWorker } from "@/lib/browser-engine";
+import { TIMEOUT_MS, WALL_CLOCK_LIMIT_MS } from "@/lib/engine-args";
+import { FETCH_DEVICE_DEADLINE_SLACK_MS } from "@/lib/fetch-device";
 import type { VendorFeatureSet } from "@/lib/vendor-manifest";
 import { WASI_IMPORTS } from "@/lib/wasi-shim";
 import { runWasmRequest } from "@/lib/wasm-runner";
@@ -213,8 +215,10 @@ describe.skipIf(!available)("fetch through the device on real modules", () => {
       headers: [["accept", "application/json"]],
     });
     // The run's --timeout bounds the request, with the device's slack.
-    expect(calls[0].timeout).toBeGreaterThan(5_000);
-    expect(calls[0].timeout).toBeLessThanOrEqual(6_000);
+    expect(calls[0].timeout).toBeGreaterThan(TIMEOUT_MS - 1_000);
+    expect(calls[0].timeout).toBeLessThanOrEqual(
+      TIMEOUT_MS + FETCH_DEVICE_DEADLINE_SLACK_MS,
+    );
   });
 
   test("a 404 is a response, a followed redirect reports its final URL", async () => {
@@ -259,6 +263,37 @@ describe.skipIf(!available)("fetch through the device on real modules", () => {
       ].join("\n"),
     );
   });
+
+  test("a request the device never answers ends at the run's --timeout, before the page's kill timer", async () => {
+    const stub = stubXhr({ [`${JOKE}hang`]: { hangs: true } });
+    let started = 0;
+    const body = await runWasmRequest(
+      runner,
+      {
+        kind: "execute",
+        code: `await fetch("${JOKE}hang");\nconsole.log("answered");`,
+        options: OPTIONS,
+        features: FEATURES,
+      },
+      {
+        XMLHttpRequest: stub.XMLHttpRequest,
+        onStart: () => {
+          started = Date.now();
+        },
+      },
+    );
+    const elapsed = Date.now() - started;
+    expect(body.output).toBe("");
+    expect((body.error as { message: string }).message).toContain(
+      `timed out after ${TIMEOUT_MS}ms`,
+    );
+    expect(stub.calls[0].timeout).toBeGreaterThan(TIMEOUT_MS - 1_000);
+    expect(stub.calls[0].timeout).toBeLessThanOrEqual(
+      TIMEOUT_MS + FETCH_DEVICE_DEADLINE_SLACK_MS,
+    );
+    // The page would have terminated the worker at WALL_CLOCK_LIMIT_MS.
+    expect(elapsed).toBeLessThan(WALL_CLOCK_LIMIT_MS);
+  }, 30_000);
 
   test("a host off the allowlist is refused by the engine before the device sees it", async () => {
     const { body, calls } = await run(

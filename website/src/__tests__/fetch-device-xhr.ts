@@ -17,7 +17,10 @@ type StubResponse = {
 
 export type StubRoute =
   | StubResponse
-  | { throws: "TimeoutError" | "NetworkError" };
+  | { throws: "TimeoutError" | "NetworkError" }
+  /** A server that never answers: `send` blocks for the request's timeout,
+   *  then throws as a browser's does. */
+  | { hangs: true };
 
 export type StubCall = {
   method: string;
@@ -65,6 +68,17 @@ export function stubXhr(routes: Record<string, StubRoute>): {
       calls.push(call);
       const route = routes[call.url];
       if (!route) throw new Error(`no stub route for ${call.url}`);
+      if ("hangs" in route) {
+        Atomics.wait(
+          new Int32Array(new SharedArrayBuffer(4)),
+          0,
+          0,
+          this.timeout,
+        );
+        const error = new Error("TimeoutError");
+        error.name = "TimeoutError";
+        throw error;
+      }
       if ("throws" in route) {
         const error = new Error(route.throws);
         error.name = route.throws;
