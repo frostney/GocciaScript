@@ -5,6 +5,7 @@ const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const { makeOwnedTempDir } = require('./lib/owned-temp-dir.js');
+const { diagnosticText, isMemoryFailure } = require('./lib/process-outcome.js');
 
 const DEFAULT_GOCCIA_FLAGS = [
   '--compat-traditional-for-loop',
@@ -335,21 +336,24 @@ function probeCounters({ perf = 'perf', platform = process.platform, spawn = spa
 // itself, so the time limit is enforced under perf by coreutils `timeout`:
 // TERM at the limit (exit 124), KILL a second later. Its own few instructions
 // are counted with the sample's, the same in every sample.
+const KILL_AFTER_MS = 1000;
 function counterCommand(command, args, counterSetup, outputFile, timeoutMs) {
   const seconds = Math.max(0.001, timeoutMs / 1000).toFixed(3).replace(/\.?0+$/, '');
   return {
     command: counterSetup.perf || 'perf',
     args: ['stat', '-x,', '-o', outputFile, '-e', counterSetup.events.map((entry) => entry.event).join(','), '--',
-      'timeout', '--kill-after=1', String(seconds), command, ...args],
+      'timeout', `--kill-after=${KILL_AFTER_MS / 1000}`, String(seconds), command, ...args],
   };
 }
 
 // The process result of a sample run under perf and `timeout`, as if the
-// sample had run alone: `timeout` exits 124 when it stopped the sample, and a
-// sample killed by a signal makes them exit 128 + its number.
-function uncountedProcess(proc) {
+// sample had run alone: `timeout` exits 124 when its TERM stopped the sample,
+// and a sample killed by a signal makes them exit 128 + its number. A sample
+// that outlived the TERM is killed a second later and exits 137, as one the
+// kernel's OOM killer ended does; only the elapsed time tells the two apart.
+function uncountedProcess(proc, elapsedMs = 0, timeoutMs = Infinity) {
   if (proc.error || typeof proc.status !== 'number') return proc;
-  if (proc.status === 124) {
+  if (proc.status === 124 || (proc.status === 128 + os.constants.signals.SIGKILL && elapsedMs >= timeoutMs + KILL_AFTER_MS)) {
     return { ...proc, error: Object.assign(new Error('sample timed out'), { code: 'ETIMEDOUT' }) };
   }
   if (proc.status > 128) {
@@ -392,8 +396,8 @@ function parseMarkedResult(stdout, marker) {
 
 function classifyProcessOutcome(proc, parsed, stdout, stderr) {
   if (proc.error && proc.error.code === 'ETIMEDOUT') return 'timeout';
-  const combined = `${stdout}\n${stderr}`.toLowerCase();
-  if (/\bout[\s-]of[\s-]memory\b/.test(combined) || /\boom\b/.test(combined) || proc.signal === 'SIGKILL') return 'oom';
+  const text = diagnosticText(stdout, stderr);
+  if (isMemoryFailure(proc, text)) return 'oom';
   if (!parsed) return proc.status === 0 ? 'missing-result' : 'crash';
   if (parsed.verificationPassed === false) return 'verification-failed';
   if (proc.status !== 0) return 'crash';
@@ -433,7 +437,8 @@ function runEngineSample({ engine, target, fileName, repetition, position = null
     ? counterCommand(executable, args, options.counterSetup, counterFile, options.timeoutMs)
     : { command: executable, args };
   invocation = pinnedCommand(invocation.command, invocation.args, options.cpu);
-  const startedAt = new Date().toISOString();
+  const started = Date.now();
+  const startedAt = new Date(started).toISOString();
   const spawned = spawnSync(invocation.command, invocation.args, {
     encoding: 'utf8',
     // A Goccia engine's JIT and optimizer settings come from the engine
@@ -444,7 +449,7 @@ function runEngineSample({ engine, target, fileName, repetition, position = null
     timeout: counting ? options.timeoutMs + 5000 : options.timeoutMs,
     maxBuffer: 16 * 1024 * 1024,
   });
-  const proc = counting ? uncountedProcess(spawned) : spawned;
+  const proc = counting ? uncountedProcess(spawned, Date.now() - started, options.timeoutMs) : spawned;
   const stdout = proc.stdout || '';
   const stderr = proc.stderr || '';
   const parsed = parseMarkedResult(stdout, marker);

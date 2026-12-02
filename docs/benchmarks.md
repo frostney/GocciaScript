@@ -784,7 +784,7 @@ The normalized report records:
 - raw Goccia samples for every workload/repetition
 - median, IQR-filtered median, min/max, and coefficient of variation for
   reported `runs/s`
-- first-class build-failed, timeout, crash, OOM, and missing-result outcomes
+- build-failed, timeout, syntax-error, runtime-error, crash, OOM, missing-result outcomes
 - Goccia commit, FPC version, platform, architecture, compatibility flags, Web
   Tooling corpus SHA, direct-invocation harness metadata, and driver version
 

@@ -141,6 +141,87 @@ console.log('web-tooling-driver: outcome classification...');
     'crash',
     'native fatal errors remain crashes',
   );
+  // #1129: GocciaRunner's real output for a syntax error. It prints the
+  // failing source under the error, and that source can hold `oom` as a word.
+  const syntaxErrorWithExcerpt = [
+    'SyntaxError: Expected expression',
+    '  Suggestion: Expected a value, variable, or expression here',
+    '  --> bench.js:2:14',
+    '   1 | const oom = 1;',
+    '   2 | let x = a << ;',
+    '     |              ^',
+    '   3 | ',
+    '',
+  ].join('\n');
+  assertEqual(
+    classifyProcessOutcome({ status: 1, signal: null }, null, syntaxErrorWithExcerpt, ''),
+    'syntax-error',
+    'a source excerpt holding oom does not turn a syntax error into oom',
+  );
+  assertEqual(
+    classifyProcessOutcome({ status: 1, signal: null }, null, '   1 | throw "out of memory";\nError: boom\n', ''),
+    'crash',
+    'an out-of-memory phrase inside the source excerpt is not an engine report',
+  );
+  assertEqual(
+    classifyProcessOutcome({ status: 0, signal: null }, { runsPerSecond: 1 }, 'oom: retrying after out of memory\n', ''),
+    'ok',
+    'a run that exits 0 with a metric is ok even when it logs out of memory',
+  );
+  assertEqual(
+    classifyProcessOutcome({ status: 1, signal: null }, null, 'ReferenceError: oom is not defined\n', ''),
+    'runtime-error',
+    'a name quoted in an error message is not an oom report',
+  );
+  assertEqual(
+    classifyProcessOutcome({ status: 1, signal: null }, null, 'OOM killed\n', ''),
+    'crash',
+    'a bare OOM word is no evidence: the kernel OOM killer shows as SIGKILL',
+  );
+  assertEqual(
+    classifyProcessOutcome({ status: 1, signal: null }, null, [
+      'RangeError: Allocation failed: GC heap size exceeds the configured memory limit',
+      '  Suggestion: call Goccia.gc() to free unreachable objects, or increase the limit with --max-memory',
+      '  --> postcss.js:2:14',
+      '   1 | const a = [];',
+      '   2 | for (let i = 0; ; i++) a.push({ x: [1,2,3,4,5,6,7,8] });',
+      '     |              ^',
+      '   3 | ',
+      '',
+    ].join('\n'), ''),
+    'oom',
+    'the engine memory-limit RangeError is oom',
+  );
+  assertEqual(
+    classifyProcessOutcome({ status: 1, signal: null }, null, 'Fatal error: Live heap of 50050352 bytes exceeds the memory limit of 50000000 bytes\n', ''),
+    'oom',
+    'the engine run-ending live heap limit is oom',
+  );
+  assertEqual(
+    classifyProcessOutcome({ status: 1, signal: null }, null, 'Fatal error: An allocation of 4096 bytes does not fit under the memory limit of 50000000 bytes\n', ''),
+    'oom',
+    'the engine run-ending allocation refusal is oom',
+  );
+  assertEqual(
+    classifyProcessOutcome({ status: 1, signal: null }, null, [
+      'RangeError: Maximum call stack size exceeded',
+      '  Suggestion: the call stack reached the memory limit; bound the recursion, or increase the limit with --max-memory',
+      '  --> bench.js:1:30',
+      '',
+    ].join('\n'), ''),
+    'oom',
+    'a call stack that reached the memory limit is oom',
+  );
+  assertEqual(
+    classifyProcessOutcome({ status: 1, signal: null }, null, 'RangeError: Maximum call stack size exceeded\n  --> bench.js:1:18\n', ''),
+    'runtime-error',
+    'a call stack that reached its frame limit is a runtime error',
+  );
+  assertEqual(
+    classifyProcessOutcome({ status: null, signal: 'SIGKILL' }, null, syntaxErrorWithExcerpt, ''),
+    'oom',
+    'SIGKILL is oom whatever the output says',
+  );
 }
 
 console.log('web-tooling-driver: statistics...');
