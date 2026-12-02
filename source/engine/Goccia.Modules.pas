@@ -122,7 +122,8 @@ function ModuleEvaluationStartMark: Int64;
   since RecordMark that did not finish, and the older records whose linking it left unfinished or whose evaluation it
   started after EvalMark without finishing it, superseded, so the next request for one loads it again (the abort is not
   the module's own failure); a superseded record that evaluated releases its environment, generator, namespaces,
-  promise and, unless a function of the module may still read it, import.meta }
+  promise, its error unless a deferred namespace may still read it, and import.meta unless a function of the module
+  may }
 procedure SupersedeAbortedModules(RecordMark: Integer; EvalMark: Int64);
 { the file eligible for a code frame at Path, if a guest module loaded after Mark records came from it }
 function ModuleSourcePathSince(const Path: UnicodeString; Mark: Integer): UnicodeString;
@@ -2979,14 +2980,15 @@ begin
       if Pos('meta', Copy(Stub^.Src.Text, R.Start + 1, R.Stop - R.Start)) > 0 then Exit(True);
       Continue;
     end;
-    if CodeReadsImportMeta(C) or NestedMayReadImportMeta(C) or
-       ((C^.FieldInit <> nil) and (CodeReadsImportMeta(C^.FieldInit) or NestedMayReadImportMeta(C^.FieldInit))) then
-      Exit(True);
+    { a class's field initializer is the constructor's FieldInit and a child of the constructor's parent too (the
+      compiler makes its closure there), so it is visited once, among the children: following FieldInit as well
+      would visit each nesting level twice }
+    if CodeReadsImportMeta(C) or NestedMayReadImportMeta(C) then Exit(True);
   end;
 end;
 
 procedure SupersedeAbortedModules(RecordMark: Integer; EvalMark: Int64);
-var I: Integer; M, D: TModRec; Changed: Boolean; Fresh: TList<TModRec>; WasSuperseded: array of Boolean;
+var I: Integer; M, D: TModRec; Changed: Boolean; Fresh: TList<TModRec>; WasSuperseded, KeepError: array of Boolean;
 begin
   if Mods = nil then Exit;
   if RecordMark < 0 then RecordMark := 0;
@@ -3047,12 +3049,23 @@ begin
     { an evaluated record never runs again: one the abort ended returns its error (InnerModuleEvaluation), and a
       cycle member that finished before its root went defers to that root. So its environment, its generator, its
       namespaces and its promise go, and what nothing else references, such as the values it exported, is collected.
-      A namespace, a deferred namespace or a closure taken from it keeps the cells it reads; the error stays for a
-      deferred namespace read later, and import.meta while a function of the module may still read it. A record
-      that never started keeps all of it: a deferred namespace may still start it. }
+      A namespace, a deferred namespace or a closure taken from it keeps the cells it reads; the error stays while a
+      deferred namespace may still read it, and import.meta while a function of the module may. A record that never
+      started keeps all of it: a deferred namespace may still start it. }
+    { a deferred namespace may still be held and read: its record's evaluation, or its cycle root's, then rejects with
+      the error, so that error stays while a deferred namespace of the record or of a member deferring to it was made }
+    SetLength(KeepError, Mods.Count);
+    for M in Mods do
+      { a record's slots reach only as far as the last one set (SetRoot grows the array) }
+      if (M.Id * RS + rDNS < Integer(ObjOf(ModRoots)^.Elements^.Len)) and IsObject(GetRoot(M, rDNS)) then
+      begin
+        KeepError[M.Id] := True;
+        if M.CycleRoot <> nil then KeepError[M.CycleRoot.Id] := True;
+      end;
     for M in Fresh do
       if M.Status = msEvaluated then
       begin
+        if not KeepError[M.Id] then SetRoot(M, rError, VUndefined);
         SetRoot(M, rTable, VUndefined);
         SetRoot(M, rGen, VUndefined);
         SetRoot(M, rNS, VUndefined);

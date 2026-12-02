@@ -39,7 +39,8 @@ cancellation was observed during the run or only reported after it, the engine s
 
 A superseded record is no longer found by an import, so the next request loads and evaluates the module afresh. A
 superseded record that evaluated (one the abort ended, or a cycle member that finished before its root went) releases
-its environment, its generator, its namespace and deferred namespace, and its evaluation promise, and its
+its environment, its generator, its namespace and deferred namespace, its evaluation promise, its evaluation error
+unless a deferred namespace of it (or of a cycle member deferring to it) was made and may still read it, and its
 `import.meta` object unless a function of the module may still read it (compiled code that reads it, or a function not
 compiled yet whose source mentions `meta`).
 

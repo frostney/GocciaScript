@@ -416,6 +416,9 @@ var
   ErrorText, Json: UnicodeString;
   Aborted: TGocciaAbort;
   Profile: TLangProfile;
+  Nested: string;
+  I: Integer;
+  Started, Elapsed: QWord;
 
   procedure Expect(const ALabel, AExpected: UnicodeString);
   begin
@@ -567,6 +570,30 @@ begin
   WriteModule(ADir + 'retained-meta.mjs', 'import.meta.keep = Array.from({ length: 20000 }, (_, i) => ({ i, s: "x" + i })); ' +
     'while (true) {}');
   CheckRepeatedAborts('what an aborted module put on import.meta', ADir, 'import "./retained-meta.mjs";');
+
+  { a thrown value the aborted run caught: the module that threw loads again, and its error is not kept }
+  WriteModule(ADir + 'retained-throw.mjs', 'throw Array.from({ length: 20000 }, (_, i) => ({ i, s: "x" + i }));');
+  CheckRepeatedAborts('what a module threw before the abort', ADir,
+    'try { await import("./retained-throw.mjs"); } catch {} while (true) {}');
+
+  { recovery after an abort takes time in proportion to the module's code, however deeply its classes nest their
+    field initializers (each initializer is both a function of its class's parent and the constructor's) }
+  Nested := 'class C0 { f = 0 }';
+  for I := 1 to 32 do Nested := 'class C' + IntToStr(I) + ' { f = ' + Nested + ' }';
+  WriteModule(ADir + 'nested-fields.mjs', 'globalThis.nested = ' + Nested + '; while (true) {}');
+  Engine := NewWhileEngine;
+  try
+    Engine.MaxInstructions := 100000;
+    Started := GetTickCount64;
+    RunResult := Engine.Run(ADir + 'nested-fields-entry.mjs', 'import "./nested-fields.mjs";');
+    Elapsed := GetTickCount64 - Started;
+    WriteLn('nested field initializers: run and recovery took ', Elapsed, ' ms');
+    Check(RunResult.Aborted = gaInstructionLimit, 'the nested classes'' module should meet the instruction limit: ' +
+      RunResult.ErrorMessage);
+    Check(Elapsed < 5000, 'recovering nested field initializers took ' + IntToStr(Elapsed) + ' ms');
+  finally
+    Engine.Free;
+  end;
 
   { a function the aborted module let out still reads the same import.meta object afterwards }
   WriteModule(ADir + 'meta-escape.mjs', 'import.meta.tag = "kept"; globalThis.readMeta = () => import.meta.tag; ' +
