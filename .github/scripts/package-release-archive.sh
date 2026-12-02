@@ -20,7 +20,7 @@
 
 set -euo pipefail
 
-targets=(aarch64-darwin x86_64-darwin x86_64-linux aarch64-linux x86_64-win64 i386-win32)
+targets=(aarch64-darwin x86_64-darwin x86_64-linux aarch64-linux x86_64-win64 i386-win32 wasm32-wasip1)
 
 usage() {
   echo "Usage: $0 --targets" >&2
@@ -49,6 +49,7 @@ case "$target" in
   aarch64-linux)  platform="linux-arm64"; format="tar.gz" ;;
   x86_64-win64)   platform="windows-x64"; format="zip" ;;
   i386-win32)     platform="windows-x86"; format="zip" ;;
+  wasm32-wasip1)  platform="wasm32-wasip1"; format="tar.gz" ;;
   *)
     echo "::error::Unknown release target: $target"
     exit 1
@@ -68,9 +69,22 @@ if [ -e "$pkg_dir" ]; then
   exit 1
 fi
 
-# Stages only the binaries derived from source/app/*.dpr and restores their
-# executable bit, which upload-artifact/download-artifact do not keep.
-bash "$script_dir/stage-build-artifacts.sh" "$artifact_dir" "$pkg_dir"
+if [ "$target" = "wasm32-wasip1" ]; then
+  # The WebAssembly build has the modules check-release-archive.sh lists
+  # (wasm_modules), named .wasm: they run in a WASI host, not as executables.
+  mkdir -p "$pkg_dir"
+  for module in GocciaRunner GocciaTestRunner; do
+    if [ ! -f "$artifact_dir/$module" ]; then
+      echo "::error::Missing WebAssembly module $module in $artifact_dir"
+      exit 1
+    fi
+    cp "$artifact_dir/$module" "$pkg_dir/$module.wasm"
+  done
+else
+  # Stages only the binaries derived from source/app/*.dpr and restores their
+  # executable bit, which upload-artifact/download-artifact do not keep.
+  bash "$script_dir/stage-build-artifacts.sh" "$artifact_dir" "$pkg_dir"
+fi
 
 cp -r tests/ "$pkg_dir/tests/"
 cp -r benchmarks/ "$pkg_dir/benchmarks/"

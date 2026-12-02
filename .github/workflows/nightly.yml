@@ -239,7 +239,8 @@ jobs:
             gocciascript-nightly-linux-x64.tar.gz \
             gocciascript-nightly-linux-arm64.tar.gz \
             gocciascript-nightly-windows-x64.zip \
-            gocciascript-nightly-windows-x86.zip; do
+            gocciascript-nightly-windows-x86.zip \
+            gocciascript-nightly-wasm32-wasip1.tar.gz; do
             if [ ! -s "$archive" ]; then
               missing+=("$archive")
             fi
