@@ -967,10 +967,6 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      - name: Apply the test262 corrections the pin lacks
-        shell: bash
-        run: bash scripts/apply-test262-patches.sh test262-suite
-
       - name: Run test262 conformance suite
         continue-on-error: true
         env:

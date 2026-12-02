@@ -18,3 +18,6 @@ source/generated/*.res binary
 
 # a fixture whose CRLF and CR line breaks the test reads: kept as written on every checkout
 tests/language/modules/helpers/crlf-note.txt -text
+
+# the test262 corrections: git applies them byte for byte, so a checkout must not convert their line breaks
+scripts/test262-patches/*.patch -text
