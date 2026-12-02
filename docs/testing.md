@@ -727,7 +727,7 @@ supersede → build → test         → artifacts (main), release (tags)
                    → benchmark    →
                    → cli          →
                    → test262 → test262-merge
-supersede → wasm (its own build)
+supersede → wasm (its own build) → release (tags)
 docs, test-structure (no build)
 ```
 
@@ -739,7 +739,7 @@ docs, test-structure (no build)
 - **YAML** — `.github/scripts/run-yaml-compliance.sh`, which checks out the pinned `yaml-test-suite`, runs `GocciaYAMLComplianceRunner` and relies on its exit status, then uploads the report.
 - **JSON5** — verifies that the committed generated parser suite names the pinned JSON5 revision, and runs it together with the local stringify suite in `GocciaTestRunner`. CI relies on TestRunner's exit status and performs only lightweight validation of its JSON report before upload.
 
-**`wasm`** (needs supersede, builds its own modules, ubuntu-latest x64 only) — Builds `GocciaRunner` and `GocciaTestRunner` as `wasm32-wasip1` modules and runs every JavaScript test file on them under Node's `node:wasi`, against `tests/wasm-known-failures.txt` ([WebAssembly](webassembly.md#testing)). `pr.yml` runs the same job.
+**`wasm`** (needs supersede, builds its own modules, ubuntu-latest x64 only) — Builds `GocciaRunner` and `GocciaTestRunner` as `wasm32-wasip1` modules and runs every JavaScript test file on them under Node's `node:wasi`, against `tests/wasm-known-failures.txt` ([WebAssembly](webassembly.md#testing)). `pr.yml` runs the same build and test steps; only `ci.yml`'s job uploads the modules, which the tagged release and the nightly publish.
 
 **`test262`** (needs build, ubuntu-latest x64 only, **non-blocking**) — Runs the official conformance suite in four shards, from the shared pin in `scripts/test262-suite-sha.txt`; `test262-merge` merges the shards, uploads the JSON report, and saves a `main` baseline cache for PR deltas. The run step is `continue-on-error: true` so known steady-state conformance failures do not block unrelated work; the downstream PR comment still gates regressions against the cached main baseline. **See [test262.md](test262.md) for the harness contract** and [Build System](build-system.md#ciyml--push-to-main--tags) for the workflow wiring.
 

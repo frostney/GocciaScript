@@ -1106,12 +1106,15 @@ jobs:
           path: artifacts/build-pr/
 
       # The PR build has Linux x64 binaries only. Packaging them a second time
-      # as the x86_64-darwin target exercises the macOS .zip path; the archive
-      # check reads modes and paths, not the binary format.
-      - name: Package and check the Linux and macOS archive formats
+      # as the x86_64-darwin target exercises the macOS .zip path, and as
+      # wasm32-wasip1 the WebAssembly archive's path (its GocciaRunner and
+      # GocciaTestRunner become the .wasm entries); the archive check reads
+      # modes and paths, not the binary format.
+      - name: Package and check the Linux, macOS and WebAssembly archive formats
         run: |
           bash ./.github/scripts/package-release-archive.sh x86_64-linux artifacts/build-pr pr
           bash ./.github/scripts/package-release-archive.sh x86_64-darwin artifacts/build-pr pr
+          bash ./.github/scripts/package-release-archive.sh wasm32-wasip1 artifacts/build-pr pr
 
       - name: Run the runner from each extracted archive
         run: |

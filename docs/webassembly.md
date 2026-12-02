@@ -59,6 +59,13 @@ branches on `WASI`.
 
 The clocks read WASI's `clock_time_get` to the nanosecond (`TimingUtils`).
 
+## Publishing
+
+The `wasm` job of `ci.yml` uploads the two `--prod` modules as the `gocciascript-wasm32-wasip1` artifact, and the
+tagged release and the nightly publish them as `gocciascript-<label>-wasm32-wasip1.tar.gz`, with `GocciaRunner.wasm`
+and `GocciaTestRunner.wasm` beside the `tests/`, `benchmarks/` and `examples/` every archive carries
+(`.github/scripts/package-release-archive.sh`).
+
 ## Testing
 
 `scripts/run-wasi.js` runs a module under Node's `node:wasi`, preopening each `--dir` (the current directory by

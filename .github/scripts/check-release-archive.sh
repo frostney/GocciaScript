@@ -4,7 +4,10 @@
 # derived from the source/app/*.dpr entrypoints must sit at the archive's top
 # level, <archive-base-name>/<name>, and every one without an .exe suffix must
 # carry the executable bit for user, group and other. Windows binaries (.exe)
-# are only checked for presence, since Windows ignores Unix file modes.
+# are only checked for presence, since Windows ignores Unix file modes. The
+# WebAssembly archive (gocciascript-<label>-wasm32-wasip1.tar.gz) holds the
+# modules package-release-archive.sh --wasm-modules lists instead, as
+# <name>.wasm, checked for presence.
 #
 # Run from the repository root, like stage-build-artifacts.sh, so the
 # entrypoint list matches the binaries that script stages.
@@ -27,6 +30,14 @@ if [ "${#entrypoints[@]}" -eq 0 ]; then
   echo "::error::No .dpr entrypoints found in source/app/"
   exit 1
 fi
+
+# the applications the wasm32-wasip1 build ships, as package-release-archive.sh lists them
+wasm_modules_list="$(bash "$(dirname "${BASH_SOURCE[0]}")/package-release-archive.sh" --wasm-modules)"
+# a read loop rather than mapfile, which macOS's bash 3.2 lacks
+wasm_modules=()
+while IFS= read -r module; do
+  wasm_modules+=("$module")
+done <<< "$wasm_modules_list"
 
 status=0
 
@@ -63,6 +74,21 @@ for archive in "$@"; do
   fi
 
   echo "Checking $archive"
+  case "$root" in
+    *-wasm32-wasip1)
+      for module in "${wasm_modules[@]}"; do
+        entry="$root/$module.wasm"
+        mode="$(awk -v path="$entry" '$2 == path { print $1; exit }' <<< "$listing")"
+        if [ -z "$mode" ]; then
+          echo "::error::$archive does not contain $entry"
+          status=1
+        else
+          echo "  $mode $entry (WebAssembly module, mode not checked)"
+        fi
+      done
+      continue
+      ;;
+  esac
   for src in "${entrypoints[@]}"; do
     name="$(basename "${src%.dpr}")"
     mode=""

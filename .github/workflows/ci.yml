@@ -536,7 +536,8 @@ jobs:
 
   # The wasm32-wasip1 build (docs/webassembly.md): every test file through the
   # module under Node's node:wasi, against tests/wasm-known-failures.txt.
-  # pr.yml runs the same steps on pull requests.
+  # pr.yml runs the same build and test steps on pull requests; only this job
+  # uploads the modules for the release and the nightly.
   wasm:
     needs: supersede
     runs-on: ubuntu-latest
@@ -573,6 +574,37 @@ jobs:
 
       - name: Run the test suite on the module
         run: node scripts/run-wasm-test-suite.js build/GocciaTestRunner
+
+      # The modules the release and the nightly publish as
+      # gocciascript-<label>-wasm32-wasip1.tar.gz (package-release-archive.sh),
+      # with the build job's one retry of a failed upload
+      - name: Upload the modules
+        id: upload-wasm
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: gocciascript-wasm32-wasip1
+          retention-days: 1
+          path: |
+            build/GocciaRunner
+            build/GocciaTestRunner
+          if-no-files-found: error
+
+      - name: Wait before retrying the module upload
+        if: steps.upload-wasm.outcome == 'failure'
+        run: sleep 10
+
+      - name: Retry the module upload
+        if: steps.upload-wasm.outcome == 'failure'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: gocciascript-wasm32-wasip1
+          retention-days: 1
+          overwrite: true
+          path: |
+            build/GocciaRunner
+            build/GocciaTestRunner
+          if-no-files-found: error
 
   test:
     needs: build
@@ -1792,7 +1824,7 @@ jobs:
           path: release-artifacts/*
 
   release:
-    needs: [test, awfy, jetstream, web-tooling, benchmark, cli]
+    needs: [test, awfy, jetstream, web-tooling, benchmark, cli, wasm]
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     permissions:
@@ -1814,8 +1846,8 @@ jobs:
       - name: Package releases
         run: |
           # package-release-archive.sh owns the target list and the asset
-          # names (.tar.gz for Linux, .zip for macOS and Windows), shared with
-          # nightly.yml. It restores the executable bit on the binaries
+          # names (.tar.gz for Linux and wasm32-wasip1, .zip for macOS and
+          # Windows), shared with nightly.yml. It restores the executable bit on the binaries
           # (artifacts do not keep file modes) and fails if an archive lacks
           # a binary or records one as not executable.
           targets_list="$(bash ./.github/scripts/package-release-archive.sh --targets)"
