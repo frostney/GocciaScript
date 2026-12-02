@@ -57,9 +57,10 @@ when shipping without a stable engine is intended.
 ### Running in the browser
 
 For a version with `wasm`, the playground shows **Run in browser**, off by
-default until the modules have Intl data and the page answers `fetch` through
-the embedder transport
-([ADR 0236](../docs/adr/0236-playground-runs-webassembly-modules-in-the-browser.md)).
+default until the modules have Intl data
+([ADR 0236](../docs/adr/0236-playground-runs-webassembly-modules-in-the-browser.md);
+the page answers `fetch` since
+[ADR 0237](../docs/adr/0237-webassembly-fetch-goes-through-a-host-device-file.md)).
 When the visitor turns it on, the run never reaches the API:
 
 - `src/workers/wasm-runner.worker.ts` fetches and compiles the module, caching
@@ -71,6 +72,15 @@ When the visitor turns it on, the run never reaches the API:
   server's caps (`MAX_OUTPUT_BYTES`), and one in-memory directory. Without
   cross-origin isolation, which the site does not set up, a sleep in
   `poll_oneoff` spins the worker's thread.
+- A run that allows the network (the server's `--allow-net=`
+  `ALLOWED_HOSTS`) is also offered the fetch device, `/.goccia/fetch`
+  ([WebAssembly — Fetch through the host](../docs/webassembly.md#fetch-through-the-host),
+  [ADR 0237](../docs/adr/0237-webassembly-fetch-goes-through-a-host-device-file.md)).
+  `src/lib/fetch-device.ts` performs each request the module writes there
+  with a synchronous `XMLHttpRequest` in the worker, within the request's
+  timeout and the response ceiling, for the allowed hosts only. The engine
+  checks `--allow-net` before the device sees a request and the final URL
+  after it.
 - `src/lib/runner-protocol.ts` builds the arguments and the response body for
   both the API routes and the worker, so a browser run reads like a server
   run. The banner names the `.wasm` module and says it ran in the browser.
@@ -89,16 +99,25 @@ When the visitor turns it on, the run never reaches the API:
   `api_test_*` events (`src/lib/run-telemetry.ts`). A run stopped because the
   page went away sends none.
 
-What still differs from a server run: no network, so `fetch` fails without
-connecting; no Intl locale data; and a run that overflows the host's stack
-reports the trap as its error ([WebAssembly](../docs/webassembly.md)).
+What still differs from a server run: no Intl locale data; a run that
+overflows the host's stack reports the trap as its error
+([WebAssembly](../docs/webassembly.md)); and `fetch` is the browser's. The
+browser follows redirects itself, so `redirect: "error"` and `"manual"` fail
+only once one was followed and a hop off the allowlist is refused only after
+it was requested; it checks no resolved address; CORS applies, so a server
+that does not allow the page's origin fails as a network error and only the
+response headers it exposes are seen (`icanhazdadjoke.com` sends
+`Access-Control-Allow-Origin: *`); it drops request headers it forbids; and
+it checks the body against the ceiling once all of it has arrived.
 
 `src/__tests__/wasi-shim.test.ts` calls the host's imports directly against a
-`WebAssembly.Memory`, and `src/__tests__/guest-run.test.ts` runs hand-built
-modules, in every `bun test`. `src/__tests__/wasm-runner.test.ts` runs the
+`WebAssembly.Memory`, the fetch device included, `src/__tests__/fetch-device.test.ts`
+runs the device against a stand-in `XMLHttpRequest`, and
+`src/__tests__/guest-run.test.ts` runs hand-built modules, in every `bun test`. `src/__tests__/wasm-runner.test.ts` runs the
 real modules end to end when `GOCCIA_WASM_MODULES` names a directory holding
 `GocciaRunner.wasm` and `GocciaTestRunner.wasm`, which the `wasm` job of
-`pr.yml` does with the modules it builds; elsewhere it is skipped.
+`pr.yml` does with the modules it builds; elsewhere it is skipped. It runs
+scripts' `fetch` through the device too, with the stand-in answering.
 
 ### Releases reach the site
 
