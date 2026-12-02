@@ -20,6 +20,8 @@ function ParseAndCompile(const Source, FileName: UnicodeString; AsExpression: Bo
 procedure InitEval;
 { every function compiled with its code now (On), as for a bytecode file, or lazily again as GOCCIA_LAZY says }
 procedure SetEagerCompile(On: Boolean); noinline;
+{ whether SetEagerCompile(True) is in force, for a caller that sets it for a while and puts it back }
+function EagerCompileOn: Boolean;
 { sets a TGocciaParser's options from the active language profile (Goccia.Core) }
 procedure ApplyProfileOptions(P: TObject; Module: Boolean);
 { the CLIs' front-end options (Goccia.SourcePipeline) for the active profile and the goal }
@@ -144,6 +146,11 @@ end;
 procedure SetEagerCompile(On: Boolean);
 begin
   if On then LazyMode := 1 else LazyMode := 0;
+end;
+
+function EagerCompileOn: Boolean;
+begin
+  Result := LazyMode = 1;
 end;
 
 function LazyOn: Boolean;

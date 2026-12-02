@@ -65,7 +65,7 @@ end.
 | Language | `Profile` (`TLangProfile`, from `RecommendedProfile`), `SourceKind`, `JSModuleSources` |
 | Host surface | `Bare`, `ExposeTimers`, `ConfigJson`, `TestMode`, `BenchMode`, `HeapSnapshots`, `Deterministic`, `RandomRoot`, `HostEnvironment`, [`SetHostWork`](#asynchronous-host-work) |
 | Results and output | `ResultForm`, `OnConsole`, `OnWarning`, `OnModuleWarning`, `FailOnUnhandledRejection`, `Memory` |
-| Modules | `Resolver`, `ModuleContentCheck`, `ProviderGraph`, [`DefineNativeModule`](#native-modules), [`DefineModuleProvider`](#provided-modules), `DefineInlineVirtualModule`, `DefineManifestVirtualModules`, `DefineConfigVirtualModules`, `DefineModuleManifestVirtualModules`, `ModuleLoaded` |
+| Modules | `Resolver`, `ModuleContentCheck`, [`ModuleCacheLookup`, `ModuleCacheStore`](#module-compile-cache), `ProviderGraph`, [`DefineNativeModule`](#native-modules), [`DefineModuleProvider`](#provided-modules), `DefineInlineVirtualModule`, `DefineManifestVirtualModules`, `DefineConfigVirtualModules`, `DefineModuleManifestVirtualModules`, `ModuleLoaded` |
 | Globals | `InjectInlineGlobal`, `InjectDataGlobals`, `InjectModuleGlobals` |
 | Capabilities | `Capabilities`, `ProjectRoot`, `AuditSink`, `Audit`, `FetchMaxResponseBytes` |
 | Limits | `TimeoutMs`, `MaxInstructions`, `MeasureInstructions`, `InstructionBudget`, `MaxMemory`, `MaxFrames` |
@@ -531,6 +531,18 @@ A definition is `address=source` or `address=` followed by a JSON descriptor; re
 ### Bytecode Files
 
 `CompileArtifact(FileName, Source, Bytes, R)` compiles a source as `Run` would and writes it as a bytecode file (`Goccia.Artifact`) without running it; `RunArtifact(FileName, Bytes)` runs such a file as the entry after checking its recorded profile against the engine's settings. `GocciaBundler` and `GocciaRunner` use them; see [Precompiled bytecode modules](bytecode-loading.md).
+
+### Module Compile Cache
+
+An embedder that runs the same modules on many fresh engines can keep their compiled code and skip compiling them again. Set `ModuleCacheLookup` and `ModuleCacheStore` (types `TModuleCacheLookup` and `TModuleCacheStore` in `Goccia.Modules`) on the engine before a run:
+
+- **When the engine asks.** It asks for the entry and for every module file the run imports, after it has read the file through the usual reader (so `ModuleContentCheck` sees the bytes and the module keeps its modification time and reloads when the file changes, ADR 0139). It never asks for virtual, native or provided modules, typed imports, `.gbc` files, Scripts, or while coverage is on.
+- **Lookup.** `Lookup(Path, Source, Completion, Bytes)` gets the module's diagnostic path, the text the engine read, and whether the module compiles as the entry whose completion value the run reports (`ResultForm` other than `grfNone`). Answer `True` with the bytes `Store` was given for the same three values, or `False`. The key is the embedder's: one that covers the text completely, the text itself or a cryptographic hash of it, is what makes a hit match the source.
+- **A hit.** The bytes are read and verified as an imported `.gbc` file is, then checked against the run's profile (and `ArtifactCheck`) and against the module's path. If any check fails the module compiles from source, and the import never fails because of the cache. These checks keep a run memory-safe; they are no checksum, so keep the stored bytes intact.
+- **Store.** `Store(Path, Source, Completion, Bytes)` gets a bytecode file of a module that compiled from source. Such a module compiles every function at once, as for a bytecode file, and runs the code the stored bytes load as. So a run that fills the cache behaves as a later hit does, and pays for the eager compile and one load. A template the format cannot hold stores nothing.
+- **Isolation.** The engine keeps nothing across engines: each hit is loaded into the engine that asked. Which runs may share an entry, how much to keep and for how long are the embedder's to decide. Neither callback may raise or run script code.
+
+`scripts/engine/module-compile-cache-test.pas` exercises the contract.
 
 ## Capabilities and Audit
 

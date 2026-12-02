@@ -116,6 +116,8 @@ type
     FOnConsole: TGocciaConsoleEvent;
     FResolver: TModuleResolver;
     FModuleContentCheck: TModuleContentCheck;
+    FModuleCacheLookup: TModuleCacheLookup;
+    FModuleCacheStore: TModuleCacheStore;
     FProviderGraph: TProviderGraphCheck;
     FOnWarning: TGocciaWarningEvent;
     FOnModuleWarning: TGocciaModuleWarningEvent;
@@ -294,6 +296,11 @@ type
     { each module file's bytes before they load (the resolver's provider packages checked against their pins);
       nil for none }
     property ModuleContentCheck: TModuleContentCheck read FModuleContentCheck write FModuleContentCheck;
+    { a cache of compiled modules (docs/embedding.md, Module compile cache): the entry and each module file it loads
+      are looked up by path, source text and completion setting before they compile, and stored after a compile from
+      source; nil for either: no lookups, or no stores }
+    property ModuleCacheLookup: TModuleCacheLookup read FModuleCacheLookup write FModuleCacheLookup;
+    property ModuleCacheStore: TModuleCacheStore read FModuleCacheStore write FModuleCacheStore;
     { whether a file is a provider package's, reached as that package (the read policy admits it); nil for none }
     property ProviderGraph: TProviderGraphCheck read FProviderGraph write FProviderGraph;
     property OnWarning: TGocciaWarningEvent read FOnWarning write FOnWarning;
@@ -1551,6 +1558,7 @@ begin
   if Assigned(FAuditSink) then AuditHook := AuditFromScript else AuditHook := nil;
   SetHostResolver(FResolver);
   SetModuleContentCheck(FModuleContentCheck);
+  SetModuleCache(FModuleCacheLookup, FModuleCacheStore);
   SetProviderGraphCheck(FProviderGraph);
   SetArtifactCheck(CheckArtifact);
   TakeResolveCandidate;
@@ -1618,6 +1626,7 @@ begin
     Pending := VUndefined;
     SetHostResolver(nil);
     SetModuleContentCheck(nil);
+    SetModuleCache(nil, nil);
     SetArtifactCheck(nil);
     SetProviderGraphCheck(nil);
     Exit;
@@ -1643,6 +1652,7 @@ begin
       ReportSharedCount(Result);
       SetHostResolver(nil);
       SetModuleContentCheck(nil);
+      SetModuleCache(nil, nil);
       SetArtifactCheck(nil);
       SetProviderGraphCheck(nil);
       Exit;
@@ -1827,6 +1837,7 @@ begin
     SetProvidedSource('', '');
     SetHostResolver(nil);
     SetModuleContentCheck(nil);
+    SetModuleCache(nil, nil);
     SetArtifactCheck(nil);
     SetProviderGraphCheck(nil);
     PopRoots(1);
@@ -1845,6 +1856,7 @@ begin
   { the tests import as the file did: its resolver (import map, node_modules, providers) and their checks }
   SetHostResolver(FResolver);
   SetModuleContentCheck(FModuleContentCheck);
+  SetModuleCache(FModuleCacheLookup, FModuleCacheStore);
   SetArtifactCheck(CheckArtifact);
   SetProviderGraphCheck(FProviderGraph);
   Result := False;
@@ -1869,6 +1881,7 @@ begin
       DiscardFailedRunWork(FWeakCleanupMark, FModuleEvaluationMark, VUndefined, Err, False);
     SetHostResolver(nil);
     SetModuleContentCheck(nil);
+    SetModuleCache(nil, nil);
     SetArtifactCheck(nil);
     SetProviderGraphCheck(nil);
     LimitsDisarm;
@@ -1908,6 +1921,7 @@ begin
   { the benchmarks import as the file did: its resolver and their checks }
   SetHostResolver(FResolver);
   SetModuleContentCheck(FModuleContentCheck);
+  SetModuleCache(FModuleCacheLookup, FModuleCacheStore);
   SetArtifactCheck(CheckArtifact);
   SetProviderGraphCheck(FProviderGraph);
   if FProfileOpcodes or FProfileFunctions then ProfileStart(FProfileOpcodes, FProfileFunctions);
@@ -1932,6 +1946,7 @@ begin
     ProfileStop;
     SetHostResolver(nil);
     SetModuleContentCheck(nil);
+    SetModuleCache(nil, nil);
     SetArtifactCheck(nil);
     SetProviderGraphCheck(nil);
     LimitsDisarm;
@@ -1979,6 +1994,7 @@ begin
   SetReadPolicy(FHasCapabilities and not SandboxActive, FCapabilities, FProjectRoot, AuditRead);
   SetHostResolver(FResolver);
   SetModuleContentCheck(FModuleContentCheck);
+  SetModuleCache(FModuleCacheLookup, FModuleCacheStore);
   SetArtifactCheck(CheckArtifact);
   SetProviderGraphCheck(FProviderGraph);
   Base := TempTop;
@@ -2014,6 +2030,7 @@ begin
     Pending := VUndefined;
     SetHostResolver(nil);
     SetModuleContentCheck(nil);
+    SetModuleCache(nil, nil);
     SetArtifactCheck(nil);
     SetProviderGraphCheck(nil);
   end;

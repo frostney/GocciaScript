@@ -85,6 +85,8 @@ function ReserveTemplateSites(N: Integer): Integer; noinline;
   (opGetGLex, opSetGLex), whose numbering another engine does not share; such a binding is found by name at run
   time (opGetGlobal, opSetGlobal) }
 procedure SetArtifactCompile(On: Boolean); noinline;
+{ whether SetArtifactCompile(True) is in force, for a caller that sets it for a while and puts it back }
+function ArtifactCompileOn: Boolean;
 
 { a ModuleRequest Record as a string: the specifier, then #1 and its type attribute when it has one }
 function ModuleRequestKey(const Spec, AType: UnicodeString): UnicodeString;
@@ -357,6 +359,11 @@ threadvar
 procedure SetArtifactCompile(On: Boolean);
 begin
   ArtifactCompile := On;
+end;
+
+function ArtifactCompileOn: Boolean;
+begin
+  Result := ArtifactCompile;
 end;
 
 { GLexFind for the code being compiled: none for a bytecode file's (SetArtifactCompile) }
