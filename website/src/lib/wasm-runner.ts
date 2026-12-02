@@ -8,10 +8,8 @@
  */
 
 import {
-  buildResponseBody,
   buildRunnerArgs,
   MAX_OUTPUT_BYTES,
-  parseRunnerReport,
   TEST_FILE_NAME,
   TEST_RESULT_FILE_NAME,
 } from "@/lib/runner-protocol";
@@ -19,7 +17,7 @@ import { runWasi } from "@/lib/wasi-shim";
 import {
   GUEST_DIRECTORY,
   GUEST_FILES,
-  guestInvocationPaths,
+  guestRunBody,
   type WasmRunRequest,
 } from "@/lib/wasm-worker-protocol";
 
@@ -64,37 +62,21 @@ export async function runWasmRequest(
     onOutput: hooks.onOutput,
   });
 
-  const stdoutText = decoder.decode(result.stdout);
-  const stderrText = decoder.decode(result.stderr);
-  let parsed: unknown | null;
-  if (resultFile) {
-    // The API reads the report file; a run that never wrote it has none.
-    const report = result.files[TEST_RESULT_FILE_NAME];
-    parsed = report ? parseRunnerReport(decoder.decode(report)) : null;
-  } else {
-    parsed = parseRunnerReport(stdoutText);
-  }
-
-  const body = buildResponseBody(
-    request.kind,
-    guestInvocationPaths(request.kind),
-    parsed,
-    stdoutText,
-    stderrText,
-    result.exitCode,
-    result.killed ? "SIGKILL" : null,
-    result.stdoutTruncated,
-  );
-
-  // A native binary has no equivalent: the module overflowed the host's
-  // stack (or trapped otherwise), which ends the instance. Report it as the
-  // run's error; the next run gets a fresh instance.
-  if (result.trap && !body.error) {
-    body.error = {
-      type: result.trap.name,
-      name: result.trap.name,
-      message: `${result.trap.message} (the WebAssembly module trapped; the next run starts a fresh instance)`,
-    };
-  }
-  return body;
+  const stdout = decoder.decode(result.stdout);
+  // The API reads the report file when the runner writes one; a run that
+  // never wrote it has none.
+  const reportFile = result.files[TEST_RESULT_FILE_NAME];
+  return guestRunBody(request, {
+    report: resultFile
+      ? reportFile
+        ? decoder.decode(reportFile)
+        : null
+      : stdout,
+    stdout,
+    stderr: decoder.decode(result.stderr),
+    exitCode: result.exitCode,
+    signal: result.killed ? "SIGKILL" : null,
+    truncated: result.stdoutTruncated,
+    trap: result.trap,
+  });
 }

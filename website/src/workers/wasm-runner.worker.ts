@@ -11,10 +11,12 @@
  * long-lived caching, so a new worker gets the module from the HTTP cache.
  */
 
+import { createModuleCache } from "@/lib/wasm-module-cache";
 import { runWasmRequest } from "@/lib/wasm-runner";
-import type {
-  WasmWorkerRequest,
-  WasmWorkerResponse,
+import {
+  ModuleLoadError,
+  type WasmWorkerRequest,
+  type WasmWorkerResponse,
 } from "@/lib/wasm-worker-protocol";
 
 const scope = globalThis as unknown as {
@@ -22,12 +24,13 @@ const scope = globalThis as unknown as {
   postMessage: (message: WasmWorkerResponse) => void;
 };
 
-const modules = new Map<string, Promise<WebAssembly.Module>>();
-
 async function compile(url: string): Promise<WebAssembly.Module> {
   const response = await fetch(url);
   if (!response.ok) {
-    throw new Error(`loading ${url} failed: HTTP ${response.status}`);
+    throw new ModuleLoadError(
+      `loading ${url} failed: HTTP ${response.status}`,
+      response.status,
+    );
   }
   // Streaming compilation needs the application/wasm type; fall back to
   // compiling the bytes when a server sends another.
@@ -40,16 +43,7 @@ async function compile(url: string): Promise<WebAssembly.Module> {
   return await WebAssembly.compile(await response.arrayBuffer());
 }
 
-function loadModule(url: string): Promise<WebAssembly.Module> {
-  let pending = modules.get(url);
-  if (!pending) {
-    pending = compile(url);
-    modules.set(url, pending);
-    // A failed load is retried on the next run instead of cached.
-    pending.catch(() => modules.delete(url));
-  }
-  return pending;
-}
+const loadModule = createModuleCache(compile);
 
 scope.onmessage = async (event) => {
   const message = event.data;
@@ -70,6 +64,9 @@ scope.onmessage = async (event) => {
       type: "failed",
       id,
       message: error instanceof Error ? error.message : String(error),
+      ...(error instanceof ModuleLoadError && error.status !== undefined
+        ? { status: error.status }
+        : {}),
     });
   }
 };

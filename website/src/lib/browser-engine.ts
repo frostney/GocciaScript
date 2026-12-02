@@ -13,8 +13,10 @@
  */
 
 import { WALL_CLOCK_LIMIT_MS } from "@/lib/engine-args";
+import type { BrowserEngineEntry } from "@/lib/vendor-manifest";
 import {
   killedRunBody,
+  ModuleLoadError,
   type WasmRunRequest,
   type WasmWorkerRequest,
   type WasmWorkerResponse,
@@ -37,9 +39,37 @@ export type BrowserEngineLimits = {
 };
 
 /** How a browser run ended, for telemetry: the module ran to its exit
- *  (`ok`, whatever the script did), trapped, was stopped by the page or
- *  its output cap (`killed`), or never got to run (`loadFailed`). */
-export type BrowserRunOutcome = "ok" | "trap" | "killed" | "loadFailed";
+ *  (`ok`, whatever the script did), trapped, was stopped by the page's kill
+ *  timer or its output cap (`killed`), never got to run because its module
+ *  did not load (`loadFailed`), or the worker failed after the module had
+ *  started (`failed`). A run the page stopped by disposing the engine has
+ *  no outcome. */
+export type BrowserRunOutcome =
+  | "ok"
+  | "trap"
+  | "killed"
+  | "loadFailed"
+  | "failed";
+
+/** The engine was disposed while a run was in progress. */
+export class BrowserEngineStopped extends Error {
+  constructor() {
+    super("the browser engine was stopped");
+    this.name = "BrowserEngineStopped";
+  }
+}
+
+/** A run rejected before or after its module started; `started` says which,
+ *  so a caller can tell a load failure from a worker failure mid-run. */
+export class BrowserRunError extends Error {
+  constructor(
+    readonly cause: Error,
+    readonly started: boolean,
+  ) {
+    super(cause.message);
+    this.name = "BrowserRunError";
+  }
+}
 
 export function browserRunOutcome(
   body: Record<string, unknown>,
@@ -48,6 +78,18 @@ export function browserRunOutcome(
   // Only a trap ends a run with neither an exit code nor a signal.
   if (body.exitCode === null) return "trap";
   return "ok";
+}
+
+/** The outcome of a run that rejected: `failed` once its module had
+ *  started, `loadFailed` before, and none for a run the page stopped by
+ *  disposing the engine. */
+export function browserRunFailureOutcome(
+  error: unknown,
+): BrowserRunOutcome | null {
+  if (error instanceof BrowserEngineStopped) return null;
+  return error instanceof BrowserRunError && error.started
+    ? "failed"
+    : "loadFailed";
 }
 
 function concat(chunks: Uint8Array[]): string {
@@ -65,7 +107,7 @@ export class BrowserEngine {
   private worker: WorkerLike | null = null;
   private nextId = 1;
   private busy = false;
-  private cancelPending: ((error: Error) => void) | null = null;
+  private cancelPending: (() => void) | null = null;
   private readonly wallClockMs: number;
   private readonly loadMs: number;
 
@@ -78,12 +120,16 @@ export class BrowserEngine {
   }
 
   /** Run one request on the module at `moduleUrl` and resolve with the
-   *  response body the API route would send. Rejects when the worker cannot
-   *  be created, the module cannot be loaded in time, the worker fails, or
-   *  the engine is disposed. One run at a time. */
+   *  response body the API route would send; `onStarted` fires once the
+   *  module is loaded and running. Rejects with a `BrowserRunError` when the
+   *  worker cannot be created, the module cannot be loaded (in time), or the
+   *  worker fails, its `cause` a `ModuleLoadError` for a module the server
+   *  did not deliver; and with `BrowserEngineStopped` when the engine is
+   *  disposed. One run at a time. */
   run(
     moduleUrl: string,
     request: WasmRunRequest,
+    hooks: { onStarted?: () => void } = {},
   ): Promise<Record<string, unknown>> {
     if (this.busy) {
       return Promise.reject(new Error("a browser run is already in progress"));
@@ -93,7 +139,10 @@ export class BrowserEngine {
       worker = this.worker ?? this.createWorker();
     } catch (error) {
       return Promise.reject(
-        error instanceof Error ? error : new Error(String(error)),
+        new BrowserRunError(
+          error instanceof Error ? error : new Error(String(error)),
+          false,
+        ),
       );
     }
     this.worker = worker;
@@ -104,6 +153,7 @@ export class BrowserEngine {
       const stdout: Uint8Array[] = [];
       const stderr: Uint8Array[] = [];
       let runTimer: ReturnType<typeof setTimeout> | null = null;
+      let started = false;
       const settle = () => {
         clearTimeout(loadTimer);
         if (runTimer !== null) clearTimeout(runTimer);
@@ -119,7 +169,7 @@ export class BrowserEngine {
       const fail = (error: Error) => {
         settle();
         discardWorker();
-        reject(error);
+        reject(new BrowserRunError(error, started));
       };
 
       const loadTimer = setTimeout(
@@ -131,14 +181,20 @@ export class BrowserEngine {
           ),
         this.loadMs,
       );
-      this.cancelPending = fail;
+      this.cancelPending = () => {
+        settle();
+        discardWorker();
+        reject(new BrowserEngineStopped());
+      };
 
       worker.onmessage = (event) => {
         const message = event.data;
         if (message.id !== id) return;
         switch (message.type) {
           case "started":
+            started = true;
             clearTimeout(loadTimer);
+            hooks.onStarted?.();
             runTimer = setTimeout(() => {
               settle();
               discardWorker();
@@ -154,7 +210,15 @@ export class BrowserEngine {
             return;
           case "failed":
             settle();
-            reject(new Error(message.message));
+            // Before `started` the worker was loading the module.
+            reject(
+              new BrowserRunError(
+                started
+                  ? new Error(message.message)
+                  : new ModuleLoadError(message.message, message.status),
+                started,
+              ),
+            );
             return;
         }
       };
@@ -177,12 +241,70 @@ export class BrowserEngine {
   dispose(): void {
     const cancel = this.cancelPending;
     if (cancel) {
-      cancel(new Error("the browser engine was stopped"));
+      cancel();
       return;
     }
     this.worker?.terminate();
     this.worker = null;
   }
+}
+
+/** Run `request` on the module at `moduleUrl`, and once more on the module
+ *  `currentModuleUrl` names when the first is gone (HTTP 404): a page opened
+ *  before a redeploy holds the old deployment's URLs, whose digests the new
+ *  one no longer serves. When no newer module is found, the run fails
+ *  telling the visitor to reload. */
+export async function runWithRedeployRetry(
+  engine: Pick<BrowserEngine, "run">,
+  moduleUrl: string,
+  request: WasmRunRequest,
+  options: {
+    onStarted?: () => void;
+    currentModuleUrl: () => Promise<string | null>;
+  },
+): Promise<Record<string, unknown>> {
+  const hooks = { onStarted: options.onStarted };
+  try {
+    return await engine.run(moduleUrl, request, hooks);
+  } catch (error) {
+    const gone =
+      error instanceof BrowserRunError &&
+      error.cause instanceof ModuleLoadError &&
+      error.cause.status === 404;
+    if (!gone) throw error;
+    let current: string | null = null;
+    try {
+      current = await options.currentModuleUrl();
+    } catch {
+      current = null;
+    }
+    if (!current || current === moduleUrl) {
+      throw new BrowserRunError(
+        new Error(
+          "a newer engine was deployed; reload the page to run it in the browser",
+        ),
+        false,
+      );
+    }
+    return await engine.run(current, request, hooks);
+  }
+}
+
+/** The browser engine this deployment serves for `version`, read from
+ *  `/api/versions`, or `null`. */
+export async function fetchDeployedBrowserEngine(
+  version: string,
+): Promise<BrowserEngineEntry | null> {
+  const response = await fetch("/api/versions", { cache: "no-store" });
+  if (!response.ok) return null;
+  const data = (await response.json()) as {
+    browserEngines?: Record<string, BrowserEngineEntry>;
+  };
+  const entry = data.browserEngines?.[version];
+  return typeof entry?.modules?.loader === "string" &&
+    typeof entry.modules.testRunner === "string"
+    ? entry
+    : null;
 }
 
 /** The worker the playground runs modules in. The `new Worker(new URL(…,

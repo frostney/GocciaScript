@@ -8,7 +8,6 @@
 import type { EngineArgsOptions } from "@/lib/engine-args";
 import {
   buildResponseBody,
-  buildRunnerArgs,
   type InvocationPaths,
   PUBLIC_TEST_FILE_NAME,
   parseRunnerReport,
@@ -48,7 +47,20 @@ export type WasmWorkerResponse =
       data: Uint8Array;
     }
   | { type: "result"; id: number; body: Record<string, unknown> }
-  | { type: "failed"; id: number; message: string };
+  | { type: "failed"; id: number; message: string; status?: number };
+
+/** A module that could not be fetched; `status` is the HTTP status when the
+ *  server answered. A 404 usually means a newer deployment replaced the
+ *  module the page was built with. */
+export class ModuleLoadError extends Error {
+  constructor(
+    message: string,
+    readonly status?: number,
+  ) {
+    super(message);
+    this.name = "ModuleLoadError";
+  }
+}
 
 /** The preopened directory a test run's file lives in. Like the API's
  *  temporary directory, the response shows it as `<tmp>`. */
@@ -70,31 +82,65 @@ export function guestInvocationPaths(kind: RunnerKind): InvocationPaths {
     : {};
 }
 
-/** What the API route answers when its kill timer stops a run: the process
- *  was killed, the output it had written is kept, and the run counts as
- *  truncated. The report is read from that partial stdout where the API
- *  reads it from stdout too; a test report written to a file is not there.
- *  The browser runner answers the same when its wall-clock limit ends the
- *  worker, with the output the worker had passed on. */
-export function killedRunBody(
+export type GuestRunOutcome = {
+  /** The runner's report as written (the result file, or stdout when the
+   *  report goes there), or `null` when there is none to read. */
+  report: string | null;
+  stdout: string;
+  stderr: string;
+  exitCode: number | null;
+  signal: string | null;
+  truncated: boolean;
+  /** What the module trapped with, if it did. */
+  trap?: { name: string; message: string } | null;
+};
+
+/** The response body for one browser run, built as the API builds it, with
+ *  a trap, which a native binary never has, reported as the run's error. */
+export function guestRunBody(
   request: WasmRunRequest,
-  stdoutText: string,
-  stderrText: string,
+  outcome: GuestRunOutcome,
 ): Record<string, unknown> {
-  const { resultFile } = buildRunnerArgs(
-    request.kind,
-    request.options,
-    request.features,
-    GUEST_FILES,
-  );
-  return buildResponseBody(
+  const body = buildResponseBody(
     request.kind,
     guestInvocationPaths(request.kind),
-    resultFile ? null : parseRunnerReport(stdoutText),
-    stdoutText,
-    stderrText,
-    null,
-    "SIGKILL",
-    true,
+    outcome.report === null ? null : parseRunnerReport(outcome.report),
+    outcome.stdout,
+    outcome.stderr,
+    outcome.exitCode,
+    outcome.signal,
+    outcome.truncated,
   );
+  // The module overflowed the host's stack (or trapped otherwise), which
+  // ends the instance; the next run gets a fresh one.
+  if (outcome.trap && !body.error) {
+    body.error = {
+      type: outcome.trap.name,
+      name: outcome.trap.name,
+      message: `${outcome.trap.message} (the WebAssembly module trapped; the next run starts a fresh instance)`,
+    };
+  }
+  return body;
+}
+
+/** What the API route answers when its kill timer stops a run: the process
+ *  was killed, the output it had written is kept, and the run counts as
+ *  truncated. An execute run's report is read from that partial stdout, as
+ *  the API reads it; a test run's report goes to a file (every test runner
+ *  with WebAssembly modules takes `--output`), which went with the worker.
+ *  The browser runner answers so when its wall-clock limit ends the worker,
+ *  with the output the worker had passed on. */
+export function killedRunBody(
+  request: WasmRunRequest,
+  stdout: string,
+  stderr: string,
+): Record<string, unknown> {
+  return guestRunBody(request, {
+    report: request.kind === "execute" ? stdout : null,
+    stdout,
+    stderr,
+    exitCode: null,
+    signal: "SIGKILL",
+    truncated: true,
+  });
 }

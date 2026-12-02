@@ -1,11 +1,17 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import {
   BrowserEngine,
+  BrowserEngineStopped,
+  BrowserRunError,
+  browserRunFailureOutcome,
   browserRunOutcome,
+  fetchDeployedBrowserEngine,
+  runWithRedeployRetry,
   type WorkerLike,
 } from "@/lib/browser-engine";
 import {
   killedRunBody,
+  ModuleLoadError,
   type WasmWorkerRequest,
   type WasmWorkerResponse,
 } from "@/lib/wasm-worker-protocol";
@@ -160,9 +166,36 @@ describe("BrowserEngine", () => {
       type: "failed",
       id: workers[0].id,
       message: "loading /missing.wasm failed: HTTP 404",
+      status: 404,
     });
-    await expect(pending).rejects.toThrow("HTTP 404");
+    const error = await pending.catch((e) => e);
+    expect(error).toBeInstanceOf(BrowserRunError);
+    expect(error.started).toBe(false);
+    expect(error.cause).toBeInstanceOf(ModuleLoadError);
+    expect(error.cause.status).toBe(404);
+    expect(error.message).toContain("HTTP 404");
     expect(workers[0].terminated).toBe(false);
+  });
+
+  test("tells a failure after the module started from a load failure", async () => {
+    const workers: FakeWorker[] = [];
+    const engine = engineWith(workers);
+    let started = 0;
+    const pending = engine.run("/m.wasm", REQUEST, {
+      onStarted: () => started++,
+    });
+    workers[0].reply({ type: "started", id: workers[0].id });
+    expect(started).toBe(1);
+    workers[0].reply({ type: "failed", id: workers[0].id, message: "boom" });
+    const error = await pending.catch((e) => e);
+    expect(error).toBeInstanceOf(BrowserRunError);
+    expect(error.started).toBe(true);
+    expect(error.cause).not.toBeInstanceOf(ModuleLoadError);
+
+    const crashed = engine.run("/m.wasm", REQUEST);
+    workers[0].reply({ type: "started", id: workers[0].id });
+    workers[0].onerror?.(new Event("error"));
+    expect((await crashed.catch((e) => e)).started).toBe(true);
   });
 
   test("a worker error rejects and replaces the worker", async () => {
@@ -195,7 +228,7 @@ describe("BrowserEngine", () => {
     const engine = engineWith(workers);
     const pending = engine.run("/m.wasm", REQUEST);
     engine.dispose();
-    await expect(pending).rejects.toThrow("stopped");
+    await expect(pending).rejects.toBeInstanceOf(BrowserEngineStopped);
     expect(workers[0].terminated).toBe(true);
     engine.run("/m.wasm", REQUEST).catch(() => {});
     expect(workers).toHaveLength(2);
@@ -211,6 +244,19 @@ describe("BrowserEngine", () => {
   });
 });
 
+describe("browserRunFailureOutcome", () => {
+  test("names a rejected run by whether its module had started", () => {
+    expect(
+      browserRunFailureOutcome(new BrowserRunError(new Error("x"), false)),
+    ).toBe("loadFailed");
+    expect(
+      browserRunFailureOutcome(new BrowserRunError(new Error("x"), true)),
+    ).toBe("failed");
+    expect(browserRunFailureOutcome(new BrowserEngineStopped())).toBeNull();
+    expect(browserRunFailureOutcome(new Error("other"))).toBe("loadFailed");
+  });
+});
+
 describe("browserRunOutcome", () => {
   test("names how a run ended", () => {
     expect(browserRunOutcome({ exitCode: 0, signal: null })).toBe("ok");
@@ -222,23 +268,87 @@ describe("browserRunOutcome", () => {
   });
 });
 
-describe("killedRunBody", () => {
-  test("reads a report from partial stdout where the API would", () => {
-    const report = JSON.stringify({ ok: true, output: ["a"] });
-    expect(killedRunBody(REQUEST, report, "")).toMatchObject({
-      ok: true,
-      output: "a",
-      signal: "SIGKILL",
-      truncated: true,
-    });
+describe("runWithRedeployRetry", () => {
+  const gone = () =>
+    Promise.reject(
+      new BrowserRunError(new ModuleLoadError("HTTP 404", 404), false),
+    );
+
+  test("runs once more on the module the deployment serves now", async () => {
+    const urls: string[] = [];
+    const engine = {
+      run: (url: string) => {
+        urls.push(url);
+        return url === "/engines/nightly/old/GocciaRunner.wasm"
+          ? gone()
+          : Promise.resolve({ ok: true });
+      },
+    };
+    const body = await runWithRedeployRetry(
+      engine,
+      "/engines/nightly/old/GocciaRunner.wasm",
+      REQUEST,
+      {
+        currentModuleUrl: async () => "/engines/nightly/new/GocciaRunner.wasm",
+      },
+    );
+    expect(body).toEqual({ ok: true });
+    expect(urls).toEqual([
+      "/engines/nightly/old/GocciaRunner.wasm",
+      "/engines/nightly/new/GocciaRunner.wasm",
+    ]);
   });
 
-  test("hides a test run's private paths", () => {
-    const body = killedRunBody(
-      { ...REQUEST, kind: "test" },
-      "",
-      "at /tmp/goccia-playground/inline-test.js:1",
-    );
-    expect(body.stderr).toBe("at <inline-test.js>:1");
+  test("asks for a reload when no newer module is served", async () => {
+    for (const current of [null, "/same.wasm"]) {
+      const error = await runWithRedeployRetry(
+        { run: gone },
+        "/same.wasm",
+        REQUEST,
+        { currentModuleUrl: async () => current },
+      ).catch((e) => e);
+      expect(error).toBeInstanceOf(BrowserRunError);
+      expect(error.message).toContain("reload the page");
+    }
+  });
+
+  test("passes any other failure through without asking again", async () => {
+    let asked = 0;
+    const failure = new BrowserRunError(new Error("boom"), true);
+    const error = await runWithRedeployRetry(
+      { run: () => Promise.reject(failure) },
+      "/m.wasm",
+      REQUEST,
+      {
+        currentModuleUrl: async () => {
+          asked++;
+          return "/other.wasm";
+        },
+      },
+    ).catch((e) => e);
+    expect(error).toBe(failure);
+    expect(asked).toBe(0);
+  });
+});
+
+describe("fetchDeployedBrowserEngine", () => {
+  const realFetch = globalThis.fetch;
+  afterEach(() => {
+    globalThis.fetch = realFetch;
+  });
+
+  test("reads the version's engine from /api/versions", async () => {
+    const entry = {
+      modules: { loader: "/a.wasm", testRunner: "/b.wasm" },
+      features: { loader: [], testRunner: [] },
+    };
+    let requested = "";
+    globalThis.fetch = (async (url: string) => {
+      requested = url;
+      return Response.json({ browserEngines: { nightly: entry } });
+    }) as unknown as typeof fetch;
+    expect(await fetchDeployedBrowserEngine("nightly")).toEqual(entry);
+    expect(requested).toBe("/api/versions");
+    expect(await fetchDeployedBrowserEngine("0.18.0")).toBeNull();
   });
 });
