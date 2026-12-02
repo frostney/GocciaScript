@@ -53,10 +53,11 @@ function TryReadTest262CorrectionPaths(const APatch: RawByteString;
   out APaths: TStringArray): Boolean;
 
 { Applies ACorrection to the test262 checkout ASuiteDir and says what it found
-  there. Raises ETest262Correction, naming the correction and the suite, when
-  the correction neither applies nor is already in the checkout, when the
-  checkout's own commit has it, when its paths cannot be read, or when git
-  cannot be started. }
+  there. Raises ETest262Correction naming the correction when its embedding is
+  not valid base64 or its paths cannot be read, and naming the correction and
+  the suite when the correction neither applies nor is already in the
+  checkout, when the checkout's own commit has it, or when git cannot be
+  started. }
 function ApplyTest262Correction(const ASuiteDir: string;
   const ACorrection: TTest262Correction): TTest262CorrectionOutcome;
 

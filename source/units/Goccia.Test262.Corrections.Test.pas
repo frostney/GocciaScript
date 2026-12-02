@@ -95,14 +95,9 @@ type
   end;
 
 function Correction(const APatch: RawByteString): TTest262Correction;
-var
-  Bytes: TBytes;
 begin
-  SetLength(Bytes, Length(APatch));
-  if Length(APatch) > 0 then
-    Move(APatch[1], Bytes[0], Length(APatch));
   Result.Name := 'test262-1-x.patch';
-  Result.EncodedPatch := EncodeBase64Standard(Bytes);
+  Result.EncodedPatch := EncodeBase64Standard(BytesOf(APatch));
 end;
 
 procedure RemoveTree(const ADirectory: string);
@@ -445,7 +440,10 @@ begin
 end;
 
 { the embedding is decoded strictly: a damaged one stops the run before git
-  sees anything, rather than handing git the bytes a lenient decoder kept }
+  sees anything, rather than handing git the bytes a lenient decoder kept.
+  Four bad characters keep the four-character grouping, so the alphabet
+  check, not the length check, refuses it, and a decoder that skipped them
+  would get the correction back whole }
 procedure TTest262CorrectionsTests.TestAnEmbeddingThatIsNotBase64StopsTheRun;
 var
   Damaged: TTest262Correction;
@@ -454,7 +452,7 @@ begin
   WriteSuiteFile(SuiteDir, TEST_PATH, ORIGINAL_TEST);
   CommitSuite;
   Damaged := Correction(CORRECTION_PATCH);
-  Insert('*', Damaged.EncodedPatch, 5);
+  Damaged.EncodedPatch := '****' + Damaged.EncodedPatch;
   Raised := False;
   try
     ApplyTest262Correction(SuiteDir, Damaged);
