@@ -340,6 +340,9 @@ export function createWasiHost(options: WasiHostOptions) {
       grown.set(d.node.data.subarray(0, d.node.size));
       d.node.data = grown;
     }
+    // A write past the end leaves a hole that reads as zeros, never as what
+    // the buffer held before a truncation.
+    if (start > d.node.size) d.node.data.fill(0, d.node.size, start);
     d.node.data.set(data, start);
     d.node.size = Math.max(d.node.size, end);
     d.position = end;
@@ -408,6 +411,8 @@ export function createWasiHost(options: WasiHostOptions) {
     fd_filestat_set_size: (fd: number, size: bigint) => {
       const d = fileOf(fd);
       if (!d) return fds[fd] ? ERRNO.INVAL : ERRNO.BADF;
+      // A u64 of 2^63 or more arrives as a negative i64.
+      if (size < BigInt(0)) return ERRNO.INVAL;
       const length = Number(size);
       if (length > options.fileSizeLimit) return ERRNO.NOSPC;
       if (length > d.node.data.length) {
@@ -650,7 +655,10 @@ export function createWasiHost(options: WasiHostOptions) {
           path: r.name === "." ? [...r.parent] : [...r.parent, node],
         };
       } else {
-        if (oflags & OFLAGS.TRUNC) node.size = 0;
+        if (oflags & OFLAGS.TRUNC) {
+          node.data = new Uint8Array(0);
+          node.size = 0;
+        }
         descriptor = {
           kind: "file",
           node,
@@ -695,6 +703,10 @@ export function createWasiHost(options: WasiHostOptions) {
       const to = resolveString(newFd, newPtr, newLen);
       if (!to.ok) return to.errno;
       if (from.name === "." || to.name === ".") return ERRNO.INVAL;
+      // A directory cannot move into its own subtree.
+      if (from.node.kind === "dir" && to.parent.includes(from.node)) {
+        return ERRNO.INVAL;
+      }
       if (to.node?.kind === "dir") {
         if (from.node.kind !== "dir") return ERRNO.ISDIR;
         if (to.node.entries.size > 0) return ERRNO.NOTEMPTY;

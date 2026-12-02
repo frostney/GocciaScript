@@ -346,6 +346,40 @@ describe("the preopened directory", () => {
     expect(t.host.output().files.big).toEqual(new Uint8Array(4));
   });
 
+  test("a write past the end after O_TRUNC reads back zeros, not the old bytes", () => {
+    const t = setup();
+    const first = t.open("secret", OFLAGS.CREAT);
+    const [w, n] = t.iovs("SECRETDATA!");
+    t.imports.fd_write(first.fd, w, n, 0);
+    const again = t.open("secret", OFLAGS.TRUNC);
+    t.imports.fd_seek(again.fd, BigInt(5), 0, 0);
+    const [x, xn] = t.iovs("x");
+    t.imports.fd_write(again.fd, x, xn, 0);
+    expect(t.host.output().files.secret).toEqual(
+      new Uint8Array([0, 0, 0, 0, 0, 0x78]),
+    );
+  });
+
+  test("a write past the end after shrinking the file reads back zeros", () => {
+    const t = setup();
+    const { fd } = t.open("secret", OFLAGS.CREAT);
+    const [w, n] = t.iovs("SECRETDATA!");
+    t.imports.fd_write(fd, w, n, 0);
+    t.imports.fd_filestat_set_size(fd, BigInt(2));
+    t.imports.fd_seek(fd, BigInt(5), 0, 0);
+    const [x, xn] = t.iovs("x");
+    t.imports.fd_write(fd, x, xn, 0);
+    expect(decoder.decode(t.host.output().files.secret)).toBe(
+      "SE\u0000\u0000\u0000x",
+    );
+  });
+
+  test("a size of 2^63 or more is refused", () => {
+    const t = setup();
+    const { fd } = t.open("f", OFLAGS.CREAT);
+    expect(t.imports.fd_filestat_set_size(fd, BigInt("-1"))).toBe(ERRNO.INVAL);
+  });
+
   test("fd_seek and fd_tell move within a file", () => {
     const t = setup();
     const { fd } = t.open("inline-test.js");
@@ -419,6 +453,11 @@ describe("the preopened directory", () => {
     expect(t.open("d", OFLAGS.DIRECTORY).errno).toBe(ERRNO.SUCCESS);
     expect(t.open("inline-test.js", OFLAGS.DIRECTORY).errno).toBe(ERRNO.NOTDIR);
     expect(call(t.imports.path_remove_directory, "d")).toBe(ERRNO.NOTEMPTY);
+    const [dir, dirLen] = t.put("d");
+    const [inner, innerLen] = t.put("d/e");
+    expect(t.imports.path_rename(3, dir, dirLen, 3, inner, innerLen)).toBe(
+      ERRNO.INVAL,
+    );
 
     const [from, fromLen] = t.put("d/f");
     const [to, toLen] = t.put("g");
