@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 
 // Builds the PR "Benchmark Results" comment by comparing the PR build against a
-// `main` build measured **on the same runner, back-to-back** in the same job.
+// `main` build measured **on the same runner** in the same job, file by file,
+// the two interleaved over several runs (scripts/benchmark-ab.js, ADR 0240).
 //
 // Why this module exists: the comparison used to read a `main` baseline from the
 // Actions cache, written by a *different* job on a *different* GitHub-hosted
@@ -12,9 +13,11 @@
 // the systematic offset cancel; the range-overlap rule then only sees within-run
 // noise, which it is designed for. See docs/adr/0076.
 //
-// The classifier itself is unchanged from the original inline implementation
-// (range overlap on each run's own min/max). This module exists so that logic
-// is a single tested unit instead of ~200 lines embedded in workflow YAML.
+// Each benchmark's range is the spread between whole runs of its file (its
+// slowest and fastest run), not between the rounds of one run, which sat within
+// about 0.5% of each other while whole runs moved by several percent (ADR 0240).
+// This module exists so that logic is a single tested unit instead of ~200
+// lines embedded in workflow YAML.
 
 const fmtOps = (n) => Math.round(n).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ',');
 
@@ -29,11 +32,11 @@ const fmtAvg = (changes) => {
   return `avg ${fmtPercent(avg)}`;
 };
 
-const fmtDelta = (classification, change) => {
+const fmtDelta = (classification, change, floor) => {
   if (change == null) return classification === 'new' ? '🆕' : 'N/A';
   if (classification === 'improved') return `🟢 ${fmtPercent(change)}`;
   if (classification === 'regressed') return `🔴 ${fmtPercent(change)}`;
-  if (classification === 'unchanged') return `~ overlap (${fmtPercent(change)})`;
+  if (classification === 'unchanged') return `~ ${fmtPercent(change)} (noise ±${floor.toFixed(1)}%)`;
   return '🆕';
 };
 
@@ -66,12 +69,22 @@ const calculateChange = (baseEntry, currentEntry) => {
   return ((currentEntry.opsPerSec - baseEntry.opsPerSec) / baseEntry.opsPerSec) * 100;
 };
 
-// Range overlap on each run's own min/max range. Because both ranges now come
-// from the same runner, the only thing separating them is within-run noise: a
-// classification only fires when the PR range sits *entirely* above (improved)
-// or *entirely* below (regressed) the main range. Overlap → unchanged noise.
+// A run-to-run range as a percentage of its median.
+const relativeRange = (entry) => (entry.opsPerSec > 0 ? ((entry.maxOpsPerSec - entry.minOpsPerSec) / entry.opsPerSec) * 100 : 0);
+
+// A benchmark's noise floor, measured on it in this run: the wider of main's and
+// the PR's run-to-run ranges, as a percentage of the median.
+const noiseFloor = (baseEntry, currentEntry) => Math.max(relativeRange(baseEntry), relativeRange(currentEntry));
+
+// A change is marked only when every PR run sits above (improved) or below
+// (regressed) every main run AND the medians differ by more than the
+// benchmark's noise floor. Anything else is unchanged noise. On a no-op change
+// with five runs a side this marked 0 of 455 benchmarks, and range overlap alone
+// 3 (ADR 0240).
 const classify = (baseEntry, currentEntry) => {
   if (!baseEntry) return 'new';
+  const change = calculateChange(baseEntry, currentEntry);
+  if (change == null || Math.abs(change) <= noiseFloor(baseEntry, currentEntry)) return 'unchanged';
   if (currentEntry.minOpsPerSec > baseEntry.maxOpsPerSec) return 'improved';
   if (currentEntry.maxOpsPerSec < baseEntry.minOpsPerSec) return 'regressed';
   return 'unchanged';
@@ -90,26 +103,14 @@ function buildMap(data) {
   return map;
 }
 
-// Median of each benchmark's own within-run variancePercentage: an honest,
-// measured "noise floor" surfaced so readers can judge whether a sub-noise delta
-// is meaningful. It is the spread the classifier already absorbs as overlap.
-function medianVariance(data) {
-  if (!data) return null;
-  const values = [];
-  for (const file of data.files) {
-    for (const b of file.benchmarks) {
-      if (!b.error && typeof b.variancePercentage === 'number' && b.variancePercentage > 0) {
-        values.push(b.variancePercentage);
-      }
-    }
-  }
+function median(values) {
   if (values.length === 0) return null;
-  values.sort((a, b) => a - b);
-  const mid = Math.floor(values.length / 2);
-  return values.length % 2 ? values[mid] : (values[mid - 1] + values[mid]) / 2;
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
 }
 
-const newStats = () => ({ improved: 0, regressed: 0, unchanged: 0, new: 0, changes: [] });
+const newStats = () => ({ improved: 0, regressed: 0, unchanged: 0, new: 0, changes: [], floors: [] });
 
 // options:
 //   bytecodeData                    — required PR-run report (this run)
@@ -155,9 +156,11 @@ function buildBenchmarkComparison(options) {
         if (baseEntry) {
           const c = calculateChange(baseEntry, current);
           const classification = classify(baseEntry, current);
+          const floor = noiseFloor(baseEntry, current);
           if (c != null) fileS.changes.push(c);
+          fileS.floors.push(floor);
           fileS[classification]++;
-          delta = fmtDelta(classification, c);
+          delta = fmtDelta(classification, c, floor);
         } else {
           delta = '🆕';
           fileS.new++;
@@ -170,6 +173,7 @@ function buildBenchmarkComparison(options) {
 
     for (const k of ['improved', 'regressed', 'unchanged', 'new']) totals[k] += fileS[k];
     totals.changes.push(...fileS.changes);
+    totals.floors.push(...fileS.floors);
 
     const hasSignificant = fileS.improved + fileS.regressed > 0;
 
@@ -197,12 +201,13 @@ function buildBenchmarkComparison(options) {
     if (totals.new > 0) p.push(`🆕 ${totals.new} new`);
     if (totals.unchanged > 0) p.push(`${totals.unchanged} unchanged`);
     const avg = fmtAvg(totals.changes);
-    body += `**${totalBenchmarks}** benchmarks · PR vs same-runner \`main\` build\n\n`;
+    const runs = currentData.protocol?.repetitions;
+    body += `**${totalBenchmarks}** benchmarks · PR vs same-runner \`main\` build${runs ? `, ${runs} interleaved runs each` : ''}\n\n`;
     body += `${p.join(' · ')}${avg ? ` · ${avg}` : ''}\n\n`;
 
-    const noise = medianVariance(currentData);
+    const noise = median(totals.floors);
     if (noise != null) {
-      body += `Typical per-run noise (median variance): ±${noise.toFixed(1)}%. Deltas within noise overlap and read as unchanged.\n\n`;
+      body += `Noise floor: each benchmark's own run-to-run range, the wider of \`main\`'s and the PR's (median ±${noise.toFixed(1)}%). A change is marked only when every PR run sits outside every \`main\` run and the medians differ by more than that floor; anything else reads \`~\` as noise.\n\n`;
     }
   } else {
     body += `**${totalBenchmarks}** benchmarks (no same-runner \`main\` build to compare)\n\n`;
@@ -222,8 +227,8 @@ function buildBenchmarkComparison(options) {
   }
 
   body += hasMain
-    ? `<sub>Measured on ${runnerLabel}. Each PR run also builds the \`main\` base and benchmarks it back-to-back on the same runner after a warm-up discard, so the ranges compare two runs measured under the same conditions; overlapping min/max ranges are treated as unchanged noise. Percentage deltas are secondary context. See docs/adr/0076.</sub>`
-    : `<sub>Measured on ${runnerLabel}. No \`main\` build was available to compare against, so these are raw PR-run numbers. See docs/adr/0076.</sub>`;
+    ? `<sub>Measured on ${runnerLabel}. Each PR run also builds the \`main\` base and benchmarks both on the same runner, one file at a time in a process of its own, alternating the two builds over the runs. Each cell is the median run with its slowest and fastest run in brackets. See docs/adr/0076 and docs/adr/0240.</sub>`
+    : `<sub>Measured on ${runnerLabel}. No \`main\` build was available to compare against, so these are raw PR-run numbers. See docs/adr/0076 and docs/adr/0240.</sub>`;
 
   return { body };
 }
@@ -234,5 +239,5 @@ module.exports = {
   calculateChange,
   normalizeBenchmark,
   buildMap,
-  medianVariance,
+  noiseFloor,
 };

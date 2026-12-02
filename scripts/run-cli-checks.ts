@@ -50,6 +50,7 @@ const CHECKS: Check[] = [
   bunScript("test-cli-apps-selection.ts"),
   bunScript("test-cli-assertions.ts"),
   bunScript("test-benchmark-compare.ts"),
+  bunScript("test-benchmark-ab.ts"),
 ];
 
 interface Result {

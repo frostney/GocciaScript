@@ -1536,13 +1536,15 @@ jobs:
       # Nothing reads these timings: the lane shows that every benchmark still
       # runs on every target, and the PR workflow's same-runner comparison is
       # what measures. One round does that; calibration is a fixed cost, so it
-      # takes about a third of the time seven did.
+      # takes about a third of the time seven did. For the same reason four
+      # files run side by side (--jobs=4), which the runner no longer does by
+      # default: such timings move from run to run (ADR 0240).
       - name: Run benchmarks
         if: "!(github.ref == 'refs/heads/main' && matrix.target == 'x86_64-linux')"
         env:
           GOCCIA_BENCH_CALIBRATION_MS: 100
           GOCCIA_BENCH_ROUNDS: 1
-        run: ./build/GocciaBenchmarkRunner benchmarks --no-progress
+        run: ./build/GocciaBenchmarkRunner benchmarks --jobs=4 --no-progress
 
       # main/x86_64-linux emits JSON so the next step can validate the benchmark
       # report shape. PR comparison no longer reads a cached baseline from here —
@@ -1552,7 +1554,7 @@ jobs:
         env:
           GOCCIA_BENCH_CALIBRATION_MS: 100
           GOCCIA_BENCH_ROUNDS: 1
-        run: ./build/GocciaBenchmarkRunner benchmarks --no-progress --format=console --format=json --output=benchmark-results.json
+        run: ./build/GocciaBenchmarkRunner benchmarks --jobs=4 --no-progress --format=console --format=json --output=benchmark-results.json
 
       - name: Check benchmark CLI behaviour
         if: github.ref == 'refs/heads/main' && matrix.target == 'x86_64-linux'

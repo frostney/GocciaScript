@@ -9545,6 +9545,20 @@ await section("BenchmarkRunner: file, stdin, JSON output, profiles and the micro
         throw new Error("Benchmark multi-file per-file memory should be null when top-level memory is aggregated");
     }
 
+    console.log("BenchmarkRunner: files run one at a time unless --jobs asks for more...");
+    {
+      const proc = Bun.spawnSync(
+        [resolve(BENCHRUNNER), benchA, benchB, "--source-type=module", "--no-progress", "--format=json", `--output=${multiBenchOut}`],
+        { stdout: "pipe", stderr: "pipe", env: benchEnv, timeout: 120_000 },
+      );
+      if (proc.exitCode !== 0) throw new Error(`Default-jobs benchmark exit ${proc.exitCode}: ${proc.stderr.toString()}`);
+      const json = JSON.parse(readFileSync(multiBenchOut, "utf-8"));
+      // ADR 0240: files measured side by side share the processors and the JIT
+      if (json.workers.used !== 1 || json.jobCount !== 1)
+        throw new Error(`Benchmark default should run one file at a time, got workers ${JSON.stringify(json.workers)}, jobCount ${json.jobCount}`);
+      if (json.totalBenchmarks !== 2) throw new Error(`Default-jobs benchmark totalBenchmarks should be 2, got ${json.totalBenchmarks}`);
+    }
+
     console.log("BenchmarkRunner: --format=compact-json omits build, memory, stdout, stderr...");
     const compactBenchOut = join(tmp, "bench-compact.json");
     {

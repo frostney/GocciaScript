@@ -3,10 +3,11 @@
  * test-benchmark-compare.ts
  *
  * Unit tests for scripts/benchmark-compare.js — the PR "Benchmark Results"
- * comment builder. Locks the range-overlap classifier and proves the issue
- * #815 failure mode: when the PR and `main` ranges overlap (the realistic
- * same-runner case), a benchmark untouched by the diff reads as `unchanged`,
- * not improved/regressed — even when its point-estimate delta is positive.
+ * comment builder. Locks the classifier (disjoint run-to-run ranges and a
+ * median change beyond the benchmark's measured noise floor, ADR 0240) and
+ * proves the issue #815 failure mode: when the PR and `main` ranges overlap,
+ * a benchmark untouched by the diff reads as `unchanged`, not
+ * improved/regressed — even when its point-estimate delta is positive.
  *
  * Run: bun run scripts/test-benchmark-compare.ts
  */
@@ -16,7 +17,7 @@ import { createRequire } from "node:module";
 const require = createRequire(import.meta.url);
 const {
   classify,
-  medianVariance,
+  noiseFloor,
   buildBenchmarkComparison,
 } = require("./benchmark-compare.js");
 
@@ -34,7 +35,7 @@ function assertEqual<T>(actual: T, expected: T, message: string): void {
   passed++;
 }
 
-// A benchmark entry: opsPerSec point estimate plus the min/max range across rounds.
+// A benchmark entry: the median run's opsPerSec plus its slowest and fastest run.
 const bench = (
   suite: string,
   name: string,
@@ -49,34 +50,24 @@ const report = (fileName: string, benchmarks: object[]) => ({
   totalBenchmarks: benchmarks.length,
 });
 
-// -- classify(): pure range overlap -----------------------------------------------
+// -- classify(): disjoint ranges and a change beyond the noise floor --------------
 
-console.log("classify() range overlap...");
+const entry = (opsPerSec: number, min: number, max: number) => ({ opsPerSec, minOpsPerSec: min, maxOpsPerSec: max });
+
+console.log("classify()...");
 {
-  // PR range entirely above main range → improved.
-  assertEqual(
-    classify({ minOpsPerSec: 100, maxOpsPerSec: 110 }, { minOpsPerSec: 120, maxOpsPerSec: 130 }),
-    "improved",
-    "PR min above main max is improved",
-  );
+  // PR range entirely above main range, by more than either range's width → improved.
+  assertEqual(classify(entry(105, 100, 110), entry(125, 120, 130)), "improved", "PR min above main max is improved");
   // PR range entirely below main range → regressed.
-  assertEqual(
-    classify({ minOpsPerSec: 120, maxOpsPerSec: 130 }, { minOpsPerSec: 100, maxOpsPerSec: 110 }),
-    "regressed",
-    "PR max below main min is regressed",
-  );
+  assertEqual(classify(entry(125, 120, 130), entry(105, 100, 110)), "regressed", "PR max below main min is regressed");
   // Overlapping ranges → unchanged noise.
-  assertEqual(
-    classify({ minOpsPerSec: 100, maxOpsPerSec: 130 }, { minOpsPerSec: 110, maxOpsPerSec: 140 }),
-    "unchanged",
-    "overlapping ranges are unchanged",
-  );
+  assertEqual(classify(entry(115, 100, 130), entry(125, 110, 140)), "unchanged", "overlapping ranges are unchanged");
+  // Disjoint, but the medians differ by less than the wider range: noise, as
+  // tight runs of one build next to a wide spread of the other.
+  assertEqual(classify(entry(100, 99, 101), entry(110, 102, 125)), "unchanged", "a change inside the noise floor is unchanged");
+  assertEqual(noiseFloor(entry(100, 99, 101), entry(110, 102, 125)), (23 / 110) * 100, "the floor is the wider relative range");
   // No main entry → new.
-  assertEqual(
-    classify(undefined, { minOpsPerSec: 110, maxOpsPerSec: 140 }),
-    "new",
-    "missing main entry is new",
-  );
+  assertEqual(classify(undefined, entry(125, 110, 140)), "new", "missing main entry is new");
 }
 
 // -- Issue #815: same-runner overlap must NOT misclassify an untouched benchmark ---
@@ -90,20 +81,6 @@ console.log("issue #815: untouched benchmark reads as unchanged...");
   const main = { opsPerSec: 120000, minOpsPerSec: 111000, maxOpsPerSec: 127000 };
   const pr = { opsPerSec: 123000, minOpsPerSec: 110000, maxOpsPerSec: 127052 };
   assertEqual(classify(main, pr), "unchanged", "same-runner overlap is unchanged, not improved");
-}
-
-// -- medianVariance(): honest noise floor from measured data -----------------------
-
-console.log("medianVariance()...");
-{
-  const data = report("benchmarks/a.js", [
-    bench("a", "x", 100, 90, 110, 2),
-    bench("a", "y", 100, 90, 110, 6),
-    bench("a", "z", 100, 90, 110, 4),
-    bench("a", "err-skipped", 0, 0, 0, 0), // zero variance is ignored
-  ]);
-  assertEqual(medianVariance(data), 4, "median of {2,4,6} is 4");
-  assertEqual(medianVariance(null), null, "null data yields null noise");
 }
 
 // -- buildBenchmarkComparison(): with a same-runner main build ---------------------
@@ -127,12 +104,12 @@ console.log("buildBenchmarkComparison() with main build...");
 
   assert(body.includes("PR vs same-runner `main` build"), "header names the same-runner main build");
   assert(body.includes("main → PR"), "table columns show main → PR direction");
-  assert(body.includes("Typical per-run noise"), "noise floor line is present");
-  assert(body.includes("docs/adr/0076"), "footnote references the ADR");
+  assert(body.includes("Noise floor:"), "noise floor line is present");
+  assert(body.includes("docs/adr/0076") && body.includes("docs/adr/0240"), "footnote references the ADRs");
   assert(body.includes("🆕"), "benchmark missing from main renders as new");
   // The untouched 'create' benchmark overlaps → must read as unchanged overlap,
   // never a green improvement.
-  assert(body.includes("~ overlap"), "overlapping benchmark renders as unchanged overlap");
+  assert(body.includes("~ +2.5% (noise ±13.9%)"), "overlapping benchmark renders as noise with its floor");
   assert(!body.includes("🟢 1 improved"), "no spurious improvement from same-runner overlap");
   assert(body.includes("1 unchanged") && body.includes("🆕 1 new"), "totals count the overlap and the new benchmark");
   assert(!/interp/i.test(body), "no interpreted column or totals");
@@ -148,7 +125,7 @@ console.log("buildBenchmarkComparison() with a regression...");
   });
   assert(body.includes("🔴 1 regressed"), "a disjoint lower range is a regression");
   assert(body.includes("<details open>"), "a file with a significant change starts expanded");
-  assert(body.includes("Typical per-run noise (median variance): ±2.0%"), "noise floor comes from the PR run");
+  assert(body.includes("(median ±12.5%)"), "the noise floor line is the median benchmark's floor");
 }
 
 // -- buildBenchmarkComparison(): no main build to compare --------------------------
