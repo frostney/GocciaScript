@@ -1,7 +1,7 @@
 /**
  * A WASI preview 1 host for the playground's WebAssembly runners, covering
- * the 28 `wasi_snapshot_preview1` imports `GocciaRunner.wasm` and
- * `GocciaTestRunner.wasm` use (docs/webassembly.md) and nothing else:
+ * the `wasi_snapshot_preview1` imports `GocciaRunner.wasm` and
+ * `GocciaTestRunner.wasm` use (`WASI_IMPORTS`) and nothing else:
  *
  *   - stdin is a byte buffer; stdout and stderr are captured up to a cap.
  *     Past the cap on stdout the run is stopped, as the API route kills the
@@ -30,7 +30,7 @@ const ERRNO = {
   NOTEMPTY: 55,
   SPIPE: 70,
   NOTCAPABLE: 76,
-} as const;
+};
 
 const FILETYPE = {
   DIRECTORY: 3,
@@ -73,7 +73,7 @@ type Descriptor =
   | { kind: "dir"; path: DirNode[]; preopen?: string }
   | { kind: "file"; node: FileNode; position: number; append: boolean };
 
-export type WasiRunOptions = {
+export type WasiHostOptions = {
   /** `argv`, the program name first. */
   args: string[];
   env: Record<string, string>;
@@ -84,22 +84,33 @@ export type WasiRunOptions = {
   stderrLimit: number;
   /** The most a file in the preopened directory may grow to. */
   fileSizeLimit: number;
+  /** Called with each piece of stdout or stderr the host keeps, as the
+   *  module writes it, so a caller can show what a run printed even when
+   *  the run never returns. */
+  onOutput?: (stream: "stdout" | "stderr", data: Uint8Array) => void;
+};
+
+export type WasiRunOptions = WasiHostOptions & {
   /** Called after instantiation, just before `_start` runs. */
   onStart?: () => void;
 };
 
-export type WasiRunResult = {
+/** What the module left behind when it stopped. */
+export type WasiOutput = {
+  stdout: Uint8Array;
+  stderr: Uint8Array;
+  stdoutTruncated: boolean;
+  /** The preopened directory's files, by name. */
+  files: Record<string, Uint8Array>;
+};
+
+export type WasiRunResult = WasiOutput & {
   /** The module's exit code, or `null` when it trapped or was stopped. */
   exitCode: number | null;
   /** Why the host stopped the run, or `null`. */
   killed: string | null;
   /** The error the module trapped with (e.g. a host stack overflow). */
   trap: Error | null;
-  stdout: Uint8Array;
-  stderr: Uint8Array;
-  stdoutTruncated: boolean;
-  /** The preopened directory's files when the run ended, by name. */
-  files: Record<string, Uint8Array>;
 };
 
 class OutputSink {
@@ -107,20 +118,21 @@ class OutputSink {
   private bytes = 0;
   truncated = false;
 
-  constructor(private readonly limit: number) {}
+  constructor(
+    private readonly limit: number,
+    private readonly onKeep?: (data: Uint8Array) => void,
+  ) {}
 
   /** Keep what fits; return whether all of it did. */
   write(data: Uint8Array): boolean {
     const room = this.limit - this.bytes;
-    if (data.length <= room) {
-      this.chunks.push(data.slice());
-      this.bytes += data.length;
-      return true;
+    const kept = data.length <= room ? data.slice() : data.slice(0, room);
+    if (kept.length > 0) {
+      this.chunks.push(kept);
+      this.bytes += kept.length;
+      this.onKeep?.(kept);
     }
-    if (room > 0) {
-      this.chunks.push(data.slice(0, room));
-      this.bytes += room;
-    }
+    if (kept.length === data.length) return true;
     this.truncated = true;
     return false;
   }
@@ -155,12 +167,10 @@ function sleepUntil(deadline: () => boolean, remainingMs: () => number): void {
   }
 }
 
-/** Instantiate `module` under a fresh WASI host and run its `_start`. Each
- *  call is a new instance, so a run that trapped leaves nothing behind. */
-export async function runWasi(
-  module: WebAssembly.Module,
-  options: WasiRunOptions,
-): Promise<WasiRunResult> {
+/** A fresh host for one instance of a module. The import functions are
+ *  plain functions over `WebAssembly.Memory`, so they can be called, and
+ *  tested, without a module. */
+export function createWasiHost(options: WasiHostOptions) {
   const encoder = new TextEncoder();
   const decoder = new TextDecoder();
   let nextIno = 1;
@@ -177,8 +187,12 @@ export async function runWasi(
     });
   }
 
-  const stdout = new OutputSink(options.stdoutLimit);
-  const stderr = new OutputSink(options.stderrLimit);
+  const stdout = new OutputSink(options.stdoutLimit, (data) =>
+    options.onOutput?.("stdout", data),
+  );
+  const stderr = new OutputSink(options.stderrLimit, (data) =>
+    options.onOutput?.("stderr", data),
+  );
   let stdinPosition = 0;
   const preopenName = encoder.encode(options.preopen.path);
   const fds: (Descriptor | undefined)[] = [
@@ -768,10 +782,41 @@ export async function runWasi(
     },
   };
 
+  return {
+    imports,
+    setMemory: (value: WebAssembly.Memory) => {
+      memory = value;
+    },
+    output: (): WasiOutput => {
+      const files: Record<string, Uint8Array> = {};
+      for (const [name, node] of root.entries) {
+        if (node.kind === "file") files[name] = node.data.slice(0, node.size);
+      }
+      return {
+        stdout: stdout.contents(),
+        stderr: stderr.contents(),
+        stdoutTruncated: stdout.truncated,
+        files,
+      };
+    },
+  };
+}
+
+/** A host for one instance: its import functions, which read and write the
+ *  instance's memory once `setMemory` names it, and what it captured. */
+export type WasiHost = ReturnType<typeof createWasiHost>;
+
+/** Instantiate `module` under a fresh WASI host and run its `_start`. Each
+ *  call is a new instance, so a run that trapped leaves nothing behind. */
+export async function runWasi(
+  module: WebAssembly.Module,
+  options: WasiRunOptions,
+): Promise<WasiRunResult> {
+  const host = createWasiHost(options);
   const instance = await WebAssembly.instantiate(module, {
-    wasi_snapshot_preview1: imports,
+    wasi_snapshot_preview1: host.imports,
   });
-  memory = instance.exports.memory as WebAssembly.Memory;
+  host.setMemory(instance.exports.memory as WebAssembly.Memory);
 
   let exitCode: number | null = null;
   let killed: string | null = null;
@@ -786,50 +831,19 @@ export async function runWasi(
     else trap = error instanceof Error ? error : new Error(String(error));
   }
 
-  const files: Record<string, Uint8Array> = {};
-  for (const [name, node] of root.entries) {
-    if (node.kind === "file") files[name] = node.data.slice(0, node.size);
-  }
-  return {
-    exitCode,
-    killed,
-    trap,
-    stdout: stdout.contents(),
-    stderr: stderr.contents(),
-    stdoutTruncated: stdout.truncated,
-    files,
-  };
+  return { ...host.output(), exitCode, killed, trap };
 }
 
 /** The `wasi_snapshot_preview1` functions this host provides, for checking
  *  a module's imports against. */
-export const WASI_IMPORTS = [
-  "args_get",
-  "args_sizes_get",
-  "environ_get",
-  "environ_sizes_get",
-  "clock_time_get",
-  "fd_close",
-  "fd_fdstat_get",
-  "fd_filestat_get",
-  "fd_filestat_set_size",
-  "fd_filestat_set_times",
-  "fd_prestat_get",
-  "fd_prestat_dir_name",
-  "fd_read",
-  "fd_readdir",
-  "fd_seek",
-  "fd_tell",
-  "fd_write",
-  "path_create_directory",
-  "path_filestat_get",
-  "path_filestat_set_times",
-  "path_open",
-  "path_readlink",
-  "path_remove_directory",
-  "path_rename",
-  "path_unlink_file",
-  "poll_oneoff",
-  "proc_exit",
-  "random_get",
-] as const;
+export const WASI_IMPORTS: readonly string[] = Object.keys(
+  createWasiHost({
+    args: [],
+    env: {},
+    stdin: new Uint8Array(0),
+    preopen: { path: "/", files: {} },
+    stdoutLimit: 0,
+    stderrLimit: 0,
+    fileSizeLimit: 0,
+  }).imports,
+);
