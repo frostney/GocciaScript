@@ -7,7 +7,7 @@
 - **Module-only benchmark API** — Import `bench`, `group`, `run`, `summary`, and `boxplot` from `"goccia:microbench"`; no benchmark helpers are ambient globals
 - **Distribution-aware reports** — Five output formats report p75/p99/p999 and interquartile bars; scoped `boxplot()` and `summary()` wrappers add charts and uncertainty-aware comparisons, with reproducible statistics in structured output
 - **Profiler-backed runs** — Bytecode benchmark runs can emit opcode/function profiles with `--profile`, including deterministic single-run capture
-- **CI integration** — PR workflow posts benchmark comparison comments with range-overlap classification; main CI retains deterministic profile reports
+- **CI integration** — PR workflow posts benchmark comparison comments from interleaved runs, marking only changes beyond each benchmark's measured noise floor; main CI retains deterministic profile reports
 - **Environment tuning** — Calibration time, warmup iterations, and measurement rounds configurable via environment variables
 - **Cross-engine AWFY lane** — `scripts/awfy-driver.js` runs pinned AWFY and `perf/probes/` diagnostics under GocciaScript (with its JIT and as the interpreter), QuickJS, `node --jitless`, JavaScriptCore with its JIT off and on, and Node, timed warm with the engine order alternating, without mixing them into the benchmark-runner corpus
 - **Work and placement** — `--counters` records instructions retired and instruction-cache, iTLB and branch misses per Goccia sample through Linux `perf_event`, and `--fresh-copies` samples page placements, so an A/B tells work from code layout
@@ -33,7 +33,8 @@ GocciaScript includes a benchmark runner for measuring execution performance. Be
 printf 'import { bench, group } from "goccia:microbench"; group("stdin", () => { bench("sum", () => 1 + 1); });\n' | ./build/GocciaBenchmarkRunner --source-type=module
 printf 'import { bench, group } from "goccia:microbench"; group("stdin", () => { bench("sum", () => 1 + 1); });\n' | ./build/GocciaBenchmarkRunner - --source-type=module
 
-# Run benchmarks with 2 parallel workers (default: CPU count)
+# Run 2 files at once (default: one at a time; files side by side share the
+# processors and only one holds the JIT, so their timings move between runs)
 ./build/GocciaBenchmarkRunner benchmarks --jobs=2
 
 # Run bytecode benchmarks with VM profiler data
@@ -340,9 +341,8 @@ When a benchmark uses generator setup or teardown, the last line of its block di
 
 ## CI Integration
 
-Benchmarks run as part of the CI pipeline. The PR workflow's comparison uses
-`GOCCIA_BENCH_CALIBRATION_MS=100` and `GOCCIA_BENCH_ROUNDS=7` for stable
-measurements with IQR outlier filtering. Full CI (`ci.yml`) runs every
+Benchmarks run as part of the CI pipeline. The PR workflow's comparison is
+described under [PR Benchmark Comparison](#pr-benchmark-comparison). Full CI (`ci.yml`) runs every
 benchmark on every target for one round, since nothing reads those timings and
 one round shows each benchmark still runs. On pushes to `main`, the
 ubuntu-latest x64 runner emits JSON and validates the report shape. PR comparison builds and benchmarks `main` on the PR's own runner
@@ -368,18 +368,18 @@ paths are `benchmark-profiles/runs/<artifactId>/aggregate.json.gz`,
 
 ### PR Benchmark Comparison
 
-The PR workflow (`.github/workflows/pr.yml`) builds the PR's base commit (`main`) in a `build-main` job and benchmarks that `main` build and the PR build **back-to-back on the same runner** (after a discarded warm-up), so deltas reflect the diff rather than cross-runner variance (issue #815, [ADR 0076](adr/0076-same-runner-benchmark-comparison.md)). The comparison logic lives in [`scripts/benchmark-compare.js`](../scripts/benchmark-compare.js) (unit-tested by `scripts/test-benchmark-compare.ts`). It posts a collapsible comparison comment on the PR; each benchmark file gets its own table:
+The PR workflow (`.github/workflows/pr.yml`) builds the PR's base commit (`main`) in a `build-main` job and benchmarks that `main` build and the PR build **on the same runner**, so deltas reflect the diff rather than cross-runner variance (issue #815, [ADR 0076](adr/0076-same-runner-benchmark-comparison.md)). [`scripts/benchmark-ab.js`](../scripts/benchmark-ab.js) runs each file in a process of its own, one at a time, the two builds alternating over five runs on fresh binary copies (`GOCCIA_BENCH_CALIBRATION_MS=50`, one round), as the AWFY driver does ([ADR 0240](adr/0240-pr-micro-benchmarks-run-one-file-at-a-time-interleaved-with-a-measured.md)). The comparison logic lives in [`scripts/benchmark-compare.js`](../scripts/benchmark-compare.js) (unit-tested by `scripts/test-benchmark-compare.ts` and `scripts/test-benchmark-ab.ts`). It posts a collapsible comparison comment on the PR; each benchmark file gets its own table:
 
-- Each table row shows a benchmark's same-runner `main` and PR point estimates, each with its min-max range, in the form `10,000 ops/sec [9,500..10,500] → 9,200 ops/sec [8,700..9,700]`, followed by the `Δ`
-- Classification uses **range overlap** instead of a single point value: if the PR run sits fully above the `main` range it is improved, if it sits fully below it is regressed, and overlapping ranges are treated as unchanged noise
-- Percentage deltas remain in the `Δ` column as secondary context, even when the classifier marks a benchmark as `~ overlap`
-- The overall summary reports the measured **median per-run variance** as a noise floor, so sub-noise deltas are read as unchanged
-- Results are **grouped by file**, each in a collapsible `<details>` section
-- Files with significant changes (improvements or regressions) are auto-expanded
-- Each file summary counts improved, regressed, unchanged, and new benchmarks
+- Each table row shows a benchmark's same-runner `main` and PR median runs, each with its slowest and fastest run, in ops/sec, in the form `10,000 [9,500..10,500] → 9,200 [8,700..9,700]`, followed by the `Δ`
+- A change is marked only when every PR run sits outside every `main` run **and** the medians differ by more than the benchmark's **noise floor**, the wider of the two builds' run-to-run ranges as measured in that PR run; anything else is unchanged noise
+- Unchanged rows show their delta and floor as `~ +1.2% (±3.4%)`, and the summary the median benchmark's floor
+- A mark is a consistent difference between the two builds. A change to compiled code also moves unrelated benchmarks by several percent through code placement ([below](#judging-a-change-by-work-and-placement)), which hosted runners, without hardware counters, cannot tell from a change in work
+- Each run gets 2 minutes. After 25 minutes `main` runs no more and each remaining file runs once on the PR build, so the PR's failures still count; rows `main` could not measure in time read `⏱ not measured on main`, apart from 🆕 benchmarks `main` lacks or fails, and a benchmark with fewer than three runs a side reads `~ … (too few runs)`
+- Results are **grouped by file**, each in a collapsible `<details>` section, auto-expanded when it has an improvement or regression
+- Each file summary counts improved, regressed, unchanged, new and not-measured benchmarks
 - The **overall PR summary** shows the totals with the average percentage delta
 - The comparison is **advisory** (comment-only, never merge-blocking)
-- 🟢 marks non-overlapping improvements, 🔴 marks non-overlapping regressions, `~ overlap` marks overlapping ranges, and 🆕 marks new benchmarks absent from the `main` build
+- 🟢 marks improvements and 🔴 regressions beyond the noise floor, `~` marks noise, and 🆕 marks new benchmarks absent from the `main` build
 
 ## AWFY Cross-Engine Lane
 

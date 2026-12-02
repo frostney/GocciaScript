@@ -249,10 +249,10 @@ printf "const f = () => Promise.resolve().then(f); f();" | ./build/GocciaRunner 
 # Write .map source map alongside execution
 ./build/GocciaRunner example.jsx --source-map
 
-# Control parallel worker threads (default: CPU count; --jobs=1 forces sequential)
+# Control parallel worker threads (default: CPU count, GocciaBenchmarkRunner one file at a time)
 ./build/GocciaRunner example.js --jobs=4
 ./build/GocciaTestRunner -P tests --jobs=4
-./build/GocciaBenchmarkRunner benchmarks --jobs=1
+./build/GocciaBenchmarkRunner benchmarks --jobs=4
 
 # Split a single input file (or stdin) on `---` separator lines and dispatch
 # each section as an independent file across the worker pool
@@ -790,7 +790,7 @@ Runs on **ubuntu-latest x64 only**; workload suites may fan out through matrices
 
 **`test`** (needs build) — Runs all JavaScript tests and Pascal unit tests.
 
-**`benchmark`** (needs build + build-main) — Compares the PR against a `main` build measured **on the same runner**. A separate `build-main` job builds the benchmark runner from the PR's base commit (`github.event.pull_request.base.sha`) with the same FPC build as `build`, so a compiler change never shows up as a PR's delta; the `benchmark` job then warms up the runner (discarded) and benchmarks the `main` build and the PR build back-to-back, so deltas reflect the diff rather than cross-runner variance (issue #815, [ADR 0076](adr/0076-same-runner-benchmark-comparison.md)). It posts a collapsible comparison comment grouped by file: each file section shows the same-runner `main` and PR `opsPerSec` point estimates side by side, each carrying its min/max ops/sec range in brackets. Classification (in [`scripts/benchmark-compare.js`](../scripts/benchmark-compare.js), unit-tested by `scripts/test-benchmark-compare.ts`) uses range overlap: fully above the `main` range is an improvement, fully below is a regression, and overlapping ranges are treated as unchanged noise. The comment also reports the measured median per-run variance as a noise floor. Percentage deltas are secondary context, files with significant changes are auto-expanded, and the comparison is advisory (comment-only, never merge-blocking). The deterministic profile diff (opcode/allocation counts) is regenerated from the same `main` build. If no `main` build is available, shows results without comparison.
+**`benchmark`** (needs build + build-main) — Compares the PR against a `main` build measured **on the same runner**. A separate `build-main` job builds the benchmark runner from the PR's base commit (`github.event.pull_request.base.sha`) with the same FPC build as `build`, so a compiler change never shows up as a PR's delta; the `benchmark` job then warms up the runner (discarded) and measures both builds with [`scripts/benchmark-ab.js`](../scripts/benchmark-ab.js), and `benchmark-comment` posts the comparison; [Benchmarks](benchmarks.md#pr-benchmark-comparison) describes the method and the comment (issue #815, [ADR 0240](adr/0240-pr-micro-benchmarks-run-one-file-at-a-time-interleaved-with-a-measured.md)). The comparison is advisory (comment-only, never merge-blocking). The deterministic profile diff (opcode/allocation counts) is regenerated from the same `main` build. If no `main` build is available, shows results without comparison.
 
 **`test262`** (needs build, **non-blocking**) — Checks out `tc39/test262` at the pinned SHA and runs a matrix of native `GocciaTest262Runner` shards. GitHub's strategy index and total define each shard, and `scripts/run_test262_suite.ts --merge-shards` validates and merges every downloaded shard report. Failing tests do not fail the job. The downstream `test262-comment` job (`if: ${{ !cancelled() }}`) restores the most recent `test262-baseline-` cache entry from main, then `bun scripts/run_test262_suite.ts --comment test262-results.json <baseline>` builds the markdown body and the workflow posts/updates a comment using marker `<!-- test262-results -->`. [Testing](testing.md#pr-workflow-githubworkflowspryml) describes the comment's contents. PR CI does not generate or upload the full-corpus test262 profile artifact.
 

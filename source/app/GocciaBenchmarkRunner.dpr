@@ -92,6 +92,7 @@ type
       const AReports: array of TReportSpec);
   protected
     function HonoredCapabilities: TGocciaHonoredCapabilities; override;
+    function DefaultJobCount: Integer; override;
     procedure Configure; override;
     procedure Validate; override;
     procedure AfterExecute; override;
@@ -193,6 +194,14 @@ begin
 end;
 
 { ---- options ---- }
+
+{ one file at a time unless --jobs asks for more: files measured side by side share the processors, and only one
+  file's thread at a time holds the JIT (JitOwned), so which files ran with it, and their numbers, would change from
+  run to run }
+function TGocciaBenchmarkRunnerApp.DefaultJobCount: Integer;
+begin
+  Result := 1;
+end;
 
 function TGocciaBenchmarkRunnerApp.HonoredCapabilities: TGocciaHonoredCapabilities;
 begin
