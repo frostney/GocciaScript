@@ -75,9 +75,10 @@ uses
   Process,
   StrUtils,
 
-  base64,
   ChildProcess,
-  FileUtils;
+  FileUtils,
+
+  Goccia.Base64;
 
 const
   GIT_EXECUTABLE = 'git';
@@ -433,6 +434,7 @@ var
   Patch: RawByteString;
   Paths: TStringArray;
   Lock: TSuiteLock;
+  Bytes: TBytes;
 begin
   { git finds the repository from the physical directory, so the ceiling
     above it comes from the physical path too: a suite reached through a
@@ -440,7 +442,13 @@ begin
   Suite := CanonicalHostPath(ASuiteDir);
   if Suite = '' then
     Suite := ExpandFileName(ASuiteDir);
-  Patch := DecodeStringBase64(ACorrection.EncodedPatch);
+  if not TryDecodeBase64Standard(ACorrection.EncodedPatch, Bytes) then
+    raise ETest262Correction.CreateFmt(
+      'the test262 correction %s is not valid base64: rebuild the runner ' +
+      'with build.pas, which embeds it', [ACorrection.Name]);
+  SetLength(Patch, Length(Bytes));
+  if Length(Bytes) > 0 then
+    Move(Bytes[0], Patch[1], Length(Bytes));
   if not TryReadTest262CorrectionPaths(Patch, Paths) then
     raise ETest262Correction.CreateFmt(
       'cannot read which files the test262 correction %s changes: every ' +

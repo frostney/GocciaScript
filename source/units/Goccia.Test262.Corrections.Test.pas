@@ -7,7 +7,6 @@ uses
   cthreads,
   BaseUnix,
   {$ENDIF}
-  base64,
   Classes,
   Process,
   SysUtils,
@@ -15,6 +14,7 @@ uses
   ChildProcess,
   TestingPascalLibrary,
 
+  Goccia.Base64,
   Goccia.Test262.Corrections;
 
 const
@@ -82,6 +82,7 @@ type
     procedure TestAStagedCorrectionIsNotTheCommits;
     procedure TestACorrectedCommitStopsTheRunWhateverTheWorkingTreeHas;
     procedure TestUnreadablePathsStopTheRun;
+    procedure TestAnEmbeddingThatIsNotBase64StopsTheRun;
     procedure TestTheCheckoutsIndexIsLeftAlone;
     {$IFDEF UNIX}
     procedure TestASuiteReachedThroughALinkIsCorrected;
@@ -94,9 +95,14 @@ type
   end;
 
 function Correction(const APatch: RawByteString): TTest262Correction;
+var
+  Bytes: TBytes;
 begin
+  SetLength(Bytes, Length(APatch));
+  if Length(APatch) > 0 then
+    Move(APatch[1], Bytes[0], Length(APatch));
   Result.Name := 'test262-1-x.patch';
-  Result.EncodedPatch := EncodeStringBase64(APatch);
+  Result.EncodedPatch := EncodeBase64Standard(Bytes);
 end;
 
 procedure RemoveTree(const ADirectory: string);
@@ -155,6 +161,8 @@ begin
     'tree has', TestACorrectedCommitStopsTheRunWhateverTheWorkingTreeHas);
   Test('a correction whose paths cannot be read stops the run',
     TestUnreadablePathsStopTheRun);
+  Test('a correction whose embedding is not base64 stops the run',
+    TestAnEmbeddingThatIsNotBase64StopsTheRun);
   Test('the checkout''s index is neither read nor locked',
     TestTheCheckoutsIndexIsLeftAlone);
   {$IFDEF UNIX}
@@ -433,6 +441,29 @@ begin
     'similarity index 100%'#10 +
     'rename from test/built-ins/y.js'#10 +
     'rename to test/built-ins/z.js'#10, 'cannot read which files')).ToBe(True);
+  Expect<string>(ReadSuiteFile(SuiteDir, TEST_PATH)).ToBe(ORIGINAL_TEST);
+end;
+
+{ the embedding is decoded strictly: a damaged one stops the run before git
+  sees anything, rather than handing git the bytes a lenient decoder kept }
+procedure TTest262CorrectionsTests.TestAnEmbeddingThatIsNotBase64StopsTheRun;
+var
+  Damaged: TTest262Correction;
+  Raised: Boolean;
+begin
+  WriteSuiteFile(SuiteDir, TEST_PATH, ORIGINAL_TEST);
+  CommitSuite;
+  Damaged := Correction(CORRECTION_PATCH);
+  Insert('*', Damaged.EncodedPatch, 5);
+  Raised := False;
+  try
+    ApplyTest262Correction(SuiteDir, Damaged);
+  except
+    on E: ETest262Correction do
+      Raised := (Pos('is not valid base64', E.Message) > 0) and
+        (Pos('test262-1-x.patch', E.Message) > 0);
+  end;
+  Expect<Boolean>(Raised).ToBe(True);
   Expect<string>(ReadSuiteFile(SuiteDir, TEST_PATH)).ToBe(ORIGINAL_TEST);
 end;
 
