@@ -88,6 +88,20 @@ function startServer() {
         response.end(JSON.stringify(Object.fromEntries(['authorization', 'cookie', 'proxy-authorization', 'x-other']
           .map((name) => [name, name in request.headers]))));
         return;
+      case '/utf8':
+        // a Location's bytes are UTF-8, written one character each
+        response.writeHead(302, 'Found', { location: Buffer.from('/caf\u00e9', 'utf8').toString('latin1') });
+        response.end();
+        return;
+      case '/caf%C3%A9':
+        response.writeHead(200, 'OK', { 'content-type': 'text/plain' });
+        response.end('utf-8 path');
+        return;
+      case '/host':
+        // the Host and User-Agent the request arrived with
+        response.writeHead(200, 'OK', { 'content-type': 'text/plain' });
+        response.end(`${request.headers.host} ${request.headers['user-agent']}`);
+        return;
       case '/ftp':
         response.writeHead(302, 'Found', { location: `ftp://127.0.0.1:${port}/file` });
         response.end();
@@ -253,6 +267,8 @@ async function checkFetch(runner) {
       `await show("twenty", fetch("${base}/chain/20"));`,
       `await show("twenty-one", fetch("${base}/chain/21"));`,
       `await show("scheme", fetch("${base}/ftp"));`,
+      `await show("utf8", fetch("${base}/utf8"));`,
+      `await show("host", fetch("${base}/host", { headers: { Host: "elsewhere.test" } }));`,
       '',
     ].join('\n'));
     const followed = await runModule(runner, dir, ['--fetch-device'],
@@ -267,9 +283,11 @@ async function checkFetch(runner) {
       'twenty 200 OK "end of the chain"',
       'twenty-one TypeError redirect limit exceeded: more than 20 redirects',
       'scheme TypeError Unsupported scheme: ftp',
+      'utf8 200 OK "utf-8 path"',
+      `host 200 OK ${JSON.stringify(`127.0.0.1:${server.port} GocciaScript/1.0`)}`,
     ]);
     console.log(`${runner}: HEAD answers at once; a redirect off the origin drops credentials; twenty redirects ` +
-      'are followed, a twenty-first and one to another scheme refused');
+      'are followed, a twenty-first and one to another scheme refused; a script\'s Host is not sent');
 
     const stuck = path.join(dir, 'stuck.js');
     fs.writeFileSync(stuck, `await fetch("${base}/hang");\nconsole.log("answered");\n`);

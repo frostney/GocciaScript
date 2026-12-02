@@ -8,7 +8,8 @@
 // rules before it looks the name up, then each address the name resolves to,
 // connecting only to an allowed one (fetch-device-net.mjs); a refusal answers
 // with the refused destination as its denied scope. It applies the redirect
-// mode, the timeout and the response ceiling with the client's messages, and
+// mode, the timeout and the response ceiling with the client's messages, sends
+// the client's own Host and, when the script names none, its User-Agent, and
 // drops Authorization, Cookie and Proxy-Authorization once a redirect leaves
 // the request's origin.
 
@@ -28,6 +29,16 @@ import { netVerdict, parseIPAddress } from './fetch-device-net.mjs';
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 const CREDENTIAL_HEADERS = new Set(['authorization', 'cookie', 'proxy-authorization']);
 const LOCALHOST_ADDRESSES = ['127.0.0.1', '::1'];
+// the built-in client's (HTTPClient.pas): a script's Host never reaches the server, as the
+// connection's own host goes there, and a request without a User-Agent gets this one
+const CLIENT_USER_AGENT = 'GocciaScript/1.0';
+
+/** The script's headers as the built-in client sends them: without its Host, with a User-Agent. */
+function clientHeaders(headers) {
+  const sent = headers.filter(([name]) => name.toLowerCase() !== 'host');
+  if (!sent.some(([name]) => name.toLowerCase() === 'user-agent')) sent.push(['user-agent', CLIENT_USER_AGENT]);
+  return sent;
+}
 
 class DeviceError extends Error {
   /** @param {string} message @param {string} [deniedScope] */
@@ -107,7 +118,7 @@ async function perform(request) {
   const signal = request.timeoutMs > 0 ? AbortSignal.timeout(request.timeoutMs) : undefined;
   const origin = new URL(request.url).origin;
   let url = new URL(request.url);
-  let headers = request.headers;
+  let headers = clientHeaders(request.headers);
   let redirects = 0;
   for (;;) {
     if (url.protocol !== 'http:' && url.protocol !== 'https:') {
@@ -132,7 +143,8 @@ async function perform(request) {
       response.destroy();
       if (request.redirect === 'error') throw new DeviceError(CLIENT_MESSAGES.redirectRefused);
       if (++redirects > MAX_REDIRECTS) throw new DeviceError(CLIENT_MESSAGES.redirectLimit(MAX_REDIRECTS));
-      url = new URL(location, url);
+      // a header's bytes arrive one character each; the built-in client reads Location as UTF-8
+      url = new URL(Buffer.from(location, 'latin1').toString('utf8'), url);
       continue;
     }
     let body;

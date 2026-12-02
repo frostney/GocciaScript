@@ -5,8 +5,9 @@
 #
 # Tab-separated: allow, deny, narrow (a second layer's allows), host, port,
 # address, verdict. A list is comma-separated and - means none. Scopes are
-# written as NetRulesJSON sends them (lower case, ports and prefixes in
-# decimal), and (all) is an unscoped allow (allowAll). Without an address the verdict is the name check's: allowed,
+# lower case with ports and prefixes in decimal, as NetRulesJSON sends them
+# (which writes an IPv6 address in full where a row may compress it), and
+# (all) is an unscoped allow (allowAll). Without an address the verdict is the name check's: allowed,
 # denied, notAllowed or privateNotNamed; with one, whether that resolved
 # address is allowed: allowed or refused.
 api.example.com	-	-	api.example.com	443	-	allowed

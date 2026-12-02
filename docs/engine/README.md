@@ -217,8 +217,9 @@ into the old space, where nothing moves. `goccia --test` grants the permissions 
 returns, as [Fetch Runtime APIs](../built-ins-fetch.md) describes, and without an embedder's
 [fetch transport](../embedding.md#fetch-transport) each request runs on a worker thread through the shared HTTP
 client, which checks the capability again on every hop and against every resolved address. Those hop decisions are
-audited when the request settles, at its `fetch()` call; a transport's request has none, and the transport owns the
-checks of its own I/O. The event loop settles finished requests before anything else, after observing any signal
+audited when the request settles, at its `fetch()` call; a transport owns the checks of its own I/O, and only a
+destination it refuses is audited, as a `net.fetch` deny
+([ADR 0237](../adr/0237-webassembly-fetch-goes-through-a-host-device-file.md)). The event loop settles finished requests before anything else, after observing any signal
 whose deadline passed, and while a request is in flight it waits for it before firing timers: the engine's timers do not
 keep real time, so an `AbortSignal.timeout` timer would otherwise abort the request as soon as the loop went idle.
 The wait wakes at a signal's deadline and at the run's timeout. A timer that is due while a request is in flight
