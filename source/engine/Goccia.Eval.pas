@@ -22,7 +22,8 @@ procedure InitEval;
 procedure SetEagerCompile(On: Boolean); noinline;
 { whether SetEagerCompile(True) is in force, for a caller that sets it for a while and puts it back }
 function EagerCompileOn: Boolean; noinline;
-{ how many warnings the last restricted-profile parse of a module or entry reported (OnWarning, OnModuleWarning) }
+{ how many warnings the last ParseAndCompileModule's restricted-profile parse found, counted before they were delivered
+  (so a compile a warning handler starts does not change it); 0 for an unrestricted or lazy compile }
 function LastParseWarningCount: Integer; noinline;
 { sets a TGocciaParser's options from the active language profile (Goccia.Core) }
 procedure ApplyProfileOptions(P: TObject; Module: Boolean);
@@ -155,9 +156,12 @@ begin
   Result := LazyMode = 1;
 end;
 
+threadvar
+  ModuleParseWarnings: Integer;
+
 function LastParseWarningCount: Integer;
 begin
-  Result := EntryWarningCount;
+  Result := ModuleParseWarnings;
 end;
 
 function LazyOn: Boolean;
@@ -835,9 +839,10 @@ end;
 function ParseAndCompileModule(const Source, FileName: UnicodeString; Id: Integer; var T: PFuncTemplate;
   var Info: TModuleInfo; var Err, ErrName: UnicodeString; ScriptCompanion: Boolean): Boolean;
 var L: TGocciaLexer; P: TGocciaParser; Prog: TGocciaProgram; Settled: TGocciaSourceType;
-  Locations: TModuleDeclarationLocations; N: TGocciaStatement;
+  Locations: TModuleDeclarationLocations; N: TGocciaStatement; Warned: Integer;
 begin
   Info := nil;
+  ModuleParseWarnings := 0;
   ExcludeHostSource(FileName);
   if not ScriptCompanion and LazyOn and LazyParseAndCompileModule(Source, FileName, Id, T, Info, Err, ErrName, Result) then Exit;
   Result := False;
@@ -858,7 +863,9 @@ begin
       else if ActiveProfile.Restricted then
       begin
         Prog := HostParse(Source, FileName, stModule, Settled, @Locations);
+        Warned := EntryWarningCount;
         ReportModuleWarnings(FileName);
+        ModuleParseWarnings := Warned;
       end
       else
       begin

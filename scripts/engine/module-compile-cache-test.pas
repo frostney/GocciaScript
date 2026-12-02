@@ -15,7 +15,8 @@ uses
   SysUtils,
   Goccia.Core,
   Goccia.Embed,
-  Goccia.HostAPI;
+  Goccia.HostAPI,
+  TestingPascalLibrary;
 
 type
   TTestCache = class
@@ -24,6 +25,8 @@ type
     Lookups, Hits, Stores: Integer;
     { the lookups and content checks, in order, by file name }
     Log: TStringList;
+    { the path each lookup was asked for, by file name }
+    LookupPaths: TStringList;
     { what the next lookups answer instead of a stored entry, for the module whose path ends with OverridePath }
     OverridePath: UnicodeString;
     OverrideBytes: RawByteString;
@@ -48,13 +51,13 @@ type
 var
   Dir: string;
 
+type
+  ECheckFailed = class(Exception);
+
+{ a failed check raises, so the test's own cleanup runs before the program reports it }
 procedure Check(ACondition: Boolean; const AMessage: UnicodeString);
 begin
-  if not ACondition then
-  begin
-    WriteLn(ErrOutput, 'FAIL ', AMessage);
-    Halt(1);
-  end;
+  if not ACondition then raise ECheckFailed.Create(string(AMessage));
 end;
 
 constructor TTestCache.Create;
@@ -62,12 +65,14 @@ begin
   inherited Create;
   Entries := TDictionary<UnicodeString, RawByteString>.Create;
   Log := TStringList.Create;
+  LookupPaths := TStringList.Create;
 end;
 
 destructor TTestCache.Destroy;
 begin
   Entries.Free;
   Log.Free;
+  LookupPaths.Free;
   inherited;
 end;
 
@@ -80,6 +85,7 @@ function TTestCache.Lookup(const Path, Source: UnicodeString; Completion: Boolea
 begin
   Inc(Lookups);
   Log.Add('lookup ' + ExtractFileName(Path));
+  LookupPaths.Values[ExtractFileName(Path)] := Path;
   Bytes := '';
   if (OverridePath <> '') and (Copy(Path, Length(Path) - Length(OverridePath) + 1, MaxInt) = OverridePath) then
   begin
@@ -269,6 +275,20 @@ begin
   WriteLn('ok   a filling run and a cached run print what an uncached run prints');
 end;
 
+{ the bytes CompileArtifact writes for Source at Path, on an engine of its own }
+function CompiledElsewhere(const Path, Source: UnicodeString): RawByteString;
+var Engine: TGocciaEngine; R: TGocciaRunResult; Bytes: TBytes;
+begin
+  Engine := TGocciaEngine.Create;
+  try
+    Engine.SourceKind := gskModule;
+    Check(Engine.CompileArtifact(string(Path), Source, Bytes, R), 'CompileArtifact: ' + R.ErrorMessage);
+  finally
+    Engine.Free;
+  end;
+  SetString(Result, PAnsiChar(@Bytes[0]), Length(Bytes));
+end;
+
 procedure TestRefusedEntries;
 var Cache: TTestCache; R: TGocciaRunResult; Plain, Got: UnicodeString; Damaged: RawByteString;
 begin
@@ -302,6 +322,14 @@ begin
     Got := RunMain(Cache, R);
     Check(Got = Plain, 'another path''s entry ran ' + Got);
     Check(Cache.Stores = 1, Format('another path''s entry: %d stores', [Cache.Stores]));
+
+    { a valid bytecode file of this module, for its path and profile, that never reached a store: only bytes the
+      engine stored are trusted, so it compiles from source and is stored }
+    Cache.OverrideBytes := CompiledElsewhere(Cache.LookupPaths.Values['lib.mjs'], ReadFile('lib.mjs'));
+    Cache.ResetCounts;
+    Got := RunMain(Cache, R);
+    Check(Got = Plain, 'unstored entry ran ' + Got);
+    Check(Cache.Stores = 1, Format('an entry no store was given: %d stores', [Cache.Stores]));
     Cache.OverridePath := '';
 
     { another profile: the entries the default profile stored do not fit an engine with while loops }
@@ -313,7 +341,7 @@ begin
   finally
     Cache.Free;
   end;
-  WriteLn('ok   entries that fail the bytecode checks, another path''s and another profile''s compile from source');
+  WriteLn('ok   bytes no store was given, another path''s and another profile''s compile from source');
 end;
 
 procedure TestCompletionIsPartOfTheKey;
@@ -532,23 +560,63 @@ begin
   WriteLn('ok   a run whose entry does not compile leaves no hook behind');
 end;
 
-{ claims a directory of its own in the temp directory, as TestingPascalLibrary's CreateUniqueTempDir does (that unit
-  is not one of the engine's) }
-function CreateOwnTempDir: string;
-var N: Integer;
-begin
-  for N := 1 to 1000 do
-  begin
-    Result := IncludeTrailingPathDelimiter(GetTempDir(False)) + 'goccia-module-cache-' + IntToStr(GetProcessID) +
-      '-' + IntToStr(N);
-    if CreateDir(Result) then Exit(IncludeTrailingPathDelimiter(Result));
-    if not DirectoryExists(Result) then raise Exception.Create('cannot create ' + Result);
+type
+  TThrowingWarnings = class
+  public
+    procedure Warning(const Message, Suggestion: UnicodeString; Line, Column: Integer);
   end;
-  raise Exception.Create('no free temp directory name');
+
+procedure TThrowingWarnings.Warning(const Message, Suggestion: UnicodeString; Line, Column: Integer);
+begin
+  raise Exception.Create('warning handler refused');
+end;
+
+procedure TestThrowingWarningHandlerLeavesNoHook;
+{ an entry warning whose handler raises ends the run there: its hooks end with it }
+var Cache: TTestCache; Engine: TGocciaEngine; Thrower: TThrowingWarnings; Profile: TLangProfile; R: TGocciaRunResult;
+  Err: UnicodeString; Raised: Boolean;
+begin
+  WriteFile('main.mjs', 'var legacy = 1;' + LineEnding + 'console.log(legacy);');
+  WriteFile('globals.mjs', 'export const fromGlobals = 1;');
+  Cache := TTestCache.Create;
+  Thrower := TThrowingWarnings.Create;
+  try
+    Engine := TGocciaEngine.Create;
+    try
+      Profile := Engine.Profile;
+      Profile.WarningUnsupported := True;
+      Engine.Profile := Profile;
+      Engine.OnWarning := Thrower.Warning;
+      Raised := False;
+      try
+        RunMain(Cache, R, Engine);
+      except
+        on E: Exception do Raised := E.Message = 'warning handler refused';
+      end;
+      Check(Raised, 'the warning handler did not run');
+      Engine.OnWarning := nil;
+      Engine.ModuleCacheLookup := nil;
+      Engine.ModuleCacheStore := nil;
+      Engine.ModuleContentCheck := nil;
+      Cache.ResetCounts;
+      Err := '';
+      Check(Engine.InjectModuleGlobals(Dir + 'globals.mjs', Err), 'globals module: ' + Err);
+      Check((Cache.Lookups = 0) and (Cache.Stores = 0) and (Cache.Log.Count = 0),
+        'a setup load after the refused warning reached the callbacks: ' + Cache.Log.CommaText);
+    finally
+      Engine.Free;
+    end;
+  finally
+    Thrower.Free;
+    Cache.Free;
+    DeleteFile(Dir + 'globals.mjs');
+  end;
+  WriteLn('ok   a warning handler that raises leaves no hook behind');
 end;
 
 begin
-  Dir := CreateOwnTempDir;
+  Dir := IncludeTrailingPathDelimiter(CreateUniqueTempDir('goccia-module-cache-'));
+  try
   try
     TestFillThenHit;
     TestRefusedEntries;
@@ -558,6 +626,14 @@ begin
     TestSuspensionKeepsCompiledLiveness;
     TestWarningsAreNotCached;
     TestFailedRunLeavesNoHook;
+    TestThrowingWarningHandlerLeavesNoHook;
+  except
+    on E: ECheckFailed do
+    begin
+      WriteLn(ErrOutput, 'FAIL ', E.Message);
+      ExitCode := 1;
+    end;
+  end;
   finally
     DeleteFile(Dir + 'main.mjs');
     DeleteFile(Dir + 'lib.mjs');

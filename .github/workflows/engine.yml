@@ -342,7 +342,7 @@ jobs:
 
       - name: An embedder keeps compiled modules and a hit runs as a compile from source does
         run: |
-          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine -Fusource/shared \
             -obuild/module-compile-cache-test scripts/engine/module-compile-cache-test.pas
           timeout 120 build/module-compile-cache-test
 

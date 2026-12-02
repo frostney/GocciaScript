@@ -190,6 +190,7 @@ type
     procedure SetHeapSnapshots(V: Boolean);
     procedure SetOnModuleWarning(const Value: TGocciaModuleWarningEvent);
     function RunEntry(const FileName: string; const Source: UnicodeString): TGocciaRunResult;
+    function RunEntryHooked(const FileName: string; const Source: UnicodeString): TGocciaRunResult;
     function RunEntered(const FileName: string; const Source: UnicodeString): TGocciaRunResult;
     function RunTestsEntered(var Json, Err: UnicodeString; var Aborted: TGocciaAbort): Boolean;
     function RunBenchmarksEntered(Deterministic: Boolean; out Entries: TGocciaBenchEntries; out Total: Integer;
@@ -1522,7 +1523,22 @@ begin
   if Result.Aborted <> gaHostAbort then FAuditDeliveryFailed := False;
 end;
 
+{ RunEntryHooked, whose run hooks (resolver, content check, compiled module cache, bytecode check, provider graph) end
+  with it however it ends: a later setup load reaches none of a host's callbacks }
 function TGocciaEngine.RunEntry(const FileName: string; const Source: UnicodeString): TGocciaRunResult;
+begin
+  try
+    Result := RunEntryHooked(FileName, Source);
+  finally
+    SetHostResolver(nil);
+    SetModuleContentCheck(nil);
+    SetModuleCache(nil, nil);
+    SetArtifactCheck(nil);
+    SetProviderGraphCheck(nil);
+  end;
+end;
+
+function TGocciaEngine.RunEntryHooked(const FileName: string; const Source: UnicodeString): TGocciaRunResult;
 var Kind, Phase, I, ScriptId: Integer; T: PFuncTemplate;
   Err, EntryKey: UnicodeString; LoadFailed: TModuleLoadFailure;
   S, Thrown, Completion, Imports: TValue; Start: Int64;
@@ -1676,12 +1692,6 @@ begin
     Result.ErrorSuggestion := ParseErrorSuggestion;
     DiscardEmbedderWork;
     ReportSharedCount(Result);
-    { the run's hooks end with it, as on the other early exits: a later setup load must not reach a host's callback }
-    SetHostResolver(nil);
-    SetModuleContentCheck(nil);
-    SetModuleCache(nil, nil);
-    SetArtifactCheck(nil);
-    SetProviderGraphCheck(nil);
     Exit;
   end;
   Result.Compiled := True;

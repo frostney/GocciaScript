@@ -173,8 +173,9 @@ type
     was given for a module with this Path, Source and Completion, or False; Store keeps the bytecode file of a module
     that compiled from source. Path is the module's diagnostic path, Source the text the engine read from the module's
     file (or the entry's source), Completion whether the module compiled as the entry whose completion value the run
-    reports. A hit is used only when its bytes load as a bytecode file of this engine, match the run's profile and
-    name Path; anything else compiles from source. Neither may raise or run script code. }
+    reports. A hit is used only when its bytes are one of the bytecode files this process stored (by SHA-256, the most
+    recent STORED_ARTIFACT_LIMIT), record Path and match the run's profile; anything else compiles from source.
+    Neither may run script code; an ordinary exception from Lookup counts as a miss, from Store as no store. }
   TModuleCacheLookup = function(const Path, Source: UnicodeString; Completion: Boolean;
     out Bytes: RawByteString): Boolean of object;
   TModuleCacheStore = procedure(const Path, Source: UnicodeString; Completion: Boolean;
@@ -1326,35 +1327,45 @@ begin
   Result := LoadArtifactRecord(Address, Gbc.Path, B, M);
 end;
 
+const
+  { how many stored bytecode files the engine remembers; an older one's answer is a miss }
+  STORED_ARTIFACT_LIMIT = 16384;
+
 var
-  { the SHA-256 of every bytecode file this process handed to a compiled module cache's store (SetModuleCache), for
-    every thread's engines: a lookup's answer is used only when it is one of them, so its bytes are intact and its
-    code keeps the compiler's liveness at each suspension (LoadArtifact's KeepSuspensionLiveness) }
-  StoredArtifacts: TDictionary<string, Byte>;
+  { the SHA-256 of the bytecode files this process handed to a compiled module cache's store (SetModuleCache), for
+    every thread's engines, the most recent STORED_ARTIFACT_LIMIT of them: a lookup's answer is used only when it is
+    one of them, so its bytes are intact and its code keeps the compiler's liveness at each suspension (LoadArtifact's
+    KeepSuspensionLiveness) }
+  StoredArtifacts: TDictionary<RawByteString, Byte>;
+  { the same digests, oldest first }
+  StoredArtifactOrder: TQueue<RawByteString>;
   StoredArtifactsLock: TRTLCriticalSection;
 
-function ArtifactDigest(const B: RawByteString): string;
+function ArtifactDigest(const B: RawByteString): RawByteString;
 var C: TSHA256Context;
 begin
   SHA256Init(C);
   if B <> '' then SHA256Update(C, Pointer(B), Length(B));
-  Result := SHA256FinalHex(C);
+  Result := RawByteString(SHA256FinalHex(C));
 end;
 
 procedure RememberStoredArtifact(const B: RawByteString);
-var D: string;
+var D: RawByteString;
 begin
   D := ArtifactDigest(B);
   EnterCriticalSection(StoredArtifactsLock);
   try
-    StoredArtifacts.AddOrSetValue(D, 0);
+    if StoredArtifacts.ContainsKey(D) then Exit;
+    if StoredArtifactOrder.Count >= STORED_ARTIFACT_LIMIT then StoredArtifacts.Remove(StoredArtifactOrder.Dequeue);
+    StoredArtifacts.Add(D, 0);
+    StoredArtifactOrder.Enqueue(D);
   finally
     LeaveCriticalSection(StoredArtifactsLock);
   end;
 end;
 
 function IsStoredArtifact(const B: RawByteString): Boolean;
-var D: string;
+var D: RawByteString;
 begin
   D := ArtifactDigest(B);
   EnterCriticalSection(StoredArtifactsLock);
@@ -1391,11 +1402,28 @@ begin
   Sources := JSModuleSourcesOn;
   Current := CurrentArtifactProfile(True, Sources, Unr);
   if not Current.Matches(RecordedProfile) or (Unr <> RecordedUnr) then Exit;
+  { the host's check sees the header's path and profile, before anything is decoded: whatever it does, the templates
+    released below are only this answer's }
   Check := ArtifactCheck;
+  if Assigned(Check) then
+  begin
+    A := Default(TGocciaArtifact);
+    A.SourcePath := Recorded;
+    A.Profile := RecordedProfile;
+    A.Unrestricted := RecordedUnr;
+    try
+      if not Check(A, Err) then Exit;
+    except
+      on E: Exception do
+      begin
+        if IsEngineFault(E) then raise;
+        Exit;
+      end;
+    end;
+  end;
   Mark := TemplateMark;
   A := Default(TGocciaArtifact);
-  if LoadArtifact(PByte(B), Length(B), M.DiagPath, M.Id + 1, A, Err, True) and (A.Info <> nil) and
-    (not Assigned(Check) or Check(A, Err)) then
+  if LoadArtifact(PByte(B), Length(B), M.DiagPath, M.Id + 1, A, Err, True) and (A.Info <> nil) then
   begin
     M.Tpl := A.Top;
     M.Info := A.Info;
@@ -1560,11 +1588,16 @@ begin
     Completion := ModuleReturnLast;
     if Cacheable and Assigned(Lookup) and LoadCachedModule(M, Src, Completion) then
       Compiled := True
-    else if Cacheable and Assigned(Store) then
-      Compiled := CompileAndStoreModule(M, Src, Completion, Err, ErrName)
     else
-      Compiled := ParseAndCompileModule(Src, M.DiagPath, M.Id + 1, M.Tpl, M.Info, Err, ErrName,
-        Address.ScriptOrigin <> '');
+    begin
+      { a lookup may have compiled something of its own (CompileArtifact resets the flag) }
+      ModuleReturnLast := Completion;
+      if Cacheable and Assigned(Store) then
+        Compiled := CompileAndStoreModule(M, Src, Completion, Err, ErrName)
+      else
+        Compiled := ParseAndCompileModule(Src, M.DiagPath, M.Id + 1, M.Tpl, M.Info, Err, ErrName,
+          Address.ScriptOrigin <> '');
+    end;
   finally
     ModuleReturnLast := False;
   end;
@@ -3003,6 +3036,7 @@ begin
   FreeAndNil(Mods);
   ScriptBases := nil;
   SetHostModuleHook(nil);
+  SetModuleCache(nil, nil);
 end;
 
 procedure InitModules;
@@ -3051,9 +3085,11 @@ end;
 initialization
   RegisterThreadvarCleanup(@GocciaModulesThreadvarCleanup);
   InitCriticalSection(StoredArtifactsLock);
-  StoredArtifacts := TDictionary<string, Byte>.Create;
+  StoredArtifacts := TDictionary<RawByteString, Byte>.Create;
+  StoredArtifactOrder := TQueue<RawByteString>.Create;
 
 finalization
+  StoredArtifactOrder.Free;
   StoredArtifacts.Free;
   DoneCriticalSection(StoredArtifactsLock);
 end.

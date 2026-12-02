@@ -876,7 +876,12 @@ threadvar
 procedure VerifyArtifact(const A: TGocciaArtifact);
 begin
   if ScrambleSeed < 0 then ScrambleSeed := StrToInt64Def(GetEnvironmentVariable('GOCCIA_ARTIFACT_SCRAMBLE'), 0);
-  if ScrambleSeed > 0 then Scramble(A.Top);
+  if ScrambleSeed > 0 then
+  begin
+    { scrambled code is no longer what the compiler proved its liveness for }
+    KeepLiveness := False;
+    Scramble(A.Top);
+  end;
   VerifyModuleInfo(A);
   VerifyTree(A.Top, nil, True);
 end;
