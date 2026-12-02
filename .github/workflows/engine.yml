@@ -205,6 +205,19 @@ jobs:
       - name: HTML-like comments only under compat-annex-b
         run: bash scripts/engine/html-like-comments-test.sh build/engine/goccia
 
+      - name: Goccia.build.gcStress follows --gc-stress and --gc-verify
+        # The tests that build large heaps read the flag to shrink under the GC-stress sweep (ADR 0241); were it false
+        # there, they would run past the sweep's timeout and go unchecked.
+        run: |
+          printf '%s\n' 'test("flag", () => { console.log("gcStress=" + Goccia.build.gcStress); });' > "$RUNNER_TEMP/gcstress-flag.js"
+          for flags in "" --gc-stress --gc-verify; do
+            want=gcStress=true
+            [ -z "$flags" ] && want=gcStress=false
+            got=$(build/engine/goccia $flags --test "$RUNNER_TEMP/gcstress-flag.js" | grep '^gcStress=')
+            echo "goccia $flags --test: $got"
+            test "$got" = "$want"
+          done
+
       - name: Dead registers past StackTop under small nurseries with heap verification
         # A return or a compiled field initializer that raises StackTop over slots a collection skipped meets stale
         # pointers (#2325), and so does a return into a caller whose own registers ended past its callee's (#2279), which

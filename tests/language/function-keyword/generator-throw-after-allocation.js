@@ -7,7 +7,10 @@ features: [generators]
 // is completed, so its next() returns { done: true }. Called often enough the
 // body is compiled; the body allocates enough to run collections before it
 // throws, which once left the generator marked as still running ("Generator
-// is already running") on the compiled path.
+// is already running") on the compiled path. Under GC stress, which collects
+// every few kilobytes and verifies the heap each time, a shorter loop still
+// runs collections in the body (ADR 0241).
+const allocations = (typeof Goccia !== "undefined" && Goccia.build.gcStress) ? 1_000 : 20_000;
 function* allocatesThenThrows(n) {
   let total = 0;
   for (const i of Array.from({ length: n }, (_, k) => k)) {
@@ -39,7 +42,7 @@ describe("a generator that throws after allocating", () => {
   test("is done after the throw, every time", () => {
     for (const _ of Array.from({ length: 30 })) consume(0);
     const seen = new Set();
-    for (const _ of Array.from({ length: 30 })) seen.add(consume(20000));
+    for (const _ of Array.from({ length: 30 })) seen.add(consume(allocations));
     expect([...seen]).toEqual(['boom {"done":true}']);
   });
 });
