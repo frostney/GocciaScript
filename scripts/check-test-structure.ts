@@ -422,17 +422,39 @@ const codeOnly = (text: string): string => {
 const TEST_MODIFIERS = new Set(["only", "skip", "todo", "each", "runIf", "skipIf"]);
 const REGISTRAR_FACTORIES = new Set(["each", "runIf", "skipIf"]);
 
-// The index just past the bracket that closes the one at `open` in code-only
-// text, or the text's length when it is unclosed.
+// The index just past the parenthesis or template that closes the one at
+// `open` in code-only text (a template's substitutions may hold parentheses and
+// templates of their own), or the text's length when it is unclosed.
 const pastClosing = (code: string, open: number): number => {
-  const pairs: Record<string, string> = { "(": ")", "`": "`" };
-  const close = pairs[code[open]];
-  if (close === "`") {
-    const end = code.indexOf("`", open + 1);
-    return end < 0 ? code.length : end + 1;
-  }
+  const pastTemplate = (start: number): number => {
+    let index = start + 1;
+    while (index < code.length) {
+      if (code[index] === "`") return index + 1;
+      if (code[index] === "$" && code[index + 1] === "{") {
+        let depth = 1;
+        index += 2;
+        while (index < code.length && depth > 0) {
+          if (code[index] === "`") {
+            index = pastTemplate(index);
+            continue;
+          }
+          if (code[index] === "{") depth++;
+          else if (code[index] === "}") depth--;
+          index++;
+        }
+        continue;
+      }
+      index++;
+    }
+    return code.length;
+  };
+  if (code[open] === "`") return pastTemplate(open);
   let depth = 0;
   for (let index = open; index < code.length; index++) {
+    if (code[index] === "`") {
+      index = pastTemplate(index) - 1;
+      continue;
+    }
     if (code[index] === "(") depth++;
     else if (code[index] === ")" && --depth === 0) return index + 1;
   }
@@ -444,48 +466,97 @@ const skipSpace = (code: string, index: number): number => {
   return index;
 };
 
-// Whether the file registers a test: a call of describe, test or it (bare,
-// through globalThis, or through a namespace or an alias imported from
-// goccia:test or vitest), with any chain of the testing API's modifiers, and
-// a second call after each, runIf or skipIf. A method definition named like one
-// (a snapshot serializer's test(value) { ... }), a method of another object
-// (pattern.test(text), it.next()) and a registrar kept for later
-// (test.each(rows)) are not.
+// The last non-space character before `index`, and the word it ends, if any.
+const before = (code: string, index: number): { character: string; word: string } => {
+  let end = index;
+  while (end > 0 && /\s/.test(code[end - 1])) end--;
+  let start = end;
+  while (start > 0 && /[\w$]/.test(code[start - 1])) start--;
+  return { character: code[end - 1] ?? "", word: code.slice(start, end) };
+};
+
+// What may come right before a method or function definition's name: the
+// start, a class or object body's punctuation, or a keyword that introduces one.
+const DEFINITION_PREFIX_WORDS = new Set(["function", "async", "static", "get", "set"]);
+const startsDefinition = (code: string, index: number): boolean => {
+  const { character, word } = before(code, index);
+  if (word !== "") return DEFINITION_PREFIX_WORDS.has(word);
+  return character === "" || "{};,*".includes(character);
+};
+
+// Whether the file registers a test: a call of describe, test or it (a
+// testing global, globalThis's, or one imported from goccia:test or vitest
+// under any name or namespace), through any chain of the testing API's
+// modifiers and registrar calls, ending in the call that registers. A method
+// or function definition named like one (a snapshot serializer's test(value)
+// { ... }), a method of another object (pattern.test(text), it.next()), a
+// binding imported from another module under one of those names, and a
+// registrar kept for later (test.each(rows)) are not.
 const declaresTests = (text: string): boolean => {
   const code = codeOnly(text);
   const names = new Set(["describe", "test", "it"]);
   const owners = ["globalThis"];
   for (const match of code.matchAll(
-    /\bimport\s*(?:\*\s*as\s+([\w$]+)|\{([^}]*)\})\s*from\s*(["'])/g,
+    /\bimport\s+(?:([\w$]+)\s*,?\s*)?(?:\*\s*as\s+([\w$]+)|\{([^}]*)\})?\s*from\s*(["'])/g,
   )) {
     const quote = (match.index ?? 0) + match[0].length - 1;
-    const specifier = text.slice(quote + 1, text.indexOf(match[3], quote + 1));
-    if (specifier !== "goccia:test" && specifier !== "vitest") continue;
-    if (match[1]) owners.push(match[1]);
-    for (const binding of (match[2] ?? "").split(",")) {
-      const alias = /^\s*(describe|test|it)\s+as\s+([\w$]+)\s*$/.exec(binding);
-      if (alias) names.add(alias[2]);
+    const specifier = text.slice(quote + 1, text.indexOf(match[4], quote + 1));
+    const testing = specifier === "goccia:test" || specifier === "vitest";
+    const locals: [string, string][] = [];
+    if (match[1]) locals.push(["default", match[1]]);
+    if (match[2]) locals.push(["*", match[2]]);
+    for (const binding of (match[3] ?? "").split(",")) {
+      const parts = /^\s*([\w$]+)(?:\s+as\s+([\w$]+))?\s*$/.exec(binding);
+      if (parts) locals.push([parts[1], parts[2] ?? parts[1]]);
+    }
+    for (const [imported, local] of locals) {
+      if (testing && imported === "*") owners.push(local);
+      else if (testing && names.has(imported)) names.add(local);
+      else names.delete(local); // another module's binding shadows a testing global
     }
   }
+  if (names.size === 0) return false;
   const call = new RegExp(
-    `(?<![\\w$.])(?:(?:${owners.map(escapeRegularExpression).join("|")})\\s*\\.\\s*)?` +
-      `(?:${[...names].map(escapeRegularExpression).join("|")})(?![\\w$])` +
-      "((?:\\s*\\.\\s*[\\w$]+)*)\\s*([(`])",
+    `(?:(?:${owners.map(escapeRegularExpression).join("|")})\\s*\\.\\s*)?` +
+      `\\b(?:${[...names].map(escapeRegularExpression).join("|")})(?![\\w$])`,
     "g",
   );
   for (const match of code.matchAll(call)) {
-    const modifiers = match[1].split(".").map((part) => part.trim()).filter(Boolean);
-    if (!modifiers.every((modifier) => TEST_MODIFIERS.has(modifier))) continue;
-    const open = (match.index ?? 0) + match[0].length - 1;
-    let after = skipSpace(code, pastClosing(code, open));
-    if (modifiers.some((modifier) => REGISTRAR_FACTORIES.has(modifier))) {
-      // test.each(rows)(title, fn), test.each`table`(title, fn)
-      if (code[after] === "(") return true;
-      continue;
+    const start = match.index ?? 0;
+    const previous = before(code, start).character;
+    // a member of another object, or part of a longer name
+    if (previous === "." || /[\w$]/.test(code[start - 1] ?? "")) continue;
+    let index = skipSpace(code, start + match[0].length);
+    let factory = false; // the last link names a modifier that returns a registrar
+    let links = 0;
+    for (;;) {
+      if (code[index] === ".") {
+        const modifier = /^\.\s*([\w$]+)/.exec(code.slice(index, index + 64));
+        if (!modifier || !TEST_MODIFIERS.has(modifier[1])) break;
+        factory = REGISTRAR_FACTORIES.has(modifier[1]);
+        index = skipSpace(code, index + modifier[0].length);
+        links++;
+      } else if (code[index] === "(" || code[index] === "`") {
+        const tagged = code[index] === "`";
+        const past = pastClosing(code, index);
+        if (factory) {
+          // each(rows), runIf(condition), a tagged each`table`: a registrar
+          factory = false;
+          index = skipSpace(code, past);
+          links++;
+          continue;
+        }
+        if (tagged) break;
+        if (links === 0) {
+          // `name(...) {` or `name(...): Type {` defines a method or function
+          const after = skipSpace(code, past);
+          if ((code[after] === "{" || code[after] === ":") && startsDefinition(code, start)) break;
+        }
+        return true;
+      } else {
+        break;
+      }
     }
-    if (match[2] === "`") continue;
-    // `name(...) {` or `name(...): Type {` defines a method or function
-    if (code[after] !== "{" && code[after] !== ":") return true;
   }
   return false;
 };
@@ -519,6 +590,15 @@ const selfTest = (): number => {
     ["a serializer's methods", false, "export default {\n  test(value) {\n    return true;\n  },\n  serialize(value) {\n    return String(value);\n  },\n};\n"],
     ["a typed method", false, "class A {\n  describe(): string {\n    return \"a\";\n  }\n}\n"],
     ["a function declaration", false, "export function test(value) {\n  return value;\n}\n"],
+    ["in a conditional", true, 'true ? test("x", () => {}) : undefined;\n'],
+    ["a conditional table", true, 'test.runIf(true).each([[1]])("case %d", () => {});\n'],
+    ["a tagged table with a nested template", true, "test.each`\n  a\n  ${`x${1}`}\n`(\"$a\", () => {});\n"],
+    ["a default import from vitest", false, 'import vitest from "vitest";\nexport default vitest;\n'],
+    ["another module's binding named test", false, 'import { localFunction as test } from "./local-module.js";\ntest();\n'],
+    ["another module's default named it", false, 'import it from "./iterate.js";\nit(1);\n'],
+    ["a method across a comment", false, 'export const ok = /x/. /* predicate */ test("x");\n'],
+    ["a getter named it", false, "export const o = {\n  get it() {\n    return 1;\n  },\n};\n"],
+    ["an async method", false, "export const o = {\n  async test(value) {\n    return value;\n  },\n};\n"],
     ["a file made not to parse", false, 'export const broken = "unterminated;\nexport const x = (;\n'],
   ];
   let failures = 0;
