@@ -8943,6 +8943,17 @@ begin
   Result := (CI < 0) or ((O^.Shape^.PFlags[CI] and pfConfigurable) <> 0);
 end;
 
+{ an object a class's computed method or accessor may be defined on: an ordinary object, function or array that is
+  extensible. A non-configurable property of that name is the instruction's own TypeError, as in compiled code. }
+function OpdDefineObject(V: TValue): Boolean;
+var O: PObj;
+begin
+  Result := False;
+  if not IsObject(V) then Exit;
+  O := ObjOf(V);
+  Result := (O^.OKind in [okPlain, okFunction, okArray]) and ((O^.OFlags and 8) = 0);
+end;
+
 { an object literal's __proto__: what [[SetPrototypeOf]] would do (an extensible ordinary object, no cycle) }
 function OpdLiteralProto(Target, Proto: TValue): Boolean;
 var O: PObj; P: TValue; N: Integer;
@@ -12436,7 +12447,7 @@ LReload:
           ObjOf(V)^.Aux1 := R[A];
           WriteBarrier(@ObjOf(V)^.Hdr, R[A]);
           if not ToPropKey(R[I shr 40], Key) then goto LThrow;
-          if Tpl^.Loaded and not OpdDefineTarget(R[A], Key) then begin Fr^.PC := PC; XBadOperand; goto LThrow; end;
+          if Tpl^.Loaded and not OpdDefineObject(R[A]) then begin Fr^.PC := PC; XBadOperand; goto LThrow; end;
           { DefineMethodProperty: DefinePropertyOrThrow fails on a non-configurable own property (a class's prototype) }
           CI := ShapeLookup(ObjOf(R[A])^.Shape, Key);
           if (CI >= 0) and ((ObjOf(R[A])^.Shape^.PFlags[CI] and pfConfigurable) = 0) then
@@ -12450,7 +12461,7 @@ LReload:
         begin
           Fr^.PC := PC;
           if not ToPropKey(R[I shr 40], Key) then goto LThrow;
-          if Tpl^.Loaded and not (OpdDefineTarget(R[A], Key) and OpdClosure(R[((I shr 24) and $FFFF) and $7FFF])) then
+          if Tpl^.Loaded and not (OpdDefineObject(R[A]) and OpdClosure(R[((I shr 24) and $FFFF) and $7FFF])) then
             begin Fr^.PC := PC; XBadOperand; goto LThrow; end;
           CI := ShapeLookup(ObjOf(R[A])^.Shape, Key);
           if (CI >= 0) and ((ObjOf(R[A])^.Shape^.PFlags[CI] and pfConfigurable) = 0) then
