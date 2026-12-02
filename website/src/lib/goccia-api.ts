@@ -6,8 +6,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path, { basename } from "node:path";
 import { NextResponse } from "next/server";
-import { buildEngineArgs, TIMEOUT_MS } from "@/lib/engine-args";
-import type { MemoryJson } from "@/lib/format-memory";
+import { KILL_GRACE_MS, TIMEOUT_MS } from "@/lib/engine-args";
 import {
   MAX_GOCCIA_CODE_BYTES,
   MAX_GOCCIA_TOOL_REQUEST_BYTES,
@@ -25,12 +24,24 @@ import {
   responseCacheSet,
 } from "@/lib/response-cache";
 import {
+  asRecord,
+  buildResponseBody,
+  buildRunnerArgs,
+  errorName,
+  MAX_OUTPUT_BYTES,
+  normalizeTiming,
+  numericProperty,
+  PUBLIC_TEST_FILE_NAME,
+  parseRunnerReport,
+  TEST_FILE_NAME,
+  TEST_RESULT_FILE_NAME,
+} from "@/lib/runner-protocol";
+import {
   DEFAULT_EXECUTION_MODE,
   type ExecutionMode,
   effectiveExecutionMode,
   findVersion,
   hostFilesystemBoundaryFlag,
-  isFlagSupported,
   isPublicExecutionSafe,
   parseAdvertisedFlags,
   resolvePublicDefaultVersion,
@@ -38,7 +49,6 @@ import {
 } from "@/lib/vendor-manifest";
 import { getVendorManifest } from "@/lib/vendor-manifest-server";
 
-const MAX_OUTPUT_BYTES = 256 * 1024;
 const MAX_BODY_BYTES = MAX_GOCCIA_TOOL_REQUEST_BYTES;
 const FEATURE_PROBE_TIMEOUT_MS = 2_000;
 const MAX_FEATURE_PROBE_OUTPUT_BYTES = 64 * 1024;
@@ -105,19 +115,6 @@ type TransportError = {
     | "ABORTED"
     | "UNKNOWN_VERSION"
     | "UNSAFE_ENGINE";
-};
-
-type TimingJson = {
-  lex_ms?: number;
-  parse_ms?: number;
-  compile_ms?: number;
-  exec_ms?: number;
-  total_ms?: number;
-  lex_ns?: number;
-  parse_ns?: number;
-  compile_ns?: number;
-  exec_ns?: number;
-  total_ns?: number;
 };
 
 type Invocation = {
@@ -352,46 +349,34 @@ async function prepareInvocation(
   binary: string,
   features: VendorFeatureSet | undefined,
 ): Promise<Invocation> {
-  const kind = config.kind === "execute" ? "loader" : "testRunner";
-  const engineArgs = buildEngineArgs(
-    { mode: body.mode, asi, compatVar, compatFunction },
-    features,
-    kind,
-  );
+  const options = { mode: body.mode, asi, compatVar, compatFunction };
 
   if (config.kind === "execute") {
-    const args: string[] = [];
-    if (isFlagSupported(features, "--output", "loader")) {
-      args.push("--output=json");
-    }
-    args.push(...engineArgs);
+    const { args } = buildRunnerArgs("execute", options, features, {
+      testFile: "",
+      resultFile: "",
+    });
     return { binary, args, stdin: code };
   }
 
   const dir = await mkdtemp(
     path.join(/* turbopackIgnore: true */ tmpdir(), "goccia-test-api-"),
   );
-  const testFile = path.join(/* turbopackIgnore: true */ dir, "inline-test.js");
-  const resultFile = path.join(/* turbopackIgnore: true */ dir, "results.json");
+  const testFile = path.join(/* turbopackIgnore: true */ dir, TEST_FILE_NAME);
+  const resultFile = path.join(
+    /* turbopackIgnore: true */ dir,
+    TEST_RESULT_FILE_NAME,
+  );
   await writeFile(/* turbopackIgnore: true */ testFile, code, "utf8");
 
-  // Build the test-runner arg list defensively: each flag is gated against
-  // the binary's probed feature set. When `--output=<path>` isn't supported
-  // we fall back to parsing stdout (`readInvocationResult` already handles
-  // an absent `resultFile`).
-  const args: string[] = [testFile];
-  if (isFlagSupported(features, "--no-progress", "testRunner")) {
-    args.push("--no-progress");
-  }
-  if (isFlagSupported(features, "--no-results", "testRunner")) {
-    args.push("--no-results");
-  }
-  let resolvedResultFile: string | undefined;
-  if (isFlagSupported(features, "--output", "testRunner")) {
-    args.push(`--output=${resultFile}`);
-    resolvedResultFile = resultFile;
-  }
-  args.push(...engineArgs);
+  // Without `--output=<path>` support `resultFile` comes back undefined and
+  // `readInvocationResult` parses stdout instead.
+  const { args, resultFile: resolvedResultFile } = buildRunnerArgs(
+    "test",
+    options,
+    features,
+    { testFile, resultFile },
+  );
 
   return {
     binary,
@@ -399,181 +384,10 @@ async function prepareInvocation(
     resultFile: resolvedResultFile,
     privateDirectory: dir,
     privateFileName: testFile,
-    publicFileName: "<inline-test.js>",
+    publicFileName: PUBLIC_TEST_FILE_NAME,
     cleanup: () =>
       rm(/* turbopackIgnore: true */ dir, { recursive: true, force: true }),
   };
-}
-
-function asRecord(value: unknown): Record<string, unknown> | null {
-  if (value && typeof value === "object" && !Array.isArray(value)) {
-    return value as Record<string, unknown>;
-  }
-  return null;
-}
-
-function optionalString(value: unknown): string | undefined {
-  return typeof value === "string" && value.length > 0 ? value : undefined;
-}
-
-function outputToText(value: unknown): string {
-  if (typeof value === "string") return value;
-  if (Array.isArray(value)) {
-    return value
-      .map((line) => (typeof line === "string" ? line : String(line)))
-      .join("\n");
-  }
-  return "";
-}
-
-function numberField(
-  record: Record<string, unknown>,
-  key: string,
-): number | undefined {
-  const value = record[key];
-  return typeof value === "number" && Number.isFinite(value)
-    ? value
-    : undefined;
-}
-
-function normalizeTiming(value: unknown): TimingJson | null {
-  const record = asRecord(value);
-  if (!record) return null;
-
-  const timing: TimingJson = {};
-  for (const key of [
-    "lex_ms",
-    "parse_ms",
-    "compile_ms",
-    "exec_ms",
-    "total_ms",
-    "lex_ns",
-    "parse_ns",
-    "compile_ns",
-    "exec_ns",
-    "total_ns",
-  ] as const) {
-    const field = numberField(record, key);
-    if (field !== undefined) timing[key] = field;
-  }
-
-  if (timing.lex_ms === undefined && timing.lex_ns !== undefined) {
-    timing.lex_ms = timing.lex_ns / 1_000_000;
-  }
-  if (timing.parse_ms === undefined && timing.parse_ns !== undefined) {
-    timing.parse_ms = timing.parse_ns / 1_000_000;
-  }
-  if (timing.compile_ms === undefined && timing.compile_ns !== undefined) {
-    timing.compile_ms = timing.compile_ns / 1_000_000;
-  }
-  if (timing.exec_ms === undefined && timing.exec_ns !== undefined) {
-    timing.exec_ms = timing.exec_ns / 1_000_000;
-  }
-  if (timing.total_ms === undefined && timing.total_ns !== undefined) {
-    timing.total_ms = timing.total_ns / 1_000_000;
-  }
-
-  return Object.keys(timing).length > 0 ? timing : null;
-}
-
-function normalizeMemory(value: unknown): MemoryJson | null {
-  const record = asRecord(value);
-  if (!record) return null;
-
-  const result: MemoryJson = {};
-
-  const gcRecord = asRecord(record.gc);
-  if (gcRecord) {
-    const gc: NonNullable<MemoryJson["gc"]> = {};
-    for (const key of [
-      "peakLiveBytes",
-      "allocatedDuringRunBytes",
-      "collections",
-      "collectedObjects",
-    ] as const) {
-      const field = numberField(gcRecord, key);
-      if (field !== undefined) gc[key] = field;
-    }
-    if (Object.keys(gc).length > 0) result.gc = gc;
-  }
-
-  // `heap` reports the FPC heap manager's net growth during the run — a
-  // broader picture than `gc.peakLiveBytes` (which counts only managed JS
-  // objects). Surfacing `deltaAllocatedBytes` lets the website show "memory
-  // the engine had to allocate to run your script" alongside peak GC heap.
-  const heapRecord = asRecord(record.heap);
-  if (heapRecord) {
-    const deltaAllocatedBytes = numberField(heapRecord, "deltaAllocatedBytes");
-    if (deltaAllocatedBytes !== undefined) {
-      result.heap = { deltaAllocatedBytes };
-    }
-  }
-
-  if (!result.gc && !result.heap) return null;
-  return result;
-}
-
-function firstFileResult(record: Record<string, unknown> | null): unknown {
-  const files = record?.files;
-  if (!Array.isArray(files)) return undefined;
-  const first = asRecord(files[0]);
-  return first?.result;
-}
-
-function errorName(error: unknown): string | null {
-  const record = asRecord(error);
-  if (!record) return null;
-  return optionalString(record.name) ?? optionalString(record.type) ?? null;
-}
-
-function numericProperty(
-  record: Record<string, unknown> | null,
-  key: string,
-): number | null {
-  const value = record?.[key];
-  return typeof value === "number" && Number.isFinite(value) ? value : null;
-}
-
-function replaceAllText(value: string, search: string, replacement: string) {
-  return value.split(search).join(replacement);
-}
-
-function sanitizeInvocationString(
-  value: string,
-  invocation: Invocation,
-): string {
-  let sanitized = value;
-  if (invocation.privateFileName && invocation.publicFileName) {
-    sanitized = replaceAllText(
-      sanitized,
-      invocation.privateFileName,
-      invocation.publicFileName,
-    );
-  }
-  if (invocation.privateDirectory) {
-    sanitized = replaceAllText(sanitized, invocation.privateDirectory, "<tmp>");
-  }
-  return sanitized;
-}
-
-function sanitizeInvocationValue(
-  value: unknown,
-  invocation: Invocation,
-): unknown {
-  if (typeof value === "string") {
-    return sanitizeInvocationString(value, invocation);
-  }
-  if (Array.isArray(value)) {
-    return value.map((item) => sanitizeInvocationValue(item, invocation));
-  }
-  const record = asRecord(value);
-  if (!record) return value;
-  return Object.fromEntries(
-    Object.entries(record).map(([key, item]) => [
-      key,
-      sanitizeInvocationValue(item, invocation),
-    ]),
-  );
 }
 
 async function readInvocationResult(
@@ -583,117 +397,7 @@ async function readInvocationResult(
   const payload = invocation.resultFile
     ? await readFile(/* turbopackIgnore: true */ invocation.resultFile, "utf8")
     : stdoutText;
-  try {
-    return JSON.parse(payload);
-  } catch {
-    return null;
-  }
-}
-
-function buildExecuteResponseBody(
-  parsed: unknown | null,
-  stdoutText: string,
-  stderrText: string,
-  exitCode: number | null,
-  signal: NodeJS.Signals | null,
-  truncated: boolean,
-): Record<string, unknown> {
-  const record = asRecord(parsed);
-  const timing = normalizeTiming(record?.timing);
-  const memory = normalizeMemory(record?.memory);
-  return {
-    ok: typeof record?.ok === "boolean" ? record.ok : false,
-    value: record?.value ?? firstFileResult(record) ?? null,
-    output: outputToText(record?.output),
-    error: record?.error ?? null,
-    timing,
-    memory,
-    exitCode,
-    signal,
-    truncated,
-    stderr: stderrText || optionalString(record?.stderr),
-    rawStdout: parsed ? undefined : stdoutText || undefined,
-  };
-}
-
-function buildTestResponseBody(
-  parsed: unknown | null,
-  stdoutText: string,
-  stderrText: string,
-  exitCode: number | null,
-  signal: NodeJS.Signals | null,
-  truncated: boolean,
-): Record<string, unknown> {
-  const record = asRecord(parsed);
-  if (!record) {
-    return {
-      ok: false,
-      error: null,
-      timing: null,
-      memory: null,
-      exitCode,
-      signal,
-      truncated,
-      stderr: stderrText || undefined,
-      rawStdout: stdoutText || undefined,
-    };
-  }
-
-  return {
-    ...record,
-    output: outputToText(record.output),
-    stdout: stdoutText || optionalString(record.stdout) || "",
-    stderr: stderrText || optionalString(record.stderr),
-    timing: normalizeTiming(record.timing),
-    memory: normalizeMemory(record.memory),
-    exitCode,
-    signal,
-    truncated,
-  };
-}
-
-function buildResponseBody(
-  config: EndpointConfig,
-  invocation: Invocation,
-  parsed: unknown | null,
-  stdoutText: string,
-  stderrText: string,
-  exitCode: number | null,
-  signal: NodeJS.Signals | null,
-  truncated: boolean,
-): Record<string, unknown> {
-  const responseParsed =
-    config.kind === "test"
-      ? sanitizeInvocationValue(parsed, invocation)
-      : parsed;
-  const responseStdoutText =
-    config.kind === "test"
-      ? sanitizeInvocationString(stdoutText, invocation)
-      : stdoutText;
-  const responseStderrText =
-    config.kind === "test"
-      ? sanitizeInvocationString(stderrText, invocation)
-      : stderrText;
-
-  if (config.kind === "execute") {
-    return buildExecuteResponseBody(
-      responseParsed,
-      responseStdoutText,
-      responseStderrText,
-      exitCode,
-      signal,
-      truncated,
-    );
-  }
-
-  return buildTestResponseBody(
-    responseParsed,
-    responseStdoutText,
-    responseStderrText,
-    exitCode,
-    signal,
-    truncated,
-  );
+  return parseRunnerReport(payload);
 }
 
 async function runHandler(
@@ -989,7 +693,7 @@ async function runHandler(
     const killTimer = setTimeout(() => {
       truncated = true;
       child.kill("SIGKILL");
-    }, TIMEOUT_MS + 1_500);
+    }, TIMEOUT_MS + KILL_GRACE_MS);
 
     child.stdout.on("data", (chunk: Buffer) => {
       if (stdoutBytes + chunk.length > MAX_OUTPUT_BYTES) {
@@ -1110,7 +814,7 @@ async function runHandler(
       });
 
       const responseBody = buildResponseBody(
-        config,
+        config.kind,
         invocation,
         parsed,
         stdoutText,
