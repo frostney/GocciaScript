@@ -483,7 +483,7 @@ cannot fail the install. When a download fails on every mirror, as when the EC2 
 after 30 s, then every 60 s, until an attempt would start more than 12 minutes after the first, so the jobs that run it allow at least 30 minutes; any other apt error, such as an unknown package or a bad signature, fails the install at once.
 macOS has a JavaScriptCore shell inside its JavaScriptCore framework (macOS runners stay
 with [#2102](https://github.com/frostney/GocciaScript/issues/2102)). The JIT flags are passed as
-arguments, so each sample's recorded command shows them. The report records the
+arguments, so each sample's recorded command shows them, and both JSC engines start without the driver's `JSC_*` options. The report records the
 JavaScriptCore version from the package or framework that provides the shell,
 since the shell has no version option. The Ubuntu archive drops a version
 once an update supersedes it, so CI records the version rather than pinning it,

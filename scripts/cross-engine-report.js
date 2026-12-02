@@ -102,10 +102,11 @@ const DEFAULT_ENGINES = ['goccia', 'qjs', 'node', 'node-jitless'];
 // Engine kinds and how each is started. `node-jitless` and `jsc` keep the
 // interpreter tier only: V8's Ignition with `--jitless`, and JavaScriptCore's
 // LLInt with `--useJIT=false` (the same option as JSC_useJIT=false). `jsc-jit`
-// is the same shell with `--useJIT=true`, its default, so that a JSC_useJIT
-// setting in the environment cannot turn the JIT off. Each flag is an argument
+// is the same shell with `--useJIT=true`, its default. Each flag is an argument
 // rather than an environment variable so that every sample's recorded command
-// shows it.
+// shows it, and the JSC engines start without the driver's JSC_* options
+// (`withoutJscOptions`), so that no inherited JSC_useJIT or tier option such as
+// JSC_useFTLJIT changes what the command says.
 const NODE_JITLESS_ARGS = ['--jitless'];
 const JSC_JITLESS_ARGS = ['--useJIT=false'];
 const JSC_JIT_ARGS = ['--useJIT=true'];
@@ -416,6 +417,19 @@ function withoutTierSettings(environment) {
   return Object.fromEntries(Object.entries(environment).filter(([key]) => !/^GOCCIA_(JIT|OPT)/.test(key)));
 }
 
+// The JavaScriptCore shell reads every option from a JSC_<option> variable as
+// well as from its arguments.
+function withoutJscOptions(environment) {
+  return Object.fromEntries(Object.entries(environment).filter(([key]) => !/^JSC_/.test(key)));
+}
+
+// The environment a sample runs in, when it is not the driver's own.
+function sampleEnvironment(engine) {
+  if (engine.kind === 'goccia') return withoutTierSettings(process.env);
+  if (JSC_ENGINES.includes(engine.kind)) return withoutJscOptions(process.env);
+  return null;
+}
+
 // One process sample. `position` is the sample's place in its repetition's
 // engine order (0 is first), recorded with the engine's name so that a report
 // shows the order every sample ran in.
@@ -451,7 +465,8 @@ function runEngineSample({ engine, target, fileName, repetition, position = null
     // A Goccia engine's JIT and optimizer settings come from the engine
     // alone: GOCCIA_JIT=0 inherited from the driver would make `goccia`
     // measure the interpreter, and GOCCIA_JIT_HOT or GOCCIA_OPT a tuned JIT.
-    ...(engine.kind === 'goccia' ? { env: withoutTierSettings(process.env) } : {}),
+    // Likewise JSC_* options would change a JSC engine's tiers unseen.
+    ...(sampleEnvironment(engine) ? { env: sampleEnvironment(engine) } : {}),
     // Under perf, `timeout` ends the sample; this only catches perf itself.
     timeout: counting ? options.timeoutMs + 5000 : options.timeoutMs,
     maxBuffer: 16 * 1024 * 1024,

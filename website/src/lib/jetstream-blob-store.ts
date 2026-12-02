@@ -22,7 +22,6 @@ export type JetStreamReferenceRatios = {
   node: number | null;
   nodeJitless: number | null;
   jsc: number | null;
-  jscJit: number | null;
 };
 
 export type JetStreamBlobRunSummary = {

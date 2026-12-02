@@ -1,10 +1,9 @@
 #!/usr/bin/env bash
 # Installs the JavaScriptCore shell (`jsc`) from the Ubuntu archive for the
 # AWFY and JetStream lanes, which run it with its JIT off (ADR 0178) and on
-# (ADR 0234). The
-# archive replaces superseded package versions, so the version is recorded
-# rather than pinned: the driver writes it into each report's engine metadata,
-# and this script prints it with the install time.
+# (ADR 0234). The archive replaces superseded package versions, so the version
+# is recorded rather than pinned: the driver writes it into each report's
+# engine metadata, and this script prints it with the install time.
 #
 # apt reads only a sources list of its own here, holding the Ubuntu archive
 # for the runner's release, with its own package lists. A runner image's

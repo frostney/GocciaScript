@@ -124,7 +124,6 @@ export function summaryFromReport(report: JetStreamReport) {
         report.geomeanRatios?.["goccia_over_node-jitless"],
       ),
       jsc: finitePositive(report.geomeanRatios?.goccia_over_jsc),
-      jscJit: finitePositive(report.geomeanRatios?.["goccia_over_jsc-jit"]),
     },
     quickjsRatios: quickjsRatiosFromGeomeans(report.geomeanRatios),
     engineVersions,

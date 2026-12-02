@@ -24,8 +24,11 @@ times faster than JIT-enabled Node.js v26.13.0.
 
 **Both lanes run `jsc-jit`.** It is the same JavaScriptCore shell as `jsc`
 (the `--jsc` path), run with `--useJIT=true`. That is the shell's default; the
-flag is an argument so that every sample's recorded command shows the tier and
-a `JSC_useJIT` setting in the environment cannot change it. `jsc-jit` follows
+flag is an argument so that every sample's recorded command shows the tier.
+Both JSC engines start without the driver's `JSC_*` variables, which the shell
+reads as options, so an inherited `JSC_useJIT` or tier option such as
+`JSC_useFTLJIT` cannot change what the command says, as Goccia's engines start
+without the driver's `GOCCIA_JIT*` and `GOCCIA_OPT*` settings. `jsc-jit` follows
 ADR 0178's protocol: the same flags, interleaved, in the alternating engine
 order. `perf/awfy/manifest.json` and `perf/jetstream/manifest.json` list it
 last in `ciReport.engines`. The drivers' defaults leave it out, as they leave
@@ -42,8 +45,9 @@ counts, and `jsc` stays interpreter-class context. `jsc-jit` joins
 JIT-enabled Node.js as an outside reference. The PR comments give it a column
 after Node.js, labelled "JSC (JIT)". The barometer charts it relative to
 QuickJS as a line of its own, "JSC with JIT (for scale)". Daily summaries
-carry it as `quickjsRatios.jscJit` and `referenceRatios.jscJit`, and the
-workload tables give Goccia with its JIT a ratio over each JSC mode.
+carry it as `quickjsRatios.jscJit` only: `referenceRatios` serves summaries
+from before ADR 0226, none of which measured it. The workload tables give
+Goccia with its JIT a ratio over each JSC mode.
 
 ## Consequences
 

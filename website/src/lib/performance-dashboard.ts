@@ -136,7 +136,6 @@ type RunSummary = {
     node?: unknown;
     nodeJitless?: unknown;
     jsc?: unknown;
-    jscJit?: unknown;
   };
   quickjsRatios?: { [Key in keyof QuickjsRatios]?: unknown };
   engineVersions?: Record<string, unknown>;
@@ -355,7 +354,6 @@ function timelinePoint(
     summary?.referenceRatios?.nodeJitless,
   );
   const jscRatio = finitePositive(summary?.referenceRatios?.jsc);
-  const jscJitRatio = finitePositive(summary?.referenceRatios?.jscJit);
   // Summaries published before ADR 0226 carry only Goccia's ratio over each
   // engine. Over the same workloads, a geomean of ratios divides like the
   // ratios do, so an engine over QuickJS is (Goccia / QuickJS) / (Goccia /
@@ -378,10 +376,9 @@ function timelinePoint(
   );
   const jscOverQuickjs = overQuickjs(summary?.quickjsRatios?.jsc, jscRatio);
   const nodeOverQuickjs = overQuickjs(summary?.quickjsRatios?.node, nodeRatio);
-  const jscJitOverQuickjs = overQuickjs(
-    summary?.quickjsRatios?.jscJit,
-    jscJitRatio,
-  );
+  // JSC with its JIT joined after ADR 0226 (ADR 0234), so every summary that
+  // measured it carries its ratio over QuickJS and none needs deriving.
+  const jscJitOverQuickjs = finitePositive(summary?.quickjsRatios?.jscJit);
   const engineVersions = Object.fromEntries(
     Object.entries(summary?.engineVersions ?? {}).filter(
       (entry): entry is [string, string] => typeof entry[1] === "string",

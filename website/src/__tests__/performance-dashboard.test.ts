@@ -258,7 +258,6 @@ describe("Performance Barometer data", () => {
       },
     };
     const summary = summaryFromAwfyReport(awfyReport);
-    expect(summary.referenceRatios.jscJit).toBe(8);
     expect(summary.quickjsRatios.jscJit).toBe(0.25);
     const run = {
       runId: 1,
@@ -273,18 +272,10 @@ describe("Performance Barometer data", () => {
       performanceDashboardTestApi.timelinePoint("awfy", run, summary)
         .jscJitOverQuickjs,
     ).toBe(0.25);
-    // A summary with only Goccia's ratio over JIT JSC derives the line.
-    expect(
-      performanceDashboardTestApi.timelinePoint("awfy", run, {
-        ...summary,
-        quickjsRatios: { ...summary.quickjsRatios, jscJit: null },
-      }).jscJitOverQuickjs,
-    ).toBe(0.25);
     // A summary from before ADR 0234 has no JIT JSC line.
     expect(
       performanceDashboardTestApi.timelinePoint("awfy", run, {
         ...summary,
-        referenceRatios: { ...summary.referenceRatios, jscJit: null },
         quickjsRatios: { ...summary.quickjsRatios, jscJit: null },
       }).jscJitOverQuickjs,
     ).toBeNull();
@@ -629,7 +620,6 @@ describe("Performance Barometer data", () => {
         node: 4,
         nodeJitless: null,
         jsc: null,
-        jscJit: null,
       },
       quickjsRatios: {
         goccia: 2,
@@ -1099,7 +1089,6 @@ describe("JetStream Blob store", () => {
           node: 4,
           nodeJitless: null,
           jsc: null,
-          jscJit: null,
         },
         engineVersions: { qjs: "2026-06-04", node: "v24" },
         corpusCommit: "release-sha",

@@ -881,6 +881,34 @@ console.log('awfy-driver: a run records engine order and positions...');
     assertEqual(JSON.stringify(modesReport.metadata.engines.find((engine) => engine.name === 'goccia-interpreter').env), '{"GOCCIA_JIT":"0"}',
       'the report records the interpreter engine\'s environment');
     assert(!('env' in modesReport.metadata.engines.find((engine) => engine.name === 'goccia')), 'goccia records no environment');
+
+    // The JSC engines start without the driver's JSC_* options. The stand-in
+    // shell drops its flag and refuses to run when it sees one.
+    const fakeJsc = path.join(tmp, 'fake-jsc');
+    fs.writeFileSync(fakeJsc, [
+      '#!/bin/sh',
+      'if env | grep -q "^JSC_"; then echo "inherited a JSC_ option" >&2; exit 5; fi',
+      'shift',
+      `exec "${process.execPath}" "$1"`,
+      '',
+    ].join('\n'));
+    fs.chmodSync(fakeJsc, 0o755);
+    const jscOutput = path.join(tmp, 'jsc.json');
+    const jscRun = spawnSync(process.execPath, [
+      path.join(__dirname, 'awfy-driver.js'),
+      '--manifest', manifestFile,
+      '--awfy-dir', tmp,
+      '--benchmark', 'Tiny',
+      '--engines', 'jsc,jsc-jit',
+      '--jsc', fakeJsc,
+      '--repetitions', '1',
+      '--output', jscOutput,
+    ], { encoding: 'utf8', env: { ...process.env, JSC_useJIT: 'false', JSC_useFTLJIT: 'false' } });
+    assertEqual(jscRun.status, 0, `the driver runs both JSC engines: ${jscRun.stderr}`);
+    const jscSamples = JSON.parse(fs.readFileSync(jscOutput, 'utf8')).targets[0].samples;
+    assertEqual(jscSamples.map((sample) => `${sample.engine}:${sample.outcome}`).sort().join(','), 'jsc-jit:ok,jsc:ok',
+      'the JSC engines run without the driver\'s JSC_useJIT and JSC_useFTLJIT');
+    assertEqual(jscSamples.find((sample) => sample.engine === 'jsc-jit').command[1], '--useJIT=true', 'the jsc-jit sample\'s command names its JIT');
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
