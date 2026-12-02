@@ -3535,6 +3535,14 @@ end;
 procedure OBox(V: Integer);
 var L1, L2, L3, L4: Integer;
 begin
+  { a constant: its boxed value }
+  if OIsConst(V) and (ON[V].Kind in [vkInt, vkBool]) then
+  begin
+    if ON[V].Kind = vkInt then MovRI(jAX, TAG_INT or QWord(Cardinal(Int32(ON[V].Imm))))
+    else if ON[V].Imm <> 0 then MovRI(jAX, VTrue)
+    else MovRI(jAX, VFalse);
+    Exit;
+  end;
   case ON[V].Kind of
     vkInt:
       begin
