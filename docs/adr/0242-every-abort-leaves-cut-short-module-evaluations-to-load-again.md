@@ -39,7 +39,9 @@ cancellation was observed during the run or only reported after it, the engine s
 
 A superseded record is no longer found by an import, so the next request loads and evaluates the module afresh. A
 superseded record that evaluated (one the abort ended, or a cycle member that finished before its root went) releases
-its environment, its generator, its namespace and deferred namespace, and its evaluation promise.
+its environment, its generator, its namespace and deferred namespace, and its evaluation promise, and its
+`import.meta` object unless a function of the module may still read it (compiled code that reads it, or a function not
+compiled yet whose source mentions `meta`).
 
 A run that fails on its own uncaught exception keeps ECMA-262's behaviour: the modules it started record the error,
 and a later import rejects with it.
@@ -58,8 +60,8 @@ and a later import rejects with it.
 - A module that threw on its own during a run that was later aborted loads again too: its evaluation belonged to the
   run the abort discarded.
 - A namespace, a function or a deferred namespace taken from a superseded record before the abort keeps working as that
-  record: a function still reads the cells it closed over, and reading a deferred namespace of a record the abort ended
-  throws the abort's error. A binding read in its temporal dead zone through such a function reports the generic
+  record: a function still reads the cells it closed over and the same `import.meta` object, and reading a deferred
+  namespace of a record the abort ended throws the abort's error. A binding read in its temporal dead zone through such a function reports the generic
   message, since its record no longer holds the table that names the binding.
 - Repeated aborts of the same module no longer grow the heap by what each aborted evaluation made.
 - ADR 0198's other decisions stand.

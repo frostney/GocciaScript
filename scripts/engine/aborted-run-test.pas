@@ -564,6 +564,25 @@ begin
     'while (true) {}');
   CheckRepeatedAborts('a deferred namespace''s exports', ADir,
     'globalThis.held = await import.defer("./retained-deferred.mjs"); globalThis.held.big;');
+  WriteModule(ADir + 'retained-meta.mjs', 'import.meta.keep = Array.from({ length: 20000 }, (_, i) => ({ i, s: "x" + i })); ' +
+    'while (true) {}');
+  CheckRepeatedAborts('what an aborted module put on import.meta', ADir, 'import "./retained-meta.mjs";');
+
+  { a function the aborted module let out still reads the same import.meta object afterwards }
+  WriteModule(ADir + 'meta-escape.mjs', 'import.meta.tag = "kept"; globalThis.readMeta = () => import.meta.tag; ' +
+    'while (true) {}');
+  Engine := NewWhileEngine;
+  try
+    Engine.MaxInstructions := 100000;
+    RunResult := Engine.Run(ADir + 'meta-escape-entry.mjs', 'import "./meta-escape.mjs";');
+    Check(RunResult.Aborted = gaInstructionLimit, 'the module should meet the instruction limit: ' +
+      RunResult.ErrorMessage);
+    Engine.MaxInstructions := 0;
+    RunResult := Engine.Run(ADir + 'meta-escape-check.js', 'globalThis.readMeta();');
+    Expect('import.meta read by a function the aborted module let out', 'kept');
+  finally
+    Engine.Free;
+  end;
 end;
 
 procedure CheckSyncWaitTimeout;

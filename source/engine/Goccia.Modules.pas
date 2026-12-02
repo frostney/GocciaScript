@@ -121,8 +121,8 @@ function ModuleEvaluationStartMark: Int64;
 { after an abort (a timeout, an instruction or memory limit, a host cancellation): the records the aborted work made
   since RecordMark that did not finish, and the older records whose linking it left unfinished or whose evaluation it
   started after EvalMark without finishing it, superseded, so the next request for one loads it again (the abort is not
-  the module's own failure); a superseded record that evaluated releases its environment, generator, namespaces and
-  promise }
+  the module's own failure); a superseded record that evaluated releases its environment, generator, namespaces,
+  promise and, unless a function of the module may still read it, import.meta }
 procedure SupersedeAbortedModules(RecordMark: Integer; EvalMark: Int64);
 { the file eligible for a code frame at Path, if a guest module loaded after Mark records came from it }
 function ModuleSourcePathSince(const Path: UnicodeString; Mark: Integer): UnicodeString;
@@ -223,7 +223,7 @@ implementation
 
 uses
   SysUtils, Classes, Generics.Collections, FileUtils, Goccia.Error.Messages, Goccia.Error.Suggestions, Goccia.VM,
-  Goccia.Weak,
+  Goccia.Weak, Goccia.Lazy,
   Goccia.Compiler, Goccia.Eval, Goccia.FileExtensions, Goccia.ModuleResolver, Goccia.Promise,
   Goccia.ThreadCleanupRegistry, TextEncoding, Goccia.EngineFault, Goccia.DiagnosticPaths, Goccia.Bytecode.Profile, SHA256;
 
@@ -2950,6 +2950,41 @@ begin
   Result := EvalStarts;
 end;
 
+function CodeReadsImportMeta(T: PFuncTemplate): Boolean;
+var I: Integer;
+begin
+  Result := T^.Lazy <> nil;
+  if Result then Exit;
+  for I := 0 to T^.CodeLen - 1 do
+    if InsOp(T^.Code[I]) = opImportMeta then Exit(True);
+end;
+
+{ whether a function T's code made, or one inside it, can still read import.meta once its module's top level is gone:
+  compiled code with an opImportMeta (a word of inline data that looks like one counts too), or a function not compiled
+  yet whose source has "meta" in it or is not at hand. Answering True keeps the module's import.meta object. }
+function NestedMayReadImportMeta(T: PFuncTemplate): Boolean;
+var I: Integer; C: PFuncTemplate; Stub: PLazyStub; R: TLazyRec;
+begin
+  Result := False;
+  if T = nil then Exit;
+  for I := 0 to High(T^.Children) do
+  begin
+    C := T^.Children[I];
+    if C = nil then Continue;
+    if C^.Lazy <> nil then
+    begin
+      Stub := PLazyStub(C^.Lazy);
+      if (Stub^.Src = nil) or (Stub^.Id < 0) or (Stub^.Id > High(Stub^.Src.Recs)) then Exit(True);
+      R := Stub^.Src.Recs[Stub^.Id];
+      if Pos('meta', Copy(Stub^.Src.Text, R.Start + 1, R.Stop - R.Start)) > 0 then Exit(True);
+      Continue;
+    end;
+    if CodeReadsImportMeta(C) or NestedMayReadImportMeta(C) or
+       ((C^.FieldInit <> nil) and (CodeReadsImportMeta(C^.FieldInit) or NestedMayReadImportMeta(C^.FieldInit))) then
+      Exit(True);
+  end;
+end;
+
 procedure SupersedeAbortedModules(RecordMark: Integer; EvalMark: Int64);
 var I: Integer; M, D: TModRec; Changed: Boolean; Fresh: TList<TModRec>; WasSuperseded: array of Boolean;
 begin
@@ -3013,8 +3048,8 @@ begin
       cycle member that finished before its root went defers to that root. So its environment, its generator, its
       namespaces and its promise go, and what nothing else references, such as the values it exported, is collected.
       A namespace, a deferred namespace or a closure taken from it keeps the cells it reads; the error stays for a
-      deferred namespace read later, and import.meta for the module's own functions. A record that never started
-      keeps all of it: a deferred namespace may still start it. }
+      deferred namespace read later, and import.meta while a function of the module may still read it. A record
+      that never started keeps all of it: a deferred namespace may still start it. }
     for M in Fresh do
       if M.Status = msEvaluated then
       begin
@@ -3023,6 +3058,8 @@ begin
         SetRoot(M, rNS, VUndefined);
         SetRoot(M, rDNS, VUndefined);
         SetRoot(M, rCap, VUndefined);
+        { import.meta goes too, unless a function of the module may still read it and expects the same object }
+        if not NestedMayReadImportMeta(M.Tpl) then SetRoot(M, rMeta, VUndefined);
       end;
   finally
     Fresh.Free;
