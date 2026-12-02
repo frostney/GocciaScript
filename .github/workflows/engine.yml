@@ -134,17 +134,11 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      - name: Apply the test262 corrections the pin lacks
-        shell: bash
-        run: bash scripts/apply-test262-patches.sh test262-suite
-
       - name: Run test262
         # --jobs=4: the runner's four vCPUs. --timeout=20s, as ci.yml's
         # test262 job: the deadline is wall-clock and four workers fill the
-        # runner. TZ=UTC: the expected results were recorded in UTC. An empty
-        # GOCCIA_JIT_HOT is the engine's default threshold.
+        # runner. An empty GOCCIA_JIT_HOT is the engine's default threshold.
         env:
-          TZ: UTC
           GOCCIA_JIT_HOT: ${{ matrix.jit-hot }}
         run: |
           build/GocciaTest262Runner --suite-dir=test262-suite --jobs=4 --timeout=20s \

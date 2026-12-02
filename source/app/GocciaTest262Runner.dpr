@@ -49,7 +49,11 @@ uses
   {$ENDIF}
   Goccia.Profile,
   Goccia.Test262,
+  Goccia.Test262.Corrections,
   Goccia.ThreadCleanupRegistry;
+
+{ TEST262_CORRECTIONS: scripts/test262-patches, compiled in by build.pas }
+{$I Goccia.Test262Corrections.inc}
 
 const
   { Every top-level test262 category. annexB is part of the conformance
@@ -75,6 +79,13 @@ const
     between PASS and FAIL without an engine change, so the PR comparison
     does not block on a baseline graded under the old contract. }
   GRADING_CONTRACT_VERSION = 4;
+  { The zone every run's Date, Intl and Temporal.Now take as the local one,
+    whatever the machine's: the zone of the CI runners whose results are the
+    baseline. A test may depend on the local zone, as
+    built-ins/Date/prototype/toISOString/15.9.5.43-0-8.js does on the 1970
+    offset holding 100 million days earlier, so a run in another zone would
+    grade differently from CI. }
+  TEST262_TIME_ZONE = 'UTC';
 
 type
   TTest262Outcome = (toPass, toFail, toWrapperInfra, toTimeout);
@@ -179,6 +190,7 @@ type
     FDurationNanoseconds: Int64;
     procedure ParseArguments;
     procedure PrintUsage;
+    procedure ApplyCorrections;
     procedure Discover;
     procedure ExpandRunModes;
     function NormalizeId(const APath: string): string;
@@ -862,6 +874,18 @@ begin
   Result := CompareText(ALeft.Id, ARight.Id);
 end;
 
+{ Applies the compiled-in corrections to the suite before discovery, as Goccia.Test262.Corrections describes, so a
+  run grades the same tests as CI's; a correction that cannot be applied raises and stops the run }
+procedure TTest262App.ApplyCorrections;
+var
+  K: Integer;
+begin
+  for K := 0 to TEST262_CORRECTION_COUNT - 1 do
+    WriteLn('Correction:    ', TEST262_CORRECTIONS[K].Name, ' (',
+      Test262CorrectionOutcomeText(ApplyTest262Correction(FOptions.SuiteDir,
+      TEST262_CORRECTIONS[K])), ')');
+end;
+
 procedure TTest262App.Discover;
 var
   Candidate: TTest262Case;
@@ -1321,6 +1345,7 @@ begin
       StrictMode := (ACase.Mode = trmStrict) and not Metadata.HasFlag('module');
       HeapCeiling := FOptions.MaxMemoryBytes;
       InitTest262Engine(Metadata.HasFlag('CanBlockIsFalse'));
+      TimeZoneOverride := TEST262_TIME_ZONE;
       if FOptions.ProfileDir <> '' then
       begin
         ProfilePath := ProfilePathForTest(ACase.Id, ACase.Mode);
@@ -2267,9 +2292,11 @@ begin
     WriteLn('Filter:        ', FOptions.Filters[I]);
   WriteLn('Jobs:          ', FOptions.Jobs);
   WriteLn('Timeout:       ', FOptions.TimeoutMs, 'ms');
+  WriteLn('Time zone:     ', TEST262_TIME_ZONE);
   if FOptions.ShardCount > 0 then
     WriteLn('Shard:         ', FOptions.ShardIndex + 1, '/',
       FOptions.ShardCount);
+  ApplyCorrections;
   Discover;
   WriteLn('Discovered ', FTotalDiscovered, ' test files.');
   { A selection of nothing is a mistyped filter or category, not a run that

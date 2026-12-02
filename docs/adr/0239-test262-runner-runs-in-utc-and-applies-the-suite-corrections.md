@@ -1,0 +1,57 @@
+# The test262 runner runs in UTC and applies the suite corrections itself
+
+**Date:** 2026-12-02
+**Area:** `test262`, `cli`
+**Related:** [ADR 0120](0120-native-test262-runner.md), [test262](../test262.md)
+
+## Context
+
+CI's test262 jobs graded a run under two conditions that lived in the workflows, not in `GocciaTest262Runner`. GitHub's
+Linux runners keep their clock in UTC, so every run's local time zone was UTC. A workflow step,
+`scripts/apply-test262-patches.sh`, applied the corrections in `scripts/test262-patches` to the checkout before the run.
+
+A run on a machine whose local zone is Europe/London, of the same commit and the same pinned suite, passed seven runs
+fewer than CI's 103,360. Six were `built-ins/Date/prototype/toISOString/15.9.5.43-0-{8,9,10}.js` in both modes. The
+test takes the local offset of 1970 (UTC+1 in London that year) and builds a local date 100 million days earlier,
+expecting it to land one millisecond past the end of the time value range. London's offset that far back is local
+mean time, -0:01:15, so the date lands inside the range and `toISOString` rightly does not throw: the engine is right,
+and the test holds only where the offset is the same in both years. The seventh was
+`annexB/language/function-code/block-decl-func-skip-arguments.js`, which the correction for tc39/test262#5112 changes
+and the local run had not applied.
+
+The script had a hidden failure of its own: in a suite that is not a git repository of its own but sits inside one,
+`git -C <suite> apply` reads the patch's paths against the outer repository's root, applies nothing and exits `0`.
+
+## Decision
+
+Johannes asked for the runner to pin what it needs (1 December 2026: "the runner (or its wrapper script) pins what it
+needs (TZ=UTC, suite patch applied) so a local full run matches CI on any machine's timezone").
+
+**Every run takes UTC as its local zone.** The runner sets the engine's time zone override to `UTC` for each run, so
+`Date`, `Intl` and `Temporal.Now` read UTC whatever `TZ` and the machine's zone are. It is the override the engine
+already has for a deterministic host, so it holds on Windows, where `Date` reads the system's zone rather than `TZ`.
+The console summary names the zone. `--eval-host` keeps the machine's zone unless `--deterministic` is given.
+
+**The runner applies the corrections itself.** `build.pas` compiles `scripts/test262-patches/*.patch` into the runner,
+and the coordinator applies each one to `--suite-dir` with `git apply` before it discovers a test, naming the outcome
+in the console summary: applied, already applied, or not in this suite (the suite has none of the files it changes, as
+a synthetic suite in a test does). A correction that neither applies nor is already there stops the run with exit `1`,
+naming it: the pinned test has changed under it. So does one the checkout's own commit already has (`git status` shows
+its files clean), since the pin then includes its pull request; either way the patch is due to be deleted. A
+correction another run applied first is found already applied. `git apply` runs with `GIT_CEILING_DIRECTORIES` set to
+the suite's parent, so a suite inside another repository is corrected too. `scripts/apply-test262-patches.sh` and the
+workflows' steps that ran it are removed.
+
+The corrections are applied in the checkout, not in memory, because a module test reads its own file, and the files
+it imports, through the engine's module loader: only the files on disk reach every test that reads them.
+
+## Consequences
+
+- A run of a checkout at the pinned SHA grades as CI does on any machine, with no step before it.
+- The runner needs `git` on the `PATH` when the suite has a file a correction changes. A test262 checkout comes from
+  git, so a machine that has one has git.
+- The runner writes to the suite it is given, as the workflow step did: a correction stays applied in a local
+  checkout, and the next run reports it already applied.
+- A test262 test that depends on the local zone is graded in UTC only, as it was in CI. Local time in other zones is
+  exercised by the CLI tests that give the engine a host environment's zone (`scripts/test-cli-apps.ts`), not by
+  test262.

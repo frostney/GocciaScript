@@ -34,7 +34,9 @@ replacement is recorded in
 - `Goccia.Test262` installs the host hooks only in engines owned by the
   Test262 runner.
 - Every test runs on the same engine options; test feature metadata does
-  not change them.
+  not change them. Every run takes UTC as its local time zone, and the runner
+  applies the suite corrections itself, so a run of the pinned checkout grades
+  as CI's does on any machine ([What a run pins](#what-a-run-pins)).
 - Each test file runs once per mode test262 requires: an unflagged Script
   test runs twice, non-strict and strict, and each result records its
   `mode`. Each harness file runs as a non-strict global Script of its own
@@ -167,6 +169,27 @@ scripts/run_test262_suite.ts --merge-shards
     canonical report (and one aggregate profile from the merged details)
   → render the GitHub Step Summary and PR comment outside the native binary
 ```
+
+## What a run pins
+
+A run's grades depend on nothing about the machine it runs on beyond the suite
+checkout it is given ([ADR 0239](adr/0239-test262-runner-runs-in-utc-and-applies-the-suite-corrections.md)):
+
+- **The local time zone is UTC.** The runner sets the engine's time zone
+  override for each run, so `Date`, `Intl` and `Temporal.Now` read UTC whatever
+  `TZ` and the machine's zone are, as on CI's runners. Some tests hold only in
+  some zones: `built-ins/Date/prototype/toISOString/15.9.5.43-0-8.js` takes the
+  1970 offset to hold 100 million days earlier, which fails in Europe/London,
+  whose offset that far back is local mean time. The console summary prints
+  `Time zone:     UTC`.
+- **The corrections are applied.** Before discovery the coordinator applies
+  each correction in `scripts/test262-patches`, compiled into the runner by
+  `build.pas`, to `--suite-dir` with `git apply`, and prints a `Correction:`
+  line saying whether it applied it, found it already applied, or found none
+  of its files in the suite (a partial suite, such as a synthetic one in a
+  test). A correction that neither applies nor is already there stops the run
+  with exit 1, naming it, and so does one the checkout's own commit already
+  has. A suite that has a file a correction changes needs `git` on the `PATH`.
 
 ## CI sharding
 
@@ -567,11 +590,12 @@ Manual bump: `bun scripts/test262-bump-pin.ts <40-hex-sha>`.
 
 When an upstream test contradicts the current specification and a
 tc39/test262 pull request corrects it, `scripts/test262-patches/` holds that
-pull request's diff, named after it, and CI applies it to the checkout with
-`scripts/apply-test262-patches.sh test262-suite` before the run. Apply it to
-a local checkout the same way. The script fails when a patch no longer
-applies, which happens once the pin includes the pull request: delete the
-patch in the bump PR. The current patch is tc39/test262#5112, which brings
+pull request's diff, named after it, with paths relative to the suite's root
+(`gh pr diff <number> --repo tc39/test262`). The runner applies it to every
+suite it runs ([What a run pins](#what-a-run-pins)), in CI and locally alike.
+A run stops once the pin includes the pull request, because the checkout's
+commit then has the correction or a changed test it no longer applies to:
+delete the patch in the bump PR. The current patch is tc39/test262#5112, which brings
 `annexB/language/function-code/block-decl-func-skip-arguments.js` in line with
 ES2026 §10.2.11 FunctionDeclarationInstantiation: its Annex B step checks
 `parameterNames`, not `argumentsObjectNeeded`, so a block function named

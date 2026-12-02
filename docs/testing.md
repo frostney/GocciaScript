@@ -816,7 +816,10 @@ Each workflow reuses a fixed branch (`chore/<suite>-bump`), so an unmerged PR is
 ```
 
 The native runner accepts an existing checkout via `--suite-dir`; CI checks out
-the SHA pinned in `scripts/test262-suite-sha.txt`. `--filter` is a glob over
+the SHA pinned in `scripts/test262-suite-sha.txt`. Every run takes UTC as its
+local time zone and applies the corrections in `scripts/test262-patches` to the
+checkout itself, so a run of a checkout at the pin grades as CI's does on any
+machine ([What a run pins](test262.md#what-a-run-pins)). `--filter` is a glob over
 test IDs (paths under `test/`), matched against the whole ID and against every
 part of it after a `/`, so `built-ins/RegExp/**` also selects
 `annexB/built-ins/RegExp/…`. `*` stays within one directory, `**` crosses
