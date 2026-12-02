@@ -1358,7 +1358,12 @@ begin
     if StoredArtifacts.ContainsKey(D) then Exit;
     if StoredArtifactOrder.Count >= STORED_ARTIFACT_LIMIT then StoredArtifacts.Remove(StoredArtifactOrder.Dequeue);
     StoredArtifacts.Add(D, 0);
-    StoredArtifactOrder.Enqueue(D);
+    try
+      StoredArtifactOrder.Enqueue(D);
+    except
+      StoredArtifacts.Remove(D);
+      raise;
+    end;
   finally
     LeaveCriticalSection(StoredArtifactsLock);
   end;
@@ -1379,15 +1384,23 @@ end;
 { a module record's code from the host's compiled module cache (SetModuleCache): False, with nothing changed, when
   the lookup has no answer (or raises), or its answer is not a bytecode file this process stored, or does not fit
   the run's profile or M's path. A refused answer's templates are released before anything else runs. }
-function LoadCachedModule(M: TModRec; const Src: UnicodeString; Completion: Boolean): Boolean;
-var H: TModuleCacheLookup; Check: TArtifactCheck; B: RawByteString; A: TGocciaArtifact; Err, Recorded: UnicodeString;
+function LoadCachedModule(M: TModRec; const Src: UnicodeString; Completion: Boolean; H: TModuleCacheLookup): Boolean;
+var Check: TArtifactCheck; B: RawByteString; A: TGocciaArtifact; Err, Recorded: UnicodeString;
   RecordedProfile, Current: TGocciaCompileProfile; Unr, RecordedUnr, Answered, Sources: Boolean; Mark: Integer;
+  Saved: TLangProfile;
 begin
   Result := False;
-  H := CacheLookup;
   B := '';
+  { a lookup that compiles something of its own (CompileArtifact) leaves the run's profile as it found it }
+  Saved := ActiveProfile;
   try
-    Answered := H(M.DiagPath, Src, Completion, B);
+    try
+      Answered := H(M.DiagPath, Src, Completion, B);
+    finally
+      SetActiveProfile(Saved);
+    end;
+    { an answer the engine cannot check (no memory for its digest, say) is a miss as well }
+    if not Answered or (B = '') or not IsStoredArtifact(B) then Exit;
   except
     on E: Exception do
     begin
@@ -1395,7 +1408,6 @@ begin
       Exit;
     end;
   end;
-  if not Answered or (B = '') or not IsStoredArtifact(B) then Exit;
   Err := '';
   if not ArtifactHeader(PByte(B), Length(B), Recorded, RecordedProfile, RecordedUnr, Err) or
     (Recorded <> M.DiagPath) then Exit;
@@ -1436,10 +1448,9 @@ end;
 { compiles M from Src as for a bytecode file (every function now, no engine-specific global slots) and hands the host's
   cache the file's bytes; M runs the code it compiled. Nothing is stored when the compile reported warnings (a hit
   would not report them again), when the template cannot be written as a bytecode file, or when the store raises. }
-function CompileAndStoreModule(M: TModRec; const Src: UnicodeString; Completion: Boolean;
+function CompileAndStoreModule(M: TModRec; const Src: UnicodeString; Completion: Boolean; H: TModuleCacheStore;
   var Err, ErrName: UnicodeString): Boolean;
 var WasEager, WasArtifact, Unr, Sources: Boolean; A: TGocciaArtifact; Bytes: TBytes; B: RawByteString;
-  H: TModuleCacheStore;
 begin
   WasEager := EagerCompileOn;
   WasArtifact := ArtifactCompileOn;
@@ -1451,24 +1462,21 @@ begin
     SetEagerCompile(WasEager);
     SetArtifactCompile(WasArtifact);
   end;
-  if not Result then Exit;
+  if not Result or not Assigned(H) then Exit;
   if ActiveProfile.Restricted and (LastParseWarningCount > 0) then Exit;
-  A := Default(TGocciaArtifact);
-  A.SourcePath := M.DiagPath;
-  Sources := JSModuleSourcesOn;
-  A.Profile := CurrentArtifactProfile(True, Sources, Unr);
-  A.Unrestricted := Unr;
-  A.Top := M.Tpl;
-  A.Info := M.Info;
+  { what follows only feeds the cache: an ordinary failure in it (a template the format cannot hold, no memory for
+    the bytes or their digest, a store that raises) leaves the module compiled and stores nothing }
   try
+    A := Default(TGocciaArtifact);
+    A.SourcePath := M.DiagPath;
+    Sources := JSModuleSourcesOn;
+    A.Profile := CurrentArtifactProfile(True, Sources, Unr);
+    A.Unrestricted := Unr;
+    A.Top := M.Tpl;
+    A.Info := M.Info;
     Bytes := SaveArtifact(A);
-  except
-    on E: EGocciaArtifact do Exit;
-  end;
-  SetString(B, PAnsiChar(@Bytes[0]), Length(Bytes));
-  RememberStoredArtifact(B);
-  H := CacheStore;
-  try
+    SetString(B, PAnsiChar(@Bytes[0]), Length(Bytes));
+    RememberStoredArtifact(B);
     H(M.DiagPath, Src, Completion, B);
   except
     on E: Exception do
@@ -1586,14 +1594,14 @@ begin
   ModuleReturnLast := IsCompletionEntry(M);
   try
     Completion := ModuleReturnLast;
-    if Cacheable and Assigned(Lookup) and LoadCachedModule(M, Src, Completion) then
+    if Cacheable and Assigned(Lookup) and LoadCachedModule(M, Src, Completion, Lookup) then
       Compiled := True
     else
     begin
       { a lookup may have compiled something of its own (CompileArtifact resets the flag) }
       ModuleReturnLast := Completion;
       if Cacheable and Assigned(Store) then
-        Compiled := CompileAndStoreModule(M, Src, Completion, Err, ErrName)
+        Compiled := CompileAndStoreModule(M, Src, Completion, Store, Err, ErrName)
       else
         Compiled := ParseAndCompileModule(Src, M.DiagPath, M.Id + 1, M.Tpl, M.Info, Err, ErrName,
           Address.ScriptOrigin <> '');

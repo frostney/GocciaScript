@@ -1894,15 +1894,19 @@ begin
     end
     else if not Result and (Err = '') then Err := 'the test suites did not finish';
   finally
-    { suites that did not finish take their pending work with them, as a failed run does }
-    if (AbortKind <> 0) or not Result then
-      DiscardFailedRunWork(FWeakCleanupMark, FModuleEvaluationMark, VUndefined, Err, False);
-    SetHostResolver(nil);
-    SetModuleContentCheck(nil);
-    SetModuleCache(nil, nil);
-    SetArtifactCheck(nil);
-    SetProviderGraphCheck(nil);
-    LimitsDisarm;
+    try
+      { suites that did not finish take their pending work with them, as a failed run does }
+      if (AbortKind <> 0) or not Result then
+        DiscardFailedRunWork(FWeakCleanupMark, FModuleEvaluationMark, VUndefined, Err, False);
+    finally
+      { the run's hooks end with it even when the embedder's own clean-up raises }
+      SetHostResolver(nil);
+      SetModuleContentCheck(nil);
+      SetModuleCache(nil, nil);
+      SetArtifactCheck(nil);
+      SetProviderGraphCheck(nil);
+      LimitsDisarm;
+    end;
   end;
 end;
 
@@ -1959,15 +1963,19 @@ begin
       Result := False;
     end;
   finally
-    if (AbortKind <> 0) or not Result then
-      DiscardFailedRunWork(FWeakCleanupMark, FModuleEvaluationMark, VUndefined, Err, False);
-    ProfileStop;
-    SetHostResolver(nil);
-    SetModuleContentCheck(nil);
-    SetModuleCache(nil, nil);
-    SetArtifactCheck(nil);
-    SetProviderGraphCheck(nil);
-    LimitsDisarm;
+    try
+      if (AbortKind <> 0) or not Result then
+        DiscardFailedRunWork(FWeakCleanupMark, FModuleEvaluationMark, VUndefined, Err, False);
+      ProfileStop;
+    finally
+      { the run's hooks end with it even when the embedder's own clean-up raises }
+      SetHostResolver(nil);
+      SetModuleContentCheck(nil);
+      SetModuleCache(nil, nil);
+      SetArtifactCheck(nil);
+      SetProviderGraphCheck(nil);
+      LimitsDisarm;
+    end;
   end;
 end;
 

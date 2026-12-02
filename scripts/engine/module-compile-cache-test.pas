@@ -481,6 +481,38 @@ begin
   WriteLn('ok   cached code does not keep what a suspended generator yielded, as a compile from source does not');
 end;
 
+procedure TestClassErrorsMatch;
+{ a computed class member named prototype is the instruction's own TypeError in cached code too, not a bytecode
+  refusal }
+var Cache: TTestCache; R: TGocciaRunResult; Plain, Filled, Hit: UnicodeString;
+begin
+  WriteFile('lib.mjs',
+    'const key = "prototype";' + LineEnding +
+    'const tryIt = (make) => { try { make(); return "none"; } catch (e) { return `${e.name}: ${e.message}`; } };' +
+    LineEnding +
+    'export const messages = [' + LineEnding +
+    '  tryIt(() => class { static [key]() {} }),' + LineEnding +
+    '  tryIt(() => class { static get [key]() { return 1; } }),' + LineEnding +
+    '];');
+  WriteFile('main.mjs', 'import { messages } from "./lib.mjs";' + LineEnding + 'console.log(messages.join(" / "));');
+  Plain := RunMain(nil, R);
+  Check((Pos('TypeError', Plain) = 1) and (Pos('computed method name', Plain) > 0) and
+    (Pos('computed accessor name', Plain) > 0), 'uncached: ' + Plain);
+  Cache := TTestCache.Create;
+  try
+    Filled := RunMain(Cache, R);
+    Check(Filled = Plain, 'filling run: ' + Filled);
+    Cache.ResetCounts;
+    Hit := RunMain(Cache, R);
+    Check((Cache.Hits = 2) and (Cache.Stores = 0), Format('class errors: %d hits, %d stores', [Cache.Hits,
+      Cache.Stores]));
+    Check(Hit = Plain, 'cached run: ' + Hit + LineEnding + 'uncached: ' + Plain);
+  finally
+    Cache.Free;
+  end;
+  WriteLn('ok   a computed class member named prototype throws the same TypeError from cached code');
+end;
+
 type
   TWarnings = class
   public
@@ -627,6 +659,7 @@ begin
     TestWarningsAreNotCached;
     TestFailedRunLeavesNoHook;
     TestThrowingWarningHandlerLeavesNoHook;
+    TestClassErrorsMatch;
   except
     on E: ECheckFailed do
     begin
