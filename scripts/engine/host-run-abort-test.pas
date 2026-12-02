@@ -382,6 +382,36 @@ begin
     Check(RunResult.Ok and (RunResult.ResultText = '5'),
       'an earlier record relinked to a cancelled dependency met the cancellation: ' + RunResult.ResultText +
       RunResult.ErrorMessage);
+    { a cancelled entry module: importing its file later evaluates it afresh }
+    WriteModule(Directory, 'cancel-entry.mjs', 'globalThis.entryRuns = (globalThis.entryRuns ?? 0) + 1; ' +
+      'if (globalThis.entryRuns === 1) requestAbort(); const step = () => 0; step(); export const value = "entry";');
+    CurrentAbort := AEngine.CaptureAbortHandle;
+    RunResult := AEngine.Run(Directory + PathDelim + 'cancel-entry.mjs',
+      'globalThis.entryRuns = (globalThis.entryRuns ?? 0) + 1; if (globalThis.entryRuns === 1) requestAbort(); ' +
+      'const step = () => 0; step(); export const value = "entry";');
+    CurrentAbort := nil;
+    Check(RunResult.Aborted = gaHostAbort, 'the entry was not cancelled: ' + RunResult.ErrorMessage);
+    RunResult := AEngine.Run(Directory + PathDelim + 'cancel-entry-check.mjs',
+      'const m = await import("./cancel-entry.mjs"); m.value + " runs=" + globalThis.entryRuns;');
+    Check(RunResult.Ok and (RunResult.ResultText = 'entry runs=2'),
+      'a cancelled entry did not evaluate again: ' + RunResult.ResultText + RunResult.ErrorMessage);
+    { a record an earlier run linked (an import.defer namespace) whose evaluation the cancelled run started: a later
+      import evaluates it afresh }
+    WriteModule(Directory, 'earlier-deferred.mjs', 'globalThis.earlierRuns = (globalThis.earlierRuns ?? 0) + 1; ' +
+      'if (globalThis.earlierRuns === 1) requestAbort(); const step = () => 0; step(); export const value = 9;');
+    RunResult := AEngine.Run(Directory + PathDelim + 'earlier-link.mjs',
+      'globalThis.earlier = await import.defer("./earlier-deferred.mjs"); 1;');
+    Check(RunResult.Ok, 'linking the deferred import failed: ' + RunResult.ErrorMessage);
+    CurrentAbort := AEngine.CaptureAbortHandle;
+    RunResult := AEngine.Run(Directory + PathDelim + 'earlier-read.js', 'globalThis.earlier.value;');
+    CurrentAbort := nil;
+    Check(RunResult.Aborted = gaHostAbort, 'reading the deferred namespace was not cancelled: ' +
+      RunResult.ErrorMessage);
+    RunResult := AEngine.Run(Directory + PathDelim + 'earlier-check.mjs',
+      'const { value } = await import("./earlier-deferred.mjs"); value + " runs=" + globalThis.earlierRuns;');
+    Check(RunResult.Ok and (RunResult.ResultText = '9 runs=2'),
+      'an earlier run''s record the cancellation cut short did not evaluate again: ' + RunResult.ResultText +
+      RunResult.ErrorMessage);
   finally
     CurrentAbort := nil;
     AEngine.Free;
@@ -396,6 +426,8 @@ begin
     DeleteFile(Directory + PathDelim + 'reloaded-source.mjs');
     DeleteFile(Directory + PathDelim + 'relinked-source.mjs');
     DeleteFile(Directory + PathDelim + 'relinked-dep.mjs');
+    DeleteFile(Directory + PathDelim + 'cancel-entry.mjs');
+    DeleteFile(Directory + PathDelim + 'earlier-deferred.mjs');
     RemoveDir(Directory);
   end;
 end;

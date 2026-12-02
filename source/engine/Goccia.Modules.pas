@@ -116,9 +116,13 @@ function ModuleTemplateAt(I: Integer; out Path: UnicodeString; out T: PFuncTempl
   pending }
 function LoadModuleTemplate(const Path: UnicodeString; out T: PFuncTemplate; out Hash: QWord): Boolean;
 function ModuleCount: Integer;
-{ the records made since Mark that did not finish evaluating, superseded: the next request for one loads it again
-  (a load an abort cut short, which is not the module's own failure) }
-procedure SupersedeFailedModulesFrom(Mark: Integer);
+{ the module evaluations started so far (InnerModuleEvaluation), a mark for SupersedeAbortedModules }
+function ModuleEvaluationStartMark: Int64;
+{ after an abort (a timeout, an instruction or memory limit, a host cancellation): the records the aborted work made
+  since RecordMark that did not finish, and the older records whose linking it left unfinished or whose evaluation it
+  started after EvalMark without finishing it, superseded, so the next request for one loads it again (the abort is not
+  the module's own failure); a superseded evaluation releases its environment, its generator and its promise }
+procedure SupersedeAbortedModules(RecordMark: Integer; EvalMark: Int64);
 { the file eligible for a code frame at Path, if a guest module loaded after Mark records came from it }
 function ModuleSourcePathSince(const Path: UnicodeString; Mark: Integer): UnicodeString;
 { the entry's first module record (ModuleCount when the run starts): the records before it are the host's, and a
@@ -260,6 +264,8 @@ type
     DFSAnc, PendingAsync: Integer;
     CycleRoot: TModRec;
     AsyncOrder: Int64;   { [[AsyncEvaluationOrder]]: 0 unset, -1 done }
+    { when its evaluation started (EvalStarts at InnerModuleEvaluation), 0 never: the evaluations an abort cut short }
+    EvalStart: Int64;
     AsyncParents: array of TModRec;
     { loaded for the host: before the entry's run (EntryModuleMark), or imported by such a module, transitively }
     HostOwned: Boolean;
@@ -296,6 +302,7 @@ threadvar
   EntryModuleMark: Integer;
   HostLoading: Boolean;
   AsyncEvalCount: Int64;   { IncrementModuleAsyncEvaluationCount }
+  EvalStarts: Int64;       { the evaluations InnerModuleEvaluation started (TModRec.EvalStart) }
   ModRoots: TValue;     { a rooted array: RS slots per module }
   PendingImports: TValue;   { a rooted array of [promise, referrer path or module id, specifier] per import() in flight }
   { per import() in flight, the frames of its call (StackFramesNow): its failure, found in a job, is located there }
@@ -2197,6 +2204,8 @@ begin
   end;
   if M.Status = msEvaluating then Exit;
   M.Status := msEvaluating;
+  Inc(EvalStarts);
+  M.EvalStart := EvalStarts;
   ModIndex := Index;
   M.DFSAnc := Index;
   M.PendingAsync := 0;
@@ -2935,20 +2944,36 @@ begin
   if Mods = nil then Result := 0 else Result := Mods.Count;
 end;
 
-procedure SupersedeFailedModulesFrom(Mark: Integer);
+function ModuleEvaluationStartMark: Int64;
+begin
+  Result := EvalStarts;
+end;
+
+procedure SupersedeAbortedModules(RecordMark: Integer; EvalMark: Int64);
 var I: Integer; M, D: TModRec; Changed: Boolean; Fresh: TList<TModRec>; WasSuperseded: array of Boolean;
 begin
   if Mods = nil then Exit;
-  if Mark < 0 then Mark := 0;
-  if Mark > Mods.Count then Mark := Mods.Count;
-  SetLength(WasSuperseded, Mods.Count - Mark);
-  for I := Mark to Mods.Count - 1 do WasSuperseded[I - Mark] := Mods[I].Superseded;
-  for I := Mark to Mods.Count - 1 do
+  if RecordMark < 0 then RecordMark := 0;
+  if RecordMark > Mods.Count then RecordMark := Mods.Count;
+  SetLength(WasSuperseded, Mods.Count);
+  for I := 0 to Mods.Count - 1 do WasSuperseded[I] := Mods[I].Superseded;
+  for I := 0 to Mods.Count - 1 do
   begin
     M := Mods[I];
-    { msLinked: linked but never started (an import.defer namespace nobody read), so it stays as a loaded one does }
-    if M.Errored or not (M.Status in [msNew, msLinked, msEvaluated]) or ((M.Status = msNew) and (M.RequestsState = 1))
-    then M.Superseded := True;
+    if M.Superseded then Continue;
+    { what the aborted work made: msLinked is linked but never started (an import.defer namespace nobody read), so it
+      stays as a loaded one does }
+    if I >= RecordMark then
+    begin
+      if M.Errored or not (M.Status in [msNew, msLinked, msEvaluated]) or ((M.Status = msNew) and (M.RequestsState = 1))
+      then M.Superseded := True;
+    end
+    { an earlier run's record: a link the aborted work left halfway (no finished operation leaves these states), or an
+      evaluation it started (a deferred namespace's, a record an earlier run linked) that did not finish, which the
+      abort ended with its error or left waiting. One an earlier run left waiting is not this abort's. }
+    else if (M.Status = msLinking) or ((M.Status = msNew) and (M.RequestsState = 1)) or ((M.EvalStart > EvalMark) and
+      ((M.Status in [msEvaluating, msEvaluatingAsync]) or (M.Errored and (M.Status = msEvaluated)))) then
+      M.Superseded := True;
   end;
   { what this call superseded, and what follows from it until neither rule adds a record: a record only loaded (a
     source phase import's) or linked and never started ran nothing, so it stays, and with it the identity of its
@@ -2957,8 +2982,8 @@ begin
     A root superseded before, by a file that changed (ADR 0139), keeps its members. }
   Fresh := TList<TModRec>.Create;
   try
-    for I := Mark to Mods.Count - 1 do
-      if Mods[I].Superseded and not WasSuperseded[I - Mark] then Fresh.Add(Mods[I]);
+    for I := 0 to Mods.Count - 1 do
+      if Mods[I].Superseded and not WasSuperseded[I] then Fresh.Add(Mods[I]);
     repeat
       Changed := False;
       for I := 0 to Mods.Count - 1 do
@@ -2968,7 +2993,7 @@ begin
         if (M.CycleRoot <> nil) and Fresh.Contains(M.CycleRoot) then M.Superseded := True
         else if M.Status in [msNew, msLinked] then
           { a record this recovery superseded: one an ordinary reload superseded before (a changed file) is not the
-            abort's. An older record counts too: the cancelled run may have linked its requests anew (a source phase
+            abort's. An older record counts too: the aborted run may have linked its requests anew (a source phase
             import that failed earlier for a missing dependency) }
           for D in M.Deps do
             if (D <> nil) and Fresh.Contains(D) then
@@ -2983,6 +3008,18 @@ begin
         end;
       end;
     until not Changed;
+    { an evaluation that ended with the abort's error never runs again (InnerModuleEvaluation returns the error), so
+      its environment, its generator, its namespace and its promise go: what nothing else references, such as the
+      values it exported, is collected. A namespace or a closure taken from it keeps the cells it reads; the error stays
+      for a deferred namespace read later, and import.meta for the module's own functions. }
+    for M in Fresh do
+      if (M.Status = msEvaluated) and M.Errored then
+      begin
+        SetRoot(M, rTable, VUndefined);
+        SetRoot(M, rGen, VUndefined);
+        SetRoot(M, rNS, VUndefined);
+        SetRoot(M, rCap, VUndefined);
+      end;
   finally
     Fresh.Free;
   end;
