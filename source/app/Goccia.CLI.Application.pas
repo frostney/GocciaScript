@@ -243,9 +243,11 @@ type
     function DiscoverFileConfig(
       const AFileName: string): TConfigEntryArray;
     function DiscoverFileConfigPath(const AFileName: string): string;
-    { Returns the effective job count: --jobs value, or ProcessorCount,
+    { Returns the effective job count: --jobs value, or DefaultJobCount,
       capped to AFileCount. Returns 1 when parallelism is not desired. }
     function GetJobCount(const AFileCount: Integer): Integer;
+    { The job count without --jobs: the processor count. }
+    function DefaultJobCount: Integer; virtual;
     { True iff --multifile was passed (or set in goccia.json). }
     function MultifileEnabled: Boolean;
     { Single canonical source text loader.  All runners and workers should
@@ -1586,8 +1588,13 @@ begin
   if Assigned(FJobs) and FJobs.Present then
     Result := Max(1, FJobs.Value)
   else
-    Result := GetProcessorCount;
+    Result := DefaultJobCount;
   Result := Min(Result, AFileCount);
+end;
+
+function TGocciaCLIApplication.DefaultJobCount: Integer;
+begin
+  Result := GetProcessorCount;
 end;
 
 procedure TGocciaCLIApplication.InitializeSingletons;

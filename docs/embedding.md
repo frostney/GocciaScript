@@ -65,7 +65,7 @@ end.
 | Language | `Profile` (`TLangProfile`, from `RecommendedProfile`), `SourceKind`, `JSModuleSources` |
 | Host surface | `Bare`, `ExposeTimers`, `ConfigJson`, `TestMode`, `BenchMode`, `HeapSnapshots`, `Deterministic`, `RandomRoot`, `HostEnvironment`, [`SetHostWork`](#asynchronous-host-work) |
 | Results and output | `ResultForm`, `OnConsole`, `OnWarning`, `OnModuleWarning`, `FailOnUnhandledRejection`, `Memory` |
-| Modules | `Resolver`, `ModuleContentCheck`, `ProviderGraph`, [`DefineNativeModule`](#native-modules), [`DefineModuleProvider`](#provided-modules), `DefineInlineVirtualModule`, `DefineManifestVirtualModules`, `DefineConfigVirtualModules`, `DefineModuleManifestVirtualModules`, `ModuleLoaded` |
+| Modules | `Resolver`, `ModuleContentCheck`, [`ModuleCacheLookup`, `ModuleCacheStore`](#module-compile-cache), `ProviderGraph`, [`DefineNativeModule`](#native-modules), [`DefineModuleProvider`](#provided-modules), `DefineInlineVirtualModule`, `DefineManifestVirtualModules`, `DefineConfigVirtualModules`, `DefineModuleManifestVirtualModules`, `ModuleLoaded` |
 | Globals | `InjectInlineGlobal`, `InjectDataGlobals`, `InjectModuleGlobals` |
 | Capabilities | `Capabilities`, `ProjectRoot`, `AuditSink`, `Audit`, `FetchMaxResponseBytes` |
 | Limits | `TimeoutMs`, `MaxInstructions`, `MeasureInstructions`, `InstructionBudget`, `MaxMemory`, `MaxFrames` |
@@ -531,6 +531,19 @@ A definition is `address=source` or `address=` followed by a JSON descriptor; re
 ### Bytecode Files
 
 `CompileArtifact(FileName, Source, Bytes, R)` compiles a source as `Run` would and writes it as a bytecode file (`Goccia.Artifact`) without running it; `RunArtifact(FileName, Bytes)` runs such a file as the entry after checking its recorded profile against the engine's settings. `GocciaBundler` and `GocciaRunner` use them; see [Precompiled bytecode modules](bytecode-loading.md).
+
+### Module Compile Cache
+
+An embedder that runs the same modules on many fresh engines can keep their compiled code and skip compiling them again. Set `ModuleCacheLookup` and `ModuleCacheStore` (types `TModuleCacheLookup` and `TModuleCacheStore` in `Goccia.Modules`) on the engine before a run:
+
+- **When the engine asks.** For the entry, whose text is the source `Run` was given, and for each module file the run loads for the first time in the engine. A module file is read through the usual reader first, so `ModuleContentCheck` sees its bytes, and the module keeps its modification time and reloads when the file changes (ADR 0139). The engine never asks for virtual, native or provided modules, typed imports, `.gbc` files or Scripts, nor while coverage is on.
+- **Lookup.** `Lookup(Path, Source, Completion, Bytes)` gets the module's diagnostic path, its source text, and whether its code keeps the entry's completion value (for a `ResultForm` other than `grfNone`, or for an opcode or compile profile). Answer `True` with the bytes `Store` was given for the same three values, or `False`. The key is the embedder's: one that covers the text completely, the text itself or a cryptographic hash of it, is what makes a hit match the source.
+- **A hit.** The engine uses an answer only when its SHA-256 is that of bytes this process handed to a store, among the most recent 16,384 it stored, which makes them intact. Then their header must record the module's path and the run's profile (and pass `ArtifactCheck`, which sees the header before anything is decoded). Their code keeps the compiler's liveness at each suspension, so a suspended generator or async function holds what a compile from source holds. Any other answer compiles from source, and the import never fails because of the cache. So entries do not outlive the process: bytes from another process are a miss, except in a process forked after it stored them, which keeps the record of the same build's bytes.
+- **Store.** `Store(Path, Source, Completion, Bytes)` gets a bytecode file of a module that compiled from source. Such a module compiles every function at once, as for a bytecode file, which the filling run pays for. A module whose compile reported warnings is not stored, so every run reports them. Nor is a template the format cannot hold.
+- **Callbacks.** Neither may run script code. One that raises an ordinary exception counts as a miss, or as a store that did not happen. The engine clears both when a run ends, however it ends, and when it is freed.
+- **Isolation.** The engine keeps nothing across engines but the digests of what it stored: each hit is loaded into the engine that asked. Which runs may share an entry, how much to keep and for how long are the embedder's to decide.
+
+`scripts/engine/module-compile-cache-test.pas` exercises the contract.
 
 ## Capabilities and Audit
 

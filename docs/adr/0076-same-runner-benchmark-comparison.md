@@ -17,3 +17,7 @@ Alternatives considered and rejected: **normalizing the cached cross-runner base
 project goal, so the `VISION.md` throughput stance is no longer a reason for
 the comparison to stay advisory. The same-runner method and the advisory,
 comment-only status stay.
+
+**Refined by [ADR 0240](0240-pr-micro-benchmarks-run-one-file-at-a-time-interleaved-with-a-measured.md):**
+the two builds now run one file at a time, interleaved over five runs, and a
+change is marked only beyond each benchmark's measured run-to-run noise floor.

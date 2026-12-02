@@ -367,8 +367,9 @@ begin
       if not T^.IsGenerator then Bad('generator start outside a generator');
     end;
     if Op in KIND_TRUSTING_OPS then T^.Trusting := True;
-    { a suspension keeps every register (its live count, a compiler proof, becomes 0: all of them) }
-    if Op in [opYield, opAwait, opYieldStar, opYieldStarAsync, opGenStart] then
+    { a suspension keeps every register (its live count, a compiler proof, becomes 0: all of them), unless the bytes
+      are this engine's own (LoadArtifact's KeepSuspensionLiveness) }
+    if (Op in [opYield, opAwait, opYieldStar, opYieldStarAsync, opGenStart]) and not KeepLiveness then
       T^.Code[PC] := Ins(Op, A, B, 0);
   end;
   if T^.IsGenerator <> (N = 1) then Reject(T, -1, 'a generator has exactly one generator start');
