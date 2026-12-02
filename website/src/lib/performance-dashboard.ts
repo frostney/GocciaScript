@@ -62,10 +62,12 @@ export type PerformanceTarget = {
   node: number | null;
   nodeJitless: number | null;
   jsc: number | null;
+  jscJit: number | null;
   quickjsRatio: number | null;
   nodeRatio: number | null;
   nodeJitlessRatio: number | null;
   jscRatio: number | null;
+  jscJitRatio: number | null;
   gocciaInterpreterQuickjsRatio: number | null;
 };
 
@@ -87,6 +89,7 @@ export type PerformanceTimelinePoint = {
   nodeJitlessOverQuickjs: number | null;
   jscOverQuickjs: number | null;
   nodeOverQuickjs: number | null;
+  jscJitOverQuickjs: number | null;
   failedWorkloadCount: number;
   workloadCount: number;
   repetitions: number | null;
@@ -262,9 +265,9 @@ function targetFailure(
 ): string | null {
   const failures: string[] = [];
   const engines = ["goccia", "qjs", "node"];
-  // Reports from before the Goccia interpreter engine and the node-jitless and
-  // jsc comparators carry no stats for them and are not degraded for lacking
-  // them.
+  // Reports from before the Goccia interpreter engine and the node-jitless,
+  // jsc and jsc-jit comparators carry no stats for them and are not degraded
+  // for lacking them.
   for (const comparator of LATER_REPORT_ENGINES) {
     if (
       target.engineStats[comparator] ||
@@ -314,12 +317,14 @@ function targetsFromReport(
       node: finitePositive(target.engineStats.node?.[field]),
       nodeJitless: finitePositive(target.engineStats["node-jitless"]?.[field]),
       jsc: finitePositive(target.engineStats.jsc?.[field]),
+      jscJit: finitePositive(target.engineStats["jsc-jit"]?.[field]),
       quickjsRatio: finitePositive(target.ratios.goccia_over_qjs),
       nodeRatio: finitePositive(target.ratios.goccia_over_node),
       nodeJitlessRatio: finitePositive(
         target.ratios["goccia_over_node-jitless"],
       ),
       jscRatio: finitePositive(target.ratios.goccia_over_jsc),
+      jscJitRatio: finitePositive(target.ratios["goccia_over_jsc-jit"]),
       gocciaInterpreterQuickjsRatio: finitePositive(
         target.ratios["goccia-interpreter_over_qjs"],
       ),
@@ -371,6 +376,9 @@ function timelinePoint(
   );
   const jscOverQuickjs = overQuickjs(summary?.quickjsRatios?.jsc, jscRatio);
   const nodeOverQuickjs = overQuickjs(summary?.quickjsRatios?.node, nodeRatio);
+  // JSC with its JIT joined after ADR 0226 (ADR 0234), so every summary that
+  // measured it carries its ratio over QuickJS and none needs deriving.
+  const jscJitOverQuickjs = finitePositive(summary?.quickjsRatios?.jscJit);
   const engineVersions = Object.fromEntries(
     Object.entries(summary?.engineVersions ?? {}).filter(
       (entry): entry is [string, string] => typeof entry[1] === "string",
@@ -428,6 +436,7 @@ function timelinePoint(
     nodeJitlessOverQuickjs: complete ? nodeJitlessOverQuickjs : null,
     jscOverQuickjs: complete ? jscOverQuickjs : null,
     nodeOverQuickjs: complete ? nodeOverQuickjs : null,
+    jscJitOverQuickjs: complete ? jscJitOverQuickjs : null,
     failedWorkloadCount,
     workloadCount,
     repetitions:
@@ -527,11 +536,17 @@ async function loadUncachedPerformanceDashboardData(): Promise<PerformanceDashbo
   };
 }
 
+// The shape of the cached PerformanceDashboardData. The cache outlives a
+// deploy, and the page reads every field it renders, so a deploy that adds or
+// changes a field (as ADR 0234 added JSC with its JIT) bumps this: an entry
+// cached under the old shape is then never read.
+const PERFORMANCE_DASHBOARD_DATA_VERSION = "2";
+
 // A failed read throws out of the cached function so the cache never keeps
 // it: the previous good entry keeps being served while revalidation retries.
 const loadCachedPerformanceDashboardData = unstable_cache(
   loadUncachedPerformanceDashboardData,
-  ["performance-dashboard"],
+  ["performance-dashboard", PERFORMANCE_DASHBOARD_DATA_VERSION],
   {
     revalidate: PERFORMANCE_DASHBOARD_CACHE_SECONDS,
     tags: ["performance-dashboard"],

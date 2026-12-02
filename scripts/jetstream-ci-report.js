@@ -19,7 +19,7 @@ function usage() {
     '  --engines <csv>              Engines and their order (default: the manifest\'s ciReport.engines)',
     '  --qjs <path>                 QuickJS shell path (default: qjs)',
     '  --node <path>                Node.js path for node and node-jitless (default: current node)',
-    '  --jsc <path>                 JavaScriptCore shell path for the jsc engine (default: jsc)',
+    '  --jsc <path>                 JavaScriptCore shell path for the jsc and jsc-jit engines (default: jsc)',
     '  --goccia-baseline <path>     Optional baseline Goccia binary, interleaved as goccia-baseline',
     '                               (and goccia-interpreter-baseline when goccia-interpreter runs)',
     '  --goccia-candidate <path>    Optional candidate Goccia binary, interleaved as goccia-candidate',

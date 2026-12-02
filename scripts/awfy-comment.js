@@ -18,7 +18,8 @@ const DEFAULT_COMPARISON_COMMENT_ENGINES = ['goccia-baseline', 'goccia-candidate
 // Column order: Goccia (the default build, with the JIT on Linux x86-64), the
 // Goccia interpreter (GOCCIA_JIT=0, which the first performance target counts),
 // QuickJS (that target's comparator), the interpreter-class context engines,
-// then JIT-enabled Node.js (ADR 0178, ADR 0226).
+// then the JIT-enabled engines shown for scale, Node.js and JSC (ADR 0178,
+// ADR 0226, ADR 0234).
 const ALL_COMMENT_ENGINES = [...GOCCIA_ENGINES, ...REFERENCE_ENGINES];
 const COMPARISON_COMMENT_ENGINES = [
   ...GOCCIA_ENGINES.flatMap((engine) => [`${engine}-baseline`, `${engine}-candidate`]),
@@ -280,7 +281,7 @@ function buildAwfyReportComment(report) {
   if (hasInterpreterComparison) body += 'Δ interpreter does the same for the two binaries run with GOCCIA_JIT=0. ';
   if (hasComparison) body += counterNote(report, hasCounters);
   if (engines.some(isGocciaInterpreterEngine)) body += GOCCIA_ENGINES_NOTE;
-  body += 'QuickJS is the bar for the interpreter-speed target; Node.js --jitless and JSC with its JIT off are interpreter-class context that the target does not count, and Node.js, with its JIT, is shown for scale. ';
+  body += 'QuickJS is the bar for the interpreter-speed target; Node.js --jitless and JSC with its JIT off are interpreter-class context that the target does not count, and Node.js and JSC, each with its JIT, are shown for scale. ';
   body += warm
     ? 'Times are per iteration; the 0.5ms timer floor applies to each sample\'s measured window, which holds many iterations.</sub>\n'
     : 'Rows below 0.5ms are timer-floor sensitive.</sub>\n';

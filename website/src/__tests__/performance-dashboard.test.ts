@@ -186,6 +186,102 @@ describe("Performance Barometer data", () => {
     });
   });
 
+  test("normalizes a report with JSC's JIT on and charts it against QuickJS", async () => {
+    const { performanceDashboardTestApi } = await import(
+      "@/lib/performance-dashboard"
+    );
+    const engines = [
+      { name: "goccia", version: "0.8" },
+      { name: "qjs", version: "2026-06-04" },
+      { name: "node", version: "v24.1" },
+      { name: "jsc", version: "2.52.6" },
+      { name: "jsc-jit", version: "2.52.6" },
+    ];
+    const stats = {
+      goccia: { ok: 5, medianMicros: 200 },
+      qjs: { ok: 5, medianMicros: 100 },
+      node: { ok: 5, medianMicros: 50 },
+      jsc: { ok: 5, medianMicros: 120 },
+    };
+    const report = performanceDashboardTestApi.normalizeReport(
+      {
+        metadata: { driver: { version: 2 }, engines },
+        targets: [
+          {
+            name: "Tiny",
+            summary: {
+              engineStats: {
+                ...stats,
+                "jsc-jit": { ok: 5, medianMicros: 25 },
+              },
+              ratios: { goccia_over_qjs: 2, "goccia_over_jsc-jit": 8 },
+            },
+          },
+          { name: "Broken", summary: { engineStats: stats } },
+        ],
+      },
+      "awfy",
+    );
+    const [tiny, broken] = performanceDashboardTestApi.targetsFromReport(
+      report,
+      "awfy",
+    );
+    expect(tiny).toMatchObject({
+      status: "complete",
+      jscJit: 25,
+      jscJitRatio: 8,
+    });
+    // The report lists jsc-jit, so a target without its stats degrades.
+    expect(broken).toMatchObject({
+      status: "degraded",
+      failure: "jsc-jit: missing",
+      jscJit: null,
+      jscJitRatio: null,
+    });
+
+    const awfyReport = {
+      metadata: { driver: { version: 2 }, engines },
+      targets: [
+        {
+          kind: "awfy",
+          name: "Tiny",
+          summary: {
+            engineStats: { ...stats, "jsc-jit": { ok: 5, medianMicros: 25 } },
+          },
+        },
+      ],
+      geomeanRatios: {
+        goccia_over_qjs: 2,
+        goccia_over_node: 4,
+        "goccia_over_jsc-jit": 8,
+        "jsc-jit_over_qjs": 0.25,
+      },
+    };
+    const summary = summaryFromAwfyReport(awfyReport);
+    expect(summary.quickjsRatios.jscJit).toBe(0.25);
+    const run = {
+      runId: 1,
+      runNumber: 1,
+      artifactId: 1,
+      runUrl: "https://example.test/run/1",
+      headSha: "abcdef123456",
+      shortSha: "abcdef12",
+      createdAt: "2026-12-02T00:00:00.000Z",
+    };
+    expect(
+      performanceDashboardTestApi.timelinePoint("awfy", run, summary)
+        .jscJitOverQuickjs,
+    ).toBe(0.25);
+    // A summary from before ADR 0234 has no jscJit key and no JIT JSC line.
+    const { jscJit: _jscJit, ...olderQuickjsRatios } = summary.quickjsRatios;
+    expect(
+      performanceDashboardTestApi.timelinePoint("awfy", run, {
+        ...summary,
+        quickjsRatios: olderQuickjsRatios,
+      }).jscJitOverQuickjs,
+    ).toBeNull();
+  });
+
   test("keeps driver 1 reports without node-jitless or jsc complete", async () => {
     const { performanceDashboardTestApi } = await import(
       "@/lib/performance-dashboard"
@@ -462,6 +558,7 @@ describe("Performance Barometer data", () => {
         "nodeJitlessOverQuickjs",
         "jscOverQuickjs",
         "nodeOverQuickjs",
+        "jscJitOverQuickjs",
         "failedWorkloadCount",
         "workloadCount",
         "repetitions",
@@ -526,6 +623,7 @@ describe("Performance Barometer data", () => {
         nodeJitless: null,
         jsc: null,
         node: null,
+        jscJit: null,
       },
       engineVersions: {
         goccia: "0.8",
@@ -729,6 +827,7 @@ describe("Performance Barometer data", () => {
       nodeJitless: null,
       jsc: null,
       node: 0.08,
+      jscJit: null,
     });
     expect(
       summaryFromReport({
