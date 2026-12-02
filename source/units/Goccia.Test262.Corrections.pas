@@ -44,13 +44,18 @@ type
   ETest262Correction = class(Exception);
 
 { The suite-relative paths of the files APatch changes, adds or removes, in
-  the order its headers name them, each once. }
-function Test262CorrectionPaths(const APatch: RawByteString): TStringArray;
+  the order its headers name them, each once. False when a file of it names
+  no path this reads: a quoted path (one with a character git escapes) or a
+  rename with no change, which git can apply but which the runner could not
+  then tell a partial suite by. }
+function TryReadTest262CorrectionPaths(const APatch: RawByteString;
+  out APaths: TStringArray): Boolean;
 
 { Applies ACorrection to the test262 checkout ASuiteDir and says what it found
   there. Raises ETest262Correction, naming the correction and the suite, when
   the correction neither applies nor is already in the checkout, when the
-  checkout's own commit has it, or when git cannot be started. }
+  checkout's own commit has it, when its paths cannot be read, or when git
+  cannot be started. }
 function ApplyTest262Correction(const ASuiteDir: string;
   const ACorrection: TTest262Correction): TTest262CorrectionOutcome;
 
@@ -66,7 +71,8 @@ uses
   StrUtils,
 
   base64,
-  ChildProcess;
+  ChildProcess,
+  FileUtils;
 
 const
   GIT_EXECUTABLE = 'git';
@@ -84,44 +90,53 @@ const
     exits 0. }
   GIT_CEILING_VARIABLE = 'GIT_CEILING_DIRECTORIES';
   { variables that point git at another repository than the suite's }
-  GIT_REDIRECT_VARIABLES: array[0..3] of string = ('GIT_DIR', 'GIT_WORK_TREE',
-    'GIT_INDEX_FILE', GIT_CEILING_VARIABLE);
+  GIT_INDEX_VARIABLE = 'GIT_INDEX_FILE';
+  GIT_REDIRECT_VARIABLES: array[0..5] of string = ('GIT_DIR', 'GIT_WORK_TREE',
+    GIT_INDEX_VARIABLE, 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY',
+    GIT_CEILING_VARIABLE);
 
-function Test262CorrectionPaths(const APatch: RawByteString): TStringArray;
+function TryReadTest262CorrectionPaths(const APatch: RawByteString;
+  out APaths: TStringArray): Boolean;
 var
   Lines: TStringList;
   I, Count: Integer;
   Line, Path: string;
-  InHeader: Boolean;
+  InHeader, FileHasPath: Boolean;
 
   procedure AddPath(const APath: string);
   var
     K: Integer;
   begin
+    FileHasPath := True;
     for K := 0 to Count - 1 do
-      if Result[K] = APath then
+      if APaths[K] = APath then
         Exit;
-    if Count = Length(Result) then
-      SetLength(Result, Count * 2 + 4);
-    Result[Count] := APath;
+    if Count = Length(APaths) then
+      SetLength(APaths, Count * 2 + 4);
+    APaths[Count] := APath;
     Inc(Count);
   end;
 
 begin
-  Result := nil;
+  APaths := nil;
   Count := 0;
+  Result := True;
   Lines := TStringList.Create;
   try
     Lines.Text := UTF8Decode(APatch);
     { a file's paths are in its header, from its "diff --git" line to its
       first hunk: a removed line in a hunk can start with "--- a/" too }
     InHeader := False;
+    FileHasPath := True;
     for I := 0 to Lines.Count - 1 do
     begin
       Line := Lines[I];
       if StartsStr(FILE_HEADER_PREFIX, Line) then
       begin
+        if not FileHasPath then
+          Result := False;
         InHeader := True;
+        FileHasPath := False;
         Continue;
       end;
       if StartsStr(HUNK_PREFIX, Line) then
@@ -140,10 +155,14 @@ begin
       if Path <> '' then
         AddPath(Path);
     end;
+    if not FileHasPath then
+      Result := False;
   finally
     Lines.Free;
   end;
-  SetLength(Result, Count);
+  SetLength(APaths, Count);
+  if Count = 0 then
+    Result := False;
 end;
 
 function IsRedirectVariable(const AEntry: string): Boolean;
@@ -156,11 +175,13 @@ begin
   Result := False;
 end;
 
-{ Runs git with AArguments in ASuiteDir, AInput on its standard input, and
-  returns its exit status, or GIT_NOT_STARTED; AOutput is what it wrote to
+{ Runs git with AArguments in ASuiteDir, AInput on its standard input and
+  AEnvironment's NAME=value entries added to its environment, and returns its
+  exit status, or GIT_NOT_STARTED; AOutput is what it wrote to
   standard output and standard error, or why it could not be started. }
 function RunGit(const ASuiteDir: string; const AArguments: array of string;
-  const AInput: RawByteString; out AOutput: string): Integer;
+  const AInput: RawByteString; const AEnvironment: array of string;
+  out AOutput: string): Integer;
 var
   Git: TChildProcess;
   K: Integer;
@@ -186,6 +207,8 @@ begin
     end;
     Git.Environment.Add(GIT_CEILING_VARIABLE + '=' +
       ExtractFileDir(ExcludeTrailingPathDelimiter(ASuiteDir)));
+    for K := 0 to High(AEnvironment) do
+      Git.Environment.Add(AEnvironment[K]);
     Git.Options := [poUsePipes, poStderrToOutPut];
     try
       Git.Execute;
@@ -220,7 +243,7 @@ end;
   correction AName and the suite, when git could not be started. }
 function RunGitApply(const ASuiteDir, AName: string;
   const AOptions: array of string; const APatch: RawByteString;
-  out AOutput: string): Integer;
+  const AEnvironment: array of string; out AOutput: string): Integer;
 var
   Arguments: array of string;
   K: Integer;
@@ -230,7 +253,7 @@ begin
   for K := 0 to High(AOptions) do
     Arguments[K + 1] := AOptions[K];
   Arguments[High(Arguments)] := '-';
-  Result := RunGit(ASuiteDir, Arguments, APatch, AOutput);
+  Result := RunGit(ASuiteDir, Arguments, APatch, AEnvironment, AOutput);
   if Result = GIT_NOT_STARTED then
     raise ETest262Correction.CreateFmt(
       'cannot apply the test262 correction %s to the suite at %s: it is ' +
@@ -253,47 +276,76 @@ begin
   Result := False;
 end;
 
+{ True when the suite is a git checkout whose HEAD commit already has the
+  correction. It is checked against an index of its own, read from HEAD, so
+  neither the working tree nor what the suite's own index has staged can make
+  it look so. A suite that is not a checkout, or has no commit, gives False. }
+function CommitHasCorrection(const ASuiteDir, AName: string;
+  const APatch: RawByteString): Boolean;
+var
+  IndexPath, Output: string;
+begin
+  IndexPath := IncludeTrailingPathDelimiter(GetTempDir(False)) +
+    Format('goccia-test262-index-%d', [GetProcessID]);
+  try
+    if RunGit(ASuiteDir, ['read-tree', '--index-output=' + IndexPath, 'HEAD'],
+       '', [], Output) <> 0 then
+      Exit(False);
+    Result := RunGitApply(ASuiteDir, AName, ['--check', '--reverse',
+      '--cached'], APatch, [GIT_INDEX_VARIABLE + '=' + IndexPath], Output) = 0;
+  finally
+    DeleteFile(IndexPath);
+  end;
+end;
+
 function ApplyTest262Correction(const ASuiteDir: string;
   const ACorrection: TTest262Correction): TTest262CorrectionOutcome;
 var
   Suite, Output, ReverseOutput: string;
   Patch: RawByteString;
+  Paths: TStringArray;
 begin
-  Suite := ExpandFileName(ASuiteDir);
+  { git finds the repository from the physical directory, so the ceiling
+    above it comes from the physical path too: a suite reached through a
+    symbolic link has its parent elsewhere }
+  Suite := CanonicalHostPath(ASuiteDir);
+  if Suite = '' then
+    Suite := ExpandFileName(ASuiteDir);
   Patch := DecodeStringBase64(ACorrection.EncodedPatch);
-  if not SuiteHasCorrectionDirectory(Suite, Test262CorrectionPaths(Patch)) then
+  if not TryReadTest262CorrectionPaths(Patch, Paths) then
+    raise ETest262Correction.CreateFmt(
+      'cannot read which files the test262 correction %s changes: every ' +
+      'file in it needs a "--- a/" or "+++ b/" header with an unquoted path',
+      [ACorrection.Name]);
+  if not SuiteHasCorrectionDirectory(Suite, Paths) then
     Exit(tcoNotInSuite);
 
-  if RunGitApply(Suite, ACorrection.Name, ['--check'], Patch, Output) = 0 then
+  if CommitHasCorrection(Suite, ACorrection.Name, Patch) then
+    raise ETest262Correction.CreateFmt(
+      'the test262 suite at %s already has the correction %s in its own ' +
+      'commit: the pin in scripts/test262-suite-sha.txt includes its pull ' +
+      'request, so delete it from scripts/test262-patches',
+      [Suite, ACorrection.Name]);
+  if RunGitApply(Suite, ACorrection.Name, ['--check'], Patch, [], Output) = 0 then
   begin
-    if RunGitApply(Suite, ACorrection.Name, [], Patch, Output) = 0 then
+    if RunGitApply(Suite, ACorrection.Name, [], Patch, [], Output) = 0 then
       Exit(tcoApplied);
     { another run on the same suite may have applied it in between }
     if RunGitApply(Suite, ACorrection.Name, ['--check', '--reverse'], Patch,
-       ReverseOutput) <> 0 then
+       [], ReverseOutput) <> 0 then
       raise ETest262Correction.CreateFmt(
         'the test262 correction %s did not apply to the suite at %s: %s',
         [ACorrection.Name, Suite, Trim(Output)]);
   end
   else if RunGitApply(Suite, ACorrection.Name, ['--check', '--reverse'],
-    Patch, ReverseOutput) <> 0 then
+    Patch, [], ReverseOutput) <> 0 then
     raise ETest262Correction.CreateFmt(
       'the test262 correction %s does not apply to the suite at %s, and it ' +
       'is not there already: the suite has changed what it corrects. If the ' +
       'pin in scripts/test262-suite-sha.txt now includes its pull request, ' +
       'delete it from scripts/test262-patches. git said: %s',
       [ACorrection.Name, Suite, Trim(Output)]);
-  { Already there: applied by an earlier run, or in the checkout's own
-    commit. --cached checks the index, which a run never changes, so it holds
-    the commit's files whatever the working tree has; a suite that is not a
-    checkout has no index and fails the check. }
-  if RunGitApply(Suite, ACorrection.Name, ['--check', '--reverse', '--cached'],
-     Patch, ReverseOutput) = 0 then
-    raise ETest262Correction.CreateFmt(
-      'the test262 suite at %s already has the correction %s in its own ' +
-      'commit: the pin in scripts/test262-suite-sha.txt includes its pull ' +
-      'request, so delete it from scripts/test262-patches',
-      [Suite, ACorrection.Name]);
+  { the working tree has it and the commit does not: an earlier run's }
   Result := tcoAlreadyApplied;
 end;
 

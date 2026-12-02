@@ -11,7 +11,7 @@ Linux runners keep their clock in UTC, so every run's local time zone was UTC. A
 `scripts/apply-test262-patches.sh`, applied the corrections in `scripts/test262-patches` to the checkout before the run.
 
 A run on a machine whose local zone is Europe/London, of the same commit and the same pinned suite, passed seven runs
-fewer than CI's 103,360. Six were `built-ins/Date/prototype/toISOString/15.9.5.43-0-{8,9,10}.js` in both modes. The
+fewer than CI's. Six were `built-ins/Date/prototype/toISOString/15.9.5.43-0-{8,9,10}.js` in both modes. The
 test takes the local offset of 1970 (UTC+1 in London that year) and builds a local date 100 million days earlier,
 expecting it to land one millisecond past the end of the time value range. London's offset that far back is local
 mean time, -0:01:15, so the date lands inside the range and `toISOString` rightly does not throw: the engine is right,
@@ -36,21 +36,25 @@ given.
 
 **The runner applies the corrections itself.** `build.pas` compiles `scripts/test262-patches/*.patch` into the runner,
 base64-encoded so that a patch reaches git byte for byte, CR included (test262 commits some tests with CRLF line
-endings). The coordinator applies each one to `--suite-dir` with `git apply` before it discovers a test, and names the
-outcome in the console summary:
+endings); `.gitattributes` marks the patches `-text`, so no checkout of GocciaScript converts them. The coordinator
+applies each one to `--suite-dir` with `git apply` before it discovers a test, and names the outcome in the console
+summary:
 
 - **applied**;
-- **already applied**, by an earlier run: the working tree has it and the index, which a run never changes, does not
-  (`git apply --check --reverse --cached` fails);
+- **already applied**, by an earlier run: the working tree has it and the checkout's commit does not;
 - **not in this suite**, when the suite has none of the directories the correction changes files in, as a synthetic
   suite in a test does. A directory, not a file, decides it, so a correction that adds a file still applies, and one
   whose file a new pin removed still stops the run.
 
-A correction that neither applies nor is already there stops the run with exit `1`, naming it and the suite: the
-pinned test has changed under it. So does one the checkout's own commit already has, since the pin then includes its
-pull request; either way the patch is due to be deleted. `git apply` runs with `GIT_CEILING_DIRECTORIES` set to the
-suite's parent, so a suite inside another repository is corrected too. `scripts/apply-test262-patches.sh` and the
-workflows' steps that ran it are removed.
+A correction stops the run with exit `1`, naming it and the suite, when the checkout's `HEAD` already has it, since
+the pin then includes its pull request, and when it neither applies nor is already there, since the pinned test has
+changed under it: either way the patch is due to be deleted. `HEAD` is checked first, with `git apply --check
+--reverse --cached` against an index of its own read from `HEAD`, so neither the working tree nor what the checkout
+has staged can hide it. It also stops the run when a file of the correction has no `--- a/` or `+++ b/` header with an
+unquoted path, such as a rename with no change: without its paths the runner cannot tell a partial suite. `git apply`
+runs with `GIT_CEILING_DIRECTORIES` set to the suite's physical parent (symbolic links resolved), so a suite inside
+another repository is corrected too. `scripts/apply-test262-patches.sh` and the workflows' steps that ran it are
+removed.
 
 The corrections are applied in the checkout, not in memory, because a module test reads its own file, and the files
 it imports, through the engine's module loader: only the files on disk reach every test that reads them.

@@ -5,6 +5,7 @@ program Goccia.Test262.Corrections.Test;
 uses
   {$IFDEF UNIX}
   cthreads,
+  BaseUnix,
   {$ENDIF}
   base64,
   Classes,
@@ -78,6 +79,12 @@ type
     procedure TestACheckoutCorrectedByAnEarlierRunIsAlreadyApplied;
     procedure TestACheckoutWhoseCommitHasTheCorrectionStopsTheRun;
     procedure TestAnEditedCorrectedTestIsNotTheCommits;
+    procedure TestAStagedCorrectionIsNotTheCommits;
+    procedure TestACorrectedCommitStopsTheRunWhateverTheWorkingTreeHas;
+    procedure TestUnreadablePathsStopTheRun;
+    {$IFDEF UNIX}
+    procedure TestASuiteReachedThroughALinkIsCorrected;
+    {$ENDIF}
   protected
     procedure BeforeEach; override;
     procedure AfterEach; override;
@@ -138,6 +145,16 @@ begin
     TestACheckoutWhoseCommitHasTheCorrectionStopsTheRun);
   Test('a corrected test edited since is still the earlier run''s',
     TestAnEditedCorrectedTestIsNotTheCommits);
+  Test('a staged correction is still the earlier run''s',
+    TestAStagedCorrectionIsNotTheCommits);
+  Test('a commit with the correction stops the run whatever the working ' +
+    'tree has', TestACorrectedCommitStopsTheRunWhateverTheWorkingTreeHas);
+  Test('a correction whose paths cannot be read stops the run',
+    TestUnreadablePathsStopTheRun);
+  {$IFDEF UNIX}
+  Test('a suite reached through a symbolic link is corrected',
+    TestASuiteReachedThroughALinkIsCorrected);
+  {$ENDIF}
 end;
 
 procedure TTest262CorrectionsTests.BeforeEach;
@@ -188,29 +205,43 @@ begin
   end;
 end;
 
-{ git in ADirectory, apart from the caller's hooks, commit signing and line
-  ending conversion; a failure fails the test }
+{ git in ADirectory, apart from the caller's repository (its GIT_
+  variables), hooks, commit signing and line ending conversion; a failure
+  fails the test }
 procedure TTest262CorrectionsTests.Git(const ADirectory: string;
   const AArguments: array of string);
 var
-  { what RunCommandInDir takes }
-  Arguments: array of AnsiString;
-  Output: AnsiString;
+  Process: TProcess;
   K: Integer;
+  Entry: string;
 begin
-  SetLength(Arguments, Length(AArguments) + 6);
-  Arguments[0] := '-c';
-  Arguments[1] := AnsiString('core.hooksPath=' +
-    IncludeTrailingPathDelimiter(FRoot) + 'no-hooks');
-  Arguments[2] := '-c';
-  Arguments[3] := 'commit.gpgsign=false';
-  Arguments[4] := '-c';
-  Arguments[5] := 'core.autocrlf=false';
-  for K := 0 to High(AArguments) do
-    Arguments[K + 6] := AnsiString(AArguments[K]);
-  if not RunCommandInDir(AnsiString(ADirectory), 'git', Arguments, Output) then
-    raise Exception.CreateFmt('git %s failed in %s: %s',
-      [AArguments[0], ADirectory, Output]);
+  Process := TChildProcess.Create(nil);
+  try
+    Process.Executable := 'git';
+    Process.Parameters.Add('-c');
+    Process.Parameters.Add('core.hooksPath=' +
+      IncludeTrailingPathDelimiter(FRoot) + 'no-hooks');
+    Process.Parameters.Add('-c');
+    Process.Parameters.Add('commit.gpgsign=false');
+    Process.Parameters.Add('-c');
+    Process.Parameters.Add('core.autocrlf=false');
+    for K := 0 to High(AArguments) do
+      Process.Parameters.Add(AArguments[K]);
+    Process.CurrentDirectory := ADirectory;
+    for K := 1 to GetEnvironmentVariableCount do
+    begin
+      Entry := GetEnvironmentString(K);
+      if (Entry <> '') and (Copy(Entry, 1, 4) <> 'GIT_') then
+        Process.Environment.Add(Entry);
+    end;
+    Process.Options := [poWaitOnExit];
+    Process.Execute;
+    if Process.ExitStatus <> 0 then
+      raise Exception.CreateFmt('git %s failed in %s with status %d',
+        [AArguments[0], ADirectory, Process.ExitStatus]);
+  finally
+    Process.Free;
+  end;
 end;
 
 { makes the suite a git checkout whose one commit holds its files }
@@ -240,14 +271,14 @@ var
   Paths: TStringArray;
 begin
   { the removed hunk line "-- a/fake.js" reads "--- a/fake.js" in the diff }
-  Paths := Test262CorrectionPaths(
+  Expect<Boolean>(TryReadTest262CorrectionPaths(
     'diff --git a/test/one.js b/test/one.js'#10 +
     '--- a/test/one.js'#10 +
     '+++ b/test/one.js'#10 +
     '@@ -1,2 +1,1 @@'#10 +
     '--- a/fake.js'#10 +
     ' x'#10 +
-    ADDING_PATCH);
+    ADDING_PATCH, Paths)).ToBe(True);
   Expect<Integer>(Length(Paths)).ToBe(2);
   Expect<string>(Paths[0]).ToBe('test/one.js');
   Expect<string>(Paths[1]).ToBe(ADDED_PATH);
@@ -357,6 +388,69 @@ begin
   Expect<Boolean>(ApplyTest262Correction(SuiteDir,
     Correction(CORRECTION_PATCH)) = tcoAlreadyApplied).ToBe(True);
 end;
+
+procedure TTest262CorrectionsTests.TestAStagedCorrectionIsNotTheCommits;
+begin
+  WriteSuiteFile(SuiteDir, TEST_PATH, ORIGINAL_TEST);
+  CommitSuite;
+  ApplyTest262Correction(SuiteDir, Correction(CORRECTION_PATCH));
+  Git(SuiteDir, ['add', '.']);
+  Expect<Boolean>(ApplyTest262Correction(SuiteDir,
+    Correction(CORRECTION_PATCH)) = tcoAlreadyApplied).ToBe(True);
+end;
+
+procedure TTest262CorrectionsTests.TestACorrectedCommitStopsTheRunWhateverTheWorkingTreeHas;
+begin
+  { the commit has the correction; the working tree is back to the test it
+    corrects, which a forward apply would take for an uncorrected suite }
+  WriteSuiteFile(SuiteDir, TEST_PATH, CORRECTED_TEST);
+  CommitSuite;
+  WriteSuiteFile(SuiteDir, TEST_PATH, ORIGINAL_TEST);
+  Expect<Boolean>(RaisesWith(CORRECTION_PATCH, 'in its own commit')).ToBe(True);
+  Expect<string>(ReadSuiteFile(SuiteDir, TEST_PATH)).ToBe(ORIGINAL_TEST);
+end;
+
+procedure TTest262CorrectionsTests.TestUnreadablePathsStopTheRun;
+begin
+  WriteSuiteFile(SuiteDir, TEST_PATH, ORIGINAL_TEST);
+  { a path git quotes, for a character it escapes }
+  Expect<Boolean>(RaisesWith(
+    'diff --git "a/test/built-ins/\303\251.js" "b/test/built-ins/\303\251.js"'#10 +
+    '--- "a/test/built-ins/\303\251.js"'#10 +
+    '+++ "b/test/built-ins/\303\251.js"'#10 +
+    '@@ -1 +1 @@'#10 +
+    '-a'#10 +
+    '+b'#10, 'cannot read which files')).ToBe(True);
+  { a rename with no change, which has no "---" or "+++" header }
+  Expect<Boolean>(RaisesWith(CORRECTION_PATCH +
+    'diff --git a/test/built-ins/y.js b/test/built-ins/z.js'#10 +
+    'similarity index 100%'#10 +
+    'rename from test/built-ins/y.js'#10 +
+    'rename to test/built-ins/z.js'#10, 'cannot read which files')).ToBe(True);
+  Expect<string>(ReadSuiteFile(SuiteDir, TEST_PATH)).ToBe(ORIGINAL_TEST);
+end;
+
+{$IFDEF UNIX}
+procedure TTest262CorrectionsTests.TestASuiteReachedThroughALinkIsCorrected;
+var
+  Outer, Suite, Link: string;
+begin
+  { the suite is a plain directory inside a repository, reached through a
+    link outside it: git walks up from the physical directory, so a ceiling
+    taken from the link's parent would not stop it at the suite }
+  Outer := IncludeTrailingPathDelimiter(FRoot) + 'outer';
+  ForceDirectories(Outer);
+  Git(Outer, ['init', '-q', '.']);
+  Suite := IncludeTrailingPathDelimiter(Outer) + 'suite';
+  WriteSuiteFile(Suite, TEST_PATH, ORIGINAL_TEST);
+  Link := IncludeTrailingPathDelimiter(FRoot) + 'link';
+  Expect<Integer>(fpSymlink(PAnsiChar(AnsiString(Suite)),
+    PAnsiChar(AnsiString(Link)))).ToBe(0);
+  Expect<Boolean>(ApplyTest262Correction(Link,
+    Correction(CORRECTION_PATCH)) = tcoApplied).ToBe(True);
+  Expect<string>(ReadSuiteFile(Suite, TEST_PATH)).ToBe(CORRECTED_TEST);
+end;
+{$ENDIF}
 
 begin
   TestRunnerProgram.AddSuite(

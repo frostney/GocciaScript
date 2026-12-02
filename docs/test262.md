@@ -191,8 +191,8 @@ CI's on the same commit and the same pinned checkout
   or found the suite has none of the directories it changes files in (a
   partial suite, such as a synthetic one in a test). A correction that neither
   applies nor is already there stops the run with exit 1, naming it, and so
-  does one the checkout's own commit already has. A suite that has such a
-  directory needs `git` on the `PATH`.
+  does one the checkout's `HEAD` already has, whatever its working tree or
+  index hold. A suite that has such a directory needs `git` on the `PATH`.
 
 Other machine settings are not pinned: the default locale, for one, follows the
 machine's. The checkout must keep the line endings test262 committed, so check
@@ -599,7 +599,9 @@ Manual bump: `bun scripts/test262-bump-pin.ts <40-hex-sha>`.
 When an upstream test contradicts the current specification and a
 tc39/test262 pull request corrects it, `scripts/test262-patches/` holds that
 pull request's diff, named after it, with paths relative to the suite's root
-(`gh pr diff <number> --repo tc39/test262`). The runner applies it to every
+(`gh pr diff <number> --repo tc39/test262`), each file with a `--- a/` or
+`+++ b/` header and an unquoted path; `.gitattributes` keeps its bytes as
+committed. The runner applies it to every
 suite it runs ([What a run pins](#what-a-run-pins)), in CI and locally alike.
 A run stops once the pin includes the pull request, because the checkout's
 commit then has the correction or a changed test it no longer applies to:

@@ -453,7 +453,9 @@ the engine's test262 host (`Goccia.Test262`, which `goccia --test262` also runs)
 (`source/engine/prelude/test262host.js`), so the runner works from any directory. Each run is a worker process with a fresh engine (forked on POSIX, the
 runner started again with `--worker` on Windows or with `--isolation=process`), killed at `--timeout` (the engine's
 test262 host has no cooperative timeout) and graded as `scripts/engine/run262.py` grades it; `--max-memory` is the
-child's heap limit. Its statuses match `run262.py`'s for every run of the suite. `--eval-host` runs stdin after
+child's heap limit. Its statuses match `run262.py`'s for every run of the same suite checkout in the same zone: the
+runner applies its corrections to the checkout and runs in UTC, where `run262.py` takes the checkout as it is and
+`GOCCIA_TEST262_TZ` ([What a run pins](../test262.md#what-a-run-pins)). `--eval-host` runs stdin after
 `$262.js`, so a probe reaches the hooks as `$262`; the old runner's probes read its own `Goccia.test262` object,
 which the engine does not have (the `--eval-host` sections of `scripts/test-cli-apps.ts`).
 
