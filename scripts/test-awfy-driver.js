@@ -655,6 +655,9 @@ console.log('awfy-driver: counted samples through a stand-in perf...');
     'a limit under a second stays under a second');
   assertEqual(uncountedProcess({ status: 124 }).error.code, 'ETIMEDOUT', 'timeout\'s exit status is a timeout');
   assertEqual(uncountedProcess({ status: 137 }).signal, 'SIGKILL', 'a killed sample reports its signal');
+  assertEqual(uncountedProcess({ status: 137 }, 900, 2500).signal, 'SIGKILL', 'a sample killed before its limit reports its signal');
+  assertEqual(uncountedProcess({ status: 137 }, 3500, 2500).error.code, 'ETIMEDOUT',
+    'a sample timeout killed after it outlived the TERM is a timeout, not oom');
   assertEqual(uncountedProcess({ status: 1 }).status, 1, 'an ordinary exit status is kept');
 
   const ciOptions = parseCiReportArgs(['--awfy-dir', 'x', '--counters']);

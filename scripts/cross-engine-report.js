@@ -346,11 +346,13 @@ function counterCommand(command, args, counterSetup, outputFile, timeoutMs) {
 }
 
 // The process result of a sample run under perf and `timeout`, as if the
-// sample had run alone: `timeout` exits 124 when it stopped the sample, and a
-// sample killed by a signal makes them exit 128 + its number.
-function uncountedProcess(proc) {
+// sample had run alone: `timeout` exits 124 when its TERM stopped the sample,
+// and a sample killed by a signal makes them exit 128 + its number. A sample
+// that outlived the TERM is killed a second later and exits 137, as one the
+// kernel's OOM killer ended does; only the elapsed time tells the two apart.
+function uncountedProcess(proc, elapsedMs = 0, timeoutMs = Infinity) {
   if (proc.error || typeof proc.status !== 'number') return proc;
-  if (proc.status === 124) {
+  if (proc.status === 124 || (proc.status === 128 + os.constants.signals.SIGKILL && elapsedMs >= timeoutMs)) {
     return { ...proc, error: Object.assign(new Error('sample timed out'), { code: 'ETIMEDOUT' }) };
   }
   if (proc.status > 128) {
@@ -434,7 +436,8 @@ function runEngineSample({ engine, target, fileName, repetition, position = null
     ? counterCommand(executable, args, options.counterSetup, counterFile, options.timeoutMs)
     : { command: executable, args };
   invocation = pinnedCommand(invocation.command, invocation.args, options.cpu);
-  const startedAt = new Date().toISOString();
+  const started = Date.now();
+  const startedAt = new Date(started).toISOString();
   const spawned = spawnSync(invocation.command, invocation.args, {
     encoding: 'utf8',
     // A Goccia engine's JIT and optimizer settings come from the engine
@@ -445,7 +448,7 @@ function runEngineSample({ engine, target, fileName, repetition, position = null
     timeout: counting ? options.timeoutMs + 5000 : options.timeoutMs,
     maxBuffer: 16 * 1024 * 1024,
   });
-  const proc = counting ? uncountedProcess(spawned) : spawned;
+  const proc = counting ? uncountedProcess(spawned, Date.now() - started, options.timeoutMs) : spawned;
   const stdout = proc.stdout || '';
   const stderr = proc.stderr || '';
   const parsed = parseMarkedResult(stdout, marker);

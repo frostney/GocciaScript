@@ -203,6 +203,21 @@ console.log('web-tooling-driver: outcome classification...');
     'the engine run-ending allocation refusal is oom',
   );
   assertEqual(
+    classifyProcessOutcome({ status: 1, signal: null }, null, [
+      'RangeError: Maximum call stack size exceeded',
+      '  Suggestion: the call stack reached the memory limit; bound the recursion, or increase the limit with --max-memory',
+      '  --> bench.js:1:30',
+      '',
+    ].join('\n'), ''),
+    'oom',
+    'a call stack that reached the memory limit is oom',
+  );
+  assertEqual(
+    classifyProcessOutcome({ status: 1, signal: null }, null, 'RangeError: Maximum call stack size exceeded\n  --> bench.js:1:18\n', ''),
+    'runtime-error',
+    'a call stack that reached its frame limit is a runtime error',
+  );
+  assertEqual(
     classifyProcessOutcome({ status: null, signal: 'SIGKILL' }, null, syntaxErrorWithExcerpt, ''),
     'oom',
     'SIGKILL is oom whatever the output says',
