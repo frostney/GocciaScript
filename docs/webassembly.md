@@ -95,6 +95,8 @@ runs the playground's browser runner on them ([Running in the browser](../websit
 A file that overflows the host's stack ends its module instance, so a host runs each script in a fresh instance, or
 starts a new one after such a trap.
 
-The suite takes over 20 minutes on one GitHub runner, so the `wasm` job runs on three, each building the modules and
-running a third of the files with `--shard <i>/3` (every third file of the sorted list); the first also runs
-`scripts/check-wasm-modules.js`, uploads the modules from `ci.yml` and runs the browser runner from `pr.yml`.
+The suite takes about 16 minutes on one GitHub runner and has run past the job's 30-minute timeout on a slow one, so
+the `wasm` job runs on three, each building the modules and running a third of the files with `--shard <i>/3` (every
+third file of the sorted list); the first also runs `scripts/check-wasm-modules.js`, uploads the modules from `ci.yml`
+and runs the browser runner from `pr.yml`. A file that takes longer than 30 seconds is logged as it ends, and the run
+ends with its five slowest files.

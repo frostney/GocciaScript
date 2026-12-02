@@ -40,6 +40,9 @@ const ENGINE_DEADLINE = '--timeout=120s';
 const EXIT_TRAP = 134;
 const EXIT_ENGINE_FAULT = 70;
 const SLOWEST_SHOWN = 5;
+// a file that takes longer is logged as it ends, so a run cut off by the job's
+// timeout still names the files that took its time
+const SLOW_FILE_SECONDS = 30;
 
 const USAGE = 'usage: node scripts/run-wasm-test-suite.js <GocciaTestRunner module> [--jobs <n>] [--shard <i>/<n>]';
 
@@ -117,7 +120,9 @@ async function runAll(module, files, jobs) {
   async function worker() {
     while (next < files.length) {
       const file = files[next++];
-      results.push(await runFile(module, file));
+      const result = await runFile(module, file);
+      if (result.seconds > SLOW_FILE_SECONDS) console.log(`slow: ${file} took ${result.seconds.toFixed(1)} s`);
+      results.push(result);
     }
   }
   await Promise.all(Array.from({ length: Math.min(jobs, files.length) }, worker));
@@ -143,7 +148,7 @@ async function main() {
   console.log(`${files.length} files in ${((Date.now() - started) / 1000).toFixed(0)} s: ` +
     `${files.length - failing} passed, ${failing - unexpected.length} failed as listed, ` +
     `${unexpected.length} failed unexpectedly, ${stale.length} listed but passed`);
-  // where the time goes, for a run that comes close to the job's timeout
+  // where the time went
   const slowest = [...results].sort((a, b) => b.seconds - a.seconds).slice(0, SLOWEST_SHOWN);
   console.log(`Slowest: ${slowest.map((r) => `${r.file} ${r.seconds.toFixed(1)} s`).join(', ')}`);
   for (const r of unexpected) {

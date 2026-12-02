@@ -537,9 +537,10 @@ jobs:
   # The wasm32-wasip1 build (docs/webassembly.md): every test file through the
   # module under Node's node:wasi, against tests/wasm-known-failures.txt.
   # pr.yml runs the same build and test steps on pull requests; only this job
-  # uploads the modules for the release and the nightly. The suite takes over
-  # 20 minutes on one runner, so three runners each build the modules and run
-  # a third of it; the first also checks and uploads the modules.
+  # uploads the modules for the release and the nightly. The suite takes about
+  # 16 minutes on one runner and has run past 26 on a slow one, so three
+  # runners each build the modules and run a third of it; the first also
+  # checks and uploads the modules.
   wasm:
     needs: supersede
     runs-on: ubuntu-latest
