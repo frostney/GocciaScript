@@ -27,3 +27,24 @@ test("generic receiver iterates array-like indices", () => {
   expect(iter.next().value).toBe(1);
   expect(iter.next().done).toBe(true);
 });
+
+test("next reads the index before the length, whose getter may step the same iterator", () => {
+  let iter;
+  let nested = false;
+  let nestedKey;
+  const arrayLike = {
+    get length() {
+      if (!nested) {
+        nested = true;
+        nestedKey = iter.next().value;
+      }
+      return 2;
+    },
+  };
+  iter = Array.prototype.keys.call(arrayLike);
+  const outerKey = iter.next().value;
+  expect(nestedKey).toBe(0);
+  expect(outerKey).toBe(0);
+  expect(iter.next().value).toBe(1);
+  expect(iter.next().done).toBe(true);
+});

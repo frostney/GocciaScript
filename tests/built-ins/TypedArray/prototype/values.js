@@ -33,6 +33,21 @@ describe("TypedArray.prototype.values", () => {
       expect(iter.next().value).toBe(3);
       expect(iter.next().done).toBe(true);
     });
+
+    test("next throws on a detached buffer until the iterator is done, and stays done after", () => {
+      const ta = new TA([1, 2]);
+      const iter = ta.values();
+      expect(iter.next().value).toBe(1);
+      ta.buffer.transfer();
+      expect(() => iter.next()).toThrow(TypeError);
+
+      const done = new TA([1]);
+      const finished = done.values();
+      finished.next();
+      expect(finished.next().done).toBe(true);
+      done.buffer.transfer();
+      expect(finished.next()).toEqual({ value: undefined, done: true });
+    });
   });
 
   test.each([BigInt64Array, BigUint64Array])("%s values iterator", (TA) => {

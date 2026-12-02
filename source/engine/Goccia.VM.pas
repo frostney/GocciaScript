@@ -5491,34 +5491,35 @@ begin
         Exit(True);
       end;
     end;
-    { 23.1.5.1 CreateArrayIterator's closure: LengthOfArrayLike, then Get of the index (a hole reads through the
-      prototype chain; accessors run) }
+    { 23.1.5.2.1 %ArrayIteratorPrototype%.next: the array (step 4) and the index (step 6) are read before the
+      length (step 8 or 9), whose getter may step this same iterator; the rest of the step uses the two it read,
+      not the slots again. Then Get of the index (a hole reads through the prototype chain; accessors run). }
+    PushRoot(It);
+    PushRoot(Src);
     if ObjOf(Src)^.OKind = okTypedArray then
     begin
-      if TAOutOfBounds(ObjOf(Src)) then Exit(ThrowTypeError('the typed array is detached or out of bounds'));
+      if TAOutOfBounds(ObjOf(Src)) then
+      begin
+        PopRoots(2);
+        Exit(ThrowTypeError('the typed array is detached or out of bounds'));
+      end;
       Len := TALength(ObjOf(Src));
-      PushRoot(It);
     end
-    else
-    begin
-      PushRoot(It);
-      if not LengthOfArrayLike(Src, Len) then begin PopRoots(1); Exit(False); end;
-    end;
-    O := ObjOf(RootAt(TempTop - 1));
-    I := IntOf(O^.Aux2);
-    if (O^.Aux1 = VUndefined) or (I >= Len) then
+    else if not LengthOfArrayLike(Src, Len) then begin PopRoots(2); Exit(False); end;
+    { the length's getter can collect and move the iterator }
+    O := ObjOf(RootAt(TempTop - 2));
+    if I >= Len then
     begin
       O^.Aux1 := VUndefined;
-      PopRoots(1);
+      PopRoots(2);
       Value := VUndefined;
       Done := True;
       Exit(True);
     end;
     O^.Aux2 := MkInt(I + 1);
     if K = 2 then Value := MkInt(I)
-    else if not GetElemV(O^.Aux1, MkInt(I), Value) then begin PopRoots(1); Exit(False); end;
-    { the read can collect (a BigInt64Array's element is a new BigInt, a getter runs) and move the iterator }
-    O := ObjOf(RootAt(TempTop - 1));
+    else if not GetElemV(RootAt(TempTop - 1), MkInt(I), Value) then begin PopRoots(2); Exit(False); end;
+    PopRoots(1);
     if K = 3 then
     begin
       { entries: CreateArrayFromList(« index, value ») }
