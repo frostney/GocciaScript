@@ -51,11 +51,26 @@ change (three with range overlap alone, 21 with three runs a side). Slowing
 every PR run by a set fraction, the rule marked 33% of benchmarks at 3%, 62%
 at 5%, 88% at 10% and 97% at 20%.
 
+On real PR runs: a tests-only change (#2547, never merged) got 455 unchanged.
+A slowdown injected into `String.prototype.repeat` and `trim` (#2548, never
+merged) marked both `strings.js` benchmarks that call them 🔴.
+
+A mark is a consistent difference between the two builds, not always a
+difference in work. #2546, which changes no engine code, got 24 marks of 1% to
+13%, each with five tight runs a side: changing any unit moves where the linker
+places engine code, which changes its speed ([#1917](https://github.com/frostney/GocciaScript/issues/1917)).
+Fresh copies sample page placement, not the linker's layout, and hosted
+runners cannot count instructions to tell placement from work, so the comment
+says so and points to [Judging a change by work and placement](../benchmarks.md#judging-a-change-by-work-and-placement).
+
 ## Consequences
 
-- The `benchmark` job measures for about 16 minutes instead of 8, about eight
-  more runner-minutes per PR run on a standard runner. It still ends before
-  the AWFY report, so a PR's CI takes no longer.
+- The `benchmark` job takes about 17 minutes instead of 9, about eight more
+  runner-minutes per PR run on a standard runner. It still ends before the
+  AWFY report, so a PR's CI takes no longer.
+- Each run has 2 minutes. After 25 minutes `main` runs no more and the PR build
+  runs each remaining file once, so its failures still fail the job; the
+  comment marks rows `main` could not measure in time apart from new ones.
 - A local `GocciaBenchmarkRunner benchmarks` takes the sum of its files' times.
   `--jobs=N` keeps the old speed, with timings that move between runs.
 - A benchmark with a wide run-to-run spread needs a larger change to be

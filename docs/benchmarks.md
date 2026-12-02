@@ -373,11 +373,11 @@ The PR workflow (`.github/workflows/pr.yml`) builds the PR's base commit (`main`
 
 - Each table row shows a benchmark's same-runner `main` and PR median runs, each with its slowest and fastest run, in the form `10,000 ops/sec [9,500..10,500] → 9,200 ops/sec [8,700..9,700]`, followed by the `Δ`
 - A change is marked only when every PR run sits outside every `main` run **and** the medians differ by more than the benchmark's **noise floor**, the wider of the two builds' run-to-run ranges as measured in that PR run; anything else is unchanged noise
-- Unchanged rows show their delta and floor as `~ +1.2% (noise ±3.4%)`
-- The overall summary reports the median benchmark's noise floor
-- Results are **grouped by file**, each in a collapsible `<details>` section
-- Files with significant changes (improvements or regressions) are auto-expanded
-- Each file summary counts improved, regressed, unchanged, and new benchmarks
+- Unchanged rows show their delta and floor as `~ +1.2% (noise ±3.4%)`, and the summary the median benchmark's floor
+- A mark is a consistent difference between the two builds. A change to compiled code also moves unrelated benchmarks by several percent through code placement ([below](#judging-a-change-by-work-and-placement)), which hosted runners, without hardware counters, cannot tell from a change in work
+- Each run gets 2 minutes. After 25 minutes `main` runs no more and each remaining file runs once on the PR build, so the PR's failures still count; rows `main` could not measure in time read `⏱ not measured on main`, apart from 🆕 benchmarks `main` lacks or fails
+- Results are **grouped by file**, each in a collapsible `<details>` section, auto-expanded when it has an improvement or regression
+- Each file summary counts improved, regressed, unchanged, new and not-measured benchmarks
 - The **overall PR summary** shows the totals with the average percentage delta
 - The comparison is **advisory** (comment-only, never merge-blocking)
 - 🟢 marks improvements and 🔴 regressions beyond the noise floor, `~` marks noise, and 🆕 marks new benchmarks absent from the `main` build

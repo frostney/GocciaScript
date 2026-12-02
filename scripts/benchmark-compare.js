@@ -19,6 +19,8 @@
 // This module exists so that logic is a single tested unit instead of ~200
 // lines embedded in workflow YAML.
 
+const { median } = require('./cross-engine-report.js');
+
 const fmtOps = (n) => Math.round(n).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ',');
 
 const fmtPercent = (change) => {
@@ -92,18 +94,24 @@ const classify = (baseEntry, currentEntry) => {
   return 'unchanged';
 };
 
-// Each benchmark of a file under its own key: two may share a suite and name,
-// so a later one with the same label is keyed by its occurrence.
+const UNMEASURED = Object.freeze({ unmeasured: true });
+const UNMEASURED_FILE = Symbol('unmeasured file');
+
+// Each benchmark of a file under its own key: suite, name and which occurrence
+// of that pair it is, kept apart so no name can stand for another.
 function benchmarkKeys(benchmarks) {
   const seen = new Map();
   return benchmarks.map((b) => {
-    const label = `${b.suite} > ${b.name}`;
-    const count = (seen.get(label) || 0) + 1;
-    seen.set(label, count);
-    return count === 1 ? label : `${label} #${count}`;
+    const pair = JSON.stringify([b.suite, b.name]);
+    const count = (seen.get(pair) || 0) + 1;
+    seen.set(pair, count);
+    return JSON.stringify([b.suite, b.name, count]);
   });
 }
 
+// What `main` measured, by file and key, and what it could not measure in time
+// (scripts/benchmark-ab.js `unmeasured`): a whole file, or single benchmarks.
+// A benchmark `main` failed or lacks is new to it.
 function buildMap(data) {
   const map = {};
   if (!data) return map;
@@ -112,20 +120,16 @@ function buildMap(data) {
     const keys = benchmarkKeys(file.benchmarks);
     file.benchmarks.forEach((b, i) => {
       if (!b.error) m[keys[i]] = normalizeBenchmark(b);
+      else if (b.unmeasured) m[keys[i]] = UNMEASURED;
     });
+    if (file.unmeasured) m[UNMEASURED_FILE] = true;
     map[file.fileName] = m;
   }
   return map;
 }
 
-function median(values) {
-  if (values.length === 0) return null;
-  const sorted = [...values].sort((a, b) => a - b);
-  const mid = Math.floor(sorted.length / 2);
-  return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
-}
 
-const newStats = () => ({ improved: 0, regressed: 0, unchanged: 0, new: 0, changes: [], floors: [] });
+const newStats = () => ({ improved: 0, regressed: 0, unchanged: 0, new: 0, unmeasured: 0, changes: [], floors: [] });
 
 // options:
 //   bytecodeData                    — required PR-run report (this run)
@@ -164,11 +168,16 @@ function buildBenchmarkComparison(options) {
 
     for (const { bench, key } of benches) {
       const current = normalizeBenchmark(bench);
-      const baseEntry = base[key];
+      const found = base[key];
+      const unmeasured = found === UNMEASURED || (found === undefined && base[UNMEASURED_FILE] === true);
+      const baseEntry = found === UNMEASURED ? undefined : found;
 
       if (hasMain) {
         let delta;
-        if (baseEntry) {
+        if (unmeasured) {
+          delta = '⏱ not measured on `main`';
+          fileS.unmeasured++;
+        } else if (baseEntry) {
           const c = calculateChange(baseEntry, current);
           const classification = classify(baseEntry, current);
           const floor = noiseFloor(baseEntry, current);
@@ -186,7 +195,7 @@ function buildBenchmarkComparison(options) {
       }
     }
 
-    for (const k of ['improved', 'regressed', 'unchanged', 'new']) totals[k] += fileS[k];
+    for (const k of ['improved', 'regressed', 'unchanged', 'new', 'unmeasured']) totals[k] += fileS[k];
     totals.changes.push(...fileS.changes);
     totals.floors.push(...fileS.floors);
 
@@ -197,6 +206,7 @@ function buildBenchmarkComparison(options) {
       if (s.improved > 0) p.push(`🟢 ${s.improved}`);
       if (s.regressed > 0) p.push(`🔴 ${s.regressed}`);
       if (s.new > 0) p.push(`🆕 ${s.new}`);
+      if (s.unmeasured > 0) p.push(`⏱ ${s.unmeasured}`);
       if (s.unchanged > 0) p.push(`${s.unchanged} unch.`);
       const avg = fmtAvg(s.changes);
       return `${p.length > 0 ? p.join(', ') : `${s.changes.length + s.new}`}${avg ? ` · ${avg}` : ''}`;
@@ -214,6 +224,7 @@ function buildBenchmarkComparison(options) {
     if (totals.improved > 0) p.push(`🟢 ${totals.improved} improved`);
     if (totals.regressed > 0) p.push(`🔴 ${totals.regressed} regressed`);
     if (totals.new > 0) p.push(`🆕 ${totals.new} new`);
+    if (totals.unmeasured > 0) p.push(`⏱ ${totals.unmeasured} not measured on \`main\` in time`);
     if (totals.unchanged > 0) p.push(`${totals.unchanged} unchanged`);
     const avg = fmtAvg(totals.changes);
     const runs = currentData.protocol?.repetitions;
@@ -222,7 +233,7 @@ function buildBenchmarkComparison(options) {
 
     const noise = median(totals.floors);
     if (noise != null) {
-      body += `Noise floor: each benchmark's own run-to-run range, the wider of \`main\`'s and the PR's (median ±${noise.toFixed(1)}%). A change is marked only when every PR run sits outside every \`main\` run and the medians differ by more than that floor; anything else reads \`~\` as noise.\n\n`;
+      body += `Noise floor: each benchmark's own run-to-run range, the wider of \`main\`'s and the PR's (median ±${noise.toFixed(1)}%). A change is marked only when every PR run sits outside every \`main\` run and the medians differ by more than that floor; anything else reads \`~\` as noise. A mark is a consistent difference between the two builds; a change to compiled code can also move unrelated benchmarks by several percent through where the linker places code (#1917), which hosted runners cannot tell from a change in work ([docs](https://github.com/frostney/GocciaScript/blob/main/docs/benchmarks.md#judging-a-change-by-work-and-placement)).\n\n`;
     }
   } else {
     body += `**${totalBenchmarks}** benchmarks (no same-runner \`main\` build to compare)\n\n`;

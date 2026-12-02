@@ -142,6 +142,34 @@ console.log("buildBenchmarkComparison() with a repeated benchmark name...");
     bytecodeMain: report("benchmarks/a.js", [bench("a", "same", 1000, 990, 1010), bench("a", "same", 10, 9.9, 10.1)]),
   });
   assert(body.includes("2 unchanged") && !body.includes("regressed"), "each of two same-named benchmarks is compared with its own main entry");
+
+  // A literal name that reads like an occurrence suffix is a benchmark of its own.
+  const rows = [bench("a", "same", 300, 297, 303), bench("a", "same", 100, 99, 101), bench("a", "same #2", 50, 49.5, 50.5)];
+  const collide = buildBenchmarkComparison({ bytecodeData: report("benchmarks/a.js", rows), bytecodeMain: report("benchmarks/a.js", rows) });
+  assert(collide.body.includes("3 unchanged") && !collide.body.includes("improved"), "identical reports mark nothing, whatever the names");
+}
+
+// -- buildBenchmarkComparison(): main runs cut short by time -----------------------
+
+console.log("buildBenchmarkComparison() with main not measured in time...");
+{
+  const pr = report("benchmarks/a.js", [bench("a", "x", 100, 99, 101), bench("a", "y", 10, 9.9, 10.1)]);
+  const wholeFile = buildBenchmarkComparison({
+    bytecodeData: pr,
+    bytecodeMain: { files: [{ fileName: "benchmarks/a.js", ok: false, unmeasured: "timed out after 120000 ms", benchmarks: [] }] },
+  });
+  assert(wholeFile.body.includes("⏱ 2 not measured on `main` in time") && !wholeFile.body.includes("🆕"), "a main file cut short by time is not new");
+  const oneRow = buildBenchmarkComparison({
+    bytecodeData: pr,
+    bytecodeMain: report("benchmarks/a.js", [bench("a", "x", 100, 99, 101), { suite: "a", name: "y", error: "failed or not run in a repetition", unmeasured: true }]),
+  });
+  assert(oneRow.body.includes("| y |") && oneRow.body.includes("⏱ not measured on `main`") && oneRow.body.includes("1 unchanged"), "one benchmark main could not measure in time says so");
+  const added = buildBenchmarkComparison({
+    bytecodeData: pr,
+    bytecodeMain: report("benchmarks/a.js", [bench("a", "x", 100, 99, 101), { suite: "a", name: "y", error: "SyntaxError" }]),
+  });
+  assert(added.body.includes("🆕 1 new"), "a benchmark main fails to run is new to it");
+  assert(added.body.includes("#1917"), "the comment says what a mark cannot separate");
 }
 
 // -- buildBenchmarkComparison(): no main build to compare --------------------------

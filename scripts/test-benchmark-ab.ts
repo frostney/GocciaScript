@@ -11,12 +11,12 @@
  */
 
 import { createRequire } from "node:module";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const require = createRequire(import.meta.url);
-const { parseArgs, benchmarkFiles, mergeRepetitions, report } = require("./benchmark-ab.js");
+const { parseArgs, benchmarkFiles, runOnce, mergeRepetitions, report } = require("./benchmark-ab.js");
 
 let passed = 0;
 
@@ -67,8 +67,41 @@ console.log("benchmarkFiles()...");
     const files = benchmarkFiles([dir]).map((file: string) => file.slice(dir.length + 1));
     assertEqual(files, ["a.jsx", "b.js", "nested/c.ts"], "sorted script files, helpers/ skipped");
     throws(() => benchmarkFiles([join(dir, "notes.md")]), /not a benchmark file/, "a named file the runner does not take is refused");
+    assertEqual(benchmarkFiles([join(dir, "nested")]).length, 1, "a named directory is searched");
+    throws(() => benchmarkFiles([join(dir, "helpers")]), /no benchmark files/, "a helpers/ directory named outright has none, as the runner sees it");
     mkdirSync(join(dir, "empty"));
     throws(() => benchmarkFiles([join(dir, "empty")]), /no benchmark files/, "a selection without benchmark files is refused");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+console.log("runOnce()...");
+{
+  const dir = mkdtempSync(join(tmpdir(), "goccia-bench-ab-test-"));
+  try {
+    // A stand-in runner: writes the report the test names to --output and exits with its code.
+    const fake = (name: string, reportJson: object | null, exitCode: number, stderr = "") => {
+      const file = join(dir, name);
+      writeFileSync(
+        file,
+        `#!/usr/bin/env node\nconst out = process.argv.find((a) => a.startsWith("--output=")).slice(9);\n` +
+          (reportJson ? `require("fs").writeFileSync(out, ${JSON.stringify(JSON.stringify(reportJson))});\n` : "") +
+          (stderr ? `process.stderr.write(${JSON.stringify(stderr)});\n` : "") +
+          `process.exit(${exitCode});\n`,
+      );
+      chmodSync(file, 0o755);
+      return file;
+    };
+    const out = join(dir, "out.json");
+    const one = { fileName: "a.js", ok: false, error: null, benchmarks: [{ suite: "s", name: "x", opsPerSec: 0, error: "TypeError: boom" }] };
+    const thrown = runOnce(fake("throws", { files: [one], memory: null }, 1), "a.js", out, 10000);
+    assertEqual([thrown.exitCode, thrown.fileReport !== null], [1, true], "a benchmark that throws exits 1 with its report");
+    assert(thrown.diagnostic.includes("TypeError: boom"), "with empty stderr, the diagnostic is the report's own error");
+    const split = runOnce(fake("split", { files: [one, one] }, 0), "a.js", out, 10000);
+    assert(split.fileReport === null && split.exitCode === null && /2 entries/.test(split.diagnostic), "a source reported as several entries is refused");
+    const silent = runOnce(fake("silent", null, 0), "a.js", out, 10000);
+    assert(silent.fileReport === null && /exited 0 without/.test(silent.diagnostic), "exit 0 without a report says so");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -125,6 +158,11 @@ console.log("mergeRepetitions()...");
 
   const different = mergeRepetitions("benchmarks/a.js", [run([bench("x", 100)]), run([bench("x", 100), bench("y", 5)]), run([bench("x", 100)])]);
   assert(!different.ok && different.benchmarks.every((b: { error?: string }) => b.error), "runs that registered different benchmarks are not compared");
+
+  const cut = mergeRepetitions("benchmarks/a.js", [run([bench("x", 100)]), { exitCode: null, timedOut: true, fileReport: null, diagnostic: "timed out after 5 ms" }]);
+  assertEqual([cut.unmeasured, cut.benchmarks[0].unmeasured], ["timed out after 5 ms", true], "runs cut short by time leave their benchmarks unmeasured, not failed by the file");
+  const skipped = mergeRepetitions("benchmarks/a.js", [{ exitCode: null, notRun: true, fileReport: null, diagnostic: "not run: the budget was spent" }]);
+  assertEqual([skipped.ok, skipped.unmeasured, skipped.benchmarks.length], [false, "not run: the budget was spent", 0], "a file the budget skipped is unmeasured");
 
   const none = mergeRepetitions("benchmarks/a.js", [{ fileReport: null, diagnostic: "no such file" }]);
   assertEqual([none.ok, none.error, none.benchmarks.length], [false, "no such file", 0], "a file no run measured reports why");

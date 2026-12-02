@@ -446,10 +446,10 @@ jobs:
     if: ${{ !cancelled() && needs.build.result == 'success' }}
     runs-on: ubuntu-latest
     # Backstop: a normal run is ~16 min (five interleaved runs of each build,
-    # ADR 0240). The driver caps each process and the step caps the whole
-    # measurement, and this caps the leg so a runaway fails in minutes instead
-    # of burning the default 360-minute budget.
-    timeout-minutes: 40
+    # ADR 0240). The measurement step is capped at 30 min and each optional
+    # profile pass at 5, and this caps the leg so a runaway fails in minutes
+    # instead of burning the default 360-minute budget.
+    timeout-minutes: 45
     defaults:
       run:
         shell: bash
@@ -514,8 +514,36 @@ jobs:
             timeout -k 30 1800 ./build/GocciaBenchmarkRunner benchmarks --jobs=1 --no-progress --format=json --output=benchmark.json
           fi
 
+      # Uploaded before the optional profile passes, and after a failed
+      # measurement too, so its report says which run failed.
+      - name: Upload results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: benchmark
+          retention-days: 1
+          path: benchmark.json
+
+      - name: Upload main results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: benchmark-main
+          retention-days: 1
+          # Absent when build-main failed; the comparison degrades to PR-only.
+          if-no-files-found: ignore
+          path: benchmark-main.json
+
+      - name: Check benchmark CLI behaviour
+        run: |
+          grep -q '"files": \[' benchmark.json
+          grep -q '"totalBenchmarks":' benchmark.json
+          grep -q '"jobCount":' benchmark.json
+
+      # Optional, and about 5 s each: capped so a hang cannot cost the leg its results.
       - name: Capture deterministic profiles (main base)
         continue-on-error: true
+        timeout-minutes: 5
         run: |
           set -euo pipefail
           mkdir -p profile-main
@@ -534,6 +562,7 @@ jobs:
 
       - name: Capture deterministic profiles
         continue-on-error: true
+        timeout-minutes: 5
         run: |
           set -euo pipefail
           mkdir -p profile-current
@@ -549,31 +578,6 @@ jobs:
               --format=compact-json \
               > /dev/null
           done < <(find benchmarks -type f \( -name '*.js' -o -name '*.jsx' -o -name '*.ts' -o -name '*.tsx' -o -name '*.mjs' \) ! -path '*/helpers/*' | sort)
-
-      - name: Check benchmark CLI behaviour
-        run: |
-          grep -q '"files": \[' benchmark.json
-          grep -q '"totalBenchmarks":' benchmark.json
-          grep -q '"jobCount":' benchmark.json
-
-      # Uploaded after a failed measurement too, so its report says which run failed.
-      - name: Upload results
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        with:
-          name: benchmark
-          retention-days: 1
-          path: benchmark.json
-
-      - name: Upload main results
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        with:
-          name: benchmark-main
-          retention-days: 1
-          # Absent when build-main failed; the comparison degrades to PR-only.
-          if-no-files-found: ignore
-          path: benchmark-main.json
 
       - name: Upload deterministic profiles
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
@@ -1536,9 +1540,12 @@ jobs:
               rows += row('GC Limit', fmtBytes(report?.memory?.gc?.limitBytes));
               rows += row('GC Collections', fmtCount(report?.memory?.gc?.collections));
               rows += row('GC Collected Objects', fmtCount(report?.memory?.gc?.collectedObjects));
-              rows += row('Heap Start Allocated', fmtBytes(report?.memory?.heap?.startAllocatedBytes));
-              rows += row('Heap End Allocated', fmtBytes(report?.memory?.heap?.endAllocatedBytes));
-              rows += row('Heap Delta Allocated', fmtBytes(report?.memory?.heap?.deltaAllocatedBytes));
+              // A report from scripts/benchmark-ab.js has no FreePascal heap: each file ran in a process of its own.
+              if (report?.memory?.heap) {
+                rows += row('Heap Start Allocated', fmtBytes(report.memory.heap.startAllocatedBytes));
+                rows += row('Heap End Allocated', fmtBytes(report.memory.heap.endAllocatedBytes));
+                rows += row('Heap Delta Allocated', fmtBytes(report.memory.heap.deltaAllocatedBytes));
+              }
               if (isNonNegative(report?.memory?.heap?.deltaFreeBytes))
                 rows += row('Heap Delta Free', fmtBytes(report.memory.heap.deltaFreeBytes));
               return rows;
@@ -1595,13 +1602,18 @@ jobs:
               const benchCount = bench.files.reduce((a, f) => a + f.benchmarks.filter(b => !b.error).length, 0);
               const benchJobs = bench.jobCount || 1;
 
+              const perFile = bench.protocol?.processPerFile === true;
               let section = tableHeader;
               section += row('Total', benchCount);
               if (benchJobs > 1)
                 section += row('Workers', benchJobs);
-              section += row('Duration', fmtDur(bench.totalDurationNanoseconds));
+              section += row(perFile ? 'Duration (one median pass)' : 'Duration', fmtDur(bench.totalDurationNanoseconds));
+              if (perFile && bench.unmeasuredFiles > 0)
+                section += row('Files not measured in time', bench.unmeasuredFiles);
               section += '\n### Memory\n\n';
-              section += '_GC rows aggregate the main thread plus all worker thread-local GCs. Benchmark runner performs explicit between-file collections, so collection and collected-object counts can be much higher than the test runner._\n\n';
+              section += perFile
+                ? '_Each file ran in a process of its own (the PR comparison, ADR 0240): GC rows sum the files\' collections, collected objects and allocated bytes, and take the largest file\'s live, peak and limit bytes, from each file\'s median run._\n\n'
+                : '_GC rows aggregate the main thread plus all worker thread-local GCs. Benchmark runner performs explicit between-file collections, so collection and collected-object counts can be much higher than the test runner._\n\n';
               section += memoryRows(bench);
               body += details(`Benchmarks (${countSummary(benchCount)})`, section);
             }
