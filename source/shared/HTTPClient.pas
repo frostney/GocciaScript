@@ -1785,6 +1785,18 @@ begin
       [ErrorOffset]);
 end;
 
+{ The refusal of AHost before any lookup ('' for none): a host HTTP cannot
+  name (HTTPHostRefusal), or an .invalid name, which never resolves (RFC 6761
+  section 6.4): the answer is negative at once, before getaddrinfo, where a
+  platform resolver can send a query and wait until a DNS server replies or it
+  times out. }
+function HostRefusalBeforeResolution(const AHost: string): string;
+begin
+  Result := HTTPHostRefusal(AHost);
+  if (Result = '') and IsInvalidHostName(AHost) then
+    Result := Format(INVALID_NAME_REFUSAL, [AHost]);
+end;
+
 {$IFNDEF GOCCIA_NO_SOCKETS}
 function ResolveHostAddresses(const AHost: string): THTTPAddresses;
 var
@@ -1810,7 +1822,7 @@ var
 
 begin
   Result := nil;
-  Refusal := HTTPHostRefusal(AHost);
+  Refusal := HostRefusalBeforeResolution(AHost);
   if Refusal <> '' then
     raise EHTTPError.Create(Refusal);
   Address := Default(THTTPAddress);
@@ -1832,11 +1844,6 @@ begin
     AddAddress;
     Exit;
   end;
-  { RFC 6761 section 6.4: invalid and its subdomains never exist, so the
-    answer is negative at once, before getaddrinfo: a platform resolver can
-    send a query and wait until a DNS server replies or it times out. }
-  if IsInvalidHostName(AHost) then
-    raise EHTTPError.CreateFmt(INVALID_NAME_REFUSAL, [AHost]);
   { HTTPHostRefusal refused a non-ASCII name above }
   TryEncodeASCIINullTerminated(AHost, HostBytes, ErrorOffset);
 
@@ -1911,17 +1918,15 @@ end;
 {$ELSE GOCCIA_NO_SOCKETS}
 
 { Without sockets, a host is refused as the resolver would refuse it before
-  any network work (ResolveHostAddresses), and any other fails for want of a
+  any lookup (HostRefusalBeforeResolution), and any other fails for want of a
   connection }
 procedure RefuseHostWithoutSockets(const AHost: string);
 var
   Refusal: string;
 begin
-  Refusal := HTTPHostRefusal(AHost);
+  Refusal := HostRefusalBeforeResolution(AHost);
   if Refusal <> '' then
     raise EHTTPError.Create(Refusal);
-  if IsInvalidHostName(AHost) then
-    raise EHTTPError.CreateFmt(INVALID_NAME_REFUSAL, [AHost]);
   raise EHTTPError.CreateFmt(NO_SOCKETS_MESSAGE, [AHost]);
 end;
 

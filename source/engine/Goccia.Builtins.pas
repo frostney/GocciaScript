@@ -31,7 +31,7 @@ implementation
 
 uses
   NumericText, Goccia.ObjModel, BigInteger, Goccia.BigIntV, TextSemantics, UnicodeNormalization, Goccia.Error.Messages
-  {$IFDEF GOCCIA_FAULT_INJECTION}, Goccia.FaultInjection{$ENDIF}{$IFDEF GOCCIA_NO_LIBM}, FdLibm{$ENDIF};
+  {$IFDEF GOCCIA_FAULT_INJECTION}, Goccia.FaultInjection{$ENDIF}, Goccia.CMath;
 
 { FPC 3.3.1 writes a call of a procedural threadvar as a direct call of the variable in its GNU assembler output
   (`call U_$...`, for the AFL build, -Aas): called through a local copy, it is called through a register }
@@ -2379,40 +2379,6 @@ begin
 end;
 
 { ---------------- Math ---------------- }
-
-{$IFDEF GOCCIA_NO_LIBM}
-{ a host without a C math library (HostPlatform.inc): fdlibm's functions, ported to Pascal (FdLibm) }
-function c_sin(X: Double): Double; inline; begin Result := FdlibmSin(X); end;
-function c_cos(X: Double): Double; inline; begin Result := FdlibmCos(X); end;
-function c_tan(X: Double): Double; inline; begin Result := FdlibmTan(X); end;
-function c_asin(X: Double): Double; inline; begin Result := FdlibmAsin(X); end;
-function c_acos(X: Double): Double; inline; begin Result := FdlibmAcos(X); end;
-function c_atan(X: Double): Double; inline; begin Result := FdlibmAtan(X); end;
-function c_atan2(Y, X: Double): Double; inline; begin Result := FdlibmAtan2(Y, X); end;
-function c_exp(X: Double): Double; inline; begin Result := FdlibmExp(X); end;
-function c_log(X: Double): Double; inline; begin Result := FdlibmLog(X); end;
-function c_log2(X: Double): Double; inline; begin Result := FdlibmLog2(X); end;
-function c_log10(X: Double): Double; inline; begin Result := FdlibmLog10(X); end;
-function c_cbrt(X: Double): Double; inline; begin Result := FdlibmCbrt(X); end;
-function c_hypot(X, Y: Double): Double; inline; begin Result := FdlibmHypot(X, Y); end;
-{$ELSE}
-{$IFDEF UNIX}{$linklib m}{$ENDIF}
-{ the C library's math functions: correctly rounded or nearly so, with IEEE 754's signed zeros and infinities
-  (FPC's Math unit is neither) }
-function c_sin(X: Double): Double; cdecl; external GOCCIA_LIBM name 'sin';
-function c_cos(X: Double): Double; cdecl; external GOCCIA_LIBM name 'cos';
-function c_tan(X: Double): Double; cdecl; external GOCCIA_LIBM name 'tan';
-function c_asin(X: Double): Double; cdecl; external GOCCIA_LIBM name 'asin';
-function c_acos(X: Double): Double; cdecl; external GOCCIA_LIBM name 'acos';
-function c_atan(X: Double): Double; cdecl; external GOCCIA_LIBM name 'atan';
-function c_atan2(Y, X: Double): Double; cdecl; external GOCCIA_LIBM name 'atan2';
-function c_exp(X: Double): Double; cdecl; external GOCCIA_LIBM name 'exp';
-function c_log(X: Double): Double; cdecl; external GOCCIA_LIBM name 'log';
-function c_log2(X: Double): Double; cdecl; external GOCCIA_LIBM name 'log2';
-function c_log10(X: Double): Double; cdecl; external GOCCIA_LIBM name 'log10';
-function c_cbrt(X: Double): Double; cdecl; external GOCCIA_LIBM name 'cbrt';
-function c_hypot(X, Y: Double): Double; cdecl; external GOCCIA_LIBM name 'hypot';
-{$ENDIF}
 
 function Math1(Args: TArgs; Argc: Integer; var Res: TValue; F: Integer): Boolean;
 var D: Double;

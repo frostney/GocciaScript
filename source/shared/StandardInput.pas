@@ -108,7 +108,7 @@ var
   Error: EInOutError;
 begin
   Error := EInOutError.CreateFmt(READ_FAILED_MESSAGE,
-    [ASourceName, SysErrorMessage(AError)]);
+    [ASourceName, OSErrorMessage(AError)]);
   Error.ErrorCode := AError;
   raise Error;
 end;

@@ -727,7 +727,8 @@ supersede → build → test         → artifacts (main), release (tags)
                    → benchmark    →
                    → cli          →
                    → test262 → test262-merge
-docs, test-structure, wasm (no build)
+supersede → wasm (its own build)
+docs, test-structure (no build)
 ```
 
 **`build`** — Installs FPC 3.3.1 (the pinned build `FPC_VERSION`, `3.3.1-b11`) through `frostney/fpc-toolchain`, which ships every target for its runner's host: only the Darwin targets need a macOS runner, and the Linux and Windows targets cross-compile on Linux. It builds all binaries for its target and uploads them as intermediate artifacts. **`test-structure`** runs `scripts/check-test-structure.ts`, `scripts/check-fault-guards.ts` (every catch-all exception handler in `source/engine`, `source/units` and `source/app` re-raises, tests for an engine fault, or says in a `fault-guard:` comment why it does neither), `scripts/check-char-set-tests.ts` (in `source/`, no set literal after `in` that holds `'?'`, a range over it or a character above U+007F, and no `LastDelimiter` or `IsDelimiter` call), `scripts/check-runtime-suggestions.ts` (the engine still throws the message of every row in GocciaRunner's runtime suggestion table, [Errors — Runtime suggestions](errors.md#runtime-suggestions)) and the report-publishing helper tests without a build.
@@ -738,7 +739,7 @@ docs, test-structure, wasm (no build)
 - **YAML** — `.github/scripts/run-yaml-compliance.sh`, which checks out the pinned `yaml-test-suite`, runs `GocciaYAMLComplianceRunner` and relies on its exit status, then uploads the report.
 - **JSON5** — verifies that the committed generated parser suite names the pinned JSON5 revision, and runs it together with the local stringify suite in `GocciaTestRunner`. CI relies on TestRunner's exit status and performs only lightweight validation of its JSON report before upload.
 
-**`wasm`** (no build, ubuntu-latest x64 only) — Builds `GocciaRunner` and `GocciaTestRunner` as `wasm32-wasip1` modules and runs every JavaScript test file on them under Node's `node:wasi`, against `tests/wasm-known-failures.txt` ([WebAssembly](webassembly.md#testing)). `pr.yml` runs the same job.
+**`wasm`** (needs supersede, builds its own modules, ubuntu-latest x64 only) — Builds `GocciaRunner` and `GocciaTestRunner` as `wasm32-wasip1` modules and runs every JavaScript test file on them under Node's `node:wasi`, against `tests/wasm-known-failures.txt` ([WebAssembly](webassembly.md#testing)). `pr.yml` runs the same job.
 
 **`test262`** (needs build, ubuntu-latest x64 only, **non-blocking**) — Runs the official conformance suite in four shards, from the shared pin in `scripts/test262-suite-sha.txt`; `test262-merge` merges the shards, uploads the JSON report, and saves a `main` baseline cache for PR deltas. The run step is `continue-on-error: true` so known steady-state conformance failures do not block unrelated work; the downstream PR comment still gates regressions against the cached main baseline. **See [test262.md](test262.md) for the harness contract** and [Build System](build-system.md#ciyml--push-to-main--tags) for the workflow wiring.
 

@@ -919,8 +919,14 @@ end;
 
 procedure WaitForRunEvent(AEvent: PRTLEvent; ATimeoutMs: Cardinal);
 begin
+  {$IFDEF GOCCIA_NO_THREADS}
+  { no other thread can set the event on a host without threads, and its events do not wait: the time passes asleep
+    (the callers' slices end at the run's deadline) }
+  Sleep(ATimeoutMs);
+  {$ELSE}
   if ActiveRunAbort = nil then RTLEventWaitFor(AEvent, ATimeoutMs)
   else ActiveRunAbort.Wait(AEvent, ATimeoutMs);
+  {$ENDIF}
 end;
 
 function NewRunAbortSignal: IRunAbortSignal;
@@ -1059,14 +1065,21 @@ begin
   PollLimitTimer;
 end;
 
-{ the timer started for a deadline Ms from now, or on a host without threads its deadline set for the run to poll }
+{$IFDEF GOCCIA_NO_THREADS}
+procedure CountForDeadline; forward;
+{$ENDIF}
+
+{ the timer started for a deadline Ms from now, or on a host without threads its deadline set for the run to poll
+  (CountForDeadline) }
 procedure StartLimitTimer(Ms: Int64);
 begin
   LimitTimer := TLimitTimer.Create{$IFNDEF GOCCIA_NO_THREADS}(True){$ENDIF};
   LimitTimer.Deadline := GetTickCount64 + QWord(Ms);
   LimitTimer.PInterrupt := @Interrupt;
   LimitTimer.PFrameLimit := @FrameLimit;
-  {$IFNDEF GOCCIA_NO_THREADS}
+  {$IFDEF GOCCIA_NO_THREADS}
+  CountForDeadline;
+  {$ELSE}
   LimitTimer.Wake := RTLEventCreate;
   LimitTimer.Start;
   {$ENDIF}
@@ -1632,9 +1645,6 @@ begin
   end;
   JitBlocked := True;
   StartLimitTimer(Ms);
-  {$IFDEF GOCCIA_NO_THREADS}
-  CountForDeadline;
-  {$ENDIF}
 end;
 
 procedure StopInstructionMeasurement;
@@ -1715,9 +1725,6 @@ begin
   if TimeoutMs > 0 then
   begin
     StartLimitTimer(TimeoutMs);
-    {$IFDEF GOCCIA_NO_THREADS}
-    CountForDeadline;
-    {$ENDIF}
   end;
 end;
 
@@ -4154,7 +4161,7 @@ begin
     if PollLeft = 0 then
     begin
       PollLeft := DIGITS_PER_POLL;
-      if Interrupt <> 0 then Exit;
+      if InterruptPending then Exit;
     end;
   end;
   if Neg then R := R.Negate;
@@ -6921,7 +6928,7 @@ end;
   abort), so the operation can stop; BigArith then polls and aborts }
 function BigAbortCheck: Boolean;
 begin
-  Result := Interrupt <> 0;
+  Result := InterruptPending;
 end;
 
 function BigTooLarge: Boolean;

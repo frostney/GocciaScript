@@ -24,8 +24,8 @@ ends the whole module.
   FPC_TARGET_OS=wasip1 ./build.pas runner testrunner` builds modules that import only `wasi_snapshot_preview1`.
 - **What a host lacks is named once.** `source/shared/HostPlatform.inc`, which `Shared.inc` and the engine's
   `Goccia.Checks.inc` both include, defines `GOCCIA_NO_SOCKETS`, `GOCCIA_NO_DYNAMIC_LIBRARIES`, `GOCCIA_NO_THREADS`,
-  `GOCCIA_NO_LIBM` and `GOCCIA_HIDDEN_CALL_STACK` for WASI and for Lakon. Code branches on these symbols, not on
-  `WASI` or `LAKON`.
+  `GOCCIA_NO_LIBM` and `GOCCIA_HIDDEN_CALL_STACK` for WASI and for Lakon. Code that works around what a host lacks
+  branches on these symbols; a call of a WASI API (its clocks, its file descriptors) branches on `WASI`.
 - **Without threads, the work a thread did runs on the caller's thread.** `ThreadLaunch` runs a file's thread, and a
   fetch or provider request's, when it starts, and the join finds it finished. What needs a second thread running
   beside the first is refused: a nested sandbox run, whose engine would share its caller's thread, and test262's
@@ -33,16 +33,15 @@ ends the whole module.
 - **The deadline has no timer thread.** The instruction counter runs whenever a deadline is set, hands out its budget
   in windows of 4096 instructions and looks at the clock between them; the waits look at it through
   `LimitDeadlinePassed`, as they already did, and native loops that poll `Interrupt`, such as the regular expression
-  matcher, through `InterruptPending`.
+  matcher and BigInt arithmetic, through `InterruptPending`. A wait sleeps, as no other thread can end it.
 - **Without a C math library, the engine uses fdlibm.** `FdLibm` ports fdlibm 5.3, the library V8's and SpiderMonkey's
   `Math` come from, with `log2` and `log10` from FreeBSD's msun. `**` goes through `Goccia.NumberExponentiation`, as
   on macOS, and `%` through `Goccia.NumberRemainder`.
 - **On a hidden call stack, the engine counts nesting.** `CallValue`, `Construct` and `GeneratorResume` count how
   deeply they nest: the native stack guard refuses past 300 nested calls (`NATIVE_DEPTH_MAX`), and the re-entry floor
-  past 250.
-  At V8's default WebAssembly stack of 984 KB, the deepest recursion through these entries overflowed past 450. The
-  recursions outside them that inputs drive get lower limits there: 256 levels of source nesting and trees 1,536
-  tall, JSON 1,000 deep and `flat` 2,500.
+  past 250. At V8's default WebAssembly stack of 984 KB, the deepest recursion through these entries overflowed past
+  450. Some recursions outside them that inputs drive get lower limits there: 256 levels of source nesting and trees
+  1,536 tall, JSON 1,000 deep, `flat` 2,500 and proxies forwarding 800 deep.
 - **The clocks are WASI's** (`clock_time_get`), to the nanosecond.
 - **What the host cannot do fails as it does elsewhere.** A network request fails before it connects, the
   libraries ICU and FFI load from are not found, and an OS error has no code, since FreePascal's WASI runtime keeps
@@ -59,4 +58,4 @@ ends the whole module.
   hot loop.
 - `wasm32-wasip1threads` would give the applications their threads back, but FreePascal 3.3.1 stops with an internal
   error on a threadvar array indexed by a variable, which the engine has.
-- The Lakon conditionals stay; Lakon takes the same symbols.
+- The `LAKON` conditionals that remain stay where they are; `HostPlatform.inc` defines its symbols for Lakon too.

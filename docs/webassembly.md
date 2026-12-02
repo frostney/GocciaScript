@@ -30,16 +30,18 @@ The module runs without threads, sockets, ICU or FFI:
 
 - Files run one at a time on the main thread.
 - `--timeout` is checked from the instruction counter, which then counts every instruction, and from the native
-  loops that poll for an interrupt, such as the regular expression matcher: a run with a timeout takes no fast path,
-  about 1.8 times as long on a hot loop. A run with `--max-instructions` counts them anyway.
-- `fetch` and provider imports fail without connecting. `Atomics.wait` can only time out, at its timeout or the
-  run's deadline, as no other agent runs; `$262.agent.start` and a nested sandbox run (`runScript`, the shell's
-  `goccia`) are refused.
+  loops that poll for an interrupt, such as the regular expression matcher and BigInt arithmetic: a run with a
+  timeout takes no fast path, about 1.8 times as long on a hot loop. A run with `--max-instructions` counts them
+  anyway.
+- `fetch` and provider imports fail without connecting. `Atomics.wait` and `Atomics.waitAsync` can only time out,
+  asleep until their timeout or the run's deadline, as no other agent runs; `$262.agent.start` and a nested sandbox
+  run (`runScript`, the shell's `goccia`) are refused.
 - Intl has no locale data, FFI refuses, and an OS error carries no code.
 - The host's call stack is all the native recursion has. A recursion through built-ins ends in a `RangeError`
-  after 300 nested calls, one that re-enters the interpreter from a built-in (a callback) after 250, JSON nests at most 1,000 deep, `flat` 2,500, and source code 256 levels
-  (with syntax trees at most 1,536 tall). These were measured against V8's default WebAssembly stack of 984 KB;
-  other native recursion has no limit of its own and can still overflow the host's stack, which ends the module.
+  after 300 nested calls, and one that re-enters the interpreter from a built-in (a callback) after 250; proxies
+  forward at most 800 deep, JSON nests at most 1,000 deep, `flat` 2,500, and source code 256 levels (with syntax
+  trees at most 1,536 tall). These were measured against V8's default WebAssembly stack of 984 KB; other native
+  recursion has no limit of its own and can still overflow the host's stack, which ends the module.
 
 ## What the host lacks
 
@@ -69,7 +71,8 @@ node scripts/run-wasi.js build/GocciaTestRunner -P tests/built-ins/Math
 compares the outcome with `tests/wasm-known-failures.txt`, which names each file that fails on WebAssembly and why.
 It fails on a file the list does not name, and on a listed file that passes, whose entry then goes; a listed file
 that traps or faults counts as listed only when its reason names the host stack. `scripts/check-wasm-modules.js`
-checks that both modules import only WASI and that `--timeout` ends a script that never stops. The `wasm` job of
+checks that both modules import only WASI, that `--timeout` ends a script that never stops and one stuck in BigInt
+arithmetic, and that a directory run in one instance fails a file that times out alone. The `wasm` job of
 `pr.yml` and `ci.yml` builds the modules with `--prod` and runs both scripts under Node 24.
 
 A file that overflows the host's stack ends its module instance, so a host runs each script in a fresh instance, or

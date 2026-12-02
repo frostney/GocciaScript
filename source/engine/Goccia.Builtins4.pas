@@ -14,8 +14,8 @@ procedure InitBuiltins4;
 implementation
 
 uses
-  SysUtils, Math, DateUtils, BigInteger, Goccia.Core, Goccia.Instructions, Goccia.VM, Goccia.Builtins, Goccia.Eval, Goccia.Snapshot, Goccia.Compiler
-  {$IFDEF GOCCIA_NO_LIBM}, FdLibm{$ENDIF};
+  SysUtils, Math, DateUtils, BigInteger, Goccia.Core, Goccia.Instructions, Goccia.VM, Goccia.Builtins, Goccia.Eval, Goccia.Snapshot, Goccia.Compiler,
+  Goccia.CMath;
 
 type
   TArgs = PValue;
@@ -884,28 +884,6 @@ begin
 end;
 
 { ---------------- Math ---------------- }
-
-{$IFDEF GOCCIA_NO_LIBM}
-{ a host without a C math library (HostPlatform.inc): fdlibm's functions, ported to Pascal (FdLibm) }
-function c_log1p(X: Double): Double; inline; begin Result := FdlibmLog1p(X); end;
-function c_expm1(X: Double): Double; inline; begin Result := FdlibmExpm1(X); end;
-function c_cosh(X: Double): Double; inline; begin Result := FdlibmCosh(X); end;
-function c_sinh(X: Double): Double; inline; begin Result := FdlibmSinh(X); end;
-function c_tanh(X: Double): Double; inline; begin Result := FdlibmTanh(X); end;
-function c_acosh(X: Double): Double; inline; begin Result := FdlibmAcosh(X); end;
-function c_asinh(X: Double): Double; inline; begin Result := FdlibmAsinh(X); end;
-function c_atanh(X: Double): Double; inline; begin Result := FdlibmAtanh(X); end;
-{$ELSE}
-{$IFDEF UNIX}{$linklib m}{$ENDIF}
-function c_log1p(X: Double): Double; cdecl; external GOCCIA_LIBM name 'log1p';
-function c_expm1(X: Double): Double; cdecl; external GOCCIA_LIBM name 'expm1';
-function c_cosh(X: Double): Double; cdecl; external GOCCIA_LIBM name 'cosh';
-function c_sinh(X: Double): Double; cdecl; external GOCCIA_LIBM name 'sinh';
-function c_tanh(X: Double): Double; cdecl; external GOCCIA_LIBM name 'tanh';
-function c_acosh(X: Double): Double; cdecl; external GOCCIA_LIBM name 'acosh';
-function c_asinh(X: Double): Double; cdecl; external GOCCIA_LIBM name 'asinh';
-function c_atanh(X: Double): Double; cdecl; external GOCCIA_LIBM name 'atanh';
-{$ENDIF}
 
 { the C library's functions (IEEE 754 signed zeros and infinities, nearly correctly rounded) }
 function MathFn(Args: TArgs; Argc: Integer; var Res: TValue; Which: Integer): Boolean;

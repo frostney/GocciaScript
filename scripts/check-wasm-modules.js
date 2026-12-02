@@ -1,8 +1,12 @@
 #!/usr/bin/env node
 // Checks the wasm32-wasip1 builds of GocciaRunner and GocciaTestRunner
-// (docs/webassembly.md) beyond what the test suite covers: each module imports
-// only WASI preview 1, and GocciaRunner ends a script that never stops at its
-// --timeout, which on WebAssembly has no timer thread to do it.
+// (docs/webassembly.md) beyond what the test suite covers:
+// - each module imports only WASI preview 1;
+// - GocciaRunner ends at its --timeout a script that never stops, and one
+//   stuck in a BigInt operation, which on WebAssembly has no timer thread to
+//   do it;
+// - GocciaTestRunner runs a directory in one instance: a file that times out
+//   leaves the next file's engine as fresh as the first one's.
 //
 //   node scripts/check-wasm-modules.js <GocciaRunner module> <GocciaTestRunner module>
 
@@ -27,23 +31,49 @@ async function checkImports(module) {
   console.log(`${module}: imports only ${WASI_MODULE}`);
 }
 
-function checkTimeout(runner) {
+function runModule(module, dir, args) {
+  const started = Date.now();
+  const result = spawnSync(process.execPath, ['--no-warnings', RUN_WASI, '--dir', dir, path.resolve(module), ...args],
+    { encoding: 'utf8', timeout: 60000 });
+  return { status: result.status, output: `${result.stdout}${result.stderr}`, elapsed: Date.now() - started };
+}
+
+function withScratch(files, check) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'goccia-wasm-check-'));
   try {
-    const script = path.join(dir, 'forever.js');
-    fs.writeFileSync(script, 'let i = 0;\nwhile (true) { i++; }\n');
-    const started = Date.now();
-    const result = spawnSync(process.execPath, ['--no-warnings', RUN_WASI, '--dir', dir, path.resolve(runner),
-      '--compat-while-loops', `--timeout=${TIMEOUT_MS}`, script], { encoding: 'utf8', timeout: 60000 });
-    const elapsed = Date.now() - started;
-    const output = `${result.stdout}${result.stderr}`;
-    if (result.status !== 1 || !output.includes(`timed out after ${TIMEOUT_MS}ms`)) {
-      throw new Error(`a script that never stops did not time out (exit ${result.status}, ${elapsed} ms):\n${output}`);
+    for (const [name, text] of Object.entries(files)) {
+      fs.mkdirSync(path.dirname(path.join(dir, name)), { recursive: true });
+      fs.writeFileSync(path.join(dir, name), text);
     }
-    console.log(`${runner}: a script that never stops times out after ${elapsed} ms`);
+    check(dir);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+}
+
+function checkTimeout(runner, name, source) {
+  withScratch({ 'script.js': source }, (dir) => {
+    const r = runModule(runner, dir, ['--compat-while-loops', `--timeout=${TIMEOUT_MS}`, path.join(dir, 'script.js')]);
+    if (r.status !== 1 || !r.output.includes(`timed out after ${TIMEOUT_MS}ms`)) {
+      throw new Error(`${name} did not time out (exit ${r.status}, ${r.elapsed} ms):\n${r.output}`);
+    }
+    console.log(`${runner}: ${name} times out after ${r.elapsed} ms`);
+  });
+}
+
+function checkDirectoryRun(testRunner) {
+  withScratch({
+    'suite/a-spins.js': 'test("spins", () => { while (true) {} });\n',
+    'suite/b-passes.js': 'test("passes", () => { expect([1, 2].map((x) => x * 2)).toEqual([2, 4]); });\n',
+  }, (dir) => {
+    // a directory below the preopened one: FPC's WASI runtime does not find the preopened directory itself
+    const r = runModule(testRunner, dir, ['-P', '--no-progress', '--compat-while-loops', `--timeout=${TIMEOUT_MS}`,
+      path.join(dir, 'suite')]);
+    if (!/Passed: 1\b/.test(r.output) || !/Failed: 1\b/.test(r.output)) {
+      throw new Error(`a directory run did not fail the spinning file alone (exit ${r.status}):\n${r.output}`);
+    }
+    console.log(`${testRunner}: a directory run fails the file that times out and passes the next`);
+  });
 }
 
 async function main() {
@@ -53,7 +83,9 @@ async function main() {
   }
   await checkImports(runner);
   await checkImports(testRunner);
-  checkTimeout(runner);
+  checkTimeout(runner, 'a script that never stops', 'let i = 0;\nwhile (true) { i++; }\n');
+  checkTimeout(runner, 'a BigInt operation', 'const x = (1n << 4000000n) - 1n;\nconsole.log(String(x * x).length);\n');
+  checkDirectoryRun(testRunner);
 }
 
 main().catch((error) => {

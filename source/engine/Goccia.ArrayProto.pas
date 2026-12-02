@@ -1861,7 +1861,8 @@ var Ctor, U: TValue; Key: PStr; I: Integer;
   end;
 begin
   {$IFDEF GOCCIA_HIDDEN_CALL_STACK}
-  FlattenNesting := 0;
+  { the engine's first realm only: a realm made later shares the engine's nesting }
+  if not RealmInit then FlattenNesting := 0;
   {$ENDIF}
   AddRoot(@ObjProtoToStringFn); AddRoot(@JoinStack); AddRoot(@SortFn);
   RealmVals([@ObjProtoToStringFn, @JoinStack, @SortFn, @ArrayCtorV, @ArraySpeciesFn]);

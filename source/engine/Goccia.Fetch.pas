@@ -1323,10 +1323,9 @@ begin
       LeaveCriticalSection(Owner.Lock);
       if Waits > 0 then Break;
       if not FetchPending then Exit;
-      { no timer thread sets the interrupt on a host without threads: the run looks at its deadline itself }
-      PollDeadline;
-      { the run's deadline passed: a call into script ends the run }
-      if Interrupt <> 0 then Exit(Settle([MkInt(-1), MkInt(3)]));
+      { the run's deadline passed (InterruptPending looks at it where no timer thread sets the interrupt): a call into
+        script ends the run }
+      if InterruptPending then Exit(Settle([MkInt(-1), MkInt(3)]));
       Now_ := GetTickCount64;
       Earliest := 0;
       for I := 0 to High(Pendings) do

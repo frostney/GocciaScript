@@ -182,7 +182,7 @@ begin
     Error := LastOSErrorCode;
     if not DirectoryExists(Result) then
       raise Exception.CreateFmt('Could not create the temp directory %s: %s',
-        [Result, SysErrorMessage(Error)]);
+        [Result, OSErrorMessage(Error)]);
   end;
   raise Exception.CreateFmt('Could not create a temp directory named %s... in %s: ' +
     'every name tried was taken', [APrefix, GetTempDir(False)]);

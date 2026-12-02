@@ -633,7 +633,10 @@ const
   { what a realm's set-up borrows of that depth (the depth counterpart of Goccia.VM's REALM_STACK_LOAN) }
   NATIVE_DEPTH_LOAN = 50;
 threadvar
-  { the guarded entries' nesting, and the depth lent beyond NATIVE_DEPTH_MAX (NativeDepthLend) }
+  { the guarded entries' nesting, and the depth lent beyond NATIVE_DEPTH_MAX (NativeDepthLend). Goccia.VM reads and
+    writes NativeDepth directly, without the noinline accessor docs/core-patterns.md asks for: that rule keeps x86
+    native TLS from an absolute relocation, and only WebAssembly (and Lakon) define GOCCIA_HIDDEN_CALL_STACK, where
+    threadvars are not x86 TLS (on wasm32-wasip1 they are plain globals) }
   NativeDepth, NativeDepthLent: Integer;
 { NATIVE_DEPTH_LOAN more depth lent (a realm's set-up, as NativeGuardLend lends it stack); the depth lent before, for
   NativeDepthRestore, which puts it back as it was however often it is called }
@@ -688,7 +691,7 @@ implementation
 
 uses
   {$IFDEF UNIX}BaseUnix,{$ENDIF} NumericText, TimingUtils, NativeStackBounds, Goccia.ThreadCleanupRegistry, Goccia.NumberExponentiation,
-  Goccia.EngineFault{$IFDEF GOCCIA_NO_LIBM}, Goccia.NumberRemainder{$ENDIF};
+  Goccia.EngineFault, Goccia.CMath;
 
 { FPC 3.3.1 writes a call of a procedural threadvar as a direct call of the variable in its GNU assembler output
   (`call U_$...`, for the AFL build, -Aas): called through a local copy, it is called through a register }
@@ -1001,17 +1004,6 @@ begin
     if (Result and $000FFFFFFFFFFFFF) <> 0 then Result := CANON_NAN;
 end;
 function DoubleOf(V: TValue): Double; inline; begin Result := PDouble(@V)^; end;
-{$IFDEF GOCCIA_NO_LIBM}
-{ a host without a C math library (HostPlatform.inc): musl's fmod, ported to Pascal (Goccia.NumberRemainder); its
-  exponentiation goes through Goccia.NumberExponentiation, as on macOS }
-function libm_fmod(X, Y: Double): Double; inline; begin Result := Goccia.NumberRemainder.NumberRemainder(X, Y); end;
-{$ELSE}
-{$IFNDEF DARWIN}
-function libm_pow(X, Y: Double): Double; cdecl; external GOCCIA_LIBM name 'pow';
-{$ENDIF}
-function libm_fmod(X, Y: Double): Double; cdecl; external GOCCIA_LIBM name 'fmod';
-{$ENDIF}
-
 function DTrunc(D: Double): Double;
 begin
   if IsNan(D) or IsInfinite(D) then Exit(D);
