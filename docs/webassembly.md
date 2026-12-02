@@ -43,3 +43,20 @@ WASI preview 1 host lacks. Code branches on these symbols, not on `WASI`; Lakon'
 | `GOCCIA_HIDDEN_CALL_STACK` | call stack in linear memory | the native stack guard counts nested calls (`NATIVE_DEPTH_MAX` in `Goccia.Core`) instead of reading addresses |
 
 The clocks read WASI's `clock_time_get` to the nanosecond (`TimingUtils`).
+
+## Testing
+
+`scripts/run-wasi.js` runs a module under Node's `node:wasi`, preopening each `--dir` (the current directory by
+default) at the same path inside it:
+
+```bash
+node scripts/run-wasi.js build/GocciaTestRunner -P tests/built-ins/Math
+```
+
+`scripts/run-wasm-test-suite.js build/GocciaTestRunner` runs every test file in a module instance of its own and
+compares the outcome with `tests/wasm-known-failures.txt`, which names each file that fails on WebAssembly and why.
+It fails on a file the list does not name, and on a listed file that passes, whose entry then goes. The `wasm` job
+of `pr.yml` and `ci.yml` builds the modules with `--prod` and runs it.
+
+A file that overflows the host's stack ends its module instance, so a host runs each script in a fresh instance, or
+starts a new one after such a trap.

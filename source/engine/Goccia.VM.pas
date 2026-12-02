@@ -4975,7 +4975,13 @@ const
   { the proxies an internal method may pass through to its target, or through to a handler's trap lookup, as
     GocciaScript bounds them (MAX_PROPERTY_DELEGATION_DEPTH): deeper, a RangeError however much native stack is
     left }
+  {$IFDEF GOCCIA_HIDDEN_CALL_STACK}
+  { a host whose call stack the program cannot see (HostPlatform.inc) has only the host's: with V8's default
+    984 KB for WebAssembly, an assignment forwarded through 1,400 proxies overflowed it, 1,300 did not }
+  MAX_PROXY_DELEGATION = 800;
+  {$ELSE}
   MAX_PROXY_DELEGATION = 2000;
+  {$ENDIF}
 
 { more than MAX_PROXY_DELEGATION proxies follow PV as targets (Aux1) or as handlers (Aux2) }
 function ProxyChainTooDeep(PV: TValue): Boolean;
