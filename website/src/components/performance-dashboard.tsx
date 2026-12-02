@@ -63,6 +63,13 @@ const SERIES = [
     color: "var(--perf-node)",
     dash: "12 3 2 3",
   },
+  {
+    key: "jscJitOverQuickjs",
+    label: "JSC with JIT (for scale)",
+    shortLabel: "JSC (JIT)",
+    color: "var(--perf-jsc-jit)",
+    dash: "8 3 2 3 2 3",
+  },
 ] as const;
 
 function dateLabel(value: string): string {
@@ -259,15 +266,15 @@ function PerformanceChart({
         >{`${suiteLabel(suite)} engines relative to QuickJS over time`}</title>
         <desc id={`${suite}-chart-description`}>
           The Goccia interpreter, Goccia with its JIT, Node.js --jitless, JSC
-          (no JIT) and Node.js, each relative to QuickJS on a logarithmic scale.
-          The dashed line at one is QuickJS; values above one mean the engine
-          was proportionally slower than QuickJS, below one faster. The
-          interpreter-speed target is the Goccia interpreter below one; Node.js
-          --jitless and JSC with its JIT off are interpreter-class context the
-          target does not count; Node.js with its JIT is shown for scale. Runs
-          before {GOCCIA_JIT_DEFAULT_SINCE_LABEL} measured a Goccia build
-          without a JIT, so they count as the interpreter. Lines break when a
-          run is incomplete or measurement versions change.
+          (no JIT), Node.js and JSC with its JIT, each relative to QuickJS on a
+          logarithmic scale. The dashed line at one is QuickJS; values above one
+          mean the engine was proportionally slower than QuickJS, below one
+          faster. The interpreter-speed target is the Goccia interpreter below
+          one; Node.js --jitless and JSC with its JIT off are interpreter-class
+          context the target does not count; Node.js and JSC with their JITs are
+          shown for scale. Runs before {GOCCIA_JIT_DEFAULT_SINCE_LABEL} measured
+          a Goccia build without a JIT, so they count as the interpreter. Lines
+          break when a run is incomplete or measurement versions change.
         </desc>
         {ticks.map((tick) => (
           <g key={tick}>
@@ -480,11 +487,13 @@ function WorkloadTable({
               <th scope="col">Node.js --jitless</th>
               <th scope="col">JSC (no JIT)</th>
               <th scope="col">Node.js</th>
+              <th scope="col">JSC (JIT)</th>
               <th scope="col">Interpreter ÷ QJS</th>
               <th scope="col">JIT ÷ QJS</th>
               <th scope="col">JIT ÷ Node --jitless</th>
-              <th scope="col">JIT ÷ JSC</th>
+              <th scope="col">JIT ÷ JSC (no JIT)</th>
               <th scope="col">JIT ÷ Node</th>
+              <th scope="col">JIT ÷ JSC (JIT)</th>
               <th scope="col">Status</th>
             </tr>
           </thead>
@@ -498,11 +507,13 @@ function WorkloadTable({
                 <td>{measurement(target, target.nodeJitless)}</td>
                 <td>{measurement(target, target.jsc)}</td>
                 <td>{measurement(target, target.node)}</td>
+                <td>{measurement(target, target.jscJit)}</td>
                 <td>{ratio(target.gocciaInterpreterQuickjsRatio)}</td>
                 <td>{ratio(target.quickjsRatio)}</td>
                 <td>{ratio(target.nodeJitlessRatio)}</td>
                 <td>{ratio(target.jscRatio)}</td>
                 <td>{ratio(target.nodeRatio)}</td>
+                <td>{ratio(target.jscJitRatio)}</td>
                 <td>{target.failure ?? "Complete"}</td>
               </tr>
             ))}
@@ -554,7 +565,8 @@ export function PerformanceDashboard({
             with its JIT, which the Linux x64 build runs by default. Node.js
             with --jitless and JavaScriptCore with its JIT off are
             interpreter-class context comparators that the target does not
-            count; Node.js, with its JIT, is shown for scale.
+            count; Node.js and JavaScriptCore, each with its JIT, are shown for
+            scale.
           </p>
         </div>
         <div className="compat-hero-actions">
@@ -650,9 +662,9 @@ export function PerformanceDashboard({
         default Linux x64 build. Runs before {GOCCIA_JIT_DEFAULT_SINCE_LABEL}{" "}
         measured a Goccia build without a JIT and count as the interpreter.
         Node.js --jitless and JSC with its JIT off are interpreter-class context
-        the target does not count, and Node.js with its JIT is shown for scale.
-        Incomplete runs remain visible as gaps. The last complete measurement is
-        labeled stale rather than carried forward as current.
+        the target does not count, and Node.js and JSC with their JITs are shown
+        for scale. Incomplete runs remain visible as gaps. The last complete
+        measurement is labeled stale rather than carried forward as current.
       </p>
     </div>
   );

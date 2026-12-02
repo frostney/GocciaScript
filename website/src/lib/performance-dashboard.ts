@@ -62,10 +62,12 @@ export type PerformanceTarget = {
   node: number | null;
   nodeJitless: number | null;
   jsc: number | null;
+  jscJit: number | null;
   quickjsRatio: number | null;
   nodeRatio: number | null;
   nodeJitlessRatio: number | null;
   jscRatio: number | null;
+  jscJitRatio: number | null;
   gocciaInterpreterQuickjsRatio: number | null;
 };
 
@@ -87,6 +89,7 @@ export type PerformanceTimelinePoint = {
   nodeJitlessOverQuickjs: number | null;
   jscOverQuickjs: number | null;
   nodeOverQuickjs: number | null;
+  jscJitOverQuickjs: number | null;
   failedWorkloadCount: number;
   workloadCount: number;
   repetitions: number | null;
@@ -133,6 +136,7 @@ type RunSummary = {
     node?: unknown;
     nodeJitless?: unknown;
     jsc?: unknown;
+    jscJit?: unknown;
   };
   quickjsRatios?: { [Key in keyof QuickjsRatios]?: unknown };
   engineVersions?: Record<string, unknown>;
@@ -262,9 +266,9 @@ function targetFailure(
 ): string | null {
   const failures: string[] = [];
   const engines = ["goccia", "qjs", "node"];
-  // Reports from before the Goccia interpreter engine and the node-jitless and
-  // jsc comparators carry no stats for them and are not degraded for lacking
-  // them.
+  // Reports from before the Goccia interpreter engine and the node-jitless,
+  // jsc and jsc-jit comparators carry no stats for them and are not degraded
+  // for lacking them.
   for (const comparator of LATER_REPORT_ENGINES) {
     if (
       target.engineStats[comparator] ||
@@ -314,12 +318,14 @@ function targetsFromReport(
       node: finitePositive(target.engineStats.node?.[field]),
       nodeJitless: finitePositive(target.engineStats["node-jitless"]?.[field]),
       jsc: finitePositive(target.engineStats.jsc?.[field]),
+      jscJit: finitePositive(target.engineStats["jsc-jit"]?.[field]),
       quickjsRatio: finitePositive(target.ratios.goccia_over_qjs),
       nodeRatio: finitePositive(target.ratios.goccia_over_node),
       nodeJitlessRatio: finitePositive(
         target.ratios["goccia_over_node-jitless"],
       ),
       jscRatio: finitePositive(target.ratios.goccia_over_jsc),
+      jscJitRatio: finitePositive(target.ratios["goccia_over_jsc-jit"]),
       gocciaInterpreterQuickjsRatio: finitePositive(
         target.ratios["goccia-interpreter_over_qjs"],
       ),
@@ -349,6 +355,7 @@ function timelinePoint(
     summary?.referenceRatios?.nodeJitless,
   );
   const jscRatio = finitePositive(summary?.referenceRatios?.jsc);
+  const jscJitRatio = finitePositive(summary?.referenceRatios?.jscJit);
   // Summaries published before ADR 0226 carry only Goccia's ratio over each
   // engine. Over the same workloads, a geomean of ratios divides like the
   // ratios do, so an engine over QuickJS is (Goccia / QuickJS) / (Goccia /
@@ -371,6 +378,10 @@ function timelinePoint(
   );
   const jscOverQuickjs = overQuickjs(summary?.quickjsRatios?.jsc, jscRatio);
   const nodeOverQuickjs = overQuickjs(summary?.quickjsRatios?.node, nodeRatio);
+  const jscJitOverQuickjs = overQuickjs(
+    summary?.quickjsRatios?.jscJit,
+    jscJitRatio,
+  );
   const engineVersions = Object.fromEntries(
     Object.entries(summary?.engineVersions ?? {}).filter(
       (entry): entry is [string, string] => typeof entry[1] === "string",
@@ -428,6 +439,7 @@ function timelinePoint(
     nodeJitlessOverQuickjs: complete ? nodeJitlessOverQuickjs : null,
     jscOverQuickjs: complete ? jscOverQuickjs : null,
     nodeOverQuickjs: complete ? nodeOverQuickjs : null,
+    jscJitOverQuickjs: complete ? jscJitOverQuickjs : null,
     failedWorkloadCount,
     workloadCount,
     repetitions:

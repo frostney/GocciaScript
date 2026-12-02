@@ -117,3 +117,5 @@ barometer as an outside reference.
   First/Worst/Average sub-scores) is unchanged.
 
 **Refined by [ADR 0226](0226-the-barometer-measures-goccia-with-its-jit-and-as-the-interpreter.md):** both lanes also run `goccia-interpreter`, the Goccia binary with `GOCCIA_JIT=0`, in the alternating engine order, and the dashboard charts each engine relative to QuickJS.
+
+**Refined by [ADR 0234](0234-the-barometer-also-measures-jsc-with-its-jit.md):** both lanes also run `jsc-jit`, the same JavaScriptCore shell with `--useJIT=true`, shown for scale beside JIT-enabled Node.js.

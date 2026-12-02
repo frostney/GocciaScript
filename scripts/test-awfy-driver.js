@@ -30,6 +30,7 @@ const {
   buildMetricTargetSummary,
   ciProtocolFailures,
   ciReportEngines,
+  engineLabel,
   jscVersion,
   counterCommand,
   engineOrderForRepetition,
@@ -727,13 +728,17 @@ console.log('awfy-driver: warm protocol from the manifest...');
 console.log('cross-engine-report: comparators and engine order...');
 {
   assertEqual(DEFAULT_ENGINES.join(','), 'goccia,qjs,node,node-jitless', 'node-jitless runs by default');
-  const engines = resolveEngines({ engines: ['goccia', 'qjs', 'node', 'node-jitless', 'jsc'], goccia: 'g', qjs: 'q', node: '/n', jsc: '/j' });
+  const engines = resolveEngines({ engines: ['goccia', 'qjs', 'node', 'node-jitless', 'jsc', 'jsc-jit'], goccia: 'g', qjs: 'q', node: '/n', jsc: '/j' });
   const byName = Object.fromEntries(engines.map((engine) => [engine.name, engine]));
   assertEqual(byName['node-jitless'].command, '/n', 'node-jitless runs the same Node.js binary');
   assertEqual(byName['node-jitless'].baseArgs.join(' '), '--jitless', 'node-jitless turns V8\'s JIT off');
   assertEqual(byName['node-jitless'].kind, 'node-jitless', 'node-jitless is a kind of its own');
   assertEqual(byName.jsc.command, '/j', 'jsc runs the given shell');
   assertEqual(byName.jsc.baseArgs.join(' '), '--useJIT=false', 'jsc turns JavaScriptCore\'s JIT off');
+  assertEqual(byName['jsc-jit'].command, '/j', 'jsc-jit runs the same shell as jsc');
+  assertEqual(byName['jsc-jit'].baseArgs.join(' '), '--useJIT=true', 'jsc-jit names JavaScriptCore\'s JIT in its command');
+  assertEqual(byName['jsc-jit'].kind, 'jsc-jit', 'jsc-jit is a kind of its own');
+  assertEqual(resolveEngines({ engines: ['jsc-jit'] })[0].command, 'jsc', 'jsc-jit finds the shell on PATH by default');
   assertEqual(byName.node.baseArgs.length, 0, 'node keeps its JIT');
   assertThrows(() => resolveEngines({ engines: ['spidermonkey'] }), 'an unknown engine is rejected');
 
@@ -891,6 +896,9 @@ console.log('awfy-comment: a column per comparator...');
   assertEqual(commentEngines(ran(['goccia', 'qjs', 'node'])).join(','), 'goccia,qjs,node', 'a report without the new comparators has no empty columns');
   assertEqual(commentEngines(ran(['goccia', 'goccia-interpreter', 'qjs', 'node', 'node-jitless', 'jsc'])).join(','),
     'goccia,goccia-interpreter,qjs,node-jitless,jsc,node', 'the Goccia interpreter follows the default build');
+  assertEqual(commentEngines(ran(['goccia', 'qjs', 'node', 'node-jitless', 'jsc', 'jsc-jit'])).join(','),
+    'goccia,qjs,node-jitless,jsc,node,jsc-jit', 'JIT JSC follows JIT Node.js, with the engines shown for scale');
+  assertEqual(engineLabel('jsc-jit'), 'JSC (JIT)', 'the comment names JSC with its JIT apart from JSC (no JIT)');
 
   const stats = (median) => ({ ok: 2, rawCount: 2, medianMicros: median, minMicros: median - 1, maxMicros: median + 1 });
   const comparisonEngines = ['goccia-baseline', 'goccia-candidate', 'goccia-interpreter-baseline', 'goccia-interpreter-candidate', 'qjs'];
@@ -1039,6 +1047,16 @@ console.log('awfy-ci-report: validation...');
   assertThrows(() => validateReport(withJsc(''), manifest, ['goccia', 'jsc']),
     'ci report validation requires a recorded JavaScriptCore version');
   assertEqual(ciProtocolFailures(withJsc(''), { repetitions: 5, driverVersion: 2 }, ['goccia']).length, 0, 'the JSC version is required only when JSC was measured');
+  const withJscJit = (version) => {
+    const report = withJsc('libjavascriptcoregtk-bin 2.52.6-0ubuntu0.24.04.1');
+    report.metadata.engines.push({ name: 'jsc-jit', version });
+    report.targets[0].summary.engineStats['jsc-jit'] = { ok: 5, rawCount: 5, medianMicros: 30 };
+    return report;
+  };
+  validateReport(withJscJit('libjavascriptcoregtk-bin 2.52.6-0ubuntu0.24.04.1'), manifest, ['goccia', 'jsc', 'jsc-jit']);
+  assert(true, 'ci report validation accepts jsc-jit samples with a recorded version');
+  assertEqual(ciProtocolFailures(withJscJit(''), { repetitions: 5, driverVersion: 2 }, ['goccia', 'jsc', 'jsc-jit']).join('\n'),
+    'jsc-jit: the report records no JavaScriptCore version', 'jsc-jit must record its JavaScriptCore version too');
   const withInterpreter = (env) => {
     const report = withJsc('libjavascriptcoregtk-bin 2.52.6-0ubuntu0.24.04.1');
     report.metadata.engines.push({ name: 'goccia-interpreter', version: 'g', ...(env ? { env } : {}) });
@@ -1054,7 +1072,7 @@ console.log('ci reports: the CI comparator set and repetitions...');
 for (const lane of ['awfy', 'jetstream']) {
   const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'perf', lane, 'manifest.json'), 'utf8'));
   const engines = ciReportEngines(manifest.ciReport);
-  assertEqual(engines.join(','), 'goccia,goccia-interpreter,qjs,node,node-jitless,jsc', `${lane} CI runs Goccia with its JIT and as the interpreter, and adds JSC with its JIT off to the default comparators`);
+  assertEqual(engines.join(','), 'goccia,goccia-interpreter,qjs,node,node-jitless,jsc,jsc-jit', `${lane} CI runs Goccia with its JIT and as the interpreter, and adds JSC with its JIT off and on to the default comparators`);
   const repetitions = manifest.ciReport.repetitions;
   assertEqual(repetitions, 6, `${lane} CI runs six repetitions`);
   // With the alternate order, each engine runs before each other engine in

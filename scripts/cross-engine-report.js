@@ -66,15 +66,21 @@ function gocciaEngineLabel(name) {
 
 // The reference engines a Goccia ratio is taken against, in the order the PR
 // comments show them: QuickJS (the first performance target's comparator),
-// the interpreter-class context engines, then JIT-enabled Node.js (ADR 0178),
-// and the name each comment gives them.
-const REFERENCE_ENGINES = ['qjs', 'node-jitless', 'jsc', 'node'];
+// the interpreter-class context engines, then the JIT-enabled engines shown
+// for scale, Node.js (ADR 0178) and JSC (ADR 0234), and the name each comment
+// gives them.
+const REFERENCE_ENGINES = ['qjs', 'node-jitless', 'jsc', 'node', 'jsc-jit'];
 const REFERENCE_ENGINE_LABELS = {
   qjs: 'QuickJS',
   'node-jitless': 'Node.js --jitless',
   jsc: 'JSC (no JIT)',
   node: 'Node.js',
+  'jsc-jit': 'JSC (JIT)',
 };
+
+// The engines that run the JavaScriptCore shell: `jsc` with its JIT off and
+// `jsc-jit` with it on. Each records the shell's package version.
+const JSC_ENGINES = ['jsc', 'jsc-jit'];
 
 // The name a PR comment gives any engine.
 function engineLabel(name) {
@@ -89,16 +95,20 @@ function isGocciaInterpreterEngine(name) {
 // The engines a run measures when --engines is not given. QuickJS is the
 // comparator for the first performance target (ADR 0176); `node-jitless` is
 // Node.js with V8's JIT tiers off, an interpreter-class context comparator; and
-// `node` is the JIT-enabled outside reference (ADR 0178). `jsc` is opt-in.
+// `node` is the JIT-enabled outside reference (ADR 0178). `jsc` and `jsc-jit`
+// are opt-in, because a local machine may have no JavaScriptCore shell.
 const DEFAULT_ENGINES = ['goccia', 'qjs', 'node', 'node-jitless'];
 
 // Engine kinds and how each is started. `node-jitless` and `jsc` keep the
 // interpreter tier only: V8's Ignition with `--jitless`, and JavaScriptCore's
-// LLInt with `--useJIT=false` (the same option as JSC_useJIT=false). The flag
-// is an argument rather than an environment variable so that every sample's
-// recorded command shows it.
+// LLInt with `--useJIT=false` (the same option as JSC_useJIT=false). `jsc-jit`
+// is the same shell with `--useJIT=true`, its default, so that a JSC_useJIT
+// setting in the environment cannot turn the JIT off. Each flag is an argument
+// rather than an environment variable so that every sample's recorded command
+// shows it.
 const NODE_JITLESS_ARGS = ['--jitless'];
 const JSC_JITLESS_ARGS = ['--useJIT=false'];
+const JSC_JIT_ARGS = ['--useJIT=true'];
 
 // Engine orders within a repetition (ADR 0178). `alternate` runs the given
 // order on even repetitions and its reverse on odd ones, so every pair of
@@ -121,7 +131,7 @@ function engineOrderForRepetition(engines, repetition, mode = DEFAULT_ENGINE_ORD
 
 // The engines a CI report runs: those its manifest config lists, which add
 // JSC with its JIT off to the defaults (ADR 0178), or the defaults when it
-// lists none.
+// lists none. ADR 0234 adds JSC with its JIT on, for scale.
 function ciReportEngines(config) {
   const configured = config?.engines;
   return Array.isArray(configured) && configured.length > 0 ? configured : DEFAULT_ENGINES;
@@ -133,8 +143,8 @@ const GOCCIA_ENGINES_NOTE = 'Goccia is the default build, which on Linux x86-64 
 
 // The protocol checks every CI report makes before it reads any target: the
 // repetition count and driver version its manifest names, the alternate engine
-// order, GOCCIA_JIT=0 recorded for each Goccia interpreter engine, and, when it
-// measured JSC, a recorded JavaScriptCore version. The
+// order, GOCCIA_JIT=0 recorded for each Goccia interpreter engine, and, for
+// each JSC engine it measured, a recorded JavaScriptCore version. The
 // shell comes from a distribution package whose version moves with the runner
 // image, so the report must say which one ran (ADR 0178).
 function ciProtocolFailures(report, { repetitions, driverVersion }, engines) {
@@ -156,10 +166,10 @@ function ciProtocolFailures(report, { repetitions, driverVersion }, engines) {
       failures.push(`${name}: the report does not record GOCCIA_JIT=0 for it`);
     }
   }
-  if (engines.includes('jsc')) {
-    const entry = (report.metadata?.engines || []).find((engine) => engine.name === 'jsc');
+  for (const name of JSC_ENGINES.filter((engine) => engines.includes(engine))) {
+    const entry = (report.metadata?.engines || []).find((engine) => engine.name === name);
     if (!(entry && typeof entry.version === 'string' && entry.version.trim() !== '')) {
-      failures.push('jsc: the report records no JavaScriptCore version');
+      failures.push(`${name}: the report records no JavaScriptCore version`);
     }
   }
   return failures;
@@ -195,6 +205,8 @@ function resolveEngines(options) {
       engines.push({ name: 'node-jitless', kind: 'node-jitless', command: options.node, baseArgs: [...NODE_JITLESS_ARGS] });
     } else if (name === 'jsc') {
       engines.push({ name: 'jsc', kind: 'jsc', command: options.jsc || 'jsc', baseArgs: [...JSC_JITLESS_ARGS] });
+    } else if (name === 'jsc-jit') {
+      engines.push({ name: 'jsc-jit', kind: 'jsc-jit', command: options.jsc || 'jsc', baseArgs: [...JSC_JIT_ARGS] });
     } else {
       throw new Error(`Unknown engine: ${name}`);
     }
@@ -244,7 +256,7 @@ function engineVersion(engine) {
     const proc = spawnSync(engine.command, ['-h'], { encoding: 'utf8' });
     return `${proc.stdout || ''}${proc.stderr || ''}`.split(/\r?\n/)[0].trim();
   }
-  if (engine.kind === 'jsc') return jscVersion(engine.command);
+  if (JSC_ENGINES.includes(engine.kind)) return jscVersion(engine.command);
   return commandText(engine.command, ['--version']);
 }
 
@@ -631,6 +643,8 @@ module.exports = {
   gocciaEngineLabel,
   gocciaEngineParts,
   isGocciaInterpreterEngine,
+  JSC_ENGINES,
+  JSC_JIT_ARGS,
   JSC_JITLESS_ARGS,
   NODE_JITLESS_ARGS,
   engineOrderForRepetition,

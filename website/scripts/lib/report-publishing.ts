@@ -110,8 +110,8 @@ export async function readProfileFiles(
 }
 
 // The engines a published report must have complete stats for. The
-// interpreter-class comparators (ADR 0178) and the Goccia interpreter engine
-// (ADR 0226) joined later, so a report counts them only when its metadata
+// interpreter-class comparators (ADR 0178), the Goccia interpreter engine
+// (ADR 0226) and JSC with its JIT (ADR 0234) joined later, so a report counts them only when its metadata
 // lists them, and older reports are not marked failed for lacking them.
 export function requiredReportEngines(
   engines: ReadonlyArray<{ name?: unknown }> | undefined,
@@ -141,5 +141,6 @@ export function quickjsRatiosFromGeomeans(
     nodeJitless: overQuickjs("node-jitless"),
     jsc: overQuickjs("jsc"),
     node: overQuickjs("node"),
+    jscJit: overQuickjs("jsc-jit"),
   };
 }

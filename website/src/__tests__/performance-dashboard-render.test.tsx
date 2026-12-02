@@ -32,6 +32,7 @@ function point(
     nodeJitlessOverQuickjs: 0.59,
     jscOverQuickjs: 0.71,
     nodeOverQuickjs: 0.065,
+    jscJitOverQuickjs: 0.045,
     failedWorkloadCount: 0,
     workloadCount: 14,
     repetitions: 6,
@@ -66,10 +67,12 @@ const suite: PerformanceSuiteData = {
       node: 40,
       nodeJitless: 330,
       jsc: 400,
+      jscJit: 25,
       quickjsRatio: 0.21,
       nodeRatio: 3,
       nodeJitlessRatio: 0.36,
       jscRatio: 0.3,
+      jscJitRatio: 4.8,
       gocciaInterpreterQuickjsRatio: 0.54,
     },
   ],
@@ -94,6 +97,7 @@ describe("Performance Barometer page", () => {
       "Node.js --jitless, interpreter-class context",
       "JSC (no JIT), interpreter-class context",
       "Node.js with JIT (for scale)",
+      "JSC with JIT (for scale)",
     ].map((label) => legend.indexOf(label));
     expect(order.every((index) => index >= 0)).toBe(true);
     expect([...order].sort((a, b) => a - b)).toEqual(order);
@@ -101,6 +105,14 @@ describe("Performance Barometer page", () => {
     const legendHtml = html.slice(html.indexOf('aria-label="Chart legend"'));
     expect(legendHtml).toContain('stroke-dasharray="6 4"');
     expect(legendHtml).toContain('stroke-dasharray="2 4"');
+    expect(legendHtml).toContain('stroke-dasharray="8 3 2 3 2 3"');
+  });
+
+  test("draws JSC with its JIT as a line of its own", () => {
+    const chart = html.slice(0, html.indexOf('aria-label="Chart legend"'));
+    expect(chart).toContain('stroke="var(--perf-jsc-jit)"');
+    expect(chart).toContain('fill="var(--perf-jsc-jit)"');
+    expect(text).toContain("0.04× JSC with JIT (for scale)");
   });
 
   test("leads the latest card with the interpreter's ratio to QuickJS", () => {
@@ -119,9 +131,12 @@ describe("Performance Barometer page", () => {
 
   test("names each workload column and puts the interpreter first", () => {
     expect(text).toContain(
-      "Workload Goccia interpreter Goccia with JIT QuickJS Node.js --jitless JSC (no JIT) Node.js Interpreter ÷ QJS JIT ÷ QJS",
+      "Workload Goccia interpreter Goccia with JIT QuickJS Node.js --jitless JSC (no JIT) Node.js JSC (JIT) Interpreter ÷ QJS JIT ÷ QJS JIT ÷ Node --jitless JIT ÷ JSC (no JIT) JIT ÷ Node JIT ÷ JSC (JIT) Status",
     );
     expect(text).toContain("Bounce 300.00µs 120.00µs 560.00µs");
+    expect(text).toContain(
+      "40.00µs 25.00µs 0.54× 0.21× 0.36× 0.30× 3.00× 4.80× Complete",
+    );
   });
 
   test("dates the JIT boundary from the cutoff it is drawn at", () => {

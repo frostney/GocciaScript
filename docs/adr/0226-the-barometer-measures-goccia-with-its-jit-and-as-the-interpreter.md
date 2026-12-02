@@ -78,3 +78,5 @@ Goccia lines break where the default build gained the JIT.
 - Whether the JIT should be on by default is a separate question, still open
   in #2061, which asks for an opt-in JIT. This record only makes the
   barometer report both modes, whichever way that question is decided.
+
+**Refined by [ADR 0234](0234-the-barometer-also-measures-jsc-with-its-jit.md):** the barometer also charts JSC with its JIT, for scale, as a line of its own.

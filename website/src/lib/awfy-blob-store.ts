@@ -31,6 +31,7 @@ export type AwfyBlobRunSummary = {
     node: number | null;
     nodeJitless: number | null;
     jsc: number | null;
+    jscJit: number | null;
   };
   // Each engine over QuickJS. Absent from summaries published before ADR
   // 0226; the dashboard derives it from referenceRatios for those.

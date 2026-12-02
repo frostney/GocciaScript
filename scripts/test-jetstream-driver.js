@@ -265,6 +265,12 @@ console.log('jetstream-ci-report: structural and outcome validation...');
     'requires a recorded JavaScriptCore version when JSC was measured');
   report.metadata.engines[1].version = 'libjavascriptcoregtk-bin 2.52.6-0ubuntu0.24.04.1';
   equal(validationFailures(report, manifest, ['goccia', 'jsc']).length, 0, 'accepts JSC samples with a recorded version');
+  report.targets[0].summary.engineStats['jsc-jit'] = { ok: 1, rawCount: 1, medianScore: 200 };
+  report.metadata.engines.push({ name: 'jsc-jit', version: '' });
+  assert(validationFailures(report, manifest, ['goccia', 'jsc', 'jsc-jit']).some((failure) => /jsc-jit: the report records no JavaScriptCore version/.test(failure)),
+    'requires a recorded JavaScriptCore version when JIT JSC was measured');
+  report.metadata.engines[2].version = 'libjavascriptcoregtk-bin 2.52.6-0ubuntu0.24.04.1';
+  equal(validationFailures(report, manifest, ['goccia', 'jsc', 'jsc-jit']).length, 0, 'accepts JIT JSC samples with a recorded version');
 }
 
 console.log('jetstream-merge-reports: deterministic shard merge...');
@@ -430,6 +436,31 @@ console.log('jetstream-comment: barometer framing...');
   assert(withJitless.includes('| 2.00× | 3.00× | 4.00× |'), 'renders each comparator ratio separately');
   assert(withJitless.includes('Node.js --jitless 3.00×'), 'shows the node-jitless geomean');
   assert(!withJitless.includes('GOCCIA_JIT=0'), 'a report without the interpreter engine does not describe it');
+
+  const withJscJit = buildJetStreamComment({
+    metadata: { engines: ['goccia', 'qjs', 'node', 'node-jitless', 'jsc', 'jsc-jit'].map((name) => ({ name })) },
+    targets: [{
+      name: 'tiny',
+      summary: {
+        checksumAgreement: { ok: true },
+        engineStats: {
+          goccia: { ok: 1, medianScore: 10 },
+          qjs: { ok: 1, medianScore: 20 },
+          node: { ok: 1, medianScore: 40 },
+          'node-jitless': { ok: 1, medianScore: 30 },
+          jsc: { ok: 1, medianScore: 25 },
+          'jsc-jit': { ok: 1, medianScore: 50 },
+        },
+        ratios: { goccia_over_qjs: 2, goccia_over_node: 4, 'goccia_over_node-jitless': 3, goccia_over_jsc: 2.5, 'goccia_over_jsc-jit': 5 },
+      },
+    }],
+    geomeanRatios: { goccia_over_qjs: 2, goccia_over_node: 4, 'goccia_over_node-jitless': 3, goccia_over_jsc: 2.5, 'goccia_over_jsc-jit': 5 },
+  });
+  assert(withJscJit.includes('| vs QuickJS | vs Node.js --jitless | vs JSC (no JIT) | vs Node.js | vs JSC (JIT) |'),
+    'JIT JSC gets a column of its own after JIT Node.js');
+  assert(withJscJit.includes('| 2.00× | 3.00× | 2.50× | 4.00× | 5.00× |'), 'renders the JIT JSC ratio');
+  assert(withJscJit.includes('JSC (JIT) 5.00×'), 'shows the JIT JSC geomean');
+  assert(withJscJit.includes('Node.js and JSC, each with its JIT, are shown for scale'), 'the footnote names both JIT engines as shown for scale');
 
   const withInterpreter = buildJetStreamComment({
     metadata: { engines: [{ name: 'goccia' }, { name: 'goccia-interpreter' }, { name: 'qjs' }] },

@@ -280,7 +280,7 @@ function buildAwfyReportComment(report) {
   if (hasInterpreterComparison) body += 'Δ interpreter does the same for the two binaries run with GOCCIA_JIT=0. ';
   if (hasComparison) body += counterNote(report, hasCounters);
   if (engines.some(isGocciaInterpreterEngine)) body += GOCCIA_ENGINES_NOTE;
-  body += 'QuickJS is the bar for the interpreter-speed target; Node.js --jitless and JSC with its JIT off are interpreter-class context that the target does not count, and Node.js, with its JIT, is shown for scale. ';
+  body += 'QuickJS is the bar for the interpreter-speed target; Node.js --jitless and JSC with its JIT off are interpreter-class context that the target does not count, and Node.js and JSC, each with its JIT, are shown for scale. ';
   body += warm
     ? 'Times are per iteration; the 0.5ms timer floor applies to each sample\'s measured window, which holds many iterations.</sub>\n'
     : 'Rows below 0.5ms are timer-floor sensitive.</sub>\n';

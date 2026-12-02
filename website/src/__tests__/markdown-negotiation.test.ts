@@ -47,6 +47,7 @@ const awfyPoint = {
   nodeJitlessOverQuickjs: 0.6,
   jscOverQuickjs: 0.7,
   nodeOverQuickjs: 0.08,
+  jscJitOverQuickjs: 0.05,
   failedWorkloadCount: 0,
   workloadCount: 14,
   repetitions: 3,
@@ -82,10 +83,12 @@ const performanceData: PerformanceDashboardData = {
         node: 1,
         nodeJitless: null,
         jsc: null,
+        jscJit: null,
         quickjsRatio: null,
         nodeRatio: null,
         nodeJitlessRatio: null,
         jscRatio: null,
+        jscJitRatio: null,
         gocciaInterpreterQuickjsRatio: null,
       },
     ],
@@ -418,6 +421,10 @@ describe("createSiteMarkdown", () => {
       "- JSC (no JIT), interpreter-class context: **0.70x**",
     );
     expect(markdown).toContain("- Node.js with JIT (for scale): **0.08x**");
+    expect(markdown).toContain("- JSC with JIT (for scale): **0.05x**");
+    expect(markdown).toContain(
+      "Node.js and JSC, each with its JIT, are shown for scale",
+    );
     expect(markdown).toContain(
       "Node.js with --jitless and JavaScriptCore (JSC) with its JIT off are interpreter-class context comparators that the target does not count",
     );

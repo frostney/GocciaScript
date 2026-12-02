@@ -1,23 +1,26 @@
 // The engines of the Performance Barometer's AWFY and JetStream reports that
 // joined after the first reports: the Goccia interpreter (GOCCIA_JIT=0, ADR
-// 0226) and the interpreter-class comparators (ADR 0178). A report is held to
-// them only when it lists them, so older reports are not failed for lacking
-// them.
+// 0226), the interpreter-class comparators (ADR 0178) and JSC with its JIT
+// (ADR 0234). A report is held to them only when it lists them, so older
+// reports are not failed for lacking them.
 export const LATER_REPORT_ENGINES = [
   "goccia-interpreter",
   "node-jitless",
   "jsc",
+  "jsc-jit",
 ] as const;
 
 // Each engine's geomean ratio over QuickJS, as a daily summary carries it.
 // `goccia` is the default production build (with the JIT on Linux x86-64) and
-// `gocciaInterpreter` the same binary with GOCCIA_JIT=0.
+// `gocciaInterpreter` the same binary with GOCCIA_JIT=0. `jsc` is JSC with its
+// JIT off and `jscJit` with it on (ADR 0234).
 export type QuickjsRatios = {
   goccia: number | null;
   gocciaInterpreter: number | null;
   nodeJitless: number | null;
   jsc: number | null;
   node: number | null;
+  jscJit: number | null;
 };
 
 // Main CI's `goccia` engine is the default production build, measured on
