@@ -321,11 +321,13 @@ end;
 { the build facts host.js reads: Goccia.version, commit, build, spec and proposal }
 function InfoJson: UnicodeString;
 
-  { not BoolToStr(B, True): the RTL fills its shared TrueBoolStrs and FalseBoolStrs on first use, unguarded, so
-    engines set up at once on two threads read an empty string or a half-grown array there }
+  { Goccia.build.gcStress: true while the engine collects at every allocation (--gc-stress) or verifies the heap after
+    each collection (--gc-verify), so a test shrinks what grows with the live heap times the number of
+    collections (ADR 0155, ADR 0241). Not BoolToStr(B, True): the RTL fills its shared TrueBoolStrs and FalseBoolStrs
+    on first use, unguarded, so engines set up at once on two threads read an empty string or a half-grown array there }
   function GCStressText: UnicodeString;
   begin
-    if IsGCStressBuild then Result := 'true' else Result := 'false';
+    if GCStress or GCVerify then Result := 'true' else Result := 'false';
   end;
 
 begin
