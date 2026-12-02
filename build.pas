@@ -400,10 +400,10 @@ begin
   SetLength(Arguments, Length(Arguments) + 1);
   Arguments[High(Arguments) - 1] := '-iTP';
   Arguments[High(Arguments)] := '-iTO';
-  if not RunCommand(FPCCompiler, Arguments, Target, [poRunIdle]) then
+  if not RunCommand(FPCCompiler, FPCArguments(Arguments), Target, [poRunIdle]) then
     raise Exception.Create('Cannot determine compiler target: ' + Target);
   if Trim(Target) <> 'i386 win32' then
-    Exit(RunCommand(FPCCompiler, AArguments, AOutput, [poRunIdle]));
+    Exit(RunCommand(FPCCompiler, FPCArguments(AArguments), AOutput, [poRunIdle]));
 
   ObjectDirectory := '';
   for J := 0 to High(AArguments) do
@@ -417,7 +417,7 @@ begin
   Arguments[High(Arguments) - 2] := '-vi';
   Arguments[High(Arguments) - 1] := '-Xm';
   Arguments[High(Arguments)] := AArguments[High(AArguments)];
-  Result := RunCommand(FPCCompiler, Arguments, AOutput, [poRunIdle]);
+  Result := RunCommand(FPCCompiler, FPCArguments(Arguments), AOutput, [poRunIdle]);
   if not Result then
     Exit;
   Executable := '';
@@ -464,6 +464,9 @@ function RemoveCompiledArtifacts(const ADirectory: string): Integer; forward;
 
 const
   COMPILER_STAMP = 'compiler-identity.txt';
+  { The command that compiled a unit directory's units, its driver and then its options, one per line, for the scripts
+    that compile a program against them (scripts/engine/unit-fpc.sh) }
+  COMPILER_COMMAND = 'compiler-command.txt';
 
 var
   GCompilerIdentity: string = '';
@@ -475,7 +478,7 @@ function CompilerIdentity: string;
 begin
   if GCompilerIdentity = '' then
   begin
-    if not RunCommand(FPCCompiler, ['-iWD'], GCompilerIdentity, [poRunIdle]) then
+    if not RunCommand(FPCCompiler, FPCArguments(['-iWD']), GCompilerIdentity, [poRunIdle]) then
       GCompilerIdentity := '';
     GCompilerIdentity := Trim(GCompilerIdentity);
     if GCompilerIdentity = '' then
@@ -538,7 +541,7 @@ end;
   build's objects, miscompiles and all. }
 function EnsureUnitOutputDirectory(const ADirectory: string): string;
 var
-  StampPath, Previous: string;
+  StampPath, Previous, Command, Option: string;
 begin
   if not DirectoryExists(ADirectory) then
     ForceDirectories(ADirectory);
@@ -556,6 +559,12 @@ begin
           CompilerIdentity);
     WriteStamp(StampPath, CompilerIdentity);
   end;
+  Command := FPCCompiler;
+  for Option in FPCArguments([]) do
+    Command := Command + LineEnding + Option;
+  StampPath := IncludeTrailingPathDelimiter(ADirectory) + COMPILER_COMMAND;
+  if not FileExists(StampPath) or (ReadStamp(StampPath) <> Command) then
+    WriteStamp(StampPath, Command);
   Result := ADirectory;
 end;
 
@@ -1047,11 +1056,15 @@ begin
   WriteLn(Program_, ' built successfully');
 end;
 
-{ How to get the build toolchain.lock pins, for a build that runs another compiler }
+{ How to build with the build toolchain.lock pins, for a build that runs another compiler: on Linux and macOS build.pas
+  runs it once it is installed; elsewhere it runs the fpc on PATH, which fpc-toolchain selects }
 function PinnedBuildHint: string;
 begin
-  Result := 'install it with fpc-toolchain''s install.sh --lock ' + TOOLCHAIN_LOCK_FILE +
-    ' and build.pas uses it (docs/build-system.md, Prerequisites)';
+  if ToolchainRoot <> '' then
+    Result := 'install it with fpc-toolchain''s install.sh --lock ' + TOOLCHAIN_LOCK_FILE +
+      ' and build.pas uses it (docs/build-system.md, Prerequisites)'
+  else
+    Result := 'select it with fpc-toolchain: build.pas finds it by itself only on Linux and macOS';
 end;
 
 { Names the compiler the build runs and, when it is the fpc on PATH and not the build toolchain.lock pins, how to get
@@ -1068,21 +1081,26 @@ begin
       WriteLn(TOOLCHAIN_LOCK_FILE, ' pins FPC ', Pinned, ', which is not installed in ', ToolchainRoot,
         ', so the fpc on PATH builds; to build with the pinned build, ', PinnedBuildHint)
     else
-      WriteLn(TOOLCHAIN_LOCK_FILE, ' pins FPC ', Pinned, ', which build.pas finds only on Linux and macOS; ',
-        'select it with fpc-toolchain');
+      WriteLn(TOOLCHAIN_LOCK_FILE, ' pins FPC ', Pinned, '; to build with it, ', PinnedBuildHint);
   WriteLn('');
 end;
 
 { native-TLS threadvars and the code generator fixes the engine needs are in fpc-toolchain's 3.3.1 builds }
 procedure CheckEngineCompiler;
 var
-  Version: string;
+  Version, Pinned: string;
 begin
-  if not RunCommand(FPCCompiler, ['-iV'], Version) or (CompareStr(Trim(Version), '3.3.1') < 0) then
+  if not RunCommand(FPCCompiler, FPCArguments(['-iV']), Version) or (CompareStr(Trim(Version), '3.3.1') < 0) then
   begin
-    WriteLn('The engine needs FPC 3.3.1 from fpc-toolchain (build 3.3.1+5 or later; ', TOOLCHAIN_LOCK_FILE,
-      ' pins ', LockedIdentity(TOOLCHAIN_LOCK_FILE), '); found ', Trim(Version));
-    WriteLn('To build with the pinned build, ', PinnedBuildHint);
+    Pinned := LockedIdentity(TOOLCHAIN_LOCK_FILE);
+    if Pinned <> '' then
+    begin
+      WriteLn('The engine needs FPC 3.3.1 from fpc-toolchain (build 3.3.1+5 or later; ', TOOLCHAIN_LOCK_FILE, ' pins ',
+        Pinned, '); found ', Trim(Version));
+      WriteLn('To build with the pinned build, ', PinnedBuildHint);
+    end
+    else
+      WriteLn('The engine needs FPC 3.3.1 from fpc-toolchain (build 3.3.1+5 or later); found ', Trim(Version));
     Halt(1);
   end;
 end;
@@ -1198,7 +1216,7 @@ begin
     Args[N + 1] := Args[N - 1];
     Args[N - 1] := '-s';
     Args[N] := '-al';
-    if not RunCommand(FPCCompiler, Args, Output, [poRunIdle]) then
+    if not RunCommand(FPCCompiler, FPCArguments(Args), Output, [poRunIdle]) then
       PrintBuildFailureAndExit(Output, PROGRAMS[K, 0] + ' did not compile for the listing scan');
   end;
   if not RunCommand('python3', ['scripts/engine/flagscan.py', UnitDir], Output) then

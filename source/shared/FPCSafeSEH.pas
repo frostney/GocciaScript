@@ -845,10 +845,12 @@ var
   Output: AnsiString;
 begin
   Compiler := SysUtils.GetEnvironmentVariable('FPC_SAFESEH_COMPILER');
-  if Compiler = '' then
-    Compiler := FPCCompiler;
-  Require(RunCommand(UTF8Encode(Compiler), ['-Pi386', '-Twin32', '-iW'], Output),
-    'Cannot query the i386-win32 FPC compiler version');
+  if Compiler <> '' then
+    Require(RunCommand(UTF8Encode(Compiler), ['-Pi386', '-Twin32', '-iW'], Output),
+      'Cannot query the i386-win32 FPC compiler version')
+  else
+    Require(RunCommand(FPCCompiler, FPCArguments(['-Pi386', '-Twin32', '-iW']), Output),
+      'Cannot query the i386-win32 FPC compiler version');
   Result := Trim(UTF8Decode(Output));
 end;
 

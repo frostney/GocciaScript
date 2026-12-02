@@ -4,6 +4,9 @@ unit FPCToolchain;
 
 interface
 
+uses
+  SysUtils;
+
 const
   TOOLCHAIN_LOCK_FILE = 'toolchain.lock';
 
@@ -18,24 +21,29 @@ function LockedIdentity(const ALockFile: string): string;
 // not look up (select one with fpc-toolchain there).
 function ToolchainRoot: string;
 
-// The driver of build AIdentity in an fpc-toolchain root
-// (ARoot/toolchains/AIdentity/bin/fpc), '' when that build is not installed.
-function InstalledCompiler(const ARoot, AIdentity: string): string;
+// The directory of build AIdentity in an fpc-toolchain root
+// (ARoot/toolchains/AIdentity), '' when that build's driver is not installed.
+function InstalledToolchain(const ARoot, AIdentity: string): string;
 
-// The fpc a build in this checkout runs, chosen on the first call: the build
-// ./toolchain.lock pins when fpc-toolchain has it installed, else the fpc on
-// PATH. A driver started by its own path compiles with its own compilers and
-// fpc.cfg, so the fpc on PATH does not matter then.
-function FPCCompiler: string;
+// The compiler a build in this checkout runs, chosen on the first call: the
+// build ./toolchain.lock pins when fpc-toolchain has it installed, else the
+// fpc on PATH. FPCCompiler is its driver; FPCArguments puts the options it
+// always takes before AArguments. The pinned build's driver runs by its path
+// with -n and only that build's fpc.cfg, as fpc-toolchain's own fpc-<version>
+// front-end runs it, so neither PATH nor a ~/.fpc.cfg or ./fpc.cfg changes it.
+function FPCCompiler: AnsiString;
+function FPCArguments(const AArguments: array of AnsiString): TStringArray;
 
 implementation
 
 uses
   Classes,
-  SysUtils;
+
+  StringIndex;
 
 var
-  GCompiler: string = '';
+  GCompiler: AnsiString = '';
+  GOptions: TStringArray;
 
 function LockedIdentity(const ALockFile: string): string;
 var
@@ -61,7 +69,7 @@ begin
       Result := Trim(Copy(Line, Equals + 1, MaxInt));
       if (Length(Result) >= 2) and (Result[1] = '"') and (Result[Length(Result)] = '"') then
         Result := Copy(Result, 2, Length(Result) - 2);
-      Build := LastDelimiter('-', Result);
+      Build := LastCharIndex('-', Result);
       if (Build > 0) and (Copy(Result, Build + 1, 1) = 'b') and
           (StrToIntDef(Copy(Result, Build + 2, MaxInt), -1) >= 0) then
         Result := Copy(Result, 1, Build - 1) + '+' + Copy(Result, Build + 2, MaxInt);
@@ -83,26 +91,53 @@ begin
   {$ENDIF}
 end;
 
-function InstalledCompiler(const ARoot, AIdentity: string): string;
+function InstalledToolchain(const ARoot, AIdentity: string): string;
 begin
   Result := '';
   if (ARoot = '') or (AIdentity = '') then
     Exit;
-  Result := IncludeTrailingPathDelimiter(ARoot) + 'toolchains' + PathDelim + AIdentity + PathDelim + 'bin' +
-    PathDelim + 'fpc';
-  if not FileExists(Result) then
+  Result := IncludeTrailingPathDelimiter(ARoot) + 'toolchains' + PathDelim + AIdentity;
+  if not FileExists(Result + PathDelim + 'bin' + PathDelim + 'fpc') then
     Result := '';
 end;
 
-function FPCCompiler: string;
+procedure ChooseCompiler;
+var
+  Tree: string;
+begin
+  Tree := InstalledToolchain(ToolchainRoot, LockedIdentity(TOOLCHAIN_LOCK_FILE));
+  if Tree = '' then
+  begin
+    GCompiler := 'fpc';
+    SetLength(GOptions, 0);
+  end
+  else
+  begin
+    GCompiler := AnsiString(Tree + PathDelim + 'bin' + PathDelim + 'fpc');
+    SetLength(GOptions, 2);
+    GOptions[0] := '-n';
+    GOptions[1] := AnsiString('@' + Tree + PathDelim + 'etc' + PathDelim + 'fpc.cfg');
+  end;
+end;
+
+function FPCCompiler: AnsiString;
 begin
   if GCompiler = '' then
-  begin
-    GCompiler := InstalledCompiler(ToolchainRoot, LockedIdentity(TOOLCHAIN_LOCK_FILE));
-    if GCompiler = '' then
-      GCompiler := 'fpc';
-  end;
+    ChooseCompiler;
   Result := GCompiler;
+end;
+
+function FPCArguments(const AArguments: array of AnsiString): TStringArray;
+var
+  I: Integer;
+begin
+  if GCompiler = '' then
+    ChooseCompiler;
+  SetLength(Result, Length(GOptions) + Length(AArguments));
+  for I := 0 to High(GOptions) do
+    Result[I] := GOptions[I];
+  for I := 0 to High(AArguments) do
+    Result[Length(GOptions) + I] := AArguments[I];
 end;
 
 end.

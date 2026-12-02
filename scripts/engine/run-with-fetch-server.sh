@@ -18,7 +18,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-fpc -vw-n-h-i-l-d-u-t-p-c-x- "-Fu$unit_dir" "-FU$fixture_dir" "-o$fixture_dir/$name" "$source_file"
+scripts/engine/unit-fpc.sh "$unit_dir" -vw-n-h-i-l-d-u-t-p-c-x- "-Fu$unit_dir" "-FU$fixture_dir" "-o$fixture_dir/$name" "$source_file"
 python3 scripts/fetch_test_server.py "$fixture_dir/port" &
 server_pid=$!
 for _ in $(seq 1 300); do

@@ -113,9 +113,13 @@ with tempfile.TemporaryDirectory(prefix="goccia-build-check-") as directory:
     toolchains = root / "toolchains-root"
     pinned = toolchains / "toolchains/9.9.9+1/bin/fpc"
     pinned.parent.mkdir(parents=True)
+    # It runs with -n and only its own fpc.cfg, as fpc-toolchain's front-end
+    # runs it; the stub drops both before it runs the host's compiler.
+    pinned_cfg = toolchains / "toolchains/9.9.9+1/etc/fpc.cfg"
     pinned.write_text("#!/usr/bin/env python3\nimport os, pathlib, sys\n" +
+        f"assert sys.argv[1:3] == ['-n', '@' + {str(pinned_cfg)!r}], sys.argv\n" +
         f"pathlib.Path({str(root / 'pinned-ran')!r}).touch()\n" +
-        f"os.execv({FPC!r}, [{FPC!r}] + sys.argv[1:])\n")
+        f"os.execv({FPC!r}, [{FPC!r}] + sys.argv[3:])\n")
     pinned.chmod(0o755)
     lock = root / "toolchain.lock"
     lock.write_text("# a comment = not the identity\nrepo = frostney/fpc-toolchain\nidentity = 9.9.9-b1\n")
@@ -125,6 +129,10 @@ with tempfile.TemporaryDirectory(prefix="goccia-build-check-") as directory:
     assert "Compiler: FPC " in output and f"({pinned})" in output, output
     assert (root / "pinned-ran").exists() and not traces(), output
     assert "not installed" not in output, output
+    # Each unit directory records that command for the scripts that compile
+    # against its units (scripts/engine/unit-fpc.sh).
+    recorded = (root / "build/compiled/tests/source/shared/Alpha.Test/compiler-command.txt").read_text().split()
+    assert recorded == [str(pinned), "-n", f"@{pinned_cfg}"], recorded
     # A pinned build that is not installed leaves the fpc on PATH building,
     # with a line that says how to install the pinned one.
     lock.write_text("identity = 9.9.9+2\n")
@@ -132,6 +140,8 @@ with tempfile.TemporaryDirectory(prefix="goccia-build-check-") as directory:
     assert "(fpc)" in output and traces(), output
     assert f"pins FPC 9.9.9+2, which is not installed in {toolchains}" in output, output
     assert "install.sh --lock toolchain.lock" in output, output
+    recorded = (root / "build/compiled/tests/source/shared/Alpha.Test/compiler-command.txt").read_text().split()
+    assert recorded == ["fpc"], recorded
     lock.unlink()
     env["FPC_TOOLCHAIN_ROOT"] = str(root / "no-toolchains")
 

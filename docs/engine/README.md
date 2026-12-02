@@ -28,8 +28,8 @@ the Web Tooling Benchmark.
 ## Build
 
 The engine builds with FPC 3.3.1 from fpc-toolchain (native TLS threadvars), build 3.3.1+5 (release `3.3.1-b5`) or
-later; CI and `build.pas` use the build [`toolchain.lock`](../../toolchain.lock) pins, which `build.pas` runs whenever
-fpc-toolchain has it installed ([Build System](../build-system.md#prerequisites)). Builds before 3.3.1+4 hang in the DFA pass on some units and drop the `@tpoff`
+later; CI and `build.pas` use the build [`toolchain.lock`](../../toolchain.lock) pins
+([Build System — Prerequisites](../build-system.md#prerequisites)). Builds before 3.3.1+4 hang in the DFA pass on some units and drop the `@tpoff`
 relocation of a threadvar field at -O1; 3.3.1+4 drops the `%fs` prefix of a threadvar the peephole optimizer folds
 into an instruction at -O1 (patch 0123 in 3.3.1+5); 3.3.1+5 can fail an incremental compile after a used unit was
 recompiled, which `build.pas` retries from a clean unit directory (patches 0124 to 0128 in 3.3.1+6); 3.3.1+6 at

@@ -82,14 +82,15 @@ procedure TFPCToolchainTests.TestFindsOnlyAnInstalledBuild;
 var
   Bin: string;
 begin
-  Expect<string>(InstalledCompiler(FDirectory, '3.3.1+11')).ToBe('');
+  Expect<string>(InstalledToolchain(FDirectory, '3.3.1+11')).ToBe('');
   Bin := FDirectory + PathDelim + 'toolchains' + PathDelim + '3.3.1+11' + PathDelim + 'bin';
   ForceDirectories(Bin);
   TFileStream.Create(Bin + PathDelim + 'fpc', fmCreate).Free;
-  Expect<string>(InstalledCompiler(FDirectory, '3.3.1+11')).ToBe(Bin + PathDelim + 'fpc');
-  Expect<string>(InstalledCompiler(FDirectory, '3.3.1+10')).ToBe('');
-  Expect<string>(InstalledCompiler('', '3.3.1+11')).ToBe('');
-  Expect<string>(InstalledCompiler(FDirectory, '')).ToBe('');
+  Expect<string>(InstalledToolchain(FDirectory, '3.3.1+11')).ToBe(
+    FDirectory + PathDelim + 'toolchains' + PathDelim + '3.3.1+11');
+  Expect<string>(InstalledToolchain(FDirectory, '3.3.1+10')).ToBe('');
+  Expect<string>(InstalledToolchain('', '3.3.1+11')).ToBe('');
+  Expect<string>(InstalledToolchain(FDirectory, '')).ToBe('');
 end;
 
 begin
