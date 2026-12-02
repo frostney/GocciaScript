@@ -71,6 +71,9 @@ console.log("classify()...");
   // A side without a measured throughput is not a change, whatever its bounds.
   assertEqual(classify(entry(100, 100, 100), entry(NaN, 110, 120)), "unchanged", "an unmeasured PR side is unchanged");
   assertEqual(classify(entry(0, 0, 0), entry(10, 10, 10)), "unchanged", "an unmeasured main side is unchanged");
+  // Fewer than three runs a side (a file the time budget cut short): no spread to judge by.
+  assertEqual(classify({ ...entry(100, 100, 100), runs: 1 }, { ...entry(50, 50, 50), runs: 1 }), "unchanged", "one run a side marks nothing");
+  assertEqual(classify({ ...entry(100, 99, 101), runs: 3 }, { ...entry(50, 49, 51), runs: 3 }), "regressed", "three runs a side can mark");
   // No main entry → new.
   assertEqual(classify(undefined, entry(125, 110, 140)), "new", "missing main entry is new");
 }
@@ -114,7 +117,7 @@ console.log("buildBenchmarkComparison() with main build...");
   assert(body.includes("🆕"), "benchmark missing from main renders as new");
   // The untouched 'create' benchmark overlaps → must read as unchanged overlap,
   // never a green improvement.
-  assert(body.includes("~ +2.5% (noise ±13.9%)"), "overlapping benchmark renders as noise with its floor");
+  assert(body.includes("~ +2.5% (±13.9%)"), "overlapping benchmark renders as noise with its floor");
   assert(!body.includes("🟢 1 improved"), "no spurious improvement from same-runner overlap");
   assert(body.includes("1 unchanged") && body.includes("🆕 1 new"), "totals count the overlap and the new benchmark");
   assert(!/interp/i.test(body), "no interpreted column or totals");
@@ -169,7 +172,32 @@ console.log("buildBenchmarkComparison() with main not measured in time...");
     bytecodeMain: report("benchmarks/a.js", [bench("a", "x", 100, 99, 101), { suite: "a", name: "y", error: "SyntaxError" }]),
   });
   assert(added.body.includes("🆕 1 new"), "a benchmark main fails to run is new to it");
+  const failedThenCut = buildBenchmarkComparison({
+    bytecodeData: pr,
+    bytecodeMain: { files: [{ fileName: "benchmarks/a.js", ok: false, unmeasured: "timed out after 120000 ms", benchmarks: [{ suite: "a", name: "x", error: "SyntaxError" }] }] },
+  });
+  assert(failedThenCut.body.includes("🆕 1 new") && failedThenCut.body.includes("⏱ 1 not measured"), "a known main failure stays new when a later run timed out");
   assert(added.body.includes("#1917"), "the comment says what a mark cannot separate");
+}
+
+// -- buildBenchmarkComparison(): GitHub's comment limit ----------------------------
+
+console.log("buildBenchmarkComparison() within the comment limit...");
+{
+  const many = (n: number, slow: number) =>
+    report("benchmarks/big.js", Array.from({ length: n }, (_, i) => bench("big", `case ${i}`, i === 0 ? slow : 1000, i === 0 ? slow - 1 : 990, i === 0 ? slow + 1 : 1010)));
+  const input = { bytecodeData: many(400, 500), bytecodeMain: many(400, 1000), profileDiff: "## Deterministic profile diff\n\n" + "x".repeat(3000) };
+  const full = buildBenchmarkComparison(input).body;
+  assert(full.includes("| case 399 |") && full.includes("xxx"), "a body under the limit keeps every row and the profile diff");
+  const fitted = buildBenchmarkComparison({ ...input, maxLength: full.length - 100 }).body;
+  assert(fitted.length <= full.length - 100, "a body over the limit is brought under it");
+  assert(fitted.includes("| case 0 |") && fitted.includes("🔴"), "the marked row stays");
+  assert(!fitted.includes("| case 399 |") && fitted.includes("399 unchanged rows left out"), "unchanged rows go first, with a count and where to find them");
+  assert(fitted.includes("xxx"), "the profile diff stays while the rows make room");
+  const tighter = buildBenchmarkComparison({ ...input, maxLength: 2500 }).body;
+  assert(tighter.length <= 2500 && !tighter.includes("xxx") && tighter.includes("profile diff was left out"), "then the profile diff goes");
+  const tiny = buildBenchmarkComparison({ ...input, maxLength: 900 }).body;
+  assert(tiny.length <= 900 && tiny.includes("cut to fit"), "what still overflows is cut, saying so");
 }
 
 // -- buildBenchmarkComparison(): no main build to compare --------------------------

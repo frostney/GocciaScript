@@ -18,10 +18,12 @@
 //
 // The baseline may fail what the candidate adds; only the candidate's
 // failures, a non-zero exit included, fail the driver. A binary that times out
-// on a file is not run on that file again. Once the time budget is spent the
-// baseline runs no more, and each remaining file runs once on the candidate
-// alone, so its failures still count; the baseline's rows there say they were
-// not measured, which the comparison shows apart from benchmarks new to it.
+// on a file is not run on that file again. Once the time budget is spent no
+// further repetition starts, and each remaining file runs once on the
+// candidate alone, so its failures still count; the baseline's rows there say
+// they were not measured, which the comparison shows apart from benchmarks new
+// to it. Both reports are written again after every file, so a hard cutoff
+// leaves what was measured.
 //
 // Usage:
 //   node scripts/benchmark-ab.js --baseline <runner> --candidate <runner>
@@ -112,7 +114,7 @@ function runOnce(command, file, outputFile, timeoutMs) {
   const entries = report?.files?.length ?? 0;
   // A source a config splits (multifile) reports several entries; one is expected.
   const fileReport = entries === 1 ? report.files[0] : null;
-  const reportError = fileReport && (fileReport.error || fileReport.benchmarks.find((b) => b.error)?.error);
+  const reportError = fileReport && errorText(fileReport.error || fileReport.benchmarks.find((b) => b.error)?.error);
   const notes = [
     timedOut ? `timed out after ${timeoutMs} ms` : '',
     proc.error && !timedOut ? proc.error.message : '',
@@ -130,6 +132,14 @@ function runOnce(command, file, outputFile, timeoutMs) {
     memory: report?.memory ?? null,
     diagnostic: notes.join('\n').slice(-4000),
   };
+}
+
+// The runner reports a file's error as an object with a message, a
+// benchmark's as a string.
+function errorText(error) {
+  if (!error) return '';
+  if (typeof error === 'string') return error;
+  return typeof error.message === 'string' ? error.message : JSON.stringify(error);
 }
 
 // A run that was not started, for the reports.
@@ -150,7 +160,8 @@ function mergeRepetitions(fileName, runs) {
   const failure = runs.find((run) => !runOk(run));
   const error = failure ? failure.diagnostic || `exited ${failure.exitCode ?? failure.signal}` : null;
   // Runs cut short by time, not by what the file does: what they lack was not measured.
-  const unmeasured = runs.some((run) => run.timedOut || run.notRun) ? error : null;
+  const cutShort = runs.find((run) => run.timedOut || run.notRun);
+  const unmeasured = cutShort ? cutShort.diagnostic || 'cut short' : null;
   if (measured.length === 0) {
     return {
       fileName,
@@ -173,7 +184,7 @@ function mergeRepetitions(fileName, runs) {
     const entries = found.filter((b) => !b.error && b.opsPerSec > 0);
     // A benchmark that failed in a repetition, or missed one, reports that.
     if (entries.length !== runs.length) {
-      const thrown = found.find((b) => b.error)?.error;
+      const thrown = errorText(found.find((b) => b.error)?.error);
       return { ...template, error: thrown || template.error || 'failed or not run in a repetition', ...(!thrown && unmeasured ? { unmeasured: true } : {}) };
     }
     const ops = entries.map((b) => b.opsPerSec);
@@ -194,7 +205,7 @@ function mergeRepetitions(fileName, runs) {
   return {
     ...middleRun.fileReport,
     ok: failure === undefined && sameList && middleRun.fileReport.ok !== false,
-    error: error ?? middleRun.fileReport.error ?? null,
+    error: error ?? (errorText(middleRun.fileReport.error) || null),
     ...(unmeasured ? { unmeasured } : {}),
     benchmarks,
     memory: middleRun.memory ?? null,
@@ -235,6 +246,22 @@ function report(files, repetitions) {
   };
 }
 
+// Both reports from the files measured so far; true when the candidate failed.
+function writeReports(binaries, files, options) {
+  let candidateFailed = false;
+  for (const binary of binaries) {
+    const merged = files.map((file) => mergeRepetitions(file, binary.runs.get(file)));
+    if (binary.name === 'candidate') {
+      candidateFailed = merged.some((file) => !file.ok || file.benchmarks.some((b) => b.error));
+    }
+    const output = binary.name === 'baseline' ? options.baselineOutput : options.candidateOutput;
+    const partial = `${output}.partial`;
+    fs.writeFileSync(partial, `${JSON.stringify(report(merged, options.repetitions), null, 2)}\n`);
+    fs.renameSync(partial, output);
+  }
+  return candidateFailed;
+}
+
 function main() {
   const options = parseArgs(process.argv.slice(2));
   const files = benchmarkFiles(options.paths);
@@ -255,6 +282,9 @@ function main() {
     if (overBudget) baseline.runs.get(file).push(notRun(`not run: the ${options.budgetMs} ms budget was spent`));
     const repetitions = overBudget ? 1 : options.repetitions;
     for (let repetition = 0; repetition < repetitions; repetition += 1) {
+      // A repetition beyond the first starts only within the budget; the file
+      // keeps the repetitions both binaries completed.
+      if (repetition > 0 && Date.now() - started >= options.budgetMs) break;
       const order = overBudget ? [candidate] : engineOrderForRepetition(binaries, repetition, 'alternate');
       for (const binary of order) {
         const label = `${file} ${binary.name} rep ${repetition + 1}/${repetitions}`;
@@ -264,7 +294,7 @@ function main() {
           // A fresh copy of the binary per repetition samples a new code
           // placement (#1917). A file's copies stay until it is done, so a new
           // copy does not land on the pages of one just deleted.
-          const copy = path.join(tempDir, `${binary.name}-${copyIndex}`);
+          const copy = path.join(tempDir, `${binary.name}-${copyIndex}${path.extname(binary.command)}`);
           copyIndex += 1;
           fs.copyFileSync(binary.command, copy);
           fs.chmodSync(copy, 0o755);
@@ -278,17 +308,10 @@ function main() {
       }
     }
     for (const copy of copies) fs.rmSync(copy, { force: true });
+    writeReports(binaries, files.filter((f) => binaries[0].runs.has(f)), options);
   }
-  let candidateFailed = false;
-  for (const binary of binaries) {
-    const merged = files.map((file) => mergeRepetitions(file, binary.runs.get(file)));
-    if (binary.name === 'candidate') {
-      candidateFailed = merged.some((file) => !file.ok || file.benchmarks.some((b) => b.error));
-    }
-    const output = binary.name === 'baseline' ? options.baselineOutput : options.candidateOutput;
-    fs.writeFileSync(output, `${JSON.stringify(report(merged, options.repetitions), null, 2)}\n`);
-  }
-  console.error(`${files.length} files x ${options.repetitions} repetitions x 2 binaries in ${Math.round((Date.now() - started) / 1000)} s`);
+  const candidateFailed = writeReports(binaries, files, options);
+  console.error(`${files.length} files, up to ${options.repetitions} repetitions of each binary, in ${Math.round((Date.now() - started) / 1000)} s`);
   if (candidateFailed) {
     console.error('the candidate failed: see the failed runs above');
     process.exitCode = 1;

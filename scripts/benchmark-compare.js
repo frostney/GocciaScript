@@ -34,11 +34,11 @@ const fmtAvg = (changes) => {
   return `avg ${fmtPercent(avg)}`;
 };
 
-const fmtDelta = (classification, change, floor) => {
+const fmtDelta = (classification, change, floor, fewRuns = false) => {
   if (change == null) return classification === 'new' ? '🆕' : 'N/A';
   if (classification === 'improved') return `🟢 ${fmtPercent(change)}`;
   if (classification === 'regressed') return `🔴 ${fmtPercent(change)}`;
-  if (classification === 'unchanged') return `~ ${fmtPercent(change)} (noise ±${floor.toFixed(1)}%)`;
+  if (classification === 'unchanged') return `~ ${fmtPercent(change)} (${fewRuns ? 'too few runs' : `±${floor.toFixed(1)}%`})`;
   return '🆕';
 };
 
@@ -50,8 +50,8 @@ const fmtRange = (entry) => {
 
 const fmtBenchmark = (entry) => {
   if (!entry) return '—';
-  if (entry.minOpsPerSec === entry.maxOpsPerSec) return `${fmtOps(entry.opsPerSec)} ops/sec`;
-  return `${fmtOps(entry.opsPerSec)} ops/sec [${fmtRange(entry)}]`;
+  if (entry.minOpsPerSec === entry.maxOpsPerSec) return fmtOps(entry.opsPerSec);
+  return `${fmtOps(entry.opsPerSec)} [${fmtRange(entry)}]`;
 };
 
 const fmtCell = (baseEntry, currentEntry) => {
@@ -60,6 +60,7 @@ const fmtCell = (baseEntry, currentEntry) => {
 };
 
 const normalizeBenchmark = (benchmark) => ({
+  runs: Array.isArray(benchmark.repetitionOpsPerSec) ? benchmark.repetitionOpsPerSec.length : null,
   opsPerSec: benchmark.opsPerSec,
   minOpsPerSec: benchmark.minOpsPerSec ?? benchmark.opsPerSec,
   maxOpsPerSec: benchmark.maxOpsPerSec ?? benchmark.opsPerSec,
@@ -85,8 +86,15 @@ const noiseFloor = (baseEntry, currentEntry) => Math.max(relativeRange(baseEntry
 // benchmark's noise floor. Anything else is unchanged noise. On a no-op change
 // with five runs a side this marked 0 of 455 benchmarks, and range overlap alone
 // 3 (ADR 0240).
+// Fewer runs than this on a side (a file the time budget cut short) give no
+// spread to judge a change by.
+const MIN_RUNS = 3;
+const tooFewRuns = (baseEntry, currentEntry) =>
+  [baseEntry, currentEntry].some((entry) => entry.runs !== null && entry.runs !== undefined && entry.runs < MIN_RUNS);
+
 const classify = (baseEntry, currentEntry) => {
   if (!baseEntry) return 'new';
+  if (tooFewRuns(baseEntry, currentEntry)) return 'unchanged';
   const change = calculateChange(baseEntry, currentEntry);
   if (change == null || Math.abs(change) <= noiseFloor(baseEntry, currentEntry)) return 'unchanged';
   if (currentEntry.minOpsPerSec > baseEntry.maxOpsPerSec) return 'improved';
@@ -95,6 +103,7 @@ const classify = (baseEntry, currentEntry) => {
 };
 
 const UNMEASURED = Object.freeze({ unmeasured: true });
+const FAILED = Object.freeze({ failed: true });
 const UNMEASURED_FILE = Symbol('unmeasured file');
 
 // Each benchmark of a file under its own key: suite, name and which occurrence
@@ -120,7 +129,7 @@ function buildMap(data) {
     const keys = benchmarkKeys(file.benchmarks);
     file.benchmarks.forEach((b, i) => {
       if (!b.error) m[keys[i]] = normalizeBenchmark(b);
-      else if (b.unmeasured) m[keys[i]] = UNMEASURED;
+      else m[keys[i]] = b.unmeasured ? UNMEASURED : FAILED;
     });
     if (file.unmeasured) m[UNMEASURED_FILE] = true;
     map[file.fileName] = m;
@@ -153,24 +162,26 @@ function buildBenchmarkComparison(options) {
     const fileName = file.fileName;
     const base = mainMap[fileName] || {};
     const fileS = newStats();
-    let fileRows = '';
+    let header = '';
+    const rows = [];
     const keys = benchmarkKeys(file.benchmarks);
     const benches = file.benchmarks.map((b, i) => ({ bench: b, key: keys[i] })).filter(({ bench }) => !bench.error);
     totalBenchmarks += benches.length;
 
     if (hasMain) {
-      fileRows += '| Benchmark | main → PR | Δ |\n';
-      fileRows += '|-----------|-----------|---|\n';
+      header += '| Benchmark | ops/sec, main → PR | Δ |\n';
+      header += '|-----------|-----------|---|\n';
     } else {
-      fileRows += '| Benchmark | ops/sec |\n';
-      fileRows += '|-----------|---------|\n';
+      header += '| Benchmark | ops/sec |\n';
+      header += '|-----------|---------|\n';
     }
 
     for (const { bench, key } of benches) {
       const current = normalizeBenchmark(bench);
       const found = base[key];
       const unmeasured = found === UNMEASURED || (found === undefined && base[UNMEASURED_FILE] === true);
-      const baseEntry = found === UNMEASURED ? undefined : found;
+      const baseEntry = found === UNMEASURED || found === FAILED ? undefined : found;
+      let quiet = true;
 
       if (hasMain) {
         let delta;
@@ -181,17 +192,20 @@ function buildBenchmarkComparison(options) {
           const c = calculateChange(baseEntry, current);
           const classification = classify(baseEntry, current);
           const floor = noiseFloor(baseEntry, current);
+          const fewRuns = tooFewRuns(baseEntry, current);
           if (c != null) fileS.changes.push(c);
-          fileS.floors.push(floor);
+          if (!fewRuns) fileS.floors.push(floor);
           fileS[classification]++;
-          delta = fmtDelta(classification, c, floor);
+          delta = fmtDelta(classification, c, floor, fewRuns);
+          quiet = classification === 'unchanged';
         } else {
           delta = '🆕';
           fileS.new++;
         }
-        fileRows += `| ${bench.name} | ${fmtCell(baseEntry, current)} | ${delta} |\n`;
+        if (unmeasured || !baseEntry) quiet = false;
+        rows.push({ text: `| ${bench.name} | ${fmtCell(baseEntry, current)} | ${delta} |\n`, quiet });
       } else {
-        fileRows += `| ${bench.name} | ${fmtRange(current)} |\n`;
+        rows.push({ text: `| ${bench.name} | ${fmtRange(current)} |\n`, quiet });
       }
     }
 
@@ -214,10 +228,11 @@ function buildBenchmarkComparison(options) {
 
     const fileSummary = hasMain ? fileSummaryOf(fileS) : `${benches.length} benchmarks`;
 
-    fileBlocks.push({ fileName, fileSummary, fileRows, hasSignificant });
+    fileBlocks.push({ fileName, fileSummary, header, rows, hasSignificant });
   }
 
-  let body = '## Benchmark Results\n\n';
+  const head = '## Benchmark Results\n\n';
+  let body = '';
 
   if (hasMain) {
     const p = [];
@@ -233,31 +248,50 @@ function buildBenchmarkComparison(options) {
 
     const noise = median(totals.floors);
     if (noise != null) {
-      body += `Noise floor: each benchmark's own run-to-run range, the wider of \`main\`'s and the PR's (median ±${noise.toFixed(1)}%). A change is marked only when every PR run sits outside every \`main\` run and the medians differ by more than that floor; anything else reads \`~\` as noise. A mark is a consistent difference between the two builds; a change to compiled code can also move unrelated benchmarks by several percent through where the linker places code (#1917), which hosted runners cannot tell from a change in work ([docs](https://github.com/frostney/GocciaScript/blob/main/docs/benchmarks.md#judging-a-change-by-work-and-placement)).\n\n`;
+      body += `Noise floor: each benchmark's own run-to-run range, the wider of \`main\`'s and the PR's (median ±${noise.toFixed(1)}%). A change is marked only when every PR run sits outside every \`main\` run and the medians differ by more than that floor; anything else reads \`~\` as noise, with its floor in brackets. A mark is a consistent difference between the two builds; a change to compiled code can also move unrelated benchmarks by several percent through where the linker places code (#1917), which hosted runners cannot tell from a change in work ([docs](https://github.com/frostney/GocciaScript/blob/main/docs/benchmarks.md#judging-a-change-by-work-and-placement)).\n\n`;
     }
   } else {
     body += `**${totalBenchmarks}** benchmarks (no same-runner \`main\` build to compare)\n\n`;
   }
 
-  for (const block of fileBlocks) {
-    const shortName = block.fileName.replace(/^benchmarks\//, '');
-    const open = block.hasSignificant ? ' open' : '';
-    body += `<details${open}>\n`;
-    body += `<summary><strong>${shortName}</strong> — ${block.fileSummary}</summary>\n\n`;
-    body += block.fileRows;
-    body += `\n</details>\n\n`;
-  }
+  // The file tables, all rows, or without the unchanged ones.
+  const files = (omitQuiet) => {
+    let out = '';
+    for (const block of fileBlocks) {
+      const shortName = block.fileName.replace(/^benchmarks\//, '');
+      const open = block.hasSignificant ? ' open' : '';
+      const shown = omitQuiet ? block.rows.filter((row) => !row.quiet) : block.rows;
+      const left = block.rows.length - shown.length;
+      out += `<details${open}>\n`;
+      out += `<summary><strong>${shortName}</strong> — ${block.fileSummary}</summary>\n\n`;
+      if (shown.length > 0) out += block.header + shown.map((row) => row.text).join('');
+      if (left > 0) out += `${shown.length > 0 ? '\n' : ''}_${left} unchanged rows left out to fit GitHub's comment limit; the \`benchmark\` and \`benchmark-main\` artifacts have every row._\n`;
+      out += `\n</details>\n\n`;
+    }
+    return out;
+  };
+  const profile = (keep) => {
+    if (!options.profileDiff) return '';
+    return keep ? `${options.profileDiff}\n\n` : '_The deterministic profile diff was left out to fit GitHub\'s comment limit; the `profile-current` and `profile-main` artifacts have it._\n\n';
+  };
 
-  if (options.profileDiff) {
-    body += options.profileDiff + '\n\n';
-  }
-
-  body += hasMain
+  const foot = hasMain
     ? `<sub>Measured on ${runnerLabel}. Each PR run also builds the \`main\` base and benchmarks both on the same runner, one file at a time in a process of its own, alternating the two builds over the runs. Each cell is the median run with its slowest and fastest run in brackets. See docs/adr/0076 and docs/adr/0240.</sub>`
     : `<sub>Measured on ${runnerLabel}. No \`main\` build was available to compare against, so these are raw PR-run numbers. See docs/adr/0076 and docs/adr/0240.</sub>`;
 
-  return { body };
+  // GitHub refuses a comment body over 65,536 characters: leave out the
+  // unchanged rows first, then the profile diff, and cut what still overflows.
+  const maxLength = options.maxLength ?? MAX_COMMENT_LENGTH;
+  for (const [omitQuiet, keepProfile] of [[false, true], [true, true], [true, false]]) {
+    const full = head + body + files(omitQuiet) + profile(keepProfile) + foot;
+    if (full.length <= maxLength) return { body: full };
+  }
+  const cut = '\n\n_The rest was cut to fit GitHub\'s comment limit; the workflow artifacts have it._\n\n';
+  return { body: (head + body + files(true)).slice(0, Math.max(0, maxLength - cut.length - foot.length)) + cut + foot };
 }
+
+// Below GitHub's 65,536-character limit, with room for the comment's marker.
+const MAX_COMMENT_LENGTH = 65000;
 
 module.exports = {
   buildBenchmarkComparison,

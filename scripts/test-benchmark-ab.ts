@@ -76,8 +76,9 @@ console.log("benchmarkFiles()...");
   }
 }
 
-console.log("runOnce()...");
-{
+// The stand-in runner is a shebang script, which Windows cannot start directly.
+if (process.platform !== "win32") {
+  console.log("runOnce()...");
   const dir = mkdtempSync(join(tmpdir(), "goccia-bench-ab-test-"));
   try {
     // A stand-in runner: writes the report the test names to --output and exits with its code.
@@ -98,6 +99,10 @@ console.log("runOnce()...");
     const thrown = runOnce(fake("throws", { files: [one], memory: null }, 1), "a.js", out, 10000);
     assertEqual([thrown.exitCode, thrown.fileReport !== null], [1, true], "a benchmark that throws exits 1 with its report");
     assert(thrown.diagnostic.includes("TypeError: boom"), "with empty stderr, the diagnostic is the report's own error");
+    // The runner's file error is an object (BuildCLIErrorObjectJSON).
+    const fileError = { ...one, error: { type: "BenchmarkError", message: "Benchmark file produced no valid measurements" }, benchmarks: [] };
+    const empty = runOnce(fake("empty", { files: [fileError] }, 1), "a.js", out, 10000);
+    assert(empty.diagnostic.includes("produced no valid measurements") && !empty.diagnostic.includes("[object Object]"), "a file error object gives its message");
     const split = runOnce(fake("split", { files: [one, one] }, 0), "a.js", out, 10000);
     assert(split.fileReport === null && split.exitCode === null && /2 entries/.test(split.diagnostic), "a source reported as several entries is refused");
     const silent = runOnce(fake("silent", null, 0), "a.js", out, 10000);
@@ -159,8 +164,13 @@ console.log("mergeRepetitions()...");
   const different = mergeRepetitions("benchmarks/a.js", [run([bench("x", 100)]), run([bench("x", 100), bench("y", 5)]), run([bench("x", 100)])]);
   assert(!different.ok && different.benchmarks.every((b: { error?: string }) => b.error), "runs that registered different benchmarks are not compared");
 
-  const cut = mergeRepetitions("benchmarks/a.js", [run([bench("x", 100)]), { exitCode: null, timedOut: true, fileReport: null, diagnostic: "timed out after 5 ms" }]);
-  assertEqual([cut.unmeasured, cut.benchmarks[0].unmeasured], ["timed out after 5 ms", true], "runs cut short by time leave their benchmarks unmeasured, not failed by the file");
+  const cut = mergeRepetitions("benchmarks/a.js", [
+    { ...run([bench("x", 0, { error: "boom" })], 10, 1, 1), diagnostic: "boom" },
+    { exitCode: null, timedOut: true, fileReport: null, diagnostic: "timed out after 5 ms" },
+  ]);
+  assertEqual([cut.unmeasured, cut.benchmarks[0].error, cut.benchmarks[0].unmeasured], ["timed out after 5 ms", "boom", undefined], "the reason is the cut-short run's, and a benchmark that threw stays failed");
+  const cutClean = mergeRepetitions("benchmarks/a.js", [run([bench("x", 100)]), { exitCode: null, timedOut: true, fileReport: null, diagnostic: "timed out after 5 ms" }]);
+  assertEqual(cutClean.benchmarks[0].unmeasured, true, "a benchmark a cut-short run left out is unmeasured");
   const skipped = mergeRepetitions("benchmarks/a.js", [{ exitCode: null, notRun: true, fileReport: null, diagnostic: "not run: the budget was spent" }]);
   assertEqual([skipped.ok, skipped.unmeasured, skipped.benchmarks.length], [false, "not run: the budget was spent", 0], "a file the budget skipped is unmeasured");
 

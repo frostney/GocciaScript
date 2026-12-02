@@ -341,9 +341,8 @@ When a benchmark uses generator setup or teardown, the last line of its block di
 
 ## CI Integration
 
-Benchmarks run as part of the CI pipeline. The PR workflow's comparison uses
-`GOCCIA_BENCH_CALIBRATION_MS=100` and `GOCCIA_BENCH_ROUNDS=7` for stable
-measurements with IQR outlier filtering. Full CI (`ci.yml`) runs every
+Benchmarks run as part of the CI pipeline. The PR workflow's comparison is
+described under [PR Benchmark Comparison](#pr-benchmark-comparison). Full CI (`ci.yml`) runs every
 benchmark on every target for one round, since nothing reads those timings and
 one round shows each benchmark still runs. On pushes to `main`, the
 ubuntu-latest x64 runner emits JSON and validates the report shape. PR comparison builds and benchmarks `main` on the PR's own runner
@@ -371,11 +370,11 @@ paths are `benchmark-profiles/runs/<artifactId>/aggregate.json.gz`,
 
 The PR workflow (`.github/workflows/pr.yml`) builds the PR's base commit (`main`) in a `build-main` job and benchmarks that `main` build and the PR build **on the same runner**, so deltas reflect the diff rather than cross-runner variance (issue #815, [ADR 0076](adr/0076-same-runner-benchmark-comparison.md)). [`scripts/benchmark-ab.js`](../scripts/benchmark-ab.js) runs each file in a process of its own, one at a time, the two builds alternating over five runs on fresh binary copies (`GOCCIA_BENCH_CALIBRATION_MS=50`, one round), as the AWFY driver does ([ADR 0240](adr/0240-pr-micro-benchmarks-run-one-file-at-a-time-interleaved-with-a-measured.md)). The comparison logic lives in [`scripts/benchmark-compare.js`](../scripts/benchmark-compare.js) (unit-tested by `scripts/test-benchmark-compare.ts` and `scripts/test-benchmark-ab.ts`). It posts a collapsible comparison comment on the PR; each benchmark file gets its own table:
 
-- Each table row shows a benchmark's same-runner `main` and PR median runs, each with its slowest and fastest run, in the form `10,000 ops/sec [9,500..10,500] → 9,200 ops/sec [8,700..9,700]`, followed by the `Δ`
+- Each table row shows a benchmark's same-runner `main` and PR median runs, each with its slowest and fastest run, in ops/sec, in the form `10,000 [9,500..10,500] → 9,200 [8,700..9,700]`, followed by the `Δ`
 - A change is marked only when every PR run sits outside every `main` run **and** the medians differ by more than the benchmark's **noise floor**, the wider of the two builds' run-to-run ranges as measured in that PR run; anything else is unchanged noise
-- Unchanged rows show their delta and floor as `~ +1.2% (noise ±3.4%)`, and the summary the median benchmark's floor
+- Unchanged rows show their delta and floor as `~ +1.2% (±3.4%)`, and the summary the median benchmark's floor
 - A mark is a consistent difference between the two builds. A change to compiled code also moves unrelated benchmarks by several percent through code placement ([below](#judging-a-change-by-work-and-placement)), which hosted runners, without hardware counters, cannot tell from a change in work
-- Each run gets 2 minutes. After 25 minutes `main` runs no more and each remaining file runs once on the PR build, so the PR's failures still count; rows `main` could not measure in time read `⏱ not measured on main`, apart from 🆕 benchmarks `main` lacks or fails
+- Each run gets 2 minutes. After 25 minutes `main` runs no more and each remaining file runs once on the PR build, so the PR's failures still count; rows `main` could not measure in time read `⏱ not measured on main`, apart from 🆕 benchmarks `main` lacks or fails, and a benchmark with fewer than three runs a side reads `~ … (too few runs)`
 - Results are **grouped by file**, each in a collapsible `<details>` section, auto-expanded when it has an improvement or regression
 - Each file summary counts improved, regressed, unchanged, new and not-measured benchmarks
 - The **overall PR summary** shows the totals with the average percentage delta

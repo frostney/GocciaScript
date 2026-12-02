@@ -53,11 +53,14 @@ at 5%, 88% at 10% and 97% at 20%.
 
 On real PR runs: a tests-only change (#2547, never merged) got 455 unchanged.
 A slowdown injected into `String.prototype.repeat` and `trim` (#2548, never
-merged) marked both `strings.js` benchmarks that call them 🔴.
+merged) marked both `strings.js` benchmarks that call them 🔴 at −86% and
+−95%; a smaller one marked `trim operations` at −4.0% (floor 3.6%) and left
+`string repeat` at −0.6%, under 1% of its time.
 
 A mark is a consistent difference between the two builds, not always a
 difference in work. #2546, which changes no engine code, got 24 marks of 1% to
-13%, each with five tight runs a side: changing any unit moves where the linker
+13%, and the two injected slowdowns 14 and 37 marks elsewhere (up to 17%),
+each with five tight runs a side: changing any unit moves where the linker
 places engine code, which changes its speed ([#1917](https://github.com/frostney/GocciaScript/issues/1917)).
 Fresh copies sample page placement, not the linker's layout, and hosted
 runners cannot count instructions to tell placement from work, so the comment
