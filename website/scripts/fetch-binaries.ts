@@ -22,6 +22,14 @@
  *     `vendor/**`; without this artifact its `process.cwd()` read finds
  *     nothing and the page offers an empty version picker.
  *
+ * Each version whose release also published `gocciascript-<tag>-wasm32-wasip1.tar.gz`
+ * gets its `GocciaRunner.wasm` and `GocciaTestRunner.wasm` staged under
+ * `public/engines/<tag>/<digest>/`, which the playground's browser runner
+ * fetches as static files, and both manifests record their URLs as the
+ * entry's `wasm`. Releases before the WebAssembly build have no such archive;
+ * that, and a failed wasm download, leaves the entry without `wasm` and is
+ * never fatal.
+ *
  * The run hard-fails when the resulting set is not fit to deploy — see
  * `checkVendorManifestFloor`. Individual tag failures stay warnings above
  * that floor.
@@ -68,6 +76,15 @@ import {
   GENERATED_MANIFEST_PATH,
 } from "./ensure-generated-manifest";
 import { resolveArchiveBinaryNames } from "./lib/archive-binaries";
+import {
+  checkAssetDigest,
+  pruneStagedEngines,
+  sha256Hex,
+  stageWasmModules,
+  wasmArchiveName,
+  wasmArchiveRoot,
+  wasmModulesStaged,
+} from "./lib/wasm-modules";
 
 const REPO = process.env.GOCCIA_REPO ?? "frostney/GocciaScript";
 const NIGHTLY_TAG = process.env.GOCCIA_NIGHTLY_TAG ?? "nightly";
@@ -75,6 +92,7 @@ const STABLE_PICKS = 3;
 const here = path.dirname(fileURLToPath(import.meta.url));
 const VENDOR_DIR = path.resolve(here, "..", "vendor");
 const MANIFEST_PATH = path.join(VENDOR_DIR, "manifest.json");
+const PUBLIC_DIR = path.resolve(here, "..", "public");
 
 type PlatformAsset = {
   os: "linux" | "macos" | "windows";
@@ -116,6 +134,11 @@ type ManifestEntry = {
   /** SHA-256 digest of the release archive — used for cache invalidation
    *  on re-runs (skip download when the GitHub-side digest still matches). */
   sourceAssetDigest?: string | null;
+  /** Site-relative URLs of the version's WebAssembly modules, when its
+   *  release has a `wasm32-wasip1` archive. */
+  wasm?: { loader: string; testRunner: string };
+  /** The wasm archive's GitHub digest, for the same re-run cache. */
+  wasmSourceAssetDigest?: string | null;
 };
 
 type Manifest = {
@@ -322,7 +345,11 @@ async function writeGeneratedManifest(manifest: Manifest): Promise<void> {
     _note: GENERATED_MANIFEST_NOTE,
     defaultVersion: manifest.defaultVersion,
     versions: manifest.versions.map(
-      ({ sourceAssetDigest: _ignored, ...entry }) => entry,
+      ({
+        sourceAssetDigest: _ignored,
+        wasmSourceAssetDigest: _ignoredWasm,
+        ...entry
+      }) => entry,
     ),
   };
   await mkdir(path.dirname(GENERATED_MANIFEST_PATH), { recursive: true });
@@ -429,6 +456,76 @@ async function fetchOne(
   }
 }
 
+/** The entry with its `wasm` fields set from this release: the modules of
+ *  its `wasm32-wasip1` archive, staged under `public/engines/`, or none when
+ *  the release has no such archive. A failure here is a warning; the native
+ *  binaries still serve the version. */
+async function withWasmModules(
+  tag: string,
+  release: GhRelease,
+  entry: ManifestEntry,
+  cached: ManifestEntry | null,
+): Promise<ManifestEntry> {
+  const {
+    wasm: _previous,
+    wasmSourceAssetDigest: _previousDigest,
+    ...base
+  } = entry;
+  const name = wasmArchiveName(tag);
+  const ghAsset = release.assets.find((a) => a.name === name);
+  if (!ghAsset) {
+    console.log(`[fetch-binaries] ${tag}: no ${name} (browser runs off)`);
+    return base;
+  }
+
+  if (
+    cached?.wasm &&
+    cached.wasmSourceAssetDigest &&
+    ghAsset.digest &&
+    cached.wasmSourceAssetDigest === ghAsset.digest &&
+    wasmModulesStaged(PUBLIC_DIR, cached.wasm)
+  ) {
+    console.log(`[fetch-binaries] cache hit: ${name} (${ghAsset.digest})`);
+    return {
+      ...base,
+      wasm: cached.wasm,
+      wasmSourceAssetDigest: cached.wasmSourceAssetDigest,
+    };
+  }
+
+  const work = await mkdtemp(path.join(tmpdir(), `goccia-vendor-wasm-${tag}-`));
+  try {
+    console.log(
+      `[fetch-binaries] fetching ${name} ← ${ghAsset.browser_download_url}`,
+    );
+    const res = await fetch(ghAsset.browser_download_url, {
+      headers: { "user-agent": "gocciascript-website-build" },
+    });
+    if (!res.ok) {
+      throw new Error(`download HTTP ${res.status} ${res.statusText}`);
+    }
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    checkAssetDigest(bytes, ghAsset.digest);
+    const archive = path.join(work, name);
+    await writeFile(archive, bytes);
+    await extractAsset(archive, "tar.gz", work);
+    const wasm = await stageWasmModules({
+      archiveRoot: path.join(work, wasmArchiveRoot(tag)),
+      tag,
+      archiveSha256: sha256Hex(bytes),
+      publicDir: PUBLIC_DIR,
+    });
+    return { ...base, wasm, wasmSourceAssetDigest: ghAsset.digest ?? null };
+  } catch (err) {
+    console.warn(
+      `[fetch-binaries] WARN: ${tag}: WebAssembly modules skipped: ${(err as Error).message}`,
+    );
+    return base;
+  } finally {
+    await rm(work, { recursive: true, force: true });
+  }
+}
+
 async function main(): Promise<void> {
   if (process.env.SKIP_VENDOR_FETCH === "1") {
     console.log("[fetch-binaries] SKIP_VENDOR_FETCH=1 — leaving vendor/ as-is");
@@ -480,13 +577,9 @@ async function main(): Promise<void> {
   for (const tag of stableTags) {
     try {
       const release = await fetchSingleRelease(tag);
-      const entry = await fetchOne(
-        tag,
-        release,
-        asset,
-        cachedByTag.get(tag) ?? null,
-      );
-      versions.push(entry);
+      const cached = cachedByTag.get(tag) ?? null;
+      const entry = await fetchOne(tag, release, asset, cached);
+      versions.push(await withWasmModules(tag, release, entry, cached));
     } catch (err) {
       // Stable miss is non-fatal: the playground will simply omit that tag
       // from the dropdown. Nightly is the hard requirement (below).
@@ -501,11 +594,12 @@ async function main(): Promise<void> {
   let nightlyEntry: ManifestEntry | null = null;
   try {
     const release = await fetchSingleRelease(NIGHTLY_TAG);
-    nightlyEntry = await fetchOne(
+    const cached = cachedByTag.get(NIGHTLY_TAG) ?? null;
+    nightlyEntry = await withWasmModules(
       NIGHTLY_TAG,
       release,
-      asset,
-      cachedByTag.get(NIGHTLY_TAG) ?? null,
+      await fetchOne(NIGHTLY_TAG, release, asset, cached),
+      cached,
     );
   } catch (err) {
     const cached = cachedByTag.get(NIGHTLY_TAG);
@@ -517,7 +611,11 @@ async function main(): Promise<void> {
       console.warn(
         `[fetch-binaries] nightly fetch failed (${(err as Error).message}); reusing cached vendor/${NIGHTLY_TAG}`,
       );
-      nightlyEntry = cached;
+      const { wasm, wasmSourceAssetDigest, ...rest } = cached;
+      nightlyEntry =
+        wasm && wasmModulesStaged(PUBLIC_DIR, wasm)
+          ? { ...rest, wasm, wasmSourceAssetDigest }
+          : rest;
     } else {
       throw new Error(
         `nightly is required but fetch failed and no cached binary exists: ${(err as Error).message}`,
@@ -543,6 +641,13 @@ async function main(): Promise<void> {
   );
   console.log(
     `[fetch-binaries] wrote ${MANIFEST_PATH} (${versions.length} version${versions.length === 1 ? "" : "s"})`,
+  );
+
+  // A version that left the vendored set, or lost its wasm archive, stops
+  // being deployed as static files.
+  await pruneStagedEngines(
+    PUBLIC_DIR,
+    versions.filter((v) => v.wasm).map((v) => v.tag),
   );
 
   // Order matters: the disk manifest is written first so a retry can reuse
