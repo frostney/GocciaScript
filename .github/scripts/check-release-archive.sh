@@ -33,7 +33,11 @@ fi
 
 # the applications the wasm32-wasip1 build ships, as package-release-archive.sh lists them
 wasm_modules_list="$(bash "$(dirname "${BASH_SOURCE[0]}")/package-release-archive.sh" --wasm-modules)"
-mapfile -t wasm_modules <<< "$wasm_modules_list"
+# a read loop rather than mapfile, which macOS's bash 3.2 lacks
+wasm_modules=()
+while IFS= read -r module; do
+  wasm_modules+=("$module")
+done <<< "$wasm_modules_list"
 
 status=0
 
