@@ -6,6 +6,7 @@ interface
 
 function GetBuildOS: string;
 function GetBuildArch: string;
+
 implementation
 
 const

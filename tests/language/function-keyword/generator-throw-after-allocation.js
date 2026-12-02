@@ -7,9 +7,9 @@ features: [generators]
 // is completed, so its next() returns { done: true }. Called often enough the
 // body is compiled; the body allocates enough to run collections before it
 // throws, which once left the generator marked as still running ("Generator
-// is already running") on the compiled path. Under GC stress, which collects
-// every few kilobytes and verifies the heap each time, a shorter loop still
-// runs collections in the body (ADR 0241).
+// is already running") on the compiled path. Under GC stress
+// (Goccia.build.gcStress, ADR 0241), where collections come every few
+// kilobytes or at every allocation, a shorter loop still runs them in the body.
 const allocations = (typeof Goccia !== "undefined" && Goccia.build.gcStress) ? 1_000 : 20_000;
 function* allocatesThenThrows(n) {
   let total = 0;
