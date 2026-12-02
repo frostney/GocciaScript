@@ -795,7 +795,8 @@ begin
   Expect<Boolean>(FdlibmLog10(1000.0) = 3.0).ToBe(True);
   Expect<Boolean>(FdlibmCbrt(27.0) = 3.0).ToBe(True);
   Expect<Boolean>(FdlibmHypot(3.0, 4.0) = 5.0).ToBe(True);
-  Expect<Boolean>(FdlibmAtan2(0.0, -1.0) = Pi).ToBe(True);
+  { pi as a Double: the RTL's Pi is an Extended where the CPU has one (x86) }
+  Expect<Boolean>(FdlibmAtan2(0.0, -1.0) = BitsToDouble($400921FB54442D18)).ToBe(True);
   Expect<Boolean>(FdlibmCos(0.0) = 1.0).ToBe(True);
 end;
 
