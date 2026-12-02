@@ -1,0 +1,219 @@
+#!/usr/bin/env node
+// The linker FPC calls when a build passes -FDscripts/layout: it links the
+// program as GNU ld would, unchanged, and when GOCCIA_LAYOUT_SEEDS names
+// seeds, it also links one more copy of the program per seed, each with its
+// code at other addresses (#1917, ADR 0241):
+//
+//   GOCCIA_FPC_FLAGS=-FDscripts/layout GOCCIA_LAYOUT_SEEDS="1 2 3 4" \
+//     ./build.pas --prod benchmarkrunner
+//
+// writes build/GocciaBenchmarkRunner as usual and beside it
+// build/GocciaBenchmarkRunner-layout1 to -layout4.
+//
+// FPC puts each procedure in a section of its own (.text.n_<name>). For a
+// seed, every such section of every object FPC links asks for an alignment
+// of 16, 32 or 64 bytes, picked by a hash of the seed and the section's
+// name, and never less than it asked for before. The linker then pads in
+// front of some procedures, which moves them and everything after them: each
+// procedure lands at another offset in its cache lines and pages and from
+// the procedures it calls. The instructions are the same bytes, the objects
+// are the same objects in the same order, and the padding is never executed,
+// so each copy does the same work as the program at other addresses. The
+// same seed gives the same request for a procedure in any build, so two
+// builds' copies of one seed are laid out by one rule, and relinking the
+// same objects with a seed gives the same binary.
+//
+// Only an object's section headers change: the copies FPC's link script
+// names are written to a temporary directory with each section's sh_addralign
+// rewritten, and a copy of the script names them in place of the originals.
+// Everything else on the command line passes to the real linker as it came.
+//
+// The real linker is GOCCIA_LAYOUT_LD when set, else ld.bfd and then ld from
+// PATH outside this directory. Linux on x86-64 and AArch64 (ELF64, little
+// endian) only.
+
+'use strict';
+
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { spawnSync } = require('child_process');
+
+const SECTION_PREFIX = '.text.n_';
+const ALIGNMENTS = [16n, 32n, 64n];
+
+// FNV-1a over the seed and the section name: the same choice in every build.
+function hash(text) {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i += 1) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h;
+}
+
+function alignmentFor(seed, name, current) {
+  const chosen = ALIGNMENTS[hash(`${seed}:${name}`) % ALIGNMENTS.length];
+  return chosen > current ? chosen : current;
+}
+
+// A relocatable ELF64 little-endian object with every procedure section's
+// alignment set for this seed; the count of sections whose alignment changed.
+function realignObject(bytes, seed) {
+  if (bytes.length < 64 || bytes.readUInt32BE(0) !== 0x7f454c46) throw new Error('not an ELF file');
+  if (bytes[4] !== 2 || bytes[5] !== 1) throw new Error('not a little-endian ELF64 file');
+  if (bytes.readUInt16LE(16) !== 1) throw new Error('not a relocatable object');
+  const out = Buffer.from(bytes);
+  const shoff = Number(out.readBigUInt64LE(40));
+  const shentsize = out.readUInt16LE(58);
+  let shnum = out.readUInt16LE(60);
+  let shstrndx = out.readUInt16LE(62);
+  if (shoff === 0) return { bytes: out, changed: 0 };
+  // Past 0xff00 sections the counts live in section 0's header.
+  if (shnum === 0) shnum = Number(out.readBigUInt64LE(shoff + 32));
+  if (shstrndx === 0xffff) shstrndx = out.readUInt32LE(shoff + 40);
+  const header = (index) => shoff + index * shentsize;
+  const strtab = Number(out.readBigUInt64LE(header(shstrndx) + 24));
+  const nameAt = (offset) => {
+    let end = strtab + offset;
+    while (out[end] !== 0) end += 1;
+    return out.toString('latin1', strtab + offset, end);
+  };
+  let changed = 0;
+  for (let index = 1; index < shnum; index += 1) {
+    const at = header(index);
+    const name = nameAt(out.readUInt32LE(at));
+    if (!name.startsWith(SECTION_PREFIX)) continue;
+    const current = out.readBigUInt64LE(at + 48);
+    const next = alignmentFor(seed, name, current);
+    if (next !== current) {
+      out.writeBigUInt64LE(next, at + 48);
+      changed += 1;
+    }
+  }
+  return { bytes: out, changed };
+}
+
+// The objects an FPC link script names: the lines of its INPUT(...) lists
+// that name a .o file, as written.
+function scriptObjects(script) {
+  const objects = [];
+  let inInput = false;
+  for (const raw of script.split('\n')) {
+    const line = raw.trim();
+    if (/^(INPUT|GROUP)\($/.test(line)) inInput = true;
+    else if (line === ')') inInput = false;
+    else if (inInput && line.endsWith('.o')) objects.push(line);
+  }
+  return objects;
+}
+
+// The value after an option, as `-o out` or `-T script`.
+function optionValue(args, option) {
+  const index = args.indexOf(option);
+  return index >= 0 && index + 1 < args.length ? index + 1 : -1;
+}
+
+function realLinker() {
+  if (process.env.GOCCIA_LAYOUT_LD) return process.env.GOCCIA_LAYOUT_LD;
+  const self = path.resolve(__dirname);
+  for (const name of ['ld.bfd', 'ld']) {
+    for (const dir of (process.env.PATH || '').split(path.delimiter)) {
+      if (!dir || path.resolve(dir) === self) continue;
+      const candidate = path.join(dir, name);
+      try {
+        fs.accessSync(candidate, fs.constants.X_OK);
+        return candidate;
+      } catch {
+        // not here
+      }
+    }
+  }
+  throw new Error('no ld.bfd or ld on PATH');
+}
+
+function link(linker, args) {
+  const result = spawnSync(linker, args, { stdio: 'inherit' });
+  if (result.error) throw result.error;
+  return result.status ?? 1;
+}
+
+// The seeds GOCCIA_LAYOUT_SEEDS names, as whole numbers of 1 or more.
+function layoutSeeds(text) {
+  const seeds = (text || '').split(/[\s,]+/).filter(Boolean);
+  for (const seed of seeds) {
+    if (!/^[1-9][0-9]*$/.test(seed)) throw new Error(`GOCCIA_LAYOUT_SEEDS: ${seed} is not a whole number of 1 or more`);
+  }
+  return [...new Set(seeds)];
+}
+
+// Links the program once per seed beside the one just linked.
+function linkLayouts(linker, args, seeds) {
+  const outputAt = optionValue(args, '-o');
+  const scriptAt = optionValue(args, '-T');
+  if (outputAt < 0 || scriptAt < 0) throw new Error('the link has no -o or no -T script; FPC always passes both');
+  const scriptPath = args[scriptAt];
+  const script = fs.readFileSync(scriptPath, 'utf8');
+  const objects = scriptObjects(script);
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'goccia-layout-'));
+  try {
+    for (const seed of seeds) {
+      const dir = path.join(work, seed);
+      fs.mkdirSync(dir);
+      let copied = script;
+      let changed = 0;
+      objects.forEach((object, index) => {
+        let bytes;
+        try {
+          bytes = fs.readFileSync(object);
+        } catch {
+          return; // a startup object ld finds by itself: left as it is
+        }
+        let realigned;
+        try {
+          realigned = realignObject(bytes, seed);
+        } catch {
+          return; // not an object this can rewrite: linked as it is
+        }
+        if (realigned.changed === 0) return;
+        changed += realigned.changed;
+        const copy = path.join(dir, `${index}-${path.basename(object)}`);
+        fs.writeFileSync(copy, realigned.bytes);
+        copied = copied.split(`\n${object}\n`).join(`\n${copy}\n`);
+      });
+      const copiedScript = path.join(dir, 'link.res');
+      fs.writeFileSync(copiedScript, copied);
+      const output = `${args[outputAt]}-layout${seed}`;
+      const layoutArgs = [...args];
+      layoutArgs[outputAt] = output;
+      layoutArgs[scriptAt] = copiedScript;
+      const status = link(linker, layoutArgs);
+      if (status !== 0) return status;
+      console.error(`layout ${seed}: ${output} (${changed} procedure sections realigned)`);
+    }
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+  return 0;
+}
+
+function main() {
+  const args = process.argv.slice(2);
+  const linker = realLinker();
+  const status = link(linker, args);
+  if (status !== 0) return status;
+  const seeds = layoutSeeds(process.env.GOCCIA_LAYOUT_SEEDS);
+  if (seeds.length === 0) return 0;
+  return linkLayouts(linker, args, seeds);
+}
+
+if (require.main === module) {
+  try {
+    process.exitCode = main();
+  } catch (error) {
+    console.error(`scripts/layout/ld.bfd: ${error.message}`);
+    process.exitCode = 1;
+  }
+}
+
+module.exports = { alignmentFor, realignObject, scriptObjects, layoutSeeds, hash };

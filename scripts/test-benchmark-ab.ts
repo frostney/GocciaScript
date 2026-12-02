@@ -16,7 +16,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const require = createRequire(import.meta.url);
-const { parseArgs, benchmarkFiles, runOnce, mergeRepetitions, report } = require("./benchmark-ab.js");
+const { parseArgs, benchmarkFiles, runOnce, mergeRepetitions, report, layoutFor } = require("./benchmark-ab.js");
 
 let passed = 0;
 
@@ -55,6 +55,16 @@ console.log("parseArgs()...");
   throws(() => parseArgs([...required, "--jobs=4", "x"]), /unknown option/, "unknown options are refused");
   throws(() => parseArgs([...required, "--timeout-ms", "0", "x"]), /positive/, "a zero timeout, which would turn it off, is refused");
   assertEqual(parseArgs([...required, "--budget-ms", "5000", "x"]).budgetMs, 5000, "a time budget is kept");
+  assertEqual([options.baseline, options.candidate], [["a"], ["b"]], "one binary a build");
+  const laid = parseArgs([...required, "--baseline", "a1", "--candidate", "b1", "x"]);
+  assertEqual([laid.baseline, laid.candidate], [["a", "a1"], ["b", "b1"]], "a repeated binary adds a layout, in order");
+  throws(() => parseArgs([...required, "--baseline", "a1", "x"]), /each repetition runs one layout of each/, "the builds need as many layouts");
+}
+
+console.log("layoutFor()...");
+{
+  assertEqual([0, 1, 2, 3, 4].map((r) => layoutFor(["l0", "l1", "l2"], r)), ["l0", "l1", "l2", "l0", "l1"], "repetition r runs layout r, wrapping around");
+  assertEqual(layoutFor(["only"], 3), "only", "one binary runs every repetition");
 }
 
 console.log("benchmarkFiles()...");
@@ -183,6 +193,40 @@ console.log("mergeRepetitions()...");
   assertEqual([two.memory.gc.peakLiveBytes, two.memory.gc.collections, two.memory.gc.allocatedDuringRunBytes], [99, 7, 200], "a pass's memory: peaks are the largest, counts are summed");
   assertEqual(report([none], 1).memory, null, "no memory without a measured file");
   assertEqual(full.protocol.repetitions, 3, "the report records its repetitions");
+  assertEqual([full.protocol.layouts, report([merged], 5, 5).protocol.layouts], [1, 5], "and its layouts");
+}
+
+// The driver end to end: each stand-in layout reports its own index as its
+// throughput, so a build's runs show which layout each repetition ran.
+if (process.platform !== "win32") {
+  console.log("benchmark-ab.js over layouts...");
+  const dir = mkdtempSync(join(tmpdir(), "goccia-bench-ab-test-"));
+  try {
+    const layout = (name: string, ops: number) => {
+      const file = join(dir, name);
+      writeFileSync(
+        file,
+        `#!/usr/bin/env node\nconst out = process.argv.find((a) => a.startsWith("--output=")).slice(9);\n` +
+          `const b = { suite: "s", name: "x", opsPerSec: ${ops} };\n` +
+          `require("fs").writeFileSync(out, JSON.stringify({ files: [{ fileName: process.argv[2], ok: true, benchmarks: [b], timing: { total_ns: 1 } }] }));\n`,
+      );
+      chmodSync(file, 0o755);
+      return file;
+    };
+    const benchFile = join(dir, "a.js");
+    writeFileSync(benchFile, "");
+    const args = [join(import.meta.dir, "benchmark-ab.js")];
+    for (const i of [1, 2, 3]) args.push("--baseline", layout(`main${i}`, i), "--candidate", layout(`pr${i}`, 10 * i));
+    args.push("--baseline-output", join(dir, "main.json"), "--candidate-output", join(dir, "pr.json"), "--repetitions", "5", benchFile);
+    const proc = Bun.spawnSync(["node", ...args]);
+    assertEqual(proc.exitCode, 0, `the driver runs the layouts: ${proc.stderr.toString()}`);
+    const runs = (file: string) => JSON.parse(require("fs").readFileSync(join(dir, file), "utf8")).files[0].benchmarks[0].repetitionOpsPerSec;
+    assertEqual(runs("main.json"), [1, 2, 3, 1, 2], "main's repetitions run its layouts in turn");
+    assertEqual(runs("pr.json"), [10, 20, 30, 10, 20], "and the PR's, repetition r on layout r of both");
+    assertEqual(JSON.parse(require("fs").readFileSync(join(dir, "pr.json"), "utf8")).protocol.layouts, 3, "the report records the layouts");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 console.log(`\nbenchmark-ab: ${passed} assertions passed.`);

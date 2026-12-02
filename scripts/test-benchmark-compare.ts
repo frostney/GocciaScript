@@ -114,6 +114,7 @@ console.log("buildBenchmarkComparison() with main build...");
   assert(body.includes("main → PR"), "table columns show main → PR direction");
   assert(body.includes("Noise floor:"), "noise floor line is present");
   assert(body.includes("docs/adr/0076") && body.includes("docs/adr/0240"), "footnote references the ADRs");
+  assert(body.includes("without code layouts to run"), "reports without a layout count read as one binary a side");
   assert(body.includes("🆕"), "benchmark missing from main renders as new");
   // The untouched 'create' benchmark overlaps → must read as unchanged overlap,
   // never a green improvement.
@@ -178,6 +179,21 @@ console.log("buildBenchmarkComparison() with main not measured in time...");
   });
   assert(failedThenCut.body.includes("🆕 1 new") && failedThenCut.body.includes("⏱ 1 not measured"), "a known main failure stays new when a later run timed out");
   assert(added.body.includes("#1917"), "the comment says what a mark cannot separate");
+}
+
+// -- buildBenchmarkComparison(): runs over code layouts ------------------------------
+
+console.log("buildBenchmarkComparison() over code layouts...");
+{
+  const withProtocol = (data: object, layouts: number) => ({ ...data, protocol: { repetitions: 5, layouts } });
+  const pr = report("benchmarks/a.js", [bench("a", "x", 100, 99, 101)]);
+  const main = report("benchmarks/a.js", [bench("a", "x", 100, 99, 101)]);
+  const laid = buildBenchmarkComparison({ bytecodeData: withProtocol(pr, 5), bytecodeMain: withProtocol(main, 5) }).body;
+  assert(laid.includes("5 interleaved runs each, each run on another of 5 code layouts of its build"), "the header says each run is another layout");
+  assert(laid.includes("code placement alone") && laid.includes("#1917"), "the floor line says the range includes placement");
+  assert(laid.includes("docs/adr/0241"), "the footnote names the layouts ADR");
+  const one = buildBenchmarkComparison({ bytecodeData: withProtocol(pr, 5), bytecodeMain: withProtocol(main, 1) }).body;
+  assert(!one.includes("code layouts of its build") && one.includes("without code layouts to run"), "a side run as one binary gives the note without layouts");
 }
 
 // -- buildBenchmarkComparison(): GitHub's comment limit ----------------------------
