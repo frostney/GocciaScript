@@ -26,7 +26,7 @@ See [Build from source](../README.md#build-from-source) in the README for FPC in
 
 - **instantfpc** — Comes bundled with FreePascal. Used to run `build.pas`, `format.pas` and `safeseh.pas` as scripts. instantfpc caches a compiled script under its file name, and its per-user default cache (`~/.cache/instantfpc`) would give every checkout's `build.pas` the same entry, so two runs from different worktrees would collide or run each other's script. Each shebang therefore passes `--set-cache` with the checkout's own `build/instantfpc cache` directory. The path is relative, like `-Fu./source/shared`, so run the scripts from the repository root. The space in the name makes instantfpc quote the path in the compiler command line, which keeps a checkout path containing an apostrophe working (one containing a double quote still fails to compile). The shebang is a single `env -S` word with `\_` for each separating space, because macOS splits a shebang line at its spaces before `env` reads it.
 
-- **FreePascal 3.3.1** from [fpc-toolchain](https://github.com/frostney/fpc-toolchain) (the build CI uses, `3.3.1+11`): the engine needs its native-TLS threadvars and code generator fixes. Select it with `eval "$(fpc-toolchain env 3.3.1+11)"`.
+- **FreePascal 3.3.1** from [fpc-toolchain](https://github.com/frostney/fpc-toolchain) (the build CI uses, `3.3.1+11`): the engine needs its native-TLS threadvars and code generator fixes. Select it with `eval "$(fpc-toolchain env 3.3.1+11)"`. The applications also build for WebAssembly ([WebAssembly](webassembly.md)).
 
 The applications run on the engine, which builds with FreePascal only; Delphi support is planned for a later release ([ADR 0188](adr/0188-the-delphi-projects-and-the-wasm-test-runner-leave-with-the-old-engine.md)).
 
@@ -621,7 +621,7 @@ These are the flags of the Pascal test programs and the TOML compliance runner. 
 
 ### `Shared.inc` and `Goccia.inc`
 
-Common compiler settings live in `source/shared/Shared.inc`, which is included by `source/units/Goccia.inc`. Engine units include `Goccia.inc` (which pulls in `Shared.inc` and adds Goccia-specific defines); shared infrastructure units include `Shared.inc` directly.
+Common compiler settings live in `source/shared/Shared.inc`, which is included by `source/units/Goccia.inc`. Engine units include `Goccia.inc` (which pulls in `Shared.inc` and adds Goccia-specific defines); shared infrastructure units include `Shared.inc` directly. Both include `HostPlatform.inc`, which names what the target host lacks ([WebAssembly](webassembly.md#what-the-host-lacks)).
 
 `Shared.inc` provides:
 

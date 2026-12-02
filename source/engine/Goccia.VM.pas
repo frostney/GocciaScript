@@ -748,6 +748,18 @@ end;
 { ---------------- execution limits ---------------- }
 
 type
+  {$IFDEF GOCCIA_NO_THREADS}
+  { the deadline, on a host without threads: the run looks at the clock itself (PollLimitTimer, from the instruction
+    counter's slow path and the waits' deadline checks) and interrupts itself through Interrupt and FrameLimit as the
+    timer thread does }
+  TLimitTimer = class
+    Deadline: QWord;
+    { the deadline it last fired at }
+    Fired: QWord;
+    PInterrupt: PLongInt;
+    PFrameLimit: PInteger;
+  end;
+  {$ELSE}
   { waits until the deadline, then interrupts the engine thread through its Interrupt and FrameLimit }
   TLimitTimer = class(TThread)
     Deadline: QWord;
@@ -758,10 +770,18 @@ type
     Wake: PRTLEvent;
     procedure Execute; override;
   end;
+  {$ENDIF}
 
 threadvar
   LimitTimer: TLimitTimer;
   LimitTimeoutMs: Int64;
+  {$IFDEF GOCCIA_NO_THREADS}
+  { the deadline is polled from the instruction counter's slow path (CountForDeadline), which then runs at least every
+    DEADLINE_POLL_UNITS: InstrBank holds the units of the budget not yet in InstrLeft. InstrForDeadline: the counter
+    runs only for the deadline, with no instruction limit or measurement to report }
+  DeadlinePolled, InstrForDeadline: Boolean;
+  InstrBank: Int64;
+  {$ENDIF}
   { the heap and external bytes a full collection left over HeapCeiling (the memory limit's message) }
   LimitHeapBytes: Int64;
   { the reservation whose refusal ended the run (NoteReserveRefusal), 0 when a collection that left the heap over
@@ -984,6 +1004,7 @@ begin
   Result := True;
 end;
 
+{$IFNDEF GOCCIA_NO_THREADS}
 procedure TLimitTimer.Execute;
 var Now, D: QWord;
 begin
@@ -1008,6 +1029,47 @@ begin
     end;
     RTLEventWaitFor(Wake, D - Now);
   end;
+end;
+{$ENDIF}
+
+{ the timer's firing, where the run checks its own deadline (GOCCIA_NO_THREADS): Interrupt first, then the frame
+  bound, in the timer thread's order }
+procedure PollLimitTimer; inline;
+{$IFDEF GOCCIA_NO_THREADS}
+var T: TLimitTimer; D: QWord;
+begin
+  T := LimitTimer;
+  if T = nil then Exit;
+  D := T.Deadline;
+  if (D = T.Fired) or (GetTickCount64 < D) then Exit;
+  InterLockedExchange(T.PInterrupt^, 1);
+  T.PFrameLimit^ := 0;
+  T.Fired := D;
+end;
+{$ELSE}
+begin
+end;
+{$ENDIF}
+
+{ the timer started for a deadline Ms from now, or on a host without threads its deadline set for the run to poll }
+procedure StartLimitTimer(Ms: Int64);
+begin
+  LimitTimer := TLimitTimer.Create{$IFNDEF GOCCIA_NO_THREADS}(True){$ENDIF};
+  LimitTimer.Deadline := GetTickCount64 + QWord(Ms);
+  LimitTimer.PInterrupt := @Interrupt;
+  LimitTimer.PFrameLimit := @FrameLimit;
+  {$IFNDEF GOCCIA_NO_THREADS}
+  LimitTimer.Wake := RTLEventCreate;
+  LimitTimer.Start;
+  {$ENDIF}
+end;
+
+{ the timer told that its deadline moved }
+procedure WakeLimitTimer; inline;
+begin
+  {$IFNDEF GOCCIA_NO_THREADS}
+  RTLEventSetEvent(LimitTimer.Wake);
+  {$ENDIF}
 end;
 
 function FramesFull: Boolean; inline;
@@ -1078,6 +1140,10 @@ begin
   Count := 0;
   Result := InstrCounted;
   if not Result then Exit;
+  {$IFDEF GOCCIA_NO_THREADS}
+  { counting only for the deadline: there is no count to report }
+  if InstrForDeadline then Exit(False);
+  {$ENDIF}
   { each threadvar read in a statement of its own (docs/core-patterns.md) }
   Shared := SharedInstructionBudget;
   if Shared <> nil then
@@ -1088,7 +1154,11 @@ begin
     Exit;
   end;
   if InstrMax > 0 then Initial := InstrMax else Initial := High(Int64);
+  {$IFDEF GOCCIA_NO_THREADS}
+  if InstrLeft >= 0 then Count := QWord(Initial - InstrLeft - InstrBank)
+  {$ELSE}
   if InstrLeft >= 0 then Count := QWord(Initial - InstrLeft)
+  {$ENDIF}
   else Count := QWord(Initial) + 1;
 end;
 
@@ -1096,12 +1166,37 @@ const
   { the units an engine takes from a shared budget at a time: its other engines are refused at most this many per
     engine early, and the shared counter is written once per reserve }
   SHARED_BUDGET_RESERVE = 1024;
+  {$IFDEF GOCCIA_NO_THREADS}
+  { the most instructions between two looks at the deadline where the run polls it (CountForDeadline): about 0.1 ms
+    of the interpreter's work }
+  DEADLINE_POLL_UNITS = 4096;
+  {$ENDIF}
 
 { Units beyond the local counter: a shared budget's next reserve, or a spent cap. False on the first charge past a
   positive cap. The measurement-only counter saturates. }
 function ChargeInstructionsSlow(Units: QWord): Boolean; noinline;
 var Need, Got: QWord;
 begin
+  {$IFDEF GOCCIA_NO_THREADS}
+  if DeadlinePolled then
+  begin
+    PollLimitTimer;
+    { the next window of the budget: what this charge needs beyond the local units, and DEADLINE_POLL_UNITS more }
+    if (InstrLeft >= 0) and (InstrBank > 0) then
+    begin
+      Need := Units - QWord(InstrLeft);
+      Got := Need + DEADLINE_POLL_UNITS;
+      if Got > QWord(InstrBank) then Got := QWord(InstrBank);
+      Dec(InstrBank, Int64(Got));
+      Inc(InstrLeft, Int64(Got));
+      if Units <= QWord(InstrLeft) then
+      begin
+        Dec(InstrLeft, Int64(Units));
+        Exit(True);
+      end;
+    end;
+  end;
+  {$ENDIF}
   if SharedInstructionBudget <> nil then
   begin
     if InstrLeft < 0 then Exit(False);
@@ -1356,6 +1451,7 @@ function LimitRemainingMs: Int64;
 var Now_: QWord;
 begin
   if LimitTimer = nil then Exit(0);
+  PollLimitTimer;
   Now_ := GetTickCount64;
   if LimitTimer.Deadline <= Now_ then Exit(1);
   Result := LimitTimer.Deadline - Now_;
@@ -1369,6 +1465,7 @@ end;
 
 function LimitDeadlinePassed: Boolean;
 begin
+  PollLimitTimer;
   Result := (LimitTimer <> nil) and (GetTickCount64 >= LimitTimer.Deadline);
 end;
 
@@ -1379,14 +1476,14 @@ begin
   Result := LimitRemainingMs;
   { a day out: the timer wakes then and waits again }
   LimitTimer.Deadline := GetTickCount64 + 86400000;
-  RTLEventSetEvent(LimitTimer.Wake);
+  WakeLimitTimer;
 end;
 
 procedure LimitsResume(Ms: Int64);
 begin
   if (LimitTimer = nil) or (Ms <= 0) then Exit;
   LimitTimer.Deadline := GetTickCount64 + QWord(Ms);
-  RTLEventSetEvent(LimitTimer.Wake);
+  WakeLimitTimer;
 end;
 
 { a call that found the frames full: the abort of a spent limit, else PushBytecodeFrame's RangeError }
@@ -1415,11 +1512,13 @@ end;
   where WaitFor alone cost every bounded run 100 ms }
 procedure StopLimitTimer;
 begin
+  {$IFNDEF GOCCIA_NO_THREADS}
   LimitTimer.Terminate;
   RTLEventSetEvent(LimitTimer.Wake);
   while not LimitTimer.Finished do ThreadSwitch;
   LimitTimer.WaitFor;
   RTLEventDestroy(LimitTimer.Wake);
+  {$ENDIF}
   LimitTimer.Free;
   LimitTimer := nil;
 end;
@@ -1440,6 +1539,11 @@ end;
 procedure LimitsDisarm;
 begin
   if LimitTimer <> nil then StopLimitTimer;
+  {$IFDEF GOCCIA_NO_THREADS}
+  DeadlinePolled := False;
+  InstrForDeadline := False;
+  InstrBank := 0;
+  {$ENDIF}
   Interrupt := 0;
   Aborting := False;
   AbortKind := 0;
@@ -1457,6 +1561,46 @@ begin
   JitBlocked := JitBlockedNow;
 end;
 
+{$IFDEF GOCCIA_NO_THREADS}
+{ a deadline on a host without threads: the instruction counter runs (a counter of its own when no limit or
+  measurement runs one) and hands out the budget in windows of DEADLINE_POLL_UNITS, so that its slow path looks at
+  the deadline that often. The waits look at it through LimitDeadlinePassed and LimitRemainingMs }
+procedure CountForDeadline;
+begin
+  if DeadlinePolled then Exit;
+  DeadlinePolled := True;
+  if not InstrCounted then
+  begin
+    InstrCounted := True;
+    InstrForDeadline := True;
+    InstrMax := 0;
+    InstrLeft := High(Int64);
+  end;
+  { a shared budget's reserves already bring the slow path back every SHARED_BUDGET_RESERVE units }
+  if (SharedInstructionBudget = nil) and (InstrLeft > DEADLINE_POLL_UNITS) then
+  begin
+    InstrBank := InstrLeft - DEADLINE_POLL_UNITS;
+    InstrLeft := DEADLINE_POLL_UNITS;
+  end;
+end;
+
+{ the deadline's counting stopped: the units in the bank back in the counter, and the counter off when it ran only
+  for the deadline }
+procedure StopCountingForDeadline;
+begin
+  if not DeadlinePolled then Exit;
+  DeadlinePolled := False;
+  if InstrLeft >= 0 then Inc(InstrLeft, InstrBank);
+  InstrBank := 0;
+  if InstrForDeadline then
+  begin
+    InstrForDeadline := False;
+    InstrCounted := False;
+    InstrLeft := 0;
+  end;
+end;
+{$ENDIF}
+
 procedure LimitsSetDeadline(Ms: Int64);
 begin
   if Ms <= 0 then Ms := 1;
@@ -1464,16 +1608,14 @@ begin
   if LimitTimer <> nil then
   begin
     LimitTimer.Deadline := GetTickCount64 + QWord(Ms);
-    RTLEventSetEvent(LimitTimer.Wake);
+    WakeLimitTimer;
     Exit;
   end;
   JitBlocked := True;
-  LimitTimer := TLimitTimer.Create(True);
-  LimitTimer.Deadline := GetTickCount64 + QWord(Ms);
-  LimitTimer.PInterrupt := @Interrupt;
-  LimitTimer.PFrameLimit := @FrameLimit;
-  LimitTimer.Wake := RTLEventCreate;
-  LimitTimer.Start;
+  StartLimitTimer(Ms);
+  {$IFDEF GOCCIA_NO_THREADS}
+  CountForDeadline;
+  {$ENDIF}
 end;
 
 procedure StopInstructionMeasurement;
@@ -1481,6 +1623,14 @@ begin
   if SharedInstructionBudget <> nil then Exit;
   if InstrMax > 0 then Exit;
   if not InstrCounted then Exit;
+  {$IFDEF GOCCIA_NO_THREADS}
+  { the deadline still needs the counter: it goes on, for the deadline only }
+  if DeadlinePolled then
+  begin
+    InstrForDeadline := True;
+    Exit;
+  end;
+  {$ENDIF}
   InstrCounted := False;
   InstrLeft := 0;
   JitBlocked := JitBlockedNow;
@@ -1490,6 +1640,9 @@ procedure LimitsDropTimer;
 begin
   if LimitTimer = nil then Exit;
   StopLimitTimer;
+  {$IFDEF GOCCIA_NO_THREADS}
+  StopCountingForDeadline;
+  {$ENDIF}
   LimitTimeoutMs := 0;
   JitBlocked := JitBlockedNow;
 end;
@@ -1542,12 +1695,10 @@ begin
   if (TimeoutMs > 0) or InstrCounted or CoverageOn or ProfileOn then JitBlocked := True;
   if TimeoutMs > 0 then
   begin
-    LimitTimer := TLimitTimer.Create(True);
-    LimitTimer.Deadline := GetTickCount64 + QWord(TimeoutMs);
-    LimitTimer.PInterrupt := @Interrupt;
-    LimitTimer.PFrameLimit := @FrameLimit;
-    LimitTimer.Wake := RTLEventCreate;
-    LimitTimer.Start;
+    StartLimitTimer(TimeoutMs);
+    {$IFDEF GOCCIA_NO_THREADS}
+    CountForDeadline;
+    {$ENDIF}
   end;
 end;
 
@@ -5680,7 +5831,22 @@ threadvar
     gets to report its own limit (a pattern nested too deep for the stack left is a SyntaxError) }
   NativeGuardOff: Boolean;
 
+{$IFDEF GOCCIA_HIDDEN_CALL_STACK}
+function CallValueNested(F, This: TValue; Args: PValue; Argc: Integer; var Res: TValue): Boolean; forward;
+
+{ a host whose call stack the program cannot see (HostPlatform.inc): the nesting counted for the native stack
+  guard (Goccia.Core NativeDepth) }
 function CallValue(F, This: TValue; Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+begin
+  Inc(NativeDepth);
+  Result := CallValueNested(F, This, Args, Argc, Res);
+  Dec(NativeDepth);
+end;
+
+function CallValueNested(F, This: TValue; Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+{$ELSE}
+function CallValue(F, This: TValue; Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+{$ENDIF}
 var O: PObj; Base, I, ArgBase: Integer; BArgs: PValueArray; N: Integer; Tmp: array[0..15] of TValue;
   P: PValue; SavedTop: Integer;
 begin
@@ -5782,7 +5948,22 @@ begin
   end;
 end;
 
+{$IFDEF GOCCIA_HIDDEN_CALL_STACK}
+function ConstructNested(F: TValue; Args: PValue; Argc: Integer; NewTarget: TValue; var Res: TValue): Boolean; forward;
+
+{ a host whose call stack the program cannot see (HostPlatform.inc): the nesting counted for the native stack
+  guard (Goccia.Core NativeDepth) }
 function Construct(F: TValue; Args: PValue; Argc: Integer; NewTarget: TValue; var Res: TValue): Boolean;
+begin
+  Inc(NativeDepth);
+  Result := ConstructNested(F, Args, Argc, NewTarget, Res);
+  Dec(NativeDepth);
+end;
+
+function ConstructNested(F: TValue; Args: PValue; Argc: Integer; NewTarget: TValue; var Res: TValue): Boolean;
+{$ELSE}
+function Construct(F: TValue; Args: PValue; Argc: Integer; NewTarget: TValue; var Res: TValue): Boolean;
+{$ENDIF}
 var O, ThisO: PObj; Proto, SavedNT, ProtoDummy: TValue; ArgBase, SavedTop: Integer; T: PFuncTemplate; BArgs: PValueArray;
   N, Base, I: Integer;
 begin
@@ -6072,6 +6253,12 @@ const
     the interpreter is refused: the code that catches a refused re-entry (a generator resume refused before its body
     ran, a callback refused) still calls built-ins, such as promise.catch, that need no re-entry }
   REENTRY_HEADROOM = 128 * 1024;
+  {$IFDEF GOCCIA_HIDDEN_CALL_STACK}
+  { the depth counterparts of REENTRY_HEADROOM and REENTRY_BACKSTOP_SLACK, on a host whose call stack the program
+    cannot see (Goccia.Core NativeDepth) }
+  REENTRY_DEPTH_HEADROOM = 50;
+  REENTRY_DEPTH_BACKSTOP = 50;
+  {$ENDIF}
 
 { whether the native stack is below the re-entry floor: a native that calls back into code that calls the native
   again recurses on the native stack, which ends before the frames do, so it is refused with a RangeError (pending)
@@ -6115,6 +6302,9 @@ var Marker: Byte;
 begin
   if not ReentryFloorSet then SetReentryFloor;
   Result := PtrUInt(@Marker) < ReentryFloor;
+  {$IFDEF GOCCIA_HIDDEN_CALL_STACK}
+  if NativeDepth >= NativeDepthLimit - REENTRY_DEPTH_HEADROOM then Result := True;
+  {$ENDIF}
   if Result then ThrowError('RangeError', 'Maximum call stack size exceeded');
 end;
 
@@ -6127,6 +6317,10 @@ begin
   if not ReentryFloorSet then SetReentryFloor;
   if PtrUInt(@Marker) < ReentryBackstop then
     Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
+  {$IFDEF GOCCIA_HIDDEN_CALL_STACK}
+  if NativeDepth >= NativeDepthLimit + REENTRY_DEPTH_BACKSTOP then
+    Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
+  {$ENDIF}
   T := PFuncTemplate(FObj^.Native);
   if (T^.Lazy <> nil) and not CallLazyCompileHook(T) then Exit(False);
   { a non-strict function's undefined or null this is the global object (OrdinaryCallBindThis) }
@@ -7162,7 +7356,22 @@ begin
 end;
 
 { Mode: 0 next, 1 throw, 2 return }
+{$IFDEF GOCCIA_HIDDEN_CALL_STACK}
+function GeneratorResumeNested(Gen: TValue; Arg: TValue; Mode: Integer; var Value: TValue; var Done: Boolean): Boolean; forward;
+
+{ a host whose call stack the program cannot see (HostPlatform.inc): the nesting counted for the native stack
+  guard (Goccia.Core NativeDepth) }
 function GeneratorResume(Gen: TValue; Arg: TValue; Mode: Integer; var Value: TValue; var Done: Boolean): Boolean;
+begin
+  Inc(NativeDepth);
+  Result := GeneratorResumeNested(Gen, Arg, Mode, Value, Done);
+  Dec(NativeDepth);
+end;
+
+function GeneratorResumeNested(Gen: TValue; Arg: TValue; Mode: Integer; var Value: TValue; var Done: Boolean): Boolean;
+{$ELSE}
+function GeneratorResume(Gen: TValue; Arg: TValue; Mode: Integer; var Value: TValue; var Done: Boolean): Boolean;
+{$ENDIF}
 var G: PObj; State: PValueArray; T: PFuncTemplate; Base, I, NH, NU, J, ResumeReg, SavedTop, NLive: Integer; Fr: PFrame;
   U: PUpval;
   Res: TValue; Ok: Boolean;

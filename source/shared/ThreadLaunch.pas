@@ -1,0 +1,49 @@
+unit ThreadLaunch;
+
+{$I Shared.inc}
+
+{ Starting and joining a thread that does one piece of work, such as running
+  one file, also on a host without threads (GOCCIA_NO_THREADS: WASI preview 1).
+  There the work runs on the calling thread when the thread is launched, to
+  the end, and the join finds it finished. }
+
+interface
+
+uses
+  Classes;
+
+{ Starts AThread, which was created suspended. Without threads, runs its
+  Execute now on the calling thread; an exception that leaves Execute ends it
+  as it would end a thread (TThread keeps it in FatalException, unread). }
+procedure LaunchThread(const AThread: TThread);
+{ Waits for a thread LaunchThread started; without threads it has finished. }
+procedure JoinThread(const AThread: TThread);
+
+implementation
+
+{$IFDEF GOCCIA_NO_THREADS}
+type
+  TThreadAccess = class(TThread);
+{$ENDIF}
+
+procedure LaunchThread(const AThread: TThread);
+begin
+  {$IFDEF GOCCIA_NO_THREADS}
+  try
+    TThreadAccess(AThread).Execute;
+  except
+    { as a thread's: nobody reads it }
+  end;
+  {$ELSE}
+  AThread.Start;
+  {$ENDIF}
+end;
+
+procedure JoinThread(const AThread: TThread);
+begin
+  {$IFNDEF GOCCIA_NO_THREADS}
+  AThread.WaitFor;
+  {$ENDIF}
+end;
+
+end.

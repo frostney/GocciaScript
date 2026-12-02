@@ -136,10 +136,14 @@ const
   INVALID_DOMAIN = 'invalid';
   INVALID_NAME_REFUSAL =
     'Failed to resolve host: %s (an .invalid name never resolves)';
+  { a build for a host without sockets (WASI preview 1) }
+  NO_SOCKETS_MESSAGE =
+    'Failed to connect to host: %s (this build has no network sockets)';
   MAX_RESPONSE_HEADER_BYTES = 64 * 1024;
   CRLF = #13#10;
   RECV_BUF_SIZE = 8192;
 
+{$IFNDEF GOCCIA_NO_SOCKETS}
 type
   // THTTPParsedURL and ParseHTTPURL now live in HTTPTypes (socket-free) so the
   // fetch builtin's host validation and the Lakon WASM lane can canonicalize a
@@ -287,6 +291,8 @@ begin
 end;
 {$ENDIF}
 
+{$ENDIF GOCCIA_NO_SOCKETS}
+
 // ---------------------------------------------------------------------------
 // URL parsing (ParseHTTPURL) lives in HTTPTypes so socket-free layers can use
 // it; named here through the used unit.
@@ -304,6 +310,7 @@ begin
   Result := HTTPTypes.HTTPURLAuditHost(AURL);
 end;
 
+{$IFNDEF GOCCIA_NO_SOCKETS}
 // ---------------------------------------------------------------------------
 // Socket connect (cross-platform)
 // ---------------------------------------------------------------------------
@@ -1706,6 +1713,16 @@ begin
   end;
 end;
 
+{$ELSE GOCCIA_NO_SOCKETS}
+
+function WaitForHTTPConnectionWorkers(
+  const ATimeoutMilliseconds: Integer): Boolean;
+begin
+  Result := True;
+end;
+
+{$ENDIF GOCCIA_NO_SOCKETS}
+
 // ---------------------------------------------------------------------------
 // Destination resolution and address policy
 // ---------------------------------------------------------------------------
@@ -1766,6 +1783,7 @@ begin
       [ErrorOffset]);
 end;
 
+{$IFNDEF GOCCIA_NO_SOCKETS}
 function ResolveHostAddresses(const AHost: string): THTTPAddresses;
 var
   Hints: THTTPAddrInfo;
@@ -1888,6 +1906,15 @@ begin
   Result := Addresses[0].Text;
 end;
 
+{$ELSE GOCCIA_NO_SOCKETS}
+
+function ResolveHostToAddress(const AHost: string): string;
+begin
+  raise EHTTPError.CreateFmt(NO_SOCKETS_MESSAGE, [AHost]);
+end;
+
+{$ENDIF GOCCIA_NO_SOCKETS}
+
 { HTML Standard, same origin: two tuple origins with the same scheme, host
   and port. }
 function SameHTTPOrigin(const AFrom, ATo: THTTPParsedURL): Boolean;
@@ -1905,6 +1932,7 @@ end;
 // Core request logic
 // ---------------------------------------------------------------------------
 
+{$IFNDEF GOCCIA_NO_SOCKETS}
 function DoRequest(const AMethod, AURL: string;
   const AHeaders: THTTPHeaders;
   const AMaxRedirects: Integer; const AAllowedHosts: TStrings;
@@ -2281,6 +2309,19 @@ begin
     CloseConnection;
   end;
 end;
+
+{$ELSE GOCCIA_NO_SOCKETS}
+
+function DoRequest(const AMethod, AURL: string;
+  const AHeaders: THTTPHeaders;
+  const AMaxRedirects: Integer; const AAllowedHosts: TStrings;
+  const ATimeoutMilliseconds: Integer;
+  const APolicy: THTTPRequestPolicy): THTTPResponse;
+begin
+  raise EHTTPError.CreateFmt(NO_SOCKETS_MESSAGE, [HTTPURLHost(AURL)]);
+end;
+
+{$ENDIF GOCCIA_NO_SOCKETS}
 
 { A header value read off the wire is a byte sequence held one byte per
   character, not a string of code points, so the URL parser (which encodes

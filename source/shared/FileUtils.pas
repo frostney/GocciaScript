@@ -534,6 +534,17 @@ begin
 end;
 {$ENDIF}
 
+{ The text of the last OS error. FPC's WASI RTL keeps no OS error code (it has
+  no GetLastOSError), so there the text only says that the host refused. }
+function LastOSErrorMessage: string;
+begin
+  {$IF DECLARED(GetLastOSError)}
+  Result := SysErrorMessage(GetLastOSError);
+  {$ELSE}
+  Result := 'the host refused the operation';
+  {$IFEND}
+end;
+
 function ReadHostHandleBytes(const AHandle: THandle; out ABytes: TBytes;
   out AError: string): Boolean;
 var
@@ -545,7 +556,7 @@ begin
   Size := FileSeek(AHandle, Int64(0), fsFromEnd);
   if (Size < 0) or (FileSeek(AHandle, Int64(0), fsFromBeginning) <> 0) then
   begin
-    AError := SysErrorMessage(GetLastOSError);
+    AError := LastOSErrorMessage;
     Exit(False);
   end;
   SetLength(ABytes, Size);
@@ -555,7 +566,7 @@ begin
     Count := FileRead(AHandle, ABytes[Offset], Size - Offset);
     if Count < 0 then
     begin
-      AError := SysErrorMessage(GetLastOSError);
+      AError := LastOSErrorMessage;
       Exit(False);
     end;
     if Count = 0 then

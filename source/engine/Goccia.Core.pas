@@ -612,6 +612,21 @@ procedure StackGuardInit;
 function NativeStackLow: Boolean; noinline;
 { the address below which NativeStackLow is True (0: unguarded) }
 function NativeGuardLimit: PtrUInt;
+{$IFDEF GOCCIA_HIDDEN_CALL_STACK}
+const
+  { a host whose call stack the program cannot see (HostPlatform.inc): how deeply the guarded entries (Goccia.VM's
+    CallValue, Construct and GeneratorResume) may nest before NativeStackLow is True. With the 984 KB stack V8 gives
+    WebAssembly by default, the deepest of them (a construct or a proxy trap recursing through the interpreter)
+    overflowed it past 450; this limit with the loan, the re-entry headroom and the backstop stays at 400 }
+  NATIVE_DEPTH_MAX = 300;
+  { what a realm's set-up borrows of that depth (the depth counterpart of Goccia.VM's REALM_STACK_LOAN) }
+  NATIVE_DEPTH_LOAN = 50;
+threadvar
+  { the guarded entries' nesting, and the depth lent beyond NATIVE_DEPTH_MAX (NativeGuardLend) }
+  NativeDepth, NativeDepthLent: Integer;
+{ the nesting at which NativeStackLow is True }
+function NativeDepthLimit: Integer; inline;
+{$ENDIF}
 { the guard moved Bytes further down the margin (a realm's set-up, which runs to a fixed depth); the old guard,
   for NativeGuardRestore }
 function NativeGuardLend(Bytes: PtrUInt): PtrUInt; noinline;
@@ -658,7 +673,7 @@ implementation
 
 uses
   {$IFDEF UNIX}BaseUnix,{$ENDIF} NumericText, TimingUtils, NativeStackBounds, Goccia.ThreadCleanupRegistry, Goccia.NumberExponentiation,
-  Goccia.EngineFault;
+  Goccia.EngineFault{$IFDEF GOCCIA_NO_LIBM}, FdLibm{$ENDIF};
 
 { FPC 3.3.1 writes a call of a procedural threadvar as a direct call of the variable in its GNU assembler output
   (`call U_$...`, for the AFL build, -Aas): called through a local copy, it is called through a register }
@@ -771,12 +786,25 @@ function NativeGuardLend(Bytes: PtrUInt): PtrUInt;
 begin
   Result := NativeStackLimit;
   if NativeStackLimit > Bytes then NativeStackLimit := NativeStackLimit - Bytes;
+  {$IFDEF GOCCIA_HIDDEN_CALL_STACK}
+  Inc(NativeDepthLent, NATIVE_DEPTH_LOAN);
+  {$ENDIF}
 end;
 
 procedure NativeGuardRestore(Old: PtrUInt);
 begin
   NativeStackLimit := Old;
+  {$IFDEF GOCCIA_HIDDEN_CALL_STACK}
+  Dec(NativeDepthLent, NATIVE_DEPTH_LOAN);
+  {$ENDIF}
 end;
+
+{$IFDEF GOCCIA_HIDDEN_CALL_STACK}
+function NativeDepthLimit: Integer;
+begin
+  Result := NATIVE_DEPTH_MAX + NativeDepthLent;
+end;
+{$ENDIF}
 
 function NativeGuardLimit: PtrUInt;
 begin
@@ -787,6 +815,9 @@ function NativeStackLow: Boolean;
 var Here: Byte;
 begin
   Result := PtrUInt(@Here) < NativeStackLimit;
+  {$IFDEF GOCCIA_HIDDEN_CALL_STACK}
+  if NativeDepth >= NativeDepthLimit then Result := True;
+  {$ENDIF}
 end;
 
 procedure SetClockOverride(EpochMs, MonoMs: Double);
@@ -935,10 +966,16 @@ begin
     if (Result and $000FFFFFFFFFFFFF) <> 0 then Result := CANON_NAN;
 end;
 function DoubleOf(V: TValue): Double; inline; begin Result := PDouble(@V)^; end;
+{$IFDEF GOCCIA_NO_LIBM}
+{ a host without a C math library (HostPlatform.inc): fdlibm's fmod, ported to Pascal (FdLibm); its exponentiation
+  goes through Goccia.NumberExponentiation, as on macOS }
+function libm_fmod(X, Y: Double): Double; inline; begin Result := FdlibmFmod(X, Y); end;
+{$ELSE}
 {$IFNDEF DARWIN}
 function libm_pow(X, Y: Double): Double; cdecl; external GOCCIA_LIBM name 'pow';
 {$ENDIF}
 function libm_fmod(X, Y: Double): Double; cdecl; external GOCCIA_LIBM name 'fmod';
+{$ENDIF}
 
 function DTrunc(D: Double): Double;
 begin
@@ -975,9 +1012,10 @@ begin
   if D - Result >= 0.5 then Result := Result + 1;
 end;
 
-{ ES2026 6.1.6.1.3 Number::exponentiate. Exponent -1 and, on macOS, every exponent through
-  Goccia.NumberExponentiation, a port of the pow glibc and
-  musl ship (Arm optimized-routines), as macOS's libm rounds a subnormal result differently; elsewhere the system's
+{ ES2026 6.1.6.1.3 Number::exponentiate. Exponent -1 and, on macOS and hosts without a C math library, every
+  exponent through Goccia.NumberExponentiation, a port of the pow glibc and
+  musl ship (Arm optimized-routines), as macOS's libm rounds a subnormal result differently and fdlibm's pow is not
+  correctly rounded (10 ** -5 is 9.999999999999999e-6); elsewhere the system's
   pow, which is faster (glibc ships that algorithm), except where ECMAScript differs: a NaN exponent, and |base| 1
   with an infinite exponent, are NaN }
 function NumberExponentiate(B, E: Double): Double;
@@ -991,11 +1029,11 @@ begin
     thousand; Goccia.NumberExponentiation divides, or for |x| >= 2^1022 rounds the reciprocal in integer
     arithmetic }
   if E = -1 then Exit(NumberExponentiation(B, E));
-  {$IFDEF DARWIN}
+  {$IF DEFINED(DARWIN) OR DEFINED(GOCCIA_NO_LIBM)}
   Result := NumberExponentiation(B, E);
   {$ELSE}
   Result := libm_pow(B, E);
-  {$ENDIF}
+  {$IFEND}
 end;
 
 function NumberRemainder(N, D: Double): Double; inline;

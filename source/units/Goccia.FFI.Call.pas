@@ -596,6 +596,16 @@ asm
 end;
 {$ENDIF}
 
+{$IF NOT defined(GOCCIA_CPU_FFI_SUPPORTED)}
+{ A CPU with no FFI calling convention here (wasm32): no native function can
+  be called. Libraries do not load on such a host either, so a call is not
+  reached in practice. }
+procedure FFIInvokeMachine(var AState: TGocciaFFIMachineState);
+begin
+  raise EInvalidOpException.Create('FFI calls are not supported on this CPU');
+end;
+{$IFEND}
+
 procedure ValidateMachineStateLayout;
 var
   State: TGocciaFFIMachineState;

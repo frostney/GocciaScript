@@ -36,7 +36,7 @@ uses
   SysUtils;
 
 const
-{$IFDEF MSWINDOWS}
+{$IF DEFINED(MSWINDOWS)}
   ERRNO_EBUSY = -4082;
   ERRNO_EEXIST = -4075;
   ERRNO_EINVAL = -4071;
@@ -47,7 +47,7 @@ const
   ERRNO_ENOTDIR = -4052;
   ERRNO_ENOTEMPTY = -4051;
   ERRNO_EROFS = -4043;
-{$ELSE}
+{$ELSEIF DEFINED(UNIX)}
   ERRNO_EBUSY = -ESysEBUSY;
   ERRNO_EEXIST = -ESysEEXIST;
   ERRNO_EINVAL = -ESysEINVAL;
@@ -58,7 +58,20 @@ const
   ERRNO_ENOTDIR = -ESysENOTDIR;
   ERRNO_ENOTEMPTY = -ESysENOTEMPTY;
   ERRNO_EROFS = -ESysEROFS;
-{$ENDIF}
+{$ELSE}
+  { A host with no errno of its own to report (WASI): the values Node reports
+    on Linux, where a script's expectations of Node most likely come from. }
+  ERRNO_EBUSY = -16;
+  ERRNO_EEXIST = -17;
+  ERRNO_EINVAL = -22;
+  ERRNO_EIO = -5;
+  ERRNO_EISDIR = -21;
+  ERRNO_ENOENT = -2;
+  ERRNO_ENOSPC = -28;
+  ERRNO_ENOTDIR = -20;
+  ERRNO_ENOTEMPTY = -39;
+  ERRNO_EROFS = -30;
+{$IFEND}
 
 function SandboxFileSystemErrorDefinition(const AException: ESandboxFsError):
   TSandboxFileSystemErrorDefinition;

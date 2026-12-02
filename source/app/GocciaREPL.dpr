@@ -14,6 +14,7 @@ uses
 
   CLI.ConfigFile,
   CLI.Options,
+  ThreadLaunch,
   TimingUtils,
 
   Goccia.Application,
@@ -131,8 +132,8 @@ begin
   Worker := TGocciaREPLThread.Create(True, FILE_THREAD_STACK);
   try
     Worker.FApp := Self;
-    Worker.Start;
-    Worker.WaitFor;
+    LaunchThread(Worker);
+    JoinThread(Worker);
     ErrorClass := Worker.FErrorClass;
     ErrorMessage := Worker.FErrorMessage;
   finally

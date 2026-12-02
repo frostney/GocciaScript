@@ -619,6 +619,7 @@ See [Core patterns](docs/core-patterns.md) and [Architecture](docs/architecture.
 | [Test Framework API](docs/testing-api.md) | Assertions, mocks, lifecycle hooks, async patterns |
 | [Benchmarks](docs/benchmarks.md) | Benchmark runner, output formats, writing benchmarks |
 | [Build System](docs/build-system.md) | Build commands, compiler configuration, CI/CD |
+| [WebAssembly](docs/webassembly.md) | Building the applications as `wasm32-wasip1` modules, and what a WASI host lacks |
 | [Profiling](docs/profiling.md) | Bytecode VM profiling: opcodes, functions, the compile profile, output formats |
 | [Architecture Decision Records](docs/adr/) | Durable architectural decisions and trade-offs |
 | [Contributing](CONTRIBUTING.md) | Single contribution standard: workflow, mandatory rules, testing, FreePascal style |

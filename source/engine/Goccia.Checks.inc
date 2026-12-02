@@ -2,6 +2,7 @@
   wrapping integer arithmetic and has its own native stack guard: the range, overflow, assertion and stack
   checks of a development build stay off for it, so it compiles and runs the same inside the apps' builds }
 {$R-}{$Q-}{$C-}{$S-}
+{$I HostPlatform.inc}
 { the JIT emits x86-64 code for the System V calling convention and reads threadvars %fs-relative: Linux only }
 {$IF defined(CPUX86_64) and defined(LINUX)}{$DEFINE GOCCIA_JIT}{$IFEND}
 { the C library's math functions: libm, or the Universal CRT on Windows (msvcrt lacks C99's cbrt, log2, expm1 and

@@ -33,6 +33,8 @@
   {$DEFINE GOCCIA_CPU_FFI_SUPPORTED}
 {$ENDIF}
 
+{$I HostPlatform.inc}
+
 { FPC defaults to AT&T syntax on x86. Delphi and GocciaScript assembly use
   Intel syntax, so establish the mode once for every included unit. }
 {$IF DEFINED(FPC) AND (DEFINED(GOCCIA_CPU_X86_64) OR DEFINED(GOCCIA_CPU_X86))}

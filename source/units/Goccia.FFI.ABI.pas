@@ -125,6 +125,9 @@ begin
   Result := fabiAAPCS64;
   {$ELSEIF (defined(GOCCIA_CPU_X86)) and defined(MSWINDOWS)}
   Result := fabiI386Win;
+  {$ELSEIF NOT defined(GOCCIA_CPU_FFI_SUPPORTED)}
+  { wasm32: no native calling convention to plan for }
+  raise EInvalidOpException.Create('FFI calls are not supported on this CPU');
   {$ELSE}
   {$ERROR Unsupported FFI ABI target}
   {$ENDIF}

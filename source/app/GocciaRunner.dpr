@@ -29,6 +29,7 @@ uses
   SandboxVirtualFileSystem,
   TextEncoding,
   TextSemantics,
+  ThreadLaunch,
   TimingUtils,
 
   Goccia.Application,
@@ -1327,8 +1328,8 @@ begin
     Worker.FFileName := AFileName;
     Worker.FSource := ASource;
     Worker.FReportIndex := -1;
-    Worker.Start;
-    Worker.WaitFor;
+    LaunchThread(Worker);
+    JoinThread(Worker);
     StopIfEngineFaultReported;
     ErrorClass := Worker.FErrorClass;
     ErrorMessage := Worker.FErrorMessage;
@@ -1388,7 +1389,7 @@ begin
     begin
       if Running = FWorkers then
       begin
-        Workers[Oldest].WaitFor;
+        JoinThread(Workers[Oldest]);
         StopIfEngineFaultReported;
         Dec(Running);
         Inc(Oldest);
@@ -1398,7 +1399,7 @@ begin
       Workers[Next].FFileName := AFiles[Next];
       Workers[Next].FReportIndex := Next;
       Workers[Next].FLoadSource := True;
-      Workers[Next].Start;
+      LaunchThread(Workers[Next]);
       Inc(Started);
       Inc(Running);
     end;
@@ -1407,7 +1408,7 @@ begin
     for I := 0 to Started - 1 do
     begin
       if I >= Oldest then
-        Workers[I].WaitFor;
+        JoinThread(Workers[I]);
       StopIfEngineFaultReported;
       if (ErrorClass = nil) and (Workers[I].FErrorClass <> nil) then
       begin

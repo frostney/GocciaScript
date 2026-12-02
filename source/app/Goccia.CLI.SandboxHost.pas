@@ -25,6 +25,7 @@ uses
 
   SandboxHostInputs,
   SandboxVirtualFileSystem,
+  ThreadLaunch,
 
   Goccia.Capabilities,
   Goccia.Embed,
@@ -690,8 +691,8 @@ begin
       { the caller's deadline waits while the child, which has what is left of it, runs }
       Paused := LimitsSuspend;
       try
-        Thread.Start;
-        Thread.WaitFor;
+        LaunchThread(Thread);
+        JoinThread(Thread);
       finally
         LimitsResume(Paused);
       end;

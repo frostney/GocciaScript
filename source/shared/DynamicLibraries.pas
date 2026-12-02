@@ -4,13 +4,13 @@ unit DynamicLibraries;
 
 interface
 
-{$IFDEF FPC}
+{$IF DEFINED(FPC) AND NOT DEFINED(GOCCIA_NO_DYNAMIC_LIBRARIES)}
 uses
   DynLibs;
-{$ENDIF}
+{$IFEND}
 
 type
-  {$IFDEF LAKON}
+  {$IFDEF GOCCIA_NO_DYNAMIC_LIBRARIES}
   TLibHandle = NativeInt;
   {$ELSE}
     {$IFDEF FPC}
@@ -33,7 +33,7 @@ function LoadedLibraryPath(const AHandle: TLibHandle): string;
 
 implementation
 
-{$IFNDEF LAKON}
+{$IFNDEF GOCCIA_NO_DYNAMIC_LIBRARIES}
   {$IFDEF FPC}
     {$IFDEF MSWINDOWS}
 uses
@@ -47,7 +47,7 @@ uses
 
 function LoadLibrary(const APath: string): TLibHandle;
 begin
-  {$IFDEF LAKON}
+  {$IFDEF GOCCIA_NO_DYNAMIC_LIBRARIES}
   Result := NilHandle;
   {$ELSE}
     {$IFDEF FPC}
@@ -60,7 +60,7 @@ end;
 
 procedure UnloadLibrary(const AHandle: TLibHandle);
 begin
-  {$IFNDEF LAKON}
+  {$IFNDEF GOCCIA_NO_DYNAMIC_LIBRARIES}
     {$IFDEF FPC}
     DynLibs.UnloadLibrary(AHandle);
     {$ELSE}
@@ -71,13 +71,13 @@ end;
 
 function GetProcedureAddress(const AHandle: TLibHandle;
   const AName: string): Pointer;
+{$IFNDEF GOCCIA_NO_DYNAMIC_LIBRARIES}
 var
-  {$IFNDEF LAKON}
   SymbolName: RawByteString;
   I: Integer;
-  {$ENDIF}
+{$ENDIF}
 begin
-  {$IFDEF LAKON}
+  {$IFDEF GOCCIA_NO_DYNAMIC_LIBRARIES}
   Result := nil;
   {$ELSE}
   SetLength(SymbolName, Length(AName));
@@ -97,7 +97,7 @@ begin
 end;
 
 function LoadedLibraryPath(const AHandle: TLibHandle): string;
-{$IFNDEF LAKON}
+{$IFNDEF GOCCIA_NO_DYNAMIC_LIBRARIES}
 {$IFDEF MSWINDOWS}
 const
   MAX_MODULE_PATH = 32768;
@@ -109,7 +109,7 @@ var
 {$ENDIF}
 begin
   Result := '';
-  {$IFNDEF LAKON}
+  {$IFNDEF GOCCIA_NO_DYNAMIC_LIBRARIES}
   {$IFDEF MSWINDOWS}
   SetLength(Buffer, MAX_MODULE_PATH);
   Length_ := GetModuleFileNameW(HMODULE(AHandle), @Buffer[0],
