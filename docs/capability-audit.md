@@ -121,7 +121,12 @@ A request an embedder's [fetch transport](embedding.md#fetch-transport)
 answers, or would answer once a slot frees, makes no hop decisions the engine
 sees: its events are the `net.dispatch` and the `net.fetch` name check
 `fetch()` records before handing it over, and none of the three cases adds an
-`abandoned:` event.
+`abandoned:` event. A destination the transport refuses (an answer with a
+denied scope) is audited when it settles, as a `net.fetch` `deny` of the
+scope's host at the `fetch()` call, with the transport's message as its
+reason. The fetch device of a WebAssembly build refuses that way a final URL
+the net rules refuse, a name only `private` allows, and a hop or address its
+host refused ([ADR 0237](adr/0237-webassembly-fetch-goes-through-a-host-device-file.md)).
 
 ## Embedding
 

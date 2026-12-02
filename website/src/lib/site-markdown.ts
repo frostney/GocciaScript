@@ -581,7 +581,7 @@ function playgroundMarkdown(searchParams: URLSearchParams): string {
     "",
     "# Playground",
     "",
-    "Run GocciaScript from the browser; scripts run on the server by default. Choose an example and an engine version, toggle ASI, and execute the script. Versions up to 0.14 also offer their tree-walk interpreter through `--mode`; bytecode is the default for every version and the only backend from 0.15. A version whose release published WebAssembly modules can also run in the visitor's browser instead of on the server, through the Run in browser checkbox, which is off by default; that engine has no network access and no Intl locale data.",
+    "Run GocciaScript from the browser; scripts run on the server by default. Choose an example and an engine version, toggle ASI, and execute the script. Versions up to 0.14 also offer their tree-walk interpreter through `--mode`; bytecode is the default for every version and the only backend from 0.15. A version whose release published WebAssembly modules can also run in the visitor's browser instead of on the server, through the Run in browser checkbox, which is off by default; that engine reaches the same allowed hosts through the browser, with the limits the browser sets ([WebAssembly — Fetch through the host](/docs/webassembly#fetch-through-the-host)), and has no Intl locale data.",
     "",
     "## Examples",
     "",

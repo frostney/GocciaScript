@@ -7639,6 +7639,40 @@ await section("TestRunner: JSON multi-file structure...", async () => {
   }
 });
 
+await section("TestRunner: a directory's helpers/ and fixtures/ are not collected, a file named in one still runs...", async () => {
+  const tmp = makeTmp();
+  try {
+    const suite = join(tmp, "suite.js");
+    const helper = join(tmp, "helpers", "boom.js");
+    const fixture = join(tmp, "group", "fixtures", "data", "boom.js");
+    mkdirSync(dirname(helper), { recursive: true });
+    mkdirSync(dirname(fixture), { recursive: true });
+    writeFileSync(suite, 'test("passes", () => { expect(1).toBe(1); });\n');
+    writeFileSync(helper, 'throw new Error("helper evaluated");\n');
+    writeFileSync(fixture, 'throw new Error("fixture evaluated");\n');
+    const resultsPath = join(tmp, "results.json");
+
+    const whole = Bun.spawnSync([resolve(TESTRUNNER), tmp, "--no-progress", `--output=${resultsPath}`], {
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    if (whole.exitCode !== 0)
+      throw new Error(`TestRunner should skip helpers/ and fixtures/ under a directory, exit ${whole.exitCode}: ${whole.stdout}${whole.stderr}`);
+    const json = JSON.parse(readFileSync(resultsPath, "utf-8"));
+    if (json.totalFiles !== 1 || json.passed !== 1)
+      throw new Error(`TestRunner should collect only suite.js, got totalFiles ${json.totalFiles}, passed ${json.passed}`);
+
+    for (const [file, message] of [[fixture, "fixture evaluated"], [helper, "helper evaluated"]] as const) {
+      const named = Bun.spawnSync([resolve(TESTRUNNER), file, "--no-progress"], { stdout: "pipe", stderr: "pipe" });
+      const output = named.stdout.toString() + named.stderr.toString();
+      if (named.exitCode === 0 || !output.includes(message))
+        throw new Error(`TestRunner should run ${file} when named, exit ${named.exitCode}:\n${output}`);
+    }
+  } finally {
+    clean(tmp);
+  }
+});
+
 await section("TestRunner: a parallel worker reclaims each file's garbage before the next file...", async () => {
   // Workers run with automatic collection off. Before the runner collected
   // after each file, every object a worker allocated stayed live until the

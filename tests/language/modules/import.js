@@ -1,4 +1,4 @@
-import { localFunction, localValue } from "./local-module.js";
+import { localFunction, localValue } from "./helpers/local-module.js";
 import defer * as deferredMath from "./helpers/math-utils.js";
 import defer * as attributedDeferredMath from "./helpers/math-utils.js" with { };
 import defer * as deferredConfig from "./helpers/config.json" with { type: "json" };

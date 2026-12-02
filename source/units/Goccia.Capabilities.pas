@@ -148,6 +148,13 @@ type
     function AllowsNetAddress(const AHost: string; const APort: Integer;
       const AAddress: string): Boolean;
 
+    { net, for a destination whose resolved address nothing will check (a
+      host that performs the request itself and cannot report it): as
+      AllowsNetHost, except that a host name only the `private` scope allows
+      is refused, since nothing confirms it resolves to a private address. }
+    function AllowsNetHostUnresolved(const AHost: string;
+      const APort: Integer): Boolean;
+
     { import: whether a bare specifier imported from AImportingDirectory may be
       resolved against node_modules, and the highest directory the ancestor
       walk may reach (empty = unbounded). }
@@ -174,6 +181,11 @@ type
 
     function LayerCount: Integer;
     function ToJSON: string;
+    (* The net rules alone as JSON, an array of one object per layer with
+      the fields allowAll, allow, denyAll and deny, each scope lower case,
+      a host name in its ASCII form, and a port, a CIDR prefix and an
+      address in their plain forms (a port and a prefix in decimal). *)
+    function NetRulesJSON: string;
   end;
 
 const
@@ -1087,7 +1099,8 @@ end;
   scope covering the address to be named. Before resolution a host name that
   only `private` could allow passes provisionally. }
 function NetRuleAllows(const ARule: TGocciaCapabilityRule;
-  const ARequest: TGocciaNetRequest): Boolean;
+  const ARequest: TGocciaNetRequest;
+  const APrivateNeedsAddress: Boolean = False): Boolean;
 var
   I: Integer;
   HostMatches, HasPrivate, NamesAddress: Boolean;
@@ -1115,7 +1128,7 @@ begin
     end;
 
   if not ARequest.HasAddress then
-    Result := HostMatches or HasPrivate
+    Result := HostMatches or (HasPrivate and not APrivateNeedsAddress)
   else if ARequest.AddressIsPrivate then
     Result := HasPrivate or (HostMatches and NamesAddress)
   else
@@ -1181,6 +1194,22 @@ function TGocciaCapabilities.AllowsNetHost(const AHost: string;
   const APort: Integer): Boolean;
 begin
   Result := NetHostVerdict(AHost, APort) = nhvAllowed;
+end;
+
+function TGocciaCapabilities.AllowsNetHostUnresolved(const AHost: string;
+  const APort: Integer): Boolean;
+var
+  Request: TGocciaNetRequest;
+  I: Integer;
+begin
+  if not AllowsNetHost(AHost, APort) then
+    Exit(False);
+  if not TryBuildNetRequest(AHost, APort, Request) then
+    Exit(False);
+  for I := 0 to High(FLayers) do
+    if not NetRuleAllows(FLayers[I].Rules[gcNet], Request, True) then
+      Exit(False);
+  Result := True;
 end;
 
 function TGocciaCapabilities.NetDenyScope(const AHost: string;
@@ -1497,11 +1526,101 @@ begin
     Result := 'false';
 end;
 
+function RuleToJSON(const ARule: TGocciaCapabilityRule): string;
+begin
+  Result := '{"allowAll":' + BooleanToJSON(ARule.AllowAll) +
+    ',"allow":' + ScopesToJSON(ARule.AllowScopes) +
+    ',"denyAll":' + BooleanToJSON(ARule.DenyAll) +
+    ',"deny":' + ScopesToJSON(ARule.DenyScopes) + '}';
+end;
+
+{ An address as text: IPv4 dotted, IPv6 as eight hexadecimal groups. }
+function NetworkAddressText(const AAddress: TNetworkAddress): string;
+var
+  I: Integer;
+begin
+  Result := '';
+  if AAddress.Family = nafIPv4 then
+  begin
+    for I := 0 to 3 do
+    begin
+      if I > 0 then
+        Result := Result + '.';
+      Result := Result + IntToStr(AAddress.Bytes[I]);
+    end;
+    Exit;
+  end;
+  for I := 0 to 7 do
+  begin
+    if I > 0 then
+      Result := Result + ':';
+    Result := Result + LowerCase(IntToHex((AAddress.Bytes[I * 2] shl 8) or
+      AAddress.Bytes[I * 2 + 1], 1));
+  end;
+end;
+
+{ A stored net scope with its port and prefix in decimal: the store keeps a
+  scope as written, and TryStrToInt reads `0x`, `$`, `&` and `%` forms a
+  reader of NetRulesJSON need not know. A scope that does not parse is
+  returned as it is. }
+function CanonicalNetScope(const AScope: string): string;
+var
+  NetScope: TGocciaNetScope;
+begin
+  if not TryParseNetScope(AScope, NetScope) then
+    Exit(AScope);
+  case NetScope.Kind of
+    nskPrivate:
+      Exit(NET_PRIVATE_SCOPE);
+    nskCIDR:
+      Exit(NetworkAddressText(NetScope.Address) + '/' +
+        IntToStr(NetScope.PrefixLength));
+    nskAddress:
+      if NetScope.Address.Family = nafIPv6 then
+        Result := '[' + NetworkAddressText(NetScope.Address) + ']'
+      else
+        Result := NetworkAddressText(NetScope.Address);
+    nskWildcard:
+      Result := '*.' + NetScope.Host;
+  else
+    Result := NetScope.Host;
+  end;
+  if NetScope.Port <> 0 then
+    Result := Result + ':' + IntToStr(NetScope.Port);
+end;
+
+function CanonicalNetScopes(
+  const AScopes: TGocciaCapabilityScopes): TGocciaCapabilityScopes;
+var
+  I: Integer;
+begin
+  SetLength(Result, Length(AScopes));
+  for I := 0 to High(AScopes) do
+    Result[I] := CanonicalNetScope(AScopes[I]);
+end;
+
+function TGocciaCapabilities.NetRulesJSON: string;
+var
+  I: Integer;
+  Rule: TGocciaCapabilityRule;
+begin
+  Result := '[';
+  for I := 0 to High(FLayers) do
+  begin
+    if I > 0 then
+      Result := Result + ',';
+    Rule := FLayers[I].Rules[gcNet];
+    Rule.AllowScopes := CanonicalNetScopes(Rule.AllowScopes);
+    Rule.DenyScopes := CanonicalNetScopes(Rule.DenyScopes);
+    Result := Result + RuleToJSON(Rule);
+  end;
+  Result := Result + ']';
+end;
+
 function TGocciaCapabilities.ToJSON: string;
 var
   I: Integer;
   Capability: TGocciaCapability;
-  Rule: TGocciaCapabilityRule;
 begin
   Result := '{"layers":[';
   for I := 0 to High(FLayers) do
@@ -1513,12 +1632,8 @@ begin
     begin
       if Capability <> Low(TGocciaCapability) then
         Result := Result + ',';
-      Rule := FLayers[I].Rules[Capability];
-      Result := Result + QuoteJSONString(CapabilityName(Capability)) +
-        ':{"allowAll":' + BooleanToJSON(Rule.AllowAll) +
-        ',"allow":' + ScopesToJSON(Rule.AllowScopes) +
-        ',"denyAll":' + BooleanToJSON(Rule.DenyAll) +
-        ',"deny":' + ScopesToJSON(Rule.DenyScopes) + '}';
+      Result := Result + QuoteJSONString(CapabilityName(Capability)) + ':' +
+        RuleToJSON(FLayers[I].Rules[Capability]);
     end;
     Result := Result + '}';
   end;
