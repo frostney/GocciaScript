@@ -381,7 +381,8 @@ procedure AddRoot(P: PValue);
   gives `@ThreadvarArray[K]` with a constant K <> 0 an absolute relocation instead of a TLS offset (an
   unrolled `for I := 0 to 8 do AddRoot(@A[I])` registered addresses outside the thread's TLS block). }
 procedure AddRootRange(P: PValue; N: Integer);
-{ unregisters P (AddRoot) before the memory it points into is freed: the engine's end clears every registered root }
+{ unregisters every registration of P (AddRoot), for storage freed before the engine ends: the engine's end (VMDone)
+  sets every slot still registered to VUndefined }
 procedure RemoveRoot(P: PValue);
 procedure SetFunctionProto(P: TValue);
 { a function shape: the prototype's root shape with length then name (10.2.9, 10.2.10: configurable only) }
@@ -1786,15 +1787,18 @@ begin
 end;
 
 procedure RemoveRoot(P: PValue);
-var I, J: Integer;
+var I, J: Integer; Root: PValue;
 begin
   J := 0;
   for I := 0 to ExtraRootCount - 1 do
-    if ExtraRoots[I] <> P then
+  begin
+    Root := ExtraRoots[I];
+    if Root <> P then
     begin
-      ExtraRoots[J] := ExtraRoots[I];
+      ExtraRoots[J] := Root;
       Inc(J);
     end;
+  end;
   ExtraRootCount := J;
 end;
 
@@ -1825,6 +1829,15 @@ threadvar
   RealmValSlots: array of PValue;
   RealmPtrSlots: array of PPointer;
   RealmIntSlots: array of PInteger;
+
+{ every realm slot at its empty value, for a new realm (CreateRealm) and at the engine's end (VMDone) }
+procedure ResetRealmSlots;
+var I: Integer;
+begin
+  for I := 0 to High(RealmValSlots) do RealmValSlots[I]^ := VUndefined;
+  for I := 0 to High(RealmPtrSlots) do RealmPtrSlots[I]^ := nil;
+  for I := 0 to High(RealmIntSlots) do RealmIntSlots[I]^ := 0;
+end;
 
 procedure RealmVals(const P: array of PValue);
 var I: Integer;
@@ -1990,9 +2003,7 @@ begin
   SaveRealm(Old);
   SetLength(Realms, NewR + 1);
   PreludePrivNewRealm(NewR);
-  for I := 0 to High(RealmValSlots) do RealmValSlots[I]^ := VUndefined;
-  for I := 0 to High(RealmPtrSlots) do RealmPtrSlots[I]^ := nil;
-  for I := 0 to High(RealmIntSlots) do RealmIntSlots[I]^ := 0;
+  ResetRealmSlots;
   GLexCells := nil; GLexNames := nil; GLexConst := nil; GLexHash := nil; GLexCount := 0;
   GVarHash := nil; GVarCount := 0;
   GLexTypes := nil;
@@ -12622,8 +12633,9 @@ begin
   if OpenUpvals <> nil then FreeMem(OpenUpvals);
   OpenUpvals := nil; OpenCount := 0; OpenCap := 0;
   { a registered root's value goes with the heap: the thread's next engine roots the same thread variables before its
-    set-up assigns them, and a collection in between would scan what they still pointed to (#2549). Memory freed
-    before this (Goccia.Weak's state) unregisters its roots first (RemoveRoot). }
+    set-up assigns them, and a collection in between (GCStress collects at nursery allocations) would scan what they
+    still pointed to (#2549). Memory freed before this (Goccia.Weak's state) unregisters its roots first
+    (RemoveRoot). }
   for I := 0 to ExtraRootCount - 1 do ExtraRoots[I]^ := VUndefined;
   ExtraRoots := nil; ExtraRootCount := 0;
   GlobalObj := VUndefined; Pending := VUndefined; CurNewTarget := VUndefined; ConstructNT := VUndefined;
@@ -12633,11 +12645,9 @@ begin
   { the preludes' private names (XPrivateKeyAt): their key atoms go with the heap }
   PreludePrivCount := 0; PreludePriv := nil;
   { the values the slots name go with the heap too: the thread's next engine registers the same thread variables
-    before its set-up assigns them, and a collection in between (GCStress collects at any allocation) would scan
+    before its set-up assigns them, and a collection in between (GCStress collects at nursery allocations) would scan
     what they still pointed to (#2549) }
-  for I := 0 to High(RealmValSlots) do RealmValSlots[I]^ := VUndefined;
-  for I := 0 to High(RealmPtrSlots) do RealmPtrSlots[I]^ := nil;
-  for I := 0 to High(RealmIntSlots) do RealmIntSlots[I]^ := 0;
+  ResetRealmSlots;
   RealmValSlots := nil; RealmPtrSlots := nil; RealmIntSlots := nil;
   GLexCells := nil; GLexNames := nil; GLexConst := nil; GLexHash := nil; GLexCount := 0;
   InjectedGLex := nil;

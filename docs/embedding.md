@@ -241,8 +241,10 @@ engine can use this hook as well.
 
 Background producers send native data to the work source. Keep JavaScript values and promise
 settlement on the engine thread. Root storage registered with `AddRoot` or `AddRootRange` must
-outlive the engine, even when the work source is detached first. Keep such slots in the
-engine owner's storage and clear them to `VUndefined` when releasing their values.
+outlive the engine, even when the work source is detached first: the engine's end sets every
+slot still registered to `VUndefined`. Keep such slots in the engine owner's storage and clear
+them to `VUndefined` when releasing their values; storage freed before the engine ends is
+unregistered first with `RemoveRoot`, which removes every registration of the address.
 
 The event loop checks deadlines and cancellation before and after the pump. Results a pump
 delivers after the deadline passed are late: their promises settle, but their reactions do
