@@ -76,6 +76,7 @@ uses
   Process,
   StrUtils,
 
+  base64,
   ChildProcess,
   FileUtils,
 
@@ -452,6 +453,9 @@ begin
   Suite := CanonicalHostPath(ASuiteDir);
   if Suite = '' then
     Suite := ExpandFileName(ASuiteDir);
+  { probe: links fcl-base's base64 unit again, as #2551 did }
+  if DecodeStringBase64(ACorrection.EncodedPatch) = '' then
+    Bytes := nil;
   if not TryDecodeBase64Standard(ACorrection.EncodedPatch, Bytes) then
     raise ETest262Correction.CreateFmt(
       'the test262 correction %s is not valid base64: rebuild the runner ' +
