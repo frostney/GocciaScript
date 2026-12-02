@@ -30,17 +30,51 @@ set.
 | --- | --- | --- |
 | `vendor/manifest.json` + the binaries | `/api/execute`, `/api/test` | `next.config.mjs` traces `vendor/**` into those two route bundles, which spawn the binaries. |
 | `src/generated/vendor-manifest.json` | every bundle | A **static import** (`src/lib/vendor-manifest-server.ts`). The playground page renders in its own bundle, which does not trace `vendor/**`, so a `process.cwd()` read there finds nothing. |
+| `public/engines/<tag>/<digest>/*.wasm` | the visitor's browser | The version's WebAssembly modules, as static files; both manifests name their URLs as the entry's `wasm`. |
 
 Both are generated, never committed. `postinstall` creates the second one
 empty (`scripts/ensure-generated-manifest.ts`) so a fresh checkout typechecks
 and builds; `prebuild` fills it in. `/api/versions` reports what a deployment
 actually vendored.
 
+A version gets `wasm` when its release has a
+`gocciascript-<tag>-wasm32-wasip1.tar.gz`; releases from before the
+WebAssembly build have none, which is normal, and a failed wasm download is a
+warning. The URLs carry the archive's SHA-256, so `next.config.mjs` serves
+`/engines/**` as `immutable` with the `application/wasm` type that streaming
+compilation needs.
+
 A build **fails** when the vendored set has no stable release, or none that
 advertises `--deny-read` (or, before 0.14.0, `--no-host-filesystem`) on both
 binaries — a playground offering only `nightly` is a broken playground, not a
 degraded one. Individual tag failures stay warnings. Override with `ALLOW_NIGHTLY_ONLY_PLAYGROUND=1` only
 when shipping without a stable engine is intended.
+
+### Running in the browser
+
+For a version with `wasm`, the playground shows **Run in browser**, off by
+default until the WebAssembly build has `fetch` and Intl locale data. When the
+visitor turns it on, the run never reaches the API:
+
+- `src/workers/wasm-runner.worker.ts` fetches and compiles the module, caching
+  it for the worker's life, and runs it in a fresh instance each time
+  (`src/lib/wasm-runner.ts`).
+- `src/lib/wasi-shim.ts` is the WASI preview 1 host: only the 28 imports the
+  modules use, stdin and stdout/stderr buffers with the server's 256 KiB caps,
+  and one in-memory directory. It is used instead of `@bjorn3/browser_wasi_shim`
+  (0.4.2, its latest release, June 2025), which implements all of preview 1
+  but spins in `poll_oneoff`, sizes arguments by UTF-16 length, and would still
+  need custom descriptors for the output caps.
+- `src/lib/runner-protocol.ts` builds the arguments and the response body for
+  both the API routes and the worker, so a browser run reads like a server
+  run. The banner names the `.wasm` module and says it ran in the browser.
+- `src/lib/browser-engine.ts` stops a run at the server's kill-timer limit by
+  terminating the worker and answers as the server does for a killed process.
+
+`src/__tests__/wasm-runner.test.ts` runs real modules end to end when
+`GOCCIA_WASM_MODULES` names a directory holding `GocciaRunner.wasm` and
+`GocciaTestRunner.wasm` ([WebAssembly](../docs/webassembly.md#the-playground)),
+and is skipped otherwise.
 
 ### Releases reach the site
 
