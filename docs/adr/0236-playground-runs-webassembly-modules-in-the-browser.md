@@ -19,13 +19,15 @@ A browser has no WASI of its own, so the page has to supply a preview 1 host for
 ## Decision
 
 - **Running in the browser is the visitor's choice, off by default.** The playground offers it for a version whose
-  release published WebAssembly modules, and the server stays the default engine until the modules have `fetch` and
-  Intl. The banner says which engine ran.
+  release published WebAssembly modules, and the server stays the default engine until the modules have Intl data and
+  the page answers `fetch` through the embedder transport (ADR 0146). The banner says which engine ran.
 - **The modules are vendored with the binaries and served as static files.** `website/scripts/fetch-binaries.ts` takes
   them from the release's `wasm32-wasip1` archive at build time and stages them under `public/engines/<tag>/`, in a
   directory named by a prefix of the archive's SHA-256. A URL therefore never changes content and is served as
-  `immutable`. A release without the archive, as every release before ADR 0235 is, simply has no browser engine; the
-  deploy floor does not look at the modules.
+  `immutable`. Staging refuses a module that imports a function the browser's WASI host lacks, which would fail every
+  browser run, and the version then has no browser engine, as a release without the archive (every release before
+  ADR 0235) has none; the deploy floor does not look at the modules. A page opened before a redeploy that finds its
+  module gone reads the current URL from `/api/versions` and tries once more.
 - **A browser run reads like a server run.** `website/src/lib/runner-protocol.ts` builds the runner's arguments and
   turns its JSON report into the response body for both the API routes and the browser, so the output lines, the error
   and the timing come from the same code.
@@ -47,12 +49,13 @@ A browser has no WASI of its own, so the page has to supply a preview 1 host for
 ## Consequences
 
 - Each vendored version with modules adds about 48 MB of static files to a deployment, and a visitor's first browser
-  run of it downloads one module; the checkbox says how large.
+  run of it downloads one module, a few MB compressed; the checkbox gives its gzip size.
 - A sleep in the module, such as `Atomics.wait` running to its timeout, spins the worker's thread. Cross-origin
   isolation would let it block, at the price of headers that constrain every page of the site.
-- We own WASI correctness for the imports the modules use. A module that imports a function the host does not provide
-  fails the end-to-end test of `website/src/__tests__/wasm-runner.test.ts`, which runs when real modules are given;
-  the host then grows by that function.
+- We own WASI correctness for the imports the modules use. On every pull request the `wasm` job runs
+  `website/src/__tests__/wasm-runner.test.ts` on the modules it builds, which fails when a module imports a function the
+  host does not provide; the host then grows by that function. A release whose modules need one anyway is vendored
+  without its browser engine.
 - Browser runs go through neither the API's rate limit nor its response cache; each sends one client event with its
   outcome instead.
 - Only the nightly has modules until a release publishes the archive; older stable versions keep running on the

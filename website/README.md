@@ -43,8 +43,10 @@ WebAssembly build have none, which is normal, and a failed wasm download is a
 warning. Each URL carries a prefix of the archive's SHA-256, so
 `next.config.mjs` serves `/engines/**` as `immutable` with the
 `application/wasm` type that streaming compilation needs. The entry also
-records each module's size, which the playground shows before the first
-download.
+records each module's gzip size, about what a browser downloads, which the
+playground shows before the first download. Staging refuses a module that
+imports a function the browser's WASI host lacks (`WASI_IMPORTS`), leaving
+that version without `wasm`.
 
 A build **fails** when the vendored set has no stable release, or none that
 advertises `--deny-read` (or, before 0.14.0, `--no-host-filesystem`) on both
@@ -55,7 +57,8 @@ when shipping without a stable engine is intended.
 ### Running in the browser
 
 For a version with `wasm`, the playground shows **Run in browser**, off by
-default until the WebAssembly build has `fetch` and Intl locale data
+default until the modules have Intl data and the page answers `fetch` through
+the embedder transport
 ([ADR 0236](../docs/adr/0236-playground-runs-webassembly-modules-in-the-browser.md)).
 When the visitor turns it on, the run never reaches the API:
 
@@ -75,21 +78,27 @@ When the visitor turns it on, the run never reaches the API:
   (`LOAD_LIMIT_MS`) for fetching and compiling the module, and the server's
   kill timer (`WALL_CLOCK_LIMIT_MS`) once it runs. Past the kill timer it
   terminates the worker and answers as the server does for a killed process,
-  with the output passed on so far; the next run gets a new worker.
+  with the output passed on so far; the next run gets a new worker. A module
+  the server no longer has (HTTP 404, after a redeploy) is looked up again in
+  `/api/versions` and tried once more; failing that, the run asks for a
+  reload.
 - Each browser run sends one `browser_execute_completed` or
-  `browser_test_completed` event with its outcome (`ok`, `trap`, `killed` or
-  `loadFailed`), the version and the time it took, next to the API's
-  `api_execute_*` and `api_test_*` events.
+  `browser_test_completed` event with its outcome (`ok`, `trap`, `killed`,
+  `loadFailed` before the module started, or `failed` after), the time it
+  took, and the same run settings as the API's `api_execute_*` and
+  `api_test_*` events (`src/lib/run-telemetry.ts`). A run stopped because the
+  page went away sends none.
 
 What still differs from a server run: no network, so `fetch` fails without
 connecting; no Intl locale data; and a run that overflows the host's stack
 reports the trap as its error ([WebAssembly](../docs/webassembly.md)).
 
 `src/__tests__/wasi-shim.test.ts` calls the host's imports directly against a
-`WebAssembly.Memory` in every `bun test`. `src/__tests__/wasm-runner.test.ts`
-runs real modules end to end when `GOCCIA_WASM_MODULES` names a directory
-holding `GocciaRunner.wasm` and `GocciaTestRunner.wasm`, and is skipped
-otherwise.
+`WebAssembly.Memory`, and `src/__tests__/guest-run.test.ts` runs hand-built
+modules, in every `bun test`. `src/__tests__/wasm-runner.test.ts` runs the
+real modules end to end when `GOCCIA_WASM_MODULES` names a directory holding
+`GocciaRunner.wasm` and `GocciaTestRunner.wasm`, which the `wasm` job of
+`pr.yml` does with the modules it builds; elsewhere it is skipped.
 
 ### Releases reach the site
 

@@ -89,7 +89,8 @@ It fails on a file the list does not name, and on a listed file that passes, who
 that traps or faults counts as listed only when its reason names the host stack. `scripts/check-wasm-modules.js`
 checks that both modules import only WASI, that `--timeout` ends a script that never stops and one stuck in BigInt
 arithmetic, and that a directory run in one instance fails a file that times out alone. The `wasm` job of
-`pr.yml` and `ci.yml` builds the modules with `--prod` and runs both scripts under Node 24.
+`pr.yml` and `ci.yml` builds the modules with `--prod` and runs both scripts under Node 24; on a pull request it also
+runs the playground's browser runner on them ([Running in the browser](../website/README.md#running-in-the-browser)).
 
 A file that overflows the host's stack ends its module instance, so a host runs each script in a fresh instance, or
 starts a new one after such a trap.
