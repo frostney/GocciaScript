@@ -4223,6 +4223,24 @@ end;
 
 { whether the call at PC K of template T leaves no call behind when the tier takes it: a Math native computed
   inline, or a callee that can be inlined whose own calls do the same (Depth inlined callers) }
+{ whether the call or new at PC K of T only makes what the code throws next (throw new Error(...)): a cold path, so
+  it does not keep T from being inlined }
+function OCallThrown(T: PFuncTemplate; K: Integer): Boolean;
+var P, R: Integer; I: QWord;
+begin
+  Result := False;
+  R := OA(T^.Code[K]);
+  for P := K + 1 to Min(K + 3, T^.CodeLen - 1) do
+  begin
+    I := T^.Code[P];
+    case OOpOf(I) of
+      opThrow: Exit(OA(I) = R);
+      opMov: if OB_(I) = R then R := OA(I) else Exit;
+    else Exit;
+    end;
+  end;
+end;
+
 function OCallGoes(T: PFuncTemplate; Clo: PObj; K, Depth: Integer): Boolean;
 var V: TValue; O: PObj; R: Integer; C: PFuncTemplate;
 begin
@@ -4245,7 +4263,7 @@ begin
   if (C = OT) or (C = T) or not OInlEligible(C, OOpOf(T^.Code[K]) = opNew) then Exit;
   if (OOpOf(T^.Code[K]) = opNew) and (Pointer(O^.Shape) <> C^.CtorFnShape) then Exit;
   for R := 0 to C^.CodeLen - 1 do
-    if (OOpOf(C^.Code[R]) in [opCall, opNew]) and not OCallGoes(C, O, R, Depth + 1) then Exit;
+    if (OOpOf(C^.Code[R]) in [opCall, opNew]) and not OCallThrown(C, R) and not OCallGoes(C, O, R, Depth + 1) then Exit;
   Result := True;
 end;
 
@@ -5455,7 +5473,13 @@ begin
     end;
     if (OFb(K) and ofbElem) <> 0 then Continue;
     V := OSpecValue(Fr, K, R, 0);
-    if not IsObject(V) then Continue;
+    if not IsObject(V) then
+    begin
+      { an inlined callee's receiver has no value in the frame yet: an elements store speculated (its guard's
+        failure records the feedback that stops it) }
+      if OVRole[K] = 2 then OElemSpec[K] := ELEM_ARRAY;
+      Continue;
+    end;
     if PObj(PtrOf(V))^.OKind = okTypedArray then
     begin
       if TAKind(PObj(PtrOf(V))) > taFloat64 then Continue;
@@ -5595,7 +5619,9 @@ begin
           begin
             if (PObj(PtrOf(V))^.OKind = okArray) and ((PObj(PtrOf(V))^.OFlags and ofBigLen) = 0) and
                (PObj(PtrOf(V))^.Elements <> nil) then OPropSlot[K] := LEN_ARRAY
-          end;
+          end
+          { an inlined callee's receiver has no value in the frame yet: an array speculated (guarded) }
+          else if (OVRole[K] = 2) and ((OFb(K) and ofbProp) = 0) then OPropSlot[K] := LEN_ARRAY;
         end;
     end;
   end;
