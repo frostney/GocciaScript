@@ -104,7 +104,9 @@ For compiler/VM internals, also run native Pascal tests as described under [Test
 
 ### Full CI
 
-The PR workflow builds and tests on ubuntu-latest x64 only. Full CI (`ci.yml`,
+The PR workflow builds and tests on ubuntu-latest x64 only; its one other
+target is `win32-link`, an `i386-win32` build that checks every program's
+[SafeSEH inputs](win32-safeseh.md) and runs no test. Full CI (`ci.yml`,
 six targets including Windows, macOS and AArch64) runs only on `main`, tags,
 and manual dispatch. Run `gh workflow run ci.yml --ref <branch>` for every
 stacked branch and for any platform-sensitive change: file-system paths,

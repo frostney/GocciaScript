@@ -25,7 +25,10 @@ are never silently accepted. Sign an executable only after this step.
 
 For cross-compilation, `FPC_TARGET_CPU=i386 FPC_TARGET_OS=win32 ./build.pas --prod`
 selects the target; install that target's FPC units first. CI uses the same
-post-link implementation and checks every staged `.exe` before upload.
+post-link implementation and checks every staged `.exe` before upload. Pull
+request CI's `win32-link` job builds every program for this target whenever a
+change can alter what one links, so a new linked toolchain unit fails the pull
+request, not `main`.
 
 Each unpinned input must be a compiler output in the build's designated unit
 directory and match a unique repository source. Finalization records source and

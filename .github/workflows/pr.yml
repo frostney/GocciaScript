@@ -140,6 +140,57 @@ jobs:
           retention-days: 1
           path: build/Goccia*FaultInjection
 
+  # Every program built for i386-win32, the one target whose link the SafeSEH
+  # post-link step checks: each toolchain object an executable links must be
+  # one config/win32-safeseh/fpc-3.3.1.manifest reviewed
+  # (docs/contributing/win32-safeseh.md). The rest of this workflow builds
+  # Linux x64 only, so #2551, which linked fcl-base's base64 unit into the
+  # test262 runner, passed here and broke ci.yml's i386-win32 build on main.
+  # It runs ci.yml's compiler driver for that target, which applies and checks
+  # SafeSEH on every program, and only when the pull request changes a path
+  # that can change what a Win32 program links; otherwise it skips its steps
+  # and takes seconds. It builds beside `build`, so the path every other job
+  # waits on is no longer. ci.yml's fault-build is left out: fault injection
+  # adds only project units.
+  win32-link:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check whether the change can change a Win32 link
+        id: scope
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          changed="$(git diff --name-only "$BASE...HEAD")"
+          if grep -qE '^(source/|build\.pas$|safeseh\.pas$|toolchain\.lock$|config/win32-safeseh/|\.github/scripts/compile-programs\.py$|\.github/workflows/pr\.yml$)' <<<"$changed"; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "No changed path can change what a Win32 program links; nothing to build."
+          fi
+
+      - name: Install FPC
+        if: steps.scope.outputs.run == 'true'
+        uses: frostney/fpc-toolchain@fdd9d6123d52976a6f4261d21ee7dc5649160104 # v1
+        with:
+          targets: i386-win32
+
+      - name: Build every program for i386-win32 and check its SafeSEH inputs
+        if: steps.scope.outputs.run == 'true'
+        run: |
+          set -euo pipefail
+          JOBS="$(nproc)"
+          if [ "$JOBS" -gt 4 ]; then JOBS=4; fi
+          python3 .github/scripts/compile-programs.py --jobs "$JOBS" i386 win32
+
   # ci.yml runs the same steps on pushes to main. Keep the two lists identical.
   docs:
     runs-on: ubuntu-latest

@@ -14,7 +14,7 @@ Use this gate before handoff, review, or PR creation. A change is not done until
 - Test coverage follows [Testing](docs/testing.md) and the public-surface testing strategy identified during readiness.
 - **JavaScript suite gate** — Always run `./build.pas testrunner` and `./build/GocciaTestRunner -P tests`. [Testing requirements](CONTRIBUTING.md#3-testing-requirements) explains `-P` and the `--trust` alternative.
 - **Format gate** — Run `./format.pas --check` before push or PR.
-- **Platform gate** — A platform-sensitive change has a green `ci.yml` run dispatched for its current head (see [Workflow — Full CI](docs/contributing/workflow.md#full-ci)); PR CI covers Linux x64 only.
+- **Platform gate** — A platform-sensitive change has a green `ci.yml` run dispatched for its current head (see [Workflow — Full CI](docs/contributing/workflow.md#full-ci)); PR CI tests Linux x64 only (its `win32-link` job builds `i386-win32` without running it).
 - `build.pas` retries a target once from a clean unit directory when FPC reports stale compiled state; a build failure that survives that retry is diagnosed as a source failure (see [Tooling — Stale FPC Build Artifacts](docs/contributing/tooling.md#stale-fpc-build-artifacts)).
 
 ## Documentation and Decisions

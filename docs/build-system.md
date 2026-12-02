@@ -12,7 +12,7 @@
 
 - **Self-hosted build** — `./build.pas` is a FreePascal script via `instantfpc`; no Make/CMake/npm required
 - **Two modes** — `--dev` (default: debug info, checks) and `--prod` (O4, stripped, smart-linked)
-- **CI/CD** — `ci.yml` for main/tags (full platform matrix), `pr.yml` for PRs (ubuntu-latest x64 only, with benchmark comparison)
+- **CI/CD** — `ci.yml` for main/tags (full platform matrix), `pr.yml` for PRs (ubuntu-latest x64 only, with benchmark comparison, plus an i386-win32 build that checks SafeSEH inputs)
 - **Auto-formatter** — `./format.pas` with Lefthook pre-commit hook enforces code style automatically
 - **Automatic clean retry** — when FPC fails with a stale-state symptom, `build.pas` wipes that target's unit directory and retries it once; a failure that survives the retry is diagnosed from its output
 
@@ -784,7 +784,9 @@ Runs on the full platform matrix:
 
 Job graph: `build (+ build-main, fault-build) -> test / benchmark -> benchmark-comment / awfy-report -> awfy-comment / jetstream-workload -> jetstream-report -> jetstream-comment / web-tooling-workload -> web-tooling-report -> web-tooling-comment / test262 -> test262-merge -> test262-comment / boot-timing / cli`. `test`, `benchmark`, and `boot-timing` feed `timing-comment`; `docs`, `test-structure`, `website` and `wasm` run on their own. `website` runs the site's Biome check and `bun test` in `website/`, which nothing ran before, and type-checks it without a build (`next typegen && fumadocs-mdx && tsc --noEmit`, so route types are checked too). Loading `next.config.mjs` makes Fumadocs regenerate `.source/` without waiting for the write, and `next typegen` can exit with a file truncated, so `fumadocs-mdx` writes `.source/` again, to completion, before `tsc` reads it; Vercel's `next build` type-checks as well, but only on Vercel. A new push to the pull request cancels its previous run (`cancel-in-progress`). The merge jobs (`test262-merge`, `jetstream-report`, `web-tooling-report`) and the comment jobs (`awfy-comment`, `jetstream-comment`, `web-tooling-comment`, `timing-comment`, `test262-comment`) use `!cancelled()` rather than `always()`. They still run after a failed shard or workload, and a missing shard fails its merge job with the missing shards or workloads named. A cancelled run skips them, so the replaced commit shows cancelled instead of failing on artifacts the cancellation never produced, and its missing reports do not overwrite the PR comments. `.github/scripts/test-report-publishing.js` fails if a job-level `if:` in any workflow uses `always()`.
 
-Runs on **ubuntu-latest x64 only**; workload suites may fan out through matrices on that platform.
+Runs on **ubuntu-latest x64 only**; workload suites may fan out through matrices on that platform. The one exception, `win32-link`, cross-compiles there too.
+
+**`win32-link`** — When the pull request changes `source/`, `build.pas`, `safeseh.pas`, `toolchain.lock`, `config/win32-safeseh/`, `.github/scripts/compile-programs.py` or `pr.yml`, it installs the `i386-win32` units and runs `ci.yml`'s `.github/scripts/compile-programs.py` for that target, which applies and checks SafeSEH on every program ([Win32 exception metadata](contributing/win32-safeseh.md)). A program that links a toolchain object the manifest has not reviewed fails it, as it would fail `ci.yml`'s `build` on `main`. With no such path changed, its build steps skip. It runs beside `build`, and nothing waits on it.
 
 **`build`** — Installs FPC, compiles all binaries with `--prod`, runs the YAML compliance suite with the `GocciaYAMLComplianceRunner` it built (`.github/scripts/run-yaml-compliance.sh`, as `ci.yml`'s `test` job does), stages the `source/app/*.dpr` binaries plus Pascal test executables, and uploads that staged set as `build-pr`.
 
