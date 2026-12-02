@@ -687,7 +687,7 @@ sweep and `gcstress-tests.py` each run a copy of the engine binary made in a
 temporary directory, so rebuilding `build/engine/goccia` while they run does
 not fail the rest of the run. A
 `TIMEOUT` is not a failure: verifying a large heap at every collection is slow,
-and the deep-chain tests under `tests/built-ins/Goccia/gc` take longest. Run it
+which is why the tests that build large heaps read `Goccia.build.gcStress` (below). Run it
 for any change near allocation or rooting, as part of the
 [engine gate](../engine/README.md#gate); CI does not run the whole sweep. On every pull request the Engine
 workflow runs one stressed check on i386-win32, `realm-setup-moves.js` with a 16 KB nursery and `--gc-verify`,
@@ -699,9 +699,9 @@ Each collection under stress costs time proportional to the live heap, so a
 test that builds N objects costs time proportional to N times the heap. A test
 with a large N may read `Goccia.build.gcStress` to shrink N, or to skip a case
 whose point is a size past an engine bound
-([ADR 0155](../adr/0155-goccia-build-reports-a-gc-stress-build.md)). The engine sets
-it from the build define `GOCCIA_GC_STRESS`, which no build defines, so it is
-`false` in every build, including a run with `--gc-stress`:
+([ADR 0155](../adr/0155-goccia-build-reports-a-gc-stress-build.md), [ADR 0241](../adr/0241-goccia-build-gcstress-follows-the-run-time-switches.md)).
+It is `true` under `--gc-stress` or `--gc-verify`, so `gcstress-tests.py`
+compares the passed and skipped tests together, and the suite errors:
 
 ```javascript
 // 100,000 nested Proxies: seconds normally, hours under stress.
