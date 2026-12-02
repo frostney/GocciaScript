@@ -26,6 +26,17 @@ const POSTHOG_HOST =
  *
  *  No-ops cleanly when `NEXT_PUBLIC_POSTHOG_KEY` is unset, so local
  *  dev and forks without analytics keys keep working. */
+/** Send one product event from the browser, through the same client the
+ *  page views use. A no-op until PostHog has loaded, and without a key. */
+export function captureClientEvent(
+  event: string,
+  properties: Record<string, unknown>,
+): void {
+  if (!POSTHOG_KEY || typeof window === "undefined") return;
+  if (!posthog.__loaded) return;
+  posthog.capture(event, properties);
+}
+
 export function Analytics() {
   const pathname = usePathname();
   const searchParams = useSearchParams();

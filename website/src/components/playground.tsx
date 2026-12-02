@@ -9,6 +9,7 @@ import {
 } from "@astryxdesign/core/SegmentedControl";
 import { useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { captureClientEvent } from "@/components/analytics";
 import { AnimatedOutput } from "@/components/animated-output";
 import { useRunShortcut } from "@/components/command-tabs";
 import { ConsolePanel } from "@/components/console-panel";
@@ -23,14 +24,23 @@ import {
   SparkleIcon,
   TerminalIcon,
 } from "@/components/icons";
-import { BrowserEngine, createWasmRunnerWorker } from "@/lib/browser-engine";
+import {
+  BrowserEngine,
+  type BrowserRunOutcome,
+  browserRunOutcome,
+  createWasmRunnerWorker,
+} from "@/lib/browser-engine";
 import {
   buildAutocompleteTokens,
   EXAMPLES,
   type OutputLine,
 } from "@/lib/examples";
 import { formatError } from "@/lib/format-error";
-import { formatMemorySegments, type MemoryJson } from "@/lib/format-memory";
+import {
+  formatBytes,
+  formatMemorySegments,
+  type MemoryJson,
+} from "@/lib/format-memory";
 import { GITHUB_REPO_URL } from "@/lib/github";
 import { validateGocciaToolInput } from "@/lib/goccia-tool-schema";
 import { loadCode, saveCode } from "@/lib/playground-storage";
@@ -681,6 +691,12 @@ export function Playground({
         return;
       }
 
+      // Two error shapes are possible:
+      //   • Transport errors (rate limit, bad body, oversize, spawn failed)
+      //     short-circuit with `error: { message, code }` and no other fields.
+      //   • Successful runner invocations attach the runner's own structured
+      //     error (different schema) inside the same `error` slot.
+      // Disambiguate by checking for runner-only fields.
       type ResponseBody = {
         ok?: boolean;
         output?: string;
@@ -718,10 +734,30 @@ export function Playground({
           browserEngineRef.current = new BrowserEngine(createWasmRunnerWorker);
         }
         // The first run of a version downloads and compiles its module.
+        const moduleBytes =
+          browserEngineEntry.modules.bytes?.[
+            runner === "test" ? "testRunner" : "loader"
+          ];
         setOutput([
           { kind: "meta", text: runnerBanner },
-          { kind: "meta", text: `loading ${binary}…` },
+          {
+            kind: "meta",
+            text: `loading ${binary}${
+              moduleBytes ? ` (${formatBytes(moduleBytes)})` : ""
+            }…`,
+          },
         ]);
+        const startedAt = performance.now();
+        const telemetry = (outcome: BrowserRunOutcome) =>
+          captureClientEvent(`browser_${runner}_completed`, {
+            outcome,
+            version,
+            elapsedMs: Math.round(performance.now() - startedAt),
+            mode: payload.value.mode ?? null,
+            asi: payload.value.asi,
+            compatVar: payload.value.compatVar,
+            compatFunction: payload.value.compatFunction,
+          });
         try {
           data = (await browserEngineRef.current.run(browserModuleUrl, {
             kind: runner,
@@ -734,7 +770,9 @@ export function Playground({
             },
             features: browserEngineEntry.features,
           })) as ResponseBody;
+          telemetry(browserRunOutcome(data as Record<string, unknown>));
         } catch (err) {
+          telemetry("loadFailed");
           setOutput([
             { kind: "meta", text: runnerBanner },
             {
@@ -770,13 +808,6 @@ export function Playground({
         }
         data = (await res.json()) as ResponseBody;
       }
-      // Two error shapes are possible:
-      //   • Transport errors (rate limit, bad body, oversize, spawn failed)
-      //     short-circuit with `error: { message, code }` and no other fields.
-      //   • Successful runner invocations attach the runner's own structured
-      //     error (different schema) inside the same `error` slot.
-      // Disambiguate by checking for runner-only fields.
-
       const lines: OutputLine[] = [{ kind: "meta", text: runnerBanner }];
       if (data.output) {
         for (const line of data.output.replace(/\n$/, "").split("\n")) {
@@ -1266,6 +1297,16 @@ export function Playground({
             className="pg-flag-toggle ml-3"
             id={browserRunId}
             label="Run in browser"
+            description={(() => {
+              // Say what opting in costs: the first run downloads the module.
+              const bytes =
+                browserEngineEntry.modules.bytes?.[
+                  runner === "test" ? "testRunner" : "loader"
+                ];
+              return bytes
+                ? `Downloads ${formatBytes(bytes)} once`
+                : "Downloads the engine once";
+            })()}
             value={runInBrowser}
             onChange={setRunInBrowser}
             size="sm"
