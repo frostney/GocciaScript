@@ -96,6 +96,13 @@ const
     where it finds none of them, and `git apply` then applies nothing and
     exits 0. }
   GIT_CEILING_VARIABLE = 'GIT_CEILING_DIRECTORIES';
+  { the corrections are test262's committed bytes, so git must not convert
+    line endings as it reads or writes the suite. Git for Windows sets
+    core.autocrlf=true in its system configuration, which made git apply
+    write a corrected test with CRLF endings; on the command line the
+    setting overrides every configuration file. test262 sets no text
+    attribute, so nothing else converts }
+  GIT_NO_EOL_CONVERSION = 'core.autocrlf=false';
   { variables that point git at another repository than the suite's }
   GIT_INDEX_VARIABLE = 'GIT_INDEX_FILE';
   {$IFNDEF UNIX}
@@ -208,6 +215,8 @@ begin
   Git := TChildProcess.Create(nil);
   try
     Git.Executable := GIT_EXECUTABLE;
+    Git.Parameters.Add('-c');
+    Git.Parameters.Add(GIT_NO_EOL_CONVERSION);
     for K := 0 to High(AArguments) do
       Git.Parameters.Add(AArguments[K]);
     Git.CurrentDirectory := ASuiteDir;

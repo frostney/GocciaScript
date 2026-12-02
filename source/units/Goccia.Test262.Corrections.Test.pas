@@ -75,6 +75,7 @@ type
     procedure TestAChangedTestStopsTheRun;
     procedure TestARemovedTestStopsTheRun;
     procedure TestACRLFTestIsCorrectedByteForByte;
+    procedure TestGitsLineEndingConversionIsOff;
     procedure TestASuiteInsideAnotherRepositoryIsCorrected;
     procedure TestACheckoutCorrectedByAnEarlierRunIsAlreadyApplied;
     procedure TestACheckoutWhoseCommitHasTheCorrectionStopsTheRun;
@@ -142,6 +143,8 @@ begin
   Test('a test the suite removed stops the run', TestARemovedTestStopsTheRun);
   Test('a CRLF test is corrected byte for byte',
     TestACRLFTestIsCorrectedByteForByte);
+  Test('git''s line ending conversion leaves a corrected test as it is',
+    TestGitsLineEndingConversionIsOff);
   Test('a suite inside another git repository is corrected',
     TestASuiteInsideAnotherRepositoryIsCorrected);
   Test('a checkout an earlier run corrected has it already applied',
@@ -353,6 +356,22 @@ begin
   Expect<string>(ReadSuiteFile(SuiteDir, CRLF_PATH)).ToBe(CRLF_CORRECTED);
   Expect<Boolean>(ApplyTest262Correction(SuiteDir,
     Correction(CRLF_PATCH)) = tcoAlreadyApplied).ToBe(True);
+end;
+
+{ Git for Windows sets core.autocrlf=true for the whole machine, so git apply
+  wrote corrected tests with CRLF endings there. The suite's own configuration
+  sets it here, on every platform: the files keep the committed bytes all the
+  same }
+procedure TTest262CorrectionsTests.TestGitsLineEndingConversionIsOff;
+begin
+  WriteSuiteFile(SuiteDir, TEST_PATH, ORIGINAL_TEST);
+  CommitSuite;
+  Git(SuiteDir, ['config', 'core.autocrlf', 'true']);
+  Expect<Boolean>(ApplyTest262Correction(SuiteDir,
+    Correction(CORRECTION_PATCH)) = tcoApplied).ToBe(True);
+  Expect<string>(ReadSuiteFile(SuiteDir, TEST_PATH)).ToBe(CORRECTED_TEST);
+  Expect<Boolean>(ApplyTest262Correction(SuiteDir,
+    Correction(CORRECTION_PATCH)) = tcoAlreadyApplied).ToBe(True);
 end;
 
 procedure TTest262CorrectionsTests.TestASuiteInsideAnotherRepositoryIsCorrected;
