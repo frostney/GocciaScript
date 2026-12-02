@@ -38,12 +38,13 @@ export type VendorEntry = {
 
 /** Site-relative URLs of a version's two WebAssembly modules. Each path
  *  carries a prefix of the archive's SHA-256, so a URL never changes content
- *  and can be cached for good. `bytes` gives each module's size, which the
- *  playground tells the visitor before a first run downloads it. */
+ *  and can be cached for good. `gzipBytes` gives each module's gzip size,
+ *  about what a browser downloads, since the host compresses wasm in
+ *  transit; the playground tells the visitor before a first run. */
 export type VendorWasmModules = {
   loader: string;
   testRunner: string;
-  bytes?: { loader: number; testRunner: number };
+  gzipBytes?: { loader: number; testRunner: number };
 };
 
 export type VendorManifest = {
@@ -107,10 +108,13 @@ function withValidWasm(entry: VendorEntry): VendorEntry {
     const { wasm: _malformed, ...rest } = entry;
     return rest;
   }
-  if (entry.wasm.bytes === undefined || isValidSizes(entry.wasm.bytes)) {
+  if (
+    entry.wasm.gzipBytes === undefined ||
+    isValidSizes(entry.wasm.gzipBytes)
+  ) {
     return entry;
   }
-  const { bytes: _malformed, ...wasm } = entry.wasm;
+  const { gzipBytes: _malformed, ...wasm } = entry.wasm;
   return { ...entry, wasm };
 }
 
@@ -371,9 +375,9 @@ export function listPlaygroundVersions(manifest: VendorManifest): string[] {
 /** What the playground needs to run a version in the visitor's browser: its
  *  modules' URLs and the flags its binaries advertise, from which the browser
  *  builds the same arguments the API would. */
-export type BrowserEngine = {
+export type BrowserEngineEntry = {
   modules: VendorWasmModules;
-  features?: VendorFeatureSet;
+  features: VendorFeatureSet;
 };
 
 /** The versions the playground can run in the browser, by tag: those it
@@ -381,13 +385,14 @@ export type BrowserEngine = {
  *  modules. */
 export function listBrowserEngines(
   manifest: VendorManifest,
-): Record<string, BrowserEngine> {
-  const engines: Record<string, BrowserEngine> = {};
+): Record<string, BrowserEngineEntry> {
+  const engines: Record<string, BrowserEngineEntry> = {};
   for (const entry of manifest.versions) {
-    if (!entry.wasm || !isPublicExecutionSafe(entry)) continue;
-    engines[entry.tag] = entry.features
-      ? { modules: entry.wasm, features: entry.features }
-      : { modules: entry.wasm };
+    // A public-safe entry always has its probed features.
+    if (!entry.wasm || !entry.features || !isPublicExecutionSafe(entry)) {
+      continue;
+    }
+    engines[entry.tag] = { modules: entry.wasm, features: entry.features };
   }
   return engines;
 }

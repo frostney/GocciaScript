@@ -9,8 +9,10 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { gzipSync } from "node:zlib";
 import {
   checkAssetDigest,
+  checkWasmImports,
   isWasmModule,
   pruneStagedEngines,
   publicFileForUrl,
@@ -21,6 +23,7 @@ import {
   wasmModulesStaged,
   wasmModuleUrls,
 } from "../../scripts/lib/wasm-modules";
+import { moduleImporting } from "./wasm-fixtures";
 
 const root = mkdtempSync(join(tmpdir(), "wasm-modules-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -87,10 +90,54 @@ describe("wasm module archives", () => {
     });
     expect(urls).toEqual({
       ...wasmModuleUrls("nightly", DIGEST),
-      bytes: { loader: WASM.length, testRunner: WASM.length },
+      gzipBytes: {
+        loader: gzipSync(WASM).length,
+        testRunner: gzipSync(WASM).length,
+      },
     });
     expect(wasmModulesStaged(publicDir, urls)).toBe(true);
     expect(existsSync(stale)).toBe(false);
+  });
+
+  test("checkWasmImports accepts only functions the browser's WASI host provides", () => {
+    expect(() =>
+      checkWasmImports(
+        moduleImporting([
+          ["wasi_snapshot_preview1", "fd_write"],
+          ["wasi_snapshot_preview1", "proc_exit"],
+        ]),
+        "ok.wasm",
+      ),
+    ).not.toThrow();
+    expect(() =>
+      checkWasmImports(
+        moduleImporting([
+          ["wasi_snapshot_preview1", "fd_write"],
+          ["wasi_snapshot_preview1", "fd_pread"],
+          ["env", "host_call"],
+        ]),
+        "new.wasm",
+      ),
+    ).toThrow(
+      "new.wasm imports what the browser's WASI host lacks: wasi_snapshot_preview1.fd_pread, env.host_call",
+    );
+  });
+
+  test("refuses to stage a module that imports what the host lacks", async () => {
+    const publicDir = join(root, "public-imports");
+    const lacking = moduleImporting([["wasi_snapshot_preview1", "fd_pread"]]);
+    await expect(
+      stageWasmModules({
+        archiveRoot: archive("lacking", {
+          "GocciaRunner.wasm": WASM,
+          "GocciaTestRunner.wasm": lacking,
+        }),
+        tag: "nightly",
+        archiveSha256: DIGEST,
+        publicDir,
+      }),
+    ).rejects.toThrow("wasi_snapshot_preview1.fd_pread");
+    expect(existsSync(join(publicDir, "engines"))).toBe(false);
   });
 
   test("refuses an archive missing a module or holding a non-module", async () => {

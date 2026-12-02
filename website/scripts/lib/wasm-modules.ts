@@ -1,9 +1,11 @@
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { copyFile, mkdir, readdir, readFile, rm, stat } from "node:fs/promises";
+import { copyFile, mkdir, readdir, readFile, rm } from "node:fs/promises";
 import path from "node:path";
+import { gzipSync } from "node:zlib";
 
 import type { VendorWasmModules } from "../../src/lib/vendor-manifest";
+import { WASI_IMPORTS } from "../../src/lib/wasi-shim";
 
 /** The two modules a `wasm32-wasip1` release archive holds
  *  (`.github/scripts/package-release-archive.sh`). */
@@ -58,6 +60,25 @@ export function isWasmModule(bytes: Uint8Array): boolean {
   );
 }
 
+/** Throw unless every import of the module is a `wasi_snapshot_preview1`
+ *  function the playground's WASI host provides (`WASI_IMPORTS`): a module
+ *  that needs another would fail every browser run with a LinkError. */
+export function checkWasmImports(bytes: Uint8Array, name: string): void {
+  const module = new WebAssembly.Module(new Uint8Array(bytes));
+  const missing = WebAssembly.Module.imports(module)
+    .filter(
+      (entry) =>
+        entry.module !== "wasi_snapshot_preview1" ||
+        !WASI_IMPORTS.includes(entry.name),
+    )
+    .map((entry) => `${entry.module}.${entry.name}`);
+  if (missing.length > 0) {
+    throw new Error(
+      `${name} imports what the browser's WASI host lacks: ${missing.join(", ")}`,
+    );
+  }
+}
+
 /** The site-relative URLs a tag's modules are served at, under a prefix of
  *  the archive's SHA-256. */
 export function wasmModuleUrls(
@@ -107,12 +128,14 @@ export async function stageWasmModules(options: {
     if (!existsSync(source)) {
       throw new Error(`the wasm32-wasip1 archive of ${tag} has no ${file}`);
     }
-    if (!isWasmModule(await readFile(source))) {
+    const bytes = await readFile(source);
+    if (!isWasmModule(bytes)) {
       throw new Error(`${file} in the archive of ${tag} is not a wasm module`);
     }
+    checkWasmImports(bytes, `${file} in the archive of ${tag}`);
   }
   const urls = wasmModuleUrls(tag, archiveSha256);
-  const bytes = { loader: 0, testRunner: 0 };
+  const gzipBytes = { loader: 0, testRunner: 0 };
   await rm(path.join(publicDir, "engines", tag), {
     recursive: true,
     force: true,
@@ -124,9 +147,10 @@ export async function stageWasmModules(options: {
     const dest = publicFileForUrl(publicDir, urls[kind]);
     await mkdir(path.dirname(dest), { recursive: true });
     await copyFile(path.join(archiveRoot, file), dest);
-    bytes[kind] = (await stat(dest)).size;
+    // About what a browser downloads: the host compresses wasm in transit.
+    gzipBytes[kind] = gzipSync(await readFile(dest)).length;
   }
-  return { ...urls, bytes };
+  return { ...urls, gzipBytes };
 }
 
 /** Remove every staged tag directory under `publicDir/engines/` that is not

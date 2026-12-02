@@ -398,7 +398,7 @@ describe("WebAssembly modules", () => {
   });
 
   test("module sizes survive normalization; malformed sizes drop alone", () => {
-    const entry = (bytes: unknown) =>
+    const entry = (gzipBytes: unknown) =>
       normalizeManifest({
         defaultVersion: "nightly",
         versions: [
@@ -408,13 +408,13 @@ describe("WebAssembly modules", () => {
               loader: "nightly/GocciaRunner",
               testRunner: "nightly/GocciaTestRunner",
             },
-            wasm: { ...nightlyWasm, bytes },
+            wasm: { ...nightlyWasm, gzipBytes },
           },
         ],
       }).versions[0];
     expect(entry({ loader: 10, testRunner: 20 }).wasm).toEqual({
       ...nightlyWasm,
-      bytes: { loader: 10, testRunner: 20 },
+      gzipBytes: { loader: 10, testRunner: 20 },
     });
     expect(entry({ loader: "10" }).wasm).toEqual(nightlyWasm);
   });
