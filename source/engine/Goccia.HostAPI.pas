@@ -322,7 +322,7 @@ end;
 function InfoJson: UnicodeString;
 
   { Goccia.build.gcStress: true while the engine collects at every allocation (--gc-stress) or verifies the heap after
-    each collection (--gc-verify, GOCCIA_GC_VERIFY), so a test shrinks what grows with the live heap times the number of
+    each collection (--gc-verify), so a test shrinks what grows with the live heap times the number of
     collections (ADR 0155, ADR 0241). Not BoolToStr(B, True): the RTL fills its shared TrueBoolStrs and FalseBoolStrs
     on first use, unguarded, so engines set up at once on two threads read an empty string or a half-grown array there }
   function GCStressText: UnicodeString;

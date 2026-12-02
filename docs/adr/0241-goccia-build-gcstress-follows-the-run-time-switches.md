@@ -23,12 +23,14 @@ shrank. The GC-stress workflow runs every `tests/` file with a 16 KB nursery and
 **`Goccia.build.gcStress` is `true` while the engine runs under `--gc-stress` or `--gc-verify`, and `false`
 otherwise.** It is still an enumerable, read-only boolean beside `os`, `arch` and `date`; the host reads the engine's
 `GCStress` and `GCVerify` switches when it builds `Goccia.build`, so an embedder that sets either before creating an
-engine sees it too. A small nursery alone does not set it: it collects more often but checks nothing, and the stress
+engine sees it too. The test262 host also reads `GOCCIA_GC_VERIFY` for the switch, but installs no `Goccia` object.
+A small nursery alone does not set it: it collects more often but checks nothing, and the stress
 sweep always pairs it with `--gc-verify`. This replaces ADR 0155's compile-time source; its use by tests stands.
 
 **The stress sweep compares a file's two runs on its passed and skipped tests together.** A case a file skips under
 stress counts as passed in the plain run and as skipped in the stressed one; `scripts/engine/gcstress-tests.py` still
-reports a file whose failures, total or suite error differ.
+reports a file whose failures, total or suite errors differ, so a setup hook that fails only under stress, which
+skips its suite's tests, is still a finding.
 
 ## Consequences
 

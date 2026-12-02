@@ -6,7 +6,8 @@ directories named node_modules, helpers or fixtures skipped) runs through `gocci
 --gc-verify, which collects every few kilobytes and checks the heap after each collection. A file whose totals
 differ between the two runs, or whose stressed run crashes or stops at a heap verification failure, is a GC bug (a value read through a pointer an allocation moved, a root the collector missed).
 --gc-verify makes Goccia.build.gcStress true (ADR 0241), so a file may skip a case under stress that passes plainly: the
-runs are compared on failures, the passed and skipped tests together, the total and the suite error.
+runs are compared on failures, the passed and skipped tests together, the total and the suite errors (a setup hook
+that fails under stress skips its suite's tests and counts there).
 
 Prints one line per such file, "BAD <file>: <what>", and "TIMEOUT <file>" for one whose stressed run outlasted
 TIMEOUT_S (not a failure: verifying the heap at every collection of a deep structure is slow), then
@@ -60,7 +61,7 @@ def run(path, stress):
     except ValueError:
         return {'status': 'crash', 'rc': p.returncode, 'msg': 'unreadable result ' + m.group(1)[:80]}
     return {'status': 'done', 'passed': r.get('passed'), 'skipped': r.get('skipped'), 'failed': r.get('failed'),
-            'total': r.get('totalTests'), 'suiteError': r.get('suiteError')}
+            'total': r.get('totalTests'), 'suiteError': r.get('suiteError'), 'suiteErrors': r.get('suiteErrors')}
 
 
 def check(path):
@@ -70,9 +71,10 @@ def check(path):
         return path, 'TIMEOUT'
     if stressed['status'] == 'crash':
         return path, 'crashed under stress (rc %s): %s' % (stressed['rc'], stressed['msg'])
-    # a case the file skips under stress (Goccia.build.gcStress) counts as passed plainly and as skipped stressed
+    # a case the file skips under stress (Goccia.build.gcStress) counts as passed plainly and as skipped stressed; a
+    # setup hook that failed under stress skips its suite's tests too, and shows in suiteErrors
     key = lambda r: (r.get('status'), (r.get('passed') or 0) + (r.get('skipped') or 0) if r.get('status') == 'done' else None,
-                     r.get('failed'), r.get('total'), r.get('suiteError'))
+                     r.get('failed'), r.get('total'), r.get('suiteError'), r.get('suiteErrors'))
     if key(plain) != key(stressed):
         return path, 'results differ: plain %s, stressed %s' % (key(plain), key(stressed))
     return path, None

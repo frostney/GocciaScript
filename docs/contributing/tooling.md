@@ -700,8 +700,8 @@ test that builds N objects costs time proportional to N times the heap. A test
 with a large N may read `Goccia.build.gcStress` to shrink N, or to skip a case
 whose point is a size past an engine bound
 ([ADR 0155](../adr/0155-goccia-build-reports-a-gc-stress-build.md), [ADR 0241](../adr/0241-goccia-build-gcstress-follows-the-run-time-switches.md)).
-It is `true` under `--gc-stress` or `--gc-verify` (`GOCCIA_GC_VERIFY` too), so
-`gcstress-tests.py` compares the passed and skipped tests together:
+It is `true` under `--gc-stress` or `--gc-verify`, so `gcstress-tests.py`
+compares the passed and skipped tests together, and the suite errors:
 
 ```javascript
 // 100,000 nested Proxies: seconds normally, hours under stress.
