@@ -289,3 +289,5 @@ describe("Number.prototype.toString radix fractions", () => {
     expect((7.275957614183426e-12).toString(36)).toBe("0.0000000kiy1xrzlg14");
   });
 });
+
+// probe: tests-only change for the benchmark comment noise check (#2546); never merged
