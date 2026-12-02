@@ -33,7 +33,7 @@ const REPO_ROOT = path.resolve(__dirname, '..');
 const TESTS_ROOT = path.join(REPO_ROOT, 'tests');
 const KNOWN_FAILURES = path.join(TESTS_ROOT, 'wasm-known-failures.txt');
 const RUN_WASI = path.join(__dirname, 'run-wasi.js');
-// GocciaTestRunner's discovery: these extensions, outside directories with these names
+// GocciaTestRunner's discovery: these extensions; child directories with these names are pruned as it walks
 const EXCLUDED_DIRECTORY_NAMES = new Set(['node_modules', 'helpers', 'fixtures']);
 const SCRIPT_EXTENSIONS = new Set(['.js', '.jsx', '.ts', '.tsx', '.mjs', '.mts']);
 const FILE_TIMEOUT_MS = 300000;

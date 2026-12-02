@@ -276,13 +276,13 @@ const toRepositoryPath = (path: string): string =>
 const escapeRegularExpression = (value: string): string =>
   value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-// The directories GocciaTestRunner's directory discovery never collects from
-// (TEST_DISCOVERY_EXCLUDED_DIRECTORIES in source/app/GocciaTestRunner.dpr),
-// and the extensions it collects. A committed node_modules tree is a
-// module-resolution fixture whose files are third-party-shaped package
-// sources: no rule here applies to it. helpers/ and fixtures/ hold the modules
-// and data the tests beside them import or read, so a suite there would never
-// run, and a module outside them runs as a test file of its own.
+// GocciaTestRunner's directory discovery (TEST_DISCOVERY_EXCLUDED_DIRECTORIES
+// in source/app/GocciaTestRunner.dpr) collects these extensions and prunes
+// child directories with these names as it walks. A committed node_modules
+// tree is a module-resolution fixture whose files are third-party-shaped
+// package sources: no rule here applies to it. helpers/ and fixtures/ hold the
+// modules and data the tests beside them import or read, so a suite there
+// would never run, and a module outside them runs as a test file of its own.
 const EXCLUDED_DIRECTORY_NAMES = new Set(["node_modules"]);
 const SUPPORT_DIRECTORY_NAMES = new Set(["helpers", "fixtures"]);
 const SCRIPT_EXTENSIONS = [".js", ".jsx", ".ts", ".tsx", ".mjs", ".mts"];
@@ -309,20 +309,29 @@ const walkScripts = (
   }
 };
 
-// The source with the contents of comments and of string and template literals
-// blanked to spaces, offsets and lines kept, so a word in one is not code. A
-// quoted string ends at its line's end, so an unclosed quote (in a regular
-// expression literal, or a fixture made to fail to parse) blanks one line at
-// most.
+// The source with the contents of comments and of string, template and
+// regular expression literals blanked to spaces, offsets and lines kept, so a
+// word in one is not code. A `/` starts a regular expression where an operand
+// may start: after an operator or punctuator other than `)` and `]`, after one
+// of the keywords below, or at the start. A quoted string or regular expression
+// ends at its line's end, so an unclosed one (in a fixture made to fail to
+// parse) blanks one line at most.
+const KEYWORDS_BEFORE_OPERAND = new Set([
+  "return", "typeof", "instanceof", "in", "of", "new", "delete", "void",
+  "throw", "case", "do", "else", "yield", "await",
+]);
+
 const codeOnly = (text: string): string => {
   const out = text.split("");
   const blank = (index: number) => {
-    if (out[index] !== "\n") out[index] = " ";
+    if (index < out.length && out[index] !== "\n") out[index] = " ";
   };
   // the brace depths at which an open template's ${ ... } substitutions resume it
   const templates: number[] = [];
   let braces = 0;
   let index = 0;
+  // whether a `/` here would start an operand (a regular expression)
+  let operandExpected = true;
   const skipTemplateText = (): void => {
     while (index < text.length) {
       const character = text[index];
@@ -332,11 +341,13 @@ const codeOnly = (text: string): string => {
         index += 2;
       } else if (character === "`") {
         index++;
+        operandExpected = false;
         return;
       } else if (character === "$" && text[index + 1] === "{") {
         templates.push(braces);
         braces++;
         index += 2;
+        operandExpected = true;
         return;
       } else {
         blank(index);
@@ -353,6 +364,25 @@ const codeOnly = (text: string): string => {
       const close = text.indexOf("*/", index + 2);
       const stop = close < 0 ? text.length : close + 2;
       while (index < stop) blank(index++);
+    } else if (character === "/" && operandExpected) {
+      index++;
+      let inClass = false;
+      while (index < text.length && text[index] !== "\n") {
+        const inner = text[index];
+        if (inner === "\\") {
+          blank(index++);
+        } else if (inner === "[") {
+          inClass = true;
+        } else if (inner === "]") {
+          inClass = false;
+        } else if (inner === "/" && !inClass) {
+          break;
+        }
+        blank(index++);
+      }
+      index++;
+      while (/[a-z]/.test(text[index] ?? "")) index++;
+      operandExpected = false;
     } else if (character === "'" || character === '"') {
       index++;
       while (index < text.length && text[index] !== character && text[index] !== "\n") {
@@ -360,66 +390,100 @@ const codeOnly = (text: string): string => {
         blank(index++);
       }
       index++;
+      operandExpected = false;
     } else if (character === "`") {
       index++;
       skipTemplateText();
-    } else if (character === "{") {
-      braces++;
+    } else if (/[\w$]/.test(character)) {
+      const word = /^[\w$]+/.exec(text.slice(index, index + 64))?.[0] ?? character;
+      index += word.length;
+      operandExpected = KEYWORDS_BEFORE_OPERAND.has(word);
+    } else if (/\s/.test(character)) {
       index++;
-    } else if (character === "}") {
-      braces--;
-      index++;
-      if (templates.length > 0 && templates[templates.length - 1] === braces) {
-        templates.pop();
-        skipTemplateText();
-      }
     } else {
+      if (character === "{") braces++;
       index++;
+      if (character === "}") {
+        braces--;
+        if (templates.length > 0 && templates[templates.length - 1] === braces) {
+          templates.pop();
+          skipTemplateText();
+          continue;
+        }
+      }
+      operandExpected = character !== ")" && character !== "]" && character !== "}";
     }
   }
   return out.join("");
 };
 
-// Whether the file registers a test: a call of describe, test or it, with any
-// modifiers (test.runIf(...)(...), describe.each(...)(...), a tagged
-// test.each`...`), also through a namespace or an alias imported from
-// goccia:test or vitest. A method definition named like one (a snapshot
-// serializer's test(value) { ... }) and a method call on another object
-// (pattern.test(text)) are not.
+// The testing API's modifiers (source/engine/prelude/testing.js). each, runIf
+// and skipIf return a registrar, so only a second call registers anything.
+const TEST_MODIFIERS = new Set(["only", "skip", "todo", "each", "runIf", "skipIf"]);
+const REGISTRAR_FACTORIES = new Set(["each", "runIf", "skipIf"]);
+
+// The index just past the bracket that closes the one at `open` in code-only
+// text, or the text's length when it is unclosed.
+const pastClosing = (code: string, open: number): number => {
+  const pairs: Record<string, string> = { "(": ")", "`": "`" };
+  const close = pairs[code[open]];
+  if (close === "`") {
+    const end = code.indexOf("`", open + 1);
+    return end < 0 ? code.length : end + 1;
+  }
+  let depth = 0;
+  for (let index = open; index < code.length; index++) {
+    if (code[index] === "(") depth++;
+    else if (code[index] === ")" && --depth === 0) return index + 1;
+  }
+  return code.length;
+};
+
+const skipSpace = (code: string, index: number): number => {
+  while (/\s/.test(code[index] ?? "")) index++;
+  return index;
+};
+
+// Whether the file registers a test: a call of describe, test or it (bare,
+// through globalThis, or through a namespace or an alias imported from
+// goccia:test or vitest), with any chain of the testing API's modifiers, and
+// a second call after each, runIf or skipIf. A method definition named like one
+// (a snapshot serializer's test(value) { ... }), a method of another object
+// (pattern.test(text), it.next()) and a registrar kept for later
+// (test.each(rows)) are not.
 const declaresTests = (text: string): boolean => {
   const code = codeOnly(text);
   const names = new Set(["describe", "test", "it"]);
-  const namespaces: string[] = [];
-  for (const match of text.matchAll(
-    /import\s*(?:\*\s*as\s+([\w$]+)|\{([^}]*)\})\s*from\s*["'](?:goccia:test|vitest)["']/g,
+  const owners = ["globalThis"];
+  for (const match of code.matchAll(
+    /\bimport\s*(?:\*\s*as\s+([\w$]+)|\{([^}]*)\})\s*from\s*(["'])/g,
   )) {
-    if (match[1]) namespaces.push(match[1]);
-    for (const specifier of (match[2] ?? "").split(",")) {
-      const alias = /^\s*(describe|test|it)\s+as\s+([\w$]+)\s*$/.exec(specifier);
+    const quote = (match.index ?? 0) + match[0].length - 1;
+    const specifier = text.slice(quote + 1, text.indexOf(match[3], quote + 1));
+    if (specifier !== "goccia:test" && specifier !== "vitest") continue;
+    if (match[1]) owners.push(match[1]);
+    for (const binding of (match[2] ?? "").split(",")) {
+      const alias = /^\s*(describe|test|it)\s+as\s+([\w$]+)\s*$/.exec(binding);
       if (alias) names.add(alias[2]);
     }
   }
-  const owner = namespaces.length > 0
-    ? `(?:(?:${namespaces.map(escapeRegularExpression).join("|")})\\s*\\.\\s*)?`
-    : "";
   const call = new RegExp(
-    `(?<![\\w$.])${owner}(?:${[...names].map(escapeRegularExpression).join("|")})` +
+    `(?<![\\w$.])(?:(?:${owners.map(escapeRegularExpression).join("|")})\\s*\\.\\s*)?` +
+      `(?:${[...names].map(escapeRegularExpression).join("|")})(?![\\w$])` +
       "((?:\\s*\\.\\s*[\\w$]+)*)\\s*([(`])",
     "g",
   );
   for (const match of code.matchAll(call)) {
-    if (match[2] === "`") {
-      if (match[1]) return true; // a tagged table: test.each`...`
+    const modifiers = match[1].split(".").map((part) => part.trim()).filter(Boolean);
+    if (!modifiers.every((modifier) => TEST_MODIFIERS.has(modifier))) continue;
+    const open = (match.index ?? 0) + match[0].length - 1;
+    let after = skipSpace(code, pastClosing(code, open));
+    if (modifiers.some((modifier) => REGISTRAR_FACTORIES.has(modifier))) {
+      // test.each(rows)(title, fn), test.each`table`(title, fn)
+      if (code[after] === "(") return true;
       continue;
     }
-    let depth = 0;
-    let index = (match.index ?? 0) + match[0].length - 1;
-    for (; index < code.length; index++) {
-      if (code[index] === "(") depth++;
-      else if (code[index] === ")" && --depth === 0) break;
-    }
-    let after = index + 1;
-    while (/\s/.test(code[after] ?? "")) after++;
+    if (match[2] === "`") continue;
     // `name(...) {` or `name(...): Type {` defines a method or function
     if (code[after] !== "{" && code[after] !== ":") return true;
   }
@@ -432,15 +496,26 @@ const selfTest = (): number => {
     ["a title on the next line", true, 'test(\n  "x",\n  () => {},\n);\n'],
     ["a computed title", true, "for (const c of cases) {\n  test(c.id, () => {});\n}\n"],
     ["a conditional suite", true, 'describe.runIf(ok)("x", () => {});\n'],
+    ["a skipped test", true, 'test.skip("x", () => {});\n'],
     ["a table", true, 'test.each([[1], [2]])("x %d", (n) => {});\n'],
     ["a tagged table", true, "test.each`\n  a | b\n  ${1} | ${2}\n`(\"$a\", () => {});\n"],
+    ["a focused table", true, 'test.only.each([[1]])("x", () => {});\n'],
+    ["through globalThis", true, 'globalThis.test("x", () => {});\n'],
     ["a namespace import", true, 'import * as testing from "goccia:test";\ntesting.test("x", () => {});\n'],
     ["an aliased import", true, 'import { test as check } from "goccia:test";\ncheck("x", () => {});\n'],
+    ["after a regular expression holding /*", true, 'const operators = /[/*]/;\ntest("x", () => {});\n'],
+    ["after a regular expression holding a quote", true, "const quote = /'/;\ntest(\"x\", () => {});\n"],
     ["a module", false, "export const answer = 42;\n"],
     ["a call in a string", false, 'export const expected = "test(example)";\n'],
     ["a call in a template", false, "export const expected = `describe(${name})`;\n"],
     ["a call in a comment", false, '// test("x", () => {})\n/* describe("y") */\nexport {};\n'],
+    ["a call in a regular expression", false, "export const plural = /test(s)?/;\n"],
+    ["a division", false, "export const half = (a) => a / 2 / test;\n"],
     ["a method call", false, "export const matches = (s) => /a/.test(s);\n"],
+    ["an iterator named it", false, "export const take = (it) => it.next().value;\n"],
+    ["a registrar kept for later", false, "export const withRows = test.each([[1]]);\n"],
+    ["a commented-out import", false, '// import { it as check } from "goccia:test";\nexport const r = check(1);\n'],
+    ["another module's test", false, 'import { test } from "./predicates.js";\nexport const ok = test.call(null, 1);\n'],
     ["a serializer's methods", false, "export default {\n  test(value) {\n    return true;\n  },\n  serialize(value) {\n    return String(value);\n  },\n};\n"],
     ["a typed method", false, "class A {\n  describe(): string {\n    return \"a\";\n  }\n}\n"],
     ["a function declaration", false, "export function test(value) {\n  return value;\n}\n"],
@@ -450,7 +525,7 @@ const selfTest = (): number => {
   for (const [name, expected, source] of cases) {
     if (declaresTests(source) !== expected) {
       failures++;
-      console.error(`self-test: "${name}" should ${expected ? "" : "not "}count as declaring tests`);
+      console.error(`self-test: "${name}" should ${expected ? "" : "not "}count as registering a test`);
     }
   }
   if (failures === 0) console.log(`self-test: ${cases.length} cases passed`);
@@ -849,6 +924,6 @@ if (findings.length > 0) {
 
 console.log(
   `${scripts.length} script file(s) under tests/ placed; ` +
-    `${files.length} JavaScript test file(s) checked; ` +
+    `${files.length} .js file(s) checked for layout; ` +
     `${allowlistedChecks} justified structural exception(s).`,
 );

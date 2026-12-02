@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """GC stress over GocciaScript's own test suite.
 
-Every test file under the given directories (GocciaTestRunner's discovery: the script extensions, node_modules
-skipped) runs through `goccia --test` twice: as is, and with a small nursery (GOCCIA_NURSERY_KB, default 16) and
+Every test file under the given directories (GocciaTestRunner's discovery: the script extensions, child
+directories named node_modules, helpers or fixtures skipped) runs through `goccia --test` twice: as is, and with a small nursery (GOCCIA_NURSERY_KB, default 16) and
 --gc-verify, which collects every few kilobytes and checks the heap after each collection. A file whose totals
 differ between the two runs, or whose stressed run crashes or stops at a heap verification failure, is a GC bug (a value read through a pointer an allocation moved, a root the collector missed).
 
@@ -22,7 +22,7 @@ JOBS = int(sys.argv[2]) if len(sys.argv) > 2 else 12
 DIRS = sys.argv[3:] or ['tests']
 KB = os.environ.get('GOCCIA_NURSERY_KB', '16')
 EXTS = ('.js', '.jsx', '.ts', '.tsx', '.mjs', '.mts')
-# GocciaTestRunner's discovery (TEST_DISCOVERY_EXCLUDED_DIRECTORIES): it never collects a file in these directories
+# GocciaTestRunner's discovery (TEST_DISCOVERY_EXCLUDED_DIRECTORIES) prunes child directories with these names as it walks
 EXCLUDED_DIRS = ('node_modules', 'helpers', 'fixtures')
 TIMEOUT_S = 600   # a stressed run verifies the heap at every collection
 MEM_KB = 4000000  # address-space cap, as the reference runs have
