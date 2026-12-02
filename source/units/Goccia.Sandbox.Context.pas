@@ -596,9 +596,11 @@ begin
       sLineBreak + Changes;
 end;
 
-{ The diff's path lists: sorted by ordinal byte order and case-sensitive, so
-  paths that differ only by case are kept apart and the order of the changes
-  depends on the paths alone, not on the process's locale or string manager. }
+{ The diff's path lists: case-sensitive and in ordinal byte order, so paths
+  that differ only by case are kept apart and the order of the changes is
+  never a locale's collation or a case fold. The list holds each path in the
+  process code page (UTF-8 unless the locale names another), as the file
+  system's own lists do, so that code page gives a non-ASCII name its bytes. }
 function CreatePathList: TStringList;
 begin
   Result := TStringList.Create;
