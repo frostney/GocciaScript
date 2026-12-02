@@ -527,11 +527,18 @@ jobs:
   # The wasm32-wasip1 build (docs/webassembly.md): every test file through the
   # module under Node's node:wasi, against tests/wasm-known-failures.txt.
   # pr.yml runs the same build and test steps on pull requests; only this job
-  # uploads the modules for the release and the nightly.
+  # uploads the modules for the release and the nightly. The suite takes about
+  # 16 minutes on one runner and has run past 26 on a slow one, so three
+  # runners each build the modules and run a third of it; the first also
+  # checks and uploads the modules.
   wasm:
     needs: supersede
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     defaults:
       run:
         shell: bash
@@ -559,15 +566,17 @@ jobs:
           package-manager-cache: false
 
       - name: Check the modules' imports and timeout
+        if: matrix.shard == 1
         run: node scripts/check-wasm-modules.js build/GocciaRunner build/GocciaTestRunner
 
-      - name: Run the test suite on the module
-        run: node scripts/run-wasm-test-suite.js build/GocciaTestRunner
+      - name: Run this runner's shard of the test suite on the module
+        run: node scripts/run-wasm-test-suite.js build/GocciaTestRunner --shard ${{ matrix.shard }}/${{ strategy.job-total }}
 
       # The modules the release and the nightly publish as
       # gocciascript-<label>-wasm32-wasip1.tar.gz (package-release-archive.sh),
       # with the build job's one retry of a failed upload
       - name: Upload the modules
+        if: matrix.shard == 1
         id: upload-wasm
         continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
@@ -580,11 +589,11 @@ jobs:
           if-no-files-found: error
 
       - name: Wait before retrying the module upload
-        if: steps.upload-wasm.outcome == 'failure'
+        if: matrix.shard == 1 && steps.upload-wasm.outcome == 'failure'
         run: sleep 10
 
       - name: Retry the module upload
-        if: steps.upload-wasm.outcome == 'failure'
+        if: matrix.shard == 1 && steps.upload-wasm.outcome == 'failure'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: gocciascript-wasm32-wasip1
