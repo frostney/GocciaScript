@@ -459,7 +459,7 @@ begin
   except
     on E: ETest262Correction do
       Raised := (Pos('is not valid base64', E.Message) > 0) and
-        (Pos('test262-1-x.patch', E.Message) > 0);
+        (Pos(Damaged.Name, E.Message) > 0);
   end;
   Expect<Boolean>(Raised).ToBe(True);
   Expect<string>(ReadSuiteFile(SuiteDir, TEST_PATH)).ToBe(ORIGINAL_TEST);
