@@ -1,0 +1,184 @@
+#!/usr/bin/env node
+// Checks fetch() in the wasm32-wasip1 build of GocciaRunner through the fetch
+// device (docs/webassembly.md#fetch-through-the-host), against a local HTTP
+// server: the module runs under scripts/run-wasi.js with --fetch-device, whose
+// device performs each request through Node.
+//
+// - a 200 with its headers and body, a 404, a followed redirect, redirect
+//   "error", a body over the ceiling and a request past its signal's timeout
+//   answer as the built-in client answers them, and a request still waiting
+//   at the run's --timeout ends the run;
+// - a host the net capability refuses is refused before the device sees a
+//   request, and a redirect that ends on one is refused too;
+// - without the device, fetch() fails without connecting, as before.
+//
+//   node scripts/check-wasm-fetch.js <GocciaRunner module>
+//
+// check-wasm-modules.js runs it too.
+
+'use strict';
+
+const { spawn } = require('child_process');
+const fs = require('fs');
+const http = require('http');
+const os = require('os');
+const path = require('path');
+
+const RUN_WASI = path.join(__dirname, 'run-wasi.js');
+const RUN_TIMEOUT_MS = 60000;
+const CEILING = 1024;
+const SIGNAL_TIMEOUT_MS = 300;
+const RUN_DEADLINE_MS = 1000;
+
+// The fixture server: each path answers one way. /hang never answers.
+function startServer() {
+  const hanging = new Set();
+  const server = http.createServer((request, response) => {
+    const url = new URL(request.url, 'http://fixture');
+    switch (url.pathname) {
+      case '/ok':
+        response.writeHead(200, 'OK', { 'content-type': 'text/plain', 'x-fixture': 'device' });
+        response.end('hello device');
+        return;
+      case '/redirect':
+        response.writeHead(302, 'Found', { location: '/ok' });
+        response.end();
+        return;
+      case '/redirect-away':
+        // the same server under another name, which the run does not allow
+        response.writeHead(302, 'Found', { location: `http://localhost:${server.address().port}/ok` });
+        response.end();
+        return;
+      case '/big':
+        response.writeHead(200, 'OK', { 'content-type': 'application/octet-stream' });
+        response.end(Buffer.alloc(CEILING + 1, 0x61));
+        return;
+      case '/hang':
+        hanging.add(response);
+        return;
+      default:
+        response.writeHead(404, 'Not Found', { 'content-type': 'text/plain' });
+        response.end('nope');
+    }
+  });
+  return new Promise((resolve) => {
+    server.listen(0, '127.0.0.1', () => resolve({
+      port: server.address().port,
+      close: () => {
+        for (const response of hanging) response.destroy();
+        server.closeAllConnections();
+        return new Promise((done) => server.close(done));
+      },
+    }));
+  });
+}
+
+// Runs the module without blocking this process, which serves the requests.
+function runModule(runner, dir, wasiOptions, args) {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath,
+      ['--no-warnings', RUN_WASI, '--dir', dir, ...wasiOptions, path.resolve(runner), ...args],
+      { stdio: ['ignore', 'pipe', 'pipe'] });
+    let output = '';
+    child.stdout.on('data', (chunk) => { output += chunk; });
+    child.stderr.on('data', (chunk) => { output += chunk; });
+    const timer = setTimeout(() => child.kill('SIGKILL'), RUN_TIMEOUT_MS);
+    child.on('close', (status) => {
+      clearTimeout(timer);
+      resolve({ status, output });
+    });
+  });
+}
+
+function expectLines(name, output, expected) {
+  for (const line of expected) {
+    if (!output.includes(line)) {
+      throw new Error(`${name}: expected the output to include\n  ${line}\nbut it was:\n${output}`);
+    }
+  }
+}
+
+async function checkFetch(runner) {
+  const server = await startServer();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'goccia-wasm-fetch-'));
+  try {
+    const base = `http://127.0.0.1:${server.port}`;
+    const log = path.join(dir, 'device.log');
+    const script = path.join(dir, 'fetch.js');
+    fs.writeFileSync(script, [
+      'const show = async (label, request) => {',
+      '  try {',
+      '    const r = await request;',
+      '    console.log(label, r.status, r.statusText, r.url, r.redirected, r.headers.get("x-fixture"), await r.text());',
+      '  } catch (e) {',
+      '    console.log(label, e.name, e.message);',
+      '  }',
+      '};',
+      `await show("ok", fetch("${base}/ok"));`,
+      `await show("missing", fetch("${base}/missing"));`,
+      `await show("redirect", fetch("${base}/redirect"));`,
+      `await show("refused", fetch("${base}/redirect", { redirect: "error" }));`,
+      `await show("big", fetch("${base}/big"));`,
+      `await show("hang", fetch("${base}/hang", { signal: AbortSignal.timeout(${SIGNAL_TIMEOUT_MS}) }));`,
+      `await show("away", fetch("${base}/redirect-away"));`,
+      'await show("denied", fetch("http://not-allowed.invalid/"));',
+      '',
+    ].join('\n'));
+    const engineArgs = [`--allow-net=127.0.0.1:${server.port}`, `--max-fetch-bytes=${CEILING}`, script];
+
+    const started = Date.now();
+    const withDevice = await runModule(runner, dir, ['--fetch-device', '--fetch-device-log', log], engineArgs);
+    expectLines('with the device', withDevice.output, [
+      `ok 200 OK ${base}/ok false device hello device`,
+      `missing 404 Not Found ${base}/missing false null nope`,
+      `redirect 200 OK ${base}/ok true device hello device`,
+      'refused TypeError redirect refused: the request\'s redirect mode is "error"',
+      `big TypeError HTTP response body exceeds ${CEILING} byte limit`,
+      'hang TimeoutError',
+      `away PermissionDenied net: localhost:${server.port}`,
+      'denied PermissionDenied net: not-allowed.invalid',
+    ]);
+    const requests = fs.readFileSync(log, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+    const urls = requests.map((request) => request.url);
+    if (urls.some((url) => url.includes('not-allowed.invalid'))) {
+      throw new Error(`the device received a request the engine should have refused:\n${urls.join('\n')}`);
+    }
+    if (requests[0].maxResponseBytes !== CEILING || requests[0].redirect !== 'follow' || requests[0].method !== 'GET') {
+      throw new Error(`the device received an unexpected request: ${JSON.stringify(requests[0])}`);
+    }
+    console.log(`${runner}: fetch() through the device answers as the built-in client (${Date.now() - started} ms); ` +
+      `the device received ${requests.length} requests and none for a refused host`);
+
+    const stuck = path.join(dir, 'stuck.js');
+    fs.writeFileSync(stuck, `await fetch("${base}/hang");\nconsole.log("answered");\n`);
+    const deadline = await runModule(runner, dir, ['--fetch-device'],
+      [`--allow-net=127.0.0.1:${server.port}`, `--timeout=${RUN_DEADLINE_MS}`, stuck]);
+    if (deadline.status !== 1) throw new Error(`a run stuck in fetch() exited ${deadline.status}:\n${deadline.output}`);
+    expectLines('a run stuck in fetch()', deadline.output, [`timed out after ${RUN_DEADLINE_MS}ms`]);
+    console.log(`${runner}: a run waiting on the device ends at its --timeout`);
+
+    const withoutDevice = await runModule(runner, dir, [], engineArgs);
+    expectLines('without the device', withoutDevice.output, [
+      `ok TypeError Failed to connect to host: 127.0.0.1 (this build has no network sockets)`,
+    ]);
+    console.log(`${runner}: without the device, fetch() fails without connecting`);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+    await server.close();
+  }
+}
+
+module.exports = { checkFetch };
+
+if (require.main === module) {
+  const [runner] = process.argv.slice(2);
+  if (!runner) {
+    console.error('usage: node scripts/check-wasm-fetch.js <GocciaRunner module>');
+    process.exitCode = 1;
+  } else {
+    checkFetch(runner).catch((error) => {
+      console.error(error.message ?? error);
+      process.exitCode = 1;
+    });
+  }
+}

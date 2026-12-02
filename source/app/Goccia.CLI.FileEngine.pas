@@ -87,7 +87,8 @@ var
 
 { the host config the preludes read (Goccia.Embed ConfigJson): experimental-ast installs goccia:ast }
 function HostConfigJson(const AEngineOptions: TGocciaEngineOptions; const AFileConfig: TConfigEntryArray): UnicodeString;
-{ a file's resolved settings on its engine: the language profile, the source type and the per-file limits }
+{ a file's resolved settings on its engine: the language profile, the source type and the per-file limits; on a
+  host without sockets, the fetch transport of the host's device when it offers one (Goccia.CLI.FetchDevice) }
 procedure ApplySettings(const AEngine: TGocciaEngine; const ASettings: TGocciaFileSettings);
 { a file's time, instruction and stack limits, each where ASettings gives one: the others keep the engine's value,
   so a runner sets its own default first. Apart from ApplySettings because a sandbox run's limits come from its
@@ -138,6 +139,7 @@ uses
   TextEncoding,
   TextSemantics,
 
+  Goccia.CLI.FetchDevice,
   Goccia.Core,
   Goccia.DiagnosticPaths,
   Goccia.EngineFault,
@@ -186,6 +188,11 @@ begin
     AEngine.SourceKind := gskDetect;
   end;
   AEngine.FetchMaxResponseBytes := ASettings.FetchMaxResponseBytes;
+  {$IFDEF GOCCIA_NO_SOCKETS}
+  { no sockets: fetch() goes through the host's device when it offers one,
+    and fails without connecting otherwise (Goccia.CLI.FetchDevice) }
+  AEngine.FetchTransport := HostFetchDeviceTransport;
+  {$ENDIF}
   AEngine.InspectDepth := ASettings.InspectDepth;
   AEngine.DiagnosticPathRoot := UTF8Decode(ASettings.DiagnosticPathRoot);
   AEngine.JSModuleSources := ASettings.ExperimentalJSModuleSource;

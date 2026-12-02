@@ -704,6 +704,8 @@ A host that answers requests itself, to record what a run received and replay it
 
 A transport's request records the `net.fetch` name check and the `net.dispatch` that `fetch` makes before the hand-over, and no hop decisions ([Capability Audit](capability-audit.md)). `scripts/engine/fetch-transport-test.sh` exercises the contract.
 
+On a host without sockets, the applications install one transport of their own, `TGocciaFetchDeviceTransport` (`Goccia.CLI.FetchDevice`), which hands each request to the host through the file `/.goccia/fetch` when the host offers it. An embedder building for WebAssembly can install it too ([WebAssembly — Fetch through the host](webassembly.md#fetch-through-the-host)).
+
 ## FPU Exception Mask
 
 `TGocciaEngine.Create` masks every FPU exception on the calling thread (`Goccia.Engine` `EngineInit`), so arithmetic yields `NaN`, `Infinity` and `-0` as IEEE 754 requires instead of raising. The mask is per thread and is not restored when the engine is freed; a host that relies on FPU exceptions on that thread sets its own mask again.

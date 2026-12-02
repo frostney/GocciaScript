@@ -6,7 +6,10 @@
 //   stuck in a BigInt operation, which on WebAssembly has no timer thread to
 //   do it;
 // - GocciaTestRunner runs a directory in one instance: a file that times out
-//   leaves the next file's engine as fresh as the first one's.
+//   leaves the next file's engine as fresh as the first one's;
+// - GocciaRunner's fetch() goes through the host's fetch device when the host
+//   offers one, and fails without connecting when it does not
+//   (check-wasm-fetch.js).
 //
 //   node scripts/check-wasm-modules.js <GocciaRunner module> <GocciaTestRunner module>
 
@@ -16,6 +19,8 @@ const { spawnSync } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+
+const { checkFetch } = require('./check-wasm-fetch');
 
 const RUN_WASI = path.join(__dirname, 'run-wasi.js');
 const WASI_MODULE = 'wasi_snapshot_preview1';
@@ -86,6 +91,7 @@ async function main() {
   checkTimeout(runner, 'a script that never stops', 'let i = 0;\nwhile (true) { i++; }\n');
   checkTimeout(runner, 'a BigInt operation', 'const x = (1n << 4000000n) - 1n;\nconsole.log(String(x * x).length);\n');
   checkDirectoryRun(testRunner);
+  await checkFetch(runner);
 }
 
 main().catch((error) => {
