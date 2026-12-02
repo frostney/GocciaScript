@@ -693,6 +693,7 @@ if (process.argv.includes("--self-test")) process.exit(selfTest());
 const scripts: ScriptFile[] = [];
 walkScripts(TEST_ROOT, false, scripts);
 scripts.sort((a, b) => a.path.localeCompare(b.path));
+const texts = new Map(scripts.map(({ path }) => [path, readFileSync(path, "utf8")]));
 const files = scripts
   .filter(({ path }) => path.endsWith(".js"))
   .map(({ path }) => path);
@@ -703,7 +704,7 @@ const presentCrossSurfaceContracts = new Set<string>();
 
 for (const path of files) {
   const file = toRepositoryPath(path);
-  const text = readFileSync(path, "utf8");
+  const text = texts.get(path) ?? "";
   const crossSurfaceContract = CROSS_SURFACE_CONTRACT_ALLOWLIST.get(file);
 
   if (crossSurfaceContract) {
@@ -773,7 +774,7 @@ for (const path of files) {
 
 for (const { path, inSupportDirectory } of scripts) {
   const file = toRepositoryPath(path);
-  const declares = declaresTests(readFileSync(path, "utf8"));
+  const declares = declaresTests(texts.get(path) ?? "");
   if (inSupportDirectory && declares) {
     findings.push({
       file,
