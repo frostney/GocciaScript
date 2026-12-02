@@ -15,10 +15,9 @@
 `GocciaRunner` and `GocciaTestRunner` build for WebAssembly as `wasm32-wasip1` modules, which import only WASI
 preview 1 (`wasi_snapshot_preview1`), and CI runs them under Node's `node:wasi`
 ([ADR 0235](adr/0235-applications-build-for-webassembly-with-freepascal.md)). Install the target's units with the
-toolchain (`install.sh --targets wasm32-wasip1 3.3.1-b11`), then:
+toolchain (`install.sh --lock toolchain.lock --targets wasm32-wasip1`), then:
 
 ```bash
-eval "$(fpc-toolchain env 3.3.1+11)"
 FPC_TARGET_CPU=wasm32 FPC_TARGET_OS=wasip1 ./build.pas runner testrunner
 ```
 

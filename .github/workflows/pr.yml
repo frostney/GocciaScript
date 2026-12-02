@@ -23,12 +23,6 @@ concurrency:
 permissions:
   contents: read
 
-env:
-  # The frostney/fpc-toolchain build that build and build-main both install, so
-  # the benchmark comparison measures the diff, not a compiler change. ci.yml
-  # names the same one.
-  FPC_VERSION: "3.3.1-b11"
-
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -43,8 +37,6 @@ jobs:
 
       - name: Install FPC
         uses: frostney/fpc-toolchain@fdd9d6123d52976a6f4261d21ee7dc5649160104 # v1
-        with:
-          version: ${{ env.FPC_VERSION }}
 
       - name: Check formatting
         run: ./format.pas --check
@@ -91,10 +83,16 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      # The PR's toolchain.lock over the base's, so build and build-main build
+      # with one compiler and the benchmark comparison measures the diff, not
+      # a compiler change.
+      - name: Use the PR's toolchain.lock
+        run: |
+          git fetch --no-tags origin "$GITHUB_SHA"
+          git show "$GITHUB_SHA:toolchain.lock" > toolchain.lock
+
       - name: Install FPC
         uses: frostney/fpc-toolchain@fdd9d6123d52976a6f4261d21ee7dc5649160104 # v1
-        with:
-          version: ${{ env.FPC_VERSION }}
 
       - name: Build benchmark runner and GocciaRunner (main base)
         # The PR base may predate the GocciaScriptLoader -> GocciaRunner rename.
@@ -128,8 +126,6 @@ jobs:
 
       - name: Install FPC
         uses: frostney/fpc-toolchain@fdd9d6123d52976a6f4261d21ee7dc5649160104 # v1
-        with:
-          version: ${{ env.FPC_VERSION }}
 
       - name: Build the fault-injection applications
         env:
@@ -266,7 +262,6 @@ jobs:
       - name: Install FPC with the wasm32-wasip1 units
         uses: frostney/fpc-toolchain@fdd9d6123d52976a6f4261d21ee7dc5649160104 # v1
         with:
-          version: ${{ env.FPC_VERSION }}
           targets: wasm32-wasip1
 
       - name: Build GocciaRunner and GocciaTestRunner for wasm32-wasip1
