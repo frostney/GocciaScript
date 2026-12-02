@@ -62,10 +62,15 @@ console.log("classify()...");
   assertEqual(classify(entry(125, 120, 130), entry(105, 100, 110)), "regressed", "PR max below main min is regressed");
   // Overlapping ranges → unchanged noise.
   assertEqual(classify(entry(115, 100, 130), entry(125, 110, 140)), "unchanged", "overlapping ranges are unchanged");
+  // Medians 20% apart, beyond both 10% ranges, but the ranges touch: unchanged.
+  assertEqual(classify(entry(100, 100, 110), entry(120, 109, 120)), "unchanged", "overlap alone keeps a change above the floor unmarked");
   // Disjoint, but the medians differ by less than the wider range: noise, as
   // tight runs of one build next to a wide spread of the other.
   assertEqual(classify(entry(100, 99, 101), entry(110, 102, 125)), "unchanged", "a change inside the noise floor is unchanged");
   assertEqual(noiseFloor(entry(100, 99, 101), entry(110, 102, 125)), (23 / 110) * 100, "the floor is the wider relative range");
+  // A side without a measured throughput is not a change, whatever its bounds.
+  assertEqual(classify(entry(100, 100, 100), entry(NaN, 110, 120)), "unchanged", "an unmeasured PR side is unchanged");
+  assertEqual(classify(entry(0, 0, 0), entry(10, 10, 10)), "unchanged", "an unmeasured main side is unchanged");
   // No main entry → new.
   assertEqual(classify(undefined, entry(125, 110, 140)), "new", "missing main entry is new");
 }
@@ -126,6 +131,17 @@ console.log("buildBenchmarkComparison() with a regression...");
   assert(body.includes("🔴 1 regressed"), "a disjoint lower range is a regression");
   assert(body.includes("<details open>"), "a file with a significant change starts expanded");
   assert(body.includes("(median ±12.5%)"), "the noise floor line is the median benchmark's floor");
+}
+
+// -- buildBenchmarkComparison(): two benchmarks with one name ---------------------
+
+console.log("buildBenchmarkComparison() with a repeated benchmark name...");
+{
+  const { body } = buildBenchmarkComparison({
+    bytecodeData: report("benchmarks/a.js", [bench("a", "same", 1000, 990, 1010), bench("a", "same", 10, 9.9, 10.1)]),
+    bytecodeMain: report("benchmarks/a.js", [bench("a", "same", 1000, 990, 1010), bench("a", "same", 10, 9.9, 10.1)]),
+  });
+  assert(body.includes("2 unchanged") && !body.includes("regressed"), "each of two same-named benchmarks is compared with its own main entry");
 }
 
 // -- buildBenchmarkComparison(): no main build to compare --------------------------

@@ -478,17 +478,11 @@ jobs:
           # build-main is optional: a failed build-main job leaves this empty.
           chmod +x build-main/* 2>/dev/null || true
 
-      # Same-runner A/B (issue #815, ADR 0240): the PR and `main` builds are
-      # measured on this one runner, on the PR's `benchmarks/` workloads, by
-      # scripts/benchmark-ab.js. It runs each file in a process of its own, one
-      # at a time: files measured side by side share this runner's two cores
-      # (four SMT threads) and only one file's thread holds the JIT, which moved
-      # whole files by up to 2x between runs. Per file the two builds alternate
-      # over five runs, each on a fresh copy of the binary, and the report
-      # keeps the median run with the slowest and fastest beside it, which the
-      # comment's noise floor reads. 50 ms calibration and one round per run
-      # keep the leg near 16 min; the spread between runs, not rounds, is what
-      # the comparison needs.
+      # Same-runner A/B of the PR's `benchmarks/` workloads by
+      # scripts/benchmark-ab.js; docs/benchmarks.md (PR Benchmark Comparison)
+      # describes the method (issue #815, ADR 0240). 50 ms calibration and one
+      # round per run keep the leg near 16 min: the comparison reads the spread
+      # between runs, not between rounds.
       #
       # One cheap, discarded warm-up pass first ramps the runner CPU off its
       # idle clock and warms the OS file cache for the benchmark sources.
@@ -501,9 +495,11 @@ jobs:
       # `main` is built from the PR's base commit, so it cannot run benchmarks the
       # PR newly adds or changes to use new language features: such a benchmark
       # has no baseline entry and renders as 🆕 new. Only the PR build's
-      # failures fail the step. Without a `main` build (build-main failed), the
-      # PR build runs alone and the comment shows its numbers without a
-      # comparison. `timeout` (GNU coreutils) caps the whole measurement.
+      # failures, a non-zero exit included, fail the step. Without a `main`
+      # build (build-main failed), the PR build runs alone and the comment shows
+      # its numbers without a comparison. A run gets 2 min and the driver starts
+      # none after 25 min, then writes both reports with what it measured;
+      # `timeout` (GNU coreutils) is the backstop for the whole step.
       - name: Run benchmarks (PR and main base, interleaved)
         env:
           GOCCIA_BENCH_CALIBRATION_MS: 50
@@ -513,7 +509,7 @@ jobs:
             timeout -k 30 1800 node scripts/benchmark-ab.js \
               --baseline build-main/GocciaBenchmarkRunner --candidate build/GocciaBenchmarkRunner \
               --baseline-output benchmark-main.json --candidate-output benchmark.json \
-              --repetitions 5 benchmarks
+              --repetitions 5 --timeout-ms 120000 --budget-ms 1500000 benchmarks
           else
             timeout -k 30 1800 ./build/GocciaBenchmarkRunner benchmarks --jobs=1 --no-progress --format=json --output=benchmark.json
           fi
@@ -560,7 +556,9 @@ jobs:
           grep -q '"totalBenchmarks":' benchmark.json
           grep -q '"jobCount":' benchmark.json
 
+      # Uploaded after a failed measurement too, so its report says which run failed.
       - name: Upload results
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: benchmark
@@ -568,6 +566,7 @@ jobs:
           path: benchmark.json
 
       - name: Upload main results
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: benchmark-main

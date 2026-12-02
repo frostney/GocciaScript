@@ -16,10 +16,16 @@
 // `repetitionOpsPerSec` lists them all, so the comparison's ranges are the
 // spread between whole runs rather than between the rounds of one run.
 //
+// The baseline may fail what the candidate adds; only the candidate's
+// failures, a non-zero exit included, fail the driver. A binary that times out
+// on a file is not run on that file again, and once the time budget is spent
+// no further runs start: the reports are written with what was measured.
+//
 // Usage:
 //   node scripts/benchmark-ab.js --baseline <runner> --candidate <runner>
 //     --baseline-output <json> --candidate-output <json>
-//     [--repetitions <odd n>] [--timeout-ms <ms>] <dir|file>...
+//     [--repetitions <odd n>] [--timeout-ms <ms per run>] [--budget-ms <ms>]
+//     <dir|file>...
 
 const fs = require('fs');
 const path = require('path');
@@ -29,8 +35,14 @@ const { makeOwnedTempDir } = require('./lib/owned-temp-dir.js');
 
 const BENCHMARK_EXTENSIONS = new Set(['.js', '.jsx', '.ts', '.tsx', '.mjs', '.mts']);
 
+function positiveInteger(value, option) {
+  const number = Number(value);
+  if (!Number.isInteger(number) || number < 1) throw new Error(`${option} must be a positive whole number`);
+  return number;
+}
+
 function parseArgs(argv) {
-  const options = { repetitions: 5, timeoutMs: 600000, paths: [] };
+  const options = { repetitions: 5, timeoutMs: 120000, budgetMs: Infinity, paths: [] };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     const value = () => {
@@ -42,8 +54,9 @@ function parseArgs(argv) {
     else if (arg === '--candidate') options.candidate = value();
     else if (arg === '--baseline-output') options.baselineOutput = value();
     else if (arg === '--candidate-output') options.candidateOutput = value();
-    else if (arg === '--repetitions') options.repetitions = Number(value());
-    else if (arg === '--timeout-ms') options.timeoutMs = Number(value());
+    else if (arg === '--repetitions') options.repetitions = positiveInteger(value(), arg);
+    else if (arg === '--timeout-ms') options.timeoutMs = positiveInteger(value(), arg);
+    else if (arg === '--budget-ms') options.budgetMs = positiveInteger(value(), arg);
     else if (arg.startsWith('--')) throw new Error(`unknown option ${arg}`);
     else options.paths.push(arg);
   }
@@ -51,28 +64,30 @@ function parseArgs(argv) {
     if (!options[key]) throw new Error(`--${key.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)} is required`);
   }
   // An odd count gives every benchmark a median that one repetition measured.
-  if (!Number.isInteger(options.repetitions) || options.repetitions < 1 || options.repetitions % 2 === 0) {
-    throw new Error('--repetitions must be an odd number of at least 1');
-  }
+  if (options.repetitions % 2 === 0) throw new Error('--repetitions must be an odd number');
   if (options.paths.length === 0) throw new Error('name at least one benchmark file or directory');
   return options;
 }
 
-// The files the runner itself would run for these paths, sorted, without helpers/.
+// The files the runner itself would run for these paths, sorted, without
+// helpers/. A file named outright must be one the runner takes.
 function benchmarkFiles(paths) {
   const files = [];
-  const visit = (entry) => {
+  const visit = (entry, named) => {
     const stat = fs.statSync(entry);
     if (stat.isDirectory()) {
       for (const name of fs.readdirSync(entry)) {
         if (name === 'helpers') continue;
-        visit(path.join(entry, name));
+        visit(path.join(entry, name), false);
       }
     } else if (BENCHMARK_EXTENSIONS.has(path.extname(entry))) {
       files.push(entry.split(path.sep).join('/'));
+    } else if (named) {
+      throw new Error(`${entry} is not a benchmark file (${[...BENCHMARK_EXTENSIONS].join(', ')})`);
     }
   };
-  for (const entry of paths) visit(entry);
+  for (const entry of paths) visit(entry, true);
+  if (files.length === 0) throw new Error(`no benchmark files in ${paths.join(', ')}`);
   return [...new Set(files)].sort();
 }
 
@@ -91,38 +106,56 @@ function runOnce(command, file, outputFile, timeoutMs) {
     report = null;
   }
   const fileReport = report?.files?.[0] ?? null;
+  const timedOut = proc.error?.code === 'ETIMEDOUT';
   return {
     exitCode: proc.status,
     signal: proc.signal || null,
+    timedOut,
     fileReport,
-    diagnostic: fileReport ? '' : `${proc.error ? proc.error.message : ''}${proc.stderr || ''}`.slice(0, 4000),
+    // One file per process: the run's memory is the file's.
+    memory: report?.memory ?? null,
+    diagnostic: `${timedOut ? `timed out after ${timeoutMs} ms\n` : ''}${proc.error && !timedOut ? `${proc.error.message}\n` : ''}${proc.stderr || ''}`.slice(-4000),
   };
 }
+
+// A run that was not started, for the reports.
+const notRun = (reason) => ({ exitCode: null, signal: null, timedOut: false, fileReport: null, memory: null, diagnostic: reason });
+
+const runOk = (run) => run.exitCode === 0 && run.fileReport !== null;
 
 const benchmarkKey = (benchmark) => `${benchmark.suite} > ${benchmark.name}`;
 
 // A file's report from its repetitions: each benchmark takes the repetition
 // that measured its median throughput, with the repetitions' spread beside it.
+// Every run of a file registers its benchmarks in the same order, and two may
+// share a name, so a benchmark is its position; runs whose lists differ are
+// not compared.
 function mergeRepetitions(fileName, runs) {
   const measured = runs.filter((run) => run.fileReport);
+  const failure = runs.find((run) => !runOk(run));
+  const error = failure ? failure.diagnostic || `exited ${failure.exitCode ?? failure.signal}` : null;
   if (measured.length === 0) {
     return {
       fileName,
       ok: false,
-      error: runs[0]?.diagnostic || 'the runner wrote no report',
+      error: error || 'the runner wrote no report',
       benchmarks: [],
       timing: { lex_ns: 0, parse_ns: 0, compile_ns: 0, exec_ns: 0, total_ns: 0 },
+      memory: null,
     };
   }
   const first = measured[0].fileReport;
-  const benchmarks = first.benchmarks.map((template) => {
-    const key = benchmarkKey(template);
-    const found = measured.map((run) => run.fileReport.benchmarks.find((b) => benchmarkKey(b) === key));
-    const entries = found.filter((b) => b && !b.error && b.opsPerSec > 0);
-    // A benchmark that failed or went missing in any repetition reports that.
+  const keys = first.benchmarks.map(benchmarkKey);
+  const sameList = measured.every(
+    (run) => run.fileReport.benchmarks.length === keys.length && run.fileReport.benchmarks.every((b, i) => benchmarkKey(b) === keys[i]),
+  );
+  const benchmarks = first.benchmarks.map((template, index) => {
+    if (!sameList) return { ...template, error: 'its runs registered different benchmarks' };
+    const found = measured.map((run) => run.fileReport.benchmarks[index]);
+    const entries = found.filter((b) => !b.error && b.opsPerSec > 0);
+    // A benchmark that failed in a repetition, or missed one, reports that.
     if (entries.length !== runs.length) {
-      const error = found.find((b) => b?.error)?.error;
-      return { ...template, error: error || template.error || 'failed or missing in a repetition' };
+      return { ...template, error: found.find((b) => b.error)?.error || template.error || 'failed or not run in a repetition' };
     }
     const ops = entries.map((b) => b.opsPerSec);
     const middle = median(ops);
@@ -136,19 +169,45 @@ function mergeRepetitions(fileName, runs) {
       repetitionOpsPerSec: ops,
     };
   });
-  // One pass's time: the median repetition's.
-  const totalNs = median(measured.map((run) => run.fileReport.timing?.total_ns || 0));
+  // One pass's time and memory: the run that took the median time.
+  const time = (run) => run.fileReport.timing?.total_ns || 0;
+  const middleRun = [...measured].sort((a, b) => time(a) - time(b))[(measured.length - 1) >> 1];
   return {
     ...first,
-    ok: measured.length === runs.length && measured.every((run) => run.fileReport.ok !== false),
+    ok: failure === undefined && sameList && first.ok !== false,
+    error: error ?? first.error ?? null,
     benchmarks,
-    timing: { ...first.timing, total_ns: totalNs },
+    timing: { ...middleRun.fileReport.timing, total_ns: time(middleRun) },
+    memory: middleRun.memory ?? null,
   };
 }
 
+// The files' memory over one pass, each file in a process of its own: what
+// accumulates is summed, what bounds is the largest. Heap figures belong to one
+// process each and are left out.
+function passMemory(files) {
+  const gcs = files.map((file) => file.memory?.gc).filter(Boolean);
+  if (gcs.length === 0) return null;
+  const sum = (field) => gcs.reduce((total, gc) => total + (gc[field] || 0), 0);
+  const max = (field) => Math.max(...gcs.map((gc) => gc[field] || 0));
+  return {
+    gc: {
+      liveBytes: max('liveBytes'),
+      peakLiveBytes: max('peakLiveBytes'),
+      allocatedDuringRunBytes: sum('allocatedDuringRunBytes'),
+      limitBytes: max('limitBytes'),
+      collections: sum('collections'),
+      collectedObjects: sum('collectedObjects'),
+    },
+  };
+}
+
+// totalDurationNanoseconds is one pass's time: the files' median runs, one
+// after another, as the runner reports a run of one file at a time.
 function report(files, repetitions) {
   return {
     files,
+    memory: passMemory(files),
     jobCount: 1,
     totalBenchmarks: files.reduce((sum, file) => sum + file.benchmarks.length, 0),
     totalDurationNanoseconds: files.reduce((sum, file) => sum + (file.timing?.total_ns || 0), 0),
@@ -168,6 +227,7 @@ function main() {
   let copyIndex = 0;
   for (const file of files) {
     const copies = [];
+    const timedOut = new Set();
     for (const binary of binaries) binary.runs.set(file, []);
     for (let repetition = 0; repetition < options.repetitions; repetition += 1) {
       // A fresh copy of each binary per repetition samples a new code placement
@@ -181,10 +241,15 @@ function main() {
       }
       copyIndex += 1;
       for (const binary of engineOrderForRepetition(binaries, repetition, 'alternate')) {
-        const run = runOnce(binary.copy, file, path.join(tempDir, `${binary.name}.json`), options.timeoutMs);
+        const label = `${file} ${binary.name} rep ${repetition + 1}/${options.repetitions}`;
+        let run;
+        if (timedOut.has(binary.name)) run = notRun('not run: an earlier run of this file timed out');
+        else if (Date.now() - started >= options.budgetMs) run = notRun(`not run: the ${options.budgetMs} ms budget was spent`);
+        else run = runOnce(binary.copy, file, path.join(tempDir, `${binary.name}.json`), options.timeoutMs);
+        if (run.timedOut) timedOut.add(binary.name);
         binary.runs.get(file).push(run);
-        const status = run.fileReport ? 'ok' : `failed (exit ${run.exitCode ?? run.signal})`;
-        console.error(`${file} ${binary.name} rep ${repetition + 1}/${options.repetitions}: ${status}`);
+        if (runOk(run)) console.error(`${label}: ok`);
+        else console.error(`${label}: failed (exit ${run.exitCode ?? run.signal})\n${run.diagnostic.trim()}`);
       }
     }
     for (const copy of copies) fs.rmSync(copy, { force: true });
@@ -199,8 +264,10 @@ function main() {
     fs.writeFileSync(output, `${JSON.stringify(report(merged, options.repetitions), null, 2)}\n`);
   }
   console.error(`${files.length} files x ${options.repetitions} repetitions x 2 binaries in ${Math.round((Date.now() - started) / 1000)} s`);
-  // The baseline may lack what the candidate adds; only the candidate's failures fail the run.
-  if (candidateFailed) process.exitCode = 1;
+  if (candidateFailed) {
+    console.error('the candidate failed: see the failed runs above');
+    process.exitCode = 1;
+  }
 }
 
 if (require.main === module) {
@@ -212,4 +279,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { parseArgs, benchmarkFiles, mergeRepetitions, report };
+module.exports = { parseArgs, benchmarkFiles, mergeRepetitions, passMemory, report };

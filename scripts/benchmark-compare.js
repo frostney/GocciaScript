@@ -64,8 +64,10 @@ const normalizeBenchmark = (benchmark) => ({
   variancePercentage: benchmark.variancePercentage ?? 0,
 });
 
+// null unless both sides measured a positive, finite throughput.
 const calculateChange = (baseEntry, currentEntry) => {
-  if (!baseEntry || !baseEntry.opsPerSec) return null;
+  const measured = (entry) => entry && Number.isFinite(entry.opsPerSec) && entry.opsPerSec > 0;
+  if (!measured(baseEntry) || !measured(currentEntry)) return null;
   return ((currentEntry.opsPerSec - baseEntry.opsPerSec) / baseEntry.opsPerSec) * 100;
 };
 
@@ -90,14 +92,27 @@ const classify = (baseEntry, currentEntry) => {
   return 'unchanged';
 };
 
+// Each benchmark of a file under its own key: two may share a suite and name,
+// so a later one with the same label is keyed by its occurrence.
+function benchmarkKeys(benchmarks) {
+  const seen = new Map();
+  return benchmarks.map((b) => {
+    const label = `${b.suite} > ${b.name}`;
+    const count = (seen.get(label) || 0) + 1;
+    seen.set(label, count);
+    return count === 1 ? label : `${label} #${count}`;
+  });
+}
+
 function buildMap(data) {
   const map = {};
   if (!data) return map;
   for (const file of data.files) {
     const m = {};
-    for (const b of file.benchmarks) {
-      if (!b.error) m[`${b.suite} > ${b.name}`] = normalizeBenchmark(b);
-    }
+    const keys = benchmarkKeys(file.benchmarks);
+    file.benchmarks.forEach((b, i) => {
+      if (!b.error) m[keys[i]] = normalizeBenchmark(b);
+    });
     map[file.fileName] = m;
   }
   return map;
@@ -135,7 +150,8 @@ function buildBenchmarkComparison(options) {
     const base = mainMap[fileName] || {};
     const fileS = newStats();
     let fileRows = '';
-    const benches = file.benchmarks.filter((b) => !b.error);
+    const keys = benchmarkKeys(file.benchmarks);
+    const benches = file.benchmarks.map((b, i) => ({ bench: b, key: keys[i] })).filter(({ bench }) => !bench.error);
     totalBenchmarks += benches.length;
 
     if (hasMain) {
@@ -146,8 +162,7 @@ function buildBenchmarkComparison(options) {
       fileRows += '|-----------|---------|\n';
     }
 
-    for (const bench of benches) {
-      const key = `${bench.suite} > ${bench.name}`;
+    for (const { bench, key } of benches) {
       const current = normalizeBenchmark(bench);
       const baseEntry = base[key];
 
