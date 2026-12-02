@@ -5519,7 +5519,7 @@ begin
     O^.Aux2 := MkInt(I + 1);
     if K = 2 then Value := MkInt(I)
     else if not GetElemV(RootAt(TempTop - 1), MkInt(I), Value) then begin PopRoots(2); Exit(False); end;
-    PopRoots(1);
+    PopRoots(2);
     if K = 3 then
     begin
       { entries: CreateArrayFromList(« index, value ») }
@@ -5531,7 +5531,6 @@ begin
       PopRoots(1);
       Value := MkPtr(O);
     end;
-    PopRoots(1);
     Done := False;
     Exit(True);
   end;
