@@ -15,7 +15,8 @@ unit Goccia.Test262.Corrections;
   run applied is left as it is. One that neither applies nor is already there
   stops the run, because the pinned test has changed under it, and so does one
   the checkout's own commit already has, because the pin has taken its pull
-  request in: either way the patch is due to be deleted. }
+  request in: either way the patch is due to be deleted. Runners started at
+  once on one suite take turns, under a lock named after its physical path. }
 
 interface
 
@@ -66,6 +67,10 @@ function Test262CorrectionOutcomeText(
 implementation
 
 uses
+  {$IFDEF UNIX}
+  BaseUnix,
+  Unix,
+  {$ENDIF}
   Classes,
   Process,
   StrUtils,
@@ -91,6 +96,11 @@ const
   GIT_CEILING_VARIABLE = 'GIT_CEILING_DIRECTORIES';
   { variables that point git at another repository than the suite's }
   GIT_INDEX_VARIABLE = 'GIT_INDEX_FILE';
+  {$IFNDEF UNIX}
+  { how long a run waits for another to finish with the suite's corrections }
+  LOCK_TIMEOUT_MS = 120000;
+  LOCK_RETRY_MS = 50;
+  {$ENDIF}
   GIT_REDIRECT_VARIABLES: array[0..5] of string = ('GIT_DIR', 'GIT_WORK_TREE',
     GIT_INDEX_VARIABLE, 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY',
     GIT_CEILING_VARIABLE);
@@ -277,33 +287,152 @@ begin
 end;
 
 { True when the suite is a git checkout whose HEAD commit already has the
-  correction. It is checked against an index of its own, read from HEAD, so
+  correction. It is checked against a private index read from HEAD, so
   neither the working tree nor what the suite's own index has staged can make
-  it look so. A suite that is not a checkout, or has no commit, gives False. }
+  it look so, and the suite's index is neither read nor locked. A suite that
+  is not a checkout, or has no commit, gives False; one whose HEAD git cannot
+  read into the private index raises. }
 function CommitHasCorrection(const ASuiteDir, AName: string;
   const APatch: RawByteString): Boolean;
 var
-  IndexPath, Output: string;
+  IndexPath, IndexVariable, Output: string;
 begin
+  if RunGit(ASuiteDir, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'],
+     '', [], Output) <> 0 then
+    Exit(False);
   IndexPath := IncludeTrailingPathDelimiter(GetTempDir(False)) +
     Format('goccia-test262-index-%d', [GetProcessID]);
+  IndexVariable := GIT_INDEX_VARIABLE + '=' + IndexPath;
   try
-    if RunGit(ASuiteDir, ['read-tree', '--index-output=' + IndexPath, 'HEAD'],
-       '', [], Output) <> 0 then
-      Exit(False);
+    if RunGit(ASuiteDir, ['read-tree', 'HEAD'], '', [IndexVariable],
+       Output) <> 0 then
+      raise ETest262Correction.CreateFmt(
+        'cannot check whether the commit of the test262 suite at %s already ' +
+        'has the correction %s: git read-tree HEAD failed: %s',
+        [ASuiteDir, AName, Trim(Output)]);
     Result := RunGitApply(ASuiteDir, AName, ['--check', '--reverse',
-      '--cached'], APatch, [GIT_INDEX_VARIABLE + '=' + IndexPath], Output) = 0;
+      '--cached'], APatch, [IndexVariable], Output) = 0;
   finally
     DeleteFile(IndexPath);
   end;
 end;
 
+type
+  TSuiteLock = record
+    Handle: THandle;
+    Path: string;
+  end;
+
+{ An exclusive lock on the suite at its physical path ASuite, held while a
+  correction is checked and applied, so that runners started at once on one
+  checkout do not apply it twice or read a file one of them is rewriting. Its
+  file is in the temporary directory, named after the path, and goes when the
+  lock is released; the lock goes with the handle, also when the runner
+  dies. }
+function LockSuite(const ASuite: string): TSuiteLock;
+var
+  Hash: UInt32;
+  K: Integer;
+  PathBytes: RawByteString;
+  {$IFDEF UNIX}
+  Held, Named: Stat;
+  {$ELSE}
+  Deadline: QWord;
+  {$ENDIF}
+begin
+  { FNV-1a over the path's UTF-8 bytes }
+  PathBytes := UTF8Encode(ASuite);
+  Hash := $811C9DC5;
+  for K := 1 to Length(PathBytes) do
+    Hash := UInt32((QWord(Hash xor Ord(PathBytes[K])) * $01000193) and
+      $FFFFFFFF);
+  Result.Path := IncludeTrailingPathDelimiter(GetTempDir(False)) +
+    Format('goccia-test262-corrections-%s.lock', [IntToHex(Hash, 8)]);
+  {$IFDEF UNIX}
+  repeat
+    Result.Handle := fpOpen(AnsiString(Result.Path), O_RDWR or O_CREAT, &600);
+    if Result.Handle = THandle(-1) then
+      raise ETest262Correction.CreateFmt('cannot open the lock file %s: %s',
+        [Result.Path, SysErrorMessage(fpgeterrno)]);
+    if fpFlock(Result.Handle, LOCK_EX) <> 0 then
+    begin
+      FileClose(Result.Handle);
+      raise ETest262Correction.CreateFmt('cannot lock %s: %s',
+        [Result.Path, SysErrorMessage(fpgeterrno)]);
+    end;
+    { the run that held it before may have removed the file on release, and
+      another run may lock a new one at that path: hold the lock only on the
+      file the path still names }
+    if (fpFStat(Result.Handle, Held) = 0) and
+       (fpStat(AnsiString(Result.Path), Named) = 0) and
+       (Held.st_dev = Named.st_dev) and (Held.st_ino = Named.st_ino) then
+      Exit;
+    FileClose(Result.Handle);
+  until False;
+  {$ELSE}
+  Deadline := GetTickCount64 + LOCK_TIMEOUT_MS;
+  repeat
+    Result.Handle := FileCreate(Result.Path, fmShareExclusive, 0);
+    if Result.Handle <> THandle(-1) then
+      Exit;
+    Sleep(LOCK_RETRY_MS);
+  until GetTickCount64 > Deadline;
+  raise ETest262Correction.CreateFmt('cannot lock %s: another run holds it',
+    [Result.Path]);
+  {$ENDIF}
+end;
+
+procedure UnlockSuite(const ALock: TSuiteLock);
+begin
+  { removed while still held, so no run locks the file once it is gone from
+    the path (Unix); on Windows no other run can open it until it is closed }
+  {$IFDEF UNIX}
+  DeleteFile(ALock.Path);
+  {$ENDIF}
+  FileClose(ALock.Handle);
+  {$IFNDEF UNIX}
+  DeleteFile(ALock.Path);
+  {$ENDIF}
+end;
+
+{ Applies APatch to the suite ASuite, whose lock the caller holds }
+function ApplyLocked(const ASuite, AName: string;
+  const APatch: RawByteString): TTest262CorrectionOutcome;
+var
+  Output, ReverseOutput: string;
+begin
+  if CommitHasCorrection(ASuite, AName, APatch) then
+    raise ETest262Correction.CreateFmt(
+      'the test262 suite at %s already has the correction %s in its own ' +
+      'commit: the pin in scripts/test262-suite-sha.txt includes its pull ' +
+      'request, so delete it from scripts/test262-patches', [ASuite, AName]);
+  if RunGitApply(ASuite, AName, ['--check'], APatch, [], Output) = 0 then
+  begin
+    if RunGitApply(ASuite, AName, [], APatch, [], Output) = 0 then
+      Exit(tcoApplied);
+    raise ETest262Correction.CreateFmt(
+      'the test262 correction %s did not apply to the suite at %s: %s',
+      [AName, ASuite, Trim(Output)]);
+  end;
+  if RunGitApply(ASuite, AName, ['--check', '--reverse'], APatch, [],
+     ReverseOutput) <> 0 then
+    raise ETest262Correction.CreateFmt(
+      'the test262 correction %s does not apply to the suite at %s, and it ' +
+      'is not there already: the suite has changed what it corrects. If the ' +
+      'pin in scripts/test262-suite-sha.txt now includes its pull request, ' +
+      'delete it from scripts/test262-patches. git said: %s',
+      [AName, ASuite, Trim(Output)]);
+  { the working tree has it and the commit does not: an earlier run's }
+  Result := tcoAlreadyApplied;
+end;
+
 function ApplyTest262Correction(const ASuiteDir: string;
   const ACorrection: TTest262Correction): TTest262CorrectionOutcome;
 var
-  Suite, Output, ReverseOutput: string;
+  Suite: string;
   Patch: RawByteString;
   Paths: TStringArray;
+  Lock: TSuiteLock;
 begin
   { git finds the repository from the physical directory, so the ceiling
     above it comes from the physical path too: a suite reached through a
@@ -319,34 +448,12 @@ begin
       [ACorrection.Name]);
   if not SuiteHasCorrectionDirectory(Suite, Paths) then
     Exit(tcoNotInSuite);
-
-  if CommitHasCorrection(Suite, ACorrection.Name, Patch) then
-    raise ETest262Correction.CreateFmt(
-      'the test262 suite at %s already has the correction %s in its own ' +
-      'commit: the pin in scripts/test262-suite-sha.txt includes its pull ' +
-      'request, so delete it from scripts/test262-patches',
-      [Suite, ACorrection.Name]);
-  if RunGitApply(Suite, ACorrection.Name, ['--check'], Patch, [], Output) = 0 then
-  begin
-    if RunGitApply(Suite, ACorrection.Name, [], Patch, [], Output) = 0 then
-      Exit(tcoApplied);
-    { another run on the same suite may have applied it in between }
-    if RunGitApply(Suite, ACorrection.Name, ['--check', '--reverse'], Patch,
-       [], ReverseOutput) <> 0 then
-      raise ETest262Correction.CreateFmt(
-        'the test262 correction %s did not apply to the suite at %s: %s',
-        [ACorrection.Name, Suite, Trim(Output)]);
-  end
-  else if RunGitApply(Suite, ACorrection.Name, ['--check', '--reverse'],
-    Patch, [], ReverseOutput) <> 0 then
-    raise ETest262Correction.CreateFmt(
-      'the test262 correction %s does not apply to the suite at %s, and it ' +
-      'is not there already: the suite has changed what it corrects. If the ' +
-      'pin in scripts/test262-suite-sha.txt now includes its pull request, ' +
-      'delete it from scripts/test262-patches. git said: %s',
-      [ACorrection.Name, Suite, Trim(Output)]);
-  { the working tree has it and the commit does not: an earlier run's }
-  Result := tcoAlreadyApplied;
+  Lock := LockSuite(Suite);
+  try
+    Result := ApplyLocked(Suite, ACorrection.Name, Patch);
+  finally
+    UnlockSuite(Lock);
+  end;
 end;
 
 function Test262CorrectionOutcomeText(

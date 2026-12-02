@@ -49,12 +49,13 @@ summary:
 A correction stops the run with exit `1`, naming it and the suite, when the checkout's `HEAD` already has it, since
 the pin then includes its pull request, and when it neither applies nor is already there, since the pinned test has
 changed under it: either way the patch is due to be deleted. `HEAD` is checked first, with `git apply --check
---reverse --cached` against an index of its own read from `HEAD`, so neither the working tree nor what the checkout
-has staged can hide it. It also stops the run when a file of the correction has no `--- a/` or `+++ b/` header with an
-unquoted path, such as a rename with no change: without its paths the runner cannot tell a partial suite. `git apply`
-runs with `GIT_CEILING_DIRECTORIES` set to the suite's physical parent (symbolic links resolved), so a suite inside
-another repository is corrected too. `scripts/apply-test262-patches.sh` and the workflows' steps that ran it are
-removed.
+--reverse --cached` against a private index read from `HEAD` (`GIT_INDEX_FILE`), so neither the working tree nor what
+the checkout has staged can hide it, and the checkout's own index is not touched. It also stops the run when a file of
+the correction has no `--- a/` or `+++ b/` header with an unquoted path, such as a rename with no change: without its
+paths the runner cannot tell a partial suite. `git apply` runs with `GIT_CEILING_DIRECTORIES` set to the suite's
+physical parent (symbolic links resolved), so a suite inside another repository is corrected too. Runners started at
+once on one suite take turns, under a lock file in the temporary directory named after the suite's physical path and
+removed on release. `scripts/apply-test262-patches.sh` and the workflows' steps that ran it are removed.
 
 The corrections are applied in the checkout, not in memory, because a module test reads its own file, and the files
 it imports, through the engine's module loader: only the files on disk reach every test that reads them.

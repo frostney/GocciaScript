@@ -82,6 +82,7 @@ type
     procedure TestAStagedCorrectionIsNotTheCommits;
     procedure TestACorrectedCommitStopsTheRunWhateverTheWorkingTreeHas;
     procedure TestUnreadablePathsStopTheRun;
+    procedure TestTheCheckoutsIndexIsLeftAlone;
     {$IFDEF UNIX}
     procedure TestASuiteReachedThroughALinkIsCorrected;
     {$ENDIF}
@@ -110,7 +111,10 @@ begin
       if (Search.Name = '.') or (Search.Name = '..') then
         Continue;
       Path := IncludeTrailingPathDelimiter(ADirectory) + Search.Name;
-      if (Search.Attr and faDirectory) <> 0 then
+      { a link is removed itself, never followed into its target }
+      if (Search.Attr and faSymLink) <> 0 then
+        DeleteFile(Path)
+      else if (Search.Attr and faDirectory) <> 0 then
         RemoveTree(Path)
       else
         DeleteFile(Path);
@@ -151,6 +155,8 @@ begin
     'tree has', TestACorrectedCommitStopsTheRunWhateverTheWorkingTreeHas);
   Test('a correction whose paths cannot be read stops the run',
     TestUnreadablePathsStopTheRun);
+  Test('the checkout''s index is neither read nor locked',
+    TestTheCheckoutsIndexIsLeftAlone);
   {$IFDEF UNIX}
   Test('a suite reached through a symbolic link is corrected',
     TestASuiteReachedThroughALinkIsCorrected);
@@ -430,6 +436,16 @@ begin
   Expect<string>(ReadSuiteFile(SuiteDir, TEST_PATH)).ToBe(ORIGINAL_TEST);
 end;
 
+procedure TTest262CorrectionsTests.TestTheCheckoutsIndexIsLeftAlone;
+begin
+  { another git command holds the checkout's index; the check of HEAD reads
+    it into an index of its own, so it neither waits for nor needs the lock }
+  WriteSuiteFile(SuiteDir, TEST_PATH, CORRECTED_TEST);
+  CommitSuite;
+  WriteSuiteFile(SuiteDir, '.git/index.lock', '');
+  Expect<Boolean>(RaisesWith(CORRECTION_PATCH, 'in its own commit')).ToBe(True);
+end;
+
 {$IFDEF UNIX}
 procedure TTest262CorrectionsTests.TestASuiteReachedThroughALinkIsCorrected;
 var
@@ -446,9 +462,13 @@ begin
   Link := IncludeTrailingPathDelimiter(FRoot) + 'link';
   Expect<Integer>(fpSymlink(PAnsiChar(AnsiString(Suite)),
     PAnsiChar(AnsiString(Link)))).ToBe(0);
-  Expect<Boolean>(ApplyTest262Correction(Link,
-    Correction(CORRECTION_PATCH)) = tcoApplied).ToBe(True);
-  Expect<string>(ReadSuiteFile(Suite, TEST_PATH)).ToBe(CORRECTED_TEST);
+  try
+    Expect<Boolean>(ApplyTest262Correction(Link,
+      Correction(CORRECTION_PATCH)) = tcoApplied).ToBe(True);
+    Expect<string>(ReadSuiteFile(Suite, TEST_PATH)).ToBe(CORRECTED_TEST);
+  finally
+    fpUnlink(PAnsiChar(AnsiString(Link)));
+  end;
 end;
 {$ENDIF}
 

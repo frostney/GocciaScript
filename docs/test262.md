@@ -192,7 +192,8 @@ CI's on the same commit and the same pinned checkout
   partial suite, such as a synthetic one in a test). A correction that neither
   applies nor is already there stops the run with exit 1, naming it, and so
   does one the checkout's `HEAD` already has, whatever its working tree or
-  index hold. A suite that has such a directory needs `git` on the `PATH`.
+  index hold. Runners started at once on one suite take turns. A suite that
+  has such a directory needs `git` on the `PATH`.
 
 Other machine settings are not pinned: the default locale, for one, follows the
 machine's. The checkout must keep the line endings test262 committed, so check
