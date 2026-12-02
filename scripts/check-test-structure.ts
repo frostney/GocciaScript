@@ -10,6 +10,7 @@
  * Usage:
  *   bun run scripts/check-test-structure.ts
  *   bun run scripts/check-test-structure.ts --verbose
+ *   bun run scripts/check-test-structure.ts --self-test
  */
 
 import { existsSync, readFileSync, readdirSync } from "node:fs";
@@ -275,36 +276,23 @@ const toRepositoryPath = (path: string): string =>
 const escapeRegularExpression = (value: string): string =>
   value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-// A committed node_modules tree under tests/ is a module-resolution fixture
-// whose files are third-party-shaped package sources, not suites. The test
-// runner skips those directories for the same reason, so the layout rules here
-// must not be applied to them either.
+// The directories GocciaTestRunner's directory discovery never collects from
+// (TEST_DISCOVERY_EXCLUDED_DIRECTORIES in source/app/GocciaTestRunner.dpr),
+// and the extensions it collects. A committed node_modules tree is a
+// module-resolution fixture whose files are third-party-shaped package
+// sources: no rule here applies to it. helpers/ and fixtures/ hold the modules
+// and data the tests beside them import or read, so a suite there would never
+// run, and a module outside them runs as a test file of its own.
 const EXCLUDED_DIRECTORY_NAMES = new Set(["node_modules"]);
-
-// GocciaTestRunner's directory discovery (TEST_DISCOVERY_EXCLUDED_DIRECTORIES
-// in source/app/GocciaTestRunner.dpr): these extensions, outside directories
-// with these names. helpers/ and fixtures/ hold what the tests beside them
-// import or read, so a suite there would never run, and a module outside them
-// would run as a test file of its own.
-const SCRIPT_EXTENSIONS = [".js", ".jsx", ".ts", ".tsx", ".mjs", ".mts"];
 const SUPPORT_DIRECTORY_NAMES = new Set(["helpers", "fixtures"]);
+const SCRIPT_EXTENSIONS = [".js", ".jsx", ".ts", ".tsx", ".mjs", ".mts"];
 
-const walkJavaScript = (directory: string, output: string[]): void => {
-  for (const entry of readdirSync(directory, { withFileTypes: true })) {
-    const path = join(directory, entry.name);
-    if (entry.isDirectory()) {
-      if (EXCLUDED_DIRECTORY_NAMES.has(entry.name)) continue;
-      walkJavaScript(path, output);
-    } else if (entry.name.endsWith(".js")) {
-      output.push(path);
-    }
-  }
-};
+type ScriptFile = { path: string; inSupportDirectory: boolean };
 
 const walkScripts = (
   directory: string,
   inSupportDirectory: boolean,
-  output: { path: string; inSupportDirectory: boolean }[],
+  output: ScriptFile[],
 ): void => {
   for (const entry of readdirSync(directory, { withFileTypes: true })) {
     const path = join(directory, entry.name);
@@ -321,14 +309,153 @@ const walkScripts = (
   }
 };
 
-// A call of describe, test or it (with any modifiers, such as test.runIf(...)
-// or describe.each(...)) outside comments; a method named describe() is not one.
-const declaresTests = (text: string): boolean =>
-  /(?:^|[^.\w$])(?:describe|test|it)(?:\.\w+)*\s*\((?!\s*\)\s*[:{])/m.test(
-    text
-      .replace(/\/\*[\s\S]*?\*\//g, "")
-      .replace(/(^|[^:"'`\\])\/\/[^\n]*/g, "$1"),
+// The source with the contents of comments and of string and template literals
+// blanked to spaces, offsets and lines kept, so a word in one is not code. A
+// quoted string ends at its line's end, so an unclosed quote (in a regular
+// expression literal, or a fixture made to fail to parse) blanks one line at
+// most.
+const codeOnly = (text: string): string => {
+  const out = text.split("");
+  const blank = (index: number) => {
+    if (out[index] !== "\n") out[index] = " ";
+  };
+  // the brace depths at which an open template's ${ ... } substitutions resume it
+  const templates: number[] = [];
+  let braces = 0;
+  let index = 0;
+  const skipTemplateText = (): void => {
+    while (index < text.length) {
+      const character = text[index];
+      if (character === "\\") {
+        blank(index);
+        blank(index + 1);
+        index += 2;
+      } else if (character === "`") {
+        index++;
+        return;
+      } else if (character === "$" && text[index + 1] === "{") {
+        templates.push(braces);
+        braces++;
+        index += 2;
+        return;
+      } else {
+        blank(index);
+        index++;
+      }
+    }
+  };
+  while (index < text.length) {
+    const character = text[index];
+    const next = text[index + 1];
+    if (character === "/" && next === "/") {
+      while (index < text.length && text[index] !== "\n") blank(index++);
+    } else if (character === "/" && next === "*") {
+      const close = text.indexOf("*/", index + 2);
+      const stop = close < 0 ? text.length : close + 2;
+      while (index < stop) blank(index++);
+    } else if (character === "'" || character === '"') {
+      index++;
+      while (index < text.length && text[index] !== character && text[index] !== "\n") {
+        if (text[index] === "\\") blank(index++);
+        blank(index++);
+      }
+      index++;
+    } else if (character === "`") {
+      index++;
+      skipTemplateText();
+    } else if (character === "{") {
+      braces++;
+      index++;
+    } else if (character === "}") {
+      braces--;
+      index++;
+      if (templates.length > 0 && templates[templates.length - 1] === braces) {
+        templates.pop();
+        skipTemplateText();
+      }
+    } else {
+      index++;
+    }
+  }
+  return out.join("");
+};
+
+// Whether the file registers a test: a call of describe, test or it, with any
+// modifiers (test.runIf(...)(...), describe.each(...)(...), a tagged
+// test.each`...`), also through a namespace or an alias imported from
+// goccia:test or vitest. A method definition named like one (a snapshot
+// serializer's test(value) { ... }) and a method call on another object
+// (pattern.test(text)) are not.
+const declaresTests = (text: string): boolean => {
+  const code = codeOnly(text);
+  const names = new Set(["describe", "test", "it"]);
+  const namespaces: string[] = [];
+  for (const match of text.matchAll(
+    /import\s*(?:\*\s*as\s+([\w$]+)|\{([^}]*)\})\s*from\s*["'](?:goccia:test|vitest)["']/g,
+  )) {
+    if (match[1]) namespaces.push(match[1]);
+    for (const specifier of (match[2] ?? "").split(",")) {
+      const alias = /^\s*(describe|test|it)\s+as\s+([\w$]+)\s*$/.exec(specifier);
+      if (alias) names.add(alias[2]);
+    }
+  }
+  const owner = namespaces.length > 0
+    ? `(?:(?:${namespaces.map(escapeRegularExpression).join("|")})\\s*\\.\\s*)?`
+    : "";
+  const call = new RegExp(
+    `(?<![\\w$.])${owner}(?:${[...names].map(escapeRegularExpression).join("|")})` +
+      "((?:\\s*\\.\\s*[\\w$]+)*)\\s*([(`])",
+    "g",
   );
+  for (const match of code.matchAll(call)) {
+    if (match[2] === "`") {
+      if (match[1]) return true; // a tagged table: test.each`...`
+      continue;
+    }
+    let depth = 0;
+    let index = (match.index ?? 0) + match[0].length - 1;
+    for (; index < code.length; index++) {
+      if (code[index] === "(") depth++;
+      else if (code[index] === ")" && --depth === 0) break;
+    }
+    let after = index + 1;
+    while (/\s/.test(code[after] ?? "")) after++;
+    // `name(...) {` or `name(...): Type {` defines a method or function
+    if (code[after] !== "{" && code[after] !== ":") return true;
+  }
+  return false;
+};
+
+const selfTest = (): number => {
+  const cases: [string, boolean, string][] = [
+    ["a suite", true, 'describe("x", () => {\n  test("y", () => {});\n});\n'],
+    ["a title on the next line", true, 'test(\n  "x",\n  () => {},\n);\n'],
+    ["a computed title", true, "for (const c of cases) {\n  test(c.id, () => {});\n}\n"],
+    ["a conditional suite", true, 'describe.runIf(ok)("x", () => {});\n'],
+    ["a table", true, 'test.each([[1], [2]])("x %d", (n) => {});\n'],
+    ["a tagged table", true, "test.each`\n  a | b\n  ${1} | ${2}\n`(\"$a\", () => {});\n"],
+    ["a namespace import", true, 'import * as testing from "goccia:test";\ntesting.test("x", () => {});\n'],
+    ["an aliased import", true, 'import { test as check } from "goccia:test";\ncheck("x", () => {});\n'],
+    ["a module", false, "export const answer = 42;\n"],
+    ["a call in a string", false, 'export const expected = "test(example)";\n'],
+    ["a call in a template", false, "export const expected = `describe(${name})`;\n"],
+    ["a call in a comment", false, '// test("x", () => {})\n/* describe("y") */\nexport {};\n'],
+    ["a method call", false, "export const matches = (s) => /a/.test(s);\n"],
+    ["a serializer's methods", false, "export default {\n  test(value) {\n    return true;\n  },\n  serialize(value) {\n    return String(value);\n  },\n};\n"],
+    ["a typed method", false, "class A {\n  describe(): string {\n    return \"a\";\n  }\n}\n"],
+    ["a function declaration", false, "export function test(value) {\n  return value;\n}\n"],
+    ["a file made not to parse", false, 'export const broken = "unterminated;\nexport const x = (;\n'],
+  ];
+  let failures = 0;
+  for (const [name, expected, source] of cases) {
+    if (declaresTests(source) !== expected) {
+      failures++;
+      console.error(`self-test: "${name}" should ${expected ? "" : "not "}count as declaring tests`);
+    }
+  }
+  if (failures === 0) console.log(`self-test: ${cases.length} cases passed`);
+  return failures === 0 ? 0 : 1;
+};
 
 const lineAt = (text: string, index: number): number =>
   text.slice(0, index).split("\n").length;
@@ -561,9 +688,14 @@ const findMisplacedPrototypeContract = (
   return locations.length > 0 ? Math.min(...locations) : undefined;
 };
 
-const files: string[] = [];
-walkJavaScript(TEST_ROOT, files);
-files.sort();
+if (process.argv.includes("--self-test")) process.exit(selfTest());
+
+const scripts: ScriptFile[] = [];
+walkScripts(TEST_ROOT, false, scripts);
+scripts.sort((a, b) => a.path.localeCompare(b.path));
+const files = scripts
+  .filter(({ path }) => path.endsWith(".js"))
+  .map(({ path }) => path);
 
 const findings: Finding[] = [];
 let allowlistedChecks = 0;
@@ -639,9 +771,6 @@ for (const path of files) {
   }
 }
 
-const scripts: { path: string; inSupportDirectory: boolean }[] = [];
-walkScripts(TEST_ROOT, false, scripts);
-scripts.sort((a, b) => a.path.localeCompare(b.path));
 for (const { path, inSupportDirectory } of scripts) {
   const file = toRepositoryPath(path);
   const declares = declaresTests(readFileSync(path, "utf8"));
@@ -718,6 +847,7 @@ if (findings.length > 0) {
 }
 
 console.log(
-  `${files.length} JavaScript test file(s) checked; ` +
+  `${scripts.length} script file(s) under tests/ placed; ` +
+    `${files.length} JavaScript test file(s) checked; ` +
     `${allowlistedChecks} justified structural exception(s).`,
 );

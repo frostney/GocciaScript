@@ -20,6 +20,8 @@ ENGINE = sys.argv[1]
 JOBS = int(sys.argv[2]) if len(sys.argv) > 2 else 12
 PATHS = sys.argv[3:] or ['tests']
 EXTS = ('.js', '.jsx', '.ts', '.tsx', '.mjs', '.mts')
+# GocciaTestRunner's discovery (TEST_DISCOVERY_EXCLUDED_DIRECTORIES): it never collects a file in these directories
+EXCLUDED_DIRS = ('node_modules', 'helpers', 'fixtures')
 TIMEOUT_S = 120
 # Tests that a dropped value is reclaimed while its frame is suspended or alive. A bytecode file's suspensions keep
 # every register (the verifier drops the compiler's live counts, which it cannot check), so after a round trip such
@@ -33,7 +35,7 @@ def discover(root):
         return [root]
     out = []
     for d, subdirs, files in os.walk(root):
-        subdirs[:] = sorted(s for s in subdirs if s != 'node_modules')
+        subdirs[:] = sorted(s for s in subdirs if s not in EXCLUDED_DIRS)
         out += [os.path.join(d, f) for f in sorted(files) if f.endswith(EXTS)]
     return out
 

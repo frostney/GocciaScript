@@ -243,15 +243,18 @@ fixtures.
 A module or data file that tests import or read, and that declares no tests of
 its own, goes in a `helpers/` directory beside them (or in the repository's
 `fixtures/` directory when several folders share it). `GocciaTestRunner -P
-tests` does not collect files under a directory named `helpers` or `fixtures`,
-so a helper may throw, fail to parse or reach outside its folder on load: only
-the tests that import it evaluate it. Every other script file under `tests/` is
-a test file and runs on its own.
+tests` does not collect files under a directory named `helpers` or `fixtures`
+(or `node_modules`), so a helper may throw, fail to parse or reach outside its
+folder on load: only the tests that import it evaluate it. Every other script
+file under `tests/` is a test file and runs on its own.
 
-`scripts/check-test-structure.ts` enforces the rule both ways: a file under
-`tests/` outside those directories that declares no `describe`, `test` or `it`
-fails the check, and so does a file inside one that declares any, since the
-runner would never run it.
+`scripts/check-test-structure.ts` enforces the rule both ways: a script under
+`tests/` outside those directories that registers no `describe`, `test` or `it`
+fails the check, and so does a script inside `helpers/` or `fixtures/` that
+registers one, since the runner would never run it. The CI drivers that walk
+`tests/` themselves (`scripts/run-wasm-test-suite.js`,
+`scripts/engine/gcstress-tests.py` and
+`scripts/engine/artifact-roundtrip-tests.py`) skip the same directories.
 
 ### Coverage Perspectives
 
@@ -611,7 +614,7 @@ Pascal unit tests (`*.Test.pas`) exist as a tertiary layer for behavior that can
 
 The `GocciaTestRunner` program:
 
-1. Scans the provided path for `.js`, `.jsx`, `.ts`, `.tsx`, `.mjs`, and `.mts` files. A directory named `node_modules`, `helpers` or `fixtures` is never descended into: a committed `node_modules` tree is a module-resolution fixture the suites beside it import (see [Module Resolution](module-resolution.md)), and `helpers/` and `fixtures/` hold the modules and data the tests beside them import or read, some of them made to fail on load ([Helpers and fixtures](#helpers-and-fixtures)). A file in one of them still runs when its path is given directly.
+1. Scans the provided path for `.js`, `.jsx`, `.ts`, `.tsx`, `.mjs`, and `.mts` files. While it walks a directory it skips every subdirectory named `node_modules`, `helpers` or `fixtures`: a committed `node_modules` tree is a module-resolution fixture the suites beside it import (see [Module Resolution](module-resolution.md)), and `helpers/` and `fixtures/` hold the modules and data the tests beside them import or read, some of them made to fail on load ([Helpers and fixtures](#helpers-and-fixtures)). A path given on the command line is taken as it is: a file in one of them runs when named, and a directory named is walked, though its own subdirectories with those names are still skipped.
 2. For each file, on a thread of its own (at most `--jobs` at once), creates a fresh `TGocciaEngine` (`Goccia.Embed`) with the capability set its options and `goccia.json` resolve to, applies source type from CLI/config or `.mjs`/`.mts` inference, prepares the host (`TGocciaEngine.PrepareHost`: console, timers, web APIs and the `goccia:*` modules, and the `FFI` global when that set grants `ffi` through `--allow-ffi` or the `permissions` block of the file's `goccia.json`), injects `--global`/`--globals`, and installs the testing API (`InstallTestingAPI` in `Goccia.HostAPI`).
 3. Loads and runs the source (`TGocciaEngine.Run`). The testing prelude calls each test function through the host, so `--max-stack` counts from the test function's frame. After the suites, the runner waits for the work the tests left pending, such as a timer an `afterAll` set, and a rejection that work leaves unhandled fails the file.
 4. Executes the script — `describe`/`test` blocks register themselves during execution. Nested `describe` blocks are supported; suite names are composed with ` > ` separators (e.g., `"Outer > Inner"`). Skip state is inherited by nested describes.

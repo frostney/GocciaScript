@@ -64,8 +64,9 @@ const
 
   { directories whose files the tests beside them import or read, never suites of their own: a node_modules tree
     is a module-resolution fixture, and helpers/ and fixtures/ hold modules and data, some made to fail on load.
-    A file in one still runs when named on the command line. scripts/check-test-structure.ts and
-    scripts/run-wasm-test-suite.js keep the same list. }
+    Only subdirectories are skipped: a file or directory named on the command line is taken as it is.
+    scripts/check-test-structure.ts, scripts/run-wasm-test-suite.js, scripts/engine/gcstress-tests.py and
+    scripts/engine/artifact-roundtrip-tests.py keep the same list. }
   TEST_DISCOVERY_EXCLUDED_DIRECTORIES: array[0..2] of string = (NODE_MODULES_DIRECTORY_NAME, 'helpers', 'fixtures');
 
 type

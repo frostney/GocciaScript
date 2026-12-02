@@ -22,6 +22,8 @@ JOBS = int(sys.argv[2]) if len(sys.argv) > 2 else 12
 DIRS = sys.argv[3:] or ['tests']
 KB = os.environ.get('GOCCIA_NURSERY_KB', '16')
 EXTS = ('.js', '.jsx', '.ts', '.tsx', '.mjs', '.mts')
+# GocciaTestRunner's discovery (TEST_DISCOVERY_EXCLUDED_DIRECTORIES): it never collects a file in these directories
+EXCLUDED_DIRS = ('node_modules', 'helpers', 'fixtures')
 TIMEOUT_S = 600   # a stressed run verifies the heap at every collection
 MEM_KB = 4000000  # address-space cap, as the reference runs have
 
@@ -29,7 +31,7 @@ MEM_KB = 4000000  # address-space cap, as the reference runs have
 def discover(root):
     out = []
     for d, subdirs, files in os.walk(root):
-        subdirs[:] = sorted(s for s in subdirs if s != 'node_modules')
+        subdirs[:] = sorted(s for s in subdirs if s not in EXCLUDED_DIRS)
         out += [os.path.join(d, f) for f in sorted(files) if f.endswith(EXTS)]
     return out
 
