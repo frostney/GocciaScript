@@ -2,8 +2,9 @@ program ModuleCompileCacheTest;
 
 { An embedder's compiled module cache (TGocciaEngine.ModuleCacheLookup and ModuleCacheStore, docs/embedding.md):
   a run that fills it and a run that hits it print the same, report errors at the same place and keep a changed file
-  reloading; an entry the cache answers with that does not fit (damaged, another profile, another path) compiles
-  from source instead. }
+  reloading, keep the compiled liveness at suspensions and report warnings; an answer that does not fit (bytes this
+  process did not store, another profile, another path) compiles from source instead, and a failed run leaves no hook
+  behind. }
 
 {$mode delphiunicode}{$H+}
 
@@ -21,6 +22,8 @@ type
   public
     Entries: TDictionary<UnicodeString, RawByteString>;
     Lookups, Hits, Stores: Integer;
+    { the lookups and content checks, in order, by file name }
+    Log: TStringList;
     { what the next lookups answer instead of a stored entry, for the module whose path ends with OverridePath }
     OverridePath: UnicodeString;
     OverrideBytes: RawByteString;
@@ -29,6 +32,7 @@ type
     class function KeyOf(const Path, Source: UnicodeString; Completion: Boolean): UnicodeString; static;
     function Lookup(const Path, Source: UnicodeString; Completion: Boolean; out Bytes: RawByteString): Boolean;
     procedure Store(const Path, Source: UnicodeString; Completion: Boolean; const Bytes: RawByteString);
+    procedure ContentCheck(const Path: UnicodeString; const B: RawByteString);
     procedure ResetCounts;
     function EntryFor(const PathEnd: UnicodeString): RawByteString;
   end;
@@ -57,11 +61,13 @@ constructor TTestCache.Create;
 begin
   inherited Create;
   Entries := TDictionary<UnicodeString, RawByteString>.Create;
+  Log := TStringList.Create;
 end;
 
 destructor TTestCache.Destroy;
 begin
   Entries.Free;
+  Log.Free;
   inherited;
 end;
 
@@ -73,6 +79,7 @@ end;
 function TTestCache.Lookup(const Path, Source: UnicodeString; Completion: Boolean; out Bytes: RawByteString): Boolean;
 begin
   Inc(Lookups);
+  Log.Add('lookup ' + ExtractFileName(Path));
   Bytes := '';
   if (OverridePath <> '') and (Copy(Path, Length(Path) - Length(OverridePath) + 1, MaxInt) = OverridePath) then
   begin
@@ -89,11 +96,17 @@ begin
   Entries.AddOrSetValue(KeyOf(Path, Source, Completion), Bytes);
 end;
 
+procedure TTestCache.ContentCheck(const Path: UnicodeString; const B: RawByteString);
+begin
+  Log.Add('check ' + ExtractFileName(Path));
+end;
+
 procedure TTestCache.ResetCounts;
 begin
   Lookups := 0;
   Hits := 0;
   Stores := 0;
+  Log.Clear;
 end;
 
 function TTestCache.EntryFor(const PathEnd: UnicodeString): RawByteString;
@@ -176,11 +189,13 @@ begin
     begin
       Engine.ModuleCacheLookup := Cache.Lookup;
       Engine.ModuleCacheStore := Cache.Store;
+      Engine.ModuleContentCheck := Cache.ContentCheck;
     end
     else
     begin
       Engine.ModuleCacheLookup := nil;
       Engine.ModuleCacheStore := nil;
+      Engine.ModuleContentCheck := nil;
     end;
     R := Engine.Run(Dir + Entry, ReadFile(Entry));
     Output.Lines.Delimiter := '|';
@@ -236,6 +251,10 @@ begin
     Check(Hit = Plain, 'cached run printed ' + Hit + ', uncached ' + Plain);
     Check((Cache.Lookups = 2) and (Cache.Hits = 2) and (Cache.Stores = 0),
       Format('cached run: %d lookups, %d hits, %d stores', [Cache.Lookups, Cache.Hits, Cache.Stores]));
+    { the module file is read and checked before the cache is asked; the entry's text comes from Run }
+    Check((Cache.Log.IndexOf('check lib.mjs') >= 0) and
+      (Cache.Log.IndexOf('check lib.mjs') < Cache.Log.IndexOf('lookup lib.mjs')),
+      'cached run: lib.mjs looked up before its content check: ' + Cache.Log.CommaText);
 
     { a changed file is another key: looked up, missed, compiled and stored; the entry still hits }
     WriteProgram(LIB_V2);
@@ -315,7 +334,8 @@ begin
     Cache.ResetCounts;
     RunMain(Cache, R, nil, False, True);
     Check(R.Ok and (R.ResultText = Plain.ResultText), 'cached completion: ' + R.ResultText);
-    Check(Cache.Hits = 2, Format('cached completion: %d hits', [Cache.Hits]));
+    Check((Cache.Hits = 2) and (Cache.Stores = 0),
+      Format('cached completion: %d hits, %d stores', [Cache.Hits, Cache.Stores]));
   finally
     Cache.Free;
   end;
@@ -337,7 +357,8 @@ begin
     RunMain(Cache, R);
     Cache.ResetCounts;
     RunMain(Cache, R);
-    Check(Cache.Hits = 2, Format('link error run: %d hits', [Cache.Hits]));
+    Check((Cache.Hits = 2) and (Cache.Stores = 0),
+      Format('link error run: %d hits, %d stores', [Cache.Hits, Cache.Stores]));
     Check(not R.Ok and (R.ErrorFile = Plain.ErrorFile) and (R.ErrorLine = Plain.ErrorLine) and
       (R.ErrorColumn = Plain.ErrorColumn) and (R.ErrorText = Plain.ErrorText),
       Format('cached link error %s:%d:%d %s, uncached %s:%d:%d %s', [R.ErrorFile, R.ErrorLine, R.ErrorColumn,
@@ -384,7 +405,9 @@ begin
       Cached := Sequence(Cache);
       Cache.ResetCounts;
       Cached := Sequence(Cache);
-      Check(Cache.Hits > 0, 'reused engine: no hits');
+      { six entries and both versions of the library, every one an accepted hit }
+      Check((Cache.Hits = 8) and (Cache.Stores = 0),
+        Format('reused engine: %d hits, %d stores', [Cache.Hits, Cache.Stores]));
       Check(Cached = Plain, 'reused engine, cached: ' + Cached + LineEnding + 'uncached: ' + Plain);
     finally
       Cache.Free;
@@ -393,16 +416,148 @@ begin
   WriteLn('ok   a reused engine with collections keeps reloading a changed module file');
 end;
 
+procedure TestSuspensionKeepsCompiledLiveness;
+{ a generator suspended at a yield keeps no reference to the value it yielded (tests/language/generators/
+  yielded-value-released.js): cached code must drop it as a compile from source does, where a bytecode file's
+  verifier would keep every register of the suspended frame }
+var Cache: TTestCache; R: TGocciaRunResult; Plain, Filled, Hit: UnicodeString;
 begin
-  Dir := IncludeTrailingPathDelimiter(GetTempDir(False)) + 'goccia-module-cache-' + IntToStr(GetProcessID) +
-    PathDelim;
-  ForceDirectories(Dir);
+  WriteFile('lib.mjs',
+    'const SIZE = 32 * 1024 * 1024;' + LineEnding +
+    'const collect = () => { Goccia.gc(); return Goccia.gc.bytesAllocated; };' + LineEnding +
+    'const source = { *produce() { yield new ArrayBuffer(SIZE); yield 2; } };' + LineEnding +
+    'export const run = () => {' + LineEnding +
+    '  const iterator = source.produce();' + LineEnding +
+    '  const baseline = collect();' + LineEnding +
+    '  let result = iterator.next();' + LineEnding +
+    '  const length = result.value.byteLength;' + LineEnding +
+    '  result = null;' + LineEnding +
+    '  Goccia.gc();' + LineEnding +
+    '  const kept = Goccia.gc.bytesAllocated - baseline >= SIZE / 2;' + LineEnding +
+    '  return `${kept ? "kept" : "released"} ${length} ${iterator.next().value}`;' + LineEnding +
+    '};');
+  WriteFile('main.mjs', 'import { run } from "./lib.mjs";' + LineEnding + 'console.log(run());');
+  Plain := RunMain(nil, R);
+  Check(Plain = 'released 33554432 2', 'uncached: ' + Plain);
+  Cache := TTestCache.Create;
+  try
+    Filled := RunMain(Cache, R);
+    Check(Filled = Plain, 'filling run: ' + Filled);
+    Cache.ResetCounts;
+    Hit := RunMain(Cache, R);
+    Check((Cache.Hits = 2) and (Cache.Stores = 0), Format('liveness: %d hits, %d stores', [Cache.Hits, Cache.Stores]));
+    Check(Hit = Plain, 'cached run: ' + Hit);
+  finally
+    Cache.Free;
+  end;
+  WriteLn('ok   cached code does not keep what a suspended generator yielded, as a compile from source does not');
+end;
+
+type
+  TWarnings = class
+  public
+    Count: Integer;
+    procedure Warning(const FileName, Message, Suggestion: UnicodeString; Line, Column: Integer);
+  end;
+
+procedure TWarnings.Warning(const FileName, Message, Suggestion: UnicodeString; Line, Column: Integer);
+begin
+  Inc(Count);
+end;
+
+procedure TestWarningsAreNotCached;
+{ a module whose compile warns is never stored, so every run reports its warnings }
+var Cache: TTestCache; Engine: TGocciaEngine; Warnings: TWarnings; Profile: TLangProfile; R: TGocciaRunResult;
+  Got: UnicodeString; I: Integer;
+begin
+  WriteFile('lib.mjs', 'var legacy = 1;' + LineEnding + 'export const value = legacy + 1;');
+  WriteFile('main.mjs', 'import { value } from "./lib.mjs";' + LineEnding + 'console.log(value);');
+  Cache := TTestCache.Create;
+  Warnings := TWarnings.Create;
+  try
+    for I := 1 to 2 do
+    begin
+      Engine := TGocciaEngine.Create;
+      try
+        Profile := Engine.Profile;
+        Profile.WarningUnsupported := True;
+        Engine.Profile := Profile;
+        Engine.OnModuleWarning := Warnings.Warning;
+        Warnings.Count := 0;
+        Cache.ResetCounts;
+        Got := RunMain(Cache, R, Engine);
+        Check(Warnings.Count > 0, Format('run %d: no module warning (%s)', [I, Got]));
+        if I = 2 then
+          Check((Cache.Hits = 1) and (Cache.Stores = 0),
+            Format('second run: %d hits, %d stores (the entry hits, the warning module compiles)', [Cache.Hits,
+              Cache.Stores]));
+      finally
+        Engine.Free;
+      end;
+    end;
+  finally
+    Warnings.Free;
+    Cache.Free;
+  end;
+  WriteLn('ok   a module whose compile warns is not stored, so its warnings are reported every run');
+end;
+
+procedure TestFailedRunLeavesNoHook;
+{ an entry that does not compile ends its run's hooks: a later setup load does not reach the callbacks }
+var Cache: TTestCache; Engine: TGocciaEngine; R: TGocciaRunResult; Err: UnicodeString;
+begin
+  WriteFile('main.mjs', 'export const = ;');
+  WriteFile('globals.mjs', 'export const fromGlobals = 1;');
+  Cache := TTestCache.Create;
+  try
+    Engine := TGocciaEngine.Create;
+    try
+      RunMain(Cache, R, Engine);
+      Check(not R.Ok and not R.Compiled, 'the entry compiled: ' + R.ErrorText);
+      Engine.ModuleCacheLookup := nil;
+      Engine.ModuleCacheStore := nil;
+      Engine.ModuleContentCheck := nil;
+      Cache.ResetCounts;
+      Err := '';
+      Check(Engine.InjectModuleGlobals(Dir + 'globals.mjs', Err), 'globals module: ' + Err);
+      Check((Cache.Lookups = 0) and (Cache.Log.Count = 0), 'a setup load after the failed run reached the callbacks: ' +
+        Cache.Log.CommaText);
+    finally
+      Engine.Free;
+    end;
+  finally
+    Cache.Free;
+    DeleteFile(Dir + 'globals.mjs');
+  end;
+  WriteLn('ok   a run whose entry does not compile leaves no hook behind');
+end;
+
+{ claims a directory of its own in the temp directory, as TestingPascalLibrary's CreateUniqueTempDir does (that unit
+  is not one of the engine's) }
+function CreateOwnTempDir: string;
+var N: Integer;
+begin
+  for N := 1 to 1000 do
+  begin
+    Result := IncludeTrailingPathDelimiter(GetTempDir(False)) + 'goccia-module-cache-' + IntToStr(GetProcessID) +
+      '-' + IntToStr(N);
+    if CreateDir(Result) then Exit(IncludeTrailingPathDelimiter(Result));
+    if not DirectoryExists(Result) then raise Exception.Create('cannot create ' + Result);
+  end;
+  raise Exception.Create('no free temp directory name');
+end;
+
+begin
+  Dir := CreateOwnTempDir;
   try
     TestFillThenHit;
     TestRefusedEntries;
     TestCompletionIsPartOfTheKey;
     TestLinkErrorLocations;
     TestReloadOnReusedEngine;
+    TestSuspensionKeepsCompiledLiveness;
+    TestWarningsAreNotCached;
+    TestFailedRunLeavesNoHook;
   finally
     DeleteFile(Dir + 'main.mjs');
     DeleteFile(Dir + 'lib.mjs');

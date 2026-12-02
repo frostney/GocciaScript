@@ -21,7 +21,9 @@ procedure InitEval;
 { every function compiled with its code now (On), as for a bytecode file, or lazily again as GOCCIA_LAZY says }
 procedure SetEagerCompile(On: Boolean); noinline;
 { whether SetEagerCompile(True) is in force, for a caller that sets it for a while and puts it back }
-function EagerCompileOn: Boolean;
+function EagerCompileOn: Boolean; noinline;
+{ how many warnings the last restricted-profile parse of a module or entry reported (OnWarning, OnModuleWarning) }
+function LastParseWarningCount: Integer; noinline;
 { sets a TGocciaParser's options from the active language profile (Goccia.Core) }
 procedure ApplyProfileOptions(P: TObject; Module: Boolean);
 { the CLIs' front-end options (Goccia.SourcePipeline) for the active profile and the goal }
@@ -151,6 +153,11 @@ end;
 function EagerCompileOn: Boolean;
 begin
   Result := LazyMode = 1;
+end;
+
+function LastParseWarningCount: Integer;
+begin
+  Result := EntryWarningCount;
 end;
 
 function LazyOn: Boolean;

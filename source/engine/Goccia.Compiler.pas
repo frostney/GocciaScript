@@ -86,7 +86,9 @@ function ReserveTemplateSites(N: Integer): Integer; noinline;
   time (opGetGlobal, opSetGlobal) }
 procedure SetArtifactCompile(On: Boolean); noinline;
 { whether SetArtifactCompile(True) is in force, for a caller that sets it for a while and puts it back }
-function ArtifactCompileOn: Boolean;
+function ArtifactCompileOn: Boolean; noinline;
+{ CompileCoverage, for another unit }
+function CompileCoverageOn: Boolean; noinline;
 
 { a ModuleRequest Record as a string: the specifier, then #1 and its type attribute when it has one }
 function ModuleRequestKey(const Spec, AType: UnicodeString): UnicodeString;
@@ -364,6 +366,11 @@ end;
 function ArtifactCompileOn: Boolean;
 begin
   Result := ArtifactCompile;
+end;
+
+function CompileCoverageOn: Boolean;
+begin
+  Result := CompileCoverage;
 end;
 
 { GLexFind for the code being compiled: none for a bytecode file's (SetArtifactCompile) }

@@ -58,14 +58,21 @@ type
 function SaveArtifact(const A: TGocciaArtifact): TBytes;
 { reads and verifies Size bytes at Data (borrowed for the call only): False with Err set when they are not a
   valid bytecode file for this engine. The templates are registered with this thread's engine (they live as
-  long as it); their ModuleId is ModuleId and their SourceName RuntimeName (the module's logical address). }
+  long as it); their ModuleId is ModuleId and their SourceName RuntimeName (the module's logical address).
+  A suspension's live register count is the compiler's proof, which a file cannot be trusted to carry: the verifier
+  sets it to every register, unless KeepSuspensionLiveness says the bytes are this engine's own (Goccia.Modules'
+  compiled module cache, which only passes bytes it knows this process wrote). }
 function LoadArtifact(Data: PByte; Size: Int64; const RuntimeName: UnicodeString; ModuleId: Integer;
-  out A: TGocciaArtifact; var Err: UnicodeString): Boolean;
+  out A: TGocciaArtifact; var Err: UnicodeString; KeepSuspensionLiveness: Boolean = False): Boolean;
 { whether the bytes start as a bytecode file of any engine (the magic) }
 function LooksLikeArtifact(Data: PByte; Size: Int64): Boolean;
 { the source path a bytecode file of this engine records (its header only, checked as LoadArtifact checks it):
   False with Err set when the bytes are not such a file }
 function ArtifactSourcePath(Data: PByte; Size: Int64; out Path: UnicodeString; var Err: UnicodeString): Boolean;
+{ the source path and compile profile a bytecode file of this engine records (its header only, checked as
+  LoadArtifact checks it): False with Err set when the bytes are not such a file }
+function ArtifactHeader(Data: PByte; Size: Int64; out Path: UnicodeString; out Profile: TGocciaCompileProfile;
+  out Unrestricted: Boolean; var Err: UnicodeString): Boolean;
 { the engine fingerprint stored in the header }
 function EngineFingerprint: QWord;
 { the profile code compiled now has (ModuleSource: the experimental JS module source flag), as a bytecode file
@@ -862,6 +869,10 @@ begin
   for I := 0 to High(T^.Children) do Scramble(T^.Children[I]);
 end;
 
+threadvar
+  { LoadArtifact's KeepSuspensionLiveness, for the verifier }
+  KeepLiveness: Boolean;
+
 procedure VerifyArtifact(const A: TGocciaArtifact);
 begin
   if ScrambleSeed < 0 then ScrambleSeed := StrToInt64Def(GetEnvironmentVariable('GOCCIA_ARTIFACT_SCRAMBLE'), 0);
@@ -925,6 +936,45 @@ begin
   SourcePath := R.Text;
 end;
 
+{ the compile profile after the header }
+procedure ReadProfile(var R: TReader; out Profile: TGocciaCompileProfile; out Unrestricted: Boolean);
+var B: Byte;
+begin
+  Profile := Default(TGocciaCompileProfile);
+  Profile.CompatibilityMask := UInt32(R.I32);
+  Profile.PreprocessorMask := UInt32(R.I32);
+  B := R.U8; if B > 1 then Fail('invalid profile flag in bytecode file');
+  Profile.StrictTypes := B = 1;
+  B := R.U8; if B > 1 then Fail('invalid profile flag in bytecode file');
+  Profile.WarningUnsupportedFeatures := B = 1;
+  B := R.U8; if B > Ord(High(TGocciaBytecodeSourceType)) then Fail('invalid source type in bytecode file');
+  Profile.SourceType := TGocciaBytecodeSourceType(B);
+  B := R.U8; if B > 1 then Fail('invalid profile flag in bytecode file');
+  Unrestricted := B = 1;
+  Profile.Validate;
+end;
+
+function ArtifactHeader(Data: PByte; Size: Int64; out Path: UnicodeString; out Profile: TGocciaCompileProfile;
+  out Unrestricted: Boolean; var Err: UnicodeString): Boolean;
+var R: TReader;
+begin
+  Path := '';
+  Profile := Default(TGocciaCompileProfile);
+  Unrestricted := False;
+  try
+    ReadHead(R, Data, Size, Path);
+    ReadProfile(R, Profile, Unrestricted);
+    Result := True;
+  except
+    on E: Exception do
+    begin
+      if IsEngineFault(E) then raise;
+      Err := UnicodeString(E.Message);
+      Result := False;
+    end;
+  end;
+end;
+
 function ArtifactSourcePath(Data: PByte; Size: Int64; out Path: UnicodeString; var Err: UnicodeString): Boolean;
 var R: TReader;
 begin
@@ -943,24 +993,15 @@ begin
 end;
 
 function LoadArtifact(Data: PByte; Size: Int64; const RuntimeName: UnicodeString; ModuleId: Integer;
-  out A: TGocciaArtifact; var Err: UnicodeString): Boolean;
-var R: TReader; St: TLoadState; I: Integer; B: Byte;
+  out A: TGocciaArtifact; var Err: UnicodeString; KeepSuspensionLiveness: Boolean): Boolean;
+var R: TReader; St: TLoadState; I: Integer;
 begin
   Result := False;
   A := Default(TGocciaArtifact);
+  KeepLiveness := KeepSuspensionLiveness;
   try
     ReadHead(R, Data, Size, A.SourcePath);
-    A.Profile.CompatibilityMask := UInt32(R.I32);
-    A.Profile.PreprocessorMask := UInt32(R.I32);
-    B := R.U8; if B > 1 then Fail('invalid profile flag in bytecode file');
-    A.Profile.StrictTypes := B = 1;
-    B := R.U8; if B > 1 then Fail('invalid profile flag in bytecode file');
-    A.Profile.WarningUnsupportedFeatures := B = 1;
-    B := R.U8; if B > Ord(High(TGocciaBytecodeSourceType)) then Fail('invalid source type in bytecode file');
-    A.Profile.SourceType := TGocciaBytecodeSourceType(B);
-    B := R.U8; if B > 1 then Fail('invalid profile flag in bytecode file');
-    A.Unrestricted := B = 1;
-    A.Profile.Validate;
+    ReadProfile(R, A.Profile, A.Unrestricted);
     SetLength(St.Sources, R.Count(4));
     for I := 0 to High(St.Sources) do St.Sources[I] := R.Text;
     St.SiteCount := R.I32;
@@ -985,12 +1026,14 @@ begin
   except
     on E: Exception do
     begin
+      KeepLiveness := False;
       if IsEngineFault(E) then raise;
       Err := UnicodeString(E.Message);
       FreeAndNil(A.Info);
       A.Top := nil;
     end;
   end;
+  KeepLiveness := False;
 end;
 
 end.

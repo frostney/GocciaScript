@@ -972,6 +972,8 @@ begin
   InjectFaultAt('engine-free');
   {$ENDIF}
   ModuleWarningHook := nil;
+  SetModuleCache(nil, nil);
+  SetModuleContentCheck(nil);
   SetReadPolicy(False, TGocciaCapabilities.None, '', nil);
   SetModuleLoadingUnsupported(False);
   CompileCoverage := False;
@@ -1674,6 +1676,12 @@ begin
     Result.ErrorSuggestion := ParseErrorSuggestion;
     DiscardEmbedderWork;
     ReportSharedCount(Result);
+    { the run's hooks end with it, as on the other early exits: a later setup load must not reach a host's callback }
+    SetHostResolver(nil);
+    SetModuleContentCheck(nil);
+    SetModuleCache(nil, nil);
+    SetArtifactCheck(nil);
+    SetProviderGraphCheck(nil);
     Exit;
   end;
   Result.Compiled := True;
