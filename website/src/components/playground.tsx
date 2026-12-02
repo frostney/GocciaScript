@@ -517,8 +517,8 @@ export function Playground({
   const [compatVar, setCompatVar] = useState(false);
   const [compatFunction, setCompatFunction] = useState(false);
   const [runner, setRunner] = useState<Runner>(example.runner ?? "execute");
-  // Off by default: the WebAssembly build has no `fetch` or Intl locale data
-  // yet, which some examples use, so the server stays the default engine.
+  // Off by default: the WebAssembly build has no Intl locale data yet, which
+  // some examples use, so the server stays the default engine.
   const [runInBrowser, setRunInBrowser] = useState(false);
   // Engines read again from /api/versions after a redeploy replaced the
   // modules this page was built with.

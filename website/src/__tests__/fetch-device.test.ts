@@ -3,13 +3,17 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { KILL_GRACE_MS } from "@/lib/engine-args";
 import {
+  createFetchDeviceExchange,
   createXhrFetchDevice,
   DEVICE_MESSAGES,
+  decodeFetchDeviceAnswer,
   encodeFetchDeviceAnswer,
+  encodeFetchDeviceRequest,
   FETCH_DEVICE_DEADLINE_SLACK_MS,
   type FetchDeviceRequest,
   parseFetchDeviceRequest,
 } from "@/lib/fetch-device";
+import { MAX_REDIRECTS } from "../../../scripts/lib/fetch-device-codec.mjs";
 import { type StubRoute, stubXhr } from "./fetch-device-xhr";
 
 const encoder = new TextEncoder();
@@ -17,29 +21,23 @@ const decoder = new TextDecoder();
 const ALLOWED = ["jokes.example"];
 
 function request(overrides: Partial<FetchDeviceRequest> = {}) {
-  return encoder.encode(
-    JSON.stringify({
-      version: 1,
-      method: "GET",
-      url: "https://jokes.example/",
-      headers: [["accept", "application/json"]],
-      redirect: "follow",
-      timeoutMs: 6000,
-      maxResponseBytes: 64,
-      net: [{ allowAll: false, allow: ALLOWED, denyAll: false, deny: [] }],
-      ...overrides,
-    }),
-  );
+  return encodeFetchDeviceRequest({
+    version: 1,
+    method: "GET",
+    url: "https://jokes.example/",
+    headers: [["accept", "application/json"]],
+    redirect: "follow",
+    timeoutMs: 6000,
+    maxResponseBytes: 64,
+    net: [{ allowAll: false, allow: ALLOWED, denyAll: false, deny: [] }],
+    ...overrides,
+  });
 }
 
-/** The answer line, parsed, and the body's bytes after it. */
+/** The answer line, parsed, and the body's text after it. */
 function decode(answer: Uint8Array) {
-  const lineEnd = answer.indexOf(10);
-  expect(lineEnd).toBeGreaterThan(0);
-  return {
-    head: JSON.parse(decoder.decode(answer.subarray(0, lineEnd))),
-    body: decoder.decode(answer.subarray(lineEnd + 1)),
-  };
+  const { head, body } = decodeFetchDeviceAnswer(answer);
+  return { head, body: decoder.decode(body) };
 }
 
 function device(routes: Record<string, StubRoute>) {
@@ -118,6 +116,25 @@ describe("the answer's encoding", () => {
     expect(parseFetchDeviceRequest(request()).url).toBe(
       "https://jokes.example/",
     );
+  });
+});
+
+describe("an exchange", () => {
+  test("hands the written request to its handler at the first read, then reads the answer to its end", () => {
+    const requests: string[] = [];
+    const exchange = createFetchDeviceExchange((bytes) => {
+      requests.push(decoder.decode(bytes));
+      return encoder.encode("answer");
+    });
+    expect(exchange.write(encoder.encode('{"a":'))).toBe(true);
+    expect(exchange.write(encoder.encode("1}"))).toBe(true);
+    expect(requests).toEqual([]);
+    expect(decoder.decode(exchange.read(4))).toBe("answ");
+    expect(decoder.decode(exchange.read(64))).toBe("er");
+    expect(exchange.read(64)).toHaveLength(0);
+    expect(requests).toEqual(['{"a":1}']);
+    // one request per opening
+    expect(exchange.write(encoder.encode("more"))).toBe(false);
   });
 });
 
@@ -268,7 +285,7 @@ describe("the XMLHttpRequest device", () => {
           .head,
       ).toEqual({
         ok: false,
-        error: DEVICE_MESSAGES.connectFailed("jokes.example"),
+        error: DEVICE_MESSAGES.connectFailed("jokes.example", 443),
       });
     }
   });
@@ -298,7 +315,7 @@ describe("the XMLHttpRequest device", () => {
     expect(original).toBeUndefined();
     expect(decode(handle(request())).head).toEqual({
       ok: false,
-      error: DEVICE_MESSAGES.noXhr("jokes.example"),
+      error: DEVICE_MESSAGES.noXhr("jokes.example", 443),
     });
   });
 
@@ -310,7 +327,7 @@ describe("the XMLHttpRequest device", () => {
   });
 });
 
-describe("the device's deadline slack", () => {
+describe("the constants the hosts share with the engine", () => {
   /** A constant's value in a Pascal unit of the repository. */
   const pascalConstant = (file: string, name: string) => {
     const source = readFileSync(
@@ -340,5 +357,10 @@ describe("the device's deadline slack", () => {
     expect(
       KILL_GRACE_MS - FETCH_DEVICE_DEADLINE_SLACK_MS,
     ).toBeGreaterThanOrEqual(500);
+  });
+  test("the Node host follows as many redirects as the built-in client", () => {
+    expect(
+      pascalConstant("source/shared/HTTPClient.pas", "MAX_REDIRECTS"),
+    ).toBe(MAX_REDIRECTS);
   });
 });

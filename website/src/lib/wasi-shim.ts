@@ -24,6 +24,7 @@
  */
 
 import {
+  createFetchDeviceExchange,
   FETCH_DEVICE_DIRECTORY,
   FETCH_DEVICE_NAME,
   type FetchDeviceHandler,
@@ -94,9 +95,7 @@ type Descriptor =
   | {
       kind: "device";
       node: DeviceNode;
-      request: Uint8Array[];
-      answer: Uint8Array | null;
-      position: number;
+      exchange: ReturnType<typeof createFetchDeviceExchange>;
     };
 
 export type WasiHostOptions = {
@@ -527,22 +526,10 @@ export function createWasiHost(options: WasiHostOptions) {
           if (chunk.length < iov.length) break;
         }
       } else if (d.kind === "device") {
-        if (!d.answer) {
-          // The first read ends the request and performs it.
-          const request = new Uint8Array(
-            d.request.reduce((sum, chunk) => sum + chunk.length, 0),
-          );
-          let offset = 0;
-          for (const chunk of d.request) {
-            request.set(chunk, offset);
-            offset += chunk.length;
-          }
-          d.answer = d.node.handler(request);
-        }
+        // The first read ends the request and performs it.
         for (const iov of iovecs(iovs, count)) {
-          const chunk = d.answer.subarray(d.position, d.position + iov.length);
+          const chunk = d.exchange.read(iov.length);
           iov.set(chunk);
-          d.position += chunk.length;
           total += chunk.length;
           if (chunk.length < iov.length) break;
         }
@@ -571,8 +558,7 @@ export function createWasiHost(options: WasiHostOptions) {
           if (errno !== ERRNO.SUCCESS) return errno;
         } else if (d.kind === "device") {
           // One request per opening: once it is answered, no more.
-          if (d.answer) return ERRNO.BADF;
-          d.request.push(iov.slice());
+          if (!d.exchange.write(iov)) return ERRNO.BADF;
         } else {
           return ERRNO.BADF;
         }
@@ -731,9 +717,7 @@ export function createWasiHost(options: WasiHostOptions) {
         descriptor = {
           kind: "device",
           node,
-          request: [],
-          answer: null,
-          position: 0,
+          exchange: createFetchDeviceExchange(node.handler),
         };
       } else if (node.kind === "dir") {
         descriptor = {

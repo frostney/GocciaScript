@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import {
   isPrivateAddress,
   netVerdict,
@@ -159,5 +161,55 @@ describe("the Node fetch device's net rules (Goccia.Capabilities)", () => {
       prefix: 8,
       port: 0,
     });
+  });
+});
+
+describe("the verdicts shared with the engine's tests", () => {
+  const list = (text: string) => (text === "-" ? [] : text.split(","));
+  const vectors = readFileSync(
+    path.join(
+      import.meta.dir,
+      "../../../scripts/lib/net-capability-vectors.tsv",
+    ),
+    "utf8",
+  )
+    .split("\n")
+    .filter((line) => line !== "" && !line.startsWith("#"));
+
+  test("are there to check", () => {
+    expect(vectors.length).toBeGreaterThan(20);
+  });
+
+  for (const line of vectors) {
+    const [allow, deny, narrow, host, port, address, verdict] =
+      line.split("\t");
+    test(line.replaceAll("\t", " | "), () => {
+      const layers = [
+        allow === "(all)"
+          ? { ...layer([], list(deny)), allowAll: true }
+          : layer(list(allow), list(deny)),
+      ];
+      if (narrow !== "-") layers.push(layer(list(narrow)));
+      if (allow === "-" && deny === "-") layers.length = 0;
+      const result =
+        address === "-"
+          ? netVerdict(layers, host, Number(port))
+          : netVerdict(layers, host, Number(port), address) === "allowed"
+            ? "allowed"
+            : "refused";
+      expect(result).toBe(verdict);
+    });
+  }
+});
+
+describe("a deny scope the port cannot read", () => {
+  test("denies every destination rather than none", () => {
+    expect(
+      netVerdict(
+        [layer(["127.0.0.1", "localhost"], ["localhost:0xaead"])],
+        "elsewhere.example",
+        80,
+      ),
+    ).toBe("denied");
   });
 });
