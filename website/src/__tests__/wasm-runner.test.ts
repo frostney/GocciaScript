@@ -11,14 +11,11 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
-import {
-  BrowserEngine,
-  createWasmRunnerWorker,
-  wallClockTimeoutBody,
-} from "@/lib/browser-engine";
+import { BrowserEngine, createWasmRunnerWorker } from "@/lib/browser-engine";
 import type { VendorFeatureSet } from "@/lib/vendor-manifest";
 import { WASI_IMPORTS } from "@/lib/wasi-shim";
 import { runWasmRequest } from "@/lib/wasm-runner";
+import { killedRunBody } from "@/lib/wasm-worker-protocol";
 
 const MODULES_DIR = process.env.GOCCIA_WASM_MODULES;
 const RUNNER = MODULES_DIR && path.join(MODULES_DIR, "GocciaRunner.wasm");
@@ -103,13 +100,23 @@ describe.skipIf(!available)("runWasmRequest on real modules", () => {
     });
   });
 
-  test("runs a test file through GocciaTestRunner", async () => {
-    const body = await runWasmRequest(testRunner, {
-      kind: "test",
-      code: 'describe("math", () => {\n  test("adds", () => { expect(1 + 1).toBe(2); });\n  test("fails", () => { expect(1).toBe(2); });\n});\n',
-      options: OPTIONS,
-      features: FEATURES,
-    });
+  test("runs a test file through GocciaTestRunner, passing on its output as written", async () => {
+    const written: string[] = [];
+    const body = await runWasmRequest(
+      testRunner,
+      {
+        kind: "test",
+        code: 'describe("math", () => {\n  test("adds", () => { expect(1 + 1).toBe(2); });\n  test("fails", () => { expect(1).toBe(2); });\n});\n',
+        options: OPTIONS,
+        features: FEATURES,
+      },
+      {
+        onOutput: (stream, data) =>
+          written.push(`${stream}:${new TextDecoder().decode(data)}`),
+      },
+    );
+    expect(written.join("")).toContain("stdout:");
+    expect(written.join("")).toContain("Expected 1 to be 2");
     expect(body).toMatchObject({
       ok: false,
       totalTests: 2,
@@ -184,19 +191,23 @@ describe.skipIf(!available)("the worker on real modules", () => {
 
   test("ends a script that never stops at the wall-clock limit, then runs the next in a new worker", async () => {
     let workers = 0;
-    const engine = new BrowserEngine(() => {
-      workers++;
-      return createWasmRunnerWorker();
-    }, 1_000);
+    const engine = new BrowserEngine(
+      () => {
+        workers++;
+        return createWasmRunnerWorker();
+      },
+      { wallClockMs: 1_000 },
+    );
     try {
       const started = Date.now();
-      const timedOut = await engine.run(`${base}/GocciaRunner.wasm`, {
-        kind: "execute",
+      const request = {
+        kind: "execute" as const,
         code: NEVER_ENDS,
         options: OPTIONS,
         features: FEATURES,
-      });
-      expect(timedOut).toEqual(wallClockTimeoutBody("execute"));
+      };
+      const timedOut = await engine.run(`${base}/GocciaRunner.wasm`, request);
+      expect(timedOut).toEqual(killedRunBody(request, "", ""));
       // The module's own --timeout is 5 s; the 1 s limit ended it first.
       expect(Date.now() - started).toBeLessThan(5_000);
 

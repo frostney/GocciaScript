@@ -7,8 +7,8 @@
  *
  * Compiled modules stay cached by URL for the worker's lifetime; every run
  * instantiates afresh, so a run that trapped leaves the next one unaffected.
- * The URLs carry the archive's digest and are served with long-lived caching,
- * so a new worker gets the module from the HTTP cache.
+ * Each URL carries a prefix of its archive's SHA-256 and is served with
+ * long-lived caching, so a new worker gets the module from the HTTP cache.
  */
 
 import { runWasmRequest } from "@/lib/wasm-runner";
@@ -57,9 +57,13 @@ scope.onmessage = async (event) => {
   const { id } = message;
   try {
     const module = await loadModule(message.moduleUrl);
-    const body = await runWasmRequest(module, message.request, () =>
-      scope.postMessage({ type: "started", id }),
-    );
+    const body = await runWasmRequest(module, message.request, {
+      onStart: () => scope.postMessage({ type: "started", id }),
+      // Passed on as written, so the page keeps what a run printed even when
+      // it has to end the run by terminating this worker.
+      onOutput: (stream, data) =>
+        scope.postMessage({ type: "output", id, stream, data }),
+    });
     scope.postMessage({ type: "result", id, body });
   } catch (error) {
     scope.postMessage({

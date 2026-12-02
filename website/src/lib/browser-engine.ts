@@ -1,19 +1,23 @@
 /**
  * The page's side of the browser runner: hands each run to the worker
- * (`src/workers/wasm-runner.worker.ts`) and enforces the wall-clock limit the
- * API route's kill timer enforces on a native binary, `TIMEOUT_MS` plus
- * `KILL_GRACE_MS` from the moment the module starts. The module's own
- * `--timeout` normally ends a script first; when it does not, the worker is
- * terminated, the run is answered as the API answers a killed process, and
- * the next run starts in a new worker.
+ * (`src/workers/wasm-runner.worker.ts`) and enforces two limits on it.
+ *
+ *   - Loading: fetching and compiling a module of tens of megabytes may take
+ *     a while, but not for ever; past `LOAD_LIMIT_MS` the run fails with a
+ *     clear error and the worker is replaced.
+ *   - Running: the API route's kill timer, `WALL_CLOCK_LIMIT_MS` from the
+ *     moment the module starts. The module's own `--timeout` normally ends a
+ *     script first; when it does not, the worker is terminated, the run is
+ *     answered as the API answers a killed process, keeping what it printed,
+ *     and the next run starts in a new worker.
  */
 
-import { KILL_GRACE_MS, TIMEOUT_MS } from "@/lib/engine-args";
-import { buildResponseBody, type RunnerKind } from "@/lib/runner-protocol";
-import type { WasmRunRequest } from "@/lib/wasm-runner";
-import type {
-  WasmWorkerRequest,
-  WasmWorkerResponse,
+import { WALL_CLOCK_LIMIT_MS } from "@/lib/engine-args";
+import {
+  killedRunBody,
+  type WasmRunRequest,
+  type WasmWorkerRequest,
+  type WasmWorkerResponse,
 } from "@/lib/wasm-worker-protocol";
 
 /** The part of a DOM `Worker` the engine uses, so tests can supply one. */
@@ -24,30 +28,59 @@ export type WorkerLike = {
   onerror: ((event: Event) => void) | null;
 };
 
-export const WALL_CLOCK_LIMIT_MS = TIMEOUT_MS + KILL_GRACE_MS;
+/** How long a run may spend fetching and compiling its module. */
+export const LOAD_LIMIT_MS = 120_000;
 
-/** What the API route answers when its kill timer stops a run: the process
- *  was killed, nothing parseable came back, and the output counts as
- *  truncated. The engine answers the same when its limit ends the worker. */
-export function wallClockTimeoutBody(
-  kind: RunnerKind,
-): Record<string, unknown> {
-  return buildResponseBody(kind, {}, null, "", "", null, "SIGKILL", true);
+export type BrowserEngineLimits = {
+  wallClockMs?: number;
+  loadMs?: number;
+};
+
+/** How a browser run ended, for telemetry: the module ran to its exit
+ *  (`ok`, whatever the script did), trapped, was stopped by the page or
+ *  its output cap (`killed`), or never got to run (`loadFailed`). */
+export type BrowserRunOutcome = "ok" | "trap" | "killed" | "loadFailed";
+
+export function browserRunOutcome(
+  body: Record<string, unknown>,
+): BrowserRunOutcome {
+  if (body.signal === "SIGKILL") return "killed";
+  // Only a trap ends a run with neither an exit code nor a signal.
+  if (body.exitCode === null) return "trap";
+  return "ok";
+}
+
+function concat(chunks: Uint8Array[]): string {
+  const total = chunks.reduce((sum, chunk) => sum + chunk.length, 0);
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.length;
+  }
+  return new TextDecoder().decode(out);
 }
 
 export class BrowserEngine {
   private worker: WorkerLike | null = null;
   private nextId = 1;
   private busy = false;
+  private cancelPending: ((error: Error) => void) | null = null;
+  private readonly wallClockMs: number;
+  private readonly loadMs: number;
 
   constructor(
     private readonly createWorker: () => WorkerLike,
-    private readonly wallClockLimitMs = WALL_CLOCK_LIMIT_MS,
-  ) {}
+    limits: BrowserEngineLimits = {},
+  ) {
+    this.wallClockMs = limits.wallClockMs ?? WALL_CLOCK_LIMIT_MS;
+    this.loadMs = limits.loadMs ?? LOAD_LIMIT_MS;
+  }
 
   /** Run one request on the module at `moduleUrl` and resolve with the
-   *  response body the API route would send. Rejects when the module cannot
-   *  be loaded or the worker fails. One run at a time. */
+   *  response body the API route would send. Rejects when the worker cannot
+   *  be created, the module cannot be loaded in time, the worker fails, or
+   *  the engine is disposed. One run at a time. */
   run(
     moduleUrl: string,
     request: WasmRunRequest,
@@ -55,58 +88,100 @@ export class BrowserEngine {
     if (this.busy) {
       return Promise.reject(new Error("a browser run is already in progress"));
     }
+    let worker: WorkerLike;
+    try {
+      worker = this.worker ?? this.createWorker();
+    } catch (error) {
+      return Promise.reject(
+        error instanceof Error ? error : new Error(String(error)),
+      );
+    }
+    this.worker = worker;
     this.busy = true;
-    if (!this.worker) this.worker = this.createWorker();
-    const worker = this.worker;
     const id = this.nextId++;
 
     return new Promise<Record<string, unknown>>((resolve, reject) => {
-      let timer: ReturnType<typeof setTimeout> | null = null;
+      const stdout: Uint8Array[] = [];
+      const stderr: Uint8Array[] = [];
+      let runTimer: ReturnType<typeof setTimeout> | null = null;
       const settle = () => {
-        if (timer !== null) clearTimeout(timer);
+        clearTimeout(loadTimer);
+        if (runTimer !== null) clearTimeout(runTimer);
         worker.onmessage = null;
         worker.onerror = null;
         this.busy = false;
+        this.cancelPending = null;
       };
       const discardWorker = () => {
         worker.terminate();
         if (this.worker === worker) this.worker = null;
       };
+      const fail = (error: Error) => {
+        settle();
+        discardWorker();
+        reject(error);
+      };
+
+      const loadTimer = setTimeout(
+        () =>
+          fail(
+            new Error(
+              `the WebAssembly module did not load within ${Math.round(this.loadMs / 1000)} s`,
+            ),
+          ),
+        this.loadMs,
+      );
+      this.cancelPending = fail;
 
       worker.onmessage = (event) => {
         const message = event.data;
         if (message.id !== id) return;
-        if (message.type === "started") {
-          timer = setTimeout(() => {
+        switch (message.type) {
+          case "started":
+            clearTimeout(loadTimer);
+            runTimer = setTimeout(() => {
+              settle();
+              discardWorker();
+              resolve(killedRunBody(request, concat(stdout), concat(stderr)));
+            }, this.wallClockMs);
+            return;
+          case "output":
+            (message.stream === "stdout" ? stdout : stderr).push(message.data);
+            return;
+          case "result":
             settle();
-            discardWorker();
-            resolve(wallClockTimeoutBody(request.kind));
-          }, this.wallClockLimitMs);
-          return;
+            resolve(message.body);
+            return;
+          case "failed":
+            settle();
+            reject(new Error(message.message));
+            return;
         }
-        settle();
-        if (message.type === "result") resolve(message.body);
-        else reject(new Error(message.message));
       };
       worker.onerror = (event) => {
-        settle();
-        discardWorker();
-        const message =
-          "message" in event && typeof event.message === "string"
-            ? event.message
-            : "the browser engine's worker failed";
-        reject(new Error(message));
+        fail(
+          new Error(
+            "message" in event && typeof event.message === "string"
+              ? event.message
+              : "the browser engine's worker failed",
+          ),
+        );
       };
 
       worker.postMessage({ type: "run", id, moduleUrl, request });
     });
   }
 
-  /** Stop the worker, e.g. when the page goes away. */
+  /** Stop the worker, e.g. when the page goes away; a run in progress
+   *  rejects. */
   dispose(): void {
+    const cancel = this.cancelPending;
+    if (cancel) {
+      cancel(new Error("the browser engine was stopped"));
+      return;
+    }
     this.worker?.terminate();
     this.worker = null;
-    this.busy = false;
   }
 }
 

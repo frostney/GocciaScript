@@ -7,56 +7,36 @@
  * the tests run it in Node against a real module. No Node or DOM imports.
  */
 
-import type { EngineArgsOptions } from "@/lib/engine-args";
 import {
   buildResponseBody,
   buildRunnerArgs,
-  type InvocationPaths,
   MAX_OUTPUT_BYTES,
-  PUBLIC_TEST_FILE_NAME,
   parseRunnerReport,
-  type RunnerKind,
   TEST_FILE_NAME,
   TEST_RESULT_FILE_NAME,
 } from "@/lib/runner-protocol";
-import type { VendorFeatureSet } from "@/lib/vendor-manifest";
 import { runWasi } from "@/lib/wasi-shim";
-
-export type WasmRunRequest = {
-  kind: RunnerKind;
-  code: string;
-  options: EngineArgsOptions;
-  /** The version's advertised flags, from the manifest, as the API uses. */
-  features: VendorFeatureSet | undefined;
-};
-
-/** The preopened directory a test run's file lives in. Like the API's
- *  temporary directory, the response shows it as `<tmp>`. */
-export const GUEST_DIRECTORY = "/tmp/goccia-playground";
+import {
+  GUEST_DIRECTORY,
+  GUEST_FILES,
+  guestInvocationPaths,
+  type WasmRunRequest,
+} from "@/lib/wasm-worker-protocol";
 
 /** The most a file the module writes (the test report) may grow to. */
 const MAX_GUEST_FILE_BYTES = 16 * 1024 * 1024;
 
-const TEST_FILE = `${GUEST_DIRECTORY}/${TEST_FILE_NAME}`;
-const RESULT_FILE = `${GUEST_DIRECTORY}/${TEST_RESULT_FILE_NAME}`;
-
-function invocationPaths(kind: RunnerKind): InvocationPaths {
-  return kind === "test"
-    ? {
-        privateDirectory: GUEST_DIRECTORY,
-        privateFileName: TEST_FILE,
-        publicFileName: PUBLIC_TEST_FILE_NAME,
-      }
-    : {};
-}
-
 /** Run `request` in a fresh instance of `module`. `onStart` fires once the
  *  module is instantiated, just before it runs, so a caller can start its
- *  wall-clock limit there rather than while the module loads. */
+ *  wall-clock limit there rather than while the module loads; `onOutput`
+ *  receives stdout and stderr as the module writes them. */
 export async function runWasmRequest(
   module: WebAssembly.Module,
   request: WasmRunRequest,
-  onStart?: () => void,
+  hooks: {
+    onStart?: () => void;
+    onOutput?: (stream: "stdout" | "stderr", data: Uint8Array) => void;
+  } = {},
 ): Promise<Record<string, unknown>> {
   const encoder = new TextEncoder();
   const decoder = new TextDecoder();
@@ -64,7 +44,7 @@ export async function runWasmRequest(
     request.kind,
     request.options,
     request.features,
-    { testFile: TEST_FILE, resultFile: RESULT_FILE },
+    GUEST_FILES,
   );
   const execute = request.kind === "execute";
   const source = encoder.encode(request.code);
@@ -80,7 +60,8 @@ export async function runWasmRequest(
     stdoutLimit: MAX_OUTPUT_BYTES,
     stderrLimit: MAX_OUTPUT_BYTES,
     fileSizeLimit: MAX_GUEST_FILE_BYTES,
-    onStart,
+    onStart: hooks.onStart,
+    onOutput: hooks.onOutput,
   });
 
   const stdoutText = decoder.decode(result.stdout);
@@ -96,7 +77,7 @@ export async function runWasmRequest(
 
   const body = buildResponseBody(
     request.kind,
-    invocationPaths(request.kind),
+    guestInvocationPaths(request.kind),
     parsed,
     stdoutText,
     stderrText,

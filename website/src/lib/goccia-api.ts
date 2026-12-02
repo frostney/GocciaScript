@@ -6,7 +6,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path, { basename } from "node:path";
 import { NextResponse } from "next/server";
-import { KILL_GRACE_MS, TIMEOUT_MS } from "@/lib/engine-args";
+import { WALL_CLOCK_LIMIT_MS } from "@/lib/engine-args";
 import {
   MAX_GOCCIA_CODE_BYTES,
   MAX_GOCCIA_TOOL_REQUEST_BYTES,
@@ -33,6 +33,7 @@ import {
   numericProperty,
   PUBLIC_TEST_FILE_NAME,
   parseRunnerReport,
+  runnerBinaryKind,
   TEST_FILE_NAME,
   TEST_RESULT_FILE_NAME,
 } from "@/lib/runner-protocol";
@@ -535,7 +536,7 @@ async function runHandler(
   const resolvedVersion = resolved.resolvedVersion;
   let features = resolved.features;
   if (!features) {
-    const kind = config.kind === "execute" ? "loader" : "testRunner";
+    const kind = runnerBinaryKind(config.kind);
     const probedFeatures = await probeBinaryFeatures(resolved.path, kind);
     if (!probedFeatures) {
       captureServerEvent(`${config.eventPrefix}_unsafe_engine`, {
@@ -574,7 +575,7 @@ async function runHandler(
   const mode: ExecutionMode = effectiveExecutionMode(
     body.mode,
     features,
-    config.kind === "execute" ? "loader" : "testRunner",
+    runnerBinaryKind(config.kind),
   );
   const cacheKey = responseCacheKey({
     kind: config.kind,
@@ -693,7 +694,7 @@ async function runHandler(
     const killTimer = setTimeout(() => {
       truncated = true;
       child.kill("SIGKILL");
-    }, TIMEOUT_MS + KILL_GRACE_MS);
+    }, WALL_CLOCK_LIMIT_MS);
 
     child.stdout.on("data", (chunk: Buffer) => {
       if (stdoutBytes + chunk.length > MAX_OUTPUT_BYTES) {
