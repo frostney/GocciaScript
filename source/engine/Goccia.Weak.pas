@@ -332,6 +332,10 @@ begin
   if S = nil then Exit;
   for I := 0 to S^.TableCount - 1 do FreeTable(S^.Tables[I]);
   S^.WatchHead.Free;
+  { the record's roots go before it: the engine's end clears every root still registered (Goccia.VM VMDone) }
+  RemoveRoot(@S^.Kept);
+  RemoveRoot(@S^.CleanupFns);
+  RemoveRoot(@S^.CleanupQueues);
   Dispose(S);
   WeakStateVar := nil;
 end;
