@@ -13,7 +13,7 @@
 // scripts/awfy-driver.js does. A build given as several binaries, the same
 // program linked with its code at other addresses (scripts/layout/ld.bfd),
 // runs repetition r on its binary r, wrapping around, so the repetitions
-// also sample where the linker places code (#1917, ADR 0241); repetition r
+// also sample where the linker places code (#1917, ADR 0243); repetition r
 // of both builds uses layout r. Each build's report has the runner's own
 // shape: a benchmark's opsPerSec is the median of its repetitions, its
 // min/max are the slowest and fastest repetition, and

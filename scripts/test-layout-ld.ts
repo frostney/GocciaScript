@@ -3,7 +3,7 @@
  * test-layout-ld.ts
  *
  * Unit tests for scripts/layout/ld.bfd, the linker wrapper that links a
- * program again with its code at other addresses (ADR 0241): which procedure
+ * program again with its code at other addresses (ADR 0243): which procedure
  * a seed moves, how its object's section header is rewritten, and which
  * objects an FPC link script names.
  *

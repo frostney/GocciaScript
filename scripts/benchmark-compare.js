@@ -282,7 +282,7 @@ function buildBenchmarkComparison(options) {
   };
 
   const foot = hasMain
-    ? `<sub>Measured on ${runnerLabel}. Each PR run also builds the \`main\` base and benchmarks both on the same runner, one file at a time in a process of its own, alternating the two builds over the runs. Each cell is the median run with its slowest and fastest run in brackets. See docs/adr/0076, docs/adr/0240 and docs/adr/0241.</sub>`
+    ? `<sub>Measured on ${runnerLabel}. Each PR run also builds the \`main\` base and benchmarks both on the same runner, one file at a time in a process of its own, alternating the two builds over the runs. Each cell is the median run with its slowest and fastest run in brackets. See docs/adr/0076, docs/adr/0240 and docs/adr/0243.</sub>`
     : `<sub>Measured on ${runnerLabel}. No \`main\` build was available to compare against, so these are raw PR-run numbers. See docs/adr/0076 and docs/adr/0240.</sub>`;
 
   // GitHub refuses a comment body over 65,536 characters: leave out the

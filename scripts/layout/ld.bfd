@@ -2,7 +2,7 @@
 // The linker FPC calls when a build passes -FDscripts/layout: it links the
 // program as GNU ld would, unchanged, and when GOCCIA_LAYOUT_SEEDS names
 // seeds, it also links one more copy of the program per seed, each with its
-// code at other addresses (#1917, ADR 0241):
+// code at other addresses (#1917, ADR 0243):
 //
 //   GOCCIA_FPC_FLAGS=-FDscripts/layout GOCCIA_LAYOUT_SEEDS="1 2 3 4" \
 //     ./build.pas --prod benchmarkrunner

@@ -113,7 +113,7 @@ jobs:
   # ways: as built, and with its code at other addresses for each of four
   # seeds (scripts/layout/ld.bfd). The `benchmark` job runs each of its five
   # repetitions on another layout of each build, so the comparison's ranges
-  # cover how far code placement alone moves a benchmark (#1917, ADR 0241).
+  # cover how far code placement alone moves a benchmark (#1917, ADR 0243).
   # Both sides build here, the same way and with the PR's toolchain.lock and
   # linker wrapper, beside `build` rather than after it.
   benchmark-layouts:
@@ -575,7 +575,7 @@ jobs:
       # PR newly adds or changes to use new language features: such a benchmark
       # has no baseline entry and renders as 🆕 new. Only the PR build's
       # failures, a non-zero exit included, fail the step. Repetition r runs
-      # layout r of each build (benchmark-layouts, ADR 0241); without all five
+      # layout r of each build (benchmark-layouts, ADR 0243); without all five
       # of both, each build runs as one binary. Without a `main` build, the PR
       # build runs alone and the comment shows its numbers without a
       # comparison. A run gets 2 min and the driver starts none after 25 min,

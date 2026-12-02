@@ -368,12 +368,12 @@ paths are `benchmark-profiles/runs/<artifactId>/aggregate.json.gz`,
 
 ### PR Benchmark Comparison
 
-The PR workflow (`.github/workflows/pr.yml`) builds the PR's base commit (`main`) in a `build-main` job and benchmarks that `main` build and the PR build **on the same runner**, so deltas reflect the diff rather than cross-runner variance (issue #815, [ADR 0076](adr/0076-same-runner-benchmark-comparison.md)). [`scripts/benchmark-ab.js`](../scripts/benchmark-ab.js) runs each file in a process of its own, one at a time, the two builds alternating over five runs on fresh binary copies (`GOCCIA_BENCH_CALIBRATION_MS=50`, one round), as the AWFY driver does ([ADR 0240](adr/0240-pr-micro-benchmarks-run-one-file-at-a-time-interleaved-with-a-measured.md)). The comparison logic lives in [`scripts/benchmark-compare.js`](../scripts/benchmark-compare.js) (unit-tested by `scripts/test-benchmark-compare.ts` and `scripts/test-benchmark-ab.ts`). It posts a collapsible comparison comment on the PR; each benchmark file gets its own table:
+The PR workflow (`.github/workflows/pr.yml`) builds the PR's base commit (`main`) in a `build-main` job and benchmarks that `main` build and the PR build **on the same runner**, so deltas reflect the diff rather than cross-runner variance (issue #815, [ADR 0076](adr/0076-same-runner-benchmark-comparison.md)). [`scripts/benchmark-ab.js`](../scripts/benchmark-ab.js) runs each file in a process of its own, one at a time, the two builds alternating over five runs on fresh binary copies (`GOCCIA_BENCH_CALIBRATION_MS=50`, one round), as the AWFY driver does ([ADR 0240](adr/0240-pr-micro-benchmarks-run-one-file-at-a-time-interleaved-with-a-measured.md)). Each of the five runs is another code layout of each build: a `benchmark-layouts` job builds both benchmark runners and links each four more times with its code at other addresses ([below](#code-layouts), [ADR 0243](adr/0243-pr-benchmark-runs-measure-other-code-layouts.md)), and run *r* of both builds runs layout *r*. The comparison logic lives in [`scripts/benchmark-compare.js`](../scripts/benchmark-compare.js) (unit-tested by `scripts/test-benchmark-compare.ts` and `scripts/test-benchmark-ab.ts`). It posts a collapsible comparison comment on the PR; each benchmark file gets its own table:
 
 - Each table row shows a benchmark's same-runner `main` and PR median runs, each with its slowest and fastest run, in ops/sec, in the form `10,000 [9,500..10,500] → 9,200 [8,700..9,700]`, followed by the `Δ`
 - A change is marked only when every PR run sits outside every `main` run **and** the medians differ by more than the benchmark's **noise floor**, the wider of the two builds' run-to-run ranges as measured in that PR run; anything else is unchanged noise
 - Unchanged rows show their delta and floor as `~ +1.2% (±3.4%)`, and the summary the median benchmark's floor
-- A mark is a consistent difference between the two builds. A change to compiled code also moves unrelated benchmarks by several percent through code placement ([below](#judging-a-change-by-work-and-placement)), which hosted runners, without hardware counters, cannot tell from a change in work
+- Because each run is another code layout, a benchmark's range includes how far code placement alone moves it, so a change within that range is not marked: a mark is a difference larger than where the linker puts the code ([below](#judging-a-change-by-work-and-placement)). A change smaller than a benchmark's placement range reads `~` however real it is; its floor says how large a change it would take. Without both builds' layouts (a `benchmark-layouts` job failed), each build runs as one binary and the comment says that a mark may then be placement
 - Each run gets 2 minutes. After 25 minutes `main` runs no more and each remaining file runs once on the PR build, so the PR's failures still count; rows `main` could not measure in time read `⏱ not measured on main`, apart from 🆕 benchmarks `main` lacks or fails, and a benchmark with fewer than three runs a side reads `~ … (too few runs)`
 - Results are **grouped by file**, each in a collapsible `<details>` section, auto-expanded when it has an improvement or regression
 - Each file summary counts improved, regressed, unchanged, new and not-measured benchmarks
@@ -571,7 +571,40 @@ A change can move unrelated code and change its instruction-cache and
 branch-predictor behaviour, and two byte-identical copies of one binary can run
 a few percent apart depending on where the kernel puts the file's pages. A
 time delta of a few percent from one binary per side does not show that the
-change did more or less work. Four driver options separate the two:
+change did more or less work. Adding a procedure that nothing calls near the
+start of `Goccia.VM` marked 122 of 455 PR micro-benchmarks, by up to 15%,
+when each build ran as one binary ([ADR 0243](adr/0243-pr-benchmark-runs-measure-other-code-layouts.md)).
+
+#### Code layouts
+
+[`scripts/layout/ld.bfd`](../scripts/layout/ld.bfd) links a program again
+with its code at other addresses, without compiling anything. FPC puts each
+procedure in a section of its own; for each seed, the wrapper makes one
+procedure section, the one whose name hashes lowest with the seed, ask for a
+4096-byte alignment, so the linker pads 0 to 4095 bytes in front of it. Code
+from there on moves and code before it stays, as when a change inserts code
+at one place. The instructions are the same bytes and the padding never runs,
+so a layout does the same work as the program at other addresses, and the same
+objects with the same seed give the same binary. FPC calls it when the build
+passes `-FDscripts/layout`:
+
+```bash
+./build.pas --prod benchmarkrunner
+GOCCIA_FPC_FLAGS=-FDscripts/layout GOCCIA_LAYOUT_SEEDS="1 2 3 4" \
+  ./build.pas --prod benchmarkrunner
+# build/GocciaBenchmarkRunner and build/GocciaBenchmarkRunner-layout1 to -layout4
+```
+
+The second command compiles only the program file again and links it five
+times. It needs Linux (ELF64 objects) and node. `scripts/benchmark-ab.js` takes
+a build as several binaries, `--baseline` and `--candidate` once per layout,
+and runs repetition *r* of both builds on layout *r*; the PR comparison runs
+five layouts this way. The same works for `GocciaRunner` and an AWFY A/B.
+
+#### Hardware counters
+
+Where the hardware counts events, the AWFY driver separates work from
+placement directly. Four driver options do it:
 
 - `--counters` records Linux `perf_event` counters for every Goccia sample, in
   user space: instructions retired, cycles, branch misses, L1 instruction-cache
