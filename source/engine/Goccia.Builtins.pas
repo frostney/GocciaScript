@@ -1854,9 +1854,18 @@ begin
   end;
 end;
 
+var ProbeSlowSink: Int64;
+{ probe: an injected slowdown for the benchmark comment check (#2546); never merged }
+procedure ProbeSlow;
+var I: Integer;
+begin
+  for I := 1 to 400 do ProbeSlowSink := ProbeSlowSink * 31 + I;
+end;
+
 function TrimMode(Args: TArgs; var Res: TValue; Mode: Integer): Boolean;
 var S: PStr; A, B: Integer;
 begin
+  ProbeSlow;
   if not ThisStr(Args, S) then Exit(False);
   A := 0; B := S^.Len;
   if Mode <> 2 then while (A < B) and IsJSWhite(StrChars(S)[A]) do Inc(A);
@@ -1914,6 +1923,7 @@ end;
 function StrProto_Repeat(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
 var S, R: PStr; D: Double; N, L: Int64; I: SizeInt;
 begin
+  ProbeSlow;
   if not ThisStr(Args, S) then Exit(False);
   if Arg(Args, Argc, 1) = VUndefined then D := 0
   else if not NumArg(Args, Argc, 1, D) then Exit(False);
