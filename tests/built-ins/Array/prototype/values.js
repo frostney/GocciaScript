@@ -165,6 +165,34 @@ describe("next reads the index before the length", () => {
     expect(iter.next()).toEqual({ value: undefined, done: true });
   });
 
+  test("the array the step holds survives a collection after the getter finished the iterator", () => {
+    let iter;
+    const makeIterator = () => {
+      let nested = false;
+      return Array.prototype.values.call({
+        0: { tag: "kept" },
+        get length() {
+          if (!nested) {
+            nested = true;
+            iter.next();
+            iter.next();
+          }
+          return {
+            valueOf() {
+              Goccia.gc();
+              return 1;
+            },
+          };
+        },
+      });
+    };
+    iter = makeIterator();
+    const outer = iter.next();
+    expect(outer.done).toBe(false);
+    expect(outer.value.tag).toBe("kept");
+    expect(iter.next().done).toBe(true);
+  });
+
   test("a Proxy's length trap that steps the iterator does not move the outer step", () => {
     let iter;
     let nested = false;
