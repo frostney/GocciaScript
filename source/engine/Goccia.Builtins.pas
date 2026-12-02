@@ -1859,7 +1859,7 @@ var ProbeSlowSink: Int64;
 procedure ProbeSlow;
 var I: Integer;
 begin
-  for I := 1 to 8 do ProbeSlowSink := ProbeSlowSink * 31 + I;
+  for I := 1 to 64 do ProbeSlowSink := ProbeSlowSink * 31 + I;
 end;
 
 function TrimMode(Args: TArgs; var Res: TValue; Mode: Integer): Boolean;
