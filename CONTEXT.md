@@ -194,6 +194,9 @@ _Avoid_: Buffer layout when the value participates in native ABI marshalling.
 An embedder-supplied answerer for an engine's `fetch` requests, used in place of the network once `fetch` has made its own URL, capability and method decisions. See [Embedding](docs/embedding.md#fetch-transport).
 _Avoid_: HTTP client, network mock, proxy.
 
+**Fetch device**:
+The file `/.goccia/fetch` a WebAssembly build's host offers, through which the applications' fetch transport hands each request to that host. See [WebAssembly](docs/webassembly.md#fetch-through-the-host).
+
 **Shim**:
 A GocciaScript-provided legacy ECMAScript surface layered over a newer native capability so conformance can include old names without making them the recommended path for new code.
 _Avoid_: Polyfill, compatibility flag.

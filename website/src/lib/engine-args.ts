@@ -10,7 +10,10 @@ import {
 export const TIMEOUT_MS = 5_000;
 /** How long past `TIMEOUT_MS` a host lets a run go before it stops it: the
  *  engine's own `--timeout` ends a script first, and this catches one that
- *  never returns to check it. */
+ *  never returns to check it. A browser run waiting on the fetch device gets
+ *  `FETCH_DEVICE_DEADLINE_SLACK_MS` (500 ms) past its deadline before the
+ *  device gives up, which must leave at least 500 ms of this
+ *  (`fetch-device.test.ts` checks it). */
 export const KILL_GRACE_MS = 1_500;
 /** The wall-clock limit on one run: the API route's kill timer on a native
  *  binary, and the browser runner's on its worker. */

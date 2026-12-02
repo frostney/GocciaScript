@@ -18,6 +18,8 @@ type
   TCapabilitiesTests = class(TTestSuite)
   private
     function RootPath(const ARelative: string): string;
+    procedure TestNetVectors;
+    procedure TestNetRulesJSONIsCanonical;
     procedure TestNoneGrantsNothing;
     procedure TestZeroValueGrantsNothing;
     procedure TestUnrestrictedGrantsEverything;
@@ -65,6 +67,10 @@ type
 
 procedure TCapabilitiesTests.SetupTests;
 begin
+  Test('The net verdicts the fetch device''s Node host shares',
+    TestNetVectors);
+  Test('NetRulesJSON gives ports and prefixes in decimal',
+    TestNetRulesJSONIsCanonical);
   Test('None grants nothing', TestNoneGrantsNothing);
   Test('A zero-initialized set grants nothing', TestZeroValueGrantsNothing);
   Test('Unrestricted grants every capability', TestUnrestrictedGrantsEverything);
@@ -1254,6 +1260,115 @@ begin
     '"net":{"allowAll":false,"allow":["example.com"],"denyAll":false,"deny":[]},' +
     '"ffi":{"allowAll":false,"allow":[],"denyAll":true,"deny":[]},' +
     '"import":{"allowAll":false,"allow":[],"denyAll":false,"deny":[]}}]}');
+end;
+
+
+const
+  NET_VECTORS_FILE = 'scripts/lib/net-capability-vectors.tsv';
+  NET_VECTOR_COLUMNS = 7;
+  { an unscoped allow (allowAll) in the allow column }
+  NET_VECTOR_ALLOW_ALL = '(all)';
+
+{ The vectors file, found from the working directory or from the test
+  program's own directory (build/), upwards. }
+function NetVectorsPath: string;
+var
+  Directory: string;
+  Level: Integer;
+begin
+  for Directory in [GetCurrentDir, ExtractFileDir(ExpandFileName(ParamStr(0)))] do
+  begin
+    Result := IncludeTrailingPathDelimiter(Directory);
+    for Level := 0 to 3 do
+    begin
+      if FileExists(Result + NET_VECTORS_FILE) then
+        Exit(Result + NET_VECTORS_FILE);
+      Result := Result + '..' + PathDelim;
+    end;
+  end;
+  Result := '';
+end;
+
+function NetVectorList(const AText: string): TUnicodeStringArray;
+begin
+  if AText = '-' then
+    Result := nil
+  else
+    Result := AText.Split([',']);
+end;
+
+procedure TCapabilitiesTests.TestNetVectors;
+var
+  Lines: TStringList;
+  Fields, Scopes: TUnicodeStringArray;
+  Capabilities, Narrowing: TGocciaCapabilities;
+  Line, Scope, Verdict: string;
+  Port, Checked: Integer;
+begin
+  Expect<Boolean>(NetVectorsPath <> '').ToBe(True);
+  Lines := TStringList.Create;
+  try
+    Lines.LoadFromFile(NetVectorsPath);
+    Checked := 0;
+    for Line in Lines do
+    begin
+      if (Line = '') or (Line[1] = '#') then
+        Continue;
+      Fields := Line.Split([#9]);
+      Expect<Integer>(Length(Fields)).ToBe(NET_VECTOR_COLUMNS);
+      Capabilities := TGocciaCapabilities.None;
+      if Fields[0] = NET_VECTOR_ALLOW_ALL then
+        Capabilities := Capabilities.Allow(gcNet)
+      else
+        for Scope in NetVectorList(Fields[0]) do
+          Capabilities := Capabilities.Allow(gcNet, Scope);
+      for Scope in NetVectorList(Fields[1]) do
+        Capabilities := Capabilities.Deny(gcNet, Scope);
+      Scopes := NetVectorList(Fields[2]);
+      if Length(Scopes) > 0 then
+      begin
+        Narrowing := TGocciaCapabilities.None;
+        for Scope in Scopes do
+          Narrowing := Narrowing.Allow(gcNet, Scope);
+        Capabilities := Capabilities.Narrow(Narrowing);
+      end;
+      Port := StrToInt(Fields[4]);
+      if Fields[5] = '-' then
+        case Capabilities.NetHostVerdict(Fields[3], Port) of
+          nhvAllowed:
+            Verdict := 'allowed';
+          nhvDenied:
+            Verdict := 'denied';
+          nhvPrivateNotNamed:
+            Verdict := 'privateNotNamed';
+        else
+          Verdict := 'notAllowed';
+        end
+      else if Capabilities.AllowsNetAddress(Fields[3], Port, Fields[5]) then
+        Verdict := 'allowed'
+      else
+        Verdict := 'refused';
+      Expect<string>(Line + ' -> ' + Verdict).ToBe(Line + ' -> ' + Fields[6]);
+      Inc(Checked);
+    end;
+    Expect<Boolean>(Checked > 0).ToBe(True);
+  finally
+    Lines.Free;
+  end;
+end;
+
+procedure TCapabilitiesTests.TestNetRulesJSONIsCanonical;
+begin
+  Expect<string>(TGocciaCapabilities.None
+    .Allow(gcNet, 'Localhost:0x50')
+    .Allow(gcNet, '10.0.0.0/$8')
+    .Allow(gcNet, '[::FFFF:7f00:1]:443')
+    .Allow(gcNet, '*.Example.COM')
+    .Deny(gcNet, 'localhost:0xaead')
+    .Deny(gcNet, 'private').NetRulesJSON).ToBe(
+    '[{"allowAll":false,"allow":["localhost:80","10.0.0.0/8",' +
+    '"127.0.0.1:443","*.example.com"],"denyAll":false,' +
+    '"deny":["localhost:44717","private"]}]');
 end;
 
 begin

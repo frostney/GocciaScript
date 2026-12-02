@@ -41,7 +41,10 @@ type
     { the response-body ceiling in bytes, resolved (never 0): a response whose body is larger rejects with TypeError }
     MaxResponseBytes: Integer;
     { the engine's capability set. The engine checked the URL's host by name; a transport that performs real I/O
-      checks every redirect hop and the address each name resolves to against it, as FetchOverNetwork does }
+      checks every redirect hop and the address each name resolves to against it, as FetchOverNetwork does. A
+      transport that hands the request to a host that cannot (the fetch device of a WebAssembly build in a browser,
+      ADR 0237) checks what it can see, the final URL, and refuses a name only the private scope would allow, whose
+      address nothing checks }
     Capabilities: TGocciaCapabilities;
   end;
 
@@ -61,8 +64,9 @@ type
     function Respond(const AResponse: THTTPResponse): Boolean;
     { Answers with a network error: the fetch rejects with a TypeError whose message is AMessage. A non-empty
       ADeniedScope means the net capability refused a destination (host, plus a non-default port); the fetch then
-      rejects with PermissionDenied for that scope, as a refused redirect hop does. False when the request was
-      already answered or cancelled }
+      rejects with PermissionDenied for that scope, as a refused redirect hop does, and the refusal is audited as a
+      net.fetch deny of the scope's host at the fetch() call, AMessage its reason (host-side text the script never
+      sees). False when the request was already answered or cancelled }
     function Fail(const AMessage: string; const ADeniedScope: string = ''): Boolean;
     { True once the script will not see an answer: its signal aborted the request, its engine discarded it (the run
       failed or ended), or Fetch raised. That holds even for an answer already taken but not yet settled. A
