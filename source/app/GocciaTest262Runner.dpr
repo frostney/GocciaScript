@@ -80,8 +80,8 @@ const
     does not block on a baseline graded under the old contract. }
   GRADING_CONTRACT_VERSION = 4;
   { The zone every run's Date, Intl and Temporal.Now take as the local one,
-    whatever the machine's: the zone of the CI runners whose results are the
-    baseline. A test may depend on the local zone, as
+    whatever the machine's, in the run's agents too: the zone of the CI
+    runners whose results are the baseline. A test may depend on the local zone, as
     built-ins/Date/prototype/toISOString/15.9.5.43-0-8.js does on the 1970
     offset holding 100 million days earlier, so a run in another zone would
     grade differently from CI. }
@@ -879,11 +879,14 @@ end;
 procedure TTest262App.ApplyCorrections;
 var
   K: Integer;
+  Outcome: TTest262CorrectionOutcome;
 begin
   for K := 0 to TEST262_CORRECTION_COUNT - 1 do
+  begin
+    Outcome := ApplyTest262Correction(FOptions.SuiteDir, TEST262_CORRECTIONS[K]);
     WriteLn('Correction:    ', TEST262_CORRECTIONS[K].Name, ' (',
-      Test262CorrectionOutcomeText(ApplyTest262Correction(FOptions.SuiteDir,
-      TEST262_CORRECTIONS[K])), ')');
+      Test262CorrectionOutcomeText(Outcome), ')');
+  end;
 end;
 
 procedure TTest262App.Discover;

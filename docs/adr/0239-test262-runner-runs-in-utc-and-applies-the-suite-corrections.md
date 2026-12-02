@@ -27,19 +27,29 @@ The script had a hidden failure of its own: in a suite that is not a git reposit
 Johannes asked for the runner to pin what it needs (1 December 2026: "the runner (or its wrapper script) pins what it
 needs (TZ=UTC, suite patch applied) so a local full run matches CI on any machine's timezone").
 
-**Every run takes UTC as its local zone.** The runner sets the engine's time zone override to `UTC` for each run, so
-`Date`, `Intl` and `Temporal.Now` read UTC whatever `TZ` and the machine's zone are. It is the override the engine
-already has for a deterministic host, so it holds on Windows, where `Date` reads the system's zone rather than `TZ`.
-The console summary names the zone. `--eval-host` keeps the machine's zone unless `--deterministic` is given.
+**Every run takes UTC as its local zone.** The runner sets the engine's time zone override to `UTC` for each run, and
+an agent a run starts (`$262.agent.start`, an engine of its own on a thread of its own) takes its starting thread's
+override, so `Date`, `Intl` and `Temporal.Now` read UTC whatever `TZ` and the machine's zone are. It is the override
+the engine already has for a deterministic host, so it holds on Windows, where `Date` reads the system's zone rather
+than `TZ`. The console summary names the zone. `--eval-host` keeps the machine's zone unless `--deterministic` is
+given.
 
 **The runner applies the corrections itself.** `build.pas` compiles `scripts/test262-patches/*.patch` into the runner,
-and the coordinator applies each one to `--suite-dir` with `git apply` before it discovers a test, naming the outcome
-in the console summary: applied, already applied, or not in this suite (the suite has none of the files it changes, as
-a synthetic suite in a test does). A correction that neither applies nor is already there stops the run with exit `1`,
-naming it: the pinned test has changed under it. So does one the checkout's own commit already has (`git status` shows
-its files clean), since the pin then includes its pull request; either way the patch is due to be deleted. A
-correction another run applied first is found already applied. `git apply` runs with `GIT_CEILING_DIRECTORIES` set to
-the suite's parent, so a suite inside another repository is corrected too. `scripts/apply-test262-patches.sh` and the
+base64-encoded so that a patch reaches git byte for byte, CR included (test262 commits some tests with CRLF line
+endings). The coordinator applies each one to `--suite-dir` with `git apply` before it discovers a test, and names the
+outcome in the console summary:
+
+- **applied**;
+- **already applied**, by an earlier run: the working tree has it and the index, which a run never changes, does not
+  (`git apply --check --reverse --cached` fails);
+- **not in this suite**, when the suite has none of the directories the correction changes files in, as a synthetic
+  suite in a test does. A directory, not a file, decides it, so a correction that adds a file still applies, and one
+  whose file a new pin removed still stops the run.
+
+A correction that neither applies nor is already there stops the run with exit `1`, naming it and the suite: the
+pinned test has changed under it. So does one the checkout's own commit already has, since the pin then includes its
+pull request; either way the patch is due to be deleted. `git apply` runs with `GIT_CEILING_DIRECTORIES` set to the
+suite's parent, so a suite inside another repository is corrected too. `scripts/apply-test262-patches.sh` and the
 workflows' steps that ran it are removed.
 
 The corrections are applied in the checkout, not in memory, because a module test reads its own file, and the files
@@ -47,11 +57,14 @@ it imports, through the engine's module loader: only the files on disk reach eve
 
 ## Consequences
 
-- A run of a checkout at the pinned SHA grades as CI does on any machine, with no step before it.
-- The runner needs `git` on the `PATH` when the suite has a file a correction changes. A test262 checkout comes from
-  git, so a machine that has one has git.
+- A run of a checkout at the pinned SHA grades as CI does with no step before it, whatever the machine's zone.
+  Settings this decision does not pin, such as the default locale, still follow the machine.
+- The runner needs `git` on the `PATH` when the suite has a directory a correction changes files in. A test262
+  checkout comes from git, so a machine that has one has git.
 - The runner writes to the suite it is given, as the workflow step did: a correction stays applied in a local
   checkout, and the next run reports it already applied.
+- The corrections are made against test262's committed bytes, so a checkout whose line endings git converted
+  (`core.autocrlf` on Windows) cannot take them: such a run stops, naming the correction.
 - A test262 test that depends on the local zone is graded in UTC only, as it was in CI. Local time in other zones is
   exercised by the CLI tests that give the engine a host environment's zone (`scripts/test-cli-apps.ts`), not by
   test262.

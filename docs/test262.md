@@ -36,7 +36,7 @@ replacement is recorded in
 - Every test runs on the same engine options; test feature metadata does
   not change them. Every run takes UTC as its local time zone, and the runner
   applies the suite corrections itself, so a run of the pinned checkout grades
-  as CI's does on any machine ([What a run pins](#what-a-run-pins)).
+  as CI's does whatever the machine's zone ([What a run pins](#what-a-run-pins)).
 - Each test file runs once per mode test262 requires: an unflagged Script
   test runs twice, non-strict and strict, and each result records its
   `mode`. Each harness file runs as a non-strict global Script of its own
@@ -172,24 +172,32 @@ scripts/run_test262_suite.ts --merge-shards
 
 ## What a run pins
 
-A run's grades depend on nothing about the machine it runs on beyond the suite
-checkout it is given ([ADR 0239](adr/0239-test262-runner-runs-in-utc-and-applies-the-suite-corrections.md)):
+A run pins the two things that once made a local run grade differently from
+CI's on the same commit and the same pinned checkout
+([ADR 0239](adr/0239-test262-runner-runs-in-utc-and-applies-the-suite-corrections.md)):
 
 - **The local time zone is UTC.** The runner sets the engine's time zone
-  override for each run, so `Date`, `Intl` and `Temporal.Now` read UTC whatever
-  `TZ` and the machine's zone are, as on CI's runners. Some tests hold only in
-  some zones: `built-ins/Date/prototype/toISOString/15.9.5.43-0-8.js` takes the
-  1970 offset to hold 100 million days earlier, which fails in Europe/London,
-  whose offset that far back is local mean time. The console summary prints
+  override for each run, and each agent a run starts takes it too, so `Date`,
+  `Intl` and `Temporal.Now` read UTC whatever `TZ` and the machine's zone are,
+  as on CI's runners. Some tests hold only in some zones:
+  `built-ins/Date/prototype/toISOString/15.9.5.43-0-8.js` takes the 1970 offset
+  to hold 100 million days earlier, which fails in Europe/London, whose offset
+  that far back is local mean time. The console summary prints
   `Time zone:     UTC`.
 - **The corrections are applied.** Before discovery the coordinator applies
-  each correction in `scripts/test262-patches`, compiled into the runner by
-  `build.pas`, to `--suite-dir` with `git apply`, and prints a `Correction:`
-  line saying whether it applied it, found it already applied, or found none
-  of its files in the suite (a partial suite, such as a synthetic one in a
-  test). A correction that neither applies nor is already there stops the run
-  with exit 1, naming it, and so does one the checkout's own commit already
-  has. A suite that has a file a correction changes needs `git` on the `PATH`.
+  each correction in `scripts/test262-patches`, compiled byte for byte into the
+  runner by `build.pas`, to `--suite-dir` with `git apply`, and prints a
+  `Correction:` line saying whether it applied it, found it already applied,
+  or found the suite has none of the directories it changes files in (a
+  partial suite, such as a synthetic one in a test). A correction that neither
+  applies nor is already there stops the run with exit 1, naming it, and so
+  does one the checkout's own commit already has. A suite that has such a
+  directory needs `git` on the `PATH`.
+
+Other machine settings are not pinned: the default locale, for one, follows the
+machine's. The checkout must keep the line endings test262 committed, so check
+it out with `core.autocrlf=false` on Windows: the corrections are made against
+those bytes.
 
 ## CI sharding
 

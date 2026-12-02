@@ -33,6 +33,7 @@ type
   public
     Source: UnicodeString;
     Ceiling: Int64;   { the starting thread's HeapCeiling, the agent's engine's too }
+    Zone: UnicodeString;   { the starting thread's TimeZoneOverride, the agent's too }
     { the pending broadcast, guarded by AgentLock }
     MsgBlock: PSharedBlock;
     MsgId: Double;
@@ -169,6 +170,7 @@ constructor TAgentThread.Create(const ASource: UnicodeString);
 begin
   Source := ASource;
   Ceiling := HeapCeiling;
+  Zone := TimeZoneOverride;
   MsgEvent := RTLEventCreate;
   FreeOnTerminate := False;
   inherited Create(True);
@@ -191,6 +193,7 @@ begin
       HeapCeiling := Ceiling;
       try
         EngineInit;
+        TimeZoneOverride := Zone;
         try
           AddRoot(@BroadcastCallback); AddRoot(@AgentObj);
           BroadcastCallback := VUndefined;

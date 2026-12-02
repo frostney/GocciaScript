@@ -1278,6 +1278,59 @@ await section("test262 runner: --isolation picks how each run gets its worker pr
   }
 });
 
+await section("test262 runner: every run and its agents take UTC as the local zone, whatever TZ says...", async () => {
+  // CI's baseline was recorded on UTC runners, and a test may hold only in UTC
+  // (built-ins/Date/prototype/toISOString/15.9.5.43-0-8.js), so a run in
+  // another zone must still read UTC: in the case and in each agent it starts,
+  // which runs an engine of its own on a thread of its own.
+  const tmp = makeTmp();
+  try {
+    const suite = join(tmp, "suite");
+    mkdirSync(join(suite, "harness"), { recursive: true });
+    mkdirSync(join(suite, "test", "built-ins"), { recursive: true });
+    writeFileSync(join(suite, "harness", "sta.js"), "");
+    writeFileSync(join(suite, "harness", "assert.js"), "");
+    const zone = "[new Date(2026, 6, 1).getTimezoneOffset(), Temporal.Now.timeZoneId(), " +
+      "new Intl.DateTimeFormat().resolvedOptions().timeZone].join()";
+    writeFileSync(join(suite, "test", "built-ins", "zone.js"), [
+      "/*---",
+      "features: [SharedArrayBuffer]",
+      "---*/",
+      `const main = ${zone};`,
+      "$262.agent.start(`",
+      "  $262.agent.receiveBroadcast(() => {",
+      `    $262.agent.report(${zone});`,
+      "    $262.agent.leaving();",
+      "  });",
+      "`);",
+      "$262.agent.broadcast(new SharedArrayBuffer(4));",
+      "let agent = null;",
+      "for (const _ of Array.from({ length: 60000 })) {",
+      "  agent = $262.agent.getReport();",
+      "  if (agent !== null) break;",
+      "  $262.agent.sleep(1);",
+      "}",
+      "if (main !== '0,UTC,UTC' || agent !== '0,UTC,UTC') throw new Error('main ' + main + ', agent ' + agent);",
+      "",
+    ].join("\n"));
+    const isolations = process.platform === "win32" ? ["process"] : ["fork", "process"];
+    for (const isolation of isolations) {
+      const out = join(tmp, `${isolation}.json`);
+      const proc = Bun.spawnSync([TEST262RUNNER, "--suite-dir", suite, "--jobs=1", `--isolation=${isolation}`, "--output", out], {
+        stdout: "pipe", stderr: "pipe", timeout: 60_000, env: { ...process.env, TZ: "Europe/London" },
+      });
+      const report = JSON.parse(readFileSync(out, "utf8"));
+      if (proc.exitCode !== 0 || report.summary.passed !== report.summary.totalRun || report.summary.totalRun === 0)
+        throw new Error(`--isolation=${isolation} under TZ=Europe/London should read UTC, got exit ${proc.exitCode}: ` +
+          `${JSON.stringify(report.results)} ${proc.stderr.toString()}`);
+      if (!proc.stdout.toString().includes("Time zone:     UTC"))
+        throw new Error(`the console summary should name the zone: ${proc.stdout.toString()}`);
+    }
+  } finally {
+    clean(tmp);
+  }
+});
+
 await section("test262 runner: engine timeout is classified as TIMEOUT...", async () => {
   const tmp = makeTmp();
   try {
