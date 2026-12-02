@@ -690,6 +690,8 @@ procedure InlinedFrame(I, J: Integer; out Closure: TValue; out Tpl: PFuncTemplat
 function CallLazyCompileHook(T: PFuncTemplate): Boolean;
 function CallRegExpValidateHook(const Pattern, Flags: UnicodeString): UnicodeString;
 
+procedure ProbePlacementPad(var X: Int64; N: Integer);
+
 implementation
 
 uses
@@ -698,6 +700,53 @@ uses
 
 { FPC 3.3.1 writes a call of a procedural threadvar as a direct call of the variable in its GNU assembler output
   (`call U_$...`, for the AFL build, -Aas): called through a local copy, it is called through a register }
+procedure ProbePlacementPad(var X: Int64; N: Integer);
+{ probe: code that never runs, which moves the VM code after it (never merged) }
+begin
+  case N of
+    1: X := (X * 10) xor (X shr 2) + 101;
+    2: X := (X * 17) xor (X shr 3) + 202;
+    3: X := (X * 24) xor (X shr 4) + 303;
+    4: X := (X * 31) xor (X shr 5) + 404;
+    5: X := (X * 38) xor (X shr 6) + 505;
+    6: X := (X * 45) xor (X shr 7) + 606;
+    7: X := (X * 52) xor (X shr 8) + 707;
+    8: X := (X * 59) xor (X shr 9) + 808;
+    9: X := (X * 66) xor (X shr 10) + 909;
+    10: X := (X * 73) xor (X shr 11) + 1010;
+    11: X := (X * 80) xor (X shr 12) + 1111;
+    12: X := (X * 87) xor (X shr 13) + 1212;
+    13: X := (X * 94) xor (X shr 1) + 1313;
+    14: X := (X * 101) xor (X shr 2) + 1414;
+    15: X := (X * 108) xor (X shr 3) + 1515;
+    16: X := (X * 115) xor (X shr 4) + 1616;
+    17: X := (X * 122) xor (X shr 5) + 1717;
+    18: X := (X * 129) xor (X shr 6) + 1818;
+    19: X := (X * 136) xor (X shr 7) + 1919;
+    20: X := (X * 143) xor (X shr 8) + 2020;
+    21: X := (X * 150) xor (X shr 9) + 2121;
+    22: X := (X * 157) xor (X shr 10) + 2222;
+    23: X := (X * 164) xor (X shr 11) + 2323;
+    24: X := (X * 171) xor (X shr 12) + 2424;
+    25: X := (X * 178) xor (X shr 13) + 2525;
+    26: X := (X * 185) xor (X shr 1) + 2626;
+    27: X := (X * 192) xor (X shr 2) + 2727;
+    28: X := (X * 199) xor (X shr 3) + 2828;
+    29: X := (X * 206) xor (X shr 4) + 2929;
+    30: X := (X * 213) xor (X shr 5) + 3030;
+    31: X := (X * 220) xor (X shr 6) + 3131;
+    32: X := (X * 227) xor (X shr 7) + 3232;
+    33: X := (X * 234) xor (X shr 8) + 3333;
+    34: X := (X * 241) xor (X shr 9) + 3434;
+    35: X := (X * 248) xor (X shr 10) + 3535;
+    36: X := (X * 255) xor (X shr 11) + 3636;
+    37: X := (X * 262) xor (X shr 12) + 3737;
+    38: X := (X * 269) xor (X shr 13) + 3838;
+    39: X := (X * 276) xor (X shr 1) + 3939;
+    40: X := (X * 283) xor (X shr 2) + 4040;
+  end;
+end;
+
 function CallLazyCompileHook(T: PFuncTemplate): Boolean;
 var H: function(T: PFuncTemplate): Boolean;
 begin
