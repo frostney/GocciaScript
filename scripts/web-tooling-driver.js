@@ -5,7 +5,7 @@ const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const { makeOwnedTempDir } = require('./lib/owned-temp-dir.js');
-const { diagnosticText, hasOomMarker, isMemoryFailure } = require('./lib/process-outcome.js');
+const { diagnosticText, isMemoryFailure } = require('./lib/process-outcome.js');
 
 const DRIVER_VERSION = 4;
 const DEFAULT_MANIFEST = path.join('perf', 'web-tooling', 'manifest.json');
@@ -371,7 +371,6 @@ function classifyProcessOutcome(proc, metric, stdout, stderr) {
   if (proc.status !== 0) {
     if (/\bsyntaxerror:/.test(text)) return 'syntax-error';
     if (/\b(referenceerror|typeerror|rangeerror|urierror|evalerror|aggregateerror):/.test(text)) return 'runtime-error';
-    if (hasOomMarker(text)) return 'oom';
     if (proc.signal) return 'crash';
     if (/\bfatal error:/.test(text)) return 'crash';
     return metric ? 'runtime-error' : 'crash';

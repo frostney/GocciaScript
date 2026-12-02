@@ -5,7 +5,7 @@ const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const { makeOwnedTempDir } = require('./lib/owned-temp-dir.js');
-const { diagnosticText, hasOomMarker, isMemoryFailure } = require('./lib/process-outcome.js');
+const { diagnosticText, isMemoryFailure } = require('./lib/process-outcome.js');
 
 const DEFAULT_GOCCIA_FLAGS = [
   '--compat-traditional-for-loop',
@@ -395,10 +395,7 @@ function classifyProcessOutcome(proc, parsed, stdout, stderr) {
   if (proc.error && proc.error.code === 'ETIMEDOUT') return 'timeout';
   const text = diagnosticText(stdout, stderr);
   if (isMemoryFailure(proc, text)) return 'oom';
-  if (!parsed) {
-    if (proc.status === 0) return 'missing-result';
-    return hasOomMarker(text) ? 'oom' : 'crash';
-  }
+  if (!parsed) return proc.status === 0 ? 'missing-result' : 'crash';
   if (parsed.verificationPassed === false) return 'verification-failed';
   if (proc.status !== 0) return 'crash';
   return 'ok';

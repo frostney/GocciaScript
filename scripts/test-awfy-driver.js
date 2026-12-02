@@ -291,8 +291,8 @@ console.log('awfy-driver: outcome classification...');
   );
   assertEqual(
     classifyProcessOutcome({ status: 1, signal: null }, null, 'OOM killed', ''),
-    'oom',
-    'standalone OOM marker is classified as oom',
+    'crash',
+    'a bare OOM word is no evidence: the kernel OOM killer shows as SIGKILL',
   );
   assertEqual(
     classifyProcessOutcome({ status: null, signal: 'SIGKILL' }, null, '', ''),
@@ -315,6 +315,29 @@ console.log('awfy-driver: outcome classification...');
     classifyProcessOutcome({ status: 1, signal: null }, null, 'SyntaxError: unexpected token oom\n', ''),
     'crash',
     'oom quoted in an error message is not a memory failure',
+  );
+  assertEqual(
+    classifyProcessOutcome({ status: 1, signal: null }, null, '', [
+      'bench.js:1',
+      'const oom = 1; let x = a << ;',
+      '                            ^',
+      '',
+      'SyntaxError: Unexpected token \';\'',
+      '    at oom (bench.js:1:29)',
+      '',
+    ].join('\n')),
+    'crash',
+    'another engine echoing source or a frame named oom is not a memory failure',
+  );
+  assertEqual(
+    classifyProcessOutcome({ status: 1, signal: null }, null, 'Fatal error: Live heap of 50050352 bytes exceeds the memory limit of 50000000 bytes\n', ''),
+    'oom',
+    'the Goccia run-ending live heap limit is oom',
+  );
+  assertEqual(
+    classifyProcessOutcome({ status: 0, signal: null }, { verificationPassed: true }, 'out of memory handled\n', ''),
+    'ok',
+    'a run that exits 0 with a result is ok even when it logs out of memory',
   );
   assertEqual(
     classifyProcessOutcome({ status: 1, signal: null }, null, 'RangeError: Allocation failed: GC heap size exceeds the configured memory limit\n', ''),
