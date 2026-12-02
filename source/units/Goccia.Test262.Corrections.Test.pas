@@ -7,7 +7,6 @@ uses
   cthreads,
   BaseUnix,
   {$ENDIF}
-  base64,
   Classes,
   Process,
   SysUtils,
@@ -15,6 +14,7 @@ uses
   ChildProcess,
   TestingPascalLibrary,
 
+  Goccia.Base64,
   Goccia.Test262.Corrections;
 
 const
@@ -75,6 +75,7 @@ type
     procedure TestAChangedTestStopsTheRun;
     procedure TestARemovedTestStopsTheRun;
     procedure TestACRLFTestIsCorrectedByteForByte;
+    procedure TestGitsLineEndingConversionIsOff;
     procedure TestASuiteInsideAnotherRepositoryIsCorrected;
     procedure TestACheckoutCorrectedByAnEarlierRunIsAlreadyApplied;
     procedure TestACheckoutWhoseCommitHasTheCorrectionStopsTheRun;
@@ -82,6 +83,7 @@ type
     procedure TestAStagedCorrectionIsNotTheCommits;
     procedure TestACorrectedCommitStopsTheRunWhateverTheWorkingTreeHas;
     procedure TestUnreadablePathsStopTheRun;
+    procedure TestAnEmbeddingThatIsNotBase64StopsTheRun;
     procedure TestTheCheckoutsIndexIsLeftAlone;
     {$IFDEF UNIX}
     procedure TestASuiteReachedThroughALinkIsCorrected;
@@ -96,7 +98,7 @@ type
 function Correction(const APatch: RawByteString): TTest262Correction;
 begin
   Result.Name := 'test262-1-x.patch';
-  Result.EncodedPatch := EncodeStringBase64(APatch);
+  Result.EncodedPatch := EncodeBase64Standard(BytesOf(APatch));
 end;
 
 procedure RemoveTree(const ADirectory: string);
@@ -141,6 +143,8 @@ begin
   Test('a test the suite removed stops the run', TestARemovedTestStopsTheRun);
   Test('a CRLF test is corrected byte for byte',
     TestACRLFTestIsCorrectedByteForByte);
+  Test('git''s line ending conversion leaves a corrected test as it is',
+    TestGitsLineEndingConversionIsOff);
   Test('a suite inside another git repository is corrected',
     TestASuiteInsideAnotherRepositoryIsCorrected);
   Test('a checkout an earlier run corrected has it already applied',
@@ -155,6 +159,8 @@ begin
     'tree has', TestACorrectedCommitStopsTheRunWhateverTheWorkingTreeHas);
   Test('a correction whose paths cannot be read stops the run',
     TestUnreadablePathsStopTheRun);
+  Test('a correction whose embedding is not base64 stops the run',
+    TestAnEmbeddingThatIsNotBase64StopsTheRun);
   Test('the checkout''s index is neither read nor locked',
     TestTheCheckoutsIndexIsLeftAlone);
   {$IFDEF UNIX}
@@ -352,6 +358,22 @@ begin
     Correction(CRLF_PATCH)) = tcoAlreadyApplied).ToBe(True);
 end;
 
+{ Git for Windows sets core.autocrlf=true for the whole machine, so git apply
+  wrote corrected tests with CRLF endings there. The suite's own configuration
+  sets it here, on every platform: the files keep the committed bytes all the
+  same }
+procedure TTest262CorrectionsTests.TestGitsLineEndingConversionIsOff;
+begin
+  WriteSuiteFile(SuiteDir, TEST_PATH, ORIGINAL_TEST);
+  CommitSuite;
+  Git(SuiteDir, ['config', 'core.autocrlf', 'true']);
+  Expect<Boolean>(ApplyTest262Correction(SuiteDir,
+    Correction(CORRECTION_PATCH)) = tcoApplied).ToBe(True);
+  Expect<string>(ReadSuiteFile(SuiteDir, TEST_PATH)).ToBe(CORRECTED_TEST);
+  Expect<Boolean>(ApplyTest262Correction(SuiteDir,
+    Correction(CORRECTION_PATCH)) = tcoAlreadyApplied).ToBe(True);
+end;
+
 procedure TTest262CorrectionsTests.TestASuiteInsideAnotherRepositoryIsCorrected;
 begin
   { git apply run from a directory inside a repository reads the patch's
@@ -433,6 +455,32 @@ begin
     'similarity index 100%'#10 +
     'rename from test/built-ins/y.js'#10 +
     'rename to test/built-ins/z.js'#10, 'cannot read which files')).ToBe(True);
+  Expect<string>(ReadSuiteFile(SuiteDir, TEST_PATH)).ToBe(ORIGINAL_TEST);
+end;
+
+{ the embedding is decoded strictly: a damaged one stops the run before git
+  sees anything, rather than handing git the bytes a lenient decoder kept.
+  Four bad characters keep the four-character grouping, so the alphabet
+  check, not the length check, refuses it, and a decoder that skipped them
+  would get the correction back whole }
+procedure TTest262CorrectionsTests.TestAnEmbeddingThatIsNotBase64StopsTheRun;
+var
+  Damaged: TTest262Correction;
+  Raised: Boolean;
+begin
+  WriteSuiteFile(SuiteDir, TEST_PATH, ORIGINAL_TEST);
+  CommitSuite;
+  Damaged := Correction(CORRECTION_PATCH);
+  Damaged.EncodedPatch := '****' + Damaged.EncodedPatch;
+  Raised := False;
+  try
+    ApplyTest262Correction(SuiteDir, Damaged);
+  except
+    on E: ETest262Correction do
+      Raised := (Pos('is not valid base64', E.Message) > 0) and
+        (Pos(Damaged.Name, E.Message) > 0);
+  end;
+  Expect<Boolean>(Raised).ToBe(True);
   Expect<string>(ReadSuiteFile(SuiteDir, TEST_PATH)).ToBe(ORIGINAL_TEST);
 end;
 
