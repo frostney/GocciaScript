@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Bytecode files round trip over GocciaScript's own test suite.
 
-Every test file under the given paths (GocciaTestRunner's discovery: the script extensions, node_modules skipped;
-a path may also name one file) runs through `goccia --test` twice: as is, and with GOCCIA_ARTIFACT_ROUNDTRIP=1, which
+Every test file under the given paths (GocciaTestRunner's discovery: the script extensions, child directories named node_modules, helpers or fixtures
+skipped; a path may also name one file) runs through `goccia --test` twice: as is, and with GOCCIA_ARTIFACT_ROUNDTRIP=1, which
 writes every compiled Script and module to a bytecode file (Goccia.Artifact), reads it back and verifies it before it
 runs. A file whose totals differ between the two runs, or whose round trip is rejected ("artifact round trip: ...
 rejected") or crashes, is a gap in the format, the reader or the verifier.
@@ -20,6 +20,8 @@ ENGINE = sys.argv[1]
 JOBS = int(sys.argv[2]) if len(sys.argv) > 2 else 12
 PATHS = sys.argv[3:] or ['tests']
 EXTS = ('.js', '.jsx', '.ts', '.tsx', '.mjs', '.mts')
+# GocciaTestRunner's discovery (TEST_DISCOVERY_EXCLUDED_DIRECTORIES) prunes child directories with these names as it walks
+EXCLUDED_DIRS = ('node_modules', 'helpers', 'fixtures')
 TIMEOUT_S = 120
 # Tests that a dropped value is reclaimed while its frame is suspended or alive. A bytecode file's suspensions keep
 # every register (the verifier drops the compiler's live counts, which it cannot check), so after a round trip such
@@ -33,7 +35,7 @@ def discover(root):
         return [root]
     out = []
     for d, subdirs, files in os.walk(root):
-        subdirs[:] = sorted(s for s in subdirs if s != 'node_modules')
+        subdirs[:] = sorted(s for s in subdirs if s not in EXCLUDED_DIRS)
         out += [os.path.join(d, f) for f in sorted(files) if f.endswith(EXTS)]
     return out
 

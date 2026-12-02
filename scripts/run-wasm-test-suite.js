@@ -33,7 +33,8 @@ const REPO_ROOT = path.resolve(__dirname, '..');
 const TESTS_ROOT = path.join(REPO_ROOT, 'tests');
 const KNOWN_FAILURES = path.join(TESTS_ROOT, 'wasm-known-failures.txt');
 const RUN_WASI = path.join(__dirname, 'run-wasi.js');
-// GocciaTestRunner's discovery: these extensions, outside node_modules
+// GocciaTestRunner's discovery: these extensions; child directories with these names are pruned as it walks
+const EXCLUDED_DIRECTORY_NAMES = new Set(['node_modules', 'helpers', 'fixtures']);
 const SCRIPT_EXTENSIONS = new Set(['.js', '.jsx', '.ts', '.tsx', '.mjs', '.mts']);
 const FILE_TIMEOUT_MS = 300000;
 const ENGINE_DEADLINE = '--timeout=120s';
@@ -71,10 +72,10 @@ function parseArguments(argv) {
 function listTestFiles(directory) {
   const files = [];
   for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
-    if (entry.name === 'node_modules') continue;
     const full = path.join(directory, entry.name);
-    if (entry.isDirectory()) files.push(...listTestFiles(full));
-    else if (SCRIPT_EXTENSIONS.has(path.extname(entry.name))) files.push(path.relative(REPO_ROOT, full));
+    if (entry.isDirectory()) {
+      if (!EXCLUDED_DIRECTORY_NAMES.has(entry.name)) files.push(...listTestFiles(full));
+    } else if (SCRIPT_EXTENSIONS.has(path.extname(entry.name))) files.push(path.relative(REPO_ROOT, full));
   }
   return files.sort();
 }

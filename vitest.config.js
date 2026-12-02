@@ -12,8 +12,7 @@ export default defineConfig({
       "tests/**/helpers/**/*.toml",
       "tests/**/helpers/**/*.json5",
       "tests/**/helpers/**/*.jsonl",
-
-      "tests/**/modules/local-module.js",
+      "tests/**/fixtures/**",
 
       "tests/language/modules/yaml-*.js",
 
