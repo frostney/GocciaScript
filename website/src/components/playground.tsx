@@ -27,8 +27,11 @@ import {
 import {
   BrowserEngine,
   type BrowserRunOutcome,
+  browserRunFailureOutcome,
   browserRunOutcome,
   createWasmRunnerWorker,
+  fetchDeployedBrowserEngine,
+  runWithRedeployRetry,
 } from "@/lib/browser-engine";
 import {
   buildAutocompleteTokens,
@@ -44,6 +47,8 @@ import {
 import { GITHUB_REPO_URL } from "@/lib/github";
 import { validateGocciaToolInput } from "@/lib/goccia-tool-schema";
 import { loadCode, saveCode } from "@/lib/playground-storage";
+import { runtimeTelemetryProperties } from "@/lib/run-telemetry";
+import { runnerBinaryKind } from "@/lib/runner-protocol";
 import {
   decodeShare,
   effectiveMode,
@@ -52,7 +57,7 @@ import {
   type PlaygroundModeSupport,
 } from "@/lib/share";
 import {
-  type BrowserEngine as BrowserEngineEntry,
+  type BrowserEngineEntry,
   DEFAULT_EXECUTION_MODE,
   type ExecutionMode,
 } from "@/lib/vendor-manifest";
@@ -515,8 +520,24 @@ export function Playground({
   // Off by default: the WebAssembly build has no `fetch` or Intl locale data
   // yet, which some examples use, so the server stays the default engine.
   const [runInBrowser, setRunInBrowser] = useState(false);
-  const browserEngineEntry = browserEngines?.[version];
-  const useBrowserEngine = runInBrowser && browserEngineEntry !== undefined;
+  // Engines read again from /api/versions after a redeploy replaced the
+  // modules this page was built with.
+  const [redeployedEngines, setRedeployedEngines] = useState<
+    Record<string, BrowserEngineEntry>
+  >({});
+  const browserEngineEntry =
+    redeployedEngines[version] ?? browserEngines?.[version];
+  const binaryKind = runnerBinaryKind(runner);
+  // The module this runner would load in the browser, and about how much
+  // the first run downloads.
+  const offeredModule = browserEngineEntry
+    ? {
+        url: browserEngineEntry.modules[binaryKind],
+        gzipBytes: browserEngineEntry.modules.gzipBytes?.[binaryKind],
+      }
+    : null;
+  const browserModule = runInBrowser ? offeredModule : null;
+  const useBrowserEngine = browserModule !== null;
   const browserEngineRef = useRef<BrowserEngine | null>(null);
   const modeSelectable = isModeSelectable(modeSupport, version, runner);
   const [examplesOpen, setExamplesOpen] = useState(true);
@@ -645,8 +666,7 @@ export function Playground({
     // AND the runner kind (loader vs test runner), and is omitted when the
     // binary advertises neither name. An unknown tag (e.g. a locally built
     // `nightly`) defaults to the modern name; `null` means ASI is omitted.
-    const resolvedAsi =
-      asiFlags?.[version]?.[runner === "test" ? "testRunner" : "loader"];
+    const resolvedAsi = asiFlags?.[version]?.[binaryKind];
     const asiFlag = resolvedAsi === undefined ? "--compat-asi" : resolvedAsi;
     const flagText = [
       asi && asiFlag ? asiFlag : "",
@@ -657,21 +677,15 @@ export function Playground({
       .join(" ");
     // An unknown tag is a locally built engine, named as the current binaries.
     // A browser run names the module it loads and says where it ran.
-    const browserModuleUrl = useBrowserEngine
-      ? runner === "test"
-        ? browserEngineEntry.modules.testRunner
-        : browserEngineEntry.modules.loader
-      : null;
-    const binary = browserModuleUrl
-      ? moduleFileName(browserModuleUrl)
-      : runner === "test"
-        ? (runnerNames?.[version]?.testRunner ?? "GocciaTestRunner")
-        : (runnerNames?.[version]?.loader ?? "GocciaRunner");
+    const binary = browserModule
+      ? moduleFileName(browserModule.url)
+      : (runnerNames?.[version]?.[binaryKind] ??
+        (runner === "test" ? "GocciaTestRunner" : "GocciaRunner"));
     // A binary without `--mode` gets no mode flag, so the banner names none.
     const modeText = modeSelectable ? ` --mode=${backend}` : "";
     const runnerBanner = `${binary}${modeText}${
       flagText ? ` ${flagText}` : ""
-    } ${version}${browserModuleUrl ? " · WebAssembly in this browser" : ""}`;
+    } ${version}${browserModule ? " · WebAssembly in this browser" : ""}`;
     setOutput([{ kind: "meta", text: runnerBanner }]);
 
     try {
@@ -727,23 +741,22 @@ export function Playground({
       };
       let data: ResponseBody;
       let cached = false;
-      if (browserModuleUrl && browserEngineEntry) {
+      if (browserModule && browserEngineEntry) {
         // The same arguments and response body as the API route, from the
         // version's WebAssembly module in a worker (src/lib/wasm-runner.ts).
         if (!browserEngineRef.current) {
           browserEngineRef.current = new BrowserEngine(createWasmRunnerWorker);
         }
-        // The first run of a version downloads and compiles its module.
-        const moduleBytes =
-          browserEngineEntry.modules.bytes?.[
-            runner === "test" ? "testRunner" : "loader"
-          ];
+        // The first run of a version downloads and compiles its module; the
+        // line goes once the module runs.
         setOutput([
           { kind: "meta", text: runnerBanner },
           {
             kind: "meta",
             text: `loading ${binary}${
-              moduleBytes ? ` (${formatBytes(moduleBytes)})` : ""
+              browserModule.gzipBytes
+                ? ` (about ${formatBytes(browserModule.gzipBytes)})`
+                : ""
             }…`,
           },
         ]);
@@ -751,28 +764,50 @@ export function Playground({
         const telemetry = (outcome: BrowserRunOutcome) =>
           captureClientEvent(`browser_${runner}_completed`, {
             outcome,
-            version,
             elapsedMs: Math.round(performance.now() - startedAt),
-            mode: payload.value.mode ?? null,
-            asi: payload.value.asi,
-            compatVar: payload.value.compatVar,
-            compatFunction: payload.value.compatFunction,
+            ...runtimeTelemetryProperties(
+              payload.value,
+              payload.value.asi,
+              payload.value.compatVar,
+              payload.value.compatFunction,
+              version,
+              new TextEncoder().encode(payload.value.code).length,
+            ),
           });
         try {
-          data = (await browserEngineRef.current.run(browserModuleUrl, {
-            kind: runner,
-            code: payload.value.code,
-            options: {
-              mode: payload.value.mode,
-              asi: payload.value.asi,
-              compatVar: payload.value.compatVar,
-              compatFunction: payload.value.compatFunction,
+          data = (await runWithRedeployRetry(
+            browserEngineRef.current,
+            browserModule.url,
+            {
+              kind: runner,
+              code: payload.value.code,
+              options: {
+                mode: payload.value.mode,
+                asi: payload.value.asi,
+                compatVar: payload.value.compatVar,
+                compatFunction: payload.value.compatFunction,
+              },
+              features: browserEngineEntry.features,
             },
-            features: browserEngineEntry.features,
-          })) as ResponseBody;
+            {
+              onStarted: () =>
+                setOutput([{ kind: "meta", text: runnerBanner }]),
+              currentModuleUrl: async () => {
+                const deployed = await fetchDeployedBrowserEngine(version);
+                if (!deployed) return null;
+                setRedeployedEngines((engines) => ({
+                  ...engines,
+                  [version]: deployed,
+                }));
+                return deployed.modules[binaryKind];
+              },
+            },
+          )) as ResponseBody;
           telemetry(browserRunOutcome(data as Record<string, unknown>));
         } catch (err) {
-          telemetry("loadFailed");
+          // A run the page stopped (it went away) has no outcome to report.
+          const outcome = browserRunFailureOutcome(err);
+          if (outcome) telemetry(outcome);
           setOutput([
             { kind: "meta", text: runnerBanner },
             {
@@ -910,7 +945,8 @@ export function Playground({
     asiFlags,
     runnerNames,
     modeSelectable,
-    useBrowserEngine,
+    binaryKind,
+    browserModule,
     browserEngineEntry,
   ]);
 
@@ -1292,21 +1328,17 @@ export function Playground({
         {/* Only versions whose release published WebAssembly modules can run
             in the browser; the visitor opts in, and the server stays the
             default until the module has `fetch` and Intl. */}
-        {browserEngineEntry ? (
+        {offeredModule ? (
           <CheckboxInput
             className="pg-flag-toggle ml-3"
             id={browserRunId}
             label="Run in browser"
-            description={(() => {
-              // Say what opting in costs: the first run downloads the module.
-              const bytes =
-                browserEngineEntry.modules.bytes?.[
-                  runner === "test" ? "testRunner" : "loader"
-                ];
-              return bytes
-                ? `Downloads ${formatBytes(bytes)} once`
-                : "Downloads the engine once";
-            })()}
+            // Say what opting in costs: the first run downloads the module.
+            description={
+              offeredModule?.gzipBytes
+                ? `Downloads about ${formatBytes(offeredModule.gzipBytes)} once`
+                : "Downloads the engine once"
+            }
             value={runInBrowser}
             onChange={setRunInBrowser}
             size="sm"

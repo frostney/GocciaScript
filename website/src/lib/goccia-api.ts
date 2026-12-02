@@ -23,6 +23,7 @@ import {
   responseCacheKey,
   responseCacheSet,
 } from "@/lib/response-cache";
+import { runtimeTelemetryProperties } from "@/lib/run-telemetry";
 import {
   asRecord,
   buildResponseBody,
@@ -38,7 +39,6 @@ import {
   TEST_RESULT_FILE_NAME,
 } from "@/lib/runner-protocol";
 import {
-  DEFAULT_EXECUTION_MODE,
   type ExecutionMode,
   effectiveExecutionMode,
   findVersion,
@@ -128,24 +128,6 @@ type Invocation = {
   publicFileName?: string;
   cleanup?: () => Promise<void>;
 };
-
-function runtimeTelemetryProperties(
-  body: GocciaRequestBody,
-  asi: boolean,
-  compatVar: boolean,
-  compatFunction: boolean,
-  resolvedVersion: string,
-  codeBytes?: number,
-): Record<string, unknown> {
-  return {
-    mode: body.mode ?? DEFAULT_EXECUTION_MODE,
-    asi,
-    compatVar,
-    compatFunction,
-    version: resolvedVersion,
-    ...(codeBytes === undefined ? {} : { codeBytes }),
-  };
-}
 
 function transportError(
   err: TransportError,
