@@ -42,6 +42,7 @@ uses
   ChildProcess,
   FileUtils,
   FPCRoutineSource,
+  FPCToolchain,
   SHA256,
   StringIndex;
 
@@ -845,7 +846,7 @@ var
 begin
   Compiler := SysUtils.GetEnvironmentVariable('FPC_SAFESEH_COMPILER');
   if Compiler = '' then
-    Compiler := 'fpc';
+    Compiler := FPCCompiler;
   Require(RunCommand(UTF8Encode(Compiler), ['-Pi386', '-Twin32', '-iW'], Output),
     'Cannot query the i386-win32 FPC compiler version');
   Result := Trim(UTF8Decode(Output));

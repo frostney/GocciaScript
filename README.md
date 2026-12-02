@@ -371,14 +371,14 @@ A 32-bit x86 build, such as `i386-win32`, does its `Double` arithmetic in
 SSE2, so it runs only on a Pentium 4, Athlon 64 or later CPU
 ([ADR 0191](docs/adr/0191-fpc-i386-builds-compute-doubles-in-sse2.md)).
 
-CI is pinned to the build `3.3.1-b11`. To build with the same compiler on Linux
-or macOS, install it next to any other FPC and put it first on `PATH`
-(Windows: see its README):
+CI builds with the build [`toolchain.lock`](toolchain.lock) pins. On Linux or
+macOS, install it next to any other FPC from the checkout's root, and
+`build.pas` compiles with it whatever `fpc` is first on `PATH`; without it,
+`build.pas` uses that `fpc` and says how to install the pinned build
+(Windows: see fpc-toolchain's README, and select it with `fpc-toolchain`):
 
 ```bash
-curl -fsSLO https://raw.githubusercontent.com/frostney/fpc-toolchain/main/scripts/install.sh
-sh install.sh 3.3.1-b11
-eval "$(~/.local/share/fpc-toolchains/bin/fpc-toolchain env 3.3.1)"
+curl -fsSL https://raw.githubusercontent.com/frostney/fpc-toolchain/main/scripts/install.sh | sh -s -- --lock toolchain.lock
 ```
 
 ```bash

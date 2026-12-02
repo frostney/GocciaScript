@@ -47,7 +47,9 @@ with tempfile.TemporaryDirectory(prefix="goccia-build-check-") as directory:
         "trace.write_text(json.dumps({'start': start, 'end': time.monotonic(), 'args': sys.argv[1:]}))\n" +
         "sys.exit(result.returncode)\n")
     wrapper.chmod(0o755)
-    env = dict(os.environ, PATH=str(root / "bin") + os.pathsep + os.environ["PATH"])
+    # No fpc-toolchain build of the host's is found: the root is empty.
+    env = dict(os.environ, PATH=str(root / "bin") + os.pathsep + os.environ["PATH"],
+               FPC_TOOLCHAIN_ROOT=str(root / "no-toolchains"))
 
     def run(*args, success=True):
         result = subprocess.run([str(tool), *args], cwd=root, env=env,
@@ -104,6 +106,34 @@ with tempfile.TemporaryDirectory(prefix="goccia-build-check-") as directory:
     after = resource.getrusage(resource.RUSAGE_CHILDREN)
     cpu = after.ru_utime + after.ru_stime - before.ru_utime - before.ru_stime
     assert cpu < 1, f"quiet compiler wait consumed {cpu:.2f}s CPU"
+
+    # toolchain.lock pins a build: build.pas compiles with that build's own
+    # driver when fpc-toolchain has it installed, whatever fpc is first on
+    # PATH, and reads a release tag (-b1) as its build (+1).
+    toolchains = root / "toolchains-root"
+    pinned = toolchains / "toolchains/9.9.9+1/bin/fpc"
+    pinned.parent.mkdir(parents=True)
+    pinned.write_text("#!/usr/bin/env python3\nimport os, pathlib, sys\n" +
+        f"pathlib.Path({str(root / 'pinned-ran')!r}).touch()\n" +
+        f"os.execv({FPC!r}, [{FPC!r}] + sys.argv[1:])\n")
+    pinned.chmod(0o755)
+    lock = root / "toolchain.lock"
+    lock.write_text("# a comment = not the identity\nrepo = frostney/fpc-toolchain\nidentity = 9.9.9-b1\n")
+    env["FPC_TOOLCHAIN_ROOT"] = str(toolchains)
+    clear_trace()
+    output = run("tests", "--test=Alpha", "--run-tests")
+    assert "Compiler: FPC " in output and f"({pinned})" in output, output
+    assert (root / "pinned-ran").exists() and not traces(), output
+    assert "not installed" not in output, output
+    # A pinned build that is not installed leaves the fpc on PATH building,
+    # with a line that says how to install the pinned one.
+    lock.write_text("identity = 9.9.9+2\n")
+    output = run("tests", "--test=Alpha", "--run-tests")
+    assert "(fpc)" in output and traces(), output
+    assert f"pins FPC 9.9.9+2, which is not installed in {toolchains}" in output, output
+    assert "install.sh --lock toolchain.lock" in output, output
+    lock.unlink()
+    env["FPC_TOOLCHAIN_ROOT"] = str(root / "no-toolchains")
 
     # Unselected targets, tests and legacy caches survive clean.
     sentinels = ["targets/runner", "targets/tomlcompliancerunner",

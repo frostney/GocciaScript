@@ -30,10 +30,6 @@ on:
 permissions:
   contents: read
 
-env:
-  # The frostney/fpc-toolchain build, as in ci.yml.
-  FPC_VERSION: "3.3.1-b11"
-
 jobs:
   gc-stress:
     runs-on: ubuntu-latest
@@ -54,8 +50,6 @@ jobs:
 
       - name: Install FPC
         uses: frostney/fpc-toolchain@fdd9d6123d52976a6f4261d21ee7dc5649160104 # v1
-        with:
-          version: ${{ env.FPC_VERSION }}
 
       - name: Read test262 pin
         id: test262-pin

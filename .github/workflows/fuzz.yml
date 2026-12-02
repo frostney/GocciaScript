@@ -26,8 +26,6 @@ permissions:
 
 env:
   FUZZ_SECONDS: ${{ github.event.inputs.fuzz-seconds || '900' }}
-  # The frostney/fpc-toolchain build, as in ci.yml.
-  FPC_VERSION: "3.3.1-b11"
 
 jobs:
   # ── Coverage-guided fuzzing ──────────────────────────────────────────
@@ -65,8 +63,6 @@ jobs:
 
       - name: Install FPC
         uses: frostney/fpc-toolchain@fdd9d6123d52976a6f4261d21ee7dc5649160104 # v1
-        with:
-          version: ${{ env.FPC_VERSION }}
 
       - name: Build AFL++
         run: |
@@ -204,8 +200,6 @@ jobs:
 
       - name: Install FPC
         uses: frostney/fpc-toolchain@fdd9d6123d52976a6f4261d21ee7dc5649160104 # v1
-        with:
-          version: ${{ env.FPC_VERSION }}
 
       - name: Install Valgrind
         run: |
@@ -391,8 +385,6 @@ jobs:
 
       - name: Install FPC
         uses: frostney/fpc-toolchain@fdd9d6123d52976a6f4261d21ee7dc5649160104 # v1
-        with:
-          version: ${{ env.FPC_VERSION }}
 
       - name: Install Valgrind
         run: |

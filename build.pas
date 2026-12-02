@@ -14,6 +14,7 @@ uses
   ChildProcess in 'source/shared/ChildProcess.pas',
   FileUtils in 'source/shared/FileUtils.pas',
   FPCSafeSEH in 'source/shared/FPCSafeSEH.pas',
+  FPCToolchain in 'source/shared/FPCToolchain.pas',
   PreludeConstant in 'source/shared/PreludeConstant.pas',
   ProcessorDetection in 'source/shared/ProcessorDetection.pas';
 
@@ -399,10 +400,10 @@ begin
   SetLength(Arguments, Length(Arguments) + 1);
   Arguments[High(Arguments) - 1] := '-iTP';
   Arguments[High(Arguments)] := '-iTO';
-  if not RunCommand('fpc', Arguments, Target, [poRunIdle]) then
+  if not RunCommand(FPCCompiler, Arguments, Target, [poRunIdle]) then
     raise Exception.Create('Cannot determine compiler target: ' + Target);
   if Trim(Target) <> 'i386 win32' then
-    Exit(RunCommand('fpc', AArguments, AOutput, [poRunIdle]));
+    Exit(RunCommand(FPCCompiler, AArguments, AOutput, [poRunIdle]));
 
   ObjectDirectory := '';
   for J := 0 to High(AArguments) do
@@ -416,7 +417,7 @@ begin
   Arguments[High(Arguments) - 2] := '-vi';
   Arguments[High(Arguments) - 1] := '-Xm';
   Arguments[High(Arguments)] := AArguments[High(AArguments)];
-  Result := RunCommand('fpc', Arguments, AOutput, [poRunIdle]);
+  Result := RunCommand(FPCCompiler, Arguments, AOutput, [poRunIdle]);
   if not Result then
     Exit;
   Executable := '';
@@ -474,7 +475,7 @@ function CompilerIdentity: string;
 begin
   if GCompilerIdentity = '' then
   begin
-    if not RunCommand('fpc', ['-iWD'], GCompilerIdentity, [poRunIdle]) then
+    if not RunCommand(FPCCompiler, ['-iWD'], GCompilerIdentity, [poRunIdle]) then
       GCompilerIdentity := '';
     GCompilerIdentity := Trim(GCompilerIdentity);
     if GCompilerIdentity = '' then
@@ -1046,15 +1047,42 @@ begin
   WriteLn(Program_, ' built successfully');
 end;
 
+{ How to get the build toolchain.lock pins, for a build that runs another compiler }
+function PinnedBuildHint: string;
+begin
+  Result := 'install it with fpc-toolchain''s install.sh --lock ' + TOOLCHAIN_LOCK_FILE +
+    ' and build.pas uses it (docs/build-system.md, Prerequisites)';
+end;
+
+{ Names the compiler the build runs and, when it is the fpc on PATH and not the build toolchain.lock pins, how to get
+  that build. It also chooses the compiler before any test-build worker starts one. }
+procedure PrintCompiler;
+var
+  Pinned, Identity: string;
+begin
+  Identity := CompilerIdentity;
+  WriteLn('Compiler: FPC ', Identity, ' (', FPCCompiler, ')');
+  Pinned := LockedIdentity(TOOLCHAIN_LOCK_FILE);
+  if (Pinned <> '') and (FPCCompiler = 'fpc') and (Copy(Identity, 1, Length(Pinned) + 1) <> Pinned + ' ') then
+    if ToolchainRoot <> '' then
+      WriteLn(TOOLCHAIN_LOCK_FILE, ' pins FPC ', Pinned, ', which is not installed in ', ToolchainRoot,
+        ', so the fpc on PATH builds; to build with the pinned build, ', PinnedBuildHint)
+    else
+      WriteLn(TOOLCHAIN_LOCK_FILE, ' pins FPC ', Pinned, ', which build.pas finds only on Linux and macOS; ',
+        'select it with fpc-toolchain');
+  WriteLn('');
+end;
+
 { native-TLS threadvars and the code generator fixes the engine needs are in fpc-toolchain's 3.3.1 builds }
 procedure CheckEngineCompiler;
 var
   Version: string;
 begin
-  if not RunCommand('fpc', ['-iV'], Version) or (CompareStr(Trim(Version), '3.3.1') < 0) then
+  if not RunCommand(FPCCompiler, ['-iV'], Version) or (CompareStr(Trim(Version), '3.3.1') < 0) then
   begin
-    WriteLn('The engine needs FPC 3.3.1 from fpc-toolchain (build 3.3.1+5 or later; CI uses 3.3.1+11); found ', Trim(Version));
-    WriteLn('Select it with: eval "$(fpc-toolchain env 3.3.1+11)"');
+    WriteLn('The engine needs FPC 3.3.1 from fpc-toolchain (build 3.3.1+5 or later; ', TOOLCHAIN_LOCK_FILE,
+      ' pins ', LockedIdentity(TOOLCHAIN_LOCK_FILE), '); found ', Trim(Version));
+    WriteLn('To build with the pinned build, ', PinnedBuildHint);
     Halt(1);
   end;
 end;
@@ -1170,7 +1198,7 @@ begin
     Args[N + 1] := Args[N - 1];
     Args[N - 1] := '-s';
     Args[N] := '-al';
-    if not RunCommand('fpc', Args, Output, [poRunIdle]) then
+    if not RunCommand(FPCCompiler, Args, Output, [poRunIdle]) then
       PrintBuildFailureAndExit(Output, PROGRAMS[K, 0] + ' did not compile for the listing scan');
   end;
   if not RunCommand('python3', ['scripts/engine/flagscan.py', UnitDir], Output) then
@@ -1542,6 +1570,7 @@ begin
   GenerateVersionInclude(GVersion, GCommit, GBuildDate);
   PrintVersion(GVersion, GCommit, GBuildDate);
   PrintSourceStats;
+  PrintCompiler;
 
   { Keep every component in the full-build gate, including the fuzz harness
     so engine signature changes cannot leave the nightly harness broken. }

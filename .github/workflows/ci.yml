@@ -11,14 +11,6 @@ on:
 permissions:
   contents: read
 
-env:
-  # The frostney/fpc-toolchain release every job installs, pinned to one build:
-  # FPC 3.3.1, which the engine (source/engine) needs. pr.yml, engine.yml, fuzz.yml,
-  # gc-stress.yml and timezone-data-bump.yml name the same one; moving to
-  # another build changes this line in each, and the Win32 SafeSEH manifest
-  # (config/win32-safeseh) is audited again for it.
-  FPC_VERSION: "3.3.1-b11"
-
 jobs:
   # A newer push to main cancels the CI run of any older main commit as a whole,
   # so superseded builds stop holding macOS runners, the scarcest ones this
@@ -231,7 +223,6 @@ jobs:
       - name: Install FPC
         uses: frostney/fpc-toolchain@fdd9d6123d52976a6f4261d21ee7dc5649160104 # v1
         with:
-          version: ${{ env.FPC_VERSION }}
           # The action leaves out the runner's own target.
           targets: ${{ matrix.target }}
 
@@ -462,7 +453,6 @@ jobs:
       - name: Install FPC
         uses: frostney/fpc-toolchain@fdd9d6123d52976a6f4261d21ee7dc5649160104 # v1
         with:
-          version: ${{ env.FPC_VERSION }}
           targets: ${{ matrix.target }}
 
       # The build job's pinned link libraries (see there).
@@ -554,7 +544,6 @@ jobs:
       - name: Install FPC with the wasm32-wasip1 units
         uses: frostney/fpc-toolchain@fdd9d6123d52976a6f4261d21ee7dc5649160104 # v1
         with:
-          version: ${{ env.FPC_VERSION }}
           targets: wasm32-wasip1
 
       - name: Build GocciaRunner and GocciaTestRunner for wasm32-wasip1
