@@ -1,0 +1,231 @@
+/**
+ * End-to-end runs of the browser runner on real WebAssembly modules. They
+ * need the two modules, which a website checkout does not have: build them
+ * (docs/webassembly.md) or extract a `wasm32-wasip1` release archive, then
+ *
+ *   GOCCIA_WASM_MODULES=<dir with GocciaRunner.wasm and GocciaTestRunner.wasm> bun test wasm-runner
+ *
+ * Without the variable the tests are skipped.
+ */
+
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { existsSync, readFileSync } from "node:fs";
+import path from "node:path";
+import {
+  BrowserEngine,
+  createWasmRunnerWorker,
+  wallClockTimeoutBody,
+} from "@/lib/browser-engine";
+import type { VendorFeatureSet } from "@/lib/vendor-manifest";
+import { WASI_IMPORTS } from "@/lib/wasi-shim";
+import { runWasmRequest } from "@/lib/wasm-runner";
+
+const MODULES_DIR = process.env.GOCCIA_WASM_MODULES;
+const RUNNER = MODULES_DIR && path.join(MODULES_DIR, "GocciaRunner.wasm");
+const TEST_RUNNER =
+  MODULES_DIR && path.join(MODULES_DIR, "GocciaTestRunner.wasm");
+const available = Boolean(
+  RUNNER && TEST_RUNNER && existsSync(RUNNER) && existsSync(TEST_RUNNER),
+);
+
+/** The flags a current build advertises, as the manifest records them. */
+const FEATURES: VendorFeatureSet = {
+  loader: [
+    "--allow-net",
+    "--compat-asi",
+    "--deny-read",
+    "--ignore-config-permissions",
+    "--max-instructions",
+    "--max-memory",
+    "--max-stack",
+    "--output",
+    "--timeout",
+  ],
+  testRunner: [
+    "--allow-net",
+    "--compat-asi",
+    "--deny-read",
+    "--ignore-config-permissions",
+    "--max-instructions",
+    "--max-memory",
+    "--max-stack",
+    "--no-progress",
+    "--no-results",
+    "--output",
+    "--timeout",
+  ],
+};
+const OPTIONS = { asi: true, compatVar: false, compatFunction: false };
+
+/** A script that never returns to the engine's own timeout check soon
+ *  enough: an endless iterator, so no loop compatibility flag is needed. */
+const NEVER_ENDS =
+  "const endless = { [Symbol.iterator]: () => ({ next: () => ({ done: false, value: 0 }) }) };\nfor (const _ of endless) {}\n";
+
+/** A lookup around a prototype cycle closed through a Proxy recurses with
+ *  no limit of its own, overflowing the host's stack (docs/webassembly.md). */
+const OVERFLOWS_HOST_STACK =
+  "const object = {};\nconst proxy = new Proxy(Object.create(object), {});\nObject.setPrototypeOf(object, proxy);\nconsole.log(object.missing);\n";
+
+describe.skipIf(!available)("runWasmRequest on real modules", () => {
+  let runner: WebAssembly.Module;
+  let testRunner: WebAssembly.Module;
+
+  beforeAll(() => {
+    runner = new WebAssembly.Module(readFileSync(RUNNER as string));
+    testRunner = new WebAssembly.Module(readFileSync(TEST_RUNNER as string));
+  });
+
+  test("the host provides every import the modules use", () => {
+    for (const module of [runner, testRunner]) {
+      for (const entry of WebAssembly.Module.imports(module)) {
+        expect(entry.module).toBe("wasi_snapshot_preview1");
+        expect(WASI_IMPORTS as readonly string[]).toContain(entry.name);
+      }
+    }
+  });
+
+  test("runs a TypeScript script from stdin", async () => {
+    const body = await runWasmRequest(runner, {
+      kind: "execute",
+      code: 'const n: number = 21;\nconsole.log("double", n * 2);\nn * 2',
+      options: OPTIONS,
+      features: FEATURES,
+    });
+    expect(body).toMatchObject({
+      ok: true,
+      value: 42,
+      output: "double 42",
+      error: null,
+      exitCode: 0,
+      signal: null,
+      truncated: false,
+    });
+  });
+
+  test("runs a test file through GocciaTestRunner", async () => {
+    const body = await runWasmRequest(testRunner, {
+      kind: "test",
+      code: 'describe("math", () => {\n  test("adds", () => { expect(1 + 1).toBe(2); });\n  test("fails", () => { expect(1).toBe(2); });\n});\n',
+      options: OPTIONS,
+      features: FEATURES,
+    });
+    expect(body).toMatchObject({
+      ok: false,
+      totalTests: 2,
+      passed: 1,
+      failed: 1,
+      exitCode: 1,
+    });
+    // The private path is hidden as the API hides its temporary file.
+    expect(JSON.stringify(body)).not.toContain("/tmp/goccia-playground");
+    expect(JSON.stringify(body)).toContain("<inline-test.js>");
+  });
+
+  test("stops at the stdout cap and reports the run truncated", async () => {
+    const body = await runWasmRequest(runner, {
+      kind: "execute",
+      code: 'console.log("x".repeat(300000));',
+      options: OPTIONS,
+      features: FEATURES,
+    });
+    expect(body).toMatchObject({
+      ok: false,
+      exitCode: null,
+      signal: "SIGKILL",
+      truncated: true,
+    });
+  });
+
+  test("reports a host stack overflow as the run's error; the next run works", async () => {
+    const trapped = await runWasmRequest(runner, {
+      kind: "execute",
+      code: OVERFLOWS_HOST_STACK,
+      options: OPTIONS,
+      features: FEATURES,
+    });
+    expect(trapped.exitCode).toBeNull();
+    expect(trapped.error).toMatchObject({ name: "RangeError" });
+    expect((trapped.error as { message: string }).message).toContain("trapped");
+
+    const next = await runWasmRequest(runner, {
+      kind: "execute",
+      code: 'console.log("fresh")',
+      options: OPTIONS,
+      features: FEATURES,
+    });
+    expect(next).toMatchObject({ ok: true, output: "fresh", exitCode: 0 });
+  });
+});
+
+describe.skipIf(!available)("the worker on real modules", () => {
+  let server: ReturnType<typeof Bun.serve>;
+  let base: string;
+
+  beforeAll(() => {
+    server = Bun.serve({
+      port: 0,
+      fetch(req) {
+        const name = new URL(req.url).pathname.slice(1);
+        if (name !== "GocciaRunner.wasm" && name !== "GocciaTestRunner.wasm") {
+          return new Response("not found", { status: 404 });
+        }
+        return new Response(Bun.file(path.join(MODULES_DIR as string, name)), {
+          headers: { "content-type": "application/wasm" },
+        });
+      },
+    });
+    base = `http://localhost:${server.port}`;
+  });
+
+  afterAll(() => {
+    server.stop(true);
+  });
+
+  test("ends a script that never stops at the wall-clock limit, then runs the next in a new worker", async () => {
+    let workers = 0;
+    const engine = new BrowserEngine(() => {
+      workers++;
+      return createWasmRunnerWorker();
+    }, 1_000);
+    try {
+      const started = Date.now();
+      const timedOut = await engine.run(`${base}/GocciaRunner.wasm`, {
+        kind: "execute",
+        code: NEVER_ENDS,
+        options: OPTIONS,
+        features: FEATURES,
+      });
+      expect(timedOut).toEqual(wallClockTimeoutBody("execute"));
+      // The module's own --timeout is 5 s; the 1 s limit ended it first.
+      expect(Date.now() - started).toBeLessThan(5_000);
+
+      const next = await engine.run(`${base}/GocciaTestRunner.wasm`, {
+        kind: "test",
+        code: 'test("ok", () => { expect(2 * 2).toBe(4); });\n',
+        options: OPTIONS,
+        features: FEATURES,
+      });
+      expect(next).toMatchObject({ ok: true, passed: 1, exitCode: 0 });
+      expect(workers).toBe(2);
+    } finally {
+      engine.dispose();
+    }
+  }, 60_000);
+
+  test("reports a module that cannot be loaded", async () => {
+    const engine = new BrowserEngine(createWasmRunnerWorker);
+    try {
+      await expect(
+        engine.run(`${base}/missing.wasm`, {
+          kind: "execute",
+          code: "1",
+          options: OPTIONS,
+          features: FEATURES,
+        }),
+      ).rejects.toThrow("HTTP 404");
+    } finally {
+      engine.dispose();
+    }
+  }, 60_000);
+});
