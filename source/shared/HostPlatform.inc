@@ -20,7 +20,7 @@
   module "m" that neither a WASI runtime nor a browser provides. The engine's
   Math functions there use FdLibm, a Pascal port of fdlibm, % uses
   Goccia.NumberRemainder and ** Goccia.NumberExponentiation, as on macOS
-  (Goccia.CMath makes the choice). }
+  (Goccia.CMath and Goccia.Core make the choice). }
 {$IF DEFINED(LAKON) OR DEFINED(WASI)}
   {$DEFINE GOCCIA_NO_LIBM}
 {$IFEND}

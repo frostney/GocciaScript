@@ -4,8 +4,8 @@ program FdLibm.Test;
   special values, the boundaries of fdlibm's argument reduction and a seeded
   pseudo-random sweep. A special argument or a zero, infinite or NaN result
   must match glibc bit for bit (any NaN matches any NaN); every other result
-  must lie within 2 ulp of glibc's, as each lies within 1 ulp of the true
-  value.
+  must lie within 2 ulp of glibc's, as fdlibm lies within about 1.8 ulp of
+  the true value and glibc within 1.
 
   glibc 2.39 is itself up to 1.6 to 2.8 ulp from the true value for cbrt,
   cosh, sinh, tanh and log10, so those five are measured against a reference
@@ -144,10 +144,10 @@ const
   { fdlibm's cosh, sinh and tanh measure 1.2, 1.8 and 2.1 ulp from the true
     value; glibc 2.39's sinh and tanh are off by the same }
   COSH_SINH_TANH_BOUND = 2.5;
-  { fdlibm stays within 1 ulp of the true value and a C library within 1 ulp
-    too (a newer glibc is correctly rounded for some functions, such as
-    acosh, where glibc 2.39 returned fdlibm's own bits), so the two may lie
-    2 ulp apart }
+  { fdlibm can lie up to about 1.8 ulp from the true value (acosh) and a
+    correctly rounded C library 0.5 ulp from it, so the two may lie 2 ulp
+    apart (glibc 2.39 returned fdlibm's own bits for acosh; a newer glibc
+    rounds it correctly) }
   LIBC_DISTANCE_BOUND = 2;
 
 var

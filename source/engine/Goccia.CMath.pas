@@ -3,7 +3,8 @@ unit Goccia.CMath;
 {$mode delphiunicode}{$H+}
 {$I Goccia.Checks.inc}
 
-{ The C library's math functions the engine computes Math, ** and % with, or on a host without a C math library
+{ The C library's math functions the engine computes Math, ** and % with (Goccia.Core picks pow or
+  Goccia.NumberExponentiation for **), or on a host without a C math library
   (GOCCIA_NO_LIBM, HostPlatform.inc) their Pascal ports: fdlibm's (FdLibm) and musl's fmod (Goccia.NumberRemainder).
   Where it has one, the C library is used: correctly rounded or nearly so, with IEEE 754's signed zeros and
   infinities, which FPC's Math unit is neither. }

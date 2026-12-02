@@ -5,8 +5,8 @@
 ## Executive Summary
 
 - **Two modules** — `GocciaRunner` and `GocciaTestRunner` build as `wasm32-wasip1` modules that import only WASI preview 1
-- **Named host gaps** — `HostPlatform.inc` names what a WASI host lacks; code branches on those symbols
-- **Bounded recursion** — the host's call stack is all native code has, so deep recursions end in a `RangeError` at measured limits
+- **Named host gaps** — `HostPlatform.inc` names what a WASI host lacks; code that works around a gap branches on those symbols
+- **Bounded recursion** — the host's call stack is all native code has; each deep recursion has a limit measured on its own, and recursions combined can still overflow it
 - **Tested in CI** — the `wasm` job runs every test file on the module against `tests/wasm-known-failures.txt`
 
 ## Building
@@ -46,7 +46,8 @@ The module runs without threads, sockets, ICU or FFI:
 ## What the host lacks
 
 `source/shared/HostPlatform.inc`, which `Shared.inc` and the engine's `Goccia.Checks.inc` both include, names what a
-WASI preview 1 host lacks. Code branches on these symbols, not on `WASI`; Lakon's WASM lane takes the same ones.
+WASI preview 1 host lacks. Code that works around what a host lacks branches on these symbols; a call of a WASI API
+branches on `WASI`.
 
 | Symbol | The host has no | So |
 | --- | --- | --- |

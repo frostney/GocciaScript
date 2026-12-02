@@ -139,10 +139,13 @@ begin
   // answer we want.
   Result := GetConsoleMode(Handle, Mode);
   {$ELSEIF DEFINED(WASI)}
-  // WASI has no isatty: a host passes a terminal as a character device,
-  // and a pipe or a file as something else.
+  // WASI has no isatty: as wasi-libc's isatty decides, a terminal is a
+  // character device that cannot seek or tell; /dev/null is a character
+  // device that can, and a pipe or a file is something else.
   Result := (__wasi_fd_fdstat_get(0, @Stat) = __WASI_ERRNO_SUCCESS) and
-    (Stat.fs_filetype = __WASI_FILETYPE_CHARACTER_DEVICE);
+    (Stat.fs_filetype = __WASI_FILETYPE_CHARACTER_DEVICE) and
+    ((Stat.fs_rights_base and (__WASI_RIGHTS_FD_SEEK or
+    __WASI_RIGHTS_FD_TELL)) = 0);
   {$ELSE}
   Result := False;
   {$ENDIF}
