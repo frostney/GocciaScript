@@ -10,7 +10,7 @@
 - **CI integration** — PR workflow posts benchmark comparison comments from interleaved runs, marking only changes beyond each benchmark's measured noise floor; main CI retains deterministic profile reports
 - **Environment tuning** — Calibration time, warmup iterations, and measurement rounds configurable via environment variables
 - **Cross-engine AWFY lane** — `scripts/awfy-driver.js` runs pinned AWFY and `perf/probes/` diagnostics under GocciaScript (with its JIT and as the interpreter), QuickJS, `node --jitless`, JavaScriptCore with its JIT off and on, and Node, timed warm with the engine order alternating, without mixing them into the benchmark-runner corpus
-- **Work and placement** — `--counters` records instructions retired and instruction-cache, iTLB and branch misses per Goccia sample through Linux `perf_event`, and `--fresh-copies` samples page placements, so an A/B tells work from code layout
+- **Work and placement** — The PR comparison runs each build over five code layouts, and the AWFY driver's `--counters` records instructions retired and cache misses per Goccia sample, so an A/B tells work from code layout ([Code Placement](code-placement.md))
 - **JetStream 3 reference lane** — `scripts/jetstream-driver.js` runs a frozen, shell-portable subset of the pinned JetStream 3 corpus under the same engines while preserving upstream workload source
 - **Performance Barometer** — Main-branch AWFY and JetStream reports feed the unified `/performance` dashboard, which charts each engine relative to QuickJS with version-bounded history and visible failed-run gaps; the Goccia interpreter's AWFY and JetStream QuickJS ratios are what the first performance target is judged on ([ADR 0176](adr/0176-the-interpreter-beats-quickjs-before-gcbundle-a-jit-and-a-compiled-executable.md), [ADR 0226](adr/0226-the-barometer-measures-goccia-with-its-jit-and-as-the-interpreter.md))
 - **Web Tooling Goccia lane** — `scripts/web-tooling-driver.js` runs every pinned V8 Web Tooling workload under GocciaScript only and publishes retained JSON artifacts
@@ -368,12 +368,12 @@ paths are `benchmark-profiles/runs/<artifactId>/aggregate.json.gz`,
 
 ### PR Benchmark Comparison
 
-The PR workflow (`.github/workflows/pr.yml`) builds the PR's base commit (`main`) in a `build-main` job and benchmarks that `main` build and the PR build **on the same runner**, so deltas reflect the diff rather than cross-runner variance (issue #815, [ADR 0076](adr/0076-same-runner-benchmark-comparison.md)). [`scripts/benchmark-ab.js`](../scripts/benchmark-ab.js) runs each file in a process of its own, one at a time, the two builds alternating over five runs on fresh binary copies (`GOCCIA_BENCH_CALIBRATION_MS=50`, one round), as the AWFY driver does ([ADR 0240](adr/0240-pr-micro-benchmarks-run-one-file-at-a-time-interleaved-with-a-measured.md)). Each of the five runs is another code layout of each build: a `benchmark-layouts` job builds both benchmark runners and links each four more times with its code at other addresses ([below](#code-layouts), [ADR 0243](adr/0243-pr-benchmark-runs-measure-other-code-layouts.md)), and run *r* of both builds runs layout *r*. The comparison logic lives in [`scripts/benchmark-compare.js`](../scripts/benchmark-compare.js) (unit-tested by `scripts/test-benchmark-compare.ts` and `scripts/test-benchmark-ab.ts`). It posts a collapsible comparison comment on the PR; each benchmark file gets its own table:
+The PR workflow (`.github/workflows/pr.yml`) builds the PR's base commit (`main`) in a `build-main` job and benchmarks that `main` build and the PR build **on the same runner**, so deltas reflect the diff rather than cross-runner variance (issue #815, [ADR 0076](adr/0076-same-runner-benchmark-comparison.md)). [`scripts/benchmark-ab.js`](../scripts/benchmark-ab.js) runs each file in a process of its own, one at a time, the two builds alternating over five runs on fresh binary copies (`GOCCIA_BENCH_CALIBRATION_MS=50`, one round), as the AWFY driver does ([ADR 0240](adr/0240-pr-micro-benchmarks-run-one-file-at-a-time-interleaved-with-a-measured.md)). Each of the five runs is another code layout of each build: a `benchmark-layouts` job builds both benchmark runners and links each four more times with its code at other addresses ([Code Placement](code-placement.md#code-layouts), [ADR 0243](adr/0243-pr-benchmark-runs-measure-other-code-layouts.md)), and run *r* of both builds runs layout *r*. The comparison logic lives in [`scripts/benchmark-compare.js`](../scripts/benchmark-compare.js) (unit-tested by `scripts/test-benchmark-compare.ts` and `scripts/test-benchmark-ab.ts`). It posts a collapsible comparison comment on the PR; each benchmark file gets its own table:
 
 - Each table row shows a benchmark's same-runner `main` and PR median runs, each with its slowest and fastest run, in ops/sec, in the form `10,000 [9,500..10,500] → 9,200 [8,700..9,700]`, followed by the `Δ`
 - A change is marked only when every PR run sits outside every `main` run **and** the medians differ by more than the benchmark's **noise floor**, the wider of the two builds' run-to-run ranges as measured in that PR run; anything else is unchanged noise
 - Unchanged rows show their delta and floor as `~ +1.2% (±3.4%)`, and the summary the median benchmark's floor
-- Because each run is another code layout, a benchmark's range includes how far code placement alone moves it, so a change within that range is not marked: a mark is a difference larger than where the linker puts the code ([below](#judging-a-change-by-work-and-placement)). A change smaller than a benchmark's placement range reads `~` however real it is; its floor says how large a change it would take. Without both builds' layouts (a `benchmark-layouts` job failed), each build runs as one binary and the comment says that a mark may then be placement
+- Because each run is another code layout, a benchmark's range includes how far code placement alone moves it, so a change within that range is not marked: a mark is a difference larger than where the linker puts the code ([Code Placement](code-placement.md)). A change smaller than a benchmark's placement range reads `~` however real it is; its floor says how large a change it would take. Without both builds' layouts (a `benchmark-layouts` job failed), each build runs as one binary and the comment says that a mark may then be placement
 - Each run gets 2 minutes. After 25 minutes `main` runs no more and each remaining file runs once on the PR build, so the PR's failures still count; rows `main` could not measure in time read `⏱ not measured on main`, apart from 🆕 benchmarks `main` lacks or fails, and a benchmark with fewer than three runs a side reads `~ … (too few runs)`
 - Results are **grouped by file**, each in a collapsible `<details>` section, auto-expanded when it has an improvement or regression
 - Each file summary counts improved, regressed, unchanged, new and not-measured benchmarks
@@ -565,91 +565,11 @@ run a dedicated diagnostic pass; do not mix profiled timings into ratio claims.
 
 ### Judging a change by work and placement
 
-The time of a Goccia binary depends on where its code sits in memory as well as
-on what it executes ([#1917](https://github.com/frostney/GocciaScript/issues/1917)).
-A change can move unrelated code and change its instruction-cache and
-branch-predictor behaviour, and two byte-identical copies of one binary can run
-a few percent apart depending on where the kernel puts the file's pages. A
-time delta of a few percent from one binary per side does not show that the
-change did more or less work. Adding a procedure that nothing calls near the
-start of `Goccia.VM` marked 122 of 455 PR micro-benchmarks, by up to 15%,
-when each build ran as one binary ([ADR 0243](adr/0243-pr-benchmark-runs-measure-other-code-layouts.md)).
-
-#### Code layouts
-
-[`scripts/layout/ld.bfd`](../scripts/layout/ld.bfd) links a program again
-with its code at other addresses, without compiling anything. FPC puts each
-procedure in a section of its own; for each seed, the wrapper makes one
-procedure section, the one whose name hashes lowest with the seed, ask for a
-4096-byte alignment, so the linker pads 0 to 4095 bytes in front of it. Code
-from there on moves and code before it stays, as when a change inserts code
-at one place. The instructions are the same bytes and the padding never runs,
-so a layout does the same work as the program at other addresses, and the same
-objects with the same seed give the same binary. FPC calls it when the build
-passes `-FDscripts/layout`:
-
-```bash
-./build.pas --prod benchmarkrunner
-GOCCIA_FPC_FLAGS=-FDscripts/layout GOCCIA_LAYOUT_SEEDS="1 2 3 4" \
-  ./build.pas --prod benchmarkrunner
-# build/GocciaBenchmarkRunner and build/GocciaBenchmarkRunner-layout1 to -layout4
-```
-
-The second command compiles only the program file again and links it five
-times. It needs Linux (ELF64 objects) and node. `scripts/benchmark-ab.js` takes
-a build as several binaries, `--baseline` and `--candidate` once per layout,
-and runs repetition *r* of both builds on layout *r*; the PR comparison runs
-five layouts this way. The same works for `GocciaRunner` and an AWFY A/B.
-
-#### Hardware counters
-
-Where the hardware counts events, the AWFY driver separates work from
-placement directly. Four driver options do it:
-
-- `--counters` records Linux `perf_event` counters for every Goccia sample, in
-  user space: instructions retired, cycles, branch misses, L1 instruction-cache
-  misses and iTLB misses. The report keeps them per sample and summarizes them
-  per engine (`engineStats.<engine>.counters`, median/min/max) and as
-  candidate/baseline ratios (`summary.counterRatios`). Instructions retired do
-  not depend on placement: they repeat to within a few thousand per run, so
-  their delta is the change in work. A time delta with no instruction delta
-  and a moved L1i miss count is placement. Where `perf` is missing, the
-  platform is not Linux, or `perf_event_paranoid` forbids user-space counting,
-  the run goes on without counters and `metadata.counters.reason` says why.
-  Five events fit in the hardware counters at once; a count perf had to
-  multiplex is flagged `multiplexed`, since it is scaled rather than exact.
-- `--fresh-copies` runs every repetition from a new copy of each Goccia
-  binary, so that each repetition samples a new page placement instead of
-  measuring one.
-- `--cpu <n>` pins every sample to one CPU with `taskset`; pick one whose SMT
-  sibling is idle, since the sibling shares the instruction cache.
-- `--engine-order alternate` (the default; `--alternate-order` is the same)
-  reverses the engine order on every other repetition, and `--warmup <n>` runs
-  unrecorded repetitions first.
-
-`scripts/awfy-comment.js` turns such a report into the PR comment's table, with
-`Instructions` and `L1i misses` columns next to the time delta when both
-Goccia binaries were counted. The PR workflow runs its AWFY report with
-`--counters`, but GitHub's hosted runners cannot count hardware events, so its
-comment has no counter columns and its footnote says why; the numbers come
-from a local run on a machine that can count them.
-
-```bash
-node scripts/awfy-driver.js \
-  --awfy-dir /path/to/are-we-fast-yet/benchmarks/JavaScript \
-  --engines goccia \
-  --goccia-baseline build-main/GocciaRunner \
-  --goccia-candidate build/GocciaRunner \
-  --benchmark Richards:10 --benchmark Bounce:200 --benchmark Mandelbrot:500 \
-  --repetitions 12 --warmup 1 \
-  --counters --fresh-copies --alternate-order --cpu 2 \
-  --output tmp/ab.json
-node scripts/awfy-comment.js tmp/ab.json
-```
-
-Read the instruction delta first. A per-opcode change that removes work shows
-fewer instructions in the benchmarks that run the opcode and none elsewhere;
-its time deltas elsewhere are placement.
+A binary's speed depends on where its code sits as well as on what it
+executes ([#1917](https://github.com/frostney/GocciaScript/issues/1917)).
+[Code Placement](code-placement.md) describes the code layouts the PR
+comparison runs over and the AWFY driver's hardware counters, which tell work
+from placement.
 
 ### Issue Acceptance Criteria
 

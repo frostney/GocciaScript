@@ -96,6 +96,7 @@ benchmark's median, and the seeded runs −1.58% to +0.56%.
 - The wrapper needs Linux, ELF64 objects and node. The comparison runs on
   `ubuntu-latest`. `build-main` still builds `main`'s runner for the profile
   diff and the AWFY and JetStream lanes.
-- A local A/B can use the same layouts: build with the wrapper and give
-  `benchmark-ab.js` or the AWFY driver each layout
-  ([Code layouts](../benchmarks.md#code-layouts)).
+- A local A/B can use the same layouts: `benchmark-ab.js` takes each, and a
+  layout of `GocciaRunner` against the binary as built is a placement control
+  for the AWFY driver, as `--layout-probe` was for the old engine
+  ([Code layouts](../code-placement.md#code-layouts)).
