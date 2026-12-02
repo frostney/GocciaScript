@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { copyFile, mkdir, readdir, readFile, rm } from "node:fs/promises";
+import { copyFile, mkdir, readdir, readFile, rm, stat } from "node:fs/promises";
 import path from "node:path";
 
 import type { VendorWasmModules } from "../../src/lib/vendor-manifest";
@@ -13,7 +13,7 @@ export const WASM_MODULE_FILES = {
 } as const;
 
 /** The URL path the staged modules are served under: `public/engines/` in
- *  the website, so `/engines/<tag>/<digest>/<module>`. */
+ *  the website, so `/engines/<tag>/<sha256 prefix>/<module>`. */
 export const ENGINES_URL_PREFIX = "/engines";
 
 /** Characters of the archive's SHA-256 that name its directory: enough that
@@ -33,21 +33,21 @@ export function sha256Hex(bytes: Uint8Array): string {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
-/** Throw when GitHub's `sha256:<hex>` digest for an asset does not match the
- *  bytes downloaded. A release without a recorded digest passes. */
+/** Hash the bytes downloaded and throw when GitHub's `sha256:<hex>` digest
+ *  for the asset names another. A release without a recorded digest passes.
+ *  Returns the SHA-256, hex. */
 export function checkAssetDigest(
   bytes: Uint8Array,
   digest: string | null | undefined,
-): void {
-  if (!digest) return;
-  const [algorithm, expected] = digest.split(":", 2);
-  if (algorithm !== "sha256" || !expected) return;
+): string {
   const actual = sha256Hex(bytes);
-  if (actual !== expected.toLowerCase()) {
+  const [algorithm, expected] = digest?.split(":", 2) ?? [];
+  if (algorithm === "sha256" && expected && actual !== expected.toLowerCase()) {
     throw new Error(
       `digest mismatch: expected ${digest}, got sha256:${actual}`,
     );
   }
+  return actual;
 }
 
 /** Whether `bytes` start like a WebAssembly binary module, version 1. */
@@ -58,11 +58,12 @@ export function isWasmModule(bytes: Uint8Array): boolean {
   );
 }
 
-/** The site-relative URLs a tag's modules are served at. */
+/** The site-relative URLs a tag's modules are served at, under a prefix of
+ *  the archive's SHA-256. */
 export function wasmModuleUrls(
   tag: string,
   archiveSha256: string,
-): VendorWasmModules {
+): Omit<VendorWasmModules, "bytes"> {
   const dir = `${ENGINES_URL_PREFIX}/${encodeURIComponent(tag)}/${archiveSha256.slice(0, DIGEST_DIRECTORY_LENGTH)}`;
   return {
     loader: `${dir}/${WASM_MODULE_FILES.loader}`,
@@ -82,7 +83,7 @@ export function publicFileForUrl(publicDir: string, url: string): string {
 /** Whether both modules of `modules` are staged under `publicDir`. */
 export function wasmModulesStaged(
   publicDir: string,
-  modules: VendorWasmModules,
+  modules: Pick<VendorWasmModules, "loader" | "testRunner">,
 ): boolean {
   return (
     existsSync(publicFileForUrl(publicDir, modules.loader)) &&
@@ -111,19 +112,21 @@ export async function stageWasmModules(options: {
     }
   }
   const urls = wasmModuleUrls(tag, archiveSha256);
+  const bytes = { loader: 0, testRunner: 0 };
   await rm(path.join(publicDir, "engines", tag), {
     recursive: true,
     force: true,
   });
   for (const [kind, file] of Object.entries(WASM_MODULE_FILES) as [
-    keyof VendorWasmModules,
+    keyof typeof WASM_MODULE_FILES,
     string,
   ][]) {
     const dest = publicFileForUrl(publicDir, urls[kind]);
     await mkdir(path.dirname(dest), { recursive: true });
     await copyFile(path.join(archiveRoot, file), dest);
+    bytes[kind] = (await stat(dest)).size;
   }
-  return urls;
+  return { ...urls, bytes };
 }
 
 /** Remove every staged tag directory under `publicDir/engines/` that is not

@@ -397,6 +397,28 @@ describe("WebAssembly modules", () => {
     }
   });
 
+  test("module sizes survive normalization; malformed sizes drop alone", () => {
+    const entry = (bytes: unknown) =>
+      normalizeManifest({
+        defaultVersion: "nightly",
+        versions: [
+          {
+            tag: "nightly",
+            binaries: {
+              loader: "nightly/GocciaRunner",
+              testRunner: "nightly/GocciaTestRunner",
+            },
+            wasm: { ...nightlyWasm, bytes },
+          },
+        ],
+      }).versions[0];
+    expect(entry({ loader: 10, testRunner: 20 }).wasm).toEqual({
+      ...nightlyWasm,
+      bytes: { loader: 10, testRunner: 20 },
+    });
+    expect(entry({ loader: "10" }).wasm).toEqual(nightlyWasm);
+  });
+
   test("listBrowserEngines offers only public-safe versions with modules", () => {
     // 0.5.1 has modules here but no host-filesystem boundary, so the
     // playground does not offer it at all.

@@ -37,11 +37,13 @@ export type VendorEntry = {
 };
 
 /** Site-relative URLs of a version's two WebAssembly modules. Each path
- *  carries the archive's digest, so a URL never changes content and can be
- *  cached for good. */
+ *  carries a prefix of the archive's SHA-256, so a URL never changes content
+ *  and can be cached for good. `bytes` gives each module's size, which the
+ *  playground tells the visitor before a first run downloads it. */
 export type VendorWasmModules = {
   loader: string;
   testRunner: string;
+  bytes?: { loader: number; testRunner: number };
 };
 
 export type VendorManifest = {
@@ -100,9 +102,27 @@ function isValidEntry(value: unknown): value is VendorEntry {
 /** A malformed `wasm` field drops the field, not the entry: the native
  *  binaries still run on the server without it. */
 function withValidWasm(entry: VendorEntry): VendorEntry {
-  if (entry.wasm === undefined || isValidWasm(entry.wasm)) return entry;
-  const { wasm: _malformed, ...rest } = entry;
-  return rest;
+  if (entry.wasm === undefined) return entry;
+  if (!isValidWasm(entry.wasm)) {
+    const { wasm: _malformed, ...rest } = entry;
+    return rest;
+  }
+  if (entry.wasm.bytes === undefined || isValidSizes(entry.wasm.bytes)) {
+    return entry;
+  }
+  const { bytes: _malformed, ...wasm } = entry.wasm;
+  return { ...entry, wasm };
+}
+
+function isValidSizes(value: unknown): boolean {
+  if (!value || typeof value !== "object") return false;
+  const b = value as { loader?: unknown; testRunner?: unknown };
+  return (
+    typeof b.loader === "number" &&
+    Number.isFinite(b.loader) &&
+    typeof b.testRunner === "number" &&
+    Number.isFinite(b.testRunner)
+  );
 }
 
 function isValidWasm(value: unknown): value is VendorWasmModules {

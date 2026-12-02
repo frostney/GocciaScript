@@ -70,7 +70,10 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { pickPrecedenceVersions } from "../src/lib/github";
-import { checkVendorManifestFloor } from "../src/lib/vendor-manifest";
+import {
+  checkVendorManifestFloor,
+  type VendorWasmModules,
+} from "../src/lib/vendor-manifest";
 import {
   GENERATED_MANIFEST_NOTE,
   GENERATED_MANIFEST_PATH,
@@ -79,7 +82,6 @@ import { resolveArchiveBinaryNames } from "./lib/archive-binaries";
 import {
   checkAssetDigest,
   pruneStagedEngines,
-  sha256Hex,
   stageWasmModules,
   wasmArchiveName,
   wasmArchiveRoot,
@@ -93,6 +95,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const VENDOR_DIR = path.resolve(here, "..", "vendor");
 const MANIFEST_PATH = path.join(VENDOR_DIR, "manifest.json");
 const PUBLIC_DIR = path.resolve(here, "..", "public");
+const USER_AGENT = "gocciascript-website-build";
 
 type PlatformAsset = {
   os: "linux" | "macos" | "windows";
@@ -136,7 +139,7 @@ type ManifestEntry = {
   sourceAssetDigest?: string | null;
   /** Site-relative URLs of the version's WebAssembly modules, when its
    *  release has a `wasm32-wasip1` archive. */
-  wasm?: { loader: string; testRunner: string };
+  wasm?: VendorWasmModules;
   /** The wasm archive's GitHub digest, for the same re-run cache. */
   wasmSourceAssetDigest?: string | null;
 };
@@ -173,7 +176,7 @@ function ghHeaders(): Record<string, string> {
   const headers: Record<string, string> = {
     Accept: "application/vnd.github+json",
     "X-GitHub-Api-Version": "2022-11-28",
-    "User-Agent": "gocciascript-website-build",
+    "User-Agent": USER_AGENT,
   };
   if (process.env.GITHUB_TOKEN) {
     headers.Authorization = `Bearer ${process.env.GITHUB_TOKEN}`;
@@ -392,6 +395,39 @@ async function loadExistingManifest(): Promise<Manifest | null> {
   }
 }
 
+/** Download a release asset into a new temporary directory, check it
+ *  against GitHub's digest, and extract it there. The caller removes `work`.
+ *  Returns the directory and the archive's SHA-256. */
+async function downloadArchive(
+  ghAsset: GhAsset,
+  ext: PlatformAsset["ext"],
+  prefix: string,
+): Promise<{ work: string; sha256: string }> {
+  console.log(
+    `[fetch-binaries] fetching ${ghAsset.name} ← ${ghAsset.browser_download_url}`,
+  );
+  const work = await mkdtemp(path.join(tmpdir(), prefix));
+  try {
+    const res = await fetch(ghAsset.browser_download_url, {
+      headers: { "user-agent": USER_AGENT },
+    });
+    if (!res.ok) {
+      throw new Error(
+        `download ${ghAsset.name} HTTP ${res.status} ${res.statusText}`,
+      );
+    }
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    const sha256 = checkAssetDigest(bytes, ghAsset.digest);
+    const archive = path.join(work, ghAsset.name);
+    await writeFile(archive, bytes);
+    await extractAsset(archive, ext, work);
+    return { work, sha256 };
+  } catch (err) {
+    await rm(work, { recursive: true, force: true });
+    throw err;
+  }
+}
+
 async function fetchOne(
   tag: string,
   release: GhRelease,
@@ -421,21 +457,12 @@ async function fetchOne(
     };
   }
 
-  console.log(
-    `[fetch-binaries] fetching ${tag} ← ${ghAsset.browser_download_url}`,
+  const { work } = await downloadArchive(
+    ghAsset,
+    asset.ext,
+    `goccia-vendor-${tag}-`,
   );
-  const work = await mkdtemp(path.join(tmpdir(), `goccia-vendor-${tag}-`));
   try {
-    const archive = path.join(work, ghAsset.name);
-    const res = await fetch(ghAsset.browser_download_url, {
-      headers: { "user-agent": "gocciascript-website-build" },
-    });
-    if (!res.ok) {
-      throw new Error(`download ${tag} HTTP ${res.status} ${res.statusText}`);
-    }
-    await writeFile(archive, Buffer.from(await res.arrayBuffer()));
-    await extractAsset(archive, asset.ext, work);
-
     const archiveRoot = path.join(
       work,
       `gocciascript-${tag}-${asset.os}-${asset.arch}`,
@@ -493,26 +520,18 @@ async function withWasmModules(
     };
   }
 
-  const work = await mkdtemp(path.join(tmpdir(), `goccia-vendor-wasm-${tag}-`));
+  let work: string | null = null;
   try {
-    console.log(
-      `[fetch-binaries] fetching ${name} ← ${ghAsset.browser_download_url}`,
+    const download = await downloadArchive(
+      ghAsset,
+      "tar.gz",
+      `goccia-vendor-wasm-${tag}-`,
     );
-    const res = await fetch(ghAsset.browser_download_url, {
-      headers: { "user-agent": "gocciascript-website-build" },
-    });
-    if (!res.ok) {
-      throw new Error(`download HTTP ${res.status} ${res.statusText}`);
-    }
-    const bytes = new Uint8Array(await res.arrayBuffer());
-    checkAssetDigest(bytes, ghAsset.digest);
-    const archive = path.join(work, name);
-    await writeFile(archive, bytes);
-    await extractAsset(archive, "tar.gz", work);
+    work = download.work;
     const wasm = await stageWasmModules({
       archiveRoot: path.join(work, wasmArchiveRoot(tag)),
       tag,
-      archiveSha256: sha256Hex(bytes),
+      archiveSha256: download.sha256,
       publicDir: PUBLIC_DIR,
     });
     return { ...base, wasm, wasmSourceAssetDigest: ghAsset.digest ?? null };
@@ -522,7 +541,7 @@ async function withWasmModules(
     );
     return base;
   } finally {
-    await rm(work, { recursive: true, force: true });
+    if (work) await rm(work, { recursive: true, force: true });
   }
 }
 

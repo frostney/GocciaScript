@@ -55,11 +55,11 @@ describe("wasm module archives", () => {
     );
   });
 
-  test("checkAssetDigest accepts the matching digest and refuses another", () => {
-    expect(() =>
-      checkAssetDigest(WASM, `sha256:${sha256Hex(WASM)}`),
-    ).not.toThrow();
-    expect(() => checkAssetDigest(WASM, null)).not.toThrow();
+  test("checkAssetDigest returns the hash and refuses another digest", () => {
+    expect(checkAssetDigest(WASM, `sha256:${sha256Hex(WASM)}`)).toBe(
+      sha256Hex(WASM),
+    );
+    expect(checkAssetDigest(WASM, null)).toBe(sha256Hex(WASM));
     expect(() => checkAssetDigest(WASM, `sha256:${DIGEST}`)).toThrow(
       "digest mismatch",
     );
@@ -85,7 +85,10 @@ describe("wasm module archives", () => {
       archiveSha256: DIGEST,
       publicDir,
     });
-    expect(urls).toEqual(wasmModuleUrls("nightly", DIGEST));
+    expect(urls).toEqual({
+      ...wasmModuleUrls("nightly", DIGEST),
+      bytes: { loader: WASM.length, testRunner: WASM.length },
+    });
     expect(wasmModulesStaged(publicDir, urls)).toBe(true);
     expect(existsSync(stale)).toBe(false);
   });
