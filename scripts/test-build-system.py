@@ -131,7 +131,7 @@ with tempfile.TemporaryDirectory(prefix="goccia-build-check-") as directory:
     assert "not installed" not in output, output
     # Each unit directory records that command for the scripts that compile
     # against its units (scripts/engine/unit-fpc.sh).
-    recorded = (root / "build/compiled/tests/source/shared/Alpha.Test/compiler-command.txt").read_text().split()
+    recorded = (root / "build/compiled/tests/source/shared/Alpha.Test/compiler-command.txt").read_text().splitlines()
     assert recorded == [str(pinned), "-n", f"@{pinned_cfg}"], recorded
     # A pinned build that is not installed leaves the fpc on PATH building,
     # with a line that says how to install the pinned one.
@@ -140,7 +140,7 @@ with tempfile.TemporaryDirectory(prefix="goccia-build-check-") as directory:
     assert "(fpc)" in output and traces(), output
     assert f"pins FPC 9.9.9+2, which is not installed in {toolchains}" in output, output
     assert "install.sh --lock toolchain.lock" in output, output
-    recorded = (root / "build/compiled/tests/source/shared/Alpha.Test/compiler-command.txt").read_text().split()
+    recorded = (root / "build/compiled/tests/source/shared/Alpha.Test/compiler-command.txt").read_text().splitlines()
     assert recorded == ["fpc"], recorded
     lock.unlink()
     env["FPC_TOOLCHAIN_ROOT"] = str(root / "no-toolchains")

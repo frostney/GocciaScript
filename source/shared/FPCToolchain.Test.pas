@@ -25,8 +25,7 @@ type
 
 procedure TFPCToolchainTests.SetupTests;
 begin
-  FDirectory := IncludeTrailingPathDelimiter(GetTempDir(False)) + 'goccia-fpc-toolchain-' + IntToStr(GetProcessID);
-  ForceDirectories(FDirectory);
+  FDirectory := CreateUniqueTempDir('goccia-fpc-toolchain-');
   Test('Reads the identity line', TestReadsTheIdentityLine);
   Test('Reads a release tag as its build', TestReadsAReleaseTagAsItsBuild);
   Test('Names no build without an identity', TestNamesNoBuildWithoutAnIdentity);

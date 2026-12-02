@@ -10,8 +10,8 @@ uses
 const
   TOOLCHAIN_LOCK_FILE = 'toolchain.lock';
 
-// The build a toolchain.lock pins, as `fpc -iW` prints it (3.3.1+11), read the
-// way fpc-toolchain reads the file: its first `identity = ...` line, with a
+// The build a toolchain.lock pins, as `fpc -iW` prints it (3.3.1+11): its
+// first `identity = ...` line, as fpc-toolchain reads it but trimmed, with a
 // release tag (3.3.1-b11) taken as its build. '' when the file is missing or
 // names no build.
 function LockedIdentity(const ALockFile: string): string;

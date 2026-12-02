@@ -841,16 +841,18 @@ end;
 
 function CompilerVersion: string;
 var
-  Compiler: string;
-  Output: AnsiString;
+  Compiler, Output: AnsiString;
+  Arguments: TStringArray;
 begin
-  Compiler := SysUtils.GetEnvironmentVariable('FPC_SAFESEH_COMPILER');
+  Compiler := UTF8Encode(SysUtils.GetEnvironmentVariable('FPC_SAFESEH_COMPILER'));
   if Compiler <> '' then
-    Require(RunCommand(UTF8Encode(Compiler), ['-Pi386', '-Twin32', '-iW'], Output),
-      'Cannot query the i386-win32 FPC compiler version')
+    Arguments := ['-Pi386', '-Twin32', '-iW']
   else
-    Require(RunCommand(FPCCompiler, FPCArguments(['-Pi386', '-Twin32', '-iW']), Output),
-      'Cannot query the i386-win32 FPC compiler version');
+  begin
+    Compiler := FPCCompiler;
+    Arguments := FPCArguments(['-Pi386', '-Twin32', '-iW']);
+  end;
+  Require(RunCommand(Compiler, Arguments, Output), 'Cannot query the i386-win32 FPC compiler version');
   Result := Trim(UTF8Decode(Output));
 end;
 

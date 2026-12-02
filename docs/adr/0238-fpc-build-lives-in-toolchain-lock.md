@@ -34,8 +34,10 @@ build's driver by its path with `-n` and that build's own `etc/fpc.cfg`, so neit
   how to install that build. Another compiler is chosen by changing the lock (`identity` and `sha256sums`), not the
   shell.
 - **Programs compiled against `build.pas`'s units use the compiler that made them.** Each unit directory records the
-  command in `compiler-command.txt`, and `scripts/engine/unit-fpc.sh` runs it for the engine's embedding test
-  programs, so the lookup stays in one place.
+  command in `compiler-command.txt`, and `scripts/engine/unit-fpc.sh` runs it where the engine's test scripts
+  (`run-with-fetch-server.sh`, `script-artifact-imports-test.sh`) compile a program against those units, so the lookup
+  stays in one place. The workflows' own inline compiles keep the `fpc` on `PATH`, which the action makes the pinned
+  build.
 - **The lookup covers Linux and macOS.** On Windows, fpc-toolchain installs a host directory under `bin` and its helper
   is PowerShell; `build.pas` there keeps running the `fpc` on `PATH`.
 - **`build.pas` itself stays compiled by the `instantfpc` on `PATH`.** It and `source/shared` build on FPC 3.2.2 and

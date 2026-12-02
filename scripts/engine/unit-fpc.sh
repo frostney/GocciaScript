@@ -12,5 +12,6 @@ if [[ -f "$unit_dir/compiler-command.txt" ]]; then
   while IFS= read -r line; do
     if [[ -n "$line" ]]; then command+=("$line"); fi
   done < "$unit_dir/compiler-command.txt"
+  if [[ ${#command[@]} -eq 0 ]]; then command=(fpc); fi
 fi
 exec "${command[@]}" "$@"
