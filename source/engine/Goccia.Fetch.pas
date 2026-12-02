@@ -61,7 +61,8 @@ procedure FetchOverNetwork(const ARequest: TGocciaFetchTransportRequest; const A
 implementation
 
 uses
-  SysUtils, Classes, Math, HTTPTypes, HTTPClient, NetworkAddress, NetworkCancellation, Goccia.URL.Parser, Goccia.Builtins,
+  SysUtils, Classes, Math, HTTPTypes, HTTPClient, NetworkAddress, NetworkCancellation, ThreadLaunch, Goccia.URL.Parser,
+  Goccia.Builtins,
   Goccia.Error.Messages,
   Goccia.Error.Suggestions, Goccia.VM, Goccia.Typed, Goccia.TypedArrays, Goccia.ThreadCleanupRegistry, Goccia.EngineFault, Goccia.NativeLimits, CriticalSections;
 
@@ -776,7 +777,7 @@ begin
     for I := 0 to Free_.Count - 1 do
     begin
       W := TFetchWorker(Free_[I]);
-      W.WaitFor;
+      JoinThread(W);
       K := PendingIndex(W.Id);
       if K >= 0 then
       begin
@@ -897,7 +898,8 @@ begin
   P.Worker := W;
   { the worker has its own copies now }
   P.Headers := nil;
-  W.Start;
+  { on a host without threads the request runs now, to its end (ThreadLaunch) }
+  LaunchThread(W);
 end;
 
 { the waiting requests started, oldest first, while a slot is free; the slots of cancelled requests whose workers
@@ -1321,8 +1323,9 @@ begin
       LeaveCriticalSection(Owner.Lock);
       if Waits > 0 then Break;
       if not FetchPending then Exit;
-      { the run's deadline passed: a call into script ends the run }
-      if Interrupt <> 0 then Exit(Settle([MkInt(-1), MkInt(3)]));
+      { the run's deadline passed (InterruptPending looks at it where no timer thread sets the interrupt): a call into
+        script ends the run }
+      if InterruptPending then Exit(Settle([MkInt(-1), MkInt(3)]));
       Now_ := GetTickCount64;
       Earliest := 0;
       for I := 0 to High(Pendings) do
@@ -1415,7 +1418,7 @@ begin
       end;
       W := TFetchWorker(Taken[I]);
       Taken[I] := nil;
-      W.WaitFor;
+      JoinThread(W);
       K := PendingIndex(W.Id);
       if W.Cancelled or (K < 0) then
       begin
@@ -1489,7 +1492,7 @@ begin
         else
         begin
           W := TFetchWorker(Owner.Done[I]);
-          W.WaitFor;
+          JoinThread(W);
           W.Free;
         end;
       Owner.Done.Clear;

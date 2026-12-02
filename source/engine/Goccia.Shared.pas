@@ -352,6 +352,8 @@ end;
 function SharedWait(Block: PSharedBlock; ByteIndex: Int64; Check: TWaitCheck; CheckData: Pointer;
   TimeoutMs: Double; InterruptWord: PLongInt): TWaitResult;
 const InterruptCheckMs = 10;
+  { the longest one wait for the event: a far deadline is waited for in pieces }
+  LongestWaitPieceMs = 1000000;
 var W: TWaiter; Ms: Cardinal; Deadline, Now_: QWord; Notified: Boolean;
 begin
   EnterCriticalSection(WaitLock);
@@ -374,13 +376,19 @@ begin
     if (InterruptWord <> nil) and (InterruptWord^ <> 0) then Break;
     Now_ := GetTickCount64;
     if Now_ >= Deadline then Break;
+    {$IFDEF GOCCIA_NO_THREADS}
+    { no other agent can notify on a host without threads, and its events do not wait: the time passes asleep }
+    if Deadline - Now_ > LongestWaitPieceMs then Ms := LongestWaitPieceMs else Ms := Deadline - Now_;
+    Sleep(Ms);
+    {$ELSE}
     if (InterruptWord = nil) and (Deadline = High(QWord)) then RTLEventWaitFor(W.Event)
     else
     begin
-      if Deadline - Now_ > 1000000 then Ms := 1000000 else Ms := Deadline - Now_;
+      if Deadline - Now_ > LongestWaitPieceMs then Ms := LongestWaitPieceMs else Ms := Deadline - Now_;
       if (InterruptWord <> nil) and (Ms > InterruptCheckMs) then Ms := InterruptCheckMs;
       RTLEventWaitFor(W.Event, Ms);
     end;
+    {$ENDIF}
   until False;
   EnterCriticalSection(WaitLock);
   if W.Notified then Result := wrOk

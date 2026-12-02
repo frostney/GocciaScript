@@ -137,7 +137,8 @@ uses
   Generics.Defaults,
   TypInfo,
 
-  NumericText;
+  NumericText,
+  OSErrors;
 
 var
   CurrentDescribeSuite: TTestSuite;
@@ -178,10 +179,10 @@ begin
       Exit;
     // only a name that is taken is worth another try; anything else (a
     // missing or read-only temp directory) fails the same way every time
-    Error := GetLastOSError;
+    Error := LastOSErrorCode;
     if not DirectoryExists(Result) then
       raise Exception.CreateFmt('Could not create the temp directory %s: %s',
-        [Result, SysErrorMessage(Error)]);
+        [Result, OSErrorMessage(Error)]);
   end;
   raise Exception.CreateFmt('Could not create a temp directory named %s... in %s: ' +
     'every name tried was taken', [APrefix, GetTempDir(False)]);

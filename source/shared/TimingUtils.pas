@@ -17,7 +17,9 @@ uses
   {$IFDEF UNIX},
   ctypes{$ENDIF}
   {$IFDEF MSWINDOWS},
-  Windows{$ENDIF};
+  Windows{$ENDIF}
+  {$IFDEF WASI},
+  WasiApi{$ENDIF};
 
 {$IFDEF UNIX}
 const
@@ -49,6 +51,21 @@ var
   QPCFrequency: Int64;
 {$ENDIF}
 
+{$IFDEF WASI}
+{ WASI's clock in nanoseconds, at the finest precision the host keeps (the
+  precision argument asks for 1 ns); 0 when the host refuses. FPC's own Now
+  and GetTickCount64 read the same clocks rounded to milliseconds. }
+function WasiClockNanoseconds(const AClock: __wasi_clockid_t): Int64;
+var
+  Time: __wasi_timestamp_t;
+begin
+  if __wasi_clock_time_get(AClock, 1, @Time) = __WASI_ERRNO_SUCCESS then
+    Result := Int64(Time)
+  else
+    Result := 0;
+end;
+{$ENDIF}
+
 function GetNanoseconds: Int64;
 {$IFDEF UNIX}
 var
@@ -58,7 +75,7 @@ begin
   Result := Int64(ts.tv_sec) * 1000000000 + Int64(ts.tv_nsec);
 end;
 {$ELSE}
-{$IFDEF MSWINDOWS}
+{$IF DEFINED(MSWINDOWS)}
 var
   Counter, Whole, Remainder: Int64;
 begin
@@ -66,6 +83,10 @@ begin
   Whole := Counter div QPCFrequency;
   Remainder := Counter mod QPCFrequency;
   Result := Whole * 1000000000 + (Remainder * 1000000000) div QPCFrequency;
+end;
+{$ELSEIF DEFINED(WASI)}
+begin
+  Result := WasiClockNanoseconds(__WASI_CLOCKID_MONOTONIC);
 end;
 {$ELSE}
 begin
@@ -88,7 +109,7 @@ begin
   Result := Int64(ts.tv_sec) * 1000000000 + Int64(ts.tv_nsec);
 end;
 {$ELSE}
-{$IFDEF MSWINDOWS}
+{$IF DEFINED(MSWINDOWS)}
 var
   FT: TFileTime;
   Ticks: Int64;
@@ -96,6 +117,10 @@ begin
   GetSystemTimeAsFileTime(FT);
   Ticks := (Int64(FT.dwHighDateTime) shl 32) or Int64(FT.dwLowDateTime);
   Result := (Ticks - 116444736000000000) * 100;
+end;
+{$ELSEIF DEFINED(WASI)}
+begin
+  Result := WasiClockNanoseconds(__WASI_CLOCKID_REALTIME);
 end;
 {$ELSE}
 begin

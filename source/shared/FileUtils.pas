@@ -303,6 +303,7 @@ implementation
 
 uses
   {$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}InitC,{$ENDIF}
+  OSErrors,
   ProcessEncoding,
   TextEncoding;
 
@@ -545,7 +546,7 @@ begin
   Size := FileSeek(AHandle, Int64(0), fsFromEnd);
   if (Size < 0) or (FileSeek(AHandle, Int64(0), fsFromBeginning) <> 0) then
   begin
-    AError := SysErrorMessage(GetLastOSError);
+    AError := LastOSErrorMessage;
     Exit(False);
   end;
   SetLength(ABytes, Size);
@@ -555,7 +556,7 @@ begin
     Count := FileRead(AHandle, ABytes[Offset], Size - Offset);
     if Count < 0 then
     begin
-      AError := SysErrorMessage(GetLastOSError);
+      AError := LastOSErrorMessage;
       Exit(False);
     end;
     if Count = 0 then

@@ -22,7 +22,13 @@ uses
 
 const
   okRawJSON = 28;   { 25.5.3 an object with [[IsRawJSON]]: frozen, null prototype, its rawJSON property }
+  {$IFDEF GOCCIA_HIDDEN_CALL_STACK}
+  { a host whose call stack the program cannot see (HostPlatform.inc) has only the host's: with V8's default
+    984 KB for WebAssembly, JSON.stringify of arrays nested 2,500 deep overflowed it, 2,000 did not }
+  MAX_DEPTH = 1000;
+  {$ELSE}
   MAX_DEPTH = 10000;
+  {$ENDIF}
 
 type
   TArgs = PValue;

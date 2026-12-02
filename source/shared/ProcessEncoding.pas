@@ -26,7 +26,9 @@
 
   On Linux and macOS this unit installs a string manager of its own that
   converts between UTF-16 and UTF-8 (or the locale's ASCII or Latin code page)
-  directly, without cwstring's setlocale and iconv. }
+  directly, without cwstring's setlocale and iconv. On WASI, whose runtime
+  library has no string manager at all, it installs the same one, with UTF-8
+  as the process code page and no iconv. }
 
 unit ProcessEncoding;
 
@@ -166,12 +168,14 @@ initialization
     UseUnicodeOutput(ErrOutput, IsConsoleHandle, WriteConsoleUTF8);
     UseUnicodeOutput(StdErr, IsConsoleHandle, WriteConsoleUTF8);
   end;
-{$ELSEIF DEFINED(FPC) AND DEFINED(UNIX)}
+{$ELSEIF DEFINED(FPC) AND (DEFINED(UNIX) OR DEFINED(WASI))}
+{$IFDEF UNIX}
 uses
   BaseUnix,
 
   unixcp,
   UnixType;
+{$ENDIF}
 
 { A UTF-16 string manager of the engine's own, in place of cwstring. cwstring
   converts through iconv and calls setlocale at start-up, which loads the
@@ -205,6 +209,7 @@ const
 var
   GProcessCodePage: TSystemCodePage;
 
+{$IFDEF UNIX}
 type
   TIconv = Pointer;
 
@@ -320,6 +325,21 @@ begin
   end;
 end;
 
+{$ELSE}
+{ WASI has no iconv: a code page other than UTF-8, ASCII and the two Latin ones converts as ASCII does }
+function IconvFromUTF16(ASource: PUnicodeChar; var ADest: RawByteString; ACodePage: TSystemCodePage;
+  ALength: SizeInt): Boolean;
+begin
+  Result := False;
+end;
+
+function IconvToUTF16(ASource: PAnsiChar; ACodePage: TSystemCodePage; var ADest: UnicodeString;
+  ALength: SizeInt): Boolean;
+begin
+  Result := False;
+end;
+{$ENDIF}
+
 { The code page a locale value (en_GB.UTF-8, C, de_DE.ISO-8859-15@euro) names. }
 function CodePageOfLocale(const ALocale: AnsiString): TSystemCodePage;
 var
@@ -355,6 +375,7 @@ begin
 end;
 
 function DetectProcessCodePage: TSystemCodePage;
+{$IFDEF UNIX}
 const
   NAMES: array[0..2] of PAnsiChar = ('LC_ALL', 'LC_CTYPE', 'LANG');
 var
@@ -369,6 +390,12 @@ begin
   end;
   Result := CP_UTF8;
 end;
+{$ELSE}
+begin
+  { WASI: the host's locale variables describe the host, not the module's text, which is UTF-8 }
+  Result := CP_UTF8;
+end;
+{$ENDIF}
 
 function ResolveCodePage(const ACodePage: TSystemCodePage): TSystemCodePage; inline;
 begin

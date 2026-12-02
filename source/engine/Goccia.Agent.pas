@@ -81,6 +81,10 @@ function Agent_Start(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
 var S: TValue; A: TAgentThread;
 begin
   if not ToStringV(Arg(Args, Argc, 1), S) then Exit(False);
+  {$IFDEF GOCCIA_NO_THREADS}
+  { an agent is a thread of its own, running beside this one: a host without threads (HostPlatform.inc) has none }
+  Exit(ThrowTypeError('$262.agent.start needs threads, which this host does not have'));
+  {$ENDIF}
   A := TAgentThread.Create(StrToUnicode(StrOf(S)));
   EnterCriticalSection(AgentLock);
   Agents.Add(A);

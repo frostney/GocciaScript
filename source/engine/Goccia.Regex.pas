@@ -1250,7 +1250,7 @@ LAttempt:
     if StepCount >= NextPoll then
     begin
       NextPoll := StepCount + REGEX_POLL_STEPS;
-      if Interrupt <> 0 then begin FErr := 5; Exit(False); end;
+      if InterruptPending then begin FErr := 5; Exit(False); end;
     end;
     Instr := Code[PC];
     Op := TRegExpOpCode(Instr and $FF);

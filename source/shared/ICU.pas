@@ -38,6 +38,8 @@ implementation
 uses
   SysUtils;
 
+{ A platform outside these three (WASI) has no ICU to load. }
+{$IF DEFINED(DARWIN) OR DEFINED(MSWINDOWS) OR DEFINED(LINUX)}
 const
   {$IFDEF DARWIN}
   ICU_LIBRARY_NAME = 'libicucore.dylib';
@@ -61,6 +63,7 @@ const
   // up with no code change.
   ICU_VERSION_MIN = 70;
   {$ENDIF}
+{$IFEND}
 
 var
   LibraryHandle: TLibHandle;

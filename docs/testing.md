@@ -727,6 +727,7 @@ supersede → build → test         → artifacts (main), release (tags)
                    → benchmark    →
                    → cli          →
                    → test262 → test262-merge
+supersede → wasm (its own build)
 docs, test-structure (no build)
 ```
 
@@ -737,6 +738,8 @@ docs, test-structure (no build)
 - **TOML** — `GocciaTOMLComplianceRunner` over the exact pinned `toml-test` checkout, relying on the runner exit status. CI performs only lightweight validation of the report envelope before uploading it.
 - **YAML** — `.github/scripts/run-yaml-compliance.sh`, which checks out the pinned `yaml-test-suite`, runs `GocciaYAMLComplianceRunner` and relies on its exit status, then uploads the report.
 - **JSON5** — verifies that the committed generated parser suite names the pinned JSON5 revision, and runs it together with the local stringify suite in `GocciaTestRunner`. CI relies on TestRunner's exit status and performs only lightweight validation of its JSON report before upload.
+
+**`wasm`** (needs supersede, builds its own modules, ubuntu-latest x64 only) — Builds `GocciaRunner` and `GocciaTestRunner` as `wasm32-wasip1` modules and runs every JavaScript test file on them under Node's `node:wasi`, against `tests/wasm-known-failures.txt` ([WebAssembly](webassembly.md#testing)). `pr.yml` runs the same job.
 
 **`test262`** (needs build, ubuntu-latest x64 only, **non-blocking**) — Runs the official conformance suite in four shards, from the shared pin in `scripts/test262-suite-sha.txt`; `test262-merge` merges the shards, uploads the JSON report, and saves a `main` baseline cache for PR deltas. The run step is `continue-on-error: true` so known steady-state conformance failures do not block unrelated work; the downstream PR comment still gates regressions against the cached main baseline. **See [test262.md](test262.md) for the harness contract** and [Build System](build-system.md#ciyml--push-to-main--tags) for the workflow wiring.
 
@@ -771,7 +774,7 @@ build → test, boot-timing, benchmark*      → timing comment (benchmark* also
       → web-tooling-workload → web-tooling-report → Web Tooling comment
       → test262 → test262-merge             → test262 comment
       → cli
-docs, test-structure, website (no build)  * also needs build-main, a build of the PR's base commit
+docs, test-structure, website, wasm (no build)  * also needs build-main, a build of the PR's base commit
 ```
 
 `build` also runs the official YAML suite on the binaries it built (`.github/scripts/run-yaml-compliance.sh`). `docs` runs the Markdown lint and the `scripts/check-doc-*.ts` / `check-conformance-claims.ts` checks. `website` runs the website's own checks ([Build System](build-system.md#pryml--pull-requests)).

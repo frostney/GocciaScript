@@ -603,6 +603,17 @@ function IsAbsoluteFilePath(const S: UnicodeString): Boolean;
 function OSAllocZeroed(Size: PtrUInt): Pointer;
 procedure OSFree(P: Pointer; Size: PtrUInt);
 
+{ ---- the deadline on a host without threads ---- }
+{$IFDEF GOCCIA_NO_THREADS}
+var
+  { Goccia.VM's PollDeadline, on a host without threads (HostPlatform.inc): the run's own look at its deadline, which
+    sets Interrupt once it passed, as the timer thread does elsewhere; the same routine for every engine }
+  DeadlinePollHook: procedure = nil;
+{$ENDIF}
+{ Interrupt is set: for a native loop that reads it between steps. On a host without threads the deadline is looked
+  at first, as no timer thread sets Interrupt there }
+function InterruptPending: Boolean; inline;
+
 { ---- the native stack ---- }
 { records how far this thread's native stack may grow (its bounds from the system, a margin kept for the
   error path); call it on the thread, before deep recursion is possible }
@@ -612,6 +623,28 @@ procedure StackGuardInit;
 function NativeStackLow: Boolean; noinline;
 { the address below which NativeStackLow is True (0: unguarded) }
 function NativeGuardLimit: PtrUInt;
+{$IFDEF GOCCIA_HIDDEN_CALL_STACK}
+const
+  { a host whose call stack the program cannot see (HostPlatform.inc): how deeply the guarded entries (Goccia.VM's
+    CallValue, Construct and GeneratorResume) may nest before NativeStackLow is True. With the 984 KB stack V8 gives
+    WebAssembly by default, the deepest of them (a construct or a proxy trap recursing through the interpreter)
+    overflowed it past 450; this limit with the loan, the re-entry headroom and the backstop stays at 400 }
+  NATIVE_DEPTH_MAX = 300;
+  { what a realm's set-up borrows of that depth (the depth counterpart of Goccia.VM's REALM_STACK_LOAN) }
+  NATIVE_DEPTH_LOAN = 50;
+threadvar
+  { the guarded entries' nesting, and the depth lent beyond NATIVE_DEPTH_MAX (NativeDepthLend). Goccia.VM reads and
+    writes NativeDepth directly, without the noinline accessor docs/core-patterns.md asks for: that rule keeps x86
+    native TLS from an absolute relocation, and only WebAssembly (and Lakon) define GOCCIA_HIDDEN_CALL_STACK, where
+    threadvars are not x86 TLS (on wasm32-wasip1 they are plain globals) }
+  NativeDepth, NativeDepthLent: Integer;
+{ NATIVE_DEPTH_LOAN more depth lent (a realm's set-up, as NativeGuardLend lends it stack); the depth lent before, for
+  NativeDepthRestore, which puts it back as it was however often it is called }
+function NativeDepthLend: Integer; noinline;
+procedure NativeDepthRestore(Old: Integer); noinline;
+{ the nesting at which NativeStackLow is True }
+function NativeDepthLimit: Integer; noinline;
+{$ENDIF}
 { the guard moved Bytes further down the margin (a realm's set-up, which runs to a fixed depth); the old guard,
   for NativeGuardRestore }
 function NativeGuardLend(Bytes: PtrUInt): PtrUInt; noinline;
@@ -658,7 +691,7 @@ implementation
 
 uses
   {$IFDEF UNIX}BaseUnix,{$ENDIF} NumericText, TimingUtils, NativeStackBounds, Goccia.ThreadCleanupRegistry, Goccia.NumberExponentiation,
-  Goccia.EngineFault;
+  Goccia.EngineFault, Goccia.CMath;
 
 { FPC 3.3.1 writes a call of a procedural threadvar as a direct call of the variable in its GNU assembler output
   (`call U_$...`, for the AFL build, -Aas): called through a local copy, it is called through a register }
@@ -778,15 +811,51 @@ begin
   NativeStackLimit := Old;
 end;
 
+{$IFDEF GOCCIA_HIDDEN_CALL_STACK}
+function NativeDepthLend: Integer;
+var Lent: Integer;
+begin
+  Lent := NativeDepthLent;
+  Result := Lent;
+  NativeDepthLent := Lent + NATIVE_DEPTH_LOAN;
+end;
+
+procedure NativeDepthRestore(Old: Integer);
+begin
+  NativeDepthLent := Old;
+end;
+
+function NativeDepthLimit: Integer;
+var Lent: Integer;
+begin
+  Lent := NativeDepthLent;
+  Result := NATIVE_DEPTH_MAX + Lent;
+end;
+{$ENDIF}
+
 function NativeGuardLimit: PtrUInt;
 begin
   Result := NativeStackLimit;
 end;
 
+function InterruptPending: Boolean;
+var Hook: procedure;
+begin
+  {$IFDEF GOCCIA_NO_THREADS}
+  Hook := DeadlinePollHook;
+  if Assigned(Hook) then Hook;
+  {$ENDIF}
+  Result := Interrupt <> 0;
+end;
+
 function NativeStackLow: Boolean;
-var Here: Byte;
+var Here: Byte; {$IFDEF GOCCIA_HIDDEN_CALL_STACK}Depth: Integer;{$ENDIF}
 begin
   Result := PtrUInt(@Here) < NativeStackLimit;
+  {$IFDEF GOCCIA_HIDDEN_CALL_STACK}
+  Depth := NativeDepth;
+  if Depth >= NativeDepthLimit then Result := True;
+  {$ENDIF}
 end;
 
 procedure SetClockOverride(EpochMs, MonoMs: Double);
@@ -935,11 +1004,6 @@ begin
     if (Result and $000FFFFFFFFFFFFF) <> 0 then Result := CANON_NAN;
 end;
 function DoubleOf(V: TValue): Double; inline; begin Result := PDouble(@V)^; end;
-{$IFNDEF DARWIN}
-function libm_pow(X, Y: Double): Double; cdecl; external GOCCIA_LIBM name 'pow';
-{$ENDIF}
-function libm_fmod(X, Y: Double): Double; cdecl; external GOCCIA_LIBM name 'fmod';
-
 function DTrunc(D: Double): Double;
 begin
   if IsNan(D) or IsInfinite(D) then Exit(D);
@@ -975,9 +1039,10 @@ begin
   if D - Result >= 0.5 then Result := Result + 1;
 end;
 
-{ ES2026 6.1.6.1.3 Number::exponentiate. Exponent -1 and, on macOS, every exponent through
-  Goccia.NumberExponentiation, a port of the pow glibc and
-  musl ship (Arm optimized-routines), as macOS's libm rounds a subnormal result differently; elsewhere the system's
+{ ES2026 6.1.6.1.3 Number::exponentiate. Exponent -1 and, on macOS and hosts without a C math library, every
+  exponent through Goccia.NumberExponentiation, a port of the pow glibc and
+  musl ship (Arm optimized-routines), as macOS's libm rounds a subnormal result differently and fdlibm's pow is not
+  correctly rounded (10 ** -5 is 9.999999999999999e-6); elsewhere the system's
   pow, which is faster (glibc ships that algorithm), except where ECMAScript differs: a NaN exponent, and |base| 1
   with an infinite exponent, are NaN }
 function NumberExponentiate(B, E: Double): Double;
@@ -991,11 +1056,11 @@ begin
     thousand; Goccia.NumberExponentiation divides, or for |x| >= 2^1022 rounds the reciprocal in integer
     arithmetic }
   if E = -1 then Exit(NumberExponentiation(B, E));
-  {$IFDEF DARWIN}
+  {$IF DEFINED(DARWIN) OR DEFINED(GOCCIA_NO_LIBM)}
   Result := NumberExponentiation(B, E);
   {$ELSE}
   Result := libm_pow(B, E);
-  {$ENDIF}
+  {$IFEND}
 end;
 
 function NumberRemainder(N, D: Double): Double; inline;

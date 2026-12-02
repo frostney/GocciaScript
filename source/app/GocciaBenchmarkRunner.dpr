@@ -21,6 +21,7 @@ uses
   ConsoleStreams,
   FileUtils,
   TextSemantics,
+  ThreadLaunch,
   TimingUtils,
 
   Goccia.Application,
@@ -515,7 +516,7 @@ begin
     begin
       if Running = FJobCount then
       begin
-        Workers[Oldest].WaitFor;
+        JoinThread(Workers[Oldest]);
         StopIfEngineFaultReported;
         Dec(Running);
         Inc(Oldest);
@@ -533,7 +534,7 @@ begin
         Workers[Next].FSource := LoadSourceFile(AFiles[Next]);
         Workers[Next].FOwnsSource := True;
       end;
-      Workers[Next].Start;
+      LaunchThread(Workers[Next]);
       Inc(Started);
       Inc(Running);
     end;
@@ -541,7 +542,7 @@ begin
     for I := 0 to Started - 1 do
     begin
       if I >= Oldest then
-        Workers[I].WaitFor;
+        JoinThread(Workers[I]);
       StopIfEngineFaultReported;
       if (ErrorClass = nil) and (Workers[I].FErrorClass <> nil) then
       begin

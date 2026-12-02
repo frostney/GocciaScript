@@ -77,6 +77,7 @@ uses
   {$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
   BaseUnix,
   {$IFEND}
+  OSErrors,
   TextEncoding;
 
 const
@@ -107,7 +108,7 @@ var
   Error: EInOutError;
 begin
   Error := EInOutError.CreateFmt(READ_FAILED_MESSAGE,
-    [ASourceName, SysErrorMessage(AError)]);
+    [ASourceName, OSErrorMessage(AError)]);
   Error.ErrorCode := AError;
   raise Error;
 end;
@@ -205,7 +206,7 @@ begin
     BytesRead := FileRead(AHandle, Chunk[0], READ_CHUNK_BYTES);
     if BytesRead >= 0 then
       Break;
-    Error := GetLastOSError;
+    Error := LastOSErrorCode;
     if IsEndOfInputError(Error) then
       Exit(False);
     if not WaitedForInput(AHandle, Error) then

@@ -31,7 +31,15 @@ const
   // to parse in a production build and 4 KiB in a development build, so the
   // deepest accepted source parses in about half of an 8 MiB stack, the size
   // of the main thread and of the test runner's workers.
+  {$IFDEF GOCCIA_HIDDEN_CALL_STACK}
+  // A host whose call stack the program cannot see (HostPlatform.inc) has
+  // only the host's: with V8's default 984 KB for WebAssembly, arrays nested
+  // 500 deep overflowed it while parsing and 450 did not. 256 keeps the 172
+  // levels of the deepest real code above.
+  MAX_NESTING_DEPTH = 256;
+  {$ELSE}
   MAX_NESTING_DEPTH = 1024;
+  {$ENDIF}
 
   // How tall the syntax tree of a statement or expression may be, counting
   // each level of nesting and each link of an operator, member, call or type
@@ -47,7 +55,14 @@ const
   // most about 0.9 KiB of stack in the later passes of a development build,
   // so the tallest accepted tree, on top of the deepest accepted nesting,
   // still fits an 8 MiB stack.
+  {$IFDEF GOCCIA_HIDDEN_CALL_STACK}
+  // On a host whose call stack the program cannot see, a member chain of
+  // 2,800 links overflowed V8's default 984 KB and 2,500 did not; 1,536 keeps
+  // the tallest tree above.
+  MAX_TREE_HEIGHT = 1536;
+  {$ELSE}
   MAX_TREE_HEIGHT = 4096;
+  {$ENDIF}
 
   // Nesting no deeper than this is not checked against the native stack:
   // it uses a few hundred kilobytes at most, less than the NATIVE_STACK_RESERVE

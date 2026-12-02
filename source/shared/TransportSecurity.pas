@@ -11,7 +11,7 @@ uses
   SysUtils,
 
   NetworkCancellation
-{$IFNDEF LAKON}
+{$IFNDEF GOCCIA_NO_SOCKETS}
   {$IFDEF UNIX}
   , BaseUnix
   , Sockets
@@ -22,9 +22,9 @@ uses
 {$ENDIF}
   ;
 
-{$IFDEF LAKON}
+{$IFDEF GOCCIA_NO_SOCKETS}
 type
-  // Lakon's WASM lane has no sockets (its capability contract stops
+  // Lakon's WASM lane and WASI preview 1 have no sockets (Lakon's contract stops
   // at stdio/argv), so no platform socket unit exists to import; the
   // alias keeps TTransportSecurityConnection and the signatures below
   // compiling for consumers that only need the TYPES at compile time
@@ -67,7 +67,7 @@ function TransportSecurityRead(var AConnection: TTransportSecurityConnection;
 function TransportSecurityWrite(var AConnection: TTransportSecurityConnection;
   const ABuffer: Pointer; const ALength: Integer): Integer;
 
-{$IFNDEF LAKON}
+{$IFNDEF GOCCIA_NO_SOCKETS}
 type
   { One socket of a poll: poll(2)'s pollfd, or WSAPoll's on Windows. }
   {$IFDEF UNIX}
@@ -186,7 +186,7 @@ function OpenSSLClientContextsBuilt: Integer;
 
 implementation
 
-{$IFDEF LAKON}
+{$IFDEF GOCCIA_NO_SOCKETS}
 
 type
   ETransportSecurityError = class(Exception);
@@ -1964,7 +1964,7 @@ end;
 
 {$ENDIF}
 
-{$IFNDEF LAKON}
+{$IFNDEF GOCCIA_NO_SOCKETS}
 {$IFDEF UNIX}
 {$IFNDEF DARWIN}
 initialization

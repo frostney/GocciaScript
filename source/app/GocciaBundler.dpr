@@ -16,6 +16,7 @@ uses
   ConsoleStreams,
   HostOutputFiles,
   TextSemantics,
+  ThreadLaunch,
   TimingUtils,
 
   CLI.ConfigFile,
@@ -446,7 +447,7 @@ begin
     begin
       if Running = AJobCount then
       begin
-        Workers[Oldest].WaitFor;
+        JoinThread(Workers[Oldest]);
         StopIfEngineFaultReported;
         Dec(Running);
         Inc(Oldest);
@@ -459,7 +460,7 @@ begin
       Workers[Next].FApp := Self;
       Workers[Next].FIndex := Next;
       Workers[Next].FQuiet := Parallel;
-      Workers[Next].Start;
+      LaunchThread(Workers[Next]);
       Inc(Started);
       Inc(Running);
     end;
@@ -467,7 +468,7 @@ begin
     for I := 0 to Started - 1 do
     begin
       if I >= Oldest then
-        Workers[I].WaitFor;
+        JoinThread(Workers[I]);
       StopIfEngineFaultReported;
       if Workers[I].FErrorClass <> nil then
       begin

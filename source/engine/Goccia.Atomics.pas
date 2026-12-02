@@ -492,7 +492,13 @@ begin
   if InterruptWord^ <> 0 then Exit(AbortInterrupted);
   WaitInterrupt := nil;
   if (LimitRemainingMs > 0) or RunAbortArmed then WaitInterrupt := InterruptWord;
+  {$IFDEF GOCCIA_NO_THREADS}
+  { no other agent runs on a host without threads, and no timer sets the interrupt: the wait ends at the run's
+    deadline at the latest, which the check below then finds passed }
+  if (LimitRemainingMs > 0) and (LimitRemainingMs < T) then T := LimitRemainingMs;
+  {$ENDIF}
   R := SharedWait(SharedBlockOf(O^.Aux1), ByteIdx, @CellStillHolds, @Cell, T, WaitInterrupt);
+  PollDeadline;
   if InterruptWord^ <> 0 then Exit(AbortInterrupted);
   case R of
     wrOk: Res := StrFromUnicode('ok');
