@@ -4,8 +4,10 @@
 // NetRequestVerdict, and source/shared/NetworkAddress.pas) over the net rules
 // a request carries (its `net` field, TGocciaCapabilities.NetRulesJSON), so the
 // host refuses a redirect hop or a resolved address as the built-in client
-// does. The scopes arrive as the engine stores them: lower case, a host name
-// in its ASCII form.
+// does. The scopes arrive in NetRulesJSON's plain form: lower case, a host
+// name in its ASCII form, ports and prefixes in decimal. A deny scope this
+// port cannot read denies every destination. net-capability-vectors.tsv holds
+// verdicts that this port and Goccia.Capabilities.Test.pas both check.
 //
 //   netVerdict(layers, host, port)            before the name is looked up
 //   netVerdict(layers, host, port, address)   for one address it resolved to
@@ -270,7 +272,9 @@ function layerDenies(layer, request) {
   if (layer.denyAll) return true;
   for (const text of layer.deny) {
     const scope = parseNetScope(text);
-    if (!scope) continue;
+    // a deny this port cannot read denies everything: failing open would let a
+    // hop through that the engine refuses
+    if (!scope) return true;
     if (scope.kind === 'private') {
       if (request.address && isPrivateAddress(request.address)) return true;
     } else if (matchesHost(scope, request, true)) {

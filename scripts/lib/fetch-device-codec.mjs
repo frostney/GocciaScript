@@ -22,7 +22,8 @@ export const FETCH_DEVICE_VERSION = 1;
 export const FETCH_DEVICE_DEADLINE_SLACK_MS = 500;
 export const MAX_REDIRECTS = 20;
 
-/** The built-in client's wording, so a host's errors read as the server's. */
+/** The built-in client's wording, so a host's errors read as the server's,
+ *  and the device's own. */
 export const CLIENT_MESSAGES = {
   timedOut: 'HTTP request timed out',
   redirectRefused: 'redirect refused: the request\'s redirect mode is "error"',
@@ -30,14 +31,26 @@ export const CLIENT_MESSAGES = {
   redirectLimit: (limit) => `redirect limit exceeded: more than ${limit} redirects`,
   /** @param {number} limit */
   bodyLimit: (limit) => `HTTP response body exceeds ${limit} byte limit`,
-  /** @param {string} host */
-  connectFailed: (host) => `Failed to connect to host: ${host}`,
+  /**
+   * The client's connect failure (`Failed to connect to %s:%d (%s)`): the
+   * address or host, an IPv6 one in brackets, the port and why.
+   * @param {string} endpoint @param {number} port @param {string} reason
+   */
+  connectFailed: (endpoint, port, reason) =>
+    `Failed to connect to ${endpoint.includes(':') ? `[${endpoint}]` : endpoint}:${port} (${reason})`,
+  /** @param {string} scheme */
+  unsupportedScheme: (scheme) => `Unsupported scheme: ${scheme}`,
   /** @param {string} host */
   resolveFailed: (host) => `Failed to resolve host: ${host}`,
   /** @param {string} host */
   invalidName: (host) => `Failed to resolve host: ${host} (an .invalid name never resolves)`,
   /** The audit reason of a refused destination (the script sees PermissionDenied). */
   destinationRefused: 'the net capability does not allow this destination',
+  /** @param {string} detail */
+  malformedRequest: (detail) => `fetch device received a malformed request: ${detail}`,
+  /** A host's own failure, worded the same whatever caused it, so no path or
+   *  command line of the host reaches the script. */
+  deviceFailed: 'fetch device failed',
 };
 
 /**
@@ -181,4 +194,48 @@ export function networkErrorAnswer(error, deniedScope) {
  */
 export function destinationScope(url) {
   return url.port ? `${url.hostname}:${url.port}` : url.hostname;
+}
+
+/**
+ * One opening of the device file: what the module writes is the request, and
+ * its first read ends the request, passes it to `handler` and reads back the
+ * answer, to its end. Both hosts serve their descriptors with it.
+ * @param {(request: Uint8Array) => Uint8Array} handler
+ */
+export function createFetchDeviceExchange(handler) {
+  /** @type {Uint8Array[]} */
+  const request = [];
+  /** @type {Uint8Array | null} */
+  let answer = null;
+  let position = 0;
+  return {
+    /**
+     * Appends to the request; false once it was answered (one request per
+     * opening).
+     * @param {Uint8Array} bytes
+     */
+    write(bytes) {
+      if (answer) return false;
+      request.push(bytes.slice());
+      return true;
+    },
+    /**
+     * The next bytes of the answer, at most `length`; empty at its end.
+     * @param {number} length
+     */
+    read(length) {
+      if (!answer) {
+        const whole = new Uint8Array(request.reduce((sum, chunk) => sum + chunk.length, 0));
+        let offset = 0;
+        for (const chunk of request) {
+          whole.set(chunk, offset);
+          offset += chunk.length;
+        }
+        answer = handler(whole);
+      }
+      const chunk = answer.subarray(position, position + length);
+      position += chunk.length;
+      return chunk;
+    },
+  };
 }

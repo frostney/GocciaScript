@@ -111,20 +111,22 @@ async function perform(request) {
   let redirects = 0;
   for (;;) {
     if (url.protocol !== 'http:' && url.protocol !== 'https:') {
-      throw new DeviceError(`Unsupported URL scheme: ${url.protocol.slice(0, -1)}`);
+      throw new DeviceError(CLIENT_MESSAGES.unsupportedScheme(url.protocol.slice(0, -1)));
     }
     if (url.origin !== origin) headers = headers.filter(([name]) => !CREDENTIAL_HEADERS.has(name.toLowerCase()));
     const addresses = await allowedAddresses(request.net, url);
     let response = null;
+    let failure = '';
     for (const address of addresses) {
       try {
         response = await requestOnce(url, address, request.method, headers, signal);
         break;
-      } catch {
+      } catch (error) {
         if (signal?.aborted) throw new DeviceError(CLIENT_MESSAGES.timedOut);
+        failure = CLIENT_MESSAGES.connectFailed(address, portOf(url), error.code ?? error.message);
       }
     }
-    if (!response) throw new DeviceError(CLIENT_MESSAGES.connectFailed(bareHost(url)));
+    if (!response) throw new DeviceError(failure);
     const location = response.headers.location;
     if (REDIRECT_STATUSES.has(response.statusCode) && location !== undefined && request.redirect !== 'manual') {
       response.destroy();
@@ -135,7 +137,14 @@ async function perform(request) {
     }
     let body;
     try {
-      body = request.method === 'HEAD' ? new Uint8Array(0) : await readBody(response, request.maxResponseBytes);
+      if (request.method === 'HEAD') {
+        // nothing follows a HEAD response's headers: let the connection go
+        // rather than wait for the server's keep-alive timeout
+        response.resume();
+        body = new Uint8Array(0);
+      } else {
+        body = await readBody(response, request.maxResponseBytes);
+      }
     } catch (error) {
       if (error instanceof DeviceError) throw error;
       if (signal?.aborted) throw new DeviceError(CLIENT_MESSAGES.timedOut);
@@ -164,13 +173,13 @@ async function main() {
   try {
     request = parseFetchDeviceRequest(new Uint8Array(Buffer.concat(chunks)));
   } catch (error) {
-    return networkErrorAnswer(`fetch device received a malformed request: ${error.message}`);
+    return networkErrorAnswer(CLIENT_MESSAGES.malformedRequest(error.message));
   }
   try {
     return encodeFetchDeviceAnswer(await perform(request));
   } catch (error) {
     if (error instanceof DeviceError) return networkErrorAnswer(error.message, error.deniedScope);
-    return networkErrorAnswer(`fetch device failed: ${error.message}`);
+    return networkErrorAnswer(CLIENT_MESSAGES.deviceFailed);
   }
 }
 

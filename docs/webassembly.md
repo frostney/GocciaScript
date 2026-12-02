@@ -87,15 +87,30 @@ the request's URL or the final one, since no device reports the address it reach
 `PermissionDenied` and is audited as a `net.fetch` deny. A module has one thread, so the run waits in the read while
 the host performs the request.
 
-A browser cannot check what it does not show: it follows redirects itself and reports only the final URL, and it
-resolves names itself. In the playground's browser runner, the request's URL is checked before the request (by the
-engine and by the page's own allowed hosts) and the final URL after it; nothing checks a middle hop, which the browser
-has already requested, or the address any hop resolved to.
+### In a browser
+
+The playground's browser runner performs each request with a synchronous `XMLHttpRequest` in its worker, for the
+page's own allowed hosts only. A browser cannot do all that the server's client does:
+
+- It follows redirects itself and reports only the final URL. The request's URL is checked before the request (by the
+  engine and by the page) and the final URL after it; nothing checks a middle hop, which the browser has already
+  requested. `redirect: "error"` and `"manual"` fail only once a redirect was followed, and `"manual"` cannot answer
+  with the redirect itself.
+- It resolves names itself, so nothing checks the address any hop reached, and a name only `private` allows is refused.
+- CORS applies: a server that does not allow the page's origin fails as a network error, and only the response headers
+  it exposes are seen. `icanhazdadjoke.com`, the playground's example, sends `Access-Control-Allow-Origin: *` and
+  exposes none beyond the CORS-safelisted ones.
+- It drops request headers it forbids, such as `Host` and `Connection`.
+- A response over HTTP/2 or HTTP/3 has no reason phrase, so its `statusText` is empty where the server's client, which
+  speaks HTTP/1.1, reports one such as `OK`.
+- It checks the body against the ceiling once all of it has arrived.
+
+### Testing the device
 
 `scripts/run-wasi.js --fetch-device` offers the device under Node, performing each request in a child Node process, and
 `--fetch-device-log <file>` records each request it receives. Both hosts use one codec for the contract,
-`scripts/lib/fetch-device-codec.mjs`. The playground's browser runner offers it with a
-synchronous `XMLHttpRequest` in its worker ([Running in the browser](../website/README.md#running-in-the-browser)).
+`scripts/lib/fetch-device-codec.mjs`, the browser's runner included
+([Running in the browser](../website/README.md#running-in-the-browser)).
 
 ## What the host lacks
 

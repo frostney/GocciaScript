@@ -26,8 +26,10 @@ const os = require('os');
 const path = require('path');
 
 const {
-  FETCH_DEVICE_DIRECTORY: DEVICE_DIRECTORY,
-  FETCH_DEVICE_NAME: DEVICE_NAME,
+  CLIENT_MESSAGES,
+  createFetchDeviceExchange,
+  FETCH_DEVICE_DIRECTORY,
+  FETCH_DEVICE_NAME,
   networkErrorAnswer,
   parseFetchDeviceRequest,
 } = require('./fetch-device-codec.mjs');
@@ -45,35 +47,32 @@ const ERRNO = { SUCCESS: 0, BADF: 8, SPIPE: 70 };
 const FILETYPE_REGULAR_FILE = 4;
 const ALL_RIGHTS = BigInt('0x1fffffff');
 
-function networkError(message) {
-  return Buffer.from(networkErrorAnswer(message));
-}
-
 // Performs one request through the helper process; the answer's bytes.
 function perform(requestBytes) {
   let request;
   try {
-    request = parseFetchDeviceRequest(new Uint8Array(requestBytes));
+    request = parseFetchDeviceRequest(requestBytes);
   } catch (error) {
-    return networkError(`fetch device received a malformed request: ${error.message}`);
+    return networkErrorAnswer(CLIENT_MESSAGES.malformedRequest(error.message));
   }
   const timeout = request.timeoutMs > 0 ? request.timeoutMs + HELPER_GRACE_MS : undefined;
   try {
-    return execFileSync(process.execPath, [REQUEST_HELPER], {
+    return new Uint8Array(execFileSync(process.execPath, [REQUEST_HELPER], {
       input: requestBytes,
       maxBuffer: (request.maxResponseBytes || 0) + ANSWER_HEAD_ROOM,
       timeout,
       stdio: ['pipe', 'pipe', 'inherit'],
-    });
+    }));
   } catch (error) {
-    if (error.code === 'ETIMEDOUT') return networkError('HTTP request timed out');
-    return networkError(`fetch device failed: ${error.message}`);
+    if (error.code === 'ETIMEDOUT') return networkErrorAnswer(CLIENT_MESSAGES.timedOut);
+    // the helper's command line names this host's paths: the script gets a fixed message
+    return networkErrorAnswer(CLIENT_MESSAGES.deviceFailed);
   }
 }
 
 function createFetchDevice(options = {}) {
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'goccia-fetch-device-'));
-  fs.writeFileSync(path.join(scratch, DEVICE_NAME), '');
+  fs.writeFileSync(path.join(scratch, FETCH_DEVICE_NAME), '');
   const exchanges = new Map();
   let nextFd = FIRST_DEVICE_FD;
   let memory = null;
@@ -97,27 +96,20 @@ function createFetchDevice(options = {}) {
 
   const served = {
     fd_write(exchange, iovs, count, nwritten) {
-      // A request written after the answer was read is refused.
-      if (exchange.answer) return ERRNO.BADF;
       let total = 0;
       for (const iov of iovecs(iovs, count)) {
-        exchange.request.push(Buffer.from(iov));
+        // a request written after the answer was read is refused
+        if (!exchange.write(iov)) return ERRNO.BADF;
         total += iov.length;
       }
       view().setUint32(nwritten, total, true);
       return ERRNO.SUCCESS;
     },
     fd_read(exchange, iovs, count, nread) {
-      if (!exchange.answer) {
-        const requestBytes = Buffer.concat(exchange.request);
-        if (options.log) fs.appendFileSync(options.log, `${requestBytes.toString('utf8')}\n`);
-        exchange.answer = perform(requestBytes);
-      }
       let total = 0;
       for (const iov of iovecs(iovs, count)) {
-        const chunk = exchange.answer.subarray(exchange.position, exchange.position + iov.length);
+        const chunk = exchange.read(iov.length);
         iov.set(chunk);
-        exchange.position += chunk.length;
         total += chunk.length;
         if (chunk.length < iov.length) break;
       }
@@ -145,7 +137,7 @@ function createFetchDevice(options = {}) {
   };
 
   return {
-    preopens: { [DEVICE_DIRECTORY]: scratch },
+    preopens: { [FETCH_DEVICE_DIRECTORY]: scratch },
     wrap(importObject) {
       const real = importObject.wasi_snapshot_preview1;
       const wrapped = { ...real };
@@ -162,9 +154,12 @@ function createFetchDevice(options = {}) {
       wrapped.path_open = (dirfd, dirflags, pathPtr, pathLen, ...rest) => {
         if (dirfd === deviceDirectoryFd) {
           const name = Buffer.from(bytes().subarray(pathPtr, pathPtr + pathLen)).toString('utf8');
-          if (name === DEVICE_NAME) {
+          if (name === FETCH_DEVICE_NAME) {
             const fd = nextFd++;
-            exchanges.set(fd, { request: [], answer: null, position: 0 });
+            exchanges.set(fd, createFetchDeviceExchange((requestBytes) => {
+              if (options.log) fs.appendFileSync(options.log, `${Buffer.from(requestBytes).toString('utf8')}\n`);
+              return perform(requestBytes);
+            }));
             view().setUint32(rest[rest.length - 1], fd, true);
             return ERRNO.SUCCESS;
           }
@@ -182,4 +177,4 @@ function createFetchDevice(options = {}) {
   };
 }
 
-module.exports = { createFetchDevice, DEVICE_DIRECTORY, DEVICE_NAME };
+module.exports = { createFetchDevice, FETCH_DEVICE_DIRECTORY, FETCH_DEVICE_NAME };

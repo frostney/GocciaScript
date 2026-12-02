@@ -14,6 +14,10 @@
 //   resolves to that the capability does not name; and a name only the
 //   private scope allows is refused before the device sees it, since a
 //   browser's device could not check its address;
+// - HEAD answers at once from a server that keeps the connection open, a
+//   redirect that leaves the origin drops Authorization, Cookie and
+//   Proxy-Authorization, twenty redirects are followed and a twenty-first is
+//   refused, and a redirect to another scheme is refused;
 // - without the device, fetch() fails without connecting, as before.
 //
 //   node scripts/check-wasm-fetch.js <GocciaRunner module>
@@ -70,6 +74,24 @@ function startServer() {
         response.writeHead(200, 'OK', { 'content-type': 'text/plain' });
         response.end('end of the chain');
         return;
+      case '/cross':
+        response.writeHead(302, 'Found', { location: `http://localhost:${port}/echo` });
+        response.end();
+        return;
+      case '/same':
+        response.writeHead(302, 'Found', { location: '/echo' });
+        response.end();
+        return;
+      case '/echo':
+        // which of the request's headers arrived
+        response.writeHead(200, 'OK', { 'content-type': 'application/json' });
+        response.end(JSON.stringify(Object.fromEntries(['authorization', 'cookie', 'proxy-authorization', 'x-other']
+          .map((name) => [name, name in request.headers]))));
+        return;
+      case '/ftp':
+        response.writeHead(302, 'Found', { location: `ftp://127.0.0.1:${port}/file` });
+        response.end();
+        return;
       case '/big':
         response.writeHead(200, 'OK', { 'content-type': 'application/octet-stream' });
         response.end(Buffer.alloc(CEILING + 1, 0x61));
@@ -78,6 +100,14 @@ function startServer() {
         hanging.add(response);
         return;
       default:
+        if (url.pathname.startsWith('/chain/')) {
+          // /chain/<n> takes n redirects to reach its end
+          const left = Number(url.pathname.slice('/chain/'.length));
+          if (left > 0) response.writeHead(302, 'Found', { location: `/chain/${left - 1}` });
+          else response.writeHead(200, 'OK', { 'content-type': 'text/plain' });
+          response.end(left > 0 ? '' : 'end of the chain');
+          return;
+        }
         response.writeHead(404, 'Not Found', { 'content-type': 'text/plain' });
         response.end('nope');
     }
@@ -208,6 +238,38 @@ async function checkFetch(runner) {
       throw new Error('the device received a request for a name only the private scope allows');
     }
     console.log(`${runner}: a name only the private scope allows is refused before the device sees it`);
+
+    // the server keeps each connection open (Node's keep-alive), which a HEAD response must not wait for
+    const redirects = path.join(dir, 'redirects.js');
+    const credentials = '{ Authorization: "a", Cookie: "c", "Proxy-Authorization": "p", "X-Other": "o" }';
+    fs.writeFileSync(redirects, [
+      'const show = async (label, request) => {',
+      '  try { const r = await request; console.log(label, r.status, r.statusText, JSON.stringify(await r.text())); }',
+      '  catch (e) { console.log(label, e.name, e.message); }',
+      '};',
+      `await show("head", fetch("${base}/ok", { method: "HEAD", signal: AbortSignal.timeout(3000) }));`,
+      `await show("same", fetch("${base}/same", { headers: ${credentials} }));`,
+      `await show("cross", fetch("${base}/cross", { headers: ${credentials} }));`,
+      `await show("twenty", fetch("${base}/chain/20"));`,
+      `await show("twenty-one", fetch("${base}/chain/21"));`,
+      `await show("scheme", fetch("${base}/ftp"));`,
+      '',
+    ].join('\n'));
+    const followed = await runModule(runner, dir, ['--fetch-device'],
+      [`--allow-net=127.0.0.1:${server.port},localhost:${server.port},127.0.0.1`, redirects]);
+    const allArrived = JSON.stringify({ authorization: true, cookie: true, 'proxy-authorization': true, 'x-other': true });
+    const credentialsDropped = JSON.stringify(
+      { authorization: false, cookie: false, 'proxy-authorization': false, 'x-other': true });
+    expectLines('HEAD and redirects', followed.output, [
+      'head 200 OK ""',
+      `same 200 OK ${JSON.stringify(allArrived)}`,
+      `cross 200 OK ${JSON.stringify(credentialsDropped)}`,
+      'twenty 200 OK "end of the chain"',
+      'twenty-one TypeError redirect limit exceeded: more than 20 redirects',
+      'scheme TypeError Unsupported scheme: ftp',
+    ]);
+    console.log(`${runner}: HEAD answers at once; a redirect off the origin drops credentials; twenty redirects ` +
+      'are followed, a twenty-first and one to another scheme refused');
 
     const stuck = path.join(dir, 'stuck.js');
     fs.writeFileSync(stuck, `await fetch("${base}/hang");\nconsole.log("answered");\n`);

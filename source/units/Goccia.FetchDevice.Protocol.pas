@@ -1,50 +1,10 @@
 unit Goccia.FetchDevice.Protocol;
 
-{ The fetch device's contract (ADR 0237,
-  docs/webassembly.md#fetch-through-the-host): fetch() on a host without
-  sockets, through a file the host offers. A WASI preview 1 host that can
-  perform HTTP requests, such as the playground's browser worker, preopens
-  the directory /.goccia holding the file fetch. For each request the
-  transport (Goccia.CLI.FetchDevice) opens that file for reading and
-  writing, writes one request, reads the answer to its end and closes it,
-  so the module still imports nothing beyond wasi_snapshot_preview1.
-
-  The request is one UTF-8 JSON object:
-
-    version           1
-    method            "GET" or "HEAD"
-    url               the URL fetch() sends (normalized, no fragment)
-    headers           [[name, value], ...] in the order fetch() collected
-                      them, each character one byte (U+0000..U+00FF)
-    redirect          "follow", "error" or "manual"
-    timeoutMs         when the host gives up (0: no deadline): the engine's
-                      own deadline plus FETCH_DEVICE_DEADLINE_SLACK_MS, so
-                      the run's or the signal's deadline ends the request
-                      first
-    maxResponseBytes  the response-body ceiling in bytes
-    net               the run's net rules, one object per capability layer
-                      (TGocciaCapabilities.NetRulesJSON), for a host that
-                      checks redirect hops and resolved addresses itself
-
-  The host performs it at the descriptor's first read and answers with one
-  line of UTF-8 JSON ended by LF, then the body's bytes:
-
-    ok          true for a response, false for a network error
-    status, statusText, url (the final URL), redirected,
-    headers     [[name, value], ...], each character one byte
-    bodyLength  the number of bytes after the LF
-
-  or, for a network error, error (the TypeError's message) and, when the
-  host refused the destination, deniedScope (the host, plus a non-default
-  port: the fetch rejects with PermissionDenied for it).
-
-  A host without the file offers no device: no transport is installed and
-  fetch() fails as before, without connecting. Everything fetch() decides
-  before network work stays in the engine (ADR 0146). A host that follows
-  redirects and resolves names itself checks each hop and address against
-  the net rules (the Node test host does; a browser cannot), and the
-  transport checks what it sees: the final URL, and a name only the private
-  scope allows, which it refuses. }
+{ The engine's side of the fetch device's contract: a request's JSON, an
+  answer's line and body, and the checks the transport (Goccia.CLI.FetchDevice)
+  makes on what a host reports. The contract, its fields and what each host
+  checks are described once, in docs/webassembly.md#fetch-through-the-host
+  (ADR 0237); scripts/lib/fetch-device-codec.mjs is the hosts' side. }
 
 {$I Goccia.inc}
 

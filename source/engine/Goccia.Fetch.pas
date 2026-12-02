@@ -54,7 +54,8 @@ procedure FetchDone;
 { performs ARequest over the network as fetch() does with no transport (the net capability checked on every redirect
   hop and against every resolved address, the redirect mode, the ceiling, the timeout) and answers AResponder with
   the result. Blocking: a transport that forwards to the network, to record what it answers say, calls it from a
-  thread of its own. The hop decisions it makes are not audited. Its answer passes the responder's rules, which a
+  thread of its own. The hops it allows are not audited; a destination it refuses is, once its answer settles, as a
+  net.fetch deny (the responder's Fail with a denied scope). Its answer passes the responder's rules, which a
   conforming server's response meets unchanged }
 procedure FetchOverNetwork(const ARequest: TGocciaFetchTransportRequest; const AResponder: IGocciaFetchResponder);
 

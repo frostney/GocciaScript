@@ -135,17 +135,8 @@ connecting. A rejected address is skipped, and the fetch fails with
 checks, and a same-origin redirect on an existing connection rechecks that
 connection's address ([Fetch: Redirects](built-ins-fetch.md#redirects)).
 
-A WebAssembly build has no client of its own and hands each request to its
-host's [fetch device](webassembly.md#fetch-through-the-host), with the run's
-net rules. A host that follows redirects and resolves names itself checks
-each hop and address against them, as the Node test host does. A browser
-cannot: it follows redirects without showing the hops and resolves names
-itself, so there the URL's host is checked before the request and the final
-URL after it, the middle hops and every resolved address are checked by
-nothing, and a hop off the allowlist is refused only after the browser has
-requested it. Since no device reports the address it reached, a name only
-`private` allows is refused on WebAssembly, as the request's URL and as a
-final URL.
+A WebAssembly build hands each request to its host's fetch device with the run's net rules; what a host checks
+there, and what a browser cannot, is in [WebAssembly — Fetch through the host](webassembly.md#fetch-through-the-host).
 
 `private` is a grant of its own: `--allow-net=private` reaches
 `http://127.0.0.1:8080` and `http://localhost:8080`, but no public address. A
