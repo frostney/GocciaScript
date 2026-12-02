@@ -1,7 +1,5 @@
-// Top-level code that throws during module evaluation, but only when the
-// importing test has armed the flag. The test runner also evaluates this file
-// standalone (it discovers every .js); leaving the flag unset there lets that
-// run complete cleanly instead of reporting a spurious failure. The armed
+// Top-level code that throws during module evaluation. GocciaTestRunner does
+// not collect files in helpers/, so only the importing test evaluates it. The
 // throw crosses the dynamic-import boundary as the engine's bytecode-throw
 // exception.
 class Boom extends Error {
@@ -11,12 +9,10 @@ class Boom extends Error {
   }
 }
 
-if (globalThis.__gocciaArmTopLevelThrow) {
-  // Expose the exact instance so the importing test can assert the rejection
-  // preserves its identity by reference, not merely its name and message.
-  const boom = new Boom("boom");
-  globalThis.__gocciaTopLevelThrowValue = boom;
-  throw boom;
-}
+// Expose the exact instance so the importing test can assert the rejection
+// preserves its identity by reference, not merely its name and message.
+const boom = new Boom("boom");
+globalThis.__gocciaTopLevelThrowValue = boom;
+throw boom;
 
 export const unreached = true;

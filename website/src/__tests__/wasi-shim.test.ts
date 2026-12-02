@@ -474,3 +474,91 @@ describe("the preopened directory", () => {
     expect(t.imports.path_filestat_set_times(3, 0, p, l)).toBe(ERRNO.SUCCESS);
   });
 });
+
+describe("the fetch device", () => {
+  /** A host offering the device, whose handler echoes each request back
+   *  with a prefix and records it. */
+  function deviceSetup() {
+    const requests: string[] = [];
+    const t = setup({
+      fetchDevice: (request) => {
+        requests.push(decoder.decode(request));
+        return encoder.encode(`answer to ${decoder.decode(request)}`);
+      },
+    });
+    const openDevice = (path: string, oflags = 0) => {
+      const [p, l] = t.put(path);
+      const errno = t.imports.path_open(
+        4,
+        0,
+        p,
+        l,
+        oflags,
+        BigInt(0),
+        BigInt(0),
+        0,
+        16,
+      );
+      return { errno, fd: t.u32(16) };
+    };
+    return { ...t, requests, openDevice };
+  }
+
+  test("is /.goccia, preopened after the caller's directory, holding the file fetch", () => {
+    const t = deviceSetup();
+    expect(t.imports.fd_prestat_get(4, 0)).toBe(ERRNO.SUCCESS);
+    expect(t.u32(4)).toBe("/.goccia".length);
+    t.imports.fd_prestat_dir_name(4, 64, 8);
+    expect(t.text(64, 8)).toBe("/.goccia");
+    expect(t.imports.fd_prestat_get(5, 0)).toBe(8); // BADF
+    const [p, l] = t.put("fetch");
+    expect(t.imports.path_filestat_get(4, 0, p, l, 128)).toBe(ERRNO.SUCCESS);
+    expect(t.view().getUint8(128 + 16)).toBe(4); // a regular file
+  });
+
+  test("each opening is one exchange: the first read performs what was written", () => {
+    const t = deviceSetup();
+    const device = t.openDevice("fetch");
+    expect(device.errno).toBe(ERRNO.SUCCESS);
+    const [w, n] = t.iovs('{"url":', '"x"}');
+    expect(t.imports.fd_write(device.fd, w, n, 0)).toBe(ERRNO.SUCCESS);
+    expect(t.requests).toEqual([]);
+
+    const [first, firstBuf] = t.readBuffer(10);
+    expect(t.imports.fd_read(device.fd, first, 1, 0)).toBe(ERRNO.SUCCESS);
+    expect(t.text(firstBuf, t.u32(0))).toBe("answer to ");
+    const [rest, restBuf] = t.readBuffer(64);
+    t.imports.fd_read(device.fd, rest, 1, 0);
+    expect(t.text(restBuf, t.u32(0))).toBe('{"url":"x"}');
+    t.imports.fd_read(device.fd, rest, 1, 0);
+    expect(t.u32(0)).toBe(0); // end of file
+    expect(t.requests).toEqual(['{"url":"x"}']);
+
+    // A request written after the answer is refused; seeking is not offered.
+    expect(t.imports.fd_write(device.fd, w, n, 0)).toBe(8); // BADF
+    expect(t.imports.fd_seek(device.fd, BigInt(0), 0, 0)).toBe(70); // SPIPE
+    expect(t.imports.fd_close(device.fd)).toBe(ERRNO.SUCCESS);
+
+    const again = t.openDevice("fetch");
+    t.imports.fd_write(again.fd, w, n, 0);
+    t.imports.fd_read(again.fd, rest, 1, 0);
+    expect(t.requests).toHaveLength(2);
+  });
+
+  test("its directory takes no new files, renames or removals", () => {
+    const t = deviceSetup();
+    expect(t.openDevice("other", OFLAGS.CREAT).errno).toBe(ERRNO.NOTCAPABLE);
+    const [p, l] = t.put("fetch");
+    expect(t.imports.path_unlink_file(4, p, l)).toBe(ERRNO.NOTCAPABLE);
+    const [d, dl] = t.put("dir");
+    expect(t.imports.path_create_directory(4, d, dl)).toBe(ERRNO.NOTCAPABLE);
+    const [to, tl] = t.put("moved");
+    expect(t.imports.path_rename(4, p, l, 3, to, tl)).toBe(ERRNO.NOTCAPABLE);
+    expect(t.openDevice("fetch").errno).toBe(ERRNO.SUCCESS);
+  });
+
+  test("is not offered without a handler", () => {
+    const t = setup();
+    expect(t.imports.fd_prestat_get(4, 0)).toBe(8); // BADF
+  });
+});

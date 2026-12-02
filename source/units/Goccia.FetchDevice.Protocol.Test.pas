@@ -1,0 +1,279 @@
+program Goccia.FetchDevice.Protocol.Test;
+
+{$I Goccia.inc}
+
+uses
+  SysUtils,
+
+  HTTPTypes,
+  TestingPascalLibrary,
+
+  Goccia.Capabilities,
+  Goccia.FetchDevice.Protocol;
+
+const
+  { the net rules of TGocciaCapabilities.None, as a request carries them }
+  NO_NET_RULES =
+    ',"net":[{"allowAll":false,"allow":[],"denyAll":false,"deny":[]}]}';
+
+type
+  TFetchDeviceProtocolTests = class(TTestSuite)
+  private
+    function Encode(const AMethod: string; const AHeaders: THTTPHeaders;
+      const ARedirect: THTTPRedirectMode;
+      const ATimeoutMilliseconds: Integer): string;
+    function Bytes(const AText: RawByteString): TBytes;
+    function Text(const ABytes: TBytes): string;
+    function DecodeRaises(const AAnswer: RawByteString): Boolean;
+    procedure TestRequestIsOneJSONObject;
+    procedure TestRequestCarriesHeaderBytesAndModes;
+    procedure TestRequestTimeoutHasSlackPastTheDeadline;
+    procedure TestResponseIsALineThenTheBody;
+    procedure TestNetworkErrorCarriesItsDeniedScope;
+    procedure TestUnknownFieldsAreSkipped;
+    procedure TestMalformedAnswersAreRefused;
+    procedure TestFinalURLIsHeldToTheCapability;
+    procedure TestPrivateOnlyNameIsRefused;
+    procedure TestRequestCarriesTheNetRules;
+  public
+    procedure SetupTests; override;
+  end;
+
+procedure TFetchDeviceProtocolTests.SetupTests;
+begin
+  Test('A request is one UTF-8 JSON object', TestRequestIsOneJSONObject);
+  Test('A request carries its header bytes and its redirect mode',
+    TestRequestCarriesHeaderBytesAndModes);
+  Test('A request''s timeout runs past the engine''s deadline',
+    TestRequestTimeoutHasSlackPastTheDeadline);
+  Test('A response is a JSON line, then exactly its body''s bytes',
+    TestResponseIsALineThenTheBody);
+  Test('A network error carries its message and denied scope',
+    TestNetworkErrorCarriesItsDeniedScope);
+  Test('Fields the transport does not know are skipped',
+    TestUnknownFieldsAreSkipped);
+  Test('An answer that breaks the contract is refused',
+    TestMalformedAnswersAreRefused);
+  Test('A final URL the host reached is held to the net capability',
+    TestFinalURLIsHeldToTheCapability);
+  Test('A name only the private scope allows is refused',
+    TestPrivateOnlyNameIsRefused);
+  Test('A request carries the run''s net rules', TestRequestCarriesTheNetRules);
+end;
+
+function TFetchDeviceProtocolTests.Encode(const AMethod: string;
+  const AHeaders: THTTPHeaders; const ARedirect: THTTPRedirectMode;
+  const ATimeoutMilliseconds: Integer): string;
+begin
+  Result := Text(EncodeFetchDeviceRequest(AMethod, 'https://jokes.example/',
+    AHeaders, ARedirect, ATimeoutMilliseconds, 1024,
+    TGocciaCapabilities.None));
+end;
+
+function TFetchDeviceProtocolTests.Bytes(const AText: RawByteString): TBytes;
+begin
+  SetLength(Result, Length(AText));
+  if Length(AText) > 0 then
+    Move(AText[1], Result[0], Length(AText));
+end;
+
+function TFetchDeviceProtocolTests.Text(const ABytes: TBytes): string;
+var
+  Raw: UTF8String;
+begin
+  SetLength(Raw, Length(ABytes));
+  if Length(ABytes) > 0 then
+    Move(ABytes[0], Raw[1], Length(ABytes));
+  Result := UTF8Decode(Raw);
+end;
+
+function TFetchDeviceProtocolTests.DecodeRaises(
+  const AAnswer: RawByteString): Boolean;
+begin
+  Result := False;
+  try
+    DecodeFetchDeviceAnswer(Bytes(AAnswer));
+  except
+    on EGocciaFetchDeviceAnswer do
+      Result := True;
+  end;
+end;
+
+procedure TFetchDeviceProtocolTests.TestRequestIsOneJSONObject;
+begin
+  Expect<string>(Encode('GET', nil, hrmFollow, 0)).ToBe(
+    '{"version":1,"method":"GET","url":"https://jokes.example/",' +
+    '"headers":[],"redirect":"follow","timeoutMs":0,' +
+    '"maxResponseBytes":1024' + NO_NET_RULES);
+end;
+
+procedure TFetchDeviceProtocolTests.TestRequestCarriesHeaderBytesAndModes;
+var
+  Headers: THTTPHeaders;
+begin
+  SetLength(Headers, 2);
+  Headers[0].Name := 'accept';
+  Headers[0].Value := 'application/json';
+  Headers[1].Name := 'x-quote';
+  Headers[1].Value := 'caf' + #$00E9 + ' "a"';
+  Expect<string>(Encode('HEAD', Headers, hrmManual, 0)).ToBe(
+    '{"version":1,"method":"HEAD","url":"https://jokes.example/",' +
+    '"headers":[["accept","application/json"],["x-quote","caf' + #$00E9 +
+    ' \"a\""]],"redirect":"manual","timeoutMs":0,' +
+    '"maxResponseBytes":1024' + NO_NET_RULES);
+  Expect<Boolean>(Pos('"redirect":"error"',
+    Encode('GET', nil, hrmError, 0)) > 0).ToBe(True);
+end;
+
+procedure TFetchDeviceProtocolTests.TestRequestTimeoutHasSlackPastTheDeadline;
+begin
+  Expect<Boolean>(Pos('"timeoutMs":' +
+    IntToStr(2000 + FETCH_DEVICE_DEADLINE_SLACK_MS),
+    Encode('GET', nil, hrmFollow, 2000)) > 0).ToBe(True);
+  Expect<Boolean>(Pos('"timeoutMs":' + IntToStr(High(Integer)),
+    Encode('GET', nil, hrmFollow, High(Integer))) > 0).ToBe(True);
+end;
+
+procedure TFetchDeviceProtocolTests.TestResponseIsALineThenTheBody;
+var
+  Answer: TGocciaFetchDeviceAnswer;
+begin
+  Answer := DecodeFetchDeviceAnswer(Bytes(
+    '{"ok":true,"status":404,"statusText":"Not Found",' +
+    '"url":"https://jokes.example/final","redirected":true,' +
+    '"headers":[["content-type","text/plain"],["x-byte","café"]],' +
+    '"bodyLength":9}' + #10 + 'two'#10'lines'));
+  Expect<Boolean>(Answer.Ok).ToBe(True);
+  Expect<Integer>(Answer.Response.StatusCode).ToBe(404);
+  Expect<string>(Answer.Response.StatusText).ToBe('Not Found');
+  Expect<string>(Answer.Response.FinalURL).ToBe(
+    'https://jokes.example/final');
+  Expect<Boolean>(Answer.Response.Redirected).ToBe(True);
+  Expect<Integer>(Length(Answer.Response.Headers)).ToBe(2);
+  Expect<string>(Answer.Response.Headers[0].Name).ToBe('content-type');
+  Expect<string>(Answer.Response.Headers[1].Value).ToBe('caf' + #$00E9);
+  Expect<Integer>(Length(Answer.Response.Body)).ToBe(9);
+  Expect<Integer>(Answer.Response.Body[3]).ToBe(10);
+end;
+
+procedure TFetchDeviceProtocolTests.TestNetworkErrorCarriesItsDeniedScope;
+var
+  Answer: TGocciaFetchDeviceAnswer;
+begin
+  Answer := DecodeFetchDeviceAnswer(Bytes(
+    '{"ok":false,"error":"fetch destination not allowed",' +
+    '"deniedScope":"elsewhere.example:8443"}' + #10));
+  Expect<Boolean>(Answer.Ok).ToBe(False);
+  Expect<string>(Answer.ErrorMessage).ToBe('fetch destination not allowed');
+  Expect<string>(Answer.DeniedScope).ToBe('elsewhere.example:8443');
+  Answer := DecodeFetchDeviceAnswer(Bytes(
+    '{"ok":false,"error":"HTTP request timed out"}' + #10));
+  Expect<string>(Answer.ErrorMessage).ToBe('HTTP request timed out');
+  Expect<string>(Answer.DeniedScope).ToBe('');
+end;
+
+procedure TFetchDeviceProtocolTests.TestUnknownFieldsAreSkipped;
+var
+  Answer: TGocciaFetchDeviceAnswer;
+begin
+  Answer := DecodeFetchDeviceAnswer(Bytes(
+    '{"later":{"nested":[1,{"status":7}]},"ok":true,"status":200,' +
+    '"hops":["a","b"],"headers":[],"bodyLength":0,"note":null}' + #10));
+  Expect<Boolean>(Answer.Ok).ToBe(True);
+  Expect<Integer>(Answer.Response.StatusCode).ToBe(200);
+  Expect<Integer>(Length(Answer.Response.Body)).ToBe(0);
+end;
+
+procedure TFetchDeviceProtocolTests.TestMalformedAnswersAreRefused;
+begin
+  Expect<Boolean>(DecodeRaises('')).ToBe(True);
+  Expect<Boolean>(DecodeRaises('{"ok":true,"status":200,"bodyLength":0}'))
+    .ToBe(True);
+  Expect<Boolean>(DecodeRaises('not json' + #10)).ToBe(True);
+  Expect<Boolean>(DecodeRaises('[1]' + #10)).ToBe(True);
+  Expect<Boolean>(DecodeRaises('{"status":200,"bodyLength":0}' + #10))
+    .ToBe(True);
+  Expect<Boolean>(DecodeRaises('{"ok":true,"bodyLength":0}' + #10))
+    .ToBe(True);
+  Expect<Boolean>(DecodeRaises('{"ok":true,"status":200}' + #10)).ToBe(True);
+  Expect<Boolean>(DecodeRaises(
+    '{"ok":true,"status":200,"bodyLength":3}' + #10 + 'ab')).ToBe(True);
+  Expect<Boolean>(DecodeRaises(
+    '{"ok":true,"status":200,"bodyLength":1}' + #10 + 'ab')).ToBe(True);
+  Expect<Boolean>(DecodeRaises(
+    '{"ok":true,"status":"200","bodyLength":0}' + #10)).ToBe(True);
+  Expect<Boolean>(DecodeRaises(
+    '{"ok":true,"status":200,"headers":[["a"]],"bodyLength":0}' + #10))
+    .ToBe(True);
+  Expect<Boolean>(DecodeRaises(
+    '{"ok":true,"status":200,"headers":[["a",1]],"bodyLength":0}' + #10))
+    .ToBe(True);
+  Expect<Boolean>(DecodeRaises(
+    '{"ok":true,"status":200,"headers":{},"bodyLength":0}' + #10))
+    .ToBe(True);
+  Expect<Boolean>(DecodeRaises('{"ok":false}' + #10)).ToBe(True);
+  Expect<Boolean>(DecodeRaises('{"ok":false,"error":"x"}' + #10 + 'body'))
+    .ToBe(True);
+end;
+
+procedure TFetchDeviceProtocolTests.TestFinalURLIsHeldToTheCapability;
+var
+  Capabilities: TGocciaCapabilities;
+  Scope, Reason: string;
+begin
+  Capabilities := TGocciaCapabilities.None.Allow(gcNet, 'jokes.example');
+  Expect<Boolean>(FetchDeviceFinalURLRefused(Capabilities,
+    'https://jokes.example/', 'https://jokes.example/final', Scope,
+    Reason)).ToBe(False);
+  Expect<Boolean>(FetchDeviceFinalURLRefused(Capabilities,
+    'https://jokes.example/', '', Scope, Reason)).ToBe(False);
+  Expect<Boolean>(FetchDeviceFinalURLRefused(Capabilities,
+    'https://jokes.example/', 'https://elsewhere.example:8443/x', Scope,
+    Reason)).ToBe(True);
+  Expect<string>(Scope).ToBe('elsewhere.example:8443');
+  Expect<Boolean>(Reason <> '').ToBe(True);
+  Expect<Boolean>(FetchDeviceFinalURLRefused(Capabilities,
+    'https://jokes.example/', 'http://[::1]/', Scope, Reason)).ToBe(True);
+  Expect<string>(Scope).ToBe('[::1]');
+end;
+
+procedure TFetchDeviceProtocolTests.TestPrivateOnlyNameIsRefused;
+var
+  Capabilities: TGocciaCapabilities;
+  Scope, Reason: string;
+begin
+  Capabilities := TGocciaCapabilities.None.Allow(gcNet, 'private');
+  { the name check alone allows it, provisionally }
+  Expect<Boolean>(Capabilities.AllowsNetHost('localhost', 8080)).ToBe(True);
+  Expect<Boolean>(FetchDeviceDestinationRefused(Capabilities,
+    'http://localhost:8080/', Scope, Reason)).ToBe(True);
+  Expect<string>(Scope).ToBe('localhost:8080');
+  Expect<Boolean>(Reason <> '').ToBe(True);
+  { an address literal is its own address: private allows it }
+  Expect<Boolean>(FetchDeviceDestinationRefused(Capabilities,
+    'http://127.0.0.1:8080/', Scope, Reason)).ToBe(False);
+  { a host allow is not refused here; a host that resolves the name checks
+    its address }
+  Expect<Boolean>(FetchDeviceDestinationRefused(
+    TGocciaCapabilities.None.Allow(gcNet, 'localhost'),
+    'http://localhost:8080/', Scope, Reason)).ToBe(False);
+end;
+
+procedure TFetchDeviceProtocolTests.TestRequestCarriesTheNetRules;
+var
+  Text: string;
+begin
+  Text := Self.Text(EncodeFetchDeviceRequest('GET', 'https://jokes.example/',
+    nil, hrmFollow, 0, 1024, TGocciaCapabilities.None
+    .Allow(gcNet, 'Jokes.Example').Allow(gcNet, 'private')
+    .Deny(gcNet, '10.0.0.0/8')));
+  Expect<Boolean>(Pos('"net":[{"allowAll":false,' +
+    '"allow":["jokes.example","private"],"denyAll":false,' +
+    '"deny":["10.0.0.0/8"]}]}', Text) > 0).ToBe(True);
+end;
+
+begin
+  TestRunnerProgram.AddSuite(TFetchDeviceProtocolTests.Create('Fetch device protocol'));
+  TestRunnerProgram.Run;
+  ExitCode := TestResultToExitCode;
+end.

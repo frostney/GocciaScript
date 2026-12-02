@@ -387,6 +387,8 @@ begin
   T.FailScope := 'other.test:8080';
   Check(Pos('threw PermissionDenied', RunWith(Ref, 'await fetch("http://example.test/x");')) = 1,
     'a denied scope rejects with PermissionDenied');
+  Expect(LastAudit, 'net.fetch allow,net.dispatch allow,net.fetch deny',
+    'a destination the transport refused is audited as a deny');
 end;
 
 { the rules a transport's response meets }

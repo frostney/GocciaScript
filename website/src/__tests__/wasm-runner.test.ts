@@ -12,10 +12,13 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { BrowserEngine, createWasmRunnerWorker } from "@/lib/browser-engine";
+import { TIMEOUT_MS, WALL_CLOCK_LIMIT_MS } from "@/lib/engine-args";
+import { FETCH_DEVICE_DEADLINE_SLACK_MS } from "@/lib/fetch-device";
 import type { VendorFeatureSet } from "@/lib/vendor-manifest";
 import { WASI_IMPORTS } from "@/lib/wasi-shim";
 import { runWasmRequest } from "@/lib/wasm-runner";
 import { killedRunBody } from "@/lib/wasm-worker-protocol";
+import { type StubRoute, stubXhr } from "./fetch-device-xhr";
 
 const MODULES_DIR = process.env.GOCCIA_WASM_MODULES;
 const RUNNER = MODULES_DIR && path.join(MODULES_DIR, "GocciaRunner.wasm");
@@ -162,6 +165,157 @@ describe.skipIf(!available)("runWasmRequest on real modules", () => {
       features: FEATURES,
     });
     expect(next).toMatchObject({ ok: true, output: "fresh", exitCode: 0 });
+  });
+});
+
+describe.skipIf(!available)("fetch through the device on real modules", () => {
+  let runner: WebAssembly.Module;
+
+  beforeAll(() => {
+    runner = new WebAssembly.Module(readFileSync(RUNNER as string));
+  });
+
+  /** Runs `code` with the device's XMLHttpRequest answering from `routes`. */
+  async function run(code: string, routes: Record<string, StubRoute>) {
+    const stub = stubXhr(routes);
+    const body = await runWasmRequest(
+      runner,
+      { kind: "execute", code, options: OPTIONS, features: FEATURES },
+      { XMLHttpRequest: stub.XMLHttpRequest },
+    );
+    return { body, calls: stub.calls };
+  }
+
+  const JOKE = "https://icanhazdadjoke.com/";
+  const DESCRIBE =
+    'const describe = async (p) => { try { const r = await p; console.log(r.status, r.statusText, r.url, r.redirected, r.headers.get("content-type"), await r.text()); } catch (e) { console.log(e.name, e.message); } };\n';
+
+  test("a 200 reaches the script with its status, headers and body", async () => {
+    const { body, calls } = await run(
+      `${DESCRIBE}await describe(fetch("${JOKE}", { headers: { Accept: "application/json" } }));`,
+      {
+        [JOKE]: {
+          status: 200,
+          statusText: "OK",
+          headers: { "Content-Type": "application/json" },
+          body: '{"joke":"ha"}',
+        },
+      },
+    );
+    expect(body).toMatchObject({
+      ok: true,
+      output: `200 OK ${JOKE} false application/json {"joke":"ha"}`,
+      exitCode: 0,
+    });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({
+      method: "GET",
+      url: JOKE,
+      async: false,
+      headers: [["accept", "application/json"]],
+    });
+    // The run's --timeout bounds the request, with the device's slack.
+    expect(calls[0].timeout).toBeGreaterThan(TIMEOUT_MS - 1_000);
+    expect(calls[0].timeout).toBeLessThanOrEqual(
+      TIMEOUT_MS + FETCH_DEVICE_DEADLINE_SLACK_MS,
+    );
+  });
+
+  test("a 404 is a response, a followed redirect reports its final URL", async () => {
+    const { body } = await run(
+      `${DESCRIBE}await describe(fetch("${JOKE}missing"));\nawait describe(fetch("${JOKE}moved"));`,
+      {
+        [`${JOKE}missing`]: {
+          status: 404,
+          statusText: "Not Found",
+          body: "nope",
+        },
+        [`${JOKE}moved`]: {
+          status: 200,
+          statusText: "OK",
+          finalUrl: `${JOKE}final`,
+          body: "here",
+        },
+      },
+    );
+    expect(body.output).toBe(
+      `404 Not Found ${JOKE}missing false null nope\n200 OK ${JOKE}final true null here`,
+    );
+  });
+
+  test('redirect "error", a body over the ceiling and a timeout reject with TypeError', async () => {
+    const { body } = await run(
+      `${DESCRIBE}await describe(fetch("${JOKE}moved", { redirect: "error" }));\nawait describe(fetch("${JOKE}big"));\nawait describe(fetch("${JOKE}slow"));`,
+      {
+        [`${JOKE}moved`]: { status: 200, finalUrl: `${JOKE}final` },
+        [`${JOKE}big`]: {
+          status: 200,
+          body: new Uint8Array(8 * 1024 * 1024 + 1),
+        },
+        [`${JOKE}slow`]: { throws: "TimeoutError" },
+      },
+    );
+    expect(body.output).toBe(
+      [
+        'TypeError redirect refused: the request\'s redirect mode is "error"',
+        "TypeError HTTP response body exceeds 8388608 byte limit",
+        "TypeError HTTP request timed out",
+      ].join("\n"),
+    );
+  });
+
+  test("a request the device never answers ends at the run's --timeout, before the page's kill timer", async () => {
+    const stub = stubXhr({ [`${JOKE}hang`]: { hangs: true } });
+    let started = 0;
+    const body = await runWasmRequest(
+      runner,
+      {
+        kind: "execute",
+        code: `await fetch("${JOKE}hang");\nconsole.log("answered");`,
+        options: OPTIONS,
+        features: FEATURES,
+      },
+      {
+        XMLHttpRequest: stub.XMLHttpRequest,
+        onStart: () => {
+          started = Date.now();
+        },
+      },
+    );
+    const elapsed = Date.now() - started;
+    expect(body.output).toBe("");
+    expect((body.error as { message: string }).message).toContain(
+      `timed out after ${TIMEOUT_MS}ms`,
+    );
+    expect(stub.calls[0].timeout).toBeGreaterThan(TIMEOUT_MS - 1_000);
+    expect(stub.calls[0].timeout).toBeLessThanOrEqual(
+      TIMEOUT_MS + FETCH_DEVICE_DEADLINE_SLACK_MS,
+    );
+    // The page would have terminated the worker at WALL_CLOCK_LIMIT_MS.
+    expect(elapsed).toBeLessThan(WALL_CLOCK_LIMIT_MS);
+  }, 30_000);
+
+  test("a host off the allowlist is refused by the engine before the device sees it", async () => {
+    const { body, calls } = await run(
+      `${DESCRIBE}await describe(fetch("https://elsewhere.example/"));`,
+      {},
+    );
+    expect(body.output).toContain("PermissionDenied");
+    expect(calls).toEqual([]);
+  });
+
+  test("a redirect that ends off the allowlist is refused", async () => {
+    const { body } = await run(
+      `${DESCRIBE}await describe(fetch("${JOKE}away"));`,
+      {
+        [`${JOKE}away`]: {
+          status: 200,
+          finalUrl: "https://elsewhere.example/",
+        },
+      },
+    );
+    expect(body.output).toContain("PermissionDenied");
+    expect(body.output).toContain("elsewhere.example");
   });
 });
 

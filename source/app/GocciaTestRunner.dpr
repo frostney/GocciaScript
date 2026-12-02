@@ -62,8 +62,12 @@ const
     hang the run; --timeout=N overrides it, --timeout=0 disables it }
   DEFAULT_TIMEOUT_MS = 30000;
 
-  { a node_modules tree in a test folder is a module-resolution fixture, not a suite }
-  TEST_DISCOVERY_EXCLUDED_DIRECTORIES: array[0..0] of string = (NODE_MODULES_DIRECTORY_NAME);
+  { directories whose files the tests beside them import or read, never suites of their own: a node_modules tree
+    is a module-resolution fixture, and helpers/ and fixtures/ hold modules and data, some made to fail on load.
+    Only subdirectories are skipped: a file or directory named on the command line is taken as it is.
+    scripts/check-test-structure.ts, scripts/run-wasm-test-suite.js, scripts/engine/gcstress-tests.py and
+    scripts/engine/artifact-roundtrip-tests.py keep the same list. }
+  TEST_DISCOVERY_EXCLUDED_DIRECTORIES: array[0..2] of string = (NODE_MODULES_DIRECTORY_NAME, 'helpers', 'fixtures');
 
 type
   { one file's results, plain data so they cross from its thread }
