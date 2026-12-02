@@ -42,4 +42,21 @@ describe("TypedArray.prototype.values", () => {
     expect(iter.next().value).toBe(20n);
     expect(iter.next().done).toBe(true);
   });
+
+  test("next throws on a detached buffer while the iterator is not done", () => {
+    const ta = new Uint8Array([1, 2]);
+    const iter = ta.values();
+    expect(iter.next().value).toBe(1);
+    ta.buffer.transfer();
+    expect(() => iter.next()).toThrow(TypeError);
+  });
+
+  test("a done iterator stays done after its buffer is detached", () => {
+    const ta = new Uint8Array([1]);
+    const iter = ta.values();
+    iter.next();
+    expect(iter.next().done).toBe(true);
+    ta.buffer.transfer();
+    expect(iter.next()).toEqual({ value: undefined, done: true });
+  });
 });

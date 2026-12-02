@@ -28,4 +28,21 @@ describe("TypedArray.prototype.keys", () => {
       expect(() => TA.prototype.keys.call({})).toThrow(TypeError);
     });
   });
+
+  test("next throws on a detached buffer while the iterator is not done", () => {
+    const ta = new Uint8Array([1, 2]);
+    const iter = ta.keys();
+    expect(iter.next().value).toBe(0);
+    ta.buffer.transfer();
+    expect(() => iter.next()).toThrow(TypeError);
+  });
+
+  test("a done iterator stays done after its buffer is detached", () => {
+    const ta = new Uint8Array([1]);
+    const iter = ta.keys();
+    iter.next();
+    expect(iter.next().done).toBe(true);
+    ta.buffer.transfer();
+    expect(iter.next()).toEqual({ value: undefined, done: true });
+  });
 });

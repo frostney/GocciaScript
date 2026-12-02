@@ -37,3 +37,27 @@ test("generic receiver iterates array-like as [index, value] pairs", () => {
   expect(second[1]).toBe('b');
   expect(iter.next().done).toBe(true);
 });
+
+test("next reads the index before ToLength, whose valueOf may step the same iterator", () => {
+  let iter;
+  let nested = false;
+  let nestedEntry;
+  const arrayLike = {
+    0: "a",
+    1: "b",
+    length: {
+      valueOf() {
+        if (!nested) {
+          nested = true;
+          nestedEntry = iter.next().value;
+        }
+        return 2;
+      },
+    },
+  };
+  iter = Array.prototype.entries.call(arrayLike);
+  expect(iter.next().value).toEqual([0, "a"]);
+  expect(nestedEntry).toEqual([0, "a"]);
+  expect(iter.next().value).toEqual([1, "b"]);
+  expect(iter.next().done).toBe(true);
+});
