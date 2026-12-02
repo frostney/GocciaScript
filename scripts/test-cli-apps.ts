@@ -12719,6 +12719,69 @@ await section("Runner sandbox mode: nested sandbox execution copies from the par
   }
 });
 
+await section("Runner sandbox mode: a diff keeps paths that differ only in case, in byte order...", async () => {
+  const tmp = makeNativeTmp();
+  try {
+    // The case twins are inline copies into a child sandbox, so the host's
+    // file system never has to hold two names that differ only in case.
+    const twins = [
+      'import fs from "fs";',
+      'fs.writeFileSync("/changed.txt", "new!");',
+      'fs.rmSync("/removed.txt");',
+      'fs.writeFileSync("/New.txt", "N");',
+      'fs.writeFileSync("/new.txt", "nn");',
+    ].join("\n");
+    // Byte order puts upper case before lower case and "-" before "." before
+    // "_"; a locale's collation or a case fold orders these otherwise.
+    const names = ["/windmill.png", "/a_b.txt", "/b.txt", "/Z.txt", "/windmill-sheet.png", "/a.txt", "/B.txt", "/a-b.txt"];
+    const order = ['import fs from "fs";', ...names.map((name) => `fs.writeFileSync(${JSON.stringify(name)}, "x");`)].join("\n");
+    const tree = writeSandboxTree(tmp, [
+      {
+        path: "/main.js",
+        text: [
+          'import { runScript } from "goccia";',
+          `const twinsSource = ${JSON.stringify(twins)};`,
+          `const orderSource = ${JSON.stringify(order)};`,
+          "const copies = [",
+          '  { path: "/twins.js", text: twinsSource },',
+          '  { path: "/Changed.txt", text: "same" },',
+          '  { path: "/changed.txt", text: "old" },',
+          '  { path: "/Removed.txt", text: "keep" },',
+          '  { path: "/removed.txt", text: "gone" },',
+          "];",
+          'const run = (entry, copy, diff) => runScript(entry, { sandbox: true, copy, diff }).diff;',
+          'const jsonChanges = (diff) => JSON.parse(diff).changes.map((change) => change.kind + " " + change.path);',
+          'const unifiedPaths = (diff) => diff.split("\\n").filter((line) => line.startsWith("--- ")).map((line) => line.slice(4));',
+          'console.log(JSON.stringify(jsonChanges(run("/twins.js", copies, "json"))));',
+          'console.log(JSON.stringify(unifiedPaths(run("/twins.js", copies, "unified"))));',
+          'const orderCopies = [{ path: "/order.js", text: orderSource }];',
+          'console.log(JSON.stringify(jsonChanges(run("/order.js", orderCopies, "json"))));',
+          'console.log(JSON.stringify(unifiedPaths(run("/order.js", orderCopies, "unified"))));',
+        ].join("\n"),
+      },
+    ]);
+
+    const proc = Bun.spawnSync(
+      [RUNNER, "--copy", `${tree}=/`, "--entry=/main.js", "--source-type=module"],
+      { stdout: "pipe", stderr: "pipe" },
+    );
+    if (proc.exitCode !== 0)
+      throw new Error(`Sandbox mode case-twin diff should exit 0, got ${proc.exitCode}: ${proc.stderr.toString()}`);
+    const sorted = ["/B.txt", "/Z.txt", "/a-b.txt", "/a.txt", "/a_b.txt", "/b.txt", "/windmill-sheet.png", "/windmill.png"];
+    const expected = [
+      JSON.stringify(["create /New.txt", "modify /changed.txt", "create /new.txt", "delete /removed.txt"]),
+      JSON.stringify(["/New.txt", "/changed.txt", "/new.txt", "/removed.txt"]),
+      JSON.stringify(sorted.map((name) => `create ${name}`)),
+      JSON.stringify(sorted),
+    ];
+    const lines = normalizeLineEndings(proc.stdout.toString()).trim().split("\n");
+    if (JSON.stringify(lines) !== JSON.stringify(expected))
+      throw new Error(`The diffs should list every case twin once, in byte order, got:\n${lines.join("\n")}\nexpected:\n${expected.join("\n")}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
 await section("Runner sandbox mode: sandbox section paths are relative to the config file...", async () => {
   const tmp = makeNativeTmp();
   try {
