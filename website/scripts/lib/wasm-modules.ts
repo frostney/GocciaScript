@@ -84,7 +84,7 @@ export function checkWasmImports(bytes: Uint8Array, name: string): void {
 export function wasmModuleUrls(
   tag: string,
   archiveSha256: string,
-): Omit<VendorWasmModules, "bytes"> {
+): Omit<VendorWasmModules, "gzipBytes"> {
   const dir = `${ENGINES_URL_PREFIX}/${encodeURIComponent(tag)}/${archiveSha256.slice(0, DIGEST_DIRECTORY_LENGTH)}`;
   return {
     loader: `${dir}/${WASM_MODULE_FILES.loader}`,

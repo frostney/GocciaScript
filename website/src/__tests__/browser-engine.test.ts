@@ -299,17 +299,26 @@ describe("runWithRedeployRetry", () => {
     ]);
   });
 
-  test("asks for a reload when no newer module is served", async () => {
-    for (const current of [null, "/same.wasm"]) {
-      const error = await runWithRedeployRetry(
-        { run: gone },
-        "/same.wasm",
-        REQUEST,
-        { currentModuleUrl: async () => current },
-      ).catch((e) => e);
-      expect(error).toBeInstanceOf(BrowserRunError);
-      expect(error.message).toContain("reload the page");
-    }
+  test("asks for a reload when the deployment serves no module for the version", async () => {
+    const error = await runWithRedeployRetry(
+      { run: gone },
+      "/same.wasm",
+      REQUEST,
+      { currentModuleUrl: async () => null },
+    ).catch((e) => e);
+    expect(error).toBeInstanceOf(BrowserRunError);
+    expect(error.message).toContain("reload the page");
+  });
+
+  test("says the module is missing when the deployment still names it", async () => {
+    const error = await runWithRedeployRetry(
+      { run: gone },
+      "/same.wasm",
+      REQUEST,
+      { currentModuleUrl: async () => "/same.wasm" },
+    ).catch((e) => e);
+    expect(error).toBeInstanceOf(BrowserRunError);
+    expect(error.message).toContain("missing from the site");
   });
 
   test("passes any other failure through without asking again", async () => {

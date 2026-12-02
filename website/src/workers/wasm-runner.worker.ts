@@ -25,18 +25,23 @@ const scope = globalThis as unknown as {
 };
 
 async function compile(url: string): Promise<WebAssembly.Module> {
-  const response = await fetch(url);
+  let response = await fetch(url);
+  // A 404 under /engines/ is cached as immutably as a module (next.config.mjs
+  // sets the headers by path), so one that a rollback has made stale would
+  // stay: ask the server again before taking it.
+  if (response.status === 404) response = await fetch(url, { cache: "reload" });
   if (!response.ok) {
     throw new ModuleLoadError(
       `loading ${url} failed: HTTP ${response.status}`,
       response.status,
     );
   }
-  // Streaming compilation needs the application/wasm type; fall back to
-  // compiling the bytes when a server sends another.
+  // Streaming compilation needs exactly the application/wasm type, without
+  // parameters; fall back to compiling the bytes when a server sends another.
   if (
     typeof WebAssembly.compileStreaming === "function" &&
-    response.headers.get("content-type")?.startsWith("application/wasm")
+    response.headers.get("content-type")?.trim().toLowerCase() ===
+      "application/wasm"
   ) {
     return await WebAssembly.compileStreaming(response);
   }

@@ -281,7 +281,9 @@ export async function runWithRedeployRetry(
     if (!current || current === moduleUrl) {
       throw new BrowserRunError(
         new Error(
-          "a newer engine was deployed; reload the page to run it in the browser",
+          current
+            ? "this version's browser engine is missing from the site; run it on the server"
+            : "a newer engine was deployed; reload the page to run it in the browser",
         ),
         false,
       );

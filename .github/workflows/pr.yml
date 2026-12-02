@@ -244,8 +244,8 @@ jobs:
   # The wasm32-wasip1 build (docs/webassembly.md): every test file through the
   # module under Node's node:wasi, against tests/wasm-known-failures.txt, and
   # the playground's browser runner on the modules. ci.yml runs the same steps
-  # on pushes to main, except the browser runner, which only website changes
-  # on a pull request can break.
+  # on pushes to main, except the browser runner's tests, which run on pull
+  # requests only.
   wasm:
     runs-on: ubuntu-latest
     timeout-minutes: 30
