@@ -69,22 +69,10 @@ and `GocciaTestRunner.wasm` beside the `tests/`, `benchmarks/` and `examples/` e
 
 ## The playground
 
-The website vendors each version's `wasm32-wasip1` archive when its release has one (none before the WebAssembly
-build, so only `nightly` at first) and serves the two modules as static files, and the playground offers to run that
-version in the visitor's browser instead of on the server ([Playground engines](../website/README.md#playground-engines)).
-The choice is the visitor's, off by default until the module has `fetch` and Intl locale data, which the playground's
-own examples use.
-
-A Web Worker runs the module under `website/src/lib/wasi-shim.ts`, a WASI preview 1 host for the 28 imports the
-modules use, with the arguments the server passes and the same response body (`website/src/lib/runner-protocol.ts`).
-What differs from a server run:
-
-- The module has no network: `fetch` fails without connecting, as above.
-- The source reaches `GocciaRunner` on stdin and `GocciaTestRunner` as `inline-test.js` in an in-memory directory,
-  as on the server; nothing else of a filesystem is there.
-- The page stops a run that outlasts the server's kill timer (the `--timeout` plus 1.5 seconds) by terminating the
-  worker, and answers as the server does for a killed process; the next run starts in a new worker.
-- A run that overflows the host's stack reports the trap as its error; every run starts in a fresh instance.
+The website vendors each version's `wasm32-wasip1` archive when its release has one, and the playground can run that
+version in the visitor's browser instead of on the server, if the visitor chooses to: see
+[Running in the browser](../website/README.md#running-in-the-browser) and
+[ADR 0236](adr/0236-playground-runs-webassembly-modules-in-the-browser.md).
 
 ## Testing
 

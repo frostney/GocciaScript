@@ -30,7 +30,7 @@ set.
 | --- | --- | --- |
 | `vendor/manifest.json` + the binaries | `/api/execute`, `/api/test` | `next.config.mjs` traces `vendor/**` into those two route bundles, which spawn the binaries. |
 | `src/generated/vendor-manifest.json` | every bundle | A **static import** (`src/lib/vendor-manifest-server.ts`). The playground page renders in its own bundle, which does not trace `vendor/**`, so a `process.cwd()` read there finds nothing. |
-| `public/engines/<tag>/<digest>/*.wasm` | the visitor's browser | The version's WebAssembly modules, as static files; both manifests name their URLs as the entry's `wasm`. |
+| `public/engines/<tag>/<sha256 prefix>/*.wasm` | the visitor's browser | The version's WebAssembly modules, as static files; both manifests name their URLs as the entry's `wasm`. |
 
 Both are generated, never committed. `postinstall` creates the second one
 empty (`scripts/ensure-generated-manifest.ts`) so a fresh checkout typechecks
@@ -40,9 +40,11 @@ actually vendored.
 A version gets `wasm` when its release has a
 `gocciascript-<tag>-wasm32-wasip1.tar.gz`; releases from before the
 WebAssembly build have none, which is normal, and a failed wasm download is a
-warning. The URLs carry the archive's SHA-256, so `next.config.mjs` serves
-`/engines/**` as `immutable` with the `application/wasm` type that streaming
-compilation needs.
+warning. Each URL carries a prefix of the archive's SHA-256, so
+`next.config.mjs` serves `/engines/**` as `immutable` with the
+`application/wasm` type that streaming compilation needs. The entry also
+records each module's size, which the playground shows before the first
+download.
 
 A build **fails** when the vendored set has no stable release, or none that
 advertises `--deny-read` (or, before 0.14.0, `--no-host-filesystem`) on both
@@ -53,28 +55,41 @@ when shipping without a stable engine is intended.
 ### Running in the browser
 
 For a version with `wasm`, the playground shows **Run in browser**, off by
-default until the WebAssembly build has `fetch` and Intl locale data. When the
-visitor turns it on, the run never reaches the API:
+default until the WebAssembly build has `fetch` and Intl locale data
+([ADR 0236](../docs/adr/0236-playground-runs-webassembly-modules-in-the-browser.md)).
+When the visitor turns it on, the run never reaches the API:
 
 - `src/workers/wasm-runner.worker.ts` fetches and compiles the module, caching
   it for the worker's life, and runs it in a fresh instance each time
-  (`src/lib/wasm-runner.ts`).
-- `src/lib/wasi-shim.ts` is the WASI preview 1 host: only the 28 imports the
-  modules use, stdin and stdout/stderr buffers with the server's 256 KiB caps,
-  and one in-memory directory. It is used instead of `@bjorn3/browser_wasi_shim`
-  (0.4.2, its latest release, June 2025), which implements all of preview 1
-  but spins in `poll_oneoff`, sizes arguments by UTF-16 length, and would still
-  need custom descriptors for the output caps.
+  (`src/lib/wasm-runner.ts`). It passes stdout and stderr on to the page as
+  the module writes them.
+- `src/lib/wasi-shim.ts` is the WASI preview 1 host: only the imports the
+  modules use (`WASI_IMPORTS`), stdin and stdout/stderr buffers with the
+  server's caps (`MAX_OUTPUT_BYTES`), and one in-memory directory. Without
+  cross-origin isolation, which the site does not set up, a sleep in
+  `poll_oneoff` spins the worker's thread.
 - `src/lib/runner-protocol.ts` builds the arguments and the response body for
   both the API routes and the worker, so a browser run reads like a server
   run. The banner names the `.wasm` module and says it ran in the browser.
-- `src/lib/browser-engine.ts` stops a run at the server's kill-timer limit by
-  terminating the worker and answers as the server does for a killed process.
+- `src/lib/browser-engine.ts`, on the page, holds the limits: a load deadline
+  (`LOAD_LIMIT_MS`) for fetching and compiling the module, and the server's
+  kill timer (`WALL_CLOCK_LIMIT_MS`) once it runs. Past the kill timer it
+  terminates the worker and answers as the server does for a killed process,
+  with the output passed on so far; the next run gets a new worker.
+- Each browser run sends one `browser_execute_completed` or
+  `browser_test_completed` event with its outcome (`ok`, `trap`, `killed` or
+  `loadFailed`), the version and the time it took, next to the API's
+  `api_execute_*` and `api_test_*` events.
 
-`src/__tests__/wasm-runner.test.ts` runs real modules end to end when
-`GOCCIA_WASM_MODULES` names a directory holding `GocciaRunner.wasm` and
-`GocciaTestRunner.wasm` ([WebAssembly](../docs/webassembly.md#the-playground)),
-and is skipped otherwise.
+What still differs from a server run: no network, so `fetch` fails without
+connecting; no Intl locale data; and a run that overflows the host's stack
+reports the trap as its error ([WebAssembly](../docs/webassembly.md)).
+
+`src/__tests__/wasi-shim.test.ts` calls the host's imports directly against a
+`WebAssembly.Memory` in every `bun test`. `src/__tests__/wasm-runner.test.ts`
+runs real modules end to end when `GOCCIA_WASM_MODULES` names a directory
+holding `GocciaRunner.wasm` and `GocciaTestRunner.wasm`, and is skipped
+otherwise.
 
 ### Releases reach the site
 
