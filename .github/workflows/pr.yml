@@ -285,8 +285,8 @@ jobs:
         if: matrix.shard == 1
         run: node scripts/check-wasm-modules.js build/GocciaRunner build/GocciaTestRunner
 
-      - name: Run a third of the test suite on the module
-        run: node scripts/run-wasm-test-suite.js build/GocciaTestRunner --shard ${{ matrix.shard }}/3
+      - name: Run this runner's shard of the test suite on the module
+        run: node scripts/run-wasm-test-suite.js build/GocciaTestRunner --shard ${{ matrix.shard }}/${{ strategy.job-total }}
 
       # The playground's browser runner (website/README.md#running-in-the-browser)
       # on these modules: its WASI host, worker and response body, end to end.

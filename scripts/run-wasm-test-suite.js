@@ -6,8 +6,9 @@
 //   node scripts/run-wasm-test-suite.js <GocciaTestRunner module> [--jobs <n>] [--shard <i>/<n>]
 //
 // --shard <i>/<n> runs every n-th file of the sorted list, starting with the
-// i-th, so n runners together run each file once; the list's entries are
-// checked against the files of that shard.
+// i-th, so n runners together run each file once. Every shard checks that each
+// entry of the list names a test file; a listed file that passes fails the
+// shard that runs it.
 //
 // Each test file runs in a module instance of its own, so a file that
 // overflows the host's stack (which ends the instance) fails alone. The run
