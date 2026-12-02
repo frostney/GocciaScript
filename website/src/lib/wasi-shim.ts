@@ -8,15 +8,27 @@
  *     native binary; past it on stderr the rest is dropped.
  *   - one preopened directory, held in memory, which starts with the files
  *     the caller gives and ends with whatever the module wrote there.
+ *   - optionally the fetch device (`fetch-device.ts`): a second preopened
+ *     directory, `/.goccia`, holding the file `fetch`. Each opening of it is
+ *     one exchange: what the module writes is the request, and its first read
+ *     hands that to the caller's handler and reads back the answer.
  *   - clocks, randomness, `poll_oneoff` clock sleeps and `proc_exit`.
  *
- * There is no host filesystem, network or other process behind it: every
- * path resolves inside the preopened directory or fails.
+ * There is no host filesystem or other process behind it: every path
+ * resolves inside a preopened directory or fails, and the network is reached
+ * only through the fetch device's handler.
  *
  * It uses only what both a Web Worker and Node provide (WebAssembly,
  * TextEncoder, `performance`, `crypto.getRandomValues`), so the browser
  * runner and its Node tests run the same code.
  */
+
+import {
+  createFetchDeviceExchange,
+  FETCH_DEVICE_DIRECTORY,
+  FETCH_DEVICE_NAME,
+  type FetchDeviceHandler,
+} from "@/lib/fetch-device";
 
 const ERRNO = {
   SUCCESS: 0,
@@ -63,15 +75,28 @@ export class WasiKill extends Error {
 }
 
 type FileNode = { kind: "file"; ino: number; data: Uint8Array; size: number };
-type DirNode = { kind: "dir"; ino: number; entries: Map<string, Node> };
-type Node = FileNode | DirNode;
+type DirNode = {
+  kind: "dir";
+  ino: number;
+  entries: Map<string, Node>;
+  /** Nothing in it may be created, renamed or removed (the device's). */
+  readOnly?: boolean;
+};
+/** The fetch device's file: each opening is one exchange with `handler`. */
+type DeviceNode = { kind: "device"; ino: number; handler: FetchDeviceHandler };
+type Node = FileNode | DirNode | DeviceNode;
 
 type Descriptor =
   | { kind: "stdin" }
   | { kind: "stdout" }
   | { kind: "stderr" }
   | { kind: "dir"; path: DirNode[]; preopen?: string }
-  | { kind: "file"; node: FileNode; position: number; append: boolean };
+  | { kind: "file"; node: FileNode; position: number; append: boolean }
+  | {
+      kind: "device";
+      node: DeviceNode;
+      exchange: ReturnType<typeof createFetchDeviceExchange>;
+    };
 
 export type WasiHostOptions = {
   /** `argv`, the program name first. */
@@ -84,6 +109,8 @@ export type WasiHostOptions = {
   stderrLimit: number;
   /** The most a file in the preopened directory may grow to. */
   fileSizeLimit: number;
+  /** Offer the fetch device, answering each request with this handler. */
+  fetchDevice?: FetchDeviceHandler;
   /** Called with each piece of stdout or stderr the host keeps, as the
    *  module writes it, so a caller can show what a run printed even when
    *  the run never returns. */
@@ -194,13 +221,32 @@ export function createWasiHost(options: WasiHostOptions) {
     options.onOutput?.("stderr", data),
   );
   let stdinPosition = 0;
-  const preopenName = encoder.encode(options.preopen.path);
   const fds: (Descriptor | undefined)[] = [
     { kind: "stdin" },
     { kind: "stdout" },
     { kind: "stderr" },
     { kind: "dir", path: [root], preopen: options.preopen.path },
   ];
+  // The device's directory comes after the caller's: FreePascal's runtime
+  // takes the first preopened directory as the current one.
+  if (options.fetchDevice) {
+    const deviceDirectory: DirNode = {
+      kind: "dir",
+      ino: nextIno++,
+      readOnly: true,
+      entries: new Map([
+        [
+          FETCH_DEVICE_NAME,
+          { kind: "device", ino: nextIno++, handler: options.fetchDevice },
+        ],
+      ]),
+    };
+    fds.push({
+      kind: "dir",
+      path: [deviceDirectory],
+      preopen: FETCH_DEVICE_DIRECTORY,
+    });
+  }
   const argBytes = options.args.map((arg) => encoder.encode(arg));
   const envBytes = Object.entries(options.env).map(([key, value]) =>
     encoder.encode(`${key}=${value}`),
@@ -323,6 +369,10 @@ export function createWasiHost(options: WasiHostOptions) {
   const resolveString = (fd: number, ptr: number, len: number) =>
     resolve(fd, readString(ptr, len));
 
+  /** Whether a path's directory refuses changes to its entries. */
+  const readOnly = (parent: DirNode[]) =>
+    parent.some((dir) => dir.readOnly === true);
+
   const fileOf = (fd: number) => {
     const d = fds[fd];
     return d?.kind === "file" ? d : null;
@@ -384,7 +434,7 @@ export function createWasiHost(options: WasiHostOptions) {
       const type =
         d.kind === "dir"
           ? FILETYPE.DIRECTORY
-          : d.kind === "file"
+          : d.kind === "file" || d.kind === "device"
             ? FILETYPE.REGULAR_FILE
             : FILETYPE.SOCKET_STREAM;
       dv.setUint8(out, type);
@@ -401,7 +451,8 @@ export function createWasiHost(options: WasiHostOptions) {
     fd_filestat_get: (fd: number, out: number) => {
       const d = fds[fd];
       if (!d) return ERRNO.BADF;
-      if (d.kind === "file") writeFilestat(out, d.node, FILETYPE.REGULAR_FILE);
+      if (d.kind === "file" || d.kind === "device")
+        writeFilestat(out, d.node, FILETYPE.REGULAR_FILE);
       else if (d.kind === "dir")
         writeFilestat(out, d.path[d.path.length - 1], FILETYPE.DIRECTORY);
       else writeFilestat(out, null, FILETYPE.SOCKET_STREAM);
@@ -435,7 +486,7 @@ export function createWasiHost(options: WasiHostOptions) {
       if (d.kind !== "dir" || d.preopen === undefined) return ERRNO.BADF;
       const dv = view();
       dv.setUint8(out, 0); // preopentype dir
-      dv.setUint32(out + 4, preopenName.length, true);
+      dv.setUint32(out + 4, encoder.encode(d.preopen).length, true);
       return ERRNO.SUCCESS;
     },
 
@@ -444,7 +495,7 @@ export function createWasiHost(options: WasiHostOptions) {
       if (!d || d.kind !== "dir" || d.preopen === undefined) {
         return ERRNO.BADF;
       }
-      bytes().set(preopenName.subarray(0, len), ptr);
+      bytes().set(encoder.encode(d.preopen).subarray(0, len), ptr);
       return ERRNO.SUCCESS;
     },
 
@@ -474,6 +525,14 @@ export function createWasiHost(options: WasiHostOptions) {
           total += chunk.length;
           if (chunk.length < iov.length) break;
         }
+      } else if (d.kind === "device") {
+        // The first read ends the request and performs it.
+        for (const iov of iovecs(iovs, count)) {
+          const chunk = d.exchange.read(iov.length);
+          iov.set(chunk);
+          total += chunk.length;
+          if (chunk.length < iov.length) break;
+        }
       } else if (d.kind === "dir") {
         return ERRNO.ISDIR;
       } else {
@@ -497,6 +556,9 @@ export function createWasiHost(options: WasiHostOptions) {
         } else if (d.kind === "file") {
           const errno = writeFile(d, iov);
           if (errno !== ERRNO.SUCCESS) return errno;
+        } else if (d.kind === "device") {
+          // One request per opening: once it is answered, no more.
+          if (!d.exchange.write(iov)) return ERRNO.BADF;
         } else {
           return ERRNO.BADF;
         }
@@ -585,6 +647,7 @@ export function createWasiHost(options: WasiHostOptions) {
       const r = resolveString(fd, ptr, len);
       if (!r.ok) return r.errno;
       if (r.node) return ERRNO.EXIST;
+      if (readOnly(r.parent)) return ERRNO.NOTCAPABLE;
       r.parent[r.parent.length - 1].entries.set(r.name, {
         kind: "dir",
         ino: nextIno++,
@@ -640,6 +703,7 @@ export function createWasiHost(options: WasiHostOptions) {
       } else {
         if (!(oflags & OFLAGS.CREAT)) return ERRNO.NOENT;
         if (oflags & OFLAGS.DIRECTORY) return ERRNO.INVAL;
+        if (readOnly(r.parent)) return ERRNO.NOTCAPABLE;
         node = {
           kind: "file",
           ino: nextIno++,
@@ -649,7 +713,13 @@ export function createWasiHost(options: WasiHostOptions) {
         r.parent[r.parent.length - 1].entries.set(r.name, node);
       }
       let descriptor: Descriptor;
-      if (node.kind === "dir") {
+      if (node.kind === "device") {
+        descriptor = {
+          kind: "device",
+          node,
+          exchange: createFetchDeviceExchange(node.handler),
+        };
+      } else if (node.kind === "dir") {
         descriptor = {
           kind: "dir",
           path: r.name === "." ? [...r.parent] : [...r.parent, node],
@@ -684,6 +754,7 @@ export function createWasiHost(options: WasiHostOptions) {
       if (!r.node) return ERRNO.NOENT;
       if (r.node.kind !== "dir") return ERRNO.NOTDIR;
       if (r.name === ".") return ERRNO.INVAL;
+      if (readOnly(r.parent)) return ERRNO.NOTCAPABLE;
       if (r.node.entries.size > 0) return ERRNO.NOTEMPTY;
       r.parent[r.parent.length - 1].entries.delete(r.name);
       return ERRNO.SUCCESS;
@@ -703,6 +774,9 @@ export function createWasiHost(options: WasiHostOptions) {
       const to = resolveString(newFd, newPtr, newLen);
       if (!to.ok) return to.errno;
       if (from.name === "." || to.name === ".") return ERRNO.INVAL;
+      if (readOnly(from.parent) || readOnly(to.parent)) {
+        return ERRNO.NOTCAPABLE;
+      }
       // A directory cannot move into its own subtree.
       if (from.node.kind === "dir" && to.parent.includes(from.node)) {
         return ERRNO.INVAL;
@@ -723,6 +797,7 @@ export function createWasiHost(options: WasiHostOptions) {
       if (!r.ok) return r.errno;
       if (!r.node) return ERRNO.NOENT;
       if (r.node.kind === "dir") return ERRNO.ISDIR;
+      if (readOnly(r.parent)) return ERRNO.NOTCAPABLE;
       r.parent[r.parent.length - 1].entries.delete(r.name);
       return ERRNO.SUCCESS;
     },

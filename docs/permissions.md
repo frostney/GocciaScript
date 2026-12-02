@@ -28,7 +28,7 @@ set, the [trust](#config-trust) config grants need,
 | Capability | Scopes | Covers |
 |---|---|---|
 | `read` | absolute paths, canonical and recursive | host file reads beyond the module-graph exemption |
-| `net` | `host`, `host:port`, `*.domain`, IP, CIDR, `private` | `fetch`, checked on every redirect hop |
+| `net` | `host`, `host:port`, `*.domain`, IP, CIDR, `private` | `fetch`, checked on every redirect hop (on WebAssembly in a browser, only the first URL and the final one: [the fetch device](webassembly.md#fetch-through-the-host)) |
 | `ffi` | absolute library paths | `FFI.open` and installing the `FFI` global |
 | `import` | `node_modules`, `node_modules=<dir>`, `github`, `github:<owner>`, `github:<owner>/<repo>` | bare specifiers resolved against `node_modules`; [provider imports](provider-imports.md) |
 
@@ -134,6 +134,9 @@ connecting. A rejected address is skipped, and the fetch fails with
 `PermissionDenied` when all candidates are rejected. A redirect repeats the
 checks, and a same-origin redirect on an existing connection rechecks that
 connection's address ([Fetch: Redirects](built-ins-fetch.md#redirects)).
+
+A WebAssembly build hands each request to its host's fetch device with the run's net rules; what a host checks
+there, and what a browser cannot, is in [WebAssembly — Fetch through the host](webassembly.md#fetch-through-the-host).
 
 `private` is a grant of its own: `--allow-net=private` reaches
 `http://127.0.0.1:8080` and `http://localhost:8080`, but no public address. A

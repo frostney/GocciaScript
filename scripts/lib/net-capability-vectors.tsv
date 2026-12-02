@@ -1,0 +1,49 @@
+# The net capability's verdicts, shared by Goccia.Capabilities.Test.pas (the
+# engine's rules) and website/src/__tests__/fetch-device-net.test.ts (the port
+# in fetch-device-net.mjs that the fetch device's Node host checks hops and
+# addresses with), so the two cannot drift apart.
+#
+# Tab-separated: allow, deny, narrow (a second layer's allows), host, port,
+# address, verdict. A list is comma-separated and - means none. Scopes are
+# lower case with ports and prefixes in decimal, as NetRulesJSON sends them
+# (which writes an IPv6 address in full where a row may compress it), and
+# (all) is an unscoped allow (allowAll). Without an address the verdict is the name check's: allowed,
+# denied, notAllowed or privateNotNamed; with one, whether that resolved
+# address is allowed: allowed or refused.
+api.example.com	-	-	api.example.com	443	-	allowed
+api.example.com	-	-	api.example.com	443	93.184.216.34	allowed
+api.example.com	-	-	api.example.com	443	10.1.2.3	refused
+api.example.com,10.0.0.0/8	-	-	api.example.com	443	10.1.2.3	allowed
+api.example.com,private	-	-	api.example.com	443	10.1.2.3	allowed
+api.example.com	-	-	other.example.com	443	-	notAllowed
+127.0.0.1:8080	-	-	127.0.0.1	8080	-	allowed
+127.0.0.1:8080	-	-	127.0.0.1	8081	-	notAllowed
+127.0.0.1:8080	-	-	localhost	8080	-	notAllowed
+127.0.0.1:8080	-	-	::ffff:127.0.0.1	8080	-	allowed
+localhost:8080	-	-	localhost	8080	-	allowed
+localhost:8080	-	-	localhost	8080	127.0.0.1	refused
+localhost:8080,127.0.0.1	-	-	localhost	8080	127.0.0.1	allowed
+localhost	-	-	127.0.0.1	80	-	notAllowed
+(all)	-	-	127.0.0.1	80	-	privateNotNamed
+(all)	-	-	api.example.com	443	-	allowed
+private	-	-	localhost	80	-	allowed
+private	-	-	localhost	80	127.0.0.1	allowed
+private	-	-	example.com	80	93.184.216.34	refused
+private	-	-	localhost	80	nonsense	refused
+*.example.com	-	-	a.example.com	443	-	allowed
+*.example.com	-	-	example.com	443	-	notAllowed
+files.example.com:8443	-	-	files.example.com	443	-	notAllowed
+[::1]:8080	-	-	[::1]	8080	-	allowed
+[::1]:8080	-	-	::1	8081	-	notAllowed
+fe80::/10	-	-	fe80::1%eth0	80	-	allowed
+*.example.com	bad.example.com	-	bad.example.com	443	-	denied
+127.0.0.1,localhost	localhost:44717	-	localhost	44717	-	denied
+127.0.0.1,localhost	localhost:44717	-	localhost	44718	-	allowed
+api.example.com,private	10.0.0.0/8	-	api.example.com	443	10.9.9.9	refused
+api.example.com,private	10.0.0.0/8	-	api.example.com	443	64:ff9b::a09:909	refused
+api.example.com,private	10.0.0.0/8	-	api.example.com	443	2002:a09:909::1	refused
+api.example.com	private	-	api.example.com	443	127.0.0.1	refused
+api.example.com,93.184.216.0/24	-	-	api.example.com	443	64:ff9b::5db8:d822	allowed
+*.example.com	-	api.example.com	api.example.com	443	-	allowed
+*.example.com	-	api.example.com	www.example.com	443	-	notAllowed
+-	-	-	api.example.com	443	-	notAllowed

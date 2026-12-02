@@ -9,7 +9,7 @@
 - **Bounded concurrency** — each host thread runs at most 16 requests at once; later ones wait their turn in call order instead of failing.
 - **No general event loop** — timeout state is observed at signal access and fetch-completion pump checkpoints.
 - **Real EventTarget base** — `EventTarget` and `Event` are runtime globals, and `AbortSignal` inherits from `EventTarget` for `addEventListener`, `onabort`, and the `abort` event.
-- **The network client is the built-in one** — redirects, credentials, TLS, DNS and the address checks below are the built-in client's. An embedder's [fetch transport](embedding.md#fetch-transport) answers requests after every check `fetch` makes, and its own I/O has only the guarantees it gives.
+- **The network client is the built-in one** — redirects, credentials, TLS, DNS and the address checks below are the built-in client's. An embedder's [fetch transport](embedding.md#fetch-transport) answers requests after every check `fetch` makes, and its own I/O has only the guarantees it gives. A WebAssembly build has no client of its own: its requests go to the host's [fetch device](webassembly.md#fetch-through-the-host) when the host offers one, and fail without connecting otherwise.
 - **Focused object model** — `Request`, streaming bodies, CORS, event propagation, and `AbortSignal.any` are not implemented.
 
 ## fetch

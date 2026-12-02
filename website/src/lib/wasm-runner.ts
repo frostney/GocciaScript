@@ -7,6 +7,8 @@
  * the tests run it in Node against a real module. No Node or DOM imports.
  */
 
+import { ALLOWED_HOSTS } from "@/lib/engine-args";
+import { createXhrFetchDevice, type XhrConstructor } from "@/lib/fetch-device";
 import {
   buildRunnerArgs,
   MAX_OUTPUT_BYTES,
@@ -24,16 +26,27 @@ import {
 /** The most a file the module writes (the test report) may grow to. */
 const MAX_GUEST_FILE_BYTES = 16 * 1024 * 1024;
 
+/** Whether the arguments let the script reach the network: then the module
+ *  is offered the fetch device, for the hosts the server allows too. */
+function allowsNetwork(args: string[]): boolean {
+  return args.some(
+    (arg) => arg.startsWith("--allow-net=") || arg === "--allowed-host",
+  );
+}
+
 /** Run `request` in a fresh instance of `module`. `onStart` fires once the
  *  module is instantiated, just before it runs, so a caller can start its
  *  wall-clock limit there rather than while the module loads; `onOutput`
- *  receives stdout and stderr as the module writes them. */
+ *  receives stdout and stderr as the module writes them. A run that allows
+ *  the network performs the script's requests with `XMLHttpRequest` (the
+ *  worker's own, or the one given) through the fetch device. */
 export async function runWasmRequest(
   module: WebAssembly.Module,
   request: WasmRunRequest,
   hooks: {
     onStart?: () => void;
     onOutput?: (stream: "stdout" | "stderr", data: Uint8Array) => void;
+    XMLHttpRequest?: XhrConstructor;
   } = {},
 ): Promise<Record<string, unknown>> {
   const encoder = new TextEncoder();
@@ -58,6 +71,12 @@ export async function runWasmRequest(
     stdoutLimit: MAX_OUTPUT_BYTES,
     stderrLimit: MAX_OUTPUT_BYTES,
     fileSizeLimit: MAX_GUEST_FILE_BYTES,
+    fetchDevice: allowsNetwork(args)
+      ? createXhrFetchDevice({
+          allowedHosts: ALLOWED_HOSTS,
+          XMLHttpRequest: hooks.XMLHttpRequest,
+        })
+      : undefined,
     onStart: hooks.onStart,
     onOutput: hooks.onOutput,
   });
