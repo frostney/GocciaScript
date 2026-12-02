@@ -3,9 +3,9 @@
  * test-layout-ld.ts
  *
  * Unit tests for scripts/layout/ld.bfd, the linker wrapper that links a
- * program again with its code at other addresses (ADR 0241): which alignment
- * a seed asks of a procedure section, how an object's section headers are
- * rewritten, and which objects an FPC link script names.
+ * program again with its code at other addresses (ADR 0241): which procedure
+ * a seed moves, how its object's section header is rewritten, and which
+ * objects an FPC link script names.
  *
  * Run: bun run scripts/test-layout-ld.ts
  */
@@ -13,7 +13,7 @@
 import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
-const { alignmentFor, realignObject, scriptObjects, layoutSeeds } = require("./layout/ld.bfd");
+const { procedureSections, pickSection, shiftSection, scriptObjects, layoutSeeds } = require("./layout/ld.bfd");
 
 let passed = 0;
 
@@ -88,43 +88,53 @@ function elfObject(sections: Array<[string, number]>): { bytes: Buffer; alignAt:
   return { bytes, alignAt };
 }
 
-console.log("alignmentFor()...");
-{
-  const names = Array.from({ length: 300 }, (_, i) => `.text.n_unit_$$_proc${i}`);
-  const chosen = names.map((name) => alignmentFor("1", name, 16n));
-  assert(chosen.every((a) => a === 16n || a === 32n || a === 64n), "a seed asks for 16, 32 or 64 bytes");
-  for (const a of [16n, 32n, 64n]) assert(chosen.filter((c) => c === a).length > 60, `each alignment is chosen often (${a})`);
-  assertEqual(names.map((name) => String(alignmentFor("1", name, 16n))), chosen.map(String), "the same seed and name choose the same alignment");
-  const other = names.map((name) => alignmentFor("2", name, 16n));
-  assert(other.some((a, i) => a !== chosen[i]), "another seed chooses otherwise");
-  assertEqual(String(alignmentFor("1", names[0], 128n)), "128", "a section keeps a larger alignment it already had");
-}
-
-console.log("realignObject()...");
+console.log("procedureSections()...");
 {
   const { bytes, alignAt } = elfObject([
     [".text.n_unit_$$_a", 16],
-    [".text.n_unit_$$_b", 16],
     [".text", 16],
     [".data.n_unit_$$_d", 8],
     [".text.n_unit_$$_c", 16],
   ]);
-  const seed = "7";
-  const { bytes: out, changed } = realignObject(bytes, seed);
-  const aligns = alignAt.map((at) => out.readBigUInt64LE(at));
-  const expected = [".text.n_unit_$$_a", ".text.n_unit_$$_b", null, null, ".text.n_unit_$$_c"].map((name, i) =>
-    name ? alignmentFor(seed, name, 16n) : bytes.readBigUInt64LE(alignAt[i]),
-  );
-  assertEqual(aligns.map(String), expected.map(String), "only procedure sections take the seed's alignment");
-  assertEqual(changed, expected.filter((a, i) => a !== bytes.readBigUInt64LE(alignAt[i])).length, "the count is of sections that changed");
-  const differing = [...out.keys()].filter((i) => out[i] !== bytes[i]);
-  assert(differing.every((i) => alignAt.some((at) => i >= at && i < at + 8)), "no byte outside an sh_addralign field changes");
-  assert(bytes.readBigUInt64LE(alignAt[0]) === 16n, "the input is left as it was");
-  assertEqual(realignObject(bytes, seed).bytes.equals(out), true, "the same seed rewrites the same way");
-  throws(() => realignObject(Buffer.from("not an object at all, just some text padding it out to length".repeat(2)), seed), /not an ELF file/, "other files are refused");
+  const sections = procedureSections(bytes);
+  assertEqual(sections.map((s: { name: string }) => s.name), [".text.n_unit_$$_a", ".text.n_unit_$$_c"], "only FPC's procedure sections, in order");
+  assertEqual(sections.map((s: { alignAt: number }) => s.alignAt), [alignAt[0], alignAt[3]], "each with its sh_addralign offset");
+  throws(() => procedureSections(Buffer.from("not an object at all, just some text padding it out to length".repeat(2))), /not an ELF file/, "other files are refused");
   const executable = Buffer.from(bytes);
   executable.writeUInt16LE(2, 16);
-  throws(() => realignObject(executable, seed), /not a relocatable object/, "a linked program is refused");
+  throws(() => procedureSections(executable), /not a relocatable object/, "a linked program is refused");
+}
+
+console.log("pickSection()...");
+{
+  const objects = [
+    Array.from({ length: 50 }, (_, i) => ({ name: `.text.n_a_$$_p${i}`, alignAt: i })),
+    Array.from({ length: 50 }, (_, i) => ({ name: `.text.n_b_$$_p${i}`, alignAt: 100 + i })),
+  ];
+  const picks = ["1", "2", "3", "4", "5", "6", "7", "8"].map((seed) => pickSection(objects, seed));
+  assert(new Set(picks.map((p) => p.name)).size >= 6, "seeds pick different procedures");
+  assert(new Set(picks.map((p) => p.object)).size === 2, "in any object");
+  assertEqual(pickSection(objects, "3").name, picks[2].name, "the same seed picks the same procedure");
+  // Another build: the PR adds a procedure and drops none; a seed's pick stays unless the new one hashes lower.
+  const grown = [[...objects[0], { name: ".text.n_a_$$_added", alignAt: 999 }], objects[1]];
+  const kept = picks.filter((p, i) => pickSection(grown, String(i + 1)).name === p.name).length;
+  assert(kept >= 6, `a build with one more procedure keeps most seeds' picks (${kept} of 8)`);
+  assertEqual(pickSection([[], []], "1"), null, "no procedure, no pick");
+}
+
+console.log("shiftSection()...");
+{
+  const { bytes, alignAt } = elfObject([
+    [".text.n_unit_$$_a", 16],
+    [".text.n_unit_$$_b", 16],
+  ]);
+  const out = shiftSection(bytes, alignAt[1]);
+  assertEqual([out.readBigUInt64LE(alignAt[0]), out.readBigUInt64LE(alignAt[1])].map(String), ["16", "4096"], "the picked section asks for 4096 bytes");
+  const differing = [...out.keys()].filter((i) => out[i] !== bytes[i]);
+  assert(differing.every((i) => i >= alignAt[1] && i < alignAt[1] + 8), "no other byte changes");
+  assertEqual(String(bytes.readBigUInt64LE(alignAt[1])), "16", "the input is left as it was");
+  const { bytes: wide, alignAt: wideAt } = elfObject([[".text.n_unit_$$_w", 8192]]);
+  assertEqual(String(shiftSection(wide, wideAt[0]).readBigUInt64LE(wideAt[0])), "8192", "a larger alignment stays");
 }
 
 console.log("scriptObjects()...");
