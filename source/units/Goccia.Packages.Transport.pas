@@ -138,6 +138,7 @@ implementation
 uses
   CriticalSections,
   HTTPClient,
+  ThreadLaunch,
 
   Goccia.EngineFault,
   Goccia.NativeLimits;
@@ -384,7 +385,8 @@ begin
           'the request could not start: ' + E.Message);
       end;
     end;
-    Worker.Start;
+    { on a host without threads the request runs now, to its end (ThreadLaunch) }
+    LaunchThread(Worker);
     if not Await(Request, Reason) then
     begin
       { the worker ends within one poll, or when its name lookup returns,

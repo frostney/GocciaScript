@@ -87,7 +87,7 @@ instruction budget aborts the run: every taken backward jump and every call chec
 runs and no further job runs, and the host prints `Fatal error: file timed out after Nms` or `Fatal error:
 Execution exceeded instruction limit of N` and exits 1. A timer thread interrupts the engine thread by setting
 its `Interrupt` and dropping its frame bound to 0, which the existing frame check of each call sees, so calls pay
-nothing extra. Under an instruction budget `Execute` counts every instruction itself and skips `FastLoop`; the
+nothing extra (a host without threads polls the deadline from the instruction counter instead: [WebAssembly](../webassembly.md)). Under an instruction budget `Execute` counts every instruction itself and skips `FastLoop`; the
 count is exact and the same on every run. The JIT stays off while a timeout, an instruction budget or a frame bound
 is set: compiled calls check the fixed bound and do not count instructions.
 

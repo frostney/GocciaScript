@@ -622,10 +622,14 @@ const
   { what a realm's set-up borrows of that depth (the depth counterpart of Goccia.VM's REALM_STACK_LOAN) }
   NATIVE_DEPTH_LOAN = 50;
 threadvar
-  { the guarded entries' nesting, and the depth lent beyond NATIVE_DEPTH_MAX (NativeGuardLend) }
+  { the guarded entries' nesting, and the depth lent beyond NATIVE_DEPTH_MAX (NativeDepthLend) }
   NativeDepth, NativeDepthLent: Integer;
+{ NATIVE_DEPTH_LOAN more depth lent (a realm's set-up, as NativeGuardLend lends it stack); the depth lent before, for
+  NativeDepthRestore, which puts it back as it was however often it is called }
+function NativeDepthLend: Integer; noinline;
+procedure NativeDepthRestore(Old: Integer); noinline;
 { the nesting at which NativeStackLow is True }
-function NativeDepthLimit: Integer; inline;
+function NativeDepthLimit: Integer; noinline;
 {$ENDIF}
 { the guard moved Bytes further down the margin (a realm's set-up, which runs to a fixed depth); the old guard,
   for NativeGuardRestore }
@@ -786,23 +790,32 @@ function NativeGuardLend(Bytes: PtrUInt): PtrUInt;
 begin
   Result := NativeStackLimit;
   if NativeStackLimit > Bytes then NativeStackLimit := NativeStackLimit - Bytes;
-  {$IFDEF GOCCIA_HIDDEN_CALL_STACK}
-  Inc(NativeDepthLent, NATIVE_DEPTH_LOAN);
-  {$ENDIF}
 end;
 
 procedure NativeGuardRestore(Old: PtrUInt);
 begin
   NativeStackLimit := Old;
-  {$IFDEF GOCCIA_HIDDEN_CALL_STACK}
-  Dec(NativeDepthLent, NATIVE_DEPTH_LOAN);
-  {$ENDIF}
 end;
 
 {$IFDEF GOCCIA_HIDDEN_CALL_STACK}
-function NativeDepthLimit: Integer;
+function NativeDepthLend: Integer;
+var Lent: Integer;
 begin
-  Result := NATIVE_DEPTH_MAX + NativeDepthLent;
+  Lent := NativeDepthLent;
+  Result := Lent;
+  NativeDepthLent := Lent + NATIVE_DEPTH_LOAN;
+end;
+
+procedure NativeDepthRestore(Old: Integer);
+begin
+  NativeDepthLent := Old;
+end;
+
+function NativeDepthLimit: Integer;
+var Lent: Integer;
+begin
+  Lent := NativeDepthLent;
+  Result := NATIVE_DEPTH_MAX + Lent;
 end;
 {$ENDIF}
 
@@ -812,11 +825,12 @@ begin
 end;
 
 function NativeStackLow: Boolean;
-var Here: Byte;
+var Here: Byte; {$IFDEF GOCCIA_HIDDEN_CALL_STACK}Depth: Integer;{$ENDIF}
 begin
   Result := PtrUInt(@Here) < NativeStackLimit;
   {$IFDEF GOCCIA_HIDDEN_CALL_STACK}
-  if NativeDepth >= NativeDepthLimit then Result := True;
+  Depth := NativeDepth;
+  if Depth >= NativeDepthLimit then Result := True;
   {$ENDIF}
 end;
 

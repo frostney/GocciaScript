@@ -136,9 +136,11 @@ const
   INVALID_DOMAIN = 'invalid';
   INVALID_NAME_REFUSAL =
     'Failed to resolve host: %s (an .invalid name never resolves)';
+  {$IFDEF GOCCIA_NO_SOCKETS}
   { a build for a host without sockets (WASI preview 1) }
   NO_SOCKETS_MESSAGE =
     'Failed to connect to host: %s (this build has no network sockets)';
+  {$ENDIF}
   MAX_RESPONSE_HEADER_BYTES = 64 * 1024;
   CRLF = #13#10;
   RECV_BUF_SIZE = 8192;

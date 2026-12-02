@@ -666,6 +666,14 @@ begin
          (Remaining < Run.TimeoutMilliseconds)) then
         Run.TimeoutMilliseconds := Remaining;
     end;
+    {$IFDEF GOCCIA_NO_THREADS}
+    { a host without threads (HostPlatform.inc) runs a run's thread on the caller's, and a nested run's engine there
+      would share the caller's thread and so its engine state (one engine per thread): a ceiling of the host's, as
+      the nesting depth is }
+    if AParent <> nil then
+      raise EGocciaSandboxNestingLimitExceeded.Create(
+        'sandbox runScript nesting limit exceeded: this host has no threads for a nested run');
+    {$ENDIF}
     try
       Thread := TGocciaSandboxRunThread.Create(True, RUN_THREAD_STACK);
     except

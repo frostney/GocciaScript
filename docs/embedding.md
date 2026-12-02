@@ -613,7 +613,7 @@ Engine.MaxFrames := 5000;
 
 ### Timeout
 
-`TimeoutMs` arms a timer thread that interrupts the engine thread at the deadline (`Goccia.VM` `LimitsArm`). The run ends past every handler with `Aborted = gaTimeout` and `Execution timed out after Nms`. The deadline covers the entry, its event loop and, in test and benchmark mode, the suites.
+`TimeoutMs` arms a timer thread that interrupts the engine thread at the deadline (`Goccia.VM` `LimitsArm`); on a host without threads the instruction counter looks at the deadline instead ([WebAssembly](webassembly.md#what-the-host-lacks)). The run ends past every handler with `Aborted = gaTimeout` and `Execution timed out after Nms`. The deadline covers the entry, its event loop and, in test and benchmark mode, the suites.
 
 ### Instruction Limit
 

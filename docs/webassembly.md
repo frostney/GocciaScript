@@ -11,10 +11,23 @@ FPC_TARGET_CPU=wasm32 FPC_TARGET_OS=wasip1 ./build.pas runner testrunner
 ```
 
 The modules replace `build/GocciaRunner` and `build/GocciaTestRunner`, so build without the variables again before
-running them natively. The host must preopen the directories a script reads, and the module runs without threads,
-sockets, ICU or FFI: files run one at a time on the main thread, `--timeout` is checked from the instruction
-counter, `fetch` fails, Intl has no locale data, and a recursion through built-ins ends in a `RangeError` after 300
-nested calls.
+running them natively. The host must preopen the directories a script reads.
+
+## How a run differs
+
+The module runs without threads, sockets, ICU or FFI:
+
+- Files run one at a time on the main thread.
+- `--timeout` is checked from the instruction counter, which then counts every instruction: a run with a timeout
+  takes no fast path, about 1.8 times as long on a hot loop. A run with `--max-instructions` counts them anyway.
+- `fetch` and provider imports fail without connecting. `Atomics.wait` can only time out, at its timeout or the
+  run's deadline, as no other agent runs; `$262.agent.start` and a nested sandbox run (`runScript`, the shell's
+  `goccia`) are refused.
+- Intl has no locale data, FFI refuses, and an OS error carries no code.
+- The host's call stack is all the native recursion has. A recursion through built-ins and callbacks ends in a
+  `RangeError` after 300 nested calls, JSON nests at most 1,000 deep, `flat` 2,500, and source code 256 levels
+  (with syntax trees at most 1,536 tall). These were measured against V8's default WebAssembly stack of 984 KB;
+  other native recursion has no limit of its own and can still overflow the host's stack, which ends the module.
 
 ## What the host lacks
 

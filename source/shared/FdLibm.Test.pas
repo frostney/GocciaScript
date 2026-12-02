@@ -1,6 +1,6 @@
 program FdLibm.Test;
 
-{ Compares every FdLibm function with the system C library (glibc) over
+{ On Linux x86, compares every FdLibm function with the system C library (glibc) over
   special values, the boundaries of fdlibm's argument reduction and a seeded
   pseudo-random sweep. A special argument or a zero, infinite or NaN result
   must match glibc bit for bit (any NaN matches any NaN); every other result
@@ -26,6 +26,14 @@ uses
   NumberBits,
   TestingPascalLibrary;
 
+{ The C library comparisons need glibc and the x87's Extended precision for
+  their references: Linux on x86. Elsewhere the program checks results fdlibm
+  gives exactly. }
+{$IF DEFINED(LINUX) AND (DEFINED(CPUX86_64) OR DEFINED(CPUI386))}
+  {$DEFINE GOCCIA_FDLIBM_LIBC_REFERENCE}
+{$IFEND}
+
+{$IFDEF GOCCIA_FDLIBM_LIBC_REFERENCE}
 {$IFDEF UNIX}{$LINKLIB m}{$ENDIF}
 
 function c_sin(X: Double): Double; cdecl; external 'm' name 'sin';
@@ -766,12 +774,56 @@ begin
     Magnitudes(-1074, -1000), Uniform(-1000, 1000)], [AnyFinite,
     Magnitudes(-30, 30), Magnitudes(-1074, -1000), Uniform(-10, 10)], True);
 end;
+{$ELSE}
+type
+  { elsewhere: results fdlibm gives exactly, whatever the C library does }
+  TFdLibmTests = class(TTestSuite)
+  private
+    procedure TestExactResults;
+    procedure TestSpecialValues;
+  public
+    procedure SetupTests; override;
+  end;
+
+procedure TFdLibmTests.SetupTests;
+begin
+  Test('exact results', TestExactResults);
+  Test('signed zeros, infinities and NaN', TestSpecialValues);
+end;
+
+procedure TFdLibmTests.TestExactResults;
+begin
+  Expect<Boolean>(FdlibmExp(1.0) = BitsToDouble($4005BF0A8B145769)).ToBe(True);
+  Expect<Boolean>(FdlibmLog(1.0) = 0.0).ToBe(True);
+  Expect<Boolean>(FdlibmLog2(8.0) = 3.0).ToBe(True);
+  Expect<Boolean>(FdlibmLog10(1000.0) = 3.0).ToBe(True);
+  Expect<Boolean>(FdlibmCbrt(27.0) = 3.0).ToBe(True);
+  Expect<Boolean>(FdlibmHypot(3.0, 4.0) = 5.0).ToBe(True);
+  Expect<Boolean>(FdlibmFmod(5.5, 2.0) = 1.5).ToBe(True);
+  Expect<Boolean>(FdlibmAtan2(0.0, -1.0) = Pi).ToBe(True);
+  Expect<Boolean>(FdlibmCos(0.0) = 1.0).ToBe(True);
+end;
+
+procedure TFdLibmTests.TestSpecialValues;
+begin
+  Expect<UInt64>(DoubleToBits(FdlibmSin(-0.0))).ToBe(DoubleToBits(-0.0));
+  Expect<UInt64>(DoubleToBits(FdlibmTanh(-0.0))).ToBe(DoubleToBits(-0.0));
+  Expect<Boolean>(IsInfinite(FdlibmExp(Infinity))).ToBe(True);
+  Expect<Boolean>(FdlibmExp(NegInfinity) = 0.0).ToBe(True);
+  Expect<Boolean>(FdlibmLog(0.0) = NegInfinity).ToBe(True);
+  Expect<Boolean>(IsNan(FdlibmLog(-1.0))).ToBe(True);
+  Expect<Boolean>(IsNan(FdlibmSin(Infinity))).ToBe(True);
+  Expect<Boolean>(IsNan(FdlibmFmod(1.0, 0.0))).ToBe(True);
+end;
+{$IFEND}
 
 begin
   { the engine's floating-point environment: IEEE results, no traps }
   SetExceptionMask([exInvalidOp, exDenormalized, exZeroDivide, exOverflow,
     exUnderflow, exPrecision]);
+  {$IFDEF GOCCIA_FDLIBM_LIBC_REFERENCE}
   FillSpecialValues;
+  {$ENDIF}
   TestRunnerProgram.AddSuite(TFdLibmTests.Create('FdLibm'));
   TestRunnerProgram.Run;
 

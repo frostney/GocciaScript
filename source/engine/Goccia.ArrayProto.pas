@@ -25,6 +25,11 @@ uses
 
 const
   MAX_SAFE = 9007199254740991.0;   { 2^53 - 1 }
+  {$IFDEF GOCCIA_HIDDEN_CALL_STACK}
+  { a host whose call stack the program cannot see (HostPlatform.inc) has only the host's: with V8's default
+    984 KB for WebAssembly, flat(Infinity) of arrays nested 8,000 deep overflowed it, 5,000 did not }
+  FLATTEN_NESTING_MAX = 2500;
+  {$ENDIF}
 
 type
   TArgs = PValue;
@@ -35,6 +40,9 @@ threadvar
   ObjProtoToStringFn: TValue;   { %Object.prototype.toString%, for Array.prototype.toString }
   ArrayCtorV, ArraySpeciesFn: TValue;   { %Array% and its @@species getter, for ArraySpeciesCreate's fast case }
   JoinStack: TValue;            { arrays being joined: a cycle joins as the empty string }
+  {$IFDEF GOCCIA_HIDDEN_CALL_STACK}
+  FlattenNesting: Integer;      { FlattenInto's recursion, bounded by FLATTEN_NESTING_MAX }
+  {$ENDIF}
 
 function Arg(Args: TArgs; Argc, I: Integer): TValue; inline;
 begin
@@ -1221,6 +1229,7 @@ end;
 { 23.1.3.13.1 FlattenIntoArray: Target, Source (and the mapper's this) are roots at Base, Base + 1, Base + 2 }
 function FlattenInto(Base: Integer; SourceLen, Start: Int64; Depth: Double; Mapper: TValue; var TargetIdx: Int64): Boolean;
 var SI, ELen: Int64; Has, IsArr: Boolean; V: TValue; CB: array[0..2] of TValue; SB: Integer;
+  {$IFDEF GOCCIA_HIDDEN_CALL_STACK}Nesting: Integer; Ok: Boolean;{$ENDIF}
 begin
   TargetIdx := Start;
   SI := 0;
@@ -1246,8 +1255,21 @@ begin
         PushRoot(Mapper);
         SB := TempTop;
         PushRoot(RootAt(Base)); PushRoot(V); PushRoot(VUndefined);
+        {$IFDEF GOCCIA_HIDDEN_CALL_STACK}
+        Nesting := FlattenNesting;
+        if Nesting >= FLATTEN_NESTING_MAX then
+        begin
+          PopRoots(4);
+          Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
+        end;
+        FlattenNesting := Nesting + 1;
+        Ok := LengthOfArrayLike(V, ELen) and FlattenInto(SB, ELen, TargetIdx, Depth - 1, VUndefined, TargetIdx);
+        FlattenNesting := Nesting;
+        if not Ok then begin PopRoots(4); Exit(False); end;
+        {$ELSE}
         if not LengthOfArrayLike(V, ELen) or
            not FlattenInto(SB, ELen, TargetIdx, Depth - 1, VUndefined, TargetIdx) then begin PopRoots(4); Exit(False); end;
+        {$ENDIF}
         Mapper := RootAt(SB - 1);
         PopRoots(4);
       end

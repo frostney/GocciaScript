@@ -26,16 +26,21 @@ ends the whole module.
   `Goccia.Checks.inc` both include, defines `GOCCIA_NO_SOCKETS`, `GOCCIA_NO_DYNAMIC_LIBRARIES`, `GOCCIA_NO_THREADS`,
   `GOCCIA_NO_LIBM` and `GOCCIA_HIDDEN_CALL_STACK` for WASI and for Lakon. Code branches on these symbols, not on
   `WASI` or `LAKON`.
-- **Without threads, the work a thread did runs on the caller's thread.** `ThreadLaunch` runs a file's thread when it
-  starts, and the join finds it finished. The deadline has no timer thread: the instruction counter hands out its
-  budget in windows of 4096 instructions and looks at the clock between them, and the waits look at it through
+- **Without threads, the work a thread did runs on the caller's thread.** `ThreadLaunch` runs a file's thread, and a
+  fetch or provider request's, when it starts, and the join finds it finished. What needs a second thread running
+  beside the first is refused: a nested sandbox run, whose engine would share its caller's thread, and test262's
+  agents. `Atomics.wait` can only time out, at its timeout or the run's deadline.
+- **The deadline has no timer thread.** The instruction counter runs whenever a deadline is set, hands out its budget
+  in windows of 4096 instructions and looks at the clock between them; the waits look at it through
   `LimitDeadlinePassed`, as they already did.
 - **Without a C math library, the engine uses fdlibm.** `FdLibm` ports fdlibm 5.3, the library V8's and SpiderMonkey's
   `Math` come from, with `log2` and `log10` from FreeBSD's msun. `**` goes through `Goccia.NumberExponentiation`, as
   on macOS.
 - **On a hidden call stack, the engine counts nesting.** `CallValue`, `Construct` and `GeneratorResume` count how
   deeply they nest, and the native stack guard and the re-entry floor refuse past 300 nested calls (`NATIVE_DEPTH_MAX`).
-  At V8's default WebAssembly stack of 984 KB, the deepest recursion through these entries overflowed past 450.
+  At V8's default WebAssembly stack of 984 KB, the deepest recursion through these entries overflowed past 450. The
+  recursions outside them that inputs drive get lower limits there: 256 levels of source nesting and trees 1,536
+  tall, JSON 1,000 deep and `flat` 2,500.
 - **The clocks are WASI's** (`clock_time_get`), to the nanosecond.
 - **What the host cannot do fails as it does elsewhere.** A network request fails before it connects, the
   libraries ICU and FFI load from are not found, and an OS error has no code, since FreePascal's WASI runtime keeps
@@ -46,7 +51,10 @@ ends the whole module.
 - Intl has no ICU on WebAssembly yet, and `fetch` fails there until an embedder answers it through its transport
   (ADR 0146).
 - A recursion through built-ins ends in a `RangeError` after 300 nested calls on WebAssembly, where a native build
-  allows far more.
+  allows far more. Native recursion with no limit of its own can still overflow the host's stack, which ends the
+  module.
+- A run with a timeout counts every instruction on WebAssembly and takes no fast path, about 1.8 times as long on a
+  hot loop.
 - `wasm32-wasip1threads` would give the applications their threads back, but FreePascal 3.3.1 stops with an internal
   error on a threadvar array indexed by a variable, which the engine has.
 - The Lakon conditionals stay; Lakon takes the same symbols.

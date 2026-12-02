@@ -178,7 +178,12 @@ begin
       Exit;
     // only a name that is taken is worth another try; anything else (a
     // missing or read-only temp directory) fails the same way every time
+    { FPC's WASI RTL keeps no OS error code (it has no GetLastOSError) }
+    {$IF DECLARED(GetLastOSError)}
     Error := GetLastOSError;
+    {$ELSE}
+    Error := 0;
+    {$IFEND}
     if not DirectoryExists(Result) then
       raise Exception.CreateFmt('Could not create the temp directory %s: %s',
         [Result, SysErrorMessage(Error)]);

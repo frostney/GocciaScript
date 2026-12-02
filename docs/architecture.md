@@ -103,7 +103,7 @@ GocciaTest262Runner, GocciaScriptLoaderBare and GocciaFuzzHarness are plain prog
 
 `GocciaRunner` has a host mode and a [sandbox mode](permissions.md). In sandbox mode `Goccia.CLI.SandboxHost` copies the host inputs into a `TSandboxVirtualFileSystem` and captures that as the seed baseline, then runs the program on a thread of its own with a fresh engine whose thread is given the sandbox context (`Goccia.Sandbox`): its modules and data files are read from the virtual file system, and `prelude/sandbox.js` installs the `"fs"`, `"goccia"` and `"goccia:search"` modules.
 
-A nested run (`runScript`, or the shell's `goccia`) gets a `TGocciaSandboxContext` of its own and runs on a new thread with a new engine, while its caller's thread waits in the native: an engine's state is its thread's, so the child cannot share the caller's thread. The child inherits its caller's capability set, and its completion value comes back encoded as text (primitives, arrays and own data properties, cycles cut) that the caller decodes in its own realm.
+A nested run (`runScript`, or the shell's `goccia`) gets a `TGocciaSandboxContext` of its own and runs on a new thread with a new engine, while its caller's thread waits in the native: an engine's state is its thread's, so the child cannot share the caller's thread, and a host without threads refuses the nested run ([WebAssembly](webassembly.md)). The child inherits its caller's capability set, and its completion value comes back encoded as text (primitives, arrays and own data properties, cycles cut) that the caller decodes in its own realm.
 
 ## Execution Architecture
 

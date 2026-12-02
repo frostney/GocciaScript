@@ -1135,7 +1135,7 @@ begin
 end;
 
 function ReadInstructionCount(out Count: QWord): Boolean;
-var Initial, Left: Int64; Shared: IGocciaInstructionBudget;
+var Initial, Left: Int64; Shared: IGocciaInstructionBudget; {$IFDEF GOCCIA_NO_THREADS}Bank: Int64;{$ENDIF}
 begin
   Count := 0;
   Result := InstrCounted;
@@ -1154,11 +1154,13 @@ begin
     Exit;
   end;
   if InstrMax > 0 then Initial := InstrMax else Initial := High(Int64);
+  Left := InstrLeft;
   {$IFDEF GOCCIA_NO_THREADS}
-  if InstrLeft >= 0 then Count := QWord(Initial - InstrLeft - InstrBank)
-  {$ELSE}
-  if InstrLeft >= 0 then Count := QWord(Initial - InstrLeft)
+  { the units in the bank are not spent either }
+  Bank := InstrBank;
+  if Left >= 0 then Left := Left + Bank;
   {$ENDIF}
+  if Left >= 0 then Count := QWord(Initial - Left)
   else Count := QWord(Initial) + 1;
 end;
 
@@ -1175,25 +1177,28 @@ const
 { Units beyond the local counter: a shared budget's next reserve, or a spent cap. False on the first charge past a
   positive cap. The measurement-only counter saturates. }
 function ChargeInstructionsSlow(Units: QWord): Boolean; noinline;
-var Need, Got: QWord;
+var Need, Got: QWord; {$IFDEF GOCCIA_NO_THREADS}Left, Bank: Int64;{$ENDIF}
 begin
   {$IFDEF GOCCIA_NO_THREADS}
   if DeadlinePolled then
   begin
     PollLimitTimer;
     { the next window of the budget: what this charge needs beyond the local units, and DEADLINE_POLL_UNITS more }
-    if (InstrLeft >= 0) and (InstrBank > 0) then
+    Left := InstrLeft;
+    Bank := InstrBank;
+    if (Left >= 0) and (Bank > 0) then
     begin
-      Need := Units - QWord(InstrLeft);
+      Need := Units - QWord(Left);
       Got := Need + DEADLINE_POLL_UNITS;
-      if Got > QWord(InstrBank) then Got := QWord(InstrBank);
-      Dec(InstrBank, Int64(Got));
-      Inc(InstrLeft, Int64(Got));
-      if Units <= QWord(InstrLeft) then
+      if Got > QWord(Bank) then Got := QWord(Bank);
+      InstrBank := Bank - Int64(Got);
+      Left := Left + Int64(Got);
+      if Units <= QWord(Left) then
       begin
-        Dec(InstrLeft, Int64(Units));
+        InstrLeft := Left - Int64(Units);
         Exit(True);
       end;
+      InstrLeft := Left;
     end;
   end;
   {$ENDIF}
@@ -1566,6 +1571,7 @@ end;
   measurement runs one) and hands out the budget in windows of DEADLINE_POLL_UNITS, so that its slow path looks at
   the deadline that often. The waits look at it through LimitDeadlinePassed and LimitRemainingMs }
 procedure CountForDeadline;
+var Left: Int64; Shared: IGocciaInstructionBudget;
 begin
   if DeadlinePolled then Exit;
   DeadlinePolled := True;
@@ -1577,9 +1583,11 @@ begin
     InstrLeft := High(Int64);
   end;
   { a shared budget's reserves already bring the slow path back every SHARED_BUDGET_RESERVE units }
-  if (SharedInstructionBudget = nil) and (InstrLeft > DEADLINE_POLL_UNITS) then
+  Shared := SharedInstructionBudget;
+  Left := InstrLeft;
+  if (Shared = nil) and (Left > DEADLINE_POLL_UNITS) then
   begin
-    InstrBank := InstrLeft - DEADLINE_POLL_UNITS;
+    InstrBank := Left - DEADLINE_POLL_UNITS;
     InstrLeft := DEADLINE_POLL_UNITS;
   end;
 end;
@@ -1587,10 +1595,13 @@ end;
 { the deadline's counting stopped: the units in the bank back in the counter, and the counter off when it ran only
   for the deadline }
 procedure StopCountingForDeadline;
+var Left, Bank: Int64;
 begin
   if not DeadlinePolled then Exit;
   DeadlinePolled := False;
-  if InstrLeft >= 0 then Inc(InstrLeft, InstrBank);
+  Left := InstrLeft;
+  Bank := InstrBank;
+  if Left >= 0 then InstrLeft := Left + Bank;
   InstrBank := 0;
   if InstrForDeadline then
   begin
@@ -1886,6 +1897,9 @@ type
   TNativeStackLoan = record
     Limit, Floor, Backstop: PtrUInt;
     FloorSet: Boolean;
+    {$IFDEF GOCCIA_HIDDEN_CALL_STACK}
+    DepthLent: Integer;
+    {$ENDIF}
   end;
 
 procedure NativeStackLend(var L: TNativeStackLoan); forward;
@@ -6282,6 +6296,9 @@ procedure NativeStackLend(var L: TNativeStackLoan);
 begin
   if not ReentryFloorSet then SetReentryFloor;
   L.Limit := NativeGuardLend(REALM_STACK_LOAN);
+  {$IFDEF GOCCIA_HIDDEN_CALL_STACK}
+  L.DepthLent := NativeDepthLend;
+  {$ENDIF}
   L.Floor := ReentryFloor;
   L.Backstop := ReentryBackstop;
   L.FloorSet := ReentryFloorSet;
@@ -6292,18 +6309,22 @@ end;
 procedure NativeStackReturn(const L: TNativeStackLoan);
 begin
   NativeGuardRestore(L.Limit);
+  {$IFDEF GOCCIA_HIDDEN_CALL_STACK}
+  NativeDepthRestore(L.DepthLent);
+  {$ENDIF}
   ReentryFloor := L.Floor;
   ReentryBackstop := L.Backstop;
   ReentryFloorSet := L.FloorSet;
 end;
 
 function ReentryTooDeep: Boolean; noinline;
-var Marker: Byte;
+var Marker: Byte; {$IFDEF GOCCIA_HIDDEN_CALL_STACK}Depth: Integer;{$ENDIF}
 begin
   if not ReentryFloorSet then SetReentryFloor;
   Result := PtrUInt(@Marker) < ReentryFloor;
   {$IFDEF GOCCIA_HIDDEN_CALL_STACK}
-  if NativeDepth >= NativeDepthLimit - REENTRY_DEPTH_HEADROOM then Result := True;
+  Depth := NativeDepth;
+  if Depth >= NativeDepthLimit - REENTRY_DEPTH_HEADROOM then Result := True;
   {$ENDIF}
   if Result then ThrowError('RangeError', 'Maximum call stack size exceeded');
 end;
@@ -6311,6 +6332,7 @@ end;
 function PushBytecodeFrame(FObj: PObj; This: TValue; Args: PValue; Argc: Integer; RetIdx: Integer; Kind: Byte;
   NewTarget: TValue): Boolean;
 var T: PFuncTemplate; Base, I: Integer; Fr: PFrame; R: PValue; Marker: Byte;
+  {$IFDEF GOCCIA_HIDDEN_CALL_STACK}Depth: Integer;{$ENDIF}
 begin
   { a call from the interpreter's own code needs no native stack, but one from native code that bypassed the entries
     that check the re-entry floor still finds a backstop below it }
@@ -6318,7 +6340,8 @@ begin
   if PtrUInt(@Marker) < ReentryBackstop then
     Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
   {$IFDEF GOCCIA_HIDDEN_CALL_STACK}
-  if NativeDepth >= NativeDepthLimit + REENTRY_DEPTH_BACKSTOP then
+  Depth := NativeDepth;
+  if Depth >= NativeDepthLimit + REENTRY_DEPTH_BACKSTOP then
     Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
   {$ENDIF}
   T := PFuncTemplate(FObj^.Native);

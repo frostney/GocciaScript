@@ -61,7 +61,8 @@ procedure FetchOverNetwork(const ARequest: TGocciaFetchTransportRequest; const A
 implementation
 
 uses
-  SysUtils, Classes, Math, HTTPTypes, HTTPClient, NetworkAddress, NetworkCancellation, Goccia.URL.Parser, Goccia.Builtins,
+  SysUtils, Classes, Math, HTTPTypes, HTTPClient, NetworkAddress, NetworkCancellation, ThreadLaunch, Goccia.URL.Parser,
+  Goccia.Builtins,
   Goccia.Error.Messages,
   Goccia.Error.Suggestions, Goccia.VM, Goccia.Typed, Goccia.TypedArrays, Goccia.ThreadCleanupRegistry, Goccia.EngineFault, Goccia.NativeLimits, CriticalSections;
 
@@ -897,7 +898,8 @@ begin
   P.Worker := W;
   { the worker has its own copies now }
   P.Headers := nil;
-  W.Start;
+  { on a host without threads the request runs now, to its end (ThreadLaunch) }
+  LaunchThread(W);
 end;
 
 { the waiting requests started, oldest first, while a slot is free; the slots of cancelled requests whose workers
@@ -1321,6 +1323,10 @@ begin
       LeaveCriticalSection(Owner.Lock);
       if Waits > 0 then Break;
       if not FetchPending then Exit;
+      {$IFDEF GOCCIA_NO_THREADS}
+      { no timer thread sets the interrupt on a host without threads: the run looks at its deadline itself }
+      LimitDeadlinePassed;
+      {$ENDIF}
       { the run's deadline passed: a call into script ends the run }
       if Interrupt <> 0 then Exit(Settle([MkInt(-1), MkInt(3)]));
       Now_ := GetTickCount64;
