@@ -8,7 +8,7 @@
 - **Named host gaps** — `HostPlatform.inc` names what a WASI host lacks; code that works around a gap branches on those symbols
 - **Bounded recursion** — the host's call stack is all native code has; each deep recursion has a limit measured on its own, and recursions combined can still overflow it
 - **Fetch through the host** — `fetch` reaches the network through a device file a host offers, and fails without connecting where none is offered
-- **Tested in CI** — the `wasm` job runs every test file on the module against `tests/wasm-known-failures.txt`
+- **Tested in CI** — the `wasm` job's three runners run every test file on the module against `tests/wasm-known-failures.txt`
 - **Runs in the playground** — a visitor can run a vendored version's modules in their browser instead of on the server
 
 ## Building
@@ -16,10 +16,9 @@
 `GocciaRunner` and `GocciaTestRunner` build for WebAssembly as `wasm32-wasip1` modules, which import only WASI
 preview 1 (`wasi_snapshot_preview1`), and CI runs them under Node's `node:wasi`
 ([ADR 0235](adr/0235-applications-build-for-webassembly-with-freepascal.md)). Install the target's units with the
-toolchain (`install.sh --targets wasm32-wasip1 3.3.1-b11`), then:
+toolchain (`install.sh --lock toolchain.lock --targets wasm32-wasip1`), then:
 
 ```bash
-eval "$(fpc-toolchain env 3.3.1+11)"
 FPC_TARGET_CPU=wasm32 FPC_TARGET_OS=wasip1 ./build.pas runner testrunner
 ```
 
@@ -165,3 +164,9 @@ runs the playground's browser runner on them ([Running in the browser](../websit
 
 A file that overflows the host's stack ends its module instance, so a host runs each script in a fresh instance, or
 starts a new one after such a trap.
+
+The suite takes about 16 minutes on one GitHub runner and has run past 26 on a slow one, more than the job's 30-minute
+timeout leaves after the build, so the `wasm` job runs on three, each building the modules and running its shard of the
+files with `--shard <i>/<n>` (every n-th file of the sorted list); the first also runs `scripts/check-wasm-modules.js`, uploads the modules from `ci.yml`
+and runs the browser runner from `pr.yml`. A file that takes longer than 30 seconds is logged as it ends, and the run
+ends with its five slowest files.
