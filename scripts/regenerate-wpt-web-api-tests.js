@@ -208,10 +208,11 @@ description: web-platform-tests ${name}
 // Once helpers/wpt-harness.js has loaded testharness.js, it runs the META
 // scripts the test file names and then the file itself, in one scope that is
 // strict code only when the test file is, and calls done() after them as that
-// wrapper does.
+// wrapper does. A subtest declared from then on is reported as late.
 import(${JSON.stringify(`${helpers}/wpt-harness.js`)}).then((harness) => {
 ${strictLine}${locationLine}${parts.join("\n\n")}
 
+harness.endLoading();
 done();
 describe(${JSON.stringify(`web-platform-tests ${name}`)}, () => harness.wptSubtests(${JSON.stringify(name)}));
 });

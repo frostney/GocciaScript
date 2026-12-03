@@ -11,7 +11,7 @@ description: web-platform-tests encoding/api-basics.any.js
 // Once helpers/wpt-harness.js has loaded testharness.js, it runs the META
 // scripts the test file names and then the file itself, in one scope that is
 // strict code only when the test file is, and calls done() after them as that
-// wrapper does.
+// wrapper does. A subtest declared from then on is reported as late.
 import("../helpers/wpt-harness.js").then((harness) => {
 self.META_TITLE = "Encoding API: Basics";
 
@@ -70,6 +70,7 @@ testDecodeSample(
   [0x7A, 0x00, 0xA2, 0x00, 0x34, 0x6C, 0x34, 0xD8, 0x1E, 0xDD, 0xFF, 0xF8, 0xFF, 0xDB, 0xFD, 0xDF, 0xFE, 0xFF]
 );
 
+harness.endLoading();
 done();
 describe("web-platform-tests encoding/api-basics.any.js", () => harness.wptSubtests("encoding/api-basics.any.js"));
 });

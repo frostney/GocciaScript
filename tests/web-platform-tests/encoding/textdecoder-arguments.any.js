@@ -11,7 +11,7 @@ description: web-platform-tests encoding/textdecoder-arguments.any.js
 // Once helpers/wpt-harness.js has loaded testharness.js, it runs the META
 // scripts the test file names and then the file itself, in one scope that is
 // strict code only when the test file is, and calls done() after them as that
-// wrapper does.
+// wrapper does. A subtest declared from then on is reported as late.
 import("../helpers/wpt-harness.js").then((harness) => {
 self.META_TITLE = "Encoding API: TextDecoder decode() optional arguments";
 
@@ -82,6 +82,7 @@ test(t => {
     'Decoding should return an empty string with underlying array buffer detached during options conversion');
 }, 'TextDecoder decode() with array buffer detached during arg conversion');
 
+harness.endLoading();
 done();
 describe("web-platform-tests encoding/textdecoder-arguments.any.js", () => harness.wptSubtests("encoding/textdecoder-arguments.any.js"));
 });

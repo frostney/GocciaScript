@@ -11,7 +11,7 @@ description: web-platform-tests encoding/iso-2022-jp-decoder.any.js
 // Once helpers/wpt-harness.js has loaded testharness.js, it runs the META
 // scripts the test file names and then the file itself, in one scope that is
 // strict code only when the test file is, and calls done() after them as that
-// wrapper does.
+// wrapper does. A subtest declared from then on is reported as late.
 import("../helpers/wpt-harness.js").then((harness) => {
 // /encoding/iso-2022-jp-decoder.any.js
 // META: global=window,dedicatedworker
@@ -85,6 +85,7 @@ for (const fatal of [false, true]) {
   }, `iso-2022-jp decoder: reset after an empty flush, fatal=${fatal}`);
 }
 
+harness.endLoading();
 done();
 describe("web-platform-tests encoding/iso-2022-jp-decoder.any.js", () => harness.wptSubtests("encoding/iso-2022-jp-decoder.any.js"));
 });

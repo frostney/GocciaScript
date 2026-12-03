@@ -11,7 +11,7 @@ description: web-platform-tests encoding/textdecoder-fatal-single-byte.any.js
 // Once helpers/wpt-harness.js has loaded testharness.js, it runs the META
 // scripts the test file names and then the file itself, in one scope that is
 // strict code only when the test file is, and calls done() after them as that
-// wrapper does.
+// wrapper does. A subtest declared from then on is reported as late.
 import("../helpers/wpt-harness.js").then((harness) => {
 // The file reads its variant from location.search, as WPT serves it.
 self.location = { search: "" };
@@ -142,6 +142,7 @@ singleByteEncodings.forEach(function(t) {
     }
 });
 
+harness.endLoading();
 done();
 describe("web-platform-tests encoding/textdecoder-fatal-single-byte.any.js", () => harness.wptSubtests("encoding/textdecoder-fatal-single-byte.any.js"));
 });

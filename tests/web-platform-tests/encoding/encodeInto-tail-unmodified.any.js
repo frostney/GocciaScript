@@ -11,7 +11,7 @@ description: web-platform-tests encoding/encodeInto-tail-unmodified.any.js
 // Once helpers/wpt-harness.js has loaded testharness.js, it runs the META
 // scripts the test file names and then the file itself, in one scope that is
 // strict code only when the test file is, and calls done() after them as that
-// wrapper does.
+// wrapper does. A subtest declared from then on is reported as late.
 import("../helpers/wpt-harness.js").then((harness) => {
 // /encoding/encodeInto-tail-unmodified.any.js
 // META: global=window,worker
@@ -38,6 +38,7 @@ test(() => {
   }
 }, "encodeInto() leaves the destination beyond written unmodified");
 
+harness.endLoading();
 done();
 describe("web-platform-tests encoding/encodeInto-tail-unmodified.any.js", () => harness.wptSubtests("encoding/encodeInto-tail-unmodified.any.js"));
 });

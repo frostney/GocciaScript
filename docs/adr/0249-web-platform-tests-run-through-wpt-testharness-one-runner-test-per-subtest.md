@@ -42,9 +42,9 @@ generator. Normal runs need neither Node.js nor the network.
   (`add_test_state_callback`). The suite's `describe` registers a runner test for each, under its WPT name; each one
   waits for the harness to complete and passes when its subtest's status is PASS. A last runner test, `harness
   status`, fails on a harness error, a subtest declared after loading, or an expectation that names no subtest.
-  testharness.js drops a subtest declared after it has completed without reporting it, so once the file has loaded
-  the adapter wraps the global `test`, `async_test`, `promise_test` and `generate_tests` and records what they
-  declare.
+  testharness.js drops a subtest declared after it has completed without reporting it, so the adapter wraps the
+  global `test`, `async_test`, `promise_test` and `generate_tests` before the file runs, and records what they declare
+  once the suite has ended loading, which it does just before `done()`.
 - **Expectations are data, not edits.** `helpers/expectations.js` lists the subtests that do not pass: a known
   failure names its issue and its runner test fails once the subtest passes, so an entry goes with its fix; a
   left-out subtest says why it cannot run here and is skipped. A whole file that cannot run (a DOM, wptserve, an API

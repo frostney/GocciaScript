@@ -11,7 +11,7 @@ description: web-platform-tests encoding/textencoder-utf16-surrogates.any.js
 // Once helpers/wpt-harness.js has loaded testharness.js, it runs the META
 // scripts the test file names and then the file itself, in one scope that is
 // strict code only when the test file is, and calls done() after them as that
-// wrapper does.
+// wrapper does. A subtest declared from then on is reported as late.
 import("../helpers/wpt-harness.js").then((harness) => {
 self.META_TITLE = "Encoding API: USVString surrogate handling when encoding";
 
@@ -64,6 +64,7 @@ test(function() {
     assert_equals(new TextEncoder().encode().length, 0, 'Should default to empty string');
 }, 'USVString default');
 
+harness.endLoading();
 done();
 describe("web-platform-tests encoding/textencoder-utf16-surrogates.any.js", () => harness.wptSubtests("encoding/textencoder-utf16-surrogates.any.js"));
 });

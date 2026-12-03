@@ -21,9 +21,9 @@
 // expectation that names a subtest the file does not have.
 //
 // testharness.js drops a subtest declared after it has completed without
-// telling anyone (WPT reports none either), so once the file has loaded, the
-// adapter also wraps the global registration functions and records every
-// subtest they declare from then on.
+// telling anyone (WPT reports none either), so the adapter wraps the global
+// registration functions before the file runs and, once the suite has called
+// endLoading() (just before done()), records every subtest they declare.
 import { runnerExpect, runnerTest } from "./wpt-environment.js";
 import "./testharness.js";
 import expectations from "./expectations.js";
@@ -56,21 +56,25 @@ const DECLARES = {
   generate_tests: (func, args) => Array.from(args, (x) => x[0]),
 };
 
-// Ends the file's loading: the subtests declared so far are the file's.
-export const endLoading = () => {
-  if (!loading) {
-    return;
-  }
-  loading = false;
-  for (const [key, namesOf] of Object.entries(DECLARES)) {
-    const declare = globalThis[key];
-    globalThis[key] = function (...args) {
+// Wrapped before the file runs, so a registration function the file keeps a
+// reference to is a wrapped one too.
+for (const [key, namesOf] of Object.entries(DECLARES)) {
+  const declare = globalThis[key];
+  globalThis[key] = function (...args) {
+    if (!loading) {
       for (const name of namesOf(...args)) {
         late.add(typeof name === "string" ? name : `(a subtest ${key} declared without a name)`);
       }
-      return declare.apply(this, args);
-    };
-  }
+    }
+    return declare.apply(this, args);
+  };
+}
+
+// Ends the file's loading: the subtests declared so far are the file's. A
+// suite calls it before done(), which can run completion callbacks that
+// declare subtests too.
+export const endLoading = () => {
+  loading = false;
 };
 
 // What "harness status" checks, once testharness.js has completed: its own

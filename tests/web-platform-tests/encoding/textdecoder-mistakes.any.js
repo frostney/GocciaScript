@@ -11,7 +11,7 @@ description: web-platform-tests encoding/textdecoder-mistakes.any.js
 // Once helpers/wpt-harness.js has loaded testharness.js, it runs the META
 // scripts the test file names and then the file itself, in one scope that is
 // strict code only when the test file is, and calls done() after them as that
-// wrapper does.
+// wrapper does. A subtest declared from then on is reported as late.
 import("../helpers/wpt-harness.js").then((harness) => {
 // /encoding/textdecoder-mistakes.any.js
 // Tests from https://github.com/ExodusOSS/bytes/blob/a00109dc/tests/encoding/mistakes.test.js
@@ -781,6 +781,7 @@ test(() => {
   assert_equals(new TextDecoder('UTF-8'.toLowerCase()).encoding, 'utf-8') // Do not remove .toLowerCase() from test
 }, 'labels: transformed')
 
+harness.endLoading();
 done();
 describe("web-platform-tests encoding/textdecoder-mistakes.any.js", () => harness.wptSubtests("encoding/textdecoder-mistakes.any.js"));
 });
