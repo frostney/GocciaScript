@@ -18,8 +18,8 @@ name: Update project Agent Skills
 
 on:
   schedule:
-    # Off the hour: GitHub delays or drops scheduled runs queued at :00.
-    - cron: "17 8 * * 1"
+    # The schedule the bespoke bump workflow had (Mondays 08:00 UTC).
+    - cron: "0 8 * * 1"
   workflow_dispatch:
 
 # The maximum the called workflow may use: it narrows its refresh job to
