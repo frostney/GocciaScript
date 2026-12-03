@@ -8,10 +8,10 @@ name: Update project Agent Skills
 # migrate (see the maintain-project-skills skill). Skills the lock does not
 # list are project-authored and are left alone.
 #
-# A pull request opened with the workflow's own token starts no pull_request runs, so the workflow
-# starts `ci.yml` on the automation branch with workflow_dispatch (the `ci-workflow` input), so its checks
-# report on the pull request's head. A refresh it cannot finish opens one issue in this repository,
-# which the next run that finishes closes.
+# A pull request opened with the workflow's own token gets its pull_request runs held
+# (`action_required`), so a required check does not report until someone approves them:
+# `gh api -X POST repos/<owner>/<repo>/actions/runs/<run id>/approve`. A refresh it cannot finish
+# opens one issue in this repository, which the next run that finishes closes.
 #
 # The reusable workflow is pinned by full commit SHA. To upgrade, read the
 # known-good-route diff between the old and new pin and change only the SHA
@@ -44,5 +44,4 @@ jobs:
       repair-find-skills: true
       normalize-lock-hashes: true
       pr-branch: "automation/update-agent-skills"
-      ci-workflow: "ci.yml"
       pr-title: "chore(skills): sync provisioned skills"
