@@ -32,13 +32,25 @@ type
     FReservedBytes: Int64;
     FPeakReservedBytes: Int64;
     FMemoryBudget: Int64;
+    FMemoryReserveCount: Integer;
+    FMemoryFailAfterReserves: Integer;
     FWorkCalls: Integer;
     FWorkLimit: Integer;
+    FRegexCompileCount: Integer;
+    FRegexFreeCount: Integer;
+    FRegexFailOnCompile: Integer;
     FLastHandlerStdin: string;
     FLastHandlerHasStdin: Boolean;
     FLastHandlerCwd: string;
     procedure TrackMemory(const ABytes: Int64; const AReserve: Boolean);
     procedure TrackWork;
+    function MockRegexCompile(const APattern: string;
+      const ALiteral, AIgnoreCase: Boolean; out AHandle: Pointer;
+      out AError: string): Boolean;
+    function MockRegexMatch(const AHandle: Pointer; const AText: string;
+      const AStartIndex: Integer;
+      out AMatch: TSandboxShellRegexMatchResult): Boolean;
+    procedure MockRegexFree(const AHandle: Pointer);
     function HandleCustomExec(const ACommand: string;
       const AArgs: TStringArray; const AContext: TSandboxShellCommandContext;
       var AResult: TExecResult): Boolean;
@@ -66,6 +78,7 @@ type
     procedure TestOutputLimitRefusal;
     procedure TestAdversarialFuzzInputs;
     procedure TestRoundOneRegressions;
+    procedure TestRoundTwoRegressions;
   end;
 
 function TShellTestClock.Now: TDateTime;
@@ -78,6 +91,10 @@ procedure TTestSandboxShell.TrackMemory(const ABytes: Int64;
 begin
   if AReserve then
   begin
+    Inc(FMemoryReserveCount);
+    if (FMemoryFailAfterReserves > 0) and
+       (FMemoryReserveCount >= FMemoryFailAfterReserves) then
+      raise EShellTestMemoryAbort.Create('test memory reserve count abort');
     if (FMemoryBudget > 0) and (FReservedBytes + ABytes > FMemoryBudget) then
       raise EShellTestMemoryAbort.Create('test memory budget exceeded');
     Inc(FReservedBytes, ABytes);
@@ -93,6 +110,34 @@ begin
   Inc(FWorkCalls);
   if (FWorkLimit > 0) and (FWorkCalls > FWorkLimit) then
     raise EShellTestWorkAbort.Create('test work limit exceeded');
+end;
+
+function TTestSandboxShell.MockRegexCompile(const APattern: string;
+  const ALiteral, AIgnoreCase: Boolean; out AHandle: Pointer;
+  out AError: string): Boolean;
+begin
+  AHandle := nil;
+  AError := '';
+  Inc(FRegexCompileCount);
+  if (FRegexFailOnCompile > 0) and
+     (FRegexCompileCount = FRegexFailOnCompile) then
+    raise EShellTestMemoryAbort.Create('injected regex compile abort');
+  AHandle := Pointer(PtrUInt(FRegexCompileCount));
+  Result := True;
+end;
+
+function TTestSandboxShell.MockRegexMatch(const AHandle: Pointer;
+  const AText: string; const AStartIndex: Integer;
+  out AMatch: TSandboxShellRegexMatchResult): Boolean;
+begin
+  AMatch := Default(TSandboxShellRegexMatchResult);
+  Result := False;
+end;
+
+procedure TTestSandboxShell.MockRegexFree(const AHandle: Pointer);
+begin
+  if AHandle <> nil then
+    Inc(FRegexFreeCount);
 end;
 
 function TTestSandboxShell.HandleCustomExec(const ACommand: string;
@@ -141,6 +186,8 @@ begin
   Test('Adversarial and mutated command fuzz sweep', TestAdversarialFuzzInputs);
   Test('Round 1 review regressions (memory, redirects, mixed quotes, grep, sed)',
     TestRoundOneRegressions);
+  Test('Round 2 review regressions (retained memory, sed leak, depth, globs, redirects, grep -o)',
+    TestRoundTwoRegressions);
 end;
 
 procedure TTestSandboxShell.BeforeEach;
@@ -152,16 +199,22 @@ begin
   FReservedBytes := 0;
   FPeakReservedBytes := 0;
   FMemoryBudget := 0;
+  FMemoryReserveCount := 0;
+  FMemoryFailAfterReserves := 0;
   FWorkCalls := 0;
   FWorkLimit := 0;
+  FRegexCompileCount := 0;
+  FRegexFreeCount := 0;
+  FRegexFailOnCompile := 0;
   FShell.OnMemory := TrackMemory;
   FShell.OnWork := TrackWork;
 end;
 
 procedure TTestSandboxShell.AfterEach;
 begin
-  Expect<Int64>(FReservedBytes).ToBe(0);
+  Expect<Int64>(FReservedBytes).ToBe(FShell.EnvironmentReservedBytes);
   FShell.Free;
+  Expect<Int64>(FReservedBytes).ToBe(0);
   FFs.Free;
   FClock.Free;
 end;
@@ -650,7 +703,7 @@ const
       except
         on E: ESandboxShellLimitError do;
       end;
-      Expect<Int64>(FReservedBytes).ToBe(0);
+      Expect<Int64>(FReservedBytes).ToBe(FShell.EnvironmentReservedBytes);
     end;
 
     Alphabet := 'ab|&;<>21"''\${}[]()*?/-= #09' + #10;
@@ -670,7 +723,7 @@ const
       except
         on E: ESandboxShellLimitError do;
       end;
-      Expect<Int64>(FReservedBytes).ToBe(0);
+      Expect<Int64>(FReservedBytes).ToBe(FShell.EnvironmentReservedBytes);
     end;
   end;
 
@@ -739,7 +792,7 @@ begin
   Expect<Integer>(Res.ExitCode).ToBe(0);
   Expect<string>(Res.Output).ToBe('1 5'#10);
 
-  { CR-1: retained argument expansion obeys memory budget and unwinds to 0. }
+  { CR-1: retained argument expansion obeys memory budget and unwinds cleanly. }
   BigPayload := StringOfChar('a', 4000);
   FMemoryBudget := 32768;
   Raised := False;
@@ -752,9 +805,10 @@ begin
       Raised := True;
   end;
   Expect<Boolean>(Raised).ToBe(True);
-  Expect<Int64>(FReservedBytes).ToBe(0);
+  Expect<Int64>(FReservedBytes).ToBe(FShell.EnvironmentReservedBytes);
+  FShell.UnsetEnvironmentVariable('V');
 
-  { CR-1: xargs -I bounded replacement obeys memory budget and unwinds to 0. }
+  { CR-1: xargs -I bounded replacement obeys memory budget and unwinds cleanly. }
   Raised := False;
   try
     FShell.Exec('echo ' + BigPayload + ' | xargs -I {} echo "{}{}{}{}{}{}{}{}"');
@@ -765,7 +819,7 @@ begin
       Raised := True;
   end;
   Expect<Boolean>(Raised).ToBe(True);
-  Expect<Int64>(FReservedBytes).ToBe(0);
+  Expect<Int64>(FReservedBytes).ToBe(FShell.EnvironmentReservedBytes);
   FMemoryBudget := 0;
 
   { CR-5: cut with overlapping/out-of-order ranges and work cancellation. }
@@ -773,22 +827,191 @@ begin
   Expect<Integer>(Res.ExitCode).ToBe(0);
   Expect<string>(Res.Output).ToBe('bcdef'#10);
 
-  { CR-4: interrupted SplitLinesToSlices inside sort/head unwinds to 0 bytes. }
+  { CR-4 & CR-19: inject memory refusal at every reserve site inside sort on
+    stdin (covering SplitLinesToSlices growth AND sort's Order array reserve
+    after slices succeed) and verify exact reservation balance on every site. }
   BigPayload := '';
   for Idx := 1 to 200 do
     BigPayload := BigPayload + 'line' + IntToStr(Idx) + #10;
-  FFs.WriteAllText('/work/many.txt', BigPayload);
-  FMemoryBudget := 2048;
+  Opt := DefaultSandboxShellExecOptions;
+  Opt.HasStdin := True;
+  Opt.Stdin := BigPayload;
+  FMemoryReserveCount := 0;
+  FMemoryFailAfterReserves := 0;
+  Res := FShell.Exec('sort', Opt);
+  Expect<Integer>(Res.ExitCode).ToBe(0);
+  Expect<Boolean>(FMemoryReserveCount >= 5).ToBe(True);
+  for Idx := 1 to FMemoryReserveCount do
+  begin
+    FMemoryReserveCount := 0;
+    FMemoryFailAfterReserves := Idx;
+    Raised := False;
+    try
+      FShell.Exec('sort', Opt);
+    except
+      on E: EShellTestMemoryAbort do
+        Raised := True;
+    end;
+    Expect<Boolean>(Raised).ToBe(True);
+    Expect<Int64>(FReservedBytes).ToBe(FShell.EnvironmentReservedBytes);
+  end;
+  FMemoryFailAfterReserves := 0;
+end;
+
+procedure TTestSandboxShell.TestRoundTwoRegressions;
+var
+  Res: TExecResult;
+  Opt: TSandboxShellExecOptions;
+  Raised: Boolean;
+  BigPayload, ManyTokens: string;
+  Idx: Integer;
+begin
+  FFs.MakeDirectory('/work', True);
+
+  { CR-13a: retained redirection targets obey memory budget and unwind cleanly. }
+  BigPayload := StringOfChar('x', 4000);
+  FShell.SetEnvironmentVariable('T', BigPayload);
+  FMemoryBudget := 32768;
   Raised := False;
   try
-    FShell.Exec('sort /work/many.txt');
+    FShell.Exec('true >$T >$T >$T >$T >$T >$T');
+  except
+    on E: EShellTestMemoryAbort do
+      Raised := True;
+    on E: ESandboxShellLimitError do
+      Raised := True;
+  end;
+  Expect<Boolean>(Raised).ToBe(True);
+  Expect<Int64>(FReservedBytes).ToBe(FShell.EnvironmentReservedBytes);
+  FMemoryBudget := 0;
+  FShell.UnsetEnvironmentVariable('T');
+  Expect<Int64>(FShell.EnvironmentReservedBytes).ToBe(0);
+  Expect<Int64>(FReservedBytes).ToBe(0);
+
+  { CR-13b: environment storage accounts for retained bytes and enforces caps. }
+  FMemoryBudget := 4096;
+  Raised := False;
+  try
+    FShell.Exec('BIG=' + StringOfChar('z', 3000));
   except
     on E: EShellTestMemoryAbort do
       Raised := True;
   end;
   Expect<Boolean>(Raised).ToBe(True);
+  Expect<Int64>(FShell.EnvironmentReservedBytes).ToBe(0);
   Expect<Int64>(FReservedBytes).ToBe(0);
   FMemoryBudget := 0;
+
+  FShell.Exec('export KEEP=1234');
+  Expect<Boolean>(FShell.EnvironmentReservedBytes > 0).ToBe(True);
+  Expect<Int64>(FReservedBytes).ToBe(FShell.EnvironmentReservedBytes);
+  FShell.Exec('unset KEEP');
+  Expect<Int64>(FShell.EnvironmentReservedBytes).ToBe(0);
+  Expect<Int64>(FReservedBytes).ToBe(0);
+
+  { CR-13c: xargs parsed items obey memory budget and unwind cleanly. }
+  ManyTokens := '';
+  for Idx := 1 to 1000 do
+    ManyTokens := ManyTokens + 'item' + IntToStr(Idx) + #10;
+  Opt := DefaultSandboxShellExecOptions;
+  Opt.HasStdin := True;
+  Opt.Stdin := ManyTokens;
+  FMemoryBudget := 4096;
+  Raised := False;
+  try
+    FShell.Exec('xargs true', Opt);
+  except
+    on E: EShellTestMemoryAbort do
+      Raised := True;
+    on E: ESandboxShellLimitError do
+      Raised := True;
+  end;
+  Expect<Boolean>(Raised).ToBe(True);
+  Expect<Int64>(FReservedBytes).ToBe(0);
+  FMemoryBudget := 0;
+
+  { CR-14: sed ParseScript exception after address regex compile frees address handle. }
+  FRegexCompileCount := 0;
+  FRegexFreeCount := 0;
+  FRegexFailOnCompile := 2;
+  FShell.OnRegexCompile := MockRegexCompile;
+  FShell.OnRegexMatch := MockRegexMatch;
+  FShell.OnRegexFree := MockRegexFree;
+  Raised := False;
+  try
+    try
+      FShell.Exec('echo a | sed "/a/s/heavy/b/"');
+    except
+      on E: EShellTestMemoryAbort do
+        Raised := True;
+    end;
+  finally
+    FShell.OnRegexCompile := nil;
+    FShell.OnRegexMatch := nil;
+    FShell.OnRegexFree := nil;
+  end;
+  Expect<Boolean>(Raised).ToBe(True);
+  Expect<Integer>(FRegexCompileCount).ToBe(2);
+  Expect<Integer>(FRegexFreeCount).ToBe(1);
+  Expect<Int64>(FReservedBytes).ToBe(0);
+
+  { CR-15: deeply nested find and test expressions fail with usage error instead of recursing unboundedly. }
+  ManyTokens := '';
+  for Idx := 1 to 100 do
+    ManyTokens := ManyTokens + '! ';
+  Opt := DefaultSandboxShellExecOptions;
+  Opt.HasStdin := True;
+  Opt.Stdin := ManyTokens + '-name a';
+  Res := FShell.Exec('xargs find /work', Opt);
+  Expect<Integer>(Res.ExitCode).ToBe(2);
+  Expect<Boolean>(Pos('nesting limit', Res.ErrorOutput) > 0).ToBe(True);
+
+  Opt.Stdin := ManyTokens + '-n x';
+  Res := FShell.Exec('xargs test', Opt);
+  Expect<Integer>(Res.ExitCode).ToBe(2);
+  Expect<Boolean>(Pos('nesting limit', Res.ErrorOutput) > 0).ToBe(True);
+
+  ManyTokens := '';
+  for Idx := 1 to 1100 do
+    ManyTokens := ManyTokens + '-name a ';
+  Opt.Stdin := ManyTokens;
+  Res := FShell.Exec('xargs find /work', Opt);
+  Expect<Integer>(Res.ExitCode).ToBe(2);
+  Expect<Boolean>(Pos('complexity limit', Res.ErrorOutput) > 0).ToBe(True);
+
+  { CR-16: valid bracket-class mismatch does not fall back to literal '['. }
+  FFs.WriteAllText('/work/a', 'one');
+  FFs.WriteAllText('/work/[ab]', 'literal-bracket');
+  FFs.WriteAllText('/work/[open', 'unclosed');
+  Res := FShell.Exec('find /work -name "[ab]"');
+  Expect<Integer>(Res.ExitCode).ToBe(0);
+  Expect<string>(Res.Output).ToBe('/work/a'#10);
+  Res := FShell.Exec('rm /work/[ab]');
+  Expect<Integer>(Res.ExitCode).ToBe(0);
+  Expect<Boolean>(FFs.Exists('/work/a')).ToBe(False);
+  Expect<Boolean>(FFs.Exists('/work/[ab]')).ToBe(True);
+  Res := FShell.Exec('echo /work/[open');
+  Expect<Integer>(Res.ExitCode).ToBe(0);
+  Expect<string>(Res.Output).ToBe('/work/[open'#10);
+
+  { CR-17: same-file input/output redirection truncates before reading input. }
+  FFs.WriteAllText('/work/same.txt', 'old-data'#10);
+  Res := FShell.Exec('cat < /work/same.txt > /work/same.txt');
+  Expect<Integer>(Res.ExitCode).ToBe(0);
+  Expect<string>(FFs.ReadAllText('/work/same.txt')).ToBe('');
+
+  { CR-18: grep -o uses one shared cursor across multiple patterns. }
+  Res := FShell.Exec('echo a | grep -o -e a -e a');
+  Expect<Integer>(Res.ExitCode).ToBe(0);
+  Expect<string>(Res.Output).ToBe('a'#10);
+
+  Res := FShell.Exec('echo ab | grep -o -e b -e a');
+  Expect<Integer>(Res.ExitCode).ToBe(0);
+  Expect<string>(Res.Output).ToBe('a'#10'b'#10);
+
+  Res := FShell.Exec('echo foobar | grep -o -e foo -e foobar');
+  Expect<Integer>(Res.ExitCode).ToBe(0);
+  Expect<string>(Res.Output).ToBe('foobar'#10);
 end;
 
 begin

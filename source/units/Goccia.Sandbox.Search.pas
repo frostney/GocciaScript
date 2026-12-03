@@ -62,6 +62,8 @@ type
     script's SyntaxError. }
   ESandboxGrepPatternError = class(Exception);
 
+  TSandboxGrepFailureTable = array of Integer;
+
   { Compiled matcher for shell grep and sed, backed by the engine's RegExp VM
     and KMP literal search with native memory reservations and work polling. }
   TSandboxSearchRegex = class
@@ -71,7 +73,7 @@ type
     FFlags: string;
     FPattern: string;
     FLiteral: Boolean;
-    FFailureTable: array of Integer;
+    FFailureTable: TSandboxGrepFailureTable;
     FFailureBytes: Int64;
     FProgramBytes: Int64;
   public
@@ -152,8 +154,6 @@ type
     Lengths: array of Integer;
     Count: Integer;
   end;
-
-  TSandboxGrepFailureTable = array of Integer;
 
 { The number of lines SplitLines finds, so its arrays are sized (and their
   memory reserved) exactly. }
@@ -441,8 +441,6 @@ end;
 constructor TSandboxSearchRegex.Create(const APattern: string;
   const ALiteral, AIgnoreCase: Boolean);
 var
-  Table: TSandboxGrepFailureTable;
-  Index: Integer;
   NeededBytes, TextBytes: Int64;
 begin
   inherited Create;
@@ -467,10 +465,7 @@ begin
         SizeOf(Integer));
       ReserveNativeBytes(NeededBytes);
       FFailureBytes := NeededBytes;
-      Table := BuildFailureTable(FPattern);
-      SetLength(FFailureTable, Length(Table));
-      for Index := 0 to High(Table) do
-        FFailureTable[Index] := Table[Index];
+      FFailureTable := BuildFailureTable(FPattern);
     end;
     Exit;
   end;

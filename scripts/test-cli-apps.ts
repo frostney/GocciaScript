@@ -11298,7 +11298,7 @@ await section("Runner sandbox mode: $ supports pipes, chaining, globs, redirecti
       throw new Error(`Expected deterministic glob output, got ${JSON.stringify(parsed.globbed)}`);
     if (parsed.found !== "export const greeting = 'hello';\n")
       throw new Error(`Expected find|xargs grep output, got ${JSON.stringify(parsed.found)}`);
-    if (parsed.childPiped !== "FROM-CHILD\n")
+    if (normalizeLineEndings(parsed.childPiped) !== "FROM-CHILD\n")
       throw new Error(`Expected goccia|tr output, got ${JSON.stringify(parsed.childPiped)}`);
     if (parsed.badCode !== 2 || parsed.badExists !== false)
       throw new Error(`Expected control flow refused before execution, got ${JSON.stringify(parsed)}`);

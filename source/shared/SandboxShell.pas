@@ -43,6 +43,8 @@ const
   DEFAULT_SANDBOX_SHELL_MAX_PIPELINE_STAGES = 64;
   DEFAULT_SANDBOX_SHELL_MAX_CHAIN_COMMANDS = 256;
   DEFAULT_SANDBOX_SHELL_MAX_TREE_DEPTH = 128;
+  DEFAULT_SANDBOX_SHELL_MAX_EXPR_DEPTH = 64;
+  DEFAULT_SANDBOX_SHELL_MAX_EXPR_NODES = 1024;
   DEFAULT_SANDBOX_SHELL_MAX_XARGS_INVOCATIONS = 4096;
   DEFAULT_SANDBOX_SHELL_MAX_ENV_ENTRIES = 1024;
 
@@ -144,6 +146,7 @@ type
     FCwd: string;
     FOldCwd: string;
     FEnv: TSandboxShellEnvironment;
+    FEnvBytes: Int64;
     FLastExitCode: Integer;
     FMaxOutputBytes: Int64;
     FActiveMaxOutputBytes: Int64;
@@ -155,8 +158,11 @@ type
     FOnRegexMatch: TSandboxShellRegexMatch;
     FOnRegexFree: TSandboxShellRegexFree;
 
-    function CloneEnvironment(
-      const ASource: TSandboxShellEnvironment): TSandboxShellEnvironment;
+    procedure SetOnMemory(const AValue: TSandboxShellMemoryHook);
+    function CloneEnvironment(const ASource: TSandboxShellEnvironment;
+      out AClonedBytes: Int64): TSandboxShellEnvironment;
+    procedure RestoreEnvironment(var ASaved: TSandboxShellEnvironment;
+      var ASavedBytes: Int64);
     function ExportEnvironmentPairs: TStringArray;
     procedure ApplyEnvironmentPairs(const APairs: TStringArray);
     function LookupVariable(const AName: string): string;
@@ -270,12 +276,13 @@ type
     property LastExitCode: Integer read FLastExitCode;
     property MaxOutputBytes: Int64 read FMaxOutputBytes write FMaxOutputBytes;
     property ActiveMaxOutputBytes: Int64 read FActiveMaxOutputBytes;
+    property EnvironmentReservedBytes: Int64 read FEnvBytes;
     property CommandHandler: TSandboxShellCommandHandler
       read FCommandHandler write FCommandHandler;
     property ExecHandler: TSandboxShellExecHandler
       read FExecHandler write FExecHandler;
     property OnWork: TSandboxShellWorkHook read FOnWork write FOnWork;
-    property OnMemory: TSandboxShellMemoryHook read FOnMemory write FOnMemory;
+    property OnMemory: TSandboxShellMemoryHook read FOnMemory write SetOnMemory;
     property OnRegexCompile: TSandboxShellRegexCompile
       read FOnRegexCompile write FOnRegexCompile;
     property OnRegexMatch: TSandboxShellRegexMatch
@@ -1002,6 +1009,7 @@ begin
   FCwd := '/';
   FOldCwd := '/';
   FEnv := TSandboxShellEnvironment.Create;
+  FEnvBytes := 0;
   FLastExitCode := SANDBOX_SHELL_EXIT_OK;
   FMaxOutputBytes := DEFAULT_SANDBOX_SHELL_MAX_OUTPUT_BYTES;
   FActiveMaxOutputBytes := DEFAULT_SANDBOX_SHELL_MAX_OUTPUT_BYTES;
@@ -1010,9 +1018,36 @@ end;
 destructor TSandboxShell.Destroy;
 begin
   FEnv.Free;
+  FEnv := nil;
+  if FEnvBytes > 0 then
+  begin
+    ChargeMemory(FEnvBytes, False);
+    FEnvBytes := 0;
+  end;
   if FOwnsFs then
     FFs.Free;
   inherited Destroy;
+end;
+
+procedure TSandboxShell.SetOnMemory(const AValue: TSandboxShellMemoryHook);
+var
+  OldHook: TSandboxShellMemoryHook;
+begin
+  if (FEnvBytes > 0) and Assigned(FOnMemory) then
+    FOnMemory(FEnvBytes, False);
+  OldHook := FOnMemory;
+  FOnMemory := AValue;
+  if (FEnvBytes > 0) and Assigned(FOnMemory) then
+  begin
+    try
+      FOnMemory(FEnvBytes, True);
+    except
+      FOnMemory := OldHook;
+      if Assigned(FOnMemory) then
+        FOnMemory(FEnvBytes, True);
+      raise;
+    end;
+  end;
 end;
 
 procedure TSandboxShell.PollWork;
@@ -1050,21 +1085,50 @@ begin
 end;
 
 function TSandboxShell.CloneEnvironment(
-  const ASource: TSandboxShellEnvironment): TSandboxShellEnvironment;
+  const ASource: TSandboxShellEnvironment;
+  out AClonedBytes: Int64): TSandboxShellEnvironment;
 var
   Pair: TSandboxShellEnvironment.TKeyValuePair;
+  EntryBytes: Int64;
 begin
+  AClonedBytes := 0;
   Result := TSandboxShellEnvironment.Create;
   try
     for Pair in ASource do
     begin
       PollWork;
+      EntryBytes := (Int64(Length(Pair.Key)) + Int64(Length(Pair.Value))) *
+        BYTES_PER_CHAR;
+      ChargeMemory(EntryBytes, True);
+      Inc(AClonedBytes, EntryBytes);
       Result.AddOrSetValue(Pair.Key, Pair.Value);
     end;
   except
     Result.Free;
+    if AClonedBytes > 0 then
+    begin
+      ChargeMemory(AClonedBytes, False);
+      AClonedBytes := 0;
+    end;
     raise;
   end;
+end;
+
+procedure TSandboxShell.RestoreEnvironment(var ASaved: TSandboxShellEnvironment;
+  var ASavedBytes: Int64);
+var
+  ReleasedBytes: Int64;
+begin
+  if not Assigned(ASaved) then
+    Exit;
+  ReleasedBytes := FEnvBytes;
+  FEnv.Free;
+  FEnv := ASaved;
+  FEnvBytes := ASavedBytes;
+  ASaved := nil;
+  ASavedBytes := 0;
+  if ReleasedBytes > 0 then
+    ChargeMemory(ReleasedBytes, False);
 end;
 
 function TSandboxShell.ExportEnvironmentPairs: TStringArray;
@@ -1108,16 +1172,48 @@ begin
 end;
 
 procedure TSandboxShell.SetEnvironmentVariable(const AName, AValue: string);
+var
+  Existing: string;
+  HasExisting: Boolean;
+  OldBytes, NewBytes, Delta: Int64;
 begin
-  if (not FEnv.ContainsKey(AName)) and
+  HasExisting := FEnv.TryGetValue(AName, Existing);
+  if (not HasExisting) and
      (FEnv.Count >= DEFAULT_SANDBOX_SHELL_MAX_ENV_ENTRIES) then
     raise ESandboxShellLimitError.Create('shell environment variable limit exceeded');
+  NewBytes := (Int64(Length(AName)) + Int64(Length(AValue))) * BYTES_PER_CHAR;
+  if HasExisting then
+    OldBytes := (Int64(Length(AName)) + Int64(Length(Existing))) * BYTES_PER_CHAR
+  else
+    OldBytes := 0;
+  Delta := NewBytes - OldBytes;
+  if FEnvBytes + Delta > FActiveMaxOutputBytes then
+    raise ESandboxShellLimitError.Create('shell environment size limit exceeded');
+  if Delta > 0 then
+  begin
+    ChargeMemory(Delta, True);
+    Inc(FEnvBytes, Delta);
+  end;
   FEnv.AddOrSetValue(AName, AValue);
+  if Delta < 0 then
+  begin
+    Inc(FEnvBytes, Delta);
+    ChargeMemory(-Delta, False);
+  end;
 end;
 
 procedure TSandboxShell.UnsetEnvironmentVariable(const AName: string);
+var
+  Existing: string;
+  OldBytes: Int64;
 begin
-  FEnv.Remove(AName);
+  if FEnv.TryGetValue(AName, Existing) then
+  begin
+    OldBytes := (Int64(Length(AName)) + Int64(Length(Existing))) * BYTES_PER_CHAR;
+    FEnv.Remove(AName);
+    Dec(FEnvBytes, OldBytes);
+    ChargeMemory(OldBytes, False);
+  end;
 end;
 
 function TSandboxShell.LookupVariable(const AName: string): string;
@@ -1294,9 +1390,10 @@ var
     const AName: string): Boolean;
   var
     PatLen, NameLen, PatIdx, NameIdx, StarPat, StarName, NextPat: Integer;
+    ClassMatched, IsClass: Boolean;
 
     function MatchMaskedClass(const APos: Integer; const ACh: Char;
-      out ANext: Integer): Boolean;
+      out ANext: Integer; out AIsClass: Boolean): Boolean;
     var
       Cursor: Integer;
       Negated, FirstItem, Hit: Boolean;
@@ -1317,6 +1414,7 @@ var
         if (ASeg.Text[Cursor] = ']') and ASeg.Mask[Cursor - 1] and
            (not FirstItem) then
         begin
+          AIsClass := True;
           ANext := Cursor + 1;
           if Negated then
             Exit(not Hit)
@@ -1341,8 +1439,9 @@ var
           Inc(Cursor);
         end;
       end;
+      AIsClass := False;
       ANext := APos + 1;
-      Result := ACh = '[';
+      Result := False;
     end;
 
   begin
@@ -1375,11 +1474,28 @@ var
         Inc(NameIdx);
       end
       else if (PatIdx <= PatLen) and ASeg.Mask[PatIdx - 1] and
-         (ASeg.Text[PatIdx] = '[') and
-         MatchMaskedClass(PatIdx, AName[NameIdx], NextPat) then
+         (ASeg.Text[PatIdx] = '[') then
       begin
-        PatIdx := NextPat;
-        Inc(NameIdx);
+        ClassMatched := MatchMaskedClass(PatIdx, AName[NameIdx], NextPat,
+          IsClass);
+        if ClassMatched then
+        begin
+          PatIdx := NextPat;
+          Inc(NameIdx);
+        end
+        else if (not IsClass) and (AName[NameIdx] = '[') then
+        begin
+          Inc(PatIdx);
+          Inc(NameIdx);
+        end
+        else if StarPat > 0 then
+        begin
+          PatIdx := StarPat + 1;
+          Inc(StarName);
+          NameIdx := StarName;
+        end
+        else
+          Exit(False);
       end
       else if (PatIdx <= PatLen) and (ASeg.Text[PatIdx] = AName[NameIdx]) then
       begin
@@ -2008,6 +2124,7 @@ var
   TokenError: string;
   SavedCwd, SavedOldCwd: string;
   SavedEnv: TSandboxShellEnvironment;
+  SavedEnvBytes: Int64;
   SavedMaxOutputBytes: Int64;
   RestoreCwd, RestoreEnv: Boolean;
   OutputBuf, ErrorBuf: TSandboxShellBuffer;
@@ -2173,10 +2290,13 @@ var
     ReadingAssignments: Boolean;
     EffectiveStdin: string;
     EffectiveHasStdin: Boolean;
-    IsBinaryIn: Boolean;
+    HasDevNullIn: Boolean;
+    InHandleIdx: Integer;
+    EffectiveStdinBytes, InSize, TempInBytes, RetainedInBytes: Int64;
     CmdName: string;
     CmdArgs: TStringArray;
     LocalEnvSaved: TSandboxShellEnvironment;
+    LocalEnvSavedBytes: Int64;
     CmdOut, CmdErr: TSandboxShellBuffer;
     OpenedHandles: array of TSandboxFsFile;
     OutSink, ErrSink: TStreamSink;
@@ -2215,6 +2335,7 @@ var
     OpenedHandles := nil;
     ReadingAssignments := True;
     StageArgsBytes := 0;
+    EffectiveStdinBytes := 0;
 
     try
       PosIndex := AStart;
@@ -2282,6 +2403,7 @@ var
                   'syntax error: ' + WordError);
                 Exit(False);
               end;
+              ReserveRetainedWord(StageArgsBytes, TargetPath);
               SetLength(Redirs, Length(Redirs) + 1);
               Redirs[High(Redirs)].Kind := RedirKind;
               Redirs[High(Redirs)].Target := TargetPath;
@@ -2310,9 +2432,12 @@ var
 
       { Establish every redirection in strict left-to-right POSIX order before
         executing the command, snapshotting descriptor destinations for 2>&1
-        and 1>&2 so failed redirects never execute destructive commands. }
+        and 1>&2 so failed redirects never execute destructive commands, and
+        reading input only after every output truncation has taken effect. }
       EffectiveStdin := AStdin;
       EffectiveHasStdin := AHasStdin;
+      HasDevNullIn := False;
+      InHandleIdx := -1;
       OutSink.Kind := skStageOut;
       OutSink.HandleIndex := -1;
       ErrSink.Kind := skStageErr;
@@ -2326,14 +2451,19 @@ var
             begin
               if Redirs[PosIndex].Target = DEV_NULL_PATH then
               begin
-                EffectiveStdin := '';
+                InHandleIdx := -1;
+                HasDevNullIn := True;
                 EffectiveHasStdin := True;
               end
               else
               begin
                 try
-                  ReadFileTextBounded(Redirs[PosIndex].Target, EffectiveStdin,
-                    IsBinaryIn);
+                  HandleIdx := Length(OpenedHandles);
+                  SetLength(OpenedHandles, HandleIdx + 1);
+                  OpenedHandles[HandleIdx] := FFs.Open(
+                    FFs.Normalize(Redirs[PosIndex].Target, FCwd), omRead);
+                  InHandleIdx := HandleIdx;
+                  HasDevNullIn := False;
                   EffectiveHasStdin := True;
                 except
                   on E: ESandboxFsError do
@@ -2412,6 +2542,33 @@ var
         end;
       end;
 
+      if HasDevNullIn then
+        EffectiveStdin := ''
+      else if InHandleIdx >= 0 then
+      begin
+        InSize := OpenedHandles[InHandleIdx].Size;
+        if InSize > FActiveMaxOutputBytes then
+          raise ESandboxShellLimitError.Create('shell input exceeds output limit');
+        if InSize = 0 then
+          EffectiveStdin := ''
+        else
+        begin
+          TempInBytes := InSize * 3;
+          ChargeMemory(TempInBytes, True);
+          try
+            PollWork;
+            EffectiveStdin := OpenedHandles[InHandleIdx].ReadText(
+              Integer(InSize));
+          finally
+            ChargeMemory(TempInBytes, False);
+          end;
+          RetainedInBytes := Int64(Length(EffectiveStdin)) * BYTES_PER_CHAR;
+          ChargeMemory(RetainedInBytes, True);
+          EffectiveStdinBytes := RetainedInBytes;
+        end;
+        OpenedHandles[InHandleIdx].Close;
+      end;
+
       { Pure variable assignments with no command persist into shell env. }
       if Length(Words) = 0 then
       begin
@@ -2424,10 +2581,11 @@ var
       InitBuffer(CmdOut);
       InitBuffer(CmdErr);
       LocalEnvSaved := nil;
+      LocalEnvSavedBytes := 0;
       try
         if Length(Assignments) > 0 then
         begin
-          LocalEnvSaved := CloneEnvironment(FEnv);
+          LocalEnvSaved := CloneEnvironment(FEnv, LocalEnvSavedBytes);
           for PosIndex := 0 to High(Assignments) do
             SetEnvironmentVariable(Assignments[PosIndex].Name,
               Assignments[PosIndex].Value);
@@ -2444,11 +2602,7 @@ var
         WriteToSink(OutSink, CmdOut.ToString);
         WriteToSink(ErrSink, CmdErr.ToString);
       finally
-        if Assigned(LocalEnvSaved) then
-        begin
-          FEnv.Free;
-          FEnv := LocalEnvSaved;
-        end;
+        RestoreEnvironment(LocalEnvSaved, LocalEnvSavedBytes);
         CmdErr.Release;
         CmdOut.Release;
       end;
@@ -2456,6 +2610,9 @@ var
       for HandleIdx := High(OpenedHandles) downto 0 do
         OpenedHandles[HandleIdx].Free;
       OpenedHandles := nil;
+      EffectiveStdin := '';
+      ChargeMemory(EffectiveStdinBytes, False);
+      Redirs := nil;
       Words := nil;
       CmdArgs := nil;
       Assignments := nil;
@@ -2542,6 +2699,7 @@ begin
   SavedCwd := FCwd;
   SavedOldCwd := FOldCwd;
   SavedEnv := nil;
+  SavedEnvBytes := 0;
 
   InitBuffer(OutputBuf);
   InitBuffer(ErrorBuf);
@@ -2569,7 +2727,7 @@ begin
 
       if AOptions.HasEnv or (Length(AOptions.Environment) > 0) then
       begin
-        SavedEnv := CloneEnvironment(FEnv);
+        SavedEnv := CloneEnvironment(FEnv, SavedEnvBytes);
         RestoreEnv := True;
         ApplyEnvironmentPairs(AOptions.Environment);
       end;
@@ -2748,10 +2906,7 @@ begin
         FOldCwd := SavedOldCwd;
       end;
       if RestoreEnv then
-      begin
-        FEnv.Free;
-        FEnv := SavedEnv;
-      end;
+        RestoreEnvironment(SavedEnv, SavedEnvBytes);
       FActiveMaxOutputBytes := SavedMaxOutputBytes;
     end;
   finally
@@ -4050,26 +4205,37 @@ var
   SyntaxErr: string;
   ResultBool: Boolean;
 
-  function EvalOr: Boolean; forward;
+  function EvalOr(const ADepth: Integer): Boolean; forward;
 
-  function EvalPrimary: Boolean;
+  function EvalPrimary(const ADepth: Integer): Boolean;
   var
     Tok, Op, RightVal, NormPath: string;
     LeftInt, RightInt: Int64;
   begin
+    PollWork;
     Result := False;
+    if ADepth > DEFAULT_SANDBOX_SHELL_MAX_EXPR_DEPTH then
+    begin
+      SyntaxErr := 'expression nesting limit exceeded';
+      Exit(False);
+    end;
     if Cursor >= Limit then
       Exit(False);
     Tok := Tokens[Cursor];
     if Tok = '!' then
     begin
       Inc(Cursor);
-      Exit(not EvalPrimary);
+      Result := not EvalPrimary(ADepth + 1);
+      if SyntaxErr <> '' then
+        Exit(False);
+      Exit;
     end;
     if Tok = '(' then
     begin
       Inc(Cursor);
-      Result := EvalOr;
+      Result := EvalOr(ADepth + 1);
+      if SyntaxErr <> '' then
+        Exit(False);
       if (Cursor >= Limit) or (Tokens[Cursor] <> ')') then
       begin
         SyntaxErr := 'missing '')''';
@@ -4162,28 +4328,32 @@ var
     Result := Length(Tok) > 0;
   end;
 
-  function EvalAnd: Boolean;
+  function EvalAnd(const ADepth: Integer): Boolean;
   var
     RightBool: Boolean;
   begin
-    Result := EvalPrimary;
+    PollWork;
+    Result := EvalPrimary(ADepth);
     while (SyntaxErr = '') and (Cursor < Limit) and (Tokens[Cursor] = '-a') do
     begin
+      PollWork;
       Inc(Cursor);
-      RightBool := EvalPrimary;
+      RightBool := EvalPrimary(ADepth);
       Result := Result and RightBool;
     end;
   end;
 
-  function EvalOr: Boolean;
+  function EvalOr(const ADepth: Integer): Boolean;
   var
     RightBool: Boolean;
   begin
-    Result := EvalAnd;
+    PollWork;
+    Result := EvalAnd(ADepth);
     while (SyntaxErr = '') and (Cursor < Limit) and (Tokens[Cursor] = '-o') do
     begin
+      PollWork;
       Inc(Cursor);
-      RightBool := EvalAnd;
+      RightBool := EvalAnd(ADepth);
       Result := Result or RightBool;
     end;
   end;
@@ -4207,7 +4377,7 @@ begin
   end;
   Cursor := 0;
   SyntaxErr := '';
-  ResultBool := EvalOr;
+  ResultBool := EvalOr(0);
   if (SyntaxErr = '') and (Cursor < Limit) then
     SyntaxErr := 'unexpected argument: ' + Tokens[Cursor];
   if SyntaxErr <> '' then

@@ -256,29 +256,47 @@ var
   GSnapshotRefused: Boolean;
   GSnapshotRefusal: string;
   GSetupError: UnicodeString;
-  GShellFuzzReserved: Int64;
-  GShellFuzzMemoryLimit: Int64;
-  GShellFuzzWorkSteps: QWord;
-  GShellFuzzWorkLimit: QWord;
+
+type
+  TShellFuzzAccounting = record
+    Reserved: Int64;
+    MemoryLimit: Int64;
+    WorkSteps: QWord;
+    WorkLimit: QWord;
+  end;
+  PShellFuzzAccounting = ^TShellFuzzAccounting;
+
+threadvar
+  TCurrentShellFuzzAccounting: PShellFuzzAccounting;
 
 function ShellFuzzBytesHook(const ABytes: Int64;
   const AReserve: Boolean): Boolean;
+var
+  State: PShellFuzzAccounting;
 begin
+  State := TCurrentShellFuzzAccounting;
+  if State = nil then
+    Exit(True);
   if AReserve then
   begin
-    if GShellFuzzReserved + ABytes > GShellFuzzMemoryLimit then
+    if State^.Reserved + ABytes > State^.MemoryLimit then
       Exit(False);
-    Inc(GShellFuzzReserved, ABytes);
+    Inc(State^.Reserved, ABytes);
   end
   else
-    Dec(GShellFuzzReserved, ABytes);
+    Dec(State^.Reserved, ABytes);
   Result := True;
 end;
 
 function ShellFuzzWorkHook(const AUnits: QWord): Boolean;
+var
+  State: PShellFuzzAccounting;
 begin
-  Inc(GShellFuzzWorkSteps, AUnits);
-  Result := GShellFuzzWorkSteps <= GShellFuzzWorkLimit;
+  State := TCurrentShellFuzzAccounting;
+  if State = nil then
+    Exit(True);
+  Inc(State^.WorkSteps, AUnits);
+  Result := State^.WorkSteps <= State^.WorkLimit;
 end;
 
 procedure TFuzzConsole.Discard(const AMethod, ALine: UnicodeString);
@@ -994,53 +1012,61 @@ const
   SHELL_FUZZ_WORK_CAP = 50000;
 var
   Context: TGocciaSandboxContext;
+  Accounting: TShellFuzzAccounting;
+  PreviousAccounting: PShellFuzzAccounting;
   PreviousBytesHook: TNativeBytesHook;
   PreviousWorkHook: TNativeWorkHook;
   Detail, Trace: string;
 begin
   Result := EXIT_OK;
+  Accounting.Reserved := 0;
+  Accounting.WorkSteps := 0;
+  Accounting.MemoryLimit := SHELL_FUZZ_MEMORY_CAP;
+  Accounting.WorkLimit := SHELL_FUZZ_WORK_CAP;
+  PreviousAccounting := TCurrentShellFuzzAccounting;
   PreviousBytesHook := NativeBytesHook;
   PreviousWorkHook := NativeWorkHook;
-  GShellFuzzReserved := 0;
-  GShellFuzzWorkSteps := 0;
-  GShellFuzzMemoryLimit := SHELL_FUZZ_MEMORY_CAP;
-  GShellFuzzWorkLimit := SHELL_FUZZ_WORK_CAP;
+  TCurrentShellFuzzAccounting := @Accounting;
   NativeBytesHook := @ShellFuzzBytesHook;
   NativeWorkHook := @ShellFuzzWorkHook;
-  Context := TGocciaSandboxContext.Create(SHELL_FUZZ_FS_QUOTA,
-    SHELL_FUZZ_NODE_QUOTA);
   try
-    Context.Fs.MakeDirectory('/work', True);
-    Context.Fs.WriteAllText('/work/a.txt', 'alpha 1'#10'beta 2'#10'alpha 3'#10);
-    Context.Fs.WriteAllText('/work/b.ts', 'export const x = 42;'#10);
-    Context.Shell.MaxOutputBytes := SHELL_FUZZ_OUTPUT_CAP;
+    Context := TGocciaSandboxContext.Create(SHELL_FUZZ_FS_QUOTA,
+      SHELL_FUZZ_NODE_QUOTA);
     try
-      Context.Shell.Exec(ASource);
-      Report('sandbox-shell', foCompleted, '');
-    except
-      on E: ENativeWorkStopped do
-        Report('sandbox-shell', foInstructionLimit, E.Message);
-      on E: ENativeMemoryLimit do
-        Report('sandbox-shell', foMemoryLimit, E.Message);
-      on E: ESandboxShellLimitError do
-        Report('sandbox-shell', foMemoryLimit, E.Message);
-      on E: Exception do
-      begin
-        Detail := E.ClassName + ': ' + E.Message;
-        Trace := CaptureBackTrace;
-        ReportFault('the sandbox shell', Detail, Trace);
-        Result := 1;
+      Context.Fs.MakeDirectory('/work', True);
+      Context.Fs.WriteAllText('/work/a.txt', 'alpha 1'#10'beta 2'#10'alpha 3'#10);
+      Context.Fs.WriteAllText('/work/b.ts', 'export const x = 42;'#10);
+      Context.Shell.MaxOutputBytes := SHELL_FUZZ_OUTPUT_CAP;
+      try
+        Context.Shell.Exec(ASource);
+        Report('sandbox-shell', foCompleted, '');
+      except
+        on E: ENativeWorkStopped do
+          Report('sandbox-shell', foInstructionLimit, E.Message);
+        on E: ENativeMemoryLimit do
+          Report('sandbox-shell', foMemoryLimit, E.Message);
+        on E: ESandboxShellLimitError do
+          Report('sandbox-shell', foMemoryLimit, E.Message);
+        on E: Exception do
+        begin
+          Detail := E.ClassName + ': ' + E.Message;
+          Trace := CaptureBackTrace;
+          ReportFault('the sandbox shell', Detail, Trace);
+          Result := 1;
+        end;
       end;
+    finally
+      Context.Free;
     end;
-    if (Result = EXIT_OK) and (GShellFuzzReserved <> 0) then
+    if (Result = EXIT_OK) and (Accounting.Reserved <> 0) then
     begin
       ReportFault('the sandbox shell',
-        Format('unreleased native byte reservation: %d', [GShellFuzzReserved]),
+        Format('unreleased native byte reservation: %d', [Accounting.Reserved]),
         '');
       Result := 1;
     end;
   finally
-    Context.Free;
+    TCurrentShellFuzzAccounting := PreviousAccounting;
     NativeBytesHook := PreviousBytesHook;
     NativeWorkHook := PreviousWorkHook;
   end;

@@ -238,7 +238,7 @@ var
   PatIdx, SubjIdx, StarPat, StarSubj, PatLen, SubjLen: Integer;
 
   function MatchClass(const APos: Integer; const ACh: Char;
-    out ANextPos: Integer): Boolean;
+    out ANextPos: Integer; out AIsClass: Boolean): Boolean;
   var
     Cursor: Integer;
     Negated, FirstItem, Hit: Boolean;
@@ -257,6 +257,7 @@ var
     begin
       if (Pat[Cursor] = ']') and (not FirstItem) then
       begin
+        AIsClass := True;
         ANextPos := Cursor + 1;
         if Negated then
           Exit(not Hit)
@@ -280,12 +281,14 @@ var
         Inc(Cursor);
       end;
     end;
+    AIsClass := False;
     ANextPos := APos + 1;
-    Result := ACh = '[';
+    Result := False;
   end;
 
 var
   NextPat: Integer;
+  ClassMatched, IsClass: Boolean;
 begin
   AShell.PollWork;
   if AIgnoreCase then
@@ -317,11 +320,27 @@ begin
       Inc(PatIdx);
       Inc(SubjIdx);
     end
-    else if (PatIdx <= PatLen) and (Pat[PatIdx] = '[') and
-      MatchClass(PatIdx, Subj[SubjIdx], NextPat) then
+    else if (PatIdx <= PatLen) and (Pat[PatIdx] = '[') then
     begin
-      PatIdx := NextPat;
-      Inc(SubjIdx);
+      ClassMatched := MatchClass(PatIdx, Subj[SubjIdx], NextPat, IsClass);
+      if ClassMatched then
+      begin
+        PatIdx := NextPat;
+        Inc(SubjIdx);
+      end
+      else if (not IsClass) and (Subj[SubjIdx] = '[') then
+      begin
+        Inc(PatIdx);
+        Inc(SubjIdx);
+      end
+      else if StarPat > 0 then
+      begin
+        PatIdx := StarPat + 1;
+        Inc(StarSubj);
+        SubjIdx := StarSubj;
+      end
+      else
+        Exit(False);
     end
     else if (PatIdx <= PatLen) and (Pat[PatIdx] = Subj[SubjIdx]) then
     begin
@@ -1880,8 +1899,21 @@ var
   CmdName: string;
   InitialArgs, Items, CallArgs: TStringArray;
   Index, ItemIdx, EndIdx, ArgIdx, Invocations, SubExit: Integer;
-  CallArgsBytes, AddedBytes: Int64;
+  ItemsBytes, CallArgsBytes, AddedBytes: Int64;
   Arg: string;
+
+  procedure AppendParsedItem(const AItem: string);
+  var
+    ItemBytes: Int64;
+  begin
+    ItemBytes := Int64(Length(AItem)) * BYTES_PER_CHAR + SizeOf(Pointer);
+    if ItemsBytes + ItemBytes > AShell.ActiveMaxOutputBytes then
+      raise ESandboxShellLimitError.Create('xargs input size limit exceeded');
+    AShell.ChargeMemory(ItemBytes, True);
+    Inc(ItemsBytes, ItemBytes);
+    SetLength(Items, Length(Items) + 1);
+    Items[High(Items)] := AItem;
+  end;
 
   procedure ParseStdinItems;
   var
@@ -1903,10 +1935,7 @@ var
         if (PosIdx > LenIn) or (AStdin[PosIdx] = #0) then
         begin
           if PosIdx > StartPos then
-          begin
-            SetLength(Items, Length(Items) + 1);
-            Items[High(Items)] := Copy(AStdin, StartPos, PosIdx - StartPos);
-          end;
+            AppendParsedItem(Copy(AStdin, StartPos, PosIdx - StartPos));
           StartPos := PosIdx + 1;
         end;
       end;
@@ -1924,10 +1953,7 @@ var
         begin
           Arg := StripTrailingCR(Copy(AStdin, StartPos, PosIdx - StartPos));
           if Arg <> '' then
-          begin
-            SetLength(Items, Length(Items) + 1);
-            Items[High(Items)] := Arg;
-          end;
+            AppendParsedItem(Arg);
           StartPos := PosIdx + 1;
         end;
       end;
@@ -1965,8 +1991,7 @@ var
             ItemBuf.AppendChar(AStdin[PosIdx]);
           Inc(PosIdx);
         end;
-        SetLength(Items, Length(Items) + 1);
-        Items[High(Items)] := ItemBuf.ToString;
+        AppendParsedItem(ItemBuf.ToString);
       end;
     finally
       ItemBuf.Release;
@@ -2062,33 +2087,71 @@ begin
     Inc(Index);
   end;
 
-  ParseStdinItems;
-  if Length(Items) = 0 then
-    Exit;
+  Items := nil;
+  ItemsBytes := 0;
+  try
+    ParseStdinItems;
+    if Length(Items) = 0 then
+      Exit;
 
-  Invocations := 0;
-  if HasReplace then
-  begin
-    for ItemIdx := 0 to High(Items) do
+    Invocations := 0;
+    if HasReplace then
+    begin
+      for ItemIdx := 0 to High(Items) do
+      begin
+        AShell.PollWork;
+        Inc(Invocations);
+        if Invocations > DEFAULT_SANDBOX_SHELL_MAX_XARGS_INVOCATIONS then
+          raise ESandboxShellLimitError.Create('xargs invocation limit exceeded');
+        SetLength(CallArgs, Length(InitialArgs));
+        CallArgsBytes := 0;
+        try
+          for ArgIdx := 0 to High(InitialArgs) do
+          begin
+            AShell.PollWork;
+            CallArgs[ArgIdx] := BoundedReplaceAll(AShell, InitialArgs[ArgIdx],
+              ReplaceStr, Items[ItemIdx]);
+            AddedBytes := Int64(Length(CallArgs[ArgIdx])) * BYTES_PER_CHAR;
+            if CallArgsBytes + AddedBytes > AShell.ActiveMaxOutputBytes then
+              raise ESandboxShellLimitError.Create('xargs argument size limit exceeded');
+            AShell.ChargeMemory(AddedBytes, True);
+            Inc(CallArgsBytes, AddedBytes);
+          end;
+          SubExit := SANDBOX_SHELL_EXIT_OK;
+          AShell.InvokeSubcommand(CmdName, CallArgs, '', False, AOutput, AError,
+            SubExit);
+          if SubExit <> SANDBOX_SHELL_EXIT_OK then
+            AExitCode := SubExit;
+        finally
+          CallArgs := nil;
+          AShell.ChargeMemory(CallArgsBytes, False);
+        end;
+      end;
+      Exit;
+    end;
+
+    if MaxArgs <= 0 then
+      MaxArgs := Length(Items);
+
+    ItemIdx := 0;
+    while ItemIdx <= High(Items) do
     begin
       AShell.PollWork;
       Inc(Invocations);
       if Invocations > DEFAULT_SANDBOX_SHELL_MAX_XARGS_INVOCATIONS then
         raise ESandboxShellLimitError.Create('xargs invocation limit exceeded');
-      SetLength(CallArgs, Length(InitialArgs));
-      CallArgsBytes := 0;
+      EndIdx := ItemIdx + MaxArgs - 1;
+      if EndIdx > High(Items) then
+        EndIdx := High(Items);
+      CallArgsBytes := Int64(Length(InitialArgs) + (EndIdx - ItemIdx + 1)) *
+        SizeOf(Pointer);
+      AShell.ChargeMemory(CallArgsBytes, True);
       try
+        SetLength(CallArgs, Length(InitialArgs) + (EndIdx - ItemIdx + 1));
         for ArgIdx := 0 to High(InitialArgs) do
-        begin
-          AShell.PollWork;
-          CallArgs[ArgIdx] := BoundedReplaceAll(AShell, InitialArgs[ArgIdx],
-            ReplaceStr, Items[ItemIdx]);
-          AddedBytes := Int64(Length(CallArgs[ArgIdx])) * BYTES_PER_CHAR;
-          if CallArgsBytes + AddedBytes > AShell.ActiveMaxOutputBytes then
-            raise ESandboxShellLimitError.Create('xargs argument size limit exceeded');
-          AShell.ChargeMemory(AddedBytes, True);
-          Inc(CallArgsBytes, AddedBytes);
-        end;
+          CallArgs[ArgIdx] := InitialArgs[ArgIdx];
+        for ArgIdx := ItemIdx to EndIdx do
+          CallArgs[Length(InitialArgs) + (ArgIdx - ItemIdx)] := Items[ArgIdx];
         SubExit := SANDBOX_SHELL_EXIT_OK;
         AShell.InvokeSubcommand(CmdName, CallArgs, '', False, AOutput, AError,
           SubExit);
@@ -2098,34 +2161,11 @@ begin
         CallArgs := nil;
         AShell.ChargeMemory(CallArgsBytes, False);
       end;
+      ItemIdx := EndIdx + 1;
     end;
-    Exit;
-  end;
-
-  if MaxArgs <= 0 then
-    MaxArgs := Length(Items);
-
-  ItemIdx := 0;
-  while ItemIdx <= High(Items) do
-  begin
-    AShell.PollWork;
-    Inc(Invocations);
-    if Invocations > DEFAULT_SANDBOX_SHELL_MAX_XARGS_INVOCATIONS then
-      raise ESandboxShellLimitError.Create('xargs invocation limit exceeded');
-    EndIdx := ItemIdx + MaxArgs - 1;
-    if EndIdx > High(Items) then
-      EndIdx := High(Items);
-    SetLength(CallArgs, Length(InitialArgs) + (EndIdx - ItemIdx + 1));
-    for ArgIdx := 0 to High(InitialArgs) do
-      CallArgs[ArgIdx] := InitialArgs[ArgIdx];
-    for ArgIdx := ItemIdx to EndIdx do
-      CallArgs[Length(InitialArgs) + (ArgIdx - ItemIdx)] := Items[ArgIdx];
-    SubExit := SANDBOX_SHELL_EXIT_OK;
-    AShell.InvokeSubcommand(CmdName, CallArgs, '', False, AOutput, AError,
-      SubExit);
-    if SubExit <> SANDBOX_SHELL_EXIT_OK then
-      AExitCode := SubExit;
-    ItemIdx := EndIdx + 1;
+  finally
+    Items := nil;
+    AShell.ChargeMemory(ItemsBytes, False);
   end;
 end;
 
@@ -2144,22 +2184,14 @@ type
   );
 
   PFindExpr = ^TFindExpr;
+  TFindExprArray = array of PFindExpr;
   TFindExpr = record
     Kind: TFindExprKind;
     Pattern: string;
     WantDir: Boolean;
     LeftChild: PFindExpr;
-    RightChild: PFindExpr;
+    Children: TFindExprArray;
   end;
-
-procedure FreeFindExpr(const ANode: PFindExpr);
-begin
-  if ANode = nil then
-    Exit;
-  FreeFindExpr(ANode^.LeftChild);
-  FreeFindExpr(ANode^.RightChild);
-  Dispose(ANode);
-end;
 
 procedure ExecFindCommand(const AShell: TSandboxShell;
   const AArgs: TStringArray; var AOutput, AError: TSandboxShellBuffer;
@@ -2167,25 +2199,42 @@ procedure ExecFindCommand(const AShell: TSandboxShell;
 var
   Roots: TStringArray;
   ExprArgs: TStringArray;
-  Index, Cursor, MaxDepth, MinDepth: Integer;
+  AllocatedNodes: TFindExprArray;
+  Index, Cursor, MaxDepth, MinDepth, NodeCount: Integer;
   RootExpr: PFindExpr;
   ParseErr: string;
 
   function NewNode(const AKind: TFindExprKind): PFindExpr;
   begin
+    AShell.PollWork;
+    if NodeCount >= DEFAULT_SANDBOX_SHELL_MAX_EXPR_NODES then
+    begin
+      ParseErr := 'expression complexity limit exceeded';
+      Exit(nil);
+    end;
     New(Result);
     Result^ := Default(TFindExpr);
     Result^.Kind := AKind;
+    if NodeCount >= Length(AllocatedNodes) then
+      SetLength(AllocatedNodes, NodeCount * 2 + 16);
+    AllocatedNodes[NodeCount] := Result;
+    Inc(NodeCount);
   end;
 
-  function ParseOr: PFindExpr; forward;
+  function ParseOr(const ADepth: Integer): PFindExpr; forward;
 
-  function ParsePrimary: PFindExpr;
+  function ParsePrimary(const ADepth: Integer): PFindExpr;
   var
     Tok: string;
     Sub: PFindExpr;
   begin
+    AShell.PollWork;
     Result := nil;
+    if ADepth > DEFAULT_SANDBOX_SHELL_MAX_EXPR_DEPTH then
+    begin
+      ParseErr := 'expression nesting limit exceeded';
+      Exit;
+    end;
     if Cursor > High(ExprArgs) then
     begin
       ParseErr := 'missing expression';
@@ -2195,29 +2244,24 @@ var
     if (Tok = '!') or (Tok = '-not') then
     begin
       Inc(Cursor);
-      Sub := ParsePrimary;
+      Sub := ParsePrimary(ADepth + 1);
       if ParseErr <> '' then
-      begin
-        FreeFindExpr(Sub);
         Exit(nil);
-      end;
       Result := NewNode(fekNot);
+      if Result = nil then
+        Exit(nil);
       Result^.LeftChild := Sub;
       Exit;
     end;
     if Tok = '(' then
     begin
       Inc(Cursor);
-      Result := ParseOr;
+      Result := ParseOr(ADepth + 1);
       if ParseErr <> '' then
-      begin
-        FreeFindExpr(Result);
         Exit(nil);
-      end;
       if (Cursor > High(ExprArgs)) or (ExprArgs[Cursor] <> ')') then
       begin
         ParseErr := 'missing '')''';
-        FreeFindExpr(Result);
         Exit(nil);
       end;
       Inc(Cursor);
@@ -2237,6 +2281,8 @@ var
         Result := NewNode(fekIName)
       else
         Result := NewNode(fekPath);
+      if Result = nil then
+        Exit(nil);
       Result^.Pattern := ExprArgs[Cursor];
       Inc(Cursor);
       Exit;
@@ -2251,6 +2297,8 @@ var
         Exit(nil);
       end;
       Result := NewNode(fekType);
+      if Result = nil then
+        Exit(nil);
       Result^.WantDir := ExprArgs[Cursor] = 'd';
       Inc(Cursor);
       Exit;
@@ -2291,55 +2339,93 @@ var
     Result := (Tok <> '-o') and (Tok <> '-or') and (Tok <> ')');
   end;
 
-  function ParseAnd: PFindExpr;
+  function ParseAnd(const ADepth: Integer): PFindExpr;
   var
-    RightNode, Combined: PFindExpr;
+    FirstNode, NextNode, Combined: PFindExpr;
+    Items: TFindExprArray;
+    Count: Integer;
   begin
-    Result := ParsePrimary;
+    AShell.PollWork;
+    if ADepth > DEFAULT_SANDBOX_SHELL_MAX_EXPR_DEPTH then
+    begin
+      ParseErr := 'expression nesting limit exceeded';
+      Exit(nil);
+    end;
+    FirstNode := ParsePrimary(ADepth);
+    if (ParseErr <> '') or (not IsNextPrimaryStart) then
+      Exit(FirstNode);
+    Items := nil;
+    SetLength(Items, 2);
+    Items[0] := FirstNode;
+    Count := 1;
     while (ParseErr = '') and IsNextPrimaryStart do
     begin
+      AShell.PollWork;
       if (ExprArgs[Cursor] = '-a') or (ExprArgs[Cursor] = '-and') then
         Inc(Cursor);
-      RightNode := ParsePrimary;
+      NextNode := ParsePrimary(ADepth);
       if ParseErr <> '' then
-      begin
-        FreeFindExpr(RightNode);
-        FreeFindExpr(Result);
         Exit(nil);
-      end;
-      Combined := NewNode(fekAnd);
-      Combined^.LeftChild := Result;
-      Combined^.RightChild := RightNode;
-      Result := Combined;
+      if Count >= Length(Items) then
+        SetLength(Items, Count * 2);
+      Items[Count] := NextNode;
+      Inc(Count);
     end;
+    SetLength(Items, Count);
+    Combined := NewNode(fekAnd);
+    if Combined = nil then
+      Exit(nil);
+    Combined^.Children := Items;
+    Result := Combined;
   end;
 
-  function ParseOr: PFindExpr;
+  function ParseOr(const ADepth: Integer): PFindExpr;
   var
-    RightNode, Combined: PFindExpr;
+    FirstNode, NextNode, Combined: PFindExpr;
+    Items: TFindExprArray;
+    Count: Integer;
   begin
-    Result := ParseAnd;
+    AShell.PollWork;
+    if ADepth > DEFAULT_SANDBOX_SHELL_MAX_EXPR_DEPTH then
+    begin
+      ParseErr := 'expression nesting limit exceeded';
+      Exit(nil);
+    end;
+    FirstNode := ParseAnd(ADepth);
+    if (ParseErr <> '') or (Cursor > High(ExprArgs)) or
+       ((ExprArgs[Cursor] <> '-o') and (ExprArgs[Cursor] <> '-or')) then
+      Exit(FirstNode);
+    Items := nil;
+    SetLength(Items, 2);
+    Items[0] := FirstNode;
+    Count := 1;
     while (ParseErr = '') and (Cursor <= High(ExprArgs)) and
       ((ExprArgs[Cursor] = '-o') or (ExprArgs[Cursor] = '-or')) do
     begin
+      AShell.PollWork;
       Inc(Cursor);
-      RightNode := ParseAnd;
+      NextNode := ParseAnd(ADepth);
       if ParseErr <> '' then
-      begin
-        FreeFindExpr(RightNode);
-        FreeFindExpr(Result);
         Exit(nil);
-      end;
-      Combined := NewNode(fekOr);
-      Combined^.LeftChild := Result;
-      Combined^.RightChild := RightNode;
-      Result := Combined;
+      if Count >= Length(Items) then
+        SetLength(Items, Count * 2);
+      Items[Count] := NextNode;
+      Inc(Count);
     end;
+    SetLength(Items, Count);
+    Combined := NewNode(fekOr);
+    if Combined = nil then
+      Exit(nil);
+    Combined^.Children := Items;
+    Result := Combined;
   end;
 
   function EvalExpr(const ANode: PFindExpr; const ADisplayPath, ABaseName: string;
     const AIsDir: Boolean): Boolean;
+  var
+    ChildIdx: Integer;
   begin
+    AShell.PollWork;
     if ANode = nil then
       Exit(True);
     case ANode^.Kind of
@@ -2353,10 +2439,22 @@ var
       fekType: Result := AIsDir = ANode^.WantDir;
       fekNot: Result := not EvalExpr(ANode^.LeftChild, ADisplayPath, ABaseName,
         AIsDir);
-      fekAnd: Result := EvalExpr(ANode^.LeftChild, ADisplayPath, ABaseName,
-        AIsDir) and EvalExpr(ANode^.RightChild, ADisplayPath, ABaseName, AIsDir);
-      fekOr: Result := EvalExpr(ANode^.LeftChild, ADisplayPath, ABaseName,
-        AIsDir) or EvalExpr(ANode^.RightChild, ADisplayPath, ABaseName, AIsDir);
+      fekAnd:
+        begin
+          Result := True;
+          for ChildIdx := 0 to High(ANode^.Children) do
+            if not EvalExpr(ANode^.Children[ChildIdx], ADisplayPath, ABaseName,
+              AIsDir) then
+              Exit(False);
+        end;
+      fekOr:
+        begin
+          Result := False;
+          for ChildIdx := 0 to High(ANode^.Children) do
+            if EvalExpr(ANode^.Children[ChildIdx], ADisplayPath, ABaseName,
+              AIsDir) then
+              Exit(True);
+        end;
     else
       Result := True;
     end;
@@ -2438,23 +2536,24 @@ begin
 
   MaxDepth := DEFAULT_SANDBOX_SHELL_MAX_TREE_DEPTH;
   MinDepth := 0;
+  AllocatedNodes := nil;
+  NodeCount := 0;
   RootExpr := nil;
   ParseErr := '';
-  if Length(ExprArgs) > 0 then
-  begin
-    Cursor := 0;
-    RootExpr := ParseOr;
-    if (ParseErr = '') and (Cursor <= High(ExprArgs)) then
-      ParseErr := 'unexpected argument: ' + ExprArgs[Cursor];
-    if ParseErr <> '' then
-    begin
-      FreeFindExpr(RootExpr);
-      AShell.WriteUsageError(AError, AExitCode, 'find', ParseErr);
-      Exit;
-    end;
-  end;
-
   try
+    if Length(ExprArgs) > 0 then
+    begin
+      Cursor := 0;
+      RootExpr := ParseOr(0);
+      if (ParseErr = '') and (Cursor <= High(ExprArgs)) then
+        ParseErr := 'unexpected argument: ' + ExprArgs[Cursor];
+      if ParseErr <> '' then
+      begin
+        AShell.WriteUsageError(AError, AExitCode, 'find', ParseErr);
+        Exit;
+      end;
+    end;
+
     for Index := 0 to High(Roots) do
     begin
       AShell.PollWork;
@@ -2476,7 +2575,9 @@ begin
       WalkFind(NormRoot, Roots[Index], BaseName, StatInfo.Kind = nkDirectory, 0);
     end;
   finally
-    FreeFindExpr(RootExpr);
+    for Index := NodeCount - 1 downto 0 do
+      Dispose(AllocatedNodes[Index]);
+    AllocatedNodes := nil;
   end;
 end;
 
@@ -2647,13 +2748,23 @@ var
     end;
   end;
 
+  procedure FreeSedCommandHandles(var ACmd: TSedCommand);
+  begin
+    AShell.FreeRegex(ACmd.StartAddr.RegexHandle, ACmd.StartAddr.IsHostHandle);
+    ACmd.StartAddr.RegexHandle := nil;
+    AShell.FreeRegex(ACmd.EndAddr.RegexHandle, ACmd.EndAddr.IsHostHandle);
+    ACmd.EndAddr.RegexHandle := nil;
+    AShell.FreeRegex(ACmd.RegexHandle, ACmd.IsHostHandle);
+    ACmd.RegexHandle := nil;
+  end;
+
   function ParseScript(const AScript: string; out AErr: string): Boolean;
   var
     Cursor, ScriptLen: Integer;
     Cmd: TSedCommand;
     CmdChar, Delim: Char;
     PatText, RepText, RegErr: string;
-    IgnoreCase: Boolean;
+    IgnoreCase, CmdOwned: Boolean;
   begin
     AErr := '';
     Cursor := 1;
@@ -2670,162 +2781,145 @@ var
         Break;
 
       Cmd := Default(TSedCommand);
-      if ParseAddress(AScript, Cursor, Cmd.StartAddr, AErr) then
-      begin
-        Cmd.HasStart := True;
-        while (Cursor <= ScriptLen) and
-          ((AScript[Cursor] = ' ') or (AScript[Cursor] = #9)) do
-          Inc(Cursor);
-        if (Cursor <= ScriptLen) and (AScript[Cursor] = ',') then
+      CmdOwned := True;
+      try
+        if ParseAddress(AScript, Cursor, Cmd.StartAddr, AErr) then
         begin
-          Inc(Cursor);
-          if not ParseAddress(AScript, Cursor, Cmd.EndAddr, AErr) then
+          Cmd.HasStart := True;
+          while (Cursor <= ScriptLen) and
+            ((AScript[Cursor] = ' ') or (AScript[Cursor] = #9)) do
+            Inc(Cursor);
+          if (Cursor <= ScriptLen) and (AScript[Cursor] = ',') then
           begin
-            if AErr = '' then
-              AErr := 'expected second address after '',''';
-            AShell.FreeRegex(Cmd.StartAddr.RegexHandle,
-              Cmd.StartAddr.IsHostHandle);
-            Exit(False);
+            Inc(Cursor);
+            if not ParseAddress(AScript, Cursor, Cmd.EndAddr, AErr) then
+            begin
+              if AErr = '' then
+                AErr := 'expected second address after '',''';
+              Exit(False);
+            end;
+            Cmd.HasEnd := True;
           end;
-          Cmd.HasEnd := True;
-        end;
-      end
-      else if AErr <> '' then
-        Exit(False);
+        end
+        else if AErr <> '' then
+          Exit(False);
 
-      while (Cursor <= ScriptLen) and
-        ((AScript[Cursor] = ' ') or (AScript[Cursor] = #9)) do
-        Inc(Cursor);
-      if (Cursor <= ScriptLen) and (AScript[Cursor] = '!') then
-      begin
-        Cmd.NegateAddr := True;
-        Inc(Cursor);
         while (Cursor <= ScriptLen) and
           ((AScript[Cursor] = ' ') or (AScript[Cursor] = #9)) do
           Inc(Cursor);
-      end;
-      if Cursor > ScriptLen then
-      begin
-        AErr := 'missing command';
-        AShell.FreeRegex(Cmd.StartAddr.RegexHandle, Cmd.StartAddr.IsHostHandle);
-        AShell.FreeRegex(Cmd.EndAddr.RegexHandle, Cmd.EndAddr.IsHostHandle);
-        Exit(False);
-      end;
-
-      CmdChar := AScript[Cursor];
-      Inc(Cursor);
-      case CmdChar of
-        'p': Cmd.Kind := sckPrint;
-        'd': Cmd.Kind := sckDelete;
-        'q': Cmd.Kind := sckQuit;
-        '=': Cmd.Kind := sckLineNumber;
-        's':
-          begin
-            if Cursor > ScriptLen then
-            begin
-              AErr := 'unterminated s command';
-              AShell.FreeRegex(Cmd.StartAddr.RegexHandle, Cmd.StartAddr.IsHostHandle);
-              AShell.FreeRegex(Cmd.EndAddr.RegexHandle, Cmd.EndAddr.IsHostHandle);
-              Exit(False);
-            end;
-            Delim := AScript[Cursor];
+        if (Cursor <= ScriptLen) and (AScript[Cursor] = '!') then
+        begin
+          Cmd.NegateAddr := True;
+          Inc(Cursor);
+          while (Cursor <= ScriptLen) and
+            ((AScript[Cursor] = ' ') or (AScript[Cursor] = #9)) do
             Inc(Cursor);
-            if (not ParseDelimited(AScript, Cursor, Delim, PatText)) or
-               (not ParseDelimited(AScript, Cursor, Delim, RepText)) then
+        end;
+        if Cursor > ScriptLen then
+        begin
+          AErr := 'missing command';
+          Exit(False);
+        end;
+
+        CmdChar := AScript[Cursor];
+        Inc(Cursor);
+        case CmdChar of
+          'p': Cmd.Kind := sckPrint;
+          'd': Cmd.Kind := sckDelete;
+          'q': Cmd.Kind := sckQuit;
+          '=': Cmd.Kind := sckLineNumber;
+          's':
             begin
-              AErr := 'unterminated s command';
-              AShell.FreeRegex(Cmd.StartAddr.RegexHandle, Cmd.StartAddr.IsHostHandle);
-              AShell.FreeRegex(Cmd.EndAddr.RegexHandle, Cmd.EndAddr.IsHostHandle);
-              Exit(False);
-            end;
-            IgnoreCase := False;
-            Cmd.NthOccurrence := 0;
-            while (Cursor <= ScriptLen) and (AScript[Cursor] <> ';') and
-              (AScript[Cursor] <> #10) and (AScript[Cursor] <> #13) and
-              (AScript[Cursor] <> ' ') and (AScript[Cursor] <> #9) do
-            begin
-              case AScript[Cursor] of
-                'g': Cmd.GlobalFlag := True;
-                'i', 'I': IgnoreCase := True;
-                'p': Cmd.PrintFlag := True;
-                '0'..'9':
-                  begin
-                    if (Cmd.NthOccurrence = 0) and (AScript[Cursor] = '0') then
-                    begin
-                      AErr := 'invalid s occurrence count: 0';
-                      AShell.FreeRegex(Cmd.StartAddr.RegexHandle, Cmd.StartAddr.IsHostHandle);
-                      AShell.FreeRegex(Cmd.EndAddr.RegexHandle, Cmd.EndAddr.IsHostHandle);
-                      Exit(False);
-                    end;
-                    if Int64(Cmd.NthOccurrence) * 10 +
-                       (Ord(AScript[Cursor]) - Ord('0')) > High(Integer) then
-                    begin
-                      AErr := 's occurrence count overflow';
-                      AShell.FreeRegex(Cmd.StartAddr.RegexHandle, Cmd.StartAddr.IsHostHandle);
-                      AShell.FreeRegex(Cmd.EndAddr.RegexHandle, Cmd.EndAddr.IsHostHandle);
-                      Exit(False);
-                    end;
-                    Cmd.NthOccurrence := Cmd.NthOccurrence * 10 +
-                      (Ord(AScript[Cursor]) - Ord('0'));
-                  end;
-              else
-                AErr := 'unknown s flag: ' + AScript[Cursor];
-                AShell.FreeRegex(Cmd.StartAddr.RegexHandle, Cmd.StartAddr.IsHostHandle);
-                AShell.FreeRegex(Cmd.EndAddr.RegexHandle, Cmd.EndAddr.IsHostHandle);
+              if Cursor > ScriptLen then
+              begin
+                AErr := 'unterminated s command';
                 Exit(False);
               end;
+              Delim := AScript[Cursor];
               Inc(Cursor);
+              if (not ParseDelimited(AScript, Cursor, Delim, PatText)) or
+                 (not ParseDelimited(AScript, Cursor, Delim, RepText)) then
+              begin
+                AErr := 'unterminated s command';
+                Exit(False);
+              end;
+              IgnoreCase := False;
+              Cmd.NthOccurrence := 0;
+              while (Cursor <= ScriptLen) and (AScript[Cursor] <> ';') and
+                (AScript[Cursor] <> #10) and (AScript[Cursor] <> #13) and
+                (AScript[Cursor] <> ' ') and (AScript[Cursor] <> #9) do
+              begin
+                case AScript[Cursor] of
+                  'g': Cmd.GlobalFlag := True;
+                  'i', 'I': IgnoreCase := True;
+                  'p': Cmd.PrintFlag := True;
+                  '0'..'9':
+                    begin
+                      if (Cmd.NthOccurrence = 0) and (AScript[Cursor] = '0') then
+                      begin
+                        AErr := 'invalid s occurrence count: 0';
+                        Exit(False);
+                      end;
+                      if Int64(Cmd.NthOccurrence) * 10 +
+                         (Ord(AScript[Cursor]) - Ord('0')) > High(Integer) then
+                      begin
+                        AErr := 's occurrence count overflow';
+                        Exit(False);
+                      end;
+                      Cmd.NthOccurrence := Cmd.NthOccurrence * 10 +
+                        (Ord(AScript[Cursor]) - Ord('0'));
+                    end;
+                else
+                  AErr := 'unknown s flag: ' + AScript[Cursor];
+                  Exit(False);
+                end;
+                Inc(Cursor);
+              end;
+              if not AShell.CompileRegex(PatText, False, IgnoreCase,
+                Cmd.RegexHandle, Cmd.IsHostHandle, RegErr) then
+              begin
+                AErr := 'invalid regex: ' + RegErr;
+                Exit(False);
+              end;
+              Cmd.Kind := sckSubstitute;
+              Cmd.Replacement := RepText;
             end;
-            if not AShell.CompileRegex(PatText, False, IgnoreCase,
-              Cmd.RegexHandle, Cmd.IsHostHandle, RegErr) then
+          'y':
             begin
-              AErr := 'invalid regex: ' + RegErr;
-              AShell.FreeRegex(Cmd.StartAddr.RegexHandle, Cmd.StartAddr.IsHostHandle);
-              AShell.FreeRegex(Cmd.EndAddr.RegexHandle, Cmd.EndAddr.IsHostHandle);
-              Exit(False);
+              if Cursor > ScriptLen then
+              begin
+                AErr := 'unterminated y command';
+                Exit(False);
+              end;
+              Delim := AScript[Cursor];
+              Inc(Cursor);
+              if (not ParseDelimited(AScript, Cursor, Delim, PatText)) or
+                 (not ParseDelimited(AScript, Cursor, Delim, RepText)) then
+              begin
+                AErr := 'unterminated y command';
+                Exit(False);
+              end;
+              if Length(PatText) <> Length(RepText) then
+              begin
+                AErr := 'y transform strings are not the same length';
+                Exit(False);
+              end;
+              Cmd.Kind := sckTransliterate;
+              Cmd.SrcChars := PatText;
+              Cmd.DstChars := RepText;
             end;
-            Cmd.Kind := sckSubstitute;
-            Cmd.Replacement := RepText;
-          end;
-        'y':
-          begin
-            if Cursor > ScriptLen then
-            begin
-              AErr := 'unterminated y command';
-              AShell.FreeRegex(Cmd.StartAddr.RegexHandle, Cmd.StartAddr.IsHostHandle);
-              AShell.FreeRegex(Cmd.EndAddr.RegexHandle, Cmd.EndAddr.IsHostHandle);
-              Exit(False);
-            end;
-            Delim := AScript[Cursor];
-            Inc(Cursor);
-            if (not ParseDelimited(AScript, Cursor, Delim, PatText)) or
-               (not ParseDelimited(AScript, Cursor, Delim, RepText)) then
-            begin
-              AErr := 'unterminated y command';
-              AShell.FreeRegex(Cmd.StartAddr.RegexHandle, Cmd.StartAddr.IsHostHandle);
-              AShell.FreeRegex(Cmd.EndAddr.RegexHandle, Cmd.EndAddr.IsHostHandle);
-              Exit(False);
-            end;
-            if Length(PatText) <> Length(RepText) then
-            begin
-              AErr := 'y transform strings are not the same length';
-              AShell.FreeRegex(Cmd.StartAddr.RegexHandle, Cmd.StartAddr.IsHostHandle);
-              AShell.FreeRegex(Cmd.EndAddr.RegexHandle, Cmd.EndAddr.IsHostHandle);
-              Exit(False);
-            end;
-            Cmd.Kind := sckTransliterate;
-            Cmd.SrcChars := PatText;
-            Cmd.DstChars := RepText;
-          end;
-      else
-        AErr := 'unsupported sed command: ' + CmdChar;
-        AShell.FreeRegex(Cmd.StartAddr.RegexHandle, Cmd.StartAddr.IsHostHandle);
-        AShell.FreeRegex(Cmd.EndAddr.RegexHandle, Cmd.EndAddr.IsHostHandle);
-        Exit(False);
-      end;
+        else
+          AErr := 'unsupported sed command: ' + CmdChar;
+          Exit(False);
+        end;
 
-      SetLength(Commands, Length(Commands) + 1);
-      Commands[High(Commands)] := Cmd;
+        SetLength(Commands, Length(Commands) + 1);
+        Commands[High(Commands)] := Cmd;
+        CmdOwned := False;
+      finally
+        if CmdOwned then
+          FreeSedCommandHandles(Cmd);
+      end;
     end;
     Result := True;
   end;
@@ -3331,8 +3425,8 @@ var
     LineIdx, MatchCount, LastPrinted, CtxStart, CtxIdx, PendingAfter: Integer;
     SearchPos, PatIdx: Integer;
     Line: string;
-    Matched, EffectiveMatch: Boolean;
-    MatchRes: TSandboxShellRegexMatchResult;
+    Matched, EffectiveMatch, BestFound: Boolean;
+    MatchRes, CandidateMatch, BestMatch: TSandboxShellRegexMatchResult;
   begin
     if HasMaxCount and (MaxCount = 0) then
     begin
@@ -3384,22 +3478,36 @@ var
 
           if OnlyMatching and (not InvertMatch) then
           begin
-            for PatIdx := 0 to High(CompiledPatterns) do
+            SearchPos := 1;
+            while SearchPos <= Length(Line) + 1 do
             begin
-              SearchPos := 1;
-              while SearchPos <= Length(Line) + 1 do
+              AShell.PollWork;
+              BestFound := False;
+              BestMatch := Default(TSandboxShellRegexMatchResult);
+              for PatIdx := 0 to High(CompiledPatterns) do
               begin
-                if not AShell.MatchRegex(CompiledPatterns[PatIdx].Handle,
+                if AShell.MatchRegex(CompiledPatterns[PatIdx].Handle,
                   CompiledPatterns[PatIdx].IsHostHandle, Line, SearchPos,
-                  MatchRes) then
-                  Break;
-                EmitLineWithPrefix(ALabel, LineIdx + 1, ':',
-                  Copy(Line, MatchRes.StartIndex, MatchRes.MatchLength));
-                if MatchRes.MatchLength = 0 then
-                  SearchPos := MatchRes.StartIndex + 1
-                else
-                  SearchPos := MatchRes.StartIndex + MatchRes.MatchLength;
+                  CandidateMatch) then
+                begin
+                  if (not BestFound) or
+                     (CandidateMatch.StartIndex < BestMatch.StartIndex) or
+                     ((CandidateMatch.StartIndex = BestMatch.StartIndex) and
+                      (CandidateMatch.MatchLength > BestMatch.MatchLength)) then
+                  begin
+                    BestFound := True;
+                    BestMatch := CandidateMatch;
+                  end;
+                end;
               end;
+              if not BestFound then
+                Break;
+              EmitLineWithPrefix(ALabel, LineIdx + 1, ':',
+                Copy(Line, BestMatch.StartIndex, BestMatch.MatchLength));
+              if BestMatch.MatchLength = 0 then
+                SearchPos := BestMatch.StartIndex + 1
+              else
+                SearchPos := BestMatch.StartIndex + BestMatch.MatchLength;
             end;
           end
           else
