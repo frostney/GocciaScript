@@ -308,9 +308,10 @@ begin
   CloseFile(F);
 end;
 
-{ a module whose evaluation a failed or aborted run started records the run's error, as a module that threw does:
-  a later import rejects with it, whether the module was synchronous or waiting after a top-level await, and its
-  code does not run again }
+{ An abort of any kind (here the instruction limit) leaves the module evaluations it cut short to load again: a later
+  import evaluates the module afresh, its top-level code included (ADR 0242). A run that fails on its own throw leaves
+  its error in the modules it started, as ECMA-262 16.2.1.6.1.3 Evaluate stores an abrupt completion as
+  [[EvaluationError]]: a later import rejects with it. }
 procedure CheckModuleRecords(const ADir: string);
 var
   Engine: TGocciaEngine;
@@ -323,43 +324,289 @@ var
     if ALimit then Engine.MaxInstructions := 100000;
     RunResult := Engine.Run(ADir + 'first-' + AModule, UnicodeString(AFirst));
     Check(not RunResult.Ok, LabelText + ': the first run should fail');
+    if ALimit then
+      Check(RunResult.Aborted = gaInstructionLimit, LabelText + ': the first run should meet the instruction limit');
     Engine.MaxInstructions := 0;
     RunResult := Engine.Run(ADir + 'again-' + AModule,
-      UnicodeString('try { await import("./' + AModule + '"); "imported" } catch (e) { String(e) + " runs=" + runs }'));
-    Check(RunResult.Ok and (RunResult.ResultText = UnicodeString(AExpected + ' runs=1')),
+      UnicodeString('try { const m = await import("./' + AModule + '"); "imported " + m.value + " runs=" + runs } ' +
+      'catch (e) { String(e) + " runs=" + runs }'));
+    Check(RunResult.Ok and (RunResult.ResultText = UnicodeString(AExpected)),
       LabelText + ': a later import gave ' + RunResult.ResultText + RunResult.ErrorMessage);
   end;
 
-const
-  LIMIT = 'Error: Execution exceeded instruction limit of 100000';
 begin
-  WriteModule(ADir + 'sync-loop.mjs', 'globalThis.runs = (globalThis.runs ?? 0) + 1; while (true) {}');
-  WriteModule(ADir + 'await-loop.mjs',
-    'globalThis.runs = (globalThis.runs ?? 0) + 1; await Promise.resolve(); while (true) {}');
+  { each loops only on its first evaluation, so the one a later run starts afresh finishes }
+  WriteModule(ADir + 'sync-loop.mjs', 'globalThis.runs = (globalThis.runs ?? 0) + 1; ' +
+    'if (globalThis.runs === 1) while (true) {} export const value = "sync";');
+  WriteModule(ADir + 'await-loop.mjs', 'globalThis.runs = (globalThis.runs ?? 0) + 1; await Promise.resolve(); ' +
+    'if (globalThis.runs === 1) while (true) {} export const value = "await";');
   WriteModule(ADir + 'await-timer.mjs',
     'globalThis.runs = (globalThis.runs ?? 0) + 1; await new Promise((r) => setTimeout(r, 0));' +
-    'globalThis.done = true;');
+    'globalThis.done = true; export const value = "timer";');
   Engine := NewWhileEngine;
   try
-    CheckImport('sync-loop.mjs', 'import "./sync-loop.mjs";', LIMIT, True);
+    CheckImport('sync-loop.mjs', 'import "./sync-loop.mjs";', 'imported sync runs=2', True);
   finally
     Engine.Free;
   end;
   Engine := NewWhileEngine;
   try
-    CheckImport('await-loop.mjs', 'import "./await-loop.mjs";', LIMIT, True);
+    CheckImport('await-loop.mjs', 'import "./await-loop.mjs";', 'imported await runs=2', True);
   finally
     Engine.Free;
   end;
-  { a run that fails while a module it imported waits for a timer: the timer goes with the run. The module starts
-    in the import's job, before the run's own timer fails it. }
+  { a run that fails while a module it imported waits for a timer: the timer goes with the run, and the module keeps
+    the run's error. The module starts in the import's job, before the run's own timer fails it. }
   Engine := NewWhileEngine;
   try
     CheckImport('await-timer.mjs', 'import("./await-timer.mjs");' +
       'setTimeout(() => queueMicrotask(() => { throw new Error("left by the failed run"); }), 0);',
-      'Error: left by the failed run', False);
+      'Error: left by the failed run runs=1', False);
     RunResult := Engine.Run('done.js', 'globalThis.done === undefined;');
     Check(RunResult.Ok and (RunResult.ResultText = 'true'), 'the failed run''s module should not finish later');
+  finally
+    Engine.Free;
+  end;
+end;
+
+{ eight runs on one engine that each meet the instruction limit after ASource made about 2 MB a module exports: the
+  heap after a full collection grows by less than one such copy, so the records the aborts ended keep none of it }
+procedure CheckRepeatedAborts(const ALabel, ADir, ASource: string);
+var
+  Engine: TGocciaEngine;
+  RunResult: TGocciaRunResult;
+  Before, After: Int64;
+  I: Integer;
+begin
+  Engine := NewWhileEngine;
+  try
+    Engine.MaxInstructions := 2000000;
+    for I := 0 to 8 do
+    begin
+      RunResult := Engine.Run(ADir + 'retained-entry-' + IntToStr(I) + '.mjs', UnicodeString(ASource));
+      Check(RunResult.Aborted = gaInstructionLimit, ALabel + ': run ' + IntToStr(I) +
+        ' did not meet the instruction limit: ' + RunResult.ErrorMessage);
+      if I = 0 then
+      begin
+        CollectMinor;
+        CollectMajor;
+        Before := HeapUsedBytes;
+      end;
+    end;
+    CollectMinor;
+    CollectMajor;
+    After := HeapUsedBytes;
+    WriteLn('repeated aborts, ', ALabel, ': heap ', Before, ' -> ', After, ' bytes');
+    Check(After - Before < 1000000, ALabel + ': eight aborted evaluations kept ' + IntToStr(After - Before) + ' bytes');
+  finally
+    Engine.Free;
+  end;
+end;
+
+{ Every abort kind leaves what it cut short to load again on the same engine (ADR 0242): an entry module a timeout
+  stopped, a dependency the memory limit stopped, a deferred namespace's module an earlier run linked and the aborted
+  run evaluated, the members of an async cycle whose root the abort interrupted, and a globals module the host's setup
+  aborted. Repeated aborts of a module that allocates do not keep one copy of what it made each. }
+procedure CheckAbortedModulesRecover(const ADir: string);
+const
+  LIMIT = 'Error: Execution exceeded instruction limit of 100000';
+var
+  Engine: TGocciaEngine;
+  RunResult: TGocciaRunResult;
+  ErrorText, Json: UnicodeString;
+  Aborted: TGocciaAbort;
+  Profile: TLangProfile;
+  Nested: string;
+  I: Integer;
+  Started, Elapsed: QWord;
+
+  procedure Expect(const ALabel, AExpected: UnicodeString);
+  begin
+    Check(RunResult.Ok and (RunResult.ResultText = AExpected), ALabel + ' gave ' + RunResult.ResultText +
+      RunResult.ErrorMessage);
+  end;
+
+begin
+  { an entry module a timeout stopped: importing its file later evaluates it afresh }
+  WriteModule(ADir + 'timed-entry.mjs', 'globalThis.entryRuns = (globalThis.entryRuns ?? 0) + 1; ' +
+    'if (globalThis.entryRuns === 1) while (true) {} export const value = "entry";');
+  Engine := NewWhileEngine;
+  try
+    Engine.TimeoutMs := 100;
+    RunResult := Engine.Run(ADir + 'timed-entry.mjs', 'globalThis.entryRuns = (globalThis.entryRuns ?? 0) + 1; ' +
+      'if (globalThis.entryRuns === 1) while (true) {} export const value = "entry";');
+    Check(RunResult.Aborted = gaTimeout, 'the entry should time out: ' + RunResult.ErrorMessage);
+    Engine.TimeoutMs := 0;
+    RunResult := Engine.Run(ADir + 'timed-entry-check.mjs',
+      'const m = await import("./timed-entry.mjs"); m.value + " runs=" + globalThis.entryRuns;');
+    Expect('a timed-out entry imported later', 'entry runs=2');
+  finally
+    Engine.Free;
+  end;
+
+  { a dependency the memory limit stopped }
+  WriteModule(ADir + 'memory-dep.mjs', 'globalThis.memoryRuns = (globalThis.memoryRuns ?? 0) + 1; ' +
+    'if (globalThis.memoryRuns === 1) while (true) { try { refuseMemory(); while (true) {} } catch {} } ' +
+    'export const value = "memory";');
+  Engine := NewWhileEngine;
+  try
+    DefineNative(GlobalObj, 'refuseMemory', @RefuseMemory, 0);
+    Engine.MaxInstructions := 100000;
+    RunResult := Engine.Run(ADir + 'memory-entry.mjs', 'import "./memory-dep.mjs";');
+    Check(RunResult.Aborted = gaMemoryLimit, 'the dependency should meet the memory limit: ' + RunResult.ErrorMessage);
+    Engine.MaxInstructions := 0;
+    RunResult := Engine.Run(ADir + 'memory-check.mjs',
+      'const m = await import("./memory-dep.mjs"); m.value + " runs=" + globalThis.memoryRuns;');
+    Expect('a dependency the memory limit stopped', 'memory runs=2');
+  finally
+    Engine.Free;
+  end;
+
+  { a deferred namespace's module, linked by an earlier run and evaluated by the aborted one: a later import loads it
+    again, while the namespace taken before the abort stays with the record the abort ended }
+  WriteModule(ADir + 'deferred-loop.mjs', 'globalThis.deferredRuns = (globalThis.deferredRuns ?? 0) + 1; ' +
+    'if (globalThis.deferredRuns === 1) while (true) {} export const value = "deferred";');
+  Engine := NewWhileEngine;
+  try
+    RunResult := Engine.Run(ADir + 'deferred-link.mjs',
+      'globalThis.deferred = await import.defer("./deferred-loop.mjs"); globalThis.deferredRuns ?? 0;');
+    Expect('linking a deferred import', '0');
+    Engine.MaxInstructions := 100000;
+    RunResult := Engine.Run(ADir + 'deferred-read.js', 'globalThis.deferred.value;');
+    Check(RunResult.Aborted = gaInstructionLimit, 'reading the deferred namespace should meet the instruction limit: ' +
+      RunResult.ErrorMessage);
+    Engine.MaxInstructions := 0;
+    RunResult := Engine.Run(ADir + 'deferred-check.mjs',
+      'let held; try { held = globalThis.deferred.value; } catch (e) { held = String(e); } ' +
+      'const m = await import("./deferred-loop.mjs"); `${m.value} runs=${globalThis.deferredRuns} held: ${held}`;');
+    Expect('a deferred module an earlier run linked', 'deferred runs=2 held: ' + LIMIT);
+  finally
+    Engine.Free;
+  end;
+
+  { an async cycle whose root the abort interrupted after its top-level await: its other member loads again with it }
+  WriteModule(ADir + 'cycle-root.mjs', 'import "./cycle-member.mjs"; ' +
+    'globalThis.cycleRuns = (globalThis.cycleRuns ?? 0) + 1; await Promise.resolve(); ' +
+    'if (globalThis.cycleRuns === 1) while (true) {} export const root = 1;');
+  WriteModule(ADir + 'cycle-member.mjs', 'import "./cycle-root.mjs"; ' +
+    'globalThis.memberRuns = (globalThis.memberRuns ?? 0) + 1; export const member = 2;');
+  Engine := NewWhileEngine;
+  try
+    Engine.MaxInstructions := 100000;
+    RunResult := Engine.Run(ADir + 'cycle-entry.mjs', 'import "./cycle-root.mjs";');
+    Check(RunResult.Aborted = gaInstructionLimit, 'the cycle root should meet the instruction limit: ' +
+      RunResult.ErrorMessage);
+    Engine.MaxInstructions := 0;
+    RunResult := Engine.Run(ADir + 'cycle-check.mjs', 'const m = await import("./cycle-member.mjs"); ' +
+      '`${m.member} root=${globalThis.cycleRuns} member=${globalThis.memberRuns}`;');
+    Expect('a member of a cycle the abort interrupted', '2 root=2 member=2');
+  finally
+    Engine.Free;
+  end;
+
+  { a globals module the host's setup aborted: setting up again evaluates it afresh }
+  WriteModule(ADir + 'globals-loop.mjs', 'globalThis.globalsRuns = (globalThis.globalsRuns ?? 0) + 1; ' +
+    'if (globalThis.globalsRuns === 1) while (true) {} export const fromGlobals = "globals";');
+  Engine := NewWhileEngine;
+  try
+    Engine.MaxInstructions := 100000;
+    ErrorText := '';
+    Check(not Engine.InjectModuleGlobals(UnicodeString(ADir + 'globals-loop.mjs'), ErrorText),
+      'the globals module should meet the instruction limit');
+    Check(Engine.SetupAborted = gaInstructionLimit, 'the globals module''s abort was not reported');
+    Engine.MaxInstructions := 0;
+    ErrorText := '';
+    Check(Engine.InjectModuleGlobals(UnicodeString(ADir + 'globals-loop.mjs'), ErrorText),
+      'the globals module did not load again: ' + ErrorText);
+    RunResult := Engine.Run('globals-check.js', 'fromGlobals + " runs=" + globalThis.globalsRuns;');
+    Expect('a globals module the setup aborted', 'globals runs=2');
+  finally
+    Engine.Free;
+  end;
+
+  { a module a test imports, which the suites' abort cut short: a later run's import evaluates it afresh }
+  WriteModule(ADir + 'tests-loop.mjs', 'globalThis.testsRuns = (globalThis.testsRuns ?? 0) + 1; ' +
+    'if (globalThis.testsRuns === 1) while (true) {} export const value = "tests";');
+  Engine := TGocciaEngine.Create;
+  try
+    Profile := Engine.Profile;
+    Profile.WhileLoop := True;
+    Engine.Profile := Profile;
+    Engine.TestMode := True;
+    Engine.ResultForm := grfString;
+    Check(Engine.PrepareHost(ErrorText), 'test host setup: ' + ErrorText);
+    Check(InstallTestingAPI(ErrorText), 'testing API: ' + ErrorText);
+    Engine.MaxInstructions := 100000;
+    RunResult := Engine.Run(ADir + 'tests-entry.mjs',
+      'test("imports a module that loops", async () => { await import("./tests-loop.mjs"); });');
+    Check(RunResult.Ok, 'the test file did not load: ' + RunResult.ErrorMessage);
+    Json := '';
+    ErrorText := '';
+    Aborted := gaNone;
+    Check(not Engine.RunTests(Json, ErrorText, Aborted) and (Aborted = gaInstructionLimit),
+      'the suites should meet the instruction limit: ' + ErrorText);
+    Engine.EndTests;
+    Engine.MaxInstructions := 0;
+    RunResult := Engine.Run(ADir + 'tests-check.mjs',
+      'const m = await import("./tests-loop.mjs"); m.value + " runs=" + globalThis.testsRuns;');
+    Expect('a module the suites'' abort cut short', 'tests runs=2');
+  finally
+    Engine.Free;
+  end;
+
+  { repeated aborts of a module that allocates: what each aborted evaluation made is released, whether the module the
+    abort ended made it, a cycle member that finished before its root went did, or a deferred namespace held its cells }
+  WriteModule(ADir + 'retained.mjs', 'export const big = Array.from({ length: 20000 }, (_, i) => ({ i, s: "x" + i })); ' +
+    'while (true) {}');
+  CheckRepeatedAborts('an aborted module''s exports', ADir, 'import "./retained.mjs";');
+  WriteModule(ADir + 'retained-root.mjs', 'import "./retained-member.mjs"; await Promise.resolve(); while (true) {}');
+  WriteModule(ADir + 'retained-member.mjs', 'import "./retained-root.mjs"; ' +
+    'export const big = Array.from({ length: 20000 }, (_, i) => ({ i, s: "x" + i }));');
+  CheckRepeatedAborts('a finished cycle member''s exports', ADir, 'import "./retained-root.mjs";');
+  WriteModule(ADir + 'retained-deferred.mjs', 'export const big = Array.from({ length: 20000 }, (_, i) => ({ i, s: "x" + i })); ' +
+    'while (true) {}');
+  CheckRepeatedAborts('a deferred namespace''s exports', ADir,
+    'globalThis.held = await import.defer("./retained-deferred.mjs"); globalThis.held.big;');
+  WriteModule(ADir + 'retained-meta.mjs', 'import.meta.keep = Array.from({ length: 20000 }, (_, i) => ({ i, s: "x" + i })); ' +
+    'while (true) {}');
+  CheckRepeatedAborts('what an aborted module put on import.meta', ADir, 'import "./retained-meta.mjs";');
+
+  { a thrown value the aborted run caught: the module that threw loads again, and its error is not kept }
+  WriteModule(ADir + 'retained-throw.mjs', 'throw Array.from({ length: 20000 }, (_, i) => ({ i, s: "x" + i }));');
+  CheckRepeatedAborts('what a module threw before the abort', ADir,
+    'try { await import("./retained-throw.mjs"); } catch {} while (true) {}');
+
+  { recovery after an abort takes time in proportion to the module's code, however deeply its classes nest their
+    field initializers (each initializer is both a function of its class's parent and the constructor's) }
+  Nested := 'class C0 { f = 0 }';
+  for I := 1 to 32 do Nested := 'class C' + IntToStr(I) + ' { f = ' + Nested + ' }';
+  WriteModule(ADir + 'nested-fields.mjs', 'globalThis.nested = ' + Nested + '; while (true) {}');
+  Engine := NewWhileEngine;
+  try
+    Engine.MaxInstructions := 100000;
+    Started := GetTickCount64;
+    RunResult := Engine.Run(ADir + 'nested-fields-entry.mjs', 'import "./nested-fields.mjs";');
+    Elapsed := GetTickCount64 - Started;
+    WriteLn('nested field initializers: run and recovery took ', Elapsed, ' ms');
+    Check(RunResult.Aborted = gaInstructionLimit, 'the nested classes'' module should meet the instruction limit: ' +
+      RunResult.ErrorMessage);
+    Check(Elapsed < 5000, 'recovering nested field initializers took ' + IntToStr(Elapsed) + ' ms');
+  finally
+    Engine.Free;
+  end;
+
+  { a function the aborted module let out still reads the same import.meta object afterwards }
+  WriteModule(ADir + 'meta-escape.mjs', 'import.meta.tag = "kept"; globalThis.readMeta = () => import.meta.tag; ' +
+    'while (true) {}');
+  Engine := NewWhileEngine;
+  try
+    Engine.MaxInstructions := 100000;
+    RunResult := Engine.Run(ADir + 'meta-escape-entry.mjs', 'import "./meta-escape.mjs";');
+    Check(RunResult.Aborted = gaInstructionLimit, 'the module should meet the instruction limit: ' +
+      RunResult.ErrorMessage);
+    Engine.MaxInstructions := 0;
+    RunResult := Engine.Run(ADir + 'meta-escape-check.js', 'globalThis.readMeta();');
+    Expect('import.meta read by a function the aborted module let out', 'kept');
   finally
     Engine.Free;
   end;
@@ -681,6 +928,7 @@ begin
     CheckAbortMessage('a limit met in a promise job', 'job.js', 'Promise.resolve().then(() => { while (true) {} });');
     CheckAbortMessage('a limit met after a top-level await', 'tla.mjs', 'await Promise.resolve(); while (true) {}');
     CheckModuleRecords(IncludeTrailingPathDelimiter(ExtractFilePath(ExpandFileName(ParamStr(0)))));
+    CheckAbortedModulesRecover(IncludeTrailingPathDelimiter(ExtractFilePath(ExpandFileName(ParamStr(0)))));
     CheckHostEnvironmentAbort(IncludeTrailingPathDelimiter(ExtractFilePath(ExpandFileName(ParamStr(0)))));
     CheckGlobalsModuleFailure(IncludeTrailingPathDelimiter(ExtractFilePath(ExpandFileName(ParamStr(0)))));
     if ParamCount >= 1 then

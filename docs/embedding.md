@@ -614,7 +614,7 @@ if not R.Ok then
 
 Four limits bound a run. Each is a property read by `Run`; 0 means none (`MaxMemory` 0: the default ceiling). A run with a timeout, an instruction budget or a frame bound runs without the JIT, since compiled code counts no instructions and reaches the timeout's interrupt only at loop back edges, and so does a run with `Coverage` or a profile; the memory limit leaves the JIT on.
 
-When `Run` or `RunArtifact` returns an `Aborted` reason, or fails with an uncaught exception, the engine discards the work pending when the run ends, including work the host queued before it: queued jobs, timers and intervals, finalization work, asynchronous waits and [asynchronous host work](#asynchronous-host-work). It stops waiting for outstanding fetches and drops their completions. A request already dispatched may finish on its worker. A module whose asynchronous evaluation the run started and did not finish records the abort's error, or the uncaught value, as its evaluation error, so a later import rejects with it as it would had the module thrown (ES2026 §16.2.1.6.1.3.5 AsyncModuleExecutionRejected). A module evaluation the abort handle's cancellation cut short is the exception: it loads again on a later run ([Aborting a Run from Another Thread](#aborting-a-run-from-another-thread)). `InjectModuleGlobals`, `RunTests` and `RunBenchmarks` discard the same work when they fail or abort; a module their failure leaves unfinished records the error they failed with, and their `Err` is the limit's message after an abort. Globals and changes made before the failure remain visible to later runs on the same engine. A nested sandbox run (`runScript`) runs on an engine of its own, so a child that fails leaves its caller's work alone.
+When `Run` or `RunArtifact` returns an `Aborted` reason, or fails with an uncaught exception, the engine discards the work pending when the run ends, including work the host queued before it: queued jobs, timers and intervals, finalization work, asynchronous waits and [asynchronous host work](#asynchronous-host-work). It stops waiting for outstanding fetches and drops their completions. A request already dispatched may finish on its worker. After an uncaught exception, a module whose asynchronous evaluation the run started and did not finish records the uncaught value as its evaluation error, so a later import rejects with it as it would had the module thrown (ES2026 §16.2.1.6.1.3.5 AsyncModuleExecutionRejected). After an abort of any kind (a timeout, the instruction or memory limit, the abort handle's cancellation), the module evaluations the run started and did not finish load again on a later run instead, whichever run made their records: a later import evaluates such a module afresh, its top-level code and that code's side effects included ([Module Evaluations an Abort Cut Short](#module-evaluations-an-abort-cut-short)). `InjectModuleGlobals`, `RunTests` and `RunBenchmarks` discard the same work when they fail or abort; a module their failure leaves unfinished records the error they failed with, one their abort cut short loads again, and their `Err` is the limit's message after an abort. Globals and changes made before the failure remain visible to later runs on the same engine. A nested sandbox run (`runScript`) runs on an engine of its own, so a child that fails leaves its caller's work alone.
 
 `ErrorMessage` of an aborted run is the limit's error (`Error: Execution timed out after 2000ms`), wherever in the run the limit was met, and `ErrorName` and `ErrorText` give its name and message.
 
@@ -643,6 +643,23 @@ path and leave `HasInstructionCount` false. Counter-enabled entries run in the i
 
 `MaxMemory` sets the thread's heap ceiling (`Goccia.Core` `HeapCeiling`, per thread). Without it the ceiling is half the physical memory, at most 8 GB, or 700 MB on a 32-bit build (`DefaultHeapCeiling`). A full collection that leaves the heap over the ceiling refuses at the next back edge or call with a catchable `RangeError` (`Allocation failed: GC heap size exceeds the configured memory limit`), so a script can drop what it holds and go on. When refusals keep coming without the script freeing memory, the run ends with `Aborted = gaMemoryLimit`: `ErrorText` says how much was live (`Live heap of N bytes exceeds the memory limit of M bytes`), or, when the refusals were of reservations, which request did not fit (`An allocation of N bytes does not fit under the memory limit of M bytes`) ([ADR 0185](adr/0185-g2-refuses-memory-at-the-next-safe-point.md), [ADR 0210](adr/0210-a-refused-reservation-counts-toward-the-memory-limits-end.md)). `Memory` returns a `TGocciaMemoryStats`: live, peak and allocated bytes, the limit, and the number of collections.
 
+### Module Evaluations an Abort Cut Short
+
+An abort is the host stopping the run, not the module failing, so it leaves no evaluation error in the modules it interrupted ([ADR 0242](adr/0242-every-abort-leaves-cut-short-module-evaluations-to-load-again.md)). After any abort (`gaTimeout`, `gaInstructionLimit`, `gaMemoryLimit`, `gaHostAbort`), whether `Run`, `RunArtifact`, `RunTests`, `RunBenchmarks` or `InjectModuleGlobals` met it, and whether a cancellation was observed during the run or only reported after it:
+
+- A module evaluation the aborted work started and did not finish loads again on the next request: a later import
+  evaluates the module afresh, its top-level code included, so its side effects (a global it sets, a file it writes)
+  happen again. That holds whichever run made the record: an entry, its imports, and a module an earlier run linked
+  and the aborted run evaluated, such as an `import.defer` namespace's.
+- A cycle member whose cycle root loads again does too. A finished module stays, and so does one the run only loaded
+  or linked (a source phase import's, an unread `import.defer` namespace's) with its source object, unless a module it
+  links loads again.
+- A record that loads again is no longer found by imports. One that evaluated (the abort ended it, or it was a cycle
+  member that finished first) releases its environment, its namespaces, its evaluation promise, its error (unless a
+  deferred namespace may still read it) and its `import.meta` (unless one of its functions may), so what nothing else
+  holds is collected. A namespace, a function or a deferred namespace taken from it before the abort keeps
+  working as that record, and reading such a deferred namespace throws the abort's error.
+
 ### Aborting a Run from Another Thread
 
 On the engine's thread, call `Engine.CaptureAbortHandle` before `Run` or `RunArtifact`. Hold the returned
@@ -651,11 +668,9 @@ A request during execution ends it past guest handlers with `Aborted = gaHostAbo
 that made the request returns an error. The engine interrupts its fetch and Atomics waits and a stalled provider
 package download, whose worker is left to finish without the engine
 ([ADR 0211](adr/0211-a-provider-download-runs-on-a-worker-the-run-stops-waiting-for.md)), then discards pending guest
-work under the same rules as a timeout. A module evaluation that the run started and the request cut short loads
-again on a later run, where a limit's abort leaves the limit's error in it instead. A module the run only loaded or
-linked without starting it, such as a source phase import's or an unread `import.defer` namespace's, stays, and so
-does its source object, unless a module it links loads again; a finished cycle member whose cycle root loads again
-does too. A run cancelled before it started made nothing, so it leaves what earlier runs queued in place.
+work under the same rules as a timeout. The module evaluations the request cut short load again on a later run, as
+after a limit's abort ([Module Evaluations an Abort Cut Short](#module-evaluations-an-abort-cut-short)). A run
+cancelled before it started made nothing, so it leaves what earlier runs queued in place.
 
 The handle targets one entry. A late request cannot affect the next run, even if the same engine is reused.
 Use a fresh handle for every run. Capturing again before the run replaces the earlier handle, whose requests then do
