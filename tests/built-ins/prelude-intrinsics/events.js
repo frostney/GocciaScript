@@ -1,5 +1,5 @@
 /*---
-description: The events prelude's Event, EventTarget, AbortController and AbortSignal look up nothing a script can replace
+description: The events prelude's Event, CustomEvent, EventTarget, AbortController and AbortSignal look up nothing a script can replace
 features: [EventTarget, AbortController]
 ---*/
 
@@ -13,9 +13,17 @@ test("Event", () => {
   wire.covers("Event.prototype", e, [
     ["type", [], "x"], ["target", [], null], ["srcElement", [], null], ["currentTarget", [], null], ["eventPhase", [], 0],
     ["bubbles", [], true], ["cancelable", [], true], ["composed", [], false], ["defaultPrevented", [], false],
-    ["returnValue", [], true], ["cancelBubble", [], false], ["isTrusted", [], false], ["timeStamp", []],
+    ["returnValue", [], true], ["cancelBubble", [], false], ["timeStamp", []],
     ["composedPath", [], []], ["stopPropagation", []], ["stopImmediatePropagation", []], ["preventDefault", []],
+    ["initEvent", ["y", false, false]],
   ]);
+  // isTrusted is each event's own accessor, not the prototype's
+  expect(expectClean(wire.watch(() => e.isTrusted))).toBe(false);
+});
+
+test("CustomEvent", () => {
+  const e = expectClean(wire.construct("globalThis.CustomEvent", "x", { detail: 1 }));
+  wire.covers("CustomEvent.prototype", e, [["detail", [], 1], ["initCustomEvent", ["y", false, false, 2]], ["detail", [], 2]]);
 });
 
 test("EventTarget", () => {
@@ -52,6 +60,6 @@ test("AbortController and AbortSignal", () => {
   // the largest timeout, which no run reaches: the getter aborts a signal whose deadline has passed when it is read
   // (ADR 0104), and a stressed run can take longer than any short timeout between the call and the check (#2362)
   expect(expectClean(wire.invoke("AbortSignal.timeout", AbortSignal, Number.MAX_SAFE_INTEGER)).aborted).toBe(false);
-  const owners = ["Event.prototype", "EventTarget.prototype", "AbortSignal", "AbortSignal.prototype", "AbortController.prototype"];
+  const owners = ["Event.prototype", "CustomEvent.prototype", "EventTarget.prototype", "AbortSignal", "AbortSignal.prototype", "AbortController.prototype"];
   expect(owners.flatMap((o) => wire.uncovered(o))).toEqual([]);
 });
