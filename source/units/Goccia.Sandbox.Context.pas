@@ -142,13 +142,23 @@ type
     FShell: TSandboxShell;
     FRunScriptCallback: TGocciaSandboxRunScriptCallback;
 
-    function HandleShellCommand(const ACommand: string;
-      const AArgs: TStringArray; var AResult: TExecResult): Boolean;
-    procedure AddParentPathCopy(var AOptions: TGocciaSandboxRunOptions;
-      const ASpec: string);
-    function ParseShellRunOptions(const AArgs: TStringArray;
-      out AEntryPath: string; out AOptions: TGocciaSandboxRunOptions;
+    function HandleShellExec(const ACommand: string;
+      const AArgs: TStringArray; const AContext: TSandboxShellCommandContext;
+      var AResult: TExecResult): Boolean;
+    procedure HandleShellWork;
+    procedure HandleShellMemory(const ABytes: Int64; const AReserve: Boolean);
+    function HandleShellRegexCompile(const APattern: string;
+      const ALiteral, AIgnoreCase: Boolean; out AHandle: Pointer;
       out AError: string): Boolean;
+    function HandleShellRegexMatch(const AHandle: Pointer; const AText: string;
+      const AStartIndex: Integer;
+      out AMatch: TSandboxShellRegexMatchResult): Boolean;
+    procedure HandleShellRegexFree(const AHandle: Pointer);
+    procedure AddParentPathCopy(var AOptions: TGocciaSandboxRunOptions;
+      const ASpec, AWorkingDirectory: string);
+    function ParseShellRunOptions(const AArgs: TStringArray;
+      const AWorkingDirectory: string; out AEntryPath: string;
+      out AOptions: TGocciaSandboxRunOptions; out AError: string): Boolean;
     procedure CollectPaths(const AFs: TSandboxVirtualFileSystem;
       const APath: string; const APaths: TStrings);
     function JsonEscape(const AValue: string): string;
@@ -195,7 +205,12 @@ function SandboxFailureKindName(
 implementation
 
 uses
-  NumericText;
+  NumericText,
+
+  Goccia.EngineFault,
+  Goccia.NativeLimits,
+  Goccia.RegExp.VM,
+  Goccia.Sandbox.Search;
 
 const
   SANDBOX_FAILURE_KIND_NAMES: array[TGocciaSandboxFailureKind] of string = (
@@ -269,7 +284,12 @@ begin
   FClock := AClock;
   FFs := TSandboxVirtualFileSystem.Create(AQuotaBytes, ANodeQuota, AClock);
   FShell := TSandboxShell.Create(FFs, False);
-  FShell.CommandHandler := HandleShellCommand;
+  FShell.ExecHandler := HandleShellExec;
+  FShell.OnWork := HandleShellWork;
+  FShell.OnMemory := HandleShellMemory;
+  FShell.OnRegexCompile := HandleShellRegexCompile;
+  FShell.OnRegexMatch := HandleShellRegexMatch;
+  FShell.OnRegexFree := HandleShellRegexFree;
 end;
 
 destructor TGocciaSandboxContext.Destroy;
@@ -287,7 +307,8 @@ begin
 end;
 
 procedure TGocciaSandboxContext.AddParentPathCopy(
-  var AOptions: TGocciaSandboxRunOptions; const ASpec: string);
+  var AOptions: TGocciaSandboxRunOptions;
+  const ASpec, AWorkingDirectory: string);
 var
   SeparatorIndex: Integer;
   SourcePath: string;
@@ -307,7 +328,7 @@ begin
   end;
 
   CopySpec.Kind := sckParentPath;
-  CopySpec.FromPath := FFs.Normalize(SourcePath, FShell.WorkingDirectory);
+  CopySpec.FromPath := FFs.Normalize(SourcePath, AWorkingDirectory);
   if TargetPath = '' then
     CopySpec.ToPath := CopySpec.FromPath
   else
@@ -321,8 +342,9 @@ begin
 end;
 
 function TGocciaSandboxContext.ParseShellRunOptions(
-  const AArgs: TStringArray; out AEntryPath: string;
-  out AOptions: TGocciaSandboxRunOptions; out AError: string): Boolean;
+  const AArgs: TStringArray; const AWorkingDirectory: string;
+  out AEntryPath: string; out AOptions: TGocciaSandboxRunOptions;
+  out AError: string): Boolean;
 var
   Index: Integer;
   Arg: string;
@@ -363,10 +385,11 @@ begin
         AError := '--copy requires a value';
         Exit;
       end;
-      AddParentPathCopy(AOptions, AArgs[Index]);
+      AddParentPathCopy(AOptions, AArgs[Index], AWorkingDirectory);
     end
     else if HasPrefix(Arg, '--copy=') then
-      AddParentPathCopy(AOptions, Copy(Arg, Length('--copy=') + 1, MaxInt))
+      AddParentPathCopy(AOptions, Copy(Arg, Length('--copy=') + 1, MaxInt),
+        AWorkingDirectory)
     { The pre-0.14 names fail with their replacement rather than being read
       as an entry path. }
     else if (Arg = '--seed') or HasPrefix(Arg, '--seed=') then
@@ -414,12 +437,13 @@ begin
     Exit;
   end;
 
-  AEntryPath := FFs.Normalize(AEntryPath, FShell.WorkingDirectory);
+  AEntryPath := FFs.Normalize(AEntryPath, AWorkingDirectory);
   Result := True;
 end;
 
-function TGocciaSandboxContext.HandleShellCommand(const ACommand: string;
-  const AArgs: TStringArray; var AResult: TExecResult): Boolean;
+function TGocciaSandboxContext.HandleShellExec(const ACommand: string;
+  const AArgs: TStringArray; const AContext: TSandboxShellCommandContext;
+  var AResult: TExecResult): Boolean;
 var
   EntryPath: string;
   Options: TGocciaSandboxRunOptions;
@@ -430,7 +454,8 @@ begin
   if not Result then
     Exit;
 
-  if not ParseShellRunOptions(AArgs, EntryPath, Options, Error) then
+  if not ParseShellRunOptions(AArgs, AContext.WorkingDirectory, EntryPath,
+    Options, Error) then
   begin
     AResult.ErrorOutput := AResult.ErrorOutput +
       'goccia: ' + Error + sLineBreak;
@@ -458,6 +483,79 @@ begin
         RunResult.ErrorMessage + sLineBreak;
     AResult.ExitCode := RunResult.ExitCode;
   end;
+end;
+
+procedure TGocciaSandboxContext.HandleShellWork;
+begin
+  CheckNativeWork;
+end;
+
+procedure TGocciaSandboxContext.HandleShellMemory(const ABytes: Int64;
+  const AReserve: Boolean);
+begin
+  if AReserve then
+    ReserveNativeBytes(ABytes)
+  else
+    ReleaseNativeBytes(ABytes);
+end;
+
+function TGocciaSandboxContext.HandleShellRegexCompile(const APattern: string;
+  const ALiteral, AIgnoreCase: Boolean; out AHandle: Pointer;
+  out AError: string): Boolean;
+var
+  Compiled: TSandboxSearchRegex;
+begin
+  AHandle := nil;
+  AError := '';
+  try
+    Compiled := TSandboxSearchRegex.Create(APattern, ALiteral, AIgnoreCase);
+    AHandle := Pointer(Compiled);
+    Result := True;
+  except
+    on E: ESandboxGrepPatternError do
+    begin
+      AError := E.Message;
+      Result := False;
+    end;
+  end;
+end;
+
+function TGocciaSandboxContext.HandleShellRegexMatch(const AHandle: Pointer;
+  const AText: string; const AStartIndex: Integer;
+  out AMatch: TSandboxShellRegexMatchResult): Boolean;
+var
+  Compiled: TSandboxSearchRegex;
+  MatchStart, MatchLen: Integer;
+  Groups: TStringArray;
+begin
+  AMatch := Default(TSandboxShellRegexMatchResult);
+  Compiled := TSandboxSearchRegex(AHandle);
+  try
+    Result := Compiled.Match(AText, AStartIndex, MatchStart, MatchLen, Groups);
+    if Result then
+    begin
+      AMatch.Matched := True;
+      AMatch.StartIndex := MatchStart;
+      AMatch.MatchLength := MatchLen;
+      AMatch.Groups := Groups;
+    end;
+  except
+    on E: ERegExpStackExhausted do
+      raise ESandboxShellLimitError.Create(E.Message);
+    on E: ERegExpRuntimeError do
+      raise ESandboxShellLimitError.Create(E.Message);
+    on E: Exception do
+    begin
+      if IsEngineFault(E) then
+        raise;
+      raise;
+    end;
+  end;
+end;
+
+procedure TGocciaSandboxContext.HandleShellRegexFree(const AHandle: Pointer);
+begin
+  TSandboxSearchRegex(AHandle).Free;
 end;
 
 procedure TGocciaSandboxContext.CollectPaths(
