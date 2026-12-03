@@ -16,8 +16,14 @@ const ERROR_FIELDS = ["Error.prototype.name", "Error.prototype.message", "TypeEr
 test("every console method", () => {
   class Point { constructor() { this.x = 1; } }
   const err = new TypeError("bad", { cause: new Error("inner") });
+  const buf = new ArrayBuffer(4);
+  new Uint8Array(buf).set([1, 2, 10, 255]);
+  const detached = new ArrayBuffer(2);
+  detached.transfer();
+  const sab = new SharedArrayBuffer(2);
   const values = [
     "s", 1, -0, 2n, Symbol("y"), null, undefined, [1, [2, [3]]], new Map([[1, { a: "q'\"`" }]]), new Set([1]),
+    new Uint8Array([1, 2]), new Uint8Array(0), new BigInt64Array([-1n, 2n]), buf, detached, sab, new DataView(buf, 1, 2),
     () => {}, Point, new Point(), err, new AggregateError([1], "agg"), { nested: { deeper: { deepest: {} } } },
   ];
   wire.covers("console", console, [

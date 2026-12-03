@@ -5375,6 +5375,106 @@ console.log("console.log renders functions, classes and errors as util.inspect d
     const expectedGroup = "G\n  Error: in group\n      at <module> (grouped.js:2:13)\n";
     if (scriptStdout(groupRun.stdout.toString()) !== expectedGroup)
       throw new Error(`Grouped error should be:\n${expectedGroup}\ngot:\n${groupRun.stdout.toString()}`);
+
+    // TypedArrays, ArrayBuffer, SharedArrayBuffer, and DataView render in Node util.inspect's shapes.
+    const binary = join(tmp, "binary.js");
+    writeFileSync(
+      binary,
+      [
+        "console.log(new Uint8Array([1, 2]));",
+        "console.log(new Uint8Array(0));",
+        "console.log(new Int8Array([-1, 0, 127]));",
+        "console.log(new Uint8ClampedArray([0, 255]));",
+        "console.log(new Int16Array([-32768, 32767]));",
+        "console.log(new Uint16Array([0, 65535]));",
+        "console.log(new Int32Array([-1, 42]));",
+        "console.log(new Uint32Array([0xdeadbeef]));",
+        "console.log(new Float16Array([1.5, -0, NaN]));",
+        "console.log(new Float32Array([1.5, -0, NaN, Infinity]));",
+        "console.log(new Float64Array([1.5, -0, NaN, -Infinity]));",
+        "console.log(new BigInt64Array([-1n, 0n, 42n]));",
+        "console.log(new BigUint64Array([0n, 18446744073709551615n]));",
+        'const tagged = new Uint8Array([1, 2]); tagged.label = "hdr";',
+        "console.log(tagged);",
+        'const emptyTagged = new Uint8Array(0); emptyTagged.label = "hdr";',
+        "console.log(emptyTagged);",
+        "console.log(new Uint8Array(101));",
+        "console.log(new Uint8Array(105));",
+        "const ab = new ArrayBuffer(4);",
+        "new Uint8Array(ab).set([0xde, 0xad, 0xbe, 0xef]);",
+        "console.log(new ArrayBuffer(0));",
+        "console.log(ab);",
+        "const abLarge = new ArrayBuffer(101);",
+        "console.log(abLarge);",
+        "const detached = new ArrayBuffer(4);",
+        "const detachedTA = new Uint8Array(detached);",
+        "const detachedDV = new DataView(detached);",
+        "detached.transfer();",
+        "console.log(detached);",
+        "console.log(detachedTA);",
+        "console.log(detachedDV);",
+        "const imm = new ArrayBuffer(2);",
+        "new Uint8Array(imm).set([0x0a, 0xff]);",
+        "console.log(imm.transferToImmutable());",
+        "const sab = new SharedArrayBuffer(4);",
+        "new Uint8Array(sab).set([1, 2, 10, 255]);",
+        "console.log(new SharedArrayBuffer(0));",
+        "console.log(sab);",
+        "console.log(new DataView(ab, 1, 2));",
+        "console.log(new DataView(sab, 0, 2));",
+        "console.log({ a: new Uint8Array([1, 2]), b: ab, c: new DataView(ab), d: sab });",
+        "",
+      ].join("\n"),
+    );
+    const hundredZeros = Array(100).fill("0").join(", ");
+    const hundredZeroBytes = Array(100).fill("00").join(" ");
+    const expectedBinary = [
+      "Uint8Array(2) [ 1, 2 ]",
+      "Uint8Array(0) []",
+      "Int8Array(3) [ -1, 0, 127 ]",
+      "Uint8ClampedArray(2) [ 0, 255 ]",
+      "Int16Array(2) [ -32768, 32767 ]",
+      "Uint16Array(2) [ 0, 65535 ]",
+      "Int32Array(2) [ -1, 42 ]",
+      "Uint32Array(1) [ 3735928559 ]",
+      "Float16Array(3) [ 1.5, -0, NaN ]",
+      "Float32Array(4) [ 1.5, -0, NaN, Infinity ]",
+      "Float64Array(4) [ 1.5, -0, NaN, -Infinity ]",
+      "BigInt64Array(3) [ -1n, 0n, 42n ]",
+      "BigUint64Array(2) [ 0n, 18446744073709551615n ]",
+      "Uint8Array(2) [ 1, 2, label: 'hdr' ]",
+      "Uint8Array(0) [ label: 'hdr' ]",
+      `Uint8Array(101) [ ${hundredZeros}, ... 1 more item ]`,
+      `Uint8Array(105) [ ${hundredZeros}, ... 5 more items ]`,
+      "ArrayBuffer { [Uint8Contents]: <>, [byteLength]: 0 }",
+      "ArrayBuffer { [Uint8Contents]: <de ad be ef>, [byteLength]: 4 }",
+      `ArrayBuffer { [Uint8Contents]: <${hundredZeroBytes} ... 1 more byte>, [byteLength]: 101 }`,
+      "ArrayBuffer { (detached), [byteLength]: 0 }",
+      "Uint8Array(0) []",
+      "DataView { [byteLength]: 0, [byteOffset]: 0, [buffer]: ArrayBuffer { (detached), [byteLength]: 0 } }",
+      "ArrayBuffer { [Uint8Contents]: <0a ff>, [byteLength]: 2 }",
+      "SharedArrayBuffer { [Uint8Contents]: <>, [byteLength]: 0 }",
+      "SharedArrayBuffer { [Uint8Contents]: <01 02 0a ff>, [byteLength]: 4 }",
+      "DataView { [byteLength]: 2, [byteOffset]: 1, [buffer]: ArrayBuffer { [Uint8Contents]: <de ad be ef>, [byteLength]: 4 } }",
+      "DataView { [byteLength]: 2, [byteOffset]: 0, [buffer]: SharedArrayBuffer { [Uint8Contents]: <01 02 0a ff>, [byteLength]: 4 } }",
+      "{ a: Uint8Array(2) [ 1, 2 ], b: ArrayBuffer { [Uint8Contents]: <de ad be ef>, [byteLength]: 4 }, c: DataView { [byteLength]: 4, [byteOffset]: 0, [buffer]: ArrayBuffer { [Uint8Contents]: <de ad be ef>, [byteLength]: 4 } }, d: SharedArrayBuffer { [Uint8Contents]: <01 02 0a ff>, [byteLength]: 4 } }",
+      "",
+    ].join("\n");
+    const binaryRun = await $`${RUNNER} ${binary}`.nothrow().quiet();
+    const binaryOut = scriptStdout(binaryRun.stdout.toString());
+    if (binaryRun.exitCode !== 0 || binaryOut !== expectedBinary)
+      throw new Error(`Binary console rendering should be:\n${expectedBinary}\ngot (exit ${binaryRun.exitCode}):\n${binaryOut}${binaryRun.stderr.toString()}`);
+
+    const binaryDepth = join(tmp, "binary-depth.js");
+    writeFileSync(
+      binaryDepth,
+      "console.log({ a: new Uint8Array([1, 2]), b: new ArrayBuffer(4), c: new DataView(new ArrayBuffer(4)), d: new SharedArrayBuffer(4) });\n",
+    );
+    const binaryDepthRun = await $`${RUNNER} --inspect-depth=1 ${binaryDepth}`.nothrow().quiet();
+    const binaryDepthOut = scriptStdout(binaryDepthRun.stdout.toString()).trim();
+    const expectedBinaryDepth = "{ a: [Uint8Array], b: [ArrayBuffer], c: [DataView], d: [SharedArrayBuffer] }";
+    if (binaryDepthRun.exitCode !== 0 || binaryDepthOut !== expectedBinaryDepth)
+      throw new Error(`Binary --inspect-depth=1 should render ${expectedBinaryDepth}, got (exit ${binaryDepthRun.exitCode}): ${binaryDepthOut}${binaryDepthRun.stderr.toString()}`);
   } finally {
     clean(tmp);
   }
