@@ -48,7 +48,10 @@ waits under
 which keep a wait armed without waking a model to report unchanged state. The
 repository policy defaults to `.github/delivery/review-automations.json` and may
 be overridden explicitly. Use a caller-owned `--state` path below
-`.agent/waits/`, which the repository must gitignore.
+`.agent/waits/`, which the repository must gitignore. A wait armed right
+after a push waits for GitHub to move the PR's head to the pushed commit,
+as [`delivery-wait`](../../delivery-wait/SKILL.md#results) describes
+for `checks-terminal`.
 
 ## Active review automation
 
@@ -64,12 +67,12 @@ it is no gate and its adapter posts no trigger.
 ## Workflow
 
 1. Confirm the repository and exact PR identity. Read its current head, diff,
-   required checks, applicable project instructions, active review automation,
+   checks, applicable project instructions, active review automation,
    terminal states, unresolved-thread count, and unanswered inline-automation-
    thread count. Establish the complete PR specification from the user request,
-   linked issue or confirmed mini-spec, required behavior, PR body, product
-   docs, ADRs or durable decisions, and the nearest Definitions of Ready and
-   Done. Label any claim inferred from the current change rather than a source.
+   linked issue, required behavior, product docs, ADRs, and the nearest
+   Definitions of Ready and Done. Label any claim inferred from the current
+   change rather than a source.
 2. If an ordinary branch needs a baseline update under `git-workflow`'s
    [up-to-date rule](../../git-workflow/SKILL.md#update-commit-and-push),
    merge the remote base by following `/update-pr`'s no-rebase workflow, but
@@ -98,7 +101,11 @@ it is no gate and its adapter posts no trigger.
    finding only when both axes pass and, where such a policy exists, it
    selects the finding; otherwise classify it as invalid, obsolete, duplicate,
    out of scope, not selected by policy, or a material decision, with
-   evidence. Reply inline to every automation
+   evidence. A valid finding about a defect this PR did not cause and that
+   does not affect its requested result is out of scope here and is still
+   [filed and fixed](../../deliver/SKILL.md#defects-the-work-did-not-cause)
+   as its own work item; its reply names that issue, or the decision or
+   missing authority that keeps it unfiled. Reply inline to every automation
    thread through the helper's idempotent `reply` operation; resolve completed
    threads through its explicit `resolve` operation. Handle a finding without
    a thread as that finding policy directs; without one, include its
@@ -110,13 +117,11 @@ it is no gate and its adapter posts no trigger.
    in-scope requirement gap except a finding step 4 classified as not
    selected by policy; that classification stands. Continue established repairs; stop dependent work
    only for a material decision or a blocker after safe alternatives are
-   exhausted. An unresolved required finding prevents readiness. If
-   `/code-review` is unavailable, perform the same bounded review and fix pass
-   directly.
-6. Run `/test-against-spec fix` when it is available. Otherwise perform the same
-   black-box test directly against the explicit PR specification. Do not use
-   source as proof of behavior. Prefer an exact-revision preview deployment when
-   available, then use the local environment. Record each requirement,
+   exhausted. An unresolved required finding prevents readiness.
+6. Run `/test-against-spec fix`, even when the project gate passes. Do not use
+   source, unit tests, mocks or snapshots as proof of behavior, including those
+   the gate runs. Prefer an exact-revision preview deployment when available,
+   then use the local environment. Record each requirement,
    environment, setup, action or command, input, expected result, observed
    result, and limitation. If neither environment nor a route in the project's
    docs and scripts can reproduce required behavior, report it as unverified.
@@ -127,12 +132,20 @@ it is no gate and its adapter posts no trigger.
    testing pass on the same unchanged implementation. Then establish the
    declared pre-PR gate, reusing its matching passing result. If fixing a gate
    failure changes the implementation, restart at step 5. Once the complete
-   loop passes unchanged, use `/update-pr` to commit and push without amending
-   or force-pushing. If that skill is unavailable, follow its documented
-   workflow directly.
-8. Re-read the exact head, required checks, terminal automation verdicts,
-   actionable findings, unresolved threads, and unanswered inline automation
-   threads. Apply the readiness and `retry_at` rules in the reference. A new
+   loop passes unchanged, publish it. When another
+   [review round on local commits](../SKILL.md#review-rounds-on-local-commits)
+   will read the change, commit it through `git-workflow`'s commit step
+   without amending, return that commit as the head for the round, and push
+   only after the last round. Before that push, even when no round remains,
+   run step 3's `inspect` on the still-published head and handle any finding
+   that arrived meanwhile from step 4; a fix it needs returns to step 5, so
+   the pushed content has passed review, behavior testing and the gate. Then
+   push once through `/update-pr`. Otherwise use `/update-pr` to commit and
+   push without amending or force-pushing. If that skill is unavailable,
+   follow its documented workflow directly.
+8. After a push, re-read the exact head, every check on it, terminal
+   automation verdicts, actionable findings, unresolved threads, and unanswered
+   inline automation threads. Apply the readiness and `retry_at` rules in the reference. A new
    head invalidates external gate evidence. Preserve local evidence for each
    requirement only when the pushed content is identical and its recorded
    dependencies did not change. A validated CI, code, or behavior failure
@@ -147,25 +160,28 @@ it is no gate and its adapter posts no trigger.
    [delivery settings](../../deliver/SKILL.md#delivery-settings); with
    `entry-points: deliver`, the PR goes on to `/deliver` from its current head,
    which awaits that head's checks and review and takes the PR to the
-   configured endpoint (`ready-to-merge` when there is no `ORCHESTRATION.md`).
+   configured endpoint (its default when `ORCHESTRATION.md` sets none).
    With `stop`, end with the result contract.
    Never guess a timer, quota, provider policy, or retry count. If the host
    cannot passively await a command, return `pending` with that unsupported
    capability instead of using model heartbeats.
 10. Stop without merging for a material product decision, unrelated failure,
    unsafe or divergent PR, unavailable terminal external dependency, or
-   unresolved required finding. Report the exact blocker.
+   unresolved required finding. Report the exact blocker. An unrelated
+   failure is also
+   [filed and fixed](../../deliver/SKILL.md#defects-the-work-did-not-cause)
+   as its own work item.
 11. In `automatic-merge` mode, squash-merge through `git-workflow` only when the
     ordinary PR is `ready` under the exact final-head contract and
     `git-workflow`'s
     [default-branch health](../../git-workflow/SKILL.md#default-branch-health)
     gate passes. When the gate holds the merge for a run, a red branch's
     repair run or the run past a declared staleness bound, await that run
-    with `delivery-wait`'s `workflow-terminal` wait, then recheck. If the
+    with `delivery-wait`'s `wait workflow-terminal` operation, then recheck. If the
     gate still holds or the host cannot wait, return `ready` and unmerged
     with the default branch's state as the blocker. After the merge, sync the local
-    default branch, remove only
-    clean worktrees owned by this run, and report the merged PR, final head,
-    validation, reviews, and cleanup. For a native
+    default branch,
+    [remove merged worktrees](../../git-workflow/SKILL.md#remove-merged-worktrees),
+    and report the merged PR, final head, validation, reviews, and cleanup. For a native
     stack member, return `ready` without merging so the stack owner can recheck
     it.

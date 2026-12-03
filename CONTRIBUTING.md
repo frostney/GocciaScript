@@ -54,7 +54,7 @@ Before implementation, use [DEFINITION_OF_READY.md](DEFINITION_OF_READY.md) to c
 
 ## Implementation principles
 
-- **Change the owning layer, not a parallel path** — Follow the known-good-route [engineering bar](https://github.com/frostney/known-good-route/tree/main/software-engineering-excellence). In GocciaScript, the owning layer and any shared helper must fit [Architecture](docs/architecture.md), [Core Patterns](docs/core-patterns.md), and [Code Style](docs/contributing/code-style.md).
+- **Change the owning layer, not a parallel path** — Follow the known-good-route [`deliver` skill](.agents/skills/deliver/SKILL.md), which sets the engineering bar. In GocciaScript, the owning layer and any shared helper must fit [Architecture](docs/architecture.md), [Core Patterns](docs/core-patterns.md), and [Code Style](docs/contributing/code-style.md).
 - **Verify against the official spec** — For ECMAScript behavior, check the current official ECMA-262 text before implementing or reviewing semantics. Use spec comments as described in [Code Style](docs/contributing/code-style.md#ecmascript-spec-annotations), but do not treat comments as a substitute for reading the spec. When behavior is ambiguous or bug reports appear to conflict with the spec, compare against other JavaScript engine implementations such as V8, SpiderMonkey, JavaScriptCore, or Node.js before deciding the expected behavior.
 
 ## Critical rules

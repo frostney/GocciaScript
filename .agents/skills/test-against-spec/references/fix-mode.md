@@ -8,7 +8,7 @@ inside the specified behavior; the boundaries in the skill still apply.
    observed result. A recorded observation of the failure, even on the exact
    revision, does not replace this run; it becomes the black-box check that
    step 3 reruns.
-2. Apply the smallest in-scope fix and run only the focused developer checks
+2. Apply the in-scope fix and run only the focused developer checks
    needed for that fix.
 3. Refresh the available test environment and rerun the same black-box
    behavior. Each edit invalidates the affected results, so rerun every

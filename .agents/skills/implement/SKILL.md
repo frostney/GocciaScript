@@ -17,10 +17,10 @@ metadata:
 
 # Implement
 
-Develop the smallest complete change that satisfies the agreed requirements.
+Develop the complete change that satisfies the agreed requirements.
 Reuse settled scope, approach and authorization. A failed check, diagnosis or
 available fix does not end implementation. Only a
-[material](../software-engineering-excellence/SKILL.md#blockers-and-decisions)
+[material](../deliver/SKILL.md#decisions-that-belong-to-the-person)
 unresolved decision, new authority or an external blocker after safe
 alternatives are exhausted can stop dependent work; complete independent work before asking. If
 a skill requires a pause, link its loaded file as a Markdown link and quote the
@@ -67,7 +67,7 @@ This loop covers development: `/deliver` owns end-to-end delivery and
 1. Reuse or create a focused branch/worktree under `git-workflow`. Apply its
    clean-worktree, fresh-base and default-branch health gates before new work;
    preserve owned in-progress changes when resuming the same implementation.
-2. Implement the smallest complete change, then run and inspect the real result.
+2. Implement the complete change, then run and inspect the real result.
    For UI/UX work, compare affected states with the requested appearance,
    interactions and fidelity; include relevant accessibility and viewports.
    Run focused developer checks while fixing observed gaps. Run long builds and
@@ -78,13 +78,11 @@ This loop covers development: `/deliver` owns end-to-end delivery and
    change against the agreed requirements and, rule by rule, against the
    repository's binding guides, recording the review's
    [binding-guide ledger](../code-review/SKILL.md#binding-guides); test
-   observable behavior against explicit specification sources. Use their
-   direct documented equivalents if unavailable. Reuse matching evidence
-   without repeating already-covered work.
+   observable behavior against explicit specification sources.
 4. Repair every verified requirement gap, including visual or behavioral fidelity,
-   regardless of a finding's severity, and every instance of a broken guide
-   rule. Optional improvements outside the agreed outcome do not become
-   requirements. Any edit invalidates affected evidence, including the ledger
+   regardless of a finding's severity, including a gap that a defect in code
+   the change builds on causes, fixed in that code, and every instance of a
+   broken guide rule. Any edit invalidates affected evidence, including the ledger
    rows for what it touches: repeat the necessary review, inspection and behavior checks until they agree
    on the unchanged result. Own the final applicable Definition of Done and
    project gate; run only its missing or invalidated checks.
@@ -98,7 +96,10 @@ owns that operation and resumes testing afterward.
 
 Finish when every verified requirement gap is resolved, the binding-guide
 ledger covers the final diff with no broken rule left, and applicable gates
-pass; unrelated improvements do not extend the task. Return the implemented
+pass. A defect the change did not cause and that does not affect the requested
+result does not extend it: it is [filed and fixed](../deliver/SKILL.md#defects-the-work-did-not-cause)
+as its own work item, unless its fix needs the person's decision: then report
+it, with that decision, without filing it. Return the implemented
 result, observed requirement evidence, the ledger and any route that replaced
 a failed source to the caller, or continue under the
 [delivery settings](../deliver/SKILL.md#delivery-settings) when started

@@ -5,19 +5,19 @@
       "source": "frostney/known-good-route",
       "sourceType": "github",
       "skillPath": "address-feedback/SKILL.md",
-      "computedHash": "9fed4f8d8e68985ec2dceda9461802f6c75453d14b4380876b834982638f37ce"
+      "computedHash": "1fc7428ca11979f4fbd1101245e582fbce2de9772586426c4858df10807bbd0d"
     },
     "agent-writing": {
       "source": "frostney/known-good-route",
       "sourceType": "github",
       "skillPath": "agent-writing/SKILL.md",
-      "computedHash": "e67227a9304866d8c75d8e45f3c263e70b70f69a994a72185f4b829f43c6eaa9"
+      "computedHash": "61e6e664d6e8089d16e9cdff393a4b472305d349dfadeed40b01be8f00d3cb90"
     },
     "code-review": {
       "source": "frostney/known-good-route",
       "sourceType": "github",
       "skillPath": "code-review/SKILL.md",
-      "computedHash": "d1193e185bda665ebb34e5aa34be5d3a55e429a61327872d88e0d99de2920f8f"
+      "computedHash": "b21078344ce93e06a668854611893ee2d4c7c8298497f41e1e7dff0f22ed895d"
     },
     "codebase-design": {
       "source": "mattpocock/skills",
@@ -29,13 +29,13 @@
       "source": "frostney/known-good-route",
       "sourceType": "github",
       "skillPath": "create-issue/SKILL.md",
-      "computedHash": "c604dd104d2099fc3281572e2a08a55b6bb10f21856a22c08bbbc345d689e1bc"
+      "computedHash": "44cd3e4f4496fb4a69b54cd4e7c42c41a1a1993621f893ae1b7ef84b3e0d0600"
     },
     "create-pr": {
       "source": "frostney/known-good-route",
       "sourceType": "github",
       "skillPath": "create-pr/SKILL.md",
-      "computedHash": "30a0cb563364cec7dd058b929e3f44ce4de9b5f9922857b23f8743e5c659c151"
+      "computedHash": "936fcc1e281a2404e73158eac93afb1a6ff9a22dbd493eb2f483bedef80df091"
     },
     "create-release": {
       "source": "frostney/known-good-route",
@@ -47,13 +47,13 @@
       "source": "frostney/known-good-route",
       "sourceType": "github",
       "skillPath": "deliver/SKILL.md",
-      "computedHash": "c902c379a0a4185232197d73f73532cc2017626bd2548793f958548da815ffd2"
+      "computedHash": "0dfdd078f994ae5b5a62d5dac1b5af66629f39383f16dbb80363d0996db1afd3"
     },
     "delivery-wait": {
       "source": "frostney/known-good-route",
       "sourceType": "github",
       "skillPath": "delivery-wait/SKILL.md",
-      "computedHash": "d254fc6214b324b5891436e8a2bc919badae68e39b4c283b986360e00eed748e"
+      "computedHash": "d20752b75189d0aae3b5dc429140e86137a1d2b090ce68bcbcec335f0bd97fff"
     },
     "documentation-writer": {
       "source": "github/awesome-copilot",
@@ -65,7 +65,7 @@
       "source": "mattpocock/skills",
       "sourceType": "github",
       "skillPath": "skills/engineering/domain-modeling/SKILL.md",
-      "computedHash": "b3eb40152b81f0c98fd2095a023c019452dbdce56f7540cc67fece2972db8369"
+      "computedHash": "6dbd300c37a2af209be0a30d415153d9a22aedd196766b73652bc044f667353b"
     },
     "find-skills": {
       "source": "vercel-labs/skills",
@@ -77,7 +77,7 @@
       "source": "frostney/known-good-route",
       "sourceType": "github",
       "skillPath": "git-workflow/SKILL.md",
-      "computedHash": "1573afa3ee759b14c515c493578e7e3b3e2b2790c26835cba3478ed6705ae6c7"
+      "computedHash": "5e6052ea4759dd4ac847deb055fe4da22852a4927aa8f8b7cdd898cad97ac84e"
     },
     "grill-with-docs": {
       "source": "mattpocock/skills",
@@ -101,7 +101,7 @@
       "source": "frostney/known-good-route",
       "sourceType": "github",
       "skillPath": "implement/SKILL.md",
-      "computedHash": "bcd6c4bf3e6ae3c0c1c0f32ea46fe5276099dd74201889c6eab5ccdddc3c020e"
+      "computedHash": "c3c967b1107790bbfe534a4811ed47b7e3c438524bd2e033ca36fef7f4e413c4"
     },
     "improve-codebase-architecture": {
       "source": "mattpocock/skills",
@@ -113,13 +113,13 @@
       "source": "frostney/known-good-route",
       "sourceType": "github",
       "skillPath": "milestone-rush/SKILL.md",
-      "computedHash": "1567a6088b6fb34157a0853e6832ca645b00860b656de4616166a817ea229b1d"
+      "computedHash": "3df634ffc955655be70780d34039247f60db49334c863b0fdb3a70e04a80fa17"
     },
     "native-nostalgia-stack": {
       "source": "frostney/known-good-route",
       "sourceType": "github",
       "skillPath": "native-nostalgia-stack/SKILL.md",
-      "computedHash": "79fcedebfc2b3a3b25357372b0d9bddd585d304c50c21bf5b682380fcef43a96"
+      "computedHash": "1f2c10f1d7e5732559c1f2664cae45b66bcc1b262e2d360c9cf40f0ae53f28c5"
     },
     "project-structure": {
       "source": "frostney/known-good-route",
@@ -143,25 +143,19 @@
       "source": "frostney/known-good-route",
       "sourceType": "github",
       "skillPath": "run-retro/SKILL.md",
-      "computedHash": "a8921f514f78213dbc7f6e016792fea5f82c36b6f0ec034026f75b31110b10ad"
-    },
-    "software-engineering-excellence": {
-      "source": "frostney/known-good-route",
-      "sourceType": "github",
-      "skillPath": "software-engineering-excellence/SKILL.md",
-      "computedHash": "e6acbc5075d17a9c6c5bf023ccf29ee7a43cf5ee77072b763986e146276e93c8"
+      "computedHash": "8776b1ab4cbdb3785df3418aa4e3feff2d0a77e87603ce69c00a9b6d17626b07"
     },
     "test-against-spec": {
       "source": "frostney/known-good-route",
       "sourceType": "github",
       "skillPath": "test-against-spec/SKILL.md",
-      "computedHash": "fafd85837646f64ebd7f6c827cd3935cdcdc26685e984884bfbe938a456c3971"
+      "computedHash": "4a6a80f618fb7b312bd53429db2466e58848cc9cafaca4314b69e7e381024590"
     },
     "update-pr": {
       "source": "frostney/known-good-route",
       "sourceType": "github",
       "skillPath": "update-pr/SKILL.md",
-      "computedHash": "79dd741b81f3454ac2a0cc09621341a6d83040433c35dbec16afbd884be54427"
+      "computedHash": "c03d6767a7b0f052d70800935255873b019b9f07ed9dc2438b6397c5e2adb0dd"
     }
   }
 }

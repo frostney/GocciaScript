@@ -18,7 +18,7 @@ Assistants should treat CONTRIBUTING as authoritative for contribution requireme
 - **Take an ADR's number with `npx tsx scripts/adr.ts new "<title>"`**, which reserves it on `origin` so no other branch can hold it ([Numbering](docs/adr/README.md#numbering)). This replaces the vendored `domain-modeling` skill's "highest number plus one", which gives parallel branches the same number.
 - **Infer architecture boundaries during planning**: when a change touches website routes, API handlers, generated reports, external services, credentials, artifacts, caches, CI outputs, or deployment/build steps, identify where the work belongs (build time, request time, client time, CI/scheduled time) and compare against existing project patterns before implementing. Do not rely on the user or a skill checklist to spell this out.
 - **Search the real source layout**: when prompts, automations, or audits search this repo, target `source/units`, `source/shared`, `source/app`, `tests`, `scripts`, and `website/src` explicitly. Do not assume a generic root `src/` tree; `source/generated` is generated data and should only be inspected or regenerated when the task specifically requires it.
-- **Do source deep-dives before policy claims**: follow the [investigation discipline](.agents/skills/software-engineering-excellence/references/investigation.md). For ECMAScript the normative source is ECMA-262/ECMA-402 (see [TC39 spec lookup](#tc39-spec-lookup)); classify each surface as shim-, parser-, runtime-, or object-model-level by the mechanism it needs.
+- **Do source deep-dives before policy claims**: evidence is what you read in the source and watched when you ran it, not the story told about it. For ECMAScript the normative source is ECMA-262/ECMA-402 (see [TC39 spec lookup](#tc39-spec-lookup)); classify each surface as shim-, parser-, runtime-, or object-model-level by the mechanism it needs.
 - **Cap every heavy run on a shared Linux machine**: the engine's default memory ceiling bounds only its own heap and charged native storage (half the available memory, at most 8 GiB), not builds or the whole process. Run a whole gate, build, full test suite, test262 or benchmark run as one command in a memory-capped scope, confirm the cap applies before the work starts, and give a probe that tests a memory limit its own `--max-memory` as well (the depth, fuzz and exponential probes below run through `scripts/depth-probe.ts` instead, which caps them itself). [Memory Caps on a Shared Linux Machine](docs/contributing/memory-caps.md) has the command, how to budget caps across runs and how to read a kernel OOM report.
 - **Cap memory for depth, fuzz and exponential probes**: run them through `scripts/depth-probe.ts`, which caps every probe process's memory and time, or wrap an ad-hoc run as `systemd-run --user --scope -q -p MemoryMax=3G -p MemorySwapMax=0 -- timeout 120 <command>`. Uncapped probes have grown a runner to 27 GB and set off the host's OOM killer. See [Tooling — Depth and Fuzz Probe](docs/contributing/tooling.md#depth-and-fuzz-probe).
 - **Remove a benchmark driver's leftover temp directories by marker**, with
@@ -79,3 +79,26 @@ runtime command lists here.
 - **Engine shape:** [docs/architecture.md](docs/architecture.md), [docs/bytecode-vm.md](docs/bytecode-vm.md), [docs/core-patterns.md](docs/core-patterns.md)
 - **Optional extended agent skills:** [.agents/skills/](.agents/skills/) (installable playbooks; not a substitute for CONTRIBUTING)
 - **Runtime optimization waves:** [.agents/skills/optimize-runtime/SKILL.md](.agents/skills/optimize-runtime/SKILL.md) — Use when closing the bytecode-vs-QuickJS gap or running a measured runtime optimization wave. Benchmark-gated; keep only measured wins
+
+<!-- known-good-route:agents:begin -->
+
+## Agent skills
+
+Generated from the `metadata.agents-role` and `metadata.agents-text` of the skills installed in `.agents/skills`. Edit outside the `known-good-route:agents` markers only.
+
+Delivery (`ORCHESTRATION.md`): entry points that develop, review, test or publish a change continue through `/deliver` to the `merged` endpoint. A defaulted setting gives way to a default stated in the person's standing global agent instructions.
+
+- Always apply `agent-writing`: Write replies, reports, PR and issue text, and docs that give the answer first, in plain words, define or drop any label the reader has not seen, and keep the evidence; a correction re-runs its check first.
+- Start with `/code-review`: Review a PR, branch, or worktree for evidence-backed findings.
+- Start with `/create-issue`: File a project-aligned GitHub issue from a short description.
+- Start with `/create-pr`: Publish the current change as a pull request and bring it to ready for review.
+- Start with `/create-release`: Prepare or publish a release through the repository's release workflow.
+- Start with `/deliver`: Carry one feature, bug, issue, branch, or PR to its verified delivery endpoint.
+- Start with `/implement`: Develop an issue or idea until its requirements are verified.
+- Start with `/milestone-rush`: Complete one confirmed milestone, from its work items to its release.
+- Start with `/roadmap-review`: Turn current project evidence into a verified version plan.
+- Start with `/run-retro`: Review a workstream and agree process improvements.
+- Start with `/test-against-spec`: Test a change against its requirements through the real interface.
+- Start with `/update-pr`: Push new changes to an existing pull request and refresh its metadata.
+
+<!-- known-good-route:agents:end -->

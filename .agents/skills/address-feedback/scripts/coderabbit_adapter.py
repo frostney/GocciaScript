@@ -68,11 +68,17 @@ sys.dont_write_bytecode = True  # Keep installed skill trees free of __pycache__
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "delivery-wait" / "scripts"))
 
 from kgr_github import (  # noqa: E402
+    CORE_RESERVE,
+    DIFFERENT_HEADS,
+    ExpectedHead,
+    FOLLOW_UP_RETRY,
     Gh,
     Metrics,
     RateLimited,
     TransientError,
     WaitError,
+    classify_head,
+    commit_sha,
     emit,
     parse_time,
     positive_interval,
@@ -924,7 +930,8 @@ def sharing_pulls(gh: Gh, repo: str, pr: int, head: str) -> list[int]:
     )
 
 
-def pull_evidence(gh: Gh, repo: str, pr: int) -> dict[str, Any]:
+def pull_evidence(gh: Gh, repo: str, pr: int, expected: ExpectedHead | None = None) -> dict[str, Any]:
+    """The head's evidence; with EXPECTED, another head's is neither read nor judged."""
     repo_parts(repo)
     pr = positive_pr(pr)
     pull = gh.rest(f"repos/{repo}/pulls/{pr}")
@@ -933,6 +940,22 @@ def pull_evidence(gh: Gh, repo: str, pr: int) -> dict[str, Any]:
     head = (pull.get("head") or {}).get("sha")
     if not isinstance(head, str) or not head:
         raise WaitError(f"pull request {repo}#{pr} is missing its head SHA")
+    if expected is not None:
+        expected.note(head)
+        if head != expected.expected:
+            other = {
+                "repo": repo, "pr": pr, "head": head,
+                "open": pull.get("state") == "open", "draft": bool(pull.get("draft")),
+                "triggers": [], "sharedTriggers": [], "rateLimit": None,
+            }
+            if other["open"]:
+                return expected.annotate(other)
+            # A push no longer moves a closed pull request's head: only a head known to have
+            # moved on, from a fresh comparison, invalidates; otherwise closure decides.
+            try:
+                return expected.annotate(other, fresh=True)
+            except WaitError:
+                return other
     author = pull.get("user")
     timeline = pull_timeline(gh, repo, pr)
     readied = [
@@ -1130,8 +1153,15 @@ def decide(evidence: dict[str, Any], expected_head: str, now: float) -> dict[str
             boundAt=format_timestamp(until),
         )
 
-    if evidence["head"] != expected_head:
-        return result("invalidated", f"expected head {expected_head}, observed {evidence['head']}")
+    head = classify_head(expected_head, evidence)
+    lag = evidence.get("headLag") or {}
+    if head is not None and (evidence["open"] or lag.get("relation") in DIFFERENT_HEADS):
+        # A head GitHub has not yet moved to the pushed commit is waited on
+        # until its grace ends, and never triggered. A push no longer moves
+        # a closed pull request's head, so closure decides there unless the
+        # head is known to have moved on.
+        bound = {"boundAt": lag["until"]} if head[0] == "waiting" and lag.get("until") else {}
+        return result(*head, **bound)
     if not evidence["open"]:
         return result("closed", "the pull request is closed")
     automatic = evidence["automaticReview"]
@@ -1357,11 +1387,15 @@ def observation(
     expected_heads: dict[int, str],
     now: float,
     posted: list[dict[str, Any]] | None = None,
+    clock: Callable[[], float] | None = None,
 ) -> dict[str, Any]:
-    gh = ObservationCache(gh)  # type: ignore[assignment]
+    """Each head's evidence and state; CLOCK dates each head read, `now` by default."""
+    cache = ObservationCache(gh)
     results = []
     for pr in prs:
-        evidence = with_posted(pull_evidence(gh, repo, pr), posted or [])
+        # Comparisons go through the cache too, so a batch asks GitHub once per pair of heads.
+        expected = ExpectedHead(cache, repo, expected_heads[pr], clock=clock or (lambda: now))  # type: ignore[arg-type]
+        evidence = with_posted(pull_evidence(cache, repo, pr, expected), posted or [])  # type: ignore[arg-type]
         results.append(public(evidence) | decide(evidence, expected_heads[pr], now))
     return {"pullRequests": results}
 
@@ -1502,15 +1536,51 @@ def run_review(
     """Trigger, wait and poll until the head reaches a final state or the deadline."""
     posted: list[dict[str, Any]] = []
     last: dict[str, Any] = {}
+    # Kept across reads, so a head the run has seen is never taken for one GitHub has not moved yet.
+    expected = ExpectedHead(gh, repo, head, clock=clock)
+    # The shared client stretches the interval while the REST budget runs low,
+    # and names the earliest time GitHub's limits let the next read go.
+    pace = getattr(gh, "pace", lambda value: value)
+    not_before = getattr(gh, "not_before", lambda: None)
+
+    def held() -> str | None:
+        """Why no read may go before the deadline, after sleeping until it, or None."""
+        blocked = not_before()
+        if blocked is None or blocked < deadline:
+            return None
+        sleeper(max(0.0, deadline - clock()))
+        return f"GitHub's REST budget allows no read before {format_timestamp(blocked)}, after the deadline"
+
+    def after_limits(delay: float) -> float:
+        blocked = not_before()
+        return max(delay, blocked - clock()) if blocked is not None else delay
+
     while True:
+        # A hold GitHub set, even on the API-root lookup before this loop, comes before a read.
+        reason = held()
+        if reason:
+            last["triggers"] = public_posted(posted)
+            return "pending", reason, last
+        blocked = not_before()
+        if blocked is not None and blocked > clock():
+            sleeper(blocked - clock())
         try:
-            evidence = pull_evidence(ObservationCache(gh), repo, pr)  # type: ignore[arg-type]
+            evidence = pull_evidence(ObservationCache(gh), repo, pr, expected)  # type: ignore[arg-type]
         except (RateLimited, TransientError):
             gh.metrics.retries += 1
             if clock() >= deadline:
                 last["triggers"] = public_posted(posted)
                 return "pending", "GitHub transport remained unavailable until the deadline", last
-            sleeper(min(interval, max(0.0, deadline - clock())))
+            delay = pace(interval)
+            # A lagging head is read again when its grace ends, or promptly once it has.
+            due, now = expected.grace_end(), clock()
+            if due is not None:
+                delay = min(interval, FOLLOW_UP_RETRY) if due <= now else min(delay, due - now)
+            reason = held()
+            if reason:
+                last["triggers"] = public_posted(posted)
+                return "pending", reason, last
+            sleeper(min(after_limits(delay), max(0.0, deadline - clock())))
             continue
         item = decide(with_posted(evidence, posted), head, clock())
         permitted = item["state"].startswith("trigger-")
@@ -1537,9 +1607,13 @@ def run_review(
         if clock() >= deadline:
             return state, f"deadline reached; {reason}", last
         # Wake when the state can next change: a stated wait ends or a bound passes.
-        wakes = [interval, deadline - clock()]
+        wakes = [pace(interval), deadline - clock()]
         wakes += [parse_time(item[key]) - clock() for key in ("retryAt", "boundAt") if item.get(key)]
-        sleeper(max(0.0, min(wakes)))
+        # A bot's wake time never moves a read ahead of what GitHub's limits allow.
+        hold = held()
+        if hold:
+            return state, f"deadline reached; {reason}; {hold}", last
+        sleeper(max(0.0, min(after_limits(min(wakes)), deadline - clock())))
 
 
 def parser() -> argparse.ArgumentParser:
@@ -1569,7 +1643,7 @@ def parse_heads(values: list[str], prs: list[int]) -> dict[int, str]:
         pr = positive_pr(int(number))
         if pr in heads:
             raise WaitError(f"duplicate --head for PR #{pr}")
-        heads[pr] = head
+        heads[pr] = commit_sha(head, f"--head for PR #{pr}")
     if set(heads) != set(prs):
         raise WaitError("--head entries must match every --pr exactly")
     return heads
@@ -1596,23 +1670,29 @@ def main() -> int:
     identity: dict[str, Any] = {"repo": args.repo, "prs": getattr(args, "pr", None)}
     try:
         owner = lock_owner(args.repo)
-        gh = Gh(metrics)
-        root = api_root(gh)
+        # Every argument, each head's full SHA included, is checked before
+        # the first GitHub request, so a malformed one costs no read.
         if args.command == "status":
             prs = [positive_pr(value) for value in args.pr]
             if len(set(prs)) != len(prs):
                 raise WaitError("--pr values must be unique")
             heads = parse_heads(args.head, prs)
             identity["heads"] = heads
-            lock = lock_status(root, owner)
-            value = observation(gh, args.repo, prs, heads, time.time()) | {"lock": lock}
-            metrics.observations += 1
-            state, reason = aggregate_status(value)
-            output = envelope("status", state, identity, value, metrics, reason)
         else:
             args.pr = positive_pr(args.pr)
             args.interval = positive_interval(args.interval)
             deadline = parse_time(args.deadline)
+            args.head = commit_sha(args.head)
+        gh = Gh(metrics)
+        root = api_root(gh)
+        if args.command == "status":
+            lock = lock_status(root, owner)
+            value = observation(gh, args.repo, prs, heads, time.time(), clock=time.time) | {"lock": lock}
+            metrics.observations += 1
+            state, reason = aggregate_status(value)
+            output = envelope("status", state, identity, value, metrics, reason)
+        else:
+            gh.reserve = CORE_RESERVE
             identity = {"repo": args.repo, "prs": [args.pr], "heads": {args.pr: args.head}}
             holder = {"repo": args.repo, "pr": args.pr, "head": args.head}
             lock = acquire_lock(root, owner, holder, deadline, args.interval)
