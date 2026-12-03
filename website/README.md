@@ -30,7 +30,7 @@ set.
 | --- | --- | --- |
 | `vendor/manifest.json` + the binaries | `/api/execute`, `/api/test` | `next.config.mjs` traces `vendor/**` into those two route bundles, which spawn the binaries. |
 | `src/generated/vendor-manifest.json` | every bundle | A **static import** (`src/lib/vendor-manifest-server.ts`). The playground page renders in its own bundle, which does not trace `vendor/**`, so a `process.cwd()` read there finds nothing. |
-| `public/engines/<tag>/<sha256 prefix>/*.wasm` | the visitor's browser | The version's WebAssembly modules, as static files; both manifests name their URLs as the entry's `wasm`. |
+| `public/engines/<tag>/<sha256 prefix>/*.{wasm,dat}` (+ `.br`) | the visitor's browser | The version's WebAssembly modules and ICU data as static files, each alongside a precompressed brotli quality-11 `.br` sibling; both manifests name their URLs as the entry's `wasm`. |
 
 Both are generated, never committed. `postinstall` creates the second one
 empty (`scripts/ensure-generated-manifest.ts`) so a fresh checkout typechecks
@@ -41,9 +41,14 @@ A version gets `wasm` when its release has a
 `gocciascript-<tag>-wasm32-wasip1.tar.gz`; releases from before the
 WebAssembly build have none, which is normal, and a failed wasm download is a
 warning. Each URL carries a prefix of the archive's SHA-256, so
-`next.config.mjs` serves `/engines/**` as `immutable` with the
-`application/wasm` type that streaming compilation needs. The entry also
-records each module's gzip size, about what a browser downloads, which the
+`next.config.mjs` serves `/engines/**` as `immutable` with `Vary: Accept-Encoding`.
+At staging time, `scripts/lib/wasm-modules.ts` also writes a brotli quality-11
+`.br` sibling beside each `.wasm` module and ICU `.dat` file; `next.config.mjs`
+rewrites requests whose `Accept-Encoding` allows `br` to the `.br` sibling with
+`Content-Encoding: br` (and `application/wasm` for `.wasm`,
+`application/octet-stream` for `.dat`), while clients without `br` receive the
+uncompressed file with normal host gzip or identity delivery. The entry records
+each file's precompressed `brotliBytes` (and `gzipBytes` fallback), which the
 playground shows before the first download. Staging refuses a module that
 imports a function the browser's WASI host lacks (`WASI_IMPORTS`), leaving
 that version without `wasm`.

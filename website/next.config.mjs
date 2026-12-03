@@ -1,8 +1,17 @@
+import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createMDX } from "fumadocs-mdx/next";
 import { AGENT_DISCOVERY_LINK_HEADER } from "./src/lib/agent-discovery-header.mjs";
+import {
+  engineHeaders,
+  engineRewrites,
+} from "./src/lib/engine-compression.mjs";
 
 const withMDX = createMDX();
+const publicDir = path.join(
+  path.dirname(fileURLToPath(import.meta.url)),
+  "public",
+);
 
 const nextConfig = {
   async headers() {
@@ -16,23 +25,11 @@ const nextConfig = {
           },
         ],
       },
-      // The playground's WebAssembly modules (`scripts/fetch-binaries.ts`).
-      // Each URL names the archive's digest, so its content never changes and
-      // the browser can keep it; compiling it as it streams in needs the
-      // application/wasm type.
-      {
-        source: "/engines/:path*",
-        headers: [
-          {
-            key: "Cache-Control",
-            value: "public, max-age=31536000, immutable",
-          },
-          {
-            key: "Content-Type",
-            value: "application/wasm",
-          },
-        ],
-      },
+      // The playground's WebAssembly modules and ICU data
+      // (`scripts/fetch-binaries.ts`). Each URL names the archive's digest, so
+      // its content never changes and the browser can keep it; brotli-capable
+      // clients receive precompressed quality-11 `.br` siblings directly.
+      ...engineHeaders(publicDir),
       {
         source: "/compatibility",
         headers: [
@@ -43,6 +40,11 @@ const nextConfig = {
         ],
       },
     ];
+  },
+  async rewrites() {
+    return {
+      beforeFiles: engineRewrites(publicDir),
+    };
   },
   // Docs pages that were removed keep their URL alive by pointing at the page
   // that now holds their content. docs/interpreter.md went with the tree-walk
