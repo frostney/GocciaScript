@@ -61,12 +61,21 @@ needed_glibc_versions() {
   ' | sort -u -V
 }
 
+listing="$(mktemp)"
+trap 'rm -f "$listing"' EXIT
+
 files=()
 for path in "$@"; do
   if [ -d "$path" ]; then
+    # listed in the foreground, so that a directory find cannot read fails the
+    # check instead of leaving the files below it unchecked
+    if ! find "$path" -type f -print0 | sort -z > "$listing"; then
+      echo "::error::Could not list every file below $path"
+      exit 1
+    fi
     while IFS= read -r -d '' file; do
       files+=("$file")
-    done < <(find "$path" -type f -print0 | sort -z)
+    done < "$listing"
   elif [ -f "$path" ]; then
     files+=("$path")
   else

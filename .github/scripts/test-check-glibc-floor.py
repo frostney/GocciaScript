@@ -102,6 +102,20 @@ class CheckGlibcFloor(unittest.TestCase):
         self.assertIn("readelf could not read the version needs", result.stdout)
         self.assertNotIn("needs glibc (none)", result.stdout)
 
+    @unittest.skipIf(os.geteuid() == 0, "root reads a directory whatever its mode")
+    def test_a_directory_it_cannot_list_fails(self):
+        self.link("puts", PUTS)
+        hidden = self.dir / "bin" / "hidden"
+        hidden.mkdir()
+        self.link("hypot", HYPOT, "-lm").rename(hidden / "hypot")
+        hidden.chmod(0)
+        try:
+            result = check("x86_64-linux", self.dir / "bin")
+        finally:
+            hidden.chmod(0o755)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("Could not list every file below", result.stdout)
+
     def test_no_elf_file_is_an_error(self):
         (self.dir / "notes.txt").write_text("not an ELF file")
         result = check("x86_64-linux", self.dir)
