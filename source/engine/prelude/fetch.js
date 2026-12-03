@@ -588,6 +588,7 @@
       }
       if (method !== 'GET' && method !== 'HEAD' && method !== 'POST')
         throw new TypeError(`fetch does not support method '${method}'; only GET, HEAD, and POST are allowed`);
+      n.fetchCheck(url, method);
       if (bodyInit !== null) {
         if (method === 'GET' || method === 'HEAD')
           throw new TypeError(`fetch request with ${method} method cannot have a body`);

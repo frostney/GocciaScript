@@ -55,6 +55,15 @@ type
   THTTPHostCheck = function(const AHost: string; const APort: Integer;
     const AResolvedAddress: string; out AReason: string): Boolean of object;
 
+  { Method-aware destination policy consulted on every hop, including after a
+    redirect changes POST to GET (301/302/303) or keeps POST (307/308). When
+    returning False, setting AMethodDenied to True marks the denial scope with
+    AMethod (e.g. `POST api.example.com`) because the host itself is permitted
+    only for other methods. }
+  THTTPMethodHostCheck = function(const AMethod, AHost: string;
+    const APort: Integer; const AResolvedAddress: string;
+    out AReason: string; out AMethodDenied: Boolean): Boolean of object;
+
   { What a request does with a redirect response (WHATWG Fetch, a request's
     redirect mode, the RequestRedirect enum): follow it (the default), fail
     with a network error, or answer with the redirect response itself. }
@@ -80,6 +89,9 @@ type
     { Optional destination policy consulted on every hop; see
       THTTPHostCheck. }
     HostCheck: THTTPHostCheck;
+    { Optional method-aware destination policy consulted ahead of HostCheck on
+      every hop; see THTTPMethodHostCheck. }
+    MethodHostCheck: THTTPMethodHostCheck;
     { What the request does with a redirect response; see
       THTTPRedirectMode. DefaultHTTPPolicy sets hrmFollow; start from it
       rather than from an uninitialized record. }
@@ -145,6 +157,7 @@ begin
   Result.DenyPrivateRanges := False;
   Result.MaxResponseBytes := DEFAULT_MAX_RESPONSE_BODY_BYTES;
   Result.HostCheck := nil;
+  Result.MethodHostCheck := nil;
   Result.RedirectMode := hrmFollow;
   Result.Cancellation := nil;
 end;

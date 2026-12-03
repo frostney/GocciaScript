@@ -2047,23 +2047,43 @@ var
     meaningful question. }
   procedure ValidateName(const AParsed: THTTPParsedURL);
   var
-    Reason: string;
+    Reason, Scope: string;
+    MethodDenied: Boolean;
   begin
     if Assigned(AAllowedHosts) and
        (AAllowedHosts.IndexOf(AParsed.Host) < 0) then
       raise EHTTPError.CreateFmt('fetch host not allowed: %s',
         [AParsed.Host]);
-    if Assigned(APolicy.HostCheck) and
+    if Assigned(APolicy.MethodHostCheck) then
+    begin
+      MethodDenied := False;
+      if not APolicy.MethodHostCheck(Method, AParsed.Host, AParsed.Port, '',
+         Reason, MethodDenied) then
+      begin
+        Scope := HTTPDestinationScope(AParsed);
+        if MethodDenied and (Method <> '') then
+          Scope := Method + ' ' + Scope;
+        raise EHTTPDestinationDenied.CreateDenied(Scope, Reason);
+      end;
+    end
+    else if Assigned(APolicy.HostCheck) and
        not APolicy.HostCheck(AParsed.Host, AParsed.Port, '', Reason) then
       raise EHTTPDestinationDenied.CreateDenied(HTTPDestinationScope(AParsed),
         Reason);
   end;
 
   function AddressDenial(const AParsed: THTTPParsedURL; const AAddress: string;
-    out AReason: string): TAddressDenial;
+    out AReason: string; out AMethodDenied: Boolean): TAddressDenial;
   begin
     AReason := '';
-    if Assigned(APolicy.HostCheck) and
+    AMethodDenied := False;
+    if Assigned(APolicy.MethodHostCheck) then
+    begin
+      if not APolicy.MethodHostCheck(Method, AParsed.Host, AParsed.Port,
+         AAddress, AReason, AMethodDenied) then
+        Exit(adCapability);
+    end
+    else if Assigned(APolicy.HostCheck) and
        not APolicy.HostCheck(AParsed.Host, AParsed.Port, AAddress, AReason) then
       Exit(adCapability);
     if APolicy.DenyPrivateRanges and IsPrivateNetworkAddress(AAddress) then
@@ -2072,12 +2092,19 @@ var
   end;
 
   procedure RaiseAddressDenial(const AParsed: THTTPParsedURL;
-    const AAddress, AReason: string; const ADenial: TAddressDenial);
+    const AAddress, AReason: string; const ADenial: TAddressDenial;
+    const AMethodDenied: Boolean);
+  var
+    Scope: string;
   begin
     case ADenial of
       adCapability:
-        raise EHTTPDestinationDenied.CreateDenied(HTTPDestinationScope(AParsed),
-          AReason);
+        begin
+          Scope := HTTPDestinationScope(AParsed);
+          if AMethodDenied and (Method <> '') then
+            Scope := Method + ' ' + Scope;
+          raise EHTTPDestinationDenied.CreateDenied(Scope, AReason);
+        end;
       adPrivate:
         raise EHTTPError.CreateFmt(
           'fetch destination not allowed: %s resolves to private address %s',
@@ -2090,9 +2117,10 @@ var
   var
     Reason: string;
     Denial: TAddressDenial;
+    MethodDenied: Boolean;
   begin
-    Denial := AddressDenial(AParsed, AAddress, Reason);
-    RaiseAddressDenial(AParsed, AAddress, Reason, Denial);
+    Denial := AddressDenial(AParsed, AAddress, Reason, MethodDenied);
+    RaiseAddressDenial(AParsed, AAddress, Reason, Denial, MethodDenied);
   end;
 
   function ResolveAndValidateDestination(
@@ -2101,13 +2129,15 @@ var
     Address: THTTPAddress;
     DeniedAddress, FirstReason, Reason: string;
     FirstDenial, Denial: TAddressDenial;
+    FirstMethodDenied, MethodDenied: Boolean;
   begin
     ValidateName(AParsed);
     Result := nil;
     FirstDenial := adNone;
+    FirstMethodDenied := False;
     for Address in ResolveHostAddresses(AParsed.Host) do
     begin
-      Denial := AddressDenial(AParsed, Address.Text, Reason);
+      Denial := AddressDenial(AParsed, Address.Text, Reason, MethodDenied);
       if Denial = adNone then
       begin
         SetLength(Result, Length(Result) + 1);
@@ -2118,10 +2148,12 @@ var
         FirstDenial := Denial;
         DeniedAddress := Address.Text;
         FirstReason := Reason;
+        FirstMethodDenied := MethodDenied;
       end;
     end;
     if Length(Result) = 0 then
-      RaiseAddressDenial(AParsed, DeniedAddress, FirstReason, FirstDenial);
+      RaiseAddressDenial(AParsed, DeniedAddress, FirstReason, FirstDenial,
+        FirstMethodDenied);
   end;
 
   procedure CloseConnection;

@@ -58,11 +58,15 @@ const bareHost = (url) => url.hostname.replace(/^\[(.*)\]$/, '$1');
 const portOf = (url) => (url.port ? Number(url.port) : url.protocol === 'https:' ? 443 : 80);
 
 /** The addresses a hop may connect to: every one the name resolves to that the net rules allow. */
-async function allowedAddresses(net, url) {
+async function allowedAddresses(net, url, method) {
   const host = bareHost(url);
   const port = portOf(url);
-  if (netVerdict(net, host, port) !== 'allowed') {
-    throw new DeviceError(CLIENT_MESSAGES.destinationRefused, destinationScope(url));
+  if (netVerdict(net, host, port, undefined, method) !== 'allowed') {
+    const scope =
+      method && netVerdict(net, host, port) === 'allowed'
+        ? `${method} ${destinationScope(url)}`
+        : destinationScope(url);
+    throw new DeviceError(CLIENT_MESSAGES.destinationRefused, scope);
   }
   let candidates;
   if (parseIPAddress(host)) candidates = [host];
@@ -75,8 +79,14 @@ async function allowedAddresses(net, url) {
       throw new DeviceError(CLIENT_MESSAGES.resolveFailed(host));
     }
   }
-  const allowed = candidates.filter((address) => netVerdict(net, host, port, address) === 'allowed');
-  if (allowed.length === 0) throw new DeviceError(CLIENT_MESSAGES.destinationRefused, destinationScope(url));
+  const allowed = candidates.filter((address) => netVerdict(net, host, port, address, method) === 'allowed');
+  if (allowed.length === 0) {
+    const scope =
+      method && candidates.some((address) => netVerdict(net, host, port, address) === 'allowed')
+        ? `${method} ${destinationScope(url)}`
+        : destinationScope(url);
+    throw new DeviceError(CLIENT_MESSAGES.destinationRefused, scope);
+  }
   return allowed;
 }
 
@@ -146,7 +156,7 @@ export async function perform(request, deps = {}) {
       throw new DeviceError(CLIENT_MESSAGES.unsupportedScheme(url.protocol.slice(0, -1)));
     }
     if (url.origin !== origin) headers = headers.filter(([name]) => !CREDENTIAL_HEADERS.has(name.toLowerCase()));
-    const addresses = await resolveAddresses(request.net, url);
+    const addresses = await resolveAddresses(request.net, url, method);
     let response = null;
     let failure = '';
     for (const address of addresses) {
@@ -204,6 +214,7 @@ export async function perform(request, deps = {}) {
       statusText: response.statusMessage ?? '',
       url: redirects > 0 ? url.href : request.url,
       redirected: redirects > 0,
+      finalMethod: method,
       headers: pairs,
       body: responseBody,
     };

@@ -61,6 +61,11 @@ type
     procedure TestNetCIDRZero;
     procedure TestExplainNetHostDenial;
     procedure TestToJSON;
+    procedure TestNetMethodScopedAllowAndCanonicalJSON;
+    procedure TestNetMethodScopedDenyCarvesOutMethod;
+    procedure TestNetMethodScopedNarrowing;
+    procedure TestNetMethodScopedIDNAAndPrivate;
+    procedure TestMalformedNetMethodPrefixesRejected;
   public
     procedure SetupTests; override;
   end;
@@ -130,6 +135,16 @@ begin
   Test('ExplainNetHostDenial names the reason a host is refused',
     TestExplainNetHostDenial);
   Test('ToJSON serializes every layer', TestToJSON);
+  Test('Method-scoped net allow filters by HTTP method and serializes canonically',
+    TestNetMethodScopedAllowAndCanonicalJSON);
+  Test('Method-scoped net deny carves out one method from an unscoped host allow',
+    TestNetMethodScopedDenyCarvesOutMethod);
+  Test('Narrowing with a method-scoped child layer restricts allowed methods',
+    TestNetMethodScopedNarrowing);
+  Test('Method-scoped IDNA host and private grants enforce per-method checks',
+    TestNetMethodScopedIDNAAndPrivate);
+  Test('Malformed net method prefixes are rejected',
+    TestMalformedNetMethodPrefixesRejected);
 end;
 
 function TCapabilitiesTests.RootPath(const ARelative: string): string;
@@ -1369,6 +1384,85 @@ begin
     '[{"allowAll":false,"allow":["localhost:80","10.0.0.0/8",' +
     '"127.0.0.1:443","*.example.com"],"denyAll":false,' +
     '"deny":["localhost:44717","private"]}]');
+end;
+
+procedure TCapabilitiesTests.TestNetMethodScopedAllowAndCanonicalJSON;
+var
+  Caps: TGocciaCapabilities;
+begin
+  Caps := TGocciaCapabilities.None.Allow(gcNet, 'head+get Api.Example.Com:8443');
+  Expect<Boolean>(Caps.AllowsNetHost('api.example.com', 8443)).ToBe(True);
+  Expect<Boolean>(Caps.AllowsNetHost('api.example.com', 8443, 'GET')).ToBe(True);
+  Expect<Boolean>(Caps.AllowsNetHost('api.example.com', 8443, 'HEAD')).ToBe(True);
+  Expect<Boolean>(Caps.AllowsNetHost('api.example.com', 8443, 'POST')).ToBe(False);
+  Expect<Boolean>(Caps.AllowsNetHost('api.example.com', 443, 'GET')).ToBe(False);
+  Expect<string>(Caps.ExplainNetHostDenial('api.example.com', 8443, 'POST')).ToBe(
+    'the net capability does not allow POST to this host');
+  Expect<string>(Caps.NetRulesJSON).ToBe(
+    '[{"allowAll":false,"allow":["GET+HEAD api.example.com:8443"],"denyAll":false,"deny":[]}]');
+end;
+
+procedure TCapabilitiesTests.TestNetMethodScopedDenyCarvesOutMethod;
+var
+  Caps: TGocciaCapabilities;
+  DenyScope: string;
+begin
+  Caps := TGocciaCapabilities.None
+    .Allow(gcNet, 'api.example.com')
+    .Deny(gcNet, 'post api.example.com');
+  Expect<Boolean>(Caps.AllowsNetHost('api.example.com', 443)).ToBe(True);
+  Expect<Boolean>(Caps.AllowsNetHost('api.example.com', 443, 'GET')).ToBe(True);
+  Expect<Boolean>(Caps.AllowsNetHost('api.example.com', 443, 'POST')).ToBe(False);
+  Expect<Boolean>(Caps.NetDenyScope('api.example.com', 443, DenyScope, 'POST')).ToBe(True);
+  Expect<string>(DenyScope).ToBe('POST api.example.com');
+  Expect<string>(Caps.ExplainNetHostDenial('api.example.com', 443, 'POST')).ToBe(
+    'a net deny covers POST to this host');
+end;
+
+procedure TCapabilitiesTests.TestNetMethodScopedNarrowing;
+var
+  Caps: TGocciaCapabilities;
+begin
+  Caps := TGocciaCapabilities.None
+    .Allow(gcNet, 'api.example.com')
+    .Narrow(TGocciaCapabilities.None.Allow(gcNet, 'GET+HEAD api.example.com'));
+  Expect<Boolean>(Caps.AllowsNetHost('api.example.com', 443, 'GET')).ToBe(True);
+  Expect<Boolean>(Caps.AllowsNetHost('api.example.com', 443, 'POST')).ToBe(False);
+end;
+
+procedure TCapabilitiesTests.TestNetMethodScopedIDNAAndPrivate;
+var
+  Caps: TGocciaCapabilities;
+begin
+  Caps := TGocciaCapabilities.None
+    .Allow(gcNet, 'POST b'#$C3#$BC'cher.example');
+  Expect<Boolean>(Caps.AllowsNetHost('xn--bcher-kva.example', 443, 'POST')).ToBe(True);
+  Expect<Boolean>(Caps.AllowsNetHost('xn--bcher-kva.example', 443, 'GET')).ToBe(False);
+  Caps := Caps.Allow(gcNet, 'GET private');
+  Expect<Boolean>(Caps.AllowsNetAddress('xn--bcher-kva.example', 443, '93.184.216.34', 'GET')).ToBe(False);
+  Expect<Boolean>(Caps.AllowsNetAddress('localhost', 80, '127.0.0.1', 'GET')).ToBe(True);
+  Expect<Boolean>(Caps.AllowsNetAddress('localhost', 80, '127.0.0.1', 'POST')).ToBe(False);
+  Expect<string>(Caps.NetRulesJSON).ToBe(
+    '[{"allowAll":false,"allow":["POST xn--bcher-kva.example","GET private"],"denyAll":false,"deny":[]}]');
+end;
+
+procedure TCapabilitiesTests.TestMalformedNetMethodPrefixesRejected;
+var
+  Rejected: Boolean;
+  BadScope: string;
+begin
+  for BadScope in ['PUT api.example.com', 'GET+GET api.example.com',
+      'GET+ api.example.com', '+GET api.example.com', 'GET,HEAD api.example.com'] do
+  begin
+    Rejected := False;
+    try
+      TGocciaCapabilities.None.Allow(gcNet, BadScope);
+    except
+      on EGocciaCapabilityScopeError do
+        Rejected := True;
+    end;
+    Expect<Boolean>(Rejected).ToBe(True);
+  end;
 end;
 
 begin

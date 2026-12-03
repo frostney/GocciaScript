@@ -72,6 +72,7 @@ export const CLIENT_MESSAGES = {
  *   statusText: string,
  *   url: string,
  *   redirected: boolean,
+ *   finalMethod?: string,
  *   headers: [string, string][],
  *   body: Uint8Array,
  * } | { ok: false, error: string, deniedScope?: string }} FetchDeviceAnswer
@@ -174,6 +175,7 @@ export function encodeFetchDeviceAnswer(answer) {
       statusText: answer.statusText,
       url: answer.url,
       redirected: answer.redirected,
+      ...(answer.finalMethod ? { finalMethod: answer.finalMethod } : {}),
       headers: answer.headers,
       bodyLength: answer.body.length,
     })}\n`,
