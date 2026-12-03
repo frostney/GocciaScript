@@ -40,10 +40,14 @@
   const queue = new Map();   // id -> { id, callAt, createdAt, order, fn, args, interval }
   let nextId = 1;
   // real timers: the order timers were started in. An interval is started again once its callback and the
-  // microtasks it queued have run (HTML "timer initialization steps" after Web IDL's script cleanup), which is when
-  // the host next asks for a timer, so it waits in rearmed until then
+  // microtasks it queued have run (HTML "timer initialization steps" after Web IDL's script cleanup): it waits in
+  // rearmed until the event loop, having drained those microtasks, calls settle, before any other host job runs
   let nextOrder = 1;
   const rearmed = [];
+  function settle() {
+    for (let i = 0; i < rearmed.length; i++) rearmed[i].order = nextOrder++;
+    rearmed.length = 0;
+  }
   let fake = false;
   let now = 0;               // the clock: virtual ms under real timers, epoch ms under fake timers
   let installedAt = 0;       // fake timers: the clock when installed (performance.now counts from it)
@@ -86,8 +90,7 @@
   // order they were started in (HTML's "run steps after a timeout"); under fake timers creation time and id, as
   // Vitest's fake timers order them (ADR 0113)
   function earliest(limit = Infinity, intervals = true) {
-    for (let i = 0; i < rearmed.length; i++) rearmed[i].order = nextOrder++;
-    rearmed.length = 0;
+    settle();
     let best;
     MapPrototypeForEach(queue, (t) => {
       if (t.callAt > limit || (!intervals && t.interval >= 0)) return;
@@ -327,6 +330,7 @@
   if (exposed) shared.hostModules['goccia:timers'] = () => timersModule;
   // the test runner, after a unit failed: what it left on the real timers does not run (fake timers are the suite's)
   function discard() { if (!fake) MapPrototypeClear(queue); }
-  shared.timers = { fireNext, drainTest, add, clear, discard, count: () => MapPrototypeGetSize(queue), queue, hostTasks };
+  shared.timers = { fireNext, drainTest, add, clear, discard, count: () => MapPrototypeGetSize(queue), queue, hostTasks,
+    rearmed, settle };
   if (exposed) shared.runtimeGlobals.push('setTimeout', 'setInterval', 'clearTimeout', 'clearInterval');
 })

@@ -272,7 +272,7 @@ threadvar
     script ran); InstallTestingAPI calls it }
   TestingInstallV: TValue;
 
-  FireNextV, DiscardTimersV, TimerQueue, TimerHostTasks: TValue;
+  FireNextV, DiscardTimersV, TimerQueue, TimerHostTasks, TimerRearmed, SettleTimersV: TValue;
   EventLoopRootedGen: Integer;
   TestApiV: TValue;
   TestApiRootedGen: Integer;
@@ -3078,11 +3078,14 @@ begin
     AddRoot(@TestingInstallV);
     AddRoot(@DiscardTimersV);
     AddRoot(@TimerQueue); AddRoot(@TimerHostTasks);
+    AddRoot(@TimerRearmed); AddRoot(@SettleTimersV);
   end;
   FireNextV := VUndefined;
   DiscardTimersV := VUndefined;
   TimerQueue := VUndefined;
   TimerHostTasks := VUndefined;
+  TimerRearmed := VUndefined;
+  SettleTimersV := VUndefined;
   SharedV := VUndefined;
   LoadHostModuleV := VUndefined;
   FindHostModuleV := VUndefined;
@@ -3164,7 +3167,9 @@ begin
       Result := GetV(RootAt(TempTop - 1), AtomOf('fireNext'), FireNextV) and
         GetV(RootAt(TempTop - 1), AtomOf('discard'), DiscardTimersV) and
         GetV(RootAt(TempTop - 1), AtomOf('queue'), TimerQueue) and
-        GetV(RootAt(TempTop - 1), AtomOf('hostTasks'), TimerHostTasks);
+        GetV(RootAt(TempTop - 1), AtomOf('hostTasks'), TimerHostTasks) and
+        GetV(RootAt(TempTop - 1), AtomOf('rearmed'), TimerRearmed) and
+        GetV(RootAt(TempTop - 1), AtomOf('settle'), SettleTimersV);
       PopRoots(1);
     end;
     SharedV := RootAt(Base + 2);
@@ -3640,6 +3645,10 @@ begin
   while True do
   begin
     if not RunMicrotasks then Exit(False);
+    { an interval whose callback and microtasks have run counts as started again now, before another host job
+      (a FinalizationRegistry cleanup, a fetch, embedder work) can start a timer ahead of it }
+    if IsObject(TimerRearmed) and (ArrayLen(ObjOf(TimerRearmed)) > 0) and IsCallable(SettleTimersV) and
+      not CallValue(SettleTimersV, VUndefined, nil, 0, R) then Exit(False);
     HostPending := EmbedderWorkPending;
     if HostPending then
     begin
@@ -3758,6 +3767,7 @@ begin
   begin
     if IsObject(TimerQueue) then DiscardMapEntries(TimerQueue);
     if IsObject(TimerHostTasks) then ArraySetLength(ObjOf(TimerHostTasks), 0);
+    if IsObject(TimerRearmed) then ArraySetLength(ObjOf(TimerRearmed), 0);
   end;
   DiscardFetches;
   DiscardAsyncWaits;
