@@ -55,6 +55,7 @@ type
   ESandboxShellLimitError = class(Exception);
 
   TSandboxShellEnvironment = TOrderedStringMap<string>;
+  TSandboxShellBoolArray = array of Boolean;
 
   TExecResult = record
     ExitCode: Integer;
@@ -162,6 +163,7 @@ type
     function ExpandWordText(const ARaw: string; const AInDoubleQuote: Boolean;
       out AError: string): string;
     function ExpandGlobWord(const APattern: string;
+      const AGlobMask: TSandboxShellBoolArray;
       out AMatches: TStringArray; out AError: string): Boolean;
     function FormatEntry(const AStat: TSandboxFsStat;
       const ALong: Boolean): string;
@@ -923,25 +925,11 @@ begin
             begin
               if (ALine[Index] = '\') and (Index < LineLen) then
               begin
-                case ALine[Index + 1] of
-                  '"', '\':
-                    begin
-                      Segment.AppendChar(ALine[Index + 1]);
-                      Inc(Index, 2);
-                    end;
-                  '$', '`':
-                    begin
-                      { Preserve backslash before $ so double-quote expander knows it is literal. }
-                      Segment.AppendChar('\');
-                      Segment.AppendChar(ALine[Index + 1]);
-                      Inc(Index, 2);
-                    end;
-                  #10:
-                    Inc(Index, 2);
-                else
-                  Segment.AppendChar('\');
-                  Inc(Index);
-                end;
+                { Preserve double-quote escape sequences verbatim so
+                  ExpandWordText decodes them in a single pass. }
+                Segment.AppendChar('\');
+                Segment.AppendChar(ALine[Index + 1]);
+                Inc(Index, 2);
               end
               else if (ALine[Index] = '$') and (Index < LineLen) and
                 (ALine[Index + 1] = '(') then
@@ -1164,12 +1152,21 @@ begin
     while Index <= RawLen do
     begin
       PollWork;
-      if AInDoubleQuote and (ARaw[Index] = '\') and (Index < RawLen) and
-        ((ARaw[Index + 1] = '$') or (ARaw[Index + 1] = '`')) then
+      if AInDoubleQuote and (ARaw[Index] = '\') and (Index < RawLen) then
       begin
-        Buf.AppendChar(ARaw[Index + 1]);
-        Inc(Index, 2);
-        Continue;
+        case ARaw[Index + 1] of
+          '"', '\', '$', '`':
+            begin
+              Buf.AppendChar(ARaw[Index + 1]);
+              Inc(Index, 2);
+              Continue;
+            end;
+          #10:
+            begin
+              Inc(Index, 2);
+              Continue;
+            end;
+        end;
       end;
       if ARaw[Index] = '$' then
       begin
@@ -1275,84 +1272,342 @@ begin
 end;
 
 function TSandboxShell.ExpandGlobWord(const APattern: string;
-  out AMatches: TStringArray; out AError: string): Boolean;
+  const AGlobMask: TSandboxShellBoolArray; out AMatches: TStringArray;
+  out AError: string): Boolean;
+type
+  TGlobSegment = record
+    Text: string;
+    Mask: TSandboxShellBoolArray;
+    HasWildcard: Boolean;
+    IsGlobstar: Boolean;
+  end;
 var
-  Normalized, PrefixRaw, SuffixPattern, BaseDir: string;
-  SlashIndex, GlobPos, SplitPos, MatchIndex: Integer;
-  Compiled: TSandboxGlobPatternArray;
-  RawMatches: TStringArray;
+  Segments: array of TGlobSegment;
+  SegCount, SegIdx, FirstGlobSeg, CharIdx, SegStart: Integer;
+  IsAbsolute, DirOnly: Boolean;
+  PrefixBuf: TSandboxShellBuffer;
+  PrefixRaw, BaseDir: string;
+  MatchCount: Integer;
+  MatchBytes: Int64;
+
+  function MatchMaskedSegment(const ASeg: TGlobSegment;
+    const AName: string): Boolean;
+  var
+    PatLen, NameLen, PatIdx, NameIdx, StarPat, StarName, NextPat: Integer;
+
+    function MatchMaskedClass(const APos: Integer; const ACh: Char;
+      out ANext: Integer): Boolean;
+    var
+      Cursor: Integer;
+      Negated, FirstItem, Hit: Boolean;
+      LowCh, HighCh: Char;
+    begin
+      Cursor := APos + 1;
+      Negated := False;
+      if (Cursor <= PatLen) and ASeg.Mask[Cursor - 1] and
+         ((ASeg.Text[Cursor] = '!') or (ASeg.Text[Cursor] = '^')) then
+      begin
+        Negated := True;
+        Inc(Cursor);
+      end;
+      FirstItem := True;
+      Hit := False;
+      while Cursor <= PatLen do
+      begin
+        if (ASeg.Text[Cursor] = ']') and ASeg.Mask[Cursor - 1] and
+           (not FirstItem) then
+        begin
+          ANext := Cursor + 1;
+          if Negated then
+            Exit(not Hit)
+          else
+            Exit(Hit);
+        end;
+        FirstItem := False;
+        LowCh := ASeg.Text[Cursor];
+        if (Cursor + 2 <= PatLen) and (ASeg.Text[Cursor + 1] = '-') and
+           ASeg.Mask[Cursor] and (not ((ASeg.Text[Cursor + 2] = ']') and
+           ASeg.Mask[Cursor + 1])) then
+        begin
+          HighCh := ASeg.Text[Cursor + 2];
+          if (ACh >= LowCh) and (ACh <= HighCh) then
+            Hit := True;
+          Inc(Cursor, 3);
+        end
+        else
+        begin
+          if ACh = LowCh then
+            Hit := True;
+          Inc(Cursor);
+        end;
+      end;
+      ANext := APos + 1;
+      Result := ACh = '[';
+    end;
+
+  begin
+    PollWork;
+    PatLen := Length(ASeg.Text);
+    NameLen := Length(AName);
+    { Dotfiles only match when the pattern explicitly starts with a literal '.'. }
+    if (NameLen > 0) and (AName[1] = '.') then
+    begin
+      if (PatLen = 0) or (ASeg.Text[1] <> '.') then
+        Exit(False);
+    end;
+    PatIdx := 1;
+    NameIdx := 1;
+    StarPat := 0;
+    StarName := 0;
+    while NameIdx <= NameLen do
+    begin
+      if (PatIdx <= PatLen) and ASeg.Mask[PatIdx - 1] and
+         (ASeg.Text[PatIdx] = '*') then
+      begin
+        StarPat := PatIdx;
+        StarName := NameIdx;
+        Inc(PatIdx);
+      end
+      else if (PatIdx <= PatLen) and ASeg.Mask[PatIdx - 1] and
+         (ASeg.Text[PatIdx] = '?') then
+      begin
+        Inc(PatIdx);
+        Inc(NameIdx);
+      end
+      else if (PatIdx <= PatLen) and ASeg.Mask[PatIdx - 1] and
+         (ASeg.Text[PatIdx] = '[') and
+         MatchMaskedClass(PatIdx, AName[NameIdx], NextPat) then
+      begin
+        PatIdx := NextPat;
+        Inc(NameIdx);
+      end
+      else if (PatIdx <= PatLen) and (ASeg.Text[PatIdx] = AName[NameIdx]) then
+      begin
+        Inc(PatIdx);
+        Inc(NameIdx);
+      end
+      else if StarPat > 0 then
+      begin
+        PatIdx := StarPat + 1;
+        Inc(StarName);
+        NameIdx := StarName;
+      end
+      else
+        Exit(False);
+    end;
+    while (PatIdx <= PatLen) and ASeg.Mask[PatIdx - 1] and
+          (ASeg.Text[PatIdx] = '*') do
+      Inc(PatIdx);
+    Result := PatIdx > PatLen;
+  end;
+
+  procedure AddMatch(const APath: string);
+  var
+    Added: Int64;
+  begin
+    Added := Int64(Length(APath)) * BYTES_PER_CHAR;
+    if MatchBytes + Added > FActiveMaxOutputBytes then
+      raise ESandboxShellLimitError.Create('glob expansion limit exceeded');
+    Inc(MatchBytes, Added);
+    if MatchCount >= Length(AMatches) then
+      SetLength(AMatches, MatchCount * 2 + 16);
+    AMatches[MatchCount] := APath;
+    Inc(MatchCount);
+  end;
+
+  procedure WalkSegments(const ADirCanonical, ADisplayPrefix: string;
+    const ASegIndex, ADepth: Integer);
+  var
+    Entries: TSandboxFsStatArray;
+    Idx, Inner: Integer;
+    SwapStat: TSandboxFsStat;
+    ChildDisplay: string;
+    IsLastSeg: Boolean;
+  begin
+    PollWork;
+    if ADepth > DEFAULT_SANDBOX_SHELL_MAX_TREE_DEPTH then
+      raise ESandboxShellLimitError.Create('glob recursion limit exceeded');
+    if ASegIndex >= SegCount then
+      Exit;
+
+    if Segments[ASegIndex].IsGlobstar then
+    begin
+      if ASegIndex = SegCount - 1 then
+      begin
+        Entries := FFs.List(ADirCanonical);
+        for Idx := 1 to High(Entries) do
+        begin
+          SwapStat := Entries[Idx];
+          Inner := Idx - 1;
+          while (Inner >= 0) and
+            (CompareSandboxPaths(Entries[Inner].Name, SwapStat.Name) > 0) do
+          begin
+            Entries[Inner + 1] := Entries[Inner];
+            Dec(Inner);
+          end;
+          Entries[Inner + 1] := SwapStat;
+        end;
+        for Idx := 0 to High(Entries) do
+        begin
+          PollWork;
+          if (Length(Entries[Idx].Name) > 0) and (Entries[Idx].Name[1] = '.') then
+            Continue;
+          ChildDisplay := ADisplayPrefix + Entries[Idx].Name;
+          if (not DirOnly) or (Entries[Idx].Kind = nkDirectory) then
+          begin
+            if DirOnly then
+              AddMatch(ChildDisplay + '/')
+            else
+              AddMatch(ChildDisplay);
+          end;
+          if Entries[Idx].Kind = nkDirectory then
+            WalkSegments(Entries[Idx].Path, ChildDisplay + '/', ASegIndex,
+              ADepth + 1);
+        end;
+        Exit;
+      end;
+
+      { Zero-directory match for '**' }
+      WalkSegments(ADirCanonical, ADisplayPrefix, ASegIndex + 1, ADepth);
+      { One-or-more-directory match for '**' }
+      Entries := FFs.List(ADirCanonical);
+      for Idx := 0 to High(Entries) do
+      begin
+        PollWork;
+        if (Entries[Idx].Kind = nkDirectory) and
+           ((Length(Entries[Idx].Name) = 0) or (Entries[Idx].Name[1] <> '.')) then
+          WalkSegments(Entries[Idx].Path, ADisplayPrefix + Entries[Idx].Name + '/',
+            ASegIndex, ADepth + 1);
+      end;
+      Exit;
+    end;
+
+    IsLastSeg := ASegIndex = SegCount - 1;
+    Entries := FFs.List(ADirCanonical);
+    for Idx := 0 to High(Entries) do
+    begin
+      PollWork;
+      if not MatchMaskedSegment(Segments[ASegIndex], Entries[Idx].Name) then
+        Continue;
+      ChildDisplay := ADisplayPrefix + Entries[Idx].Name;
+      if IsLastSeg then
+      begin
+        if DirOnly then
+        begin
+          if Entries[Idx].Kind = nkDirectory then
+            AddMatch(ChildDisplay + '/');
+        end
+        else
+          AddMatch(ChildDisplay);
+      end
+      else if Entries[Idx].Kind = nkDirectory then
+        WalkSegments(Entries[Idx].Path, ChildDisplay + '/', ASegIndex + 1,
+          ADepth + 1);
+    end;
+  end;
+
+var
+  OutIdx, DedupCount: Integer;
 begin
   AMatches := nil;
   AError := '';
-  Normalized := APattern;
-
-  { Split any leading non-glob prefix so patterns like ../dir/*.txt normalize
-    their base directory before SandboxGlob (which rejects '..' segments). }
-  GlobPos := 0;
-  for SlashIndex := 1 to Length(Normalized) do
-    case Normalized[SlashIndex] of
-      '*', '?', '[':
-        begin
-          GlobPos := SlashIndex;
-          Break;
-        end;
-    end;
-  if GlobPos = 0 then
+  if Length(APattern) = 0 then
     Exit(True);
 
-  SplitPos := 0;
-  for SlashIndex := GlobPos - 1 downto 1 do
-    if Normalized[SlashIndex] = '/' then
+  IsAbsolute := APattern[1] = '/';
+  DirOnly := (Length(APattern) > 1) and (APattern[Length(APattern)] = '/');
+
+  Segments := nil;
+  SegCount := 0;
+  SegStart := 1;
+  for CharIdx := 1 to Length(APattern) + 1 do
+  begin
+    if (CharIdx > Length(APattern)) or (APattern[CharIdx] = '/') then
     begin
-      SplitPos := SlashIndex;
+      if CharIdx > SegStart then
+      begin
+        if SegCount >= Length(Segments) then
+          SetLength(Segments, SegCount * 2 + 8);
+        Segments[SegCount].Text := Copy(APattern, SegStart, CharIdx - SegStart);
+        SetLength(Segments[SegCount].Mask, CharIdx - SegStart);
+        Segments[SegCount].HasWildcard := False;
+        for SegIdx := 0 to CharIdx - SegStart - 1 do
+        begin
+          Segments[SegCount].Mask[SegIdx] := AGlobMask[SegStart + SegIdx - 1];
+          if Segments[SegCount].Mask[SegIdx] then
+            case Segments[SegCount].Text[SegIdx + 1] of
+              '*', '?', '[':
+                Segments[SegCount].HasWildcard := True;
+            end;
+        end;
+        Segments[SegCount].IsGlobstar := (Segments[SegCount].Text = '**') and
+          (Length(Segments[SegCount].Mask) = 2) and
+          Segments[SegCount].Mask[0] and Segments[SegCount].Mask[1];
+        Inc(SegCount);
+      end;
+      SegStart := CharIdx + 1;
+    end;
+  end;
+  SetLength(Segments, SegCount);
+
+  FirstGlobSeg := -1;
+  for SegIdx := 0 to SegCount - 1 do
+    if Segments[SegIdx].HasWildcard then
+    begin
+      FirstGlobSeg := SegIdx;
       Break;
     end;
+  if FirstGlobSeg < 0 then
+    Exit(True);
 
-  if SplitPos > 0 then
-  begin
-    PrefixRaw := Copy(Normalized, 1, SplitPos);
-    SuffixPattern := Copy(Normalized, SplitPos + 1, MaxInt);
-    if PrefixRaw = '/' then
-      BaseDir := '/'
-    else
-      BaseDir := FFs.Normalize(Copy(PrefixRaw, 1, Length(PrefixRaw) - 1), FCwd);
-    if not FFs.IsDirectory(BaseDir) then
-      Exit(True);
-  end
-  else
-  begin
-    PrefixRaw := '';
-    SuffixPattern := Normalized;
-    BaseDir := FCwd;
+  InitBuffer(PrefixBuf);
+  try
+    if IsAbsolute then
+      PrefixBuf.AppendChar('/');
+    for SegIdx := 0 to FirstGlobSeg - 1 do
+    begin
+      PrefixBuf.Append(Segments[SegIdx].Text);
+      PrefixBuf.AppendChar('/');
+    end;
+    PrefixRaw := PrefixBuf.ToString;
+  finally
+    PrefixBuf.Release;
   end;
 
+  if PrefixRaw = '' then
+    BaseDir := FCwd
+  else if PrefixRaw = '/' then
+    BaseDir := '/'
+  else
+    BaseDir := FFs.Normalize(Copy(PrefixRaw, 1, Length(PrefixRaw) - 1), FCwd);
+
+  if not FFs.IsDirectory(BaseDir) then
+    Exit(True);
+
+  MatchCount := 0;
+  MatchBytes := 0;
   try
-    Compiled := CompileSandboxGlobs([SuffixPattern], PollWork);
-    if Length(Compiled) = 0 then
-      Exit(True);
-    RawMatches := GlobSandbox(FFs, Compiled, nil, BaseDir, PollWork);
+    WalkSegments(BaseDir, PrefixRaw, FirstGlobSeg, 0);
   except
-    on E: ESandboxGlobError do
-    begin
-      AError := E.Message;
-      Exit(False);
-    end;
     on E: ESandboxFsError do
       Exit(True);
   end;
 
-  if Length(RawMatches) = 0 then
+  SetLength(AMatches, MatchCount);
+  if MatchCount <= 1 then
     Exit(True);
 
-  SetLength(AMatches, Length(RawMatches));
-  for MatchIndex := 0 to High(RawMatches) do
+  SortSandboxPaths(AMatches);
+  DedupCount := 0;
+  for OutIdx := 0 to High(AMatches) do
   begin
-    PollWork;
-    if PrefixRaw <> '' then
-      AMatches[MatchIndex] := PrefixRaw + RawMatches[MatchIndex]
-    else
-      AMatches[MatchIndex] := RawMatches[MatchIndex];
+    if (DedupCount = 0) or (AMatches[OutIdx] <> AMatches[DedupCount - 1]) then
+    begin
+      AMatches[DedupCount] := AMatches[OutIdx];
+      Inc(DedupCount);
+    end;
   end;
+  SetLength(AMatches, DedupCount);
   Result := True;
 end;
 
@@ -1767,18 +2022,33 @@ var
   StageOut, StageErr: TSandboxShellBuffer;
   PipelineTokensStart, PipelineTokensEnd: Integer;
 
+  procedure ReserveRetainedWord(var AReservedBytes: Int64; const AWord: string);
+  var
+    WordBytes: Int64;
+  begin
+    WordBytes := Int64(Length(AWord)) * BYTES_PER_CHAR;
+    if WordBytes <= 0 then
+      Exit;
+    if AReservedBytes + WordBytes > FActiveMaxOutputBytes then
+      raise ESandboxShellLimitError.Create('shell argument size limit exceeded');
+    ChargeMemory(WordBytes, True);
+    Inc(AReservedBytes, WordBytes);
+  end;
+
   procedure ExpandTokenWord(const AToken: TShellToken;
     const AAllowGlob: Boolean; var AOutWords: TStringArray;
-    out AWordError: string);
+    var AReservedBytes: Int64; out AWordError: string);
   var
-    PartIndex: Integer;
+    PartIndex, CharIdx, OldLen, PartLen: Integer;
     WordBuf: TSandboxShellBuffer;
     ExpandedPart, Combined: string;
+    GlobMask: TSandboxShellBoolArray;
     HasAnyQuoted, CanGlob: Boolean;
     GlobMatches: TStringArray;
     MatchIndex, OutLen: Integer;
   begin
     AWordError := '';
+    GlobMask := nil;
     InitBuffer(WordBuf);
     try
       HasAnyQuoted := False;
@@ -1786,15 +2056,17 @@ var
       for PartIndex := 0 to High(AToken.Parts) do
       begin
         PollWork;
-        if AToken.Parts[PartIndex].SingleQuoted then
+        if AToken.Parts[PartIndex].SingleQuoted or
+           AToken.Parts[PartIndex].Escaped then
         begin
           HasAnyQuoted := True;
-          WordBuf.Append(AToken.Parts[PartIndex].Text);
-        end
-        else if AToken.Parts[PartIndex].Escaped then
-        begin
-          HasAnyQuoted := True;
-          WordBuf.Append(AToken.Parts[PartIndex].Text);
+          ExpandedPart := AToken.Parts[PartIndex].Text;
+          OldLen := Length(GlobMask);
+          PartLen := Length(ExpandedPart);
+          WordBuf.Append(ExpandedPart);
+          SetLength(GlobMask, OldLen + PartLen);
+          for CharIdx := 0 to PartLen - 1 do
+            GlobMask[OldLen + CharIdx] := False;
         end
         else if AToken.Parts[PartIndex].DoubleQuoted then
         begin
@@ -1803,7 +2075,12 @@ var
             AWordError);
           if AWordError <> '' then
             Exit;
+          OldLen := Length(GlobMask);
+          PartLen := Length(ExpandedPart);
           WordBuf.Append(ExpandedPart);
+          SetLength(GlobMask, OldLen + PartLen);
+          for CharIdx := 0 to PartLen - 1 do
+            GlobMask[OldLen + CharIdx] := False;
         end
         else
         begin
@@ -1813,7 +2090,12 @@ var
             Exit;
           if AAllowGlob and HasUnquotedGlobChar(ExpandedPart) then
             CanGlob := True;
+          OldLen := Length(GlobMask);
+          PartLen := Length(ExpandedPart);
           WordBuf.Append(ExpandedPart);
+          SetLength(GlobMask, OldLen + PartLen);
+          for CharIdx := 0 to PartLen - 1 do
+            GlobMask[OldLen + CharIdx] := True;
         end;
       end;
       Combined := WordBuf.ToString;
@@ -1827,18 +2109,22 @@ var
 
     if CanGlob then
     begin
-      if not ExpandGlobWord(Combined, GlobMatches, AWordError) then
+      if not ExpandGlobWord(Combined, GlobMask, GlobMatches, AWordError) then
         Exit;
       if Length(GlobMatches) > 0 then
       begin
         OutLen := Length(AOutWords);
         SetLength(AOutWords, OutLen + Length(GlobMatches));
         for MatchIndex := 0 to High(GlobMatches) do
+        begin
+          ReserveRetainedWord(AReservedBytes, GlobMatches[MatchIndex]);
           AOutWords[OutLen + MatchIndex] := GlobMatches[MatchIndex];
+        end;
         Exit;
       end;
     end;
 
+    ReserveRetainedWord(AReservedBytes, Combined);
     OutLen := Length(AOutWords);
     SetLength(AOutWords, OutLen + 1);
     AOutWords[OutLen] := Combined;
@@ -1848,23 +2134,36 @@ var
     out ATarget, ATargetError: string): Boolean;
   var
     Expanded: TStringArray;
+    TargetReserved: Int64;
   begin
     Expanded := nil;
-    ExpandTokenWord(AToken, False, Expanded, ATargetError);
-    if ATargetError <> '' then
-      Exit(False);
-    if Length(Expanded) = 0 then
-    begin
-      ATargetError := 'redirect target is empty';
-      Exit(False);
+    TargetReserved := 0;
+    try
+      ExpandTokenWord(AToken, False, Expanded, TargetReserved, ATargetError);
+      if ATargetError <> '' then
+        Exit(False);
+      if Length(Expanded) = 0 then
+      begin
+        ATargetError := 'redirect target is empty';
+        Exit(False);
+      end;
+      ATarget := Expanded[0];
+      Result := True;
+    finally
+      Expanded := nil;
+      ChargeMemory(TargetReserved, False);
     end;
-    ATarget := Expanded[0];
-    Result := True;
   end;
 
   function RunStage(const AStart, AEnd: Integer; const AStdin: string;
     const AHasStdin: Boolean; var AStageOut, AStageErr: TSandboxShellBuffer;
     out AExit: Integer): Boolean;
+  type
+    TSinkKind = (skStageOut, skStageErr, skDevNull, skFile);
+    TStreamSink = record
+      Kind: TSinkKind;
+      HandleIndex: Integer;
+    end;
   var
     PosIndex: Integer;
     Assignments: TShellAssignmentArray;
@@ -1872,9 +2171,6 @@ var
     Redirs: TShellRedirectionArray;
     WordError, AssignName, AssignVal, TargetPath: string;
     ReadingAssignments: Boolean;
-    HasInRedir, HasOutRedir, OutAppend, HasErrRedir, ErrAppend: Boolean;
-    MergeErrToOut, MergeOutToErr, ErrMergedBeforeOutRedir: Boolean;
-    InPath, OutPath, ErrPath: string;
     EffectiveStdin: string;
     EffectiveHasStdin: Boolean;
     IsBinaryIn: Boolean;
@@ -1882,254 +2178,24 @@ var
     CmdArgs: TStringArray;
     LocalEnvSaved: TSandboxShellEnvironment;
     CmdOut, CmdErr: TSandboxShellBuffer;
-    RedirHandle: TSandboxFsFile;
-    ArgIndex: Integer;
+    OpenedHandles: array of TSandboxFsFile;
+    OutSink, ErrSink: TStreamSink;
+    HandleIdx, ArgIndex: Integer;
     RedirKind: TShellRedirKind;
-  begin
-    Result := True;
-    AExit := SANDBOX_SHELL_EXIT_OK;
-    Assignments := nil;
-    Words := nil;
-    Redirs := nil;
-    ReadingAssignments := True;
+    StageArgsBytes: Int64;
+    OpenMode: TSandboxFsOpenMode;
 
-    PosIndex := AStart;
-    while PosIndex <= AEnd do
+    procedure WriteToSink(const ASink: TStreamSink; const AText: string);
     begin
-      PollWork;
-      case Tokens[PosIndex].Kind of
-        stkWord:
-          begin
-            if ReadingAssignments and (Length(Tokens[PosIndex].Parts) > 0) and
-              (not Tokens[PosIndex].Parts[0].SingleQuoted) and
-              (not Tokens[PosIndex].Parts[0].DoubleQuoted) and
-              (Pos('=', Tokens[PosIndex].Parts[0].Text) > 1) then
-            begin
-              if ExpandSingleTarget(Tokens[PosIndex], TargetPath, WordError) and
-                SplitAssignmentWord(TargetPath, AssignName, AssignVal) then
-              begin
-                SetLength(Assignments, Length(Assignments) + 1);
-                Assignments[High(Assignments)].Name := AssignName;
-                Assignments[High(Assignments)].Value := AssignVal;
-                Inc(PosIndex);
-                Continue;
-              end;
-              if WordError <> '' then
-              begin
-                WriteUsageError(AStageErr, AExit, 'shell',
-                  'syntax error: ' + WordError);
-                Exit(False);
-              end;
-            end;
-            ReadingAssignments := False;
-            ExpandTokenWord(Tokens[PosIndex], True, Words, WordError);
-            if WordError <> '' then
-            begin
-              WriteUsageError(AStageErr, AExit, 'shell',
-                'syntax error: ' + WordError);
-              Exit(False);
-            end;
-            Inc(PosIndex);
-          end;
-        stkRedirIn, stkRedirOut, stkRedirAppend, stkRedirErrOut,
-        stkRedirErrAppend:
-          begin
-            case Tokens[PosIndex].Kind of
-              stkRedirIn: RedirKind := srkIn;
-              stkRedirOut: RedirKind := srkOut;
-              stkRedirAppend: RedirKind := srkAppend;
-              stkRedirErrOut: RedirKind := srkErrOut;
-            else
-              RedirKind := srkErrAppend;
-            end;
-            if (PosIndex = AEnd) or (Tokens[PosIndex + 1].Kind <> stkWord) then
-            begin
-              WriteUsageError(AStageErr, AExit, 'shell',
-                'syntax error: redirect is missing a target path');
-              Exit(False);
-            end;
-            if not ExpandSingleTarget(Tokens[PosIndex + 1], TargetPath,
-              WordError) then
-            begin
-              WriteUsageError(AStageErr, AExit, 'shell',
-                'syntax error: ' + WordError);
-              Exit(False);
-            end;
-            SetLength(Redirs, Length(Redirs) + 1);
-            Redirs[High(Redirs)].Kind := RedirKind;
-            Redirs[High(Redirs)].Target := TargetPath;
-            Inc(PosIndex, 2);
-          end;
-        stkRedirErrToOut:
-          begin
-            SetLength(Redirs, Length(Redirs) + 1);
-            Redirs[High(Redirs)].Kind := srkErrToOut;
-            Redirs[High(Redirs)].Target := '';
-            Inc(PosIndex);
-          end;
-        stkRedirOutToErr:
-          begin
-            SetLength(Redirs, Length(Redirs) + 1);
-            Redirs[High(Redirs)].Kind := srkOutToErr;
-            Redirs[High(Redirs)].Target := '';
-            Inc(PosIndex);
-          end;
-      else
-        WriteUsageError(AStageErr, AExit, 'shell',
-          'syntax error: unexpected operator');
-        Exit(False);
-      end;
-    end;
-
-    { Apply redirections in order, matching POSIX semantics for 2>&1 vs >. }
-    HasInRedir := False;
-    HasOutRedir := False;
-    OutAppend := False;
-    HasErrRedir := False;
-    ErrAppend := False;
-    MergeErrToOut := False;
-    MergeOutToErr := False;
-    ErrMergedBeforeOutRedir := False;
-    InPath := '';
-    OutPath := '';
-    ErrPath := '';
-
-    for PosIndex := 0 to High(Redirs) do
-      case Redirs[PosIndex].Kind of
-        srkIn:
-          begin
-            HasInRedir := True;
-            InPath := Redirs[PosIndex].Target;
-          end;
-        srkOut, srkAppend:
-          begin
-            if MergeErrToOut and (not HasOutRedir) then
-              ErrMergedBeforeOutRedir := True;
-            HasOutRedir := True;
-            OutAppend := Redirs[PosIndex].Kind = srkAppend;
-            OutPath := Redirs[PosIndex].Target;
-            MergeOutToErr := False;
-          end;
-        srkErrOut, srkErrAppend:
-          begin
-            HasErrRedir := True;
-            ErrAppend := Redirs[PosIndex].Kind = srkErrAppend;
-            ErrPath := Redirs[PosIndex].Target;
-            MergeErrToOut := False;
-            ErrMergedBeforeOutRedir := False;
-          end;
-        srkErrToOut:
-          begin
-            MergeErrToOut := True;
-            HasErrRedir := False;
-            ErrPath := '';
-            ErrMergedBeforeOutRedir := not HasOutRedir;
-          end;
-        srkOutToErr:
-          begin
-            MergeOutToErr := True;
-            HasOutRedir := False;
-            OutPath := '';
-          end;
-      end;
-
-    { Pure variable assignments with no command persist into shell env. }
-    if Length(Words) = 0 then
-    begin
-      if HasOutRedir and (OutPath <> DEV_NULL_PATH) then
-        try
-          if OutAppend then
-            RedirHandle := FFs.Open(FFs.Normalize(OutPath, FCwd), omAppend)
-          else
-            RedirHandle := FFs.Open(FFs.Normalize(OutPath, FCwd), omWrite);
-          RedirHandle.Free;
-        except
-          on E: ESandboxFsError do
-          begin
-            WriteErrLine(AStageErr, 'shell', E.Message);
-            AExit := SANDBOX_SHELL_EXIT_FAILURE;
-            Exit(True);
-          end;
-        end;
-      for PosIndex := 0 to High(Assignments) do
-        SetEnvironmentVariable(Assignments[PosIndex].Name,
-          Assignments[PosIndex].Value);
-      Exit(True);
-    end;
-
-    EffectiveStdin := AStdin;
-    EffectiveHasStdin := AHasStdin;
-    if HasInRedir then
-    begin
-      if InPath = DEV_NULL_PATH then
-      begin
-        EffectiveStdin := '';
-        EffectiveHasStdin := True;
-      end
-      else
-      begin
-        try
-          ReadFileTextBounded(InPath, EffectiveStdin, IsBinaryIn);
-          EffectiveHasStdin := True;
-        except
-          on E: ESandboxFsError do
-          begin
-            WriteErrLine(AStageErr, 'shell', E.Message);
-            AExit := SANDBOX_SHELL_EXIT_FAILURE;
-            Exit(True);
-          end;
-        end;
-      end;
-    end;
-
-    { Open output redirect handles before running the command (POSIX). }
-    RedirHandle := nil;
-    if HasOutRedir and (OutPath <> DEV_NULL_PATH) then
-    begin
-      try
-        if OutAppend then
-          RedirHandle := FFs.Open(FFs.Normalize(OutPath, FCwd), omAppend)
-        else
-          RedirHandle := FFs.Open(FFs.Normalize(OutPath, FCwd), omWrite);
-      except
-        on E: ESandboxFsError do
-        begin
-          WriteErrLine(AStageErr, 'shell', E.Message);
-          AExit := SANDBOX_SHELL_EXIT_FAILURE;
-          Exit(True);
-        end;
-      end;
-    end;
-
-    InitBuffer(CmdOut);
-    InitBuffer(CmdErr);
-    LocalEnvSaved := nil;
-    try
-      if Length(Assignments) > 0 then
-      begin
-        LocalEnvSaved := CloneEnvironment(FEnv);
-        for PosIndex := 0 to High(Assignments) do
-          SetEnvironmentVariable(Assignments[PosIndex].Name,
-            Assignments[PosIndex].Value);
-      end;
-
-      CmdName := Words[0];
-      SetLength(CmdArgs, Length(Words) - 1);
-      for ArgIndex := 1 to High(Words) do
-        CmdArgs[ArgIndex - 1] := Words[ArgIndex];
-
-      ExecuteSimpleCommand(CmdName, CmdArgs, EffectiveStdin, EffectiveHasStdin,
-        CmdOut, CmdErr, AExit);
-
-      { Route stdout and stderr according to redirections. }
-      if HasOutRedir then
-      begin
-        if Assigned(RedirHandle) then
-        begin
+      if AText = '' then
+        Exit;
+      case ASink.Kind of
+        skStageOut: AStageOut.Append(AText);
+        skStageErr: AStageErr.Append(AText);
+        skDevNull:;
+        skFile:
           try
-            RedirHandle.WriteText(CmdOut.ToString);
-            if MergeErrToOut and (not ErrMergedBeforeOutRedir) then
-              RedirHandle.WriteText(CmdErr.ToString);
+            OpenedHandles[ASink.HandleIndex].WriteText(AText);
           except
             on E: ESandboxFsError do
             begin
@@ -2137,94 +2203,263 @@ var
               AExit := SANDBOX_SHELL_EXIT_FAILURE;
             end;
           end;
-        end;
-        if MergeErrToOut and ErrMergedBeforeOutRedir then
-          AStageOut.Append(CmdErr.ToString)
-        else if (not MergeErrToOut) then
-        begin
-          if HasErrRedir then
-          begin
-            if ErrPath <> DEV_NULL_PATH then
-              try
-                if ErrAppend then
-                  FFs.AppendAllText(FFs.Normalize(ErrPath, FCwd),
-                    CmdErr.ToString)
-                else
-                  FFs.WriteAllText(FFs.Normalize(ErrPath, FCwd),
-                    CmdErr.ToString);
-              except
-                on E: ESandboxFsError do
+      end;
+    end;
+
+  begin
+    Result := True;
+    AExit := SANDBOX_SHELL_EXIT_OK;
+    Assignments := nil;
+    Words := nil;
+    Redirs := nil;
+    OpenedHandles := nil;
+    ReadingAssignments := True;
+    StageArgsBytes := 0;
+
+    try
+      PosIndex := AStart;
+      while PosIndex <= AEnd do
+      begin
+        PollWork;
+        case Tokens[PosIndex].Kind of
+          stkWord:
+            begin
+              if ReadingAssignments and (Length(Tokens[PosIndex].Parts) > 0) and
+                (not Tokens[PosIndex].Parts[0].SingleQuoted) and
+                (not Tokens[PosIndex].Parts[0].DoubleQuoted) and
+                (Pos('=', Tokens[PosIndex].Parts[0].Text) > 1) then
+              begin
+                if ExpandSingleTarget(Tokens[PosIndex], TargetPath, WordError) and
+                  SplitAssignmentWord(TargetPath, AssignName, AssignVal) then
                 begin
-                  WriteErrLine(AStageErr, 'shell', E.Message);
-                  AExit := SANDBOX_SHELL_EXIT_FAILURE;
+                  ReserveRetainedWord(StageArgsBytes, AssignName);
+                  ReserveRetainedWord(StageArgsBytes, AssignVal);
+                  SetLength(Assignments, Length(Assignments) + 1);
+                  Assignments[High(Assignments)].Name := AssignName;
+                  Assignments[High(Assignments)].Value := AssignVal;
+                  Inc(PosIndex);
+                  Continue;
+                end;
+                if WordError <> '' then
+                begin
+                  WriteUsageError(AStageErr, AExit, 'shell',
+                    'syntax error: ' + WordError);
+                  Exit(False);
                 end;
               end;
-          end
-          else
-            AStageErr.Append(CmdErr.ToString);
-        end;
-      end
-      else if MergeOutToErr then
-      begin
-        if HasErrRedir then
-        begin
-          if ErrPath <> DEV_NULL_PATH then
-            try
-              if ErrAppend then
-                FFs.AppendAllText(FFs.Normalize(ErrPath, FCwd),
-                  CmdOut.ToString + CmdErr.ToString)
-              else
-                FFs.WriteAllText(FFs.Normalize(ErrPath, FCwd),
-                  CmdOut.ToString + CmdErr.ToString);
-            except
-              on E: ESandboxFsError do
+              ReadingAssignments := False;
+              ExpandTokenWord(Tokens[PosIndex], True, Words, StageArgsBytes,
+                WordError);
+              if WordError <> '' then
               begin
-                WriteErrLine(AStageErr, 'shell', E.Message);
-                AExit := SANDBOX_SHELL_EXIT_FAILURE;
+                WriteUsageError(AStageErr, AExit, 'shell',
+                  'syntax error: ' + WordError);
+                Exit(False);
+              end;
+              Inc(PosIndex);
+            end;
+          stkRedirIn, stkRedirOut, stkRedirAppend, stkRedirErrOut,
+          stkRedirErrAppend:
+            begin
+              case Tokens[PosIndex].Kind of
+                stkRedirIn: RedirKind := srkIn;
+                stkRedirOut: RedirKind := srkOut;
+                stkRedirAppend: RedirKind := srkAppend;
+                stkRedirErrOut: RedirKind := srkErrOut;
+              else
+                RedirKind := srkErrAppend;
+              end;
+              if (PosIndex = AEnd) or (Tokens[PosIndex + 1].Kind <> stkWord) then
+              begin
+                WriteUsageError(AStageErr, AExit, 'shell',
+                  'syntax error: redirect is missing a target path');
+                Exit(False);
+              end;
+              if not ExpandSingleTarget(Tokens[PosIndex + 1], TargetPath,
+                WordError) then
+              begin
+                WriteUsageError(AStageErr, AExit, 'shell',
+                  'syntax error: ' + WordError);
+                Exit(False);
+              end;
+              SetLength(Redirs, Length(Redirs) + 1);
+              Redirs[High(Redirs)].Kind := RedirKind;
+              Redirs[High(Redirs)].Target := TargetPath;
+              Inc(PosIndex, 2);
+            end;
+          stkRedirErrToOut:
+            begin
+              SetLength(Redirs, Length(Redirs) + 1);
+              Redirs[High(Redirs)].Kind := srkErrToOut;
+              Redirs[High(Redirs)].Target := '';
+              Inc(PosIndex);
+            end;
+          stkRedirOutToErr:
+            begin
+              SetLength(Redirs, Length(Redirs) + 1);
+              Redirs[High(Redirs)].Kind := srkOutToErr;
+              Redirs[High(Redirs)].Target := '';
+              Inc(PosIndex);
+            end;
+        else
+          WriteUsageError(AStageErr, AExit, 'shell',
+            'syntax error: unexpected operator');
+          Exit(False);
+        end;
+      end;
+
+      { Establish every redirection in strict left-to-right POSIX order before
+        executing the command, snapshotting descriptor destinations for 2>&1
+        and 1>&2 so failed redirects never execute destructive commands. }
+      EffectiveStdin := AStdin;
+      EffectiveHasStdin := AHasStdin;
+      OutSink.Kind := skStageOut;
+      OutSink.HandleIndex := -1;
+      ErrSink.Kind := skStageErr;
+      ErrSink.HandleIndex := -1;
+
+      for PosIndex := 0 to High(Redirs) do
+      begin
+        PollWork;
+        case Redirs[PosIndex].Kind of
+          srkIn:
+            begin
+              if Redirs[PosIndex].Target = DEV_NULL_PATH then
+              begin
+                EffectiveStdin := '';
+                EffectiveHasStdin := True;
+              end
+              else
+              begin
+                try
+                  ReadFileTextBounded(Redirs[PosIndex].Target, EffectiveStdin,
+                    IsBinaryIn);
+                  EffectiveHasStdin := True;
+                except
+                  on E: ESandboxFsError do
+                  begin
+                    WriteErrLine(AStageErr, 'shell', E.Message);
+                    AExit := SANDBOX_SHELL_EXIT_FAILURE;
+                    Exit(True);
+                  end;
+                end;
               end;
             end;
-        end
-        else
-        begin
-          AStageErr.Append(CmdOut.ToString);
-          AStageErr.Append(CmdErr.ToString);
-        end;
-      end
-      else
-      begin
-        AStageOut.Append(CmdOut.ToString);
-        if MergeErrToOut then
-          AStageOut.Append(CmdErr.ToString)
-        else if HasErrRedir then
-        begin
-          if ErrPath <> DEV_NULL_PATH then
-            try
-              if ErrAppend then
-                FFs.AppendAllText(FFs.Normalize(ErrPath, FCwd),
-                  CmdErr.ToString)
-              else
-                FFs.WriteAllText(FFs.Normalize(ErrPath, FCwd),
-                  CmdErr.ToString);
-            except
-              on E: ESandboxFsError do
+          srkOut, srkAppend:
+            begin
+              if Redirs[PosIndex].Target = DEV_NULL_PATH then
               begin
-                WriteErrLine(AStageErr, 'shell', E.Message);
-                AExit := SANDBOX_SHELL_EXIT_FAILURE;
+                OutSink.Kind := skDevNull;
+                OutSink.HandleIndex := -1;
+              end
+              else
+              begin
+                if Redirs[PosIndex].Kind = srkAppend then
+                  OpenMode := omAppend
+                else
+                  OpenMode := omWrite;
+                try
+                  HandleIdx := Length(OpenedHandles);
+                  SetLength(OpenedHandles, HandleIdx + 1);
+                  OpenedHandles[HandleIdx] := FFs.Open(
+                    FFs.Normalize(Redirs[PosIndex].Target, FCwd), OpenMode);
+                  OutSink.Kind := skFile;
+                  OutSink.HandleIndex := HandleIdx;
+                except
+                  on E: ESandboxFsError do
+                  begin
+                    WriteErrLine(AStageErr, 'shell', E.Message);
+                    AExit := SANDBOX_SHELL_EXIT_FAILURE;
+                    Exit(True);
+                  end;
+                end;
               end;
             end;
-        end
-        else
-          AStageErr.Append(CmdErr.ToString);
+          srkErrOut, srkErrAppend:
+            begin
+              if Redirs[PosIndex].Target = DEV_NULL_PATH then
+              begin
+                ErrSink.Kind := skDevNull;
+                ErrSink.HandleIndex := -1;
+              end
+              else
+              begin
+                if Redirs[PosIndex].Kind = srkErrAppend then
+                  OpenMode := omAppend
+                else
+                  OpenMode := omWrite;
+                try
+                  HandleIdx := Length(OpenedHandles);
+                  SetLength(OpenedHandles, HandleIdx + 1);
+                  OpenedHandles[HandleIdx] := FFs.Open(
+                    FFs.Normalize(Redirs[PosIndex].Target, FCwd), OpenMode);
+                  ErrSink.Kind := skFile;
+                  ErrSink.HandleIndex := HandleIdx;
+                except
+                  on E: ESandboxFsError do
+                  begin
+                    WriteErrLine(AStageErr, 'shell', E.Message);
+                    AExit := SANDBOX_SHELL_EXIT_FAILURE;
+                    Exit(True);
+                  end;
+                end;
+              end;
+            end;
+          srkErrToOut:
+            ErrSink := OutSink;
+          srkOutToErr:
+            OutSink := ErrSink;
+        end;
+      end;
+
+      { Pure variable assignments with no command persist into shell env. }
+      if Length(Words) = 0 then
+      begin
+        for PosIndex := 0 to High(Assignments) do
+          SetEnvironmentVariable(Assignments[PosIndex].Name,
+            Assignments[PosIndex].Value);
+        Exit(True);
+      end;
+
+      InitBuffer(CmdOut);
+      InitBuffer(CmdErr);
+      LocalEnvSaved := nil;
+      try
+        if Length(Assignments) > 0 then
+        begin
+          LocalEnvSaved := CloneEnvironment(FEnv);
+          for PosIndex := 0 to High(Assignments) do
+            SetEnvironmentVariable(Assignments[PosIndex].Name,
+              Assignments[PosIndex].Value);
+        end;
+
+        CmdName := Words[0];
+        SetLength(CmdArgs, Length(Words) - 1);
+        for ArgIndex := 1 to High(Words) do
+          CmdArgs[ArgIndex - 1] := Words[ArgIndex];
+
+        ExecuteSimpleCommand(CmdName, CmdArgs, EffectiveStdin, EffectiveHasStdin,
+          CmdOut, CmdErr, AExit);
+
+        WriteToSink(OutSink, CmdOut.ToString);
+        WriteToSink(ErrSink, CmdErr.ToString);
+      finally
+        if Assigned(LocalEnvSaved) then
+        begin
+          FEnv.Free;
+          FEnv := LocalEnvSaved;
+        end;
+        CmdErr.Release;
+        CmdOut.Release;
       end;
     finally
-      if Assigned(LocalEnvSaved) then
-      begin
-        FEnv.Free;
-        FEnv := LocalEnvSaved;
-      end;
-      CmdErr.Release;
-      CmdOut.Release;
-      RedirHandle.Free;
+      for HandleIdx := High(OpenedHandles) downto 0 do
+        OpenedHandles[HandleIdx].Free;
+      OpenedHandles := nil;
+      Words := nil;
+      CmdArgs := nil;
+      Assignments := nil;
+      ChargeMemory(StageArgsBytes, False);
     end;
   end;
 
@@ -2334,8 +2569,8 @@ begin
 
       if AOptions.HasEnv or (Length(AOptions.Environment) > 0) then
       begin
-        RestoreEnv := True;
         SavedEnv := CloneEnvironment(FEnv);
+        RestoreEnv := True;
         ApplyEnvironmentPairs(AOptions.Environment);
       end;
 

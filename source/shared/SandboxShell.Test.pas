@@ -65,6 +65,7 @@ type
     procedure TestWorkHookCancellation;
     procedure TestOutputLimitRefusal;
     procedure TestAdversarialFuzzInputs;
+    procedure TestRoundOneRegressions;
   end;
 
 function TShellTestClock.Now: TDateTime;
@@ -138,6 +139,8 @@ begin
   Test('MaxOutputBytes raises ESandboxShellLimitError',
     TestOutputLimitRefusal);
   Test('Adversarial and mutated command fuzz sweep', TestAdversarialFuzzInputs);
+  Test('Round 1 review regressions (memory, redirects, mixed quotes, grep, sed)',
+    TestRoundOneRegressions);
 end;
 
 procedure TTestSandboxShell.BeforeEach;
@@ -670,6 +673,123 @@ const
       Expect<Int64>(FReservedBytes).ToBe(0);
     end;
   end;
+
+procedure TTestSandboxShell.TestRoundOneRegressions;
+var
+  Res: TExecResult;
+  Opt: TSandboxShellExecOptions;
+  Raised: Boolean;
+  BigPayload: string;
+  Idx: Integer;
+begin
+  { CR-6: failed stderr redirect aborts BEFORE destructive command executes. }
+  FFs.MakeDirectory('/work', True);
+  FFs.WriteAllText('/work/keep.txt', 'precious');
+  Res := FShell.Exec('rm /work/keep.txt 2>/missing/err');
+  Expect<Integer>(Res.ExitCode).ToBe(1);
+  Expect<Boolean>(FFs.Exists('/work/keep.txt')).ToBe(True);
+
+  { CR-6: POSIX descriptor snapshot ordering: >/first 2>&1 >/second routes
+    stderr to /first and stdout to /second. }
+  Res := FShell.Exec('cat /missing >/first 2>&1 >/second');
+  Expect<Integer>(Res.ExitCode).ToBe(1);
+  Expect<Boolean>(Pos('cat:', FFs.ReadAllText('/first')) > 0).ToBe(True);
+  Expect<string>(FFs.ReadAllText('/second')).ToBe('');
+
+  { CR-7: mixed quoting keeps quoted wildcards literal. }
+  FFs.WriteAllText('/work/a.txt', 'alpha');
+  Res := FShell.Exec('rm "/work/*"*.txt');
+  Expect<Integer>(Res.ExitCode).ToBe(1);
+  Expect<Boolean>(FFs.Exists('/work/a.txt')).ToBe(True);
+
+  { CR-9: double-quoted backslash before $ is decoded once: "\\$X" -> \hi }
+  Res := FShell.Exec('X=hi; printf %s "\\$X"');
+  Expect<Integer>(Res.ExitCode).ToBe(0);
+  Expect<string>(Res.Output).ToBe('\hi');
+
+  { CR-10: grep -m 0 selects no matches and exits 1. }
+  Res := FShell.Exec('echo match | grep -m 0 match');
+  Expect<Integer>(Res.ExitCode).ToBe(1);
+  Expect<string>(Res.Output).ToBe('');
+
+  { CR-11: sed occurrence numbers with embedded zero (e.g. s/a/b/10). }
+  Res := FShell.Exec('echo "aaaaaaaaaaa" | sed "s/a/X/10"');
+  Expect<Integer>(Res.ExitCode).ToBe(0);
+  Expect<string>(Res.Output).ToBe('aaaaaaaaaXa'#10);
+
+  { CR-8: work cancellation during scoped env cloning preserves usable shell. }
+  FShell.Exec('export A=1 B=2 C=3 D=4 E=5');
+  FWorkCalls := 0;
+  FWorkLimit := 2;
+  Opt := DefaultSandboxShellExecOptions;
+  Opt.HasEnv := True;
+  SetLength(Opt.Environment, 2);
+  Opt.Environment[0] := 'NEW';
+  Opt.Environment[1] := 'val';
+  Raised := False;
+  try
+    FShell.Exec('echo hi', Opt);
+  except
+    on E: EShellTestWorkAbort do
+      Raised := True;
+  end;
+  Expect<Boolean>(Raised).ToBe(True);
+  FWorkLimit := 0;
+  Res := FShell.Exec('echo $A $E');
+  Expect<Integer>(Res.ExitCode).ToBe(0);
+  Expect<string>(Res.Output).ToBe('1 5'#10);
+
+  { CR-1: retained argument expansion obeys memory budget and unwinds to 0. }
+  BigPayload := StringOfChar('a', 4000);
+  FMemoryBudget := 32768;
+  Raised := False;
+  try
+    FShell.Exec('V=' + BigPayload + '; true $V $V $V $V $V $V $V $V $V $V');
+  except
+    on E: EShellTestMemoryAbort do
+      Raised := True;
+    on E: ESandboxShellLimitError do
+      Raised := True;
+  end;
+  Expect<Boolean>(Raised).ToBe(True);
+  Expect<Int64>(FReservedBytes).ToBe(0);
+
+  { CR-1: xargs -I bounded replacement obeys memory budget and unwinds to 0. }
+  Raised := False;
+  try
+    FShell.Exec('echo ' + BigPayload + ' | xargs -I {} echo "{}{}{}{}{}{}{}{}"');
+  except
+    on E: EShellTestMemoryAbort do
+      Raised := True;
+    on E: ESandboxShellLimitError do
+      Raised := True;
+  end;
+  Expect<Boolean>(Raised).ToBe(True);
+  Expect<Int64>(FReservedBytes).ToBe(0);
+  FMemoryBudget := 0;
+
+  { CR-5: cut with overlapping/out-of-order ranges and work cancellation. }
+  Res := FShell.Exec('echo "abcdef" | cut -c 5-6,2-4,3');
+  Expect<Integer>(Res.ExitCode).ToBe(0);
+  Expect<string>(Res.Output).ToBe('bcdef'#10);
+
+  { CR-4: interrupted SplitLinesToSlices inside sort/head unwinds to 0 bytes. }
+  BigPayload := '';
+  for Idx := 1 to 200 do
+    BigPayload := BigPayload + 'line' + IntToStr(Idx) + #10;
+  FFs.WriteAllText('/work/many.txt', BigPayload);
+  FMemoryBudget := 2048;
+  Raised := False;
+  try
+    FShell.Exec('sort /work/many.txt');
+  except
+    on E: EShellTestMemoryAbort do
+      Raised := True;
+  end;
+  Expect<Boolean>(Raised).ToBe(True);
+  Expect<Int64>(FReservedBytes).ToBe(0);
+  FMemoryBudget := 0;
+end;
 
 begin
   TestRunnerProgram.AddSuite(TTestSandboxShell.Create('SandboxShell'));

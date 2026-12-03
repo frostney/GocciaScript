@@ -11306,23 +11306,66 @@ await section("Runner sandbox mode: $ supports pipes, chaining, globs, redirecti
       throw new Error(`Expected TypeError on invalid .cwd()/.env() args, got ${JSON.stringify(parsed)}`);
 
     // Verify instruction and memory limits stop shell commands cleanly as guest-reachable limits.
-    const limitTree = writeSandboxTree(tmp, [
+    const instrFiles: { path: string; text: string }[] = [
       {
         path: "/work.js",
         text: [
-          'import fs from "fs";',
           'import { $ } from "goccia";',
-          'for (let i = 0; i < 60; i++) fs.writeFileSync(`/f${i}.txt`, "hello world\\n".repeat(40));',
-          'await $`find / -type f | sort | xargs grep -n hello`.text();',
+          'console.log("ENTERED_SHELL");',
+          'await $`find /files -type f | sort | xargs grep -n hello`.text();',
         ].join("\n"),
       },
-    ], "shell-limit-tree");
+    ];
+    for (let i = 0; i < 60; i++) {
+      instrFiles.push({ path: `/files/f${i}.txt`, text: "hello world\n".repeat(40) });
+    }
+    const instrTree = writeSandboxTree(tmp, instrFiles, "shell-instr-tree");
     const instrLimit = Bun.spawnSync(
-      [RUNNER, "--copy", `${limitTree}=/`, "--entry=/work.js", "--source-type=module", "--max-instructions=5000"],
+      [RUNNER, "--copy", `${instrTree}=/`, "--entry=/work.js", "--source-type=module", "--max-instructions=2500"],
       { stdout: "pipe", stderr: "pipe", timeout: 20_000 },
     );
-    if (instrLimit.exitCode === 0)
-      throw new Error("Expected --max-instructions to stop heavy shell work");
+    const instrOut = normalizeLineEndings(instrLimit.stdout.toString());
+    const instrErr = normalizeLineEndings(instrLimit.stderr.toString());
+    if (instrLimit.exitCode === 0 || !instrOut.includes("ENTERED_SHELL") ||
+        !instrErr.toLowerCase().includes("instruction"))
+      throw new Error(`Expected --max-instructions to stop inside shell, got exit ${instrLimit.exitCode}\nstdout: ${instrOut}\nstderr: ${instrErr}`);
+
+    const memTree = writeSandboxTree(tmp, [
+      {
+        path: "/mem.js",
+        text: [
+          'import { $ } from "goccia";',
+          'const big = "a".repeat(32768);',
+          'const args = Array(150).fill("$V").join(" ");',
+          'console.log("ENTERED_MEM_SHELL");',
+          'try {',
+          '  await $(`V=${big}; true ${args}`).run();',
+          '  console.log("UNEXPECTED_OK");',
+          '} catch (e) {',
+          '  console.log("MEM_CAUGHT:" + e.name + ":" + e.message);',
+          '}',
+          'const heavyPattern = "[acegikmoq]".repeat(600);',
+          'try {',
+          '  await $(`echo x | grep -E "${heavyPattern}"`).run();',
+          '  console.log("UNEXPECTED_REGEX_OK");',
+          '} catch (e) {',
+          '  console.log("REGEX_CAUGHT:" + e.name + ":" + e.message);',
+          '}',
+        ].join("\n"),
+      },
+    ], "shell-mem-tree");
+    const memLimit = Bun.spawnSync(
+      [RUNNER, "--copy", `${memTree}=/`, "--entry=/mem.js", "--source-type=module", "--max-memory=8MiB"],
+      { stdout: "pipe", stderr: "pipe", timeout: 20_000 },
+    );
+    const memOut = normalizeLineEndings(memLimit.stdout.toString());
+    const memErr = normalizeLineEndings(memLimit.stderr.toString());
+    if (!memOut.includes("ENTERED_MEM_SHELL") ||
+        memOut.includes("UNEXPECTED_OK") ||
+        memOut.includes("UNEXPECTED_REGEX_OK") ||
+        !memOut.includes("MEM_CAUGHT:RangeError:") ||
+        !memOut.includes("REGEX_CAUGHT:RangeError:"))
+      throw new Error(`Expected --max-memory to refuse large shell args and regex compile with RangeError, got exit ${memLimit.exitCode}\nstdout: ${memOut}\nstderr: ${memErr}`);
   } finally {
     clean(tmp);
   }

@@ -136,50 +136,57 @@ begin
   Count := 0;
   Cap := 0;
   StartPos := 1;
-  for Index := 1 to TextLen do
-  begin
-    if (Index and 4095) = 0 then
-      AShell.PollWork;
-    if AText[Index] = #10 then
+  try
+    for Index := 1 to TextLen do
+    begin
+      if (Index and 4095) = 0 then
+        AShell.PollWork;
+      if AText[Index] = #10 then
+      begin
+        if Count >= Cap then
+        begin
+          if Cap = 0 then
+            Cap := 64
+          else
+            Cap := Cap * 2;
+          NewBytes := Int64(Cap) * SizeOf(TLineSlice);
+          Delta := NewBytes - AReservedBytes;
+          AShell.ChargeMemory(Delta, True);
+          AReservedBytes := NewBytes;
+          SetLength(Result, Cap);
+        end;
+        LineLen := Index - StartPos;
+        Result[Count].StartIndex := StartPos;
+        Result[Count].LineLength := LineLen;
+        Result[Count].HasNewline := True;
+        Inc(Count);
+        StartPos := Index + 1;
+      end;
+    end;
+
+    if StartPos <= TextLen then
     begin
       if Count >= Cap then
       begin
-        if Cap = 0 then
-          Cap := 64
-        else
-          Cap := Cap * 2;
+        Inc(Cap, 1);
         NewBytes := Int64(Cap) * SizeOf(TLineSlice);
         Delta := NewBytes - AReservedBytes;
         AShell.ChargeMemory(Delta, True);
         AReservedBytes := NewBytes;
         SetLength(Result, Cap);
       end;
-      LineLen := Index - StartPos;
       Result[Count].StartIndex := StartPos;
-      Result[Count].LineLength := LineLen;
-      Result[Count].HasNewline := True;
+      Result[Count].LineLength := TextLen - StartPos + 1;
+      Result[Count].HasNewline := False;
       Inc(Count);
-      StartPos := Index + 1;
     end;
+    SetLength(Result, Count);
+  except
+    Result := nil;
+    AShell.ChargeMemory(AReservedBytes, False);
+    AReservedBytes := 0;
+    raise;
   end;
-
-  if StartPos <= TextLen then
-  begin
-    if Count >= Cap then
-    begin
-      Inc(Cap, 1);
-      NewBytes := Int64(Cap) * SizeOf(TLineSlice);
-      Delta := NewBytes - AReservedBytes;
-      AShell.ChargeMemory(Delta, True);
-      AReservedBytes := NewBytes;
-      SetLength(Result, Cap);
-    end;
-    Result[Count].StartIndex := StartPos;
-    Result[Count].LineLength := TextLen - StartPos + 1;
-    Result[Count].HasNewline := False;
-    Inc(Count);
-  end;
-  SetLength(Result, Count);
 end;
 
 function SliceText(const AText: string; const ASlice: TLineSlice): string;
@@ -1127,34 +1134,37 @@ begin
     Exit;
 
   Slices := SplitLinesToSlices(AShell, Content, SliceBytes);
-  LineCount := Length(Slices);
-  ArrayBytes := Int64(LineCount) * SizeOf(Pointer) * 2;
-  AShell.ChargeMemory(ArrayBytes, True);
   try
-    SetLength(Lines, LineCount);
-    SetLength(TempLines, LineCount);
-    LineCap := LineCount;
-    for Index := 0 to LineCap - 1 do
-    begin
-      if (Index and 1023) = 0 then
-        AShell.PollWork;
-      Lines[Index] := StripTrailingCR(SliceText(Content, Slices[Index]));
-    end;
-    if LineCap > 1 then
-      MergeSort(0, LineCap - 1);
+    LineCount := Length(Slices);
+    ArrayBytes := Int64(LineCount) * SizeOf(Pointer) * 2;
+    AShell.ChargeMemory(ArrayBytes, True);
+    try
+      SetLength(Lines, LineCount);
+      SetLength(TempLines, LineCount);
+      LineCap := LineCount;
+      for Index := 0 to LineCap - 1 do
+      begin
+        if (Index and 1023) = 0 then
+          AShell.PollWork;
+        Lines[Index] := StripTrailingCR(SliceText(Content, Slices[Index]));
+      end;
+      if LineCap > 1 then
+        MergeSort(0, LineCap - 1);
 
-    for Index := 0 to LineCap - 1 do
-    begin
-      AShell.PollWork;
-      if UniqueSort and (Index > 0) and
-        (CompareSortLines(Lines[Index - 1], Lines[Index]) = 0) then
-        Continue;
-      AOutput.AppendLine(Lines[Index]);
+      for Index := 0 to LineCap - 1 do
+      begin
+        AShell.PollWork;
+        if UniqueSort and (Index > 0) and
+          (CompareSortLines(Lines[Index - 1], Lines[Index]) = 0) then
+          Continue;
+        AOutput.AppendLine(Lines[Index]);
+      end;
+    finally
+      Lines := nil;
+      TempLines := nil;
+      AShell.ChargeMemory(ArrayBytes, False);
     end;
   finally
-    Lines := nil;
-    TempLines := nil;
-    AShell.ChargeMemory(ArrayBytes, False);
     Slices := nil;
     AShell.ChargeMemory(SliceBytes, False);
   end;
@@ -1332,15 +1342,54 @@ begin
   Result := Length(ARanges) > 0;
 end;
 
-function InCutRanges(const AIndex: Integer; const ARanges: TIntRangeArray): Boolean;
+procedure NormalizeCutRanges(const AShell: TSandboxShell;
+  var ARanges: TIntRangeArray);
 var
-  RangeIdx: Integer;
+  Idx, Inner, OutCount: Integer;
+  Current: TIntRange;
 begin
-  for RangeIdx := 0 to High(ARanges) do
-    if (AIndex >= ARanges[RangeIdx].LowVal) and
-       (AIndex <= ARanges[RangeIdx].HighVal) then
-      Exit(True);
-  Result := False;
+  if Length(ARanges) <= 1 then
+    Exit;
+  for Idx := 1 to High(ARanges) do
+  begin
+    AShell.PollWork;
+    Current := ARanges[Idx];
+    Inner := Idx - 1;
+    while (Inner >= 0) and (ARanges[Inner].LowVal > Current.LowVal) do
+    begin
+      ARanges[Inner + 1] := ARanges[Inner];
+      Dec(Inner);
+    end;
+    ARanges[Inner + 1] := Current;
+  end;
+  OutCount := 0;
+  for Idx := 0 to High(ARanges) do
+  begin
+    if (OutCount > 0) and
+       ((ARanges[OutCount - 1].HighVal = High(Integer)) or
+        (ARanges[Idx].LowVal <= ARanges[OutCount - 1].HighVal + 1)) then
+    begin
+      if ARanges[Idx].HighVal > ARanges[OutCount - 1].HighVal then
+        ARanges[OutCount - 1].HighVal := ARanges[Idx].HighVal;
+    end
+    else
+    begin
+      ARanges[OutCount] := ARanges[Idx];
+      Inc(OutCount);
+    end;
+  end;
+  SetLength(ARanges, OutCount);
+end;
+
+function AdvanceInCutRanges(const AIndex: Integer;
+  const ARanges: TIntRangeArray; var ARangeCursor: Integer): Boolean;
+begin
+  while (ARangeCursor <= High(ARanges)) and
+        (ARanges[ARangeCursor].HighVal < AIndex) do
+    Inc(ARangeCursor);
+  Result := (ARangeCursor <= High(ARanges)) and
+    (AIndex >= ARanges[ARangeCursor].LowVal) and
+    (AIndex <= ARanges[ARangeCursor].HighVal);
 end;
 
 procedure ExecCutCommand(const AShell: TSandboxShell;
@@ -1359,7 +1408,7 @@ var
 
   procedure ProcessCutText(const AText: string);
   var
-    LineIdx, PosIdx, FieldStart, FieldNum, EmittedCount: Integer;
+    LineIdx, PosIdx, FieldStart, FieldNum, EmittedCount, RangeCursor: Integer;
     Line: string;
   begin
     Slices := SplitLinesToSlices(AShell, AText, SliceBytes);
@@ -1368,11 +1417,16 @@ var
       begin
         AShell.PollWork;
         Line := StripTrailingCR(SliceText(AText, Slices[LineIdx]));
+        RangeCursor := 0;
         if CharMode then
         begin
           for PosIdx := 1 to Length(Line) do
-            if InCutRanges(PosIdx, Ranges) then
+          begin
+            if (PosIdx and 1023) = 0 then
+              AShell.PollWork;
+            if AdvanceInCutRanges(PosIdx, Ranges, RangeCursor) then
               AOutput.AppendChar(Line[PosIdx]);
+          end;
           AOutput.AppendChar(#10);
           Continue;
         end;
@@ -1388,9 +1442,11 @@ var
         EmittedCount := 0;
         for PosIdx := 1 to Length(Line) + 1 do
         begin
+          if (PosIdx and 1023) = 0 then
+            AShell.PollWork;
           if (PosIdx > Length(Line)) or (Line[PosIdx] = Delimiter) then
           begin
-            if InCutRanges(FieldNum, Ranges) then
+            if AdvanceInCutRanges(FieldNum, Ranges, RangeCursor) then
             begin
               if EmittedCount > 0 then
                 AOutput.AppendChar(Delimiter);
@@ -1530,6 +1586,7 @@ begin
       'only one of -f or -c may be specified');
     Exit;
   end;
+  NormalizeCutRanges(AShell, Ranges);
 
   if Length(Files) = 0 then
   begin
@@ -1767,6 +1824,52 @@ end;
 
 { xargs }
 
+function BoundedReplaceAll(const AShell: TSandboxShell;
+  const ASource, APattern, AReplacement: string): string;
+var
+  Buf: TSandboxShellBuffer;
+  SrcLen, PatLen, Cursor, MatchIdx: Integer;
+  Matches: Boolean;
+begin
+  PatLen := Length(APattern);
+  SrcLen := Length(ASource);
+  if (PatLen = 0) or (SrcLen < PatLen) then
+    Exit(ASource);
+  AShell.InitBuffer(Buf);
+  try
+    Cursor := 1;
+    while Cursor <= SrcLen do
+    begin
+      if (Cursor and 255) = 0 then
+        AShell.PollWork;
+      Matches := False;
+      if (Cursor + PatLen - 1 <= SrcLen) and (ASource[Cursor] = APattern[1]) then
+      begin
+        Matches := True;
+        for MatchIdx := 2 to PatLen do
+          if ASource[Cursor + MatchIdx - 1] <> APattern[MatchIdx] then
+          begin
+            Matches := False;
+            Break;
+          end;
+      end;
+      if Matches then
+      begin
+        Buf.Append(AReplacement);
+        Inc(Cursor, PatLen);
+      end
+      else
+      begin
+        Buf.AppendChar(ASource[Cursor]);
+        Inc(Cursor);
+      end;
+    end;
+    Result := Buf.ToString;
+  finally
+    Buf.Release;
+  end;
+end;
+
 procedure ExecXargsCommand(const AShell: TSandboxShell;
   const AArgs: TStringArray; const AStdin: string; const AHasStdin: Boolean;
   var AOutput, AError: TSandboxShellBuffer; var AExitCode: Integer);
@@ -1777,6 +1880,7 @@ var
   CmdName: string;
   InitialArgs, Items, CallArgs: TStringArray;
   Index, ItemIdx, EndIdx, ArgIdx, Invocations, SubExit: Integer;
+  CallArgsBytes, AddedBytes: Int64;
   Arg: string;
 
   procedure ParseStdinItems;
@@ -1972,14 +2076,28 @@ begin
       if Invocations > DEFAULT_SANDBOX_SHELL_MAX_XARGS_INVOCATIONS then
         raise ESandboxShellLimitError.Create('xargs invocation limit exceeded');
       SetLength(CallArgs, Length(InitialArgs));
-      for ArgIdx := 0 to High(InitialArgs) do
-        CallArgs[ArgIdx] := StringReplace(InitialArgs[ArgIdx], ReplaceStr,
-          Items[ItemIdx], [rfReplaceAll]);
-      SubExit := SANDBOX_SHELL_EXIT_OK;
-      AShell.InvokeSubcommand(CmdName, CallArgs, '', False, AOutput, AError,
-        SubExit);
-      if SubExit <> SANDBOX_SHELL_EXIT_OK then
-        AExitCode := SubExit;
+      CallArgsBytes := 0;
+      try
+        for ArgIdx := 0 to High(InitialArgs) do
+        begin
+          AShell.PollWork;
+          CallArgs[ArgIdx] := BoundedReplaceAll(AShell, InitialArgs[ArgIdx],
+            ReplaceStr, Items[ItemIdx]);
+          AddedBytes := Int64(Length(CallArgs[ArgIdx])) * BYTES_PER_CHAR;
+          if CallArgsBytes + AddedBytes > AShell.ActiveMaxOutputBytes then
+            raise ESandboxShellLimitError.Create('xargs argument size limit exceeded');
+          AShell.ChargeMemory(AddedBytes, True);
+          Inc(CallArgsBytes, AddedBytes);
+        end;
+        SubExit := SANDBOX_SHELL_EXIT_OK;
+        AShell.InvokeSubcommand(CmdName, CallArgs, '', False, AOutput, AError,
+          SubExit);
+        if SubExit <> SANDBOX_SHELL_EXIT_OK then
+          AExitCode := SubExit;
+      finally
+        CallArgs := nil;
+        AShell.ChargeMemory(CallArgsBytes, False);
+      end;
     end;
     Exit;
   end;
@@ -2630,9 +2748,26 @@ var
                 'g': Cmd.GlobalFlag := True;
                 'i', 'I': IgnoreCase := True;
                 'p': Cmd.PrintFlag := True;
-                '1'..'9':
-                  Cmd.NthOccurrence := Cmd.NthOccurrence * 10 +
-                    (Ord(AScript[Cursor]) - Ord('0'));
+                '0'..'9':
+                  begin
+                    if (Cmd.NthOccurrence = 0) and (AScript[Cursor] = '0') then
+                    begin
+                      AErr := 'invalid s occurrence count: 0';
+                      AShell.FreeRegex(Cmd.StartAddr.RegexHandle, Cmd.StartAddr.IsHostHandle);
+                      AShell.FreeRegex(Cmd.EndAddr.RegexHandle, Cmd.EndAddr.IsHostHandle);
+                      Exit(False);
+                    end;
+                    if Int64(Cmd.NthOccurrence) * 10 +
+                       (Ord(AScript[Cursor]) - Ord('0')) > High(Integer) then
+                    begin
+                      AErr := 's occurrence count overflow';
+                      AShell.FreeRegex(Cmd.StartAddr.RegexHandle, Cmd.StartAddr.IsHostHandle);
+                      AShell.FreeRegex(Cmd.EndAddr.RegexHandle, Cmd.EndAddr.IsHostHandle);
+                      Exit(False);
+                    end;
+                    Cmd.NthOccurrence := Cmd.NthOccurrence * 10 +
+                      (Ord(AScript[Cursor]) - Ord('0'));
+                  end;
               else
                 AErr := 'unknown s flag: ' + AScript[Cursor];
                 AShell.FreeRegex(Cmd.StartAddr.RegexHandle, Cmd.StartAddr.IsHostHandle);
@@ -3072,7 +3207,7 @@ procedure ExecGrepCommand(const AShell: TSandboxShell;
 var
   FixedStrings, IgnoreCase, InvertMatch, LineNumbers, CountOnly: Boolean;
   FilesWithMatches, FilesWithoutMatches, NoFilename, ForceFilename: Boolean;
-  QuietMode, OnlyMatching, RecursiveMode: Boolean;
+  QuietMode, OnlyMatching, RecursiveMode, HasMaxCount: Boolean;
   MaxCount, AfterCtx, BeforeCtx: Integer;
   Patterns, Files, IncludeGlobs, ExcludeDirs: TStringArray;
   CompiledPatterns: array of TGrepCompiledPattern;
@@ -3199,6 +3334,21 @@ var
     Matched, EffectiveMatch: Boolean;
     MatchRes: TSandboxShellRegexMatchResult;
   begin
+    if HasMaxCount and (MaxCount = 0) then
+    begin
+      if FilesWithoutMatches and (not QuietMode) then
+        AOutput.AppendLine(ALabel)
+      else if CountOnly and (not QuietMode) then
+      begin
+        if ShowPrefix and (ALabel <> '') then
+        begin
+          AOutput.Append(ALabel);
+          AOutput.AppendChar(':');
+        end;
+        AOutput.AppendLine('0');
+      end;
+      Exit;
+    end;
     Slices := SplitLinesToSlices(AShell, AText, SliceBytes);
     try
       MatchCount := 0;
@@ -3227,7 +3377,7 @@ var
           end;
           if FilesWithoutMatches or CountOnly then
           begin
-            if (MaxCount > 0) and (MatchCount >= MaxCount) then
+            if HasMaxCount and (MatchCount >= MaxCount) then
               Break;
             Continue;
           end;
@@ -3278,7 +3428,7 @@ var
             PendingAfter := AfterCtx;
           end;
 
-          if (MaxCount > 0) and (MatchCount >= MaxCount) then
+          if HasMaxCount and (MatchCount >= MaxCount) then
             Break;
         end
         else if (PendingAfter > 0) and (not CountOnly) and
@@ -3325,6 +3475,7 @@ begin
   QuietMode := False;
   OnlyMatching := False;
   RecursiveMode := False;
+  HasMaxCount := False;
   MaxCount := 0;
   AfterCtx := 0;
   BeforeCtx := 0;
@@ -3396,7 +3547,11 @@ begin
           Arg + ' requires a non-negative integer');
         Exit;
       end;
-      if Arg = '-m' then MaxCount := CtxVal
+      if Arg = '-m' then
+      begin
+        HasMaxCount := True;
+        MaxCount := CtxVal;
+      end
       else if Arg = '-A' then AfterCtx := CtxVal
       else if Arg = '-B' then BeforeCtx := CtxVal
       else
@@ -3416,7 +3571,11 @@ begin
         Exit;
       end;
       case Arg[2] of
-        'm': MaxCount := CtxVal;
+        'm':
+          begin
+            HasMaxCount := True;
+            MaxCount := CtxVal;
+          end;
         'A': AfterCtx := CtxVal;
         'B': BeforeCtx := CtxVal;
         'C':

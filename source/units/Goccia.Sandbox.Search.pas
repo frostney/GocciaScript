@@ -73,6 +73,7 @@ type
     FLiteral: Boolean;
     FFailureTable: array of Integer;
     FFailureBytes: Int64;
+    FProgramBytes: Int64;
   public
     constructor Create(const APattern: string;
       const ALiteral, AIgnoreCase: Boolean);
@@ -101,6 +102,7 @@ uses
 
   Goccia.EngineFault,
   Goccia.NativeLimits,
+  Goccia.RegExp.Compiler,
   Goccia.RegExp.Engine,
   Goccia.RegExp.VM;
 
@@ -427,15 +429,27 @@ end;
 
 { TSandboxSearchRegex }
 
+procedure CheckSandboxRegexWorkspace(const ABytes: Int64);
+begin
+  CheckNativeWork;
+  if ABytes <= 0 then
+    Exit;
+  ReserveNativeBytes(ABytes);
+  ReleaseNativeBytes(ABytes);
+end;
+
 constructor TSandboxSearchRegex.Create(const APattern: string;
   const ALiteral, AIgnoreCase: Boolean);
 var
   Table: TSandboxGrepFailureTable;
   Index: Integer;
+  NeededBytes, TextBytes: Int64;
 begin
   inherited Create;
   FPattern := APattern;
   FLiteral := ALiteral and not AIgnoreCase;
+  FFailureBytes := 0;
+  FProgramBytes := 0;
   if ALiteral then
     FSource := EscapeLiteral(APattern)
   else
@@ -444,10 +458,33 @@ begin
     FFlags := IGNORE_CASE_FLAGS
   else
     FFlags := NO_FLAGS;
-  FFailureBytes := 0;
+
+  if FLiteral then
+  begin
+    if Length(FPattern) > 0 then
+    begin
+      NeededBytes := CheckedNativeByteSize(Int64(Length(FPattern)) + 1,
+        SizeOf(Integer));
+      ReserveNativeBytes(NeededBytes);
+      FFailureBytes := NeededBytes;
+      Table := BuildFailureTable(FPattern);
+      SetLength(FFailureTable, Length(Table));
+      for Index := 0 to High(Table) do
+        FFailureTable[Index] := Table[Index];
+    end;
+    Exit;
+  end;
+
+  TextBytes := (Int64(Length(FFlags)) + Int64(Length(FSource))) *
+    BYTES_PER_CODE_UNIT;
+  CheckSandboxRegexWorkspace(TextBytes);
   try
-    FProgram := CompileRegExpProgram(FSource, FFlags);
+    FProgram := CompileRegExp(FSource, FFlags, @CheckSandboxRegexWorkspace);
   except
+    on E: ENativeMemoryLimit do
+      raise;
+    on E: ENativeWorkStopped do
+      raise;
     on E: Exception do
     begin
       if IsEngineFault(E) then
@@ -455,29 +492,28 @@ begin
       raise ESandboxGrepPatternError.Create(E.Message);
     end;
   end;
-  if FLiteral and (Length(FPattern) > 0) then
+  NeededBytes := RegExpProgramBytes(FProgram);
+  if NeededBytes > 0 then
   begin
-    FFailureBytes := CheckedNativeByteSize(Int64(Length(FPattern)) + 1,
-      SizeOf(Integer));
-    ReserveNativeBytes(FFailureBytes);
-    try
-      Table := BuildFailureTable(FPattern);
-      SetLength(FFailureTable, Length(Table));
-      for Index := 0 to High(Table) do
-        FFailureTable[Index] := Table[Index];
-    except
-      ReleaseNativeBytes(FFailureBytes);
-      FFailureBytes := 0;
-      raise;
-    end;
+    ReserveNativeBytes(NeededBytes);
+    FProgramBytes := NeededBytes;
   end;
 end;
 
 destructor TSandboxSearchRegex.Destroy;
 begin
   FFailureTable := nil;
-  ReleaseNativeBytes(FFailureBytes);
-  FFailureBytes := 0;
+  if FFailureBytes > 0 then
+  begin
+    ReleaseNativeBytes(FFailureBytes);
+    FFailureBytes := 0;
+  end;
+  FProgram := Default(TRegExpProgram);
+  if FProgramBytes > 0 then
+  begin
+    ReleaseNativeBytes(FProgramBytes);
+    FProgramBytes := 0;
+  end;
   inherited Destroy;
 end;
 
