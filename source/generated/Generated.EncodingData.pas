@@ -11,12 +11,15 @@ interface
 const
   GeneratedEncodingDataCommit = '7d2e3e08e11f57ba1b080390b490d53648c6f69c';
 
-  // the encodings TextDecoder decodes: UTF-8 first, then the single-byte encodings
+  // the encodings TextDecoder decodes: UTF-8 first, then the single-byte encodings, then UTF-16BE and UTF-16LE
   ENCODING_UTF8 = 0;
-  ENCODING_COUNT = 30;
+  ENCODING_SINGLE_BYTE_LAST = 29;
+  ENCODING_UTF16BE = 30;
+  ENCODING_UTF16LE = 31;
+  ENCODING_COUNT = 32;
 
   // each encoding's name, ASCII lowercased, as TextDecoder's encoding getter answers it
-  ENCODING_NAMES: array[0..29] of string = (
+  ENCODING_NAMES: array[0..31] of string = (
     'utf-8',
     'ibm866',
     'iso-8859-2',
@@ -46,15 +49,17 @@ const
     'windows-1257',
     'windows-1258',
     'x-mac-cyrillic',
-    'x-user-defined'
+    'x-user-defined',
+    'utf-16be',
+    'utf-16le'
   );
 
-  ENCODING_LABEL_COUNT = 175;
+  ENCODING_LABEL_COUNT = 184;
   // the longest label's length: a longer one, without ASCII whitespace at its ends, names none
   ENCODING_LONGEST_LABEL = 18;
 
   // every label of those encodings, sorted, and the encoding each one names
-  ENCODING_LABELS: array[0..174] of string = (
+  ENCODING_LABELS: array[0..183] of string = (
     '866',
     'ansi_x3.4-1968',
     'arabic',
@@ -89,6 +94,7 @@ const
     'csisolatinhebrew',
     'cskoi8r',
     'csmacintosh',
+    'csunicode',
     'cyrillic',
     'dos-874',
     'ecma-114',
@@ -99,6 +105,7 @@ const
     'hebrew',
     'ibm819',
     'ibm866',
+    'iso-10646-ucs-2',
     'iso-8859-1',
     'iso-8859-10',
     'iso-8859-11',
@@ -199,10 +206,17 @@ const
     'macintosh',
     'sun_eu_greek',
     'tis-620',
+    'ucs-2',
+    'unicode',
     'unicode-1-1-utf-8',
     'unicode11utf8',
     'unicode20utf8',
+    'unicodefeff',
+    'unicodefffe',
     'us-ascii',
+    'utf-16',
+    'utf-16be',
+    'utf-16le',
     'utf-8',
     'utf8',
     'visual',
@@ -231,18 +245,19 @@ const
     'x-unicode20utf8',
     'x-user-defined'
   );
-  ENCODING_LABEL_TARGETS: array[0..174] of Byte = (
+  ENCODING_LABEL_TARGETS: array[0..183] of Byte = (
     1, 21, 6, 21, 6, 19, 20, 21, 22, 23, 24, 25, 26, 27, 21, 1,
     1, 6, 6, 8, 9, 21, 2, 3, 4, 23, 10, 13, 6, 5, 7, 8,
-    15, 17, 5, 18, 6, 7, 7, 7, 7, 8, 21, 1, 21, 10, 18, 11,
-    12, 13, 14, 2, 3, 4, 5, 6, 6, 6, 7, 8, 8, 9, 23, 21,
-    2, 3, 4, 7, 6, 8, 5, 23, 10, 21, 10, 18, 11, 12, 13, 2,
-    3, 4, 5, 6, 7, 8, 23, 21, 10, 18, 11, 12, 13, 2, 3, 4,
-    5, 6, 7, 8, 23, 21, 13, 21, 2, 2, 3, 3, 4, 4, 5, 5,
-    6, 6, 7, 7, 8, 8, 23, 23, 15, 15, 15, 16, 16, 15, 21, 2,
-    3, 4, 23, 10, 13, 21, 2, 3, 4, 23, 10, 9, 17, 17, 7, 18,
-    0, 0, 0, 21, 0, 0, 8, 19, 20, 21, 22, 23, 24, 25, 26, 27,
-    18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 17, 28, 0, 29
+    15, 17, 31, 5, 18, 6, 7, 7, 7, 7, 8, 21, 1, 31, 21, 10,
+    18, 11, 12, 13, 14, 2, 3, 4, 5, 6, 6, 6, 7, 8, 8, 9,
+    23, 21, 2, 3, 4, 7, 6, 8, 5, 23, 10, 21, 10, 18, 11, 12,
+    13, 2, 3, 4, 5, 6, 7, 8, 23, 21, 10, 18, 11, 12, 13, 2,
+    3, 4, 5, 6, 7, 8, 23, 21, 13, 21, 2, 2, 3, 3, 4, 4,
+    5, 5, 6, 6, 7, 7, 8, 8, 23, 23, 15, 15, 15, 16, 16, 15,
+    21, 2, 3, 4, 23, 10, 13, 21, 2, 3, 4, 23, 10, 9, 17, 17,
+    7, 18, 31, 31, 0, 0, 0, 31, 30, 21, 31, 30, 31, 0, 0, 8,
+    19, 20, 21, 22, 23, 24, 25, 26, 27, 18, 19, 20, 21, 22, 23, 24,
+    25, 26, 27, 28, 17, 28, 0, 29
   );
 
   // each single-byte encoding's index: the code point of each byte $80-$FF, 0 where its

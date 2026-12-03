@@ -7,14 +7,13 @@
 // - { leftOut: "<reason>" }: a subtest that cannot run here, such as one that
 //   needs a DOM, a server or an API GocciaScript does not ship. It is skipped.
 //
-// #2583: TextDecoder has no UTF-16LE or UTF-16BE.
 // #2585: TextDecoder has none of the legacy multi-byte encodings.
+// #2593: Event has no phase constants or initEvent, no CustomEvent, and an
+//   isTrusted that is always false.
+// #2594: AbortSignal.any() fires dependent signals' abort events out of order.
+// #2595: AbortSignal.timeout(0) is already aborted when it returns.
+// #2596: the global object is not an EventTarget.
 export default {
-  "encoding/api-basics.any.js": {
-    "Decode sample: utf-16le": { issue: 2583 },
-    "Decode sample: utf-16be": { issue: 2583 },
-    "Decode sample: utf-16": { issue: 2583 },
-  },
   "encoding/encodeInto.any.js": {
     "encodeInto() and a detached output buffer": { leftOut: "needs MessageChannel, which GocciaScript does not ship (#1562)" },
   },
@@ -58,28 +57,9 @@ export default {
     "iso-2022-jp decoder: reset after a final chunk, fatal=true": { issue: 2585 },
     "iso-2022-jp decoder: reset after an empty flush, fatal=true": { issue: 2585 },
   },
-  "encoding/textdecoder-byte-order-marks.any.js": {
-    "Byte-order marks: utf-16le": { issue: 2583 },
-    "Byte-order marks: utf-16be": { issue: 2583 },
-  },
   "encoding/textdecoder-eof.any.js": {
     "TextDecoder end-of-queue handling": { issue: 2585 },
     "TextDecoder end-of-queue handling using stream: true": { issue: 2585 },
-  },
-  "encoding/textdecoder-fatal-streaming.any.js": {
-    "Fatal flag, non-streaming cases": { issue: 2583 },
-    "Fatal flag, streaming cases": { issue: 2583 },
-    "Fatal flag, streaming error discards the remaining input: utf-16le": { issue: 2583 },
-    "Fatal flag, streaming error resets BOM handling: utf-16le": { issue: 2583 },
-    "Fatal flag, streaming error discards the remaining input: utf-16be": { issue: 2583 },
-    "Fatal flag, streaming error resets BOM handling: utf-16be": { issue: 2583 },
-  },
-  "encoding/textdecoder-fatal.any.js": {
-    "Fatal flag: utf-16le - truncated code unit": { issue: 2583 },
-  },
-  "encoding/textdecoder-ignorebom.any.js": {
-    "BOM is ignored if ignoreBOM option is specified: utf-16le": { issue: 2583 },
-    "BOM is ignored if ignoreBOM option is specified: utf-16be": { issue: 2583 },
   },
   "encoding/textdecoder-labels.any.js": {
     "chinese => GBK": { issue: 2585 },
@@ -120,27 +100,14 @@ export default {
     "ksc5601 => EUC-KR": { issue: 2585 },
     "ksc_5601 => EUC-KR": { issue: 2585 },
     "windows-949 => EUC-KR": { issue: 2585 },
-    "unicodefffe => UTF-16BE": { issue: 2583 },
-    "utf-16be => UTF-16BE": { issue: 2583 },
-    "csunicode => UTF-16LE": { issue: 2583 },
-    "iso-10646-ucs-2 => UTF-16LE": { issue: 2583 },
-    "ucs-2 => UTF-16LE": { issue: 2583 },
-    "unicode => UTF-16LE": { issue: 2583 },
-    "unicodefeff => UTF-16LE": { issue: 2583 },
-    "utf-16 => UTF-16LE": { issue: 2583 },
-    "utf-16le => UTF-16LE": { issue: 2583 },
   },
   "encoding/textdecoder-mistakes.any.js": {
-    "Invalid Unicode input is replaced: utf-16le": { issue: 2583 },
-    "Invalid Unicode input is replaced: utf-16be": { issue: 2583 },
     "Most legacy multi-byte encodings are ASCII supersets: gbk": { issue: 2585 },
     "Most legacy multi-byte encodings are ASCII supersets: gb18030": { issue: 2585 },
     "Most legacy multi-byte encodings are ASCII supersets: big5": { issue: 2585 },
     "Most legacy multi-byte encodings are ASCII supersets: euc-jp": { issue: 2585 },
     "Most legacy multi-byte encodings are ASCII supersets: shift_jis": { issue: 2585 },
     "Most legacy multi-byte encodings are ASCII supersets: euc-kr": { issue: 2585 },
-    "utf-16le does not produce more chars than truncated": { issue: 2583 },
-    "utf-16be does not produce more chars than truncated": { issue: 2583 },
     "specific: big5": { issue: 2585 },
     "Concatenating two ISO-2022-JP outputs is not always valid": { issue: 2585 },
     "gb18030 version and ranges": { issue: 2585 },
@@ -181,10 +148,6 @@ export default {
     "Sticky multibyte state: euc-kr": { issue: 2585 },
     "Sticky multibyte state: gbk": { issue: 2585 },
     "Sticky multibyte state: euc-jp": { issue: 2585 },
-    "Sticky fatal BOM: utf-16le": { issue: 2583 },
-    "Sticky fatal BOM: utf-16be": { issue: 2583 },
-    "BOM splitting / repeats: utf-16le": { issue: 2583 },
-    "BOM splitting / repeats: utf-16be": { issue: 2583 },
     "stream: gbk": { issue: 2585 },
     "stream: gb18030": { issue: 2585 },
     "stream: big5": { issue: 2585 },
@@ -192,46 +155,10 @@ export default {
     "stream: euc-kr": { issue: 2585 },
     "stream: euc-jp": { issue: 2585 },
     "stream: iso-2022-jp": { issue: 2585 },
-    "fatal stream: utf-16le": { issue: 2583 },
-    "fatal stream: utf-16be": { issue: 2583 },
     "fatal stream: iso-2022-jp": { issue: 2585 },
     "WPT mislabels: euc-jp": { issue: 2585 },
     "WPT mislabels: shift_jis": { issue: 2585 },
     "WPT mislabels: iso-2022-jp": { issue: 2585 },
-  },
-  "encoding/textdecoder-streaming.any.js": {
-    "Streaming decode: utf-16le, 1 byte window (ArrayBuffer)": { issue: 2583 },
-    "Streaming decode: utf-16le, 2 byte window (ArrayBuffer)": { issue: 2583 },
-    "Streaming decode: utf-16le, 3 byte window (ArrayBuffer)": { issue: 2583 },
-    "Streaming decode: utf-16le, 4 byte window (ArrayBuffer)": { issue: 2583 },
-    "Streaming decode: utf-16le, 5 byte window (ArrayBuffer)": { issue: 2583 },
-    "Streaming decode: utf-16be, 1 byte window (ArrayBuffer)": { issue: 2583 },
-    "Streaming decode: utf-16be, 2 byte window (ArrayBuffer)": { issue: 2583 },
-    "Streaming decode: utf-16be, 3 byte window (ArrayBuffer)": { issue: 2583 },
-    "Streaming decode: utf-16be, 4 byte window (ArrayBuffer)": { issue: 2583 },
-    "Streaming decode: utf-16be, 5 byte window (ArrayBuffer)": { issue: 2583 },
-    "Streaming decode: utf-16le, 1 byte window (SharedArrayBuffer)": { issue: 2583 },
-    "Streaming decode: utf-16le, 2 byte window (SharedArrayBuffer)": { issue: 2583 },
-    "Streaming decode: utf-16le, 3 byte window (SharedArrayBuffer)": { issue: 2583 },
-    "Streaming decode: utf-16le, 4 byte window (SharedArrayBuffer)": { issue: 2583 },
-    "Streaming decode: utf-16le, 5 byte window (SharedArrayBuffer)": { issue: 2583 },
-    "Streaming decode: utf-16be, 1 byte window (SharedArrayBuffer)": { issue: 2583 },
-    "Streaming decode: utf-16be, 2 byte window (SharedArrayBuffer)": { issue: 2583 },
-    "Streaming decode: utf-16be, 3 byte window (SharedArrayBuffer)": { issue: 2583 },
-    "Streaming decode: utf-16be, 4 byte window (SharedArrayBuffer)": { issue: 2583 },
-    "Streaming decode: utf-16be, 5 byte window (SharedArrayBuffer)": { issue: 2583 },
-  },
-  "encoding/textdecoder-utf16-surrogates.any.js": {
-    "utf-16le - lone surrogate lead": { issue: 2583 },
-    "utf-16le - lone surrogate lead (fatal flag set)": { issue: 2583 },
-    "utf-16le - lone surrogate trail": { issue: 2583 },
-    "utf-16le - lone surrogate trail (fatal flag set)": { issue: 2583 },
-    "utf-16le - unmatched surrogate lead": { issue: 2583 },
-    "utf-16le - unmatched surrogate lead (fatal flag set)": { issue: 2583 },
-    "utf-16le - unmatched surrogate trail": { issue: 2583 },
-    "utf-16le - unmatched surrogate trail (fatal flag set)": { issue: 2583 },
-    "utf-16le - swapped surrogate pair": { issue: 2583 },
-    "utf-16le - swapped surrogate pair (fatal flag set)": { issue: 2583 },
   },
   "encoding/textencoder-constructor-non-utf.any.js": {
     "Encoding argument supported for decode: GBK": { issue: 2585 },
@@ -241,7 +168,28 @@ export default {
     "Encoding argument supported for decode: ISO-2022-JP": { issue: 2585 },
     "Encoding argument supported for decode: Shift_JIS": { issue: 2585 },
     "Encoding argument supported for decode: EUC-KR": { issue: 2585 },
-    "Encoding argument supported for decode: UTF-16BE": { issue: 2583 },
-    "Encoding argument supported for decode: UTF-16LE": { issue: 2583 },
+  },
+  "dom/abort/abort-signal-any.any.js": {
+    "Abort events for AbortSignal.any() signals fire in the right order (using AbortController)": { issue: 2594 },
+  },
+  "dom/abort/event.any.js": {
+    "the abort event should have the right properties": { issue: 2593 },
+  },
+  "dom/abort/timeout.any.js": {
+    "AbortSignal.timeout() returns a non-aborted signal": { issue: 2595 },
+  },
+  "dom/events/Event-constructors.any.js": {
+    "Event constructors 3": { issue: 2593 },
+    "Event constructors 4": { issue: 2593 },
+    "Event constructors 13": { issue: 2593 },
+  },
+  "dom/events/Event-isTrusted.any.js": {
+    "Untitled": { issue: 2593 },
+  },
+  "dom/events/EventTarget-constructible.any.js": {
+    "EventTarget can be subclassed": { issue: 2593 },
+  },
+  "dom/events/EventTarget-removeEventListener.any.js": {
+    "removing a null event listener should succeed": { issue: 2596 },
   },
 };
