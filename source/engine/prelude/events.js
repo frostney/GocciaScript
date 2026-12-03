@@ -318,7 +318,9 @@
       }
     }
     // DOM § 3.2 "signal abort": the signal and every dependent not yet aborted take the reason first; then the
-    // signal runs its abort steps, and then each of those dependents in order
+    // signal runs its abort steps, and then each of those dependents in order. A dependent that has its reason
+    // drops its sources, which it no longer needs. An exception from one signal's steps (a listener's, which
+    // propagates here as dispatchEvent's does) does not stop the others': the first one is thrown after them all.
     #signalAbort(reason) {
       if (this.#aborted) return;
       this.#aborted = true;
@@ -330,11 +332,18 @@
         if (d.#aborted) continue;
         d.#aborted = true;
         d.#reason = this.#reason;
+        d.#sources = [];
         append(toAbort, d);
       }
       this.#dependents = [];
-      this.#runAbortSteps();
-      for (let i = 0; i < toAbort.length; i++) toAbort[i].#runAbortSteps();
+      this.#sources = [];
+      let threw = false, error;
+      const run = (signal) => {
+        try { signal.#runAbortSteps(); } catch (e) { if (!threw) { threw = true; error = e; } }
+      };
+      run(this);
+      for (let i = 0; i < toAbort.length; i++) run(toAbort[i]);
+      if (threw) throw error;
     }
     // "run the abort steps": the abort algorithms, then the abort event
     #runAbortSteps() {

@@ -70,6 +70,56 @@ describe("AbortSignal.any", () => {
     expect(signal.aborted).toBe(false);
   });
 
+  test("still aborts its dependents when a listener on the source throws, and then throws", () => {
+    const controller = new AbortController();
+    const dependent = AbortSignal.any([controller.signal]);
+    const error = new Error("listener");
+    controller.signal.addEventListener("abort", () => { throw error; });
+    let events = 0;
+    dependent.addEventListener("abort", () => { events++; });
+    const target = new EventTarget();
+    let calls = 0;
+    target.addEventListener("ping", () => { calls++; }, { signal: dependent });
+    expect(() => controller.abort("why")).toThrow(error);
+    expect(dependent.aborted).toBe(true);
+    expect(dependent.reason).toBe("why");
+    expect(events).toBe(1);
+    target.dispatchEvent(new Event("ping"));
+    expect(calls).toBe(0);
+  });
+
+  test("throws the first exception when several abort listeners throw", () => {
+    const controller = new AbortController();
+    const dependent = AbortSignal.any([controller.signal]);
+    const first = new Error("first");
+    controller.signal.addEventListener("abort", () => { throw first; });
+    dependent.addEventListener("abort", () => { throw new Error("second"); });
+    expect(() => controller.abort()).toThrow(first);
+    expect(dependent.aborted).toBe(true);
+  });
+
+  test("lets an aborted dependent's source be collected", () => {
+    let controller = new AbortController();
+    const dependent = AbortSignal.any([controller.signal]);
+    const ref = new WeakRef(controller.signal);
+    controller.abort("done");
+    controller = null;
+    const result = new Promise((resolve) => {
+      queueMicrotask(() => {});
+      queueMicrotask(() => {
+        Goccia.gc();
+      });
+      queueMicrotask(() => {
+        Goccia.gc();
+        resolve(ref.deref());
+      });
+    });
+    return result.then((value) => {
+      expect(value).toBe(undefined);
+      expect(dependent.reason).toBe("done");
+    });
+  });
+
   test("rejects a member that is not an AbortSignal", () => {
     expect(() => AbortSignal.any([{}])).toThrow(TypeError);
   });

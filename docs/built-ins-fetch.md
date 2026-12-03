@@ -185,7 +185,7 @@ The cancellation values follow [WHATWG DOM §3, Aborting ongoing activities](htt
 
 GocciaScript does not provide a general timer task queue. Timeout signals therefore transition when the host reaches an observable checkpoint: reading signal state, calling `throwIfAborted()`, or pumping an associated fetch. This preserves bounded fetch cancellation without adding an unrelated browser event loop.
 
-`AbortSignal.any()` follows the DOM Standard's dependent signals: the signal it returns links to the signals given, or to their own sources when one of them was itself made by `AbortSignal.any()`. When a source aborts, it and every signal that depends on it are marked aborted first; then the source's abort algorithms and `abort` event run, and then each dependent's, in the order the dependents were made.
+`AbortSignal.any()` follows the DOM Standard's dependent signals: the signal it returns links to the signals given, or to their own sources when one of them was itself made by `AbortSignal.any()`. When a source aborts, it and every signal that depends on it are marked aborted first; then the source's abort algorithms and `abort` event run, and then each dependent's, in the order the dependents were made. If an `abort` listener throws, the remaining signals still run theirs, and `abort()` then throws the first exception. A dependent drops its links to its sources once it has aborted, so it does not keep them alive.
 
 ### The abort event
 
