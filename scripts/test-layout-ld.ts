@@ -3,7 +3,7 @@
  * test-layout-ld.ts
  *
  * Unit tests for scripts/layout/ld.bfd, the linker wrapper that links a
- * program again with its code at other addresses (ADR 0241): which procedure
+ * program again with its code at other addresses (ADR 0243): which procedure
  * a seed moves, how its object's section header is rewritten, and which
  * objects an FPC link script names.
  *
@@ -13,7 +13,7 @@
 import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
-const { procedureSections, pickSection, shiftSection, scriptObjects, layoutSeeds } = require("./layout/ld.bfd");
+const { procedureSections, textAddress, pickSection, shiftSection, scriptObjects, layoutSeeds } = require("./layout/ld.bfd");
 
 let passed = 0;
 
@@ -103,6 +103,22 @@ console.log("procedureSections()...");
   const executable = Buffer.from(bytes);
   executable.writeUInt16LE(2, 16);
   throws(() => procedureSections(executable), /not a relocatable object/, "a linked program is refused");
+}
+
+console.log("textAddress()...");
+{
+  const { bytes, alignAt } = elfObject([
+    [".init", 4],
+    [".text", 16],
+  ]);
+  const program = Buffer.from(bytes);
+  program.writeUInt16LE(2, 16); // ET_EXEC
+  program.writeBigUInt64LE(0x4024a0n, alignAt[1] - 32); // sh_addr
+  assertEqual(String(textAddress(program)), String(0x4024a0n), "a linked program's .text address");
+  throws(() => textAddress(bytes), /not a linked program/, "an object is not a linked program");
+  const noText = elfObject([[".init", 4]]).bytes;
+  noText.writeUInt16LE(3, 16);
+  throws(() => textAddress(noText), /no \.text/, "a program without .text is refused");
 }
 
 console.log("pickSection()...");

@@ -13,7 +13,7 @@ const
   GeneratedTimeZoneDataVersion = '2026f';
   GeneratedTimeZoneDataResourceName = 'GOCCIA_TZDATA';
   GeneratedTimeZoneDataEntryCount = 598;
-  GeneratedTimeZoneDataBlobByteCount = 700056;
+  GeneratedTimeZoneDataBlobByteCount = 697200;
 
 implementation
 
