@@ -1064,7 +1064,6 @@ begin
       AliasBaseDirectory := ExtractFilePath(RootConfigPath);
     ConfigureModuleResolver(Resolver, AFileName, EngineOptions.ImportMap.ValueOr(''),
       EngineOptions.Aliases.Values, AliasBaseDirectory);
-    HeapStart := GetHeapStatus;
     { --coverage: this thread's tracker, the file registered in the run's }
     if Assigned(FCoverageMain) then
     begin
@@ -1080,6 +1079,7 @@ begin
     Engine := TGocciaEngine.Create;
     try
       MemoryStart := Engine.Memory;
+      HeapStart := GetHeapStatus;
       Engine.Capabilities := Capabilities;
       Engine.ProjectRoot := DiscoverProjectRoot(AFileName);
       Engine.ConfigJson := HostConfigJson(EngineOptions, FileConfig);

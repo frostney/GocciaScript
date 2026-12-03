@@ -678,6 +678,12 @@ var
   I: Integer;
   First: Boolean;
 begin
+  { a single file already captured its own engine and thread heap counters over the post-Create span }
+  if (Length(AStats) = 1) and AStats[0].Enabled then
+  begin
+    Result := AStats[0];
+    Exit;
+  end;
   Result := DefaultCLIJSONMemoryStats;
   First := True;
   for I := 0 to High(AStats) do

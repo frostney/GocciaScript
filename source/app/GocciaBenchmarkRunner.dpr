@@ -301,7 +301,6 @@ begin
   Grant := nil;
   Resolver := nil;
   Engine := nil;
-  HeapStart := GetHeapStatus;
   MemoryStart := Default(TGocciaMemoryStats);
   try
     FileConfigPath := DiscoverFileConfigPath(FileName);
@@ -330,6 +329,7 @@ begin
     Engine := TGocciaEngine.Create;
     try
       MemoryStart := Engine.Memory;
+      HeapStart := GetHeapStatus;
       Engine.Capabilities := Capabilities;
       Engine.ProjectRoot := DiscoverProjectRoot(FileName);
       Engine.ConfigJson := HostConfigJson(EngineOptions, FileConfig);

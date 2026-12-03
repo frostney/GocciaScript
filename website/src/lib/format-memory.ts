@@ -24,19 +24,21 @@ export function formatBytes(n: number): string {
   return `${(n / (1024 * 1024)).toFixed(2)} MB`;
 }
 
-/** Build the ` · X KB GC peak · Y MB heap allocated · N GCs (M freed)`
- *  suffix that gets appended to a runner output's exit/timing line.
+/** Build the ` · X KB GC peak · Y KB GC allocated · N GCs` suffix that gets
+ *  appended to a runner output's exit/timing line.
  *
  *  Returns "" when no data is available so callers can append the result
- *  unconditionally. Each segment is individually conditional:
+ *  unconditionally. Each segment comes from `memory.gc` (the JavaScript heap,
+ *  matching across server and browser runs and across older engine versions
+ *  whose `memory.heap.deltaAllocatedBytes` included engine startup
+ *  reservations):
  *
- *    - peak (GC live heap):    rendered when > 0
- *    - heap allocated (delta): rendered when > 0; can be 0 / negative for
- *                              short scripts where the FPC heap shrunk or
- *                              didn't grow, in which case it's silently
- *                              omitted rather than displayed as "0 B"
- *    - GC count + freed:       always rendered as a pair when count > 0;
- *                              showing one without the other is misleading
+ *    - peak (GC live heap):      rendered when > 0
+ *    - allocated (GC during run): rendered when > 0
+ *    - GC count:                 rendered when > 0, with `(M freed)` appended
+ *                                only when the engine reports a non-zero
+ *                                `collectedObjects` count (current engines do
+ *                                not count objects and emit 0)
  */
 export function formatMemorySegments(
   memory: MemoryJson | null | undefined,
@@ -44,7 +46,7 @@ export function formatMemorySegments(
   if (!memory) return "";
 
   const peakBytes = memory.gc?.peakLiveBytes;
-  const heapAllocated = memory.heap?.deltaAllocatedBytes;
+  const allocatedBytes = memory.gc?.allocatedDuringRunBytes;
   const collections = memory.gc?.collections;
   const collectedObjects = memory.gc?.collectedObjects;
 
@@ -52,23 +54,16 @@ export function formatMemorySegments(
   if (peakBytes !== undefined && peakBytes > 0) {
     result += ` · ${formatBytes(peakBytes)} GC peak`;
   }
-  if (heapAllocated !== undefined && heapAllocated > 0) {
-    result += ` · ${formatBytes(heapAllocated)} heap allocated`;
+  if (allocatedBytes !== undefined && allocatedBytes > 0) {
+    result += ` · ${formatBytes(allocatedBytes)} GC allocated`;
   }
-  // GC count and freed-object count are always emitted together: showing
-  // one without the other is misleading. If either is missing (e.g. the
-  // normalize layer dropped a malformed field), skip the whole segment
-  // rather than rendering a half-truth. `collectedObjects === 0` is a
-  // valid value (a GC ran but freed nothing — all live objects still
-  // reachable), so only `collections` is gated on `> 0`.
-  if (
-    collections !== undefined &&
-    collectedObjects !== undefined &&
-    collections > 0
-  ) {
-    result += ` · ${collections} GC${
-      collections === 1 ? "" : "s"
-    } (${collectedObjects.toLocaleString()} freed)`;
+  if (collections !== undefined && collections > 0) {
+    const label = ` · ${collections} GC${collections === 1 ? "" : "s"}`;
+    if (collectedObjects !== undefined && collectedObjects > 0) {
+      result += `${label} (${collectedObjects.toLocaleString()} freed)`;
+    } else {
+      result += label;
+    }
   }
   return result;
 }
