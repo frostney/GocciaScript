@@ -90,6 +90,45 @@ const AREAS = [
     },
     leftOut: {},
   },
+  {
+    directory: "html/webappapis/atob",
+    run: {
+      "base64.any.js": {},
+    },
+    leftOut: {},
+  },
+  {
+    directory: "html/webappapis/microtask-queuing",
+    run: {
+      "queue-microtask-exceptions.any.js": {},
+      "queue-microtask.any.js": {},
+    },
+    leftOut: {},
+  },
+  {
+    directory: "html/webappapis/timers",
+    run: {
+      "clearinterval-from-callback.any.js": {},
+      "cleartimeout-clearinterval.any.js": {},
+      "missing-timeout-setinterval.any.js": {},
+      "setinterval-settimeout-clamping.any.js": {},
+      "zero-settimeout.any.js": {},
+    },
+    leftOut: {
+      "evil-spec-example.any.js": "its timer handler is a string, which needs eval, and GocciaScript's hosts have none",
+      "negative-setinterval.any.js": "its one subtest passes, and then a timer it set calls assert_unreached; a browser reports that to the global error event, which GocciaScript has not got (#2596), and GocciaTestRunner fails the file",
+      "negative-settimeout.any.js": "its one subtest passes, and then a timer it set calls assert_unreached; a browser reports that to the global error event, which GocciaScript has not got (#2596), and GocciaTestRunner fails the file",
+      "type-long-setinterval.any.js": "its one subtest passes, and then a timer it set calls assert_unreached; a browser reports that to the global error event, which GocciaScript has not got (#2596), and GocciaTestRunner fails the file",
+      "type-long-settimeout.any.js": "its one subtest passes, and then a timer it set calls assert_unreached; a browser reports that to the global error event, which GocciaScript has not got (#2596), and GocciaTestRunner fails the file",
+    },
+  },
+  {
+    directory: "html/webappapis/structured-clone",
+    run: {
+      "structured-clone.any.js": {},
+    },
+    leftOut: {},
+  },
 ];
 
 // WPT support scripts replaced by a stand-in in helpers/, with the reason.
