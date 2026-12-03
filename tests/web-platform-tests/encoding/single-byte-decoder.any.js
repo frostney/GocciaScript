@@ -9,9 +9,10 @@ description: web-platform-tests encoding/single-byte-decoder.any.js?TextDecoder
 //
 // The suite is a classic script, as WPT's worker wrapper loads the test.
 // Once helpers/wpt-harness.js has loaded testharness.js, it runs the META
-// scripts the test file names and then the file itself, in one sloppy scope,
-// and calls done() after them as that wrapper does.
-import("../helpers/wpt-harness.js").then(({ wptSubtests }) => {
+// scripts the test file names and then the file itself, in one scope that is
+// strict code only when the test file is, and calls done() after them as that
+// wrapper does.
+import("../helpers/wpt-harness.js").then((harness) => {
 // The file reads its variant from location.search, as WPT serves it.
 self.location = { search: "?TextDecoder" };
 
@@ -605,5 +606,5 @@ for(var i = 0, l = singleByteEncodings.length; i < l; i++) {
 }
 
 done();
-describe("web-platform-tests encoding/single-byte-decoder.any.js?TextDecoder", () => wptSubtests("encoding/single-byte-decoder.any.js?TextDecoder"));
+describe("web-platform-tests encoding/single-byte-decoder.any.js?TextDecoder", () => harness.wptSubtests("encoding/single-byte-decoder.any.js?TextDecoder"));
 });

@@ -28,8 +28,10 @@ generator. Normal runs need neither Node.js nor the network.
 - **Each suite is a classic script.** For each WPT test file run, the generator writes a suite holding the META
   scripts the file names and then the file itself, in the order WPT's worker wrapper (`tools/serve/serve.py`) loads
   them, followed by `done()` as that wrapper calls it. The suite imports `helpers/wpt-harness.js` with a dynamic
-  `import()` and runs that code in the import's callback, so it runs sloppy and in one scope, where support scripts
-  and tests may declare the same function, as separate classic scripts may. `goccia.json` in the directory turns on
+  `import()` and runs that code in the import's callback, in one scope where support scripts and tests may declare
+  the same function, as separate classic scripts may. The callback is sloppy code unless the test file starts with a
+  `"use strict"` directive; then the generator starts the callback with one, so the test and its support scripts run
+  as strict code. `goccia.json` in the directory turns on
   the compatibility flags WPT's style needs. testharness.js itself runs as module code, which WPT also does for module
   workers.
 - **testharness.js picks its shell environment.** `helpers/wpt-environment.js` defines `self` and the `GLOBAL` object

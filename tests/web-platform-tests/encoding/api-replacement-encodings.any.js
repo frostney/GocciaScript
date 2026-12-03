@@ -9,9 +9,10 @@ description: web-platform-tests encoding/api-replacement-encodings.any.js
 //
 // The suite is a classic script, as WPT's worker wrapper loads the test.
 // Once helpers/wpt-harness.js has loaded testharness.js, it runs the META
-// scripts the test file names and then the file itself, in one sloppy scope,
-// and calls done() after them as that wrapper does.
-import("../helpers/wpt-harness.js").then(({ wptSubtests }) => {
+// scripts the test file names and then the file itself, in one scope that is
+// strict code only when the test file is, and calls done() after them as that
+// wrapper does.
+import("../helpers/wpt-harness.js").then((harness) => {
 self.META_TITLE = "Encoding API: replacement encoding";
 
 // /encoding/resources/encodings.js
@@ -501,5 +502,5 @@ encodings_table.forEach(function(section) {
 });
 
 done();
-describe("web-platform-tests encoding/api-replacement-encodings.any.js", () => wptSubtests("encoding/api-replacement-encodings.any.js"));
+describe("web-platform-tests encoding/api-replacement-encodings.any.js", () => harness.wptSubtests("encoding/api-replacement-encodings.any.js"));
 });

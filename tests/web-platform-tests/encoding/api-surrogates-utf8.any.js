@@ -9,9 +9,10 @@ description: web-platform-tests encoding/api-surrogates-utf8.any.js
 //
 // The suite is a classic script, as WPT's worker wrapper loads the test.
 // Once helpers/wpt-harness.js has loaded testharness.js, it runs the META
-// scripts the test file names and then the file itself, in one sloppy scope,
-// and calls done() after them as that wrapper does.
-import("../helpers/wpt-harness.js").then(({ wptSubtests }) => {
+// scripts the test file names and then the file itself, in one scope that is
+// strict code only when the test file is, and calls done() after them as that
+// wrapper does.
+import("../helpers/wpt-harness.js").then((harness) => {
 self.META_TITLE = "Encoding API: Invalid UTF-16 surrogates with UTF-8 encoding";
 
 // /encoding/api-surrogates-utf8.any.js
@@ -66,5 +67,5 @@ badStrings.forEach(function(t) {
 });
 
 done();
-describe("web-platform-tests encoding/api-surrogates-utf8.any.js", () => wptSubtests("encoding/api-surrogates-utf8.any.js"));
+describe("web-platform-tests encoding/api-surrogates-utf8.any.js", () => harness.wptSubtests("encoding/api-surrogates-utf8.any.js"));
 });

@@ -9,9 +9,10 @@ description: web-platform-tests encoding/encodeInto-tail-unmodified.any.js
 //
 // The suite is a classic script, as WPT's worker wrapper loads the test.
 // Once helpers/wpt-harness.js has loaded testharness.js, it runs the META
-// scripts the test file names and then the file itself, in one sloppy scope,
-// and calls done() after them as that wrapper does.
-import("../helpers/wpt-harness.js").then(({ wptSubtests }) => {
+// scripts the test file names and then the file itself, in one scope that is
+// strict code only when the test file is, and calls done() after them as that
+// wrapper does.
+import("../helpers/wpt-harness.js").then((harness) => {
 // /encoding/encodeInto-tail-unmodified.any.js
 // META: global=window,worker
 
@@ -38,5 +39,5 @@ test(() => {
 }, "encodeInto() leaves the destination beyond written unmodified");
 
 done();
-describe("web-platform-tests encoding/encodeInto-tail-unmodified.any.js", () => wptSubtests("encoding/encodeInto-tail-unmodified.any.js"));
+describe("web-platform-tests encoding/encodeInto-tail-unmodified.any.js", () => harness.wptSubtests("encoding/encodeInto-tail-unmodified.any.js"));
 });

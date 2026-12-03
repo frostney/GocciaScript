@@ -132,6 +132,13 @@ function metaOf(source) {
   return meta;
 }
 
+// Whether a script's code starts with a "use strict" directive, after its
+// comments and blank lines.
+function isStrict(source) {
+  const code = source.replace(/^(?:\s+|\/\/[^\n]*\n|\/\*[\s\S]*?\*\/)*/, "");
+  return /^(['"])use strict\1\s*(?:;|\n)/.test(code);
+}
+
 // A META script path is absolute from the WPT root, or relative to the test.
 function resolveScript(testPath, script) {
   return script.startsWith("/")
@@ -172,6 +179,12 @@ async function suiteFor(testPath, options) {
   }
   parts.push(`// /${testPath}\n${source.trimEnd()}`);
 
+  // A directive is only one at the start of the callback's body, so the suite
+  // states it there for a strict test file; the support scripts before the
+  // file then run as strict code too.
+  const strictLine = isStrict(source)
+    ? `"use strict"; // the test file is strict code\n`
+    : "";
   const locationLine = variants.length > 0
     ? `// The file reads its variant from location.search, as WPT serves it.\nself.location = { search: ${JSON.stringify(variant)} };\n\n`
     : "";
@@ -189,13 +202,14 @@ description: web-platform-tests ${name}
 //
 // The suite is a classic script, as WPT's worker wrapper loads the test.
 // Once helpers/wpt-harness.js has loaded testharness.js, it runs the META
-// scripts the test file names and then the file itself, in one sloppy scope,
-// and calls done() after them as that wrapper does.
-import(${JSON.stringify(`${helpers}/wpt-harness.js`)}).then(({ wptSubtests }) => {
-${locationLine}${parts.join("\n\n")}
+// scripts the test file names and then the file itself, in one scope that is
+// strict code only when the test file is, and calls done() after them as that
+// wrapper does.
+import(${JSON.stringify(`${helpers}/wpt-harness.js`)}).then((harness) => {
+${strictLine}${locationLine}${parts.join("\n\n")}
 
 done();
-describe(${JSON.stringify(`web-platform-tests ${name}`)}, () => wptSubtests(${JSON.stringify(name)}));
+describe(${JSON.stringify(`web-platform-tests ${name}`)}, () => harness.wptSubtests(${JSON.stringify(name)}));
 });
 `,
   };
