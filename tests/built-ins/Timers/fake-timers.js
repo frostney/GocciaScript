@@ -24,6 +24,20 @@ describe("advancing", () => {
     useRealTimers();
   });
 
+  test("a timeout runs before an interval tick due at the same time that was re-armed after it started", () => {
+    useFakeTimers();
+    setSystemTime(0);
+    const log = [];
+    const id = setInterval(() => log.push(`interval at ${Date.now()}`), 10);
+    setTimeout(() => log.push(`timeout at ${Date.now()}`), 20);
+    advanceTimersByTime(20);
+    clearInterval(id);
+
+    // The interval was started again at 10, after the timeout was started at
+    // 0, so the timeout comes first at 20 (HTML's timer ordering).
+    expect(log).toEqual(["interval at 10", "timeout at 20", "interval at 20"]);
+  });
+
   test("a synchronous advance runs no microtasks between timers", () => {
     useFakeTimers();
     setSystemTime(0);

@@ -652,7 +652,7 @@ Further divergences from Vitest worth knowing:
 Every implemented member except the four getters (`isFakeTimers`, `getTimerCount`, `getMockedSystemTime`, `getRealSystemTime`) returns `vi` (the `…Async` members a promise of it), so calls chain; the members that throw are in the last two rows above. The semantics were probed against the pinned Vitest 4.1.10 — whose fake timers wrap `@sinonjs/fake-timers` — rather than read off its documentation, and are locked in by a [vitest-gated differential suite](differential-testing.md). The details worth knowing:
 
 - **`advanceTimersByTime` runs no microtasks between timers.** A promise callback a timer queued waits until the advance returns. The `…Async` variants drain the microtask queue before the first timer and again after each one, which is the ordering a suite awaiting between ticks depends on.
-- **Timers due at the same instant fire in registration order.** Ties break on creation time, then on id.
+- **Timers due at the same instant fire in the order they were started**, as HTML orders them. An interval counts as started again each time its callback returns, so a timeout started before or during a tick runs ahead of the interval's next tick at the same instant.
 - **A zero-delay timer scheduled from inside a running timer is due one virtual millisecond later**, not at the current instant. That is what keeps a `setTimeout(f, 0)` chain from looping forever inside one advance.
 - **An interval reschedules from its previous due time**, so it does not drift, and one advance fires every tick it crossed.
 - **`runAllTimers` gives up after 10000 timers** with `Aborting after running 10000 timers, assuming an infinite loop!`.

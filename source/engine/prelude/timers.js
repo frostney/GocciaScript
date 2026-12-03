@@ -37,8 +37,9 @@
   const NOT_MOCKED = 'A function to advance timers was called but the timers APIs are not mocked. Call `vi.useFakeTimers()` in the test file first.';
 
   // ---------------- the queue ----------------
-  const queue = new Map();   // id -> { id, callAt, createdAt, fn, args, interval }
+  const queue = new Map();   // id -> { id, callAt, seq, fn, args, interval }
   let nextId = 1;
+  let nextSeq = 1;            // the order timers were started in; an interval starts again each time it is re-armed
   let fake = false;
   let now = 0;               // the clock: virtual ms under real timers, epoch ms under fake timers
   let installedAt = 0;       // fake timers: the clock when installed (performance.now counts from it)
@@ -66,7 +67,7 @@
     const id = nextId++;
     let delay = delayOf(ms);
     if (delay === 0 && ticking > 0) delay = 1;
-    MapPrototypeSet(queue, id, { id, callAt: now + delay, createdAt: now, fn: handler, args, interval: repeat ? delayOf(ms) : -1,
+    MapPrototypeSet(queue, id, { id, callAt: now + delay, seq: nextSeq++, fn: handler, args, interval: repeat ? delayOf(ms) : -1,
       ctx: n.asyncGet() });
     return id;
   }
@@ -77,13 +78,13 @@
       if (typeof v === 'number') MapPrototypeDelete(queue, v);
     }
   }
-  // the earliest timer due at or before limit (all of them without one): due time, then creation, then id
+  // the earliest timer due at or before limit (all of them without one): due time, then the order it was started in
+  // (HTML's "run steps after a timeout" runs a timer after those started before it with a timeout no later)
   function earliest(limit = Infinity, intervals = true) {
     let best;
     MapPrototypeForEach(queue, (t) => {
       if (t.callAt > limit || (!intervals && t.interval >= 0)) return;
-      if (best === undefined || t.callAt < best.callAt || (t.callAt === best.callAt &&
-          (t.createdAt < best.createdAt || (t.createdAt === best.createdAt && t.id < best.id)))) best = t;
+      if (best === undefined || t.callAt < best.callAt || (t.callAt === best.callAt && t.seq < best.seq)) best = t;
     });
     return best;
   }
@@ -96,7 +97,8 @@
     // in the async context it was scheduled in
     const saved = n.asyncGet();
     n.asyncSet(t.ctx);
-    try { ReflectApply(t.fn, undefined, t.args); } finally { n.asyncSet(saved); }
+    // an interval is started again once its callback returns, so a timer that callback starts runs before its next tick
+    try { ReflectApply(t.fn, undefined, t.args); } finally { n.asyncSet(saved); if (t.interval >= 0) t.seq = nextSeq++; }
   }
 
   // ---------------- real timers: the event loop and the runner ----------------
@@ -168,7 +170,7 @@
     if (fake) {
       const delta = t - now;
       now = t;
-      MapPrototypeForEach(queue, (e) => { e.callAt += delta; e.createdAt += delta; });
+      MapPrototypeForEach(queue, (e) => { e.callAt += delta; });
       installedAt += delta;   // performance.now is not moved by setSystemTime
     } else frozenDate = t;
     syncClocks();

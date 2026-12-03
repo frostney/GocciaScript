@@ -63,6 +63,44 @@ describe("real-mode timers", () => {
   });
 });
 
+describe("the order of timers due at the same time", () => {
+  test("a timeout started between two interval ticks runs between them", async () => {
+    const log = [];
+    await new Promise((resolve) => {
+      let count = 0;
+      const id = setInterval(() => {
+        log.push(`interval ${count}`);
+        if (++count === 2) { clearInterval(id); resolve(); }
+      }, 0);
+      setTimeout(() => { log.push("timeout"); }, 0);
+    });
+    expect(log).toEqual(["interval 0", "timeout", "interval 1"]);
+  });
+
+  test("a timeout an interval's callback starts runs before the next tick", async () => {
+    const log = [];
+    await new Promise((resolve) => {
+      let count = 0;
+      const id = setInterval(() => {
+        log.push(`interval ${count}`);
+        if (count === 0) setTimeout(() => { log.push("timeout"); }, 0);
+        if (++count === 2) { clearInterval(id); resolve(); }
+      }, 0);
+    });
+    expect(log).toEqual(["interval 0", "timeout", "interval 1"]);
+  });
+
+  test("timeouts with the same delay run in the order they were started", async () => {
+    const log = [];
+    await new Promise((resolve) => {
+      setTimeout(() => { log.push("a"); }, 5);
+      setTimeout(() => { log.push("b"); }, 5);
+      setTimeout(() => { log.push("c"); resolve(); }, 5);
+    });
+    expect(log).toEqual(["a", "b", "c"]);
+  });
+});
+
 describe("async context through a timer callback", () => {
   test("a callback observes the store that was in effect where it was scheduled", async () => {
     const storage = new AsyncLocalStorage();
