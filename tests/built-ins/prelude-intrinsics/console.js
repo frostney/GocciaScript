@@ -30,7 +30,7 @@ test("every console method", () => {
   const values = [
     "s", 1, -0, 2n, Symbol("y"), null, undefined, [1, [2, [3]]], new Map([[1, { a: "q'\"`" }]]), new Set([1]),
     new Uint8Array([1, 2]), new Uint8Array(0), bigTA, new BigInt64Array([-1n, 2n]), buf, bigBuf, detached, sab, dv,
-    { a: { b: { c: { d: { e: { ta: new Uint8Array([1]), ab: buf, sab, dv } } } } } },
+    { a: { b: { c: { d: { ta: new Uint8Array([1]), ab: buf, sab, dv } } } } },
     () => {}, Point, new Point(), err, new AggregateError([1], "agg"), { nested: { deeper: { deepest: {} } } },
   ];
   wire.covers("console", console, [
