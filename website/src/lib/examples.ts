@@ -59,7 +59,7 @@ console.log("Total:", format(subtotal(cart), "EUR"));`,
     id: "enums",
     ext: "ts",
     label: "Enums — TC39 Stage-1 proposal",
-    desc: "Enum declarations compile to frozen objects with reverse-mapping. Enums are exhaustive in a switch.",
+    desc: "Enum declarations compile to frozen, null-prototype objects with Symbol.iterator entries and Symbol.toStringTag.",
     code: `// Enum declarations — TC39 Stage-1 proposal
 enum OrderStatus {
   Pending = 0,
@@ -84,9 +84,10 @@ const describe = (status) => {
 };
 
 console.log(OrderStatus.Brewing, "→", describe(OrderStatus.Brewing));
-console.log(OrderStatus[2], "→", describe(2));
+console.log("Entries:", [...OrderStatus]);
 console.log("Paid with:", PaymentMethod.Card);
-console.log(Object.isFrozen(OrderStatus));`,
+console.log("Frozen:", Object.isFrozen(OrderStatus));
+console.log("Null prototype:", Object.getPrototypeOf(OrderStatus) === null);`,
   },
   {
     id: "generator-style",
@@ -156,7 +157,7 @@ for (const order is { total: const total } if (total > 10) of orders) {
   {
     id: "resources",
     label: "Resource management — using / await using",
-    desc: "Explicit resource management (in the ECMA-262 draft after ES2026): 'using' and 'await using' bindings auto-dispose at block exit, in reverse declaration order. DisposableStack collects an unknown number of resources.",
+    desc: "Explicit resource management (ES2027): 'using' and 'await using' bindings auto-dispose at block exit, in reverse declaration order. DisposableStack collects an unknown number of resources.",
     code: `// Explicit resource management — automatic cleanup at block exit.
 class Grinder {
   constructor(label) {
@@ -286,7 +287,7 @@ console.log("Menu:", shop.getMenu());`,
     id: "coffee-typed",
     ext: "ts",
     label: "CoffeeShop · typed — types, enums, private fields",
-    desc: "The home-page example. Types-as-comments, enums, interfaces, private fields, getters, and mapped object types — all in one program.",
+    desc: "The home-page example. Types-as-comments, enums, interfaces, private fields, getters, and generic Record types — all in one program.",
     code: `// Types-as-comments, enums, private fields — all stock GocciaScript.
 type Currency = "USD" | "EUR" | "GBP";
 
@@ -378,13 +379,13 @@ console.log("Time to ship:", span.toString());`,
   },
   {
     id: "data",
-    label: "Structured data — JSON / TOML / YAML import",
-    desc: "Import .json, .toml, .yaml, .csv files directly as ES modules — or parse at runtime.",
-    code: `// The runtime parsers are modules, not globals
+    label: "Structured data — TOML / YAML / CSV parsers",
+    desc: "Parse structured data at runtime via goccia:toml, goccia:yaml, and goccia:csv modules (CLI projects can also import .json, .toml, .yaml, and .csv files directly).",
+    code: `// Runtime parsers are import-only goccia: modules, not globals.
 import * as TOML from "goccia:toml";
+import * as YAML from "goccia:yaml";
 import * as CSV from "goccia:csv";
 
-// Runtime parsing
 const tomlSource = \`
 [server]
 host = "www.gocciascript.dev"
@@ -396,13 +397,22 @@ temporal = true
 \`;
 
 const config = TOML.parse(tomlSource);
-console.log("Host:", config.server.host);
-console.log("Features:", Object.keys(config.features));
+console.log("TOML host:", config.server.host);
+console.log("TOML features:", Object.keys(config.features));
 
-// CSV → array of rows
+const yamlSource = \`
+drink: cortado
+ratios:
+  espresso: 1
+  milk: 1
+\`;
+
+const recipe = YAML.parse(yamlSource);
+console.log("YAML recipe:", recipe);
+
 const csv = "name,price\\nespresso,2.5\\nlatte,4.0";
 const rows = CSV.parse(csv, { headers: true });
-console.log("Menu rows:", rows);`,
+console.log("CSV rows:", rows);`,
   },
   {
     id: "binary",
@@ -430,7 +440,7 @@ console.log("decoded:", new TextDecoder().decode(bytes));`,
   {
     id: "decorators",
     label: "Decorators — class members",
-    desc: "Stage-2.7 decorators using object notation wrappers.",
+    desc: "Stage-2.7 decorators using object-method shorthand wrappers.",
     code: `const log = (value, context) => {
   return ({
     [context.name](...args) {
@@ -469,7 +479,7 @@ console.log("fib(6) =", m.fib(6));`,
   {
     id: "fibfizz",
     label: "FizzBuzz + fibonacci",
-    desc: "Classic algorithms — no traditional for loops, just Array methods and for...of.",
+    desc: "Classic algorithms — Array methods, default generator method shorthand, and for...of (no traditional for loops).",
     code: `// FizzBuzz via map
 const fizzbuzz = (n) =>
   Array.from({ length: n }, (_, i) => {
@@ -482,29 +492,20 @@ const fizzbuzz = (n) =>
 
 console.log(fizzbuzz(15).join(" "));
 
-// Fibonacci as a hand-rolled iterator (function declarations are profile-disabled,
-// so no function*; instead implement the iterator protocol directly).
-class FibIterator {
-  constructor() {
-    this.a = 0;
-    this.b = 1;
-  }
-  next() {
-    const value = this.a;
-    const next = this.a + this.b;
-    this.a = this.b;
-    this.b = next;
-    return { value, done: false };
-  }
-  [Symbol.iterator]() {
-    return this;
-  }
-}
+// Fibonacci using default generator method shorthand (no --compat-function needed).
+const fibonacci = {
+  *take(limit) {
+    let a = 0;
+    let b = 1;
+    for (const _ of Array(limit)) {
+      yield a;
+      [a, b] = [b, a + b];
+    }
+  },
+};
 
 const seq = [];
-let count = 0;
-for (const n of new FibIterator()) {
-  if (count++ >= 10) break;
+for (const n of fibonacci.take(10)) {
   seq.push(n);
 }
 console.log("First 10 fib:", seq);`,
@@ -530,7 +531,7 @@ const DEFAULT_TOKENS = [
   "await",
   "for",
   "of",
-  "while",
+  "using",
   "switch",
   "case",
   "default",
@@ -545,9 +546,9 @@ const DEFAULT_TOKENS = [
   "yield",
   "yield*",
   "match",
-  "when",
   "and",
   "or",
+  "not",
   "is",
   "enum",
   "type",

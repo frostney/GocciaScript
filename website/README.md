@@ -147,11 +147,12 @@ the limits
 `src/__tests__/wasi-shim.test.ts` calls the host's imports directly against a
 `WebAssembly.Memory`, the fetch device included, `src/__tests__/fetch-device.test.ts`
 runs the device against a stand-in `XMLHttpRequest`, and
-`src/__tests__/guest-run.test.ts` runs hand-built modules, in every `bun test`. `src/__tests__/wasm-runner.test.ts` runs the
+`src/__tests__/guest-run.test.ts` runs hand-built modules, in every `bun test`. `src/__tests__/wasm-runner.test.ts` and `src/__tests__/examples.test.ts` run the
 real modules end to end when `GOCCIA_WASM_MODULES` names a directory holding
 `GocciaRunner.wasm` and `GocciaTestRunner.wasm`, which the `wasm` job of
-`pr.yml` does with the modules it builds; elsewhere it is skipped. It runs
-scripts' `fetch` through the device too, with the stand-in answering, and
+`pr.yml` does with the modules it builds; elsewhere those real-module tests are
+skipped. They also run
+scripts' `fetch` through the device, with the stand-in answering, and
 Intl with ICU's data when `GOCCIA_WASM_ICU_DATA` names the file.
 
 ### Releases reach the site

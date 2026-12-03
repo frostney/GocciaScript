@@ -12,56 +12,27 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import { BrowserEngine, createWasmRunnerWorker } from "@/lib/browser-engine";
 import { TIMEOUT_MS, WALL_CLOCK_LIMIT_MS } from "@/lib/engine-args";
 import { FETCH_DEVICE_DEADLINE_SLACK_MS } from "@/lib/fetch-device";
 import { formatMemorySegments, type MemoryJson } from "@/lib/format-memory";
 import { scriptDurationMs, type TimingJson } from "@/lib/runner-protocol";
-import type { VendorFeatureSet } from "@/lib/vendor-manifest";
 import { WASI_IMPORTS } from "@/lib/wasi-shim";
 import { runWasmRequest } from "@/lib/wasm-runner";
 import { killedRunBody } from "@/lib/wasm-worker-protocol";
 import { type StubRoute, stubXhr } from "./fetch-device-xhr";
+import {
+  WASM_MODULES_AVAILABLE as available,
+  WASM_CURRENT_FEATURES as FEATURES,
+  WASM_ICU_DATA_PATH as ICU_DATA,
+  WASM_ICU_DATA_AVAILABLE as icuDataAvailable,
+  WASM_MODULES_DIR as MODULES_DIR,
+  WASM_RUNNER_PATH as RUNNER,
+  WASM_TEST_RUNNER_PATH as TEST_RUNNER,
+} from "./wasm-test-env";
 
-const MODULES_DIR = process.env.GOCCIA_WASM_MODULES;
-const RUNNER = MODULES_DIR && path.join(MODULES_DIR, "GocciaRunner.wasm");
-const TEST_RUNNER =
-  MODULES_DIR && path.join(MODULES_DIR, "GocciaTestRunner.wasm");
-const available = Boolean(
-  RUNNER && TEST_RUNNER && existsSync(RUNNER) && existsSync(TEST_RUNNER),
-);
-const ICU_DATA = process.env.GOCCIA_WASM_ICU_DATA;
-const icuDataAvailable = available && Boolean(ICU_DATA && existsSync(ICU_DATA));
-
-/** The flags a current build advertises, as the manifest records them. */
-const FEATURES: VendorFeatureSet = {
-  loader: [
-    "--allow-net",
-    "--compat-asi",
-    "--deny-read",
-    "--ignore-config-permissions",
-    "--max-instructions",
-    "--max-memory",
-    "--max-stack",
-    "--output",
-    "--timeout",
-  ],
-  testRunner: [
-    "--allow-net",
-    "--compat-asi",
-    "--deny-read",
-    "--ignore-config-permissions",
-    "--max-instructions",
-    "--max-memory",
-    "--max-stack",
-    "--no-progress",
-    "--no-results",
-    "--output",
-    "--timeout",
-  ],
-};
 const OPTIONS = { asi: true, compatVar: false, compatFunction: false };
 
 /** A script that never returns to the engine's own timeout check soon
