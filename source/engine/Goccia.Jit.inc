@@ -4721,8 +4721,10 @@ var LFound, LFound2, LLoop, K, KeyedAt, LNot1, LNot2: Integer;
   end;
   procedure EmitGetter;
   { the accessor in the entry's (r9) slot of r11: its getter, a compiled function the call stub calls inline (as
-    JH_GetPropAcc's 2) or a native, eax 2 and rcx the getter; anything else 0 (JH_GetPropAcc's) }
-  var LO, LV, LNat: Integer;
+    JH_GetPropAcc's 2) or a native, eax 2 and rcx the getter; anything else 0 (JH_GetPropAcc's). A getter that only
+    returns a property of its this (TrivGetIC) whose cache's first entry is an own data property of the receiver's
+    shape: that property read here instead of the call (eax 1) }
+  var LO, LV, LNat, LT1, LT2, LT3: Integer;
   begin
     Mov32RM(jCX, jR9, PtrInt(@PICEntry(nil)^.Slot));
     MovzxWRM(jR8, jR11, PtrInt(@PObj(nil)^.InlineCap));
@@ -4749,6 +4751,15 @@ var LFound, LFound2, LLoop, K, KeyedAt, LNot1, LNot2: Integer;
     MovRI(jAX, QWord(PtrUInt(@MultiRealmAny)));
     CmpBMI(jAX, 0, 0); AddF(JccFwd(ccNE));
     MovRM(jR8, jR8, PtrInt(@PObj(nil)^.Native));                   { its template }
+    MovRM(jAX, jR8, PtrInt(@PFuncTemplate(nil)^.TrivGetIC));
+    AluRR($85, jAX, jAX, True); LT1 := JccFwd(ccE);
+    MovRM(jR10, jDI, PtrInt(@PObj(nil)^.Shape));
+    CmpRM(jR10, jAX, PtrInt(@PPropIC(nil)^.Poly0) + PtrInt(@PICEntry(nil)^.Shape)); LT2 := JccFwd(ccNE);
+    MovzxBRM(jR10, jDI, PtrInt(@PObj(nil)^.OKind));                { (rcx keeps the getter) }
+    Cmp32RM(jR10, jAX, PtrInt(@PPropIC(nil)^.Poly0) + PtrInt(@PICEntry(nil)^.Kind)); LT3 := JccFwd(ccNE);
+    LeaRM(jR9, jAX, PtrInt(@PPropIC(nil)^.Poly0));
+    ReadSlot(jDI, False);
+    PatchHere(LT1); PatchHere(LT2); PatchHere(LT3);
     CmpBMI(jR8, PtrInt(@PFuncTemplate(nil)^.JitState), 1); AddF(JccFwd(ccNE));
     TestBMI(jR8, PtrInt(@PFuncTemplate(nil)^.JitCallKind), 1); AddF(JccFwd(ccE));
     MovsxdRM(jAX, jR8, PtrInt(@PFuncTemplate(nil)^.EntryPC));

@@ -258,6 +258,10 @@ type
                            when the region raises StackTop over its inlined callees' registers; 0 none): a collection
                            clears the dead pointers past StackTop up to there (Goccia.VM's ClearDeadPastStackTop) }
     JitComplete: Boolean;   { the code takes every instruction but returns (XJitCall's callees) }
+    { a function whose code is only `return this.<name>` (an opGetProp from this, register 0, then opRet of its
+      result; not an arrow, generator, async function or class constructor): that get's cache, which the baseline
+      JIT's getter calls read for the receiver instead of calling it (FinishTemplate; nil otherwise) }
+    TrivGetIC: PPropIC;
     JitCall: Pointer;    { set with JitState 1 and JitCallKind bit 0: the call and new stubs' entry into the code
                            (it sets the registers past the arguments undefined first) }
     JitEnter: Pointer;   { set with JitCall: compiled code's call sites' entry (rdi &R[A] of the caller, ecx A, esi
@@ -330,7 +334,7 @@ function InsCU(I: QWord): Integer; inline; begin Result := I shr 40; end;
 
 
 procedure FinishTemplate(T: PFuncTemplate);
-var I: Integer;
+var I: Integer; I0, I1: QWord;
 begin
   if Length(T^.Consts) > 0 then T^.KBase := @T^.Consts[0] else T^.KBase := nil;
   if Length(T^.ICs) > 0 then T^.ICBase := @T^.ICs[0] else T^.ICBase := nil;
@@ -350,6 +354,16 @@ begin
         T^.NoCaptures := False;
         Break;
       end;
+  T^.TrivGetIC := nil;
+  if (T^.Lazy = nil) and not (T^.IsArrow or T^.IsGenerator or T^.IsAsync or T^.IsClassCtor) and
+     (T^.EntryPC + 2 <= T^.CodeLen) then
+  begin
+    I0 := T^.Code[T^.EntryPC];
+    I1 := T^.Code[T^.EntryPC + 1];
+    if (InsOp(I0) = opGetProp) and (InsB(I0) = 0) and (InsCU(I0) < Length(T^.ICs)) and (InsOp(I1) = opRet) and
+       (InsA(I1) = InsA(I0)) then
+      T^.TrivGetIC := @T^.ICs[InsCU(I0)];
+  end;
 end;
 
 threadvar
