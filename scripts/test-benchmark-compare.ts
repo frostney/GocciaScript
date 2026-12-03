@@ -193,7 +193,7 @@ console.log("buildBenchmarkComparison() over code layouts...");
   assert(laid.includes("how far the layouts moved the benchmark") && laid.includes("#1917"), "the floor line says the range includes placement");
   assert(laid.includes("docs/adr/0243"), "the footnote names the layouts ADR");
   const one = buildBenchmarkComparison({ bytecodeData: withProtocol(pr, 5), bytecodeMain: withProtocol(main, 1) }).body;
-  assert(!one.includes("code layouts of its build") && one.includes("without code layouts to run"), "a side run as one binary gives the note without layouts");
+  assert(!one.includes("code layouts of each build") && one.includes("without code layouts to run"), "a side run as one binary gives the note without layouts");
 }
 
 // -- buildBenchmarkComparison(): GitHub's comment limit ----------------------------

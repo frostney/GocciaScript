@@ -23,8 +23,10 @@
 // does the same work as the program at other addresses; the relocated
 // operands, such as a call's displacement, take the new addresses. The same
 // seed picks the same procedure in every build that has it, unless a build
-// adds one that hashes lower, and relinking the same objects with a seed gives
-// the same binary.
+// adds one that hashes lower, and relinking the same objects with the same
+// seeds gives the same binaries. A procedure that already sits on a 4096-byte
+// boundary moves nothing, and one an earlier seed took gives that seed's
+// layout again, so a seed then takes the next procedure in its order.
 //
 // Only that section's header changes: a copy of its object is written to a
 // temporary directory with its sh_addralign rewritten, and a copy of FPC's
@@ -79,7 +81,13 @@ function elfSections(bytes, types) {
     const start = strtab + bytes.readUInt32LE(at);
     let end = start;
     while (bytes[end] !== 0) end += 1;
-    sections.push({ name: bytes.toString('latin1', start, end), addr: bytes.readBigUInt64LE(at + 16), alignAt: at + 48 });
+    sections.push({
+      name: bytes.toString('latin1', start, end),
+      addr: bytes.readBigUInt64LE(at + 16),
+      offset: Number(bytes.readBigUInt64LE(at + 24)),
+      size: Number(bytes.readBigUInt64LE(at + 32)),
+      alignAt: at + 48,
+    });
   }
   return sections;
 }
@@ -92,26 +100,25 @@ function procedureSections(bytes) {
     .map(({ name, alignAt }) => ({ name, alignAt }));
 }
 
-// Where a linked program's .text starts.
-function textAddress(bytes) {
+// A linked program's .text section: its address, and its contents.
+function textSection(bytes) {
   const text = elfSections(bytes, [2, 3]).find((section) => section.name === '.text');
   if (!text) throw new Error('the program has no .text section');
-  return text.addr;
+  return { addr: text.addr, contents: bytes.subarray(text.offset, text.offset + text.size) };
 }
 
-// The procedure section a seed moves, of all the objects' sections: the one
-// whose name hashes lowest with the seed, so the same procedure in any build.
-function pickSection(objects, seed) {
-  let best = null;
+// Where a linked program's .text starts.
+const textAddress = (bytes) => textSection(bytes).addr;
+
+// The procedure sections in the order a seed tries them, of all the objects'
+// sections: by how low each name hashes with the seed, so the same procedure
+// comes first in every build that has it.
+function rankSections(objects, seed) {
+  const ranked = [];
   objects.forEach((sections, object) => {
-    for (const section of sections) {
-      const key = hash(`${seed}:${section.name}`);
-      if (best === null || key < best.key || (key === best.key && section.name < best.name)) {
-        best = { key, object, name: section.name, alignAt: section.alignAt };
-      }
-    }
+    for (const section of sections) ranked.push({ key: hash(`${seed}:${section.name}`), object, ...section });
   });
-  return best;
+  return ranked.sort((a, b) => a.key - b.key || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 }
 
 // A copy of an object whose section, by its sh_addralign offset, asks for
@@ -122,18 +129,31 @@ function shiftSection(bytes, alignAt) {
   return out;
 }
 
-// The objects an FPC link script names: the lines of its INPUT(...) lists
-// that name a .o file, as written.
+// The objects an FPC link script names: each line of its INPUT(...) and
+// GROUP(...) lists that names a .o file, by its index among the script's
+// lines, with the path as written or, quoted, unquoted.
 function scriptObjects(script) {
   const objects = [];
   let inInput = false;
-  for (const raw of script.split('\n')) {
-    const line = raw.trim();
-    if (/^(INPUT|GROUP)\($/.test(line)) inInput = true;
-    else if (line === ')') inInput = false;
-    else if (inInput && line.endsWith('.o')) objects.push(line);
-  }
+  script.split('\n').forEach((raw, line) => {
+    const text = raw.trim();
+    if (/^(INPUT|GROUP)\($/.test(text)) inInput = true;
+    else if (text === ')') inInput = false;
+    else if (inInput) {
+      // GNU ld ends a quoted name at the next quote; it has no escapes.
+      const quoted = /^"([^"]*)"$/.exec(text);
+      const file = quoted ? quoted[1] : text;
+      if (file.endsWith('.o')) objects.push({ file, line });
+    }
+  });
   return objects;
+}
+
+// A linker script name for a path: quoted, so spaces stay in it. A quote
+// cannot be in one.
+function scriptPath(file) {
+  if (file.includes('"')) throw new Error(`a linker script cannot name ${file}: it has a quote`);
+  return `"${file}"`;
 }
 
 // The value after an option, as `-o out` or `-T script`.
@@ -175,18 +195,24 @@ function layoutSeeds(text) {
   return [...new Set(seeds)];
 }
 
-// Links the program once per seed beside the one just linked.
+// Tries per seed before giving up: a procedure that already sits on a 4096
+// boundary, or one an earlier seed took, gives no new layout.
+const MAX_TRIES = 16;
+
+// Links the program once per seed beside the one just linked, each with its
+// code at addresses that differ from the program's and the other seeds'.
 function linkLayouts(linker, args, seeds) {
   const outputAt = optionValue(args, '-o');
   const scriptAt = optionValue(args, '-T');
   if (outputAt < 0 || scriptAt < 0) throw new Error('the link has no -o or no -T script; FPC always passes both');
   const script = fs.readFileSync(args[scriptAt], 'utf8');
+  const lines = script.split('\n');
   const objects = scriptObjects(script);
   // A startup object ld finds by itself, or one that is not a relocatable
   // ELF64 object, has no procedure this moves.
-  const contents = objects.map((object) => {
+  const contents = objects.map(({ file }) => {
     try {
-      return fs.readFileSync(object);
+      return fs.readFileSync(file);
     } catch {
       return null;
     }
@@ -201,29 +227,38 @@ function linkLayouts(linker, args, seeds) {
   // The address .text has in the program as linked, so a layout's code
   // before its procedure stays where it was: the linker would otherwise align
   // .text itself to the picked section's 4096 bytes.
-  const textStart = textAddress(fs.readFileSync(args[outputAt]));
+  const original = textSection(fs.readFileSync(args[outputAt]));
+  const taken = new Set();
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'goccia-layout-'));
   try {
     for (const seed of seeds) {
-      const picked = pickSection(sections, seed);
-      if (!picked) throw new Error('the link has no FPC procedure section to move');
-      const dir = path.join(work, seed);
-      fs.mkdirSync(dir);
-      const object = objects[picked.object];
-      const copy = path.join(dir, path.basename(object));
-      fs.writeFileSync(copy, shiftSection(contents[picked.object], picked.alignAt));
-      const copiedScript = path.join(dir, 'link.res');
-      // Quoted, as a linker script names a file whose path has spaces.
-      fs.writeFileSync(copiedScript, script.split(`\n${object}\n`).join(`\n"${copy.replace(/"/g, '\\"')}"\n`));
       const output = `${args[outputAt]}-layout${seed}`;
-      const layoutArgs = [`--section-start=.text=0x${textStart.toString(16)}`, ...args];
-      layoutArgs[outputAt + 1] = output;
-      layoutArgs[scriptAt + 1] = copiedScript;
-      const status = link(linker, layoutArgs);
-      if (status !== 0) return status;
-      const laidOut = textAddress(fs.readFileSync(output));
-      if (laidOut !== textStart) throw new Error(`${output}: .text starts at 0x${laidOut.toString(16)}, not 0x${textStart.toString(16)}`);
-      console.error(`layout ${seed}: ${output} (code from ${picked.name} in ${path.basename(object)} on moved)`);
+      const candidates = rankSections(sections, seed).filter((section) => !taken.has(section.name));
+      let laidOut = null;
+      for (const picked of candidates.slice(0, MAX_TRIES)) {
+        const dir = fs.mkdtempSync(path.join(work, `${seed}-`));
+        const { file } = objects[picked.object];
+        const copy = path.join(dir, path.basename(file));
+        fs.writeFileSync(copy, shiftSection(contents[picked.object], picked.alignAt));
+        const copiedLines = [...lines];
+        copiedLines[objects[picked.object].line] = scriptPath(copy);
+        const copiedScript = path.join(dir, 'link.res');
+        fs.writeFileSync(copiedScript, copiedLines.join('\n'));
+        const layoutArgs = [`--section-start=.text=0x${original.addr.toString(16)}`, ...args];
+        layoutArgs[outputAt + 1] = output;
+        layoutArgs[scriptAt + 1] = copiedScript;
+        const status = link(linker, layoutArgs);
+        if (status !== 0) return status;
+        const text = textSection(fs.readFileSync(output));
+        if (text.addr !== original.addr) throw new Error(`${output}: .text starts at 0x${text.addr.toString(16)}, not 0x${original.addr.toString(16)}`);
+        // Already on a 4096 boundary: no padding, the program's own layout.
+        if (text.contents.equals(original.contents)) continue;
+        laidOut = picked;
+        break;
+      }
+      if (!laidOut) throw new Error(`layout ${seed}: none of the first ${MAX_TRIES} procedures it tried moved any code`);
+      taken.add(laidOut.name);
+      console.error(`layout ${seed}: ${output} (code from ${laidOut.name} in ${path.basename(objects[laidOut.object].file)} on moved)`);
     }
   } finally {
     fs.rmSync(work, { recursive: true, force: true });
@@ -250,4 +285,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { procedureSections, textAddress, pickSection, shiftSection, scriptObjects, layoutSeeds, hash, SHIFT_ALIGNMENT };
+module.exports = { procedureSections, textAddress, textSection, rankSections, shiftSection, scriptObjects, scriptPath, layoutSeeds, hash, SHIFT_ALIGNMENT };

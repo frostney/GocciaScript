@@ -23,6 +23,11 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  # The seeds benchmark-layouts links each benchmark runner with, and the
+  # layouts the benchmark job runs, after the binary as built (ADR 0243).
+  BENCHMARK_LAYOUT_SEEDS: 1 2 3 4
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -150,14 +155,13 @@ jobs:
 
       # Compiles only the program again (its units are built) and links it
       # through the wrapper: build/GocciaBenchmarkRunner as before, and
-      # build/GocciaBenchmarkRunner-layout1 to -layout4.
+      # build/GocciaBenchmarkRunner-layout<seed> for each seed.
       - name: Link its code layouts
         env:
           GOCCIA_FPC_FLAGS: -FD${{ runner.temp }}/layout
-          GOCCIA_LAYOUT_SEEDS: 1 2 3 4
         run: |
-          ./build.pas --prod benchmarkrunner
-          for seed in $GOCCIA_LAYOUT_SEEDS; do
+          GOCCIA_LAYOUT_SEEDS="$BENCHMARK_LAYOUT_SEEDS" ./build.pas --prod benchmarkrunner
+          for seed in $BENCHMARK_LAYOUT_SEEDS; do
             test -x "build/GocciaBenchmarkRunner-layout$seed"
           done
 
@@ -257,16 +261,20 @@ jobs:
           GOCCIA_BENCH_CALIBRATION_MS: 50
           GOCCIA_BENCH_ROUNDS: 1
         run: |
+          seeds=($BENCHMARK_LAYOUT_SEEDS)
+          expected=$(( ${#seeds[@]} + 1 ))
           layouts() {
-            local dir=$1 binary
-            for binary in "$dir/GocciaBenchmarkRunner" "$dir"/GocciaBenchmarkRunner-layout{1,2,3,4}; do
-              [ -x "$binary" ] && echo "$binary"
+            local dir=$1 binary seed
+            if [ -x "$dir/GocciaBenchmarkRunner" ]; then echo "$dir/GocciaBenchmarkRunner"; fi
+            for seed in "${seeds[@]}"; do
+              binary="$dir/GocciaBenchmarkRunner-layout$seed"
+              if [ -x "$binary" ]; then echo "$binary"; fi
             done
           }
           mapfile -t main < <(layouts layouts-main)
           mapfile -t pr < <(layouts layouts-pr)
-          if [ "${#main[@]}" -ne 5 ] || [ "${#pr[@]}" -ne 5 ]; then
-            echo "::warning::Code layouts missing (main ${#main[@]}, PR ${#pr[@]} of 5): one binary per build"
+          if [ "${#main[@]}" -ne "$expected" ] || [ "${#pr[@]}" -ne "$expected" ]; then
+            echo "::warning::Code layouts missing (main ${#main[@]}, PR ${#pr[@]} of $expected): one binary per build"
             main=(build-main/GocciaBenchmarkRunner)
             pr=(build/GocciaBenchmarkRunner)
           fi

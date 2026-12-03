@@ -224,6 +224,9 @@ if (process.platform !== "win32") {
     assertEqual(runs("main.json"), [1, 2, 3, 1, 2], "main's repetitions run its layouts in turn");
     assertEqual(runs("pr.json"), [10, 20, 30, 10, 20], "and the PR's, repetition r on layout r of both");
     assertEqual(JSON.parse(require("fs").readFileSync(join(dir, "pr.json"), "utf8")).protocol.layouts, 3, "the report records the layouts");
+    const fewer = Bun.spawnSync(["node", ...args.slice(0, -3), "--repetitions", "1", benchFile]);
+    assertEqual(fewer.exitCode, 0, `one repetition over three layouts runs: ${fewer.stderr.toString()}`);
+    assertEqual(JSON.parse(require("fs").readFileSync(join(dir, "pr.json"), "utf8")).protocol.layouts, 1, "and records the one layout it ran");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
