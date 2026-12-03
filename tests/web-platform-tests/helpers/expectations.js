@@ -8,7 +8,6 @@
 //   needs a DOM, a server or an API GocciaScript does not ship. It is skipped.
 //
 // #2583: TextDecoder has no UTF-16LE or UTF-16BE.
-// #2584: TextDecoder has no x-user-defined.
 // #2585: TextDecoder has none of the legacy multi-byte encodings.
 export default {
   "encoding/api-basics.any.js": {
@@ -130,7 +129,6 @@ export default {
     "unicodefeff => UTF-16LE": { issue: 2583 },
     "utf-16 => UTF-16LE": { issue: 2583 },
     "utf-16le => UTF-16LE": { issue: 2583 },
-    "x-user-defined => x-user-defined": { issue: 2584 },
   },
   "encoding/textdecoder-mistakes.any.js": {
     "Invalid Unicode input is replaced: utf-16le": { issue: 2583 },
@@ -143,7 +141,6 @@ export default {
     "Most legacy multi-byte encodings are ASCII supersets: euc-kr": { issue: 2585 },
     "utf-16le does not produce more chars than truncated": { issue: 2583 },
     "utf-16be does not produce more chars than truncated": { issue: 2583 },
-    "specific: x-user-defined": { issue: 2584 },
     "specific: big5": { issue: 2585 },
     "Concatenating two ISO-2022-JP outputs is not always valid": { issue: 2585 },
     "gb18030 version and ranges": { issue: 2585 },
@@ -246,6 +243,5 @@ export default {
     "Encoding argument supported for decode: EUC-KR": { issue: 2585 },
     "Encoding argument supported for decode: UTF-16BE": { issue: 2583 },
     "Encoding argument supported for decode: UTF-16LE": { issue: 2583 },
-    "Encoding argument supported for decode: x-user-defined": { issue: 2584 },
   },
 };
