@@ -166,8 +166,8 @@ These hold for every native, built-in and host routine in `source/engine` and fo
 
 `HeapCeiling` (per engine thread, in `Goccia.Core`) bounds the heap. It is set from `--max-memory=<bytes>`, the
 `max-memory` key of `goccia.json`, or `TGocciaEngine.MaxMemory`; without one it is `DefaultHeapCeiling` (`Goccia.HostAPI`):
-half of `GetAvailableMemoryBytes` (`MemoryDetection`: a Linux cgroup's memory limit when one is set, else physical
-memory), at most 8 GB on a 64-bit build or 700 MB on a 32-bit one. Where neither can be read, the default is that cap.
+half of `GetAvailableMemoryBytes` (`MemoryDetection`: the smallest memory limit of the process's own Linux cgroup and of each cgroup above it,
+such as a `systemd-run` scope or a container, when one is set, else physical memory), at most 8 GB on a 64-bit build or 700 MB on a 32-bit one. Where neither can be read, the default is that cap.
 
 What counts against the ceiling is old space (`GCOldBytes`) plus the external bytes charged to it. The shared
 counter covers SharedArrayBuffer blocks and a sandbox search's native working memory. Each engine also tracks
