@@ -421,9 +421,16 @@ procedure Remember(Container: PCell);
 threadvar
   { the values natives keep rooted while they allocate, as a stack: a mapping of TEMP_ROOTS_MAX values whose pages
     are committed as they are touched, so a native recursion that roots values at every level (a Proxy chain) has
-    room long after the native stack guard (NativeStackLow) has stopped it }
+    room long after the native stack guard (NativeStackLow) has stopped it. On WebAssembly, linear memory has no
+    lazy virtual mappings, so TempRoots starts small and grows on demand up to TEMP_ROOTS_MAX. }
   TempRoots: PValue;
   TempTop: Integer;
+  {$IFDEF CPUWASM}
+  TempCap: Integer;
+  {$ENDIF}
+{$IFDEF CPUWASM}
+procedure GrowTempRoots;
+{$ENDIF}
 procedure PushRoot(V: TValue); inline;
 function RootAt(I: Integer): TValue; inline;
 procedure PopRoots(N: Integer); inline;
@@ -612,6 +619,9 @@ function IsAbsoluteFilePath(const S: UnicodeString): Boolean;
 { ---- memory from the system ---- }
 { Size bytes of zeroed memory whose pages the system supplies on first touch (nil when it has none) }
 function OSAllocZeroed(Size: PtrUInt): Pointer;
+{ Size bytes of reserved memory whose pages the system supplies on first touch: on WebAssembly a recycled block from
+  an earlier engine in the same instance is reused without re-zeroing (fresh memory.grow pages are already zeroed) }
+function OSAllocReserved(Size: PtrUInt): Pointer;
 procedure OSFree(P: Pointer; Size: PtrUInt);
 
 { ---- the deadline on a host without threads ---- }
@@ -759,6 +769,11 @@ begin
   {$ENDIF}
 end;
 
+{$IFDEF CPUWASM}
+const
+  TEMP_ROOTS_INIT = 512;
+{$ENDIF}
+
 function OSAllocZeroed(Size: PtrUInt): Pointer;
 begin
   {$IFDEF UNIX}
@@ -768,6 +783,18 @@ begin
   Result := VirtualAlloc(nil, Size, MEM_RESERVE or MEM_COMMIT, PAGE_READWRITE);
   {$ELSE}
   Result := AllocMem(Size);
+  {$ENDIF}
+end;
+
+function OSAllocReserved(Size: PtrUInt): Pointer;
+begin
+  {$IFDEF CPUWASM}
+  { FPC's wasm32 SysOSAlloc grows linear memory via memory.grow (already zeroed by the WebAssembly spec) and owns
+    its linear brk pointer, so calling GetMem avoids both overlapping SysOSAlloc and AllocMem's FillChar pass }
+  if Size = 0 then Exit(nil);
+  Result := GetMem(Size);
+  {$ELSE}
+  Result := OSAllocZeroed(Size);
   {$ENDIF}
 end;
 
@@ -1218,9 +1245,17 @@ begin
     while (C < NUM_CLASSES - 1) and (ClassSizes[C] < I * 8) do Inc(C);
     ClassOf[I] := C;
   end;
+  {$IFDEF CPUWASM}
+  SetLength(GrayStack, 4096);
+  SetLength(RememberedList, 4096);
+  TempCap := TEMP_ROOTS_INIT;
+  TempRoots := GetMem(PtrUInt(TempCap) * SizeOf(TValue));
+  if TempRoots = nil then raise EOutOfMemory.Create('cannot reserve the temp root stack');
+  {$ELSE}
   SetLength(GrayStack, 65536);
   SetLength(RememberedList, 65536);
   TempRoots := OSAllocZeroed(TEMP_ROOTS_MAX * SizeOf(TValue));
+  {$ENDIF}
   TempTop := 0;
 end;
 
@@ -1926,8 +1961,24 @@ begin
     GCLimitClearHook;
 end;
 
+{$IFDEF CPUWASM}
+procedure GrowTempRoots; noinline;
+var NewCap: Integer;
+begin
+  if TempTop >= TEMP_ROOTS_MAX then
+    raise EOutOfMemory.Create('temp root stack overflow');
+  NewCap := TempCap * 2;
+  if (NewCap <= TempCap) or (NewCap > TEMP_ROOTS_MAX) then NewCap := TEMP_ROOTS_MAX;
+  ReallocMem(TempRoots, PtrUInt(NewCap) * SizeOf(TValue));
+  TempCap := NewCap;
+end;
+{$ENDIF}
+
 procedure PushRoot(V: TValue); inline;
 begin
+  {$IFDEF CPUWASM}
+  if TempTop >= TempCap then GrowTempRoots;
+  {$ENDIF}
   TempRoots[TempTop] := V;
   Inc(TempTop);
 end;
@@ -3770,7 +3821,13 @@ begin
   Ints := SmallIntAtoms;
   if Ints <> nil then Dispose(Ints);
   SmallIntAtoms := nil;
-  GrayStack := nil; GrayTop := 0; RememberedList := nil; RememberedTop := 0; OSFree(TempRoots, TEMP_ROOTS_MAX * SizeOf(TValue));
+  GrayStack := nil; GrayTop := 0; RememberedList := nil; RememberedTop := 0;
+  {$IFDEF CPUWASM}
+  if TempRoots <> nil then FreeMem(TempRoots);
+  TempCap := 0;
+  {$ELSE}
+  OSFree(TempRoots, TEMP_ROOTS_MAX * SizeOf(TValue));
+  {$ENDIF}
   TempRoots := nil; TempTop := 0;
   GCOldBytes := 0; GCOldBytesAtMajor := 0; GCPromotedBytes := 0; GCMinorCount := 0; GCMajorCount := 0;
   GCAllocatedBytes := 0; GCPeakBytes := 0;

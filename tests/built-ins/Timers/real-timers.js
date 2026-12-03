@@ -63,6 +63,86 @@ describe("real-mode timers", () => {
   });
 });
 
+describe("the order of timers due at the same time", () => {
+  test("a timeout started between two interval ticks runs between them", async () => {
+    const log = [];
+    await new Promise((resolve) => {
+      let count = 0;
+      const id = setInterval(() => {
+        log.push(`interval ${count}`);
+        if (++count === 2) { clearInterval(id); resolve(); }
+      }, 0);
+      setTimeout(() => { log.push("timeout"); }, 0);
+    });
+    expect(log).toEqual(["interval 0", "timeout", "interval 1"]);
+  });
+
+  test("a timeout an interval's callback starts runs before the next tick", async () => {
+    const log = [];
+    await new Promise((resolve) => {
+      let count = 0;
+      const id = setInterval(() => {
+        log.push(`interval ${count}`);
+        if (count === 0) setTimeout(() => { log.push("timeout"); }, 0);
+        if (++count === 2) { clearInterval(id); resolve(); }
+      }, 0);
+    });
+    expect(log).toEqual(["interval 0", "timeout", "interval 1"]);
+  });
+
+  test("a timeout a promise callback of an interval's tick starts runs before the next tick", async () => {
+    const log = [];
+    await new Promise((resolve) => {
+      let count = 0;
+      const id = setInterval(() => {
+        log.push(`interval ${count}`);
+        if (count === 0) Promise.resolve().then(() => setTimeout(() => { log.push("timeout"); }, 0));
+        if (++count === 2) { clearInterval(id); resolve(); }
+      }, 0);
+    });
+    expect(log).toEqual(["interval 0", "timeout", "interval 1"]);
+  });
+
+  test("a FinalizationRegistry cleanup after an interval's tick cannot start a timeout ahead of its next tick", async () => {
+    const log = [];
+    let count = 0;
+    const registry = new FinalizationRegistry(() => {
+      log.push("cleanup");
+      setTimeout(() => { log.push("timeout"); }, 0);
+    });
+    await new Promise((resolve) => {
+      const id = setInterval(() => {
+        log.push(`interval ${count}`);
+        if (count++ === 0) {
+          // the cleanup job runs after this tick's microtasks, by which time the interval was started again
+          queueMicrotask(() => {
+            let target = {};
+            registry.register(target, "held");
+            target = null;
+          });
+          queueMicrotask(() => Goccia.gc());
+          queueMicrotask(() => Goccia.gc());
+        } else {
+          clearInterval(id);
+        }
+      }, 0);
+      setTimeout(resolve, 10);
+    });
+    expect(log).toEqual(["interval 0", "cleanup", "interval 1", "timeout"]);
+    expect(registry).toBeDefined();
+  });
+
+  test("timeouts with the same delay run in the order they were started", async () => {
+    const log = [];
+    await new Promise((resolve) => {
+      setTimeout(() => { log.push("a"); }, 5);
+      setTimeout(() => { log.push("b"); }, 5);
+      setTimeout(() => { log.push("c"); resolve(); }, 5);
+    });
+    expect(log).toEqual(["a", "b", "c"]);
+  });
+});
+
 describe("async context through a timer callback", () => {
   test("a callback observes the store that was in effect where it was scheduled", async () => {
     const storage = new AsyncLocalStorage();

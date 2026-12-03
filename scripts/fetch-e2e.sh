@@ -73,6 +73,37 @@ run_js_with() {
   "$RUNNER" $grant $extra "$TMPFILE" --compat-asi 2>&1
 }
 
+assert_fetch_result() {
+  local desc="$1"
+  local expected_exit="$2"
+  local exit_code="$3"
+  local actual="$4"
+  local expected_output="$5"
+  local announce_pass="$6"
+
+  if [ "$exit_code" -ne "$expected_exit" ]; then
+    echo "FAIL: $desc (exit code: expected $expected_exit, got $exit_code)"
+    echo "  output: $actual"
+    FAIL=$((FAIL + 1))
+    return
+  fi
+
+  if [ -n "$expected_output" ]; then
+    if grep -qF -- "$expected_output" <<< "$actual"; then
+      [ "$announce_pass" = "1" ] && echo "PASS: $desc"
+      PASS=$((PASS + 1))
+    else
+      echo "FAIL: $desc (output mismatch)"
+      echo "  expected to contain: $expected_output"
+      echo "  actual: $actual"
+      FAIL=$((FAIL + 1))
+    fi
+  else
+    [ "$announce_pass" = "1" ] && echo "PASS: $desc"
+    PASS=$((PASS + 1))
+  fi
+}
+
 check_with() {
   local desc="$1"
   local extra="$2"
@@ -84,26 +115,21 @@ check_with() {
   local exit_code
 
   actual="$(run_js_with "$extra" "$source")" && exit_code=0 || exit_code=$?
+  assert_fetch_result "$desc" "$expected_exit" "$exit_code" "$actual" "$expected_output" 0
+}
 
-  if [ "$exit_code" -ne "$expected_exit" ]; then
-    echo "FAIL: $desc (exit code: expected $expected_exit, got $exit_code)"
-    echo "  output: $actual"
-    FAIL=$((FAIL + 1))
-    return
-  fi
+check_args() {
+  local desc="$1"
+  local expected_exit="$2"
+  local source="$3"
+  local expected_output="$4"
+  shift 4
+  local actual
+  local exit_code
 
-  if [ -n "$expected_output" ]; then
-    if grep -qF -- "$expected_output" <<< "$actual"; then
-      PASS=$((PASS + 1))
-    else
-      echo "FAIL: $desc"
-      echo "  expected to contain: $expected_output"
-      echo "  actual: $actual"
-      FAIL=$((FAIL + 1))
-    fi
-  else
-    PASS=$((PASS + 1))
-  fi
+  echo "$source" > "$TMPFILE"
+  actual="$("$RUNNER" "$@" "$TMPFILE" --compat-asi 2>&1)" && exit_code=0 || exit_code=$?
+  assert_fetch_result "$desc" "$expected_exit" "$exit_code" "$actual" "$expected_output" 1
 }
 
 check() {
@@ -112,33 +138,14 @@ check() {
   local source="$3"
   shift 3
   local expected_output="${1:-}"
+  local actual
+  local exit_code
 
   set +e
   actual="$(run_js "$source")"
   exit_code=$?
   set -e
-
-  if [ "$exit_code" -ne "$expected_exit" ]; then
-    echo "FAIL: $desc (exit code: expected $expected_exit, got $exit_code)"
-    echo "  output: $actual"
-    FAIL=$((FAIL + 1))
-    return
-  fi
-
-  if [ -n "$expected_output" ]; then
-    if grep -qF -- "$expected_output" <<< "$actual"; then
-      echo "PASS: $desc"
-      PASS=$((PASS + 1))
-    else
-      echo "FAIL: $desc (output mismatch)"
-      echo "  expected to contain: $expected_output"
-      echo "  actual: $actual"
-      FAIL=$((FAIL + 1))
-    fi
-  else
-    echo "PASS: $desc"
-    PASS=$((PASS + 1))
-  fi
+  assert_fetch_result "$desc" "$expected_exit" "$exit_code" "$actual" "$expected_output" 1
 }
 
 if [ -s "$IPV6_PORT_FILE" ]; then
@@ -444,6 +451,57 @@ let err = ''
 try { await fetch('${BASE}/redirect-307', { method: 'POST', body: 'hi', redirect: 'error' }) } catch (e) { err = e.name }
 console.log(m.status, m.redirected, m.headers.get('location'), err)
 " "307 false /echo TypeError"
+
+check_args "method-scoped allow GET+HEAD permits GET and HEAD" 0 "
+const g = await fetch('${BASE}/text')
+const h = await fetch('${BASE}/text', { method: 'HEAD' })
+console.log(g.status, h.status)
+" "200 200" \
+  "--allow-net=GET+HEAD 127.0.0.1"
+
+check_args "method-scoped allow GET+HEAD refuses POST with PermissionDenied" 0 "
+try {
+  await fetch('${BASE}/echo', { method: 'POST', body: 'no' })
+  console.log('allowed')
+} catch (e) {
+  console.log(e.name + '|' + e.message)
+}
+" "PermissionDenied|net: POST 127.0.0.1:${PORT}" \
+  "--allow-net=GET+HEAD 127.0.0.1"
+
+check_args "method-scoped allow GET+HEAD still rejects unsupported PUT with TypeError" 0 "
+try {
+  await fetch('${BASE}/echo', { method: 'PUT' })
+  console.log('allowed')
+} catch (e) {
+  console.log(e.name)
+}
+" "TypeError" \
+  "--allow-net=GET+HEAD 127.0.0.1"
+
+check_args "method-scoped deny POST blocks POST while allowing GET on the same host" 0 "
+const g = await fetch('${BASE}/text')
+let postErr = ''
+try { await fetch('${BASE}/echo', { method: 'POST', body: 'no' }) } catch (e) { postErr = e.name + '|' + e.message }
+console.log(g.status, postErr)
+" "200 PermissionDenied|net: POST 127.0.0.1:${PORT}" \
+  "--allow-net=127.0.0.1" "--deny-net=POST 127.0.0.1"
+
+check_args "307 cross-host redirect checks POST on the target and refuses GET+HEAD-only host" 0 "
+try {
+  await fetch('${BASE}/redirect-307-cross', { method: 'POST', body: 'hi' })
+  console.log('allowed')
+} catch (e) {
+  console.log(e.name + '|' + e.message)
+}
+" "PermissionDenied|net: POST localhost:${PORT}" \
+  "--allow-net=POST 127.0.0.1,GET+HEAD localhost,GET+HEAD private"
+
+check_args "303 cross-host redirect downgrades POST to GET and succeeds on GET+HEAD-only host" 0 "
+const r303 = await (await fetch('${BASE}/redirect-303-cross', { method: 'POST', body: 'hi' })).json()
+console.log(r303.method)
+" "GET" \
+  "--allow-net=POST 127.0.0.1,GET+HEAD localhost,GET+HEAD private"
 
 check_with "POST request body past --max-memory rejects with RangeError" "--max-memory=5MiB" 0 "
 const big = new Uint8Array(2 * 1024 * 1024)

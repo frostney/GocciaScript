@@ -788,7 +788,7 @@ begin
   Result := Trim(AScope);
   case ACapability of
     gcNet:
-      Result := LowerCase(Result);
+      Result := NormalizeNetScopeText(Result);
     gcImport:
       if SameText(Copy(Result, 1, Length(NODE_MODULES_CEILING_PREFIX)),
          NODE_MODULES_CEILING_PREFIX) then

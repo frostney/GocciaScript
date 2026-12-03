@@ -121,8 +121,8 @@ type
     ErrorMessage, DeniedScope: string;
     Hops: array of THop;
     NameChecks: Integer;
-    function CheckDestination(const AHost: string; const APort: Integer; const AResolvedAddress: string;
-      out AReason: string): Boolean;
+    function CheckDestination(const AMethod, AHost: string; const APort: Integer; const AResolvedAddress: string;
+      out AReason: string; out AMethodDenied: Boolean): Boolean;
     procedure Execute; override;
     destructor Destroy; override;
     { under Owner.Lock: the script no longer waits, and the request stops }
@@ -263,31 +263,47 @@ end;
 
 { the engine's net rules for one hop: its name before it is looked up (AResolvedAddress empty), or an address it
   resolved to; the reason the audit records }
-function DestinationVerdict(const ACaps: TGocciaCapabilities; const AHost: string; const APort: Integer;
-  const AResolvedAddress: string; out AReason: string): Boolean;
+function DestinationVerdict(const ACaps: TGocciaCapabilities; const AMethod, AHost: string; const APort: Integer;
+  const AResolvedAddress: string; out AReason: string; out AMethodDenied: Boolean): Boolean;
 begin
+  AMethodDenied := False;
   if AResolvedAddress = '' then
   begin
-    Result := ACaps.AllowsNetHost(AHost, APort);
+    Result := ACaps.AllowsNetHost(AHost, APort, AMethod);
     if Result then AReason := 'redirect target is allowed by the net capability'
-    else AReason := 'redirect target is not allowed by the net capability';
+    else
+    begin
+      AMethodDenied := (AMethod <> '') and ACaps.AllowsNetHost(AHost, APort, '');
+      if AMethodDenied then
+        AReason := Format('redirect target does not allow %s under the net capability', [UpperCase(AMethod)])
+      else
+        AReason := 'redirect target is not allowed by the net capability';
+    end;
   end
   else
   begin
-    Result := ACaps.AllowsNetAddress(AHost, APort, AResolvedAddress);
+    Result := ACaps.AllowsNetAddress(AHost, APort, AResolvedAddress, AMethod);
     if Result then AReason := 'resolved to ' + AResolvedAddress + ', which the net capability allows'
-    else AReason := 'resolved to ' + AResolvedAddress +
-      ', a private or denied address the net capability does not allow';
+    else
+    begin
+      AMethodDenied := (AMethod <> '') and ACaps.AllowsNetAddress(AHost, APort, AResolvedAddress, '');
+      if AMethodDenied then
+        AReason := Format('resolved to %s, where the net capability does not allow %s',
+          [AResolvedAddress, UpperCase(AMethod)])
+      else
+        AReason := 'resolved to ' + AResolvedAddress +
+          ', a private or denied address the net capability does not allow';
+    end;
   end;
 end;
 
 { the engine's net rules on every hop: before the name is looked up, and again for the address it resolved to; the
   first hop's name was judged by fetchCheck, so only later hops record a name decision }
-function TFetchWorker.CheckDestination(const AHost: string; const APort: Integer; const AResolvedAddress: string;
-  out AReason: string): Boolean;
+function TFetchWorker.CheckDestination(const AMethod, AHost: string; const APort: Integer;
+  const AResolvedAddress: string; out AReason: string; out AMethodDenied: Boolean): Boolean;
 var N: Integer;
 begin
-  Result := DestinationVerdict(Caps, AHost, APort, AResolvedAddress, AReason);
+  Result := DestinationVerdict(Caps, AMethod, AHost, APort, AResolvedAddress, AReason, AMethodDenied);
   if AResolvedAddress = '' then
   begin
     Inc(NameChecks);
@@ -303,7 +319,7 @@ end;
 { one request over the network with the built-in client: the response, or the network error (and the scope the
   host check refused) }
 procedure PerformRequest(const AURL, AMethod: string; const AHeaders: THTTPHeaders; const ABody: TBytes;
-  ARedirect: THTTPRedirectMode; ATimeoutMs, AMaxBytes: Integer; AHostCheck: THTTPHostCheck;
+  ARedirect: THTTPRedirectMode; ATimeoutMs, AMaxBytes: Integer; AHostCheck: THTTPMethodHostCheck;
   ACancellation: TNetworkCancellation; out AOk: Boolean; out AResponse: THTTPResponse; out AError, AScope: string);
 var Policy: THTTPRequestPolicy;
 begin
@@ -313,7 +329,7 @@ begin
   AScope := '';
   Policy := DefaultHTTPPolicy;
   Policy.MaxResponseBytes := AMaxBytes;
-  Policy.HostCheck := AHostCheck;
+  Policy.MethodHostCheck := AHostCheck;
   Policy.RedirectMode := ARedirect;
   Policy.Cancellation := ACancellation;
   try
@@ -458,16 +474,18 @@ end;
   it resolves a name (HTTPHostRefusal), a control character in the request target or a header. AScope is the refused destination when the capability refused
   it (the fetch then rejects with PermissionDenied), as the client's host check reports it; like the worker's first
   name check, it is not audited }
-function RequestRefusal(const AURL: string; const AHeaders: THTTPHeaders; out AScope: string): string;
-var Parsed: THTTPParsedURL; Reason: string;
+function RequestRefusal(const AMethod, AURL: string; const AHeaders: THTTPHeaders; out AScope: string): string;
+var Parsed: THTTPParsedURL; Reason: string; MethodDenied: Boolean;
 begin
   Result := '';
   AScope := '';
   try
     Parsed := ParseHTTPURL(AURL);
-    if not DestinationVerdict(Caps, Parsed.Host, Parsed.Port, '', Reason) then
+    if not DestinationVerdict(Caps, AMethod, Parsed.Host, Parsed.Port, '', Reason, MethodDenied) then
     begin
       AScope := HTTPDestinationScope(Parsed);
+      if MethodDenied and (AMethod <> '') then
+        AScope := UpperCase(AMethod) + ' ' + AScope;
       Exit('fetch destination not allowed: ' + AScope + ' (' + Reason + ')');
     end;
     { the client's own refusals of a host before it resolves it (a scoped IPv6 literal, a non-ASCII name) }
@@ -620,14 +638,14 @@ type
   TNetworkHopCheck = class
   public
     Caps: TGocciaCapabilities;
-    function CheckDestination(const AHost: string; const APort: Integer; const AResolvedAddress: string;
-      out AReason: string): Boolean;
+    function CheckDestination(const AMethod, AHost: string; const APort: Integer; const AResolvedAddress: string;
+      out AReason: string; out AMethodDenied: Boolean): Boolean;
   end;
 
-function TNetworkHopCheck.CheckDestination(const AHost: string; const APort: Integer; const AResolvedAddress: string;
-  out AReason: string): Boolean;
+function TNetworkHopCheck.CheckDestination(const AMethod, AHost: string; const APort: Integer;
+  const AResolvedAddress: string; out AReason: string; out AMethodDenied: Boolean): Boolean;
 begin
-  Result := DestinationVerdict(Caps, AHost, APort, AResolvedAddress, AReason);
+  Result := DestinationVerdict(Caps, AMethod, AHost, APort, AResolvedAddress, AReason, AMethodDenied);
 end;
 
 procedure FetchOverNetwork(const ARequest: TGocciaFetchTransportRequest; const AResponder: IGocciaFetchResponder);
@@ -667,12 +685,12 @@ end;
 
 { the host-side hint for a refused destination: the deny that matched, a private address nothing names, or a
   missing host grant }
-function NetDenialSuggestion(const Host: string; Port: Integer): string;
+function NetDenialSuggestion(const Host: string; Port: Integer; const Method: string = ''): string;
 var Scope: string; Address: TNetworkAddress;
 begin
-  case Caps.NetHostVerdict(Host, Port) of
+  case Caps.NetHostVerdict(Host, Port, Method) of
     nhvDenied:
-      if Caps.NetDenyScope(Host, Port, Scope) and (Scope <> '') then
+      if Caps.NetDenyScope(Host, Port, Scope, Method) and (Scope <> '') then
         Result := Format(SSuggestFetchDeniedScope, [Scope, Scope])
       else
         Result := SSuggestFetchDeniedAll;
@@ -686,17 +704,28 @@ begin
   end;
 end;
 
-{ fetchCheck(url): the URL normalized as it is sent, its non-ASCII host in its UTS #46 ToASCII form, then parsed and
-  its host judged by the net capability, before any lookup, so a refused request has no observable side effect. The
-  normalized URL is kept for fetchStart, which takes it rather than normalizing the same URL again (#2466) }
+{ fetchCheck(url[, method]): the URL normalized as it is sent, its non-ASCII host in its UTS #46 ToASCII form, then
+  parsed and its host (and, when given, HTTP method) judged by the net capability, before any lookup or body copy, so
+  a refused request has no observable side effect. The normalized URL is kept for the method check and fetchStart,
+  which take it rather than normalizing the same URL again (#2466) }
 function Fetch_Check(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
-var URL, Host, Normalized: string; Parsed: THTTPParsedURL; S: TValue;
+var URL, Method, Host, Normalized, Scope: string; Parsed: THTTPParsedURL; S, M: TValue;
 begin
   if not ToStringV(ArgOf(Args, Argc, 1), S) then Exit(False);
   URL := StrToUnicode(StrOf(S));
+  Method := '';
+  M := ArgOf(Args, Argc, 2);
+  if M <> VUndefined then
+  begin
+    if not ToStringV(M, S) then Exit(False);
+    Method := UpperCase(StrToUnicode(StrOf(S)));
+  end;
   Normalized := '';
   try
-    Normalized := NormalizeHTTPRequestURL(URL);
+    if (Method <> '') and (URL = CheckedURL) and (CheckedNormalizedURL <> '') then
+      Normalized := CheckedNormalizedURL
+    else
+      Normalized := NormalizeHTTPRequestURL(URL);
     Parsed := ParseHTTPURL(Normalized, False);
   except
     { a host's IDNA polls the run's limits (CheckNativeWork); a refusal leaves the engine's error pending }
@@ -712,15 +741,20 @@ begin
       Exit(ThrowTypeError('Invalid fetch URL: ' + E.Message));
     end;
   end;
-  if not Caps.AllowsNetHost(Parsed.Host, Parsed.Port) then
+  if not Caps.AllowsNetHost(Parsed.Host, Parsed.Port, Method) then
   begin
-    if not AuditDecision(akNetFetch, False, Parsed.Host, Caps.ExplainNetHostDenial(Parsed.Host, Parsed.Port)) then
+    if not AuditDecision(akNetFetch, False, Parsed.Host,
+       Caps.ExplainNetHostDenial(Parsed.Host, Parsed.Port, Method)) then
       Exit(False);
-    if NewPermissionDenied('net', HTTPDestinationScope(Parsed), NetDenialSuggestion(Parsed.Host, Parsed.Port), S) then
+    Scope := HTTPDestinationScope(Parsed);
+    if (Method <> '') and Caps.AllowsNetHost(Parsed.Host, Parsed.Port, '') then
+      Scope := Method + ' ' + Scope;
+    if NewPermissionDenied('net', Scope, NetDenialSuggestion(Parsed.Host, Parsed.Port, Method), S) then
       Pending := S;
     Exit(False);
   end;
-  if not AuditDecision(akNetFetch, True, Parsed.Host, 'the net capability allows this host') then Exit(False);
+  if Method <> '' then
+    if not AuditDecision(akNetFetch, True, Parsed.Host, 'the net capability allows this host') then Exit(False);
   CheckedURL := URL;
   CheckedNormalizedURL := Normalized;
   Res := VUndefined;
@@ -828,7 +862,7 @@ begin
   Request.Capabilities := Caps;
   P.Headers := nil;
   P.Body := nil;
-  Refusal := RequestRefusal(Request.URL, Request.Headers, Scope);
+  Refusal := RequestRefusal(Request.Method, Request.URL, Request.Headers, Scope);
   if Refusal <> '' then
   begin
     X.RefusedByEngine := True;
@@ -1239,16 +1273,19 @@ end;
 
 { the host of a denied scope (HTTPDestinationScope): without its port, an IPv6 literal without its brackets }
 function ScopeHost(const AScope: string): string;
-var I: Integer;
+var S: string; I: Integer;
 begin
-  if (AScope <> '') and (AScope[1] = '[') then
+  S := AScope;
+  I := Pos(' ', S);
+  if I > 0 then S := TrimLeft(Copy(S, I + 1, MaxInt));
+  if (S <> '') and (S[1] = '[') then
   begin
-    I := Pos(']', AScope);
-    if I > 0 then Exit(Copy(AScope, 2, I - 2));
-    Exit(AScope);
+    I := Pos(']', S);
+    if I > 0 then Exit(Copy(S, 2, I - 2));
+    Exit(S);
   end;
-  I := Pos(':', AScope);
-  if I > 0 then Result := Copy(AScope, 1, I - 1) else Result := AScope;
+  I := Pos(':', S);
+  if I > 0 then Result := Copy(S, 1, I - 1) else Result := S;
 end;
 
 { a finished request's answer for the script (a worker's or the transport's), with the hop decisions it made audited

@@ -81,7 +81,7 @@ type
     ErrorMessage: string;
     { its diagnostic was printed already (the code frame of a file that threw) }
     Reported: Boolean;
-    CompileNanoseconds, ExecuteNanoseconds: Int64;
+    CompileNanoseconds, ExecuteNanoseconds, TotalNanoseconds: Int64;
     { its engine's and the memory manager's counters over the file }
     Memory: TCLIJSONMemoryStats;
     { --heap-snapshots: the objects expect() was given (repeats included, and distinct), how their round trips
@@ -805,10 +805,10 @@ begin
         LeaveCriticalSection(FCoverageLock);
       end;
     end;
-    HeapStart := GetHeapStatus;
     Engine := TGocciaEngine.Create;
     try
       MemoryStart := Engine.Memory;
+      HeapStart := GetHeapStatus;
       Engine.HeapSnapshots := FHeapSnapshots.Present;
       SetUpEngine(Engine);
       SrcText := StringListToEngineSourceText(ASource);
@@ -849,7 +849,8 @@ begin
         HeapRoots := Engine.HeapSnapshotObserved(Res.HeapObservations);
         Res.HeapObjects := Length(HeapRoots);
       end;
-      Res.ExecuteNanoseconds := GetNanoseconds - Start - Res.CompileNanoseconds;
+      Res.ExecuteNanoseconds := RunResult.ExecuteNanoseconds + Res.DurationNanoseconds;
+      Res.TotalNanoseconds := GetNanoseconds - Start;
       if Err <> '' then
       begin
         { a file that threw, or whose suites did not finish, is one failed test (GocciaTestRunner MarkLoadError) }
@@ -918,6 +919,7 @@ begin
       Res.ErrorMessage := E.Message;
       Res.Failed := 1;
       Res.TotalRunTests := 1;
+      Res.TotalNanoseconds := GetNanoseconds - Start;
       SetLength(Res.FailedTests, 1);
       Res.FailedTests[0] := ShownName + ': ' + E.Message;
     end;
@@ -1148,8 +1150,8 @@ begin
     begin
       Inc(Timing.CompileTimeNanoseconds, FResults[I].CompileNanoseconds);
       Inc(Timing.ExecuteTimeNanoseconds, FResults[I].ExecuteNanoseconds);
+      Inc(Timing.TotalTimeNanoseconds, FResults[I].TotalNanoseconds);
     end;
-    Timing.TotalTimeNanoseconds := Timing.CompileTimeNanoseconds + Timing.ExecuteTimeNanoseconds;
     if Timing.TotalTimeNanoseconds = 0 then
       Timing.TotalTimeNanoseconds := GetNanoseconds - Start;
     PrintResults(Timing, MemoryStats);
@@ -1361,7 +1363,7 @@ var
       Timing := Default(TCLIJSONTiming);
       Timing.CompileTimeNanoseconds := FResults[K].CompileNanoseconds;
       Timing.ExecuteTimeNanoseconds := FResults[K].ExecuteNanoseconds;
-      Timing.TotalTimeNanoseconds := Timing.CompileTimeNanoseconds + Timing.ExecuteTimeNanoseconds;
+      Timing.TotalTimeNanoseconds := FResults[K].TotalNanoseconds;
       if FResults[K].ErrorMessage = '' then
         ErrorJSON := 'null'
       else

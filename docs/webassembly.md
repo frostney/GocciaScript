@@ -58,6 +58,10 @@ The module runs without threads, sockets or FFI:
   forward at most 800 deep, JSON nests at most 1,000 deep, `flat` 2,500, and source code 256 levels (with syntax
   trees at most 1,536 tall). These were measured against V8's default WebAssembly stack of 984 KB; other native
   recursion has no limit of its own and can still overflow the host's stack, which ends the module.
+- Linear memory has no lazy virtual mappings, so the default nursery is 1 MiB (`EngineNurseryBytes`), the temp root
+  stack (`TempRoots`), gray stack, remembered list, and chunked call-frame stack (`FrameChunks`) start small and grow
+  on demand up to their full limits, and the value stack (`VStack`) uses `GetMem` instead of `AllocMem` so WebAssembly's
+  zeroed pages are not eagerly zero-filled.
 
 ## Fetch through the host
 
@@ -105,10 +109,13 @@ the host performs the request.
 The playground's browser runner performs each request with a synchronous `XMLHttpRequest` in its worker, for the
 page's own allowed hosts only. A browser cannot do all that the server's client does:
 
-- It follows redirects itself and reports only the final URL. The request's URL is checked before the request (by the
-  engine and by the page) and the final URL after it; nothing checks a middle hop, which the browser has already
-  requested. `redirect: "error"` and `"manual"` fail only once a redirect was followed, and `"manual"` cannot answer
-  with the redirect itself.
+- It follows redirects itself and reports only the final URL, without disclosing whether a `POST` stayed `POST` or was
+  downgraded to `GET` (including a `303` redirect back to the exact same URL). The request's URL is checked before the
+  request (by the engine and by the page) and the final URL after it; nothing checks a middle hop, which the browser has
+  already requested. Because the final method of an XHR `POST` is unknown (the browser host omits `finalMethod`), both
+  the browser host and the engine's transport conservatively require both `POST` and `GET` on the final destination
+  before returning a `POST` response, even when the final URL matches the request URL. `redirect: "error"` and `"manual"`
+  fail only once a redirect was followed, and `"manual"` cannot answer with the redirect itself.
 - It resolves names itself, so nothing checks the address any hop reached, and a name only `private` allows is refused.
 - CORS applies: a server that does not allow the page's origin fails as a network error, and only the response headers
   it exposes are seen. `icanhazdadjoke.com`, the playground's example, sends `Access-Control-Allow-Origin: *` and

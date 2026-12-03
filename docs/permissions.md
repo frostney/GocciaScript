@@ -88,12 +88,16 @@ unscoped and no layer has an `ffi` deny scope.
 
 | Scope | Matches |
 |---|---|
-| `api.example.com` | that host on any port |
+| `api.example.com` | that host on any port and any supported HTTP method |
 | `api.example.com:8443` | that host on that port only |
+| `GET+HEAD api.example.com` | `GET` or `HEAD` to that host (method list: `GET`, `HEAD`, `POST`, joined with `+`) |
+| `POST api.example.com:8443` | `POST` to that host on port 8443 only |
 | `*.example.com` | any subdomain of `example.com`, not `example.com` itself |
 | `203.0.113.7`, `[2001:db8::1]:8080` | that address literal |
 | `10.0.0.0/8`, `2001:db8::/32` | any address literal in the range |
 | `private` | every private, loopback, and link-local destination |
+
+Any `net` allow or deny scope may begin with an optional uppercase or case-insensitive method prefix (`GET`, `HEAD`, `POST`, or a `+`-joined combination such as `GET+HEAD`, followed by a space) to restrict that scope to those HTTP methods; an unprefixed scope covers all supported methods. Using `+` avoids colliding with the comma delimiter used in `--allow-net` and `--deny-net` lists. Duplicate or unknown methods in a prefix are invalid scopes. On redirects, each hop is judged with the method actually sent on that hop: `307` and `308` keep `POST`, while `301`, `302`, and `303` downgrade `POST` to `GET`. When a host is allowed for another method but not the requested one, `PermissionDenied` names the method and destination (for example `net: POST api.example.com`).
 
 Host scopes are matched against the URL's host before any name lookup, so a
 refused request never becomes an observable side effect. One trailing dot is
@@ -611,7 +615,7 @@ resolution, as canonical JSON.
   no trailing separator, except that a filesystem root keeps its own (`/`, or
   a Windows drive root such as `C:\`). This is lexical: symbolic links are not resolved, so a
   trust stays valid when a path it names (a built library, say) appears later.
-- Net scopes are lowercased, and `node_modules` and provider names too.
+- Net destinations are lowercased while any leading method prefix stays uppercase in canonical `GET`, `HEAD`, `POST` order (for example `GET+HEAD example.com`); `node_modules` and provider names are lowercased too.
 - Denies are part of the block even though they need no trust, so a trusted
   block is exactly the one reviewed.
 

@@ -8,8 +8,6 @@
 //   needs a DOM, a server or an API GocciaScript does not ship. It is skipped.
 //
 // #2585: TextDecoder has none of the legacy multi-byte encodings.
-// #2593: Event has no phase constants or initEvent, no CustomEvent, and an
-//   isTrusted that is always false.
 // #2595: AbortSignal.timeout(0) is already aborted when it returns.
 // #2596: the global object is not an EventTarget.
 export default {
@@ -168,22 +166,8 @@ export default {
     "Encoding argument supported for decode: Shift_JIS": { issue: 2585 },
     "Encoding argument supported for decode: EUC-KR": { issue: 2585 },
   },
-  "dom/abort/event.any.js": {
-    "the abort event should have the right properties": { issue: 2593 },
-  },
   "dom/abort/timeout.any.js": {
     "AbortSignal.timeout() returns a non-aborted signal": { issue: 2595 },
-  },
-  "dom/events/Event-constructors.any.js": {
-    "Event constructors 3": { issue: 2593 },
-    "Event constructors 4": { issue: 2593 },
-    "Event constructors 13": { issue: 2593 },
-  },
-  "dom/events/Event-isTrusted.any.js": {
-    "Untitled": { issue: 2593 },
-  },
-  "dom/events/EventTarget-constructible.any.js": {
-    "EventTarget can be subclassed": { issue: 2593 },
   },
   "dom/events/EventTarget-removeEventListener.any.js": {
     "removing a null event listener should succeed": { issue: 2596 },

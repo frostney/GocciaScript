@@ -18,6 +18,14 @@ const
   { the frames a thread holds: 200,000 nested calls below the entry's frame (GocciaScript's deepest --max-stack)
     and the three a run keeps besides them (SetMaxFrames) }
   FRAME_MAX = 200003;
+  {$IFDEF CPUWASM}
+  { on WebAssembly, Frames is a fixed-address chunk table so startup allocates one 1024-frame chunk (~48 KB)
+    instead of zero-filling all FRAME_MAX (~9.6 MB), while PFrame pointers never move when chunks are added }
+  FRAME_CHUNK_BITS = 10;
+  FRAME_CHUNK_SIZE = 1 shl FRAME_CHUNK_BITS;
+  FRAME_CHUNK_MASK = FRAME_CHUNK_SIZE - 1;
+  FRAME_CHUNK_COUNT = (FRAME_MAX + FRAME_CHUNK_SIZE - 1) div FRAME_CHUNK_SIZE;
+  {$ENDIF}
   { the longest list of arguments an array-like makes (apply, Reflect.apply / construct), as GocciaScript's }
   MAX_ARGUMENTS_LIST_LENGTH = 1048576;
   okAsyncGen = 26;  { an async generator: Aux1 closure, Aux2 state, as okGenerator }
@@ -145,7 +153,12 @@ threadvar
   JitBlocked: Boolean;
   VStack: PValue;
   StackTop: Integer;          { first value-stack slot not used by any frame }
+  {$IFDEF CPUWASM}
+  FrameChunks: array[0..FRAME_CHUNK_COUNT - 1] of PFrame;
+  FrameCap: Integer;
+  {$ELSE}
   Frames: array of TFrame;
+  {$ENDIF}
   FrameTop: Integer;          { number of live frames }
   Handlers: array of THandler;
   HandlerTop: Integer;
@@ -376,6 +389,10 @@ function CallRebased(F, This: TValue; var R: TValue): Boolean;
 function CallSiteNow(out Source: UnicodeString; out Line, Column: Integer): Boolean;
 { the most frames a run may have (0: FRAME_MAX); past it a call throws a RangeError }
 procedure SetMaxFrames(N: Integer);
+function FrameAt(I: Integer): PFrame; inline;
+{$IFDEF CPUWASM}
+procedure GrowFrameChunk;
+{$ENDIF}
 { releases this thread's VM state (stacks, roots); HeapDone frees the heap after it }
 procedure VMDone;
 procedure AddRoot(P: PValue);
@@ -1104,6 +1121,51 @@ begin
   L := FrameLimit;
   T := FrameTop;
   Result := T >= L - 2;
+end;
+
+function FrameAt(I: Integer): PFrame; inline;
+begin
+  {$IFDEF CPUWASM}
+  Result := @FrameChunks[I shr FRAME_CHUNK_BITS][I and FRAME_CHUNK_MASK];
+  {$ELSE}
+  Result := @Frames[I];
+  {$ENDIF}
+end;
+
+{$IFDEF CPUWASM}
+procedure GrowFrameChunk; noinline;
+var Idx: Integer; P: PFrame;
+begin
+  Idx := FrameTop shr FRAME_CHUNK_BITS;
+  if Idx >= FRAME_CHUNK_COUNT then
+    raise EOutOfMemory.Create('call frame stack overflow');
+  if FrameChunks[Idx] = nil then
+  begin
+    P := AllocMem(FRAME_CHUNK_SIZE * SizeOf(TFrame));
+    if P = nil then raise EOutOfMemory.Create('cannot grow the call frame stack');
+    FrameChunks[Idx] := P;
+  end;
+  FrameCap := (Idx + 1) * FRAME_CHUNK_SIZE;
+end;
+
+procedure FreeFrameChunks;
+var I: Integer;
+begin
+  for I := 0 to FRAME_CHUNK_COUNT - 1 do
+    if FrameChunks[I] <> nil then
+    begin
+      FreeMem(FrameChunks[I]);
+      FrameChunks[I] := nil;
+    end;
+  FrameCap := 0;
+end;
+{$ENDIF}
+
+procedure EnsureFrameSlot; inline;
+begin
+  {$IFDEF CPUWASM}
+  if FrameTop >= FrameCap then GrowFrameChunk;
+  {$ENDIF}
 end;
 
 { a spent limit: the abort, sticky until LimitsDisarm (every later back edge and call aborts again, so that a
@@ -2133,9 +2195,9 @@ begin
   Hi := StackTop;
   for I := 0 to FrameTop - 1 do
   begin
-    T := Frames[I].Tpl;
+    T := FrameAt(I)^.Tpl;
     if T = nil then Continue;
-    E := Frames[I].Base + Max(T^.MaxRegs, T^.CoverRegs);
+    E := FrameAt(I)^.Base + Max(T^.MaxRegs, T^.CoverRegs);
     if E > Hi then Hi := E;
   end;
   if Hi > STACK_MAX then Hi := STACK_MAX;
@@ -2150,7 +2212,7 @@ begin
   if GCVerify then
   begin
     for I := 0 to StackTop - 1 do CheckRoot(VStack[I], 'stack', I);
-    for I := 0 to FrameTop - 1 do begin CheckRoot(Frames[I].Closure, 'frame', I); CheckRoot(Frames[I].NewTarget, 'newtarget', I); end;
+    for I := 0 to FrameTop - 1 do begin CheckRoot(FrameAt(I)^.Closure, 'frame', I); CheckRoot(FrameAt(I)^.NewTarget, 'newtarget', I); end;
     for I := 0 to OpenCount - 1 do CheckRoot(OpenUpvals[I], 'upval', I);
     for I := 0 to ExtraRootCount - 1 do CheckRoot(ExtraRoots[I]^, 'extra', I);
     for I := 0 to TempTop - 1 do CheckRoot(TempRoots[I], 'temp', I);
@@ -2159,8 +2221,8 @@ begin
   for I := 0 to StackTop - 1 do GCVisit(VStack[I]);
   for I := 0 to FrameTop - 1 do
   begin
-    GCVisit(Frames[I].Closure);
-    GCVisit(Frames[I].NewTarget);
+    GCVisit(FrameAt(I)^.Closure);
+    GCVisit(FrameAt(I)^.NewTarget);
   end;
   for I := 0 to OpenCount - 1 do GCVisit(OpenUpvals[I]);
   for I := 0 to GLexCount - 1 do GCVisit(GLexCells[I]);
@@ -2634,10 +2696,10 @@ begin
   Result := -1;
   EvalDesc := VUndefined;
   if (EvalHintMode > 0) and (FrameTop = EvalHintFrame) and (FrameTop > 0) and
-     (Frames[FrameTop - 1].PC = EvalHintPC + 1) then
+     (FrameAt(FrameTop - 1)^.PC = EvalHintPC + 1) then
   begin
     Result := EvalHintMode - 1;
-    if EvalHintDesc > 0 then EvalDesc := Frames[FrameTop - 1].Tpl^.Consts[EvalHintDesc - 1];
+    if EvalHintDesc > 0 then EvalDesc := FrameAt(FrameTop - 1)^.Tpl^.Consts[EvalHintDesc - 1];
   end;
   EvalHintMode := 0;
 end;
@@ -2673,7 +2735,7 @@ begin
   PushRoot(MkPtr(Ups));
   for J := 0 to K - 1 do
   begin
-    Fr := @Frames[FrameTop - 1];
+    Fr := FrameAt(FrameTop - 1);
     P := T^.Upvals[J].Index;
     if Kinds[P] = 0 then V := FindOrOpenUpval(Fr^.Base + Idxs[P])
     else V := PValueArray(PtrOf(ObjOf(Fr^.Closure)^.Aux2))^.Data[Idxs[P]];
@@ -3092,13 +3154,13 @@ function NativeCallee(I: Integer): PObj;
 var T: PFuncTemplate; PC: Integer; Ins: QWord; V: TValue;
 begin
   Result := nil;
-  T := Frames[I].Tpl;
+  T := FrameAt(I)^.Tpl;
   if T = nil then Exit;
-  PC := Frames[I].PC - 1;
+  PC := FrameAt(I)^.PC - 1;
   if (PC < 0) or (PC >= T^.CodeLen) then Exit;
   Ins := T^.Code[PC];
   if not (TOp(Ins and $FF) in [opCall, opCallV, opNew, opNewV]) then Exit;
-  V := VStack[Frames[I].Base + InsA(Ins)];
+  V := VStack[FrameAt(I)^.Base + InsA(Ins)];
   if IsObject(V) and (ObjOf(V)^.OKind = okNative) then Result := ObjOf(V);
 end;
 
@@ -3184,7 +3246,7 @@ begin
   Raising := NativeRaising;
   for I := FrameTop - 1 downto 0 do
   begin
-    T := Frames[I].Tpl;
+    T := FrameAt(I)^.Tpl;
     if T = nil then Continue;
     { the preludes' sources are named <...>; a host's <stdin> is the user's code }
     UserSrc := (T^.SourceName <> '') and ((T^.SourceName[1] <> '<') or (T^.SourceName = '<stdin>'));
@@ -3214,7 +3276,7 @@ begin
     else Nm := '';
     if N >= STACK_TRACE_FRAME_LIMIT then begin Inc(Skipped); Continue; end;
     if Nm = '' then Nm := '<anonymous>';
-    PC := Frames[I].PC - 1;
+    PC := FrameAt(I)^.PC - 1;
     L := 0;
     C := 0;
     if (PC >= 0) and (PC <= High(T^.Lines)) then L := T^.Lines[PC];
@@ -3348,13 +3410,13 @@ begin
   Column := 0;
   for I := FrameTop - 1 downto 0 do
   begin
-    T := Frames[I].Tpl;
+    T := FrameAt(I)^.Tpl;
     if T = nil then Continue;
     Src := T^.SourceName;
     { the preludes' sources are named <...>: a host's <stdin> and the code a script makes from strings are not }
     if (Src = '') or ((Src[1] = '<') and (Src <> '<stdin>') and (Src <> '<eval>') and (Src <> '<Function>') and
        (Src <> '<shadow-realm-eval>')) then Continue;
-    PC := Frames[I].PC - 1;
+    PC := FrameAt(I)^.PC - 1;
     Source := Src;
     if (PC >= 0) and (PC <= High(T^.Lines)) then Line := T^.Lines[PC];
     if (PC >= 0) and (PC <= High(T^.Cols)) then Column := T^.Cols[PC];
@@ -5993,7 +6055,7 @@ begin
         StackTop := SavedTop;
         Exit(False);
       end;
-      if Frames[FrameTop - 1].Tpl^.IsAsync and not Frames[FrameTop - 1].Tpl^.IsGenerator then
+      if FrameAt(FrameTop - 1)^.Tpl^.IsAsync and not FrameAt(FrameTop - 1)^.Tpl^.IsGenerator then
       begin
         Res := SuspendNewGenerator;
         StackTop := SavedTop;
@@ -6038,7 +6100,20 @@ begin
     { a subclass (new.target other than the built-in): a native that takes its prototype from new.target
       does so at its step (ProtoFromNewTarget); for the others it is given to the instance afterwards, so
       their argument checks still come first }
-    PushRoot(F); PushRoot(NewTarget);
+    {$IFDEF CPUWASM}
+    { TempRoots grows on demand on WebAssembly; recompute Args if it pointed inside TempRoots before PushRoot }
+    if (Args <> nil) and (PtrUInt(Args) >= PtrUInt(TempRoots)) and
+       (PtrUInt(Args) < PtrUInt(TempRoots) + PtrUInt(TempCap) * SizeOf(TValue)) then
+    begin
+      I := Args - TempRoots;
+      PushRoot(F); PushRoot(NewTarget);
+      Args := @TempRoots[I];
+    end
+    else
+    {$ENDIF}
+    begin
+      PushRoot(F); PushRoot(NewTarget);
+    end;
     ConstructProtoTaken := False;
     ConstructNT := NewTarget;
     Result := CallValue(F, VUndefined, Args, Argc, Res);
@@ -6282,7 +6357,8 @@ begin
     if I < T^.MaxRegs then FillUndef(@R[I], T^.MaxRegs - I);
   end;
   if StackTop < Base + T^.MaxRegs then StackTop := Base + T^.MaxRegs;
-  Fr := @Frames[FrameTop];
+  EnsureFrameSlot;
+  Fr := FrameAt(FrameTop);
   Fr^.Closure := FV;
   Fr^.NewTarget := NewTarget;
   Fr^.Tpl := T;
@@ -6409,7 +6485,8 @@ begin
   I := Min(Argc, T^.NumParams) + 1;
   if I < T^.MaxRegs then FillUndef(@R[I], T^.MaxRegs - I);
   if StackTop < Base + T^.MaxRegs then StackTop := Base + T^.MaxRegs;
-  Fr := @Frames[FrameTop];
+  EnsureFrameSlot;
+  Fr := FrameAt(FrameTop);
   Fr^.Closure := MkPtr(FObj);
   Fr^.NewTarget := NewTarget;
   Fr^.Tpl := T;
@@ -7380,14 +7457,14 @@ end;
 function SuspendNewGenerator: TValue;
 var Fr: PFrame; T: PFuncTemplate; State: PValueArray; G: PObj; I, NU: Integer; P: TValue;
 begin
-  Fr := @Frames[FrameTop - 1];
+  Fr := FrameAt(FrameTop - 1);
   T := Fr^.Tpl;
   { the open upvalues of the frame: none, unless a mapped arguments object (10.4.4) opened its parameters' }
   NU := 0;
   while (OpenCount - 1 - NU >= 0) and (PUpval(PtrOf(OpenUpvals[OpenCount - 1 - NU]))^.StackIndex >= Fr^.Base) do Inc(NU);
   State := NewValueArray(T^.MaxRegs + 4 + NU * 2);
   State^.Len := T^.MaxRegs + 4 + NU * 2;
-  Fr := @Frames[FrameTop - 1];
+  Fr := FrameAt(FrameTop - 1);
   Move(VStack[Fr^.Base], State^.Data[0], T^.MaxRegs * SizeOf(TValue));
   State^.Data[T^.MaxRegs] := MkInt(-1);
   State^.Data[T^.MaxRegs + 1] := MkInt(T^.MaxRegs);
@@ -7402,13 +7479,13 @@ begin
   PushRoot(MkPtr(State));
   { 27.5.3.1 OrdinaryCreateFromConstructor(functionObject, "%GeneratorPrototype%"): the function's prototype
     property (a data property: generator functions' is not configurable) }
-  P := FunctionPrototypeOf(Frames[FrameTop - 1].Closure);
+  P := FunctionPrototypeOf(FrameAt(FrameTop - 1)^.Closure);
   if not IsObject(P) then
     if T^.IsAsync then P := AsyncGeneratorProto else P := GeneratorProto;
   PushRoot(P);
   G := NewObject(RootShapeFor(RootAt(TempTop - 1)), 0, okGenerator);
   PopRoots(1);
-  Fr := @Frames[FrameTop - 1];
+  Fr := FrameAt(FrameTop - 1);
   G^.Aux1 := Fr^.Closure;
   G^.Aux2 := RootAt(TempTop - 1);
   G^.Pad := 0;
@@ -7494,7 +7571,8 @@ begin
     running frame drops (a container a catch clause abandons, a binding set to null) is not kept alive by it }
   if NLive > 0 then FillQWord(State^.Data[0], NLive, VUndefined);
   ResumeReg := IntOf(State^.Data[T^.MaxRegs]);
-  Fr := @Frames[FrameTop];
+  EnsureFrameSlot;
+  Fr := FrameAt(FrameTop);
   Fr^.Closure := G^.Aux1;
   Fr^.NewTarget := Gen;
   Fr^.Tpl := T;
@@ -7672,7 +7750,8 @@ begin
     running frame drops (a container a catch clause abandons, a binding set to null) is not kept alive by it }
   if NLive > 0 then FillQWord(State^.Data[0], NLive, VUndefined);
   ResumeReg := IntOf(State^.Data[T^.MaxRegs]);
-  Fr := @Frames[FrameTop];
+  EnsureFrameSlot;
+  Fr := FrameAt(FrameTop);
   Fr^.Closure := G^.Aux1;
   Fr^.NewTarget := Gen;
   Fr^.Tpl := T;
@@ -7725,7 +7804,7 @@ end;
 procedure XGenConsumerDone(Jump: Boolean);
 var CF: PFrame; Ins: QWord;
 begin
-  CF := @Frames[FrameTop - 1];
+  CF := FrameAt(FrameTop - 1);
   Ins := CF^.Tpl^.Code[CF^.PC - 1];
   VStack[CF^.Base + Integer((Ins shr 24) and $FFFF)] := VUndefined;
   if Jump then Inc(CF^.PC, SarInt64(Int64(Ins), 40));
@@ -7745,7 +7824,7 @@ end;
   generator done and its consumer's iterator done }
 procedure XGenUnwind; noinline;
 begin
-  GenDone(ObjOf(Frames[FrameTop - 1].NewTarget));
+  GenDone(ObjOf(FrameAt(FrameTop - 1)^.NewTarget));
   Dec(FrameTop);
   XGenConsumerDone(False);
   Inc(FrameTop);
@@ -8039,7 +8118,7 @@ begin
   J := FrameTop - 2;
   while (T^.SourceName <> '') and (T^.SourceName[1] = '<') and (J >= 0) do
   begin
-    if Frames[J].Tpl <> nil then T := Frames[J].Tpl;
+    if FrameAt(J)^.Tpl <> nil then T := FrameAt(J)^.Tpl;
     Dec(J);
   end;
   if (T^.SourceName <> '') and (T^.SourceName[1] = '<') then T := Tpl;
@@ -8260,7 +8339,7 @@ end;
 procedure XTraceThrow; noinline;
 var Fr: PFrame; CI: Integer;
 begin
-  Fr := @Frames[FrameTop - 1];
+  Fr := FrameAt(FrameTop - 1);
   if (Fr^.PC > 0) and (Fr^.PC - 1 < Length(Fr^.Tpl^.Lines)) then
   begin
     WriteLn(ErrOutput, 'throw in ', UTF8Encode(StrToUnicode(Fr^.Tpl^.Name)), ' line ', Fr^.Tpl^.Lines[Fr^.PC - 1], ': ',
@@ -8405,10 +8484,10 @@ begin
   if CI < 0 then Exit(True);
   V := GetSlot(ObjOf(C), CI);
   if not IsObject(V) or (ObjOf(V)^.OKind <> okFunction) then
-    Exit(RunFieldInit(C, VStack[Frames[FrameTop - 1].Base]));
-  J := Frames[FrameTop - 1].Base + Frames[FrameTop - 1].Tpl^.MaxRegs;
+    Exit(RunFieldInit(C, VStack[FrameAt(FrameTop - 1)^.Base]));
+  J := FrameAt(FrameTop - 1)^.Base + FrameAt(FrameTop - 1)^.Tpl^.MaxRegs;
   if J < StackTop then J := StackTop;
-  Result := PushBytecodeFrame(ObjOf(V), VStack[Frames[FrameTop - 1].Base], @VStack[J + 1], 0, J, 0, VUndefined);
+  Result := PushBytecodeFrame(ObjOf(V), VStack[FrameAt(FrameTop - 1)^.Base], @VStack[J + 1], 0, J, 0, VUndefined);
 end;
 
 { 13.3.7.1 SuperCall in the running frame (A its register, the arguments at A + 2, Argc of them) with a bytecode
@@ -8419,7 +8498,7 @@ end;
 function XSuperPush(VA: TValue; A, Argc: Integer): Integer; noinline;
 var Fr: PFrame; T: PFuncTemplate; Proto, NT, This: TValue; ThisO: PObj; Base: Integer;
 begin
-  Fr := @Frames[FrameTop - 1];
+  Fr := FrameAt(FrameTop - 1);
   T := PFuncTemplate(ObjOf(VA)^.Native);
   if T^.IsArrow or (T^.IsMethod and not T^.IsClassCtor) or T^.IsGenerator or T^.IsAsync then Exit(0);
   NT := Fr^.NewTarget;
@@ -8443,7 +8522,7 @@ begin
   VStack[Base] := This;
   if not PushBytecodeFrame(ObjOf(VA), This, @VStack[Base + 1], Argc, Base - 1, 5, NT) then Exit(-1);
   { the frame holds the parent: read it there (pushing the frame can collect) }
-  if not T^.IsDerived and Assigned(T^.FieldInit) and not XPushFieldInit(Frames[FrameTop - 1].Closure) then Exit(-1);
+  if not T^.IsDerived and Assigned(T^.FieldInit) and not XPushFieldInit(FrameAt(FrameTop - 1)^.Closure) then Exit(-1);
   Result := 1;
 end;
 
@@ -8453,7 +8532,7 @@ end;
 function XSuperReturn(Fr: PFrame; V: TValue): Boolean; noinline;
 var CF: PFrame;
 begin
-  CF := @Frames[FrameTop - 1];
+  CF := FrameAt(FrameTop - 1);
   if VStack[CF^.Base] <> VHole then Exit(ThrowError('ReferenceError', 'Super constructor may only be called once'));
   VStack[CF^.Base] := V;
   VStack[Fr^.RetIdx] := V;
@@ -8466,7 +8545,7 @@ function XFastSuper(A, Argc, C: Integer; Spread: Boolean): Integer; noinline;
 var Fr: PFrame; VA, V: TValue; T: PFuncTemplate; O: PObj; J: Integer;
 begin
   if MultiRealmAny then Exit(0);
-  Fr := @Frames[FrameTop - 1];
+  Fr := FrameAt(FrameTop - 1);
   if C = 1 then VA := VStack[Fr^.Base + A + 1] else VA := ObjOf(Fr^.Closure)^.Shape^.Proto;
   if not IsObject(VA) or (ObjOf(VA)^.OKind <> okFunction) or not IsConstructorV(VA) then Exit(0);
   T := PFuncTemplate(ObjOf(VA)^.Native);
@@ -8690,7 +8769,7 @@ begin
   if O^.OKind <> okFunction then Exit(0);
   T := PFuncTemplate(O^.Native);
   if T^.IsArrow or (T^.IsMethod and not T^.IsClassCtor) or T^.IsGenerator or T^.IsAsync then Exit(0);
-  Fr := @Frames[FrameTop - 1];
+  Fr := FrameAt(FrameTop - 1);
   Base := Fr^.Base + A + 1;
   if StackTop < Base + 1 + Argc then StackTop := Base + 1 + Argc;
   if T^.IsDerived then
@@ -8710,7 +8789,7 @@ begin
   begin
     { a rest parameter, an arguments object, not compiled yet: PushBytecodeFrame's work }
     if not PushBytecodeFrame(ObjOf(VA), R[A + 1], @R[A + 2], Argc, Base - 1, 1, VA) then Exit(-1);
-    if Assigned(T^.FieldInit) and not XPushFieldInit(Frames[FrameTop - 1].Closure) then Exit(-1);
+    if Assigned(T^.FieldInit) and not XPushFieldInit(FrameAt(FrameTop - 1)^.Closure) then Exit(-1);
     Exit(2);
   end;
   if (Base + T^.MaxRegs >= STACK_MAX) or FramesFull then
@@ -8721,7 +8800,12 @@ begin
   end;
   if Argc < T^.NumParams then J := Argc + 1 else J := T^.NumParams + 1;
   if J < T^.MaxRegs then FillUndef(@VStack[Base + J], T^.MaxRegs - J);
+  EnsureFrameSlot;
+  {$IFDEF CPUWASM}
+  Fr := FrameAt(FrameTop);
+  {$ELSE}
   Inc(Fr);
+  {$ENDIF}
   Fr^.Closure := VA;
   Fr^.NewTarget := VA;
   Fr^.Tpl := T;
@@ -8803,7 +8887,7 @@ begin
   if (O^.OKind <> okFunction) or ((O^.OFlags and 1) <> 0) then Exit;
   T := PFuncTemplate(O^.Native);
   if not T^.FastCall then Exit;
-  if (Frames[FrameTop - 1].Base + A + 1 + T^.MaxRegs >= STACK_MAX) or FramesFull then Exit;
+  if (FrameAt(FrameTop - 1)^.Base + A + 1 + T^.MaxRegs >= STACK_MAX) or FramesFull then Exit;
   if Argc = 0 then This := VUndefined else This := R[A + 2];
   if not T^.IsStrict and not T^.IsArrow and not IsObject(This) and (This <> VUndefined) and (This <> VNull) then Exit;
   Result := 1;
@@ -9190,7 +9274,8 @@ LGetProp:
               VS[Base] := VB;
               if T^.MaxRegs > 1 then FillUndef(@VS[Base + 1], T^.MaxRegs - 1);
               J := Fr^.Base + A;
-              Fr := @Frames[FrameTop];
+              EnsureFrameSlot;
+              Fr := FrameAt(FrameTop);
               Fr^.Closure := V;
               Fr^.NewTarget := VUndefined;
               Fr^.Tpl := T;
@@ -9880,7 +9965,12 @@ LSetPropSlow:
             inline loop cost about seven instructions a register) }
           NP := T^.MaxRegs;
           if J < NP then FillUndef(@R[J], NP - J);
+          EnsureFrameSlot;
+          {$IFDEF CPUWASM}
+          Fr := FrameAt(FrameTop);
+          {$ELSE}
           Inc(Fr);   { the callee's frame, after the caller's at FrameTop - 1 (Frames never moves) }
+          {$ENDIF}
           Fr^.Closure := VA;
           Fr^.NewTarget := VUndefined;
           Fr^.Tpl := T;
@@ -9917,7 +10007,7 @@ LSetPropSlow:
             InjectThrow := True;
             Exit(-1);
           end;
-          Fr := @Frames[FrameTop - 1];
+          Fr := FrameAt(FrameTop - 1);
           T := Fr^.Tpl;
           R := @VS[Fr^.Base];
           Code := @T^.Code[0];
@@ -9939,7 +10029,7 @@ LSetPropSlow:
           end;
           if J = 2 then
           begin
-            Fr := @Frames[FrameTop - 1];
+            Fr := FrameAt(FrameTop - 1);
             T := Fr^.Tpl;
             R := @VS[Fr^.Base];
             Code := @T^.Code[0];
@@ -9979,7 +10069,7 @@ LSetPropSlow:
             if (StackTop + T^.MaxRegs + 4 >= STACK_MAX) or FramesFull then goto LBail;
             Fr^.PC := Integer((PtrUInt(IP) - PtrUInt(Code)) shr 3);
             if not XGenInline(VB, Fr^.Base + A) then goto LBail;
-            Fr := @Frames[FrameTop - 1];
+            Fr := FrameAt(FrameTop - 1);
             T := Fr^.Tpl;
             R := @VS[Fr^.Base];
             Code := @T^.Code[0];
@@ -10010,7 +10100,7 @@ LSetPropSlow:
           GenYielded := False;
           VS[J] := RootAt(TempTop - 1);
           PopRoots(1);
-          Fr := @Frames[FrameTop - 1];
+          Fr := FrameAt(FrameTop - 1);
           T := Fr^.Tpl;
           StackTop := Fr^.Base + T^.MaxRegs;
           R := @VS[Fr^.Base];
@@ -10041,7 +10131,7 @@ LSetPropSlow:
             begin
               { a for-of's generator completes (as Execute): done, its consumer's loop ends }
               XGenInlineReturn(Fr);
-              Fr := @Frames[FrameTop - 1];
+              Fr := FrameAt(FrameTop - 1);
               T := Fr^.Tpl;
               StackTop := Fr^.Base + T^.MaxRegs;
               R := @VS[Fr^.Base];
@@ -10104,12 +10194,16 @@ LSetPropSlow:
               InjectThrow := True;
               Exit(-1);
             end;
-            Fr := @Frames[FrameTop - 1];
+            Fr := FrameAt(FrameTop - 1);
           end
           else
           begin
             VS[Fr^.RetIdx] := V;
+            {$IFDEF CPUWASM}
+            Fr := FrameAt(FrameTop - 1);
+            {$ELSE}
             Dec(Fr);   { the caller's frame: Frames never moves (allocated once, FRAME_MAX long) }
+            {$ENDIF}
           end;
           T := Fr^.Tpl;
           StackTop := Fr^.Base + T^.MaxRegs;
@@ -10161,8 +10255,8 @@ begin
   R0 := CurRealm;
   RC := R0;
   if MultiRealm then
-    if (FrameTop - 1 > StopFrame) and IsObject(Frames[FrameTop - 2].Closure) and
-       (ObjOf(Frames[FrameTop - 2].Closure)^.OKind = okFunction) then RC := FnRealm(ObjOf(Frames[FrameTop - 2].Closure))
+    if (FrameTop - 1 > StopFrame) and IsObject(FrameAt(FrameTop - 2)^.Closure) and
+       (ObjOf(FrameAt(FrameTop - 2)^.Closure)^.OKind = okFunction) then RC := FnRealm(ObjOf(FrameAt(FrameTop - 2)^.Closure))
     else if FrameTop - 1 = StopFrame then RC := EntryRealm;
   SwitchRealm(RC);
   if Kind = 0 then ThrowTypeError('Derived constructors may only return object or undefined')
@@ -10329,7 +10423,7 @@ begin
   R0 := CurRealm;   { the caller's realm, restored when this returns }
   Counted := InstrCounted or CoverageOn or ProfileOn;
 LReload:
-  Fr := @Frames[FrameTop - 1];
+  Fr := FrameAt(FrameTop - 1);
   { the running function's realm (a call or a return crossed into another) }
   if MultiRealmAny then SyncFrameRealm(Fr);
   Tpl := Fr^.Tpl;
@@ -11355,7 +11449,7 @@ LReload:
             end;
             StackTop := Max(StackTop, Fr^.Base + A + 2 + Argc);
             if not PushBytecodeFrame(O, R[A + 1], @R[A + 2], Argc, Fr^.Base + A, 0, VUndefined) then goto LThrow;
-            if Frames[FrameTop - 1].Tpl^.IsAsync and not Frames[FrameTop - 1].Tpl^.IsGenerator then
+            if FrameAt(FrameTop - 1)^.Tpl^.IsAsync and not FrameAt(FrameTop - 1)^.Tpl^.IsGenerator then
             begin
               V := SuspendNewGenerator;
               StackTop := Fr^.Base + Tpl^.MaxRegs;
@@ -12557,20 +12651,20 @@ LThrow:
       H := @Handlers[HandlerTop];
       while FrameTop - 1 > H^.Frame do
       begin
-        CloseUpvals(Frames[FrameTop - 1].Base);
-        if Frames[FrameTop - 1].Kind = 4 then XGenUnwind;
+        CloseUpvals(FrameAt(FrameTop - 1)^.Base);
+        if FrameAt(FrameTop - 1)^.Kind = 4 then XGenUnwind;
         Dec(FrameTop);
       end;
-      Frames[FrameTop - 1].PC := H^.PC;
+      FrameAt(FrameTop - 1)^.PC := H^.PC;
       VStack[H^.ExcIdx] := Pending;
       Pending := VUndefined;
       goto LReload;
     end;
     while FrameTop > StopFrame do
     begin
-      CloseUpvals(Frames[FrameTop - 1].Base);
-      if (Frames[FrameTop - 1].Kind = 4) and (FrameTop - 1 > StopFrame) then XGenUnwind
-      else if Frames[FrameTop - 1].Kind = 4 then GenDone(ObjOf(Frames[FrameTop - 1].NewTarget));
+      CloseUpvals(FrameAt(FrameTop - 1)^.Base);
+      if (FrameAt(FrameTop - 1)^.Kind = 4) and (FrameTop - 1 > StopFrame) then XGenUnwind
+      else if FrameAt(FrameTop - 1)^.Kind = 4 then GenDone(ObjOf(FrameAt(FrameTop - 1)^.NewTarget));
       Dec(FrameTop);
     end;
     Res := VUndefined;
@@ -12631,7 +12725,12 @@ begin
   TypeofAtoms := nil;
   OSFree(VStack, STACK_MAX * SizeOf(TValue));
   VStack := nil; StackTop := 0;
-  Frames := nil; FrameTop := 0; Handlers := nil; HandlerTop := 0;
+  {$IFDEF CPUWASM}
+  FreeFrameChunks;
+  {$ELSE}
+  Frames := nil;
+  {$ENDIF}
+  FrameTop := 0; Handlers := nil; HandlerTop := 0;
   if OpenUpvals <> nil then FreeMem(OpenUpvals);
   OpenUpvals := nil; OpenCount := 0; OpenCap := 0;
   { a registered root's value goes with the heap: the thread's next engine roots the same thread variables before its
@@ -12669,10 +12768,17 @@ begin
   GCDescribeNative := @DescribeTemplate;
   { Zeroed pages on first touch: an eager GetMem + FillChar of the 32 MB stack
     was 8,192 page faults and 32 MB of RSS in every run, empty script included. }
-  VStack := OSAllocZeroed(STACK_MAX * SizeOf(TValue));
+  VStack := OSAllocReserved(STACK_MAX * SizeOf(TValue));
   if VStack = nil then raise EOutOfMemory.Create('cannot reserve the register stack');
   StackTop := 0;
+  {$IFDEF CPUWASM}
+  FillChar(FrameChunks, SizeOf(FrameChunks), 0);
+  FrameChunks[0] := AllocMem(FRAME_CHUNK_SIZE * SizeOf(TFrame));
+  if FrameChunks[0] = nil then raise EOutOfMemory.Create('cannot reserve the call frame stack');
+  FrameCap := FRAME_CHUNK_SIZE;
+  {$ELSE}
   SetLength(Frames, FRAME_MAX);
+  {$ENDIF}
   FrameTop := 0;
   FrameLimitBase := FRAME_MAX;
   FrameLimit := FRAME_MAX;
@@ -12841,7 +12947,11 @@ begin
   ReleaseSharedBudget;
   { the code a thread's engine published, when the thread ends without freeing the engine }
   {$IFDEF GOCCIA_JIT}JitReleaseCodeMappings;{$ENDIF}
+  {$IFDEF CPUWASM}
+  FreeFrameChunks;
+  {$ELSE}
   Frames := nil;
+  {$ENDIF}
   Handlers := nil;
   ExtraRoots := nil;
   GLexCells := nil;

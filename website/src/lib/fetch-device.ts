@@ -27,6 +27,7 @@ import {
   networkErrorAnswer,
   parseFetchDeviceRequest,
 } from "../../../scripts/lib/fetch-device-codec.mjs";
+import { netVerdict } from "../../../scripts/lib/fetch-device-net.mjs";
 
 // The contract's codec is shared with the Node test host.
 export {
@@ -125,6 +126,21 @@ export function createXhrFetchDevice(options: {
     (url.protocol === "http:" || url.protocol === "https:") &&
     options.allowedHosts.includes(url.hostname);
 
+  const netRefusedScope = (
+    request: FetchDeviceRequest,
+    target: URL,
+    method: string,
+  ): string | null => {
+    const host = bareHost(target);
+    const port = portOf(target);
+    if (netVerdict(request.net, host, port, undefined, method) === "allowed") {
+      return null;
+    }
+    return method && netVerdict(request.net, host, port) === "allowed"
+      ? `${method} ${destinationScope(target)}`
+      : destinationScope(target);
+  };
+
   const perform = (request: FetchDeviceRequest): FetchDeviceAnswer => {
     const url = new URL(request.url);
     if (!allowed(url)) {
@@ -132,6 +148,14 @@ export function createXhrFetchDevice(options: {
         ok: false,
         error: DEVICE_MESSAGES.notAllowed,
         deniedScope: destinationScope(url),
+      };
+    }
+    const initialRefusal = netRefusedScope(request, url, request.method);
+    if (initialRefusal !== null) {
+      return {
+        ok: false,
+        error: DEVICE_MESSAGES.notAllowed,
+        deniedScope: initialRefusal,
       };
     }
     if (!Xhr)
@@ -176,6 +200,7 @@ export function createXhrFetchDevice(options: {
     }
     const finalUrl = xhr.responseURL || url.href;
     const redirected = finalUrl !== url.href;
+    const final = new URL(finalUrl);
     if (redirected) {
       if (request.redirect === "error") {
         return { ok: false, error: DEVICE_MESSAGES.redirectRefused };
@@ -183,12 +208,35 @@ export function createXhrFetchDevice(options: {
       if (request.redirect === "manual") {
         return { ok: false, error: DEVICE_MESSAGES.manualRedirect };
       }
-      const final = new URL(finalUrl);
       if (!allowed(final)) {
         return {
           ok: false,
           error: DEVICE_MESSAGES.notAllowed,
           deniedScope: destinationScope(final),
+        };
+      }
+    }
+    // Browser XHR does not disclose whether a POST response stayed POST or was
+    // downgraded to GET (including a 303 redirect back to the exact same URL),
+    // so require both POST and GET on the final destination before returning it.
+    if (request.method === "POST") {
+      const postFinalRefusal =
+        netRefusedScope(request, final, "POST") ??
+        netRefusedScope(request, final, "GET");
+      if (postFinalRefusal !== null) {
+        return {
+          ok: false,
+          error: DEVICE_MESSAGES.notAllowed,
+          deniedScope: postFinalRefusal,
+        };
+      }
+    } else if (redirected) {
+      const finalRefusal = netRefusedScope(request, final, request.method);
+      if (finalRefusal !== null) {
+        return {
+          ok: false,
+          error: DEVICE_MESSAGES.notAllowed,
+          deniedScope: finalRefusal,
         };
       }
     }

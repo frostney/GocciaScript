@@ -8,7 +8,8 @@
   // what the functions below call, captured before any script runs: a script that replaces a prototype method or a
   // global does not reach into these interfaces
   const { TypeError, String, Number } = G;
-  const defineProperty = Object.defineProperty, ReflectApply = Reflect.apply, MathMax = Math.max;
+  const defineProperty = Object.defineProperty, getOwnPropertyDescriptor = Object.getOwnPropertyDescriptor, ReflectApply = Reflect.apply, MathMax = Math.max;
+  const ObjectCreate = Object.create, ObjectSetPrototypeOf = Object.setPrototypeOf;
   const NumberIsFinite = Number.isFinite, MAX_SAFE_INTEGER = Number.MAX_SAFE_INTEGER;
   const hidden = (o, k, v) => defineProperty(o, k, { __proto__: null, value: v, writable: true, enumerable: false, configurable: true });
   // a list append that defines the index (a setter on Array.prototype must not see it)
@@ -18,20 +19,50 @@
 
   // ---------------- Event ----------------
   let eventState;   // the event's internal record, for EventTarget
-  class Event {
+  let isTrustedGetter;   // the one getter every event's own isTrusted property shares
+  // the EventInit dictionary: null and undefined are an empty one
+  const eventInit = (dict, what) => {
+    if (dict !== undefined && dict !== null && !isObject(dict))
+      throw new TypeError(`Failed to construct '${what}': The provided value is not of type '${what}Init'.`);
+    return dict === undefined || dict === null ? { __proto__: null } : dict;
+  };
+  // WebIDL's DOMString conversion: ToString, which throws for a symbol
+  const toDOMString = (v) => {
+    if (typeof v === 'symbol') throw new TypeError('Cannot convert a Symbol value to a string');
+    return String(v);
+  };
+  // A WebIDL constructor converts its arguments, then creates its object from new.target's "prototype", or from
+  // the interface's own prototype when that is not an object; it never calls the constructor's current parent. A
+  // class constructor would create its object first, from its parent, so Event and CustomEvent extend null, whose
+  // constructor creates nothing: each makes its object with createFrom and returns it stamped by its slots class,
+  // which gives the object the interface's internal slots as a private field.
+  class Stamp extends null { constructor(o) { return o; } }
+  const createFrom = (newTarget, fallback) => { const p = newTarget.prototype; return ObjectCreate(isObject(p) ? p : fallback); };
+  class EventSlots extends Stamp {
     #s;
+    constructor(o, type, bubbles, cancelable, composed) {
+      super(o);
+      this.#s = { type, bubbles, cancelable, composed, target: null, currentTarget: null, phase: 0,
+        canceled: false, stop: false, stopNow: false, dispatching: false, inPassive: false, trusted: false,
+        timeStamp: n.hrNow() };
+      // [LegacyUnforgeable]: an own, non-configurable accessor on each event, with one getter for all of them;
+      // not enumerable, as this runtime's accessors are not (ADR 0104)
+      defineProperty(this, 'isTrusted', { __proto__: null, get: isTrustedGetter, enumerable: false, configurable: false });
+    }
+    static { eventState = (e) => (isObject(e) && #s in e ? e.#s : undefined); }
+  }
+  class Event extends null {
     constructor(type, eventInitDict = undefined) {
       if (arguments.length < 1) throw new TypeError("Failed to construct 'Event': 1 argument required, but only 0 present.");
-      if (eventInitDict !== undefined && eventInitDict !== null && !isObject(eventInitDict))
-        throw new TypeError("Failed to construct 'Event': The provided value is not of type 'EventInit'.");
-      const init = eventInitDict === undefined || eventInitDict === null ? { __proto__: null } : eventInitDict;
+      type = toDOMString(type);
+      const init = eventInit(eventInitDict, 'Event');
       const bubbles = !!init.bubbles, cancelable = !!init.cancelable, composed = !!init.composed;
-      this.#s = { type: String(type), bubbles, cancelable, composed, target: null, currentTarget: null, phase: 0,
-        canceled: false, stop: false, stopNow: false, dispatching: false, inPassive: false, timeStamp: n.hrNow() };
+      return new EventSlots(createFrom(new.target, Event.prototype), type, bubbles, cancelable, composed);
     }
     static #of(e, what) {
-      if (!isObject(e) || !(#s in e)) throw new TypeError(`Event.prototype.${what}: Illegal invocation`);
-      return e.#s;
+      const s = eventState(e);
+      if (s === undefined) throw new TypeError(`Event.prototype.${what}: Illegal invocation`);
+      return s;
     }
     get type() { return Event.#of(this, 'type').type; }
     get target() { return Event.#of(this, 'target').target; }
@@ -46,18 +77,80 @@
     set returnValue(v) { const s = Event.#of(this, 'returnValue'); if (!v && s.cancelable && !s.inPassive) s.canceled = true; }
     get cancelBubble() { return Event.#of(this, 'cancelBubble').stop; }
     set cancelBubble(v) { if (v) Event.#of(this, 'cancelBubble').stop = true; }
-    get isTrusted() { Event.#of(this, 'isTrusted'); return false; }
     get timeStamp() { return Event.#of(this, 'timeStamp').timeStamp; }
     composedPath() { const s = Event.#of(this, 'composedPath'); return s.dispatching && s.currentTarget !== null ? [s.currentTarget] : []; }
     stopPropagation() { Event.#of(this, 'stopPropagation').stop = true; }
     stopImmediatePropagation() { const s = Event.#of(this, 'stopImmediatePropagation'); s.stop = true; s.stopNow = true; }
     preventDefault() { const s = Event.#of(this, 'preventDefault'); if (s.cancelable && !s.inPassive) s.canceled = true; }
-    static { eventState = (e) => (isObject(e) && #s in e ? e.#s : undefined); }
+    // DOM § 2.2 "initialize": an event being dispatched is left as it is
+    initEvent(type, bubbles = false, cancelable = false) {
+      const s = Event.#of(this, 'initEvent');
+      if (arguments.length < 1) throw new TypeError("Failed to execute 'initEvent' on 'Event': 1 argument required, but only 0 present.");
+      type = toDOMString(type);
+      bubbles = !!bubbles;
+      cancelable = !!cancelable;
+      if (s.dispatching) return;
+      s.stop = false; s.stopNow = false; s.canceled = false; s.trusted = false; s.target = null;
+      s.type = type; s.bubbles = bubbles; s.cancelable = cancelable;
+    }
+    static {
+      // a named function, so it reads as "get isTrusted"
+      isTrustedGetter = getOwnPropertyDescriptor({ get isTrusted() { return Event.#of(this, 'isTrusted').trusted; } }, 'isTrusted').get;
+    }
   }
+  ObjectSetPrototypeOf(Event.prototype, Object.prototype);
   Object.defineProperty(Event.prototype, Symbol.toStringTag, { __proto__: null, value: 'Event', configurable: true });
+  // the eventPhase constants, on the interface and its prototype (WebIDL constants)
+  const PHASES = [['NONE', 0], ['CAPTURING_PHASE', 1], ['AT_TARGET', 2], ['BUBBLING_PHASE', 3]];
+  for (let i = 0; i < PHASES.length; i++) {
+    const d = { __proto__: null, value: PHASES[i][1], writable: false, enumerable: true, configurable: false };
+    defineProperty(Event, PHASES[i][0], d);
+    defineProperty(Event.prototype, PHASES[i][0], d);
+  }
+
+  // ---------------- CustomEvent ----------------
+  let customState;   // the CustomEvent's own record ({ detail }), or undefined
+  class CustomEventSlots extends Stamp {
+    #c;
+    constructor(o, detail) { super(o); this.#c = { detail }; }
+    static { customState = (e) => (isObject(e) && #c in e ? e.#c : undefined); }
+  }
+  class CustomEvent extends null {
+    constructor(type, eventInitDict = undefined) {
+      if (arguments.length < 1) throw new TypeError("Failed to construct 'CustomEvent': 1 argument required, but only 0 present.");
+      type = toDOMString(type);
+      // CustomEventInit: EventInit's members first, then detail, each read once
+      const init = eventInit(eventInitDict, 'CustomEvent');
+      const bubbles = !!init.bubbles, cancelable = !!init.cancelable, composed = !!init.composed;
+      const detail = init.detail;
+      const o = new EventSlots(createFrom(new.target, CustomEvent.prototype), type, bubbles, cancelable, composed);
+      return new CustomEventSlots(o, detail === undefined ? null : detail);
+    }
+    static #of(e, what) {
+      const c = customState(e);
+      if (c === undefined) throw new TypeError(`CustomEvent.prototype.${what}: Illegal invocation`);
+      return c;
+    }
+    get detail() { return CustomEvent.#of(this, 'detail').detail; }
+    initCustomEvent(type, bubbles = false, cancelable = false, detail = null) {
+      const c = CustomEvent.#of(this, 'initCustomEvent');
+      if (arguments.length < 1) throw new TypeError("Failed to execute 'initCustomEvent' on 'CustomEvent': 1 argument required, but only 0 present.");
+      type = toDOMString(type);
+      if (eventState(this).dispatching) return;
+      ReflectApply(initEvent, this, [type, bubbles, cancelable]);
+      c.detail = detail;
+    }
+  }
+  // CustomEvent inherits from Event as an interface, but constructing one never calls Event (or whatever a script
+  // makes CustomEvent's parent)
+  ObjectSetPrototypeOf(CustomEvent, Event);
+  ObjectSetPrototypeOf(CustomEvent.prototype, Event.prototype);
+  const initEvent = Event.prototype.initEvent;
+  Object.defineProperty(CustomEvent.prototype, Symbol.toStringTag, { __proto__: null, value: 'CustomEvent', configurable: true });
 
   // ---------------- EventTarget ----------------
   let listenersOf;   // the target's listener list, for AbortSignal
+  let fireEvent;   // (target, type): fire a trusted event, for AbortSignal
   function flatten(options, withPassive) {
     if (!isObject(options)) return { capture: !!options, once: false, passive: false, signal: null };
     const capture = !!options.capture;
@@ -122,6 +215,11 @@
       const s = eventState(event);
       if (s === undefined) throw new TypeError("Failed to execute 'dispatchEvent' on 'EventTarget': parameter 1 is not of type 'Event'.");
       if (s.dispatching) throw new DOMException("Failed to execute 'dispatchEvent' on 'EventTarget': The event is already being dispatched.", 'InvalidStateError');
+      // an event a script dispatches is not trusted
+      s.trusted = false;
+      return this.#dispatch(event, s);
+    }
+    #dispatch(event, s) {
       s.dispatching = true;
       s.target = this;
       s.currentTarget = this;
@@ -155,12 +253,15 @@
       }
       return !s.canceled;
     }
-    static { listenersOf = (t) => t.#listeners; }
+    static {
+      listenersOf = (t) => t.#listeners;
+      // fires an event the engine creates itself, which is trusted (DOM § 2.10 "fire an event")
+      fireEvent = (t, type) => { const event = new Event(type); const s = eventState(event); s.trusted = true; return t.#dispatch(event, s); };
+    }
   }
   Object.defineProperty(EventTarget.prototype, Symbol.toStringTag, { __proto__: null, value: 'EventTarget', configurable: true });
   // EventTarget's own methods, for AbortSignal's internal steps (a script may replace the prototype's)
   const addListener = EventTarget.prototype.addEventListener, removeListener = EventTarget.prototype.removeEventListener;
-  const dispatch = EventTarget.prototype.dispatchEvent;
   void listenersOf;
 
   // ---------------- AbortSignal and AbortController ----------------
@@ -240,7 +341,7 @@
       const algorithms = this.#algorithms;
       this.#algorithms = [];
       for (let i = 0; i < algorithms.length; i++) algorithms[i]();
-      ReflectApply(dispatch, this, [new Event('abort')]);
+      fireEvent(this, 'abort');
     }
     #linkTo(source) {
       const sources = this.#sources;
@@ -306,10 +407,11 @@
   Object.defineProperty(AbortController.prototype, Symbol.toStringTag, { __proto__: null, value: 'AbortController', configurable: true });
 
   hidden(G, 'Event', Event);
+  hidden(G, 'CustomEvent', CustomEvent);
   hidden(G, 'EventTarget', EventTarget);
   hidden(G, 'AbortController', AbortController);
   hidden(G, 'AbortSignal', AbortSignal);
   shared.Event = Event;
   shared.EventTarget = EventTarget;
-  shared.runtimeGlobals.push('EventTarget', 'Event', 'AbortController', 'AbortSignal');
+  shared.runtimeGlobals.push('EventTarget', 'Event', 'CustomEvent', 'AbortController', 'AbortSignal');
 })

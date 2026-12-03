@@ -685,9 +685,10 @@ test("a timer settles the awaited promise", async () => {
 
 A delay is therefore an ordering key, not a duration. A timer-driven suite runs at full speed and reproducibly, and an uncleared `setInterval` cannot hang the run: the drains skip intervals entirely, and every one of them is bounded.
 
-Four more rules make real mode predictable:
+Five more rules make real mode predictable:
 
 - **Timers a test body schedules run at the end of that test**, not at some later idle point. A `setTimeout` written inside a `test()` fires once the body has returned, before the next test starts.
+- **Timers due at the same instant run in the order they were started**, as HTML orders them. An interval counts as started again once its callback and the microtasks it queued have run, so a timeout started before its next tick, from the callback or from a promise callback, runs ahead of that tick. Fake timers keep Vitest's order instead: creation time, then id.
 - **Whatever is left over is dropped when the test ends.** An uncleared interval, or a chain longer than the drain reached, cannot fire inside the next test. Fake-timer state is untouched by this — that queue belongs to the suite.
 - **A timer callback that throws fails the test that scheduled it**, and nothing else: it is reported as `uncaught exception in a timer callback`. It is not delivered to whatever frame happened to be awaiting, so a `try`/`catch` around an unrelated `await` will not see it and that `await` still resolves normally. This is Node's shape — an uncaught top-level error — rather than an exception at the wait. Outside a test runner the same exception fails the run ([Errors — Timer callbacks](errors.md#timer-callbacks)).
 - **Real outstanding work outranks virtual time.** While a `fetch` or an `Atomics.waitAsync` is still in flight, no timer runs: the event loop (`RunEventLoop` in `Goccia.HostAPI`) settles the waits that fall due and waits for the fetches before it fires the next timer. Without that rule `Promise.race([fetch(url), timeoutAfter(ms)])` resolved to the timeout every time, whatever `ms` was, because the virtual clock costs nothing to advance.
