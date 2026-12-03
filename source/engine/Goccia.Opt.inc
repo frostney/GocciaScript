@@ -182,6 +182,11 @@ var
   { per element instruction: the register its receiver was moved from in the same block (an opMov the receiver's
     last write), followed through moves, else its own receiver register }
   OElemFrom: array of Integer;
+  OElemTAW: array of Boolean;   { per register: an element instruction of the region stores through it }
+  { per register OElemTA >= 0: the first of the two spill slots onElemRecv fills with the view's length and its
+    elements' address when nothing in the region can run code, allocate or collect (no embedded instruction, no
+    allocation): no buffer can then be detached and no bytes cell moved before the region exits. -1: none }
+  OTASlot: array of Integer;
   OFactShape: array of PShape;
   OFactKind: array of Byte;
   OEndShape: array of array of PShape;
@@ -1889,6 +1894,7 @@ var Recv, Written: array of Boolean; MovSrc: array of Integer; B, PC, R, NR, WF,
 begin
   SetLength(OElemChecked, ORegs);
   SetLength(OElemTA, ORegs);
+  SetLength(OElemTAW, ORegs);
   SetLength(Recv, ORegs);
   SetLength(Written, ORegs);
   SetLength(MovSrc, ORegs);
@@ -1897,6 +1903,7 @@ begin
   for R := 0 to ORegs - 1 do
   begin
     OElemChecked[R] := False; Recv[R] := False; Written[R] := False; OElemTA[R] := -2;   { -2: no access yet }
+    OElemTAW[R] := False;
   end;
   for B := 1 to OBCount - 1 do
   begin
@@ -1912,6 +1919,7 @@ begin
         if MovSrc[R] >= 0 then R := MovSrc[R];
         OElemFrom[PC] := R;
         Recv[R] := True;
+        if Op = opSetElem then OElemTAW[R] := True;
         if OElemSpec[PC] = ELEM_ARRAY then OElemTA[R] := -1
         else if OElemTA[R] = -2 then OElemTA[R] := OElemSpec[PC]
         else if OElemTA[R] <> OElemSpec[PC] then OElemTA[R] := -1;
@@ -2408,6 +2416,15 @@ begin
     end;
   end;
   { the frame below the saved r15: the spill slots, rsp kept 16-byte aligned }
+  { the cached typed array views' length and elements' address }
+  SetLength(OTASlot, Length(OElemTA));
+  for K := 0 to High(OTASlot) do OTASlot[K] := -1;
+  S := 0;
+  for K := 0 to ONCount - 1 do
+    if ON[K].Op in [onEmbed, onNewObj] then begin S := 1; Break; end;
+  if S = 0 then
+    for K := 0 to High(OTASlot) do
+      if OElemTA[K] >= 0 then begin OTASlot[K] := OSpills; Inc(OSpills, 2); end;
   { the spill slots, then one scratch slot (an elements store's boxed value) }
   OScratch := OSpills * 8;
   OFrame := OSpills * 8 + 8;
@@ -2602,7 +2619,19 @@ end;
 { typed array element node N: rax the view (checked: its kind, the index in rcx below its length, an ordinary
   buffer), then rdx the bytes' address (the element at rdx + rcx << size + DataOff) }
 procedure OTAAddress(N: Integer; Store: Boolean);
+var S: Integer;
 begin
+  if (ON[N].Reg < Length(OTASlot)) and (OTASlot[ON[N].Reg] >= 0) and (OElemTA[ON[N].Reg] = Integer(ON[N].Imm)) then
+  begin
+    { the entry's length (0 when the buffer's bytes are not to be used directly) and elements' address }
+    S := OTASlot[ON[N].Reg] * 8;
+    OLoadG(jCX, ON[N].X);
+    JRex(False, jCX, 0, jSP); JB($3B); JMem(jCX, jSP, S);   { cmp ecx, [rsp + S] }
+    OJccGuardFb(ccAE, N, ofbElem);
+    JRex(False, jCX, 0, jCX); JB($8B); JModRR(jCX, jCX);   { mov ecx, ecx }
+    MovRM(jDX, jSP, S + 8);
+    Exit;
+  end;
   OElemReceiver(N);
   if (ON[N].Reg >= Length(OElemTA)) or (OElemTA[ON[N].Reg] <> Integer(ON[N].Imm)) then
   begin
@@ -2895,7 +2924,7 @@ var
   OTagRax: Int64;
 
 procedure OCode(N: Integer);
-var L, CC, LH, KH, LE, LU: Integer; LS: array[0..8] of Integer; D: Int64; IC: PPropIC;
+var L, CC, LH, KH, LE, LU, R, S, L2, L3: Integer; LS: array[0..8] of Integer; D: Int64; IC: PPropIC;
 begin
   if ON[N].Op <> onStoreTag then OTagRaxOk := False;
   case ON[N].Op of
@@ -3312,6 +3341,31 @@ begin
           ShiftRI(5, jDX, 4, False);
           AluRI(7, jDX, Integer(ON[N].Imm shr 32) - 1, False);
           OJccGuard(ccNE, N);
+          R := Integer(ON[N].Imm and $FFFFFFFF);
+          if (R < Length(OTASlot)) and (OTASlot[R] >= 0) then
+          begin
+            { its length and elements' address for the region's accesses; a buffer whose bytes are not to be
+              used directly, or a length-tracking view, gets length 0: every access then leaves the region }
+            S := OTASlot[R] * 8;
+            Mov32RM(jDX, jAX, PtrInt(@PObj(nil)^.Aux2));
+            MovRM(jCX, jAX, PtrInt(@PObj(nil)^.Aux1));
+            AluRR($31, jCX, jR13, True);
+            if OElemTAW[R] then TestBMI(jCX, PtrInt(@PObj(nil)^.OFlags), bfNoCellWrite)
+            else TestBMI(jCX, PtrInt(@PObj(nil)^.OFlags), bfNoCellRead);
+            L := JccFwd(ccNE);
+            AluRR($85, jDX, jDX, False);
+            L2 := JccFwd(ccS);
+            MovRM(jCX, jCX, PtrInt(@PObj(nil)^.Aux1));
+            AluRR($31, jCX, jR13, True);
+            Mov32RM(jAX, jAX, PtrInt(@PObj(nil)^.Pad));
+            AluRR($01, jCX, jAX, True);
+            MovMR(jSP, S + 8, jCX);
+            L3 := JmpFwd;
+            PatchHere(L); PatchHere(L2);
+            AluRR($31, jDX, jDX, False);
+            PatchHere(L3);
+            MovMR(jSP, S, jDX);
+          end;
         end;
       end;
     onCheckHole:
