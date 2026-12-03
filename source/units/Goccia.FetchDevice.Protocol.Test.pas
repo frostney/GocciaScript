@@ -300,11 +300,17 @@ begin
     'POST', True)).ToBe(True);
   Expect<string>(Scope).ToBe('POST b.example');
 
-  { Even a redirect back to the original URL refuses when GET is disallowed. }
+  { Even without ARedirected and with identical URL, a POST answer lacking
+    finalMethod (e.g. browser XHR after a same-URL 303) requires GET too. }
   Expect<Boolean>(FetchDeviceFinalURLRefused(Capabilities,
     'https://a.example/form', 'https://a.example/form', Scope, Reason,
-    'POST', True)).ToBe(True);
+    'POST', False)).ToBe(True);
   Expect<string>(Scope).ToBe('GET a.example');
+
+  { When a host reports finalMethod=POST on the same URL, POST-only suffices. }
+  Expect<Boolean>(FetchDeviceFinalURLRefused(Capabilities,
+    'https://a.example/form', 'https://a.example/form', Scope, Reason,
+    'POST', False, 'POST')).ToBe(False);
 
   { Allowing both POST and GET on the final target accepts the redirected POST. }
   Capabilities := Capabilities.Allow(gcNet, 'POST b.example');

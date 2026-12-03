@@ -200,6 +200,7 @@ export function createXhrFetchDevice(options: {
     }
     const finalUrl = xhr.responseURL || url.href;
     const redirected = finalUrl !== url.href;
+    const final = new URL(finalUrl);
     if (redirected) {
       if (request.redirect === "error") {
         return { ok: false, error: DEVICE_MESSAGES.redirectRefused };
@@ -207,7 +208,6 @@ export function createXhrFetchDevice(options: {
       if (request.redirect === "manual") {
         return { ok: false, error: DEVICE_MESSAGES.manualRedirect };
       }
-      const final = new URL(finalUrl);
       if (!allowed(final)) {
         return {
           ok: false,
@@ -215,13 +215,23 @@ export function createXhrFetchDevice(options: {
           deniedScope: destinationScope(final),
         };
       }
-      // Browser XHR hides whether a POST redirect preserved POST (307/308) or
-      // downgraded to GET (301/302/303), so require both on redirected POSTs.
-      const finalRefusal =
-        request.method === "POST"
-          ? (netRefusedScope(request, final, "POST") ??
-            netRefusedScope(request, final, "GET"))
-          : netRefusedScope(request, final, request.method);
+    }
+    // Browser XHR does not disclose whether a POST response stayed POST or was
+    // downgraded to GET (including a 303 redirect back to the exact same URL),
+    // so require both POST and GET on the final destination before returning it.
+    if (request.method === "POST") {
+      const postFinalRefusal =
+        netRefusedScope(request, final, "POST") ??
+        netRefusedScope(request, final, "GET");
+      if (postFinalRefusal !== null) {
+        return {
+          ok: false,
+          error: DEVICE_MESSAGES.notAllowed,
+          deniedScope: postFinalRefusal,
+        };
+      }
+    } else if (redirected) {
+      const finalRefusal = netRefusedScope(request, final, request.method);
       if (finalRefusal !== null) {
         return {
           ok: false,

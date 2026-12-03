@@ -77,13 +77,14 @@ function DecodeFetchDeviceAnswer(const AAnswer: TBytes): TGocciaFetchDeviceAnswe
 function FetchDeviceDestinationRefused(
   const ACapabilities: TGocciaCapabilities; const AURL: string;
   out AScope, AReason: string; const AMethod: string = ''): Boolean;
-{ The same for the final URL of a redirect the host followed; False when
-  neither ARedirected nor a differing AFinalURL signals a redirect. When
-  AFinalMethod is supplied (for example by a host that followed redirects
-  itself), the final destination is judged for that method; otherwise a
-  redirected POST is judged conservatively against both POST and GET because
-  a browser host does not disclose whether the redirect preserved POST or
-  downgraded it to GET. }
+{ The same for the final URL of a host's answer. When AFinalMethod is
+  supplied (for example by a host that follows redirects itself), no extra
+  check is needed if the URL did not change and the method stayed the same,
+  and otherwise the final destination is judged for AFinalMethod. When
+  AFinalMethod is omitted for a POST (for example from browser XHR, which
+  cannot distinguish a non-redirected POST from a same-URL 303 downgraded to
+  GET), the final destination is judged conservatively against both POST and
+  GET even when the URL did not change. }
 function FetchDeviceFinalURLRefused(const ACapabilities: TGocciaCapabilities;
   const ARequestURL, AFinalURL: string; out AScope, AReason: string;
   const AMethod: string = ''; const ARedirected: Boolean = False;
@@ -488,19 +489,24 @@ function FetchDeviceFinalURLRefused(const ACapabilities: TGocciaCapabilities;
   const AMethod: string; const ARedirected: Boolean;
   const AFinalMethod: string): Boolean;
 var
-  TargetURL, EffectiveMethod: string;
+  TargetURL, EffectiveMethod, FinalMethodUpper: string;
+  SameURL: Boolean;
 begin
   AScope := '';
   AReason := '';
-  if (not ARedirected) and ((AFinalURL = '') or (AFinalURL = ARequestURL)) then
-    Exit(False);
+  SameURL := (not ARedirected) and ((AFinalURL = '') or (AFinalURL = ARequestURL));
   TargetURL := AFinalURL;
   if TargetURL = '' then
     TargetURL := ARequestURL;
-  if AFinalMethod <> '' then
-    Exit(FetchDeviceDestinationRefused(ACapabilities, TargetURL, AScope,
-      AReason, AFinalMethod));
   EffectiveMethod := UpperCase(AMethod);
+  FinalMethodUpper := UpperCase(AFinalMethod);
+  if FinalMethodUpper <> '' then
+  begin
+    if SameURL and (FinalMethodUpper = EffectiveMethod) then
+      Exit(False);
+    Exit(FetchDeviceDestinationRefused(ACapabilities, TargetURL, AScope,
+      AReason, FinalMethodUpper));
+  end;
   if EffectiveMethod = 'POST' then
   begin
     if FetchDeviceDestinationRefused(ACapabilities, TargetURL, AScope,
@@ -509,6 +515,8 @@ begin
     Exit(FetchDeviceDestinationRefused(ACapabilities, TargetURL, AScope,
       AReason, 'GET'));
   end;
+  if SameURL then
+    Exit(False);
   Result := FetchDeviceDestinationRefused(ACapabilities, TargetURL, AScope,
     AReason, EffectiveMethod);
 end;

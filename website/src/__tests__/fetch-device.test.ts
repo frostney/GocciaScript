@@ -423,6 +423,42 @@ describe("the XMLHttpRequest device", () => {
     });
   });
 
+  test("browser XHR device refuses a same-URL POST response when GET is disallowed", () => {
+    const stub = stubXhr({
+      "https://a.example/form": {
+        status: 200,
+        finalUrl: "https://a.example/form",
+        body: "after-303",
+      },
+    });
+    const handle = createXhrFetchDevice({
+      allowedHosts: ["a.example"],
+      XMLHttpRequest: stub.XMLHttpRequest,
+    });
+    const { head } = decode(
+      handle(
+        request({
+          method: "POST",
+          url: "https://a.example/form",
+          body: encoder.encode("hi"),
+          net: [
+            {
+              allowAll: false,
+              allow: ["POST a.example"],
+              denyAll: false,
+              deny: [],
+            },
+          ],
+        }),
+      ),
+    );
+    expect(head).toEqual({
+      ok: false,
+      error: DEVICE_MESSAGES.notAllowed,
+      deniedScope: "GET a.example",
+    });
+  });
+
   test("a 404 is a response", () => {
     const d = device({
       "https://jokes.example/": {
