@@ -341,6 +341,38 @@ begin
   Result := not AHost and (LowerCase(GetEnvironmentVariable('FPC_TARGET_OS')) = 'wasip1');
 end;
 
+{ Resolves Binaryen's wasm-opt executable for --prod wasm32-wasip1 builds.
+  GOCCIA_WASM_OPT=0 disables post-link optimization; GOCCIA_WASM_OPT=1 requires
+  wasm-opt on PATH (used in CI); any other non-empty value is treated as a path
+  to wasm-opt. When unset, PATH is searched and missing wasm-opt is skipped. }
+function ResolveWasmOptPath(out ARequired: Boolean): string;
+const
+  WASM_OPT_NAME = {$IFDEF WINDOWS}'wasm-opt.exe'{$ELSE}'wasm-opt'{$ENDIF};
+var
+  Setting: string;
+begin
+  ARequired := False;
+  Setting := Trim(GetEnvironmentVariable('GOCCIA_WASM_OPT'));
+  if Setting = '0' then
+    Exit('');
+  if Setting = '1' then
+  begin
+    ARequired := True;
+    Result := ExeSearch(WASM_OPT_NAME, GetEnvironmentVariable('PATH'));
+    Exit;
+  end;
+  if Setting <> '' then
+  begin
+    ARequired := True;
+    if FileExists(Setting) then
+      Result := Setting
+    else
+      Result := ExeSearch(Setting, GetEnvironmentVariable('PATH'));
+    Exit;
+  end;
+  Result := ExeSearch(WASM_OPT_NAME, GetEnvironmentVariable('PATH'));
+end;
+
 { The build of ICU (scripts/build-wasm-icu.sh) that a wasm32-wasip1 engine program links, named by GOCCIA_WASM_ICU, or ''
   for none: such a module reads ICU's data from a file its host offers, and without ICU has Intl without locale data
   (docs/webassembly.md, ICU). Other targets load ICU as a shared library and ignore the variable. }
@@ -864,6 +896,7 @@ var
   Args: TStringList;
   Extra, Word, Cpu: string;
   J: Integer;
+  WasmOptRequired: Boolean;
 begin
   Args := TStringList.Create;
   try
@@ -889,7 +922,20 @@ begin
     Args.Add('-OoNOFASTMATH');
     Args.Add('-dPRODUCTION');
     if BuildMode = bmProd then
-      Args.Add('-Xs')
+    begin
+      Args.Add('-Xs');
+      if LinksWithWasmLd(AHost) then
+      begin
+        { Compact relocations and linker-level optimizations shrink raw and brotli
+          module size even when wasm-opt is absent. Keep target_features when
+          wasm-opt will run so Binaryen auto-detects the exact feature set
+          emitted by FPC and ICU4C, then strips the section afterward. }
+        Args.Add('-k--compress-relocations');
+        Args.Add('-k-O2');
+        if (ResolveWasmOptPath(WasmOptRequired) <> '') or WasmOptRequired then
+          Args.Add('-k--keep-section=target_features');
+      end;
+    end
     else if LinksWithWasmLd(AHost) then
       Args.Add('-Xs-')
     else
@@ -1106,6 +1152,74 @@ end;
 { GOCCIA_VARIANT names a variant build of a program, such as fuzz.yml's AFL-instrumented or heaptrc harness: it goes
   to AOutput followed by the name (build/GocciaFuzzHarnessAfl) and compiles in a unit cache of its own, since FPC
   does not recompile a unit for new options; GOCCIA_FPC_FLAGS carries its compiler options }
+function FileByteSize(const APath: string): Int64;
+var
+  Stream: TFileStream;
+begin
+  Result := 0;
+  if not FileExists(APath) then
+    Exit;
+  Stream := TFileStream.Create(APath, fmOpenRead or fmShareDenyNone);
+  try
+    Result := Stream.Size;
+  finally
+    Stream.Free;
+  end;
+end;
+
+{ Runs Binaryen wasm-opt on a linked --prod wasm32-wasip1 module (ADR 0256).
+  --one-caller-inline-max-function-size=100 is required: Binaryen's default (-1)
+  inlines the single-caller interpreter FastLoop into Execute, creating a ~179 KB
+  function that regresses AWFY ~1.83x under V8 TurboFan. --strip-target-features
+  removes the target_features section that wasm-ld kept so wasm-opt auto-detects
+  the exact WebAssembly feature set emitted by FPC and ICU4C. }
+procedure OptimizeWasmModule(const AModulePath: string);
+var
+  WasmOptPath, TempOutput, OutputText: string;
+  Required: Boolean;
+  BeforeBytes, AfterBytes: Int64;
+begin
+  WasmOptPath := ResolveWasmOptPath(Required);
+  if WasmOptPath = '' then
+  begin
+    if Required then
+    begin
+      WriteLn('GOCCIA_WASM_OPT requires wasm-opt, but it was not found');
+      Halt(1);
+    end;
+    if Trim(GetEnvironmentVariable('GOCCIA_WASM_OPT')) <> '0' then
+      WriteLn('wasm-opt not found on PATH; skipping Binaryen post-link optimization');
+    Exit;
+  end;
+  BeforeBytes := FileByteSize(AModulePath);
+  TempOutput := AModulePath + '.wasm-opt.tmp';
+  if FileExists(TempOutput) then
+    DeleteFile(TempOutput);
+  if not RunCommand(WasmOptPath, [
+    '-O3',
+    '--one-caller-inline-max-function-size=100',
+    '--strip-target-features',
+    AModulePath,
+    '-o', TempOutput
+  ], OutputText, [poRunIdle, poStderrToOutPut]) then
+  begin
+    if FileExists(TempOutput) then
+      DeleteFile(TempOutput);
+    PrintBuildFailureAndExit(OutputText, 'wasm-opt failed for ' + AModulePath);
+  end;
+  if FileExists(AModulePath) then
+    DeleteFile(AModulePath);
+  if not RenameFile(TempOutput, AModulePath) then
+  begin
+    if FileExists(TempOutput) then
+      DeleteFile(TempOutput);
+    WriteLn('Failed to replace ', AModulePath, ' with wasm-opt output');
+    Halt(1);
+  end;
+  AfterBytes := FileByteSize(AModulePath);
+  WriteLn('Optimized ', AModulePath, ' with wasm-opt (', BeforeBytes, ' -> ', AfterBytes, ' bytes)');
+end;
+
 procedure BuildEngineProgram(const ASource, ATarget, AOutput: string);
 var
   UnitDir, Output, HostOutput, TargetOutput, Variant, Program_: string;
@@ -1148,6 +1262,8 @@ begin
     TargetOutput := GocciaExecutable(Program_, False);
     if not CompileEngineProgram(ASource, UnitDir, TargetOutput, ATarget, Output) then
       PrintBuildFailureAndExit(Output, TargetOutput + ' build failed');
+    if LinksWithWasmLd(False) and (BuildMode = bmProd) then
+      OptimizeWasmModule(TargetOutput);
     WriteLn(TargetOutput, ' built successfully');
     Exit;
   end;
