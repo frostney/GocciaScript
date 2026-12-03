@@ -78,6 +78,24 @@ query($owner:String!,$name:String!,$oid:GitObjectID!,$after:String){
 ROLLUP_PAGE_LIMIT = 50
 
 
+# GitHub Actions' GitHub App. Every workflow run has a check suite of its own
+# from this app on the run's commit, and keeps it through reruns.
+ACTIONS_APP_ID = 15368
+
+
+# A commit's GitHub Actions check suites, each with the workflow run it
+# belongs to. GraphQL reads these from the suites themselves, not from the run
+# listing filtered by head_sha, which can lag behind them.
+COMMIT_SUITES_QUERY = """
+query($owner:String!,$name:String!,$oid:GitObjectID!,$after:String){
+  repository(owner:$owner,name:$name){object(oid:$oid){__typename ... on Commit{oid
+    checkSuites(first:100,after:$after,filterBy:{appId:%d}){totalCount pageInfo{hasNextPage endCursor}
+      nodes{databaseId repository{nameWithOwner} workflowRun{databaseId}}}}}}
+}
+""" % ACTIONS_APP_ID
+SUITE_PAGE_LIMIT = 10
+
+
 COMMIT_HEAD_QUERY = """
 query($owner:String!,$name:String!,$oid:GitObjectID!){
   repository(owner:$owner,name:$name){object(oid:$oid){__typename ... on Commit{oid}}}
@@ -251,8 +269,71 @@ def rollup_checks(gh: Gh, repo: str, oid: Any, rollup: Any) -> list[dict[str, An
     return sorted(checks, key=lambda item: str(item["name"]))
 
 
+def actions_suites(gh: Gh, repo: str, sha: str, rest_page_size: int) -> dict[int, int | None]:
+    """The commit's GitHub Actions check suites in REPO, each with its workflow run's id, or None where GitHub names none.
+
+    While GraphQL is rate limited, REST names the suites but not their runs.
+    A commit GitHub does not know has none.
+    """
+    owner, name = repo_parts(repo)
+    try:
+        suites: dict[int, int | None] = {}
+        after, cursors, total, seen = None, set(), None, set()
+        for _ in range(SUITE_PAGE_LIMIT):
+            data = gh.graphql(COMMIT_SUITES_QUERY, {"owner": owner, "name": name, "oid": sha, "after": after})
+            commit = (data.get("repository") or {}).get("object")
+            if commit is None:
+                return {}
+            page = commit.get("checkSuites") if isinstance(commit, dict) else None
+            # A page that is missing or changes its count is a read to retry, never the end of the list.
+            if (not isinstance(commit, dict) or commit.get("__typename") != "Commit" or commit.get("oid") != sha
+                    or not isinstance(page, dict) or not isinstance(page.get("nodes"), list)
+                    or type(page.get("totalCount")) is not int):
+                raise TransientError(f"commit {sha}'s check suites page after {after!r} is incomplete")
+            if total is not None and page["totalCount"] != total:
+                raise TransientError(f"commit {sha}'s check suite count changed while it was read")
+            total = page["totalCount"]
+            for node in page["nodes"]:
+                if not isinstance(node, dict) or type(node.get("databaseId")) is not int:
+                    raise TransientError(f"commit {sha} has a check suite without an id")
+                if node["databaseId"] in seen:
+                    raise TransientError(f"commit {sha}'s check suites list suite {node['databaseId']} twice")
+                seen.add(node["databaseId"])
+                # A fork's suites can sit on the same commit; only this repository's runs are its census.
+                if str((node.get("repository") or {}).get("nameWithOwner") or "").lower() != repo.lower():
+                    continue
+                run = (node.get("workflowRun") or {}).get("databaseId")
+                suites[node["databaseId"]] = run if type(run) is int else None
+            info = page.get("pageInfo") or {}
+            if not info.get("hasNextPage"):
+                if len(seen) != total:
+                    raise TransientError(f"commit {sha}'s check suites listed {len(seen)} of {total}")
+                return suites
+            after = info.get("endCursor")
+            if not after or after in cursors:
+                raise TransientError(f"commit {sha}'s check suites have another page but no new cursor")
+            cursors.add(after)
+        raise WaitError(f"commit {sha} has more than {SUITE_PAGE_LIMIT * 100} GitHub Actions check suites")
+    except RateLimited:
+        gh.metrics.rate_limit_fallbacks += 1
+        items = rest_census(
+            gh.rest_pages(f"repos/{repo}/commits/{sha}/check-suites?app_id={ACTIONS_APP_ID}&per_page={rest_page_size}"),
+            "check_suites", "check suite",
+        )
+        return {item["id"]: None for item in items}
+
+
 def head_runs(gh: Gh, repo: str, sha: str, rest_page_size: int, listing: dict[str, Any] | None = None) -> list[dict[str, Any]]:
-    """Every workflow run for the exact commit, read once per observation when LISTING is shared."""
+    """Every workflow run for the exact commit, read once per observation when LISTING is shared.
+
+    GitHub's run listing filtered by head_sha has left out a commit's runs
+    for an hour after they finished, while the commit's check suites named
+    them. So the listing is checked against the commit's GitHub Actions check
+    suites, one for each run, and a run it leaves out is read by its id.
+    LISTING then keeps, under `lag:<sha>`, the suites the listing left out
+    (`suites`), the runs read by id (`readById`) and the suites whose run
+    GitHub does not name yet (`unread`).
+    """
     if listing is not None and sha in listing:
         return listing[sha]
     runs = rest_census(
@@ -260,6 +341,22 @@ def head_runs(gh: Gh, repo: str, sha: str, rest_page_size: int, listing: dict[st
         "workflow_runs",
         "workflow run",
     )
+    listed = {run.get("check_suite_id") for run in runs}
+    missing = {suite: run for suite, run in actions_suites(gh, repo, sha, rest_page_size).items() if suite not in listed}
+    if missing:
+        read = []
+        for run_id in sorted({run for run in missing.values() if run is not None}):
+            run = gh.rest(f"repos/{repo}/actions/runs/{run_id}")
+            if not isinstance(run, dict) or run.get("id") != run_id:
+                raise TransientError(f"workflow run {run_id} could not be read by its id")
+            read.append(run)
+        runs = sorted(runs + read, key=lambda item: item["id"])
+        if listing is not None:
+            listing[f"lag:{sha}"] = {
+                "suites": sorted(missing),
+                "readById": [run["id"] for run in read],
+                "unread": sorted(suite for suite, run in missing.items() if run is None),
+            }
     if listing is not None:
         listing[sha] = runs
     return runs
@@ -897,8 +994,12 @@ def workflow_census(
     if observed != head:
         return observation
     runs = head_runs(gh, repo, head, rest_page_size, listing)
+    lag = listing.get(f"lag:{head}")
+    if lag:
+        observation["listingLag"] = lag
     if number is not None and silent is not None:
-        note_silence(gh, repo, number, head, not runs, silent, observation)
+        # A check suite whose run GitHub does not name yet is a run all the same.
+        note_silence(gh, repo, number, head, not runs and not (lag or {}).get("unread"), silent, observation)
     observation["runs"] = []
     observation["unboundRuns"] = []
     for run in runs:
@@ -1192,12 +1293,14 @@ def cancelled_duplicates(observation: dict[str, Any], older_run: str) -> list[di
 def census_digest(observation: dict[str, Any], checks: set[str]) -> str:
     """The digest two observations must share to confirm a stable census.
 
-    It covers the runs and the named CHECKS. Unbound runs are left out: they
+    It covers the runs and the named CHECKS. Where the run listing lagged,
+    the runs are the same however they were read, so `listingLag` is left
+    out. Unbound runs are left out too: they
     keep arriving on a default-branch commit, for example one repository
     dispatch for each preview deployment, and decide nothing about it. So are
     checks nobody named, which decide nothing either.
     """
-    kept = {key: value for key, value in observation.items() if key != "unboundRuns"}
+    kept = {key: value for key, value in observation.items() if key not in {"unboundRuns", "listingLag"}}
     if "checks" in kept:
         kept["checks"] = [check for check in kept["checks"] if check.get("name") in checks]
     return stable_digest(kept)
@@ -1372,6 +1475,15 @@ class WorkflowCensusGate:
         if failures:
             self.previous = None
             return "changed", "a workflow run, job or check reached a non-success terminal result: " + "; ".join(failures)
+        lag = observation.get("listingLag") or {}
+        if lag.get("unread"):
+            # A run GitHub does not name may still be going and could share a
+            # rerun's concurrency group, so it holds recovery as well as success.
+            self.previous = None
+            return "waiting", (
+                f"GitHub's run listing for the head leaves out the workflow runs of its GitHub Actions check suites "
+                f"{', '.join(map(str, lag['unread']))}, and GitHub does not name those runs yet"
+            )
         runs = deciding_runs(observation)
         # Superseded and unbound runs count too: a rerun could cancel any
         # active run that shares its concurrency group.
@@ -1468,7 +1580,11 @@ class WorkflowCensusGate:
             f"; {len(unbound)} runs of events GitHub records on the default branch's latest commit "
             "were not counted (unboundRuns)" if unbound else ""
         )
-        return "satisfied", f"all {summary} on the head succeeded across two identical observations{uncounted}"
+        lagged = (
+            f"; GitHub's run listing for the head left out {len(lag['readById'])} runs, "
+            "read by id from the commit's check suites (listingLag)" if lag.get("readById") else ""
+        )
+        return "satisfied", f"all {summary} on the head succeeded across two identical observations{uncounted}{lagged}"
 
 
 def workflow_snapshot(gh: Gh, repo: str, run_id: int) -> dict[str, Any]:

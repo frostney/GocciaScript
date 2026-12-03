@@ -234,6 +234,21 @@ requires its own identity flags, which `--help` also lists:
     run on the head ends the silence. Ten minutes with no run while GitHub has
     computed mergeability goes on waiting: the repository may run nothing for
     the pull request.
+  - GitHub's run listing filtered by a commit can leave out its runs for an
+    hour after they finished, while the commit's check suites name them, as
+    seen on 2 Dec 2026. GitHub Actions gives every workflow run a check suite
+    of its own on its commit, so each census checks the listing against the
+    commit's GitHub Actions check suites and reads a run the listing leaves
+    out by its id. The observation's `listingLag` then names the suites the
+    listing left out (`suites`), the runs read by id (`readById`) and the
+    suites whose run GitHub does not name yet (`unread`), and a `satisfied`
+    reason says how many runs were read by id. While a suite is `unread` the
+    census waits, naming it: its run may still be going, so a cancelled
+    duplicate is not yet `recoverable`, and the head is not silent. A suite
+    listing that is incomplete, overlaps or changes its count while it is
+    read is read again, never taken as the whole. While GraphQL is
+    rate limited, REST names the suites but not their runs, so each one the
+    listing leaves out is `unread` until GraphQL answers again.
   - `--all-workflows` does not cover commit statuses or check runs from other
     apps, such as CodeRabbit or Vercel. Add a `--check` for each one the caller
     needs; the wait then also requires those contexts to succeed.
@@ -304,7 +319,8 @@ all skipped is no evidence. A workflow without `workflow_dispatch`
 cannot start that way; if it is required, if a needed one is in `unread`, or
 if there is no candidate, as for a fork's branch, report the stall. `invalidated` means the
 expected head, ref, or saved identity no longer matches, `timed-out` means the
-deadline passed, and `cancelled` means the wait was interrupted. These exit 0;
+deadline passed, its reason giving what the wait still waited for and, when its
+last read failed or GitHub's budget held the next one, why it read no more, and `cancelled` means the wait was interrupted. These exit 0;
 `operational-error` exits 2. `inspect` can also report `waiting`.
 
 GitHub moves a pull request's head to a pushed commit some seconds after
@@ -341,6 +357,7 @@ fact, or when GitHub exposes the fact only through REST.
 Every agent and person signed in to one GitHub account shares its hourly REST
 budget of 5,000 requests, and the publication guard and reviews need some of
 it. A workflow census reads the head's runs and each run's jobs through REST,
+and the commit's check suites through GraphQL,
 so the helper keeps that use low:
 
 - Each REST read repeats the ETag of its last answer. GitHub answers an
