@@ -302,7 +302,7 @@ export function summarizeHardwareClasses(
     });
   }
 
-  return [...byKey.values()].sort((left, right) => {
+  const sorted = [...byKey.values()].sort((left, right) => {
     const rank = (option: HardwareClassOption) =>
       option.recorded ? 0 : option.mixed ? 1 : 2;
     const rankDiff = rank(left) - rank(right);
@@ -315,6 +315,23 @@ export function summarizeHardwareClasses(
     }
     return Date.parse(right.latestCreatedAt) - Date.parse(left.latestCreatedAt);
   });
+
+  // Disambiguate colliding short labels (e.g. 4 vCPU vs 8 vCPU on the same CPU
+  // and cloud, or multiple mixed-CPU combinations) so every filter button has a
+  // distinct visible and accessible name.
+  const labelCounts = new Map<string, number>();
+  for (const option of sorted) {
+    labelCounts.set(
+      option.shortLabel,
+      (labelCounts.get(option.shortLabel) ?? 0) + 1,
+    );
+  }
+  for (const option of sorted) {
+    if ((labelCounts.get(option.shortLabel) ?? 0) > 1) {
+      option.shortLabel = option.label;
+    }
+  }
+  return sorted;
 }
 
 // Selects the default hardware class for like-for-like trend comparison.
@@ -344,4 +361,32 @@ export function filterPointsByHardwareClass<T extends HardwareTaggedPoint>(
 ): T[] {
   if (selectedKey === ALL_HARDWARE_KEY) return [...points];
   return points.filter((point) => point.hardwareClassKey === selectedKey);
+}
+
+export function resolveHardwareSelection<T extends HardwareTaggedPoint>(
+  points: readonly T[],
+  explicitKey: string | null,
+): {
+  options: HardwareClassOption[];
+  selectedKey: string;
+  selectedOption: HardwareClassOption | null;
+  visiblePoints: T[];
+} {
+  const options = summarizeHardwareClasses(points);
+  const selectedKey =
+    options.length === 1
+      ? options[0].key
+      : explicitKey === ALL_HARDWARE_KEY
+        ? ALL_HARDWARE_KEY
+        : explicitKey && options.some((option) => option.key === explicitKey)
+          ? explicitKey
+          : defaultHardwareClassKey(points);
+  const selectedOption =
+    options.find((option) => option.key === selectedKey) ?? null;
+  return {
+    options,
+    selectedKey,
+    selectedOption,
+    visiblePoints: filterPointsByHardwareClass(points, selectedKey),
+  };
 }

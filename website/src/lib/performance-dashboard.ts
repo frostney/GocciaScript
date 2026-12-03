@@ -48,7 +48,6 @@ type NormalizedReport = {
     engineVersions: Record<string, string>;
     engineNames: string[];
     repetitions: number | null;
-    hardware: RunnerHardware | null;
   };
   geomeanRatios: Record<string, number>;
   targets: Array<{
@@ -264,7 +263,6 @@ function normalizeReport(
       engineNames,
       repetitions:
         typeof options.repetitions === "number" ? options.repetitions : null,
-      hardware: extractRunnerHardware(metadata.platform),
     },
     targets,
     geomeanRatios,

@@ -1476,6 +1476,7 @@ console.log('cross-engine-report: runner hardware metadata...');
     '/sys/devices/virtual/dmi/id/sys_vendor': 'Microsoft Corporation\n',
     '/sys/devices/virtual/dmi/id/product_name': 'Virtual Machine\n',
   };
+  let lscpuEnv = null;
   const azure = collectPlatformMetadata({
     platform: 'linux',
     release: '7.0.0-1020-azure',
@@ -1485,8 +1486,12 @@ console.log('cross-engine-report: runner hardware metadata...');
       if (fileName in azureFiles) return azureFiles[fileName];
       throw new Error('ENOENT');
     },
-    spawn: () => ({ status: 0, stdout: 'Hypervisor vendor: Microsoft\n' }),
+    spawn: (command, _args, options) => {
+      if (command === 'lscpu') lscpuEnv = options?.env ?? null;
+      return { status: 0, stdout: 'Hypervisor vendor: Microsoft\n' };
+    },
   });
+  assertEqual(lscpuEnv?.LC_ALL, 'C', 'runs lscpu under LC_ALL=C for locale-independent parsing');
   assertEqual(azure.cpuModel, 'AMD EPYC 7763 64-Core Processor', 'normalizes CPU model whitespace');
   assertEqual(azure.cpuVendor, 'AuthenticAMD', 'reads CPU vendor from /proc/cpuinfo');
   assertEqual(azure.cpuFamily, 25, 'reads CPU family');

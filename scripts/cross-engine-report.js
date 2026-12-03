@@ -216,8 +216,8 @@ function resolveEngines(options) {
   return engines;
 }
 
-function commandText(command, args, spawn = spawnSync) {
-  const proc = spawn(command, args, { encoding: 'utf8' });
+function commandText(command, args, spawn = spawnSync, extraOptions = {}) {
+  const proc = spawn(command, args, { encoding: 'utf8', ...extraOptions });
   if (proc.error || proc.status !== 0) return '';
   return (proc.stdout || proc.stderr || '').trim();
 }
@@ -358,7 +358,9 @@ function collectPlatformMetadata({
     cpuModelId = cpuinfo.cpuModelId;
     cpuStepping = cpuinfo.cpuStepping;
 
-    const lscpu = parseLscpu(commandText('lscpu', [], spawn));
+    const lscpu = parseLscpu(commandText('lscpu', [], spawn, {
+      env: { ...process.env, LC_ALL: 'C' },
+    }));
     cpuModel = cpuModel || lscpu.cpuModel;
     cpuVendor = cpuVendor || lscpu.cpuVendor;
     if (cpuFamily === null) cpuFamily = lscpu.cpuFamily;
@@ -392,6 +394,7 @@ function collectPlatformMetadata({
 
 function platformHardwareSignature(platform) {
   if (!platform || typeof platform !== 'object') return 'unknown';
+  const cloud = cleanMetadataText(platform.cloud);
   return JSON.stringify({
     os: cleanMetadataText(platform.os),
     arch: cleanMetadataText(platform.arch),
@@ -399,7 +402,7 @@ function platformHardwareSignature(platform) {
     cpuModel: cleanMetadataText(platform.cpuModel),
     cpuFamily: parseNonNegativeInt(platform.cpuFamily),
     cpuModelId: parseNonNegativeInt(platform.cpuModelId),
-    cloud: cleanMetadataText(platform.cloud),
+    cloud: cloud ? cloud.toLowerCase() : null,
     machineProduct: specificMachineProduct(platform.machineProduct),
   });
 }

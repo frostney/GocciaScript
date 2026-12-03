@@ -1358,4 +1358,139 @@ describe("Runner hardware classes and AWFY per-run pointers", () => {
     ]);
     expect(runs.map((run) => run.runId)).toEqual([201, 202]);
   });
+
+  test("extracts JetStream single and mixed hardware, deduplicates runs, disambiguates short labels, and matches cross-engine-report signatures", async () => {
+    const { performanceDashboardTestApi } = await import(
+      "@/lib/performance-dashboard"
+    );
+    const {
+      ALL_HARDWARE_KEY,
+      hardwareClassKey,
+      resolveHardwareSelection,
+      summarizeHardwareClasses,
+    } = await import("@/lib/performance-hardware");
+    const crossEngine = (await import(
+      "../../../scripts/cross-engine-report.js"
+    )) as {
+      platformHardwareSignature: (platform: Record<string, unknown>) => string;
+    };
+
+    const epyc4 = {
+      os: "linux",
+      release: "7.0.0-1020-azure",
+      arch: "x64",
+      cpus: 4,
+      cpuModel: "AMD EPYC 7763 64-Core Processor",
+      cpuFamily: 25,
+      cpuModelId: 1,
+      cloud: "Azure",
+      machineProduct: "Virtual Machine",
+    };
+    const epyc8 = { ...epyc4, cpus: 8, cloud: "azure" };
+    const mixedPlatform = {
+      os: "linux",
+      arch: "x64",
+      cpus: 4,
+      cpuModel: null,
+      mixed: true,
+      cpuModels: [
+        "AMD EPYC 7763 64-Core Processor",
+        "AMD EPYC 9V74 80-Core Processor",
+      ],
+      cloud: "azure",
+    };
+
+    const jsSingle = summaryFromReport({
+      metadata: {
+        driver: { version: 2 },
+        corpus: { jetStream: { commit: "js-sha" } },
+        platform: epyc4,
+        engines: [
+          { name: "goccia", version: "0.19" },
+          { name: "qjs", version: "2026-06-04" },
+          { name: "node", version: "v26" },
+        ],
+        options: { repetitions: 6, engineOrder: "alternate" },
+      },
+      targets: [
+        {
+          name: "hash-map",
+          iterations: 3,
+          summary: {
+            engineStats: {
+              goccia: { ok: 6 },
+              qjs: { ok: 6 },
+              node: { ok: 6 },
+            },
+          },
+        },
+      ],
+      geomeanRatios: { goccia_over_qjs: 0.25, goccia_over_node: 3.1 },
+    });
+    expect(jsSingle.hardware?.cpuModel).toBe("AMD EPYC 7763 64-Core Processor");
+    expect(jsSingle.hardware?.cloud).toBe("azure");
+
+    // Parity between scripts/cross-engine-report.js and website/src/lib/performance-hardware.ts
+    expect(crossEngine.platformHardwareSignature(epyc4)).toBe(
+      hardwareClassKey(jsSingle.hardware),
+    );
+
+    const jsMixed = summaryFromReport({
+      metadata: {
+        driver: { version: 2 },
+        corpus: { jetStream: { commit: "js-sha" } },
+        platform: mixedPlatform,
+        engines: [
+          { name: "goccia", version: "0.19" },
+          { name: "qjs", version: "2026-06-04" },
+          { name: "node", version: "v26" },
+        ],
+        options: { repetitions: 6, engineOrder: "alternate" },
+      },
+      targets: [],
+      geomeanRatios: {},
+    });
+    expect(jsMixed.hardware?.mixed).toBe(true);
+    expect(jsMixed.hardware?.cpuModel).toBeNull();
+    expect(jsMixed.hardware?.cpuModels).toEqual([
+      "AMD EPYC 7763 64-Core Processor",
+      "AMD EPYC 9V74 80-Core Processor",
+    ]);
+
+    // Disambiguate colliding short labels (e.g. 4 vCPU vs 8 vCPU on same CPU/cloud)
+    const makeRun = (runId: number, createdAt: string, hardware: unknown) => ({
+      runId,
+      runNumber: runId,
+      artifactId: runId,
+      runUrl: `https://example.test/run/${runId}`,
+      headSha: "a".repeat(40),
+      shortSha: `sha${runId}`,
+      createdAt,
+      summary: { ...jsSingle, hardware },
+    });
+    const suiteData = await performanceDashboardTestApi.buildSuiteData(
+      "awfy",
+      [
+        makeRun(1, "2026-12-03T06:00:00.000Z", epyc4),
+        // Duplicate runId (e.g. legacy daily pointer + per-run pointer for same run) deduplicates cleanly.
+        makeRun(1, "2026-12-03T06:00:00.000Z", epyc4),
+        makeRun(2, "2026-12-03T12:00:00.000Z", epyc8),
+      ],
+      async () => null,
+    );
+    expect(suiteData.timeline.map((point) => point.runId)).toEqual([1, 2]);
+    const options = summarizeHardwareClasses(suiteData.timeline);
+    expect(options).toHaveLength(2);
+    expect(options[0]?.shortLabel).not.toBe(options[1]?.shortLabel);
+    expect(options.map((option) => option.shortLabel).sort()).toEqual([
+      "AMD EPYC 7763 64-Core Processor · 4 vCPU · Azure",
+      "AMD EPYC 7763 64-Core Processor · 8 vCPU · Azure",
+    ]);
+
+    // Single-class slice coerces explicit ALL_HARDWARE_KEY to the sole option.
+    const singleSlice = suiteData.timeline.slice(0, 1);
+    const resolved = resolveHardwareSelection(singleSlice, ALL_HARDWARE_KEY);
+    expect(resolved.selectedKey).toBe(singleSlice[0]?.hardwareClassKey ?? "");
+    expect(resolved.selectedOption?.key).toBe(singleSlice[0]?.hardwareClassKey);
+  });
 });

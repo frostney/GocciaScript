@@ -15,10 +15,8 @@ import type {
 import { GOCCIA_JIT_DEFAULT_SINCE_LABEL } from "@/lib/performance-engines";
 import {
   ALL_HARDWARE_KEY,
-  defaultHardwareClassKey,
-  filterPointsByHardwareClass,
   type HardwareClassOption,
-  summarizeHardwareClasses,
+  resolveHardwareSelection,
 } from "@/lib/performance-hardware";
 
 type TimelineRange = "14d" | "30d" | "all";
@@ -180,32 +178,6 @@ function pointLabel(
   return `${when} (${point.hardwareLabel}), relative to QuickJS: ${SERIES.map(
     (series) => `${series.shortLabel} ${ratio(point[series.key])}`,
   ).join(", ")}`;
-}
-
-function resolveHardwareSelection(
-  points: PerformanceTimelinePoint[],
-  explicitKey: string | null,
-): {
-  options: HardwareClassOption[];
-  selectedKey: string;
-  selectedOption: HardwareClassOption | null;
-  visiblePoints: PerformanceTimelinePoint[];
-} {
-  const options = summarizeHardwareClasses(points);
-  const selectedKey =
-    explicitKey === ALL_HARDWARE_KEY
-      ? ALL_HARDWARE_KEY
-      : explicitKey && options.some((option) => option.key === explicitKey)
-        ? explicitKey
-        : defaultHardwareClassKey(points);
-  const selectedOption =
-    options.find((option) => option.key === selectedKey) ?? null;
-  return {
-    options,
-    selectedKey,
-    selectedOption,
-    visiblePoints: filterPointsByHardwareClass(points, selectedKey),
-  };
 }
 
 function interpreterSpreadSummary(
@@ -598,15 +570,18 @@ function HardwareFilterBar({
       <p className="perf-hardware-summary">
         {selectedOption ? (
           <>
-            Comparing {visiblePoints.length} of {totalInRange} runs in{" "}
-            {rangeLabel} on <strong>{selectedOption.label}</strong>.
+            {visiblePoints.length === totalInRange
+              ? `Showing ${visiblePoints.length} ${visiblePoints.length === 1 ? "run" : "runs"}`
+              : `Comparing ${visiblePoints.length} of ${totalInRange} runs`}{" "}
+            in {rangeLabel} on <strong>{selectedOption.label}</strong>.
             {spread ? ` ${spread}` : ""}
           </>
         ) : (
           <>
-            Showing all {totalInRange} runs across {options.length} runner
-            hardware classes in {rangeLabel}. Trend lines never connect runs
-            from different hardware classes.
+            Showing all {totalInRange} {totalInRange === 1 ? "run" : "runs"}{" "}
+            across {options.length} runner hardware{" "}
+            {options.length === 1 ? "class" : "classes"} in {rangeLabel}. Trend
+            lines never connect runs from different hardware classes.
           </>
         )}
       </p>

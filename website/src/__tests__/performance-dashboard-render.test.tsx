@@ -251,4 +251,46 @@ describe("Performance Barometer page", () => {
     expect(multiText).toContain("AMD EPYC 7763 · Azure 1");
     expect(multiText).toContain("All runners 3");
   });
+
+  test("keeps a single mixed-CPU class selected with clean singular wording", () => {
+    const mixed: RunnerHardware = {
+      os: "linux",
+      arch: "x64",
+      cpus: 4,
+      cpuModel: null,
+      mixed: true,
+      cpuModels: [
+        "AMD EPYC 7763 64-Core Processor",
+        "AMD EPYC 9V74 80-Core Processor",
+      ],
+      cloud: "azure",
+    };
+    const mixedPoint = point(20, "2026-12-03T10:00:00.000Z", {
+      hardware: mixed,
+      gocciaJitOverQuickjs: 0.24,
+      gocciaInterpreterOverQuickjs: 0.72,
+      compatibilityKey: "k-mixed",
+    });
+    const mixedHtml = renderToStaticMarkup(
+      <PerformanceDashboard
+        data={{
+          ...data,
+          awfy: {
+            ...suite,
+            latest: mixedPoint,
+            latestComplete: mixedPoint,
+            timeline: [mixedPoint],
+          },
+        }}
+      />,
+    );
+    const mixedText = mixedHtml.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+    expect(mixedHtml).toContain('aria-pressed="true"');
+    expect(mixedHtml).not.toContain('aria-pressed="false"');
+    expect(mixedText).toContain(
+      "Showing 1 run in Last 30 days on Mixed CPUs (AMD EPYC 7763, AMD EPYC 9V74)",
+    );
+    expect(mixedText).not.toContain("1 runs");
+    expect(mixedText).not.toContain("1 runner hardware classes");
+  });
 });
