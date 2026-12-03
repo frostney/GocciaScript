@@ -46,6 +46,14 @@ import {
 } from "@/lib/format-memory";
 import { GITHUB_REPO_URL } from "@/lib/github";
 import { validateGocciaToolInput } from "@/lib/goccia-tool-schema";
+import {
+  browserCanRunModules,
+  type EngineChoice,
+  fallsBackToServer,
+  loadEngineChoice,
+  runsInBrowser,
+  saveEngineChoice,
+} from "@/lib/playground-engine";
 import { loadCode, saveCode } from "@/lib/playground-storage";
 import { runtimeTelemetryProperties } from "@/lib/run-telemetry";
 import { runnerBinaryKind } from "@/lib/runner-protocol";
@@ -464,8 +472,8 @@ type PlaygroundProps = {
    *  unknown tag (a locally built engine) does not. */
   modeSupport?: PlaygroundModeSupport;
   /** Versions whose WebAssembly modules were vendored, by tag: their module
-   *  URLs and advertised flags. For these the visitor may run the engine in
-   *  this browser instead of on the server. */
+   *  URLs and advertised flags. These run in this browser by default instead
+   *  of on the server (`src/lib/playground-engine.ts`). */
   browserEngines?: Record<string, BrowserEngineEntry>;
 };
 
@@ -517,9 +525,19 @@ export function Playground({
   const [compatVar, setCompatVar] = useState(false);
   const [compatFunction, setCompatFunction] = useState(false);
   const [runner, setRunner] = useState<Runner>(example.runner ?? "execute");
-  // Off by default: the WebAssembly build has no Intl locale data yet, which
-  // some examples use, so the server stays the default engine.
-  const [runInBrowser, setRunInBrowser] = useState(false);
+  // Where runs go (src/lib/playground-engine.ts): the browser by default for
+  // a version with modules, unless the visitor chose the server with the
+  // checkbox, which this browser remembers. The playground renders only on
+  // the client (it reads the search params), so storage can seed the state.
+  const [engineChoice, setEngineChoice] = useState<EngineChoice | null>(
+    loadEngineChoice,
+  );
+  const [browserSupported] = useState(browserCanRunModules);
+  // Versions whose module did not load on a default run; they run on the
+  // server for the rest of the page's life.
+  const [unavailableEngines, setUnavailableEngines] = useState<
+    Record<string, true>
+  >({});
   // Engines read again from /api/versions after a redeploy replaced the
   // modules this page was built with.
   const [redeployedEngines, setRedeployedEngines] = useState<
@@ -536,7 +554,18 @@ export function Playground({
         gzipBytes: browserEngineEntry.modules.gzipBytes?.[binaryKind],
       }
     : null;
+  const runInBrowser = runsInBrowser({
+    offered: offeredModule !== null,
+    supported: browserSupported,
+    choice: engineChoice,
+    unavailable: unavailableEngines[version] === true,
+  });
   const browserModule = runInBrowser ? offeredModule : null;
+  const chooseEngine = useCallback((inBrowser: boolean) => {
+    const choice: EngineChoice = inBrowser ? "browser" : "server";
+    setEngineChoice(choice);
+    saveEngineChoice(choice);
+  }, []);
   const useBrowserEngine = browserModule !== null;
   const browserEngineRef = useRef<BrowserEngine | null>(null);
   const modeSelectable = isModeSelectable(modeSupport, version, runner);
@@ -677,16 +706,23 @@ export function Playground({
       .join(" ");
     // An unknown tag is a locally built engine, named as the current binaries.
     // A browser run names the module it loads and says where it ran.
+    const serverBinary =
+      runnerNames?.[version]?.[binaryKind] ??
+      (runner === "test" ? "GocciaTestRunner" : "GocciaRunner");
     const binary = browserModule
       ? moduleFileName(browserModule.url)
-      : (runnerNames?.[version]?.[binaryKind] ??
-        (runner === "test" ? "GocciaTestRunner" : "GocciaRunner"));
+      : serverBinary;
     // A binary without `--mode` gets no mode flag, so the banner names none.
     const modeText = modeSelectable ? ` --mode=${backend}` : "";
-    const runnerBanner = `${binary}${modeText}${
-      flagText ? ` ${flagText}` : ""
-    } ${version}${browserModule ? " · WebAssembly in this browser" : ""}`;
-    setOutput([{ kind: "meta", text: runnerBanner }]);
+    const bannerFor = (name: string, inBrowser: boolean) =>
+      `${name}${modeText}${flagText ? ` ${flagText}` : ""} ${version}${
+        inBrowser ? " · WebAssembly in this browser" : ""
+      }`;
+    let runnerBanner = bannerFor(binary, browserModule !== null);
+    // Lines shown above the run's own output: the banner, and why a default
+    // browser run went to the server instead.
+    let headLines: OutputLine[] = [{ kind: "meta", text: runnerBanner }];
+    setOutput(headLines);
 
     try {
       const payload = validateGocciaToolInput({
@@ -739,7 +775,7 @@ export function Playground({
         files?: unknown[];
         results?: unknown[];
       };
-      let data: ResponseBody;
+      let data: ResponseBody | null = null;
       let cached = false;
       if (browserModule && browserEngineEntry) {
         // The same arguments and response body as the API route, from the
@@ -761,10 +797,17 @@ export function Playground({
           },
         ]);
         const startedAt = performance.now();
-        const telemetry = (outcome: BrowserRunOutcome) =>
+        const telemetry = (
+          outcome: BrowserRunOutcome,
+          extra: Record<string, unknown> = {},
+        ) =>
           captureClientEvent(`browser_${runner}_completed`, {
             outcome,
             elapsedMs: Math.round(performance.now() - startedAt),
+            // Whether the run went to the browser by default or because the
+            // visitor chose it.
+            choice: engineChoice === null ? "default" : "explicit",
+            ...extra,
             ...runtimeTelemetryProperties(
               payload.value,
               payload.value.asi,
@@ -811,19 +854,48 @@ export function Playground({
           )) as ResponseBody;
           telemetry(browserRunOutcome(data as Record<string, unknown>));
         } catch (err) {
+          const fallBack = fallsBackToServer(err, engineChoice);
           // A run the page stopped (it went away) has no outcome to report.
           const outcome = browserRunFailureOutcome(err);
-          if (outcome) telemetry(outcome);
-          setOutput([
+          if (outcome) {
+            telemetry(outcome, fallBack ? { fallback: "server" } : {});
+          }
+          if (!fallBack) {
+            setOutput([
+              { kind: "meta", text: runnerBanner },
+              {
+                kind: "err",
+                text: `browser engine error: ${(err as Error).message}`,
+              },
+              // A visitor who chose the browser keeps it; say how to leave.
+              ...(outcome === "loadFailed"
+                ? [
+                    {
+                      kind: "meta" as const,
+                      text: "untick Run in browser to run on the server",
+                    },
+                  ]
+                : []),
+            ]);
+            return;
+          }
+          // The browser was only the default: this version runs on the server
+          // from now on, starting with this run.
+          setUnavailableEngines((engines) => ({ ...engines, [version]: true }));
+          runnerBanner = bannerFor(serverBinary, false);
+          headLines = [
             { kind: "meta", text: runnerBanner },
             {
-              kind: "err",
-              text: `browser engine error: ${(err as Error).message}`,
+              kind: "meta",
+              text: `the browser engine did not start (${
+                (err as Error).message
+              }); running on the server`,
             },
-          ]);
-          return;
+          ];
+          setOutput(headLines);
         }
-      } else {
+      }
+      if (data === null) {
         const res = await fetch(
           runner === "test" ? "/api/test" : "/api/execute",
           {
@@ -839,7 +911,7 @@ export function Playground({
         if (res.status === 429) {
           const retry = res.headers.get("Retry-After") ?? "60";
           setOutput([
-            { kind: "meta", text: runnerBanner },
+            ...headLines,
             {
               kind: "err",
               text: `Rate limit exceeded — try again in ${retry}s.`,
@@ -849,7 +921,7 @@ export function Playground({
         }
         data = (await res.json()) as ResponseBody;
       }
-      const lines: OutputLine[] = [{ kind: "meta", text: runnerBanner }];
+      const lines: OutputLine[] = [...headLines];
       if (data.output) {
         for (const line of data.output.replace(/\n$/, "").split("\n")) {
           lines.push({ kind: "log", text: line });
@@ -933,7 +1005,7 @@ export function Playground({
       setOutput(lines);
     } catch (err) {
       setOutput([
-        { kind: "meta", text: runnerBanner },
+        ...headLines,
         { kind: "err", text: `network error: ${(err as Error).message}` },
       ]);
     } finally {
@@ -954,6 +1026,7 @@ export function Playground({
     binaryKind,
     browserModule,
     browserEngineEntry,
+    engineChoice,
   ]);
 
   const buildShareLink = useCallback(() => {
@@ -1332,10 +1405,10 @@ export function Playground({
         </select>
 
         {/* Only versions whose release published WebAssembly modules can run
-            in the browser; the visitor opts in, and the server stays the
-            default until the module has Intl data (its `fetch` reaches the
-            allowed hosts through the browser, ADR 0237). */}
-        {offeredModule ? (
+            in the browser, and there they do by default (ADR 0247); the
+            visitor's choice here is remembered. A browser that cannot run
+            the modules gets no checkbox and runs on the server. */}
+        {offeredModule && browserSupported ? (
           <CheckboxInput
             className="pg-flag-toggle ml-3"
             id={browserRunId}
@@ -1347,7 +1420,7 @@ export function Playground({
                 : "Downloads the engine once"
             }
             value={runInBrowser}
-            onChange={setRunInBrowser}
+            onChange={chooseEngine}
             size="sm"
           />
         ) : null}

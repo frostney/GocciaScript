@@ -56,12 +56,29 @@ when shipping without a stable engine is intended.
 
 ### Running in the browser
 
-For a version with `wasm`, the playground shows **Run in browser**, off by
-default until the modules have Intl data
-([ADR 0236](../docs/adr/0236-playground-runs-webassembly-modules-in-the-browser.md);
-the page answers `fetch` since
-[ADR 0237](../docs/adr/0237-webassembly-fetch-goes-through-a-host-device-file.md)).
-When the visitor turns it on, the run never reaches the API:
+For a version with `wasm`, the playground runs scripts in the browser by
+default and shows **Run in browser**, ticked
+([ADR 0236](../docs/adr/0236-playground-runs-webassembly-modules-in-the-browser.md),
+[ADR 0247](../docs/adr/0247-playground-runs-in-the-browser-by-default.md)).
+`src/lib/playground-engine.ts` decides where each run goes:
+
+- A version without `wasm`, or a browser without WebAssembly or `Worker`,
+  runs on the server, with no checkbox.
+- Ticking or unticking the checkbox stores the visitor's choice in
+  `localStorage` (`goccia.playground.engine.v1`), and a stored choice wins
+  over the default for every version.
+- A default run whose module does not start (the worker cannot be created,
+  the module does not download or compile within the load deadline, or a
+  redeploy removed it) goes to the server instead, with a line above the
+  output saying so, and that version runs on the server for the rest of the
+  page's life. A run the visitor sent to the browser explicitly shows the
+  error and how to untick the checkbox instead, and a run that failed after
+  its module started is never repeated.
+- The landing page's quick run and the WebMCP tools
+  (`src/components/webmcp-tools.tsx`) always use the API, as ADR 0247
+  explains.
+
+A browser run never reaches the API:
 
 - `src/workers/wasm-runner.worker.ts` fetches and compiles the module, caching
   it for the worker's life, and runs it in a fresh instance each time
@@ -101,14 +118,16 @@ When the visitor turns it on, the run never reaches the API:
   terminates the worker and answers as the server does for a killed process,
   with the output passed on so far; the next run gets a new worker. A module
   the server no longer has (HTTP 404, after a redeploy) is looked up again in
-  `/api/versions` and tried once more; failing that, the run asks for a
-  reload.
+  `/api/versions` and tried once more; failing that, a default run goes to
+  the server, and one the visitor sent to the browser asks for a reload.
 - Each browser run sends one `browser_execute_completed` or
   `browser_test_completed` event with its outcome (`ok`, `trap`, `killed`,
   `loadFailed` before the module started, or `failed` after), the time it
-  took, and the same run settings as the API's `api_execute_*` and
-  `api_test_*` events (`src/lib/run-telemetry.ts`). A run stopped because the
-  page went away sends none.
+  took, `choice` (`default`, or `explicit` when the visitor ticked the
+  checkbox), `fallback: "server"` when a `loadFailed` run went to the server,
+  and the same run settings as the API's `api_execute_*` and `api_test_*`
+  events (`src/lib/run-telemetry.ts`). A run stopped because the page went
+  away sends none.
 
 What still differs from a server run: a version without ICU's data has no
 Intl locale data, and one with it has the 22 locales the file holds; a run
