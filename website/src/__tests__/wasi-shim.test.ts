@@ -656,6 +656,28 @@ describe("ICU's data directory", () => {
     expect(missing.loads()).toBe(1);
   });
 
+  test("the time the loader takes is the host's: the monotonic clock leaves it out", () => {
+    const waits: boolean[] = [];
+    const t = setup({
+      icuData: {
+        name: "icudt79l.dat",
+        load: () => {
+          const until = performance.now() + 200;
+          while (performance.now() < until) {}
+          return new Uint8Array([1]);
+        },
+      },
+      onHostWait: (waiting) => waits.push(waiting),
+    });
+    t.imports.clock_time_get(1, BigInt(0), 0);
+    const before = t.u64(0);
+    const [p, l] = t.put("icudt79l.dat");
+    t.imports.path_open(4, 0, p, l, 0, BigInt(0), BigInt(0), 0, 16);
+    t.imports.clock_time_get(1, BigInt(0), 0);
+    expect(t.u64(0) - before).toBeLessThan(BigInt(100_000_000));
+    expect(waits).toEqual([true, false]);
+  });
+
   test("a write to the open file never reaches the loader's bytes", () => {
     const data = new Uint8Array([1, 2]);
     const { t, at } = icuSetup(data);

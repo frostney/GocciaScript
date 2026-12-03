@@ -431,7 +431,7 @@ describe.skipIf(!icuDataAvailable)("Intl on real modules", () => {
   const FORMATS =
     'console.log(new Intl.NumberFormat("de-DE").format(1234567.891));\nconsole.log(new Intl.DateTimeFormat("ja-JP", { timeZone: "UTC", dateStyle: "long" }).format(new Date(0)));';
 
-  test("formats with a locale's data, reading the file once, on the first use of Intl", async () => {
+  test("formats with a locale's data, reading the file once, on the first use of ICU", async () => {
     const host = offering();
     const body = await runWasmRequest(runner, execute(FORMATS), {
       icuData: host.icuData,
@@ -444,7 +444,23 @@ describe.skipIf(!icuDataAvailable)("Intl on real modules", () => {
     expect(host.loads()).toBe(1);
   });
 
-  test("a run that never uses Intl never reads the file", async () => {
+  test("a non-ISO Temporal calendar reads the file too: it is ICU's", async () => {
+    const host = offering();
+    const body = await runWasmRequest(
+      runner,
+      execute(
+        'console.log(Temporal.PlainDate.from({ year: 5785, monthCode: "M01", day: 1, calendar: "hebrew" }).toString());',
+      ),
+      { icuData: host.icuData },
+    );
+    expect(body).toMatchObject({
+      ok: true,
+      output: "2024-10-03[u-ca=hebrew]",
+    });
+    expect(host.loads()).toBe(1);
+  });
+
+  test("a run that never uses ICU never reads the file", async () => {
     const host = offering();
     const body = await runWasmRequest(runner, execute("console.log(1 + 1);"), {
       icuData: host.icuData,

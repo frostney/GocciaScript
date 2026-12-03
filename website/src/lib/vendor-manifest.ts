@@ -38,7 +38,7 @@ export type VendorEntry = {
 
 /** Site-relative URLs of a version's two WebAssembly modules, and of ICU's
  *  data file when its archive has one, which a module reads on its first use
- *  of Intl (`docs/webassembly.md#icu`). Each path carries a prefix of the
+ *  of ICU (`docs/webassembly.md#icu`). Each path carries a prefix of the
  *  archive's SHA-256, so a URL never changes content and can be cached for
  *  good. `gzipBytes` gives each module's gzip size, about what a browser
  *  downloads, since the host compresses wasm in transit; the playground

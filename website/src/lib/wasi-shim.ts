@@ -124,8 +124,13 @@ export type WasiHostOptions = {
   fetchDevice?: FetchDeviceHandler;
   /** Offer ICU's data file `name` (`icudt79l.dat`) at `/.goccia/icu`, whose
    *  bytes `load` gives on the module's first use of ICU, or `null` when it
-   *  cannot: the module then runs without ICU. */
+   *  cannot: the module then runs without ICU. The time `load` takes, a
+   *  download in the browser, is the host's, not the script's: the monotonic
+   *  clock, which the engine's `--timeout` reads, does not advance across it,
+   *  and `onHostWait` tells the caller when it starts and ends, so a
+   *  wall-clock limit can pause too. */
   icuData?: { name: string; load: () => Uint8Array | null };
+  onHostWait?: (waiting: boolean) => void;
   /** Called with each piece of stdout or stderr the host keeps, as the
    *  module writes it, so a caller can show what a run printed even when
    *  the run never returns. */
@@ -217,6 +222,11 @@ export function createWasiHost(options: WasiHostOptions) {
   const decoder = new TextDecoder();
   let nextIno = 1;
   const now = () => BigInt(Date.now()) * BigInt(1_000_000);
+  // The monotonic clock leaves out the time the host spent loading a file
+  // for the module (`icuData`), which is not the script's to account for.
+  let hostWaitNs = BigInt(0);
+  const monotonic = () =>
+    BigInt(Math.round(performance.now() * 1_000_000)) - hostWaitNs;
   const startedAt = now();
 
   const root: DirNode = { kind: "dir", ino: nextIno++, entries: new Map() };
@@ -377,7 +387,17 @@ export function createWasiHost(options: WasiHostOptions) {
   ): ResolvedNode | undefined => {
     const node = dir.entries.get(name);
     if (node?.kind !== "lazy") return node;
-    const data = node.load();
+    options.onHostWait?.(true);
+    const started = performance.now();
+    let data: Uint8Array | null;
+    try {
+      data = node.load();
+    } finally {
+      hostWaitNs += BigInt(
+        Math.round((performance.now() - started) * 1_000_000),
+      );
+      options.onHostWait?.(false);
+    }
     if (!data) {
       dir.entries.delete(name);
       return undefined;
@@ -477,7 +497,7 @@ export function createWasiHost(options: WasiHostOptions) {
       } else {
         // Monotonic, and the CPU-time clocks, which a single-threaded run
         // cannot tell apart from it.
-        time = BigInt(Math.round(performance.now() * 1_000_000));
+        time = monotonic();
       }
       view().setBigUint64(out, time, true);
       return ERRNO.SUCCESS;
@@ -883,9 +903,7 @@ export function createWasiHost(options: WasiHostOptions) {
       if (count === 0) return ERRNO.INVAL;
       const dv = view();
       const nowFor = (clock: number) =>
-        clock === CLOCK.REALTIME
-          ? now()
-          : BigInt(Math.round(performance.now() * 1_000_000));
+        clock === CLOCK.REALTIME ? now() : monotonic();
       type Sub = { userdata: bigint; type: number; clock: number; end: bigint };
       const subs: Sub[] = [];
       for (let i = 0; i < count; i++) {

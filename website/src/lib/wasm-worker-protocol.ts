@@ -52,6 +52,9 @@ export type WasmWorkerResponse =
       data: Uint8Array;
     }
   | { type: "result"; id: number; body: Record<string, unknown> }
+  /** The host is loading a file for the module (ICU's data) and the run's
+   *  time stands still until `waiting` is false again. */
+  | { type: "waiting"; id: number; waiting: boolean }
   | { type: "failed"; id: number; message: string; status?: number };
 
 /** A module that could not be fetched; `status` is the HTTP status when the

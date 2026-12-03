@@ -1,5 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { createIcuDataLoader, icuDataOption } from "@/lib/icu-data";
+import {
+  createIcuDataLoader,
+  ICU_DATA_TIMEOUT_MS,
+  icuDataOption,
+} from "@/lib/icu-data";
 import { stubXhr } from "./fetch-device-xhr";
 
 const DATA_URL = "/engines/nightly/0123456789abcdef/icu/icudt79l.dat";
@@ -17,6 +21,7 @@ describe("ICU's data loader", () => {
       method: "GET",
       async: false,
       responseType: "arraybuffer",
+      timeout: ICU_DATA_TIMEOUT_MS,
     });
   });
 

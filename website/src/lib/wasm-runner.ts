@@ -41,7 +41,7 @@ function allowsNetwork(args: string[]): boolean {
  *  the network performs the script's requests with `XMLHttpRequest` (the
  *  worker's own, or the one given) through the fetch device. `icuData`
  *  offers ICU's data file, which `load` gives on the module's first use of
- *  Intl (`docs/webassembly.md#icu`). */
+ *  ICU (`docs/webassembly.md#icu`). */
 export async function runWasmRequest(
   module: WebAssembly.Module,
   request: WasmRunRequest,
@@ -50,6 +50,7 @@ export async function runWasmRequest(
     onOutput?: (stream: "stdout" | "stderr", data: Uint8Array) => void;
     XMLHttpRequest?: XhrConstructor;
     icuData?: { name: string; load: () => Uint8Array | null };
+    onHostWait?: (waiting: boolean) => void;
   } = {},
 ): Promise<Record<string, unknown>> {
   const encoder = new TextEncoder();
@@ -81,6 +82,7 @@ export async function runWasmRequest(
         })
       : undefined,
     icuData: hooks.icuData,
+    onHostWait: hooks.onHostWait,
     onStart: hooks.onStart,
     onOutput: hooks.onOutput,
   });

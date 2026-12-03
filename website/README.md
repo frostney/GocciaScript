@@ -75,10 +75,13 @@ When the visitor turns it on, the run never reaches the API:
 - A version whose archive carries ICU's data file (`icu/icudt<major>l.dat`)
   has it staged beside its modules, and each run is offered it at
   `/.goccia/icu` ([WebAssembly — ICU](../docs/webassembly.md#icu)). The
-  module opens it on its first use of Intl, and only then does
-  `src/lib/icu-data.ts` read it, with a synchronous `XMLHttpRequest` in the
-  worker, once for the worker's life. A run that never uses Intl never
-  downloads it; one whose read fails runs without locale data.
+  module opens it on its first use of ICU (Intl, or a Temporal calendar
+  other than ISO 8601), and only then does `src/lib/icu-data.ts` read it,
+  with a synchronous `XMLHttpRequest` in the worker, once for the worker's
+  life. The run's time stands still while it does: the module's clock and
+  the page's kill timer pause, and the loading limit applies instead. A run
+  that never uses ICU never downloads it; one whose read fails runs without
+  locale data.
 - A run that allows the network (the server's `--allow-net=`
   `ALLOWED_HOSTS`) is also offered the fetch device, `/.goccia/fetch`
   ([WebAssembly — Fetch through the host](../docs/webassembly.md#fetch-through-the-host),

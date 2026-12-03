@@ -1,6 +1,6 @@
 /**
  * ICU's data file for a browser run (`docs/webassembly.md#icu`): a module
- * that links ICU opens it at `/.goccia/icu` on its first use of Intl, and the
+ * that links ICU opens it at `/.goccia/icu` on its first use of ICU, and the
  * WASI host (`wasi-shim.ts`) asks the loader here for its bytes then. A WASI
  * call must answer before it returns, so the loader reads the file with a
  * synchronous `XMLHttpRequest`, which a worker may make. Its URL carries a
@@ -9,6 +9,11 @@
  */
 
 import type { XhrConstructor } from "@/lib/fetch-device";
+
+/** How long the read may take before the run goes on without ICU: within
+ *  the page's limit for loading (`LOAD_LIMIT_MS`), while the run's own time
+ *  stands still. */
+export const ICU_DATA_TIMEOUT_MS = 60_000;
 
 /** Reads ICU's data file at a URL, once per URL for the loader's lifetime;
  *  `null` for a file that could not be read, so the module runs without
@@ -30,6 +35,7 @@ export function createIcuDataLoader(
       try {
         const xhr = new Xhr();
         xhr.open("GET", url, false);
+        xhr.timeout = ICU_DATA_TIMEOUT_MS;
         xhr.responseType = "arraybuffer";
         xhr.send();
         if (xhr.status === 200 && xhr.response instanceof ArrayBuffer) {

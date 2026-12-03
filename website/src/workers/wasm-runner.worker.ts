@@ -5,7 +5,7 @@
  * exits, so the page enforces the wall-clock limit by terminating the worker
  * (`src/lib/browser-engine.ts`).
  *
- * Compiled modules, and the ICU data a module reads on its first use of Intl
+ * Compiled modules, and the ICU data a module reads on its first use of ICU
  * (`src/lib/icu-data.ts`), stay cached by URL for the worker's lifetime;
  * every run instantiates afresh, so a run that trapped leaves the next one
  * unaffected. Each URL carries a prefix of its archive's SHA-256 and is
@@ -64,6 +64,8 @@ scope.onmessage = async (event) => {
     const { icuDataUrl } = message;
     const body = await runWasmRequest(module, message.request, {
       icuData: icuDataUrl ? icuDataOption(icuDataUrl, loadIcuData) : undefined,
+      onHostWait: (waiting) =>
+        scope.postMessage({ type: "waiting", id, waiting }),
       onStart: () => scope.postMessage({ type: "started", id }),
       // Passed on as written, so the page keeps what a run printed even when
       // it has to end the run by terminating this worker.

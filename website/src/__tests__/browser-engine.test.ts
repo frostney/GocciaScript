@@ -269,6 +269,50 @@ describe("browserRunOutcome", () => {
 });
 
 describe("ICU's data for a browser run", () => {
+  test("the kill timer stands still while the worker loads data", async () => {
+    const workers: FakeWorker[] = [];
+    const engine = engineWith(workers, 100, 1_000);
+    const pending = engine.run("/m.wasm", REQUEST);
+    const worker = workers[0];
+    const { id } = worker;
+    worker.reply({ type: "started", id });
+    await Bun.sleep(40);
+    worker.reply({ type: "waiting", id, waiting: true });
+    await Bun.sleep(300);
+    worker.reply({ type: "waiting", id, waiting: false });
+    await Bun.sleep(30);
+    worker.reply({ type: "result", id, body: { ok: true } });
+    expect(await pending).toEqual({ ok: true });
+    expect(worker.terminated).toBe(false);
+  });
+
+  test("the kill timer goes on after the wait and ends a run that overruns it", async () => {
+    const workers: FakeWorker[] = [];
+    const engine = engineWith(workers, 100, 1_000);
+    const pending = engine.run("/m.wasm", REQUEST);
+    const worker = workers[0];
+    const { id } = worker;
+    worker.reply({ type: "started", id });
+    worker.reply({ type: "waiting", id, waiting: true });
+    await Bun.sleep(150);
+    worker.reply({ type: "waiting", id, waiting: false });
+    expect(await pending).toEqual(killedRunBody(REQUEST, "", ""));
+    expect(worker.terminated).toBe(true);
+  });
+
+  test("a wait past the loading limit fails the run", async () => {
+    const workers: FakeWorker[] = [];
+    const engine = engineWith(workers, 100, 200);
+    const pending = engine.run("/m.wasm", REQUEST);
+    const worker = workers[0];
+    worker.reply({ type: "started", id: worker.id });
+    worker.reply({ type: "waiting", id: worker.id, waiting: true });
+    const error = await pending.catch((e) => e);
+    expect(error).toBeInstanceOf(BrowserRunError);
+    expect(error.message).toContain("did not load within");
+    expect(worker.terminated).toBe(true);
+  });
+
   test("goes to the worker with the module, and only when the version has it", async () => {
     const workers: FakeWorker[] = [];
     const engine = engineWith(workers);
