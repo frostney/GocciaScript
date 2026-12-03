@@ -25,7 +25,8 @@ on:
 
 # The maximum the called workflow may use: it narrows its refresh job to
 # contents: read, and only its publish job reads the artefact and writes the
-# branch and the pull request.
+# branch and the pull request. Its report job holds
+# issues: write for the blocked-refresh issue.
 permissions:
   actions: read
   contents: write
