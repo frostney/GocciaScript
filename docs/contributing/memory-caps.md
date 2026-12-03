@@ -12,10 +12,12 @@
 
 ## Why an Operating-System Cap
 
-Without `--max-memory`, a program that runs a guest script (`GocciaRunner`,
-`GocciaTestRunner` and the others) gets a default ceiling: half of the memory
-available to the process, at most 8 GiB on a 64-bit build
+Without `--max-memory`, `GocciaRunner` and `GocciaTestRunner` get a default
+ceiling: half of the memory available to the process (the smallest memory limit
+of its cgroup and of the cgroups above it, else physical memory), at most
+8 GiB on a 64-bit build
 ([Garbage Collector](../garbage-collector.md#memory-ceiling) has the details).
+`GocciaTest262Runner` defaults to 2 GiB.
 The ceiling counts the GC heap and the native storage the engine charges
 against it, so a process can use more than it: resident memory reached about
 1.7 times a `--max-memory=256MiB` ceiling in one string-keys probe. It does not
