@@ -233,6 +233,21 @@ jobs:
           printf '%s\n' "$out"
           test "$(printf '%s\n' "$out" | tail -1)" = ok
 
+      - name: Optimized code's speculations and folds hold for the values that defeat them
+        # An inlined callee's element and length receivers are speculated as arrays, a phi operand a predecessor kept
+        # tagged is unboxed at that predecessor's end, compiled new Array(...) calls the native directly, and typeof and
+        # string comparisons fold only when every way into their block agrees (#2578); each script warms its code up,
+        # then gives it the values that fail those checks, at the default threshold and with every function compiled
+        # at once.
+        run: |
+          for f in opt-inline-recv opt-phi-unbox opt-new-array opt-string-fold; do
+            for hot in "" 1; do
+              out=$(GOCCIA_JIT_HOT=$hot build/engine/goccia scripts/engine/regress/$f.js 2>&1) || true
+              printf '%s (GOCCIA_JIT_HOT=%s): %s\n' "$f" "$hot" "$(printf '%s\n' "$out" | tail -1)"
+              test "$(printf '%s\n' "$out" | tail -1)" = ok || { printf '%s\n' "$out"; exit 1; }
+            done
+          done
+
       - name: Another realm's function called from compiled code runs in its own realm
         # Compiled code called a compiled function inline without the interpreter's realm switch, so another realm's
         # function saw the caller's global object, literal prototypes and error constructors (#2505). $262.js gives

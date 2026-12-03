@@ -3629,6 +3629,7 @@ begin
 
   { Array }
   C := MakeCtor(Array_Ctor, 'Array', 1, ArrayProto);
+  ArrayCtorNative := @Array_Ctor;
   CtorTmp := C;
   N(CtorTmp, 'isArray', Array_IsArray, 1);
   N(CtorTmp, 'of', Array_Of, 0);

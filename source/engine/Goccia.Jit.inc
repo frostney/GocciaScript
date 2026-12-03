@@ -1263,6 +1263,15 @@ begin
   if StackTop < Base + 1 + Argc then StackTop := Base + 1 + Argc;
   if (O^.OKind = okNative) and ((O^.OFlags and 32) <> 0) then
   begin
+    { new Array(...): with one realm, new.target is %Array% itself, so Array_Ctor's result already has the prototype
+      GetPrototypeFromConstructor gives (ES2026 23.1.1.1 step 2: %Array.prototype%), and its native runs as a plain
+      native call (XFastNative) without Construct }
+    if O^.Native = ArrayCtorNative then
+    begin
+      if not XFastNative(O, R, A, (QWord(Argc) shl 24) or (QWord(1) shl 40), Fr) then Exit(-1);
+      StackTop := Fr^.Base + Fr^.Tpl^.MaxRegs;
+      Exit(0);
+    end;
     V := VUndefined;
     if not Construct(VA, @R[A + 2], Argc, VA, V) then Exit(-1);
     VStack[Base - 1] := V;

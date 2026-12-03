@@ -119,6 +119,8 @@ var
   CreateDataHook: function(O: TValue; Key: PStr; V: TValue): Boolean = nil;
   { the native of %Function.prototype.call% (Goccia.Builtins): Execute calls f.call(t, ...)'s f itself }
   FuncCallNative: Pointer = nil;
+  { the native of %Array% (Goccia.Builtins): compiled code's new Array(...) calls it directly (XJitNew) }
+  ArrayCtorNative: Pointer = nil;
   { 13.2.8.4 GetTemplateObject: SetIntegrityLevel(frozen) of the raw strings array and of the template (Goccia.ObjModel) }
   TemplateFreezeHook: function(T: TValue): Boolean = nil;
 threadvar

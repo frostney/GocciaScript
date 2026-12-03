@@ -230,8 +230,8 @@ var
   OGuards: array of Integer;         { nodes and blocks needing a cold stub: >= 0 node, < 0 -1 - block (exit) }
   OGuardJumps: array of Integer;     { per guard: the first of its jumps in OGJ }
   OGJ: array of record G, At, Fb: Integer; end;
-  { the code's cold fragments, emitted after its blocks: Kind 1 an overflow slot's load (Slot), 2 its store; At the
-    hot code's jump to it, Back where it returns }
+  { the code's cold fragments, emitted after its blocks: Kind 1 an overflow slot's load (Slot the slot), 2 its store,
+    3 a store into an array's hole (Slot the onArrSet node); At the hot code's jump to it, Back where it returns }
   OCold: array of record Kind, At, Back, Slot: Integer; end;
   OColdCount: Integer;
   OGJCount: Integer;
@@ -915,11 +915,16 @@ end;
   Next to the kinds it follows string constants (opLoadK's, typeof's of a number or a boolean, moved) and folds
   what they decide: typeof of a known kind becomes opLoadK of its atom (when the template has that string), a
   comparison of two known strings opLoadTrue or opLoadFalse, and a strict-equality jump on them opJmp or opNop
-  (False then: the blocks change). switch (typeof x) on a number keeps only its case }
+  (False then: the blocks change). switch (typeof x) on a number keeps only its case. It folds only in a second
+  pass over the blocks, once the kinds and constants have stopped changing: before that, a join has seen only some
+  of its ways in, and a register one of them makes a number or a string constant may hold anything on another. A
+  strict-equality jump on two known strings passes its block's state only the way it goes, in both passes (decided
+  again whenever its block is: a way that a constant ruled out stays unreached only while that constant holds) }
 function OInferKinds(const EntryKinds: array of Byte): Boolean;
 var Work: array of Integer; InWork: array of Boolean; NW, B, PC, S, K, R, RK, NR, WF, WT: Integer; Cur: array of Byte;
   I: QWord; Op: TOp; Changed: Boolean; ERd: array[0..63] of Integer;
-  InConst: array of array of TValue; CVis: array of Boolean; CurC: array of TValue; Folded, Eq: Boolean; TV: TValue;
+  InConst: array of array of TValue; CVis: array of Boolean; CurC: array of TValue; Folded, Eq, Fold: Boolean;
+  TV: TValue; Pass, Only: Integer;
 begin
   Result := True;
   Folded := False;
@@ -940,213 +945,232 @@ begin
   for R := 0 to ORegs - 1 do OB[0].InKinds[R] := EntryKinds[R];
   NW := 0;
   Work[NW] := 0; Inc(NW); InWork[0] := True;
-  while NW > 0 do
+  for Pass := 0 to 1 do
   begin
-    Dec(NW);
-    B := Work[NW];
-    InWork[B] := False;
-    Move(OB[B].InKinds[0], Cur[0], ORegs);
-    for R := 0 to ORegs - 1 do CurC[R] := InConst[B][R];
-    if B > 0 then
-      for PC := OB[B].StartPC to OB[B].EndPC do
-      begin
-        I := OIns(PC);
-        Op := OOpOf(I);
-        if OExit[PC] then Break;
-        { the string constants: folds, then what the instruction writes }
-        if Op = opTypeof then
+    Fold := Pass = 1;
+    if Fold then
+      { each block reached, once more with the final kinds and constants }
+      for B := OBCount - 1 downto 0 do
+        if CVis[B] then begin Work[NW] := B; Inc(NW); InWork[B] := True; end;
+    while NW > 0 do
+    begin
+      Dec(NW);
+      B := Work[NW];
+      InWork[B] := False;
+      Move(OB[B].InKinds[0], Cur[0], ORegs);
+      for R := 0 to ORegs - 1 do CurC[R] := InConst[B][R];
+      Only := -1;
+      if B > 0 then
+        for PC := OB[B].StartPC to OB[B].EndPC do
         begin
-          TV := OTypeofOfKind(Cur[OB_(I)]);
-          if TV <> VHole then
+          I := OIns(PC);
+          Op := OOpOf(I);
+          if OExit[PC] then Break;
+          { the string constants: folds, then what the instruction writes }
+          if Fold and (Op = opTypeof) then
           begin
-            K := OStrConstIndex(OVTpl[PC], TV);
-            if K >= 0 then
+            TV := OTypeofOfKind(Cur[OB_(I)]);
+            if TV <> VHole then
             begin
-              OVCode[PC] := OMk(opLoadK, OA(I), 0, K);
-              OEmbed[PC] := False;
-              I := OIns(PC); Op := opLoadK;
+              K := OStrConstIndex(OVTpl[PC], TV);
+              if K >= 0 then
+              begin
+                OVCode[PC] := OMk(opLoadK, OA(I), 0, K);
+                OEmbed[PC] := False;
+                I := OIns(PC); Op := opLoadK;
+              end;
             end;
           end;
-        end;
-        if (Op in [opSEq, opSNe, opEq, opNe]) and IsString(CurC[OB_(I)]) and IsString(CurC[OCU(I)]) then
-        begin
-          Eq := SEqFast(CurC[OB_(I)], CurC[OCU(I)]);
-          if Eq = (Op in [opSEq, opEq]) then OVCode[PC] := OMk(opLoadTrue, OA(I), 0, 0)
-          else OVCode[PC] := OMk(opLoadFalse, OA(I), 0, 0);
-          OEmbed[PC] := False;
-          I := OIns(PC); Op := OOpOf(I);
-        end;
-        if (Op in [opJSEq, opJNSEq]) and IsString(CurC[OA(I)]) and IsString(CurC[OB_(I)]) then
-        begin
-          Eq := SEqFast(CurC[OA(I)], CurC[OB_(I)]);
-          if Eq = (Op = opJSEq) then OVCode[PC] := OMk(opJmp, 0, 0, OC(I)) else OVCode[PC] := OMk(opNop, 0, 0, 0);
-          Folded := True;
-          Break;
-        end;
-        if OEmbed[PC] then
-        begin
-          OEmbedSets(I, ERd, NR, WF, WT);
-          if WF >= 0 then for R := WF to WT do CurC[R] := VHole;
-        end;
-        R := OWrites(I);
-        if R >= 0 then CurC[R] := VHole;
-        if Op = opGetMethod then CurC[OA(I) + 1] := VHole;
-        if Op in [opCall, opNew] then for R := OA(I) to ORegs - 1 do CurC[R] := VHole;
-        case Op of
-          opLoadK: if IsString(OVTpl[PC]^.Consts[OCU(I)]) then CurC[OA(I)] := OVTpl[PC]^.Consts[OCU(I)];
-          opMov: CurC[OA(I)] := CurC[OB_(I)];
-          opTypeof: CurC[OA(I)] := OTypeofOfKind(Cur[OB_(I)]);
-        end;
-        for K := 0 to High(OCapList) do CurC[OCapList[K]] := VHole;
-        if (Op = opJmp) or OIsCondJump(Op) then
-        begin
-          if not OJumpOk(PC, I, Cur) then begin OExit[PC] := True; Result := False; end
-          else if Op in [opJNLt, opJNLe, opJNGt, opJNGe] then
+          if Fold and (Op in [opSEq, opSNe, opEq, opNe]) and IsString(CurC[OB_(I)]) and IsString(CurC[OCU(I)]) then
           begin
-            { the tagged operands unboxed }
-            if Cur[OA(I)] = vkTag then Cur[OA(I)] := OSpecR(PC, OA(I));
+            Eq := SEqFast(CurC[OB_(I)], CurC[OCU(I)]);
+            if Eq = (Op in [opSEq, opEq]) then OVCode[PC] := OMk(opLoadTrue, OA(I), 0, 0)
+            else OVCode[PC] := OMk(opLoadFalse, OA(I), 0, 0);
+            OEmbed[PC] := False;
+            I := OIns(PC); Op := OOpOf(I);
+          end;
+          if (Op in [opJSEq, opJNSEq]) and IsString(CurC[OA(I)]) and IsString(CurC[OB_(I)]) then
+          begin
+            Eq := SEqFast(CurC[OA(I)], CurC[OB_(I)]);
+            { Succ[0] the jump's target, Succ[1] the next instruction's block }
+            if Eq = (Op = opJSEq) then Only := OB[B].Succ[0] else Only := OB[B].Succ[1];
+            if Fold then
+            begin
+              if Eq = (Op = opJSEq) then OVCode[PC] := OMk(opJmp, 0, 0, OC(I)) else OVCode[PC] := OMk(opNop, 0, 0, 0);
+              Folded := True;
+              Break;
+            end;
+          end;
+          if OEmbed[PC] then
+          begin
+            OEmbedSets(I, ERd, NR, WF, WT);
+            if WF >= 0 then for R := WF to WT do CurC[R] := VHole;
+          end;
+          R := OWrites(I);
+          if R >= 0 then CurC[R] := VHole;
+          if Op = opGetMethod then CurC[OA(I) + 1] := VHole;
+          if Op in [opCall, opNew] then for R := OA(I) to ORegs - 1 do CurC[R] := VHole;
+          case Op of
+            opLoadK: if IsString(OVTpl[PC]^.Consts[OCU(I)]) then CurC[OA(I)] := OVTpl[PC]^.Consts[OCU(I)];
+            opMov: CurC[OA(I)] := CurC[OB_(I)];
+            opTypeof: CurC[OA(I)] := OTypeofOfKind(Cur[OB_(I)]);
+          end;
+          for K := 0 to High(OCapList) do CurC[OCapList[K]] := VHole;
+          if (Op = opJmp) or OIsCondJump(Op) then
+          begin
+            if not OJumpOk(PC, I, Cur) then begin OExit[PC] := True; Result := False; end
+            else if Op in [opJNLt, opJNLe, opJNGt, opJNGe] then
+            begin
+              { the tagged operands unboxed }
+              if Cur[OA(I)] = vkTag then Cur[OA(I)] := OSpecR(PC, OA(I));
+              if Cur[OB_(I)] = vkTag then Cur[OB_(I)] := OSpecR(PC, OB_(I));
+              for K := 0 to High(OCapList) do Cur[OCapList[K]] := vkTag;
+            end;
+            Break;
+          end;
+          if Op = opNop then Continue;
+          if (OVRole[PC] = 1) and OSites[OVSite[PC]].IsFI then Continue;
+          if OVRole[PC] = 1 then
+          begin
+            { an inlined call's guard: a function in the callee register }
+            if Cur[OA(I)] <> vkTag then
+            begin
+              if OptLog then WriteLn(ErrOutput, 'ban guard ', PC, ' kind ', Cur[OA(I)]);
+              OInlBan[OSites[OVSite[PC]].K] := True;
+              OInlBanned := True;
+              Result := False;
+              Break;
+            end;
+            { a constructor's: its new object (this) }
+            if OSites[OVSite[PC]].IsNew then Cur[OA(I) + 1] := vkTag;
+            if OSites[OVSite[PC]].FiSite >= 0 then Cur[OSites[OSites[OVSite[PC]].FiSite].A] := vkTag;
+            Continue;
+          end;
+          if OEmbed[PC] then
+          begin
+            OEmbedSets(I, ERd, NR, WF, WT);
+            if WF >= 0 then for R := WF to WT do Cur[R] := vkTag;
+            Continue;
+          end;
+          if Op = opSetElem then
+          begin
+            if not OSetElemOk(PC, I, Cur) then
+            begin
+              if OEmbeddable(PC) then OEmbed[PC] := True else OExit[PC] := True;
+              Result := False;
+              Break;
+            end;
+            { the tagged index (and a typed array's tagged value) unboxed }
             if Cur[OB_(I)] = vkTag then Cur[OB_(I)] := OSpecR(PC, OB_(I));
+            if (OElemSpec[PC] <> ELEM_ARRAY) and (Cur[OCU(I)] = vkTag) then Cur[OCU(I)] := OSpecR(PC, OCU(I));
             for K := 0 to High(OCapList) do Cur[OCapList[K]] := vkTag;
+            Continue;
           end;
-          Break;
-        end;
-        if Op = opNop then Continue;
-        if (OVRole[PC] = 1) and OSites[OVSite[PC]].IsFI then Continue;
-        if OVRole[PC] = 1 then
-        begin
-          { an inlined call's guard: a function in the callee register }
-          if Cur[OA(I)] <> vkTag then
+          if Op = opCall then
           begin
-            if OptLog then WriteLn(ErrOutput, 'ban guard ', PC, ' kind ', Cur[OA(I)]);
-            OInlBan[OSites[OVSite[PC]].K] := True;
-            OInlBanned := True;
-            Result := False;
-            Break;
+            { an intrinsic Math call (not embedded): a function in the callee register, a number argument }
+            RK := Cur[OA(I) + 2];
+            if RK = vkTag then RK := OSpecR(PC, OA(I) + 2);
+            if not OIsNum(RK) or (Cur[OA(I)] <> vkTag) or OCaptured[OA(I)] then
+            begin
+              OMathSpec[PC] := -1;
+              if OEmbeddable(PC) then OEmbed[PC] := True else OExit[PC] := True;
+              Result := False;
+              Break;
+            end;
+            if Cur[OA(I) + 2] = vkTag then Cur[OA(I) + 2] := OSpecR(PC, OA(I) + 2);
+            Cur[OA(I)] := vkDbl;
+            for K := 0 to High(OCapList) do Cur[OCapList[K]] := vkTag;
+            Continue;
           end;
-          { a constructor's: its new object (this) }
-          if OSites[OVSite[PC]].IsNew then Cur[OA(I) + 1] := vkTag;
-          if OSites[OVSite[PC]].FiSite >= 0 then Cur[OSites[OSites[OVSite[PC]].FiSite].A] := vkTag;
-          Continue;
-        end;
-        if OEmbed[PC] then
-        begin
-          OEmbedSets(I, ERd, NR, WF, WT);
-          if WF >= 0 then for R := WF to WT do Cur[R] := vkTag;
-          Continue;
-        end;
-        if Op = opSetElem then
-        begin
-          if not OSetElemOk(PC, I, Cur) then
+          { a TDZ check writes nothing (a number or a boolean is no hole) }
+          if Op = opCheckHole then Continue;
+          if Op = opDefProp then
+          begin
+            { an object literal's receiver; any value }
+            if (Cur[OA(I)] <> vkTag) or (OPropSlot[PC] < 0) or (Cur[OB_(I)] = vkNone) then
+            begin
+              if OEmbeddable(PC) then OEmbed[PC] := True else OExit[PC] := True;
+              Result := False;
+              Break;
+            end;
+            Continue;
+          end;
+          if Op in [opSetProp, opDefField] then
+          begin
+            { a speculated receiver; any value }
+            if (Cur[OA(I)] <> vkTag) or (OPropSlot[PC] < 0) or (Cur[OB_(I)] = vkNone) then
+            begin
+              if OEmbeddable(PC) then OEmbed[PC] := True else OExit[PC] := True;
+              Result := False;
+              Break;
+            end;
+            Continue;
+          end;
+          if (Op = opGetElem) and (Cur[OCU(I)] = vkTag) and (OResultKind(PC, I, Cur) <> vkNone) then
+            Cur[OCU(I)] := OSpecR(PC, OCU(I));
+          RK := OResultKind(PC, I, Cur);
+          if RK = vkNone then
           begin
             if OEmbeddable(PC) then OEmbed[PC] := True else OExit[PC] := True;
             Result := False;
             Break;
           end;
-          { the tagged index (and a typed array's tagged value) unboxed }
-          if Cur[OB_(I)] = vkTag then Cur[OB_(I)] := OSpecR(PC, OB_(I));
-          if (OElemSpec[PC] <> ELEM_ARRAY) and (Cur[OCU(I)] = vkTag) then Cur[OCU(I)] := OSpecR(PC, OCU(I));
+          if ((OWrites(I) >= 0) and OCaptured[OWrites(I)]) or ((Op = opGetMethod) and OCaptured[OA(I) + 1]) then
+          begin
+            { a captured register is written by the baseline's code only }
+            if OEmbeddable(PC) then OEmbed[PC] := True else OExit[PC] := True;
+            Result := False;
+            Break;
+          end;
+          if ONumConsumer(Op) then
+          begin
+            { the tagged operands unboxed (as OGetAs does) }
+            if not (Op in [opMov]) then
+            begin
+              if Cur[OB_(I)] = vkTag then Cur[OB_(I)] := OSpecR(PC, OB_(I));
+              if not (Op in [opNeg, opBitNot, opToNum, opToNumeric, opAddI, opSubI, opIncI, opBitAndI, opBitOrI,
+                opBitXorI, opShlI, opShrI, opUShrI]) then
+                if Cur[OCU(I)] = vkTag then Cur[OCU(I)] := OSpecR(PC, OCU(I));
+            end;
+          end;
+          Cur[OA(I)] := RK;
+          if Op = opGetMethod then Cur[OA(I) + 1] := vkTag;
+          { a captured register stays tagged (each read unboxes it again) }
           for K := 0 to High(OCapList) do Cur[OCapList[K]] := vkTag;
-          Continue;
         end;
-        if Op = opCall then
-        begin
-          { an intrinsic Math call (not embedded): a function in the callee register, a number argument }
-          RK := Cur[OA(I) + 2];
-          if RK = vkTag then RK := OSpecR(PC, OA(I) + 2);
-          if not OIsNum(RK) or (Cur[OA(I)] <> vkTag) or OCaptured[OA(I)] then
-          begin
-            OMathSpec[PC] := -1;
-            if OEmbeddable(PC) then OEmbed[PC] := True else OExit[PC] := True;
-            Result := False;
-            Break;
-          end;
-          if Cur[OA(I) + 2] = vkTag then Cur[OA(I) + 2] := OSpecR(PC, OA(I) + 2);
-          Cur[OA(I)] := vkDbl;
-          for K := 0 to High(OCapList) do Cur[OCapList[K]] := vkTag;
-          Continue;
-        end;
-        { a TDZ check writes nothing (a number or a boolean is no hole) }
-        if Op = opCheckHole then Continue;
-        if Op = opDefProp then
-        begin
-          { an object literal's receiver; any value }
-          if (Cur[OA(I)] <> vkTag) or (OPropSlot[PC] < 0) or (Cur[OB_(I)] = vkNone) then
-          begin
-            if OEmbeddable(PC) then OEmbed[PC] := True else OExit[PC] := True;
-            Result := False;
-            Break;
-          end;
-          Continue;
-        end;
-        if Op in [opSetProp, opDefField] then
-        begin
-          { a speculated receiver; any value }
-          if (Cur[OA(I)] <> vkTag) or (OPropSlot[PC] < 0) or (Cur[OB_(I)] = vkNone) then
-          begin
-            if OEmbeddable(PC) then OEmbed[PC] := True else OExit[PC] := True;
-            Result := False;
-            Break;
-          end;
-          Continue;
-        end;
-        if (Op = opGetElem) and (Cur[OCU(I)] = vkTag) and (OResultKind(PC, I, Cur) <> vkNone) then
-          Cur[OCU(I)] := OSpecR(PC, OCU(I));
-        RK := OResultKind(PC, I, Cur);
-        if RK = vkNone then
-        begin
-          if OEmbeddable(PC) then OEmbed[PC] := True else OExit[PC] := True;
-          Result := False;
-          Break;
-        end;
-        if ((OWrites(I) >= 0) and OCaptured[OWrites(I)]) or ((Op = opGetMethod) and OCaptured[OA(I) + 1]) then
-        begin
-          { a captured register is written by the baseline's code only }
-          if OEmbeddable(PC) then OEmbed[PC] := True else OExit[PC] := True;
-          Result := False;
-          Break;
-        end;
-        if ONumConsumer(Op) then
-        begin
-          { the tagged operands unboxed (as OGetAs does) }
-          if not (Op in [opMov]) then
-          begin
-            if Cur[OB_(I)] = vkTag then Cur[OB_(I)] := OSpecR(PC, OB_(I));
-            if not (Op in [opNeg, opBitNot, opToNum, opToNumeric, opAddI, opSubI, opIncI, opBitAndI, opBitOrI,
-              opBitXorI, opShlI, opShrI, opUShrI]) then
-              if Cur[OCU(I)] = vkTag then Cur[OCU(I)] := OSpecR(PC, OCU(I));
-          end;
-        end;
-        Cur[OA(I)] := RK;
-        if Op = opGetMethod then Cur[OA(I) + 1] := vkTag;
-        { a captured register stays tagged (each read unboxes it again) }
-        for K := 0 to High(OCapList) do Cur[OCapList[K]] := vkTag;
-      end;
-    if not Result then Exit;
-    if OB[B].Term = otExit then Continue;
-    for K := 0 to OB[B].NSucc - 1 do
-    begin
-      S := OB[B].Succ[K];
-      Changed := False;
-      for R := 0 to ORegs - 1 do
+      if not Result then Exit;
+      if OB[B].Term = otExit then Continue;
+      for K := 0 to OB[B].NSucc - 1 do
       begin
-        RK := OKindJoin(OB[S].InKinds[R], Cur[R]);
-        if RK <> OB[S].InKinds[R] then begin OB[S].InKinds[R] := RK; Changed := True; end;
-      end;
-      { the constants: one where every way in agrees }
-      if not CVis[S] then
-      begin
-        CVis[S] := True;
-        SetLength(InConst[S], ORegs);
-        for R := 0 to ORegs - 1 do InConst[S][R] := CurC[R];
-        Changed := True;
-      end
-      else
+        S := OB[B].Succ[K];
+        if (Only >= 0) and (S <> Only) then Continue;
+        Changed := False;
         for R := 0 to ORegs - 1 do
-          if (InConst[S][R] <> VHole) and (InConst[S][R] <> CurC[R]) then begin InConst[S][R] := VHole; Changed := True; end;
-      if Changed and not InWork[S] then
-      begin
-        if NW >= Length(Work) then SetLength(Work, NW * 2);
-        Work[NW] := S; Inc(NW); InWork[S] := True;
+        begin
+          RK := OKindJoin(OB[S].InKinds[R], Cur[R]);
+          if RK <> OB[S].InKinds[R] then begin OB[S].InKinds[R] := RK; Changed := True; end;
+        end;
+        { the constants: one where every way in agrees }
+        if not CVis[S] then
+        begin
+          CVis[S] := True;
+          SetLength(InConst[S], ORegs);
+          for R := 0 to ORegs - 1 do InConst[S][R] := CurC[R];
+          Changed := True;
+        end
+        else
+          for R := 0 to ORegs - 1 do
+            if (InConst[S][R] <> VHole) and (InConst[S][R] <> CurC[R]) then
+            begin
+              InConst[S][R] := VHole;
+              Changed := True;
+            end;
+        if Changed and not InWork[S] then
+        begin
+          if NW >= Length(Work) then SetLength(Work, NW * 2);
+          Work[NW] := S; Inc(NW); InWork[S] := True;
+        end;
       end;
     end;
   end;
@@ -1875,7 +1899,7 @@ end;
 
 function OBuildSSA: Boolean;
 var Stack: array of Integer; Idx: array of Integer; NS, B, S, K, R, P, PC, N, V, Ph, L: Integer;
-  Flushed: array of Integer;
+  Flushed, SavedMap: array of Integer;
   Phis: array of record B, R, N: Integer; end; NPhis: Integer; Visited: array of Boolean;
   FactS: PShape; FactK: Byte; FactC: Word;
 begin
@@ -2067,6 +2091,22 @@ begin
     begin
       S := OB[B].Preds[P];
       V := OB[S].EndMap[R];
+      if (V < 0) and (OB[S].EndMap <> nil) and (OB[S].Term <> otExit) and (OB[S].NSucc = 1) and
+         (ON[N].Kind in [vkInt, vkDbl]) and (OB[S].InKinds[R] in [vkInt, vkDbl]) and
+         (OSpecR(OB[B].StartPC, R) in [vkInt, ON[N].Kind]) then
+      begin
+        { the register's number is still tagged in VStack at the end of this predecessor, whose only successor is the
+          join (nothing on its way read it as a number): unboxed there, checked against the speculation, a failed
+          check resuming at the join. Only as the phi's kind or an int widened to it: a double unboxed for an int
+          phi would be truncated (ToInt32), not checked }
+        SavedMap := Copy(OMap);
+        Move(OB[S].EndMap[0], OMap[0], ORegs * SizeOf(Integer));
+        OCurPC := OB[B].StartPC;
+        V := OGetAs(S, R, ON[N].Kind);
+        Move(SavedMap[0], OMap[0], ORegs * SizeOf(Integer));
+        if OFail then Exit;
+        OB[S].EndMap[R] := V;
+      end;
       if V < 0 then Exit;
       if ON[V].Kind <> ON[N].Kind then
       begin
@@ -2597,8 +2637,8 @@ begin
   OJccGuardFb(ccBE, N, ofbProp);
 end;
 
-{ a cold fragment of Kind for slot Slot: At the hot code's forward jump to it (its rel32 emitted), returning to the
-  current position }
+{ a cold fragment of Kind for Slot (OCold): At the hot code's forward jump to it (its rel32 emitted), returning to
+  the current position }
 procedure OAddCold(Kind, At, Slot: Integer);
 begin
   if OColdCount >= Length(OCold) then SetLength(OCold, OColdCount * 2 + 16);
@@ -2617,6 +2657,30 @@ begin
   L := JccFwd(ccBE);
   MovRM(jAX, jAX, PtrInt(@PObj(nil)^.Slots) + Slot * 8);
   OAddCold(1, L, Slot);
+end;
+
+{ array set node N's store into a hole (rcx the element's address, rdx the elements): OptHoleStore's store when
+  the array's prototypes leave it to a dense store, else the exit (rsi, rdi, r8 - r11 and xmm2 - xmm15 kept as
+  OBarrier keeps them) }
+procedure OHoleStoreCold(N: Integer);
+var KH: Integer;
+begin
+  AluRR($29, jCX, jDX, True);                                { sub rcx, rdx }
+  AluRI(5, jCX, PtrInt(@PValueArray(nil)^.Data), True);
+  ShiftRI(5, jCX, 3, True);                                  { rcx: the index }
+  if ON[N].Y >= 0 then MovRM(jDX, jSP, OScratch) else MovRM(jDX, jBX, (-1 - ON[N].Y) * 8);
+  JB($56); JB($57); JB($41); JB($50); JB($41); JB($51); JB($41); JB($52); JB($41); JB($53);
+  AluRI(5, jSP, 112, True);
+  for KH := 0 to 13 do OSseM($F2, $11, 2 + KH, jSP, KH * 8);
+  MovRM(jDI, jBX, ON[N].Reg * 8);
+  AluRR($31, jDI, jR13, True);
+  JRex(False, jSI, 0, jCX); JB($8B); JModRR(jSI, jCX);   { mov esi, ecx }
+  CallAbs(@OptHoleStore);
+  for KH := 0 to 13 do OSseM($F2, $10, 2 + KH, jSP, KH * 8);
+  AluRI(0, jSP, 112, True);
+  JB($41); JB($5B); JB($41); JB($5A); JB($41); JB($59); JB($41); JB($58); JB($5F); JB($5E);
+  JB($84); JB($C0);                                          { test al, al }
+  OJccGuardFb(ccE, N, ofbElem);
 end;
 
 { the cold fragments }
@@ -2644,6 +2708,7 @@ begin
           MovRM(jAX, jAX, PtrInt(@PObj(nil)^.Overflow));
           MovMRIdx(jAX, jDX, PtrInt(@PValueArray(nil)^.Data), jCX);
         end;
+      3: OHoleStoreCold(OCold[K].Slot);
     end;
     JB($E9); JD(Cardinal(OCold[K].Back - (JitLen + 4)));
   end;
@@ -2711,9 +2776,16 @@ function OInlDesc(S: Integer): POInlDesc; forward;
 procedure ORaiseTop; forward;
 
 { node N's code }
+var
+  { rax holds the tagged constant OTagRax since a run of onStoreTag nodes started (a block's start or any other
+    node's code ends it) }
+  OTagRaxOk: Boolean;
+  OTagRax: Int64;
+
 procedure OCode(N: Integer);
 var L, CC, LH, KH: Integer; D: Int64; IC: PPropIC;
 begin
+  if ON[N].Op <> onStoreTag then OTagRaxOk := False;
   case ON[N].Op of
     onConst: ;   { materialized where it is used }
     onEntry:
@@ -2912,8 +2984,10 @@ begin
       end;
     onStoreTag:
       begin
-        MovRI(jAX, QWord(ON[N].Imm));
+        if not OTagRaxOk or (OTagRax <> ON[N].Imm) then MovRI(jAX, QWord(ON[N].Imm));
         MovMR(jBX, ON[N].X * 8, jAX);
+        OTagRaxOk := True;
+        OTagRax := ON[N].Imm;
       end;
     onFlush:
       begin
@@ -3334,32 +3408,13 @@ begin
         SibOp(0, True, [$8D], jCX, jDX, jCX, 3, PtrInt(@PValueArray(nil)^.Data));   { lea rcx, [rdx + rcx * 8 + Data] }
         MovRI(jAX, VHole);
         CmpRM(jAX, jCX, 0);
-        LH := JccFwd(ccNE);
-        { a hole: OptHoleStore's store when the array's prototypes leave it to a dense store, else the exit (rsi,
-          rdi, r8 - r11 and xmm2 - xmm15 kept as OBarrier keeps them) }
-        AluRR($29, jCX, jDX, True);                                { sub rcx, rdx }
-        AluRI(5, jCX, PtrInt(@PValueArray(nil)^.Data), True);
-        ShiftRI(5, jCX, 3, True);                                  { rcx: the index }
-        if ON[N].Y >= 0 then MovRM(jDX, jSP, OScratch) else MovRM(jDX, jBX, (-1 - ON[N].Y) * 8);
-        JB($56); JB($57); JB($41); JB($50); JB($41); JB($51); JB($41); JB($52); JB($41); JB($53);
-        AluRI(5, jSP, 112, True);
-        for KH := 0 to 13 do OSseM($F2, $11, 2 + KH, jSP, KH * 8);
-        MovRM(jDI, jBX, ON[N].Reg * 8);
-        AluRR($31, jDI, jR13, True);
-        JRex(False, jSI, 0, jCX); JB($8B); JModRR(jSI, jCX);   { mov esi, ecx }
-        CallAbs(@OptHoleStore);
-        for KH := 0 to 13 do OSseM($F2, $10, 2 + KH, jSP, KH * 8);
-        AluRI(0, jSP, 112, True);
-        JB($41); JB($5B); JB($41); JB($5A); JB($41); JB($59); JB($41); JB($58); JB($5F); JB($5E);
-        JB($84); JB($C0);                                          { test al, al }
-        OJccGuardFb(ccE, N, ofbElem);
-        L := JmpFwd;
-        PatchHere(LH);
+        LH := JccFwd(ccE);
         if ON[N].Y >= 0 then MovRM(jAX, jSP, OScratch) else MovRM(jAX, jBX, (-1 - ON[N].Y) * 8);
         MovMR(jCX, 0, jAX);
         { a register's value may point into the nursery (a node's boxed number cannot) }
         if ON[N].Y < 0 then OBarrier;
-        PatchHere(L);
+        { a hole: a cold fragment (OHoleStoreCold), which comes back here }
+        OAddCold(3, LH, N);
       end;
     onUnbox:
       begin
@@ -3535,6 +3590,14 @@ end;
 procedure OBox(V: Integer);
 var L1, L2, L3, L4: Integer;
 begin
+  { a constant: its boxed value }
+  if OIsConst(V) and (ON[V].Kind in [vkInt, vkBool]) then
+  begin
+    if ON[V].Kind = vkInt then MovRI(jAX, TAG_INT or QWord(Cardinal(Int32(ON[V].Imm))))
+    else if ON[V].Imm <> 0 then MovRI(jAX, VTrue)
+    else MovRI(jAX, VFalse);
+    Exit;
+  end;
   case ON[V].Kind of
     vkInt:
       begin
@@ -3858,6 +3921,11 @@ function OEmit: Pointer;
 var K, J, B, Epi, RestEpi, ThrowL, G, F: Integer; Labels: array of Integer; GuardAt, ExitAt, FbAt: array of Integer;
   Code: PByte; L1, L2, L3, L4: Integer;
   D: Cardinal; Neg: Boolean; CC, T: Integer;
+  { a jump from the block at OOrder[K] to block S, unless S is laid out next }
+  procedure JmpUnlessNext(S: Integer);
+  begin
+    if not ((K + 1 < OOrderCount) and (OOrder[K + 1] = S)) then OJmpBlock(-1, S);
+  end;
 begin
   Result := nil;
   JitLen := 0;
@@ -3918,6 +3986,7 @@ begin
   begin
     B := OOrder[K];
     Labels[B] := JitLen;
+    OTagRaxOk := False;
     for J := 0 to High(OB[B].Nodes) do OCode(OB[B].Nodes[J]);
     if OB[B].TermPoll then
     begin
@@ -3929,7 +3998,7 @@ begin
       otJmp:
         begin
           OEdgeMoves(B, OB[B].Succ[0]);
-          if not ((K + 1 < OOrderCount) and (OOrder[K + 1] = OB[B].Succ[0])) then OJmpBlock(-1, OB[B].Succ[0]);
+          JmpUnlessNext(OB[B].Succ[0]);
         end;
       otExit: OJmpGuard(-1 - B);
       otBr:
@@ -4029,7 +4098,7 @@ begin
           begin
             OJmpBlock(CC, OB[B].Succ[0]);
             OEdgeMoves(B, OB[B].Succ[1]);
-            if not ((K + 1 < OOrderCount) and (OOrder[K + 1] = OB[B].Succ[1])) then OJmpBlock(-1, OB[B].Succ[1]);
+            JmpUnlessNext(OB[B].Succ[1]);
           end
           else
           begin
@@ -4038,7 +4107,7 @@ begin
             OJmpBlock(-1, OB[B].Succ[0]);
             PatchHere(T);
             OEdgeMoves(B, OB[B].Succ[1]);
-            OJmpBlock(-1, OB[B].Succ[1]);
+            JmpUnlessNext(OB[B].Succ[1]);
           end;
         end;
     end;
@@ -4221,8 +4290,27 @@ begin
   end;
 end;
 
-{ whether the call at PC K of template T leaves no call behind when the tier takes it: a Math native computed
-  inline, or a callee that can be inlined whose own calls do the same (Depth inlined callers) }
+{ whether the call or new at PC K of T only makes what the code throws next (throw new Error(...)): a cold path,
+  so OCallGoes does not count it against T }
+function OCallThrown(T: PFuncTemplate; K: Integer): Boolean;
+var P, R: Integer; I: QWord;
+begin
+  Result := False;
+  R := OA(T^.Code[K]);
+  for P := K + 1 to Min(K + 3, T^.CodeLen - 1) do
+  begin
+    I := T^.Code[P];
+    case OOpOf(I) of
+      opThrow: Exit(OA(I) = R);
+      opMov: if OB_(I) = R then R := OA(I) else Exit;
+    else Exit;
+    end;
+  end;
+end;
+
+{ whether the call at PC K of template T leaves no call behind when the tier takes it (OQuickProfitable's estimate):
+  a Math native computed inline, or a callee that can be inlined whose own calls do the same (Depth inlined callers),
+  apart from a call whose result it throws (OCallThrown) }
 function OCallGoes(T: PFuncTemplate; Clo: PObj; K, Depth: Integer): Boolean;
 var V: TValue; O: PObj; R: Integer; C: PFuncTemplate;
 begin
@@ -4245,7 +4333,7 @@ begin
   if (C = OT) or (C = T) or not OInlEligible(C, OOpOf(T^.Code[K]) = opNew) then Exit;
   if (OOpOf(T^.Code[K]) = opNew) and (Pointer(O^.Shape) <> C^.CtorFnShape) then Exit;
   for R := 0 to C^.CodeLen - 1 do
-    if (OOpOf(C^.Code[R]) in [opCall, opNew]) and not OCallGoes(C, O, R, Depth + 1) then Exit;
+    if (OOpOf(C^.Code[R]) in [opCall, opNew]) and not OCallThrown(C, R) and not OCallGoes(C, O, R, Depth + 1) then Exit;
   Result := True;
 end;
 
@@ -5455,7 +5543,13 @@ begin
     end;
     if (OFb(K) and ofbElem) <> 0 then Continue;
     V := OSpecValue(Fr, K, R, 0);
-    if not IsObject(V) then Continue;
+    if not IsObject(V) then
+    begin
+      { an inlined callee's receiver has no value in the frame yet: an elements store speculated (its guard's
+        failure records the feedback that stops it) }
+      if OVRole[K] = 2 then OElemSpec[K] := ELEM_ARRAY;
+      Continue;
+    end;
     if PObj(PtrOf(V))^.OKind = okTypedArray then
     begin
       if TAKind(PObj(PtrOf(V))) > taFloat64 then Continue;
@@ -5595,7 +5689,9 @@ begin
           begin
             if (PObj(PtrOf(V))^.OKind = okArray) and ((PObj(PtrOf(V))^.OFlags and ofBigLen) = 0) and
                (PObj(PtrOf(V))^.Elements <> nil) then OPropSlot[K] := LEN_ARRAY
-          end;
+          end
+          { an inlined callee's receiver has no value in the frame yet: an array speculated (guarded) }
+          else if OVRole[K] = 2 then OPropSlot[K] := LEN_ARRAY;
         end;
     end;
   end;
