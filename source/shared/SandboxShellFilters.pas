@@ -1,0 +1,3575 @@
+{ SandboxShellFilters - text-processing, stream, and search builtins for
+  SandboxShell (head, tail, wc, sort, uniq, cut, tr, xargs, find, sed, grep).
+
+  Zero Goccia.* imports: operates strictly over TSandboxShell, its virtual
+  filesystem, SandboxGlob, and TSandboxShell's memory/work/regex hooks. }
+
+unit SandboxShellFilters;
+
+{$I Shared.inc}
+
+interface
+
+uses
+  SysUtils,
+
+  SandboxShell,
+  SandboxVirtualFileSystem;
+
+procedure ExecHeadCommand(const AShell: TSandboxShell;
+  const AArgs: TStringArray; const AStdin: string; const AHasStdin: Boolean;
+  var AOutput, AError: TSandboxShellBuffer; var AExitCode: Integer);
+procedure ExecTailCommand(const AShell: TSandboxShell;
+  const AArgs: TStringArray; const AStdin: string; const AHasStdin: Boolean;
+  var AOutput, AError: TSandboxShellBuffer; var AExitCode: Integer);
+procedure ExecWcCommand(const AShell: TSandboxShell;
+  const AArgs: TStringArray; const AStdin: string; const AHasStdin: Boolean;
+  var AOutput, AError: TSandboxShellBuffer; var AExitCode: Integer);
+procedure ExecSortCommand(const AShell: TSandboxShell;
+  const AArgs: TStringArray; const AStdin: string; const AHasStdin: Boolean;
+  var AOutput, AError: TSandboxShellBuffer; var AExitCode: Integer);
+procedure ExecUniqCommand(const AShell: TSandboxShell;
+  const AArgs: TStringArray; const AStdin: string; const AHasStdin: Boolean;
+  var AOutput, AError: TSandboxShellBuffer; var AExitCode: Integer);
+procedure ExecCutCommand(const AShell: TSandboxShell;
+  const AArgs: TStringArray; const AStdin: string; const AHasStdin: Boolean;
+  var AOutput, AError: TSandboxShellBuffer; var AExitCode: Integer);
+procedure ExecTrCommand(const AShell: TSandboxShell;
+  const AArgs: TStringArray; const AStdin: string; const AHasStdin: Boolean;
+  var AOutput, AError: TSandboxShellBuffer; var AExitCode: Integer);
+procedure ExecXargsCommand(const AShell: TSandboxShell;
+  const AArgs: TStringArray; const AStdin: string; const AHasStdin: Boolean;
+  var AOutput, AError: TSandboxShellBuffer; var AExitCode: Integer);
+procedure ExecFindCommand(const AShell: TSandboxShell;
+  const AArgs: TStringArray; var AOutput, AError: TSandboxShellBuffer;
+  var AExitCode: Integer);
+procedure ExecSedCommand(const AShell: TSandboxShell;
+  const AArgs: TStringArray; const AStdin: string; const AHasStdin: Boolean;
+  var AOutput, AError: TSandboxShellBuffer; var AExitCode: Integer);
+procedure ExecGrepCommand(const AShell: TSandboxShell;
+  const AArgs: TStringArray; const AStdin: string; const AHasStdin: Boolean;
+  var AOutput, AError: TSandboxShellBuffer; var AExitCode: Integer);
+
+implementation
+
+uses
+  NumericText,
+  SandboxGlob,
+  StringIndex;
+
+const
+  DEFAULT_HEAD_TAIL_LINES = 10;
+  DEV_NULL_PATH = '/dev/null';
+  BYTES_PER_CHAR = SizeOf(WideChar);
+
+type
+  TLineSlice = record
+    StartIndex: Integer;
+    LineLength: Integer;
+    HasNewline: Boolean;
+  end;
+
+  TLineSliceArray = array of TLineSlice;
+
+  TIntRange = record
+    LowVal: Integer;
+    HighVal: Integer;
+  end;
+
+  TIntRangeArray = array of TIntRange;
+
+function IsAsciiDigitChar(const AChar: Char): Boolean;
+begin
+  Result := (AChar >= '0') and (AChar <= '9');
+end;
+
+function IsAsciiSpaceChar(const AChar: Char): Boolean;
+begin
+  case AChar of
+    ' ', #9, #10, #11, #12, #13:
+      Result := True;
+  else
+    Result := False;
+  end;
+end;
+
+function AsciiLowerChar(const AChar: Char): Char;
+begin
+  if (AChar >= 'A') and (AChar <= 'Z') then
+    Result := Char(Ord(AChar) + 32)
+  else
+    Result := AChar;
+end;
+
+function AsciiLowerText(const AText: string): string;
+var
+  Index: Integer;
+begin
+  SetLength(Result, Length(AText));
+  for Index := 1 to Length(AText) do
+    Result[Index] := AsciiLowerChar(AText[Index]);
+end;
+
+function TryParseNonNegInt(const AText: string; out AValue: Integer): Boolean;
+var
+  Parsed: Int64;
+begin
+  Result := TryStrToInt64(Trim(AText), Parsed) and (Parsed >= 0) and
+    (Parsed <= High(Integer));
+  if Result then
+    AValue := Integer(Parsed);
+end;
+
+function SplitLinesToSlices(const AShell: TSandboxShell; const AText: string;
+  out AReservedBytes: Int64): TLineSliceArray;
+var
+  Count, Index, StartPos, LineLen, Cap: Integer;
+  TextLen: Integer;
+  NewBytes, Delta: Int64;
+begin
+  Result := nil;
+  AReservedBytes := 0;
+  TextLen := Length(AText);
+  if TextLen = 0 then
+    Exit;
+
+  Count := 0;
+  Cap := 0;
+  StartPos := 1;
+  for Index := 1 to TextLen do
+  begin
+    if (Index and 4095) = 0 then
+      AShell.PollWork;
+    if AText[Index] = #10 then
+    begin
+      if Count >= Cap then
+      begin
+        if Cap = 0 then
+          Cap := 64
+        else
+          Cap := Cap * 2;
+        NewBytes := Int64(Cap) * SizeOf(TLineSlice);
+        Delta := NewBytes - AReservedBytes;
+        AShell.ChargeMemory(Delta, True);
+        AReservedBytes := NewBytes;
+        SetLength(Result, Cap);
+      end;
+      LineLen := Index - StartPos;
+      Result[Count].StartIndex := StartPos;
+      Result[Count].LineLength := LineLen;
+      Result[Count].HasNewline := True;
+      Inc(Count);
+      StartPos := Index + 1;
+    end;
+  end;
+
+  if StartPos <= TextLen then
+  begin
+    if Count >= Cap then
+    begin
+      Inc(Cap, 1);
+      NewBytes := Int64(Cap) * SizeOf(TLineSlice);
+      Delta := NewBytes - AReservedBytes;
+      AShell.ChargeMemory(Delta, True);
+      AReservedBytes := NewBytes;
+      SetLength(Result, Cap);
+    end;
+    Result[Count].StartIndex := StartPos;
+    Result[Count].LineLength := TextLen - StartPos + 1;
+    Result[Count].HasNewline := False;
+    Inc(Count);
+  end;
+  SetLength(Result, Count);
+end;
+
+function SliceText(const AText: string; const ASlice: TLineSlice): string;
+begin
+  Result := Copy(AText, ASlice.StartIndex, ASlice.LineLength);
+end;
+
+function StripTrailingCR(const ALine: string): string;
+begin
+  if (Length(ALine) > 0) and (ALine[Length(ALine)] = #13) then
+    Result := Copy(ALine, 1, Length(ALine) - 1)
+  else
+    Result := ALine;
+end;
+
+{ Collects raw inputs from files or stdin; returns False only if a file failed. }
+function ReadSourceText(const AShell: TSandboxShell; const ACommand: string;
+  const APath: string; const AStdin: string; const AHasStdin: Boolean;
+  out AText: string; out AIsBinary: Boolean; var AError: TSandboxShellBuffer;
+  var AExitCode: Integer): Boolean;
+begin
+  AText := '';
+  AIsBinary := False;
+  if APath = '-' then
+  begin
+    if AHasStdin then
+      AText := AStdin;
+    Exit(True);
+  end;
+  if APath = DEV_NULL_PATH then
+    Exit(True);
+  try
+    AShell.ReadFileTextBounded(APath, AText, AIsBinary);
+    Result := True;
+  except
+    on E: ESandboxFsError do
+    begin
+      AShell.WriteErrLine(AError, ACommand, E.Message);
+      AExitCode := SANDBOX_SHELL_EXIT_FAILURE;
+      Result := False;
+    end;
+  end;
+end;
+
+function MatchSimpleGlobSegment(const APattern, AName: string;
+  const AIgnoreCase: Boolean; const AShell: TSandboxShell): Boolean;
+var
+  Pat, Subj: string;
+  PatIdx, SubjIdx, StarPat, StarSubj, PatLen, SubjLen: Integer;
+
+  function MatchClass(const APos: Integer; const ACh: Char;
+    out ANextPos: Integer): Boolean;
+  var
+    Cursor: Integer;
+    Negated, FirstItem, Hit: Boolean;
+    LowCh, HighCh: Char;
+  begin
+    Cursor := APos + 1;
+    Negated := False;
+    if (Cursor <= PatLen) and ((Pat[Cursor] = '!') or (Pat[Cursor] = '^')) then
+    begin
+      Negated := True;
+      Inc(Cursor);
+    end;
+    FirstItem := True;
+    Hit := False;
+    while Cursor <= PatLen do
+    begin
+      if (Pat[Cursor] = ']') and (not FirstItem) then
+      begin
+        ANextPos := Cursor + 1;
+        if Negated then
+          Exit(not Hit)
+        else
+          Exit(Hit);
+      end;
+      FirstItem := False;
+      LowCh := Pat[Cursor];
+      if (Cursor + 2 <= PatLen) and (Pat[Cursor + 1] = '-') and
+         (Pat[Cursor + 2] <> ']') then
+      begin
+        HighCh := Pat[Cursor + 2];
+        if (ACh >= LowCh) and (ACh <= HighCh) then
+          Hit := True;
+        Inc(Cursor, 3);
+      end
+      else
+      begin
+        if ACh = LowCh then
+          Hit := True;
+        Inc(Cursor);
+      end;
+    end;
+    ANextPos := APos + 1;
+    Result := ACh = '[';
+  end;
+
+var
+  NextPat: Integer;
+begin
+  AShell.PollWork;
+  if AIgnoreCase then
+  begin
+    Pat := AsciiLowerText(APattern);
+    Subj := AsciiLowerText(AName);
+  end
+  else
+  begin
+    Pat := APattern;
+    Subj := AName;
+  end;
+  PatLen := Length(Pat);
+  SubjLen := Length(Subj);
+  PatIdx := 1;
+  SubjIdx := 1;
+  StarPat := 0;
+  StarSubj := 0;
+  while SubjIdx <= SubjLen do
+  begin
+    if (PatIdx <= PatLen) and (Pat[PatIdx] = '*') then
+    begin
+      StarPat := PatIdx;
+      StarSubj := SubjIdx;
+      Inc(PatIdx);
+    end
+    else if (PatIdx <= PatLen) and (Pat[PatIdx] = '?') then
+    begin
+      Inc(PatIdx);
+      Inc(SubjIdx);
+    end
+    else if (PatIdx <= PatLen) and (Pat[PatIdx] = '[') and
+      MatchClass(PatIdx, Subj[SubjIdx], NextPat) then
+    begin
+      PatIdx := NextPat;
+      Inc(SubjIdx);
+    end
+    else if (PatIdx <= PatLen) and (Pat[PatIdx] = Subj[SubjIdx]) then
+    begin
+      Inc(PatIdx);
+      Inc(SubjIdx);
+    end
+    else if StarPat > 0 then
+    begin
+      PatIdx := StarPat + 1;
+      Inc(StarSubj);
+      SubjIdx := StarSubj;
+    end
+    else
+      Exit(False);
+  end;
+  while (PatIdx <= PatLen) and (Pat[PatIdx] = '*') do
+    Inc(PatIdx);
+  Result := PatIdx > PatLen;
+end;
+
+{ head }
+
+procedure ExecHeadCommand(const AShell: TSandboxShell;
+  const AArgs: TStringArray; const AStdin: string; const AHasStdin: Boolean;
+  var AOutput, AError: TSandboxShellBuffer; var AExitCode: Integer);
+var
+  Index, Count, EmitCount, LineIdx: Integer;
+  ByteMode: Boolean;
+  Files: TStringArray;
+  Arg, Content: string;
+  IsBinary: Boolean;
+  Slices: TLineSliceArray;
+  SliceBytes: Int64;
+  RawBytes: TBytes;
+
+  procedure EmitHead(const AText: string);
+  var
+    KeepBytes, LocalLineIdx: Integer;
+  begin
+    if ByteMode then
+    begin
+      RawBytes := TEncoding.UTF8.GetBytes(AText);
+      KeepBytes := Count;
+      if KeepBytes > Length(RawBytes) then
+        KeepBytes := Length(RawBytes);
+      if KeepBytes > 0 then
+        AOutput.Append(TEncoding.UTF8.GetString(RawBytes, 0, KeepBytes));
+      Exit;
+    end;
+    if Count = 0 then
+      Exit;
+    Slices := SplitLinesToSlices(AShell, AText, SliceBytes);
+    try
+      EmitCount := Count;
+      if EmitCount > Length(Slices) then
+        EmitCount := Length(Slices);
+      for LocalLineIdx := 0 to EmitCount - 1 do
+      begin
+        AShell.PollWork;
+        AOutput.Append(SliceText(AText, Slices[LocalLineIdx]));
+        if Slices[LocalLineIdx].HasNewline then
+          AOutput.AppendChar(#10);
+      end;
+    finally
+      Slices := nil;
+      AShell.ChargeMemory(SliceBytes, False);
+    end;
+  end;
+
+begin
+  Count := DEFAULT_HEAD_TAIL_LINES;
+  ByteMode := False;
+  Files := nil;
+  Index := 0;
+  while Index <= High(AArgs) do
+  begin
+    Arg := AArgs[Index];
+    if Arg = '--' then
+    begin
+      Inc(Index);
+      while Index <= High(AArgs) do
+      begin
+        SetLength(Files, Length(Files) + 1);
+        Files[High(Files)] := AArgs[Index];
+        Inc(Index);
+      end;
+      Break;
+    end;
+    if (Arg = '-n') or (Arg = '-c') then
+    begin
+      ByteMode := Arg = '-c';
+      Inc(Index);
+      if (Index > High(AArgs)) or (not TryParseNonNegInt(AArgs[Index], Count)) then
+      begin
+        AShell.WriteUsageError(AError, AExitCode, 'head',
+          Arg + ' requires a non-negative integer');
+        Exit;
+      end;
+    end
+    else if (Length(Arg) > 2) and ((Copy(Arg, 1, 2) = '-n') or
+      (Copy(Arg, 1, 2) = '-c')) then
+    begin
+      ByteMode := Arg[2] = 'c';
+      if not TryParseNonNegInt(Copy(Arg, 3, MaxInt), Count) then
+      begin
+        AShell.WriteUsageError(AError, AExitCode, 'head',
+          'invalid count: ' + Arg);
+        Exit;
+      end;
+    end
+    else if (Length(Arg) >= 2) and (Arg[1] = '-') and IsAsciiDigitChar(Arg[2]) then
+    begin
+      ByteMode := False;
+      if not TryParseNonNegInt(Copy(Arg, 2, MaxInt), Count) then
+      begin
+        AShell.WriteUsageError(AError, AExitCode, 'head',
+          'invalid count: ' + Arg);
+        Exit;
+      end;
+    end
+    else if (Length(Arg) > 1) and (Arg[1] = '-') then
+    begin
+      AShell.WriteUsageError(AError, AExitCode, 'head',
+        'unknown option ' + Arg);
+      Exit;
+    end
+    else
+    begin
+      SetLength(Files, Length(Files) + 1);
+      Files[High(Files)] := Arg;
+    end;
+    Inc(Index);
+  end;
+
+  if Length(Files) = 0 then
+  begin
+    if AHasStdin then
+      EmitHead(AStdin)
+    else
+      AShell.WriteUsageError(AError, AExitCode, 'head', 'missing operand');
+    Exit;
+  end;
+
+  for Index := 0 to High(Files) do
+  begin
+    AShell.PollWork;
+    if not ReadSourceText(AShell, 'head', Files[Index], AStdin, AHasStdin,
+      Content, IsBinary, AError, AExitCode) then
+      Continue;
+    if Length(Files) > 1 then
+    begin
+      if Index > 0 then
+        AOutput.AppendChar(#10);
+      AOutput.AppendLine('==> ' + Files[Index] + ' <==');
+    end;
+    EmitHead(Content);
+  end;
+end;
+
+{ tail }
+
+procedure ExecTailCommand(const AShell: TSandboxShell;
+  const AArgs: TStringArray; const AStdin: string; const AHasStdin: Boolean;
+  var AOutput, AError: TSandboxShellBuffer; var AExitCode: Integer);
+var
+  Index, Count, StartIdx, LineIdx: Integer;
+  ByteMode, FromStart: Boolean;
+  Files: TStringArray;
+  Arg, ValStr, Content: string;
+  IsBinary: Boolean;
+  Slices: TLineSliceArray;
+  SliceBytes: Int64;
+  RawBytes: TBytes;
+
+  function ParseTailCount(const ASpec: string): Boolean;
+  begin
+    FromStart := False;
+    ValStr := ASpec;
+    if (Length(ValStr) > 0) and (ValStr[1] = '+') then
+    begin
+      FromStart := True;
+      Delete(ValStr, 1, 1);
+    end;
+    Result := TryParseNonNegInt(ValStr, Count);
+  end;
+
+  procedure EmitTail(const AText: string);
+  var
+    StartByte, LenBytes, LocalLineIdx: Integer;
+  begin
+    if ByteMode then
+    begin
+      RawBytes := TEncoding.UTF8.GetBytes(AText);
+      LenBytes := Length(RawBytes);
+      if FromStart then
+      begin
+        if Count <= 1 then
+          StartByte := 0
+        else
+          StartByte := Count - 1;
+      end
+      else
+      begin
+        if Count >= LenBytes then
+          StartByte := 0
+        else
+          StartByte := LenBytes - Count;
+      end;
+      if StartByte < LenBytes then
+        AOutput.Append(TEncoding.UTF8.GetString(RawBytes, StartByte,
+          LenBytes - StartByte));
+      Exit;
+    end;
+
+    Slices := SplitLinesToSlices(AShell, AText, SliceBytes);
+    try
+      if FromStart then
+      begin
+        if Count <= 1 then
+          StartIdx := 0
+        else
+          StartIdx := Count - 1;
+      end
+      else
+      begin
+        if Count = 0 then
+          Exit;
+        StartIdx := Length(Slices) - Count;
+        if StartIdx < 0 then
+          StartIdx := 0;
+      end;
+      for LocalLineIdx := StartIdx to High(Slices) do
+      begin
+        AShell.PollWork;
+        AOutput.Append(SliceText(AText, Slices[LocalLineIdx]));
+        if Slices[LocalLineIdx].HasNewline then
+          AOutput.AppendChar(#10);
+      end;
+    finally
+      Slices := nil;
+      AShell.ChargeMemory(SliceBytes, False);
+    end;
+  end;
+
+begin
+  Count := DEFAULT_HEAD_TAIL_LINES;
+  ByteMode := False;
+  FromStart := False;
+  Files := nil;
+  Index := 0;
+  while Index <= High(AArgs) do
+  begin
+    Arg := AArgs[Index];
+    if Arg = '--' then
+    begin
+      Inc(Index);
+      while Index <= High(AArgs) do
+      begin
+        SetLength(Files, Length(Files) + 1);
+        Files[High(Files)] := AArgs[Index];
+        Inc(Index);
+      end;
+      Break;
+    end;
+    if (Arg = '-n') or (Arg = '-c') then
+    begin
+      ByteMode := Arg = '-c';
+      Inc(Index);
+      if (Index > High(AArgs)) or (not ParseTailCount(AArgs[Index])) then
+      begin
+        AShell.WriteUsageError(AError, AExitCode, 'tail',
+          Arg + ' requires an integer count');
+        Exit;
+      end;
+    end
+    else if (Length(Arg) > 2) and ((Copy(Arg, 1, 2) = '-n') or
+      (Copy(Arg, 1, 2) = '-c')) then
+    begin
+      ByteMode := Arg[2] = 'c';
+      if not ParseTailCount(Copy(Arg, 3, MaxInt)) then
+      begin
+        AShell.WriteUsageError(AError, AExitCode, 'tail',
+          'invalid count: ' + Arg);
+        Exit;
+      end;
+    end
+    else if (Length(Arg) >= 2) and (Arg[1] = '-') and IsAsciiDigitChar(Arg[2]) then
+    begin
+      ByteMode := False;
+      if not ParseTailCount(Copy(Arg, 2, MaxInt)) then
+      begin
+        AShell.WriteUsageError(AError, AExitCode, 'tail',
+          'invalid count: ' + Arg);
+        Exit;
+      end;
+    end
+    else if (Length(Arg) > 1) and (Arg[1] = '-') then
+    begin
+      AShell.WriteUsageError(AError, AExitCode, 'tail',
+        'unknown option ' + Arg);
+      Exit;
+    end
+    else
+    begin
+      SetLength(Files, Length(Files) + 1);
+      Files[High(Files)] := Arg;
+    end;
+    Inc(Index);
+  end;
+
+  if Length(Files) = 0 then
+  begin
+    if AHasStdin then
+      EmitTail(AStdin)
+    else
+      AShell.WriteUsageError(AError, AExitCode, 'tail', 'missing operand');
+    Exit;
+  end;
+
+  for Index := 0 to High(Files) do
+  begin
+    AShell.PollWork;
+    if not ReadSourceText(AShell, 'tail', Files[Index], AStdin, AHasStdin,
+      Content, IsBinary, AError, AExitCode) then
+      Continue;
+    if Length(Files) > 1 then
+    begin
+      if Index > 0 then
+        AOutput.AppendChar(#10);
+      AOutput.AppendLine('==> ' + Files[Index] + ' <==');
+    end;
+    EmitTail(Content);
+  end;
+end;
+
+{ wc }
+
+procedure ExecWcCommand(const AShell: TSandboxShell;
+  const AArgs: TStringArray; const AStdin: string; const AHasStdin: Boolean;
+  var AOutput, AError: TSandboxShellBuffer; var AExitCode: Integer);
+var
+  Flags: string;
+  Files: TStringArray;
+  ShowLines, ShowWords, ShowBytes, ShowChars: Boolean;
+  TotalLines, TotalWords, TotalBytes, TotalChars: Int64;
+  LinesCount, WordsCount, BytesCount, CharsCount: Int64;
+  Index: Integer;
+  Content: string;
+  IsBinary: Boolean;
+
+  procedure CountText(const AText: string;
+    out ALines, AWords, ABytes, AChars: Int64);
+  var
+    PosIdx: Integer;
+    InWord: Boolean;
+    RawBytes: TBytes;
+  begin
+    ALines := 0;
+    AWords := 0;
+    AChars := Length(AText);
+    InWord := False;
+    for PosIdx := 1 to Length(AText) do
+    begin
+      if (PosIdx and 4095) = 0 then
+        AShell.PollWork;
+      if AText[PosIdx] = #10 then
+        Inc(ALines);
+      if IsAsciiSpaceChar(AText[PosIdx]) then
+        InWord := False
+      else if not InWord then
+      begin
+        InWord := True;
+        Inc(AWords);
+      end;
+    end;
+    RawBytes := TEncoding.UTF8.GetBytes(AText);
+    ABytes := Length(RawBytes);
+  end;
+
+  procedure PrintCounts(const ALines, AWords, ABytes, AChars: Int64;
+    const ALabel: string);
+  var
+    FirstCol: Boolean;
+
+    procedure EmitNum(const AVal: Int64);
+    begin
+      if not FirstCol then
+        AOutput.AppendChar(' ');
+      AOutput.Append(IntegerToString(AVal));
+      FirstCol := False;
+    end;
+
+  begin
+    FirstCol := True;
+    if ShowLines then EmitNum(ALines);
+    if ShowWords then EmitNum(AWords);
+    if ShowChars then EmitNum(AChars);
+    if ShowBytes then EmitNum(ABytes);
+    if ALabel <> '' then
+    begin
+      AOutput.AppendChar(' ');
+      AOutput.Append(ALabel);
+    end;
+    AOutput.AppendChar(#10);
+  end;
+
+begin
+  if not AShell.SplitFlags('wc', AArgs, 'lwcm', Flags, Files, AError,
+    AExitCode) then
+    Exit;
+  ShowLines := Pos('l', Flags) > 0;
+  ShowWords := Pos('w', Flags) > 0;
+  ShowBytes := Pos('c', Flags) > 0;
+  ShowChars := Pos('m', Flags) > 0;
+  if not (ShowLines or ShowWords or ShowBytes or ShowChars) then
+  begin
+    ShowLines := True;
+    ShowWords := True;
+    ShowBytes := True;
+  end;
+
+  if Length(Files) = 0 then
+  begin
+    if not AHasStdin then
+    begin
+      AShell.WriteUsageError(AError, AExitCode, 'wc', 'missing operand');
+      Exit;
+    end;
+    CountText(AStdin, LinesCount, WordsCount, BytesCount, CharsCount);
+    PrintCounts(LinesCount, WordsCount, BytesCount, CharsCount, '');
+    Exit;
+  end;
+
+  TotalLines := 0;
+  TotalWords := 0;
+  TotalBytes := 0;
+  TotalChars := 0;
+  for Index := 0 to High(Files) do
+  begin
+    AShell.PollWork;
+    if not ReadSourceText(AShell, 'wc', Files[Index], AStdin, AHasStdin,
+      Content, IsBinary, AError, AExitCode) then
+      Continue;
+    CountText(Content, LinesCount, WordsCount, BytesCount, CharsCount);
+    Inc(TotalLines, LinesCount);
+    Inc(TotalWords, WordsCount);
+    Inc(TotalBytes, BytesCount);
+    Inc(TotalChars, CharsCount);
+    PrintCounts(LinesCount, WordsCount, BytesCount, CharsCount, Files[Index]);
+  end;
+  if Length(Files) > 1 then
+    PrintCounts(TotalLines, TotalWords, TotalBytes, TotalChars, 'total');
+end;
+
+{ sort - stable O(n log n) mergesort in deterministic UTF-16 code-unit order }
+
+procedure ExecSortCommand(const AShell: TSandboxShell;
+  const AArgs: TStringArray; const AStdin: string; const AHasStdin: Boolean;
+  var AOutput, AError: TSandboxShellBuffer; var AExitCode: Integer);
+var
+  ReverseSort, UniqueSort, NumericSort, FoldCase: Boolean;
+  KeyFieldStart, KeyFieldEnd: Integer;
+  HasDelimiter: Boolean;
+  Delimiter: Char;
+  Files: TStringArray;
+  Index, LineCount: Integer;
+  Arg, KeySpec, Content: string;
+  IsBinary: Boolean;
+  Lines, TempLines: TStringArray;
+  LineCap: Integer;
+  InputBuf: TSandboxShellBuffer;
+  Slices: TLineSliceArray;
+  SliceBytes, ArrayBytes: Int64;
+  InvFmt: TFormatSettings;
+
+  function ExtractKey(const ALine: string): string;
+  var
+    PosIdx, FieldNum, FieldStart, FieldEnd, LenLine: Integer;
+  begin
+    if KeyFieldStart <= 0 then
+      Exit(ALine);
+    LenLine := Length(ALine);
+    FieldNum := 1;
+    PosIdx := 1;
+    FieldStart := LenLine + 1;
+    FieldEnd := LenLine;
+
+    if HasDelimiter then
+    begin
+      while PosIdx <= LenLine do
+      begin
+        if FieldNum = KeyFieldStart then
+        begin
+          FieldStart := PosIdx;
+          Break;
+        end;
+        if ALine[PosIdx] = Delimiter then
+          Inc(FieldNum);
+        Inc(PosIdx);
+      end;
+      if FieldStart > LenLine then
+        Exit('');
+      if KeyFieldEnd > 0 then
+      begin
+        FieldNum := KeyFieldStart;
+        PosIdx := FieldStart;
+        while PosIdx <= LenLine do
+        begin
+          if ALine[PosIdx] = Delimiter then
+          begin
+            if FieldNum = KeyFieldEnd then
+            begin
+              FieldEnd := PosIdx - 1;
+              Break;
+            end;
+            Inc(FieldNum);
+          end;
+          Inc(PosIdx);
+        end;
+      end;
+      Exit(Copy(ALine, FieldStart, FieldEnd - FieldStart + 1));
+    end;
+
+    { Whitespace-delimited fields }
+    while (PosIdx <= LenLine) and IsAsciiSpaceChar(ALine[PosIdx]) do
+      Inc(PosIdx);
+    while PosIdx <= LenLine do
+    begin
+      if FieldNum = KeyFieldStart then
+      begin
+        FieldStart := PosIdx;
+        Break;
+      end;
+      while (PosIdx <= LenLine) and (not IsAsciiSpaceChar(ALine[PosIdx])) do
+        Inc(PosIdx);
+      while (PosIdx <= LenLine) and IsAsciiSpaceChar(ALine[PosIdx]) do
+        Inc(PosIdx);
+      Inc(FieldNum);
+    end;
+    if FieldStart > LenLine then
+      Exit('');
+    if KeyFieldEnd > 0 then
+    begin
+      FieldNum := KeyFieldStart;
+      PosIdx := FieldStart;
+      while PosIdx <= LenLine do
+      begin
+        while (PosIdx <= LenLine) and (not IsAsciiSpaceChar(ALine[PosIdx])) do
+          Inc(PosIdx);
+        if FieldNum = KeyFieldEnd then
+        begin
+          FieldEnd := PosIdx - 1;
+          Break;
+        end;
+        while (PosIdx <= LenLine) and IsAsciiSpaceChar(ALine[PosIdx]) do
+          Inc(PosIdx);
+        Inc(FieldNum);
+      end;
+    end;
+    Result := Copy(ALine, FieldStart, FieldEnd - FieldStart + 1);
+  end;
+
+  function ParseLeadingNumber(const AText: string): Double;
+  var
+    StartPos, EndPos: Integer;
+    HasDot, HasDigits: Boolean;
+    SubText: string;
+  begin
+    StartPos := 1;
+    while (StartPos <= Length(AText)) and IsAsciiSpaceChar(AText[StartPos]) do
+      Inc(StartPos);
+    EndPos := StartPos;
+    if (EndPos <= Length(AText)) and ((AText[EndPos] = '-') or
+      (AText[EndPos] = '+')) then
+      Inc(EndPos);
+    HasDot := False;
+    HasDigits := False;
+    while EndPos <= Length(AText) do
+    begin
+      if IsAsciiDigitChar(AText[EndPos]) then
+        HasDigits := True
+      else if (AText[EndPos] = '.') and (not HasDot) then
+        HasDot := True
+      else
+        Break;
+      Inc(EndPos);
+    end;
+    if not HasDigits then
+      Exit(0.0);
+    SubText := Copy(AText, StartPos, EndPos - StartPos);
+    if not TryStrToFloat(SubText, Result, InvFmt) then
+      Result := 0.0;
+  end;
+
+  function CompareSortLines(const ALeft, ARight: string): Integer;
+  var
+    LeftKey, RightKey: string;
+    LeftNum, RightNum: Double;
+  begin
+    LeftKey := ExtractKey(ALeft);
+    RightKey := ExtractKey(ARight);
+    if NumericSort then
+    begin
+      LeftNum := ParseLeadingNumber(LeftKey);
+      RightNum := ParseLeadingNumber(RightKey);
+      if LeftNum < RightNum then
+        Result := -1
+      else if LeftNum > RightNum then
+        Result := 1
+      else
+        Result := 0;
+    end
+    else
+    begin
+      if FoldCase then
+        Result := CompareSandboxPaths(AsciiLowerText(LeftKey),
+          AsciiLowerText(RightKey))
+      else
+        Result := CompareSandboxPaths(LeftKey, RightKey);
+    end;
+    if (Result = 0) and (KeyFieldStart > 0) and (not UniqueSort) then
+      Result := CompareSandboxPaths(ALeft, ARight);
+    if ReverseSort then
+      Result := -Result;
+  end;
+
+  procedure MergeSort(const ALeft, ARight: Integer);
+  var
+    Mid, LeftIdx, RightIdx, OutIdx: Integer;
+  begin
+    if ALeft >= ARight then
+      Exit;
+    AShell.PollWork;
+    Mid := ALeft + (ARight - ALeft) div 2;
+    MergeSort(ALeft, Mid);
+    MergeSort(Mid + 1, ARight);
+    LeftIdx := ALeft;
+    RightIdx := Mid + 1;
+    OutIdx := ALeft;
+    while (LeftIdx <= Mid) and (RightIdx <= ARight) do
+    begin
+      if CompareSortLines(Lines[LeftIdx], Lines[RightIdx]) <= 0 then
+      begin
+        TempLines[OutIdx] := Lines[LeftIdx];
+        Inc(LeftIdx);
+      end
+      else
+      begin
+        TempLines[OutIdx] := Lines[RightIdx];
+        Inc(RightIdx);
+      end;
+      Inc(OutIdx);
+    end;
+    while LeftIdx <= Mid do
+    begin
+      TempLines[OutIdx] := Lines[LeftIdx];
+      Inc(LeftIdx);
+      Inc(OutIdx);
+    end;
+    while RightIdx <= ARight do
+    begin
+      TempLines[OutIdx] := Lines[RightIdx];
+      Inc(RightIdx);
+      Inc(OutIdx);
+    end;
+    for OutIdx := ALeft to ARight do
+      Lines[OutIdx] := TempLines[OutIdx];
+  end;
+
+var
+  CommaPos, FlagIdx: Integer;
+begin
+  ReverseSort := False;
+  UniqueSort := False;
+  NumericSort := False;
+  FoldCase := False;
+  KeyFieldStart := 0;
+  KeyFieldEnd := 0;
+  HasDelimiter := False;
+  Delimiter := #0;
+  Files := nil;
+  InvFmt := CreateInvariantFormatSettings;
+
+  Index := 0;
+  while Index <= High(AArgs) do
+  begin
+    Arg := AArgs[Index];
+    if Arg = '--' then
+    begin
+      Inc(Index);
+      while Index <= High(AArgs) do
+      begin
+        SetLength(Files, Length(Files) + 1);
+        Files[High(Files)] := AArgs[Index];
+        Inc(Index);
+      end;
+      Break;
+    end;
+    if Arg = '-t' then
+    begin
+      Inc(Index);
+      if (Index > High(AArgs)) or (Length(AArgs[Index]) <> 1) then
+      begin
+        AShell.WriteUsageError(AError, AExitCode, 'sort',
+          '-t requires a single character delimiter');
+        Exit;
+      end;
+      HasDelimiter := True;
+      Delimiter := AArgs[Index][1];
+    end
+    else if (Length(Arg) = 3) and (Copy(Arg, 1, 2) = '-t') then
+    begin
+      HasDelimiter := True;
+      Delimiter := Arg[3];
+    end
+    else if (Arg = '-k') or ((Length(Arg) > 2) and (Copy(Arg, 1, 2) = '-k')) then
+    begin
+      if Arg = '-k' then
+      begin
+        Inc(Index);
+        if Index > High(AArgs) then
+        begin
+          AShell.WriteUsageError(AError, AExitCode, 'sort',
+            '-k requires a field specification');
+          Exit;
+        end;
+        KeySpec := AArgs[Index];
+      end
+      else
+        KeySpec := Copy(Arg, 3, MaxInt);
+      CommaPos := Pos(',', KeySpec);
+      if CommaPos > 0 then
+      begin
+        if (not TryParseNonNegInt(Copy(KeySpec, 1, CommaPos - 1),
+              KeyFieldStart)) or (KeyFieldStart < 1) or
+           (not TryParseNonNegInt(Copy(KeySpec, CommaPos + 1, MaxInt),
+              KeyFieldEnd)) or (KeyFieldEnd < KeyFieldStart) then
+        begin
+          AShell.WriteUsageError(AError, AExitCode, 'sort',
+            'invalid key specification: ' + KeySpec);
+          Exit;
+        end;
+      end
+      else
+      begin
+        if (not TryParseNonNegInt(KeySpec, KeyFieldStart)) or
+           (KeyFieldStart < 1) then
+        begin
+          AShell.WriteUsageError(AError, AExitCode, 'sort',
+            'invalid key specification: ' + KeySpec);
+          Exit;
+        end;
+        KeyFieldEnd := 0;
+      end;
+    end
+    else if (Length(Arg) > 1) and (Arg[1] = '-') then
+    begin
+      for FlagIdx := 2 to Length(Arg) do
+        case Arg[FlagIdx] of
+          'r': ReverseSort := True;
+          'u': UniqueSort := True;
+          'n': NumericSort := True;
+          'f': FoldCase := True;
+        else
+          AShell.WriteUsageError(AError, AExitCode, 'sort',
+            'unknown option -' + Arg[FlagIdx]);
+          Exit;
+        end;
+    end
+    else
+    begin
+      SetLength(Files, Length(Files) + 1);
+      Files[High(Files)] := Arg;
+    end;
+    Inc(Index);
+  end;
+
+  AShell.InitBuffer(InputBuf);
+  try
+    if Length(Files) = 0 then
+    begin
+      if AHasStdin then
+        InputBuf.Append(AStdin)
+      else
+      begin
+        AShell.WriteUsageError(AError, AExitCode, 'sort', 'missing operand');
+        Exit;
+      end;
+    end
+    else
+    begin
+      for Index := 0 to High(Files) do
+      begin
+        AShell.PollWork;
+        if not ReadSourceText(AShell, 'sort', Files[Index], AStdin, AHasStdin,
+          Content, IsBinary, AError, AExitCode) then
+          Continue;
+        InputBuf.Append(Content);
+        if (Length(Content) > 0) and (Content[Length(Content)] <> #10) then
+          InputBuf.AppendChar(#10);
+      end;
+    end;
+
+    Content := InputBuf.ToString;
+  finally
+    InputBuf.Release;
+  end;
+
+  if Content = '' then
+    Exit;
+
+  Slices := SplitLinesToSlices(AShell, Content, SliceBytes);
+  LineCount := Length(Slices);
+  ArrayBytes := Int64(LineCount) * SizeOf(Pointer) * 2;
+  AShell.ChargeMemory(ArrayBytes, True);
+  try
+    SetLength(Lines, LineCount);
+    SetLength(TempLines, LineCount);
+    LineCap := LineCount;
+    for Index := 0 to LineCap - 1 do
+    begin
+      if (Index and 1023) = 0 then
+        AShell.PollWork;
+      Lines[Index] := StripTrailingCR(SliceText(Content, Slices[Index]));
+    end;
+    if LineCap > 1 then
+      MergeSort(0, LineCap - 1);
+
+    for Index := 0 to LineCap - 1 do
+    begin
+      AShell.PollWork;
+      if UniqueSort and (Index > 0) and
+        (CompareSortLines(Lines[Index - 1], Lines[Index]) = 0) then
+        Continue;
+      AOutput.AppendLine(Lines[Index]);
+    end;
+  finally
+    Lines := nil;
+    TempLines := nil;
+    AShell.ChargeMemory(ArrayBytes, False);
+    Slices := nil;
+    AShell.ChargeMemory(SliceBytes, False);
+  end;
+end;
+
+{ uniq }
+
+procedure ExecUniqCommand(const AShell: TSandboxShell;
+  const AArgs: TStringArray; const AStdin: string; const AHasStdin: Boolean;
+  var AOutput, AError: TSandboxShellBuffer; var AExitCode: Integer);
+var
+  Flags: string;
+  Files: TStringArray;
+  CountMode, OnlyDupes, OnlyUnique, IgnoreCase: Boolean;
+  Content, CurrentLine, PrevLine, OutFilePath: string;
+  IsBinary: Boolean;
+  Slices: TLineSliceArray;
+  SliceBytes: Int64;
+  Index, RunCount: Integer;
+  ResultBuf: TSandboxShellBuffer;
+  InvFmt: TFormatSettings;
+
+  function SameLine(const AFirst, ASecond: string): Boolean;
+  begin
+    if IgnoreCase then
+      Result := AsciiLowerText(AFirst) = AsciiLowerText(ASecond)
+    else
+      Result := AFirst = ASecond;
+  end;
+
+  procedure FlushGroup(var ATarget: TSandboxShellBuffer);
+  begin
+    if RunCount = 0 then
+      Exit;
+    if OnlyDupes and (RunCount < 2) then
+      Exit;
+    if OnlyUnique and (RunCount > 1) then
+      Exit;
+    if CountMode then
+      ATarget.Append(Format('%7d ', [RunCount], InvFmt));
+    ATarget.AppendLine(PrevLine);
+  end;
+
+begin
+  if not AShell.SplitFlags('uniq', AArgs, 'cdui', Flags, Files, AError,
+    AExitCode) then
+    Exit;
+  if Length(Files) > 2 then
+  begin
+    AShell.WriteUsageError(AError, AExitCode, 'uniq', 'too many operands');
+    Exit;
+  end;
+  CountMode := Pos('c', Flags) > 0;
+  OnlyDupes := Pos('d', Flags) > 0;
+  OnlyUnique := Pos('u', Flags) > 0;
+  IgnoreCase := Pos('i', Flags) > 0;
+  InvFmt := CreateInvariantFormatSettings;
+
+  if Length(Files) = 0 then
+  begin
+    if not AHasStdin then
+    begin
+      AShell.WriteUsageError(AError, AExitCode, 'uniq', 'missing operand');
+      Exit;
+    end;
+    Content := AStdin;
+  end
+  else
+  begin
+    if not ReadSourceText(AShell, 'uniq', Files[0], AStdin, AHasStdin,
+      Content, IsBinary, AError, AExitCode) then
+      Exit;
+  end;
+
+  OutFilePath := '';
+  if Length(Files) = 2 then
+    OutFilePath := Files[1];
+
+  AShell.InitBuffer(ResultBuf);
+  Slices := SplitLinesToSlices(AShell, Content, SliceBytes);
+  try
+    RunCount := 0;
+    PrevLine := '';
+    for Index := 0 to High(Slices) do
+    begin
+      AShell.PollWork;
+      CurrentLine := StripTrailingCR(SliceText(Content, Slices[Index]));
+      if RunCount = 0 then
+      begin
+        PrevLine := CurrentLine;
+        RunCount := 1;
+      end
+      else if SameLine(PrevLine, CurrentLine) then
+        Inc(RunCount)
+      else
+      begin
+        FlushGroup(ResultBuf);
+        PrevLine := CurrentLine;
+        RunCount := 1;
+      end;
+    end;
+    FlushGroup(ResultBuf);
+
+    if OutFilePath <> '' then
+    begin
+      if OutFilePath <> DEV_NULL_PATH then
+        try
+          AShell.Fs.WriteAllText(
+            AShell.Fs.Normalize(OutFilePath, AShell.WorkingDirectory),
+            ResultBuf.ToString);
+        except
+          on E: ESandboxFsError do
+          begin
+            AShell.WriteErrLine(AError, 'uniq', E.Message);
+            AExitCode := SANDBOX_SHELL_EXIT_FAILURE;
+          end;
+        end;
+    end
+    else
+      AOutput.Append(ResultBuf.ToString);
+  finally
+    Slices := nil;
+    AShell.ChargeMemory(SliceBytes, False);
+    ResultBuf.Release;
+  end;
+end;
+
+{ cut }
+
+function ParseCutRangeList(const ASpec: string;
+  out ARanges: TIntRangeArray): Boolean;
+var
+  StartPos, EndPos, DashPos, LowVal, HighVal: Integer;
+  Part, LeftStr, RightStr: string;
+begin
+  ARanges := nil;
+  if ASpec = '' then
+    Exit(False);
+  StartPos := 1;
+  while StartPos <= Length(ASpec) do
+  begin
+    EndPos := StartPos;
+    while (EndPos <= Length(ASpec)) and (ASpec[EndPos] <> ',') do
+      Inc(EndPos);
+    Part := Copy(ASpec, StartPos, EndPos - StartPos);
+    if Part = '' then
+      Exit(False);
+    DashPos := Pos('-', Part);
+    if DashPos = 0 then
+    begin
+      if (not TryParseNonNegInt(Part, LowVal)) or (LowVal < 1) then
+        Exit(False);
+      HighVal := LowVal;
+    end
+    else
+    begin
+      LeftStr := Copy(Part, 1, DashPos - 1);
+      RightStr := Copy(Part, DashPos + 1, MaxInt);
+      if (LeftStr = '') and (RightStr = '') then
+        Exit(False);
+      if LeftStr = '' then
+        LowVal := 1
+      else if (not TryParseNonNegInt(LeftStr, LowVal)) or (LowVal < 1) then
+        Exit(False);
+      if RightStr = '' then
+        HighVal := High(Integer)
+      else if (not TryParseNonNegInt(RightStr, HighVal)) or (HighVal < LowVal) then
+        Exit(False);
+    end;
+    SetLength(ARanges, Length(ARanges) + 1);
+    ARanges[High(ARanges)].LowVal := LowVal;
+    ARanges[High(ARanges)].HighVal := HighVal;
+    StartPos := EndPos + 1;
+  end;
+  Result := Length(ARanges) > 0;
+end;
+
+function InCutRanges(const AIndex: Integer; const ARanges: TIntRangeArray): Boolean;
+var
+  RangeIdx: Integer;
+begin
+  for RangeIdx := 0 to High(ARanges) do
+    if (AIndex >= ARanges[RangeIdx].LowVal) and
+       (AIndex <= ARanges[RangeIdx].HighVal) then
+      Exit(True);
+  Result := False;
+end;
+
+procedure ExecCutCommand(const AShell: TSandboxShell;
+  const AArgs: TStringArray; const AStdin: string; const AHasStdin: Boolean;
+  var AOutput, AError: TSandboxShellBuffer; var AExitCode: Integer);
+var
+  FieldMode, CharMode, OnlyDelimited: Boolean;
+  Delimiter: Char;
+  Ranges: TIntRangeArray;
+  Files: TStringArray;
+  Index: Integer;
+  Arg, Spec, Content: string;
+  IsBinary: Boolean;
+  Slices: TLineSliceArray;
+  SliceBytes: Int64;
+
+  procedure ProcessCutText(const AText: string);
+  var
+    LineIdx, PosIdx, FieldStart, FieldNum, EmittedCount: Integer;
+    Line: string;
+  begin
+    Slices := SplitLinesToSlices(AShell, AText, SliceBytes);
+    try
+      for LineIdx := 0 to High(Slices) do
+      begin
+        AShell.PollWork;
+        Line := StripTrailingCR(SliceText(AText, Slices[LineIdx]));
+        if CharMode then
+        begin
+          for PosIdx := 1 to Length(Line) do
+            if InCutRanges(PosIdx, Ranges) then
+              AOutput.AppendChar(Line[PosIdx]);
+          AOutput.AppendChar(#10);
+          Continue;
+        end;
+
+        if Pos(Delimiter, Line) = 0 then
+        begin
+          if not OnlyDelimited then
+            AOutput.AppendLine(Line);
+          Continue;
+        end;
+        FieldNum := 1;
+        FieldStart := 1;
+        EmittedCount := 0;
+        for PosIdx := 1 to Length(Line) + 1 do
+        begin
+          if (PosIdx > Length(Line)) or (Line[PosIdx] = Delimiter) then
+          begin
+            if InCutRanges(FieldNum, Ranges) then
+            begin
+              if EmittedCount > 0 then
+                AOutput.AppendChar(Delimiter);
+              AOutput.Append(Copy(Line, FieldStart, PosIdx - FieldStart));
+              Inc(EmittedCount);
+            end;
+            Inc(FieldNum);
+            FieldStart := PosIdx + 1;
+          end;
+        end;
+        AOutput.AppendChar(#10);
+      end;
+    finally
+      Slices := nil;
+      AShell.ChargeMemory(SliceBytes, False);
+    end;
+  end;
+
+begin
+  FieldMode := False;
+  CharMode := False;
+  OnlyDelimited := False;
+  Delimiter := #9;
+  Ranges := nil;
+  Files := nil;
+
+  Index := 0;
+  while Index <= High(AArgs) do
+  begin
+    Arg := AArgs[Index];
+    if Arg = '--' then
+    begin
+      Inc(Index);
+      while Index <= High(AArgs) do
+      begin
+        SetLength(Files, Length(Files) + 1);
+        Files[High(Files)] := AArgs[Index];
+        Inc(Index);
+      end;
+      Break;
+    end;
+    if Arg = '-s' then
+      OnlyDelimited := True
+    else if (Arg = '-d') or ((Length(Arg) > 2) and (Copy(Arg, 1, 2) = '-d')) then
+    begin
+      if Arg = '-d' then
+      begin
+        Inc(Index);
+        if (Index > High(AArgs)) or (Length(AArgs[Index]) <> 1) then
+        begin
+          AShell.WriteUsageError(AError, AExitCode, 'cut',
+            '-d requires a single character delimiter');
+          Exit;
+        end;
+        Delimiter := AArgs[Index][1];
+      end
+      else
+      begin
+        if Length(Arg) <> 3 then
+        begin
+          AShell.WriteUsageError(AError, AExitCode, 'cut',
+            '-d requires a single character delimiter');
+          Exit;
+        end;
+        Delimiter := Arg[3];
+      end;
+    end
+    else if (Arg = '-f') or ((Length(Arg) > 2) and (Copy(Arg, 1, 2) = '-f')) then
+    begin
+      FieldMode := True;
+      if Arg = '-f' then
+      begin
+        Inc(Index);
+        if Index > High(AArgs) then
+        begin
+          AShell.WriteUsageError(AError, AExitCode, 'cut',
+            '-f requires a field list');
+          Exit;
+        end;
+        Spec := AArgs[Index];
+      end
+      else
+        Spec := Copy(Arg, 3, MaxInt);
+      if not ParseCutRangeList(Spec, Ranges) then
+      begin
+        AShell.WriteUsageError(AError, AExitCode, 'cut',
+          'invalid field list: ' + Spec);
+        Exit;
+      end;
+    end
+    else if (Arg = '-c') or ((Length(Arg) > 2) and (Copy(Arg, 1, 2) = '-c')) then
+    begin
+      CharMode := True;
+      if Arg = '-c' then
+      begin
+        Inc(Index);
+        if Index > High(AArgs) then
+        begin
+          AShell.WriteUsageError(AError, AExitCode, 'cut',
+            '-c requires a character list');
+          Exit;
+        end;
+        Spec := AArgs[Index];
+      end
+      else
+        Spec := Copy(Arg, 3, MaxInt);
+      if not ParseCutRangeList(Spec, Ranges) then
+      begin
+        AShell.WriteUsageError(AError, AExitCode, 'cut',
+          'invalid character list: ' + Spec);
+        Exit;
+      end;
+    end
+    else if (Length(Arg) > 1) and (Arg[1] = '-') then
+    begin
+      AShell.WriteUsageError(AError, AExitCode, 'cut',
+        'unknown option ' + Arg);
+      Exit;
+    end
+    else
+    begin
+      SetLength(Files, Length(Files) + 1);
+      Files[High(Files)] := Arg;
+    end;
+    Inc(Index);
+  end;
+
+  if (not FieldMode) and (not CharMode) then
+  begin
+    AShell.WriteUsageError(AError, AExitCode, 'cut',
+      'you must specify -f or -c');
+    Exit;
+  end;
+  if FieldMode and CharMode then
+  begin
+    AShell.WriteUsageError(AError, AExitCode, 'cut',
+      'only one of -f or -c may be specified');
+    Exit;
+  end;
+
+  if Length(Files) = 0 then
+  begin
+    if AHasStdin then
+      ProcessCutText(AStdin)
+    else
+      AShell.WriteUsageError(AError, AExitCode, 'cut', 'missing operand');
+    Exit;
+  end;
+  for Index := 0 to High(Files) do
+  begin
+    AShell.PollWork;
+    if not ReadSourceText(AShell, 'cut', Files[Index], AStdin, AHasStdin,
+      Content, IsBinary, AError, AExitCode) then
+      Continue;
+    ProcessCutText(Content);
+  end;
+end;
+
+{ tr }
+
+function ExpandTrSet(const AShell: TSandboxShell; const ASpec: string): string;
+var
+  Buf: TSandboxShellBuffer;
+  Index, SpecLen: Integer;
+  StartCh, EndCh, CurCh: Char;
+  ClassName: string;
+
+  function DecodeTrChar(var AIdx: Integer): Char;
+  begin
+    if (ASpec[AIdx] = '\') and (AIdx < SpecLen) then
+    begin
+      Inc(AIdx);
+      case ASpec[AIdx] of
+        'n': Result := #10;
+        't': Result := #9;
+        'r': Result := #13;
+        '\': Result := '\';
+      else
+        Result := ASpec[AIdx];
+      end;
+      Inc(AIdx);
+    end
+    else
+    begin
+      Result := ASpec[AIdx];
+      Inc(AIdx);
+    end;
+  end;
+
+  procedure AppendRange(const ALow, AHigh: Char);
+  var
+    Code: Integer;
+  begin
+    for Code := Ord(ALow) to Ord(AHigh) do
+      Buf.AppendChar(Char(Code));
+  end;
+
+var
+  ClosePos, NextIdx: Integer;
+begin
+  AShell.InitBuffer(Buf);
+  try
+    SpecLen := Length(ASpec);
+    Index := 1;
+    while Index <= SpecLen do
+    begin
+      AShell.PollWork;
+      if (Index + 1 <= SpecLen) and (ASpec[Index] = '[') and
+         (ASpec[Index + 1] = ':') then
+      begin
+        ClosePos := Pos(':]', Copy(ASpec, Index + 2, MaxInt));
+        if ClosePos > 0 then
+        begin
+          ClassName := Copy(ASpec, Index + 2, ClosePos - 1);
+          if ClassName = 'lower' then
+            AppendRange('a', 'z')
+          else if ClassName = 'upper' then
+            AppendRange('A', 'Z')
+          else if ClassName = 'digit' then
+            AppendRange('0', '9')
+          else if ClassName = 'alpha' then
+          begin
+            AppendRange('A', 'Z');
+            AppendRange('a', 'z');
+          end
+          else if ClassName = 'alnum' then
+          begin
+            AppendRange('0', '9');
+            AppendRange('A', 'Z');
+            AppendRange('a', 'z');
+          end
+          else if ClassName = 'space' then
+          begin
+            Buf.AppendChar(' ');
+            Buf.AppendChar(#9);
+            Buf.AppendChar(#10);
+            Buf.AppendChar(#11);
+            Buf.AppendChar(#12);
+            Buf.AppendChar(#13);
+          end
+          else if ClassName = 'blank' then
+          begin
+            Buf.AppendChar(' ');
+            Buf.AppendChar(#9);
+          end;
+          Inc(Index, ClosePos + 3);
+          Continue;
+        end;
+      end;
+
+      StartCh := DecodeTrChar(Index);
+      if (Index <= SpecLen) and (ASpec[Index] = '-') and (Index < SpecLen) then
+      begin
+        NextIdx := Index + 1;
+        EndCh := DecodeTrChar(NextIdx);
+        if Ord(EndCh) >= Ord(StartCh) then
+        begin
+          if Ord(EndCh) - Ord(StartCh) > 4096 then
+            raise ESandboxShellLimitError.Create('tr range too large');
+          for CurCh := StartCh to EndCh do
+            Buf.AppendChar(CurCh);
+          Index := NextIdx;
+          Continue;
+        end;
+      end;
+      Buf.AppendChar(StartCh);
+    end;
+    Result := Buf.ToString;
+  finally
+    Buf.Release;
+  end;
+end;
+
+procedure ExecTrCommand(const AShell: TSandboxShell;
+  const AArgs: TStringArray; const AStdin: string; const AHasStdin: Boolean;
+  var AOutput, AError: TSandboxShellBuffer; var AExitCode: Integer);
+var
+  Flags: string;
+  Positional: TStringArray;
+  DeleteMode, SqueezeMode, ComplementMode: Boolean;
+  FirstSet, SecondSet, SqueezeSet: string;
+  Index, PosInSet: Integer;
+  Ch, OutCh, PrevOut: Char;
+  HasPrev, InFirst: Boolean;
+begin
+  if not AShell.SplitFlags('tr', AArgs, 'dsc', Flags, Positional, AError,
+    AExitCode) then
+    Exit;
+  DeleteMode := Pos('d', Flags) > 0;
+  SqueezeMode := Pos('s', Flags) > 0;
+  ComplementMode := Pos('c', Flags) > 0;
+
+  if DeleteMode then
+  begin
+    if (Length(Positional) < 1) or
+       ((not SqueezeMode) and (Length(Positional) > 1)) or
+       (SqueezeMode and (Length(Positional) > 2)) then
+    begin
+      AShell.WriteUsageError(AError, AExitCode, 'tr',
+        'expected: tr -d [-s] [-c] SET1 [SET2]');
+      Exit;
+    end;
+    FirstSet := ExpandTrSet(AShell, Positional[0]);
+    if SqueezeMode and (Length(Positional) = 2) then
+      SqueezeSet := ExpandTrSet(AShell, Positional[1])
+    else
+      SqueezeSet := '';
+  end
+  else if SqueezeMode and (Length(Positional) = 1) then
+  begin
+    FirstSet := ExpandTrSet(AShell, Positional[0]);
+    SecondSet := '';
+    SqueezeSet := FirstSet;
+  end
+  else
+  begin
+    if Length(Positional) <> 2 then
+    begin
+      AShell.WriteUsageError(AError, AExitCode, 'tr',
+        'expected: tr [-d] [-s] [-c] SET1 [SET2]');
+      Exit;
+    end;
+    FirstSet := ExpandTrSet(AShell, Positional[0]);
+    SecondSet := ExpandTrSet(AShell, Positional[1]);
+    SqueezeSet := SecondSet;
+  end;
+
+  if not AHasStdin then
+    Exit;
+
+  HasPrev := False;
+  PrevOut := #0;
+  for Index := 1 to Length(AStdin) do
+  begin
+    if (Index and 4095) = 0 then
+      AShell.PollWork;
+    Ch := AStdin[Index];
+    PosInSet := Pos(Ch, FirstSet);
+    InFirst := PosInSet > 0;
+    if ComplementMode then
+      InFirst := not InFirst;
+
+    if DeleteMode then
+    begin
+      if InFirst then
+        Continue;
+      OutCh := Ch;
+    end
+    else if SecondSet <> '' then
+    begin
+      if InFirst then
+      begin
+        if ComplementMode then
+          OutCh := SecondSet[Length(SecondSet)]
+        else if PosInSet <= Length(SecondSet) then
+          OutCh := SecondSet[PosInSet]
+        else
+          OutCh := SecondSet[Length(SecondSet)];
+      end
+      else
+        OutCh := Ch;
+    end
+    else
+      OutCh := Ch;
+
+    if SqueezeMode and HasPrev and (OutCh = PrevOut) and
+       (Pos(OutCh, SqueezeSet) > 0) then
+      Continue;
+    AOutput.AppendChar(OutCh);
+    PrevOut := OutCh;
+    HasPrev := True;
+  end;
+end;
+
+{ xargs }
+
+procedure ExecXargsCommand(const AShell: TSandboxShell;
+  const AArgs: TStringArray; const AStdin: string; const AHasStdin: Boolean;
+  var AOutput, AError: TSandboxShellBuffer; var AExitCode: Integer);
+var
+  MaxArgs: Integer;
+  HasReplace, NullSep: Boolean;
+  ReplaceStr: string;
+  CmdName: string;
+  InitialArgs, Items, CallArgs: TStringArray;
+  Index, ItemIdx, EndIdx, ArgIdx, Invocations, SubExit: Integer;
+  Arg: string;
+
+  procedure ParseStdinItems;
+  var
+    PosIdx, StartPos, LenIn: Integer;
+    ItemBuf: TSandboxShellBuffer;
+    InSingle, InDouble: Boolean;
+  begin
+    Items := nil;
+    if (not AHasStdin) or (AStdin = '') then
+      Exit;
+    LenIn := Length(AStdin);
+    if NullSep then
+    begin
+      StartPos := 1;
+      for PosIdx := 1 to LenIn + 1 do
+      begin
+        if (PosIdx and 4095) = 0 then
+          AShell.PollWork;
+        if (PosIdx > LenIn) or (AStdin[PosIdx] = #0) then
+        begin
+          if PosIdx > StartPos then
+          begin
+            SetLength(Items, Length(Items) + 1);
+            Items[High(Items)] := Copy(AStdin, StartPos, PosIdx - StartPos);
+          end;
+          StartPos := PosIdx + 1;
+        end;
+      end;
+      Exit;
+    end;
+
+    if HasReplace then
+    begin
+      StartPos := 1;
+      for PosIdx := 1 to LenIn + 1 do
+      begin
+        if (PosIdx and 4095) = 0 then
+          AShell.PollWork;
+        if (PosIdx > LenIn) or (AStdin[PosIdx] = #10) then
+        begin
+          Arg := StripTrailingCR(Copy(AStdin, StartPos, PosIdx - StartPos));
+          if Arg <> '' then
+          begin
+            SetLength(Items, Length(Items) + 1);
+            Items[High(Items)] := Arg;
+          end;
+          StartPos := PosIdx + 1;
+        end;
+      end;
+      Exit;
+    end;
+
+    AShell.InitBuffer(ItemBuf);
+    try
+      PosIdx := 1;
+      while PosIdx <= LenIn do
+      begin
+        AShell.PollWork;
+        while (PosIdx <= LenIn) and IsAsciiSpaceChar(AStdin[PosIdx]) do
+          Inc(PosIdx);
+        if PosIdx > LenIn then
+          Break;
+        ItemBuf.Clear;
+        InSingle := False;
+        InDouble := False;
+        while PosIdx <= LenIn do
+        begin
+          if (not InSingle) and (not InDouble) and
+             IsAsciiSpaceChar(AStdin[PosIdx]) then
+            Break;
+          if (AStdin[PosIdx] = '''') and (not InDouble) then
+            InSingle := not InSingle
+          else if (AStdin[PosIdx] = '"') and (not InSingle) then
+            InDouble := not InDouble
+          else if (AStdin[PosIdx] = '\') and (not InSingle) and (PosIdx < LenIn) then
+          begin
+            Inc(PosIdx);
+            ItemBuf.AppendChar(AStdin[PosIdx]);
+          end
+          else
+            ItemBuf.AppendChar(AStdin[PosIdx]);
+          Inc(PosIdx);
+        end;
+        SetLength(Items, Length(Items) + 1);
+        Items[High(Items)] := ItemBuf.ToString;
+      end;
+    finally
+      ItemBuf.Release;
+    end;
+  end;
+
+begin
+  MaxArgs := 0;
+  HasReplace := False;
+  ReplaceStr := '';
+  NullSep := False;
+  CmdName := 'echo';
+  InitialArgs := nil;
+
+  Index := 0;
+  while Index <= High(AArgs) do
+  begin
+    Arg := AArgs[Index];
+    if Arg = '-0' then
+      NullSep := True
+    else if (Arg = '-n') or ((Length(Arg) > 2) and (Copy(Arg, 1, 2) = '-n')) then
+    begin
+      if Arg = '-n' then
+      begin
+        Inc(Index);
+        if (Index > High(AArgs)) or (not TryParseNonNegInt(AArgs[Index], MaxArgs)) or
+           (MaxArgs < 1) then
+        begin
+          AShell.WriteUsageError(AError, AExitCode, 'xargs',
+            '-n requires a positive integer');
+          Exit;
+        end;
+      end
+      else if (not TryParseNonNegInt(Copy(Arg, 3, MaxInt), MaxArgs)) or
+              (MaxArgs < 1) then
+      begin
+        AShell.WriteUsageError(AError, AExitCode, 'xargs',
+          'invalid -n value: ' + Arg);
+        Exit;
+      end;
+    end
+    else if (Arg = '-I') or ((Length(Arg) > 2) and (Copy(Arg, 1, 2) = '-I')) then
+    begin
+      HasReplace := True;
+      if Arg = '-I' then
+      begin
+        Inc(Index);
+        if Index > High(AArgs) then
+        begin
+          AShell.WriteUsageError(AError, AExitCode, 'xargs',
+            '-I requires a replace string');
+          Exit;
+        end;
+        ReplaceStr := AArgs[Index];
+      end
+      else
+        ReplaceStr := Copy(Arg, 3, MaxInt);
+    end
+    else if Arg = '--' then
+    begin
+      Inc(Index);
+      if Index <= High(AArgs) then
+      begin
+        CmdName := AArgs[Index];
+        Inc(Index);
+        while Index <= High(AArgs) do
+        begin
+          SetLength(InitialArgs, Length(InitialArgs) + 1);
+          InitialArgs[High(InitialArgs)] := AArgs[Index];
+          Inc(Index);
+        end;
+      end;
+      Break;
+    end
+    else if (Length(Arg) > 1) and (Arg[1] = '-') then
+    begin
+      AShell.WriteUsageError(AError, AExitCode, 'xargs',
+        'unknown option ' + Arg);
+      Exit;
+    end
+    else
+    begin
+      CmdName := Arg;
+      Inc(Index);
+      while Index <= High(AArgs) do
+      begin
+        SetLength(InitialArgs, Length(InitialArgs) + 1);
+        InitialArgs[High(InitialArgs)] := AArgs[Index];
+        Inc(Index);
+      end;
+      Break;
+    end;
+    Inc(Index);
+  end;
+
+  ParseStdinItems;
+  if Length(Items) = 0 then
+    Exit;
+
+  Invocations := 0;
+  if HasReplace then
+  begin
+    for ItemIdx := 0 to High(Items) do
+    begin
+      AShell.PollWork;
+      Inc(Invocations);
+      if Invocations > DEFAULT_SANDBOX_SHELL_MAX_XARGS_INVOCATIONS then
+        raise ESandboxShellLimitError.Create('xargs invocation limit exceeded');
+      SetLength(CallArgs, Length(InitialArgs));
+      for ArgIdx := 0 to High(InitialArgs) do
+        CallArgs[ArgIdx] := StringReplace(InitialArgs[ArgIdx], ReplaceStr,
+          Items[ItemIdx], [rfReplaceAll]);
+      SubExit := SANDBOX_SHELL_EXIT_OK;
+      AShell.InvokeSubcommand(CmdName, CallArgs, '', False, AOutput, AError,
+        SubExit);
+      if SubExit <> SANDBOX_SHELL_EXIT_OK then
+        AExitCode := SubExit;
+    end;
+    Exit;
+  end;
+
+  if MaxArgs <= 0 then
+    MaxArgs := Length(Items);
+
+  ItemIdx := 0;
+  while ItemIdx <= High(Items) do
+  begin
+    AShell.PollWork;
+    Inc(Invocations);
+    if Invocations > DEFAULT_SANDBOX_SHELL_MAX_XARGS_INVOCATIONS then
+      raise ESandboxShellLimitError.Create('xargs invocation limit exceeded');
+    EndIdx := ItemIdx + MaxArgs - 1;
+    if EndIdx > High(Items) then
+      EndIdx := High(Items);
+    SetLength(CallArgs, Length(InitialArgs) + (EndIdx - ItemIdx + 1));
+    for ArgIdx := 0 to High(InitialArgs) do
+      CallArgs[ArgIdx] := InitialArgs[ArgIdx];
+    for ArgIdx := ItemIdx to EndIdx do
+      CallArgs[Length(InitialArgs) + (ArgIdx - ItemIdx)] := Items[ArgIdx];
+    SubExit := SANDBOX_SHELL_EXIT_OK;
+    AShell.InvokeSubcommand(CmdName, CallArgs, '', False, AOutput, AError,
+      SubExit);
+    if SubExit <> SANDBOX_SHELL_EXIT_OK then
+      AExitCode := SubExit;
+    ItemIdx := EndIdx + 1;
+  end;
+end;
+
+{ find }
+
+type
+  TFindExprKind = (
+    fekTrue,
+    fekName,
+    fekIName,
+    fekPath,
+    fekType,
+    fekNot,
+    fekAnd,
+    fekOr
+  );
+
+  PFindExpr = ^TFindExpr;
+  TFindExpr = record
+    Kind: TFindExprKind;
+    Pattern: string;
+    WantDir: Boolean;
+    LeftChild: PFindExpr;
+    RightChild: PFindExpr;
+  end;
+
+procedure FreeFindExpr(const ANode: PFindExpr);
+begin
+  if ANode = nil then
+    Exit;
+  FreeFindExpr(ANode^.LeftChild);
+  FreeFindExpr(ANode^.RightChild);
+  Dispose(ANode);
+end;
+
+procedure ExecFindCommand(const AShell: TSandboxShell;
+  const AArgs: TStringArray; var AOutput, AError: TSandboxShellBuffer;
+  var AExitCode: Integer);
+var
+  Roots: TStringArray;
+  ExprArgs: TStringArray;
+  Index, Cursor, MaxDepth, MinDepth: Integer;
+  RootExpr: PFindExpr;
+  ParseErr: string;
+
+  function NewNode(const AKind: TFindExprKind): PFindExpr;
+  begin
+    New(Result);
+    Result^ := Default(TFindExpr);
+    Result^.Kind := AKind;
+  end;
+
+  function ParseOr: PFindExpr; forward;
+
+  function ParsePrimary: PFindExpr;
+  var
+    Tok: string;
+    Sub: PFindExpr;
+  begin
+    Result := nil;
+    if Cursor > High(ExprArgs) then
+    begin
+      ParseErr := 'missing expression';
+      Exit;
+    end;
+    Tok := ExprArgs[Cursor];
+    if (Tok = '!') or (Tok = '-not') then
+    begin
+      Inc(Cursor);
+      Sub := ParsePrimary;
+      if ParseErr <> '' then
+      begin
+        FreeFindExpr(Sub);
+        Exit(nil);
+      end;
+      Result := NewNode(fekNot);
+      Result^.LeftChild := Sub;
+      Exit;
+    end;
+    if Tok = '(' then
+    begin
+      Inc(Cursor);
+      Result := ParseOr;
+      if ParseErr <> '' then
+      begin
+        FreeFindExpr(Result);
+        Exit(nil);
+      end;
+      if (Cursor > High(ExprArgs)) or (ExprArgs[Cursor] <> ')') then
+      begin
+        ParseErr := 'missing '')''';
+        FreeFindExpr(Result);
+        Exit(nil);
+      end;
+      Inc(Cursor);
+      Exit;
+    end;
+    if (Tok = '-name') or (Tok = '-iname') or (Tok = '-path') then
+    begin
+      Inc(Cursor);
+      if Cursor > High(ExprArgs) then
+      begin
+        ParseErr := Tok + ' requires a pattern';
+        Exit(nil);
+      end;
+      if Tok = '-name' then
+        Result := NewNode(fekName)
+      else if Tok = '-iname' then
+        Result := NewNode(fekIName)
+      else
+        Result := NewNode(fekPath);
+      Result^.Pattern := ExprArgs[Cursor];
+      Inc(Cursor);
+      Exit;
+    end;
+    if Tok = '-type' then
+    begin
+      Inc(Cursor);
+      if (Cursor > High(ExprArgs)) or
+         ((ExprArgs[Cursor] <> 'f') and (ExprArgs[Cursor] <> 'd')) then
+      begin
+        ParseErr := '-type requires ''f'' or ''d''';
+        Exit(nil);
+      end;
+      Result := NewNode(fekType);
+      Result^.WantDir := ExprArgs[Cursor] = 'd';
+      Inc(Cursor);
+      Exit;
+    end;
+    if Tok = '-print' then
+    begin
+      Inc(Cursor);
+      Result := NewNode(fekTrue);
+      Exit;
+    end;
+    if (Tok = '-maxdepth') or (Tok = '-mindepth') then
+    begin
+      Inc(Cursor);
+      if (Cursor > High(ExprArgs)) or
+         (not TryParseNonNegInt(ExprArgs[Cursor], Index)) then
+      begin
+        ParseErr := Tok + ' requires a non-negative integer';
+        Exit(nil);
+      end;
+      if Tok = '-maxdepth' then
+        MaxDepth := Index
+      else
+        MinDepth := Index;
+      Inc(Cursor);
+      Result := NewNode(fekTrue);
+      Exit;
+    end;
+    ParseErr := 'unknown predicate: ' + Tok;
+  end;
+
+  function IsNextPrimaryStart: Boolean;
+  var
+    Tok: string;
+  begin
+    if Cursor > High(ExprArgs) then
+      Exit(False);
+    Tok := ExprArgs[Cursor];
+    Result := (Tok <> '-o') and (Tok <> '-or') and (Tok <> ')');
+  end;
+
+  function ParseAnd: PFindExpr;
+  var
+    RightNode, Combined: PFindExpr;
+  begin
+    Result := ParsePrimary;
+    while (ParseErr = '') and IsNextPrimaryStart do
+    begin
+      if (ExprArgs[Cursor] = '-a') or (ExprArgs[Cursor] = '-and') then
+        Inc(Cursor);
+      RightNode := ParsePrimary;
+      if ParseErr <> '' then
+      begin
+        FreeFindExpr(RightNode);
+        FreeFindExpr(Result);
+        Exit(nil);
+      end;
+      Combined := NewNode(fekAnd);
+      Combined^.LeftChild := Result;
+      Combined^.RightChild := RightNode;
+      Result := Combined;
+    end;
+  end;
+
+  function ParseOr: PFindExpr;
+  var
+    RightNode, Combined: PFindExpr;
+  begin
+    Result := ParseAnd;
+    while (ParseErr = '') and (Cursor <= High(ExprArgs)) and
+      ((ExprArgs[Cursor] = '-o') or (ExprArgs[Cursor] = '-or')) do
+    begin
+      Inc(Cursor);
+      RightNode := ParseAnd;
+      if ParseErr <> '' then
+      begin
+        FreeFindExpr(RightNode);
+        FreeFindExpr(Result);
+        Exit(nil);
+      end;
+      Combined := NewNode(fekOr);
+      Combined^.LeftChild := Result;
+      Combined^.RightChild := RightNode;
+      Result := Combined;
+    end;
+  end;
+
+  function EvalExpr(const ANode: PFindExpr; const ADisplayPath, ABaseName: string;
+    const AIsDir: Boolean): Boolean;
+  begin
+    if ANode = nil then
+      Exit(True);
+    case ANode^.Kind of
+      fekTrue: Result := True;
+      fekName: Result := MatchSimpleGlobSegment(ANode^.Pattern, ABaseName,
+        False, AShell);
+      fekIName: Result := MatchSimpleGlobSegment(ANode^.Pattern, ABaseName,
+        True, AShell);
+      fekPath: Result := MatchSimpleGlobSegment(ANode^.Pattern, ADisplayPath,
+        False, AShell);
+      fekType: Result := AIsDir = ANode^.WantDir;
+      fekNot: Result := not EvalExpr(ANode^.LeftChild, ADisplayPath, ABaseName,
+        AIsDir);
+      fekAnd: Result := EvalExpr(ANode^.LeftChild, ADisplayPath, ABaseName,
+        AIsDir) and EvalExpr(ANode^.RightChild, ADisplayPath, ABaseName, AIsDir);
+      fekOr: Result := EvalExpr(ANode^.LeftChild, ADisplayPath, ABaseName,
+        AIsDir) or EvalExpr(ANode^.RightChild, ADisplayPath, ABaseName, AIsDir);
+    else
+      Result := True;
+    end;
+  end;
+
+  procedure WalkFind(const ACanonicalPath, ADisplayPath, ABaseName: string;
+    const AIsDir: Boolean; const ADepth: Integer);
+  var
+    Entries: TSandboxFsStatArray;
+    Idx, Inner: Integer;
+    SwapStat: TSandboxFsStat;
+    ChildDisplay: string;
+  begin
+    AShell.PollWork;
+    if ADepth > DEFAULT_SANDBOX_SHELL_MAX_TREE_DEPTH then
+      raise ESandboxShellLimitError.Create('find recursion limit exceeded');
+    if (ADepth >= MinDepth) and (ADepth <= MaxDepth) then
+    begin
+      if EvalExpr(RootExpr, ADisplayPath, ABaseName, AIsDir) then
+        AOutput.AppendLine(ADisplayPath);
+    end;
+    if (not AIsDir) or (ADepth >= MaxDepth) then
+      Exit;
+
+    Entries := AShell.Fs.List(ACanonicalPath);
+    for Idx := 1 to High(Entries) do
+    begin
+      AShell.PollWork;
+      SwapStat := Entries[Idx];
+      Inner := Idx - 1;
+      while (Inner >= 0) and
+        (CompareSandboxPaths(Entries[Inner].Name, SwapStat.Name) > 0) do
+      begin
+        Entries[Inner + 1] := Entries[Inner];
+        Dec(Inner);
+      end;
+      Entries[Inner + 1] := SwapStat;
+    end;
+
+    for Idx := 0 to High(Entries) do
+    begin
+      if (ADisplayPath = '/') or
+         ((Length(ADisplayPath) > 0) and
+          (ADisplayPath[Length(ADisplayPath)] = '/')) then
+        ChildDisplay := ADisplayPath + Entries[Idx].Name
+      else
+        ChildDisplay := ADisplayPath + '/' + Entries[Idx].Name;
+      WalkFind(Entries[Idx].Path, ChildDisplay, Entries[Idx].Name,
+        Entries[Idx].Kind = nkDirectory, ADepth + 1);
+    end;
+  end;
+
+var
+  NormRoot, BaseName: string;
+  StatInfo: TSandboxFsStat;
+begin
+  Roots := nil;
+  ExprArgs := nil;
+  Index := 0;
+  while (Index <= High(AArgs)) and (Length(AArgs[Index]) > 0) and
+    (AArgs[Index][1] <> '-') and (AArgs[Index] <> '!') and
+    (AArgs[Index] <> '(') do
+  begin
+    SetLength(Roots, Length(Roots) + 1);
+    Roots[High(Roots)] := AArgs[Index];
+    Inc(Index);
+  end;
+  if Length(Roots) = 0 then
+  begin
+    SetLength(Roots, 1);
+    Roots[0] := '.';
+  end;
+  while Index <= High(AArgs) do
+  begin
+    SetLength(ExprArgs, Length(ExprArgs) + 1);
+    ExprArgs[High(ExprArgs)] := AArgs[Index];
+    Inc(Index);
+  end;
+
+  MaxDepth := DEFAULT_SANDBOX_SHELL_MAX_TREE_DEPTH;
+  MinDepth := 0;
+  RootExpr := nil;
+  ParseErr := '';
+  if Length(ExprArgs) > 0 then
+  begin
+    Cursor := 0;
+    RootExpr := ParseOr;
+    if (ParseErr = '') and (Cursor <= High(ExprArgs)) then
+      ParseErr := 'unexpected argument: ' + ExprArgs[Cursor];
+    if ParseErr <> '' then
+    begin
+      FreeFindExpr(RootExpr);
+      AShell.WriteUsageError(AError, AExitCode, 'find', ParseErr);
+      Exit;
+    end;
+  end;
+
+  try
+    for Index := 0 to High(Roots) do
+    begin
+      AShell.PollWork;
+      NormRoot := AShell.Fs.Normalize(Roots[Index], AShell.WorkingDirectory);
+      try
+        StatInfo := AShell.Fs.Stat(NormRoot);
+      except
+        on E: ESandboxFsError do
+        begin
+          AShell.WriteErrLine(AError, 'find', E.Message);
+          AExitCode := SANDBOX_SHELL_EXIT_FAILURE;
+          Continue;
+        end;
+      end;
+      if StatInfo.Name = '' then
+        BaseName := '/'
+      else
+        BaseName := StatInfo.Name;
+      WalkFind(NormRoot, Roots[Index], BaseName, StatInfo.Kind = nkDirectory, 0);
+    end;
+  finally
+    FreeFindExpr(RootExpr);
+  end;
+end;
+
+{ sed }
+
+type
+  TSedAddrKind = (
+    sakNone,
+    sakLine,
+    sakLastLine,
+    sakRegex
+  );
+
+  TSedAddr = record
+    Kind: TSedAddrKind;
+    LineNumber: Integer;
+    RegexHandle: Pointer;
+    IsHostHandle: Boolean;
+  end;
+
+  TSedCmdKind = (
+    sckSubstitute,
+    sckPrint,
+    sckDelete,
+    sckQuit,
+    sckLineNumber,
+    sckTransliterate
+  );
+
+  TSedCommand = record
+    HasStart: Boolean;
+    HasEnd: Boolean;
+    StartAddr: TSedAddr;
+    EndAddr: TSedAddr;
+    NegateAddr: Boolean;
+    InRange: Boolean;
+    Kind: TSedCmdKind;
+    RegexHandle: Pointer;
+    IsHostHandle: Boolean;
+    Replacement: string;
+    GlobalFlag: Boolean;
+    PrintFlag: Boolean;
+    NthOccurrence: Integer;
+    SrcChars: string;
+    DstChars: string;
+  end;
+
+  TSedCommandArray = array of TSedCommand;
+
+procedure ExecSedCommand(const AShell: TSandboxShell;
+  const AArgs: TStringArray; const AStdin: string; const AHasStdin: Boolean;
+  var AOutput, AError: TSandboxShellBuffer; var AExitCode: Integer);
+var
+  SuppressPrint, InPlace: Boolean;
+  Scripts, Files: TStringArray;
+  Commands: TSedCommandArray;
+  Index, FlagIdx: Integer;
+  Arg, Content, ParseErr: string;
+  IsBinary: Boolean;
+
+  procedure FreeCommands;
+  var
+    CmdIdx: Integer;
+  begin
+    for CmdIdx := 0 to High(Commands) do
+    begin
+      if Commands[CmdIdx].StartAddr.RegexHandle <> nil then
+        AShell.FreeRegex(Commands[CmdIdx].StartAddr.RegexHandle,
+          Commands[CmdIdx].StartAddr.IsHostHandle);
+      if Commands[CmdIdx].EndAddr.RegexHandle <> nil then
+        AShell.FreeRegex(Commands[CmdIdx].EndAddr.RegexHandle,
+          Commands[CmdIdx].EndAddr.IsHostHandle);
+      if Commands[CmdIdx].RegexHandle <> nil then
+        AShell.FreeRegex(Commands[CmdIdx].RegexHandle,
+          Commands[CmdIdx].IsHostHandle);
+    end;
+    Commands := nil;
+  end;
+
+  function ParseDelimited(const AScript: string; var ACursor: Integer;
+    const ADelim: Char; out AOutText: string): Boolean;
+  var
+    Buf: TSandboxShellBuffer;
+  begin
+    AOutText := '';
+    AShell.InitBuffer(Buf);
+    try
+      while ACursor <= Length(AScript) do
+      begin
+        if (AScript[ACursor] = '\') and (ACursor < Length(AScript)) then
+        begin
+          if AScript[ACursor + 1] = ADelim then
+          begin
+            Buf.AppendChar(ADelim);
+            Inc(ACursor, 2);
+            Continue;
+          end;
+          Buf.AppendChar('\');
+          Buf.AppendChar(AScript[ACursor + 1]);
+          Inc(ACursor, 2);
+          Continue;
+        end;
+        if AScript[ACursor] = ADelim then
+        begin
+          Inc(ACursor);
+          AOutText := Buf.ToString;
+          Exit(True);
+        end;
+        Buf.AppendChar(AScript[ACursor]);
+        Inc(ACursor);
+      end;
+      Result := False;
+    finally
+      Buf.Release;
+    end;
+  end;
+
+  function ParseAddress(const AScript: string; var ACursor: Integer;
+    out AAddr: TSedAddr; out AErr: string): Boolean;
+  var
+    NumStart: Integer;
+    PatText, RegErr: string;
+  begin
+    AAddr := Default(TSedAddr);
+    AErr := '';
+    Result := False;
+    while (ACursor <= Length(AScript)) and
+      ((AScript[ACursor] = ' ') or (AScript[ACursor] = #9)) do
+      Inc(ACursor);
+    if ACursor > Length(AScript) then
+      Exit(False);
+    if AScript[ACursor] = '$' then
+    begin
+      AAddr.Kind := sakLastLine;
+      Inc(ACursor);
+      Exit(True);
+    end;
+    if IsAsciiDigitChar(AScript[ACursor]) then
+    begin
+      NumStart := ACursor;
+      while (ACursor <= Length(AScript)) and IsAsciiDigitChar(AScript[ACursor]) do
+        Inc(ACursor);
+      if not TryParseNonNegInt(Copy(AScript, NumStart, ACursor - NumStart),
+        AAddr.LineNumber) then
+      begin
+        AErr := 'invalid line address';
+        Exit(False);
+      end;
+      AAddr.Kind := sakLine;
+      Exit(True);
+    end;
+    if AScript[ACursor] = '/' then
+    begin
+      Inc(ACursor);
+      if not ParseDelimited(AScript, ACursor, '/', PatText) then
+      begin
+        AErr := 'unterminated address regex';
+        Exit(False);
+      end;
+      if not AShell.CompileRegex(PatText, False, False, AAddr.RegexHandle,
+        AAddr.IsHostHandle, RegErr) then
+      begin
+        AErr := 'invalid regex: ' + RegErr;
+        Exit(False);
+      end;
+      AAddr.Kind := sakRegex;
+      Exit(True);
+    end;
+  end;
+
+  function ParseScript(const AScript: string; out AErr: string): Boolean;
+  var
+    Cursor, ScriptLen: Integer;
+    Cmd: TSedCommand;
+    CmdChar, Delim: Char;
+    PatText, RepText, RegErr: string;
+    IgnoreCase: Boolean;
+  begin
+    AErr := '';
+    Cursor := 1;
+    ScriptLen := Length(AScript);
+    while Cursor <= ScriptLen do
+    begin
+      AShell.PollWork;
+      while (Cursor <= ScriptLen) and
+        ((AScript[Cursor] = ' ') or (AScript[Cursor] = #9) or
+         (AScript[Cursor] = ';') or (AScript[Cursor] = #10) or
+         (AScript[Cursor] = #13)) do
+        Inc(Cursor);
+      if Cursor > ScriptLen then
+        Break;
+
+      Cmd := Default(TSedCommand);
+      if ParseAddress(AScript, Cursor, Cmd.StartAddr, AErr) then
+      begin
+        Cmd.HasStart := True;
+        while (Cursor <= ScriptLen) and
+          ((AScript[Cursor] = ' ') or (AScript[Cursor] = #9)) do
+          Inc(Cursor);
+        if (Cursor <= ScriptLen) and (AScript[Cursor] = ',') then
+        begin
+          Inc(Cursor);
+          if not ParseAddress(AScript, Cursor, Cmd.EndAddr, AErr) then
+          begin
+            if AErr = '' then
+              AErr := 'expected second address after '',''';
+            AShell.FreeRegex(Cmd.StartAddr.RegexHandle,
+              Cmd.StartAddr.IsHostHandle);
+            Exit(False);
+          end;
+          Cmd.HasEnd := True;
+        end;
+      end
+      else if AErr <> '' then
+        Exit(False);
+
+      while (Cursor <= ScriptLen) and
+        ((AScript[Cursor] = ' ') or (AScript[Cursor] = #9)) do
+        Inc(Cursor);
+      if (Cursor <= ScriptLen) and (AScript[Cursor] = '!') then
+      begin
+        Cmd.NegateAddr := True;
+        Inc(Cursor);
+        while (Cursor <= ScriptLen) and
+          ((AScript[Cursor] = ' ') or (AScript[Cursor] = #9)) do
+          Inc(Cursor);
+      end;
+      if Cursor > ScriptLen then
+      begin
+        AErr := 'missing command';
+        AShell.FreeRegex(Cmd.StartAddr.RegexHandle, Cmd.StartAddr.IsHostHandle);
+        AShell.FreeRegex(Cmd.EndAddr.RegexHandle, Cmd.EndAddr.IsHostHandle);
+        Exit(False);
+      end;
+
+      CmdChar := AScript[Cursor];
+      Inc(Cursor);
+      case CmdChar of
+        'p': Cmd.Kind := sckPrint;
+        'd': Cmd.Kind := sckDelete;
+        'q': Cmd.Kind := sckQuit;
+        '=': Cmd.Kind := sckLineNumber;
+        's':
+          begin
+            if Cursor > ScriptLen then
+            begin
+              AErr := 'unterminated s command';
+              AShell.FreeRegex(Cmd.StartAddr.RegexHandle, Cmd.StartAddr.IsHostHandle);
+              AShell.FreeRegex(Cmd.EndAddr.RegexHandle, Cmd.EndAddr.IsHostHandle);
+              Exit(False);
+            end;
+            Delim := AScript[Cursor];
+            Inc(Cursor);
+            if (not ParseDelimited(AScript, Cursor, Delim, PatText)) or
+               (not ParseDelimited(AScript, Cursor, Delim, RepText)) then
+            begin
+              AErr := 'unterminated s command';
+              AShell.FreeRegex(Cmd.StartAddr.RegexHandle, Cmd.StartAddr.IsHostHandle);
+              AShell.FreeRegex(Cmd.EndAddr.RegexHandle, Cmd.EndAddr.IsHostHandle);
+              Exit(False);
+            end;
+            IgnoreCase := False;
+            Cmd.NthOccurrence := 0;
+            while (Cursor <= ScriptLen) and (AScript[Cursor] <> ';') and
+              (AScript[Cursor] <> #10) and (AScript[Cursor] <> #13) and
+              (AScript[Cursor] <> ' ') and (AScript[Cursor] <> #9) do
+            begin
+              case AScript[Cursor] of
+                'g': Cmd.GlobalFlag := True;
+                'i', 'I': IgnoreCase := True;
+                'p': Cmd.PrintFlag := True;
+                '1'..'9':
+                  Cmd.NthOccurrence := Cmd.NthOccurrence * 10 +
+                    (Ord(AScript[Cursor]) - Ord('0'));
+              else
+                AErr := 'unknown s flag: ' + AScript[Cursor];
+                AShell.FreeRegex(Cmd.StartAddr.RegexHandle, Cmd.StartAddr.IsHostHandle);
+                AShell.FreeRegex(Cmd.EndAddr.RegexHandle, Cmd.EndAddr.IsHostHandle);
+                Exit(False);
+              end;
+              Inc(Cursor);
+            end;
+            if not AShell.CompileRegex(PatText, False, IgnoreCase,
+              Cmd.RegexHandle, Cmd.IsHostHandle, RegErr) then
+            begin
+              AErr := 'invalid regex: ' + RegErr;
+              AShell.FreeRegex(Cmd.StartAddr.RegexHandle, Cmd.StartAddr.IsHostHandle);
+              AShell.FreeRegex(Cmd.EndAddr.RegexHandle, Cmd.EndAddr.IsHostHandle);
+              Exit(False);
+            end;
+            Cmd.Kind := sckSubstitute;
+            Cmd.Replacement := RepText;
+          end;
+        'y':
+          begin
+            if Cursor > ScriptLen then
+            begin
+              AErr := 'unterminated y command';
+              AShell.FreeRegex(Cmd.StartAddr.RegexHandle, Cmd.StartAddr.IsHostHandle);
+              AShell.FreeRegex(Cmd.EndAddr.RegexHandle, Cmd.EndAddr.IsHostHandle);
+              Exit(False);
+            end;
+            Delim := AScript[Cursor];
+            Inc(Cursor);
+            if (not ParseDelimited(AScript, Cursor, Delim, PatText)) or
+               (not ParseDelimited(AScript, Cursor, Delim, RepText)) then
+            begin
+              AErr := 'unterminated y command';
+              AShell.FreeRegex(Cmd.StartAddr.RegexHandle, Cmd.StartAddr.IsHostHandle);
+              AShell.FreeRegex(Cmd.EndAddr.RegexHandle, Cmd.EndAddr.IsHostHandle);
+              Exit(False);
+            end;
+            if Length(PatText) <> Length(RepText) then
+            begin
+              AErr := 'y transform strings are not the same length';
+              AShell.FreeRegex(Cmd.StartAddr.RegexHandle, Cmd.StartAddr.IsHostHandle);
+              AShell.FreeRegex(Cmd.EndAddr.RegexHandle, Cmd.EndAddr.IsHostHandle);
+              Exit(False);
+            end;
+            Cmd.Kind := sckTransliterate;
+            Cmd.SrcChars := PatText;
+            Cmd.DstChars := RepText;
+          end;
+      else
+        AErr := 'unsupported sed command: ' + CmdChar;
+        AShell.FreeRegex(Cmd.StartAddr.RegexHandle, Cmd.StartAddr.IsHostHandle);
+        AShell.FreeRegex(Cmd.EndAddr.RegexHandle, Cmd.EndAddr.IsHostHandle);
+        Exit(False);
+      end;
+
+      SetLength(Commands, Length(Commands) + 1);
+      Commands[High(Commands)] := Cmd;
+    end;
+    Result := True;
+  end;
+
+  function MatchAddr(const AAddr: TSedAddr; const ALineNum, ATotalLines: Integer;
+    const ALine: string): Boolean;
+  var
+    MatchRes: TSandboxShellRegexMatchResult;
+  begin
+    case AAddr.Kind of
+      sakLine: Result := ALineNum = AAddr.LineNumber;
+      sakLastLine: Result := ALineNum = ATotalLines;
+      sakRegex: Result := AShell.MatchRegex(AAddr.RegexHandle,
+        AAddr.IsHostHandle, ALine, 1, MatchRes);
+    else
+      Result := True;
+    end;
+  end;
+
+  function ExpandSedReplacement(const ARep: string;
+    const AMatch: TSandboxShellRegexMatchResult): string;
+  var
+    RepBuf: TSandboxShellBuffer;
+    PosIdx, GroupIdx: Integer;
+  begin
+    AShell.InitBuffer(RepBuf);
+    try
+      PosIdx := 1;
+      while PosIdx <= Length(ARep) do
+      begin
+        if ARep[PosIdx] = '&' then
+        begin
+          if Length(AMatch.Groups) > 0 then
+            RepBuf.Append(AMatch.Groups[0]);
+          Inc(PosIdx);
+        end
+        else if (ARep[PosIdx] = '\') and (PosIdx < Length(ARep)) then
+        begin
+          Inc(PosIdx);
+          case ARep[PosIdx] of
+            'n': RepBuf.AppendChar(#10);
+            't': RepBuf.AppendChar(#9);
+            'r': RepBuf.AppendChar(#13);
+            '&': RepBuf.AppendChar('&');
+            '\': RepBuf.AppendChar('\');
+            '0'..'9':
+              begin
+                GroupIdx := Ord(ARep[PosIdx]) - Ord('0');
+                if GroupIdx < Length(AMatch.Groups) then
+                  RepBuf.Append(AMatch.Groups[GroupIdx]);
+              end;
+          else
+            RepBuf.AppendChar(ARep[PosIdx]);
+          end;
+          Inc(PosIdx);
+        end
+        else
+        begin
+          RepBuf.AppendChar(ARep[PosIdx]);
+          Inc(PosIdx);
+        end;
+      end;
+      Result := RepBuf.ToString;
+    finally
+      RepBuf.Release;
+    end;
+  end;
+
+  function ApplySubstitute(var ACmd: TSedCommand; var ALine: string): Boolean;
+  var
+    OutBuf: TSandboxShellBuffer;
+    SearchPos, MatchCount: Integer;
+    MatchRes: TSandboxShellRegexMatchResult;
+    TargetOccurrence: Integer;
+  begin
+    Result := False;
+    TargetOccurrence := ACmd.NthOccurrence;
+    if (not ACmd.GlobalFlag) and (TargetOccurrence <= 0) then
+      TargetOccurrence := 1;
+    AShell.InitBuffer(OutBuf);
+    try
+      SearchPos := 1;
+      MatchCount := 0;
+      while SearchPos <= Length(ALine) + 1 do
+      begin
+        AShell.PollWork;
+        if not AShell.MatchRegex(ACmd.RegexHandle, ACmd.IsHostHandle, ALine,
+          SearchPos, MatchRes) then
+        begin
+          if SearchPos <= Length(ALine) then
+            OutBuf.Append(Copy(ALine, SearchPos, MaxInt));
+          Break;
+        end;
+        Inc(MatchCount);
+        if MatchRes.StartIndex > SearchPos then
+          OutBuf.Append(Copy(ALine, SearchPos, MatchRes.StartIndex - SearchPos));
+
+        if ACmd.GlobalFlag or (MatchCount = TargetOccurrence) then
+        begin
+          OutBuf.Append(ExpandSedReplacement(ACmd.Replacement, MatchRes));
+          Result := True;
+          if not ACmd.GlobalFlag then
+          begin
+            SearchPos := MatchRes.StartIndex + MatchRes.MatchLength;
+            if SearchPos <= Length(ALine) then
+              OutBuf.Append(Copy(ALine, SearchPos, MaxInt));
+            Break;
+          end;
+        end
+        else
+          OutBuf.Append(Copy(ALine, MatchRes.StartIndex, MatchRes.MatchLength));
+
+        if MatchRes.MatchLength = 0 then
+        begin
+          if MatchRes.StartIndex <= Length(ALine) then
+          begin
+            OutBuf.AppendChar(ALine[MatchRes.StartIndex]);
+            SearchPos := MatchRes.StartIndex + 1;
+          end
+          else
+            Break;
+        end
+        else
+          SearchPos := MatchRes.StartIndex + MatchRes.MatchLength;
+      end;
+      if Result then
+        ALine := OutBuf.ToString;
+    finally
+      OutBuf.Release;
+    end;
+  end;
+
+  procedure RunSedOnText(const AText: string;
+    var ATargetOut: TSandboxShellBuffer);
+  var
+    Slices: TLineSliceArray;
+    SliceBytes: Int64;
+    LineIdx, CmdIdx, TotalLines, CharIdx, MapPos: Integer;
+    Line: string;
+    Active, Deleted, QuitNow, SubChanged: Boolean;
+    TransBuf: TSandboxShellBuffer;
+  begin
+    for CmdIdx := 0 to High(Commands) do
+      Commands[CmdIdx].InRange := False;
+    Slices := SplitLinesToSlices(AShell, AText, SliceBytes);
+    try
+      TotalLines := Length(Slices);
+      QuitNow := False;
+      for LineIdx := 0 to TotalLines - 1 do
+      begin
+        AShell.PollWork;
+        Line := StripTrailingCR(SliceText(AText, Slices[LineIdx]));
+        Deleted := False;
+        for CmdIdx := 0 to High(Commands) do
+        begin
+          if not Commands[CmdIdx].HasStart then
+            Active := True
+          else if not Commands[CmdIdx].HasEnd then
+            Active := MatchAddr(Commands[CmdIdx].StartAddr, LineIdx + 1,
+              TotalLines, Line)
+          else
+          begin
+            if not Commands[CmdIdx].InRange then
+            begin
+              if MatchAddr(Commands[CmdIdx].StartAddr, LineIdx + 1,
+                TotalLines, Line) then
+              begin
+                Commands[CmdIdx].InRange := True;
+                Active := True;
+                if (Commands[CmdIdx].EndAddr.Kind = sakLine) and
+                   (LineIdx + 1 >= Commands[CmdIdx].EndAddr.LineNumber) then
+                  Commands[CmdIdx].InRange := False;
+              end
+              else
+                Active := False;
+            end
+            else
+            begin
+              Active := True;
+              if MatchAddr(Commands[CmdIdx].EndAddr, LineIdx + 1, TotalLines,
+                Line) then
+                Commands[CmdIdx].InRange := False;
+            end;
+          end;
+
+          if Commands[CmdIdx].NegateAddr then
+            Active := not Active;
+          if not Active then
+            Continue;
+
+          case Commands[CmdIdx].Kind of
+            sckPrint:
+              ATargetOut.AppendLine(Line);
+            sckDelete:
+              begin
+                Deleted := True;
+                Break;
+              end;
+            sckQuit:
+              begin
+                QuitNow := True;
+                Break;
+              end;
+            sckLineNumber:
+              ATargetOut.AppendLine(IntegerToString(LineIdx + 1));
+            sckSubstitute:
+              begin
+                SubChanged := ApplySubstitute(Commands[CmdIdx], Line);
+                if SubChanged and Commands[CmdIdx].PrintFlag then
+                  ATargetOut.AppendLine(Line);
+              end;
+            sckTransliterate:
+              begin
+                AShell.InitBuffer(TransBuf);
+                try
+                  for CharIdx := 1 to Length(Line) do
+                  begin
+                    MapPos := Pos(Line[CharIdx], Commands[CmdIdx].SrcChars);
+                    if MapPos > 0 then
+                      TransBuf.AppendChar(Commands[CmdIdx].DstChars[MapPos])
+                    else
+                      TransBuf.AppendChar(Line[CharIdx]);
+                  end;
+                  Line := TransBuf.ToString;
+                finally
+                  TransBuf.Release;
+                end;
+              end;
+          end;
+        end;
+
+        if (not Deleted) and (not SuppressPrint) then
+          ATargetOut.AppendLine(Line);
+        if QuitNow then
+          Break;
+      end;
+    finally
+      Slices := nil;
+      AShell.ChargeMemory(SliceBytes, False);
+    end;
+  end;
+
+var
+  InPlaceBuf: TSandboxShellBuffer;
+begin
+  SuppressPrint := False;
+  InPlace := False;
+  Scripts := nil;
+  Files := nil;
+  Commands := nil;
+
+  Index := 0;
+  while Index <= High(AArgs) do
+  begin
+    Arg := AArgs[Index];
+    if Arg = '--' then
+    begin
+      Inc(Index);
+      while Index <= High(AArgs) do
+      begin
+        if Length(Scripts) = 0 then
+        begin
+          SetLength(Scripts, 1);
+          Scripts[0] := AArgs[Index];
+        end
+        else
+        begin
+          SetLength(Files, Length(Files) + 1);
+          Files[High(Files)] := AArgs[Index];
+        end;
+        Inc(Index);
+      end;
+      Break;
+    end;
+    if Arg = '-e' then
+    begin
+      Inc(Index);
+      if Index > High(AArgs) then
+      begin
+        AShell.WriteUsageError(AError, AExitCode, 'sed',
+          '-e requires a script argument');
+        Exit;
+      end;
+      SetLength(Scripts, Length(Scripts) + 1);
+      Scripts[High(Scripts)] := AArgs[Index];
+    end
+    else if (Length(Arg) > 1) and (Arg[1] = '-') then
+    begin
+      for FlagIdx := 2 to Length(Arg) do
+        case Arg[FlagIdx] of
+          'n': SuppressPrint := True;
+          'E', 'r':;
+          'i': InPlace := True;
+        else
+          AShell.WriteUsageError(AError, AExitCode, 'sed',
+            'unknown option -' + Arg[FlagIdx]);
+          Exit;
+        end;
+    end
+    else if Length(Scripts) = 0 then
+    begin
+      SetLength(Scripts, 1);
+      Scripts[0] := Arg;
+    end
+    else
+    begin
+      SetLength(Files, Length(Files) + 1);
+      Files[High(Files)] := Arg;
+    end;
+    Inc(Index);
+  end;
+
+  if Length(Scripts) = 0 then
+  begin
+    AShell.WriteUsageError(AError, AExitCode, 'sed', 'missing script');
+    Exit;
+  end;
+
+  try
+    for Index := 0 to High(Scripts) do
+      if not ParseScript(Scripts[Index], ParseErr) then
+      begin
+        AShell.WriteUsageError(AError, AExitCode, 'sed', ParseErr);
+        Exit;
+      end;
+
+    if Length(Files) = 0 then
+    begin
+      if InPlace then
+      begin
+        AShell.WriteUsageError(AError, AExitCode, 'sed',
+          '-i requires at least one file');
+        Exit;
+      end;
+      if AHasStdin then
+        RunSedOnText(AStdin, AOutput)
+      else
+        AShell.WriteUsageError(AError, AExitCode, 'sed', 'missing input');
+      Exit;
+    end;
+
+    for Index := 0 to High(Files) do
+    begin
+      AShell.PollWork;
+      if not ReadSourceText(AShell, 'sed', Files[Index], AStdin, AHasStdin,
+        Content, IsBinary, AError, AExitCode) then
+        Continue;
+      if InPlace then
+      begin
+        AShell.InitBuffer(InPlaceBuf);
+        try
+          RunSedOnText(Content, InPlaceBuf);
+          AShell.Fs.WriteAllText(
+            AShell.Fs.Normalize(Files[Index], AShell.WorkingDirectory),
+            InPlaceBuf.ToString);
+        finally
+          InPlaceBuf.Release;
+        end;
+      end
+      else
+        RunSedOnText(Content, AOutput);
+    end;
+  finally
+    FreeCommands;
+  end;
+end;
+
+{ grep }
+
+type
+  TGrepCompiledPattern = record
+    Handle: Pointer;
+    IsHostHandle: Boolean;
+  end;
+
+procedure ExecGrepCommand(const AShell: TSandboxShell;
+  const AArgs: TStringArray; const AStdin: string; const AHasStdin: Boolean;
+  var AOutput, AError: TSandboxShellBuffer; var AExitCode: Integer);
+var
+  FixedStrings, IgnoreCase, InvertMatch, LineNumbers, CountOnly: Boolean;
+  FilesWithMatches, FilesWithoutMatches, NoFilename, ForceFilename: Boolean;
+  QuietMode, OnlyMatching, RecursiveMode: Boolean;
+  MaxCount, AfterCtx, BeforeCtx: Integer;
+  Patterns, Files, IncludeGlobs, ExcludeDirs: TStringArray;
+  CompiledPatterns: array of TGrepCompiledPattern;
+  Index, FlagIdx: Integer;
+  Arg, RegErr, TargetPath: string;
+  AnyMatched, HadError, ShowPrefix: Boolean;
+  ExpandedFiles: TStringArray;
+
+  procedure FreePatterns;
+  var
+    PatIdx: Integer;
+  begin
+    for PatIdx := 0 to High(CompiledPatterns) do
+      if CompiledPatterns[PatIdx].Handle <> nil then
+        AShell.FreeRegex(CompiledPatterns[PatIdx].Handle,
+          CompiledPatterns[PatIdx].IsHostHandle);
+    CompiledPatterns := nil;
+  end;
+
+  function MatchesInclude(const AFileName: string): Boolean;
+  var
+    IncIdx: Integer;
+  begin
+    if Length(IncludeGlobs) = 0 then
+      Exit(True);
+    for IncIdx := 0 to High(IncludeGlobs) do
+      if MatchSimpleGlobSegment(IncludeGlobs[IncIdx], AFileName, False, AShell) then
+        Exit(True);
+    Result := False;
+  end;
+
+  function IsExcludedDir(const ADirName: string): Boolean;
+  var
+    ExcIdx: Integer;
+  begin
+    for ExcIdx := 0 to High(ExcludeDirs) do
+      if MatchSimpleGlobSegment(ExcludeDirs[ExcIdx], ADirName, False, AShell) then
+        Exit(True);
+    Result := False;
+  end;
+
+  procedure CollectRecursiveFiles(const ACanonicalDir, ADisplayDir: string;
+    const ADepth: Integer);
+  var
+    Entries: TSandboxFsStatArray;
+    Idx, Inner: Integer;
+    SwapStat: TSandboxFsStat;
+    ChildDisplay: string;
+  begin
+    AShell.PollWork;
+    if ADepth > DEFAULT_SANDBOX_SHELL_MAX_TREE_DEPTH then
+      raise ESandboxShellLimitError.Create('grep recursion limit exceeded');
+    Entries := AShell.Fs.List(ACanonicalDir);
+    for Idx := 1 to High(Entries) do
+    begin
+      AShell.PollWork;
+      SwapStat := Entries[Idx];
+      Inner := Idx - 1;
+      while (Inner >= 0) and
+        (CompareSandboxPaths(Entries[Inner].Name, SwapStat.Name) > 0) do
+      begin
+        Entries[Inner + 1] := Entries[Inner];
+        Dec(Inner);
+      end;
+      Entries[Inner + 1] := SwapStat;
+    end;
+    for Idx := 0 to High(Entries) do
+    begin
+      if (ADisplayDir = '/') or
+         ((Length(ADisplayDir) > 0) and
+          (ADisplayDir[Length(ADisplayDir)] = '/')) then
+        ChildDisplay := ADisplayDir + Entries[Idx].Name
+      else
+        ChildDisplay := ADisplayDir + '/' + Entries[Idx].Name;
+      if Entries[Idx].Kind = nkDirectory then
+      begin
+        if not IsExcludedDir(Entries[Idx].Name) then
+          CollectRecursiveFiles(Entries[Idx].Path, ChildDisplay, ADepth + 1);
+      end
+      else if MatchesInclude(Entries[Idx].Name) then
+      begin
+        SetLength(ExpandedFiles, Length(ExpandedFiles) + 1);
+        ExpandedFiles[High(ExpandedFiles)] := ChildDisplay;
+      end;
+    end;
+  end;
+
+  function LineMatchesAny(const ALine: string;
+    out AFirstMatch: TSandboxShellRegexMatchResult): Boolean;
+  var
+    PatIdx: Integer;
+  begin
+    AFirstMatch := Default(TSandboxShellRegexMatchResult);
+    for PatIdx := 0 to High(CompiledPatterns) do
+      if AShell.MatchRegex(CompiledPatterns[PatIdx].Handle,
+        CompiledPatterns[PatIdx].IsHostHandle, ALine, 1, AFirstMatch) then
+        Exit(True);
+    Result := False;
+  end;
+
+  procedure EmitLineWithPrefix(const ALabel: string; const ALineNum: Integer;
+    const ASep: Char; const AText: string);
+  begin
+    if ShowPrefix and (ALabel <> '') then
+    begin
+      AOutput.Append(ALabel);
+      AOutput.AppendChar(ASep);
+    end;
+    if LineNumbers then
+    begin
+      AOutput.Append(IntegerToString(ALineNum));
+      AOutput.AppendChar(ASep);
+    end;
+    AOutput.AppendLine(AText);
+  end;
+
+  procedure SearchText(const ALabel, AText: string);
+  var
+    Slices: TLineSliceArray;
+    SliceBytes: Int64;
+    LineIdx, MatchCount, LastPrinted, CtxStart, CtxIdx, PendingAfter: Integer;
+    SearchPos, PatIdx: Integer;
+    Line: string;
+    Matched, EffectiveMatch: Boolean;
+    MatchRes: TSandboxShellRegexMatchResult;
+  begin
+    Slices := SplitLinesToSlices(AShell, AText, SliceBytes);
+    try
+      MatchCount := 0;
+      LastPrinted := -1;
+      PendingAfter := 0;
+      for LineIdx := 0 to High(Slices) do
+      begin
+        AShell.PollWork;
+        Line := StripTrailingCR(SliceText(AText, Slices[LineIdx]));
+        Matched := LineMatchesAny(Line, MatchRes);
+        if InvertMatch then
+          EffectiveMatch := not Matched
+        else
+          EffectiveMatch := Matched;
+
+        if EffectiveMatch then
+        begin
+          Inc(MatchCount);
+          AnyMatched := True;
+          if QuietMode then
+            Exit;
+          if FilesWithMatches then
+          begin
+            AOutput.AppendLine(ALabel);
+            Exit;
+          end;
+          if FilesWithoutMatches or CountOnly then
+          begin
+            if (MaxCount > 0) and (MatchCount >= MaxCount) then
+              Break;
+            Continue;
+          end;
+
+          if OnlyMatching and (not InvertMatch) then
+          begin
+            for PatIdx := 0 to High(CompiledPatterns) do
+            begin
+              SearchPos := 1;
+              while SearchPos <= Length(Line) + 1 do
+              begin
+                if not AShell.MatchRegex(CompiledPatterns[PatIdx].Handle,
+                  CompiledPatterns[PatIdx].IsHostHandle, Line, SearchPos,
+                  MatchRes) then
+                  Break;
+                EmitLineWithPrefix(ALabel, LineIdx + 1, ':',
+                  Copy(Line, MatchRes.StartIndex, MatchRes.MatchLength));
+                if MatchRes.MatchLength = 0 then
+                  SearchPos := MatchRes.StartIndex + 1
+                else
+                  SearchPos := MatchRes.StartIndex + MatchRes.MatchLength;
+              end;
+            end;
+          end
+          else
+          begin
+            if BeforeCtx > 0 then
+            begin
+              CtxStart := LineIdx - BeforeCtx;
+              if CtxStart < 0 then
+                CtxStart := 0;
+              if (LastPrinted >= 0) and (CtxStart > LastPrinted + 1) then
+                AOutput.AppendLine('--');
+              for CtxIdx := CtxStart to LineIdx - 1 do
+                if CtxIdx > LastPrinted then
+                begin
+                  EmitLineWithPrefix(ALabel, CtxIdx + 1, '-',
+                    StripTrailingCR(SliceText(AText, Slices[CtxIdx])));
+                  LastPrinted := CtxIdx;
+                end;
+            end
+            else if (AfterCtx > 0) and (LastPrinted >= 0) and
+                    (LineIdx > LastPrinted + 1) then
+              AOutput.AppendLine('--');
+
+            EmitLineWithPrefix(ALabel, LineIdx + 1, ':', Line);
+            LastPrinted := LineIdx;
+            PendingAfter := AfterCtx;
+          end;
+
+          if (MaxCount > 0) and (MatchCount >= MaxCount) then
+            Break;
+        end
+        else if (PendingAfter > 0) and (not CountOnly) and
+                (not FilesWithMatches) and (not FilesWithoutMatches) and
+                (not QuietMode) then
+        begin
+          EmitLineWithPrefix(ALabel, LineIdx + 1, '-', Line);
+          LastPrinted := LineIdx;
+          Dec(PendingAfter);
+        end;
+      end;
+
+      if FilesWithoutMatches and (MatchCount = 0) and (not QuietMode) then
+        AOutput.AppendLine(ALabel)
+      else if CountOnly and (not QuietMode) then
+      begin
+        if ShowPrefix and (ALabel <> '') then
+        begin
+          AOutput.Append(ALabel);
+          AOutput.AppendChar(':');
+        end;
+        AOutput.AppendLine(IntegerToString(MatchCount));
+      end;
+    finally
+      Slices := nil;
+      AShell.ChargeMemory(SliceBytes, False);
+    end;
+  end;
+
+var
+  Content, NormPath: string;
+  IsBinary: Boolean;
+  CtxVal: Integer;
+begin
+  FixedStrings := False;
+  IgnoreCase := False;
+  InvertMatch := False;
+  LineNumbers := False;
+  CountOnly := False;
+  FilesWithMatches := False;
+  FilesWithoutMatches := False;
+  NoFilename := False;
+  ForceFilename := False;
+  QuietMode := False;
+  OnlyMatching := False;
+  RecursiveMode := False;
+  MaxCount := 0;
+  AfterCtx := 0;
+  BeforeCtx := 0;
+  Patterns := nil;
+  Files := nil;
+  IncludeGlobs := nil;
+  ExcludeDirs := nil;
+  CompiledPatterns := nil;
+
+  Index := 0;
+  while Index <= High(AArgs) do
+  begin
+    Arg := AArgs[Index];
+    if Arg = '--' then
+    begin
+      Inc(Index);
+      while Index <= High(AArgs) do
+      begin
+        if Length(Patterns) = 0 then
+        begin
+          SetLength(Patterns, 1);
+          Patterns[0] := AArgs[Index];
+        end
+        else
+        begin
+          SetLength(Files, Length(Files) + 1);
+          Files[High(Files)] := AArgs[Index];
+        end;
+        Inc(Index);
+      end;
+      Break;
+    end;
+    if Copy(Arg, 1, 10) = '--include=' then
+    begin
+      SetLength(IncludeGlobs, Length(IncludeGlobs) + 1);
+      IncludeGlobs[High(IncludeGlobs)] := Copy(Arg, 11, MaxInt);
+    end
+    else if Copy(Arg, 1, 14) = '--exclude-dir=' then
+    begin
+      SetLength(ExcludeDirs, Length(ExcludeDirs) + 1);
+      ExcludeDirs[High(ExcludeDirs)] := Copy(Arg, 15, MaxInt);
+    end
+    else if (Arg = '-e') or ((Length(Arg) > 2) and (Copy(Arg, 1, 2) = '-e')) then
+    begin
+      if Arg = '-e' then
+      begin
+        Inc(Index);
+        if Index > High(AArgs) then
+        begin
+          AShell.WriteUsageError(AError, AExitCode, 'grep',
+            '-e requires a pattern');
+          Exit;
+        end;
+        SetLength(Patterns, Length(Patterns) + 1);
+        Patterns[High(Patterns)] := AArgs[Index];
+      end
+      else
+      begin
+        SetLength(Patterns, Length(Patterns) + 1);
+        Patterns[High(Patterns)] := Copy(Arg, 3, MaxInt);
+      end;
+    end
+    else if (Arg = '-m') or (Arg = '-A') or (Arg = '-B') or (Arg = '-C') then
+    begin
+      Inc(Index);
+      if (Index > High(AArgs)) or (not TryParseNonNegInt(AArgs[Index], CtxVal)) then
+      begin
+        AShell.WriteUsageError(AError, AExitCode, 'grep',
+          Arg + ' requires a non-negative integer');
+        Exit;
+      end;
+      if Arg = '-m' then MaxCount := CtxVal
+      else if Arg = '-A' then AfterCtx := CtxVal
+      else if Arg = '-B' then BeforeCtx := CtxVal
+      else
+      begin
+        AfterCtx := CtxVal;
+        BeforeCtx := CtxVal;
+      end;
+    end
+    else if (Length(Arg) > 2) and ((Copy(Arg, 1, 2) = '-m') or
+      (Copy(Arg, 1, 2) = '-A') or (Copy(Arg, 1, 2) = '-B') or
+      (Copy(Arg, 1, 2) = '-C')) then
+    begin
+      if not TryParseNonNegInt(Copy(Arg, 3, MaxInt), CtxVal) then
+      begin
+        AShell.WriteUsageError(AError, AExitCode, 'grep',
+          'invalid count: ' + Arg);
+        Exit;
+      end;
+      case Arg[2] of
+        'm': MaxCount := CtxVal;
+        'A': AfterCtx := CtxVal;
+        'B': BeforeCtx := CtxVal;
+        'C':
+          begin
+            AfterCtx := CtxVal;
+            BeforeCtx := CtxVal;
+          end;
+      end;
+    end
+    else if (Length(Arg) > 1) and (Arg[1] = '-') then
+    begin
+      for FlagIdx := 2 to Length(Arg) do
+        case Arg[FlagIdx] of
+          'E': FixedStrings := False;
+          'F': FixedStrings := True;
+          'i': IgnoreCase := True;
+          'v': InvertMatch := True;
+          'n': LineNumbers := True;
+          'c': CountOnly := True;
+          'l': FilesWithMatches := True;
+          'L': FilesWithoutMatches := True;
+          'h':
+            begin
+              NoFilename := True;
+              ForceFilename := False;
+            end;
+          'H':
+            begin
+              ForceFilename := True;
+              NoFilename := False;
+            end;
+          'q': QuietMode := True;
+          'o': OnlyMatching := True;
+          'r', 'R': RecursiveMode := True;
+        else
+          AShell.WriteUsageError(AError, AExitCode, 'grep',
+            'unknown option -' + Arg[FlagIdx]);
+          Exit;
+        end;
+    end
+    else if Length(Patterns) = 0 then
+    begin
+      SetLength(Patterns, 1);
+      Patterns[0] := Arg;
+    end
+    else
+    begin
+      SetLength(Files, Length(Files) + 1);
+      Files[High(Files)] := Arg;
+    end;
+    Inc(Index);
+  end;
+
+  if Length(Patterns) = 0 then
+  begin
+    AShell.WriteUsageError(AError, AExitCode, 'grep', 'missing pattern');
+    Exit;
+  end;
+
+  try
+    SetLength(CompiledPatterns, Length(Patterns));
+    for Index := 0 to High(Patterns) do
+    begin
+      if not AShell.CompileRegex(Patterns[Index], FixedStrings, IgnoreCase,
+        CompiledPatterns[Index].Handle, CompiledPatterns[Index].IsHostHandle,
+        RegErr) then
+      begin
+        AShell.WriteUsageError(AError, AExitCode, 'grep',
+          'invalid pattern: ' + RegErr);
+        Exit;
+      end;
+    end;
+
+    AnyMatched := False;
+    HadError := False;
+
+    if (Length(Files) = 0) and RecursiveMode then
+    begin
+      SetLength(Files, 1);
+      Files[0] := '.';
+    end;
+
+    if Length(Files) = 0 then
+    begin
+      if not AHasStdin then
+      begin
+        AShell.WriteUsageError(AError, AExitCode, 'grep', 'missing input');
+        Exit;
+      end;
+      ShowPrefix := ForceFilename;
+      SearchText('(standard input)', AStdin);
+    end
+    else
+    begin
+      ExpandedFiles := nil;
+      for Index := 0 to High(Files) do
+      begin
+        AShell.PollWork;
+        TargetPath := Files[Index];
+        if (TargetPath = '-') or (TargetPath = DEV_NULL_PATH) then
+        begin
+          SetLength(ExpandedFiles, Length(ExpandedFiles) + 1);
+          ExpandedFiles[High(ExpandedFiles)] := TargetPath;
+          Continue;
+        end;
+        NormPath := AShell.Fs.Normalize(TargetPath, AShell.WorkingDirectory);
+        if AShell.Fs.IsDirectory(NormPath) then
+        begin
+          if RecursiveMode then
+            CollectRecursiveFiles(NormPath, TargetPath, 0)
+          else
+          begin
+            AShell.WriteErrLine(AError, 'grep', TargetPath + ': is a directory');
+            HadError := True;
+          end;
+        end
+        else
+        begin
+          SetLength(ExpandedFiles, Length(ExpandedFiles) + 1);
+          ExpandedFiles[High(ExpandedFiles)] := TargetPath;
+        end;
+      end;
+
+      ShowPrefix := ForceFilename or
+        ((not NoFilename) and ((Length(ExpandedFiles) > 1) or RecursiveMode));
+      for Index := 0 to High(ExpandedFiles) do
+      begin
+        AShell.PollWork;
+        if not ReadSourceText(AShell, 'grep', ExpandedFiles[Index], AStdin,
+          AHasStdin, Content, IsBinary, AError, AExitCode) then
+        begin
+          HadError := True;
+          Continue;
+        end;
+        if IsBinary then
+          Continue;
+        SearchText(ExpandedFiles[Index], Content);
+        if QuietMode and AnyMatched then
+          Break;
+      end;
+    end;
+
+    if QuietMode and AnyMatched then
+      AExitCode := SANDBOX_SHELL_EXIT_OK
+    else if HadError then
+      AExitCode := SANDBOX_SHELL_EXIT_USAGE
+    else if AnyMatched then
+      AExitCode := SANDBOX_SHELL_EXIT_OK
+    else
+      AExitCode := SANDBOX_SHELL_EXIT_FAILURE;
+  finally
+    FreePatterns;
+  end;
+end;
+
+end.

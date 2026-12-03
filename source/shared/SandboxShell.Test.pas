@@ -1,0 +1,678 @@
+program SandboxShellTest;
+
+{$I Goccia.inc}
+
+uses
+  SysUtils,
+
+  SandboxShell,
+  SandboxVirtualFileSystem,
+  TestingPascalLibrary,
+  TimingUtils,
+
+  Goccia.TestSetup;
+
+type
+  TShellTestClock = class(TSandboxFsClock)
+  private
+    FValue: TDateTime;
+  public
+    function Now: TDateTime; override;
+    property Value: TDateTime read FValue write FValue;
+  end;
+
+  EShellTestWorkAbort = class(Exception);
+  EShellTestMemoryAbort = class(Exception);
+
+  TTestSandboxShell = class(TTestSuite)
+  private
+    FClock: TShellTestClock;
+    FFs: TSandboxVirtualFileSystem;
+    FShell: TSandboxShell;
+    FReservedBytes: Int64;
+    FPeakReservedBytes: Int64;
+    FMemoryBudget: Int64;
+    FWorkCalls: Integer;
+    FWorkLimit: Integer;
+    FLastHandlerStdin: string;
+    FLastHandlerHasStdin: Boolean;
+    FLastHandlerCwd: string;
+    procedure TrackMemory(const ABytes: Int64; const AReserve: Boolean);
+    procedure TrackWork;
+    function HandleCustomExec(const ACommand: string;
+      const AArgs: TStringArray; const AContext: TSandboxShellCommandContext;
+      var AResult: TExecResult): Boolean;
+  public
+    procedure SetupTests; override;
+    procedure BeforeEach; override;
+    procedure AfterEach; override;
+
+    procedure TestCoreBuiltinsAndFlags;
+    procedure TestPipesAndCommandChaining;
+    procedure TestRedirectionsAndDevNull;
+    procedure TestQuotingVariablesAndEnv;
+    procedure TestGlobExpansionAndOrder;
+    procedure TestRejectsUnsupportedControlFlow;
+    procedure TestScopedExecDoesNotMutateState;
+    procedure TestExecHandlerReceivesStdinAndCwd;
+    procedure TestHeadTailWcCutTrTee;
+    procedure TestSortAndUniqDeterministic;
+    procedure TestPrintfBasenameDirnameTest;
+    procedure TestXargsAndFind;
+    procedure TestSedAndGrep;
+    procedure TestDeterministicClockTimestamps;
+    procedure TestMemoryBudgetAndBalance;
+    procedure TestWorkHookCancellation;
+    procedure TestOutputLimitRefusal;
+    procedure TestAdversarialFuzzInputs;
+  end;
+
+function TShellTestClock.Now: TDateTime;
+begin
+  Result := FValue;
+end;
+
+procedure TTestSandboxShell.TrackMemory(const ABytes: Int64;
+  const AReserve: Boolean);
+begin
+  if AReserve then
+  begin
+    if (FMemoryBudget > 0) and (FReservedBytes + ABytes > FMemoryBudget) then
+      raise EShellTestMemoryAbort.Create('test memory budget exceeded');
+    Inc(FReservedBytes, ABytes);
+    if FReservedBytes > FPeakReservedBytes then
+      FPeakReservedBytes := FReservedBytes;
+  end
+  else
+    Dec(FReservedBytes, ABytes);
+end;
+
+procedure TTestSandboxShell.TrackWork;
+begin
+  Inc(FWorkCalls);
+  if (FWorkLimit > 0) and (FWorkCalls > FWorkLimit) then
+    raise EShellTestWorkAbort.Create('test work limit exceeded');
+end;
+
+function TTestSandboxShell.HandleCustomExec(const ACommand: string;
+  const AArgs: TStringArray; const AContext: TSandboxShellCommandContext;
+  var AResult: TExecResult): Boolean;
+begin
+  if ACommand <> 'mockrun' then
+    Exit(False);
+  FLastHandlerStdin := AContext.Stdin;
+  FLastHandlerHasStdin := AContext.HasStdin;
+  FLastHandlerCwd := AContext.WorkingDirectory;
+  AResult.ExitCode := 0;
+  AResult.Output := 'cwd=' + AContext.WorkingDirectory + '|in=' + AContext.Stdin;
+  if Length(AArgs) > 0 then
+    AResult.Output := AResult.Output + '|arg=' + AArgs[0];
+  AResult.Output := AResult.Output + #10;
+  Result := True;
+end;
+
+procedure TTestSandboxShell.SetupTests;
+begin
+  Test('Core builtins and standard flags', TestCoreBuiltinsAndFlags);
+  Test('Pipelines and command chaining', TestPipesAndCommandChaining);
+  Test('Redirections and /dev/null', TestRedirectionsAndDevNull);
+  Test('Quoting, variables, and environment', TestQuotingVariablesAndEnv);
+  Test('Glob expansion and deterministic UTF-16 order',
+    TestGlobExpansionAndOrder);
+  Test('Rejects unsupported bash control flow',
+    TestRejectsUnsupportedControlFlow);
+  Test('Scoped Exec does not mutate cwd or env',
+    TestScopedExecDoesNotMutateState);
+  Test('ExecHandler receives piped stdin and cwd',
+    TestExecHandlerReceivesStdinAndCwd);
+  Test('head, tail, wc, cut, tr, and tee', TestHeadTailWcCutTrTee);
+  Test('sort and uniq deterministic behavior', TestSortAndUniqDeterministic);
+  Test('printf, basename, dirname, and test/[', TestPrintfBasenameDirnameTest);
+  Test('xargs and find', TestXargsAndFind);
+  Test('sed and grep', TestSedAndGrep);
+  Test('Deterministic TSandboxFsClock timestamps',
+    TestDeterministicClockTimestamps);
+  Test('Memory hook reservation and zero-leak balance',
+    TestMemoryBudgetAndBalance);
+  Test('Work hook cancellation stops loops', TestWorkHookCancellation);
+  Test('MaxOutputBytes raises ESandboxShellLimitError',
+    TestOutputLimitRefusal);
+  Test('Adversarial and mutated command fuzz sweep', TestAdversarialFuzzInputs);
+end;
+
+procedure TTestSandboxShell.BeforeEach;
+begin
+  FClock := TShellTestClock.Create;
+  FClock.Value := EncodeDate(2026, 12, 3) + EncodeTime(12, 34, 56, 0);
+  FFs := TSandboxVirtualFileSystem.Create(1024 * 1024, 512, FClock);
+  FShell := TSandboxShell.Create(FFs, False);
+  FReservedBytes := 0;
+  FPeakReservedBytes := 0;
+  FMemoryBudget := 0;
+  FWorkCalls := 0;
+  FWorkLimit := 0;
+  FShell.OnMemory := TrackMemory;
+  FShell.OnWork := TrackWork;
+end;
+
+procedure TTestSandboxShell.AfterEach;
+begin
+  Expect<Int64>(FReservedBytes).ToBe(0);
+  FShell.Free;
+  FFs.Free;
+  FClock.Free;
+end;
+
+procedure TTestSandboxShell.TestCoreBuiltinsAndFlags;
+var
+  Res: TExecResult;
+begin
+  Res := FShell.Exec('mkdir -p /work/sub && cd /work && pwd');
+  Expect<Integer>(Res.ExitCode).ToBe(0);
+  Expect<string>(Res.Output).ToBe('/work' + #10);
+
+  Res := FShell.Exec('touch a.txt .hidden && ls');
+  Expect<Integer>(Res.ExitCode).ToBe(0);
+  Expect<string>(Res.Output).ToBe('a.txt' + #10 + 'sub/' + #10);
+
+  Res := FShell.Exec('ls -a');
+  Expect<Integer>(Res.ExitCode).ToBe(0);
+  Expect<Boolean>(Pos('.hidden', Res.Output) > 0).ToBe(True);
+  Expect<Boolean>(Pos('./', Res.Output) > 0).ToBe(True);
+
+  Res := FShell.Exec('ls -A');
+  Expect<Integer>(Res.ExitCode).ToBe(0);
+  Expect<string>(Res.Output).ToBe('.hidden' + #10 + 'a.txt' + #10 + 'sub/' + #10);
+
+  Res := FShell.Exec('echo -e "one\ntwo" > a.txt && cat -n a.txt');
+  Expect<Integer>(Res.ExitCode).ToBe(0);
+  Expect<string>(Res.Output).ToBe('     1'#9'one'#10'     2'#9'two'#10);
+
+  Res := FShell.Exec('cp a.txt sub && mv sub/a.txt sub/b.txt && cat sub/b.txt');
+  Expect<Integer>(Res.ExitCode).ToBe(0);
+  Expect<string>(Res.Output).ToBe('one'#10'two'#10);
+
+  Res := FShell.Exec('rm -f /does/not/exist');
+  Expect<Integer>(Res.ExitCode).ToBe(0);
+  Expect<string>(Res.ErrorOutput).ToBe('');
+
+  Res := FShell.Exec('cd sub && cd - && pwd');
+  Expect<Integer>(Res.ExitCode).ToBe(0);
+  Expect<string>(Res.Output).ToBe('/work'#10'/work'#10);
+
+  Res := FShell.Exec('tree -L 1 /work');
+  Expect<Integer>(Res.ExitCode).ToBe(0);
+  Expect<Boolean>(Pos('sub/', Res.Output) > 0).ToBe(True);
+  Expect<Boolean>(Pos('b.txt', Res.Output) = 0).ToBe(True);
+
+  Res := FShell.Exec('df');
+  Expect<Integer>(Res.ExitCode).ToBe(0);
+  Expect<Boolean>(Pos('quota:', Res.Output) > 0).ToBe(True);
+end;
+
+procedure TTestSandboxShell.TestPipesAndCommandChaining;
+var
+  Res: TExecResult;
+begin
+  Res := FShell.Exec('echo -e "c\na\nb\na" | sort | uniq | tr a-z A-Z');
+  Expect<Integer>(Res.ExitCode).ToBe(0);
+  Expect<string>(Res.Output).ToBe('A'#10'B'#10'C'#10);
+
+  Res := FShell.Exec('true && echo yes || echo no');
+  Expect<Integer>(Res.ExitCode).ToBe(0);
+  Expect<string>(Res.Output).ToBe('yes'#10);
+
+  Res := FShell.Exec('false && echo yes || echo fallback');
+  Expect<Integer>(Res.ExitCode).ToBe(0);
+  Expect<string>(Res.Output).ToBe('fallback'#10);
+
+  Res := FShell.Exec('echo first; echo second # trailing comment' + #10 + 'echo third');
+  Expect<Integer>(Res.ExitCode).ToBe(0);
+  Expect<string>(Res.Output).ToBe('first'#10'second'#10'third'#10);
+end;
+
+procedure TTestSandboxShell.TestRedirectionsAndDevNull;
+var
+  Res: TExecResult;
+begin
+  Res := FShell.Exec('echo hello > /out.txt && echo world >> /out.txt && cat < /out.txt');
+  Expect<Integer>(Res.ExitCode).ToBe(0);
+  Expect<string>(Res.Output).ToBe('hello'#10'world'#10);
+
+  Res := FShell.Exec('cat /missing 2> /err.txt; cat /err.txt');
+  Expect<Integer>(Res.ExitCode).ToBe(0);
+  Expect<string>(Res.ErrorOutput).ToBe('');
+  Expect<Boolean>(Pos('cat:', Res.Output) > 0).ToBe(True);
+
+  Res := FShell.Exec('cat /missing 2>&1 | grep -c cat');
+  Expect<Integer>(Res.ExitCode).ToBe(0);
+  Expect<string>(Res.Output).ToBe('1'#10);
+
+  Res := FShell.Exec('echo gone > /dev/null && cat /missing 2> /dev/null || echo ok');
+  Expect<Integer>(Res.ExitCode).ToBe(0);
+  Expect<string>(Res.Output).ToBe('ok'#10);
+  Expect<string>(Res.ErrorOutput).ToBe('');
+
+  Res := FShell.Exec('cat < /dev/null');
+  Expect<Integer>(Res.ExitCode).ToBe(0);
+  Expect<string>(Res.Output).ToBe('');
+end;
+
+procedure TTestSandboxShell.TestQuotingVariablesAndEnv;
+var
+  Res: TExecResult;
+begin
+  Res := FShell.Exec('NAME=world; echo "hello $NAME" ''$NAME'' ${MISSING:-fallback}');
+  Expect<Integer>(Res.ExitCode).ToBe(0);
+  Expect<string>(Res.Output).ToBe('hello world $NAME fallback'#10);
+
+  Res := FShell.Exec('FOO=temp env | grep FOO; env | grep -c FOO');
+  Expect<Integer>(Res.ExitCode).ToBe(1);
+  Expect<string>(Res.Output).ToBe('FOO=temp'#10'0'#10);
+
+  Res := FShell.Exec('false; echo $?');
+  Expect<Integer>(Res.ExitCode).ToBe(0);
+  Expect<string>(Res.Output).ToBe('1'#10);
+
+  Res := FShell.Exec('export A=1 B=2 && unset A && env');
+  Expect<Integer>(Res.ExitCode).ToBe(0);
+  Expect<Boolean>(Pos('B=2', Res.Output) > 0).ToBe(True);
+  Expect<Boolean>(Pos('A=1', Res.Output) = 0).ToBe(True);
+end;
+
+procedure TTestSandboxShell.TestGlobExpansionAndOrder;
+var
+  Res: TExecResult;
+begin
+  FFs.MakeDirectory('/src', True);
+  FFs.WriteAllText('/src/b.ts', 'b');
+  FFs.WriteAllText('/src/a.ts', 'a');
+  FFs.WriteAllText('/src/A.ts', 'A');
+  FFs.WriteAllText('/src/c.txt', 'c');
+
+  Res := FShell.Exec('echo /src/*.ts');
+  Expect<Integer>(Res.ExitCode).ToBe(0);
+  Expect<string>(Res.Output).ToBe('/src/A.ts /src/a.ts /src/b.ts'#10);
+
+  { Quoted globs stay literal }
+  Res := FShell.Exec('echo "/src/*.ts" ''/src/*.ts''');
+  Expect<Integer>(Res.ExitCode).ToBe(0);
+  Expect<string>(Res.Output).ToBe('/src/*.ts /src/*.ts'#10);
+
+  { Unmatched globs stay literal }
+  Res := FShell.Exec('echo /src/*.md');
+  Expect<Integer>(Res.ExitCode).ToBe(0);
+  Expect<string>(Res.Output).ToBe('/src/*.md'#10);
+
+  { Parent-dir prefix glob works cleanly }
+  FFs.MakeDirectory('/src/sub', True);
+  Res := FShell.Exec('cd /src/sub && echo ../*.ts');
+  Expect<Integer>(Res.ExitCode).ToBe(0);
+  Expect<string>(Res.Output).ToBe('../A.ts ../a.ts ../b.ts'#10);
+end;
+
+procedure TTestSandboxShell.TestRejectsUnsupportedControlFlow;
+var
+  Res: TExecResult;
+begin
+  Res := FShell.Exec('if true; then echo hi; fi');
+  Expect<Integer>(Res.ExitCode).ToBe(2);
+  Expect<Boolean>(Pos('control-flow scripting is not supported',
+    Res.ErrorOutput) > 0).ToBe(True);
+
+  Res := FShell.Exec('if false'#10'then'#10'touch /should-not-exist'#10'fi');
+  Expect<Integer>(Res.ExitCode).ToBe(2);
+  Expect<Boolean>(FFs.Exists('/should-not-exist')).ToBe(False);
+
+  Res := FShell.Exec('echo $(pwd)');
+  Expect<Integer>(Res.ExitCode).ToBe(2);
+  Expect<Boolean>(Pos('command substitution', Res.ErrorOutput) > 0).ToBe(True);
+
+  Res := FShell.Exec('echo `pwd`');
+  Expect<Integer>(Res.ExitCode).ToBe(2);
+
+  Res := FShell.Exec('cat <(echo hi)');
+  Expect<Integer>(Res.ExitCode).ToBe(2);
+
+  Res := FShell.Exec('echo hi &');
+  Expect<Integer>(Res.ExitCode).ToBe(2);
+
+  Res := FShell.Exec('(echo hi)');
+  Expect<Integer>(Res.ExitCode).ToBe(2);
+
+  Res := FShell.Exec('eval "echo hi"');
+  Expect<Integer>(Res.ExitCode).ToBe(2);
+end;
+
+procedure TTestSandboxShell.TestScopedExecDoesNotMutateState;
+var
+  Opt: TSandboxShellExecOptions;
+  Res: TExecResult;
+  Val: string;
+begin
+  FFs.MakeDirectory('/dir1', True);
+  FFs.MakeDirectory('/dir2', True);
+  FShell.Exec('cd /dir1 && export KEEP=orig');
+
+  Opt := DefaultSandboxShellExecOptions;
+  Opt.HasCwd := True;
+  Opt.Cwd := '/dir2';
+  Opt.HasEnv := True;
+  SetLength(Opt.Environment, 4);
+  Opt.Environment[0] := 'TEMP';
+  Opt.Environment[1] := 'scoped';
+  Opt.Environment[2] := 'KEEP';
+  Opt.Environment[3] := 'override';
+
+  Res := FShell.Exec('pwd && echo $TEMP $KEEP && cd / && export LEAK=1', Opt);
+  Expect<Integer>(Res.ExitCode).ToBe(0);
+  Expect<string>(Res.Output).ToBe('/dir2'#10'scoped override'#10);
+
+  Expect<string>(FShell.WorkingDirectory).ToBe('/dir1');
+  Expect<Boolean>(FShell.GetEnvironmentVariable('KEEP', Val)).ToBe(True);
+  Expect<string>(Val).ToBe('orig');
+  Expect<Boolean>(FShell.GetEnvironmentVariable('TEMP', Val)).ToBe(False);
+  Expect<Boolean>(FShell.GetEnvironmentVariable('LEAK', Val)).ToBe(False);
+end;
+
+procedure TTestSandboxShell.TestExecHandlerReceivesStdinAndCwd;
+var
+  Res: TExecResult;
+begin
+  FFs.MakeDirectory('/app', True);
+  FShell.ExecHandler := HandleCustomExec;
+  Res := FShell.Exec('cd /app && echo -n payload | mockrun entry.js | tr a-z A-Z');
+  Expect<Integer>(Res.ExitCode).ToBe(0);
+  Expect<string>(Res.Output).ToBe('CWD=/APP|IN=PAYLOAD|ARG=ENTRY.JS'#10);
+  Expect<Boolean>(FLastHandlerHasStdin).ToBe(True);
+  Expect<string>(FLastHandlerStdin).ToBe('payload');
+  Expect<string>(FLastHandlerCwd).ToBe('/app');
+end;
+
+procedure TTestSandboxShell.TestHeadTailWcCutTrTee;
+var
+  Res: TExecResult;
+begin
+  FFs.WriteAllText('/nums.txt', '1'#10'2'#10'3'#10'4'#10'5'#10);
+
+  Res := FShell.Exec('head -n 2 /nums.txt');
+  Expect<Integer>(Res.ExitCode).ToBe(0);
+  Expect<string>(Res.Output).ToBe('1'#10'2'#10);
+
+  Res := FShell.Exec('tail -n 2 /nums.txt');
+  Expect<Integer>(Res.ExitCode).ToBe(0);
+  Expect<string>(Res.Output).ToBe('4'#10'5'#10);
+
+  Res := FShell.Exec('tail -n +4 /nums.txt');
+  Expect<Integer>(Res.ExitCode).ToBe(0);
+  Expect<string>(Res.Output).ToBe('4'#10'5'#10);
+
+  Res := FShell.Exec('wc -l /nums.txt');
+  Expect<Integer>(Res.ExitCode).ToBe(0);
+  Expect<string>(Res.Output).ToBe('5 /nums.txt'#10);
+
+  Res := FShell.Exec('echo "a:b:c:d" | cut -d: -f2,4');
+  Expect<Integer>(Res.ExitCode).ToBe(0);
+  Expect<string>(Res.Output).ToBe('b:d'#10);
+
+  Res := FShell.Exec('echo "hello   world" | tr -s " " | tr "[:lower:]" "[:upper:]"');
+  Expect<Integer>(Res.ExitCode).ToBe(0);
+  Expect<string>(Res.Output).ToBe('HELLO WORLD'#10);
+
+  Res := FShell.Exec('echo "a1b2c3" | tr -d "[:digit:]"');
+  Expect<Integer>(Res.ExitCode).ToBe(0);
+  Expect<string>(Res.Output).ToBe('abc'#10);
+
+  Res := FShell.Exec('echo saved | tee /t.txt && echo more | tee -a /t.txt && cat /t.txt');
+  Expect<Integer>(Res.ExitCode).ToBe(0);
+  Expect<string>(Res.Output).ToBe('saved'#10'more'#10'saved'#10'more'#10);
+end;
+
+procedure TTestSandboxShell.TestSortAndUniqDeterministic;
+var
+  Res: TExecResult;
+begin
+  Res := FShell.Exec('echo -e "10\n2\n1\n2" | sort -n -u');
+  Expect<Integer>(Res.ExitCode).ToBe(0);
+  Expect<string>(Res.Output).ToBe('1'#10'2'#10'10'#10);
+
+  Res := FShell.Exec('echo -e "b,2\na,10\nc,1" | sort -t, -k2 -n -r');
+  Expect<Integer>(Res.ExitCode).ToBe(0);
+  Expect<string>(Res.Output).ToBe('a,10'#10'b,2'#10'c,1'#10);
+
+  Res := FShell.Exec('echo -e "a\na\nb\nc\nc\nc" | uniq -c');
+  Expect<Integer>(Res.ExitCode).ToBe(0);
+  Expect<Boolean>(Pos('2 a', Res.Output) > 0).ToBe(True);
+  Expect<Boolean>(Pos('1 b', Res.Output) > 0).ToBe(True);
+  Expect<Boolean>(Pos('3 c', Res.Output) > 0).ToBe(True);
+
+  Res := FShell.Exec('echo -e "a\na\nb\nc\nc" | uniq -u');
+  Expect<Integer>(Res.ExitCode).ToBe(0);
+  Expect<string>(Res.Output).ToBe('b'#10);
+end;
+
+procedure TTestSandboxShell.TestPrintfBasenameDirnameTest;
+var
+  Res: TExecResult;
+begin
+  Res := FShell.Exec('printf "%s=%04d %.2f\n" count 7 3.5');
+  Expect<Integer>(Res.ExitCode).ToBe(0);
+  Expect<string>(Res.Output).ToBe('count=0007 3.50'#10);
+
+  Res := FShell.Exec('basename /a/b/file.txt .txt && dirname /a/b/file.txt');
+  Expect<Integer>(Res.ExitCode).ToBe(0);
+  Expect<string>(Res.Output).ToBe('file'#10'/a/b'#10);
+
+  FFs.WriteAllText('/check.txt', 'ok');
+  Res := FShell.Exec('[ -f /check.txt -a -s /check.txt ] && echo yes');
+  Expect<Integer>(Res.ExitCode).ToBe(0);
+  Expect<string>(Res.Output).ToBe('yes'#10);
+
+  Res := FShell.Exec('test 5 -gt 3 -a "a" != "b" && echo pass');
+  Expect<Integer>(Res.ExitCode).ToBe(0);
+  Expect<string>(Res.Output).ToBe('pass'#10);
+end;
+
+procedure TTestSandboxShell.TestXargsAndFind;
+var
+  Res: TExecResult;
+begin
+  FFs.MakeDirectory('/proj/src', True);
+  FFs.MakeDirectory('/proj/test', True);
+  FFs.WriteAllText('/proj/src/a.ts', 'alpha');
+  FFs.WriteAllText('/proj/src/b.js', 'beta');
+  FFs.WriteAllText('/proj/test/a.test.ts', 'gamma');
+
+  Res := FShell.Exec('find /proj -type f -name "*.ts" | sort');
+  Expect<Integer>(Res.ExitCode).ToBe(0);
+  Expect<string>(Res.Output).ToBe('/proj/src/a.ts'#10'/proj/test/a.test.ts'#10);
+
+  Res := FShell.Exec('find /proj -maxdepth 1 -type d | sort');
+  Expect<Integer>(Res.ExitCode).ToBe(0);
+  Expect<string>(Res.Output).ToBe('/proj'#10'/proj/src'#10'/proj/test'#10);
+
+  Res := FShell.Exec('find /proj -type f -name "*.ts" | sort | xargs -n 1 basename');
+  Expect<Integer>(Res.ExitCode).ToBe(0);
+  Expect<string>(Res.Output).ToBe('a.ts'#10'a.test.ts'#10);
+
+  Res := FShell.Exec('echo -e "x\ny" | xargs -I {} echo "item:{}"');
+  Expect<Integer>(Res.ExitCode).ToBe(0);
+  Expect<string>(Res.Output).ToBe('item:x'#10'item:y'#10);
+end;
+
+procedure TTestSandboxShell.TestSedAndGrep;
+var
+  Res: TExecResult;
+begin
+  FFs.MakeDirectory('/logs', True);
+  FFs.WriteAllText('/logs/a.log', 'INFO start'#10'ERROR disk full'#10'INFO done'#10);
+  FFs.WriteAllText('/logs/b.log', 'error timeout'#10'ok'#10);
+
+  Res := FShell.Exec('grep -r -i -n error /logs');
+  Expect<Integer>(Res.ExitCode).ToBe(0);
+  Expect<string>(Res.Output).ToBe('/logs/a.log:2:ERROR disk full'#10'/logs/b.log:1:error timeout'#10);
+
+  Res := FShell.Exec('grep -v INFO /logs/a.log');
+  Expect<Integer>(Res.ExitCode).ToBe(0);
+  Expect<string>(Res.Output).ToBe('ERROR disk full'#10);
+
+  Res := FShell.Exec('grep nonexistent /logs/a.log');
+  Expect<Integer>(Res.ExitCode).ToBe(1);
+  Expect<string>(Res.Output).ToBe('');
+
+  Res := FShell.Exec('grep -C 1 ERROR /logs/a.log');
+  Expect<Integer>(Res.ExitCode).ToBe(0);
+  Expect<string>(Res.Output).ToBe('INFO start'#10'ERROR disk full'#10'INFO done'#10);
+
+  Res := FShell.Exec('echo "foo bar foo" | sed "s/foo/baz/g"');
+  Expect<Integer>(Res.ExitCode).ToBe(0);
+  Expect<string>(Res.Output).ToBe('baz bar baz'#10);
+
+  Res := FShell.Exec('sed -n "2p" /logs/a.log');
+  Expect<Integer>(Res.ExitCode).ToBe(0);
+  Expect<string>(Res.Output).ToBe('ERROR disk full'#10);
+
+  Res := FShell.Exec('sed -i "s/INFO/DBG/" /logs/a.log && head -n 1 /logs/a.log');
+  Expect<Integer>(Res.ExitCode).ToBe(0);
+  Expect<string>(Res.Output).ToBe('DBG start'#10);
+end;
+
+procedure TTestSandboxShell.TestDeterministicClockTimestamps;
+var
+  Res: TExecResult;
+begin
+  FFs.WriteAllText('/stamped.txt', 'abc');
+  Res := FShell.Exec('ls -l /stamped.txt');
+  Expect<Integer>(Res.ExitCode).ToBe(0);
+  Expect<Boolean>(Pos('2026-12-03 12:34', Res.Output) > 0).ToBe(True);
+
+  Res := FShell.Exec('stat /stamped.txt');
+  Expect<Integer>(Res.ExitCode).ToBe(0);
+  Expect<Boolean>(Pos('2026-12-03 12:34:56', Res.Output) > 0).ToBe(True);
+end;
+
+procedure TTestSandboxShell.TestMemoryBudgetAndBalance;
+var
+  Raised: Boolean;
+begin
+  FFs.WriteAllText('/big.txt', StringOfChar('x', 8192));
+  FMemoryBudget := 2048;
+  Raised := False;
+  try
+    FShell.Exec('cat /big.txt');
+  except
+    on E: EShellTestMemoryAbort do
+      Raised := True;
+  end;
+  Expect<Boolean>(Raised).ToBe(True);
+  Expect<Int64>(FReservedBytes).ToBe(0);
+  Expect<Boolean>(FPeakReservedBytes > 0).ToBe(True);
+end;
+
+procedure TTestSandboxShell.TestWorkHookCancellation;
+var
+  Raised: Boolean;
+  Idx: Integer;
+begin
+  for Idx := 1 to 40 do
+    FFs.WriteAllText('/f' + IntToStr(Idx) + '.txt', 'line1'#10'line2'#10);
+  FWorkLimit := 25;
+  Raised := False;
+  try
+    FShell.Exec('find / -type f | sort');
+  except
+    on E: EShellTestWorkAbort do
+      Raised := True;
+  end;
+  Expect<Boolean>(Raised).ToBe(True);
+  Expect<Int64>(FReservedBytes).ToBe(0);
+end;
+
+procedure TTestSandboxShell.TestOutputLimitRefusal;
+var
+  Raised: Boolean;
+begin
+  FFs.WriteAllText('/medium.txt', StringOfChar('a', 4096));
+  FShell.MaxOutputBytes := 1024;
+  Raised := False;
+  try
+    FShell.Exec('cat /medium.txt');
+  except
+    on E: ESandboxShellLimitError do
+      Raised := True;
+  end;
+  Expect<Boolean>(Raised).ToBe(True);
+  Expect<Int64>(FReservedBytes).ToBe(0);
+end;
+
+procedure TTestSandboxShell.TestAdversarialFuzzInputs;
+const
+  FUZZ_CORPUS: array[0..23] of string = (
+    '',
+    '   ' + #9 + '  ',
+    '# just a comment',
+    '"unterminated',
+    '''unterminated',
+    'trailing\',
+    '| | |',
+    '&& || ;',
+    'echo a >',
+    'echo a 2>',
+    'echo ${}',
+    'echo ${UNTERM',
+    'echo ${1BAD}',
+    'grep -E "[unclosed" /nofile',
+    'sed "s/a/b" /nofile',
+    'sed "y/ab/c/" /nofile',
+    'find / ( -name "*.txt"',
+    'test ( -f /a',
+    '[ -f /a',
+    'cut -f 5-1',
+    'sort -k 0',
+    'head -n -1',
+    'tr a-z',
+    'xargs -n 0 echo'
+  );
+  var
+    Seed: QWord;
+    Idx, CharIdx, Len: Integer;
+    Mutated: string;
+    Alphabet: string;
+  begin
+    FFs.WriteAllText('/fuzz.txt', 'alpha 1'#10'beta 2'#10);
+    for Idx := Low(FUZZ_CORPUS) to High(FUZZ_CORPUS) do
+    begin
+      try
+        FShell.Exec(FUZZ_CORPUS[Idx]);
+      except
+        on E: ESandboxShellLimitError do;
+      end;
+      Expect<Int64>(FReservedBytes).ToBe(0);
+    end;
+
+    Alphabet := 'ab|&;<>21"''\${}[]()*?/-= #09' + #10;
+    Seed := $12345678;
+    for Idx := 1 to 250 do
+    begin
+      Seed := (Seed * 1664525 + 1013904223) and $FFFFFFFF;
+      Len := Integer(Seed mod 48) + 1;
+      SetLength(Mutated, Len);
+      for CharIdx := 1 to Len do
+      begin
+        Seed := (Seed * 1664525 + 1013904223) and $FFFFFFFF;
+        Mutated[CharIdx] := Alphabet[Integer(Seed mod QWord(Length(Alphabet))) + 1];
+      end;
+      try
+        FShell.Exec(Mutated);
+      except
+        on E: ESandboxShellLimitError do;
+      end;
+      Expect<Int64>(FReservedBytes).ToBe(0);
+    end;
+  end;
+
+begin
+  TestRunnerProgram.AddSuite(TTestSandboxShell.Create('SandboxShell'));
+  TestRunnerProgram.Run;
+  ExitCode := TestResultToExitCode;
+end.

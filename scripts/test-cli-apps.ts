@@ -11252,6 +11252,82 @@ await section("Runner sandbox mode: copied inputs, fs, $, runScript, and diffs..
   }
 });
 
+await section("Runner sandbox mode: $ supports pipes, chaining, globs, redirections, coreutils, .cwd(), .env(), and limits...", async () => {
+  const tmp = makeNativeTmp();
+  try {
+    const tree = writeSandboxTree(tmp, [
+      {
+        path: "/main.js",
+        text: [
+          'import fs from "fs";',
+          'import { $ } from "goccia";',
+          'fs.mkdirSync("/work/sub", { recursive: true });',
+          'fs.writeFileSync("/work/sub/data.txt", "alpha 10\\nbeta 2\\nalpha 30\\n");',
+          'fs.writeFileSync("/work/sub/a.ts", "export const greeting = \'hello\';\\n");',
+          'fs.writeFileSync("/work/sub/b.ts", "export const count = 2;\\n");',
+          'fs.writeFileSync("/work/sub/child.js", "console.log(\'from-child\');");',
+          'await $`cd /work`.run();',
+          'const scoped = await $`pwd && echo $GREET && cd / && export LEAK=yes`.cwd("/work/sub").env({ GREET: "hi-scoped" }).text();',
+          'const afterCwd = await $`pwd`.text();',
+          'const afterEnv = await $`echo "[$GREET][$LEAK]"`.text();',
+          'const piped = await $`grep -E "^alpha ([0-9]+)" /work/sub/data.txt | sed "s/alpha ([0-9]+)/val=\\\\1/" | sort -t= -k2 -n`.text();',
+          'const globbed = await $`echo /work/sub/*.ts`.text();',
+          'const found = await $`find /work -type f -name "*.ts" | sort | xargs grep -h greeting`.text();',
+          'const childPiped = await $`goccia /work/sub/child.js | tr a-z A-Z`.text();',
+          'const bad = await $`if false\\nthen\\ntouch /should-not-exist\\nfi`.nothrow().run();',
+          'let cwdErr = ""; try { $`pwd`.cwd(123); } catch (e) { cwdErr = e.name; }',
+          'let envErr = ""; try { $`pwd`.env({ A: 1 }); } catch (e) { envErr = e.name; }',
+          'console.log(JSON.stringify({ scoped, afterCwd, afterEnv, piped, globbed, found, childPiped, badCode: bad.exitCode, badExists: fs.existsSync("/should-not-exist"), cwdErr, envErr }));',
+        ].join("\n"),
+      },
+    ]);
+    const proc = Bun.spawnSync(
+      [RUNNER, "--copy", `${tree}=/`, "--entry=/main.js", "--source-type=module"],
+      { stdout: "pipe", stderr: "pipe", timeout: 20_000 },
+    );
+    if (proc.exitCode !== 0)
+      throw new Error(`Sandbox shell test should exit 0, got ${proc.exitCode}: ${proc.stdout.toString()}${proc.stderr.toString()}`);
+    const parsed = JSON.parse(normalizeLineEndings(proc.stdout.toString()).trim());
+    if (parsed.scoped !== "/work/sub\nhi-scoped\n")
+      throw new Error(`Expected scoped cwd/env output, got ${JSON.stringify(parsed.scoped)}`);
+    if (parsed.afterCwd !== "/work\n" || parsed.afterEnv !== "[][]\n")
+      throw new Error(`Scoped .cwd()/.env() leaked state: ${JSON.stringify(parsed)}`);
+    if (parsed.piped !== "val=10\nval=30\n")
+      throw new Error(`Expected grep|sed|sort output, got ${JSON.stringify(parsed.piped)}`);
+    if (parsed.globbed !== "/work/sub/a.ts /work/sub/b.ts\n")
+      throw new Error(`Expected deterministic glob output, got ${JSON.stringify(parsed.globbed)}`);
+    if (parsed.found !== "export const greeting = 'hello';\n")
+      throw new Error(`Expected find|xargs grep output, got ${JSON.stringify(parsed.found)}`);
+    if (parsed.childPiped !== "FROM-CHILD\n")
+      throw new Error(`Expected goccia|tr output, got ${JSON.stringify(parsed.childPiped)}`);
+    if (parsed.badCode !== 2 || parsed.badExists !== false)
+      throw new Error(`Expected control flow refused before execution, got ${JSON.stringify(parsed)}`);
+    if (parsed.cwdErr !== "TypeError" || parsed.envErr !== "TypeError")
+      throw new Error(`Expected TypeError on invalid .cwd()/.env() args, got ${JSON.stringify(parsed)}`);
+
+    // Verify instruction and memory limits stop shell commands cleanly as guest-reachable limits.
+    const limitTree = writeSandboxTree(tmp, [
+      {
+        path: "/work.js",
+        text: [
+          'import fs from "fs";',
+          'import { $ } from "goccia";',
+          'for (let i = 0; i < 60; i++) fs.writeFileSync(`/f${i}.txt`, "hello world\\n".repeat(40));',
+          'await $`find / -type f | sort | xargs grep -n hello`.text();',
+        ].join("\n"),
+      },
+    ], "shell-limit-tree");
+    const instrLimit = Bun.spawnSync(
+      [RUNNER, "--copy", `${limitTree}=/`, "--entry=/work.js", "--source-type=module", "--max-instructions=5000"],
+      { stdout: "pipe", stderr: "pipe", timeout: 20_000 },
+    );
+    if (instrLimit.exitCode === 0)
+      throw new Error("Expected --max-instructions to stop heavy shell work");
+  } finally {
+    clean(tmp);
+  }
+});
+
 await section("Runner sandbox mode: fs writes the bytes a view holds after its buffer was resized...", async () => {
   // A length-tracking Uint8Array over a grown buffer writes the bytes the
   // buffer holds now, zeros past its old end, not bytes past the end of the

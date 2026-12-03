@@ -18,7 +18,9 @@ uses
   SysUtils,
 
   SandboxGlob,
-  SandboxVirtualFileSystem;
+  SandboxVirtualFileSystem,
+
+  Goccia.RegExp.&Program;
 
 const
   DEFAULT_SANDBOX_GREP_MAX_RESULTS = 1000;
@@ -60,6 +62,30 @@ type
     script's SyntaxError. }
   ESandboxGrepPatternError = class(Exception);
 
+  { Compiled matcher for shell grep and sed, backed by the engine's RegExp VM
+    and KMP literal search with native memory reservations and work polling. }
+  TSandboxSearchRegex = class
+  private
+    FProgram: TRegExpProgram;
+    FSource: string;
+    FFlags: string;
+    FPattern: string;
+    FLiteral: Boolean;
+    FFailureTable: array of Integer;
+    FFailureBytes: Int64;
+  public
+    constructor Create(const APattern: string;
+      const ALiteral, AIgnoreCase: Boolean);
+    destructor Destroy; override;
+
+    { Searches AText starting at 1-based AStartIndex. On match, sets 1-based
+      AMatchStart, AMatchLength, and AGroups (index 0 is the full match;
+      indices 1..N are capture groups, empty string when unmatched). }
+    function Match(const AText: string; const AStartIndex: Integer;
+      out AMatchStart, AMatchLength: Integer;
+      out AGroups: TStringArray): Boolean;
+  end;
+
 { Compiles the pattern as the RegExp constructor would; an invalid pattern
   raises ESandboxGrepPatternError, and a match that exhausts the RegExp VM
   ERegExpRuntimeError, for the engine to throw as its RegExp does. Then
@@ -75,7 +101,6 @@ uses
 
   Goccia.EngineFault,
   Goccia.NativeLimits,
-  Goccia.RegExp.&Program,
   Goccia.RegExp.Engine,
   Goccia.RegExp.VM;
 
@@ -398,6 +423,133 @@ begin
   Failure := nil;
   ReleaseNativeBytes(FailureBytes);
   SetLength(Result.Matches, Count);
+end;
+
+{ TSandboxSearchRegex }
+
+constructor TSandboxSearchRegex.Create(const APattern: string;
+  const ALiteral, AIgnoreCase: Boolean);
+var
+  Table: TSandboxGrepFailureTable;
+  Index: Integer;
+begin
+  inherited Create;
+  FPattern := APattern;
+  FLiteral := ALiteral and not AIgnoreCase;
+  if ALiteral then
+    FSource := EscapeLiteral(APattern)
+  else
+    FSource := APattern;
+  if AIgnoreCase then
+    FFlags := IGNORE_CASE_FLAGS
+  else
+    FFlags := NO_FLAGS;
+  FFailureBytes := 0;
+  try
+    FProgram := CompileRegExpProgram(FSource, FFlags);
+  except
+    on E: Exception do
+    begin
+      if IsEngineFault(E) then
+        raise;
+      raise ESandboxGrepPatternError.Create(E.Message);
+    end;
+  end;
+  if FLiteral and (Length(FPattern) > 0) then
+  begin
+    FFailureBytes := CheckedNativeByteSize(Int64(Length(FPattern)) + 1,
+      SizeOf(Integer));
+    ReserveNativeBytes(FFailureBytes);
+    try
+      Table := BuildFailureTable(FPattern);
+      SetLength(FFailureTable, Length(Table));
+      for Index := 0 to High(Table) do
+        FFailureTable[Index] := Table[Index];
+    except
+      ReleaseNativeBytes(FFailureBytes);
+      FFailureBytes := 0;
+      raise;
+    end;
+  end;
+end;
+
+destructor TSandboxSearchRegex.Destroy;
+begin
+  FFailureTable := nil;
+  ReleaseNativeBytes(FFailureBytes);
+  FFailureBytes := 0;
+  inherited Destroy;
+end;
+
+function TSandboxSearchRegex.Match(const AText: string;
+  const AStartIndex: Integer; out AMatchStart, AMatchLength: Integer;
+  out AGroups: TStringArray): Boolean;
+var
+  StartPos, Remaining, Column, Index: Integer;
+  LineBytes: Int64;
+  MatchResult: TGocciaRegExpMatchResult;
+begin
+  AMatchStart := 0;
+  AMatchLength := 0;
+  AGroups := nil;
+  CheckNativeWork;
+
+  StartPos := AStartIndex;
+  if StartPos < 1 then
+    StartPos := 1;
+  if StartPos > Length(AText) + 1 then
+    Exit(False);
+
+  if FLiteral then
+  begin
+    if FPattern = '' then
+    begin
+      AMatchStart := StartPos;
+      AMatchLength := 0;
+      SetLength(AGroups, 1);
+      AGroups[0] := '';
+      Exit(True);
+    end;
+    Remaining := Length(AText) - StartPos + 1;
+    if Remaining < Length(FPattern) then
+      Exit(False);
+    Column := FindLiteral(AText, StartPos, Remaining, FPattern,
+      TSandboxGrepFailureTable(FFailureTable));
+    if Column = 0 then
+      Exit(False);
+    AMatchStart := StartPos + Column - 1;
+    AMatchLength := Length(FPattern);
+    SetLength(AGroups, 1);
+    AGroups[0] := FPattern;
+    Exit(True);
+  end;
+
+  LineBytes := Int64(Length(AText)) *
+    (REGEXP_INPUT_BYTES_PER_CODE_UNIT + BYTES_PER_CODE_UNIT);
+  ReserveNativeBytes(LineBytes);
+  try
+    if not ExecuteCompiledRegExp(FProgram, FSource, FFlags, AText,
+      StartPos - 1, False, MatchResult) then
+      Exit(False);
+    AMatchStart := MatchResult.MatchIndex + 1;
+    AMatchLength := MatchResult.MatchEnd - MatchResult.MatchIndex;
+    SetLength(AGroups, Length(MatchResult.Groups));
+    for Index := 0 to High(MatchResult.Groups) do
+    begin
+      if MatchResult.Groups[Index].Matched then
+        AGroups[Index] := MatchResult.Groups[Index].Value
+      else
+        AGroups[Index] := '';
+    end;
+    if Length(AGroups) = 0 then
+    begin
+      SetLength(AGroups, 1);
+      AGroups[0] := Copy(AText, AMatchStart, AMatchLength);
+    end;
+    Result := True;
+  finally
+    ReleaseNativeBytes(LineBytes);
+  end;
 end;
 
 end.

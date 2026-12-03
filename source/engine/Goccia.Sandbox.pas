@@ -772,20 +772,39 @@ begin
   Result := HostAbort(E.Message);
 end;
 
-{ sbShell(commandLine): [exitCode, stdout, stderr] }
+{ sbShell(commandLine, hasCwd, cwd, hasEnv, envPairs): [exitCode, stdout, stderr] }
 function SB_Shell(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
-var R: TExecResult; Base: Integer;
+var R: TExecResult; Opt: TSandboxShellExecOptions; Base: Integer; OutBytes: Int64;
 begin
   if Box = nil then Exit(NoSandbox);
+  Opt := DefaultSandboxShellExecOptions;
+  if Argc >= 2 then
+  begin
+    Opt.HasCwd := BoolArg(Args, Argc, 2);
+    if Opt.HasCwd then Opt.Cwd := StrArg(Args, Argc, 3);
+  end;
+  if Argc >= 4 then
+  begin
+    Opt.HasEnv := BoolArg(Args, Argc, 4);
+    if Opt.HasEnv and (Argc >= 5) then Opt.Environment := StrsArg(Args, Argc, 5);
+  end;
   try
-    R := Box.Shell.Exec(StrArg(Args, Argc, 1));
+    if Opt.HasCwd or Opt.HasEnv then
+      R := Box.Shell.Exec(StrArg(Args, Argc, 1), Opt)
+    else
+      R := Box.Shell.Exec(StrArg(Args, Argc, 1));
   except
+    on E: ENativeWorkStopped do Exit(False);
+    on E: ENativeMemoryLimit do Exit(ThrowMemoryLimit(E.Message));
+    on E: ESandboxShellLimitError do Exit(SandboxCeiling(E.Message));
     on E: Exception do
     begin
       if IsEngineFault(E) then raise;
       Exit(NestedFailure(E));
     end;
   end;
+  OutBytes := (Int64(Length(R.Output)) + Int64(Length(R.ErrorOutput))) * SizeOf(WideChar);
+  if (OutBytes > 0) and not HeapReserve(OutBytes) then Exit(ThrowMemoryLimit);
   Base := TempTop;
   PushArray(3);
   Append(Base, MkNumber(R.ExitCode));
@@ -895,7 +914,7 @@ begin
   DefineNative(RootAt(TempTop - 1), 'sbGlob', SB_Glob, 5);
   DefineNative(RootAt(TempTop - 1), 'sbGrep', SB_Grep, 10);
   DefineNative(RootAt(TempTop - 1), 'sbFuzzy', SB_Fuzzy, 6);
-  DefineNative(RootAt(TempTop - 1), 'sbShell', SB_Shell, 1);
+  DefineNative(RootAt(TempTop - 1), 'sbShell', SB_Shell, 5);
   DefineNative(RootAt(TempTop - 1), 'sbRunScript', SB_RunScript, 5);
   PopRoots(1);
 end;

@@ -809,10 +809,10 @@ The `"goccia"` module exposes sandbox orchestration helpers.
 
 | Export | Description |
 |--------|-------------|
-| `$` | Bun-like shell tagged template / command factory. Commands run against the sandbox filesystem and return a lazy command object with `.run()`, `.text()`, `.json()`, `.quiet()`, and `.nothrow()` |
+| `$` | Bun-like shell tagged template / command factory. Commands run against the sandbox filesystem and return a lazy command object with `.run()`, `.text()`, `.json()`, `.quiet()`, `.nothrow()`, `.cwd(path)`, and `.env(vars)` |
 | `runScript(path, options?)` | Execute another sandbox entry path on an engine of its own. Shared VFS is the default; `{ sandbox: true }` creates a child VFS. Returns `{ ok, exitCode, stdout, stderr, result, error, diff, failureKind }` |
 
-`$` accepts tagged templates or command strings. Tagged-template substitutions are shell-quoted before command parsing.
+`$` accepts tagged templates or command strings. Tagged-template substitutions are shell-quoted before command parsing. The sandbox shell supports pipelines (`|`), command chaining (`&&`, `||`, `;`, newlines), globs, redirections (`<`, `>`, `>>`, `2>`, `2>>`, `2>&1`, `1>&2`, `/dev/null`), `$VAR`/`$?` expansion, scoped `VAR=VALUE` assignments, and coreutils (`pwd`, `cd`, `ls`, `mkdir`, `touch`, `cat`, `echo`, `printf`, `rm`, `cp`, `mv`, `stat`, `tree`, `df`, `true`, `false`, `test`/`[`, `export`, `unset`, `env`, `basename`, `dirname`, `tee`, `head`, `tail`, `wc`, `sort`, `uniq`, `cut`, `tr`, `xargs`, `find`, `sed`, `grep`, `help`, plus `goccia <entry>`). `.cwd(path)` and `.env(vars)` scope a single command without mutating the shell's working directory or environment. Bash control-flow scripting (`if`, `for`, `while`, `eval`, `$(...)`, process substitution, heredocs, background jobs) is rejected with exit code `2`.
 
 ```javascript
 const name = "hello world";
