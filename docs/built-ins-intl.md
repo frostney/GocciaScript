@@ -4,12 +4,12 @@
 
 Implements the [ECMA-402 Internationalization API](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Intl). See the [ECMA-402 specification](https://tc39.es/ecma402/) for the full specification reference.
 
-**GocciaScript differences:** Locale data comes from ICU: the system's library, or on WebAssembly the ICU linked into the module with the data file its host offers. Without ICU, Intl runs without locale data, except for locale aliases and parts of `Intl.Locale`'s information, which an embedded CLDR resource answers.
+**GocciaScript differences:** Locale data comes from ICU: the system's library, or on WebAssembly the ICU linked into the module with the data file its host offers. Without ICU, numbers, dates, lists and display names format without locale data and collation compares code units; an embedded CLDR resource still answers locale aliases, plural categories, relative time patterns, a currency's default digits and parts of `Intl.Locale`'s information.
 
 ## Executive Summary
 
 - **ECMA-402 conformance** -- Implements the Internationalization API with locale-aware formatting for numbers, dates, lists, durations, and relative time
-- **Data strategy** -- ICU as the source of locale data; an embedded CLDR resource answers locale aliases and parts of `Intl.Locale`'s information without it
+- **Data strategy** -- ICU for formatting, collation and segmentation; an embedded CLDR resource for locale aliases, plural categories, relative time patterns, currency digits and parts of `Intl.Locale`'s information
 - **Locale negotiation** -- BCP 47 locale identifiers with Unicode extension keys, best-fit and lookup matching algorithms
 - **Segmentation** -- `Intl.Segmenter` provides Unicode-aware grapheme, word, and sentence segmentation
 - **Collation and display** -- `Intl.Collator` for locale-sensitive string comparison, `Intl.DisplayNames` for localized display of language, region, and script names
@@ -17,13 +17,14 @@ Implements the [ECMA-402 Internationalization API](https://developer.mozilla.org
 ## Data Strategy
 
 `Intl` takes its locale data from ICU: the system's library, ICU's own build on Windows, or on WebAssembly the ICU
-linked into the module ([WebAssembly — ICU](webassembly.md#icu)). There is no other source of formatting, collation,
-plural or likely-subtag data: without ICU, `new Intl.NumberFormat("de-DE").format(1234567.891)` gives `1234567.891`,
+linked into the module ([WebAssembly — ICU](webassembly.md#icu)). There is no other source of number, date, list or
+display-name formatting, collation, or likely subtags: without ICU, `new Intl.NumberFormat("de-DE").format(1234567.891)` gives `1234567.891`,
 `Intl.DateTimeFormat` formats a date as `Date.prototype.toString` does, `Intl.Collator` compares code units and
 `new Intl.Locale("zh").maximize()` stays `zh`.
 
-An embedded CLDR resource answers locale aliases (`iw` becomes `he`) and parts of `Intl.Locale`'s information, such as
-its hour cycles.
+An embedded CLDR resource answers, with or without ICU, locale aliases (`iw` becomes `he`), the plural categories
+`Intl.PluralRules` reports, the patterns `Intl.RelativeTimeFormat` fills, a currency's default number of digits, and
+parts of `Intl.Locale`'s information, such as its hour cycles (`source/engine/Goccia.Intl.pas`).
 
 ### Platform ICU details
 
@@ -32,7 +33,7 @@ its hour cycles.
 | macOS | `libicucore` | Ships with the OS; available on all supported macOS versions |
 | Linux | `libicui18n` | Typically provided by the `libicu` or `icu` system package |
 | Windows | `icuin79.dll`, `icuuc79.dll`, `icudt79.dll` | ICU's own build, shipped beside the executables ([ADR 0189](adr/0189-windows-builds-carry-icu-s-own-libraries.md)); the system `icu.dll` (Windows 10 1903+) is the fallback |
-| WebAssembly (`wasm32-wasip1`) | ICU 79.1 linked into the module, data in `icudt79l.dat` | The host offers the data file at `/.goccia/icu`; it holds 22 locales, and another falls back to ICU's root locale ([ADR 0245](adr/0245-webassembly-modules-link-icu.md)) |
+| WebAssembly (`wasm32-wasip1`) | ICU 79.1 linked into the module, data in `icudt79l.dat` | The host offers the data file at `/.goccia/icu`; it holds 22 locales; another is not supported, so locale matching falls back to the default locale ([ADR 0245](adr/0245-webassembly-modules-link-icu.md)) |
 
 On Windows, GocciaScript loads the newest `icuin<major>.dll` and `icuuc<major>.dll` (major 70 or later) found beside the executable or on `PATH`, and falls back to the system's `icu.dll`. Windows' `icu.dll` exports only part of ICU's C API: without `udtitvfmt_formatCalendarToResult`, `formatRange` cannot keep the proleptic Gregorian calendar before 1582. Release archives and CI builds for Windows carry ICU 79.1, fetched and checked by `scripts/fetch-windows-icu.sh`, with ICU's license as `ICU-LICENSE.txt`.
 
