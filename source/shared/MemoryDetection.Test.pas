@@ -31,6 +31,8 @@ type
     procedure TestSmallestLimitIsZeroWhenNothingIsSet;
     procedure TestSmallestLimitReadsASubtreeMountAtItsOwnRoot;
     procedure TestSmallestLimitStopsAboveTheMountRoot;
+    procedure TestFindCgroupMountSkipsMountsThatDoNotShowTheCgroup;
+    procedure TestFindCgroupMountDecodesOctalEscapes;
   public
     procedure SetupTests; override;
   end;
@@ -61,6 +63,8 @@ begin
   Test('smallest limit is zero when nothing is set', TestSmallestLimitIsZeroWhenNothingIsSet);
   Test('smallest limit reads a subtree mount at its own root', TestSmallestLimitReadsASubtreeMountAtItsOwnRoot);
   Test('smallest limit stops above the mount root', TestSmallestLimitStopsAboveTheMountRoot);
+  Test('FindCgroupMount skips mounts that do not show the cgroup', TestFindCgroupMountSkipsMountsThatDoNotShowTheCgroup);
+  Test('FindCgroupMount decodes octal escapes', TestFindCgroupMountDecodesOctalEscapes);
 end;
 
 procedure TMemoryDetectionTests.TestGetAvailableMemoryBytesIsPositive;
@@ -82,29 +86,37 @@ const
   SCOPE_PATH = '/user.slice/user-1000.slice/user@1000.service/app.slice/run-u1.scope';
   GIB = Int64(1024) * 1024 * 1024;
 
-var
-  FixtureCount: Integer;
-  FixturePaths: array[0..7] of string;
-  FixtureLimits: array[0..7] of Int64;
+type
+  // stands in for reading the control files: only the files added exist
+  TFixtureReader = class(TCgroupLimitReader)
+  private
+    FPaths: array of string;
+    FLimits: array of Int64;
+  public
+    procedure AddFile(const AFilePath: string; const ALimit: Int64);
+    function TryReadLimit(const AFilePath: string;
+      out ALimit: Int64): Boolean; override;
+  end;
 
-procedure SetFixture(const AFilePath: string; const ALimit: Int64);
+procedure TFixtureReader.AddFile(const AFilePath: string; const ALimit: Int64);
 begin
-  FixturePaths[FixtureCount] := AFilePath;
-  FixtureLimits[FixtureCount] := ALimit;
-  Inc(FixtureCount);
+  SetLength(FPaths, Length(FPaths) + 1);
+  SetLength(FLimits, Length(FLimits) + 1);
+  FPaths[High(FPaths)] := AFilePath;
+  FLimits[High(FLimits)] := ALimit;
 end;
 
-// stands in for reading the control files: only the fixture's files exist
-function FixtureReader(const AFilePath: string; out ALimit: Int64): Boolean;
+function TFixtureReader.TryReadLimit(const AFilePath: string;
+  out ALimit: Int64): Boolean;
 var
   I: Integer;
 begin
   Result := False;
   ALimit := 0;
-  for I := 0 to FixtureCount - 1 do
-    if FixturePaths[I] = AFilePath then
+  for I := 0 to High(FPaths) do
+    if FPaths[I] = AFilePath then
     begin
-      ALimit := FixtureLimits[I];
+      ALimit := FLimits[I];
       Exit(True);
     end;
 end;
@@ -116,7 +128,7 @@ begin
   Expect<Boolean>(FindCgroupMount(
     '25 1 0:23 / /run rw - tmpfs tmpfs rw' + #10 +
     '35 25 0:30 / /sys/fs/cgroup rw,nosuid,nodev,noexec,relatime shared:9 - cgroup2 cgroup2 rw,nsdelegate' + #10,
-    'cgroup2', '', MountRoot, MountPoint)).ToBe(True);
+    'cgroup2', '', '/own', MountRoot, MountPoint)).ToBe(True);
   Expect<string>(MountRoot).ToBe('/');
   Expect<string>(MountPoint).ToBe('/sys/fs/cgroup');
 end;
@@ -128,7 +140,7 @@ begin
   Expect<Boolean>(FindCgroupMount(
     '38 35 0:33 /docker/abc /sys/fs/cgroup/cpu ro,nosuid master:15 - cgroup cgroup rw,cpu,cpuacct' + #10 +
     '40 35 0:35 /docker/abc /sys/fs/cgroup/memory ro,nosuid,nodev,noexec,relatime master:17 - cgroup cgroup rw,memory' + #10,
-    'cgroup', 'memory', MountRoot, MountPoint)).ToBe(True);
+    'cgroup', 'memory', '/docker/abc/x', MountRoot, MountPoint)).ToBe(True);
   Expect<string>(MountRoot).ToBe('/docker/abc');
   Expect<string>(MountPoint).ToBe('/sys/fs/cgroup/memory');
 end;
@@ -137,13 +149,13 @@ procedure TMemoryDetectionTests.TestFindCgroupMountWithoutAMatchFails;
 var
   MountRoot, MountPoint: string;
 begin
-  Expect<Boolean>(FindCgroupMount('', 'cgroup2', '', MountRoot, MountPoint)).ToBe(False);
+  Expect<Boolean>(FindCgroupMount('', 'cgroup2', '', '/own', MountRoot, MountPoint)).ToBe(False);
   Expect<Boolean>(FindCgroupMount('25 1 0:23 / /run rw - tmpfs tmpfs rw' + #10,
-    'cgroup2', '', MountRoot, MountPoint)).ToBe(False);
+    'cgroup2', '', '/own', MountRoot, MountPoint)).ToBe(False);
   // a v1 mount of another controller is not the memory hierarchy
   Expect<Boolean>(FindCgroupMount(
     '38 35 0:33 / /sys/fs/cgroup/cpu ro - cgroup cgroup rw,cpu,cpuacct' + #10,
-    'cgroup', 'memory', MountRoot, MountPoint)).ToBe(False);
+    'cgroup', 'memory', '/own', MountRoot, MountPoint)).ToBe(False);
 end;
 
 procedure TMemoryDetectionTests.TestCgroupDirectoryMapsPathsUnderTheMount;
@@ -162,45 +174,105 @@ begin
 end;
 
 procedure TMemoryDetectionTests.TestSmallestLimitTakesTheOwnCgroupWhenTighter;
+var
+  Reader: TFixtureReader;
 begin
-  FixtureCount := 0;
-  SetFixture('/sys/fs/cgroup' + SCOPE_PATH + '/memory.max', 3 * GIB);
-  SetFixture('/sys/fs/cgroup/user.slice/memory.max', 40 * GIB);
-  Expect<Int64>(SmallestCgroupLimit('/', '/sys/fs/cgroup', SCOPE_PATH, 'memory.max', @FixtureReader)).ToBe(3 * GIB);
+  Reader := TFixtureReader.Create;
+  try
+    Reader.AddFile('/sys/fs/cgroup' + SCOPE_PATH + '/memory.max', 3 * GIB);
+    Reader.AddFile('/sys/fs/cgroup/user.slice/memory.max', 40 * GIB);
+    Expect<Int64>(SmallestCgroupLimit('/', '/sys/fs/cgroup', SCOPE_PATH, 'memory.max', Reader)).ToBe(3 * GIB);
+  finally
+    Reader.Free;
+  end;
 end;
 
 procedure TMemoryDetectionTests.TestSmallestLimitTakesAnAncestorWhenTighter;
+var
+  Reader: TFixtureReader;
 begin
-  FixtureCount := 0;
-  SetFixture('/sys/fs/cgroup' + SCOPE_PATH + '/memory.max', 8 * GIB);
-  SetFixture('/sys/fs/cgroup/user.slice/user-1000.slice/memory.max', 2 * GIB);
-  SetFixture('/sys/fs/cgroup/memory.max', 100 * GIB);
-  Expect<Int64>(SmallestCgroupLimit('/', '/sys/fs/cgroup', SCOPE_PATH, 'memory.max', @FixtureReader)).ToBe(2 * GIB);
+  Reader := TFixtureReader.Create;
+  try
+    Reader.AddFile('/sys/fs/cgroup' + SCOPE_PATH + '/memory.max', 8 * GIB);
+    Reader.AddFile('/sys/fs/cgroup/user.slice/user-1000.slice/memory.max', 2 * GIB);
+    Reader.AddFile('/sys/fs/cgroup/memory.max', 100 * GIB);
+    Expect<Int64>(SmallestCgroupLimit('/', '/sys/fs/cgroup', SCOPE_PATH, 'memory.max', Reader)).ToBe(2 * GIB);
+  finally
+    Reader.Free;
+  end;
 end;
 
 procedure TMemoryDetectionTests.TestSmallestLimitIsZeroWhenNothingIsSet;
+var
+  Reader: TFixtureReader;
 begin
-  FixtureCount := 0;
-  Expect<Int64>(SmallestCgroupLimit('/', '/sys/fs/cgroup', SCOPE_PATH, 'memory.max', @FixtureReader)).ToBe(0);
+  Reader := TFixtureReader.Create;
+  try
+    Expect<Int64>(SmallestCgroupLimit('/', '/sys/fs/cgroup', SCOPE_PATH, 'memory.max', Reader)).ToBe(0);
+  finally
+    Reader.Free;
+  end;
 end;
 
 procedure TMemoryDetectionTests.TestSmallestLimitReadsASubtreeMountAtItsOwnRoot;
+var
+  Reader: TFixtureReader;
 begin
-  FixtureCount := 0;
-  // /proc/self/cgroup says /container/child, but the mount shows /container as its top
-  SetFixture('/sys/fs/cgroup/child/memory.max', 3 * GIB);
-  SetFixture('/sys/fs/cgroup/memory.max', 6 * GIB);
-  Expect<Int64>(SmallestCgroupLimit('/container', '/sys/fs/cgroup', '/container/child', 'memory.max', @FixtureReader)).ToBe(3 * GIB);
+  Reader := TFixtureReader.Create;
+  try
+    // /proc/self/cgroup says /container/child, but the mount shows /container as its top
+    Reader.AddFile('/sys/fs/cgroup/child/memory.max', 3 * GIB);
+    Reader.AddFile('/sys/fs/cgroup/memory.max', 6 * GIB);
+    Expect<Int64>(SmallestCgroupLimit('/container', '/sys/fs/cgroup', '/container/child', 'memory.max', Reader)).ToBe(3 * GIB);
+  finally
+    Reader.Free;
+  end;
 end;
 
 procedure TMemoryDetectionTests.TestSmallestLimitStopsAboveTheMountRoot;
+var
+  Reader: TFixtureReader;
 begin
-  FixtureCount := 0;
-  SetFixture('/sys/fs/cgroup/memory.max', 6 * GIB);
-  // the host's own root file is not under the mount, and must not be read
-  SetFixture('/memory.max', GIB);
-  Expect<Int64>(SmallestCgroupLimit('/container', '/sys/fs/cgroup', '/container', 'memory.max', @FixtureReader)).ToBe(6 * GIB);
-  Expect<Int64>(SmallestCgroupLimit('/container', '/sys/fs/cgroup', '/other', 'memory.max', @FixtureReader)).ToBe(0);
+  Reader := TFixtureReader.Create;
+  try
+    Reader.AddFile('/sys/fs/cgroup/memory.max', 6 * GIB);
+    // the host's own root file is not under the mount, and must not be read
+    Reader.AddFile('/memory.max', GIB);
+    Expect<Int64>(SmallestCgroupLimit('/container', '/sys/fs/cgroup', '/container', 'memory.max', Reader)).ToBe(6 * GIB);
+    Expect<Int64>(SmallestCgroupLimit('/container', '/sys/fs/cgroup', '/other', 'memory.max', Reader)).ToBe(0);
+  finally
+    Reader.Free;
+  end;
+end;
+
+procedure TMemoryDetectionTests.TestFindCgroupMountSkipsMountsThatDoNotShowTheCgroup;
+var
+  MountRoot, MountPoint: string;
+begin
+  Expect<Boolean>(FindCgroupMount(
+    '50 25 0:40 /other /first rw - cgroup2 cgroup2 rw' + #10 +
+    '51 25 0:41 / /sys/fs/cgroup rw - cgroup2 cgroup2 rw' + #10,
+    'cgroup2', '', '/own', MountRoot, MountPoint)).ToBe(True);
+  Expect<string>(MountRoot).ToBe('/');
+  Expect<string>(MountPoint).ToBe('/sys/fs/cgroup');
+  // the first mount is the one that shows a cgroup under its root
+  Expect<Boolean>(FindCgroupMount(
+    '50 25 0:40 /other /first rw - cgroup2 cgroup2 rw' + #10 +
+    '51 25 0:41 / /sys/fs/cgroup rw - cgroup2 cgroup2 rw' + #10,
+    'cgroup2', '', '/other/x', MountRoot, MountPoint)).ToBe(True);
+  Expect<string>(MountPoint).ToBe('/first');
+end;
+
+procedure TMemoryDetectionTests.TestFindCgroupMountDecodesOctalEscapes;
+var
+  MountRoot, MountPoint: string;
+begin
+  Expect<Boolean>(FindCgroupMount(
+    '50 25 0:40 /container\040name /cgroup\040mount rw - cgroup2 cgroup2 rw' + #10,
+    'cgroup2', '', '/container name/child', MountRoot, MountPoint)).ToBe(True);
+  Expect<string>(MountRoot).ToBe('/container name');
+  Expect<string>(MountPoint).ToBe('/cgroup mount');
+  Expect<string>(CgroupDirectory(MountRoot, MountPoint, '/container name/child')).ToBe('/cgroup mount/child');
 end;
 
 procedure TMemoryDetectionTests.TestCgroupV2PathIsTheUnifiedLine;

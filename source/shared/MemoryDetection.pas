@@ -20,12 +20,14 @@ function CgroupPathFromProcContent(const AContent, AController: string): string;
 // (the root) gives ''.
 function ParentCgroupPath(const APath: string): string;
 
-// The mount of a cgroup hierarchy in the content of /proc/<pid>/mountinfo:
-// AFileSystem is 'cgroup2' for the v2 hierarchy or 'cgroup' with AController
-// (such as 'memory') for a v1 one.  AMountRoot is the cgroup path that the
-// mount shows as its top, AMountPoint where it is mounted.
-function FindCgroupMount(const AMountInfo, AFileSystem, AController: string;
-  out AMountRoot, AMountPoint: string): Boolean;
+// The mount of a cgroup hierarchy in the content of /proc/<pid>/mountinfo that
+// shows ACgroupPath: AFileSystem is 'cgroup2' for the v2 hierarchy or
+// 'cgroup' with AController (such as 'memory') for a v1 one.  AMountRoot is
+// the cgroup path that the mount shows as its top, AMountPoint where it is
+// mounted, both with the table's octal escapes decoded.  Mounts that do not
+// show ACgroupPath are skipped.
+function FindCgroupMount(const AMountInfo, AFileSystem, AController,
+  ACgroupPath: string; out AMountRoot, AMountPoint: string): Boolean;
 
 // The directory under a mount that holds ACgroupPath's control files, or ''
 // when ACgroupPath lies outside what the mount shows.
@@ -33,10 +35,14 @@ function CgroupDirectory(const AMountRoot, AMountPoint,
   ACgroupPath: string): string;
 
 type
-  // Reads the limit a memory control file holds; False when the file is
-  // missing, unreadable, unlimited ("max") or not a positive number.
-  TCgroupLimitReader = function(const AFilePath: string;
-    out ALimit: Int64): Boolean;
+  // Reads the limit a memory control file holds; TryReadLimit is False when
+  // the file is missing, unreadable, unlimited ("max") or not a positive
+  // number.
+  TCgroupLimitReader = class
+  public
+    function TryReadLimit(const AFilePath: string;
+      out ALimit: Int64): Boolean; virtual; abstract;
+  end;
 
 // The smallest limit set on ACgroupPath or on a cgroup above it that the
 // mount shows, 0 when none is set.
@@ -110,28 +116,58 @@ begin
   {$ENDIF}
 end;
 
+// True when the comma-separated AList names AController.
+function ListsController(const AList, AController: string): Boolean;
+var
+  ItemStart, ItemEnd: Integer;
+begin
+  Result := False;
+  ItemStart := 1;
+  while ItemStart <= Length(AList) + 1 do
+  begin
+    ItemEnd := ItemStart;
+    while (ItemEnd <= Length(AList)) and (AList[ItemEnd] <> ',') do
+      Inc(ItemEnd);
+    if Copy(AList, ItemStart, ItemEnd - ItemStart) = AController then
+      Exit(True);
+    ItemStart := ItemEnd + 1;
+  end;
+end;
+
+// /proc/<pid>/mountinfo writes a space, tab, newline or backslash in a path as
+// a backslash and three octal digits ("\040").
+function DecodeMountEscapes(const AText: string): string;
+var
+  I: Integer;
+  Value: Integer;
+begin
+  Result := '';
+  I := 1;
+  while I <= Length(AText) do
+  begin
+    if (AText[I] = '\') and (I + 3 <= Length(AText)) and
+       (AText[I + 1] in ['0'..'3']) and (AText[I + 2] in ['0'..'7']) and
+       (AText[I + 3] in ['0'..'7']) then
+    begin
+      Value := (Ord(AText[I + 1]) - 48) * 64 + (Ord(AText[I + 2]) - 48) * 8 +
+        (Ord(AText[I + 3]) - 48);
+      Result := Result + Chr(Value);
+      Inc(I, 4);
+    end
+    else
+    begin
+      Result := Result + AText[I];
+      Inc(I);
+    end;
+  end;
+end;
+
 function CgroupPathFromProcContent(const AContent, AController: string): string;
 var
   LineStart, LineEnd, FirstColon, SecondColon: Integer;
   Line, Controllers: string;
   Found: Boolean;
 
-  function ListsController(const AList: string): Boolean;
-  var
-    ItemStart, ItemEnd: Integer;
-  begin
-    Result := False;
-    ItemStart := 1;
-    while ItemStart <= Length(AList) + 1 do
-    begin
-      ItemEnd := ItemStart;
-      while (ItemEnd <= Length(AList)) and (AList[ItemEnd] <> ',') do
-        Inc(ItemEnd);
-      if Copy(AList, ItemStart, ItemEnd - ItemStart) = AController then
-        Exit(True);
-      ItemStart := ItemEnd + 1;
-    end;
-  end;
 
 begin
   Result := '';
@@ -156,7 +192,7 @@ begin
     if AController = '' then
       Found := (Copy(Line, 1, FirstColon - 1) = '0') and (Controllers = '')
     else
-      Found := ListsController(Controllers);
+      Found := ListsController(Controllers, AController);
     if Found then
       Exit(Copy(Line, SecondColon + 1, MaxInt));
   end;
@@ -181,30 +217,12 @@ begin
     Result := Copy(Trimmed, 1, I - 1);
 end;
 
-function FindCgroupMount(const AMountInfo, AFileSystem, AController: string;
-  out AMountRoot, AMountPoint: string): Boolean;
+function FindCgroupMount(const AMountInfo, AFileSystem, AController,
+  ACgroupPath: string; out AMountRoot, AMountPoint: string): Boolean;
 var
   LineStart, LineEnd, Count, I, TokenStart, SeparatorIndex: Integer;
-  Line: string;
+  Line, Root, Point: string;
   Tokens: array of string;
-
-  function ListsController(const AList: string): Boolean;
-  var
-    ItemStart, ItemEnd: Integer;
-  begin
-    Result := AController = '';
-    ItemStart := 1;
-    while (not Result) and (ItemStart <= Length(AList) + 1) do
-    begin
-      ItemEnd := ItemStart;
-      while (ItemEnd <= Length(AList)) and (AList[ItemEnd] <> ',') do
-        Inc(ItemEnd);
-      if Copy(AList, ItemStart, ItemEnd - ItemStart) = AController then
-        Result := True;
-      ItemStart := ItemEnd + 1;
-    end;
-  end;
-
 begin
   Result := False;
   AMountRoot := '';
@@ -243,10 +261,16 @@ begin
       Continue;
     if Tokens[SeparatorIndex + 1] <> AFileSystem then
       Continue;
-    if (AController <> '') and not ListsController(Tokens[SeparatorIndex + 3]) then
+    if (AController <> '') and
+       not ListsController(Tokens[SeparatorIndex + 3], AController) then
       Continue;
-    AMountRoot := Tokens[3];
-    AMountPoint := Tokens[4];
+    Root := DecodeMountEscapes(Tokens[3]);
+    Point := DecodeMountEscapes(Tokens[4]);
+    // a mount that shows another part of the hierarchy cannot hold the limits
+    if CgroupDirectory(Root, Point, ACgroupPath) = '' then
+      Continue;
+    AMountRoot := Root;
+    AMountPoint := Point;
     Exit(True);
   end;
 end;
@@ -289,7 +313,7 @@ begin
     // above the top of what the mount shows, nothing more can be read
     if Directory = '' then
       Break;
-    if AReader(Directory + '/' + AFileName, Limit) and
+    if AReader.TryReadLimit(Directory + '/' + AFileName, Limit) and
        ((Result = 0) or (Limit < Result)) then
       Result := Limit;
     Path := ParentCgroupPath(Path);
@@ -311,7 +335,14 @@ const
   CGROUP_V1_MEMORY_FILE = 'memory.limit_in_bytes';
   CGROUP_UNLIMITED = 'max';
 
-function TryReadCgroupMemoryLimit(const AFilePath: string;
+type
+  TCgroupFileReader = class(TCgroupLimitReader)
+  public
+    function TryReadLimit(const AFilePath: string;
+      out ALimit: Int64): Boolean; override;
+  end;
+
+function TCgroupFileReader.TryReadLimit(const AFilePath: string;
   out ALimit: Int64): Boolean;
 var
   F: TextFile;
@@ -392,21 +423,26 @@ function HierarchyLimit(const AMountInfo, AProcCgroup, AFileSystem,
   AController, ADefaultMountPoint, AFileName: string): Int64;
 var
   MountRoot, MountPoint, Path: string;
+  Reader: TCgroupFileReader;
 begin
-  if not FindCgroupMount(AMountInfo, AFileSystem, AController, MountRoot,
-    MountPoint) then
-  begin
-    MountRoot := '/';
-    MountPoint := ADefaultMountPoint;
-  end;
   if AFileSystem = 'cgroup2' then
     Path := CgroupPathFromProcContent(AProcCgroup, '')
   else
     Path := CgroupPathFromProcContent(AProcCgroup, AController);
   if Path = '' then
     Path := '/';
-  Result := SmallestCgroupLimit(MountRoot, MountPoint, Path, AFileName,
-    @TryReadCgroupMemoryLimit);
+  if not FindCgroupMount(AMountInfo, AFileSystem, AController, Path, MountRoot,
+    MountPoint) then
+  begin
+    MountRoot := '/';
+    MountPoint := ADefaultMountPoint;
+  end;
+  Reader := TCgroupFileReader.Create;
+  try
+    Result := SmallestCgroupLimit(MountRoot, MountPoint, Path, AFileName, Reader);
+  finally
+    Reader.Free;
+  end;
 end;
 
 // A process is limited by its own cgroup's memory.max and by each ancestor's,
