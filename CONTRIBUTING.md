@@ -10,6 +10,7 @@
 | [Code Style](docs/contributing/code-style.md) | Pascal naming, constants, spec annotations, generics, hash maps, file organization |
 | [Tooling](docs/contributing/tooling.md) | Auto-formatting, Lefthook, editor config, platform-specific pitfalls |
 | [Benchmark Driver Temp Directories](docs/contributing/temp-directories.md) | How the benchmark drivers remove their temp directories, and how to remove a leftover safely |
+| [Memory Caps on a Shared Linux Machine](docs/contributing/memory-caps.md) | How to cap a heavy run so a runaway can only end itself, and how to read a kernel OOM report |
 | [CLI Conventions](docs/contributing/cli-conventions.md) | Stdin and no-argument rules, exit codes, stdout/stderr discipline, help output |
 
 ## Documentation
