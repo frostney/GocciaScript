@@ -235,4 +235,232 @@ describe("Function.prototype.bind", () => {
       expect(Object.getPrototypeOf(second)).toBe(proto);
     });
   });
+
+  describe("bound name property semantics and chains", () => {
+    test("name descriptor, ownership, and enumeration order match ES2026 on short and chained binds", () => {
+      const base = () => 1;
+      const single = base.bind(null);
+      expect(Object.getOwnPropertyDescriptor(single, "name")).toEqual({
+        value: "bound base",
+        writable: false,
+        enumerable: false,
+        configurable: true,
+      });
+      expect(Object.prototype.hasOwnProperty.call(single, "name")).toBe(true);
+      expect(Object.hasOwn(single, "name")).toBe(true);
+      expect(Object.keys(single)).toEqual([]);
+      expect(Reflect.ownKeys(single)).toEqual(["length", "name"]);
+
+      single.extra = 42;
+      expect(Object.getOwnPropertyNames(single)).toEqual(["length", "name", "extra"]);
+      expect(Reflect.ownKeys(single)).toEqual(["length", "name", "extra"]);
+
+      let chained = base;
+      for (const _ of Array.from({ length: 40 })) {
+        chained = chained.bind(null);
+      }
+      const expectedName = "bound ".repeat(40) + "base";
+      expect(Object.getOwnPropertyDescriptor(chained, "name")).toEqual({
+        value: expectedName,
+        writable: false,
+        enumerable: false,
+        configurable: true,
+      });
+      expect(Object.prototype.hasOwnProperty.call(chained, "name")).toBe(true);
+      expect(Object.hasOwn(chained, "name")).toBe(true);
+      chained.extra = 99;
+      expect(Reflect.ownKeys(chained)).toEqual(["length", "name", "extra"]);
+    });
+
+    test("delete and re-define of name preserve property order and isolate other links", () => {
+      const base = () => 1;
+      let link = base;
+      const links = [];
+      for (const _ of Array.from({ length: 30 })) {
+        link = link.bind(null);
+        links.push(link);
+      }
+
+      const middle = links[19];
+      const child = links[20];
+      expect(delete middle.name).toBe(true);
+      expect(Object.hasOwn(middle, "name")).toBe(false);
+      expect(middle.name).toBe("");
+      expect(child.name).toBe("bound ".repeat(21) + "base");
+      expect(links[18].name).toBe("bound ".repeat(19) + "base");
+
+      middle.extra = 1;
+      Object.defineProperty(middle, "name", { value: "redefined", configurable: true });
+      expect(Reflect.ownKeys(middle)).toEqual(["length", "extra", "name"]);
+      expect(middle.name).toBe("redefined");
+      expect(middle.bind(null).name).toBe("bound redefined");
+
+      // Deleting name falls back to prototype name at bind time
+      const customProto = Object.create(Function.prototype);
+      Object.defineProperty(customProto, "name", {
+        value: "inheritedName",
+        writable: true,
+        configurable: true,
+      });
+      const withProto = base.bind(null);
+      Object.setPrototypeOf(withProto, customProto);
+      expect(delete withProto.name).toBe(true);
+      const boundInherited = withProto.bind(null);
+      customProto.name = "changedLater";
+      expect(boundInherited.name).toBe("bound inheritedName");
+    });
+
+    test("defineProperty, preventExtensions, seal, and freeze preserve bound name", () => {
+      const base = () => 1;
+      let chained = base;
+      for (const _ of Array.from({ length: 30 })) {
+        chained = chained.bind(null);
+      }
+      const expected = "bound ".repeat(30) + "base";
+
+      // Partial descriptor keeps existing value
+      Object.defineProperty(chained, "name", { writable: true });
+      expect(Object.getOwnPropertyDescriptor(chained, "name")).toEqual({
+        value: expected,
+        writable: true,
+        enumerable: false,
+        configurable: true,
+      });
+
+      // Freezing locks attributes and keeps value
+      Object.freeze(chained);
+      expect(Object.isFrozen(chained)).toBe(true);
+      expect(Object.getOwnPropertyDescriptor(chained, "name")).toEqual({
+        value: expected,
+        writable: false,
+        enumerable: false,
+        configurable: false,
+      });
+
+      // preventExtensions before reading name still exposes it
+      let nonExt = base;
+      for (const _ of Array.from({ length: 30 })) {
+        nonExt = nonExt.bind(null);
+      }
+      Object.preventExtensions(nonExt);
+      expect(nonExt.name).toBe(expected);
+
+      // Redefining name as an accessor on a bound link invokes the getter at bind time
+      const getterLink = base.bind(null);
+      let getterCalls = 0;
+      Object.defineProperty(getterLink, "name", {
+        get() {
+          getterCalls += 1;
+          return "dynamic";
+        },
+        configurable: true,
+      });
+      const fromGetter = getterLink.bind(null);
+      expect(getterCalls).toBe(1);
+      expect(fromGetter.name).toBe("bound dynamic");
+      expect(getterCalls).toBe(1);
+    });
+
+    test("later mutations to a target or intermediate link name do not change derived bound names", () => {
+      const base = () => 1;
+      let chained = base;
+      const links = [];
+      for (const _ of Array.from({ length: 50 })) {
+        chained = chained.bind(null);
+        links.push(chained);
+      }
+      Object.defineProperty(base, "name", { value: "mutatedBase", configurable: true });
+      Object.defineProperty(links[24], "name", { value: "mutatedMid", configurable: true });
+
+      expect(links[0].name).toBe("bound base");
+      expect(links[24].name).toBe("mutatedMid");
+      expect(links[25].name).toBe("bound ".repeat(26) + "base");
+      expect(links[49].name).toBe("bound ".repeat(50) + "base");
+    });
+
+    test("empty and non-string target names produce 'bound ' and chain cleanly", () => {
+      for (const value of ["", 123, null, undefined, {}, true]) {
+        const fn = () => 1;
+        Object.defineProperty(fn, "name", { value, configurable: true });
+        expect(fn.bind(null).name).toBe("bound ");
+      }
+
+      let anon = () => 1;
+      Object.defineProperty(anon, "name", { value: "", configurable: true });
+      for (const _ of Array.from({ length: 60 })) {
+        anon = anon.bind(null);
+      }
+      expect(anon.name).toBe("bound ".repeat(60));
+    });
+
+    test("deep bind chain preserves every link's name and callable behavior", () => {
+      let fn = () => 7;
+      const checkpoints = [];
+      const depth = 1200;
+      for (const index of Array.from({ length: depth }, (_, i) => i + 1)) {
+        fn = fn.bind(null);
+        if (index === 1 || index === 10 || index === 50 || index === 250 || index === 1200) {
+          checkpoints.push([index, fn]);
+        }
+      }
+      expect(fn()).toBe(7);
+      for (const [count, bound] of checkpoints) {
+        const expected = "bound ".repeat(count) + "fn";
+        expect(bound.name.length).toBe(expected.length);
+        expect(bound.name).toBe(expected);
+      }
+    });
+
+    test("sibling fan-out from a deep bound link shares prefixes without corruption", () => {
+      // Depth 42 fills the initial 256-code-unit prepend backing (Start < 6),
+      // exercising reallocation + suffix redirect on the first sibling and O(1) reuse on the rest.
+      for (const depth of [42, 200]) {
+        let fn = () => 1;
+        for (const _ of Array.from({ length: depth })) {
+          fn = fn.bind(null);
+        }
+        const siblings = [];
+        for (const _ of Array.from({ length: 40 })) {
+          siblings.push(fn.bind(null));
+        }
+        const expectedParent = "bound ".repeat(depth) + "fn";
+        const expectedChild = "bound " + expectedParent;
+        expect(fn.name).toBe(expectedParent);
+        for (const sibling of siblings) {
+          expect(sibling.name).toBe(expectedChild);
+        }
+      }
+
+      // Long base name (> initial headroom) chained past the headroom boundary
+      const longBase = "x".repeat(400);
+      let longFn = () => 1;
+      Object.defineProperty(longFn, "name", { value: longBase, configurable: true });
+      for (const _ of Array.from({ length: 60 })) {
+        longFn = longFn.bind(null);
+      }
+      expect(longFn.name).toBe("bound ".repeat(60) + longBase);
+    });
+
+    test("binding a function whose name is a substring slice never mutates the source string", () => {
+      const source = "abcdef" + "x".repeat(120);
+      const sliceFromOrdinary = source.slice(6);
+      const target = () => 1;
+      Object.defineProperty(target, "name", { value: sliceFromOrdinary, configurable: true });
+      const boundOrdinary = target.bind(null);
+      expect(boundOrdinary.name).toBe("bound " + "x".repeat(120));
+      expect(source).toBe("abcdef" + "x".repeat(120));
+
+      let chained = () => 1;
+      for (const _ of Array.from({ length: 30 })) {
+        chained = chained.bind(null);
+      }
+      const originalChainedName = "bound ".repeat(30) + "chained";
+      const offsetSlice = chained.name.slice(2);
+      const sliceTarget = () => 1;
+      Object.defineProperty(sliceTarget, "name", { value: offsetSlice, configurable: true });
+      const boundSlice = sliceTarget.bind(null);
+      expect(chained.name).toBe(originalChainedName);
+      expect(boundSlice.name).toBe("bound " + originalChainedName.slice(2));
+    });
+  });
 });
