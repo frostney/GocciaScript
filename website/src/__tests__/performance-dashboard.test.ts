@@ -565,6 +565,9 @@ describe("Performance Barometer data", () => {
         "engineVersions",
         "corpusCommit",
         "driverVersion",
+        "hardware",
+        "hardwareClassKey",
+        "hardwareLabel",
         "compatibilityKey",
       ].sort(),
     );
@@ -634,6 +637,7 @@ describe("Performance Barometer data", () => {
       driverVersion: 1,
       targetNames: ["complete", "failed", "missing"],
       protocolKey: null,
+      hardware: null,
     });
   });
 
@@ -1115,5 +1119,243 @@ describe("JetStream Blob store", () => {
     expect(pointer.report.path).toBe("jetstream/runs/1001/report.json.gz");
     expect(runs.map((run) => run.runId)).toEqual([101, 102]);
     expect(runs[0]?.summary.referenceRatios.node).toBe(4);
+  });
+});
+
+describe("Runner hardware classes and AWFY per-run pointers", () => {
+  test("extracts runner hardware in summaries, breaks compatibilityKey across CPU classes, and keeps older reports readable", async () => {
+    const { performanceDashboardTestApi } = await import(
+      "@/lib/performance-dashboard"
+    );
+    const {
+      ALL_HARDWARE_KEY,
+      UNRECORDED_HARDWARE_KEY,
+      UNRECORDED_HARDWARE_LABEL,
+      defaultHardwareClassKey,
+      filterPointsByHardwareClass,
+      summarizeHardwareClasses,
+    } = await import("@/lib/performance-hardware");
+
+    const epyc7763 = {
+      os: "linux",
+      release: "7.0.0-1020-azure",
+      arch: "x64",
+      cpus: 4,
+      cpuModel: "AMD EPYC 7763 64-Core Processor",
+      cpuVendor: "AuthenticAMD",
+      cpuFamily: 25,
+      cpuModelId: 1,
+      cpuStepping: 1,
+      hypervisor: "Microsoft",
+      machineVendor: "Microsoft Corporation",
+      machineProduct: "Virtual Machine",
+      cloud: "azure",
+    };
+    const epyc9v74 = {
+      ...epyc7763,
+      cpuModel: "AMD EPYC 9V74 80-Core Processor",
+      cpuModelId: 17,
+    };
+    const awsRunner = {
+      ...epyc9v74,
+      release: "7.0.0-1018-aws",
+      hypervisor: "KVM",
+      machineVendor: "Amazon EC2",
+      machineProduct: "c7a.xlarge",
+      cloud: "aws",
+    };
+    const makeReport = (platform?: Record<string, unknown>) => ({
+      metadata: {
+        driver: { version: 2 },
+        corpus: { awfy: { commit: "awfy-sha" } },
+        platform,
+        engines: [
+          { name: "goccia", version: "0.19" },
+          {
+            name: "goccia-interpreter",
+            version: "0.19",
+            env: { GOCCIA_JIT: "0" },
+          },
+          { name: "qjs", version: "2026-06-04" },
+          { name: "node", version: "v26" },
+        ],
+        options: { repetitions: 6, engineOrder: "alternate" },
+      },
+      targets: [
+        {
+          kind: "awfy",
+          name: "Richards",
+          innerIterations: 1,
+          warmupIterations: 5,
+          measuredIterations: 2,
+          summary: {
+            engineStats: {
+              goccia: { ok: 6 },
+              "goccia-interpreter": { ok: 6 },
+              qjs: { ok: 6 },
+              node: { ok: 6 },
+            },
+          },
+        },
+      ],
+      geomeanRatios: {
+        goccia_over_qjs: 0.21,
+        "goccia-interpreter_over_qjs": 0.6,
+        goccia_over_node: 3.1,
+        node_over_qjs: 0.07,
+      },
+    });
+
+    const legacySummary = summaryFromAwfyReport(
+      makeReport({
+        os: "linux",
+        release: "7.0.0-1020-azure",
+        arch: "x64",
+        cpus: 4,
+      }),
+    );
+    expect(legacySummary.hardware).toBeNull();
+
+    const summary7763 = summaryFromAwfyReport(makeReport(epyc7763));
+    const summary7763Patched = summaryFromAwfyReport(
+      makeReport({ ...epyc7763, release: "7.0.0-1025-azure", cpuStepping: 2 }),
+    );
+    const summary9v74 = summaryFromAwfyReport(makeReport(epyc9v74));
+    const summaryAws = summaryFromAwfyReport(makeReport(awsRunner));
+    expect(summary7763.hardware?.cpuModel).toBe(
+      "AMD EPYC 7763 64-Core Processor",
+    );
+    expect(summaryAws.hardware?.cloud).toBe("aws");
+
+    const makeRun = (runId: number, createdAt: string) => ({
+      runId,
+      runNumber: runId,
+      artifactId: runId,
+      runUrl: `https://example.test/run/${runId}`,
+      headSha: "a".repeat(40),
+      shortSha: `sha${runId}`,
+      createdAt,
+    });
+    const legacyPoint = performanceDashboardTestApi.timelinePoint(
+      "awfy",
+      makeRun(1, "2026-12-01T10:00:00.000Z"),
+      legacySummary,
+    );
+    const point7763a = performanceDashboardTestApi.timelinePoint(
+      "awfy",
+      makeRun(2, "2026-12-02T10:00:00.000Z"),
+      summary7763,
+    );
+    const point7763b = performanceDashboardTestApi.timelinePoint(
+      "awfy",
+      makeRun(3, "2026-12-02T14:00:00.000Z"),
+      summary7763Patched,
+    );
+    const point9v74 = performanceDashboardTestApi.timelinePoint(
+      "awfy",
+      makeRun(4, "2026-12-02T16:00:00.000Z"),
+      summary9v74,
+    );
+    const pointAws = performanceDashboardTestApi.timelinePoint(
+      "awfy",
+      makeRun(5, "2026-12-02T18:00:00.000Z"),
+      summaryAws,
+    );
+
+    expect(legacyPoint.complete).toBe(true);
+    expect(legacyPoint.hardware).toBeNull();
+    expect(legacyPoint.hardwareClassKey).toBe(UNRECORDED_HARDWARE_KEY);
+    expect(legacyPoint.hardwareLabel).toBe(UNRECORDED_HARDWARE_LABEL);
+    // Routine kernel patch and stepping updates keep the same hardware class.
+    expect(point7763b.hardwareClassKey).toBe(point7763a.hardwareClassKey);
+    expect(point7763b.compatibilityKey).toBe(point7763a.compatibilityKey);
+    // Different CPU models, cloud hosts, or unrecorded legacy runs break lines.
+    expect(point9v74.compatibilityKey).not.toBe(point7763a.compatibilityKey);
+    expect(pointAws.compatibilityKey).not.toBe(point9v74.compatibilityKey);
+    expect(legacyPoint.compatibilityKey).not.toBe(point7763a.compatibilityKey);
+
+    // Day-0 (legacy only) and single-recorded-run transitions fall back to "all".
+    expect(defaultHardwareClassKey([legacyPoint])).toBe(ALL_HARDWARE_KEY);
+    expect(defaultHardwareClassKey([legacyPoint, point9v74])).toBe(
+      ALL_HARDWARE_KEY,
+    );
+
+    // Once a recorded CPU class has >= 2 complete runs, default picks the most frequent class.
+    const allPoints = [
+      legacyPoint,
+      point7763a,
+      point7763b,
+      point9v74,
+      pointAws,
+    ];
+    const classes = summarizeHardwareClasses(allPoints);
+    expect(classes[0]?.key).toBe(point7763a.hardwareClassKey);
+    expect(classes[0]?.completeRuns).toBe(2);
+    expect(defaultHardwareClassKey(allPoints)).toBe(
+      point7763a.hardwareClassKey,
+    );
+    expect(
+      filterPointsByHardwareClass(allPoints, point7763a.hardwareClassKey).map(
+        (point) => point.runId,
+      ),
+    ).toEqual([2, 3]);
+  });
+
+  test("publishes same-day AWFY reports to distinct per-run pointers without overwriting", async () => {
+    putCalls.length = 0;
+    const { publishAwfyReportsToBlob } = await import("@/lib/awfy-blob-store");
+    const reportJson = JSON.stringify({ schemaVersion: 1, targets: [] });
+    const baseEntry = {
+      runId: 201,
+      runNumber: 10,
+      artifactId: 2001,
+      title: "CI",
+      headSha: "abcdef123456",
+      shortSha: "abcdef12",
+      runUrl: "https://example.test/run/201",
+      createdAt: "2026-12-03T08:00:00.000Z",
+      updatedAt: "2026-12-03T08:05:00.000Z",
+      artifactCreatedAt: "2026-12-03T08:05:00.000Z",
+      summary: {
+        targetCount: 14,
+        awfyCount: 14,
+        probeCount: 0,
+        workloadCount: 14,
+        failedWorkloadCount: 0,
+        repetitions: 6,
+        referenceRatios: { quickjs: 0.21, node: 3, nodeJitless: 0.4, jsc: 0.3 },
+        engineVersions: { qjs: "2026-06-04", node: "v26" },
+        corpusCommit: "awfy-sha",
+        driverVersion: 2,
+        targetNames: ["Richards"],
+        protocolKey: "alternate|Richards:1/5/2",
+        hardware: {
+          os: "linux",
+          arch: "x64",
+          cpus: 4,
+          cpuModel: "AMD EPYC 7763 64-Core Processor",
+          cloud: "azure",
+        },
+      },
+      reportJson,
+    };
+    const runs = await publishAwfyReportsToBlob([
+      baseEntry,
+      {
+        ...baseEntry,
+        runId: 202,
+        runNumber: 11,
+        artifactId: 2002,
+        runUrl: "https://example.test/run/202",
+        createdAt: "2026-12-03T12:00:00.000Z",
+      },
+    ]);
+    expect(putCalls.map((call) => call.pathname)).toEqual([
+      "awfy/runs/2001/report.json.gz",
+      "awfy/daily/2026-12-03/201.json",
+      "awfy/runs/2002/report.json.gz",
+      "awfy/daily/2026-12-03/202.json",
+    ]);
+    expect(runs.map((run) => run.runId)).toEqual([201, 202]);
   });
 });

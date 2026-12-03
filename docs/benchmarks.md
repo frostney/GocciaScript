@@ -521,8 +521,7 @@ The normalized report records:
   geomean pairwise ratios
 - checksum/verification results and cross-engine checksum agreement
 - timeout, crash, OOM, missing-result, and verification-failed outcomes
-- Goccia commit, FPC version, platform, architecture, reference-engine versions,
-  AWFY corpus SHA, and driver version
+- Goccia commit, FPC version, platform and runner hardware (OS, kernel release, architecture, vCPU count, CPU model/vendor/family/model ID/stepping, hypervisor, cloud/host class), reference-engine versions, AWFY corpus SHA, and driver version
 
 Pull requests run an AWFY report lane from `.github/workflows/pr.yml`.
 The target set is recorded in `perf/awfy/manifest.json` under `ciReport`: all
@@ -550,9 +549,11 @@ and inspect the artifact's min/max/CV.
 Full CI runs the same AWFY report on the ubuntu-latest x64 build. It uploads the
 `awfy-report` artifact on every full CI run. On `main`, when
 `BLOB_READ_WRITE_TOKEN` is configured, the workflow also publishes the compressed
-report JSON to Vercel Blob under the separate `awfy/` namespace. The default
-paths are `awfy/runs/<artifactId>/report.json.gz` and
-`awfy/daily/<YYYY-MM-DD>.json`.
+report JSON to Vercel Blob under the separate `awfy/` namespace. New pointers are
+written per run at `awfy/runs/<artifactId>/report.json.gz` and
+`awfy/daily/<YYYY-MM-DD>/<runId>.json` (while older `awfy/daily/<YYYY-MM-DD>.json`
+pointers remain readable), so same-day runs on different CI CPU classes do not
+overwrite each other ([ADR 0254](adr/0254-barometer-records-runner-hardware-and-compares-within-cpu-classes.md)).
 
 When comparing two Goccia binaries, pass `--goccia-baseline` and
 `--goccia-candidate`; the driver interleaves baseline and candidate samples per
@@ -641,28 +642,30 @@ score.
 
 Reports retain raw scores, subscores, medians, IQR/min/max/CV, explicit upstream
 validation availability and outcomes, failure stdout/stderr, corpus and driver
-versions, per-binary Goccia source revisions/FPC, and the QuickJS, Node.js and
+versions, per-binary Goccia source revisions/FPC, runner hardware metadata (CPU
+model, CPUID family/model, vCPU count, hypervisor, cloud/host class), and the QuickJS, Node.js and
 JavaScriptCore package versions.
-Driver version 2 runs `node-jitless` by default, accepts `jsc`, `jsc-jit` and `goccia-interpreter` like the AWFY
-driver (CI adds all three through the manifest's `ciReport.engines`; merging shards compares each engine's recorded `env`), and alternates the engine order from one repetition to the next; each
+Driver version 2 runs `node-jitless` by default, accepts `jsc`, `jsc-jit`, `goccia-interpreter`, and `--cpu <n>` like the AWFY
+driver (CI adds the extra engines through the manifest's `ciReport.engines`; merging shards compares each engine's recorded `env` and marks mixed-CPU shard merges), and alternates the engine order from one repetition to the next; each
 sample records its `position` and each target its `executionOrder`
 ([ADR 0178](adr/0178-awfy-is-timed-warm-engines-alternate-and-interpreter-class-comparators-run-beside-quickjs.md)).
 Workloads without an upstream `validate()` hook are labeled `execution-only`; the
 adapter does not invent a checksum or claim that validation passed. Timeouts,
 crashes, OOMs, missing results, and verification failures remain structurally
 valid report rows and fail the CI gate after the artifact and main-branch Blob
-pointer have been written. CI runs one workload per parallel shard, preserving
-repetition-to-engine interleaving inside each workload, then validates metadata
-and recomputes geomean ratios in manifest order. Shards checkpoint after every
-sample so an outer cancellation still leaves diagnostic report data.
+pointer have been written. CI runs all six pinned workloads on one runner so
+every workload in a published report shares the same CPU model and machine class
+([ADR 0254](adr/0254-barometer-records-runner-hardware-and-compares-within-cpu-classes.md)),
+preserving repetition-to-engine interleaving inside each workload and
+checkpointing the report after every sample so an outer cancellation still
+leaves diagnostic report data.
 
 The public Performance Barometer charts every engine relative to QuickJS, so
 `1.00×` is QuickJS and values above one mean the engine was proportionally
-slower (AWFY: `engine time / QuickJS time`; JetStream: `QuickJS score / engine score`), with a line each for the Goccia interpreter (which the first performance target counts), Goccia with its JIT, `node --jitless`, JSC (no JIT), Node.js and JSC with its JIT ([ADR 0234](adr/0234-the-barometer-also-measures-jsc-with-its-jit.md)). Daily summaries carry these as `quickjsRatios`; for older summaries the dashboard derives them, except JSC with its JIT, which only summaries since ADR 0234 carry, and reads `goccia` as the interpreter before #2187 (2026-11-26) and as the JIT after ([ADR 0226](adr/0226-the-barometer-measures-goccia-with-its-jit-and-as-the-interpreter.md)). Main publishes JetStream reports under the independent `jetstream/`
-Blob namespace, and `/performance` combines their history with AWFY. Daily
-pointers carry the normalized timeline summary, so the dashboard reads retained
+slower (AWFY: `engine time / QuickJS time`; JetStream: `QuickJS score / engine score`), with a line each for the Goccia interpreter (which the first performance target counts), Goccia with its JIT, `node --jitless`, JSC (no JIT), Node.js and JSC with its JIT ([ADR 0234](adr/0234-the-barometer-also-measures-jsc-with-its-jit.md)). Daily summaries carry these as `quickjsRatios` together with compact runner `hardware` metadata; for older summaries the dashboard derives the ratios (except JSC with its JIT, which only summaries since ADR 0234 carry), reads `goccia` as the interpreter before #2187 (2026-11-26) and as the JIT after ([ADR 0226](adr/0226-the-barometer-measures-goccia-with-its-jit-and-as-the-interpreter.md)), and keeps older reports without recorded CPU metadata readable as `Unrecorded runner CPU`. Main publishes JetStream reports under the independent `jetstream/`
+Blob namespace and AWFY reports under `awfy/`, each retaining per-run pointers under `daily/<YYYY-MM-DD>/<runId>.json`, and `/performance` combines their history. Pointers carry the normalized timeline summary, so the dashboard reads retained
 history without downloading every full report; only the latest report is fetched
-for the workload-detail tables. Trend lines break when corpus, subset, driver, or
+for the workload-detail tables. Because cross-engine ratios shift across hosted CI CPU models, each suite filters its trend chart to one runner hardware class by default (picking the recorded single-CPU class with the most complete runs once two or more runs share a class) and includes the hardware class in `compatibilityKey`, so trend lines never connect runs from different hardware classes ([ADR 0254](adr/0254-barometer-records-runner-hardware-and-compares-within-cpu-classes.md)). Trend lines also break when corpus, subset, driver, or
 reference-engine versions change, where Goccia gained its JIT, its interpreter engine joined or JSC with its JIT joined, and when a summary's `protocolKey` (the
 engine order plus each target's iteration counts) changes. Failed runs remain visible as gaps; the most
 recent complete point is labeled stale instead of being silently carried forward.

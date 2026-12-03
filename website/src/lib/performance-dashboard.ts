@@ -16,6 +16,12 @@ import {
   LATER_REPORT_ENGINES,
   type QuickjsRatios,
 } from "@/lib/performance-engines";
+import {
+  extractRunnerHardware,
+  hardwareClassKey,
+  hardwareClassLabel,
+  type RunnerHardware,
+} from "@/lib/performance-hardware";
 
 export const PERFORMANCE_DASHBOARD_CACHE_SECONDS = 900;
 export const PERFORMANCE_DASHBOARD_CACHE_CONTROL =
@@ -42,6 +48,7 @@ type NormalizedReport = {
     engineVersions: Record<string, string>;
     engineNames: string[];
     repetitions: number | null;
+    hardware: RunnerHardware | null;
   };
   geomeanRatios: Record<string, number>;
   targets: Array<{
@@ -96,6 +103,9 @@ export type PerformanceTimelinePoint = {
   engineVersions: Record<string, string>;
   corpusCommit: string;
   driverVersion: number | null;
+  hardware: RunnerHardware | null;
+  hardwareClassKey: string;
+  hardwareLabel: string;
   compatibilityKey: string;
 };
 
@@ -143,6 +153,7 @@ type RunSummary = {
   driverVersion?: unknown;
   targetNames?: unknown;
   protocolKey?: unknown;
+  hardware?: unknown;
 };
 
 type RunWithSummary = RunMeta & { summary: RunSummary };
@@ -253,6 +264,7 @@ function normalizeReport(
       engineNames,
       repetitions:
         typeof options.repetitions === "number" ? options.repetitions : null,
+      hardware: extractRunnerHardware(metadata.platform),
     },
     targets,
     geomeanRatios,
@@ -395,6 +407,9 @@ function timelinePoint(
     failedWorkloadCount === 0 &&
     quickjsRatio !== null &&
     nodeRatio !== null;
+  const hardware = extractRunnerHardware(summary?.hardware);
+  const hardwareKey = hardwareClassKey(hardware);
+  const hardwareLabel = hardwareClassLabel(hardware);
   const compatibilityKey = JSON.stringify({
     suite,
     corpus:
@@ -414,6 +429,9 @@ function timelinePoint(
     protocol:
       typeof summary?.protocolKey === "string" ? summary.protocolKey : null,
     targets: targetNames.sort(),
+    // Ratios shift across CI CPU models and host classes even with identical
+    // binaries, so trend lines never connect runs from different hardware.
+    hardware: hardwareKey,
   });
   // Name each field: a run read from Blob carries more than RunMeta at
   // runtime (its summary, report descriptor and, in older JetStream pointers,
@@ -448,6 +466,9 @@ function timelinePoint(
         : "unknown",
     driverVersion:
       typeof summary?.driverVersion === "number" ? summary.driverVersion : null,
+    hardware,
+    hardwareClassKey: hardwareKey,
+    hardwareLabel,
     compatibilityKey,
   };
 }
@@ -464,17 +485,26 @@ async function parseReport(
   }
 }
 
+function deduplicateRuns<Run extends RunMeta>(runs: Run[]): Run[] {
+  const byRunId = new Map<number, Run>();
+  for (const run of runs) byRunId.set(run.runId, run);
+  return [...byRunId.values()];
+}
+
 async function buildSuiteData<Run extends RunWithSummary>(
   suite: PerformanceSuite,
   runs: Run[],
   readReport: (run: Run) => Promise<string | null>,
 ): Promise<PerformanceSuiteData> {
-  const timeline = runs.map((run) => timelinePoint(suite, run, run.summary));
+  const uniqueRuns = deduplicateRuns(runs);
+  const timeline = uniqueRuns.map((run) =>
+    timelinePoint(suite, run, run.summary),
+  );
   const latest = timeline.at(-1) ?? null;
   const latestComplete =
     [...timeline].reverse().find((point) => point.complete) ?? null;
   if (latest && !latest.complete && latestComplete) latestComplete.stale = true;
-  const latestRun = runs.at(-1);
+  const latestRun = uniqueRuns.at(-1);
   let latestReport: NormalizedReport | null = null;
   if (latestRun) {
     try {
@@ -540,7 +570,7 @@ async function loadUncachedPerformanceDashboardData(): Promise<PerformanceDashbo
 // deploy, and the page reads every field it renders, so a deploy that adds or
 // changes a field (as ADR 0234 added JSC with its JIT) bumps this: an entry
 // cached under the old shape is then never read.
-const PERFORMANCE_DASHBOARD_DATA_VERSION = "2";
+const PERFORMANCE_DASHBOARD_DATA_VERSION = "3";
 
 // A failed read throws out of the cached function so the cache never keeps
 // it: the previous good entry keeps being served while revalidation retries.

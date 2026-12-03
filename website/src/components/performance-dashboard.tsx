@@ -13,6 +13,13 @@ import type {
   PerformanceTimelinePoint,
 } from "@/lib/performance-dashboard";
 import { GOCCIA_JIT_DEFAULT_SINCE_LABEL } from "@/lib/performance-engines";
+import {
+  ALL_HARDWARE_KEY,
+  defaultHardwareClassKey,
+  filterPointsByHardwareClass,
+  type HardwareClassOption,
+  summarizeHardwareClasses,
+} from "@/lib/performance-hardware";
 
 type TimelineRange = "14d" | "30d" | "all";
 
@@ -83,6 +90,21 @@ function dateLabel(value: string): string {
   }).format(date);
 }
 
+function dateTimeLabel(value: string): string {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  const formatted = new Intl.DateTimeFormat("en-US", {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+    timeZone: "UTC",
+  }).format(date);
+  return `${formatted} UTC`;
+}
+
 function shortDate(value: string): string {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return value;
@@ -91,6 +113,30 @@ function shortDate(value: string): string {
     day: "numeric",
     timeZone: "UTC",
   }).format(date);
+}
+
+function shortDateTime(value: string): string {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  const formatted = new Intl.DateTimeFormat("en-US", {
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+    timeZone: "UTC",
+  }).format(date);
+  return `${formatted} UTC`;
+}
+
+function hasSameDayRuns(points: readonly PerformanceTimelinePoint[]): boolean {
+  const days = new Set<string>();
+  for (const point of points) {
+    const day = point.createdAt.slice(0, 10);
+    if (days.has(day)) return true;
+    days.add(day);
+  }
+  return false;
 }
 
 function ratio(value: number | null): string {
@@ -121,13 +167,59 @@ function suiteLabel(suite: PerformanceSuite): string {
   return suite === "awfy" ? "Are We Fast Yet" : "JetStream 3";
 }
 
-function pointLabel(point: PerformanceTimelinePoint): string {
+function pointLabel(
+  point: PerformanceTimelinePoint,
+  includeTime = false,
+): string {
+  const when = includeTime
+    ? dateTimeLabel(point.createdAt)
+    : dateLabel(point.createdAt);
   if (!point.complete) {
-    return `${dateLabel(point.createdAt)}: incomplete; ${point.failedWorkloadCount} failed workload${point.failedWorkloadCount === 1 ? "" : "s"}`;
+    return `${when} (${point.hardwareLabel}): incomplete; ${point.failedWorkloadCount} failed workload${point.failedWorkloadCount === 1 ? "" : "s"}`;
   }
-  return `${dateLabel(point.createdAt)}, relative to QuickJS: ${SERIES.map(
+  return `${when} (${point.hardwareLabel}), relative to QuickJS: ${SERIES.map(
     (series) => `${series.shortLabel} ${ratio(point[series.key])}`,
   ).join(", ")}`;
+}
+
+function resolveHardwareSelection(
+  points: PerformanceTimelinePoint[],
+  explicitKey: string | null,
+): {
+  options: HardwareClassOption[];
+  selectedKey: string;
+  selectedOption: HardwareClassOption | null;
+  visiblePoints: PerformanceTimelinePoint[];
+} {
+  const options = summarizeHardwareClasses(points);
+  const selectedKey =
+    explicitKey === ALL_HARDWARE_KEY
+      ? ALL_HARDWARE_KEY
+      : explicitKey && options.some((option) => option.key === explicitKey)
+        ? explicitKey
+        : defaultHardwareClassKey(points);
+  const selectedOption =
+    options.find((option) => option.key === selectedKey) ?? null;
+  return {
+    options,
+    selectedKey,
+    selectedOption,
+    visiblePoints: filterPointsByHardwareClass(points, selectedKey),
+  };
+}
+
+function interpreterSpreadSummary(
+  points: readonly PerformanceTimelinePoint[],
+): string | null {
+  const values = points
+    .filter((point) => point.complete)
+    .map((point) => point.gocciaInterpreterOverQuickjs)
+    .filter((value): value is number => value !== null);
+  if (values.length < 2) return null;
+  const latest = values.at(-1) ?? null;
+  const min = Math.min(...values);
+  const max = Math.max(...values);
+  return `Goccia interpreter ÷ QuickJS: latest ${ratio(latest)} (range ${ratio(min)}–${ratio(max)} across ${values.length} runs on this CPU).`;
 }
 
 function timelineSegments(
@@ -252,6 +344,11 @@ function PerformanceChart({
   );
   const ticks = [low, Math.sqrt(low * high), high];
   const segments = timelineSegments(points);
+  const includeTime = hasSameDayRuns(points);
+  const firstCreated = points[0]?.createdAt ?? "";
+  const lastCreated = points.at(-1)?.createdAt ?? "";
+  const sameEndpointDay =
+    points.length > 1 && firstCreated.slice(0, 10) === lastCreated.slice(0, 10);
 
   return (
     <div className="perf-chart-shell">
@@ -274,7 +371,9 @@ function PerformanceChart({
           context the target does not count; Node.js and JSC with their JITs are
           shown for scale. Runs before {GOCCIA_JIT_DEFAULT_SINCE_LABEL} measured
           a Goccia build without a JIT, so they count as the interpreter. Lines
-          break when a run is incomplete or measurement versions change.
+          compare like-for-like runs within one runner hardware class and break
+          when a run is incomplete, hardware class changes, or measurement
+          versions change.
         </desc>
         {ticks.map((tick) => (
           <g key={tick}>
@@ -332,7 +431,7 @@ function PerformanceChart({
                 <a
                   key={`${point.runId}-${series.key}`}
                   href={point.runUrl}
-                  aria-label={`${series.label}. ${pointLabel(point)}. Open CI run.`}
+                  aria-label={`${series.label}. ${pointLabel(point, includeTime)}. Open CI run.`}
                 >
                   <circle
                     cx={x(index)}
@@ -341,7 +440,7 @@ function PerformanceChart({
                     fill={series.color}
                     className="perf-chart-point"
                   >
-                    <title>{pointLabel(point)}</title>
+                    <title>{pointLabel(point, includeTime)}</title>
                   </circle>
                 </a>
               );
@@ -350,19 +449,21 @@ function PerformanceChart({
             <a
               key={point.runId}
               href={point.runUrl}
-              aria-label={`${pointLabel(point)}. Open CI run.`}
+              aria-label={`${pointLabel(point, includeTime)}. Open CI run.`}
             >
               <path
                 d={`M ${x(index) - 6} ${y(1) - 6} L ${x(index) + 6} ${y(1) + 6} M ${x(index) + 6} ${y(1) - 6} L ${x(index) - 6} ${y(1) + 6}`}
                 className="perf-chart-failure"
               >
-                <title>{pointLabel(point)}</title>
+                <title>{pointLabel(point, includeTime)}</title>
               </path>
             </a>
           ),
         )}
         <text x={padX} y={height - 10} className="perf-chart-date">
-          {shortDate(points[0]?.createdAt ?? "")}
+          {sameEndpointDay
+            ? shortDateTime(firstCreated)
+            : shortDate(firstCreated)}
         </text>
         <text
           x={width - padX}
@@ -370,7 +471,9 @@ function PerformanceChart({
           textAnchor="end"
           className="perf-chart-date"
         >
-          {shortDate(points.at(-1)?.createdAt ?? "")}
+          {sameEndpointDay
+            ? shortDateTime(lastCreated)
+            : shortDate(lastCreated)}
         </text>
       </svg>
       <ul className="perf-legend" aria-label="Chart legend">
@@ -417,7 +520,97 @@ function LatestMetric({
           ? `${point.stale ? "Last complete" : "Latest"} · ${dateLabel(point.createdAt)}`
           : "No complete report"}
       </p>
+      {point ? (
+        <p className="perf-metric-hardware">Runner: {point.hardwareLabel}</p>
+      ) : null}
     </article>
+  );
+}
+
+function HardwareFilterBar({
+  suite,
+  rangeLabel,
+  totalInRange,
+  options,
+  selectedKey,
+  selectedOption,
+  visiblePoints,
+  onSelect,
+}: {
+  suite: PerformanceSuite;
+  rangeLabel: string;
+  totalInRange: number;
+  options: HardwareClassOption[];
+  selectedKey: string;
+  selectedOption: HardwareClassOption | null;
+  visiblePoints: PerformanceTimelinePoint[];
+  onSelect: (key: string) => void;
+}) {
+  if (totalInRange === 0) return null;
+  const hasHardwareClasses = options.some(
+    (option) => option.recorded || option.mixed,
+  );
+  if (!hasHardwareClasses) {
+    return (
+      <div className="perf-hardware-bar">
+        <p className="perf-hardware-summary">
+          Runner CPU: unrecorded on these retained reports ({totalInRange} in{" "}
+          {rangeLabel}). New main CI runs record runner CPU model and machine
+          class so trends compare like with like.
+        </p>
+      </div>
+    );
+  }
+  const spread = selectedOption?.recorded
+    ? interpreterSpreadSummary(visiblePoints)
+    : null;
+  return (
+    <div className="perf-hardware-bar">
+      <fieldset
+        className="perf-hardware-buttons"
+        aria-label={`${suiteLabel(suite)} runner hardware class`}
+      >
+        {options.map((option) => (
+          <button
+            key={option.key}
+            type="button"
+            className="perf-hardware-button"
+            aria-pressed={selectedKey === option.key}
+            title={option.label}
+            onClick={() => onSelect(option.key)}
+          >
+            <span>{option.shortLabel}</span>
+            <span className="perf-hardware-count">{option.totalRuns}</span>
+          </button>
+        ))}
+        {options.length > 1 ? (
+          <button
+            type="button"
+            className="perf-hardware-button"
+            aria-pressed={selectedKey === ALL_HARDWARE_KEY}
+            onClick={() => onSelect(ALL_HARDWARE_KEY)}
+          >
+            <span>All runners</span>
+            <span className="perf-hardware-count">{totalInRange}</span>
+          </button>
+        ) : null}
+      </fieldset>
+      <p className="perf-hardware-summary">
+        {selectedOption ? (
+          <>
+            Comparing {visiblePoints.length} of {totalInRange} runs in{" "}
+            {rangeLabel} on <strong>{selectedOption.label}</strong>.
+            {spread ? ` ${spread}` : ""}
+          </>
+        ) : (
+          <>
+            Showing all {totalInRange} runs across {options.length} runner
+            hardware classes in {rangeLabel}. Trend lines never connect runs
+            from different hardware classes.
+          </>
+        )}
+      </p>
+    </div>
   );
 }
 
@@ -428,6 +621,7 @@ function TimelineTable({
   suite: PerformanceSuite;
   points: PerformanceTimelinePoint[];
 }) {
+  const includeTime = hasSameDayRuns(points);
   return (
     <details className="perf-data-details">
       <summary>{suiteLabel(suite)} chart data</summary>
@@ -436,6 +630,7 @@ function TimelineTable({
           <thead>
             <tr>
               <th scope="col">Date</th>
+              <th scope="col">Runner CPU</th>
               {SERIES.map((series) => (
                 <th scope="col" key={series.key}>
                   {series.shortLabel} ÷ QuickJS
@@ -448,7 +643,12 @@ function TimelineTable({
           <tbody>
             {points.map((point) => (
               <tr key={point.runId}>
-                <th scope="row">{dateLabel(point.createdAt)}</th>
+                <th scope="row">
+                  {includeTime
+                    ? dateTimeLabel(point.createdAt)
+                    : dateLabel(point.createdAt)}
+                </th>
+                <td>{point.hardwareLabel}</td>
                 {SERIES.map((series) => (
                   <td key={series.key}>{ratio(point[series.key])}</td>
                 ))}
@@ -467,15 +667,24 @@ function TimelineTable({
 
 function WorkloadTable({
   suite,
+  latest,
   targets,
 }: {
   suite: PerformanceSuite;
+  latest: PerformanceTimelinePoint | null;
   targets: PerformanceTarget[];
 }) {
   if (targets.length === 0) return null;
   return (
     <div className="compat-group-table perf-workloads">
       <h3>{suiteLabel(suite)}</h3>
+      {latest ? (
+        <p className="perf-workload-meta">
+          Runner: {latest.hardwareLabel} · Commit{" "}
+          <a href={latest.runUrl}>{latest.shortSha}</a> ·{" "}
+          {dateLabel(latest.createdAt)}
+        </p>
+      ) : null}
       <div className="perf-table-scroll">
         <table>
           <thead>
@@ -530,6 +739,11 @@ export function PerformanceDashboard({
   data: PerformanceDashboardData;
 }) {
   const [range, setRange] = useState<TimelineRange>("30d");
+  const [selectedHardware, setSelectedHardware] = useState<
+    Record<PerformanceSuite, string | null>
+  >({ awfy: null, jetstream: null });
+  const rangeLabel =
+    RANGE_OPTIONS.find((option) => option.value === range)?.label ?? "All time";
   const awfyPoints = useMemo(
     () => filterTimeline(data.awfy.timeline, range),
     [data.awfy.timeline, range],
@@ -537,6 +751,14 @@ export function PerformanceDashboard({
   const jetStreamPoints = useMemo(
     () => filterTimeline(data.jetstream.timeline, range),
     [data.jetstream.timeline, range],
+  );
+  const awfyHardware = useMemo(
+    () => resolveHardwareSelection(awfyPoints, selectedHardware.awfy),
+    [awfyPoints, selectedHardware.awfy],
+  );
+  const jetStreamHardware = useMemo(
+    () => resolveHardwareSelection(jetStreamPoints, selectedHardware.jetstream),
+    [jetStreamPoints, selectedHardware.jetstream],
   );
 
   if (data.status !== "ready") {
@@ -587,7 +809,9 @@ export function PerformanceDashboard({
           <small>QuickJS</small>
           <p>
             Each engine is shown relative to QuickJS: above 1.00× it was
-            proportionally slower, below 1.00× faster.
+            proportionally slower, below 1.00× faster. Cross-engine ratios still
+            shift across CI CPU models, so each trend filters to one runner
+            hardware class for like-for-like comparison.
           </p>
         </article>
       </section>
@@ -601,7 +825,9 @@ export function PerformanceDashboard({
               : RANGE_OPTIONS.find((option) => option.value === range)?.label}
           </strong>
           <small>
-            Lines break when the corpus, driver, subset, measured engines,
+            Every retained main-branch run is kept per suite. Trends filter to
+            one runner CPU class by default and lines break when the runner
+            hardware class, corpus, driver, subset, measured engines,
             reference-engine versions, engine-order mode or per-benchmark
             iteration counts change, and the Goccia lines where the default
             build gained its JIT.
@@ -625,7 +851,8 @@ export function PerformanceDashboard({
       </section>
 
       {(["awfy", "jetstream"] as const).map((suite) => {
-        const points = suite === "awfy" ? awfyPoints : jetStreamPoints;
+        const rangePoints = suite === "awfy" ? awfyPoints : jetStreamPoints;
+        const hardware = suite === "awfy" ? awfyHardware : jetStreamHardware;
         return (
           <section
             className="compat-section"
@@ -636,8 +863,20 @@ export function PerformanceDashboard({
               <p className="section-kicker">north-star trend</p>
               <h2 id={`${suite}-timeline-heading`}>{suiteLabel(suite)}</h2>
             </div>
-            <PerformanceChart suite={suite} points={points} />
-            <TimelineTable suite={suite} points={points} />
+            <HardwareFilterBar
+              suite={suite}
+              rangeLabel={rangeLabel}
+              totalInRange={rangePoints.length}
+              options={hardware.options}
+              selectedKey={hardware.selectedKey}
+              selectedOption={hardware.selectedOption}
+              visiblePoints={hardware.visiblePoints}
+              onSelect={(key) =>
+                setSelectedHardware((current) => ({ ...current, [suite]: key }))
+              }
+            />
+            <PerformanceChart suite={suite} points={hardware.visiblePoints} />
+            <TimelineTable suite={suite} points={hardware.visiblePoints} />
           </section>
         );
       })}
@@ -651,8 +890,16 @@ export function PerformanceDashboard({
           <h2 id="latest-workloads-heading">Workload measurements</h2>
         </div>
         <div className="perf-workload-grid">
-          <WorkloadTable suite="awfy" targets={data.awfy.targets} />
-          <WorkloadTable suite="jetstream" targets={data.jetstream.targets} />
+          <WorkloadTable
+            suite="awfy"
+            latest={data.awfy.latest}
+            targets={data.awfy.targets}
+          />
+          <WorkloadTable
+            suite="jetstream"
+            latest={data.jetstream.latest}
+            targets={data.jetstream.targets}
+          />
         </div>
       </section>
 
@@ -663,7 +910,10 @@ export function PerformanceDashboard({
         measured a Goccia build without a JIT and count as the interpreter.
         Node.js --jitless and JSC with its JIT off are interpreter-class context
         the target does not count, and Node.js and JSC with their JITs are shown
-        for scale. Incomplete runs remain visible as gaps. The last complete
+        for scale. Hosted CI runners vary across CPU models and cloud hosts;
+        each trend compares like-for-like runs within one hardware class, older
+        reports without recorded CPU metadata stay readable as unrecorded
+        hardware, incomplete runs remain visible as gaps, and the last complete
         measurement is labeled stale rather than carried forward as current.
       </p>
     </div>
