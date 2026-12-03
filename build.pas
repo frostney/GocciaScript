@@ -330,6 +330,17 @@ begin
   Result := 'build' + DirectorySeparator + 'compiled';
 end;
 
+{ True when the build (not the host's, when AHost) targets wasm32-wasip1, which links with wasm-ld: FPC's external
+  linker for WASI (-Xe), which fpc-toolchain ships in cross/bin. Its modules are smaller than the internal linker's,
+  which always writes a name section, and it links the C libraries a module may need. wasm-ld cannot read the symbols
+  FPC writes for its DWARF sections (symbol type 6, SYMTAB_FPC_CUSTOM), so these builds carry no debug information:
+  a development build keeps wasm-ld's name section instead (-Xs-, over fpc.cfg's -Xs), so a trap names its functions
+  (docs/webassembly.md, Building) }
+function LinksWithWasmLd(const AHost: Boolean = False): Boolean;
+begin
+  Result := not AHost and (LowerCase(GetEnvironmentVariable('FPC_TARGET_OS')) = 'wasip1');
+end;
+
 function FPCArgs(const ASource: string;
   const AUnitOutputDirectory: string = ''): TStringArray;
 var
@@ -346,6 +357,8 @@ begin
     Arch := GetEnvironmentVariable('FPC_TARGET_OS');
     if Arch <> '' then
       Args.Add('-T' + Arch);
+    if LinksWithWasmLd then
+      Args.Add('-Xe');
 
     Args.Add('@config.cfg');
     if AUnitOutputDirectory <> '' then
@@ -369,9 +382,14 @@ begin
     end else
     begin
       Args.Add('-O-');
-      Args.Add('-gw');
-      Args.Add('-godwarfsets');
-      Args.Add('-gl');
+      if LinksWithWasmLd then
+        Args.Add('-Xs-')
+      else
+      begin
+        Args.Add('-gw');
+        Args.Add('-godwarfsets');
+        Args.Add('-gl');
+      end;
       Args.Add('-Ct');
       Args.Add('-Cr');
       Args.Add('-Sa');
@@ -845,6 +863,8 @@ begin
         Args.Add('-P' + GetEnvironmentVariable('FPC_TARGET_CPU'));
       if GetEnvironmentVariable('FPC_TARGET_OS') <> '' then
         Args.Add('-T' + GetEnvironmentVariable('FPC_TARGET_OS'));
+      if LinksWithWasmLd then
+        Args.Add('-Xe');
     end;
     { i386 (win32): -O1. FPC 3.3.1's -O3 and -O4 address an inlined field read through a register they never
       loaded in Goccia.VM's iterator step (an access violation on every typed array iteration), and with -O2 a
@@ -860,6 +880,8 @@ begin
     Args.Add('-dPRODUCTION');
     if BuildMode = bmProd then
       Args.Add('-Xs')
+    else if LinksWithWasmLd(AHost) then
+      Args.Add('-Xs-')
     else
       Args.Add('-gl');
     Args.Add('-Fusource/engine');

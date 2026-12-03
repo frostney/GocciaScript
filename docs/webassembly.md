@@ -25,6 +25,13 @@ FPC_TARGET_CPU=wasm32 FPC_TARGET_OS=wasip1 ./build.pas runner testrunner
 The modules replace `build/GocciaRunner` and `build/GocciaTestRunner`, so build without the variables again before
 running them natively. The host must preopen the directories a script reads.
 
+`build.pas` links them with `wasm-ld` ([ADR 0244](adr/0244-webassembly-modules-link-with-wasm-ld.md)): for
+`FPC_TARGET_OS=wasip1` it passes `-Xe`, FreePascal's external linker, which runs the `wasm-ld` fpc-toolchain ships in
+its `cross/bin`. `wasm-ld` leaves out the functions, data and imports nothing references, and `--prod`'s `-Xs` strips
+the name section; a development build keeps it, so a trap names its functions, but carries no DWARF, since `wasm-ld`
+cannot read the symbols FreePascal writes for it. `wasm-ld` puts the 8 MB stack at the bottom of linear memory, below
+the static data, so a stack that overflows traps instead of overwriting that data.
+
 ## How a run differs
 
 The module runs without threads, sockets, ICU or FFI:
