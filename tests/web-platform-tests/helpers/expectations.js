@@ -9,6 +9,11 @@
 //
 // #2583: TextDecoder has no UTF-16LE or UTF-16BE.
 // #2585: TextDecoder has none of the legacy multi-byte encodings.
+// #2593: Event has no phase constants or initEvent, no CustomEvent, and an
+//   isTrusted that is always false.
+// #2594: AbortSignal.any() fires dependent signals' abort events out of order.
+// #2595: AbortSignal.timeout(0) is already aborted when it returns.
+// #2596: the global object is not an EventTarget.
 export default {
   "encoding/api-basics.any.js": {
     "Decode sample: utf-16le": { issue: 2583 },
@@ -243,5 +248,28 @@ export default {
     "Encoding argument supported for decode: EUC-KR": { issue: 2585 },
     "Encoding argument supported for decode: UTF-16BE": { issue: 2583 },
     "Encoding argument supported for decode: UTF-16LE": { issue: 2583 },
+  },
+  "dom/abort/abort-signal-any.any.js": {
+    "Abort events for AbortSignal.any() signals fire in the right order (using AbortController)": { issue: 2594 },
+  },
+  "dom/abort/event.any.js": {
+    "the abort event should have the right properties": { issue: 2593 },
+  },
+  "dom/abort/timeout.any.js": {
+    "AbortSignal.timeout() returns a non-aborted signal": { issue: 2595 },
+  },
+  "dom/events/Event-constructors.any.js": {
+    "Event constructors 3": { issue: 2593 },
+    "Event constructors 4": { issue: 2593 },
+    "Event constructors 13": { issue: 2593 },
+  },
+  "dom/events/Event-isTrusted.any.js": {
+    "Untitled": { issue: 2593 },
+  },
+  "dom/events/EventTarget-constructible.any.js": {
+    "EventTarget can be subclassed": { issue: 2593 },
+  },
+  "dom/events/EventTarget-removeEventListener.any.js": {
+    "removing a null event listener should succeed": { issue: 2596 },
   },
 };
