@@ -205,6 +205,8 @@ export default {
     "It rethrows exceptions": { issue: 2596 },
   },
   "html/webappapis/structured-clone/structured-clone.any.js": {
+    "Object with non-configurable property": { leftOut: "passes even when the clone keeps the property non-configurable: after deleting it, the test checks for a property named \"prop\" rather than the one it deleted" },
+    "Transferring a non-transferable platform object fails": { leftOut: "passes only because a Blob cannot be cloned at all (#2610), while the transfer list is ignored (#2607)" },
     "Error object": { issue: 2608 },
     "EvalError object": { issue: 2608 },
     "RangeError object": { issue: 2608 },
