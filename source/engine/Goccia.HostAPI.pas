@@ -854,6 +854,98 @@ begin
   if Charge then Result := PollInstructionUnits(QWord(Far - Charged)) else Result := PollInstructionUnits(0);
 end;
 
+{ WHATWG Encoding's shared UTF-16 decoder (UTF-16BE when BigEndian, else UTF-16LE) over the PL bytes at Prefix
+  (those a streaming decode kept) followed by the N bytes at Data, as Utf8DecodeInto decodes UTF-8: with Dest nil it
+  only counts the code units, with Dest it writes no more than DestCap of them. A lead surrogate followed by a trail
+  surrogate is a pair; one followed by any other code unit is an error, and that code unit is decoded again; a lone
+  trail surrogate is an error; each error is one U+FFFD. A stream leaves undecoded a lead surrogate at its end, with
+  the byte after it if there is one, or a last odd byte: Consumed is where they start (PL + N when there are none).
+  Without Stream, such an end is one error. Bad: an error was replaced; a Fatal pass stops at the first. It polls and
+  charges as Utf8DecodeInto does. False when a limit refused, with its abort pending. }
+function Utf16DecodeInto(Prefix: PByte; PL: Integer; Data: PByte; N: SizeInt; Stream, Fatal, Charge,
+  BigEndian: Boolean; Dest: PWideChar; DestCap: SizeInt; out Units, Consumed: SizeInt; out Bad: Boolean): Boolean;
+var I, Total, NextPoll, Charged, Far: SizeInt; U, V: Cardinal;
+
+  function UnitAt(K: SizeInt): Cardinal;
+  var B0, B1: Byte;
+  begin
+    B0 := DecodeByteAt(Prefix, PL, Data, K);
+    B1 := DecodeByteAt(Prefix, PL, Data, K + 1);
+    if K + 2 > Far then Far := K + 2;
+    if BigEndian then Result := (Cardinal(B0) shl 8) or B1 else Result := B0 or (Cardinal(B1) shl 8);
+  end;
+
+begin
+  Result := True;
+  Units := 0;
+  Bad := False;
+  Total := PL + N;
+  I := 0;
+  NextPoll := UTF8_DECODE_CHUNK;
+  Charged := 0;
+  Far := 0;
+  while Total - I >= 2 do
+  begin
+    if I >= NextPoll then
+    begin
+      if Charge then Result := PollInstructionUnits(QWord(I - Charged)) else Result := PollInstructionUnits(0);
+      if not Result then Exit;
+      Charged := I;
+      Inc(NextPoll, UTF8_DECODE_CHUNK);
+    end;
+    U := UnitAt(I);
+    if (U >= $D800) and (U <= $DBFF) then
+    begin
+      if Total - I >= 4 then
+      begin
+        V := UnitAt(I + 2);
+        if (V >= $DC00) and (V <= $DFFF) then
+        begin
+          DecodePut(Dest, DestCap, Units, U);
+          DecodePut(Dest, DestCap, Units, V);
+          Inc(I, 4);
+          Continue;
+        end;
+        { the code unit after the lead surrogate is decoded again }
+        DecodePut(Dest, DestCap, Units, $FFFD);
+        Bad := True;
+        Inc(I, 2);
+        if Fatal then Break;
+        Continue;
+      end;
+      { the input ends in a lead surrogate, perhaps with one byte after it }
+      if Stream then Break;
+      DecodePut(Dest, DestCap, Units, $FFFD);
+      Bad := True;
+      I := Total;
+      Break;
+    end;
+    if (U >= $DC00) and (U <= $DFFF) then
+    begin
+      DecodePut(Dest, DestCap, Units, $FFFD);
+      Bad := True;
+      Inc(I, 2);
+      if Fatal then Break;
+      Continue;
+    end;
+    DecodePut(Dest, DestCap, Units, U);
+    Inc(I, 2);
+  end;
+  { the input ends in one byte of a code unit }
+  if (I = Total - 1) and not Stream and not (Bad and Fatal) then
+  begin
+    DecodePut(Dest, DestCap, Units, $FFFD);
+    Bad := True;
+    I := Total;
+  end;
+  Consumed := I;
+  if Far < I then Far := I;
+  { a stream's undecoded bytes are kept, so they are read too }
+  if Stream and not (Bad and Fatal) then Far := Total;
+  if Far > Total then Far := Total;
+  if Charge then Result := PollInstructionUnits(QWord(Far - Charged)) else Result := PollInstructionUnits(0);
+end;
+
 { the N bytes at Data copied to Snap UTF8_DECODE_CHUNK at a time, each chunk charged to an instruction limit (one
   unit a byte) before it is copied; the view in Args[2] is read again for each, since a poll can collect. False when
   a limit refused, with its abort pending }
@@ -872,29 +964,46 @@ begin
   Result := True;
 end;
 
-{ utf8Decode(kept, bytes, stream, fatal): the byte arrays kept (the at most three bytes of the incomplete sequence a
-  streaming decode left) and bytes, one after the other, decoded as TextDecoder decodes UTF-8;
+{ utf8Decode(kept, bytes, stream, fatal), and utf16Decode(kept, bytes, stream, fatal, bigEndian) for UTF-16BE or
+  UTF-16LE: the byte arrays kept (the at most three bytes of the incomplete sequence a streaming decode left) and bytes,
+  one after the other, decoded as TextDecoder decodes UTF-8 or UTF-16;
   [the text, the bytes of an incomplete sequence a stream ends in, as an array of numbers], or null when fatal and a
   sequence is ill-formed. Counted first, then written into a string of that length: one allocation, charged before it
   is made. Another thread can write a SharedArrayBuffer's bytes meanwhile, so those are decoded from a copy taken
   here, charged and polled as it is made and checked against the memory limit first; the writing pass also writes
   no more than the counting pass made room for. }
-function Host_Utf8Decode(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+function DecodeKeptAndBytes(Args: PValue; var Res: TValue; Utf16, BigEndian: Boolean): Boolean;
 var O: PObj; Kept, Rest: array[0..2] of Byte; PL, I, At, RestLen: Integer; N, Units, Written, Consumed: SizeInt;
-  Bad, Stream, Fatal, Shared: Boolean; S: PStr; Snap, Data: PByte;
+  Bad, Stream, Fatal, Shared: Boolean; S: PStr; Snap, Data: PByte; SnapCharge: THeapExternalCharge;
+
+  { frees the copy, with its charge }
+  procedure FreeSnap;
+  begin
+    if Snap <> nil then FreeMem(Snap);
+    Snap := nil;
+    SnapCharge.Clear;
+  end;
 
   function Fail: Boolean;
   begin
-    if Snap <> nil then FreeMem(Snap);
+    FreeSnap;
     Result := False;
   end;
 
+  { a counting pass (Charge, no Dest) or a writing pass of the encoding's decoder }
+  function DecodeInto(AFatal, ACharge: Boolean; Dest: PWideChar; DestCap: SizeInt; out Count: SizeInt): Boolean;
+  begin
+    if Utf16 then
+      Result := Utf16DecodeInto(@Kept[0], PL, Data, N, Stream, AFatal, ACharge, BigEndian, Dest, DestCap, Count,
+        Consumed, Bad)
+    else
+      Result := Utf8DecodeInto(@Kept[0], PL, Data, N, Stream, AFatal, ACharge, Dest, DestCap, Count, Consumed, Bad);
+  end;
+
 begin
-  if (Argc < 4) or not IsByteArray(Args[1]) or not IsByteArray(Args[2]) then
-    Exit(ThrowTypeError('utf8Decode: the arguments are not two byte arrays and two flags'));
   O := ObjOf(Args[1]);
   if TAOutOfBounds(O) then PL := 0 else PL := TALength(O);
-  if PL > Length(Kept) then Exit(ThrowTypeError('utf8Decode: more than three kept bytes'));
+  if PL > Length(Kept) then Exit(ThrowTypeError('the decoder kept more than three bytes'));
   for I := 0 to PL - 1 do Kept[I] := TAData(O)[I];
   Stream := Args[3] = VTrue;
   Fatal := Args[4] = VTrue;
@@ -902,15 +1011,17 @@ begin
   if TAOutOfBounds(O) then N := 0 else N := TALength(O);
   Shared := (N > 0) and IsSharedBuffer(O^.Aux1);
   Snap := nil;
+  SnapCharge := Default(THeapExternalCharge);
   if Shared then
   begin
-    if not ReserveHeap(N) then Exit(False);
+    { the copy stays charged until it is freed, so the text's reservation counts it }
+    if not SnapCharge.TryGrow(N) then Exit(ThrowMemoryLimit);
     Snap := GetMem(N);
     if not SnapshotSharedBytes(Args, Snap, N) then Exit(Fail);
     Data := Snap;
   end
   else Data := TAData(ObjOf(Args[2]));
-  if not Utf8DecodeInto(@Kept[0], PL, Data, N, Stream, Fatal, True, nil, 0, Units, Consumed, Bad) then Exit(Fail);
+  if not DecodeInto(Fatal, True, nil, 0, Units) then Exit(Fail);
   if Bad and Fatal then
   begin
     Fail;
@@ -927,8 +1038,7 @@ begin
   PushRoot(MkPtr(S));
   { the allocation may have moved the view's cell: its bytes are found again (a copy stays where it is) }
   if not Shared then Data := TAData(ObjOf(Args[2]));
-  if (Units > 0) and not Utf8DecodeInto(@Kept[0], PL, Data, N, Stream, False, False, StrChars(S), Units, Written,
-    Consumed, Bad) then
+  if (Units > 0) and not DecodeInto(False, False, StrChars(S), Units, Written) then
   begin
     PopRoots(1);
     Exit(Fail);
@@ -936,7 +1046,7 @@ begin
   { the incomplete sequence's bytes, read before the result's allocations can move the view }
   RestLen := PL + N - Consumed;
   for I := 0 to RestLen - 1 do Rest[I] := DecodeByteAt(@Kept[0], PL, Data, Consumed + I);
-  if Snap <> nil then FreeMem(Snap);
+  FreeSnap;
   PushRoot(MkPtr(NewArray(0, 2)));
   PushRoot(MkPtr(NewArray(0, RestLen)));
   { TempTop read once: each threadvar read in a statement of its own }
@@ -947,6 +1057,20 @@ begin
   Res := RootAt(At - 1);
   PopRoots(3);
   Result := True;
+end;
+
+function Host_Utf8Decode(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+begin
+  if (Argc < 4) or not IsByteArray(Args[1]) or not IsByteArray(Args[2]) then
+    Exit(ThrowTypeError('utf8Decode: the arguments are not two byte arrays and two flags'));
+  Result := DecodeKeptAndBytes(Args, Res, False, False);
+end;
+
+function Host_Utf16Decode(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+begin
+  if (Argc < 5) or not IsByteArray(Args[1]) or not IsByteArray(Args[2]) then
+    Exit(ThrowTypeError('utf16Decode: the arguments are not two byte arrays and three flags'));
+  Result := DecodeKeptAndBytes(Args, Res, True, Args[5] = VTrue);
 end;
 
 { encodingFor(label): the encoding a TextDecoder label names (WHATWG Encoding's "get an encoding": the label without
@@ -995,14 +1119,14 @@ begin
   end;
 end;
 
-{ an encoding encodingFor answered, from a call's argument: False when V is not one at or above First }
-function EncodingArg(V: TValue; First: Integer; out Enc: Integer): Boolean;
+{ an encoding encodingFor answered, from a call's argument: False when V is not one from First to Last }
+function EncodingArg(V: TValue; First, Last: Integer; out Enc: Integer): Boolean;
 var E: Double;
 begin
   Result := False;
   if not IsNumber(V) then Exit;
   E := NumOf(V);
-  if (E < First) or (E >= ENCODING_COUNT) or (Frac(E) <> 0) then Exit;
+  if (E < First) or (E > Last) or (Frac(E) <> 0) then Exit;
   Enc := Trunc(E);
   Result := True;
 end;
@@ -1011,7 +1135,7 @@ end;
 function Host_EncodingName(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var Enc: Integer;
 begin
-  if (Argc < 1) or not EncodingArg(Args[1], ENCODING_UTF8, Enc) then
+  if (Argc < 1) or not EncodingArg(Args[1], ENCODING_UTF8, ENCODING_COUNT - 1, Enc) then
     Exit(ThrowTypeError('encodingName: the argument is not an encoding'));
   Res := StrFromUnicode(UnicodeString(ENCODING_NAMES[Enc]));
   Result := True;
@@ -1027,16 +1151,24 @@ end;
   again after each poll. }
 function Host_SingleByteDecode(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var O: PObj; Enc: Integer; N, I, Done, Len: SizeInt; Fatal, Shared: Boolean; S: PStr; Snap, Data: PByte;
-  D: PWideChar; B: Byte; CP: Word;
+  D: PWideChar; B: Byte; CP: Word; SnapCharge: THeapExternalCharge;
+
+  { frees the copy, with its charge }
+  procedure FreeSnap;
+  begin
+    if Snap <> nil then FreeMem(Snap);
+    Snap := nil;
+    SnapCharge.Clear;
+  end;
 
   function Fail: Boolean;
   begin
-    if Snap <> nil then FreeMem(Snap);
+    FreeSnap;
     Result := False;
   end;
 
 begin
-  if (Argc < 3) or not EncodingArg(Args[1], ENCODING_UTF8 + 1, Enc) or not IsByteArray(Args[2]) then
+  if (Argc < 3) or not EncodingArg(Args[1], ENCODING_UTF8 + 1, ENCODING_SINGLE_BYTE_LAST, Enc) or not IsByteArray(Args[2]) then
     Exit(ThrowTypeError('singleByteDecode: the arguments are not a single-byte encoding, a byte array and a flag'));
   Fatal := Args[3] = VTrue;
   O := ObjOf(Args[2]);
@@ -1044,10 +1176,12 @@ begin
   if N > MAX_STRING_LENGTH then Exit(ThrowError('RangeError', 'Invalid string length'));
   Shared := (N > 0) and IsSharedBuffer(O^.Aux1);
   Snap := nil;
+  SnapCharge := Default(THeapExternalCharge);
   if Shared then
   begin
-    { the copy charges its bytes as it is made, which is this decode's charge }
-    if not ReserveHeap(N) then Exit(False);
+    { the copy charges its bytes to an instruction limit as it is made, which is this decode's charge, and stays
+      charged against the memory limit until it is freed, so the text's reservation counts it }
+    if not SnapCharge.TryGrow(N) then Exit(ThrowMemoryLimit);
     Snap := GetMem(N);
     if not SnapshotSharedBytes(Args, Snap, N) then Exit(Fail);
   end;
@@ -1105,7 +1239,7 @@ begin
     end;
     Inc(Done, Len);
   end;
-  if Snap <> nil then FreeMem(Snap);
+  FreeSnap;
   Res := RootAt(TempTop - 1);
   PopRoots(1);
   Result := True;
@@ -2873,6 +3007,7 @@ begin
   DefineNative(RootAt(TempTop - 1), 'utf8Length', Host_Utf8Length, 1);
   DefineNative(RootAt(TempTop - 1), 'utf8Write', Host_Utf8Write, 3);
   DefineNative(RootAt(TempTop - 1), 'utf8Decode', Host_Utf8Decode, 4);
+  DefineNative(RootAt(TempTop - 1), 'utf16Decode', Host_Utf16Decode, 5);
   DefineNative(RootAt(TempTop - 1), 'encodingFor', Host_EncodingFor, 1);
   DefineNative(RootAt(TempTop - 1), 'encodingName', Host_EncodingName, 1);
   DefineNative(RootAt(TempTop - 1), 'singleByteDecode', Host_SingleByteDecode, 3);

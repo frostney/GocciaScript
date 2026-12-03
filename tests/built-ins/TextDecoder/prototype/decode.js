@@ -733,3 +733,90 @@ describe("TextDecoder.prototype.decode with a single-byte encoding", () => {
     expect(() => new TextDecoder("latin1").decode("abc")).toThrow(TypeError);
   });
 });
+
+describe("TextDecoder.prototype.decode with UTF-16", () => {
+  const le = (...units) => new Uint8Array(units.flatMap((u) => [u & 0xFF, u >> 8]));
+  const be = (...units) => new Uint8Array(units.flatMap((u) => [u >> 8, u & 0xFF]));
+
+  test("decodes UTF-16LE and UTF-16BE code units", () => {
+    expect(new TextDecoder("utf-16le").decode(le(0x41, 0xE9, 0x20AC))).toBe("Aé€");
+    expect(new TextDecoder("utf-16be").decode(be(0x41, 0xE9, 0x20AC))).toBe("Aé€");
+  });
+
+  test("decodes a surrogate pair as one code point", () => {
+    expect(new TextDecoder("utf-16le").decode(le(0xD83D, 0xDE00))).toBe("\u{1F600}");
+    expect(new TextDecoder("utf-16be").decode(be(0xD83D, 0xDE00))).toBe("\u{1F600}");
+  });
+
+  test("decodes a lone trail surrogate as U+FFFD", () => {
+    expect(new TextDecoder("utf-16le").decode(le(0x41, 0xDE00, 0x42))).toBe("A�B");
+  });
+
+  test("decodes a lead surrogate before another code unit as U+FFFD, then decodes that code unit", () => {
+    expect(new TextDecoder("utf-16le").decode(le(0xD83D, 0x41))).toBe("�A");
+    expect(new TextDecoder("utf-16le").decode(le(0xD83D, 0xD83D, 0xDE00))).toBe("�\u{1F600}");
+  });
+
+  test("decodes a lead surrogate at the end as U+FFFD", () => {
+    expect(new TextDecoder("utf-16le").decode(le(0x41, 0xD83D))).toBe("A�");
+  });
+
+  test("decodes a lead surrogate and one byte at the end as one U+FFFD", () => {
+    const bytes = new Uint8Array([0x3D, 0xD8, 0x41]);
+    expect(new TextDecoder("utf-16le").decode(bytes)).toBe("�");
+  });
+
+  test("decodes an odd byte at the end as U+FFFD", () => {
+    expect(new TextDecoder("utf-16le").decode(new Uint8Array([0x41, 0x00, 0x42]))).toBe("A�");
+    expect(new TextDecoder("utf-16be").decode(new Uint8Array([0x00]))).toBe("�");
+  });
+
+  test("keeps an odd byte across streamed calls", () => {
+    const d = new TextDecoder("utf-16le");
+    expect(d.decode(new Uint8Array([0x41]), { stream: true })).toBe("");
+    expect(d.decode(new Uint8Array([0x00, 0x42]), { stream: true })).toBe("A");
+    expect(d.decode(new Uint8Array([0x00]))).toBe("B");
+  });
+
+  test("keeps a lead surrogate across streamed calls", () => {
+    const d = new TextDecoder("utf-16be");
+    const bytes = be(0xD83D, 0xDE00);
+    expect(d.decode(bytes.subarray(0, 2), { stream: true })).toBe("");
+    expect(d.decode(bytes.subarray(2, 3), { stream: true })).toBe("");
+    expect(d.decode(bytes.subarray(3))).toBe("\u{1F600}");
+  });
+
+  test("decodes what a stream kept as an error when the stream ends", () => {
+    const d = new TextDecoder("utf-16le");
+    expect(d.decode(le(0xD83D), { stream: true })).toBe("");
+    expect(d.decode()).toBe("�");
+    expect(d.decode(le(0x41))).toBe("A");
+  });
+
+  test("a fatal decoder throws TypeError for a lone surrogate or an odd byte", () => {
+    expect(() => new TextDecoder("utf-16le", { fatal: true }).decode(le(0xDE00))).toThrow(TypeError);
+    expect(() => new TextDecoder("utf-16le", { fatal: true }).decode(le(0xD83D))).toThrow(TypeError);
+    expect(() => new TextDecoder("utf-16be", { fatal: true }).decode(new Uint8Array([0]))).toThrow(TypeError);
+  });
+
+  test("a fatal decoder decodes after an error", () => {
+    const d = new TextDecoder("utf-16le", { fatal: true });
+    expect(() => d.decode(le(0x41, 0xDE00))).toThrow(TypeError);
+    expect(d.decode(le(0x42))).toBe("B");
+  });
+
+  test("strips a byte order mark at the start unless ignoreBOM is set", () => {
+    expect(new TextDecoder("utf-16le").decode(le(0xFEFF, 0x41))).toBe("A");
+    expect(new TextDecoder("utf-16be").decode(be(0xFEFF, 0x41))).toBe("A");
+    expect(new TextDecoder("utf-16le", { ignoreBOM: true }).decode(le(0xFEFF, 0x41))).toBe("﻿A");
+  });
+
+  test("keeps a byte order mark in the other byte order, which decodes as U+FFFE", () => {
+    expect(new TextDecoder("utf-16le").decode(be(0xFEFF, 0x41))).toBe("￾䄀");
+  });
+
+  test("decodes a long input across the host's chunks", () => {
+    const units = Array.from({ length: 10000 }, (_, i) => 0x41 + (i % 26));
+    expect(new TextDecoder("utf-16le").decode(le(...units))).toBe(String.fromCharCode(...units));
+  });
+});

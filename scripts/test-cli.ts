@@ -2377,6 +2377,42 @@ ${copy};
   }
 }
 
+console.log("--max-memory (TextDecoder's copy of a SharedArrayBuffer counts with the text it decodes to)...");
+{
+  // Decoded as latin1, N bytes make 2N bytes of text, and TextDecoder decodes a
+  // SharedArrayBuffer from an N-byte copy. Under 48 MiB, 13 MiB of input and its
+  // text (39 MiB) fit with the engine's baseline only while the copy goes
+  // uncounted; with it they need 52 MiB. A separate process: the buffer's block
+  // counts against every engine in the process, as a test file's would against
+  // the test runner's parallel workers.
+  const MiB = 1024 * 1024;
+  const dir = mkdtemp("goccia-textdecoder-shared-copy-");
+  try {
+    const path = join(dir, "decode.js");
+    writeFileSync(path, `
+const decode = (label, size) => {
+  Goccia.gc();
+  try {
+    return new TextDecoder(label).decode(new Uint8Array(new SharedArrayBuffer(size)).fill(0x41)).length;
+  } catch (error) {
+    return error instanceof RangeError ? "RangeError" : String(error);
+  }
+};
+const results = [decode("latin1", ${13 * MiB}), decode("utf-8", ${13 * MiB}), decode("utf-16le", ${17 * MiB})];
+for (const _ of [1, 2, 3]) results.push(decode("latin1", ${6 * MiB}), decode("utf-16le", ${6 * MiB}));
+console.log(JSON.stringify(results));
+`);
+    const res = await $`${RUNNER} --max-memory=48MiB --timeout=30000 ${path} 2>&1`.quiet().nothrow();
+    const out = res.text();
+    const expected = JSON.stringify(["RangeError", "RangeError", "RangeError",
+      ...[1, 2, 3].flatMap(() => [6 * MiB, 3 * MiB])]);
+    if (res.exitCode !== 0 || !containsLine(out, expected))
+      throw new Error(`A shared decode's copy should be charged until it is freed, expected ${expected}: ${out}`);
+  } finally {
+    clean(dir);
+  }
+}
+
 console.log("--max-memory (memory outside the heap is charged; sized allocations are refused before they are made)...");
 {
   // Each script grows memory the collected heap did not count before #1173:

@@ -65,6 +65,31 @@ const AREAS = [
       "unsupported-encodings.any.js": "every subtest decodes through XMLHttpRequest, which GocciaScript does not ship",
     },
   },
+  {
+    directory: "dom/events",
+    run: {
+      "AddEventListenerOptions-once.any.js": {},
+      "AddEventListenerOptions-passive.any.js": {},
+      "AddEventListenerOptions-signal.any.js": {},
+      "Event-constructors.any.js": {},
+      "Event-isTrusted.any.js": {},
+      "EventTarget-add-remove-listener.any.js": {},
+      "EventTarget-addEventListener.any.js": {},
+      "EventTarget-constructible.any.js": {},
+      "EventTarget-removeEventListener.any.js": {},
+    },
+    leftOut: {},
+  },
+  {
+    directory: "dom/abort",
+    run: {
+      "abort-signal-any.any.js": {},
+      "AbortSignal.any.js": {},
+      "event.any.js": {},
+      "timeout.any.js": {},
+    },
+    leftOut: {},
+  },
 ];
 
 // WPT support scripts replaced by a stand-in in helpers/, with the reason.
