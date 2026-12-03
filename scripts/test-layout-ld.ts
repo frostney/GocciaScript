@@ -11,9 +11,12 @@
  */
 
 import { createRequire } from "node:module";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 const require = createRequire(import.meta.url);
-const { procedureSections, textAddress, pickSection, shiftSection, scriptObjects, layoutSeeds } = require("./layout/ld.bfd");
+const { procedureSections, textAddress, rankSections, shiftSection, scriptObjects, scriptPath, layoutSeeds } = require("./layout/ld.bfd");
 
 let passed = 0;
 
@@ -121,21 +124,22 @@ console.log("textAddress()...");
   throws(() => textAddress(noText), /no \.text/, "a program without .text is refused");
 }
 
-console.log("pickSection()...");
+console.log("rankSections()...");
 {
   const objects = [
     Array.from({ length: 50 }, (_, i) => ({ name: `.text.n_a_$$_p${i}`, alignAt: i })),
     Array.from({ length: 50 }, (_, i) => ({ name: `.text.n_b_$$_p${i}`, alignAt: 100 + i })),
   ];
-  const picks = ["1", "2", "3", "4", "5", "6", "7", "8"].map((seed) => pickSection(objects, seed));
-  assert(new Set(picks.map((p) => p.name)).size >= 6, "seeds pick different procedures");
-  assert(new Set(picks.map((p) => p.object)).size === 2, "in any object");
-  assertEqual(pickSection(objects, "3").name, picks[2].name, "the same seed picks the same procedure");
-  // Another build: the PR adds a procedure and drops none; a seed's pick stays unless the new one hashes lower.
+  const firsts = ["1", "2", "3", "4", "5", "6", "7", "8"].map((seed) => rankSections(objects, seed)[0]);
+  assert(new Set(firsts.map((p) => p.name)).size >= 6, "seeds put different procedures first");
+  assert(new Set(firsts.map((p) => p.object)).size === 2, "from any object");
+  assertEqual(rankSections(objects, "3").length, 100, "every procedure is ranked");
+  assertEqual(rankSections(objects, "3")[0].name, firsts[2].name, "the same seed ranks the same way");
+  // Another build: the PR adds a procedure and drops none; a seed's first stays unless the new one hashes lower.
   const grown = [[...objects[0], { name: ".text.n_a_$$_added", alignAt: 999 }], objects[1]];
-  const kept = picks.filter((p, i) => pickSection(grown, String(i + 1)).name === p.name).length;
-  assert(kept >= 6, `a build with one more procedure keeps most seeds' picks (${kept} of 8)`);
-  assertEqual(pickSection([[], []], "1"), null, "no procedure, no pick");
+  const kept = firsts.filter((p, i) => rankSections(grown, String(i + 1))[0].name === p.name).length;
+  assert(kept >= 6, `a build with one more procedure keeps most seeds' first picks (${kept} of 8)`);
+  assertEqual(rankSections([[], []], "1").length, 0, "no procedure, nothing ranked");
 }
 
 console.log("shiftSection()...");
@@ -151,6 +155,12 @@ console.log("shiftSection()...");
   assertEqual(String(bytes.readBigUInt64LE(alignAt[1])), "16", "the input is left as it was");
   const { bytes: wide, alignAt: wideAt } = elfObject([[".text.n_unit_$$_w", 8192]]);
   assertEqual(String(shiftSection(wide, wideAt[0]).readBigUInt64LE(wideAt[0])), "8192", "a larger alignment stays");
+}
+
+console.log("scriptPath()...");
+{
+  assertEqual(scriptPath("/tmp/a b/x.o"), '"/tmp/a b/x.o"', "a path is quoted, spaces and all");
+  throws(() => scriptPath('/tmp/a"b.o'), /has a quote/, "a quote cannot be named in a linker script");
 }
 
 console.log("scriptObjects()...");
@@ -175,8 +185,20 @@ console.log("scriptObjects()...");
   ].join("\n");
   assertEqual(
     scriptObjects(script),
-    ["/lib/x86_64-linux-gnu/crti.o", "build/compiled/targets/benchmarkrunner/GocciaBenchmarkRunner.o", "/opt/fpc/units/rtl/system.o"],
-    "the objects of the INPUT lists, in order, without libraries",
+    [
+      { file: "/lib/x86_64-linux-gnu/crti.o", line: 2 },
+      { file: "build/compiled/targets/benchmarkrunner/GocciaBenchmarkRunner.o", line: 3 },
+      { file: "/opt/fpc/units/rtl/system.o", line: 4 },
+    ],
+    "the objects of the INPUT lists, in order, with their lines, without libraries",
+  );
+  assertEqual(
+    scriptObjects('INPUT(\n"/build dir/a.o"\n  /indented/b.o\n)'),
+    [
+      { file: "/build dir/a.o", line: 1 },
+      { file: "/indented/b.o", line: 2 },
+    ],
+    "a quoted path is unquoted, and an indented one is taken",
   );
 }
 
@@ -187,6 +209,61 @@ console.log("layoutSeeds()...");
   assertEqual(layoutSeeds("2 2"), ["2"], "a repeated seed links once");
   throws(() => layoutSeeds("0"), /whole number of 1 or more/, "seed 0 is the program as built");
   throws(() => layoutSeeds("x"), /whole number/, "a seed is a number");
+}
+
+// The wrapper end to end, on a program GNU as and ld build: its layouts keep
+// .text's start and the code before the moved procedure, move the rest, differ
+// from each other, and run. Linux on x86-64 with binutils only.
+const binutils = (tool: string) => Bun.spawnSync(["sh", "-c", `command -v ${tool}`]).exitCode === 0;
+if (process.platform === "linux" && process.arch === "x64" && binutils("as") && binutils("ld.bfd") && binutils("nm")) {
+  console.log("ld.bfd relinks...");
+  const dir = mkdtempSync(join(tmpdir(), "goccia-layout-test-"));
+  try {
+    // A space in the path: FPC then quotes the object in its link script.
+    const build = join(dir, "build dir");
+    mkdirSync(build);
+    const procedures = Array.from({ length: 40 }, (_, i) => `.section .text.n_p${i},"ax",@progbits\n.globl p${i}\np${i}: ret\n.skip ${(i * 7) % 40}, 0x90\n`);
+    writeFileSync(
+      join(build, "t.s"),
+      `${procedures.join("")}.section .text.n_start,"ax",@progbits\n.globl _start\n_start: call p0\n mov $60, %eax\n xor %edi, %edi\n syscall\n`,
+    );
+    const as = Bun.spawnSync(["as", "--64", "-o", join(build, "t.o"), join(build, "t.s")]);
+    assertEqual(as.exitCode, 0, `as assembles the test program: ${as.stderr.toString()}`);
+    // FPC's link scripts add to ld's default script, as this one does.
+    writeFileSync(join(build, "link.res"), `INPUT(\n"${join(build, "t.o")}"\n)\nSECTIONS\n{\n  .fpcdata : { KEEP (*(.fpc)) }\n}\nINSERT AFTER .data;\n`);
+    const program = join(build, "prog");
+    const wrapper = Bun.spawnSync(["node", join(import.meta.dir, "layout", "ld.bfd"), "-o", program, "-T", join(build, "link.res"), "-e", "_start"], {
+      env: { ...process.env, GOCCIA_LAYOUT_SEEDS: "1 2 3", TMPDIR: build },
+    });
+    assertEqual(wrapper.exitCode, 0, `the wrapper links the program and its layouts: ${wrapper.stderr.toString()}`);
+    const symbols = (file: string) =>
+      new Map(
+        Bun.spawnSync(["nm", file])
+          .stdout.toString()
+          .trim()
+          .split("\n")
+          .map((line) => line.split(" "))
+          .filter(([, type, name]) => type === "T" && /^p\d+$/.test(name))
+          .map(([address, , name]) => [name, BigInt(`0x${address}`)]),
+      );
+    const base = symbols(program);
+    assertEqual(base.size, 40, "the program has its 40 procedures");
+    const layouts = ["1", "2", "3"].map((seed) => `${program}-layout${seed}`);
+    const moves: string[] = [];
+    for (const layout of layouts) {
+      assertEqual(String(textAddress(readFileSync(layout))), String(textAddress(readFileSync(program))), `${layout}: .text starts where it did`);
+      const laid = symbols(layout);
+      const moved = [...base.keys()].filter((name) => laid.get(name) !== base.get(name));
+      assert(moved.length > 0, `${layout}: some code moved`);
+      const first = Number(moved[0].slice(1));
+      assert([...base.keys()].every((name) => (Number(name.slice(1)) < first) === (laid.get(name) === base.get(name))), `${layout}: code before the moved procedure stays, and from it on moves`);
+      assertEqual(Bun.spawnSync([layout]).exitCode, 0, `${layout} runs`);
+      moves.push(moved[0]);
+    }
+    assertEqual(new Set(moves).size, 3, "each seed moves code from another procedure");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 console.log(`\nlayout-ld: ${passed} assertions passed.`);

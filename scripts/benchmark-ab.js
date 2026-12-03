@@ -245,7 +245,9 @@ function passMemory(files) {
 }
 
 // totalDurationNanoseconds is one pass's time: the files' median runs, one
-// after another, as the runner reports a run of one file at a time.
+// after another, as the runner reports a run of one file at a time. layouts is
+// how many a full set of repetitions runs; a file cut short by the budget
+// runs fewer.
 function report(files, repetitions, layouts = 1) {
   return {
     files,
@@ -268,7 +270,7 @@ function writeReports(binaries, files, options) {
     }
     const output = binary.name === 'baseline' ? options.baselineOutput : options.candidateOutput;
     const partial = `${output}.partial`;
-    fs.writeFileSync(partial, `${JSON.stringify(report(merged, options.repetitions, binary.commands.length), null, 2)}\n`);
+    fs.writeFileSync(partial, `${JSON.stringify(report(merged, options.repetitions, Math.min(binary.commands.length, options.repetitions)), null, 2)}\n`);
     fs.renameSync(partial, output);
   }
   return candidateFailed;
