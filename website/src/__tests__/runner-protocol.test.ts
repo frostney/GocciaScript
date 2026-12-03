@@ -8,36 +8,9 @@ import {
   parseRunnerReport,
   scriptDurationMs,
 } from "@/lib/runner-protocol";
-import type { VendorFeatureSet } from "@/lib/vendor-manifest";
+import { WASM_CURRENT_FEATURES as FEATURES } from "./wasm-test-env";
 
 const OPTIONS = { asi: true, compatVar: false, compatFunction: false };
-
-const FEATURES: VendorFeatureSet = {
-  loader: [
-    "--allow-net",
-    "--compat-asi",
-    "--deny-read",
-    "--ignore-config-permissions",
-    "--max-instructions",
-    "--max-memory",
-    "--max-stack",
-    "--output",
-    "--timeout",
-  ],
-  testRunner: [
-    "--allow-net",
-    "--compat-asi",
-    "--deny-read",
-    "--ignore-config-permissions",
-    "--max-instructions",
-    "--max-memory",
-    "--max-stack",
-    "--no-progress",
-    "--no-results",
-    "--output",
-    "--timeout",
-  ],
-};
 
 const FILES = {
   testFile: "/tmp/x/inline-test.js",

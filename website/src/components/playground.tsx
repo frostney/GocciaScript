@@ -551,11 +551,13 @@ export function Playground({
     redeployedEngines[version] ?? browserEngines?.[version];
   const binaryKind = runnerBinaryKind(runner);
   // The module this runner would load in the browser, and about how much
-  // the first run downloads.
+  // the first run downloads (brotli-11 transfer size, falling back to gzip).
   const offeredModule = browserEngineEntry
     ? {
         url: browserEngineEntry.modules[binaryKind],
-        gzipBytes: browserEngineEntry.modules.gzipBytes?.[binaryKind],
+        downloadBytes:
+          browserEngineEntry.modules.brotliBytes?.[binaryKind] ??
+          browserEngineEntry.modules.gzipBytes?.[binaryKind],
       }
     : null;
   const runInBrowser = runsInBrowser({
@@ -794,8 +796,8 @@ export function Playground({
           {
             kind: "meta",
             text: `loading ${binary}${
-              browserModule.gzipBytes
-                ? ` (about ${formatBytes(browserModule.gzipBytes)})`
+              browserModule.downloadBytes
+                ? ` (about ${formatBytes(browserModule.downloadBytes)})`
                 : ""
             }…`,
           },
@@ -1419,8 +1421,8 @@ export function Playground({
             label="Run in browser"
             // Say what opting in costs: the first run downloads the module.
             description={
-              offeredModule?.gzipBytes
-                ? `Downloads about ${formatBytes(offeredModule.gzipBytes)} once`
+              offeredModule?.downloadBytes
+                ? `Downloads about ${formatBytes(offeredModule.downloadBytes)} once`
                 : "Downloads the engine once"
             }
             value={runInBrowser}

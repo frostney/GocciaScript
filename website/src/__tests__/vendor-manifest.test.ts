@@ -398,7 +398,7 @@ describe("WebAssembly modules", () => {
   });
 
   test("module sizes survive normalization; malformed sizes drop alone", () => {
-    const entry = (gzipBytes: unknown) =>
+    const entry = (sizes: { brotliBytes?: unknown; gzipBytes?: unknown }) =>
       normalizeManifest({
         defaultVersion: "nightly",
         versions: [
@@ -408,15 +408,57 @@ describe("WebAssembly modules", () => {
               loader: "nightly/GocciaRunner",
               testRunner: "nightly/GocciaTestRunner",
             },
-            wasm: { ...nightlyWasm, gzipBytes },
+            wasm: { ...nightlyWasm, ...sizes },
           },
         ],
       }).versions[0];
-    expect(entry({ loader: 10, testRunner: 20 }).wasm).toEqual({
+    expect(
+      entry({
+        brotliBytes: { loader: 8, testRunner: 15, icuData: 25 },
+        gzipBytes: { loader: 10, testRunner: 20 },
+      }).wasm,
+    ).toEqual({
+      ...nightlyWasm,
+      brotliBytes: { loader: 8, testRunner: 15, icuData: 25 },
+      gzipBytes: { loader: 10, testRunner: 20 },
+    });
+    expect(entry({ gzipBytes: { loader: "10" } }).wasm).toEqual(nightlyWasm);
+    expect(
+      entry({
+        brotliBytes: { loader: "bad" },
+        gzipBytes: { loader: 10, testRunner: 20 },
+      }).wasm,
+    ).toEqual({
       ...nightlyWasm,
       gzipBytes: { loader: 10, testRunner: 20 },
     });
-    expect(entry({ loader: "10" }).wasm).toEqual(nightlyWasm);
+    expect(
+      entry({
+        brotliBytes: { loader: 8, testRunner: 15 },
+        gzipBytes: { loader: Number.NaN, testRunner: 20 },
+      }).wasm,
+    ).toEqual({
+      ...nightlyWasm,
+      brotliBytes: { loader: 8, testRunner: 15 },
+    });
+    expect(
+      entry({
+        brotliBytes: { loader: 0, testRunner: 15 },
+        gzipBytes: { loader: 10, testRunner: 20 },
+      }).wasm,
+    ).toEqual({
+      ...nightlyWasm,
+      gzipBytes: { loader: 10, testRunner: 20 },
+    });
+    expect(
+      entry({
+        brotliBytes: { loader: 8, testRunner: 15, icuData: -1 },
+        gzipBytes: { loader: 10, testRunner: 20 },
+      }).wasm,
+    ).toEqual({
+      ...nightlyWasm,
+      gzipBytes: { loader: 10, testRunner: 20 },
+    });
   });
 
   test("listBrowserEngines offers only public-safe versions with modules", () => {
