@@ -11,6 +11,8 @@
   const defineProperty = Object.defineProperty, getOwnPropertyDescriptor = Object.getOwnPropertyDescriptor, ReflectApply = Reflect.apply, MathMax = Math.max;
   const ObjectCreate = Object.create, ObjectSetPrototypeOf = Object.setPrototypeOf;
   const NumberIsFinite = Number.isFinite, MAX_SAFE_INTEGER = Number.MAX_SAFE_INTEGER;
+  // the engine's WeakRef (builtins5 installs it before any host prelude runs), for AbortSignal's weak source links
+  const WeakRefCtor = G.WeakRef, weakDeref = G.WeakRef.prototype.deref;
   const hidden = (o, k, v) => defineProperty(o, k, { __proto__: null, value: v, writable: true, enumerable: false, configurable: true });
   // a list append that defines the index (a setter on Array.prototype must not see it)
   const append = (list, v) => { defineProperty(list, list.length, { __proto__: null, value: v, writable: true, enumerable: true, configurable: true }); };
@@ -274,7 +276,9 @@
     #onabort = null;
     #onabortListener = null;
     #deadline = -1;   // AbortSignal.timeout's: the hrNow time it aborts at, observed when its state is read
-    // DOM § 3.2: a signal AbortSignal.any() made is dependent; it links only to signals that are not, its sources
+    // DOM § 3.2: a signal AbortSignal.any() made is dependent; it links only to signals that are not, its sources.
+    // It holds them weakly (WeakRefs), as the standard's weak set does, so a source nothing else reaches can be
+    // collected; a source holds its dependents strongly, so a dependent lives while a source can still abort it.
     #dependent = false;
     #sources = [];
     #dependents = [];
@@ -354,8 +358,8 @@
     }
     #linkTo(source) {
       const sources = this.#sources;
-      for (let i = 0; i < sources.length; i++) if (sources[i] === source) return;
-      append(sources, source);
+      for (let i = 0; i < sources.length; i++) if (ReflectApply(weakDeref, sources[i], []) === source) return;
+      append(sources, new WeakRefCtor(source));
       append(source.#dependents, this);
     }
     static abort(reason = undefined) {
@@ -385,7 +389,12 @@
       for (let i = 0; i < list.length; i++) {
         const x = list[i];
         if (!x.#dependent) s.#linkTo(x);
-        else for (let j = 0; j < x.#sources.length; j++) s.#linkTo(x.#sources[j]);
+        else {
+          for (let j = 0; j < x.#sources.length; j++) {
+            const source = ReflectApply(weakDeref, x.#sources[j], []);
+            if (source !== undefined) s.#linkTo(source);
+          }
+        }
       }
       return s;
     }

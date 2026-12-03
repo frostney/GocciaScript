@@ -120,6 +120,36 @@ describe("AbortSignal.any", () => {
     });
   });
 
+  test("does not keep a source alive while it has not aborted", () => {
+    let controller = new AbortController();
+    const dependent = AbortSignal.any([controller.signal]);
+    const ref = new WeakRef(controller.signal);
+    controller = null;
+    const result = new Promise((resolve) => {
+      queueMicrotask(() => {});
+      queueMicrotask(() => {
+        Goccia.gc();
+      });
+      queueMicrotask(() => {
+        Goccia.gc();
+        resolve(ref.deref());
+      });
+    });
+    return result.then((value) => {
+      expect(value).toBe(undefined);
+      expect(dependent.aborted).toBe(false);
+    });
+  });
+
+  test("links to a dependent's sources, not to the dependent", () => {
+    const controller = new AbortController();
+    const inner = AbortSignal.any([controller.signal]);
+    const outer = AbortSignal.any([inner]);
+    controller.abort("reason");
+    expect(outer.aborted).toBe(true);
+    expect(outer.reason).toBe("reason");
+  });
+
   test("rejects a member that is not an AbortSignal", () => {
     expect(() => AbortSignal.any([{}])).toThrow(TypeError);
   });
