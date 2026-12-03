@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import path from "node:path";
 
 /** What running a vendored binary's usage text found. */
 export type BinaryProbe = {
@@ -67,4 +68,40 @@ export function probeBinary(binaryPath: string): BinaryProbe {
     flags: Array.from(flags).sort(),
     startFailure: started || flags.size > 0 ? null : firstFailure,
   };
+}
+
+/** A vendored version's runner and test runner, as paths under `vendor/`. */
+export type VendoredBinaries = { loader: string; testRunner: string };
+
+/** The flags a version's runner and test runner advertise. */
+export type VendoredFeatures = { loader: string[]; testRunner: string[] };
+
+/** Each entry with the flags its binaries advertise on this machine, in place
+ *  of any an earlier build recorded: whether a binary starts depends on the
+ *  machine as well as the binary, so every entry is probed on every build,
+ *  whatever path vendored it (a fresh download, a cache hit, or the cached
+ *  nightly a failed fetch falls back to). A binary that cannot start
+ *  advertises nothing, so the playground leaves its version out
+ *  (`isPublicExecutionSafe`), and `warn` says which binary and why (#2574). */
+export function probeVendoredEntries<
+  T extends { tag: string; binaries: VendoredBinaries },
+>(
+  entries: readonly T[],
+  vendorDir: string,
+  warn: (message: string) => void,
+): (T & { features: VendoredFeatures })[] {
+  return entries.map((entry) => {
+    const features: VendoredFeatures = { loader: [], testRunner: [] };
+    for (const kind of ["loader", "testRunner"] as const) {
+      const file = entry.binaries[kind];
+      const probe = probeBinary(path.join(vendorDir, file));
+      features[kind] = probe.flags;
+      if (probe.startFailure) {
+        warn(
+          `${entry.tag}: vendor/${file} cannot start on this build machine (${probe.startFailure}); the playground leaves ${entry.tag} out`,
+        );
+      }
+    }
+    return { ...entry, features };
+  });
 }

@@ -79,7 +79,7 @@ import {
   GENERATED_MANIFEST_PATH,
 } from "./ensure-generated-manifest";
 import { resolveArchiveBinaryNames } from "./lib/archive-binaries";
-import { probeBinary } from "./lib/probe-binary";
+import { probeVendoredEntries } from "./lib/probe-binary";
 import {
   checkAssetDigest,
   pruneStagedEngines,
@@ -251,29 +251,6 @@ function findAsset(
   return match;
 }
 
-/** Probe a version's runner and test runner for the flags they advertise.
- *  A binary that cannot start on this build machine advertises none, so the
- *  playground leaves its version out (`isPublicExecutionSafe`); say so here
- *  rather than drop it without a word (#2574). */
-function probeBinaryFeatures(
-  tag: string,
-  binaries: { loader: string; testRunner: string },
-): FeatureSet {
-  const probes = {
-    loader: probeBinary(path.join(VENDOR_DIR, binaries.loader)),
-    testRunner: probeBinary(path.join(VENDOR_DIR, binaries.testRunner)),
-  };
-  for (const kind of ["loader", "testRunner"] as const) {
-    const failure = probes[kind].startFailure;
-    if (failure) {
-      console.warn(
-        `[fetch-binaries] WARN: ${tag}: vendor/${binaries[kind]} cannot start on this build machine (${failure}); the playground leaves ${tag} out`,
-      );
-    }
-  }
-  return { loader: probes.loader.flags, testRunner: probes.testRunner.flags };
-}
-
 async function extractAsset(
   archivePath: string,
   ext: PlatformAsset["ext"],
@@ -434,13 +411,10 @@ async function fetchOne(
     existsSync(path.join(VENDOR_DIR, cached.binaries.testRunner))
   ) {
     console.log(`[fetch-binaries] cache hit: ${tag} (${ghAsset.digest})`);
-    // Probe again rather than trust the cached features: they depend on the
-    // machine as well as the binary, and a binary that cannot start here
-    // must be reported on every build.
-    const features = probeBinaryFeatures(tag, cached.binaries);
+    // The cached features are not reused: `main` probes every entry's
+    // binaries on this machine (`probeVendoredEntries`).
     return {
       ...cached,
-      features,
       isPrerelease: release.prerelease ? true : undefined,
       publishedAt: release.published_at ?? cached.publishedAt ?? null,
     };
@@ -457,14 +431,12 @@ async function fetchOne(
       `gocciascript-${tag}-${asset.os}-${asset.arch}`,
     );
     const binaries = await vendorBinaries(tag, archiveRoot, isWindows);
-    const features = probeBinaryFeatures(tag, binaries);
 
     return {
       tag,
       isPrerelease: release.prerelease ? true : undefined,
       publishedAt: release.published_at ?? null,
       binaries,
-      features,
       sourceAssetDigest: ghAsset.digest ?? null,
     };
   } finally {
@@ -640,6 +612,12 @@ async function main(): Promise<void> {
   }
   versions.push(nightlyEntry);
 
+  // Every entry's flags come from running its binaries on this machine,
+  // whichever path above vendored it.
+  const probed = probeVendoredEntries(versions, VENDOR_DIR, (message) =>
+    console.warn(`[fetch-binaries] WARN: ${message}`),
+  );
+
   // Default to the latest stable pick — that's `versions[0]` because stable
   // entries are pushed newest-first before nightly is appended. Falling back
   // to nightly only happens when no stable was vendored (early-stage repo
@@ -648,7 +626,7 @@ async function main(): Promise<void> {
     versions.find((v) => !v.isPrerelease)?.tag ?? NIGHTLY_TAG;
   const manifest: Manifest = {
     defaultVersion,
-    versions,
+    versions: probed,
   };
   await writeFile(
     MANIFEST_PATH,

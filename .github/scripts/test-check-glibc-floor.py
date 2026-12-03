@@ -34,9 +34,9 @@ def host_glibc():
     return tuple(int(part) for part in version.split("."))
 
 
-def check(target, *paths):
+def check(target, *paths, env=None):
     return subprocess.run(["bash", str(SCRIPT), target, *map(str, paths)],
-                          capture_output=True, text=True)
+                          capture_output=True, text=True, env=env)
 
 
 @unittest.skipUnless(platform.machine() == "x86_64" and shutil.which("cc")
@@ -88,6 +88,19 @@ class CheckGlibcFloor(unittest.TestCase):
         result = check("aarch64-linux", binary)
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("newer than aarch64-linux's limit of 2.17", result.stdout)
+
+    def test_a_binary_readelf_cannot_read_fails(self):
+        # a binary that needs glibc 2.35, so a failure read as "needs nothing" would pass it
+        binary = self.link("hypot", HYPOT, "-lm")
+        fake = self.dir / "fake-bin"
+        fake.mkdir()
+        (fake / "readelf").write_text("#!/bin/sh\nexit 42\n")
+        (fake / "readelf").chmod(0o755)
+        env = dict(os.environ, PATH=f"{fake}{os.pathsep}{os.environ['PATH']}")
+        result = check("x86_64-linux", binary, env=env)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("readelf could not read the version needs", result.stdout)
+        self.assertNotIn("needs glibc (none)", result.stdout)
 
     def test_no_elf_file_is_an_error(self):
         (self.dir / "notes.txt").write_text("not an ELF file")

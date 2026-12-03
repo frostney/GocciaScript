@@ -80,6 +80,13 @@ status=0
 for file in ${files[@]+"${files[@]}"}; do
   is_elf "$file" || continue
   checked=$((checked + 1))
+  # an assignment, not a process substitution, so that readelf failing fails
+  # the check instead of reading as a binary that needs nothing
+  if ! versions="$(needed_glibc_versions "$file")"; then
+    echo "::error file=$file::readelf could not read the version needs of $file"
+    status=1
+    continue
+  fi
   newest=""
   over=()
   while IFS= read -r version; do
@@ -89,7 +96,7 @@ for file in ${files[@]+"${files[@]}"}; do
     if ! printf '%s\n' "$version" | grep -Eq '^[0-9]+(\.[0-9]+)*$' || newer_than "$version" "$limit"; then
       over+=("$version")
     fi
-  done < <(needed_glibc_versions "$file")
+  done <<< "$versions"
 
   if [ "${#over[@]}" -eq 0 ]; then
     echo "$file: needs glibc ${newest:-(none)}; the limit for $target is $limit"
