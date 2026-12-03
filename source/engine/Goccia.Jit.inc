@@ -1438,6 +1438,16 @@ begin
       R[M + 1] := VB;
       Exit(2);
     end;
+  end
+  else if IsObject(G) and (ObjOf(G)^.OKind = okNative) and (ObjOf(G)^.Native <> FuncCallNative) and not MultiRealmAny and
+     (Fr^.Base + M + 2 < STACK_MAX) then
+  begin
+    { a native getter (a DataView's byteLength): the call stub's call of a native, as compiled code calls a native
+      method, without CallValue's }
+    R[M] := G;
+    R[M + 1] := VB;
+    AccessorGetKey := IC^.Key;
+    Exit(2);
   end;
   AccessorGetKey := IC^.Key;
   if not CallValue(G, VB, nil, 0, V) then Exit(0);
@@ -4530,7 +4540,7 @@ end;
   array's element), the megamorphic cache's entry for (shape, key), MegaGet's walk (slot -1: absent, undefined) }
 procedure JitBuildICGetHit;
 var LFound, LFound2, LLoop, K, KeyedAt, LNot1, LNot2: Integer;
-  Fails: array[0..47] of Integer; NF: Integer; P: PByte;
+  Fails: array[0..63] of Integer; NF: Integer; P: PByte;
   procedure AddF(L: Integer); begin Fails[NF] := L; Inc(NF); end;
   procedure ReadSlot(Obj: Integer; Absent: Boolean);
   { the entry's (r9) slot of Obj into [rdx], eax 1 (a negative slot undefined, when Absent) }
@@ -4568,8 +4578,8 @@ var LFound, LFound2, LLoop, K, KeyedAt, LNot1, LNot2: Integer;
   end;
   procedure EmitGetter;
   { the accessor in the entry's (r9) slot of r11: its getter, a compiled function the call stub calls inline (as
-    JH_GetPropAcc's 2), eax 2 and rcx the getter; anything else 0 (JH_GetPropAcc's) }
-  var LO, LV: Integer;
+    JH_GetPropAcc's 2) or a native, eax 2 and rcx the getter; anything else 0 (JH_GetPropAcc's) }
+  var LO, LV, LNat: Integer;
   begin
     Mov32RM(jCX, jR9, PtrInt(@PICEntry(nil)^.Slot));
     MovzxWRM(jR8, jR11, PtrInt(@PObj(nil)^.InlineCap));
@@ -4591,7 +4601,7 @@ var LFound, LFound2, LLoop, K, KeyedAt, LNot1, LNot2: Integer;
     MovRR(jR8, jCX);
     AluRR($21, jR8, jR10, True);                                   { the getter's object }
     CmpBMI(jR8, 4, ckObject); AddF(JccFwd(ccNE));
-    CmpBMI(jR8, PtrInt(@PObj(nil)^.OKind), okFunction); AddF(JccFwd(ccNE));
+    CmpBMI(jR8, PtrInt(@PObj(nil)^.OKind), okFunction); LNat := JccFwd(ccNE);
     TestBMI(jR8, PtrInt(@PObj(nil)^.OFlags), 1); AddF(JccFwd(ccNE));
     MovRI(jAX, QWord(PtrUInt(@MultiRealmAny)));
     CmpBMI(jAX, 0, 0); AddF(JccFwd(ccNE));
@@ -4602,6 +4612,20 @@ var LFound, LFound2, LLoop, K, KeyedAt, LNot1, LNot2: Integer;
     MovRM(jR8, jR8, PtrInt(@PFuncTemplate(nil)^.JitTable));
     MovRMIdx(jAX, jR8, jAX, 0);
     AluRR($85, jAX, jAX, True); AddF(JccFwd(ccE));
+    MovRI(jAX, 2);
+    JB($C3);
+    { a native getter (a DataView's byteLength): the call stub calls it as compiled code calls a native method; not
+      Function.prototype.call, nor %ThrowTypeError% (it reads the key JH_GetPropAcc gives it), one realm }
+    PatchHere(LNat);
+    CmpBMI(jR8, PtrInt(@PObj(nil)^.OKind), okNative); AddF(JccFwd(ccNE));
+    MovRI(jAX, QWord(PtrUInt(@FuncCallNative)));
+    MovRM(jAX, jAX, 0);
+    CmpRM(jAX, jR8, PtrInt(@PObj(nil)^.Native)); AddF(JccFwd(ccE));
+    MovRI(jAX, QWord(PtrUInt(@ThrowerNative)));
+    MovRM(jAX, jAX, 0);
+    CmpRM(jAX, jR8, PtrInt(@PObj(nil)^.Native)); AddF(JccFwd(ccE));
+    MovRI(jAX, QWord(PtrUInt(@MultiRealmAny)));
+    CmpBMI(jAX, 0, 0); AddF(JccFwd(ccNE));
     MovRI(jAX, 2);
     JB($C3);
   end;
