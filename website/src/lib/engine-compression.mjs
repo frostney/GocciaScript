@@ -47,9 +47,14 @@ const VARY_ACCEPT_ENCODING = {
 
 const ENGINE_ASSET_EXTENSIONS = new Set([".wasm", ".dat"]);
 
-/** Escape `path-to-regexp` metacharacters in a literal URL path segment. */
-function escapeRoutePattern(urlPath) {
-  return urlPath.replace(/[\\()[\]{}:*+?]/g, "\\$&");
+/** Percent-encode a path segment per RFC 3986 (also encoding `(`, `)`, and `*`,
+ *  which `encodeURIComponent` leaves literal and `path-to-regexp` treats as
+ *  route metacharacters in Next.js `headers()` / `rewrites()`). */
+export function encodeEnginePathSegment(segment) {
+  return encodeURIComponent(segment).replace(
+    /[()*]/g,
+    (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`,
+  );
 }
 
 /** Discover staged engine assets under `publicDir/engines/` (sorted
@@ -73,7 +78,7 @@ export function listStagedEngineAssets(publicDir) {
       const ext = path.extname(entry.name);
       if (!ENGINE_ASSET_EXTENSIONS.has(ext)) continue;
       const urlPath = `/engines/${[...segments, entry.name]
-        .map(encodeURIComponent)
+        .map(encodeEnginePathSegment)
         .join("/")}`;
       assets.push({
         urlPath,
@@ -117,7 +122,7 @@ export function engineHeaders(publicDir) {
 
   const rules = [];
   for (const asset of assets) {
-    const source = escapeRoutePattern(asset.urlPath);
+    const source = asset.urlPath;
     const brotliContentType =
       asset.ext === ".wasm" ? "application/wasm" : "application/octet-stream";
 
@@ -172,9 +177,8 @@ export function engineRewrites(publicDir) {
   const rules = [];
   for (const asset of listStagedEngineAssets(publicDir)) {
     if (!asset.hasBrotli) continue;
-    const source = escapeRoutePattern(asset.urlPath);
     rules.push({
-      source,
+      source: asset.urlPath,
       has: BROTLI_ACCEPT_ENCODING_HAS,
       destination: `${asset.urlPath}.br`,
     });

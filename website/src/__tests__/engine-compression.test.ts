@@ -110,50 +110,111 @@ describe("engine brotli negotiation", () => {
         "/engines/0.19.0/ec58c32b8937cb7c/icu/icudt79l.dat.br",
       ],
     ]);
+    const expectedHas = [
+      {
+        type: "header",
+        key: "accept-encoding",
+        value: BROTLI_ACCEPT_ENCODING_PATTERN,
+      },
+    ];
     for (const rewrite of rewrites) {
-      expect(rewrite.has).toEqual([
-        {
-          type: "header",
-          key: "accept-encoding",
-          value: BROTLI_ACCEPT_ENCODING_PATTERN,
-        },
-      ]);
+      expect(rewrite.has).toEqual(expectedHas);
     }
 
     const headers = engineHeaders(publicDir);
-    const wasmBr = headers.find(
-      (h) =>
-        h.source === "/engines/0.19.0/ec58c32b8937cb7c/GocciaRunner.wasm" &&
-        h.has !== undefined,
-    );
-    expect(wasmBr?.headers).toContainEqual({
-      key: "Content-Encoding",
-      value: "br",
-    });
-    expect(wasmBr?.headers).toContainEqual({
-      key: "Content-Type",
-      value: "application/wasm",
-    });
+    const wasmUrl = "/engines/0.19.0/ec58c32b8937cb7c/GocciaRunner.wasm";
+    const testRunnerUrl =
+      "/engines/0.19.0/ec58c32b8937cb7c/GocciaTestRunner.wasm";
+    const datUrl = "/engines/0.19.0/ec58c32b8937cb7c/icu/icudt79l.dat";
 
-    const testRunnerBr = headers.find(
-      (h) =>
-        h.source === "/engines/0.19.0/ec58c32b8937cb7c/GocciaTestRunner.wasm" &&
-        h.has !== undefined,
+    // Unconditional rules carry immutable caching, Vary: Accept-Encoding, and
+    // application/wasm, and must precede the conditional br override rules so
+    // `.dat`'s brotli Content-Type (`application/octet-stream`) wins.
+    const wasmBaseIdx = headers.findIndex(
+      (h) => h.source === wasmUrl && h.has === undefined,
     );
-    expect(testRunnerBr).toBeUndefined();
+    const wasmBrIdx = headers.findIndex(
+      (h) => h.source === wasmUrl && h.has !== undefined,
+    );
+    expect(wasmBaseIdx).toBeGreaterThanOrEqual(0);
+    expect(wasmBrIdx).toBeGreaterThan(wasmBaseIdx);
+    expect(headers[wasmBaseIdx].headers).toEqual([
+      { key: "Cache-Control", value: "public, max-age=31536000, immutable" },
+      { key: "Vary", value: "Accept-Encoding" },
+      { key: "Content-Type", value: "application/wasm" },
+    ]);
+    expect(headers[wasmBrIdx].has).toEqual(expectedHas);
+    expect(headers[wasmBrIdx].headers).toEqual([
+      { key: "Content-Encoding", value: "br" },
+      { key: "Content-Type", value: "application/wasm" },
+    ]);
 
-    const datBr = headers.find(
-      (h) =>
-        h.source === "/engines/0.19.0/ec58c32b8937cb7c/icu/icudt79l.dat" &&
-        h.has !== undefined,
+    const wasmDirectBr = headers.find((h) => h.source === `${wasmUrl}.br`);
+    expect(wasmDirectBr?.has).toBeUndefined();
+    expect(wasmDirectBr?.headers).toEqual([
+      { key: "Cache-Control", value: "public, max-age=31536000, immutable" },
+      { key: "Content-Encoding", value: "br" },
+      { key: "Content-Type", value: "application/wasm" },
+    ]);
+
+    // Without a `.br` sibling, only the unconditional rule is emitted.
+    expect(
+      headers.find((h) => h.source === testRunnerUrl && h.has === undefined)
+        ?.headers,
+    ).toEqual([
+      { key: "Cache-Control", value: "public, max-age=31536000, immutable" },
+      { key: "Vary", value: "Accept-Encoding" },
+      { key: "Content-Type", value: "application/wasm" },
+    ]);
+    expect(
+      headers.find((h) => h.source === testRunnerUrl && h.has !== undefined),
+    ).toBeUndefined();
+    expect(
+      headers.find((h) => h.source === `${testRunnerUrl}.br`),
+    ).toBeUndefined();
+
+    const datBaseIdx = headers.findIndex(
+      (h) => h.source === datUrl && h.has === undefined,
     );
-    expect(datBr?.headers).toContainEqual({
-      key: "Content-Encoding",
-      value: "br",
-    });
-    expect(datBr?.headers).toContainEqual({
-      key: "Content-Type",
-      value: "application/octet-stream",
-    });
+    const datBrIdx = headers.findIndex(
+      (h) => h.source === datUrl && h.has !== undefined,
+    );
+    expect(datBaseIdx).toBeGreaterThanOrEqual(0);
+    expect(datBrIdx).toBeGreaterThan(datBaseIdx);
+    expect(headers[datBaseIdx].headers).toEqual([
+      { key: "Cache-Control", value: "public, max-age=31536000, immutable" },
+      { key: "Vary", value: "Accept-Encoding" },
+      { key: "Content-Type", value: "application/wasm" },
+    ]);
+    expect(headers[datBrIdx].has).toEqual(expectedHas);
+    expect(headers[datBrIdx].headers).toEqual([
+      { key: "Content-Encoding", value: "br" },
+      { key: "Content-Type", value: "application/octet-stream" },
+    ]);
+
+    const datDirectBr = headers.find((h) => h.source === `${datUrl}.br`);
+    expect(datDirectBr?.has).toBeUndefined();
+    expect(datDirectBr?.headers).toEqual([
+      { key: "Cache-Control", value: "public, max-age=31536000, immutable" },
+      { key: "Content-Encoding", value: "br" },
+      { key: "Content-Type", value: "application/octet-stream" },
+    ]);
+  });
+
+  test("percent-encodes route metacharacters in both source and destination", () => {
+    const publicDir = join(root, "special-tag-public");
+    const verDir = join(publicDir, "engines", "v1(a)*2", "0123456789abcdef");
+    mkdirSync(verDir, { recursive: true });
+    writeFileSync(join(verDir, "GocciaRunner.wasm"), "raw");
+    writeFileSync(join(verDir, "GocciaRunner.wasm.br"), "br");
+
+    const rewrites = engineRewrites(publicDir);
+    expect(rewrites).toHaveLength(1);
+    expect(rewrites[0].source).toBe(
+      "/engines/v1%28a%29%2A2/0123456789abcdef/GocciaRunner.wasm",
+    );
+    expect(rewrites[0].destination).toBe(
+      "/engines/v1%28a%29%2A2/0123456789abcdef/GocciaRunner.wasm.br",
+    );
   });
 });

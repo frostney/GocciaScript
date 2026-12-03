@@ -12,6 +12,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { brotliCompress, constants, gzipSync } from "node:zlib";
 
+import { encodeEnginePathSegment } from "../../src/lib/engine-compression.mjs";
 import type { VendorWasmModules } from "../../src/lib/vendor-manifest";
 import { WASI_IMPORTS } from "../../src/lib/wasi-shim";
 
@@ -115,7 +116,7 @@ export function wasmModuleUrls(
   archiveSha256: string,
   icuDataFile?: string,
 ): Omit<VendorWasmModules, "brotliBytes" | "gzipBytes"> {
-  const dir = `${ENGINES_URL_PREFIX}/${encodeURIComponent(tag)}/${archiveSha256.slice(0, DIGEST_DIRECTORY_LENGTH)}`;
+  const dir = `${ENGINES_URL_PREFIX}/${encodeEnginePathSegment(tag)}/${archiveSha256.slice(0, DIGEST_DIRECTORY_LENGTH)}`;
   return {
     loader: `${dir}/${WASM_MODULE_FILES.loader}`,
     testRunner: `${dir}/${WASM_MODULE_FILES.testRunner}`,
