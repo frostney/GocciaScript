@@ -79,6 +79,7 @@ type
     procedure TestAdversarialFuzzInputs;
     procedure TestRoundOneRegressions;
     procedure TestRoundTwoRegressions;
+    procedure TestRoundThreeRegressions;
   end;
 
 function TShellTestClock.Now: TDateTime;
@@ -188,6 +189,8 @@ begin
     TestRoundOneRegressions);
   Test('Round 2 review regressions (retained memory, sed leak, depth, globs, redirects, grep -o)',
     TestRoundTwoRegressions);
+  Test('Round 3 review regressions (peak reservations, fallback regex depth, redir errors, empty matches)',
+    TestRoundThreeRegressions);
 end;
 
 procedure TTestSandboxShell.BeforeEach;
@@ -1012,6 +1015,91 @@ begin
   Res := FShell.Exec('echo foobar | grep -o -e foo -e foobar');
   Expect<Integer>(Res.ExitCode).ToBe(0);
   Expect<string>(Res.Output).ToBe('foobar'#10);
+end;
+
+procedure TTestSandboxShell.TestRoundThreeRegressions;
+var
+  Res: TExecResult;
+  Raised: Boolean;
+  Payload, OptionalPat: string;
+  Idx: Integer;
+begin
+  FFs.MakeDirectory('/work', True);
+
+  { CR-23: retained pipeline text, file reads, and sort line copies remain
+    reserved while live, reflected in peak reservation and budget enforcement. }
+  Payload := StringOfChar('m', 4000) + #10;
+  FFs.WriteAllText('/work/pipe.txt', Payload);
+  FPeakReservedBytes := 0;
+  Res := FShell.Exec('cat /work/pipe.txt | cat');
+  Expect<Integer>(Res.ExitCode).ToBe(0);
+  Expect<Boolean>(FPeakReservedBytes >= Int64(Length(Payload)) * 4).ToBe(True);
+  Expect<Int64>(FReservedBytes).ToBe(0);
+
+  FPeakReservedBytes := 0;
+  Res := FShell.Exec('sort /work/pipe.txt');
+  Expect<Integer>(Res.ExitCode).ToBe(0);
+  Expect<Boolean>(FPeakReservedBytes >= Int64(Length(Payload)) * 4).ToBe(True);
+  Expect<Int64>(FReservedBytes).ToBe(0);
+
+  { CR-24: standalone fallback regex enforces recursion depth without overflowing stack. }
+  OptionalPat := '';
+  for Idx := 1 to 400 do
+    OptionalPat := OptionalPat + 'a?';
+  Raised := False;
+  try
+    FShell.Exec('echo ' + StringOfChar('a', 400) + ' | grep -E "' + OptionalPat + '"');
+  except
+    on E: ESandboxShellLimitError do
+      Raised := True;
+  end;
+  Expect<Boolean>(Raised).ToBe(True);
+  Expect<Int64>(FReservedBytes).ToBe(0);
+
+  { Linear non-quantified fallback pattern of 400 chars runs iteratively without hitting depth cap. }
+  Res := FShell.Exec('echo ' + StringOfChar('a', 400) + ' | grep -E "' +
+    StringOfChar('a', 400) + '"');
+  Expect<Integer>(Res.ExitCode).ToBe(0);
+
+  { CR-25: redirection setup errors honor earlier stderr redirects. }
+  Res := FShell.Exec('cat 2>/work/err < /missing');
+  Expect<Integer>(Res.ExitCode).ToBe(1);
+  Expect<string>(Res.ErrorOutput).ToBe('');
+  Expect<Boolean>(Pos('/missing', FFs.ReadAllText('/work/err')) > 0).ToBe(True);
+
+  Res := FShell.Exec('cat 2>/dev/null < /missing');
+  Expect<Integer>(Res.ExitCode).ToBe(1);
+  Expect<string>(Res.ErrorOutput).ToBe('');
+
+  { CR-26: grep -o suppresses zero-length matches while still matching subsequent text. }
+  Res := FShell.Exec('echo abc | grep -o "z*"');
+  Expect<Integer>(Res.ExitCode).ToBe(0);
+  Expect<string>(Res.Output).ToBe('');
+
+  Res := FShell.Exec('echo "a b" | grep -o -e "z*" -e "b"');
+  Expect<Integer>(Res.ExitCode).ToBe(0);
+  Expect<string>(Res.Output).ToBe('b'#10);
+
+  { CR-27: global sed substitution suppresses an empty match immediately after a nonempty match. }
+  Res := FShell.Exec('echo a | sed "s/a*/X/g"');
+  Expect<Integer>(Res.ExitCode).ToBe(0);
+  Expect<string>(Res.Output).ToBe('X'#10);
+
+  Res := FShell.Exec('echo ab | sed "s/a*/X/g"');
+  Expect<Integer>(Res.ExitCode).ToBe(0);
+  Expect<string>(Res.Output).ToBe('XbX'#10);
+
+  Res := FShell.Exec('echo "" | sed "s/a*/X/g"');
+  Expect<Integer>(Res.ExitCode).ToBe(0);
+  Expect<string>(Res.Output).ToBe('X'#10);
+
+  Res := FShell.Exec('echo b | sed "s/a*/X/g"');
+  Expect<Integer>(Res.ExitCode).ToBe(0);
+  Expect<string>(Res.Output).ToBe('XbX'#10);
+
+  Res := FShell.Exec('echo aba | sed "s/a*/X/g"');
+  Expect<Integer>(Res.ExitCode).ToBe(0);
+  Expect<string>(Res.Output).ToBe('XbX'#10);
 end;
 
 begin

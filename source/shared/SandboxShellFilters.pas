@@ -202,14 +202,17 @@ begin
     Result := ALine;
 end;
 
-{ Collects raw inputs from files or stdin; returns False only if a file failed. }
+{ Collects raw inputs from files or stdin; returns False only if a file failed.
+  When reading a file, AReservedBytes holds the live memory reservation for
+  AText that the caller must release via AShell.ChargeMemory(AReservedBytes, False). }
 function ReadSourceText(const AShell: TSandboxShell; const ACommand: string;
   const APath: string; const AStdin: string; const AHasStdin: Boolean;
-  out AText: string; out AIsBinary: Boolean; var AError: TSandboxShellBuffer;
-  var AExitCode: Integer): Boolean;
+  out AText: string; out AIsBinary: Boolean; out AReservedBytes: Int64;
+  var AError: TSandboxShellBuffer; var AExitCode: Integer): Boolean;
 begin
   AText := '';
   AIsBinary := False;
+  AReservedBytes := 0;
   if APath = '-' then
   begin
     if AHasStdin then
@@ -219,7 +222,7 @@ begin
   if APath = DEV_NULL_PATH then
     Exit(True);
   try
-    AShell.ReadFileTextBounded(APath, AText, AIsBinary);
+    AShell.ReadFileTextBounded(APath, AText, AIsBinary, AReservedBytes);
     Result := True;
   except
     on E: ESandboxFsError do
@@ -373,7 +376,7 @@ var
   Arg, Content: string;
   IsBinary: Boolean;
   Slices: TLineSliceArray;
-  SliceBytes: Int64;
+  SliceBytes, ContentBytes: Int64;
   RawBytes: TBytes;
 
   procedure EmitHead(const AText: string);
@@ -488,15 +491,20 @@ begin
   begin
     AShell.PollWork;
     if not ReadSourceText(AShell, 'head', Files[Index], AStdin, AHasStdin,
-      Content, IsBinary, AError, AExitCode) then
+      Content, IsBinary, ContentBytes, AError, AExitCode) then
       Continue;
-    if Length(Files) > 1 then
-    begin
-      if Index > 0 then
-        AOutput.AppendChar(#10);
-      AOutput.AppendLine('==> ' + Files[Index] + ' <==');
+    try
+      if Length(Files) > 1 then
+      begin
+        if Index > 0 then
+          AOutput.AppendChar(#10);
+        AOutput.AppendLine('==> ' + Files[Index] + ' <==');
+      end;
+      EmitHead(Content);
+    finally
+      Content := '';
+      AShell.ChargeMemory(ContentBytes, False);
     end;
-    EmitHead(Content);
   end;
 end;
 
@@ -512,7 +520,7 @@ var
   Arg, ValStr, Content: string;
   IsBinary: Boolean;
   Slices: TLineSliceArray;
-  SliceBytes: Int64;
+  SliceBytes, ContentBytes: Int64;
   RawBytes: TBytes;
 
   function ParseTailCount(const ASpec: string): Boolean;
@@ -664,15 +672,20 @@ begin
   begin
     AShell.PollWork;
     if not ReadSourceText(AShell, 'tail', Files[Index], AStdin, AHasStdin,
-      Content, IsBinary, AError, AExitCode) then
+      Content, IsBinary, ContentBytes, AError, AExitCode) then
       Continue;
-    if Length(Files) > 1 then
-    begin
-      if Index > 0 then
-        AOutput.AppendChar(#10);
-      AOutput.AppendLine('==> ' + Files[Index] + ' <==');
+    try
+      if Length(Files) > 1 then
+      begin
+        if Index > 0 then
+          AOutput.AppendChar(#10);
+        AOutput.AppendLine('==> ' + Files[Index] + ' <==');
+      end;
+      EmitTail(Content);
+    finally
+      Content := '';
+      AShell.ChargeMemory(ContentBytes, False);
     end;
-    EmitTail(Content);
   end;
 end;
 
@@ -690,6 +703,7 @@ var
   Index: Integer;
   Content: string;
   IsBinary: Boolean;
+  ContentBytes: Int64;
 
   procedure CountText(const AText: string;
     out ALines, AWords, ABytes, AChars: Int64);
@@ -782,14 +796,19 @@ begin
   begin
     AShell.PollWork;
     if not ReadSourceText(AShell, 'wc', Files[Index], AStdin, AHasStdin,
-      Content, IsBinary, AError, AExitCode) then
+      Content, IsBinary, ContentBytes, AError, AExitCode) then
       Continue;
-    CountText(Content, LinesCount, WordsCount, BytesCount, CharsCount);
-    Inc(TotalLines, LinesCount);
-    Inc(TotalWords, WordsCount);
-    Inc(TotalBytes, BytesCount);
-    Inc(TotalChars, CharsCount);
-    PrintCounts(LinesCount, WordsCount, BytesCount, CharsCount, Files[Index]);
+    try
+      CountText(Content, LinesCount, WordsCount, BytesCount, CharsCount);
+      Inc(TotalLines, LinesCount);
+      Inc(TotalWords, WordsCount);
+      Inc(TotalBytes, BytesCount);
+      Inc(TotalChars, CharsCount);
+      PrintCounts(LinesCount, WordsCount, BytesCount, CharsCount, Files[Index]);
+    finally
+      Content := '';
+      AShell.ChargeMemory(ContentBytes, False);
+    end;
   end;
   if Length(Files) > 1 then
     PrintCounts(TotalLines, TotalWords, TotalBytes, TotalChars, 'total');
@@ -807,13 +826,13 @@ var
   Delimiter: Char;
   Files: TStringArray;
   Index, LineCount: Integer;
-  Arg, KeySpec, Content: string;
+  Arg, KeySpec, Content, LineText: string;
   IsBinary: Boolean;
   Lines, TempLines: TStringArray;
   LineCap: Integer;
   InputBuf: TSandboxShellBuffer;
   Slices: TLineSliceArray;
-  SliceBytes, ArrayBytes: Int64;
+  FileBytes, ContentBytes, SliceBytes, ArrayBytes, LineStringsBytes, AddedLineBytes: Int64;
   InvFmt: TFormatSettings;
 
   function ExtractKey(const ALine: string): string;
@@ -1118,74 +1137,98 @@ begin
     Inc(Index);
   end;
 
-  AShell.InitBuffer(InputBuf);
+  Content := '';
+  ContentBytes := 0;
   try
-    if Length(Files) = 0 then
-    begin
-      if AHasStdin then
-        InputBuf.Append(AStdin)
+    AShell.InitBuffer(InputBuf);
+    try
+      if Length(Files) = 0 then
+      begin
+        if AHasStdin then
+          InputBuf.Append(AStdin)
+        else
+        begin
+          AShell.WriteUsageError(AError, AExitCode, 'sort', 'missing operand');
+          Exit;
+        end;
+      end
       else
       begin
-        AShell.WriteUsageError(AError, AExitCode, 'sort', 'missing operand');
-        Exit;
-      end;
-    end
-    else
-    begin
-      for Index := 0 to High(Files) do
-      begin
-        AShell.PollWork;
-        if not ReadSourceText(AShell, 'sort', Files[Index], AStdin, AHasStdin,
-          Content, IsBinary, AError, AExitCode) then
-          Continue;
-        InputBuf.Append(Content);
-        if (Length(Content) > 0) and (Content[Length(Content)] <> #10) then
-          InputBuf.AppendChar(#10);
-      end;
-    end;
-
-    Content := InputBuf.ToString;
-  finally
-    InputBuf.Release;
-  end;
-
-  if Content = '' then
-    Exit;
-
-  Slices := SplitLinesToSlices(AShell, Content, SliceBytes);
-  try
-    LineCount := Length(Slices);
-    ArrayBytes := Int64(LineCount) * SizeOf(Pointer) * 2;
-    AShell.ChargeMemory(ArrayBytes, True);
-    try
-      SetLength(Lines, LineCount);
-      SetLength(TempLines, LineCount);
-      LineCap := LineCount;
-      for Index := 0 to LineCap - 1 do
-      begin
-        if (Index and 1023) = 0 then
+        for Index := 0 to High(Files) do
+        begin
           AShell.PollWork;
-        Lines[Index] := StripTrailingCR(SliceText(Content, Slices[Index]));
+          if not ReadSourceText(AShell, 'sort', Files[Index], AStdin, AHasStdin,
+            Content, IsBinary, FileBytes, AError, AExitCode) then
+            Continue;
+          try
+            InputBuf.Append(Content);
+            if (Length(Content) > 0) and (Content[Length(Content)] <> #10) then
+              InputBuf.AppendChar(#10);
+          finally
+            Content := '';
+            AShell.ChargeMemory(FileBytes, False);
+          end;
+        end;
       end;
-      if LineCap > 1 then
-        MergeSort(0, LineCap - 1);
 
-      for Index := 0 to LineCap - 1 do
+      Content := InputBuf.ToString;
+      if Content <> '' then
       begin
-        AShell.PollWork;
-        if UniqueSort and (Index > 0) and
-          (CompareSortLines(Lines[Index - 1], Lines[Index]) = 0) then
-          Continue;
-        AOutput.AppendLine(Lines[Index]);
+        AddedLineBytes := Int64(Length(Content)) * BYTES_PER_CHAR;
+        AShell.ChargeMemory(AddedLineBytes, True);
+        ContentBytes := AddedLineBytes;
       end;
     finally
-      Lines := nil;
-      TempLines := nil;
-      AShell.ChargeMemory(ArrayBytes, False);
+      InputBuf.Release;
+    end;
+
+    if Content = '' then
+      Exit;
+
+    Slices := SplitLinesToSlices(AShell, Content, SliceBytes);
+    try
+      LineCount := Length(Slices);
+      ArrayBytes := Int64(LineCount) * SizeOf(Pointer) * 2;
+      AShell.ChargeMemory(ArrayBytes, True);
+      LineStringsBytes := 0;
+      try
+        SetLength(Lines, LineCount);
+        SetLength(TempLines, LineCount);
+        LineCap := LineCount;
+        for Index := 0 to LineCap - 1 do
+        begin
+          if (Index and 1023) = 0 then
+            AShell.PollWork;
+          LineText := StripTrailingCR(SliceText(Content, Slices[Index]));
+          AddedLineBytes := Int64(Length(LineText)) * BYTES_PER_CHAR;
+          AShell.ChargeMemory(AddedLineBytes, True);
+          Inc(LineStringsBytes, AddedLineBytes);
+          Lines[Index] := LineText;
+        end;
+        if LineCap > 1 then
+          MergeSort(0, LineCap - 1);
+
+        for Index := 0 to LineCap - 1 do
+        begin
+          AShell.PollWork;
+          if UniqueSort and (Index > 0) and
+            (CompareSortLines(Lines[Index - 1], Lines[Index]) = 0) then
+            Continue;
+          AOutput.AppendLine(Lines[Index]);
+        end;
+      finally
+        Lines := nil;
+        TempLines := nil;
+        AShell.ChargeMemory(LineStringsBytes, False);
+        AShell.ChargeMemory(ArrayBytes, False);
+      end;
+    finally
+      Slices := nil;
+      AShell.ChargeMemory(SliceBytes, False);
     end;
   finally
-    Slices := nil;
-    AShell.ChargeMemory(SliceBytes, False);
+    Content := '';
+    AShell.ChargeMemory(ContentBytes, False);
   end;
 end;
 
@@ -1201,7 +1244,7 @@ var
   Content, CurrentLine, PrevLine, OutFilePath: string;
   IsBinary: Boolean;
   Slices: TLineSliceArray;
-  SliceBytes: Int64;
+  SliceBytes, ContentBytes: Int64;
   Index, RunCount: Integer;
   ResultBuf: TSandboxShellBuffer;
   InvFmt: TFormatSettings;
@@ -1242,6 +1285,7 @@ begin
   IgnoreCase := Pos('i', Flags) > 0;
   InvFmt := CreateInvariantFormatSettings;
 
+  ContentBytes := 0;
   if Length(Files) = 0 then
   begin
     if not AHasStdin then
@@ -1254,7 +1298,7 @@ begin
   else
   begin
     if not ReadSourceText(AShell, 'uniq', Files[0], AStdin, AHasStdin,
-      Content, IsBinary, AError, AExitCode) then
+      Content, IsBinary, ContentBytes, AError, AExitCode) then
       Exit;
   end;
 
@@ -1262,52 +1306,60 @@ begin
   if Length(Files) = 2 then
     OutFilePath := Files[1];
 
-  AShell.InitBuffer(ResultBuf);
-  Slices := SplitLinesToSlices(AShell, Content, SliceBytes);
   try
-    RunCount := 0;
-    PrevLine := '';
-    for Index := 0 to High(Slices) do
-    begin
-      AShell.PollWork;
-      CurrentLine := StripTrailingCR(SliceText(Content, Slices[Index]));
-      if RunCount = 0 then
-      begin
-        PrevLine := CurrentLine;
-        RunCount := 1;
-      end
-      else if SameLine(PrevLine, CurrentLine) then
-        Inc(RunCount)
-      else
-      begin
-        FlushGroup(ResultBuf);
-        PrevLine := CurrentLine;
-        RunCount := 1;
-      end;
-    end;
-    FlushGroup(ResultBuf);
-
-    if OutFilePath <> '' then
-    begin
-      if OutFilePath <> DEV_NULL_PATH then
-        try
-          AShell.Fs.WriteAllText(
-            AShell.Fs.Normalize(OutFilePath, AShell.WorkingDirectory),
-            ResultBuf.ToString);
-        except
-          on E: ESandboxFsError do
+    AShell.InitBuffer(ResultBuf);
+    try
+      Slices := SplitLinesToSlices(AShell, Content, SliceBytes);
+      try
+        RunCount := 0;
+        PrevLine := '';
+        for Index := 0 to High(Slices) do
+        begin
+          AShell.PollWork;
+          CurrentLine := StripTrailingCR(SliceText(Content, Slices[Index]));
+          if RunCount = 0 then
           begin
-            AShell.WriteErrLine(AError, 'uniq', E.Message);
-            AExitCode := SANDBOX_SHELL_EXIT_FAILURE;
+            PrevLine := CurrentLine;
+            RunCount := 1;
+          end
+          else if SameLine(PrevLine, CurrentLine) then
+            Inc(RunCount)
+          else
+          begin
+            FlushGroup(ResultBuf);
+            PrevLine := CurrentLine;
+            RunCount := 1;
           end;
         end;
-    end
-    else
-      AOutput.Append(ResultBuf.ToString);
+        FlushGroup(ResultBuf);
+
+        if OutFilePath <> '' then
+        begin
+          if OutFilePath <> DEV_NULL_PATH then
+            try
+              AShell.Fs.WriteAllText(
+                AShell.Fs.Normalize(OutFilePath, AShell.WorkingDirectory),
+                ResultBuf.ToString);
+            except
+              on E: ESandboxFsError do
+              begin
+                AShell.WriteErrLine(AError, 'uniq', E.Message);
+                AExitCode := SANDBOX_SHELL_EXIT_FAILURE;
+              end;
+            end;
+        end
+        else
+          AOutput.Append(ResultBuf.ToString);
+      finally
+        Slices := nil;
+        AShell.ChargeMemory(SliceBytes, False);
+      end;
+    finally
+      ResultBuf.Release;
+    end;
   finally
-    Slices := nil;
-    AShell.ChargeMemory(SliceBytes, False);
-    ResultBuf.Release;
+    Content := '';
+    AShell.ChargeMemory(ContentBytes, False);
   end;
 end;
 
@@ -1423,7 +1475,7 @@ var
   Arg, Spec, Content: string;
   IsBinary: Boolean;
   Slices: TLineSliceArray;
-  SliceBytes: Int64;
+  SliceBytes, ContentBytes: Int64;
 
   procedure ProcessCutText(const AText: string);
   var
@@ -1619,9 +1671,14 @@ begin
   begin
     AShell.PollWork;
     if not ReadSourceText(AShell, 'cut', Files[Index], AStdin, AHasStdin,
-      Content, IsBinary, AError, AExitCode) then
+      Content, IsBinary, ContentBytes, AError, AExitCode) then
       Continue;
-    ProcessCutText(Content);
+    try
+      ProcessCutText(Content);
+    finally
+      Content := '';
+      AShell.ChargeMemory(ContentBytes, False);
+    end;
   end;
 end;
 
@@ -2991,7 +3048,7 @@ var
   function ApplySubstitute(var ACmd: TSedCommand; var ALine: string): Boolean;
   var
     OutBuf: TSandboxShellBuffer;
-    SearchPos, MatchCount: Integer;
+    SearchPos, MatchCount, LastNonEmptyEnd: Integer;
     MatchRes: TSandboxShellRegexMatchResult;
     TargetOccurrence: Integer;
   begin
@@ -3003,6 +3060,7 @@ var
     try
       SearchPos := 1;
       MatchCount := 0;
+      LastNonEmptyEnd := -1;
       while SearchPos <= Length(ALine) + 1 do
       begin
         AShell.PollWork;
@@ -3012,6 +3070,18 @@ var
           if SearchPos <= Length(ALine) then
             OutBuf.Append(Copy(ALine, SearchPos, MaxInt));
           Break;
+        end;
+        if (MatchRes.MatchLength = 0) and
+           (MatchRes.StartIndex = LastNonEmptyEnd) then
+        begin
+          if SearchPos <= Length(ALine) then
+          begin
+            OutBuf.AppendChar(ALine[SearchPos]);
+            Inc(SearchPos);
+            Continue;
+          end
+          else
+            Break;
         end;
         Inc(MatchCount);
         if MatchRes.StartIndex > SearchPos then
@@ -3034,6 +3104,7 @@ var
 
         if MatchRes.MatchLength = 0 then
         begin
+          LastNonEmptyEnd := -1;
           if MatchRes.StartIndex <= Length(ALine) then
           begin
             OutBuf.AppendChar(ALine[MatchRes.StartIndex]);
@@ -3043,7 +3114,10 @@ var
             Break;
         end
         else
+        begin
           SearchPos := MatchRes.StartIndex + MatchRes.MatchLength;
+          LastNonEmptyEnd := SearchPos;
+        end;
       end;
       if Result then
         ALine := OutBuf.ToString;
@@ -3164,6 +3238,7 @@ var
 
 var
   InPlaceBuf: TSandboxShellBuffer;
+  ContentBytes: Int64;
 begin
   SuppressPrint := False;
   InPlace := False;
@@ -3265,22 +3340,27 @@ begin
     begin
       AShell.PollWork;
       if not ReadSourceText(AShell, 'sed', Files[Index], AStdin, AHasStdin,
-        Content, IsBinary, AError, AExitCode) then
+        Content, IsBinary, ContentBytes, AError, AExitCode) then
         Continue;
-      if InPlace then
-      begin
-        AShell.InitBuffer(InPlaceBuf);
-        try
-          RunSedOnText(Content, InPlaceBuf);
-          AShell.Fs.WriteAllText(
-            AShell.Fs.Normalize(Files[Index], AShell.WorkingDirectory),
-            InPlaceBuf.ToString);
-        finally
-          InPlaceBuf.Release;
-        end;
-      end
-      else
-        RunSedOnText(Content, AOutput);
+      try
+        if InPlace then
+        begin
+          AShell.InitBuffer(InPlaceBuf);
+          try
+            RunSedOnText(Content, InPlaceBuf);
+            AShell.Fs.WriteAllText(
+              AShell.Fs.Normalize(Files[Index], AShell.WorkingDirectory),
+              InPlaceBuf.ToString);
+          finally
+            InPlaceBuf.Release;
+          end;
+        end
+        else
+          RunSedOnText(Content, AOutput);
+      finally
+        Content := '';
+        AShell.ChargeMemory(ContentBytes, False);
+      end;
     end;
   finally
     FreeCommands;
@@ -3502,12 +3582,14 @@ var
               end;
               if not BestFound then
                 Break;
-              EmitLineWithPrefix(ALabel, LineIdx + 1, ':',
-                Copy(Line, BestMatch.StartIndex, BestMatch.MatchLength));
-              if BestMatch.MatchLength = 0 then
-                SearchPos := BestMatch.StartIndex + 1
-              else
+              if BestMatch.MatchLength > 0 then
+              begin
+                EmitLineWithPrefix(ALabel, LineIdx + 1, ':',
+                  Copy(Line, BestMatch.StartIndex, BestMatch.MatchLength));
                 SearchPos := BestMatch.StartIndex + BestMatch.MatchLength;
+              end
+              else
+                SearchPos := BestMatch.StartIndex + 1;
             end;
           end
           else
@@ -3569,6 +3651,7 @@ var
 var
   Content, NormPath: string;
   IsBinary: Boolean;
+  ContentBytes: Int64;
   CtxVal: Integer;
 begin
   FixedStrings := False;
@@ -3813,14 +3896,19 @@ begin
       begin
         AShell.PollWork;
         if not ReadSourceText(AShell, 'grep', ExpandedFiles[Index], AStdin,
-          AHasStdin, Content, IsBinary, AError, AExitCode) then
+          AHasStdin, Content, IsBinary, ContentBytes, AError, AExitCode) then
         begin
           HadError := True;
           Continue;
         end;
-        if IsBinary then
-          Continue;
-        SearchText(ExpandedFiles[Index], Content);
+        try
+          if IsBinary then
+            Continue;
+          SearchText(ExpandedFiles[Index], Content);
+        finally
+          Content := '';
+          AShell.ChargeMemory(ContentBytes, False);
+        end;
         if QuietMode and AnyMatched then
           Break;
       end;

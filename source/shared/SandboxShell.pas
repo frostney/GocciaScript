@@ -253,7 +253,8 @@ type
       out APositional: TStringArray; var AError: TSandboxShellBuffer;
       var AExitCode: Integer): Boolean;
     function ReadFileTextBounded(const APath: string;
-      out AText: string; out AIsBinary: Boolean): Boolean;
+      out AText: string; out AIsBinary: Boolean;
+      out AReservedBytes: Int64): Boolean;
     function CompileRegex(const APattern: string;
       const ALiteral, AIgnoreCase: Boolean; out AHandle: Pointer;
       out AIsHostHandle: Boolean; out AError: string): Boolean;
@@ -1772,53 +1773,74 @@ begin
 end;
 
 function TSandboxShell.ReadFileTextBounded(const APath: string;
-  out AText: string; out AIsBinary: Boolean): Boolean;
+  out AText: string; out AIsBinary: Boolean;
+  out AReservedBytes: Int64): Boolean;
 var
   Canonical: string;
   Info: TSandboxFsStat;
   RawBytes: TBytes;
   Index: Integer;
-  Reserved: Int64;
+  RawReserved, TextReserved: Int64;
 begin
   AText := '';
   AIsBinary := False;
+  AReservedBytes := 0;
   Canonical := FFs.Normalize(APath, FCwd);
   Info := FFs.Stat(Canonical);
   if Info.Kind = nkDirectory then
     raise ESandboxFsIsADirectory.Create(Canonical + ': is a directory');
   if Info.Size > FActiveMaxOutputBytes then
     raise ESandboxShellLimitError.Create('shell input exceeds output limit');
-  Reserved := Info.Size * 3;
-  ChargeMemory(Reserved, True);
+  RawReserved := 0;
+  TextReserved := 0;
   try
-    PollWork;
-    RawBytes := FFs.ReadAllBytes(Canonical);
-    for Index := 0 to High(RawBytes) do
+    if Info.Size > 0 then
     begin
-      if (Index and 4095) = 0 then
-        PollWork;
-      if RawBytes[Index] = 0 then
+      ChargeMemory(Info.Size, True);
+      RawReserved := Info.Size;
+      PollWork;
+      RawBytes := FFs.ReadAllBytes(Canonical);
+      for Index := 0 to High(RawBytes) do
       begin
-        AIsBinary := True;
-        Break;
+        if (Index and 4095) = 0 then
+          PollWork;
+        if RawBytes[Index] = 0 then
+        begin
+          AIsBinary := True;
+          Break;
+        end;
       end;
+      RawBytes := nil;
+      ChargeMemory(RawReserved, False);
+      RawReserved := 0;
+
+      ChargeMemory(Info.Size * BYTES_PER_CHAR, True);
+      TextReserved := Info.Size * BYTES_PER_CHAR;
     end;
     AText := FFs.SnapshotReadAllText(Canonical);
+    AReservedBytes := TextReserved;
+    TextReserved := 0;
     Result := True;
   finally
     RawBytes := nil;
-    ChargeMemory(Reserved, False);
+    if RawReserved > 0 then
+      ChargeMemory(RawReserved, False);
+    if TextReserved > 0 then
+      ChargeMemory(TextReserved, False);
   end;
 end;
 
 { Built-in fallback regex matcher for standalone TSandboxShell use }
 
+const
+  MAX_FALLBACK_REGEX_DEPTH = 256;
+
 function FallbackMatchHere(const APattern, AText: string;
   const APatIndex, ATextIndex: Integer; const AAnchorEnd: Boolean;
   const AOnWork: TSandboxShellWorkHook; var ASteps: Integer;
-  out AEndIndex: Integer): Boolean;
+  const ADepth: Integer; out AEndIndex: Integer): Boolean;
 var
-  PatLen, TextLen, NextPat, ClassEnd, ScanPos: Integer;
+  PatLen, TextLen, PatCursor, TextCursor, NextPat, ClassEnd, ScanPos: Integer;
   Negated, MatchedChar: Boolean;
   TargetChar, LowChar, HighChar: Char;
 
@@ -1920,56 +1942,65 @@ var
   end;
 
 begin
-  Inc(ASteps);
-  if ASteps > 100000 then
-    raise ESandboxShellLimitError.Create('regex step limit exceeded');
-  if Assigned(AOnWork) and ((ASteps and 1023) = 0) then
-    AOnWork;
+  if ADepth > MAX_FALLBACK_REGEX_DEPTH then
+    raise ESandboxShellLimitError.Create('regex recursion limit exceeded');
 
   PatLen := Length(APattern);
   TextLen := Length(AText);
-  if APatIndex > PatLen then
-  begin
-    if AAnchorEnd and (ATextIndex <= TextLen) then
-      Exit(False);
-    AEndIndex := ATextIndex;
-    Exit(True);
-  end;
+  PatCursor := APatIndex;
+  TextCursor := ATextIndex;
 
-  NextPat := AtomSpan(APatIndex);
-  if (NextPat <= PatLen) and ((APattern[NextPat] = '*') or
-    (APattern[NextPat] = '+') or (APattern[NextPat] = '?')) then
+  while True do
   begin
-    if APattern[NextPat] = '?' then
-    begin
-      if MatchAtom(APatIndex, ATextIndex, ClassEnd) and
-        FallbackMatchHere(APattern, AText, NextPat + 1, ATextIndex + 1,
-          AAnchorEnd, AOnWork, ASteps, AEndIndex) then
-        Exit(True);
-      Exit(FallbackMatchHere(APattern, AText, NextPat + 1, ATextIndex,
-        AAnchorEnd, AOnWork, ASteps, AEndIndex));
-    end;
-    ScanPos := ATextIndex;
-    while (ScanPos <= TextLen) and MatchAtom(APatIndex, ScanPos, ClassEnd) do
-      Inc(ScanPos);
-    if (APattern[NextPat] = '+') and (ScanPos = ATextIndex) then
-      Exit(False);
-    while ScanPos >= ATextIndex do
-    begin
-      if (APattern[NextPat] = '+') and (ScanPos = ATextIndex) then
-        Break;
-      if FallbackMatchHere(APattern, AText, NextPat + 1, ScanPos,
-        AAnchorEnd, AOnWork, ASteps, AEndIndex) then
-        Exit(True);
-      Dec(ScanPos);
-    end;
-    Exit(False);
-  end;
+    Inc(ASteps);
+    if ASteps > 100000 then
+      raise ESandboxShellLimitError.Create('regex step limit exceeded');
+    if Assigned(AOnWork) and ((ASteps and 1023) = 0) then
+      AOnWork;
 
-  if MatchAtom(APatIndex, ATextIndex, ClassEnd) then
-    Exit(FallbackMatchHere(APattern, AText, ClassEnd, ATextIndex + 1,
-      AAnchorEnd, AOnWork, ASteps, AEndIndex));
-  Result := False;
+    if PatCursor > PatLen then
+    begin
+      if AAnchorEnd and (TextCursor <= TextLen) then
+        Exit(False);
+      AEndIndex := TextCursor;
+      Exit(True);
+    end;
+
+    NextPat := AtomSpan(PatCursor);
+    if (NextPat <= PatLen) and ((APattern[NextPat] = '*') or
+      (APattern[NextPat] = '+') or (APattern[NextPat] = '?')) then
+    begin
+      if APattern[NextPat] = '?' then
+      begin
+        if MatchAtom(PatCursor, TextCursor, ClassEnd) and
+          FallbackMatchHere(APattern, AText, NextPat + 1, TextCursor + 1,
+            AAnchorEnd, AOnWork, ASteps, ADepth + 1, AEndIndex) then
+          Exit(True);
+        Exit(FallbackMatchHere(APattern, AText, NextPat + 1, TextCursor,
+          AAnchorEnd, AOnWork, ASteps, ADepth + 1, AEndIndex));
+      end;
+      ScanPos := TextCursor;
+      while (ScanPos <= TextLen) and MatchAtom(PatCursor, ScanPos, ClassEnd) do
+        Inc(ScanPos);
+      if (APattern[NextPat] = '+') and (ScanPos = TextCursor) then
+        Exit(False);
+      while ScanPos >= TextCursor do
+      begin
+        if (APattern[NextPat] = '+') and (ScanPos = TextCursor) then
+          Break;
+        if FallbackMatchHere(APattern, AText, NextPat + 1, ScanPos,
+          AAnchorEnd, AOnWork, ASteps, ADepth + 1, AEndIndex) then
+          Exit(True);
+        Dec(ScanPos);
+      end;
+      Exit(False);
+    end;
+
+    if not MatchAtom(PatCursor, TextCursor, ClassEnd) then
+      Exit(False);
+    PatCursor := ClassEnd;
+    Inc(TextCursor);
+  end;
 end;
 
 function TSandboxShell.CompileRegex(const APattern: string;
@@ -2071,7 +2102,7 @@ begin
     if StartPos > 1 then
       Exit(False);
     if FallbackMatchHere(Needle, SearchText, 1, 1, Fallback.AnchorEnd,
-      FOnWork, Steps, EndIndex) then
+      FOnWork, Steps, 0, EndIndex) then
     begin
       AMatch.Matched := True;
       AMatch.StartIndex := 1;
@@ -2086,7 +2117,7 @@ begin
   for PosIndex := StartPos to Length(SearchText) + 1 do
   begin
     if FallbackMatchHere(Needle, SearchText, 1, PosIndex, Fallback.AnchorEnd,
-      FOnWork, Steps, EndIndex) then
+      FOnWork, Steps, 0, EndIndex) then
     begin
       AMatch.Matched := True;
       AMatch.StartIndex := PosIndex;
@@ -2326,6 +2357,25 @@ var
       end;
     end;
 
+    procedure WriteRedirError(const AMessage: string);
+    var
+      Line: string;
+    begin
+      Line := 'shell: ' + AMessage + #10;
+      case ErrSink.Kind of
+        skStageOut: AStageOut.Append(Line);
+        skStageErr: AStageErr.Append(Line);
+        skDevNull:;
+        skFile:
+          try
+            OpenedHandles[ErrSink.HandleIndex].WriteText(Line);
+          except
+            on E: ESandboxFsError do
+              AStageErr.Append(Line);
+          end;
+      end;
+    end;
+
   begin
     Result := True;
     AExit := SANDBOX_SHELL_EXIT_OK;
@@ -2468,7 +2518,7 @@ var
                 except
                   on E: ESandboxFsError do
                   begin
-                    WriteErrLine(AStageErr, 'shell', E.Message);
+                    WriteRedirError(E.Message);
                     AExit := SANDBOX_SHELL_EXIT_FAILURE;
                     Exit(True);
                   end;
@@ -2498,7 +2548,7 @@ var
                 except
                   on E: ESandboxFsError do
                   begin
-                    WriteErrLine(AStageErr, 'shell', E.Message);
+                    WriteRedirError(E.Message);
                     AExit := SANDBOX_SHELL_EXIT_FAILURE;
                     Exit(True);
                   end;
@@ -2528,7 +2578,7 @@ var
                 except
                   on E: ESandboxFsError do
                   begin
-                    WriteErrLine(AStageErr, 'shell', E.Message);
+                    WriteRedirError(E.Message);
                     AExit := SANDBOX_SHELL_EXIT_FAILURE;
                     Exit(True);
                   end;
@@ -2625,59 +2675,74 @@ var
   var
     Cursor, StageStart, StageEnd: Integer;
     IsLastStage: Boolean;
+    PipeInputBytes, NextPipeBytes: Int64;
+    NextPipeText: string;
   begin
     Result := True;
     StageCount := 0;
     PipeInput := AInitialStdin;
     PipeHasStdin := AInitialHasStdin;
+    PipeInputBytes := 0;
     Cursor := AStart;
-    while Cursor <= AEnd do
-    begin
-      PollWork;
-      Inc(StageCount);
-      if StageCount > DEFAULT_SANDBOX_SHELL_MAX_PIPELINE_STAGES then
-        raise ESandboxShellLimitError.Create('shell pipeline stage limit exceeded');
-      StageStart := Cursor;
-      while (Cursor <= AEnd) and (Tokens[Cursor].Kind <> stkPipe) do
-        Inc(Cursor);
-      StageEnd := Cursor - 1;
-      if StageStart > StageEnd then
+    try
+      while Cursor <= AEnd do
       begin
-        WriteUsageError(ErrorBuf, FLastExitCode, 'shell',
-          'syntax error: unexpected ''|''');
-        Exit(False);
-      end;
-      IsLastStage := Cursor > AEnd;
-      if (not IsLastStage) and (Cursor = AEnd) then
-      begin
-        WriteUsageError(ErrorBuf, FLastExitCode, 'shell',
-          'syntax error: trailing ''|''');
-        Exit(False);
-      end;
-      InitBuffer(StageOut);
-      InitBuffer(StageErr);
-      try
-        if not RunStage(StageStart, StageEnd, PipeInput, PipeHasStdin,
-          StageOut, StageErr, StageExitCode) then
+        PollWork;
+        Inc(StageCount);
+        if StageCount > DEFAULT_SANDBOX_SHELL_MAX_PIPELINE_STAGES then
+          raise ESandboxShellLimitError.Create('shell pipeline stage limit exceeded');
+        StageStart := Cursor;
+        while (Cursor <= AEnd) and (Tokens[Cursor].Kind <> stkPipe) do
+          Inc(Cursor);
+        StageEnd := Cursor - 1;
+        if StageStart > StageEnd then
         begin
-          ErrorBuf.Append(StageErr.ToString);
-          FLastExitCode := StageExitCode;
+          WriteUsageError(ErrorBuf, FLastExitCode, 'shell',
+            'syntax error: unexpected ''|''');
           Exit(False);
         end;
-        ErrorBuf.Append(StageErr.ToString);
-        FLastExitCode := StageExitCode;
-        if IsLastStage then
-          OutputBuf.Append(StageOut.ToString)
-        else
+        IsLastStage := Cursor > AEnd;
+        if (not IsLastStage) and (Cursor = AEnd) then
         begin
-          PipeInput := StageOut.ToString;
-          PipeHasStdin := True;
+          WriteUsageError(ErrorBuf, FLastExitCode, 'shell',
+            'syntax error: trailing ''|''');
+          Exit(False);
         end;
-      finally
-        StageErr.Release;
-        StageOut.Release;
+        InitBuffer(StageOut);
+        InitBuffer(StageErr);
+        try
+          if not RunStage(StageStart, StageEnd, PipeInput, PipeHasStdin,
+            StageOut, StageErr, StageExitCode) then
+          begin
+            ErrorBuf.Append(StageErr.ToString);
+            FLastExitCode := StageExitCode;
+            Exit(False);
+          end;
+          ErrorBuf.Append(StageErr.ToString);
+          FLastExitCode := StageExitCode;
+          if IsLastStage then
+            OutputBuf.Append(StageOut.ToString)
+          else
+          begin
+            NextPipeText := StageOut.ToString;
+            NextPipeBytes := Int64(Length(NextPipeText)) * BYTES_PER_CHAR;
+            ChargeMemory(NextPipeBytes, True);
+            PipeInput := NextPipeText;
+            if PipeInputBytes > 0 then
+              ChargeMemory(PipeInputBytes, False);
+            PipeInputBytes := NextPipeBytes;
+            PipeHasStdin := True;
+          end;
+        finally
+          StageErr.Release;
+          StageOut.Release;
+        end;
+        Inc(Cursor);
       end;
-      Inc(Cursor);
+    finally
+      PipeInput := '';
+      if PipeInputBytes > 0 then
+        ChargeMemory(PipeInputBytes, False);
     end;
   end;
 
@@ -3319,6 +3384,7 @@ var
   Index: Integer;
   Content: string;
   IsBinary: Boolean;
+  ContentBytes: Int64;
 
   procedure EmitContent(const AText: string);
   var
@@ -3379,8 +3445,14 @@ begin
     if Files[Index] = DEV_NULL_PATH then
       Continue;
     try
-      ReadFileTextBounded(Files[Index], Content, IsBinary);
-      EmitContent(Content);
+      ContentBytes := 0;
+      ReadFileTextBounded(Files[Index], Content, IsBinary, ContentBytes);
+      try
+        EmitContent(Content);
+      finally
+        Content := '';
+        ChargeMemory(ContentBytes, False);
+      end;
     except
       on E: ESandboxFsError do
       begin
