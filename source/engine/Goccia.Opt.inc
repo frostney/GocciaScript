@@ -1875,7 +1875,7 @@ end;
 
 function OBuildSSA: Boolean;
 var Stack: array of Integer; Idx: array of Integer; NS, B, S, K, R, P, PC, N, V, Ph, L: Integer;
-  Flushed: array of Integer;
+  Flushed, SavedMap: array of Integer;
   Phis: array of record B, R, N: Integer; end; NPhis: Integer; Visited: array of Boolean;
   FactS: PShape; FactK: Byte; FactC: Word;
 begin
@@ -2067,6 +2067,20 @@ begin
     begin
       S := OB[B].Preds[P];
       V := OB[S].EndMap[R];
+      if (V < 0) and (OB[S].EndMap <> nil) and (OB[S].Term <> otExit) and (OB[S].NSucc = 1) and
+         (ON[N].Kind in [vkInt, vkDbl]) and (OB[S].InKinds[R] in [vkInt, vkDbl]) then
+      begin
+        { the register's number is still tagged in VStack at the end of this predecessor, whose only successor is the
+          join (nothing on its way read it as a number): unboxed there, checked against the speculation, a failed
+          check resuming at the join }
+        SavedMap := Copy(OMap);
+        Move(OB[S].EndMap[0], OMap[0], ORegs * SizeOf(Integer));
+        OCurPC := OB[B].StartPC;
+        V := OGetAs(S, R, ON[N].Kind);
+        Move(SavedMap[0], OMap[0], ORegs * SizeOf(Integer));
+        if OFail then Exit;
+        OB[S].EndMap[R] := V;
+      end;
       if V < 0 then Exit;
       if ON[V].Kind <> ON[N].Kind then
       begin
