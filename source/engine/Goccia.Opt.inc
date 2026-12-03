@@ -2663,8 +2663,42 @@ end;
   the array's prototypes leave it to a dense store, else the exit (rsi, rdi, r8 - r11 and xmm2 - xmm15 kept as
   OBarrier keeps them) }
 procedure OHoleStoreCold(N: Integer);
-var KH: Integer;
+var KH, LF: Integer; LS: array[0..7] of Integer;
 begin
+  { an array (no element guard: the hot code's check) whose prototypes are this realm's Array.prototype and
+    Object.prototype, neither with an index key or an element guard, and elements no longer than ArrayDenseMax:
+    OptHoleStore's store without the call (rax only, rcx and rdx kept for the call) }
+  MovRM(jAX, jBX, ON[N].Reg * 8);
+  AluRR($31, jAX, jR13, True);
+  CmpBMI(jAX, PtrInt(@PObj(nil)^.OKind), okArray);
+  LS[0] := JccFwd(ccNE);
+  MovRM(jAX, jAX, PtrInt(@PObj(nil)^.Shape));
+  MovRM(jAX, jAX, PtrInt(@PShape(nil)^.Proto));
+  OCmpRFs(jAX, JitFsArrayProto);
+  LS[1] := JccFwd(ccNE);
+  for KH := 0 to 1 do
+  begin
+    AluRR($31, jAX, jR13, True);
+    TestBMI(jAX, PtrInt(@PObj(nil)^.OFlags), 64);
+    LS[2 + KH * 3] := JccFwd(ccNE);
+    MovRM(jAX, jAX, PtrInt(@PObj(nil)^.Shape));
+    CmpBMI(jAX, PtrInt(@PShape(nil)^.HasIndexKeys), 0);
+    LS[3 + KH * 3] := JccFwd(ccNE);
+    if KH = 0 then
+    begin
+      MovRM(jAX, jAX, PtrInt(@PShape(nil)^.Proto));
+      OCmpRFs(jAX, JitFsObjectProto);
+      LS[4] := JccFwd(ccNE);
+    end;
+  end;
+  MovRI(jAX, ArrayDenseMax);
+  Cmp32RM(jAX, jDX, PtrInt(@PValueArray(nil)^.Len));
+  LS[7] := JccFwd(ccB);
+  if ON[N].Y >= 0 then MovRM(jAX, jSP, OScratch) else MovRM(jAX, jBX, (-1 - ON[N].Y) * 8);
+  MovMR(jCX, 0, jAX);
+  if ON[N].Y < 0 then OBarrier;
+  LF := JmpFwd;
+  for KH := 0 to 7 do PatchHere(LS[KH]);
   AluRR($29, jCX, jDX, True);                                { sub rcx, rdx }
   AluRI(5, jCX, PtrInt(@PValueArray(nil)^.Data), True);
   ShiftRI(5, jCX, 3, True);                                  { rcx: the index }
@@ -2681,6 +2715,7 @@ begin
   JB($41); JB($5B); JB($41); JB($5A); JB($41); JB($59); JB($41); JB($58); JB($5F); JB($5E);
   JB($84); JB($C0);                                          { test al, al }
   OJccGuardFb(ccE, N, ofbElem);
+  PatchHere(LF);
 end;
 
 { the cold fragments }
@@ -2783,7 +2818,7 @@ var
   OTagRax: Int64;
 
 procedure OCode(N: Integer);
-var L, CC, LH, KH: Integer; D: Int64; IC: PPropIC;
+var L, CC, LH, KH, LE, LU: Integer; LS: array[0..8] of Integer; D: Int64; IC: PPropIC;
 begin
   if ON[N].Op <> onStoreTag then OTagRaxOk := False;
   case ON[N].Op of
@@ -3368,7 +3403,40 @@ begin
         MovRI(jDX, VHole);
         AluRR($39, jAX, jDX, True);
         LH := JccFwd(ccNE);
-        { a hole: OptHoleRead's undefined when no index-keyed property on the way can answer it, else the exit
+        { a hole of an array whose prototypes are this realm's Array.prototype and Object.prototype, none with an
+          index key or an element: undefined (ElemMissUndefined's answer) without the call (rcx still the index) }
+        MovRM(jAX, jBX, ON[N].Reg * 8);
+        AluRR($31, jAX, jR13, True);
+        CmpBMI(jAX, PtrInt(@PObj(nil)^.OKind), okArray);
+        LS[0] := JccFwd(ccNE);
+        MovRM(jAX, jAX, PtrInt(@PObj(nil)^.Shape));
+        CmpBMI(jAX, PtrInt(@PShape(nil)^.HasIndexKeys), 0);
+        LS[1] := JccFwd(ccNE);
+        MovRM(jAX, jAX, PtrInt(@PShape(nil)^.Proto));
+        OCmpRFs(jAX, JitFsArrayProto);
+        LS[2] := JccFwd(ccNE);
+        for KH := 0 to 1 do
+        begin
+          AluRR($31, jAX, jR13, True);
+          MovRM(jDX, jAX, PtrInt(@PObj(nil)^.Elements));
+          AluRR($85, jDX, jDX, True);
+          LE := JccFwd(ccE);
+          Mov32RM(jDX, jDX, PtrInt(@PValueArray(nil)^.Len));
+          AluRR($85, jDX, jDX, False);
+          LS[3 + KH * 3] := JccFwd(ccNE);
+          PatchHere(LE);
+          MovRM(jAX, jAX, PtrInt(@PObj(nil)^.Shape));
+          CmpBMI(jAX, PtrInt(@PShape(nil)^.HasIndexKeys), 0);
+          LS[4 + KH * 3] := JccFwd(ccNE);
+          MovRM(jAX, jAX, PtrInt(@PShape(nil)^.Proto));
+          if KH = 0 then OCmpRFs(jAX, JitFsObjectProto)
+          else begin MovRI(jDX, VNull); AluRR($39, jAX, jDX, True); end;
+          LS[5 + KH * 3] := JccFwd(ccNE);
+        end;
+        MovRI(jAX, VUndefined);
+        LU := JmpFwd;
+        for KH := 0 to 8 do PatchHere(LS[KH]);
+        { else OptHoleRead's undefined when no index-keyed property on the way can answer it, else the exit
           (rsi, rdi, r8 - r11 and xmm2 - xmm15 kept as OBarrier keeps them; rcx still the index) }
         JB($56); JB($57); JB($41); JB($50); JB($41); JB($51); JB($41); JB($52); JB($41); JB($53);
         AluRI(5, jSP, 112, True);
@@ -3384,6 +3452,7 @@ begin
         AluRR($39, jAX, jDX, True);
         OJccGuardFb(ccE, N, ofbElem);
         PatchHere(LH);
+        PatchHere(LU);
         MovMR(jBX, ON[N].Y * 8, jAX);
       end;
     onArrSet:
