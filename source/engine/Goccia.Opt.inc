@@ -230,8 +230,8 @@ var
   OGuards: array of Integer;         { nodes and blocks needing a cold stub: >= 0 node, < 0 -1 - block (exit) }
   OGuardJumps: array of Integer;     { per guard: the first of its jumps in OGJ }
   OGJ: array of record G, At, Fb: Integer; end;
-  { the code's cold fragments, emitted after its blocks: Kind 1 an overflow slot's load (Slot), 2 its store; At the
-    hot code's jump to it, Back where it returns }
+  { the code's cold fragments, emitted after its blocks: Kind 1 an overflow slot's load (Slot the slot), 2 its store,
+    3 a store into an array's hole (Slot the onArrSet node); At the hot code's jump to it, Back where it returns }
   OCold: array of record Kind, At, Back, Slot: Integer; end;
   OColdCount: Integer;
   OGJCount: Integer;
@@ -2068,11 +2068,13 @@ begin
       S := OB[B].Preds[P];
       V := OB[S].EndMap[R];
       if (V < 0) and (OB[S].EndMap <> nil) and (OB[S].Term <> otExit) and (OB[S].NSucc = 1) and
-         (ON[N].Kind in [vkInt, vkDbl]) and (OB[S].InKinds[R] in [vkInt, vkDbl]) then
+         (ON[N].Kind in [vkInt, vkDbl]) and (OB[S].InKinds[R] in [vkInt, vkDbl]) and
+         (OSpecR(OB[B].StartPC, R) in [vkInt, ON[N].Kind]) then
       begin
         { the register's number is still tagged in VStack at the end of this predecessor, whose only successor is the
           join (nothing on its way read it as a number): unboxed there, checked against the speculation, a failed
-          check resuming at the join }
+          check resuming at the join. Only as the phi's kind or an int widened to it: a double unboxed for an int
+          phi would be truncated (ToInt32), not checked }
         SavedMap := Copy(OMap);
         Move(OB[S].EndMap[0], OMap[0], ORegs * SizeOf(Integer));
         OCurPC := OB[B].StartPC;
@@ -2611,8 +2613,8 @@ begin
   OJccGuardFb(ccBE, N, ofbProp);
 end;
 
-{ a cold fragment of Kind for slot Slot: At the hot code's forward jump to it (its rel32 emitted), returning to the
-  current position }
+{ a cold fragment of Kind for Slot (OCold): At the hot code's forward jump to it (its rel32 emitted), returning to
+  the current position }
 procedure OAddCold(Kind, At, Slot: Integer);
 begin
   if OColdCount >= Length(OCold) then SetLength(OCold, OColdCount * 2 + 16);
@@ -2682,8 +2684,8 @@ begin
           MovRM(jAX, jAX, PtrInt(@PObj(nil)^.Overflow));
           MovMRIdx(jAX, jDX, PtrInt(@PValueArray(nil)^.Data), jCX);
         end;
+      3: OHoleStoreCold(OCold[K].Slot);
     end;
-    if OCold[K].Kind = 3 then OHoleStoreCold(OCold[K].Slot);
     JB($E9); JD(Cardinal(OCold[K].Back - (JitLen + 4)));
   end;
 end;
@@ -3895,6 +3897,11 @@ function OEmit: Pointer;
 var K, J, B, Epi, RestEpi, ThrowL, G, F: Integer; Labels: array of Integer; GuardAt, ExitAt, FbAt: array of Integer;
   Code: PByte; L1, L2, L3, L4: Integer;
   D: Cardinal; Neg: Boolean; CC, T: Integer;
+  { a jump from the block at OOrder[K] to block S, unless S is laid out next }
+  procedure JmpUnlessNext(S: Integer);
+  begin
+    if not ((K + 1 < OOrderCount) and (OOrder[K + 1] = S)) then OJmpBlock(-1, S);
+  end;
 begin
   Result := nil;
   JitLen := 0;
@@ -3957,7 +3964,6 @@ begin
     Labels[B] := JitLen;
     OTagRaxOk := False;
     for J := 0 to High(OB[B].Nodes) do OCode(OB[B].Nodes[J]);
-    OTagRaxOk := False;
     if OB[B].TermPoll then
     begin
       { cmp dword fs:[Interrupt], 0; jne: the block's exit at its back edge }
@@ -3968,7 +3974,7 @@ begin
       otJmp:
         begin
           OEdgeMoves(B, OB[B].Succ[0]);
-          if not ((K + 1 < OOrderCount) and (OOrder[K + 1] = OB[B].Succ[0])) then OJmpBlock(-1, OB[B].Succ[0]);
+          JmpUnlessNext(OB[B].Succ[0]);
         end;
       otExit: OJmpGuard(-1 - B);
       otBr:
@@ -4068,7 +4074,7 @@ begin
           begin
             OJmpBlock(CC, OB[B].Succ[0]);
             OEdgeMoves(B, OB[B].Succ[1]);
-            if not ((K + 1 < OOrderCount) and (OOrder[K + 1] = OB[B].Succ[1])) then OJmpBlock(-1, OB[B].Succ[1]);
+            JmpUnlessNext(OB[B].Succ[1]);
           end
           else
           begin
@@ -4077,7 +4083,7 @@ begin
             OJmpBlock(-1, OB[B].Succ[0]);
             PatchHere(T);
             OEdgeMoves(B, OB[B].Succ[1]);
-            if not ((K + 1 < OOrderCount) and (OOrder[K + 1] = OB[B].Succ[1])) then OJmpBlock(-1, OB[B].Succ[1]);
+            JmpUnlessNext(OB[B].Succ[1]);
           end;
         end;
     end;
@@ -4260,10 +4266,8 @@ begin
   end;
 end;
 
-{ whether the call at PC K of template T leaves no call behind when the tier takes it: a Math native computed
-  inline, or a callee that can be inlined whose own calls do the same (Depth inlined callers) }
-{ whether the call or new at PC K of T only makes what the code throws next (throw new Error(...)): a cold path, so
-  it does not keep T from being inlined }
+{ whether the call or new at PC K of T only makes what the code throws next (throw new Error(...)): a cold path,
+  so OCallGoes does not count it against T }
 function OCallThrown(T: PFuncTemplate; K: Integer): Boolean;
 var P, R: Integer; I: QWord;
 begin
@@ -4280,6 +4284,9 @@ begin
   end;
 end;
 
+{ whether the call at PC K of template T leaves no call behind when the tier takes it (OQuickProfitable's estimate):
+  a Math native computed inline, or a callee that can be inlined whose own calls do the same (Depth inlined callers),
+  apart from a call whose result it throws (OCallThrown) }
 function OCallGoes(T: PFuncTemplate; Clo: PObj; K, Depth: Integer): Boolean;
 var V: TValue; O: PObj; R: Integer; C: PFuncTemplate;
 begin
@@ -5660,7 +5667,7 @@ begin
                (PObj(PtrOf(V))^.Elements <> nil) then OPropSlot[K] := LEN_ARRAY
           end
           { an inlined callee's receiver has no value in the frame yet: an array speculated (guarded) }
-          else if (OVRole[K] = 2) and ((OFb(K) and ofbProp) = 0) then OPropSlot[K] := LEN_ARRAY;
+          else if OVRole[K] = 2 then OPropSlot[K] := LEN_ARRAY;
         end;
     end;
   end;
