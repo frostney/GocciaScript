@@ -104,14 +104,19 @@ For compiler/VM internals, also run native Pascal tests as described under [Test
 
 ### Full CI
 
-The PR workflow builds and tests on ubuntu-latest x64 only. Full CI (`ci.yml`,
+The PR workflow builds and tests on ubuntu-latest x64, where its `wasm` job
+also tests the WebAssembly build. Its `win32-link` job cross-compiles the
+production programs for `i386-win32` to check their
+[SafeSEH inputs](win32-safeseh.md), with `pr.yml`'s own compiler settings,
+and runs none of them. The Engine workflow runs the JavaScript suite on the
+other platforms. Full CI (`ci.yml`,
 six targets including Windows, macOS and AArch64) runs only on `main`, tags,
 and manual dispatch. Run `gh workflow run ci.yml --ref <branch>` for every
 stacked branch and for any platform-sensitive change: file-system paths,
 processes, sockets or TLS, FFI, time zones, `Int64`/`Double` conversion, `Int64` loop counters or lengths
 (32-bit `i386-win32`), byte layout (see
 [Tooling: Platform-Specific Pitfalls](tooling.md#platform-specific-pitfalls)),
-any `{$IFDEF}` platform branch, or a new or changed `scripts/test-cli*.ts` check
+any `{$IFDEF}` platform branch, a change to `ci.yml`'s build settings, or a new or changed `scripts/test-cli*.ts` check
 that compares a program's output text or a path it reports. Windows ends lines
 with CRLF, and macOS reports temp directories under `/private/var` while
 `os.tmpdir()` gives `/var`; until the shared harness helpers handle both
