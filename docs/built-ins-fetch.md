@@ -10,7 +10,7 @@
 - **No general event loop** — timeout state is observed at signal access and fetch-completion pump checkpoints.
 - **Real EventTarget base** — `EventTarget` and `Event` are runtime globals, and `AbortSignal` inherits from `EventTarget` for `addEventListener`, `onabort`, and the `abort` event.
 - **The network client is the built-in one** — redirects, credentials, TLS, DNS and the address checks below are the built-in client's. An embedder's [fetch transport](embedding.md#fetch-transport) answers requests after every check `fetch` makes, and its own I/O has only the guarantees it gives. A WebAssembly build has no client of its own: its requests go to the host's [fetch device](webassembly.md#fetch-through-the-host) when the host offers one, and fail without connecting otherwise.
-- **Focused object model** — `Request`, streaming bodies, CORS, event propagation, and `AbortSignal.any` are not implemented.
+- **Focused object model** — `Request`, streaming bodies, CORS and event propagation are not implemented.
 
 ## fetch
 
@@ -176,12 +176,13 @@ The cancellation values follow [WHATWG DOM §3, Aborting ongoing activities](htt
 | `signal.throwIfAborted()` | Throws the exact reason when aborted |
 | `AbortSignal.abort(reason?)` | Returns an already-aborted signal |
 | `AbortSignal.timeout(milliseconds)` | Returns a signal that aborts with a `TimeoutError` `DOMException` |
+| `AbortSignal.any(signals)` | Returns a signal that aborts with the reason of the first of `signals` to abort; already aborted if one of them is |
 
 `AbortSignal` cannot be constructed directly. Abort is one-shot: later calls to `controller.abort()` do not replace the first reason. `fetch` rejects with the exact signal reason, including non-Error JavaScript values.
 
 GocciaScript does not provide a general timer task queue. Timeout signals therefore transition when the host reaches an observable checkpoint: reading signal state, calling `throwIfAborted()`, or pumping an associated fetch. This preserves bounded fetch cancellation without adding an unrelated browser event loop.
 
-`AbortSignal.any()` is not implemented.
+`AbortSignal.any()` follows the DOM Standard's dependent signals: the signal it returns links to the signals given, or to their own sources when one of them was itself made by `AbortSignal.any()`. When a source aborts, it and every signal that depends on it are marked aborted first; then the source's abort algorithms and `abort` event run, and then each dependent's, in the order the dependents were made.
 
 ### The abort event
 

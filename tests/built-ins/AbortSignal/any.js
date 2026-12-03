@@ -1,0 +1,76 @@
+/*---
+description: AbortSignal.any, a signal that aborts when any of the given signals does
+features: [AbortSignal, AbortController, EventTarget]
+---*/
+
+describe("AbortSignal.any", () => {
+  test("returns a signal that aborts with the first source's reason", () => {
+    const first = new AbortController();
+    const second = new AbortController();
+    const signal = AbortSignal.any([first.signal, second.signal]);
+    expect(signal.aborted).toBe(false);
+    second.abort("two");
+    first.abort("one");
+    expect(signal.aborted).toBe(true);
+    expect(signal.reason).toBe("two");
+  });
+
+  test("returns an aborted signal when a source is already aborted", () => {
+    const signal = AbortSignal.any([new AbortController().signal, AbortSignal.abort("done")]);
+    expect(signal.aborted).toBe(true);
+    expect(signal.reason).toBe("done");
+  });
+
+  test("fires the source's abort event before its dependents', in the order they were made", () => {
+    const controller = new AbortController();
+    const signals = [controller.signal];
+    signals.push(AbortSignal.any([controller.signal]));
+    signals.push(AbortSignal.any([controller.signal]));
+    signals.push(AbortSignal.any([signals[0]]));
+    signals.push(AbortSignal.any([signals[1]]));
+    let order = "";
+    signals.forEach((signal, i) => signal.addEventListener("abort", () => { order += i; }));
+    controller.abort();
+    expect(order).toBe("01234");
+  });
+
+  test("marks every dependent aborted before any abort event fires", () => {
+    const controller = new AbortController();
+    const dependent = AbortSignal.any([controller.signal]);
+    const nested = AbortSignal.any([dependent]);
+    let seen;
+    controller.signal.addEventListener("abort", () => { seen = [dependent.aborted, nested.aborted, nested.reason]; });
+    controller.abort("why");
+    expect(seen).toEqual([true, true, "why"]);
+  });
+
+  test("a signal made from a dependent follows that dependent's sources", () => {
+    const controller = new AbortController();
+    const dependent = AbortSignal.any([controller.signal]);
+    const nested = AbortSignal.any([dependent]);
+    controller.abort("source");
+    expect(nested.aborted).toBe(true);
+    expect(nested.reason).toBe("source");
+  });
+
+  test("fires a dependent's event once when two of its sources abort", () => {
+    const first = new AbortController();
+    const second = new AbortController();
+    const signal = AbortSignal.any([first.signal, second.signal, first.signal]);
+    let count = 0;
+    signal.addEventListener("abort", () => { count++; });
+    first.abort();
+    second.abort();
+    expect(count).toBe(1);
+  });
+
+  test("accepts an empty list and never aborts", () => {
+    const signal = AbortSignal.any([]);
+    expect(signal instanceof AbortSignal).toBe(true);
+    expect(signal.aborted).toBe(false);
+  });
+
+  test("rejects a member that is not an AbortSignal", () => {
+    expect(() => AbortSignal.any([{}])).toThrow(TypeError);
+  });
+});

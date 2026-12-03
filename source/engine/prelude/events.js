@@ -173,6 +173,10 @@
     #onabort = null;
     #onabortListener = null;
     #deadline = -1;   // AbortSignal.timeout's: the hrNow time it aborts at, observed when its state is read
+    // DOM § 3.2: a signal AbortSignal.any() made is dependent; it links only to signals that are not, its sources
+    #dependent = false;
+    #sources = [];
+    #dependents = [];
     constructor() {
       if (!creating) throw new TypeError('Illegal constructor');
       super();
@@ -212,14 +216,37 @@
         ReflectApply(addListener, this, ['abort', this.#onabortListener]);
       }
     }
+    // DOM § 3.2 "signal abort": the signal and every dependent not yet aborted take the reason first; then the
+    // signal runs its abort steps, and then each of those dependents in order
     #signalAbort(reason) {
       if (this.#aborted) return;
       this.#aborted = true;
       this.#reason = reason === undefined ? new DOMException('This operation was aborted', 'AbortError') : reason;
+      const toAbort = [];
+      const dependents = this.#dependents;
+      for (let i = 0; i < dependents.length; i++) {
+        const d = dependents[i];
+        if (d.#aborted) continue;
+        d.#aborted = true;
+        d.#reason = this.#reason;
+        append(toAbort, d);
+      }
+      this.#dependents = [];
+      this.#runAbortSteps();
+      for (let i = 0; i < toAbort.length; i++) toAbort[i].#runAbortSteps();
+    }
+    // "run the abort steps": the abort algorithms, then the abort event
+    #runAbortSteps() {
       const algorithms = this.#algorithms;
       this.#algorithms = [];
       for (let i = 0; i < algorithms.length; i++) algorithms[i]();
       ReflectApply(dispatch, this, [new Event('abort')]);
+    }
+    #linkTo(source) {
+      const sources = this.#sources;
+      for (let i = 0; i < sources.length; i++) if (sources[i] === source) return;
+      append(sources, source);
+      append(source.#dependents, this);
     }
     static abort(reason = undefined) {
       const s = AbortSignal.#create();
@@ -241,9 +268,15 @@
       // WebIDL sequence<AbortSignal>: the argument's own iterator
       const list = [...signals];
       for (let i = 0; i < list.length; i++) if (!isObject(list[i]) || !(#aborted in list[i])) throw new TypeError("Failed to execute 'any' on 'AbortSignal': member is not of type 'AbortSignal'.");
+      // DOM § 3.2.1 "create a dependent abort signal"
       const s = AbortSignal.#create();
       for (let i = 0; i < list.length; i++) if (list[i].#aborted) { s.#aborted = true; s.#reason = list[i].#reason; return s; }
-      for (let i = 0; i < list.length; i++) { const x = list[i]; append(x.#algorithms, () => s.#signalAbort(x.#reason)); }
+      s.#dependent = true;
+      for (let i = 0; i < list.length; i++) {
+        const x = list[i];
+        if (!x.#dependent) s.#linkTo(x);
+        else for (let j = 0; j < x.#sources.length; j++) s.#linkTo(x.#sources[j]);
+      }
       return s;
     }
     static {
