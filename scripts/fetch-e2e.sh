@@ -349,10 +349,103 @@ const r = await fetch('${BASE}/status/500')
 console.log(r.status, r.ok)
 " "500 false"
 
-# --- Method restriction ---
-check "POST is rejected" 1 \
-  "fetch('${BASE}/', { method: 'POST' })" \
+# --- POST requests and method restriction ---
+check "PUT is rejected" 1 \
+  "fetch('${BASE}/', { method: 'PUT' })" \
   "TypeError"
+
+check "POST sends string body with default text/plain Content-Type" 0 "
+const r = await fetch('${BASE}/echo', { method: 'POST', body: 'hello post' })
+const d = await r.json()
+console.log(r.status, d.method, d.body, d.headers['content-type'], d.headers['content-length'])
+" "200 POST hello post text/plain;charset=UTF-8 10"
+
+check "POST preserves explicit Content-Type and sends JSON body" 0 "
+const payload = JSON.stringify({ ok: true, n: 42 })
+const r = await fetch('${BASE}/echo', {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json', 'X-Test': 'post' },
+  body: payload,
+})
+const d = await r.json()
+console.log(r.status, d.method, d.headers['content-type'], d.headers['x-test'], d.body)
+" '200 POST application/json post {"ok":true,"n":42}'
+
+check "POST sends empty body with Content-Length 0" 0 "
+const a = await (await fetch('${BASE}/echo', { method: 'POST' })).json()
+const b = await (await fetch('${BASE}/echo', { method: 'POST', body: '' })).json()
+console.log(a.headers['content-length'], a.headers['content-type'] ?? 'none', b.headers['content-length'], b.headers['content-type'])
+" "0 none 0 text/plain;charset=UTF-8"
+
+check "POST sends binary Uint8Array (including NUL bytes) without clobbering on caller mutation" 0 "
+const bytes = new Uint8Array([0, 1, 127, 128, 255])
+const p = fetch('${BASE}/echo', { method: 'POST', body: bytes })
+bytes[0] = 99
+const d = await (await p).json()
+console.log(d.bodyHex, d.headers['content-length'], d.headers['content-type'] ?? 'none')
+" "00017f80ff 5 none"
+
+check "POST sends URLSearchParams and Blob with inferred Content-Type" 0 "
+const u = await (await fetch('${BASE}/echo', { method: 'POST', body: new URLSearchParams({ a: '1', b: 'two words' }) })).json()
+const b = await (await fetch('${BASE}/echo', { method: 'POST', body: new Blob(['bin'], { type: 'application/octet-stream' }) })).json()
+console.log(u.body, u.headers['content-type'], b.body, b.headers['content-type'])
+" "a=1&b=two+words application/x-www-form-urlencoded;charset=UTF-8 bin application/octet-stream"
+
+check "POST ignores caller Content-Length and Transfer-Encoding headers" 0 "
+const d = await (await fetch('${BASE}/echo', {
+  method: 'POST',
+  headers: { 'Content-Length': '999', 'Transfer-Encoding': 'chunked' },
+  body: 'abc',
+})).json()
+console.log(d.body, d.headers['content-length'], d.headers['transfer-encoding'] ?? 'none')
+" "abc 3 none"
+
+check "POST redirects: 301/302/303 become GET without body or Content-Type; 307/308 preserve POST and body" 0 "
+const req = (path) => fetch('${BASE}' + path, {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json', 'X-Keep': 'yes' },
+  body: '{\"a\":1}',
+}).then((r) => r.json())
+const r301 = await req('/redirect-301')
+const r302 = await req('/redirect-302')
+const r303 = await req('/redirect-303')
+const r307 = await req('/redirect-307')
+const r308 = await req('/redirect-308')
+console.log([
+  r301.method + ':' + (r301.headers['content-type'] ?? 'none') + ':' + r301.headers['x-keep'],
+  r302.method + ':' + (r302.headers['content-type'] ?? 'none') + ':' + r302.headers['x-keep'],
+  r303.method + ':' + (r303.headers['content-type'] ?? 'none') + ':' + r303.headers['x-keep'],
+  r307.method + ':' + r307.headers['content-type'] + ':' + r307.body,
+  r308.method + ':' + r308.headers['content-type'] + ':' + r308.body,
+].join('|'))
+" 'GET:none:yes|GET:none:yes|GET:none:yes|POST:application/json:{"a":1}|POST:application/json:{"a":1}'
+
+check_with "POST 307 cross-origin drops credentials while preserving method and body" "--allow-net=127.0.0.1,localhost,private" 0 "
+const r = await fetch('${BASE}/redirect-307-cross', {
+  method: 'POST',
+  headers: { Authorization: 'Bearer s', Cookie: 'c=1', 'Content-Type': 'text/plain', 'X-Keep': 'ok' },
+  body: 'secret-free',
+})
+const d = await r.json()
+console.log(d.method, d.body, d.headers['authorization'] ?? 'none', d.headers['cookie'] ?? 'none', d.headers['x-keep'])
+" "POST secret-free none none ok"
+
+check "POST with redirect manual and error" 0 "
+const m = await fetch('${BASE}/redirect-307', { method: 'POST', body: 'hi', redirect: 'manual' })
+let err = ''
+try { await fetch('${BASE}/redirect-307', { method: 'POST', body: 'hi', redirect: 'error' }) } catch (e) { err = e.name }
+console.log(m.status, m.redirected, m.headers.get('location'), err)
+" "307 false /echo TypeError"
+
+check_with "POST request body past --max-memory rejects with RangeError" "--max-memory=5MiB" 0 "
+const big = new Uint8Array(2 * 1024 * 1024)
+try {
+  await fetch('${BASE}/echo', { method: 'POST', body: big })
+  console.log('sent')
+} catch (e) {
+  console.log(e.name)
+}
+" "RangeError"
 
 # --- Private ranges (ADR 0122) ---
 #
@@ -595,9 +688,9 @@ console.log(all.map((r) => r.status === 'fulfilled' ? r.value.status : r.reason.
 " "true"
 
 # fetchCheck keeps the URL it normalized for fetchStart (#2466). Script that runs between them, here an init getter,
-# can check another URL that never starts (a POST is refused after its check); the outer fetch still goes to its own.
+# can check another URL that never starts (a PUT is refused after its check); the outer fetch still goes to its own.
 check "a fetch started from an init getter between the check and the start does not change the outer URL" 0 "
-const outer = await fetch('${BASE}/text', { get method() { fetch('${BASE}/json', { method: 'POST' }).catch(() => {}); return 'GET' } })
+const outer = await fetch('${BASE}/text', { get method() { fetch('${BASE}/json', { method: 'PUT' }).catch(() => {}); return 'GET' } })
 console.log('outer', new URL(outer.url).pathname)
 " "outer /text"
 

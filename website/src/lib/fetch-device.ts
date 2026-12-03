@@ -49,7 +49,7 @@ export type FetchDeviceHandler = (request: Uint8Array) => Uint8Array;
 export type XhrLike = {
   open(method: string, url: string, async: boolean): void;
   setRequestHeader(name: string, value: string): void;
-  send(): void;
+  send(body?: Uint8Array<ArrayBuffer> | null): void;
   timeout: number;
   responseType: XMLHttpRequestResponseType;
   readonly status: number;
@@ -152,7 +152,13 @@ export function createXhrFetchDevice(options: {
       }
     }
     try {
-      xhr.send();
+      if (request.body && request.body.length > 0) {
+        const payload = new Uint8Array(request.body.length);
+        payload.set(request.body);
+        xhr.send(payload);
+      } else {
+        xhr.send();
+      }
     } catch (error) {
       if (error instanceof Error && error.name === "TimeoutError") {
         return { ok: false, error: DEVICE_MESSAGES.timedOut };

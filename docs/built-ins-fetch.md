@@ -4,7 +4,7 @@
 
 ## Executive Summary
 
-- **Network authority stays explicit** — `fetch` supports only `GET` and `HEAD`, and every destination needs the engine's `net` capability. `fetch` never throws: a refusal rejects the returned promise with `PermissionDenied`, and an invalid argument with its error, as Web IDL makes every promise-returning operation do.
+- **Network authority stays explicit** — `fetch` supports `GET`, `HEAD`, and `POST`, and every destination needs the engine's `net` capability. `fetch` never throws: a refusal rejects the returned promise with `PermissionDenied`, and an invalid argument with its error, as Web IDL makes every promise-returning operation do.
 - **Cancellation is fetch-scoped** — `AbortController`, `AbortSignal.abort`, and `AbortSignal.timeout` reject associated fetch promises with the signal's exact reason.
 - **Bounded concurrency** — each host thread runs at most 16 requests at once; later ones wait their turn in call order instead of failing.
 - **No general event loop** — timeout state is observed at signal access and fetch-completion pump checkpoints.
@@ -18,8 +18,9 @@
 
 The `options` object supports:
 
-- `method`: `"GET"` or `"HEAD"` (case-insensitive);
+- `method`: `"GET"`, `"HEAD"`, or `"POST"` (case-insensitive);
 - `headers`: anything [`new Headers(init)`](#headers) accepts: a `Headers` instance, a sequence of name/value pairs, or a record (a plain object's own enumerable keys); `null` or an init `Headers` refuses is a `TypeError`;
+- `body`: on `POST`, a buffered body (`string`, `URLSearchParams`, `Blob`, `ArrayBuffer`, typed array, or `DataView`), `null`, or `undefined` ([ADR 0251](adr/0251-fetch-supports-post-requests-with-bodies.md)). A non-null, non-undefined `body` with `GET` or `HEAD`, or a `Symbol`, rejects with `TypeError`. Bytes are copied synchronously before the request starts and count against `--max-memory`. When `headers` omits `Content-Type`, a string defaults to `text/plain;charset=UTF-8`, `URLSearchParams` to `application/x-www-form-urlencoded;charset=UTF-8`, and a `Blob` with a non-empty `type` to that type. The built-in client always sends `Content-Length` on `POST` (including `0` when empty) and ignores caller `Content-Length` and `Transfer-Encoding` headers;
 - `redirect`: `"follow"` (the default), `"error"`, or `"manual"`; any other value is a `TypeError`;
 - `signal`: an `AbortSignal`, `null`, or `undefined`.
 
@@ -27,7 +28,7 @@ The `options` object supports:
 
 A redirect status is 301, 302, 303, 307 or 308; any other status, a 300 or 306 with a `Location` included, is the response. What a redirect does depends on the `redirect` option ([WHATWG Fetch, HTTP fetch](https://fetch.spec.whatwg.org/#http-fetch); [ADR 0156](adr/0156-fetch-honours-the-redirect-mode.md)):
 
-- `"follow"` follows up to 20 redirects. A twenty-first rejects with `TypeError: redirect limit exceeded: more than 20 redirects`. A redirect response without a `Location` is the response. The method stays as it was on every hop, a `HEAD` after a 303 included.
+- `"follow"` follows up to 20 redirects. A twenty-first rejects with `TypeError: redirect limit exceeded: more than 20 redirects`. A redirect response without a `Location` is the response. On `301`, `302`, or `303`, a `POST` request changes to `GET` and drops its body and body-specific headers (`Content-Encoding`, `Content-Language`, `Content-Location`, `Content-Type`); a `HEAD` after a 303 stays `HEAD`. On `307` or `308`, `POST`, its body, and its content headers are preserved (and the redirected `POST` opens a fresh connection rather than reusing keep-alive so a closed socket never retries a non-idempotent request).
 - `"error"` rejects any redirect, one without a `Location` included, with `TypeError: redirect refused: the request's redirect mode is "error"`, as soon as its status line and headers arrive, without reading its body.
 - `"manual"` resolves with the redirect response itself: its status, `statusText`, headers (`Location` included) and body, `redirected` false, and `url` the request's URL. A browser answers with an opaque-redirect response (status 0, no headers) here; GocciaScript has no origin model to protect, so it answers as Node.js and Bun do.
 

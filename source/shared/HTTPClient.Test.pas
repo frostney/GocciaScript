@@ -79,6 +79,9 @@ type
     procedure TestOnlyRedirectStatusesAreFollowed;
     procedure TestRedirectStatusesAreFollowed;
     procedure TestSeeOtherKeepsHead;
+    procedure TestPostSendsBodyAndContentLength;
+    procedure TestPostRedirectDropsBodyOn301_302_303;
+    procedure TestPostRedirectPreservesBodyOn307_308;
     procedure TestEmptyLocationIsFollowed;
     procedure TestSameOriginRedirectsShareAConnection;
     procedure TestSilentlyClosedConnectionIsReplaced;
@@ -554,6 +557,7 @@ type
     FListener: cint;
     FResponses: array of RawByteString;
     FRequestHeads: array of RawByteString;
+    FRequestBodies: array of RawByteString;
   protected
     procedure Execute; override;
   public
@@ -561,6 +565,7 @@ type
     constructor Create(const AResponses: array of RawByteString);
     destructor Destroy; override;
     function RequestHead(const AConnection: Integer): RawByteString;
+    function RequestBody(const AConnection: Integer): RawByteString;
   end;
 
 constructor TCannedResponseServer.Create(
@@ -571,6 +576,7 @@ begin
   FListener := -1;
   SetLength(FResponses, Length(AResponses));
   SetLength(FRequestHeads, Length(AResponses));
+  SetLength(FRequestBodies, Length(AResponses));
   for I := 0 to High(AResponses) do
     FResponses[I] := AResponses[I];
   FListener := CreateLoopbackListener(Port);
@@ -589,6 +595,56 @@ begin
   Result := FRequestHeads[AConnection - 1];
 end;
 
+function TCannedResponseServer.RequestBody(
+  const AConnection: Integer): RawByteString;
+begin
+  Result := FRequestBodies[AConnection - 1];
+end;
+
+procedure ReceiveRequestMessage(const AConnection: cint;
+  out AHead, ABody: RawByteString);
+var
+  Raw: RawByteString;
+  Buffer: array[0..4095] of Byte;
+  Count: ssize_t;
+  HeadEnd, ContentLen, LinePos, ColonPos, EndPos: Integer;
+  HeadLower, LenStr: string;
+begin
+  Raw := ReceiveRequestHead(AConnection);
+  HeadEnd := Pos(#13#10#13#10, Raw);
+  if HeadEnd = 0 then
+  begin
+    AHead := Raw;
+    ABody := '';
+    Exit;
+  end;
+  AHead := Copy(Raw, 1, HeadEnd + 3);
+  ABody := Copy(Raw, HeadEnd + 4, MaxInt);
+  ContentLen := 0;
+  HeadLower := LowerCase(string(AHead));
+  LinePos := Pos(#13#10'content-length:', HeadLower);
+  if LinePos > 0 then
+  begin
+    ColonPos := LinePos + Length(#13#10'content-length:');
+    EndPos := Pos(#13#10, Copy(HeadLower, ColonPos, MaxInt));
+    if EndPos > 0 then
+      LenStr := Trim(Copy(HeadLower, ColonPos, EndPos - 1))
+    else
+      LenStr := Trim(Copy(HeadLower, ColonPos, MaxInt));
+    ContentLen := StrToIntDef(LenStr, 0);
+  end;
+  while Length(ABody) < ContentLen do
+  begin
+    Count := fpRecv(AConnection, @Buffer[0], SizeOf(Buffer), 0);
+    if Count <= 0 then
+      Break;
+    SetLength(ABody, Length(ABody) + Count);
+    Move(Buffer[0], ABody[Length(ABody) - Count + 1], Count);
+  end;
+  if Length(ABody) > ContentLen then
+    SetLength(ABody, ContentLen);
+end;
+
 procedure TCannedResponseServer.Execute;
 var
   Connection: cint;
@@ -601,7 +657,7 @@ begin
     if Connection < 0 then
       Exit;
     try
-      FRequestHeads[I] := ReceiveRequestHead(Connection);
+      ReceiveRequestMessage(Connection, FRequestHeads[I], FRequestBodies[I]);
       Reply := FResponses[I];
       if Pos('{port}', Reply) > 0 then
         Reply := RawByteString(StringReplace(string(Reply),
@@ -1097,6 +1153,12 @@ begin
   Test('301, 302, 303, 307 and 308 are followed',
     TestRedirectStatusesAreFollowed);
   Test('A 303 keeps a HEAD request HEAD', TestSeeOtherKeepsHead);
+  Test('HTTPPost sends body bytes and owns Content-Length',
+    TestPostSendsBodyAndContentLength);
+  Test('POST redirects 301, 302 and 303 become GET without body or content headers',
+    TestPostRedirectDropsBodyOn301_302_303);
+  Test('POST redirects 307 and 308 preserve POST, body and content headers',
+    TestPostRedirectPreservesBodyOn307_308);
   Test('An empty Location resolves to the response URL and is followed',
     TestEmptyLocationIsFollowed);
   Test('Redirects within the origin share one connection',
@@ -2734,6 +2796,145 @@ begin
     Expect<Boolean>(Pos('HEAD /next ', Server.RequestHead(2)) = 1).ToBe(True);
   finally
     Server.Free;
+  end;
+end;
+
+procedure THTTPClientTests.TestPostSendsBodyAndContentLength;
+var
+  Headers: THTTPHeaders;
+  Body: TBytes;
+  Response: THTTPResponse;
+  Server: TCannedResponseServer;
+begin
+  SetLength(Headers, 3);
+  Headers[0].Name := 'Content-Type';
+  Headers[0].Value := 'application/octet-stream';
+  Headers[1].Name := 'Content-Length';
+  Headers[1].Value := '999';
+  Headers[2].Name := 'Transfer-Encoding';
+  Headers[2].Value := 'chunked';
+  Body := TBytes.Create($00, $41, $7F, $80, $FF);
+  Server := TCannedResponseServer.Create([FINAL_OK, FINAL_OK]);
+  try
+    Response := HTTPPost(Format('http://127.0.0.1:%d/submit', [Server.Port]),
+      Headers, Body, nil, 5000);
+    Expect<Integer>(Response.StatusCode).ToBe(200);
+    Response := HTTPPost(Format('http://127.0.0.1:%d/empty', [Server.Port]),
+      nil, nil, nil, 5000);
+    Expect<Integer>(Response.StatusCode).ToBe(200);
+    Server.WaitFor;
+    Expect<Boolean>(Pos('POST /submit HTTP/1.1', Server.RequestHead(1)) = 1)
+      .ToBe(True);
+    Expect<Boolean>(Pos('Content-Length: 5'#13#10, Server.RequestHead(1)) > 0)
+      .ToBe(True);
+    Expect<Boolean>(Pos('Content-Length: 999', Server.RequestHead(1)) = 0)
+      .ToBe(True);
+    Expect<Boolean>(Pos('Transfer-Encoding:', Server.RequestHead(1)) = 0)
+      .ToBe(True);
+    Expect<RawByteString>(Server.RequestBody(1)).ToBe(#0'A'#$7F#$80#$FF);
+    Expect<Boolean>(Pos('POST /empty HTTP/1.1', Server.RequestHead(2)) = 1)
+      .ToBe(True);
+    Expect<Boolean>(Pos('Content-Length: 0'#13#10, Server.RequestHead(2)) > 0)
+      .ToBe(True);
+    Expect<RawByteString>(Server.RequestBody(2)).ToBe('');
+  finally
+    Server.Free;
+  end;
+end;
+
+procedure THTTPClientTests.TestPostRedirectDropsBodyOn301_302_303;
+const
+  CODES: array[0..2] of Integer = (301, 302, 303);
+var
+  I: Integer;
+  Headers: THTTPHeaders;
+  Body: TBytes;
+  Response: THTTPResponse;
+  Server: TCannedResponseServer;
+begin
+  SetLength(Headers, 5);
+  Headers[0].Name := 'Content-Type';
+  Headers[0].Value := 'application/json';
+  Headers[1].Name := 'Content-Encoding';
+  Headers[1].Value := 'identity';
+  Headers[2].Name := 'Content-Language';
+  Headers[2].Value := 'en';
+  Headers[3].Name := 'Content-Location';
+  Headers[3].Value := '/orig';
+  Headers[4].Name := 'X-Keep';
+  Headers[4].Value := 'yes';
+  Body := TEncoding.UTF8.GetBytes('{"a":1}');
+  for I := 0 to High(CODES) do
+  begin
+    Server := TCannedResponseServer.Create([
+      RawByteString(Format('HTTP/1.1 %d Redirect'#13#10'Location: /next'#13#10 +
+        'Content-Length: 0'#13#10'Connection: close'#13#10#13#10, [CODES[I]])),
+      FINAL_OK]);
+    try
+      Response := HTTPPost(Format('http://127.0.0.1:%d/start', [Server.Port]),
+        Headers, Body, nil, 5000);
+      Server.WaitFor;
+      Expect<Integer>(Response.StatusCode).ToBe(200);
+      Expect<Boolean>(Response.Redirected).ToBe(True);
+      Expect<Boolean>(Pos('GET /next HTTP/1.1', Server.RequestHead(2)) = 1)
+        .ToBe(True);
+      Expect<RawByteString>(Server.RequestBody(2)).ToBe('');
+      Expect<Boolean>(Pos('Content-Length:', Server.RequestHead(2)) = 0)
+        .ToBe(True);
+      Expect<Boolean>(Pos('Content-Type:', Server.RequestHead(2)) = 0)
+        .ToBe(True);
+      Expect<Boolean>(Pos('Content-Encoding:', Server.RequestHead(2)) = 0)
+        .ToBe(True);
+      Expect<Boolean>(Pos('Content-Language:', Server.RequestHead(2)) = 0)
+        .ToBe(True);
+      Expect<Boolean>(Pos('Content-Location:', Server.RequestHead(2)) = 0)
+        .ToBe(True);
+      Expect<Boolean>(Pos('X-Keep: yes'#13#10, Server.RequestHead(2)) > 0)
+        .ToBe(True);
+    finally
+      Server.Free;
+    end;
+  end;
+end;
+
+procedure THTTPClientTests.TestPostRedirectPreservesBodyOn307_308;
+const
+  CODES: array[0..1] of Integer = (307, 308);
+var
+  I: Integer;
+  Headers: THTTPHeaders;
+  Body: TBytes;
+  Response: THTTPResponse;
+  Server: TCannedResponseServer;
+begin
+  SetLength(Headers, 2);
+  Headers[0].Name := 'Content-Type';
+  Headers[0].Value := 'application/json';
+  Headers[1].Name := 'X-Keep';
+  Headers[1].Value := 'yes';
+  Body := TEncoding.UTF8.GetBytes('{"a":1}');
+  for I := 0 to High(CODES) do
+  begin
+    Server := TCannedResponseServer.Create([
+      RawByteString(Format('HTTP/1.1 %d Redirect'#13#10'Location: /next'#13#10 +
+        'Content-Length: 0'#13#10#13#10, [CODES[I]])),
+      FINAL_OK]);
+    try
+      Response := HTTPPost(Format('http://127.0.0.1:%d/start', [Server.Port]),
+        Headers, Body, nil, 5000);
+      Server.WaitFor;
+      Expect<Integer>(Response.StatusCode).ToBe(200);
+      Expect<Boolean>(Response.Redirected).ToBe(True);
+      Expect<Boolean>(Pos('POST /next HTTP/1.1', Server.RequestHead(2)) = 1)
+        .ToBe(True);
+      Expect<Boolean>(Pos('Content-Type: application/json'#13#10,
+        Server.RequestHead(2)) > 0).ToBe(True);
+      Expect<Boolean>(Pos('Content-Length: 7'#13#10, Server.RequestHead(2)) > 0)
+        .ToBe(True);
+      Expect<RawByteString>(Server.RequestBody(2)).ToBe('{"a":1}');
+    finally
+      Server.Free;
+    end;
   end;
 end;
 {$ENDIF}

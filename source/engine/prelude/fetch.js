@@ -400,6 +400,7 @@
     if (isAB(body)) return { bytes: copyBytes(body, 0, apply(abByteLength, body, [])), type: null };
     if (isView(body)) return { bytes: copyBytes(viewBuffer(body), viewOffset(body), viewLength(body)), type: null };
     if (shared.isURLSearchParams(body)) return { bytes: utf8(searchParamsToString(body)), type: 'application/x-www-form-urlencoded;charset=UTF-8' };
+    if (typeof body === 'symbol') throw new TypeError('Cannot convert a Symbol value to a string');
     return { bytes: utf8(String(body)), type: 'text/plain;charset=UTF-8' };
   }
   let makeResponse;
@@ -533,9 +534,9 @@
   shared.makeResponse = makeResponse;
 
   // ---------------- fetch ----------------
-  // docs/built-ins-fetch.md: GET and HEAD, the net capability judging every destination (Goccia.Fetch), a signal
-  // rejecting with its reason inside abort(), before the abort event. The requests run on host workers; the event
-  // loop settles them through settle below.
+  // docs/built-ins-fetch.md: GET, HEAD, and POST, the net capability judging every destination (Goccia.Fetch), a
+  // signal rejecting with its reason inside abort(), before the abort event. The requests run on host workers; the
+  // event loop settles them through settle below.
   const pendingFetches = new Map();   // id -> { resolve, reject, signal }
   const getPending = Map.prototype.get, savePending = Map.prototype.set, forgetPending = Map.prototype.delete;
   const onFetchAbort = (id) => () => {
@@ -555,10 +556,13 @@
     let redirect = 0;
     let signal = null;
     let headers = [];
+    let bodyBytes = null;
     try {
       if (arguments.length === 0) throw new TypeError('fetch requires a URL argument');
       url = String(input);
       n.fetchCheck(url);
+      let headerObj = null;
+      let bodyInit = null;
       if (isObject(init)) {
         const m = init.method;
         if (m !== undefined) method = StringPrototypeToUpperCase(String(m));
@@ -566,7 +570,7 @@
         // HeadersInit (WHATWG Fetch, a Request's headers), filled as new Headers(init) fills it: a Headers object's
         // list, a sequence of name/value pairs, or a record of its own enumerable keys (null is a TypeError). The new
         // object's list is the request's own, which nothing else reaches
-        if (h !== undefined) headers = headersList(new Headers(h));
+        if (h !== undefined) headerObj = new Headers(h);
         const r = init.redirect;
         if (r !== undefined) {
           const t = String(r);
@@ -579,9 +583,22 @@
           if (!shared.isAbortSignal(s)) throw new TypeError('fetch signal must be an AbortSignal');
           signal = s;
         }
+        const b = init.body;
+        if (b !== undefined && b !== null) bodyInit = b;
       }
-      if (method !== 'GET' && method !== 'HEAD')
-        throw new TypeError(`fetch does not support method '${method}'; only GET and HEAD are allowed`);
+      if (method !== 'GET' && method !== 'HEAD' && method !== 'POST')
+        throw new TypeError(`fetch does not support method '${method}'; only GET, HEAD, and POST are allowed`);
+      if (bodyInit !== null) {
+        if (method === 'GET' || method === 'HEAD')
+          throw new TypeError(`fetch request with ${method} method cannot have a body`);
+        const extracted = extractBody(bodyInit);
+        bodyBytes = extracted.bytes;
+        if (extracted.type !== null) {
+          if (headerObj === null) headers = [['content-type', extracted.type]];
+          else if (!headersHas(headerObj, 'content-type')) headersSet(headerObj, 'content-type', extracted.type);
+        }
+      }
+      if (headerObj !== null) headers = headersList(headerObj);
     } catch (error) {
       return apply(promiseReject, Promise, [error]);
     }
@@ -589,7 +606,7 @@
       if (signal !== null && shared.isAborted(signal)) { reject(shared.abortReason(signal)); return; }
       const remaining = signal !== null ? shared.signalRemaining(signal) : -1;
       // the request starts on a host worker, or waits its turn for one (Goccia.Fetch)
-      const id = n.fetchStart(url, method, headers, redirect, remaining);
+      const id = n.fetchStart(url, method, headers, redirect, remaining, bodyBytes);
       apply(savePending, pendingFetches, [id, { resolve, reject, signal }]);
       // an abort algorithm: the rejection comes inside abort(), before the abort event
       if (signal !== null) shared.onAbort(signal, onFetchAbort(id));

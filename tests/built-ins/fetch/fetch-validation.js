@@ -18,8 +18,22 @@ describe("fetch", () => {
     await rejectsWith(fetch(), TypeError, /requires a URL argument/);
   });
 
-  test("rejects with TypeError for POST method", async () => {
-    await rejectsWith(fetch("http://example.com", { method: "POST" }), TypeError, /does not support method 'POST'/);
+  test("accepts POST method case-insensitively and with body forms", () => {
+    for (const init of [
+      { method: "POST" },
+      { method: "post", body: "hello" },
+      { method: "POST", body: "" },
+      { method: "POST", body: null },
+      { method: "POST", body: undefined },
+      { method: "POST", body: new Uint8Array([1, 2, 3]) },
+      { method: "POST", body: new ArrayBuffer(4) },
+      { method: "POST", body: new Blob(["hi"], { type: "text/plain" }) },
+      { method: "POST", body: new URLSearchParams({ a: "1" }) },
+    ]) {
+      const p = fetch("http://0.0.0.0:1/", init);
+      p.catch(() => {});
+      expect(typeof p.then).toBe("function");
+    }
   });
 
   test("rejects with TypeError for PUT method", async () => {
@@ -32,6 +46,38 @@ describe("fetch", () => {
 
   test("rejects with TypeError for PATCH method", async () => {
     await rejectsWith(fetch("http://example.com", { method: "PATCH" }), TypeError, /does not support method 'PATCH'/);
+  });
+
+  test("rejects with TypeError for OPTIONS method", async () => {
+    await rejectsWith(fetch("http://example.com", { method: "OPTIONS" }), TypeError, /does not support method 'OPTIONS'/);
+  });
+
+  test("rejects with TypeError when GET or HEAD carries a body", async () => {
+    await rejectsWith(fetch("http://example.com", { body: "x" }), TypeError, /cannot have a body/);
+    await rejectsWith(fetch("http://example.com", { method: "GET", body: "" }), TypeError, /cannot have a body/);
+    await rejectsWith(fetch("http://example.com", { method: "HEAD", body: "x" }), TypeError, /cannot have a body/);
+    await rejectsWith(fetch("http://example.com", { method: "HEAD", body: new Uint8Array(0) }), TypeError, /cannot have a body/);
+  });
+
+  test("accepts null and undefined body on GET and HEAD", () => {
+    for (const init of [
+      { method: "GET", body: null },
+      { method: "GET", body: undefined },
+      { method: "HEAD", body: null },
+      { method: "HEAD", body: undefined },
+    ]) {
+      const p = fetch("http://0.0.0.0:1/", init);
+      p.catch(() => {});
+      expect(typeof p.then).toBe("function");
+    }
+  });
+
+  test("rejects with TypeError when body conversion throws", async () => {
+    await rejectsWith(fetch("http://0.0.0.0:1/", { method: "POST", body: Symbol("x") }), TypeError, /Symbol/);
+    const sentinel = new RangeError("body toString failed");
+    await expect(
+      fetch("http://0.0.0.0:1/", { method: "POST", body: { toString() { throw sentinel; } } }),
+    ).rejects.toBe(sentinel);
   });
 
   test("returns a thenable for GET", () => {

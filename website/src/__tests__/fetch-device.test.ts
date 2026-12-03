@@ -97,9 +97,17 @@ describe("the answer's encoding", () => {
       parseFetchDeviceRequest(request({ redirect: "sideways" as "follow" })),
     ).toThrow();
     expect(() => parseFetchDeviceRequest(request({ version: 2 }))).toThrow();
+    expect(() => parseFetchDeviceRequest(request({ method: "PUT" }))).toThrow();
     expect(() =>
-      parseFetchDeviceRequest(request({ method: "POST" })),
+      parseFetchDeviceRequest(
+        request({ method: "GET", body: encoder.encode("nope") }),
+      ),
     ).toThrow();
+    const postReq = parseFetchDeviceRequest(
+      request({ method: "POST", body: encoder.encode("line1\nline2") }),
+    );
+    expect(postReq.method).toBe("POST");
+    expect(decoder.decode(postReq.body)).toBe("line1\nline2");
     expect(() => parseFetchDeviceRequest(request({ timeoutMs: -1 }))).toThrow();
     expect(() =>
       parseFetchDeviceRequest(
@@ -172,6 +180,33 @@ describe("the XMLHttpRequest device", () => {
       bodyLength: 13,
     });
     expect(body).toBe('{"joke":"ha"}');
+  });
+
+  test("sends a POST request body through XMLHttpRequest", () => {
+    const d = device({
+      "https://jokes.example/submit": {
+        status: 201,
+        statusText: "Created",
+        headers: { "Content-Type": "application/json" },
+        body: '{"ok":true}',
+      },
+    });
+    const payload = encoder.encode('{"a":1}');
+    const { head, body } = decode(
+      d.handle(
+        request({
+          method: "POST",
+          url: "https://jokes.example/submit",
+          headers: [["content-type", "application/json"]],
+          body: payload,
+        }),
+      ),
+    );
+    expect(d.calls).toHaveLength(1);
+    expect(d.calls[0]?.method).toBe("POST");
+    expect(d.calls[0]?.body).toEqual(payload);
+    expect(head).toMatchObject({ ok: true, status: 201 });
+    expect(body).toBe('{"ok":true}');
   });
 
   test("a 404 is a response", () => {
