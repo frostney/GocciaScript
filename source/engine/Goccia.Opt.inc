@@ -179,6 +179,9 @@ var
   { per register OElemChecked: the typed array kind every element instruction on it speculates, which the entry's
     onElemRecv also checks (OTAAddress then skips the kind checks; a view's kind never changes), else -1 }
   OElemTA: array of Integer;
+  { per element instruction: the register its receiver was moved from in the same block (an opMov the receiver's
+    last write), followed through moves, else its own receiver register }
+  OElemFrom: array of Integer;
   OFactShape: array of PShape;
   OFactKind: array of Byte;
   OEndShape: array of array of PShape;
@@ -1358,6 +1361,16 @@ begin
   end;
 end;
 
+{ the register element instruction PC's node takes its receiver from: the register it was moved from when
+  that one is checked at the entry (it holds the same value), else its own R }
+function OElemReg(PC, R: Integer): Integer;
+begin
+  Result := R;
+  if (PC < Length(OElemFrom)) and (OElemFrom[PC] <> R) and (OElemFrom[PC] >= 0) and
+     (OElemFrom[PC] < Length(OElemChecked)) and OElemChecked[OElemFrom[PC]] then
+    Result := OElemFrom[PC];
+end;
+
 { instruction PC (I) of block B into nodes }
 procedure OInstr(B, PC: Integer; I: QWord);
 var Op: TOp; A, X, Y, N: Integer; V: TValue; Ovf: Boolean; D: Double; Imm: Int64;
@@ -1446,14 +1459,14 @@ begin
         if OElemSpec[PC] = ELEM_ARRAY then
         begin
           N := OEmitNode(B, onArrGet, vkNone, X, A, 0);
-          ON[N].Reg := OB_(I);
+          ON[N].Reg := OElemReg(PC, OB_(I));
           OGuard(N, PC);
           OMap[A] := -1;
           Exit;
         end;
         if OElemSpec[PC] in [taFloat32, taFloat64] then Y := vkDbl else Y := vkInt;
         N := OEmitNode(B, onTAGet, Y, X, -1, OElemSpec[PC]);
-        ON[N].Reg := OB_(I);
+        ON[N].Reg := OElemReg(PC, OB_(I));
         OGuard(N, PC);
       end;
     opGetProp:
@@ -1579,7 +1592,7 @@ begin
           if OFail then Exit;
           N := OEmitNode(B, onTASet, vkNone, X, Y, OElemSpec[PC]);
         end;
-        ON[N].Reg := OA(I);
+        ON[N].Reg := OElemReg(PC, OA(I));
         OGuard(N, PC);
         Exit;
       end;
@@ -1864,17 +1877,30 @@ end;
   region writes (its own writes, an embedded instruction's, a call's from its register up; any other
   instruction counts as writing its A) }
 procedure OElemCheckSet;
-var Recv, Written: array of Boolean; B, PC, R, NR, WF, WT: Integer; I: QWord; Op: TOp; ERd: array[0..63] of Integer;
+var Recv, Written: array of Boolean; MovSrc: array of Integer; B, PC, R, NR, WF, WT: Integer; I: QWord; Op: TOp;
+  ERd: array[0..63] of Integer;
+
+  procedure W(R: Integer);
+  begin
+    Written[R] := True;
+    MovSrc[R] := -1;
+  end;
+
 begin
   SetLength(OElemChecked, ORegs);
   SetLength(OElemTA, ORegs);
   SetLength(Recv, ORegs);
   SetLength(Written, ORegs);
+  SetLength(MovSrc, ORegs);
+  SetLength(OElemFrom, OVLen + 1);
+  for PC := 0 to OVLen do OElemFrom[PC] := -1;
   for R := 0 to ORegs - 1 do
   begin
     OElemChecked[R] := False; Recv[R] := False; Written[R] := False; OElemTA[R] := -2;   { -2: no access yet }
   end;
   for B := 1 to OBCount - 1 do
+  begin
+    for R := 0 to ORegs - 1 do MovSrc[R] := -1;
     for PC := OB[B].StartPC to OB[B].EndPC do
     begin
       I := OIns(PC);
@@ -1883,6 +1909,8 @@ begin
       if not OEmbed[PC] and (OElemSpec[PC] >= 0) and (Op in [opGetElem, opSetElem]) then
       begin
         if Op = opGetElem then R := OB_(I) else R := OA(I);
+        if MovSrc[R] >= 0 then R := MovSrc[R];
+        OElemFrom[PC] := R;
         Recv[R] := True;
         if OElemSpec[PC] = ELEM_ARRAY then OElemTA[R] := -1
         else if OElemTA[R] = -2 then OElemTA[R] := OElemSpec[PC]
@@ -1891,20 +1919,25 @@ begin
       if OEmbed[PC] then
       begin
         OEmbedSets(I, ERd, NR, WF, WT);
-        if WF >= 0 then for R := WF to Min(WT, ORegs - 1) do Written[R] := True;
+        if WF >= 0 then for R := WF to Min(WT, ORegs - 1) do W(R);
       end;
       R := OWrites(I);
-      if (R >= 0) and (R < ORegs) then Written[R] := True;
+      if (R >= 0) and (R < ORegs) then W(R);
       case Op of
-        opCall, opNew: for R := OA(I) to ORegs - 1 do Written[R] := True;
-        opGetMethod: if OA(I) + 1 < ORegs then Written[OA(I) + 1] := True;
+        opCall, opNew: for R := OA(I) to ORegs - 1 do W(R);
+        opGetMethod: if OA(I) + 1 < ORegs then W(OA(I) + 1);
         opNop, opJmp, opJT, opJF, opJNullish, opJNotNullish, opJUndef, opJNotUndef, opJNLt, opJNLe, opJNGt, opJNGe,
         opJNSEq, opJSEq, opSetProp, opSetElem, opDefProp, opDefField, opDefFieldC, opCheckHole, opRet, opRetUndef,
         opThrow, opThrowConst: ;
       else
-        if (OWrites(I) < 0) and (OA(I) < ORegs) then Written[OA(I)] := True;
+        if (OWrites(I) < 0) and (OA(I) < ORegs) then W(OA(I));
       end;
+      { a move's target holds its source's value until either is written again (the source: the receiver's
+        register must stay unwritten in the whole region to be checked, so its later writes need no tracking) }
+      if not OEmbed[PC] and (Op = opMov) and (OA(I) < ORegs) and (OB_(I) < ORegs) and (OA(I) <> OB_(I)) then
+        if MovSrc[OB_(I)] >= 0 then MovSrc[OA(I)] := MovSrc[OB_(I)] else MovSrc[OA(I)] := OB_(I);
     end;
+  end;
   for R := 0 to ORegs - 1 do
   begin
     OElemChecked[R] := Recv[R] and not Written[R] and not OCaptured[R] and OLiveAt(OEntry, R);
