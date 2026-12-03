@@ -152,7 +152,7 @@ Concise live compatibility summary: ${absoluteUrl(origin, COMPATIBILITY_MARKDOWN
 ## Important distinctions
 
 - Purpose: ${GOCCIASCRIPT_PURPOSE}
-- Evidence: test262 on every pull request (a regression fails CI), live results on the compatibility page; 17,000+ tests; nightly fuzzing and memory checks; weekly GC stress; the engine behind Shotcup's hosted sandboxes (shotcup.dev).
+- Evidence: test262 on every pull request (a regression fails CI), live results on the compatibility page; 23,000+ tests; nightly fuzzing and memory checks; weekly GC stress; the engine behind Shotcup's hosted sandboxes (shotcup.dev).
 - Production readiness: ${PRODUCTION_READY_ANSWER}
 - ECMAScript language support: ${ECMASCRIPT_SCOPE_ANSWER}
 - Type annotations: ${TYPE_ANNOTATIONS_ANSWER}
@@ -212,7 +212,7 @@ export function buildLlmsTxt(origin: string) {
 ## Important distinctions
 
 - Purpose: ${GOCCIASCRIPT_PURPOSE}
-- Evidence: test262 on every pull request (a regression fails CI), live results on the compatibility page; 17,000+ tests; nightly fuzzing and memory checks; weekly GC stress; the engine behind Shotcup's hosted sandboxes (shotcup.dev).
+- Evidence: test262 on every pull request (a regression fails CI), live results on the compatibility page; 23,000+ tests; nightly fuzzing and memory checks; weekly GC stress; the engine behind Shotcup's hosted sandboxes (shotcup.dev).
 - Production readiness: ${PRODUCTION_READY_ANSWER}
 - ECMAScript language support: ${ECMASCRIPT_SCOPE_ANSWER}
 - Type annotations: ${TYPE_ANNOTATIONS_ANSWER}
