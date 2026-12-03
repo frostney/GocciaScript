@@ -4451,6 +4451,10 @@ console.log("Assertion failure text...");
         '  test("plain subject", () => {',
         "    expect(new Plain()).toBeInstanceOf(Sibling);",
         "  });",
+        '  test("binary subjects", () => {',
+        "    expect(new Uint8Array([1, 2])).toBeInstanceOf(Int8Array);",
+        "    expect(new ArrayBuffer(2)).toBeInstanceOf(Uint8Array);",
+        "  });",
         "});",
         "",
       ].join("\n"),
@@ -4462,6 +4466,8 @@ console.log("Assertion failure text...");
     for (const expected of [
       "Expected Error: boom to be an instance of NamedError",
       "Expected Plain{} to be an instance of Sibling",
+      "Expected Uint8Array(2) [ 1, 2 ] to be an instance of Int8Array",
+      "Expected ArrayBuffer { [Uint8Contents]: <00 00>, [byteLength]: 2 } to be an instance of Uint8Array",
     ]) {
       if (!instanceOfOut.includes(expected))
         throw new Error(`toBeInstanceOf should report ${expected}, got: ${instanceOfOut}`);
@@ -5398,14 +5404,17 @@ console.log("console.log renders functions, classes and errors as util.inspect d
         "console.log(tagged);",
         'const emptyTagged = new Uint8Array(0); emptyTagged.label = "hdr";',
         "console.log(emptyTagged);",
-        "console.log(new Uint8Array(101));",
+        'const largeTagged = new Uint8Array(101); largeTagged.label = "hdr";',
+        "console.log(largeTagged);",
         "console.log(new Uint8Array(105));",
         "const ab = new ArrayBuffer(4);",
         "new Uint8Array(ab).set([0xde, 0xad, 0xbe, 0xef]);",
         "console.log(new ArrayBuffer(0));",
         "console.log(ab);",
-        "const abLarge = new ArrayBuffer(101);",
-        "console.log(abLarge);",
+        "const abTagged = new ArrayBuffer(2); abTagged.label = 'buf';",
+        "console.log(abTagged);",
+        "console.log(new ArrayBuffer(101));",
+        "console.log(new ArrayBuffer(105));",
         "const detached = new ArrayBuffer(4);",
         "const detachedTA = new Uint8Array(detached);",
         "const detachedDV = new DataView(detached);",
@@ -5413,6 +5422,12 @@ console.log("console.log renders functions, classes and errors as util.inspect d
         "console.log(detached);",
         "console.log(detachedTA);",
         "console.log(detachedDV);",
+        "const rab = new ArrayBuffer(8, { maxByteLength: 16 });",
+        "const oobTA = new Uint8Array(rab, 4, 4);",
+        "const oobDV = new DataView(rab, 4, 4);",
+        "rab.resize(2);",
+        "console.log(oobTA);",
+        "console.log(oobDV);",
         "const imm = new ArrayBuffer(2);",
         "new Uint8Array(imm).set([0x0a, 0xff]);",
         "console.log(imm.transferToImmutable());",
@@ -5420,7 +5435,11 @@ console.log("console.log renders functions, classes and errors as util.inspect d
         "new Uint8Array(sab).set([1, 2, 10, 255]);",
         "console.log(new SharedArrayBuffer(0));",
         "console.log(sab);",
-        "console.log(new DataView(ab, 1, 2));",
+        "const gsab = new SharedArrayBuffer(2, { maxByteLength: 8 });",
+        "gsab.grow(4);",
+        "console.log(gsab);",
+        "const dvTagged = new DataView(ab, 1, 2); dvTagged.label = 'view';",
+        "console.log(dvTagged);",
         "console.log(new DataView(sab, 0, 2));",
         "console.log({ a: new Uint8Array([1, 2]), b: ab, c: new DataView(ab), d: sab });",
         "",
@@ -5444,18 +5463,23 @@ console.log("console.log renders functions, classes and errors as util.inspect d
       "BigUint64Array(2) [ 0n, 18446744073709551615n ]",
       "Uint8Array(2) [ 1, 2, label: 'hdr' ]",
       "Uint8Array(0) [ label: 'hdr' ]",
-      `Uint8Array(101) [ ${hundredZeros}, ... 1 more item ]`,
+      `Uint8Array(101) [ ${hundredZeros}, ... 1 more item, label: 'hdr' ]`,
       `Uint8Array(105) [ ${hundredZeros}, ... 5 more items ]`,
       "ArrayBuffer { [Uint8Contents]: <>, [byteLength]: 0 }",
       "ArrayBuffer { [Uint8Contents]: <de ad be ef>, [byteLength]: 4 }",
+      "ArrayBuffer { [Uint8Contents]: <00 00>, [byteLength]: 2, label: 'buf' }",
       `ArrayBuffer { [Uint8Contents]: <${hundredZeroBytes} ... 1 more byte>, [byteLength]: 101 }`,
+      `ArrayBuffer { [Uint8Contents]: <${hundredZeroBytes} ... 5 more bytes>, [byteLength]: 105 }`,
       "ArrayBuffer { (detached), [byteLength]: 0 }",
       "Uint8Array(0) []",
       "DataView { [byteLength]: 0, [byteOffset]: 0, [buffer]: ArrayBuffer { (detached), [byteLength]: 0 } }",
+      "Uint8Array(0) []",
+      "DataView { [byteLength]: 0, [byteOffset]: 0, [buffer]: ArrayBuffer { [Uint8Contents]: <00 00>, [byteLength]: 2 } }",
       "ArrayBuffer { [Uint8Contents]: <0a ff>, [byteLength]: 2 }",
       "SharedArrayBuffer { [Uint8Contents]: <>, [byteLength]: 0 }",
       "SharedArrayBuffer { [Uint8Contents]: <01 02 0a ff>, [byteLength]: 4 }",
-      "DataView { [byteLength]: 2, [byteOffset]: 1, [buffer]: ArrayBuffer { [Uint8Contents]: <de ad be ef>, [byteLength]: 4 } }",
+      "SharedArrayBuffer { [Uint8Contents]: <00 00 00 00>, [byteLength]: 4 }",
+      "DataView { [byteLength]: 2, [byteOffset]: 1, [buffer]: ArrayBuffer { [Uint8Contents]: <de ad be ef>, [byteLength]: 4 }, label: 'view' }",
       "DataView { [byteLength]: 2, [byteOffset]: 0, [buffer]: SharedArrayBuffer { [Uint8Contents]: <01 02 0a ff>, [byteLength]: 4 } }",
       "{ a: Uint8Array(2) [ 1, 2 ], b: ArrayBuffer { [Uint8Contents]: <de ad be ef>, [byteLength]: 4 }, c: DataView { [byteLength]: 4, [byteOffset]: 0, [buffer]: ArrayBuffer { [Uint8Contents]: <de ad be ef>, [byteLength]: 4 } }, d: SharedArrayBuffer { [Uint8Contents]: <01 02 0a ff>, [byteLength]: 4 } }",
       "",
@@ -5468,11 +5492,18 @@ console.log("console.log renders functions, classes and errors as util.inspect d
     const binaryDepth = join(tmp, "binary-depth.js");
     writeFileSync(
       binaryDepth,
-      "console.log({ a: new Uint8Array([1, 2]), b: new ArrayBuffer(4), c: new DataView(new ArrayBuffer(4)), d: new SharedArrayBuffer(4) });\n",
+      [
+        "console.log({ a: new Uint8Array([1, 2]), b: new ArrayBuffer(4), c: new DataView(new ArrayBuffer(4)), d: new SharedArrayBuffer(4) });",
+        "console.log(new DataView(new ArrayBuffer(4), 1, 2));",
+        "",
+      ].join("\n"),
     );
     const binaryDepthRun = await $`${RUNNER} --inspect-depth=1 ${binaryDepth}`.nothrow().quiet();
     const binaryDepthOut = scriptStdout(binaryDepthRun.stdout.toString()).trim();
-    const expectedBinaryDepth = "{ a: [Uint8Array], b: [ArrayBuffer], c: [DataView], d: [SharedArrayBuffer] }";
+    const expectedBinaryDepth = [
+      "{ a: [Uint8Array], b: [ArrayBuffer], c: [DataView], d: [SharedArrayBuffer] }",
+      "DataView { [byteLength]: 2, [byteOffset]: 1, [buffer]: [ArrayBuffer] }",
+    ].join("\n");
     if (binaryDepthRun.exitCode !== 0 || binaryDepthOut !== expectedBinaryDepth)
       throw new Error(`Binary --inspect-depth=1 should render ${expectedBinaryDepth}, got (exit ${binaryDepthRun.exitCode}): ${binaryDepthOut}${binaryDepthRun.stderr.toString()}`);
   } finally {

@@ -217,14 +217,13 @@
       if (len > MAX_BINARY_ITEMS) {
         const rest = len - MAX_BINARY_ITEMS;
         append(entries, '... ' + rest + ' more ' + (rest === 1 ? 'item' : 'items'));
-      } else {
-        const keys = ObjectKeys(v);
-        for (let i = len; i < keys.length; i++) {
-          const k = keys[i];
-          const r = render(v[k], true, depth + 1, consoleForm);
-          multi = multi || r.multi;
-          append(entries, k + ': ' + r.text);
-        }
+      }
+      const extraKeys = n.ownNamedKeys(v);
+      for (let i = 0; i < extraKeys.length; i++) {
+        const k = extraKeys[i];
+        const r = render(v[k], true, depth + 1, consoleForm);
+        multi = multi || r.multi;
+        append(entries, k + ': ' + r.text);
       }
       const header = taTag + '(' + len + ')';
       return { text: entries.length === 0 ? header + ' []' : join(header, '[', ']', entries, multi), multi };
