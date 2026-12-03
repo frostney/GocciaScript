@@ -35,9 +35,11 @@ memory on a shared machine, it ends whichever process its OOM score picks
   keeps a run that outgrows its cap from spilling into swap instead of ending.
 - **Check that the cap applies.** `MemoryMax` is enforced only when the user's
   systemd manager has the memory controller delegated; otherwise systemd
-  accepts the property and enforces nothing. Before the work starts, read the
-  scope's own limit and stop when it is not the number you asked for:
-  `systemd-run --user --scope -q -p MemoryMax=<size> -- sh -c 'cat /sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)/memory.max'`.
+  accepts the property and enforces nothing. Make the check part of the same
+  command, so that it runs in the scope that runs the work and the work starts
+  only when the scope's own limit is the number you asked for (`<bytes>` is the
+  size in bytes, 3 GiB being 3221225472):
+  `systemd-run --user --scope -q -p MemoryMax=<size> -p MemorySwapMax=0 -- sh -c 'test "$(cat /sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)/memory.max)" = <bytes> || exit 1; exec "$@"' sh <command>`.
   `scripts/depth-probe.ts` makes the same check before it trusts a systemd cap.
 - **Budget the caps together.** A cap limits one run, not the machine. Three
   runs capped at 40% of memory can still use 120% of it when they overlap, and
@@ -60,7 +62,8 @@ memory on a shared machine, it ends whichever process its OOM score picks
 | `oom-kill:constraint=CONSTRAINT_MEMCG` naming a `*.scope` cgroup, and `Memory cgroup out of memory` | The cap did its job: only that scope's processes were at risk |
 | `oom-kill:constraint=CONSTRAINT_NONE` and `Out of memory: Killed process` | The machine-wide kill that caps exist to prevent |
 
-The victim is the process the kernel's OOM score picks, usually the one using
+In the report's `oom-kill:` line, `oom_memcg=` is the cgroup that hit its limit and
+`task_memcg=` is the victim's. The victim is the process the kernel's OOM score picks, usually the one using
 the most memory in the scope or on the machine, and not necessarily what grew.
 The report's task list (resident pages per process) and the scope's name help
 establish what ran.
