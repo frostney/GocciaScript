@@ -114,6 +114,7 @@ console.log("buildBenchmarkComparison() with main build...");
   assert(body.includes("main → PR"), "table columns show main → PR direction");
   assert(body.includes("Noise floor:"), "noise floor line is present");
   assert(body.includes("docs/adr/0076") && body.includes("docs/adr/0240"), "footnote references the ADRs");
+  assert(body.includes("without code layouts to run"), "reports without a layout count read as one binary a side");
   assert(body.includes("🆕"), "benchmark missing from main renders as new");
   // The untouched 'create' benchmark overlaps → must read as unchanged overlap,
   // never a green improvement.
@@ -178,6 +179,39 @@ console.log("buildBenchmarkComparison() with main not measured in time...");
   });
   assert(failedThenCut.body.includes("🆕 1 new") && failedThenCut.body.includes("⏱ 1 not measured"), "a known main failure stays new when a later run timed out");
   assert(added.body.includes("#1917"), "the comment says what a mark cannot separate");
+}
+
+// -- buildBenchmarkComparison(): runs over code layouts ------------------------------
+
+console.log("buildBenchmarkComparison() over code layouts...");
+{
+  const withProtocol = (data: object, layouts: number) => ({ ...data, protocol: { repetitions: 5, layouts } });
+  const pr = report("benchmarks/a.js", [bench("a", "x", 100, 99, 101)]);
+  const main = report("benchmarks/a.js", [bench("a", "x", 100, 99, 101)]);
+  const laid = buildBenchmarkComparison({ bytecodeData: withProtocol(pr, 5), bytecodeMain: withProtocol(main, 5) }).body;
+  assert(laid.includes("5 interleaved runs each, the runs cycling through 5 code layouts of each build"), "the header says the runs cycle through the layouts");
+  assert(laid.includes("how far the layouts moved the benchmark") && laid.includes("#1917"), "the floor line says the range includes placement");
+  assert(laid.includes("docs/adr/0243"), "the footnote names the layouts ADR");
+  // A file the budget cut short after three runs: its rows say they ran three layouts.
+  const runs = (ops: number[]) => ({ ...bench("a", "x", ops[1], Math.min(...ops), Math.max(...ops)), repetitionOpsPerSec: ops });
+  const cut = buildBenchmarkComparison({
+    bytecodeData: withProtocol(report("benchmarks/a.js", [runs([80, 81, 82])]), 5),
+    bytecodeMain: withProtocol(report("benchmarks/a.js", [runs([100, 101, 102])]), 5),
+  }).body;
+  assert(cut.includes("🔴 -19.8% (3 of 5 layouts)"), "a mark on a short row says how many layouts it ran");
+  assert(cut.includes("a row the time budget cut short says how many it ran"), "and the header says rows do");
+  const cutQuiet = buildBenchmarkComparison({
+    bytecodeData: withProtocol(report("benchmarks/a.js", [runs([99, 100, 101, 100])]), 5),
+    bytecodeMain: withProtocol(report("benchmarks/a.js", [runs([100, 101, 102, 101])]), 5),
+  }).body;
+  assert(/~ -1\.0% \(±[0-9.]+%, 4 of 5 layouts\)/.test(cutQuiet), "an unchanged short row says so beside its floor");
+  const full = buildBenchmarkComparison({
+    bytecodeData: withProtocol(report("benchmarks/a.js", [runs([80, 81, 82, 81, 80])]), 5),
+    bytecodeMain: withProtocol(report("benchmarks/a.js", [runs([100, 101, 102, 101, 100])]), 5),
+  }).body;
+  assert(full.includes("🔴") && !full.includes("of 5 layouts)"), "a row that ran every layout names none");
+  const one = buildBenchmarkComparison({ bytecodeData: withProtocol(pr, 5), bytecodeMain: withProtocol(main, 1) }).body;
+  assert(!one.includes("code layouts of each build") && one.includes("without code layouts to run"), "a side run as one binary gives the note without layouts");
 }
 
 // -- buildBenchmarkComparison(): GitHub's comment limit ----------------------------

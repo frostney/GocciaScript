@@ -34,11 +34,13 @@ const fmtAvg = (changes) => {
   return `avg ${fmtPercent(avg)}`;
 };
 
-const fmtDelta = (classification, change, floor, fewRuns = false) => {
+// `sampled` names the layouts a row ran when the time budget cut it short of
+// the comparison's own (scripts/benchmark-ab.js), as "3 of 5 layouts".
+const fmtDelta = (classification, change, floor, fewRuns = false, sampled = '') => {
   if (change == null) return classification === 'new' ? '🆕' : 'N/A';
-  if (classification === 'improved') return `🟢 ${fmtPercent(change)}`;
-  if (classification === 'regressed') return `🔴 ${fmtPercent(change)}`;
-  if (classification === 'unchanged') return `~ ${fmtPercent(change)} (${fewRuns ? 'too few runs' : `±${floor.toFixed(1)}%`})`;
+  if (classification === 'improved') return `🟢 ${fmtPercent(change)}${sampled ? ` (${sampled})` : ''}`;
+  if (classification === 'regressed') return `🔴 ${fmtPercent(change)}${sampled ? ` (${sampled})` : ''}`;
+  if (classification === 'unchanged') return `~ ${fmtPercent(change)} (${fewRuns ? 'too few runs' : `±${floor.toFixed(1)}%`}${sampled ? `, ${sampled}` : ''})`;
   return '🆕';
 };
 
@@ -152,6 +154,9 @@ function buildBenchmarkComparison(options) {
   const runnerLabel = options.runnerLabel || 'ubuntu-latest x64';
 
   const hasMain = mainData != null;
+  // The code layouts each build's runs cycle through (ADR 0243): one binary a
+  // side unless both reports name more.
+  const layouts = hasMain ? Math.min(currentData.protocol?.layouts ?? 1, mainData.protocol?.layouts ?? 1) : 1;
   const mainMap = buildMap(mainData);
 
   const totals = newStats();
@@ -196,7 +201,10 @@ function buildBenchmarkComparison(options) {
           if (c != null) fileS.changes.push(c);
           if (!fewRuns) fileS.floors.push(floor);
           fileS[classification]++;
-          delta = fmtDelta(classification, c, floor, fewRuns);
+          // A row the budget cut short ran fewer layouts than the header says.
+          const ran = Math.min(...[baseEntry.runs, current.runs].filter((runs) => Number.isInteger(runs)));
+          const sampled = layouts > 1 && ran < layouts ? `${ran} of ${layouts} layouts` : '';
+          delta = fmtDelta(classification, c, floor, fewRuns, sampled);
           quiet = classification === 'unchanged';
         } else {
           delta = '🆕';
@@ -243,12 +251,17 @@ function buildBenchmarkComparison(options) {
     if (totals.unchanged > 0) p.push(`${totals.unchanged} unchanged`);
     const avg = fmtAvg(totals.changes);
     const runs = currentData.protocol?.repetitions;
-    body += `**${totalBenchmarks}** benchmarks · PR vs same-runner \`main\` build${runs ? `, ${runs} interleaved runs each` : ''}\n\n`;
+    const across = layouts > 1 ? `, the runs cycling through ${layouts} code layouts of each build; a row the time budget cut short says how many it ran` : '';
+    body += `**${totalBenchmarks}** benchmarks · PR vs same-runner \`main\` build${runs ? `, ${runs} interleaved runs each${across}` : ''}\n\n`;
     body += `${p.join(' · ')}${avg ? ` · ${avg}` : ''}\n\n`;
 
     const noise = median(totals.floors);
     if (noise != null) {
-      body += `Noise floor: each benchmark's own run-to-run range, the wider of \`main\`'s and the PR's (median ±${noise.toFixed(1)}%). A change is marked only when every PR run sits outside every \`main\` run and the medians differ by more than that floor; anything else reads \`~\` as noise, with its floor in brackets. A mark is a consistent difference between the two builds; a change to compiled code can also move unrelated benchmarks by several percent through where the linker places code (#1917), which hosted runners cannot tell from a change in work ([docs](https://github.com/frostney/GocciaScript/blob/main/docs/benchmarks.md#judging-a-change-by-work-and-placement)).\n\n`;
+      const rule = `A change is marked only when every PR run sits outside every \`main\` run and the medians differ by more than that floor; anything else reads \`~\` as noise, with its floor in brackets.`;
+      const docs = '([docs](https://github.com/frostney/GocciaScript/blob/main/docs/code-placement.md))';
+      body += layouts > 1
+        ? `Noise floor: each benchmark's own range over its runs, the wider of \`main\`'s and the PR's (median ±${noise.toFixed(1)}%). A build's runs cycle through its code layouts, the same code linked at other addresses, so each range includes how far the layouts moved the benchmark in this run (#1917), and a change within it is not marked. ${rule} ${docs}\n\n`
+        : `Noise floor: each benchmark's own run-to-run range, the wider of \`main\`'s and the PR's (median ±${noise.toFixed(1)}%). ${rule} A mark is a consistent difference between the two builds; without code layouts to run, a change to compiled code can also move unrelated benchmarks by several percent through where the linker places code (#1917) ${docs}.\n\n`;
     }
   } else {
     body += `**${totalBenchmarks}** benchmarks (no same-runner \`main\` build to compare)\n\n`;
@@ -276,7 +289,7 @@ function buildBenchmarkComparison(options) {
   };
 
   const foot = hasMain
-    ? `<sub>Measured on ${runnerLabel}. Each PR run also builds the \`main\` base and benchmarks both on the same runner, one file at a time in a process of its own, alternating the two builds over the runs. Each cell is the median run with its slowest and fastest run in brackets. See docs/adr/0076 and docs/adr/0240.</sub>`
+    ? `<sub>Measured on ${runnerLabel}. Each PR run also builds the \`main\` base and benchmarks both on the same runner, one file at a time in a process of its own, alternating the two builds over the runs. Each cell is the median run with its slowest and fastest run in brackets. See docs/adr/0076, docs/adr/0240 and docs/adr/0243.</sub>`
     : `<sub>Measured on ${runnerLabel}. No \`main\` build was available to compare against, so these are raw PR-run numbers. See docs/adr/0076 and docs/adr/0240.</sub>`;
 
   // GitHub refuses a comment body over 65,536 characters: leave out the

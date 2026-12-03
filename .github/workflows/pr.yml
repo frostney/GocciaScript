@@ -23,6 +23,11 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  # The seeds benchmark-layouts links each benchmark runner with, and the
+  # layouts the benchmark job runs, after the binary as built (ADR 0243).
+  BENCHMARK_LAYOUT_SEEDS: 1 2 3 4
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -108,6 +113,66 @@ jobs:
           path: |
             build/GocciaBenchmarkRunner
             build/GocciaRunner
+
+  # Each build's benchmark runner, the `main` base's and the PR's, linked five
+  # ways: as built, and with its code at other addresses for each of four
+  # seeds (scripts/layout/ld.bfd). The `benchmark` job runs each of its five
+  # repetitions on another layout of each build, so the comparison's ranges
+  # cover how far code placement alone moves a benchmark (#1917, ADR 0243).
+  # Both sides build here, the same way and with the PR's toolchain.lock and
+  # linker wrapper, beside `build` rather than after it.
+  benchmark-layouts:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        side: [main, pr]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        with:
+          ref: ${{ matrix.side == 'main' && github.event.pull_request.base.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      # The PR's toolchain.lock and linker wrapper on both sides, so both
+      # builds compile with one compiler and are laid out by one rule, and a
+      # base that predates the wrapper still gets its layouts.
+      - name: Use the PR's toolchain.lock and layout linker
+        run: |
+          git fetch --no-tags origin "$GITHUB_SHA"
+          git show "$GITHUB_SHA:toolchain.lock" > toolchain.lock
+          mkdir -p "$RUNNER_TEMP/layout"
+          git show "$GITHUB_SHA:scripts/layout/ld.bfd" > "$RUNNER_TEMP/layout/ld.bfd"
+          chmod +x "$RUNNER_TEMP/layout/ld.bfd"
+
+      - name: Install FPC
+        uses: frostney/fpc-toolchain@fdd9d6123d52976a6f4261d21ee7dc5649160104 # v1
+
+      - name: Build benchmark runner
+        run: ./build.pas --prod benchmarkrunner
+
+      # Compiles only the program again (its units are built) and links it
+      # through the wrapper: build/GocciaBenchmarkRunner as before, and
+      # build/GocciaBenchmarkRunner-layout<seed> for each seed.
+      - name: Link its code layouts
+        env:
+          GOCCIA_FPC_FLAGS: -FD${{ runner.temp }}/layout
+        run: |
+          GOCCIA_LAYOUT_SEEDS="$BENCHMARK_LAYOUT_SEEDS" ./build.pas --prod benchmarkrunner
+          for seed in $BENCHMARK_LAYOUT_SEEDS; do
+            test -x "build/GocciaBenchmarkRunner-layout$seed"
+          done
+
+      - name: Upload the layouts
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: benchmark-layouts-${{ matrix.side }}
+          retention-days: 1
+          path: |
+            build/GocciaBenchmarkRunner
+            build/GocciaBenchmarkRunner-layout*
 
   # The applications built with Goccia.FaultInjection's hook, for the cli job's
   # engine-fault checks (scripts/test-engine-faults.ts). No shipped target sets
@@ -505,7 +570,9 @@ jobs:
     # base predates the benchmarkrunner target, or a transient FPC hiccup) the
     # downstream comparison already degrades to PR-only numbers via the optional
     # main downloads + null-main handling. Run whenever `build` itself succeeded.
-    needs: [build, build-main]
+    # benchmark-layouts is optional the same way: without both sides' layouts
+    # the comparison runs one binary per build.
+    needs: [build, build-main, benchmark-layouts]
     if: ${{ !cancelled() && needs.build.result == 'success' }}
     runs-on: ubuntu-latest
     # Backstop: a normal run is ~16 min (five interleaved runs of each build,
@@ -535,11 +602,25 @@ jobs:
           name: build-main
           path: build-main/
 
+      - name: Download main code layouts
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        continue-on-error: true
+        with:
+          name: benchmark-layouts-main
+          path: layouts-main/
+
+      - name: Download PR code layouts
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        continue-on-error: true
+        with:
+          name: benchmark-layouts-pr
+          path: layouts-pr/
+
       - name: Make binaries executable
         run: |
           chmod +x build/*
-          # build-main is optional: a failed build-main job leaves this empty.
-          chmod +x build-main/* 2>/dev/null || true
+          # build-main and the layouts are optional: a failed job leaves its directory empty.
+          chmod +x build-main/* layouts-main/* layouts-pr/* 2>/dev/null || true
 
       # Same-runner A/B of the PR's `benchmarks/` workloads by
       # scripts/benchmark-ab.js; docs/benchmarks.md (PR Benchmark Comparison)
@@ -558,19 +639,40 @@ jobs:
       # `main` is built from the PR's base commit, so it cannot run benchmarks the
       # PR newly adds or changes to use new language features: such a benchmark
       # has no baseline entry and renders as 🆕 new. Only the PR build's
-      # failures, a non-zero exit included, fail the step. Without a `main`
-      # build (build-main failed), the PR build runs alone and the comment shows
-      # its numbers without a comparison. A run gets 2 min and the driver starts
-      # none after 25 min, then writes both reports with what it measured;
-      # `timeout` (GNU coreutils) is the backstop for the whole step.
+      # failures, a non-zero exit included, fail the step. Repetition r runs
+      # layout r of each build (benchmark-layouts, ADR 0243); without all five
+      # of both, each build runs as one binary. Without a `main` build, the PR
+      # build runs alone and the comment shows its numbers without a
+      # comparison. A run gets 2 min and the driver starts none after 25 min,
+      # then writes both reports with what it measured; `timeout` (GNU
+      # coreutils) is the backstop for the whole step.
       - name: Run benchmarks (PR and main base, interleaved)
         env:
           GOCCIA_BENCH_CALIBRATION_MS: 50
           GOCCIA_BENCH_ROUNDS: 1
         run: |
-          if [ -x build-main/GocciaBenchmarkRunner ]; then
-            timeout -k 30 1800 node scripts/benchmark-ab.js \
-              --baseline build-main/GocciaBenchmarkRunner --candidate build/GocciaBenchmarkRunner \
+          seeds=($BENCHMARK_LAYOUT_SEEDS)
+          expected=$(( ${#seeds[@]} + 1 ))
+          layouts() {
+            local dir=$1 binary seed
+            if [ -x "$dir/GocciaBenchmarkRunner" ]; then echo "$dir/GocciaBenchmarkRunner"; fi
+            for seed in "${seeds[@]}"; do
+              binary="$dir/GocciaBenchmarkRunner-layout$seed"
+              if [ -x "$binary" ]; then echo "$binary"; fi
+            done
+          }
+          mapfile -t main < <(layouts layouts-main)
+          mapfile -t pr < <(layouts layouts-pr)
+          if [ "${#main[@]}" -ne "$expected" ] || [ "${#pr[@]}" -ne "$expected" ]; then
+            echo "::warning::Code layouts missing (main ${#main[@]}, PR ${#pr[@]} of $expected): one binary per build"
+            main=(build-main/GocciaBenchmarkRunner)
+            pr=(build/GocciaBenchmarkRunner)
+          fi
+          if [ -x "${main[0]}" ]; then
+            args=()
+            for binary in "${main[@]}"; do args+=(--baseline "$binary"); done
+            for binary in "${pr[@]}"; do args+=(--candidate "$binary"); done
+            timeout -k 30 1800 node scripts/benchmark-ab.js "${args[@]}" \
               --baseline-output benchmark-main.json --candidate-output benchmark.json \
               --repetitions 5 --timeout-ms 120000 --budget-ms 1500000 benchmarks
           else
