@@ -18,8 +18,13 @@ uses
 
 var
   { the nursery an engine gets when its host names none (TGocciaEngine, EngineInit without one): a host's GC stress
-    setting (goccia --test with GOCCIA_NURSERY_KB) }
+    setting (goccia --test with GOCCIA_NURSERY_KB). WebAssembly uses a smaller default so each fresh instance does
+    not commit 8 MB of linear memory for short runs while still fitting startup without a minor collection. }
+  {$IFDEF CPUWASM}
+  EngineNurseryBytes: SizeInt = 1 * 1024 * 1024;
+  {$ELSE}
   EngineNurseryBytes: SizeInt = 8 * 1024 * 1024;
+  {$ENDIF}
 { builds this thread's engine: heap, VM, builtins and the JS preludes; NurseryBytes 0 EngineNurseryBytes }
 procedure EngineInit(NurseryBytes: SizeInt = 0);
 { a realm's intrinsics and global object (the builtins' Init procedures, after HeapInit and VMInit) }

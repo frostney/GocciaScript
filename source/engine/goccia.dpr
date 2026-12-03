@@ -26,8 +26,8 @@ begin
     Sleep(1);
     Inc(SampleTotal);
     F := FrameTop;
-    if (F <= 0) or (F > Length(Frames)) then Continue;
-    T := Frames[F - 1].Tpl;
+    if (F <= 0) or (F > FRAME_MAX) then Continue;
+    T := FrameAt(F - 1)^.Tpl;
     if T = nil then Continue;
     I := 0;
     while (I < SampleN) and (SampleTpl[I] <> T) do Inc(I);
@@ -259,10 +259,10 @@ begin
   for I := FrameTop - 1 downto Max(0, FrameTop - 25) do
   begin
     L := -1;
-    if (Frames[I].Tpl <> nil) and (Frames[I].PC > 0) and (Frames[I].PC - 1 < Length(Frames[I].Tpl^.Lines)) then
-      L := Frames[I].Tpl^.Lines[Frames[I].PC - 1];
+    if (FrameAt(I)^.Tpl <> nil) and (FrameAt(I)^.PC > 0) and (FrameAt(I)^.PC - 1 < Length(FrameAt(I)^.Tpl^.Lines)) then
+      L := FrameAt(I)^.Tpl^.Lines[FrameAt(I)^.PC - 1];
     Nm := '?';
-    if (Frames[I].Tpl <> nil) and (Frames[I].Tpl^.Name <> nil) then Nm := StrToUnicode(Frames[I].Tpl^.Name);
+    if (FrameAt(I)^.Tpl <> nil) and (FrameAt(I)^.Tpl^.Name <> nil) then Nm := StrToUnicode(FrameAt(I)^.Tpl^.Name);
     WriteLn(ErrOutput, '  ', UTF8Encode(Nm), ' line ', L);
   end;
   Flush(ErrOutput);

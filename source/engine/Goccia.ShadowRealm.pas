@@ -226,8 +226,8 @@ begin
     its module record or Script (CallerModule), which name it in whichever realm the import runs }
   if FrameTop > 0 then
   begin
-    Referrer := #0 + Frames[FrameTop - 1].Tpl^.SourceName;
-    CallerModule := Frames[FrameTop - 1].Tpl^.ModuleId;
+    Referrer := #0 + FrameAt(FrameTop - 1)^.Tpl^.SourceName;
+    CallerModule := FrameAt(FrameTop - 1)^.Tpl^.ModuleId;
   end
   else
   begin
