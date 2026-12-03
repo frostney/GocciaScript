@@ -56,7 +56,11 @@ import {
 } from "@/lib/playground-engine";
 import { loadCode, saveCode } from "@/lib/playground-storage";
 import { runtimeTelemetryProperties } from "@/lib/run-telemetry";
-import { runnerBinaryKind } from "@/lib/runner-protocol";
+import {
+  runnerBinaryKind,
+  scriptDurationMs,
+  type TimingJson,
+} from "@/lib/runner-protocol";
 import {
   decodeShare,
   effectiveMode,
@@ -760,7 +764,7 @@ export function Playground({
           fileName?: string | null;
           code?: string;
         } | null;
-        timing?: { total_ms: number };
+        timing?: TimingJson | null;
         memory?: MemoryJson | null;
         exitCode?: number | null;
         truncated?: boolean;
@@ -997,9 +1001,9 @@ export function Playground({
       if (data.rawStdout) {
         lines.push({ kind: "err", text: data.rawStdout.trimEnd() });
       }
-      const totalMs = data.timing?.total_ms;
+      const runMs = scriptDurationMs(data.timing);
       const tail = `— exit ${data.exitCode ?? "?"}${
-        totalMs !== undefined ? ` · ${totalMs.toFixed(2)}ms` : ""
+        runMs !== undefined ? ` · ${runMs.toFixed(2)}ms` : ""
       }${formatMemorySegments(data.memory)}${cached ? " · (cached)" : ""}`;
       lines.push({ kind: "meta", text: tail });
       setOutput(lines);

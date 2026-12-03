@@ -17,6 +17,8 @@ import path from "node:path";
 import { BrowserEngine, createWasmRunnerWorker } from "@/lib/browser-engine";
 import { TIMEOUT_MS, WALL_CLOCK_LIMIT_MS } from "@/lib/engine-args";
 import { FETCH_DEVICE_DEADLINE_SLACK_MS } from "@/lib/fetch-device";
+import { formatMemorySegments, type MemoryJson } from "@/lib/format-memory";
+import { scriptDurationMs, type TimingJson } from "@/lib/runner-protocol";
 import type { VendorFeatureSet } from "@/lib/vendor-manifest";
 import { WASI_IMPORTS } from "@/lib/wasi-shim";
 import { runWasmRequest } from "@/lib/wasm-runner";
@@ -135,6 +137,57 @@ describe.skipIf(!available)("runWasmRequest on real modules", () => {
     // The private path is hidden as the API hides its temporary file.
     expect(JSON.stringify(body)).not.toContain("/tmp/goccia-playground");
     expect(JSON.stringify(body)).toContain("<inline-test.js>");
+  });
+
+  test("reports script-level timing and post-Create heap figures on execute and test", async () => {
+    const execBody = await runWasmRequest(runner, {
+      kind: "execute",
+      code: "const xs = [1, 2, 3].map((n) => n * 2);\nconsole.log(xs.length);",
+      options: OPTIONS,
+      features: FEATURES,
+    });
+    const execTiming = execBody.timing as TimingJson;
+    const execMemory = execBody.memory as MemoryJson;
+    const execScriptMs = scriptDurationMs(execTiming);
+    expect(execScriptMs).toBeDefined();
+    expect(execTiming.total_ms).toBeDefined();
+    expect(execScriptMs as number).toBeGreaterThanOrEqual(0);
+    expect(execScriptMs as number).toBeLessThan(execTiming.total_ms as number);
+    expect(execMemory.gc?.peakLiveBytes).toBeGreaterThan(0);
+    expect(execMemory.gc?.allocatedDuringRunBytes).toBeGreaterThan(0);
+    // Post-Create heap delta excludes the 32+ MiB engine startup reservations.
+    expect(execMemory.heap?.deltaAllocatedBytes).toBeDefined();
+    expect(execMemory.heap?.deltaAllocatedBytes as number).toBeLessThan(
+      8 * 1024 * 1024,
+    );
+    const execTail = formatMemorySegments(execMemory);
+    expect(execTail).toContain("GC peak");
+    expect(execTail).toContain("GC allocated");
+    expect(execTail).not.toContain("heap allocated");
+
+    const testBody = await runWasmRequest(testRunner, {
+      kind: "test",
+      code: 'test("adds", () => { expect(1 + 1).toBe(2); });\n',
+      options: OPTIONS,
+      features: FEATURES,
+    });
+    const testTiming = testBody.timing as TimingJson;
+    const testMemory = testBody.memory as MemoryJson;
+    const testScriptMs = scriptDurationMs(testTiming);
+    expect(testScriptMs).toBeDefined();
+    expect(testTiming.total_ms).toBeDefined();
+    expect(testScriptMs as number).toBeGreaterThanOrEqual(0);
+    expect(testScriptMs as number).toBeLessThan(testTiming.total_ms as number);
+    expect(testMemory.gc?.peakLiveBytes).toBeGreaterThan(0);
+    expect(testMemory.gc?.allocatedDuringRunBytes).toBeGreaterThan(0);
+    expect(testMemory.heap?.deltaAllocatedBytes).toBeDefined();
+    expect(testMemory.heap?.deltaAllocatedBytes as number).toBeLessThan(
+      8 * 1024 * 1024,
+    );
+    const testTail = formatMemorySegments(testMemory);
+    expect(testTail).toContain("GC peak");
+    expect(testTail).toContain("GC allocated");
+    expect(testTail).not.toContain("heap allocated");
   });
 
   test("stops at the stdout cap and reports the run truncated", async () => {

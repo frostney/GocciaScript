@@ -112,10 +112,11 @@ function DefineCommandLineVirtualModules(const AEngine: TGocciaEngine; const AEn
 { one file's memory report from its engine's counters and the memory manager's, before and after the file }
 function FileMemoryStats(const AStart, AEnd: TGocciaMemoryStats; const AHeapStart, AHeapEnd: THeapStatus):
   TCLIJSONMemoryStats;
-{ a multi-file report's top-level memory: the files' collections and allocations summed. At once (AParallel) the
-  engines' heaps coexist, so their live and peak bytes add up, as GocciaRunner combines its workers'; one after
-  another each heap is freed before the next, so the peak is the largest and the live bytes are the last file's.
-  memory.heap is the main thread's memory manager over the run. }
+{ top-level memory for one or more files: a single enabled entry is returned unchanged (preserving its post-Create
+  memory.heap). For multiple files, collections and allocations are summed; at once (AParallel) the engines' heaps
+  coexist so their live and peak bytes add up (capped at AWorkers largest peaks), while one after another each heap is
+  freed before the next so the peak is the largest and live bytes are the last file's, with memory.heap taken from the
+  main thread's memory manager over the run. }
 function AggregateMemoryStats(const AStats: array of TCLIJSONMemoryStats; AParallel: Boolean;
   const AHeapStart, AHeapEnd: THeapStatus; AWorkers: Integer = 0): TCLIJSONMemoryStats;
 
@@ -637,10 +638,6 @@ begin
   Result.HeapDeltaFreeBytes := Result.HeapEndFreeBytes - Result.HeapStartFreeBytes;
 end;
 
-{ a multi-file report's top-level memory: the files' collections and allocations summed. At once (AParallel) the
-  engines' heaps coexist, so their live and peak bytes add up, as GocciaRunner combines its workers'; one after
-  another each heap is freed before the next, so the peak is the largest and the live bytes are the last file's.
-  memory.heap is the main thread's memory manager over the run. }
 { the sum of the K largest peaks among the enabled stats }
 function LargestSum(const AStats: array of TCLIJSONMemoryStats; K: Integer): Int64;
 var
@@ -678,6 +675,12 @@ var
   I: Integer;
   First: Boolean;
 begin
+  { a single file already captured its own engine and thread heap counters over the post-Create span }
+  if (Length(AStats) = 1) and AStats[0].Enabled then
+  begin
+    Result := AStats[0];
+    Exit;
+  end;
   Result := DefaultCLIJSONMemoryStats;
   First := True;
   for I := 0 to High(AStats) do
