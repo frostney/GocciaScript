@@ -4,7 +4,7 @@
 
 ## Executive Summary
 
-- **Primary goal** — An ECMAScript engine for embedding: today in FreePascal and Delphi applications, with a stable C ABI (`libgoccia`) and public API as the 1.0 surface
+- **Primary goal** — An ECMAScript engine for embedding: today in FreePascal applications, with Delphi support planned for a later release, with a stable C ABI (`libgoccia`) and public API as the 1.0 surface
 - **Defaults** — Sensible and modern out of the box, and easy to customize through a few engine knobs; there are no presets
 - **Runtime extensions for use cases** — The runtime provides what different hosts need and makes it simple to install: Web APIs for React server rendering, a virtual filesystem, and Node.js compatibility to a degree
 - **Conformance** — All of test262 in every mode it requires, strict and non-strict, Annex B and staging included; TC39 proposals are tracked from stage 1
@@ -16,7 +16,7 @@
 
 ## Primary: an Engine for Embedding
 
-Applications embed GocciaScript to add scripting. Today the host is a FreePascal or Delphi application: Lazarus programs, command-line tools, game engines. A stable C ABI, the planned `libgoccia` library ([#823](https://github.com/frostney/GocciaScript/issues/823)), will open the engine to hosts in other languages; together with a named public Pascal API ([#2050](https://github.com/frostney/GocciaScript/issues/2050)), it is the surface 1.0 keeps stable.
+Applications embed GocciaScript to add scripting. Today the host is a FreePascal application (Delphi support is planned for a later release): Lazarus programs, command-line tools, game engines. A stable C ABI, the planned `libgoccia` library ([#823](https://github.com/frostney/GocciaScript/issues/823)), will open the engine to hosts in other languages; together with a named public Pascal API ([#2050](https://github.com/frostney/GocciaScript/issues/2050)), it is the surface 1.0 keeps stable.
 
 - **Single-binary deployment** — GocciaScript compiles into the host application with no external runtime dependencies beyond OS-provided libraries: OpenSSL for HTTPS on Linux, which the Linux host must provide (without it every HTTPS request rejects; macOS and Windows use their system TLS) and, when it is present, ICU for `Intl` and Unicode data
 - **No ambient authority** — An engine's [capability set](docs/permissions.md) is `None` by default, so beyond the files of its own project's static module graph a script reaches the filesystem, network or native FFI only through grants the host gives. The capability set governs the engine's own access; an API the host injects is host code that the engine does not check, so the host authorizes what it injects itself. The command-line hosts expose the same model as `--allow-read`, `--allow-net`, `--allow-ffi` and the other grants

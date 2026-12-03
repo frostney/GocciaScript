@@ -356,7 +356,10 @@ carries the whole toolchain; see the
 [installation guide](https://www.gocciascript.dev/installation). The binaries
 need only libraries the operating system provides: HTTPS uses the platform's
 TLS stack (OpenSSL on Linux), and `Intl` uses the system ICU when present and
-embedded data otherwise.
+embedded data otherwise. From 0.19.0, each release and the nightly also carry
+`GocciaRunner` and `GocciaTestRunner` as `wasm32-wasip1` WebAssembly modules
+for a WASI host, with ICU's data file beside them; see
+[WebAssembly](docs/webassembly.md#publishing).
 
 ### Build from source
 

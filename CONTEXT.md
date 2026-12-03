@@ -7,7 +7,7 @@ GocciaScript is a FreePascal implementation of ECMAScript for embedding, with se
 ### Project And Layers
 
 **GocciaScript**:
-An ECMAScript engine for embedding, with sensible defaults that are easy to customize, an explicit host-defined capability model, and generated test262 evidence. It is implemented in FreePascal, supports Delphi, and ships a toolchain of CLI hosts; `GocciaRunner`'s sandbox mode for AI agents is a reference host built on the engine.
+An ECMAScript engine for embedding, with sensible defaults that are easy to customize, an explicit host-defined capability model, and generated test262 evidence. It is implemented in FreePascal, with Delphi support planned for a later release, and ships a toolchain of CLI hosts; `GocciaRunner`'s sandbox mode for AI agents is a reference host built on the engine.
 _Avoid_: JS engine when the recommended defaults or host-tooling shape matters.
 
 **Recommended defaults**:
@@ -358,7 +358,7 @@ The supported-compiler state in which every executable in the Delphi project gro
 _Avoid_: Delphi compatibility, representative Delphi smoke test, core-engine-only support.
 
 **Delphi project group**:
-A repository-owned set of IDE project definitions that builds the Delphi application matrix: the REPL, Runner, Bare Script Loader, Test Runner, Benchmark Runner, and Bundler. The internal harnesses that also ship (the test262 runner, the fuzz harness, and the Wasm test runner) build with FreePascal only.
+A repository-owned set of IDE project definitions that builds the Delphi application matrix: the REPL, Runner, Bare Script Loader, Test Runner, Benchmark Runner, and Bundler. The old engine's group was removed with it, and a new one starts from the engine's sources when Delphi support returns ([ADR 0188](docs/adr/0188-the-delphi-projects-and-the-wasm-test-runner-leave-with-the-old-engine.md)); the internal harnesses (the test262 runner and the fuzz harness) build with FreePascal only.
 _Avoid_: Opening individual DPR files as the supported build, compliance harness group.
 
 **Compliance runner**:
