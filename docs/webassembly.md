@@ -183,7 +183,8 @@ and `ICU-LICENSE.txt` beside the `tests/`, `benchmarks/` and `examples/` every a
 
 The website vendors each version's `wasm32-wasip1` archive when its release has one, and the playground runs that
 version in the visitor's browser by default instead of on the server. A version without the archive, a browser that
-cannot run the modules, a module that does not start, and a visitor who unticks Run in browser run on the server: see
+cannot run the modules, and a visitor who unticks Run in browser run on the server, and so does a default browser run
+whose module does not start; a visitor who ticked Run in browser sees that error instead: see
 [Running in the browser](../website/README.md#running-in-the-browser),
 [ADR 0236](adr/0236-playground-runs-webassembly-modules-in-the-browser.md) and
 [ADR 0247](adr/0247-playground-runs-in-the-browser-by-default.md).

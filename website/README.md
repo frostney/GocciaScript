@@ -118,8 +118,8 @@ A browser run never reaches the API:
   terminates the worker and answers as the server does for a killed process,
   with the output passed on so far; the next run gets a new worker. A module
   the server no longer has (HTTP 404, after a redeploy) is looked up again in
-  `/api/versions` and tried once more; failing that, the run asks for a
-  reload.
+  `/api/versions` and tried once more; failing that, a default run goes to
+  the server, and one the visitor sent to the browser asks for a reload.
 - Each browser run sends one `browser_execute_completed` or
   `browser_test_completed` event with its outcome (`ok`, `trap`, `killed`,
   `loadFailed` before the module started, or `failed` after), the time it
