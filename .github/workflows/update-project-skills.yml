@@ -3,8 +3,8 @@ name: Update project Agent Skills
 # Thin caller of known-good-route's reusable workflow, which owns the
 # refresh, validation and publishing. Every Monday it refreshes the skills
 # that skills-lock.json lists, regenerates the AGENTS.md skills block, and
-# opens or updates one draft pull request when something changed; it never
-# merges. An upstream deletion or rename stops the run for a person to
+# opens one draft pull request when something changed, or
+# adds a commit to the open one and returns it to draft; it never merges. An upstream deletion or rename stops the run for a person to
 # migrate (see the maintain-project-skills skill). Skills the lock does not
 # list are project-authored and are left alone.
 #
