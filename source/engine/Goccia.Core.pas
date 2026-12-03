@@ -2409,7 +2409,7 @@ begin
   if Len > 0 then Move(StrChars(S)^, Backing^.Chars[NewBaseStart], Len * SizeOf(WideChar));
 
   { If S was a cfSlice into a full prepend backing, redirect S to its identical suffix in the new backing
-    so repeated sibling binds of the same link hit the O(1) reuse path instead of reallocating each time. }
+    so repeated binds of the same link hit the O(1) reuse path instead of reallocating each time. }
   if FromPrependBuf then
   begin
     PPointer(@S^.Chars[0])^ := Backing;
@@ -2448,16 +2448,8 @@ begin
       S := PStr(PPointer(@S^.Chars[0])^);
     end;
     PushRoot(MkPtr(S));
-    R := PStr(AllocCell(SizeOf(TStr) - SizeOf(WideChar) + 6 * SizeOf(WideChar), ckString));
-    S := StrOf(RootAt(TempTop - 1));
+    R := NewSliceFromRoot(TempTop - 1, Start, Len);
     PopRoots(1);
-    R^.Len := Len;
-    R^.Hash := 0;
-    R^.Atom := nil;
-    R^.Hdr.Flags := R^.Hdr.Flags or cfBuffered or cfSlice;
-    PPointer(@R^.Chars[0])^ := S;
-    PInt32(@R^.Chars[4])^ := Start;
-    if (R^.Hdr.Flags and cfOld) <> 0 then Remember(@R^.Hdr);
     Exit(MkPtr(R));
   end;
   PushRoot(MkPtr(S));

@@ -463,4 +463,44 @@ describe("Function.prototype.bind", () => {
       expect(boundSlice.name).toBe("bound " + originalChainedName.slice(2));
     });
   });
+
+  describe.runIf(typeof Goccia !== "undefined")("bound chain memory", () => {
+    test("a 4,000-deep bind chain stays linear in live heap bytes", () => {
+      const depth = 4000;
+      const steps = Array.from({ length: depth });
+      Goccia.gc();
+      const before = Goccia.gc.bytesAllocated;
+      let fn = () => 1;
+      for (const _ of steps) {
+        fn = fn.bind(null);
+      }
+      Goccia.gc();
+      const delta = Goccia.gc.bytesAllocated - before;
+      // Eager quadratic copying of 4,000 bound names needs ~96 MiB; shared storage stays well under 8 MiB.
+      expect(delta).toBeLessThan(8 * 1024 * 1024);
+      expect(fn()).toBe(1);
+      expect(fn.name.length).toBe(depth * 6 + 2);
+    });
+
+    test("repeated binds of the same deep link reuse prefix storage", () => {
+      let parent = () => 1;
+      for (const _ of Array.from({ length: 2000 })) {
+        parent = parent.bind(null);
+      }
+      const siblings = [];
+      const count = 1000;
+      const steps = Array.from({ length: count });
+      Goccia.gc();
+      const before = Goccia.gc.bytesAllocated;
+      for (const _ of steps) {
+        siblings.push(parent.bind(null));
+      }
+      Goccia.gc();
+      const delta = Goccia.gc.bytesAllocated - before;
+      // Copying a 12,000-code-unit name 1,000 times needs ~24 MiB; sharing stays well under 4 MiB.
+      expect(delta).toBeLessThan(4 * 1024 * 1024);
+      expect(siblings.length).toBe(count);
+      expect(siblings[count - 1].name.length).toBe(2001 * 6 + 6);
+    });
+  });
 });
