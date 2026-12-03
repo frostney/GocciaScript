@@ -58,6 +58,15 @@ describe("TextDecoder constructor", () => {
     expect(new TextDecoder(" X-User-Defined\n").encoding).toBe("x-user-defined");
   });
 
+  test("accepts the labels of UTF-16LE and UTF-16BE", () => {
+    for (const label of ["utf-16", "utf-16le", "unicode", "ucs-2", "csunicode", "iso-10646-ucs-2", "unicodefeff"]) {
+      expect(new TextDecoder(label).encoding).toBe("utf-16le");
+    }
+    for (const label of ["utf-16be", "unicodefffe"]) {
+      expect(new TextDecoder(label).encoding).toBe("utf-16be");
+    }
+  });
+
   test("strips ASCII whitespace from the label's ends", () => {
     expect(new TextDecoder(" \t\n\f\rlatin1 \t\n\f\r").encoding).toBe("windows-1252");
     expect(new TextDecoder("\n utf-8\t").encoding).toBe("utf-8");
@@ -89,8 +98,8 @@ describe("TextDecoder constructor", () => {
   });
 
   test("throws RangeError for a label of an encoding it does not decode", () => {
-    // UTF-16 and the legacy multi-byte encodings are not implemented
-    const labels = ["utf-16le", "utf-16be", "utf-16", "gbk", "gb18030", "big5", "euc-jp",
+    // the legacy multi-byte encodings are not implemented
+    const labels = ["gbk", "gb18030", "big5", "euc-jp",
       "iso-2022-jp", "shift_jis", "euc-kr"];
     for (const label of labels) {
       expect(() => new TextDecoder(label)).toThrow(RangeError);
