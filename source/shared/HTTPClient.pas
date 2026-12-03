@@ -1,7 +1,7 @@
 unit HTTPClient;
 
 // Minimal HTTP/1.1 client built on raw BSD sockets.
-// Supports GET and HEAD over HTTP and HTTPS.
+// Supports GET, HEAD, and POST over HTTP and HTTPS.
 // Cross-platform: Unix (macOS, Linux) and Windows.
 // Designed for synchronous use today with a path to non-blocking I/O later.
 
@@ -43,6 +43,15 @@ function HTTPHead(const AURL: string;
   const ATimeoutMilliseconds: Integer = 0): THTTPResponse; overload;
 function HTTPHead(const AURL: string;
   const AHeaders: THTTPHeaders; const AAllowedHosts: TStrings;
+  const ATimeoutMilliseconds: Integer;
+  const APolicy: THTTPRequestPolicy): THTTPResponse; overload;
+function HTTPPost(const AURL: string;
+  const AHeaders: THTTPHeaders; const ABody: TBytes;
+  const AAllowedHosts: TStrings = nil;
+  const ATimeoutMilliseconds: Integer = 0): THTTPResponse; overload;
+function HTTPPost(const AURL: string;
+  const AHeaders: THTTPHeaders; const ABody: TBytes;
+  const AAllowedHosts: TStrings;
   const ATimeoutMilliseconds: Integer;
   const APolicy: THTTPRequestPolicy): THTTPResponse; overload;
 
@@ -1036,7 +1045,14 @@ end;
 
 procedure SendAll(const ASock: TSocket;
   var ATransport: TTransportSecurityConnection;
-  const AData: TBytes);
+  const AData: TBytes; const ADeadlineNs: Int64;
+  const ACancellation: TNetworkCancellation);
+const
+  {$IFDEF MSWINDOWS}
+  MAX_SEND_CHUNK = 65536;
+  {$ELSE}
+  MAX_SEND_CHUNK = High(Integer);
+  {$ENDIF}
 var
   Sent, Total, Len, N: Integer;
 begin
@@ -1044,13 +1060,26 @@ begin
   Sent := 0;
   while Sent < Total do
   begin
+    if NetworkCancelled(ACancellation) then
+      raise EHTTPError.Create(HTTP_REQUEST_CANCELLED_MESSAGE);
+    if (ADeadlineNs <> 0) and (GetNanoseconds >= ADeadlineNs) then
+      raise EHTTPError.Create('HTTP request timed out');
     Len := Total - Sent;
+    if Len > MAX_SEND_CHUNK then
+      Len := MAX_SEND_CHUNK;
     if ATransport.Active then
       N := TransportSecurityWrite(ATransport, @AData[Sent], Len)
     else
-      N := SocketSend(ASock, @AData[Sent], Len);
+      N := SocketSendBefore(ASock, @AData[Sent], Len, ADeadlineNs,
+        ACancellation);
     if N <= 0 then
+    begin
+      if NetworkCancelled(ACancellation) then
+        raise EHTTPError.Create(HTTP_REQUEST_CANCELLED_MESSAGE);
+      if (ADeadlineNs <> 0) and (GetNanoseconds >= ADeadlineNs) then
+        raise EHTTPError.Create('HTTP request timed out');
       raise EHTTPError.Create('Send failed');
+    end;
     Inc(Sent, N);
   end;
 end;
@@ -1957,7 +1986,7 @@ end;
 
 {$IFNDEF GOCCIA_NO_SOCKETS}
 function DoRequest(const AMethod, AURL: string;
-  const AHeaders: THTTPHeaders;
+  const AHeaders: THTTPHeaders; const ABody: TBytes;
   const AMaxRedirects: Integer; const AAllowedHosts: TStrings;
   const ATimeoutMilliseconds: Integer;
   const APolicy: THTTPRequestPolicy): THTTPResponse;
@@ -1971,13 +2000,14 @@ var
   MaxBodyBytes: Integer;
   Sock: TSocket;
   Transport: TTransportSecurityConnection;
-  Request: TBytes;
+  Request, Body: TBytes;
   RequestText: string;
   Raw: TRawHTTPResponse;
-  I, Redirects: Integer;
+  I, Redirects, BodyStart: Integer;
   CurrentURL, Location, HostHeader: string;
   HasUserAgent: Boolean;
   SendCredentials: Boolean;
+  DropBodyHeaders: Boolean;
   IsHead: Boolean;
   Method: string;
   HeaderName, HeaderNameLower, HeaderValue: string;
@@ -2120,10 +2150,15 @@ begin
     DeadlineNs := 0;
   CurrentURL := NormalizeHTTPRequestURL(AURL);
   SendCredentials := True;
+  DropBodyHeaders := False;
   Redirects := 0;
   Result.Redirected := False;
   Method := UpperCase(AMethod);
   IsHead := (Method = 'HEAD');
+  if Method = 'POST' then
+    Body := ABody
+  else
+    Body := nil;
   Cancellation := APolicy.Cancellation;
 
   Connected := False;
@@ -2203,7 +2238,8 @@ begin
         RequestText := RequestText + 'User-Agent: GocciaScript/1.0' + CRLF;
 
       // the request line and the client's own headers as text; the custom
-      // headers after them byte for byte (skip Host since we already set it)
+      // headers after them byte for byte (skip Host, Content-Length, and
+      // Transfer-Encoding since the client owns framing)
       ValidateHTTPRequestHeaders(AHeaders);
       Request := EncodeUTF8WithReplacement(RequestText);
       for I := 0 to High(AHeaders) do
@@ -2211,18 +2247,34 @@ begin
         HeaderName := AHeaders[I].Name;
         HeaderValue := AHeaders[I].Value;
         HeaderNameLower := LowerCase(HeaderName);
-        if HeaderNameLower = 'host' then Continue;
+        if (HeaderNameLower = 'host') or
+           (HeaderNameLower = 'content-length') or
+           (HeaderNameLower = 'transfer-encoding') then Continue;
         if not SendCredentials and
            ((HeaderNameLower = 'authorization') or
             (HeaderNameLower = 'cookie') or
             (HeaderNameLower = 'proxy-authorization')) then Continue;
+        if DropBodyHeaders and
+           ((HeaderNameLower = 'content-encoding') or
+            (HeaderNameLower = 'content-language') or
+            (HeaderNameLower = 'content-location') or
+            (HeaderNameLower = 'content-type')) then Continue;
         AppendIsomorphicEncoded(Request, HeaderName + ': ' + HeaderValue + CRLF);
       end;
+      if Method = 'POST' then
+        AppendIsomorphicEncoded(Request,
+          'Content-Length: ' + IntToStr(Length(Body)) + CRLF);
       AppendIsomorphicEncoded(Request, CRLF);
+      if (Method = 'POST') and (Length(Body) > 0) then
+      begin
+        BodyStart := Length(Request);
+        SetLength(Request, BodyStart + Length(Body));
+        Move(Body[0], Request[BodyStart], Length(Body));
+      end;
 
       try
         try
-          SendAll(Sock, Transport, Request);
+          SendAll(Sock, Transport, Request, DeadlineNs, Cancellation);
         except
           { A send on a reused connection that fails (plain or TLS): the
             server closed it, and no response can come. }
@@ -2293,15 +2345,28 @@ begin
           if not SameHTTPOrigin(Parsed, NextParsed) then
             SendCredentials := False;
 
-          { HTTP-redirect fetch: a 303 turns a request into GET unless it
-            is already GET or HEAD, so a HEAD request stays HEAD. }
-          if (Raw.StatusCode = HTTP_STATUS_SEE_OTHER) and
-             (Method <> 'GET') and not IsHead then
+          { WHATWG Fetch, HTTP-redirect fetch: 301 or 302 on POST, or 303 on
+            any method other than GET or HEAD, turns the request into GET
+            and drops its body and body-specific headers (Content-Encoding,
+            Content-Language, Content-Location, Content-Type). 307 and 308
+            keep the method and body. }
+          if (((Raw.StatusCode = HTTP_STATUS_MOVED_PERMANENTLY) or
+               (Raw.StatusCode = HTTP_STATUS_FOUND)) and (Method = 'POST')) or
+             ((Raw.StatusCode = HTTP_STATUS_SEE_OTHER) and
+              (Method <> 'GET') and not IsHead) then
+          begin
             Method := 'GET';
+            IsHead := False;
+            Body := nil;
+            DropBodyHeaders := True;
+          end;
 
           { The next hop reuses this connection only within the origin
-            (scheme, host and port), on a message that ended cleanly. }
-          if Raw.Reusable and SameHTTPOrigin(Parsed, NextParsed) then
+            (scheme, host and port), on a message that ended cleanly, and
+            only for safe methods (GET or HEAD), so a closed keep-alive
+            socket never retries a non-idempotent POST. }
+          if Raw.Reusable and SameHTTPOrigin(Parsed, NextParsed) and
+             (Method <> 'POST') then
             Reused := True
           else
             CloseConnection;
@@ -2325,7 +2390,7 @@ end;
 {$ELSE GOCCIA_NO_SOCKETS}
 
 function DoRequest(const AMethod, AURL: string;
-  const AHeaders: THTTPHeaders;
+  const AHeaders: THTTPHeaders; const ABody: TBytes;
   const AMaxRedirects: Integer; const AAllowedHosts: TStrings;
   const ATimeoutMilliseconds: Integer;
   const APolicy: THTTPRequestPolicy): THTTPResponse;
@@ -2424,7 +2489,7 @@ function HTTPGet(const AURL: string;
   const AHeaders: THTTPHeaders; const AAllowedHosts: TStrings;
   const ATimeoutMilliseconds: Integer): THTTPResponse;
 begin
-  Result := DoRequest('GET', AURL, AHeaders, MAX_REDIRECTS, AAllowedHosts,
+  Result := DoRequest('GET', AURL, AHeaders, nil, MAX_REDIRECTS, AAllowedHosts,
     ATimeoutMilliseconds, DefaultHTTPPolicy);
 end;
 
@@ -2433,7 +2498,7 @@ function HTTPGet(const AURL: string;
   const ATimeoutMilliseconds: Integer;
   const APolicy: THTTPRequestPolicy): THTTPResponse;
 begin
-  Result := DoRequest('GET', AURL, AHeaders, MAX_REDIRECTS, AAllowedHosts,
+  Result := DoRequest('GET', AURL, AHeaders, nil, MAX_REDIRECTS, AAllowedHosts,
     ATimeoutMilliseconds, APolicy);
 end;
 
@@ -2442,7 +2507,7 @@ function HTTPHead(const AURL: string;
   const ATimeoutMilliseconds: Integer;
   const APolicy: THTTPRequestPolicy): THTTPResponse;
 begin
-  Result := DoRequest('HEAD', AURL, AHeaders, MAX_REDIRECTS, AAllowedHosts,
+  Result := DoRequest('HEAD', AURL, AHeaders, nil, MAX_REDIRECTS, AAllowedHosts,
     ATimeoutMilliseconds, APolicy);
 end;
 
@@ -2450,8 +2515,27 @@ function HTTPHead(const AURL: string;
   const AHeaders: THTTPHeaders; const AAllowedHosts: TStrings;
   const ATimeoutMilliseconds: Integer): THTTPResponse;
 begin
-  Result := DoRequest('HEAD', AURL, AHeaders, MAX_REDIRECTS, AAllowedHosts,
+  Result := DoRequest('HEAD', AURL, AHeaders, nil, MAX_REDIRECTS, AAllowedHosts,
     ATimeoutMilliseconds, DefaultHTTPPolicy);
+end;
+
+function HTTPPost(const AURL: string;
+  const AHeaders: THTTPHeaders; const ABody: TBytes;
+  const AAllowedHosts: TStrings;
+  const ATimeoutMilliseconds: Integer): THTTPResponse;
+begin
+  Result := DoRequest('POST', AURL, AHeaders, ABody, MAX_REDIRECTS,
+    AAllowedHosts, ATimeoutMilliseconds, DefaultHTTPPolicy);
+end;
+
+function HTTPPost(const AURL: string;
+  const AHeaders: THTTPHeaders; const ABody: TBytes;
+  const AAllowedHosts: TStrings;
+  const ATimeoutMilliseconds: Integer;
+  const APolicy: THTTPRequestPolicy): THTTPResponse;
+begin
+  Result := DoRequest('POST', AURL, AHeaders, ABody, MAX_REDIRECTS,
+    AAllowedHosts, ATimeoutMilliseconds, APolicy);
 end;
 
 end.

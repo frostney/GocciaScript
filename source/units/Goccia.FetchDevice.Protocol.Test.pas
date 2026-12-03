@@ -27,6 +27,7 @@ type
     function DecodeRaises(const AAnswer: RawByteString): Boolean;
     procedure TestRequestIsOneJSONObject;
     procedure TestRequestCarriesHeaderBytesAndModes;
+    procedure TestRequestCarriesPostBody;
     procedure TestRequestTimeoutHasSlackPastTheDeadline;
     procedure TestResponseIsALineThenTheBody;
     procedure TestNetworkErrorCarriesItsDeniedScope;
@@ -44,6 +45,8 @@ begin
   Test('A request is one UTF-8 JSON object', TestRequestIsOneJSONObject);
   Test('A request carries its header bytes and its redirect mode',
     TestRequestCarriesHeaderBytesAndModes);
+  Test('A POST request carries bodyLength and raw body bytes after a line feed',
+    TestRequestCarriesPostBody);
   Test('A request''s timeout runs past the engine''s deadline',
     TestRequestTimeoutHasSlackPastTheDeadline);
   Test('A response is a JSON line, then exactly its body''s bytes',
@@ -123,6 +126,24 @@ begin
     '"maxResponseBytes":1024' + NO_NET_RULES);
   Expect<Boolean>(Pos('"redirect":"error"',
     Encode('GET', nil, hrmError, 0)) > 0).ToBe(True);
+end;
+
+procedure TFetchDeviceProtocolTests.TestRequestCarriesPostBody;
+var
+  Body, Encoded: TBytes;
+begin
+  Expect<string>(Encode('POST', nil, hrmFollow, 0)).ToBe(
+    '{"version":1,"method":"POST","url":"https://jokes.example/",' +
+    '"headers":[],"redirect":"follow","timeoutMs":0,' +
+    '"maxResponseBytes":1024' + NO_NET_RULES);
+  Body := Bytes('line1'#10#0'line2');
+  Encoded := EncodeFetchDeviceRequest('POST', 'https://jokes.example/', nil,
+    hrmFollow, 0, 1024, TGocciaCapabilities.None, Body);
+  Expect<string>(Text(Encoded)).ToBe(
+    '{"version":1,"method":"POST","url":"https://jokes.example/",' +
+    '"headers":[],"redirect":"follow","timeoutMs":0,' +
+    '"maxResponseBytes":1024,"net":[{"allowAll":false,"allow":[],' +
+    '"denyAll":false,"deny":[]}],"bodyLength":12}'#10'line1'#10#0'line2');
 end;
 
 procedure TFetchDeviceProtocolTests.TestRequestTimeoutHasSlackPastTheDeadline;

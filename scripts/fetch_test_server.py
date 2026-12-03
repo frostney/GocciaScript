@@ -205,6 +205,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+        elif self.path == "/echo":
+            headers_dict = {k.lower(): v for k, v in self.headers.items()}
+            body = json.dumps({
+                "method": "GET",
+                "path": self.path,
+                "headers": headers_dict,
+                "body": "",
+                "bodyHex": "",
+            }).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
         elif self.path == "/text":
             body = b"hello world"
             self.send_response(200)
@@ -225,6 +239,36 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/plain")
         self.send_header("Content-Length", "5")
         self.end_headers()
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", "0"))
+        raw = self.rfile.read(length) if length > 0 else b""
+        if self.path in ("/redirect-301", "/redirect-302", "/redirect-303", "/redirect-307", "/redirect-308"):
+            status = int(self.path.rsplit("-", 1)[-1])
+            self.send_response(status)
+            self.send_header("Location", "/echo")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        if self.path == "/redirect-307-cross":
+            self.send_response(307)
+            self.send_header("Location", f"http://localhost:{self.server.server_address[1]}/echo")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        headers_dict = {k.lower(): v for k, v in self.headers.items()}
+        body = json.dumps({
+            "method": "POST",
+            "path": self.path,
+            "headers": headers_dict,
+            "body": raw.decode("utf-8", errors="replace"),
+            "bodyHex": raw.hex(),
+        }).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
 
 class LoopbackHTTPServer(http.server.ThreadingHTTPServer):

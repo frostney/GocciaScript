@@ -18,8 +18,29 @@ describe("fetch", () => {
     await rejectsWith(fetch(), TypeError, /requires a URL argument/);
   });
 
-  test("rejects with TypeError for POST method", async () => {
-    await rejectsWith(fetch("http://example.com", { method: "POST" }), TypeError, /does not support method 'POST'/);
+  test("accepts POST method case-insensitively and with all supported body forms", async () => {
+    const sentinel = new Error("pre-aborted");
+    const controller = new AbortController();
+    controller.abort(sentinel);
+    const backing = new Uint8Array([10, 20, 30, 40, 50]);
+    for (const init of [
+      { method: "POST" },
+      { method: "post", body: "hello" },
+      { method: "POST", body: "" },
+      { method: "POST", body: null },
+      { method: "POST", body: undefined },
+      { method: "POST", body: new Uint8Array([1, 2, 3]) },
+      { method: "POST", body: new Uint8Array(backing.buffer, 1, 3) },
+      { method: "POST", body: new DataView(backing.buffer, 2, 2) },
+      { method: "POST", body: new ArrayBuffer(4) },
+      { method: "POST", body: new Blob(["hi"], { type: "text/plain" }) },
+      { method: "POST", body: new Blob(["hi"]) },
+      { method: "POST", body: new URLSearchParams({ a: "1" }) },
+    ]) {
+      // Validation and body extraction run before the pre-aborted signal check:
+      // rejecting with the exact sentinel proves none of these forms threw a TypeError.
+      await expect(fetch("http://0.0.0.0:1/", { ...init, signal: controller.signal })).rejects.toBe(sentinel);
+    }
   });
 
   test("rejects with TypeError for PUT method", async () => {
@@ -32,6 +53,39 @@ describe("fetch", () => {
 
   test("rejects with TypeError for PATCH method", async () => {
     await rejectsWith(fetch("http://example.com", { method: "PATCH" }), TypeError, /does not support method 'PATCH'/);
+  });
+
+  test("rejects with TypeError for OPTIONS method", async () => {
+    await rejectsWith(fetch("http://example.com", { method: "OPTIONS" }), TypeError, /does not support method 'OPTIONS'/);
+  });
+
+  test("rejects with TypeError when GET or HEAD carries a body", async () => {
+    await rejectsWith(fetch("http://example.com", { body: "x" }), TypeError, /cannot have a body/);
+    await rejectsWith(fetch("http://example.com", { method: "GET", body: "" }), TypeError, /cannot have a body/);
+    await rejectsWith(fetch("http://example.com", { method: "HEAD", body: "x" }), TypeError, /cannot have a body/);
+    await rejectsWith(fetch("http://example.com", { method: "HEAD", body: new Uint8Array(0) }), TypeError, /cannot have a body/);
+  });
+
+  test("accepts null and undefined body on GET and HEAD", async () => {
+    const sentinel = new Error("pre-aborted");
+    const controller = new AbortController();
+    controller.abort(sentinel);
+    for (const init of [
+      { method: "GET", body: null },
+      { method: "GET", body: undefined },
+      { method: "HEAD", body: null },
+      { method: "HEAD", body: undefined },
+    ]) {
+      await expect(fetch("http://0.0.0.0:1/", { ...init, signal: controller.signal })).rejects.toBe(sentinel);
+    }
+  });
+
+  test("rejects with TypeError when body conversion throws", async () => {
+    await rejectsWith(fetch("http://0.0.0.0:1/", { method: "POST", body: Symbol("x") }), TypeError, /Symbol/);
+    const sentinel = new RangeError("body toString failed");
+    await expect(
+      fetch("http://0.0.0.0:1/", { method: "POST", body: { toString() { throw sentinel; } } }),
+    ).rejects.toBe(sentinel);
   });
 
   test("returns a thenable for GET", () => {

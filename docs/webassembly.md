@@ -69,7 +69,7 @@ perform HTTP requests preopens the directory `/.goccia` holding the file `fetch`
 performs the request at the first read. Without the file, no transport is installed and `fetch` fails without
 connecting.
 
-The request is one UTF-8 JSON object:
+The request is one UTF-8 JSON object (followed, when a `POST` request has a non-empty body, by `"bodyLength"` in the JSON, a line feed, and exactly that many raw body bytes):
 
 ```json
 {"version":1,"method":"GET","url":"https://icanhazdadjoke.com/","headers":[["accept","application/json"]],

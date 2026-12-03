@@ -53,8 +53,8 @@ type
   count, or 0 when the peer closed the connection. The OpenSSL backend puts
   the socket in non-blocking mode for the rest of the connection.
 
-  ACancellation (nil for none) ends the handshake and every later read once
-  it is cancelled, within NETWORK_CANCELLATION_POLL_MILLISECONDS, as the
+  ACancellation (nil for none) ends the handshake and every later read and write
+  once it is cancelled, within NETWORK_CANCELLATION_POLL_MILLISECONDS, as the
   deadline ends them: each wait for the socket observes it. The connection
   does not own it, and it must outlive the connection. }
 procedure StartTransportSecurity(var AConnection: TTransportSecurityConnection;
@@ -117,23 +117,27 @@ function WaitForSocketBefore(const ASock: TSocket; const AForWrite: Boolean;
   const ACancellation: TNetworkCancellation): Boolean;
 
 { A send on the blocking socket that ends by ADeadlineNanoseconds (0 for none,
-  which leaves the socket's own send timeout), so a peer that stops reading, or
-  reads slowly, cannot hold a send past the deadline. Returns the bytes sent,
-  which may be fewer than ALength, or -1 once the deadline has passed or the
-  send failed. On Windows the socket's send timeout is set to the time left
-  before the call. Elsewhere the call waits for room with poll and sends without
-  blocking, because a blocking send's timeout restarts each time the peer makes
-  room (Darwin), so a slowly draining peer could keep one send running past it.
-  It sends with the flags SocketSend does, so it keeps the protection against
-  SIGPIPE that send carries (issue #1815). }
+  which leaves the socket's own send timeout) or once ACancellation (nil for
+  none) is cancelled, so a peer that stops reading, or reads slowly, cannot
+  hold a send past the deadline or past cancellation. Returns the bytes sent,
+  which may be fewer than ALength, or -1 once the deadline has passed, the
+  cancellation is cancelled, or the send failed. When a deadline or
+  cancellation is set, the call waits for room with WaitForSocketBefore and
+  sends without blocking, so a slowly draining peer cannot stretch a blocking
+  send past the deadline (Darwin) and cancellation polling never turns into a
+  premature send timeout (Windows). It sends with the flags SocketSend does,
+  so it keeps the protection against SIGPIPE that send carries (issue #1815). }
 function SocketSendBefore(const ASock: TSocket; const ABuffer: Pointer;
-  const ALength: Integer; const ADeadlineNanoseconds: Int64): Integer;
+  const ALength: Integer; const ADeadlineNanoseconds: Int64;
+  const ACancellation: TNetworkCancellation = nil): Integer;
 
-{ Sends until all ALength bytes have gone or the deadline passes or a send
-  fails, each send as SocketSendBefore does. Returns how many bytes went out,
-  from 0 to ALength: fewer than ALength only when it stopped early. }
+{ Sends until all ALength bytes have gone or the deadline passes or
+  ACancellation is cancelled or a send fails, each send as SocketSendBefore
+  does. Returns how many bytes went out, from 0 to ALength: fewer than ALength
+  only when it stopped early. }
 function SocketSendAllBefore(const ASock: TSocket; const ABuffer: Pointer;
-  const ALength: Integer; const ADeadlineNanoseconds: Int64): Integer;
+  const ALength: Integer; const ADeadlineNanoseconds: Int64;
+  const ACancellation: TNetworkCancellation = nil): Integer;
 
 { Settles SChannel's encrypted input after a call that reads from it. SChannel
   decrypts and reads in place and returns what it did not consume as a
@@ -464,34 +468,15 @@ begin
 end;
 
 function SocketSendBefore(const ASock: TSocket; const ABuffer: Pointer;
-  const ALength: Integer; const ADeadlineNanoseconds: Int64): Integer;
-const
-  MAX_POLL_MILLISECONDS = 1 shl 30;
-var
-  Descriptor: TPollFd;
-  Milliseconds: Int64;
-  Outcome: LongInt;
-  Ready: Boolean;
+  const ALength: Integer; const ADeadlineNanoseconds: Int64;
+  const ACancellation: TNetworkCancellation): Integer;
 begin
-  if ADeadlineNanoseconds = 0 then
+  if (ADeadlineNanoseconds = 0) and not Assigned(ACancellation) then
     Exit(SocketSend(ASock, ABuffer, ALength));
   repeat
-    Ready := False;
-    repeat
-      Milliseconds := MillisecondsBefore(ADeadlineNanoseconds);
-      if Milliseconds = 0 then
-        Exit(-1);
-      if Milliseconds > MAX_POLL_MILLISECONDS then
-        Milliseconds := MAX_POLL_MILLISECONDS;
-      Descriptor.fd := ASock;
-      Descriptor.events := POLLOUT;
-      Descriptor.revents := 0;
-      Outcome := fpPoll(@Descriptor, 1, Milliseconds);
-      if Outcome > 0 then
-        Ready := True
-      else if (Outcome < 0) and (fpGetErrNo <> ESysEINTR) then
-        Exit(-1);
-    until Ready;
+    if not WaitForSocketBefore(ASock, True, ADeadlineNanoseconds,
+         ACancellation) then
+      Exit(-1);
     Result := SocketSendNoWait(ASock, ABuffer, ALength);
     { Another thread's send can take the room poll reported: wait again, for
       the time that is left. }
@@ -502,29 +487,57 @@ begin
 end;
 {$ENDIF}
 {$IFDEF MSWINDOWS}
-function SocketSendBefore(const ASock: TSocket; const ABuffer: Pointer;
-  const ALength: Integer; const ADeadlineNanoseconds: Int64): Integer;
+{ One send that never blocks: temporarily puts ASock in non-blocking mode,
+  sends what fits, and restores blocking mode (the connection is used by one
+  thread). Returns the bytes sent or -1; ASendError holds the Winsock error
+  when Result < 0. }
+function SocketSendNoWait(const ASock: TSocket; const ABuffer: Pointer;
+  const ALength: Integer; out ASendError: Integer): Integer;
 var
-  Milliseconds: Int64;
+  NonBlocking: u_long;
 begin
-  if ADeadlineNanoseconds <> 0 then
+  ASendError := 0;
+  NonBlocking := 1;
+  if WinSock2.ioctlsocket(ASock, FIONBIO, NonBlocking) <> 0 then
   begin
-    Milliseconds := MillisecondsBefore(ADeadlineNanoseconds);
-    if Milliseconds = 0 then
-      Exit(-1);
-    SetSocketTimeout(ASock, SO_SNDTIMEO, Milliseconds);
+    ASendError := WSAGetLastError;
+    Exit(-1);
   end;
-  Result := SocketSend(ASock, ABuffer, ALength);
+  Result := WinSock2.send(ASock, ABuffer^, ALength, 0);
+  if Result < 0 then
+    ASendError := WSAGetLastError;
+  NonBlocking := 0;
+  WinSock2.ioctlsocket(ASock, FIONBIO, NonBlocking);
+end;
+
+function SocketSendBefore(const ASock: TSocket; const ABuffer: Pointer;
+  const ALength: Integer; const ADeadlineNanoseconds: Int64;
+  const ACancellation: TNetworkCancellation): Integer;
+var
+  SendError: Integer;
+begin
+  if (ADeadlineNanoseconds = 0) and not Assigned(ACancellation) then
+    Exit(SocketSend(ASock, ABuffer, ALength));
+  repeat
+    if not WaitForSocketBefore(ASock, True, ADeadlineNanoseconds,
+         ACancellation) then
+      Exit(-1);
+    Result := SocketSendNoWait(ASock, ABuffer, ALength, SendError);
+    { Wait again while the send buffer is temporarily full. }
+  until (Result >= 0) or
+        ((SendError <> WSAEWOULDBLOCK) and (SendError <> WSAEINTR));
+  if Result < 0 then
+    Result := -1;
 end;
 {$ENDIF}
 
 function SocketSendAllBefore(const ASock: TSocket; const ABuffer: Pointer;
-  const ALength: Integer; const ADeadlineNanoseconds: Int64): Integer;
+  const ALength: Integer; const ADeadlineNanoseconds: Int64;
+  const ACancellation: TNetworkCancellation): Integer;
 const
   {$IFDEF MSWINDOWS}
-  { A Windows send that times out says nothing of how much of its buffer went
-    out, so no call is given more than a chunk and the count stays within one
-    chunk of the truth. }
+  { Bound each Winsock send to a chunk so cancellation and deadline checks
+    run between chunks and a single call never locks a huge buffer. }
   MAX_SEND_LENGTH = 65536;
   {$ELSE}
   MAX_SEND_LENGTH = High(Integer);
@@ -537,7 +550,8 @@ begin
   begin
     Written := SocketSendBefore(ASock,
       Pointer(NativeUInt(ABuffer) + NativeUInt(Result)),
-      Min(ALength - Result, MAX_SEND_LENGTH), ADeadlineNanoseconds);
+      Min(ALength - Result, MAX_SEND_LENGTH), ADeadlineNanoseconds,
+      ACancellation);
     if Written <= 0 then
       Exit;
     Inc(Result, Written);
@@ -574,14 +588,15 @@ end;
 {$IFEND}
 
 {$IFDEF MSWINDOWS}
-{ Sends all ALength bytes by ADeadlineNanoseconds (0 for none). False when the
-  deadline passed or a send failed first; how many bytes went out is then
-  unknown. }
+{ Sends all ALength bytes by ADeadlineNanoseconds (0 for none) and while
+  ACancellation (nil for none) is not cancelled. False when the deadline
+  passed, cancellation fired, or a send failed first. }
 function SendSocketAll(const ASocket: TSocket; const ABuffer: Pointer;
-  const ALength: Integer; const ADeadlineNanoseconds: Int64): Boolean;
+  const ALength: Integer; const ADeadlineNanoseconds: Int64;
+  const ACancellation: TNetworkCancellation = nil): Boolean;
 begin
   Result := SocketSendAllBefore(ASocket, ABuffer, ALength,
-    ADeadlineNanoseconds) = ALength;
+    ADeadlineNanoseconds, ACancellation) = ALength;
 end;
 {$ENDIF}
 
@@ -696,7 +711,7 @@ begin
     of the buffer, as a non-blocking one does under backpressure, would
     otherwise leave the rest queued while the request looks sent. }
   Written := SocketSendAllBefore(Data.Socket, AData, ADataLength,
-    Data.DeadlineNanoseconds);
+    Data.DeadlineNanoseconds, Data.Cancellation);
   if Written > 0 then
   begin
     ADataLength := Written;
@@ -1847,7 +1862,7 @@ begin
     TotalLength := Buffers[0].cbBuffer + Buffers[1].cbBuffer +
       Buffers[2].cbBuffer;
     if not SendSocketAll(Data.Socket, @Message[0], TotalLength,
-        Data.DeadlineNanoseconds) then
+        Data.DeadlineNanoseconds, Data.Cancellation) then
       raise ETransportSecurityError.Create(TLS_WRITE_ERROR);
     Inc(PlainOffset, ChunkLength);
     Inc(Result, ChunkLength);

@@ -3,15 +3,15 @@ name: Update project Agent Skills
 # Thin caller of known-good-route's reusable workflow, which owns the
 # refresh, validation and publishing. Every Monday it refreshes the skills
 # that skills-lock.json lists, regenerates the AGENTS.md skills block, and
-# opens or updates one draft pull request when something changed; it never
-# merges. An upstream deletion or rename stops the run for a person to
+# opens one draft pull request when something changed, or
+# adds a commit to the open one and returns it to draft; it never merges. An upstream deletion or rename stops the run for a person to
 # migrate (see the maintain-project-skills skill). Skills the lock does not
 # list are project-authored and are left alone.
 #
-# A pull request opened with the workflow's own token has its pull_request
-# runs held for approval (`action_required`), so its checks do not report until
-# a person approves them or a lane dispatches ci.yml on the branch
-# (`gh workflow run ci.yml --ref automation/update-agent-skills`).
+# A pull request opened with the workflow's own token gets its pull_request runs held
+# (`action_required`), so a required check does not report until someone approves them:
+# `gh api -X POST repos/<owner>/<repo>/actions/runs/<run id>/approve`. A refresh it cannot finish
+# opens one issue in this repository, which the next run that finishes closes.
 #
 # The reusable workflow is pinned by full commit SHA. To upgrade, read the
 # known-good-route diff between the old and new pin and change only the SHA
@@ -25,15 +25,17 @@ on:
 
 # The maximum the called workflow may use: it narrows its refresh job to
 # contents: read, and only its publish job reads the artefact and writes the
-# branch and the pull request.
+# branch and the pull request. Its report job holds
+# issues: write for the blocked-refresh issue.
 permissions:
   actions: read
   contents: write
+  issues: write
   pull-requests: write
 
 jobs:
   update:
-    uses: frostney/known-good-route/.github/workflows/update-project-skills.yml@b0add03c90442e8c78004376e689ba8502305cf7
+    uses: frostney/known-good-route/.github/workflows/update-project-skills.yml@8ee85dc5e42a2ce52c99c21a0aefd8748f98b0c1
     with:
       skills-root: "."
       skills-cli-version: "1.5.23"

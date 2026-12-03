@@ -29,6 +29,7 @@ export type StubCall = {
   headers: [string, string][];
   timeout: number;
   responseType: string;
+  body?: Uint8Array;
 };
 
 export function stubXhr(routes: Record<string, StubRoute>): {
@@ -61,10 +62,12 @@ export function stubXhr(routes: Record<string, StubRoute>): {
       this.call?.headers.push([name, value]);
     }
 
-    send() {
+    send(requestBody?: Uint8Array<ArrayBuffer> | null) {
       const call = this.call as StubCall;
       call.timeout = this.timeout;
       call.responseType = this.responseType;
+      if (requestBody !== undefined && requestBody !== null)
+        call.body = requestBody;
       calls.push(call);
       const route = routes[call.url];
       if (!route) throw new Error(`no stub route for ${call.url}`);

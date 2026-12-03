@@ -53,7 +53,7 @@
       "source": "frostney/known-good-route",
       "sourceType": "github",
       "skillPath": "delivery-wait/SKILL.md",
-      "computedHash": "d20752b75189d0aae3b5dc429140e86137a1d2b090ce68bcbcec335f0bd97fff"
+      "computedHash": "32fb78971ba54eb39dff97a7816781144a2444df72b6efa0f3e4f4898f35f1f4"
     },
     "documentation-writer": {
       "source": "github/awesome-copilot",

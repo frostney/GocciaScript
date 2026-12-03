@@ -108,6 +108,7 @@ type
     Id: Integer;
     URL, Method: string;
     Headers: THTTPHeaders;
+    Body: TBytes;
     Redirect: THTTPRedirectMode;
     TimeoutMs, MaxBytes: Integer;
     Caps: TGocciaCapabilities;
@@ -198,6 +199,7 @@ type
     { the request, kept for its worker until it starts }
     URL, Method: string;
     Headers: THTTPHeaders;
+    Body: TBytes;
     Redirect: THTTPRedirectMode;
     { the bytes of the entry charged against the memory limit (Charge), until it is removed }
     Bytes: Int64;
@@ -300,9 +302,9 @@ end;
 
 { one request over the network with the built-in client: the response, or the network error (and the scope the
   host check refused) }
-procedure PerformRequest(const AURL, AMethod: string; const AHeaders: THTTPHeaders; ARedirect: THTTPRedirectMode;
-  ATimeoutMs, AMaxBytes: Integer; AHostCheck: THTTPHostCheck; ACancellation: TNetworkCancellation; out AOk: Boolean;
-  out AResponse: THTTPResponse; out AError, AScope: string);
+procedure PerformRequest(const AURL, AMethod: string; const AHeaders: THTTPHeaders; const ABody: TBytes;
+  ARedirect: THTTPRedirectMode; ATimeoutMs, AMaxBytes: Integer; AHostCheck: THTTPHostCheck;
+  ACancellation: TNetworkCancellation; out AOk: Boolean; out AResponse: THTTPResponse; out AError, AScope: string);
 var Policy: THTTPRequestPolicy;
 begin
   AOk := False;
@@ -316,6 +318,7 @@ begin
   Policy.Cancellation := ACancellation;
   try
     if AMethod = 'HEAD' then AResponse := HTTPHead(AURL, AHeaders, nil, ATimeoutMs, Policy)
+    else if AMethod = 'POST' then AResponse := HTTPPost(AURL, AHeaders, ABody, nil, ATimeoutMs, Policy)
     else AResponse := HTTPGet(AURL, AHeaders, nil, ATimeoutMs, Policy);
     AOk := True;
   except
@@ -339,8 +342,8 @@ begin
   { a fault anywhere in the thread's body, its teardown included, stops the process: escaping Execute it would
     end the thread silently in FatalException (ADR 0201) }
   try
-    PerformRequest(URL, Method, Headers, Redirect, TimeoutMs, MaxBytes, CheckDestination, Cancellation, Ok, Response,
-      ErrorMessage, DeniedScope);
+    PerformRequest(URL, Method, Headers, Body, Redirect, TimeoutMs, MaxBytes, CheckDestination, Cancellation, Ok,
+      Response, ErrorMessage, DeniedScope);
     O := Owner;
     EnterCriticalSection(O.Lock);
     try
@@ -638,7 +641,7 @@ begin
   Check := TNetworkHopCheck.Create;
   try
     Check.Caps := ARequest.Capabilities;
-    PerformRequest(ARequest.URL, ARequest.Method, ARequest.Headers, ARequest.Redirect, Timeout, MaxBytes,
+    PerformRequest(ARequest.URL, ARequest.Method, ARequest.Headers, ARequest.Body, ARequest.Redirect, Timeout, MaxBytes,
       Check.CheckDestination, nil, Ok, Response, Error, Scope);
   finally
     Check.Free;
@@ -819,11 +822,12 @@ begin
   Request.Method := P.Method;
   Request.URL := P.URL;
   Request.Headers := P.Headers;
-  Request.Body := nil;
+  Request.Body := P.Body;
   Request.Redirect := P.Redirect;
   Request.MaxResponseBytes := MaxResponseBytes;
   Request.Capabilities := Caps;
   P.Headers := nil;
+  P.Body := nil;
   Refusal := RequestRefusal(Request.URL, Request.Headers, Scope);
   if Refusal <> '' then
   begin
@@ -889,6 +893,7 @@ begin
   W.URL := P.URL;
   W.Method := P.Method;
   W.Headers := P.Headers;
+  W.Body := P.Body;
   W.Redirect := P.Redirect;
   W.TimeoutMs := Integer(Min(Timeout, High(Integer)));
   W.MaxBytes := MaxResponseBytes;
@@ -897,6 +902,7 @@ begin
   P.Worker := W;
   { the worker has its own copies now }
   P.Headers := nil;
+  P.Body := nil;
   { on a host without threads the request runs now, to its end (ThreadLaunch) }
   LaunchThread(W);
 end;
@@ -933,13 +939,15 @@ begin
   end;
 end;
 
-{ fetchStart(url, method, headers, redirect, signalTimeoutMs): the request's id. It starts on a worker when one of
-  the thread's MAX_FETCH_WORKERS slots is free, and otherwise waits its turn behind the requests made before it.
+{ fetchStart(url, method, headers, redirect, signalTimeoutMs, body): the request's id. It starts on a worker when one
+  of the thread's MAX_FETCH_WORKERS slots is free, and otherwise waits its turn behind the requests made before it.
   headers is an array of [name, value] pairs; redirect 0 follow, 1 error, 2 manual; signalTimeoutMs the time left on
-  the request's AbortSignal.timeout (-1 none). A RangeError when the request's storage would pass the memory limit }
+  the request's AbortSignal.timeout (-1 none); body is a TypedArray or null/undefined. A RangeError when the
+  request's storage would pass the memory limit }
 function Fetch_Start(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
-var URL, Method, Checked: string; S, H, P, E: TValue; I, N, Id: Integer; Len, Bytes, SignalMs: Int64;
-  Src: UnicodeString; Line, Col: Integer; Headers: THTTPHeaders; Redirect: THTTPRedirectMode; Entered: QWord;
+var URL, Method, Checked: string; S, H, P, E, B: TValue; I, N, Id: Integer; Len, Bytes, BodyLen, SignalMs: Int64;
+  Src: UnicodeString; Line, Col: Integer; Headers: THTTPHeaders; Body: TBytes; Redirect: THTTPRedirectMode;
+  Entered: QWord; O: PObj;
 begin
   { the signal's time left was read just before this call: its deadline runs from here, before the audit sink, the
     URL's normalization and the reservation take their time }
@@ -992,7 +1000,14 @@ begin
     end;
   CheckedURL := '';
   CheckedNormalizedURL := '';
-  Bytes := SizeOf(TPendingFetch) + (Int64(Length(URL)) + Length(Method)) * SizeOf(Char);
+  BodyLen := 0;
+  B := ArgOf(Args, Argc, 6);
+  if IsObject(B) and (ObjOf(B)^.OKind = okTypedArray) then
+  begin
+    O := ObjOf(B);
+    BodyLen := Int64(TALength(O)) * TAElemSize[TAKind(O)];
+  end;
+  Bytes := SizeOf(TPendingFetch) + (Int64(Length(URL)) + Length(Method)) * SizeOf(Char) + BodyLen;
   for I := 0 to High(Headers) do
     Inc(Bytes, (Int64(Length(Headers[I].Name)) + Length(Headers[I].Value)) * SizeOf(Char) + SizeOf(THTTPHeader));
   if CallSiteNow(Src, Line, Col) then Inc(Bytes, Int64(Length(Src)) * SizeOf(WideChar))
@@ -1002,8 +1017,23 @@ begin
     Line := 0;
     Col := 0;
   end;
-  { collects when the entry does not fit yet; nothing below reads Args }
+  { collects when the entry does not fit yet; re-read Args[6] from the rooted stack afterward }
   if not Charge.TryGrow(Bytes) then Exit(ThrowMemoryLimit);
+  Body := nil;
+  if BodyLen > 0 then
+  begin
+    B := ArgOf(Args, Argc, 6);
+    if IsObject(B) and (ObjOf(B)^.OKind = okTypedArray) then
+    begin
+      O := ObjOf(B);
+      BodyLen := Int64(TALength(O)) * TAElemSize[TAKind(O)];
+      if BodyLen > 0 then
+      begin
+        SetLength(Body, BodyLen);
+        Move(TAData(O)^, Body[0], BodyLen);
+      end;
+    end;
+  end;
   if Owner = nil then Owner := TFetchOwner.Create;
   Id := NextId;
   Inc(NextId);
@@ -1015,6 +1045,7 @@ begin
   Pendings[N].URL := URL;
   Pendings[N].Method := Method;
   Pendings[N].Headers := Headers;
+  Pendings[N].Body := Body;
   Pendings[N].Redirect := Redirect;
   Pendings[N].Bytes := Bytes;
   { the signal's deadline runs from the call, whether the request starts now or waits its turn. A tick past the

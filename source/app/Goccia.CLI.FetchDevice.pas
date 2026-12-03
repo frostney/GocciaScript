@@ -85,7 +85,7 @@ begin
   try
     Request := EncodeFetchDeviceRequest(ARequest.Method, ARequest.URL,
       ARequest.Headers, ARequest.Redirect, ARequest.TimeoutMilliseconds,
-      ARequest.MaxResponseBytes, ARequest.Capabilities);
+      ARequest.MaxResponseBytes, ARequest.Capabilities, ARequest.Body);
     Written := 0;
     while Written < Length(Request) do
     begin
