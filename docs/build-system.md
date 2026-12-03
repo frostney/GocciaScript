@@ -605,7 +605,7 @@ These path flags are shared by both build modes. Mode-specific flags are added b
 
 ### Build Mode Flags
 
-These are the flags of the Pascal test programs and the TOML compliance runner. The engine's applications take theirs from `build.pas`'s engine build (`GocciaArgs`): optimized and with `-dPRODUCTION` in both modes, at `-O4` (`-O1` for i386, where FPC 3.3.1 miscompiles at `-O2` and above); `--prod` strips them (`-Xs`) and `--dev` keeps line info (`-gl`).
+These are the flags of the Pascal test programs and the TOML compliance runner. The engine's applications take theirs from `build.pas`'s engine build (`GocciaArgs`): optimized and with `-dPRODUCTION` in both modes, at `-O4` (`-O1` for i386, where FPC 3.3.1 miscompiles at `-O2` and above); `--prod` strips them (`-Xs`) and `--dev` keeps line info (`-gl`). A `wasm32-wasip1` build takes no debug or line info in either table, as `wasm-ld` cannot link it, and its `--dev` build keeps the name section instead (`-Xs-`) ([WebAssembly](webassembly.md#building)).
 
 | Flag | Development (`--dev`) | Production (`--prod`) |
 |------|----------------------|----------------------|

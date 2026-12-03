@@ -336,7 +336,7 @@ end;
   FPC writes for its DWARF sections (symbol type 6, SYMTAB_FPC_CUSTOM), so these builds carry no debug information:
   a development build keeps wasm-ld's name section instead (-Xs-, over fpc.cfg's -Xs), so a trap names its functions
   (docs/webassembly.md, Building) }
-function LinksWithWasmLd(AHost: Boolean = False): Boolean;
+function LinksWithWasmLd(const AHost: Boolean = False): Boolean;
 begin
   Result := not AHost and (LowerCase(GetEnvironmentVariable('FPC_TARGET_OS')) = 'wasip1');
 end;
