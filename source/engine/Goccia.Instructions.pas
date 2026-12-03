@@ -218,6 +218,7 @@ type
     CtorFnShape: Pointer;
     CtorProtoSlot: Integer;
     CtorRootShape: Pointer;
+    GenRootShape: Pointer;   { a generator function's: the root shape of its last generators' prototype }
     FIShape: Pointer;
     FISlot: Integer;
     NoHIShape: Pointer;   { instanceof: F's shape, known to have no own @@hasInstance under Function.prototype }
@@ -411,6 +412,7 @@ begin
     T := AllTemplates[I];
     if Gone(T^.CtorFnShape) then T^.CtorFnShape := nil;
     if Gone(T^.CtorRootShape) then T^.CtorRootShape := nil;
+    if Gone(T^.GenRootShape) then T^.GenRootShape := nil;
     if Gone(T^.FIShape) then begin T^.FIShape := nil; T^.FISlot := -1; end;
     if Gone(T^.NoHIShape) then T^.NoHIShape := nil;
     for J := 0 to High(T^.ICs) do

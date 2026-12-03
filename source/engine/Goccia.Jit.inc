@@ -882,6 +882,59 @@ begin
   if Top > Lo then FillQWord(VStack[Lo], Top - Lo, VUndefined);
 end;
 
+{ XJitCall's call of generator function R[A] (template T) whose code starts at its opGenStart (no defaults or
+  destructuring of parameters before it): the generator made here, without a frame or Execute, suspended at its
+  start with what that frame's registers would hold (its this, as PushBytecodeFrame binds it, and its
+  parameters; the rest undefined), into R[A]. False: not this case, nothing done }
+function XJitGenCreate(Fr: PFrame; A, Argc, ThisFlag: Integer; T: PFuncTemplate): Boolean;
+var V: TValue; E: PValueArray; G: PObj; Live, MR, N, J: Integer; R: PValue;
+begin
+  Result := False;
+  if T^.IsAsync or (T^.Lazy <> nil) or (T^.CodeLen = 0) or (T^.RestReg >= 0) or (T^.ArgsReg >= 0) or
+     InstrCounted or CoverageOn or ProfileOn or ProfilingAny or
+     (TOp(T^.Code[T^.EntryPC] and $FF) <> opGenStart) then Exit;
+  R := @VStack[Fr^.Base];
+  if ThisFlag <> 0 then R[A + 1] := VUndefined;
+  if not T^.IsStrict and not T^.IsArrow then
+  begin
+    { OrdinaryCallBindThis: undefined or null the global object; a primitive boxed (PushBytecodeFrameFull's) }
+    if (R[A + 1] = VUndefined) or (R[A + 1] = VNull) then R[A + 1] := GlobalObj
+    else if not IsObject(R[A + 1]) then Exit;
+  end;
+  MR := T^.MaxRegs;
+  Live := Integer(T^.Code[T^.EntryPC] shr 40);
+  if (Live <= 0) or (Live > MR) then Live := MR;
+  { the caller's registers through the arguments stay scanned while this allocates }
+  if StackTop < Fr^.Base + A + 2 + Argc then StackTop := Fr^.Base + A + 2 + Argc;
+  V := FunctionPrototypeOf(R[A]);
+  if not IsObject(V) then V := GeneratorProto;
+  PushRoot(V);
+  E := NewValueArray(MR + 4);
+  PushRoot(MkPtr(E));
+  if (T^.GenRootShape = nil) or (PShape(T^.GenRootShape)^.Proto <> RootAt(TempTop - 2)) then
+    T^.GenRootShape := RootShapeFor(RootAt(TempTop - 2));
+  G := NewObject(PShape(T^.GenRootShape), 0, okGenerator);
+  E := PValueArray(PtrOf(RootAt(TempTop - 1)));
+  PopRoots(2);
+  G^.Aux1 := R[A];
+  G^.Aux2 := MkPtr(E);
+  { SaveSuspension's state at the start: this and the parameters, the rest undefined (NewValueArray's) }
+  E^.Len := MR + 4;
+  N := Min(Argc, T^.NumParams) + 1;
+  if N > Live then N := Live;
+  for J := 0 to N - 1 do E^.Data[J] := R[A + 1 + J];
+  E^.Data[MR] := MkInt(-1);
+  E^.Data[MR + 1] := MkInt(Live);
+  E^.Data[MR + 2] := MkInt(0);
+  E^.Data[MR + 3] := MkInt(0);
+  if (E^.Hdr.Flags and (cfOld or cfRemembered)) = cfOld then Remember(@E^.Hdr);
+  G^.Pad := T^.EntryPC + 1;
+  G^.OFlags := 0;   { suspended at its start }
+  R[A] := MkPtr(G);
+  StackTop := Fr^.Base + Fr^.Tpl^.MaxRegs;
+  Result := True;
+end;
+
 { compiled code's call (opCall A, Argc arguments, ThisFlag its this-is-undefined bit) of a compiled bytecode
   function: the frame as FastLoop's opCall pushes it, then the callee's code called here, returning into the
   caller's code. 0 done (the result in R[A]), 1 not taken (nothing changed: the interpreter makes the call),
@@ -959,6 +1012,7 @@ begin
     { a generator function's call runs its prologue to opGenStart, which makes the generator and suspends it (a
       nested Execute, its result the generator); an async function's starts it as Execute's opCall does
       (SuspendNewGenerator, AsyncStartHook): either way the result in R[A], and the caller's code goes on }
+    if T^.IsGenerator and XJitGenCreate(Fr, A, Argc, ThisFlag, T) then Exit(0);
     Base := Fr^.Base + A + 1;
     if (Base + T^.MaxRegs + 4 >= STACK_MAX) or FramesFull then Exit(1);
     if ThisFlag <> 0 then R[A + 1] := VUndefined;
