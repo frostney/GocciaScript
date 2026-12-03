@@ -106,6 +106,41 @@ check_with() {
   fi
 }
 
+check_args() {
+  local desc="$1"
+  local expected_exit="$2"
+  local source="$3"
+  local expected_output="$4"
+  shift 4
+  local actual
+  local exit_code
+
+  echo "$source" > "$TMPFILE"
+  actual="$("$RUNNER" "$@" "$TMPFILE" --compat-asi 2>&1)" && exit_code=0 || exit_code=$?
+
+  if [ "$exit_code" -ne "$expected_exit" ]; then
+    echo "FAIL: $desc (exit code: expected $expected_exit, got $exit_code)"
+    echo "  output: $actual"
+    FAIL=$((FAIL + 1))
+    return
+  fi
+
+  if [ -n "$expected_output" ]; then
+    if grep -qF -- "$expected_output" <<< "$actual"; then
+      echo "PASS: $desc"
+      PASS=$((PASS + 1))
+    else
+      echo "FAIL: $desc"
+      echo "  expected to contain: $expected_output"
+      echo "  actual: $actual"
+      FAIL=$((FAIL + 1))
+    fi
+  else
+    echo "PASS: $desc"
+    PASS=$((PASS + 1))
+  fi
+}
+
 check() {
   local desc="$1"
   local expected_exit="$2"
@@ -444,6 +479,38 @@ let err = ''
 try { await fetch('${BASE}/redirect-307', { method: 'POST', body: 'hi', redirect: 'error' }) } catch (e) { err = e.name }
 console.log(m.status, m.redirected, m.headers.get('location'), err)
 " "307 false /echo TypeError"
+
+check_args "method-scoped allow GET+HEAD allows GET/HEAD, refuses POST with PermissionDenied, keeps PUT as TypeError" 0 "
+const g = await fetch('${BASE}/text')
+const h = await fetch('${BASE}/text', { method: 'HEAD' })
+let postErr = ''
+try { await fetch('${BASE}/echo', { method: 'POST', body: 'no' }) } catch (e) { postErr = e.name + '|' + e.message }
+let putErr = ''
+try { await fetch('${BASE}/echo', { method: 'PUT' }) } catch (e) { putErr = e.name }
+console.log(g.status, h.status, postErr, putErr)
+" "200 200 PermissionDenied|net: POST 127.0.0.1:${PORT} TypeError" \
+  "--allow-net=GET+HEAD 127.0.0.1"
+
+check_args "method-scoped deny POST blocks POST while allowing GET on the same host" 0 "
+const g = await fetch('${BASE}/text')
+let postErr = ''
+try { await fetch('${BASE}/echo', { method: 'POST', body: 'no' }) } catch (e) { postErr = e.name + '|' + e.message }
+console.log(g.status, postErr)
+" "200 PermissionDenied|net: POST 127.0.0.1:${PORT}" \
+  "--allow-net=127.0.0.1" "--deny-net=POST 127.0.0.1"
+
+check_args "307 cross-host redirect checks POST on the target; 303 downgrades to GET and succeeds" 0 "
+let r307 = ''
+try {
+  await fetch('${BASE}/redirect-307-cross', { method: 'POST', body: 'hi' })
+  r307 = 'allowed'
+} catch (e) {
+  r307 = e.name + '|' + e.message
+}
+const r303 = await (await fetch('${BASE}/redirect-303-cross', { method: 'POST', body: 'hi' })).json()
+console.log(r307, r303.method)
+" "PermissionDenied|net: POST localhost:${PORT} GET" \
+  "--allow-net=POST 127.0.0.1,GET+HEAD localhost,GET+HEAD private"
 
 check_with "POST request body past --max-memory rejects with RangeError" "--max-memory=5MiB" 0 "
 const big = new Uint8Array(2 * 1024 * 1024)

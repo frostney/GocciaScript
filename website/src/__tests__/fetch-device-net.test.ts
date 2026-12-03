@@ -213,3 +213,67 @@ describe("a deny scope the port cannot read", () => {
     ).toBe("denied");
   });
 });
+
+describe("method-scoped net rules", () => {
+  test("parseNetScope reads canonical method prefixes and rejects malformed ones", () => {
+    const parsed = parseNetScope("GET+HEAD api.example.com:8443");
+    expect(parsed).not.toBeNull();
+    expect(parsed?.kind).toBe("host");
+    if (parsed && parsed.kind === "host") {
+      expect(parsed.host).toBe("api.example.com");
+      expect(parsed.port).toBe(8443);
+      expect(parsed.methods ? [...parsed.methods].sort() : []).toEqual([
+        "GET",
+        "HEAD",
+      ]);
+    }
+    expect(parseNetScope("PUT api.example.com")).toBeNull();
+    expect(parseNetScope("GET+GET api.example.com")).toBeNull();
+    expect(parseNetScope("GET+ api.example.com")).toBeNull();
+    expect(parseNetScope("POST bad host")).toBeNull();
+  });
+
+  test("allow and deny scopes match per HTTP method and narrow cleanly", () => {
+    const readOnly = [layer(["GET+HEAD api.example.com"])];
+    expect(netVerdict(readOnly, "api.example.com", 443)).toBe("allowed");
+    expect(netVerdict(readOnly, "api.example.com", 443, undefined, "GET")).toBe(
+      "allowed",
+    );
+    expect(
+      netVerdict(readOnly, "api.example.com", 443, undefined, "HEAD"),
+    ).toBe("allowed");
+    expect(
+      netVerdict(readOnly, "api.example.com", 443, undefined, "POST"),
+    ).toBe("notAllowed");
+
+    const denyPost = [layer(["api.example.com"], ["POST api.example.com"])];
+    expect(netVerdict(denyPost, "api.example.com", 443)).toBe("allowed");
+    expect(netVerdict(denyPost, "api.example.com", 443, undefined, "GET")).toBe(
+      "allowed",
+    );
+    expect(
+      netVerdict(denyPost, "api.example.com", 443, undefined, "POST"),
+    ).toBe("denied");
+
+    const narrowed = [
+      layer(["api.example.com"]),
+      layer(["GET+HEAD api.example.com"]),
+    ];
+    expect(netVerdict(narrowed, "api.example.com", 443, undefined, "GET")).toBe(
+      "allowed",
+    );
+    expect(
+      netVerdict(narrowed, "api.example.com", 443, undefined, "POST"),
+    ).toBe("notAllowed");
+
+    const privateGet = [
+      layer(["GET+HEAD api.example.com", "GET+HEAD private"]),
+    ];
+    expect(
+      netVerdict(privateGet, "api.example.com", 443, "10.0.0.5", "GET"),
+    ).toBe("allowed");
+    expect(
+      netVerdict(privateGet, "api.example.com", 443, "10.0.0.5", "POST"),
+    ).toBe("notAllowed");
+  });
+});

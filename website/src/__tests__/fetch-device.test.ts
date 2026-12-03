@@ -269,6 +269,87 @@ describe("the XMLHttpRequest device", () => {
     expect(attempts).toEqual(["203.0.113.1"]);
   });
 
+  test("Node WASI host enforces per-method net rules on redirects (307 keeps POST, 303 downgrades to GET)", async () => {
+    const net = [
+      {
+        allowAll: false,
+        allow: ["POST 93.184.216.34", "GET+HEAD 93.184.216.35"],
+        denyAll: false,
+        deny: [],
+      },
+    ];
+    const makeRedirectTransport = (statusCode: number) => ({
+      request(opts: { host: string; method: string }) {
+        const req = new EventEmitter() as EventEmitter & {
+          end: (b?: Uint8Array) => void;
+        };
+        req.end = () => {
+          queueMicrotask(() => {
+            const res = new EventEmitter() as EventEmitter & {
+              statusCode: number;
+              statusMessage: string;
+              headers: Record<string, string>;
+              rawHeaders: string[];
+              destroy: () => void;
+              resume: () => void;
+              [Symbol.asyncIterator]: () => AsyncGenerator<Buffer>;
+            };
+            res.destroy = () => {};
+            res.resume = () => {};
+            if (opts.host === "93.184.216.34") {
+              res.statusCode = statusCode;
+              res.statusMessage = "Redirect";
+              res.headers = { location: "http://93.184.216.35/target" };
+              res.rawHeaders = ["Location", "http://93.184.216.35/target"];
+              res[Symbol.asyncIterator] = async function* () {};
+            } else {
+              res.statusCode = 200;
+              res.statusMessage = "OK";
+              res.headers = { "content-type": "text/plain" };
+              res.rawHeaders = ["Content-Type", "text/plain"];
+              const payload = Buffer.from(opts.method);
+              res[Symbol.asyncIterator] = async function* () {
+                yield payload;
+              };
+            }
+            req.emit("response", res);
+          });
+        };
+        return req;
+      },
+    });
+    const baseReq = {
+      version: 1,
+      method: "POST",
+      url: "http://93.184.216.34/start",
+      headers: [["content-type", "text/plain"]],
+      redirect: "follow",
+      timeoutMs: 5000,
+      maxResponseBytes: 1024,
+      net,
+      body: encoder.encode("hi"),
+    };
+    // 307 preserves POST -> 93.184.216.35 only allows GET+HEAD -> denied with POST scope
+    let refused: (Error & { deniedScope?: string }) | null = null;
+    try {
+      const t307 = makeRedirectTransport(307);
+      await performNodeFetch(baseReq, {
+        transports: { http: t307, https: t307 },
+      });
+    } catch (error) {
+      refused = error as Error & { deniedScope?: string };
+    }
+    expect(refused?.deniedScope).toBe("POST 93.184.216.35");
+
+    // 303 downgrades POST to GET -> 93.184.216.35 allows GET+HEAD -> succeeds via real allowedAddresses
+    const t303 = makeRedirectTransport(303);
+    const ok = await performNodeFetch(baseReq, {
+      transports: { http: t303, https: t303 },
+    });
+    expect(ok.status).toBe(200);
+    expect(decoder.decode(ok.body)).toBe("GET");
+  });
+
   test("a 404 is a response", () => {
     const d = device({
       "https://jokes.example/": {

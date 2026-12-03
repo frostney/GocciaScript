@@ -256,6 +256,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
+        if self.path == "/redirect-303-cross":
+            self.send_response(303)
+            self.send_header("Location", f"http://localhost:{self.server.server_address[1]}/echo")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         headers_dict = {k.lower(): v for k, v in self.headers.items()}
         body = json.dumps({
             "method": "POST",

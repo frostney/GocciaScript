@@ -65,7 +65,7 @@ begin
   { a name only the private scope allows: the host will not report the
     address it resolves to, so nothing could check it }
   if FetchDeviceDestinationRefused(ARequest.Capabilities, ARequest.URL, Scope,
-    Reason) then
+    Reason, ARequest.Method) then
   begin
     AResponder.Fail(Reason, Scope);
     Exit;

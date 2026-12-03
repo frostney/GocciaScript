@@ -60,6 +60,7 @@ type
     procedure TestSandboxSectionExtendsAndTOML;
     procedure TestSandboxSectionWarnsWhereUnused;
     procedure TestSandboxInputsRunInHashedOrder;
+    procedure TestNetMethodScopesNormalizeAndParseOnCLI;
   protected
     procedure BeforeAll; override;
     procedure AfterAll; override;
@@ -132,6 +133,8 @@ begin
     TestSandboxSectionWarnsWhereUnused);
   Test('Sandbox inputs run in the order they are hashed in',
     TestSandboxInputsRunInHashedOrder);
+  Test('Method-scoped net permissions normalize canonically and parse on CLI',
+    TestNetMethodScopesNormalizeAndParseOnCLI);
 end;
 
 procedure TPermissionsTests.BeforeAll;
@@ -1054,6 +1057,41 @@ begin
   { The same run, so the same block apart from the directory. }
   Expect<string>(StringReplace(NormalizedPermissionBlock(First), 'order-a',
     'order-b', [rfReplaceAll])).ToBe(NormalizedPermissionBlock(Second));
+end;
+
+procedure TPermissionsTests.TestNetMethodScopesNormalizeAndParseOnCLI;
+var
+  First, Second: string;
+  Options: TGocciaCapabilityOptions;
+  Caps: TGocciaCapabilities;
+  EmptyRequest: TGocciaConfigPermissionRequest;
+begin
+  First := WriteConfig('net-methods-a/goccia.json',
+    '{"permissions": {"allow-net": ["head+get  A.Test", "post b.test"]}}');
+  Second := WriteConfig('net-methods-b/goccia.json',
+    '{"permissions": {"allow-net": ["GET+HEAD a.test", "POST B.Test"]}}');
+  Expect<string>(PermissionBlockHash(ReadRequest(First)))
+    .ToBe(PermissionBlockHash(ReadRequest(Second)));
+  Expect<string>(NormalizedPermissionBlock(ReadRequest(First))).ToBe(
+    '{"permissions":{"allow-net":["GET+HEAD a.test","POST b.test"]},"version":1}');
+
+  Options := ParseCapabilityFlags([
+    '--allow-net=GET+HEAD a.test,POST b.test',
+    '--deny-net=POST a.test'
+  ]);
+  try
+    Options.ValidateScopes(FRoot);
+    EmptyRequest := Default(TGocciaConfigPermissionRequest);
+    Caps := ResolveCapabilities(Options, EmptyRequest, False, ALL_CAPABILITIES,
+      FRoot);
+    Expect<Boolean>(Caps.AllowsNetHost('a.test', 443, 'GET')).ToBe(True);
+    Expect<Boolean>(Caps.AllowsNetHost('a.test', 443, 'HEAD')).ToBe(True);
+    Expect<Boolean>(Caps.AllowsNetHost('a.test', 443, 'POST')).ToBe(False);
+    Expect<Boolean>(Caps.AllowsNetHost('b.test', 443, 'POST')).ToBe(True);
+    Expect<Boolean>(Caps.AllowsNetHost('b.test', 443, 'GET')).ToBe(False);
+  finally
+    Options.Free;
+  end;
 end;
 
 begin

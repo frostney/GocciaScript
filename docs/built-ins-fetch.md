@@ -51,9 +51,12 @@ With OpenSSL the process keeps one client context, so the trust store is read on
 ### Network capability
 
 Every destination needs the engine's `net` capability; see
-[Permissions](permissions.md#net-scopes-and-private-ranges) for the scopes and
-how they combine. A refused request rejects with a `PermissionDenied` whose
-message names the host (and a non-default port), never the request path:
+[Permissions](permissions.md#net-scopes-and-private-ranges) for the scopes
+(including optional method prefixes such as `GET+HEAD api.example.com` and
+`POST api.example.com`) and how they combine. A refused request rejects with a
+`PermissionDenied` whose message names the host (and a non-default port, plus
+the HTTP method when the host is allowed only for other methods), never the
+request path:
 
 ```js
 try {

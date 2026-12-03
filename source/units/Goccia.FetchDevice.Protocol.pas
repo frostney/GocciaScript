@@ -75,7 +75,7 @@ function DecodeFetchDeviceAnswer(const AAnswer: TBytes): TGocciaFetchDeviceAnswe
   itself. }
 function FetchDeviceDestinationRefused(
   const ACapabilities: TGocciaCapabilities; const AURL: string;
-  out AScope, AReason: string): Boolean;
+  out AScope, AReason: string; const AMethod: string = ''): Boolean;
 { The same for the final URL of a redirect the host followed; False when
   there is none (AFinalURL empty or the request's own URL ARequestURL). }
 function FetchDeviceFinalURLRefused(const ACapabilities: TGocciaCapabilities;
@@ -441,7 +441,7 @@ const
 
 function FetchDeviceDestinationRefused(
   const ACapabilities: TGocciaCapabilities; const AURL: string;
-  out AScope, AReason: string): Boolean;
+  out AScope, AReason: string; const AMethod: string): Boolean;
 var
   Parsed: THTTPParsedURL;
 begin
@@ -455,10 +455,12 @@ begin
     on EHTTPError do
       Exit;
   end;
-  if ACapabilities.AllowsNetHostUnresolved(Parsed.Host, Parsed.Port) then
+  if ACapabilities.AllowsNetHostUnresolved(Parsed.Host, Parsed.Port, AMethod) then
     Exit;
   AScope := HTTPDestinationScope(Parsed);
-  AReason := ACapabilities.ExplainNetHostDenial(Parsed.Host, Parsed.Port);
+  if (AMethod <> '') and ACapabilities.AllowsNetHostUnresolved(Parsed.Host, Parsed.Port, '') then
+    AScope := UpperCase(AMethod) + ' ' + AScope;
+  AReason := ACapabilities.ExplainNetHostDenial(Parsed.Host, Parsed.Port, AMethod);
   if AReason = '' then
     AReason := PRIVATE_NAME_UNCHECKED;
   Result := True;
