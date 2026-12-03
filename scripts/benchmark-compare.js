@@ -34,11 +34,13 @@ const fmtAvg = (changes) => {
   return `avg ${fmtPercent(avg)}`;
 };
 
-const fmtDelta = (classification, change, floor, fewRuns = false) => {
+// `sampled` names the layouts a row ran when the time budget cut it short of
+// the comparison's own (scripts/benchmark-ab.js), as "3 of 5 layouts".
+const fmtDelta = (classification, change, floor, fewRuns = false, sampled = '') => {
   if (change == null) return classification === 'new' ? '🆕' : 'N/A';
-  if (classification === 'improved') return `🟢 ${fmtPercent(change)}`;
-  if (classification === 'regressed') return `🔴 ${fmtPercent(change)}`;
-  if (classification === 'unchanged') return `~ ${fmtPercent(change)} (${fewRuns ? 'too few runs' : `±${floor.toFixed(1)}%`})`;
+  if (classification === 'improved') return `🟢 ${fmtPercent(change)}${sampled ? ` (${sampled})` : ''}`;
+  if (classification === 'regressed') return `🔴 ${fmtPercent(change)}${sampled ? ` (${sampled})` : ''}`;
+  if (classification === 'unchanged') return `~ ${fmtPercent(change)} (${fewRuns ? 'too few runs' : `±${floor.toFixed(1)}%`}${sampled ? `, ${sampled}` : ''})`;
   return '🆕';
 };
 
@@ -152,6 +154,9 @@ function buildBenchmarkComparison(options) {
   const runnerLabel = options.runnerLabel || 'ubuntu-latest x64';
 
   const hasMain = mainData != null;
+  // The code layouts each build's runs cycle through (ADR 0243): one binary a
+  // side unless both reports name more.
+  const layouts = hasMain ? Math.min(currentData.protocol?.layouts ?? 1, mainData.protocol?.layouts ?? 1) : 1;
   const mainMap = buildMap(mainData);
 
   const totals = newStats();
@@ -196,7 +201,10 @@ function buildBenchmarkComparison(options) {
           if (c != null) fileS.changes.push(c);
           if (!fewRuns) fileS.floors.push(floor);
           fileS[classification]++;
-          delta = fmtDelta(classification, c, floor, fewRuns);
+          // A row the budget cut short ran fewer layouts than the header says.
+          const ran = Math.min(...[baseEntry.runs, current.runs].filter((runs) => Number.isInteger(runs)));
+          const sampled = layouts > 1 && ran < layouts ? `${ran} of ${layouts} layouts` : '';
+          delta = fmtDelta(classification, c, floor, fewRuns, sampled);
           quiet = classification === 'unchanged';
         } else {
           delta = '🆕';
@@ -243,8 +251,7 @@ function buildBenchmarkComparison(options) {
     if (totals.unchanged > 0) p.push(`${totals.unchanged} unchanged`);
     const avg = fmtAvg(totals.changes);
     const runs = currentData.protocol?.repetitions;
-    const layouts = Math.min(currentData.protocol?.layouts ?? 1, mainData.protocol?.layouts ?? 1);
-    const across = layouts > 1 ? `, the runs cycling through ${layouts} code layouts of each build` : '';
+    const across = layouts > 1 ? `, the runs cycling through ${layouts} code layouts of each build; a row the time budget cut short says how many it ran` : '';
     body += `**${totalBenchmarks}** benchmarks · PR vs same-runner \`main\` build${runs ? `, ${runs} interleaved runs each${across}` : ''}\n\n`;
     body += `${p.join(' · ')}${avg ? ` · ${avg}` : ''}\n\n`;
 
