@@ -405,8 +405,6 @@ procedure TestReloadOnReusedEngine;
     Result := '';
     WriteProgram(LIB_V1);
     Engine := TGocciaEngine.Create;
-    { collections all through the runs; stress stays off while an engine is created or freed (#2549) }
-    GCStress := True;
     try
       for I := 1 to 6 do
       begin
@@ -419,13 +417,14 @@ procedure TestReloadOnReusedEngine;
         DeleteFile(Dir + Entry);
       end;
     finally
-      GCStress := False;
       Engine.Free;
     end;
   end;
 var Cache: TTestCache; Plain, Cached: UnicodeString;
 begin
-  begin
+  { collections all through, each engine's set-up and end included (#2549) }
+  GCStress := True;
+  try
     Plain := Sequence(nil);
     Check(Pos('goodbye cache', Plain) > 0, 'uncached reused engine did not reload the changed file: ' + Plain);
     Cache := TTestCache.Create;
@@ -440,6 +439,8 @@ begin
     finally
       Cache.Free;
     end;
+  finally
+    GCStress := False;
   end;
   WriteLn('ok   a reused engine with collections keeps reloading a changed module file');
 end;

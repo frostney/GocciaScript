@@ -205,6 +205,67 @@ jobs:
           retention-days: 1
           path: build/Goccia*FaultInjection
 
+  # ci.yml's production programs built for i386-win32, the one target whose
+  # link the SafeSEH post-link step checks: each toolchain object an executable
+  # links must be one config/win32-safeseh/fpc-3.3.1.manifest reviewed
+  # (docs/contributing/win32-safeseh.md). Pull request CI built only the test
+  # runner and the engine for that target (engine.yml), so #2551, which linked
+  # fcl-base's base64 unit into the test262 runner and its Pascal test, passed
+  # here and broke ci.yml's i386-win32 build on main. It runs ci.yml's
+  # compiler driver for the target, which applies and checks SafeSEH on each
+  # program it builds, and only when the pull request changes a path that can
+  # change what a Win32 program links; otherwise it skips its build steps. It
+  # builds beside `build`, and no job waits on it. Left out: ci.yml's
+  # fault-build (fault injection adds only project units) and its debug build
+  # of Win32Exceptions.Test. It uses this workflow's toolchain step and flags,
+  # so a change to ci.yml's own build settings still needs a dispatched ci.yml
+  # run (docs/contributing/workflow.md, Full CI).
+  win32-link:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check whether the change can change a Win32 link
+        id: scope
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        # The paths go to git as pathspecs, so a file moved out of them counts
+        # as a change there (a name list shows only where a rename went).
+        run: |
+          set -euo pipefail
+          status=0
+          git diff --quiet "$BASE...HEAD" -- source build.pas safeseh.pas \
+            toolchain.lock config/win32-safeseh .github/scripts/compile-programs.py \
+            .github/workflows/pr.yml || status=$?
+          case "$status" in
+            0)
+              echo "run=false" >> "$GITHUB_OUTPUT"
+              echo "No changed path can change what a Win32 program links; nothing to build."
+              ;;
+            1) echo "run=true" >> "$GITHUB_OUTPUT" ;;
+            *) exit "$status" ;;
+          esac
+
+      - name: Install FPC
+        if: steps.scope.outputs.run == 'true'
+        uses: frostney/fpc-toolchain@fdd9d6123d52976a6f4261d21ee7dc5649160104 # v1
+        with:
+          targets: i386-win32
+
+      - name: Build the production programs for i386-win32 and check their SafeSEH inputs
+        if: steps.scope.outputs.run == 'true'
+        run: |
+          set -euo pipefail
+          JOBS="$(nproc)"
+          if [ "$JOBS" -gt 4 ]; then JOBS=4; fi
+          python3 .github/scripts/compile-programs.py --jobs "$JOBS" i386 win32
+
   # ci.yml runs the same steps on pushes to main. Keep the two lists identical.
   docs:
     runs-on: ubuntu-latest
