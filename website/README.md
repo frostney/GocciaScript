@@ -54,6 +54,14 @@ binaries — a playground offering only `nightly` is a broken playground, not a
 degraded one. Individual tag failures stay warnings. Override with `ALLOW_NIGHTLY_ONLY_PLAYGROUND=1` only
 when shipping without a stable engine is intended.
 
+The flags come from running each version's two binaries with `--help` and with
+no arguments, on every build, cached or not. A binary that does neither cleanly
+and advertises no flag did not start, as one that needs a newer glibc than the
+build image's does not, and the build warns with the binary and the loader's
+message; the playground leaves its version out. CI fails a release or nightly
+whose `linux-x64` binaries need more than the build image's glibc
+([ADR 0248](../docs/adr/0248-linux-release-binaries-start-on-the-website-build-image-glibc.md)).
+
 ### Running in the browser
 
 For a version with `wasm`, the playground runs scripts in the browser by

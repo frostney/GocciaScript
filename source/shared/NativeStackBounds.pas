@@ -149,7 +149,7 @@ begin
 end;
 
 // glibc 2.34 and later define these in libc; earlier versions, such as the
-// one the aarch64 build links against, only in libpthread. Naming libpthread
+// ones the Linux release builds link against, only in libpthread. Naming libpthread
 // links it in either case, as the cthreads unit does.
 type
   PPthreadAttr = ^pthread_attr_t;
