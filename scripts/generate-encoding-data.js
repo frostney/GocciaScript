@@ -38,21 +38,30 @@ async function download(commit, file) {
 }
 
 // The encodings TextDecoder decodes: UTF-8, then every encoding of the
-// standard's "Legacy single-byte encodings" group, in the standard's order.
-// Each single-byte encoding's index is the one named by its lowercased name,
-// except ISO-8859-8-I, which decodes with ISO-8859-8's index (§9.1).
+// standard's "Legacy single-byte encodings" group, in the standard's order,
+// then x-user-defined. Each single-byte encoding's index is the one named by
+// its lowercased name, except ISO-8859-8-I, which decodes with ISO-8859-8's
+// index (§9.1). x-user-defined has no index in indexes.json: its decoder maps
+// byte 0x80 + i to U+F780 + i ("x-user-defined decoder"), the index written for it, so
+// the single-byte decoder decodes it too.
 function selectEncodings(groups, indexes) {
   const byHeading = new Map(groups.map((g) => [g.heading, g.encodings]));
   const utf8 = (byHeading.get("The Encoding") || []).find(
     (e) => e.name === "UTF-8",
   );
   const singleByte = byHeading.get("Legacy single-byte encodings");
-  if (!utf8 || !singleByte || singleByte.length === 0) {
-    throw new Error("encodings.json lacks UTF-8 or the single-byte group");
+  const userDefined = (byHeading.get("Legacy miscellaneous encodings") || []).find(
+    (e) => e.name === "x-user-defined",
+  );
+  if (!utf8 || !singleByte || singleByte.length === 0 || !userDefined) {
+    throw new Error("encodings.json lacks UTF-8, the single-byte group or x-user-defined");
   }
-  return [utf8, ...singleByte].map((e, i) => {
+  return [utf8, ...singleByte, userDefined].map((e, i) => {
     const name = e.name.toLowerCase();
     if (i === 0) return { name, labels: e.labels, index: null };
+    if (e === userDefined) {
+      return { name, labels: e.labels, index: Array.from({ length: 128 }, (_, k) => 0xf780 + k) };
+    }
     const indexName = name === "iso-8859-8-i" ? "iso-8859-8" : name;
     const index = indexes[indexName];
     if (!Array.isArray(index) || index.length !== 128) {

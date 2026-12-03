@@ -597,6 +597,23 @@ describe("TextDecoder.prototype.decode with a single-byte encoding", () => {
     }
   });
 
+  test("x-user-defined decodes bytes 0x80-0xFF as U+F780-U+F7FF", () => {
+    const high = String.fromCharCode(...Array.from({ length: 128 }, (_, i) => 0xF780 + i));
+    expect(new TextDecoder("x-user-defined").decode(ALL_BYTES)).toBe(ASCII + high);
+    expect(new TextDecoder("x-user-defined", { fatal: true }).decode(ALL_BYTES)).toBe(ASCII + high);
+  });
+
+  test("x-user-defined keeps the bytes of a UTF-8 byte order mark", () => {
+    const bom = new Uint8Array([0xEF, 0xBB, 0xBF, 0x41]);
+    expect(new TextDecoder("x-user-defined").decode(bom)).toBe("\uF7EF\uF7BB\uF7BFA");
+  });
+
+  test("x-user-defined decodes across streamed calls", () => {
+    const d = new TextDecoder("x-user-defined");
+    expect(d.decode(new Uint8Array([0x41, 0x80]), { stream: true })).toBe("A\uF780");
+    expect(d.decode(new Uint8Array([0xFF]))).toBe("\uF7FF");
+  });
+
   test("decodes windows-1252's 0x80-0x9F as its index maps them", () => {
     const d = new TextDecoder("latin1");
     expect(d.decode(new Uint8Array([0x80, 0x81, 0x8D, 0x9F]))).toBe("€\u0081\u008DŸ");

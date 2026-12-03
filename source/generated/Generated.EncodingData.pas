@@ -13,10 +13,10 @@ const
 
   // the encodings TextDecoder decodes: UTF-8 first, then the single-byte encodings
   ENCODING_UTF8 = 0;
-  ENCODING_COUNT = 29;
+  ENCODING_COUNT = 30;
 
   // each encoding's name, ASCII lowercased, as TextDecoder's encoding getter answers it
-  ENCODING_NAMES: array[0..28] of string = (
+  ENCODING_NAMES: array[0..29] of string = (
     'utf-8',
     'ibm866',
     'iso-8859-2',
@@ -45,15 +45,16 @@ const
     'windows-1256',
     'windows-1257',
     'windows-1258',
-    'x-mac-cyrillic'
+    'x-mac-cyrillic',
+    'x-user-defined'
   );
 
-  ENCODING_LABEL_COUNT = 174;
+  ENCODING_LABEL_COUNT = 175;
   // the longest label's length: a longer one, without ASCII whitespace at its ends, names none
   ENCODING_LONGEST_LABEL = 18;
 
   // every label of those encodings, sorted, and the encoding each one names
-  ENCODING_LABELS: array[0..173] of string = (
+  ENCODING_LABELS: array[0..174] of string = (
     '866',
     'ansi_x3.4-1968',
     'arabic',
@@ -227,9 +228,10 @@ const
     'x-mac-cyrillic',
     'x-mac-roman',
     'x-mac-ukrainian',
-    'x-unicode20utf8'
+    'x-unicode20utf8',
+    'x-user-defined'
   );
-  ENCODING_LABEL_TARGETS: array[0..173] of Byte = (
+  ENCODING_LABEL_TARGETS: array[0..174] of Byte = (
     1, 21, 6, 21, 6, 19, 20, 21, 22, 23, 24, 25, 26, 27, 21, 1,
     1, 6, 6, 8, 9, 21, 2, 3, 4, 23, 10, 13, 6, 5, 7, 8,
     15, 17, 5, 18, 6, 7, 7, 7, 7, 8, 21, 1, 21, 10, 18, 11,
@@ -240,12 +242,12 @@ const
     6, 6, 7, 7, 8, 8, 23, 23, 15, 15, 15, 16, 16, 15, 21, 2,
     3, 4, 23, 10, 13, 21, 2, 3, 4, 23, 10, 9, 17, 17, 7, 18,
     0, 0, 0, 21, 0, 0, 8, 19, 20, 21, 22, 23, 24, 25, 26, 27,
-    18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 17, 28, 0
+    18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 17, 28, 0, 29
   );
 
   // each single-byte encoding's index: the code point of each byte $80-$FF, 0 where its
   // index has none (the decoder's error); bytes $00-$7F decode to themselves
-  SINGLE_BYTE_INDEXES: array[1..28, 0..127] of Word = (
+  SINGLE_BYTE_INDEXES: array[1..29, 0..127] of Word = (
     ( // ibm866
       $0410, $0411, $0412, $0413, $0414, $0415, $0416, $0417,
       $0418, $0419, $041A, $041B, $041C, $041D, $041E, $041F,
@@ -749,6 +751,24 @@ const
       $0438, $0439, $043A, $043B, $043C, $043D, $043E, $043F,
       $0440, $0441, $0442, $0443, $0444, $0445, $0446, $0447,
       $0448, $0449, $044A, $044B, $044C, $044D, $044E, $20AC
+    ),
+    ( // x-user-defined
+      $F780, $F781, $F782, $F783, $F784, $F785, $F786, $F787,
+      $F788, $F789, $F78A, $F78B, $F78C, $F78D, $F78E, $F78F,
+      $F790, $F791, $F792, $F793, $F794, $F795, $F796, $F797,
+      $F798, $F799, $F79A, $F79B, $F79C, $F79D, $F79E, $F79F,
+      $F7A0, $F7A1, $F7A2, $F7A3, $F7A4, $F7A5, $F7A6, $F7A7,
+      $F7A8, $F7A9, $F7AA, $F7AB, $F7AC, $F7AD, $F7AE, $F7AF,
+      $F7B0, $F7B1, $F7B2, $F7B3, $F7B4, $F7B5, $F7B6, $F7B7,
+      $F7B8, $F7B9, $F7BA, $F7BB, $F7BC, $F7BD, $F7BE, $F7BF,
+      $F7C0, $F7C1, $F7C2, $F7C3, $F7C4, $F7C5, $F7C6, $F7C7,
+      $F7C8, $F7C9, $F7CA, $F7CB, $F7CC, $F7CD, $F7CE, $F7CF,
+      $F7D0, $F7D1, $F7D2, $F7D3, $F7D4, $F7D5, $F7D6, $F7D7,
+      $F7D8, $F7D9, $F7DA, $F7DB, $F7DC, $F7DD, $F7DE, $F7DF,
+      $F7E0, $F7E1, $F7E2, $F7E3, $F7E4, $F7E5, $F7E6, $F7E7,
+      $F7E8, $F7E9, $F7EA, $F7EB, $F7EC, $F7ED, $F7EE, $F7EF,
+      $F7F0, $F7F1, $F7F2, $F7F3, $F7F4, $F7F5, $F7F6, $F7F7,
+      $F7F8, $F7F9, $F7FA, $F7FB, $F7FC, $F7FD, $F7FE, $F7FF
     )
   );
 
