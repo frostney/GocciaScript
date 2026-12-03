@@ -62,7 +62,7 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
 
       - name: Install FPC
-        uses: frostney/fpc-toolchain@fdd9d6123d52976a6f4261d21ee7dc5649160104 # v1
+        uses: frostney/fpc-toolchain@6e4934603e875a33f18411966f601a89c1770c04 # main at fpc-toolchain#42, ahead of v1
 
       - name: Build AFL++
         run: |
@@ -199,7 +199,7 @@ jobs:
           persist-credentials: false
 
       - name: Install FPC
-        uses: frostney/fpc-toolchain@fdd9d6123d52976a6f4261d21ee7dc5649160104 # v1
+        uses: frostney/fpc-toolchain@6e4934603e875a33f18411966f601a89c1770c04 # main at fpc-toolchain#42, ahead of v1
 
       - name: Install Valgrind
         run: |
@@ -384,7 +384,7 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
 
       - name: Install FPC
-        uses: frostney/fpc-toolchain@fdd9d6123d52976a6f4261d21ee7dc5649160104 # v1
+        uses: frostney/fpc-toolchain@6e4934603e875a33f18411966f601a89c1770c04 # main at fpc-toolchain#42, ahead of v1
 
       - name: Install Valgrind
         run: |

@@ -1,0 +1,19 @@
+{
+  "localeFilter": {
+    "filterType": "language",
+    "includelist": [
+      "ar", "cs", "de", "en", "es", "fr", "hi", "id", "it", "ja", "ko", "nl", "pl", "pt", "ru", "sv", "th", "tr",
+      "vi", "zh",
+      "az", "si"
+    ]
+  },
+  "featureFilters": {
+    "brkitr_dictionaries": { "filterType": "file-stem", "includelist": ["cjdict", "thaidict"] },
+    "confusables": "exclude",
+    "conversion_mappings": "exclude",
+    "rbnf_tree": "exclude",
+    "stringprep": "exclude",
+    "translit": "exclude",
+    "unames": "exclude"
+  }
+}

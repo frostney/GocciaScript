@@ -49,7 +49,7 @@ jobs:
           persist-credentials: false
 
       - name: Install FPC
-        uses: frostney/fpc-toolchain@fdd9d6123d52976a6f4261d21ee7dc5649160104 # v1
+        uses: frostney/fpc-toolchain@6e4934603e875a33f18411966f601a89c1770c04 # main at fpc-toolchain#42, ahead of v1
 
       - name: Read test262 pin
         id: test262-pin

@@ -223,7 +223,7 @@ jobs:
           persist-credentials: false
 
       - name: Install FPC
-        uses: frostney/fpc-toolchain@fdd9d6123d52976a6f4261d21ee7dc5649160104 # v1
+        uses: frostney/fpc-toolchain@6e4934603e875a33f18411966f601a89c1770c04 # main at fpc-toolchain#42, ahead of v1
         with:
           # The action leaves out the runner's own target.
           targets: ${{ matrix.target }}
@@ -435,7 +435,7 @@ jobs:
           persist-credentials: false
 
       - name: Install FPC
-        uses: frostney/fpc-toolchain@fdd9d6123d52976a6f4261d21ee7dc5649160104 # v1
+        uses: frostney/fpc-toolchain@6e4934603e875a33f18411966f601a89c1770c04 # main at fpc-toolchain#42, ahead of v1
         with:
           targets: ${{ matrix.target }}
 
@@ -533,15 +533,9 @@ jobs:
           persist-credentials: false
 
       - name: Install FPC with the wasm32-wasip1 units
-        uses: frostney/fpc-toolchain@fdd9d6123d52976a6f4261d21ee7dc5649160104 # v1
+        uses: frostney/fpc-toolchain@6e4934603e875a33f18411966f601a89c1770c04 # main at fpc-toolchain#42, ahead of v1
         with:
           targets: wasm32-wasip1
-
-      - name: Build GocciaRunner and GocciaTestRunner for wasm32-wasip1
-        env:
-          FPC_TARGET_CPU: wasm32
-          FPC_TARGET_OS: wasip1
-        run: ./build.pas --prod runner testrunner
 
       - name: Set up Node.js
         uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
@@ -549,16 +543,51 @@ jobs:
           node-version: 24
           package-manager-cache: false
 
-      - name: Check the modules' imports and timeout
+      # ICU linked into the modules, and its data (docs/webassembly.md#icu): built from pinned sources by
+      # scripts/build-wasm-icu.sh, and cached by what it is built from, since a build takes minutes
+      - name: Check the table of ICU functions the modules resolve
+        run: node scripts/generate-wasm-icu-symbols.js --check
+
+      - name: Restore the wasm32-wasip1 build of ICU
+        id: wasm-icu
+        uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5
+        with:
+          path: build/wasm-icu
+          key: wasm-icu-${{ hashFiles('scripts/build-wasm-icu.sh', 'scripts/wasm-icu/**') }}
+
+      - name: Build ICU for wasm32-wasip1
+        if: steps.wasm-icu.outputs.cache-hit != 'true'
+        run: bash scripts/build-wasm-icu.sh build/wasm-icu
+
+      # every shard builds ICU on a miss; the first to finish saves it, and the others' saves find the key taken
+      - name: Save the wasm32-wasip1 build of ICU
+        if: steps.wasm-icu.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5
+        with:
+          path: build/wasm-icu
+          key: ${{ steps.wasm-icu.outputs.cache-primary-key }}
+
+      - name: Build GocciaRunner and GocciaTestRunner for wasm32-wasip1
+        env:
+          FPC_TARGET_CPU: wasm32
+          FPC_TARGET_OS: wasip1
+          GOCCIA_WASM_ICU: build/wasm-icu
+        run: ./build.pas --prod runner testrunner
+
+      - name: Check the modules' imports, timeout and Intl
         if: matrix.shard == 1
-        run: node scripts/check-wasm-modules.js build/GocciaRunner build/GocciaTestRunner
+        run: node scripts/check-wasm-modules.js --icu-data build/wasm-icu build/GocciaRunner build/GocciaTestRunner
 
       - name: Run this runner's shard of the test suite on the module
-        run: node scripts/run-wasm-test-suite.js build/GocciaTestRunner --shard ${{ matrix.shard }}/${{ strategy.job-total }}
+        run: >-
+          node scripts/run-wasm-test-suite.js build/GocciaTestRunner --icu-data build/wasm-icu
+          --shard ${{ matrix.shard }}/${{ strategy.job-total }}
 
-      # The modules the release and the nightly publish as
-      # gocciascript-<label>-wasm32-wasip1.tar.gz (package-release-archive.sh),
-      # with the build job's one retry of a failed upload
+      # The modules, ICU's data and its license, which the release and the
+      # nightly publish as gocciascript-<label>-wasm32-wasip1.tar.gz
+      # (package-release-archive.sh), with the build job's one retry of a
+      # failed upload
       - name: Upload the modules
         if: matrix.shard == 1
         id: upload-wasm
@@ -570,6 +599,8 @@ jobs:
           path: |
             build/GocciaRunner
             build/GocciaTestRunner
+            build/wasm-icu/icudt*.dat
+            build/wasm-icu/ICU-LICENSE.txt
           if-no-files-found: error
 
       - name: Wait before retrying the module upload
@@ -586,6 +617,8 @@ jobs:
           path: |
             build/GocciaRunner
             build/GocciaTestRunner
+            build/wasm-icu/icudt*.dat
+            build/wasm-icu/ICU-LICENSE.txt
           if-no-files-found: error
 
   test:

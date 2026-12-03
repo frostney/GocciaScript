@@ -11,7 +11,9 @@
 # cannot drift apart: .tar.gz for Linux and wasm32-wasip1, .zip for macOS and
 # Windows. Homebrew, the website installers and packaging/apt depend on them.
 # The wasm32-wasip1 archive holds the WebAssembly modules (--wasm-modules) as
-# <name>.wasm instead of the native binaries.
+# <name>.wasm instead of the native binaries, with ICU's data file under icu/,
+# the directory a host offers the modules at /.goccia/icu, and ICU's license
+# as ICU-LICENSE.txt (docs/webassembly.md#icu).
 #
 #   package-release-archive.sh --targets
 #       Prints the supported targets, one per line.
@@ -105,6 +107,15 @@ if [ "$target" = "wasm32-wasip1" ]; then
     fi
     cp "$artifact_dir/$module" "$pkg_dir/$module.wasm"
   done
+  # ci.yml's wasm job uploads them from build/wasm-icu (scripts/build-wasm-icu.sh)
+  icu_data=("$artifact_dir"/wasm-icu/icudt*l.dat)
+  if [ ! -f "${icu_data[0]}" ] || [ ! -f "$artifact_dir/wasm-icu/ICU-LICENSE.txt" ]; then
+    echo "::error::Missing ICU's data file or license in $artifact_dir/wasm-icu"
+    exit 1
+  fi
+  mkdir -p "$pkg_dir/icu"
+  cp "${icu_data[0]}" "$pkg_dir/icu/"
+  cp "$artifact_dir/wasm-icu/ICU-LICENSE.txt" "$pkg_dir/ICU-LICENSE.txt"
 else
   # Stages only the binaries derived from source/app/*.dpr and restores their
   # executable bit, which upload-artifact/download-artifact do not keep.

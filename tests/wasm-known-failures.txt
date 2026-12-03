@@ -1,5 +1,6 @@
-# Test files that fail on the wasm32-wasip1 build, and why (docs/webassembly.md).
-# scripts/run-wasm-test-suite.js fails on a file this list does not name, and on a listed file that passes.
+# Test files that fail on the wasm32-wasip1 build with ICU linked in and its data offered, and why
+# (docs/webassembly.md). scripts/run-wasm-test-suite.js fails on a file this list does not name, and on a listed file
+# that passes.
 # One file a line: path  # reason
 
 tests/built-ins/FFI/alloc.js                                                                  # no shared libraries to load (GOCCIA_NO_DYNAMIC_LIBRARIES)
@@ -22,37 +23,6 @@ tests/built-ins/FFI/prototype/symbol.js                                         
 tests/built-ins/FFI/prototype/variadic.js                                                     # no shared libraries to load (GOCCIA_NO_DYNAMIC_LIBRARIES)
 tests/built-ins/Goccia/ast/parse-expressions.js                                               # source nests at most 256 levels and trees 1,536 tall (Goccia.NestingLimit)
 tests/built-ins/Goccia/ast/parse-types.js                                                     # source nests at most 256 levels and trees 1,536 tall (Goccia.NestingLimit)
-tests/built-ins/Intl/Collator/constructor.js                                                  # no ICU, so no locale data
-tests/built-ins/Intl/Collator/prototype/compare.js                                            # no ICU, so no locale data
-tests/built-ins/Intl/DateTimeFormat/prototype/format-iso8601-calendar.js                      # no ICU, so no locale data
-tests/built-ins/Intl/DateTimeFormat/prototype/format-proleptic-gregorian.js                   # no ICU, so no locale data
-tests/built-ins/Intl/DateTimeFormat/prototype/format.js                                       # no ICU, so no locale data
-tests/built-ins/Intl/DateTimeFormat/prototype/formatRange-proleptic-gregorian.js              # no ICU, so no locale data
-tests/built-ins/Intl/DateTimeFormat/prototype/formatRange.js                                  # no ICU, so no locale data
-tests/built-ins/Intl/DateTimeFormat/prototype/formatRangeToParts.js                           # no ICU, so no locale data
-tests/built-ins/Intl/DateTimeFormat/prototype/formatToParts-calendar-eras-and-leap-months.js  # no ICU, so no locale data
-tests/built-ins/Intl/DateTimeFormat/prototype/formatToParts.js                                # no ICU, so no locale data
-tests/built-ins/Intl/DateTimeFormat/prototype/resolvedOptions.js                              # no ICU, so no locale data
-tests/built-ins/Intl/DisplayNames/prototype/of.js                                             # no ICU, so no locale data
-tests/built-ins/Intl/DurationFormat/prototype/resolvedOptions.js                              # no ICU, so no locale data
-tests/built-ins/Intl/ListFormat/prototype/format.js                                           # no ICU, so no locale data
-tests/built-ins/Intl/ListFormat/prototype/formatToParts.js                                    # no ICU, so no locale data
-tests/built-ins/Intl/Locale/constructor.js                                                    # no ICU, so no locale data
-tests/built-ins/Intl/Locale/prototype/getCollations.js                                        # no ICU, so no locale data
-tests/built-ins/Intl/Locale/prototype/getHourCycles.js                                        # no ICU, so no locale data
-tests/built-ins/Intl/Locale/prototype/getTextInfo.js                                          # no ICU, so no locale data
-tests/built-ins/Intl/NumberFormat/prototype/format.js                                         # no ICU, so no locale data
-tests/built-ins/Intl/NumberFormat/prototype/formatRange.js                                    # no ICU, so no locale data
-tests/built-ins/Intl/NumberFormat/prototype/formatRangeToParts.js                             # no ICU, so no locale data
-tests/built-ins/Intl/NumberFormat/prototype/resolvedOptions.js                                # no ICU, so no locale data
-tests/built-ins/Intl/PluralRules/prototype/resolvedOptions.js                                 # no ICU, so no locale data
-tests/built-ins/Intl/PluralRules/prototype/select.js                                          # no ICU, so no locale data
-tests/built-ins/Intl/RelativeTimeFormat/prototype/format.js                                   # no ICU, so no locale data
-tests/built-ins/Intl/RelativeTimeFormat/prototype/formatToParts.js                            # no ICU, so no locale data
-tests/built-ins/Intl/RelativeTimeFormat/prototype/resolvedOptions.js                          # no ICU, so no locale data
-tests/built-ins/Intl/Segmenter/prototype/containing.js                                        # no ICU, so no locale data
-tests/built-ins/Intl/Segmenter/prototype/segment.js                                           # no ICU, so no locale data
-tests/built-ins/Intl/supportedLocalesOf.js                                                    # no ICU, so no locale data
 tests/built-ins/JSON/parse.js                                                                 # JSON nests at most 1,000 deep (Goccia.JSON MAX_DEPTH)
 tests/built-ins/JSON/stringify.js                                                             # JSON nests at most 1,000 deep (Goccia.JSON MAX_DEPTH)
 tests/built-ins/Proxy/bound-function-chains.js                                                # nested calls through built-ins end at 300, callbacks at 250 (NATIVE_DEPTH_MAX)
@@ -61,14 +31,6 @@ tests/built-ins/Proxy/nested-targets.js                                         
 tests/built-ins/Proxy/prototype-cycle.js                                                      # a recursion with no limit of its own overflows the host stack and ends the instance
 tests/built-ins/RegExp/compile-cost.js                                                        # a recursion with no limit of its own overflows the host stack and ends the instance
 tests/built-ins/RegExp/nesting-limit.js                                                       # source nests at most 256 levels and trees 1,536 tall (Goccia.NestingLimit)
-tests/built-ins/String/prototype/localeCompare.js                                             # no ICU, so no locale data
-tests/built-ins/Temporal/PlainDate/from-hebrew-round-trip.js                                  # non-ISO calendars take their data from ICU, which there is none of
-tests/built-ins/Temporal/PlainDate/prototype/toLocaleString.js                                # no ICU, so no locale data
-tests/built-ins/Temporal/PlainMonthDay/from.js                                                # non-ISO calendars take their data from ICU, which there is none of
-tests/built-ins/Temporal/PlainYearMonth/from.js                                               # non-ISO calendars take their data from ICU, which there is none of
-tests/built-ins/Temporal/ZonedDateTime/prototype/toLocaleString.js                            # no ICU, so no locale data
-tests/built-ins/prelude-intrinsics/intl.js                                                    # no ICU, so no locale data
-tests/built-ins/prelude-intrinsics/temporal.js                                                # non-ISO calendars take their data from ICU, which there is none of
 tests/language/expressions/assignment-array-index-prototype-chain.js                          # a recursion with no limit of its own overflows the host stack and ends the instance
 tests/language/expressions/in/symbol-key-prototype-chain.js                                   # a recursion with no limit of its own overflows the host stack and ends the instance
 tests/language/functions/native-reentry-stack-depth.js                                        # nested calls through built-ins end at 300, callbacks at 250 (NATIVE_DEPTH_MAX)

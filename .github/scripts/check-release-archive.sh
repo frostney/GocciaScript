@@ -7,7 +7,8 @@
 # are only checked for presence, since Windows ignores Unix file modes. The
 # WebAssembly archive (gocciascript-<label>-wasm32-wasip1.tar.gz) holds the
 # modules package-release-archive.sh --wasm-modules lists instead, as
-# <name>.wasm, checked for presence.
+# <name>.wasm, checked for presence, with ICU's data under icu/ and its
+# license.
 #
 # Run from the repository root, like stage-build-artifacts.sh, so the
 # entrypoint list matches the binaries that script stages.
@@ -84,6 +85,16 @@ for archive in "$@"; do
           status=1
         else
           echo "  $mode $entry (WebAssembly module, mode not checked)"
+        fi
+      done
+      # ICU's data, which the modules read from the directory a host offers them at /.goccia/icu, and its license
+      for regex in "^$root/icu/icudt[0-9]+l[.]dat\$" "^$root/ICU-LICENSE[.]txt\$"; do
+        entry="$(awk -v regex="$regex" '$2 ~ regex { print $2; exit }' <<< "$listing")"
+        if [ -z "$entry" ]; then
+          echo "::error::$archive has no entry matching $regex"
+          status=1
+        else
+          echo "  $entry"
         fi
       done
       continue

@@ -448,6 +448,16 @@ export function createWasiHost(options: WasiHostOptions) {
       return ERRNO.SUCCESS;
     },
 
+    // wasi-libc's fcntl(F_SETFL), which the C code linked into the modules
+    // (ICU) reaches: only a file's append flag means anything here.
+    fd_fdstat_set_flags: (fd: number, flags: number) => {
+      const d = fds[fd];
+      if (!d) return ERRNO.BADF;
+      if (d.kind === "file") d.append = (flags & FDFLAGS_APPEND) !== 0;
+      else if (flags & FDFLAGS_APPEND) return ERRNO.INVAL;
+      return ERRNO.SUCCESS;
+    },
+
     fd_filestat_get: (fd: number, out: number) => {
       const d = fds[fd];
       if (!d) return ERRNO.BADF;

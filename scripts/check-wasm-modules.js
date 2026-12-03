@@ -9,9 +9,13 @@
 //   leaves the next file's engine as fresh as the first one's;
 // - GocciaRunner's fetch() goes through the host's fetch device when the host
 //   offers one, and fails without connecting when it does not
-//   (check-wasm-fetch.js).
+//   (check-wasm-fetch.js);
+// - with --icu-data, the directory of ICU's data from scripts/build-wasm-icu.sh:
+//   GocciaRunner formats with a locale's data when the host offers the file,
+//   formats as a module without ICU does when it offers none, and finds the
+//   fetch device beside the data's directory.
 //
-//   node scripts/check-wasm-modules.js <GocciaRunner module> <GocciaTestRunner module>
+//   node scripts/check-wasm-modules.js [--icu-data <directory>] <GocciaRunner module> <GocciaTestRunner module>
 
 'use strict';
 
@@ -36,9 +40,10 @@ async function checkImports(module) {
   console.log(`${module}: imports only ${WASI_MODULE}`);
 }
 
-function runModule(module, dir, args) {
+function runModule(module, dir, args, hostOptions = []) {
   const started = Date.now();
-  const result = spawnSync(process.execPath, ['--no-warnings', RUN_WASI, '--dir', dir, path.resolve(module), ...args],
+  const result = spawnSync(process.execPath,
+    ['--no-warnings', RUN_WASI, '--dir', dir, ...hostOptions, path.resolve(module), ...args],
     { encoding: 'utf8', timeout: 60000 });
   return { status: result.status, output: `${result.stdout}${result.stderr}`, elapsed: Date.now() - started };
 }
@@ -81,17 +86,56 @@ function checkDirectoryRun(testRunner) {
   });
 }
 
-async function main() {
-  const [runner, testRunner] = process.argv.slice(2);
-  if (!runner || !testRunner) {
-    throw new Error('usage: node scripts/check-wasm-modules.js <GocciaRunner module> <GocciaTestRunner module>');
+// The data's file is read on the first use of Intl, so the script's output tells the two runs apart
+function checkIntl(runner, icuData) {
+  const script = [
+    'console.log(new Intl.NumberFormat("de-DE").format(1234567.891));',
+    'console.log(new Intl.DateTimeFormat("ja-JP", { timeZone: "UTC", dateStyle: "long" }).format(new Date(0)));',
+    '',
+  ].join('\n');
+  withScratch({ 'intl.js': script }, (dir) => {
+    const withData = runModule(runner, dir, [path.join(dir, 'intl.js')], ['--icu-data', icuData]);
+    if (withData.status !== 0 || !withData.output.includes('1.234.567,891') ||
+        !withData.output.includes('1970年1月1日')) {
+      throw new Error(`Intl did not format with ICU's data (exit ${withData.status}):\n${withData.output}`);
+    }
+    console.log(`${runner}: formats de-DE and ja-JP with ICU's data in ${withData.elapsed} ms`);
+    const withoutData = runModule(runner, dir, [path.join(dir, 'intl.js')]);
+    if (withoutData.status !== 0 || withoutData.output.includes('1.234.567,891')) {
+      throw new Error(`without ICU's data, Intl did not run as it does without ICU (exit ${withoutData.status}):\n` +
+        withoutData.output);
+    }
+    console.log(`${runner}: without ICU's data, Intl runs without locale data`);
+  });
+}
+
+function parseArguments(argv) {
+  let icuData = null;
+  const modules = [];
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === '--icu-data') {
+      if (i + 1 >= argv.length) throw new Error('--icu-data needs a directory');
+      icuData = path.resolve(argv[++i]);
+    } else {
+      modules.push(argv[i]);
+    }
   }
+  if (modules.length !== 2) {
+    throw new Error('usage: node scripts/check-wasm-modules.js [--icu-data <directory>] ' +
+      '<GocciaRunner module> <GocciaTestRunner module>');
+  }
+  return { icuData, runner: modules[0], testRunner: modules[1] };
+}
+
+async function main() {
+  const { icuData, runner, testRunner } = parseArguments(process.argv.slice(2));
   await checkImports(runner);
   await checkImports(testRunner);
   checkTimeout(runner, 'a script that never stops', 'let i = 0;\nwhile (true) { i++; }\n');
   checkTimeout(runner, 'a BigInt operation', 'const x = (1n << 4000000n) - 1n;\nconsole.log(String(x * x).length);\n');
   checkDirectoryRun(testRunner);
-  await checkFetch(runner);
+  if (icuData) checkIntl(runner, icuData);
+  await checkFetch(runner, icuData ? ['--icu-data', icuData] : []);
 }
 
 main().catch((error) => {
