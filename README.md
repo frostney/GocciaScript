@@ -29,7 +29,7 @@ Today the host is a FreePascal application; see
   compared in the same mode, fails CI. The
   [compatibility dashboard](https://www.gocciascript.dev/compatibility) shows
   the current result by area, rendered from the published reports.
-- **Tested beyond the spec.** 17,000+ JavaScript tests run on every pull
+- **Tested beyond the spec.** 23,000+ JavaScript tests run on every pull
   request, and on six targets on main, with differential suites
   checked against Bun and Vitest.
 - **Fuzzed and memory-checked.** Every night the engine and its heap snapshot
@@ -356,7 +356,10 @@ carries the whole toolchain; see the
 [installation guide](https://www.gocciascript.dev/installation). The binaries
 need only libraries the operating system provides: HTTPS uses the platform's
 TLS stack (OpenSSL on Linux), and `Intl` uses the system ICU when present and
-embedded data otherwise.
+embedded data otherwise. From 0.19.0, each release and the nightly also carry
+`GocciaRunner` and `GocciaTestRunner` as `wasm32-wasip1` WebAssembly modules
+for a WASI host, with ICU's data file beside them; see
+[WebAssembly](docs/webassembly.md#publishing).
 
 ### Build from source
 
@@ -450,7 +453,7 @@ For custom providers, pass a JavaScript module to `--host-environment` or implem
 
 ### Run Tests
 
-GocciaScript has 17,000+ JavaScript end-to-end tests, covering language features, built-in objects, and edge cases.
+GocciaScript has 23,000+ JavaScript end-to-end tests, covering language features, built-in objects, and edge cases.
 
 Some test directories request permissions in their configs, so accept them for
 the run with `-P` (or trust the suite once per checkout with

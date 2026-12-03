@@ -46,6 +46,16 @@ postprocessors = [
   { pattern = '(?m)^(- feat!: run every GocciaScript application on the new engine, and delete the old interpreter, compiler and VM \(#2187\))$', replace = "$1 — breaking for embedders: `TGocciaEngine` in `Goccia.Embed` replaces the old engine classes (docs/embedding.md maps them); the CLI keeps its options, config keys and reports, and the toolchain is FPC 3.3.1 from fpc-toolchain" },
   # 0.18.0: #2128 was squash-merged without its PR number in the subject.
   { pattern = '(?m)^(- fix\(parser\): preserve regexp iterables in assignment-target for-of loops)$', replace = "$1 (#2128)" },
+  # 0.19.0: these subjects name `<!--`, `<external>/<name>` and a type
+  # parameter list. Unquoted, GitHub drops them as HTML, and an open `<!--`
+  # hides the rest of the release notes.
+  { pattern = '(?m)^(- fix\(docs\): write ADR 0225.s )<external>/<name>( as code so the docs site builds \(#2464\))$', replace = "$1`<external>/<name>`$2" },
+  { pattern = '(?m)^(- feat\(cli\): add --hide-paths, which shows diagnostic files relative to the config.s directory and others as )<external>/<name>( \(#2460\))$', replace = "$1`<external>/<name>`$2" },
+  { pattern = '(?m)^(- fix\(jsx\): read )<K extends keyof P>\(…\) =>( in \.tsx as a generic arrow, as TypeScript does \(#2514\))$', replace = "$1`<K extends keyof P>(…) =>`$2" },
+  { pattern = '(?m)^(- fix\(parser\): under --compat-annex-b, run a detected entry as a Module when its Script reading fails on )<!--( \(#2477\))$', replace = "$1`<!--`$2" },
+  # 0.19.0: #2456 is breaking for code that read HTML-like comments without
+  # --compat-annex-b.
+  { pattern = '(?m)^(- fix\(parser\)!: read HTML-like comments in every Script-goal parse under --compat-annex-b, and in none without it \(#2456\))$', replace = "$1 — breaking: `eval` code, `Function` code and the `goccia` engine binary's entry read `<!--` and `-->` comments only under `--compat-annex-b` now, an unrestricted profile included" },
 ]
 
 [git]
