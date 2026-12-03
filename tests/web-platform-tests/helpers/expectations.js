@@ -247,6 +247,9 @@ export default {
     "Length-tracking TypedArray is transferable": { issue: 2607 },
     "Length-tracking DataView is transferable": { issue: 2607 },
   },
+  "html/webappapis/timers/cleartimeout-clearinterval.any.js": {
+    "Clear interval with clearTimeout": { leftOut: "passes even when clearTimeout does nothing: the interval it clears does not fire while the file loads (#2599), so the test's own timeout ends it first" },
+  },
   "html/webappapis/timers/missing-timeout-setinterval.any.js": {
     "Calling setInterval with no interval should be the same as if called with 0 interval": { issue: 2599 },
     "Calling setInterval with undefined interval should be the same as if called with 0 interval": { issue: 2599 },
