@@ -94,6 +94,11 @@ type
     procedure TestConnectionCloseWhenNoReuseCanFollow;
     procedure TestSendOnResetConnectionIsRetried;
     procedure TestReusedHopChecksThePinnedAddress;
+    procedure TestMethodHostCheckRefusesDisallowedName;
+    procedure TestMethodHostCheckRefusesDisallowedAddress;
+    procedure TestMethodHostCheckRechecksGetAfter303OnReusedConnection;
+    procedure TestMethodHostCheckRefusesPostAfter307Redirect;
+    procedure TestHostCheckFallbackWhenMethodHostCheckUnset;
     {$IFDEF LINUX}
     procedure TestReusedHopChecksTheApprovedIPv6Winner;
     {$ENDIF}
@@ -1194,6 +1199,16 @@ begin
     TestSendOnResetConnectionIsRetried);
   Test('A reused connection''s hop checks the address it was opened to',
     TestReusedHopChecksThePinnedAddress);
+  Test('MethodHostCheck refuses a disallowed name before connecting',
+    TestMethodHostCheckRefusesDisallowedName);
+  Test('MethodHostCheck refuses a disallowed resolved address before connecting',
+    TestMethodHostCheckRefusesDisallowedAddress);
+  Test('MethodHostCheck receives GET after a 303 redirect on a reused connection',
+    TestMethodHostCheckRechecksGetAfter303OnReusedConnection);
+  Test('MethodHostCheck receives POST after a 307 redirect and refuses when disallowed',
+    TestMethodHostCheckRefusesPostAfter307Redirect);
+  Test('HostCheck remains active when MethodHostCheck is unset',
+    TestHostCheckFallbackWhenMethodHostCheckUnset);
   {$IFDEF LINUX}
   Test('A refused IPv4 candidate is skipped and the reused hop checks IPv6',
     TestReusedHopChecksTheApprovedIPv6Winner);
@@ -3438,6 +3453,272 @@ begin
     finally
       Server.Free;
     end;
+  finally
+    Gate.Free;
+  end;
+end;
+
+type
+  TMethodHopGate = class
+  public
+    AllowNamePost: Boolean;
+    AllowAddressPost: Boolean;
+    AllowGet: Boolean;
+    ReportMethodDenied: Boolean;
+    DenySecondPostHop: Boolean;
+    AddressChecks: Integer;
+    ObservedCalls: string;
+    constructor Create;
+    function Check(const AMethod, AHost: string; const APort: Integer;
+      const AResolvedAddress: string; out AReason: string;
+      out AMethodDenied: Boolean): Boolean;
+  end;
+
+constructor TMethodHopGate.Create;
+begin
+  AllowNamePost := True;
+  AllowAddressPost := True;
+  AllowGet := True;
+  ReportMethodDenied := True;
+  DenySecondPostHop := False;
+  AddressChecks := 0;
+  ObservedCalls := '';
+end;
+
+function TMethodHopGate.Check(const AMethod, AHost: string;
+  const APort: Integer; const AResolvedAddress: string; out AReason: string;
+  out AMethodDenied: Boolean): Boolean;
+begin
+  AReason := '';
+  AMethodDenied := False;
+  ObservedCalls := ObservedCalls + AMethod + ':' + AHost + ':' +
+    AResolvedAddress + ';';
+  if AResolvedAddress = '' then
+  begin
+    if (AMethod = 'POST') and not AllowNamePost then
+    begin
+      AReason := 'POST disallowed on host';
+      AMethodDenied := ReportMethodDenied;
+      Exit(False);
+    end;
+    if (AMethod = 'GET') and not AllowGet then
+    begin
+      AReason := 'GET disallowed on host';
+      AMethodDenied := ReportMethodDenied;
+      Exit(False);
+    end;
+    if DenySecondPostHop and (AMethod = 'POST') and (AddressChecks > 0) then
+    begin
+      AReason := 'POST disallowed on redirect target';
+      AMethodDenied := True;
+      Exit(False);
+    end;
+    Exit(True);
+  end;
+  Inc(AddressChecks);
+  if (AMethod = 'POST') and not AllowAddressPost then
+  begin
+    AReason := 'POST disallowed on resolved address';
+    AMethodDenied := ReportMethodDenied;
+    Exit(False);
+  end;
+  Result := True;
+end;
+
+procedure THTTPClientTests.TestMethodHostCheckRefusesDisallowedName;
+var
+  Gate: TMethodHopGate;
+  Policy: THTTPRequestPolicy;
+  Headers: THTTPHeaders;
+  Body: TBytes;
+  DeniedScope: string;
+begin
+  SetLength(Headers, 0);
+  SetLength(Body, 0);
+  Gate := TMethodHopGate.Create;
+  try
+    Gate.AllowNamePost := False;
+    Gate.ReportMethodDenied := True;
+    Policy := DefaultHTTPPolicy;
+    Policy.MethodHostCheck := Gate.Check;
+    DeniedScope := '';
+    try
+      HTTPPost('http://127.0.0.1:18080/submit', Headers, Body, nil, 5000,
+        Policy);
+    except
+      on E: EHTTPDestinationDenied do
+        DeniedScope := E.Scope;
+    end;
+    Expect<string>(DeniedScope).ToBe('POST 127.0.0.1:18080');
+    Expect<Integer>(Gate.AddressChecks).ToBe(0);
+
+    Gate.ReportMethodDenied := False;
+    DeniedScope := '';
+    try
+      HTTPPost('http://127.0.0.1:18080/submit', Headers, Body, nil, 5000,
+        Policy);
+    except
+      on E: EHTTPDestinationDenied do
+        DeniedScope := E.Scope;
+    end;
+    Expect<string>(DeniedScope).ToBe('127.0.0.1:18080');
+  finally
+    Gate.Free;
+  end;
+end;
+
+procedure THTTPClientTests.TestMethodHostCheckRefusesDisallowedAddress;
+var
+  Gate: TMethodHopGate;
+  Policy: THTTPRequestPolicy;
+  Headers: THTTPHeaders;
+  Body: TBytes;
+  Server: TKeepAliveServer;
+  DeniedScope: string;
+begin
+  SetLength(Headers, 0);
+  SetLength(Body, 0);
+  Gate := TMethodHopGate.Create;
+  try
+    Gate.AllowAddressPost := False;
+    Server := TKeepAliveServer.Create([KEEP_ALIVE_DONE]);
+    try
+      Policy := DefaultHTTPPolicy;
+      Policy.MethodHostCheck := Gate.Check;
+      DeniedScope := '';
+      try
+        HTTPPost(Format('http://127.0.0.1:%d/submit', [Server.Port]), Headers,
+          Body, nil, 5000, Policy);
+      except
+        on E: EHTTPDestinationDenied do
+          DeniedScope := E.Scope;
+      end;
+      Expect<string>(DeniedScope).ToBe(Format('POST 127.0.0.1:%d',
+        [Server.Port]));
+      Expect<Integer>(Gate.AddressChecks).ToBe(1);
+      Expect<Integer>(Server.Served).ToBe(0);
+      { Drain the waiting test server so WaitFor finishes cleanly. }
+      Expect<string>(FetchKeepAlive(Server)).ToBe('200|ok');
+      Server.WaitFor;
+    finally
+      Server.Free;
+    end;
+  finally
+    Gate.Free;
+  end;
+end;
+
+procedure THTTPClientTests.TestMethodHostCheckRechecksGetAfter303OnReusedConnection;
+const
+  REDIRECT_303 = 'HTTP/1.1 303 See Other'#13#10 +
+    'Location: /next'#13#10 +
+    'Content-Length: 0'#13#10#13#10;
+var
+  Gate: TMethodHopGate;
+  Policy: THTTPRequestPolicy;
+  Headers: THTTPHeaders;
+  Body: TBytes;
+  Response: THTTPResponse;
+  Server: TKeepAliveServer;
+begin
+  SetLength(Headers, 0);
+  SetLength(Body, 2);
+  Body[0] := Ord('h');
+  Body[1] := Ord('i');
+
+  Gate := TMethodHopGate.Create;
+  try
+    Gate.DenySecondPostHop := True;
+    Server := TKeepAliveServer.Create([REDIRECT_303, KEEP_ALIVE_DONE]);
+    try
+      Policy := DefaultHTTPPolicy;
+      Policy.MethodHostCheck := Gate.Check;
+      Response := HTTPPost(Format('http://127.0.0.1:%d/start', [Server.Port]),
+        Headers, Body, nil, 5000, Policy);
+      Server.WaitFor;
+      Expect<Integer>(Response.StatusCode).ToBe(200);
+      Expect<Integer>(Server.Connections).ToBe(1);
+      Expect<string>(Gate.ObservedCalls).ToBe(
+        'POST:127.0.0.1:;POST:127.0.0.1:127.0.0.1;' +
+        'GET:127.0.0.1:;GET:127.0.0.1:127.0.0.1;');
+    finally
+      Server.Free;
+    end;
+  finally
+    Gate.Free;
+  end;
+end;
+
+procedure THTTPClientTests.TestMethodHostCheckRefusesPostAfter307Redirect;
+const
+  REDIRECT_307 = 'HTTP/1.1 307 Temporary Redirect'#13#10 +
+    'Location: /next'#13#10 +
+    'Content-Length: 0'#13#10#13#10;
+var
+  Gate: TMethodHopGate;
+  Policy: THTTPRequestPolicy;
+  Headers: THTTPHeaders;
+  Body: TBytes;
+  Server: TKeepAliveServer;
+  DeniedScope: string;
+begin
+  SetLength(Headers, 0);
+  SetLength(Body, 2);
+  Body[0] := Ord('h');
+  Body[1] := Ord('i');
+
+  Gate := TMethodHopGate.Create;
+  try
+    Gate.DenySecondPostHop := True;
+    Server := TKeepAliveServer.Create([REDIRECT_307, KEEP_ALIVE_DONE]);
+    try
+      Policy := DefaultHTTPPolicy;
+      Policy.MethodHostCheck := Gate.Check;
+      DeniedScope := '';
+      try
+        HTTPPost(Format('http://127.0.0.1:%d/start', [Server.Port]), Headers,
+          Body, nil, 5000, Policy);
+      except
+        on E: EHTTPDestinationDenied do
+          DeniedScope := E.Scope;
+      end;
+      Expect<string>(DeniedScope).ToBe(Format('POST 127.0.0.1:%d',
+        [Server.Port]));
+      Expect<Integer>(Server.Served).ToBe(1);
+      Expect<string>(FetchKeepAlive(Server)).ToBe('200|ok');
+      Server.WaitFor;
+    finally
+      Server.Free;
+    end;
+  finally
+    Gate.Free;
+  end;
+end;
+
+procedure THTTPClientTests.TestHostCheckFallbackWhenMethodHostCheckUnset;
+var
+  Gate: THopGate;
+  Policy: THTTPRequestPolicy;
+  Headers: THTTPHeaders;
+  Body: TBytes;
+  DeniedScope: string;
+begin
+  SetLength(Headers, 0);
+  SetLength(Body, 0);
+  Gate := THopGate.Create;
+  try
+    Gate.DenyAddressCheck := 1;
+    Policy := DefaultHTTPPolicy;
+    Policy.HostCheck := Gate.Check;
+    DeniedScope := '';
+    try
+      HTTPPost('http://127.0.0.1:18081/submit', Headers, Body, nil, 5000,
+        Policy);
+    except
+      on E: EHTTPDestinationDenied do
+        DeniedScope := E.Scope;
+    end;
+    Expect<string>(DeniedScope).ToBe('127.0.0.1:18081');
   finally
     Gate.Free;
   end;

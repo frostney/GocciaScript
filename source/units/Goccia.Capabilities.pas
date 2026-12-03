@@ -198,6 +198,7 @@ const
   IMPORT_PROVIDER_GITHUB = 'github';
 
 function CapabilityName(const ACapability: TGocciaCapability): string;
+function NormalizeNetScopeText(const AScope: string): string;
 function TryParseCapabilityName(const AName: string;
   out ACapability: TGocciaCapability): Boolean;
 
@@ -491,6 +492,22 @@ begin
       Result := Result + '+';
     Result := Result + 'POST';
   end;
+end;
+
+function NormalizeNetScopeText(const AScope: string): string;
+var
+  Trimmed: string;
+  SpacePos: Integer;
+  Methods: TGocciaNetMethods;
+begin
+  Trimmed := Trim(AScope);
+  SpacePos := Pos(' ', Trimmed);
+  if (SpacePos > 0) and
+     TryParseNetMethodList(Copy(Trimmed, 1, SpacePos - 1), Methods) then
+    Result := FormatNetMethods(Methods) + ' ' +
+      LowerCase(TrimLeft(Copy(Trimmed, SpacePos + 1, MaxInt)))
+  else
+    Result := LowerCase(Trimmed);
 end;
 
 function NetScopeMatchesMethod(const ANetScope: TGocciaNetScope;

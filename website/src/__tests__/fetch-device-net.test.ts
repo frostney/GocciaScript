@@ -215,7 +215,7 @@ describe("a deny scope the port cannot read", () => {
 });
 
 describe("method-scoped net rules", () => {
-  test("parseNetScope reads canonical method prefixes and rejects malformed ones", () => {
+  test("parseNetScope reads canonical method prefixes", () => {
     const parsed = parseNetScope("GET+HEAD api.example.com:8443");
     expect(parsed).not.toBeNull();
     expect(parsed?.kind).toBe("host");
@@ -227,13 +227,16 @@ describe("method-scoped net rules", () => {
         "HEAD",
       ]);
     }
+  });
+
+  test("parseNetScope rejects malformed method prefixes", () => {
     expect(parseNetScope("PUT api.example.com")).toBeNull();
     expect(parseNetScope("GET+GET api.example.com")).toBeNull();
     expect(parseNetScope("GET+ api.example.com")).toBeNull();
     expect(parseNetScope("POST bad host")).toBeNull();
   });
 
-  test("allow and deny scopes match per HTTP method and narrow cleanly", () => {
+  test("method-scoped allow filters requests by HTTP method", () => {
     const readOnly = [layer(["GET+HEAD api.example.com"])];
     expect(netVerdict(readOnly, "api.example.com", 443)).toBe("allowed");
     expect(netVerdict(readOnly, "api.example.com", 443, undefined, "GET")).toBe(
@@ -245,7 +248,9 @@ describe("method-scoped net rules", () => {
     expect(
       netVerdict(readOnly, "api.example.com", 443, undefined, "POST"),
     ).toBe("notAllowed");
+  });
 
+  test("method-scoped deny blocks only the denied HTTP method", () => {
     const denyPost = [layer(["api.example.com"], ["POST api.example.com"])];
     expect(netVerdict(denyPost, "api.example.com", 443)).toBe("allowed");
     expect(netVerdict(denyPost, "api.example.com", 443, undefined, "GET")).toBe(
@@ -254,7 +259,9 @@ describe("method-scoped net rules", () => {
     expect(
       netVerdict(denyPost, "api.example.com", 443, undefined, "POST"),
     ).toBe("denied");
+  });
 
+  test("narrowing with a method-scoped child layer removes disallowed methods", () => {
     const narrowed = [
       layer(["api.example.com"]),
       layer(["GET+HEAD api.example.com"]),
@@ -265,7 +272,9 @@ describe("method-scoped net rules", () => {
     expect(
       netVerdict(narrowed, "api.example.com", 443, undefined, "POST"),
     ).toBe("notAllowed");
+  });
 
+  test("method-scoped private grant restricts private addresses by HTTP method", () => {
     const privateGet = [
       layer(["GET+HEAD api.example.com", "GET+HEAD private"]),
     ];

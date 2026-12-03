@@ -214,6 +214,7 @@ export async function perform(request, deps = {}) {
       statusText: response.statusMessage ?? '',
       url: redirects > 0 ? url.href : request.url,
       redirected: redirects > 0,
+      ...(redirects > 0 ? { finalMethod: method } : {}),
       headers: pairs,
       body: responseBody,
     };

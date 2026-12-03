@@ -27,6 +27,7 @@ import {
   networkErrorAnswer,
   parseFetchDeviceRequest,
 } from "../../../scripts/lib/fetch-device-codec.mjs";
+import { netVerdict } from "../../../scripts/lib/fetch-device-net.mjs";
 
 // The contract's codec is shared with the Node test host.
 export {
@@ -125,6 +126,21 @@ export function createXhrFetchDevice(options: {
     (url.protocol === "http:" || url.protocol === "https:") &&
     options.allowedHosts.includes(url.hostname);
 
+  const netRefusedScope = (
+    request: FetchDeviceRequest,
+    target: URL,
+    method: string,
+  ): string | null => {
+    const host = bareHost(target);
+    const port = portOf(target);
+    if (netVerdict(request.net, host, port, undefined, method) === "allowed") {
+      return null;
+    }
+    return method && netVerdict(request.net, host, port) === "allowed"
+      ? `${method} ${destinationScope(target)}`
+      : destinationScope(target);
+  };
+
   const perform = (request: FetchDeviceRequest): FetchDeviceAnswer => {
     const url = new URL(request.url);
     if (!allowed(url)) {
@@ -132,6 +148,14 @@ export function createXhrFetchDevice(options: {
         ok: false,
         error: DEVICE_MESSAGES.notAllowed,
         deniedScope: destinationScope(url),
+      };
+    }
+    const initialRefusal = netRefusedScope(request, url, request.method);
+    if (initialRefusal !== null) {
+      return {
+        ok: false,
+        error: DEVICE_MESSAGES.notAllowed,
+        deniedScope: initialRefusal,
       };
     }
     if (!Xhr)
@@ -189,6 +213,20 @@ export function createXhrFetchDevice(options: {
           ok: false,
           error: DEVICE_MESSAGES.notAllowed,
           deniedScope: destinationScope(final),
+        };
+      }
+      // Browser XHR hides whether a POST redirect preserved POST (307/308) or
+      // downgraded to GET (301/302/303), so require both on redirected POSTs.
+      const finalRefusal =
+        request.method === "POST"
+          ? (netRefusedScope(request, final, "POST") ??
+            netRefusedScope(request, final, "GET"))
+          : netRefusedScope(request, final, request.method);
+      if (finalRefusal !== null) {
+        return {
+          ok: false,
+          error: DEVICE_MESSAGES.notAllowed,
+          deniedScope: finalRefusal,
         };
       }
     }

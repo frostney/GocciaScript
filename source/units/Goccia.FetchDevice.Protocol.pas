@@ -47,6 +47,7 @@ type
   TGocciaFetchDeviceAnswer = record
     Ok: Boolean;
     Response: THTTPResponse;
+    FinalMethod: string;
     ErrorMessage: string;
     DeniedScope: string;
   end;
@@ -77,9 +78,16 @@ function FetchDeviceDestinationRefused(
   const ACapabilities: TGocciaCapabilities; const AURL: string;
   out AScope, AReason: string; const AMethod: string = ''): Boolean;
 { The same for the final URL of a redirect the host followed; False when
-  there is none (AFinalURL empty or the request's own URL ARequestURL). }
+  neither ARedirected nor a differing AFinalURL signals a redirect. When
+  AFinalMethod is supplied (for example by a host that followed redirects
+  itself), the final destination is judged for that method; otherwise a
+  redirected POST is judged conservatively against both POST and GET because
+  a browser host does not disclose whether the redirect preserved POST or
+  downgraded it to GET. }
 function FetchDeviceFinalURLRefused(const ACapabilities: TGocciaCapabilities;
-  const ARequestURL, AFinalURL: string; out AScope, AReason: string): Boolean;
+  const ARequestURL, AFinalURL: string; out AScope, AReason: string;
+  const AMethod: string = ''; const ARedirected: Boolean = False;
+  const AFinalMethod: string = ''): Boolean;
 
 implementation
 
@@ -97,7 +105,7 @@ const
 
 type
   TAnswerField = (afNone, afOk, afStatus, afStatusText, afURL, afRedirected,
-    afHeaders, afBodyLength, afError, afDeniedScope);
+    afFinalMethod, afHeaders, afBodyLength, afError, afDeniedScope);
 
   { The answer line's fields, read as JSON events: unknown fields are
     skipped, so a host may add some. }
@@ -124,7 +132,7 @@ type
     HasOk, Ok, HasStatus, HasBodyLength, Redirected: Boolean;
     Status: Integer;
     BodyLength: Int64;
-    StatusText, URL, ErrorMessage, DeniedScope: string;
+    StatusText, URL, FinalMethod, ErrorMessage, DeniedScope: string;
     procedure Read(const AText: string);
     property Headers: THTTPHeaders read FHeaders;
   end;
@@ -195,6 +203,12 @@ begin
       StatusText := AValue;
     afURL:
       URL := AValue;
+    afFinalMethod:
+      begin
+        if (AValue <> 'GET') and (AValue <> 'HEAD') and (AValue <> 'POST') then
+          Malformed('"finalMethod" must be GET, HEAD, or POST');
+        FinalMethod := AValue;
+      end;
     afError:
       ErrorMessage := AValue;
     afDeniedScope:
@@ -263,6 +277,8 @@ begin
     FField := afURL
   else if AKey = 'redirected' then
     FField := afRedirected
+  else if AKey = 'finalMethod' then
+    FField := afFinalMethod
   else if AKey = 'headers' then
     FField := afHeaders
   else if AKey = 'bodyLength' then
@@ -427,6 +443,7 @@ begin
     Result.Response.Headers := Reader.Headers;
     Result.Response.FinalURL := Reader.URL;
     Result.Response.Redirected := Reader.Redirected;
+    Result.FinalMethod := Reader.FinalMethod;
     SetLength(Result.Response.Body, Reader.BodyLength);
     if Reader.BodyLength > 0 then
       Move(AAnswer[BodyStart], Result.Response.Body[0], Reader.BodyLength);
@@ -467,14 +484,33 @@ begin
 end;
 
 function FetchDeviceFinalURLRefused(const ACapabilities: TGocciaCapabilities;
-  const ARequestURL, AFinalURL: string; out AScope, AReason: string): Boolean;
+  const ARequestURL, AFinalURL: string; out AScope, AReason: string;
+  const AMethod: string; const ARedirected: Boolean;
+  const AFinalMethod: string): Boolean;
+var
+  TargetURL, EffectiveMethod: string;
 begin
   AScope := '';
   AReason := '';
-  if (AFinalURL = '') or (AFinalURL = ARequestURL) then
+  if (not ARedirected) and ((AFinalURL = '') or (AFinalURL = ARequestURL)) then
     Exit(False);
-  Result := FetchDeviceDestinationRefused(ACapabilities, AFinalURL, AScope,
-    AReason);
+  TargetURL := AFinalURL;
+  if TargetURL = '' then
+    TargetURL := ARequestURL;
+  if AFinalMethod <> '' then
+    Exit(FetchDeviceDestinationRefused(ACapabilities, TargetURL, AScope,
+      AReason, AFinalMethod));
+  EffectiveMethod := UpperCase(AMethod);
+  if EffectiveMethod = 'POST' then
+  begin
+    if FetchDeviceDestinationRefused(ACapabilities, TargetURL, AScope,
+       AReason, 'POST') then
+      Exit(True);
+    Exit(FetchDeviceDestinationRefused(ACapabilities, TargetURL, AScope,
+      AReason, 'GET'));
+  end;
+  Result := FetchDeviceDestinationRefused(ACapabilities, TargetURL, AScope,
+    AReason, EffectiveMethod);
 end;
 
 end.

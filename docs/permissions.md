@@ -615,7 +615,7 @@ resolution, as canonical JSON.
   no trailing separator, except that a filesystem root keeps its own (`/`, or
   a Windows drive root such as `C:\`). This is lexical: symbolic links are not resolved, so a
   trust stays valid when a path it names (a built library, say) appears later.
-- Net scopes are lowercased, and `node_modules` and provider names too.
+- Net destinations are lowercased while any leading method prefix stays uppercase in canonical `GET`, `HEAD`, `POST` order (for example `GET+HEAD example.com`); `node_modules` and provider names are lowercased too.
 - Denies are part of the block even though they need no trust, so a trusted
   block is exactly the one reviewed.
 

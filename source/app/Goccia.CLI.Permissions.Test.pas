@@ -60,7 +60,8 @@ type
     procedure TestSandboxSectionExtendsAndTOML;
     procedure TestSandboxSectionWarnsWhereUnused;
     procedure TestSandboxInputsRunInHashedOrder;
-    procedure TestNetMethodScopesNormalizeAndParseOnCLI;
+    procedure TestNetMethodScopesNormalizeAndHashAlike;
+    procedure TestNetMethodScopesParseAndResolveOnCLI;
   protected
     procedure BeforeAll; override;
     procedure AfterAll; override;
@@ -133,8 +134,10 @@ begin
     TestSandboxSectionWarnsWhereUnused);
   Test('Sandbox inputs run in the order they are hashed in',
     TestSandboxInputsRunInHashedOrder);
-  Test('Method-scoped net permissions normalize canonically and parse on CLI',
-    TestNetMethodScopesNormalizeAndParseOnCLI);
+  Test('Method-scoped net permissions normalize canonically and hash alike',
+    TestNetMethodScopesNormalizeAndHashAlike);
+  Test('Method-scoped net flags parse and resolve on the command line',
+    TestNetMethodScopesParseAndResolveOnCLI);
 end;
 
 procedure TPermissionsTests.BeforeAll;
@@ -1059,12 +1062,9 @@ begin
     'order-b', [rfReplaceAll])).ToBe(NormalizedPermissionBlock(Second));
 end;
 
-procedure TPermissionsTests.TestNetMethodScopesNormalizeAndParseOnCLI;
+procedure TPermissionsTests.TestNetMethodScopesNormalizeAndHashAlike;
 var
   First, Second: string;
-  Options: TGocciaCapabilityOptions;
-  Caps: TGocciaCapabilities;
-  EmptyRequest: TGocciaConfigPermissionRequest;
 begin
   First := WriteConfig('net-methods-a/goccia.json',
     '{"permissions": {"allow-net": ["head+get  A.Test", "post b.test"]}}');
@@ -1074,7 +1074,14 @@ begin
     .ToBe(PermissionBlockHash(ReadRequest(Second)));
   Expect<string>(NormalizedPermissionBlock(ReadRequest(First))).ToBe(
     '{"permissions":{"allow-net":["GET+HEAD a.test","POST b.test"]},"version":1}');
+end;
 
+procedure TPermissionsTests.TestNetMethodScopesParseAndResolveOnCLI;
+var
+  Options: TGocciaCapabilityOptions;
+  Caps: TGocciaCapabilities;
+  EmptyRequest: TGocciaConfigPermissionRequest;
+begin
   Options := ParseCapabilityFlags([
     '--allow-net=GET+HEAD a.test,POST b.test',
     '--deny-net=POST a.test'

@@ -784,68 +784,11 @@ const
 
 function NormalizeScope(const ACapability: TGocciaCapability;
   const AScope: string): string;
-var
-  SpacePos: Integer;
-  MethodsText, Target: string;
-  HasGet, HasHead, HasPost: Boolean;
-  Parts: TStringList;
-  I: Integer;
-  Token, CanonicalMethods: string;
 begin
   Result := Trim(AScope);
   case ACapability of
     gcNet:
-    begin
-      SpacePos := Pos(' ', Result);
-      if SpacePos > 0 then
-      begin
-        MethodsText := UpperCase(Copy(Result, 1, SpacePos - 1));
-        Target := LowerCase(TrimLeft(Copy(Result, SpacePos + 1, MaxInt)));
-        HasGet := False;
-        HasHead := False;
-        HasPost := False;
-        Parts := TStringList.Create;
-        try
-          Parts.StrictDelimiter := True;
-          Parts.Delimiter := '+';
-          Parts.QuoteChar := #0;
-          Parts.DelimitedText := MethodsText;
-          for I := 0 to Parts.Count - 1 do
-          begin
-            Token := Parts[I];
-            if Token = 'GET' then
-              HasGet := True
-            else if Token = 'HEAD' then
-              HasHead := True
-            else if Token = 'POST' then
-              HasPost := True;
-          end;
-        finally
-          Parts.Free;
-        end;
-        CanonicalMethods := '';
-        if HasGet then
-          CanonicalMethods := 'GET';
-        if HasHead then
-        begin
-          if CanonicalMethods <> '' then
-            CanonicalMethods := CanonicalMethods + '+';
-          CanonicalMethods := CanonicalMethods + 'HEAD';
-        end;
-        if HasPost then
-        begin
-          if CanonicalMethods <> '' then
-            CanonicalMethods := CanonicalMethods + '+';
-          CanonicalMethods := CanonicalMethods + 'POST';
-        end;
-        if CanonicalMethods <> '' then
-          Result := CanonicalMethods + ' ' + Target
-        else
-          Result := LowerCase(Result);
-      end
-      else
-        Result := LowerCase(Result);
-    end;
+      Result := NormalizeNetScopeText(Result);
     gcImport:
       if SameText(Copy(Result, 1, Length(NODE_MODULES_CEILING_PREFIX)),
          NODE_MODULES_CEILING_PREFIX) then

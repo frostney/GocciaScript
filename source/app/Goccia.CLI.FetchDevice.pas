@@ -140,7 +140,8 @@ begin
     Exit;
   end;
   if FetchDeviceFinalURLRefused(ARequest.Capabilities, ARequest.URL,
-    Decoded.Response.FinalURL, Scope, Reason) then
+    Decoded.Response.FinalURL, Scope, Reason, ARequest.Method,
+    Decoded.Response.Redirected, Decoded.FinalMethod) then
   begin
     AResponder.Fail(Reason, Scope);
     Exit;

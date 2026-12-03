@@ -34,6 +34,10 @@ type
     procedure TestUnknownFieldsAreSkipped;
     procedure TestMalformedAnswersAreRefused;
     procedure TestFinalURLIsHeldToTheCapability;
+    procedure TestFinalURLRefusesDisallowedRedirectMethod;
+    procedure TestFinalURLJudgesRedirectedPostConservativelyWithoutFinalMethod;
+    procedure TestFinalURLHonorsReportedFinalMethod;
+    procedure TestDecodeParsesAndValidatesFinalMethod;
     procedure TestPrivateOnlyNameIsRefused;
     procedure TestRequestCarriesTheNetRules;
   public
@@ -59,6 +63,14 @@ begin
     TestMalformedAnswersAreRefused);
   Test('A final URL the host reached is held to the net capability',
     TestFinalURLIsHeldToTheCapability);
+  Test('A redirected GET to a POST-only target is refused with GET scope',
+    TestFinalURLRefusesDisallowedRedirectMethod);
+  Test('A redirected POST without finalMethod requires both POST and GET on target',
+    TestFinalURLJudgesRedirectedPostConservativelyWithoutFinalMethod);
+  Test('A redirected POST with reported finalMethod GET allows a GET-only target',
+    TestFinalURLHonorsReportedFinalMethod);
+  Test('DecodeFetchDeviceAnswer parses valid finalMethod and rejects invalid ones',
+    TestDecodeParsesAndValidatesFinalMethod);
   Test('A name only the private scope allows is refused',
     TestPrivateOnlyNameIsRefused);
   Test('A request carries the run''s net rules', TestRequestCarriesTheNetRules);
@@ -256,6 +268,82 @@ begin
   Expect<Boolean>(FetchDeviceFinalURLRefused(Capabilities,
     'https://jokes.example/', 'http://[::1]/', Scope, Reason)).ToBe(True);
   Expect<string>(Scope).ToBe('[::1]');
+end;
+
+procedure TFetchDeviceProtocolTests.TestFinalURLRefusesDisallowedRedirectMethod;
+var
+  Capabilities: TGocciaCapabilities;
+  Scope, Reason: string;
+begin
+  Capabilities := TGocciaCapabilities.None
+    .Allow(gcNet, 'GET a.example')
+    .Allow(gcNet, 'POST b.example');
+  Expect<Boolean>(FetchDeviceFinalURLRefused(Capabilities,
+    'https://a.example/', 'https://b.example/target', Scope, Reason,
+    'GET', True)).ToBe(True);
+  Expect<string>(Scope).ToBe('GET b.example');
+  Expect<Boolean>(Reason <> '').ToBe(True);
+end;
+
+procedure TFetchDeviceProtocolTests.
+  TestFinalURLJudgesRedirectedPostConservativelyWithoutFinalMethod;
+var
+  Capabilities: TGocciaCapabilities;
+  Scope, Reason: string;
+begin
+  { Without finalMethod, a redirected POST could have arrived as POST or GET. }
+  Capabilities := TGocciaCapabilities.None
+    .Allow(gcNet, 'POST a.example')
+    .Allow(gcNet, 'GET b.example');
+  Expect<Boolean>(FetchDeviceFinalURLRefused(Capabilities,
+    'https://a.example/', 'https://b.example/done', Scope, Reason,
+    'POST', True)).ToBe(True);
+  Expect<string>(Scope).ToBe('POST b.example');
+
+  { Even a redirect back to the original URL refuses when GET is disallowed. }
+  Expect<Boolean>(FetchDeviceFinalURLRefused(Capabilities,
+    'https://a.example/form', 'https://a.example/form', Scope, Reason,
+    'POST', True)).ToBe(True);
+  Expect<string>(Scope).ToBe('GET a.example');
+
+  { Allowing both POST and GET on the final target accepts the redirected POST. }
+  Capabilities := Capabilities.Allow(gcNet, 'POST b.example');
+  Expect<Boolean>(FetchDeviceFinalURLRefused(Capabilities,
+    'https://a.example/', 'https://b.example/done', Scope, Reason,
+    'POST', True)).ToBe(False);
+end;
+
+procedure TFetchDeviceProtocolTests.TestFinalURLHonorsReportedFinalMethod;
+var
+  Capabilities: TGocciaCapabilities;
+  Scope, Reason: string;
+begin
+  Capabilities := TGocciaCapabilities.None
+    .Allow(gcNet, 'POST a.example')
+    .Allow(gcNet, 'GET b.example');
+  Expect<Boolean>(FetchDeviceFinalURLRefused(Capabilities,
+    'https://a.example/', 'https://b.example/done', Scope, Reason,
+    'POST', True, 'GET')).ToBe(False);
+  Expect<Boolean>(FetchDeviceFinalURLRefused(Capabilities,
+    'https://a.example/', 'https://b.example/done', Scope, Reason,
+    'POST', True, 'POST')).ToBe(True);
+  Expect<string>(Scope).ToBe('POST b.example');
+end;
+
+procedure TFetchDeviceProtocolTests.TestDecodeParsesAndValidatesFinalMethod;
+var
+  Answer: TGocciaFetchDeviceAnswer;
+begin
+  Answer := DecodeFetchDeviceAnswer(Bytes(
+    '{"ok":true,"status":200,"statusText":"OK","url":"https://b.example/",' +
+    '"redirected":true,"finalMethod":"GET","headers":[],"bodyLength":0}' + #10));
+  Expect<string>(Answer.FinalMethod).ToBe('GET');
+  Expect<Boolean>(DecodeRaises(
+    '{"ok":true,"status":200,"finalMethod":"PUT","headers":[],"bodyLength":0}' +
+    #10)).ToBe(True);
+  Expect<Boolean>(DecodeRaises(
+    '{"ok":true,"status":200,"finalMethod":123,"headers":[],"bodyLength":0}' +
+    #10)).ToBe(True);
 end;
 
 procedure TFetchDeviceProtocolTests.TestPrivateOnlyNameIsRefused;
