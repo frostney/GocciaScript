@@ -11,6 +11,8 @@
   const defineProperty = Object.defineProperty, getOwnPropertyDescriptor = Object.getOwnPropertyDescriptor, ReflectApply = Reflect.apply, MathMax = Math.max;
   const ObjectCreate = Object.create, ObjectSetPrototypeOf = Object.setPrototypeOf;
   const NumberIsFinite = Number.isFinite, MAX_SAFE_INTEGER = Number.MAX_SAFE_INTEGER;
+  // the engine's WeakRef (builtins5 installs it before any host prelude runs), for AbortSignal's weak source links
+  const WeakRefCtor = G.WeakRef, weakDeref = G.WeakRef.prototype.deref;
   const hidden = (o, k, v) => defineProperty(o, k, { __proto__: null, value: v, writable: true, enumerable: false, configurable: true });
   // a list append that defines the index (a setter on Array.prototype must not see it)
   const append = (list, v) => { defineProperty(list, list.length, { __proto__: null, value: v, writable: true, enumerable: true, configurable: true }); };
@@ -274,6 +276,12 @@
     #onabort = null;
     #onabortListener = null;
     #deadline = -1;   // AbortSignal.timeout's: the hrNow time it aborts at, observed when its state is read
+    // DOM § 3.2: a signal AbortSignal.any() made is dependent; it links only to signals that are not, its sources.
+    // It holds them weakly (WeakRefs), as the standard's weak set does, so a source nothing else reaches can be
+    // collected; a source holds its dependents strongly, so a dependent lives while a source can still abort it.
+    #dependent = false;
+    #sources = [];
+    #dependents = [];
     constructor() {
       if (!creating) throw new TypeError('Illegal constructor');
       super();
@@ -313,14 +321,46 @@
         ReflectApply(addListener, this, ['abort', this.#onabortListener]);
       }
     }
+    // DOM § 3.2 "signal abort": the signal and every dependent not yet aborted take the reason first; then the
+    // signal runs its abort steps, and then each of those dependents in order. A dependent that has its reason
+    // drops its sources, which it no longer needs. An exception from one signal's steps (a listener's, which
+    // propagates here as dispatchEvent's does) does not stop the others': the first one is thrown after them all.
     #signalAbort(reason) {
       if (this.#aborted) return;
       this.#aborted = true;
       this.#reason = reason === undefined ? new DOMException('This operation was aborted', 'AbortError') : reason;
+      const toAbort = [];
+      const dependents = this.#dependents;
+      for (let i = 0; i < dependents.length; i++) {
+        const d = dependents[i];
+        if (d.#aborted) continue;
+        d.#aborted = true;
+        d.#reason = this.#reason;
+        d.#sources = [];
+        append(toAbort, d);
+      }
+      this.#dependents = [];
+      this.#sources = [];
+      let threw = false, error;
+      const run = (signal) => {
+        try { signal.#runAbortSteps(); } catch (e) { if (!threw) { threw = true; error = e; } }
+      };
+      run(this);
+      for (let i = 0; i < toAbort.length; i++) run(toAbort[i]);
+      if (threw) throw error;
+    }
+    // "run the abort steps": the abort algorithms, then the abort event
+    #runAbortSteps() {
       const algorithms = this.#algorithms;
       this.#algorithms = [];
       for (let i = 0; i < algorithms.length; i++) algorithms[i]();
       fireEvent(this, 'abort');
+    }
+    #linkTo(source) {
+      const sources = this.#sources;
+      for (let i = 0; i < sources.length; i++) if (ReflectApply(weakDeref, sources[i], []) === source) return;
+      append(sources, new WeakRefCtor(source));
+      append(source.#dependents, this);
     }
     static abort(reason = undefined) {
       const s = AbortSignal.#create();
@@ -342,9 +382,20 @@
       // WebIDL sequence<AbortSignal>: the argument's own iterator
       const list = [...signals];
       for (let i = 0; i < list.length; i++) if (!isObject(list[i]) || !(#aborted in list[i])) throw new TypeError("Failed to execute 'any' on 'AbortSignal': member is not of type 'AbortSignal'.");
+      // DOM § 3.2.1 "create a dependent abort signal"
       const s = AbortSignal.#create();
       for (let i = 0; i < list.length; i++) if (list[i].#aborted) { s.#aborted = true; s.#reason = list[i].#reason; return s; }
-      for (let i = 0; i < list.length; i++) { const x = list[i]; append(x.#algorithms, () => s.#signalAbort(x.#reason)); }
+      s.#dependent = true;
+      for (let i = 0; i < list.length; i++) {
+        const x = list[i];
+        if (!x.#dependent) s.#linkTo(x);
+        else {
+          for (let j = 0; j < x.#sources.length; j++) {
+            const source = ReflectApply(weakDeref, x.#sources[j], []);
+            if (source !== undefined) s.#linkTo(source);
+          }
+        }
+      }
       return s;
     }
     static {

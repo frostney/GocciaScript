@@ -8,7 +8,6 @@
 //   needs a DOM, a server or an API GocciaScript does not ship. It is skipped.
 //
 // #2585: TextDecoder has none of the legacy multi-byte encodings.
-// #2594: AbortSignal.any() fires dependent signals' abort events out of order.
 // #2595: AbortSignal.timeout(0) is already aborted when it returns.
 // #2596: the global object is not an EventTarget.
 export default {
@@ -166,9 +165,6 @@ export default {
     "Encoding argument supported for decode: ISO-2022-JP": { issue: 2585 },
     "Encoding argument supported for decode: Shift_JIS": { issue: 2585 },
     "Encoding argument supported for decode: EUC-KR": { issue: 2585 },
-  },
-  "dom/abort/abort-signal-any.any.js": {
-    "Abort events for AbortSignal.any() signals fire in the right order (using AbortController)": { issue: 2594 },
   },
   "dom/abort/timeout.any.js": {
     "AbortSignal.timeout() returns a non-aborted signal": { issue: 2595 },
