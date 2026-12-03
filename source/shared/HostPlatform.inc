@@ -15,6 +15,12 @@
   {$DEFINE GOCCIA_NO_DYNAMIC_LIBRARIES}
 {$IFEND}
 
+{ ICU linked into a wasm32-wasip1 module, which then reads ICU's data from a file its host offers (ICU.pas,
+  docs/webassembly.md#icu). build.pas defines it when GOCCIA_WASM_ICU names the build of ICU to link. }
+{$IF DEFINED(GOCCIA_STATIC_ICU) AND NOT DEFINED(WASI)}
+  {$FATAL GOCCIA_STATIC_ICU links ICU into a WASI module only}
+{$IFEND}
+
 { Hosts without a C math library: Lakon's WASM lane and FPC's WASI targets.
   FPC links no C library there, so a libm function becomes an import from a
   module "m" that neither a WASI runtime nor a browser provides. The engine's

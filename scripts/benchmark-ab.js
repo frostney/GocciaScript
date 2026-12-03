@@ -7,10 +7,14 @@
 // file holds the JIT and none shares the CPU with another file: the runner
 // gives the JIT to one file's thread per process, and files measured side by
 // side ran some with the JIT and some without, which way depending on thread
-// timing. Per file, the two binaries alternate over the repetitions
+// timing. Per file, the two builds alternate over the repetitions
 // (baseline, candidate, then candidate, baseline, ...), each repetition on a
-// fresh copy of each binary so the repetitions sample code placements (#1917),
-// as scripts/awfy-driver.js does. Each binary's report has the runner's own
+// fresh copy of each binary so the repetitions sample page placements, as
+// scripts/awfy-driver.js does. A build given as several binaries, the same
+// program linked with its code at other addresses (scripts/layout/ld.bfd),
+// runs repetition r on its binary r, wrapping around, so the repetitions
+// also sample where the linker places code (#1917, ADR 0243); repetition r
+// of both builds uses layout r. Each build's report has the runner's own
 // shape: a benchmark's opsPerSec is the median of its repetitions, its
 // min/max are the slowest and fastest repetition, and
 // `repetitionOpsPerSec` lists them all, so the comparison's ranges are the
@@ -26,7 +30,8 @@
 // leaves what was measured.
 //
 // Usage:
-//   node scripts/benchmark-ab.js --baseline <runner> --candidate <runner>
+//   node scripts/benchmark-ab.js --baseline <runner> [--baseline <layout>...]
+//     --candidate <runner> [--candidate <layout>...]
 //     --baseline-output <json> --candidate-output <json>
 //     [--repetitions <odd n>] [--timeout-ms <ms per run>] [--budget-ms <ms>]
 //     <dir|file>...
@@ -46,7 +51,7 @@ function positiveInteger(value, option) {
 }
 
 function parseArgs(argv) {
-  const options = { repetitions: 5, timeoutMs: 120000, budgetMs: Infinity, paths: [] };
+  const options = { baseline: [], candidate: [], repetitions: 5, timeoutMs: 120000, budgetMs: Infinity, paths: [] };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     const value = () => {
@@ -54,8 +59,8 @@ function parseArgs(argv) {
       if (i >= argv.length) throw new Error(`${arg} needs a value`);
       return argv[i];
     };
-    if (arg === '--baseline') options.baseline = value();
-    else if (arg === '--candidate') options.candidate = value();
+    if (arg === '--baseline') options.baseline.push(value());
+    else if (arg === '--candidate') options.candidate.push(value());
     else if (arg === '--baseline-output') options.baselineOutput = value();
     else if (arg === '--candidate-output') options.candidateOutput = value();
     else if (arg === '--repetitions') options.repetitions = positiveInteger(value(), arg);
@@ -65,7 +70,11 @@ function parseArgs(argv) {
     else options.paths.push(arg);
   }
   for (const key of ['baseline', 'candidate', 'baselineOutput', 'candidateOutput']) {
-    if (!options[key]) throw new Error(`--${key.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)} is required`);
+    if (!options[key] || options[key].length === 0) throw new Error(`--${key.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)} is required`);
+  }
+  // Repetition r runs layout r of each build: the two builds need as many.
+  if (options.baseline.length !== options.candidate.length) {
+    throw new Error(`--baseline names ${options.baseline.length} binaries and --candidate ${options.candidate.length}: each repetition runs one layout of each`);
   }
   // An odd count gives every benchmark a median that one repetition measured.
   if (options.repetitions % 2 === 0) throw new Error('--repetitions must be an odd number');
@@ -95,6 +104,9 @@ function benchmarkFiles(paths) {
   if (files.length === 0) throw new Error(`no benchmark files in ${paths.join(', ')}`);
   return [...new Set(files)].sort();
 }
+
+// The binary a repetition runs: its layout, wrapping around.
+const layoutFor = (commands, repetition) => commands[repetition % commands.length];
 
 // One file, one binary, one repetition: the runner's own JSON report of it.
 function runOnce(command, file, outputFile, timeoutMs) {
@@ -233,8 +245,10 @@ function passMemory(files) {
 }
 
 // totalDurationNanoseconds is one pass's time: the files' median runs, one
-// after another, as the runner reports a run of one file at a time.
-function report(files, repetitions) {
+// after another, as the runner reports a run of one file at a time. layouts is
+// how many a full set of repetitions runs; a file cut short by the budget
+// runs fewer.
+function report(files, repetitions, layouts = 1) {
   return {
     files,
     memory: passMemory(files),
@@ -242,7 +256,7 @@ function report(files, repetitions) {
     totalBenchmarks: files.reduce((sum, file) => sum + file.benchmarks.length, 0),
     totalDurationNanoseconds: files.reduce((sum, file) => sum + (file.timing?.total_ns || 0), 0),
     unmeasuredFiles: files.filter((file) => file.unmeasured).length,
-    protocol: { repetitions, order: 'alternate', freshCopies: true, processPerFile: true },
+    protocol: { repetitions, layouts, order: 'alternate', freshCopies: true, processPerFile: true },
   };
 }
 
@@ -256,7 +270,7 @@ function writeReports(binaries, files, options) {
     }
     const output = binary.name === 'baseline' ? options.baselineOutput : options.candidateOutput;
     const partial = `${output}.partial`;
-    fs.writeFileSync(partial, `${JSON.stringify(report(merged, options.repetitions), null, 2)}\n`);
+    fs.writeFileSync(partial, `${JSON.stringify(report(merged, options.repetitions, Math.min(binary.commands.length, options.repetitions)), null, 2)}\n`);
     fs.renameSync(partial, output);
   }
   return candidateFailed;
@@ -267,8 +281,8 @@ function main() {
   const files = benchmarkFiles(options.paths);
   const tempDir = makeOwnedTempDir('goccia-bench-ab-').dir;
   const binaries = [
-    { name: 'baseline', command: path.resolve(options.baseline), runs: new Map() },
-    { name: 'candidate', command: path.resolve(options.candidate), runs: new Map() },
+    { name: 'baseline', commands: options.baseline.map((file) => path.resolve(file)), runs: new Map() },
+    { name: 'candidate', commands: options.candidate.map((file) => path.resolve(file)), runs: new Map() },
   ];
   const started = Date.now();
   let copyIndex = 0;
@@ -291,12 +305,14 @@ function main() {
         let run;
         if (timedOut.has(binary.name)) run = notRun('not run: an earlier run of this file timed out');
         else {
-          // A fresh copy of the binary per repetition samples a new code
-          // placement (#1917). A file's copies stay until it is done, so a new
+          // A fresh copy of the binary per repetition samples a new page
+          // placement, and the repetition's layout where the linker put the
+          // code (#1917). A file's copies stay until it is done, so a new
           // copy does not land on the pages of one just deleted.
-          const copy = path.join(tempDir, `${binary.name}-${copyIndex}${path.extname(binary.command)}`);
+          const command = layoutFor(binary.commands, repetition);
+          const copy = path.join(tempDir, `${binary.name}-${copyIndex}${path.extname(command)}`);
           copyIndex += 1;
-          fs.copyFileSync(binary.command, copy);
+          fs.copyFileSync(command, copy);
           fs.chmodSync(copy, 0o755);
           copies.push(copy);
           run = runOnce(copy, file, path.join(tempDir, `${binary.name}.json`), options.timeoutMs);
@@ -311,7 +327,7 @@ function main() {
     writeReports(binaries, files.filter((f) => binaries[0].runs.has(f)), options);
   }
   const candidateFailed = writeReports(binaries, files, options);
-  console.error(`${files.length} files, up to ${options.repetitions} repetitions of each binary, in ${Math.round((Date.now() - started) / 1000)} s`);
+  console.error(`${files.length} files, up to ${options.repetitions} repetitions of each build over ${options.baseline.length} layouts, in ${Math.round((Date.now() - started) / 1000)} s`);
   if (candidateFailed) {
     console.error('the candidate failed: see the failed runs above');
     process.exitCode = 1;
@@ -327,4 +343,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { parseArgs, benchmarkFiles, runOnce, mergeRepetitions, passMemory, report };
+module.exports = { parseArgs, benchmarkFiles, runOnce, mergeRepetitions, passMemory, report, layoutFor };

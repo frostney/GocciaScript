@@ -166,8 +166,8 @@ These hold for every native, built-in and host routine in `source/engine` and fo
 
 `HeapCeiling` (per engine thread, in `Goccia.Core`) bounds the heap. It is set from `--max-memory=<bytes>`, the
 `max-memory` key of `goccia.json`, or `TGocciaEngine.MaxMemory`; without one it is `DefaultHeapCeiling` (`Goccia.HostAPI`):
-half of `GetAvailableMemoryBytes` (`MemoryDetection`: a Linux cgroup's memory limit when one is set, else physical
-memory), at most 8 GB on a 64-bit build or 700 MB on a 32-bit one. Where neither can be read, the default is that cap.
+half of `GetAvailableMemoryBytes` (`MemoryDetection`: the smallest memory limit of the process's own Linux cgroup and of each cgroup above it,
+such as a `systemd-run` scope or a container, when one is set, else physical memory), at most 8 GB on a 64-bit build or 700 MB on a 32-bit one. Where neither can be read, the default is that cap.
 
 What counts against the ceiling is old space (`GCOldBytes`) plus the external bytes charged to it. The shared
 counter covers SharedArrayBuffer blocks and a sandbox search's native working memory. Each engine also tracks
@@ -302,8 +302,9 @@ test counts every thread's external bytes.
 
 The functions come from `Goccia.HostAPI`'s natives and the getters from the host prelude (`source/engine/prelude/host.js`).
 The ceiling changes only from the host: `--max-memory`, `goccia.json` or `TGocciaEngine.MaxMemory`.
-`Goccia.build.gcStress` stays `false`: the engine has no stress build, and `./build.pas --gc-stress` now stops with a pointer to
-the run-time flags below.
+`Goccia.build.gcStress` is `true` while the run-time flags below, `--gc-stress` or `--gc-verify`, are on
+([ADR 0241](adr/0241-goccia-build-gcstress-follows-the-run-time-switches.md)); the engine has no stress build, and
+`./build.pas --gc-stress` stops with a pointer to those flags.
 
 ## GC Stress and Verification
 
@@ -328,9 +329,10 @@ applications do not take them.
 2. Each script in `scripts/engine/regress` with `--gc-verify` under 16, 64 and 128 KiB nurseries, with `GOCCIA_HOST=1`; a first
    line `// goccia-flags: ...` adds flags (`--gc-stress` among them). Each prints `ok` last.
 3. `scripts/engine/gcstress-tests.py`, which runs every test file under `tests/` through `goccia --test` twice: as is, and
-   with a 16 KiB nursery and `--gc-verify`. A file whose totals differ, or whose stressed run crashes, is `BAD`; a
-   stressed run past 600 seconds is `TIMEOUT`, not a failure (the deep-chain tests under `tests/built-ins/Goccia/gc`
-   verify a large heap at every collection).
+   with a 16 KiB nursery and `--gc-verify`. A file whose totals differ, or whose stressed run crashes, is `BAD`; the
+   passed and skipped tests are compared together, since `--gc-verify` makes `Goccia.build.gcStress` true and a file
+   may skip a large case under it. A stressed run past 600 seconds is `TIMEOUT`, not a failure (verifying the heap at
+   every collection is slow).
 
 To reproduce one finding:
 

@@ -39,7 +39,9 @@ function allowsNetwork(args: string[]): boolean {
  *  wall-clock limit there rather than while the module loads; `onOutput`
  *  receives stdout and stderr as the module writes them. A run that allows
  *  the network performs the script's requests with `XMLHttpRequest` (the
- *  worker's own, or the one given) through the fetch device. */
+ *  worker's own, or the one given) through the fetch device. `icuData`
+ *  offers ICU's data file, which `load` gives on the module's first use of
+ *  ICU (`docs/webassembly.md#icu`). */
 export async function runWasmRequest(
   module: WebAssembly.Module,
   request: WasmRunRequest,
@@ -47,6 +49,8 @@ export async function runWasmRequest(
     onStart?: () => void;
     onOutput?: (stream: "stdout" | "stderr", data: Uint8Array) => void;
     XMLHttpRequest?: XhrConstructor;
+    icuData?: { name: string; load: () => Uint8Array | null };
+    onHostWait?: (waiting: boolean) => void;
   } = {},
 ): Promise<Record<string, unknown>> {
   const encoder = new TextEncoder();
@@ -77,6 +81,8 @@ export async function runWasmRequest(
           XMLHttpRequest: hooks.XMLHttpRequest,
         })
       : undefined,
+    icuData: hooks.icuData,
+    onHostWait: hooks.onHostWait,
     onStart: hooks.onStart,
     onOutput: hooks.onOutput,
   });

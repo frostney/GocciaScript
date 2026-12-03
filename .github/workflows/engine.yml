@@ -43,7 +43,7 @@ jobs:
           persist-credentials: false
 
       - name: Install FPC
-        uses: frostney/fpc-toolchain@fdd9d6123d52976a6f4261d21ee7dc5649160104 # v1
+        uses: frostney/fpc-toolchain@6e4934603e875a33f18411966f601a89c1770c04 # main at fpc-toolchain#42, ahead of v1
 
       - name: Build GocciaTestRunner
         run: ./build.pas --prod testrunner
@@ -110,7 +110,7 @@ jobs:
           persist-credentials: false
 
       - name: Install FPC
-        uses: frostney/fpc-toolchain@fdd9d6123d52976a6f4261d21ee7dc5649160104 # v1
+        uses: frostney/fpc-toolchain@6e4934603e875a33f18411966f601a89c1770c04 # main at fpc-toolchain#42, ahead of v1
 
       - name: Build GocciaTest262Runner
         run: ./build.pas --prod test262runner
@@ -166,7 +166,7 @@ jobs:
           persist-credentials: false
 
       - name: Install FPC
-        uses: frostney/fpc-toolchain@fdd9d6123d52976a6f4261d21ee7dc5649160104 # v1
+        uses: frostney/fpc-toolchain@6e4934603e875a33f18411966f601a89c1770c04 # main at fpc-toolchain#42, ahead of v1
 
       - name: Build the engine, GocciaRunner, GocciaBundler and GocciaFuzzHarness
         run: ./build.pas --prod engine runner bundler fuzzharness
@@ -198,6 +198,19 @@ jobs:
 
       - name: HTML-like comments only under compat-annex-b
         run: bash scripts/engine/html-like-comments-test.sh build/engine/goccia
+
+      - name: Goccia.build.gcStress follows --gc-stress and --gc-verify
+        # The tests that build large heaps read the flag to shrink under the GC-stress sweep (ADR 0241); were it false
+        # there, they would run past the sweep's timeout and go unchecked.
+        run: |
+          printf '%s\n' 'test("flag", () => { console.log("gcStress=" + Goccia.build.gcStress); });' > "$RUNNER_TEMP/gcstress-flag.js"
+          for flags in "" --gc-stress --gc-verify; do
+            want=gcStress=true
+            [ -z "$flags" ] && want=gcStress=false
+            got=$(build/engine/goccia $flags --test "$RUNNER_TEMP/gcstress-flag.js" | grep '^gcStress=')
+            echo "goccia $flags --test: $got"
+            test "$got" = "$want"
+          done
 
       - name: Dead registers past StackTop under small nurseries with heap verification
         # A return or a compiled field initializer that raises StackTop over slots a collection skipped meets stale
@@ -333,6 +346,12 @@ jobs:
           fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
             -obuild/injected-globals-test scripts/engine/injected-globals-test.pas
           timeout 60 build/injected-globals-test
+
+      - name: Engines one after another on one thread run under GCStress
+        run: |
+          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+            -obuild/consecutive-engines-gcstress-test scripts/engine/consecutive-engines-gcstress-test.pas
+          timeout 120 build/consecutive-engines-gcstress-test
 
       - name: An embedder keeps compiled modules and a hit runs as a compile from source does
         run: |
@@ -475,7 +494,7 @@ jobs:
           persist-credentials: false
 
       - name: Install FPC
-        uses: frostney/fpc-toolchain@fdd9d6123d52976a6f4261d21ee7dc5649160104 # v1
+        uses: frostney/fpc-toolchain@6e4934603e875a33f18411966f601a89c1770c04 # main at fpc-toolchain#42, ahead of v1
         with:
           targets: ${{ matrix.target }}
 

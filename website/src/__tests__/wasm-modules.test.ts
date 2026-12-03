@@ -4,6 +4,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readdirSync,
+  readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -97,6 +98,50 @@ describe("wasm module archives", () => {
     });
     expect(wasmModulesStaged(publicDir, urls)).toBe(true);
     expect(existsSync(stale)).toBe(false);
+  });
+
+  test("stages ICU's data file beside the modules when the archive has one", async () => {
+    const publicDir = join(root, "public-icu");
+    const data = new Uint8Array(4096).fill(7);
+    const dir = archive("icu-archive", {
+      "GocciaRunner.wasm": WASM,
+      "GocciaTestRunner.wasm": WASM,
+    });
+    mkdirSync(join(dir, "icu"));
+    writeFileSync(join(dir, "icu", "icudt79l.dat"), data);
+    const urls = await stageWasmModules({
+      archiveRoot: dir,
+      tag: "nightly",
+      archiveSha256: DIGEST,
+      publicDir,
+    });
+    expect(urls.icuData).toBe(
+      "/engines/nightly/aaaaaaaaaaaaaaaa/icu/icudt79l.dat",
+    );
+    expect(urls.gzipBytes?.icuData).toBe(gzipSync(data).length);
+    expect(
+      readFileSync(publicFileForUrl(publicDir, urls.icuData as string)),
+    ).toEqual(Buffer.from(data));
+    expect(wasmModulesStaged(publicDir, urls)).toBe(true);
+    rmSync(publicFileForUrl(publicDir, urls.icuData as string));
+    expect(wasmModulesStaged(publicDir, urls)).toBe(false);
+  });
+
+  test("refuses an archive whose icu/ holds anything but one data file", async () => {
+    const dir = archive("icu-odd", {
+      "GocciaRunner.wasm": WASM,
+      "GocciaTestRunner.wasm": WASM,
+    });
+    mkdirSync(join(dir, "icu"));
+    writeFileSync(join(dir, "icu", "notes.txt"), "x");
+    await expect(
+      stageWasmModules({
+        archiveRoot: dir,
+        tag: "nightly",
+        archiveSha256: DIGEST,
+        publicDir: join(root, "public-icu-odd"),
+      }),
+    ).rejects.toThrow("not one icudt<major>l.dat");
   });
 
   test("checkWasmImports accepts only functions the browser's WASI host provides", () => {

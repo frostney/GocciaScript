@@ -25,13 +25,18 @@ export type WasmRunRequest = {
   features: VendorFeatureSet | undefined;
 };
 
-/** The page asks the worker for one run on the module at `moduleUrl`. */
+/** The page asks the worker for one run on the module at `moduleUrl`,
+ *  offering it ICU's data file at `icuDataUrl` when the version has one. */
 export type WasmWorkerRequest = {
   type: "run";
   id: number;
   moduleUrl: string;
+  icuDataUrl?: string;
   request: WasmRunRequest;
 };
+
+/** A version's module, and ICU's data file its archive carries, if any. */
+export type BrowserModule = { url: string; icuDataUrl?: string };
 
 /** What the worker reports back: `started` once the module is loaded and
  *  about to run (the page's wall-clock limit starts here), `output` with
@@ -47,6 +52,9 @@ export type WasmWorkerResponse =
       data: Uint8Array;
     }
   | { type: "result"; id: number; body: Record<string, unknown> }
+  /** The host is loading a file for the module (ICU's data) and the run's
+   *  time stands still until `waiting` is false again. */
+  | { type: "waiting"; id: number; waiting: boolean }
   | { type: "failed"; id: number; message: string; status?: number };
 
 /** A module that could not be fetched; `status` is the HTTP status when the

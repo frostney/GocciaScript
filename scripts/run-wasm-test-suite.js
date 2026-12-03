@@ -3,7 +3,12 @@
 // GocciaTestRunner (docs/webassembly.md) and compares the outcome with
 // tests/wasm-known-failures.txt.
 //
-//   node scripts/run-wasm-test-suite.js <GocciaTestRunner module> [--jobs <n>] [--shard <i>/<n>]
+//   node scripts/run-wasm-test-suite.js <GocciaTestRunner module> [--icu-data <directory>] [--jobs <n>]
+//     [--shard <i>/<n>]
+//
+// --icu-data offers each instance ICU's data (scripts/run-wasi.js): the list
+// describes a module that links ICU (scripts/build-wasm-icu.sh) run with its
+// data, as CI builds and runs it.
 //
 // --shard <i>/<n> runs every n-th file of the sorted list, starting with the
 // i-th, so n runners together run each file once. Every shard checks that each
@@ -45,16 +50,21 @@ const SLOWEST_SHOWN = 5;
 // timeout still names the files that took its time
 const SLOW_FILE_SECONDS = 30;
 
-const USAGE = 'usage: node scripts/run-wasm-test-suite.js <GocciaTestRunner module> [--jobs <n>] [--shard <i>/<n>]';
+const USAGE = 'usage: node scripts/run-wasm-test-suite.js <GocciaTestRunner module> [--icu-data <directory>] ' +
+  '[--jobs <n>] [--shard <i>/<n>]';
 
 function parseArguments(argv) {
   let jobs = os.availableParallelism ? os.availableParallelism() : os.cpus().length;
   let shard = { index: 1, count: 1 };
+  let icuData = null;
   let module;
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === '--jobs') {
       jobs = Number(argv[++i]);
       if (!Number.isInteger(jobs) || jobs < 1) throw new Error('--jobs needs a positive integer');
+    } else if (argv[i] === '--icu-data') {
+      if (i + 1 >= argv.length) throw new Error('--icu-data needs a directory');
+      icuData = path.resolve(argv[++i]);
     } else if (argv[i] === '--shard') {
       const match = /^([1-9][0-9]*)\/([1-9][0-9]*)$/.exec(argv[++i] ?? '');
       shard = match ? { index: Number(match[1]), count: Number(match[2]) } : null;
@@ -66,7 +76,7 @@ function parseArguments(argv) {
     }
   }
   if (module === undefined) throw new Error(USAGE);
-  return { module, jobs, shard };
+  return { module, icuData, jobs, shard };
 }
 
 function listTestFiles(directory) {
@@ -96,11 +106,12 @@ function readKnownFailures() {
   return known;
 }
 
-function runFile(module, file) {
+function runFile(module, icuData, file) {
   const started = Date.now();
+  const hostOptions = icuData ? ['--icu-data', icuData] : [];
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, ['--no-warnings', RUN_WASI, '--dir', REPO_ROOT, module, '-P', ENGINE_DEADLINE, file,
-      '--no-progress'], {
+    const child = spawn(process.execPath, ['--no-warnings', RUN_WASI, '--dir', REPO_ROOT, ...hostOptions, module, '-P',
+      ENGINE_DEADLINE, file, '--no-progress'], {
       cwd: REPO_ROOT,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
@@ -115,13 +126,13 @@ function runFile(module, file) {
   });
 }
 
-async function runAll(module, files, jobs) {
+async function runAll(module, icuData, files, jobs) {
   const results = [];
   let next = 0;
   async function worker() {
     while (next < files.length) {
       const file = files[next++];
-      const result = await runFile(module, file);
+      const result = await runFile(module, icuData, file);
       if (result.seconds > SLOW_FILE_SECONDS) console.log(`slow: ${file} took ${result.seconds.toFixed(1)} s`);
       results.push(result);
     }
@@ -131,7 +142,7 @@ async function runAll(module, files, jobs) {
 }
 
 async function main() {
-  const { module, jobs, shard } = parseArguments(process.argv.slice(2));
+  const { module, icuData, jobs, shard } = parseArguments(process.argv.slice(2));
   const known = readKnownFailures();
   const allFiles = listTestFiles(TESTS_ROOT);
   for (const file of known.keys()) {
@@ -140,7 +151,7 @@ async function main() {
   const files = allFiles.filter((_, k) => k % shard.count === shard.index - 1);
   if (shard.count > 1) console.log(`shard ${shard.index}/${shard.count}: ${files.length} of ${allFiles.length} files`);
   const started = Date.now();
-  const results = await runAll(module, files, jobs);
+  const results = await runAll(module, icuData, files, jobs);
   const listedAs = (r) => known.has(r.file) &&
     ((r.code !== EXIT_TRAP && r.code !== EXIT_ENGINE_FAULT) || known.get(r.file).includes('host stack'));
   const unexpected = results.filter((r) => !r.ok && !listedAs(r));

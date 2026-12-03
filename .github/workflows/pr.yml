@@ -23,6 +23,11 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  # The seeds benchmark-layouts links each benchmark runner with, and the
+  # layouts the benchmark job runs, after the binary as built (ADR 0243).
+  BENCHMARK_LAYOUT_SEEDS: 1 2 3 4
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -36,7 +41,7 @@ jobs:
           persist-credentials: false
 
       - name: Install FPC
-        uses: frostney/fpc-toolchain@fdd9d6123d52976a6f4261d21ee7dc5649160104 # v1
+        uses: frostney/fpc-toolchain@6e4934603e875a33f18411966f601a89c1770c04 # main at fpc-toolchain#42, ahead of v1
 
       - name: Check formatting
         run: ./format.pas --check
@@ -92,7 +97,7 @@ jobs:
           git show "$GITHUB_SHA:toolchain.lock" > toolchain.lock
 
       - name: Install FPC
-        uses: frostney/fpc-toolchain@fdd9d6123d52976a6f4261d21ee7dc5649160104 # v1
+        uses: frostney/fpc-toolchain@6e4934603e875a33f18411966f601a89c1770c04 # main at fpc-toolchain#42, ahead of v1
 
       - name: Build benchmark runner and GocciaRunner (main base)
         # The PR base may predate the GocciaScriptLoader -> GocciaRunner rename.
@@ -108,6 +113,66 @@ jobs:
           path: |
             build/GocciaBenchmarkRunner
             build/GocciaRunner
+
+  # Each build's benchmark runner, the `main` base's and the PR's, linked five
+  # ways: as built, and with its code at other addresses for each of four
+  # seeds (scripts/layout/ld.bfd). The `benchmark` job runs each of its five
+  # repetitions on another layout of each build, so the comparison's ranges
+  # cover how far code placement alone moves a benchmark (#1917, ADR 0243).
+  # Both sides build here, the same way and with the PR's toolchain.lock and
+  # linker wrapper, beside `build` rather than after it.
+  benchmark-layouts:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        side: [main, pr]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        with:
+          ref: ${{ matrix.side == 'main' && github.event.pull_request.base.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      # The PR's toolchain.lock and linker wrapper on both sides, so both
+      # builds compile with one compiler and are laid out by one rule, and a
+      # base that predates the wrapper still gets its layouts.
+      - name: Use the PR's toolchain.lock and layout linker
+        run: |
+          git fetch --no-tags origin "$GITHUB_SHA"
+          git show "$GITHUB_SHA:toolchain.lock" > toolchain.lock
+          mkdir -p "$RUNNER_TEMP/layout"
+          git show "$GITHUB_SHA:scripts/layout/ld.bfd" > "$RUNNER_TEMP/layout/ld.bfd"
+          chmod +x "$RUNNER_TEMP/layout/ld.bfd"
+
+      - name: Install FPC
+        uses: frostney/fpc-toolchain@6e4934603e875a33f18411966f601a89c1770c04 # main at fpc-toolchain#42, ahead of v1
+
+      - name: Build benchmark runner
+        run: ./build.pas --prod benchmarkrunner
+
+      # Compiles only the program again (its units are built) and links it
+      # through the wrapper: build/GocciaBenchmarkRunner as before, and
+      # build/GocciaBenchmarkRunner-layout<seed> for each seed.
+      - name: Link its code layouts
+        env:
+          GOCCIA_FPC_FLAGS: -FD${{ runner.temp }}/layout
+        run: |
+          GOCCIA_LAYOUT_SEEDS="$BENCHMARK_LAYOUT_SEEDS" ./build.pas --prod benchmarkrunner
+          for seed in $BENCHMARK_LAYOUT_SEEDS; do
+            test -x "build/GocciaBenchmarkRunner-layout$seed"
+          done
+
+      - name: Upload the layouts
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: benchmark-layouts-${{ matrix.side }}
+          retention-days: 1
+          path: |
+            build/GocciaBenchmarkRunner
+            build/GocciaBenchmarkRunner-layout*
 
   # The applications built with Goccia.FaultInjection's hook, for the cli job's
   # engine-fault checks (scripts/test-engine-faults.ts). No shipped target sets
@@ -125,7 +190,7 @@ jobs:
           persist-credentials: false
 
       - name: Install FPC
-        uses: frostney/fpc-toolchain@fdd9d6123d52976a6f4261d21ee7dc5649160104 # v1
+        uses: frostney/fpc-toolchain@6e4934603e875a33f18411966f601a89c1770c04 # main at fpc-toolchain#42, ahead of v1
 
       - name: Build the fault-injection applications
         env:
@@ -139,6 +204,67 @@ jobs:
           name: fault-injection-pr
           retention-days: 1
           path: build/Goccia*FaultInjection
+
+  # ci.yml's production programs built for i386-win32, the one target whose
+  # link the SafeSEH post-link step checks: each toolchain object an executable
+  # links must be one config/win32-safeseh/fpc-3.3.1.manifest reviewed
+  # (docs/contributing/win32-safeseh.md). Pull request CI built only the test
+  # runner and the engine for that target (engine.yml), so #2551, which linked
+  # fcl-base's base64 unit into the test262 runner and its Pascal test, passed
+  # here and broke ci.yml's i386-win32 build on main. It runs ci.yml's
+  # compiler driver for the target, which applies and checks SafeSEH on each
+  # program it builds, and only when the pull request changes a path that can
+  # change what a Win32 program links; otherwise it skips its build steps. It
+  # builds beside `build`, and no job waits on it. Left out: ci.yml's
+  # fault-build (fault injection adds only project units) and its debug build
+  # of Win32Exceptions.Test. It uses this workflow's toolchain step and flags,
+  # so a change to ci.yml's own build settings still needs a dispatched ci.yml
+  # run (docs/contributing/workflow.md, Full CI).
+  win32-link:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check whether the change can change a Win32 link
+        id: scope
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        # The paths go to git as pathspecs, so a file moved out of them counts
+        # as a change there (a name list shows only where a rename went).
+        run: |
+          set -euo pipefail
+          status=0
+          git diff --quiet "$BASE...HEAD" -- source build.pas safeseh.pas \
+            toolchain.lock config/win32-safeseh .github/scripts/compile-programs.py \
+            .github/workflows/pr.yml || status=$?
+          case "$status" in
+            0)
+              echo "run=false" >> "$GITHUB_OUTPUT"
+              echo "No changed path can change what a Win32 program links; nothing to build."
+              ;;
+            1) echo "run=true" >> "$GITHUB_OUTPUT" ;;
+            *) exit "$status" ;;
+          esac
+
+      - name: Install FPC
+        if: steps.scope.outputs.run == 'true'
+        uses: frostney/fpc-toolchain@6e4934603e875a33f18411966f601a89c1770c04 # main at fpc-toolchain#42, ahead of v1
+        with:
+          targets: i386-win32
+
+      - name: Build the production programs for i386-win32 and check their SafeSEH inputs
+        if: steps.scope.outputs.run == 'true'
+        run: |
+          set -euo pipefail
+          JOBS="$(nproc)"
+          if [ "$JOBS" -gt 4 ]; then JOBS=4; fi
+          python3 .github/scripts/compile-programs.py --jobs "$JOBS" i386 win32
 
   # ci.yml runs the same steps on pushes to main. Keep the two lists identical.
   docs:
@@ -262,15 +388,9 @@ jobs:
           persist-credentials: false
 
       - name: Install FPC with the wasm32-wasip1 units
-        uses: frostney/fpc-toolchain@fdd9d6123d52976a6f4261d21ee7dc5649160104 # v1
+        uses: frostney/fpc-toolchain@6e4934603e875a33f18411966f601a89c1770c04 # main at fpc-toolchain#42, ahead of v1
         with:
           targets: wasm32-wasip1
-
-      - name: Build GocciaRunner and GocciaTestRunner for wasm32-wasip1
-        env:
-          FPC_TARGET_CPU: wasm32
-          FPC_TARGET_OS: wasip1
-        run: ./build.pas --prod runner testrunner
 
       - name: Set up Node.js
         uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
@@ -278,12 +398,46 @@ jobs:
           node-version: 24
           package-manager-cache: false
 
-      - name: Check the modules' imports and timeout
+      # ICU linked into the modules, and its data (docs/webassembly.md#icu): built from pinned sources by
+      # scripts/build-wasm-icu.sh, and cached by what it is built from, since a build takes minutes
+      - name: Check the table of ICU functions the modules resolve
+        run: node scripts/generate-wasm-icu-symbols.js --check
+
+      - name: Restore the wasm32-wasip1 build of ICU
+        id: wasm-icu
+        uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5
+        with:
+          path: build/wasm-icu
+          key: wasm-icu-${{ hashFiles('scripts/build-wasm-icu.sh', 'scripts/wasm-icu/**') }}
+
+      - name: Build ICU for wasm32-wasip1
+        if: steps.wasm-icu.outputs.cache-hit != 'true'
+        run: bash scripts/build-wasm-icu.sh build/wasm-icu
+
+      # every shard builds ICU on a miss; the first to finish saves it, and the others' saves find the key taken
+      - name: Save the wasm32-wasip1 build of ICU
+        if: steps.wasm-icu.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5
+        with:
+          path: build/wasm-icu
+          key: ${{ steps.wasm-icu.outputs.cache-primary-key }}
+
+      - name: Build GocciaRunner and GocciaTestRunner for wasm32-wasip1
+        env:
+          FPC_TARGET_CPU: wasm32
+          FPC_TARGET_OS: wasip1
+          GOCCIA_WASM_ICU: build/wasm-icu
+        run: ./build.pas --prod runner testrunner
+
+      - name: Check the modules' imports, timeout and Intl
         if: matrix.shard == 1
-        run: node scripts/check-wasm-modules.js build/GocciaRunner build/GocciaTestRunner
+        run: node scripts/check-wasm-modules.js --icu-data build/wasm-icu build/GocciaRunner build/GocciaTestRunner
 
       - name: Run this runner's shard of the test suite on the module
-        run: node scripts/run-wasm-test-suite.js build/GocciaTestRunner --shard ${{ matrix.shard }}/${{ strategy.job-total }}
+        run: >-
+          node scripts/run-wasm-test-suite.js build/GocciaTestRunner --icu-data build/wasm-icu
+          --shard ${{ matrix.shard }}/${{ strategy.job-total }}
 
       # The playground's browser runner (website/README.md#running-in-the-browser)
       # on these modules: its WASI host, worker and response body, end to end.
@@ -303,7 +457,8 @@ jobs:
           mkdir -p "$modules"
           cp ../build/GocciaRunner "$modules/GocciaRunner.wasm"
           cp ../build/GocciaTestRunner "$modules/GocciaTestRunner.wasm"
-          GOCCIA_WASM_MODULES="$modules" bun test src/__tests__/wasm-runner.test.ts
+          GOCCIA_WASM_MODULES="$modules" GOCCIA_WASM_ICU_DATA="$(ls "$GITHUB_WORKSPACE"/build/wasm-icu/icudt*l.dat)" \
+            bun test src/__tests__/wasm-runner.test.ts
 
   test:
     needs: build
@@ -444,7 +599,9 @@ jobs:
     # base predates the benchmarkrunner target, or a transient FPC hiccup) the
     # downstream comparison already degrades to PR-only numbers via the optional
     # main downloads + null-main handling. Run whenever `build` itself succeeded.
-    needs: [build, build-main]
+    # benchmark-layouts is optional the same way: without both sides' layouts
+    # the comparison runs one binary per build.
+    needs: [build, build-main, benchmark-layouts]
     if: ${{ !cancelled() && needs.build.result == 'success' }}
     runs-on: ubuntu-latest
     # Backstop: a normal run is ~16 min (five interleaved runs of each build,
@@ -474,11 +631,25 @@ jobs:
           name: build-main
           path: build-main/
 
+      - name: Download main code layouts
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        continue-on-error: true
+        with:
+          name: benchmark-layouts-main
+          path: layouts-main/
+
+      - name: Download PR code layouts
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        continue-on-error: true
+        with:
+          name: benchmark-layouts-pr
+          path: layouts-pr/
+
       - name: Make binaries executable
         run: |
           chmod +x build/*
-          # build-main is optional: a failed build-main job leaves this empty.
-          chmod +x build-main/* 2>/dev/null || true
+          # build-main and the layouts are optional: a failed job leaves its directory empty.
+          chmod +x build-main/* layouts-main/* layouts-pr/* 2>/dev/null || true
 
       # Same-runner A/B of the PR's `benchmarks/` workloads by
       # scripts/benchmark-ab.js; docs/benchmarks.md (PR Benchmark Comparison)
@@ -497,19 +668,40 @@ jobs:
       # `main` is built from the PR's base commit, so it cannot run benchmarks the
       # PR newly adds or changes to use new language features: such a benchmark
       # has no baseline entry and renders as 🆕 new. Only the PR build's
-      # failures, a non-zero exit included, fail the step. Without a `main`
-      # build (build-main failed), the PR build runs alone and the comment shows
-      # its numbers without a comparison. A run gets 2 min and the driver starts
-      # none after 25 min, then writes both reports with what it measured;
-      # `timeout` (GNU coreutils) is the backstop for the whole step.
+      # failures, a non-zero exit included, fail the step. Repetition r runs
+      # layout r of each build (benchmark-layouts, ADR 0243); without all five
+      # of both, each build runs as one binary. Without a `main` build, the PR
+      # build runs alone and the comment shows its numbers without a
+      # comparison. A run gets 2 min and the driver starts none after 25 min,
+      # then writes both reports with what it measured; `timeout` (GNU
+      # coreutils) is the backstop for the whole step.
       - name: Run benchmarks (PR and main base, interleaved)
         env:
           GOCCIA_BENCH_CALIBRATION_MS: 50
           GOCCIA_BENCH_ROUNDS: 1
         run: |
-          if [ -x build-main/GocciaBenchmarkRunner ]; then
-            timeout -k 30 1800 node scripts/benchmark-ab.js \
-              --baseline build-main/GocciaBenchmarkRunner --candidate build/GocciaBenchmarkRunner \
+          seeds=($BENCHMARK_LAYOUT_SEEDS)
+          expected=$(( ${#seeds[@]} + 1 ))
+          layouts() {
+            local dir=$1 binary seed
+            if [ -x "$dir/GocciaBenchmarkRunner" ]; then echo "$dir/GocciaBenchmarkRunner"; fi
+            for seed in "${seeds[@]}"; do
+              binary="$dir/GocciaBenchmarkRunner-layout$seed"
+              if [ -x "$binary" ]; then echo "$binary"; fi
+            done
+          }
+          mapfile -t main < <(layouts layouts-main)
+          mapfile -t pr < <(layouts layouts-pr)
+          if [ "${#main[@]}" -ne "$expected" ] || [ "${#pr[@]}" -ne "$expected" ]; then
+            echo "::warning::Code layouts missing (main ${#main[@]}, PR ${#pr[@]} of $expected): one binary per build"
+            main=(build-main/GocciaBenchmarkRunner)
+            pr=(build/GocciaBenchmarkRunner)
+          fi
+          if [ -x "${main[0]}" ]; then
+            args=()
+            for binary in "${main[@]}"; do args+=(--baseline "$binary"); done
+            for binary in "${pr[@]}"; do args+=(--candidate "$binary"); done
+            timeout -k 30 1800 node scripts/benchmark-ab.js "${args[@]}" \
               --baseline-output benchmark-main.json --candidate-output benchmark.json \
               --repetitions 5 --timeout-ms 120000 --budget-ms 1500000 benchmarks
           else
@@ -1137,6 +1329,10 @@ jobs:
       # modes and paths, not the binary format.
       - name: Package and check the Linux, macOS and WebAssembly archive formats
         run: |
+          # stand-ins for ICU's data and license, which ci.yml's wasm job uploads beside the modules
+          mkdir -p artifacts/build-pr/wasm-icu
+          : > artifacts/build-pr/wasm-icu/icudt79l.dat
+          : > artifacts/build-pr/wasm-icu/ICU-LICENSE.txt
           bash ./.github/scripts/package-release-archive.sh x86_64-linux artifacts/build-pr pr
           bash ./.github/scripts/package-release-archive.sh x86_64-darwin artifacts/build-pr pr
           bash ./.github/scripts/package-release-archive.sh wasm32-wasip1 artifacts/build-pr pr

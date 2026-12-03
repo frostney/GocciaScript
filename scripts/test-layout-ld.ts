@@ -1,0 +1,269 @@
+#!/usr/bin/env bun
+/**
+ * test-layout-ld.ts
+ *
+ * Unit tests for scripts/layout/ld.bfd, the linker wrapper that links a
+ * program again with its code at other addresses (ADR 0243): which procedure
+ * a seed moves, how its object's section header is rewritten, and which
+ * objects an FPC link script names.
+ *
+ * Run: bun run scripts/test-layout-ld.ts
+ */
+
+import { createRequire } from "node:module";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const require = createRequire(import.meta.url);
+const { procedureSections, textAddress, rankSections, shiftSection, scriptObjects, scriptPath, layoutSeeds } = require("./layout/ld.bfd");
+
+let passed = 0;
+
+function assert(condition: unknown, message: string): void {
+  if (!condition) throw new Error(`Assertion failed: ${message}`);
+  passed++;
+}
+
+function assertEqual<T>(actual: T, expected: T, message: string): void {
+  const a = JSON.stringify(actual);
+  const e = JSON.stringify(expected);
+  if (a !== e) throw new Error(`${message}\n  expected: ${e}\n  actual:   ${a}`);
+  passed++;
+}
+
+function throws(fn: () => unknown, pattern: RegExp, message: string): void {
+  try {
+    fn();
+  } catch (error) {
+    assert(pattern.test((error as Error).message), `${message}: ${(error as Error).message}`);
+    return;
+  }
+  throw new Error(`Assertion failed: ${message} (no error)`);
+}
+
+// A relocatable ELF64 little-endian object with these sections (after the
+// null section and before .shstrtab), each with its alignment and 16 bytes of
+// contents, and the offsets of each section header's sh_addralign.
+function elfObject(sections: Array<[string, number]>): { bytes: Buffer; alignAt: number[] } {
+  const names = ["", ...sections.map(([name]) => name), ".shstrtab"];
+  let strtab = "\0";
+  const nameOffsets = names.map((name) => {
+    if (name === "") return 0;
+    const offset = strtab.length;
+    strtab += `${name}\0`;
+    return offset;
+  });
+  const contentAt = 64;
+  const strtabAt = contentAt + sections.length * 16;
+  const shoff = Math.ceil((strtabAt + strtab.length) / 8) * 8;
+  const shnum = names.length;
+  const bytes = Buffer.alloc(shoff + shnum * 64);
+  bytes.writeUInt32BE(0x7f454c46, 0);
+  bytes[4] = 2; // ELF64
+  bytes[5] = 1; // little endian
+  bytes[6] = 1;
+  bytes.writeUInt16LE(1, 16); // ET_REL
+  bytes.writeUInt16LE(62, 18); // x86-64
+  bytes.writeBigUInt64LE(BigInt(shoff), 40);
+  bytes.writeUInt16LE(64, 52);
+  bytes.writeUInt16LE(64, 58);
+  bytes.writeUInt16LE(shnum, 60);
+  bytes.writeUInt16LE(shnum - 1, 62);
+  bytes.write(strtab, strtabAt, "latin1");
+  const alignAt: number[] = [];
+  sections.forEach(([, align], i) => {
+    const at = shoff + (i + 1) * 64;
+    bytes.writeUInt32LE(nameOffsets[i + 1], at);
+    bytes.writeUInt32LE(1, at + 4); // SHT_PROGBITS
+    bytes.writeBigUInt64LE(BigInt(contentAt + i * 16), at + 24);
+    bytes.writeBigUInt64LE(16n, at + 32);
+    bytes.writeBigUInt64LE(BigInt(align), at + 48);
+    bytes.fill(0xc3, contentAt + i * 16, contentAt + i * 16 + 16);
+    alignAt.push(at + 48);
+  });
+  const str = shoff + (shnum - 1) * 64;
+  bytes.writeUInt32LE(nameOffsets[shnum - 1], str);
+  bytes.writeUInt32LE(3, str + 4); // SHT_STRTAB
+  bytes.writeBigUInt64LE(BigInt(strtabAt), str + 24);
+  bytes.writeBigUInt64LE(BigInt(strtab.length), str + 32);
+  bytes.writeBigUInt64LE(1n, str + 48);
+  return { bytes, alignAt };
+}
+
+console.log("procedureSections()...");
+{
+  const { bytes, alignAt } = elfObject([
+    [".text.n_unit_$$_a", 16],
+    [".text", 16],
+    [".data.n_unit_$$_d", 8],
+    [".text.n_unit_$$_c", 16],
+  ]);
+  const sections = procedureSections(bytes);
+  assertEqual(sections.map((s: { name: string }) => s.name), [".text.n_unit_$$_a", ".text.n_unit_$$_c"], "only FPC's procedure sections, in order");
+  assertEqual(sections.map((s: { alignAt: number }) => s.alignAt), [alignAt[0], alignAt[3]], "each with its sh_addralign offset");
+  throws(() => procedureSections(Buffer.from("not an object at all, just some text padding it out to length".repeat(2))), /not an ELF file/, "other files are refused");
+  const executable = Buffer.from(bytes);
+  executable.writeUInt16LE(2, 16);
+  throws(() => procedureSections(executable), /not a relocatable object/, "a linked program is refused");
+}
+
+console.log("textAddress()...");
+{
+  const { bytes, alignAt } = elfObject([
+    [".init", 4],
+    [".text", 16],
+  ]);
+  const program = Buffer.from(bytes);
+  program.writeUInt16LE(2, 16); // ET_EXEC
+  program.writeBigUInt64LE(0x4024a0n, alignAt[1] - 32); // sh_addr
+  assertEqual(String(textAddress(program)), String(0x4024a0n), "a linked program's .text address");
+  throws(() => textAddress(bytes), /not a linked program/, "an object is not a linked program");
+  const noText = elfObject([[".init", 4]]).bytes;
+  noText.writeUInt16LE(3, 16);
+  throws(() => textAddress(noText), /no \.text/, "a program without .text is refused");
+}
+
+console.log("rankSections()...");
+{
+  const objects = [
+    Array.from({ length: 50 }, (_, i) => ({ name: `.text.n_a_$$_p${i}`, alignAt: i })),
+    Array.from({ length: 50 }, (_, i) => ({ name: `.text.n_b_$$_p${i}`, alignAt: 100 + i })),
+  ];
+  const firsts = ["1", "2", "3", "4", "5", "6", "7", "8"].map((seed) => rankSections(objects, seed)[0]);
+  assert(new Set(firsts.map((p) => p.name)).size >= 6, "seeds put different procedures first");
+  assert(new Set(firsts.map((p) => p.object)).size === 2, "from any object");
+  assertEqual(rankSections(objects, "3").length, 100, "every procedure is ranked");
+  assertEqual(rankSections(objects, "3")[0].name, firsts[2].name, "the same seed ranks the same way");
+  // Another build: the PR adds a procedure and drops none; a seed's first stays unless the new one hashes lower.
+  const grown = [[...objects[0], { name: ".text.n_a_$$_added", alignAt: 999 }], objects[1]];
+  const kept = firsts.filter((p, i) => rankSections(grown, String(i + 1))[0].name === p.name).length;
+  assert(kept >= 6, `a build with one more procedure keeps most seeds' first picks (${kept} of 8)`);
+  assertEqual(rankSections([[], []], "1").length, 0, "no procedure, nothing ranked");
+}
+
+console.log("shiftSection()...");
+{
+  const { bytes, alignAt } = elfObject([
+    [".text.n_unit_$$_a", 16],
+    [".text.n_unit_$$_b", 16],
+  ]);
+  const out = shiftSection(bytes, alignAt[1]);
+  assertEqual([out.readBigUInt64LE(alignAt[0]), out.readBigUInt64LE(alignAt[1])].map(String), ["16", "4096"], "the picked section asks for 4096 bytes");
+  const differing = [...out.keys()].filter((i) => out[i] !== bytes[i]);
+  assert(differing.every((i) => i >= alignAt[1] && i < alignAt[1] + 8), "no other byte changes");
+  assertEqual(String(bytes.readBigUInt64LE(alignAt[1])), "16", "the input is left as it was");
+  const { bytes: wide, alignAt: wideAt } = elfObject([[".text.n_unit_$$_w", 8192]]);
+  assertEqual(String(shiftSection(wide, wideAt[0]).readBigUInt64LE(wideAt[0])), "8192", "a larger alignment stays");
+}
+
+console.log("scriptPath()...");
+{
+  assertEqual(scriptPath("/tmp/a b/x.o"), '"/tmp/a b/x.o"', "a path is quoted, spaces and all");
+  throws(() => scriptPath('/tmp/a"b.o'), /has a quote/, "a quote cannot be named in a linker script");
+}
+
+console.log("scriptObjects()...");
+{
+  const script = [
+    'SEARCH_DIR("/usr/lib/")',
+    "INPUT(",
+    "/lib/x86_64-linux-gnu/crti.o",
+    "build/compiled/targets/benchmarkrunner/GocciaBenchmarkRunner.o",
+    "/opt/fpc/units/rtl/system.o",
+    ")",
+    "INPUT(",
+    "-lpthread",
+    ")",
+    "GROUP(",
+    "-lc",
+    ")",
+    "SECTIONS",
+    "{",
+    "  .fpcdata : { KEEP (*(.fpc .fpc.n_version)) }",
+    "}",
+  ].join("\n");
+  assertEqual(
+    scriptObjects(script),
+    [
+      { file: "/lib/x86_64-linux-gnu/crti.o", line: 2 },
+      { file: "build/compiled/targets/benchmarkrunner/GocciaBenchmarkRunner.o", line: 3 },
+      { file: "/opt/fpc/units/rtl/system.o", line: 4 },
+    ],
+    "the objects of the INPUT lists, in order, with their lines, without libraries",
+  );
+  assertEqual(
+    scriptObjects('INPUT(\n"/build dir/a.o"\n  /indented/b.o\n)'),
+    [
+      { file: "/build dir/a.o", line: 1 },
+      { file: "/indented/b.o", line: 2 },
+    ],
+    "a quoted path is unquoted, and an indented one is taken",
+  );
+}
+
+console.log("layoutSeeds()...");
+{
+  assertEqual(layoutSeeds(undefined), [], "no seeds: the wrapper only links");
+  assertEqual(layoutSeeds("1 2,3  4"), ["1", "2", "3", "4"], "spaces or commas separate seeds");
+  assertEqual(layoutSeeds("2 2"), ["2"], "a repeated seed links once");
+  throws(() => layoutSeeds("0"), /whole number of 1 or more/, "seed 0 is the program as built");
+  throws(() => layoutSeeds("x"), /whole number/, "a seed is a number");
+}
+
+// The wrapper end to end, on a program GNU as and ld build: its layouts keep
+// .text's start and the code before the moved procedure, move the rest, differ
+// from each other, and run. Linux on x86-64 with binutils only.
+const binutils = (tool: string) => Bun.spawnSync(["sh", "-c", `command -v ${tool}`]).exitCode === 0;
+if (process.platform === "linux" && process.arch === "x64" && binutils("as") && binutils("ld.bfd") && binutils("nm")) {
+  console.log("ld.bfd relinks...");
+  const dir = mkdtempSync(join(tmpdir(), "goccia-layout-test-"));
+  try {
+    // A space in the path: FPC then quotes the object in its link script.
+    const build = join(dir, "build dir");
+    mkdirSync(build);
+    const procedures = Array.from({ length: 40 }, (_, i) => `.section .text.n_p${i},"ax",@progbits\n.globl p${i}\np${i}: ret\n.skip ${(i * 7) % 40}, 0x90\n`);
+    writeFileSync(
+      join(build, "t.s"),
+      `${procedures.join("")}.section .text.n_start,"ax",@progbits\n.globl _start\n_start: call p0\n mov $60, %eax\n xor %edi, %edi\n syscall\n`,
+    );
+    const as = Bun.spawnSync(["as", "--64", "-o", join(build, "t.o"), join(build, "t.s")]);
+    assertEqual(as.exitCode, 0, `as assembles the test program: ${as.stderr.toString()}`);
+    // FPC's link scripts add to ld's default script, as this one does.
+    writeFileSync(join(build, "link.res"), `INPUT(\n"${join(build, "t.o")}"\n)\nSECTIONS\n{\n  .fpcdata : { KEEP (*(.fpc)) }\n}\nINSERT AFTER .data;\n`);
+    const program = join(build, "prog");
+    const wrapper = Bun.spawnSync(["node", join(import.meta.dir, "layout", "ld.bfd"), "-o", program, "-T", join(build, "link.res"), "-e", "_start"], {
+      env: { ...process.env, GOCCIA_LAYOUT_SEEDS: "1 2 3", TMPDIR: build },
+    });
+    assertEqual(wrapper.exitCode, 0, `the wrapper links the program and its layouts: ${wrapper.stderr.toString()}`);
+    const symbols = (file: string) =>
+      new Map(
+        Bun.spawnSync(["nm", file])
+          .stdout.toString()
+          .trim()
+          .split("\n")
+          .map((line) => line.split(" "))
+          .filter(([, type, name]) => type === "T" && /^p\d+$/.test(name))
+          .map(([address, , name]) => [name, BigInt(`0x${address}`)]),
+      );
+    const base = symbols(program);
+    assertEqual(base.size, 40, "the program has its 40 procedures");
+    const layouts = ["1", "2", "3"].map((seed) => `${program}-layout${seed}`);
+    const moves: string[] = [];
+    for (const layout of layouts) {
+      assertEqual(String(textAddress(readFileSync(layout))), String(textAddress(readFileSync(program))), `${layout}: .text starts where it did`);
+      const laid = symbols(layout);
+      const moved = [...base.keys()].filter((name) => laid.get(name) !== base.get(name));
+      assert(moved.length > 0, `${layout}: some code moved`);
+      const first = Number(moved[0].slice(1));
+      assert([...base.keys()].every((name) => (Number(name.slice(1)) < first) === (laid.get(name) === base.get(name))), `${layout}: code before the moved procedure stays, and from it on moves`);
+      assertEqual(Bun.spawnSync([layout]).exitCode, 0, `${layout} runs`);
+      moves.push(moved[0]);
+    }
+    assertEqual(new Set(moves).size, 3, "each seed moves code from another procedure");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+console.log(`\nlayout-ld: ${passed} assertions passed.`);
