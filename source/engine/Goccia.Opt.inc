@@ -2633,6 +2633,30 @@ begin
   OAddCold(1, L, Slot);
 end;
 
+{ array set node N's store into a hole (rcx the element's address, rdx the elements): OptHoleStore's store when
+  the array's prototypes leave it to a dense store, else the exit (rsi, rdi, r8 - r11 and xmm2 - xmm15 kept as
+  OBarrier keeps them) }
+procedure OHoleStoreCold(N: Integer);
+var KH: Integer;
+begin
+  AluRR($29, jCX, jDX, True);                                { sub rcx, rdx }
+  AluRI(5, jCX, PtrInt(@PValueArray(nil)^.Data), True);
+  ShiftRI(5, jCX, 3, True);                                  { rcx: the index }
+  if ON[N].Y >= 0 then MovRM(jDX, jSP, OScratch) else MovRM(jDX, jBX, (-1 - ON[N].Y) * 8);
+  JB($56); JB($57); JB($41); JB($50); JB($41); JB($51); JB($41); JB($52); JB($41); JB($53);
+  AluRI(5, jSP, 112, True);
+  for KH := 0 to 13 do OSseM($F2, $11, 2 + KH, jSP, KH * 8);
+  MovRM(jDI, jBX, ON[N].Reg * 8);
+  AluRR($31, jDI, jR13, True);
+  JRex(False, jSI, 0, jCX); JB($8B); JModRR(jSI, jCX);   { mov esi, ecx }
+  CallAbs(@OptHoleStore);
+  for KH := 0 to 13 do OSseM($F2, $10, 2 + KH, jSP, KH * 8);
+  AluRI(0, jSP, 112, True);
+  JB($41); JB($5B); JB($41); JB($5A); JB($41); JB($59); JB($41); JB($58); JB($5F); JB($5E);
+  JB($84); JB($C0);                                          { test al, al }
+  OJccGuardFb(ccE, N, ofbElem);
+end;
+
 { the cold fragments }
 procedure OEmitCold;
 var K: Integer;
@@ -2659,6 +2683,7 @@ begin
           MovMRIdx(jAX, jDX, PtrInt(@PValueArray(nil)^.Data), jCX);
         end;
     end;
+    if OCold[K].Kind = 3 then OHoleStoreCold(OCold[K].Slot);
     JB($E9); JD(Cardinal(OCold[K].Back - (JitLen + 4)));
   end;
 end;
@@ -2725,9 +2750,16 @@ function OInlDesc(S: Integer): POInlDesc; forward;
 procedure ORaiseTop; forward;
 
 { node N's code }
+var
+  { rax holds the tagged constant OTagRax since a run of onStoreTag nodes started (a block's start or any other
+    node's code ends it) }
+  OTagRaxOk: Boolean;
+  OTagRax: Int64;
+
 procedure OCode(N: Integer);
 var L, CC, LH, KH: Integer; D: Int64; IC: PPropIC;
 begin
+  if ON[N].Op <> onStoreTag then OTagRaxOk := False;
   case ON[N].Op of
     onConst: ;   { materialized where it is used }
     onEntry:
@@ -2926,8 +2958,10 @@ begin
       end;
     onStoreTag:
       begin
-        MovRI(jAX, QWord(ON[N].Imm));
+        if not OTagRaxOk or (OTagRax <> ON[N].Imm) then MovRI(jAX, QWord(ON[N].Imm));
         MovMR(jBX, ON[N].X * 8, jAX);
+        OTagRaxOk := True;
+        OTagRax := ON[N].Imm;
       end;
     onFlush:
       begin
@@ -3348,32 +3382,13 @@ begin
         SibOp(0, True, [$8D], jCX, jDX, jCX, 3, PtrInt(@PValueArray(nil)^.Data));   { lea rcx, [rdx + rcx * 8 + Data] }
         MovRI(jAX, VHole);
         CmpRM(jAX, jCX, 0);
-        LH := JccFwd(ccNE);
-        { a hole: OptHoleStore's store when the array's prototypes leave it to a dense store, else the exit (rsi,
-          rdi, r8 - r11 and xmm2 - xmm15 kept as OBarrier keeps them) }
-        AluRR($29, jCX, jDX, True);                                { sub rcx, rdx }
-        AluRI(5, jCX, PtrInt(@PValueArray(nil)^.Data), True);
-        ShiftRI(5, jCX, 3, True);                                  { rcx: the index }
-        if ON[N].Y >= 0 then MovRM(jDX, jSP, OScratch) else MovRM(jDX, jBX, (-1 - ON[N].Y) * 8);
-        JB($56); JB($57); JB($41); JB($50); JB($41); JB($51); JB($41); JB($52); JB($41); JB($53);
-        AluRI(5, jSP, 112, True);
-        for KH := 0 to 13 do OSseM($F2, $11, 2 + KH, jSP, KH * 8);
-        MovRM(jDI, jBX, ON[N].Reg * 8);
-        AluRR($31, jDI, jR13, True);
-        JRex(False, jSI, 0, jCX); JB($8B); JModRR(jSI, jCX);   { mov esi, ecx }
-        CallAbs(@OptHoleStore);
-        for KH := 0 to 13 do OSseM($F2, $10, 2 + KH, jSP, KH * 8);
-        AluRI(0, jSP, 112, True);
-        JB($41); JB($5B); JB($41); JB($5A); JB($41); JB($59); JB($41); JB($58); JB($5F); JB($5E);
-        JB($84); JB($C0);                                          { test al, al }
-        OJccGuardFb(ccE, N, ofbElem);
-        L := JmpFwd;
-        PatchHere(LH);
+        LH := JccFwd(ccE);
         if ON[N].Y >= 0 then MovRM(jAX, jSP, OScratch) else MovRM(jAX, jBX, (-1 - ON[N].Y) * 8);
         MovMR(jCX, 0, jAX);
         { a register's value may point into the nursery (a node's boxed number cannot) }
         if ON[N].Y < 0 then OBarrier;
-        PatchHere(L);
+        { a hole: a cold fragment (OHoleStoreCold), which comes back here }
+        OAddCold(3, LH, N);
       end;
     onUnbox:
       begin
@@ -3940,7 +3955,9 @@ begin
   begin
     B := OOrder[K];
     Labels[B] := JitLen;
+    OTagRaxOk := False;
     for J := 0 to High(OB[B].Nodes) do OCode(OB[B].Nodes[J]);
+    OTagRaxOk := False;
     if OB[B].TermPoll then
     begin
       { cmp dword fs:[Interrupt], 0; jne: the block's exit at its back edge }
@@ -4060,7 +4077,7 @@ begin
             OJmpBlock(-1, OB[B].Succ[0]);
             PatchHere(T);
             OEdgeMoves(B, OB[B].Succ[1]);
-            OJmpBlock(-1, OB[B].Succ[1]);
+            if not ((K + 1 < OOrderCount) and (OOrder[K + 1] = OB[B].Succ[1])) then OJmpBlock(-1, OB[B].Succ[1]);
           end;
         end;
     end;
