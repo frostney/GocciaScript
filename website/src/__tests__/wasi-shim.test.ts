@@ -110,7 +110,7 @@ function setup(overrides: Partial<WasiHostOptions> = {}) {
 }
 
 describe("the import list", () => {
-  test("is the 29 functions GocciaRunner.wasm and GocciaTestRunner.wasm import", () => {
+  test("is the 29 functions the host provides for the modules' imports", () => {
     expect([...WASI_IMPORTS].sort()).toEqual(
       [
         "args_get",
