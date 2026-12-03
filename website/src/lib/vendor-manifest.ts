@@ -36,15 +36,18 @@ export type VendorEntry = {
   wasm?: VendorWasmModules;
 };
 
-/** Site-relative URLs of a version's two WebAssembly modules. Each path
- *  carries a prefix of the archive's SHA-256, so a URL never changes content
- *  and can be cached for good. `gzipBytes` gives each module's gzip size,
- *  about what a browser downloads, since the host compresses wasm in
- *  transit; the playground tells the visitor before a first run. */
+/** Site-relative URLs of a version's two WebAssembly modules, and of ICU's
+ *  data file when its archive has one, which a module reads on its first use
+ *  of Intl (`docs/webassembly.md#icu`). Each path carries a prefix of the
+ *  archive's SHA-256, so a URL never changes content and can be cached for
+ *  good. `gzipBytes` gives each module's gzip size, about what a browser
+ *  downloads, since the host compresses wasm in transit; the playground
+ *  tells the visitor before a first run. */
 export type VendorWasmModules = {
   loader: string;
   testRunner: string;
-  gzipBytes?: { loader: number; testRunner: number };
+  icuData?: string;
+  gzipBytes?: { loader: number; testRunner: number; icuData?: number };
 };
 
 export type VendorManifest = {
@@ -120,12 +123,18 @@ function withValidWasm(entry: VendorEntry): VendorEntry {
 
 function isValidSizes(value: unknown): boolean {
   if (!value || typeof value !== "object") return false;
-  const b = value as { loader?: unknown; testRunner?: unknown };
+  const b = value as {
+    loader?: unknown;
+    testRunner?: unknown;
+    icuData?: unknown;
+  };
   return (
     typeof b.loader === "number" &&
     Number.isFinite(b.loader) &&
     typeof b.testRunner === "number" &&
-    Number.isFinite(b.testRunner)
+    Number.isFinite(b.testRunner) &&
+    (b.icuData === undefined ||
+      (typeof b.icuData === "number" && Number.isFinite(b.icuData)))
   );
 }
 
@@ -136,7 +145,9 @@ function isValidWasm(value: unknown): value is VendorWasmModules {
     typeof w.loader === "string" &&
     w.loader.startsWith("/") &&
     typeof w.testRunner === "string" &&
-    w.testRunner.startsWith("/")
+    w.testRunner.startsWith("/") &&
+    (w.icuData === undefined ||
+      (typeof w.icuData === "string" && w.icuData.startsWith("/")))
   );
 }
 

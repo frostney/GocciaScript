@@ -5,7 +5,10 @@
  *
  *   GOCCIA_WASM_MODULES=<dir with GocciaRunner.wasm and GocciaTestRunner.wasm> bun test wasm-runner
  *
- * Without the variable the tests are skipped.
+ * Without the variable the tests are skipped. The Intl tests also need ICU's
+ * data file (scripts/build-wasm-icu.sh, or `icu/` of a release archive):
+ *
+ *   GOCCIA_WASM_ICU_DATA=<path to icudt<major>l.dat>
  */
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
@@ -27,6 +30,8 @@ const TEST_RUNNER =
 const available = Boolean(
   RUNNER && TEST_RUNNER && existsSync(RUNNER) && existsSync(TEST_RUNNER),
 );
+const ICU_DATA = process.env.GOCCIA_WASM_ICU_DATA;
+const icuDataAvailable = available && Boolean(ICU_DATA && existsSync(ICU_DATA));
 
 /** The flags a current build advertises, as the manifest records them. */
 const FEATURES: VendorFeatureSet = {
@@ -393,4 +398,69 @@ describe.skipIf(!available)("the worker on real modules", () => {
       engine.dispose();
     }
   }, 60_000);
+});
+
+describe.skipIf(!icuDataAvailable)("Intl on real modules", () => {
+  let runner: WebAssembly.Module;
+  let data: Uint8Array;
+
+  beforeAll(() => {
+    runner = new WebAssembly.Module(readFileSync(RUNNER as string));
+    data = new Uint8Array(readFileSync(ICU_DATA as string));
+  });
+
+  const execute = (code: string) => ({
+    kind: "execute" as const,
+    code,
+    options: OPTIONS,
+    features: FEATURES,
+  });
+  const offering = () => {
+    let loads = 0;
+    return {
+      loads: () => loads,
+      icuData: {
+        name: path.basename(ICU_DATA as string),
+        load: () => {
+          loads++;
+          return data;
+        },
+      },
+    };
+  };
+  const FORMATS =
+    'console.log(new Intl.NumberFormat("de-DE").format(1234567.891));\nconsole.log(new Intl.DateTimeFormat("ja-JP", { timeZone: "UTC", dateStyle: "long" }).format(new Date(0)));';
+
+  test("formats with a locale's data, reading the file once, on the first use of Intl", async () => {
+    const host = offering();
+    const body = await runWasmRequest(runner, execute(FORMATS), {
+      icuData: host.icuData,
+    });
+    expect(body).toMatchObject({
+      ok: true,
+      output: "1.234.567,891\n1970年1月1日",
+      exitCode: 0,
+    });
+    expect(host.loads()).toBe(1);
+  });
+
+  test("a run that never uses Intl never reads the file", async () => {
+    const host = offering();
+    const body = await runWasmRequest(runner, execute("console.log(1 + 1);"), {
+      icuData: host.icuData,
+    });
+    expect(body).toMatchObject({ ok: true, output: "2" });
+    expect(host.loads()).toBe(0);
+  });
+
+  test("without the file, Intl runs without locale data", async () => {
+    const missing = await runWasmRequest(runner, execute(FORMATS), {
+      icuData: { name: "icudt79l.dat", load: () => null },
+    });
+    const none = await runWasmRequest(runner, execute(FORMATS));
+    for (const body of [missing, none]) {
+      expect(body).toMatchObject({ ok: true, exitCode: 0 });
+      expect(String(body.output)).toStartWith("1234567.891\n");
+    }
+  });
 });

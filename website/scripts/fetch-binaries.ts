@@ -83,6 +83,7 @@ import {
   checkAssetDigest,
   pruneStagedEngines,
   stageWasmModules,
+  WASM_STAGING_REVISION,
   wasmArchiveName,
   wasmArchiveRoot,
   wasmModulesStaged,
@@ -142,6 +143,9 @@ type ManifestEntry = {
   wasm?: VendorWasmModules;
   /** The wasm archive's GitHub digest, for the same re-run cache. */
   wasmSourceAssetDigest?: string | null;
+  /** How the modules were staged (`WASM_STAGING_REVISION`), for the same
+   *  cache: an entry staged another way is staged again. */
+  wasmStaging?: number;
 };
 
 type Manifest = {
@@ -351,6 +355,7 @@ async function writeGeneratedManifest(manifest: Manifest): Promise<void> {
       ({
         sourceAssetDigest: _ignored,
         wasmSourceAssetDigest: _ignoredWasm,
+        wasmStaging: _ignoredStaging,
         ...entry
       }) => entry,
     ),
@@ -496,6 +501,7 @@ async function withWasmModules(
   const {
     wasm: _previous,
     wasmSourceAssetDigest: _previousDigest,
+    wasmStaging: _previousStaging,
     ...base
   } = entry;
   const name = wasmArchiveName(tag);
@@ -510,6 +516,7 @@ async function withWasmModules(
     cached.wasmSourceAssetDigest &&
     ghAsset.digest &&
     cached.wasmSourceAssetDigest === ghAsset.digest &&
+    cached.wasmStaging === WASM_STAGING_REVISION &&
     wasmModulesStaged(PUBLIC_DIR, cached.wasm)
   ) {
     console.log(`[fetch-binaries] cache hit: ${name} (${ghAsset.digest})`);
@@ -517,6 +524,7 @@ async function withWasmModules(
       ...base,
       wasm: cached.wasm,
       wasmSourceAssetDigest: cached.wasmSourceAssetDigest,
+      wasmStaging: WASM_STAGING_REVISION,
     };
   }
 
@@ -534,7 +542,12 @@ async function withWasmModules(
       archiveSha256: download.sha256,
       publicDir: PUBLIC_DIR,
     });
-    return { ...base, wasm, wasmSourceAssetDigest: ghAsset.digest ?? null };
+    return {
+      ...base,
+      wasm,
+      wasmSourceAssetDigest: ghAsset.digest ?? null,
+      wasmStaging: WASM_STAGING_REVISION,
+    };
   } catch (err) {
     console.warn(
       `[fetch-binaries] WARN: ${tag}: WebAssembly modules skipped: ${(err as Error).message}`,
@@ -630,10 +643,10 @@ async function main(): Promise<void> {
       console.warn(
         `[fetch-binaries] nightly fetch failed (${(err as Error).message}); reusing cached vendor/${NIGHTLY_TAG}`,
       );
-      const { wasm, wasmSourceAssetDigest, ...rest } = cached;
+      const { wasm, wasmSourceAssetDigest, wasmStaging, ...rest } = cached;
       nightlyEntry =
         wasm && wasmModulesStaged(PUBLIC_DIR, wasm)
-          ? { ...rest, wasm, wasmSourceAssetDigest }
+          ? { ...rest, wasm, wasmSourceAssetDigest, wasmStaging }
           : rest;
     } else {
       throw new Error(

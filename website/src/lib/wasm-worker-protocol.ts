@@ -25,13 +25,18 @@ export type WasmRunRequest = {
   features: VendorFeatureSet | undefined;
 };
 
-/** The page asks the worker for one run on the module at `moduleUrl`. */
+/** The page asks the worker for one run on the module at `moduleUrl`,
+ *  offering it ICU's data file at `icuDataUrl` when the version has one. */
 export type WasmWorkerRequest = {
   type: "run";
   id: number;
   moduleUrl: string;
+  icuDataUrl?: string;
   request: WasmRunRequest;
 };
+
+/** A version's module, and ICU's data file its archive carries, if any. */
+export type BrowserModule = { url: string; icuDataUrl?: string };
 
 /** What the worker reports back: `started` once the module is loaded and
  *  about to run (the page's wall-clock limit starts here), `output` with

@@ -1,0 +1,57 @@
+/**
+ * ICU's data file for a browser run (`docs/webassembly.md#icu`): a module
+ * that links ICU opens it at `/.goccia/icu` on its first use of Intl, and the
+ * WASI host (`wasi-shim.ts`) asks the loader here for its bytes then. A WASI
+ * call must answer before it returns, so the loader reads the file with a
+ * synchronous `XMLHttpRequest`, which a worker may make. Its URL carries a
+ * prefix of the archive's SHA-256, like the modules', so it is long-lived in
+ * the HTTP cache. No Node or DOM imports.
+ */
+
+import type { XhrConstructor } from "@/lib/fetch-device";
+
+/** Reads ICU's data file at a URL, once per URL for the loader's lifetime;
+ *  `null` for a file that could not be read, so the module runs without
+ *  ICU. */
+export type IcuDataLoader = (url: string) => Uint8Array | null;
+
+export function createIcuDataLoader(
+  XMLHttpRequest?: XhrConstructor,
+): IcuDataLoader {
+  const files = new Map<string, Uint8Array | null>();
+  return (url) => {
+    const known = files.get(url);
+    if (known !== undefined) return known;
+    const Xhr =
+      XMLHttpRequest ??
+      (globalThis as { XMLHttpRequest?: XhrConstructor }).XMLHttpRequest;
+    let data: Uint8Array | null = null;
+    if (Xhr) {
+      try {
+        const xhr = new Xhr();
+        xhr.open("GET", url, false);
+        xhr.responseType = "arraybuffer";
+        xhr.send();
+        if (xhr.status === 200 && xhr.response instanceof ArrayBuffer) {
+          data = new Uint8Array(xhr.response);
+        }
+      } catch {
+        data = null;
+      }
+    }
+    files.set(url, data);
+    return data;
+  };
+}
+
+/** The `icuData` option of a run on a module whose version has ICU's data
+ *  file at `url`: the file keeps its name, which ICU looks for. */
+export function icuDataOption(
+  url: string,
+  load: IcuDataLoader,
+): { name: string; load: () => Uint8Array | null } {
+  return {
+    name: decodeURIComponent(url.slice(url.lastIndexOf("/") + 1)),
+    load: () => load(url),
+  };
+}

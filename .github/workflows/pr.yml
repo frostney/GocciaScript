@@ -457,7 +457,8 @@ jobs:
           mkdir -p "$modules"
           cp ../build/GocciaRunner "$modules/GocciaRunner.wasm"
           cp ../build/GocciaTestRunner "$modules/GocciaTestRunner.wasm"
-          GOCCIA_WASM_MODULES="$modules" bun test src/__tests__/wasm-runner.test.ts
+          GOCCIA_WASM_MODULES="$modules" GOCCIA_WASM_ICU_DATA="$(ls "$GITHUB_WORKSPACE"/build/wasm-icu/icudt*l.dat)" \
+            bun test src/__tests__/wasm-runner.test.ts
 
   test:
     needs: build

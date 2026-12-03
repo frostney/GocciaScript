@@ -582,3 +582,86 @@ describe("the fetch device", () => {
     expect(t.imports.fd_prestat_get(4, 0)).toBe(8); // BADF
   });
 });
+
+describe("ICU's data directory", () => {
+  /** A host offering ICU's data, whose loader counts its calls. */
+  function icuSetup(data: Uint8Array | null, withDevice = false) {
+    let loads = 0;
+    const t = setup({
+      icuData: {
+        name: "icudt79l.dat",
+        load: () => {
+          loads++;
+          return data;
+        },
+      },
+      ...(withDevice ? { fetchDevice: () => new Uint8Array(0) } : {}),
+    });
+    const at = (fd: number, path: string, oflags = 0) => {
+      const [p, l] = t.put(path);
+      const errno = t.imports.path_open(
+        fd,
+        0,
+        p,
+        l,
+        oflags,
+        BigInt(0),
+        BigInt(0),
+        0,
+        16,
+      );
+      return { errno, fd: t.u32(16) };
+    };
+    return { t, at, loads: () => loads };
+  }
+
+  test("is preopened at /.goccia/icu after the run's directory, before the fetch device's", () => {
+    const { t } = icuSetup(new Uint8Array([1]), true);
+    expect(t.imports.fd_prestat_get(4, 0)).toBe(ERRNO.SUCCESS);
+    expect(t.u32(4)).toBe("/.goccia/icu".length);
+    t.imports.fd_prestat_dir_name(4, 64, 12);
+    expect(t.text(64, 12)).toBe("/.goccia/icu");
+    t.imports.fd_prestat_get(5, 0);
+    t.imports.fd_prestat_dir_name(5, 64, t.u32(4));
+    expect(t.text(64, t.u32(4))).toBe("/.goccia");
+  });
+
+  test("loads the file when the module first opens it, then reads it like any other", () => {
+    const { t, at, loads } = icuSetup(new Uint8Array([10, 20, 30, 40]));
+    expect(loads()).toBe(0);
+    const file = at(4, "icudt79l.dat");
+    expect(file.errno).toBe(ERRNO.SUCCESS);
+    expect(loads()).toBe(1);
+    t.imports.fd_filestat_get(file.fd, 0);
+    expect(t.u64(32)).toBe(BigInt(4));
+    t.imports.fd_seek(file.fd, BigInt(1), 0, 8);
+    const [iov, buf] = t.readBuffer(8);
+    t.imports.fd_read(file.fd, iov, 1, 0);
+    expect(t.u32(0)).toBe(3);
+    expect(new Uint8Array(t.view().buffer, buf, 3)).toEqual(
+      new Uint8Array([20, 30, 40]),
+    );
+    expect(at(4, "icudt79l.dat").errno).toBe(ERRNO.SUCCESS);
+    expect(loads()).toBe(1);
+  });
+
+  test("nothing can be added to it, and a file the loader cannot give is not there", () => {
+    const offered = icuSetup(new Uint8Array([1]));
+    expect(offered.at(4, "other.dat", OFLAGS.CREAT).errno).toBe(
+      ERRNO.NOTCAPABLE,
+    );
+    const missing = icuSetup(null);
+    expect(missing.at(4, "icudt79l.dat").errno).toBe(ERRNO.NOENT);
+    expect(missing.at(4, "icudt79l.dat").errno).toBe(ERRNO.NOENT);
+    expect(missing.loads()).toBe(1);
+  });
+
+  test("a write to the open file never reaches the loader's bytes", () => {
+    const data = new Uint8Array([1, 2]);
+    const { t, at } = icuSetup(data);
+    const file = at(4, "icudt79l.dat");
+    const [w, n] = t.iovs("x");
+    t.imports.fd_write(file.fd, w, n, 0);
+    expect(data).toEqual(new Uint8Array([1, 2]));
+  });
+});

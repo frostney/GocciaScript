@@ -15,6 +15,7 @@
 import { WALL_CLOCK_LIMIT_MS } from "@/lib/engine-args";
 import type { BrowserEngineEntry } from "@/lib/vendor-manifest";
 import {
+  type BrowserModule,
   killedRunBody,
   ModuleLoadError,
   type WasmRunRequest,
@@ -127,10 +128,12 @@ export class BrowserEngine {
    *  did not deliver; and with `BrowserEngineStopped` when the engine is
    *  disposed. One run at a time. */
   run(
-    moduleUrl: string,
+    module: string | BrowserModule,
     request: WasmRunRequest,
     hooks: { onStarted?: () => void } = {},
   ): Promise<Record<string, unknown>> {
+    const { url: moduleUrl, icuDataUrl } =
+      typeof module === "string" ? { url: module } : module;
     if (this.busy) {
       return Promise.reject(new Error("a browser run is already in progress"));
     }
@@ -232,7 +235,13 @@ export class BrowserEngine {
         );
       };
 
-      worker.postMessage({ type: "run", id, moduleUrl, request });
+      worker.postMessage({
+        type: "run",
+        id,
+        moduleUrl,
+        ...(icuDataUrl ? { icuDataUrl } : {}),
+        request,
+      });
     });
   }
 
@@ -256,29 +265,31 @@ export class BrowserEngine {
  *  telling the visitor to reload. */
 export async function runWithRedeployRetry(
   engine: Pick<BrowserEngine, "run">,
-  moduleUrl: string,
+  module: string | BrowserModule,
   request: WasmRunRequest,
   options: {
     onStarted?: () => void;
-    currentModuleUrl: () => Promise<string | null>;
+    currentModuleUrl: () => Promise<string | BrowserModule | null>;
   },
 ): Promise<Record<string, unknown>> {
   const hooks = { onStarted: options.onStarted };
+  const moduleUrl = typeof module === "string" ? module : module.url;
   try {
-    return await engine.run(moduleUrl, request, hooks);
+    return await engine.run(module, request, hooks);
   } catch (error) {
     const gone =
       error instanceof BrowserRunError &&
       error.cause instanceof ModuleLoadError &&
       error.cause.status === 404;
     if (!gone) throw error;
-    let current: string | null = null;
+    let current: string | BrowserModule | null = null;
     try {
       current = await options.currentModuleUrl();
     } catch {
       current = null;
     }
-    if (!current || current === moduleUrl) {
+    const currentUrl = typeof current === "string" ? current : current?.url;
+    if (!current || currentUrl === moduleUrl) {
       throw new BrowserRunError(
         new Error(
           current

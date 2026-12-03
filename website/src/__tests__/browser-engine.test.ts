@@ -268,6 +268,60 @@ describe("browserRunOutcome", () => {
   });
 });
 
+describe("ICU's data for a browser run", () => {
+  test("goes to the worker with the module, and only when the version has it", async () => {
+    const workers: FakeWorker[] = [];
+    const engine = engineWith(workers);
+    const runs = [
+      {
+        url: "/engines/x/GocciaRunner.wasm",
+        icuDataUrl: "/engines/x/icu/icudt79l.dat",
+      },
+      "/engines/x/GocciaRunner.wasm",
+    ];
+    for (const module of runs) {
+      const pending = engine.run(module, REQUEST);
+      const worker = workers[0];
+      worker.reply({ type: "started", id: worker.id });
+      worker.reply({ type: "result", id: worker.id, body: { ok: true } });
+      await pending;
+    }
+    const [withData, without] = workers[0].posted;
+    expect(withData.moduleUrl).toBe("/engines/x/GocciaRunner.wasm");
+    expect(withData.icuDataUrl).toBe("/engines/x/icu/icudt79l.dat");
+    expect("icuDataUrl" in without).toBe(false);
+  });
+
+  test("a run after a redeploy takes the new deployment's data with its module", async () => {
+    const runs: unknown[] = [];
+    const engine = {
+      run: (module: unknown) => {
+        runs.push(module);
+        return runs.length === 1
+          ? Promise.reject(
+              new BrowserRunError(new ModuleLoadError("HTTP 404", 404), false),
+            )
+          : Promise.resolve({ ok: true });
+      },
+    };
+    await runWithRedeployRetry(
+      engine,
+      { url: "/engines/n/old/R.wasm", icuDataUrl: "/engines/n/old/icu/d.dat" },
+      REQUEST,
+      {
+        currentModuleUrl: async () => ({
+          url: "/engines/n/new/R.wasm",
+          icuDataUrl: "/engines/n/new/icu/d.dat",
+        }),
+      },
+    );
+    expect(runs[1]).toEqual({
+      url: "/engines/n/new/R.wasm",
+      icuDataUrl: "/engines/n/new/icu/d.dat",
+    });
+  });
+});
+
 describe("runWithRedeployRetry", () => {
   const gone = () =>
     Promise.reject(

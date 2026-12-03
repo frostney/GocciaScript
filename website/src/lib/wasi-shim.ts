@@ -8,7 +8,10 @@
  *     native binary; past it on stderr the rest is dropped.
  *   - one preopened directory, held in memory, which starts with the files
  *     the caller gives and ends with whatever the module wrote there.
- *   - optionally the fetch device (`fetch-device.ts`): a second preopened
+ *   - optionally ICU's data: a preopened directory, `/.goccia/icu`, holding
+ *     one read-only file whose bytes the caller's loader gives when the
+ *     module first opens it (`docs/webassembly.md#icu`).
+ *   - optionally the fetch device (`fetch-device.ts`): a preopened
  *     directory, `/.goccia`, holding the file `fetch`. Each opening of it is
  *     one exchange: what the module writes is the request, and its first read
  *     hands that to the caller's handler and reads back the answer.
@@ -59,6 +62,9 @@ const CLOCK = { REALTIME: 0, MONOTONIC: 1 } as const;
 const EVENTTYPE_CLOCK = 0;
 const SUBCLOCKFLAGS_ABSTIME = 1;
 const ALL_RIGHTS = BigInt("0x1fffffff");
+/** Where a module that links ICU reads ICU's data from
+ *  (`ICU_WASI_DATA_DIRECTORY` in `source/shared/ICU.pas`). */
+export const ICU_DATA_DIRECTORY = "/.goccia/icu";
 
 /** `proc_exit` ends the run with this, carrying the exit code. */
 export class WasiExit extends Error {
@@ -84,7 +90,12 @@ type DirNode = {
 };
 /** The fetch device's file: each opening is one exchange with `handler`. */
 type DeviceNode = { kind: "device"; ino: number; handler: FetchDeviceHandler };
-type Node = FileNode | DirNode | DeviceNode;
+/** A file whose bytes `load` gives the first time the module opens or
+ *  stats it; it then becomes a plain file, or is gone when `load` has none. */
+type LazyNode = { kind: "lazy"; ino: number; load: () => Uint8Array | null };
+type Node = FileNode | DirNode | DeviceNode | LazyNode;
+/** What a path resolves to: a lazy file is loaded on the way. */
+type ResolvedNode = Exclude<Node, LazyNode>;
 
 type Descriptor =
   | { kind: "stdin" }
@@ -111,6 +122,10 @@ export type WasiHostOptions = {
   fileSizeLimit: number;
   /** Offer the fetch device, answering each request with this handler. */
   fetchDevice?: FetchDeviceHandler;
+  /** Offer ICU's data file `name` (`icudt79l.dat`) at `/.goccia/icu`, whose
+   *  bytes `load` gives on the module's first use of ICU, or `null` when it
+   *  cannot: the module then runs without ICU. */
+  icuData?: { name: string; load: () => Uint8Array | null };
   /** Called with each piece of stdout or stderr the host keeps, as the
    *  module writes it, so a caller can show what a run printed even when
    *  the run never returns. */
@@ -227,8 +242,26 @@ export function createWasiHost(options: WasiHostOptions) {
     { kind: "stderr" },
     { kind: "dir", path: [root], preopen: options.preopen.path },
   ];
-  // The device's directory comes after the caller's: FreePascal's runtime
+  // The host's directories come after the caller's: FreePascal's runtime
   // takes the first preopened directory as the current one.
+  if (options.icuData) {
+    const icuDirectory: DirNode = {
+      kind: "dir",
+      ino: nextIno++,
+      readOnly: true,
+      entries: new Map([
+        [
+          options.icuData.name,
+          { kind: "lazy", ino: nextIno++, load: options.icuData.load },
+        ],
+      ]),
+    };
+    fds.push({
+      kind: "dir",
+      path: [icuDirectory],
+      preopen: ICU_DATA_DIRECTORY,
+    });
+  }
   if (options.fetchDevice) {
     const deviceDirectory: DirNode = {
       kind: "dir",
@@ -327,8 +360,37 @@ export function createWasiHost(options: WasiHostOptions) {
    *  node if it exists. A path naming a directory itself (`.`, `a/..`) comes
    *  back as `name: "."` with the chain ending at that directory. */
   type Resolved =
-    | { ok: true; parent: DirNode[]; name: string; node: Node | undefined }
+    | {
+        ok: true;
+        parent: DirNode[];
+        name: string;
+        node: ResolvedNode | undefined;
+      }
     | { ok: false; errno: number };
+
+  /** The entry `name` of `dir`, a lazy file loaded into a plain one (a copy,
+   *  so a write never reaches the loader's bytes) or dropped when it has no
+   *  bytes to give. */
+  const materialize = (
+    dir: DirNode,
+    name: string,
+  ): ResolvedNode | undefined => {
+    const node = dir.entries.get(name);
+    if (node?.kind !== "lazy") return node;
+    const data = node.load();
+    if (!data) {
+      dir.entries.delete(name);
+      return undefined;
+    }
+    const file: FileNode = {
+      kind: "file",
+      ino: node.ino,
+      data: data.slice(),
+      size: data.length,
+    };
+    dir.entries.set(name, file);
+    return file;
+  };
 
   /** Resolve `path` against the directory descriptor `fd`. `..` never climbs
    *  above the preopened directory, and an absolute path is refused: WASI
@@ -350,7 +412,7 @@ export function createWasiHost(options: WasiHostOptions) {
         chain.pop();
         continue;
       }
-      const node = chain[chain.length - 1].entries.get(part);
+      const node = materialize(chain[chain.length - 1], part);
       if (i === parts.length - 1) {
         return { ok: true, parent: chain, name: part, node };
       }

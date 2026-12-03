@@ -14,6 +14,17 @@ export const WASM_MODULE_FILES = {
   testRunner: "GocciaTestRunner.wasm",
 } as const;
 
+/** The directory of a `wasm32-wasip1` archive that holds ICU's data file,
+ *  `icudt<major>l.dat`, which the modules read on their first use of Intl
+ *  (`docs/webassembly.md#icu`). An archive from before ICU was linked in has
+ *  none. */
+export const ICU_DATA_DIRECTORY = "icu";
+const ICU_DATA_FILE = /^icudt\d+l\.dat$/;
+
+/** How a tag's modules are staged. A cached manifest entry staged another
+ *  way (before ICU's data was staged) is staged again. */
+export const WASM_STAGING_REVISION = 2;
+
 /** The URL path the staged modules are served under: `public/engines/` in
  *  the website, so `/engines/<tag>/<sha256 prefix>/<module>`. */
 export const ENGINES_URL_PREFIX = "/engines";
@@ -84,12 +95,32 @@ export function checkWasmImports(bytes: Uint8Array, name: string): void {
 export function wasmModuleUrls(
   tag: string,
   archiveSha256: string,
+  icuDataFile?: string,
 ): Omit<VendorWasmModules, "gzipBytes"> {
   const dir = `${ENGINES_URL_PREFIX}/${encodeURIComponent(tag)}/${archiveSha256.slice(0, DIGEST_DIRECTORY_LENGTH)}`;
   return {
     loader: `${dir}/${WASM_MODULE_FILES.loader}`,
     testRunner: `${dir}/${WASM_MODULE_FILES.testRunner}`,
+    ...(icuDataFile
+      ? { icuData: `${dir}/${ICU_DATA_DIRECTORY}/${icuDataFile}` }
+      : {}),
   };
+}
+
+/** The name of the archive's ICU data file, or `undefined` when it has none.
+ *  Throws when its `icu/` directory holds anything else. */
+export async function findIcuDataFile(
+  archiveRoot: string,
+): Promise<string | undefined> {
+  const dir = path.join(archiveRoot, ICU_DATA_DIRECTORY);
+  if (!existsSync(dir)) return undefined;
+  const files = await readdir(dir);
+  if (files.length !== 1 || !ICU_DATA_FILE.test(files[0])) {
+    throw new Error(
+      `the archive's ${ICU_DATA_DIRECTORY}/ holds ${files.join(", ") || "nothing"}, not one icudt<major>l.dat`,
+    );
+  }
+  return files[0];
 }
 
 /** The file under `publicDir` (the website's `public/`) a URL is served
@@ -101,21 +132,24 @@ export function publicFileForUrl(publicDir: string, url: string): string {
   );
 }
 
-/** Whether both modules of `modules` are staged under `publicDir`. */
+/** Whether both modules of `modules`, and ICU's data when it names it, are
+ *  staged under `publicDir`. */
 export function wasmModulesStaged(
   publicDir: string,
-  modules: Pick<VendorWasmModules, "loader" | "testRunner">,
+  modules: Pick<VendorWasmModules, "loader" | "testRunner" | "icuData">,
 ): boolean {
   return (
     existsSync(publicFileForUrl(publicDir, modules.loader)) &&
-    existsSync(publicFileForUrl(publicDir, modules.testRunner))
+    existsSync(publicFileForUrl(publicDir, modules.testRunner)) &&
+    (modules.icuData === undefined ||
+      existsSync(publicFileForUrl(publicDir, modules.icuData)))
   );
 }
 
-/** Copy the two modules out of an extracted archive into
- *  `publicDir/engines/<tag>/<digest>/`, replacing whatever that tag had
- *  staged before. Throws when either module is missing or is not a
- *  WebAssembly module. */
+/** Copy the two modules, and ICU's data file when the archive has one, out
+ *  of an extracted archive into `publicDir/engines/<tag>/<digest>/`,
+ *  replacing whatever that tag had staged before. Throws when either module
+ *  is missing or is not a WebAssembly module. */
 export async function stageWasmModules(options: {
   archiveRoot: string;
   tag: string;
@@ -134,8 +168,12 @@ export async function stageWasmModules(options: {
     }
     checkWasmImports(bytes, `${file} in the archive of ${tag}`);
   }
-  const urls = wasmModuleUrls(tag, archiveSha256);
-  const gzipBytes = { loader: 0, testRunner: 0 };
+  const icuDataFile = await findIcuDataFile(archiveRoot);
+  const urls = wasmModuleUrls(tag, archiveSha256, icuDataFile);
+  const gzipBytes: NonNullable<VendorWasmModules["gzipBytes"]> = {
+    loader: 0,
+    testRunner: 0,
+  };
   await rm(path.join(publicDir, "engines", tag), {
     recursive: true,
     force: true,
@@ -149,6 +187,15 @@ export async function stageWasmModules(options: {
     await copyFile(path.join(archiveRoot, file), dest);
     // About what a browser downloads: the host compresses wasm in transit.
     gzipBytes[kind] = gzipSync(await readFile(dest)).length;
+  }
+  if (icuDataFile && urls.icuData) {
+    const dest = publicFileForUrl(publicDir, urls.icuData);
+    await mkdir(path.dirname(dest), { recursive: true });
+    await copyFile(
+      path.join(archiveRoot, ICU_DATA_DIRECTORY, icuDataFile),
+      dest,
+    );
+    gzipBytes.icuData = gzipSync(await readFile(dest)).length;
   }
   return { ...urls, gzipBytes };
 }
