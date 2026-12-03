@@ -25,7 +25,10 @@ mode.
 
 Choose one operation before gathering evidence:
 
-- **Fresh review:** judge the bounded change and issue a review verdict.
+- **Fresh review:** judge the bounded change and issue a review verdict. A
+  problem in code the change touches or depends on is a finding when it makes
+  the change incorrect, incomplete or fragile; its remedy goes where the cause
+  is.
 - **Targeted revalidation:** recheck selected prior findings without judging the
   change as a whole.
 - **Combined:** perform both only when the user explicitly requests a fresh
@@ -44,7 +47,7 @@ Remediation is independent of the operation:
 - Fix modes authorize local edits and validation, not commits, pushes, PR
   comments, review-thread changes, deployments, publication, or shared-state
   mutation. Stop remediation for a
-  [material](../software-engineering-excellence/SKILL.md#blockers-and-decisions)
+  [material](../deliver/SKILL.md#decisions-that-belong-to-the-person)
   product, architecture, security, compatibility, or scope decision.
 - A request to save JSON authorizes only the named findings artifact; it does
   not authorize remediation.
@@ -56,10 +59,11 @@ Remediation is independent of the operation:
   severities become visible.
 - Search the complete mapped scope; do not stop after the first or
   highest-severity issue.
-- Delegate review lanes by default when the host supports subagents and the
-  scope is not trivial. A small change, such as a few lines in one file, stays
-  local. `no-subagents` or an equivalent user instruction keeps the whole review
-  local. When the review delegates lanes, read
+- Delegate review lanes by default when the host supports subagents. When this
+  session wrote the change, the whole review runs in a fresh context, a
+  subagent or separate process given the change and its claim sources, not this
+  session's reasoning. `no-subagents` or an equivalent user instruction keeps
+  the whole review local. When the review delegates lanes, read
   [references/subagent-lanes.md](references/subagent-lanes.md) before
   publishing the lane map. While lanes run, the coordinator continues its own
   lane-independent work, such as running the project gate.
@@ -147,8 +151,8 @@ Apply these requirements across the mapped finding scope.
 
 - Establish the repository's relevant gate from current evidence or run the
   missing checks. In a composed workflow the caller owns the aggregate gate.
-  Reuse passing checks and real-interface evidence for matching content, command,
-  environment, and coverage; rerun after changes, failures, gaps, or unresolved
+  Reuse passing gate checks for matching content, command, environment, and
+  coverage; rerun after changes, failures, gaps, or unresolved
   concerns. Preserve independent review judgment. Do not restate clear tooling
   failures.
 - Reproduce each changed observable behavior through the real interface. Cover
@@ -158,8 +162,8 @@ Apply these requirements across the mapped finding scope.
   non-UI changes, exercise the real API, CLI, library entry point, job,
   migration, packaging, or deployment path.
 - Record setup, action or command, input, expected result, and observed result.
-  Credit returned results or matching stored evidence; a request, acknowledgment,
-  or expected outcome is not an observed result. Re-run a check that returned
+  Credit returned results; a request, acknowledgment, or expected outcome is
+  not an observed result. Re-run a check that returned
   no result; mark a result that cannot be obtained `unverified` and source-only
   conclusions `static only`.
 - Verify that changed tests fail for the relevant wrong behavior and assert
@@ -207,8 +211,7 @@ when active, is defined in its reference.
 
 ### De-duplication
 
-Apply four separate checks across the bounded change and its minimum supporting
-context:
+Apply four separate checks.
 
 - **Implementation:** find repeated code, logic, tests, fixtures, configuration,
   schemas, workflows, documentation, or competing representations of one
@@ -221,13 +224,9 @@ context:
 - **Output:** combine candidates with the same cause, impact, and remedy into one
   finding, preserve provenance, and explicitly reconcile contradictory evidence.
 
-Do not expand finding scope beyond the bounded change. Duplication visible only
-in supporting context can support an in-scope finding but is not a separate
-finding there.
-
 ### Claim and specification
 
-Find missing or partial requirements, incorrect behavior, and unrequested scope.
+Find missing or partial requirements and incorrect behavior.
 Cite the originating requirement or identify the claim as inferred.
 
 ### Engineering quality
@@ -235,8 +234,7 @@ Cite the originating requirement or identify the claim as inferred.
 - Trace changed inputs, authorization, state transitions, failures, retries,
   concurrency, idempotency, deletions, and side effects where relevant.
 - Search the live repository before accepting new helpers, patterns, formats, or
-  abstractions. A second representation or implementation of the same concept
-  is a defect unless the repository documents why it exists.
+  abstractions.
 - Prefer deletion, reuse, direct control flow, and existing dependencies. Report
   dead paths, duplication, speculative layers, needless wrappers, one-use
   indirection, and custom code already provided by the platform or dependencies.
@@ -251,8 +249,7 @@ Cite the originating requirement or identify the claim as inferred.
   co-signal.
 - Treat generic best practice and remembered library behavior as leads only.
   Verify findings against the checked-out code, exact installed version, and
-  current official documentation or source. Repository decisions override
-  generic preferences.
+  current official documentation or source.
 
 ## Fresh-review report
 
@@ -272,7 +269,7 @@ skill's step. Started directly, continue under the
 [delivery settings](../deliver/SKILL.md#delivery-settings); with
 `entry-points: deliver`, the reviewed change and its validated findings go on
 to `/deliver`, which fixes the findings, verifies and publishes the change up to
-the configured endpoint (`ready-to-merge` when there is no `ORCHESTRATION.md`).
+the configured endpoint (its default when `ORCHESTRATION.md` sets none).
 With `stop`, end with this report.
 
 Include:

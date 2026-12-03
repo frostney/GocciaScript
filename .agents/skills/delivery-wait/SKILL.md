@@ -36,6 +36,10 @@ longer. These rules keep a wait armed for as long as the transition needs:
 - Keep one running wait per state file. Never detach a wait from the host, for
   example with `setsid`, `nohup` or `&`: a detached process cannot resume the
   session.
+- Leave pacing to the helper. It keeps its own use of the account's shared
+  REST budget low, as [GitHub budget](#github-budget) describes, so do not
+  poll the same state beside it with `gh run list`, `gh api` or `gh pr checks`
+  loops.
 - While a wait runs, do not inspect the state it covers. Act on its result.
 
 The `address-feedback` CodeRabbit adapter's `run` follows the same rules. It
@@ -64,7 +68,22 @@ the returned exit status and result before resuming dependent work. Do not use
 foreground `gh pr checks --watch`, sleep loops, repeated `gh pr view`, or
 repeated output/status reads to keep a lane alive. A worker with pending work
 returns its handle and next transition to its coordinator, not a completion
-claim; do not create another worker just to poll it.
+claim; do not create another worker just to poll it. A coordinator that
+receives a report saying work is still running treats it as pending, not as the
+lane's result: it takes over the wait and keeps its own wake for the final
+result. If the host does not guarantee a later notification, it continues the
+work in a new task round or uses the fallback below.
+
+A closing message that names a pending transition is a park, not a finish. Before
+ending the turn, check each one against a wake this agent armed that is still
+live: a tracked background command, a host PR watch where the host's rules allow
+one, or a delegated task that will report back. Otherwise hand it to the person
+explicitly as theirs to do. Do not promise to follow work that cannot wake this
+session, such as another top-level thread, another machine or another person's
+session, unless a tracked wait covers it; hand it over, or use the fallback
+below with a stated check time. Prefer a tracked `delivery-wait` command for
+CI, check and review transitions over timer-based wakeups; a host PR watch may
+complement it.
 
 If the host cannot notify or resume the owner, make one bounded status check,
 record the missing capability and an explicit next check time or event, and
@@ -87,26 +106,134 @@ through `--state`.
 
 ## Invocation
 
+The first argument is the operation, `wait` or `inspect`, and the kind follows
+it. A kind alone, such as `delivery_wait.py checks-terminal`, is rejected. The
+path is relative to this skill directory, and the helper runs the same with or
+without `python3 -I`:
+
+```sh
+python3 scripts/delivery_wait.py wait checks-terminal --repo <owner/repo> \
+  --pr <number> --head <sha> --all-workflows \
+  --deadline <ISO 8601> --json
+```
+
 `wait <kind> --repo <owner/repo> --deadline <ISO 8601> [--interval <seconds>]
 [--state <path>] [--json]` runs a wait; `inspect <kind>` takes the
-same identity flags without `--deadline`, `--interval`, or `--state`. Each kind
-requires its own identity flags:
+same identity flags without `--deadline`, `--interval`, or `--state`. Every
+`<sha>` is a commit's full SHA: GitHub lists runs only by it, and a short SHA
+matches no run without an error, so the helper refuses one, in every kind and
+before asking GitHub, and names the full SHA's source (`git rev-parse`). An
+uppercase full SHA names the same commit and is read in lowercase. Each kind
+requires its own identity flags, which `--help` also lists:
 
-- `checks-terminal`: `--pr <number>`, `--head <sha>`, and `--all-workflows`,
-  one `--check <name>` per expected check context, or both. A run with neither
-  exits with an operational error instead of waiting.
+- `checks-terminal`: `--head <sha>`, and `--all-workflows`, one
+  `--check <name>` per expected check context, or both. A run with neither
+  exits with an operational error instead of waiting. With `--pr <number>` it
+  waits on that pull request's head. Without `--pr` it waits on the commit
+  itself, such as a merge commit on the default branch after a merge:
+  `--head` is then the commit SHA, which `pr-merged` reports as
+  `mergeCommit`, and `--check` reads that commit's own checks and statuses.
+  A commit has no head to move, so the head-lag rules below do not apply.
   - `--all-workflows` needs no check names. It finds every GitHub Actions
     workflow run for the exact head and every job in each run's latest attempt.
+    Of several runs of one workflow for the same event, only the newest
+    counts, as for GitHub's own merge checks: GitHub numbers runs and check
+    suites in creation order, whichever run was cancelled. An older run is
+    reported with `superseded` and decides nothing.
     It waits while there is no run, or while any run or job is queued, in
     progress, waiting, pending or requested. It reports `changed` as soon as a
     run or job ends in failure, cancelled, timed out, action required or
-    another non-success conclusion. It reports `satisfied` only when every run
+    another non-success conclusion, except a cancelled duplicate run, below.
+    It reports `satisfied` only when every run
     and job succeeded, was skipped or was neutral, and two consecutive
-    observations one interval apart show the same census. Jobs added by later
+    observations one interval apart show the same runs, jobs and named checks. Jobs added by later
     matrix or `needs` stages keep their run in progress. A run started after
     another run finishes shows up in the second observation. `inspect` cannot
     confirm a stable census, so it reports `waiting` instead of `satisfied` for
     an all-success snapshot.
+  - One event can start two runs of a workflow on the same head, and a
+    `concurrency` group with `cancel-in-progress` cancels whichever joined it
+    first, which can be the newer run. GitHub then counts that cancelled run
+    and blocks merging, although the older run passed. The wait marks such a
+    newest run with `cancelledDuplicate` instead of counting it as a failure
+    when it raced the older run: both come from the same branch of the same
+    repository and, where GitHub names their pull requests, belong to this
+    one (without `--pr`, where both name pull requests, they share one), the
+    older run, on its first attempt, had started before the
+    newer one was cancelled and was still running then, and no job of the
+    cancelled run failed another way. While that older run has not finished,
+    the wait waits for it. Once it has passed and every other run on the
+    head has finished, so that a rerun cannot cancel a workflow sharing its
+    concurrency group, the wait reports `recoverable` after the same two
+    identical observations that `satisfied` needs, unless another run,
+    job or named check failed, which is `changed`. A cancelled newest run
+    beside only failed older runs is an ordinary failure, and so is one
+    cancelled after the older run finished, one with a failed job and one
+    cancelled again after its rerun. A cancelled named check left from an
+    earlier attempt, of a rerun that has not finished or that passed with a
+    job of that name, waits for that run's jobs. A cancelled job or named
+    check of a first attempt that has an older run of its source waits for
+    its run to complete. `inspect` reports a cancelled duplicate as `waiting`, naming
+    the rerun.
+  - A run whose event GitHub records on the default branch's latest commit,
+    whatever started it, says nothing about that commit: `repository_dispatch`,
+    `workflow_run`, `schedule`, `check_run`, `check_suite`, `status`, and
+    activity on issues, comments, labels, discussions and the repository.
+    After a merge, these arrive on the merge commit from other work, such as a
+    deployment gate dispatched for an earlier commit or another pull
+    request's chained build. `--all-workflows` lists them under `unboundRuns`
+    without reading their jobs, and they decide nothing, and neither do their
+    check runs, even under a `--check` name; a commit status still counts.
+    While one is still running, a cancelled duplicate is not yet
+    `recoverable`, since a rerun could cancel it. To await one that is yours,
+    such as the gate dispatched for your own deployment, find it from its own
+    record and wait on it with `workflow-terminal`, or name the commit status
+    it posts on your commit with `--check`. A `pull_request_target` run is
+    recorded on the pull request's head and counts.
+  - Some workflows cancel their own run by design and are started again,
+    such as a build that cancels itself while an image it needs waits for a
+    runner and is rerun once the image is pushed. A repository declares them
+    by name in the frontmatter of the `ORCHESTRATION.md` at its root on the
+    default branch, as `restarted-after-cancel: ["Data Plane Shadow Build"]`,
+    a block list of `- name` lines, or one name. The wait reads that file
+    only once a census holds a cancelled run, and a file it cannot read
+    declares nothing. A cancelled run of a declared workflow with no job that
+    failed another way is decided by its restart: a newer run of the same
+    workflow on the head, of any event, that started after the cancel
+    (`restartedAs`); on the default branch's tip, where GitHub records them,
+    a newer `workflow_run` or `repository_dispatch` run of that workflow
+    that started after the cancel, by its own result; or, with neither yet,
+    its next attempt, while it is marked `restartsAfterCancel` and keeps the
+    wait waiting. A run that started with the cancelled one, such as its
+    push run, a scheduled run or one whose jobs all skipped is no restart,
+    and a restart that cancels again keeps the wait waiting. An unbound
+    restart's own checks never reach the census, so a named check of the run
+    it restarts passes once that restart has passed. A declared run whose jobs show `cancelled`
+    before the run completes waits for its conclusion. Its cancelled named
+    checks wait with it. If no restart comes, the wait runs to its deadline;
+    the observation's runs mark the one it waited for, and `inspect` names it.
+  - GitHub sends a pull request's `pull_request` event, which its workflows
+    start from, only once it has computed the pull request's mergeability.
+    For a pull request it never computes, as seen on a stack layer that
+    `gh stack link` opened, no run appears at all, not even a queued one.
+    With `--all-workflows --pr`, while the head has no workflow run the
+    observation's `noRuns` records the mergeability GitHub reports and, in
+    `wait`, since when, kept in the checkpoint. After ten minutes with no run,
+    when mergeability is `UNKNOWN`, the wait reports `stalled`, with
+    `noRuns.dispatch`: the head's `branch`, the active workflows that run on
+    `pull_request` and take `workflow_dispatch` (`candidates`), the
+    `pull_request` workflows that do not (`notDispatchable`), the workflow
+    files it could not read (`unread`), and `fork`, true when the head's
+    branch is in a fork, which gets no candidates. Only the event names at the
+    first level of a workflow's top-level `on:` count, not its inputs or
+    filters; workflows without `pull_request` there,
+    `pull_request_target` ones included, are left out, and branch, path and
+    type filters are not evaluated. A wait resumed after a `stalled` result
+    reports it again only after two more minutes with no run from the resume,
+    so dispatched runs have time to appear. A
+    run on the head ends the silence. Ten minutes with no run while GitHub has
+    computed mergeability goes on waiting: the repository may run nothing for
+    the pull request.
   - `--all-workflows` does not cover commit statuses or check runs from other
     apps, such as CodeRabbit or Vercel. Add a `--check` for each one the caller
     needs; the wait then also requires those contexts to succeed.
@@ -118,15 +245,20 @@ requires its own identity flags:
     needs both runs to pass. From one source only the newest check suite
     counts, so a re-run, a run cancelled by a newer one or a re-check after an
     edit replaces the older run, whichever started first. A commit status
-    counts by its latest state.
+    counts by its latest state. Telling a cancelled duplicate run from a
+    cancelled check needs the run census, so only `--all-workflows` reports
+    it as `recoverable`; with `--all-workflows`, a named check from that run
+    fails with it.
   - `--check` alone judges only the named contexts, whatever else is still
     running for the head. Use it only when the complete expected set is known,
     such as the repository's required status checks. Checks visible at wait
     time are not that set: workflows add jobs in stages.
 - `pr-merged`: `--pr <number>` and `--head <sha>`. It reports `changed` when
   the pull request is closed without merging.
-- `workflow-terminal`: `--run-id <id>` and `--head <sha>`. Use it for a
-  dispatched or other run whose checks do not appear on the pull request.
+- `workflow-terminal`: `--run-id <id>`. Use it for a dispatched or other run
+  whose checks do not appear on the pull request. A run keeps its commit, so
+  `--head <sha>` is optional: given, it reports `invalidated` when the run is
+  for another commit.
 - `tag-target`: `--tag <name>` and `--head <sha>`.
 - `release-assets`: `--tag <name>`, `--head <sha>`, and one `--asset <name>` per
   required asset.
@@ -148,10 +280,49 @@ an existing wait can resume with a different REST page size.
 `--json` prints one envelope whose `state` is the result. Only `satisfied`
 establishes the awaited fact. `changed` means a check or workflow reached a
 non-success terminal result or other relevant state moved; inspect it before
-deciding. `invalidated` means the expected head, ref, or saved identity no
-longer matches, `timed-out` means the deadline passed, and `cancelled` means
-the wait was interrupted. These exit 0; `operational-error` exits 2. `inspect`
-can also report `waiting`.
+deciding. `recoverable`, from `checks-terminal --all-workflows`, means a run
+is a cancelled duplicate whose older run passed, nothing else has failed and
+no other run on the head is still running. Each such run's
+`cancelledDuplicate.rerun` holds the `gh run rerun` command that replaces its
+result. Run one, wait again on the same head, and run the next one the new
+result names: reruns that share a concurrency group would cancel each other.
+If `gh run rerun` reports that the run is already running, the rerun was
+accepted; wait again. The wait sees only the head's own runs, so a group that
+spans other branches can still lose a run elsewhere to the rerun. A rerun
+retries the same commit; it is never a reason to bypass a required check or
+merge protection. `stalled`, from
+`checks-terminal --all-workflows --pr`, means GitHub has started no workflow
+run for the head in ten minutes and has not computed the pull request's
+mergeability, so it has not sent the event the workflows start from. Start
+the candidates that give the pull request its checks with
+`gh workflow run FILE --repo REPO --ref BRANCH`, then wait again on the same
+head: the dispatched runs are on the head and count in its census. Read what a
+workflow's `workflow_dispatch` does first; a dispatch can do more than its
+pull request run, such as deploying, and jobs that run only for `pull_request`
+events skip, which the census counts as passing. A dispatched run whose jobs
+all skipped is no evidence. A workflow without `workflow_dispatch`
+cannot start that way; if it is required, if a needed one is in `unread`, or
+if there is no candidate, as for a fork's branch, report the stall. `invalidated` means the
+expected head, ref, or saved identity no longer matches, `timed-out` means the
+deadline passed, and `cancelled` means the wait was interrupted. These exit 0;
+`operational-error` exits 2. `inspect` can also report `waiting`.
+
+GitHub moves a pull request's head to a pushed commit some seconds after
+`git push` returns, so `checks-terminal` and `pr-merged` can be armed right
+after a push, and so can `address-feedback`'s review wait and CodeRabbit
+`run`. Until the wait has seen the expected head, a head that is an
+ancestor of it, one it diverged from as after a force-push, or any head while
+GitHub does not yet know the expected commit is recorded as `headLag` and
+keeps the wait `waiting` for five minutes from the first such observation,
+across runs on the same `--state`. The wait looks again when the five minutes
+end, whatever `--interval` is, unless GitHub's limits hold the read. A head
+that descends from the expected commit is a later push and reports
+`invalidated` at once, and so does any other head once the wait has seen the
+expected one, which the state file keeps, or once the five minutes have
+passed: then check that the push reached the pull request's branch. The
+CodeRabbit `run` keeps no state file, so its five minutes start with each
+run, and it posts no trigger while it waits for the head; on a closed pull
+request it reports `closed` instead, unless the head is a later commit.
 
 Use `inspect` for a single authoritative delivery snapshot and `wait` to
 await a transition. Supported predicates are exact-head checks,
@@ -164,3 +335,37 @@ raw API payloads.
 The helper uses authenticated `gh` transport. GraphQL is primary. A REST
 fallback is used only when GraphQL is rate-limited and REST preserves the same
 fact, or when GitHub exposes the fact only through REST.
+
+## GitHub budget
+
+Every agent and person signed in to one GitHub account shares its hourly REST
+budget of 5,000 requests, and the publication guard and reviews need some of
+it. A workflow census reads the head's runs and each run's jobs through REST,
+so the helper keeps that use low:
+
+- Each REST read repeats the ETag of its last answer. GitHub answers an
+  unchanged resource with 304 Not Modified, which its rate limit does not
+  count, so runs that sit in a queue cost next to nothing after the first
+  observation. `metrics.notModified` counts these reads.
+- Each REST answer reports how much of the budget is left. A wait's
+  allowance in each hourly window is a quarter of what was left above 1,000
+  when it first saw that window. After an observation that spent budget, the
+  wait stretches `--interval` to spread the rest of its allowance evenly up to
+  the reset. The allowance is checked between observations, so one
+  observation can go past it. Once the allowance is used up, the wait reads
+  nothing more until the reset. With fewer than 1,000 requests left it makes
+  no REST read at all until the reset, not even the next page of a census. Several waits on one account therefore slow each other
+  down instead of emptying the budget. An observation that spent nothing
+  keeps `--interval`.
+- A rate-limited read, including a 429 or a secondary limit, retries after
+  the reset or the `Retry-After` GitHub gives, or a minute later when a
+  secondary limit names no time, rather than every `--interval`. When that falls after `--deadline`, the wait ends at the
+  deadline without another read and names the time in its reason. The
+  checkpoint keeps that time and the window's allowance under
+  `githubLimits`, so a wait run again with the same `--state` honours them
+  before its first read.
+- The reserve is 1,000, or a fifth of a smaller budget such as a GitHub
+  Actions token's 1,000 an hour.
+- `inspect` takes its one snapshot even below the reserve.
+
+The checkpoint's `nextAttemptAt` shows when the next observation is due.

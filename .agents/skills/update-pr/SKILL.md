@@ -22,7 +22,7 @@ and current metadata. The request includes resolving routine conflicts and
 running the declared PR gate; merging belongs to `/deliver` under the
 [delivery settings](../deliver/SKILL.md#delivery-settings). Reuse the selected target
 and prior authorization. Ask only when the intended PR, a
-[material](../software-engineering-excellence/SKILL.md#blockers-and-decisions)
+[material](../deliver/SKILL.md#decisions-that-belong-to-the-person)
 conflict-resolution choice or another material choice within this update
 remains unclear.
 
@@ -47,10 +47,13 @@ not block the update.
    both sides' required behavior in additive conflicts; regenerate generated
    files using the project's tool. Continue through validation when
    the resolution is established. For a verified native stack, capture remote
-   heads and use the guarded `gh stack sync` or narrower official stack
-   operation; never use raw rebase or force-push commands.
+   heads and follow the stack reference's
+   [guarded rewrite exception](../git-workflow/references/github-stacks.md#guarded-rewrite-exception),
+   which rewrites layers with open PRs only once, just before the whole stack
+   merges, apart from the merge fallback and retarget cases it names; never use
+   raw rebase or force-push commands.
 4. Apply `/code-review fix-all` and `/test-against-spec fix` to the changed
-   behavior, including any baseline integration. Reuse only evidence whose
+   behavior, including any baseline integration. Reuse only their results whose
    content, command, environment and coverage still match; a baseline merge or
    edit invalidates the checks it affects. Run missing or invalidated checks. Repair every verified in-scope requirement
    gap through `/implement`'s development loop, then establish the declared PR
@@ -84,13 +87,13 @@ not block the update.
    publication guard rewrote and observed validation. Include stack position
    and rewritten branches when applicable.
    Distinguish passed local checks from pending current-head CI. A draft PR
-   stays draft until `delivery-wait` observes every required check green on the
+   stays draft until `delivery-wait` observes every check green on the
    pushed head; only then may it be marked ready for review. Return the
    exact current head and next transition to the active publication or delivery
    caller; that caller continues through CI and feedback. Started directly,
    continue under the [delivery settings](../deliver/SKILL.md#delivery-settings);
    with `entry-points: deliver`, the pushed head goes on to `/deliver`, which
    awaits its CI and review and takes the PR to the configured endpoint
-   (`ready-to-merge` when there is no `ORCHESTRATION.md`). With `stop`, end
+   (its default when `ORCHESTRATION.md` sets none). With `stop`, end
    with this report.
    Report missing walkthrough requirements with remedies.

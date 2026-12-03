@@ -10,12 +10,16 @@ to verify, not gate state.
 Record the repository, PR number or URL, and final head object ID. A PR is
 `ready` only when all conditions are simultaneously observed for that head:
 
-- every required behavior has current observed functional evidence for the
-  final content;
+- every required behavior has a current passing `/test-against-spec` result
+  for the final content;
 - every requirement without executable behavior has current evidence from code
   review or the project gate;
 - the repository's declared gate passed for that same final content;
-- every required check is terminal and successful;
+- that final content has a completed `/code-review`, with every finding fixed
+  or dispositioned; another reviewer's review does not replace it;
+- every check and commit status on that head is terminal and passed, whether
+  or not the repository requires it for merging; skipped and neutral count as
+  passed, and of several runs from one source only the newest counts;
 - when the repository's declared full-CI rule requires a full or extended CI
   run for this change, that run succeeded for this head;
 - GitHub reports the PR mergeable without conflict, and its `mergeStateStatus`
@@ -31,6 +35,31 @@ Record the repository, PR number or URL, and final head object ID. A PR is
   and
 - no CI, verdict, finding, reply, or thread-readiness evidence belongs only to a
   previous head.
+
+GitHub calling the PR mergeable does not satisfy the check condition: it
+reports on the checks merging requires and ignores the rest. Only repository
+policy can declare a check advisory; without that, a check that failed, was
+cancelled, timed out or needs action keeps the PR from ready, and one still
+queued or running keeps it pending. Await the whole set through
+`delivery-wait`'s `checks-terminal` with the PR's `--pr`: `--all-workflows` where the repository
+runs GitHub Actions on the head, and one `--check` for each commit status or
+other app's check on it. Where nothing runs in Actions, or policy declares an
+Actions workflow advisory, name every other check with `--check` instead,
+because `--all-workflows` waits for a run to appear and counts every
+workflow. A `recoverable` result names a cancelled duplicate run that GitHub
+counts in place of an older run that passed: rerun it with the command the
+result gives and await `checks-terminal` again on the same head, one rerun
+at a time when it names several. A `stalled` result means GitHub started no
+workflow for the head and never computed the PR's mergeability: dispatch on
+the head's branch the candidate workflows it names that give the PR its
+checks, after reading what each one's dispatch does and checking that its jobs
+run rather than skip outside `pull_request` events, and await
+`checks-terminal` again on the same head. Report the stall when there is no
+candidate, a required workflow cannot be dispatched, or a needed one's file
+could not be read (`unread`). The PR
+stays pending until that wait reports `satisfied`. A `recoverable` rerun needs
+no decision from the person, and the cancelled run never justifies bypassing a
+required check.
 
 Resolving without replying does not satisfy the gate. An automation's reply to
 a maintainer reply in a thread that is now resolved answers that reply rather
@@ -172,7 +201,7 @@ for review" and GitHub identifies the PR author as a bot. No CodeRabbit review
 is expected, so this state satisfies its review gate without a trigger or
 human intervention. The same status on a human-authored PR and every other
 skip reason keep their existing treatment. Findings, threads, other active
-automation and required checks still need to pass their gates.
+automation and checks still need to pass their gates.
 
 | State | Reported by | Workflow |
 | --- | --- | --- |
@@ -182,7 +211,7 @@ automation and required checks still need to pass their gates.
 | `not-active` | `run`, `status` | CodeRabbit is not in use on this repository, so no CodeRabbit review applies and nothing was triggered. Continue the remaining gates. |
 | `satisfied` | `status` | Every head is complete or has a `bot-skip` or `not-active` exemption. |
 | `trigger-incremental`, `trigger-full` | `run`, `status` | Pending: `run`, which posts it. |
-| `awaiting-automatic`, `triggered`, `in-progress`, `waiting` | `run`, `status` | Pending: `run` waits; after its deadline, `run` again. `triggered` also covers a trigger on another open PR of the same head, for up to 10 minutes. |
+| `awaiting-automatic`, `triggered`, `in-progress`, `waiting` | `run`, `status` | Pending: `run` waits; after its deadline, `run` again. `triggered` also covers a trigger on another open PR of the same head, for up to 10 minutes. `waiting` with `headLag` means GitHub has not yet moved the PR's head to the pushed commit; `run` waits up to five minutes for it, as [`delivery-wait`](../../delivery-wait/SKILL.md#results) describes. |
 | `rate-limited-unknown-wait` | `run`, `status` | Pending: CodeRabbit refused the head without a wait the adapter can read. `run` waits until `retryAt`, 15, 30 or 60 minutes after the head's first, second or third refusal since its latest push, open or ready event, then posts one trigger. A refusal counts once for each such event or trigger on any open PR of the head. Never trigger by hand. |
 | `pending` | `run`, `status` | A head is pending, or GitHub was unreachable until the deadline: `run` again. |
 | `lock-held` | `run` | Pending: another `run` holds the trigger lock; `run` again later. |
@@ -198,7 +227,7 @@ automation and required checks still need to pass their gates.
 | `blocked-lock-loss` | `run`, `status` | Blocked: CodeRabbit stopped the head's review after lock loss again after one retry. A person checks CodeRabbit on the PR, then triggers again or pushes. |
 | `blocked-unconfirmed`, `unrecognized-status` | `run`, `status` | Blocked: escalate to a person. |
 | `closed` | `run`, `status` | Stop. |
-| `invalidated` | `run`, `status` | The head changed: restart on the new head. |
+| `invalidated` | `run`, `status` | The head changed: restart on the new head. When the reason says GitHub still showed another head after five minutes, first check that the push reached the PR's branch. |
 | `operational-error` | `run`, `status` | Report the error; a person fixes the arguments or GitHub access. |
 
 ## Result contract
@@ -208,7 +237,7 @@ Return:
 - repository and PR identity;
 - exact head object ID;
 - `state`: `ready`, `pending`, `blocked`, or `merged`;
-- required-CI terminal state;
+- CI terminal state, naming any check that has not passed;
 - each active automation and its exact-head terminal state;
 - raw finding-surface count and the disposition of every inspected surface;
 - actionable current-head finding count;

@@ -101,8 +101,9 @@ PR's author with the authenticated GitHub user first.
   only confirms fixes, edit the latest such comment instead.
 
 Record what the author acts on: each review's open findings or that none are
-open, and the checks' result on that head. Routine test narration and command
-logs stay out. Replies to a review thread stay in that thread.
+open, each requirement's `/test-against-spec` result with how it was
+exercised, and the checks' result on that head. Routine test narration and
+command logs stay out. Replies to a review thread stay in that thread.
 
 ```markdown
 ---
@@ -110,5 +111,7 @@ logs stay out. Replies to a review thread stay in that thread.
 Edit: `1a2b3c4` reviewed
 
 - Code review: two findings fixed, none open.
+- Spec test: the export of every order passed through the CLI; a failed page
+  exits 1 with no file, passed.
 - CI: every workflow run passed on `1a2b3c4`.
 ```

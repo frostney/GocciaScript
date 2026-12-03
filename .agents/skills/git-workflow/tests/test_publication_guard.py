@@ -3,6 +3,8 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -38,13 +40,17 @@ PUBLIC_GIST = "fedcba9876543210fedcba9876543210"
 
 # Repositories absent from this table answer 404; example-flaky answers 502, and
 # FAKE_GH_FAIL names further calls that answer 502: user, orgs, or lookup (every
-# reference lookup, while the destination check still answers).
+# reference lookup, while the destination check still answers). In it, rest
+# makes every REST call answer that the rate limit is spent, and graphql does
+# the same for GraphQL.
 FAKE_GH = textwrap.dedent(f"""\
     #!{sys.executable}
     import json, os, sys
     args = sys.argv[1:]
     with open(os.environ["FAKE_GH_LOG"], "a") as log:
         log.write(" ".join(args) + "\\n")
+    with open(os.environ["FAKE_GH_LOG"]) as log:
+        earlier_lookups = sum(" repos/" in line for line in log) - 1
     host = "github.com"
     if "--hostname" in args:
         at = args.index("--hostname")
@@ -60,6 +66,23 @@ FAKE_GH = textwrap.dedent(f"""\
     def bad_gateway():
         sys.exit(print("gh: Bad Gateway (HTTP 502)", file=sys.stderr) or 1)
 
+    def spent(kind):
+        sys.exit(print(f"gh: {{kind}} rate limit exceeded for user ID 1. (HTTP 403)", file=sys.stderr) or 1)
+
+    if args[:2] == ["api", "graphql"]:
+        if "graphql" in fail:
+            spent("GraphQL API")
+        fields = dict(arg.split("=", 1) for arg in args if "=" in arg and not arg.startswith("."))
+        if "viewer" in fields["query"]:
+            sys.exit(print("example-user\\nexample-private"))
+        slug = (fields["owner"] + "/" + fields["name"]).lower()
+        if slug not in visibility:
+            print(json.dumps({{"data": {{"repository": None}}, "errors": [{{"type": "NOT_FOUND", "path": ["repository"]}}]}}))
+            sys.exit(print("gh: Could not resolve to a Repository", file=sys.stderr) or 1)
+        answer = "SECRET" if "oddgraphql" in fail else visibility[slug].upper()
+        sys.exit(print(json.dumps({{"data": {{"repository": {{"visibility": answer}}}}}})))
+    if "rest" in fail and args[0] == "api":
+        spent("API")
     if args[:2] == ["repo", "view"]:
         print(os.environ.get("FAKE_GH_REPO", "octocat/Hello-World"))
     elif args[:2] == ["api", "user"]:
@@ -77,11 +100,13 @@ FAKE_GH = textwrap.dedent(f"""\
         print(json.dumps({{"id": gist, "public": gists[gist]}}))
     elif args[0] == "api" and args[1].startswith("repos/"):
         slug = args[1].removeprefix("repos/").lower()
-        if slug.startswith("example-flaky/") or ("lookup" in fail and "--jq" not in args):
+        if slug.startswith("example-flaky/") or ("lookup" in fail and earlier_lookups):
             bad_gateway()
         if slug not in visibility:
             sys.exit(print("gh: Not Found (HTTP 404)", file=sys.stderr) or 1)
         body = {{"visibility": visibility[slug], "private": visibility[slug] != "public"}}
+        if "blank" in fail:
+            sys.exit(print(""))
         print(body["visibility"] if "--jq" in args else json.dumps(body))
     else:
         sys.exit(print("unexpected fake gh call: " + repr(args), file=sys.stderr) or 1)
@@ -186,6 +211,38 @@ class PublicationGuardTests(unittest.TestCase):
         self.assertIn("nothing to rewrite", self.guard("staged"))
         self.assertEqual(self.staged("notes.md"), text)
         self.assertEqual(self.staged_json("a.json"), {"repo": PUBLIC, "pr": 12, "head": SHA})
+
+    def test_uploaded_attachment_urls_are_untouched(self):
+        # Files uploaded to issues, pull requests and comments, including by gh --attach,
+        # live under github.com/user-attachments, which names no repository.
+        text = ("| Before | After |\n| --- | --- |\n"
+                "| ![Before](https://github.com/user-attachments/assets/0f1e2d3c-1111-4222-8333-944445555666) "
+                "| ![After](https://github.com/user-attachments/assets/1a2b3c4d-5555-4666-8777-988889999000) |\n\n"
+                "[Log](https://github.com/user-attachments/files/123456/run.log)\n")
+        title = self.write("title", "fix: keep the selected month")
+        body = self.write("body", text)
+        self.assertIn("nothing to rewrite", self.guard("pr", "--title-file", str(title), "--body-file", str(body)))
+        self.assertEqual(body.read_text(), text)
+        self.stage({"notes.md": text})
+        self.assertIn("nothing to rewrite", self.guard("staged"))
+        self.assertEqual(self.staged("notes.md"), text)
+        self.assertNotIn("repos/user-attachments", self.log.read_text())
+
+    def test_attachment_url_survives_a_private_reference_with_the_same_name(self):
+        # An issue-shaped mention of the attachment route makes its key private;
+        # the uploaded image beside it still names no repository. The mention is
+        # built at run time so the guard does not rewrite this file on commit.
+        route = "/".join(("user-attachments", "assets"))
+        image = "![After](https://github.com/user-attachments/assets/0f1e2d3c-1111-4222-8333-944445555666)"
+        title = self.write("title", "fix: keep the selected month")
+        # On the REST API and raw-file hosts the same segments name a repository.
+        api = f"https://api.github.com/repos/{route}/pulls/4"
+        raw = f"https://raw.githubusercontent.com/{route}/main/a.txt"
+        body = self.write("body", f"{image}\n\nSee {route}#123, {api} and {raw}.\n")
+        self.assertIn("references 3", self.guard("pr", "--title-file", str(title), "--body-file", str(body)))
+        self.assertEqual(body.read_text(),
+                         f"{image}\n\nSee an issue or pull request in a private repository, "
+                         "a pull request in a private repository and a private repository.\n")
 
     def test_private_slug_in_json_maps_to_a_stable_placeholder_across_files_and_runs(self):
         self.stage({"one.json": {"repo": PRIVATE}, "two.json": {"source": f"https://github.com/{PRIVATE}"},
@@ -442,6 +499,7 @@ class PublicationGuardTests(unittest.TestCase):
     def test_pr_destination_is_the_base_repository_given(self):
         body = self.write("body", f"See {PRIVATE}#3\n")
         self.assertEqual(self.run_guard("pr", "--body-file", str(body)).returncode, 2)
+        os.replace(f"{body}.unchecked", body)  # A failed run withholds the files it was given.
         self.assertIn(f"{PRIVATE} is not public", self.guard("pr", "--body-file", str(body), repo=PRIVATE))
         self.assertIn("is not public", self.guard("pr", "--body-file", str(body),
                                                   repo="code.example.invalid/example-org/example-tool"))
@@ -565,7 +623,171 @@ class PublicationGuardTests(unittest.TestCase):
             result = self.run_guard("staged", "--message-file", str(message))
             self.assertEqual(result.returncode, 2)
             self.assertIn("as UTF-8 text", result.stderr)
-        self.assertEqual(latin.read_bytes(), f"fix: caf\xe9 /Users/{USER}/x\n".encode("latin-1"))
+        self.assertFalse(latin.exists())
+        self.assertEqual(Path(f"{latin}.unchecked").read_bytes(), f"fix: caf\xe9 /Users/{USER}/x\n".encode("latin-1"))
+
+    def test_a_spent_rest_budget_is_answered_through_graphql(self):
+        text = f"Ported from {PRIVATE} and {PUBLIC}, see {GONE}#2 and and/or example-private/deleted-repo.\n"
+        self.stage({"notes.md": text})
+        spent = {"FAKE_GH_FAIL": "rest"}
+        output = self.guard("staged", env=spent)
+        self.assertIn(f"{PUBLIC} is public", output)
+        self.assertEqual(self.staged("notes.md"), "Ported from a private repository and octocat/Hello-World, see an "
+                         "issue or pull request in a private repository and and/or a private repository.\n")
+        self.assertIn("graphql", self.log.read_text())
+        self.assertIn(f"{PRIVATE} is not public", self.guard("staged", repo=PRIVATE, env=spent))
+        result = self.run_guard("pr", "--repo", "example-gone/nowhere", env=spent)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("no such repository", result.stderr)
+
+    def test_a_spent_rest_and_graphql_budget_stops_the_guard_and_withholds_its_files(self):
+        self.stage({"notes.md": f"Ported from {PRIVATE}.\n"})
+        message = self.write("message", f"fix: port {PRIVATE}\n")
+        result = self.run_guard("staged", "--message-file", str(message), env={"FAKE_GH_FAIL": "rest,graphql"})
+        self.assertEqual(result.returncode, 2)
+        self.assertIn(f"cannot ask GitHub whether {PUBLIC} is public: REST:", result.stderr)
+        self.assertIn("GraphQL: gh: GraphQL API rate limit exceeded", result.stderr)
+        self.assertEqual(self.staged("notes.md"), f"Ported from {PRIVATE}.\n")
+        self.assertFalse(message.exists())
+        self.assertEqual(Path(f"{message}.unchecked").read_text(), f"fix: port {PRIVATE}\n")
+
+    def test_a_piped_guard_that_fails_leaves_the_commit_nothing_to_publish(self):
+        self.stage({"notes.md": f"Ported from {PRIVATE}.\n"})
+        message = self.write("message", f"fix: port {PRIVATE}\n")
+        head = self.git("rev-parse", "HEAD")
+        script = (f"{sys.executable} {HELPER} staged --message-file {message} | tail -1 "
+                  f"&& git commit -q -F {message}")
+        for fail in ("rest,graphql", "lookup"):
+            with self.subTest(fail=fail):
+                result = subprocess.run(["bash", "-c", script], cwd=self.repo, capture_output=True, text=True,
+                                        env={**self.guard_env, "FAKE_GH_FAIL": fail})
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("could not read log file", result.stderr)
+                self.assertEqual(self.git("rev-parse", "HEAD"), head)
+                os.replace(f"{message}.unchecked", message)
+
+    def test_a_command_after_the_separator_runs_only_after_a_clean_check(self):
+        self.stage({"notes.md": f"Ported from {PRIVATE}.\n"})
+        message = self.write("message", f"fix: port {PRIVATE}\n")
+        head = self.git("rev-parse", "HEAD")
+        commit = ["--", "git", "commit", "-q", "-F", str(message)]
+        failed = self.run_guard("staged", "--message-file", str(message), *commit, env={"FAKE_GH_FAIL": "lookup"})
+        self.assertEqual(failed.returncode, 2)
+        self.assertEqual(self.git("rev-parse", "HEAD"), head)
+        os.replace(f"{message}.unchecked", message)
+        output = self.guard("staged", "--message-file", str(message), *commit)
+        self.assertIn("rewrote notes.md (staged)", output)
+        self.assertEqual(self.git("log", "-1", "--format=%B").strip(), "fix: port a private repository")
+        self.assertEqual(self.git("show", "HEAD:notes.md"), "Ported from a private repository.\n")
+        self.assertEqual(self.run_guard("staged", "--", "false").returncode, 1)  # The command's own status.
+
+    def test_a_push_after_the_separator_waits_for_the_staged_rewrites_to_be_committed(self):
+        self.git("commit", "-q", "--allow-empty", "-m", "base")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.stage({"notes.md": f"Ported from {PRIVATE}.\n"})
+        self.git("commit", "-q", "-m", "feat: notes")
+        marker = self.base / "pushed"
+        push = ["--", sys.executable, "-c", f"open({str(marker)!r}, 'w')"]
+        for attempt in ("rewrites", "retry"):  # A retry finds the rewrites staged, not committed.
+            result = self.run_guard("outgoing", "--base", "origin/main", *push)
+            self.assertEqual(result.returncode, 3, attempt)
+            self.assertIn("commit what is staged", result.stderr)
+            self.assertFalse(marker.exists())
+        self.git("commit", "-q", "-m", "fix: notes name no private repository")
+        self.assertEqual(self.run_guard("outgoing", "--base", "origin/main", *push).returncode, 0)
+        self.assertTrue(marker.exists())
+
+    def test_a_push_after_the_separator_waits_for_files_the_guard_could_not_read(self):
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.stage({"latin.txt": "caf\xe9\n".encode("latin-1")})
+        self.git("commit", "-q", "-m", "feat: latin text")
+        marker = self.base / "pushed"
+        result = self.run_guard("outgoing", "--base", "origin/main", "--", sys.executable, "-c",
+                                f"open({str(marker)!r}, 'w')")
+        self.assertEqual(result.returncode, 3)
+        self.assertIn("could not read latin.txt", result.stderr)
+        self.assertFalse(marker.exists())
+
+    def test_every_spelling_of_a_file_option_is_withheld_once_and_kept_apart(self):
+        message = self.write("message", "fix: one\n")
+        Path(f"{message}.unchecked").write_text("fix: earlier\n")
+        for spelling in (["--message", str(message)], [f"--message-file={message}"]):
+            with self.subTest(spelling=spelling[0]):
+                message.write_text("fix: one\n")
+                result = self.run_guard("staged", *spelling, env={"FAKE_GH_FAIL": "rest,graphql"})
+                self.assertEqual(result.returncode, 2)
+                self.assertFalse(message.exists())
+        self.assertEqual(Path(f"{message}.unchecked").read_text(), "fix: earlier\n")
+        self.assertEqual(Path(f"{message}.unchecked.2").read_text(), "fix: one\n")
+        self.assertEqual(Path(f"{message}.unchecked.3").read_text(), "fix: one\n")
+
+    def test_a_visibility_github_does_not_name_stops_the_guard(self):
+        self.stage({"notes.md": f"Ported from {PRIVATE}.\n"})
+        for fail in ("blank", "rest,oddgraphql"):
+            with self.subTest(fail=fail):
+                result = self.run_guard("staged", env={"FAKE_GH_FAIL": fail})
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("gave visibility", result.stderr)
+                self.assertEqual(self.staged("notes.md"), f"Ported from {PRIVATE}.\n")
+
+    def test_the_visibility_projection_accepts_only_a_named_visibility_or_a_legacy_flag(self):
+        jq = shutil.which("jq")
+        if not jq:
+            self.skipTest("jq is not installed")
+        for body, expected in (({"visibility": "public", "private": True}, "public"),
+                               ({"visibility": "internal"}, "internal"), ({"private": False}, "public"),
+                               ({"private": True}, "private"), ({"visibility": False, "private": True}, ""),
+                               ({"visibility": None, "private": "no"}, ""), ({}, "")):
+            with self.subTest(body=body):
+                result = subprocess.run([jq, "-r", publication_guard.VISIBILITY_JQ], input=json.dumps(body),
+                                        capture_output=True, text=True, check=True)
+                self.assertEqual(result.stdout.strip(), expected)
+
+    def test_a_file_that_cannot_be_moved_aside_is_left_whole_and_named(self):
+        if os.geteuid() == 0:
+            self.skipTest("root can rename in a read-only directory")
+        folder = self.base / "locked"
+        folder.mkdir()
+        message = folder / "message"
+        message.write_text("fix: one\n")
+        folder.chmod(0o500)
+        self.addCleanup(folder.chmod, 0o700)
+        result = self.run_guard("staged", "--message-file", str(message), env={"FAKE_GH_FAIL": "rest,graphql"})
+        self.assertEqual(result.returncode, 2)
+        self.assertIn(f"cannot move {message} aside", result.stderr)
+        self.assertEqual(message.read_text(), "fix: one\n")
+
+    def test_a_commit_after_the_separator_waits_for_files_the_guard_could_not_read(self):
+        self.stage({"latin.txt": "caf\xe9\n".encode("latin-1")})
+        head = self.git("rev-parse", "HEAD")
+        result = self.run_guard("staged", "--", "git", "commit", "-q", "-m", "feat: latin")
+        self.assertEqual(result.returncode, 3)
+        self.assertIn("Error: publication guard: the guard could not read latin.txt", result.stderr)
+        self.assertEqual(self.git("rev-parse", "HEAD"), head)
+
+    def test_the_guard_marks_its_own_refusals_and_passes_on_how_the_command_ended(self):
+        result = self.run_guard("pr", "--", "true")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("Error: publication guard:", result.stderr)
+        self.assertIn("--repo", result.stderr)
+        self.assertEqual(self.run_guard("staged", "--", sys.executable, "-c", "exit(2)").returncode, 2)
+        killed = self.run_guard("staged", "--", sys.executable, "-c", "import os, signal; os.kill(os.getpid(), signal.SIGTERM)")
+        self.assertEqual(killed.returncode, -signal.SIGTERM)
+        killed = self.run_guard("staged", "--", sys.executable, "-c", "import os, signal; os.kill(os.getpid(), signal.SIGKILL)")
+        self.assertEqual(killed.returncode, -signal.SIGKILL)
+
+    def test_withholding_never_moves_a_file_onto_another_input_or_takes_an_option_for_a_file(self):
+        title, body = self.write("body.unchecked", "Title\n"), self.write("body", "Body\n")
+        result = self.run_guard("pr", "--repo", PUBLIC, "--title-file", str(title), "--body-file", str(body),
+                                env={"FAKE_GH_FAIL": "rest,graphql"})
+        self.assertEqual(result.returncode, 2)
+        self.assertFalse(title.exists() or body.exists())
+        self.assertEqual(Path(f"{title}.unchecked").read_text(), "Title\n")
+        self.assertEqual(Path(f"{body}.unchecked.2").read_text(), "Body\n")
+        stray = self.repo / "--body-file"
+        stray.write_text("not an input\n")
+        self.assertEqual(self.run_guard("pr", "--repo", PUBLIC, "--title-file", "--body-file", "x").returncode, 2)
+        self.assertEqual(stray.read_text(), "not an input\n")
 
     def test_merge_of_the_base_checks_only_what_the_merge_changes(self):
         self.stage({"c.md": "base\n"})

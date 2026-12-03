@@ -7,7 +7,7 @@ description: Run all GocciaScript release-preparation tasks before /create-relea
 
 Project-specific pre-flight that gets the GocciaScript repository into a releasable, truthful, verified state and hands off to `/create-release`. The deliverable is a **prep PR** (via `/create-pr`) plus a **readiness report**.
 
-This skill **stops before** `/create-release` begins. Reuse the gates in [DEFINITION_OF_DONE.md](../../../DEFINITION_OF_DONE.md) rather than restating them, and defer the general engineering bar to `software-engineering-excellence`.
+This skill **stops before** `/create-release` begins. Reuse the gates in [DEFINITION_OF_DONE.md](../../../DEFINITION_OF_DONE.md) rather than restating them, and defer the general engineering bar to `deliver`.
 
 ## Boundary
 
@@ -107,5 +107,5 @@ Emit one consolidated report:
 
 ## Notes
 - This skill **prepares**; it never cuts. Cutting is `/create-release`; publishing is CI (see `docs/build-system.md`).
-- Defers to `/create-pr`, `/create-release`, `/create-issue`, `git-workflow`, `software-engineering-excellence`, `domain-modeling`, `native-nostalgia-stack` (build/format/test contract), `project-structure`, and the `DEFINITION_OF_DONE` / `DEFINITION_OF_READY` gates.
+- Defers to `/create-pr`, `/create-release`, `/create-issue`, `git-workflow`, `deliver`, `domain-modeling`, `native-nostalgia-stack` (build/format/test contract), `project-structure`, and the `DEFINITION_OF_DONE` / `DEFINITION_OF_READY` gates.
 - Website edits live behind `website/AGENTS.md` — "not the Next.js you know"; read `node_modules/next/dist/docs/` before touching it.

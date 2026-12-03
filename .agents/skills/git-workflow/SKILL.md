@@ -3,8 +3,9 @@ name: git-workflow
 description: >-
   Applies the user's git defaults: branch from the remote default, merge rather
   than rebase for ordinary branches, use native GitHub stacks when selected,
-  never amend, and squash-merge pull requests. Use when branching, syncing,
-  committing, pushing, or merging in the user's repos.
+  never amend, squash-merge pull requests, and remove merged worktrees. Use
+  when branching, syncing, committing, pushing, merging, or cleaning up
+  worktrees in the user's repos.
 license: Unlicense OR MIT
 compatibility: >-
   Requires git; pull-request operations also require the GitHub CLI (gh) and
@@ -26,6 +27,10 @@ new repository or operation needs its own scope.
 ## Start or resume work
 
 - Resolve the base from the remote default; never hardcode `main`.
+- Before the first fetch, pull or fast-forward of new work, lock each
+  registered worktree whose checkout is missing and has no evidence it was
+  deleted, as [remove merged worktrees](#remove-merged-worktrees) describes:
+  automatic maintenance they can start prunes unlocked missing entries.
 - Make remote-default synchronization an automatic preflight for new work; do
   not ask permission to perform a safe clean update.
 - When new work starts from the local default branch, inspect status before
@@ -47,7 +52,8 @@ new repository or operation needs its own scope.
   before editing; merge it in only under the
   [up-to-date rule](#update-commit-and-push) below.
 - Before new work starts, apply the
-  [default-branch health](#default-branch-health) gate.
+  [default-branch health](#default-branch-health) gate and
+  [remove merged worktrees](#remove-merged-worktrees).
 
 ## Update, commit, and push
 
@@ -93,22 +99,43 @@ Run [scripts/publication_guard.py](scripts/publication_guard.py) from this
 installed skill with Python 3.11 or newer, using its actual installed path, for
 example `python3 /path/to/git-workflow/scripts/publication_guard.py`. It needs
 `gh` signed in to GitHub. When the repository receiving the content is public,
-it rewrites private GitHub references and local machine paths out of it.
+it rewrites private GitHub references and local machine paths out of it. It
+asks GitHub through REST and, when the account's REST budget is spent, through
+GraphQL, whose budget is separate. Gists are the exception: GraphQL cannot look
+one up by its id, so a gist reference still needs REST.
 
-- Before each commit, write the message to a file, run `staged --message-file
-  FILE`, and commit with `git commit -F FILE`.
+Run the guard as a whole command, or put the command that publishes after
+`--`, as below: the guard then runs it only after a clean check and exits with
+its status. Otherwise, publish only after reading the guard's own exit
+status. Never pipe the guard's output, such as into `| tail -1`, or chain a
+command after a pipe: the pipe's status is the last command's, so a failed
+check would not stop what follows. As a second line of defence, a failed run
+moves each message, title or body file it was given aside and names where, so
+a command that reads the file finds nothing to publish. That cannot stop a
+push, and it fails when the file cannot be moved, which the guard then says.
+
+- Before each commit, write the message to a file and run `staged
+  --message-file FILE -- git commit -F FILE`.
 - Before each push, including `gh stack push`, `gh stack submit` and
-  `gh stack link`, run `outgoing --base BASE`. BASE is `REMOTE/DEFAULT`, or for
-  a stack layer the branch beneath it. Add `--remote NAME` when the push goes
-  to a remote other than the branch's push remote. Commit what it stages
-  through the commit step above, then push.
+  `gh stack link`, run `outgoing --base BASE -- <the push command>`. BASE is
+  `REMOTE/DEFAULT`, or for a stack layer the branch beneath it. Add
+  `--remote NAME` when the push goes to a remote other than the branch's push
+  remote. While the index differs from `HEAD`, as after it stages rewrites,
+  it exits 3 without pushing: commit what is staged through the commit step
+  above, then run the push step again. It also exits 3 when it could not read
+  a file, and so does the commit step; check that file as the
+  `was not checked` warning below says, then commit or push.
 - Before each pull request title or body write, write the title and body to
   files and run `pr --repo OWNER/REPO --title-file FILE --body-file FILE`, where
   `OWNER/REPO` is the repository the pull request is opened in. Then create or
   edit the pull request from those files. This covers `gh pr create`,
-  `gh pr edit`, `gh api .../pulls --input FILE` (build its JSON from the
-  checked files), and the titles and bodies that `gh stack submit` and
-  `gh stack link` create, which you reconcile with `gh pr edit` afterwards.
+  `gh pr edit` and `gh api .../pulls --input FILE` (build its JSON from the
+  checked files). A stack command never writes a pull request's first title
+  or body: the
+  [stack reference](references/github-stacks.md#open-a-layers-pull-request)
+  opens each layer with `gh pr create` and joins it to the stack it observes
+  through a native stack request, so neither `gh stack submit` nor
+  `gh stack link` publishes a layer.
 
 Act on its result:
 
@@ -126,10 +153,19 @@ Act on its result:
 - `warning:` about `.github/publication-guard.json` or a keep pattern: report
   it; the guard used its default keep list for what it could not read.
 - Exit 2: Git or GitHub could not answer a question the guard depends on, or
-  an argument was wrong, and nothing was changed. Fix the cause the error names
-  and rerun. Never publish without a run that exits 0.
-- Any other exit: the guard failed. Stop, do not publish, and report its
-  output.
+  an argument was wrong. Nothing was rewritten, and the files it was given are
+  where its `moved FILE to` lines say, usually `FILE.unchecked`. Fix the cause
+  the error names, move the files back and rerun. A spent REST budget alone is not such a cause, since the guard
+  then asks GraphQL; an error naming both REST and GraphQL means GraphQL could
+  not answer either, because its budget is spent too or it failed. An answer
+  that names no known visibility stops the guard too. Never publish without a
+  run that exits 0.
+- The guard's own refusals print a line starting `Error: publication guard:`
+  on standard error. Exit 3 with such a line from `outgoing` with a push
+  after `--` means the push did not run; see the push step above.
+- With a command after `--` and no such line, the exit is that command's own
+  status. Without a command, any other exit means the guard failed. Stop, do
+  not publish, and report its output.
 
 At the same points, check what you publish against the repository's binding
 guides. A current
@@ -149,35 +185,42 @@ CI the project requires on default-branch commits, such as its push CI, not an
 integration deployment. For each required workflow, list its recent
 default-branch runs, for example with `gh run list --workflow WORKFLOW
 --branch DEFAULT --limit 50 --json
-databaseId,headSha,event,status,conclusion,createdAt`. Raise `--limit` until
-the listing reaches a run that succeeded or failed (`failure`, `timed_out` or
-`startup_failure`), or the workflow's whole history. Push runs and the
-[coverage sampler](#coverage-sampler)'s dispatched runs both count. The
-deciding commit is the newest commit in `git log --first-parent
-origin/DEFAULT` with a run that succeeded or failed, whichever event started
-it. List every run for that commit (`gh run list --workflow WORKFLOW --commit
-SHA --json databaseId,event,status,conclusion,attempt,updatedAt`); the one
-whose latest attempt completed last is the deciding run. Cancelled, superseded
-and skipped runs carry no result.
+databaseId,headSha,event,status,conclusion,createdAt`. Only runs that test
+the commit they are recorded on count: `push`, `schedule`, and
+`workflow_dispatch`, such as the [coverage sampler](#coverage-sampler)'s.
+GitHub records a run that another event starts, such as `workflow_run`,
+`repository_dispatch` or `issue_comment`, on whatever commit was the default
+branch's tip at the time, and it can test the work that started it, such as a
+pull request's code, so it says nothing about that commit. Raise `--limit`
+until the listing reaches a counted run that succeeded or failed (`failure`,
+`timed_out` or `startup_failure`), or the workflow's whole history: uncounted
+runs, however many, never end the search. The deciding commit is the newest
+commit in `git log --first-parent origin/DEFAULT` with a counted run that
+succeeded or failed. List every run for that commit by its full SHA (`gh run list
+--workflow WORKFLOW --commit SHA --json
+databaseId,event,status,conclusion,attempt,updatedAt`; a short SHA lists no
+runs and no error), and keep its counted runs: the one whose latest attempt
+completed last is the deciding run. Cancelled, superseded and skipped runs
+carry no result.
 
 - **Green:** each deciding run succeeded, or the project requires no CI on
-  default-branch commits, and no run for a later commit was cancelled or
-  superseded. Work starts and merges. Runs still queued or in progress for
+  default-branch commits, and no counted run for a later commit was cancelled
+  or superseded. Work starts and merges. Runs still queued or in progress for
   later commits hold neither, and a merge may supersede or cancel them. Never
   make parallel deliveries take turns or hold a shared merge token to keep a
   run alive.
-- **Stale:** each deciding run succeeded, but a run for a later commit was
-  cancelled or superseded, usually because the workflow cancels in-progress
+- **Stale:** each deciding run succeeded, but a counted run for a later commit
+  was cancelled or superseded, usually because the workflow cancels in-progress
   runs on each push (a `concurrency` group with `cancel-in-progress`), so
   completed runs no longer cover every commit that landed. A required workflow
-  with no run that succeeded or failed is Stale too. Merging never pauses
+  with no counted run that succeeded or failed is Stale too. Merging never pauses
   for it: each PR's own required checks, and any full CI run its declared rule
   requires, stay the merge gate, and only a completed failed run stops
   merging. The [coverage sampler](#coverage-sampler) closes the gap, unless
   the repository declares a [staleness bound](#declared-staleness-bound).
 - **Red:** a deciding run failed. Stop merging: getting the branch green comes
   first, and only its repair starts or merges. It stays red until a rerun of
-  that run, or a run of that workflow for the same or a newer commit,
+  that run, or a counted run of that workflow for the same or a newer commit,
   succeeds, even after the repair lands. Identify the failing job and its cause; when a sampler run failed,
   the culprit is among the commits it newly covered, `git log --first-parent
   PREVIOUS-DECIDING-SHA..SAMPLER-SHA`. A flake is cleared by rerunning the
@@ -186,7 +229,7 @@ and skipped runs carry no result.
   active request authorizes merging, deliver the repair as its own work item
   through `/deliver` and land it first. Otherwise report the failing job, its
   cause and the repair it needs. Once the repair has landed, await its run
-  with `delivery-wait`'s `workflow-terminal` wait, and merge nothing that
+  with `delivery-wait`'s `wait workflow-terminal` operation, and merge nothing that
   would supersede or cancel it. Independent local investigation can continue;
   nothing else starts development or merges.
 
@@ -221,17 +264,21 @@ land, for at most one extra run per workflow duration.
 ### Declared staleness bound
 
 A repository may declare a default-branch staleness bound in the monitoring
-policy of its repository-root `ORCHESTRATION.md`: a limit on uncovered
-commits (`git rev-list --count --first-parent DECIDING-SHA..origin/DEFAULT`),
-on the deciding commit's age, or both. Without one there is no bound, only the
-sampler. A declared bound applies whenever the deciding run lags the tip,
-whatever the cause. A setting that is malformed or contradicts
-higher-authority instructions counts as already exceeded; report it. A
-required workflow with no run that succeeded or failed is past the bound.
+policy of its repository-root `ORCHESTRATION.md`: a limit on uncovered commits
+(`git rev-list --count --first-parent DECIDING-SHA..origin/DEFAULT`), on the
+deciding commit's age, or both. Read the file at the tip of the fetched remote
+default branch, not from the checkout, which can be behind it: the `source`
+the [delivery settings](../deliver/SKILL.md#delivery-settings) report, such as
+a fork's parent, or `git show origin/DEFAULT:ORCHESTRATION.md` after a fetch.
+Without a declared bound there is no bound, only the sampler. A declared bound
+applies whenever the deciding run lags the tip, whatever the cause. A setting
+that is malformed or contradicts higher-authority instructions counts as
+already exceeded; report it. A required workflow with no counted run that
+succeeded or failed is past the bound.
 
 Past the bound, merging pauses until a completed run brings the gap back
-within it. Await the run that does, with `delivery-wait`'s `workflow-terminal`
-wait: the sampler in flight when the gap after its commit is within the
+within it. Await the run that does, with `delivery-wait`'s
+`wait workflow-terminal` operation: the sampler in flight when the gap after its commit is within the
 bound, otherwise the tip's own run, which nothing cancels while merging
 pauses. Dispatch a sampler on the tip only when the tip has no run queued or
 in progress. Every delivery waits on that same run. When it completes, its
@@ -255,7 +302,20 @@ result decides, and everything that became ready meanwhile merges.
   most frequent commit under it. Where a project generates its changelog or
   version bump from commit history, a non-conforming title merges cleanly and is
   then silently absent from it.
-- After a squash merge, sync the local base and remove the merged local branch.
+- After a squash merge, sync the local base, then
+  [remove the merged worktree](#remove-merged-worktrees) and its local branch.
+
+## Remove merged worktrees
+
+A merged worktree holds no work, but its checkout, dependencies and build
+output stay on disk, and parallel and delegated runs leave them behind until
+the disk fills. At each point that links here, remove every merged worktree
+that is safe to remove, whichever run created it, remove the entry of a
+merged checkout shown to be deleted, not only missing, and report each
+worktree kept with its reason. Never stash,
+commit, discard or force-remove anything to make a worktree removable. Read
+[references/merged-worktrees.md](references/merged-worktrees.md) before
+removing or pruning any worktree.
 
 ## Native GitHub stacks
 

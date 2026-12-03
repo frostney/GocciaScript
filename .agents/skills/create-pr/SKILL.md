@@ -30,7 +30,7 @@ unrelated changes.
 
 A failed check, review or CI run routes to repair, not a stop. Stop only when
 there is nothing to publish, a
-[material](../software-engineering-excellence/SKILL.md#blockers-and-decisions)
+[material](../deliver/SKILL.md#decisions-that-belong-to-the-person)
 unresolved choice or new authority is needed, or an external blocker remains
 after safe alternatives are exhausted.
 A material choice that publication depends on stops before any push or draft
@@ -95,20 +95,19 @@ readiness. Recording a walkthrough does not replace behavior testing.
 3. If currently on the base branch, create a focused branch named from the issue
    or change.
 4. Establish the PR claim and publication requirements before publishing
-   anything. Read the explicit request, linked issue or confirmed mini-spec,
-   applicable project instructions, product docs, ADRs or durable decisions,
+   anything. Read the explicit request, linked issue,
+   applicable project instructions, product docs, ADRs,
    the nearest `DEFINITION_OF_READY.md`, and the completion evidence supplied by
    the implementation workflow. If no source states the claim, reconstruct the
    narrowest claim supported by the commits and diff and label it as inferred.
 5. Apply `/code-review fix-all` and `/test-against-spec fix` to the current
-   requirements and change. Reuse only results whose content, command,
+   requirements and change. Reuse only their results whose content, command,
    environment and coverage still match; run missing or stale review and
    real-interface checks. If the claim was inferred from the diff,
    establish explicit expected behavior before specification testing. Resolve a
    material ambiguity without inventing requirements from the implementation.
 6. Repair every verified in-scope requirement, fidelity, test and compatibility
-   gap, regardless of severity, through `/implement`'s development loop; use the
-   same documented checks directly if a companion skill is unavailable. After
+   gap, regardless of severity, through `/implement`'s development loop. After
    edits, obtain renewed review and specification results for the affected
    scope before publication or readiness. Targeted finding revalidation can
    reuse unchanged review coverage; fixing a finding does not itself renew the
@@ -141,14 +140,17 @@ readiness. Recording a walkthrough does not replace behavior testing.
    before publishing.
 9. After the publication checks pass, or under the preview-only draft rule
    above, push an ordinary branch normally and set its upstream when needed,
-   then open one draft PR against the remote default or the named base.
-   For a verified native stack, follow the stack reference: a new top layer
-   above frozen approved PRs uses protected push, separate PR creation and
-   native append; a new stack on a frozen lower PR uses protected
-   `gh stack link`; broader authorized submissions use `gh stack submit`. Require
-   current evidence for every published layer. Only guarded official stack
-   operations may rebase or push with force-with-lease. Preserve bottom-to-top
-   topology and keep each layer draft.
+   then open one draft PR against the remote default or the named base. Its
+   first write carries the complete title and body, media included:
+   `gh pr create --draft --base BASE --title TITLE --body-file FILE`, with an
+   `--attach` for each media file as the walkthroughs reference describes.
+   For a verified native stack, follow the stack reference: each new layer is
+   pushed through the protected helper, opened with its complete body in one
+   `gh pr create`, then joined to its stack through a native stack request
+   that names the exact PR numbers; `gh stack submit` and `gh stack link`
+   never publish a layer. Require current evidence for every published layer.
+   Only guarded official stack operations may rebase or push with
+   force-with-lease. Preserve bottom-to-top topology and keep each layer draft.
 10. Run the PR-specific phase. Compare the actual PR diff, body, links, metadata,
     committed tests and documentation, supplied completion evidence, and facts
     that exist only after publication. Run `template-check` on the live body
@@ -171,10 +173,21 @@ readiness. Recording a walkthrough does not replace behavior testing.
     --head <sha>`. Passively await meaningful transitions; do not
     substitute repeated model turns for a passive wait, and report an
     unavailable host capability. Inspect failed logs and return established
-    in-scope causes to step 11. If expected PR checks have no run, inspect
-    mergeability and resolve an established conflict through `/update-pr`
-    before considering a retrigger. An unavailable external dependency remains
-    pending or blocked, never a passed check. Call CI green only after the
+    in-scope causes to step 11. A `recoverable` result is a cancelled
+    duplicate run, not a failure of the change: rerun a run it names with
+    the command it gives and wait again on the same head, one rerun at a
+    time. A `stalled` result means GitHub started no workflow for the head
+    and never computed the PR's mergeability: dispatch on the head's branch
+    the candidate workflows it names that give the PR its checks, after
+    reading what each one's dispatch does and checking that its jobs run
+    rather than skip outside `pull_request` events, and wait again on the
+    same head;
+    report the stall when there is none, a required one cannot be
+    dispatched, or a needed one's file could not be read (`unread`). If expected
+    PR checks have no run, inspect mergeability and resolve an established
+    conflict through `/update-pr` before considering a retrigger. An
+    unavailable external dependency remains pending or blocked, never a
+    passed check. Call CI green only after the
     wait reports it satisfied for the current head, and then say so in plain
     words. Call a local check passing from its actual result on the tested
     content. Treat a failure as flaky or transient only after its failing log

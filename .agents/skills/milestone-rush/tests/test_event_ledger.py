@@ -124,7 +124,8 @@ class EventLedgerTest(unittest.TestCase):
             [sys.executable, str(COMMAND), *args, "--json"],
             text=True,
             capture_output=True,
-            timeout=10,
+            # Only catches a hang: a loaded machine can take seconds to start the helper.
+            timeout=120,
         )
         self.assertTrue(result.stdout, result.stderr)
         return result, json.loads(result.stdout)
@@ -557,7 +558,7 @@ class EventLedgerTest(unittest.TestCase):
             subprocess.Popen(command, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             for command in commands
         ]
-        results = [process.communicate(timeout=10) + (process.returncode,) for process in processes]
+        results = [process.communicate(timeout=120) + (process.returncode,) for process in processes]
         self.assertEqual([result[2] for result in results], [0, 0], results)
         parsed = [json.loads(line) for line in self.ledger.read_text().splitlines()]
         self.assertEqual({item["eventId"] for item in parsed}, {"event-1", "event-2"})

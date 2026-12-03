@@ -1,9 +1,11 @@
 # Address stack feedback
 
 Converge review feedback for exactly one native GitHub stack. Review every
-initial layer at its exact head, preserve those frozen heads, collect validated
-live fixes in one new top layer per round, and stop only when the complete live
-stack reaches a clean fixed point or an explicit blocker.
+initial layer at its exact head, preserve the heads of frozen layers, place
+each fix under step 7's rule, and stop only when the complete live stack
+reaches a clean fixed point or an explicit blocker.
+[stack-readiness.md](stack-readiness.md#frozen-members-and-invalidation)
+defines when a layer is frozen.
 
 Apply the parent SKILL.md shared authority, attribution, and evidence rules.
 Require one repository-scoped native stack number verified through the Stacks
@@ -69,47 +71,95 @@ run only `status`, with every exact `PR=SHA`.
    after its disposition is supported and accepted under repository policy. A
    decline requiring human judgment remains unresolved and blocks readiness.
    Record every live finding with its originating PR and thread or surface.
-7. If live findings remain, check out the current native stack, record every
-   remote head, and create exactly one new branch above the current top with
-   `gh stack add`. Fix all validated live findings there. Group commits by one
+7. If live findings remain, check out the current native stack and record every
+   remote head. Choose where each fix lands, against the live stack:
+   - A finding on a layer that is not frozen, with no frozen layer above it,
+     is fixed on that layer in place.
+   - Every other fix goes on the top layer when it is a fix layer from an
+     earlier round and is not frozen, since nothing sits above it.
+   - Otherwise it goes into exactly one new branch above the current top,
+     created with `gh stack add`, shared by every such fix this round.
+
+   Only a frozen layer at or above a finding's layer calls for a new layer;
+   red or unfinished CI never freezes a draft. Fix every validated live
+   finding where it lands. Group commits by one
    coherent cause or originating PR where that preserves traceability; every
-   source reply must link the exact landing commit and fix-layer PR. For a
+   source reply must link the exact landing commit and the PR it landed in. For a
    documentation finding, search the document and any file that mirrors the
    same fact for sibling statements, and fix them in the same commit; an
    incremental review surfaces each missed sibling one round later.
-8. Run focused validation while fixing. Before submitting a substantive fix
-   layer, repeat `/code-review fix-all` and `/test-against-spec fix` against the
-   complete integrated tree until both pass on the same unchanged content,
+8. Run focused validation while fixing. Before publishing a substantive fix,
+   in place or in a fix layer, restack it as step 9 describes, then repeat
+   `/code-review fix-all` and `/test-against-spec fix` against the complete
+   integrated tree as it will be published until both pass on the same
+   unchanged content,
    leaving a finding declined under the finding policy unfixed, then
    establish the project's declared gate using matching current results. Stop
    for a material product, architecture, security, compatibility, or scope
    decision.
    If required behavior can only be exercised on a PR preview, complete the
-   available checks and use step 9 to publish the necessary draft fix layer,
+   available checks and use step 9 to publish the layer that took the fix,
    explicitly retaining the missing preview evidence. Test its exact revision
    and resume this loop before readiness. Further repairs still respect frozen
-   members; append a new fix layer when the published member is already frozen.
-9. Enforce the native-stack reference's push-boundary checks for the frozen
-   prefix and new branch. Use its protected `gh stack push` followed by separate
-   PR creation and native append procedure; preserve the frozen PR heads and
-   metadata. Reconcile a partial result before continuing. Immediately replace
-   generated metadata with its actual claim, validation, and originating
-   finding links, and satisfy the project's PR evidence contract. Keep it draft
-   until its own local evidence and required checks permit review. Trigger and
-   collect its exact-head review under the active provider contract.
-10. Once that fix layer has successful exact-head CI and a terminal review, it
-    is frozen. Reply to and resolve the originating threads with the exact fix
-    evidence. If review of the fix layer produces live findings, create another
-    top layer; never push those fixes into any frozen member.
+   members: place each further repair under step 7's rule, checked against
+   the live stack at that moment. The push helper refuses to move a layer that
+   is ready for review or a draft whose GitHub Actions CI passed; for such a
+   draft that the frozen rule does not freeze, list its ref under `rewrite`
+   with `draftOnly` and the reason, checked again just before the push.
+9. When another [review round on local commits](../SKILL.md#review-rounds-on-local-commits)
+   will read the restacked local heads, commit and restack locally, run that
+   round on them, and publish below once, after the last round. Layers can
+   freeze while the fixes wait, and a restack moves every layer above a fix:
+   before that push, repeat step 5's inspection on the still-published heads
+   and route any new live finding through step 7, read the live stack
+   again, place every waiting fix anew under step 7 against it, and keep
+   every frozen head. When the new placement changes a layer's base or
+   head, rerun step 8 on the integrated tree and review that layer's new
+   diff before the push, within the caller's round limit. When the caller's
+   rounds are spent, apply its rule for the last round's fixes to the new
+   placement and name the changed layers in the result; if the caller
+   requires another review instead, return that as a blocker. Enforce the
+   native-stack reference's push-boundary checks for the frozen
+   prefix and every branch the push moves or creates; preserve the frozen PR
+   heads and metadata. Publish a fix made in place through the native-stack
+   reference's in-place repair path: commit it on its layer, restack only the
+   layers above it with `gh stack rebase --upstack --no-trunk` from that
+   branch when there are any, check that every layer below kept its head,
+   run step 8's review, specification test and project gate on the restacked
+   top, push through the protected helper with each moved branch admitted, and
+   cancel the superseded runs it names. Publish a new fix layer as the
+   native-stack reference's
+   [Open a layer's pull request](../../git-workflow/references/github-stacks.md#open-a-layers-pull-request)
+   describes: protected `gh stack push`, its PR opened in one write with its
+   actual claim, validation, originating finding links and the project's PR
+   evidence, then native append. The helper
+   refuses to move a layer that is ready for review or a draft whose CI passed;
+   never list a frozen member under `rewrite` to land a fix. A fix in place
+   moves the layer and every layer above it, so each moved head needs its
+   exact-head CI, review and coverage again under step 11. Reconcile a
+   partial result before continuing. Keep a layer
+   that took a fix draft until its own local evidence and checks permit
+   review. Trigger and collect its exact-head review under the active provider
+   contract.
+10. Once each layer a fix landed on has successful exact-head CI and a
+    terminal review on its new head, reply to and resolve the originating
+    threads with the exact fix evidence. Do not wait for that CI before
+    handling new work: classify any live finding the review of a moved head
+    returns, and any CI failure on it, as soon as it is known, and place its
+    fix under step 7, which never pushes into a frozen member.
 11. After every head, topology, review, or thread transition, reconcile native
     membership through the stack helper. An expected append-only fix layer keeps
-    the frozen prefix valid but needs its own review. An unexpected head or
-    topology change invalidates the affected evidence under the readiness
-    reference and restarts the required portion of the round.
+    the frozen prefix valid but needs its own review. A fix in place, planned
+    or not, changes the head of its layer and of every layer restacked above
+    it: under the readiness reference's changed-head rule, each moved head
+    needs its exact-head CI, review and coverage again before readiness. An
+    unexpected head or topology change invalidates the affected evidence under
+    the readiness reference and restarts the required portion of the round.
 12. Before reporting readiness, capture the live stack again and compare it with
     the snapshot used by the final evidence pass. Require every current member
-    to be present in the evidence set and the newest fix layer to be reviewed
-    clean. A drained trigger list is not completion when live membership differs.
+    to be present in the evidence set, and every layer that took a fix this
+    round, in place or appended, to be reviewed clean at its current head. A
+    drained trigger list is not completion when live membership differs.
 
 ## Provider adapters
 
@@ -133,7 +183,8 @@ Return:
 - each member's `reviewed`, `covered`, `pending`, or `blocked` state;
 - every finding surface and its disposition, source thread, and exact fix or
   decline evidence;
-- each created fix layer and its validation, CI, and review result;
+- each fix made in place and each created fix layer, with its validation,
+  CI, and review result;
 - current unresolved and unanswered thread counts;
 - active provider state and safely derived `retry_at` or `null`;
 - topology changes and the evidence they invalidated;
@@ -144,5 +195,5 @@ Never report a partial prefix as ready when any required fix exists only in a
 higher layer. A `ready` result never means merged. Started directly, continue
 under the [delivery settings](../../deliver/SKILL.md#delivery-settings); with
 `entry-points: deliver`, the stack goes on to `/deliver`, which takes it to the
-configured endpoint (`ready-to-merge` when there is no `ORCHESTRATION.md`).
+configured endpoint (its default when `ORCHESTRATION.md` sets none).
 With `stop`, end with this result.
