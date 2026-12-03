@@ -79,6 +79,7 @@ import {
   GENERATED_MANIFEST_PATH,
 } from "./ensure-generated-manifest";
 import { resolveArchiveBinaryNames } from "./lib/archive-binaries";
+import { probeBinary } from "./lib/probe-binary";
 import {
   checkAssetDigest,
   pruneStagedEngines,
@@ -250,45 +251,27 @@ function findAsset(
   return match;
 }
 
-/** Spawn a binary in two probe modes — `--help` and no-args — and union
- *  every long-option flag advertised in the resulting usage text.
- *
- *  Pre-0.7.0 `TestRunner` doesn't recognize `--help` and prints a friendly
- *  usage banner only when run with no args; modern binaries respond to
- *  `--help` cleanly. Probing both modes catches the union without needing
- *  per-version awareness here.
- *
- *  The regex anchors on indented lines (`^\s+--name`) so flags mentioned
- *  inside descriptions ("Run with --help for usage", "implies --coverage")
- *  aren't mistaken for option entries. */
-function probeFlags(binaryPath: string): string[] {
-  const flags = new Set<string>();
-  const probes: string[][] = [["--help"], []];
-  for (const args of probes) {
-    const result = spawnSync(binaryPath, args, {
-      encoding: "utf8",
-      timeout: 5_000,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    const text = `${result.stdout ?? ""}\n${result.stderr ?? ""}`;
-    const re = /^\s+(--[a-z][a-z0-9-]*)/gm;
-    let m: RegExpExecArray | null;
-    // biome-ignore lint/suspicious/noAssignInExpressions: idiomatic exec loop
-    while ((m = re.exec(text)) !== null) {
-      flags.add(m[1]);
+/** Probe a version's runner and test runner for the flags they advertise.
+ *  A binary that cannot start on this build machine advertises none, so the
+ *  playground leaves its version out (`isPublicExecutionSafe`); say so here
+ *  rather than drop it without a word (#2574). */
+function probeBinaryFeatures(
+  tag: string,
+  binaries: { loader: string; testRunner: string },
+): FeatureSet {
+  const probes = {
+    loader: probeBinary(path.join(VENDOR_DIR, binaries.loader)),
+    testRunner: probeBinary(path.join(VENDOR_DIR, binaries.testRunner)),
+  };
+  for (const kind of ["loader", "testRunner"] as const) {
+    const failure = probes[kind].startFailure;
+    if (failure) {
+      console.warn(
+        `[fetch-binaries] WARN: ${tag}: vendor/${binaries[kind]} cannot start on this build machine (${failure}); the playground leaves ${tag} out`,
+      );
     }
   }
-  return Array.from(flags).sort();
-}
-
-function probeBinaryFeatures(binaries: {
-  loader: string;
-  testRunner: string;
-}): FeatureSet {
-  return {
-    loader: probeFlags(path.join(VENDOR_DIR, binaries.loader)),
-    testRunner: probeFlags(path.join(VENDOR_DIR, binaries.testRunner)),
-  };
+  return { loader: probes.loader.flags, testRunner: probes.testRunner.flags };
 }
 
 async function extractAsset(
@@ -451,9 +434,10 @@ async function fetchOne(
     existsSync(path.join(VENDOR_DIR, cached.binaries.testRunner))
   ) {
     console.log(`[fetch-binaries] cache hit: ${tag} (${ghAsset.digest})`);
-    // Reprobe features when the cached entry predates this field — keeps
-    // older manifests forward-compatible without forcing a re-download.
-    const features = cached.features ?? probeBinaryFeatures(cached.binaries);
+    // Probe again rather than trust the cached features: they depend on the
+    // machine as well as the binary, and a binary that cannot start here
+    // must be reported on every build.
+    const features = probeBinaryFeatures(tag, cached.binaries);
     return {
       ...cached,
       features,
@@ -473,7 +457,7 @@ async function fetchOne(
       `gocciascript-${tag}-${asset.os}-${asset.arch}`,
     );
     const binaries = await vendorBinaries(tag, archiveRoot, isWindows);
-    const features = probeBinaryFeatures(binaries);
+    const features = probeBinaryFeatures(tag, binaries);
 
     return {
       tag,

@@ -177,6 +177,9 @@ jobs:
       - name: Check parallel CI compilation
         run: python3 .github/scripts/test-compile-programs.py
 
+      - name: Check the glibc limit check
+        run: python3 .github/scripts/test-check-glibc-floor.py
+
       - name: Check CI report publishing helpers
         run: node --test .github/scripts/test-report-publishing.js
 
@@ -229,20 +232,22 @@ jobs:
           targets: ${{ matrix.target }}
 
       # The Linux targets link libc (cthreads, dynlibs) against a pinned older
-      # glibc rather than the runner's, which keeps the glibc a release needs
-      # as low as before: Ubuntu 22.04's for x86_64 (glibc 2.34) and 18.04's
-      # for aarch64 (glibc 2.17). The assets are replaced in place upstream, so
-      # the checksum pins them: a new one fails the download instead of
-      # changing what the release links against. -Xd below keeps the linker
-      # to these libraries.
+      # glibc rather than the runner's: a binary binds each glibc symbol at the
+      # newest version the libraries it links against define, and needs a
+      # glibc at least that new to start. Ubuntu 20.04's (glibc 2.31) for
+      # x86_64 and 18.04's (glibc 2.27) for aarch64 keep every binary within
+      # the limits .github/scripts/check-glibc-floor.sh sets and checks below.
+      # The assets are replaced in place upstream, so the checksum pins them: a
+      # new one fails the download instead of changing what the release links
+      # against. -Xd below keeps the linker to these libraries.
       - name: Select Linux link libraries
         id: link-libs-asset
         if: matrix.os == 'linux'
         run: |
           case "${{ matrix.target }}" in
             x86_64-linux)
-              echo "name=Linux_AMD64_Ubuntu_2204.zip" >> "$GITHUB_OUTPUT"
-              echo "sha256=4684a45a073238fdbf02c730ca26f8d2f2f9cc09b021fd1fdf3677948e7882e0" >> "$GITHUB_OUTPUT"
+              echo "name=Linux_AMD64_Ubuntu_2004.zip" >> "$GITHUB_OUTPUT"
+              echo "sha256=14b776fdde13f8f77654d2848df40639fb04fbfa79277b40f66c8d1f12239b5b" >> "$GITHUB_OUTPUT"
               ;;
             aarch64-linux)
               echo "name=Linux_AArch64_Ubuntu_1804.zip" >> "$GITHUB_OUTPUT"
@@ -363,6 +368,13 @@ jobs:
           done
           test "$found" -gt 0
 
+      # The release and the nightly ship these files, so a Linux binary that
+      # needs a newer glibc than its target allows fails the build here,
+      # before anything is uploaded (#2574).
+      - name: Check the glibc the Linux binaries need
+        if: matrix.os == 'linux'
+        run: bash ./.github/scripts/check-glibc-floor.sh "${{ matrix.target }}" ci-artifacts
+
       - name: Upload build artifacts
         id: upload-build
         continue-on-error: true
@@ -446,8 +458,8 @@ jobs:
         run: |
           case "${{ matrix.target }}" in
             x86_64-linux)
-              echo "name=Linux_AMD64_Ubuntu_2204.zip" >> "$GITHUB_OUTPUT"
-              echo "sha256=4684a45a073238fdbf02c730ca26f8d2f2f9cc09b021fd1fdf3677948e7882e0" >> "$GITHUB_OUTPUT"
+              echo "name=Linux_AMD64_Ubuntu_2004.zip" >> "$GITHUB_OUTPUT"
+              echo "sha256=14b776fdde13f8f77654d2848df40639fb04fbfa79277b40f66c8d1f12239b5b" >> "$GITHUB_OUTPUT"
               ;;
             aarch64-linux)
               echo "name=Linux_AArch64_Ubuntu_1804.zip" >> "$GITHUB_OUTPUT"
