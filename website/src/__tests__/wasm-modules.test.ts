@@ -10,8 +10,14 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { gzipSync } from "node:zlib";
 import {
+  brotliCompressSync,
+  brotliDecompressSync,
+  constants,
+  gzipSync,
+} from "node:zlib";
+import {
+  brotliFileForUrl,
   checkAssetDigest,
   checkWasmImports,
   isWasmModule,
@@ -31,6 +37,15 @@ afterAll(() => rmSync(root, { recursive: true, force: true }));
 
 const WASM = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
 const DIGEST = "a".repeat(64);
+
+function brotli11Length(data: Uint8Array): number {
+  return brotliCompressSync(data, {
+    params: {
+      [constants.BROTLI_PARAM_QUALITY]: constants.BROTLI_MAX_QUALITY,
+      [constants.BROTLI_PARAM_SIZE_HINT]: data.length,
+    },
+  }).length;
+}
 
 function archive(name: string, files: Record<string, Uint8Array>): string {
   const dir = join(root, name);
@@ -91,13 +106,29 @@ describe("wasm module archives", () => {
     });
     expect(urls).toEqual({
       ...wasmModuleUrls("nightly", DIGEST),
+      brotliBytes: {
+        loader: brotli11Length(WASM),
+        testRunner: brotli11Length(WASM),
+      },
       gzipBytes: {
         loader: gzipSync(WASM).length,
         testRunner: gzipSync(WASM).length,
       },
     });
+    expect(
+      brotliDecompressSync(
+        readFileSync(brotliFileForUrl(publicDir, urls.loader)),
+      ),
+    ).toEqual(Buffer.from(WASM));
+    expect(
+      brotliDecompressSync(
+        readFileSync(brotliFileForUrl(publicDir, urls.testRunner)),
+      ),
+    ).toEqual(Buffer.from(WASM));
     expect(wasmModulesStaged(publicDir, urls)).toBe(true);
     expect(existsSync(stale)).toBe(false);
+    rmSync(brotliFileForUrl(publicDir, urls.loader));
+    expect(wasmModulesStaged(publicDir, urls)).toBe(false);
   });
 
   test("stages ICU's data file beside the modules when the archive has one", async () => {
@@ -118,11 +149,19 @@ describe("wasm module archives", () => {
     expect(urls.icuData).toBe(
       "/engines/nightly/aaaaaaaaaaaaaaaa/icu/icudt79l.dat",
     );
+    expect(urls.brotliBytes?.icuData).toBe(brotli11Length(data));
     expect(urls.gzipBytes?.icuData).toBe(gzipSync(data).length);
     expect(
       readFileSync(publicFileForUrl(publicDir, urls.icuData as string)),
     ).toEqual(Buffer.from(data));
+    expect(
+      brotliDecompressSync(
+        readFileSync(brotliFileForUrl(publicDir, urls.icuData as string)),
+      ),
+    ).toEqual(Buffer.from(data));
     expect(wasmModulesStaged(publicDir, urls)).toBe(true);
+    rmSync(brotliFileForUrl(publicDir, urls.icuData as string));
+    expect(wasmModulesStaged(publicDir, urls)).toBe(false);
     rmSync(publicFileForUrl(publicDir, urls.icuData as string));
     expect(wasmModulesStaged(publicDir, urls)).toBe(false);
   });

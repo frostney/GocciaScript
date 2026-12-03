@@ -29,9 +29,8 @@ const scope = globalThis as unknown as {
 
 async function compile(url: string): Promise<WebAssembly.Module> {
   let response = await fetch(url);
-  // A 404 under /engines/ is cached as immutably as a module (next.config.mjs
-  // sets the headers by path), so one that a rollback has made stale would
-  // stay: ask the server again before taking it.
+  // Retry with `cache: "reload"` on 404 in case an earlier deployment or
+  // intermediary cached a 404 under /engines/.
   if (response.status === 404) response = await fetch(url, { cache: "reload" });
   if (!response.ok) {
     throw new ModuleLoadError(
