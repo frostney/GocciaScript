@@ -75,8 +75,10 @@ default and shows **Run in browser**, ticked
 [ADR 0247](../docs/adr/0247-playground-runs-in-the-browser-by-default.md)).
 `src/lib/playground-engine.ts` decides where each run goes:
 
-- A version without `wasm`, or a browser without WebAssembly or `Worker`,
-  runs on the server, with no checkbox.
+- A version without `wasm`, or a browser without WebAssembly native exceptions
+  (`exnref` / `try_table`: Chrome/Edge 137+, Firefox 131+, Safari 18.4+) or
+  `Worker`, runs on the server, with no checkbox and a note stating the
+  minimum browser versions when a version offers modules.
 - Ticking or unticking the checkbox stores the visitor's choice in
   `localStorage` (`goccia.playground.engine.v1`), and a stored choice wins
   over the default for every version.

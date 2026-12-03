@@ -176,6 +176,21 @@ describe.skipIf(!available)("runWasmRequest on real modules", () => {
     });
   });
 
+  test("stdout cap unwinds past native WebAssembly try_table handlers", async () => {
+    const body = await runWasmRequest(runner, {
+      kind: "execute",
+      code: 'try { console.log("x".repeat(300000)); } catch (e) { console.log("swallowed"); }',
+      options: OPTIONS,
+      features: FEATURES,
+    });
+    expect(body).toMatchObject({
+      ok: false,
+      exitCode: null,
+      signal: "SIGKILL",
+      truncated: true,
+    });
+  });
+
   test("reports a host stack overflow as the run's error; the next run works", async () => {
     const trapped = await runWasmRequest(runner, {
       kind: "execute",

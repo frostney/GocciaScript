@@ -330,12 +330,12 @@ begin
   Result := 'build' + DirectorySeparator + 'compiled';
 end;
 
-{ True when the build (not the host's, when AHost) targets wasm32-wasip1, which links with wasm-ld: FPC's external
-  linker for WASI (-Xe), which fpc-toolchain ships in cross/bin. Its modules are smaller than the internal linker's,
-  which always writes a name section, and it links the C libraries a module may need. wasm-ld cannot read the symbols
-  FPC writes for its DWARF sections (symbol type 6, SYMTAB_FPC_CUSTOM), so these builds carry no debug information:
-  a development build keeps wasm-ld's name section instead (-Xs-, over fpc.cfg's -Xs), so a trap names its functions
-  (docs/webassembly.md, Building) }
+{ True when the build (not the host's, when AHost) targets wasm32-wasip1, which links with wasm-ld (-Xe) and uses native
+  WebAssembly exceptions (-CTwasmexceptions, exnref / try_table, ADR 0255): fpc-toolchain ships wasm-ld in cross/bin
+  and the matching exnref RTL/package units under units/wasm32-wasip1/exnref. wasm-ld leaves out unused functions and
+  links C libraries, but cannot read the symbols FPC writes for its DWARF sections (symbol type 6, SYMTAB_FPC_CUSTOM),
+  so these builds carry no debug information: a development build keeps wasm-ld's name section instead (-Xs-, over
+  fpc.cfg's -Xs), so a trap names its functions (docs/webassembly.md, Building) }
 function LinksWithWasmLd(const AHost: Boolean = False): Boolean;
 begin
   Result := not AHost and (LowerCase(GetEnvironmentVariable('FPC_TARGET_OS')) = 'wasip1');
@@ -368,7 +368,10 @@ begin
     if Arch <> '' then
       Args.Add('-T' + Arch);
     if LinksWithWasmLd then
+    begin
       Args.Add('-Xe');
+      Args.Add('-CTwasmexceptions');
+    end;
 
     Args.Add('@config.cfg');
     if AUnitOutputDirectory <> '' then
@@ -874,7 +877,10 @@ begin
       if GetEnvironmentVariable('FPC_TARGET_OS') <> '' then
         Args.Add('-T' + GetEnvironmentVariable('FPC_TARGET_OS'));
       if LinksWithWasmLd then
+      begin
         Args.Add('-Xe');
+        Args.Add('-CTwasmexceptions');
+      end;
     end;
     { i386 (win32): -O1. FPC 3.3.1's -O3 and -O4 address an inlined field read through a register they never
       loaded in Goccia.VM's iterator step (an access violation on every typed array iteration), and with -O2 a
