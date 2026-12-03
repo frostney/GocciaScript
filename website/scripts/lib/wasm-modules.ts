@@ -15,7 +15,7 @@ export const WASM_MODULE_FILES = {
 } as const;
 
 /** The directory of a `wasm32-wasip1` archive that holds ICU's data file,
- *  `icudt<major>l.dat`, which the modules read on their first use of Intl
+ *  `icudt<major>l.dat`, which the modules read on their first use of ICU
  *  (`docs/webassembly.md#icu`). An archive from before ICU was linked in has
  *  none. */
 export const ICU_DATA_DIRECTORY = "icu";
