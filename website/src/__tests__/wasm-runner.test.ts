@@ -156,7 +156,8 @@ describe.skipIf(!available)("runWasmRequest on real modules", () => {
     expect(execMemory.gc?.peakLiveBytes).toBeGreaterThan(0);
     expect(execMemory.gc?.allocatedDuringRunBytes).toBeGreaterThan(0);
     // Post-Create heap delta excludes the 32+ MiB engine startup reservations.
-    expect(execMemory.heap?.deltaAllocatedBytes ?? 0).toBeLessThan(
+    expect(execMemory.heap?.deltaAllocatedBytes).toBeDefined();
+    expect(execMemory.heap?.deltaAllocatedBytes as number).toBeLessThan(
       8 * 1024 * 1024,
     );
     const execTail = formatMemorySegments(execMemory);
@@ -179,7 +180,8 @@ describe.skipIf(!available)("runWasmRequest on real modules", () => {
     expect(testScriptMs as number).toBeLessThan(testTiming.total_ms as number);
     expect(testMemory.gc?.peakLiveBytes).toBeGreaterThan(0);
     expect(testMemory.gc?.allocatedDuringRunBytes).toBeGreaterThan(0);
-    expect(testMemory.heap?.deltaAllocatedBytes ?? 0).toBeLessThan(
+    expect(testMemory.heap?.deltaAllocatedBytes).toBeDefined();
+    expect(testMemory.heap?.deltaAllocatedBytes as number).toBeLessThan(
       8 * 1024 * 1024,
     );
     const testTail = formatMemorySegments(testMemory);

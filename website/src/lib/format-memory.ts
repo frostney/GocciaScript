@@ -60,7 +60,7 @@ export function formatMemorySegments(
   if (collections !== undefined && collections > 0) {
     const label = ` · ${collections} GC${collections === 1 ? "" : "s"}`;
     if (collectedObjects !== undefined && collectedObjects > 0) {
-      result += `${label} (${collectedObjects.toLocaleString()} freed)`;
+      result += `${label} (${collectedObjects.toLocaleString("en-US")} freed)`;
     } else {
       result += label;
     }
