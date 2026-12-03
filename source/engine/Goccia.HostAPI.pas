@@ -940,6 +940,8 @@ begin
   end;
   Consumed := I;
   if Far < I then Far := I;
+  { a stream's undecoded bytes are kept, so they are read too }
+  if Stream and not (Bad and Fatal) then Far := Total;
   if Far > Total then Far := Total;
   if Charge then Result := PollInstructionUnits(QWord(Far - Charged)) else Result := PollInstructionUnits(0);
 end;
@@ -972,11 +974,19 @@ end;
   no more than the counting pass made room for. }
 function DecodeKeptAndBytes(Args: PValue; var Res: TValue; Utf16, BigEndian: Boolean): Boolean;
 var O: PObj; Kept, Rest: array[0..2] of Byte; PL, I, At, RestLen: Integer; N, Units, Written, Consumed: SizeInt;
-  Bad, Stream, Fatal, Shared: Boolean; S: PStr; Snap, Data: PByte;
+  Bad, Stream, Fatal, Shared: Boolean; S: PStr; Snap, Data: PByte; SnapCharge: THeapExternalCharge;
+
+  { frees the copy, with its charge }
+  procedure FreeSnap;
+  begin
+    if Snap <> nil then FreeMem(Snap);
+    Snap := nil;
+    SnapCharge.Clear;
+  end;
 
   function Fail: Boolean;
   begin
-    if Snap <> nil then FreeMem(Snap);
+    FreeSnap;
     Result := False;
   end;
 
@@ -1001,9 +1011,11 @@ begin
   if TAOutOfBounds(O) then N := 0 else N := TALength(O);
   Shared := (N > 0) and IsSharedBuffer(O^.Aux1);
   Snap := nil;
+  SnapCharge := Default(THeapExternalCharge);
   if Shared then
   begin
-    if not ReserveHeap(N) then Exit(False);
+    { the copy stays charged until it is freed, so the text's reservation counts it }
+    if not SnapCharge.TryGrow(N) then Exit(ThrowMemoryLimit);
     Snap := GetMem(N);
     if not SnapshotSharedBytes(Args, Snap, N) then Exit(Fail);
     Data := Snap;
@@ -1034,7 +1046,7 @@ begin
   { the incomplete sequence's bytes, read before the result's allocations can move the view }
   RestLen := PL + N - Consumed;
   for I := 0 to RestLen - 1 do Rest[I] := DecodeByteAt(@Kept[0], PL, Data, Consumed + I);
-  if Snap <> nil then FreeMem(Snap);
+  FreeSnap;
   PushRoot(MkPtr(NewArray(0, 2)));
   PushRoot(MkPtr(NewArray(0, RestLen)));
   { TempTop read once: each threadvar read in a statement of its own }
@@ -1139,11 +1151,19 @@ end;
   again after each poll. }
 function Host_SingleByteDecode(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var O: PObj; Enc: Integer; N, I, Done, Len: SizeInt; Fatal, Shared: Boolean; S: PStr; Snap, Data: PByte;
-  D: PWideChar; B: Byte; CP: Word;
+  D: PWideChar; B: Byte; CP: Word; SnapCharge: THeapExternalCharge;
+
+  { frees the copy, with its charge }
+  procedure FreeSnap;
+  begin
+    if Snap <> nil then FreeMem(Snap);
+    Snap := nil;
+    SnapCharge.Clear;
+  end;
 
   function Fail: Boolean;
   begin
-    if Snap <> nil then FreeMem(Snap);
+    FreeSnap;
     Result := False;
   end;
 
@@ -1156,10 +1176,12 @@ begin
   if N > MAX_STRING_LENGTH then Exit(ThrowError('RangeError', 'Invalid string length'));
   Shared := (N > 0) and IsSharedBuffer(O^.Aux1);
   Snap := nil;
+  SnapCharge := Default(THeapExternalCharge);
   if Shared then
   begin
-    { the copy charges its bytes as it is made, which is this decode's charge }
-    if not ReserveHeap(N) then Exit(False);
+    { the copy charges its bytes to an instruction limit as it is made, which is this decode's charge, and stays
+      charged against the memory limit until it is freed, so the text's reservation counts it }
+    if not SnapCharge.TryGrow(N) then Exit(ThrowMemoryLimit);
     Snap := GetMem(N);
     if not SnapshotSharedBytes(Args, Snap, N) then Exit(Fail);
   end;
@@ -1217,7 +1239,7 @@ begin
     end;
     Inc(Done, Len);
   end;
-  if Snap <> nil then FreeMem(Snap);
+  FreeSnap;
   Res := RootAt(TempTop - 1);
   PopRoots(1);
   Result := True;
