@@ -451,6 +451,14 @@ function IntAtomIfExists(I: Int64): PStr;
   Text is only a description. Ordinary keys (atoms) have Extra 0. }
 const
   kfSymbol = 1; kfPrivate = 2; kfInternal = 4;
+  { a flat ckString owned exclusively by cfSlice views that grow backward from the end (PrependChars);
+    never exposed to JavaScript directly. Its Hash field holds UsedStart (0..Len): characters at indices
+    >= UsedStart are immutable forever, and indices < UsedStart are free prefix space. }
+  kfPrependBuf = 8;
+  { PrependChars status codes }
+  PREPEND_OK = 0;
+  PREPEND_TOO_LONG = 1;
+  PREPEND_NO_MEMORY = 2;
 function NewKeyAtom(const Text: UnicodeString; Flags: Word): PStr;
 { a permanent cell allocated outside the atom tables (a Symbol, a BigInt a snapshot holds): HeapDone frees it with
   the engine's heap }
@@ -460,6 +468,9 @@ procedure AddPermanentCell(P: Pointer);
 function UsingKey(I: Integer): PStr;
 function KeyPayload(K: PStr): PValue; inline;
 function ConcatStrings(A, B: PStr): TValue;
+{ Prepends Prefix[0..PrefixLen-1] (static, non-GC memory) to string S, sharing a growable prepend backing
+  buffer via cfSlice views so repeated prepends stay O(n) in memory and time. }
+function PrependChars(Prefix: PWideChar; PrefixLen: Integer; S: PStr; MaxLen: Integer; out Res: TValue): Integer;
 function SubString(S: PStr; Start, Len: Integer): TValue;
 function StrCompare(A, B: PStr): Integer;
 
@@ -2285,7 +2296,133 @@ begin
 end;
 
 const
-  SLICE_MIN = 32;   { a substring at least this long shares its parent's characters (cfSlice) }
+  SLICE_MIN = 32;                { a substring at least this long shares its parent's characters (cfSlice) }
+  PREPEND_SLICE_MIN = 64;        { prepends shorter than this stay plain flat strings }
+  PREPEND_INIT_HEADROOM = 256;   { initial extra prefix room (WideChars) when entering prepend mode }
+
+function NewSliceFromRoot(RootIdx, Start, Len: Integer): PStr;
+var Backing: PStr;
+begin
+  Result := PStr(AllocCell(SizeOf(TStr) - SizeOf(WideChar) + 6 * SizeOf(WideChar), ckString));
+  Backing := PStr(PtrOf(RootAt(RootIdx)));
+  Result^.Len := Len;
+  Result^.Hash := 0;
+  Result^.Atom := nil;
+  Result^.Hdr.Flags := Result^.Hdr.Flags or cfBuffered or cfSlice;
+  PPointer(@Result^.Chars[0])^ := Backing;
+  PInt32(@Result^.Chars[4])^ := Start;
+  WriteBarrier(@Result^.Hdr, MkPtr(Backing));
+end;
+
+function PrependChars(Prefix: PWideChar; PrefixLen: Integer; S: PStr; MaxLen: Integer; out Res: TValue): Integer;
+var
+  Len, Total, Start, UsedStart, NewStart, NewBaseStart: Integer;
+  Cap64: Int64;
+  Backing, R: PStr;
+  FromPrependBuf: Boolean;
+begin
+  Res := VUndefined;
+  if PrefixLen <= 0 then
+  begin
+    Res := MkPtr(S);
+    Exit(PREPEND_OK);
+  end;
+  Len := S^.Len;
+  if Int64(Len) + PrefixLen > MaxLen then Exit(PREPEND_TOO_LONG);
+  Total := Len + PrefixLen;
+
+  if Total < PREPEND_SLICE_MIN then
+  begin
+    PushRoot(MkPtr(S));
+    R := NewString(Total);
+    S := StrOf(RootAt(TempTop - 1));
+    PopRoots(1);
+    Move(Prefix^, R^.Chars[0], PrefixLen * SizeOf(WideChar));
+    if Len > 0 then Move(StrChars(S)^, R^.Chars[PrefixLen], Len * SizeOf(WideChar));
+    Res := MkPtr(R);
+    Exit(PREPEND_OK);
+  end;
+
+  FromPrependBuf := False;
+  if (S^.Hdr.Flags and (cfBuffered or cfSlice)) = (cfBuffered or cfSlice) then
+  begin
+    Backing := PStr(PPointer(@S^.Chars[0])^);
+    if Backing^.Hdr.Extra = kfPrependBuf then
+    begin
+      FromPrependBuf := True;
+      Start := PInt32(@S^.Chars[4])^;
+      UsedStart := Int32(Backing^.Hash);
+      if (Start = UsedStart) and (Start >= PrefixLen) then
+      begin
+        { Unused prefix space right before S: write Prefix in place while indices >= UsedStart stay immutable. }
+        NewStart := Start - PrefixLen;
+        Move(Prefix^, Backing^.Chars[NewStart], PrefixLen * SizeOf(WideChar));
+        Backing^.Hash := UInt32(NewStart);
+        PushRoot(MkPtr(Backing));
+        R := NewSliceFromRoot(TempTop - 1, NewStart, Total);
+        PopRoots(1);
+        Res := MkPtr(R);
+        Exit(PREPEND_OK);
+      end;
+      if (Start >= PrefixLen) and (Start - PrefixLen >= UsedStart) and
+         (CompareByte(Backing^.Chars[Start - PrefixLen], Prefix^, PrefixLen * SizeOf(WideChar)) = 0) then
+      begin
+        { Preceding immutable characters already match Prefix (e.g. repeated sibling binds of the same link). }
+        NewStart := Start - PrefixLen;
+        PushRoot(MkPtr(Backing));
+        R := NewSliceFromRoot(TempTop - 1, NewStart, Total);
+        PopRoots(1);
+        Res := MkPtr(R);
+        Exit(PREPEND_OK);
+      end;
+    end;
+  end;
+
+  if FromPrependBuf or (Total <= PREPEND_INIT_HEADROOM) then
+  begin
+    Cap64 := Int64(Total) * 2;
+    if Cap64 < PREPEND_INIT_HEADROOM then Cap64 := PREPEND_INIT_HEADROOM;
+  end
+  else
+    Cap64 := Int64(Total) + PREPEND_INIT_HEADROOM;
+  if Cap64 > MaxLen then Cap64 := Total;
+
+  PushRoot(MkPtr(S));
+  if not HeapReserve(StringBytes(Cap64)) then
+  begin
+    if (Cap64 > Total) and HeapReserve(StringBytes(Total)) then
+      Cap64 := Total
+    else
+    begin
+      PopRoots(1);
+      Exit(PREPEND_NO_MEMORY);
+    end;
+  end;
+
+  Backing := NewString(Integer(Cap64));
+  Backing^.Hdr.Extra := kfPrependBuf;
+  NewBaseStart := Integer(Cap64) - Len;
+  NewStart := NewBaseStart - PrefixLen;
+  Backing^.Hash := UInt32(NewStart);
+  S := StrOf(RootAt(TempTop - 1));
+  Move(Prefix^, Backing^.Chars[NewStart], PrefixLen * SizeOf(WideChar));
+  if Len > 0 then Move(StrChars(S)^, Backing^.Chars[NewBaseStart], Len * SizeOf(WideChar));
+
+  { If S was a cfSlice into a full prepend backing, redirect S to its identical suffix in the new backing
+    so repeated binds of the same link hit the O(1) reuse path instead of reallocating each time. }
+  if FromPrependBuf then
+  begin
+    PPointer(@S^.Chars[0])^ := Backing;
+    PInt32(@S^.Chars[4])^ := NewBaseStart;
+    WriteBarrier(@S^.Hdr, MkPtr(Backing));
+  end;
+
+  PushRoot(MkPtr(Backing));
+  R := NewSliceFromRoot(TempTop - 1, NewStart, Total);
+  PopRoots(2);
+  Res := MkPtr(R);
+  Result := PREPEND_OK;
+end;
 
 function SubString(S: PStr; Start, Len: Integer): TValue;
 var R: PStr; C: Integer;
@@ -2311,16 +2448,8 @@ begin
       S := PStr(PPointer(@S^.Chars[0])^);
     end;
     PushRoot(MkPtr(S));
-    R := PStr(AllocCell(SizeOf(TStr) - SizeOf(WideChar) + 6 * SizeOf(WideChar), ckString));
-    S := StrOf(RootAt(TempTop - 1));
+    R := NewSliceFromRoot(TempTop - 1, Start, Len);
     PopRoots(1);
-    R^.Len := Len;
-    R^.Hash := 0;
-    R^.Atom := nil;
-    R^.Hdr.Flags := R^.Hdr.Flags or cfBuffered or cfSlice;
-    PPointer(@R^.Chars[0])^ := S;
-    PInt32(@R^.Chars[4])^ := Start;
-    if (R^.Hdr.Flags and cfOld) <> 0 then Remember(@R^.Hdr);
     Exit(MkPtr(R));
   end;
   PushRoot(MkPtr(S));
@@ -2499,6 +2628,9 @@ var I: Integer; P: PPage; Q: PByte; C: PCell; L: PLarge;
   var J: Integer; O: PObj; VA: PValueArray;
   begin
     case C^.Kind of
+      ckString:
+        if (C^.Flags and cfBuffered) <> 0 then
+          CheckP(C, 'strbuf', PPointer(@PStr(C)^.Chars[0])^);
       ckValueArray:
         begin
           VA := PValueArray(C);

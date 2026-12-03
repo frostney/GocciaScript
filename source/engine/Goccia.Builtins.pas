@@ -725,12 +725,15 @@ begin
   Result := True;
 end;
 
-{ 20.2.3.2 Function.prototype.bind }
+const
+  BOUND_NAME_PREFIX: array[0..5] of WideChar = ('b', 'o', 'u', 'n', 'd', ' ');
+
+{ ES2026 §20.2.3.2 Function.prototype.bind(thisArg, ...args) }
 function FuncProto_Bind(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
-var B: PObj; VA: PValueArray; I, N: Integer; Proto, LenV, NameV: TValue; L, D: Double; Has: Boolean;
+var B: PObj; VA: PValueArray; I, N, PrependStatus: Integer; Proto, LenV, NameV: TValue; L, D: Double; Has: Boolean;
 begin
   if not IsCallable(Args[0]) then Exit(ThrowTypeError('Bind must be called on a function'));
-  { BoundFunctionCreate: the target's [[GetPrototypeOf]] }
+  { ES2026 §10.4.1.3 BoundFunctionCreate: read target.[[GetPrototypeOf]]() }
   if ObjOf(Args[0])^.OKind = okProxy then
   begin
     if not GetPrototypeOfV(Args[0], Proto) then Exit(False);
@@ -747,10 +750,10 @@ begin
   B^.Aux1 := Args[0];
   B^.Aux2 := RootAt(TempTop - 1);
   B^.Slots[0] := MkInt(0);
-  B^.Slots[1] := MkPtr(AtomOf(''));
+  B^.Slots[1] := VUndefined;
   PopRoots(2);
   PushRoot(MkPtr(B));
-  { length: the target's own length less the bound arguments }
+  { ES2026 §20.2.3.2 steps 4-7: target's own length less the bound arguments }
   L := 0;
   if not HasOwnPropertyV(Args[0], AtomLength, Has) then begin PopRoots(1); Exit(False); end;
   if Has then
@@ -764,9 +767,23 @@ begin
     end;
   end;
   ObjOf(RootAt(TempTop - 1))^.Slots[0] := MkNumber(L);
+  { ES2026 §20.2.3.2 steps 8-10: Get(Target, "name") and SetFunctionName(F, targetName, "bound") }
   if not GetV(Args[0], AtomName, NameV) then begin PopRoots(1); Exit(False); end;
-  if IsString(NameV) then NameV := StrFromUnicode('bound ' + StrToUnicode(StrOf(NameV)))
-  else NameV := MkPtr(AtomOf('bound '));
+  if IsString(NameV) and (StrOf(NameV)^.Len > 0) then
+  begin
+    PrependStatus := PrependChars(@BOUND_NAME_PREFIX[0], Length(BOUND_NAME_PREFIX), StrOf(NameV), MAX_STRING_LENGTH, NameV);
+    if PrependStatus = PREPEND_TOO_LONG then
+    begin
+      PopRoots(1);
+      Exit(ThrowError('RangeError', 'Invalid string length'));
+    end;
+    if PrependStatus = PREPEND_NO_MEMORY then
+    begin
+      PopRoots(1);
+      Exit(ThrowMemoryLimit);
+    end;
+  end
+  else NameV := MkPtr(AtomBoundPrefix);
   ObjOf(RootAt(TempTop - 1))^.Slots[1] := NameV;
   WriteBarrier(@ObjOf(RootAt(TempTop - 1))^.Hdr, NameV);
   Res := RootAt(TempTop - 1);

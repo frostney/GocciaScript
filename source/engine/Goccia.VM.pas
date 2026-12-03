@@ -169,7 +169,7 @@ threadvar
   LazyCompileHook: function(T: PFuncTemplate): Boolean;
   InjectThrow: Boolean;
   TypedArrayValuesFn: TValue;
-  AtomLength, AtomPrototype, AtomConstructor, AtomName, AtomMessage, AtomNext, AtomReturn, AtomDone, AtomValue,
+  AtomLength, AtomPrototype, AtomConstructor, AtomName, AtomBoundPrefix, AtomMessage, AtomNext, AtomReturn, AtomDone, AtomValue,
     AtomToString, AtomValueOf, AtomFieldInit, AtomIterator, AtomStack, AtomCallee,
     AtomByteLength, AtomByteOffset, AtomBuffer: PStr;
   SymIterator: TValue;
@@ -12706,6 +12706,7 @@ begin
   AtomPrototype := AtomOf('prototype');
   AtomConstructor := AtomOf('constructor');
   AtomName := AtomOf('name');
+  AtomBoundPrefix := AtomOf('bound ');
   AtomMessage := AtomOf('message');
   AtomNext := AtomOf('next');
   AtomReturn := AtomOf('return');
