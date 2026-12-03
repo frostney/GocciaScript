@@ -408,7 +408,7 @@ function platformHardwareSignature(platform) {
 }
 
 function formatCloudHost(platform) {
-  const cloud = cleanMetadataText(platform?.cloud);
+  const cloud = cleanMetadataText(platform?.cloud)?.toLowerCase() ?? null;
   const product = specificMachineProduct(platform?.machineProduct);
   const cloudLabel = cloud === 'azure' ? 'Azure' : cloud === 'aws' ? 'AWS' : cloud === 'gcp' ? 'GCP' : null;
   if (cloudLabel && product) return `${cloudLabel} ${product}`;

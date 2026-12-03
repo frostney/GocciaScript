@@ -94,13 +94,6 @@ export function awfyBlobReportPathForArtifactId(
   return `${awfyBlobRunsPrefix(prefix)}/${artifactId}/report.json.gz`;
 }
 
-export function awfyBlobDailyPathForDay(
-  day: string,
-  prefix = awfyBlobPrefix(),
-): string {
-  return `${awfyBlobDailyPrefix(prefix)}/${day}.json`;
-}
-
 export function awfyBlobDailyPathForRun(
   day: string,
   runId: number,
