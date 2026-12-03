@@ -32,6 +32,7 @@ type
     procedure TestSmallestLimitReadsASubtreeMountAtItsOwnRoot;
     procedure TestSmallestLimitStopsAboveTheMountRoot;
     procedure TestFindCgroupMountSkipsMountsThatDoNotShowTheCgroup;
+    procedure TestFindCgroupMountPrefersTheMountShowingMostAncestors;
     procedure TestFindCgroupMountDecodesOctalEscapes;
   public
     procedure SetupTests; override;
@@ -64,6 +65,7 @@ begin
   Test('smallest limit reads a subtree mount at its own root', TestSmallestLimitReadsASubtreeMountAtItsOwnRoot);
   Test('smallest limit stops above the mount root', TestSmallestLimitStopsAboveTheMountRoot);
   Test('FindCgroupMount skips mounts that do not show the cgroup', TestFindCgroupMountSkipsMountsThatDoNotShowTheCgroup);
+  Test('FindCgroupMount prefers the mount showing most ancestors', TestFindCgroupMountPrefersTheMountShowingMostAncestors);
   Test('FindCgroupMount decodes octal escapes', TestFindCgroupMountDecodesOctalEscapes);
 end;
 
@@ -255,12 +257,24 @@ begin
     'cgroup2', '', '/own', MountRoot, MountPoint)).ToBe(True);
   Expect<string>(MountRoot).ToBe('/');
   Expect<string>(MountPoint).ToBe('/sys/fs/cgroup');
-  // the first mount is the one that shows a cgroup under its root
+end;
+
+procedure TMemoryDetectionTests.TestFindCgroupMountPrefersTheMountShowingMostAncestors;
+var
+  MountRoot, MountPoint: string;
+begin
+  // the partial mount comes first, but the full one also shows /a above /a/b
   Expect<Boolean>(FindCgroupMount(
-    '50 25 0:40 /other /first rw - cgroup2 cgroup2 rw' + #10 +
+    '50 25 0:40 /a/b /partial rw - cgroup2 cgroup2 rw' + #10 +
     '51 25 0:41 / /sys/fs/cgroup rw - cgroup2 cgroup2 rw' + #10,
-    'cgroup2', '', '/other/x', MountRoot, MountPoint)).ToBe(True);
-  Expect<string>(MountPoint).ToBe('/first');
+    'cgroup2', '', '/a/b/child', MountRoot, MountPoint)).ToBe(True);
+  Expect<string>(MountRoot).ToBe('/');
+  Expect<string>(MountPoint).ToBe('/sys/fs/cgroup');
+  // only the partial mount shows this cgroup when the full one is gone
+  Expect<Boolean>(FindCgroupMount(
+    '50 25 0:40 /a/b /partial rw - cgroup2 cgroup2 rw' + #10,
+    'cgroup2', '', '/a/b/child', MountRoot, MountPoint)).ToBe(True);
+  Expect<string>(MountPoint).ToBe('/partial');
 end;
 
 procedure TMemoryDetectionTests.TestFindCgroupMountDecodesOctalEscapes;

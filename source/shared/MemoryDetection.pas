@@ -25,7 +25,8 @@ function ParentCgroupPath(const APath: string): string;
 // 'cgroup' with AController (such as 'memory') for a v1 one.  AMountRoot is
 // the cgroup path that the mount shows as its top, AMountPoint where it is
 // mounted, both with the table's octal escapes decoded.  Mounts that do not
-// show ACgroupPath are skipped.
+// show ACgroupPath are skipped, and of those that do the one with the
+// shortest root wins: it shows the most of the cgroup's ancestors.
 function FindCgroupMount(const AMountInfo, AFileSystem, AController,
   ACgroupPath: string; out AMountRoot, AMountPoint: string): Boolean;
 
@@ -269,9 +270,12 @@ begin
     // a mount that shows another part of the hierarchy cannot hold the limits
     if CgroupDirectory(Root, Point, ACgroupPath) = '' then
       Continue;
-    AMountRoot := Root;
-    AMountPoint := Point;
-    Exit(True);
+    if (not Result) or (Length(Root) < Length(AMountRoot)) then
+    begin
+      AMountRoot := Root;
+      AMountPoint := Point;
+      Result := True;
+    end;
   end;
 end;
 
