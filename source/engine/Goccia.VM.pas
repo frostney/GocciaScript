@@ -254,6 +254,9 @@ const
 threadvar
   Intrinsics: array[0..INTRINSIC_COUNT - 1] of TValue;
   MapIterNextFn, SetIterNextFn: TValue;   { %MapIteratorPrototype%.next, %SetIteratorPrototype%.next }
+  { Goccia.Builtins: a Map's or Set's iterator record made directly (as its @@iterator and the iterator's next
+    would), when they are the intrinsics; False otherwise, nothing done }
+  MapSetIterHook: function(V: TValue; var It, NextM: TValue): Boolean;
   { the function and iterator intrinsics of generators and async code (Goccia.Promise makes them) }
   GenFunctionProto, AsyncFunctionProto, AsyncGenFunctionProto, AsyncGeneratorProto, AsyncIteratorProto,
     AsyncFromSyncIterProto: TValue;
@@ -2889,7 +2892,7 @@ begin
 end;
 
 function GetIteratorRec(V: TValue; var It, NextM: TValue; const NotIterable: UnicodeString): Boolean;
-var F: TValue;
+var F: TValue; H: function(V: TValue; var It, NextM: TValue): Boolean;
 begin
   if IsNullish(V) then Exit(ThrowNotIterable(V, NotIterable));
   { a generator with the intrinsics in place: itself, its next the intrinsic (stepped without a call) }
@@ -2923,6 +2926,11 @@ begin
     It := NewArrayIterator(V, 0);
     NextM := ArrayIterNextFn;
     Exit(True);
+  end;
+  if IsObject(V) and (ObjOf(V)^.OKind in [okMap, okSet]) then
+  begin
+    H := MapSetIterHook;
+    if Assigned(H) and H(V, It, NextM) then Exit(True);
   end;
   PushRoot(V);
   if not GetElemV(V, SymIterator, F) then begin PopRoots(1); Exit(False); end;

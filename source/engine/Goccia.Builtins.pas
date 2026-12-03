@@ -3422,23 +3422,83 @@ threadvar
   leave holes in and additions append to (okIterator, kind 5 keys, 6 values, 7 entries; a Set's ikSetValues and
   ikSetEntries). Aux1 is the map, Aux2 the entry list the iterator is in and Native its data index there: a list the
   map replaces takes it on to the next (Goccia.VM MapListFollow) }
+{ the new iterator object O over the map or set M (Kind as MapIterKind's) }
+procedure MapIterInit(O: PObj; M: TValue; IsSet: Boolean; Kind: Integer);
+var E: PValueArray;
+begin
+  O^.Aux1 := M;
+  E := MapEntries(M);
+  O^.Aux2 := MkPtr(E);
+  E^.Hdr.Extra := E^.Hdr.Extra or MEL_ITERATED;
+  O^.Native := nil;
+  { the map's clear count as the iterator last saw it }
+  O^.Pad := ObjOf(M)^.Pad;
+  if IsSet then begin if Kind = 2 then SetKindFlags(O, ikSetEntries) else SetKindFlags(O, ikSetValues); end
+  else SetKindFlags(O, 5 + Kind);
+end;
+
 function MapIterKind(Args: TArgs; Kind: Integer; var Res: TValue): Boolean;
-var O: PObj; IsSet: Boolean; E: PValueArray;
+var O: PObj; IsSet: Boolean;
 begin
   if not MapLikeThis(Args) then Exit(False);
   IsSet := ObjOf(Args[0])^.OKind = okSet;
   if IsSet then O := NewObject(RootShapeFor(SetIterProto), 0, okIterator)
   else O := NewObject(RootShapeFor(MapIterProto), 0, okIterator);
-  O^.Aux1 := Args[0];
-  E := MapEntries(Args[0]);
-  O^.Aux2 := MkPtr(E);
-  E^.Hdr.Extra := E^.Hdr.Extra or MEL_ITERATED;
-  O^.Native := nil;
-  { the map's clear count as the iterator last saw it }
-  O^.Pad := ObjOf(Args[0])^.Pad;
-  if IsSet then begin if Kind = 2 then SetKindFlags(O, ikSetEntries) else SetKindFlags(O, ikSetValues); end
-  else SetKindFlags(O, 5 + Kind);
+  MapIterInit(O, Args[0], IsSet, Kind);
   Res := MkPtr(O);
+  Result := True;
+end;
+
+threadvar
+  MapIterFnPublic, SetIterFnPublic: TValue;   { %Map.prototype%[@@iterator] (entries), %Set.prototype%[@@iterator] (values) }
+  { MapSetIntrinsicIter's cached lookups (0 Map.prototype's @@iterator, 1 %MapIteratorPrototype%'s next, 2 and 3
+    the Set's), by shape and its version as ArrayIterationIntact's }
+  MSIShape: array[0..3] of PShape;
+  MSIVer: array[0..3] of Cardinal;
+  MSISlot: array[0..3] of Integer;
+
+function MapSetSlotOf(K: Integer; O: PObj; Key: PStr): Integer;
+begin
+  if (O^.Shape <> MSIShape[K]) or (O^.Shape^.Version <> MSIVer[K]) then
+  begin
+    MSIShape[K] := O^.Shape; MSIVer[K] := O^.Shape^.Version; MSISlot[K] := ShapeLookup(O^.Shape, Key);
+  end;
+  Result := MSISlot[K];
+end;
+
+{ (Goccia.VM MapSetIterHook) the map or set V with no own properties, the intrinsic prototype, whose @@iterator
+  and its iterators' next are the intrinsics (data properties): the iterator @@iterator makes, and that next }
+function MapSetIntrinsicIter(V: TValue; var It, NextM: TValue): Boolean;
+var M, P, IP: PObj; IsSet: Boolean; K, S: Integer; Fn, NextFn: TValue;
+begin
+  Result := False;
+  M := ObjOf(V);
+  if (M^.Shape^.Count <> 0) or M^.Shape^.IsDict then Exit;
+  IsSet := M^.OKind = okSet;
+  if IsSet then
+  begin
+    if M^.Shape^.Proto <> SetProtoObj then Exit;
+    Fn := SetIterFnPublic; IP := ObjOf(SetIterProto); NextFn := SetIterNextFn; K := 2;
+  end
+  else
+  begin
+    if M^.Shape^.Proto <> MapProto then Exit;
+    Fn := MapIterFnPublic; IP := ObjOf(MapIterProto); NextFn := MapIterNextFn; K := 0;
+  end;
+  P := ObjOf(M^.Shape^.Proto);
+  S := MapSetSlotOf(K, P, SymKey(SymIterator));
+  if (S < 0) or ((P^.Shape^.PFlags[S] and pfAccessor) <> 0) or (GetSlot(P, S) <> Fn) then Exit;
+  S := MapSetSlotOf(K + 1, IP, AtomNext);
+  if (S < 0) or ((IP^.Shape^.PFlags[S] and pfAccessor) <> 0) or (GetSlot(IP, S) <> NextFn) then Exit;
+  PushRoot(V);
+  if IsSet then P := NewObject(RootShapeFor(SetIterProto), 0, okIterator)
+  else P := NewObject(RootShapeFor(MapIterProto), 0, okIterator);
+  V := RootAt(TempTop - 1);
+  PopRoots(1);
+  { a Map's @@iterator is entries (kind 2), a Set's values }
+  if IsSet then MapIterInit(P, V, True, 0) else MapIterInit(P, V, False, 2);
+  It := MkPtr(P);
+  NextM := NextFn;
   Result := True;
 end;
 
@@ -3543,10 +3603,11 @@ begin
   AddRoot(@SymbolProto); AddRoot(@TypeErrorProto); AddRoot(@RangeErrorProto); AddRoot(@SyntaxErrorProto);
   AddRoot(@EvalErrorProto); AddRoot(@URIErrorProto); AddRoot(@AggregateErrorProto); AddRoot(@ErrorCtorV);
   AddRoot(@MapIterProto); AddRoot(@SetIterProto); AddRoot(@MapIterNextFn); AddRoot(@SetIterNextFn);
+  AddRoot(@MapIterFnPublic); AddRoot(@SetIterFnPublic);
   AddRoot(@ReferenceErrorProto); AddRoot(@MathObj); AddRoot(@JSONObj); AddRoot(@ConsoleObj); AddRoot(@PerfObj);
   AddRoot(@DateObj); AddRoot(@CtorTmp); AddRoot(@ErrorProtoType); AddRoot(@SymIterator); AddRoot(@SortCmp);
-  RealmVals([@AggregateErrorProto, @ErrorCtorV, @MapIterProto, @SetIterProto, @MathObj, @JSONObj, @ConsoleObj,
-    @PerfObj, @DateObj, @CtorTmp, @ArrayValuesFnRoot]);
+  RealmVals([@AggregateErrorProto, @ErrorCtorV, @MapIterProto, @SetIterProto, @MapIterFnPublic, @SetIterFnPublic,
+    @MathObj, @JSONObj, @ConsoleObj, @PerfObj, @DateObj, @CtorTmp, @ArrayValuesFnRoot]);
 
   ObjectProto := MkPtr(NewPlainObject(VNull, 16));
   { 20.2.3: %Function.prototype% is itself a built-in function: it accepts any arguments and returns undefined;
@@ -3766,7 +3827,8 @@ begin
   DefineGetter(MapProto, 'size', MapProto_Size);
   { 24.1.3.12: Map.prototype[@@iterator] is the entries function }
   GetV(MapProto, AtomOf('entries'), G);
-  DefineOwn(MapProto, PStr(PPointer(PByte(PtrOf(SymIterator)) + 16)^), G, pfHidden);
+  MapIterFnPublic := G;
+  DefineOwn(MapProto, PStr(PPointer(PByte(PtrOf(SymIterator)) + 16)^), MapIterFnPublic, pfHidden);
   MapIterProto := NewProtoObject(IteratorProto);
   N(MapIterProto, 'next', MapIter_Next, 0);
   GetV(MapIterProto, AtomNext, MapIterNextFn);
@@ -3788,7 +3850,9 @@ begin
   NS(SetProtoObj, 'entries', MapProto_Entries, 0);
   DefineGetterData(SetProtoObj, 'size', MapProto_Size, 1);
   GetV(SetProtoObj, AtomOf('values'), G);
-  DefineOwn(SetProtoObj, PStr(PPointer(PByte(PtrOf(SymIterator)) + 16)^), G, pfHidden);
+  SetIterFnPublic := G;
+  DefineOwn(SetProtoObj, PStr(PPointer(PByte(PtrOf(SymIterator)) + 16)^), SetIterFnPublic, pfHidden);
+  MapSetIterHook := @MapSetIntrinsicIter;
 
   { Errors }
   DefineHidden(ErrorProto, 'name', MkPtr(AtomOf('Error')));

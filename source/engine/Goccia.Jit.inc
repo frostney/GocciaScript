@@ -2202,6 +2202,17 @@ begin
   Result := CachedProtoChainMiss(O, Target, E);
 end;
 
+{ GetIter (JH_Misc's case on its own: JH_Misc's string temporaries give each of its calls an exception frame) }
+function JH_GetIter(Fr: PFrame; I: QWord): Boolean;
+var It, NextM: TValue; A: Integer;
+begin
+  if not GetIteratorRec(VStack[Fr^.Base + Integer((I shr 24) and $FFFF)], It, NextM) then Exit(False);
+  A := Fr^.Base + Integer((I shr 8) and $FFFF);
+  VStack[A] := It;
+  VStack[A + 1] := NextM;
+  Result := True;
+end;
+
 { instanceof (JH_Misc's case on its own, so the hot path keeps its locals in registers): FastLoop's guarded
   prototype-chain walk for a bytecode constructor, else InstanceOf }
 function JH_InstanceOf(Fr: PFrame; I: QWord): Boolean;
@@ -3684,7 +3695,8 @@ begin
     opPow:
       EmitHelper(@JH_Arith, PC, I);
     opInstanceof: EmitHelper(@JH_InstanceOf, PC, I);
-    opGetIter, opForIn, opIn, opArrPush, opArrHole, opClose, opToStr, opRegExp, opPrivIn:
+    opGetIter: EmitHelper(@JH_GetIter, PC, I);
+    opForIn, opIn, opArrPush, opArrHole, opClose, opToStr, opRegExp, opPrivIn:
       EmitHelper(@JH_Misc, PC, I);
     opGetPriv, opSetPriv:
       begin
