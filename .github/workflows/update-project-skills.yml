@@ -27,14 +27,14 @@ on:
 # contents: read, and only its publish job reads the artefact and writes the
 # branch and the pull request.
 permissions:
-  actions: write
+  actions: read
   contents: write
   issues: write
   pull-requests: write
 
 jobs:
   update:
-    uses: frostney/known-good-route/.github/workflows/update-project-skills.yml@7f9b0a08709e1779be1534fcc9f6375cef0bc1d6
+    uses: frostney/known-good-route/.github/workflows/update-project-skills.yml@8ee85dc5e42a2ce52c99c21a0aefd8748f98b0c1
     with:
       skills-root: "."
       skills-cli-version: "1.5.23"
