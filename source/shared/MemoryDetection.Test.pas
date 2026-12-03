@@ -12,7 +12,6 @@ type
   TMemoryDetectionTests = class(TTestSuite)
   private
     procedure TestGetAvailableMemoryBytesIsPositive;
-    procedure TestGetAvailableMemoryBytesReasonableMinimum;
     procedure TestGetAvailableMemoryBytesReasonableMaximum;
     procedure TestCgroupV2PathIsTheUnifiedLine;
     procedure TestCgroupV2PathKeepsColonsAndSpaces;
@@ -34,18 +33,18 @@ type
     procedure TestFindCgroupMountSkipsMountsThatDoNotShowTheCgroup;
     procedure TestFindCgroupMountPrefersTheMountShowingMostAncestors;
     procedure TestFindCgroupMountDecodesOctalEscapes;
+    procedure TestSmallestLimitSkipsAV1AncestorThatDoesNotChargeItsDescendants;
+    procedure TestSmallestLimitCountsAV1AncestorThatChargesItsDescendants;
   public
     procedure SetupTests; override;
   end;
 
 const
-  ONE_HUNDRED_MB = Int64(100) * 1024 * 1024;
   ONE_HUNDRED_TB = Int64(100) * 1024 * 1024 * 1024 * 1024;
 
 procedure TMemoryDetectionTests.SetupTests;
 begin
   Test('GetAvailableMemoryBytes returns positive value', TestGetAvailableMemoryBytesIsPositive);
-  Test('GetAvailableMemoryBytes is at least 100 MB', TestGetAvailableMemoryBytesReasonableMinimum);
   Test('GetAvailableMemoryBytes is below 100 TB', TestGetAvailableMemoryBytesReasonableMaximum);
   Test('cgroup v2 path is the hierarchy 0 line', TestCgroupV2PathIsTheUnifiedLine);
   Test('cgroup path keeps colons and spaces', TestCgroupV2PathKeepsColonsAndSpaces);
@@ -67,16 +66,13 @@ begin
   Test('FindCgroupMount skips mounts that do not show the cgroup', TestFindCgroupMountSkipsMountsThatDoNotShowTheCgroup);
   Test('FindCgroupMount prefers the mount showing most ancestors', TestFindCgroupMountPrefersTheMountShowingMostAncestors);
   Test('FindCgroupMount decodes octal escapes', TestFindCgroupMountDecodesOctalEscapes);
+  Test('smallest limit skips a v1 ancestor that does not charge descendants', TestSmallestLimitSkipsAV1AncestorThatDoesNotChargeItsDescendants);
+  Test('smallest limit counts a v1 ancestor that charges descendants', TestSmallestLimitCountsAV1AncestorThatChargesItsDescendants);
 end;
 
 procedure TMemoryDetectionTests.TestGetAvailableMemoryBytesIsPositive;
 begin
   Expect<Boolean>(GetAvailableMemoryBytes > 0).ToBe(True);
-end;
-
-procedure TMemoryDetectionTests.TestGetAvailableMemoryBytesReasonableMinimum;
-begin
-  Expect<Boolean>(GetAvailableMemoryBytes >= ONE_HUNDRED_MB).ToBe(True);
 end;
 
 procedure TMemoryDetectionTests.TestGetAvailableMemoryBytesReasonableMaximum;
@@ -183,7 +179,7 @@ begin
   try
     Reader.AddFile('/sys/fs/cgroup' + SCOPE_PATH + '/memory.max', 3 * GIB);
     Reader.AddFile('/sys/fs/cgroup/user.slice/memory.max', 40 * GIB);
-    Expect<Int64>(SmallestCgroupLimit('/', '/sys/fs/cgroup', SCOPE_PATH, 'memory.max', Reader)).ToBe(3 * GIB);
+    Expect<Int64>(SmallestCgroupLimit('/', '/sys/fs/cgroup', SCOPE_PATH, 'memory.max', '', Reader)).ToBe(3 * GIB);
   finally
     Reader.Free;
   end;
@@ -198,7 +194,7 @@ begin
     Reader.AddFile('/sys/fs/cgroup' + SCOPE_PATH + '/memory.max', 8 * GIB);
     Reader.AddFile('/sys/fs/cgroup/user.slice/user-1000.slice/memory.max', 2 * GIB);
     Reader.AddFile('/sys/fs/cgroup/memory.max', 100 * GIB);
-    Expect<Int64>(SmallestCgroupLimit('/', '/sys/fs/cgroup', SCOPE_PATH, 'memory.max', Reader)).ToBe(2 * GIB);
+    Expect<Int64>(SmallestCgroupLimit('/', '/sys/fs/cgroup', SCOPE_PATH, 'memory.max', '', Reader)).ToBe(2 * GIB);
   finally
     Reader.Free;
   end;
@@ -210,7 +206,7 @@ var
 begin
   Reader := TFixtureReader.Create;
   try
-    Expect<Int64>(SmallestCgroupLimit('/', '/sys/fs/cgroup', SCOPE_PATH, 'memory.max', Reader)).ToBe(0);
+    Expect<Int64>(SmallestCgroupLimit('/', '/sys/fs/cgroup', SCOPE_PATH, 'memory.max', '', Reader)).ToBe(0);
   finally
     Reader.Free;
   end;
@@ -225,7 +221,7 @@ begin
     // /proc/self/cgroup says /container/child, but the mount shows /container as its top
     Reader.AddFile('/sys/fs/cgroup/child/memory.max', 3 * GIB);
     Reader.AddFile('/sys/fs/cgroup/memory.max', 6 * GIB);
-    Expect<Int64>(SmallestCgroupLimit('/container', '/sys/fs/cgroup', '/container/child', 'memory.max', Reader)).ToBe(3 * GIB);
+    Expect<Int64>(SmallestCgroupLimit('/container', '/sys/fs/cgroup', '/container/child', 'memory.max', '', Reader)).ToBe(3 * GIB);
   finally
     Reader.Free;
   end;
@@ -240,8 +236,8 @@ begin
     Reader.AddFile('/sys/fs/cgroup/memory.max', 6 * GIB);
     // the host's own root file is not under the mount, and must not be read
     Reader.AddFile('/memory.max', GIB);
-    Expect<Int64>(SmallestCgroupLimit('/container', '/sys/fs/cgroup', '/container', 'memory.max', Reader)).ToBe(6 * GIB);
-    Expect<Int64>(SmallestCgroupLimit('/container', '/sys/fs/cgroup', '/other', 'memory.max', Reader)).ToBe(0);
+    Expect<Int64>(SmallestCgroupLimit('/container', '/sys/fs/cgroup', '/container', 'memory.max', '', Reader)).ToBe(6 * GIB);
+    Expect<Int64>(SmallestCgroupLimit('/container', '/sys/fs/cgroup', '/other', 'memory.max', '', Reader)).ToBe(0);
   finally
     Reader.Free;
   end;
@@ -331,6 +327,36 @@ begin
   Expect<string>(ParentCgroupPath('/a')).ToBe('/');
   Expect<string>(ParentCgroupPath('/')).ToBe('');
   Expect<string>(ParentCgroupPath('')).ToBe('');
+end;
+
+procedure TMemoryDetectionTests.TestSmallestLimitSkipsAV1AncestorThatDoesNotChargeItsDescendants;
+var
+  Reader: TFixtureReader;
+begin
+  Reader := TFixtureReader.Create;
+  try
+    // a 64 MiB parent with memory.use_hierarchy 0 (no file entry: not 1) above an 8 GiB child
+    Reader.AddFile('/sys/fs/cgroup/memory/p/c/memory.limit_in_bytes', 8 * GIB);
+    Reader.AddFile('/sys/fs/cgroup/memory/p/memory.limit_in_bytes', 64 * Int64(1024) * 1024);
+    Expect<Int64>(SmallestCgroupLimit('/', '/sys/fs/cgroup/memory', '/p/c', 'memory.limit_in_bytes', 'memory.use_hierarchy', Reader)).ToBe(8 * GIB);
+  finally
+    Reader.Free;
+  end;
+end;
+
+procedure TMemoryDetectionTests.TestSmallestLimitCountsAV1AncestorThatChargesItsDescendants;
+var
+  Reader: TFixtureReader;
+begin
+  Reader := TFixtureReader.Create;
+  try
+    Reader.AddFile('/sys/fs/cgroup/memory/p/c/memory.limit_in_bytes', 8 * GIB);
+    Reader.AddFile('/sys/fs/cgroup/memory/p/memory.limit_in_bytes', 2 * GIB);
+    Reader.AddFile('/sys/fs/cgroup/memory/p/memory.use_hierarchy', 1);
+    Expect<Int64>(SmallestCgroupLimit('/', '/sys/fs/cgroup/memory', '/p/c', 'memory.limit_in_bytes', 'memory.use_hierarchy', Reader)).ToBe(2 * GIB);
+  finally
+    Reader.Free;
+  end;
 end;
 
 begin

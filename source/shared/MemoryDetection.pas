@@ -46,9 +46,13 @@ type
   end;
 
 // The smallest limit set on ACgroupPath or on a cgroup above it that the
-// mount shows, 0 when none is set.
+// mount shows, 0 when none is set.  AHierarchyFileName names, for cgroup v1,
+// the file that says whether a cgroup charges its descendants (memory.use_hierarchy):
+// an ancestor's limit counts only when that file holds 1.  Pass '' for v2,
+// where every ancestor's limit applies.
 function SmallestCgroupLimit(const AMountRoot, AMountPoint, ACgroupPath,
-  AFileName: string; const AReader: TCgroupLimitReader): Int64;
+  AFileName, AHierarchyFileName: string;
+  const AReader: TCgroupLimitReader): Int64;
 
 implementation
 
@@ -304,10 +308,11 @@ begin
 end;
 
 function SmallestCgroupLimit(const AMountRoot, AMountPoint, ACgroupPath,
-  AFileName: string; const AReader: TCgroupLimitReader): Int64;
+  AFileName, AHierarchyFileName: string;
+  const AReader: TCgroupLimitReader): Int64;
 var
   Path, Directory: string;
-  Limit: Int64;
+  Limit, Charges: Int64;
 begin
   Result := 0;
   Path := ACgroupPath;
@@ -317,8 +322,13 @@ begin
     // above the top of what the mount shows, nothing more can be read
     if Directory = '' then
       Break;
-    if AReader.TryReadLimit(Directory + '/' + AFileName, Limit) and
-       ((Result = 0) or (Limit < Result)) then
+    // an ancestor that does not charge its descendants does not limit them
+    if (Path <> ACgroupPath) and (AHierarchyFileName <> '') and
+       not AReader.TryReadLimit(Directory + '/' + AHierarchyFileName, Charges) then
+      Limit := 0
+    else if not AReader.TryReadLimit(Directory + '/' + AFileName, Limit) then
+      Limit := 0;
+    if (Limit > 0) and ((Result = 0) or (Limit < Result)) then
       Result := Limit;
     Path := ParentCgroupPath(Path);
   end;
@@ -337,6 +347,7 @@ const
   CGROUP_V2_MEMORY_FILE = 'memory.max';
   CGROUP_V1_MOUNT_POINT = '/sys/fs/cgroup/memory';
   CGROUP_V1_MEMORY_FILE = 'memory.limit_in_bytes';
+  CGROUP_V1_HIERARCHY_FILE = 'memory.use_hierarchy';
   CGROUP_UNLIMITED = 'max';
 
 type
@@ -424,7 +435,7 @@ end;
 // without its own cgroup namespace) is read at the right directory; where the
 // mount cannot be found the usual place is assumed.
 function HierarchyLimit(const AMountInfo, AProcCgroup, AFileSystem,
-  AController, ADefaultMountPoint, AFileName: string): Int64;
+  AController, ADefaultMountPoint, AFileName, AHierarchyFileName: string): Int64;
 var
   MountRoot, MountPoint, Path: string;
   Reader: TCgroupFileReader;
@@ -443,7 +454,8 @@ begin
   end;
   Reader := TCgroupFileReader.Create;
   try
-    Result := SmallestCgroupLimit(MountRoot, MountPoint, Path, AFileName, Reader);
+    Result := SmallestCgroupLimit(MountRoot, MountPoint, Path, AFileName,
+      AHierarchyFileName, Reader);
   finally
     Reader.Free;
   end;
@@ -462,9 +474,9 @@ begin
   ProcCgroup := ReadWholeFile(PROC_SELF_CGROUP);
   MountInfo := ReadWholeFile(PROC_SELF_MOUNTINFO);
   TakeSmaller(Result, HierarchyLimit(MountInfo, ProcCgroup, 'cgroup2', '',
-    CGROUP_V2_MOUNT_POINT, CGROUP_V2_MEMORY_FILE));
+    CGROUP_V2_MOUNT_POINT, CGROUP_V2_MEMORY_FILE, ''));
   TakeSmaller(Result, HierarchyLimit(MountInfo, ProcCgroup, 'cgroup', 'memory',
-    CGROUP_V1_MOUNT_POINT, CGROUP_V1_MEMORY_FILE));
+    CGROUP_V1_MOUNT_POINT, CGROUP_V1_MEMORY_FILE, CGROUP_V1_HIERARCHY_FILE));
 end;
 {$ENDIF}
 
