@@ -39,26 +39,28 @@ async function download(commit, file) {
 
 // The encodings TextDecoder decodes: UTF-8, then every encoding of the
 // standard's "Legacy single-byte encodings" group, in the standard's order,
-// then x-user-defined. Each single-byte encoding's index is the one named by
-// its lowercased name, except ISO-8859-8-I, which decodes with ISO-8859-8's
-// index (§9.1). x-user-defined has no index in indexes.json: its decoder maps
-// byte 0x80 + i to U+F780 + i ("x-user-defined decoder"), the index written for it, so
-// the single-byte decoder decodes it too.
+// then x-user-defined, then UTF-16BE and UTF-16LE. Each single-byte encoding's
+// index is the one named by its lowercased name, except ISO-8859-8-I, which
+// decodes with ISO-8859-8's index (§9.1). x-user-defined has no index in
+// indexes.json: its decoder maps byte 0x80 + i to U+F780 + i ("x-user-defined
+// decoder"), the index written for it, so the single-byte decoder decodes it
+// too. UTF-16BE and UTF-16LE have no index: the host decodes them.
 function selectEncodings(groups, indexes) {
   const byHeading = new Map(groups.map((g) => [g.heading, g.encodings]));
   const utf8 = (byHeading.get("The Encoding") || []).find(
     (e) => e.name === "UTF-8",
   );
   const singleByte = byHeading.get("Legacy single-byte encodings");
-  const userDefined = (byHeading.get("Legacy miscellaneous encodings") || []).find(
-    (e) => e.name === "x-user-defined",
+  const miscellaneous = byHeading.get("Legacy miscellaneous encodings") || [];
+  const [userDefined, utf16be, utf16le] = ["x-user-defined", "UTF-16BE", "UTF-16LE"].map(
+    (name) => miscellaneous.find((e) => e.name === name),
   );
-  if (!utf8 || !singleByte || singleByte.length === 0 || !userDefined) {
-    throw new Error("encodings.json lacks UTF-8, the single-byte group or x-user-defined");
+  if (!utf8 || !singleByte || singleByte.length === 0 || !userDefined || !utf16be || !utf16le) {
+    throw new Error("encodings.json lacks UTF-8, the single-byte group, x-user-defined or UTF-16");
   }
-  return [utf8, ...singleByte, userDefined].map((e, i) => {
+  return [utf8, ...singleByte, userDefined, utf16be, utf16le].map((e) => {
     const name = e.name.toLowerCase();
-    if (i === 0) return { name, labels: e.labels, index: null };
+    if (e === utf8 || e === utf16be || e === utf16le) return { name, labels: e.labels, index: null };
     if (e === userDefined) {
       return { name, labels: e.labels, index: Array.from({ length: 128 }, (_, k) => 0xf780 + k) };
     }
@@ -103,7 +105,15 @@ function generatePascal(commit, encodings) {
   }
 
   const longest = Math.max(...labels.map((l) => l.label.length));
-  const singleByte = encodings.slice(1);
+  // the single-byte encodings, those with an index, follow UTF-8 and come before UTF-16BE and UTF-16LE
+  const singleByte = encodings.filter((e) => e.index !== null);
+  const utf16be = encodings.findIndex((e) => e.name === "utf-16be");
+  const utf16le = encodings.findIndex((e) => e.name === "utf-16le");
+  if (encodings.slice(1, singleByte.length + 1).some((e) => e.index === null) ||
+      utf16be !== singleByte.length + 1 || utf16le !== singleByte.length + 2 ||
+      encodings.length !== singleByte.length + 3) {
+    throw new Error("expected UTF-8, the single-byte encodings, UTF-16BE and UTF-16LE, in that order");
+  }
   const lines = [];
   lines.push("unit Generated.EncodingData;");
   lines.push("");
@@ -123,9 +133,12 @@ function generatePascal(commit, encodings) {
   lines.push(`  GeneratedEncodingDataCommit = ${pascalString(commit)};`);
   lines.push("");
   lines.push(
-    "  // the encodings TextDecoder decodes: UTF-8 first, then the single-byte encodings",
+    "  // the encodings TextDecoder decodes: UTF-8 first, then the single-byte encodings, then UTF-16BE and UTF-16LE",
   );
   lines.push("  ENCODING_UTF8 = 0;");
+  lines.push(`  ENCODING_SINGLE_BYTE_LAST = ${singleByte.length};`);
+  lines.push(`  ENCODING_UTF16BE = ${utf16be};`);
+  lines.push(`  ENCODING_UTF16LE = ${utf16le};`);
   lines.push(`  ENCODING_COUNT = ${encodings.length};`);
   lines.push("");
   lines.push(
