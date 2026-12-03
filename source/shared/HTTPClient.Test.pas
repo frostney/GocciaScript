@@ -37,6 +37,7 @@ type
     procedure ExpectCancelEndsTheRequest(const AURL: string;
       const ATimeoutMilliseconds: Integer; const AUnblock: TThreadMethod);
     procedure TestCancelEndsASilentRead;
+    procedure TestCancelEndsAStalledPostUpload;
     procedure TestCancelEndsASilentTLSHandshake;
     {$ENDIF}
     {$IFDEF LINUX}
@@ -715,6 +716,8 @@ type
     FURL: string;
     FTimeoutMilliseconds: Integer;
     FCancellation: TNetworkCancellation;
+    FIsPost: Boolean;
+    FPostBody: TBytes;
     FDone: PRTLEvent;
   protected
     procedure Execute; override;
@@ -729,7 +732,9 @@ type
     constructor Create(const AURL: string;
       const ATimeoutMilliseconds: Integer;
       const ABlockSigPipe: Boolean = False;
-      const ACancellation: TNetworkCancellation = nil);
+      const ACancellation: TNetworkCancellation = nil;
+      const AIsPost: Boolean = False;
+      const APostBody: TBytes = nil);
     destructor Destroy; override;
     function WaitDone(const AMilliseconds: Cardinal): Boolean;
   end;
@@ -753,10 +758,13 @@ type
 
 constructor TClientRequest.Create(const AURL: string;
   const ATimeoutMilliseconds: Integer; const ABlockSigPipe: Boolean;
-  const ACancellation: TNetworkCancellation);
+  const ACancellation: TNetworkCancellation; const AIsPost: Boolean;
+  const APostBody: TBytes);
 begin
   BlockSigPipe := ABlockSigPipe;
   FCancellation := ACancellation;
+  FIsPost := AIsPost;
+  FPostBody := APostBody;
   FURL := AURL;
   FTimeoutMilliseconds := ATimeoutMilliseconds;
   FDone := RTLEventCreate;
@@ -784,7 +792,10 @@ begin
     if BlockSigPipe then
       fpSigProcMask(SIG_BLOCK, @PipeSet, nil);
     try
-      HTTPGet(FURL, Headers, nil, FTimeoutMilliseconds, Policy);
+      if FIsPost then
+        HTTPPost(FURL, Headers, FPostBody, nil, FTimeoutMilliseconds, Policy)
+      else
+        HTTPGet(FURL, Headers, nil, FTimeoutMilliseconds, Policy);
       ErrorMessage := '(no error)';
     except
       on E: Exception do
@@ -1088,6 +1099,8 @@ begin
     TestTricklingTLSHandshakeTimesOut);
   Test('A cancellation ends a read from a silent peer at once',
     TestCancelEndsASilentRead);
+  Test('A cancellation ends a stalled POST upload at once',
+    TestCancelEndsAStalledPostUpload);
   Test('A cancellation ends a TLS handshake with a silent peer at once',
     TestCancelEndsASilentTLSHandshake);
   {$ENDIF}
@@ -1533,6 +1546,56 @@ begin
   finally
     Listener.Free;
   end;
+end;
+
+{ A peer accepts a connection and never reads: a large POST fills the send
+  buffer and blocks inside SendAll. Cancellation without a deadline must end
+  the upload promptly so the worker slot is freed. }
+procedure THTTPClientTests.TestCancelEndsAStalledPostUpload;
+const
+  STALLED_BODY_BYTES = 4 * 1024 * 1024;
+var
+  Listener: TFixtureSocket;
+  Port: Word;
+  Body: TBytes;
+  Cancellation: TNetworkCancellation;
+  Client: TClientRequest;
+  BlockedBeforeCancel, Finished: Boolean;
+  CancelledAtNanoseconds, ElapsedMilliseconds: Int64;
+begin
+  SetLength(Body, STALLED_BODY_BYTES);
+  FillChar(Body[0], STALLED_BODY_BYTES, Ord('x'));
+  Listener := TFixtureSocket.Create(CreateLoopbackListener(Port));
+  try
+    Cancellation := TNetworkCancellation.Create;
+    try
+      Client := TClientRequest.Create(Format('http://127.0.0.1:%d/', [Port]),
+        NO_REQUEST_TIMEOUT, False, Cancellation, True, Body);
+      try
+        BlockedBeforeCancel := not Client.WaitDone(CANCEL_AFTER_MILLISECONDS);
+        CancelledAtNanoseconds := GetNanoseconds;
+        Cancellation.Cancel;
+        Finished := Client.WaitDone(CANCELLED_WITHIN_MILLISECONDS);
+        ElapsedMilliseconds := (GetNanoseconds - CancelledAtNanoseconds) div
+          1000000;
+        if not Finished then
+          Listener.Close;
+        Client.WaitFor;
+        Expect<Boolean>(BlockedBeforeCancel).ToBe(True);
+        Expect<Boolean>(Finished).ToBe(True);
+        Expect<Boolean>(
+          ElapsedMilliseconds < CANCELLED_WITHIN_MILLISECONDS).ToBe(True);
+        Expect<string>(Client.ErrorMessage).ToBe(HTTP_REQUEST_CANCELLED_MESSAGE);
+      finally
+        Client.Free;
+      end;
+    finally
+      Cancellation.Release;
+    end;
+  finally
+    Listener.Free;
+  end;
+  Expect<Boolean>(WaitForHTTPConnectionWorkers(0)).ToBe(True);
 end;
 
 { The same silent listener over https: the client's hello goes out and the

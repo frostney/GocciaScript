@@ -18,7 +18,11 @@ describe("fetch", () => {
     await rejectsWith(fetch(), TypeError, /requires a URL argument/);
   });
 
-  test("accepts POST method case-insensitively and with body forms", () => {
+  test("accepts POST method case-insensitively and with all supported body forms", async () => {
+    const sentinel = new Error("pre-aborted");
+    const controller = new AbortController();
+    controller.abort(sentinel);
+    const backing = new Uint8Array([10, 20, 30, 40, 50]);
     for (const init of [
       { method: "POST" },
       { method: "post", body: "hello" },
@@ -26,13 +30,16 @@ describe("fetch", () => {
       { method: "POST", body: null },
       { method: "POST", body: undefined },
       { method: "POST", body: new Uint8Array([1, 2, 3]) },
+      { method: "POST", body: new Uint8Array(backing.buffer, 1, 3) },
+      { method: "POST", body: new DataView(backing.buffer, 2, 2) },
       { method: "POST", body: new ArrayBuffer(4) },
       { method: "POST", body: new Blob(["hi"], { type: "text/plain" }) },
+      { method: "POST", body: new Blob(["hi"]) },
       { method: "POST", body: new URLSearchParams({ a: "1" }) },
     ]) {
-      const p = fetch("http://0.0.0.0:1/", init);
-      p.catch(() => {});
-      expect(typeof p.then).toBe("function");
+      // Validation and body extraction run before the pre-aborted signal check:
+      // rejecting with the exact sentinel proves none of these forms threw a TypeError.
+      await expect(fetch("http://0.0.0.0:1/", { ...init, signal: controller.signal })).rejects.toBe(sentinel);
     }
   });
 
@@ -59,16 +66,17 @@ describe("fetch", () => {
     await rejectsWith(fetch("http://example.com", { method: "HEAD", body: new Uint8Array(0) }), TypeError, /cannot have a body/);
   });
 
-  test("accepts null and undefined body on GET and HEAD", () => {
+  test("accepts null and undefined body on GET and HEAD", async () => {
+    const sentinel = new Error("pre-aborted");
+    const controller = new AbortController();
+    controller.abort(sentinel);
     for (const init of [
       { method: "GET", body: null },
       { method: "GET", body: undefined },
       { method: "HEAD", body: null },
       { method: "HEAD", body: undefined },
     ]) {
-      const p = fetch("http://0.0.0.0:1/", init);
-      p.catch(() => {});
-      expect(typeof p.then).toBe("function");
+      await expect(fetch("http://0.0.0.0:1/", { ...init, signal: controller.signal })).rejects.toBe(sentinel);
     }
   });
 

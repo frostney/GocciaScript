@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { KILL_GRACE_MS } from "@/lib/engine-args";
@@ -14,6 +15,7 @@ import {
   parseFetchDeviceRequest,
 } from "@/lib/fetch-device";
 import { MAX_REDIRECTS } from "../../../scripts/lib/fetch-device-codec.mjs";
+import { perform as performNodeFetch } from "../../../scripts/lib/wasi-fetch-device-request.mjs";
 import { type StubRoute, stubXhr } from "./fetch-device-xhr";
 
 const encoder = new TextEncoder();
@@ -207,6 +209,64 @@ describe("the XMLHttpRequest device", () => {
     expect(d.calls[0]?.body).toEqual(payload);
     expect(head).toMatchObject({ ok: true, status: 201 });
     expect(body).toBe('{"ok":true}');
+  });
+
+  test("Node WASI host does not retry a POST after connect on ECONNRESET", async () => {
+    const attempts: string[] = [];
+    const fakeHttp = {
+      request(opts: {
+        lookup: (
+          h: string,
+          o: unknown,
+          cb: (e: null, addr: string, fam: number) => void,
+        ) => void;
+      }) {
+        let addr = "";
+        opts.lookup("example.test", {}, (_e, a) => {
+          addr = a;
+        });
+        attempts.push(addr);
+        const req = new EventEmitter() as EventEmitter & {
+          end: (b?: Uint8Array) => void;
+        };
+        const sock = new EventEmitter() as EventEmitter & {
+          connecting: boolean;
+        };
+        sock.connecting = true;
+        req.end = () => {
+          queueMicrotask(() => {
+            req.emit("socket", sock);
+            sock.connecting = false;
+            sock.emit("connect");
+            const err = Object.assign(new Error("socket hang up"), {
+              code: "ECONNRESET",
+            });
+            req.emit("error", err);
+          });
+        };
+        return req;
+      },
+    };
+    await expect(
+      performNodeFetch(
+        {
+          version: 1,
+          method: "POST",
+          url: "http://example.test/charge",
+          headers: [["content-type", "text/plain"]],
+          redirect: "follow",
+          timeoutMs: 5000,
+          maxResponseBytes: 1024,
+          net: [{ allowAll: true, allow: [], denyAll: false, deny: [] }],
+          body: encoder.encode("charge=1"),
+        },
+        {
+          allowedAddresses: async () => ["203.0.113.1", "203.0.113.2"],
+          transports: { http: fakeHttp, https: fakeHttp },
+        },
+      ),
+    ).rejects.toThrow(/ECONNRESET/);
+    expect(attempts).toEqual(["203.0.113.1"]);
   });
 
   test("a 404 is a response", () => {

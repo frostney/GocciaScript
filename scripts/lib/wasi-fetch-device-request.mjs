@@ -16,6 +16,7 @@
 import dns from 'node:dns/promises';
 import http from 'node:http';
 import https from 'node:https';
+import { pathToFileURL } from 'node:url';
 import {
   CLIENT_MESSAGES,
   destinationScope,
@@ -80,12 +81,13 @@ async function allowedAddresses(net, url) {
 }
 
 /** One request to one address; resolves with the response, its body unread. */
-function requestOnce(url, address, method, headers, body, signal) {
-  const transport = url.protocol === 'https:' ? https : http;
+function requestOnce(url, address, method, headers, body, signal, transports = { http, https }) {
+  const transport = url.protocol === 'https:' ? transports.https : transports.http;
   const family = address.includes(':') ? 6 : 4;
   const headerObj = Object.fromEntries(headers);
   if (method === 'POST') headerObj['content-length'] = String(body.length);
   return new Promise((resolve, reject) => {
+    let connected = false;
     const request = transport.request({
       protocol: url.protocol,
       host: bareHost(url),
@@ -98,8 +100,18 @@ function requestOnce(url, address, method, headers, body, signal) {
       lookup: (_hostname, options, callback) =>
         options && options.all ? callback(null, [{ address, family }]) : callback(null, address, family),
     });
+    request.on('socket', (socket) => {
+      if (!socket.connecting) connected = true;
+      else socket.once('connect', () => { connected = true; });
+    });
     request.on('response', resolve);
-    request.on('error', reject);
+    request.on('error', (error) => {
+      // Tag whether TCP connect completed (so request bytes may have been sent):
+      // a non-idempotent POST must never be retried on another address after connect.
+      const tagged = error instanceof Error ? error : new Error(String(error));
+      /** @type {Error & { afterConnect?: boolean }} */ (tagged).afterConnect = connected;
+      reject(tagged);
+    });
     if (method === 'POST' && body.length > 0) request.end(body);
     else request.end();
   });
@@ -119,7 +131,9 @@ async function readBody(response, limit) {
   return new Uint8Array(Buffer.concat(chunks));
 }
 
-async function perform(request) {
+export async function perform(request, deps = {}) {
+  const resolveAddresses = deps.allowedAddresses ?? allowedAddresses;
+  const sendRequest = deps.requestOnce ?? ((...args) => requestOnce(...args, deps.transports));
   const signal = request.timeoutMs > 0 ? AbortSignal.timeout(request.timeoutMs) : undefined;
   const origin = new URL(request.url).origin;
   let url = new URL(request.url);
@@ -132,16 +146,19 @@ async function perform(request) {
       throw new DeviceError(CLIENT_MESSAGES.unsupportedScheme(url.protocol.slice(0, -1)));
     }
     if (url.origin !== origin) headers = headers.filter(([name]) => !CREDENTIAL_HEADERS.has(name.toLowerCase()));
-    const addresses = await allowedAddresses(request.net, url);
+    const addresses = await resolveAddresses(request.net, url);
     let response = null;
     let failure = '';
     for (const address of addresses) {
       try {
-        response = await requestOnce(url, address, method, headers, body, signal);
+        response = await sendRequest(url, address, method, headers, body, signal);
         break;
       } catch (error) {
         if (signal?.aborted) throw new DeviceError(CLIENT_MESSAGES.timedOut);
         failure = CLIENT_MESSAGES.connectFailed(address, portOf(url), error.code ?? error.message);
+        // Never retry a non-idempotent POST on another resolved address once
+        // the TCP connection succeeded (request bytes may already be transmitted).
+        if (method === 'POST' && error && error.afterConnect) break;
       }
     }
     if (!response) throw new DeviceError(failure);
@@ -210,4 +227,6 @@ async function main() {
   }
 }
 
-process.stdout.write(await main());
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  process.stdout.write(await main());
+}

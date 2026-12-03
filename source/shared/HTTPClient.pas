@@ -1045,7 +1045,14 @@ end;
 
 procedure SendAll(const ASock: TSocket;
   var ATransport: TTransportSecurityConnection;
-  const AData: TBytes);
+  const AData: TBytes; const ADeadlineNs: Int64;
+  const ACancellation: TNetworkCancellation);
+const
+  {$IFDEF MSWINDOWS}
+  MAX_SEND_CHUNK = 65536;
+  {$ELSE}
+  MAX_SEND_CHUNK = High(Integer);
+  {$ENDIF}
 var
   Sent, Total, Len, N: Integer;
 begin
@@ -1053,13 +1060,26 @@ begin
   Sent := 0;
   while Sent < Total do
   begin
+    if NetworkCancelled(ACancellation) then
+      raise EHTTPError.Create(HTTP_REQUEST_CANCELLED_MESSAGE);
+    if (ADeadlineNs <> 0) and (GetNanoseconds >= ADeadlineNs) then
+      raise EHTTPError.Create('HTTP request timed out');
     Len := Total - Sent;
+    if Len > MAX_SEND_CHUNK then
+      Len := MAX_SEND_CHUNK;
     if ATransport.Active then
       N := TransportSecurityWrite(ATransport, @AData[Sent], Len)
     else
-      N := SocketSend(ASock, @AData[Sent], Len);
+      N := SocketSendBefore(ASock, @AData[Sent], Len, ADeadlineNs,
+        ACancellation);
     if N <= 0 then
+    begin
+      if NetworkCancelled(ACancellation) then
+        raise EHTTPError.Create(HTTP_REQUEST_CANCELLED_MESSAGE);
+      if (ADeadlineNs <> 0) and (GetNanoseconds >= ADeadlineNs) then
+        raise EHTTPError.Create('HTTP request timed out');
       raise EHTTPError.Create('Send failed');
+    end;
     Inc(Sent, N);
   end;
 end;
@@ -2254,7 +2274,7 @@ begin
 
       try
         try
-          SendAll(Sock, Transport, Request);
+          SendAll(Sock, Transport, Request, DeadlineNs, Cancellation);
         except
           { A send on a reused connection that fails (plain or TLS): the
             server closed it, and no response can come. }

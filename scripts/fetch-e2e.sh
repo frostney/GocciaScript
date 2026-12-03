@@ -385,6 +385,14 @@ const d = await (await p).json()
 console.log(d.bodyHex, d.headers['content-length'], d.headers['content-type'] ?? 'none')
 " "00017f80ff 5 none"
 
+check "POST sends ArrayBuffer and offset Uint8Array/DataView slices accurately" 0 "
+const backing = new Uint8Array([10, 20, 30, 40, 50])
+const ab = await (await fetch('${BASE}/echo', { method: 'POST', body: backing.buffer })).json()
+const slice = await (await fetch('${BASE}/echo', { method: 'POST', body: new Uint8Array(backing.buffer, 1, 3) })).json()
+const view = await (await fetch('${BASE}/echo', { method: 'POST', body: new DataView(backing.buffer, 2, 2) })).json()
+console.log(ab.bodyHex, slice.bodyHex, view.bodyHex)
+" "0a141e2832 141e28 1e28"
+
 check "POST sends URLSearchParams and Blob with inferred Content-Type" 0 "
 const u = await (await fetch('${BASE}/echo', { method: 'POST', body: new URLSearchParams({ a: '1', b: 'two words' }) })).json()
 const b = await (await fetch('${BASE}/echo', { method: 'POST', body: new Blob(['bin'], { type: 'application/octet-stream' }) })).json()
