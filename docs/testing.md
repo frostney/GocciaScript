@@ -544,6 +544,20 @@ WPT's `<a>` and `<area>` variants of these drivers need a DOM and are not run. T
 node scripts/regenerate-wpt-url-tests.js "$(cat tests/compliance/wpt-url.pin)" tests/built-ins/URL
 ```
 
+**web-platform-tests for the web APIs**
+
+`tests/web-platform-tests/` runs WPT's testharness.js tests for the other web APIs at the revision in `tests/compliance/wpt-web-apis.pin`, with the rest of the JavaScript suite. Each suite holds one WPT `.any.js` file and the support scripts its `META` lines name, and runs them under WPT's own `testharness.js` (`helpers/testharness.js`); each WPT subtest is one runner test, named as WPT names it, plus a `harness status` test per file ([ADR 0249](adr/0249-web-platform-tests-run-through-wpt-testharness-one-runner-test-per-subtest.md)). A subtest that does not pass is listed in `helpers/expectations.js`: a known failure names its issue, and its test fails once the subtest passes, so the entry goes with the fix; a left-out subtest is skipped with its reason.
+
+| WPT directory | Run | Left out |
+|---|---|---|
+| `encoding` | 22 `.any.js` files; `single-byte-decoder.any.js` as its `?TextDecoder` variant | `idlharness.any.js` (fetches IDL from wptserve); `replacement-encodings.any.js`, `unsupported-encodings.any.js` and the `?XMLHttpRequest` variant (XMLHttpRequest) |
+
+A file whose variants only split its subtests into ranges runs once, whole. `helpers/common-sab.js` stands in for WPT's `common/sab.js`, which makes `SharedArrayBuffer`s through `WebAssembly.Memory`. To move to a new WPT revision, change the pin and regenerate with network access; the generator lists directories through GitHub's API, so pass a token, and it fails when a directory holds an `.any.js` file it neither runs nor leaves out. It removes a suite it wrote for a file it no longer runs. `harness/` holds the adapter's own regression tests, which are not generated:
+
+```bash
+GITHUB_TOKEN="$(gh auth token)" node scripts/regenerate-wpt-web-api-tests.js "$(cat tests/compliance/wpt-web-apis.pin)" tests/web-platform-tests
+```
+
 ### Pinned es-toolkit library probes
 
 The bounded es-toolkit lane runs named public-package probes and emits classified JSON without making a whole-suite percentage claim.
