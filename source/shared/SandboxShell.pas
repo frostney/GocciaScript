@@ -11,9 +11,9 @@
 
   Supported syntax: pipelines ('|'), chaining ('&&', '||', ';', newlines),
   comments ('#'), single/double quotes, backslash escapes, variable expansion
-  ('$VAR', '${VAR}', '${VAR:-default}', '$?', '$PWD'), scoped and shell-level
-  'VAR=VALUE' assignments, globbing (via SandboxGlob), and redirections
-  ('<', '>', '>>', '2>', '2>>', '2>&1', '1>&2', '/dev/null').
+  ('$VAR', braced variable expansion with defaults, '$?', '$PWD'), scoped and
+  shell-level 'VAR=VALUE' assignments, globbing (via SandboxGlob), and
+  redirections ('<', '>', '>>', '2>', '2>>', '2>&1', '1>&2', '/dev/null').
 
   Deliberately unsupported: bash control-flow scripting (if/for/while/until/
   case/function/eval), command/process substitution, heredocs, subshells, and

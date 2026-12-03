@@ -66,7 +66,7 @@ type
     procedure TestGlobExpansionAndOrder;
     procedure TestRejectsUnsupportedControlFlow;
     procedure TestScopedExecDoesNotMutateState;
-    procedure TestExecHandlerReceivesStdinAndCwd;
+    procedure TestExecCallbackReceivesStdinAndCwd;
     procedure TestHeadTailWcCutTrTee;
     procedure TestSortAndUniqDeterministic;
     procedure TestPrintfBasenameDirnameTest;
@@ -171,7 +171,7 @@ begin
   Test('Scoped Exec does not mutate cwd or env',
     TestScopedExecDoesNotMutateState);
   Test('ExecHandler receives piped stdin and cwd',
-    TestExecHandlerReceivesStdinAndCwd);
+    TestExecCallbackReceivesStdinAndCwd);
   Test('head, tail, wc, cut, tr, and tee', TestHeadTailWcCutTrTee);
   Test('sort and uniq deterministic behavior', TestSortAndUniqDeterministic);
   Test('printf, basename, dirname, and test/[', TestPrintfBasenameDirnameTest);
@@ -434,7 +434,7 @@ begin
   Expect<Boolean>(FShell.GetEnvironmentVariable('LEAK', Val)).ToBe(False);
 end;
 
-procedure TTestSandboxShell.TestExecHandlerReceivesStdinAndCwd;
+procedure TTestSandboxShell.TestExecCallbackReceivesStdinAndCwd;
 var
   Res: TExecResult;
 begin
