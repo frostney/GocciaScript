@@ -304,6 +304,7 @@ begin JB($F2); JRex(False, X, 0, R); JB($0F); JB($2A); JModRR(X, R); end;
 var
   JitFsVStack, JitFsNurseryStart, JitFsNurseryLimit, JitFsNurseryTop, JitFsArrayIterNext, JitFsGenNext, JitFsGlobalObj, JitFsGLexCells: PtrInt;   { threadvar offsets from fs }
   JitFsFrames, JitFsFrameTop, JitFsStackTop, JitFsJitDepth, JitFsJitDepthMax, JitFsStackFloor: PtrInt;
+  JitFsFrameLimit, JitFsGenYielded: PtrInt;
   JitFsCurNewTarget, JitFsNativeData, JitFsNativeSelf, JitFsMegaICTab, JitFsInterrupt, JitFsGCEpoch: PtrInt;
   JitFsArrayProto, JitFsObjectProto, JitFsHandlers, JitFsHandlerTop, JitFsOpenUpvals, JitFsOpenCount: PtrInt;
 
@@ -783,6 +784,7 @@ var
   JitCallColdJ: array[0..1] of Integer;   { (JitEmitDeferred: opCall's cold block's ways in 22 and 21, to its end) }
   JitNewStub: Pointer = nil;    { JitBuildNewStub's code: opNew's, shared by every new site }
   JitGetterStub: Pointer = nil; { JitBuildGetterStub's code: opGetProp's cold get, shared by every get site }
+  JitGenStepStub: Pointer = nil; { JitBuildGenStepStub's code: JitGenStep's fast resume, shared by every for-of site }
 
 {$IFDEF GOCCIA_JITSTATS}
 var
@@ -2561,66 +2563,12 @@ begin
   Result := True;
 end;
 
-function JitGenStep(Fr: PFrame; A, B: Integer; Gen: TValue): Integer;
-var G: PObj; T: PFuncTemplate; GF: PFrame; Res, SavedTop, J, Base, NLive, MR: Integer; Ins: QWord; V, Gv: TValue;
-  Ok, Done: Boolean; State: PValueArray; R: PValue;
+{ JitGenStep's step once the compiled body returned Res other than its own suspension's: a suspension at an
+  opYield it exited to, its completion, or the rest of the step in the interpreter }
+function JitGenStepAfter(Fr: PFrame; A, B: Integer; GF: PFrame; T: PFuncTemplate; Res, SavedTop: Integer): Integer;
+  noinline;
+var G: PObj; J: Integer; Ins: QWord; V, Gv, Gen: TValue; Ok, Done: Boolean;
 begin
-  G := ObjOf(Gen);
-  T := PFuncTemplate(ObjOf(G^.Aux1)^.Native);
-  if T^.JitState <> 1 then
-  begin
-    if T^.JitState = 0 then
-    begin
-      Inc(T^.JitCount);
-      if (T^.JitCount >= JitHot) and (GetCurrentThreadId = JitMainThread) then JitCompile(T);
-    end;
-    if T^.JitState <> 1 then Exit(2);
-  end;
-  MR := T^.MaxRegs;
-  SavedTop := StackTop;
-  if (PPtrUInt(T^.JitTable)[G^.Pad] = 0) or JitTooDeep or
-     (SavedTop + MR + 4 >= STACK_MAX) or FramesFull then Exit(2);
-  State := PValueArray(PtrOf(G^.Aux2));
-  if (IntOf(State^.Data[MR + 2]) = 0) and (IntOf(State^.Data[MR + 3]) = 0) and
-     (IntOf(State^.Data[MR]) >= -1) then
-  begin
-    { XGenInline's resume without handlers or upvalues to restore, its copies as loops }
-    Base := SavedTop;
-    NLive := IntOf(State^.Data[MR + 1]);
-    R := @VStack[Base];
-    CopyValues(R, @State^.Data[0], NLive);
-    if NLive < MR then FillValues(@R[NLive], MR - NLive, VUndefined);
-    GF := @Frames[FrameTop];
-    GF^.Closure := G^.Aux1;
-    GF^.NewTarget := Gen;
-    GF^.Tpl := T;
-    GF^.Base := Base;
-    GF^.PC := G^.Pad;
-    GF^.RetIdx := Fr^.Base + A;
-    GF^.Argc := 0;
-    GF^.Kind := 4;
-    Inc(FrameTop);
-    J := IntOf(State^.Data[MR]);
-    if J >= 0 then R[J] := VUndefined;
-    StackTop := Base + MR;   { (Base is the old top: never below the caller's registers, which a collection scans) }
-    SetKindFlags(G, 2);
-    GenYielded := False;
-  end
-  else if JitGenResumeHandlers(Fr, A, Gen, T, State) then GF := @Frames[FrameTop - 1]
-  else
-  begin
-    if not XGenInline(Gen, Fr^.Base + A) then Exit(-1);
-    GF := @Frames[FrameTop - 1];
-  end;
-  Inc(JitDepth);
-  Res := TJitFn(T^.Jit)(@VStack[GF^.Base], Pointer(PPtrUInt(T^.JitTable)[GF^.PC]), GF, 2);
-  Dec(JitDepth);
-  if Res = -5 then
-  begin
-    { suspended by the code's own opYield (JitYieldFast): JitGenSuspendFast's work done }
-    StackTop := SavedTop;
-    Exit(0);
-  end;
   if Res >= 0 then
   begin
     Ins := T^.Code[Res];
@@ -2704,6 +2652,72 @@ begin
   end;
   VStack[Fr^.Base + A] := V;
   Result := 0;
+end;
+
+{ a compiled consumer's step of generator Gen (opIterNext's, JH_IterNext's), its value into R[A] of frame Fr: 0
+  stepped, 1 done (R[B] the done record), -1 a throw, 2 not stepped (the caller's slow path). JitGenStepStub is its
+  common case in machine code }
+function JitGenStep(Fr: PFrame; A, B: Integer; Gen: TValue): Integer;
+var G: PObj; T: PFuncTemplate; GF: PFrame; Res, SavedTop, J, Base, NLive, MR: Integer; State: PValueArray;
+  R: PValue;
+begin
+  G := ObjOf(Gen);
+  T := PFuncTemplate(ObjOf(G^.Aux1)^.Native);
+  if T^.JitState <> 1 then
+  begin
+    if T^.JitState = 0 then
+    begin
+      Inc(T^.JitCount);
+      if (T^.JitCount >= JitHot) and (GetCurrentThreadId = JitMainThread) then JitCompile(T);
+    end;
+    if T^.JitState <> 1 then Exit(2);
+  end;
+  MR := T^.MaxRegs;
+  SavedTop := StackTop;
+  if (PPtrUInt(T^.JitTable)[G^.Pad] = 0) or JitTooDeep or
+     (SavedTop + MR + 4 >= STACK_MAX) or FramesFull then Exit(2);
+  State := PValueArray(PtrOf(G^.Aux2));
+  if (IntOf(State^.Data[MR + 2]) = 0) and (IntOf(State^.Data[MR + 3]) = 0) and
+     (IntOf(State^.Data[MR]) >= -1) then
+  begin
+    { XGenInline's resume without handlers or upvalues to restore, its copies as loops }
+    Base := SavedTop;
+    NLive := IntOf(State^.Data[MR + 1]);
+    R := @VStack[Base];
+    CopyValues(R, @State^.Data[0], NLive);
+    if NLive < MR then FillValues(@R[NLive], MR - NLive, VUndefined);
+    GF := @Frames[FrameTop];
+    GF^.Closure := G^.Aux1;
+    GF^.NewTarget := Gen;
+    GF^.Tpl := T;
+    GF^.Base := Base;
+    GF^.PC := G^.Pad;
+    GF^.RetIdx := Fr^.Base + A;
+    GF^.Argc := 0;
+    GF^.Kind := 4;
+    Inc(FrameTop);
+    J := IntOf(State^.Data[MR]);
+    if J >= 0 then R[J] := VUndefined;
+    StackTop := Base + MR;   { (Base is the old top: never below the caller's registers, which a collection scans) }
+    SetKindFlags(G, 2);
+    GenYielded := False;
+  end
+  else if JitGenResumeHandlers(Fr, A, Gen, T, State) then GF := @Frames[FrameTop - 1]
+  else
+  begin
+    if not XGenInline(Gen, Fr^.Base + A) then Exit(-1);
+    GF := @Frames[FrameTop - 1];
+  end;
+  Inc(JitDepth);
+  Res := TJitFn(T^.Jit)(@VStack[GF^.Base], Pointer(PPtrUInt(T^.JitTable)[GF^.PC]), GF, 2);
+  Dec(JitDepth);
+  if Res = -5 then
+  begin
+    { suspended by the code's own opYield (JitYieldFast): JitGenSuspendFast's work done }
+    StackTop := SavedTop;
+    Exit(0);
+  end;
+  Result := JitGenStepAfter(Fr, A, B, GF, T, Res, SavedTop);
 end;
 
 { opIterNext's slow path (Execute's, a suspended generator resumed through GeneratorResume): 1 done (the jump),
@@ -4183,7 +4197,7 @@ begin
         MovRI(jSI, Cardinal(A));
         MovRI(jDX, Cardinal(B));
         MovRM(jCX, jBX, B * 8);
-        CallAbs(@JitGenStep);
+        if JitGenStepStub <> nil then CallAbs(JitGenStepStub) else CallAbs(@JitGenStep);
         AluRI(7, jAX, 2, False);
         JccExit(ccE, PC);
         AluRR($85, jAX, jAX, False);
@@ -5214,6 +5228,231 @@ begin
   JitNewStub := P;
 end;
 
+{ JitGenStep's (Fr rdi, A esi, B edx, the generator rcx) common case, without its Pascal frame: a compiled body
+  resumed without upvalues to reopen (its state array's upvalue word 0, its resume register -1 or more), its
+  handlers back on the handler stack while it has room for them, its live registers copied back and the rest
+  undefined, its frame pushed, its code called at its suspension's entry. Its own suspension (-5) is the step's 0; any other result JitGenStepAfter's; anything
+  the checks leave JitGenStep's whole (a tail call) }
+procedure JitBuildGenStepStub;
+var Slow: array[0..15] of Integer; NSlow, K, L1, L2, LRet: Integer; P: PByte;
+  procedure AddS(L: Integer); begin Slow[NSlow] := L; Inc(NSlow); end;
+  procedure Mov32RR(Dst, Src: Integer); begin JRex(False, Dst, 0, Src); JB($8B); JModRR(Dst, Src); end;
+  procedure PushAll; begin JB($53); JB($55); JB($41); JB($54); JB($41); JB($55); JB($41); JB($56); JB($41); JB($57); end;
+  procedure PopAll; begin JB($41); JB($5F); JB($41); JB($5E); JB($41); JB($5D); JB($41); JB($5C); JB($5D); JB($5B); end;
+begin
+  JitLen := 0;
+  NSlow := 0;
+  { rbx, rbp, r12 - r15 saved, rsp 16-byte aligned (its slot [rsp] JitGenStepAfter's seventh argument); r12 Fr,
+    r13 A, r14 B, r15 the generator }
+  PushAll;
+  AluRI(5, jSP, 8, True);
+  MovRR(jR12, jDI);
+  Mov32RR(jR13, jSI);
+  Mov32RR(jR14, jDX);
+  MovRR(jR15, jCX);
+  MovRI(jR11, PTR_MASK);
+  MovRR(jBX, jCX);
+  AluRR($21, jBX, jR11, True);                                       { rbx: G }
+  MovRM(jAX, jBX, PtrInt(@PObj(nil)^.Aux1));
+  AluRR($21, jAX, jR11, True);
+  MovRM(jBP, jAX, PtrInt(@PObj(nil)^.Native));                       { rbp: T }
+  CmpBMI(jBP, PtrInt(@PFuncTemplate(nil)^.JitState), 1); AddS(JccFwd(ccNE));
+  MovRM(jR10, jBP, PtrInt(@PFuncTemplate(nil)^.JitTable));
+  Mov32RM(jAX, jBX, PtrInt(@PObj(nil)^.Pad));
+  MovRMIdx(jR10, jR10, jAX, 0);                                      { r10: the entry at its suspension }
+  AluRR($85, jR10, jR10, True); AddS(JccFwd(ccE));
+  MovsxdRM(jR8, jBP, PtrInt(@PFuncTemplate(nil)^.MaxRegs));          { r8: MR }
+  Mov32RFs(jR9, JitFsStackTop);                                      { r9: Base, the old top }
+  MovRR(jAX, jR9);
+  AluRR($01, jAX, jR8, True);
+  AluRI(0, jAX, 4, True);
+  AluRI(7, jAX, STACK_MAX, True); AddS(JccFwd(ccGE));
+  Mov32RFs(jAX, JitFsFrameLimit);
+  AluRI(5, jAX, 2, False);
+  Mov32RFs(jCX, JitFsFrameTop);
+  AluRR($39, jCX, jAX, False); AddS(JccFwd(ccGE));                   { FramesFull }
+  Mov32RFs(jAX, JitFsJitDepth);
+  Mov32RFs(jCX, JitFsJitDepthMax);
+  AluRR($39, jAX, jCX, False); AddS(JccFwd(ccGE));                   { JitTooDeep }
+  MovRFs(jAX, JitFsStackFloor);
+  AluRR($39, jSP, jAX, True); AddS(JccFwd(ccB));
+  MovRM(jDX, jBX, PtrInt(@PObj(nil)^.Aux2));
+  AluRR($21, jDX, jR11, True);                                       { rdx: the state array }
+  MovRR(jSI, jR8);
+  ShiftRI(4, jSI, 3, True);
+  AluRR($01, jSI, jDX, True);                                        { rsi + Data: its word MR }
+  MovsxdRM(jAX, jSI, PtrInt(@PValueArray(nil)^.Data) + 16);         { rax: NH, its handlers }
+  AluRR($85, jAX, jAX, True); AddS(JccFwd(ccL));
+  MovRR(jCX, jAX);
+  ShiftRI(4, jCX, 4, True);
+  AluRR($01, jCX, jSI, True);
+  Mov32RM(jCX, jCX, PtrInt(@PValueArray(nil)^.Data) + 24);           { its word MR + 3 + NH * 2: upvalues }
+  AluRR($85, jCX, jCX, False); AddS(JccFwd(ccNE));
+  Mov32RM(jCX, jSI, PtrInt(@PValueArray(nil)^.Data));
+  AluRI(7, jCX, -1, False); AddS(JccFwd(ccL));                       { (signed) }
+  { its handlers back on the handler stack as JitGenResumeHandlers puts them (the frame FrameTop, the one it
+    pushes), when they fit without growing it; nothing exits from here on. rdx the state array again after }
+  AluRR($85, jAX, jAX, True);
+  L1 := JccFwd(ccE);
+  MovRFs(jDI, JitFsHandlers);
+  AluRR($85, jDI, jDI, True); AddS(JccFwd(ccE));
+  Mov32RFs(jCX, JitFsHandlerTop);
+  MovRR(jR11, jCX);
+  AluRR($01, jR11, jAX, True);
+  AluRI(5, jR11, 1, True);
+  CmpRM(jR11, jDI, -8); AddS(JccFwd(ccG));                           { the last one past High(Handlers) }
+  MovRR(jDX, jCX);
+  AluRR($01, jDX, jAX, False);
+  Mov32FsR(JitFsHandlerTop, jDX);
+  ShiftRI(4, jCX, 4, True);                                          { (SizeOf(THandler)) }
+  AluRR($01, jDI, jCX, True);                                        { rdi: Handlers[HandlerTop] }
+  LeaRM(jR11, jSI, PtrInt(@PValueArray(nil)^.Data) + 24);            { r11: its words MR + 3 + J * 2, MR + 4 + J * 2 }
+  L2 := JitLen;
+  Mov32RFs(jCX, JitFsFrameTop);
+  Mov32MR(jDI, PtrInt(@THandler(nil^).Frame), jCX);
+  Mov32RM(jDX, jR11, 0);
+  Mov32RR(jCX, jDX);
+  AluRI(4, jDX, $0FFFFFFF, False);
+  Mov32MR(jDI, PtrInt(@THandler(nil^).PC), jDX);
+  ShiftRI(5, jCX, 28, False);
+  Mov32MR(jDI, PtrInt(@THandler(nil^).Kind), jCX);
+  Mov32RM(jDX, jR11, 8);
+  AluRR($01, jDX, jR9, False);
+  Mov32MR(jDI, PtrInt(@THandler(nil^).ExcIdx), jDX);
+  AluRI(0, jDI, SizeOf(THandler), True);
+  AluRI(0, jR11, 16, True);
+  AluRI(5, jAX, 1, True);
+  JB($0F); JB($8F); JD(Cardinal(L2 - (JitLen + 4)));                { jg the next handler }
+  MovRI(jR11, PTR_MASK);
+  MovRM(jDX, jBX, PtrInt(@PObj(nil)^.Aux2));
+  AluRR($21, jDX, jR11, True);
+  PatchHere(L1);
+  { the registers: R (rdi) = @VStack[Base], its first NLive from the state array (as CopyValues: four at a time,
+    then one), the rest undefined (rdx the next); r11 the resume register (word MR) }
+  Mov32RM(jCX, jSI, PtrInt(@PValueArray(nil)^.Data) + 8);            { rcx: NLive }
+  MovsxdRM(jR11, jSI, PtrInt(@PValueArray(nil)^.Data));
+  LeaRM(jSI, jDX, PtrInt(@PValueArray(nil)^.Data));
+  MovRFs(jAX, JitFsVStack);
+  MovRR(jDI, jR9);
+  ShiftRI(4, jDI, 3, True);
+  AluRR($01, jDI, jAX, True);
+  MovRR(jDX, jDI);
+  AluRI(7, jCX, 4, True);
+  L1 := JccFwd(ccL);
+  L2 := JitLen;
+  JB($0F); JB($10); JMem(0, jSI, 0);                                 { movups xmm0, [rsi] }
+  JB($0F); JB($10); JMem(1, jSI, 16);                                { movups xmm1, [rsi + 16] }
+  JB($0F); JB($11); JMem(0, jDX, 0);                                 { movups [rdx], xmm0 }
+  JB($0F); JB($11); JMem(1, jDX, 16);                                { movups [rdx + 16], xmm1 }
+  AluRI(0, jSI, 32, True);
+  AluRI(0, jDX, 32, True);
+  AluRI(5, jCX, 4, True);
+  AluRI(7, jCX, 4, True);
+  JB($0F); JB($8D); JD(Cardinal(L2 - (JitLen + 4)));                { jge the quads }
+  PatchHere(L1);
+  AluRR($85, jCX, jCX, True);
+  L1 := JccFwd(ccLE);
+  L2 := JitLen;
+  MovRM(jAX, jSI, 0);
+  MovMR(jDX, 0, jAX);
+  AluRI(0, jSI, 8, True);
+  AluRI(0, jDX, 8, True);
+  AluRI(5, jCX, 1, True);
+  JB($0F); JB($8F); JD(Cardinal(L2 - (JitLen + 4)));                { jg the rest }
+  PatchHere(L1);
+  MovRR(jCX, jR8);
+  ShiftRI(4, jCX, 3, True);
+  AluRR($01, jCX, jDI, True);                                        { rcx: the registers' end }
+  MovRI(jAX, VUndefined);
+  AluRR($39, jDX, jCX, True);
+  L1 := JccFwd(ccAE);
+  L2 := JitLen;
+  MovMR(jDX, 0, jAX);
+  AluRI(0, jDX, 8, True);
+  AluRR($39, jDX, jCX, True);
+  JB($0F); JB($82); JD(Cardinal(L2 - (JitLen + 4)));                { jb the fill }
+  PatchHere(L1);
+  { the resume register undefined (r11, -1 none) }
+  AluRR($85, jR11, jR11, True);
+  L1 := JccFwd(ccL);
+  MovMRIdx(jDI, jR11, 0, jAX);
+  PatchHere(L1);
+  { the frame Frames[FrameTop] (rax), as XGenInline's }
+  Mov32RFs(jCX, JitFsFrameTop);
+  MovRFs(jAX, JitFsFrames);
+  ImulRRI(jR11, jCX, SizeOf(TFrame));
+  AluRR($01, jAX, jR11, True);
+  MovRM(jR11, jBX, PtrInt(@PObj(nil)^.Aux1));
+  MovMR(jAX, PtrInt(@PFrame(nil)^.Closure), jR11);
+  MovMR(jAX, PtrInt(@PFrame(nil)^.NewTarget), jR15);
+  MovMR(jAX, PtrInt(@PFrame(nil)^.Tpl), jBP);
+  Mov32MR(jAX, PtrInt(@PFrame(nil)^.Base), jR9);
+  Mov32RM(jR11, jBX, PtrInt(@PObj(nil)^.Pad));
+  Mov32MR(jAX, PtrInt(@PFrame(nil)^.PC), jR11);
+  Mov32RM(jR11, jR12, PtrInt(@PFrame(nil)^.Base));
+  AluRR($01, jR11, jR13, False);
+  Mov32MR(jAX, PtrInt(@PFrame(nil)^.RetIdx), jR11);
+  Mov32MI(jAX, PtrInt(@PFrame(nil)^.Argc), 0);
+  Mov8MI(jAX, PtrInt(@PFrame(nil)^.Kind), 4);
+  AluRI(0, jCX, 1, False);
+  Mov32FsR(JitFsFrameTop, jCX);
+  { StackTop the registers' end; the generator running (SetKindFlags 2); GenYielded false; one level deeper }
+  MovRR(jCX, jR9);
+  AluRR($01, jCX, jR8, False);
+  Mov32FsR(JitFsStackTop, jCX);
+  MovzxBRM(jCX, jBX, PtrInt(@PObj(nil)^.OFlags));
+  AluRI(4, jCX, ofObjectBits, False);
+  AluRI(1, jCX, 2, False);
+  JB($88); JMem(jCX, jBX, PtrInt(@PObj(nil)^.OFlags));             { mov [rbx + OFlags], cl }
+  JB($64); JB($C6); JB($04); JB($25); JD(Cardinal(JitFsGenYielded)); JB(0);   { mov byte fs:[GenYielded], 0 }
+  Mov32RFs(jCX, JitFsJitDepth);
+  AluRI(0, jCX, 1, False);
+  Mov32FsR(JitFsJitDepth, jCX);
+  { the body's code (R, its entry, the frame, 2: a generator step); rbx the frame and r15 Base across it }
+  MovRR(jBX, jAX);
+  MovRR(jR15, jR9);
+  MovRR(jSI, jR10);
+  MovRR(jDX, jBX);
+  MovRI(jCX, 2);
+  MovRM(jAX, jBP, PtrInt(@PFuncTemplate(nil)^.Jit));
+  JB($FF); JB($D0);                                                  { call rax }
+  Mov32RFs(jCX, JitFsJitDepth);
+  AluRI(5, jCX, 1, False);
+  Mov32FsR(JitFsJitDepth, jCX);
+  AluRI(7, jAX, -5, False);
+  L1 := JccFwd(ccNE);
+  Mov32FsR(JitFsStackTop, jR15);
+  AluRR($31, jAX, jAX, False);
+  LRet := JmpFwd;
+  { anything else: JitGenStepAfter(Fr, A, B, the frame, T, Res, Base) }
+  PatchHere(L1);
+  MovMR(jSP, 0, jR15);
+  MovRR(jDI, jR12);
+  Mov32RR(jSI, jR13);
+  Mov32RR(jDX, jR14);
+  MovRR(jCX, jBX);
+  MovRR(jR8, jBP);
+  Mov32RR(jR9, jAX);
+  CallAbs(@JitGenStepAfter);
+  PatchHere(LRet);
+  AluRI(0, jSP, 8, True);
+  PopAll;
+  JB($C3);                                                           { ret }
+  { not this case: JitGenStep(Fr, A, B, the generator) as a tail call }
+  for K := 0 to NSlow - 1 do PatchHere(Slow[K]);
+  MovRR(jDI, jR12);
+  Mov32RR(jSI, jR13);
+  Mov32RR(jDX, jR14);
+  MovRR(jCX, jR15);
+  AluRI(0, jSP, 8, True);
+  PopAll;
+  MovRI(jAX, QWord(PtrUInt(@JitGenStep)));
+  JB($FF); JB($E0);                                                  { jmp rax }
+  P := JitPublish(True);
+  if P = nil then Exit;
+  JitGenStepStub := P;
+end;
+
 { the slow blocks JitInstr deferred (JitDefer), each back to the instruction after its own }
 procedure JitEmitDeferred(T: PFuncTemplate);
 var N, K, PC, L1, L2, L3, L4: Integer; Saved: Pointer; I: QWord;
@@ -5620,6 +5859,7 @@ begin
   if JitICGetHitCode = nil then JitBuildICGetHit;
   if JitNewStub = nil then JitBuildNewStub;
   if (JitGetterStub = nil) and (JitCallStub <> nil) then JitBuildGetterStub;
+  if JitGenStepStub = nil then JitBuildGenStepStub;
   { Compiled call, new and getter sites require these shared stubs. }
   if (JitCallStub = nil) or (JitNewStub = nil) or (JitGetterStub = nil) then Exit;
   JitLen := 0;
@@ -5833,6 +6073,8 @@ begin
   JitFsJitDepth := PtrInt(PtrUInt(@JitDepth) - JitFsBase);
   JitFsJitDepthMax := PtrInt(PtrUInt(@JitDepthMax) - JitFsBase);
   JitFsStackFloor := PtrInt(PtrUInt(@JitStackFloor) - JitFsBase);
+  JitFsFrameLimit := PtrInt(PtrUInt(@FrameLimit) - JitFsBase);
+  JitFsGenYielded := PtrInt(PtrUInt(@GenYielded) - JitFsBase);
   JitFsCurNewTarget := PtrInt(PtrUInt(@CurNewTarget) - JitFsBase);
   JitFsNativeData := PtrInt(PtrUInt(@NativeData) - JitFsBase);
   JitFsNativeSelf := PtrInt(PtrUInt(@NativeSelf) - JitFsBase);
