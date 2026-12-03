@@ -4531,6 +4531,31 @@ begin
   if OptLog then WriteLn(ErrOutput, 'profit ', OptName(OT), ' pc ', OEntry, ' gain ', Gain, ' cost ', Cost, ' loop ', Loop);
 end;
 
+{ the value every entry of get-IC IC finds on a prototype of its receiver shape (Depth 1 or more, each holder's
+  shape the entry's), when they all find the same one; VUndefined otherwise }
+function OICProtoMethod(IC: PPropIC): TValue;
+var E, D: Integer; En: PICEntry; O: PObj; V: TValue;
+begin
+  Result := VUndefined;
+  if (IC^.PolyCount < 1) or (IC^.PolyCount > 4) or ((IC^.PolyCount > 1) and (IC^.More = nil)) then Exit;
+  for E := 0 to IC^.PolyCount - 1 do
+  begin
+    En := OICEntry(IC, E);
+    if not OEntryOk(En) or (En^.Depth < 1) then Exit(VUndefined);
+    V := En^.Shape^.Proto;
+    for D := 0 to En^.Depth - 1 do
+    begin
+      if not IsObject(V) then Exit(VUndefined);
+      O := ObjOf(V);
+      if O^.Shape <> En^.Holder[D] then Exit(VUndefined);
+      V := O^.Shape^.Proto;
+    end;
+    V := GetSlot(O, En^.Slot);
+    if (E > 0) and (V <> Result) then Exit(VUndefined);
+    Result := V;
+  end;
+end;
+
 { the slot get-IC entry E names of receiver V (of E's shape), along its prototypes as far as their shapes are E's
   holders (VUndefined when one is not) }
 function OHolderSlot(V: TValue; E: PICEntry): TValue;
@@ -4667,10 +4692,15 @@ begin
         V := OSpecValue(Fr, P, OB_(I), Depth + 1);
         if R = OA(I) + 1 then begin Result := V; Exit; end;
         IC := @OVTpl[P]^.ICs[OCU(I)];
-        if not IsObject(V) then Exit;
-        D := OEntryFor(IC, ObjOf(V)^.Shape);
-        if D < 0 then Exit;
-        Result := OHolderSlot(V, OICEntry(IC, D));
+        if IsObject(V) then D := OEntryFor(IC, ObjOf(V)^.Shape) else D := -1;
+        if D >= 0 then Result := OHolderSlot(V, OICEntry(IC, D))
+        else
+        begin
+          { the receiver not known (a call's result: dst.dot(w) after dst := Vector.subtract(...)): the method every
+            entry names on the prototypes, when they agree (the inlined call's guard checks the callee) }
+          V := OICProtoMethod(IC);
+          if V <> VUndefined then Result := V;
+        end;
       end;
   end;
 end;
