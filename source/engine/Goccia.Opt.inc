@@ -143,6 +143,8 @@ var
   OBlockOf: array of Integer;        { the block starting at each PC, -1 none }
   OExit: array of Boolean;           { instructions the region exits at }
   OEmbed: array of Boolean;          { instructions the region runs the baseline's code of }
+  OTypeofAtom: array of TValue;      { a typeof of a known kind whose template has no string of its atom: the atom
+                                       (0 none), stored as a constant }
   OEmbedNode: array of Integer;      { per instruction: its onEmbed node (-1 none) }
   OCurPC: Integer;                   { the instruction being built (an unbox's resume point) }
   OElemSpec: array of Integer;       { per element instruction: the receiver speculated (a typed array kind,
@@ -804,6 +806,7 @@ begin
     opLoadK: Result := OConstKind(OVTpl[PC]^.Consts[OCU(I)]);
     opLoadUndef, opLoadNull, opLoadHole: Result := vkTag;
     opLoadTrue, opLoadFalse: Result := vkBool;
+    opTypeof: if OTypeofAtom[PC] <> 0 then Result := vkTag else Result := vkNone;
     opAdd, opSub, opMul:
       if (KB = vkInt) and (KC = vkInt) and not Ovf then Result := vkInt
       else if OIsNum(KB) and OIsNum(KC) then Result := vkDbl
@@ -989,6 +992,13 @@ begin
                 OVCode[PC] := OMk(opLoadK, OA(I), 0, K);
                 OEmbed[PC] := False;
                 I := OIns(PC); Op := opLoadK;
+              end
+              else
+              begin
+                { no such string in the template (an inlined callee's typeof of its caller's number): the atom
+                  itself, which never moves }
+                OTypeofAtom[PC] := TV;
+                OEmbed[PC] := False;
               end;
             end;
           end;
@@ -1624,6 +1634,13 @@ begin
             Exit;
           end;
         end;
+      end;
+    opTypeof:
+      begin
+        { a known kind's atom (OInferKinds' fold; any other typeof is embedded) }
+        OEmitNode(B, onStoreTag, vkNone, A, -1, Int64(OTypeofAtom[PC]));
+        OMap[A] := -1;
+        Exit;
       end;
     opLoadUndef, opLoadNull, opLoadHole:
       begin
@@ -5685,7 +5702,8 @@ begin
   SetLength(OExit, OVLen + 1);
   SetLength(OEmbed, OVLen + 1);
   SetLength(OEmbedNode, OVLen + 1);
-  for K := 0 to OVLen do begin OExit[K] := False; OEmbed[K] := False; OEmbedNode[K] := -1; end;
+  SetLength(OTypeofAtom, OVLen + 1);
+  for K := 0 to OVLen do begin OExit[K] := False; OEmbed[K] := False; OEmbedNode[K] := -1; OTypeofAtom[K] := 0; end;
   { each call whose inline caches name a Math native (OCallNative), with one argument: computed inline }
   SetLength(OMathSpec, OVLen + 1);
   for K := 0 to OVLen do
