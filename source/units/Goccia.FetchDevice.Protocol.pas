@@ -51,15 +51,17 @@ type
     DeniedScope: string;
   end;
 
-{ The request as the device receives it, UTF-8 JSON. ATimeoutMilliseconds is
-  the engine's time left (0: no deadline); the device gets it with
-  FETCH_DEVICE_DEADLINE_SLACK_MS more. ACapabilities' net rules go with it
-  (NetRulesJSON), for a host that checks redirect hops and resolved addresses
-  itself. }
+{ The request as the device receives it: UTF-8 JSON, followed when ABody is
+  non-empty by a line feed and exactly `bodyLength` bytes of body.
+  ATimeoutMilliseconds is the engine's time left (0: no deadline); the device
+  gets it with FETCH_DEVICE_DEADLINE_SLACK_MS more. ACapabilities' net rules
+  go with it (NetRulesJSON), for a host that checks redirect hops and resolved
+  addresses itself. }
 function EncodeFetchDeviceRequest(const AMethod, AURL: string;
   const AHeaders: THTTPHeaders; const ARedirect: THTTPRedirectMode;
   const ATimeoutMilliseconds, AMaxResponseBytes: Integer;
-  const ACapabilities: TGocciaCapabilities): TBytes;
+  const ACapabilities: TGocciaCapabilities;
+  const ABody: TBytes = nil): TBytes;
 { The device's answer. Raises EGocciaFetchDeviceAnswer for one that breaks
   the contract; the engine holds a response to the rules a network response
   meets (the ceiling among them). }
@@ -320,16 +322,18 @@ end;
 function EncodeFetchDeviceRequest(const AMethod, AURL: string;
   const AHeaders: THTTPHeaders; const ARedirect: THTTPRedirectMode;
   const ATimeoutMilliseconds, AMaxResponseBytes: Integer;
-  const ACapabilities: TGocciaCapabilities): TBytes;
+  const ACapabilities: TGocciaCapabilities;
+  const ABody: TBytes): TBytes;
 var
   Text: string;
   Encoded: UTF8String;
-  I: Integer;
+  I, HeadLen, BodyLen: Integer;
   Timeout: Int64;
 begin
   Timeout := ATimeoutMilliseconds;
   if Timeout > 0 then
     Timeout := Min(Timeout + FETCH_DEVICE_DEADLINE_SLACK_MS, High(Integer));
+  BodyLen := Length(ABody);
   Text := '{"version":' + IntToStr(FETCH_DEVICE_VERSION) +
     ',"method":' + QuoteJSONString(AMethod) +
     ',"url":' + QuoteJSONString(AURL) + ',"headers":[';
@@ -344,11 +348,26 @@ begin
     QuoteJSONString(REDIRECT_MODE_NAMES[ARedirect]) +
     ',"timeoutMs":' + IntToStr(Timeout) +
     ',"maxResponseBytes":' + IntToStr(AMaxResponseBytes) +
-    ',"net":' + ACapabilities.NetRulesJSON + '}';
+    ',"net":' + ACapabilities.NetRulesJSON;
+  if BodyLen > 0 then
+    Text := Text + ',"bodyLength":' + IntToStr(BodyLen);
+  Text := Text + '}';
   Encoded := UTF8Encode(Text);
-  SetLength(Result, Length(Encoded));
-  if Length(Encoded) > 0 then
-    Move(Encoded[1], Result[0], Length(Encoded));
+  HeadLen := Length(Encoded);
+  if BodyLen > 0 then
+  begin
+    SetLength(Result, HeadLen + 1 + BodyLen);
+    if HeadLen > 0 then
+      Move(Encoded[1], Result[0], HeadLen);
+    Result[HeadLen] := LINE_FEED;
+    Move(ABody[0], Result[HeadLen + 1], BodyLen);
+  end
+  else
+  begin
+    SetLength(Result, HeadLen);
+    if HeadLen > 0 then
+      Move(Encoded[1], Result[0], HeadLen);
+  end;
 end;
 
 function DecodeFetchDeviceAnswer(const AAnswer: TBytes): TGocciaFetchDeviceAnswer;

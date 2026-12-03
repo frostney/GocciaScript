@@ -16,6 +16,7 @@
 import dns from 'node:dns/promises';
 import http from 'node:http';
 import https from 'node:https';
+import { pathToFileURL } from 'node:url';
 import {
   CLIENT_MESSAGES,
   destinationScope,
@@ -28,14 +29,16 @@ import { netVerdict, parseIPAddress } from './fetch-device-net.mjs';
 
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 const CREDENTIAL_HEADERS = new Set(['authorization', 'cookie', 'proxy-authorization']);
+const BODY_HEADERS = new Set(['content-encoding', 'content-language', 'content-location', 'content-type']);
+const FRAMING_HEADERS = new Set(['host', 'content-length', 'transfer-encoding']);
 const LOCALHOST_ADDRESSES = ['127.0.0.1', '::1'];
-// the built-in client's (HTTPClient.pas): a script's Host never reaches the server, as the
-// connection's own host goes there, and a request without a User-Agent gets this one
+// the built-in client's (HTTPClient.pas): a script's Host, Content-Length and Transfer-Encoding never
+// reach the server, as the client owns framing, and a request without a User-Agent gets this one
 const CLIENT_USER_AGENT = 'GocciaScript/1.0';
 
-/** The script's headers as the built-in client sends them: without its Host, with a User-Agent. */
+/** The script's headers as the built-in client sends them: without its framing headers, with a User-Agent. */
 function clientHeaders(headers) {
-  const sent = headers.filter(([name]) => name.toLowerCase() !== 'host');
+  const sent = headers.filter(([name]) => !FRAMING_HEADERS.has(name.toLowerCase()));
   if (!sent.some(([name]) => name.toLowerCase() === 'user-agent')) sent.push(['user-agent', CLIENT_USER_AGENT]);
   return sent;
 }
@@ -78,25 +81,39 @@ async function allowedAddresses(net, url) {
 }
 
 /** One request to one address; resolves with the response, its body unread. */
-function requestOnce(url, address, method, headers, signal) {
-  const transport = url.protocol === 'https:' ? https : http;
+function requestOnce(url, address, method, headers, body, signal, transports = { http, https }) {
+  const transport = url.protocol === 'https:' ? transports.https : transports.http;
   const family = address.includes(':') ? 6 : 4;
+  const headerObj = Object.fromEntries(headers);
+  if (method === 'POST') headerObj['content-length'] = String(body.length);
   return new Promise((resolve, reject) => {
+    let connected = false;
     const request = transport.request({
       protocol: url.protocol,
       host: bareHost(url),
       port: portOf(url),
       path: `${url.pathname}${url.search}`,
       method,
-      headers: Object.fromEntries(headers),
+      headers: headerObj,
       signal,
       // the connection goes to the address the rules allowed, never to a second lookup's answer
       lookup: (_hostname, options, callback) =>
         options && options.all ? callback(null, [{ address, family }]) : callback(null, address, family),
     });
+    request.on('socket', (socket) => {
+      if (!socket.connecting) connected = true;
+      else socket.once('connect', () => { connected = true; });
+    });
     request.on('response', resolve);
-    request.on('error', reject);
-    request.end();
+    request.on('error', (error) => {
+      // Tag whether TCP connect completed (so request bytes may have been sent):
+      // a non-idempotent POST must never be retried on another address after connect.
+      const tagged = error instanceof Error ? error : new Error(String(error));
+      /** @type {Error & { afterConnect?: boolean }} */ (tagged).afterConnect = connected;
+      reject(tagged);
+    });
+    if (method === 'POST' && body.length > 0) request.end(body);
+    else request.end();
   });
 }
 
@@ -114,10 +131,14 @@ async function readBody(response, limit) {
   return new Uint8Array(Buffer.concat(chunks));
 }
 
-async function perform(request) {
+export async function perform(request, deps = {}) {
+  const resolveAddresses = deps.allowedAddresses ?? allowedAddresses;
+  const sendRequest = deps.requestOnce ?? ((...args) => requestOnce(...args, deps.transports));
   const signal = request.timeoutMs > 0 ? AbortSignal.timeout(request.timeoutMs) : undefined;
   const origin = new URL(request.url).origin;
   let url = new URL(request.url);
+  let method = request.method;
+  let body = request.body;
   let headers = clientHeaders(request.headers);
   let redirects = 0;
   for (;;) {
@@ -125,16 +146,19 @@ async function perform(request) {
       throw new DeviceError(CLIENT_MESSAGES.unsupportedScheme(url.protocol.slice(0, -1)));
     }
     if (url.origin !== origin) headers = headers.filter(([name]) => !CREDENTIAL_HEADERS.has(name.toLowerCase()));
-    const addresses = await allowedAddresses(request.net, url);
+    const addresses = await resolveAddresses(request.net, url);
     let response = null;
     let failure = '';
     for (const address of addresses) {
       try {
-        response = await requestOnce(url, address, request.method, headers, signal);
+        response = await sendRequest(url, address, method, headers, body, signal);
         break;
       } catch (error) {
         if (signal?.aborted) throw new DeviceError(CLIENT_MESSAGES.timedOut);
         failure = CLIENT_MESSAGES.connectFailed(address, portOf(url), error.code ?? error.message);
+        // Never retry a non-idempotent POST on another resolved address once
+        // the TCP connection succeeded (request bytes may already be transmitted).
+        if (method === 'POST' && error && error.afterConnect) break;
       }
     }
     if (!response) throw new DeviceError(failure);
@@ -143,19 +167,27 @@ async function perform(request) {
       response.destroy();
       if (request.redirect === 'error') throw new DeviceError(CLIENT_MESSAGES.redirectRefused);
       if (++redirects > MAX_REDIRECTS) throw new DeviceError(CLIENT_MESSAGES.redirectLimit(MAX_REDIRECTS));
+      if (
+        ((response.statusCode === 301 || response.statusCode === 302) && method === 'POST') ||
+        (response.statusCode === 303 && method !== 'GET' && method !== 'HEAD')
+      ) {
+        method = 'GET';
+        body = new Uint8Array(0);
+        headers = headers.filter(([name]) => !BODY_HEADERS.has(name.toLowerCase()));
+      }
       // a header's bytes arrive one character each; the built-in client reads Location as UTF-8
       url = new URL(Buffer.from(location, 'latin1').toString('utf8'), url);
       continue;
     }
-    let body;
+    let responseBody;
     try {
-      if (request.method === 'HEAD') {
+      if (method === 'HEAD') {
         // nothing follows a HEAD response's headers: let the connection go
         // rather than wait for the server's keep-alive timeout
         response.resume();
-        body = new Uint8Array(0);
+        responseBody = new Uint8Array(0);
       } else {
-        body = await readBody(response, request.maxResponseBytes);
+        responseBody = await readBody(response, request.maxResponseBytes);
       }
     } catch (error) {
       if (error instanceof DeviceError) throw error;
@@ -173,7 +205,7 @@ async function perform(request) {
       url: redirects > 0 ? url.href : request.url,
       redirected: redirects > 0,
       headers: pairs,
-      body,
+      body: responseBody,
     };
   }
 }
@@ -195,4 +227,6 @@ async function main() {
   }
 }
 
-process.stdout.write(await main());
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  process.stdout.write(await main());
+}

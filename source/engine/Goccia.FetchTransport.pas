@@ -19,7 +19,7 @@ type
     send (an unsupported scheme, a control character in the request target or a header) fails with that client's
     TypeError and never reaches the transport. }
   TGocciaFetchTransportRequest = record
-    { "GET" or "HEAD", upper case }
+    { "GET", "HEAD" or "POST", upper case }
     Method: string;
     { the URL the built-in client would send: the URL fetch() received, normalized as the client normalizes it
       (NormalizeHTTPRequestURL: the host lower case and a non-ASCII one in its UTS #46 ToASCII form, dot segments
@@ -28,7 +28,7 @@ type
     { the request's header list in the order fetch() collected it; the built-in client adds its own connection
       headers (Host, Connection, ...) on the wire }
     Headers: THTTPHeaders;
-    { the request body: always empty, since fetch() supports only GET and HEAD, which carry none }
+    { the request body (empty for GET and HEAD, and for a POST with no body) }
     Body: TBytes;
     { fetch()'s redirect option (WHATWG Fetch, RequestRedirect): hrmFollow follows at most 20 redirects, a 21st being
       a network error; hrmError answers any redirect status with a network error; hrmManual answers with the

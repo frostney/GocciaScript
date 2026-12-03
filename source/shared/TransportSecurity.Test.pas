@@ -9,6 +9,7 @@ uses
   Classes,
   SysUtils,
 
+  NetworkCancellation,
   TestingPascalLibrary,
   TimingUtils,
   TransportSecurity;
@@ -31,6 +32,8 @@ type
     procedure TestSendToASlowlyDrainingPeerEndsAtTheDeadline;
     procedure TestSendAllKeepsSendingToAPeerThatMakesRoom;
     procedure TestSendAllStopsAtTheDeadlineWithTheBytesSent;
+    procedure TestSendAllSurvivesAPausedPeerWithCancellation;
+    procedure TestSendAllStopsWhenCancelledWhilePeerIsSilent;
     procedure TestSendAfterTheDeadlineFailsAtOnce;
     procedure TestSendWithoutADeadlineSends;
   public
@@ -68,6 +71,10 @@ begin
     TestSendAllKeepsSendingToAPeerThatMakesRoom);
   Test('A send of everything stops at the deadline and reports what went out',
     TestSendAllStopsAtTheDeadlineWithTheBytesSent);
+  Test('A cancellable send of everything survives a peer that pauses then resumes',
+    TestSendAllSurvivesAPausedPeerWithCancellation);
+  Test('A cancellable send of everything stops when cancelled against a silent peer',
+    TestSendAllStopsWhenCancelledWhilePeerIsSilent);
   Test('A send after the deadline fails at once',
     TestSendAfterTheDeadlineFailsAtOnce);
   Test('A send without a deadline sends', TestSendWithoutADeadlineSends);
@@ -744,6 +751,173 @@ begin
     Reader.WaitFor;
     Reader.Free;
     CloseOneSocket(Server);
+  end;
+end;
+
+type
+  { Waits for AInitialPauseMilliseconds before draining ASocket, checking every
+    received byte against PatternBytes(..., ASeed). }
+  TPausingReader = class(TThread)
+  private
+    FSocket: TSocket;
+    FInitialPauseMilliseconds: Integer;
+    FSeed: Integer;
+  protected
+    procedure Execute; override;
+  public
+    BytesRead: Integer;
+    PatternMismatch: Boolean;
+    constructor Create(const ASocket: TSocket;
+      const AInitialPauseMilliseconds, ASeed: Integer);
+  end;
+
+  { Cancels ACancellation after ADelayMilliseconds and records when it fired. }
+  TDelayedCanceller = class(TThread)
+  private
+    FCancellation: TNetworkCancellation;
+    FDelayMilliseconds: Integer;
+  protected
+    procedure Execute; override;
+  public
+    CancelledAtNanoseconds: Int64;
+    constructor Create(const ACancellation: TNetworkCancellation;
+      const ADelayMilliseconds: Integer);
+  end;
+
+constructor TPausingReader.Create(const ASocket: TSocket;
+  const AInitialPauseMilliseconds, ASeed: Integer);
+begin
+  FSocket := ASocket;
+  FInitialPauseMilliseconds := AInitialPauseMilliseconds;
+  FSeed := ASeed;
+  BytesRead := 0;
+  PatternMismatch := False;
+  inherited Create(False);
+end;
+
+procedure TPausingReader.Execute;
+var
+  Buffer: array[0..16383] of Byte;
+  Received, I: Integer;
+begin
+  SetSocketTimeoutOption(FSocket, SO_RCVTIMEO, 10000);
+  if FInitialPauseMilliseconds > 0 then
+    Sleep(FInitialPauseMilliseconds);
+  while not Terminated do
+  begin
+    Received := ReceiveSome(FSocket, Buffer);
+    if Received <= 0 then
+      Break;
+    for I := 0 to Received - 1 do
+    begin
+      if Buffer[I] <> Byte(((BytesRead + I) * 7 + FSeed) and $FF) then
+        PatternMismatch := True;
+    end;
+    Inc(BytesRead, Received);
+  end;
+end;
+
+constructor TDelayedCanceller.Create(const ACancellation: TNetworkCancellation;
+  const ADelayMilliseconds: Integer);
+begin
+  FCancellation := ACancellation;
+  FDelayMilliseconds := ADelayMilliseconds;
+  CancelledAtNanoseconds := 0;
+  inherited Create(False);
+end;
+
+procedure TDelayedCanceller.Execute;
+begin
+  Sleep(FDelayMilliseconds);
+  CancelledAtNanoseconds := GetNanoseconds;
+  FCancellation.Cancel;
+end;
+
+{ A peer that pauses reading for longer than the 50 ms cancellation poll
+  interval (filling the socket buffers) and then resumes must still receive
+  every byte when a cancellation token is attached. Regression for a Windows
+  blocking send that set SO_SNDTIMEO to the 50 ms poll interval. }
+procedure TTransportSecurityTests.TestSendAllSurvivesAPausedPeerWithCancellation;
+const
+  BUFFER_LENGTH = 4 * 1024 * 1024;
+  PAUSE_MILLISECONDS = 250;
+  SEED = 13;
+var
+  Buffer: TBytes;
+  Client, Server: TSocket;
+  ClientClosed: Boolean;
+  Cancellation: TNetworkCancellation;
+  Reader: TPausingReader;
+  Sent: Integer;
+begin
+  Buffer := PatternBytes(BUFFER_LENGTH, SEED);
+  CreateConnectedPair(Client, Server);
+  ClientClosed := False;
+  Cancellation := TNetworkCancellation.Create;
+  Reader := TPausingReader.Create(Server, PAUSE_MILLISECONDS, SEED);
+  try
+    SetSendTimeout(Client, 10000);
+    Sent := SocketSendAllBefore(Client, @Buffer[0], BUFFER_LENGTH,
+      GetNanoseconds + Int64(15) * 1000000000, Cancellation);
+    { Close the client side first so the reader observes EOF after draining
+      all bytes in flight. }
+    CloseOneSocket(Client);
+    ClientClosed := True;
+    Reader.WaitFor;
+    Expect<Integer>(Sent).ToBe(BUFFER_LENGTH);
+    Expect<Integer>(Reader.BytesRead).ToBe(BUFFER_LENGTH);
+    Expect<Boolean>(Reader.PatternMismatch).ToBe(False);
+  finally
+    Reader.Terminate;
+    if not ClientClosed then
+      CloseOneSocket(Client);
+    Reader.WaitFor;
+    Reader.Free;
+    CloseOneSocket(Server);
+    Cancellation.Release;
+  end;
+end;
+
+{ Without a deadline, cancelling the token stops a send blocked against a
+  silent peer promptly rather than waiting for the socket timeout. }
+procedure TTransportSecurityTests.TestSendAllStopsWhenCancelledWhilePeerIsSilent;
+const
+  BUFFER_LENGTH = 16 * 1024 * 1024;
+  CANCEL_AFTER_MILLISECONDS = 150;
+  MAX_STOP_MILLISECONDS = 2000;
+var
+  Buffer: TBytes;
+  Client, Server: TSocket;
+  Cancellation: TNetworkCancellation;
+  Canceller: TDelayedCanceller;
+  Sent: Integer;
+  StoppedAtNanoseconds, ElapsedAfterCancelMilliseconds: Int64;
+begin
+  Buffer := nil;
+  SetLength(Buffer, BUFFER_LENGTH);
+  FillChar(Buffer[0], BUFFER_LENGTH, $41);
+  CreateConnectedPair(Client, Server);
+  Cancellation := TNetworkCancellation.Create;
+  Canceller := TDelayedCanceller.Create(Cancellation,
+    CANCEL_AFTER_MILLISECONDS);
+  try
+    SetSendTimeout(Client, 10000);
+    Sent := SocketSendAllBefore(Client, @Buffer[0], BUFFER_LENGTH, 0,
+      Cancellation);
+    StoppedAtNanoseconds := GetNanoseconds;
+    Canceller.WaitFor;
+    ElapsedAfterCancelMilliseconds :=
+      (StoppedAtNanoseconds - Canceller.CancelledAtNanoseconds) div 1000000;
+    Expect<Boolean>(Sent < BUFFER_LENGTH).ToBe(True);
+    Expect<Boolean>(StoppedAtNanoseconds >= Canceller.CancelledAtNanoseconds)
+      .ToBe(True);
+    Expect<Boolean>(ElapsedAfterCancelMilliseconds < MAX_STOP_MILLISECONDS)
+      .ToBe(True);
+  finally
+    Canceller.WaitFor;
+    Canceller.Free;
+    CloseSockets(Client, Server);
+    Cancellation.Release;
   end;
 end;
 

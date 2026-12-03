@@ -64,6 +64,7 @@ export const CLIENT_MESSAGES = {
  *   timeoutMs: number,
  *   maxResponseBytes: number,
  *   net: NetLayer[],
+ *   body?: Uint8Array,
  * }} FetchDeviceRequest
  * @typedef {{
  *   ok: true,
@@ -102,15 +103,18 @@ const isLayer = (value) =>
 /**
  * The request the module wrote. Throws on one that breaks the contract.
  * @param {Uint8Array} bytes
- * @returns {FetchDeviceRequest}
+ * @returns {FetchDeviceRequest & { body: Uint8Array }}
  */
 export function parseFetchDeviceRequest(bytes) {
-  const value = JSON.parse(decoder.decode(bytes));
+  const lineEnd = bytes.indexOf(LINE_FEED);
+  const headBytes = lineEnd >= 0 ? bytes.subarray(0, lineEnd) : bytes;
+  const body = lineEnd >= 0 ? bytes.slice(lineEnd + 1) : new Uint8Array(0);
+  const value = JSON.parse(decoder.decode(headBytes));
   if (
     typeof value !== 'object' ||
     value === null ||
     value.version !== FETCH_DEVICE_VERSION ||
-    (value.method !== 'GET' && value.method !== 'HEAD') ||
+    (value.method !== 'GET' && value.method !== 'HEAD' && value.method !== 'POST') ||
     typeof value.url !== 'string' ||
     !Array.isArray(value.headers) ||
     !value.headers.every(isPair) ||
@@ -122,7 +126,17 @@ export function parseFetchDeviceRequest(bytes) {
   ) {
     throw new Error('the request does not follow the device\'s contract');
   }
-  return value;
+  if (lineEnd >= 0) {
+    if (!isCount(value.bodyLength) || value.bodyLength !== body.length) {
+      throw new Error('the request does not follow the device\'s contract');
+    }
+  } else if (value.bodyLength !== undefined && value.bodyLength !== 0) {
+    throw new Error('the request does not follow the device\'s contract');
+  }
+  if (body.length > 0 && value.method !== 'POST') {
+    throw new Error('the request does not follow the device\'s contract');
+  }
+  return { ...value, body };
 }
 
 /**
@@ -130,7 +144,15 @@ export function parseFetchDeviceRequest(bytes) {
  * @param {FetchDeviceRequest} request
  */
 export function encodeFetchDeviceRequest(request) {
-  return encoder.encode(JSON.stringify(request));
+  const { body, ...rest } = request;
+  if (body && body.length > 0) {
+    const head = encoder.encode(`${JSON.stringify({ ...rest, bodyLength: body.length })}\n`);
+    const out = new Uint8Array(head.length + body.length);
+    out.set(head);
+    out.set(body, head.length);
+    return out;
+  }
+  return encoder.encode(JSON.stringify(rest));
 }
 
 /**
