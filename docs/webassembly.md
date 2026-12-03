@@ -58,6 +58,10 @@ The module runs without threads, sockets or FFI:
   forward at most 800 deep, JSON nests at most 1,000 deep, `flat` 2,500, and source code 256 levels (with syntax
   trees at most 1,536 tall). These were measured against V8's default WebAssembly stack of 984 KB; other native
   recursion has no limit of its own and can still overflow the host's stack, which ends the module.
+- Linear memory has no lazy virtual mappings, so the default nursery is 1 MiB (`EngineNurseryBytes`), the temp root
+  stack (`TempRoots`), gray stack, remembered list, and chunked call-frame stack (`FrameChunks`) start small and grow
+  on demand up to their full limits, and the value stack (`VStack`) uses `GetMem` instead of `AllocMem` so WebAssembly's
+  zeroed pages are not eagerly zero-filled.
 
 ## Fetch through the host
 
