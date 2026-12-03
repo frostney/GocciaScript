@@ -59,11 +59,12 @@ memory on a shared machine, it ends whichever process its OOM score picks
 
 | Report | Meaning |
 |--------|---------|
-| `oom-kill:constraint=CONSTRAINT_MEMCG` naming a `*.scope` cgroup, and `Memory cgroup out of memory` | The cap did its job: only that scope's processes were at risk |
+| `oom-kill:constraint=CONSTRAINT_MEMCG` with an `oom_memcg=` that names a `*.scope` cgroup, and `Memory cgroup out of memory` | The cap did its job: only that scope's processes were at risk |
 | `oom-kill:constraint=CONSTRAINT_NONE` and `Out of memory: Killed process` | The machine-wide kill that caps exist to prevent |
 
 In the report's `oom-kill:` line, `oom_memcg=` is the cgroup that hit its limit and
-`task_memcg=` is the victim's. The victim is the process the kernel's OOM score picks, usually the one using
+`task_memcg=` is the victim's. When `oom_memcg=` names a shared parent, such as a
+slice, every scope under it was at risk, not only the victim's. The victim is the process the kernel's OOM score picks, usually the one using
 the most memory in the scope or on the machine, and not necessarily what grew.
 The report's task list (resident pages per process) and the scope's name help
 establish what ran.
