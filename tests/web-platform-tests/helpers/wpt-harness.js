@@ -17,8 +17,13 @@
 // subtest passes, so the entry goes when the fix lands; a left-out subtest is
 // skipped, with the reason it cannot run here. A last runner test, "harness
 // status", checks testharness.js's own status: no harness error, no subtest
-// created after the file finished loading (which has no runner test), and no
+// declared after the file finished loading (which has no runner test), and no
 // expectation that names a subtest the file does not have.
+//
+// testharness.js drops a subtest declared after it has completed without
+// telling anyone (WPT reports none either), so once the file has loaded, the
+// adapter also wraps the global registration functions and records every
+// subtest they declare from then on.
 import { runnerExpect, runnerTest } from "./wpt-environment.js";
 import "./testharness.js";
 import expectations from "./expectations.js";
@@ -29,15 +34,58 @@ const HARNESS_STATUS = ["OK", "ERROR", "TIMEOUT", "PRECONDITION_FAILED"];
 setup({ explicit_done: true });
 
 const subtests = [];
-const late = [];
+// The names of the subtests declared after the file finished loading.
+const late = new Set();
 let loading = true;
 
 // testharness.js reports a subtest's state when it is created and as it runs.
 add_test_state_callback((subtest) => {
-  if (!subtests.includes(subtest) && !late.includes(subtest)) {
-    (loading ? subtests : late).push(subtest);
+  if (loading) {
+    if (!subtests.includes(subtest)) {
+      subtests.push(subtest);
+    }
+  } else if (!subtests.includes(subtest)) {
+    late.add(subtest.name);
   }
 });
+
+const DECLARES = {
+  test: (func, name) => [name],
+  async_test: (func, name) => [typeof func === "function" ? name : func],
+  promise_test: (func, name) => [typeof func === "function" ? name : func],
+  generate_tests: (func, args) => Array.from(args, (x) => x[0]),
+};
+
+// Ends the file's loading: the subtests declared so far are the file's.
+export const endLoading = () => {
+  if (!loading) {
+    return;
+  }
+  loading = false;
+  for (const [key, namesOf] of Object.entries(DECLARES)) {
+    const declare = globalThis[key];
+    globalThis[key] = function (...args) {
+      for (const name of namesOf(...args)) {
+        late.add(typeof name === "string" ? name : `(a subtest ${key} declared without a name)`);
+      }
+      return declare.apply(this, args);
+    };
+  }
+};
+
+// What "harness status" checks, once testharness.js has completed: its own
+// status, the subtests declared late, and the expectations for the file at
+// path that name no subtest.
+export const harnessProblems = async (path) => {
+  const status = await completion;
+  const harness = HARNESS_STATUS[status.status] ?? `status ${status.status}`;
+  const names = new Set(subtests.map((subtest) => subtest.name));
+  return {
+    harness: status.message ? `${harness}: ${status.message}` : harness,
+    late: [...late],
+    stale: Object.keys(expectations[path] ?? {}).filter((name) => !names.has(name)),
+  };
+};
 
 const completion = new Promise((resolve) => {
   add_completion_callback((tests, harnessStatus) => resolve(harnessStatus));
@@ -49,12 +97,10 @@ const outcome = (subtest) => {
 };
 
 export const wptSubtests = (path) => {
-  loading = false;
+  endLoading();
   const expected = expectations[path] ?? {};
-  const named = new Set();
   for (const subtest of subtests) {
     const name = subtest.name;
-    named.add(name);
     const expectation = expected[name];
     if (expectation?.leftOut) {
       runnerTest.skip(name, () => {});
@@ -75,10 +121,6 @@ export const wptSubtests = (path) => {
     }
   }
   runnerTest("harness status", async () => {
-    const status = await completion;
-    const harness = HARNESS_STATUS[status.status] ?? `status ${status.status}`;
-    runnerExpect(status.message ? `${harness}: ${status.message}` : harness).toBe("OK");
-    runnerExpect(late.map((subtest) => subtest.name)).toEqual([]);
-    runnerExpect(Object.keys(expected).filter((name) => !named.has(name))).toEqual([]);
+    runnerExpect(await harnessProblems(path)).toEqual({ harness: "OK", late: [], stale: [] });
   });
 };
