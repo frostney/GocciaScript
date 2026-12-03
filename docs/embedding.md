@@ -240,9 +240,10 @@ engine can use this hook as well.
   that boundary when an individual test times out, leaving earlier work in place.
 
 Background producers send native data to the work source. Keep JavaScript values and promise
-settlement on the engine thread. Root storage registered with `AddRoot` or `AddRootRange` must
-outlive the engine, even when the work source is detached first. Keep such slots in the
-engine owner's storage and clear them to `VUndefined` when releasing their values.
+settlement on the engine thread. Root storage registered with `AddRoot` or `AddRootRange` follows
+the [Garbage Collector](#garbage-collector) section's rule, even when the work source is detached
+first: keep such slots in the engine owner's storage and clear them to `VUndefined` when releasing
+their values.
 
 The event loop checks deadlines and cancellation before and after the pump. Results a pump
 delivers after the deadline passed are late: their promises settle, but their reactions do
@@ -744,7 +745,7 @@ Promise jobs, timers, `Atomics.waitAsync` waits and `fetch` completions are run 
 
 ## Garbage Collector
 
-Each engine has a generational heap (`Goccia.Core`): a nursery of 8 MiB by default (`EngineNurseryBytes`), collected by `CollectMinor`, and an old generation collected by `CollectMajor`. Collection is automatic. Pascal code that holds a `TValue` across anything that allocates roots it with `PushRoot` and reads it back with `RootAt`, since a collection may move or free an unrooted value; `PopRoots` releases it. `AddRoot` roots a variable for the life of the engine.
+Each engine has a generational heap (`Goccia.Core`): a nursery of 8 MiB by default (`EngineNurseryBytes`), collected by `CollectMinor`, and an old generation collected by `CollectMajor`. Collection is automatic. Pascal code that holds a `TValue` across anything that allocates roots it with `PushRoot` and reads it back with `RootAt`, since a collection may move or free an unrooted value; `PopRoots` releases it. `AddRoot` (one slot) and `AddRootRange` (consecutive slots) root a variable for the life of the engine, so its storage must stay writable until the engine ends: the engine's end sets every slot still registered to `VUndefined`, which keeps the thread's next engine from scanning a value the freed heap held. Storage the host frees before the engine ends is unregistered first with `RemoveRoot`, one call per slot (each call removes every registration of that address).
 
 ## Existing Embeddings
 

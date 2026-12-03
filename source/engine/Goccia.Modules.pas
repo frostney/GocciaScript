@@ -3152,7 +3152,7 @@ begin
   EntryEvalPromise := VUndefined;
   AddRoot(@ResolveErrorV);
   ResolveErrorV := VUndefined;
-  { a valid root before the allocation below: the slot still holds an earlier engine's table on this thread }
+  { a valid root before the allocation below (the slot is assigned here, at the engine's set-up) }
   LoadFailureTable := VUndefined;
   AddRoot(@LoadFailureTable);
   if not TableNewNative(nil, 0, LoadFailureTable) then LoadFailureTable := VUndefined;
