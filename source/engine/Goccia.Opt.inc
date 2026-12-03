@@ -176,6 +176,9 @@ var
   { shapes known to hold while the SSA is built: per register, the shape its object was checked to have (nil
     none) and that object's kind (255 not checked); per block, the facts at its end }
   OElemChecked: array of Boolean;    { per register: an onElemRecv at the entry checked it (OElemReceiver skips it) }
+  { per register OElemChecked: the typed array kind every element instruction on it speculates, which the entry's
+    onElemRecv also checks (OTAAddress then skips the kind checks; a view's kind never changes), else -1 }
+  OElemTA: array of Integer;
   OFactShape: array of PShape;
   OFactKind: array of Byte;
   OEndShape: array of array of PShape;
@@ -1864,18 +1867,27 @@ procedure OElemCheckSet;
 var Recv, Written: array of Boolean; B, PC, R, NR, WF, WT: Integer; I: QWord; Op: TOp; ERd: array[0..63] of Integer;
 begin
   SetLength(OElemChecked, ORegs);
+  SetLength(OElemTA, ORegs);
   SetLength(Recv, ORegs);
   SetLength(Written, ORegs);
-  for R := 0 to ORegs - 1 do begin OElemChecked[R] := False; Recv[R] := False; Written[R] := False; end;
+  for R := 0 to ORegs - 1 do
+  begin
+    OElemChecked[R] := False; Recv[R] := False; Written[R] := False; OElemTA[R] := -2;   { -2: no access yet }
+  end;
   for B := 1 to OBCount - 1 do
     for PC := OB[B].StartPC to OB[B].EndPC do
     begin
       I := OIns(PC);
       Op := OOpOf(I);
       if OExit[PC] then Break;
-      if not OEmbed[PC] and (OElemSpec[PC] >= 0) then
-        if Op = opGetElem then Recv[OB_(I)] := True
-        else if Op = opSetElem then Recv[OA(I)] := True;
+      if not OEmbed[PC] and (OElemSpec[PC] >= 0) and (Op in [opGetElem, opSetElem]) then
+      begin
+        if Op = opGetElem then R := OB_(I) else R := OA(I);
+        Recv[R] := True;
+        if OElemSpec[PC] = ELEM_ARRAY then OElemTA[R] := -1
+        else if OElemTA[R] = -2 then OElemTA[R] := OElemSpec[PC]
+        else if OElemTA[R] <> OElemSpec[PC] then OElemTA[R] := -1;
+      end;
       if OEmbed[PC] then
       begin
         OEmbedSets(I, ERd, NR, WF, WT);
@@ -1894,7 +1906,10 @@ begin
       end;
     end;
   for R := 0 to ORegs - 1 do
+  begin
     OElemChecked[R] := Recv[R] and not Written[R] and not OCaptured[R] and OLiveAt(OEntry, R);
+    if not OElemChecked[R] or (OElemTA[R] < 0) then OElemTA[R] := -1;
+  end;
 end;
 
 function OBuildSSA: Boolean;
@@ -1968,7 +1983,7 @@ begin
       for R := 0 to ORegs - 1 do
         if OElemChecked[R] then
         begin
-          N := OEmitNode(0, onElemRecv, vkNone, -1, -1, R);
+          N := OEmitNode(0, onElemRecv, vkNone, -1, -1, R or (Int64(OElemTA[R] + 1) shl 32));
           ON[N].PC := OEntry;
           ON[N].FS := OFSCount; ON[N].FSN := 0;
         end;
@@ -2556,12 +2571,15 @@ end;
 procedure OTAAddress(N: Integer; Store: Boolean);
 begin
   OElemReceiver(N);
-  CmpBMI(jAX, PtrInt(@PObj(nil)^.OKind), okTypedArray);
-  OJccGuardFb(ccNE, N, ofbElem);
-  MovzxBRM(jDX, jAX, PtrInt(@PObj(nil)^.OFlags));
-  ShiftRI(5, jDX, 4, False);
-  AluRI(7, jDX, Integer(ON[N].Imm), False);
-  OJccGuardFb(ccNE, N, ofbElem);
+  if (ON[N].Reg >= Length(OElemTA)) or (OElemTA[ON[N].Reg] <> Integer(ON[N].Imm)) then
+  begin
+    CmpBMI(jAX, PtrInt(@PObj(nil)^.OKind), okTypedArray);
+    OJccGuardFb(ccNE, N, ofbElem);
+    MovzxBRM(jDX, jAX, PtrInt(@PObj(nil)^.OFlags));
+    ShiftRI(5, jDX, 4, False);
+    AluRI(7, jDX, Integer(ON[N].Imm), False);
+    OJccGuardFb(ccNE, N, ofbElem);
+  end;
   OLoadG(jCX, ON[N].X);
   Mov32RM(jDX, jAX, PtrInt(@PObj(nil)^.Aux2));
   AluRR($85, jDX, jDX, False);
@@ -3252,6 +3270,16 @@ begin
         OJccGuard(ccNE, N);
         CmpBMI(jAX, 4, ckObject);
         OJccGuard(ccNE, N);
+        if (ON[N].Imm shr 32) <> 0 then
+        begin
+          { a typed array of the kind every access on it speculates }
+          CmpBMI(jAX, PtrInt(@PObj(nil)^.OKind), okTypedArray);
+          OJccGuard(ccNE, N);
+          MovzxBRM(jDX, jAX, PtrInt(@PObj(nil)^.OFlags));
+          ShiftRI(5, jDX, 4, False);
+          AluRI(7, jDX, Integer(ON[N].Imm shr 32) - 1, False);
+          OJccGuard(ccNE, N);
+        end;
       end;
     onCheckHole:
       begin
