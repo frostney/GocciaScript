@@ -139,11 +139,13 @@ function startServer() {
   });
 }
 
-// Runs the module without blocking this process, which serves the requests.
+// Runs the module without blocking this process, which serves the requests. hostOptions are run-wasi.js's
+// options for every run, such as --icu-data, whose directory the host then preopens beside the device's.
+let hostOptions = [];
 function runModule(runner, dir, wasiOptions, args) {
   return new Promise((resolve) => {
     const child = spawn(process.execPath,
-      ['--no-warnings', RUN_WASI, '--dir', dir, ...wasiOptions, path.resolve(runner), ...args],
+      ['--no-warnings', RUN_WASI, '--dir', dir, ...hostOptions, ...wasiOptions, path.resolve(runner), ...args],
       { stdio: ['ignore', 'pipe', 'pipe'] });
     let output = '';
     child.stdout.on('data', (chunk) => { output += chunk; });
@@ -164,7 +166,8 @@ function expectLines(name, output, expected) {
   }
 }
 
-async function checkFetch(runner) {
+async function checkFetch(runner, options = []) {
+  hostOptions = options;
   const server = await startServer();
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'goccia-wasm-fetch-'));
   try {

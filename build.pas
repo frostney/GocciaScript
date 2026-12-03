@@ -341,6 +341,16 @@ begin
   Result := not AHost and (LowerCase(GetEnvironmentVariable('FPC_TARGET_OS')) = 'wasip1');
 end;
 
+{ The build of ICU (scripts/build-wasm-icu.sh) that a wasm32-wasip1 engine program links, named by GOCCIA_WASM_ICU, or ''
+  for none: such a module reads ICU's data from a file its host offers, and without ICU has Intl without locale data
+  (docs/webassembly.md, ICU). Other targets load ICU as a shared library and ignore the variable. }
+function WasmICUDirectory: string;
+begin
+  Result := '';
+  if LinksWithWasmLd and (GetEnvironmentVariable('GOCCIA_WASM_ICU') <> '') then
+    Result := ExcludeTrailingPathDelimiter(ExpandFileName(GetEnvironmentVariable('GOCCIA_WASM_ICU')));
+end;
+
 function FPCArgs(const ASource: string;
   const AUnitOutputDirectory: string = ''): TStringArray;
 var
@@ -899,6 +909,11 @@ begin
     Args.Add('-Fisource');
     Args.Add('-FU' + AUnitDirectory);
     Args.Add('-o' + AOutput);
+    if not AHost and (WasmICUDirectory <> '') then
+    begin
+      Args.Add('-dGOCCIA_STATIC_ICU');
+      Args.Add('-Fl' + WasmICUDirectory + DirectorySeparator + 'lib');
+    end;
     Args.Add('-vw-n-h-i-l-d-u-t-p-c-x-');
     { the target's library options (CI's link libraries and SDK paths) and a variant's own flags, space-separated:
       after the defaults, so that an -O- or -g of its own replaces theirs (FPC takes an option's last value) }
@@ -1107,6 +1122,18 @@ begin
     UnitDir := UnitDir + '-dev';
   if Variant <> '' then
     UnitDir := UnitDir + '-' + LowerCase(Variant);
+  { ICU linked in or not changes what ICU.pas compiles to, and FPC does not recompile a unit for a new define }
+  if WasmICUDirectory <> '' then
+  begin
+    if not FileExists(WasmICUDirectory + DirectorySeparator + 'lib' + DirectorySeparator + 'libicuuc.a') then
+    begin
+      WriteLn('GOCCIA_WASM_ICU names ', WasmICUDirectory, ', which holds no build of ICU: ',
+        'run scripts/build-wasm-icu.sh ', WasmICUDirectory);
+      Halt(1);
+    end;
+    WriteLn('Linking ICU from ', WasmICUDirectory);
+    UnitDir := UnitDir + '-icu';
+  end;
   if GocciaCrossBuild then
   begin
     ForceDirectories('build' + DirectorySeparator + 'engine' + DirectorySeparator + 'host');

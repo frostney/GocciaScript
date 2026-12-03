@@ -41,7 +41,7 @@ jobs:
           persist-credentials: false
 
       - name: Install FPC
-        uses: frostney/fpc-toolchain@fdd9d6123d52976a6f4261d21ee7dc5649160104 # v1
+        uses: frostney/fpc-toolchain@6e4934603e875a33f18411966f601a89c1770c04 # main at fpc-toolchain#42, ahead of v1
 
       - name: Check formatting
         run: ./format.pas --check
@@ -97,7 +97,7 @@ jobs:
           git show "$GITHUB_SHA:toolchain.lock" > toolchain.lock
 
       - name: Install FPC
-        uses: frostney/fpc-toolchain@fdd9d6123d52976a6f4261d21ee7dc5649160104 # v1
+        uses: frostney/fpc-toolchain@6e4934603e875a33f18411966f601a89c1770c04 # main at fpc-toolchain#42, ahead of v1
 
       - name: Build benchmark runner and GocciaRunner (main base)
         # The PR base may predate the GocciaScriptLoader -> GocciaRunner rename.
@@ -148,7 +148,7 @@ jobs:
           chmod +x "$RUNNER_TEMP/layout/ld.bfd"
 
       - name: Install FPC
-        uses: frostney/fpc-toolchain@fdd9d6123d52976a6f4261d21ee7dc5649160104 # v1
+        uses: frostney/fpc-toolchain@6e4934603e875a33f18411966f601a89c1770c04 # main at fpc-toolchain#42, ahead of v1
 
       - name: Build benchmark runner
         run: ./build.pas --prod benchmarkrunner
@@ -190,7 +190,7 @@ jobs:
           persist-credentials: false
 
       - name: Install FPC
-        uses: frostney/fpc-toolchain@fdd9d6123d52976a6f4261d21ee7dc5649160104 # v1
+        uses: frostney/fpc-toolchain@6e4934603e875a33f18411966f601a89c1770c04 # main at fpc-toolchain#42, ahead of v1
 
       - name: Build the fault-injection applications
         env:
@@ -254,7 +254,7 @@ jobs:
 
       - name: Install FPC
         if: steps.scope.outputs.run == 'true'
-        uses: frostney/fpc-toolchain@fdd9d6123d52976a6f4261d21ee7dc5649160104 # v1
+        uses: frostney/fpc-toolchain@6e4934603e875a33f18411966f601a89c1770c04 # main at fpc-toolchain#42, ahead of v1
         with:
           targets: i386-win32
 
@@ -388,15 +388,9 @@ jobs:
           persist-credentials: false
 
       - name: Install FPC with the wasm32-wasip1 units
-        uses: frostney/fpc-toolchain@fdd9d6123d52976a6f4261d21ee7dc5649160104 # v1
+        uses: frostney/fpc-toolchain@6e4934603e875a33f18411966f601a89c1770c04 # main at fpc-toolchain#42, ahead of v1
         with:
           targets: wasm32-wasip1
-
-      - name: Build GocciaRunner and GocciaTestRunner for wasm32-wasip1
-        env:
-          FPC_TARGET_CPU: wasm32
-          FPC_TARGET_OS: wasip1
-        run: ./build.pas --prod runner testrunner
 
       - name: Set up Node.js
         uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
@@ -404,12 +398,46 @@ jobs:
           node-version: 24
           package-manager-cache: false
 
-      - name: Check the modules' imports and timeout
+      # ICU linked into the modules, and its data (docs/webassembly.md#icu): built from pinned sources by
+      # scripts/build-wasm-icu.sh, and cached by what it is built from, since a build takes minutes
+      - name: Check the table of ICU functions the modules resolve
+        run: node scripts/generate-wasm-icu-symbols.js --check
+
+      - name: Restore the wasm32-wasip1 build of ICU
+        id: wasm-icu
+        uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5
+        with:
+          path: build/wasm-icu
+          key: wasm-icu-${{ hashFiles('scripts/build-wasm-icu.sh', 'scripts/wasm-icu/**') }}
+
+      - name: Build ICU for wasm32-wasip1
+        if: steps.wasm-icu.outputs.cache-hit != 'true'
+        run: bash scripts/build-wasm-icu.sh build/wasm-icu
+
+      # every shard builds ICU on a miss; the first to finish saves it, and the others' saves find the key taken
+      - name: Save the wasm32-wasip1 build of ICU
+        if: steps.wasm-icu.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5
+        with:
+          path: build/wasm-icu
+          key: ${{ steps.wasm-icu.outputs.cache-primary-key }}
+
+      - name: Build GocciaRunner and GocciaTestRunner for wasm32-wasip1
+        env:
+          FPC_TARGET_CPU: wasm32
+          FPC_TARGET_OS: wasip1
+          GOCCIA_WASM_ICU: build/wasm-icu
+        run: ./build.pas --prod runner testrunner
+
+      - name: Check the modules' imports, timeout and Intl
         if: matrix.shard == 1
-        run: node scripts/check-wasm-modules.js build/GocciaRunner build/GocciaTestRunner
+        run: node scripts/check-wasm-modules.js --icu-data build/wasm-icu build/GocciaRunner build/GocciaTestRunner
 
       - name: Run this runner's shard of the test suite on the module
-        run: node scripts/run-wasm-test-suite.js build/GocciaTestRunner --shard ${{ matrix.shard }}/${{ strategy.job-total }}
+        run: >-
+          node scripts/run-wasm-test-suite.js build/GocciaTestRunner --icu-data build/wasm-icu
+          --shard ${{ matrix.shard }}/${{ strategy.job-total }}
 
       # The playground's browser runner (website/README.md#running-in-the-browser)
       # on these modules: its WASI host, worker and response body, end to end.
@@ -1300,6 +1328,10 @@ jobs:
       # modes and paths, not the binary format.
       - name: Package and check the Linux, macOS and WebAssembly archive formats
         run: |
+          # stand-ins for ICU's data and license, which ci.yml's wasm job uploads beside the modules
+          mkdir -p artifacts/build-pr/wasm-icu
+          : > artifacts/build-pr/wasm-icu/icudt79l.dat
+          : > artifacts/build-pr/wasm-icu/ICU-LICENSE.txt
           bash ./.github/scripts/package-release-archive.sh x86_64-linux artifacts/build-pr pr
           bash ./.github/scripts/package-release-archive.sh x86_64-darwin artifacts/build-pr pr
           bash ./.github/scripts/package-release-archive.sh wasm32-wasip1 artifacts/build-pr pr

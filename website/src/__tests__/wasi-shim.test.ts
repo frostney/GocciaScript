@@ -110,7 +110,7 @@ function setup(overrides: Partial<WasiHostOptions> = {}) {
 }
 
 describe("the import list", () => {
-  test("is the 28 functions GocciaRunner.wasm and GocciaTestRunner.wasm import", () => {
+  test("is the 29 functions GocciaRunner.wasm and GocciaTestRunner.wasm import", () => {
     expect([...WASI_IMPORTS].sort()).toEqual(
       [
         "args_get",
@@ -120,6 +120,7 @@ describe("the import list", () => {
         "environ_sizes_get",
         "fd_close",
         "fd_fdstat_get",
+        "fd_fdstat_set_flags",
         "fd_filestat_get",
         "fd_filestat_set_size",
         "fd_filestat_set_times",
@@ -334,6 +335,25 @@ describe("the preopened directory", () => {
     t.imports.fd_filestat_get(truncated.fd, 0);
     expect(t.u64(32)).toBe(BigInt(0));
     expect(t.host.output().files["results.json"]).toHaveLength(0);
+  });
+
+  test("fd_fdstat_set_flags sets a file's append flag", () => {
+    const t = setup();
+    const file = t.open("log.txt", OFLAGS.CREAT);
+    const [w, n] = t.iovs("ab");
+    t.imports.fd_write(file.fd, w, n, 0);
+    expect(t.imports.fd_fdstat_set_flags(file.fd, 1)).toBe(ERRNO.SUCCESS);
+    t.imports.fd_fdstat_get(file.fd, 0);
+    expect(t.view().getUint16(2, true)).toBe(1);
+    t.imports.fd_seek(file.fd, BigInt(0), 0, 8);
+    const [c, cn] = t.iovs("c");
+    t.imports.fd_write(file.fd, c, cn, 0);
+    expect(decoder.decode(t.host.output().files["log.txt"])).toBe("abc");
+    expect(t.imports.fd_fdstat_set_flags(file.fd, 0)).toBe(ERRNO.SUCCESS);
+    t.imports.fd_fdstat_get(file.fd, 0);
+    expect(t.view().getUint16(2, true)).toBe(0);
+    expect(t.imports.fd_fdstat_set_flags(3, 1)).toBe(ERRNO.INVAL);
+    expect(t.imports.fd_fdstat_set_flags(99, 0)).toBe(8); // BADF
   });
 
   test("a file may not grow past its limit", () => {

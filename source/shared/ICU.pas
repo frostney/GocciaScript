@@ -5,8 +5,18 @@ unit ICU;
 interface
 
 uses
+  {$IFDEF GOCCIA_STATIC_ICU}
+  { wasi-libc on the FPC heap, ahead of every unit that could reach ICU: it runs ICU's C++ constructors and gives
+    ICU's malloc the FPC heap (docs/webassembly.md, ICU) }
+  wasilibc,
+  {$ENDIF}
   CriticalSections,
   DynamicLibraries;
+
+{ Where a wasm32-wasip1 module with ICU linked in (GOCCIA_STATIC_ICU) reads ICU's data, icudt<major>l.dat: a
+  directory its host preopens. A host that offers no such file leaves the module without ICU. }
+const
+  ICU_WASI_DATA_DIRECTORY = '/.goccia/icu';
 
 function TryGetICULibraryHandle(out AHandle: TLibHandle): Boolean;
 function ICULibraryAvailable: Boolean;
@@ -38,7 +48,23 @@ implementation
 uses
   SysUtils;
 
-{ A platform outside these three (WASI) has no ICU to load. }
+{$IFDEF GOCCIA_STATIC_ICU}
+{ ICU linked into the module (scripts/build-wasm-icu.sh): its libraries, the C++ runtime it needs, and libgocciaicu's
+  table of the functions the engine resolves (scripts/wasm-icu/icu-symbols.c), looked up by name in place of a
+  shared library's exports }
+{$LINKLIB gocciaicu}
+{$LINKLIB icui18n}
+{$LINKLIB icuuc}
+{$LINKLIB icudata}
+{$LINKLIB c++}
+{$LINKLIB c++abi}
+{$LINKLIB wasi-emulated-signal}
+
+function GocciaICUSymbol(AName: PAnsiChar): Pointer; cdecl; external name 'goccia_icu_symbol';
+function GocciaICUInit(ADataDirectory: PAnsiChar): LongInt; cdecl; external name 'goccia_icu_init';
+{$ENDIF}
+
+{ A platform outside these three (WASI) has no ICU to load, unless the module links ICU in (GOCCIA_STATIC_ICU). }
 {$IF DEFINED(DARWIN) OR DEFINED(MSWINDOWS) OR DEFINED(LINUX)}
 const
   {$IFDEF DARWIN}
@@ -388,6 +414,11 @@ begin
       LoadSucceeded := TryLoadLinuxICU(LoadedHandle);
       {$ENDIF}
 
+      {$IFDEF GOCCIA_STATIC_ICU}
+      { the data is read here, on the first use of ICU, not when the module starts }
+      LoadSucceeded := GocciaICUInit(PAnsiChar(AnsiString(ICU_WASI_DATA_DIRECTORY))) = 0;
+      {$ENDIF}
+
       if LoadSucceeded then
         LibraryHandle := LoadedHandle;
     end;
@@ -416,8 +447,12 @@ begin
   Result := nil;
   if not TryGetICULibraryHandle(Handle) then
     Exit;
+  {$IFDEF GOCCIA_STATIC_ICU}
+  Result := GocciaICUSymbol(PAnsiChar(AnsiString(AName)));
+  {$ELSE}
   {$IFNDEF LAKON}
   Result := GetProcedureAddress(Handle, AName);
+  {$ENDIF}
   {$ENDIF}
   {$IF DEFINED(LINUX) OR DEFINED(MSWINDOWS)}
   if (Result = nil) and (ICUVersionSuffix <> '') then
