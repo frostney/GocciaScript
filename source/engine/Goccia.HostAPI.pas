@@ -2788,6 +2788,35 @@ begin
   Result := True;
 end;
 
+{ ownNamedKeys(obj): own enumerable non-symbol string keys stored in an object's shape (console.js uses it for
+  typed arrays so large buffers do not materialize every index as an atom) }
+function Host_OwnNamedKeys(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+var O, A: PObj; S: PShape; Key: PStr; I: Integer;
+begin
+  Result := True;
+  if (Argc < 1) or not IsObject(Args[1]) then
+  begin
+    Res := MkPtr(NewArray(0, 0));
+    Exit;
+  end;
+  PushRoot(Args[1]);
+  A := NewArray(0, 4);
+  PushRoot(MkPtr(A));
+  O := ObjOf(RootAt(TempTop - 2));
+  S := O^.Shape;
+  for I := 0 to S^.Count - 1 do
+  begin
+    Key := S^.Keys[I];
+    if Key^.Hdr.Extra <> 0 then Continue;
+    if (S^.PFlags[I] and pfEnumerable) = 0 then Continue;
+    if not PollInterrupt then begin PopRoots(2); Exit(False); end;
+    ArrayPush(ObjOf(RootAt(TempTop - 1)), MkPtr(Key));
+    S := ObjOf(RootAt(TempTop - 2))^.Shape;
+  end;
+  Res := RootAt(TempTop - 1);
+  PopRoots(2);
+end;
+
 { fileURL(path): the file: URL of a module's path }
 function Host_FileURL(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
@@ -3026,6 +3055,7 @@ begin
   DefineNative(RootAt(TempTop - 1), 'dataParse', Host_DataParse, 2);
   DefineNative(RootAt(TempTop - 1), 'fileURL', Host_FileURL, 1);
   DefineNative(RootAt(TempTop - 1), 'inspectDepth', Host_InspectDepth, 0);
+  DefineNative(RootAt(TempTop - 1), 'ownNamedKeys', Host_OwnNamedKeys, 1);
   DefineNative(RootAt(TempTop - 1), 'specifierOf', Host_SpecifierOf, 1);
   DefineNative(RootAt(TempTop - 1), 'metaResolve', Host_MetaResolve, 3);
   DefineNative(RootAt(TempTop - 1), 'readText', Host_ReadText, 2);

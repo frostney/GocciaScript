@@ -32,6 +32,26 @@
   const brand = (fn) => (v) => { try { apply(fn, v, []); return true; } catch { return false; } };
   const isMap = brand(getOwnPropertyDescriptor(Map.prototype, 'size').get);
   const isSet = brand(getOwnPropertyDescriptor(Set.prototype, 'size').get);
+  const Uint8ArrayCtor = Uint8Array;
+  const TypedArrayProto = getPrototypeOf(Uint8Array.prototype);
+  const typedArrayTag = uncurryThis(getOwnPropertyDescriptor(TypedArrayProto, SymbolToStringTag).get);
+  const typedArrayLength = uncurryThis(getOwnPropertyDescriptor(TypedArrayProto, 'length').get);
+  const abByteLengthGetter = getOwnPropertyDescriptor(ArrayBuffer.prototype, 'byteLength').get;
+  const abByteLength = uncurryThis(abByteLengthGetter);
+  const abDetached = uncurryThis(getOwnPropertyDescriptor(ArrayBuffer.prototype, 'detached').get);
+  const isArrayBuffer = brand(abByteLengthGetter);
+  const sabByteLengthGetter = typeof SharedArrayBuffer === 'function'
+    ? getOwnPropertyDescriptor(SharedArrayBuffer.prototype, 'byteLength').get
+    : undefined;
+  const sabByteLength = sabByteLengthGetter !== undefined ? uncurryThis(sabByteLengthGetter) : undefined;
+  const isSharedArrayBuffer = sabByteLengthGetter !== undefined ? brand(sabByteLengthGetter) : () => false;
+  const dvBufferGetter = getOwnPropertyDescriptor(DataView.prototype, 'buffer').get;
+  const dvBuffer = uncurryThis(dvBufferGetter);
+  const dvByteLength = uncurryThis(getOwnPropertyDescriptor(DataView.prototype, 'byteLength').get);
+  const dvByteOffset = uncurryThis(getOwnPropertyDescriptor(DataView.prototype, 'byteOffset').get);
+  const isDataView = brand(dvBufferGetter);
+  const MAX_BINARY_ITEMS = 100;
+  const HEX = '0123456789abcdef';
   const mapForEach = Map.prototype.forEach, setForEach = Set.prototype.forEach;
   const fnToString = Function.prototype.toString;
   const symToString = Symbol.prototype.toString;
@@ -114,6 +134,36 @@
     }
     return { text: p.entries.length > 0 ? join(stack, '{', '}', p.entries, multi) : stack, multi };
   }
+  function formatBufferBytes(buf, len) {
+    if (len === 0) return '<>';
+    const limit = len > MAX_BINARY_ITEMS ? MAX_BINARY_ITEMS : len;
+    const view = new Uint8ArrayCtor(buf, 0, limit);
+    let out = '<';
+    for (let i = 0; i < limit; i++) {
+      if (i > 0) out += ' ';
+      const b = view[i];
+      out += HEX[b >> 4] + HEX[b & 15];
+    }
+    if (len > MAX_BINARY_ITEMS) {
+      const rest = len - MAX_BINARY_ITEMS;
+      out += ' ... ' + rest + ' more ' + (rest === 1 ? 'byte' : 'bytes');
+    }
+    return out + '>';
+  }
+  function renderBuffer(v, kind, len, detached, depth, consoleForm) {
+    if (depth >= DEPTH) return { text: '[' + kind + ']', multi: false };
+    const entries = [];
+    if (detached) {
+      append(entries, '(detached)');
+      append(entries, '[byteLength]: 0');
+    } else {
+      append(entries, '[Uint8Contents]: ' + formatBufferBytes(v, len));
+      append(entries, '[byteLength]: ' + len);
+    }
+    const p = properties(v, depth, consoleForm, []);
+    for (let i = 0; i < p.entries.length; i++) append(entries, p.entries[i]);
+    return { text: join(kind, '{', '}', entries, p.multi), multi: p.multi };
+  }
   function render(v, nested, depth, consoleForm) {
     const t = typeof v;
     if (t === 'symbol') return { text: apply(symToString, v, []), multi: false };
@@ -151,6 +201,49 @@
         return a.text + ' => ' + b.text;
       });
       return { text: join('Map(' + pairs.length + ')', '{', '}', entries, multi), multi };
+    }
+    const taTag = typedArrayTag(v);
+    if (taTag !== undefined) {
+      if (depth >= DEPTH) return { text: '[' + taTag + ']', multi: false };
+      const len = typedArrayLength(v);
+      const shown = len > MAX_BINARY_ITEMS ? MAX_BINARY_ITEMS : len;
+      let multi = false;
+      const entries = [];
+      for (let i = 0; i < shown; i++) {
+        const r = render(v[i], true, depth + 1, consoleForm);
+        multi = multi || r.multi;
+        append(entries, r.text);
+      }
+      if (len > MAX_BINARY_ITEMS) {
+        const rest = len - MAX_BINARY_ITEMS;
+        append(entries, '... ' + rest + ' more ' + (rest === 1 ? 'item' : 'items'));
+      }
+      const extraKeys = n.ownNamedKeys(v);
+      for (let i = 0; i < extraKeys.length; i++) {
+        const k = extraKeys[i];
+        const r = render(v[k], true, depth + 1, consoleForm);
+        multi = multi || r.multi;
+        append(entries, k + ': ' + r.text);
+      }
+      const header = taTag + '(' + len + ')';
+      return { text: entries.length === 0 ? header + ' []' : join(header, '[', ']', entries, multi), multi };
+    }
+    if (isArrayBuffer(v)) return renderBuffer(v, 'ArrayBuffer', abByteLength(v), abDetached(v), depth, consoleForm);
+    if (isSharedArrayBuffer(v)) return renderBuffer(v, 'SharedArrayBuffer', sabByteLength(v), false, depth, consoleForm);
+    if (isDataView(v)) {
+      if (depth >= DEPTH) return { text: '[DataView]', multi: false };
+      const byteLength = dvByteLength(v);
+      const byteOffset = dvByteOffset(v);
+      const buf = render(dvBuffer(v), true, depth + 1, consoleForm);
+      const entries = [
+        '[byteLength]: ' + byteLength,
+        '[byteOffset]: ' + byteOffset,
+        '[buffer]: ' + buf.text,
+      ];
+      const p = properties(v, depth, consoleForm, []);
+      const multi = buf.multi || p.multi;
+      for (let i = 0; i < p.entries.length; i++) append(entries, p.entries[i]);
+      return { text: join('DataView', '{', '}', entries, multi), multi };
     }
     if (consoleForm && t === 'function') {
       const base = functionBase(v);

@@ -357,7 +357,10 @@
       if (!isObject(v) || rendered !== show(v)) return rendered;
       const ctor = v.constructor;
       const ctorName = ctor === undefined ? '' : describeConstructor(ctor);
-      return ctorName !== '' && ctorName !== 'Object' && ctorName !== rendered ? ctorName + rendered : rendered;
+      if (ctorName === '' || ctorName === 'Object' || ctorName === rendered ||
+          StringPrototypeStartsWith(rendered, ctorName + '(') ||
+          StringPrototypeStartsWith(rendered, ctorName + ' ')) return rendered;
+      return ctorName + rendered;
     }
 
     // ---------------- asymmetric matchers ----------------
