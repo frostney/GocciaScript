@@ -80,6 +80,31 @@ describe("Event constructor", () => {
     expect(received.detail).toBe("ready");
   });
 
+  test("has the eventPhase constants on the interface and its prototype", () => {
+    const phases = [["NONE", 0], ["CAPTURING_PHASE", 1], ["AT_TARGET", 2], ["BUBBLING_PHASE", 3]];
+    for (const [name, value] of phases) {
+      for (const holder of [Event, Event.prototype]) {
+        const descriptor = Object.getOwnPropertyDescriptor(holder, name);
+        expect(descriptor.value).toBe(value);
+        expect(descriptor.writable).toBe(false);
+        expect(descriptor.enumerable).toBe(true);
+        expect(descriptor.configurable).toBe(false);
+      }
+    }
+  });
+
+  test("starts with eventPhase NONE", () => {
+    expect(new Event("ping").eventPhase).toBe(Event.NONE);
+  });
+
+  test("converts the type before it reads the init dictionary", () => {
+    const order = [];
+    new Event({ toString() { order.push("type"); return "ping"; } }, {
+      get bubbles() { order.push("bubbles"); return false; },
+    });
+    expect(order).toEqual(["type", "bubbles"]);
+  });
+
   test("rejects incompatible receivers on its accessors", () => {
     const descriptor = Object.getOwnPropertyDescriptor(
       Event.prototype,
@@ -93,7 +118,7 @@ describe("Event constructor", () => {
   // `aborted` and `reason` accessors rather than WebIDL's enumerable
   // interface attributes.
   test("exposes its accessors as non-enumerable, unlike WebIDL", () => {
-    expect(Object.keys(Event.prototype)).toEqual([]);
+    expect(Object.keys(Event.prototype)).toEqual(["NONE", "CAPTURING_PHASE", "AT_TARGET", "BUBBLING_PHASE"]);
 
     for (const name of ["type", "bubbles", "cancelable", "defaultPrevented"]) {
       const descriptor = Object.getOwnPropertyDescriptor(Event.prototype, name);

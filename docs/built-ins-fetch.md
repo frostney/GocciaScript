@@ -8,7 +8,7 @@
 - **Cancellation is fetch-scoped** — `AbortController`, `AbortSignal.abort`, and `AbortSignal.timeout` reject associated fetch promises with the signal's exact reason.
 - **Bounded concurrency** — each host thread runs at most 16 requests at once; later ones wait their turn in call order instead of failing.
 - **No general event loop** — timeout state is observed at signal access and fetch-completion pump checkpoints.
-- **Real EventTarget base** — `EventTarget` and `Event` are runtime globals, and `AbortSignal` inherits from `EventTarget` for `addEventListener`, `onabort`, and the `abort` event.
+- **Real EventTarget base** — `EventTarget`, `Event` and `CustomEvent` are runtime globals, and `AbortSignal` inherits from `EventTarget` for `addEventListener`, `onabort`, and the `abort` event.
 - **The network client is the built-in one** — redirects, credentials, TLS, DNS and the address checks below are the built-in client's. An embedder's [fetch transport](embedding.md#fetch-transport) answers requests after every check `fetch` makes, and its own I/O has only the guarantees it gives. A WebAssembly build has no client of its own: its requests go to the host's [fetch device](webassembly.md#fetch-through-the-host) when the host offers one, and fail without connecting otherwise.
 - **Focused object model** — `Request`, streaming bodies, CORS, event propagation, and `AbortSignal.any` are not implemented.
 
@@ -185,7 +185,7 @@ GocciaScript does not provide a general timer task queue. Timeout signals theref
 
 ### The abort event
 
-`AbortSignal` inherits from [`EventTarget`](#eventtarget-and-event), so an abort is observable as an event as well as a state change.
+`AbortSignal` inherits from [`EventTarget`](#eventtarget-event-and-customevent), so an abort is observable as an event as well as a state change.
 
 | API | Behavior |
 |-----|----------|
@@ -205,19 +205,23 @@ controller.abort();
 
 Because there is no timer task queue, an `AbortSignal.timeout()` signal aborts at the moment the host observes its expiry, and its `abort` event is delivered at that same point — reading `.aborted` after the deadline both flips the state and dispatches the event, exactly once. See [ADR 0104](adr/0104-whatwg-eventtarget-base.md).
 
-## EventTarget and Event
+## EventTarget, Event and CustomEvent
 
 `EventTarget` implements the [WHATWG DOM `EventTarget` interface](https://dom.spec.whatwg.org/#interface-eventtarget) for single-target dispatch.
 
 | API | Behavior |
 |-----|----------|
 | `new EventTarget()` | Creates a dispatch target with an empty listener list |
-| `target.addEventListener(type, callback, options?)` | Registers a listener; `options` is a boolean capture flag or `{ capture, once }` |
+| `target.addEventListener(type, callback, options?)` | Registers a listener; `options` is a boolean capture flag or `{ capture, once, passive, signal }` |
 | `target.removeEventListener(type, callback, options?)` | Removes the listener matching `(type, callback, capture)` |
 | `target.dispatchEvent(event)` | Invokes matching listeners in registration order; returns `false` when a cancelable event was canceled |
-| `new Event(type, eventInit?)` | Creates an event; `eventInit` accepts `bubbles` and `cancelable` |
-| `event.type`, `event.target`, `event.currentTarget` | Event identity and dispatch state |
+| `new Event(type, eventInit?)` | Creates an event; `eventInit` accepts `bubbles`, `cancelable` and `composed` |
+| `event.type`, `event.target`, `event.currentTarget`, `event.eventPhase`, `event.timeStamp` | Event identity and dispatch state; `eventPhase` compares with `Event.NONE`, `Event.CAPTURING_PHASE`, `Event.AT_TARGET` and `Event.BUBBLING_PHASE` |
 | `event.bubbles`, `event.cancelable`, `event.defaultPrevented`, `event.preventDefault()` | Cancellation surface |
+| `event.stopPropagation()`, `event.stopImmediatePropagation()` | Stop the dispatch after the current listener, or at once |
+| `event.isTrusted` | `true` for an event the engine fires, such as `AbortSignal`'s `abort` event; `false` for one a script constructs or dispatches |
+| `event.initEvent(type, bubbles?, cancelable?)` | Legacy: resets the type and flags of an event that is not being dispatched |
+| `new CustomEvent(type, customEventInit?)` | An `Event` that carries `detail` (default `null`) from `customEventInit`; `initCustomEvent(type, bubbles?, cancelable?, detail?)` is its legacy initializer |
 
 A listener is identified by `(type, callback, capture)` and is never added twice. `once` removes the listener before invoking it, removal during a dispatch is respected, and listeners added during a dispatch are not invoked for that event. A non-callable object listener is invoked through its `handleEvent` method. `dispatchEvent` throws an `InvalidStateError` `DOMException` when the event is already being dispatched.
 
@@ -230,7 +234,7 @@ target.dispatchEvent(new Event("ready")); // listener already removed
 
 An exception thrown by a listener propagates out of `dispatchEvent` (and out of `controller.abort()`, or out of an `await` when a timeout signal is observed by the fetch pump). The WHATWG algorithm instead reports the exception to a global error handler, which GocciaScript does not have; propagating keeps the failure observable rather than discarding it. The dispatch state is still unwound, so the event and the target stay usable, already-rejected requests stay rejected, and any signal not yet reached settles at the next pump.
 
-GocciaScript has no node tree, so `bubbles` and `capture` are recorded and reported but cause no propagation. `eventPhase`, `stopPropagation`, `stopImmediatePropagation`, `composed`, `composedPath`, `timeStamp`, `isTrusted`, and `CustomEvent` are not implemented; the `passive` listener option is accepted and ignored, and the `signal` member of `AddEventListenerOptions` is not supported.
+GocciaScript has no node tree, so `bubbles`, `composed` and `capture` are recorded and reported but cause no propagation: a dispatch runs the target's listeners only, with `eventPhase` at `AT_TARGET`, and `composedPath()` returns just the target during a dispatch and an empty list otherwise. A `passive` listener's `preventDefault()` has no effect, and a listener added with a `signal` is removed when that signal aborts. `isTrusted` is an own, non-configurable accessor on each event, as DOM's `[LegacyUnforgeable]` makes it, but not enumerable, like this runtime's other accessors ([ADR 0104](adr/0104-whatwg-eventtarget-base.md)).
 
 ## Headers
 
