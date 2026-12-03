@@ -24,7 +24,7 @@ difference, and the comparison marked it:
   −41%.
 
 `main`'s five runs of `string repeat` lay within 0.3% of each other on one
-binary. Its five layouts below spread over 9% to 18%. The old engine's
+binary. Its five layouts below spread over 8% to 13%. The old engine's
 `./build.pas --layout-probe` built one placement control; it left with the
 old engine (#2187). GitHub's hosted runners cannot count instructions, which
 would separate work from placement directly (ADR 0165).
@@ -44,12 +44,15 @@ before it stays. That is what a change that inserts code at one place does.
 Only that one section header changes. Each object's instruction bytes are the
 same, and only relocated operands, such as call displacements, take the new
 addresses. The padding never runs. A seed picks the same procedure in every
-build that has it, unless a build adds a procedure that hashes lower, and the
-same objects and seed give the same binary.
+build that has it, unless a build adds a procedure that hashes lower. A
+procedure already on a 4096-byte boundary moves nothing, and one an earlier
+seed took repeats its layout, so the seed takes its next procedure; the
+wrapper checks that each layout's code differs from the program's. The same
+objects and seeds give the same binaries.
 
 **Run *r* of both builds is layout *r*.** The `benchmark-layouts` job builds
 `main`'s and the PR's benchmark runner, each with the PR's `toolchain.lock` and
-wrapper, and links seeds 1 to 4 beside each. `scripts/benchmark-ab.js` takes a
+wrapper, and links the seeds `BENCHMARK_LAYOUT_SEEDS` names, 1 to 4, beside each. `scripts/benchmark-ab.js` takes a
 build as several binaries and runs repetition *r* on its binary *r*: the
 binary as built, then the four layouts. A benchmark's range then covers five
 placements of its code, so a change within the range the layouts moved it is
@@ -60,43 +63,50 @@ layouts. When either side's layouts are missing, both run as one binary as
 before, and the comment says a mark may then be placement.
 
 **Considered:** giving every procedure a seeded alignment of 16, 32 or 64
-bytes. On the same probes it marked 0 of 455 each time, with median floors of
-4.4% to 8.7%. On a small test program it grew `.text` by about 7%, because the
-padding is spread over every procedure. One insertion point models a change
-and adds at most 4 KiB.
+bytes. On the first three probes below it marked 0 of 455 each time, with
+median floors of 4.4% to 8.7%. On a small test program it grew `.text` by about
+7%, because the padding is spread over every procedure. One insertion point
+models a change and adds at most 4 KiB.
 
 ## Measurements
 
-Probe PRs on `ubuntu-latest`, never merged, with the full benchmark job. The
-one-binary counts come from probes on `main`'s workflow. The layout counts come
-from the same change on this one. Marks are of 455 benchmarks.
+Probe PRs on `ubuntu-latest`, never merged, with the full benchmark job: the
+one-binary column on `main`'s workflow, the layouts column with this
+wrapper as merged (`.text` kept, distinct layouts) on this one. Marks are of
+455 benchmarks; the numbers are GitHub Actions run IDs.
 
 | Probe | One binary per build | Five layouts per build |
 | --- | ---: | ---: |
-| No compiled change (#2547, #2557) | 0 | 1 (+2.5%) |
-| Procedure nothing calls, in `Goccia.VM` (#2559, #2558) | 122 | 0 |
-| 8 steps more in `repeat` and `trim` (#2561, #2560) | 21, `string repeat` −12.2% among them | 1, `string repeat` −8.0% read `~` |
-| 64 steps more in `repeat` and `trim` (#2561, #2560) | 98, `string repeat` −40.7% and `trim operations` −68.1% among them | 4, `string repeat` −48.0% and `trim operations` −74.9% among them |
+| No compiled change | 0 (#2547, ADR 0240) | 0 (#2557, 47000710041) |
+| Procedure nothing calls, in `Goccia.VM` | 122 (#2559, 46981630676) | 1, −3.8% (#2558, 47000717109) |
+| 8 steps more in `repeat` and `trim` | 21, `string repeat` −12.2% among them (#2561, 46981645301) | 0; `string repeat` −2.6% and `trim operations` −6.2% read `~` (#2560, 47005026262) |
+| 64 steps more in `repeat` and `trim` | 98, `string repeat` −40.7% and `trim operations` −68.1% among them (#2561, 46993277806) | 2, `string repeat` −47.2% and `trim operations` −76.2% (#2560, 47000720384) |
 
-Median floor per run: 2.6% to 4.8% on one binary, 7.6% to 12.0% over layouts.
-The 90th percentile is 8% to 17% on one binary and 22% to 39% over layouts.
-The padding makes no layout slower as such: over layouts, run 0 (the binary
-as built, and each file's first run) averaged −0.95% to −2.73% from a
-benchmark's median, and the seeded runs −1.58% to +0.56%.
+Median floor per run: 2.6% to 4.8% on one binary, 7.2% to 14.3% over layouts.
+The 90th percentile is 8% to 17% on one binary and 17% to 29% over layouts.
+Every layout run has single runs 29% to 59% below a benchmark's median, some
+on the binary as built: `float16array.js` `slice()` ran at 0.53M ops/s
+against about 0.89M in one. The padding makes no layout slower as such: run 0
+(the binary as built, and each file's first run) averaged −0.94% to −2.53%
+from a benchmark's median, and the seeded runs −1.94% to +0.78%.
+
+Each layout does the same work. Counted with `perf stat -e instructions:u` on
+an x86-64 Linux machine, a deterministic profile run of `benchmarks/strings.js`
+retired 72,019,295 to 72,024,856 user instructions over the five layouts, two
+runs each, and `benchmarks/arrays.js` 80,055,366 to 80,061,132: the same
+spread as two runs of one binary.
 
 ## Consequences
 
 - A mark means a difference larger than both builds' ranges over their
   layouts, which include how far those layouts moved the benchmark. Five
   layouts sample placement rather than bound it, so a mark can still be
-  placement: the probe with no compiled change got one.
+  placement: the procedure that nothing calls got one.
   A smaller change reads `~`, however real it is, and its floor in brackets
   says how large a change would show. The 8-step slowdown (−12.2% on one
-  binary) is such a change. The floors are about twice ADR 0240's, and a
-  benchmark that an unlucky layout nearly halves (`slice()` in one PR layout of
-  #2560) has a floor to match. Placement can
-  move a benchmark that far, so a smaller mark could not tell work from
-  placement.
+  binary) is such a change. The floors are two to three times ADR 0240's, and
+  a benchmark with one far-off run has a floor to match. Placement moves
+  benchmarks that far, so a smaller mark could not tell work from placement.
 - The benchmark job's time does not change: the runs are the same five a
   side. The two `benchmark-layouts` legs take about 1.5 to 2 minutes each, in
   parallel, and end before `build`, so a PR's CI takes no longer. They add
