@@ -1882,6 +1882,18 @@ begin
   Result := True;
 end;
 
+{ opIterClose as Execute's: an iterator record left open (a destructuring's, a loop's break) closed, its register
+  cleared first; a done record (undefined) has nothing to close }
+function JH_IterClose(Fr: PFrame; I: QWord): Boolean;
+var A: Integer; V: TValue;
+begin
+  A := (I shr 8) and $FFFF;
+  V := VStack[Fr^.Base + A];
+  if not IsObject(V) then Exit(True);
+  VStack[Fr^.Base + A] := VUndefined;
+  Result := IteratorCloseV(V, False);
+end;
+
 { the call of helper H (Fr, I) for instruction PC; a False result returns -1 (the throw pending) }
 procedure EmitHelper(H: Pointer; PC: Integer; I: QWord);
 begin
@@ -2363,28 +2375,32 @@ end;
   Kind 3 and a nested Execute runs it to its next yield, its return or its throw. 1 done (the jump), 0 the value
   in the consumer's R[A], -1 a throw pending, 2 not taken (nothing changed: IteratorStepRec's) }
 { N values from Src to Dst, and N undefineds from Dst (a generator's registers: FPC's loops reload and spill per
-  value, about seven instructions each) }
+  value, about seven instructions each). Four values a step through two 16-byte moves (the buffers do not overlap),
+  then the last three or fewer one at a time }
 procedure CopyValues(Dst, Src: PValue; N: NativeInt); assembler; nostackframe;
 asm
+  cmpq $4, %rdx
+  jl .Ltail
+.Lquads:
+  movups (%rsi), %xmm0
+  movups 16(%rsi), %xmm1
+  movups %xmm0, (%rdi)
+  movups %xmm1, 16(%rdi)
+  addq $32, %rsi
+  addq $32, %rdi
+  subq $4, %rdx
+  cmpq $4, %rdx
+  jge .Lquads
+.Ltail:
   testq %rdx, %rdx
   jle .Ldone
-  testq $1, %rdx
-  je .Lpairs
+.Lone:
   movq (%rsi), %rax
   movq %rax, (%rdi)
   addq $8, %rsi
   addq $8, %rdi
   decq %rdx
-  je .Ldone
-.Lpairs:
-  movq (%rsi), %rax
-  movq 8(%rsi), %rcx
-  movq %rax, (%rdi)
-  movq %rcx, 8(%rdi)
-  addq $16, %rsi
-  addq $16, %rdi
-  subq $2, %rdx
-  jne .Lpairs
+  jne .Lone
 .Ldone:
 end;
 
@@ -2402,30 +2418,31 @@ end;
 
 { SaveSuspension's case without handlers or open upvalues on frame GF (the newest) and a state array big enough
   (nothing allocates): the live registers into it, the yielded value into the consumer's register, the frame
-  popped. False: SaveSuspension's (nothing changed) }
-function JitGenSuspendFast(GF: PFrame; T: PFuncTemplate; Ins: QWord; Res: Integer): Boolean;
-var O: PObj; E: PValueArray; Live, ResumeCode, N, J: Integer; R: PValue; V: TValue;
+  popped. False: SaveSuspension's (nothing changed). Inline in JitGenStep, its one caller: the step's own call
+  and register saves cost as much as its body }
+function JitGenSuspendFast(GF: PFrame; T: PFuncTemplate; Ins: QWord; Res: Integer): Boolean; inline;
+var O: PObj; E: PValueArray; Live, ResumeCode, MR: Integer; R: PValue; V: TValue;
 begin
   Result := False;
   if (HandlerTop > 0) and (Handlers[HandlerTop - 1].Frame = FrameTop - 1) then Exit;
   if (OpenCount > 0) and (PUpval(PtrOf(OpenUpvals[OpenCount - 1]))^.StackIndex >= GF^.Base) then Exit;
   O := ObjOf(GF^.NewTarget);
   E := PValueArray(PtrOf(O^.Aux2));
-  N := T^.MaxRegs + 4;
-  if Integer(E^.Cap) < N then Exit;
+  MR := T^.MaxRegs;
+  if Integer(E^.Cap) < MR + 4 then Exit;
   Live := Integer(Ins shr 40);
   ResumeCode := Integer((Ins shr 8) and $FFFF);
-  if (Live <= 0) or (Live > T^.MaxRegs) then Live := T^.MaxRegs;
+  if (Live <= 0) or (Live > MR) then Live := MR;
   if ResumeCode >= Live then Live := ResumeCode + 1;
-  if Live > T^.MaxRegs then Live := T^.MaxRegs;
+  if Live > MR then Live := MR;
   R := @VStack[GF^.Base];
   V := R[(Ins shr 24) and $FFFF];
-  E^.Len := N;
+  E^.Len := MR + 4;
   CopyValues(@E^.Data[0], R, Live);
-  E^.Data[T^.MaxRegs] := MkInt(ResumeCode);
-  E^.Data[T^.MaxRegs + 1] := MkInt(Live);
-  E^.Data[T^.MaxRegs + 2] := MkInt(0);
-  E^.Data[T^.MaxRegs + 3] := MkInt(0);
+  E^.Data[MR] := MkInt(ResumeCode);
+  E^.Data[MR + 1] := MkInt(Live);
+  E^.Data[MR + 2] := MkInt(0);
+  E^.Data[MR + 3] := MkInt(0);
   if (E^.Hdr.Flags and (cfOld or cfRemembered)) = cfOld then Remember(@E^.Hdr);
   O^.Pad := Res + 1;
   SetKindFlags(O, 1);
@@ -2434,8 +2451,96 @@ begin
   Result := True;
 end;
 
+{ JitGenSuspendFast's case at a yield inside a try (a for-of's iterator record is one): the frame's handlers saved
+  as SaveSuspension saves them, then taken off the handler stack. Apart from JitGenSuspendFast, which keeps its
+  short path; False leaves the yield to SaveSuspension }
+function JitGenSuspendHandlers(GF: PFrame; T: PFuncTemplate; Ins: QWord; Res: Integer): Boolean; noinline;
+var O: PObj; E: PValueArray; Live, ResumeCode, N, J, NP, MR: Integer; R: PValue; V: TValue;
+begin
+  Result := False;
+  if (OpenCount > 0) and (PUpval(PtrOf(OpenUpvals[OpenCount - 1]))^.StackIndex >= GF^.Base) then Exit;
+  MR := T^.MaxRegs;
+  Live := Integer(Ins shr 40);
+  if (Live <= 0) or (Live > MR) then Live := MR;
+  NP := 0;
+  while (HandlerTop - 1 - NP >= 0) and (Handlers[HandlerTop - 1 - NP].Frame = FrameTop - 1) do
+  begin
+    if Handlers[HandlerTop - 1 - NP].ExcIdx - GF^.Base >= Live then Live := Handlers[HandlerTop - 1 - NP].ExcIdx - GF^.Base + 1;
+    Inc(NP);
+  end;
+  if NP = 0 then Exit;
+  O := ObjOf(GF^.NewTarget);
+  E := PValueArray(PtrOf(O^.Aux2));
+  N := MR + 4 + NP * 2;
+  if Integer(E^.Cap) < N then Exit;
+  ResumeCode := Integer((Ins shr 8) and $FFFF);
+  if ResumeCode >= Live then Live := ResumeCode + 1;
+  if Live > MR then Live := MR;
+  R := @VStack[GF^.Base];
+  V := R[(Ins shr 24) and $FFFF];
+  E^.Len := N;
+  CopyValues(@E^.Data[0], R, Live);
+  E^.Data[MR] := MkInt(ResumeCode);
+  E^.Data[MR + 1] := MkInt(Live);
+  E^.Data[MR + 2] := MkInt(NP);
+  for J := 0 to NP - 1 do
+  begin
+    E^.Data[MR + 3 + J * 2] := MkInt(Handlers[HandlerTop - NP + J].PC or (Handlers[HandlerTop - NP + J].Kind shl 28));
+    E^.Data[MR + 4 + J * 2] := MkInt(Handlers[HandlerTop - NP + J].ExcIdx - GF^.Base);
+  end;
+  E^.Data[MR + 3 + NP * 2] := MkInt(0);
+  if (E^.Hdr.Flags and (cfOld or cfRemembered)) = cfOld then Remember(@E^.Hdr);
+  Dec(HandlerTop, NP);
+  O^.Pad := Res + 1;
+  SetKindFlags(O, 1);
+  Dec(FrameTop);
+  VStack[GF^.RetIdx] := V;
+  Result := True;
+end;
+
+{ JitGenStep's resume of a suspension with handlers and no upvalues to reopen: its fast resume, then the handlers
+  back on the handler stack for the new frame, as XGenInline puts them back. False leaves the resume to XGenInline }
+function JitGenResumeHandlers(Fr: PFrame; A: Integer; Gen: TValue; T: PFuncTemplate; State: PValueArray): Boolean; noinline;
+var G: PObj; GF: PFrame; R: PValue; MR, NH, NLive, Base, J: Integer;
+begin
+  MR := T^.MaxRegs;
+  NH := IntOf(State^.Data[MR + 2]);
+  if (NH <= 0) or (IntOf(State^.Data[MR + 3 + NH * 2]) <> 0) or (IntOf(State^.Data[MR]) < -1) then Exit(False);
+  G := ObjOf(Gen);
+  Base := StackTop;
+  NLive := IntOf(State^.Data[MR + 1]);
+  R := @VStack[Base];
+  CopyValues(R, @State^.Data[0], NLive);
+  FillValues(@R[NLive], MR - NLive, VUndefined);
+  GF := @Frames[FrameTop];
+  GF^.Closure := G^.Aux1;
+  GF^.NewTarget := Gen;
+  GF^.Tpl := T;
+  GF^.Base := Base;
+  GF^.PC := G^.Pad;
+  GF^.RetIdx := Fr^.Base + A;
+  GF^.Argc := 0;
+  GF^.Kind := 4;
+  Inc(FrameTop);
+  for J := 0 to NH - 1 do
+  begin
+    if HandlerTop >= Length(Handlers) then SetLength(Handlers, HandlerTop * 2 + 64);
+    Handlers[HandlerTop].Frame := FrameTop - 1;
+    Handlers[HandlerTop].PC := IntOf(State^.Data[MR + 3 + J * 2]) and $0FFFFFFF;
+    Handlers[HandlerTop].Kind := IntOf(State^.Data[MR + 3 + J * 2]) shr 28;
+    Handlers[HandlerTop].ExcIdx := Base + IntOf(State^.Data[MR + 4 + J * 2]);
+    Inc(HandlerTop);
+  end;
+  J := IntOf(State^.Data[MR]);
+  if J >= 0 then R[J] := VUndefined;
+  if StackTop < Base + MR then StackTop := Base + MR;   { (never below the caller's registers: a collection scans them) }
+  SetKindFlags(G, 2);
+  GenYielded := False;
+  Result := True;
+end;
+
 function JitGenStep(Fr: PFrame; A, B: Integer; Gen: TValue): Integer;
-var G: PObj; T: PFuncTemplate; GF: PFrame; Res, SavedTop, J, Base, NLive: Integer; Ins: QWord; V, Gv: TValue;
+var G: PObj; T: PFuncTemplate; GF: PFrame; Res, SavedTop, J, Base, NLive, MR: Integer; Ins: QWord; V, Gv: TValue;
   Ok, Done: Boolean; State: PValueArray; R: PValue;
 begin
   G := ObjOf(Gen);
@@ -2449,19 +2554,20 @@ begin
     end;
     if T^.JitState <> 1 then Exit(2);
   end;
-  if (PPtrUInt(T^.JitTable)[G^.Pad] = 0) or JitTooDeep or
-     (StackTop + T^.MaxRegs + 4 >= STACK_MAX) or FramesFull then Exit(2);
+  MR := T^.MaxRegs;
   SavedTop := StackTop;
+  if (PPtrUInt(T^.JitTable)[G^.Pad] = 0) or JitTooDeep or
+     (SavedTop + MR + 4 >= STACK_MAX) or FramesFull then Exit(2);
   State := PValueArray(PtrOf(G^.Aux2));
-  if (IntOf(State^.Data[T^.MaxRegs + 2]) = 0) and (IntOf(State^.Data[T^.MaxRegs + 3]) = 0) and
-     (IntOf(State^.Data[T^.MaxRegs]) >= -1) then
+  if (IntOf(State^.Data[MR + 2]) = 0) and (IntOf(State^.Data[MR + 3]) = 0) and
+     (IntOf(State^.Data[MR]) >= -1) then
   begin
     { XGenInline's resume without handlers or upvalues to restore, its copies as loops }
-    Base := StackTop;
-    NLive := IntOf(State^.Data[T^.MaxRegs + 1]);
+    Base := SavedTop;
+    NLive := IntOf(State^.Data[MR + 1]);
     R := @VStack[Base];
     CopyValues(R, @State^.Data[0], NLive);
-    FillValues(@R[NLive], T^.MaxRegs - NLive, VUndefined);
+    if NLive < MR then FillValues(@R[NLive], MR - NLive, VUndefined);
     GF := @Frames[FrameTop];
     GF^.Closure := G^.Aux1;
     GF^.NewTarget := Gen;
@@ -2472,12 +2578,13 @@ begin
     GF^.Argc := 0;
     GF^.Kind := 4;
     Inc(FrameTop);
-    J := IntOf(State^.Data[T^.MaxRegs]);
+    J := IntOf(State^.Data[MR]);
     if J >= 0 then R[J] := VUndefined;
-    if StackTop < Base + T^.MaxRegs then StackTop := Base + T^.MaxRegs;   { (never below the caller's registers: a collection scans them) }
+    StackTop := Base + MR;   { (Base is the old top: never below the caller's registers, which a collection scans) }
     SetKindFlags(G, 2);
     GenYielded := False;
   end
+  else if JitGenResumeHandlers(Fr, A, Gen, T, State) then GF := @Frames[FrameTop - 1]
   else
   begin
     if not XGenInline(Gen, Fr^.Base + A) then Exit(-1);
@@ -2489,7 +2596,7 @@ begin
   if Res >= 0 then
   begin
     Ins := T^.Code[Res];
-    if (TOp(Ins and $FF) = opYield) and JitGenSuspendFast(GF, T, Ins, Res) then
+    if (TOp(Ins and $FF) = opYield) and (JitGenSuspendFast(GF, T, Ins, Res) or JitGenSuspendHandlers(GF, T, Ins, Res)) then
     begin
       StackTop := SavedTop;
       Exit(0);
@@ -3215,6 +3322,7 @@ begin
       end;
     opTry: EmitHelper(@JH_Try, PC, I);
     opEndTry: EmitHelper(@JH_EndTry, PC, I);
+    opIterClose: EmitHelper(@JH_IterClose, PC, I);
     opCheckThis:
       begin
         { R[A] the hole: the ReferenceError (cold) }
