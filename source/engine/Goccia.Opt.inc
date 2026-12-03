@@ -2313,6 +2313,24 @@ begin
       else begin ON[N].Loc := 100 + OSpills; Inc(OSpills); end;
       Continue;
     end;
+    { an op without a guard whose operand dies at it (in a register of its class): the operand's register, the
+      two-operand code then needs no copy (X, or Y of an op that commutes) }
+    if (ON[N].FS < 0) and (ON[N].Op in [onAddD, onSubD, onMulD, onDivD, onAndI, onOrI, onXorI, onShlI, onShrI,
+      onNotI, onNegD]) then
+    begin
+      S := -1;
+      for K := 0 to NA - 1 do
+        if (ON[Active[K]].Last = ON[N].First) and (ON[Active[K]].Loc < 100) and (IsX(Active[K]) = IsX(N)) and
+           ((Active[K] = ON[N].X) or ((Active[K] = ON[N].Y) and (S < 0) and
+            (ON[N].Op in [onAddD, onMulD, onAndI, onOrI, onXorI]))) then
+          if (S < 0) or (Active[K] = ON[N].X) then S := K;
+      if S >= 0 then
+      begin
+        ON[N].Loc := ON[Active[S]].Loc;
+        Active[S] := N;
+        Continue;
+      end;
+    end;
     { a free register of its class }
     P := -1;
     for K := 0 to 15 do
@@ -2455,14 +2473,22 @@ begin
   begin
     if Commutes then begin T := X; X := Y; Y := T; end else R := jAX;
   end;
-  if OIsConst(Y) and (R <> jCX) then
+  if OIsConst(Y) then
   begin
+    { the immediate form: imul R, R, imm32, or the group-1 op with the constant }
     OLoadG(R, X);
-    OLoadG(jCX, Y);
-    JRex(False, R, 0, jCX);
-    if Op = $AF then JB($0F);
-    JB(Op);
-    JModRR(R, jCX);
+    if Op = $AF then
+    begin
+      JRex(False, R, 0, R); JB($69); JModRR(R, R); JD(Cardinal(Int32(ON[Y].Imm)));
+    end
+    else
+      case Op of
+        $03: AluRI(0, R, Int32(ON[Y].Imm), False);
+        $2B: AluRI(5, R, Int32(ON[Y].Imm), False);
+        $23: AluRI(4, R, Int32(ON[Y].Imm), False);
+        $0B: AluRI(1, R, Int32(ON[Y].Imm), False);
+      else AluRI(6, R, Int32(ON[Y].Imm), False);
+      end;
     Exit(R);
   end;
   OLoadG(R, X);
@@ -2917,6 +2943,27 @@ begin
         OStoreG(N, jAX);
       end;
     onShlI, onShrI, onUShrI:
+      if OIsConst(ON[N].Y) then
+      begin
+        { a constant count (its low five bits): the shift by an immediate, in N's register when it has one; a
+          logical shift by 1 - 31 cannot leave 2^31 and up }
+        if OInReg(N) then L := ON[N].Loc else L := jAX;
+        OLoadG(L, ON[N].X);
+        CC := Integer(ON[ON[N].Y].Imm) and 31;
+        if CC <> 0 then
+          case ON[N].Op of
+            onShlI: ShiftRI(4, L, CC, False);
+            onShrI: ShiftRI(7, L, CC, False);
+          else ShiftRI(5, L, CC, False);
+          end
+        else if ON[N].Op = onUShrI then
+        begin
+          AluRR($85, L, L, False);
+          OJccGuard(ccS, N);
+        end;
+        OStoreG(N, L);
+      end
+      else
       begin
         OLoadG(jAX, ON[N].X);
         OLoadG(jCX, ON[N].Y);
@@ -2952,15 +2999,16 @@ begin
       end;
     onI2D:
       begin
-        OLoadG(jAX, ON[N].X);
-        Cvt32ToX(0, jAX);
-        OStoreX(N, 0);
+        if OInReg(N) then L := ON[N].Loc else L := 0;
+        if OInReg(ON[N].X) then Cvt32ToX(L, ON[ON[N].X].Loc)
+        else begin OLoadG(jAX, ON[N].X); Cvt32ToX(L, jAX); end;
+        OStoreX(N, L);
       end;
     onD2I:
       begin
         { ToInt32: the truncation's low 32 bits; past 2^63 (cvttsd2si's indefinite value) the deopt }
-        OLoadX(0, ON[N].X);
-        CvtTX64(jAX, 0);
+        if OInReg(ON[N].X) then CvtTX64(jAX, ON[ON[N].X].Loc)
+        else begin OLoadX(0, ON[N].X); CvtTX64(jAX, 0); end;
         MovRI(jCX, QWord($8000000000000000));
         AluRR($39, jAX, jCX, True);
         OJccGuard(ccE, N);
