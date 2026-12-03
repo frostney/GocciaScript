@@ -144,7 +144,8 @@ nightly ship them so.
   real signature. `node scripts/generate-wasm-icu-symbols.js` writes it from the names the sources resolve, and
   `--check`, which the `wasm` job runs, fails when it is out of date.
 - **The data** — `icudt79l.dat`, ICU's data for the 20 locales of `scripts/generate-intl-data.js` and `az` and `si`,
-  without what Intl never reads (`scripts/wasm-icu/data-filter.json`). Another locale falls back to ICU's root locale.
+  without what Intl never reads (`scripts/wasm-icu/data-filter.json`). Another locale is not supported, so locale
+  matching falls back to the default locale (`supportedLocalesOf(["fi-FI"])` is `[]`).
   On its first use of ICU, the module points ICU at `/.goccia/icu`, which ICU reads the file from, whole, into memory.
   A host that offers no such directory leaves the module without ICU: Intl then formats without locale data, as a
   module without ICU does.

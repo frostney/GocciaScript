@@ -35,8 +35,8 @@ separate data file", for "20 + test locales".
   function table must match. CI fails when the table is out of date.
 - **The data is a file of its own.** `icudt79l.dat` holds the 20 locales of `scripts/generate-intl-data.js`, `az` and
   `si`, which the test suite uses, and ICU's root, without converter tables, transliteration, character names,
-  spellout rules, StringPrep, confusables, or break dictionaries other than Chinese, Japanese and Thai. Other locales
-  fall back to the root locale.
+  spellout rules, StringPrep, confusables, or break dictionaries other than Chinese, Japanese and Thai. Another locale
+  is not supported, so locale matching falls back to the default locale, as for any locale ICU lacks.
 - **The host offers it at `/.goccia/icu`.** On the module's first use of ICU, `ICU.pas` points ICU at that directory,
   and ICU reads the file whole into memory. A host that offers no such directory leaves the module without ICU, so it
   runs as before. Node's host offers it with `scripts/run-wasi.js --icu-data`; the release archive carries it under

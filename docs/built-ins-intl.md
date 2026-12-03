@@ -32,7 +32,7 @@ its hour cycles.
 | macOS | `libicucore` | Ships with the OS; available on all supported macOS versions |
 | Linux | `libicui18n` | Typically provided by the `libicu` or `icu` system package |
 | Windows | `icuin79.dll`, `icuuc79.dll`, `icudt79.dll` | ICU's own build, shipped beside the executables ([ADR 0189](adr/0189-windows-builds-carry-icu-s-own-libraries.md)); the system `icu.dll` (Windows 10 1903+) is the fallback |
-| WebAssembly (`wasm32-wasip1`) | ICU 79.1 linked into the module, data in `icudt79l.dat` | The host offers the data file at `/.goccia/icu`; it holds 22 locales, and another falls back to ICU's root locale ([ADR 0245](adr/0245-webassembly-modules-link-icu.md)) |
+| WebAssembly (`wasm32-wasip1`) | ICU 79.1 linked into the module, data in `icudt79l.dat` | The host offers the data file at `/.goccia/icu`; it holds 22 locales; another is not supported, so locale matching falls back to the default locale ([ADR 0245](adr/0245-webassembly-modules-link-icu.md)) |
 
 On Windows, GocciaScript loads the newest `icuin<major>.dll` and `icuuc<major>.dll` (major 70 or later) found beside the executable or on `PATH`, and falls back to the system's `icu.dll`. Windows' `icu.dll` exports only part of ICU's C API: without `udtitvfmt_formatCalendarToResult`, `formatRange` cannot keep the proleptic Gregorian calendar before 1582. Release archives and CI builds for Windows carry ICU 79.1, fetched and checked by `scripts/fetch-windows-icu.sh`, with ICU's license as `ICU-LICENSE.txt`.
 
