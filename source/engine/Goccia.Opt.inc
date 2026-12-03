@@ -917,12 +917,14 @@ end;
   comparison of two known strings opLoadTrue or opLoadFalse, and a strict-equality jump on them opJmp or opNop
   (False then: the blocks change). switch (typeof x) on a number keeps only its case. It folds only in a second
   pass over the blocks, once the kinds and constants have stopped changing: before that, a join has seen only some
-  of its ways in, and a register one of them makes a number or a string constant may hold anything on another }
+  of its ways in, and a register one of them makes a number or a string constant may hold anything on another. A
+  strict-equality jump on two known strings passes its block's state only the way it goes, in both passes (decided
+  again whenever its block is: a way that a constant ruled out stays unreached only while that constant holds) }
 function OInferKinds(const EntryKinds: array of Byte): Boolean;
 var Work: array of Integer; InWork: array of Boolean; NW, B, PC, S, K, R, RK, NR, WF, WT: Integer; Cur: array of Byte;
   I: QWord; Op: TOp; Changed: Boolean; ERd: array[0..63] of Integer;
   InConst: array of array of TValue; CVis: array of Boolean; CurC: array of TValue; Folded, Eq, Fold: Boolean;
-  TV: TValue; Pass: Integer;
+  TV: TValue; Pass, Only: Integer;
 begin
   Result := True;
   Folded := False;
@@ -957,6 +959,7 @@ begin
       InWork[B] := False;
       Move(OB[B].InKinds[0], Cur[0], ORegs);
       for R := 0 to ORegs - 1 do CurC[R] := InConst[B][R];
+      Only := -1;
       if B > 0 then
         for PC := OB[B].StartPC to OB[B].EndPC do
         begin
@@ -986,12 +989,17 @@ begin
             OEmbed[PC] := False;
             I := OIns(PC); Op := OOpOf(I);
           end;
-          if Fold and (Op in [opJSEq, opJNSEq]) and IsString(CurC[OA(I)]) and IsString(CurC[OB_(I)]) then
+          if (Op in [opJSEq, opJNSEq]) and IsString(CurC[OA(I)]) and IsString(CurC[OB_(I)]) then
           begin
             Eq := SEqFast(CurC[OA(I)], CurC[OB_(I)]);
-            if Eq = (Op = opJSEq) then OVCode[PC] := OMk(opJmp, 0, 0, OC(I)) else OVCode[PC] := OMk(opNop, 0, 0, 0);
-            Folded := True;
-            Break;
+            { Succ[0] the jump's target, Succ[1] the next instruction's block }
+            if Eq = (Op = opJSEq) then Only := OB[B].Succ[0] else Only := OB[B].Succ[1];
+            if Fold then
+            begin
+              if Eq = (Op = opJSEq) then OVCode[PC] := OMk(opJmp, 0, 0, OC(I)) else OVCode[PC] := OMk(opNop, 0, 0, 0);
+              Folded := True;
+              Break;
+            end;
           end;
           if OEmbed[PC] then
           begin
@@ -1136,6 +1144,7 @@ begin
       for K := 0 to OB[B].NSucc - 1 do
       begin
         S := OB[B].Succ[K];
+        if (Only >= 0) and (S <> Only) then Continue;
         Changed := False;
         for R := 0 to ORegs - 1 do
         begin
