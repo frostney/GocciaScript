@@ -144,8 +144,10 @@ type
     FWeakCleanupMark: Int64;
     { the asynchronous module evaluations started before the run (Goccia.Modules ModuleEvaluationMark) }
     FModuleEvaluationMark: Int64;
-    { the module records before the run's entry: a cancellation supersedes the unfinished ones after it }
+    { the module records before the run's entry, and the module evaluations started before it: an abort supersedes the
+      unfinished records after the first and the unfinished evaluations after the second (SupersedeAbortedModules) }
     FRunModuleMark: Integer;
+    FRunEvaluationStartMark: Int64;
     FAuditSink: TGocciaCapabilityAuditSink;
     { the audit sink failed during the current run, which then ended with HostAbort (Audit) }
     FAuditDeliveryFailed: Boolean;
@@ -1151,7 +1153,7 @@ begin
 end;
 
 function TGocciaEngine.InjectModuleGlobals(const Path: UnicodeString; var Err: UnicodeString): Boolean;
-var WeakMark, ModuleMark: Int64; Previous: TArtifactCheck; PreviousSources: Boolean;
+var WeakMark, ModuleMark, EvaluationMark: Int64; RecordMark: Integer; Previous: TArtifactCheck; PreviousSources: Boolean;
 begin
   TakeHostError;
   { setup arms the engine's limits for the globals module and disarms them after: inside an entry (a host callback,
@@ -1166,6 +1168,8 @@ begin
   FSetupAborted := gaNone;
   WeakMark := WeakCleanupMark;
   ModuleMark := ModuleEvaluationMark;
+  RecordMark := ModuleCount;
+  EvaluationMark := ModuleEvaluationStartMark;
   Result := False;
   LimitsArm(FTimeoutMs, FMaxInstructions, False, FInstructionBudget);
   Result := False;
@@ -1189,6 +1193,8 @@ begin
     if FSetupAborted <> gaNone then Err := AbortErrorMessage;
     { the work a globals module that failed left goes with it; a module that loads leaves its jobs to the entry }
     if (FSetupAborted <> gaNone) or not Result then DiscardFailedRunWork(WeakMark, ModuleMark, VUndefined, Err, False);
+    { what the abort cut short loads again when the host sets up again, as a run's modules do (ADR 0242) }
+    if FSetupAborted <> gaNone then SupersedeAbortedModules(RecordMark, EvaluationMark);
     LimitsDisarm;
   end;
 end;
@@ -1512,7 +1518,7 @@ begin
       HoldHostCancellation;
       try
         DiscardFailedRunWork(WeakMark, FModuleEvaluationMark, VUndefined, SHostRunCancelled, False);
-        SupersedeFailedModulesFrom(FRunModuleMark);
+        SupersedeAbortedModules(FRunModuleMark, FRunEvaluationStartMark);
       finally
         LimitsDisarm;
       end;
@@ -1542,7 +1548,8 @@ function TGocciaEngine.RunEntryHooked(const FileName: string; const Source: Unic
 var Kind, Phase, I, ScriptId: Integer; T: PFuncTemplate;
   Err, EntryKey: UnicodeString; LoadFailed: TModuleLoadFailure;
   S, Thrown, Completion, Imports: TValue; Start: Int64;
-  Compiled, HasErrorLocation, FailedToLoad: Boolean; EnvAbort, EnvMark: Integer; EnvAbortName, EnvAbortMessage: UnicodeString;
+  Compiled, HasErrorLocation, FailedToLoad: Boolean; EnvAbort, EnvMark: Integer; EnvEvaluationMark: Int64;
+  EnvAbortName, EnvAbortMessage: UnicodeString;
 begin
   Result := Default(TGocciaRunResult);
   EntryKey := EntryKeyOf(FileName);
@@ -1557,6 +1564,7 @@ begin
   end;
   FWeakCleanupMark := WeakCleanupMark;
   FRunModuleMark := ModuleCount;
+  FRunEvaluationStartMark := ModuleEvaluationStartMark;
   FModuleEvaluationMark := ModuleEvaluationMark;
   if FMaxMemory > 0 then HeapCeiling := FMaxMemory else HeapCeiling := DefaultHeapCeiling;
   NurseryFitCeiling;
@@ -1589,6 +1597,7 @@ begin
       { the provider module's code runs under the run's limits, as the entry's does }
       LimitsArm(FTimeoutMs, FMaxInstructions, False, FInstructionBudget);
       EnvMark := ModuleCount;
+      EnvEvaluationMark := ModuleEvaluationStartMark;
       Compiled := False;
       try
         Compiled := LoadHostEnvironment;
@@ -1604,7 +1613,7 @@ begin
           DiscardFailedRunWork(FWeakCleanupMark, FModuleEvaluationMark, Pending);
         { an abort is not the provider's own failure, and the provider is the host's setup, not the run's code: what
           the abort cut short loads again on the next run }
-        if EnvAbort <> 0 then SupersedeFailedModulesFrom(EnvMark);
+        if EnvAbort <> 0 then SupersedeAbortedModules(EnvMark, EnvEvaluationMark);
         LimitsDisarm;
       end;
     end
@@ -1848,9 +1857,9 @@ begin
       it, and an aborted script never runs again }
     if (AbortKind <> 0) or not Result.Ok then
       DiscardFailedRunWork(FWeakCleanupMark, FModuleEvaluationMark, RootAt(TempTop - 1));
-    { the module evaluations a cancellation cut short load again on a later run, finished ones stay; a limit's abort
-      leaves its error in them instead (DiscardFailedRunWork), as their own throw would }
-    if (AbortKind = 4) and (HostAbortMessage = SHostRunCancelled) then SupersedeFailedModulesFrom(FRunModuleMark);
+    { the module evaluations an abort of any kind cut short load again on a later run (ADR 0242), finished ones stay;
+      a run that failed on its own throw leaves its error in them (DiscardFailedRunWork), as ECMA-262 does }
+    if AbortKind <> 0 then SupersedeAbortedModules(FRunModuleMark, FRunEvaluationStartMark);
     ProfileStop;
     SetProvidedSource('', '');
     SetHostResolver(nil);
@@ -1898,6 +1907,8 @@ begin
       { suites that did not finish take their pending work with them, as a failed run does }
       if (AbortKind <> 0) or not Result then
         DiscardFailedRunWork(FWeakCleanupMark, FModuleEvaluationMark, VUndefined, Err, False);
+      { the module evaluations the abort cut short load again on a later run, as an entry's do }
+      if AbortKind <> 0 then SupersedeAbortedModules(FRunModuleMark, FRunEvaluationStartMark);
     finally
       { the run's hooks end with it even when the embedder's own clean-up raises }
       SetHostResolver(nil);
@@ -1912,7 +1923,11 @@ end;
 
 procedure TGocciaEngine.EndTests;
 begin
-  if AbortKind <> 0 then DiscardFailedRunWork(FWeakCleanupMark, FModuleEvaluationMark, VUndefined);
+  if AbortKind <> 0 then
+  begin
+    DiscardFailedRunWork(FWeakCleanupMark, FModuleEvaluationMark, VUndefined);
+    SupersedeAbortedModules(FRunModuleMark, FRunEvaluationStartMark);
+  end;
   LimitsDisarm;
 end;
 
@@ -1966,6 +1981,7 @@ begin
     try
       if (AbortKind <> 0) or not Result then
         DiscardFailedRunWork(FWeakCleanupMark, FModuleEvaluationMark, VUndefined, Err, False);
+      if AbortKind <> 0 then SupersedeAbortedModules(FRunModuleMark, FRunEvaluationStartMark);
       ProfileStop;
     finally
       { the run's hooks end with it even when the embedder's own clean-up raises }
