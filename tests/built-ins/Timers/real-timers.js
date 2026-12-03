@@ -90,6 +90,19 @@ describe("the order of timers due at the same time", () => {
     expect(log).toEqual(["interval 0", "timeout", "interval 1"]);
   });
 
+  test("a timeout a promise callback of an interval's tick starts runs before the next tick", async () => {
+    const log = [];
+    await new Promise((resolve) => {
+      let count = 0;
+      const id = setInterval(() => {
+        log.push(`interval ${count}`);
+        if (count === 0) Promise.resolve().then(() => setTimeout(() => { log.push("timeout"); }, 0));
+        if (++count === 2) { clearInterval(id); resolve(); }
+      }, 0);
+    });
+    expect(log).toEqual(["interval 0", "timeout", "interval 1"]);
+  });
+
   test("timeouts with the same delay run in the order they were started", async () => {
     const log = [];
     await new Promise((resolve) => {
