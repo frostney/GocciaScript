@@ -3,6 +3,7 @@
 # (docs/webassembly.md, "Building"):
 #
 #   DEST/bin/wasm-opt  Binaryen's WebAssembly optimizer, run by build.pas --prod on wasm32-wasip1
+#   DEST/lib/          Binaryen's shared library (libbinaryen), loaded by wasm-opt at runtime
 #   DEST/build-key     what the install was made from; the script skips when it matches
 #
 # Binaryen releases are pinned by version and SHA-256 per host platform.
@@ -31,7 +32,7 @@ esac
 
 sha256() { if command -v sha256sum > /dev/null; then sha256sum "$@"; else shasum -a 256 "$@"; fi | cut -d' ' -f1; }
 
-key=$(printf '%s\n%s\n%s\n' "$binaryen_version" "$binaryen_host" "$binaryen_sha256" | sha256)
+key=$( { cat "$0"; printf '%s\n' "$binaryen_host"; } | sha256 )
 if [ -x "$dest/bin/wasm-opt" ] && [ -f "$dest/build-key" ] && [ "$(cat "$dest/build-key")" = "$key" ]; then
   echo "Binaryen $binaryen_version ($binaryen_host) in $dest is up to date"
   exit 0

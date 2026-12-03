@@ -347,7 +347,7 @@ end;
   to wasm-opt. When unset, PATH is searched and missing wasm-opt is skipped. }
 function ResolveWasmOptPath(out ARequired: Boolean): string;
 const
-  WASM_OPT_NAME = {$IFDEF WINDOWS}'wasm-opt.exe'{$ELSE}'wasm-opt'{$ENDIF};
+  WASM_OPT_NAME = {$IFDEF MSWINDOWS}'wasm-opt.exe'{$ELSE}'wasm-opt'{$ENDIF};
 var
   Setting: string;
 begin
@@ -366,8 +366,10 @@ begin
     ARequired := True;
     if FileExists(Setting) then
       Result := Setting
+    else if ExtractFilePath(Setting) = '' then
+      Result := ExeSearch(Setting, GetEnvironmentVariable('PATH'))
     else
-      Result := ExeSearch(Setting, GetEnvironmentVariable('PATH'));
+      Result := '';
     Exit;
   end;
   Result := ExeSearch(WASM_OPT_NAME, GetEnvironmentVariable('PATH'));
@@ -1146,12 +1148,6 @@ begin
   {$ENDIF}
 end;
 
-{ Builds ASource as an engine program: the preludes generated, stage 1 compiled, its compiled preludes snapshot, and
-  the program compiled again when the snapshot changed. A cross build (GocciaCrossBuild) makes the snapshot with a
-  host build of the program (build/engine/host), then compiles the target once with it. }
-{ GOCCIA_VARIANT names a variant build of a program, such as fuzz.yml's AFL-instrumented or heaptrc harness: it goes
-  to AOutput followed by the name (build/GocciaFuzzHarnessAfl) and compiles in a unit cache of its own, since FPC
-  does not recompile a unit for new options; GOCCIA_FPC_FLAGS carries its compiler options }
 function FileByteSize(const APath: string): Int64;
 var
   Stream: TFileStream;
@@ -1184,6 +1180,8 @@ begin
   begin
     if Required then
     begin
+      if FileExists(AModulePath) then
+        DeleteFile(AModulePath);
       WriteLn('GOCCIA_WASM_OPT requires wasm-opt, but it was not found');
       Halt(1);
     end;
@@ -1205,29 +1203,53 @@ begin
   begin
     if FileExists(TempOutput) then
       DeleteFile(TempOutput);
-    PrintBuildFailureAndExit(OutputText, 'wasm-opt failed for ' + AModulePath);
+    if FileExists(AModulePath) then
+      DeleteFile(AModulePath);
+    if Trim(OutputText) <> '' then
+      WriteLn(OutputText);
+    WriteLn('wasm-opt failed for ', AModulePath);
+    Halt(1);
   end;
-  if FileExists(AModulePath) then
-    DeleteFile(AModulePath);
   if not RenameFile(TempOutput, AModulePath) then
   begin
-    if FileExists(TempOutput) then
-      DeleteFile(TempOutput);
-    WriteLn('Failed to replace ', AModulePath, ' with wasm-opt output');
-    Halt(1);
+    if FileExists(AModulePath) then
+      DeleteFile(AModulePath);
+    if not RenameFile(TempOutput, AModulePath) then
+    begin
+      if FileExists(TempOutput) then
+        DeleteFile(TempOutput);
+      WriteLn('Failed to replace ', AModulePath, ' with wasm-opt output');
+      Halt(1);
+    end;
   end;
   AfterBytes := FileByteSize(AModulePath);
   WriteLn('Optimized ', AModulePath, ' with wasm-opt (', BeforeBytes, ' -> ', AfterBytes, ' bytes)');
 end;
 
+{ Builds ASource as an engine program: the preludes generated, stage 1 compiled, its compiled preludes snapshot, and
+  the program compiled again when the snapshot changed. A cross build (GocciaCrossBuild) makes the snapshot with a
+  host build of the program (build/engine/host), then compiles the target once with it. }
+{ GOCCIA_VARIANT names a variant build of a program, such as fuzz.yml's AFL-instrumented or heaptrc harness: it goes
+  to AOutput followed by the name (build/GocciaFuzzHarnessAfl) and compiles in a unit cache of its own, since FPC
+  does not recompile a unit for new options; GOCCIA_FPC_FLAGS carries its compiler options }
 procedure BuildEngineProgram(const ASource, ATarget, AOutput: string);
 var
-  UnitDir, Output, HostOutput, TargetOutput, Variant, Program_: string;
+  UnitDir, Output, HostOutput, TargetOutput, Variant, Program_, WasmOptPath: string;
+  WasmOptRequired: Boolean;
 begin
   Variant := GetEnvironmentVariable('GOCCIA_VARIANT');
   Program_ := AOutput + Variant;
   WriteLn('');
   WriteLn('Building ', Program_, '...');
+  if LinksWithWasmLd(False) and (BuildMode = bmProd) then
+  begin
+    WasmOptPath := ResolveWasmOptPath(WasmOptRequired);
+    if WasmOptRequired and (WasmOptPath = '') then
+    begin
+      WriteLn('GOCCIA_WASM_OPT requires wasm-opt, but it was not found');
+      Halt(1);
+    end;
+  end;
   GenerateEnginePreludes;
   EnsureEngineSnapshot(ATarget);
   { its own unit cache per mode: an engine program builds incrementally (no -B), and FPC does not recompile a unit for new options }
