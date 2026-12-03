@@ -152,7 +152,9 @@ jobs:
   # change what a Win32 program links; otherwise it skips its build steps. It
   # builds beside `build`, and no job waits on it. Left out: ci.yml's
   # fault-build (fault injection adds only project units) and its debug build
-  # of Win32Exceptions.Test.
+  # of Win32Exceptions.Test. It uses this workflow's toolchain step and flags,
+  # so a change to ci.yml's own build settings still needs a dispatched ci.yml
+  # run (docs/contributing/workflow.md, Full CI).
   win32-link:
     runs-on: ubuntu-latest
     defaults:
