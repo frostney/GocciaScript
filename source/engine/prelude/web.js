@@ -390,11 +390,13 @@
   defineProperty(TextEncoder.prototype, Symbol.toStringTag, { __proto__: null, value: 'TextEncoder', configurable: true });
 
   const EMPTY_BYTES = new Uint8Array(0);
-  // the encodings the host's encodingFor answers: UTF-8 is 0, every other one a single-byte encoding
+  // the encodings the host's encodingFor answers: UTF-8 is 0, UTF-16BE and UTF-16LE are named so, every other one is
+  // a single-byte encoding
   const UTF8 = 0;
   class TextDecoder {
     #encoding;
     #name;
+    #utf16;     // 'be' or 'le' for UTF-16BE or UTF-16LE, else undefined
     #fatal;
     #ignoreBOM;
     #pending = EMPTY_BYTES;   // the bytes of an incomplete sequence a streaming decode kept
@@ -417,6 +419,8 @@
       this.#ignoreBOM = ignoreBOM;
       this.#encoding = encoding;
       this.#name = n.encodingName(encoding);
+      if (this.#name === 'utf-16be') this.#utf16 = 'be';
+      else if (this.#name === 'utf-16le') this.#utf16 = 'le';
     }
     static #check(d, what) {
       if (d === null || typeof d !== 'object' || !(#fatal in d)) throw new TypeError(`TextDecoder.prototype.${what}: Illegal invocation`);
@@ -443,7 +447,7 @@
       const stream = options !== undefined && options !== null && !!options.stream;
       // a single-byte decoder keeps nothing between calls and strips no byte order mark (TextDecoder strips a leading
       // U+FEFF only for UTF-8 and UTF-16): each byte is one code point, or U+FFFD, or a fatal decoder's error (null)
-      if (this.#encoding !== UTF8) {
+      if (this.#encoding !== UTF8 && this.#utf16 === undefined) {
         const text = n.singleByteDecode(this.#encoding, bytes, this.#fatal);
         if (text === null) throw new TypeError("Failed to execute 'decode' on 'TextDecoder': The encoded data was not valid.");
         return text;
@@ -451,8 +455,10 @@
       // the host decodes the bytes an earlier streaming call kept, then these, after Web IDL has converted the options
       // (a stream getter can write the bytes first): [text, the bytes of an incomplete sequence the stream ends in], or
       // null for a fatal decoder's error. It decodes a copy of a SharedArrayBuffer's bytes (Encoding's decode(), step
-      // 3), which another thread can write meanwhile, and takes the kept bytes from that copy.
-      const r = n.utf8Decode(this.#pending, bytes, stream, this.#fatal);
+      // 3), which another thread can write meanwhile, and takes the kept bytes from that copy. For UTF-16 the kept
+      // bytes are a lead surrogate's, perhaps with one byte after it, or one odd byte.
+      const r = this.#utf16 === undefined ? n.utf8Decode(this.#pending, bytes, stream, this.#fatal)
+        : n.utf16Decode(this.#pending, bytes, stream, this.#fatal, this.#utf16 === 'be');
       this.#pending = EMPTY_BYTES;
       if (r === null) { this.#bomSeen = false; throw new TypeError("Failed to execute 'decode' on 'TextDecoder': The encoded data was not valid."); }
       let out = r[0];
