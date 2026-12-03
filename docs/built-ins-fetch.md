@@ -218,7 +218,7 @@ Because there is no timer task queue, an `AbortSignal.timeout()` signal aborts a
 | `new Event(type, eventInit?)` | Creates an event; `eventInit` accepts `bubbles`, `cancelable` and `composed` |
 | `event.type`, `event.target`, `event.currentTarget`, `event.eventPhase`, `event.timeStamp` | Event identity and dispatch state; `eventPhase` compares with `Event.NONE`, `Event.CAPTURING_PHASE`, `Event.AT_TARGET` and `Event.BUBBLING_PHASE` |
 | `event.bubbles`, `event.cancelable`, `event.defaultPrevented`, `event.preventDefault()` | Cancellation surface |
-| `event.stopPropagation()`, `event.stopImmediatePropagation()` | Stop the dispatch after the current listener, or at once |
+| `event.stopPropagation()`, `event.stopImmediatePropagation()` | `stopPropagation()` keeps the event from reaching other targets, while the current target's other listeners still run; `stopImmediatePropagation()` also skips the current target's remaining listeners. Neither interrupts the listener that calls it |
 | `event.isTrusted` | `true` for an event the engine fires, such as `AbortSignal`'s `abort` event; `false` for one a script constructs or dispatches |
 | `event.initEvent(type, bubbles?, cancelable?)` | Legacy: resets the type and flags of an event that is not being dispatched |
 | `new CustomEvent(type, customEventInit?)` | An `Event` that carries `detail` (default `null`) from `customEventInit`; `initCustomEvent(type, bubbles?, cancelable?, detail?)` is its legacy initializer |

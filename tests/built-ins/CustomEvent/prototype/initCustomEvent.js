@@ -32,6 +32,13 @@ describe("CustomEvent.prototype.initCustomEvent", () => {
     expect(() => new CustomEvent("ping").initCustomEvent()).toThrow(TypeError);
   });
 
+  test("rejects a symbol type", () => {
+    const event = new CustomEvent("x", { detail: 1 });
+    expect(() => event.initCustomEvent(Symbol("y"))).toThrow(TypeError);
+    expect(event.type).toBe("x");
+    expect(event.detail).toBe(1);
+  });
+
   test("rejects a plain Event as its receiver", () => {
     expect(() => CustomEvent.prototype.initCustomEvent.call(new Event("ping"), "pong")).toThrow(TypeError);
   });

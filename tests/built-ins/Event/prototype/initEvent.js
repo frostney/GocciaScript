@@ -46,6 +46,12 @@ describe("Event.prototype.initEvent", () => {
     expect(() => new Event("ping").initEvent()).toThrow(TypeError);
   });
 
+  test("rejects a symbol type", () => {
+    const event = new Event("x");
+    expect(() => event.initEvent(Symbol("y"))).toThrow(TypeError);
+    expect(event.type).toBe("x");
+  });
+
   test("rejects a receiver that is not an event", () => {
     expect(() => Event.prototype.initEvent.call({}, "ping")).toThrow(TypeError);
   });

@@ -9,6 +9,7 @@
   // global does not reach into these interfaces
   const { TypeError, String, Number } = G;
   const defineProperty = Object.defineProperty, getOwnPropertyDescriptor = Object.getOwnPropertyDescriptor, ReflectApply = Reflect.apply, MathMax = Math.max;
+  const ObjectCreate = Object.create, ObjectSetPrototypeOf = Object.setPrototypeOf;
   const NumberIsFinite = Number.isFinite, MAX_SAFE_INTEGER = Number.MAX_SAFE_INTEGER;
   const hidden = (o, k, v) => defineProperty(o, k, { __proto__: null, value: v, writable: true, enumerable: false, configurable: true });
   // a list append that defines the index (a setter on Array.prototype must not see it)
@@ -25,13 +26,22 @@
       throw new TypeError(`Failed to construct '${what}': The provided value is not of type '${what}Init'.`);
     return dict === undefined || dict === null ? { __proto__: null } : dict;
   };
-  class Event {
+  // WebIDL's DOMString conversion: ToString, which throws for a symbol
+  const toDOMString = (v) => {
+    if (typeof v === 'symbol') throw new TypeError('Cannot convert a Symbol value to a string');
+    return String(v);
+  };
+  // A WebIDL constructor converts its arguments, then creates its object from new.target's "prototype", or from
+  // the interface's own prototype when that is not an object; it never calls the constructor's current parent. A
+  // class constructor would create its object first, from its parent, so Event and CustomEvent extend null, whose
+  // constructor creates nothing: each makes its object with createFrom and returns it stamped by its slots class,
+  // which gives the object the interface's internal slots as a private field.
+  class Stamp extends null { constructor(o) { return o; } }
+  const createFrom = (newTarget, fallback) => { const p = newTarget.prototype; return ObjectCreate(isObject(p) ? p : fallback); };
+  class EventSlots extends Stamp {
     #s;
-    constructor(type, eventInitDict = undefined) {
-      if (arguments.length < 1) throw new TypeError("Failed to construct 'Event': 1 argument required, but only 0 present.");
-      type = String(type);
-      const init = eventInit(eventInitDict, 'Event');
-      const bubbles = !!init.bubbles, cancelable = !!init.cancelable, composed = !!init.composed;
+    constructor(o, type, bubbles, cancelable, composed) {
+      super(o);
       this.#s = { type, bubbles, cancelable, composed, target: null, currentTarget: null, phase: 0,
         canceled: false, stop: false, stopNow: false, dispatching: false, inPassive: false, trusted: false,
         timeStamp: n.hrNow() };
@@ -39,9 +49,20 @@
       // not enumerable, as this runtime's accessors are not (ADR 0104)
       defineProperty(this, 'isTrusted', { __proto__: null, get: isTrustedGetter, enumerable: false, configurable: false });
     }
+    static { eventState = (e) => (isObject(e) && #s in e ? e.#s : undefined); }
+  }
+  class Event extends null {
+    constructor(type, eventInitDict = undefined) {
+      if (arguments.length < 1) throw new TypeError("Failed to construct 'Event': 1 argument required, but only 0 present.");
+      type = toDOMString(type);
+      const init = eventInit(eventInitDict, 'Event');
+      const bubbles = !!init.bubbles, cancelable = !!init.cancelable, composed = !!init.composed;
+      return new EventSlots(createFrom(new.target, Event.prototype), type, bubbles, cancelable, composed);
+    }
     static #of(e, what) {
-      if (!isObject(e) || !(#s in e)) throw new TypeError(`Event.prototype.${what}: Illegal invocation`);
-      return e.#s;
+      const s = eventState(e);
+      if (s === undefined) throw new TypeError(`Event.prototype.${what}: Illegal invocation`);
+      return s;
     }
     get type() { return Event.#of(this, 'type').type; }
     get target() { return Event.#of(this, 'target').target; }
@@ -65,7 +86,7 @@
     initEvent(type, bubbles = false, cancelable = false) {
       const s = Event.#of(this, 'initEvent');
       if (arguments.length < 1) throw new TypeError("Failed to execute 'initEvent' on 'Event': 1 argument required, but only 0 present.");
-      type = String(type);
+      type = toDOMString(type);
       bubbles = !!bubbles;
       cancelable = !!cancelable;
       if (s.dispatching) return;
@@ -73,11 +94,11 @@
       s.type = type; s.bubbles = bubbles; s.cancelable = cancelable;
     }
     static {
-      eventState = (e) => (isObject(e) && #s in e ? e.#s : undefined);
       // a named function, so it reads as "get isTrusted"
       isTrustedGetter = getOwnPropertyDescriptor({ get isTrusted() { return Event.#of(this, 'isTrusted').trusted; } }, 'isTrusted').get;
     }
   }
+  ObjectSetPrototypeOf(Event.prototype, Object.prototype);
   Object.defineProperty(Event.prototype, Symbol.toStringTag, { __proto__: null, value: 'Event', configurable: true });
   // the eventPhase constants, on the interface and its prototype (WebIDL constants)
   const PHASES = [['NONE', 0], ['CAPTURING_PHASE', 1], ['AT_TARGET', 2], ['BUBBLING_PHASE', 3]];
@@ -88,31 +109,42 @@
   }
 
   // ---------------- CustomEvent ----------------
-  class CustomEvent extends Event {
-    #detail;
+  let customState;   // the CustomEvent's own record ({ detail }), or undefined
+  class CustomEventSlots extends Stamp {
+    #c;
+    constructor(o, detail) { super(o); this.#c = { detail }; }
+    static { customState = (e) => (isObject(e) && #c in e ? e.#c : undefined); }
+  }
+  class CustomEvent extends null {
     constructor(type, eventInitDict = undefined) {
       if (arguments.length < 1) throw new TypeError("Failed to construct 'CustomEvent': 1 argument required, but only 0 present.");
-      type = String(type);
+      type = toDOMString(type);
       // CustomEventInit: EventInit's members first, then detail, each read once
       const init = eventInit(eventInitDict, 'CustomEvent');
       const bubbles = !!init.bubbles, cancelable = !!init.cancelable, composed = !!init.composed;
       const detail = init.detail;
-      super(type, { __proto__: null, bubbles, cancelable, composed });
-      this.#detail = detail === undefined ? null : detail;
+      const o = new EventSlots(createFrom(new.target, CustomEvent.prototype), type, bubbles, cancelable, composed);
+      return new CustomEventSlots(o, detail === undefined ? null : detail);
     }
-    static #check(e, what) {
-      if (!isObject(e) || !(#detail in e)) throw new TypeError(`CustomEvent.prototype.${what}: Illegal invocation`);
+    static #of(e, what) {
+      const c = customState(e);
+      if (c === undefined) throw new TypeError(`CustomEvent.prototype.${what}: Illegal invocation`);
+      return c;
     }
-    get detail() { CustomEvent.#check(this, 'detail'); return this.#detail; }
+    get detail() { return CustomEvent.#of(this, 'detail').detail; }
     initCustomEvent(type, bubbles = false, cancelable = false, detail = null) {
-      CustomEvent.#check(this, 'initCustomEvent');
+      const c = CustomEvent.#of(this, 'initCustomEvent');
       if (arguments.length < 1) throw new TypeError("Failed to execute 'initCustomEvent' on 'CustomEvent': 1 argument required, but only 0 present.");
-      type = String(type);
+      type = toDOMString(type);
       if (eventState(this).dispatching) return;
       ReflectApply(initEvent, this, [type, bubbles, cancelable]);
-      this.#detail = detail;
+      c.detail = detail;
     }
   }
+  // CustomEvent inherits from Event as an interface, but constructing one never calls Event (or whatever a script
+  // makes CustomEvent's parent)
+  ObjectSetPrototypeOf(CustomEvent, Event);
+  ObjectSetPrototypeOf(CustomEvent.prototype, Event.prototype);
   const initEvent = Event.prototype.initEvent;
   Object.defineProperty(CustomEvent.prototype, Symbol.toStringTag, { __proto__: null, value: 'CustomEvent', configurable: true });
 

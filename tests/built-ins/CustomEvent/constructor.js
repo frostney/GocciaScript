@@ -62,6 +62,53 @@ describe("CustomEvent constructor", () => {
     expect(() => CustomEvent("ping")).toThrow(TypeError);
   });
 
+  test("rejects a symbol type", () => {
+    expect(() => new CustomEvent(Symbol("x"))).toThrow(TypeError);
+  });
+
+  test("falls back to CustomEvent.prototype when new.target has no prototype object", () => {
+    // a bound class is a constructor with no "prototype" property
+    const newTarget = (class {}).bind(null);
+    expect(newTarget.prototype).toBe(undefined);
+    const event = Reflect.construct(CustomEvent, ["x", { detail: 7 }], newTarget);
+    expect(Object.getPrototypeOf(event)).toBe(CustomEvent.prototype);
+    expect(event.type).toBe("x");
+    expect(event.detail).toBe(7);
+  });
+
+  test("uses new.target's prototype when it is an object", () => {
+    class NewTarget extends CustomEvent {}
+    const event = Reflect.construct(CustomEvent, ["x"], NewTarget);
+    expect(Object.getPrototypeOf(event)).toBe(NewTarget.prototype);
+    expect(event.type).toBe("x");
+  });
+
+  test("does not call the constructor's current parent", () => {
+    let called = false;
+    class Replacement { constructor() { called = true; } }
+    Object.setPrototypeOf(CustomEvent, Replacement);
+    try {
+      const event = new CustomEvent("x", { detail: 1 });
+      expect(called).toBe(false);
+      expect(event.type).toBe("x");
+      expect(event.detail).toBe(1);
+    } finally {
+      Object.setPrototypeOf(CustomEvent, Event);
+    }
+  });
+
+  test("supports subclassing with class syntax", () => {
+    class Ping extends CustomEvent {
+      extra = "yes";
+      constructor(detail) { super("ping", { detail }); }
+    }
+    const event = new Ping(3);
+    expect(event instanceof Ping).toBe(true);
+    expect(event.type).toBe("ping");
+    expect(event.detail).toBe(3);
+    expect(event.extra).toBe("yes");
+  });
+
   test("its detail getter rejects a plain Event", () => {
     const getter = Object.getOwnPropertyDescriptor(CustomEvent.prototype, "detail").get;
     expect(() => getter.call(new Event("ping"))).toThrow(TypeError);

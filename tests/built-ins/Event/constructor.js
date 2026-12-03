@@ -39,6 +39,20 @@ describe("Event constructor", () => {
     expect(new Event(42).type).toBe("42");
   });
 
+  test("rejects a symbol type", () => {
+    expect(() => new Event(Symbol("x"))).toThrow(TypeError);
+  });
+
+  test("falls back to Event.prototype when new.target has no prototype object", () => {
+    // a bound class is a constructor with no "prototype" property
+    const newTarget = (class {}).bind(null);
+    expect(newTarget.prototype).toBe(undefined);
+    const event = Reflect.construct(Event, ["x", { cancelable: true }], newTarget);
+    expect(Object.getPrototypeOf(event)).toBe(Event.prototype);
+    expect(event.type).toBe("x");
+    expect(event.cancelable).toBe(true);
+  });
+
   test("requires a type argument", () => {
     expect(() => new Event()).toThrow(TypeError);
   });
