@@ -53,10 +53,11 @@ function TryReadTest262CorrectionPaths(const APatch: RawByteString;
   out APaths: TStringArray): Boolean;
 
 { Applies ACorrection to the test262 checkout ASuiteDir and says what it found
-  there. Raises ETest262Correction, naming the correction and the suite, when
-  the correction neither applies nor is already in the checkout, when the
-  checkout's own commit has it, when its paths cannot be read, or when git
-  cannot be started. }
+  there. Raises ETest262Correction naming the correction when its embedding is
+  not valid base64 or its paths cannot be read, and naming the correction and
+  the suite when the correction neither applies nor is already in the
+  checkout, when the checkout's own commit has it, or when git cannot be
+  started. }
 function ApplyTest262Correction(const ASuiteDir: string;
   const ACorrection: TTest262Correction): TTest262CorrectionOutcome;
 
@@ -75,9 +76,10 @@ uses
   Process,
   StrUtils,
 
-  base64,
   ChildProcess,
-  FileUtils;
+  FileUtils,
+
+  Goccia.Base64;
 
 const
   GIT_EXECUTABLE = 'git';
@@ -94,6 +96,13 @@ const
     where it finds none of them, and `git apply` then applies nothing and
     exits 0. }
   GIT_CEILING_VARIABLE = 'GIT_CEILING_DIRECTORIES';
+  { the corrections are test262's committed bytes, so git must not convert
+    line endings as it reads or writes the suite. Git for Windows sets
+    core.autocrlf=true in its system configuration, which made git apply
+    write a corrected test with CRLF endings; on the command line the
+    setting overrides every configuration file. test262 sets no text
+    attribute, so nothing else converts }
+  GIT_NO_EOL_CONVERSION = 'core.autocrlf=false';
   { variables that point git at another repository than the suite's }
   GIT_INDEX_VARIABLE = 'GIT_INDEX_FILE';
   {$IFNDEF UNIX}
@@ -206,6 +215,8 @@ begin
   Git := TChildProcess.Create(nil);
   try
     Git.Executable := GIT_EXECUTABLE;
+    Git.Parameters.Add('-c');
+    Git.Parameters.Add(GIT_NO_EOL_CONVERSION);
     for K := 0 to High(AArguments) do
       Git.Parameters.Add(AArguments[K]);
     Git.CurrentDirectory := ASuiteDir;
@@ -433,6 +444,7 @@ var
   Patch: RawByteString;
   Paths: TStringArray;
   Lock: TSuiteLock;
+  Bytes: TBytes;
 begin
   { git finds the repository from the physical directory, so the ceiling
     above it comes from the physical path too: a suite reached through a
@@ -440,7 +452,11 @@ begin
   Suite := CanonicalHostPath(ASuiteDir);
   if Suite = '' then
     Suite := ExpandFileName(ASuiteDir);
-  Patch := DecodeStringBase64(ACorrection.EncodedPatch);
+  if not TryDecodeBase64Standard(ACorrection.EncodedPatch, Bytes) then
+    raise ETest262Correction.CreateFmt(
+      'the test262 correction %s is not valid base64: rebuild the runner ' +
+      'with build.pas, which embeds it', [ACorrection.Name]);
+  SetString(Patch, PAnsiChar(Pointer(Bytes)), Length(Bytes));
   if not TryReadTest262CorrectionPaths(Patch, Paths) then
     raise ETest262Correction.CreateFmt(
       'cannot read which files the test262 correction %s changes: every ' +
