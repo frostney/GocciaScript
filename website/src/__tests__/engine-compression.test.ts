@@ -25,6 +25,7 @@ describe("engine brotli negotiation", () => {
       "br, gzip",
       "gzip,br",
       "br;q=1",
+      "br;q=1.",
       "br;q=1.0",
       "br;q=1.000",
       "gzip, br;q=0.8, deflate;q=0.5",

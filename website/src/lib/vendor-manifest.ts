@@ -156,10 +156,14 @@ function isValidSizes(value: unknown): boolean {
   return (
     typeof b.loader === "number" &&
     Number.isFinite(b.loader) &&
+    b.loader > 0 &&
     typeof b.testRunner === "number" &&
     Number.isFinite(b.testRunner) &&
+    b.testRunner > 0 &&
     (b.icuData === undefined ||
-      (typeof b.icuData === "number" && Number.isFinite(b.icuData)))
+      (typeof b.icuData === "number" &&
+        Number.isFinite(b.icuData) &&
+        b.icuData > 0))
   );
 }
 

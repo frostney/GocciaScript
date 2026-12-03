@@ -441,6 +441,24 @@ describe("WebAssembly modules", () => {
       ...nightlyWasm,
       brotliBytes: { loader: 8, testRunner: 15 },
     });
+    expect(
+      entry({
+        brotliBytes: { loader: 0, testRunner: 15 },
+        gzipBytes: { loader: 10, testRunner: 20 },
+      }).wasm,
+    ).toEqual({
+      ...nightlyWasm,
+      gzipBytes: { loader: 10, testRunner: 20 },
+    });
+    expect(
+      entry({
+        brotliBytes: { loader: 8, testRunner: 15, icuData: -1 },
+        gzipBytes: { loader: 10, testRunner: 20 },
+      }).wasm,
+    ).toEqual({
+      ...nightlyWasm,
+      gzipBytes: { loader: 10, testRunner: 20 },
+    });
   });
 
   test("listBrowserEngines offers only public-safe versions with modules", () => {

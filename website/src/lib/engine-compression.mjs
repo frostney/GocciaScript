@@ -21,11 +21,11 @@ import path from "node:path";
  *     `Content-Encoding: br` or `immutable` cache header.
  */
 
-/** RFC 9110 `Accept-Encoding` match for `br` with an omitted or positive
- *  q-value (`q > 0`). Uses no lookahead so the same pattern works in Next.js,
- *  Vercel's edge router, and JavaScript `RegExp`. */
+/** RFC 9110 §12.4.2 `Accept-Encoding` match for `br` with an omitted or
+ *  positive q-value (`q > 0`). Uses no lookahead so the same pattern works in
+ *  Next.js, Vercel's edge router, and JavaScript `RegExp`. */
 export const BROTLI_ACCEPT_ENCODING_PATTERN =
-  "(?:^|.*,)[ \\t]*[bB][rR](?:[ \\t]*;[ \\t]*[qQ]=(?:1(?:\\.0{1,3})?|0\\.(?:[1-9][0-9]{0,2}|0[1-9][0-9]?|00[1-9])))?[ \\t]*(?:,.*|$)";
+  "(?:^|.*,)[ \\t]*[bB][rR](?:[ \\t]*;[ \\t]*[qQ]=(?:1(?:\\.0{0,3})?|0\\.(?:[1-9][0-9]{0,2}|0[1-9][0-9]?|00[1-9])))?[ \\t]*(?:,.*|$)";
 
 const BROTLI_ACCEPT_ENCODING_HAS = [
   {
@@ -49,7 +49,10 @@ const ENGINE_ASSET_EXTENSIONS = new Set([".wasm", ".dat"]);
 
 /** Percent-encode a path segment per RFC 3986 (also encoding `(`, `)`, and `*`,
  *  which `encodeURIComponent` leaves literal and `path-to-regexp` treats as
- *  route metacharacters in Next.js `headers()` / `rewrites()`). */
+ *  route metacharacters in Next.js `headers()` / `rewrites()`). Staged engine
+ *  tags are SemVer releases or `"nightly"`, so Next.js's `public/` index
+ *  (`encodeURIPath`) matches these URLs; avoid combining `[()*]` with
+ *  `encodeURIComponent`-encoded characters in debug `GOCCIA_PLAYGROUND_TAGS`. */
 export function encodeEnginePathSegment(segment) {
   return encodeURIComponent(segment).replace(
     /[()*]/g,

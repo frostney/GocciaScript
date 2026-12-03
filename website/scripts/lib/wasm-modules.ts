@@ -224,7 +224,8 @@ export async function stageWasmModules(options: {
     loader: 0,
     testRunner: 0,
   };
-  await rm(path.join(publicDir, "engines", tag), {
+  const tagDir = path.join(publicDir, "engines", tag);
+  await rm(tagDir, {
     recursive: true,
     force: true,
   });
@@ -256,18 +257,23 @@ export async function stageWasmModules(options: {
     });
   }
 
-  await Promise.all(
-    entries.map(async (item) => {
-      const dest = publicFileForUrl(publicDir, item.destUrl);
-      await mkdir(path.dirname(dest), { recursive: true });
-      await copyFile(item.sourcePath, dest);
-      const raw = item.raw ?? (await readFile(dest));
-      const compressed = await compressBrotli11(raw);
-      await writeFile(brotliFileForUrl(publicDir, item.destUrl), compressed);
-      brotliBytes[item.key] = compressed.length;
-      gzipBytes[item.key] = gzipSync(raw).length;
-    }),
-  );
+  try {
+    await Promise.all(
+      entries.map(async (item) => {
+        const dest = publicFileForUrl(publicDir, item.destUrl);
+        await mkdir(path.dirname(dest), { recursive: true });
+        await copyFile(item.sourcePath, dest);
+        const raw = item.raw ?? (await readFile(dest));
+        const compressed = await compressBrotli11(raw);
+        await writeFile(brotliFileForUrl(publicDir, item.destUrl), compressed);
+        brotliBytes[item.key] = compressed.length;
+        gzipBytes[item.key] = gzipSync(raw).length;
+      }),
+    );
+  } catch (err) {
+    await rm(tagDir, { recursive: true, force: true });
+    throw err;
+  }
 
   return { ...urls, brotliBytes, gzipBytes };
 }
