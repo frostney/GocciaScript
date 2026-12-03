@@ -7,8 +7,7 @@
 - **Two modules** — `GocciaRunner` and `GocciaTestRunner` build as `wasm32-wasip1` modules that import only WASI preview 1
 - **Named host gaps** — `HostPlatform.inc` names what a WASI host lacks; code that works around a gap branches on those symbols
 - **Bounded recursion** — the host's call stack is all native code has; each deep recursion has a limit measured on its own, and recursions combined can still overflow it
-- **Fetch through the host** — `fetch` reaches the network through a device file a host offers, and fails without connecting where none is offered
-- **ICU linked in** — the modules link ICU4C and read its data from a file a host offers, so Intl formats with locale data
+- **Files the host offers** — `fetch` reaches the network through a device file, and Intl reads the locale data of the ICU4C linked in from a data file; where a host offers neither, `fetch` fails without connecting and Intl has no locale data
 - **Tested in CI** — the `wasm` job's three runners run every test file on the module against `tests/wasm-known-failures.txt`
 - **Runs in the playground** — a visitor can run a vendored version's modules in their browser instead of on the server
 
