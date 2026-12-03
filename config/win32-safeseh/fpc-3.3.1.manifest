@@ -48,7 +48,11 @@ FPC-SAFESEH 2
 # 3.3.1+11 (patch 0147: the compiler passes its own node type sets by
 # reference): each object below hashes the same as in 3.3.1+10, so the
 # 3.3.1+10 audit holds.
-version 3.3.1+11
+#
+# 3.3.1+12 (patches 0148 to 0151: the wasm32 heap start, wasm-ld's library
+# options and the wasilibc unit, all for WebAssembly): each object below hashes
+# the same as in 3.3.1+11, so the 3.3.1+10 audit holds.
+version 3.3.1+12
 target i386-win32
 
 object fcl-base/contnrs.o d428913b0f1e5df6305e272ea1f0761e4b1cc9920caa64d7bb259255c9e7482d
