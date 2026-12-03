@@ -2,7 +2,10 @@
 
 const fs = require('fs');
 const path = require('path');
-const { buildGeomeanRatios } = require('./cross-engine-report.js');
+const {
+  buildGeomeanRatios,
+  platformHardwareSignature,
+} = require('./cross-engine-report.js');
 const {
   reportBenchmarks,
   validationFailures,
@@ -41,6 +44,37 @@ function comparableEngineMetadata(report) {
     sourceCommit: sourceCommit || null,
     env: env || null,
   }));
+}
+
+function mergeShardPlatforms(reports) {
+  const platforms = reports.map((report) => report.metadata?.platform).filter((entry) => entry && typeof entry === 'object');
+  if (platforms.length === 0) return reports[0]?.metadata?.platform;
+  const signatures = new Set(platforms.map(platformHardwareSignature));
+  if (signatures.size <= 1) return platforms[0];
+  const cpuModels = [...new Set(
+    platforms
+      .map((entry) => (typeof entry.cpuModel === 'string' ? entry.cpuModel.trim() : ''))
+      .filter(Boolean),
+  )].sort();
+  const clouds = new Set(platforms.map((entry) => entry.cloud ?? null));
+  const first = platforms[0];
+  return {
+    os: first.os ?? null,
+    release: first.release ?? null,
+    arch: first.arch ?? null,
+    cpus: first.cpus ?? null,
+    cpuModel: null,
+    cpuVendor: null,
+    cpuFamily: null,
+    cpuModelId: null,
+    cpuStepping: null,
+    hypervisor: null,
+    machineVendor: null,
+    machineProduct: null,
+    cloud: clouds.size === 1 ? [...clouds][0] : null,
+    mixed: true,
+    cpuModels,
+  };
 }
 
 function mergeReports(reports, manifest) {
@@ -92,6 +126,7 @@ function mergeReports(reports, manifest) {
     generatedAt: new Date().toISOString(),
     metadata: {
       ...first.metadata,
+      platform: mergeShardPlatforms(reports),
       shards: { count: reports.length },
     },
     targets,

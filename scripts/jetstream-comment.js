@@ -6,6 +6,7 @@ const {
   GOCCIA_ENGINES_NOTE,
   REFERENCE_ENGINES,
   engineLabel,
+  formatPlatformSummary,
   isGocciaInterpreterEngine,
 } = require('./cross-engine-report.js');
 
@@ -85,7 +86,9 @@ function buildJetStreamComment(report) {
       .join('; ')}.\n`;
   }
   const interpreter = gocciaEngines.some(isGocciaInterpreterEngine);
+  const runnerSummary = formatPlatformSummary(report.metadata?.platform);
   body += '\n<sub>1.00× means aligned; values above 1.00× mean Goccia was proportionally slower after normalizing JetStream’s higher-is-better score. '
+    + (runnerSummary ? `Runner: ${runnerSummary}. ` : '')
     + (interpreter ? GOCCIA_ENGINES_NOTE : '')
     + 'QuickJS is the bar for the interpreter-speed target; Node.js --jitless and JSC with its JIT off are interpreter-class context that the target does not count, and Node.js and JSC, each with its JIT, are shown for scale. Engines alternate their order from one repetition to the next. Raw samples, each with its place in that order, and failure details remain in the `jetstream-report` artifact.</sub>\n';
   return body;

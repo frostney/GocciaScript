@@ -452,7 +452,7 @@ test("keeps established daily overwrite and per-run publication shapes", async (
     await publish(kind, 1);
     await publish(kind, 2);
     expect((await load(kind)).map((run) => run.runId)).toEqual(
-      kind === "jetstream" ? [1, 2] : [2],
+      kind === "test262" ? [2] : [1, 2],
     );
     expect(
       [...blobs.keys()].filter((path) => path.startsWith(`${kind}/runs/`)),

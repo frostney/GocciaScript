@@ -216,10 +216,227 @@ function resolveEngines(options) {
   return engines;
 }
 
-function commandText(command, args) {
-  const proc = spawnSync(command, args, { encoding: 'utf8' });
+function commandText(command, args, spawn = spawnSync, extraOptions = {}) {
+  const proc = spawn(command, args, { encoding: 'utf8', ...extraOptions });
   if (proc.error || proc.status !== 0) return '';
   return (proc.stdout || proc.stderr || '').trim();
+}
+
+const GENERIC_DMI_VALUES = new Set([
+  '',
+  'default string',
+  'none',
+  'not applicable',
+  'not specified',
+  'oem',
+  'system manufacturer',
+  'system product name',
+  'to be filled by o.e.m.',
+  'unknown',
+]);
+
+const GENERIC_MACHINE_PRODUCTS = new Set([
+  ...GENERIC_DMI_VALUES,
+  'virtual machine',
+]);
+
+function cleanMetadataText(value) {
+  if (typeof value !== 'string') return null;
+  const cleaned = value.replace(/\s+/g, ' ').trim();
+  return cleaned.length > 0 ? cleaned : null;
+}
+
+function cleanDmiText(value) {
+  const cleaned = cleanMetadataText(value);
+  if (!cleaned) return null;
+  return GENERIC_DMI_VALUES.has(cleaned.toLowerCase()) ? null : cleaned;
+}
+
+function specificMachineProduct(value) {
+  const cleaned = cleanMetadataText(value);
+  if (!cleaned) return null;
+  return GENERIC_MACHINE_PRODUCTS.has(cleaned.toLowerCase()) ? null : cleaned;
+}
+
+function parseNonNegativeInt(value) {
+  if (typeof value === 'number') {
+    return Number.isSafeInteger(value) && value >= 0 ? value : null;
+  }
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!/^[0-9]+$/.test(trimmed)) return null;
+  const parsed = Number.parseInt(trimmed, 10);
+  return Number.isSafeInteger(parsed) ? parsed : null;
+}
+
+function parseProcCpuinfo(text) {
+  const fields = new Map();
+  for (const line of String(text || '').split(/\r?\n/)) {
+    if (line.trim() === '' && fields.size > 0) break;
+    const colon = line.indexOf(':');
+    if (colon <= 0) continue;
+    const key = line.slice(0, colon).trim().toLowerCase();
+    const value = cleanMetadataText(line.slice(colon + 1));
+    if (value && !fields.has(key)) fields.set(key, value);
+  }
+  const processorText = fields.get('processor');
+  const nonNumericProcessor = processorText && !/^[0-9]+$/.test(processorText) ? processorText : null;
+  return {
+    cpuModel: fields.get('model name') || fields.get('hardware') || nonNumericProcessor || null,
+    cpuVendor: fields.get('vendor_id') || null,
+    cpuFamily: parseNonNegativeInt(fields.get('cpu family')),
+    cpuModelId: parseNonNegativeInt(fields.get('model')),
+    cpuStepping: parseNonNegativeInt(fields.get('stepping')),
+  };
+}
+
+function parseLscpu(text) {
+  const fields = new Map();
+  for (const line of String(text || '').split(/\r?\n/)) {
+    const colon = line.indexOf(':');
+    if (colon <= 0) continue;
+    const key = line.slice(0, colon).trim().toLowerCase();
+    const value = cleanMetadataText(line.slice(colon + 1));
+    if (value && !fields.has(key)) fields.set(key, value);
+  }
+  return {
+    cpuModel: fields.get('model name') || null,
+    cpuVendor: fields.get('vendor id') || null,
+    cpuFamily: parseNonNegativeInt(fields.get('cpu family')),
+    cpuModelId: parseNonNegativeInt(fields.get('model')),
+    cpuStepping: parseNonNegativeInt(fields.get('stepping')),
+    hypervisor: fields.get('hypervisor vendor') || null,
+  };
+}
+
+function detectCloudProvider({ machineVendor, hypervisor, release }) {
+  const vendor = String(machineVendor || '');
+  const hv = String(hypervisor || '');
+  const rel = String(release || '');
+  if (/microsoft/i.test(vendor) || /^microsoft$/i.test(hv) || /-azure\b/i.test(rel)) return 'azure';
+  if (/amazon/i.test(vendor) || /-aws\b/i.test(rel)) return 'aws';
+  if (/google/i.test(vendor) || /-gcp\b/i.test(rel)) return 'gcp';
+  return null;
+}
+
+function readOptionalText(fileName, readFile) {
+  try {
+    return readFile(fileName, 'utf8');
+  } catch {
+    return '';
+  }
+}
+
+// Hardware and host-class metadata recorded on every benchmark report. Keeps
+// hostnames, runner instance names, serial numbers and private paths out of
+// reports so the public Performance Barometer can compare runs within the same
+// CPU/machine class without exposing machine identity.
+function collectPlatformMetadata({
+  platform = os.platform(),
+  release = os.release(),
+  arch = os.arch(),
+  cpus = os.cpus(),
+  readFile = fs.readFileSync,
+  spawn = spawnSync,
+} = {}) {
+  const cpuList = Array.isArray(cpus) ? cpus : [];
+  let cpuModel = cleanMetadataText(cpuList[0]?.model);
+  if (cpuModel && cpuModel.toLowerCase() === 'unknown') cpuModel = null;
+  let cpuVendor = null;
+  let cpuFamily = null;
+  let cpuModelId = null;
+  let cpuStepping = null;
+  let hypervisor = null;
+  let machineVendor = null;
+  let machineProduct = null;
+
+  if (platform === 'linux') {
+    const cpuinfo = parseProcCpuinfo(readOptionalText('/proc/cpuinfo', readFile));
+    cpuModel = cpuModel || cpuinfo.cpuModel;
+    cpuVendor = cpuinfo.cpuVendor;
+    cpuFamily = cpuinfo.cpuFamily;
+    cpuModelId = cpuinfo.cpuModelId;
+    cpuStepping = cpuinfo.cpuStepping;
+
+    const lscpu = parseLscpu(commandText('lscpu', [], spawn, {
+      env: { ...process.env, LC_ALL: 'C' },
+    }));
+    cpuModel = cpuModel || lscpu.cpuModel;
+    cpuVendor = cpuVendor || lscpu.cpuVendor;
+    if (cpuFamily === null) cpuFamily = lscpu.cpuFamily;
+    if (cpuModelId === null) cpuModelId = lscpu.cpuModelId;
+    if (cpuStepping === null) cpuStepping = lscpu.cpuStepping;
+    hypervisor = lscpu.hypervisor || cleanMetadataText(readOptionalText('/sys/hypervisor/type', readFile));
+    machineVendor = cleanDmiText(readOptionalText('/sys/devices/virtual/dmi/id/sys_vendor', readFile));
+    machineProduct = cleanDmiText(readOptionalText('/sys/devices/virtual/dmi/id/product_name', readFile));
+  } else if (platform === 'darwin') {
+    cpuModel = cpuModel || cleanMetadataText(commandText('sysctl', ['-n', 'machdep.cpu.brand_string'], spawn));
+    if (cpuModel && /^apple\b/i.test(cpuModel)) cpuVendor = 'Apple';
+  }
+
+  const cloud = detectCloudProvider({ machineVendor, hypervisor, release });
+  return {
+    os: platform,
+    release,
+    arch,
+    cpus: cpuList.length,
+    cpuModel,
+    cpuVendor,
+    cpuFamily,
+    cpuModelId,
+    cpuStepping,
+    hypervisor,
+    machineVendor,
+    machineProduct,
+    cloud,
+  };
+}
+
+function platformHardwareSignature(platform) {
+  if (!platform || typeof platform !== 'object') return 'unknown';
+  const cloud = cleanMetadataText(platform.cloud);
+  return JSON.stringify({
+    os: cleanMetadataText(platform.os),
+    arch: cleanMetadataText(platform.arch),
+    cpus: parseNonNegativeInt(platform.cpus),
+    cpuModel: cleanMetadataText(platform.cpuModel),
+    cpuFamily: parseNonNegativeInt(platform.cpuFamily),
+    cpuModelId: parseNonNegativeInt(platform.cpuModelId),
+    cloud: cloud ? cloud.toLowerCase() : null,
+    machineProduct: specificMachineProduct(platform.machineProduct),
+  });
+}
+
+function formatCloudHost(platform) {
+  const cloud = cleanMetadataText(platform?.cloud)?.toLowerCase() ?? null;
+  const product = specificMachineProduct(platform?.machineProduct);
+  const cloudLabel = cloud === 'azure' ? 'Azure' : cloud === 'aws' ? 'AWS' : cloud === 'gcp' ? 'GCP' : null;
+  if (cloudLabel && product) return `${cloudLabel} ${product}`;
+  if (cloudLabel) return cloudLabel;
+  if (product) return product;
+  return null;
+}
+
+// Concise human-readable runner hardware description for PR comments and logs.
+function formatPlatformSummary(platform) {
+  if (!platform || typeof platform !== 'object') return '';
+  if (platform.mixed) {
+    const models = Array.isArray(platform.cpuModels)
+      ? platform.cpuModels.map(cleanMetadataText).filter(Boolean)
+      : [];
+    return models.length > 0 ? `mixed runner CPUs (${models.join('; ')})` : 'mixed runner CPUs';
+  }
+  const cpuModel = cleanMetadataText(platform.cpuModel);
+  const details = [];
+  const cpus = parseNonNegativeInt(platform.cpus);
+  if (cpus !== null && cpus > 0) details.push(`${cpus} vCPU`);
+  const osName = cleanMetadataText(platform.os);
+  const arch = cleanMetadataText(platform.arch);
+  if (osName && arch) details.push(`${osName}/${arch}`);
+  const host = formatCloudHost(platform);
+  if (host) details.push(host);
+  if (cpuModel) return details.length > 0 ? `${cpuModel} (${details.join(', ')})` : cpuModel;
+  return details.join(', ');
 }
 
 // The JavaScriptCore shell has no version option. The version is the one of
@@ -649,6 +866,13 @@ function buildGeomeanRatios(targetReports) {
 }
 
 module.exports = {
+  collectPlatformMetadata,
+  detectCloudProvider,
+  formatPlatformSummary,
+  parseLscpu,
+  parseProcCpuinfo,
+  platformHardwareSignature,
+  specificMachineProduct,
   ciProtocolFailures,
   ciReportEngines,
   COUNTER_EVENTS,

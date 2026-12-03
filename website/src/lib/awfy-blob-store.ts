@@ -4,6 +4,7 @@ import {
   rebuildBlobHistorySnapshots,
 } from "./blob-history";
 import type { QuickjsRatios } from "./performance-engines";
+import type { RunnerHardware } from "./performance-hardware";
 import {
   type BlobAccess,
   type BlobReport,
@@ -40,6 +41,9 @@ export type AwfyBlobRunSummary = {
   driverVersion: number | null;
   targetNames: string[];
   protocolKey: string | null;
+  // Runner CPU and host-class metadata. Absent from summaries published before
+  // hardware-class tracking; the dashboard keeps those readable as unrecorded.
+  hardware?: RunnerHardware | null;
 };
 
 export type AwfyBlobRun = {
@@ -90,18 +94,19 @@ export function awfyBlobReportPathForArtifactId(
   return `${awfyBlobRunsPrefix(prefix)}/${artifactId}/report.json.gz`;
 }
 
-export function awfyBlobDailyPathForDay(
+export function awfyBlobDailyPathForRun(
   day: string,
+  runId: number,
   prefix = awfyBlobPrefix(),
 ): string {
-  return `${awfyBlobDailyPrefix(prefix)}/${day}.json`;
+  return `${awfyBlobDailyPrefix(prefix)}/${day}/${runId}.json`;
 }
 
 function dailyPathForRun(
-  run: Pick<AwfyBlobRun, "createdAt">,
+  run: Pick<AwfyBlobRun, "createdAt" | "runId">,
   prefix = awfyBlobPrefix(),
 ): string {
-  return awfyBlobDailyPathForDay(run.createdAt.slice(0, 10), prefix);
+  return awfyBlobDailyPathForRun(run.createdAt.slice(0, 10), run.runId, prefix);
 }
 
 function isAwfyBlobRun(value: unknown): value is AwfyBlobRun {

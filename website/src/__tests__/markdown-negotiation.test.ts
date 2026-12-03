@@ -54,6 +54,15 @@ const awfyPoint = {
   engineVersions: {},
   corpusCommit: "abc",
   driverVersion: 1,
+  hardware: {
+    os: "linux",
+    arch: "x64",
+    cpus: 4,
+    cpuModel: "AMD EPYC 7763 64-Core Processor",
+    cloud: "azure",
+  },
+  hardwareClassKey: "epyc-7763",
+  hardwareLabel: "AMD EPYC 7763 64-Core Processor · 4 vCPU · Azure",
   compatibilityKey: "k",
 };
 
@@ -429,6 +438,9 @@ describe("createSiteMarkdown", () => {
       "Node.js with --jitless and JavaScriptCore (JSC) with its JIT off are interpreter-class context comparators that the target does not count",
     );
     expect(markdown).toContain("- Workloads: 14 (0 failed)");
+    expect(markdown).toContain(
+      "- Runner: AMD EPYC 7763 64-Core Processor · 4 vCPU · Azure",
+    );
     expect(markdown).toContain(
       "- CI run: [#912](https://github.com/frostney/GocciaScript/actions/runs/200)",
     );
