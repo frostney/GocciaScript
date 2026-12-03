@@ -150,7 +150,10 @@ nightly ship them so.
   A host that offers no such directory leaves the module without ICU: Intl then formats without locale data, as a
   module without ICU does.
 - **Hosts** — `scripts/run-wasi.js --icu-data <directory>` preopens a directory holding the file at `/.goccia/icu`.
-  The `wasm32-wasip1` archive carries the file under `icu/` and ICU's license as `ICU-LICENSE.txt`.
+  The `wasm32-wasip1` archive carries the file under `icu/` and ICU's license as `ICU-LICENSE.txt`. The playground's
+  browser runner stages it with the modules and reads it when a module first opens it
+  ([ADR 0246](adr/0246-playground-reads-icu-data-on-first-intl-use.md)), so a run that never uses ICU (Intl, or a
+  Temporal calendar other than ISO 8601) never downloads it.
 
 ## What the host lacks
 

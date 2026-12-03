@@ -777,7 +777,10 @@ export function Playground({
         try {
           data = (await runWithRedeployRetry(
             browserEngineRef.current,
-            browserModule.url,
+            {
+              url: browserModule.url,
+              icuDataUrl: browserEngineEntry.modules.icuData,
+            },
             {
               kind: runner,
               code: payload.value.code,
@@ -799,7 +802,10 @@ export function Playground({
                   ...engines,
                   [version]: deployed,
                 }));
-                return deployed.modules[binaryKind];
+                return {
+                  url: deployed.modules[binaryKind],
+                  icuDataUrl: deployed.modules.icuData,
+                };
               },
             },
           )) as ResponseBody;

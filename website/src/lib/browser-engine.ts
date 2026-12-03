@@ -10,11 +10,16 @@
  *     script first; when it does not, the worker is terminated, the run is
  *     answered as the API answers a killed process, keeping what it printed,
  *     and the next run starts in a new worker.
+ *
+ * While the worker loads a file for the module mid-run (ICU's data, on the
+ * first use of ICU), the kill timer stands still, as the module's clock
+ * does, and the loading limit applies instead.
  */
 
 import { WALL_CLOCK_LIMIT_MS } from "@/lib/engine-args";
 import type { BrowserEngineEntry } from "@/lib/vendor-manifest";
 import {
+  type BrowserModule,
   killedRunBody,
   ModuleLoadError,
   type WasmRunRequest,
@@ -127,10 +132,12 @@ export class BrowserEngine {
    *  did not deliver; and with `BrowserEngineStopped` when the engine is
    *  disposed. One run at a time. */
   run(
-    moduleUrl: string,
+    module: string | BrowserModule,
     request: WasmRunRequest,
     hooks: { onStarted?: () => void } = {},
   ): Promise<Record<string, unknown>> {
+    const { url: moduleUrl, icuDataUrl } =
+      typeof module === "string" ? { url: module } : module;
     if (this.busy) {
       return Promise.reject(new Error("a browser run is already in progress"));
     }
@@ -153,10 +160,23 @@ export class BrowserEngine {
       const stdout: Uint8Array[] = [];
       const stderr: Uint8Array[] = [];
       let runTimer: ReturnType<typeof setTimeout> | null = null;
+      let waitTimer: ReturnType<typeof setTimeout> | null = null;
       let started = false;
+      // What is left of the kill timer, and when it last started counting
+      let runLeftMs = this.wallClockMs;
+      let runSince = 0;
+      const startRunTimer = () => {
+        runSince = Date.now();
+        runTimer = setTimeout(() => {
+          settle();
+          discardWorker();
+          resolve(killedRunBody(request, concat(stdout), concat(stderr)));
+        }, runLeftMs);
+      };
       const settle = () => {
         clearTimeout(loadTimer);
         if (runTimer !== null) clearTimeout(runTimer);
+        if (waitTimer !== null) clearTimeout(waitTimer);
         worker.onmessage = null;
         worker.onerror = null;
         this.busy = false;
@@ -195,11 +215,28 @@ export class BrowserEngine {
             started = true;
             clearTimeout(loadTimer);
             hooks.onStarted?.();
-            runTimer = setTimeout(() => {
-              settle();
-              discardWorker();
-              resolve(killedRunBody(request, concat(stdout), concat(stderr)));
-            }, this.wallClockMs);
+            startRunTimer();
+            return;
+          case "waiting":
+            if (!started) return;
+            if (message.waiting && runTimer !== null) {
+              clearTimeout(runTimer);
+              runTimer = null;
+              runLeftMs = Math.max(0, runLeftMs - (Date.now() - runSince));
+              waitTimer = setTimeout(
+                () =>
+                  fail(
+                    new Error(
+                      `the browser engine's data did not load within ${Math.round(this.loadMs / 1000)} s`,
+                    ),
+                  ),
+                this.loadMs,
+              );
+            } else if (!message.waiting && runTimer === null) {
+              if (waitTimer !== null) clearTimeout(waitTimer);
+              waitTimer = null;
+              startRunTimer();
+            }
             return;
           case "output":
             (message.stream === "stdout" ? stdout : stderr).push(message.data);
@@ -232,7 +269,13 @@ export class BrowserEngine {
         );
       };
 
-      worker.postMessage({ type: "run", id, moduleUrl, request });
+      worker.postMessage({
+        type: "run",
+        id,
+        moduleUrl,
+        ...(icuDataUrl ? { icuDataUrl } : {}),
+        request,
+      });
     });
   }
 
@@ -256,29 +299,31 @@ export class BrowserEngine {
  *  telling the visitor to reload. */
 export async function runWithRedeployRetry(
   engine: Pick<BrowserEngine, "run">,
-  moduleUrl: string,
+  module: string | BrowserModule,
   request: WasmRunRequest,
   options: {
     onStarted?: () => void;
-    currentModuleUrl: () => Promise<string | null>;
+    currentModuleUrl: () => Promise<string | BrowserModule | null>;
   },
 ): Promise<Record<string, unknown>> {
   const hooks = { onStarted: options.onStarted };
+  const moduleUrl = typeof module === "string" ? module : module.url;
   try {
-    return await engine.run(moduleUrl, request, hooks);
+    return await engine.run(module, request, hooks);
   } catch (error) {
     const gone =
       error instanceof BrowserRunError &&
       error.cause instanceof ModuleLoadError &&
       error.cause.status === 404;
     if (!gone) throw error;
-    let current: string | null = null;
+    let current: string | BrowserModule | null = null;
     try {
       current = await options.currentModuleUrl();
     } catch {
       current = null;
     }
-    if (!current || current === moduleUrl) {
+    const currentUrl = typeof current === "string" ? current : current?.url;
+    if (!current || currentUrl === moduleUrl) {
       throw new BrowserRunError(
         new Error(
           current

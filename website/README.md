@@ -72,6 +72,16 @@ When the visitor turns it on, the run never reaches the API:
   server's caps (`MAX_OUTPUT_BYTES`), and one in-memory directory. Without
   cross-origin isolation, which the site does not set up, a sleep in
   `poll_oneoff` spins the worker's thread.
+- A version whose archive carries ICU's data file (`icu/icudt<major>l.dat`)
+  has it staged beside its modules, and each run is offered it at
+  `/.goccia/icu` ([WebAssembly — ICU](../docs/webassembly.md#icu)). The
+  module opens it on its first use of ICU (Intl, or a Temporal calendar
+  other than ISO 8601), and only then does `src/lib/icu-data.ts` read it,
+  with a synchronous `XMLHttpRequest` in the worker, once for the worker's
+  life. The run's time stands still while it does: the module's clock and
+  the page's kill timer pause, and the loading limit applies instead. A run
+  that never uses ICU never downloads it; one whose read fails runs without
+  locale data.
 - A run that allows the network (the server's `--allow-net=`
   `ALLOWED_HOSTS`) is also offered the fetch device, `/.goccia/fetch`
   ([WebAssembly — Fetch through the host](../docs/webassembly.md#fetch-through-the-host),
@@ -100,8 +110,9 @@ When the visitor turns it on, the run never reaches the API:
   `api_test_*` events (`src/lib/run-telemetry.ts`). A run stopped because the
   page went away sends none.
 
-What still differs from a server run: no Intl locale data; a run that
-overflows the host's stack reports the trap as its error
+What still differs from a server run: a version without ICU's data has no
+Intl locale data, and one with it has the 22 locales the file holds; a run
+that overflows the host's stack reports the trap as its error
 ([WebAssembly](../docs/webassembly.md)); and `fetch` is the browser's, with
 the limits
 [WebAssembly — In a browser](../docs/webassembly.md#in-a-browser) lists.
@@ -113,7 +124,8 @@ runs the device against a stand-in `XMLHttpRequest`, and
 real modules end to end when `GOCCIA_WASM_MODULES` names a directory holding
 `GocciaRunner.wasm` and `GocciaTestRunner.wasm`, which the `wasm` job of
 `pr.yml` does with the modules it builds; elsewhere it is skipped. It runs
-scripts' `fetch` through the device too, with the stand-in answering.
+scripts' `fetch` through the device too, with the stand-in answering, and
+Intl with ICU's data when `GOCCIA_WASM_ICU_DATA` names the file.
 
 ### Releases reach the site
 

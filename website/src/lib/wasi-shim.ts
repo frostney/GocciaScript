@@ -8,7 +8,10 @@
  *     native binary; past it on stderr the rest is dropped.
  *   - one preopened directory, held in memory, which starts with the files
  *     the caller gives and ends with whatever the module wrote there.
- *   - optionally the fetch device (`fetch-device.ts`): a second preopened
+ *   - optionally ICU's data: a preopened directory, `/.goccia/icu`, holding
+ *     one read-only file whose bytes the caller's loader gives when the
+ *     module first opens it (`docs/webassembly.md#icu`).
+ *   - optionally the fetch device (`fetch-device.ts`): a preopened
  *     directory, `/.goccia`, holding the file `fetch`. Each opening of it is
  *     one exchange: what the module writes is the request, and its first read
  *     hands that to the caller's handler and reads back the answer.
@@ -59,6 +62,9 @@ const CLOCK = { REALTIME: 0, MONOTONIC: 1 } as const;
 const EVENTTYPE_CLOCK = 0;
 const SUBCLOCKFLAGS_ABSTIME = 1;
 const ALL_RIGHTS = BigInt("0x1fffffff");
+/** Where a module that links ICU reads ICU's data from
+ *  (`ICU_WASI_DATA_DIRECTORY` in `source/shared/ICU.pas`). */
+export const ICU_DATA_DIRECTORY = "/.goccia/icu";
 
 /** `proc_exit` ends the run with this, carrying the exit code. */
 export class WasiExit extends Error {
@@ -84,7 +90,12 @@ type DirNode = {
 };
 /** The fetch device's file: each opening is one exchange with `handler`. */
 type DeviceNode = { kind: "device"; ino: number; handler: FetchDeviceHandler };
-type Node = FileNode | DirNode | DeviceNode;
+/** A file whose bytes `load` gives the first time the module opens or
+ *  stats it; it then becomes a plain file, or is gone when `load` has none. */
+type LazyNode = { kind: "lazy"; ino: number; load: () => Uint8Array | null };
+type Node = FileNode | DirNode | DeviceNode | LazyNode;
+/** What a path resolves to: a lazy file is loaded on the way. */
+type ResolvedNode = Exclude<Node, LazyNode>;
 
 type Descriptor =
   | { kind: "stdin" }
@@ -111,6 +122,15 @@ export type WasiHostOptions = {
   fileSizeLimit: number;
   /** Offer the fetch device, answering each request with this handler. */
   fetchDevice?: FetchDeviceHandler;
+  /** Offer ICU's data file `name` (`icudt79l.dat`) at `/.goccia/icu`, whose
+   *  bytes `load` gives on the module's first use of ICU, or `null` when it
+   *  cannot: the module then runs without ICU. The time `load` takes, a
+   *  download in the browser, is the host's, not the script's: the monotonic
+   *  clock, which the engine's `--timeout` reads, does not advance across it,
+   *  and `onHostWait` tells the caller when it starts and ends, so a
+   *  wall-clock limit can pause too. */
+  icuData?: { name: string; load: () => Uint8Array | null };
+  onHostWait?: (waiting: boolean) => void;
   /** Called with each piece of stdout or stderr the host keeps, as the
    *  module writes it, so a caller can show what a run printed even when
    *  the run never returns. */
@@ -202,6 +222,11 @@ export function createWasiHost(options: WasiHostOptions) {
   const decoder = new TextDecoder();
   let nextIno = 1;
   const now = () => BigInt(Date.now()) * BigInt(1_000_000);
+  // The monotonic clock leaves out the time the host spent loading a file
+  // for the module (`icuData`), which is not the script's to account for.
+  let hostWaitNs = BigInt(0);
+  const monotonic = () =>
+    BigInt(Math.round(performance.now() * 1_000_000)) - hostWaitNs;
   const startedAt = now();
 
   const root: DirNode = { kind: "dir", ino: nextIno++, entries: new Map() };
@@ -227,8 +252,26 @@ export function createWasiHost(options: WasiHostOptions) {
     { kind: "stderr" },
     { kind: "dir", path: [root], preopen: options.preopen.path },
   ];
-  // The device's directory comes after the caller's: FreePascal's runtime
+  // The host's directories come after the caller's: FreePascal's runtime
   // takes the first preopened directory as the current one.
+  if (options.icuData) {
+    const icuDirectory: DirNode = {
+      kind: "dir",
+      ino: nextIno++,
+      readOnly: true,
+      entries: new Map([
+        [
+          options.icuData.name,
+          { kind: "lazy", ino: nextIno++, load: options.icuData.load },
+        ],
+      ]),
+    };
+    fds.push({
+      kind: "dir",
+      path: [icuDirectory],
+      preopen: ICU_DATA_DIRECTORY,
+    });
+  }
   if (options.fetchDevice) {
     const deviceDirectory: DirNode = {
       kind: "dir",
@@ -327,8 +370,47 @@ export function createWasiHost(options: WasiHostOptions) {
    *  node if it exists. A path naming a directory itself (`.`, `a/..`) comes
    *  back as `name: "."` with the chain ending at that directory. */
   type Resolved =
-    | { ok: true; parent: DirNode[]; name: string; node: Node | undefined }
+    | {
+        ok: true;
+        parent: DirNode[];
+        name: string;
+        node: ResolvedNode | undefined;
+      }
     | { ok: false; errno: number };
+
+  /** The entry `name` of `dir`, a lazy file loaded into a plain one (a copy,
+   *  so a write never reaches the loader's bytes) or dropped when it has no
+   *  bytes to give. */
+  const materialize = (
+    dir: DirNode,
+    name: string,
+  ): ResolvedNode | undefined => {
+    const node = dir.entries.get(name);
+    if (node?.kind !== "lazy") return node;
+    options.onHostWait?.(true);
+    const started = performance.now();
+    let data: Uint8Array | null;
+    try {
+      data = node.load();
+    } finally {
+      hostWaitNs += BigInt(
+        Math.round((performance.now() - started) * 1_000_000),
+      );
+      options.onHostWait?.(false);
+    }
+    if (!data) {
+      dir.entries.delete(name);
+      return undefined;
+    }
+    const file: FileNode = {
+      kind: "file",
+      ino: node.ino,
+      data: data.slice(),
+      size: data.length,
+    };
+    dir.entries.set(name, file);
+    return file;
+  };
 
   /** Resolve `path` against the directory descriptor `fd`. `..` never climbs
    *  above the preopened directory, and an absolute path is refused: WASI
@@ -350,7 +432,7 @@ export function createWasiHost(options: WasiHostOptions) {
         chain.pop();
         continue;
       }
-      const node = chain[chain.length - 1].entries.get(part);
+      const node = materialize(chain[chain.length - 1], part);
       if (i === parts.length - 1) {
         return { ok: true, parent: chain, name: part, node };
       }
@@ -415,7 +497,7 @@ export function createWasiHost(options: WasiHostOptions) {
       } else {
         // Monotonic, and the CPU-time clocks, which a single-threaded run
         // cannot tell apart from it.
-        time = BigInt(Math.round(performance.now() * 1_000_000));
+        time = monotonic();
       }
       view().setBigUint64(out, time, true);
       return ERRNO.SUCCESS;
@@ -821,9 +903,7 @@ export function createWasiHost(options: WasiHostOptions) {
       if (count === 0) return ERRNO.INVAL;
       const dv = view();
       const nowFor = (clock: number) =>
-        clock === CLOCK.REALTIME
-          ? now()
-          : BigInt(Math.round(performance.now() * 1_000_000));
+        clock === CLOCK.REALTIME ? now() : monotonic();
       type Sub = { userdata: bigint; type: number; clock: number; end: bigint };
       const subs: Sub[] = [];
       for (let i = 0; i < count; i++) {
