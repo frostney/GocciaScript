@@ -20,6 +20,29 @@ function CgroupPathFromProcContent(const AContent, AController: string): string;
 // (the root) gives ''.
 function ParentCgroupPath(const APath: string): string;
 
+// The mount of a cgroup hierarchy in the content of /proc/<pid>/mountinfo:
+// AFileSystem is 'cgroup2' for the v2 hierarchy or 'cgroup' with AController
+// (such as 'memory') for a v1 one.  AMountRoot is the cgroup path that the
+// mount shows as its top, AMountPoint where it is mounted.
+function FindCgroupMount(const AMountInfo, AFileSystem, AController: string;
+  out AMountRoot, AMountPoint: string): Boolean;
+
+// The directory under a mount that holds ACgroupPath's control files, or ''
+// when ACgroupPath lies outside what the mount shows.
+function CgroupDirectory(const AMountRoot, AMountPoint,
+  ACgroupPath: string): string;
+
+type
+  // Reads the limit a memory control file holds; False when the file is
+  // missing, unreadable, unlimited ("max") or not a positive number.
+  TCgroupLimitReader = function(const AFilePath: string;
+    out ALimit: Int64): Boolean;
+
+// The smallest limit set on ACgroupPath or on a cgroup above it that the
+// mount shows, 0 when none is set.
+function SmallestCgroupLimit(const AMountRoot, AMountPoint, ACgroupPath,
+  AFileName: string; const AReader: TCgroupLimitReader): Int64;
+
 implementation
 
 {$IFDEF UNIX}
@@ -158,6 +181,121 @@ begin
     Result := Copy(Trimmed, 1, I - 1);
 end;
 
+function FindCgroupMount(const AMountInfo, AFileSystem, AController: string;
+  out AMountRoot, AMountPoint: string): Boolean;
+var
+  LineStart, LineEnd, Count, I, TokenStart, SeparatorIndex: Integer;
+  Line: string;
+  Tokens: array of string;
+
+  function ListsController(const AList: string): Boolean;
+  var
+    ItemStart, ItemEnd: Integer;
+  begin
+    Result := AController = '';
+    ItemStart := 1;
+    while (not Result) and (ItemStart <= Length(AList) + 1) do
+    begin
+      ItemEnd := ItemStart;
+      while (ItemEnd <= Length(AList)) and (AList[ItemEnd] <> ',') do
+        Inc(ItemEnd);
+      if Copy(AList, ItemStart, ItemEnd - ItemStart) = AController then
+        Result := True;
+      ItemStart := ItemEnd + 1;
+    end;
+  end;
+
+begin
+  Result := False;
+  AMountRoot := '';
+  AMountPoint := '';
+  LineStart := 1;
+  while LineStart <= Length(AMountInfo) do
+  begin
+    LineEnd := LineStart;
+    while (LineEnd <= Length(AMountInfo)) and (AMountInfo[LineEnd] <> #10) do
+      Inc(LineEnd);
+    Line := Copy(AMountInfo, LineStart, LineEnd - LineStart);
+    LineStart := LineEnd + 1;
+    // id parent major:minor root mount-point options [optional...] - type source super-options
+    SetLength(Tokens, 0);
+    Count := 0;
+    TokenStart := 1;
+    for I := 1 to Length(Line) + 1 do
+      if (I > Length(Line)) or (Line[I] = ' ') then
+      begin
+        if I > TokenStart then
+        begin
+          SetLength(Tokens, Count + 1);
+          Tokens[Count] := Copy(Line, TokenStart, I - TokenStart);
+          Inc(Count);
+        end;
+        TokenStart := I + 1;
+      end;
+    SeparatorIndex := -1;
+    for I := 6 to Count - 1 do
+      if Tokens[I] = '-' then
+      begin
+        SeparatorIndex := I;
+        Break;
+      end;
+    if (SeparatorIndex < 0) or (SeparatorIndex + 3 > Count - 1) then
+      Continue;
+    if Tokens[SeparatorIndex + 1] <> AFileSystem then
+      Continue;
+    if (AController <> '') and not ListsController(Tokens[SeparatorIndex + 3]) then
+      Continue;
+    AMountRoot := Tokens[3];
+    AMountPoint := Tokens[4];
+    Exit(True);
+  end;
+end;
+
+function CgroupDirectory(const AMountRoot, AMountPoint,
+  ACgroupPath: string): string;
+var
+  MountRoot, MountPoint, Relative: string;
+begin
+  MountRoot := AMountRoot;
+  while (Length(MountRoot) > 0) and (MountRoot[Length(MountRoot)] = '/') do
+    SetLength(MountRoot, Length(MountRoot) - 1);
+  MountPoint := AMountPoint;
+  while (Length(MountPoint) > 0) and (MountPoint[Length(MountPoint)] = '/') do
+    SetLength(MountPoint, Length(MountPoint) - 1);
+  if MountRoot = '' then
+    Relative := ACgroupPath
+  else if ACgroupPath = MountRoot then
+    Relative := ''
+  else if Copy(ACgroupPath, 1, Length(MountRoot) + 1) = MountRoot + '/' then
+    Relative := Copy(ACgroupPath, Length(MountRoot) + 1, MaxInt)
+  else
+    Exit('');
+  if Relative = '/' then
+    Relative := '';
+  Result := MountPoint + Relative;
+end;
+
+function SmallestCgroupLimit(const AMountRoot, AMountPoint, ACgroupPath,
+  AFileName: string; const AReader: TCgroupLimitReader): Int64;
+var
+  Path, Directory: string;
+  Limit: Int64;
+begin
+  Result := 0;
+  Path := ACgroupPath;
+  while Path <> '' do
+  begin
+    Directory := CgroupDirectory(AMountRoot, AMountPoint, Path);
+    // above the top of what the mount shows, nothing more can be read
+    if Directory = '' then
+      Break;
+    if AReader(Directory + '/' + AFileName, Limit) and
+       ((Result = 0) or (Limit < Result)) then
+      Result := Limit;
+    Path := ParentCgroupPath(Path);
+  end;
+end;
+
 // Linux cgroup memory limit detection for container-aware defaults.
 // Inside a container the host physical RAM is visible via sysconf, which
 // overstates the memory actually available to the process.  Check cgroup
@@ -166,13 +304,14 @@ end;
 {$IFDEF LINUX}
 const
   PROC_SELF_CGROUP = '/proc/self/cgroup';
-  CGROUP_V2_ROOT = '/sys/fs/cgroup';
+  PROC_SELF_MOUNTINFO = '/proc/self/mountinfo';
+  CGROUP_V2_MOUNT_POINT = '/sys/fs/cgroup';
   CGROUP_V2_MEMORY_FILE = 'memory.max';
-  CGROUP_V1_ROOT = '/sys/fs/cgroup/memory';
+  CGROUP_V1_MOUNT_POINT = '/sys/fs/cgroup/memory';
   CGROUP_V1_MEMORY_FILE = 'memory.limit_in_bytes';
   CGROUP_UNLIMITED = 'max';
 
-function TryReadCgroupMemoryLimit(const APath: string;
+function TryReadCgroupMemoryLimit(const AFilePath: string;
   out ALimit: Int64): Boolean;
 var
   F: TextFile;
@@ -183,7 +322,7 @@ begin
   Result := False;
   ALimit := 0;
   {$I-}
-  AssignFile(F, APath);
+  AssignFile(F, AFilePath);
   Reset(F);
   if IOResult <> 0 then
     Exit;
@@ -205,7 +344,7 @@ begin
   Result := True;
 end;
 
-function ReadProcSelfCgroup: string;
+function ReadWholeFile(const AFilePath: string): string;
 var
   F: TextFile;
   Line: string;
@@ -213,73 +352,79 @@ var
 begin
   Result := '';
   {$I-}
-  AssignFile(F, PROC_SELF_CGROUP);
+  AssignFile(F, AFilePath);
   Reset(F);
   if IOResult <> 0 then
     Exit;
-  while not Eof(F) do
+  Err := 0;
+  while Err = 0 do
   begin
-    ReadLn(F, Line);
-    if IOResult <> 0 then
+    // Eof can leave an error pending, which would make CloseFile skip closing
+    if Eof(F) then
+    begin
+      Err := IOResult;
       Break;
-    Result := Result + Line + #10;
+    end;
+    ReadLn(F, Line);
+    Err := IOResult;
+    if Err = 0 then
+      Result := Result + Line + #10;
   end;
   CloseFile(F);
-  Err := IOResult;
+  Err := Err or IOResult;
   {$I+}
   if Err <> 0 then
     Result := '';
 end;
 
-// The smallest limit set on ACgroupPath or on a cgroup above it, read from
-// ARoot (the cgroup file system's mount point for that hierarchy), or 0 when
-// none is set or readable.
-function SmallestCgroupLimit(const ARoot, ACgroupPath, AFileName: string): Int64;
-var
-  Path, Directory: string;
-  Limit: Int64;
-begin
-  Result := 0;
-  Path := ACgroupPath;
-  while Path <> '' do
-  begin
-    if Path = '/' then
-      Directory := ARoot
-    else
-      Directory := ARoot + Path;
-    if TryReadCgroupMemoryLimit(Directory + '/' + AFileName, Limit) and
-       ((Result = 0) or (Limit < Result)) then
-      Result := Limit;
-    Path := ParentCgroupPath(Path);
-  end;
-end;
-
-procedure TakeSmaller(var ALimit: Int64; ACandidate: Int64);
+procedure TakeSmaller(var ALimit: Int64; const ACandidate: Int64);
 begin
   if (ACandidate > 0) and ((ALimit = 0) or (ACandidate < ALimit)) then
     ALimit := ACandidate;
 end;
 
+// The smallest limit on one hierarchy's path from the process's cgroup up to
+// the top its mount shows.  The mount's own root and point come from
+// /proc/self/mountinfo, so a mount that shows only a subtree (a container
+// without its own cgroup namespace) is read at the right directory; where the
+// mount cannot be found the usual place is assumed.
+function HierarchyLimit(const AMountInfo, AProcCgroup, AFileSystem,
+  AController, ADefaultMountPoint, AFileName: string): Int64;
+var
+  MountRoot, MountPoint, Path: string;
+begin
+  if not FindCgroupMount(AMountInfo, AFileSystem, AController, MountRoot,
+    MountPoint) then
+  begin
+    MountRoot := '/';
+    MountPoint := ADefaultMountPoint;
+  end;
+  if AFileSystem = 'cgroup2' then
+    Path := CgroupPathFromProcContent(AProcCgroup, '')
+  else
+    Path := CgroupPathFromProcContent(AProcCgroup, AController);
+  if Path = '' then
+    Path := '/';
+  Result := SmallestCgroupLimit(MountRoot, MountPoint, Path, AFileName,
+    @TryReadCgroupMemoryLimit);
+end;
+
 // A process is limited by its own cgroup's memory.max and by each ancestor's,
 // not by the root cgroup's file alone: /sys/fs/cgroup/memory.max is the
-// process's limit only when the process sits in the root of its cgroup
-// namespace, as in a container.  Read /proc/self/cgroup for the path, walk up
-// from it, and keep the smallest limit; the namespace root's file is always
-// one candidate.
+// process's limit only when the process sits at the top of its mount.  Read
+// /proc/self/cgroup for the path, walk up from it, and keep the smallest
+// limit.
 function GetCgroupMemoryLimitBytes: Int64;
 var
-  Content, Path: string;
+  ProcCgroup, MountInfo: string;
 begin
   Result := 0;
-  Content := ReadProcSelfCgroup;
-  Path := CgroupPathFromProcContent(Content, '');
-  if Path = '' then
-    Path := '/';
-  TakeSmaller(Result, SmallestCgroupLimit(CGROUP_V2_ROOT, Path, CGROUP_V2_MEMORY_FILE));
-  Path := CgroupPathFromProcContent(Content, 'memory');
-  if Path = '' then
-    Path := '/';
-  TakeSmaller(Result, SmallestCgroupLimit(CGROUP_V1_ROOT, Path, CGROUP_V1_MEMORY_FILE));
+  ProcCgroup := ReadWholeFile(PROC_SELF_CGROUP);
+  MountInfo := ReadWholeFile(PROC_SELF_MOUNTINFO);
+  TakeSmaller(Result, HierarchyLimit(MountInfo, ProcCgroup, 'cgroup2', '',
+    CGROUP_V2_MOUNT_POINT, CGROUP_V2_MEMORY_FILE));
+  TakeSmaller(Result, HierarchyLimit(MountInfo, ProcCgroup, 'cgroup', 'memory',
+    CGROUP_V1_MOUNT_POINT, CGROUP_V1_MEMORY_FILE));
 end;
 {$ENDIF}
 

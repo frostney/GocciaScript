@@ -21,6 +21,16 @@ type
     procedure TestCgroupV1PathIgnoresOtherControllers;
     procedure TestCgroupPathToleratesCarriageReturnsAndJunk;
     procedure TestParentCgroupPathWalksToTheRoot;
+    procedure TestFindCgroupMountReadsTheV2Mount;
+    procedure TestFindCgroupMountReadsAV1ControllerMount;
+    procedure TestFindCgroupMountWithoutAMatchFails;
+    procedure TestCgroupDirectoryMapsPathsUnderTheMount;
+    procedure TestCgroupDirectoryRejectsPathsOutsideTheMount;
+    procedure TestSmallestLimitTakesTheOwnCgroupWhenTighter;
+    procedure TestSmallestLimitTakesAnAncestorWhenTighter;
+    procedure TestSmallestLimitIsZeroWhenNothingIsSet;
+    procedure TestSmallestLimitReadsASubtreeMountAtItsOwnRoot;
+    procedure TestSmallestLimitStopsAboveTheMountRoot;
   public
     procedure SetupTests; override;
   end;
@@ -41,6 +51,16 @@ begin
   Test('cgroup v1 path ignores other controllers', TestCgroupV1PathIgnoresOtherControllers);
   Test('cgroup path tolerates carriage returns and junk lines', TestCgroupPathToleratesCarriageReturnsAndJunk);
   Test('ParentCgroupPath walks to the root and ends there', TestParentCgroupPathWalksToTheRoot);
+  Test('FindCgroupMount reads the v2 mount', TestFindCgroupMountReadsTheV2Mount);
+  Test('FindCgroupMount reads a v1 controller mount', TestFindCgroupMountReadsAV1ControllerMount);
+  Test('FindCgroupMount without a match fails', TestFindCgroupMountWithoutAMatchFails);
+  Test('CgroupDirectory maps paths under the mount', TestCgroupDirectoryMapsPathsUnderTheMount);
+  Test('CgroupDirectory rejects paths outside the mount', TestCgroupDirectoryRejectsPathsOutsideTheMount);
+  Test('smallest limit takes the own cgroup when tighter', TestSmallestLimitTakesTheOwnCgroupWhenTighter);
+  Test('smallest limit takes an ancestor when tighter', TestSmallestLimitTakesAnAncestorWhenTighter);
+  Test('smallest limit is zero when nothing is set', TestSmallestLimitIsZeroWhenNothingIsSet);
+  Test('smallest limit reads a subtree mount at its own root', TestSmallestLimitReadsASubtreeMountAtItsOwnRoot);
+  Test('smallest limit stops above the mount root', TestSmallestLimitStopsAboveTheMountRoot);
 end;
 
 procedure TMemoryDetectionTests.TestGetAvailableMemoryBytesIsPositive;
@@ -60,6 +80,128 @@ end;
 
 const
   SCOPE_PATH = '/user.slice/user-1000.slice/user@1000.service/app.slice/run-u1.scope';
+  GIB = Int64(1024) * 1024 * 1024;
+
+var
+  FixtureCount: Integer;
+  FixturePaths: array[0..7] of string;
+  FixtureLimits: array[0..7] of Int64;
+
+procedure SetFixture(const AFilePath: string; const ALimit: Int64);
+begin
+  FixturePaths[FixtureCount] := AFilePath;
+  FixtureLimits[FixtureCount] := ALimit;
+  Inc(FixtureCount);
+end;
+
+// stands in for reading the control files: only the fixture's files exist
+function FixtureReader(const AFilePath: string; out ALimit: Int64): Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  ALimit := 0;
+  for I := 0 to FixtureCount - 1 do
+    if FixturePaths[I] = AFilePath then
+    begin
+      ALimit := FixtureLimits[I];
+      Exit(True);
+    end;
+end;
+
+procedure TMemoryDetectionTests.TestFindCgroupMountReadsTheV2Mount;
+var
+  MountRoot, MountPoint: string;
+begin
+  Expect<Boolean>(FindCgroupMount(
+    '25 1 0:23 / /run rw - tmpfs tmpfs rw' + #10 +
+    '35 25 0:30 / /sys/fs/cgroup rw,nosuid,nodev,noexec,relatime shared:9 - cgroup2 cgroup2 rw,nsdelegate' + #10,
+    'cgroup2', '', MountRoot, MountPoint)).ToBe(True);
+  Expect<string>(MountRoot).ToBe('/');
+  Expect<string>(MountPoint).ToBe('/sys/fs/cgroup');
+end;
+
+procedure TMemoryDetectionTests.TestFindCgroupMountReadsAV1ControllerMount;
+var
+  MountRoot, MountPoint: string;
+begin
+  Expect<Boolean>(FindCgroupMount(
+    '38 35 0:33 /docker/abc /sys/fs/cgroup/cpu ro,nosuid master:15 - cgroup cgroup rw,cpu,cpuacct' + #10 +
+    '40 35 0:35 /docker/abc /sys/fs/cgroup/memory ro,nosuid,nodev,noexec,relatime master:17 - cgroup cgroup rw,memory' + #10,
+    'cgroup', 'memory', MountRoot, MountPoint)).ToBe(True);
+  Expect<string>(MountRoot).ToBe('/docker/abc');
+  Expect<string>(MountPoint).ToBe('/sys/fs/cgroup/memory');
+end;
+
+procedure TMemoryDetectionTests.TestFindCgroupMountWithoutAMatchFails;
+var
+  MountRoot, MountPoint: string;
+begin
+  Expect<Boolean>(FindCgroupMount('', 'cgroup2', '', MountRoot, MountPoint)).ToBe(False);
+  Expect<Boolean>(FindCgroupMount('25 1 0:23 / /run rw - tmpfs tmpfs rw' + #10,
+    'cgroup2', '', MountRoot, MountPoint)).ToBe(False);
+  // a v1 mount of another controller is not the memory hierarchy
+  Expect<Boolean>(FindCgroupMount(
+    '38 35 0:33 / /sys/fs/cgroup/cpu ro - cgroup cgroup rw,cpu,cpuacct' + #10,
+    'cgroup', 'memory', MountRoot, MountPoint)).ToBe(False);
+end;
+
+procedure TMemoryDetectionTests.TestCgroupDirectoryMapsPathsUnderTheMount;
+begin
+  Expect<string>(CgroupDirectory('/', '/sys/fs/cgroup', '/a/b')).ToBe('/sys/fs/cgroup/a/b');
+  Expect<string>(CgroupDirectory('/', '/sys/fs/cgroup', '/')).ToBe('/sys/fs/cgroup');
+  Expect<string>(CgroupDirectory('/container', '/sys/fs/cgroup', '/container/child')).ToBe('/sys/fs/cgroup/child');
+  Expect<string>(CgroupDirectory('/container', '/sys/fs/cgroup/', '/container')).ToBe('/sys/fs/cgroup');
+end;
+
+procedure TMemoryDetectionTests.TestCgroupDirectoryRejectsPathsOutsideTheMount;
+begin
+  Expect<string>(CgroupDirectory('/container', '/sys/fs/cgroup', '/other')).ToBe('');
+  Expect<string>(CgroupDirectory('/container', '/sys/fs/cgroup', '/containers/x')).ToBe('');
+  Expect<string>(CgroupDirectory('/container', '/sys/fs/cgroup', '/')).ToBe('');
+end;
+
+procedure TMemoryDetectionTests.TestSmallestLimitTakesTheOwnCgroupWhenTighter;
+begin
+  FixtureCount := 0;
+  SetFixture('/sys/fs/cgroup' + SCOPE_PATH + '/memory.max', 3 * GIB);
+  SetFixture('/sys/fs/cgroup/user.slice/memory.max', 40 * GIB);
+  Expect<Int64>(SmallestCgroupLimit('/', '/sys/fs/cgroup', SCOPE_PATH, 'memory.max', @FixtureReader)).ToBe(3 * GIB);
+end;
+
+procedure TMemoryDetectionTests.TestSmallestLimitTakesAnAncestorWhenTighter;
+begin
+  FixtureCount := 0;
+  SetFixture('/sys/fs/cgroup' + SCOPE_PATH + '/memory.max', 8 * GIB);
+  SetFixture('/sys/fs/cgroup/user.slice/user-1000.slice/memory.max', 2 * GIB);
+  SetFixture('/sys/fs/cgroup/memory.max', 100 * GIB);
+  Expect<Int64>(SmallestCgroupLimit('/', '/sys/fs/cgroup', SCOPE_PATH, 'memory.max', @FixtureReader)).ToBe(2 * GIB);
+end;
+
+procedure TMemoryDetectionTests.TestSmallestLimitIsZeroWhenNothingIsSet;
+begin
+  FixtureCount := 0;
+  Expect<Int64>(SmallestCgroupLimit('/', '/sys/fs/cgroup', SCOPE_PATH, 'memory.max', @FixtureReader)).ToBe(0);
+end;
+
+procedure TMemoryDetectionTests.TestSmallestLimitReadsASubtreeMountAtItsOwnRoot;
+begin
+  FixtureCount := 0;
+  // /proc/self/cgroup says /container/child, but the mount shows /container as its top
+  SetFixture('/sys/fs/cgroup/child/memory.max', 3 * GIB);
+  SetFixture('/sys/fs/cgroup/memory.max', 6 * GIB);
+  Expect<Int64>(SmallestCgroupLimit('/container', '/sys/fs/cgroup', '/container/child', 'memory.max', @FixtureReader)).ToBe(3 * GIB);
+end;
+
+procedure TMemoryDetectionTests.TestSmallestLimitStopsAboveTheMountRoot;
+begin
+  FixtureCount := 0;
+  SetFixture('/sys/fs/cgroup/memory.max', 6 * GIB);
+  // the host's own root file is not under the mount, and must not be read
+  SetFixture('/memory.max', GIB);
+  Expect<Int64>(SmallestCgroupLimit('/container', '/sys/fs/cgroup', '/container', 'memory.max', @FixtureReader)).ToBe(6 * GIB);
+  Expect<Int64>(SmallestCgroupLimit('/container', '/sys/fs/cgroup', '/other', 'memory.max', @FixtureReader)).ToBe(0);
+end;
 
 procedure TMemoryDetectionTests.TestCgroupV2PathIsTheUnifiedLine;
 begin
