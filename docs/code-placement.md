@@ -26,11 +26,13 @@ when each build ran as one binary ([ADR 0243](adr/0243-pr-benchmark-runs-measure
 with its code at other addresses, without compiling anything. FPC puts each
 procedure in a section of its own; for each seed, the wrapper makes one
 procedure section, the one whose name hashes lowest with the seed, ask for a
-4096-byte alignment, so the linker pads 0 to 4095 bytes in front of it. Code
+4096-byte alignment, and keeps `.text` where it starts in the program as
+linked, so the linker pads 0 to 4095 bytes in front of that procedure. Code
 from there on moves and code before it stays, as when a change inserts code
-at one place. The instructions are the same bytes and the padding never runs,
-so a layout does the same work as the program at other addresses, and the same
-objects with the same seed give the same binary. FPC calls it when the build
+at one place. Each object's instruction bytes are the same, relocated operands
+such as call displacements take the new addresses, and the padding never
+runs, so a layout does the same work as the program at other addresses. The
+same objects with the same seed give the same binary. FPC calls it when the build
 passes `-FDscripts/layout`:
 
 ```bash

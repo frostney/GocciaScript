@@ -37,19 +37,24 @@ when a build passes `-FDscripts/layout`. It links the program unchanged and,
 for each seed in `GOCCIA_LAYOUT_SEEDS`, once more as `<program>-layout<seed>`.
 FPC puts each procedure in a section of its own (`.text.n_<name>`). For a seed,
 the procedure section whose name hashes lowest with the seed asks for a
-4096-byte alignment in a copy of its object. The linker pads 0 to 4095 bytes in
-front of it, so the code from there on moves and the code before it stays.
-That is what a change that inserts code at one place does. Only that one
-section header changes. The instructions are the same bytes, the padding never
-runs, the same procedure takes the seed in any build that has it, and the same
-objects and seed give the same binary.
+4096-byte alignment in a copy of its object, and `--section-start` keeps
+`.text` where it starts in the program as linked. The linker pads 0 to 4095
+bytes in front of that procedure, so the code from there on moves and the code
+before it stays. That is what a change that inserts code at one place does.
+Only that one section header changes. Each object's instruction bytes are the
+same, and only relocated operands, such as call displacements, take the new
+addresses. The padding never runs. A seed picks the same procedure in every
+build that has it, unless a build adds a procedure that hashes lower, and the
+same objects and seed give the same binary.
 
 **Run *r* of both builds is layout *r*.** The `benchmark-layouts` job builds
 `main`'s and the PR's benchmark runner, each with the PR's `toolchain.lock` and
 wrapper, and links seeds 1 to 4 beside each. `scripts/benchmark-ab.js` takes a
 build as several binaries and runs repetition *r* on its binary *r*: the
 binary as built, then the four layouts. A benchmark's range then covers five
-placements of its code, so a change within placement's range is not marked.
+placements of its code, so a change within the range the layouts moved it is
+not marked. A file the time budget cuts short has fewer runs, and so fewer
+layouts.
 The marking rule is ADR 0240's, unchanged. The comment says that its runs are
 layouts. When either side's layouts are missing, both run as one binary as
 before, and the comment says a mark may then be placement.
@@ -81,7 +86,10 @@ benchmark's median, and the seeded runs −1.58% to +0.56%.
 
 ## Consequences
 
-- A mark means a difference larger than code placement moves that benchmark.
+- A mark means a difference larger than both builds' ranges over their
+  layouts, which include how far those layouts moved the benchmark. Five
+  layouts sample placement rather than bound it, so a mark can still be
+  placement: the probe with no compiled change got one.
   A smaller change reads `~`, however real it is, and its floor in brackets
   says how large a change would show. The 8-step slowdown (−12.2% on one
   binary) is such a change. The floors are about twice ADR 0240's, and a

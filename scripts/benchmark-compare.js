@@ -244,7 +244,7 @@ function buildBenchmarkComparison(options) {
     const avg = fmtAvg(totals.changes);
     const runs = currentData.protocol?.repetitions;
     const layouts = Math.min(currentData.protocol?.layouts ?? 1, mainData.protocol?.layouts ?? 1);
-    const across = layouts > 1 ? `, each run on another of ${layouts} code layouts of its build` : '';
+    const across = layouts > 1 ? `, the runs cycling through ${layouts} code layouts of each build` : '';
     body += `**${totalBenchmarks}** benchmarks · PR vs same-runner \`main\` build${runs ? `, ${runs} interleaved runs each${across}` : ''}\n\n`;
     body += `${p.join(' · ')}${avg ? ` · ${avg}` : ''}\n\n`;
 
@@ -253,7 +253,7 @@ function buildBenchmarkComparison(options) {
       const rule = `A change is marked only when every PR run sits outside every \`main\` run and the medians differ by more than that floor; anything else reads \`~\` as noise, with its floor in brackets.`;
       const docs = '([docs](https://github.com/frostney/GocciaScript/blob/main/docs/code-placement.md))';
       body += layouts > 1
-        ? `Noise floor: each benchmark's own range over its runs, the wider of \`main\`'s and the PR's (median ±${noise.toFixed(1)}%). Each run of a build is the same code linked at other addresses, so the range includes how far code placement alone moves the benchmark (#1917), and a change within it is not marked. ${rule} ${docs}\n\n`
+        ? `Noise floor: each benchmark's own range over its runs, the wider of \`main\`'s and the PR's (median ±${noise.toFixed(1)}%). A build's runs cycle through its code layouts, the same code linked at other addresses, so each range includes how far the layouts moved the benchmark in this run (#1917), and a change within it is not marked. ${rule} ${docs}\n\n`
         : `Noise floor: each benchmark's own run-to-run range, the wider of \`main\`'s and the PR's (median ±${noise.toFixed(1)}%). ${rule} A mark is a consistent difference between the two builds; without code layouts to run, a change to compiled code can also move unrelated benchmarks by several percent through where the linker places code (#1917) ${docs}.\n\n`;
     }
   } else {
