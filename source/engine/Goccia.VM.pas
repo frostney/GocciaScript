@@ -11970,6 +11970,49 @@ LReload:
           J := IntOf(R[B + 3]);
           V := R[B + 2];
           R[B + 3] := MkInt(0);
+          if (J = 0) and (R[B + 1] = GenNextFn) and IsObject(R[B]) and (ObjOf(R[B])^.OKind = okGenerator) then
+          begin
+            { a generator stepped by its intrinsic next (IteratorStepImpl's shortcut): resumed here, its value and
+              done read without the iterator result object next would make for them (a fresh object nothing else
+              sees); a raw result (its own yield* of another iterator's) goes on as next's result would }
+            GenYieldRaw := False;
+            if not GeneratorResume(R[B], V, 0, VB, Done) then goto LThrow;
+            if GenYieldRaw then
+            begin
+              GenYieldRaw := False;
+              VA := VB;
+            end
+            else
+            begin
+              if Done then
+              begin
+                R[A] := VB;
+                Continue;
+              end;
+              R[B + 2] := VB;
+              if Fr^.Kind = 4 then
+              begin
+                { a for-of's generator (Kind 4): suspended at the step, the consumer gets the value }
+                J := Fr^.RetIdx;
+                SuspendKeep(Fr, Tpl, R, -(B + 2) - 2, PC - 1, Integer(Code[PC - 1] shr 40), VB);
+                GenYielded := False;
+                VStack[J] := VB;
+                goto LReload;
+              end;
+              if (Fr^.Kind <> 3) or (FrameTop - 1 <> StopFrame) then
+              begin
+                ThrowError('SyntaxError', 'yield outside a running generator');
+                goto LThrow;
+              end;
+              { the value yielded as it is (the step runs again): the outer next makes its result }
+              SuspendKeep(Fr, Tpl, R, -(B + 2) - 2, PC - 1, Integer(Code[PC - 1] shr 40), VB);
+              GenYieldRaw := False;
+              SuspendedByAwait := False;
+              Res := VB;
+              begin Result := True; goto LDone; end;
+            end;
+          end
+          else
           case J of
             0: begin
                  if not IsCallable(R[B + 1]) then begin ThrowTypeError('iterator.next is not a function'); goto LThrow; end;
