@@ -177,12 +177,22 @@ describe.skipIf(!available)("runWasmRequest on real modules", () => {
   });
 
   test("stdout cap unwinds past native WebAssembly try_table handlers", async () => {
-    const body = await runWasmRequest(runner, {
-      kind: "execute",
-      code: 'try { console.log("x".repeat(300000)); } catch (e) { console.log("swallowed"); }',
-      options: OPTIONS,
-      features: FEATURES,
-    });
+    const stderr: string[] = [];
+    const body = await runWasmRequest(
+      runner,
+      {
+        kind: "execute",
+        code: 'try { console.log("x".repeat(300000)); } catch (e) { console.error("swallowed"); }',
+        options: OPTIONS,
+        features: FEATURES,
+      },
+      {
+        onOutput: (stream, data) => {
+          if (stream === "stderr") stderr.push(new TextDecoder().decode(data));
+        },
+      },
+    );
+    expect(stderr.join("")).not.toContain("swallowed");
     expect(body).toMatchObject({
       ok: false,
       exitCode: null,
