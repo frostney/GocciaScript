@@ -1479,17 +1479,22 @@ begin
     Args[N + 1] := Args[N - 1];
     Args[N - 1] := '-s';
     Args[N] := '-al';
-    if not RunCommand(FPCCompiler, FPCArguments(Args), Output, [poRunIdle]) then
-      PrintBuildFailureAndExit(Output, PROGRAMS[K, 0] + ' did not compile for the listing scan');
+    { No retry here, so not PrintBuildFailureAndExit, whose hint says one ran }
+    if not RunCommand(FPCCompiler, FPCArguments(Args), Output, [poRunIdle, poStderrToOutPut]) then
+    begin
+      WriteLn(Output);
+      WriteLn(PROGRAMS[K, 0], ' did not compile for the listing scan');
+      Halt(1);
+    end;
   end;
-  if not RunCommand('python3', ['scripts/engine/flagscan.py', UnitDir], Output) then
+  if not RunCommand('python3', ['scripts/engine/flagscan.py', UnitDir], Output, [poRunIdle, poStderrToOutPut]) then
   begin
     WriteLn(Output);
     WriteLn('A masked test FPC compiled away; rewrite it as a countdown (Goccia.VM''s StringToBigIntV does)');
     Halt(1);
   end;
   Write(Output);
-  if not RunCommand('python3', ['scripts/engine/resultscan.py', UnitDir], Output) then
+  if not RunCommand('python3', ['scripts/engine/resultscan.py', UnitDir], Output, [poRunIdle, poStderrToOutPut]) then
   begin
     WriteLn(Output);
     WriteLn('A function result FPC returns from the wrong place after an early Exit; give the function one exit ',
@@ -1637,7 +1642,7 @@ begin
       Executable := Executable + '.exe';
       {$ENDIF}
       WriteLn('Running ', Executable, '...');
-      if not RunCommand(Executable, [], Output, [poRunIdle]) then
+      if not RunCommand(Executable, [], Output, [poRunIdle, poStderrToOutPut]) then
       begin
         WriteLn(Output);
         WriteLn('Test program failed: ', SelectedTests[K]);
@@ -1707,7 +1712,7 @@ var
   Output: string;
 begin
   WriteLn('Building FFI fixture library...');
-  if not RunCommand('./fixtures/ffi/build.sh', [], Output, [poRunIdle]) then
+  if not RunCommand('./fixtures/ffi/build.sh', [], Output, [poRunIdle, poStderrToOutPut]) then
   begin
     WriteLn(Output);
     WriteLn('FFI fixture build failed');
