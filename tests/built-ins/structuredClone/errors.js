@@ -58,7 +58,7 @@ test("clones object with accessor property by reading getter value", () => {
   expect(clone !== obj).toBe(true);
 });
 
-test("second argument (options) is accepted and ignored", () => {
+test("second argument (options) with an empty transfer list clones as without one", () => {
   const original = { a: 1 };
   const clone = structuredClone(original, { transfer: [] });
   expect(clone.a).toBe(1);

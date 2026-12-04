@@ -3,7 +3,7 @@ description: The web prelude's TextEncoder, TextDecoder, DOMException, structure
 features: [TextEncoder, TextDecoder, structuredClone, atob, btoa, DOMException]
 ---*/
 
-import { expectClean, installTripwire } from "./helpers/tripwire.js";
+import { ARRAY_ITERATION, expectClean, installTripwire } from "./helpers/tripwire.js";
 
 const wire = installTripwire();
 afterAll(() => wire.uninstall());
@@ -48,6 +48,13 @@ test("structuredClone", () => {
   expect(r.self).toBe(r);
   expect(r.m.get(1)).toEqual({ x: 1 });
   expect(r.re.flags).toBe("gi");
+  // the transfer list converts as a sequence<object>, through its own iterator
+  const buffer = new Uint8Array([7]).buffer;
+  const moved = expectClean(wire.invoke("globalThis.structuredClone", undefined, { buffer, view: new Uint8Array(buffer) },
+    { transfer: [buffer] }), ARRAY_ITERATION);
+  expect(buffer.detached).toBe(true);
+  expect(moved.view.buffer).toBe(moved.buffer);
+  expect(moved.view[0]).toBe(7);
   const refused = wire.invoke("globalThis.structuredClone", undefined, new Headers());
   expect(refused.threw).toBe(true);
   // the error names the value's kind, its Symbol.toStringTag (Object.prototype.toString reads it)
