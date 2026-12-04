@@ -269,6 +269,7 @@
   // ---------------- AbortSignal and AbortController ----------------
   let creating = false;
   let signalAbort;
+  let nextTimeoutOrder = 0;
   class AbortSignal extends EventTarget {
     #aborted = false;
     #reason = undefined;
@@ -276,6 +277,7 @@
     #onabort = null;
     #onabortListener = null;
     #deadline = -1;   // AbortSignal.timeout's: the hrNow time its fetch's I/O is bounded by (ADR 0258)
+    #timeoutOrder = -1;   // AbortSignal.timeout's: its timer's place among timers due at the same time
     // DOM § 3.2: a signal AbortSignal.any() made is dependent; it links only to signals that are not, its sources.
     // It holds them weakly (WeakRefs), as the standard's weak set does, so a source nothing else reaches can be
     // collected; a source holds its dependents strongly, so a dependent lives while a source can still abort it.
@@ -374,6 +376,7 @@
       // (ADR 0258); the deadline bounds a fetch's I/O, and the fetch pump aborts the signal once it has passed
       const s = AbortSignal.#create();
       s.#deadline = n.hrNow() + ms;
+      s.#timeoutOrder = nextTimeoutOrder++;
       shared.timers.add(() => { if (!s.#aborted) s.#timeOut(); }, ms, [], false, true);
       return s;
     }
@@ -402,12 +405,49 @@
       shared.isAbortSignal = (v) => isObject(v) && #aborted in v;
       shared.onAbort = (s, fn) => { if (!s.#aborted) append(s.#algorithms, fn); };
       shared.isAborted = (s) => s.#aborted;
-      // the fetch pump found a timeout signal's deadline passed while a request waited on it: its timer task, on the
-      // wall clock the request's I/O keeps
-      shared.expireTimeout = (s) => { if (s.#deadline >= 0 && !s.#aborted && n.hrNow() >= s.#deadline) s.#timeOut(); };
+      // the fetch pump found a deadline passed while requests waited on their signals: the timer tasks of the timeout
+      // signals past their deadlines, on the wall clock the requests' I/O keeps. A dependent signal (AbortSignal.any's)
+      // has no deadline of its own: its sources that are timeout signals do. Every due one among all the waiting
+      // requests' signals times out in the order their timer tasks would run, by deadline and then by creation, so
+      // the source due first aborts first and its reason is the one its dependents take (#2635)
+      shared.expireTimeouts = (signals) => {
+        const now = n.hrNow();
+        const due = [];
+        const consider = (source) => {
+          if (source === undefined || source.#deadline < 0 || source.#aborted || now < source.#deadline) return;
+          // insertion keeps due sorted; a repeat has the same key, so the scan meets it
+          let i = due.length;
+          while (i > 0) {
+            const d = due[i - 1];
+            if (d === source) return;
+            if (d.#deadline < source.#deadline || (d.#deadline === source.#deadline && d.#timeoutOrder < source.#timeoutOrder)) break;
+            i--;
+          }
+          append(due, undefined);
+          for (let j = due.length - 1; j > i; j--) due[j] = due[j - 1];
+          due[i] = source;
+        };
+        for (let i = 0; i < signals.length; i++) {
+          const s = signals[i];
+          if (!s.#dependent) consider(s);
+          else for (let j = 0; j < s.#sources.length; j++) consider(ReflectApply(weakDeref, s.#sources[j], []));
+        }
+        for (let i = 0; i < due.length; i++) if (!due[i].#aborted && due[i].#deadline >= 0) due[i].#timeOut();
+      };
       shared.abortReason = (s) => s.#reason;
-      // the milliseconds left on an AbortSignal.timeout signal (-1 for any other), for fetch's worker
-      shared.signalRemaining = (s) => s.#deadline < 0 ? -1 : MathMax(0, s.#deadline - n.hrNow());
+      // the milliseconds left on an AbortSignal.timeout signal, for fetch's worker: for a dependent signal the least
+      // left on its sources that are timeout signals; -1 for a signal with no deadline
+      const remaining = (s) => s.#deadline < 0 ? -1 : MathMax(0, s.#deadline - n.hrNow());
+      shared.signalRemaining = (s) => {
+        if (!s.#dependent) return remaining(s);
+        let least = -1;
+        for (let i = 0; i < s.#sources.length; i++) {
+          const source = ReflectApply(weakDeref, s.#sources[i], []);
+          const left = source === undefined ? -1 : remaining(source);
+          if (left >= 0 && (least < 0 || left < least)) least = left;
+        }
+        return least;
+      };
     }
   }
   Object.defineProperty(AbortSignal.prototype, Symbol.toStringTag, { __proto__: null, value: 'AbortSignal', configurable: true });

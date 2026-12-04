@@ -826,9 +826,9 @@
   n.fetchRegister((id, kind, a, b, c, d, e, f) => {
     if (kind === 3) return;
     if (kind === 2) {
-      const waiting = [];
-      MapPrototypeForEach(pendingFetches, (p) => { append(waiting, p); });
-      for (let i = 0; i < waiting.length; i++) if (waiting[i].signal !== null) shared.expireTimeout(waiting[i].signal);
+      const signals = [];
+      MapPrototypeForEach(pendingFetches, (p) => { if (p.signal !== null) append(signals, p.signal); });
+      shared.expireTimeouts(signals);
       return;
     }
     const p = apply(getPending, pendingFetches, [id]);
