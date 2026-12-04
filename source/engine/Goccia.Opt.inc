@@ -2304,6 +2304,22 @@ var Pos, K, B, J, N, S, P, W, NW, Ph, F, NClob: Integer; Changed, Cross: Boolean
   LiveIn, LiveOut: array of array of QWord; Cur: array of QWord;
   Sorted: array of Integer; Active: array of Integer; NA: Integer;
   FreeG: array[0..15] of Boolean; FreeX: array[0..15] of Boolean;
+  LoopLo, LoopHi: array of Integer; NLoops: Integer; Wt: array of Integer;
+  { a use at position At inside a loop counts }
+  procedure AddWt(V, At: Integer);
+  var L: Integer;
+  begin
+    if (V < 0) or (V >= Length(Wt)) then Exit;
+    for L := 0 to NLoops - 1 do
+      if (At >= LoopLo[L]) and (At <= LoopHi[L]) then begin Inc(Wt[V]); Exit; end;
+  end;
+  { whether V (in a register) is a better value to spill than U: one no loop reads before one a loop reads, else the
+    one that lives longer }
+  function Lighter(V, U: Integer): Boolean;
+  begin
+    if (Wt[V] = 0) <> (Wt[U] = 0) then Exit(Wt[V] = 0);
+    Result := ON[V].Last > ON[U].Last;
+  end;
   procedure Use(V, At: Integer);
   begin
     if V < 0 then Exit;
@@ -2410,10 +2426,55 @@ begin
       if TstB(LiveIn[B], N) and (OB[B].PosStart < ON[N].First) then ON[N].First := OB[B].PosStart;
     end;
   end;
-  { linear scan: GPRs rsi, rdi, r8 - r11, r15; XMM 2 - 15 }
+  { each value's uses inside a loop (a back edge's span of positions) as an operand, a terminator's or a phi's (the
+    edge's move); frame states' uses cost nothing while no exit is taken }
+  SetLength(LoopLo, OBCount * 2); SetLength(LoopHi, OBCount * 2);
+  NLoops := 0;
+  for K := 0 to OOrderCount - 1 do
+  begin
+    B := OOrder[K];
+    for J := 0 to OB[B].NSucc - 1 do
+    begin
+      S := OB[B].Succ[J];
+      if OB[S].PosStart <= OB[B].PosStart then
+      begin
+        LoopLo[NLoops] := OB[S].PosStart; LoopHi[NLoops] := OB[B].PosEnd + 2; Inc(NLoops);
+      end;
+    end;
+  end;
+  SetLength(Wt, ONCount);
+  for N := 0 to ONCount - 1 do Wt[N] := 0;
+  for K := 0 to OOrderCount - 1 do
+  begin
+    B := OOrder[K];
+    Pos := OB[B].PosStart;
+    Inc(Pos, 2);
+    for J := 0 to High(OB[B].Nodes) do
+    begin
+      N := OB[B].Nodes[J];
+      if OHasNodeX(ON[N].Op) then AddWt(ON[N].X, Pos);
+      if ON[N].Op in [onAddI, onSubI, onMulI, onModI, onAndI, onOrI, onXorI, onShlI, onShrI, onUShrI, onAddD, onSubD,
+        onMulD, onDivD, onCmpI, onCmpD, onTASet, onArrSet, onPropSet] then AddWt(ON[N].Y, Pos);
+      Inc(Pos, 2);
+    end;
+    OTermNodes(B, F, P);
+    AddWt(F, Pos); AddWt(P, Pos);
+    for J := 0 to OB[B].NSucc - 1 do
+    begin
+      S := OB[B].Succ[J];
+      for Ph := 0 to High(OB[S].Phis) do
+        for P := 0 to High(OB[S].Preds) do
+          if OB[S].Preds[P] = B then AddWt(OPhiArg[ON[OB[S].Phis[Ph]].PhiArgs + P], Pos);
+    end;
+  end;
+  { linear scan: GPRs rsi, rdi, r8 - r11, r15; XMM 2 - 15. r14 too in a region with no embedded instruction: only
+    the baseline's instruction code reads it (the template's ICs), and the exits' epilogue restores the caller's }
   for J := 0 to 15 do begin FreeG[J] := False; FreeX[J] := J >= 2; end;
   FreeG[jSI] := True; FreeG[jDI] := True; FreeG[jR8] := True; FreeG[jR9] := True; FreeG[jR10] := True;
   FreeG[jR11] := True; FreeG[jR15] := True;
+  FreeG[jR14] := True;
+  for N := 0 to ONCount - 1 do
+    if ON[N].Op = onEmbed then begin FreeG[jR14] := False; Break; end;
   SetLength(Sorted, ONCount);
   NW := 0;
   for N := 0 to ONCount - 1 do
@@ -2496,11 +2557,11 @@ begin
     end
     else
     begin
-      { spill whichever of the same class lives longest }
+      { spill whichever of the same class Lighter picks }
       S := -1;
       for K := 0 to NA - 1 do
-        if (IsX(Active[K]) = IsX(N)) and ((S < 0) or (ON[Active[K]].Last > ON[Active[S]].Last)) then S := K;
-      if (S >= 0) and (ON[Active[S]].Last > ON[N].Last) then
+        if (IsX(Active[K]) = IsX(N)) and ((S < 0) or Lighter(Active[K], Active[S])) then S := K;
+      if (S >= 0) and Lighter(Active[S], N) then
       begin
         ON[N].Loc := ON[Active[S]].Loc;
         ON[Active[S]].Loc := 100 + OSpills; Inc(OSpills);
@@ -2729,7 +2790,8 @@ begin
 end;
 
 { typed array element node N: rax the view (checked: its kind, the index in rcx below its length, an ordinary
-  buffer), then rdx the bytes' address (the element at rdx + rcx << size + DataOff) }
+  buffer), then rdx the bytes' address (the element at rdx + rcx << size + DataOff). OLoadG's 32-bit moves leave
+  rcx's upper half zero, so rcx indexes as it is }
 procedure OTAAddress(N: Integer; Store: Boolean);
 var S: Integer;
 begin
@@ -2740,7 +2802,6 @@ begin
     OLoadG(jCX, ON[N].X);
     JRex(False, jCX, 0, jSP); JB($3B); JMem(jCX, jSP, S);   { cmp ecx, [rsp + S] }
     OJccGuardFb(ccAE, N, ofbElem);
-    JRex(False, jCX, 0, jCX); JB($8B); JModRR(jCX, jCX);   { mov ecx, ecx }
     MovRM(jDX, jSP, S + 8);
     Exit;
   end;
@@ -2760,7 +2821,6 @@ begin
   OJccGuardFb(ccS, N, ofbElem);
   AluRR($39, jCX, jDX, False);
   OJccGuardFb(ccAE, N, ofbElem);
-  JRex(False, jCX, 0, jCX); JB($8B); JModRR(jCX, jCX);   { mov ecx, ecx }
   MovRM(jDX, jAX, PtrInt(@PObj(nil)^.Aux1));
   AluRR($31, jDX, jR13, True);
   if Store then TestBMI(jDX, PtrInt(@PObj(nil)^.OFlags), bfNoCellWrite)
@@ -3201,9 +3261,8 @@ begin
         { ToInt32: the truncation's low 32 bits; past 2^63 (cvttsd2si's indefinite value) the deopt }
         if OInReg(ON[N].X) then CvtTX64(jAX, ON[ON[N].X].Loc)
         else begin OLoadX(0, ON[N].X); CvtTX64(jAX, 0); end;
-        MovRI(jCX, QWord($8000000000000000));
-        AluRR($39, jAX, jCX, True);
-        OJccGuard(ccE, N);
+        AluRI(7, jAX, 1, True);                  { cmp rax, 1: overflows for 2^63's indefinite value alone }
+        OJccGuard(ccO, N);
         OStoreG(N, jAX);
       end;
     onCmpI:
