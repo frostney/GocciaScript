@@ -13,7 +13,6 @@
 // #2599: GocciaTestRunner does not fire a setInterval started while a file
 //   loads until the tests run.
 // #2607: structuredClone ignores its transfer option.
-// #2608: structuredClone drops an error's cause.
 // #2609: there is no File interface.
 // #2610: structuredClone refuses a Blob.
 export default {
@@ -187,13 +186,6 @@ export default {
   "html/webappapis/structured-clone/structured-clone.any.js": {
     "Object with non-configurable property": { leftOut: "passes even when the clone keeps the property non-configurable: after deleting it, the test checks for a property named \"prop\" rather than the one it deleted" },
     "Transferring a non-transferable platform object fails": { leftOut: "passes only because a Blob cannot be cloned at all (#2610), while the transfer list is ignored (#2607)" },
-    "Error object": { issue: 2608 },
-    "EvalError object": { issue: 2608 },
-    "RangeError object": { issue: 2608 },
-    "ReferenceError object": { issue: 2608 },
-    "SyntaxError object": { issue: 2608 },
-    "TypeError object": { issue: 2608 },
-    "URIError object": { issue: 2608 },
     "Blob basic": { issue: 2610 },
     "Blob unpaired high surrogate (invalid utf-8)": { issue: 2610 },
     "Blob unpaired low surrogate (invalid utf-8)": { issue: 2610 },
