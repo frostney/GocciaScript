@@ -221,8 +221,8 @@ const AREAS = [
       "request-headers.any.js": "needs wptserve and the location of the test",
       "request-referrer.any.js": "needs wptserve and the location of the test",
       "request-upload-421.any.js": "needs wptserve and the location of the test, from common/get-host-info.sub.js",
-      "request-upload.any.js": "every subtest fetches from wptserve, most with a ReadableStream body",
-      "request-upload.h2.any.js": "every subtest uploads a ReadableStream body to wptserve",
+      "request-upload.any.js": "every subtest uploads to wptserve, six of them a ReadableStream body",
+      "request-upload.h2.any.js": "its subtests upload a ReadableStream body to wptserve, or check stream and Request support, which GocciaScript does not ship",
       "response-null-body.any.js": "every subtest fetches from wptserve by a relative URL",
       "response-url.sub.any.js": "wptserve fills in its {{host}} and port placeholders",
       "scheme-blob.sub.any.js": "wptserve fills in its {{host}} and port placeholders",
@@ -234,7 +234,9 @@ const AREAS = [
   },
   {
     directory: "fetch/api/request",
-    run: {},
+    run: {
+      "request-consume.any.js": {},
+    },
     leftOut: {
       "forbidden-method.any.js": "its subtests construct a Request, which GocciaScript does not ship",
       "request-bad-port.any.js": "needs a proxy auto-config file that wptserve serves",
@@ -248,7 +250,6 @@ const AREAS = [
       "request-clone-readable-stream-body.any.js": "its subtests construct a Request, which GocciaScript does not ship",
       "request-constructor-init-body-override.any.js": "its subtests construct a Request, which GocciaScript does not ship",
       "request-consume-empty.any.js": "its subtests construct a Request, which GocciaScript does not ship",
-      "request-consume.any.js": "its subtests construct a Request, which GocciaScript does not ship",
       "request-disturbed.any.js": "its subtests construct a Request, which GocciaScript does not ship",
       "request-error.any.js": "its subtests construct a Request, which GocciaScript does not ship",
       "request-headers.any.js": "its subtests construct a Request, which GocciaScript does not ship",
