@@ -49,9 +49,15 @@ type
     RetIdx: Integer;
     Argc: Integer;
     Kind: Byte;          { 0 call, 1 construct (object result or this), 2 discard result }
+    { FastLoop's entries counted toward JitHot in this call while its template was not tried, the PC of the last
+      entry and the frame's template (JitEntryTpl): never reset, a stale record from an earlier call of the same
+      template in the slot is told from this call by its later PC, or costs one count at most }
+    JitEntries: Word;
+    JitEntryPC: Integer;
     { the optimizing tier's inlined frames in this frame's code while an embedded instruction of theirs runs: their
       descriptor (nil otherwise; InlinedFrameCount) }
     Inl: Pointer;
+    JitEntryTpl: PFuncTemplate;
   end;
 
   THandler = record
@@ -9039,11 +9045,30 @@ var
   U: PUpval;
   P: PByte;
   Bool: Boolean;
+  EnterJit: Boolean;
   IP: PQWord;   { the next instruction: a pointer, not Code[PC], saves FastLoop's spilled Code load per step }
 begin
   {$IFDEF GOCCIA_JIT}
-  { a compiled template's code first (it stops at an instruction it does not take) }
+  { a compiled template's code first (it stops at an instruction it does not take). A template not tried yet counts
+    each entry (XJitRun's JitCount), but one call's at most a quarter of JitHot: a few calls never make it hot, so a
+    long body run once or twice (a large literal, a set-up function), entered again further on after each
+    instruction FastLoop leaves to Execute, is not compiled for the rest of its calls. A later call of the template
+    in the frame's slot, or a loop, enters at or before the last entry's PC: a count of its own }
   if (JitEnabled = 1) and not JitBlocked and (Fr^.Tpl^.JitState <> 2) then
+  begin
+    if Fr^.Tpl^.JitState = 0 then
+    begin
+      if (PC <= Fr^.JitEntryPC) or (Fr^.JitEntryTpl <> Fr^.Tpl) then Fr^.JitEntries := 0;
+      { (a call's first entry always counts: JitHot 1 compiles at the first) }
+      EnterJit := (Fr^.JitEntries = 0) or (Fr^.JitEntries < JitHot div 4);
+      if EnterJit and (Fr^.JitEntries < High(Word)) then Inc(Fr^.JitEntries);
+      Fr^.JitEntryPC := PC;
+      Fr^.JitEntryTpl := Fr^.Tpl;
+    end
+    else EnterJit := True;
+  end
+  else EnterJit := False;
+  if EnterJit then
   begin
     PC := XJitRun(Fr, PC);
     if PC < 0 then begin InjectThrow := True; Exit(-1); end;   { a throw out of a call the code made }
