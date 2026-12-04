@@ -144,6 +144,47 @@ describe("the nesting clamp", () => {
     expect(order).toEqual(["cleanup", "fresh", "t2"]);
     expect(registry).toBeDefined();
   });
+
+  test("does not reach a timer started from a microtask a nested timer queued", async () => {
+    const order = [];
+    await new Promise((resolve) => {
+      setTimeout(() => order.push("t2"), 2);
+      nestedSix(() => {
+        queueMicrotask(() => setTimeout(() => order.push("fresh"), 0));
+      });
+      setTimeout(resolve, 10);
+    });
+    expect(order).toEqual(["fresh", "t2"]);
+  });
+
+  test("ends with a nested timer's callback that installs fake timers", async () => {
+    const order = [];
+    const registry = new FinalizationRegistry(() => {
+      useRealTimers();
+      order.push("cleanup");
+      setTimeout(() => order.push("fresh"), 0);
+    });
+    try {
+      await new Promise((resolve) => {
+        AbortSignal.timeout(2).addEventListener("abort", () => order.push("host2"));
+        AbortSignal.timeout(10).addEventListener("abort", resolve);
+        nestedSix(() => {
+          useFakeTimers();
+          queueMicrotask(() => {
+            let target = {};
+            registry.register(target, "held");
+            target = null;
+          });
+          queueMicrotask(() => Goccia.gc());
+          queueMicrotask(() => Goccia.gc());
+        });
+      });
+    } finally {
+      useRealTimers();
+    }
+    expect(order).toEqual(["cleanup", "fresh", "host2"]);
+    expect(registry).toBeDefined();
+  });
 });
 
 describe("timers a test body starts", () => {

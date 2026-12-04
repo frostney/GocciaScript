@@ -32,8 +32,9 @@ The queue did not clamp: a zero-period interval re-armed at the instant it ran, 
   The drain that runs while the tests run keeps running intervals until the report is done, as before.
 - Under real timers the queue applies HTML's nesting clamp to `setTimeout` and `setInterval`: a timer started from a
   timer's task nested more than 5 deep waits at least 4ms, so an interval started outside a timer runs six ticks at
-  once and each one after that 4ms after the last. A timer's task is its callback and the microtasks it queued; a task
-  that is not a timer's (a `FinalizationRegistry` cleanup, a `fetch` settling) has nesting level 0. The host's own
+  once and each one after that 4ms after the last. A timer's nesting level ends when its callback returns: HTML's
+  microtask checkpoint runs each microtask as the running task, so a microtask the callback queued, like a task that is
+  not a timer's (a `FinalizationRegistry` cleanup, a `fetch` settling), has nesting level 0. The host's own
   timers, `AbortSignal.timeout`'s, run DOM's "run steps after a timeout", which has no nesting level: they are not
   clamped and their tasks are not timer tasks. Fake timers keep Vitest's semantics and do not clamp.
 - An exception an interval's callback throws during a drain is a timer callback's exception (ADR 0214): the test

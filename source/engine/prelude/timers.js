@@ -43,14 +43,12 @@
   let nextId = 1;
   // real timers: the order timers were started in. An interval is started again once its callback and the
   // microtasks it queued have run (HTML "timer initialization steps" after Web IDL's script cleanup): it waits in
-  // rearmed until the event loop, having drained those microtasks, calls settle, before any other host job runs.
-  // Every timer that ran waits there too, as its task ends at that point: settle then leaves its nesting level
+  // rearmed until the event loop, having drained those microtasks, calls settle, before any other host job runs
   let nextOrder = 1;
   const rearmed = [];
   function settle() {
-    for (let i = 0; i < rearmed.length; i++) if (rearmed[i].interval >= 0) rearmed[i].order = nextOrder++;
+    for (let i = 0; i < rearmed.length; i++) rearmed[i].order = nextOrder++;
     rearmed.length = 0;
-    taskNesting = 0;
   }
   let fake = false;
   let now = 0;               // the clock: virtual ms under real timers, epoch ms under fake timers
@@ -60,7 +58,8 @@
   let frozenDate = null;     // setSystemTime without fake timers: the frozen epoch ms
   let ticking = 0;           // > 0 while an advance runs (a zero delay is then due at now + 1)
   // real timers: the timer nesting level of the task running now (HTML "timer initialization steps"), 0 outside a
-  // timer's task. A timer's task is its callback and the microtasks it queued, so it lasts until settle
+  // timer's callback. It ends when the callback returns: HTML's microtask checkpoint runs each microtask as the
+  // running task, so a microtask the callback queued, like a host task, is not a timer's task
   let taskNesting = 0;
   let parked = null;         // real timers: the first exception a callback threw while a test runner attributes it
   let banked = 0;            // fake timers: the fraction of a millisecond the advances have not yet moved
@@ -130,6 +129,8 @@
   function run(t) {
     if (fake && !faked(t)) { if (t.callAt > realNow) realNow = t.callAt; }
     else if (t.callAt > now) now = t.callAt;
+    // the level of the code that ran it (0, unless a callback advanced fake timers), back when the callback returns
+    const outer = taskNesting;
     if (!fake) taskNesting = t.nesting;
     // an interval is started again from its own task, one level deeper
     if (t.interval >= 0) { t.callAt += clamped(t.interval, t.nesting); t.nesting++; }
@@ -140,7 +141,8 @@
     n.asyncSet(t.ctx);
     try { ReflectApply(t.fn, undefined, t.args); } finally {
       n.asyncSet(saved);
-      if (!fake) defineProperty(rearmed, rearmed.length, { __proto__: null, value: t, writable: true, enumerable: true, configurable: true });
+      taskNesting = outer;
+      if (t.interval >= 0 && !fake) defineProperty(rearmed, rearmed.length, { __proto__: null, value: t, writable: true, enumerable: true, configurable: true });
     }
   }
 
@@ -160,7 +162,6 @@
   // an uncaught error, as a throwing queued callback does and as Node treats an exception that reaches its event loop
   let budget = LOOP_LIMIT;
   function fireNext(intervals, dueOnly, park) {
-    taskNesting = 0;
     if (hostTasks.length > 0) { ArrayPrototypeShift(hostTasks)(); return true; }
     // under fake timers only the host timers run here, on the real clock
     const t = earliest(dueOnly ? (fake ? realNow : now) : Infinity, intervals || oneShotPending(), fake);
@@ -176,7 +177,6 @@
   async function drainTest() {
     budget = LOOP_LIMIT;
     for (let i = 0; i < LOOP_LIMIT; i++) {
-      taskNesting = 0;
       const t = earliest(Infinity, fake || oneShotPending(), fake);
       if (t === undefined) break;
       try { run(t); } catch (e) { if (parked === null) parked = { error: e }; }

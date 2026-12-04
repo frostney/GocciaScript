@@ -4298,9 +4298,8 @@ begin
   while True do
   begin
     if not RunMicrotasks then Exit(False);
-    { a timer whose callback and microtasks have run ends its task now, before another host job (a
-      FinalizationRegistry cleanup, a fetch, embedder work) runs: an interval counts as started again, ahead of any
-      timer that job starts, and the job's timers are not nested in the timer's (ADR 0259) }
+    { an interval whose callback and microtasks have run counts as started again now, before another host job
+      (a FinalizationRegistry cleanup, a fetch, embedder work) can start a timer ahead of it }
     if IsObject(TimerRearmed) and (ArrayLen(ObjOf(TimerRearmed)) > 0) and IsCallable(SettleTimersV) and
       not CallValue(SettleTimersV, VUndefined, nil, 0, R) then Exit(False);
     HostPending := EmbedderWorkPending;
