@@ -737,7 +737,7 @@ RegExp embeds this generated UCD resource by default through `source/units/Gocci
 
 ### Generated Encoding Data
 
-`source/generated/Generated.EncodingData.pas` is produced by `scripts/generate-encoding-data.js` from `encodings.json` and `indexes.json` at one commit of the Encoding Standard's repository (whatwg/encoding; the commit is the script's default and is recorded in the unit): the labels of UTF-8, of the single-byte encodings, of x-user-defined and of UTF-16BE and UTF-16LE, sorted for the label lookup, and each single-byte encoding's index, with the one the script writes for x-user-defined (U+F780 to U+F7FF for the bytes 0x80 to 0xFF), which `TextDecoder` decodes with ([Built-ins](built-ins.md#textdecoder)). Run it again with a newer commit to take the standard's changes.
+`source/generated/Generated.EncodingData.pas` is produced by `scripts/generate-encoding-data.js` from `encodings.json` and `indexes.json` at one commit of the Encoding Standard's repository (whatwg/encoding; the commit is the script's default and is recorded in the unit): the labels of every encoding but the replacement encoding, sorted for the label lookup; each single-byte encoding's index, with the one the script writes for x-user-defined (U+F780 to U+F7FF for the bytes 0x80 to 0xFF); and the indexes the legacy multi-byte decoders read (index gb18030 and its ranges, index Big5, index jis0208, index jis0212 and index EUC-KR), each trimmed to the pointers from its first to its last with a code point, which `TextDecoder` decodes with ([Built-ins](built-ins.md#textdecoder)). Run it again with a newer commit to take the standard's changes.
 
 ## CI/CD
 
