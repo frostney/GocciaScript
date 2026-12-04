@@ -30,9 +30,12 @@ The queue did not clamp: a zero-period interval re-armed at the instant it ran, 
 - Every real-timer drain runs the intervals in due order with the other timers while a timer that is not an interval
   is pending. Once only intervals are left, the drain ends there, so an uncleared interval still cannot keep it going.
   The drain that runs while the tests run keeps running intervals until the report is done, as before.
-- Under real timers the queue applies HTML's nesting clamp: a timer started from a timer's task nested more than 5
-  deep, or an interval's tick past its fifth, waits at least 4ms. A timer's task is its callback and the microtasks it
-  queued. Fake timers keep Vitest's semantics and do not clamp.
+- Under real timers the queue applies HTML's nesting clamp to `setTimeout` and `setInterval`: a timer started from a
+  timer's task nested more than 5 deep waits at least 4ms, so an interval started outside a timer runs six ticks at
+  once and each one after that 4ms after the last. A timer's task is its callback and the microtasks it queued; a task
+  that is not a timer's (a `FinalizationRegistry` cleanup, a `fetch` settling) has nesting level 0. The host's own
+  timers, `AbortSignal.timeout`'s, run DOM's "run steps after a timeout", which has no nesting level: they are not
+  clamped and their tasks are not timer tasks. Fake timers keep Vitest's semantics and do not clamp.
 - An exception an interval's callback throws during a drain is a timer callback's exception (ADR 0214): the test
   runner attributes it to the unit that scheduled the interval, and elsewhere it fails the run.
 

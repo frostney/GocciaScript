@@ -375,7 +375,7 @@
         throw new TypeError("Failed to execute 'timeout' on 'AbortSignal': Value is outside the 'unsigned long long' value range.");
       const s = AbortSignal.#create();
       s.#deadline = n.hrNow() + ms;
-      shared.timers.add(() => { if (!s.#aborted) s.#timeOut(); }, ms, [], false);
+      shared.timers.add(() => { if (!s.#aborted) s.#timeOut(); }, ms, [], false, true);
       return s;
     }
     static any(signals) {

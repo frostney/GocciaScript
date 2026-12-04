@@ -1,7 +1,9 @@
 /*---
-description: intervals a test file starts while it loads run with its other timers (#2599)
+description: intervals a test file starts while it loads run with its other timers, and HTML's nesting clamp (#2599)
 features: [Timers]
 ---*/
+
+import { useFakeTimers, useRealTimers, getTimerCount } from "goccia:timers";
 
 // Started while the file loads, as web-platform-tests' async tests start
 // theirs. The load-phase drain runs every timer in due order, the intervals
@@ -58,8 +60,89 @@ describe("timers a test file starts while it loads", () => {
     clearInterval(zero);
   });
 
-  test("a nested zero-delay chain is clamped to 4ms past the fifth level", () => {
+  test("a nested zero-delay chain is clamped to 4ms past the sixth level", () => {
     expect(chain).toEqual([1, 2, 3, 4, 5, 6, 7, 8, "t10", 9]);
+  });
+});
+
+describe("timers a test body leaves when it returns", () => {
+  const order = [];
+  test("starts an interval and a timeout and returns", () => {
+    let n = 0;
+    const id = setInterval(() => {
+      order.push(`i${n}`);
+      if (++n === 3) clearInterval(id);
+    }, 10);
+    setTimeout(() => order.push("t25"), 25);
+    expect(order).toEqual([]);
+  });
+
+  test("the drain after it ran the interval with the timeout, and stopped once only the interval was left", () => {
+    expect(order).toEqual(["i0", "i1", "t25"]);
+  });
+});
+
+describe("a callback that installs fake timers during the drain after a test", () => {
+  let runs = 0;
+  test("leaves a real timeout that installs them", () => {
+    setTimeout(() => {
+      useFakeTimers(0);
+      setInterval(() => { runs += 1; }, 1);
+      setTimeout(() => { runs += 1; }, 10);
+    }, 0);
+  });
+
+  test("leaves their timers to the fake timers' API", () => {
+    expect(runs).toBe(0);
+    expect(getTimerCount()).toBe(2);
+    useRealTimers();
+  });
+});
+
+// a timer task nested 6 deep: the timers it starts are clamped, but only those
+const nestedSix = (work) => {
+  const nest = (level) => {
+    if (level < 6) setTimeout(() => nest(level + 1), 0);
+    else work();
+  };
+  setTimeout(() => nest(1), 0);
+};
+
+describe("the nesting clamp", () => {
+  test("does not delay an AbortSignal.timeout started from a nested timer", async () => {
+    const order = [];
+    await new Promise((resolve) => {
+      setTimeout(() => order.push("t2"), 2);
+      nestedSix(() => {
+        AbortSignal.timeout(1).addEventListener("abort", () => order.push("abort"));
+        setTimeout(() => order.push("t-clamped"), 1);
+      });
+      setTimeout(resolve, 10);
+    });
+    expect(order).toEqual(["abort", "t2", "t-clamped"]);
+  });
+
+  test("does not reach a timer started from a host task after a nested timer's", async () => {
+    const order = [];
+    const registry = new FinalizationRegistry(() => {
+      order.push("cleanup");
+      setTimeout(() => order.push("fresh"), 0);
+    });
+    await new Promise((resolve) => {
+      setTimeout(() => order.push("t2"), 2);
+      nestedSix(() => {
+        queueMicrotask(() => {
+          let target = {};
+          registry.register(target, "held");
+          target = null;
+        });
+        queueMicrotask(() => Goccia.gc());
+        queueMicrotask(() => Goccia.gc());
+      });
+      setTimeout(resolve, 10);
+    });
+    expect(order).toEqual(["cleanup", "fresh", "t2"]);
+    expect(registry).toBeDefined();
   });
 });
 

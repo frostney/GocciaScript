@@ -41,12 +41,14 @@
   let nextId = 1;
   // real timers: the order timers were started in. An interval is started again once its callback and the
   // microtasks it queued have run (HTML "timer initialization steps" after Web IDL's script cleanup): it waits in
-  // rearmed until the event loop, having drained those microtasks, calls settle, before any other host job runs
+  // rearmed until the event loop, having drained those microtasks, calls settle, before any other host job runs.
+  // Every timer that ran waits there too, as its task ends at that point: settle then leaves its nesting level
   let nextOrder = 1;
   const rearmed = [];
   function settle() {
-    for (let i = 0; i < rearmed.length; i++) rearmed[i].order = nextOrder++;
+    for (let i = 0; i < rearmed.length; i++) if (rearmed[i].interval >= 0) rearmed[i].order = nextOrder++;
     rearmed.length = 0;
+    taskNesting = 0;
   }
   let fake = false;
   let now = 0;               // the clock: virtual ms under real timers, epoch ms under fake timers
@@ -55,7 +57,7 @@
   let frozenDate = null;     // setSystemTime without fake timers: the frozen epoch ms
   let ticking = 0;           // > 0 while an advance runs (a zero delay is then due at now + 1)
   // real timers: the timer nesting level of the task running now (HTML "timer initialization steps"), 0 outside a
-  // timer's task. A timer's task is its callback and the microtasks it queued, so it lasts until the next fireNext
+  // timer's task. A timer's task is its callback and the microtasks it queued, so it lasts until settle
   let taskNesting = 0;
   let parked = null;         // real timers: the first exception a callback threw while a test runner attributes it
   let banked = 0;            // fake timers: the fraction of a millisecond the advances have not yet moved
@@ -77,13 +79,15 @@
   // waits at least 4ms, so a zero-delay chain or interval lets the clock move on to the timers due after it
   const MAX_NESTING = 5, NESTED_MIN_DELAY = 4;
   function clamped(delay, nesting) { return !fake && nesting > MAX_NESTING && delay < NESTED_MIN_DELAY ? NESTED_MIN_DELAY : delay; }
-  function add(handler, ms, args, repeat) {
+  // host: the host's own timer (AbortSignal.timeout's), HTML "run steps after a timeout", which has no nesting level:
+  // it is not clamped, and its task is not a timer task, so a timer started from it starts at nesting level 0
+  function add(handler, ms, args, repeat, host = false) {
     if (typeof handler !== 'function') throw new TypeError('The "callback" argument must be of type function');
     const id = nextId++;
-    let delay = clamped(delayOf(ms), taskNesting);
+    let delay = host ? delayOf(ms) : clamped(delayOf(ms), taskNesting);
     if (delay === 0 && ticking > 0) delay = 1;
     MapPrototypeSet(queue, id, { id, callAt: now + delay, createdAt: now, order: nextOrder++, fn: handler, args, interval: repeat ? delayOf(ms) : -1,
-      ctx: n.asyncGet(), nesting: taskNesting + 1 });
+      ctx: n.asyncGet(), nesting: host ? 0 : taskNesting + 1 });
     return id;
   }
   function clear(id) {
@@ -120,7 +124,7 @@
     n.asyncSet(t.ctx);
     try { ReflectApply(t.fn, undefined, t.args); } finally {
       n.asyncSet(saved);
-      if (t.interval >= 0 && !fake) defineProperty(rearmed, rearmed.length, { __proto__: null, value: t, writable: true, enumerable: true, configurable: true });
+      if (!fake) defineProperty(rearmed, rearmed.length, { __proto__: null, value: t, writable: true, enumerable: true, configurable: true });
     }
   }
 
@@ -161,8 +165,10 @@
         if (t === undefined) break;
         try { run(t); } catch (e) { if (parked === null) parked = { error: e }; }
         await yieldTask();
+        // a callback installed fake timers: their queue is the fake timers' API's to run, as at a drain under them
+        if (fake) break;
       }
-      MapPrototypeClear(queue);
+      if (!fake) MapPrototypeClear(queue);
     }
     const p = parked;
     parked = null;
