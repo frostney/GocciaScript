@@ -18,6 +18,18 @@ export default {
   "dom/events/EventTarget-removeEventListener.any.js": {
     "removing a null event listener should succeed": { issue: 2596 },
   },
+  "FileAPI/blob/Blob-constructor-detached-buffer.any.js": {
+    "Blob from a detached ArrayBufferView should be empty": { leftOut: "needs MessageChannel, which GocciaScript does not ship (#1562)" },
+    "Blob from a detached ArrayBufferView with offset should be empty": { leftOut: "needs MessageChannel, which GocciaScript does not ship (#1562)" },
+    "Blob from a detached ArrayBuffer should be empty": { leftOut: "needs MessageChannel, which GocciaScript does not ship (#1562)" },
+    "Blob from a detached ArrayBufferView mixed with string, detached part ignored": { leftOut: "needs MessageChannel, which GocciaScript does not ship (#1562)" },
+  },
+  "FileAPI/blob/Blob-constructor.any.js": {
+    "Passing a FrozenArray as the blobParts array should work (FrozenArray<MessagePort>).": { leftOut: "needs MessageChannel, which GocciaScript does not ship (#1562)" },
+  },
+  "FileAPI/blob/Blob-newobject.any.js": {
+    "Blob.stream() returns [NewObject]": { leftOut: "Blob.stream() needs ReadableStream, which GocciaScript does not ship (#1562)" },
+  },
   "html/webappapis/atob/base64.any.js": {
     "atob() setup.": { leftOut: "its atob() subtests come from fetch/data-urls/resources/base64.json, which it fetches from wptserve by a relative URL" },
   },
