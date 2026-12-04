@@ -67,6 +67,11 @@ var
   OptMathFns: array[0..4] of Pointer;
   { Goccia.Builtins' String.prototype.charCodeAt: the baseline JIT's call stub reads a code unit inline for it }
   JitCharCodeAtFn: Pointer = nil;
+  { Goccia.Builtins' Math.floor and Goccia.TypedArrays' DataView.prototype.getFloat64 and setFloat64: the call stub
+    computes their common cases inline }
+  JitFloorFn: Pointer = nil;
+  JitDVGetF64Fn: Pointer = nil;
+  JitDVSetF64Fn: Pointer = nil;
   RootCheck: Boolean = False;
   { 10.5.9 Proxy [[Set]] (Goccia.ObjModel): Ok is the [[Set]] result }
   ProxySetHook: function(PV: TValue; Key: PStr; V, Receiver: TValue; var Ok: Boolean): Boolean = nil;

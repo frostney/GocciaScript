@@ -24,7 +24,7 @@ type
 const
   jAX = 0; jCX = 1; jDX = 2; jBX = 3; jSP = 4; jBP = 5; jSI = 6; jDI = 7;
   jR8 = 8; jR9 = 9; jR10 = 10; jR11 = 11; jR12 = 12; jR13 = 13; jR14 = 14; jR15 = 15;
-  ccO = 0; ccB = 2; ccAE = 3; ccE = 4; ccNE = 5; ccBE = 6; ccA = 7; ccS = 8; ccP = $A; ccL = $C; ccGE = $D;
+  ccO = 0; ccB = 2; ccAE = 3; ccE = 4; ccNE = 5; ccBE = 6; ccA = 7; ccS = 8; ccNS = 9; ccP = $A; ccL = $C; ccGE = $D;
   ccLE = $E; ccG = $F;
   JIT_MAX_CODE_BYTES = 4 * 1024 * 1024;
   { membarrier(2) commands (linux/membarrier.h) }
@@ -4445,10 +4445,157 @@ procedure JitBuildCallStub;
 var Slow: array[0..47] of Integer; NSlow, K, L1, L2, L3, LRet0, LRet1, LRet2, LRet3, LRet4, LNat, LNatDone: Integer;
   LGen, LNatOk, LNatThrow, LNatAt, LUnc: Integer;
   LG1, LG2, LG3, LThisDone, LThisDone2: Integer; P: PByte;
+  Gen: array[0..47] of Integer; NGen: Integer; Done: array[0..7] of Integer; NDone: Integer;
   procedure AddS(L: Integer); begin Slow[NSlow] := L; Inc(NSlow); end;
+  procedure AddG(L: Integer); begin Gen[NGen] := L; Inc(NGen); end;     { to the general native call }
+  procedure AddD(L: Integer); begin Done[NDone] := L; Inc(NDone); end;  { done: eax 0, the result in R[A] }
+  { V (a register other than rdx) not a pointer to a cell of kind Ck: the general native call; else V the cell }
+  procedure GenIfNotCell(V: Integer; Ck: Byte);
+  begin
+    TagOf(jDX, V);
+    AluRI(7, jDX, TAG_PTR_HI, False); AddG(JccFwd(ccNE));
+    MovRI(jDX, PTR_MASK);
+    AluRR($21, V, jDX, True);
+    CmpBMI(V, 4, Ck); AddG(JccFwd(ccNE));
+  end;
+  { V (a register other than rdx) not an int: the general native call }
+  procedure GenIfNotInt(V: Integer);
+  begin
+    TagOf(jDX, V);
+    AluRI(7, jDX, TAG_INT_HI, False); AddG(JccFwd(ccNE));
+  end;
+  { DataView.prototype.getFloat64 / setFloat64 (Fn, rax the callee) as DVAccessFast's case: this a DataView of a
+    fixed length over a fixed, unshared, mutable buffer of its own bytes (an int length), an int index whose eight
+    bytes are inside the view, (set) a Number value, littleEndian true, false or missing; anything else the general
+    native call, before anything is written }
+  { rsi (the native's code) not Fn: the returned forward jump }
+  function IfNotNative(Fn: Pointer): Integer;
+  begin
+    if PtrUInt(Fn) <= $7FFFFFFF then AluRI(7, jSI, Integer(PtrUInt(Fn)), True)
+    else begin MovRI(jDX, QWord(PtrUInt(Fn))); AluRR($39, jSI, jDX, True); end;
+    Result := JccFwd(ccNE);
+  end;
+  procedure EmitDVF64(Fn: Pointer; IsSet: Boolean);
+  var LNext, L1, L2, L3: Integer; LEArg: Integer;
+  begin
+    LNext := IfNotNative(Fn);
+    JB($41); JB($0F); JB($B7); JB($F6);                            { movzx esi, r14w: Argc }
+    AluRI(7, jSI, Ord(IsSet) + 1, False); AddG(JccFwd(ccB));
+    if IsSet then
+    begin
+      { the value, as a double in xmm0 }
+      MovRM(jCX, jR13, 24);
+      TagOf(jDX, jCX);
+      AluRI(7, jDX, TAG_INT_HI, False); L1 := JccFwd(ccNE);
+      Cvt32ToX(0, jCX);
+      L2 := JmpFwd;
+      PatchHere(L1);
+      MovRI(jDX, DOUBLE_LIMIT);
+      AluRR($39, jCX, jDX, True); AddG(JccFwd(ccAE));
+      MovqXR(0, jCX);
+      PatchHere(L2);
+    end;
+    { this: a DataView (rcx) }
+    MovRM(jCX, jR13, 8);
+    GenIfNotCell(jCX, ckObject);
+    CmpBMI(jCX, PtrInt(@PObj(nil)^.OKind), okDataView); AddG(JccFwd(ccNE));
+    { the index: an int >= 0 (rdx, zero-extended) }
+    MovRM(jR8, jR13, 16);
+    GenIfNotInt(jR8);
+    AluRR($85, jR8, jR8, False); AddG(JccFwd(ccS));
+    JRex(False, jR8, 0, jR8); JB($89); JModRR(jR8, jR8);           { mov r8d, r8d }
+    MovRR(jDX, jR8);
+    { the view's length: an int >= 0 (r8), the index's eight bytes inside it }
+    MovRM(jR8, jCX, PtrInt(@PObj(nil)^.Aux2));
+    MovRR(jR9, jR8); ShiftRI(5, jR9, 48, True);
+    AluRI(7, jR9, TAG_INT_HI, False); AddG(JccFwd(ccNE));
+    AluRR($85, jR8, jR8, False); AddG(JccFwd(ccS));
+    JRex(False, jR8, 0, jR8); JB($89); JModRR(jR8, jR8);           { mov r8d, r8d }
+    LeaRM(jR9, jDX, 8);
+    AluRR($39, jR9, jR8, True); AddG(JccFwd(ccA));                 { cmp r9, r8: index + 8 > the length }
+    { the buffer (r10): its flags clear, its length an int, the view's offset + length inside it }
+    MovRM(jR10, jCX, PtrInt(@PObj(nil)^.Aux1));
+    MovRI(jR11, PTR_MASK);
+    AluRR($21, jR10, jR11, True);
+    TestBMI(jR10, PtrInt(@PObj(nil)^.OFlags), bfShared or bfResizable or bfDetached or bfImmutable or bfExternal);
+    AddG(JccFwd(ccNE));
+    MovRM(jR11, jR10, PtrInt(@PObj(nil)^.Aux2));
+    MovRR(jR9, jR11); ShiftRI(5, jR9, 48, True);
+    AluRI(7, jR9, TAG_INT_HI, False); AddG(JccFwd(ccNE));
+    JRex(False, jR11, 0, jR11); JB($89); JModRR(jR11, jR11);       { mov r11d, r11d }
+    Mov32RM(jR9, jCX, PtrInt(@PObj(nil)^.Pad));
+    AluRR($01, jR9, jR8, True);
+    AluRR($39, jR9, jR11, True); AddG(JccFwd(ccA));                { cmp r9, r11: offset + length > the buffer's }
+    { littleEndian (r9): edi 1 for true, 0 for false or missing }
+    MovRI(jR9, VUndefined);
+    LEArg := Ord(IsSet) + 2;
+    AluRI(7, jSI, LEArg, False); L1 := JccFwd(ccB);
+    MovRM(jR9, jR13, 8 + LEArg * 8);
+    PatchHere(L1);
+    AluRR($31, jDI, jDI, False);
+    MovRI(jR11, VTrue);
+    AluRR($39, jR9, jR11, True); L1 := JccFwd(ccNE);
+    MovRI(jDI, 1);
+    L2 := JmpFwd;
+    PatchHere(L1);
+    MovRI(jR11, VFalse);
+    AluRR($39, jR9, jR11, True); L3 := JccFwd(ccE);
+    MovRI(jR11, VUndefined);
+    AluRR($39, jR9, jR11, True); AddG(JccFwd(ccNE));
+    PatchHere(L3); PatchHere(L2);
+    { the element's address (r11, less the bytes' header): the buffer's bytes + the view's offset + the index }
+    MovRM(jR11, jR10, PtrInt(@PObj(nil)^.Aux1));
+    MovRI(jR8, PTR_MASK);
+    AluRR($21, jR11, jR8, True);
+    Mov32RM(jR9, jCX, PtrInt(@PObj(nil)^.Pad));
+    AluRR($01, jR11, jR9, True);
+    AluRR($01, jR11, jDX, True);
+    if IsSet then
+    begin
+      MovqRX(jAX, 0);
+      AluRR($85, jDI, jDI, False); L1 := JccFwd(ccNE);
+      JB($48); JB($0F); JB($C8);                                   { bswap rax }
+      PatchHere(L1);
+      MovMR(jR11, PtrInt(@PBytes(nil)^.Data), jAX);
+      MovRI(jAX, VUndefined);
+      MovMR(jR13, 0, jAX);
+    end
+    else
+    begin
+      MovRM(jAX, jR11, PtrInt(@PBytes(nil)^.Data));
+      AluRR($85, jDI, jDI, False); L1 := JccFwd(ccNE);
+      JB($48); JB($0F); JB($C8);                                   { bswap rax }
+      PatchHere(L1);
+      { MkNumber: an int when it is one (not -0), a NaN the canonical one, else the double }
+      MovqXR(0, jAX);
+      SseRR($66, $2E, 0, 0);                                       { ucomisd xmm0, xmm0 }
+      L1 := JccFwd(ccP);
+      CvtTX32(jCX, 0);
+      Cvt32ToX(1, jCX);
+      SseRR($66, $2E, 0, 1);
+      L2 := JccFwd(ccNE);
+      AluRR($85, jCX, jCX, False); L3 := JccFwd(ccNE);
+      AluRR($85, jAX, jAX, True);
+      LEArg := JccFwd(ccS);                                        { -0: the double }
+      PatchHere(L3);
+      JRex(False, jAX, 0, jCX); JB($8B); JModRR(jAX, jCX);         { mov eax, ecx }
+      MovRI(jCX, TAG_INT);
+      AluRR($09, jAX, jCX, True);
+      L3 := JmpFwd;
+      PatchHere(L1);
+      MovRI(jAX, CANON_NAN);
+      PatchHere(L2); PatchHere(LEArg); PatchHere(L3);
+      MovMR(jR13, 0, jAX);
+    end;
+    AluRR($31, jAX, jAX, False);
+    AddD(JmpFwd);
+    PatchHere(LNext);
+  end;
 begin
   JitLen := 0;
   NSlow := 0;
+  NGen := 0;
+  NDone := 0;
   LNatDone := -1;
   JB($41); JB($55); JB($41); JB($56); JB($41); JB($57);          { push r13; push r14; push r15: rsp aligned }
   JB($4C); JB($8D); JB($2C); JB($CB);                              { lea r13, [rbx + rcx * 8]: &R[A] }
@@ -4578,11 +4725,12 @@ begin
   JB($E9); JD(Cardinal(LNatAt - (JitLen + 4)));
   PatchHere(LUnc);
   CmpBMI(jAX, PtrInt(@PObj(nil)^.OKind), okNative); AddS(JccFwd(ccNE));
+  { rsi the native's code, for the natives computed here (each match may then use rsi) }
+  MovRM(jSI, jAX, PtrInt(@PObj(nil)^.Native));
   LGen := -1;
   if JitCharCodeAtFn <> nil then
   begin
-    MovRI(jDX, QWord(PtrUInt(JitCharCodeAtFn)));
-    CmpRM(jDX, jAX, PtrInt(@PObj(nil)^.Native)); LGen := JccFwd(ccNE);
+    LGen := IfNotNative(JitCharCodeAtFn);
     JB($41); JB($81); JB($FE); JD(1);                              { cmp r14d, 1: one argument, this given }
     AddS(JccFwd(ccNE));
     MovRI(jDX, QWord(PtrUInt(@MultiRealmAny)));
@@ -4621,6 +4769,46 @@ begin
     rooted across the call: restored as undefined), the depth and the stack within bounds. StackTop the
     arguments' end while it runs (restored after), NativeData and NativeSelf set; the result in R[A] }
   if LGen >= 0 then PatchHere(LGen);
+  { Math.floor of an int (itself) or of a double whose floor is an int32 (an int; -0 itself); anything else the
+    general native call }
+  if JitFloorFn <> nil then
+  begin
+    LGen := IfNotNative(JitFloorFn);
+    JB($66); JB($41); JB($83); JB($FE); JB(1);                    { cmp r14w, 1: an argument }
+    AddG(JccFwd(ccB));
+    MovRM(jCX, jR13, 16);
+    TagOf(jDX, jCX);
+    AluRI(7, jDX, TAG_INT_HI, False); L1 := JccFwd(ccNE);
+    MovMR(jR13, 0, jCX);
+    AluRR($31, jAX, jAX, False);
+    AddD(JmpFwd);
+    PatchHere(L1);
+    MovRI(jDX, DOUBLE_LIMIT);
+    AluRR($39, jCX, jDX, True); AddG(JccFwd(ccAE));
+    MovqXR(0, jCX);
+    CvtTX32(jDX, 0);                                               { edx: the double truncated }
+    AluRI(7, jDX, -2147483647 - 1, False); AddG(JccFwd(ccE));    { out of range, NaN (or -2^31 itself) }
+    Cvt32ToX(1, jDX);
+    SseRR($66, $2E, 1, 0);                                         { ucomisd xmm1, xmm0 }
+    L1 := JccFwd(ccBE);
+    AluRI(5, jDX, 1, False);                                       { truncated up (a negative fraction): one less }
+    PatchHere(L1);
+    AluRR($85, jDX, jDX, False); L1 := JccFwd(ccNE);
+    AluRR($85, jCX, jCX, True); L2 := JccFwd(ccNS);
+    MovMR(jR13, 0, jCX);                                           { -0: itself }
+    AluRR($31, jAX, jAX, False);
+    AddD(JmpFwd);
+    PatchHere(L1); PatchHere(L2);
+    MovRI(jCX, TAG_INT);
+    AluRR($09, jDX, jCX, True);
+    MovMR(jR13, 0, jDX);
+    AluRR($31, jAX, jAX, False);
+    AddD(JmpFwd);
+    PatchHere(LGen);
+  end;
+  if JitDVGetF64Fn <> nil then EmitDVF64(JitDVGetF64Fn, False);
+  if JitDVSetF64Fn <> nil then EmitDVF64(JitDVSetF64Fn, True);
+  for K := 0 to NGen - 1 do PatchHere(Gen[K]);
   MovRI(jDX, QWord(PtrUInt(@FuncCallNative)));
   MovRM(jDX, jDX, 0);
   CmpRM(jDX, jAX, PtrInt(@PObj(nil)^.Native)); AddS(JccFwd(ccE));
@@ -4709,6 +4897,7 @@ begin
   MovRI(jAX, $FFFFFFFF);
   PatchHere(LRet0); PatchHere(LRet1); PatchHere(LRet2); PatchHere(LRet3); PatchHere(LRet4);
   if LNatDone >= 0 then PatchHere(LNatDone);
+  for K := 0 to NDone - 1 do PatchHere(Done[K]);
   PatchHere(LNatOk); PatchHere(LNatThrow);
   JB($41); JB($5F); JB($41); JB($5E); JB($41); JB($5D); JB($C3);  { pop r15; pop r14; pop r13; ret }
   { the second entry (JitCallStubObj): as the first, with rax the callee's object (a call site's checks found it

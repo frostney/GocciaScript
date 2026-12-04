@@ -1229,6 +1229,7 @@ begin
   Def(DataViewProtoV, 'getFloat16', DVG9, 1); Def(DataViewProtoV, 'setFloat16', DVS9, 2);
   Def(DataViewProtoV, 'getFloat32', DVG7, 1); Def(DataViewProtoV, 'setFloat32', DVS7, 2);
   Def(DataViewProtoV, 'getFloat64', DVG8, 1); Def(DataViewProtoV, 'setFloat64', DVS8, 2);
+  JitDVGetF64Fn := @DVG8; JitDVSetF64Fn := @DVS8;
   Def(DataViewProtoV, 'getBigInt64', DVG10, 1); Def(DataViewProtoV, 'setBigInt64', DVS10, 2);
   Def(DataViewProtoV, 'getBigUint64', DVG11, 1); Def(DataViewProtoV, 'setBigUint64', DVS11, 2);
   Tag(DataViewProtoV, 'DataView');
