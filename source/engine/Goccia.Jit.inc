@@ -6288,6 +6288,15 @@ begin
     JitInstr(T, PC, T^.Code[PC]);
     {$IFDEF GOCCIA_JITSTATS}Inc(JitOpBytes[T^.Code[PC] and $FF], JitLen - JitNative[PC]); Inc(JitOpCount[T^.Code[PC] and $FF]);{$ENDIF}
     JitTakenAt[PC] := JitTaken;
+    { past what JitPublish takes: the template stays interpreted (a long run-once initializer, such as a large
+      literal, is not emitted to the end only to be dropped) }
+    if JitLen > JIT_MAX_CODE_BYTES then
+    begin
+      FreeMem(Table);
+      if Info <> nil then Dispose(Info);
+      JitInfo := nil;
+      Exit;
+    end;
   end;
   { past the end (never reached: the last instruction is a return) }
   JmpExit(T^.CodeLen - 1);
