@@ -6061,6 +6061,30 @@ begin
         OExit[K] := True;
         OEmbed[K] := False;
       end;
+  { a loop's region ends at the header of a loop of the template's own code outside the outermost loop that holds
+    its own (a loop before or after that nest: the baseline runs on into it, and its back edge enters its own
+    region); a rebuild after the function's later loops warmed up would otherwise take them all in, one region the
+    size of the function compiled again for each loop. Loops in the same nest stay in (a sibling inner loop cut off
+    would leave each outer iteration to the baseline) }
+  if PC > 0 then
+  begin
+    { [R1 .. R2]: the entry loop's span, widened to each loop that encloses it }
+    R1 := PC; R2 := PC;
+    for K := PC to OT^.CodeLen - 1 do
+      if (OOpOf(OT^.Code[K]) = opJmp) and (K + 1 + OC(OT^.Code[K]) = PC) then R2 := K;
+    repeat
+      Grew := False;
+      for K := 0 to OT^.CodeLen - 1 do
+        if (OOpOf(OT^.Code[K]) = opJmp) and (K + 1 + OC(OT^.Code[K]) <= K) and (K + 1 + OC(OT^.Code[K]) <= R1) and
+           (K >= R2) and ((K + 1 + OC(OT^.Code[K]) < R1) or (K > R2)) then
+        begin
+          R1 := K + 1 + OC(OT^.Code[K]); R2 := K; Grew := True;
+        end;
+    until not Grew;
+    for K := 0 to OT^.CodeLen - 1 do
+      if (OOpOf(OT^.Code[K]) = opJmp) and (K + 1 + OC(OT^.Code[K]) <= K) and
+         ((K < R1) or (K + 1 + OC(OT^.Code[K]) > R2)) then OExit[K + 1 + OC(OT^.Code[K])] := True;
+  end;
   { the registers nested functions capture }
   SetLength(OCaptured, ORegs);
   for R := 0 to ORegs - 1 do OCaptured[R] := False;
