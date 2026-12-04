@@ -22,7 +22,7 @@ test("File", async () => {
   const f = expectClean(wire.construct("globalThis.File", ["ab", new Uint8Array([99])], "f.txt", { type: "Text/Plain", lastModified: 7 }), ARRAY_ITERATION);
   wire.covers("File.prototype", f, [["name", [], "f.txt"], ["lastModified", [], 7]]);
   expect(expectClean(await wire.invokeAsync("Blob.prototype.text", f))).toBe("abc");
-  expect(expectClean(wire.construct("globalThis.File", [], "g")).lastModified > 0).toBe(true);
+  expect(expectClean(wire.construct("globalThis.File", [], "g"), ARRAY_ITERATION).lastModified > 0).toBe(true);
 });
 
 test("Headers", () => {

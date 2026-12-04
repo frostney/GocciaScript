@@ -82,7 +82,7 @@ describe("File constructor", () => {
 
   test("options that are not an object are a TypeError", () => {
     for (const bad of [123, true, "abc"]) expect(() => new File([], "a", bad)).toThrow(TypeError);
-    for (const ok of [null, undefined, [1], /r/, function () {}]) expect(new File(["x"], "a", ok).size).toBe(1);
+    for (const ok of [null, undefined, [1], /r/, () => {}]) expect(new File(["x"], "a", ok).size).toBe(1);
   });
 
   test("a File is a Blob part, and slice returns a Blob", async () => {
@@ -119,7 +119,7 @@ describe("File constructor", () => {
     const original = new File(["abc"], "a");
     const BlobProto = Object.getPrototypeOf(File);
     let called = false;
-    Object.setPrototypeOf(File, function () { called = true; return {}; });
+    Object.setPrototypeOf(File, class { constructor() { called = true; return {}; } });
     try {
       const made = new File(["x"], "b");
       const clone = structuredClone(original);
@@ -135,8 +135,8 @@ describe("File constructor", () => {
   });
 
   test("Reflect.construct with a new target whose prototype is not an object makes a File", () => {
-    function NT() {}
-    NT.prototype = null;
+    // a bound constructor has no prototype property
+    const NT = class {}.bind(null);
     const f = Reflect.construct(File, [[], "a"], NT);
     expect(Object.getPrototypeOf(f)).toBe(File.prototype);
     expect(f.name).toBe("a");
@@ -144,7 +144,8 @@ describe("File constructor", () => {
 
   test("the new target's prototype is read once, after the arguments convert", () => {
     const order = [];
-    const NT = new Proxy(function () {}, {
+    // over a bound constructor, which has no prototype property of its own for the trap to agree with
+    const NT = new Proxy(class {}.bind(null), {
       get(t, k) { if (k === "prototype") order.push("prototype"); return k === "prototype" ? File.prototype : t[k]; },
     });
     Reflect.construct(File, [[], { toString() { order.push("name"); return "n"; } }], NT);
@@ -156,7 +157,7 @@ describe("File constructor", () => {
     const bits = {
       get [Symbol.iterator]() {
         gets++;
-        return function* () { yield "x"; };
+        return { *gen() { yield "x"; } }.gen;
       },
     };
     expect(new File(bits, "a").size).toBe(1);
