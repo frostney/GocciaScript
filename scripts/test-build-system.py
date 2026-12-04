@@ -193,10 +193,12 @@ with tempfile.TemporaryDirectory(prefix="goccia-build-check-") as directory:
     output = run("tests", "--test=Alpha", success=False)
     assert len(traces()) == 2 and output.count("retrying once") == 1
     # Running is optional, and a test failure is a build-tool failure.
-    (root / "source/shared/Alpha.Test.pas").write_text("program Bad; begin Halt(7); end.\n")
+    # Its stderr reaches the log, so the cause shows.
+    (root / "source/shared/Alpha.Test.pas").write_text(
+        "program Bad; begin WriteLn(StdErr, 'alpha wrote this to stderr'); Halt(7); end.\n")
     run("tests", "--test=Alpha")
     output = run("tests", "--test=Alpha", "--run-tests", success=False)
-    assert "Test program failed:" in output
+    assert "Test program failed:" in output and "alpha wrote this to stderr" in output, output
 
     # A prelude is UTF-8 text: build.pas writes it as a Pascal constant that
     # holds its UTF-16 code units, which a delphiunicode program compiles to
