@@ -56,6 +56,30 @@ postprocessors = [
   # 0.19.0: #2456 is breaking for code that read HTML-like comments without
   # --compat-annex-b.
   { pattern = '(?m)^(- fix\(parser\)!: read HTML-like comments in every Script-goal parse under --compat-annex-b, and in none without it \(#2456\))$', replace = "$1 — breaking: `eval` code, `Function` code and the `goccia` engine binary's entry read `<!--` and `-->` comments only under `--compat-annex-b` now, an unrestricted profile included" },
+  # 0.20.0: highlight WebAssembly performance gains, browser exnref compatibility
+  # requirement, and user-visible engine and host updates in both CHANGELOG.md
+  # and the tag-rendered GitHub release notes.
+  { pattern = '(?m)^(## \[0\.20\.0\] - [0-9-]+)$', replace = """$1
+
+### Highlights
+
+#### WebAssembly engine performance
+
+- Moving to `fpc-toolchain` 3.3.1+14 (#2625) fixes the `wasm32` backend's `br_table`/`goto` bug that previously flattened labeled dispatch procedures into a state-machine loop. Measured across the 14 AWFY workloads, the 0.20.0 WebAssembly build runs about 5.6× faster than 0.19.0 and takes about 0.46× the time of `quickjs-ng`'s WebAssembly build on x86-64 with Node.js 26 (4.5× faster and 0.62× on arm64).
+- Other WebAssembly gains: Binaryen `wasm-opt` in production builds (#2622), native `exnref` exceptions (#2618), removing eager memory reservation so start-up memory halves from 102 MiB to 53 MiB (#2600), and precompressed brotli-11 playground downloads of about 2.29 MB, down from 3.68 MB (#2611, #2618, #2622, #2625).
+
+#### Browser compatibility change
+
+- Because the `wasm32-wasip1` modules now use standardized WebAssembly `exnref` exceptions (#2618), in-browser execution requires Chrome/Edge 137+, Firefox 131+, or Safari 18.4+. Older browsers automatically fall back to the hosted server runner.
+
+#### User-visible engine and host updates
+
+- **Encoding:** `TextDecoder` decodes `UTF-16LE`, `UTF-16BE` (#2592), and `x-user-defined` (#2591) natively alongside UTF-8.
+- **Events and abort signals:** `Event` exposes its phase constants, `initEvent`, and an own `isTrusted` property (true for abort events), `CustomEvent` is available (#2606), and `AbortSignal.any()` links to source signals and fires a source's `abort` event before its dependents' (#2613).
+- **Timers:** Timers due at the same time fire in start order, and intervals reschedule when their callback returns (#2601).
+- **Console:** Typed arrays, `ArrayBuffer`, `SharedArrayBuffer`, and `DataView` format like `util.inspect` (#2605).
+- **Memory accounting:** `HeapReserve` accounts for cell headers and alignment (#2624).
+- **Capabilities and sandbox:** `--allow-net` and `--deny-net` accept HTTP method-scoped rules such as `GET+HEAD example.com` (#2602), and `SandboxShell` adds pipelines, redirections, globs, expanded coreutils, safety hooks, and scoped `.cwd()` / `.env()` (#2604).""" },
 ]
 
 [git]
@@ -114,6 +138,10 @@ commit_parsers = [
   # speed or runtime behavior. Each pattern matches exactly one PR's subject.
   { message = "^perf\\(benchmarks\\): time AWFY warm, .* \\(#2112\\)", group = "🏗️ Internal" },
   { message = "^fix\\(windows\\): pin reviewed SafeSEH non-handler routines .* \\(#2115\\)", group = "🏗️ Internal" },
+
+  # 0.20.0: CI barometer runner-hardware tracking and dashboard filtering, not
+  # engine or CLI user features.
+  { message = "^feat\\(perf\\): record runner hardware, keep per-run AWFY history, .* \\(#2615\\)", group = "🏗️ Internal" },
 
   { message = "^Wasm support", group = "🚀 Added" },
   { message = "^Add ", group = "🚀 Added" },

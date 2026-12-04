@@ -1069,7 +1069,7 @@ export function Landing({
               <VStack gap={2}>
                 <Heading level={4}>Tested on every change</Heading>
                 <Text as="p" type="supporting" display="block">
-                  23,000+ JavaScript tests run on every pull request on Linux
+                  35,000+ JavaScript tests run on every pull request on Linux
                   x64 and on six targets on main. Differential suites are
                   checked against Bun and Vitest.
                 </Text>

@@ -198,7 +198,7 @@ profile attachments; each `*-blob-store.ts` adapter owns its schema, environment
 settings, and storage paths. Requests continue reading published Blob data;
 publisher metadata and file processing remain in CI scripts.
 
-AWFY and Web Tooling overwrite one pointer per UTC day. JetStream retains a
+Web Tooling overwrites one pointer per UTC day. AWFY and JetStream retain a
 pointer per run within each day. Test262 keeps its distinct report path and
 profile namespace, with profile access controlled by `TEST262_BLOB_ACCESS`;
 benchmark profiles use `BENCHMARK_PROFILE_BLOB_ACCESS`. See the
