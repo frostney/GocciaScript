@@ -69,6 +69,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "delivery-wait" / "
 
 from kgr_github import (  # noqa: E402
     CORE_RESERVE,
+    DEADLINE_HELP,
     DIFFERENT_HEADS,
     ExpectedHead,
     FOLLOW_UP_RETRY,
@@ -80,6 +81,7 @@ from kgr_github import (  # noqa: E402
     classify_head,
     commit_sha,
     emit,
+    parse_deadline,
     parse_time,
     positive_interval,
     result_envelope,
@@ -1628,7 +1630,7 @@ def parser() -> argparse.ArgumentParser:
     run.add_argument("--repo", required=True)
     run.add_argument("--pr", type=int, required=True)
     run.add_argument("--head", required=True)
-    run.add_argument("--deadline", required=True)
+    run.add_argument("--deadline", required=True, help=DEADLINE_HELP)
     run.add_argument("--interval", type=float, default=60.0)
     run.add_argument("--json", action="store_true")
     return result
@@ -1681,7 +1683,7 @@ def main() -> int:
         else:
             args.pr = positive_pr(args.pr)
             args.interval = positive_interval(args.interval)
-            deadline = parse_time(args.deadline)
+            deadline = parse_deadline(args.deadline)
             args.head = commit_sha(args.head)
         gh = Gh(metrics)
         root = api_root(gh)

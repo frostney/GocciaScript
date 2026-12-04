@@ -28,6 +28,20 @@ class RateLimited(WaitError):
     """The primary GraphQL read is explicitly rate-limited."""
 
 
+class LockHeld(WaitError):
+    """Another live process holds a checkpoint's lock.
+
+    CANCELLED: a signal stopped the wait for it.
+    """
+
+    def __init__(self, pid: int | None, path: Path, cancelled: bool = False) -> None:
+        self.pid = pid
+        self.path = path
+        self.cancelled = cancelled
+        holder = f"process {pid}" if pid is not None else "another process"
+        super().__init__(f"checkpoint is already owned by {holder}: {path}")
+
+
 class TransientError(WaitError):
     """A temporary transport failure that may recover before the deadline."""
 
@@ -86,6 +100,48 @@ def parse_time(value: str) -> float:
     if parsed.tzinfo is None or parsed.utcoffset() is None:
         raise WaitError(f"RFC 3339 timestamp needs an explicit timezone: {value}")
     return parsed.timestamp()
+
+
+DURATION_UNITS = {"s": 1, "m": 60, "h": 3600, "d": 86400}
+
+
+def parse_deadline(value: str, now: float | None = None) -> float:
+    """A `--deadline`: an absolute ISO 8601 time with a timezone, or a duration from now such as 45m, 2h or 1h30m."""
+    text = value.strip()
+    if re.fullmatch(r"(?:\d+(?:\.\d+)?[smhd])+", text):
+        seconds = sum(
+            float(amount) * DURATION_UNITS[unit] for amount, unit in re.findall(r"(\d+(?:\.\d+)?)([smhd])", text)
+        )
+        if seconds <= 0:
+            raise WaitError(f"--deadline must be a duration longer than zero: {value}")
+        deadline = (time.time() if now is None else now) + seconds
+        if not representable(deadline):
+            raise WaitError(f"--deadline is a duration too long to name a time: {value}")
+        return deadline
+    try:
+        deadline = parse_time(text)
+    except WaitError as error:
+        raise WaitError(
+            "--deadline must be an absolute ISO 8601 time with a timezone, such as 2026-12-04T12:00:00Z, "
+            f"or a duration from now, such as 45m, 2h or 1h30m: {value}"
+        ) from error
+    if not representable(deadline):
+        raise WaitError(f"--deadline is too late to name as a timestamp: {value}")
+    return deadline
+
+
+def representable(moment: float) -> bool:
+    """Whether MOMENT, in seconds since the epoch, converts back to a time."""
+    try:
+        if not math.isfinite(moment):
+            return False
+        datetime.fromtimestamp(moment, timezone.utc)
+    except (OverflowError, OSError, ValueError):
+        return False
+    return True
+
+
+DEADLINE_HELP = "absolute ISO 8601 time with a timezone, such as 2026-12-04T12:00:00Z, or a duration from now, such as 45m, 2h or 1h30m"
 
 
 def positive_interval(value: float) -> float:
@@ -391,10 +447,41 @@ def write_state(path: Path | None, value: dict[str, Any]) -> None:
             os.unlink(temporary)
 
 
+# How often a wait that found its checkpoint held looks again.
+LOCK_POLL = 1.0
+# How long an empty lock file may be an older helper's, which creates the
+# file and only then writes its process id into it.
+LEGACY_WRITE_GRACE = 2.0
+# Marks a lock file written under flock: once its flock is free, its process
+# id says nothing, even if a live process has since been given that id.
+FLOCK_MARK = "flock "
+
+
 class StateLock:
-    def __init__(self, state: Path | None) -> None:
+    """Holds a checkpoint for one process at a time.
+
+    On POSIX the lock is an `flock` on `<state>.lock`, which the system
+    releases when its process ends however it ends, so neither a killed wait
+    nor a reused process id can keep it. The holder removes the file before
+    it lets go, so a process that locked the file in the meantime finds it
+    gone and opens the new one. On Windows the lock is the file itself,
+    holding its owner's process id.
+
+    With UNTIL, a wait's deadline, a checkpoint another process holds is
+    waited for until then, and SIGINT or SIGTERM stops that wait; without
+    UNTIL, or past it, or once stopped, the holder is reported as LockHeld.
+    """
+
+    def __init__(self, state: Path | None, until: float | None = None) -> None:
         self.path = Path(f"{state}.lock") if state else None
         self.owner = f"{os.getpid()}:{time.time_ns()}"
+        self.until = until
+        self.descriptor: int | None = None
+        self.stopped = False
+        # Whether this process waited for another holder, and the holder it
+        # last waited on, named when the deadline or a signal ends the wait.
+        self.queued = False
+        self.waited_on: int | None = None
 
     @staticmethod
     def _process_exists(pid: int) -> bool:
@@ -419,46 +506,187 @@ class StateLock:
             return True
         return True
 
+    @staticmethod
+    def _holder(text: str) -> int | None:
+        try:
+            return int(text.strip().removeprefix(FLOCK_MARK).split(":", 1)[0])
+        except ValueError:
+            return None
+
+    def _held(self, pid: int | None) -> None:
+        """Wait a moment while the deadline allows, or report the holder.
+
+        It never returns once the deadline has passed or a signal stopped the
+        wait, so a queued wait cannot take the checkpoint after either.
+        """
+        assert self.path is not None
+        self.queued = True
+        self.waited_on = pid
+        if self.until is None or self.stopped or time.time() >= self.until:
+            raise LockHeld(pid, self.path, cancelled=self.stopped)
+        end = min(time.time() + LOCK_POLL, self.until)
+        while not self.stopped and time.time() < end:
+            time.sleep(max(0.0, min(0.1, end - time.time())))
+        if self.stopped or time.time() >= self.until:
+            raise LockHeld(pid, self.path, cancelled=self.stopped)
+
+    def _stop(self, _signum: int, _frame: Any) -> None:
+        self.stopped = True
+
     def __enter__(self) -> "StateLock":
-        if self.path:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            for _attempt in range(2):
-                try:
-                    descriptor = os.open(
-                        self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600
-                    )
-                    with os.fdopen(descriptor, "w") as stream:
-                        stream.write(self.owner)
-                        stream.write("\n")
-                    break
-                except FileExistsError as error:
-                    try:
-                        existing = self.path.read_text().strip()
-                        pid = int(existing.split(":", 1)[0])
-                    except (OSError, ValueError):
-                        raise WaitError(
-                            f"checkpoint lock is unreadable: {self.path}"
-                        ) from error
-                    if self._process_exists(pid):
-                        raise WaitError(
-                            f"checkpoint is already owned by process {pid}: {self.path}"
-                        ) from error
-                    try:
-                        if self.path.read_text().strip() == existing:
-                            self.path.unlink()
-                    except FileNotFoundError:
-                        pass
+        if not self.path:
+            return self
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        # While it waits for another holder, a signal ends the wait with a
+        # result rather than killing it; the wait installs its own handlers
+        # once it holds the checkpoint.
+        previous: dict[int, Any] = {}
+        if self.until is not None:
+            try:
+                previous = {number: signal.signal(number, self._stop) for number in (signal.SIGINT, signal.SIGTERM)}
+            except ValueError:
+                previous = {}
+        try:
+            if os.name == "nt":
+                self._enter_exclusive()
             else:
-                raise WaitError(f"could not acquire checkpoint lock: {self.path}")
+                self._enter_flock()
+        finally:
+            for number, handler in previous.items():
+                signal.signal(number, handler)
+        # A wait that queued and got the checkpoint only after its deadline,
+        # such as after the scheduler paused it, gives it straight back.
+        late = self.queued and self.until is not None and time.time() >= self.until
+        if self.stopped or late:
+            self.__exit__()
+            raise LockHeld(self.waited_on, self.path, cancelled=self.stopped)
         return self
 
-    def __exit__(self, *_: Any) -> None:
-        if self.path:
+    def _open(self) -> tuple[int, bool]:
+        """The lock file's descriptor, and whether this process created the file."""
+        assert self.path is not None
+        while True:
             try:
-                if self.path.read_text().strip() == self.owner:
-                    self.path.unlink()
-            except FileNotFoundError:
+                return os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600), True
+            except FileExistsError:
                 pass
+            try:
+                return os.open(self.path, os.O_RDWR), False
+            except FileNotFoundError:
+                continue
+
+    def _enter_flock(self) -> None:
+        assert self.path is not None
+        import fcntl
+
+        descriptor, created = self._open()
+        try:
+            while True:
+                try:
+                    fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    try:
+                        found = self.path.read_text()
+                    except FileNotFoundError:
+                        found = ""
+                    self._held(self._holder(found))
+                    continue
+                # A helper from before the flock writes its process id into
+                # the file after creating it and holds no flock; while that
+                # process lives, it holds the checkpoint. A file a flock holder
+                # wrote is free once its flock is, however that holder ended.
+                found = os.pread(descriptor, 64, 0).decode(errors="replace")
+                if not found and not created and time.time() - os.fstat(descriptor).st_mtime < LEGACY_WRITE_GRACE:
+                    fcntl.flock(descriptor, fcntl.LOCK_UN)
+                    self._held(None)
+                    continue
+                earlier = None if found.startswith(FLOCK_MARK) else self._holder(found)
+                if earlier is not None and earlier != os.getpid() and self._process_exists(earlier):
+                    fcntl.flock(descriptor, fcntl.LOCK_UN)
+                    self._held(earlier)
+                    continue
+                # The holder before removed the file as it let go, an older
+                # helper included, which may have done so during the checks
+                # above: this descriptor locks a file nobody else opens any
+                # more. Checked last, so nothing can remove it after.
+                if not self._current(descriptor):
+                    fcntl.flock(descriptor, fcntl.LOCK_UN)
+                    os.close(descriptor)
+                    descriptor = -1
+                    descriptor, created = self._open()
+                    continue
+                break
+            os.ftruncate(descriptor, 0)
+            os.pwrite(descriptor, f"{FLOCK_MARK}{self.owner}\n".encode(), 0)
+        except BaseException:
+            if descriptor >= 0:
+                os.close(descriptor)
+            raise
+        self.descriptor = descriptor
+
+    def _current(self, descriptor: int) -> bool:
+        """Whether DESCRIPTOR is still the file at the lock path."""
+        assert self.path is not None
+        try:
+            named = os.stat(self.path)
+        except FileNotFoundError:
+            return False
+        opened = os.fstat(descriptor)
+        return (named.st_dev, named.st_ino) == (opened.st_dev, opened.st_ino)
+
+    def _enter_exclusive(self) -> None:
+        assert self.path is not None
+        while True:
+            try:
+                descriptor = os.open(
+                    self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600
+                )
+                with os.fdopen(descriptor, "w") as stream:
+                    stream.write(self.owner)
+                    stream.write("\n")
+                return
+            except FileExistsError as error:
+                try:
+                    existing = self.path.read_text().strip()
+                except FileNotFoundError:
+                    # The holder removed it as it let go: try again.
+                    continue
+                try:
+                    pid = int(existing.split(":", 1)[0])
+                except ValueError:
+                    raise WaitError(
+                        f"checkpoint lock is unreadable: {self.path}"
+                    ) from error
+                if self._process_exists(pid):
+                    self._held(pid)
+                    continue
+                try:
+                    if self.path.read_text().strip() == existing:
+                        self.path.unlink()
+                except FileNotFoundError:
+                    pass
+
+    def __exit__(self, *_: Any) -> None:
+        if not self.path:
+            return
+        if self.descriptor is not None:
+            import fcntl
+
+            # Only the file this process locked: never a successor's.
+            if self._current(self.descriptor):
+                try:
+                    self.path.unlink()
+                except FileNotFoundError:
+                    pass
+            fcntl.flock(self.descriptor, fcntl.LOCK_UN)
+            os.close(self.descriptor)
+            self.descriptor = None
+            return
+        try:
+            if self.path.read_text().strip() == self.owner:
+                self.path.unlink()
+        except FileNotFoundError:
+            pass
 
 
 # How long a wait keeps going while GitHub still reports a pull request head
@@ -915,6 +1143,32 @@ def wait_for_transition(
     finally:
         for number, handler in previous_handlers.items():
             signal.signal(number, handler)
+
+
+def held_result(
+    kind: str, identity: dict[str, Any], metrics: Metrics, error: LockHeld, state_path: Path | None,
+    state: str = "timed-out",
+) -> dict[str, Any]:
+    """The result of a wait whose deadline passed, or that a signal stopped, while another wait held its checkpoint.
+
+    It carries what that checkpoint last observed and, at the deadline, what it still waited for.
+    """
+    prior = load_state(state_path) or {}
+    same = prior.get("kind") == kind and prior.get("identity") == identity
+    holder = f"process {error.pid}" if error.pid is not None else "another process"
+    if error.cancelled:
+        # Interrupted while queued: the checkpoint is the holder's, so it is left as it is.
+        return result_envelope(
+            kind, "cancelled", identity, prior.get("observation", {}) if same else {}, metrics,
+            f"interrupted while waiting for this checkpoint, which another wait, {holder}, held, so this one made no observation",
+        )
+    reason = "; ".join(part for part in (
+        "deadline reached",
+        prior.get("reason") if same else None,
+        f"another wait, {holder}, held this checkpoint until the deadline, so this one made no observation; "
+        "that wait reports its own result when it ends",
+    ) if part)
+    return result_envelope(kind, state, identity, prior.get("observation", {}) if same else {}, metrics, reason)
 
 
 def emit(result: dict[str, Any], as_json: bool) -> None:

@@ -20,11 +20,15 @@ from kgr_github import (  # noqa: E402
     CORE_RESERVE,
     Gh,
     Metrics,
+    DEADLINE_HELP,
+    LockHeld,
     StateLock,
     TransientError,
     WaitError,
     default_state_path,
     emit,
+    held_result,
+    parse_deadline,
     parse_time,
     positive_interval,
     result_envelope,
@@ -276,7 +280,7 @@ def parser() -> argparse.ArgumentParser:
         command.add_argument("--expect", type=Path)
         command.add_argument("--json", action="store_true")
         if name == "wait":
-            command.add_argument("--deadline", required=True)
+            command.add_argument("--deadline", required=True, help=DEADLINE_HELP)
             command.add_argument("--interval", type=float, default=30.0)
             command.add_argument("--state", type=Path)
     return result
@@ -306,23 +310,28 @@ def main() -> int:
             args.interval = positive_interval(args.interval)
             gh.reserve = CORE_RESERVE
             state_path = args.state or default_state_path("stack", identity)
-            with StateLock(state_path):
-                output = wait_for_transition(
-                    kind="stack",
-                    identity=identity,
-                    observe=observe,
-                    classify=lambda value: wait_classification(expected, value),
-                    state_path=state_path,
-                    deadline=parse_time(args.deadline),
-                    interval=args.interval,
-                    metrics=metrics,
-                    transition_key=lambda value: value,
-                    deadline_result=("pending", "deadline reached without a verified stack transition"),
-                    change_precedes_terminal=True,
-                    pace=gh.pace,
-                    not_before=gh.not_before,
-                    limits=gh,
-                )
+            deadline = parse_deadline(args.deadline)
+            # A checkpoint another wait holds is waited for until the deadline.
+            try:
+                with StateLock(state_path, until=deadline):
+                    output = wait_for_transition(
+                        kind="stack",
+                        identity=identity,
+                        observe=observe,
+                        classify=lambda value: wait_classification(expected, value),
+                        state_path=state_path,
+                        deadline=deadline,
+                        interval=args.interval,
+                        metrics=metrics,
+                        transition_key=lambda value: value,
+                        deadline_result=("pending", "deadline reached without a verified stack transition"),
+                        change_precedes_terminal=True,
+                        pace=gh.pace,
+                        not_before=gh.not_before,
+                        limits=gh,
+                    )
+            except LockHeld as error:
+                output = held_result("stack", identity, metrics, error, state_path, state="pending")
         emit(output, args.json)
         return 0
     except WaitError as error:
