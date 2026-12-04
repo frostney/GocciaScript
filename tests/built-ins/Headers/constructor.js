@@ -70,6 +70,12 @@ describe("Headers constructor", () => {
     expect(() => new Headers({ [Symbol("k")]: "v" })).toThrow(TypeError);
   });
 
+  test("a Headers init with its own iterator converts through it", () => {
+    const h = new Headers();
+    h[Symbol.iterator] = () => [["x", "1"]][Symbol.iterator]();
+    expect(new Headers(h).get("x")).toBe("1");
+  });
+
   test("toString tag is Headers", () => {
     const h = new Headers();
     expect(Object.prototype.toString.call(h)).toBe("[object Headers]");

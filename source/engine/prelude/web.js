@@ -163,6 +163,10 @@
   const abByteLength = getter(ArrayBuffer.prototype, 'byteLength');
   const abDetached = getter(ArrayBuffer.prototype, 'detached');
   const abResizable = getter(ArrayBuffer.prototype, 'resizable'), abMax = getter(ArrayBuffer.prototype, 'maxByteLength');
+  const abResize = ArrayBuffer.prototype.resize;
+  // DetachArrayBuffer: transferring to a new zero-length buffer detaches the source without copying its bytes (an
+  // immutable buffer cannot be detached: the TypeError, as DetachArrayBuffer throws)
+  const abTransferToFixedLength = ArrayBuffer.prototype.transferToFixedLength;
   const isAB = brand(abByteLength);
   const sabByteLength = getter(SharedArrayBuffer.prototype, 'byteLength');
   const isSAB = brand(sabByteLength);
@@ -233,16 +237,68 @@
     return false;
   }
 
+  // Web IDL, StructuredSerializeOptions: the dictionary's transfer member as a sequence<object>, read through the
+  // iterator method it was looked up with (an absent member is the empty list)
+  const isObject = (v) => v !== null && (typeof v === 'object' || typeof v === 'function');
+  const SymIterator = Symbol.iterator;
+  function transferList(options) {
+    const list = [];
+    if (options === undefined || options === null) return list;
+    if (!isObject(options))
+      throw new TypeError("Failed to execute 'structuredClone': The provided value is not of type 'StructuredSerializeOptions'.");
+    const transfer = options.transfer;
+    if (transfer === undefined) return list;
+    const method = isObject(transfer) ? transfer[SymIterator] : undefined;
+    if (typeof method !== 'function')
+      throw new TypeError("Failed to execute 'structuredClone': Failed to read the 'transfer' property from 'StructuredSerializeOptions': The provided value cannot be converted to a sequence.");
+    const it = apply(method, transfer, []);
+    if (!isObject(it)) throw new TypeError("Failed to execute 'structuredClone': the transfer list's iterator is not an object");
+    const next = it.next;
+    for (;;) {
+      if (typeof next !== 'function') throw new TypeError("Failed to execute 'structuredClone': the transfer list's iterator.next is not a function");
+      const r = apply(next, it, []);
+      if (!isObject(r)) throw new TypeError("Failed to execute 'structuredClone': the transfer list's iterator result is not an object");
+      if (r.done) return list;
+      const v = r.value;
+      if (!isObject(v))
+        throw new TypeError("Failed to execute 'structuredClone': Failed to read the 'transfer' property from 'StructuredSerializeOptions': Iterator value is not an object.");
+      append(list, v);
+    }
+  }
+
   function structuredClone(value, options = undefined) {
     if (arguments.length < 1)
       throw new TypeError("Failed to execute 'structuredClone': 1 argument required, but only 0 present.");
-    void options;
+    // HTML StructuredSerializeWithTransfer, steps 1 and 2: every transferable an ArrayBuffer (GocciaScript has no
+    // transferable platform object), none shared or listed twice, before anything is serialized
+    const transfers = transferList(options);
+    const transferring = new Map();   // each transferable, to its clone once the value reaches it (else null)
+    for (let i = 0; i < transfers.length; i++) {
+      const t = transfers[i];
+      if (!isAB(t)) {
+        throw new DOMException(isSAB(t) ? 'A SharedArrayBuffer could not be transferred.'
+          : `Value at index ${i} does not have a transferable type.`, 'DataCloneError');
+      }
+      if (MapPrototypeHas(transferring, t)) throw new DOMException(`ArrayBuffer at index ${i} is a duplicate of an earlier ArrayBuffer.`, 'DataCloneError');
+      MapPrototypeSet(transferring, t, null);
+    }
     const memory = new Map();
     if (intrinsicProtos === null) intrinsicProtos = collectIntrinsicProtos();   // a host that did not call it
     let depth = 0;
     const clone = (v) => {
       if (++depth > MAX_DEPTH) throw new RangeError('Maximum call stack size exceeded');
       try { return cloneAt(v); } finally { depth--; }
+    };
+    // the clone of a view's buffer; a transferable's clone first takes the length the source has now (a getter can
+    // have resized it since the value reached it), so the view fits it as it would the buffer HTML transfers once
+    // serialization has ended
+    const viewBufferClone = (buffer) => {
+      const b = clone(buffer);
+      if (MapPrototypeHas(transferring, buffer) && apply(abResizable, b, [])) {
+        const len = apply(abByteLength, buffer, []);
+        if (apply(abByteLength, b, []) !== len) apply(abResize, b, [len]);
+      }
+      return b;
     };
     const cloneAt = (v) => {
       const t = typeof v;
@@ -265,6 +321,15 @@
         MapPrototypeSet(memory, v, out);
         return out;
       }
+      if (isAB(v) && MapPrototypeHas(transferring, v)) {
+        // a transferable: its clone is made now, for the views on it, and gets the bytes once the serialization has
+        // succeeded and the source is detached (StructuredSerializeWithTransfer, step 5)
+        out = apply(abResizable, v, []) ? new ArrayBuffer(apply(abByteLength, v, []), { maxByteLength: apply(abMax, v, []) })
+          : new ArrayBuffer(apply(abByteLength, v, []));
+        MapPrototypeSet(memory, v, out);
+        MapPrototypeSet(transferring, v, out);
+        return out;
+      }
       if (isAB(v)) {
         if (apply(abDetached, v, [])) throw new DOMException('An ArrayBuffer is detached and could not be cloned.', 'DataCloneError');
         if (apply(abResizable, v, [])) {
@@ -282,7 +347,7 @@
       if (tag !== undefined) {
         const info = n.viewInfo(v);   // [length-tracking, out of bounds]
         if (info[1]) throw new DOMException(`${tag} is out of bounds of its ArrayBuffer and could not be cloned.`, 'DataCloneError');
-        const b = clone(apply(taBuffer, v, []));
+        const b = viewBufferClone(apply(taBuffer, v, []));
         out = info[0] ? new ctors[tag](b, apply(taOffset, v, [])) : new ctors[tag](b, apply(taOffset, v, []), apply(taLength, v, []));
         MapPrototypeSet(memory, v, out);
         return out;
@@ -292,7 +357,7 @@
         if (dvInfo[1]) throw new DOMException('DataView is out of bounds of its ArrayBuffer and could not be cloned.', 'DataCloneError');
         const len = apply(dvLength, v, []);
         const tracking = dvInfo[0];
-        const b = clone(apply(dvBuffer, v, []));
+        const b = viewBufferClone(apply(dvBuffer, v, []));
         out = tracking ? new DataView(b, apply(dvOffset, v, [])) : new DataView(b, apply(dvOffset, v, []), len);
         MapPrototypeSet(memory, v, out);
         return out;
@@ -329,6 +394,12 @@
         const stack = v.stack;
         if (typeof stack === 'string') defineProperty(out, 'stack', { __proto__: null, value: stack, writable: true, enumerable: false, configurable: true });
         MapPrototypeSet(memory, v, out);
+        // the cause, as browsers attach it (HTML leaves "interesting accompanying data" to the user agent): an own data
+        // property's value, cloned (after the error is in memory, so a cause that refers back to it is the clone),
+        // defined as InstallErrorCause defines it
+        const causeDesc = getOwnPropertyDescriptor(v, 'cause');
+        if (causeDesc !== undefined && ObjectPrototypeHasOwnProperty(causeDesc, 'value'))
+          defineProperty(out, 'cause', { __proto__: null, value: clone(causeDesc.value), writable: true, enumerable: false, configurable: true });
         return out;
       }
       if (!n.plainCloneable(v) || hasIntrinsicProto(v)) throw cloneError(StringPrototypeSlice(ObjectPrototypeToString(v), 8, -1) + ' object');
@@ -351,10 +422,27 @@
       }
       return out;
     };
-    return clone(value);
+    const result = clone(value);
+    // StructuredSerializeWithTransfer, step 5, in list order: a transferable detached by now is a DataCloneError
+    // (the ones before it stay detached); each other one's bytes, as they are now, go to its clone, and it is
+    // detached. The bytes are copied once rather than moved: the clone has to exist before the detach, for the views
+    // the value holds on it.
+    for (let i = 0; i < transfers.length; i++) {
+      const t = transfers[i];
+      if (apply(abDetached, t, [])) throw new DOMException(`ArrayBuffer at index ${i} is already detached.`, 'DataCloneError');
+      const target = MapPrototypeGet(transferring, t);
+      if (target !== null) {
+        const len = apply(abByteLength, t, []);
+        // a resizable source resized since the value reached it: the clone takes its length now
+        if (apply(abByteLength, target, []) !== len) apply(abResize, target, [len]);
+        TypedArrayPrototypeSet(new Uint8Array(target), new Uint8Array(t));
+      }
+      apply(abTransferToFixedLength, t, [0]);
+    }
+    return result;
   }
 
-  // ---------------- TextEncoder / TextDecoder (WHATWG Encoding: UTF-8, and the single-byte encodings to decode) ----------------
+  // ---------------- TextEncoder / TextDecoder (WHATWG Encoding: UTF-8, and every other encoding to decode) ----------------
   const sabGrowable = getter(SharedArrayBuffer.prototype, 'growable');
   // Web IDL without [AllowResizable]: a resizable ArrayBuffer or a growable SharedArrayBuffer is refused, whatever
   // has happened to it since
@@ -390,13 +478,16 @@
   defineProperty(TextEncoder.prototype, Symbol.toStringTag, { __proto__: null, value: 'TextEncoder', configurable: true });
 
   const EMPTY_BYTES = new Uint8Array(0);
-  // the encodings the host's encodingFor answers: UTF-8 is 0, UTF-16BE and UTF-16LE are named so, every other one is
-  // a single-byte encoding
+  // the encodings the host's encodingFor answers: UTF-8 is 0, UTF-16BE and UTF-16LE are named so, the legacy
+  // multi-byte encodings are those named in MULTI_BYTE, and every other one is a single-byte encoding
   const UTF8 = 0;
+  const MULTI_BYTE = { __proto__: null, gbk: true, gb18030: true, big5: true, 'euc-jp': true, 'iso-2022-jp': true, shift_jis: true, 'euc-kr': true };
   class TextDecoder {
     #encoding;
     #name;
     #utf16;     // 'be' or 'le' for UTF-16BE or UTF-16LE, else undefined
+    #multiByte = false;   // a legacy multi-byte encoding
+    #state = 0;           // a legacy multi-byte decoder's state a streaming decode left, packed by the host (0: new)
     #fatal;
     #ignoreBOM;
     #pending = EMPTY_BYTES;   // the bytes of an incomplete sequence a streaming decode kept
@@ -421,6 +512,7 @@
       this.#name = n.encodingName(encoding);
       if (this.#name === 'utf-16be') this.#utf16 = 'be';
       else if (this.#name === 'utf-16le') this.#utf16 = 'le';
+      else this.#multiByte = MULTI_BYTE[this.#name] === true;
     }
     static #check(d, what) {
       if (d === null || typeof d !== 'object' || !(#fatal in d)) throw new TypeError(`TextDecoder.prototype.${what}: Illegal invocation`);
@@ -445,6 +537,15 @@
       }
       else throw new TypeError("Failed to execute 'decode' on 'TextDecoder': The provided value is not of type '(ArrayBuffer or ArrayBufferView)'.");
       const stream = options !== undefined && options !== null && !!options.stream;
+      // a legacy multi-byte decoder strips no byte order mark (TextDecoder strips one only for UTF-8 and UTF-16); its
+      // state (its leading bytes, and ISO-2022-JP's mode) is kept between the calls of a stream, and a new decoder
+      // starts the next call after the stream ends or after a fatal decoder's error (null)
+      if (this.#multiByte) {
+        const r = n.multiByteDecode(this.#encoding, bytes, this.#state, stream, this.#fatal);
+        if (r === null) { this.#state = 0; throw new TypeError("Failed to execute 'decode' on 'TextDecoder': The encoded data was not valid."); }
+        this.#state = stream ? r[1] : 0;
+        return r[0];
+      }
       // a single-byte decoder keeps nothing between calls and strips no byte order mark (TextDecoder strips a leading
       // U+FEFF only for UTF-8 and UTF-16): each byte is one code point, or U+FFFD, or a fatal decoder's error (null)
       if (this.#encoding !== UTF8 && this.#utf16 === undefined) {

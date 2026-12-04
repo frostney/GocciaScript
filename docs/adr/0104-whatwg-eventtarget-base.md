@@ -3,6 +3,8 @@
 **Date:** 2026-08-05
 **Area:** `runtime`
 
+**Superseded in part by [ADR 0258](0258-abortsignal-timeout-aborts-from-its-timer-task.md):** an `AbortSignal.timeout()` signal aborts when its timer task runs, or when the fetch pump finds its deadline passed, not when a read of its state finds it expired.
+
 **Superseded in part by [ADR 0260](0260-global-object-is-an-eventtarget-and-reports-exceptions.md):** a listener's exception is reported to the global object's `error` event, as DOM's inner invoke reports it, instead of propagating out of `dispatchEvent`.
 
 GocciaScript provides a real `EventTarget` base class and a minimal `Event`
