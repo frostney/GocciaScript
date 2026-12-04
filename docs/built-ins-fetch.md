@@ -4,7 +4,7 @@
 
 ## Executive Summary
 
-- **Network authority stays explicit** — `fetch` supports `GET`, `HEAD`, and `POST`, and every destination needs the engine's `net` capability. `fetch` never throws: a refusal rejects the returned promise with `PermissionDenied`, and an invalid argument with its error, as Web IDL makes every promise-returning operation do.
+- **Network authority stays explicit** — `fetch` supports `GET`, `HEAD`, and `POST`, and every network destination needs the engine's `net` capability; a `data:` URL is answered locally. `fetch` never throws: a refusal rejects the returned promise with `PermissionDenied`, and an invalid argument with its error, as Web IDL makes every promise-returning operation do.
 - **Cancellation is fetch-scoped** — `AbortController`, `AbortSignal.abort`, and `AbortSignal.timeout` reject associated fetch promises with the signal's exact reason.
 - **Bounded concurrency** — each host thread runs at most 16 requests at once; later ones wait their turn in call order instead of failing.
 - **Timeouts are timer tasks** — an `AbortSignal.timeout` signal aborts when its timer on the [virtual timer queue](adr/0113-deterministic-virtual-timer-queue.md) runs, or when the fetch pump finds its deadline passed while a request waits on it, never when its state is read.
@@ -23,6 +23,10 @@ The `options` object supports:
 - `body`: on `POST`, a buffered body (`string`, `URLSearchParams`, `Blob`, `ArrayBuffer`, typed array, or `DataView`), `null`, or `undefined` ([ADR 0251](adr/0251-fetch-supports-post-requests-with-bodies.md)). A non-null, non-undefined `body` with `GET` or `HEAD`, or a `Symbol`, rejects with `TypeError`. Bytes are copied synchronously before the request starts and count against `--max-memory`. When `headers` omits `Content-Type`, a string defaults to `text/plain;charset=UTF-8`, `URLSearchParams` to `application/x-www-form-urlencoded;charset=UTF-8`, and a `Blob` with a non-empty `type` to that type. The built-in client always sends `Content-Length` on `POST` (including `0` when empty) and ignores caller `Content-Length` and `Transfer-Encoding` headers;
 - `redirect`: `"follow"` (the default), `"error"`, or `"manual"`; any other value is a `TypeError`;
 - `signal`: an `AbortSignal`, `null`, or `undefined`.
+
+### data: URLs
+
+A `data:` URL is answered without the network, through WHATWG Fetch's [data: URL processor](https://fetch.spec.whatwg.org/#data-url-processor): the response has status 200, `statusText` `"OK"`, type `"basic"`, the URL without its fragment, a `Content-Type` of the URL's MIME type parsed and serialized as [MIME Sniffing](https://mimesniff.spec.whatwg.org/#parsing-a-mime-type) has it (`text/plain;charset=US-ASCII` when it is missing or invalid), and the body percent-decoded, then decoded by forgiving-base64 when the type ends in `;base64`. A `HEAD` request's response has no body. A URL without a comma or with invalid base64 rejects with a `TypeError`. The `net` capability and `--max-fetch-bytes` do not apply, as nothing is read from the network; the body counts against the memory limit. `fetch`'s other arguments are checked as for any request ([#2645](https://github.com/frostney/GocciaScript/issues/2645)).
 
 ### Redirects
 
