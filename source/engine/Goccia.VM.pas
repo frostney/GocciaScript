@@ -12672,6 +12672,8 @@ begin
   for I := 0 to JitPrivListCount - 1 do FreeMem(JitPrivList[I]);
   JitDefList := nil; JitPrivList := nil; JitDefListCount := 0; JitPrivListCount := 0;
   ODblShapes := nil; ODblShapeCount := 0;
+  { the closure cells: the engine's code that held them is gone, and the closures they name die with its heap }
+  OptCellCount := 0;
 end;
 {$ELSE}
 begin

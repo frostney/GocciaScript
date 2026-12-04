@@ -217,7 +217,9 @@ var
     code), K the outermost such call's PC in the template, Depth the number of inlined callers, D the deopt
     descriptor (OInlDesc) }
   OSites: array of record K, VCall, A, Argc, Flag, Guard, Ret, Parent, Q, Depth: Integer; Tc: PFuncTemplate;
-    D: Pointer; IsNew, IsFI: Boolean; Room, FiSite, FnCap: Integer; end;
+    D: Pointer; IsNew, IsFI: Boolean; Room, FiSite, FnCap: Integer;
+    Cell: PValue;   { the callee its guard compares with (OptCellFor), nil: the template's checks }
+  end;
   OSiteCount: Integer;
   OInlBan: array of Boolean;          { per caller PC: not inlined in this compilation }
   OInlBanned: Boolean;                { OInferKinds banned a site: the stream is built again }
@@ -3533,25 +3535,36 @@ begin
       end;
     onInlGuard:
       begin
-        { the callee: a function of the inlined template (as JitCallStub checks one) }
-        OLdTag(ON[N].Reg);
-        AluRR($31, jAX, jR13, True);
-        MovRR(jDX, jAX);
-        ShiftRI(5, jDX, 48, True);
-        OJccGuardFb(ccNE, N, ofbProp);
-        CmpBMI(jAX, 4, ckObject);
-        OJccGuardFb(ccNE, N, ofbProp);
-        CmpBMI(jAX, PtrInt(@PObj(nil)^.OKind), okFunction);
-        OJccGuardFb(ccNE, N, ofbProp);
-        { a class constructor (OFlags bit 0) only through new }
-        if not OSites[ON[N].Imm].IsNew then
+        if OSites[ON[N].Imm].Cell <> nil then
         begin
-          TestBMI(jAX, PtrInt(@PObj(nil)^.OFlags), 1);
+          { the callee: the closure it was (another one: the template's checks next time) }
+          OLdTag(ON[N].Reg);
+          MovRI(jCX, QWord(PtrUInt(OSites[ON[N].Imm].Cell)));
+          CmpRM(jAX, jCX, 0);
+          OJccGuardFb(ccNE, N, ofbTagCmp);
+        end
+        else
+        begin
+          { the callee: a function of the inlined template (as JitCallStub checks one) }
+          OLdTag(ON[N].Reg);
+          AluRR($31, jAX, jR13, True);
+          MovRR(jDX, jAX);
+          ShiftRI(5, jDX, 48, True);
+          OJccGuardFb(ccNE, N, ofbProp);
+          CmpBMI(jAX, 4, ckObject);
+          OJccGuardFb(ccNE, N, ofbProp);
+          CmpBMI(jAX, PtrInt(@PObj(nil)^.OKind), okFunction);
+          OJccGuardFb(ccNE, N, ofbProp);
+          { a class constructor (OFlags bit 0) only through new }
+          if not OSites[ON[N].Imm].IsNew then
+          begin
+            TestBMI(jAX, PtrInt(@PObj(nil)^.OFlags), 1);
+            OJccGuardFb(ccNE, N, ofbProp);
+          end;
+          MovRI(jCX, QWord(PtrUInt(OSites[ON[N].Imm].Tc)));
+          CmpRM(jCX, jAX, PtrInt(@PObj(nil)^.Native));
           OJccGuardFb(ccNE, N, ofbProp);
         end;
-        MovRI(jCX, QWord(PtrUInt(OSites[ON[N].Imm].Tc)));
-        CmpRM(jCX, jAX, PtrInt(@PObj(nil)^.Native));
-        OJccGuardFb(ccNE, N, ofbProp);
         if OSites[ON[N].Imm].IsNew then
         begin
           { a constructor: XFastNew's caches hold (its shape, its prototype the new object's shape's) }
@@ -5248,6 +5261,54 @@ begin
   Result := False;
 end;
 
+{ ---- the closures inlined calls' guards compare with: weak cells outside the heap, never moved or freed (machine
+  code holds their addresses), the thread's own. A collection updates a closure that moved out of the nursery and
+  puts OPT_CELL_DEAD in place of one that died, which no register ever holds (a guard on it always fails) ---- }
+
+const
+  OPT_CELL_CHUNK = 256;
+  OPT_CELLS_MAX = 16384;
+  OPT_CELL_DEAD = TAG_PTR or 8;
+
+type
+  TOptCellChunk = array[0..OPT_CELL_CHUNK - 1] of TValue;
+  POptCellChunk = ^TOptCellChunk;
+
+threadvar
+  OptCellChunks: array of POptCellChunk;
+  OptCellCount: Integer;
+
+procedure OptCellsHook;
+var C: Integer; P: Pointer; Cell: PValue;
+begin
+  for C := 0 to OptCellCount - 1 do
+  begin
+    Cell := @OptCellChunks[C div OPT_CELL_CHUNK]^[C mod OPT_CELL_CHUNK];
+    if Cell^ = OPT_CELL_DEAD then Continue;
+    P := PtrOf(Cell^);
+    if GCSurvives(P) then Cell^ := MkPtr(P) else Cell^ := OPT_CELL_DEAD;
+  end;
+end;
+
+{ a cell holding closure V (one already made for it, else a new one); nil past OPT_CELLS_MAX }
+function OptCellFor(V: TValue): PValue;
+var C: Integer;
+begin
+  for C := 0 to OptCellCount - 1 do
+    if OptCellChunks[C div OPT_CELL_CHUNK]^[C mod OPT_CELL_CHUNK] = V then
+      Exit(@OptCellChunks[C div OPT_CELL_CHUNK]^[C mod OPT_CELL_CHUNK]);
+  if OptCellCount >= OPT_CELLS_MAX then Exit(nil);
+  if OptCellCount = 0 then AddGCFinalizeHook(@OptCellsHook);
+  if OptCellCount mod OPT_CELL_CHUNK = 0 then
+  begin
+    SetLength(OptCellChunks, Length(OptCellChunks) + 1);
+    New(OptCellChunks[High(OptCellChunks)]);
+  end;
+  Result := @OptCellChunks[OptCellCount div OPT_CELL_CHUNK]^[OptCellCount mod OPT_CELL_CHUNK];
+  Result^ := V;
+  Inc(OptCellCount);
+end;
+
 function OInlTargetOf(K, Par: Integer; V: TValue): PFuncTemplate;
 var I: QWord; A, P: Integer; O: PObj; T: PFuncTemplate;
 begin
@@ -5370,7 +5431,7 @@ var K, Total: Integer; Sig: PtrUInt;
   { the call at virtual PC VC (made by site Par's callee) inlined as a call of T: its site S, or False with nothing
     added }
   function InlineOne(VC, Par: Integer; T: PFuncTemplate; out S: Integer): Boolean;
-  var R, S2, Off, Argc, Flag, Len0, Sites0, Total0, FbBase, FiFb, AFi, Ret, NFix, J: Integer; I: QWord;
+  var R, S2, Off, Argc, Flag, Len0, Sites0, Total0, FbBase, FiFb, AFi, Ret, NFix, J: Integer; I: QWord; V: TValue;
     FI: PFuncTemplate; Sig0: PtrUInt; Fix: array of Integer;
     { site S's callee T's code at Off (two virtual instructions each): a return a move into register Off - 1 (a
       constructor's: its this) and a jump to Ret (-1: to a place patched later, listed in Fix), then the calls
@@ -5427,6 +5488,7 @@ var K, Total: Integer; Sig: PtrUInt;
       S := OSiteCount;
       Inc(OSiteCount);
       OSites[S].D := nil; OSites[S].IsNew := False; OSites[S].IsFI := False; OSites[S].FiSite := -1;
+      OSites[S].Cell := nil;
     end;
     procedure Undo;
     begin
@@ -5450,6 +5512,14 @@ var K, Total: Integer; Sig: PtrUInt;
     OSites[S].VCall := VC; OSites[S].A := OA(I); OSites[S].Argc := Argc; OSites[S].Flag := Flag;
     OSites[S].Tc := T; OSites[S].Parent := Par; OSites[S].Q := OVPC[VC]; OSites[S].Ret := Ret;
     OSites[S].IsNew := OOpOf(I) = opNew;
+    { a call whose callee was one closure of T so far (no failed guard of it said otherwise): the guard compares
+      with that closure }
+    if not OSites[S].IsNew and ((OFb(VC) and ofbTagCmp) = 0) then
+    begin
+      V := OSpecValue(Fr, VC, OA(I), 0);
+      if IsObject(V) and (ObjOf(V)^.OKind = okFunction) and (ObjOf(V)^.Native = Pointer(T)) and
+        ((ObjOf(V)^.OFlags and 1) = 0) then OSites[S].Cell := OptCellFor(V);
+    end;
     OSites[S].Room := 1 + T^.MaxRegs;
     if Par < 0 then begin OSites[S].K := VC; OSites[S].Depth := 0; end
     else begin OSites[S].K := OSites[Par].K; OSites[S].Depth := OSites[Par].Depth + 1; end;
