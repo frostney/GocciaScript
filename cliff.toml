@@ -211,6 +211,9 @@ commit_parsers = [
   { message = ".*", group = "📖 Other" },
 ]
 
-# No [remote.github] section: the template reads nothing from GitHub, and with
-# one git-cliff lists commits and pull requests from api.github.com, so a
-# render without network (a review sandbox) or past the rate limit fails.
+# The template reads nothing from GitHub, so git-cliff never asks it: with a
+# [remote.github] section or a GITHUB_REPO variable it would list commits and
+# pull requests from api.github.com, and a render without network (a review
+# sandbox) or past the rate limit would fail.
+[remote]
+offline = true
