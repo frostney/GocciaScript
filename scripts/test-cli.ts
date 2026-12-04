@@ -2569,13 +2569,16 @@ for (const _ of Array.from({ length: 40 })) {
 _probeResets.length = 0;
 Goccia.gc();`;
 
-// A refusal is made before its memory is committed when the refused run's peak
-// resident memory stays within REFUSAL_MARGIN of a control run: the same script
-// without the refused operation, on the same binary and runner. An absolute
-// ceiling held no margin on a runner whose idle run is larger (macOS arm64,
-// #2616), and the margin is far below what each refused operation commits when
-// it is not refused (13 to 37 MiB on Linux x64), so committing it first still
-// fails. The measurements are printed, for comparing runners.
+// The refused run's peak resident memory stays within REFUSAL_MARGIN of a
+// control run: the same script without the refused operation, on the same
+// binary and runner. An absolute ceiling held no margin on a runner whose idle
+// run is larger (macOS arm64, #2616). The margin is far below what each refused
+// operation commits when it is not refused (13 to 37 MiB on Linux x64), so a
+// refusal that comes after the operation's memory is committed fails; it is
+// above the runs' own variation (up to about 2 MiB between a run and its
+// control), so it cannot see finer than that: a check made just after one
+// growth step (about 1 MiB here) instead of before it passes.
+// The measurements are printed, for comparing runners.
 const REFUSAL_MARGIN = 8 * 1024 * 1024;
 async function assertRefusedBeforeCommitted(run: PeakRssRun, controlArgv: string[], label: string): Promise<void> {
   // where peak RSS cannot be measured (Windows), the helper says the check is the refusal only
