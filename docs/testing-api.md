@@ -663,7 +663,7 @@ Every implemented member except the four getters (`isFakeTimers`, `getTimerCount
 - **`Date`, `new Date()`, `Temporal.Now` and `performance.now()` all follow the mocked clock**, because it is installed on the [host environment](host-environment.md) rather than patched onto a global. `performance.now()` reports elapsed *virtual* time from the moment fake timers were installed, and a `setSystemTime` jump does not move it.
 - **`vi.setSystemTime` works without `vi.useFakeTimers`**, freezing `Date` only and leaving timers and monotonic time alone.
 - **Fake-timer state is not reset between tests.** Vitest leaves the clock installed for the rest of the file, and so does GocciaScript; each test file gets a fresh engine, so nothing leaks across files.
-- **`AbortSignal.timeout()` is not faked.** It runs on the infrastructure monotonic clock, so advancing the virtual clock will not fire it. That is parity, not a gap: Vitest does not fake it either, because it is not one of the globals its clock replaces. A suite that needs an abort under fake timers should drive an `AbortController` from a timer callback instead.
+- **`AbortSignal.timeout()` is not faked.** Its timer stays on the real timers' clock, so advancing the fake clock does not fire it and `getTimerCount()` does not count it; it aborts once the run has nothing else to do, or when the test that started it ends, as a real timer would ([ADR 0258](adr/0258-abortsignal-timeout-aborts-from-its-timer-task.md)). That is parity, not a gap: Vitest does not fake it either, because it is not one of the globals its clock replaces. A suite that needs an abort under fake timers should drive an `AbortController` from a timer callback instead.
 
 Four shapes deliberately diverge from Vitest:
 

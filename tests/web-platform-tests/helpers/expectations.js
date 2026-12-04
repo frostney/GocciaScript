@@ -8,7 +8,6 @@
 //   needs a DOM, a server or an API GocciaScript does not ship. It is skipped.
 //
 // #2585: TextDecoder has none of the legacy multi-byte encodings.
-// #2595: AbortSignal.timeout(0) is already aborted when it returns.
 // #2596: the global object is not an EventTarget.
 // #2599: GocciaTestRunner does not fire a setInterval started while a file
 //   loads until the tests run.
@@ -171,9 +170,6 @@ export default {
     "Encoding argument supported for decode: ISO-2022-JP": { issue: 2585 },
     "Encoding argument supported for decode: Shift_JIS": { issue: 2585 },
     "Encoding argument supported for decode: EUC-KR": { issue: 2585 },
-  },
-  "dom/abort/timeout.any.js": {
-    "AbortSignal.timeout() returns a non-aborted signal": { issue: 2595 },
   },
   "dom/events/EventTarget-removeEventListener.any.js": {
     "removing a null event listener should succeed": { issue: 2596 },
