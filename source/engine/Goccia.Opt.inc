@@ -673,6 +673,29 @@ begin
   until not Changed;
 end;
 
+{ the registers JitYieldFast saves at T's opYield at PC (bit R: register R): those its code reads after the
+  resumption. That is all a frame's suspension must keep only when nothing else reads the frame: no register
+  captured (an open upvalue, an arguments object) and no handler (a throw() or return() resumed into a catch or
+  finally); every bit otherwise }
+function JitYieldLive(T: PFuncTemplate; PC: Integer): QWord;
+var SRegs, SW: Integer;
+begin
+  if not T^.NoCaptures or not T^.NoHandlers or (T^.MaxRegs > 64) then Exit(not QWord(0));
+  if JitYieldLiveT <> T then
+  begin
+    { OTplLiveOf reads the optimizing tier's ORegs and OLiveW: set for T, then as they were }
+    SRegs := ORegs;
+    SW := OLiveW;
+    ORegs := T^.MaxRegs;
+    OLiveW := 1;
+    JitYieldLiveOf := OTplLiveOf(T, 0);
+    ORegs := SRegs;
+    OLiveW := SW;
+    JitYieldLiveT := T;
+  end;
+  Result := JitYieldLiveOf[PC + 1];
+end;
+
 { the template's own liveness (OTplLive) }
 procedure OComputeTplLive;
 begin

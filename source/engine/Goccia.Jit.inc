@@ -78,6 +78,9 @@ var
   JitDeferCount: Integer;
   JitDeferJumps: array of Integer;
   JitDeferJumpCount: Integer;
+  { JitYieldLive's liveness of the template being compiled (JitYieldLiveT; nil: none yet), per PC }
+  JitYieldLiveOf: array of QWord;
+  JitYieldLiveT: PFuncTemplate;
 
 { JitBuf's room past JitLen: at least 8 bytes, so one check covers a dword or a qword }
 procedure JitGrow; noinline;
@@ -832,6 +835,7 @@ procedure JitCompile(T: PFuncTemplate); forward;
 procedure XJitRet(Fr: PFrame; V: TValue); forward;
 function OptPromising(T: PFuncTemplate): Boolean; forward;
 function OReadsThis(T: PFuncTemplate): Boolean; forward;
+function JitYieldLive(T: PFuncTemplate; PC: Integer): QWord; forward;
 function OptCapturesOk(T: PFuncTemplate): Boolean; forward;
 
 { a derived class constructor's compiled return of V in frame Fr (10.2.2 [[Construct]] steps 10-12 for XJitNew's
@@ -2948,7 +2952,7 @@ procedure JitInstr(T: PFuncTemplate; PC: Integer; I: QWord); forward;
   leaves to SaveSuspension (a handler of the frame, an open upvalue in it, a state array too small, one old and
   not remembered) exits to the instruction as before, and nothing has changed by then }
 procedure JitYieldFast(T: PFuncTemplate; PC: Integer; I: QWord);
-var MR, Live, ResumeCode, VR, K, L1: Integer;
+var MR, Live, ResumeCode, VR, K, L1: Integer; Mask: QWord;
 begin
   MR := T^.MaxRegs;
   Live := Integer(I shr 40);
@@ -2964,33 +2968,40 @@ begin
   end;
   JB($F7); JB($C5); JD(2);                                   { test ebp, 2 }
   JccExit(ccE, PC);
-  { a handler of the frame's own (the newest handler's frame is FrameTop - 1) }
-  Mov32RFs(jAX, JitFsHandlerTop);
-  AluRR($85, jAX, jAX, False);
-  L1 := JccFwd(ccLE);
-  MovRFs(jCX, JitFsHandlers);
-  ShiftRI(4, jAX, 4, True);                                   { shl rax, 4: SizeOf(THandler) }
-  AluRR($01, jCX, jAX, True);
-  Mov32RM(jDX, jCX, -SizeOf(THandler));                       { its Frame (the first field) }
-  Mov32RFs(jAX, JitFsFrameTop);
-  AluRI(5, jAX, 1, False);
-  AluRR($39, jDX, jAX, False);
-  JccExit(ccE, PC);
-  PatchHere(L1);
-  { an open upvalue in the frame (the newest has the highest stack index) }
-  Mov32RFs(jAX, JitFsOpenCount);
-  AluRR($85, jAX, jAX, False);
-  L1 := JccFwd(ccLE);
-  MovRFs(jCX, JitFsOpenUpvals);
-  ShiftRI(4, jAX, 3, True);                                   { shl rax, 3 }
-  AluRR($01, jCX, jAX, True);
-  MovRM(jDX, jCX, -8);
-  AluRR($31, jDX, jR13, True);
-  MovRM(jDX, jDX, PtrInt(@PUpval(nil)^.StackIndex));
-  MovsxdRM(jAX, jR12, PtrInt(@PFrame(nil)^.Base));
-  AluRR($39, jDX, jAX, True);
-  JccExit(ccGE, PC);
-  PatchHere(L1);
+  { a handler of the frame's own (the newest handler's frame is FrameTop - 1): none in a template without opTry }
+  if not T^.NoHandlers then
+  begin
+    Mov32RFs(jAX, JitFsHandlerTop);
+    AluRR($85, jAX, jAX, False);
+    L1 := JccFwd(ccLE);
+    MovRFs(jCX, JitFsHandlers);
+    ShiftRI(4, jAX, 4, True);                                   { shl rax, 4: SizeOf(THandler) }
+    AluRR($01, jCX, jAX, True);
+    Mov32RM(jDX, jCX, -SizeOf(THandler));                       { its Frame (the first field) }
+    Mov32RFs(jAX, JitFsFrameTop);
+    AluRI(5, jAX, 1, False);
+    AluRR($39, jDX, jAX, False);
+    JccExit(ccE, PC);
+    PatchHere(L1);
+  end;
+  { an open upvalue in the frame (the newest has the highest stack index): none in a template that cannot capture
+    its registers }
+  if not T^.NoCaptures then
+  begin
+    Mov32RFs(jAX, JitFsOpenCount);
+    AluRR($85, jAX, jAX, False);
+    L1 := JccFwd(ccLE);
+    MovRFs(jCX, JitFsOpenUpvals);
+    ShiftRI(4, jAX, 3, True);                                   { shl rax, 3 }
+    AluRR($01, jCX, jAX, True);
+    MovRM(jDX, jCX, -8);
+    AluRR($31, jDX, jR13, True);
+    MovRM(jDX, jDX, PtrInt(@PUpval(nil)^.StackIndex));
+    MovsxdRM(jAX, jR12, PtrInt(@PFrame(nil)^.Base));
+    AluRR($39, jDX, jAX, True);
+    JccExit(ccGE, PC);
+    PatchHere(L1);
+  end;
   { the generator (rax) and its state array (rcx): room for the registers and the four trailing words, and no
     write barrier owed (an old array not yet remembered goes the slow way, which remembers it) }
   MovRM(jAX, jR12, PtrInt(@PFrame(nil)^.NewTarget));
@@ -3006,11 +3017,15 @@ begin
   JccExit(ccE, PC);
   { the suspension: nothing exits from here on }
   Mov32MI(jCX, PtrInt(@PValueArray(nil)^.Len), MR + 4);
+  { of the first Live registers, those read after the resumption (JitYieldLive): a slot not written keeps a value
+    of the array's, which no code reads }
+  Mask := JitYieldLive(T, PC);
   for K := 0 to Live - 1 do
-  begin
-    MovRM(jDX, jBX, K * 8);
-    MovMR(jCX, PtrInt(@PValueArray(nil)^.Data) + K * 8, jDX);
-  end;
+    if ((Mask shr K) and 1) <> 0 then
+    begin
+      MovRM(jDX, jBX, K * 8);
+      MovMR(jCX, PtrInt(@PValueArray(nil)^.Data) + K * 8, jDX);
+    end;
   MovRI(jDX, MkInt(ResumeCode));
   MovMR(jCX, PtrInt(@PValueArray(nil)^.Data) + MR * 8, jDX);
   MovRI(jDX, MkInt(Live));
@@ -5573,8 +5588,8 @@ end;
 
 { JitGenStep's (Fr rdi, A esi, B edx, the generator rcx) common case, without its Pascal frame: a compiled body
   resumed without upvalues to reopen (its state array's upvalue word 0, its resume register -1 or more), its
-  handlers back on the handler stack while it has room for them, its live registers copied back and the rest
-  undefined, its frame pushed, its code called at its suspension's entry. Its own suspension (-5) is the step's 0; any other result JitGenStepAfter's; anything
+  handlers back on the handler stack while it has room for them, its registers copied back from the state array,
+  its frame pushed, its code called at its suspension's entry. Its own suspension (-5) is the step's 0; any other result JitGenStepAfter's; anything
   the checks leave JitGenStep's whole (a tail call) }
 procedure JitBuildGenStepStub;
 var Slow: array[0..15] of Integer; NSlow, K, L1, L2, LRet: Integer; P: PByte;
@@ -5668,9 +5683,11 @@ begin
   MovRM(jDX, jBX, PtrInt(@PObj(nil)^.Aux2));
   AluRR($21, jDX, jR11, True);
   PatchHere(L1);
-  { the registers: R (rdi) = @VStack[Base], its first NLive from the state array (as CopyValues: four at a time,
-    then one), the rest undefined (rdx the next); r11 the resume register (word MR) }
-  Mov32RM(jCX, jSI, PtrInt(@PValueArray(nil)^.Data) + 8);            { rcx: NLive }
+  { the registers: R (rdi) = @VStack[Base], all MR of them from the state array (as CopyValues: four at a time,
+    then one); r11 the resume register (word MR). Past its first NLive the array holds what the suspension did not
+    save: undefined, or a value an earlier suspension saved there (live in the array, so the collector may see it
+    on the stack), in a register written before it is read }
+  MovRR(jCX, jR8);                                                   { rcx: MR }
   MovsxdRM(jR11, jSI, PtrInt(@PValueArray(nil)^.Data));
   LeaRM(jSI, jDX, PtrInt(@PValueArray(nil)^.Data));
   MovRFs(jAX, JitFsVStack);
@@ -5701,18 +5718,7 @@ begin
   AluRI(5, jCX, 1, True);
   JB($0F); JB($8F); JD(Cardinal(L2 - (JitLen + 4)));                { jg the rest }
   PatchHere(L1);
-  MovRR(jCX, jR8);
-  ShiftRI(4, jCX, 3, True);
-  AluRR($01, jCX, jDI, True);                                        { rcx: the registers' end }
   MovRI(jAX, VUndefined);
-  AluRR($39, jDX, jCX, True);
-  L1 := JccFwd(ccAE);
-  L2 := JitLen;
-  MovMR(jDX, 0, jAX);
-  AluRI(0, jDX, 8, True);
-  AluRR($39, jDX, jCX, True);
-  JB($0F); JB($82); JD(Cardinal(L2 - (JitLen + 4)));                { jb the fill }
-  PatchHere(L1);
   { the resume register undefined (r11, -1 none); a yield*'s code -2 - r: R[r] undefined, R[r + 1] 0 (next) }
   AluRR($85, jR11, jR11, True);
   L1 := JccFwd(ccL);
@@ -6213,6 +6219,7 @@ begin
   if (JitCallStub = nil) or (JitNewStub = nil) or (JitGetterStub = nil) then Exit;
   JitLen := 0;
   JitFixCount := 0;
+  JitYieldLiveT := nil;
   JitDeferCount := 0;
   JitDeferJumpCount := 0;
   SetLength(JitNative, T^.CodeLen);
