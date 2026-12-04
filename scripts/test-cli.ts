@@ -2547,24 +2547,30 @@ console.log("--max-memory (Blob bytes are charged and given back)...");
   }
 }
 
-// The largest buffer that fits under the limit, to 16 KiB, as `lo`. Each try clears its own reference to the
-// buffer it made before it returns. A register still holding the buffer that fit (the loop's, or a scratch register
-// its call left behind, since a callee reuses its caller's) keeps it live until something overwrites that register.
-// When the room it leaves is smaller than the next allocation, such as the loop iterator's result, the collection
-// that allocation runs cannot free it, and the refusal arrives at the next back edge, outside the try; the padding
-// below would be refused too. How close the last buffer that fits comes to the limit varies from run to run with
-// the address layout.
+// The largest buffer that fits under the limit, to 16 KiB, as `lo`. A buffer that fit stays live in a scratch
+// register its call left behind (a callee reuses its caller's) until the next call's frame clears it. An allocation
+// before then that the room left cannot hold makes the collection it runs leave the heap over the limit, and the
+// refusal arrives at the next back edge or call (ADR 0185). The search therefore allocates nothing outside `fits`:
+// it recurses on numbers instead of iterating (a loop iterator's result was such an allocation, and its refusal came
+// at the loop head, outside every try). Inside `fits`, a call after the allocation, in a try, takes any refusal the
+// allocation left pending, and so does the second try after a refused allocation, whose error is an allocation
+// too. A refusal counts as "does not fit": when a buffer that fit is the cause, it is within that small allocation
+// of the room, so `lo` is already as close as the search gets. Whether a buffer that fits comes that close to the
+// limit varies with the heap layout (#2419, #2617).
 const ROOM_PROBE = `
+const settle = () => {};
 const fits = (bytes) => {
-  try { let buffer = new ArrayBuffer(bytes); buffer = null; return true; } catch { return false; }
+  let ok = false;
+  try { new ArrayBuffer(bytes); settle(); ok = true; } catch {}
+  try { settle(); } catch { ok = false; }
+  return ok;
 };
-let lo = 0;
-let hi = Goccia.gc.maxBytes;
-for (const _ of Array.from({ length: 40 })) {
-  if (hi - lo <= 16 * 1024) break;
+const search = (lo, hi) => {
+  if (hi - lo <= 16 * 1024) return lo;
   const mid = Math.floor((lo + hi) / 2);
-  if (fits(mid)) lo = mid; else hi = mid;
-}`;
+  return fits(mid) ? search(mid, hi) : search(lo, mid);
+};
+const lo = search(0, Goccia.gc.maxBytes);`;
 
 console.log("--max-memory (compiled RegExp storage shares the allocation budget)...");
 {
@@ -2579,8 +2585,8 @@ console.log("--max-memory (compiled RegExp storage shares the allocation budget)
     const path = join(dir, "regexp.js");
     // The room left with no compiled RegExp, measured: the largest buffer that
     // fits, to 16 KiB. The engine's own keys and shapes count against the
-    // limit beside bytesAllocated, so it is not read from that. No reference
-    // to a buffer it made outlives its try (ROOM_PROBE).
+    // limit beside bytesAllocated, so it is not read from that. The search
+    // allocates nothing outside its tries (ROOM_PROBE).
     writeFileSync(path, `
 const pattern = ${JSON.stringify(pattern)};
 if (!(${expressions.control})) throw new Error('expected a match');
