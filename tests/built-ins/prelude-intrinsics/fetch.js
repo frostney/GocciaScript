@@ -20,6 +20,13 @@ test("Blob", async () => {
   expect(expectClean(await wire.invokeAsync("Blob.prototype.bytes", b)).length).toBe(7);
 });
 
+test("File", async () => {
+  const f = expectClean(wire.construct("globalThis.File", ["ab", new Uint8Array([99])], "f.txt", { type: "Text/Plain", lastModified: 7 }), ARRAY_ITERATION);
+  wire.covers("File.prototype", f, [["name", [], "f.txt"], ["lastModified", [], 7]]);
+  expect(expectClean(await wire.invokeAsync("Blob.prototype.text", f))).toBe("abc");
+  expect(expectClean(wire.construct("globalThis.File", [], "g"), ARRAY_ITERATION).lastModified > 0).toBe(true);
+});
+
 test("Headers", () => {
   const h = expectClean(wire.construct("globalThis.Headers", [["A", " 1 "], ["set-cookie", "x"]]), ARRAY_ITERATION);
   expect(expectClean(wire.construct("globalThis.Headers", { b: "2" })).get("b")).toBe("2");
