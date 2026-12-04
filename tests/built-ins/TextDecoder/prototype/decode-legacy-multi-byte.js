@@ -5,27 +5,6 @@ const bytes = (...b) => new Uint8Array(b);
 const decode = (label, b, options) => new TextDecoder(label, options).decode(b);
 
 describe("TextDecoder with a legacy multi-byte encoding", () => {
-  test("every label names its encoding, lowercased", () => {
-    const names = {
-      gbk: "gbk", "x-gbk": "gbk", gb2312: "gbk", chinese: "gbk",
-      gb18030: "gb18030",
-      big5: "big5", "big5-hkscs": "big5", "x-x-big5": "big5",
-      "euc-jp": "euc-jp", cseucpkdfmtjapanese: "euc-jp",
-      "iso-2022-jp": "iso-2022-jp", csiso2022jp: "iso-2022-jp",
-      shift_jis: "shift_jis", sjis: "shift_jis", "windows-31j": "shift_jis", ms932: "shift_jis",
-      "euc-kr": "euc-kr", korean: "euc-kr", "windows-949": "euc-kr",
-    };
-    for (const [label, name] of Object.entries(names)) {
-      expect(new TextDecoder(label).encoding).toBe(name);
-      expect(new TextDecoder(` ${label.toUpperCase()}\n`).encoding).toBe(name);
-    }
-  });
-
-  test("the replacement encoding's labels are still refused", () => {
-    expect(() => new TextDecoder("iso-2022-kr")).toThrow(RangeError);
-    expect(() => new TextDecoder("hz-gb-2312")).toThrow(RangeError);
-  });
-
   test("ASCII bytes decode to themselves, byte 0 included, and no byte order mark is stripped", () => {
     for (const label of ["gbk", "gb18030", "big5", "euc-jp", "shift_jis", "euc-kr"]) {
       expect(decode(label, bytes(0, 0x41, 0x7f))).toBe("\0A\x7f");

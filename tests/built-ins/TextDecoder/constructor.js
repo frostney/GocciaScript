@@ -97,11 +97,19 @@ describe("TextDecoder constructor", () => {
     }
   });
 
-  test("accepts the legacy multi-byte encodings' names", () => {
-    const labels = ["gbk", "gb18030", "big5", "euc-jp",
-      "iso-2022-jp", "shift_jis", "euc-kr"];
-    for (const label of labels) {
-      expect(new TextDecoder(label).encoding).toBe(label);
+  test("a legacy multi-byte encoding's labels name it, lowercased", () => {
+    const names = {
+      gbk: "gbk", "x-gbk": "gbk", gb2312: "gbk", chinese: "gbk",
+      gb18030: "gb18030",
+      big5: "big5", "big5-hkscs": "big5", "x-x-big5": "big5",
+      "euc-jp": "euc-jp", cseucpkdfmtjapanese: "euc-jp",
+      "iso-2022-jp": "iso-2022-jp", csiso2022jp: "iso-2022-jp",
+      shift_jis: "shift_jis", sjis: "shift_jis", "windows-31j": "shift_jis", ms932: "shift_jis",
+      "euc-kr": "euc-kr", korean: "euc-kr", "windows-949": "euc-kr",
+    };
+    for (const [label, name] of Object.entries(names)) {
+      expect(new TextDecoder(label).encoding).toBe(name);
+      expect(new TextDecoder(` ${label.toUpperCase()}\n`).encoding).toBe(name);
     }
   });
 
