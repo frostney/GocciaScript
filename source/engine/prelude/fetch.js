@@ -769,7 +769,9 @@
       let text = '';
       for (let i = 0; i < length; i++) text += StringFromCharCode(body[i]);
       let binary;
-      try { binary = apply(atobFn, G, [text]); } catch { throw failure(); }
+      // atob's DOMException is invalid base64, a network error; any other error (the memory limit's RangeError)
+      // propagates as it is
+      try { binary = apply(atobFn, G, [text]); } catch (error) { if (shared.isDOMException(error)) throw failure(); throw error; }
       body = new Uint8Array(binary.length);
       for (let i = 0; i < binary.length; i++) body[i] = StringPrototypeCharCodeAt(binary, i);
     }
