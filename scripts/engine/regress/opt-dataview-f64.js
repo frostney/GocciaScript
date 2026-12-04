@@ -1,6 +1,6 @@
 // The optimizing tier computes DataView getFloat64 and setFloat64 calls and byteLength reads inline in hot loops:
 // both byte orders, a littleEndian that is not a boolean, offset views, indexes at and past the end, -0 and NaNs,
-// a view over a detached or resizable buffer, the methods and the getter replaced once the loop is hot, and another
+// a stored value the loop never changes, a view over a detached or resizable buffer, the methods and the getter replaced once the loop is hot, and another
 // receiver in the getter's or the method's place
 let bad = 0;
 function check(what, got, want) { if (!Object.is(got, want)) { bad++; console.log('FAIL', what, got, want); } }
@@ -70,6 +70,21 @@ function readAll(dv, le, at, when, step) {
   try { for (let i = 0; i < 4000; i++) dv.setFloat64(i < 3000 ? 0 : -1, 1, true); } catch (e) { caught = e; }
   check('negative index throws', caught instanceof RangeError, true);
   check('fractional index', readAll(dv, true, 16.75, -1, () => {}), 4000 * 9.75);
+}
+
+// a stored value the loop never changes: the loop variable's phi is dropped, the store keeps the value itself
+{
+  const dv = new DataView(new ArrayBuffer(8 * 64));
+  function fillWith(a, le) {
+    const x = a * 1.5;
+    for (let i = 0; i < 64; i++) dv.setFloat64(i * 8, x, le);
+  }
+  let wrong = 0;
+  for (let r = 0; r < 200; r++) {
+    fillWith(r + 0.5, r & 1 ? true : false);
+    for (let i = 0; i < 64; i++) if (dv.getFloat64(i * 8, !!(r & 1)) !== (r + 0.5) * 1.5) wrong++;
+  }
+  check('invariant value stored', wrong, 0);
 }
 
 // -0 and NaNs (a NaN whose bits are not the usual one reads as NaN; the value stays usable)

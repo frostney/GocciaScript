@@ -300,6 +300,15 @@ begin
   Result := not (Op in [onConst, onEntry, onPhi, onStoreTag, onLoadKTag, onCopyTag, onUnbox, onEmbed, onUpvGet]);
 end;
 
+{ whether node N's Y is a node too (a store's Y may instead be a VStack register, -1 - its index; a DataView
+  setFloat64's is the value stored) }
+function OHasNodeY(N: Integer): Boolean;
+begin
+  Result := (ON[N].Op in [onAddI, onSubI, onMulI, onModI, onAndI, onOrI, onXorI, onShlI, onShrI, onUShrI, onAddD,
+    onSubD, onMulD, onDivD, onCmpI, onCmpD, onTASet, onArrSet, onPropSet]) or
+    ((ON[N].Op = onDVF64) and ((ON[N].Imm and 3) = 2));
+end;
+
 function OKindJoin(A, B: Integer): Integer;
 begin
   if A = vkNone then Exit(B);
@@ -2089,8 +2098,7 @@ begin
     { (the tagged stores' X and Y are registers, not nodes) }
     if not OHasNodeX(ON[N].Op) then Continue;
     ON[N].X := ORep(ON[N].X);
-    if ON[N].Op in [onAddI, onSubI, onMulI, onModI, onAndI, onOrI, onXorI, onShlI, onShrI, onUShrI, onAddD, onSubD,
-      onMulD, onDivD, onCmpI, onCmpD, onTASet, onArrSet, onPropSet] then ON[N].Y := ORep(ON[N].Y);
+    if OHasNodeY(N) then ON[N].Y := ORep(ON[N].Y);
   end;
   for K := 0 to OFSCount - 1 do OFS[K].Node := ORep(OFS[K].Node);
   for K := 0 to OPhiArgCount - 1 do OPhiArg[K] := ORep(OPhiArg[K]);
@@ -2486,8 +2494,7 @@ var Pos, K, B, J, N, S, P, W, NW, Ph, F, NClob: Integer; Changed, Cross: Boolean
       ClrB(Cur, M);
       if not OHasNodeX(ON[M].Op) then Continue;
       Mark(ON[M].X);
-      if ON[M].Op in [onAddI, onSubI, onMulI, onModI, onAndI, onOrI, onXorI, onShlI, onShrI, onUShrI, onAddD, onSubD,
-        onMulD, onDivD, onCmpI, onCmpD, onTASet, onArrSet, onPropSet] then Mark(ON[M].Y);
+      if OHasNodeY(M) then Mark(ON[M].Y);
       if ON[M].FS >= 0 then
         for Q := ON[M].FS to ON[M].FS + ON[M].FSN - 1 do Mark(OFS[Q].Node);
       if ON[M].Op = onEmbed then
@@ -2540,8 +2547,7 @@ begin
       N := OB[B].Nodes[J];
       ON[N].First := Pos;
       if OHasNodeX(ON[N].Op) then Use(ON[N].X, Pos);
-      if ON[N].Op in [onAddI, onSubI, onMulI, onModI, onAndI, onOrI, onXorI, onShlI, onShrI, onUShrI, onAddD, onSubD,
-        onMulD, onDivD, onCmpI, onCmpD, onTASet, onArrSet, onPropSet] then Use(ON[N].Y, Pos);
+      if OHasNodeY(N) then Use(ON[N].Y, Pos);
       if ON[N].FS >= 0 then
         for F := ON[N].FS to ON[N].FS + ON[N].FSN - 1 do Use(OFS[F].Node, Pos);
       if ON[N].Op = onEmbed then
@@ -2605,8 +2611,7 @@ begin
     begin
       N := OB[B].Nodes[J];
       if OHasNodeX(ON[N].Op) then AddWt(ON[N].X, Pos);
-      if ON[N].Op in [onAddI, onSubI, onMulI, onModI, onAndI, onOrI, onXorI, onShlI, onShrI, onUShrI, onAddD, onSubD,
-        onMulD, onDivD, onCmpI, onCmpD, onTASet, onArrSet, onPropSet] then AddWt(ON[N].Y, Pos);
+      if OHasNodeY(N) then AddWt(ON[N].Y, Pos);
       Inc(Pos, 2);
     end;
     OTermNodes(B, F, P);
