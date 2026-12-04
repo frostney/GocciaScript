@@ -1707,7 +1707,8 @@ var
   Output: string;
 begin
   WriteLn('Building FFI fixture library...');
-  if not RunCommand('./fixtures/ffi/build.sh', [], Output, [poRunIdle]) then
+  // Merge stderr so a failure shows the compiler's own message.
+  if not RunCommand('./fixtures/ffi/build.sh', [], Output, [poRunIdle, poStderrToOutPut]) then
   begin
     WriteLn(Output);
     WriteLn('FFI fixture build failed');
