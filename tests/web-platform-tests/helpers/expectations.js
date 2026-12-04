@@ -235,4 +235,11 @@ export default {
     "Check response returned by static method redirect(), status = 307": { issue: 2644 },
     "Check response returned by static method redirect(), status = 308": { issue: 2644 },
   },
+  "fetch/api/response/response-stream-with-broken-then.any.js": {
+    "Attempt to inject {done: false, value: bye} via Object.prototype.then.": { leftOut: "reads the body as a ReadableStream, which GocciaScript does not ship (#1562)" },
+    "Attempt to inject value: undefined via Object.prototype.then.": { leftOut: "reads the body as a ReadableStream, which GocciaScript does not ship (#1562)" },
+    "Attempt to inject undefined via Object.prototype.then.": { leftOut: "reads the body as a ReadableStream, which GocciaScript does not ship (#1562)" },
+    "Attempt to inject 8.2 via Object.prototype.then.": { leftOut: "reads the body as a ReadableStream, which GocciaScript does not ship (#1562)" },
+    "intercepting arraybuffer to body readable stream conversion via Object.prototype.then should not be possible": { leftOut: "pipes the body's ReadableStream to a WritableStream, which GocciaScript does not ship (#1562)" },
+  },
 };
