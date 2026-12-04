@@ -354,7 +354,7 @@
     return clone(value);
   }
 
-  // ---------------- TextEncoder / TextDecoder (WHATWG Encoding: UTF-8, and the single-byte encodings to decode) ----------------
+  // ---------------- TextEncoder / TextDecoder (WHATWG Encoding: UTF-8, and every other encoding to decode) ----------------
   const sabGrowable = getter(SharedArrayBuffer.prototype, 'growable');
   // Web IDL without [AllowResizable]: a resizable ArrayBuffer or a growable SharedArrayBuffer is refused, whatever
   // has happened to it since
@@ -390,13 +390,16 @@
   defineProperty(TextEncoder.prototype, Symbol.toStringTag, { __proto__: null, value: 'TextEncoder', configurable: true });
 
   const EMPTY_BYTES = new Uint8Array(0);
-  // the encodings the host's encodingFor answers: UTF-8 is 0, UTF-16BE and UTF-16LE are named so, every other one is
-  // a single-byte encoding
+  // the encodings the host's encodingFor answers: UTF-8 is 0, UTF-16BE and UTF-16LE are named so, the legacy
+  // multi-byte encodings are those named in MULTI_BYTE, and every other one is a single-byte encoding
   const UTF8 = 0;
+  const MULTI_BYTE = { __proto__: null, gbk: true, gb18030: true, big5: true, 'euc-jp': true, 'iso-2022-jp': true, shift_jis: true, 'euc-kr': true };
   class TextDecoder {
     #encoding;
     #name;
     #utf16;     // 'be' or 'le' for UTF-16BE or UTF-16LE, else undefined
+    #multiByte = false;   // a legacy multi-byte encoding
+    #state = 0;           // a legacy multi-byte decoder's state a streaming decode left, packed by the host (0: new)
     #fatal;
     #ignoreBOM;
     #pending = EMPTY_BYTES;   // the bytes of an incomplete sequence a streaming decode kept
@@ -421,6 +424,7 @@
       this.#name = n.encodingName(encoding);
       if (this.#name === 'utf-16be') this.#utf16 = 'be';
       else if (this.#name === 'utf-16le') this.#utf16 = 'le';
+      else this.#multiByte = MULTI_BYTE[this.#name] === true;
     }
     static #check(d, what) {
       if (d === null || typeof d !== 'object' || !(#fatal in d)) throw new TypeError(`TextDecoder.prototype.${what}: Illegal invocation`);
@@ -445,6 +449,15 @@
       }
       else throw new TypeError("Failed to execute 'decode' on 'TextDecoder': The provided value is not of type '(ArrayBuffer or ArrayBufferView)'.");
       const stream = options !== undefined && options !== null && !!options.stream;
+      // a legacy multi-byte decoder strips no byte order mark (TextDecoder strips one only for UTF-8 and UTF-16); its
+      // state (its leading bytes, and ISO-2022-JP's mode) is kept between the calls of a stream, and a new decoder
+      // starts the next call after the stream ends or after a fatal decoder's error (null)
+      if (this.#multiByte) {
+        const r = n.multiByteDecode(this.#encoding, bytes, this.#state, stream, this.#fatal);
+        if (r === null) { this.#state = 0; throw new TypeError("Failed to execute 'decode' on 'TextDecoder': The encoded data was not valid."); }
+        this.#state = stream ? r[1] : 0;
+        return r[0];
+      }
       // a single-byte decoder keeps nothing between calls and strips no byte order mark (TextDecoder strips a leading
       // U+FEFF only for UTF-8 and UTF-16): each byte is one code point, or U+FFFD, or a fatal decoder's error (null)
       if (this.#encoding !== UTF8 && this.#utf16 === undefined) {

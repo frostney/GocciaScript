@@ -97,12 +97,11 @@ describe("TextDecoder constructor", () => {
     }
   });
 
-  test("throws RangeError for a label of an encoding it does not decode", () => {
-    // the legacy multi-byte encodings are not implemented
+  test("accepts the legacy multi-byte encodings' names", () => {
     const labels = ["gbk", "gb18030", "big5", "euc-jp",
       "iso-2022-jp", "shift_jis", "euc-kr"];
     for (const label of labels) {
-      expect(() => new TextDecoder(label)).toThrow(RangeError);
+      expect(new TextDecoder(label).encoding).toBe(label);
     }
   });
 
