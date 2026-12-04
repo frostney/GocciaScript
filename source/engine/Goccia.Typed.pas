@@ -58,6 +58,8 @@ type
     Data: array[0..0] of Byte;
   end;
 
+{ the bytes NewBuffer allocates for a buffer of capacity Cap: its TBytesCell plus its ArrayBuffer object }
+function BufferBytes(Cap: Int64): Int64;
 function NewArrayBuffer(Len: Int64; Proto: TValue): PObj;
 { a resizable buffer: MaxLen bytes reserved, Len in use }
 function NewResizableBuffer(Len, MaxLen: Int64; Proto: TValue): PObj;
@@ -121,6 +123,12 @@ begin
   Result^.Aux2 := MkNumber(Len);
   Result^.OFlags := Flags;
   PopRoots(2);
+end;
+
+function BufferBytes(Cap: Int64): Int64;
+begin
+  if Cap < 1 then Cap := 1;
+  Result := CellBytes(SizeOf(TBytesCell) - 1 + Cap) + ObjectCellBytes;
 end;
 
 function NewArrayBuffer(Len: Int64; Proto: TValue): PObj;
