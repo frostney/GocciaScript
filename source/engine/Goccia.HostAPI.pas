@@ -1346,7 +1346,7 @@ begin
 end;
 
 { gb18030's decoder's handler (GBK's decoder too), given B, or the end of the queue when EOQ }
-function Gb18030Handler(var S: TMultiByteState; B: Byte; EOQ: Boolean; var R: TMultiByteRestored;
+function Gb18030DecodeByte(var S: TMultiByteState; B: Byte; EOQ: Boolean; var R: TMultiByteRestored;
   out CP: Cardinal): TMultiByteResult;
 var Leading: Byte; Offset: Integer;
 begin
@@ -1427,7 +1427,7 @@ begin
 end;
 
 { Big5's decoder's handler; CP2 is the second code point of the four pointers that decode to two }
-function Big5Handler(var S: TMultiByteState; B: Byte; EOQ: Boolean; var R: TMultiByteRestored;
+function Big5DecodeByte(var S: TMultiByteState; B: Byte; EOQ: Boolean; var R: TMultiByteRestored;
   out CP, CP2: Cardinal): TMultiByteResult;
 var Leading: Byte; Offset, Ptr: Integer;
 begin
@@ -1472,7 +1472,7 @@ begin
 end;
 
 { EUC-JP's decoder's handler }
-function EucJpHandler(var S: TMultiByteState; B: Byte; EOQ: Boolean; var R: TMultiByteRestored;
+function EucJpDecodeByte(var S: TMultiByteState; B: Byte; EOQ: Boolean; var R: TMultiByteRestored;
   out CP: Cardinal): TMultiByteResult;
 var Leading: Byte; Ptr: Integer;
 begin
@@ -1524,7 +1524,7 @@ begin
 end;
 
 { ISO-2022-JP's decoder's handler }
-function Iso2022JpHandler(var S: TMultiByteState; B: Byte; EOQ: Boolean; var R: TMultiByteRestored;
+function Iso2022JpDecodeByte(var S: TMultiByteState; B: Byte; EOQ: Boolean; var R: TMultiByteRestored;
   out CP: Cardinal): TMultiByteResult;
 var Leading: Byte; NewState: Integer; WasOutput, Ok: Boolean;
 begin
@@ -1622,7 +1622,7 @@ begin
 end;
 
 { Shift_JIS's decoder's handler }
-function ShiftJisHandler(var S: TMultiByteState; B: Byte; EOQ: Boolean; var R: TMultiByteRestored;
+function ShiftJisDecodeByte(var S: TMultiByteState; B: Byte; EOQ: Boolean; var R: TMultiByteRestored;
   out CP: Cardinal): TMultiByteResult;
 var Leading: Byte; Offset, LeadingOffset, Ptr: Integer;
 begin
@@ -1673,7 +1673,7 @@ begin
 end;
 
 { EUC-KR's decoder's handler }
-function EucKrHandler(var S: TMultiByteState; B: Byte; EOQ: Boolean; var R: TMultiByteRestored;
+function EucKrDecodeByte(var S: TMultiByteState; B: Byte; EOQ: Boolean; var R: TMultiByteRestored;
   out CP: Cardinal): TMultiByteResult;
 var Leading: Byte;
 begin
@@ -1760,13 +1760,13 @@ begin
     else EOQ := True;
     CP2 := 0;
     case Enc of
-      ENCODING_GBK, ENCODING_GB18030: Outcome := Gb18030Handler(S, B, EOQ, R, CP);
-      ENCODING_BIG5: Outcome := Big5Handler(S, B, EOQ, R, CP, CP2);
-      ENCODING_EUC_JP: Outcome := EucJpHandler(S, B, EOQ, R, CP);
-      ENCODING_ISO_2022_JP: Outcome := Iso2022JpHandler(S, B, EOQ, R, CP);
-      ENCODING_SHIFT_JIS: Outcome := ShiftJisHandler(S, B, EOQ, R, CP);
+      ENCODING_GBK, ENCODING_GB18030: Outcome := Gb18030DecodeByte(S, B, EOQ, R, CP);
+      ENCODING_BIG5: Outcome := Big5DecodeByte(S, B, EOQ, R, CP, CP2);
+      ENCODING_EUC_JP: Outcome := EucJpDecodeByte(S, B, EOQ, R, CP);
+      ENCODING_ISO_2022_JP: Outcome := Iso2022JpDecodeByte(S, B, EOQ, R, CP);
+      ENCODING_SHIFT_JIS: Outcome := ShiftJisDecodeByte(S, B, EOQ, R, CP);
     else
-      Outcome := EucKrHandler(S, B, EOQ, R, CP);
+      Outcome := EucKrDecodeByte(S, B, EOQ, R, CP);
     end;
     case Outcome of
       mbCodePoint:
