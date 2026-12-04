@@ -3,6 +3,8 @@
 **Date:** 2026-08-05
 **Area:** `runtime`
 
+**Superseded in part by [ADR 0260](0260-global-object-is-an-eventtarget-and-reports-exceptions.md):** a listener's exception is reported to the global object's `error` event, as DOM's inner invoke reports it, instead of propagating out of `dispatchEvent`.
+
 GocciaScript provides a real `EventTarget` base class and a minimal `Event`
 value, and `AbortSignal` genuinely inherits from it. This supersedes the
 narrower non-goal recorded in [ADR 0031](0031-fetch-only-async-io.md), which

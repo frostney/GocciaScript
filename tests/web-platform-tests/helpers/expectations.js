@@ -9,7 +9,6 @@
 //
 // #2585: TextDecoder has none of the legacy multi-byte encodings.
 // #2595: AbortSignal.timeout(0) is already aborted when it returns.
-// #2596: the global object is not an EventTarget.
 // #2599: GocciaTestRunner does not fire a setInterval started while a file
 //   loads until the tests run.
 // #2607: structuredClone ignores its transfer option.
@@ -175,14 +174,8 @@ export default {
   "dom/abort/timeout.any.js": {
     "AbortSignal.timeout() returns a non-aborted signal": { issue: 2595 },
   },
-  "dom/events/EventTarget-removeEventListener.any.js": {
-    "removing a null event listener should succeed": { issue: 2596 },
-  },
   "html/webappapis/atob/base64.any.js": {
     "atob() setup.": { leftOut: "its atob() subtests come from fetch/data-urls/resources/base64.json, which it fetches from wptserve by a relative URL" },
-  },
-  "html/webappapis/microtask-queuing/queue-microtask-exceptions.any.js": {
-    "It rethrows exceptions": { issue: 2596 },
   },
   "html/webappapis/structured-clone/structured-clone.any.js": {
     "Object with non-configurable property": { leftOut: "passes even when the clone keeps the property non-configurable: after deleting it, the test checks for a property named \"prop\" rather than the one it deleted" },

@@ -555,7 +555,7 @@ node scripts/regenerate-wpt-url-tests.js "$(cat tests/compliance/wpt-url.pin)" t
 | `dom/abort` | all 4 `.any.js` files | None |
 | `html/webappapis/atob` | `base64.any.js` | None |
 | `html/webappapis/microtask-queuing` | both `.any.js` files | None |
-| `html/webappapis/timers` | 5 `.any.js` files | `evil-spec-example.any.js` (a string handler, which needs `eval`); `negative-setinterval`, `negative-settimeout`, `type-long-setinterval` and `type-long-settimeout` (a later timer throws, which a browser reports to the global `error` event, #2596) |
+| `html/webappapis/timers` | 9 `.any.js` files | `evil-spec-example.any.js` (a string handler, which needs `eval`) |
 | `html/webappapis/structured-clone` | `structured-clone.any.js` | None |
 
 A file whose variants only split its subtests into ranges runs once, whole. `helpers/common-sab.js` stands in for WPT's `common/sab.js`, which makes `SharedArrayBuffer`s through `WebAssembly.Memory`. To move to a new WPT revision, change the pin and regenerate with network access; the generator lists directories through GitHub's API, so pass a token, and it fails when a directory holds an `.any.js` file it neither runs nor leaves out. It removes a suite it wrote for a file it no longer runs. `harness/` holds the adapter's own regression tests, which are not generated:

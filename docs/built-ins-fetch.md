@@ -211,7 +211,7 @@ Because there is no timer task queue, an `AbortSignal.timeout()` signal aborts a
 
 ## EventTarget, Event and CustomEvent
 
-`EventTarget` implements the [WHATWG DOM `EventTarget` interface](https://dom.spec.whatwg.org/#interface-eventtarget) for single-target dispatch.
+`EventTarget` implements the [WHATWG DOM `EventTarget` interface](https://dom.spec.whatwg.org/#interface-eventtarget) for single-target dispatch. The global object is an `EventTarget` too (see [The global object's error event](#the-global-objects-error-event)).
 
 | API | Behavior |
 |-----|----------|
@@ -236,9 +236,33 @@ target.dispatchEvent(new Event("ready")); // logs "ready"
 target.dispatchEvent(new Event("ready")); // listener already removed
 ```
 
-An exception thrown by a listener propagates out of `dispatchEvent` (and out of `controller.abort()`, or out of an `await` when a timeout signal is observed by the fetch pump). The WHATWG algorithm instead reports the exception to a global error handler, which GocciaScript does not have; propagating keeps the failure observable rather than discarding it. The dispatch state is still unwound, so the event and the target stay usable, already-rejected requests stay rejected, and any signal not yet reached settles at the next pump.
+An exception thrown by a listener is reported to the global object's `error` event, as the DOM Standard's "inner invoke" reports it, and the listeners after it still run: `dispatchEvent` and `controller.abort()` never throw on a listener's behalf.
 
 GocciaScript has no node tree, so `bubbles`, `composed` and `capture` are recorded and reported but cause no propagation: a dispatch runs the target's listeners only, with `eventPhase` at `AT_TARGET`, and `composedPath()` returns just the target during a dispatch and an empty list otherwise. A `passive` listener's `preventDefault()` has no effect, and a listener added with a `signal` is removed when that signal aborts. `isTrusted` is an own, non-configurable accessor on each event, as DOM's `[LegacyUnforgeable]` makes it, but not enumerable, like this runtime's other accessors ([ADR 0104](adr/0104-whatwg-eventtarget-base.md)).
+
+### The global object's error event
+
+The global object is an `EventTarget`, as WinterTC's Minimum Common Web API asks of a runtime's global scope: `EventTarget.prototype` is its prototype, and `addEventListener`, `removeEventListener` and `dispatchEvent` work on it, bare or through `globalThis`, with one listener list for the realm.
+
+An exception that a listener, a timer callback or a `queueMicrotask` callback throws, or that `reportError(e)` is given, is reported as HTML's "report an exception" has it: a trusted, cancelable `ErrorEvent` named `error` fires at the global object. A listener that calls `preventDefault()` handles it. One that no listener cancels is the run's uncaught error, as Deno has it: it fails the run, or under the test runner the test that scheduled the callback ([Errors](errors.md#timer-callbacks)). An `error` listener's own exception fires no second event and is uncaught. A fake timer's callback is not reported: its exception is rethrown at the advance that ran it.
+
+| API | Behavior |
+|-----|----------|
+| `new ErrorEvent(type, errorEventInit?)` | An `Event` with `message`, `filename`, `lineno`, `colno` and `error` (defaults `""`, `""`, `0`, `0`, `undefined`) |
+| `reportError(e)` | Reports `e` as above |
+| `onerror` | HTML's `OnErrorEventHandler` on the global object: called with `(message, source, lineno, colno, error)`; returning `true` cancels the event |
+
+The event's `error` is the exception; `filename`, `lineno` and `colno` come from the first located frame of an error's stack, and `message` reads as a browser's (`Uncaught TypeError: x is not a function`). The global object fires no `unhandledrejection` or `rejectionhandled` events ([#2633](https://github.com/frostney/GocciaScript/issues/2633)). See [ADR 0260](adr/0260-global-object-is-an-eventtarget-and-reports-exceptions.md).
+
+```js
+addEventListener("error", (event) => {
+  console.log(event.message); // "Uncaught Error: boom"
+  event.preventDefault(); // handled: the run goes on
+});
+queueMicrotask(() => {
+  throw new Error("boom");
+});
+```
 
 ## Headers
 

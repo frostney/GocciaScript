@@ -1,7 +1,8 @@
-// Event, EventTarget, AbortController and AbortSignal (DOM Standard) for the CLI host, as GocciaScript has
-// them: accessors are not enumerable (ADR 0104), and an exception a listener throws propagates out of
-// dispatchEvent. Called once per realm with the global object, the host's natives (n) and the preludes' shared
-// internals (DOMException, timers).
+// Event, EventTarget, AbortController and AbortSignal (DOM Standard), and the global object as an EventTarget with
+// HTML's ErrorEvent, "report an exception", reportError and onerror, for the CLI host, as GocciaScript has them:
+// accessors are not enumerable (ADR 0104), and an exception no error listener cancels is the run's uncaught error
+// (ADR 0260). Called once per realm with the global object, the host's natives (n) and the preludes' shared internals
+// (DOMException, timers).
 (function (G, n, shared) {
   'use strict';
   const DOMException = shared.DOMException;
@@ -9,7 +10,11 @@
   // global does not reach into these interfaces
   const { TypeError, String, Number } = G;
   const defineProperty = Object.defineProperty, getOwnPropertyDescriptor = Object.getOwnPropertyDescriptor, ReflectApply = Reflect.apply, MathMax = Math.max;
-  const ObjectCreate = Object.create, ObjectSetPrototypeOf = Object.setPrototypeOf;
+  const ObjectCreate = Object.create, ObjectSetPrototypeOf = Object.setPrototypeOf, ObjectGetPrototypeOf = Object.getPrototypeOf;
+  const MathTrunc = Math.trunc;
+  const uncurry = Function.prototype.bind.bind(Function.prototype.call);
+  const StringPrototypeSplit = uncurry(String.prototype.split), StringPrototypeSlice = uncurry(String.prototype.slice);
+  const StringPrototypeLastIndexOf = uncurry(String.prototype.lastIndexOf);
   const NumberIsFinite = Number.isFinite, MAX_SAFE_INTEGER = Number.MAX_SAFE_INTEGER;
   // the engine's WeakRef (builtins5 installs it before any host prelude runs), for AbortSignal's weak source links
   const WeakRefCtor = G.WeakRef, weakDeref = G.WeakRef.prototype.deref;
@@ -151,8 +156,69 @@
   Object.defineProperty(CustomEvent.prototype, Symbol.toStringTag, { __proto__: null, value: 'CustomEvent', configurable: true });
 
   // ---------------- EventTarget ----------------
-  let listenersOf;   // the target's listener list, for AbortSignal
   let fireEvent;   // (target, type): fire a trusted event, for AbortSignal
+  let reportException;   // HTML "report an exception", defined with the global's error event below
+  // an EventTarget's internal slots, its listener list, as a private field its constructor stamps on the new object;
+  // the global object is stamped the same way, so it is an EventTarget too (WinterTC Minimum Common API § 6)
+  let listOf;
+  class TargetSlots extends Stamp {
+    #l;
+    constructor(o) { super(o); this.#l = []; }
+    static { listOf = (t) => (isObject(t) && #l in t ? t.#l : undefined); }
+  }
+  function findListener(list, type, callback, capture) {
+    for (let i = 0; i < list.length; i++) {
+      const x = list[i];
+      if (!x.removed && x.type === type && x.callback === callback && x.capture === capture) return x;
+    }
+    return undefined;
+  }
+  function removeListener_(list, l) {
+    l.removed = true;
+    let i = 0;
+    while (i < list.length && list[i] !== l) i++;
+    if (i === list.length) return;
+    for (; i + 1 < list.length; i++) list[i] = list[i + 1];
+    list.length--;
+  }
+  // DOM § 2.9 "dispatch" for a target with no parent, and "inner invoke": an exception a listener throws is reported
+  // (HTML "report an exception"), never thrown out of the dispatch
+  function dispatch(target, list, event, s) {
+    s.dispatching = true;
+    s.target = target;
+    s.currentTarget = target;
+    s.phase = 2;
+    try {
+      // the listeners when the dispatch started; one removed meanwhile does not run
+      const listeners = copyList(list);
+      for (let i = 0; i < listeners.length; i++) {
+        const l = listeners[i];
+        if (l.removed || l.type !== s.type) continue;
+        if (s.stopNow) break;
+        if (l.once) removeListener_(list, l);
+        if (l.passive) s.inPassive = true;
+        try {
+          if (typeof l.callback === 'function') ReflectApply(l.callback, target, [event]);
+          else {
+            const handle = l.callback.handleEvent;
+            if (typeof handle !== 'function') throw new TypeError('handleEvent is not a function');
+            ReflectApply(handle, l.callback, [event]);
+          }
+        } catch (e) {
+          reportException(e);
+        } finally {
+          s.inPassive = false;
+        }
+      }
+    } finally {
+      s.dispatching = false;
+      s.currentTarget = null;
+      s.phase = 0;
+      s.stop = false;
+      s.stopNow = false;
+    }
+    return !s.canceled;
+  }
   function flatten(options, withPassive) {
     if (!isObject(options)) return { capture: !!options, once: false, passive: false, signal: null };
     const capture = !!options.capture;
@@ -164,13 +230,14 @@
     return { capture, once, passive, signal: signal === undefined ? null : signal };
   }
   class EventTarget {
-    #listeners = [];
-    constructor() {}
+    constructor() { return new TargetSlots(this); }
     static #check(t, what) {
-      if (!isObject(t) || !(#listeners in t)) throw new TypeError(`EventTarget.prototype.${what}: Illegal invocation`);
+      const list = listOf(t);
+      if (list === undefined) throw new TypeError(`EventTarget.prototype.${what}: Illegal invocation`);
+      return list;
     }
     addEventListener(type, callback, options = undefined) {
-      EventTarget.#check(this, 'addEventListener');
+      const list = EventTarget.#check(this, 'addEventListener');
       if (arguments.length < 2) throw new TypeError("Failed to execute 'addEventListener' on 'EventTarget': 2 arguments required.");
       if (typeof type === 'symbol') throw new TypeError('Cannot convert a Symbol value to a string');
       type = String(type);
@@ -179,92 +246,39 @@
       const o = flatten(options, true);
       if (callback === null || callback === undefined) return;
       if (o.signal !== null && shared.isAborted(o.signal)) return;
-      if (this.#find(type, callback, o.capture) !== undefined) return;
+      if (findListener(list, type, callback, o.capture) !== undefined) return;
       const l = { type, callback, capture: o.capture, once: o.once, passive: o.passive, signal: o.signal, removed: false };
-      append(this.#listeners, l);
-      if (o.signal !== null) shared.onAbort(o.signal, () => this.#remove(l));
+      append(list, l);
+      if (o.signal !== null) shared.onAbort(o.signal, () => removeListener_(list, l));
     }
     removeEventListener(type, callback, options = undefined) {
-      EventTarget.#check(this, 'removeEventListener');
+      const list = EventTarget.#check(this, 'removeEventListener');
       if (arguments.length < 2) throw new TypeError("Failed to execute 'removeEventListener' on 'EventTarget': 2 arguments required.");
       if (typeof type === 'symbol') throw new TypeError('Cannot convert a Symbol value to a string');
       type = String(type);
       if (callback !== null && callback !== undefined && !isObject(callback))
         throw new TypeError("Failed to execute 'removeEventListener' on 'EventTarget': parameter 2 is not of type 'Object'.");
       const o = flatten(options, false);
-      const l = this.#find(type, callback, o.capture);
-      if (l !== undefined) this.#remove(l);
-    }
-    #find(type, callback, capture) {
-      const list = this.#listeners;
-      for (let i = 0; i < list.length; i++) {
-        const x = list[i];
-        if (!x.removed && x.type === type && x.callback === callback && x.capture === capture) return x;
-      }
-      return undefined;
-    }
-    #remove(l) {
-      l.removed = true;
-      const list = this.#listeners;
-      let i = 0;
-      while (i < list.length && list[i] !== l) i++;
-      if (i === list.length) return;
-      for (; i + 1 < list.length; i++) list[i] = list[i + 1];
-      list.length--;
+      const l = findListener(list, type, callback, o.capture);
+      if (l !== undefined) removeListener_(list, l);
     }
     dispatchEvent(event) {
-      EventTarget.#check(this, 'dispatchEvent');
+      const list = EventTarget.#check(this, 'dispatchEvent');
       const s = eventState(event);
       if (s === undefined) throw new TypeError("Failed to execute 'dispatchEvent' on 'EventTarget': parameter 1 is not of type 'Event'.");
       if (s.dispatching) throw new DOMException("Failed to execute 'dispatchEvent' on 'EventTarget': The event is already being dispatched.", 'InvalidStateError');
       // an event a script dispatches is not trusted
       s.trusted = false;
-      return this.#dispatch(event, s);
-    }
-    #dispatch(event, s) {
-      s.dispatching = true;
-      s.target = this;
-      s.currentTarget = this;
-      s.phase = 2;
-      try {
-        // the listeners when the dispatch started; one removed meanwhile does not run
-        const listeners = copyList(this.#listeners);
-        for (let i = 0; i < listeners.length; i++) {
-          const l = listeners[i];
-          if (l.removed || l.type !== s.type) continue;
-          if (s.stopNow) break;
-          if (l.once) this.#remove(l);
-          if (l.passive) s.inPassive = true;
-          try {
-            if (typeof l.callback === 'function') ReflectApply(l.callback, this, [event]);
-            else {
-              const handle = l.callback.handleEvent;
-              if (typeof handle !== 'function') throw new TypeError('handleEvent is not a function');
-              ReflectApply(handle, l.callback, [event]);
-            }
-          } finally {
-            s.inPassive = false;
-          }
-        }
-      } finally {
-        s.dispatching = false;
-        s.currentTarget = null;
-        s.phase = 0;
-        s.stop = false;
-        s.stopNow = false;
-      }
-      return !s.canceled;
+      return dispatch(this, list, event, s);
     }
     static {
-      listenersOf = (t) => t.#listeners;
       // fires an event the engine creates itself, which is trusted (DOM § 2.10 "fire an event")
-      fireEvent = (t, type) => { const event = new Event(type); const s = eventState(event); s.trusted = true; return t.#dispatch(event, s); };
+      fireEvent = (t, type) => { const event = new Event(type); const s = eventState(event); s.trusted = true; return dispatch(t, listOf(t), event, s); };
     }
   }
   Object.defineProperty(EventTarget.prototype, Symbol.toStringTag, { __proto__: null, value: 'EventTarget', configurable: true });
   // EventTarget's own methods, for AbortSignal's internal steps (a script may replace the prototype's)
   const addListener = EventTarget.prototype.addEventListener, removeListener = EventTarget.prototype.removeEventListener;
-  void listenersOf;
 
   // ---------------- AbortSignal and AbortController ----------------
   let creating = false;
@@ -323,8 +337,8 @@
     }
     // DOM § 3.2 "signal abort": the signal and every dependent not yet aborted take the reason first; then the
     // signal runs its abort steps, and then each of those dependents in order. A dependent that has its reason
-    // drops its sources, which it no longer needs. An exception from one signal's steps (a listener's, which
-    // propagates here as dispatchEvent's does) does not stop the others': the first one is thrown after them all.
+    // drops its sources, which it no longer needs. A listener's exception is reported, as any listener's is; one an
+    // abort algorithm throws does not stop the other signals' steps: the first one is thrown after them all.
     #signalAbort(reason) {
       if (this.#aborted) return;
       this.#aborted = true;
@@ -424,6 +438,175 @@
   }
   Object.defineProperty(AbortController.prototype, Symbol.toStringTag, { __proto__: null, value: 'AbortController', configurable: true });
 
+  // ---------------- ErrorEvent ----------------
+  // HTML § 8.1.4.7 ErrorEvent: message, filename, lineno, colno and error
+  let errorState;   // the ErrorEvent's own record, or undefined
+  class ErrorEventSlots extends Stamp {
+    #r;
+    constructor(o, r) { super(o); this.#r = r; }
+    static { errorState = (e) => (isObject(e) && #r in e ? e.#r : undefined); }
+  }
+  // WebIDL unsigned long
+  const toUint32 = (v) => { const x = Number(v); return NumberIsFinite(x) ? MathTrunc(x) >>> 0 : 0; };
+  class ErrorEvent extends null {
+    constructor(type, eventInitDict = undefined) {
+      if (arguments.length < 1) throw new TypeError("Failed to construct 'ErrorEvent': 1 argument required, but only 0 present.");
+      type = toDOMString(type);
+      // ErrorEventInit: EventInit's members, then its own in lexicographic order, each read once
+      const init = eventInit(eventInitDict, 'ErrorEvent');
+      const bubbles = !!init.bubbles, cancelable = !!init.cancelable, composed = !!init.composed;
+      const colno = init.colno, error = init.error, filename = init.filename, lineno = init.lineno, message = init.message;
+      const r = {
+        colno: colno === undefined ? 0 : toUint32(colno),
+        error,
+        filename: filename === undefined ? '' : toDOMString(filename),
+        lineno: lineno === undefined ? 0 : toUint32(lineno),
+        message: message === undefined ? '' : toDOMString(message)
+      };
+      const o = new EventSlots(createFrom(new.target, ErrorEvent.prototype), type, bubbles, cancelable, composed);
+      return new ErrorEventSlots(o, r);
+    }
+    static #of(e, what) {
+      const r = errorState(e);
+      if (r === undefined) throw new TypeError(`ErrorEvent.prototype.${what}: Illegal invocation`);
+      return r;
+    }
+    get message() { return ErrorEvent.#of(this, 'message').message; }
+    get filename() { return ErrorEvent.#of(this, 'filename').filename; }
+    get lineno() { return ErrorEvent.#of(this, 'lineno').lineno; }
+    get colno() { return ErrorEvent.#of(this, 'colno').colno; }
+    get error() { return ErrorEvent.#of(this, 'error').error; }
+  }
+  ObjectSetPrototypeOf(ErrorEvent, Event);
+  ObjectSetPrototypeOf(ErrorEvent.prototype, Event.prototype);
+  Object.defineProperty(ErrorEvent.prototype, Symbol.toStringTag, { __proto__: null, value: 'ErrorEvent', configurable: true });
+
+  // ---------------- the global object ----------------
+  // The global object is an EventTarget (WinterTC Minimum Common API § 6, as WorkerGlobalScope is one): it has the
+  // internal slots, and EventTarget.prototype in its prototype chain
+  new TargetSlots(G);
+  ObjectSetPrototypeOf(G, EventTarget.prototype);
+  const globalListeners = listOf(G);
+
+  // the raw job queue: a job that throws is the run's uncaught error (a test runner's, its unit's)
+  const enqueueJob = G.queueMicrotask;
+  const uncaught = (e) => { ReflectApply(enqueueJob, undefined, [() => { throw e; }]); };
+
+  // the location of an error's first located stack frame, "    at name (file:line:column)", for the event
+  function locationOf(e) {
+    const loc = { filename: '', lineno: 0, colno: 0 };
+    if (!isObject(e)) return loc;
+    const d = getOwnPropertyDescriptor(e, 'stack');
+    if (d === undefined || typeof d.value !== 'string') return loc;
+    const lines = StringPrototypeSplit(d.value, '\n');
+    for (let i = 1; i < lines.length; i++) {
+      const line = lines[i];
+      const close = line.length - 1;
+      if (line[close] !== ')') continue;
+      const open = StringPrototypeLastIndexOf(line, '(');
+      if (open < 0) continue;
+      const at = StringPrototypeSlice(line, open + 1, close);
+      const c2 = StringPrototypeLastIndexOf(at, ':');
+      const c1 = c2 > 0 ? StringPrototypeLastIndexOf(at, ':', c2 - 1) : -1;
+      if (c1 <= 0) continue;
+      loc.filename = StringPrototypeSlice(at, 0, c1);
+      loc.lineno = toUint32(StringPrototypeSlice(at, c1 + 1, c2));
+      loc.colno = toUint32(StringPrototypeSlice(at, c2 + 1));
+      return loc;
+    }
+    return loc;
+  }
+  // a message describing the error, as a browser words it ("Uncaught TypeError: x is not a function"); reading the
+  // error runs no getter of its own
+  function messageOf(e) {
+    if (!isObject(e)) return `Uncaught ${String(e)}`;
+    const own = getOwnPropertyDescriptor(e, 'message');
+    let text = own !== undefined && typeof own.value === 'string' ? own.value : '';
+    let label = 'Error';
+    let p = e;
+    while (p !== null) {
+      const d = getOwnPropertyDescriptor(p, 'name');
+      if (d !== undefined) { if (typeof d.value === 'string') label = d.value; break; }
+      p = ObjectGetPrototypeOf(p);
+    }
+    if (text === '') {
+      p = ObjectGetPrototypeOf(e);
+      while (p !== null) {
+        const d = getOwnPropertyDescriptor(p, 'message');
+        if (d !== undefined) { if (typeof d.value === 'string') text = d.value; break; }
+        p = ObjectGetPrototypeOf(p);
+      }
+    }
+    return text === '' ? `Uncaught ${label}` : `Uncaught ${label}: ${text}`;
+  }
+
+  // HTML "report an exception" on the global: an ErrorEvent named error, cancelable, at the global object. True when
+  // a listener canceled it (handled); an exception reported while the global is already reporting one ("error
+  // reporting mode") is not handled. One that is not handled is the run's uncaught error, as in Deno: GocciaScript has
+  // no developer console apart from the run's output to report it to (ADR 0260)
+  let reporting = false;
+  function fireError(e) {
+    if (reporting) return false;
+    reporting = true;
+    try {
+      // a Proxy's traps may throw while the error is read: the event then has no message or location
+      let loc = { filename: '', lineno: 0, colno: 0 }, message = 'Uncaught exception';
+      try { loc = locationOf(e); message = messageOf(e); } catch (_) { /* the defaults above */ }
+      const o = new EventSlots(ObjectCreate(ErrorEvent.prototype), 'error', false, true, false);
+      const event = new ErrorEventSlots(o, { colno: loc.colno, error: e, filename: loc.filename, lineno: loc.lineno, message });
+      const st = eventState(event);
+      st.trusted = true;
+      return !dispatch(G, globalListeners, event, st);
+    } finally {
+      reporting = false;
+    }
+  }
+  // a listener's exception and reportError's: one not handled becomes the uncaught error once the current job ends
+  reportException = (e) => { if (!fireError(e)) uncaught(e); };
+  // a timer's or a queued callback's exception: one not handled is thrown on, and fails the run (or the test runner's
+  // unit) where it did before (ADR 0214)
+  const reportOrThrow = (e) => { if (!fireError(e)) throw e; };
+  shared.reportOrThrow = reportOrThrow;
+
+  // HTML § 8.1.7.3 reportError(e)
+  function reportError(e) {
+    if (arguments.length < 1) throw new TypeError("Failed to execute 'reportError': 1 argument required, but only 0 present.");
+    reportException(e);
+  }
+  // HTML § 8.1.7 queueMicrotask: the callback is invoked with "report"
+  function queueMicrotask(callback) {
+    if (arguments.length < 1) throw new TypeError("Failed to execute 'queueMicrotask': 1 argument required, but only 0 present.");
+    if (typeof callback !== 'function') throw new TypeError('queueMicrotask argument must be a function');
+    ReflectApply(enqueueJob, undefined, [() => {
+      try { ReflectApply(callback, undefined, []); } catch (e) { reportOrThrow(e); }
+    }]);
+  }
+
+  // onerror, an OnErrorEventHandler (HTML § 8.1.8.1): a listener registered when a handler is first set, which calls
+  // the handler with (message, source, lineno, colno, error) for an ErrorEvent and cancels the event when it returns
+  // true. As a [Global] interface's attribute it is an own accessor of the global object
+  let onerror = null, onerrorListener = null;
+  const onerrorGet = getOwnPropertyDescriptor({ get onerror() { return onerror; } }, 'onerror').get;
+  const onerrorSet = getOwnPropertyDescriptor({ set onerror(v) {
+    const fn = isObject(v) ? v : null;
+    onerror = fn;
+    if (fn !== null && onerrorListener === null) {
+      onerrorListener = (event) => {
+        const h = onerror;
+        if (h === null || typeof h !== 'function') return;
+        const r = errorState(event);
+        if (r !== undefined && eventState(event).type === 'error') {
+          if (ReflectApply(h, G, [r.message, r.filename, r.lineno, r.colno, r.error]) === true) event.preventDefault();
+        } else if (ReflectApply(h, G, [event]) === false) event.preventDefault();
+      };
+      ReflectApply(addListener, G, ['error', onerrorListener]);
+    }
+  } }, 'onerror').set;
+  defineProperty(G, 'onerror', { __proto__: null, get: onerrorGet, set: onerrorSet, enumerable: false, configurable: true });
+
+  hidden(G, 'reportError', reportError);
+  hidden(G, 'queueMicrotask', queueMicrotask);
+  hidden(G, 'ErrorEvent', ErrorEvent);
   hidden(G, 'Event', Event);
   hidden(G, 'CustomEvent', CustomEvent);
   hidden(G, 'EventTarget', EventTarget);
@@ -431,5 +614,5 @@
   hidden(G, 'AbortSignal', AbortSignal);
   shared.Event = Event;
   shared.EventTarget = EventTarget;
-  shared.runtimeGlobals.push('EventTarget', 'Event', 'CustomEvent', 'AbortController', 'AbortSignal');
+  shared.runtimeGlobals.push('EventTarget', 'Event', 'CustomEvent', 'ErrorEvent', 'AbortController', 'AbortSignal', 'reportError');
 })
