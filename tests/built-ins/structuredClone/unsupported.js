@@ -55,8 +55,9 @@ describe("values with no serialization", () => {
     expectDataCloneError(new Headers());
   });
 
-  test("a Blob, which the HTML Standard can serialize but this engine does not yet", () => {
-    expectDataCloneError(new Blob(["x"]));
+  test("an object that only inherits from Blob.prototype or File.prototype", () => {
+    expectDataCloneError(Object.create(Blob.prototype));
+    expectDataCloneError(Object.create(File.prototype));
   });
 
   test("inside another value", () => {
