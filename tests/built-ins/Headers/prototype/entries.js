@@ -44,3 +44,37 @@ describe("Headers[Symbol.iterator]", () => {
     expect(collected).toEqual(["x-a=1", "x-b=2"]);
   });
 });
+
+describe("Headers iterators", () => {
+  test("are Headers Iterator objects that inherit from %IteratorPrototype%", () => {
+    const it = new Headers().keys();
+    const proto = Object.getPrototypeOf(it);
+    expect(Object.prototype.toString.call(it)).toBe("[object Headers Iterator]");
+    expect(Object.getPrototypeOf(proto)).toBe(Object.getPrototypeOf(Object.getPrototypeOf([][Symbol.iterator]())));
+    expect(Object.getOwnPropertyNames(proto)).toEqual(["next"]);
+  });
+
+  test("see the headers as they are when next() is called", () => {
+    const h = new Headers([["a", "1"], ["b", "2"], ["c", "3"]]);
+    const seen = [];
+    for (const [name] of h) {
+      seen.push(name);
+      if (name === "a") {
+        h.delete("c");
+        h.append("d", "4");
+      }
+    }
+    expect(seen).toEqual(["a", "b", "d"]);
+  });
+
+  test("next() refuses an object that is not a Headers iterator", () => {
+    const next = Object.getPrototypeOf(new Headers().keys()).next;
+    expect(() => next.call({})).toThrow(TypeError);
+  });
+
+  test("a Headers init with its own iterator converts through it", () => {
+    const h = new Headers();
+    h[Symbol.iterator] = () => [["x", "1"]][Symbol.iterator]();
+    expect(new Headers(h).get("x")).toBe("1");
+  });
+});
