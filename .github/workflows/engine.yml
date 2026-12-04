@@ -225,14 +225,16 @@ jobs:
           done
           GOCCIA_NURSERY_KB=16 build/engine/goccia --gc-verify scripts/engine/regress/jit-field-init-gap.js
 
-      - name: Compiled code's inline natives and iterator closes leave every other case to the general path
+      - name: Compiled code's inline natives, iterator closes and inlined calls leave every other case to the general path
         # The call stub appends one value to an array with room for it; frozen, sealed and non-extensible arrays, a
         # read-only length, subclasses and index setters on the prototypes go to the native, and the new element in
         # an old array is remembered, which heap verification checks after each collection of a small nursery. It
         # reads a fixed DataView's byteLength (resizable, shrunk and detached buffers go to the native), and an
-        # iterator close skips the "return" lookup only while no object on the iterator's chain has one.
+        # iterator close skips the "return" lookup only while no object on the iterator's chain has one. A call
+        # through an inlined callee's this or argument inside its loop is inlined as its call site passes it, and
+        # its guard sends another callee (a replaced or reassigned one) to the general call.
         run: |
-          for f in jit-array-push jit-dataview-bytelength iter-close-return-absent; do
+          for f in jit-array-push jit-dataview-bytelength iter-close-return-absent opt-inline-loop-receiver; do
             for kb in 16 64; do
               GOCCIA_NURSERY_KB=$kb build/engine/goccia --gc-verify scripts/engine/regress/$f.js
               GOCCIA_JIT_HOT=1 GOCCIA_NURSERY_KB=$kb build/engine/goccia --gc-verify scripts/engine/regress/$f.js

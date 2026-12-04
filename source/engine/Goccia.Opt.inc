@@ -219,6 +219,9 @@ var
   OSites: array of record K, VCall, A, Argc, Flag, Guard, Ret, Parent, Q, Depth: Integer; Tc: PFuncTemplate;
     D: Pointer; IsNew, IsFI: Boolean; Room, FiSite, FnCap: Integer;
     Cell: PValue;   { the callee its guard compares with (OptCellFor), nil: the template's checks }
+    Wr: QWord; WrKnown: Boolean;   { (OSiteWrites) bit J: the callee's code may write register A + 1 + J }
+    BodyEnd: Integer;   { the virtual PC after the callee's own code (the calls inlined in it come after) }
+    PV: array[0..3] of TValue; PVKnown: Byte;   { (OSpecValue) this and the first arguments as the call passes them }
   end;
   OSiteCount: Integer;
   OInlBan: array of Boolean;          { per caller PC: not inlined in this compilation }
@@ -5157,16 +5160,72 @@ begin
   end;
 end;
 
+{ whether inline site S's callee code may write register R, for R from its this up 64 registers (any other, or
+  a callee whose code is not all in place yet: True). The mask is built once from its own instructions: the calls
+  inlined in it come after them and write only from their callee register up, which the call instruction (or the
+  role-3 jump that replaces it) already marks; an instruction the scan does not know writes every register }
+function OSiteWrites(S, R: Integer): Boolean;
+var P, NR, WF, WT, B, J: Integer; I: QWord; W: QWord; Rd: array[0..63] of Integer;
+  procedure Mark(F, T: Integer);
+  begin
+    if F < B then F := B;
+    if T > B + 63 then T := B + 63;
+    if T < F then Exit;
+    if T - F = 63 then W := High(QWord)
+    else W := W or (((QWord(1) shl (T - F + 1)) - 1) shl (F - B));
+  end;
+begin
+  Result := True;
+  if OSites[S].BodyEnd < 0 then Exit;
+  B := OSites[S].A + 1;
+  if not OSites[S].WrKnown then
+  begin
+    W := 0;
+    for P := OSites[S].Guard + 1 to OSites[S].BodyEnd - 1 do
+    begin
+      if OVFrame[P] <> S then Continue;
+      I := OIns(P);
+      if OVRole[P] = 3 then Mark(OSites[OVSite[P]].A, B + 63)
+      else if (OOpOf(I) in [opJmp, opNop]) or OIsCondJump(OOpOf(I)) then Continue
+      else if not OEmbedSets(I, Rd, NR, WF, WT) then begin W := High(QWord); Break; end
+      else if WF >= 0 then Mark(WF, WT);
+    end;
+    OSites[S].Wr := W;
+    OSites[S].WrKnown := True;
+  end;
+  J := R - B;
+  Result := (J < 0) or (J > 63) or (((OSites[S].Wr shr J) and 1) <> 0);
+end;
+
 { what register R holds at instruction K, as far as the frame now and the inline caches tell: the value of a
   move's source, of a cached own data property of such a value, of a cached global, else the register's value
   now (Depth bounds the walk). A speculation only: the code checks what it relies on }
 function OSpecValue(Fr: PFrame; K, R, Depth: Integer): TValue;
-var P, D: Integer; I: QWord; IC: PPropIC; O: PObj; V: TValue;
+var P, D, S: Integer; I: QWord; IC: PPropIC; O: PObj; V: TValue;
 begin
   Result := VStack[Fr^.Base + R];
   if Depth > 4 then Exit;
   P := OWriterOf(K, R);
-  if P < 0 then Exit;
+  if P < 0 then
+  begin
+    { an inlined callee's this or argument (the walk back stops at the callee's loops), when nothing in it writes
+      that register: what its call site passes (this.score(x) in a loop of an inlined heap method) }
+    S := OVFrame[K];
+    if (S >= 0) and (OSites[S].VCall >= 0) and (R > OSites[S].A) and
+       (R <= OSites[S].A + 1 + OSites[S].Tc^.NumParams) and not OSiteWrites(S, R) then
+    begin
+      D := R - (OSites[S].A + 1);
+      if (D <= High(OSites[S].PV)) and ((OSites[S].PVKnown and (1 shl D)) <> 0) then Exit(OSites[S].PV[D]);
+      Result := OSpecValue(Fr, OSites[S].VCall, R, Depth + 1);
+      { (kept from a query that had the whole depth bound to spend) }
+      if (D <= High(OSites[S].PV)) and (Depth = 0) then
+      begin
+        OSites[S].PV[D] := Result;
+        OSites[S].PVKnown := OSites[S].PVKnown or (1 shl D);
+      end;
+    end;
+    Exit;
+  end;
   I := OIns(P);
   case OOpOf(I) of
     opMov: Result := OSpecValue(Fr, P, OB_(I), Depth + 1);
@@ -5585,6 +5644,7 @@ var K, Total: Integer; Sig: PtrUInt;
         end;
       end;
       if Off + T^.MaxRegs > ORegs then ORegs := Off + T^.MaxRegs;
+      OSites[S].BodyEnd := OVLen;
       { the callee's calls: each inlined in turn, or a Math native's, or the baseline's call embedded (whose callee
         sees the inlined frames through the frame's inline descriptor, InlinedFrameCount) }
       for Q := 0 to T^.CodeLen - 1 do
@@ -5597,7 +5657,7 @@ var K, Total: Integer; Sig: PtrUInt;
       S := OSiteCount;
       Inc(OSiteCount);
       OSites[S].D := nil; OSites[S].IsNew := False; OSites[S].IsFI := False; OSites[S].FiSite := -1;
-      OSites[S].Cell := nil;
+      OSites[S].Cell := nil; OSites[S].WrKnown := False; OSites[S].PVKnown := 0; OSites[S].BodyEnd := -1;
     end;
     procedure Undo;
     begin
