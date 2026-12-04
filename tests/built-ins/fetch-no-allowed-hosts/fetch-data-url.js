@@ -36,9 +36,21 @@ describe("fetch of a data: URL", () => {
     expect(await r.text()).toBe("");
   });
 
-  test("rejects a URL without a comma or with invalid base64", async () => {
+  test("rejects a URL without a comma", async () => {
     await expect(fetch("data:text/plain")).rejects.toThrow(TypeError);
+  });
+
+  test("rejects invalid base64", async () => {
     await expect(fetch("data:;base64,a")).rejects.toThrow(TypeError);
+  });
+
+  test("rejects with the reason of a signal aborted after the call", async () => {
+    const controller = new AbortController();
+    const reason = new Error("stop");
+    const pending = fetch("data:,a", { signal: controller.signal });
+    await Promise.resolve();
+    controller.abort(reason);
+    await expect(pending).rejects.toBe(reason);
   });
 
   test("keeps a quoted parameter and matches the base64 suffix in any case", async () => {

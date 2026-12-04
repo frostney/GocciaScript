@@ -26,7 +26,7 @@ The `options` object supports:
 
 ### data: URLs
 
-A `data:` URL is answered without the network, through WHATWG Fetch's [data: URL processor](https://fetch.spec.whatwg.org/#data-url-processor): the response has status 200, `statusText` `"OK"`, type `"basic"`, the URL without its fragment, a `Content-Type` of the URL's MIME type parsed and serialized as [MIME Sniffing](https://mimesniff.spec.whatwg.org/#parsing-a-mime-type) has it (`text/plain;charset=US-ASCII` when it is missing or invalid), and the body percent-decoded, then decoded by forgiving-base64 when the type ends in `;base64`. A `HEAD` request's response has no body. A URL without a comma or with invalid base64 rejects with a `TypeError`. The `net` capability and `--max-fetch-bytes` do not apply, as nothing is read from the network; the body counts against the memory limit. `fetch`'s other arguments are checked as for any request ([#2645](https://github.com/frostney/GocciaScript/issues/2645)).
+A `data:` URL is answered without the network, through WHATWG Fetch's [data: URL processor](https://fetch.spec.whatwg.org/#data-url-processor): the response has status 200, `statusText` `"OK"`, type `"basic"`, the URL without its fragment, a `Content-Type` of the URL's MIME type parsed and serialized as [MIME Sniffing](https://mimesniff.spec.whatwg.org/#parsing-a-mime-type) has it (`text/plain;charset=US-ASCII` when it is missing or invalid), and the body percent-decoded, then decoded by forgiving-base64 when the type ends in `;base64`. A `HEAD` request's response has no body. The response comes in a task after the call, as a network response does, so a signal aborted before then rejects the promise with its reason. A URL without a comma or with invalid base64 rejects with a `TypeError`. The `net` capability and `--max-fetch-bytes` do not apply, as nothing is read from the network; the body counts against the memory limit. `fetch`'s other arguments are checked as for any request ([#2645](https://github.com/frostney/GocciaScript/issues/2645)).
 
 ### Redirects
 
@@ -54,7 +54,7 @@ With OpenSSL the process keeps one client context, so the trust store is read on
 
 ### Network capability
 
-Every destination needs the engine's `net` capability; see
+Every network destination needs the engine's `net` capability (a [`data:` URL](#data-urls) does not); see
 [Permissions](permissions.md#net-scopes-and-private-ranges) for the scopes
 (including optional method prefixes such as `GET+HEAD api.example.com` and
 `POST api.example.com`) and how they combine. A refused request rejects with a

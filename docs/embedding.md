@@ -558,7 +558,7 @@ Engine.AuditSink := Log.Record_;
 | Capability | With `Capabilities` set | Without |
 |------------|------------------------|---------|
 | `read` | A literal import inside `ProjectRoot` needs no grant; a computed import (`import(variable)`) and anything outside need a `read` grant, else `PermissionDenied` | Module reads are not judged |
-| `net` | `fetch` checks each destination, before the lookup and against the address it resolved to | `fetch` is judged by `TGocciaCapabilities.None`, so every request is refused |
+| `net` | `fetch` checks each destination, before the lookup and against the address it resolved to | `fetch` is judged by `TGocciaCapabilities.None`, so every network request is refused; a [`data:` URL](built-ins-fetch.md#data-urls) is answered locally |
 | `ffi` | The `FFI` global is installed; `FFI.open` judges each library path | No `FFI` |
 | `import` | Answered by the resolver's callbacks ([above](#bare-specifiers-and-node_modules)) | The same |
 
@@ -719,7 +719,7 @@ limits, a shared one included, without spending an instruction.
 
 ## Fetch Transport
 
-Without a transport, `fetch` (`Goccia.Fetch`) performs each request on a worker thread with the shared network client (`HTTPClient`), at most 16 of a thread's requests in flight, and checks the `net` capability on every hop before the name is looked up and again against the resolved address. A host that must keep scripts off the network leaves `net` ungranted; `fetch` then rejects with `PermissionDenied`. See [Fetch](built-ins-fetch.md).
+Without a transport, `fetch` (`Goccia.Fetch`) performs each request on a worker thread with the shared network client (`HTTPClient`), at most 16 of a thread's requests in flight, and checks the `net` capability on every hop before the name is looked up and again against the resolved address. A host that must keep scripts off the network leaves `net` ungranted; `fetch` then rejects a network destination with `PermissionDenied` ([`data:` URLs](built-ins-fetch.md#data-urls) need no network). See [Fetch](built-ins-fetch.md).
 
 A host that answers requests itself, to record what a run received and replay it without the network, to route requests through its own client, or to give a test fixed answers, sets `TGocciaEngine.FetchTransport` (`IGocciaFetchTransport`, `Goccia.FetchTransport`) before the host is prepared ([ADR 0146](adr/0146-embedder-fetch-transport.md)). It belongs to the engine, as the capability set does: a sandbox `runScript` child gets none unless its host gives it one, and the next engine on a pooled thread gets only its own.
 

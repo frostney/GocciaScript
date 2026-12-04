@@ -701,6 +701,12 @@
     pending.reject(shared.abortReason(pending.signal));
   };
   const REDIRECT_MODES = { follow: 0, error: 1, manual: 2 };
+  // a task the event loop runs once the microtasks drain: the timers' host task queue (timers.js), which the host
+  // loads after this prelude
+  const queueHostTask = (fn) => {
+    const tasks = shared.timers.hostTasks;
+    defineProperty(tasks, tasks.length, { __proto__: null, value: fn, writable: true, enumerable: true, configurable: true });
+  };
   // A promise-returning operation (Web IDL): an error converting or checking the arguments, or the net capability's
   // refusal, rejects the returned promise; fetch itself never throws. The checks run in fetch's own frame and the
   // rejection goes through the captured Promise.reject, so a call enters no more frames than the checks themselves
@@ -760,8 +766,21 @@
       return apply(promiseReject, Promise, [error]);
     }
     if (dataURL !== null) {
-      if (signal !== null && shared.isAborted(signal)) return PromiseReject(shared.abortReason(signal));
-      try { return PromiseResolve(dataResponse(dataURL, method)); } catch (error) { return PromiseReject(error); }
+      return new Promise((resolve, reject) => {
+        if (signal !== null && shared.isAborted(signal)) { reject(shared.abortReason(signal)); return; }
+        let settled = false;
+        // an abort algorithm, as for a network request: an abort before the response comes rejects inside abort()
+        if (signal !== null) shared.onAbort(signal, () => { if (!settled) { settled = true; reject(shared.abortReason(signal)); } });
+        // WHATWG Fetch, fetch finale: the response comes in a task of its own, after the caller's code and its
+        // microtasks, as a network response does
+        queueHostTask(() => {
+          if (settled) return;
+          settled = true;
+          let response;
+          try { response = dataResponse(dataURL, method); } catch (error) { reject(error); return; }
+          resolve(response);
+        });
+      });
     }
     return new Promise((resolve, reject) => {
       if (signal !== null && shared.isAborted(signal)) { reject(shared.abortReason(signal)); return; }

@@ -83,7 +83,7 @@ application-specific globals, [native modules](docs/embedding.md#native-modules)
 and limits. A host can inspect what a script function closed over, its source and its captured bindings
 ([Reading a closure](docs/embedding.md#reading-a-closure)), as input to its own way of running the function elsewhere.
 A host can
-grant or withhold `fetch` through the `net` capability
+grant or withhold `fetch`'s network access through the `net` capability
 ([Fetch Transport](docs/embedding.md#fetch-transport)), mark sandbox paths
 read-only, bound a run with a timeout or measure its charged instructions
 ([Execution Limits](docs/embedding.md#execution-limits)), including one
@@ -501,7 +501,7 @@ above:
 - **ES modules** — default, named, and namespace imports/exports are supported; project code prefers named exports for clarity.
 - **Strict equality by default** — `===` and `!==` (`==`/`!=` require `--compat-loose-equality`)
 
-Beyond the static imports of its own project a script reaches nothing by default: other host reads, computed dynamic imports, `fetch`, FFI, and `node_modules` are all refused with `PermissionDenied` (thrown, or the rejection of the promise a dynamic `import()` or `fetch` returns) until the host grants them with `--allow-read`, `--allow-net`, `--allow-ffi`, or `--allow-import` (or a config file's `permissions` block). A deny always wins. See [Permissions](docs/permissions.md).
+Beyond the static imports of its own project a script reaches nothing by default: other host reads, computed dynamic imports, `fetch` over the network (a [`data:` URL](docs/built-ins-fetch.md#data-urls) needs no grant), FFI, and `node_modules` are all refused with `PermissionDenied` (thrown, or the rejection of the promise a dynamic `import()` or `fetch` returns) until the host grants them with `--allow-read`, `--allow-net`, `--allow-ffi`, or `--allow-import` (or a config file's `permissions` block). A deny always wins. See [Permissions](docs/permissions.md).
 
 A config file's `permissions` block is only a request: its grants take effect once the user trusts the config (`--trust <path>`) or accepts it for one run (`-P`). A block that only denies needs no trust. See [Permissions — Config trust](docs/permissions.md#config-trust).
 
