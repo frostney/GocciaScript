@@ -48,6 +48,10 @@ test("structuredClone", () => {
   expect(r.self).toBe(r);
   expect(r.m.get(1)).toEqual({ x: 1 });
   expect(r.re.flags).toBe("gi");
+  // an error's cause is its own data property, read without a lookup
+  const caused = expectClean(wire.invoke("globalThis.structuredClone", undefined, new Error("c", { cause: { inner: [1] } })),
+    ["Error.prototype.name", "Error.prototype.message"]);
+  expect(caused.cause).toEqual({ inner: [1] });
   // the transfer list converts as a sequence<object>, through its own iterator
   const buffer = new Uint8Array([7]).buffer;
   const moved = expectClean(wire.invoke("globalThis.structuredClone", undefined, { buffer, view: new Uint8Array(buffer) },

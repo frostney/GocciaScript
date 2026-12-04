@@ -394,6 +394,12 @@
         const stack = v.stack;
         if (typeof stack === 'string') defineProperty(out, 'stack', { __proto__: null, value: stack, writable: true, enumerable: false, configurable: true });
         MapPrototypeSet(memory, v, out);
+        // the cause, as browsers attach it (HTML leaves "interesting accompanying data" to the user agent): an own data
+        // property's value, cloned (after the error is in memory, so a cause that refers back to it is the clone),
+        // defined as InstallErrorCause defines it
+        const causeDesc = getOwnPropertyDescriptor(v, 'cause');
+        if (causeDesc !== undefined && ObjectPrototypeHasOwnProperty(causeDesc, 'value'))
+          defineProperty(out, 'cause', { __proto__: null, value: clone(causeDesc.value), writable: true, enumerable: false, configurable: true });
         return out;
       }
       if (!n.plainCloneable(v) || hasIntrinsicProto(v)) throw cloneError(StringPrototypeSlice(ObjectPrototypeToString(v), 8, -1) + ' object');
