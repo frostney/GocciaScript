@@ -78,6 +78,8 @@ var
   JitFloorFn: Pointer = nil;
   JitDVGetF64Fn: Pointer = nil;
   JitDVSetF64Fn: Pointer = nil;
+  { Goccia.ArrayProto's Array.prototype.push: the call stub appends one value inline }
+  JitArrPushFn: Pointer = nil;
   RootCheck: Boolean = False;
   { 10.5.9 Proxy [[Set]] (Goccia.ObjModel): Ok is the [[Set]] result }
   ProxySetHook: function(PV: TValue; Key: PStr; V, Receiver: TValue; var Ok: Boolean): Boolean = nil;

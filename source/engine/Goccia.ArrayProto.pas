@@ -520,6 +520,12 @@ begin
         begin
           P := @E^.Data[K];
           PEnd := @E^.Data[N];
+          { four at a time while four remain (one bound check for each four) }
+          while P + 4 <= PEnd do
+          begin
+            if (P[0] = X) or (P[1] = X) or (P[2] = X) or (P[3] = X) then Break;
+            Inc(P, 4);
+          end;
           while P < PEnd do
           begin
             if P^ = X then begin Res := IdxVal(K + (P - PValue(@E^.Data[K]))); Exit(True); end;
@@ -1914,6 +1920,7 @@ begin
   Def(ArrayProto, 'map', AP_Map, 1);
   Def(ArrayProto, 'pop', AP_Pop, 0);
   Def(ArrayProto, 'push', AP_Push, 1);
+  JitArrPushFn := @AP_Push;
   Def(ArrayProto, 'reduce', AP_Reduce, 1);
   Def(ArrayProto, 'reduceRight', AP_ReduceRight, 1);
   Def(ArrayProto, 'reverse', AP_Reverse, 0);

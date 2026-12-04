@@ -225,6 +225,16 @@ jobs:
           done
           GOCCIA_NURSERY_KB=16 build/engine/goccia --gc-verify scripts/engine/regress/jit-field-init-gap.js
 
+      - name: Compiled code's inline Array.prototype.push leaves every other array to the native
+        # The call stub appends one value to an array with room for it; frozen, sealed and non-extensible arrays, a
+        # read-only length, subclasses and index setters on the prototypes go to the native, and the new element in
+        # an old array is remembered, which heap verification checks after each collection of a small nursery.
+        run: |
+          for kb in 16 64; do
+            GOCCIA_NURSERY_KB=$kb build/engine/goccia --gc-verify scripts/engine/regress/jit-array-push.js
+            GOCCIA_JIT_HOT=1 GOCCIA_NURSERY_KB=$kb build/engine/goccia --gc-verify scripts/engine/regress/jit-array-push.js
+          done
+
       - name: A deopt from an optimized loop's ToInt32 resumes at its instruction
         # An out-of-range double (NaN, ±Infinity, past 2^63) in a bitwise operand deopts; with no frame state of its
         # own, the region resumed the function at its first instruction and ran its loops again (#2459).

@@ -4560,7 +4560,7 @@ procedure JitBuildCallStub;
 var Slow: array[0..47] of Integer; NSlow, K, L1, L2, L3, LRet0, LRet1, LRet2, LRet3, LRet4, LNat, LNatDone: Integer;
   LGen, LNatOk, LNatThrow, LNatAt, LUnc: Integer;
   LG1, LG2, LG3, LThisDone, LThisDone2: Integer; P: PByte;
-  Gen: array[0..47] of Integer; NGen: Integer; Done: array[0..7] of Integer; NDone: Integer;
+  Gen: array[0..95] of Integer; NGen: Integer; Done: array[0..7] of Integer; NDone: Integer;
   procedure AddS(L: Integer); begin Slow[NSlow] := L; Inc(NSlow); end;
   procedure AddG(L: Integer); begin Gen[NGen] := L; Inc(NGen); end;     { to the general native call }
   procedure AddD(L: Integer); begin Done[NDone] := L; Inc(NDone); end;  { done: eax 0, the result in R[A] }
@@ -4702,6 +4702,80 @@ var Slow: array[0..47] of Integer; NSlow, K, L1, L2, L3, LRet0, LRet1, LRet2, LR
       PatchHere(L2); PatchHere(LEArg); PatchHere(L3);
       MovMR(jR13, 0, jAX);
     end;
+    AluRR($31, jAX, jAX, False);
+    AddD(JmpFwd);
+    PatchHere(LNext);
+  end;
+  { Array.prototype.push of one value (Fn, rax the callee) as AP_Push's fast case: this an extensible array of
+    this realm's Array.prototype, its elements and length writable, with room for one more element; Array.prototype
+    (no element of its own) and Object.prototype with no index key and no element guard. The value stored, the
+    length one more, the new length the result, the write barrier; anything else the general native call, before
+    anything is written }
+  procedure EmitArrPush(Fn: Pointer);
+  var LNext, L1, L2, L3, L4: Integer;
+  begin
+    LNext := IfNotNative(Fn);
+    JB($41); JB($81); JB($FE); JD(1);                              { cmp r14d, 1: one argument, this given }
+    AddG(JccFwd(ccNE));
+    MovRI(jDX, QWord(PtrUInt(@MultiRealmAny)));
+    CmpBMI(jDX, 0, 0); AddG(JccFwd(ccNE));
+    { this: an array (rcx) }
+    MovRM(jCX, jR13, 8);
+    GenIfNotCell(jCX, ckObject);
+    CmpBMI(jCX, PtrInt(@PObj(nil)^.OKind), okArray); AddG(JccFwd(ccNE));
+    { not extensible (8), ofElemGuard (64), ofLenReadOnly (128) }
+    TestBMI(jCX, PtrInt(@PObj(nil)^.OFlags), 8 or 64 or 128); AddG(JccFwd(ccNE));
+    MovRI(jR8, PTR_MASK);
+    { its prototype this realm's Array.prototype (rdx) }
+    MovRM(jDX, jCX, PtrInt(@PObj(nil)^.Shape));
+    MovRM(jDX, jDX, PtrInt(@PShape(nil)^.Proto));
+    MovRFs(jR9, JitFsArrayProto);
+    AluRR($39, jDX, jR9, True); AddG(JccFwd(ccNE));
+    AluRR($21, jDX, jR8, True);
+    TestBMI(jDX, PtrInt(@PObj(nil)^.OFlags), 64); AddG(JccFwd(ccNE));
+    MovRM(jR9, jDX, PtrInt(@PObj(nil)^.Elements));
+    AluRR($85, jR9, jR9, True); L1 := JccFwd(ccE);
+    Mov32RM(jR10, jR9, PtrInt(@PValueArray(nil)^.Len));
+    AluRR($85, jR10, jR10, False); AddG(JccFwd(ccNE));
+    PatchHere(L1);
+    MovRM(jR9, jDX, PtrInt(@PObj(nil)^.Shape));
+    CmpBMI(jR9, PtrInt(@PShape(nil)^.HasIndexKeys), 0); AddG(JccFwd(ccNE));
+    { its prototype Object.prototype (r9) }
+    MovRM(jR9, jR9, PtrInt(@PShape(nil)^.Proto));
+    MovRFs(jR10, JitFsObjectProto);
+    AluRR($39, jR9, jR10, True); AddG(JccFwd(ccNE));
+    AluRR($21, jR9, jR8, True);
+    TestBMI(jR9, PtrInt(@PObj(nil)^.OFlags), 64); AddG(JccFwd(ccNE));
+    MovRM(jR9, jR9, PtrInt(@PObj(nil)^.Shape));
+    CmpBMI(jR9, PtrInt(@PShape(nil)^.HasIndexKeys), 0); AddG(JccFwd(ccNE));
+    { the elements (rdx), the length (r8d) below the capacity }
+    MovRM(jDX, jCX, PtrInt(@PObj(nil)^.Elements));
+    AluRR($85, jDX, jDX, True); AddG(JccFwd(ccE));
+    Mov32RM(jR8, jDX, PtrInt(@PValueArray(nil)^.Len));
+    Cmp32RM(jR8, jDX, PtrInt(@PValueArray(nil)^.Cap)); AddG(JccFwd(ccAE));
+    { the value (r9) stored, the length one more, the new length the result }
+    MovRM(jR9, jR13, 16);
+    MovMRIdx(jDX, jR8, PtrInt(@PValueArray(nil)^.Data), jR9);
+    AluRI(0, jR8, 1, False);
+    Mov32MR(jDX, PtrInt(@PValueArray(nil)^.Len), jR8);
+    MovRI(jAX, TAG_INT);
+    AluRR($09, jAX, jR8, True);
+    MovMR(jR13, 0, jAX);
+    { the write barrier: old elements not yet remembered now holding a nursery cell are remembered }
+    MovzxBRM(jAX, jDX, 5);
+    AluRI(4, jAX, cfOld or cfRemembered, False);
+    AluRI(7, jAX, cfOld, False); L1 := JccFwd(ccNE);
+    TagOf(jAX, jR9);
+    AluRI(7, jAX, TAG_PTR_HI, False); L2 := JccFwd(ccNE);
+    MovRI(jAX, PTR_MASK);
+    AluRR($21, jR9, jAX, True);
+    MovRFs(jAX, JitFsNurseryStart);
+    AluRR($39, jR9, jAX, True); L3 := JccFwd(ccB);
+    MovRFs(jAX, JitFsNurseryLimit);
+    AluRR($39, jR9, jAX, True); L4 := JccFwd(ccAE);
+    MovRR(jDI, jDX);
+    CallAbs(@Remember);
+    PatchHere(L1); PatchHere(L2); PatchHere(L3); PatchHere(L4);
     AluRR($31, jAX, jAX, False);
     AddD(JmpFwd);
     PatchHere(LNext);
@@ -4884,6 +4958,7 @@ begin
     rooted across the call: restored as undefined), the depth and the stack within bounds. StackTop the
     arguments' end while it runs (restored after), NativeData and NativeSelf set; the result in R[A] }
   if LGen >= 0 then PatchHere(LGen);
+  if JitArrPushFn <> nil then EmitArrPush(JitArrPushFn);
   { Math.floor of an int (itself) or of a double whose floor is an int32 (an int; -0 itself); anything else the
     general native call }
   if JitFloorFn <> nil then
