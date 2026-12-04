@@ -200,11 +200,28 @@ describe("Blob subclassing", () => {
     expect(await n.text()).toBe("xyz");
   });
   test("Reflect.construct with a new target whose prototype is not an object makes a Blob", () => {
-    function NT() {}
-    NT.prototype = 1;
+    // a bound constructor has no prototype property
+    const NT = class {}.bind(null);
     const b = Reflect.construct(Blob, [["ab"]], NT);
     expect(Object.getPrototypeOf(b)).toBe(Blob.prototype);
     expect(b.size).toBe(2);
+  });
+
+  test("a new target revoked while its prototype is read is a TypeError, as GetFunctionRealm makes it", () => {
+    const pair = Proxy.revocable(class {}.bind(null), {
+      get(t, k) {
+        if (k === "prototype") { pair.revoke(); return null; }
+        return t[k];
+      },
+    });
+    expect(() => Reflect.construct(Blob, [["ab"]], pair.proxy)).toThrow(TypeError);
+  });
+
+  test("a bound new target over a revoked proxy is a TypeError", () => {
+    const pair = Proxy.revocable(class {}, {});
+    const NT = pair.proxy.bind(null);
+    pair.revoke();
+    expect(() => Reflect.construct(Blob, [["ab"]], NT)).toThrow(TypeError);
   });
 
   test("a Symbol type or endings is a TypeError", () => {
@@ -214,7 +231,7 @@ describe("Blob subclassing", () => {
 
   test("blobParts' iterator method is read once", () => {
     let gets = 0;
-    const parts = { get [Symbol.iterator]() { gets++; return function* () { yield "ab"; }; } };
+    const parts = { get [Symbol.iterator]() { gets++; return { *gen() { yield "ab"; } }.gen; } };
     expect(new Blob(parts).size).toBe(2);
     expect(gets).toBe(1);
   });

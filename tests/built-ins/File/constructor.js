@@ -82,7 +82,7 @@ describe("File constructor", () => {
 
   test("options that are not an object are a TypeError", () => {
     for (const bad of [123, true, "abc"]) expect(() => new File([], "a", bad)).toThrow(TypeError);
-    for (const ok of [null, undefined, [1], /r/, function () {}]) expect(new File(["x"], "a", ok).size).toBe(1);
+    for (const ok of [null, undefined, [1], /r/, () => {}]) expect(new File(["x"], "a", ok).size).toBe(1);
   });
 
   test("a File is a Blob part, and slice returns a Blob", async () => {
@@ -119,7 +119,7 @@ describe("File constructor", () => {
     const original = new File(["abc"], "a");
     const BlobProto = Object.getPrototypeOf(File);
     let called = false;
-    Object.setPrototypeOf(File, function () { called = true; return {}; });
+    Object.setPrototypeOf(File, class { constructor() { called = true; return {}; } });
     try {
       const made = new File(["x"], "b");
       const clone = structuredClone(original);
@@ -135,16 +135,34 @@ describe("File constructor", () => {
   });
 
   test("Reflect.construct with a new target whose prototype is not an object makes a File", () => {
-    function NT() {}
-    NT.prototype = null;
+    // a bound constructor has no prototype property
+    const NT = class {}.bind(null);
     const f = Reflect.construct(File, [[], "a"], NT);
     expect(Object.getPrototypeOf(f)).toBe(File.prototype);
     expect(f.name).toBe("a");
   });
 
+  test("a new target revoked while its prototype is read is a TypeError, as GetFunctionRealm makes it", () => {
+    const pair = Proxy.revocable(class {}.bind(null), {
+      get(t, k) {
+        if (k === "prototype") { pair.revoke(); return null; }
+        return t[k];
+      },
+    });
+    expect(() => Reflect.construct(File, [[], "a"], pair.proxy)).toThrow(TypeError);
+  });
+
+  test("a bound new target over a revoked proxy is a TypeError", () => {
+    const pair = Proxy.revocable(class {}, {});
+    const NT = pair.proxy.bind(null);
+    pair.revoke();
+    expect(() => Reflect.construct(File, [[], "a"], NT)).toThrow(TypeError);
+  });
+
   test("the new target's prototype is read once, after the arguments convert", () => {
     const order = [];
-    const NT = new Proxy(function () {}, {
+    // over a bound constructor, which has no prototype property of its own for the trap to agree with
+    const NT = new Proxy(class {}.bind(null), {
       get(t, k) { if (k === "prototype") order.push("prototype"); return k === "prototype" ? File.prototype : t[k]; },
     });
     Reflect.construct(File, [[], { toString() { order.push("name"); return "n"; } }], NT);
@@ -156,7 +174,7 @@ describe("File constructor", () => {
     const bits = {
       get [Symbol.iterator]() {
         gets++;
-        return function* () { yield "x"; };
+        return { *gen() { yield "x"; } }.gen;
       },
     };
     expect(new File(bits, "a").size).toBe(1);

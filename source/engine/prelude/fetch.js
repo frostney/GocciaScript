@@ -572,9 +572,10 @@
   // Blob's and File's interface objects (Web IDL). Each is a Proxy over a function of its own, never over the class that
   // makes the objects, so a script that changes the interface object's prototype does not reach a class's super(). Its
   // [[Construct]] converts the arguments (convert returns the class's constructor arguments), then reads NewTarget's
-  // prototype once, falling back to the interface's own when that is not an object, then runs the constructor steps;
-  // its [[Call]] is a TypeError, as for a class.
-  const reflectConstruct = Reflect.construct, ObjectSetPrototypeOf = Object.setPrototypeOf;
+  // prototype once, falling back to the interface's own when that is not an object (n.protoFrom, the engine's
+  // GetPrototypeFromConstructor: a revoked proxy as NewTarget is a TypeError, as GetFunctionRealm makes it), then runs
+  // the constructor steps; its [[Call]] is a TypeError, as for a class.
+  const reflectConstruct = Reflect.construct, ObjectSetPrototypeOf = Object.setPrototypeOf, protoFrom = n.protoFrom;
   function interfaceObject(Impl, name, length, convert) {
     const target = function () {};
     defineProperty(target, 'name', { __proto__: null, value: name, writable: false, enumerable: false, configurable: true });
@@ -585,8 +586,7 @@
       __proto__: null,
       construct(t, args, newTarget) {
         const implArgs = convert(args);
-        let proto = newTarget.prototype;
-        if (!isObject(proto)) proto = Impl.prototype;
+        const proto = protoFrom(newTarget, Impl.prototype);
         const o = reflectConstruct(Impl, implArgs, Impl);
         ObjectSetPrototypeOf(o, proto);
         return o;

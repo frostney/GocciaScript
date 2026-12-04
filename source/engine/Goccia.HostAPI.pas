@@ -2484,6 +2484,15 @@ begin
   end;
 end;
 
+{ protoFrom(newTarget, default): 10.1.14 GetPrototypeFromConstructor for a host prelude's interface object (Blob,
+  File): newTarget's prototype property when it is an object, else default. GetFunctionRealm(newTarget) runs as it
+  does for a built-in, so a revoked proxy, also behind a bound function, is a TypeError }
+function Host_ProtoFrom(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+begin
+  if Argc < 2 then Exit(ThrowTypeError('protoFrom needs a constructor and a default prototype'));
+  Result := GetPrototypeFromConstructor(Args[1], Args[2], Res);
+end;
+
 { promiseState(p): [0 pending | 1 fulfilled | 2 rejected, the value or reason], or undefined for anything else }
 function Host_PromiseState(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var Status: Integer; V: TValue;
@@ -3066,6 +3075,7 @@ begin
   DefineNative(RootAt(TempTop - 1), 'moduleLoaded', Host_ModuleLoaded, 1);
   DefineNative(RootAt(TempTop - 1), 'nativeModuleRegistered', Host_NativeModuleRegistered, 1);
   DefineNative(RootAt(TempTop - 1), 'promiseState', Host_PromiseState, 1);
+  DefineNative(RootAt(TempTop - 1), 'protoFrom', Host_ProtoFrom, 2);
   DefineFetchNatives(RootAt(TempTop - 1));
   if SandboxActive then DefineSandboxNatives(RootAt(TempTop - 1));
   Result := RootAt(TempTop - 1);
