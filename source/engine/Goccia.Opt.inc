@@ -62,7 +62,7 @@ const
     shared call stub, and the callee's entry and return) or its helper gone }
   OPT_INL_GAIN = 6;
   OPT_INLINE_DEPTH = 4;  { inlined calls nested this deep at most (a callee's call inlined in turn) }
-  OPT_INLINE_TOTAL = 160;   { the instructions of one call's callees, nested ones included, at most }
+  OPT_INLINE_TOTAL = 240;   { the instructions of one call's callees, nested ones included, at most }
 
   PROP_KNOWN = Int64(1) shl 40;
   PROP_POLY = Int64(1) shl 41;   { a polymorphic IC's entries tried in turn (else entry Imm shr 44 and 7: its slot) }
