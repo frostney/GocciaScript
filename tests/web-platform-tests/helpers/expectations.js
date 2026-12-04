@@ -14,8 +14,6 @@
 //   loads until the tests run.
 // #2607: structuredClone ignores its transfer option.
 // #2608: structuredClone drops an error's cause.
-// #2609: there is no File interface.
-// #2610: structuredClone refuses a Blob.
 export default {
   "encoding/encodeInto.any.js": {
     "encodeInto() and a detached output buffer": { leftOut: "needs MessageChannel, which GocciaScript does not ship (#1562)" },
@@ -194,28 +192,6 @@ export default {
     "SyntaxError object": { issue: 2608 },
     "TypeError object": { issue: 2608 },
     "URIError object": { issue: 2608 },
-    "Blob basic": { issue: 2610 },
-    "Blob unpaired high surrogate (invalid utf-8)": { issue: 2610 },
-    "Blob unpaired low surrogate (invalid utf-8)": { issue: 2610 },
-    "Blob paired surrogates (invalid utf-8)": { issue: 2610 },
-    "Blob empty": { issue: 2610 },
-    "Blob NUL": { issue: 2610 },
-    "Array Blob object, Blob basic": { issue: 2610 },
-    "Array Blob object, Blob unpaired high surrogate (invalid utf-8)": { issue: 2610 },
-    "Array Blob object, Blob unpaired low surrogate (invalid utf-8)": { issue: 2610 },
-    "Array Blob object, Blob paired surrogates (invalid utf-8)": { issue: 2610 },
-    "Array Blob object, Blob empty": { issue: 2610 },
-    "Array Blob object, Blob NUL": { issue: 2610 },
-    "Array Blob object, two Blobs": { issue: 2610 },
-    "Object Blob object, Blob basic": { issue: 2610 },
-    "Object Blob object, Blob unpaired high surrogate (invalid utf-8)": { issue: 2610 },
-    "Object Blob object, Blob unpaired low surrogate (invalid utf-8)": { issue: 2610 },
-    "Object Blob object, Blob paired surrogates (invalid utf-8)": { issue: 2610 },
-    "Object Blob object, Blob empty": { issue: 2610 },
-    "Object Blob object, Blob NUL": { issue: 2610 },
-    "File basic": { issue: 2609 },
-    "An object whose interface is deleted from the global must still deserialize": { issue: 2610 },
-    "A subclass instance will deserialize as its closest serializable superclass": { issue: 2609 },
     "Growable SharedArrayBuffer": { leftOut: "compares the clone as an ArrayBuffer, which a SharedArrayBuffer is not; a browser passes only by refusing the clone outside cross-origin isolation" },
     "ArrayBuffer": { issue: 2607 },
     "MessagePort": { leftOut: "needs MessageChannel, which GocciaScript does not ship (#1562)" },

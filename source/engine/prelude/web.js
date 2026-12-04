@@ -216,6 +216,7 @@
     scan(G);
     // the global Blob is a Proxy over fetch.js's class (its [[Construct]] converts the arguments first)
     if (typeof shared.Blob === 'function') add(shared.Blob.prototype);
+    if (typeof shared.File === 'function') add(shared.File.prototype);
     for (const ns of ['Temporal', 'Intl']) if (G[ns] !== null && typeof G[ns] === 'object') scan(G[ns]);
     add(getPrototypeOf([][Symbol.iterator]()));
     add(getPrototypeOf(new Map().entries()));
@@ -330,6 +331,11 @@
         if (typeof stack === 'string') defineProperty(out, 'stack', { __proto__: null, value: stack, writable: true, enumerable: false, configurable: true });
         MapPrototypeSet(memory, v, out);
         return out;
+      }
+      // a Blob or File, a serializable platform object (File API): fetch.js makes its clone
+      if (shared.cloneBlob !== undefined) {
+        out = shared.cloneBlob(v);
+        if (out !== undefined) { MapPrototypeSet(memory, v, out); return out; }
       }
       if (!n.plainCloneable(v) || hasIntrinsicProto(v)) throw cloneError(StringPrototypeSlice(ObjectPrototypeToString(v), 8, -1) + ' object');
       if (isArray(v)) {

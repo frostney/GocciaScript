@@ -1,6 +1,6 @@
 /*---
 description: The web prelude's TextEncoder, TextDecoder, DOMException, structuredClone, atob and btoa look up nothing a script can replace, beyond what their specifications read
-features: [TextEncoder, TextDecoder, structuredClone, atob, btoa, DOMException]
+features: [TextEncoder, TextDecoder, structuredClone, atob, btoa, DOMException, Blob, File]
 ---*/
 
 import { expectClean, installTripwire } from "./helpers/tripwire.js";
@@ -40,6 +40,7 @@ test("structuredClone", () => {
     ab: new ArrayBuffer(2), ta: new Uint8Array([1, 2]), dv: new DataView(new ArrayBuffer(1)),
     m: new Map([[1, { x: 1 }]]), set: new Set([1]), arr: [1, , 3], err: new RangeError("r"),
     dom: new DOMException("d", "AbortError"), nested: { deep: [{}] },
+    blob: new Blob(["b"], { type: "t/b" }), file: new File(["f"], "f", { lastModified: 1 }),
   };
   source.self = source;
   // an error's name and message are read through Get (HTML StructuredSerializeInternal, error case)
@@ -48,6 +49,8 @@ test("structuredClone", () => {
   expect(r.self).toBe(r);
   expect(r.m.get(1)).toEqual({ x: 1 });
   expect(r.re.flags).toBe("gi");
+  expect(r.blob.size).toBe(1);
+  expect(r.file.name).toBe("f");
   const refused = wire.invoke("globalThis.structuredClone", undefined, new Headers());
   expect(refused.threw).toBe(true);
   // the error names the value's kind, its Symbol.toStringTag (Object.prototype.toString reads it)

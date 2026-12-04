@@ -1,6 +1,6 @@
-// Blob (File API), Headers and Response (Fetch Standard) for the CLI host. The engine has no ReadableStream,
+// Blob and File (File API), Headers and Response (Fetch Standard) for the CLI host. The engine has no ReadableStream,
 // so a body is bytes held whole. Called once per realm with the global object, the host's natives (n) and the
-// preludes' shared internals; installs the globals and sets shared.Blob, shared.Headers and shared.Response for
+// preludes' shared internals; installs the globals and sets shared.Blob, shared.File, shared.cloneBlob, shared.Headers and shared.Response for
 // fetch.
 (function (G, n, shared) {
   'use strict';
@@ -27,12 +27,14 @@
   // global does not reach into these interfaces
   const { TypeError, RangeError, String, Number, Promise, Uint8Array } = G;
   const NumberIsNaN = Number.isNaN, NumberIsFinite = Number.isFinite, NumberIsInteger = Number.isInteger;
-  const MathFloor = Math.floor, MathMax = Math.max, MathMin = Math.min, ownKeys = Reflect.ownKeys;
+  const MathFloor = Math.floor, MathTrunc = Math.trunc, MathMax = Math.max, MathMin = Math.min, ownKeys = Reflect.ownKeys;
   const JSONParse = JSON.parse, JSONStringify = JSON.stringify, isView = ArrayBuffer.isView;
   const SymIterator = Symbol.iterator, SymToStringTag = Symbol.toStringTag;
   const uncurryThis = Function.prototype.bind.bind(Function.prototype.call);
   const StringPrototypeToLowerCase = uncurryThis(String.prototype.toLowerCase);
   const StringPrototypeToUpperCase = uncurryThis(String.prototype.toUpperCase);
+  const StringPrototypeToWellFormed = uncurryThis(String.prototype.toWellFormed);
+  const DateNow = Date.now;
   const ArrayPrototypeSort = uncurryThis(Array.prototype.sort);
   const ObjectPrototypeHasOwnProperty = uncurryThis(Object.prototype.hasOwnProperty);
   const RegExpPrototypeExec = uncurryThis(RegExp.prototype.exec);
@@ -78,21 +80,27 @@
   function convertBlobArgs(blobParts, options) {
     // the parts convert first, then the options (Web IDL argument order); buffer bytes are copied by the
     // constructor, after every part has converted
+    const pieces = convertBlobParts(blobParts, 'Blob');
+    const { type, native } = convertBlobPropertyBag(options, 'Blob', false);
+    return { pieces, type, native };
+  }
+  // Web IDL sequence<BlobPart>: each part kept for the constructor, which copies the bytes
+  function convertBlobParts(blobParts, what) {
     const pieces = [];
     if (blobParts !== undefined) {
       if (!isObject(blobParts) || typeof blobParts[SymIterator] !== 'function')
-        throw new TypeError("Failed to construct 'Blob': The provided value cannot be converted to a sequence.");
+        throw new TypeError(`Failed to construct '${what}': The provided value cannot be converted to a sequence.`);
       // Web IDL sequence<BlobPart>: the argument's own iterator
       for (const part of blobParts) {
         const partBytes = blobBytes(part);
         if (partBytes !== undefined) append(pieces, { __proto__: null, blob: partBytes });
         else if (isObject(part) && isAB(part)) {
-          if (apply(abResizable, part, [])) throw new TypeError("Failed to construct 'Blob': The provided ArrayBuffer value must not be resizable.");
+          if (apply(abResizable, part, [])) throw new TypeError(`Failed to construct '${what}': The provided ArrayBuffer value must not be resizable.`);
           append(pieces, { __proto__: null, buffer: part });
         } else if (isObject(part) && isView(part)) {
           const buffer = viewBuffer(part);
-          if (isSAB(buffer)) throw new TypeError("Failed to construct 'Blob': The provided ArrayBufferView value must not be shared.");
-          if (isAB(buffer) && apply(abResizable, buffer, [])) throw new TypeError("Failed to construct 'Blob': The provided ArrayBufferView value must not be resizable.");
+          if (isSAB(buffer)) throw new TypeError(`Failed to construct '${what}': The provided ArrayBufferView value must not be shared.`);
+          if (isAB(buffer) && apply(abResizable, buffer, [])) throw new TypeError(`Failed to construct '${what}': The provided ArrayBufferView value must not be resizable.`);
           append(pieces, { __proto__: null, view: part });
         } else {
           if (typeof part === 'symbol') throw new TypeError('Cannot convert a Symbol value to a string');
@@ -101,22 +109,41 @@
         }
       }
     }
-    let type = '', native = false;
+    return pieces;
+  }
+  // Web IDL BlobPropertyBag, or FilePropertyBag (file): the members in Web IDL's order, the inherited endings and
+  // type, then lastModified (a long long, undefined when absent)
+  function convertBlobPropertyBag(options, what, file) {
+    let type = '', native = false, lastModified;
     if (options !== undefined && options !== null) {
-      if (!isObject(options)) throw new TypeError("Failed to construct 'Blob': The provided value is not of type 'BlobPropertyBag'.");
+      if (!isObject(options)) throw new TypeError(`Failed to construct '${what}': The provided value is not of type '${file ? 'FilePropertyBag' : 'BlobPropertyBag'}'.`);
       const endings = options.endings;
       if (endings !== undefined) {
         const e = String(endings);
         if (e !== 'transparent' && e !== 'native')
-          throw new TypeError(`Failed to construct 'Blob': The provided value '${e}' is not a valid enum value of type EndingType.`);
+          throw new TypeError(`Failed to construct '${what}': The provided value '${e}' is not a valid enum value of type EndingType.`);
         native = e === 'native';
       }
       const t = options.type;
       if (t !== undefined) type = String(t);
+      if (file) {
+        const lm = options.lastModified;
+        if (lm !== undefined) lastModified = toLongLong(lm);
+      }
     }
     if (nonPrintable(type)) type = '';
     else type = StringPrototypeToLowerCase(type);
-    return { pieces, type, native };
+    return { type, native, lastModified };
+  }
+  // Web IDL long long: ToNumber, then NaN and the infinities as 0, truncated, modulo 2^64 into the signed range
+  const TWO_64 = 18446744073709551616, TWO_63 = 9223372036854775808;
+  function toLongLong(v) {
+    let x = +v;   // ToNumber: a BigInt or a Symbol is a TypeError
+    if (!NumberIsFinite(x)) return 0;
+    x = MathTrunc(x);
+    if (x >= -TWO_63 && x < TWO_63) return x === 0 ? 0 : x;
+    x -= MathFloor(x / TWO_64) * TWO_64;
+    return x >= TWO_63 ? x - TWO_64 : x;
   }
   // line endings as LF (the File API's convert line endings to native, as GocciaScript has it)
   function nativeEndings(s) {
@@ -213,6 +240,32 @@
   }
   defineProperty(Blob.prototype, SymToStringTag, { __proto__: null, value: 'Blob', configurable: true });
   webIDL(Blob, ['size', 'type', 'slice', 'text', 'arrayBuffer', 'bytes']);
+
+  // ---------------- File ----------------
+  // a Blob with a name and a last-modified time (File API, the File interface); public construction comes through
+  // FileCtor with the arguments converted, as Blob's does
+  let fileName, fileLastModified;
+  class File extends Blob {
+    #name;
+    #lastModified;
+    constructor(token, pieces, type, native, name, lastModified) {
+      if (token !== BLOB_INIT) throw new TypeError("Failed to construct 'File': Illegal constructor");
+      super(BLOB_INIT, pieces, type, native);
+      this.#name = name;
+      this.#lastModified = lastModified;
+    }
+    static #check(f, what) {
+      if (!isObject(f) || !(#name in f)) throw new TypeError(`Failed to execute '${what}' on 'File': Illegal invocation`);
+    }
+    get name() { File.#check(this, 'name'); return this.#name; }
+    get lastModified() { File.#check(this, 'lastModified'); return this.#lastModified; }
+    static {
+      fileName = (f) => (isObject(f) && #name in f ? f.#name : undefined);
+      fileLastModified = (f) => f.#lastModified;
+    }
+  }
+  defineProperty(File.prototype, SymToStringTag, { __proto__: null, value: 'File', configurable: true });
+  webIDL(File, ['name', 'lastModified']);
 
   // ---------------- Headers ----------------
   const TOKEN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
@@ -520,12 +573,45 @@
   const BlobCtor = new Proxy(Blob, {
     __proto__: null,
     construct(target, args, newTarget) {
+      // File's constructor, through super(), with its arguments converted already
+      if (args.length > 0 && args[0] === BLOB_INIT) return reflectConstruct(target, args, newTarget);
       const c = convertBlobArgs(args.length > 0 ? args[0] : undefined, args.length > 1 ? args[1] : undefined);
       return reflectConstruct(target, [BLOB_INIT, c.pieces, c.type, c.native], newTarget);
     },
   });
   hidden(Blob.prototype, 'constructor', BlobCtor);
   hidden(G, 'Blob', BlobCtor);
+  // the global File: new File(fileBits, fileName, options), its arguments converted in order (Web IDL), the
+  // last-modified time the current time when the options give none
+  const FileCtor = new Proxy(File, {
+    __proto__: null,
+    construct(target, args, newTarget) {
+      if (args.length < 2) throw new TypeError(`Failed to construct 'File': 2 arguments required, but only ${args.length} present.`);
+      if (args[0] === undefined) throw new TypeError("Failed to construct 'File': The provided value cannot be converted to a sequence.");
+      const pieces = convertBlobParts(args[0], 'File');
+      if (typeof args[1] === 'symbol') throw new TypeError('Cannot convert a Symbol value to a string');
+      const name = StringPrototypeToWellFormed(String(args[1]));   // USVString
+      const o = convertBlobPropertyBag(args.length > 2 ? args[2] : undefined, 'File', true);
+      return reflectConstruct(target, [BLOB_INIT, pieces, o.type, o.native, name, o.lastModified === undefined ? DateNow() : o.lastModified], newTarget);
+    },
+  });
+  // Web IDL: the interface object inherits from Blob's, and its length counts the required arguments
+  Object.setPrototypeOf(File, BlobCtor);
+  defineProperty(File, 'length', { __proto__: null, value: 2, writable: false, enumerable: false, configurable: true });
+  hidden(File.prototype, 'constructor', FileCtor);
+  hidden(G, 'File', FileCtor);
+  // structuredClone's serialization of a Blob or File (File API): a new one of this realm, built through the
+  // interface captured here (so a script that deletes the global does not stop it), with a copy of the bytes and the
+  // type, and a File's name and last-modified time; undefined for any other value
+  shared.cloneBlob = (v) => {
+    const bytes = blobBytes(v);
+    if (bytes === undefined) return undefined;
+    const pieces = [{ __proto__: null, blob: bytes }];
+    const name = fileName(v);
+    if (name !== undefined) return new File(BLOB_INIT, pieces, blobType(v), false, name, fileLastModified(v));
+    return new Blob(BLOB_INIT, pieces, blobType(v), false);
+  };
+  shared.File = File;
   hidden(G, 'Headers', Headers);
   hidden(G, 'Response', Response);
   shared.Blob = Blob;
@@ -636,5 +722,5 @@
   }, pendingFetches);
   hidden(G, 'fetch', fetch);
   shared.headersList = headersList;
-  shared.runtimeGlobals.unshift('Blob');
+  shared.runtimeGlobals.unshift('Blob', 'File');
 })
