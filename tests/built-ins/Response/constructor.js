@@ -57,10 +57,16 @@ describe("Response constructor", () => {
     expect(r.ok).toBe(false);
   });
 
-  test("statusText must be a reason-phrase", () => {
+  test("accepts a statusText with a tab and obs-text", () => {
     expect(new Response(null, { statusText: "Caf\u00e9\tOK" }).statusText).toBe("Caf\u00e9\tOK");
+  });
+
+  test("throws TypeError for a statusText that is not a reason-phrase", () => {
     expect(() => new Response(null, { statusText: "a\nb" })).toThrow(TypeError);
     expect(() => new Response(null, { statusText: "a\rb" })).toThrow(TypeError);
+  });
+
+  test("throws TypeError for a statusText that is not a ByteString", () => {
     expect(() => new Response(null, { statusText: "\u0100" })).toThrow(TypeError);
   });
 

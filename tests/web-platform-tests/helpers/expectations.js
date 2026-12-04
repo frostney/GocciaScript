@@ -16,6 +16,8 @@
 //   snapshot through a generator.
 // #2643: Headers has no guard.
 // #2645: fetch() refuses data: URLs.
+// #2648: Response.json() keeps text/plain when its init has headers without a
+//   content type.
 export default {
   "encoding/encodeInto.any.js": {
     "encodeInto() and a detached output buffer": { leftOut: "needs MessageChannel, which GocciaScript does not ship (#1562)" },
@@ -245,6 +247,10 @@ export default {
   },
   "fetch/api/response/response-static-error.any.js": {
     "the 'guard' of the Headers instance should be immutable": { issue: 2643 },
+  },
+  "fetch/api/response/response-static-json.any.js": {
+    "Check response returned by static json() with init {\"headers\":{}}": { issue: 2648 },
+    "Check response returned by static json() with init {\"headers\":{\"x-foo\":\"bar\"}}": { issue: 2648 },
   },
   "fetch/api/response/response-stream-with-broken-then.any.js": {
     "Attempt to inject {done: false, value: bye} via Object.prototype.then.": { leftOut: "reads the body as a ReadableStream, which GocciaScript does not ship (#1562)" },
