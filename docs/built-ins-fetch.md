@@ -4,7 +4,7 @@
 
 ## Executive Summary
 
-- **Network authority stays explicit** — `fetch` supports `GET`, `HEAD`, and `POST`, and every destination needs the engine's `net` capability. `fetch` never throws: a refusal rejects the returned promise with `PermissionDenied`, and an invalid argument with its error, as Web IDL makes every promise-returning operation do.
+- **Network authority stays explicit** — `fetch` supports `GET`, `HEAD`, and `POST`, and every network destination needs the engine's `net` capability; a `data:` URL is answered locally. `fetch` never throws: a refusal rejects the returned promise with `PermissionDenied`, and an invalid argument with its error, as Web IDL makes every promise-returning operation do.
 - **Cancellation is fetch-scoped** — `AbortController`, `AbortSignal.abort`, and `AbortSignal.timeout` reject associated fetch promises with the signal's exact reason.
 - **Bounded concurrency** — each host thread runs at most 16 requests at once; later ones wait their turn in call order instead of failing.
 - **Timeouts are timer tasks** — an `AbortSignal.timeout` signal aborts when its timer on the [virtual timer queue](adr/0113-deterministic-virtual-timer-queue.md) runs, or when the fetch pump finds its deadline passed while a request waits on it, never when its state is read.
@@ -14,7 +14,7 @@
 
 ## fetch
 
-`fetch(url, options?)` implements a subset of the [WHATWG Fetch Standard](https://fetch.spec.whatwg.org/#fetch-method) and returns `Promise<Response>`. Without an embedder's fetch transport, each request goes over the network with the built-in client, as this page's sections on redirects, credentials, transport security, the threat model and runtime limits describe. With one, the transport answers each request after the checks `fetch` makes, and what it does on the network is its own ([Embedding — Fetch Transport](embedding.md#fetch-transport)).
+`fetch(url, options?)` implements a subset of the [WHATWG Fetch Standard](https://fetch.spec.whatwg.org/#fetch-method) and returns `Promise<Response>`. A [`data:` URL](#data-urls) is answered locally. Without an embedder's fetch transport, each other request goes over the network with the built-in client, as this page's sections on redirects, credentials, transport security, the threat model and runtime limits describe. With one, the transport answers each request after the checks `fetch` makes, and what it does on the network is its own ([Embedding — Fetch Transport](embedding.md#fetch-transport)).
 
 The `options` object supports:
 
@@ -23,6 +23,10 @@ The `options` object supports:
 - `body`: on `POST`, a buffered body (`string`, `URLSearchParams`, `Blob`, `ArrayBuffer`, typed array, or `DataView`), `null`, or `undefined` ([ADR 0251](adr/0251-fetch-supports-post-requests-with-bodies.md)). A non-null, non-undefined `body` with `GET` or `HEAD`, or a `Symbol`, rejects with `TypeError`. Bytes are copied synchronously before the request starts and count against `--max-memory`. When `headers` omits `Content-Type`, a string defaults to `text/plain;charset=UTF-8`, `URLSearchParams` to `application/x-www-form-urlencoded;charset=UTF-8`, and a `Blob` with a non-empty `type` to that type. The built-in client always sends `Content-Length` on `POST` (including `0` when empty) and ignores caller `Content-Length` and `Transfer-Encoding` headers;
 - `redirect`: `"follow"` (the default), `"error"`, or `"manual"`; any other value is a `TypeError`;
 - `signal`: an `AbortSignal`, `null`, or `undefined`.
+
+### data: URLs
+
+A `data:` URL is answered without the network, through WHATWG Fetch's [data: URL processor](https://fetch.spec.whatwg.org/#data-url-processor): the response has status 200, `statusText` `"OK"`, type `"basic"`, the URL without its fragment, a `Content-Type` of the URL's MIME type parsed and serialized as [MIME Sniffing](https://mimesniff.spec.whatwg.org/#parsing-a-mime-type) has it (`text/plain;charset=US-ASCII` when it is missing or invalid), and the body percent-decoded, then decoded by forgiving-base64 when the type ends in `;base64`. A `HEAD` request's response has no body. The response comes in a microtask after the call, so a signal aborted in the code that follows `fetch()` rejects the promise with its reason; once the response has come, the signal no longer holds it. A URL without a comma or with invalid base64 rejects with a `TypeError`. The `net` capability and `--max-fetch-bytes` do not apply, as nothing is read from the network; the body counts against the memory limit, and decoding one past it rejects with the limit's `RangeError`, not a `TypeError`. `fetch`'s other arguments are checked as for any request ([#2645](https://github.com/frostney/GocciaScript/issues/2645)).
 
 ### Redirects
 
@@ -50,7 +54,7 @@ With OpenSSL the process keeps one client context, so the trust store is read on
 
 ### Network capability
 
-Every destination needs the engine's `net` capability; see
+Every network destination needs the engine's `net` capability (a [`data:` URL](#data-urls) does not); see
 [Permissions](permissions.md#net-scopes-and-private-ranges) for the scopes
 (including optional method prefixes such as `GET+HEAD api.example.com` and
 `POST api.example.com`) and how they combine. A refused request rejects with a

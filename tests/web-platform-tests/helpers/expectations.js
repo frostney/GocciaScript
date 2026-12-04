@@ -10,7 +10,6 @@
 // #2596: the global object is not an EventTarget.
 // #2599: GocciaTestRunner does not fire a setInterval started while a file
 //   loads until the tests run.
-// #2645: fetch() refuses data: URLs.
 export default {
   "encoding/encodeInto.any.js": {
     "encodeInto() and a detached output buffer": { leftOut: "needs MessageChannel, which GocciaScript does not ship (#1562)" },
@@ -58,15 +57,6 @@ export default {
   },
   "fetch/api/basic/historical.any.js": {
     "'type' getter should not exist on Request objects": { leftOut: "constructs a Request, which GocciaScript does not ship" },
-  },
-  "fetch/api/basic/scheme-data.any.js": {
-    "Fetching data:,response%27s%20body is OK": { issue: 2645 },
-    "Fetching data:,response%27s%20body is OK (same-origin)": { issue: 2645 },
-    "Fetching data:,response%27s%20body is OK (cors)": { issue: 2645 },
-    "Fetching data:text/plain;base64,cmVzcG9uc2UncyBib[...] is OK": { issue: 2645 },
-    "Fetching data:image/png;base64,cmVzcG9uc2UncyBib2[...] is OK": { issue: 2645 },
-    "Fetching [POST] data:,response%27s%20body is OK": { issue: 2645 },
-    "Fetching [HEAD] data:,response%27s%20body is OK": { issue: 2645 },
   },
   "fetch/api/basic/stream-safe-creation.any.js": {
     "throwing Object.prototype.start accessor should not affect stream creation by 'fetch'": { leftOut: "fetches the test's own location, which wptserve serves" },
@@ -174,7 +164,6 @@ export default {
     "Trying to consume bad JSON text as JSON: '['": { leftOut: "constructs a Request, which GocciaScript does not ship" },
   },
   "fetch/api/response/json.any.js": {
-    "Ensure the correct JSON parser is used": { issue: 2645 },
     "Ensure UTF-16 results in an error": { leftOut: "fetches from wptserve by a relative URL" },
   },
   "fetch/api/response/response-clone.any.js": {
