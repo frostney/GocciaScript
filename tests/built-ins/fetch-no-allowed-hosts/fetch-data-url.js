@@ -41,6 +41,15 @@ describe("fetch of a data: URL", () => {
     await expect(fetch("data:;base64,a")).rejects.toThrow(TypeError);
   });
 
+  test("leaves the script's RegExp match state alone", async () => {
+    /(keep)/.exec("keep");
+    const r = await fetch("data:Text/Plain;A=\"b c\";BASE64,YQ==");
+    const seen = [RegExp.$1, RegExp.lastMatch];
+    expect(seen).toEqual(["keep", "keep"]);
+    expect(r.headers.get("content-type")).toBe("text/plain;a=\"b c\"");
+    expect(await r.text()).toBe("a");
+  });
+
   test("rejects with the reason of an aborted signal", async () => {
     const reason = new Error("stop");
     await expect(fetch("data:,a", { signal: AbortSignal.abort(reason) })).rejects.toBe(reason);

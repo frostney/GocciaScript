@@ -539,11 +539,37 @@
   const atobFn = G.atob, StringFromCharCode = String.fromCharCode;
   const StringPrototypeCharCodeAt = uncurryThis(String.prototype.charCodeAt);
   const isASCIISpace = (c) => c === '\t' || c === '\n' || c === '\f' || c === '\r' || c === ' ';
+  // The checks below loop over code units rather than run a RegExp, whose match would replace the script's
+  // RegExp.$1 and lastMatch.
+  const TOKEN_PUNCTUATION = "!#$%&'*+-.^_`|~";
+  const isTokenChar = (c) => {
+    if ((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) return true;
+    for (let i = 0; i < TOKEN_PUNCTUATION.length; i++) if (TOKEN_PUNCTUATION[i] === c) return true;
+    return false;
+  };
+  const isToken = (v) => {
+    if (v === '') return false;
+    for (let i = 0; i < v.length; i++) if (!isTokenChar(v[i])) return false;
+    return true;
+  };
   // code points a parameter value may hold: HTAB, SP to ~, and U+0080 to U+00FF
-  const QUOTED_STRING_TOKEN = /^[\t\x20-\x7e\x80-\xff]*$/;
-  const BASE64_SUFFIX = /;\x20*base64$/i;
-  const isToken = (v) => v !== '' && RegExpPrototypeExec(TOKEN, v) !== null;
+  const isQuotedStringTokens = (v) => {
+    for (let i = 0; i < v.length; i++) {
+      const c = v[i];
+      if (!(c === '\t' || (c >= '\x20' && c <= '\x7e') || (c >= '\x80' && c <= '\xff'))) return false;
+    }
+    return true;
+  };
   const substring = (v, from, to) => { let r = ''; for (let i = from; i < to; i++) r += v[i]; return r; };
+  // where a MIME type's ";" followed by zero or more spaces and an ASCII case-insensitive "base64" ending starts,
+  // or -1
+  const base64SuffixStart = (m) => {
+    const n = m.length;
+    if (n < 7 || StringPrototypeToLowerCase(substring(m, n - 6, n)) !== 'base64') return -1;
+    let i = n - 7;
+    while (i >= 0 && m[i] === ' ') i--;
+    return i >= 0 && m[i] === ';' ? i : -1;
+  };
   const trimEnd = (v, isSpace) => { let b = v.length; while (b > 0 && isSpace(v[b - 1])) b--; return substring(v, 0, b); };
   // a MIME type record { type, subtype, params: [[name, value]] }, or null on failure
   function parseMIMEType(input) {
@@ -591,7 +617,7 @@
         value = trimEnd(value, isHTTPSpace);
         if (value === '') continue;
       }
-      if (isToken(name) && RegExpPrototypeExec(QUOTED_STRING_TOKEN, value) !== null && findHeader(params, name) < 0)
+      if (isToken(name) && isQuotedStringTokens(value) && findHeader(params, name) < 0)
         append(params, [name, value]);
     }
     return { type: StringPrototypeToLowerCase(type), subtype: StringPrototypeToLowerCase(subtype), params };
@@ -644,10 +670,9 @@
       if (c === 0x25 && h >= 0 && l >= 0) { decoded[length++] = h * 16 + l; i += 2; } else decoded[length++] = c;
     }
     let body = sliceBytes(decoded, 0, length);
-    const suffix = RegExpPrototypeExec(BASE64_SUFFIX, mimeType);
-    if (suffix !== null) {
-      mimeType = trimEnd(substring(mimeType, 0, mimeType.length - 6), (c) => c === ' ');
-      mimeType = substring(mimeType, 0, mimeType.length - 1);
+    const suffix = base64SuffixStart(mimeType);
+    if (suffix >= 0) {
+      mimeType = substring(mimeType, 0, suffix);
       let text = '';
       for (let i = 0; i < length; i++) text += StringFromCharCode(body[i]);
       let binary;
