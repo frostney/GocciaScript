@@ -24,4 +24,8 @@ describe("Response.prototype.clone metadata", () => {
     expect(copy.type).toBe("error");
     expect(copy.statusText).toBe("");
   });
+
+  test("a clone keeps the type default", () => {
+    expect(new Response().clone().type).toBe("default");
+  });
 });

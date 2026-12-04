@@ -228,13 +228,13 @@
     for (let i = a; i < b; i++) r += v[i];
     return r;
   };
-  // Web IDL ByteString: ToString (a Symbol is a TypeError), then every code unit at most U+00FF
-  const NON_BYTE = /[^\x00-\xff]/;
+  // Web IDL ByteString: ToString (a Symbol is a TypeError), then every code unit at most U+00FF. A loop rather than
+  // a RegExp, whose match would replace the script's RegExp.$1 and lastMatch
   const byteString = (v, what) => {
     if (typeof v === 'symbol') throw new TypeError(`Failed to ${what}: a Symbol cannot be converted to a ByteString`);
     const s = String(v);
-    if (RegExpPrototypeExec(NON_BYTE, s) !== null)
-      throw new TypeError(`Failed to ${what}: the value contains a character greater than 255`);
+    for (let i = 0; i < s.length; i++)
+      if (s[i] > '\xff') throw new TypeError(`Failed to ${what}: the value contains a character greater than 255`);
     return s;
   };
   // WHATWG Fetch, a header value: no NUL, CR or LF once normalized
@@ -487,6 +487,11 @@
     if (typeof body === 'symbol') throw new TypeError('Cannot convert a Symbol value to a string');
     return { bytes: utf8(String(body)), type: 'text/plain;charset=UTF-8' };
   }
+  // HTTP's reason-phrase, for a ByteString: HTAB, SP, VCHAR and obs-text, so no control character but HTAB and no DEL
+  const isReasonPhrase = (s) => {
+    for (let i = 0; i < s.length; i++) if ((s[i] < '\x20' && s[i] !== '\t') || s[i] === '\x7f') return false;
+    return true;
+  };
   let makeResponse;
   class Response {
     #status = 200;
@@ -504,7 +509,9 @@
       const status = o.status === undefined ? 200 : Number(o.status);
       if (!(status >= 200 && status <= 599) || !NumberIsInteger(status))
         throw new RangeError(`Failed to construct 'Response': The status provided (${o.status}) is outside the range [200, 599].`);
-      const statusText = o.statusText === undefined ? '' : String(o.statusText);
+      const statusText = o.statusText === undefined ? '' : byteString(o.statusText, "construct 'Response'");
+      if (!isReasonPhrase(statusText))
+        throw new TypeError("Failed to construct 'Response': Invalid statusText");
       this.#status = status;
       this.#statusText = statusText;
       this.#headers = guardedHeaders('response', o.headers);
@@ -523,7 +530,7 @@
     get statusText() { Response.#check(this, 'statusText'); return this.#statusText; }
     get ok() { Response.#check(this, 'ok'); return this.#status >= 200 && this.#status <= 299; }
     get headers() { Response.#check(this, 'headers'); return this.#headers; }
-    get type() { Response.#check(this, 'type'); return this.#type === 'default' ? 'basic' : this.#type; }
+    get type() { Response.#check(this, 'type'); return this.#type; }
     get url() { Response.#check(this, 'url'); return this.#url; }
     get redirected() { Response.#check(this, 'redirected'); return this.#redirected; }
     get bodyUsed() { Response.#check(this, 'bodyUsed'); return this.#used; }
