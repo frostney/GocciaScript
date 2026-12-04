@@ -30,8 +30,8 @@ ADR 0113 has since added the virtual timer queue, and `AbortSignal.timeout` alre
 - Its deadline on the monotonic clock still bounds the I/O of a `fetch` that uses it. When the fetch pump finds that
   deadline passed while a request waits on the signal, it aborts the signal then: that is the timer task on the wall
   clock the request's I/O keeps, and the event loop does not move the virtual clock while a request is in flight
-  (ADR 0113). A request started with a signal whose deadline has passed but whose timer has not run is not refused at
-  `fetch()`; its worker gets no time left, and the pump aborts the signal at once.
+  (ADR 0113). A request made with a signal whose deadline has passed but whose timer has not run is not refused at
+  `fetch()`: it does not start, and the pump aborts the signal once the script yields, before any answer can come.
 - Its timer is the host's, not one of the timers fake timers replace, as in Vitest, where `AbortSignal.timeout` is not
   faked. While fake timers are installed it stays on the real timers' clock: installing or removing fake timers does
   not drop it, advancing the fake clock does not run it, `getTimerCount()` does not count it, and it runs once the run
