@@ -153,8 +153,9 @@ describe("real-mode timers", () => {
 
   // The module-scope interval above. Draining it at the engine's idle point
   // spent the whole budget on a timer that can never be exhausted, and did it
-  // before any test existed to attribute the work to.
-  test("the idle drain leaves intervals alone", () => {
+  // before any test existed to attribute the work to. A drain runs intervals
+  // only while another timer is pending (ADR 0259), and this file starts none.
+  test("the idle drain leaves intervals alone when no other timer is pending", () => {
     expect(moduleIntervalRuns).toBe(0);
     clearInterval(moduleInterval);
   });

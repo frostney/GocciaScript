@@ -3740,7 +3740,8 @@ begin
         if IsCallable(DiscardTimersV) and not CallValue(DiscardTimersV, VUndefined, nil, 0, R) then Exit(False);
       end;
       ClearKeptObjects;
-      { after the test report, the work the tests left still runs: its timers, not its intervals }
+      { after the test report, the work the tests left still runs: its timers, and its intervals only while
+        one of those is pending (ADR 0259) }
       A[0] := MkBool(Intervals and not ReportDone);
       { real outstanding host work comes before virtual time, as an in-flight fetch does (ADR 0113): while it waits,
         only a timer already due runs }

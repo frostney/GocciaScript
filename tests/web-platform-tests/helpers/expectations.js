@@ -10,8 +10,6 @@
 // #2585: TextDecoder has none of the legacy multi-byte encodings.
 // #2595: AbortSignal.timeout(0) is already aborted when it returns.
 // #2596: the global object is not an EventTarget.
-// #2599: GocciaTestRunner does not fire a setInterval started while a file
-//   loads until the tests run.
 // #2607: structuredClone ignores its transfer option.
 // #2608: structuredClone drops an error's cause.
 // #2609: there is no File interface.
@@ -228,15 +226,5 @@ export default {
     "Resizable ArrayBuffer is transferable": { issue: 2607 },
     "Length-tracking TypedArray is transferable": { issue: 2607 },
     "Length-tracking DataView is transferable": { issue: 2607 },
-  },
-  "html/webappapis/timers/cleartimeout-clearinterval.any.js": {
-    "Clear interval with clearTimeout": { leftOut: "passes even when clearTimeout does nothing: the interval it clears does not fire while the file loads (#2599), so the test's own timeout ends it first" },
-  },
-  "html/webappapis/timers/missing-timeout-setinterval.any.js": {
-    "Calling setInterval with no interval should be the same as if called with 0 interval": { issue: 2599 },
-    "Calling setInterval with undefined interval should be the same as if called with 0 interval": { issue: 2599 },
-  },
-  "html/webappapis/timers/setinterval-settimeout-clamping.any.js": {
-    "setInterval(0) before setTimeout(0)": { issue: 2599 },
   },
 };
