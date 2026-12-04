@@ -108,7 +108,7 @@ test('workflow jobs that run after a failed dependency skip a cancelled run', ()
   }
   const pr = jobConditions(join(workflows, 'pr.yml'));
   for (const job of [
-    'jetstream-report', 'web-tooling-report', 'test262-merge',
+    'web-tooling-report', 'test262-merge',
     'awfy-comment', 'jetstream-comment', 'web-tooling-comment', 'timing-comment', 'test262-comment',
   ]) {
     assert.match(pr.get(job) ?? '', /!cancelled\(\)/,

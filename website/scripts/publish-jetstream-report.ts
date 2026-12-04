@@ -9,6 +9,7 @@ import {
   publishJetStreamReportsToBlob,
 } from "../src/lib/jetstream-blob-store";
 import { finitePositive } from "../src/lib/performance-engines";
+import { extractRunnerHardware } from "../src/lib/performance-hardware";
 import {
   currentRunMetadata,
   quickjsRatiosFromGeomeans,
@@ -36,6 +37,7 @@ export type JetStreamReport = {
     };
     engines?: Array<{ name?: unknown; version?: unknown }>;
     options?: { repetitions?: unknown; engineOrder?: unknown };
+    platform?: Record<string, unknown>;
   };
   targets?: Array<{
     name?: unknown;
@@ -137,6 +139,7 @@ export function summaryFromReport(report: JetStreamReport) {
         : null,
     targetNames,
     protocolKey: protocolKeyFromReport(report),
+    hardware: extractRunnerHardware(report.metadata?.platform),
   };
 }
 

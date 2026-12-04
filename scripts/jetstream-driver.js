@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 
 const fs = require('fs');
-const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const { makeOwnedTempDir } = require('./lib/owned-temp-dir.js');
@@ -9,6 +8,7 @@ const {
   DEFAULT_ENGINE_ORDER,
   buildGeomeanRatios,
   buildMetricTargetSummary,
+  collectPlatformMetadata,
   engineAllowedForTarget,
   engineOrderForRepetition,
   engineVersion,
@@ -64,6 +64,7 @@ function usage() {
     'Measurement:',
     '  --repetitions <n>            Process samples per engine/workload (default: 3)',
     '  --iterations <n>             Override upstream iteration count for diagnostics',
+    '  --cpu <n>                    Pin every sample to CPU n with taskset (Linux)',
     '  --engine-order <mode>        alternate (default): reverse the engine order on every other',
     '                               repetition; fixed: the --engines order in every repetition',
     '  --timeout-ms <n>             Per-sample timeout (default: 300000)',
@@ -76,6 +77,14 @@ function parsePositiveInteger(value, optionName) {
   const parsed = Number.parseInt(value, 10);
   if (!Number.isSafeInteger(parsed) || parsed < 1) {
     throw new Error(`${optionName} must be a positive integer, got ${value}`);
+  }
+  return parsed;
+}
+
+function parseNonNegativeInteger(value, optionName) {
+  const parsed = Number.parseInt(value, 10);
+  if (!/^[0-9]+$/.test(String(value)) || !Number.isSafeInteger(parsed)) {
+    throw new Error(`${optionName} must be a non-negative integer, got ${value}`);
   }
   return parsed;
 }
@@ -99,6 +108,7 @@ function parseArgs(argv) {
     gocciaFlags: [...JETSTREAM_GOCCIA_FLAGS],
     repetitions: DEFAULT_REPETITIONS,
     iterations: null,
+    cpu: null,
     timeoutMs: DEFAULT_TIMEOUT_MS,
     output: '',
     profile: '',
@@ -134,6 +144,7 @@ function parseArgs(argv) {
     else if (arg === '--goccia-flag' || arg.startsWith('--goccia-flag=')) options.gocciaFlags.push(nextValue());
     else if (arg === '--repetitions' || arg.startsWith('--repetitions=')) options.repetitions = parsePositiveInteger(nextValue(), '--repetitions');
     else if (arg === '--iterations' || arg.startsWith('--iterations=')) options.iterations = parsePositiveInteger(nextValue(), '--iterations');
+    else if (arg === '--cpu' || arg.startsWith('--cpu=')) options.cpu = parseNonNegativeInteger(nextValue(), '--cpu');
     else if (arg === '--timeout-ms' || arg.startsWith('--timeout-ms=')) options.timeoutMs = parsePositiveInteger(nextValue(), '--timeout-ms');
     else if (arg === '--output' || arg.startsWith('--output=')) options.output = nextValue();
     else throw new Error(`Unknown option: ${arg}`);
@@ -264,7 +275,7 @@ function collectMetadata(options, manifest, engines) {
       buildMode: 'external-binary',
       fpcVersion: commandText('fpc', ['-iV']),
     },
-    platform: { os: os.platform(), release: os.release(), arch: os.arch(), cpus: os.cpus().length },
+    platform: collectPlatformMetadata(),
     corpus: { jetStream: manifest.jetStream || null },
     engines: engines.map((engine) => ({
       name: engine.name,
@@ -277,6 +288,7 @@ function collectMetadata(options, manifest, engines) {
     protocol: { engineOrder: options.engineOrder },
     options: {
       repetitions: options.repetitions,
+      cpu: options.cpu,
       timeoutMs: options.timeoutMs,
       engineOrder: options.engineOrder,
       engineOrderBase: engines.map((engine) => engine.name),

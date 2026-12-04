@@ -30,8 +30,11 @@ const {
   buildMetricTargetSummary,
   ciProtocolFailures,
   ciReportEngines,
+  collectPlatformMetadata,
   engineLabel,
+  formatPlatformSummary,
   jscVersion,
+  platformHardwareSignature,
   counterCommand,
   engineOrderForRepetition,
   parseEngineOrder,
@@ -1454,6 +1457,129 @@ console.log('awfy-driver: temp dirs are owned, reaped however the driver ends, a
     });
     fs.rmSync(root, { recursive: true, force: true });
   }
+}
+
+console.log('cross-engine-report: runner hardware metadata...');
+{
+  const azureFiles = {
+    '/proc/cpuinfo': [
+      'processor\t: 0',
+      'vendor_id\t: AuthenticAMD',
+      'cpu family\t: 25',
+      'model\t\t: 1',
+      'model name\t: AMD EPYC 7763 64-Core Processor',
+      'stepping\t: 1',
+      '',
+      'processor\t: 1',
+      'model name\t: Ignored Second Stanza',
+    ].join('\n'),
+    '/sys/devices/virtual/dmi/id/sys_vendor': 'Microsoft Corporation\n',
+    '/sys/devices/virtual/dmi/id/product_name': 'Virtual Machine\n',
+  };
+  let lscpuEnv = null;
+  const azure = collectPlatformMetadata({
+    platform: 'linux',
+    release: '7.0.0-1020-azure',
+    arch: 'x64',
+    cpus: [{ model: 'AMD EPYC   7763 64-Core Processor' }, {}, {}, {}],
+    readFile: (fileName) => {
+      if (fileName in azureFiles) return azureFiles[fileName];
+      throw new Error('ENOENT');
+    },
+    spawn: (command, _args, options) => {
+      if (command === 'lscpu') lscpuEnv = options?.env ?? null;
+      return { status: 0, stdout: 'Hypervisor vendor: Microsoft\n' };
+    },
+  });
+  assertEqual(lscpuEnv?.LC_ALL, 'C', 'runs lscpu under LC_ALL=C for locale-independent parsing');
+  assertEqual(azure.cpuModel, 'AMD EPYC 7763 64-Core Processor', 'normalizes CPU model whitespace');
+  assertEqual(azure.cpuVendor, 'AuthenticAMD', 'reads CPU vendor from /proc/cpuinfo');
+  assertEqual(azure.cpuFamily, 25, 'reads CPU family');
+  assertEqual(azure.cpuModelId, 1, 'reads CPU model id');
+  assertEqual(azure.cpuStepping, 1, 'reads CPU stepping');
+  assertEqual(azure.hypervisor, 'Microsoft', 'reads hypervisor vendor from lscpu');
+  assertEqual(azure.cloud, 'azure', 'classifies Azure runners');
+  assertEqual(azure.cpus, 4, 'records logical CPU count');
+  assertEqual(
+    formatPlatformSummary(azure),
+    'AMD EPYC 7763 64-Core Processor (4 vCPU, linux/x64, Azure)',
+    'formats Azure runner summary',
+  );
+
+  const azureNextKernel = { ...azure, release: '7.0.0-1025-azure', cpuStepping: 2 };
+  assertEqual(
+    platformHardwareSignature(azureNextKernel),
+    platformHardwareSignature(azure),
+    'minor kernel release and stepping updates keep the same hardware signature',
+  );
+
+  const awsFiles = {
+    '/proc/cpuinfo': 'processor\t: 0\nvendor_id\t: AuthenticAMD\ncpu family\t: 25\nmodel\t\t: 17\n',
+    '/sys/devices/virtual/dmi/id/sys_vendor': 'Amazon EC2\n',
+    '/sys/devices/virtual/dmi/id/product_name': 'c7a.xlarge\n',
+  };
+  const aws = collectPlatformMetadata({
+    platform: 'linux',
+    release: '7.0.0-1018-aws',
+    arch: 'x64',
+    cpus: [{ model: 'unknown' }, {}, {}, {}],
+    readFile: (fileName) => {
+      if (fileName in awsFiles) return awsFiles[fileName];
+      throw new Error('ENOENT');
+    },
+    spawn: () => ({ status: 0, stdout: 'Model name: AMD EPYC 9R14 Processor\nHypervisor vendor: KVM\n' }),
+  });
+  assertEqual(aws.cpuModel, 'AMD EPYC 9R14 Processor', 'falls back to lscpu when os.cpus reports unknown and ignores numeric processor id');
+  assertEqual(aws.cloud, 'aws', 'classifies AWS runners');
+  assertEqual(aws.machineProduct, 'c7a.xlarge', 'records specific EC2 instance product');
+  assert(
+    platformHardwareSignature(aws) !== platformHardwareSignature(azure),
+    'different CPU and cloud host produce distinct hardware signatures',
+  );
+  assertEqual(
+    formatPlatformSummary(aws),
+    'AMD EPYC 9R14 Processor (4 vCPU, linux/x64, AWS c7a.xlarge)',
+    'formats AWS runner summary with specific product',
+  );
+
+  const oem = collectPlatformMetadata({
+    platform: 'linux',
+    release: '6.8.0-generic',
+    arch: 'x64',
+    cpus: [{ model: 'AMD Ryzen 9 9950X' }],
+    readFile: (fileName) => {
+      if (fileName.endsWith('sys_vendor')) return 'To Be Filled By O.E.M.\n';
+      if (fileName.endsWith('product_name')) return 'System Product Name\n';
+      throw new Error('ENOENT');
+    },
+    spawn: () => ({ status: 1, stdout: '' }),
+  });
+  assertEqual(oem.machineVendor, null, 'drops generic OEM vendor placeholders');
+  assertEqual(oem.machineProduct, null, 'drops generic OEM product placeholders');
+  assertEqual(oem.cloud, null, 'does not classify bare-metal Linux as a cloud provider');
+
+  const mac = collectPlatformMetadata({
+    platform: 'darwin',
+    release: '25.0.0',
+    arch: 'arm64',
+    cpus: [{ model: '' }],
+    spawn: () => ({ status: 0, stdout: 'Apple M4 Max\n' }),
+  });
+  assertEqual(mac.cpuModel, 'Apple M4 Max', 'falls back to sysctl brand string on macOS');
+  assertEqual(mac.cpuVendor, 'Apple', 'derives Apple vendor on Apple Silicon');
+
+  const commentWithRunner = buildAwfyReportComment({
+    metadata: {
+      platform: azure,
+      engines: [{ name: 'goccia' }, { name: 'qjs' }, { name: 'node' }],
+    },
+    targets: [],
+    geomeanRatios: {},
+  });
+  assert(
+    commentWithRunner.includes('Runner: AMD EPYC 7763 64-Core Processor (4 vCPU, linux/x64, Azure).'),
+    'AWFY PR comment includes runner hardware summary',
+  );
 }
 
 console.log(`awfy-driver: ${passed} assertions passed.`);

@@ -810,7 +810,7 @@ Runs on every pull request, including stacked PRs whose base is not `main`, on *
 ```text
 build → test, boot-timing, benchmark*      → timing comment (benchmark* also → benchmark comment)
       → awfy-report*                        → AWFY Results comment
-      → jetstream-workload* → jetstream-report → JetStream comment
+      → jetstream-report*                   → JetStream comment
       → web-tooling-workload → web-tooling-report → Web Tooling comment
       → test262 → test262-merge             → test262 comment
       → cli

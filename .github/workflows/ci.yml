@@ -1241,41 +1241,12 @@ jobs:
         if: steps.awfy-report.outcome == 'failure'
         run: exit 1
 
-  jetstream-plan:
-    runs-on: ubuntu-latest
-    outputs:
-      matrix: ${{ steps.workloads.outputs.matrix }}
-      node-version: ${{ steps.node.outputs.version }}
-    steps:
-      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
-        with:
-          persist-credentials: false
-
-      - name: Check JetStream driver helpers
-        run: node scripts/test-jetstream-driver.js
-
-      # One Node.js reference for every shard of the run: the jetstream job
-      # refuses to merge shards that measured different builds (#2580).
-      - name: Resolve the Node.js reference
-        id: node
-        run: |
-          version="$(bash ./.github/scripts/install-node-reference.sh resolve)"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-
-      - name: Read JetStream workload matrix
-        id: workloads
-        run: |
-          matrix="$(node -e "const m = require('./perf/jetstream/manifest.json'); process.stdout.write(JSON.stringify({ include: m.ciReport.benchmarks.map(workload => ({ workload })) }))")"
-          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
-
-  jetstream-workload:
-    name: jetstream-workload (${{ matrix.workload }})
-    needs: [build, jetstream-plan]
+  # Runs all six pinned JetStream workloads on one runner so every workload in
+  # a published report shares the same CPU model and machine class.
+  jetstream:
+    needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJSON(needs.jetstream-plan.outputs.matrix) }}
     defaults:
       run:
         shell: bash
@@ -1285,10 +1256,15 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Install the Node.js reference
-        env:
-          NODE_REFERENCE: ${{ needs.jetstream-plan.outputs.node-version }}
-        run: bash ./.github/scripts/install-node-reference.sh install "$NODE_REFERENCE"
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          no-cache: true
+
+      - name: Set up latest Node.js reference
+        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version: current
+          package-manager-cache: false
 
       - name: Install QuickJS
         run: bash ./.github/scripts/install-quickjs.sh
@@ -1334,61 +1310,17 @@ jobs:
             /workloads/sync-fs/sync-file-system.js
             /workloads/lazy-collections/lazy-collections.js
 
-      - name: Run JetStream workload report
-        env:
-          WORKLOAD: ${{ matrix.workload }}
+      - name: Check JetStream driver helpers
+        run: node scripts/test-jetstream-driver.js
+
+      - name: Run JetStream report
+        id: jetstream-report
+        continue-on-error: true
         run: |
           node scripts/jetstream-ci-report.js \
             --jetstream-dir jetstream-suite \
-            --benchmark "$WORKLOAD" \
             --goccia-commit "${{ github.sha }}" \
-            --output "jetstream-report-$WORKLOAD.json"
-
-      - name: Upload JetStream workload report
-        if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        with:
-          name: jetstream-report-${{ matrix.workload }}
-          retention-days: 30
-          if-no-files-found: ignore
-          path: jetstream-report-${{ matrix.workload }}.json
-
-  jetstream:
-    needs: jetstream-workload
-    # Runs when a workload failed, so a degraded report is still published on
-    # main, but not when a newer main push cancelled the run: the workload
-    # shards that finished before the cancellation would otherwise merge into a
-    # partial report for the superseded commit.
-    if: ${{ !cancelled() }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-        with:
-          no-cache: true
-
-      - name: Download JetStream workload reports
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
-        with:
-          pattern: jetstream-report-*
-          path: jetstream-reports
-          merge-multiple: true
-
-      - name: Merge JetStream report
-        id: jetstream-merge
-        continue-on-error: true
-        run: |
-          node scripts/jetstream-merge-reports.js \
-            --output jetstream-report.json \
-            jetstream-reports/*.json
+            --output jetstream-report.json
 
       - name: Upload JetStream report
         if: always() && hashFiles('jetstream-report.json') != ''
@@ -1398,6 +1330,8 @@ jobs:
           retention-days: 30
           path: jetstream-report.json
 
+      # !cancelled() rather than always(): a run cancelled by a newer main push
+      # must not publish a report for the superseded commit.
       - name: Publish JetStream report
         if: ${{ !cancelled() && github.ref == 'refs/heads/main' && hashFiles('jetstream-report.json') != '' }}
         env:
@@ -1407,7 +1341,7 @@ jobs:
           bash ./.github/scripts/publish-website-report.sh run publish-jetstream ../jetstream-report.json
 
       - name: Fail when JetStream validation failed
-        if: steps.jetstream-merge.outcome == 'failure'
+        if: steps.jetstream-report.outcome == 'failure'
         run: exit 1
 
   web-tooling-plan:
