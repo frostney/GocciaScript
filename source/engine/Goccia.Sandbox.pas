@@ -283,7 +283,7 @@ end;
 function BufferOf(const Bytes: TBytes; var Res: TValue): Boolean;
 var B: PObj; Proto: TValue;
 begin
-  if not HeapReserve(Length(Bytes)) then
+  if not HeapReserve(BufferBytes(Length(Bytes)), Length(Bytes)) then
     Exit(ThrowMemoryLimit);
   if GetV(GlobalObj, AtomOf('ArrayBuffer'), Proto) and GetV(Proto, AtomPrototype, Proto) then
   else
@@ -359,7 +359,7 @@ begin
     if BoolArg(Args, Argc, 2) then
     begin
       Text := Box.Fs.ReadAllText(Path);
-      if not HeapReserve(Int64(Length(Text)) * 2) then
+      if not HeapReserve(StringBytes(Length(Text))) then
         Exit(ThrowMemoryLimit);
       Res := StrFromUnicode(Text);
       Exit(True);

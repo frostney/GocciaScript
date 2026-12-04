@@ -1319,7 +1319,7 @@ begin
     { a HEAD response, and a 204, 205 or 304, has no body; the body's bytes count against the memory limit }
     HasBody := (P.Method <> 'HEAD') and not IsNullBodyStatus(AResponse.StatusCode);
     Len := Length(AResponse.Body);
-    if HasBody and not HeapReserve(Len) then
+    if HasBody and not HeapReserve(BufferBytes(Len), Len) then
     begin
       { a refusal the script gets, as the promise's rejection: it counts toward the run's end (ADR 0210) }
       NoteReserveRefusal;

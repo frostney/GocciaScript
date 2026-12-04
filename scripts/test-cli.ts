@@ -2548,15 +2548,11 @@ console.log("--max-memory (Blob bytes are charged and given back)...");
 }
 
 // The largest buffer that fits under the limit, to 16 KiB, as `lo`. Each try clears its own reference to the
-// buffer it made before it returns. A register still holding the buffer that fit (the loop's, or a scratch register
-// its call left behind, since a callee reuses its caller's) keeps it live until something overwrites that register.
-// When the room it leaves is smaller than the next allocation, such as the loop iterator's result, the collection
-// that allocation runs cannot free it, and the refusal arrives at the next back edge, outside the try; the padding
-// below would be refused too. How close the last buffer that fits comes to the limit varies from run to run with
-// the address layout.
+// buffer it made and collects before it returns, so the buffer is freed inside the try rather than left in old
+// space for the loop's next allocation or the padding below, and any safe-point refusal lands inside the try.
 const ROOM_PROBE = `
 const fits = (bytes) => {
-  try { let buffer = new ArrayBuffer(bytes); buffer = null; return true; } catch { return false; }
+  try { let buffer = new ArrayBuffer(bytes); buffer = null; Goccia.gc(); return true; } catch { return false; }
 };
 let lo = 0;
 let hi = Goccia.gc.maxBytes;
@@ -2634,6 +2630,48 @@ console.log(padding.byteLength);
           !run.output.includes("Allocation failed: GC heap size exceeds the configured memory limit"))
         throw new Error(`RegExp ${name} should report a memory-limit RangeError: ${run.output}`);
       assertPeakRssBelow(run, `RegExp ${name} workspace refusal`, 40 * 1024 * 1024);
+    }
+  } finally {
+    clean(dir);
+  }
+}
+
+console.log("--max-memory (ArrayBuffer and Uint8Array reservations account for cell overhead at the exact boundary)...");
+{
+  const dir = mkdtemp("goccia-buffer-reserve-boundary-");
+  try {
+    const path = join(dir, "boundary.js");
+    // Locate the exact byte boundary under --max-memory=16MiB for both ArrayBuffer and Uint8Array, then step across
+    // it by 4 bytes. If HeapReserve under-reserves the TBytesCell header or alignment, a size in that narrow window
+    // passes HeapReserve, pushes GCOldBytes over HeapCeiling in AllocCell, and arms a deferred safe-point refusal
+    // that escapes the try and throws at the post-try call (#2617).
+    for (const ctor of ["ArrayBuffer", "Uint8Array"] as const) {
+      const makeScript = (bytes: number) => `
+const noop = () => {};
+let tag = "refused";
+Goccia.gc();
+try { let b = new ${ctor}(${bytes}); b = null; tag = "ok"; } catch {}
+noop();
+console.log(tag);
+`;
+      let lo = 0;
+      let hi = 16 * 1024 * 1024;
+      while (hi - lo > 1) {
+        const mid = Math.floor((lo + hi) / 2);
+        writeFileSync(path, makeScript(mid));
+        const probe = Bun.spawnSync([RUNNER, "--max-memory=16MiB", "--timeout=10000", path], { stdout: "pipe", stderr: "pipe" });
+        const out = probe.stdout.toString() + probe.stderr.toString();
+        if (probe.exitCode !== 0)
+          throw new Error(`${ctor} boundary search should not fail outside try at ${mid}: ${out}`);
+        if (/^ok$/m.test(out)) lo = mid; else hi = mid;
+      }
+      for (let sz = lo - 16; sz <= lo + 64; sz += 4) {
+        writeFileSync(path, makeScript(sz));
+        const run = Bun.spawnSync([RUNNER, "--max-memory=16MiB", "--timeout=10000", path], { stdout: "pipe", stderr: "pipe" });
+        const out = run.stdout.toString() + run.stderr.toString();
+        if (run.exitCode !== 0 || !/^(ok|refused)$/m.test(out))
+          throw new Error(`${ctor}(${sz}) near boundary ${lo} must not arm a deferred refusal outside try: ${out}`);
+      }
     }
   } finally {
     clean(dir);

@@ -138,7 +138,7 @@ begin
   PushRoot(P);
   { the block counts against Goccia.gc.maxBytes, as an ArrayBuffer's bytes do }
   if MaxLen >= 0 then M := MkNumber(MaxLen) else M := MkNumber(Len);
-  if not HeapReserve(Trunc(NumOf(M))) then
+  if not HeapReserve(Trunc(NumOf(M)) + 1 + ObjectCellBytes, Trunc(NumOf(M))) then
   begin
     PopRoots(1);
     Exit(ThrowMemoryLimit('SharedArrayBuffer allocation of ' + IntToStr(Trunc(NumOf(M))) +

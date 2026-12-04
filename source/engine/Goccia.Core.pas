@@ -332,8 +332,9 @@ function HeapAllocatedBytes: Int64;
 { the most the heap has held since HeapInit, garbage included until a collection frees it (peakLiveBytes) }
 function HeapPeakBytes: Int64;
 { whether Bytes more fit under HeapCeiling, after a full collection when they do not yet: the charge of an
-  allocation a RangeError refuses (an ArrayBuffer's bytes). Collects: the caller's values stay rooted }
-function HeapReserve(Bytes: Int64): Boolean;
+  allocation a RangeError refuses (an ArrayBuffer's bytes). Collects: the caller's values stay rooted. ReportBytes
+  is the requested size recorded when refused (defaults to Bytes) }
+function HeapReserve(Bytes: Int64; ReportBytes: Int64 = -1): Boolean;
 { Native storage owned by one engine. Charge growth before allocating and release it when the owner frees it.
   A match holding an unrooted heap pointer can ask for a check that never collects. }
 type
@@ -368,10 +369,14 @@ function HeapPermanentBytes: Int64;
   the ceiling), for a native loop that charges without allocating a cell (an object's attributes changed one by one):
   called where the loop's values are rooted, as for an allocation }
 procedure HeapChargeCollect;
+{ the bytes AllocOld charges for a cell of Size bytes: 8-byte alignment and, up to LARGE_LIMIT, its size class }
+function CellBytes(Size: Int64): Int64;
+{ the bytes of an object cell with InlineCap inline slots, as AllocOld charges it }
+function ObjectCellBytes(InlineCap: Int64 = 0): Int64;
 { the bytes of a value array of Len slots (an array's elements), and of a string of Len code units, as the heap
   allocates them }
-function ValueArrayBytes(Len: Int64): Int64; inline;
-function StringBytes(Len: Int64): Int64; inline;
+function ValueArrayBytes(Len: Int64): Int64;
+function StringBytes(Len: Int64): Int64;
 var
   { the bytes held outside the heap that count against HeapCeiling (SharedArrayBuffer blocks), for every thread }
   HeapExternalBytes: Int64 = 0;
@@ -1791,15 +1796,28 @@ begin
   Result := EngineBytes + Struct + HeapExternalBytes;
 end;
 
-function ValueArrayBytes(Len: Int64): Int64; inline;
+function CellBytes(Size: Int64): Int64;
 begin
-  if Len < 1 then Len := 1;
-  Result := SizeOf(TValueArray) - SizeOf(TValue) + Len * SizeOf(TValue);
+  if Size > High(Int64) - 7 then Exit(Size);
+  Result := (Size + 7) and not 7;
+  if Result < 16 then Result := 16;
+  if Result <= LARGE_LIMIT then Result := ClassSizes[ClassOf[Result shr 3]];
 end;
 
-function StringBytes(Len: Int64): Int64; inline;
+function ObjectCellBytes(InlineCap: Int64 = 0): Int64;
 begin
-  Result := SizeOf(TStr) - SizeOf(WideChar) + Len * SizeOf(WideChar);
+  Result := CellBytes(SizeOf(TObj) - SizeOf(TValue) + InlineCap * SizeOf(TValue));
+end;
+
+function ValueArrayBytes(Len: Int64): Int64;
+begin
+  if Len < 1 then Len := 1;
+  Result := CellBytes(SizeOf(TValueArray) - SizeOf(TValue) + Len * SizeOf(TValue));
+end;
+
+function StringBytes(Len: Int64): Int64;
+begin
+  Result := CellBytes(SizeOf(TStr) - SizeOf(WideChar) + Len * SizeOf(WideChar));
 end;
 
 function HeapNativeBytes: Int64;
@@ -1847,7 +1865,7 @@ begin
   Result := (Ceiling <= 0) or (Bytes <= Ceiling - HeapUsedBytes - HeapChargedExternalBytes);
 end;
 
-function HeapReserve(Bytes: Int64): Boolean;
+function HeapReserve(Bytes: Int64; ReportBytes: Int64 = -1): Boolean;
 begin
   if HeapHasRoom(Bytes) then
   begin
@@ -1877,7 +1895,8 @@ begin
     end
     else if Bytes <= HeapCeiling then
     begin
-      ReserveRefusedBytes := Bytes;
+      if ReportBytes <= 0 then ReportBytes := Bytes;
+      ReserveRefusedBytes := ReportBytes;
       ReserveRefusedOld := GCOldBytes + HeapChargedExternalBytes;
     end;
   end;
