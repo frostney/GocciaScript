@@ -23,8 +23,9 @@ test("Blob", async () => {
 test("Headers", () => {
   const h = expectClean(wire.construct("globalThis.Headers", [["A", " 1 "], ["set-cookie", "x"]]), ARRAY_ITERATION);
   expect(expectClean(wire.construct("globalThis.Headers", { b: "2" })).get("b")).toBe("2");
-  // a Headers init converts through its own iterator, whose pairs are arrays
-  expect(expectClean(wire.construct("globalThis.Headers", h), ARRAY_ITERATION).get("a")).toBe("1");
+  // a Headers init converts through its own iterator (Web IDL GetMethod reads @@iterator), whose pairs are arrays
+  expect(expectClean(wire.construct("globalThis.Headers", h), ["Headers.prototype[Symbol.iterator]", ...ARRAY_ITERATION])
+    .get("a")).toBe("1");
   const seen = [];
   wire.covers("Headers.prototype", h, [
     ["append", ["a", "2"]], ["get", ["A"], "1, 2"], ["has", ["a"], true], ["set", ["c", "3"]], ["delete", ["c"]],
