@@ -304,7 +304,7 @@ begin JB($F2); JRex(False, X, 0, R); JB($0F); JB($2A); JModRR(X, R); end;
 var
   JitFsVStack, JitFsNurseryStart, JitFsNurseryLimit, JitFsNurseryTop, JitFsArrayIterNext, JitFsGenNext, JitFsGlobalObj, JitFsGLexCells: PtrInt;   { threadvar offsets from fs }
   JitFsFrames, JitFsFrameTop, JitFsStackTop, JitFsJitDepth, JitFsJitDepthMax, JitFsStackFloor: PtrInt;
-  JitFsFrameLimit, JitFsGenYielded: PtrInt;
+  JitFsFrameLimit, JitFsGenYielded, JitFsGenStepRet: PtrInt;
   JitFsCurNewTarget, JitFsNativeData, JitFsNativeSelf, JitFsMegaICTab, JitFsInterrupt, JitFsGCEpoch: PtrInt;
   JitFsArrayProto, JitFsObjectProto, JitFsHandlers, JitFsHandlerTop, JitFsOpenUpvals, JitFsOpenCount: PtrInt;
 
@@ -800,6 +800,8 @@ threadvar
     JitDepthMax is JIT_MAX_DEPTH). The call and new stubs' activations count only against the floor }
   JitDepthMax: Integer;
   JitStackFloor: PtrUInt;
+  { a JitGenStep that ended its generator (1): the generator's return value, read at once by a compiled yield* }
+  GenStepRet: TValue;
 
 procedure JitThreadInit; noinline;
 var L: PtrUInt;
@@ -2583,7 +2585,7 @@ var G: PObj; GF: PFrame; R: PValue; MR, NH, NLive, Base, J: Integer;
 begin
   MR := T^.MaxRegs;
   NH := IntOf(State^.Data[MR + 2]);
-  if (NH <= 0) or (IntOf(State^.Data[MR + 3 + NH * 2]) <> 0) or (IntOf(State^.Data[MR]) < -1) then Exit(False);
+  if (NH <= 0) or (IntOf(State^.Data[MR + 3 + NH * 2]) <> 0) then Exit(False);
   G := ObjOf(Gen);
   Base := StackTop;
   NLive := IntOf(State^.Data[MR + 1]);
@@ -2610,7 +2612,12 @@ begin
     Inc(HandlerTop);
   end;
   J := IntOf(State^.Data[MR]);
-  if J >= 0 then R[J] := VUndefined;
+  if J >= 0 then R[J] := VUndefined
+  else if J <= -2 then
+  begin
+    R[-J - 2] := VUndefined;
+    R[-J - 1] := MkInt(0);
+  end;
   if StackTop < Base + MR then StackTop := Base + MR;   { (never below the caller's registers: a collection scans them) }
   SetKindFlags(G, 2);
   GenYielded := False;
@@ -2646,6 +2653,8 @@ begin
     if (TOp(Ins and $FF) = opRet) or (TOp(Ins and $FF) = opRetUndef) then
     begin
       { completed: done, the consumer's loop ends (XGenInlineReturn leaves its iterator done) }
+      if TOp(Ins and $FF) = opRet then GenStepRet := VStack[GF^.Base + Integer((Ins shr 8) and $FFFF)]
+      else GenStepRet := VUndefined;
       GF^.PC := Res + 1;
       XGenInlineReturn(GF);
       StackTop := SavedTop;
@@ -2676,6 +2685,7 @@ begin
     begin
       Pending := VUndefined;
       GenYieldRaw := False;
+      GenStepRet := VUndefined;
       Exit(1);
     end;
     Exit(-1);
@@ -2684,6 +2694,7 @@ begin
   begin
     SetKindFlags(G, 3);
     VStack[Fr^.Base + B] := VUndefined;
+    GenStepRet := V;
     Exit(1);
   end;
   GenYielded := False;
@@ -2706,6 +2717,20 @@ begin
   end;
   VStack[Fr^.Base + A] := V;
   Result := 0;
+end;
+
+{ a compiled yield*'s suspension (JitYieldStar) of the frame Fr JitGenStep runs, its inner generator's value in
+  R[B + 2]: as the interpreter's opYieldStar suspends a for-of's generator, resumed at this opYieldStar (PC) with
+  the received value into R[B + 2] and the mode into R[B + 3]; the value in the consumer's register }
+procedure JitYieldStarSuspend(Fr: PFrame; PC, B: Integer); noinline;
+var T: PFuncTemplate; J: Integer; V: TValue;
+begin
+  T := Fr^.Tpl;
+  J := Fr^.RetIdx;
+  V := VStack[Fr^.Base + B + 2];
+  SuspendKeep(Fr, T, @VStack[Fr^.Base], -(B + 2) - 2, PC, Integer(T^.Code[PC] shr 40), V);
+  GenYielded := False;
+  VStack[J] := V;
 end;
 
 { a compiled consumer's step of generator Gen (opIterNext's, JH_IterNext's), its value into R[A] of frame Fr: 0
@@ -2731,8 +2756,7 @@ begin
   if (PPtrUInt(T^.JitTable)[G^.Pad] = 0) or JitTooDeep or
      (SavedTop + MR + 4 >= STACK_MAX) or FramesFull then Exit(2);
   State := PValueArray(PtrOf(G^.Aux2));
-  if (IntOf(State^.Data[MR + 2]) = 0) and (IntOf(State^.Data[MR + 3]) = 0) and
-     (IntOf(State^.Data[MR]) >= -1) then
+  if (IntOf(State^.Data[MR + 2]) = 0) and (IntOf(State^.Data[MR + 3]) = 0) then
   begin
     { XGenInline's resume without handlers or upvalues to restore, its copies as loops }
     Base := SavedTop;
@@ -2751,7 +2775,13 @@ begin
     GF^.Kind := 4;
     Inc(FrameTop);
     J := IntOf(State^.Data[MR]);
-    if J >= 0 then R[J] := VUndefined;
+    if J >= 0 then R[J] := VUndefined
+    else if J <= -2 then
+    begin
+      { a yield*'s step: next() with undefined, as XGenInline's }
+      R[-J - 2] := VUndefined;
+      R[-J - 1] := MkInt(0);
+    end;
     StackTop := Base + MR;   { (Base is the old top: never below the caller's registers, which a collection scans) }
     SetKindFlags(G, 2);
     GenYielded := False;
@@ -3002,6 +3032,74 @@ begin
   MovMRIdx(jAX, jDX, 0, jSI);
   MovRI(jAX, $FFFFFFFB);                                      { -5: suspended }
   JmpEpilogue;
+end;
+
+{ a step of yield* (opYieldStar) in a frame JitGenStep runs (ebp bit 1), its common case: next() with undefined on
+  a suspended generator whose next is the intrinsic one, in one realm. The inner generator stepped as a compiled
+  for-of steps it (JitGenStepStub), its value into R[B + 2]: done, R[A] its return value (GenStepRet) and on; a
+  value, the frame suspended at this instruction as the interpreter's opYieldStar suspends a for-of's generator
+  (JitYieldStarSuspend), and -5 to JitGenStep. Not stepped (2): the instruction's exit, nothing changed; a throw:
+  the throw exit }
+procedure JitYieldStar(T: PFuncTemplate; PC: Integer; I: QWord);
+var A, B, L1: Integer;
+begin
+  A := (I shr 8) and $FFFF;
+  B := (I shr 24) and $FFFF;
+  if (B + 3 >= T^.MaxRegs) or (A >= T^.MaxRegs) then
+  begin
+    JmpExit(PC);
+    JitTaken := False;
+    Exit;
+  end;
+  JB($F7); JB($C5); JD(2);                                   { test ebp, 2 }
+  JccExit(ccE, PC);
+  MovRM(jAX, jBX, (B + 3) * 8);
+  MovRI(jCX, MkInt(0));
+  AluRR($39, jAX, jCX, True);
+  JccExit(ccNE, PC);
+  MovRM(jAX, jBX, (B + 2) * 8);
+  MovRI(jCX, VUndefined);
+  AluRR($39, jAX, jCX, True);
+  JccExit(ccNE, PC);
+  MovRM(jCX, jBX, (B + 1) * 8);
+  MovRFs(jDX, JitFsGenNext);
+  AluRR($39, jCX, jDX, True);
+  JccExit(ccNE, PC);
+  MovRM(jAX, jBX, B * 8);
+  TagOf(jDX, jAX);
+  AluRI(7, jDX, TAG_PTR_HI, False);
+  JccExit(ccNE, PC);
+  AluRR($31, jAX, jR13, True);
+  CmpBMI(jAX, 4, ckObject);
+  JccExit(ccNE, PC);
+  CmpBMI(jAX, PtrInt(@PObj(nil)^.OKind), okGenerator);
+  JccExit(ccNE, PC);
+  MovzxBRM(jDX, jAX, PtrInt(@PObj(nil)^.OFlags));
+  AluRI(7, jDX, 1, False);
+  JccExit(ccA, PC);
+  MovRI(jDX, QWord(PtrUInt(@MultiRealmAny)));
+  CmpBMI(jDX, 0, 0);
+  JccExit(ccNE, PC);
+  JRex(False, 0, 0, jR12); JB($C7); JMem(0, jR12, PtrInt(@PFrame(nil)^.PC)); JD(Cardinal(PC + 1));
+  MovRR(jDI, jR12);
+  MovRI(jSI, Cardinal(B + 2));
+  MovRI(jDX, Cardinal(B));
+  MovRM(jCX, jBX, B * 8);
+  if JitGenStepStub <> nil then CallAbs(JitGenStepStub) else CallAbs(@JitGenStep);
+  AluRI(7, jAX, 2, False);
+  JccExit(ccE, PC);
+  AluRR($85, jAX, jAX, False);
+  JccThrow(ccS);
+  L1 := JccFwd(ccNE);
+  MovRR(jDI, jR12);
+  MovRI(jSI, Cardinal(PC));
+  MovRI(jDX, Cardinal(B));
+  CallAbs(@JitYieldStarSuspend);
+  MovRI(jAX, $FFFFFFFB);                                      { -5: suspended }
+  JmpEpilogue;
+  PatchHere(L1);
+  MovRFs(jAX, JitFsGenStepRet);
+  MovMR(jBX, A * 8, jAX);
 end;
 
 procedure JitInstr0(T: PFuncTemplate; PC: Integer; I: QWord);
@@ -4329,6 +4427,8 @@ begin
         JitYieldFast(T, PC, I);
         JitTaken := False;
       end;
+    opYieldStar:
+      JitYieldStar(T, PC, I);
   else
     begin
       JmpExit(PC);
@@ -5531,8 +5631,6 @@ begin
   AluRR($01, jCX, jSI, True);
   Mov32RM(jCX, jCX, PtrInt(@PValueArray(nil)^.Data) + 24);           { its word MR + 3 + NH * 2: upvalues }
   AluRR($85, jCX, jCX, False); AddS(JccFwd(ccNE));
-  Mov32RM(jCX, jSI, PtrInt(@PValueArray(nil)^.Data));
-  AluRI(7, jCX, -1, False); AddS(JccFwd(ccL));                       { (signed) }
   { its handlers back on the handler stack as JitGenResumeHandlers puts them (the frame FrameTop, the one it
     pushes), when they fit without growing it; nothing exits from here on. rdx the state array again after }
   AluRR($85, jAX, jAX, True);
@@ -5615,11 +5713,19 @@ begin
   AluRR($39, jDX, jCX, True);
   JB($0F); JB($82); JD(Cardinal(L2 - (JitLen + 4)));                { jb the fill }
   PatchHere(L1);
-  { the resume register undefined (r11, -1 none) }
+  { the resume register undefined (r11, -1 none); a yield*'s code -2 - r: R[r] undefined, R[r + 1] 0 (next) }
   AluRR($85, jR11, jR11, True);
   L1 := JccFwd(ccL);
   MovMRIdx(jDI, jR11, 0, jAX);
+  L2 := JmpFwd;
   PatchHere(L1);
+  AluRI(7, jR11, -1, True);
+  L1 := JccFwd(ccE);
+  JRex(True, 0, 0, jR11); JB($F7); JModRR(3, jR11);                 { neg r11: r + 2 }
+  MovMRIdx(jDI, jR11, -16, jAX);
+  MovRI(jCX, MkInt(0));
+  MovMRIdx(jDI, jR11, -8, jCX);
+  PatchHere(L1); PatchHere(L2);
   { the frame Frames[FrameTop] (rax), as XGenInline's }
   Mov32RFs(jCX, JitFsFrameTop);
   MovRFs(jAX, JitFsFrames);
@@ -6310,6 +6416,7 @@ begin
   JitFsNurseryTop := PtrInt(PtrUInt(@NurseryTop) - JitFsBase);
   JitFsArrayIterNext := PtrInt(PtrUInt(@ArrayIterNextFn) - JitFsBase);
   JitFsGenNext := PtrInt(PtrUInt(@GenNextFn) - JitFsBase);
+  JitFsGenStepRet := PtrInt(PtrUInt(@GenStepRet) - JitFsBase);
   JitFsFrames := PtrInt(PtrUInt(@Frames) - JitFsBase);
   JitFsFrameTop := PtrInt(PtrUInt(@FrameTop) - JitFsBase);
   JitFsStackTop := PtrInt(PtrUInt(@StackTop) - JitFsBase);
