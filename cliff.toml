@@ -5,8 +5,6 @@ header = """
 All notable changes to GocciaScript are documented in this file.\n
 """
 body = """
-{%- macro remote_url() -%}https://github.com/frostney/GocciaScript{%- endmacro -%}
-
 {% if version -%}
   ## [{{ version | trim_start_matches(pat="v") }}] - {{ timestamp | date(format="%Y-%m-%d") }}
 {% else -%}
@@ -242,6 +240,10 @@ commit_parsers = [
   { message = ".*", group = "📖 Other" },
 ]
 
-[remote.github]
-owner = "frostney"
-repo = "GocciaScript"
+# The template uses only local Git data. Online, a [remote.github] section or a
+# GITHUB_REPO variable would make git-cliff list commits and pull requests from
+# api.github.com anyway, so a render without network (a review sandbox) or past
+# the rate limit would fail; offline = true stops those requests even when a
+# caller supplies a remote.
+[remote]
+offline = true
