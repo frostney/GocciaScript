@@ -284,7 +284,7 @@ Core built-ins include `Math`, `JSON`, `Object`, `Function`, `Array`, `Boolean`,
 `queueMicrotask` and `structuredClone`, and
 `console`, `performance`, `fetch`, `Headers`, `Response` ([WHATWG Fetch](https://fetch.spec.whatwg.org/) — `GET`, `HEAD`, and `POST`),
 `AbortController`, `AbortSignal`, `EventTarget`, `Event`, `CustomEvent`, `URL`,
-`URLSearchParams`, `TextEncoder`, `TextDecoder`, and `Blob` ([File API](https://w3c.github.io/FileAPI/#blob-section)). Error constructors include `Error`, `EvalError`, `TypeError`,
+`URLSearchParams`, `TextEncoder`, `TextDecoder`, `Blob` and `File` ([File API](https://w3c.github.io/FileAPI/)). Error constructors include `Error`, `EvalError`, `TypeError`,
 `ReferenceError`, `RangeError`, `SyntaxError`, `URIError`, `AggregateError`,
 `SuppressedError`, and `DOMException`.
 
