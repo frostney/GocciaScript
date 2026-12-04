@@ -7,7 +7,7 @@
 - **Network authority stays explicit** — `fetch` supports `GET`, `HEAD`, and `POST`, and every destination needs the engine's `net` capability. `fetch` never throws: a refusal rejects the returned promise with `PermissionDenied`, and an invalid argument with its error, as Web IDL makes every promise-returning operation do.
 - **Cancellation is fetch-scoped** — `AbortController`, `AbortSignal.abort`, and `AbortSignal.timeout` reject associated fetch promises with the signal's exact reason.
 - **Bounded concurrency** — each host thread runs at most 16 requests at once; later ones wait their turn in call order instead of failing.
-- **No general event loop** — timeout state is observed at signal access and fetch-completion pump checkpoints.
+- **Timeouts are timer tasks** — an `AbortSignal.timeout` signal aborts when its timer on the [virtual timer queue](adr/0113-deterministic-virtual-timer-queue.md) runs, or when the fetch pump finds its deadline passed while a request waits on it, never when its state is read.
 - **Real EventTarget base** — `EventTarget`, `Event` and `CustomEvent` are runtime globals, and `AbortSignal` inherits from `EventTarget` for `addEventListener`, `onabort`, and the `abort` event.
 - **The network client is the built-in one** — redirects, credentials, TLS, DNS and the address checks below are the built-in client's. An embedder's [fetch transport](embedding.md#fetch-transport) answers requests after every check `fetch` makes, and its own I/O has only the guarantees it gives. A WebAssembly build has no client of its own: its requests go to the host's [fetch device](webassembly.md#fetch-through-the-host) when the host offers one, and fail without connecting otherwise.
 - **Focused object model** — `Request`, streaming bodies, CORS and event propagation are not implemented.
@@ -183,7 +183,7 @@ The cancellation values follow [WHATWG DOM §3, Aborting ongoing activities](htt
 
 `AbortSignal` cannot be constructed directly. Abort is one-shot: later calls to `controller.abort()` do not replace the first reason. `fetch` rejects with the exact signal reason, including non-Error JavaScript values.
 
-GocciaScript does not provide a general timer task queue. Timeout signals therefore transition when the host reaches an observable checkpoint: reading signal state, calling `throwIfAborted()`, or pumping an associated fetch. This preserves bounded fetch cancellation without adding an unrelated browser event loop.
+An `AbortSignal.timeout(ms)` signal aborts on a timer task, as the DOM Standard has it: its timer runs on the [virtual timer queue](adr/0113-deterministic-virtual-timer-queue.md) in due order with the script's own timers, so `AbortSignal.timeout(0).aborted` is `false` until the code that created it yields. Reading its state never aborts it. Its deadline on the monotonic clock also bounds the I/O of a `fetch` that uses it, and when the fetch pump finds that deadline passed while a request waits on the signal, it aborts the signal then. Fake timers do not move it ([Testing API](testing-api.md#fake-timers)). See [ADR 0258](adr/0258-abortsignal-timeout-aborts-from-its-timer-task.md).
 
 `AbortSignal.any()` follows the DOM Standard's dependent signals: the signal it returns links to the signals given, or to their own sources when one of them was itself made by `AbortSignal.any()`. When a source aborts, it and every signal that depends on it are marked aborted first; then the source's abort algorithms and `abort` event run, and then each dependent's, in the order the dependents were made. If an `abort` listener throws, the remaining signals still run theirs, and `abort()` then throws the first exception. A dependent holds its sources weakly, as the standard's weak set does, so it never keeps them alive; a source holds its dependents until it aborts.
 
@@ -207,7 +207,7 @@ controller.signal.addEventListener("abort", (event) => {
 controller.abort();
 ```
 
-Because there is no timer task queue, an `AbortSignal.timeout()` signal aborts at the moment the host observes its expiry, and its `abort` event is delivered at that same point — reading `.aborted` after the deadline both flips the state and dispatches the event, exactly once. See [ADR 0104](adr/0104-whatwg-eventtarget-base.md).
+An `AbortSignal.timeout()` signal's `abort` event fires from the timer task that aborts it, or from the fetch pump that finds its deadline passed, exactly once. See [ADR 0258](adr/0258-abortsignal-timeout-aborts-from-its-timer-task.md).
 
 ## EventTarget, Event and CustomEvent
 
@@ -247,22 +247,24 @@ GocciaScript has no node tree, so `bubbles`, `composed` and `capture` are record
 `new Headers(init)` converts `init` as Web IDL's `(sequence<sequence<ByteString>> or record<ByteString, ByteString>)`, the whole init before any header is added:
 
 - no argument, or `undefined`, is empty; `null` and any other non-object are a `TypeError`;
-- another `Headers` instance is copied;
+- another `Headers` instance converts like any other object, through its `[Symbol.iterator]`, as Fetch's `HeadersInit` has no `Headers` member;
 - an object whose `[Symbol.iterator]` is callable is a sequence, each item converted as the iterator yields it: each must itself be an iterable object (a string is not), with exactly two items; a `[Symbol.iterator]` that is neither callable nor `undefined` or `null` is a `TypeError`;
 - an object whose `[Symbol.iterator]` is `undefined` or `null` is a record: its own enumerable keys in property order, an enumerable Symbol key being a `TypeError`.
 
-Every name and value is a ByteString: a Symbol, or a code unit above U+00FF, is a `TypeError`. A request sends each code unit as the byte it stands for, so `é` (U+00E9) reaches the server as the byte `E9`, as browsers send it, and a response's header bytes read back as the code units U+0000 to U+00FF. `append` and `set` convert both arguments before they check either. A name must be an HTTP token, and a value, once its surrounding tabs, spaces, CRs and LFs are trimmed, must contain no NUL, CR or LF. Repeated names are combined into one value, joined by a comma and a space. `fetch` fills a request's headers the same way, and rejects with the same errors, as it does for its other arguments. A response whose header fields these rules refuse rejects its `fetch` with the `TypeError`.
+Every name and value is a ByteString: a Symbol, or a code unit above U+00FF, is a `TypeError`. A request sends each code unit as the byte it stands for, so `é` (U+00E9) reaches the server as the byte `E9`, as browsers send it, and a response's header bytes read back as the code units U+0000 to U+00FF. `append` and `set` convert both arguments before they check either. A name must be an HTTP token, and a value, once its surrounding tabs, spaces, CRs and LFs are trimmed, must contain no NUL, CR or LF. Each `append` adds an entry of its own, as Fetch's header list keeps them: `get` joins the values of a name with a comma and a space, `set` replaces them all with one, and `getSetCookie()` returns each `Set-Cookie` value. `entries`, `keys`, `values`, `[Symbol.iterator]` and `forEach` go through the names in sorted order with their joined values, except that each `Set-Cookie` value is a pair of its own. The iterators are Web IDL's default iterator objects (`[object Headers Iterator]`, inheriting from `%IteratorPrototype%`): each `next()` reads the headers again, so a header added or removed while iterating is seen. A request sends one field per name, its values joined. `fetch` fills a request's headers the same way, and rejects with the same errors, as it does for its other arguments. A response whose header fields these rules refuse rejects its `fetch` with the `TypeError`.
 
-A `Headers` object has no guard: the mutation methods work on every instance, a response's included, where WHATWG Fetch makes a fetched response's headers immutable.
+A `Headers` object has WHATWG Fetch's guard. A `Response` made by `new Response()` or `Response.json()` has the `response` guard: `append` and `set` of `Set-Cookie` or `Set-Cookie2` do nothing, in its init's `headers` too. The headers of `Response.error()`, `Response.redirect()` and a response `fetch` returns are immutable: `append`, `set` and `delete` throw a `TypeError` once the name and value are checked. A fetched response's headers keep every field the server sent, `Set-Cookie` included. `new Headers()` has no guard, and `clone()` keeps the guard it copies.
 
 ## Response
 
 `Response` implements the focused [WHATWG Fetch `Response` interface](https://fetch.spec.whatwg.org/#response-class):
 
-- metadata: `status`, `statusText`, `ok`, `url`, `headers`, `type`, and `redirected`;
+- metadata: `status`, `statusText`, `ok`, `url`, `headers`, `type` (`"default"` for a response made by script, `"error"` for `Response.error()`, `"basic"` for one `fetch` returns), and `redirected`;
 - body state: `bodyUsed`;
 - buffered body methods: `text()`, `json()`, `arrayBuffer()`, `bytes()`, and `blob()`;
 - `clone()`, which copies an unread body;
-- construction: `new Response(body?, init?)`, `Response.error()`, `Response.json(data, init?)` and `Response.redirect(url, status?)`.
+- construction: `new Response(body?, init?)`, `Response.error()`, `Response.json(data, init?)` (content type `application/json` unless `init.headers` names one) and `Response.redirect(url, status?)`.
+
+`init.statusText` is a ByteString that must match HTTP's reason-phrase (tabs, spaces, visible ASCII and bytes 0x80 to 0xFF); anything else, such as a line break or a code unit above U+00FF, is a `TypeError`.
 
 There is no `Response.body` `ReadableStream` (`body` reads `null`) and no `formData()`. The body is fully buffered and can be consumed once.

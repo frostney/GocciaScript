@@ -1245,6 +1245,628 @@ begin
   Result := True;
 end;
 
+{ The legacy multi-byte encodings' decoders (WHATWG Encoding §10 to §13): GBK and gb18030 share gb18030's decoder;
+  Big5, EUC-JP, ISO-2022-JP, Shift_JIS and EUC-KR each have their own. A decoder's state is the standard's: First,
+  Second and Third are gb18030's first, second and third bytes, and every other decoder's leading byte is First;
+  Flag is EUC-JP's jis0212 and ISO-2022-JP's output; IsoState and IsoOutput are ISO-2022-JP's decoder state and
+  decoder output state. A streaming decode keeps it between calls, packed into one number (MultiByteStatePack). }
+const
+  ISO2022JP_ASCII = 0;
+  ISO2022JP_ROMAN = 1;
+  ISO2022JP_KATAKANA = 2;
+  ISO2022JP_LEADING_BYTE = 3;
+  ISO2022JP_TRAILING_BYTE = 4;
+  ISO2022JP_ESCAPE_START = 5;
+  ISO2022JP_ESCAPE = 6;
+
+type
+  TMultiByteState = record
+    First, Second, Third: Byte;
+    Flag: Boolean;
+    IsoState, IsoOutput: Byte;
+  end;
+
+  { what a decoder's handler returns: continue, a code point (or Big5's two), an error or finished }
+  TMultiByteResult = (mbContinue, mbCodePoint, mbError, mbFinished);
+
+  { the bytes a handler restores to the I/O queue, read again before the input's next byte: a stack, the next one
+    on top. A handler restores at most three, the byte it was given and those its state held, so with the bytes a
+    handler can still have to read there are never more than four }
+  TMultiByteRestored = record
+    Bytes: array[0..3] of Byte;
+    Count: Integer;
+  end;
+
+{ the state packed into a number below 2^31: First, Second and Third a byte each from the lowest, then IsoState
+  (three bits), IsoOutput (three bits) and Flag }
+function MultiByteStatePack(const S: TMultiByteState): Cardinal;
+begin
+  Result := Cardinal(S.First) or (Cardinal(S.Second) shl 8) or (Cardinal(S.Third) shl 16) or
+    (Cardinal(S.IsoState) shl 24) or (Cardinal(S.IsoOutput) shl 27) or (Cardinal(Ord(S.Flag)) shl 30);
+end;
+
+{ a packed state back into its fields: False when V is not one MultiByteStatePack can have made }
+function MultiByteStateUnpack(V: TValue; out S: TMultiByteState): Boolean;
+var D: Double; P: Cardinal;
+begin
+  Result := False;
+  if not IsNumber(V) then Exit;
+  D := NumOf(V);
+  if (D < 0) or (D > 2147483647) or (Frac(D) <> 0) then Exit;
+  P := Cardinal(Trunc(D));
+  S.First := P and $FF;
+  S.Second := (P shr 8) and $FF;
+  S.Third := (P shr 16) and $FF;
+  S.IsoState := (P shr 24) and 7;
+  S.IsoOutput := (P shr 27) and 7;
+  S.Flag := (P shr 30) and 1 = 1;
+  Result := (S.IsoState <= ISO2022JP_ESCAPE) and (S.IsoOutput <= ISO2022JP_LEADING_BYTE);
+end;
+
+{ "restore" one byte to the I/O queue: it is read before those restored earlier that are still unread }
+procedure MultiByteRestore(var R: TMultiByteRestored; B: Byte); inline;
+begin
+  R.Bytes[R.Count] := B;
+  Inc(R.Count);
+end;
+
+{ the code point an index gives a pointer (the "index code point"), 0 for none: Index holds the code points of the
+  pointers from IndexLow on, as Generated.EncodingData's trimmed indexes do }
+function IndexCodePoint(const Index: array of Word; IndexLow, Ptr: Integer): Cardinal; inline;
+begin
+  if (Ptr < IndexLow) or (Ptr - IndexLow > High(Index)) then Result := 0
+  else Result := Index[Ptr - IndexLow];
+end;
+
+{ the "index gb18030 ranges code point" for Ptr, 0 for null }
+function Gb18030RangesCodePoint(Ptr: Cardinal): Cardinal;
+var Lo, Hi, Mid: Integer;
+begin
+  if ((Ptr > 39419) and (Ptr < 189000)) or (Ptr > 1237575) then Exit(0);
+  if Ptr = 7457 then Exit($E7C7);
+  { the last range whose first pointer is Ptr or below: the first range's is 0 }
+  Lo := 0;
+  Hi := High(INDEX_GB18030_RANGE_POINTERS);
+  while Lo < Hi do
+  begin
+    Mid := (Lo + Hi + 1) div 2;
+    if INDEX_GB18030_RANGE_POINTERS[Mid] <= Ptr then Lo := Mid else Hi := Mid - 1;
+  end;
+  Result := INDEX_GB18030_RANGE_CODE_POINTS[Lo] + Ptr - INDEX_GB18030_RANGE_POINTERS[Lo];
+end;
+
+{ index Big5's code point for Ptr, 0 for none }
+function Big5CodePoint(Ptr: Integer): Cardinal;
+var K: Integer;
+begin
+  Result := IndexCodePoint(INDEX_BIG5, Low(INDEX_BIG5), Ptr);
+  if Result = 0 then Exit;
+  K := Ptr - Low(INDEX_BIG5);
+  if (INDEX_BIG5_PLANE_2[K shr 3] shr (K and 7)) and 1 = 1 then Inc(Result, $20000);
+end;
+
+{ gb18030's decoder's handler (GBK's decoder too), given B, or the end of the queue when EOQ }
+function Gb18030DecodeByte(var S: TMultiByteState; B: Byte; EOQ: Boolean; var R: TMultiByteRestored;
+  out CP: Cardinal): TMultiByteResult;
+var Leading: Byte; Offset: Integer;
+begin
+  CP := 0;
+  if EOQ then
+  begin
+    if (S.First = 0) and (S.Second = 0) and (S.Third = 0) then Exit(mbFinished);
+    S.First := 0;
+    S.Second := 0;
+    S.Third := 0;
+    Exit(mbError);
+  end;
+  if S.Third <> 0 then
+  begin
+    if (B < $30) or (B > $39) then
+    begin
+      MultiByteRestore(R, B);
+      MultiByteRestore(R, S.Third);
+      MultiByteRestore(R, S.Second);
+      S.First := 0;
+      S.Second := 0;
+      S.Third := 0;
+      Exit(mbError);
+    end;
+    CP := Gb18030RangesCodePoint(Cardinal(S.First - $81) * (10 * 126 * 10) + Cardinal(S.Second - $30) * (10 * 126) +
+      Cardinal(S.Third - $81) * 10 + Cardinal(B - $30));
+    S.First := 0;
+    S.Second := 0;
+    S.Third := 0;
+    if CP = 0 then Exit(mbError);
+    Exit(mbCodePoint);
+  end;
+  if S.Second <> 0 then
+  begin
+    if (B >= $81) and (B <= $FE) then
+    begin
+      S.Third := B;
+      Exit(mbContinue);
+    end;
+    MultiByteRestore(R, B);
+    MultiByteRestore(R, S.Second);
+    S.First := 0;
+    S.Second := 0;
+    Exit(mbError);
+  end;
+  if S.First <> 0 then
+  begin
+    if (B >= $30) and (B <= $39) then
+    begin
+      S.Second := B;
+      Exit(mbContinue);
+    end;
+    Leading := S.First;
+    S.First := 0;
+    if B < $7F then Offset := $40 else Offset := $41;
+    if ((B >= $40) and (B <= $7E)) or ((B >= $80) and (B <= $FE)) then
+      CP := IndexCodePoint(INDEX_GB18030, Low(INDEX_GB18030), (Leading - $81) * 190 + (B - Offset));
+    if CP <> 0 then Exit(mbCodePoint);
+    if B < $80 then MultiByteRestore(R, B);
+    Exit(mbError);
+  end;
+  if B < $80 then
+  begin
+    CP := B;
+    Exit(mbCodePoint);
+  end;
+  if B = $80 then
+  begin
+    CP := $20AC;
+    Exit(mbCodePoint);
+  end;
+  if B <= $FE then
+  begin
+    S.First := B;
+    Exit(mbContinue);
+  end;
+  Result := mbError;
+end;
+
+{ Big5's decoder's handler; CP2 is the second code point of the four pointers that decode to two }
+function Big5DecodeByte(var S: TMultiByteState; B: Byte; EOQ: Boolean; var R: TMultiByteRestored;
+  out CP, CP2: Cardinal): TMultiByteResult;
+var Leading: Byte; Offset, Ptr: Integer;
+begin
+  CP := 0;
+  CP2 := 0;
+  if EOQ then
+  begin
+    if S.First = 0 then Exit(mbFinished);
+    S.First := 0;
+    Exit(mbError);
+  end;
+  if S.First <> 0 then
+  begin
+    Leading := S.First;
+    S.First := 0;
+    Ptr := -1;
+    if B < $7F then Offset := $40 else Offset := $62;
+    if ((B >= $40) and (B <= $7E)) or ((B >= $A1) and (B <= $FE)) then Ptr := (Leading - $81) * 157 + (B - Offset);
+    case Ptr of
+      1133: begin CP := $CA; CP2 := $304; end;
+      1135: begin CP := $CA; CP2 := $30C; end;
+      1164: begin CP := $EA; CP2 := $304; end;
+      1166: begin CP := $EA; CP2 := $30C; end;
+    else
+      CP := Big5CodePoint(Ptr);
+    end;
+    if CP <> 0 then Exit(mbCodePoint);
+    if B < $80 then MultiByteRestore(R, B);
+    Exit(mbError);
+  end;
+  if B < $80 then
+  begin
+    CP := B;
+    Exit(mbCodePoint);
+  end;
+  if (B >= $81) and (B <= $FE) then
+  begin
+    S.First := B;
+    Exit(mbContinue);
+  end;
+  Result := mbError;
+end;
+
+{ EUC-JP's decoder's handler }
+function EucJpDecodeByte(var S: TMultiByteState; B: Byte; EOQ: Boolean; var R: TMultiByteRestored;
+  out CP: Cardinal): TMultiByteResult;
+var Leading: Byte; Ptr: Integer;
+begin
+  CP := 0;
+  if EOQ then
+  begin
+    if S.First = 0 then Exit(mbFinished);
+    S.First := 0;
+    Exit(mbError);
+  end;
+  if (S.First = $8E) and (B >= $A1) and (B <= $DF) then
+  begin
+    S.First := 0;
+    CP := $FF61 - $A1 + B;
+    Exit(mbCodePoint);
+  end;
+  if (S.First = $8F) and (B >= $A1) and (B <= $FE) then
+  begin
+    S.Flag := True;
+    S.First := B;
+    Exit(mbContinue);
+  end;
+  if S.First <> 0 then
+  begin
+    Leading := S.First;
+    S.First := 0;
+    if (Leading >= $A1) and (Leading <= $FE) and (B >= $A1) and (B <= $FE) then
+    begin
+      Ptr := (Leading - $A1) * 94 + B - $A1;
+      if S.Flag then CP := IndexCodePoint(INDEX_JIS0212, Low(INDEX_JIS0212), Ptr)
+      else CP := IndexCodePoint(INDEX_JIS0208, Low(INDEX_JIS0208), Ptr);
+    end;
+    S.Flag := False;
+    if CP <> 0 then Exit(mbCodePoint);
+    if B < $80 then MultiByteRestore(R, B);
+    Exit(mbError);
+  end;
+  if B < $80 then
+  begin
+    CP := B;
+    Exit(mbCodePoint);
+  end;
+  if (B = $8E) or (B = $8F) or ((B >= $A1) and (B <= $FE)) then
+  begin
+    S.First := B;
+    Exit(mbContinue);
+  end;
+  Result := mbError;
+end;
+
+{ ISO-2022-JP's decoder's handler }
+function Iso2022JpDecodeByte(var S: TMultiByteState; B: Byte; EOQ: Boolean; var R: TMultiByteRestored;
+  out CP: Cardinal): TMultiByteResult;
+var Leading: Byte; NewState: Integer; WasOutput, Ok: Boolean;
+begin
+  CP := 0;
+  case S.IsoState of
+    ISO2022JP_ASCII, ISO2022JP_ROMAN, ISO2022JP_KATAKANA, ISO2022JP_LEADING_BYTE:
+      begin
+        if EOQ then Exit(mbFinished);
+        if B = $1B then
+        begin
+          S.IsoState := ISO2022JP_ESCAPE_START;
+          Exit(mbContinue);
+        end;
+        S.Flag := False;
+        Ok := False;
+        case S.IsoState of
+          ISO2022JP_ASCII:
+            Ok := (B <= $7F) and (B <> $0E) and (B <> $0F);
+          ISO2022JP_ROMAN:
+            begin
+              Ok := (B <= $7F) and (B <> $0E) and (B <> $0F);
+              if B = $5C then CP := $A5
+              else if B = $7E then CP := $203E;
+            end;
+          ISO2022JP_KATAKANA:
+            if (B >= $21) and (B <= $5F) then
+            begin
+              Ok := True;
+              CP := $FF61 - $21 + B;
+            end;
+        else
+          if (B >= $21) and (B <= $7E) then
+          begin
+            S.First := B;
+            S.IsoState := ISO2022JP_TRAILING_BYTE;
+            Exit(mbContinue);
+          end;
+        end;
+        if not Ok then Exit(mbError);
+        { ASCII's and Roman's other bytes decode to themselves (byte 0 to U+0000) }
+        if CP = 0 then CP := B;
+        Exit(mbCodePoint);
+      end;
+    ISO2022JP_TRAILING_BYTE:
+      begin
+        if not EOQ and (B = $1B) then
+        begin
+          S.IsoState := ISO2022JP_ESCAPE_START;
+          Exit(mbError);
+        end;
+        S.IsoState := ISO2022JP_LEADING_BYTE;
+        if EOQ or (B < $21) or (B > $7E) then Exit(mbError);
+        CP := IndexCodePoint(INDEX_JIS0208, Low(INDEX_JIS0208), (S.First - $21) * 94 + B - $21);
+        if CP = 0 then Exit(mbError);
+        Exit(mbCodePoint);
+      end;
+    ISO2022JP_ESCAPE_START:
+      begin
+        if not EOQ and ((B = $24) or (B = $28)) then
+        begin
+          S.First := B;
+          S.IsoState := ISO2022JP_ESCAPE;
+          Exit(mbContinue);
+        end;
+        if not EOQ then MultiByteRestore(R, B);
+        S.Flag := False;
+        S.IsoState := S.IsoOutput;
+        Exit(mbError);
+      end;
+  else
+    { ISO2022JP_ESCAPE }
+    Leading := S.First;
+    S.First := 0;
+    NewState := -1;
+    if not EOQ then
+      if (Leading = $28) and (B = $42) then NewState := ISO2022JP_ASCII
+      else if (Leading = $28) and (B = $4A) then NewState := ISO2022JP_ROMAN
+      else if (Leading = $28) and (B = $49) then NewState := ISO2022JP_KATAKANA
+      else if (Leading = $24) and ((B = $40) or (B = $42)) then NewState := ISO2022JP_LEADING_BYTE;
+    if NewState >= 0 then
+    begin
+      S.IsoState := NewState;
+      S.IsoOutput := NewState;
+      WasOutput := S.Flag;
+      S.Flag := True;
+      if WasOutput then Exit(mbError);
+      Exit(mbContinue);
+    end;
+    if not EOQ then MultiByteRestore(R, B);
+    MultiByteRestore(R, Leading);
+    S.Flag := False;
+    S.IsoState := S.IsoOutput;
+    Result := mbError;
+  end;
+end;
+
+{ Shift_JIS's decoder's handler }
+function ShiftJisDecodeByte(var S: TMultiByteState; B: Byte; EOQ: Boolean; var R: TMultiByteRestored;
+  out CP: Cardinal): TMultiByteResult;
+var Leading: Byte; Offset, LeadingOffset, Ptr: Integer;
+begin
+  CP := 0;
+  if EOQ then
+  begin
+    if S.First = 0 then Exit(mbFinished);
+    S.First := 0;
+    Exit(mbError);
+  end;
+  if S.First <> 0 then
+  begin
+    Leading := S.First;
+    S.First := 0;
+    if B < $7F then Offset := $40 else Offset := $41;
+    if Leading < $A0 then LeadingOffset := $81 else LeadingOffset := $C1;
+    if ((B >= $40) and (B <= $7E)) or ((B >= $80) and (B <= $FC)) then
+    begin
+      Ptr := (Leading - LeadingOffset) * 188 + B - Offset;
+      { the EUDC range: Windows decodes it to the Private Use Area }
+      if (Ptr >= 8836) and (Ptr <= 10715) then
+      begin
+        CP := $E000 - 8836 + Ptr;
+        Exit(mbCodePoint);
+      end;
+      CP := IndexCodePoint(INDEX_JIS0208, Low(INDEX_JIS0208), Ptr);
+    end;
+    if CP <> 0 then Exit(mbCodePoint);
+    if B < $80 then MultiByteRestore(R, B);
+    Exit(mbError);
+  end;
+  if B <= $80 then
+  begin
+    CP := B;
+    Exit(mbCodePoint);
+  end;
+  if (B >= $A1) and (B <= $DF) then
+  begin
+    CP := $FF61 - $A1 + B;
+    Exit(mbCodePoint);
+  end;
+  if ((B >= $81) and (B <= $9F)) or ((B >= $E0) and (B <= $FC)) then
+  begin
+    S.First := B;
+    Exit(mbContinue);
+  end;
+  Result := mbError;
+end;
+
+{ EUC-KR's decoder's handler }
+function EucKrDecodeByte(var S: TMultiByteState; B: Byte; EOQ: Boolean; var R: TMultiByteRestored;
+  out CP: Cardinal): TMultiByteResult;
+var Leading: Byte;
+begin
+  CP := 0;
+  if EOQ then
+  begin
+    if S.First = 0 then Exit(mbFinished);
+    S.First := 0;
+    Exit(mbError);
+  end;
+  if S.First <> 0 then
+  begin
+    Leading := S.First;
+    S.First := 0;
+    if (B >= $41) and (B <= $FE) then
+      CP := IndexCodePoint(INDEX_EUC_KR, Low(INDEX_EUC_KR), (Leading - $81) * 190 + (B - $41));
+    if CP <> 0 then Exit(mbCodePoint);
+    if B < $80 then MultiByteRestore(R, B);
+    Exit(mbError);
+  end;
+  if B < $80 then
+  begin
+    CP := B;
+    Exit(mbCodePoint);
+  end;
+  if (B >= $81) and (B <= $FE) then
+  begin
+    S.First := B;
+    Exit(mbContinue);
+  end;
+  Result := mbError;
+end;
+
+{ the multi-byte decoder of encoding Enc over the N bytes at Data, from state S, which it leaves as the decoder's
+  state after them: a stream stops at the input's end, otherwise the decoder also handles the end of the queue.
+  With Dest nil it only counts the code units; with Dest it writes no more than DestCap of them. Each error is one
+  U+FFFD; Bad: there was one, and a Fatal pass stops at the first. It polls and charges as Utf8DecodeInto does, each
+  input byte once (a restored byte is read again for nothing). False when a limit refused, with its abort pending. }
+function MultiByteDecodeInto(Enc: Integer; var S: TMultiByteState; Data: PByte; N: SizeInt;
+  Stream, Fatal, Charge: Boolean; Dest: PWideChar; DestCap: SizeInt; out Units: SizeInt; out Bad: Boolean): Boolean;
+var I, NextPoll, Charged: SizeInt; R: TMultiByteRestored; B: Byte; EOQ: Boolean; CP, CP2: Cardinal;
+  Outcome: TMultiByteResult;
+
+  procedure PutCodePoint(C: Cardinal);
+  begin
+    if C >= $10000 then
+    begin
+      DecodePut(Dest, DestCap, Units, $D800 + ((C - $10000) shr 10));
+      DecodePut(Dest, DestCap, Units, $DC00 + ((C - $10000) and $3FF));
+    end
+    else DecodePut(Dest, DestCap, Units, C);
+  end;
+
+begin
+  Result := True;
+  Units := 0;
+  Bad := False;
+  R.Count := 0;
+  I := 0;
+  NextPoll := UTF8_DECODE_CHUNK;
+  Charged := 0;
+  while True do
+  begin
+    B := 0;
+    EOQ := False;
+    if R.Count > 0 then
+    begin
+      Dec(R.Count);
+      B := R.Bytes[R.Count];
+    end
+    else if I < N then
+    begin
+      if I >= NextPoll then
+      begin
+        if Charge then Result := PollInstructionUnits(QWord(I - Charged)) else Result := PollInstructionUnits(0);
+        if not Result then Exit;
+        Charged := I;
+        Inc(NextPoll, UTF8_DECODE_CHUNK);
+      end;
+      B := Data[I];
+      Inc(I);
+    end
+    else if Stream then Break
+    else EOQ := True;
+    CP2 := 0;
+    case Enc of
+      ENCODING_GBK, ENCODING_GB18030: Outcome := Gb18030DecodeByte(S, B, EOQ, R, CP);
+      ENCODING_BIG5: Outcome := Big5DecodeByte(S, B, EOQ, R, CP, CP2);
+      ENCODING_EUC_JP: Outcome := EucJpDecodeByte(S, B, EOQ, R, CP);
+      ENCODING_ISO_2022_JP: Outcome := Iso2022JpDecodeByte(S, B, EOQ, R, CP);
+      ENCODING_SHIFT_JIS: Outcome := ShiftJisDecodeByte(S, B, EOQ, R, CP);
+    else
+      Outcome := EucKrDecodeByte(S, B, EOQ, R, CP);
+    end;
+    case Outcome of
+      mbCodePoint:
+        begin
+          PutCodePoint(CP);
+          if CP2 <> 0 then PutCodePoint(CP2);
+        end;
+      mbError:
+        begin
+          DecodePut(Dest, DestCap, Units, $FFFD);
+          Bad := True;
+          if Fatal then Break;
+        end;
+      mbContinue: ;
+      mbFinished: Break;
+    end;
+  end;
+  if Charge then Result := PollInstructionUnits(QWord(I - Charged)) else Result := PollInstructionUnits(0);
+end;
+
+{ multiByteDecode(encoding, bytes, state, stream, fatal): bytes decoded with a legacy multi-byte encoding encodingFor
+  answered, from the decoder state a streaming decode left (0 for a new decoder); [the text, the decoder's state after
+  them], or null when fatal and there is an error. Counted first, then written into a string of that length: one
+  allocation, charged before it is made. A SharedArrayBuffer's bytes are decoded from a copy, as utf8Decode decodes
+  them. }
+function Host_MultiByteDecode(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+var O: PObj; Enc, At: Integer; N, Units, Written: SizeInt; Bad, Stream, Fatal, Shared: Boolean; S: PStr;
+  Snap, Data: PByte; SnapCharge: THeapExternalCharge; Start, Counted, Rewritten: TMultiByteState;
+
+  { frees the copy, with its charge }
+  procedure FreeSnap;
+  begin
+    if Snap <> nil then FreeMem(Snap);
+    Snap := nil;
+    SnapCharge.Clear;
+  end;
+
+  function Fail: Boolean;
+  begin
+    FreeSnap;
+    Result := False;
+  end;
+
+begin
+  if (Argc < 5) or not EncodingArg(Args[1], ENCODING_MULTI_BYTE_FIRST, ENCODING_MULTI_BYTE_LAST, Enc) or
+    not IsByteArray(Args[2]) or not MultiByteStateUnpack(Args[3], Start) then
+    Exit(ThrowTypeError('multiByteDecode: the arguments are not a multi-byte encoding, a byte array, a decoder ' +
+      'state and two flags'));
+  Stream := Args[4] = VTrue;
+  Fatal := Args[5] = VTrue;
+  O := ObjOf(Args[2]);
+  if TAOutOfBounds(O) then N := 0 else N := TALength(O);
+  Shared := (N > 0) and IsSharedBuffer(O^.Aux1);
+  Snap := nil;
+  SnapCharge := Default(THeapExternalCharge);
+  if Shared then
+  begin
+    { the copy stays charged until it is freed, so the text's reservation counts it }
+    if not SnapCharge.TryGrow(N) then Exit(ThrowMemoryLimit);
+    Snap := GetMem(N);
+    if not SnapshotSharedBytes(Args, Snap, N) then Exit(Fail);
+    Data := Snap;
+  end
+  else Data := TAData(ObjOf(Args[2]));
+  Counted := Start;
+  if not MultiByteDecodeInto(Enc, Counted, Data, N, Stream, Fatal, True, nil, 0, Units, Bad) then Exit(Fail);
+  if Bad and Fatal then
+  begin
+    Fail;
+    Res := VNull;
+    Exit(True);
+  end;
+  if Units > MAX_STRING_LENGTH then
+  begin
+    Fail;
+    Exit(ThrowError('RangeError', 'Invalid string length'));
+  end;
+  if not ReserveHeap(StringBytes(Units)) then Exit(Fail);
+  S := NewString(Units);
+  PushRoot(MkPtr(S));
+  { the allocation may have moved the view's cell: its bytes are found again (a copy stays where it is) }
+  if not Shared then Data := TAData(ObjOf(Args[2]));
+  Rewritten := Start;
+  if (Units > 0) and not MultiByteDecodeInto(Enc, Rewritten, Data, N, Stream, False, False, StrChars(S), Units,
+    Written, Bad) then
+  begin
+    PopRoots(1);
+    Exit(Fail);
+  end;
+  FreeSnap;
+  PushRoot(MkPtr(NewArray(0, 2)));
+  { TempTop read once: each threadvar read in a statement of its own }
+  At := TempTop - 1;
+  PushAt(At, RootAt(At - 1));
+  PushAt(At, MkNumber(MultiByteStatePack(Counted)));
+  Res := RootAt(At);
+  PopRoots(2);
+  Result := True;
+end;
+
 { isBytecode(f): f is a compiled JS function (a prelude's or a script's), not a native one }
 function Host_IsBytecode(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
@@ -3049,6 +3671,7 @@ begin
   DefineNative(RootAt(TempTop - 1), 'encodingFor', Host_EncodingFor, 1);
   DefineNative(RootAt(TempTop - 1), 'encodingName', Host_EncodingName, 1);
   DefineNative(RootAt(TempTop - 1), 'singleByteDecode', Host_SingleByteDecode, 3);
+  DefineNative(RootAt(TempTop - 1), 'multiByteDecode', Host_MultiByteDecode, 5);
   DefineNative(RootAt(TempTop - 1), 'isBytecode', Host_IsBytecode, 1);
   DefineNative(RootAt(TempTop - 1), 'hrNow', Host_HrNow, 0);
   DefineNative(RootAt(TempTop - 1), 'writeLine', Host_WriteLine, 1);

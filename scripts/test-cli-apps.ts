@@ -17973,11 +17973,12 @@ await section("Runner and TestRunner: a timeout that interrupts a blocking Atomi
   }
 });
 
-await section("Runner sandbox mode: a parent's fetch timeout observed during a nested runScript aborts in the parent's realm...", async () => {
-  // The child's end-of-run drain is what notices the parent's expired
-  // AbortSignal.timeout. The TimeoutError it creates must belong to the
-  // parent's realm: made in the child's, it failed instanceof in the parent
-  // and its constructor ran against the freed child realm.
+await section("Runner sandbox mode: a parent's fetch timeout that expires during a nested runScript aborts in the parent's realm...", async () => {
+  // The parent's AbortSignal.timeout expires while the child runs. It aborts
+  // from the parent's own timer task once the parent yields (DOM § 3.2, ADR
+  // 0258), not while the child runs, and the TimeoutError it creates must
+  // belong to the parent's realm: made in the child's, it failed instanceof in
+  // the parent and its constructor ran against the freed child realm.
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -18019,9 +18020,9 @@ await section("Runner sandbox mode: a parent's fetch timeout observed during a n
     );
     if (run.timedOut || run.exitCode !== 0)
       throw new Error(`the parent should finish (timed out: ${run.timedOut}, exit ${run.exitCode}):\n${run.combined}`);
-    // The first line proves the child's drain is what observed the
-    // timeout; without it the rest would pass vacuously.
-    for (const expected of ["child ok true, parent signal aborted true", "parent:TimeoutError true", "again:true"])
+    // The first line proves the child's run did not abort the parent's signal:
+    // no task of the parent's runs until the parent's script yields.
+    for (const expected of ["child ok true, parent signal aborted false", "parent:TimeoutError true", "again:true"])
       if (!run.stdout.includes(expected))
         throw new Error(`the parent's timeout should abort in its own realm, expected ${JSON.stringify(expected)}, got:\n${run.combined}`);
   } finally {
