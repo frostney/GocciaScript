@@ -115,4 +115,69 @@ describe("File constructor", () => {
   test("its Symbol.toStringTag is File", () => {
     expect(Object.prototype.toString.call(new File([], "a"))).toBe("[object File]");
   });
+  test("changing File's prototype does not change how a File is made or cloned", async () => {
+    const original = new File(["abc"], "a");
+    const BlobProto = Object.getPrototypeOf(File);
+    let called = false;
+    Object.setPrototypeOf(File, function () { called = true; return {}; });
+    try {
+      const made = new File(["x"], "b");
+      const clone = structuredClone(original);
+      expect(called).toBe(false);
+      expect(made instanceof File).toBe(true);
+      expect(made.name).toBe("b");
+      expect(clone instanceof File).toBe(true);
+      expect(await clone.text()).toBe("abc");
+      expect(await original.text()).toBe("abc");
+    } finally {
+      Object.setPrototypeOf(File, BlobProto);
+    }
+  });
+
+  test("Reflect.construct with a new target whose prototype is not an object makes a File", () => {
+    function NT() {}
+    NT.prototype = null;
+    const f = Reflect.construct(File, [[], "a"], NT);
+    expect(Object.getPrototypeOf(f)).toBe(File.prototype);
+    expect(f.name).toBe("a");
+  });
+
+  test("the new target's prototype is read once, after the arguments convert", () => {
+    const order = [];
+    const NT = new Proxy(function () {}, {
+      get(t, k) { if (k === "prototype") order.push("prototype"); return k === "prototype" ? File.prototype : t[k]; },
+    });
+    Reflect.construct(File, [[], { toString() { order.push("name"); return "n"; } }], NT);
+    expect(order).toEqual(["name", "prototype"]);
+  });
+
+  test("fileBits' iterator method is read once", () => {
+    let gets = 0;
+    const bits = {
+      get [Symbol.iterator]() {
+        gets++;
+        return function* () { yield "x"; };
+      },
+    };
+    expect(new File(bits, "a").size).toBe(1);
+    expect(gets).toBe(1);
+  });
+
+  test("a part that fails to convert does not close fileBits' iterator", () => {
+    let closed = false;
+    const bits = {
+      [Symbol.iterator]() {
+        return { next: () => ({ done: false, value: Symbol("s") }), return() { closed = true; return {}; } };
+      },
+    };
+    expect(() => new File(bits, "a")).toThrow(TypeError);
+    expect(closed).toBe(false);
+  });
+
+  test("a Symbol type is a TypeError, before lastModified is read", () => {
+    let read = false;
+    const options = { type: Symbol("x"), get lastModified() { read = true; return 1; } };
+    expect(() => new File([], "a", options)).toThrow(TypeError);
+    expect(read).toBe(false);
+  });
 });

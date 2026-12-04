@@ -199,4 +199,23 @@ describe("Blob subclassing", () => {
     expect(n.describe()).toBe("3 a/b");
     expect(await n.text()).toBe("xyz");
   });
+  test("Reflect.construct with a new target whose prototype is not an object makes a Blob", () => {
+    function NT() {}
+    NT.prototype = 1;
+    const b = Reflect.construct(Blob, [["ab"]], NT);
+    expect(Object.getPrototypeOf(b)).toBe(Blob.prototype);
+    expect(b.size).toBe(2);
+  });
+
+  test("a Symbol type or endings is a TypeError", () => {
+    expect(() => new Blob([], { type: Symbol("t") })).toThrow(TypeError);
+    expect(() => new Blob([], { endings: Symbol("e") })).toThrow(TypeError);
+  });
+
+  test("blobParts' iterator method is read once", () => {
+    let gets = 0;
+    const parts = { get [Symbol.iterator]() { gets++; return function* () { yield "ab"; }; } };
+    expect(new Blob(parts).size).toBe(2);
+    expect(gets).toBe(1);
+  });
 });
