@@ -2,8 +2,8 @@
 # Every workflow's frostney/fpc-toolchain action installs it, build.pas compiles with it on Linux and macOS once
 # fpc-toolchain has installed it, and `sh install.sh --lock toolchain.lock` installs it (docs/build-system.md, Prerequisites).
 # Moving to another build audits the Win32 SafeSEH manifest again (docs/contributing/win32-safeseh.md).
-# identity is what `fpc -iW` prints; the release tag is the same with -b (3.3.1+13 = tag 3.3.1-b13).
+# identity is what `fpc -iW` prints; the release tag is the same with -b (3.3.1+14 = tag 3.3.1-b14).
 repo = frostney/fpc-toolchain
-identity = 3.3.1+13
+identity = 3.3.1+14
 # sha256 of the release's SHA256SUMS asset, which `install.sh --lock` checks the release against (the action does not)
-sha256sums = dc73b3f9eda97ee7c27e8c7bd6a3e49217b09929d6e8c2d87249ccb6e7b5b60d
+sha256sums = bad08a05461477d4b6dde1677b5215ea1fa2fb1b17c7fd69c13456a2864a64ee
