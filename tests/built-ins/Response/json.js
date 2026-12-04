@@ -1,0 +1,34 @@
+/*---
+description: Response.json serializes its data and gives the response the application/json content type
+features: [fetch]
+---*/
+
+describe("Response.json", () => {
+  test("sets application/json when init names no content type", async () => {
+    const r = Response.json({ a: 1 }, { status: 201, headers: { "X-A": "1" } });
+    expect(r.status).toBe(201);
+    expect(r.headers.get("content-type")).toBe("application/json");
+    expect(r.headers.get("x-a")).toBe("1");
+    expect(await r.json()).toEqual({ a: 1 });
+  });
+
+  test("keeps a content type init names", () => {
+    const r = Response.json({}, { headers: { "Content-Type": "application/ld+json" } });
+    expect(r.headers.get("content-type")).toBe("application/ld+json");
+  });
+
+  test("reads init.headers once", () => {
+    let reads = 0;
+    const init = { get headers() { reads++; return { "X-A": "1" }; } };
+    Response.json({}, init);
+    expect(reads).toBe(1);
+  });
+
+  test("throws TypeError for a null body status", () => {
+    expect(() => Response.json({}, { status: 204 })).toThrow(TypeError);
+  });
+
+  test("throws TypeError for data JSON cannot serialize", () => {
+    expect(() => Response.json(undefined)).toThrow(TypeError);
+  });
+});

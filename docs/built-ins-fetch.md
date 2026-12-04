@@ -263,6 +263,6 @@ A `Headers` object has no guard: the mutation methods work on every instance, a 
 - body state: `bodyUsed`;
 - buffered body methods: `text()`, `json()`, `arrayBuffer()`, `bytes()`, and `blob()`;
 - `clone()`, which copies an unread body;
-- construction: `new Response(body?, init?)`, `Response.error()`, `Response.json(data, init?)` and `Response.redirect(url, status?)`.
+- construction: `new Response(body?, init?)`, `Response.error()`, `Response.json(data, init?)` (content type `application/json` unless `init.headers` names one) and `Response.redirect(url, status?)`.
 
 There is no `Response.body` `ReadableStream` (`body` reads `null`) and no `formData()`. The body is fully buffered and can be consumed once.
