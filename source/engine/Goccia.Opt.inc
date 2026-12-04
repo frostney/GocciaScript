@@ -133,6 +133,7 @@ type
   end;
 
   TOFSPair = record Reg, Node: Integer; end;
+  TQWordArr = array of QWord;
 
 var
   OptLog: Boolean = False;           { GOCCIA_OPTLOG=1: each region's compilation on stderr }
@@ -582,35 +583,48 @@ end;
 
 { ---- liveness of the bytecode registers ---- }
 
-{ the template's own liveness (what its baseline code reads from each PC on): an instruction not known here reads
-  every register; the parameters and the registers closures capture are live throughout }
-procedure OComputeTplLive;
+{ template T's own liveness, its registers from Off (what its baseline code, or the interpreter running it in an
+  inlined callee's frame, reads from each PC on): an instruction not known here reads every register; the
+  parameters and the registers closures capture are live throughout }
+function OTplLiveOf(T: PFuncTemplate; Off: Integer): TQWordArr;
 var N, PC, W, R1, R2, NR, WF, WT, K: Integer; I: QWord; Op: TOp; Changed: Boolean; Cur, Always: array of QWord;
   ERd: array[0..63] of Integer;
-  procedure SetBit(R: Integer); begin if (R >= 0) and (R < ORegs) then Cur[R shr 6] := Cur[R shr 6] or (QWord(1) shl (R and 63)); end;
-  procedure ClrBit(R: Integer); begin if (R >= 0) and (R < ORegs) then Cur[R shr 6] := Cur[R shr 6] and not (QWord(1) shl (R and 63)); end;
+  procedure SetBit(R: Integer);
+  begin
+    if R < 0 then Exit;
+    Inc(R, Off);
+    if (R >= 0) and (R < ORegs) then Cur[R shr 6] := Cur[R shr 6] or (QWord(1) shl (R and 63));
+  end;
+  procedure ClrBit(R: Integer);
+  begin
+    if R < 0 then Exit;
+    Inc(R, Off);
+    if (R >= 0) and (R < ORegs) then Cur[R shr 6] := Cur[R shr 6] and not (QWord(1) shl (R and 63));
+  end;
   procedure OrFrom(P: Integer);
   var J: Integer;
   begin
     if (P < 0) or (P > N) then begin for J := 0 to OLiveW - 1 do Cur[J] := not QWord(0); Exit; end;
-    for J := 0 to OLiveW - 1 do Cur[J] := Cur[J] or OTplLive[P * OLiveW + J];
+    for J := 0 to OLiveW - 1 do Cur[J] := Cur[J] or Result[P * OLiveW + J];
   end;
 begin
-  N := OT^.CodeLen;
-  SetLength(OTplLive, (N + 1) * OLiveW);
-  FillChar(OTplLive[0], Length(OTplLive) * 8, 0);
-  for W := 0 to OLiveW - 1 do OTplLive[N * OLiveW + W] := not QWord(0);
+  N := T^.CodeLen;
+  SetLength(Result, (N + 1) * OLiveW);
+  FillChar(Result[0], Length(Result) * 8, 0);
+  for W := 0 to OLiveW - 1 do Result[N * OLiveW + W] := not QWord(0);
   SetLength(Cur, OLiveW);
   SetLength(Always, OLiveW);
   for W := 0 to OLiveW - 1 do Cur[W] := 0;
-  for K := 0 to Min(OT^.NumParams, ORegs - 1) do SetBit(K);
-  for K := 0 to ORegs - 1 do if OCaptured[K] then SetBit(K);
+  for K := 0 to T^.NumParams do SetBit(K);
+  for K := 0 to High(T^.Children) do
+    for R1 := 0 to High(T^.Children[K]^.Upvals) do
+      if T^.Children[K]^.Upvals[R1].FromParentLocal then SetBit(T^.Children[K]^.Upvals[R1].Index);
   for W := 0 to OLiveW - 1 do Always[W] := Cur[W];
   repeat
     Changed := False;
     for PC := N - 1 downto 0 do
     begin
-      I := OT^.Code[PC];
+      I := T^.Code[PC];
       Op := OOpOf(I);
       for W := 0 to OLiveW - 1 do Cur[W] := 0;
       { live out }
@@ -626,7 +640,8 @@ begin
       { live in }
       case Op of
         opRet, opThrow: SetBit(OA(I));
-        opRetUndef, opThrowConst, opJmp: ;
+        opRetUndef, opThrowConst, opJmp, opNop: ;
+        opCheckHole: SetBit(OA(I));
         { (A the resumption's value, written when it resumes) }
         opYield: begin ClrBit(OA(I)); SetBit(OB_(I)); end;
       else
@@ -645,9 +660,9 @@ begin
       for W := 0 to OLiveW - 1 do
       begin
         Cur[W] := Cur[W] or Always[W];
-        if OTplLive[PC * OLiveW + W] <> Cur[W] then
+        if Result[PC * OLiveW + W] <> Cur[W] then
         begin
-          OTplLive[PC * OLiveW + W] := Cur[W];
+          Result[PC * OLiveW + W] := Cur[W];
           Changed := True;
         end;
       end;
@@ -655,17 +670,51 @@ begin
   until not Changed;
 end;
 
+{ the template's own liveness (OTplLive) }
+procedure OComputeTplLive;
+begin
+  OTplLive := OTplLiveOf(OT, 0);
+end;
+
 procedure OComputeLiveness;
 var Changed: Boolean; B, PC, K, W, R1, R2, Wr, S, NR, WF, WT: Integer; Cur: array of QWord; I: QWord;
-  ERd: array[0..63] of Integer;
+  ERd: array[0..63] of Integer; SiteLive: array of TQWordArr;
   procedure SetBit(R: Integer); begin if R >= 0 then Cur[R shr 6] := Cur[R shr 6] or (QWord(1) shl (R and 63)); end;
   procedure ClrBit(R: Integer); begin if R >= 0 then Cur[R shr 6] := Cur[R shr 6] and not (QWord(1) shl (R and 63)); end;
+  { an exit from an inlined callee at PC: what the interpreter reads, running its frames from there (each one's
+    template's liveness at its PC, and its closure, which XOptInlDeopt reads) and then the template's baseline code
+    after the outermost call; False when not known (a constructor's or a field initializer's frame) }
+  function InlExit(PC: Integer): Boolean;
+  var S, P, TP, W: Integer;
+  begin
+    Result := False;
+    S := OVFrame[PC];
+    TP := OVPC[PC];
+    for W := 0 to OLiveW - 1 do Cur[W] := 0;
+    while True do
+    begin
+      if OSites[S].IsNew or OSites[S].IsFI or (TP < 0) or (TP > OSites[S].Tc^.CodeLen) then Exit;
+      for W := 0 to OLiveW - 1 do Cur[W] := Cur[W] or SiteLive[S][TP * OLiveW + W];
+      SetBit(OSites[S].A);
+      P := OSites[S].Parent;
+      if P < 0 then Break;
+      TP := OSites[S].Q + 1;
+      S := P;
+    end;
+    TP := OSites[S].K + 1;
+    if TP >= OT^.CodeLen then Exit;
+    for W := 0 to OLiveW - 1 do Cur[W] := Cur[W] or OTplLive[TP * OLiveW + W];
+    Result := True;
+  end;
 begin
   OLiveW := (ORegs + 63) shr 6;
   if OLiveW = 0 then OLiveW := 1;
   SetLength(OLive, (OVLen + 1) * OLiveW);
   FillChar(OLive[0], Length(OLive) * 8, 0);
   OComputeTplLive;
+  SetLength(SiteLive, OSiteCount);
+  for S := 0 to OSiteCount - 1 do
+    if not OSites[S].IsNew and not OSites[S].IsFI then SiteLive[S] := OTplLiveOf(OSites[S].Tc, OSites[S].A + 1);
   SetLength(Cur, OLiveW);
   repeat
     Changed := False;
@@ -676,12 +725,14 @@ begin
       if OB[B].Term = otExit then
       begin
         { the baseline goes on from the exit: a return reads its value only, the template's own code what it
-          reads from there, an inlined callee's (its frames the interpreter's, then its caller's) every register }
+          reads from there, an inlined callee's what its frames (the interpreter's) and then its caller read }
         I := OIns(OB[B].TermPC);
         if OOpOf(I) = opRetUndef then
         else if OOpOf(I) = opRet then SetBit(OA(I))
         else if (OB[B].TermPC < OT^.CodeLen) and (OVFrame[OB[B].TermPC] < 0) then
           for W := 0 to OLiveW - 1 do Cur[W] := OTplLive[OB[B].TermPC * OLiveW + W]
+        else if (OB[B].TermPC >= 0) and (OB[B].TermPC < OVLen) and (OVFrame[OB[B].TermPC] >= 0) and
+          InlExit(OB[B].TermPC) then
         else for W := 0 to OLiveW - 1 do Cur[W] := not QWord(0);
       end
       else
@@ -4269,8 +4320,9 @@ begin
   AluRI(5, jSP, OFrame, True);
   { the inlined callees' registers past the frame's covered by StackTop (XOptCoverRegs) }
   OCover := OCoverNeeded;
-  { the dead stores dropped; those of registers past the frame's kept when StackTop covers them (a collection in
-    an embedded instruction scans them), else listed for the exits }
+  { the dead stores dropped; those of registers past the frame's listed for the exits, unless StackTop covers the
+    registers (each one then holds what the region's entry stored or a value written since, scanned by every
+    collection or cleared by ClearDeadPastStackTop, as the template's CoverRegs reaches them) }
   SetLength(OElided, ORegs);
   for J := 0 to ORegs - 1 do OElided[J] := False;
   for J := 0 to ONCount - 1 do
@@ -4278,7 +4330,7 @@ begin
     begin
       F := ON[J].X;
       if F >= OT^.MaxRegs then
-        if OCover then ON[J].Dead := False else OElided[F] := True;
+        if not OCover then OElided[F] := True;
     end;
   ORaxReg := -1;
   { each outermost inlined site's room: the highest register (and frame) of the callees inlined under it }
