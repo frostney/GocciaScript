@@ -17,7 +17,7 @@ import { createIcuDataLoader, icuDataOption } from "@/lib/icu-data";
 import {
   browserSupportsWasmExceptions,
   WASM_EXNREF_MIN_BROWSERS,
-} from "@/lib/playground-engine";
+} from "@/lib/wasm-capabilities";
 import { createModuleCache } from "@/lib/wasm-module-cache";
 import { runWasmRequest } from "@/lib/wasm-runner";
 import {
