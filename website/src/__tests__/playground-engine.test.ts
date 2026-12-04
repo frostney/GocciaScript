@@ -2,10 +2,12 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { BrowserEngineStopped, BrowserRunError } from "@/lib/browser-engine";
 import {
   browserCanRunModules,
+  browserSupportsWasmExceptions,
   fallsBackToServer,
   loadEngineChoice,
   runsInBrowser,
   saveEngineChoice,
+  WASM_EXNREF_PROBE,
 } from "@/lib/playground-engine";
 import { ModuleLoadError } from "@/lib/wasm-worker-protocol";
 
@@ -78,12 +80,45 @@ describe("fallsBackToServer", () => {
   });
 });
 
+describe("browserSupportsWasmExceptions", () => {
+  test("validates the real exnref probe module on this runtime", () => {
+    expect(browserSupportsWasmExceptions()).toBe(true);
+    expect(WebAssembly.validate(WASM_EXNREF_PROBE)).toBe(true);
+  });
+
+  test("returns false when WebAssembly or validate is missing, rejects, or throws", () => {
+    expect(browserSupportsWasmExceptions({})).toBe(false);
+    expect(browserSupportsWasmExceptions({ WebAssembly: null })).toBe(false);
+    expect(browserSupportsWasmExceptions({ WebAssembly: {} })).toBe(false);
+    expect(
+      browserSupportsWasmExceptions({
+        WebAssembly: { validate: () => false },
+      }),
+    ).toBe(false);
+    expect(
+      browserSupportsWasmExceptions({
+        WebAssembly: {
+          validate: () => {
+            throw new Error("unsupported");
+          },
+        },
+      }),
+    ).toBe(false);
+  });
+});
+
 describe("browserCanRunModules", () => {
-  test("needs WebAssembly and a worker", () => {
+  test("needs WebAssembly with exnref support and a worker", () => {
     const Worker = function Worker() {};
-    expect(browserCanRunModules({ WebAssembly: {}, Worker })).toBe(true);
+    const validWasm = { validate: () => true };
+    const noExnrefWasm = { validate: () => false };
+    expect(browserCanRunModules({ WebAssembly: validWasm, Worker })).toBe(true);
+    expect(browserCanRunModules({ WebAssembly: noExnrefWasm, Worker })).toBe(
+      false,
+    );
+    expect(browserCanRunModules({ WebAssembly: {}, Worker })).toBe(false);
     expect(browserCanRunModules({ Worker })).toBe(false);
-    expect(browserCanRunModules({ WebAssembly: {} })).toBe(false);
+    expect(browserCanRunModules({ WebAssembly: validWasm })).toBe(false);
     expect(browserCanRunModules({})).toBe(false);
   });
 });

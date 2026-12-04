@@ -226,7 +226,7 @@ jobs:
           persist-credentials: false
 
       - name: Install FPC
-        uses: frostney/fpc-toolchain@6e4934603e875a33f18411966f601a89c1770c04 # main at fpc-toolchain#42, ahead of v1
+        uses: frostney/fpc-toolchain@2f3245590fb33f442ac2b29b7fe27e1b33f46c12 # main at fpc-toolchain#47, ahead of v1
         with:
           # The action leaves out the runner's own target.
           targets: ${{ matrix.target }}
@@ -447,7 +447,7 @@ jobs:
           persist-credentials: false
 
       - name: Install FPC
-        uses: frostney/fpc-toolchain@6e4934603e875a33f18411966f601a89c1770c04 # main at fpc-toolchain#42, ahead of v1
+        uses: frostney/fpc-toolchain@2f3245590fb33f442ac2b29b7fe27e1b33f46c12 # main at fpc-toolchain#47, ahead of v1
         with:
           targets: ${{ matrix.target }}
 
@@ -545,14 +545,15 @@ jobs:
           persist-credentials: false
 
       - name: Install FPC with the wasm32-wasip1 units
-        uses: frostney/fpc-toolchain@6e4934603e875a33f18411966f601a89c1770c04 # main at fpc-toolchain#42, ahead of v1
+        uses: frostney/fpc-toolchain@2f3245590fb33f442ac2b29b7fe27e1b33f46c12 # main at fpc-toolchain#47, ahead of v1
         with:
           targets: wasm32-wasip1
 
       - name: Set up Node.js
         uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
         with:
-          node-version: 24
+          # Native WebAssembly exceptions (exnref / try_table) are enabled by default in Node.js 24.15+ / 25+
+          node-version: '>=24.15.0 <25'
           package-manager-cache: false
 
       # ICU linked into the modules, and its data (docs/webassembly.md#icu): built from pinned sources by

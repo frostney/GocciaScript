@@ -4,7 +4,7 @@
 
 ## Executive Summary
 
-- **Two modules** — `GocciaRunner` and `GocciaTestRunner` build as `wasm32-wasip1` modules that import only WASI preview 1
+- **Two modules** — `GocciaRunner` and `GocciaTestRunner` build as `wasm32-wasip1` modules that import only WASI preview 1 and use native WebAssembly exceptions (`exnref` / `try_table`)
 - **Named host gaps** — `HostPlatform.inc` names what a WASI host lacks; code that works around a gap branches on those symbols
 - **Bounded recursion** — the host's call stack is all native code has; each deep recursion has a limit measured on its own, and recursions combined can still overflow it
 - **Files the host offers** — `fetch` reaches the network through a device file, and Intl reads the locale data of the ICU4C linked in from a data file; where a host offers neither, `fetch` fails without connecting and Intl has no locale data
@@ -31,12 +31,27 @@ bash scripts/build-wasm-icu.sh build/wasm-icu
 GOCCIA_WASM_ICU=build/wasm-icu FPC_TARGET_CPU=wasm32 FPC_TARGET_OS=wasip1 ./build.pas runner testrunner
 ```
 
-`build.pas` links them with `wasm-ld` ([ADR 0244](adr/0244-webassembly-modules-link-with-wasm-ld.md)): for
-`FPC_TARGET_OS=wasip1` it passes `-Xe`, FreePascal's external linker, which runs the `wasm-ld` fpc-toolchain ships in
-its `cross/bin`. `wasm-ld` leaves out the functions, data and imports nothing references, and `--prod`'s `-Xs` strips
+`build.pas` links them with `wasm-ld` ([ADR 0244](adr/0244-webassembly-modules-link-with-wasm-ld.md)) and compiles
+them with native WebAssembly exceptions (`-CTwasmexceptions`, standardized `exnref` / `try_table`,
+[ADR 0255](adr/0255-webassembly-modules-use-native-webassembly-exceptions.md)): for `FPC_TARGET_OS=wasip1` it passes
+`-Xe` and `-CTwasmexceptions`. `fpc-toolchain` `3.3.1+13` ships `wasm-ld` in its `cross/bin` and matching `exnref`
+RTL/package units selected by `fpc.cfg` while keeping wasi-sdk 34's `noeh` C++ libraries so `-fno-exceptions` ICU4C
+links unchanged. `wasm-ld` leaves out the functions, data and imports nothing references, and `--prod`'s `-Xs` strips
 the name section; a development build keeps it, so a trap names its functions, but carries no DWARF, since `wasm-ld`
 cannot read the symbols FreePascal writes for it. `wasm-ld` puts the 8 MB stack at the bottom of linear memory, below
 the static data, so a stack that overflows traps instead of overwriting that data.
+
+### Runtime and browser support
+
+Because the modules use standardized native WebAssembly exceptions (`exnref` / `try_table`), hosts must support the
+finalized exception-handling proposal:
+
+- **Browsers:** Chrome/Edge 137+, Firefox 131+, Safari 18.4+ (macOS and iOS).
+- **Node.js:** 24.15.0+ or 25+ by default (`--experimental-wasm-exnref` on Node.js 22–24.14).
+- **Wasmtime / Bun:** Wasmtime 47+ and Bun 1.3+.
+
+In the playground, browsers that lack `exnref` support (or `Worker`) automatically run on the server instead of trying
+to compile an unsupported module.
 
 ## How a run differs
 
@@ -216,7 +231,7 @@ that `GocciaRunner` formats with ICU's data when its host offers the file and wi
 It also runs `scripts/check-wasm-fetch.js`, which runs `fetch` through the device against a local server (a response,
 a 404, redirects, the ceiling, timeouts, a refused host, a refused middle hop, an unnamed private address and a name
 only `private` allows), beside ICU's data when given, and without it. The `wasm` job of `pr.yml` and `ci.yml` builds
-ICU, or restores it from its cache, builds the modules with `--prod` and runs both scripts under Node 24; on a pull
+ICU, or restores it from its cache, builds the modules with `--prod` and runs both scripts under Node 24 (`>=24.15.0`); on a pull
 request it also
 runs the playground's browser runner on them ([Running in the browser](../website/README.md#running-in-the-browser)).
 

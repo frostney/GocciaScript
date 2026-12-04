@@ -24,7 +24,7 @@ jobs:
 
       # The generator writes the resource with fpcres.
       - name: Install FPC
-        uses: frostney/fpc-toolchain@6e4934603e875a33f18411966f601a89c1770c04 # main at fpc-toolchain#42, ahead of v1
+        uses: frostney/fpc-toolchain@2f3245590fb33f442ac2b29b7fe27e1b33f46c12 # main at fpc-toolchain#47, ahead of v1
 
       - name: Install generator dependencies
         env:
