@@ -2578,12 +2578,15 @@ Goccia.gc();`;
 // fails. The measurements are printed, for comparing runners.
 const REFUSAL_MARGIN = 8 * 1024 * 1024;
 async function assertRefusedBeforeCommitted(run: PeakRssRun, controlArgv: string[], label: string): Promise<void> {
+  // where peak RSS cannot be measured (Windows), the helper says the check is the refusal only
+  if (run.method === "unsupported") {
+    assertPeakRssBelow(run, label, Number.POSITIVE_INFINITY);
+    return;
+  }
   const control = await runWithPeakRss(controlArgv);
   if (control.exitCode !== 0) throw new Error(`The control run for ${label} failed (exit ${control.exitCode}):\n${control.output}`);
-  if (control.peakRssBytes === null) {
-    if (run.method === "unsupported") return;
+  if (control.peakRssBytes === null)
     throw new Error(`The control run for ${label} could not be measured (${control.method})`);
-  }
   if (run.peakRssBytes !== null)
     console.log(`  ${label}: peak ${formatMib(run.peakRssBytes)}, control ${formatMib(control.peakRssBytes)}`);
   assertPeakRssBelow(run, `${label}, above its control run`, control.peakRssBytes + REFUSAL_MARGIN);
@@ -2640,28 +2643,30 @@ console.log('buffer allocated', re.source.length);
       await assertRefusedBeforeCommitted(run, [RUNNER, "--max-memory=16MiB", "--timeout=10000", controlPath],
         `RegExp ${name} budget refusal`);
     }
-    // Each operation needs far more workspace than the limit: unrefused, they
-    // peak 21 (compile), 24 (literal) and 37 MiB (match) above an idle run on
-    // Linux x64. The input is made first, then the padding leaves 1 MiB of what
-    // fits (measured: the engine's own keys and shapes count against the limit
-    // too). A literal is compiled with the script, before the padding exists:
-    // its compile alone does not fit. Each control keeps the input and the
-    // padding and leaves out the RegExp operation (for the literal, a string
-    // literal of the same length).
-    const big = "a".repeat(1024 * 1024);
+    // Each operation needs far more workspace than the limit, from a short
+    // pattern, so the refusal comes from the compiler's or the matcher's own
+    // workspace checks rather than the charge for the pattern's text: a counted
+    // repetition is unrolled to two million instructions, and /^(a)*$/ backtracks
+    // through a 1 MiB input. Unrefused, they peak 29 (compile) and 37 MiB (match)
+    // above an idle run on Linux x64. The input is made first, then the padding
+    // leaves 1 MiB of what fits (measured: the engine's own keys and shapes count
+    // against the limit too). A literal is compiled with the script, before the
+    // padding exists. Each control keeps the input and the padding and leaves out
+    // the RegExp operation (for the literal, a string literal of its source).
+    const unrolled = "(?:a{1000}){2000}";
     const operations: Record<string, { input: string; operation: string; control: string }> = {
       compile: {
-        input: `const source = "a".repeat(${big.length});`,
+        input: `const source = ${JSON.stringify(unrolled)};`,
         operation: "console.log(new RegExp(source).source.length);",
         control: "console.log(source.length);",
       },
       "compile literal": {
         input: "",
-        operation: `console.log(/${big}/.source.length);`,
-        control: `console.log(${JSON.stringify(big)}.length);`,
+        operation: `console.log(/${unrolled}/.source.length);`,
+        control: `console.log(${JSON.stringify(unrolled)}.length);`,
       },
       match: {
-        input: `const re = /^(a)*$/; const input = "a".repeat(${big.length});`,
+        input: `const re = /^(a)*$/; const input = "a".repeat(${1024 * 1024});`,
         operation: "console.log(re.test(input));",
         control: "console.log(re.source, input.length);",
       },
