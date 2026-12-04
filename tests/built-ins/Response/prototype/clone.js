@@ -16,3 +16,12 @@ describe("Response.prototype.clone with bodies that are taken when read", () => 
     expect(second.length).toBe(64);
   });
 });
+
+describe("Response.prototype.clone metadata", () => {
+  test("a clone of Response.error() keeps status 0 and type error", () => {
+    const copy = Response.error().clone();
+    expect(copy.status).toBe(0);
+    expect(copy.type).toBe("error");
+    expect(copy.statusText).toBe("");
+  });
+});

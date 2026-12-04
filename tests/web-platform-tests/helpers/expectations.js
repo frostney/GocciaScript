@@ -12,9 +12,6 @@
 //   loads until the tests run.
 // #2609: there is no File interface.
 // #2610: structuredClone refuses a Blob.
-// #2642: Headers combines repeated names when it stores them, and iterates a
-//   snapshot through a generator.
-// #2643: Headers has no guard.
 // #2644: a Response made by script reports type "basic", and its constructor
 //   accepts any statusText.
 // #2645: fetch() refuses data: URLs.
@@ -149,31 +146,6 @@ export default {
     "Available-Dictionary is a forbidden request header name": { leftOut: "constructs a Request, which GocciaScript does not ship" },
     "Dictionary-ID is a forbidden request header name": { leftOut: "constructs a Request, which GocciaScript does not ship" },
   },
-  "fetch/api/headers/header-setcookie.any.js": {
-    "Headers iterator does not combine set-cookie headers": { issue: 2642 },
-    "Headers iterator does not combine set-cookie & set-cookie2 headers": { issue: 2642 },
-    "Headers iterator preserves set-cookie ordering": { issue: 2642 },
-    "Headers iterator preserves per header ordering, but sorts keys alphabetically": { issue: 2642 },
-    "Headers iterator preserves per header ordering, but sorts keys alphabetically (and ignores value ordering)": { issue: 2642 },
-    "Headers iterator is correctly updated with set-cookie changes": { issue: 2642 },
-    "Headers iterator is correctly updated with set-cookie changes #2": { issue: 2642 },
-    "Headers.prototype.append works for set-cookie": { issue: 2642 },
-    "Headers.prototype.getSetCookie with multiple headers": { issue: 2642 },
-    "Headers.prototype.getSetCookie with two equal headers": { issue: 2642 },
-    "Headers.prototype.getSetCookie preserves header ordering": { issue: 2642 },
-    "Adding Set-Cookie headers normalizes their value": { issue: 2642 },
-    "Set-Cookie is a forbidden response header": { issue: 2643 },
-  },
-  "fetch/api/headers/headers-basic.any.js": {
-    "Create headers with existing headers with custom iterator": { issue: 2642 },
-    "Check keys method": { issue: 2642 },
-    "Check values method": { issue: 2642 },
-    "Check entries method": { issue: 2642 },
-    "Iteration skips elements removed while iterating": { issue: 2642 },
-    "Removing elements already iterated over causes an element to be skipped during iteration": { issue: 2642 },
-    "Appending a value pair during iteration causes it to be reached during iteration": { issue: 2642 },
-    "Prepending a value pair before the current element position causes it to be skipped during iteration and adds the current element a second time": { issue: 2642 },
-  },
   "fetch/api/request/request-consume.any.js": {
     "Consume String request's body as text": { leftOut: "constructs a Request, which GocciaScript does not ship" },
     "Consume String request's body as blob": { leftOut: "constructs a Request, which GocciaScript does not ship" },
@@ -252,9 +224,6 @@ export default {
     "Default Content-Type for Response with ReadableStream body": { leftOut: "reads the body as a ReadableStream, which GocciaScript does not ship (#1562)" },
     "Can override Content-Type for Response with FormData body": { leftOut: "needs FormData, which GocciaScript does not ship" },
     "Can override Content-Type for Response with ReadableStream body": { leftOut: "reads the body as a ReadableStream, which GocciaScript does not ship (#1562)" },
-  },
-  "fetch/api/response/response-static-error.any.js": {
-    "the 'guard' of the Headers instance should be immutable": { issue: 2643 },
   },
   "fetch/api/response/response-static-json.any.js": {
     "Check response returned by static json() with init undefined": { issue: 2644 },
