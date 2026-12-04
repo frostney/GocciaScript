@@ -96,6 +96,9 @@ const
 type
   TONode = record
     Op, Kind: Byte;
+    Dead: Boolean;           { an inlined callee's onStoreTag whose register no code reads after it (OEmit drops it,
+                               or keeps it when the region covers the callees' registers); an onInlGuard's: its
+                               this already known to be an object (a shape fact) }
     X, Y: Integer;
     Imm: Int64;
     PC: Integer;             { a guard's (or a side exit's) instruction to resume at }
@@ -230,6 +233,10 @@ var
   OInfo: POptInfo;
   ORegs: Integer;                    { the template's MaxRegs }
   OCover: Boolean;                   { OEmit: StackTop covers the inlined callees' registers (OCoverNeeded) }
+  OSiteTop: array of Integer;        { OEmit: per outermost inlined site, the top of its callees' registers (Room) }
+  OElided: array of Boolean;         { OEmit: per register past the frame's, a dropped store of it (Dead): an exit
+                                       from an inlined callee stores undefined into it there when it is dead (what
+                                       XOptInlDeopt's StackTop covers must hold values) }
   OLive: array of QWord;             { live registers before each instruction: OLiveW words per PC }
   OLiveW: Integer;
   OTplLive: array of QWord;          { the same in the template's own code (the baseline's), per its PC }
@@ -1386,6 +1393,24 @@ begin
     Result := OElemFrom[PC];
 end;
 
+{ whether register R is live after instruction PC of block B }
+function OLiveOut(B, PC, R: Integer): Boolean;
+var K: Integer;
+begin
+  if PC < OB[B].EndPC then Exit(OLiveAt(PC + 1, R));
+  if (OB[B].Term = otExit) or (OB[B].NSucc = 0) then Exit(True);
+  for K := 0 to OB[B].NSucc - 1 do
+    if OLiveAt(OB[OB[B].Succ[K]].StartPC, R) then Exit(True);
+  Result := False;
+end;
+
+{ node N, a store of a constant into register R by an inlined callee's instruction PC of block B, dead when no code
+  reads R after it (its frame's undefined filling the most) }
+procedure OMarkDead(N, B, PC, R: Integer);
+begin
+  if not OFail and (OVFrame[PC] >= 0) and not OLiveOut(B, PC, R) then ON[N].Dead := True;
+end;
+
 { instruction PC (I) of block B into nodes }
 procedure OInstr(B, PC: Integer; I: QWord);
 var Op: TOp; A, X, Y, N: Integer; V: TValue; Ovf: Boolean; D: Double; Imm: Int64;
@@ -1450,6 +1475,7 @@ begin
     N := OEmitNode(B, onInlGuard, vkNone, -1, -1, OVSite[PC]);
     if OFail then Exit;
     ON[N].Reg := A;
+    ON[N].Dead := OFactShape[A + 1] <> nil;
     OGuard(N, PC);
     if OSites[OVSite[PC]].IsNew then
     begin
@@ -1645,7 +1671,8 @@ begin
     opLoadUndef, opLoadNull, opLoadHole:
       begin
         if Op = opLoadUndef then V := VUndefined else if Op = opLoadNull then V := VNull else V := VHole;
-        OEmitNode(B, onStoreTag, vkNone, A, -1, Int64(V));
+        N := OEmitNode(B, onStoreTag, vkNone, A, -1, Int64(V));
+        OMarkDead(N, B, PC, A);
         OMap[A] := -1;
         Exit;
       end;
@@ -2620,10 +2647,25 @@ procedure OBox(V: Integer); forward;
 procedure OCmpRFs(R, Disp: Integer);
 begin JB($64); JRex(True, R, 0, 0); JB($3B); JB($04 or ((R and 7) shl 3)); JB($25); JD(Cardinal(Disp)); end;
 
+var
+  { rax holds VStack register ORaxReg at code position ORaxAt: a node whose last instruction stored it there, every
+    path of its code through that store (OSetRax; a block's start clears it) }
+  ORaxReg, ORaxAt: Integer;
+
+procedure OSetRax(R: Integer); inline;
+begin ORaxReg := R; ORaxAt := JitLen; end;
+
+{ VStack register R into rax, unless the code just before left it there }
+procedure OLdTag(R: Integer);
+begin
+  if (ORaxReg = R) and (ORaxAt = JitLen) then Exit;
+  MovRM(jAX, jBX, R * 8);
+end;
+
 { the receiver of element node N (VStack register Reg) as an object in rax, else N's deopt }
 procedure OElemReceiver(N: Integer);
 begin
-  MovRM(jAX, jBX, ON[N].Reg * 8);
+  OLdTag(ON[N].Reg);
   AluRR($31, jAX, jR13, True);
   if (ON[N].Reg < Length(OElemChecked)) and OElemChecked[ON[N].Reg] then Exit;
   MovRR(jDX, jAX);
@@ -2734,7 +2776,7 @@ end;
   to be an object of the IC's shape (and for a get, its object kind) }
 procedure OPropReceiver(N: Integer; Get: Boolean);
 begin
-  MovRM(jAX, jBX, ON[N].Reg * 8);
+  OLdTag(ON[N].Reg);
   AluRR($31, jAX, jR13, True);
   if (ON[N].Imm and PROP_KNOWN) <> 0 then Exit;
   MovRR(jDX, jAX);
@@ -2894,7 +2936,7 @@ end;
 procedure OPropPolyGet(N: Integer; IC: PPropIC);
 var E, L, ND: Integer; En: PICEntry; Done: array[0..3] of Integer;
 begin
-  MovRM(jAX, jBX, ON[N].Reg * 8);
+  OLdTag(ON[N].Reg);
   AluRR($31, jAX, jR13, True);
   MovRR(jDX, jAX);
   ShiftRI(5, jDX, 48, True);
@@ -3164,8 +3206,10 @@ begin
       end;
     onStoreTag:
       begin
+        if ON[N].Dead then Exit;
         if not OTagRaxOk or (OTagRax <> ON[N].Imm) then MovRI(jAX, QWord(ON[N].Imm));
         MovMR(jBX, ON[N].X * 8, jAX);
+        OSetRax(ON[N].X);
         OTagRaxOk := True;
         OTagRax := ON[N].Imm;
       end;
@@ -3235,7 +3279,11 @@ begin
           OPropHolder(N, OICEntry(IC, (ON[N].Imm shr 44) and 7));
           OSlotLoad(Integer(ON[N].Imm and $FFFFFFFF));
         end;
-        if ON[N].Kind = vkNone then MovMR(jBX, ON[N].Y * 8, jAX)
+        if ON[N].Kind = vkNone then
+        begin
+          MovMR(jBX, ON[N].Y * 8, jAX);
+          OSetRax(ON[N].Y);
+        end
         else
         begin
           { the value unboxed as the speculated kind (onUnbox's checks and feedback) }
@@ -3413,6 +3461,7 @@ begin
         MovRM(jAX, jAX, PtrInt(@PUpval(nil)^.Value));
         PatchHere(CC);
         MovMR(jBX, ON[N].Y * 8, jAX);
+        OSetRax(ON[N].Y);
       end;
     onGlobalGet:
       begin
@@ -3429,11 +3478,12 @@ begin
           MovRM(jAX, jAX, PtrInt(@PValueArray(nil)^.Data) + (D - Integer(ON[N].Imm shr 32)) * 8);
         end;
         MovMR(jBX, ON[N].Y * 8, jAX);
+        OSetRax(ON[N].Y);
       end;
     onInlGuard:
       begin
         { the callee: a function of the inlined template (as JitCallStub checks one) }
-        MovRM(jAX, jBX, ON[N].Reg * 8);
+        OLdTag(ON[N].Reg);
         AluRR($31, jAX, jR13, True);
         MovRR(jDX, jAX);
         ShiftRI(5, jDX, 48, True);
@@ -3495,7 +3545,7 @@ begin
           end;
         end
         { a sloppy callee's this: an object (given none, the callee does not read it: OInlTargetOf) }
-        else if not OSites[ON[N].Imm].Tc^.IsStrict and (OSites[ON[N].Imm].Flag = 0) then
+        else if not OSites[ON[N].Imm].Tc^.IsStrict and (OSites[ON[N].Imm].Flag = 0) and not ON[N].Dead then
         begin
           MovRM(jAX, jBX, (ON[N].Reg + 1) * 8);
           AluRR($31, jAX, jR13, True);
@@ -3505,13 +3555,17 @@ begin
           CmpBMI(jAX, 4, ckObject);
           OJccGuardFb(ccNE, N, ofbProp);
         end;
-        { room for the callee's registers, and for its frame should it deopt }
-        Mov32RM(jAX, jR12, PtrInt(@PFrame(nil)^.Base));
-        AluRI(7, jAX, STACK_MAX - (ON[N].Reg + 1 + OSites[ON[N].Imm].Room), False);
-        OJccGuardFb(ccGE, N, ofbProp);
-        Mov32RFs(jAX, JitFsFrameTop);
-        AluRI(7, jAX, FRAME_MAX - 4 - OPT_INLINE_DEPTH, False);
-        OJccGuardFb(ccGE, N, ofbProp);
+        { room for the registers of the callee and of the callees inlined in it, and for their frames should one
+          deopt: checked at the outermost site (Base and FrameTop the same while the region runs) }
+        if OSites[ON[N].Imm].Depth = 0 then
+        begin
+          Mov32RM(jAX, jR12, PtrInt(@PFrame(nil)^.Base));
+          AluRI(7, jAX, STACK_MAX - OSiteTop[ON[N].Imm], False);
+          OJccGuardFb(ccGE, N, ofbProp);
+          Mov32RFs(jAX, JitFsFrameTop);
+          AluRI(7, jAX, FRAME_MAX - 4 - OPT_INLINE_DEPTH, False);
+          OJccGuardFb(ccGE, N, ofbProp);
+        end;
       end;
     onMath:
       begin
@@ -3634,6 +3688,7 @@ begin
         PatchHere(LH);
         PatchHere(LU);
         MovMR(jBX, ON[N].Y * 8, jAX);
+        OSetRax(ON[N].Y);
       end;
     onArrSet:
       begin
@@ -3721,11 +3776,13 @@ begin
         MovRI(jAX, QWord(ON[N].Imm));
         MovRM(jAX, jAX, 0);
         MovMR(jBX, ON[N].X * 8, jAX);
+        OSetRax(ON[N].X);
       end;
     onCopyTag:
       begin
-        MovRM(jAX, jBX, ON[N].X * 8);
+        OLdTag(ON[N].X);
         MovMR(jBX, ON[N].Y * 8, jAX);
+        OSetRax(ON[N].Y);
       end;
   end;
 end;
@@ -3917,7 +3974,21 @@ procedure OLeave(FS, FSN, PC, Feedback, EpiAt: Integer);
 var K, L1, L2, L3, S, RPC: Integer; Base: PtrUInt;
 begin
   { (an exit from an inlined callee's embedded instruction: its descriptor cleared) }
-  if (PC >= 0) and (PC <= High(OVFrame)) and (OVFrame[PC] >= 0) then Mov64MI(jR12, PtrInt(@PFrame(nil)^.Inl), 0);
+  if (PC >= 0) and (PC <= High(OVFrame)) and (OVFrame[PC] >= 0) then
+  begin
+    Mov64MI(jR12, PtrInt(@PFrame(nil)^.Inl), 0);
+    { the inlined frames' registers whose store was dropped and that are dead here: undefined (XOptInlDeopt's
+      StackTop covers them up to the innermost frame's) }
+    S := OVFrame[PC];
+    L1 := 0;
+    for K := OT^.MaxRegs to Min(OSites[S].A + 1 + OSites[S].Tc^.MaxRegs, ORegs) - 1 do
+      if OElided[K] and not OLiveAt(PC, K) then
+      begin
+        if L1 = 0 then MovRI(jAX, VUndefined);
+        L1 := 1;
+        MovMR(jBX, K * 8, jAX);
+      end;
+  end;
   for K := FS to FS + FSN - 1 do
   begin
     OBox(OFS[K].Node);
@@ -4198,6 +4269,27 @@ begin
   AluRI(5, jSP, OFrame, True);
   { the inlined callees' registers past the frame's covered by StackTop (XOptCoverRegs) }
   OCover := OCoverNeeded;
+  { the dead stores dropped; those of registers past the frame's kept when StackTop covers them (a collection in
+    an embedded instruction scans them), else listed for the exits }
+  SetLength(OElided, ORegs);
+  for J := 0 to ORegs - 1 do OElided[J] := False;
+  for J := 0 to ONCount - 1 do
+    if ON[J].Dead and (ON[J].Op = onStoreTag) then
+    begin
+      F := ON[J].X;
+      if F >= OT^.MaxRegs then
+        if OCover then ON[J].Dead := False else OElided[F] := True;
+    end;
+  ORaxReg := -1;
+  { each outermost inlined site's room: the highest register (and frame) of the callees inlined under it }
+  SetLength(OSiteTop, OSiteCount);
+  for J := 0 to OSiteCount - 1 do OSiteTop[J] := 0;
+  for J := 0 to OSiteCount - 1 do
+  begin
+    G := J;
+    while OSites[G].Parent >= 0 do G := OSites[G].Parent;
+    if OSites[J].A + 1 + OSites[J].Room > OSiteTop[G] then OSiteTop[G] := OSites[J].A + 1 + OSites[J].Room;
+  end;
   if OCover then
   begin
     if ORegs > OT^.CoverRegs then OT^.CoverRegs := ORegs;
@@ -4236,6 +4328,7 @@ begin
     B := OOrder[K];
     Labels[B] := JitLen;
     OTagRaxOk := False;
+    ORaxReg := -1;
     for J := 0 to High(OB[B].Nodes) do OCode(OB[B].Nodes[J]);
     if OB[B].TermPoll then
     begin
