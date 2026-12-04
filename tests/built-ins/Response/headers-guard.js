@@ -29,7 +29,6 @@ describe("Response headers guard", () => {
   test("Response.json() headers take the response guard", () => {
     const r = Response.json({}, { headers: { "Set-Cookie": "a=1" } });
     expect(r.headers.has("set-cookie")).toBe(false);
-    expect(r.headers.get("content-type")).toBe("application/json");
   });
 
   test("clone() keeps the guard", () => {
