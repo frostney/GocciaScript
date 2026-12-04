@@ -177,13 +177,16 @@ readiness. Recording a walkthrough does not replace behavior testing.
     duplicate run, not a failure of the change: rerun a run it names with
     the command it gives and wait again on the same head, one rerun at a
     time. A `stalled` result means GitHub started no workflow for the head
-    and never computed the PR's mergeability: dispatch on the head's branch
-    the candidate workflows it names that give the PR its checks, after
-    reading what each one's dispatch does and checking that its jobs run
-    rather than skip outside `pull_request` events, and wait again on the
-    same head;
-    report the stall when there is none, a required one cannot be
-    dispatched, or a needed one's file could not be read (`unread`). If expected
+    and never computed the PR's mergeability: close and reopen the PR, which
+    sends the event its workflows start from, and wait again on the same head.
+    A workflow run dispatched with `workflow_dispatch` is an early signal
+    only, since GitHub does not evaluate its checks for a required status
+    check; a run held as `action_required` (a PR opened or updated with
+    `GITHUB_TOKEN`) is approved with the command the wait names. Report the
+    stall when the PR still has no run. Before marking the PR ready, confirm
+    that every required status check context has a passed check from a `push`
+    or `pull_request` run, not only from a `workflow_dispatch` one; step 13
+    confirms the merge state once the PR is ready. If expected
     PR checks have no run, inspect mergeability and resolve an established
     conflict through `/update-pr` before considering a retrigger. An
     unavailable external dependency remains pending or blocked, never a
@@ -196,7 +199,12 @@ readiness. Recording a walkthrough does not replace behavior testing.
     the change introduced is in scope.
 13. Once the PR is missing nothing required by the publication and PR-specific
     phases and all applicable CI is observed green for its exact head, mark it
-    ready for review. Return every affected URL and linked issue, native stack
+    ready for review, then read `mergeStateStatus` again for the exact head:
+    `CLEAN`, `UNSTABLE` or `HAS_HOOKS` confirms it. `BLOCKED` with every
+    required context passed means a required review is missing, which is
+    `/address-feedback`'s to obtain, so hand the PR on; `BLOCKED` with a
+    required context still expected is not ready, so approve a held run or
+    close and reopen the PR. `UNKNOWN` is read again until GitHub computes it. Return every affected URL and linked issue, native stack
     order when applicable, final states, metadata changes, supplied completion
     evidence, what the publication guard rewrote, and observed readiness and CI
     evidence. Include incomplete walkthrough requirements and actionable

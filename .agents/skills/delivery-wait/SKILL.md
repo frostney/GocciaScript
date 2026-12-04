@@ -33,9 +33,12 @@ longer. These rules keep a wait armed for as long as the transition needs:
   so the exit status the host reports is the helper's own. A host notice that
   the command finished says only that it ended; the result envelope says what
   happened.
-- Keep one running wait per state file. Never detach a wait from the host, for
-  example with `setsid`, `nohup` or `&`: a detached process cannot resume the
-  session.
+- Keep one running wait per state file. A second wait on a state file another
+  wait holds waits for it until its own deadline, then returns `timed-out`
+  (`pending` for a stack) with the holder's process and what it last waited
+  for, having observed nothing itself; the holder reports its own result.
+  Never detach a wait from the host, for example with `setsid`, `nohup` or
+  `&`: a detached process cannot resume the session.
 - Leave pacing to the helper. It keeps its own use of the account's shared
   REST budget low, as [GitHub budget](#github-budget) describes, so do not
   poll the same state beside it with `gh run list`, `gh api` or `gh pr checks`
@@ -96,8 +99,10 @@ launching an untracked process or claiming the check ran.
 
 ## Inputs
 
-The caller supplies the repository, expected identity, absolute deadline, and
-an optional state path. The command reconciles any saved state with fresh
+The caller supplies the repository, expected identity, deadline, and an
+optional state path. `--deadline` takes an absolute ISO 8601 time with a
+timezone, such as `2026-12-04T12:00:00Z`, or a duration from now, such as
+`45m`, `2h` or `1h30m`; every wait requires one. The command reconciles any saved state with fresh
 GitHub state, waits while nothing relevant changes, and exits with one result.
 Use `--json` from workflow skills; human output is for direct terminal use.
 Skills default state files beneath `.agent/waits/`, which the consuming
@@ -114,10 +119,10 @@ without `python3 -I`:
 ```sh
 python3 scripts/delivery_wait.py wait checks-terminal --repo <owner/repo> \
   --pr <number> --head <sha> --all-workflows \
-  --deadline <ISO 8601> --json
+  --deadline <ISO 8601 or duration> --json
 ```
 
-`wait <kind> --repo <owner/repo> --deadline <ISO 8601> [--interval <seconds>]
+`wait <kind> --repo <owner/repo> --deadline <ISO 8601 or duration> [--interval <seconds>]
 [--state <path>] [--json]` runs a wait; `inspect <kind>` takes the
 same identity flags without `--deadline`, `--interval`, or `--state`. Every
 `<sha>` is a commit's full SHA: GitHub lists runs only by it, and a short SHA
@@ -230,7 +235,7 @@ requires its own identity flags, which `--help` also lists:
     `pull_request_target` ones included, are left out, and branch, path and
     type filters are not evaluated. A wait resumed after a `stalled` result
     reports it again only after two more minutes with no run from the resume,
-    so dispatched runs have time to appear. A
+    so a reopened pull request's runs have time to appear. A
     run on the head ends the silence. Ten minutes with no run while GitHub has
     computed mergeability goes on waiting: the repository may run nothing for
     the pull request.
@@ -308,16 +313,28 @@ retries the same commit; it is never a reason to bypass a required check or
 merge protection. `stalled`, from
 `checks-terminal --all-workflows --pr`, means GitHub has started no workflow
 run for the head in ten minutes and has not computed the pull request's
-mergeability, so it has not sent the event the workflows start from. Start
-the candidates that give the pull request its checks with
-`gh workflow run FILE --repo REPO --ref BRANCH`, then wait again on the same
-head: the dispatched runs are on the head and count in its census. Read what a
-workflow's `workflow_dispatch` does first; a dispatch can do more than its
-pull request run, such as deploying, and jobs that run only for `pull_request`
-events skip, which the census counts as passing. A dispatched run whose jobs
-all skipped is no evidence. A workflow without `workflow_dispatch`
-cannot start that way; if it is required, if a needed one is in `unread`, or
-if there is no candidate, as for a fork's branch, report the stall. `invalidated` means the
+mergeability, so it has not sent the event the workflows start from. Close
+and reopen the pull request (`gh pr close N --repo REPO`, then
+`gh pr reopen N --repo REPO`), which sends that event, then wait again on the
+same head. A run dispatched with `gh workflow run FILE --repo REPO --ref BRANCH`
+is an early signal only: GitHub does not evaluate the checks of a
+`workflow_dispatch` run for a pull request's required status checks, so a
+dispatched run leaves a required check expected and the pull request blocked
+while the census reads it as passing. Read what a workflow's
+`workflow_dispatch` does first, since a dispatch can do more than its pull
+request run, such as deploying, and a dispatched run whose jobs all skipped is
+no evidence. A held run is a different case: a pull request opened or updated
+with `GITHUB_TOKEN` gets its `pull_request` runs held as `action_required`, and
+the wait names them as failures; approve each with
+`gh api -X POST repos/OWNER/REPO/actions/runs/RUN_ID/approve` (or "Approve
+workflows to run" in the merge box), which starts the run, then wait again. A
+`satisfied` pull request wait whose checks include `workflow_dispatch` runs
+says so; confirm that every required context has a passed check from a run of
+another event, and, once the pull request is ready for review, that
+`mergeStateStatus` is not `BLOCKED` by a required check
+(`gh pr view N --json statusCheckRollup,mergeStateStatus`), before calling it
+ready. If the pull request still
+has no run, report the stall. `invalidated` means the
 expected head, ref, or saved identity no longer matches, `timed-out` means the
 deadline passed, its reason giving what the wait still waited for and, when its
 last read failed or GitHub's budget held the next one, why it read no more, and `cancelled` means the wait was interrupted. These exit 0;

@@ -21,7 +21,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from kgr_github import (  # noqa: E402
     CORE_RESERVE,
     ExpectedHead,
+    DEADLINE_HELP,
     Gh,
+    LockHeld,
     Metrics,
     RateLimited,
     StateLock,
@@ -31,7 +33,9 @@ from kgr_github import (  # noqa: E402
     commit_sha,
     default_state_path,
     emit,
+    held_result,
     load_state,
+    parse_deadline,
     parse_time,
     positive_interval,
     result_envelope,
@@ -547,7 +551,12 @@ def classify_pr(
         check_is_terminal(check) for name in expected_checks for check in observed[name]
     ):
         return "waiting", "checks are not terminal"
-    return "satisfied", "all expected checks are terminal-success"
+    dispatched = sorted(
+        name for name in expected_checks
+        if "state" in observation and any(check.get("event") == "workflow_dispatch" for check in observed[name])
+    )
+    note = f"; {', '.join(dispatched)} came from workflow_dispatch: {DISPATCH_NOTE}" if dispatched else ""
+    return "satisfied", f"all expected checks are terminal-success{note}"
 
 
 HEAD_QUERY = """
@@ -560,6 +569,16 @@ query($owner:String!,$name:String!,$number:Int!){
 # GitHub Actions run and job conclusions that pass, matching
 # PASSING_CHECK_CONCLUSIONS. Every other terminal conclusion is a failure.
 PASSING_WORKFLOW_CONCLUSIONS = {"success", "neutral", "skipped"}
+
+# GitHub does not evaluate a workflow_dispatch run's checks for a pull
+# request's required status checks, so a passing dispatched check can leave a
+# required context expected on the head.
+DISPATCH_NOTE = (
+    "workflow_dispatch checks are not evaluated by GitHub for a pull request's required status checks, so confirm "
+    "that every required context has a passed check from a run of another event, and once the pull request is ready "
+    "for review that mergeStateStatus is not BLOCKED by a required check "
+    "(`gh pr view <number> --json statusCheckRollup,mergeStateStatus`), before calling it ready"
+)
 
 
 # How long a pull request's head may go with no workflow run at all, not even a
@@ -577,10 +596,11 @@ query($owner:String!,$name:String!,$number:Int!){
 """
 
 
-# After a wait reported `stalled`, the person or agent dispatches workflows
-# and waits again; GitHub creates a dispatched run a few seconds later. The
-# resumed wait gives the head this long without a run before it reports
-# `stalled` again, so the documented recovery does not loop at once.
+# After a wait reported `stalled`, the person or agent closes and reopens the
+# pull request and waits again; GitHub creates the reopened pull request's runs
+# a few seconds later. The resumed wait gives the head this long without a run
+# before it reports `stalled` again, so the documented recovery does not loop
+# at once.
 RESUMED_GRACE = 120
 
 
@@ -1330,7 +1350,7 @@ def possible_duplicates(observation: dict[str, Any]) -> set[int]:
     }
 
 
-def workflow_failures(observation: dict[str, Any]) -> list[str]:
+def workflow_failures(observation: dict[str, Any], repo: str | None = None) -> list[str]:
     failures = []
     finishing = possible_duplicates(observation)
     for run in deciding_runs(observation):
@@ -1343,7 +1363,12 @@ def workflow_failures(observation: dict[str, Any]) -> list[str]:
             continue
         conclusion = run.get("conclusion")
         if run.get("status") == "completed" and conclusion and conclusion not in PASSING_WORKFLOW_CONCLUSIONS:
-            failures.append(f"{run.get('name')}: {conclusion}")
+            held = (
+                f" (held for approval, as for a pull request opened or updated with GITHUB_TOKEN or from a fork; approve "
+                f"it with `gh api -X POST repos/{repo or '<owner>/<repo>'}/actions/runs/{run['id']}/approve`)"
+                if conclusion == "action_required" else ""
+            )
+            failures.append(f"{run.get('name')}: {conclusion}{held}")
         for job in run.get("jobs", []):
             conclusion = job.get("conclusion")
             terminal = job.get("status") == "completed" or job.get("completedAt") is not None
@@ -1360,16 +1385,18 @@ def stalled_reason(stalled: dict[str, Any], repo: str) -> str:
         f"GitHub has started no workflow run for the head since {stalled['since']} and has not computed the "
         "pull request's mergeability, so it has not sent the pull_request event its workflows start from"
     )
+    reason += (
+        f"; close and reopen the pull request (`gh pr close <number> --repo {repo}`, then `gh pr reopen <number> "
+        f"--repo {repo}`), which sends that event, and wait again on the same head"
+    )
     if dispatch.get("fork"):
         reason += "; the head's branch is in a fork, where this repository cannot start a workflow by hand"
     elif dispatch["candidates"]:
         reason += (
             f"; the workflows that run for pull requests and take workflow_dispatch are {', '.join(dispatch['candidates'])}: "
-            f"start the ones that give the pull request its checks with `gh workflow run FILE --repo {repo} --ref "
-            f"{dispatch['branch']}` once you have read what their workflow_dispatch does, since a dispatch can do more "
-            "than a pull request run, such as deploying, and that their jobs run rather than skip outside pull_request "
-            "events; then wait again on the same head, whose census counts those runs, and treat a dispatched run whose "
-            "jobs all skipped as no evidence"
+            f"`gh workflow run FILE --repo {repo} --ref {dispatch['branch']}` gives an early signal only, since GitHub does "
+            "not evaluate a dispatched run's checks for a pull request's required status checks, and a dispatch can do "
+            "more than a pull request run, such as deploying; a dispatched run whose jobs all skipped is no evidence"
         )
     else:
         reason += "; none of the workflows that run for pull requests takes workflow_dispatch, so none can be started by hand"
@@ -1397,7 +1424,7 @@ class WorkflowCensusGate:
         self.previous: str | None = None
 
     def failures(self, observation: dict[str, Any]) -> list[str]:
-        failures = workflow_failures(observation)
+        failures = workflow_failures(observation, self.repo)
         observed = checks_by_name(self.fresh(observation))
         failures += [
             f"check {name}: " + ", ".join(sorted({
@@ -1584,7 +1611,9 @@ class WorkflowCensusGate:
             f"; GitHub's run listing for the head left out {len(lag['readById'])} runs, "
             "read by id from the commit's check suites (listingLag)" if lag.get("readById") else ""
         )
-        return "satisfied", f"all {summary} on the head succeeded across two identical observations{uncounted}{lagged}"
+        dispatched = [run for run in runs if run.get("event") == "workflow_dispatch"] if self.silent is not None else []
+        early = f"; {len(dispatched)} of them came from workflow_dispatch: {DISPATCH_NOTE}" if dispatched else ""
+        return "satisfied", f"all {summary} on the head succeeded across two identical observations{uncounted}{lagged}{early}"
 
 
 def workflow_snapshot(gh: Gh, repo: str, run_id: int) -> dict[str, Any]:
@@ -1701,7 +1730,7 @@ def parser() -> argparse.ArgumentParser:
         sub.add_argument("--rest-page-size", type=int, choices=range(1, 101), default=100, metavar="1..100")
         sub.add_argument("--json", action="store_true")
         if command == "wait":
-            sub.add_argument("--deadline", required=True, help="absolute ISO 8601 time with a timezone")
+            sub.add_argument("--deadline", required=True, help=DEADLINE_HELP)
             sub.add_argument("--interval", type=float, default=30.0)
             sub.add_argument("--state", type=Path)
     return result
@@ -1735,12 +1764,13 @@ def main() -> int:
         )
         if args.kind == "wake-at":
             args.interval = positive_interval(args.interval)
-            deadline = parse_time(args.deadline)
+            deadline = parse_deadline(args.deadline)
+            wake_at = timestamp(deadline)
             with StateLock(state_path):
                 output = wait_for_transition(
                     kind=args.kind,
                     identity=identity,
-                    observe=lambda: {"wakeAt": args.deadline},
+                    observe=lambda: {"wakeAt": wake_at},
                     classify=lambda _value: ("waiting", "wake time has not arrived"),
                     state_path=state_path,
                     deadline=deadline,
@@ -1864,19 +1894,24 @@ def main() -> int:
                             "conclusion": value.get("conclusion") if completed else None,
                         }
                     return {"terminal": classify(value)[0] != "waiting"}
-                deadline = parse_time(args.deadline)
+                deadline = parse_deadline(args.deadline)
                 args.interval = positive_interval(args.interval)
-                with StateLock(state_path):
-                    if pull_request:
-                        expected_head.resume(state_path, args.kind, identity)
-                    if args.kind == "checks-terminal" and not args.all_workflows:
-                        rekey_legacy_checkpoint(state_path, identity, transition_key)
-                    if args.kind == "checks-terminal":
-                        rekey_unbound_checkpoint(state_path, identity, transition_key, lambda: {
-                            run.get("check_suite_id"): run.get("event")
-                            for run in head_runs(gh, args.repo, args.head, args.rest_page_size)
-                        })
-                    output = wait_for_transition(kind=args.kind, identity=identity, observe=observe, classify=classify, state_path=state_path, deadline=deadline, interval=args.interval, metrics=metrics, transition_key=transition_key, pace=gh.pace, not_before=gh.not_before, limits=gh, wake_by=ExpectedHead.due if pull_request else None, keep=({"expectedHead": expected_head, **({"silentHead": silent_head} if args.all_workflows else {})} if pull_request else None))
+                # A checkpoint another wait holds is waited for until this
+                # wait's deadline, rather than refused.
+                try:
+                    with StateLock(state_path, until=deadline):
+                        if pull_request:
+                            expected_head.resume(state_path, args.kind, identity)
+                        if args.kind == "checks-terminal" and not args.all_workflows:
+                            rekey_legacy_checkpoint(state_path, identity, transition_key)
+                        if args.kind == "checks-terminal":
+                            rekey_unbound_checkpoint(state_path, identity, transition_key, lambda: {
+                                run.get("check_suite_id"): run.get("event")
+                                for run in head_runs(gh, args.repo, args.head, args.rest_page_size)
+                            })
+                        output = wait_for_transition(kind=args.kind, identity=identity, observe=observe, classify=classify, state_path=state_path, deadline=deadline, interval=args.interval, metrics=metrics, transition_key=transition_key, pace=gh.pace, not_before=gh.not_before, limits=gh, wake_by=ExpectedHead.due if pull_request else None, keep=({"expectedHead": expected_head, **({"silentHead": silent_head} if args.all_workflows else {})} if pull_request else None))
+                except LockHeld as error:
+                    output = held_result(args.kind, identity, metrics, error, state_path)
         emit(output, args.json)
         return 0
     except WaitError as error:
