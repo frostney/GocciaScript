@@ -231,8 +231,10 @@
   }
   class EventTarget {
     constructor() { return new TargetSlots(this); }
+    // Web IDL "create an operation function": a this value that is undefined or null is the realm's global object,
+    // so a bare addEventListener() acts on the global, which is an EventTarget
     static #check(t, what) {
-      const list = listOf(t);
+      const list = listOf(t === undefined || t === null ? G : t);
       if (list === undefined) throw new TypeError(`EventTarget.prototype.${what}: Illegal invocation`);
       return list;
     }
@@ -263,13 +265,14 @@
       if (l !== undefined) removeListener_(list, l);
     }
     dispatchEvent(event) {
-      const list = EventTarget.#check(this, 'dispatchEvent');
+      const target = this === undefined || this === null ? G : this;
+      const list = EventTarget.#check(target, 'dispatchEvent');
       const s = eventState(event);
       if (s === undefined) throw new TypeError("Failed to execute 'dispatchEvent' on 'EventTarget': parameter 1 is not of type 'Event'.");
       if (s.dispatching) throw new DOMException("Failed to execute 'dispatchEvent' on 'EventTarget': The event is already being dispatched.", 'InvalidStateError');
       // an event a script dispatches is not trusted
       s.trusted = false;
-      return dispatch(this, list, event, s);
+      return dispatch(target, list, event, s);
     }
     static {
       // fires an event the engine creates itself, which is trusted (DOM § 2.10 "fire an event")

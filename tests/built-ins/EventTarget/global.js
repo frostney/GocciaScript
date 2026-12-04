@@ -54,6 +54,24 @@ describe("the global object", () => {
     removeEventListener("ping", listener);
     expect(calls).toBe(0);
   });
+
+  test("takes an undefined or null this as the global object, as Web IDL's operations do", () => {
+    const { addEventListener: add, removeEventListener: remove, dispatchEvent: fire } = EventTarget.prototype;
+    const targets = [];
+    const listener = (event) => {
+      targets.push(event.currentTarget === globalThis);
+    };
+    add.call(undefined, "pong", listener);
+    expect(fire.call(null, new Event("pong"))).toBe(true);
+    remove.call(null, "pong", listener);
+    globalThis.dispatchEvent(new Event("pong"));
+    expect(targets).toEqual([true]);
+  });
+
+  test("still refuses a this that is not an EventTarget", () => {
+    expect(() => EventTarget.prototype.addEventListener.call({}, "x", () => {})).toThrow(TypeError);
+    expect(() => EventTarget.prototype.dispatchEvent.call(1, new Event("x"))).toThrow(TypeError);
+  });
 });
 
 describe("ErrorEvent", () => {
