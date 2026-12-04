@@ -1893,11 +1893,14 @@ begin
     begin
       if Assigned(GCLimitClearHook) then GCLimitClearHook;
     end
-    else if Bytes <= HeapCeiling then
+    else
     begin
       if ReportBytes <= 0 then ReportBytes := Bytes;
-      ReserveRefusedBytes := ReportBytes;
-      ReserveRefusedOld := GCOldBytes + HeapChargedExternalBytes;
+      if ReportBytes <= HeapCeiling then
+      begin
+        ReserveRefusedBytes := ReportBytes;
+        ReserveRefusedOld := GCOldBytes + HeapChargedExternalBytes;
+      end;
     end;
   end;
 end;

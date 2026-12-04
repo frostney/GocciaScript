@@ -844,7 +844,7 @@ end;
 { ---------------- Array ---------------- }
 
 function Array_Ctor(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
-var A: PObj; D: Double; I: Integer;
+var A: PObj; D: Double; I: Integer; NT, P: TValue; HasProto, MR: Boolean;
 begin
   if (Argc = 1) and IsNumber(Args[1]) then
   begin
@@ -857,9 +857,28 @@ begin
     end
     else
     begin
+      HasProto := False;
+      NT := CurNewTarget;
+      MR := MultiRealm;
+      if IsObject(NT) and (MR or (ObjOf(NT)^.OKind <> okNative) or (ObjOf(NT)^.Native <> @Array_Ctor)) then
+      begin
+        if not ProtoFromNewTarget(ArrayProto, P) then Exit(False);
+        PushRoot(P);
+        RootShapeFor(RootAt(TempTop - 1));
+        HasProto := True;
+      end;
       { the elements (holes) and Array object are allocated at once: refused before they are when they do not fit }
-      if not ReserveHeap(ValueArrayBytes(Trunc(D)) + ObjectCellBytes) then Exit(False);
+      if not ReserveHeap(ValueArrayBytes(Trunc(D)) + ObjectCellBytes) then
+      begin
+        if HasProto then PopRoots(1);
+        Exit(False);
+      end;
       A := NewArray(Trunc(D), Trunc(D));
+      if HasProto then
+      begin
+        if A^.Shape^.Proto <> RootAt(TempTop - 1) then SetProto(A, RootAt(TempTop - 1));
+        PopRoots(1);
+      end;
     end;
   end
   else

@@ -2653,11 +2653,12 @@ console.log("--max-memory (sized reservations account for cell headers, wrappers
     // TBytesCell headers, alignment, wrapper ObjectCellBytes, or post-HeapReserve cold RootShapeFor charges arm a
     // deferred safe-point refusal that escapes the try and throws at noop() (#2617).
     const cases = [
-      { name: "ArrayBuffer", expr: (n: number) => `new ArrayBuffer(${n})`, max: 16 * 1024 * 1024, step: 4, span: 64 },
-      { name: "Uint8Array", expr: (n: number) => `new Uint8Array(${n})`, max: 16 * 1024 * 1024, step: 4, span: 64 },
-      { name: "Float64Array", expr: (n: number) => `new Float64Array(${n})`, max: 2 * 1024 * 1024, step: 1, span: 12 },
-      { name: "SharedArrayBuffer", expr: (n: number) => `new SharedArrayBuffer(${n})`, max: 16 * 1024 * 1024, step: 4, span: 64 },
-      { name: "Array", expr: (n: number) => `new Array(${n})`, max: 2 * 1024 * 1024, step: 1, span: 12 },
+      { name: "ArrayBuffer", setup: "", expr: (n: number) => `new ArrayBuffer(${n})`, max: 16 * 1024 * 1024, step: 4, span: 64 },
+      { name: "Uint8Array", setup: "", expr: (n: number) => `new Uint8Array(${n})`, max: 16 * 1024 * 1024, step: 4, span: 64 },
+      { name: "Float64Array", setup: "", expr: (n: number) => `new Float64Array(${n})`, max: 2 * 1024 * 1024, step: 1, span: 12 },
+      { name: "SharedArrayBuffer", setup: "", expr: (n: number) => `new SharedArrayBuffer(${n})`, max: 16 * 1024 * 1024, step: 4, span: 64 },
+      { name: "Array", setup: "", expr: (n: number) => `new Array(${n})`, max: 2 * 1024 * 1024, step: 1, span: 12 },
+      { name: "SubArray", setup: "class SubArray extends Array {}", expr: (n: number) => `new SubArray(${n})`, max: 2 * 1024 * 1024, step: 1, span: 12 },
     ] as const;
     // Measure approximate headroom once in a single process so each constructor only binary-searches a +/- 256 KiB
     // band around the real boundary rather than all of [0, 16 MiB].
@@ -2669,6 +2670,7 @@ console.log("--max-memory (sized reservations account for cell headers, wrappers
       throw new Error(`Approximate headroom probe should succeed: ${approxOut}`);
     for (const c of cases) {
       const makeScript = (n: number) => `
+${c.setup}
 const noop = () => {};
 let tag = "refused";
 Goccia.gc();
