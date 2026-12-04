@@ -743,6 +743,17 @@ const seen = await (await fetch('${BASE}/arrivals')).json()
 console.log(results.join(','), seen.arrivals.includes('first') || seen.arrivals.includes('second') ? 'started' : 'never started')
 " "TimeoutError,TimeoutError,200 never started"
 
+# A request in flight keeps its signal's deadline as the bound on its I/O, since the virtual timer queue does not move
+# while it waits (ADR 0258). A signal AbortSignal.any() made takes the nearest deadline of its sources (#2635).
+check "a request in flight times out through AbortSignal.any() as through the timeout signal itself" 0 "
+const t0 = Date.now()
+const settle = (p) => p.then(() => 'answered', (e) => e.name + (Date.now() - t0 < 1500 ? ' early' : ' late'))
+const direct = settle(fetch('${BASE}/sleep/3000/direct', { signal: AbortSignal.timeout(200) }))
+const any = settle(fetch('${BASE}/sleep/3000/any', { signal: AbortSignal.any([new AbortController().signal, AbortSignal.timeout(200)]) }))
+const nested = settle(fetch('${BASE}/sleep/3000/nested', { signal: AbortSignal.any([AbortSignal.any([AbortSignal.timeout(5000), AbortSignal.timeout(300)])]) }))
+console.log([await direct, await any, await nested].join(','))
+" "TimeoutError early,TimeoutError early,TimeoutError early"
+
 check "slow answers past two seconds arrive, with no signal, a controller's signal, or after waiting" 0 "
 await fetch('${BASE}/arrivals-reset')
 const controller = new AbortController()

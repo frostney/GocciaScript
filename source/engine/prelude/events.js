@@ -403,11 +403,31 @@
       shared.onAbort = (s, fn) => { if (!s.#aborted) append(s.#algorithms, fn); };
       shared.isAborted = (s) => s.#aborted;
       // the fetch pump found a timeout signal's deadline passed while a request waited on it: its timer task, on the
-      // wall clock the request's I/O keeps
-      shared.expireTimeout = (s) => { if (s.#deadline >= 0 && !s.#aborted && n.hrNow() >= s.#deadline) s.#timeOut(); };
+      // wall clock the request's I/O keeps. A dependent signal (AbortSignal.any's) has no deadline of its own: its
+      // sources that are timeout signals past theirs time out, and their abort reaches it (#2635)
+      const expire = (s) => { if (s.#deadline >= 0 && !s.#aborted && n.hrNow() >= s.#deadline) s.#timeOut(); };
+      shared.expireTimeout = (s) => {
+        if (!s.#dependent) { expire(s); return; }
+        const sources = copyList(s.#sources);
+        for (let i = 0; i < sources.length && !s.#aborted; i++) {
+          const source = ReflectApply(weakDeref, sources[i], []);
+          if (source !== undefined) expire(source);
+        }
+      };
       shared.abortReason = (s) => s.#reason;
-      // the milliseconds left on an AbortSignal.timeout signal (-1 for any other), for fetch's worker
-      shared.signalRemaining = (s) => s.#deadline < 0 ? -1 : MathMax(0, s.#deadline - n.hrNow());
+      // the milliseconds left on an AbortSignal.timeout signal, for fetch's worker: for a dependent signal the least
+      // left on its sources that are timeout signals; -1 for a signal with no deadline
+      const remaining = (s) => s.#deadline < 0 ? -1 : MathMax(0, s.#deadline - n.hrNow());
+      shared.signalRemaining = (s) => {
+        if (!s.#dependent) return remaining(s);
+        let least = -1;
+        for (let i = 0; i < s.#sources.length; i++) {
+          const source = ReflectApply(weakDeref, s.#sources[i], []);
+          const left = source === undefined ? -1 : remaining(source);
+          if (left >= 0 && (least < 0 || left < least)) least = left;
+        }
+        return least;
+      };
     }
   }
   Object.defineProperty(AbortSignal.prototype, Symbol.toStringTag, { __proto__: null, value: 'AbortSignal', configurable: true });
