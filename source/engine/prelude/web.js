@@ -289,6 +289,17 @@
       if (++depth > MAX_DEPTH) throw new RangeError('Maximum call stack size exceeded');
       try { return cloneAt(v); } finally { depth--; }
     };
+    // the clone of a view's buffer; a transferable's clone first takes the length the source has now (a getter can
+    // have resized it since the value reached it), so the view fits it as it would the buffer HTML transfers once
+    // serialization has ended
+    const viewBufferClone = (buffer) => {
+      const b = clone(buffer);
+      if (MapPrototypeHas(transferring, buffer) && apply(abResizable, b, [])) {
+        const len = apply(abByteLength, buffer, []);
+        if (apply(abByteLength, b, []) !== len) apply(abResize, b, [len]);
+      }
+      return b;
+    };
     const cloneAt = (v) => {
       const t = typeof v;
       if (t === 'symbol') throw cloneError(describe(v));
@@ -336,7 +347,7 @@
       if (tag !== undefined) {
         const info = n.viewInfo(v);   // [length-tracking, out of bounds]
         if (info[1]) throw new DOMException(`${tag} is out of bounds of its ArrayBuffer and could not be cloned.`, 'DataCloneError');
-        const b = clone(apply(taBuffer, v, []));
+        const b = viewBufferClone(apply(taBuffer, v, []));
         out = info[0] ? new ctors[tag](b, apply(taOffset, v, [])) : new ctors[tag](b, apply(taOffset, v, []), apply(taLength, v, []));
         MapPrototypeSet(memory, v, out);
         return out;
@@ -346,7 +357,7 @@
         if (dvInfo[1]) throw new DOMException('DataView is out of bounds of its ArrayBuffer and could not be cloned.', 'DataCloneError');
         const len = apply(dvLength, v, []);
         const tracking = dvInfo[0];
-        const b = clone(apply(dvBuffer, v, []));
+        const b = viewBufferClone(apply(dvBuffer, v, []));
         out = tracking ? new DataView(b, apply(dvOffset, v, [])) : new DataView(b, apply(dvOffset, v, []), len);
         MapPrototypeSet(memory, v, out);
         return out;

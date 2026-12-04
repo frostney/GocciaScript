@@ -66,6 +66,35 @@ describe("structuredClone transfer", () => {
     expect(c.buffer.byteLength).toBe(10);
   });
 
+  test("a view reached after a getter grew its resizable buffer fits the clone", () => {
+    const b = new ArrayBuffer(4, { maxByteLength: 16 });
+    const value = {
+      buffer: b,
+      get view() { b.resize(8); return new Uint8Array(b, 4, 4); },
+      get dv() { return new DataView(b, 6); },
+      get tracking() { return new Uint16Array(b, 2); },
+    };
+    const c = structuredClone(value, { transfer: [b] });
+    expect(b.detached).toBe(true);
+    expect(c.buffer.byteLength).toBe(8);
+    expect(c.view.buffer).toBe(c.buffer);
+    expect(c.view.length).toBe(4);
+    expect(c.dv.byteLength).toBe(2);
+    expect(c.tracking.length).toBe(3);
+  });
+
+  test("a buffer shrunk and grown again during serialization clones at its final length", () => {
+    const b = new ArrayBuffer(8, { maxByteLength: 16 });
+    const value = {
+      buffer: b,
+      get shrink() { b.resize(2); return 0; },
+      get grow() { b.resize(12); return new Uint8Array(b, 8, 4); },
+    };
+    const c = structuredClone(value, { transfer: [b] });
+    expect(c.buffer.byteLength).toBe(12);
+    expect(c.grow.length).toBe(4);
+  });
+
   test("an ArrayBuffer that appears twice in the value clones to one buffer", () => {
     const b = new ArrayBuffer(4);
     const c = structuredClone([b, b], { transfer: [b] });
