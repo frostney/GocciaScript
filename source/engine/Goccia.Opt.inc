@@ -41,6 +41,9 @@ const
                         inline capacity) into VStack register Y }
   onMath = 81;        { Math function Imm (OptMathFns) of X (a double), the callee in VStack register Reg checked }
   onUpvGet = 83;      { upvalue Imm of the frame's closure (open: its register's value) into VStack register Y }
+  onDVF64 = 87;       { DataView getFloat64 (Imm 1: a double) or setFloat64 (Imm 2: the double Y stored, undefined into VStack
+                        register Reg) at index X (an int) of this in VStack register Reg + 1, littleEndian VStack
+                        register Imm shr 8; the callee in VStack register Reg checked }
   onElemRecv = 86;    { VStack register Imm, an element receiver no instruction of the region writes, checked once at
                         the entry to be an object (its element accesses then skip the check) }
   onCheckHole = 84;   { VStack register Imm checked not to be the hole (the baseline's code throws the ReferenceError) }
@@ -177,7 +180,10 @@ var
   OPendKind: Byte;
   OPendCap: Word;
   OPropIC: array of PPropIC;         { per GetProp: its IC (a prototype's property: Poly0.Depth and Holder) }
+  OPropAcc: array of PFuncTemplate;  { per GetProp: the getter template OAccFold folds (OPropSlot the receiver's slot it reads) }
   OMathSpec: array of Integer;       { per call: the OptMathFns entry its inline caches name (-1 none) }
+  ODVSpec: array of Byte;            { per call: 1 DataView getFloat64, 2 setFloat64 its inline caches name (ODVIndex), 0 none }
+  OPropNat: array of Byte;           { per GetProp: 1 DataView byteLength's getter folded (ODVLenFold) }
   OSse41: Integer = -1;              { whether the CPU has roundsd (-1 not asked yet) }
   { shapes known to hold while the SSA is built: per register, the shape its object was checked to have (nil
     none) and that object's kind (255 not checked); per block, the facts at its end }
@@ -350,6 +356,58 @@ begin
   for E := 0 to IC^.PolyCount - 1 do
     if not OEntryOk(OICEntry(IC, E)) then Exit;
   Result := True;
+end;
+
+{ get-IC IC's getter when its one entry finds an accessor on a prototype, checked as onPropGet checks it: each
+  holder of the entry's shape, none a dictionary's (VUndefined: none) }
+function OAccGetter(IC: PPropIC): TValue;
+var E: PICEntry; D: Integer; V: TValue; O: PObj;
+begin
+  Result := VUndefined;
+  if IC^.PolyCount <> 1 then Exit;
+  E := @IC^.Poly0;
+  if (E^.Acc <> 1) or (E^.Shape = nil) or E^.Shape^.IsDict or (E^.Depth < 1) or (E^.Depth > IC_MAX_DEPTH) or
+     (E^.VerMask <> 0) or (E^.Slot < 0) then Exit;
+  V := E^.Shape^.Proto;
+  O := nil;
+  for D := 0 to E^.Depth - 1 do
+  begin
+    if (E^.Holder[D] = nil) or E^.Holder[D]^.IsDict or not IsObject(V) then Exit;
+    O := ObjOf(V);
+    if O^.Shape <> E^.Holder[D] then Exit;
+    V := O^.Shape^.Proto;
+  end;
+  if (E^.Slot >= Length(O^.Shape^.PFlags)) or ((O^.Shape^.PFlags[E^.Slot] and pfAccessor) = 0) then Exit;
+  Result := PAccessor(PtrOf(GetSlot(O, E^.Slot)))^.Getter;
+end;
+
+{ get-IC IC's getter when its one entry finds an accessor on a prototype whose getter only returns a property of
+  its this (TrivGetIC: a get x() that returns this._x), cached as an own data property of the same receiver shape: the
+  getter's template, else nil. Its read is compiled as the receiver's slot (onPropGet: the holder's shape, its
+  getter still a function of this template, the receiver's shape) }
+function OAccFold(IC: PPropIC): PFuncTemplate;
+var Ei: PICEntry; V: TValue; T: PFuncTemplate;
+begin
+  Result := nil;
+  V := OAccGetter(IC);
+  if not IsObject(V) or (ObjOf(V)^.OKind <> okFunction) or ((ObjOf(V)^.OFlags and 1) <> 0) then Exit;
+  T := PFuncTemplate(ObjOf(V)^.Native);
+  if (T^.TrivGetIC = nil) or (T^.TrivGetIC^.PolyCount <> 1) then Exit;
+  Ei := @T^.TrivGetIC^.Poly0;
+  if (Ei^.Shape <> IC^.Poly0.Shape) or (Ei^.Kind <> IC^.Poly0.Kind) or (Ei^.Depth <> 0) or not OEntryOk(Ei) then Exit;
+  Result := T;
+end;
+
+{ whether get-IC IC's one entry is a DataView receiver's byteLength, the built-in getter on a prototype (OAccGetter):
+  read inline (onPropGet, DVP_ByteLength's common case) }
+function ODVLenFold(IC: PPropIC): Boolean;
+var V: TValue;
+begin
+  Result := False;
+  if JitDVByteLengthFn = nil then Exit;
+  V := OAccGetter(IC);
+  Result := IsObject(V) and (ObjOf(V)^.OKind = okNative) and (ObjOf(V)^.Native = JitDVByteLengthFn) and
+    (IC^.Poly0.Kind = okDataView);
 end;
 
 { IC's entry for a receiver of shape Sh (-1 none, or one not checked inline) }
@@ -1185,6 +1243,32 @@ begin
             for K := 0 to High(OCapList) do Cur[OCapList[K]] := vkTag;
             Continue;
           end;
+          if (Op = opCall) and (ODVSpec[PC] <> 0) then
+          begin
+            { a DataView getFloat64 / setFloat64 (not embedded): a function in the callee register, this and
+              littleEndian tagged, an int index, (set) a number value }
+            RK := Cur[OA(I) + 2];
+            if RK = vkTag then RK := OSpecR(PC, OA(I) + 2);
+            NR := vkDbl;
+            if ODVSpec[PC] = 2 then
+            begin
+              NR := Cur[OA(I) + 3];
+              if NR = vkTag then NR := OSpecR(PC, OA(I) + 3);
+            end;
+            if (RK <> vkInt) or not OIsNum(NR) or (Cur[OA(I)] <> vkTag) or OCaptured[OA(I)] or
+               (Cur[OA(I) + 1] <> vkTag) or (Cur[OA(I) + 1 + OB_(I)] <> vkTag) then
+            begin
+              ODVSpec[PC] := 0;
+              if OEmbeddable(PC) then OEmbed[PC] := True else OExit[PC] := True;
+              Result := False;
+              Break;
+            end;
+            Cur[OA(I) + 2] := vkInt;
+            if (ODVSpec[PC] = 2) and (Cur[OA(I) + 3] = vkTag) then Cur[OA(I) + 3] := NR;
+            if ODVSpec[PC] = 1 then Cur[OA(I)] := vkDbl else Cur[OA(I)] := vkTag;
+            for K := 0 to High(OCapList) do Cur[OCapList[K]] := vkTag;
+            Continue;
+          end;
           if Op = opCall then
           begin
             { an intrinsic Math call (not embedded): a function in the callee register, a number argument }
@@ -1504,7 +1588,7 @@ end;
 
 { instruction PC (I) of block B into nodes }
 procedure OInstr(B, PC: Integer; I: QWord);
-var Op: TOp; A, X, Y, N: Integer; V: TValue; Ovf: Boolean; D: Double; Imm: Int64;
+var Op: TOp; A, X, Y, N, DK: Integer; V: TValue; Ovf: Boolean; D: Double; Imm: Int64;
   function Arith(OpI, OpD: Integer): Integer;
   begin
     if OMap[OB_(I)] < 0 then OGetAs(B, OB_(I), OSpecR(PC, OB_(I)));
@@ -1694,6 +1778,25 @@ begin
       end;
     opCall:
       begin
+        if ODVSpec[PC] <> 0 then
+        begin
+          X := OGetAs(B, A + 2, vkInt);
+          if OFail then Exit;
+          Y := -1;
+          if ODVSpec[PC] = 2 then
+          begin
+            Y := OGetAs(B, A + 3, vkDbl);
+            if OFail then Exit;
+          end;
+          if ODVSpec[PC] = 1 then DK := vkDbl else DK := vkNone;
+          N := OEmitNode(B, onDVF64, DK, X, Y, Int64(ODVSpec[PC]) or (Int64(A + 1 + OB_(I)) shl 8));
+          if OFail then Exit;
+          ON[N].Reg := A;
+          OGuard(N, PC);
+          if ODVSpec[PC] = 2 then begin OMap[A] := -1; Exit; end;
+          OMap[A] := N;
+          Exit;
+        end;
         X := OGetAs(B, A + 2, vkDbl);
         if OFail then Exit;
         N := OEmitNode(B, onMath, vkDbl, X, -1, OMathSpec[PC]);
@@ -3049,7 +3152,7 @@ end;
 
 { the cold fragments }
 procedure OEmitCold;
-var K: Integer;
+var K, L, L2: Integer;
 begin
   for K := 0 to OColdCount - 1 do
   begin
@@ -3073,9 +3176,63 @@ begin
           MovMRIdx(jAX, jDX, PtrInt(@PValueArray(nil)^.Data), jCX);
         end;
       3: OHoleStoreCold(OCold[K].Slot);
+      4:
+        begin
+          { ToInt32 of node Slot's double past 2^63, NaN or an infinity into eax (7.1.6): its integer bits from the
+            exponent's shift of the significand (none left past a shift of 31: 0), negated for a negative one }
+          OLoadX(0, ON[OCold[K].Slot].X);
+          MovqRX(jAX, 0);
+          MovRR(jCX, jAX);
+          ShiftRI(5, jCX, 52, True);
+          AluRI(4, jCX, $7FF, False);
+          AluRI(5, jCX, 1075, False);
+          AluRI(7, jCX, 31, False);
+          L := JccFwd(ccA);
+          MovRR(jDX, jAX);
+          ShiftRI(4, jDX, 12, True);
+          ShiftRI(5, jDX, 12, True);
+          JB($48); JB($0F); JB($BA); JB($EA); JB(52);                { bts rdx, 52 }
+          JB($48); JB($D3); JB($E2);                                 { shl rdx, cl }
+          AluRR($85, jAX, jAX, True);
+          L2 := JccFwd(ccNS);
+          JB($F7); JB($DA);                                          { neg edx }
+          PatchHere(L2);
+          JRex(False, jDX, 0, jAX); JB($89); JModRR(jDX, jAX);       { mov eax, edx }
+          L2 := JmpFwd;
+          PatchHere(L);
+          AluRR($31, jAX, jAX, False);
+          PatchHere(L2);
+        end;
     end;
     JB($E9); JD(Cardinal(OCold[K].Back - (JitLen + 4)));
   end;
+end;
+
+{ DataView node N's view in rax: its length (an int >= 0) into rcx, zero-extended (rdx clobbered) }
+procedure ODVLength(N: Integer);
+begin
+  MovRM(jCX, jAX, PtrInt(@PObj(nil)^.Aux2));
+  MovRR(jDX, jCX);
+  ShiftRI(5, jDX, 48, True);
+  AluRI(7, jDX, TAG_INT_HI, False);
+  OJccGuardFb(ccNE, N, ofbProp);
+  JRex(False, jCX, 0, jCX); JB($89); JModRR(jCX, jCX);           { mov ecx, ecx }
+  AluRR($85, jCX, jCX, False);
+  OJccGuardFb(ccS, N, ofbProp);
+end;
+
+{ DataView node N's buffer in rax, the view's offset + length in rdx: the buffer's length an int at least that
+  (rax and rcx clobbered) }
+procedure ODVBufLen(N: Integer);
+begin
+  MovRM(jCX, jAX, PtrInt(@PObj(nil)^.Aux2));
+  MovRR(jAX, jCX);
+  ShiftRI(5, jAX, 48, True);
+  AluRI(7, jAX, TAG_INT_HI, False);
+  OJccGuardFb(ccNE, N, ofbProp);
+  JRex(False, jCX, 0, jCX); JB($89); JModRR(jCX, jCX);           { mov ecx, ecx }
+  AluRR($39, jDX, jCX, True);
+  OJccGuardFb(ccA, N, ofbProp);
 end;
 
 { get-IC entry E's holder for the receiver in rax (of E's shape) into rax: from E's shape (a constant) along its
@@ -3309,11 +3466,12 @@ begin
       end;
     onD2I:
       begin
-        { ToInt32: the truncation's low 32 bits; past 2^63 (cvttsd2si's indefinite value) the deopt }
+        { ToInt32: the truncation's low 32 bits; past 2^63 (cvttsd2si's indefinite value) a cold fragment's }
         if OInReg(ON[N].X) then CvtTX64(jAX, ON[ON[N].X].Loc)
         else begin OLoadX(0, ON[N].X); CvtTX64(jAX, 0); end;
         AluRI(7, jAX, 1, True);                  { cmp rax, 1: overflows for 2^63's indefinite value alone }
-        OJccGuard(ccO, N);
+        L := JccFwd(ccO);
+        OAddCold(4, L, N);
         OStoreG(N, jAX);
       end;
     onCmpI:
@@ -3435,7 +3593,63 @@ begin
     onPropGet:
       begin
         IC := OPropIC[ON[N].PC];
-        if (ON[N].Imm and PROP_POLY) <> 0 then OPropPolyGet(N, IC)
+        if OPropAcc[ON[N].PC] <> nil then
+        begin
+          { a folded getter (OAccFold): the holder of its shape, its accessor's getter still a function of the
+            template, then the receiver's slot }
+          OPropHolder(N, @IC^.Poly0);
+          OSlotLoad(IC^.Poly0.Slot);
+          AluRR($31, jAX, jR13, True);
+          MovRM(jAX, jAX, PtrInt(@PAccessor(nil)^.Getter));
+          AluRR($31, jAX, jR13, True);
+          MovRR(jDX, jAX);
+          ShiftRI(5, jDX, 48, True);
+          OJccGuardFb(ccNE, N, ofbProp);
+          CmpBMI(jAX, 4, ckObject);
+          OJccGuardFb(ccNE, N, ofbProp);
+          CmpBMI(jAX, PtrInt(@PObj(nil)^.OKind), okFunction);
+          OJccGuardFb(ccNE, N, ofbProp);
+          MovRI(jCX, QWord(PtrUInt(OPropAcc[ON[N].PC])));
+          CmpRM(jCX, jAX, PtrInt(@PObj(nil)^.Native));
+          OJccGuardFb(ccNE, N, ofbProp);
+          OPropReceiver(N, True);
+          OSlotLoad(Integer(ON[N].Imm and $FFFFFFFF));
+        end
+        else if OPropNat[ON[N].PC] = 1 then
+        begin
+          { a DataView's byteLength (ODVLenFold): the holder of its shape, its accessor's getter still the
+            built-in, then DVP_ByteLength's common case: a fixed length (an int) of a view over a fixed, unshared,
+            attached buffer whose length (an int) holds it past the view's offset }
+          OPropHolder(N, @IC^.Poly0);
+          OSlotLoad(IC^.Poly0.Slot);
+          AluRR($31, jAX, jR13, True);
+          MovRM(jAX, jAX, PtrInt(@PAccessor(nil)^.Getter));
+          AluRR($31, jAX, jR13, True);
+          MovRR(jDX, jAX);
+          ShiftRI(5, jDX, 48, True);
+          OJccGuardFb(ccNE, N, ofbProp);
+          CmpBMI(jAX, 4, ckObject);
+          OJccGuardFb(ccNE, N, ofbProp);
+          CmpBMI(jAX, PtrInt(@PObj(nil)^.OKind), okNative);
+          OJccGuardFb(ccNE, N, ofbProp);
+          MovRI(jCX, QWord(PtrUInt(JitDVByteLengthFn)));
+          CmpRM(jCX, jAX, PtrInt(@PObj(nil)^.Native));
+          OJccGuardFb(ccNE, N, ofbProp);
+          OPropReceiver(N, True);
+          ODVLength(N);
+          MovMR(jSP, OScratch, jCX);
+          Mov32RM(jDX, jAX, PtrInt(@PObj(nil)^.Pad));
+          AluRR($01, jDX, jCX, True);
+          MovRM(jAX, jAX, PtrInt(@PObj(nil)^.Aux1));
+          AluRR($31, jAX, jR13, True);
+          TestBMI(jAX, PtrInt(@PObj(nil)^.OFlags), bfShared or bfResizable or bfDetached);
+          OJccGuardFb(ccNE, N, ofbProp);
+          ODVBufLen(N);
+          MovRM(jAX, jSP, OScratch);
+          MovRI(jCX, TAG_INT);
+          AluRR($09, jAX, jCX, True);
+        end
+        else if (ON[N].Imm and PROP_POLY) <> 0 then OPropPolyGet(N, IC)
         else
         begin
           OPropReceiver(N, True);
@@ -3770,6 +3984,104 @@ begin
         else begin JB($66); JB($0F); JB($3A); JB($0B); JB($C0); JB(11); end;      { roundsd xmm0, xmm0, trunc }
         end;
         OStoreX(N, 0);
+      end;
+    onDVF64:
+      begin
+        { the callee: the built-in the feedback named }
+        MovRM(jAX, jBX, ON[N].Reg * 8);
+        AluRR($31, jAX, jR13, True);
+        MovRR(jDX, jAX);
+        ShiftRI(5, jDX, 48, True);
+        OJccGuardFb(ccNE, N, ofbProp);
+        CmpBMI(jAX, 4, ckObject);
+        OJccGuardFb(ccNE, N, ofbProp);
+        CmpBMI(jAX, PtrInt(@PObj(nil)^.OKind), okNative);
+        OJccGuardFb(ccNE, N, ofbProp);
+        if (ON[N].Imm and 3) = 1 then MovRI(jCX, QWord(PtrUInt(JitDVGetF64Fn)))
+        else MovRI(jCX, QWord(PtrUInt(JitDVSetF64Fn)));
+        CmpRM(jCX, jAX, PtrInt(@PObj(nil)^.Native));
+        OJccGuardFb(ccNE, N, ofbProp);
+        { this: a DataView (DVAccessFast's case: a fixed length over a fixed, unshared, mutable buffer of its own
+          bytes, the view inside it) }
+        MovRM(jAX, jBX, (ON[N].Reg + 1) * 8);
+        AluRR($31, jAX, jR13, True);
+        MovRR(jDX, jAX);
+        ShiftRI(5, jDX, 48, True);
+        OJccGuardFb(ccNE, N, ofbProp);
+        CmpBMI(jAX, 4, ckObject);
+        OJccGuardFb(ccNE, N, ofbProp);
+        CmpBMI(jAX, PtrInt(@PObj(nil)^.OKind), okDataView);
+        OJccGuardFb(ccNE, N, ofbProp);
+        ODVLength(N);
+        MovMR(jSP, OScratch, jCX);
+        Mov32RM(jDX, jAX, PtrInt(@PObj(nil)^.Pad));
+        AluRR($01, jDX, jCX, True);
+        MovRM(jAX, jAX, PtrInt(@PObj(nil)^.Aux1));
+        AluRR($31, jAX, jR13, True);
+        TestBMI(jAX, PtrInt(@PObj(nil)^.OFlags), bfShared or bfResizable or bfDetached or bfImmutable or bfExternal);
+        OJccGuardFb(ccNE, N, ofbProp);
+        ODVBufLen(N);
+        { the index (rdx): its eight bytes inside the view }
+        MovRM(jCX, jSP, OScratch);
+        OLoadG(jDX, ON[N].X);
+        AluRR($85, jDX, jDX, False);
+        OJccGuardFb(ccS, N, ofbProp);
+        AluRI(5, jCX, 8, True);
+        OJccGuardFb(ccS, N, ofbProp);
+        AluRR($39, jDX, jCX, True);
+        OJccGuardFb(ccA, N, ofbProp);
+        { littleEndian: true, false or undefined (rcx), else the call's }
+        MovRM(jCX, jBX, (ON[N].Imm shr 8) * 8);
+        MovRI(jAX, VFalse);
+        AluRR($39, jCX, jAX, True);
+        L := JccFwd(ccE);
+        MovRI(jAX, VUndefined);
+        AluRR($39, jCX, jAX, True);
+        CC := JccFwd(ccE);
+        MovRI(jAX, VTrue);
+        AluRR($39, jCX, jAX, True);
+        OJccGuardFb(ccNE, N, ofbProp);
+        PatchHere(L); PatchHere(CC);
+        { the element's address less the bytes' header (rdx): the buffer's bytes + the view's offset + the index }
+        MovRM(jAX, jBX, (ON[N].Reg + 1) * 8);
+        AluRR($31, jAX, jR13, True);
+        Mov32RM(jCX, jAX, PtrInt(@PObj(nil)^.Pad));
+        AluRR($01, jDX, jCX, True);
+        MovRM(jAX, jAX, PtrInt(@PObj(nil)^.Aux1));
+        AluRR($31, jAX, jR13, True);
+        MovRM(jAX, jAX, PtrInt(@PObj(nil)^.Aux1));
+        AluRR($31, jAX, jR13, True);
+        AluRR($01, jDX, jAX, True);
+        { littleEndian true: the bytes as they are; else swapped }
+        if (ON[N].Imm and 3) = 2 then OLoadX(0, ON[N].Y);
+        MovRM(jCX, jBX, (ON[N].Imm shr 8) * 8);
+        MovRI(jAX, VTrue);
+        AluRR($39, jCX, jAX, True);
+        if (ON[N].Imm and 3) = 2 then
+        begin
+          MovqRX(jAX, 0);
+          L := JccFwd(ccE);
+          JB($48); JB($0F); JB($C8);                                   { bswap rax }
+          PatchHere(L);
+          MovMR(jDX, PtrInt(@PBytes(nil)^.Data), jAX);
+          MovRI(jAX, VUndefined);
+          MovMR(jBX, ON[N].Reg * 8, jAX);
+        end
+        else
+        begin
+          MovRM(jAX, jDX, PtrInt(@PBytes(nil)^.Data));
+          L := JccFwd(ccE);
+          JB($48); JB($0F); JB($C8);                                   { bswap rax }
+          PatchHere(L);
+          { a NaN the canonical one }
+          MovqXR(0, jAX);
+          OSse($66, $2E, 0, 0);                                        { ucomisd xmm0, xmm0 }
+          L := JccFwd(ccP xor 1);                                      { jnp }
+          MovRI(jAX, CANON_NAN);
+          MovqXR(0, jAX);
+          PatchHere(L);
+          OStoreX(N, 0);
+        end;
       end;
     onLength:
       begin
@@ -4842,6 +5154,8 @@ begin
     for R := 0 to High(OptMathFns) do
       if (OptMathFns[R] <> nil) and (O^.Native = OptMathFns[R]) and (OB_(T^.Code[K]) = 1) and
          (OOpOf(T^.Code[K]) = opCall) then Exit(True);
+    if (OOpOf(T^.Code[K]) = opCall) and (((O^.Native = JitDVGetF64Fn) and (OB_(T^.Code[K]) = 2)) or
+       ((O^.Native = JitDVSetF64Fn) and (OB_(T^.Code[K]) = 3))) then Exit(True);
     Exit;
   end;
   if (O^.OKind <> okFunction) or (((O^.OFlags and 1) <> 0) and (OOpOf(T^.Code[K]) <> opNew)) or
@@ -5025,7 +5339,7 @@ begin
         onAddD, onSubD, onMulD, onDivD, onNegD, onCmpI, onCmpD, onNotB, onTAGet, onTASet, onArrGet, onArrSet, onLength, onMath: Inc(Gain);
         onUnbox, onFlush: Inc(Cost);
         { an inlined call: its call and return gone; an allocation or add without the baseline's helper }
-        onInlGuard, onNewObj: Inc(Gain, OPT_INL_GAIN);
+        onInlGuard, onNewObj, onDVF64: Inc(Gain, OPT_INL_GAIN);
         onPropSet: if (ON[N].Imm and PROP_ADD) <> 0 then Inc(Gain);
         { an embedded call clobbers every register the region holds values in (they move to r15 or slots) }
         onEmbed:
@@ -5235,8 +5549,10 @@ begin
         V := OSpecValue(Fr, P, OB_(I), Depth + 1);
         if not IsObject(V) then Exit;
         D := OEntryFor(IC, ObjOf(V)^.Shape);
-        if D < 0 then Exit;
-        Result := OHolderSlot(V, OICEntry(IC, D));
+        if D >= 0 then Result := OHolderSlot(V, OICEntry(IC, D))
+        else if (ObjOf(V)^.Shape = IC^.Poly0.Shape) and (OAccFold(IC) <> nil) then
+          { a trivial getter's (OAccFold): the receiver's property it returns }
+          Result := GetSlot(ObjOf(V), OAccFold(IC)^.TrivGetIC^.Poly0.Slot);
       end;
     opGetGlobal:
       begin
@@ -5356,6 +5672,19 @@ begin
   if Code = nil then Exit;
   for R := 0 to High(OptMathFns) do
     if (OptMathFns[R] <> nil) and (Code = OptMathFns[R]) and ((OSse41 = 1) or (R in [0, 3])) then Exit(R);
+end;
+
+{ the call at virtual PC K as its inline caches name its callee: 1 DataView.prototype.getFloat64 given an index and
+  littleEndian, 2 setFloat64 given an index, a value and littleEndian (onDVF64), else 0 }
+function ODVIndex(Fr: PFrame; K: Integer): Integer;
+var Code: Pointer;
+begin
+  Result := 0;
+  if (OOpOf(OIns(K)) <> opCall) or ((OFb(K) and ofbProp) <> 0) then Exit;
+  Code := OCallNative(Fr, K);
+  if Code = nil then Exit;
+  if (Code = JitDVGetF64Fn) and (OB_(OIns(K)) = 2) then Result := 1
+  else if (Code = JitDVSetF64Fn) and (OB_(OIns(K)) = 3) then Result := 2;
 end;
 
 { whether template T can be inlined at all: a plain function small enough whose every instruction the tier
@@ -6090,10 +6419,16 @@ begin
   for K := 0 to OVLen do begin OExit[K] := False; OEmbed[K] := False; OEmbedNode[K] := -1; OTypeofAtom[K] := 0; end;
   { each call whose inline caches name a Math native (OCallNative), with one argument: computed inline }
   SetLength(OMathSpec, OVLen + 1);
+  SetLength(ODVSpec, OVLen + 1);
   for K := 0 to OVLen do
   begin
     OMathSpec[K] := -1;
-    if (K < OVLen) and (OVRole[K] in [0, 2]) then OMathSpec[K] := OMathIndex(Fr, K);
+    ODVSpec[K] := 0;
+    if (K < OVLen) and (OVRole[K] in [0, 2]) then
+    begin
+      OMathSpec[K] := OMathIndex(Fr, K);
+      ODVSpec[K] := ODVIndex(Fr, K);
+    end;
   end;
   { each NewObj's object allocated inline (a plain object of a small inline capacity), and the properties of its
     literal that follow it defined natively: their shapes as Goccia.Core's AddProperty makes them }
@@ -6104,7 +6439,7 @@ begin
     for K := 0 to OVLen - 1 do
       if (OOpOf(OIns(K)) = opNewObj) and (OVRole[K] in [0, 2]) then OAllocSpec(K);
   for K := 0 to OVLen - 1 do
-    if not (OVRole[K] in [1, 4]) and not OStaticOk(OOpOf(OIns(K))) and (OMathSpec[K] < 0) and
+    if not (OVRole[K] in [1, 4]) and not OStaticOk(OOpOf(OIns(K))) and (OMathSpec[K] < 0) and (ODVSpec[K] = 0) and
        not ((OOpOf(OIns(K)) = opNewObj) and (OAllocCap[K] > 0)) and
        not ((OOpOf(OIns(K)) = opDefProp) and (ODefSlot[K] >= 0)) then
     begin
@@ -6253,6 +6588,8 @@ begin
   SetLength(OPropKind, OVLen + 1);
   SetLength(OPropVK, OVLen + 1);
   SetLength(OPropIC, OVLen + 1);
+  SetLength(OPropAcc, OVLen + 1);
+  SetLength(OPropNat, OVLen + 1);
   SetLength(OPropNew, OVLen + 1);
   { the receiver shapes whose number properties have held doubles: a property read whose unbox as an int failed
     marks the shapes of its cache (ODblShapes), and every number property of those shapes is read as a double }
@@ -6279,7 +6616,7 @@ begin
   for K := 0 to OVLen do
   begin
     OPropSlot[K] := -1; OPropShape[K] := nil; OPropKind[K] := 0; OPropVK[K] := vkTag; OPropIC[K] := nil;
-    OPropNew[K] := nil;
+    OPropNew[K] := nil; OPropAcc[K] := nil; OPropNat[K] := 0;
     if K = OVLen then Continue;
     { a guard that failed: not again, unless the cache has seen more shapes since (tried in turn). A full cache
       (four shapes) is a site with more shapes than it holds: its guards would fail again on each recompile }
@@ -6316,6 +6653,28 @@ begin
                 end
                 else if (V < DOUBLE_LIMIT) and (OSpec(K) <> vkNone) then OPropVK[K] := vkDbl;
               end;
+            end;
+          end
+          else if OOpOf(OIns(K)) = opGetProp then
+          begin
+            { a trivial getter's read: the receiver's own data property it returns }
+            OPropAcc[K] := OAccFold(IC);
+            if OPropAcc[K] <> nil then
+            begin
+              OPropIC[K] := IC;
+              OPropSlot[K] := OPropAcc[K]^.TrivGetIC^.Poly0.Slot;
+              OPropShape[K] := IC^.Poly0.Shape;
+              OPropKind[K] := IC^.Poly0.Kind;
+            end
+            else if ODVLenFold(IC) then
+            begin
+              { a DataView's byteLength: an int }
+              OPropIC[K] := IC;
+              OPropNat[K] := 1;
+              OPropSlot[K] := 0;
+              OPropShape[K] := IC^.Poly0.Shape;
+              OPropKind[K] := IC^.Poly0.Kind;
+              if OSpec(K) <> vkNone then OPropVK[K] := vkInt;
             end;
           end;
         end;

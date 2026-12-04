@@ -232,9 +232,14 @@ jobs:
         # reads a fixed DataView's byteLength (resizable, shrunk and detached buffers go to the native), and an
         # iterator close skips the "return" lookup only while no object on the iterator's chain has one. A call
         # through an inlined callee's this or argument inside its loop is inlined as its call site passes it, and
-        # its guard sends another callee (a replaced or reassigned one) to the general call.
+        # its guard sends another callee (a replaced or reassigned one) to the general call. Optimized loops read a
+        # getter that only returns a property of its this as that property, and compute DataView getFloat64,
+        # setFloat64 and byteLength inline, each while its guards hold (a replaced getter or method, another
+        # receiver, a detached or resizable buffer, an index past the end go to the general path); their ToInt32 of
+        # a double at or past 2^63, NaN or an infinity stays in the loop.
         run: |
-          for f in jit-array-push jit-dataview-bytelength iter-close-return-absent opt-inline-loop-receiver; do
+          for f in jit-array-push jit-dataview-bytelength iter-close-return-absent opt-inline-loop-receiver \
+            opt-getter-fold opt-dataview-f64 opt-toint32-large; do
             for kb in 16 64; do
               GOCCIA_NURSERY_KB=$kb build/engine/goccia --gc-verify scripts/engine/regress/$f.js
               GOCCIA_JIT_HOT=1 GOCCIA_NURSERY_KB=$kb build/engine/goccia --gc-verify scripts/engine/regress/$f.js
