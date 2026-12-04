@@ -1479,7 +1479,7 @@ begin
     Args[N + 1] := Args[N - 1];
     Args[N - 1] := '-s';
     Args[N] := '-al';
-    if not RunCommand(FPCCompiler, FPCArguments(Args), Output, [poRunIdle]) then
+    if not RunCommand(FPCCompiler, FPCArguments(Args), Output, [poRunIdle, poStderrToOutPut]) then
       PrintBuildFailureAndExit(Output, PROGRAMS[K, 0] + ' did not compile for the listing scan');
   end;
   if not RunCommand('python3', ['scripts/engine/flagscan.py', UnitDir], Output, [poRunIdle, poStderrToOutPut]) then
