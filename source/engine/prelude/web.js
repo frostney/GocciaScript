@@ -163,6 +163,10 @@
   const abByteLength = getter(ArrayBuffer.prototype, 'byteLength');
   const abDetached = getter(ArrayBuffer.prototype, 'detached');
   const abResizable = getter(ArrayBuffer.prototype, 'resizable'), abMax = getter(ArrayBuffer.prototype, 'maxByteLength');
+  const abResize = ArrayBuffer.prototype.resize;
+  // DetachArrayBuffer: transferring to a new zero-length buffer detaches the source without copying its bytes (an
+  // immutable buffer cannot be detached: the TypeError, as DetachArrayBuffer throws)
+  const abTransferToFixedLength = ArrayBuffer.prototype.transferToFixedLength;
   const isAB = brand(abByteLength);
   const sabByteLength = getter(SharedArrayBuffer.prototype, 'byteLength');
   const isSAB = brand(sabByteLength);
@@ -233,10 +237,51 @@
     return false;
   }
 
+  // Web IDL, StructuredSerializeOptions: the dictionary's transfer member as a sequence<object>, read through the
+  // iterator method it was looked up with (an absent member is the empty list)
+  const isObject = (v) => v !== null && (typeof v === 'object' || typeof v === 'function');
+  const SymIterator = Symbol.iterator;
+  function transferList(options) {
+    const list = [];
+    if (options === undefined || options === null) return list;
+    if (!isObject(options))
+      throw new TypeError("Failed to execute 'structuredClone': The provided value is not of type 'StructuredSerializeOptions'.");
+    const transfer = options.transfer;
+    if (transfer === undefined) return list;
+    const method = isObject(transfer) ? transfer[SymIterator] : undefined;
+    if (typeof method !== 'function')
+      throw new TypeError("Failed to execute 'structuredClone': Failed to read the 'transfer' property from 'StructuredSerializeOptions': The provided value cannot be converted to a sequence.");
+    const it = apply(method, transfer, []);
+    if (!isObject(it)) throw new TypeError("Failed to execute 'structuredClone': the transfer list's iterator is not an object");
+    const next = it.next;
+    for (;;) {
+      if (typeof next !== 'function') throw new TypeError("Failed to execute 'structuredClone': the transfer list's iterator.next is not a function");
+      const r = apply(next, it, []);
+      if (!isObject(r)) throw new TypeError("Failed to execute 'structuredClone': the transfer list's iterator result is not an object");
+      if (r.done) return list;
+      const v = r.value;
+      if (!isObject(v))
+        throw new TypeError("Failed to execute 'structuredClone': Failed to read the 'transfer' property from 'StructuredSerializeOptions': Iterator value is not an object.");
+      append(list, v);
+    }
+  }
+
   function structuredClone(value, options = undefined) {
     if (arguments.length < 1)
       throw new TypeError("Failed to execute 'structuredClone': 1 argument required, but only 0 present.");
-    void options;
+    // HTML StructuredSerializeWithTransfer, steps 1 and 2: every transferable an ArrayBuffer (GocciaScript has no
+    // transferable platform object), none shared or listed twice, before anything is serialized
+    const transfers = transferList(options);
+    const transferring = new Map();   // each transferable, to its clone once the value reaches it (else null)
+    for (let i = 0; i < transfers.length; i++) {
+      const t = transfers[i];
+      if (!isAB(t)) {
+        throw new DOMException(isSAB(t) ? 'A SharedArrayBuffer could not be transferred.'
+          : `Value at index ${i} does not have a transferable type.`, 'DataCloneError');
+      }
+      if (MapPrototypeHas(transferring, t)) throw new DOMException(`ArrayBuffer at index ${i} is a duplicate of an earlier ArrayBuffer.`, 'DataCloneError');
+      MapPrototypeSet(transferring, t, null);
+    }
     const memory = new Map();
     if (intrinsicProtos === null) intrinsicProtos = collectIntrinsicProtos();   // a host that did not call it
     let depth = 0;
@@ -263,6 +308,15 @@
         out = new SharedArrayBuffer(len);
         TypedArrayPrototypeSet(new Uint8Array(out), new Uint8Array(v));
         MapPrototypeSet(memory, v, out);
+        return out;
+      }
+      if (isAB(v) && MapPrototypeHas(transferring, v)) {
+        // a transferable: its clone is made now, for the views on it, and gets the bytes once the serialization has
+        // succeeded and the source is detached (StructuredSerializeWithTransfer, step 5)
+        out = apply(abResizable, v, []) ? new ArrayBuffer(apply(abByteLength, v, []), { maxByteLength: apply(abMax, v, []) })
+          : new ArrayBuffer(apply(abByteLength, v, []));
+        MapPrototypeSet(memory, v, out);
+        MapPrototypeSet(transferring, v, out);
         return out;
       }
       if (isAB(v)) {
@@ -351,7 +405,24 @@
       }
       return out;
     };
-    return clone(value);
+    const result = clone(value);
+    // StructuredSerializeWithTransfer, step 5, in list order: a transferable detached by now is a DataCloneError
+    // (the ones before it stay detached); each other one's bytes, as they are now, go to its clone, and it is
+    // detached. The bytes are copied once rather than moved: the clone has to exist before the detach, for the views
+    // the value holds on it.
+    for (let i = 0; i < transfers.length; i++) {
+      const t = transfers[i];
+      if (apply(abDetached, t, [])) throw new DOMException(`ArrayBuffer at index ${i} is already detached.`, 'DataCloneError');
+      const target = MapPrototypeGet(transferring, t);
+      if (target !== null) {
+        const len = apply(abByteLength, t, []);
+        // a resizable source resized since the value reached it: the clone takes its length now
+        if (apply(abByteLength, target, []) !== len) apply(abResize, target, [len]);
+        TypedArrayPrototypeSet(new Uint8Array(target), new Uint8Array(t));
+      }
+      apply(abTransferToFixedLength, t, [0]);
+    }
+    return result;
   }
 
   // ---------------- TextEncoder / TextDecoder (WHATWG Encoding: UTF-8, and the single-byte encodings to decode) ----------------

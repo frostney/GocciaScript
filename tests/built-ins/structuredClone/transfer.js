@@ -1,0 +1,129 @@
+/*---
+description: structuredClone's transfer option detaches each listed ArrayBuffer and moves its bytes to the clone
+features: [structuredClone, ArrayBuffer, resizable-arraybuffer]
+---*/
+
+const expectDataCloneError = (fn) => {
+  let error;
+  try { fn(); } catch (e) { error = e; }
+  expect(error instanceof DOMException).toBe(true);
+  expect(error.name).toBe("DataCloneError");
+};
+
+describe("structuredClone transfer", () => {
+  test("a transferred ArrayBuffer is detached and its bytes go to the clone", () => {
+    const b = new Uint8Array([1, 2, 3]).buffer;
+    const c = structuredClone(b, { transfer: [b] });
+    expect(b.detached).toBe(true);
+    expect(b.byteLength).toBe(0);
+    expect(c.detached).toBe(false);
+    expect(c.byteLength).toBe(3);
+    expect([...new Uint8Array(c)]).toEqual([1, 2, 3]);
+  });
+
+  test("a resizable ArrayBuffer stays resizable with its maximum length", () => {
+    const b = new ArrayBuffer(16, { maxByteLength: 1024 });
+    const c = structuredClone(b, { transfer: [b] });
+    expect(b.detached).toBe(true);
+    expect(c.byteLength).toBe(16);
+    expect(c.resizable).toBe(true);
+    expect(c.maxByteLength).toBe(1024);
+  });
+
+  test("views in the value see the transferred buffer, and length-tracking ones keep tracking it", () => {
+    const b = new ArrayBuffer(8, { maxByteLength: 64 });
+    new Uint8Array(b).set([5, 6, 7, 8, 9, 10, 11, 12]);
+    const tracking = new Uint8Array(b);
+    const fixed = new DataView(b, 2, 4);
+    const c = structuredClone({ tracking, fixed }, { transfer: [b] });
+    expect(b.detached).toBe(true);
+    expect(c.tracking.buffer).toBe(c.fixed.buffer);
+    expect([...c.tracking]).toEqual([5, 6, 7, 8, 9, 10, 11, 12]);
+    expect(c.fixed.getUint8(0)).toBe(7);
+    c.tracking.buffer.resize(32);
+    expect(c.tracking.length).toBe(32);
+    expect(c.fixed.byteLength).toBe(4);
+  });
+
+  test("a buffer in the transfer list but not in the value is detached all the same", () => {
+    const b = new ArrayBuffer(4);
+    const c = structuredClone({ a: 1 }, { transfer: [b] });
+    expect(c).toEqual({ a: 1 });
+    expect(b.detached).toBe(true);
+  });
+
+  test("the clone holds the bytes as they are once serialization ends", () => {
+    const b = new Uint8Array([1, 2]).buffer;
+    const value = { buffer: b, get later() { new Uint8Array(b)[0] = 9; return 0; } };
+    const c = structuredClone(value, { transfer: [b] });
+    expect([...new Uint8Array(c.buffer)]).toEqual([9, 2]);
+  });
+
+  test("a resizable buffer resized during serialization is cloned at its final length", () => {
+    const b = new ArrayBuffer(4, { maxByteLength: 16 });
+    const value = { buffer: b, get later() { b.resize(10); return 0; } };
+    const c = structuredClone(value, { transfer: [b] });
+    expect(c.buffer.byteLength).toBe(10);
+  });
+
+  test("an ArrayBuffer that appears twice in the value clones to one buffer", () => {
+    const b = new ArrayBuffer(4);
+    const c = structuredClone([b, b], { transfer: [b] });
+    expect(c[0]).toBe(c[1]);
+  });
+
+  test("a detached ArrayBuffer cannot be transferred", () => {
+    const b = new ArrayBuffer(4);
+    structuredClone(b, { transfer: [b] });
+    expectDataCloneError(() => structuredClone(b, { transfer: [b] }));
+  });
+
+  test("a buffer listed twice is a DataCloneError and nothing is detached", () => {
+    const b = new ArrayBuffer(4);
+    expectDataCloneError(() => structuredClone(b, { transfer: [b, b] }));
+    expect(b.detached).toBe(false);
+  });
+
+  test("a SharedArrayBuffer, a typed array or a plain object cannot be transferred", () => {
+    const b = new ArrayBuffer(4);
+    expectDataCloneError(() => structuredClone(1, { transfer: [b, new SharedArrayBuffer(4)] }));
+    expectDataCloneError(() => structuredClone(1, { transfer: [b, new Uint8Array(4)] }));
+    expectDataCloneError(() => structuredClone(1, { transfer: [b, {}] }));
+    expectDataCloneError(() => structuredClone(1, { transfer: [b, new Blob()] }));
+    expect(b.detached).toBe(false);
+  });
+
+  test("a value that cannot be cloned leaves the transfer list attached", () => {
+    const b = new ArrayBuffer(4);
+    expectDataCloneError(() => structuredClone({ b, f() {} }, { transfer: [b] }));
+    expect(b.detached).toBe(false);
+  });
+
+  test("a transferable detached during serialization is a DataCloneError; the ones before it stay detached", () => {
+    const a = new ArrayBuffer(2);
+    const b = new ArrayBuffer(2);
+    const value = { get x() { b.transfer(); return 0; } };
+    expectDataCloneError(() => structuredClone(value, { transfer: [a, b] }));
+    expect(a.detached).toBe(true);
+  });
+
+  test("the transfer member converts as a sequence of objects", () => {
+    const b = new ArrayBuffer(2);
+    const c = structuredClone(b, { transfer: new Set([b]) });
+    expect(c.byteLength).toBe(2);
+    expect(b.detached).toBe(true);
+    expect(() => structuredClone(1, { transfer: [1] })).toThrow(TypeError);
+    expect(() => structuredClone(1, { transfer: 1 })).toThrow(TypeError);
+    expect(() => structuredClone(1, { transfer: {} })).toThrow(TypeError);
+    expect(() => structuredClone(1, 1)).toThrow(TypeError);
+  });
+
+  test("no options, null options and an absent transfer member transfer nothing", () => {
+    const b = new ArrayBuffer(2);
+    structuredClone(b);
+    structuredClone(b, null);
+    structuredClone(b, {});
+    structuredClone(b, { transfer: undefined });
+    expect(b.detached).toBe(false);
+  });
+});
