@@ -1083,8 +1083,12 @@ begin
   Pendings[N].Redirect := Redirect;
   Pendings[N].Bytes := Bytes;
   { the signal's deadline runs from the call, whether the request starts now or waits its turn. A tick past the
-    signal's own: when the pump sees it pass, the signal has timed out too, so observing it aborts the request }
-  if SignalMs >= 0 then Pendings[N].Deadline := Entered + QWord(SignalMs) + 1 else Pendings[N].Deadline := 0;
+    signal's own: when the pump sees it pass, the signal has timed out too, so observing it aborts the request. A
+    signal whose deadline had passed at the call (AbortSignal.timeout(0)) has its deadline now: the request does not
+    start, and the pump aborts it when the script yields, before any answer could come (ADR 0258) }
+  if SignalMs > 0 then Pendings[N].Deadline := Entered + QWord(SignalMs) + 1
+  else if SignalMs = 0 then Pendings[N].Deadline := Entered
+  else Pendings[N].Deadline := 0;
   Pendings[N].SignalDeadline := Pendings[N].Deadline;
   Pendings[N].Site := Src;
   Pendings[N].Line := Line;

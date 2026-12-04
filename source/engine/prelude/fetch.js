@@ -613,14 +613,14 @@
       if (signal !== null) shared.onAbort(signal, onFetchAbort(id));
     });
   }
-  // kind 0: a response; 1: a rejection; 2: a signal deadline passed (its signal is observed, which aborts it);
+  // kind 0: a response; 1: a rejection; 2: a signal deadline passed (every timeout signal past it aborts);
   // 3: nothing (the run's interrupt ends the run at this call)
   n.fetchRegister((id, kind, a, b, c, d, e, f) => {
     if (kind === 3) return;
     if (kind === 2) {
       const waiting = [];
       MapPrototypeForEach(pendingFetches, (p) => { append(waiting, p); });
-      for (let i = 0; i < waiting.length; i++) if (waiting[i].signal !== null) shared.isAborted(waiting[i].signal);
+      for (let i = 0; i < waiting.length; i++) if (waiting[i].signal !== null) shared.expireTimeout(waiting[i].signal);
       return;
     }
     const p = apply(getPending, pendingFetches, [id]);

@@ -7,7 +7,6 @@
 // - { leftOut: "<reason>" }: a subtest that cannot run here, such as one that
 //   needs a DOM, a server or an API GocciaScript does not ship. It is skipped.
 //
-// #2595: AbortSignal.timeout(0) is already aborted when it returns.
 // #2596: the global object is not an EventTarget.
 // #2599: GocciaTestRunner does not fire a setInterval started while a file
 //   loads until the tests run.
@@ -22,9 +21,6 @@
 export default {
   "encoding/encodeInto.any.js": {
     "encodeInto() and a detached output buffer": { leftOut: "needs MessageChannel, which GocciaScript does not ship (#1562)" },
-  },
-  "dom/abort/timeout.any.js": {
-    "AbortSignal.timeout() returns a non-aborted signal": { issue: 2595 },
   },
   "dom/events/EventTarget-removeEventListener.any.js": {
     "removing a null event listener should succeed": { issue: 2596 },

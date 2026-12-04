@@ -7,7 +7,7 @@
 - **Network authority stays explicit** — `fetch` supports `GET`, `HEAD`, and `POST`, and every destination needs the engine's `net` capability. `fetch` never throws: a refusal rejects the returned promise with `PermissionDenied`, and an invalid argument with its error, as Web IDL makes every promise-returning operation do.
 - **Cancellation is fetch-scoped** — `AbortController`, `AbortSignal.abort`, and `AbortSignal.timeout` reject associated fetch promises with the signal's exact reason.
 - **Bounded concurrency** — each host thread runs at most 16 requests at once; later ones wait their turn in call order instead of failing.
-- **No general event loop** — timeout state is observed at signal access and fetch-completion pump checkpoints.
+- **Timeouts are timer tasks** — an `AbortSignal.timeout` signal aborts when its timer on the [virtual timer queue](adr/0113-deterministic-virtual-timer-queue.md) runs, or when the fetch pump finds its deadline passed while a request waits on it, never when its state is read.
 - **Real EventTarget base** — `EventTarget`, `Event` and `CustomEvent` are runtime globals, and `AbortSignal` inherits from `EventTarget` for `addEventListener`, `onabort`, and the `abort` event.
 - **The network client is the built-in one** — redirects, credentials, TLS, DNS and the address checks below are the built-in client's. An embedder's [fetch transport](embedding.md#fetch-transport) answers requests after every check `fetch` makes, and its own I/O has only the guarantees it gives. A WebAssembly build has no client of its own: its requests go to the host's [fetch device](webassembly.md#fetch-through-the-host) when the host offers one, and fail without connecting otherwise.
 - **Focused object model** — `Request`, streaming bodies, CORS and event propagation are not implemented.
@@ -183,7 +183,7 @@ The cancellation values follow [WHATWG DOM §3, Aborting ongoing activities](htt
 
 `AbortSignal` cannot be constructed directly. Abort is one-shot: later calls to `controller.abort()` do not replace the first reason. `fetch` rejects with the exact signal reason, including non-Error JavaScript values.
 
-GocciaScript does not provide a general timer task queue. Timeout signals therefore transition when the host reaches an observable checkpoint: reading signal state, calling `throwIfAborted()`, or pumping an associated fetch. This preserves bounded fetch cancellation without adding an unrelated browser event loop.
+An `AbortSignal.timeout(ms)` signal aborts on a timer task, as the DOM Standard has it: its timer runs on the [virtual timer queue](adr/0113-deterministic-virtual-timer-queue.md) in due order with the script's own timers, so `AbortSignal.timeout(0).aborted` is `false` until the code that created it yields. Reading its state never aborts it. Its deadline on the monotonic clock also bounds the I/O of a `fetch` that uses it, and when the fetch pump finds that deadline passed while a request waits on the signal, it aborts the signal then. Fake timers do not move it ([Testing API](testing-api.md#fake-timers)). See [ADR 0258](adr/0258-abortsignal-timeout-aborts-from-its-timer-task.md).
 
 `AbortSignal.any()` follows the DOM Standard's dependent signals: the signal it returns links to the signals given, or to their own sources when one of them was itself made by `AbortSignal.any()`. When a source aborts, it and every signal that depends on it are marked aborted first; then the source's abort algorithms and `abort` event run, and then each dependent's, in the order the dependents were made. If an `abort` listener throws, the remaining signals still run theirs, and `abort()` then throws the first exception. A dependent holds its sources weakly, as the standard's weak set does, so it never keeps them alive; a source holds its dependents until it aborts.
 
@@ -207,7 +207,7 @@ controller.signal.addEventListener("abort", (event) => {
 controller.abort();
 ```
 
-Because there is no timer task queue, an `AbortSignal.timeout()` signal aborts at the moment the host observes its expiry, and its `abort` event is delivered at that same point — reading `.aborted` after the deadline both flips the state and dispatches the event, exactly once. See [ADR 0104](adr/0104-whatwg-eventtarget-base.md).
+An `AbortSignal.timeout()` signal's `abort` event fires from the timer task that aborts it, or from the fetch pump that finds its deadline passed, exactly once. See [ADR 0258](adr/0258-abortsignal-timeout-aborts-from-its-timer-task.md).
 
 ## EventTarget, Event and CustomEvent
 
