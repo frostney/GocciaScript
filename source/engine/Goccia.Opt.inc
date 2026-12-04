@@ -703,8 +703,11 @@ begin
 end;
 
 procedure OComputeLiveness;
-var Changed: Boolean; B, PC, K, W, R1, R2, Wr, S, NR, WF, WT: Integer; Cur: array of QWord; I: QWord;
+var Changed, Same: Boolean; B, PC, K, W, R1, R2, Wr, S, NR, WF, WT: Integer; Cur: array of QWord; I: QWord;
   ERd: array[0..63] of Integer; SiteLive: array of TQWordArr;
+  { each block's live out its instructions were last walked with (BWalked: walked once): a block whose live out
+    has not changed since gives the same live sets again, so a later pass skips it }
+  BOut: array of QWord; BWalked: array of Boolean;
   procedure SetBit(R: Integer); begin if R >= 0 then Cur[R shr 6] := Cur[R shr 6] or (QWord(1) shl (R and 63)); end;
   procedure ClrBit(R: Integer); begin if R >= 0 then Cur[R shr 6] := Cur[R shr 6] and not (QWord(1) shl (R and 63)); end;
   { an exit from an inlined callee at PC: what the interpreter reads, running its frames from there (each one's
@@ -742,6 +745,9 @@ begin
   for S := 0 to OSiteCount - 1 do
     if not OSites[S].IsNew and not OSites[S].IsFI then SiteLive[S] := OTplLiveOf(OSites[S].Tc, OSites[S].A + 1);
   SetLength(Cur, OLiveW);
+  SetLength(BOut, OBCount * OLiveW);
+  SetLength(BWalked, OBCount);
+  for B := 0 to OBCount - 1 do BWalked[B] := False;
   repeat
     Changed := False;
     for B := OBCount - 1 downto 1 do
@@ -767,6 +773,11 @@ begin
           S := OB[B].Succ[K];
           for W := 0 to OLiveW - 1 do Cur[W] := Cur[W] or OLive[OB[S].StartPC * OLiveW + W];
         end;
+      Same := BWalked[B];
+      for W := 0 to OLiveW - 1 do
+        if BOut[B * OLiveW + W] <> Cur[W] then begin BOut[B * OLiveW + W] := Cur[W]; Same := False; end;
+      if Same then Continue;
+      BWalked[B] := True;
       for PC := OB[B].EndPC downto OB[B].StartPC do
       begin
         I := OIns(PC);
@@ -2325,7 +2336,7 @@ end;
 
 procedure OAllocate;
 var Pos, K, B, J, N, S, P, W, NW, Ph, F, NClob: Integer; Changed, Cross: Boolean; Clob: array of Integer;
-  LiveIn, LiveOut: array of array of QWord; Cur: array of QWord;
+  LiveIn, LiveOut: array of array of QWord; Cur: array of QWord; Bits: QWord;
   Sorted: array of Integer; Active: array of Integer; NA: Integer;
   FreeG: array[0..15] of Boolean; FreeX: array[0..15] of Boolean;
   LoopLo, LoopHi: array of Integer; NLoops: Integer; Wt: array of Integer;
@@ -2351,7 +2362,6 @@ var Pos, K, B, J, N, S, P, W, NW, Ph, F, NClob: Integer; Changed, Cross: Boolean
   end;
   procedure SetB(var A: array of QWord; V: Integer); begin A[V shr 6] := A[V shr 6] or (QWord(1) shl (V and 63)); end;
   procedure ClrB(var A: array of QWord; V: Integer); begin A[V shr 6] := A[V shr 6] and not (QWord(1) shl (V and 63)); end;
-  function TstB(const A: array of QWord; V: Integer): Boolean; begin Result := (A[V shr 6] and (QWord(1) shl (V and 63))) <> 0; end;
   function HasValue(V: Integer): Boolean;
   begin Result := (ON[V].Kind in [vkInt, vkDbl, vkBool]); end;
   function IsX(V: Integer): Boolean; begin Result := ON[V].Kind = vkDbl; end;
@@ -2443,11 +2453,23 @@ begin
     OTermNodes(B, F, P);
     Use(F, Pos); Use(P, Pos);
     Inc(Pos, 2);
-    { live across the block: its whole range }
-    for N := 0 to ONCount - 1 do
+    { live across the block: its whole range (the set bits of each word only) }
+    for NW := 0 to W - 1 do
     begin
-      if TstB(LiveOut[B], N) then Use(N, Pos);
-      if TstB(LiveIn[B], N) and (OB[B].PosStart < ON[N].First) then ON[N].First := OB[B].PosStart;
+      Bits := LiveOut[B][NW];
+      while Bits <> 0 do
+      begin
+        N := NW * 64 + Integer(BsfQWord(Bits));
+        Bits := Bits and (Bits - 1);
+        Use(N, Pos);
+      end;
+      Bits := LiveIn[B][NW];
+      while Bits <> 0 do
+      begin
+        N := NW * 64 + Integer(BsfQWord(Bits));
+        Bits := Bits and (Bits - 1);
+        if OB[B].PosStart < ON[N].First then ON[N].First := OB[B].PosStart;
+      end;
     end;
   end;
   { each value's uses inside a loop (a back edge's span of positions) as an operand, a terminator's or a phi's (the
