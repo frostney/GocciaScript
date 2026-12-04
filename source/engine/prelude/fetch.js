@@ -227,13 +227,13 @@
     for (let i = a; i < b; i++) r += v[i];
     return r;
   };
-  // Web IDL ByteString: ToString (a Symbol is a TypeError), then every code unit at most U+00FF
-  const NON_BYTE = /[^\x00-\xff]/;
+  // Web IDL ByteString: ToString (a Symbol is a TypeError), then every code unit at most U+00FF. A loop rather than
+  // a RegExp, whose match would replace the script's RegExp.$1 and lastMatch
   const byteString = (v, what) => {
     if (typeof v === 'symbol') throw new TypeError(`Failed to ${what}: a Symbol cannot be converted to a ByteString`);
     const s = String(v);
-    if (RegExpPrototypeExec(NON_BYTE, s) !== null)
-      throw new TypeError(`Failed to ${what}: the value contains a character greater than 255`);
+    for (let i = 0; i < s.length; i++)
+      if (s[i] > '\xff') throw new TypeError(`Failed to ${what}: the value contains a character greater than 255`);
     return s;
   };
   // WHATWG Fetch, a header value: no NUL, CR or LF once normalized
@@ -403,7 +403,11 @@
     if (typeof body === 'symbol') throw new TypeError('Cannot convert a Symbol value to a string');
     return { bytes: utf8(String(body)), type: 'text/plain;charset=UTF-8' };
   }
-  const REASON_PHRASE = /^[\t\x20-\x7e\x80-\xff]*$/;
+  // HTTP's reason-phrase, for a ByteString: HTAB, SP, VCHAR and obs-text, so no control character but HTAB and no DEL
+  const isReasonPhrase = (s) => {
+    for (let i = 0; i < s.length; i++) if ((s[i] < '\x20' && s[i] !== '\t') || s[i] === '\x7f') return false;
+    return true;
+  };
   let makeResponse;
   class Response {
     #status = 200;
@@ -421,9 +425,8 @@
       const status = o.status === undefined ? 200 : Number(o.status);
       if (!(status >= 200 && status <= 599) || !NumberIsInteger(status))
         throw new RangeError(`Failed to construct 'Response': The status provided (${o.status}) is outside the range [200, 599].`);
-      // a ByteString that matches the reason-phrase production: HTAB, SP, VCHAR and obs-text
       const statusText = o.statusText === undefined ? '' : byteString(o.statusText, "construct 'Response'");
-      if (RegExpPrototypeExec(REASON_PHRASE, statusText) === null)
+      if (!isReasonPhrase(statusText))
         throw new TypeError("Failed to construct 'Response': Invalid statusText");
       this.#status = status;
       this.#statusText = statusText;

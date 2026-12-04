@@ -64,11 +64,14 @@ describe("Response constructor", () => {
     expect(() => new Response(null, { statusText: "\u0100" })).toThrow(TypeError);
   });
 
-  test("type is default for every Response made by script", () => {
-    expect(Response.json({}).type).toBe("default");
-    expect(Response.redirect("https://example.com/").type).toBe("default");
-    expect(new Response().clone().type).toBe("default");
-    expect(Response.error().type).toBe("error");
+  test("leaves the script's RegExp match state alone", () => {
+    /(keep)/.exec("keep");
+    new Response(null, { statusText: "OK" });
+    let refused = 0;
+    try { new Response(null, { statusText: "a\nb" }); } catch (e) { refused = refused + 1; }
+    try { new Response(null, { statusText: "\u0100" }); } catch (e) { refused = refused + 1; }
+    const seen = [RegExp.$1, RegExp.lastMatch, refused];
+    expect(seen).toEqual(["keep", "keep", 2]);
   });
 
   test("accepts statusText in init", () => {

@@ -16,3 +16,9 @@ describe("Response.prototype.clone with bodies that are taken when read", () => 
     expect(second.length).toBe(64);
   });
 });
+
+describe("Response.prototype.clone type", () => {
+  test("a clone keeps the type default", () => {
+    expect(new Response().clone().type).toBe("default");
+  });
+});
