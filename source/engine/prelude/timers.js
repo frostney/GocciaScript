@@ -159,12 +159,14 @@
   // dueOnly: only a timer due at the current virtual time, so the clock does not jump while real work is pending.
   // park: a test runner attributes the work's errors to the unit that left it (Goccia.Promise's JobErrorsToHost), so
   // a callback's exception is kept for drainTest; otherwise it propagates out of the event loop and fails the run as
-  // an uncaught error, as a throwing queued callback does and as Node treats an exception that reaches its event loop
+  // an uncaught error, as a throwing queued callback does and as Node treats an exception that reaches its event loop.
+  // final: the test report is done, so the intervals wait while other timers run: no test is left to take an
+  // exception of theirs
   let budget = LOOP_LIMIT;
-  function fireNext(intervals, dueOnly, park) {
+  function fireNext(intervals, dueOnly, park, final = false) {
     if (hostTasks.length > 0) { ArrayPrototypeShift(hostTasks)(); return true; }
     // under fake timers only the host timers run here, on the real clock
-    const t = earliest(dueOnly ? (fake ? realNow : now) : Infinity, intervals || oneShotPending(), fake);
+    const t = earliest(dueOnly ? (fake ? realNow : now) : Infinity, intervals || (!final && oneShotPending()), fake);
     if (t === undefined || budget <= 0) return false;
     budget--;
     if (!park) { run(t); return true; }

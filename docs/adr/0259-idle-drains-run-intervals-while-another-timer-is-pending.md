@@ -30,6 +30,7 @@ The queue did not clamp: a zero-period interval re-armed at the instant it ran, 
 - Every real-timer drain runs the intervals in due order with the other timers while a timer that is not an interval
   is pending. Once only intervals are left, the drain ends there, so an uncleared interval still cannot keep it going.
   The drain that runs while the tests run keeps running intervals until the report is done, as before.
+  The drain after the report runs no intervals, as before: no test is left to take an exception of theirs.
 - Under real timers the queue applies HTML's nesting clamp to `setTimeout` and `setInterval`: a timer started from a
   timer's task nested more than 5 deep waits at least 4ms, so an interval started outside a timer runs six ticks at
   once and each one after that 4ms after the last. A timer's nesting level ends when its callback returns: HTML's

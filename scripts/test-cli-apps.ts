@@ -8682,6 +8682,38 @@ await section("TestRunner: work the tests leave pending runs, and a rejection it
   }
 });
 
+await section("TestRunner: an interval afterAll leaves does not run after the report, even beside a pending timer...", async () => {
+  // The drain after the report runs the timers the tests left, not their
+  // intervals: no test is left to take an interval callback's exception, so
+  // one that threw there would be lost and the file would pass (ADR 0259).
+  const tmp = makeTmp();
+  try {
+    const file = join(tmp, "late-interval.test.js");
+    writeFileSync(
+      file,
+      [
+        'test("body", () => { expect(true).toBe(true); });',
+        "afterAll(() => {",
+        '  setInterval(() => { console.log("INTERVAL " + "AFTER ALL"); throw new Error("interval error"); }, 1);',
+        '  setTimeout(() => console.log("TIMEOUT " + "AFTER ALL"), 2);',
+        "});",
+        "",
+      ].join("\n"),
+    );
+    const proc = Bun.spawnSync(
+      [resolve(TESTRUNNER), "-P", file, "--no-progress"],
+      { stdout: "pipe", stderr: "pipe" },
+    );
+    const out = proc.stdout.toString() + proc.stderr.toString();
+    if (!containsLine(out, "TIMEOUT AFTER ALL"))
+      throw new Error(`TestRunner should run the timeout afterAll leaves, got:\n${out}`);
+    if (out.includes("INTERVAL AFTER ALL") || proc.exitCode !== 0)
+      throw new Error(`TestRunner should not run the interval afterAll leaves, got exit ${proc.exitCode}:\n${out}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
 await section("TestRunner: a file that fails with work still queued does not reach the next file...", async () => {
   const tmp = makeTmp();
   try {
