@@ -275,7 +275,7 @@
     #algorithms = [];
     #onabort = null;
     #onabortListener = null;
-    #deadline = -1;   // AbortSignal.timeout's: the hrNow time it aborts at, observed when its state is read
+    #deadline = -1;   // AbortSignal.timeout's: the hrNow time its fetch's I/O is bounded by (ADR 0258)
     // DOM § 3.2: a signal AbortSignal.any() made is dependent; it links only to signals that are not, its sources.
     // It holds them weakly (WeakRefs), as the standard's weak set does, so a source nothing else reaches can be
     // collected; a source holds its dependents strongly, so a dependent lives while a source can still abort it.
@@ -293,17 +293,13 @@
       creating = true;
       try { return new AbortSignal(); } finally { creating = false; }
     }
-    // a timeout signal whose time has passed aborts when its state is first observed
-    #observe() {
-      if (this.#deadline >= 0 && !this.#aborted && n.hrNow() >= this.#deadline) this.#timeOut();
-    }
     #timeOut() {
       this.#deadline = -1;
       this.#signalAbort(new DOMException('The operation timed out.', 'TimeoutError'));
     }
-    get aborted() { AbortSignal.#check(this, 'aborted'); this.#observe(); return this.#aborted; }
-    get reason() { AbortSignal.#check(this, 'reason'); this.#observe(); return this.#reason; }
-    throwIfAborted() { AbortSignal.#check(this, 'throwIfAborted'); this.#observe(); if (this.#aborted) throw this.#reason; }
+    get aborted() { AbortSignal.#check(this, 'aborted'); return this.#aborted; }
+    get reason() { AbortSignal.#check(this, 'reason'); return this.#reason; }
+    throwIfAborted() { AbortSignal.#check(this, 'throwIfAborted'); if (this.#aborted) throw this.#reason; }
     get onabort() { AbortSignal.#check(this, 'onabort'); return this.#onabort; }
     set onabort(v) {
       AbortSignal.#check(this, 'onabort');
@@ -373,9 +369,12 @@
       const ms = Number(milliseconds);
       if (!NumberIsFinite(ms) || ms < 0 || ms > MAX_SAFE_INTEGER)
         throw new TypeError("Failed to execute 'timeout' on 'AbortSignal': Value is outside the 'unsigned long long' value range.");
+      // DOM § 3.2 AbortSignal.timeout: the signal aborts on a timer task after ms ("run steps after a timeout"),
+      // never before the code that created it yields. The timer is the host's, so fake timers do not move it
+      // (ADR 0258); the deadline bounds a fetch's I/O, and the fetch pump aborts the signal once it has passed
       const s = AbortSignal.#create();
       s.#deadline = n.hrNow() + ms;
-      shared.timers.add(() => { if (!s.#aborted) s.#timeOut(); }, ms, [], false);
+      shared.timers.add(() => { if (!s.#aborted) s.#timeOut(); }, ms, [], false, true);
       return s;
     }
     static any(signals) {
@@ -402,7 +401,10 @@
       signalAbort = (s, reason) => s.#signalAbort(reason);
       shared.isAbortSignal = (v) => isObject(v) && #aborted in v;
       shared.onAbort = (s, fn) => { if (!s.#aborted) append(s.#algorithms, fn); };
-      shared.isAborted = (s) => { s.#observe(); return s.#aborted; };
+      shared.isAborted = (s) => s.#aborted;
+      // the fetch pump found a timeout signal's deadline passed while a request waited on it: its timer task, on the
+      // wall clock the request's I/O keeps
+      shared.expireTimeout = (s) => { if (s.#deadline >= 0 && !s.#aborted && n.hrNow() >= s.#deadline) s.#timeOut(); };
       shared.abortReason = (s) => s.#reason;
       // the milliseconds left on an AbortSignal.timeout signal (-1 for any other), for fetch's worker
       shared.signalRemaining = (s) => s.#deadline < 0 ? -1 : MathMax(0, s.#deadline - n.hrNow());
