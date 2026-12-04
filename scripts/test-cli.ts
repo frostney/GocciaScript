@@ -36,7 +36,7 @@ import {
   BENCHRUNNER,
 } from "./test-cli/binaries";
 import { canCapMemory, containsLine, normalizeLineEndings, runLoaderJson } from "./test-cli/assertions";
-import { assertPeakRssBelow, runWithPeakRss } from "./test-cli/rss";
+import { assertPeakRssBelow, formatMib, type PeakRssRun, runWithPeakRss } from "./test-cli/rss";
 import { mkdtemp, clean } from "./test-cli/tmpdir";
 import { verifyModuleIdentity } from "./test-cli/module-identity";
 
@@ -2569,6 +2569,26 @@ for (const _ of Array.from({ length: 40 })) {
 _probeResets.length = 0;
 Goccia.gc();`;
 
+// A refusal is made before its memory is committed when the refused run's peak
+// resident memory stays within REFUSAL_MARGIN of a control run: the same script
+// without the refused operation, on the same binary and runner. An absolute
+// ceiling held no margin on a runner whose idle run is larger (macOS arm64,
+// #2616), and the margin is far below what each refused operation commits when
+// it is not refused (13 to 37 MiB on Linux x64), so committing it first still
+// fails. The measurements are printed, for comparing runners.
+const REFUSAL_MARGIN = 8 * 1024 * 1024;
+async function assertRefusedBeforeCommitted(run: PeakRssRun, controlArgv: string[], label: string): Promise<void> {
+  const control = await runWithPeakRss(controlArgv);
+  if (control.exitCode !== 0) throw new Error(`The control run for ${label} failed (exit ${control.exitCode}):\n${control.output}`);
+  if (control.peakRssBytes === null) {
+    if (run.method === "unsupported") return;
+    throw new Error(`The control run for ${label} could not be measured (${control.method})`);
+  }
+  if (run.peakRssBytes !== null)
+    console.log(`  ${label}: peak ${formatMib(run.peakRssBytes)}, control ${formatMib(control.peakRssBytes)}`);
+  assertPeakRssBelow(run, `${label}, above its control run`, control.peakRssBytes + REFUSAL_MARGIN);
+}
+
 console.log("--max-memory (compiled RegExp storage shares the allocation budget)...");
 {
   const dir = mkdtemp("goccia-regexp-budget-");
@@ -2600,43 +2620,68 @@ console.log('fits', lo);
     // RegExp keeps one cached, before its bytes are committed. (A RegExp the
     // script dropped frees its pattern at the next major collection:
     // tests/built-ins/Goccia/gc/native-memory/regexp-patterns.js.)
+    // The control leaves out the buffer, which would add the ~14 MiB that fit.
+    const controlPath = join(dir, "control.js");
     for (const [name, regexp] of Object.entries(expressions)) {
       if (name === "control") continue;
-      writeFileSync(path, `
+      const script = (allocate: string) => `
 const pattern = ${JSON.stringify(pattern)};
 const re = ${regexp};
 if (!re.test(pattern)) throw new Error('expected a match');
 Goccia.gc();
-new ArrayBuffer(${fits});
+${allocate}
 console.log('buffer allocated', re.source.length);
-`);
+`;
+      writeFileSync(path, script(`new ArrayBuffer(${fits});`));
+      writeFileSync(controlPath, script(""));
       const run = await runWithPeakRss([RUNNER, "--max-memory=16MiB", "--timeout=10000", path]);
       if (run.exitCode !== 1 || !run.output.includes("RangeError") || !run.output.includes("memory limit of"))
         throw new Error(`The buffer should be refused while the ${name} program is cached: ${run.output}`);
-      assertPeakRssBelow(run, `RegExp ${name} budget refusal`, 40 * 1024 * 1024);
+      await assertRefusedBeforeCommitted(run, [RUNNER, "--max-memory=16MiB", "--timeout=10000", controlPath],
+        `RegExp ${name} budget refusal`);
     }
-    const operations = {
-      compile: 'const re = new RegExp("a".repeat(64 * 1024)); console.log(re.source.length);',
-      "compile literal": `console.log(/${"a".repeat(64 * 1024)}/.source.length);`,
-      match: 'const re = new RegExp("a".repeat(256)); console.log(re.test("a".repeat(48 * 1024)));',
+    // Each operation needs far more workspace than the limit: unrefused, they
+    // peak 21 (compile), 24 (literal) and 37 MiB (match) above an idle run on
+    // Linux x64. The input is made first, then the padding leaves 1 MiB of what
+    // fits (measured: the engine's own keys and shapes count against the limit
+    // too). A literal is compiled with the script, before the padding exists:
+    // its compile alone does not fit. Each control keeps the input and the
+    // padding and leaves out the RegExp operation (for the literal, a string
+    // literal of the same length).
+    const big = "a".repeat(1024 * 1024);
+    const operations: Record<string, { input: string; operation: string; control: string }> = {
+      compile: {
+        input: `const source = "a".repeat(${big.length});`,
+        operation: "console.log(new RegExp(source).source.length);",
+        control: "console.log(source.length);",
+      },
+      "compile literal": {
+        input: "",
+        operation: `console.log(/${big}/.source.length);`,
+        control: `console.log(${JSON.stringify(big)}.length);`,
+      },
+      match: {
+        input: `const re = /^(a)*$/; const input = "a".repeat(${big.length});`,
+        operation: "console.log(re.test(input));",
+        control: "console.log(re.source, input.length);",
+      },
     };
-    // The padding leaves 1 MiB of what fits (measured: the engine's own keys
-    // and shapes count against the limit too) for the RegExp's workspace. A
-    // literal is compiled with the script, before the padding exists, so its
-    // run takes a limit its compile alone cannot fit under.
-    const limits: Record<string, string> = { compile: "4MiB", "compile literal": "2MiB", match: "4MiB" };
-    for (const [name, operation] of Object.entries(operations)) {
-      writeFileSync(path, `
+    for (const [name, { input, operation, control }] of Object.entries(operations)) {
+      const script = (body: string) => `
+${input}
 ${ROOM_PROBE}
 const padding = new ArrayBuffer(Math.max(lo - 1024 * 1024, 0));
-${operation}
+${body}
 console.log(padding.byteLength);
-`);
-      const run = await runWithPeakRss([RUNNER, `--max-memory=${limits[name]}`, "--timeout=10000", path]);
+`;
+      writeFileSync(path, script(operation));
+      writeFileSync(controlPath, script(control));
+      const run = await runWithPeakRss([RUNNER, "--max-memory=4MiB", "--timeout=10000", path]);
       if (run.exitCode !== 1 || !run.output.includes("RangeError") ||
           !run.output.includes("Allocation failed: GC heap size exceeds the configured memory limit"))
         throw new Error(`RegExp ${name} should report a memory-limit RangeError: ${run.output}`);
-      assertPeakRssBelow(run, `RegExp ${name} workspace refusal`, 40 * 1024 * 1024);
+      await assertRefusedBeforeCommitted(run, [RUNNER, "--max-memory=4MiB", "--timeout=10000", controlPath],
+        `RegExp ${name} workspace refusal`);
     }
   } finally {
     clean(dir);
