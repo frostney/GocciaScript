@@ -2,6 +2,64 @@
 
 All notable changes to GocciaScript are documented in this file.
 
+## [0.20.0] - 2026-12-04
+
+### Highlights
+
+#### WebAssembly engine performance
+
+- Moving to `fpc-toolchain` 3.3.1+14 (#2625) fixes the `wasm32` backend's `br_table`/`goto` bug that previously flattened labeled dispatch procedures into a state-machine loop. Measured across the 14 AWFY workloads, the 0.20.0 WebAssembly build runs about 5.6× faster than 0.19.0 and takes about 0.46× the time of `quickjs-ng`'s WebAssembly build on x86-64 with Node.js 26 (4.5× faster than `3.3.1+13` and 0.62× of `quickjs-ng` on arm64 with Node.js 24).
+- Other WebAssembly gains: Binaryen `wasm-opt` in production builds (#2622), native `exnref` exceptions (#2618), removing eager memory reservation so start-up memory halves from 102 MiB to 53 MiB (#2600), and precompressed brotli-11 `GocciaRunner.wasm` playground downloads of about 2.29 MB, down from 3.68 MB (#2611, #2618, #2622, #2625).
+
+#### Browser compatibility change
+
+- Because the `wasm32-wasip1` modules now use standardized WebAssembly `exnref` exceptions (#2618), in-browser execution requires Chrome/Edge 137+, Firefox 131+, or Safari 18.4+. Older browsers automatically fall back to the hosted server runner. Standalone WASI hosts need Node.js 24.15.0+ or 25+ (`--experimental-wasm-exnref` on Node.js 22–24.14), Wasmtime 47+, or Bun 1.3+.
+
+#### User-visible engine and host updates
+
+- **Encoding:** `TextDecoder` decodes `UTF-16LE`, `UTF-16BE` (#2592), and `x-user-defined` (#2591) natively alongside UTF-8.
+- **Events and abort signals:** `Event` exposes its phase constants, `initEvent`, and an own `isTrusted` property (true for abort events), `CustomEvent` is available (#2606), and `AbortSignal.any()` links to source signals and fires a source's `abort` event before its dependents' (#2613).
+- **Timers:** Real timers due at the same time fire in start order, and intervals reschedule after their callback and its queued microtasks have run (fake timers keep Vitest's creation-time/id order) (#2601).
+- **Console:** Typed arrays, `ArrayBuffer`, `SharedArrayBuffer`, and `DataView` format like `util.inspect` (#2605).
+- **JSON reporting:** Single-file and per-file `memory.heap.deltaAllocatedBytes` now measure from after engine creation, and `GocciaTestRunner`'s `timing.exec_ns` excludes engine startup (#2603).
+- **Memory accounting:** `HeapReserve` accounts for cell headers and alignment (#2624).
+- **Capabilities and sandbox:** `--allow-net` and `--deny-net` accept HTTP method-scoped rules such as `GET+HEAD example.com` (#2602), and `SandboxShell` adds pipelines, redirections, globs, expanded coreutils, safety hooks, and scoped `.cwd()` / `.env()` (#2604).
+
+### ⚡ Performance
+
+- perf(wasm): move to fpc-toolchain 3.3.1+14 for wasm32 br_table dispatch (#2625)
+- perf(wasm): optimize production wasm32-wasip1 modules with Binaryen wasm-opt (#2622)
+- perf(wasm): build WebAssembly modules with native exnref exceptions from fpc-toolchain 3.3.1+13 (#2618)
+- perf(wasm): avoid eager zero-fill and large fixed reservations on wasm32 (#2600)
+
+### 🌐 Website
+
+- docs: count 35,000+ tests, sync capability and AWFY docs, and add 0.20.0 release highlights (#2626)
+- perf(website): serve precompressed brotli-11 playground engine assets (#2611)
+- fix(website): align playground examples with current engine and docs (#2612)
+- fix(website,apps): report script time and GC allocations in playground run figures (#2603)
+
+### 🏗️ Internal
+
+- feat(perf): record runner hardware, keep per-run AWFY history, and compare barometer trends within CPU classes (#2615)
+- test(wpt): web-platform-tests' HTML atob, queueMicrotask, timers and structuredClone suites run in the test suite (#2614)
+- test(wpt): web-platform-tests' DOM events and abort suites run in the test suite (#2597)
+
+### 🐛 Fixed
+
+- fix(engine): account for cell headers and alignment in HeapReserve and collect in ROOM_PROBE (#2624)
+- fix(events): AbortSignal.any() links to source signals and fires the source's abort event before its dependents', as DOM says (#2613)
+- fix(console): format typed arrays, ArrayBuffer, SharedArrayBuffer, and DataView like util.inspect (#2605)
+- fix(events): Event has its phase constants, initEvent and an own isTrusted that is true for the abort event, and CustomEvent exists (#2606)
+- fix(timers): timers due at the same time run in the order they were started, an interval starting again when its callback returns (#2601)
+- fix(encoding): TextDecoder decodes UTF-16LE and UTF-16BE, natively beside UTF-8 (#2592)
+- fix(encoding): TextDecoder decodes x-user-defined, bytes 0x80-0xFF as U+F780-U+F7FF (#2591)
+
+### 🚀 Added
+
+- feat(sandbox): harden SandboxShell with pipelines, coreutils, safety hooks, and scoped .cwd()/.env() (#2604)
+- feat(capabilities): add HTTP method-scoped net rules (#2602)
+
 ## [0.19.0] - 2026-12-03
 
 ### ⚡ Performance
