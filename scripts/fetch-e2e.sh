@@ -754,7 +754,7 @@ const nested = settle(fetch('${BASE}/sleep/3000/nested', { signal: AbortSignal.a
 console.log([await direct, await any, await nested].join(','))
 " "TimeoutError early,TimeoutError early,TimeoutError early"
 
-check "a request whose AbortSignal.any() signal outlived two timeout sources is aborted by the one due first" 0 "
+check "a request whose AbortSignal.any() signal outlived two timeout sources is aborted by the one due first, then the other times out" 0 "
 const later = AbortSignal.timeout(400)
 const sooner = AbortSignal.timeout(100)
 const combined = AbortSignal.any([later, sooner])
@@ -768,7 +768,7 @@ const until = Date.now() + 600
 for (const _ of { [Symbol.iterator]: () => ({ next: () => ({ done: Date.now() >= until }) }) }) {}
 const result = await request
 console.log(result, events.join(','), later.aborted)
-" "sooner reason sooner,combined false"
+" "sooner reason sooner,combined,later true"
 
 check "requests sharing a timeout source past its deadline are aborted in deadline order, not request order" 0 "
 const sooner = AbortSignal.timeout(100)
