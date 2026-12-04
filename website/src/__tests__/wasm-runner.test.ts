@@ -177,6 +177,31 @@ describe.skipIf(!available)("runWasmRequest on real modules", () => {
   });
 
   test("stdout cap unwinds past native WebAssembly try_table handlers", async () => {
+    // Omit --output so GocciaRunner streams stdout and stderr directly during
+    // Engine.Run instead of buffering them until after the guest's try/catch.
+    const streamingFeatures = {
+      ...FEATURES,
+      loader: FEATURES.loader.filter((flag) => flag !== "--output"),
+    };
+    const controlStderr: string[] = [];
+    await runWasmRequest(
+      runner,
+      {
+        kind: "execute",
+        code: 'try { throw new Error("control"); } catch (e) { console.error("swallowed"); }',
+        options: OPTIONS,
+        features: streamingFeatures,
+      },
+      {
+        onOutput: (stream, data) => {
+          if (stream === "stderr") {
+            controlStderr.push(new TextDecoder().decode(data));
+          }
+        },
+      },
+    );
+    expect(controlStderr.join("")).toContain("swallowed");
+
     const stderr: string[] = [];
     const body = await runWasmRequest(
       runner,
@@ -184,7 +209,7 @@ describe.skipIf(!available)("runWasmRequest on real modules", () => {
         kind: "execute",
         code: 'try { console.log("x".repeat(300000)); } catch (e) { console.error("swallowed"); }',
         options: OPTIONS,
-        features: FEATURES,
+        features: streamingFeatures,
       },
       {
         onOutput: (stream, data) => {
