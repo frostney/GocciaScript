@@ -44,7 +44,7 @@ test("Headers", () => {
 test("Response", async () => {
   const r = expectClean(wire.construct("globalThis.Response", "body", { status: 201, statusText: "C", headers: { x: "1" } }));
   wire.covers("Response.prototype", r, [
-    ["status", [], 201], ["statusText", [], "C"], ["ok", [], true], ["headers", []], ["type", [], "basic"],
+    ["status", [], 201], ["statusText", [], "C"], ["ok", [], true], ["headers", []], ["type", [], "default"],
     ["url", [], ""], ["redirected", [], false], ["bodyUsed", [], false], ["body", []], ["clone", []],
   ]);
   expect(expectClean(await wire.invokeAsync("Response.prototype.text", r))).toBe("body");

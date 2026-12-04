@@ -15,8 +15,6 @@
 // #2642: Headers combines repeated names when it stores them, and iterates a
 //   snapshot through a generator.
 // #2643: Headers has no guard.
-// #2644: a Response made by script reports type "basic", and its constructor
-//   accepts any statusText.
 // #2645: fetch() refuses data: URLs.
 export default {
   "encoding/encodeInto.any.js": {
@@ -220,7 +218,6 @@ export default {
     "Ensure UTF-16 results in an error": { leftOut: "fetches from wptserve by a relative URL" },
   },
   "fetch/api/response/response-clone.any.js": {
-    "Check Response's clone with default values, without body": { issue: 2644 },
     "Check original response's body after cloning": { leftOut: "reads the body as a ReadableStream, which GocciaScript does not ship (#1562)" },
     "Check cloned response's body": { leftOut: "reads the body as a ReadableStream, which GocciaScript does not ship (#1562)" },
     "Cloned responses should provide the same data": { leftOut: "fetches from wptserve by a relative URL" },
@@ -240,13 +237,6 @@ export default {
     "Check response clone use structureClone for teed ReadableStreams (Float64Arraychunk)": { leftOut: "reads the body as a ReadableStream, which GocciaScript does not ship (#1562)" },
     "Check response clone use structureClone for teed ReadableStreams (DataViewchunk)": { leftOut: "reads the body as a ReadableStream, which GocciaScript does not ship (#1562)" },
   },
-  "fetch/api/response/response-error.any.js": {
-    "Throws TypeError when responseInit's statusText is \n": { issue: 2644 },
-    "Throws TypeError when responseInit's statusText is \u0100": { issue: 2644 },
-  },
-  "fetch/api/response/response-init-001.any.js": {
-    "Check default value for type attribute": { issue: 2644 },
-  },
   "fetch/api/response/response-init-contenttype.any.js": {
     "Default Content-Type for Response with FormData body": { leftOut: "needs FormData, which GocciaScript does not ship" },
     "Default Content-Type for Response with ReadableStream body": { leftOut: "reads the body as a ReadableStream, which GocciaScript does not ship (#1562)" },
@@ -255,22 +245,6 @@ export default {
   },
   "fetch/api/response/response-static-error.any.js": {
     "the 'guard' of the Headers instance should be immutable": { issue: 2643 },
-  },
-  "fetch/api/response/response-static-json.any.js": {
-    "Check response returned by static json() with init undefined": { issue: 2644 },
-    "Check response returned by static json() with init {\"status\":400}": { issue: 2644 },
-    "Check response returned by static json() with init {\"statusText\":\"foo\"}": { issue: 2644 },
-    "Check response returned by static json() with init {\"headers\":{}}": { issue: 2644 },
-    "Check response returned by static json() with init {\"headers\":{\"content-type\":\"foo/bar\"}}": { issue: 2644 },
-    "Check response returned by static json() with init {\"headers\":{\"x-foo\":\"bar\"}}": { issue: 2644 },
-  },
-  "fetch/api/response/response-static-redirect.any.js": {
-    "Check default redirect response": { issue: 2644 },
-    "Check response returned by static method redirect(), status = 301": { issue: 2644 },
-    "Check response returned by static method redirect(), status = 302": { issue: 2644 },
-    "Check response returned by static method redirect(), status = 303": { issue: 2644 },
-    "Check response returned by static method redirect(), status = 307": { issue: 2644 },
-    "Check response returned by static method redirect(), status = 308": { issue: 2644 },
   },
   "fetch/api/response/response-stream-with-broken-then.any.js": {
     "Attempt to inject {done: false, value: bye} via Object.prototype.then.": { leftOut: "reads the body as a ReadableStream, which GocciaScript does not ship (#1562)" },

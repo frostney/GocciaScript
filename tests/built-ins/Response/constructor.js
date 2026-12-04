@@ -19,9 +19,9 @@ describe("Response constructor", () => {
     expect(r.ok).toBe(true);
   });
 
-  test("type is basic", () => {
+  test("type is default", () => {
     const r = new Response();
-    expect(r.type).toBe("basic");
+    expect(r.type).toBe("default");
   });
 
   test("bodyUsed is initially false", () => {
@@ -55,6 +55,20 @@ describe("Response constructor", () => {
     const r = new Response(null, { status: 404 });
     expect(r.status).toBe(404);
     expect(r.ok).toBe(false);
+  });
+
+  test("statusText must be a reason-phrase", () => {
+    expect(new Response(null, { statusText: "Caf\u00e9\tOK" }).statusText).toBe("Caf\u00e9\tOK");
+    expect(() => new Response(null, { statusText: "a\nb" })).toThrow(TypeError);
+    expect(() => new Response(null, { statusText: "a\rb" })).toThrow(TypeError);
+    expect(() => new Response(null, { statusText: "\u0100" })).toThrow(TypeError);
+  });
+
+  test("type is default for every Response made by script", () => {
+    expect(Response.json({}).type).toBe("default");
+    expect(Response.redirect("https://example.com/").type).toBe("default");
+    expect(new Response().clone().type).toBe("default");
+    expect(Response.error().type).toBe("error");
   });
 
   test("accepts statusText in init", () => {

@@ -403,6 +403,7 @@
     if (typeof body === 'symbol') throw new TypeError('Cannot convert a Symbol value to a string');
     return { bytes: utf8(String(body)), type: 'text/plain;charset=UTF-8' };
   }
+  const REASON_PHRASE = /^[\t\x20-\x7e\x80-\xff]*$/;
   let makeResponse;
   class Response {
     #status = 200;
@@ -420,7 +421,10 @@
       const status = o.status === undefined ? 200 : Number(o.status);
       if (!(status >= 200 && status <= 599) || !NumberIsInteger(status))
         throw new RangeError(`Failed to construct 'Response': The status provided (${o.status}) is outside the range [200, 599].`);
-      const statusText = o.statusText === undefined ? '' : String(o.statusText);
+      // a ByteString that matches the reason-phrase production: HTAB, SP, VCHAR and obs-text
+      const statusText = o.statusText === undefined ? '' : byteString(o.statusText, "construct 'Response'");
+      if (RegExpPrototypeExec(REASON_PHRASE, statusText) === null)
+        throw new TypeError("Failed to construct 'Response': Invalid statusText");
       this.#status = status;
       this.#statusText = statusText;
       this.#headers = new Headers(o.headers);
@@ -439,7 +443,7 @@
     get statusText() { Response.#check(this, 'statusText'); return this.#statusText; }
     get ok() { Response.#check(this, 'ok'); return this.#status >= 200 && this.#status <= 299; }
     get headers() { Response.#check(this, 'headers'); return this.#headers; }
-    get type() { Response.#check(this, 'type'); return this.#type === 'default' ? 'basic' : this.#type; }
+    get type() { Response.#check(this, 'type'); return this.#type; }
     get url() { Response.#check(this, 'url'); return this.#url; }
     get redirected() { Response.#check(this, 'redirected'); return this.#redirected; }
     get bodyUsed() { Response.#check(this, 'bodyUsed'); return this.#used; }
