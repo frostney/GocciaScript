@@ -216,6 +216,13 @@ const CROSS_SURFACE_CONTRACT_ALLOWLIST = new Map<string, AllowlistEntry>([
     },
   ],
   [
+    "tests/built-ins/Response/headers-guard.js",
+    {
+      reason:
+        "one WHATWG Fetch headers-guard contract (response and immutable) across the Response constructor, error(), redirect(), json() and clone()",
+    },
+  ],
+  [
     "tests/built-ins/Date/prototype/receiver-branding.js",
     {
       reason:
