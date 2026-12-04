@@ -39,6 +39,7 @@
   const MapPrototypeForEach = uncurryThis(Map.prototype.forEach);
   const promiseResolve = Promise.resolve, promiseReject = Promise.reject;
   const PromiseResolve = (v) => apply(promiseResolve, Promise, [v]), PromiseReject = (e) => apply(promiseReject, Promise, [e]);
+  const queueMicrotaskFn = G.queueMicrotask;
   const TAP = Object.getPrototypeOf(Uint8Array.prototype), DVP = DataView.prototype;
   const TypedArrayPrototypeSet = uncurryThis(TAP.set);
   const taTag = uncurryThis(getter(TAP, SymToStringTag));
@@ -688,9 +689,9 @@
   }
 
   // ---------------- fetch ----------------
-  // docs/built-ins-fetch.md: GET, HEAD, and POST, the net capability judging every destination (Goccia.Fetch), a
-  // signal rejecting with its reason inside abort(), before the abort event. The requests run on host workers; the
-  // event loop settles them through settle below.
+  // docs/built-ins-fetch.md: GET, HEAD, and POST, the net capability judging every network destination (Goccia.Fetch),
+  // a signal rejecting with its reason inside abort(), before the abort event. A data: URL is answered here; the
+  // other requests run on host workers, and the event loop settles them through settle below.
   const pendingFetches = new Map();   // id -> { resolve, reject, signal }
   const getPending = Map.prototype.get, savePending = Map.prototype.set, forgetPending = Map.prototype.delete;
   const onFetchAbort = (id) => () => {
@@ -701,12 +702,6 @@
     pending.reject(shared.abortReason(pending.signal));
   };
   const REDIRECT_MODES = { follow: 0, error: 1, manual: 2 };
-  // a task the event loop runs once the microtasks drain: the timers' host task queue (timers.js), which the host
-  // loads after this prelude
-  const queueHostTask = (fn) => {
-    const tasks = shared.timers.hostTasks;
-    defineProperty(tasks, tasks.length, { __proto__: null, value: fn, writable: true, enumerable: true, configurable: true });
-  };
   // A promise-returning operation (Web IDL): an error converting or checking the arguments, or the net capability's
   // refusal, rejects the returned promise; fetch itself never throws. The checks run in fetch's own frame and the
   // rejection goes through the captured Promise.reject, so a call enters no more frames than the checks themselves
@@ -768,18 +763,21 @@
     if (dataURL !== null) {
       return new Promise((resolve, reject) => {
         if (signal !== null && shared.isAborted(signal)) { reject(shared.abortReason(signal)); return; }
-        let settled = false;
+        // the resolving functions until the request settles; the abort algorithm, which the signal keeps until it
+        // aborts, reaches only this record, so a settled request's promise and response are not kept with it
+        const pending = { resolve, reject };
+        const take = () => { const p = { resolve: pending.resolve, reject: pending.reject }; pending.resolve = null; pending.reject = null; return p; };
         // an abort algorithm, as for a network request: an abort before the response comes rejects inside abort()
-        if (signal !== null) shared.onAbort(signal, () => { if (!settled) { settled = true; reject(shared.abortReason(signal)); } });
-        // WHATWG Fetch, fetch finale: the response comes in a task of its own, after the caller's code and its
-        // microtasks, as a network response does
-        queueHostTask(() => {
-          if (settled) return;
-          settled = true;
+        if (signal !== null) shared.onAbort(signal, () => { if (pending.reject !== null) take().reject(shared.abortReason(signal)); });
+        // the response comes in a microtask after the call, so the caller's code after fetch() can still abort it;
+        // a network response's wait is not added, as nothing is read from the network
+        apply(queueMicrotaskFn, G, [() => {
+          if (pending.resolve === null) return;
+          const p = take();
           let response;
-          try { response = dataResponse(dataURL, method); } catch (error) { reject(error); return; }
-          resolve(response);
-        });
+          try { response = dataResponse(dataURL, method); } catch (error) { p.reject(error); return; }
+          p.resolve(response);
+        }]);
       });
     }
     return new Promise((resolve, reject) => {

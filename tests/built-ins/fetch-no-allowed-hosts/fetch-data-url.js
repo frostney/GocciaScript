@@ -48,9 +48,17 @@ describe("fetch of a data: URL", () => {
     const controller = new AbortController();
     const reason = new Error("stop");
     const pending = fetch("data:,a", { signal: controller.signal });
-    await Promise.resolve();
     controller.abort(reason);
     await expect(pending).rejects.toBe(reason);
+  });
+
+  test("resolves while the signal stays live, and a later abort changes nothing", async () => {
+    const controller = new AbortController();
+    const first = await fetch("data:,a", { signal: controller.signal });
+    const second = await fetch("data:,b", { signal: controller.signal });
+    controller.abort(new Error("late"));
+    expect(await first.text()).toBe("a");
+    expect(await second.text()).toBe("b");
   });
 
   test("keeps a quoted parameter and matches the base64 suffix in any case", async () => {
