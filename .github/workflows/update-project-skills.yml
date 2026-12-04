@@ -8,10 +8,10 @@ name: Update project Agent Skills
 # migrate (see the maintain-project-skills skill). Skills the lock does not
 # list are project-authored and are left alone.
 #
-# A pull request opened with the workflow's own token gets its pull_request runs held
-# (`action_required`), so a required check does not report until someone approves them:
-# `gh api -X POST repos/<owner>/<repo>/actions/runs/<run id>/approve`. A refresh it cannot finish
-# opens one issue in this repository, which the next run that finishes closes.
+# It publishes as the skills GitHub App (SKILLS_APP_ID, SKILLS_APP_PRIVATE_KEY), so the
+# pull request's runs start as for a person's push; with the workflow's own token GitHub
+# would hold them (`action_required`) until someone approved them. A refresh it cannot
+# finish opens one issue in this repository, which the next run that finishes closes.
 #
 # The reusable workflow is pinned by full commit SHA. To upgrade, read the
 # known-good-route diff between the old and new pin and change only the SHA
@@ -35,7 +35,7 @@ permissions:
 
 jobs:
   update:
-    uses: frostney/known-good-route/.github/workflows/update-project-skills.yml@8ee85dc5e42a2ce52c99c21a0aefd8748f98b0c1
+    uses: frostney/known-good-route/.github/workflows/update-project-skills.yml@8dff3c257048d9a382cafc0d88f1b8c84d87727b
     with:
       skills-root: "."
       skills-cli-version: "1.5.23"
@@ -46,3 +46,6 @@ jobs:
       normalize-lock-hashes: true
       pr-branch: "automation/update-agent-skills"
       pr-title: "chore(skills): sync provisioned skills"
+      app-id: ${{ vars.SKILLS_APP_ID }}
+    secrets:
+      app-private-key: ${{ secrets.SKILLS_APP_PRIVATE_KEY }}
