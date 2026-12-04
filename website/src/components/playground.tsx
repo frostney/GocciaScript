@@ -53,6 +53,7 @@ import {
   loadEngineChoice,
   runsInBrowser,
   saveEngineChoice,
+  WASM_EXNREF_MIN_BROWSERS,
 } from "@/lib/playground-engine";
 import { loadCode, saveCode } from "@/lib/playground-storage";
 import { runtimeTelemetryProperties } from "@/lib/run-telemetry";
@@ -1412,23 +1413,30 @@ export function Playground({
 
         {/* Only versions whose release published WebAssembly modules can run
             in the browser, and there they do by default (ADR 0247); the
-            visitor's choice here is remembered. A browser that cannot run
-            the modules gets no checkbox and runs on the server. */}
-        {offeredModule && browserSupported ? (
-          <CheckboxInput
-            className="pg-flag-toggle ml-3"
-            id={browserRunId}
-            label="Run in browser"
-            // Say what opting in costs: the first run downloads the module.
-            description={
-              offeredModule?.downloadBytes
-                ? `Downloads about ${formatBytes(offeredModule.downloadBytes)} once`
-                : "Downloads the engine once"
-            }
-            value={runInBrowser}
-            onChange={chooseEngine}
-            size="sm"
-          />
+            visitor's choice here is remembered. A browser without WebAssembly
+            exnref exceptions or workers runs on the server and sees why. */}
+        {offeredModule ? (
+          browserSupported ? (
+            <CheckboxInput
+              className="pg-flag-toggle ml-3"
+              id={browserRunId}
+              label="Run in browser"
+              // Say what opting in costs: the first run downloads the module.
+              description={
+                offeredModule?.downloadBytes
+                  ? `Downloads about ${formatBytes(offeredModule.downloadBytes)} once`
+                  : "Downloads the engine once"
+              }
+              value={runInBrowser}
+              onChange={chooseEngine}
+              size="sm"
+            />
+          ) : (
+            <span className="ml-3 text-xs text-muted-foreground">
+              Runs on server (browser engine requires {WASM_EXNREF_MIN_BROWSERS}
+              )
+            </span>
+          )
         ) : null}
 
         <div className="ml-auto flex items-center gap-2">

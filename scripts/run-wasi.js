@@ -1,7 +1,10 @@
 #!/usr/bin/env node
 // Runs a WASI preview 1 module, such as the wasm32-wasip1 build of
 // GocciaRunner or GocciaTestRunner (docs/webassembly.md), under Node's
-// node:wasi and exits with its exit code.
+// node:wasi and exits with its exit code. Modules built with native
+// WebAssembly exceptions (-CTwasmexceptions, exnref / try_table) require
+// Node.js 24.15.0+ or 25+ by default (--experimental-wasm-exnref on
+// Node.js 22 through 24.14).
 //
 //   node scripts/run-wasi.js [--dir <path>]... [--icu-data <directory>]
 //     [--fetch-device [--fetch-device-log <file>]] <module> [arguments...]
@@ -34,6 +37,15 @@ const USAGE = 'usage: node scripts/run-wasi.js [--dir <path>]... [--icu-data <di
   '[--fetch-device [--fetch-device-log <file>]] <module> [arguments...]';
 // where a module that links ICU looks for its data (ICU_WASI_DATA_DIRECTORY in source/shared/ICU.pas)
 const ICU_DATA_DIRECTORY = '/.goccia/icu';
+// Minimal valid WebAssembly module containing a tag and try_table (catch 0 0),
+// used to explain a CompileError when the Node.js runtime lacks exnref support.
+const WASM_EXNREF_PROBE = new Uint8Array([
+  0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+  0x01, 0x04, 0x01, 0x60, 0x00, 0x00,
+  0x03, 0x02, 0x01, 0x00,
+  0x0d, 0x03, 0x01, 0x00, 0x00,
+  0x0a, 0x0f, 0x01, 0x0d, 0x00, 0x02, 0x40, 0x1f, 0x40, 0x01, 0x00, 0x00, 0x00, 0x01, 0x0b, 0x0b, 0x0b,
+]);
 
 function parseArguments(argv) {
   const dirs = [];
@@ -86,7 +98,20 @@ async function main() {
       preopens,
       returnOnExit: true,
     });
-    const compiled = await WebAssembly.compile(fs.readFileSync(modulePath));
+    let compiled;
+    try {
+      compiled = await WebAssembly.compile(fs.readFileSync(modulePath));
+    } catch (error) {
+      if (error instanceof WebAssembly.CompileError && !WebAssembly.validate(WASM_EXNREF_PROBE)) {
+        throw new Error(
+          `${modulePath} requires native WebAssembly exceptions (exnref / try_table); ` +
+          `this Node.js (${process.version}) does not have them enabled. ` +
+          'Use Node.js 24.15+ or 25+, or pass --experimental-wasm-exnref on Node.js 22–24.14.',
+          { cause: error },
+        );
+      }
+      throw error;
+    }
     const imports = device ? device.wrap(wasi.getImportObject()) : wasi.getImportObject();
     const instance = await WebAssembly.instantiate(compiled, imports);
     if (device) device.setMemory(instance.exports.memory);
