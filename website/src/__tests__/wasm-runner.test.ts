@@ -35,10 +35,11 @@ import {
 
 const OPTIONS = { asi: true, compatVar: false, compatFunction: false };
 
-/** A script that never returns to the engine's own timeout check soon
- *  enough: an endless iterator, so no loop compatibility flag is needed. */
+/** A script that waits past the worker's wall-clock limit without hitting
+ *  the playground's 50M instruction cap first (under fpc-toolchain 3.3.1+14,
+ *  a tight JS loop reaches 50M instructions well under 1 s). */
 const NEVER_ENDS =
-  "const endless = { [Symbol.iterator]: () => ({ next: () => ({ done: false, value: 0 }) }) };\nfor (const _ of endless) {}\n";
+  "Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 60_000);\n";
 
 /** A lookup around a prototype cycle closed through a Proxy recurses with
  *  no limit of its own, overflowing the host's stack (docs/webassembly.md). */

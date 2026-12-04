@@ -34,9 +34,11 @@ GOCCIA_WASM_ICU=build/wasm-icu FPC_TARGET_CPU=wasm32 FPC_TARGET_OS=wasip1 ./buil
 `build.pas` links them with `wasm-ld` ([ADR 0244](adr/0244-webassembly-modules-link-with-wasm-ld.md)) and compiles
 them with native WebAssembly exceptions (`-CTwasmexceptions`, standardized `exnref` / `try_table`,
 [ADR 0255](adr/0255-webassembly-modules-use-native-webassembly-exceptions.md)): for `FPC_TARGET_OS=wasip1` it passes
-`-Xe` and `-CTwasmexceptions`. `fpc-toolchain` `3.3.1+13` ships `wasm-ld` in its `cross/bin` and matching `exnref`
+`-Xe` and `-CTwasmexceptions`. `fpc-toolchain` `3.3.1+14` ships `wasm-ld` in its `cross/bin`, matching `exnref`
 RTL/package units selected by `fpc.cfg` while keeping wasi-sdk 34's `noeh` C++ libraries so `-fno-exceptions` ICU4C
-links unchanged. `wasm-ld` leaves out the functions, data and imports nothing references, and `--prod`'s `-Xs` strips
+links unchanged, and selective `goto` lowering that keeps `br_table` jump tables in labeled procedures such as the VM
+dispatch loops ([ADR 0257](adr/0257-webassembly-builds-use-fpc-toolchain-3-3-1-14-br-table-dispatch.md)). `wasm-ld`
+leaves out the functions, data and imports nothing references, and `--prod`'s `-Xs` strips
 the name section; a development build keeps it, so a trap names its functions, but carries no DWARF, since `wasm-ld`
 cannot read the symbols FreePascal writes for it. `wasm-ld` puts the 8 MB stack at the bottom of linear memory, below
 the static data, so a stack that overflows traps instead of overwriting that data.
@@ -69,8 +71,8 @@ The module runs without threads, sockets or FFI:
 - Files run one at a time on the main thread.
 - `--timeout` is checked from the instruction counter, which then counts every instruction, and from the native
   loops that poll for an interrupt, such as the regular expression matcher and BigInt arithmetic: a run with a
-  timeout takes no fast path, about 1.8 times as long on a hot loop. A run with `--max-instructions` counts them
-  anyway.
+  timeout takes the slow dispatch path, about 2.2 times as long across AWFY (up to 3.5 times on a tight loop). A run
+  with `--max-instructions` counts them anyway.
 - `fetch` goes through the host's fetch device when it offers one ([Fetch through the host](#fetch-through-the-host)),
   and fails without connecting otherwise; provider imports always do. `Atomics.wait` and `Atomics.waitAsync` can only time out,
   asleep until their timeout or the run's deadline, as no other agent runs; `$262.agent.start` and a nested sandbox
@@ -201,6 +203,22 @@ branches on `WASI`.
 | `GOCCIA_HIDDEN_CALL_STACK` | call stack in linear memory | the native stack guard counts nested calls (`NATIVE_DEPTH_MAX` in `Goccia.Core`) instead of reading addresses |
 
 The clocks read WASI's `clock_time_get` to the nanosecond (`TimingUtils`).
+
+## Performance and footprint
+
+On `darwin/arm64` under `Node.js v24.18.0` WASI, the shipped ICU-linked `--prod` `GocciaRunner` module built with
+`fpc-toolchain` `3.3.1+14`, `-CTwasmexceptions`, and Binaryen `wasm-opt` measures:
+
+- **Size:** 12.02 MB raw, 3.24 MB gzip-9, 2.29 MB brotli-11 (`GocciaTestRunner`: 11.98 MB raw, 2.27 MB brotli-11).
+- **Startup (empty script):** 4.5 ms `WebAssembly.compile`, 60 ms cold Node WASI subprocess, 18.4 ms cold
+  `--output=json` `timing.total_ns`, 5.8 ms warm precompiled instantiate + `_start`.
+- **Execution (14 AWFY workloads, geomean):** 0.95x of the native `darwin/arm64` interpreter (`GOCCIA_JIT=0`), and
+  0.62x of QuickJS-ng v0.18.0 `qjs-wasi.wasm` under the manifest warm protocol (0.68x when every workload is warmed
+  past V8 TurboFan tier-up, 0.80x under `--no-liftoff`). With `--timeout` enabled (the playground's slow dispatch
+  path), execution is 1.35x of untimed `qjs-wasi.wasm`.
+
+Full per-workload figures and methodology live in
+[ADR 0257](adr/0257-webassembly-builds-use-fpc-toolchain-3-3-1-14-br-table-dispatch.md).
 
 ## Publishing
 

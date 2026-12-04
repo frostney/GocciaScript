@@ -57,7 +57,11 @@ FPC-SAFESEH 2
 # exception stack-pointer restoration and ogwasm target_features, all for
 # WebAssembly): each of the 142 objects below hashes the same as in 3.3.1+12,
 # so the 3.3.1+10 audit holds.
-version 3.3.1+13
+#
+# 3.3.1+14 (patch 0155: wasm32 selective goto lowering and br_table with labels,
+# touching only compiler/wasm32/): each of the 142 objects below hashes the same
+# as in 3.3.1+13, so the 3.3.1+10 audit holds.
+version 3.3.1+14
 target i386-win32
 
 object fcl-base/contnrs.o d428913b0f1e5df6305e272ea1f0761e4b1cc9920caa64d7bb259255c9e7482d
