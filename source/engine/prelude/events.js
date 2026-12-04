@@ -404,15 +404,18 @@
       shared.isAborted = (s) => s.#aborted;
       // the fetch pump found a timeout signal's deadline passed while a request waited on it: its timer task, on the
       // wall clock the request's I/O keeps. A dependent signal (AbortSignal.any's) has no deadline of its own: its
-      // sources that are timeout signals past theirs time out, and their abort reaches it (#2635)
-      const expire = (s) => { if (s.#deadline >= 0 && !s.#aborted && n.hrNow() >= s.#deadline) s.#timeOut(); };
+      // source due first times out, as its timer task would have run first, and its abort reaches the dependent (#2635)
       shared.expireTimeout = (s) => {
-        if (!s.#dependent) { expire(s); return; }
-        const sources = copyList(s.#sources);
-        for (let i = 0; i < sources.length && !s.#aborted; i++) {
-          const source = ReflectApply(weakDeref, sources[i], []);
-          if (source !== undefined) expire(source);
+        let due = s;
+        if (s.#dependent) {
+          due = null;
+          for (let i = 0; i < s.#sources.length; i++) {
+            const source = ReflectApply(weakDeref, s.#sources[i], []);
+            if (source !== undefined && source.#deadline >= 0 && !source.#aborted && (due === null || source.#deadline < due.#deadline)) due = source;
+          }
+          if (due === null) return;
         }
+        if (due.#deadline >= 0 && !due.#aborted && n.hrNow() >= due.#deadline) due.#timeOut();
       };
       shared.abortReason = (s) => s.#reason;
       // the milliseconds left on an AbortSignal.timeout signal, for fetch's worker: for a dependent signal the least

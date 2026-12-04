@@ -754,6 +754,22 @@ const nested = settle(fetch('${BASE}/sleep/3000/nested', { signal: AbortSignal.a
 console.log([await direct, await any, await nested].join(','))
 " "TimeoutError early,TimeoutError early,TimeoutError early"
 
+check "a request whose AbortSignal.any() signal outlived two timeout sources is aborted by the one due first" 0 "
+const later = AbortSignal.timeout(400)
+const sooner = AbortSignal.timeout(100)
+const combined = AbortSignal.any([later, sooner])
+const events = []
+later.onabort = () => events.push('later')
+sooner.onabort = () => events.push('sooner')
+combined.onabort = () => events.push('combined')
+const request = fetch('${BASE}/sleep/3000/two', { signal: combined }).then(() => 'answered', (e) => e === sooner.reason ? 'sooner reason' : 'other reason')
+const until = Date.now() + 600
+// busy without yielding past both deadlines: an iterator that ends once the time has passed
+for (const _ of { [Symbol.iterator]: () => ({ next: () => ({ done: Date.now() >= until }) }) }) {}
+const result = await request
+console.log(result, events.join(','), later.aborted)
+" "sooner reason sooner,combined false"
+
 check "slow answers past two seconds arrive, with no signal, a controller's signal, or after waiting" 0 "
 await fetch('${BASE}/arrivals-reset')
 const controller = new AbortController()
