@@ -227,13 +227,15 @@
     for (let i = a; i < b; i++) r += v[i];
     return r;
   };
-  // Web IDL ByteString: ToString (a Symbol is a TypeError), then every code unit at most U+00FF. A loop rather than
-  // a RegExp, whose match would replace the script's RegExp.$1 and lastMatch
+  // Web IDL ByteString: ToString (a Symbol is a TypeError), then every code unit at most U+00FF. The scan is the
+  // native RegExp's, as a loop in the prelude makes a large header value slow: a valid value finds no match, which
+  // leaves the script's RegExp.$1 and lastMatch alone; only a value refused anyway records one (#2649)
+  const NON_BYTE = /[^\x00-\xff]/;
   const byteString = (v, what) => {
     if (typeof v === 'symbol') throw new TypeError(`Failed to ${what}: a Symbol cannot be converted to a ByteString`);
     const s = String(v);
-    for (let i = 0; i < s.length; i++)
-      if (s[i] > '\xff') throw new TypeError(`Failed to ${what}: the value contains a character greater than 255`);
+    if (RegExpPrototypeExec(NON_BYTE, s) !== null)
+      throw new TypeError(`Failed to ${what}: the value contains a character greater than 255`);
     return s;
   };
   // WHATWG Fetch, a header value: no NUL, CR or LF once normalized
