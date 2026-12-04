@@ -83,6 +83,15 @@ describe("structuredClone transfer", () => {
     expect(c.tracking.length).toBe(3);
   });
 
+  test("a DataView reached first after a getter grew its resizable buffer fits the clone", () => {
+    const b = new ArrayBuffer(4, { maxByteLength: 16 });
+    const value = { buffer: b, get view() { b.resize(8); return new DataView(b, 6, 2); } };
+    const c = structuredClone(value, { transfer: [b] });
+    expect(c.view.byteLength).toBe(2);
+    expect(c.view.buffer).toBe(c.buffer);
+    expect(c.buffer.byteLength).toBe(8);
+  });
+
   test("a buffer shrunk and grown again during serialization clones at its final length", () => {
     const b = new ArrayBuffer(8, { maxByteLength: 16 });
     const value = {
@@ -113,11 +122,26 @@ describe("structuredClone transfer", () => {
     expect(b.detached).toBe(false);
   });
 
-  test("a SharedArrayBuffer, a typed array or a plain object cannot be transferred", () => {
+  test("a SharedArrayBuffer cannot be transferred, and nothing is detached", () => {
     const b = new ArrayBuffer(4);
     expectDataCloneError(() => structuredClone(1, { transfer: [b, new SharedArrayBuffer(4)] }));
+    expect(b.detached).toBe(false);
+  });
+
+  test("a typed array cannot be transferred, only its buffer", () => {
+    const b = new ArrayBuffer(4);
     expectDataCloneError(() => structuredClone(1, { transfer: [b, new Uint8Array(4)] }));
+    expect(b.detached).toBe(false);
+  });
+
+  test("a plain object cannot be transferred", () => {
+    const b = new ArrayBuffer(4);
     expectDataCloneError(() => structuredClone(1, { transfer: [b, {}] }));
+    expect(b.detached).toBe(false);
+  });
+
+  test("a Blob, which is serializable but not transferable, cannot be transferred", () => {
+    const b = new ArrayBuffer(4);
     expectDataCloneError(() => structuredClone(1, { transfer: [b, new Blob()] }));
     expect(b.detached).toBe(false);
   });
@@ -136,21 +160,43 @@ describe("structuredClone transfer", () => {
     expect(a.detached).toBe(true);
   });
 
-  test("the transfer member converts as a sequence of objects", () => {
+  test("the transfer member is any iterable of objects", () => {
     const b = new ArrayBuffer(2);
     const c = structuredClone(b, { transfer: new Set([b]) });
     expect(c.byteLength).toBe(2);
     expect(b.detached).toBe(true);
-    expect(() => structuredClone(1, { transfer: [1] })).toThrow(TypeError);
-    expect(() => structuredClone(1, { transfer: 1 })).toThrow(TypeError);
-    expect(() => structuredClone(1, { transfer: {} })).toThrow(TypeError);
-    expect(() => structuredClone(1, 1)).toThrow(TypeError);
   });
 
-  test("no options, null options and an absent transfer member transfer nothing", () => {
+  test("a transfer list entry that is not an object is a TypeError", () => {
+    expect(() => structuredClone(1, { transfer: [1] })).toThrow(TypeError);
+  });
+
+  test("a transfer member that is not iterable is a TypeError", () => {
+    expect(() => structuredClone(1, { transfer: 1 })).toThrow(TypeError);
+    expect(() => structuredClone(1, { transfer: {} })).toThrow(TypeError);
+    expect(() => structuredClone(1, { transfer: null })).toThrow(TypeError);
+  });
+
+  test("options that are neither an object, undefined nor null are a TypeError", () => {
+    expect(() => structuredClone(1, 1)).toThrow(TypeError);
+    expect(() => structuredClone(1, "transfer")).toThrow(TypeError);
+  });
+
+  test("no options transfer nothing", () => {
     const b = new ArrayBuffer(2);
     structuredClone(b);
+    structuredClone(b, undefined);
+    expect(b.detached).toBe(false);
+  });
+
+  test("null options transfer nothing", () => {
+    const b = new ArrayBuffer(2);
     structuredClone(b, null);
+    expect(b.detached).toBe(false);
+  });
+
+  test("an absent or undefined transfer member transfers nothing", () => {
+    const b = new ArrayBuffer(2);
     structuredClone(b, {});
     structuredClone(b, { transfer: undefined });
     expect(b.detached).toBe(false);
