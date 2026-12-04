@@ -15,6 +15,11 @@ describe("Headers.prototype.get", () => {
     expect(h.get("CONTENT-TYPE")).toBe("text/plain");
   });
 
+  test("joins the Set-Cookie values with a comma and a space", () => {
+    const h = new Headers([["Set-Cookie", "a=1"], ["Set-Cookie", "b=2"]]);
+    expect(h.get("set-cookie")).toBe("a=1, b=2");
+  });
+
   test("returns null for missing header", () => {
     const h = new Headers();
     expect(h.get("x-missing")).toBeNull();
