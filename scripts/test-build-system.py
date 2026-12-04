@@ -11,6 +11,7 @@ from pathlib import Path
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 
 REPO = Path(__file__).resolve().parents[1]
@@ -39,6 +40,8 @@ with tempfile.TemporaryDirectory(prefix="goccia-build-check-") as directory:
         "import json, os, pathlib, subprocess, sys, time\n" +
         "if sys.argv[1:] == ['-iV'] and os.environ.get('GOCCIA_BUILD_CHECK_FPC_VERSION'):\n" +
         "    print(os.environ['GOCCIA_BUILD_CHECK_FPC_VERSION']); sys.exit(0)\n" +
+        "if '-Pwasm32' in sys.argv[1:] and '-iTP' in sys.argv[1:]:\n" +
+        "    print('wasm32 wasip1'); sys.exit(0)\n" +
         f"if any(a.startswith('-i') for a in sys.argv[1:]): os.execv({FPC!r}, [{FPC!r}] + sys.argv[1:])\n" +
         f"trace = pathlib.Path({str(root / 'trace')!r}) / str(os.getpid())\n" +
         "start = time.monotonic()\n" +
@@ -235,6 +238,107 @@ with tempfile.TemporaryDirectory(prefix="goccia-build-check-") as directory:
     assert refusal in result.stderr and refusal not in result.stdout, (result.stdout, result.stderr)
     assert not traces()
     del env["GOCCIA_BUILD_CHECK_FPC_VERSION"]
+
+    # wasm32-wasip1 --prod builds validate GOCCIA_WASM_OPT up front, pass
+    # wasm-ld compaction flags (plus target_features only when wasm-opt runs),
+    # and clean up on wasm-opt failure without leaving an unoptimized artifact.
+    (prelude_dir / "url.js").write_bytes(b"void 0;\n")
+    (root / "source/app/GocciaRunner.dpr").write_text("program GocciaRunner; begin end.\n")
+    wasm_env = dict(env,
+                    GOCCIA_BUILD_CHECK_FPC_VERSION="3.3.1",
+                    FPC_TARGET_CPU="wasm32",
+                    FPC_TARGET_OS="wasip1")
+    # Fake cross-compile mode in the fpc wrapper when -Pwasm32 is passed:
+    # write a dummy output file instead of invoking real wasm32 cross-compile.
+    wasm_wrapper = root / "bin/fpc"
+    wasm_wrapper.write_text(f"#!{sys.executable}\n" +
+        "import json, os, pathlib, subprocess, sys, time\n" +
+        "if sys.argv[1:] == ['-iV'] and os.environ.get('GOCCIA_BUILD_CHECK_FPC_VERSION'):\n" +
+        "    print(os.environ['GOCCIA_BUILD_CHECK_FPC_VERSION']); sys.exit(0)\n" +
+        "if '-Pwasm32' in sys.argv[1:] and '-iTP' in sys.argv[1:]:\n" +
+        "    print('wasm32 wasip1'); sys.exit(0)\n" +
+        f"if any(a.startswith('-i') for a in sys.argv[1:]): os.execv({FPC!r}, [{FPC!r}] + sys.argv[1:])\n" +
+        f"trace = pathlib.Path({str(root / 'trace')!r}) / f'{{os.getpid()}}-{{time.monotonic_ns()}}'\n" +
+        "trace.write_text(json.dumps({'args': sys.argv[1:]}))\n" +
+        "if '-Pwasm32' in sys.argv[1:]:\n" +
+        "    out = next(a[2:] for a in sys.argv[1:] if a.startswith('-o'))\n" +
+        "    pathlib.Path(out).parent.mkdir(parents=True, exist_ok=True)\n" +
+        "    pathlib.Path(out).write_bytes(b'raw-wasm-bytes')\n" +
+        "    sys.exit(0)\n" +
+        "out = next((a[2:] for a in sys.argv[1:] if a.startswith('-o')), None)\n" +
+        "if out and 'build/engine/host/' in out:\n" +
+        "    # Stub host binary that writes an empty snapshot when GOCCIA_SNAPSHOT_OUT is set.\n" +
+        "    p = pathlib.Path(out); p.parent.mkdir(parents=True, exist_ok=True)\n" +
+        f"    p.write_text('#!{sys.executable}\\nimport os, pathlib\\n'"
+        "        's = os.environ.get(\"GOCCIA_SNAPSHOT_OUT\")\\n'"
+        "        'if s: pathlib.Path(s).write_bytes(bytes([0]))\\n')\n" +
+        "    p.chmod(0o755); sys.exit(0)\n" +
+        f"sys.exit(subprocess.run([{FPC!r}] + sys.argv[1:]).returncode)\n")
+    wasm_wrapper.chmod(0o755)
+
+    def run_wasm(*args, extra_env=None, success=True):
+        run_env = dict(wasm_env, **(extra_env or {}))
+        result = subprocess.run([str(tool), *args], cwd=root, env=run_env,
+                                capture_output=True, text=True, timeout=60)
+        output = result.stdout + result.stderr
+        assert (result.returncode == 0) == success, (args, result.returncode, output)
+        return output
+
+    # 1. GOCCIA_WASM_OPT=1 with no wasm-opt on PATH fails before compiling.
+    clear_trace()
+    out = run_wasm("--prod", "runner",
+                   extra_env={"GOCCIA_WASM_OPT": "1", "PATH": str(root / "bin")},
+                   success=False)
+    assert "GOCCIA_WASM_OPT requires wasm-opt" in out and not traces(), out
+
+    # 2. Missing explicit path fails before compiling (does not search PATH).
+    clear_trace()
+    out = run_wasm("--prod", "runner",
+                   extra_env={"GOCCIA_WASM_OPT": str(root / "no/such/wasm-opt")},
+                   success=False)
+    assert "GOCCIA_WASM_OPT requires wasm-opt" in out and not traces(), out
+
+    # 3. GOCCIA_WASM_OPT=0 skips wasm-opt and omits target_features retention.
+    clear_trace()
+    out = run_wasm("--prod", "runner", extra_env={"GOCCIA_WASM_OPT": "0"})
+    wasm_args = [r["args"] for r in traces() if "-Pwasm32" in r["args"]][0]
+    assert "-k--compress-relocations" in wasm_args and "-k-O2" in wasm_args, wasm_args
+    assert "-k--keep-section=target_features" not in wasm_args, wasm_args
+    assert (root / "build/GocciaRunner").read_bytes() == b"raw-wasm-bytes"
+
+    # 4. Working wasm-opt keeps target_features, runs with capped single-caller
+    #    inlining, and replaces the linked output cleanly.
+    opt_log = root / "wasm-opt-args.json"
+    stub_ok = root / "wasm-opt-ok"
+    stub_ok.write_text(f"#!{sys.executable}\nimport json, pathlib, sys\n"
+        f"pathlib.Path({str(opt_log)!r}).write_text(json.dumps(sys.argv[1:]))\n"
+        "o = sys.argv[sys.argv.index('-o') + 1]\n"
+        "pathlib.Path(o).write_bytes(b'opt-wasm')\n")
+    stub_ok.chmod(0o755)
+    clear_trace()
+    out = run_wasm("--prod", "runner", extra_env={"GOCCIA_WASM_OPT": str(stub_ok)})
+    wasm_args = [r["args"] for r in traces() if "-Pwasm32" in r["args"]][0]
+    assert "-k--keep-section=target_features" in wasm_args, wasm_args
+    opt_args = json.loads(opt_log.read_text())
+    assert "-O3" in opt_args and "--one-caller-inline-max-function-size=100" in opt_args, opt_args
+    assert "--strip-target-features" in opt_args, opt_args
+    assert (root / "build/GocciaRunner").read_bytes() == b"opt-wasm"
+    assert not (root / "build/GocciaRunner.wasm-opt.tmp").exists()
+
+    # 5. Failing wasm-opt deletes both temp and unoptimized output and prints
+    #    no stale-FPC hint even if wasm-opt reports "internal error".
+    stub_fail = root / "wasm-opt-fail"
+    stub_fail.write_text(f"#!{sys.executable}\nimport sys\n"
+        "print('internal error: synthetic failure', file=sys.stderr)\nsys.exit(1)\n")
+    stub_fail.chmod(0o755)
+    clear_trace()
+    out = run_wasm("--prod", "runner",
+                   extra_env={"GOCCIA_WASM_OPT": str(stub_fail)},
+                   success=False)
+    assert "wasm-opt failed for build/GocciaRunner" in out, out
+    assert "stale FPC build state" not in out, out
+    assert not (root / "build/GocciaRunner").exists()
+    assert not (root / "build/GocciaRunner.wasm-opt.tmp").exists()
 
 # Two checkouts launch the real ./build.pas, shebang and all, at the same
 # moment. instantfpc caches a compiled script under its file name, so a cache

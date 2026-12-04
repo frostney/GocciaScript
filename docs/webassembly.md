@@ -41,6 +41,15 @@ the name section; a development build keeps it, so a trap names its functions, b
 cannot read the symbols FreePascal writes for it. `wasm-ld` puts the 8 MB stack at the bottom of linear memory, below
 the static data, so a stack that overflows traps instead of overwriting that data.
 
+Production builds (`--prod`) also pass `--compress-relocations` and `-O2` to `wasm-ld`, and run Binaryen's
+`wasm-opt -O3 --one-caller-inline-max-function-size=100 --strip-target-features` when `wasm-opt` is available
+([ADR 0256](adr/0256-optimize-production-webassembly-modules-with-binaryen-wasm-opt.md)). Install the pinned Binaryen
+release locally with `bash scripts/install-binaryen.sh build/binaryen` and put `build/binaryen/bin` on `PATH` (or set
+`GOCCIA_WASM_OPT=/path/to/wasm-opt`; `GOCCIA_WASM_OPT=0` skips `wasm-opt` and `GOCCIA_WASM_OPT=1` requires it, as CI
+does). `wasm-ld` keeps the `target_features` custom section when `wasm-opt` will run so Binaryen auto-detects the
+exact WebAssembly feature set emitted by FPC and ICU4C, then `--strip-target-features` removes it from the final
+module.
+
 ### Runtime and browser support
 
 Because the modules use standardized native WebAssembly exceptions (`exnref` / `try_table`), hosts must support the

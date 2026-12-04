@@ -581,12 +581,34 @@ jobs:
           path: build/wasm-icu
           key: ${{ steps.wasm-icu.outputs.cache-primary-key }}
 
+      - name: Restore Binaryen (wasm-opt)
+        id: binaryen
+        uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5
+        with:
+          path: build/binaryen
+          key: binaryen-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/install-binaryen.sh') }}
+
+      - name: Install Binaryen (wasm-opt)
+        if: steps.binaryen.outputs.cache-hit != 'true'
+        run: bash scripts/install-binaryen.sh build/binaryen
+
+      - name: Save Binaryen (wasm-opt)
+        if: steps.binaryen.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5
+        with:
+          path: build/binaryen
+          key: ${{ steps.binaryen.outputs.cache-primary-key }}
+
       - name: Build GocciaRunner and GocciaTestRunner for wasm32-wasip1
         env:
           FPC_TARGET_CPU: wasm32
           FPC_TARGET_OS: wasip1
           GOCCIA_WASM_ICU: build/wasm-icu
-        run: ./build.pas --prod runner testrunner
+          GOCCIA_WASM_OPT: '1'
+        run: |
+          export PATH="$GITHUB_WORKSPACE/build/binaryen/bin:$PATH"
+          ./build.pas --prod runner testrunner
 
       - name: Check the modules' imports, timeout and Intl
         if: matrix.shard == 1
