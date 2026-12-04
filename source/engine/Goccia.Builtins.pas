@@ -857,8 +857,8 @@ begin
     end
     else
     begin
-      { the elements (holes) are allocated at once: refused before they are when they do not fit }
-      if not ReserveHeap(ValueArrayBytes(Trunc(D))) then Exit(False);
+      { the elements (holes) and Array object are allocated at once: refused before they are when they do not fit }
+      if not ReserveHeap(ValueArrayBytes(Trunc(D)) + ObjectCellBytes) then Exit(False);
       A := NewArray(Trunc(D), Trunc(D));
     end;
   end

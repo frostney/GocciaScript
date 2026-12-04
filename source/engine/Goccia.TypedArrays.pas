@@ -173,6 +173,7 @@ begin
   { the bytes count against Goccia.gc.maxBytes (a resizable buffer's up to its maximum, which it holds),
     including the TBytesCell header and ArrayBuffer object cell NewBuffer allocates }
   PushRoot(P);
+  RootShapeFor(RootAt(TempTop - 1));
   if not HeapReserve(BufferBytes(Max(Len, MaxLen)), Max(Len, MaxLen)) then
   begin
     PopRoots(1);
@@ -387,6 +388,8 @@ var B: TValue;
 begin
   if Len * TAElemSize[Kind] > MAX_ALLOC then Exit(ThrowError('RangeError', 'Invalid typed array length: ' + IntToStr(Len)));
   PushRoot(Proto);
+  RootShapeFor(ArrayBufferProtoV);
+  RootShapeFor(RootAt(TempTop - 1));
   { AllocateTypedArrayBuffer's AllocateArrayBuffer: the bytes count against the memory limit as AllocBuffer's do,
     including the backing TBytesCell and both wrapper objects }
   if not HeapReserve(BufferBytes(Len * TAElemSize[Kind]) + ObjectCellBytes, Len * TAElemSize[Kind]) then

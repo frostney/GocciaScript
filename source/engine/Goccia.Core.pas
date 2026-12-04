@@ -2458,9 +2458,9 @@ begin
   if Cap64 > MaxLen then Cap64 := Total;
 
   PushRoot(MkPtr(S));
-  if not HeapReserve(StringBytes(Cap64)) then
+  if not HeapReserve(StringBytes(Cap64) + StringBytes(6)) then
   begin
-    if (Cap64 > Total) and HeapReserve(StringBytes(Total)) then
+    if (Cap64 > Total) and HeapReserve(StringBytes(Total) + StringBytes(6)) then
       Cap64 := Total
     else
     begin
