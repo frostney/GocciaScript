@@ -259,10 +259,12 @@ A `Headers` object has WHATWG Fetch's guard. A `Response` made by `new Response(
 
 `Response` implements the focused [WHATWG Fetch `Response` interface](https://fetch.spec.whatwg.org/#response-class):
 
-- metadata: `status`, `statusText`, `ok`, `url`, `headers`, `type`, and `redirected`;
+- metadata: `status`, `statusText`, `ok`, `url`, `headers`, `type` (`"default"` for a response made by script, `"error"` for `Response.error()`, `"basic"` for one `fetch` returns), and `redirected`;
 - body state: `bodyUsed`;
 - buffered body methods: `text()`, `json()`, `arrayBuffer()`, `bytes()`, and `blob()`;
 - `clone()`, which copies an unread body;
 - construction: `new Response(body?, init?)`, `Response.error()`, `Response.json(data, init?)` (content type `application/json` unless `init.headers` names one) and `Response.redirect(url, status?)`.
+
+`init.statusText` is a ByteString that must match HTTP's reason-phrase (tabs, spaces, visible ASCII and bytes 0x80 to 0xFF); anything else, such as a line break or a code unit above U+00FF, is a `TypeError`.
 
 There is no `Response.body` `ReadableStream` (`body` reads `null`) and no `formData()`. The body is fully buffered and can be consumed once.

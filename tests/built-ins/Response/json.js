@@ -1,5 +1,5 @@
 /*---
-description: Response.json serializes its data and gives the response the application/json content type
+description: Response.json makes a response of type default with its data serialized and the application/json content type
 features: [fetch]
 ---*/
 
@@ -10,6 +10,10 @@ describe("Response.json", () => {
     expect(r.headers.get("content-type")).toBe("application/json");
     expect(r.headers.get("x-a")).toBe("1");
     expect(await r.json()).toEqual({ a: 1 });
+  });
+
+  test("has type default", () => {
+    expect(Response.json({}).type).toBe("default");
   });
 
   test("keeps a content type init names", () => {
