@@ -53,9 +53,9 @@ const
   { the instructions an inlined callee's code may embed: the baseline's code of these uses neither its template's
     constants nor its inline caches nor its strictness (a call's frame, an operator's helper, typeof's atoms, an
     element read; not an element store, whose helper reads the frame's strictness) }
-  OINL_EMBED = [opCall, opNew, opTypeof, opNot, opAdd, opSub, opMul, opDiv, opMod, opBitAnd, opBitOr, opBitXor, opShl,
-    opShr, opUShr, opEq, opNe, opSEq, opSNe, opLt, opLe, opGt, opGe, opToNum, opToNumeric, opNeg, opBitNot, opAddI,
-    opSubI, opIncI, opBitAndI, opBitOrI, opBitXorI, opShlI, opShrI, opUShrI, opGetElem];
+  OINL_EMBED = [opCall, opNew, opTypeof, opNot, opAdd, opSub, opMul, opDiv, opMod, opPow, opBitAnd, opBitOr, opBitXor,
+    opShl, opShr, opUShr, opEq, opNe, opSEq, opSNe, opLt, opLe, opGt, opGe, opToNum, opToNumeric, opNeg, opBitNot,
+    opAddI, opSubI, opIncI, opBitAndI, opBitOrI, opBitXorI, opShlI, opShrI, opUShrI, opGetElem];
   OPT_FB_NODES = 200;     { (OFbWeight) }
   OPT_FB_MIN = 20;
   { what an inlined call or allocation counts for in the profit estimates: its call (about 150 instructions of the
@@ -398,8 +398,8 @@ begin
     opLoadK, opLoadI, opLoadUndef, opLoadNull, opLoadTrue, opLoadFalse, opClosure: begin WFrom := A; WTo := A; end;
     { (the registers it closes are captured ones, always current in VStack); B > A: it clears A .. B - 1 }
     opClose: if B > A then begin WFrom := A; WTo := B - 1; end;
-    opGetElem, opInstanceof, opIn, opAdd, opSub, opMul, opDiv, opMod, opBitAnd, opBitOr, opBitXor, opShl, opShr,
-    opUShr, opEq, opNe, opSEq, opSNe, opLt, opLe, opGt, opGe:
+    opGetElem, opInstanceof, opIn, opAdd, opSub, opMul, opDiv, opMod, opPow, opBitAnd, opBitOr, opBitXor, opShl,
+    opShr, opUShr, opEq, opNe, opSEq, opSNe, opLt, opLe, opGt, opGe:
       begin R(B); R(C); WFrom := A; WTo := A; end;
     opSetElem, opDefFieldC: begin R(A); R(B); R(C); end;
     opGetGlobal, opTypeofGlobal, opGetUpv, opNewObj, opLoadHole: begin WFrom := A; WTo := A; end;
@@ -5242,7 +5242,7 @@ function OInlOk(Op: TOp): Boolean;
 begin
   case Op of
     opNop, opMov, opLoadK, opLoadI, opLoadUndef, opLoadNull, opLoadTrue, opLoadFalse, opLoadHole,
-    opAdd, opSub, opMul, opDiv, opMod, opBitAnd, opBitOr, opBitXor, opShl, opShr, opUShr,
+    opAdd, opSub, opMul, opDiv, opMod, opPow, opBitAnd, opBitOr, opBitXor, opShl, opShr, opUShr,
     opAddI, opSubI, opIncI, opBitAndI, opBitOrI, opBitXorI, opShlI, opShrI, opUShrI,
     opNeg, opBitNot, opNot, opToNum, opToNumeric, opEq, opNe, opSEq, opSNe, opLt, opLe, opGt, opGe,
     opJmp, opJT, opJF, opJNullish, opJNotNullish, opJUndef, opJNotUndef, opJNLt, opJNLe, opJNGt, opJNGe,
@@ -5263,8 +5263,8 @@ begin
     opMov, opNeg, opBitNot, opNot, opToNum, opToNumeric, opAddI, opSubI, opIncI, opBitAndI, opBitOrI, opBitXorI,
     opShlI, opShrI, opUShrI, opGetProp, opGetLength, opSetProp, opGetMethod, opTypeof: Result := OMk(Op, A + Off, B + Off, CU);
     opThrow: Result := OMk(Op, A + Off, B, CU);
-    opAdd, opSub, opMul, opDiv, opMod, opBitAnd, opBitOr, opBitXor, opShl, opShr, opUShr, opEq, opNe, opSEq, opSNe,
-    opLt, opLe, opGt, opGe, opGetElem, opSetElem: Result := OMk(Op, A + Off, B + Off, CU + Off);
+    opAdd, opSub, opMul, opDiv, opMod, opPow, opBitAnd, opBitOr, opBitXor, opShl, opShr, opUShr, opEq, opNe, opSEq,
+    opSNe, opLt, opLe, opGt, opGe, opGetElem, opSetElem: Result := OMk(Op, A + Off, B + Off, CU + Off);
     opLoadK, opLoadI, opLoadUndef, opLoadNull, opLoadTrue, opLoadFalse, opLoadHole, opGetGlobal, opCall, opNew, opNewObj,
     opGetUpv:
       Result := OMk(Op, A + Off, B, CU);
@@ -5353,8 +5353,8 @@ begin
       opMov, opNeg, opBitNot, opNot, opToNum, opToNumeric, opAddI, opSubI, opIncI, opBitAndI, opBitOrI, opBitXorI,
       opShlI, opShrI, opUShrI, opGetProp, opGetLength, opGetMethod, opTypeof:
         if OB_(I) = 0 then Exit;
-      opAdd, opSub, opMul, opDiv, opMod, opBitAnd, opBitOr, opBitXor, opShl, opShr, opUShr, opEq, opNe, opSEq, opSNe,
-      opLt, opLe, opGt, opGe, opGetElem:
+      opAdd, opSub, opMul, opDiv, opMod, opPow, opBitAnd, opBitOr, opBitXor, opShl, opShr, opUShr, opEq, opNe, opSEq,
+      opSNe, opLt, opLe, opGt, opGe, opGetElem:
         if (OB_(I) = 0) or (OCU(I) = 0) then Exit;
       opJT, opJF, opJNullish, opJNotNullish, opJUndef, opJNotUndef, opCheckHole, opRet, opThrow:
         if OA(I) = 0 then Exit;
