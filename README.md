@@ -284,7 +284,7 @@ Core built-ins include `Math`, `JSON`, `Object`, `Function`, `Array`, `Boolean`,
 `queueMicrotask` and `structuredClone`, and
 `console`, `performance`, `fetch`, `Headers`, `Response` ([WHATWG Fetch](https://fetch.spec.whatwg.org/) — `GET`, `HEAD`, and `POST`),
 `AbortController`, `AbortSignal`, `EventTarget`, `Event`, `CustomEvent`, `URL`,
-`URLSearchParams`, `TextEncoder`, `TextDecoder`, and `Blob` ([File API](https://w3c.github.io/FileAPI/#blob-section)). Error constructors include `Error`, `EvalError`, `TypeError`,
+`URLSearchParams`, `TextEncoder`, `TextDecoder`, `Blob` and `File` ([File API](https://w3c.github.io/FileAPI/)). Error constructors include `Error`, `EvalError`, `TypeError`,
 `ReferenceError`, `RangeError`, `SyntaxError`, `URIError`, `AggregateError`,
 `SuppressedError`, and `DOMException`.
 
@@ -600,6 +600,7 @@ See [Core patterns](docs/core-patterns.md) and [Architecture](docs/architecture.
 | [AST Built-ins](docs/built-ins-ast.md) | The experimental `goccia:ast` module: statement and expression views, type syntax, ranges, tokens, and comments |
 | [Temporal Built-ins](docs/built-ins-temporal.md) | Temporal API: dates, times, durations, time zones |
 | [Binary Data Built-ins](docs/built-ins-binary-data.md) | ArrayBuffer, SharedArrayBuffer, TypedArray API |
+| [File API Built-ins](docs/built-ins-file.md) | `Blob` and `File` |
 | [Sandbox Search Built-ins](docs/built-ins-sandbox-search.md) | `fs.globSync`, and `grep` and `fuzzyFind` from `goccia:search`, with their shared test vectors |
 | [Async Context](docs/built-ins-async-context.md) | `node:async_hooks`: `AsyncLocalStorage`, `AsyncResource`, and what propagates |
 | [Errors](docs/errors.md) | Error types, parser/runtime display, `Error.cause`, `try`/`catch`/`finally` |

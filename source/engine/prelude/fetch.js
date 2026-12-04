@@ -1,6 +1,6 @@
-// Blob (File API), Headers and Response (Fetch Standard) for the CLI host. The engine has no ReadableStream,
+// Blob and File (File API), Headers and Response (Fetch Standard) for the CLI host. The engine has no ReadableStream,
 // so a body is bytes held whole. Called once per realm with the global object, the host's natives (n) and the
-// preludes' shared internals; installs the globals and sets shared.Blob, shared.Headers and shared.Response for
+// preludes' shared internals; installs the globals and sets shared.Blob, shared.File, shared.cloneBlob, shared.Headers and shared.Response for
 // fetch.
 (function (G, n, shared) {
   'use strict';
@@ -27,12 +27,14 @@
   // global does not reach into these interfaces
   const { TypeError, RangeError, String, Number, Promise, Uint8Array } = G;
   const NumberIsNaN = Number.isNaN, NumberIsFinite = Number.isFinite, NumberIsInteger = Number.isInteger;
-  const MathFloor = Math.floor, MathMax = Math.max, MathMin = Math.min, ownKeys = Reflect.ownKeys;
+  const MathFloor = Math.floor, MathTrunc = Math.trunc, MathMax = Math.max, MathMin = Math.min, ownKeys = Reflect.ownKeys;
   const JSONParse = JSON.parse, JSONStringify = JSON.stringify, isView = ArrayBuffer.isView;
   const SymIterator = Symbol.iterator, SymToStringTag = Symbol.toStringTag;
   const uncurryThis = Function.prototype.bind.bind(Function.prototype.call);
   const StringPrototypeToLowerCase = uncurryThis(String.prototype.toLowerCase);
   const StringPrototypeToUpperCase = uncurryThis(String.prototype.toUpperCase);
+  const StringPrototypeToWellFormed = uncurryThis(String.prototype.toWellFormed);
+  const DateNow = Date.now;
   const ArrayPrototypeSort = uncurryThis(Array.prototype.sort);
   const ObjectPrototypeHasOwnProperty = uncurryThis(Object.prototype.hasOwnProperty);
   const RegExpPrototypeExec = uncurryThis(RegExp.prototype.exec);
@@ -78,45 +80,71 @@
   function convertBlobArgs(blobParts, options) {
     // the parts convert first, then the options (Web IDL argument order); buffer bytes are copied by the
     // constructor, after every part has converted
-    const pieces = [];
-    if (blobParts !== undefined) {
-      if (!isObject(blobParts) || typeof blobParts[SymIterator] !== 'function')
-        throw new TypeError("Failed to construct 'Blob': The provided value cannot be converted to a sequence.");
-      // Web IDL sequence<BlobPart>: the argument's own iterator
-      for (const part of blobParts) {
-        const partBytes = blobBytes(part);
-        if (partBytes !== undefined) append(pieces, { __proto__: null, blob: partBytes });
-        else if (isObject(part) && isAB(part)) {
-          if (apply(abResizable, part, [])) throw new TypeError("Failed to construct 'Blob': The provided ArrayBuffer value must not be resizable.");
-          append(pieces, { __proto__: null, buffer: part });
-        } else if (isObject(part) && isView(part)) {
-          const buffer = viewBuffer(part);
-          if (isSAB(buffer)) throw new TypeError("Failed to construct 'Blob': The provided ArrayBufferView value must not be shared.");
-          if (isAB(buffer) && apply(abResizable, buffer, [])) throw new TypeError("Failed to construct 'Blob': The provided ArrayBufferView value must not be resizable.");
-          append(pieces, { __proto__: null, view: part });
-        } else {
-          if (typeof part === 'symbol') throw new TypeError('Cannot convert a Symbol value to a string');
-          // USVString: the encoding turns a lone surrogate into U+FFFD, as converting first would
-          append(pieces, { __proto__: null, string: String(part) });
-        }
-      }
+    const pieces = convertBlobParts(blobParts, 'Blob');
+    const { type, native } = convertBlobPropertyBag(options, 'Blob', false);
+    return { pieces, type, native };
+  }
+  // Web IDL sequence<BlobPart>: each part kept for the constructor, which copies the bytes. The iterator method is
+  // read once and the sequence made through it; a part whose conversion throws ends it without closing the iterator,
+  // as Web IDL's "create a sequence from an iterable" does
+  function convertBlobParts(blobParts, what) {
+    if (blobParts === undefined) return [];
+    const method = isObject(blobParts) ? blobParts[SymIterator] : undefined;
+    if (!isCallable(method)) throw new TypeError(`Failed to construct '${what}': The provided value cannot be converted to a sequence.`);
+    return sequenceOf(blobParts, method, (part) => convertBlobPart(part, what), `construct '${what}'`);
+  }
+  function convertBlobPart(part, what) {
+    const partBytes = blobBytes(part);
+    if (partBytes !== undefined) return { __proto__: null, blob: partBytes };
+    if (isObject(part) && isAB(part)) {
+      if (apply(abResizable, part, [])) throw new TypeError(`Failed to construct '${what}': The provided ArrayBuffer value must not be resizable.`);
+      return { __proto__: null, buffer: part };
     }
-    let type = '', native = false;
+    if (isObject(part) && isView(part)) {
+      const buffer = viewBuffer(part);
+      if (isSAB(buffer)) throw new TypeError(`Failed to construct '${what}': The provided ArrayBufferView value must not be shared.`);
+      if (isAB(buffer) && apply(abResizable, buffer, [])) throw new TypeError(`Failed to construct '${what}': The provided ArrayBufferView value must not be resizable.`);
+      return { __proto__: null, view: part };
+    }
+    if (typeof part === 'symbol') throw new TypeError('Cannot convert a Symbol value to a string');
+    // USVString: the encoding turns a lone surrogate into U+FFFD, as converting first would
+    return { __proto__: null, string: String(part) };
+  }
+  // Web IDL BlobPropertyBag, or FilePropertyBag (file): the members in Web IDL's order, the inherited endings and
+  // type, then lastModified (a long long, undefined when absent)
+  function convertBlobPropertyBag(options, what, file) {
+    let type = '', native = false, lastModified;
     if (options !== undefined && options !== null) {
-      if (!isObject(options)) throw new TypeError("Failed to construct 'Blob': The provided value is not of type 'BlobPropertyBag'.");
+      if (!isObject(options)) throw new TypeError(`Failed to construct '${what}': The provided value is not of type '${file ? 'FilePropertyBag' : 'BlobPropertyBag'}'.`);
       const endings = options.endings;
       if (endings !== undefined) {
+        if (typeof endings === 'symbol') throw new TypeError('Cannot convert a Symbol value to a string');
         const e = String(endings);
         if (e !== 'transparent' && e !== 'native')
-          throw new TypeError(`Failed to construct 'Blob': The provided value '${e}' is not a valid enum value of type EndingType.`);
+          throw new TypeError(`Failed to construct '${what}': The provided value '${e}' is not a valid enum value of type EndingType.`);
         native = e === 'native';
       }
       const t = options.type;
+      if (typeof t === 'symbol') throw new TypeError('Cannot convert a Symbol value to a string');
       if (t !== undefined) type = String(t);
+      if (file) {
+        const lm = options.lastModified;
+        if (lm !== undefined) lastModified = toLongLong(lm);
+      }
     }
     if (nonPrintable(type)) type = '';
     else type = StringPrototypeToLowerCase(type);
-    return { pieces, type, native };
+    return { type, native, lastModified };
+  }
+  // Web IDL long long: ToNumber, then NaN and the infinities as 0, truncated, modulo 2^64 into the signed range
+  const TWO_64 = 18446744073709551616, TWO_63 = 9223372036854775808;
+  function toLongLong(v) {
+    let x = +v;   // ToNumber: a BigInt or a Symbol is a TypeError
+    if (!NumberIsFinite(x)) return 0;
+    x = MathTrunc(x);
+    if (x >= -TWO_63 && x < TWO_63) return x === 0 ? 0 : x;
+    x -= MathFloor(x / TWO_64) * TWO_64;
+    return x >= TWO_63 ? x - TWO_64 : x;
   }
   // line endings as LF (the File API's convert line endings to native, as GocciaScript has it)
   function nativeEndings(s) {
@@ -214,6 +242,33 @@
   defineProperty(Blob.prototype, SymToStringTag, { __proto__: null, value: 'Blob', configurable: true });
   webIDL(Blob, ['size', 'type', 'slice', 'text', 'arrayBuffer', 'bytes']);
 
+  // ---------------- File ----------------
+  // a Blob with a name and a last-modified time (File API, the File interface); public construction comes through
+  // FileCtor with the arguments converted, as Blob's does
+  let fileName, fileLastModified;
+  class File extends Blob {
+    #name;
+    #lastModified;
+    constructor(token, pieces, type, native, name, lastModified) {
+      if (token !== BLOB_INIT) throw new TypeError("Failed to construct 'File': Illegal constructor");
+      super(BLOB_INIT, pieces, type, native);
+      this.#name = name;
+      // the constructor steps' default, taken once the parts are processed
+      this.#lastModified = lastModified === undefined ? DateNow() : lastModified;
+    }
+    static #check(f, what) {
+      if (!isObject(f) || !(#name in f)) throw new TypeError(`Failed to execute '${what}' on 'File': Illegal invocation`);
+    }
+    get name() { File.#check(this, 'name'); return this.#name; }
+    get lastModified() { File.#check(this, 'lastModified'); return this.#lastModified; }
+    static {
+      fileName = (f) => (isObject(f) && #name in f ? f.#name : undefined);
+      fileLastModified = (f) => f.#lastModified;
+    }
+  }
+  defineProperty(File.prototype, SymToStringTag, { __proto__: null, value: 'File', configurable: true });
+  webIDL(File, ['name', 'lastModified']);
+
   // ---------------- Headers ----------------
   const TOKEN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
   // a header value without its leading and trailing HTTP whitespace
@@ -227,7 +282,9 @@
     for (let i = a; i < b; i++) r += v[i];
     return r;
   };
-  // Web IDL ByteString: ToString (a Symbol is a TypeError), then every code unit at most U+00FF
+  // Web IDL ByteString: ToString (a Symbol is a TypeError), then every code unit at most U+00FF. The scan is the
+  // native RegExp's, as a loop in the prelude makes a large header value slow: a valid value finds no match, which
+  // leaves the script's RegExp.$1 and lastMatch alone; only a value refused anyway records one (#2649)
   const NON_BYTE = /[^\x00-\xff]/;
   const byteString = (v, what) => {
     if (typeof v === 'symbol') throw new TypeError(`Failed to ${what}: a Symbol cannot be converted to a ByteString`);
@@ -262,15 +319,51 @@
     for (let i = 0; i < list.length; i++) if (i <= keep || list[i][0] !== k) append(r, list[i]);
     return r;
   };
-  let headersList, headersAppend, headersSet, headersGet, headersHas;
+  // WHATWG Fetch, get: the values of name, in order, joined by ", "; null when there are none
+  const combinedValue = (list, k) => {
+    let r = null;
+    for (let i = 0; i < list.length; i++) if (list[i][0] === k) r = r === null ? list[i][1] : r + ', ' + list[i][1];
+    return r;
+  };
+  // WHATWG Fetch, sort and combine: the names in order, each with its combined value, except that each set-cookie
+  // value is a pair of its own
+  const sortAndCombine = (list) => {
+    const names = [];
+    for (let i = 0; i < list.length; i++) if (findHeader(names, list[i][0]) < 0) append(names, [list[i][0]]);
+    ArrayPrototypeSort(names, (a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+    const r = [];
+    for (let i = 0; i < names.length; i++) {
+      const k = names[i][0];
+      if (k === 'set-cookie') {
+        for (let j = 0; j < list.length; j++) if (list[j][0] === k) append(r, [k, list[j][1]]);
+      } else append(r, [k, combinedValue(list, k)]);
+    }
+    return r;
+  };
+  // the list a request sends: one field per name, in the order the names first appear, its values combined
+  const combinedList = (list) => {
+    const r = [];
+    for (let i = 0; i < list.length; i++) {
+      const at = findHeader(r, list[i][0]);
+      if (at >= 0) r[at][1] += ', ' + list[i][1]; else append(r, [list[i][0], list[i][1]]);
+    }
+    return r;
+  };
+  const KEYS = 0, VALUES = 1, ENTRIES = 2;
+  let newHeadersIterator;
+  let headersList, headersAppend, headersSet, headersGet, headersHas, headersCopy, guardedHeaders, makeImmutable;
   class Headers {
     #list = [];   // [lower-cased name, value], in insertion order
+    #guard = 'none';   // WHATWG Fetch: "none", "response" or "immutable"
     constructor(init = undefined) {
       // HeadersInit is not nullable: only undefined (an omitted argument) is no init
-      if (init === undefined) return;
+      if (init !== undefined) this.#fill(init);
+    }
+    // WHATWG Fetch, fill, after the Web IDL conversion of init
+    #fill(init) {
       const what = "construct 'Headers'";
       if (!isObject(init)) throw new TypeError("Failed to construct 'Headers': The provided value is not of type '(record<ByteString, ByteString> or sequence<sequence<ByteString>>)'.");
-      if (#list in init) { const l = init.#list; for (let i = 0; i < l.length; i++) append(this.#list, [l[i][0], l[i][1]]); return; }
+      // a Headers init converts through its iterator like any other object: HeadersInit has no Headers member
       // Web IDL union conversion: the iterator method read once, a sequence when there is one, a record otherwise;
       // the whole init converted (every ByteString, every getter) before any header is filled in
       const pairs = [];
@@ -307,6 +400,12 @@
     static #check(h, what) {
       if (!isObject(h) || !(#list in h)) throw new TypeError(`Failed to execute '${what}' on 'Headers': Illegal invocation`);
     }
+    // WHATWG Fetch, validate, once the name and value are checked: immutable headers refuse every change, and a
+    // response's headers ignore a forbidden response-header name
+    #allows(k, what) {
+      if (this.#guard === 'immutable') throw new TypeError(`Failed to execute '${what}' on 'Headers': Headers are immutable`);
+      return !(this.#guard === 'response' && (k === 'set-cookie' || k === 'set-cookie2'));
+    }
     static #name(name, what) {
       const k = byteString(name, `execute '${what}' on 'Headers'`);
       if (RegExpPrototypeExec(TOKEN, k) === null) throw new TypeError(`Failed to execute '${what}' on 'Headers': Invalid name`);
@@ -323,20 +422,20 @@
       const where = `execute '${what}' on 'Headers'`;
       const n = byteString(name, where), w = byteString(value, where);
       const k = Headers.#name(n, what), v = Headers.#value(w, what);
-      const at = findHeader(this.#list, k);
-      if (at >= 0) this.#list[at][1] += ', ' + v; else append(this.#list, [k, v]);
+      if (!this.#allows(k, what)) return;
+      append(this.#list, [k, v]);
     }
     #set(name, value) {
       const where = "execute 'set' on 'Headers'";
       const n = byteString(name, where), w = byteString(value, where);
       const k = Headers.#name(n, 'set'), v = Headers.#value(w, 'set');
+      if (!this.#allows(k, 'set')) return;
       const at = findHeader(this.#list, k);
       if (at >= 0) { this.#list[at][1] = v; this.#list = withoutHeader(this.#list, k, at); }
       else append(this.#list, [k, v]);
     }
     #get(name) {
-      const at = findHeader(this.#list, Headers.#name(name, 'get'));
-      return at < 0 ? null : this.#list[at][1];
+      return combinedValue(this.#list, Headers.#name(name, 'get'));
     }
     append(name, value) {
       Headers.#check(this, 'append');
@@ -345,6 +444,7 @@
     delete(name) {
       Headers.#check(this, 'delete');
       const k = Headers.#name(name, 'delete');
+      if (!this.#allows(k, 'delete')) return;
       this.#list = withoutHeader(this.#list, k, -1);
     }
     get(name) {
@@ -365,29 +465,69 @@
       Headers.#check(this, 'set');
       this.#set(name, value);
     }
-    #sorted() {
-      const r = [], list = this.#list;
-      for (let i = 0; i < list.length; i++) append(r, list[i]);
-      return ArrayPrototypeSort(r, (a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
-    }
     forEach(callback, thisArg = undefined) {
       Headers.#check(this, 'forEach');
       if (typeof callback !== 'function') throw new TypeError("Failed to execute 'forEach' on 'Headers': The callback provided as parameter 1 is not a function.");
-      const list = this.#sorted();
-      for (let i = 0; i < list.length; i++) apply(callback, thisArg, [list[i][1], list[i][0], this]);
+      // Web IDL, forEach of a pair iterable: the pairs are read again after each call, so changes the callback makes
+      // are seen
+      for (let i = 0; ; i++) {
+        const pairs = sortAndCombine(this.#list);
+        if (i >= pairs.length) return;
+        apply(callback, thisArg, [pairs[i][1], pairs[i][0], this]);
+      }
     }
-    *entries() { Headers.#check(this, 'entries'); const l = this.#sorted(); for (let i = 0; i < l.length; i++) yield [l[i][0], l[i][1]]; }
-    *keys() { Headers.#check(this, 'keys'); const l = this.#sorted(); for (let i = 0; i < l.length; i++) yield l[i][0]; }
-    *values() { Headers.#check(this, 'values'); const l = this.#sorted(); for (let i = 0; i < l.length; i++) yield l[i][1]; }
+    entries() { Headers.#check(this, 'entries'); return newHeadersIterator(this, ENTRIES); }
+    keys() { Headers.#check(this, 'keys'); return newHeadersIterator(this, KEYS); }
+    values() { Headers.#check(this, 'values'); return newHeadersIterator(this, VALUES); }
     static {
       headersList = (h) => h.#list;
       headersAppend = (h, name, value) => h.#append(name, value, 'append');
       headersSet = (h, name, value) => h.#set(name, value);
       headersGet = (h, name) => h.#get(name);
       headersHas = (h, name) => findHeader(h.#list, Headers.#name(name, 'has')) >= 0;
+      // a new Headers holding a copy of h's list, as Response's clone copies a header list
+      headersCopy = (h) => {
+        const c = new Headers(), l = h.#list;
+        for (let i = 0; i < l.length; i++) append(c.#list, [l[i][0], l[i][1]]);
+        c.#guard = h.#guard;
+        return c;
+      };
+      // a new Headers with guard, filled from init (HeadersInit) as that guard allows
+      guardedHeaders = (guard, init) => {
+        const h = new Headers();
+        h.#guard = guard;
+        if (init !== undefined) h.#fill(init);
+        return h;
+      };
+      makeImmutable = (h) => { h.#guard = 'immutable'; };
     }
   }
   hidden(Headers.prototype, SymIterator, Headers.prototype.entries);
+
+  // Web IDL, default iterator objects of a pair iterable: each next() reads the pairs again and returns the one at the
+  // iterator's index, so changes made while iterating are seen. Their prototype is the Headers Iterator prototype,
+  // whose prototype is %IteratorPrototype%
+  class HeadersIterator {
+    #target;
+    #kind;
+    #index = 0;
+    constructor(target, kind) { this.#target = target; this.#kind = kind; }
+    next() {
+      if (!isObject(this) || !(#target in this)) throw new TypeError("Failed to execute 'next' on 'Headers Iterator': Illegal invocation");
+      const pairs = sortAndCombine(headersList(this.#target));
+      if (this.#index >= pairs.length) return { value: undefined, done: true };
+      const pair = pairs[this.#index];
+      this.#index++;
+      const kind = this.#kind;
+      return { value: kind === KEYS ? pair[0] : kind === VALUES ? pair[1] : [pair[0], pair[1]], done: false };
+    }
+  }
+  const HeadersIteratorPrototype = HeadersIterator.prototype;
+  delete HeadersIteratorPrototype.constructor;
+  Object.setPrototypeOf(HeadersIteratorPrototype, Object.getPrototypeOf(Object.getPrototypeOf([][SymIterator]())));
+  defineProperty(HeadersIteratorPrototype, 'next', { __proto__: null, enumerable: true });
+  defineProperty(HeadersIteratorPrototype, SymToStringTag, { __proto__: null, value: 'Headers Iterator', configurable: true });
+  newHeadersIterator = (target, kind) => new HeadersIterator(target, kind);
   defineProperty(Headers.prototype, SymToStringTag, { __proto__: null, value: 'Headers', configurable: true });
   webIDL(Headers, ['append', 'delete', 'get', 'getSetCookie', 'has', 'set', 'forEach', 'entries', 'keys', 'values']);
 
@@ -403,6 +543,11 @@
     if (typeof body === 'symbol') throw new TypeError('Cannot convert a Symbol value to a string');
     return { bytes: utf8(String(body)), type: 'text/plain;charset=UTF-8' };
   }
+  // HTTP's reason-phrase, for a ByteString: HTAB, SP, VCHAR and obs-text, so no control character but HTAB and no DEL
+  const isReasonPhrase = (s) => {
+    for (let i = 0; i < s.length; i++) if ((s[i] < '\x20' && s[i] !== '\t') || s[i] === '\x7f') return false;
+    return true;
+  };
   let makeResponse;
   class Response {
     #status = 200;
@@ -420,10 +565,12 @@
       const status = o.status === undefined ? 200 : Number(o.status);
       if (!(status >= 200 && status <= 599) || !NumberIsInteger(status))
         throw new RangeError(`Failed to construct 'Response': The status provided (${o.status}) is outside the range [200, 599].`);
-      const statusText = o.statusText === undefined ? '' : String(o.statusText);
+      const statusText = o.statusText === undefined ? '' : byteString(o.statusText, "construct 'Response'");
+      if (!isReasonPhrase(statusText))
+        throw new TypeError("Failed to construct 'Response': Invalid statusText");
       this.#status = status;
       this.#statusText = statusText;
-      this.#headers = new Headers(o.headers);
+      this.#headers = guardedHeaders('response', o.headers);
       if (body !== null && body !== undefined) {
         if (status === 101 || status === 204 || status === 205 || status === 304)
           throw new TypeError("Failed to construct 'Response': Response with null body status cannot have body");
@@ -439,7 +586,7 @@
     get statusText() { Response.#check(this, 'statusText'); return this.#statusText; }
     get ok() { Response.#check(this, 'ok'); return this.#status >= 200 && this.#status <= 299; }
     get headers() { Response.#check(this, 'headers'); return this.#headers; }
-    get type() { Response.#check(this, 'type'); return this.#type === 'default' ? 'basic' : this.#type; }
+    get type() { Response.#check(this, 'type'); return this.#type; }
     get url() { Response.#check(this, 'url'); return this.#url; }
     get redirected() { Response.#check(this, 'redirected'); return this.#redirected; }
     get bodyUsed() { Response.#check(this, 'bodyUsed'); return this.#used; }
@@ -471,7 +618,11 @@
     clone() {
       Response.#check(this, 'clone');
       if (this.#used) throw new TypeError("Failed to execute 'clone' on 'Response': Response body is already used");
-      const r = new Response(null, { __proto__: null, status: this.#status, statusText: this.#statusText, headers: this.#headers });
+      // the clone takes the status as it is (Response.error()'s 0 included) rather than through the constructor's
+      // checks
+      const r = new Response(null, { __proto__: null, status: 200 });
+      r.#status = this.#status; r.#statusText = this.#statusText;
+      r.#headers = headersCopy(this.#headers);
       r.#body = this.#body === null ? null : sliceBytes(this.#body, 0, taLength(this.#body));
       r.#type = this.#type; r.#url = this.#url; r.#redirected = this.#redirected;
       return r;
@@ -481,14 +632,19 @@
     static error() {
       const r = new Response(null, { __proto__: null, status: 200 });
       r.#status = 0; r.#type = 'error';
+      makeImmutable(r.#headers);
       return r;
     }
     static json(data, init = undefined) {
       const text = JSONStringify(data);
       if (text === undefined) throw new TypeError("Failed to execute 'json' on 'Response': The data is not JSON serializable");
-      const r = new Response(text, init);
-      if (!(init !== undefined && init !== null && init.headers !== undefined && headersHas(r.#headers, 'content-type')))
-        headersSet(r.#headers, 'content-type', 'application/json');
+      // WHATWG Fetch, initialize a response with (body, "application/json"): init is read once, and the content type
+      // is application/json unless init's headers name one
+      const r = new Response(null, init);
+      if (r.#status === 101 || r.#status === 204 || r.#status === 205 || r.#status === 304)
+        throw new TypeError("Failed to execute 'json' on 'Response': Response with null body status cannot have body");
+      r.#body = utf8(text);
+      if (!headersHas(r.#headers, 'content-type')) headersSet(r.#headers, 'content-type', 'application/json');
       return r;
     }
     static redirect(url, status = 302) {
@@ -497,6 +653,7 @@
       if (s !== 301 && s !== 302 && s !== 303 && s !== 307 && s !== 308) throw new RangeError("Failed to execute 'redirect' on 'Response': Invalid status code");
       const r = new Response(null, { __proto__: null, status: s });
       headersSet(r.#headers, 'location', u);
+      makeImmutable(r.#headers);
       return r;
     }
     static {
@@ -504,7 +661,10 @@
       makeResponse = (status, statusText, headers, bytes, url, redirected) => {
         const r = new Response(null, { __proto__: null, status: 200 });
         r.#status = status; r.#statusText = statusText;
+        // a network response's header list holds every field, Set-Cookie included, and its headers are immutable
+        r.#headers = new Headers();
         for (let i = 0; i < headers.length; i++) headersAppend(r.#headers, headers[i][0], headers[i][1]);
+        makeImmutable(r.#headers);
         r.#body = bytes; r.#url = url; r.#redirected = redirected; r.#type = 'basic';
         return r;
       };
@@ -514,18 +674,66 @@
   webIDL(Response, ['status', 'statusText', 'ok', 'headers', 'type', 'url', 'redirected', 'bodyUsed', 'body', 'text',
     'json', 'arrayBuffer', 'bytes', 'blob', 'clone']);
 
-  // the global Blob: its [[Construct]] converts the arguments, then Blob's own makes the object and copies the bytes
-  const reflectConstruct = Reflect.construct;
-  // the handler has no prototype: a trap it lacks is not looked up on Object.prototype
-  const BlobCtor = new Proxy(Blob, {
-    __proto__: null,
-    construct(target, args, newTarget) {
-      const c = convertBlobArgs(args.length > 0 ? args[0] : undefined, args.length > 1 ? args[1] : undefined);
-      return reflectConstruct(target, [BLOB_INIT, c.pieces, c.type, c.native], newTarget);
-    },
+  // Blob's and File's interface objects (Web IDL). Each is a Proxy over a function of its own, never over the class that
+  // makes the objects, so a script that changes the interface object's prototype does not reach a class's super(). Its
+  // [[Construct]] converts the arguments (convert returns the class's constructor arguments), then reads NewTarget's
+  // prototype once, falling back to the interface's own when that is not an object (n.protoFrom, the engine's
+  // GetPrototypeFromConstructor: a revoked proxy as NewTarget is a TypeError, as GetFunctionRealm makes it), then runs
+  // the constructor steps; its [[Call]] is a TypeError, as for a class.
+  const reflectConstruct = Reflect.construct, ObjectSetPrototypeOf = Object.setPrototypeOf, protoFrom = n.protoFrom;
+  function interfaceObject(Impl, name, length, convert) {
+    const target = function () {};
+    defineProperty(target, 'name', { __proto__: null, value: name, writable: false, enumerable: false, configurable: true });
+    defineProperty(target, 'length', { __proto__: null, value: length, writable: false, enumerable: false, configurable: true });
+    defineProperty(target, 'prototype', { __proto__: null, value: Impl.prototype, writable: false, enumerable: false, configurable: false });
+    // the handler has no prototype: a trap it lacks is not looked up on Object.prototype
+    const ctor = new Proxy(target, {
+      __proto__: null,
+      construct(t, args, newTarget) {
+        const implArgs = convert(args);
+        const proto = protoFrom(newTarget, Impl.prototype);
+        const o = reflectConstruct(Impl, implArgs, Impl);
+        ObjectSetPrototypeOf(o, proto);
+        return o;
+      },
+      apply() {
+        throw new TypeError(`Failed to construct '${name}': Please use the 'new' operator, this DOM object constructor cannot be called as a function.`);
+      },
+    });
+    hidden(Impl.prototype, 'constructor', ctor);
+    return ctor;
+  }
+  const BlobCtor = interfaceObject(Blob, 'Blob', 0, (args) => {
+    const c = convertBlobArgs(args.length > 0 ? args[0] : undefined, args.length > 1 ? args[1] : undefined);
+    return [BLOB_INIT, c.pieces, c.type, c.native];
   });
-  hidden(Blob.prototype, 'constructor', BlobCtor);
   hidden(G, 'Blob', BlobCtor);
+  // new File(fileBits, fileName, options): fileBits and fileName are required; the last-modified time the options give,
+  // or the current time
+  const FileCtor = interfaceObject(File, 'File', 2, (args) => {
+    if (args.length < 2) throw new TypeError(`Failed to construct 'File': 2 arguments required, but only ${args.length} present.`);
+    if (args[0] === undefined) throw new TypeError("Failed to construct 'File': The provided value cannot be converted to a sequence.");
+    const pieces = convertBlobParts(args[0], 'File');
+    if (typeof args[1] === 'symbol') throw new TypeError('Cannot convert a Symbol value to a string');
+    const name = StringPrototypeToWellFormed(String(args[1]));   // USVString
+    const o = convertBlobPropertyBag(args.length > 2 ? args[2] : undefined, 'File', true);
+    return [BLOB_INIT, pieces, o.type, o.native, name, o.lastModified];
+  });
+  // Web IDL: File's interface object inherits from Blob's
+  ObjectSetPrototypeOf(FileCtor, BlobCtor);
+  hidden(G, 'File', FileCtor);
+  // structuredClone's serialization of a Blob or File (File API): a new one of this realm, built through the
+  // interface captured here (so a script that deletes the global does not stop it), with a copy of the bytes and the
+  // type, and a File's name and last-modified time; undefined for any other value
+  shared.cloneBlob = (v) => {
+    const bytes = blobBytes(v);
+    if (bytes === undefined) return undefined;
+    const pieces = [{ __proto__: null, blob: bytes }];
+    const name = fileName(v);
+    if (name !== undefined) return new File(BLOB_INIT, pieces, blobType(v), false, name, fileLastModified(v));
+    return new Blob(BLOB_INIT, pieces, blobType(v), false);
+  };
+  shared.File = File;
   hidden(G, 'Headers', Headers);
   hidden(G, 'Response', Response);
   shared.Blob = Blob;
@@ -599,7 +807,7 @@
           else if (!headersHas(headerObj, 'content-type')) headersSet(headerObj, 'content-type', extracted.type);
         }
       }
-      if (headerObj !== null) headers = headersList(headerObj);
+      if (headerObj !== null) headers = combinedList(headersList(headerObj));
     } catch (error) {
       return apply(promiseReject, Promise, [error]);
     }
@@ -618,9 +826,9 @@
   n.fetchRegister((id, kind, a, b, c, d, e, f) => {
     if (kind === 3) return;
     if (kind === 2) {
-      const waiting = [];
-      MapPrototypeForEach(pendingFetches, (p) => { append(waiting, p); });
-      for (let i = 0; i < waiting.length; i++) if (waiting[i].signal !== null) shared.expireTimeout(waiting[i].signal);
+      const signals = [];
+      MapPrototypeForEach(pendingFetches, (p) => { if (p.signal !== null) append(signals, p.signal); });
+      shared.expireTimeouts(signals);
       return;
     }
     const p = apply(getPending, pendingFetches, [id]);
@@ -636,5 +844,5 @@
   }, pendingFetches);
   hidden(G, 'fetch', fetch);
   shared.headersList = headersList;
-  shared.runtimeGlobals.unshift('Blob');
+  shared.runtimeGlobals.unshift('Blob', 'File');
 })

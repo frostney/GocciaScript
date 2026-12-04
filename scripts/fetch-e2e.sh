@@ -743,6 +743,62 @@ const seen = await (await fetch('${BASE}/arrivals')).json()
 console.log(results.join(','), seen.arrivals.includes('first') || seen.arrivals.includes('second') ? 'started' : 'never started')
 " "TimeoutError,TimeoutError,200 never started"
 
+# A request in flight keeps its signal's deadline as the bound on its I/O, since the virtual timer queue does not move
+# while it waits (ADR 0258). A signal AbortSignal.any() made takes the nearest deadline of its sources (#2635).
+check "a request in flight times out through AbortSignal.any() as through the timeout signal itself" 0 "
+const t0 = Date.now()
+const settle = (p) => p.then(() => 'answered', (e) => e.name + (Date.now() - t0 < 1500 ? ' early' : ' late'))
+const direct = settle(fetch('${BASE}/sleep/3000/direct', { signal: AbortSignal.timeout(200) }))
+const any = settle(fetch('${BASE}/sleep/3000/any', { signal: AbortSignal.any([new AbortController().signal, AbortSignal.timeout(200)]) }))
+const nested = settle(fetch('${BASE}/sleep/3000/nested', { signal: AbortSignal.any([AbortSignal.any([AbortSignal.timeout(5000), AbortSignal.timeout(300)])]) }))
+console.log([await direct, await any, await nested].join(','))
+" "TimeoutError early,TimeoutError early,TimeoutError early"
+
+check "a request whose AbortSignal.any() signal outlived two timeout sources is aborted by the one due first, then the other times out" 0 "
+const later = AbortSignal.timeout(400)
+const sooner = AbortSignal.timeout(100)
+const combined = AbortSignal.any([later, sooner])
+const events = []
+later.onabort = () => events.push('later')
+sooner.onabort = () => events.push('sooner')
+combined.onabort = () => events.push('combined')
+const request = fetch('${BASE}/sleep/3000/two', { signal: combined }).then(() => 'answered', (e) => e === sooner.reason ? 'sooner reason' : 'other reason')
+const until = Date.now() + 600
+// busy without yielding past both deadlines: an iterator that ends once the time has passed
+for (const _ of { [Symbol.iterator]: () => ({ next: () => ({ done: Date.now() >= until }) }) }) {}
+const result = await request
+console.log(result, events.join(','), later.aborted)
+" "sooner reason sooner,combined,later true"
+
+check "requests sharing a timeout source past its deadline are aborted in deadline order, not request order" 0 "
+const sooner = AbortSignal.timeout(100)
+const later = AbortSignal.timeout(400)
+const onlyLater = AbortSignal.any([later])
+const both = AbortSignal.any([later, sooner])
+const events = []
+for (const [name, s] of [['sooner', sooner], ['later', later], ['onlyLater', onlyLater], ['both', both]]) s.onabort = () => events.push(name)
+const reasonOf = (e) => e === sooner.reason ? 'sooner' : e === later.reason ? 'later' : 'other'
+const first = fetch('${BASE}/sleep/3000/only-later', { signal: onlyLater }).then(() => 'answered', reasonOf)
+const second = fetch('${BASE}/sleep/3000/both', { signal: both }).then(() => 'answered', reasonOf)
+const until = Date.now() + 600
+for (const _ of { [Symbol.iterator]: () => ({ next: () => ({ done: Date.now() >= until }) }) }) {}
+console.log(await first, await second, events.join(','))
+" "later sooner sooner,both,later,onlyLater"
+
+check "timeout sources with the same deadline abort in the order they were made, whatever order AbortSignal.any() lists them" 0 "
+const first = AbortSignal.timeout(100)
+const second = AbortSignal.timeout(100)
+const combined = AbortSignal.any([second, first])
+const events = []
+first.onabort = () => events.push('first')
+second.onabort = () => events.push('second')
+combined.onabort = () => events.push('combined')
+const request = fetch('${BASE}/sleep/3000/tie', { signal: combined }).then(() => 'answered', (e) => e === first.reason ? 'first reason' : 'other reason')
+const until = Date.now() + 400
+for (const _ of { [Symbol.iterator]: () => ({ next: () => ({ done: Date.now() >= until }) }) }) {}
+console.log(await request, events.join(','))
+" "first reason first,combined,second"
+
 check "slow answers past two seconds arrive, with no signal, a controller's signal, or after waiting" 0 "
 await fetch('${BASE}/arrivals-reset')
 const controller = new AbortController()
