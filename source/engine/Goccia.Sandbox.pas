@@ -283,14 +283,21 @@ end;
 function BufferOf(const Bytes: TBytes; var Res: TValue): Boolean;
 var B: PObj; Proto: TValue;
 begin
-  if not HeapReserve(Length(Bytes)) then
-    Exit(ThrowMemoryLimit);
   if GetV(GlobalObj, AtomOf('ArrayBuffer'), Proto) and GetV(Proto, AtomPrototype, Proto) then
   else
   begin
     Pending := VUndefined;
     Proto := ObjectProto;
   end;
+  PushRoot(Proto);
+  RootShapeFor(RootAt(TempTop - 1));
+  if not HeapReserve(BufferBytes(Length(Bytes)), Length(Bytes)) then
+  begin
+    PopRoots(1);
+    Exit(ThrowMemoryLimit);
+  end;
+  Proto := RootAt(TempTop - 1);
+  PopRoots(1);
   B := NewArrayBuffer(Length(Bytes), Proto);
   if Length(Bytes) > 0 then Move(Bytes[0], BufferData(B)^, Length(Bytes));
   Res := MkPtr(B);
@@ -359,7 +366,7 @@ begin
     if BoolArg(Args, Argc, 2) then
     begin
       Text := Box.Fs.ReadAllText(Path);
-      if not HeapReserve(Int64(Length(Text)) * 2) then
+      if not HeapReserve(StringBytes(Length(Text))) then
         Exit(ThrowMemoryLimit);
       Res := StrFromUnicode(Text);
       Exit(True);
@@ -804,7 +811,8 @@ begin
     end;
   end;
   OutBytes := (Int64(Length(R.Output)) + Int64(Length(R.ErrorOutput))) * SizeOf(WideChar);
-  if (OutBytes > 0) and not HeapReserve(OutBytes) then Exit(ThrowMemoryLimit);
+  if (OutBytes > 0) and not HeapReserve(StringBytes(Length(R.Output)) + StringBytes(Length(R.ErrorOutput)) +
+     ValueArrayBytes(3) + ObjectCellBytes, OutBytes) then Exit(ThrowMemoryLimit);
   Base := TempTop;
   PushArray(3);
   Append(Base, MkNumber(R.ExitCode));

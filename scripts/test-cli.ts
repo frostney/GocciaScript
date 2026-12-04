@@ -2548,15 +2548,16 @@ console.log("--max-memory (Blob bytes are charged and given back)...");
 }
 
 // The largest buffer that fits under the limit, to 16 KiB, as `lo`. Each try clears its own reference to the
-// buffer it made before it returns. A register still holding the buffer that fit (the loop's, or a scratch register
-// its call left behind, since a callee reuses its caller's) keeps it live until something overwrites that register.
-// When the room it leaves is smaller than the next allocation, such as the loop iterator's result, the collection
-// that allocation runs cannot free it, and the refusal arrives at the next back edge, outside the try; the padding
-// below would be refused too. How close the last buffer that fits comes to the limit varies from run to run with
-// the address layout.
+// buffer it made and collects before it returns, so the buffer is freed inside the try rather than left in old
+// space for the loop's next allocation or the padding below, and any safe-point refusal lands inside the try.
+// A small sacrificial array drops one buffer on each refusal so Goccia.gc() strictly lowers old-space bytes and
+// resets ADR 0210's 8-refusal strike counter, leaving MemStrikes at 0 for the test code that follows.
 const ROOM_PROBE = `
+const _probeResets = Array.from({ length: 16 }, () => new ArrayBuffer(256));
+Goccia.gc();
 const fits = (bytes) => {
-  try { let buffer = new ArrayBuffer(bytes); buffer = null; return true; } catch { return false; }
+  try { let buffer = new ArrayBuffer(bytes); buffer = null; Goccia.gc(); return true; }
+  catch { _probeResets.pop(); Goccia.gc(); return false; }
 };
 let lo = 0;
 let hi = Goccia.gc.maxBytes;
@@ -2564,7 +2565,9 @@ for (const _ of Array.from({ length: 40 })) {
   if (hi - lo <= 16 * 1024) break;
   const mid = Math.floor((lo + hi) / 2);
   if (fits(mid)) lo = mid; else hi = mid;
-}`;
+}
+_probeResets.length = 0;
+Goccia.gc();`;
 
 console.log("--max-memory (compiled RegExp storage shares the allocation budget)...");
 {
@@ -2634,6 +2637,71 @@ console.log(padding.byteLength);
           !run.output.includes("Allocation failed: GC heap size exceeds the configured memory limit"))
         throw new Error(`RegExp ${name} should report a memory-limit RangeError: ${run.output}`);
       assertPeakRssBelow(run, `RegExp ${name} workspace refusal`, 40 * 1024 * 1024);
+    }
+  } finally {
+    clean(dir);
+  }
+}
+
+console.log("--max-memory (sized reservations account for cell headers, wrappers, and cold shapes at the exact boundary)...");
+{
+  const dir = mkdtemp("goccia-buffer-reserve-boundary-");
+  try {
+    const path = join(dir, "boundary.js");
+    // Locate the exact allocation boundary under --max-memory=16MiB for warmed and cold constructors, then step
+    // across it. Running Goccia.gc() while `b` is still live promotes wrapper TObj cells into old space so missing
+    // TBytesCell headers, alignment, wrapper ObjectCellBytes, or post-HeapReserve cold RootShapeFor charges arm a
+    // deferred safe-point refusal that escapes the try and throws at noop() (#2617).
+    const cases = [
+      { name: "ArrayBuffer", setup: "", expr: (n: number) => `new ArrayBuffer(${n})`, max: 16 * 1024 * 1024, step: 4, span: 64 },
+      { name: "Uint8Array", setup: "", expr: (n: number) => `new Uint8Array(${n})`, max: 16 * 1024 * 1024, step: 4, span: 64 },
+      { name: "Float64Array", setup: "", expr: (n: number) => `new Float64Array(${n})`, max: 2 * 1024 * 1024, step: 1, span: 12 },
+      { name: "SharedArrayBuffer", setup: "", expr: (n: number) => `new SharedArrayBuffer(${n})`, max: 16 * 1024 * 1024, step: 4, span: 64 },
+      { name: "Array", setup: "", expr: (n: number) => `new Array(${n})`, max: 2 * 1024 * 1024, step: 1, span: 12 },
+      { name: "SubArray", setup: "class SubArray extends Array {}", expr: (n: number) => `new SubArray(${n})`, max: 2 * 1024 * 1024, step: 1, span: 12 },
+    ] as const;
+    // Measure approximate headroom once in a single process so each constructor only binary-searches a +/- 256 KiB
+    // band around the real boundary rather than all of [0, 16 MiB].
+    writeFileSync(path, `${ROOM_PROBE}\nconsole.log('approx', lo);\n`);
+    const approxRun = Bun.spawnSync([RUNNER, "--max-memory=16MiB", "--timeout=10000", path], { stdout: "pipe", stderr: "pipe" });
+    const approxOut = approxRun.stdout.toString() + approxRun.stderr.toString();
+    const approxBytes = Number(/^approx (\d+)$/m.exec(approxOut)?.[1]);
+    if (approxRun.exitCode !== 0 || !Number.isFinite(approxBytes) || approxBytes <= 0)
+      throw new Error(`Approximate headroom probe should succeed: ${approxOut}`);
+    for (const c of cases) {
+      const makeScript = (n: number) => `
+${c.setup}
+const noop = () => {};
+let tag = "refused";
+Goccia.gc();
+try { let b = ${c.expr(n)}; Goccia.gc(); b = null; tag = "ok"; } catch {}
+noop();
+console.log(tag);
+`;
+      const scale = c.max === 16 * 1024 * 1024 ? 1 : 8;
+      const band = Math.floor((256 * 1024) / scale);
+      const initLo = Math.max(0, Math.floor(approxBytes / scale) - band);
+      const initHi = Math.min(c.max, Math.floor(approxBytes / scale) + band);
+      let lo = initLo;
+      let hi = initHi;
+      while (hi - lo > 1) {
+        const mid = Math.floor((lo + hi) / 2);
+        writeFileSync(path, makeScript(mid));
+        const probe = Bun.spawnSync([RUNNER, "--max-memory=16MiB", "--timeout=10000", path], { stdout: "pipe", stderr: "pipe" });
+        const out = probe.stdout.toString() + probe.stderr.toString();
+        if (probe.exitCode !== 0)
+          throw new Error(`${c.name} boundary search should not fail outside try at ${mid}: ${out}`);
+        if (/^ok$/m.test(out)) lo = mid; else hi = mid;
+      }
+      if (lo <= initLo || lo >= initHi)
+        throw new Error(`${c.name} boundary ${lo} should lie strictly inside (${initLo}, ${initHi})`);
+      for (let sz = Math.max(0, lo - 4 * c.step); sz <= lo + c.span; sz += c.step) {
+        writeFileSync(path, makeScript(sz));
+        const run = Bun.spawnSync([RUNNER, "--max-memory=16MiB", "--timeout=10000", path], { stdout: "pipe", stderr: "pipe" });
+        const out = run.stdout.toString() + run.stderr.toString();
+        if (run.exitCode !== 0 || !/^(ok|refused)$/m.test(out))
+          throw new Error(`${c.name}(${sz}) near boundary ${lo} must not arm a deferred refusal outside try: ${out}`);
+      }
     }
   } finally {
     clean(dir);

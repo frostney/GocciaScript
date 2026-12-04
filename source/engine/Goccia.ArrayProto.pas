@@ -275,8 +275,8 @@ begin
     ArraySetLengthAny(ObjOf(A), Len);
     Exit(True);
   end;
-  { the elements are allocated at once: refused before they are when they do not fit under the memory limit }
-  if not ReserveHeap(ValueArrayBytes(Len)) then Exit(False);
+  { the elements and Array object are allocated at once: refused before they are when they do not fit under the memory limit }
+  if not ReserveHeap(ValueArrayBytes(Len) + ObjectCellBytes) then Exit(False);
   A := MkPtr(NewArray(Len, Len));
   Result := True;
 end;
@@ -288,7 +288,7 @@ end;
 function ReserveArrayCopy(Len: Int64): Boolean;
 begin
   if Len > 4294967295 then Exit(ThrowError('RangeError', 'Invalid array length'));
-  if Len <= ArrayDenseMax then Result := ReserveHeap(ValueArrayBytes(Len))
+  if Len <= ArrayDenseMax then Result := ReserveHeap(ValueArrayBytes(Len) + ObjectCellBytes)
   else Result := ReserveHeap(Len * SPARSE_INDEX_BYTES);
 end;
 

@@ -1292,7 +1292,7 @@ end;
   at its fetch() call }
 function SettleAnswer(AOk: Boolean; const AResponse: THTTPResponse; const AError, AScope: string;
   const AHops: array of THop; const P: TPendingFetch): Boolean;
-var I, Base: Integer; B: PObj; HasBody: Boolean; Len: Int64; E, Pair: TValue; URL: string;
+var I, Base: Integer; B: PObj; HasBody: Boolean; Len, Need: Int64; E, Pair: TValue; URL: string;
 begin
   for I := 0 to High(AHops) do
   begin
@@ -1319,7 +1319,19 @@ begin
     { a HEAD response, and a 204, 205 or 304, has no body; the body's bytes count against the memory limit }
     HasBody := (P.Method <> 'HEAD') and not IsNullBodyStatus(AResponse.StatusCode);
     Len := Length(AResponse.Body);
-    if HasBody and not HeapReserve(Len) then
+    URL := AResponse.FinalURL;
+    if URL = '' then URL := P.URL;
+    Need := 0;
+    if HasBody then
+    begin
+      RootShapeFor(RealmArrayBufferProto);
+      Need := BufferBytes(Len) + ValueArrayBytes(Length(AResponse.Headers)) + ObjectCellBytes +
+        StringBytes(Length(AResponse.StatusText)) + StringBytes(Length(URL));
+      for I := 0 to High(AResponse.Headers) do
+        Inc(Need, ValueArrayBytes(2) + ObjectCellBytes +
+          StringBytes(Length(AResponse.Headers[I].Name)) + StringBytes(Length(AResponse.Headers[I].Value)));
+    end;
+    if HasBody and not HeapReserve(Need, Len) then
     begin
       { a refusal the script gets, as the promise's rejection: it counts toward the run's end (ADR 0210) }
       NoteReserveRefusal;
@@ -1353,8 +1365,6 @@ begin
     end
     else
       PushRoot(VNull);
-    URL := AResponse.FinalURL;
-    if URL = '' then URL := P.URL;
     { every value rooted before the next allocation: a collection inside StrFromUnicode moves what it reaches, so
       the arguments are read from the root slots only after the last of them is made }
     PushRoot(StrFromUnicode(AResponse.StatusText));
