@@ -78,6 +78,8 @@ var
   JitFloorFn: Pointer = nil;
   JitDVGetF64Fn: Pointer = nil;
   JitDVSetF64Fn: Pointer = nil;
+  { Goccia.TypedArrays' DataView.prototype.byteLength getter: the call stub reads a fixed view's length inline }
+  JitDVByteLengthFn: Pointer = nil;
   { Goccia.ArrayProto's Array.prototype.push: the call stub appends one value inline }
   JitArrPushFn: Pointer = nil;
   RootCheck: Boolean = False;
@@ -2770,9 +2772,61 @@ begin
   Result := (GCSlotGP >= 0) and (GetSlot(GP, GCSlotGP) = GenReturnFn);
 end;
 
+{ an iterator whose prototype chain, its own shape included, has no "return" key and only ordinary objects (an
+  array or a string iterator over the intrinsic prototypes): IteratorClose's GetMethod(iterator, "return") is
+  undefined. The last chain that held is cached by shape and version (a prototype change gives a new shape, a
+  property added to a dictionary shape a new version) }
+threadvar
+  IRShapes: array[0..3] of PShape;
+  IRVers: array[0..3] of Cardinal;
+  IRLen: Integer;
+
+function IterReturnAbsentSlow(O: PObj): Boolean;
+var S: PShape; P: TValue; N: Integer;
+begin
+  IRLen := 0;
+  N := 0;
+  S := O^.Shape;
+  while True do
+  begin
+    if (N > High(IRShapes)) or (ShapeLookup(S, AtomReturn) >= 0) then Exit(False);
+    IRShapes[N] := S;
+    IRVers[N] := S^.Version;
+    Inc(N);
+    P := S^.Proto;
+    if not IsObject(P) then Break;
+    if ObjOf(P)^.OKind <> okPlain then Exit(False);
+    S := ObjOf(P)^.Shape;
+  end;
+  IRLen := N;
+  Result := True;
+end;
+
+function IterReturnAbsent(O: PObj): Boolean;
+var S: PShape; P: TValue; N: Integer;
+begin
+  S := O^.Shape;
+  N := 0;
+  while N < IRLen do
+  begin
+    if (S <> IRShapes[N]) or (S^.Version <> IRVers[N]) then Break;
+    Inc(N);
+    P := S^.Proto;
+    if not IsObject(P) then
+    begin
+      if N = IRLen then Exit(True);
+      Break;
+    end;
+    S := ObjOf(P)^.Shape;
+  end;
+  Result := IterReturnAbsentSlow(O);
+end;
+
 function IteratorCloseV(It: TValue; Throwing: Boolean): Boolean;
 var Ret, R, Saved, V: TValue; Done: Boolean;
 begin
+  { an array or string iterator with no "return" anywhere on its chain: nothing to call (a throw stays pending) }
+  if IsObject(It) and (ObjOf(It)^.OKind = okIterator) and IterReturnAbsent(ObjOf(It)) then Exit(not Throwing);
   if IsObject(It) and (ObjOf(It)^.OKind = okGenerator) and GenCloseIntact(ObjOf(It)) then
   begin
     if Throwing then

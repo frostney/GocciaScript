@@ -1219,6 +1219,7 @@ begin
   F := MakeCtor(DV_Ctor2, 'DataView', 1, DataViewProtoV, True);
   Getter(DataViewProtoV, 'buffer', DVP_Buffer);
   Getter(DataViewProtoV, 'byteLength', DVP_ByteLength);
+  JitDVByteLengthFn := @DVP_ByteLength;
   Getter(DataViewProtoV, 'byteOffset', DVP_ByteOffset);
   Def(DataViewProtoV, 'getInt8', DVG0, 1); Def(DataViewProtoV, 'setInt8', DVS0, 2);
   Def(DataViewProtoV, 'getUint8', DVG1, 1); Def(DataViewProtoV, 'setUint8', DVS1, 2);

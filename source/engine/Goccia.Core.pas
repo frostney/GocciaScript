@@ -3037,8 +3037,24 @@ end;
 
 { ---------------- objects ---------------- }
 
+{ N values from P undefined: four stores a step, then the rest (an indexed loop costs six instructions a value) }
+procedure FillUndefined(P: PValue; N: Integer); inline;
+var E: PValue;
+begin
+  E := P + N;
+  while P + 4 <= E do
+  begin
+    P[0] := VUndefined; P[1] := VUndefined; P[2] := VUndefined; P[3] := VUndefined;
+    Inc(P, 4);
+  end;
+  while P < E do
+  begin
+    P^ := VUndefined;
+    Inc(P);
+  end;
+end;
+
 function NewObject(Shape: PShape; InlineCap: Integer; OKind: Byte): PObj;
-var I: Integer;
 begin
   if CountObjects then Inc(ObjectsMade);
   Result := PObj(AllocCell(SizeOf(TObj) - SizeOf(TValue) + InlineCap * SizeOf(TValue), ckObject));
@@ -3052,7 +3068,7 @@ begin
   Result^.OKind := OKind;
   Result^.OFlags := 0;
   Result^.Pad := 0;
-  for I := 0 to InlineCap - 1 do Result^.Slots[I] := VUndefined;
+  FillUndefined(@Result^.Slots[0], InlineCap);
 end;
 
 function NewPlainObject(Proto: TValue; InlineCap: Integer): PObj;
@@ -3061,13 +3077,12 @@ begin
 end;
 
 function NewValueArray(Cap: Integer): PValueArray;
-var I: Integer;
 begin
   if Cap < 1 then Cap := 1;
   Result := PValueArray(AllocCell(SizeOf(TValueArray) - SizeOf(TValue) + Cap * SizeOf(TValue), ckValueArray));
   Result^.Cap := Cap;
   Result^.Len := 0;
-  for I := 0 to Cap - 1 do Result^.Data[I] := VUndefined;
+  FillUndefined(@Result^.Data[0], Cap);
 end;
 
 function NewArray(Len: Integer; Cap: Integer): PObj;

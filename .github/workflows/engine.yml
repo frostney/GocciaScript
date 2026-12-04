@@ -225,14 +225,18 @@ jobs:
           done
           GOCCIA_NURSERY_KB=16 build/engine/goccia --gc-verify scripts/engine/regress/jit-field-init-gap.js
 
-      - name: Compiled code's inline Array.prototype.push leaves every other array to the native
+      - name: Compiled code's inline natives and iterator closes leave every other case to the general path
         # The call stub appends one value to an array with room for it; frozen, sealed and non-extensible arrays, a
         # read-only length, subclasses and index setters on the prototypes go to the native, and the new element in
-        # an old array is remembered, which heap verification checks after each collection of a small nursery.
+        # an old array is remembered, which heap verification checks after each collection of a small nursery. It
+        # reads a fixed DataView's byteLength (resizable, shrunk and detached buffers go to the native), and an
+        # iterator close skips the "return" lookup only while no object on the iterator's chain has one.
         run: |
-          for kb in 16 64; do
-            GOCCIA_NURSERY_KB=$kb build/engine/goccia --gc-verify scripts/engine/regress/jit-array-push.js
-            GOCCIA_JIT_HOT=1 GOCCIA_NURSERY_KB=$kb build/engine/goccia --gc-verify scripts/engine/regress/jit-array-push.js
+          for f in jit-array-push jit-dataview-bytelength iter-close-return-absent; do
+            for kb in 16 64; do
+              GOCCIA_NURSERY_KB=$kb build/engine/goccia --gc-verify scripts/engine/regress/$f.js
+              GOCCIA_JIT_HOT=1 GOCCIA_NURSERY_KB=$kb build/engine/goccia --gc-verify scripts/engine/regress/$f.js
+            done
           done
 
       - name: A deopt from an optimized loop's ToInt32 resumes at its instruction

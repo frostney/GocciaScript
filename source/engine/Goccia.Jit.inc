@@ -4560,7 +4560,7 @@ procedure JitBuildCallStub;
 var Slow: array[0..47] of Integer; NSlow, K, L1, L2, L3, LRet0, LRet1, LRet2, LRet3, LRet4, LNat, LNatDone: Integer;
   LGen, LNatOk, LNatThrow, LNatAt, LUnc: Integer;
   LG1, LG2, LG3, LThisDone, LThisDone2: Integer; P: PByte;
-  Gen: array[0..95] of Integer; NGen: Integer; Done: array[0..7] of Integer; NDone: Integer;
+  Gen: array[0..95] of Integer; NGen: Integer; Done: array[0..15] of Integer; NDone: Integer;
   procedure AddS(L: Integer); begin Slow[NSlow] := L; Inc(NSlow); end;
   procedure AddG(L: Integer); begin Gen[NGen] := L; Inc(NGen); end;     { to the general native call }
   procedure AddD(L: Integer); begin Done[NDone] := L; Inc(NDone); end;  { done: eax 0, the result in R[A] }
@@ -4702,6 +4702,43 @@ var Slow: array[0..47] of Integer; NSlow, K, L1, L2, L3, LRet0, LRet1, LRet2, LR
       PatchHere(L2); PatchHere(LEArg); PatchHere(L3);
       MovMR(jR13, 0, jAX);
     end;
+    AluRR($31, jAX, jAX, False);
+    AddD(JmpFwd);
+    PatchHere(LNext);
+  end;
+  { DataView.prototype.byteLength's getter (Fn, rax the callee) as DVP_ByteLength's common case: this (given) a
+    DataView of a fixed length (an int) over a fixed, unshared, attached buffer whose length (an int) holds the view
+    past its offset: that length; anything else the general native call }
+  procedure EmitDVByteLength(Fn: Pointer);
+  var LNext: Integer;
+  begin
+    LNext := IfNotNative(Fn);
+    JB($41); JB($F7); JB($C6); JD($10000);                           { test r14d, $10000: this given }
+    AddG(JccFwd(ccNE));
+    MovRM(jCX, jR13, 8);
+    GenIfNotCell(jCX, ckObject);
+    CmpBMI(jCX, PtrInt(@PObj(nil)^.OKind), okDataView); AddG(JccFwd(ccNE));
+    { the view's length (r8): an int >= 0 }
+    MovRM(jR8, jCX, PtrInt(@PObj(nil)^.Aux2));
+    MovRR(jR9, jR8); ShiftRI(5, jR9, 48, True);
+    AluRI(7, jR9, TAG_INT_HI, False); AddG(JccFwd(ccNE));
+    AluRR($85, jR8, jR8, False); AddG(JccFwd(ccS));
+    JRex(False, jR8, 0, jR8); JB($89); JModRR(jR8, jR8);           { mov r8d, r8d }
+    { the buffer (r10): not shared, resizable or detached, its length (r11) an int, offset + length inside it }
+    MovRM(jR10, jCX, PtrInt(@PObj(nil)^.Aux1));
+    MovRI(jR11, PTR_MASK);
+    AluRR($21, jR10, jR11, True);
+    TestBMI(jR10, PtrInt(@PObj(nil)^.OFlags), bfShared or bfResizable or bfDetached); AddG(JccFwd(ccNE));
+    MovRM(jR11, jR10, PtrInt(@PObj(nil)^.Aux2));
+    MovRR(jR9, jR11); ShiftRI(5, jR9, 48, True);
+    AluRI(7, jR9, TAG_INT_HI, False); AddG(JccFwd(ccNE));
+    JRex(False, jR11, 0, jR11); JB($89); JModRR(jR11, jR11);       { mov r11d, r11d }
+    Mov32RM(jR9, jCX, PtrInt(@PObj(nil)^.Pad));
+    AluRR($01, jR9, jR8, True);
+    AluRR($39, jR9, jR11, True); AddG(JccFwd(ccA));                { cmp r9, r11: offset + length > the buffer's }
+    MovRI(jAX, TAG_INT);
+    AluRR($09, jAX, jR8, True);
+    MovMR(jR13, 0, jAX);
     AluRR($31, jAX, jAX, False);
     AddD(JmpFwd);
     PatchHere(LNext);
@@ -4998,6 +5035,7 @@ begin
   end;
   if JitDVGetF64Fn <> nil then EmitDVF64(JitDVGetF64Fn, False);
   if JitDVSetF64Fn <> nil then EmitDVF64(JitDVSetF64Fn, True);
+  if JitDVByteLengthFn <> nil then EmitDVByteLength(JitDVByteLengthFn);
   for K := 0 to NGen - 1 do PatchHere(Gen[K]);
   MovRI(jDX, QWord(PtrUInt(@FuncCallNative)));
   MovRM(jDX, jDX, 0);
