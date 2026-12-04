@@ -290,6 +290,7 @@ The non-zero exit code ensures CI pipelines fail when benchmarks crash or produc
 | `benchmarks/float16array.js` | Float16Array creation, element access, methods, buffer sharing, iteration, read/write against Float32Array and Float64Array, and `Math.f16round` |
 | `benchmarks/uint8array-encoding.js` | Uint8Array `toBase64`/`fromBase64`, `toHex`/`fromHex`, `setFrom*`, and round-trips |
 | `benchmarks/base64.js` | `btoa`, `atob`, and round-trips |
+| `benchmarks/file.js` | Blob and File construction, `slice`, and `structuredClone` |
 | `benchmarks/property-access.js` | Cross-instance field reads and method dispatch (shape-sensitive patterns) |
 | `benchmarks/for-in/for-in.js` | for...in enumeration and prototype-chain key dedup; its directory's `goccia.json` enables `compat-for-in-loop` |
 | `benchmarks/ast/ast.js` | `goccia:ast` `parse` of a TypeScript module and a TSX component, with and without tokens; its directory's `goccia.json` enables `experimental-ast` |

@@ -142,6 +142,23 @@ describe("File constructor", () => {
     expect(f.name).toBe("a");
   });
 
+  test("a new target revoked while its prototype is read is a TypeError, as GetFunctionRealm makes it", () => {
+    const pair = Proxy.revocable(class {}.bind(null), {
+      get(t, k) {
+        if (k === "prototype") { pair.revoke(); return null; }
+        return t[k];
+      },
+    });
+    expect(() => Reflect.construct(File, [[], "a"], pair.proxy)).toThrow(TypeError);
+  });
+
+  test("a bound new target over a revoked proxy is a TypeError", () => {
+    const pair = Proxy.revocable(class {}, {});
+    const NT = pair.proxy.bind(null);
+    pair.revoke();
+    expect(() => Reflect.construct(File, [[], "a"], NT)).toThrow(TypeError);
+  });
+
   test("the new target's prototype is read once, after the arguments convert", () => {
     const order = [];
     // over a bound constructor, which has no prototype property of its own for the trap to agree with
