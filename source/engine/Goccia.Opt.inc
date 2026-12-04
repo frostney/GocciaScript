@@ -248,6 +248,7 @@ var
   OFail: Boolean;
   OSpills: Integer;
   OFrame: Integer;                   { bytes below the saved r15 }
+  OUsesR14: Boolean;                 { r14 in the pool: an exit into the baseline loads the template's ICs back }
   OScratch: Integer;                 { the scratch slot's offset from rsp }
   OEntry: Integer;
   OGuards: array of Integer;         { nodes and blocks needing a cold stub: >= 0 node, < 0 -1 - block (exit) }
@@ -2468,13 +2469,15 @@ begin
     end;
   end;
   { linear scan: GPRs rsi, rdi, r8 - r11, r15; XMM 2 - 15. r14 too in a region with no embedded instruction: only
-    the baseline's instruction code reads it (the template's ICs), and the exits' epilogue restores the caller's }
+    the baseline's instruction code reads it (the template's ICs), so an exit that jumps into the baseline loads it
+    back first (OUsesR14), and an exit through the epilogue restores the caller's }
   for J := 0 to 15 do begin FreeG[J] := False; FreeX[J] := J >= 2; end;
   FreeG[jSI] := True; FreeG[jDI] := True; FreeG[jR8] := True; FreeG[jR9] := True; FreeG[jR10] := True;
   FreeG[jR11] := True; FreeG[jR15] := True;
   FreeG[jR14] := True;
   for N := 0 to ONCount - 1 do
     if ON[N].Op = onEmbed then begin FreeG[jR14] := False; Break; end;
+  OUsesR14 := FreeG[jR14];
   SetLength(Sorted, ONCount);
   NW := 0;
   for N := 0 to ONCount - 1 do
@@ -4182,6 +4185,8 @@ begin
   Base := PPtrUInt(OInfo^.BaseTable)[RPC];
   if Base <> 0 then
   begin
+    { the baseline's instruction code reads r14 as the template's ICs; the region may have used it }
+    if OUsesR14 and (Length(OT^.ICs) > 0) then MovRI(jR14, QWord(PtrUInt(@OT^.ICs[0])));
     MovRI(jAX, QWord(Base));
     JB($FF); JB($E0);                                     { jmp rax }
   end
