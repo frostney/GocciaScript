@@ -5,6 +5,8 @@ features: [Blob, Headers, Response, fetch]
 
 import { ARRAY_ITERATION, expectClean, installTripwire } from "./helpers/tripwire.js";
 
+// the Headers Iterator prototype's next, read before the tripwire is installed
+const headersIteratorNext = Object.getPrototypeOf(new Headers().entries()).next;
 const wire = installTripwire();
 afterAll(() => wire.uninstall());
 
@@ -21,7 +23,9 @@ test("Blob", async () => {
 test("Headers", () => {
   const h = expectClean(wire.construct("globalThis.Headers", [["A", " 1 "], ["set-cookie", "x"]]), ARRAY_ITERATION);
   expect(expectClean(wire.construct("globalThis.Headers", { b: "2" })).get("b")).toBe("2");
-  expect(expectClean(wire.construct("globalThis.Headers", h)).get("a")).toBe("1");
+  // a Headers init converts through its own iterator (Web IDL GetMethod reads @@iterator), whose pairs are arrays
+  expect(expectClean(wire.construct("globalThis.Headers", h), ["Headers.prototype[Symbol.iterator]", ...ARRAY_ITERATION])
+    .get("a")).toBe("1");
   const seen = [];
   wire.covers("Headers.prototype", h, [
     ["append", ["a", "2"]], ["get", ["A"], "1, 2"], ["has", ["a"], true], ["set", ["c", "3"]], ["delete", ["c"]],
@@ -30,12 +34,12 @@ test("Headers", () => {
   ]);
   expect(seen).toEqual(["a", "set-cookie"]);
   // the iterators' bodies run as they are advanced
-  const genNext = wire.original("%GeneratorPrototype%.next");
   const drain = (it) => expectClean(wire.watch(() => {
     const out = [];
-    const step = () => { const r = wire.call(genNext, it); if (r.done) return out; out[out.length] = r.value; return step(); };
+    const step = () => { const r = wire.call(headersIteratorNext, it); if (r.done) return out; out[out.length] = r.value; return step(); };
     return step();
   }));
+  // Web IDL's default iterator objects: each next() reads the pairs again
   expect(drain(h.entries())).toEqual([["a", "1, 2"], ["set-cookie", "x"]]);
   expect(drain(h.keys())).toEqual(["a", "set-cookie"]);
   expect(drain(h.values())).toEqual(["1, 2", "x"]);
