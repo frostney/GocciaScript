@@ -12,8 +12,6 @@
 //   loads until the tests run.
 // #2609: there is no File interface.
 // #2610: structuredClone refuses a Blob.
-// #2648: Response.json() keeps text/plain when its init has headers without a
-//   content type.
 export default {
   "encoding/encodeInto.any.js": {
     "encodeInto() and a detached output buffer": { leftOut: "needs MessageChannel, which GocciaScript does not ship (#1562)" },
@@ -205,10 +203,6 @@ export default {
     "Default Content-Type for Response with ReadableStream body": { leftOut: "reads the body as a ReadableStream, which GocciaScript does not ship (#1562)" },
     "Can override Content-Type for Response with FormData body": { leftOut: "needs FormData, which GocciaScript does not ship" },
     "Can override Content-Type for Response with ReadableStream body": { leftOut: "reads the body as a ReadableStream, which GocciaScript does not ship (#1562)" },
-  },
-  "fetch/api/response/response-static-json.any.js": {
-    "Check response returned by static json() with init {\"headers\":{}}": { issue: 2648 },
-    "Check response returned by static json() with init {\"headers\":{\"x-foo\":\"bar\"}}": { issue: 2648 },
   },
   "fetch/api/response/response-stream-with-broken-then.any.js": {
     "Attempt to inject {done: false, value: bye} via Object.prototype.then.": { leftOut: "reads the body as a ReadableStream, which GocciaScript does not ship (#1562)" },

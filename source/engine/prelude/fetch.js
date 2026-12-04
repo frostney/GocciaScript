@@ -582,9 +582,13 @@
     static json(data, init = undefined) {
       const text = JSONStringify(data);
       if (text === undefined) throw new TypeError("Failed to execute 'json' on 'Response': The data is not JSON serializable");
-      const r = new Response(text, init);
-      if (!(init !== undefined && init !== null && init.headers !== undefined && headersHas(r.#headers, 'content-type')))
-        headersSet(r.#headers, 'content-type', 'application/json');
+      // WHATWG Fetch, initialize a response with (body, "application/json"): init is read once, and the content type
+      // is application/json unless init's headers name one
+      const r = new Response(null, init);
+      if (r.#status === 101 || r.#status === 204 || r.#status === 205 || r.#status === 304)
+        throw new TypeError("Failed to execute 'json' on 'Response': Response with null body status cannot have body");
+      r.#body = utf8(text);
+      if (!headersHas(r.#headers, 'content-type')) headersSet(r.#headers, 'content-type', 'application/json');
       return r;
     }
     static redirect(url, status = 302) {
