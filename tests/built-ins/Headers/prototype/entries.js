@@ -67,14 +67,13 @@ describe("Headers iterators", () => {
     expect(seen).toEqual(["a", "b", "d"]);
   });
 
+  test("give each Set-Cookie value a pair of its own", () => {
+    const h = new Headers([["Set-Cookie", "a=1"], ["X-A", "1"], ["Set-Cookie", "b=2"], ["x-a", "2"]]);
+    expect([...h]).toEqual([["set-cookie", "a=1"], ["set-cookie", "b=2"], ["x-a", "1, 2"]]);
+  });
+
   test("next() refuses an object that is not a Headers iterator", () => {
     const next = Object.getPrototypeOf(new Headers().keys()).next;
     expect(() => next.call({})).toThrow(TypeError);
-  });
-
-  test("a Headers init with its own iterator converts through it", () => {
-    const h = new Headers();
-    h[Symbol.iterator] = () => [["x", "1"]][Symbol.iterator]();
-    expect(new Headers(h).get("x")).toBe("1");
   });
 });

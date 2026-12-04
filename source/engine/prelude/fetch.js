@@ -554,7 +554,10 @@
     clone() {
       Response.#check(this, 'clone');
       if (this.#used) throw new TypeError("Failed to execute 'clone' on 'Response': Response body is already used");
-      const r = new Response(null, { __proto__: null, status: this.#status, statusText: this.#statusText });
+      // the clone takes the status as it is (Response.error()'s 0 included) rather than through the constructor's
+      // checks
+      const r = new Response(null, { __proto__: null, status: 200 });
+      r.#status = this.#status; r.#statusText = this.#statusText;
       r.#headers = headersCopy(this.#headers);
       r.#body = this.#body === null ? null : sliceBytes(this.#body, 0, taLength(this.#body));
       r.#type = this.#type; r.#url = this.#url; r.#redirected = this.#redirected;
@@ -702,14 +705,14 @@
       if (signal !== null) shared.onAbort(signal, onFetchAbort(id));
     });
   }
-  // kind 0: a response; 1: a rejection; 2: a signal deadline passed (its signal is observed, which aborts it);
+  // kind 0: a response; 1: a rejection; 2: a signal deadline passed (every timeout signal past it aborts);
   // 3: nothing (the run's interrupt ends the run at this call)
   n.fetchRegister((id, kind, a, b, c, d, e, f) => {
     if (kind === 3) return;
     if (kind === 2) {
       const waiting = [];
       MapPrototypeForEach(pendingFetches, (p) => { append(waiting, p); });
-      for (let i = 0; i < waiting.length; i++) if (waiting[i].signal !== null) shared.isAborted(waiting[i].signal);
+      for (let i = 0; i < waiting.length; i++) if (waiting[i].signal !== null) shared.expireTimeout(waiting[i].signal);
       return;
     }
     const p = apply(getPending, pendingFetches, [id]);
