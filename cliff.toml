@@ -65,19 +65,20 @@ postprocessors = [
 
 #### WebAssembly engine performance
 
-- Moving to `fpc-toolchain` 3.3.1+14 (#2625) fixes the `wasm32` backend's `br_table`/`goto` bug that previously flattened labeled dispatch procedures into a state-machine loop. Measured across the 14 AWFY workloads, the 0.20.0 WebAssembly build runs about 5.6× faster than 0.19.0 and takes about 0.46× the time of `quickjs-ng`'s WebAssembly build on x86-64 with Node.js 26 (4.5× faster and 0.62× on arm64).
-- Other WebAssembly gains: Binaryen `wasm-opt` in production builds (#2622), native `exnref` exceptions (#2618), removing eager memory reservation so start-up memory halves from 102 MiB to 53 MiB (#2600), and precompressed brotli-11 playground downloads of about 2.29 MB, down from 3.68 MB (#2611, #2618, #2622, #2625).
+- Moving to `fpc-toolchain` 3.3.1+14 (#2625) fixes the `wasm32` backend's `br_table`/`goto` bug that previously flattened labeled dispatch procedures into a state-machine loop. Measured across the 14 AWFY workloads, the 0.20.0 WebAssembly build runs about 5.6× faster than 0.19.0 and takes about 0.46× the time of `quickjs-ng`'s WebAssembly build on x86-64 with Node.js 26 (4.5× faster than `3.3.1+13` and 0.62× of `quickjs-ng` on arm64 with Node.js 24).
+- Other WebAssembly gains: Binaryen `wasm-opt` in production builds (#2622), native `exnref` exceptions (#2618), removing eager memory reservation so start-up memory halves from 102 MiB to 53 MiB (#2600), and precompressed brotli-11 `GocciaRunner.wasm` playground downloads of about 2.29 MB, down from 3.68 MB (#2611, #2618, #2622, #2625).
 
 #### Browser compatibility change
 
-- Because the `wasm32-wasip1` modules now use standardized WebAssembly `exnref` exceptions (#2618), in-browser execution requires Chrome/Edge 137+, Firefox 131+, or Safari 18.4+. Older browsers automatically fall back to the hosted server runner.
+- Because the `wasm32-wasip1` modules now use standardized WebAssembly `exnref` exceptions (#2618), in-browser execution requires Chrome/Edge 137+, Firefox 131+, or Safari 18.4+. Older browsers automatically fall back to the hosted server runner. Standalone WASI hosts need Node.js 24.15.0+ or 25+ (`--experimental-wasm-exnref` on Node.js 22–24.14), Wasmtime 47+, or Bun 1.3+.
 
 #### User-visible engine and host updates
 
 - **Encoding:** `TextDecoder` decodes `UTF-16LE`, `UTF-16BE` (#2592), and `x-user-defined` (#2591) natively alongside UTF-8.
 - **Events and abort signals:** `Event` exposes its phase constants, `initEvent`, and an own `isTrusted` property (true for abort events), `CustomEvent` is available (#2606), and `AbortSignal.any()` links to source signals and fires a source's `abort` event before its dependents' (#2613).
-- **Timers:** Timers due at the same time fire in start order, and intervals reschedule when their callback returns (#2601).
+- **Timers:** Real timers due at the same time fire in start order, and intervals reschedule after their callback and its queued microtasks have run (fake timers keep Vitest's creation-time/id order) (#2601).
 - **Console:** Typed arrays, `ArrayBuffer`, `SharedArrayBuffer`, and `DataView` format like `util.inspect` (#2605).
+- **JSON reporting:** Single-file and per-file `memory.heap.deltaAllocatedBytes` now measure from after engine creation, and `GocciaTestRunner`'s `timing.exec_ns` excludes engine startup (#2603).
 - **Memory accounting:** `HeapReserve` accounts for cell headers and alignment (#2624).
 - **Capabilities and sandbox:** `--allow-net` and `--deny-net` accept HTTP method-scoped rules such as `GET+HEAD example.com` (#2602), and `SandboxShell` adds pipelines, redirections, globs, expanded coreutils, safety hooks, and scoped `.cwd()` / `.env()` (#2604).""" },
 ]
