@@ -1574,6 +1574,50 @@ console.log("Malformed type annotations...");
       source: "let v: { a: string b: number };\nconsole.log(v);\n",
       messageIncludes: 'Unexpected "b" after the type "string"',
     },
+    // `void` is a complete type too, and so is a member named by a keyword.
+    {
+      desc: "a call after void",
+      source: "let v: void(9);\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "(" after the type "void"',
+    },
+    {
+      desc: "a statement in parentheses after a void annotation with no semicolon",
+      source: "let x = 1;\nlet v: void\n(x = 5);\nconsole.log(x);\n",
+      messageIncludes: 'Unexpected "(" after the type "void"',
+    },
+    {
+      desc: "a statement in parentheses after an asserted void with no semicolon",
+      source: "let x = 1;\nconst w = 0 as void\n(x = 5);\nconsole.log(x);\n",
+      messageIncludes: 'Unexpected "(" after the type "void"',
+    },
+    {
+      desc: "a call after a member named by a keyword",
+      source: "const x = 1;\nconst w = x as Shapes.default(9);\nconsole.log(w);\n",
+      messageIncludes: 'Unexpected "(" after the type "default"',
+    },
+    // In an object type a member's type starts at its ':'. From there on it
+    // is a type like any other, up to the ';', ',' or line break that ends
+    // the member.
+    {
+      desc: "a call after a property's type in an object type",
+      source: "class Foo {}\nlet v: { a: Foo(9) } = 1;\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "(" after the type "Foo"',
+    },
+    {
+      desc: "a call after a method's return type in an object type",
+      source: "class Foo {}\nlet v: { m(): Foo (9) } = 1;\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "(" after the type "Foo"',
+    },
+    {
+      desc: "a call signature on the line of the property before it",
+      source: "let v: { a: string (x: number): string } = 1;\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "(" after the type "string"',
+    },
+    {
+      desc: "a name after get in a property's type",
+      source: "let v: { a: get size } = 1;\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "size" after the type "get"',
+    },
   ] as const;
 
   for (const { desc, source, messageIncludes } of malformed)

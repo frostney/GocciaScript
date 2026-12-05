@@ -38,6 +38,23 @@ describe("ASI type annotations", () => {
     expect(value).toBe(1);
   });
 
+  test("a statement in parentheses on the line after a void annotation runs", () => {
+    let count = 1
+    let nothing: void
+    (count = 5)
+
+    expect(count).toBe(5);
+    expect(nothing).toBeUndefined();
+  });
+
+  test("a call on the line after an asserted type runs", () => {
+    const seen = []
+    const value = 1 as unknown
+    seen.push(value)
+
+    expect(seen).toEqual([1]);
+  });
+
   test("annotated declaration with an initializer is unchanged", () => {
     let value: number = 3
     const doubled = value * 2

@@ -253,7 +253,9 @@ const size = (shape as Shape).area(); // calls area on the asserted value
 let total: number (compute());        // SyntaxError: Unexpected "(" after the type "number"
 ```
 
-A type is complete after a name, a literal, a closing bracket or the `>` of a type argument list. A `(` anywhere else is type syntax and stays: a function or constructor type's parameters, a parenthesized type, and in an object type the parameters of a method or accessor (`{ area(): number }`). TypeScript rejects the same forms.
+A type is complete after a name, a literal, `void`, a closing bracket or the `>` of a type argument list. A `(` anywhere else is type syntax and stays: a function or constructor type's parameters, a parenthesized type, and in an object type the parameters of a call, method or accessor signature (`{ area(): number }`), which come before the member's `:`. After that `:` a member's type is a type like any other: `{ area: number(1) }` is a `SyntaxError`.
+
+TypeScript rejects the same forms when the `(` is on the line of the type. Where a line break comes before the `(`, TypeScript ends the statement at the break. GocciaScript does that with [ASI](#automatic-semicolon-insertion-and-type-syntax); without it the statement has no end, and the `(` is this `SyntaxError`.
 
 An asserted type is held to the checks an annotation's type is: `1 as string number` is a `SyntaxError`, as `let n: string number` is. The members of an object type may be separated by line breaks instead of `;` or `,`, and `get` and `set` accessors are members too.
 

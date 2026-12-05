@@ -11808,6 +11808,9 @@ end;
 // grammar uses and the keywords that take an operand — `keyof T`, `infer U`,
 // `readonly string[]`, `T extends U`, `x is Foo`, `unique symbol`, and the
 // modifiers TypeScript spells as contextual identifiers.
+function TypeOperatorContinuesType(const AToken: TGocciaToken): Boolean;
+  forward;
+
 function IsTypeConnectorToken(const AToken: TGocciaToken): Boolean;
 begin
   case AToken.TokenType of
@@ -11859,20 +11862,27 @@ type
   TOpenBrackets = set of TOpenBracket;
 var
   AngleDepth, I: Integer;
-  PreviousMeaningful: TGocciaToken;
+  PreviousMeaningful, BeforePrevious: TGocciaToken;
   Token: TGocciaToken;
   // The brackets open at the current token, innermost last.
   OpenBrackets: array of TOpenBracket;
+  // For each open '{' of an object type: its current member has reached the
+  // ':' that starts the member's type, `{ area(): number`.
+  MemberTypeOpen: array of Boolean;
   OpenCount: Integer;
   // The last '>', '>>' or '>>>' closed a type argument list.
   ClosedTypeArguments: Boolean;
-  PreviousEndsType: Boolean;
+  PreviousFollowsDot, PreviousEndsType: Boolean;
 
   procedure Open(const ABracket: TOpenBracket);
   begin
     if OpenCount = Length(OpenBrackets) then
+    begin
       SetLength(OpenBrackets, OpenCount * 2 + 8);
+      SetLength(MemberTypeOpen, Length(OpenBrackets));
+    end;
     OpenBrackets[OpenCount] := ABracket;
+    MemberTypeOpen[OpenCount] := False;
     Inc(OpenCount);
   end;
 
@@ -11907,22 +11917,30 @@ var
     end;
   end;
 
-  // An object type's members are signatures. A call, method or construct
-  // signature puts its '(' after a name, a ']' or a '>':
-  // `{ (x: number): string; m<T>(x: T): void; [key](): void }`.
   function InObjectType: Boolean;
   begin
     Result := (OpenCount > 0) and (OpenBrackets[OpenCount - 1] = obBrace);
   end;
 
+  // An object type's members are signatures. Before its ':' a member is a
+  // name and its parameters, and a call, method or construct signature puts
+  // its '(' after a name, a ']' or a '>':
+  // `{ (x: number): string; m<T>(x: T): void; [key](): void }`. After the
+  // ':' it is a type like any other.
+  function InMemberType: Boolean;
+  begin
+    Result := InObjectType and MemberTypeOpen[OpenCount - 1];
+  end;
+
   // Two names side by side in an object type are two members when a line
   // break separates them, as in TypeScript, and an accessor when the first is
-  // `get` or `set`: `{ get size(): number }`.
+  // `get` or `set` where a member starts: `{ get size(): number }`.
   function StartsNextMember: Boolean;
   begin
     Result := InObjectType and
       (HasLineTerminatorBetween(PreviousMeaningful, Token) or
-       ((PreviousMeaningful.TokenType = gttIdentifier) and
+       (not InMemberType and
+        (PreviousMeaningful.TokenType = gttIdentifier) and
         ((PreviousMeaningful.Lexeme = KEYWORD_GET) or
          (PreviousMeaningful.Lexeme = KEYWORD_SET))));
   end;
@@ -11930,7 +11948,9 @@ var
 begin
   AngleDepth := 0;
   PreviousMeaningful := nil;
+  BeforePrevious := nil;
   OpenBrackets := nil;
+  MemberTypeOpen := nil;
   OpenCount := 0;
   ClosedTypeArguments := False;
 
@@ -11938,17 +11958,34 @@ begin
   begin
     Token := FTokens[I];
 
-    // Whether the type so far is complete at PreviousMeaningful: a name or a
-    // literal, a closing bracket, or the '>' of a type argument list. A word
-    // that takes an operand (`keyof`, `new`, `typeof`, ...) leaves it open,
-    // and so does the '>' that closes type parameters: `<T>(x: T) => T`.
+    // Whether the type so far is complete at PreviousMeaningful: a name, a
+    // literal or `void`, a closing bracket, or the '>' of a type argument
+    // list. A word that takes an operand (`keyof`, `new`, `typeof`, ...)
+    // leaves it open, and so does the '>' that closes type parameters:
+    // `<T>(x: T) => T`. After a '.' every word is the name of a member,
+    // `Shapes.default` and `ns.keyof` included.
+    PreviousFollowsDot := Assigned(BeforePrevious) and
+      (BeforePrevious.TokenType = gttDot);
     PreviousEndsType := Assigned(PreviousMeaningful) and
-      ((IsTypeOperandToken(PreviousMeaningful) and
-        not IsTypeConnectorToken(PreviousMeaningful)) or
+      ((PreviousFollowsDot and
+        IsIdentifierNameToken(PreviousMeaningful.TokenType)) or
+       (not PreviousFollowsDot and
+        ((IsTypeOperandToken(PreviousMeaningful) and
+          not IsTypeConnectorToken(PreviousMeaningful)) or
+         (PreviousMeaningful.TokenType = gttVoid))) or
        (PreviousMeaningful.TokenType in [gttRightParen, gttRightBracket,
          gttRightBrace, gttTemplate, gttTemplateTail]) or
        ((PreviousMeaningful.TokenType in [gttGreater, gttRightShift,
           gttUnsignedRightShift]) and ClosedTypeArguments));
+
+    // A line break after a complete type ends an object type's member, as a
+    // ';' does, unless the next line goes on with the type: `{ a: Foo` and
+    // then `| Bar }`.
+    if InMemberType and PreviousEndsType and
+       HasLineTerminatorBetween(PreviousMeaningful, Token) and
+       not TypeOperatorContinuesType(Token) and
+       (Token.TokenType <> gttDot) then
+      MemberTypeOpen[OpenCount - 1] := False;
 
     case Token.TokenType of
       // '<<' cannot occur in an annotation's type at all: a nested type
@@ -12005,9 +12042,10 @@ begin
       // semicolon is missing: `let v: Foo` and then `(() => run())();`.
       gttLeftParen:
       begin
-        if PreviousEndsType and not InObjectType then
+        if PreviousEndsType and (not InObjectType or InMemberType) then
         begin
-          if IsTypeOperandToken(PreviousMeaningful) then
+          if IsTypeOperandToken(PreviousMeaningful) or
+             IsIdentifierNameToken(PreviousMeaningful.TokenType) then
             raise TGocciaSyntaxError.Create(
               Format('Unexpected "(" after the type "%s"',
                 [PreviousMeaningful.Lexeme]),
@@ -12026,6 +12064,12 @@ begin
       // A template literal type's substitution: `id-${number}`.
       gttTemplateHead, gttTemplateMiddle: Open(obSubstitution);
       gttRightBrace: Close([obBrace, obSubstitution]);
+      gttColon:
+        if InObjectType then
+          MemberTypeOpen[OpenCount - 1] := True;
+      gttSemicolon, gttComma:
+        if InObjectType then
+          MemberTypeOpen[OpenCount - 1] := False;
     end;
     if AngleDepth < 0 then
       AngleDepth := 0;
@@ -12061,6 +12105,7 @@ begin
         Token.Line, Token.Column, FFileName, FSourceLines,
         SSuggestTypeSyntaxOperator);
 
+    BeforePrevious := PreviousMeaningful;
     PreviousMeaningful := Token;
   end;
 end;

@@ -95,6 +95,22 @@ describe("a parenthesis in an annotation's type", () => {
 
     expect(tagged).toBeUndefined();
   });
+
+  test("a function type that returns void as a type argument and a parameter", () => {
+    const hooks: Array<() => void> = [];
+    const run = (hook: () => void): void => hook();
+    let ran = false;
+    hooks.push(() => { ran = true; });
+    run(hooks[0]);
+
+    expect(ran).toBe(true);
+  });
+
+  test("type arguments after a member named by a keyword", () => {
+    let boxed: Shapes.default<number> | undefined;
+
+    expect(boxed).toBeUndefined();
+  });
 });
 
 describe("object type members on lines of their own", () => {
@@ -120,6 +136,37 @@ describe("object type members on lines of their own", () => {
     let sized: { get size(): number; set size(value: number) } | undefined;
 
     expect(sized).toBeUndefined();
+  });
+
+  test("an accessor after a property with a type", () => {
+    let sized: { label: string; get size(): number } | undefined;
+
+    expect(sized).toBeUndefined();
+  });
+
+  test("an accessor after a property named get", () => {
+    let sized: { get: string, set size(value: number) } | undefined;
+
+    expect(sized).toBeUndefined();
+  });
+
+  test("a call signature on the line after a method that returns void", () => {
+    let callable: {
+      reset(): void
+      (x: number): string
+    } | undefined;
+
+    expect(callable).toBeUndefined();
+  });
+
+  test("a property's type that continues on the next line", () => {
+    let callable: {
+      owner: Box
+        | undefined
+      (x: number): string
+    } | undefined;
+
+    expect(callable).toBeUndefined();
   });
 
   test("properties without a separator in an asserted type", () => {
