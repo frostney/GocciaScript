@@ -37,13 +37,25 @@ describe("an assertion on a for-of target", () => {
     expect(box.value).toBe(8);
   });
 
-  test("two assertions in a row", () => {
+  test("as after as", () => {
     let item;
     for (item as unknown as number of [9]);
-    expect(item).toBe(9);
 
+    expect(item).toBe(9);
+  });
+
+  test("satisfies after as", () => {
+    let item;
     for (item as unknown satisfies unknown of [10]);
+
     expect(item).toBe(10);
+  });
+
+  test("as const", () => {
+    let item;
+    for (item as const of [18]);
+
+    expect(item).toBe(18);
   });
 
   test("a type with type arguments and a union", () => {
@@ -53,13 +65,17 @@ describe("an assertion on a for-of target", () => {
     expect(item).toEqual([11]);
   });
 
-  test("as on a destructuring target", () => {
+  test("as on an array pattern", () => {
     let first;
-    let named;
     for ([first] as [number] of [[12]]);
-    for ({ named } as { named: number } of [{ named: 13 }]);
 
     expect(first).toBe(12);
+  });
+
+  test("as on an object pattern", () => {
+    let named;
+    for ({ named } as { named: number } of [{ named: 13 }]);
+
     expect(named).toBe(13);
   });
 
@@ -92,5 +108,60 @@ describe("an assertion on a for-of target", () => {
     for ((item as any) of [17]);
 
     expect(item).toBe(17);
+  });
+
+  test("a target named async", () => {
+    let async;
+    for (async as number of [19]);
+
+    expect(async).toBe(19);
+  });
+});
+
+describe("where the type of a for-of target's assertion ends", () => {
+  test("a member named of inside an object type", () => {
+    let item;
+    for (item as { of: number } of [{ of: 20 }]);
+
+    expect(item).toEqual({ of: 20 });
+  });
+
+  test("the in of a mapped type", () => {
+    let item;
+    for (item as { [Key in "a"]: number } of [{ a: 21 }]);
+
+    expect(item).toEqual({ a: 21 });
+  });
+
+  test("a type named of", () => {
+    type of = number;
+    let item;
+    for (item as of of [22]);
+
+    expect(item).toBe(22);
+  });
+
+  test("a union that ends in a type named of", () => {
+    type of = number;
+    let item;
+    for (item as string | of of [23]);
+
+    expect(item).toBe(23);
+  });
+
+  test("a query of a value named of", () => {
+    const of = [0];
+    let item;
+    for (item as typeof of of [[24]]);
+
+    expect(item).toEqual([24]);
+  });
+
+  test("a query of a member named of", () => {
+    const box = { of: 0 };
+    let item;
+    for (item as typeof box.of of [25]);
+
+    expect(item).toBe(25);
   });
 });

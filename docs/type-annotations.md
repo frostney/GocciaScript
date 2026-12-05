@@ -243,7 +243,7 @@ A word after a `.`, and the name a `typeof` query reads, is a name whatever it s
 
 An assignment operator ends the type too and assigns to the asserted target, the shift and bitwise ones included: `total as number >>= 1` shifts `total`. TypeScript accepts only the parenthesized form, `(total as number) >>= 1`.
 
-The target of a `for...of` or `for...in` loop may carry an assertion, which is erased like any other: `for (item as Item of items)` assigns each element to `item`. There the asserted type ends at the loop's `of` or `in`.
+As in TypeScript, the target of a `for...of` or `for...in` loop may carry an assertion without parentheses, which is erased like any other: `for (item as Item of items)` assigns each element to `item`. There the asserted type ends at the loop's `of` or `in` as well, once it is complete: in `for (item as typeof of of items)` the first `of` names the queried value. A `for...in` loop still needs [`--compat-for-in-loop`](language.md#forin-loop).
 
 ## Automatic Semicolon Insertion and Type Syntax
 

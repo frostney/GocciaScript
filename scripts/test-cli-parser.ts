@@ -1419,18 +1419,6 @@ console.log("Malformed type annotations...");
       source: "const a: = 1;\n",
       messageIncludes: "Expected a type annotation",
     },
-    // #2674: a for-of target takes an assertion, which needs its type and,
-    // like every assertion, sits on the line of what it asserts.
-    {
-      desc: "an assertion with no type on a for-of target",
-      source: "let x;\nfor (x as of [1]) {}\n",
-      messageIncludes: 'Expected type annotation after "as"',
-    },
-    {
-      desc: "an assertion on the line after a for-of target",
-      source: "let x;\nfor (x\n  as any of [1]) {}\n",
-      messageIncludes: "Traditional 'for(;;)' loops are not supported",
-    },
     {
       desc: "empty type parameter slot",
       source: "const y = <T,,>(v) => v;\n",
@@ -1844,6 +1832,67 @@ console.log("Line break before is, as and satisfies...");
   for (const { desc, source, messageIncludes } of bracketed)
     for (const flags of [[], ["--compat-asi"]])
       assertSyntaxError(source, `${desc}${flags.length ? " (ASI)" : ""}`, flags, { messageIncludes, line: 3 });
+}
+
+// -- Assertions on a for-in or for-of target (#2674) -----------------------------
+
+console.log("Assertions on a for-in or for-of target...");
+{
+  // The heads that run are in tests/language/types-as-comments/
+  // for-target-assertions.ts and tests/language/for-in-loop/target-assertions.ts.
+  const rejected = [
+    {
+      desc: "an as assertion with no type on a for-in target",
+      source: "let x;\nfor (x as in {}) {}\n",
+      messageIncludes: 'Expected type annotation after "as"',
+    },
+    {
+      desc: "a satisfies assertion with no type on a for-in target",
+      source: "let x;\nfor (x satisfies in {}) {}\n",
+      messageIncludes: 'Expected type annotation after "satisfies"',
+    },
+    {
+      desc: "an assertion on a for-of target that cannot be assigned to",
+      source: "const f = () => 1;\nfor (f() as any of [1]) {}\n",
+      messageIncludes: "Invalid destructuring target",
+    },
+    {
+      desc: "an assertion on a for-in target without --compat-for-in-loop",
+      source: "let key;\nfor (key as string in { p: 1 }) {}\n",
+      messageIncludes: "'for...in' loops are not supported by default",
+    },
+  ] as const;
+
+  for (const { desc, source, messageIncludes } of rejected)
+    assertSyntaxError(source, desc, [], { messageIncludes, line: 2 });
+
+  // The type of a target's assertion ends at `is`, as every asserted type
+  // does, so no pattern filter follows it. And the word on the line after a
+  // target is no assertion (#2675). Neither head is a for-of head then: read
+  // as a traditional head, it has no ';' where the line says.
+  const notForOf = [
+    {
+      desc: "a pattern filter after an assertion on a for-of target",
+      source: "let x;\nfor (x as any is Number of [1]) {}\n",
+      line: 2,
+    },
+    {
+      desc: "an as assertion on the line after a for-of target",
+      source: "let x;\nfor (x\n  as any of [1]) {}\n",
+      line: 3,
+    },
+    {
+      desc: "a satisfies assertion on the line after a for-of target",
+      source: "let x;\nfor (x\n  satisfies any of [1]) {}\n",
+      line: 3,
+    },
+  ] as const;
+
+  for (const { desc, source, line } of notForOf)
+    for (const flags of [[], ["--compat-asi"]])
+      assertSyntaxError(source, `${desc}${flags.length ? " (ASI)" : ""}`,
+        ["--compat-traditional-for-loop", ...flags],
+        { messageIncludes: "Expected ';' after for-init expression", line });
 }
 
 // -- Nesting limit (#1500, #1501) ------------------------------------------------
