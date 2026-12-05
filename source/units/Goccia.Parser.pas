@@ -3105,9 +3105,12 @@ function TGocciaParser.Comparison: TGocciaExpression;
 var
   Op, Next: TGocciaToken;
 begin
+  // `#x in obj` is a relational expression itself, so it is the left operand
+  // of whatever relational operator or assertion follows: `#x in obj < 2`.
   if Check(gttHash) then
-    Exit(ComparisonSlow);
-  Result := Shift;
+    Result := ComparisonSlow
+  else
+    Result := Shift;
   while (PeekWithLexicalGoal(glgInputElementDiv).TokenType in
          [gttGreater, gttGreaterEqual, gttLess, gttLessEqual, gttInstanceof,
           gttIn]) and
