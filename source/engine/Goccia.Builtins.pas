@@ -3498,7 +3498,9 @@ begin
   { a Map's @@iterator is entries (kind 2), a Set's values }
   if IsSet then MapIterInit(P, V, True, 0) else MapIterInit(P, V, False, 2);
   It := MkPtr(P);
-  NextM := NextFn;
+  { read again: the allocation may have moved the intrinsic next (young until the first collection), and only the
+    rooted threadvar follows it, not NextFn }
+  if IsSet then NextM := SetIterNextFn else NextM := MapIterNextFn;
   Result := True;
 end;
 

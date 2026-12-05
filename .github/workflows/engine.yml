@@ -410,6 +410,12 @@ jobs:
             -obuild/consecutive-engines-gcstress-test scripts/engine/consecutive-engines-gcstress-test.pas
           timeout 120 build/consecutive-engines-gcstress-test
 
+      - name: A Map's or Set's iterator made by the first collection holds the moved intrinsic next
+        run: |
+          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+            -obuild/map-set-iter-first-collection-test scripts/engine/map-set-iter-first-collection-test.pas
+          timeout 60 build/map-set-iter-first-collection-test
+
       - name: An embedder keeps compiled modules and a hit runs as a compile from source does
         run: |
           fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine -Fusource/shared \
