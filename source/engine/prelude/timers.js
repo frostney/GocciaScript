@@ -39,8 +39,8 @@
   const NOT_MOCKED = 'A function to advance timers was called but the timers APIs are not mocked. Call `vi.useFakeTimers()` in the test file first.';
 
   // ---------------- the queue ----------------
-  // id -> { id, callAt, createdAt, order, fn, args, interval, host }. A host timer (AbortSignal.timeout's) is not
-  // one of the timers fake timers replace, as in Vitest: it stays on the real clock while they are installed (ADR 0258)
+  // id -> { id, callAt, createdAt, order, fn, args, interval, host, nesting }. A host timer (AbortSignal.timeout's) is
+  // not one of the timers fake timers replace, as in Vitest: it stays on the real clock while they are installed (ADR 0258)
   const queue = new Map();
   let nextId = 1;
   // real timers: the order timers were started in. An interval is started again once its callback and the
@@ -59,6 +59,10 @@
   let installOrigin = 0;     // fake timers: the instant they were installed at, which clearAllTimers rewinds to
   let frozenDate = null;     // setSystemTime without fake timers: the frozen epoch ms
   let ticking = 0;           // > 0 while an advance runs (a zero delay is then due at now + 1)
+  // real timers: the timer nesting level of the task running now (HTML "timer initialization steps"), 0 outside a
+  // timer's callback. It ends when the callback returns: HTML's microtask checkpoint runs each microtask as the
+  // running task, so a microtask the callback queued, like a host task, is not a timer's task
+  let taskNesting = 0;
   let parked = null;         // real timers: the first exception a callback threw while a test runner attributes it
   let banked = 0;            // fake timers: the fraction of a millisecond the advances have not yet moved
   const hostTasks = [];      // resolvers of the async advances' yields, run once the microtasks drain
@@ -75,14 +79,20 @@
     if (d > 2147483647) d = 1;   // past the 32-bit range: as browsers and Node, almost at once
     return MathTrunc(d);
   }
+  // HTML "timer initialization steps": under real timers a timer started from a task nested more than 5 timers deep
+  // waits at least 4ms, so a zero-delay chain or interval lets the clock move on to the timers due after it
+  const MAX_NESTING = 5, NESTED_MIN_DELAY = 4;
+  function clamped(delay, nesting) { return !fake && nesting > MAX_NESTING && delay < NESTED_MIN_DELAY ? NESTED_MIN_DELAY : delay; }
+  // host: the host's own timer (AbortSignal.timeout's), HTML "run steps after a timeout", which has no nesting level:
+  // it is not clamped, and its task is not a timer task, so a timer started from it starts at nesting level 0
   function add(handler, ms, args, repeat, host = false) {
     if (typeof handler !== 'function') throw new TypeError('The "callback" argument must be of type function');
     const id = nextId++;
-    let delay = delayOf(ms);
+    let delay = host ? delayOf(ms) : clamped(delayOf(ms), taskNesting);
     const at = host && fake ? realNow : now;
     if (delay === 0 && ticking > 0 && !(host && fake)) delay = 1;
     MapPrototypeSet(queue, id, { id, callAt: at + delay, createdAt: at, order: nextOrder++, fn: handler, args, interval: repeat ? delayOf(ms) : -1,
-      ctx: n.asyncGet(), host });
+      ctx: n.asyncGet(), host, nesting: host ? 0 : taskNesting + 1 });
     return id;
   }
   // the timers fake timers replace: all of them under real timers
@@ -121,7 +131,11 @@
   function run(t) {
     if (fake && !faked(t)) { if (t.callAt > realNow) realNow = t.callAt; }
     else if (t.callAt > now) now = t.callAt;
-    if (t.interval >= 0) t.callAt += t.interval;
+    // the level of the code that ran it (0, unless a callback advanced fake timers), back when the callback returns
+    const outer = taskNesting;
+    if (!fake) taskNesting = t.nesting;
+    // an interval is started again from its own task, one level deeper
+    if (t.interval >= 0) { t.callAt += clamped(t.interval, t.nesting); t.nesting++; }
     else MapPrototypeDelete(queue, t.id);
     syncClocks();
     // in the async context it was scheduled in
@@ -134,33 +148,45 @@
       else try { ReflectApply(t.fn, undefined, t.args); } catch (e) { reportOrThrow(e); }
     } finally {
       n.asyncSet(saved);
+      taskNesting = outer;
       if (t.interval >= 0 && !fake) defineProperty(rearmed, rearmed.length, { __proto__: null, value: t, writable: true, enumerable: true, configurable: true });
     }
   }
 
   // ---------------- real timers: the event loop and the runner ----------------
-  // the next host task, else under real timers the next timer (intervals too when asked); false when neither runs.
+  // whether a timer that is not an interval is pending: until none is, the drains run the intervals too, in due order
+  // with the other timers, so an uncleared interval cannot keep a drain going once nothing else is left
+  function oneShotPending() {
+    let found = false;
+    MapPrototypeForEach(queue, (t) => { if (t.interval < 0) found = true; });
+    return found;
+  }
+  // the next host task, else under real timers the next timer (intervals too when asked, or while a timer that is not
+  // an interval is pending); false when neither runs.
   // dueOnly: only a timer due at the current virtual time, so the clock does not jump while real work is pending.
   // park: a test runner attributes the work's errors to the unit that left it (Goccia.Promise's JobErrorsToHost), so
   // a callback's exception is kept for drainTest; otherwise it propagates out of the event loop and fails the run as
-  // an uncaught error, as a throwing queued callback does and as Node treats an exception that reaches its event loop
+  // an uncaught error, as a throwing queued callback does and as Node treats an exception that reaches its event loop.
+  // final: the test report is done, so the intervals wait while other timers run: no test is left to take an
+  // exception of theirs
   let budget = LOOP_LIMIT;
-  function fireNext(intervals, dueOnly, park) {
+  function fireNext(intervals, dueOnly, park, final = false) {
     if (hostTasks.length > 0) { ArrayPrototypeShift(hostTasks)(); return true; }
     // under fake timers only the host timers run here, on the real clock
-    const t = earliest(dueOnly ? (fake ? realNow : now) : Infinity, intervals, fake);
+    const t = earliest(dueOnly ? (fake ? realNow : now) : Infinity, intervals || (!final && oneShotPending()), fake);
     if (t === undefined || budget <= 0) return false;
     budget--;
     if (!park) { run(t); return true; }
     try { run(t); } catch (e) { if (parked === null) parked = { error: e }; }
     return true;
   }
-  // the test runner, after a test body: its timers (not its intervals) in due order, leftovers dropped
-  // (under fake timers the host timers, which the fake members do not reach)
+  // the test runner, after a test body: its timers in due order, its intervals with them while another timer is
+  // pending, leftovers dropped. Under fake timers, installed before the drain or by one of its callbacks, it runs only
+  // the host timers, which the fake members do not reach: the faked ones are the fake timers' API's to run
   async function drainTest() {
     budget = LOOP_LIMIT;
     for (let i = 0; i < LOOP_LIMIT; i++) {
-      const t = earliest(Infinity, false, fake);
+      const t = earliest(Infinity, fake || oneShotPending(), fake);
       if (t === undefined) break;
       try { run(t); } catch (e) { if (parked === null) parked = { error: e }; }
       await yieldTask();

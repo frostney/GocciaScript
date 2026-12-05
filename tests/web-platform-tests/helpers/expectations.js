@@ -6,9 +6,6 @@
 //   test fails once the subtest passes, so the entry goes with the fix.
 // - { leftOut: "<reason>" }: a subtest that cannot run here, such as one that
 //   needs a DOM, a server or an API GocciaScript does not ship. It is skipped.
-//
-// #2599: GocciaTestRunner does not fire a setInterval started while a file
-//   loads until the tests run.
 export default {
   "encoding/encodeInto.any.js": {
     "encodeInto() and a detached output buffer": { leftOut: "needs MessageChannel, which GocciaScript does not ship (#1562)" },
@@ -37,16 +34,6 @@ export default {
     "A detached platform object cannot be transferred": { leftOut: "needs MessageChannel, which GocciaScript does not ship (#1562)" },
     "An object whose interface is deleted from the global object must still be received": { leftOut: "needs MessageChannel, which GocciaScript does not ship (#1562)" },
     "A subclass instance will be received as its closest transferable superclass": { leftOut: "needs ReadableStream, which GocciaScript does not ship (#1562)" },
-  },
-  "html/webappapis/timers/cleartimeout-clearinterval.any.js": {
-    "Clear interval with clearTimeout": { leftOut: "passes even when clearTimeout does nothing: the interval it clears does not fire while the file loads (#2599), so the test's own timeout ends it first" },
-  },
-  "html/webappapis/timers/missing-timeout-setinterval.any.js": {
-    "Calling setInterval with no interval should be the same as if called with 0 interval": { issue: 2599 },
-    "Calling setInterval with undefined interval should be the same as if called with 0 interval": { issue: 2599 },
-  },
-  "html/webappapis/timers/setinterval-settimeout-clamping.any.js": {
-    "setInterval(0) before setTimeout(0)": { issue: 2599 },
   },
   "fetch/api/basic/historical.any.js": {
     "'type' getter should not exist on Request objects": { leftOut: "constructs a Request, which GocciaScript does not ship" },

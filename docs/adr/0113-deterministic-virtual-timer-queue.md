@@ -3,6 +3,8 @@
 **Date:** 2026-08-22
 **Area:** `runtime`
 
+**Superseded in part by [ADR 0259](0259-idle-drains-run-intervals-while-another-timer-is-pending.md):** every real-timer drain runs the intervals with the other timers while a timer that is not an interval is pending, and real timers apply HTML's nesting clamp.
+
 GocciaScript implements `setTimeout`, `clearTimeout`, `setInterval` and
 `clearInterval` over a virtual timer queue in the engine, and builds the Vitest
 fake-timer family — `vi.useFakeTimers` and the rest — on top of it in the

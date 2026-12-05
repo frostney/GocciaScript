@@ -4298,7 +4298,7 @@ begin
 end;
 
 function RunEventLoopIn(Intervals: Boolean): Boolean;
-var R: TValue; A: array[0..2] of TValue; Due, Cap: QWord; HostPending, TimersIdle: Boolean; IdleCounter: Int64;
+var R: TValue; A: array[0..3] of TValue; Due, Cap: QWord; HostPending, TimersIdle: Boolean; IdleCounter: Int64;
 begin
   { set once the timers had nothing runnable while host work waits, with the instruction counter then: under an
     instruction limit, idle turns do not run the timers' bytecode again until some guest code (a job, a getter a pump
@@ -4373,15 +4373,17 @@ begin
         if IsCallable(DiscardTimersV) and not CallValue(DiscardTimersV, VUndefined, nil, 0, R) then Exit(False);
       end;
       ClearKeptObjects;
-      { after the test report, the work the tests left still runs: its timers, not its intervals }
+      { after the test report, the work the tests left still runs: its timers, not its intervals, which no test is
+        left to take an exception of (ADR 0259) }
       A[0] := MkBool(Intervals and not ReportDone);
+      A[3] := MkBool(ReportDone);
       { real outstanding host work comes before virtual time, as an in-flight fetch does (ADR 0113): while it waits,
         only a timer already due runs }
       A[1] := MkBool(HostPending);
       { a test runner keeps a callback's exception for the unit that scheduled it, as it does a queued callback's;
         otherwise it ends the loop as an uncaught error and fails the run }
       A[2] := MkBool(JobErrorsToHost);
-      if not CallValue(FireNextV, VUndefined, @A[0], 3, R) then Exit(False);
+      if not CallValue(FireNextV, VUndefined, @A[0], 4, R) then Exit(False);
       if R = VTrue then Continue;
       { only intervals or fake timers wait: nothing changes for them until guest code runs }
       TimersIdle := HostPending and InstrCounted;
