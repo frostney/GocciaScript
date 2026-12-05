@@ -189,7 +189,7 @@ The cancellation values follow [WHATWG DOM §3, Aborting ongoing activities](htt
 
 An `AbortSignal.timeout(ms)` signal aborts on a timer task, as the DOM Standard has it: its timer runs on the [virtual timer queue](adr/0113-deterministic-virtual-timer-queue.md) in due order with the script's own timers, so `AbortSignal.timeout(0).aborted` is `false` until the code that created it yields. Reading its state never aborts it. Its deadline on the monotonic clock also bounds the I/O of a `fetch` that uses it, and when the fetch pump finds that deadline passed while a request waits on the signal, it aborts the signal then. Fake timers do not move it ([Testing API](testing-api.md#fake-timers)). See [ADR 0258](adr/0258-abortsignal-timeout-aborts-from-its-timer-task.md).
 
-`AbortSignal.any()` follows the DOM Standard's dependent signals: the signal it returns links to the signals given, or to their own sources when one of them was itself made by `AbortSignal.any()`. When a source aborts, it and every signal that depends on it are marked aborted first; then the source's abort algorithms and `abort` event run, and then each dependent's, in the order the dependents were made. If an `abort` listener throws, the remaining signals still run theirs, and `abort()` then throws the first exception. A dependent holds its sources weakly, as the standard's weak set does, so it never keeps them alive; a source holds its dependents until it aborts. A `fetch` given a dependent signal is bounded by the nearest deadline among its sources that are `AbortSignal.timeout()` signals. When the fetch pump finds a deadline passed, it aborts every timeout signal past its deadline among the waiting requests' signals and their sources, in the order their timer tasks would run: by deadline, and in the order they were made when deadlines are equal. A source's abort reaches its dependents, so each request rejects with the reason of its source due first.
+`AbortSignal.any()` follows the DOM Standard's dependent signals: the signal it returns links to the signals given, or to their own sources when one of them was itself made by `AbortSignal.any()`. When a source aborts, it and every signal that depends on it are marked aborted first; then the source's abort algorithms and `abort` event run, and then each dependent's, in the order the dependents were made. If an `abort` listener throws, the remaining signals still run theirs; the exception is reported to [the global object's error event](#the-global-objects-error-event), not thrown out of `abort()`. A dependent holds its sources weakly, as the standard's weak set does, so it never keeps them alive; a source holds its dependents until it aborts. A `fetch` given a dependent signal is bounded by the nearest deadline among its sources that are `AbortSignal.timeout()` signals. When the fetch pump finds a deadline passed, it aborts every timeout signal past its deadline among the waiting requests' signals and their sources, in the order their timer tasks would run: by deadline, and in the order they were made when deadlines are equal. A source's abort reaches its dependents, so each request rejects with the reason of its source due first.
 
 ### The abort event
 
@@ -215,7 +215,7 @@ An `AbortSignal.timeout()` signal's `abort` event fires from the timer task that
 
 ## EventTarget, Event and CustomEvent
 
-`EventTarget` implements the [WHATWG DOM `EventTarget` interface](https://dom.spec.whatwg.org/#interface-eventtarget) for single-target dispatch.
+`EventTarget` implements the [WHATWG DOM `EventTarget` interface](https://dom.spec.whatwg.org/#interface-eventtarget) for single-target dispatch. The global object is an `EventTarget` too (see [The global object's error event](#the-global-objects-error-event)).
 
 | API | Behavior |
 |-----|----------|
@@ -240,9 +240,33 @@ target.dispatchEvent(new Event("ready")); // logs "ready"
 target.dispatchEvent(new Event("ready")); // listener already removed
 ```
 
-An exception thrown by a listener propagates out of `dispatchEvent` (and out of `controller.abort()`, or out of an `await` when a timeout signal is observed by the fetch pump). The WHATWG algorithm instead reports the exception to a global error handler, which GocciaScript does not have; propagating keeps the failure observable rather than discarding it. The dispatch state is still unwound, so the event and the target stay usable, already-rejected requests stay rejected, and any signal not yet reached settles at the next pump.
+An exception thrown by a listener is reported to the global object's `error` event, as the DOM Standard's "inner invoke" reports it, and the listeners after it still run: `dispatchEvent` and `controller.abort()` never throw on a listener's behalf.
 
 GocciaScript has no node tree, so `bubbles`, `composed` and `capture` are recorded and reported but cause no propagation: a dispatch runs the target's listeners only, with `eventPhase` at `AT_TARGET`, and `composedPath()` returns just the target during a dispatch and an empty list otherwise. A `passive` listener's `preventDefault()` has no effect, and a listener added with a `signal` is removed when that signal aborts. `isTrusted` is an own, non-configurable accessor on each event, as DOM's `[LegacyUnforgeable]` makes it, but not enumerable, like this runtime's other accessors ([ADR 0104](adr/0104-whatwg-eventtarget-base.md)).
+
+### The global object's error event
+
+The global object is an `EventTarget`, as WinterTC's Minimum Common Web API asks of a runtime's global scope: `EventTarget.prototype` is its prototype, and `addEventListener`, `removeEventListener` and `dispatchEvent` work on it, bare or through `globalThis`, with one listener list for the realm.
+
+An exception that a listener, a timer callback or a `queueMicrotask` callback throws, or that `reportError(e)` is given, is reported as HTML's "report an exception" has it: a trusted, cancelable `ErrorEvent` named `error` fires at the global object. A listener that calls `preventDefault()` handles it. One that no listener cancels is the run's uncaught error, as Deno has it: it fails the run, or under the test runner the test that scheduled the callback ([Errors](errors.md#timer-callbacks)). An `error` listener's own exception fires no second event and is uncaught. A fake timer's callback is not reported: its exception is rethrown at the advance that ran it.
+
+| API | Behavior |
+|-----|----------|
+| `new ErrorEvent(type, errorEventInit?)` | An `Event` with `message`, `filename`, `lineno`, `colno` and `error` (defaults `""`, `""`, `0`, `0`, `undefined`) |
+| `reportError(e)` | Reports `e` as above |
+| `onerror` | HTML's `OnErrorEventHandler` on the global object: called with `(message, source, lineno, colno, error)`; returning `true` cancels the event |
+
+The event's `error` is the exception; `filename`, `lineno` and `colno` come from the first located frame of an error's stack, and `message` reads as a browser's (`Uncaught TypeError: x is not a function`). The global object fires no `unhandledrejection` or `rejectionhandled` events ([#2633](https://github.com/frostney/GocciaScript/issues/2633)). See [ADR 0260](adr/0260-global-object-is-an-eventtarget-and-reports-exceptions.md).
+
+```js
+addEventListener("error", (event) => {
+  console.log(event.message); // "Uncaught Error: boom"
+  event.preventDefault(); // handled: the run goes on
+});
+queueMicrotask(() => {
+  throw new Error("boom");
+});
+```
 
 ## Headers
 

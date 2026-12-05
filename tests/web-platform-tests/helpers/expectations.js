@@ -7,15 +7,11 @@
 // - { leftOut: "<reason>" }: a subtest that cannot run here, such as one that
 //   needs a DOM, a server or an API GocciaScript does not ship. It is skipped.
 //
-// #2596: the global object is not an EventTarget.
 // #2599: GocciaTestRunner does not fire a setInterval started while a file
 //   loads until the tests run.
 export default {
   "encoding/encodeInto.any.js": {
     "encodeInto() and a detached output buffer": { leftOut: "needs MessageChannel, which GocciaScript does not ship (#1562)" },
-  },
-  "dom/events/EventTarget-removeEventListener.any.js": {
-    "removing a null event listener should succeed": { issue: 2596 },
   },
   "FileAPI/blob/Blob-constructor-detached-buffer.any.js": {
     "Blob from a detached ArrayBufferView should be empty": { leftOut: "needs MessageChannel, which GocciaScript does not ship (#1562)" },
@@ -31,9 +27,6 @@ export default {
   },
   "html/webappapis/atob/base64.any.js": {
     "atob() setup.": { leftOut: "its atob() subtests come from fetch/data-urls/resources/base64.json, which it fetches from wptserve by a relative URL" },
-  },
-  "html/webappapis/microtask-queuing/queue-microtask-exceptions.any.js": {
-    "It rethrows exceptions": { issue: 2596 },
   },
   "html/webappapis/structured-clone/structured-clone.any.js": {
     "Object with non-configurable property": { leftOut: "passes even when the clone keeps the property non-configurable: after deleting it, the test checks for a property named \"prop\" rather than the one it deleted" },

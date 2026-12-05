@@ -116,10 +116,10 @@ const AREAS = [
     },
     leftOut: {
       "evil-spec-example.any.js": "its timer handler is a string, which needs eval, and GocciaScript's hosts have none",
-      "negative-setinterval.any.js": "its one subtest passes, and then a timer it set calls assert_unreached; a browser reports that to the global error event, which GocciaScript has not got (#2596), and GocciaTestRunner fails the file",
-      "negative-settimeout.any.js": "its one subtest passes, and then a timer it set calls assert_unreached; a browser reports that to the global error event, which GocciaScript has not got (#2596), and GocciaTestRunner fails the file",
-      "type-long-setinterval.any.js": "its one subtest passes, and then a timer it set calls assert_unreached; a browser reports that to the global error event, which GocciaScript has not got (#2596), and GocciaTestRunner fails the file",
-      "type-long-settimeout.any.js": "its one subtest passes, and then a timer it set calls assert_unreached; a browser reports that to the global error event, which GocciaScript has not got (#2596), and GocciaTestRunner fails the file",
+      "negative-setinterval.any.js": "its one test is a single_test that the worker wrapper's done() completes as the file loads, before any timer it sets runs, so it passes whatever the timers do; WPT's own worker wrapper runs it the same way",
+      "negative-settimeout.any.js": "its one test is a single_test that the worker wrapper's done() completes as the file loads, before any timer it sets runs, so it passes whatever the timers do; WPT's own worker wrapper runs it the same way",
+      "type-long-setinterval.any.js": "its one test is a single_test that the worker wrapper's done() completes as the file loads, before any timer it sets runs, so it passes whatever the timers do; WPT's own worker wrapper runs it the same way",
+      "type-long-settimeout.any.js": "its one test is a single_test that the worker wrapper's done() completes as the file loads, before any timer it sets runs, so it passes whatever the timers do; WPT's own worker wrapper runs it the same way",
     },
   },
   {
