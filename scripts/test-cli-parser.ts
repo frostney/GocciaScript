@@ -1425,6 +1425,11 @@ console.log("Malformed type annotations...");
       messageIncludes: "not valid type syntax",
     },
     {
+      desc: "'>>=' with one type argument list open",
+      source: "const b: Array<number>>= [];\n",
+      messageIncludes: "not valid type syntax",
+    },
+    {
       desc: "object type member with no type",
       source: "const f = (): { a: ; } => 1;\n",
       messageIncludes: 'Expected a type after ":"',
@@ -1500,6 +1505,14 @@ console.log("Malformed type annotations...");
     "const f = (c, a, b, d) => (c ? (a, b) : d << 2);",
     "const q = (x) => (x ? (1, 2) : 3 >> 4);",
     "const r = (x) => (x ? (1, 2) : 3 >>> 4);",
+    // A '>' closes a type argument list whatever follows it. The lexer reads
+    // '>=', '>>=' and '>=' '>' here, and the collectors split the '>' off.
+    "const s: Array<number>=[];",
+    "const t: Map<string, Array<number>>=new Map();",
+    "const u = (a: number): Array<number>=>[a];",
+    // The same probe as above reaches '>=' with a '<' before it, splits it,
+    // and has to put it back when it rewinds.
+    "const v = (c, a, b, d) => (c ? (a) : b < d >= a);",
   ] as const;
 
   {
