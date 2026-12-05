@@ -51,128 +51,189 @@ describe("new expression type arguments", () => {
     expect(new Comparable() < 2).toBe(true);
     expect(new Comparable < /x/.test("x")).toBe(false);
   });
+});
 
-  test("an operator after '<' keeps a new expression relational", () => {
-    class Comparable {
-      valueOf() {
-        return 1;
-      }
+describe("a '<' after new that stays relational", () => {
+  class Comparable {
+    valueOf() {
+      return 1;
     }
-    const b = 2;
-    const v = 0;
+  }
+  const b = 2;
+  const v = 0;
+  const low = -1;
 
+  test("with an arithmetic operator after it", () => {
     expect(new Comparable < b + 1 > (v)).toBe(true);
+  });
+
+  test("with a logical operator after it", () => {
     expect(new Comparable < b && b > (v)).toBe(true);
   });
 
-  test("a parenthesis that closes before '>' keeps a new expression relational", () => {
-    class Comparable {
-      valueOf() {
-        return 1;
-      }
-    }
-    const b = 2;
-    const v = 0;
-
+  test("with a parenthesis that closes before the '>'", () => {
     expect((new Comparable < b) > (v)).toBe(true);
   });
 
-  test("a subtraction after '<' keeps a new expression relational", () => {
-    class Comparable {
-      valueOf() {
-        return 1;
-      }
-    }
-    const b = 2;
-    const out = 5;
-    const is = 5;
-    const v = 0;
-
+  test("with a subtraction after a name", () => {
     expect(new Comparable < b - 1 > (v)).toBe(false);
+  });
+
+  test("with a subtraction after a variable named out", () => {
+    const out = 5;
+
     expect(new Comparable < out - 1 > (v)).toBe(true);
+  });
+
+  test("with a subtraction after a variable named is", () => {
+    const is = 5;
+
     expect(new Comparable < is - 1 > (v)).toBe(true);
+  });
+
+  test("with typeof before a negative number", () => {
     expect(new Comparable < typeof - 1 > (v)).toBe(false);
   });
 
-  test("a conditional expression after '<' keeps a new expression relational", () => {
-    class Comparable {
-      valueOf() {
-        return 1;
-      }
-    }
-    const b = 2;
-    const v = 0;
-
+  test("with a conditional expression after it", () => {
     expect(new Comparable < b ? 7 : 2 > (v)).toBe(7);
   });
 
-  test("an assertion after '<' keeps a new expression relational", () => {
-    class Comparable {
-      valueOf() {
-        return 1;
-      }
-    }
-    const b = 2;
-    const v = 0;
-
+  test("with an as assertion after it", () => {
     expect(new Comparable < b as number > (v)).toBe(true);
+  });
+
+  test("with a satisfies assertion in parentheses after it", () => {
     expect(new Comparable < (b satisfies number) > (v)).toBe(true);
   });
 
-  test("void with an operand after '<' keeps a new expression relational", () => {
-    class Comparable {
-      valueOf() {
-        return 1;
-      }
-    }
-    const low = -1;
-
+  test("with void and a number after it", () => {
     expect(new Comparable < void 0 > (low)).toBe(true);
-    expect(new Comparable < void -1 > (low)).toBe(true);
-    expect(new Comparable < void { low } > (low)).toBe(true);
   });
 
-  test("a negative number is a type argument", () => {
-    class Box<T> {
-      value = 42;
-    }
+  test("with void and a name after it", () => {
+    expect(new Comparable < void low > (low)).toBe(true);
+  });
 
+  test("with void and an object literal after it", () => {
+    expect(new Comparable < void { low } > (low)).toBe(true);
+  });
+});
+
+describe("type arguments after new", () => {
+  class Box<T> {
+    value = 42;
+  }
+
+  test("a negative number", () => {
     expect(new Box<-1>().value).toBe(42);
+  });
+
+  test("a negative bigint after ','", () => {
     expect(new Box<string, -1n>().value).toBe(42);
   });
 
-  test("a negative number where a type may start is a type argument", () => {
-    class Box<T> {
-      value = 42;
-    }
-
+  test("a negative number after '|'", () => {
     expect(new Box<1 | -1>().value).toBe(42);
-    expect(new Box<string & -1>().value).toBe(42);
-    expect(new Box<string extends -1 ? -2 : -3>().value).toBe(42);
-    expect(new Box<() => -1>().value).toBe(42);
-    expect(new Box<(x: unknown) => x is -1>().value).toBe(42);
-    expect(new Box<keyof -1, readonly -1[]>().value).toBe(42);
   });
 
-  test("a member on the line after a void return type in an object type is a type argument", () => {
-    class Box<T> {
-      value = 42;
-    }
+  test("a negative number after '&'", () => {
+    expect(new Box<string & -1>().value).toBe(42);
+  });
 
+  test("negative numbers in each part of a conditional type", () => {
+    expect(new Box<string extends -1 ? -2 : -3>().value).toBe(42);
+  });
+
+  test("a negative number after '=>'", () => {
+    expect(new Box<() => -1>().value).toBe(42);
+  });
+
+  test("a negative number after the is of a type predicate", () => {
+    expect(new Box<(x: unknown) => x is -1>().value).toBe(42);
+  });
+
+  test("a negative number after keyof", () => {
+    expect(new Box<keyof -1>().value).toBe(42);
+  });
+
+  test("a negative number after readonly", () => {
+    expect(new Box<readonly -1[]>().value).toBe(42);
+  });
+
+  test("a conditional type", () => {
+    expect(new Box<string extends number ? 1 : 2>().value).toBe(42);
+  });
+
+  test("a conditional type in a later type argument", () => {
+    expect(new Box<string, string extends number ? 1 : 2>().value).toBe(42);
+  });
+
+  test("a member named as in an object type", () => {
+    expect(new Box<{ as: string }>().value).toBe(42);
+  });
+
+  test("a member on the line after a void return type in an object type", () => {
     expect(new Box<{
       f(): void
       g: number
     }>().value).toBe(42);
   });
 
-  test("a conditional type and the void type are type arguments", () => {
-    class Box<T> {
-      value = 42;
-    }
-
-    expect(new Box<string extends number ? 1 : 2>().value).toBe(42);
+  test("the void type", () => {
     expect(new Box<void>().value).toBe(42);
-    expect(new Box<void | -1, void[]>().value).toBe(42);
+  });
+
+  test("void before ','", () => {
+    expect(new Box<void, string>().value).toBe(42);
+  });
+
+  test("void before the '[' of an array type", () => {
+    expect(new Box<void[]>().value).toBe(42);
+  });
+
+  test("void before '|'", () => {
+    expect(new Box<void | -1>().value).toBe(42);
+  });
+
+  test("void before '&'", () => {
+    expect(new Box<void & object>().value).toBe(42);
+  });
+
+  test("void before the ']' of a tuple", () => {
+    expect(new Box<[void]>().value).toBe(42);
+  });
+
+  test("void before the ')' of a parameter list", () => {
+    expect(new Box<(x: void) => number>().value).toBe(42);
+  });
+
+  test("void before extends", () => {
+    expect(new Box<void extends undefined ? 1 : 2>().value).toBe(42);
+  });
+
+  test("void before the '?' of a conditional type", () => {
+    expect(new Box<string extends void ? 1 : 2>().value).toBe(42);
+  });
+
+  test("void before the ':' of a conditional type", () => {
+    expect(new Box<string extends number ? void : 1>().value).toBe(42);
+  });
+
+  test("void before '>>'", () => {
+    expect(new Box<Array<void>>().value).toBe(42);
+  });
+
+  test("void before '>>>'", () => {
+    expect(new Box<Array<Array<void>>>().value).toBe(42);
+  });
+
+  test("void before the default of a type parameter", () => {
+    expect(new Box<string, <T extends void = never>() => T>().value).toBe(42);
+  });
+
+  test("void before a mapped type's as clause", () => {
+    expect(new Box<{ [K in void as string]: K }>().value).toBe(42);
   });
 });
 

@@ -136,102 +136,205 @@ test("type arguments in a block after a comparison chain", () => {
   expect(seen).toBe("ttrue");
 });
 
-test("a conditional expression after '<' is not read as type arguments", () => {
+describe("a conditional expression after '<' is not read as type arguments", () => {
   const a = 1;
   const b = 2;
   const u = 5;
   const v = 3;
 
-  expect(a < b ? a : u > (v)).toBe(1);
-  expect(b < a ? a : u > (v)).toBe(true);
+  test("when its condition holds", () => {
+    expect(a < b ? a : u > (v)).toBe(1);
+  });
+
+  test("when its condition does not hold", () => {
+    expect(b < a ? a : u > (v)).toBe(true);
+  });
+
+  test("with a conditional after the '>' when its condition holds", () => {
+    expect(a < b ? 1 : 2 > (v) ? 3 : 4).toBe(1);
+  });
+
+  test("with a conditional after the '>' when its condition does not hold", () => {
+    expect(b < a ? 1 : 2 > (v) ? 3 : 4).toBe(4);
+  });
+
+  test("with bracketed branches", () => {
+    expect(a < b ? [a] : {u} > (v)).toEqual([1]);
+  });
+
+  test("after a member access", () => {
+    const box = { c: 2 };
+
+    expect(a < box.c ? 1 : 2 > (v)).toBe(1);
+  });
 });
 
-test("a conditional expression after '<' with a conditional after the '>' is not read as type arguments", () => {
-  const a = 1;
-  const b = 2;
-  const v = 3;
-
-  expect(a < b ? 1 : 2 > (v) ? 3 : 4).toBe(1);
-  expect(b < a ? 1 : 2 > (v) ? 3 : 4).toBe(4);
-});
-
-test("a conditional expression with bracketed branches after '<' is not read as type arguments", () => {
-  const a = 1;
-  const b = 2;
-  const u = 5;
-  const v = 3;
-
-  expect(a < b ? [a] : {u} > (v)).toEqual([1]);
-});
-
-test("a conditional expression after a member access is not read as type arguments", () => {
-  const a = 1;
-  const b = { c: 2 };
-  const v = 3;
-
-  expect(a < b.c ? 1 : 2 > (v)).toBe(1);
-});
-
-test("an assertion after '<' is not read as type arguments", () => {
+describe("an assertion after '<' is not read as type arguments", () => {
   const a = 1;
   const b = 2;
   const v = 0;
 
-  expect(a < b as number > (v)).toBe(true);
-  expect(a < b satisfies number > (v)).toBe(true);
-  expect(a < b as const > (v)).toBe(true);
+  test("with as", () => {
+    expect(a < b as number > (v)).toBe(true);
+  });
+
+  test("with satisfies", () => {
+    expect(a < b satisfies number > (v)).toBe(true);
+  });
+
+  test("with as const", () => {
+    expect(a < b as const > (v)).toBe(true);
+  });
+
+  test("in parentheses", () => {
+    expect(a < (b as number) > (v)).toBe(true);
+  });
 });
 
-test("an assertion in parentheses after '<' is not read as type arguments", () => {
-  const a = 1;
-  const b = 2;
-  const v = 0;
-
-  expect(a < (b as number) > (v)).toBe(true);
-});
-
-test("void with an operand after '<' is not read as type arguments", () => {
+describe("void with an operand after '<' is not read as type arguments", () => {
   const a = 1;
   const low = -1;
 
-  expect(a < void 0 > (low)).toBe(true);
-  expect(a < void { a } > (low)).toBe(true);
-  expect(a < void a > (low)).toBe(true);
-  expect(a < void "s" > (low)).toBe(true);
+  test("a number", () => {
+    expect(a < void 0 > (low)).toBe(true);
+  });
+
+  test("an object literal", () => {
+    expect(a < void { a } > (low)).toBe(true);
+  });
+
+  test("a name", () => {
+    expect(a < void a > (low)).toBe(true);
+  });
+
+  test("a string", () => {
+    expect(a < void "s" > (low)).toBe(true);
+  });
 });
 
-test("a conditional type is a type argument", () => {
+describe("type arguments read as type syntax whole", () => {
   const id = (value) => value;
 
-  expect(id<string extends number ? 1 : 2>(7)).toBe(7);
-  expect(id<{ [K in "a"]: K } extends object ? 1 : 2>(8)).toBe(8);
+  test("a conditional type", () => {
+    expect(id<string extends number ? 1 : 2>(7)).toBe(7);
+  });
+
+  test("an object type with members named as and satisfies", () => {
+    expect(id<{ as: string, satisfies: number }>(10)).toBe(10);
+  });
+
+  test("the void type", () => {
+    expect(id<void>(11)).toBe(11);
+  });
+
+  test("a function type that returns void", () => {
+    expect(id<() => void>(12)).toBe(12);
+  });
+
+  test("an array of void", () => {
+    expect(id<void[]>(13)).toBe(13);
+  });
+
+  test("void in a union", () => {
+    expect(id<void | number>(14)).toBe(14);
+  });
+
+  test("void in a tuple", () => {
+    expect(id<[void, void?]>(15)).toBe(15);
+  });
+
+  test("void as the checked type of a conditional type", () => {
+    expect(id<void extends undefined ? 1 : 2>(16)).toBe(16);
+  });
 });
 
-test("a mapped type's as clause and a member named as are type arguments", () => {
+// A mapped type keeps a list from being read as type syntax whole, so the
+// token scan decides each of these.
+describe("type arguments the token scan decides", () => {
   const id = (value) => value;
 
-  expect(id<{ [K in "a" as Uppercase<K>]: K }>(9)).toBe(9);
-  expect(id<{ as: string, satisfies: number }>(10)).toBe(10);
-});
+  test("a conditional type whose checked type is a mapped type", () => {
+    expect(id<{ [K in "a"]: K } extends object ? 1 : 2>(20)).toBe(20);
+  });
 
-// The mapped type keeps the list from being read as type syntax whole, so the
-// token scan decides it.
-test("a member on the line after a void return type in an object type is a type argument", () => {
-  const id = (value) => value;
+  test("a conditional type in a later type argument", () => {
+    expect(id<{ [K in "a"]: K }, string extends number ? 1 : 2>(21)).toBe(21);
+  });
 
-  expect(id<{
-    f(): void
-    g: number
-  }, { [K in "a"]: K }>(14)).toBe(14);
-});
+  test("a mapped type's as clause", () => {
+    expect(id<{ [K in "a" as Uppercase<K>]: K }>(22)).toBe(22);
+  });
 
-test("the void type is a type argument", () => {
-  const id = (value) => value;
+  test("a member named as in an object type", () => {
+    expect(id<{ as: string }, { [K in "a"]: K }>(23)).toBe(23);
+  });
 
-  expect(id<void>(11)).toBe(11);
-  expect(id<() => void, void[]>(12)).toBe(12);
-  expect(id<void | number, [void, void?]>(13)).toBe(13);
-  expect(id<void extends undefined ? 1 : 2>(14)).toBe(14);
+  test("a member named satisfies in an object type", () => {
+    expect(id<{ satisfies: number }, { [K in "a"]: K }>(24)).toBe(24);
+  });
+
+  test("a member on the line after a void return type in an object type", () => {
+    expect(id<{
+      f(): void
+      g: number
+    }, { [K in "a"]: K }>(25)).toBe(25);
+  });
+
+  test("void before ','", () => {
+    expect(id<void, { [K in "a"]: K }>(30)).toBe(30);
+  });
+
+  test("void before the '[' of an array type", () => {
+    expect(id<void[], { [K in "a"]: K }>(31)).toBe(31);
+  });
+
+  test("void before '|'", () => {
+    expect(id<void | number, { [K in "a"]: K }>(32)).toBe(32);
+  });
+
+  test("void before '&'", () => {
+    expect(id<void & object, { [K in "a"]: K }>(33)).toBe(33);
+  });
+
+  test("void before the ']' of a tuple", () => {
+    expect(id<[void], { [K in "a"]: K }>(34)).toBe(34);
+  });
+
+  test("void before the ')' of a parameter list", () => {
+    expect(id<(x: void) => number, { [K in "a"]: K }>(35)).toBe(35);
+  });
+
+  test("void before extends", () => {
+    expect(id<void extends undefined ? 1 : 2, { [K in "a"]: K }>(36)).toBe(36);
+  });
+
+  test("void before the '?' of a conditional type", () => {
+    expect(id<string extends void ? 1 : 2, { [K in "a"]: K }>(37)).toBe(37);
+  });
+
+  test("void before the ':' of a conditional type", () => {
+    expect(id<string extends number ? void : 1, { [K in "a"]: K }>(38)).toBe(38);
+  });
+
+  test("void before the '>' that closes the list", () => {
+    expect(id<{ [K in "a"]: K }, void>(39)).toBe(39);
+  });
+
+  test("void before '>>'", () => {
+    expect(id<{ [K in "a"]: K }, Array<void>>(40)).toBe(40);
+  });
+
+  test("void before '>>>'", () => {
+    expect(id<{ [K in "a"]: K }, Array<Array<void>>>(41)).toBe(41);
+  });
+
+  test("void before the default of a type parameter", () => {
+    expect(id<{ [K in "a"]: K }, <T extends void = never>() => T>(42)).toBe(42);
+  });
+
+  test("void before a mapped type's as clause", () => {
+    expect(id<{ [K in void as string]: K }>(43)).toBe(43);
+  });
 });
 
 });
