@@ -1,0 +1,335 @@
+/*---
+description: Under ASI, a line break ends a type after a name spelled like a type operator, while an operator that expects an operand continues onto the next line
+features: [automatic-semicolon-insertion, types-as-comments]
+---*/
+
+class Box {
+  value = 1
+}
+
+describe("ASI after a type ending in a word spelled like a type operator", () => {
+  test("a type query of a binding named is ends at the line break", () => {
+    const is = 1
+    let x = 1
+    let v: typeof is
+    x = 5
+
+    expect(x).toBe(5)
+    expect(v).toBeUndefined()
+  })
+
+  test("a type query of a binding named keyof ends at the line break", () => {
+    const keyof = 1
+    let x = 1
+    let v: typeof keyof
+    x = 5
+
+    expect(x).toBe(5)
+    expect(v).toBeUndefined()
+  })
+
+  test("a type query of a binding named readonly ends at the line break", () => {
+    const readonly = 1
+    let x = 1
+    let v: typeof readonly
+    x = 5
+
+    expect(x).toBe(5)
+    expect(v).toBeUndefined()
+  })
+
+  test("a type query of a binding named infer ends at the line break", () => {
+    const infer = 1
+    let x = 1
+    let v: typeof infer
+    x = 5
+
+    expect(x).toBe(5)
+    expect(v).toBeUndefined()
+  })
+
+  test("a type query of a binding named asserts ends at the line break", () => {
+    const asserts = 1
+    let x = 1
+    let v: typeof asserts
+    x = 5
+
+    expect(x).toBe(5)
+    expect(v).toBeUndefined()
+  })
+
+  test("a type query of a binding named abstract ends before a new statement", () => {
+    let created = false
+    class Item {
+      constructor() {
+        created = true
+      }
+    }
+    const abstract = 1
+    let v: typeof abstract
+    new Item()
+
+    expect(created).toBe(true)
+    expect(v).toBeUndefined()
+  })
+
+  test("a type query of a member named keyof ends at the line break", () => {
+    const ns = { keyof: 1 }
+    let x = 1
+    let v: typeof ns.keyof
+    x = 5
+
+    expect(x).toBe(5)
+    expect(v).toBeUndefined()
+  })
+
+  test("a type query of a member named is ends at the line break", () => {
+    const ns = { is: 1 }
+    let x = 1
+    let v: typeof ns.is
+    x = 5
+
+    expect(x).toBe(5)
+    expect(v).toBeUndefined()
+  })
+
+  test("a type query of a member named typeof ends at the line break", () => {
+    const ns = { typeof: 1 }
+    let x = 1
+    let v: typeof ns.typeof
+    x = 5
+
+    expect(x).toBe(5)
+    expect(v).toBeUndefined()
+  })
+
+  test("a type query of a member named extends ends at the line break", () => {
+    const ns = { extends: 1 }
+    let x = 1
+    let v: typeof ns.extends
+    x = 5
+
+    expect(x).toBe(5)
+    expect(v).toBeUndefined()
+  })
+
+  test("a type named asserts ends before a parenthesized statement on the next line", () => {
+    type asserts = number
+    let x = 1
+    let v: asserts
+    (x = 5)
+
+    expect(x).toBe(5)
+    expect(v).toBeUndefined()
+  })
+
+  test("a type named asserts ends before an assignment on the next line", () => {
+    type asserts = number
+    let x = 1
+    let v: asserts
+    x = 5
+
+    expect(x).toBe(5)
+    expect(v).toBeUndefined()
+  })
+
+  test("a type named is ends at the line break", () => {
+    type is = number
+    let x = 1
+    let v: is
+    x = 5
+
+    expect(x).toBe(5)
+    expect(v).toBeUndefined()
+  })
+
+  test("a union ending in a type named is ends at the line break", () => {
+    type is = number
+    let x = 1
+    let v: string | is
+    x = 5
+
+    expect(x).toBe(5)
+    expect(v).toBeUndefined()
+  })
+
+  test("keyof applied to a type named is ends at the line break", () => {
+    type is = { a: number }
+    let x = 1
+    let v: keyof is
+    x = 5
+
+    expect(x).toBe(5)
+    expect(v).toBeUndefined()
+  })
+
+  test("readonly applied to a type named is ends at the line break", () => {
+    type is = number[]
+    let x = 1
+    let v: readonly is
+    x = 5
+
+    expect(x).toBe(5)
+    expect(v).toBeUndefined()
+  })
+
+  test("a type named abstract ends before a non-new statement on the next line", () => {
+    type abstract = number
+    let x = 1
+    let v: abstract
+    x = 5
+
+    expect(x).toBe(5)
+    expect(v).toBeUndefined()
+  })
+
+  test("an asserted type query of a binding named is ends at the line break", () => {
+    const is = 4
+    let x = 1
+    const v = 5 as typeof is
+    x = 5
+
+    expect(x).toBe(5)
+    expect(v).toBe(5)
+  })
+
+  test("an asserted type query of a member named keyof ends at the line break", () => {
+    const ns = { keyof: 4 }
+    let x = 1
+    const v = 5 as typeof ns.keyof
+    x = 5
+
+    expect(x).toBe(5)
+    expect(v).toBe(5)
+  })
+
+  test("an asserted type named asserts ends before a parenthesized statement", () => {
+    type asserts = number
+    let x = 1
+    const v = 5 as asserts
+    (x = 5)
+
+    expect(x).toBe(5)
+    expect(v).toBe(5)
+  })
+
+  test("a type alias ending in typeof is ends at the line break", () => {
+    const is = 1
+    let x = 1
+    type Query = typeof is
+    x = 5
+
+    expect(x).toBe(5)
+  })
+
+  test("a type alias ending in typeof ns.keyof ends at the line break", () => {
+    const ns = { keyof: 1 }
+    let x = 1
+    type Member = typeof ns.keyof
+    x = 5
+
+    expect(x).toBe(5)
+  })
+
+  test("a type alias ending in asserts ends at the line break", () => {
+    type asserts = number
+    let x = 1
+    type Alias = asserts
+    (x = 5)
+
+    expect(x).toBe(5)
+  })
+})
+
+describe("ASI across a type operator expecting its operand", () => {
+  test("abstract before new on the next line continues the constructor type", () => {
+    let a: abstract
+      new () => object = Box
+
+    expect(a === Box).toBe(true)
+  })
+
+  test("abstract before generic new on the next line continues the constructor type", () => {
+    let a: abstract
+      new <T>() => object = Box
+
+    expect(a === Box).toBe(true)
+  })
+
+  test("asserted abstract before new on the next line continues the constructor type", () => {
+    const a = Box as abstract
+      new () => object
+
+    expect(a === Box).toBe(true)
+  })
+
+  test("a type alias with abstract before new on the next line is erased whole", () => {
+    let ran = false
+    type Maker = abstract
+      new () => object
+    ran = true
+
+    expect(ran).toBe(true)
+  })
+
+  test("new before constructor parameters on the next line continues the type", () => {
+    let a: new
+      () => object = Box
+
+    expect(a === Box).toBe(true)
+  })
+
+  test("unique before symbol on the next line continues the type", () => {
+    const tag = Symbol("tag")
+    let a: unique
+      symbol = tag
+
+    expect(a === tag).toBe(true)
+  })
+
+  test("keyof keeps its operand across a line break", () => {
+    let key: keyof
+      Box = "value"
+
+    expect(key).toBe("value")
+  })
+
+  test("readonly keeps its operand across a line break", () => {
+    let items: readonly
+      number[] = [1, 2]
+
+    expect(items[1]).toBe(2)
+  })
+
+  test("infer keeps its operand across a line break", () => {
+    let item: number extends infer
+      U ? U : never = 3
+
+    expect(item).toBe(3)
+  })
+
+  test("a type predicate keeps its type across a line break", () => {
+    const isText = (value: unknown): value is
+      string => typeof value === "string"
+
+    expect(isText("ok")).toBe(true)
+  })
+
+  test("an asserts type predicate keeps its type across a line break", () => {
+    const check = (value: unknown): asserts value is
+      string => {}
+
+    expect(typeof check).toBe("function")
+  })
+
+  test("a this type predicate keeps its type across a line break", () => {
+    class Holder {
+      isHolder(): this is
+        Holder {
+        return true
+      }
+    }
+
+    expect(new Holder().isHolder()).toBe(true)
+  })
+})

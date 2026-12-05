@@ -44,3 +44,13 @@ test("as assertion with multiplication", () => {
   const x = (6 as number) * 7;
   expect(x).toBe(42);
 });
+
+test("pattern-matching is follows an as typeof is assertion", () => {
+  const is = 5;
+  expect(5 as typeof is is 5).toBe(true);
+});
+
+test("pattern-matching is follows a standalone as is assertion", () => {
+  type is = number;
+  expect(5 as is is 5).toBe(true);
+});

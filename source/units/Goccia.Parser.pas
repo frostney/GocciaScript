@@ -512,6 +512,10 @@ type
       const AInExpression: Boolean = False): string;
     procedure ValidateTypeSyntaxTokens(const AStartIndex, AEndIndex: Integer;
       const AInExpression: Boolean = False);
+    function TypeTokenExpectsOperand(const ABeforePrevious, APrevious,
+      ANext: TGocciaToken): Boolean;
+    function TypeTokenEndsType(const ABeforePrevious, APrevious,
+      ANext: TGocciaToken; const AClosedTypeArguments: Boolean = True): Boolean;
     function CollectExpressionTypeAnnotation: string;
     function CollectGenericParameters: string; overload;
     function CollectGenericParameters(
@@ -11833,13 +11837,110 @@ begin
         (AToken.Lexeme = KEYWORD_ASSERTS) or
         (AToken.Lexeme = KEYWORD_IS) or
         (AToken.Lexeme = KEYWORD_SATISFIES) or
-        (AToken.Lexeme = 'unique') or
-        (AToken.Lexeme = 'abstract') or
-        (AToken.Lexeme = 'out') or
-        (AToken.Lexeme = 'declare');
+        (AToken.Lexeme = KEYWORD_UNIQUE) or
+        (AToken.Lexeme = KEYWORD_ABSTRACT) or
+        (AToken.Lexeme = KEYWORD_OUT) or
+        (AToken.Lexeme = KEYWORD_DECLARE);
   else
     Result := False;
   end;
+end;
+
+// Whether AToken can end a type operand, so a following mapped-type `as` takes
+// it as its left operand rather than starting a type name.
+function TypeTokenEndsOperand(const AToken: TGocciaToken): Boolean;
+begin
+  Result := (IsTypeOperandToken(AToken) and not IsTypeConnectorToken(AToken)) or
+    (AToken.TokenType in [gttVoid, gttRightParen, gttRightBracket,
+      gttRightBrace, gttGreater, gttRightShift, gttUnsignedRightShift,
+      gttTemplate, gttTemplateTail]);
+end;
+
+// Whether APrevious still expects a following type operand before ANext, so
+// the type is not yet complete at APrevious. Both the type collectors (for
+// line breaks, '{' bodies, '-', '<', and contextual terminators) and
+// ValidateTypeSyntaxTokens share this rule.
+//
+// After a '.' every word is a member name (`ns.keyof`, `ns.typeof`,
+// `Shapes.default`), and after `typeof` it is the queried entity name
+// (`typeof is`, `typeof abstract`), unless it is `typeof import(...)`.
+// `keyof`, `readonly`, `infer` and `unique` always take an operand, across a
+// line break too. `abstract` expects `new` (same line or next). `is` expects
+// its type after a predicate target (`x is`, `this is`) on the same line,
+// across a line break too. `asserts`, `out` and `declare` take only a name on
+// their own line.
+function TGocciaParser.TypeTokenExpectsOperand(const ABeforePrevious, APrevious,
+  ANext: TGocciaToken): Boolean;
+begin
+  if not Assigned(APrevious) then
+    Exit(False);
+
+  if Assigned(ABeforePrevious) and
+     ((ABeforePrevious.TokenType = gttDot) or
+      ((ABeforePrevious.TokenType = gttTypeof) and
+       (APrevious.TokenType <> gttImport))) and
+     IsIdentifierNameToken(APrevious.TokenType) then
+    Exit(False);
+
+  case APrevious.TokenType of
+    gttBitwiseOr, gttBitwiseAnd, gttArrow, gttExtends, gttQuestion, gttColon,
+    gttTypeof, gttNew, gttIn, gttImport, gttConst:
+      Result := True;
+    gttAs:
+      Result := Assigned(ABeforePrevious) and
+        TypeTokenEndsOperand(ABeforePrevious);
+    gttIdentifier:
+      if (APrevious.Lexeme = KEYWORD_KEYOF) or
+         (APrevious.Lexeme = KEYWORD_READONLY) or
+         (APrevious.Lexeme = KEYWORD_INFER) or
+         (APrevious.Lexeme = KEYWORD_UNIQUE) then
+        Result := True
+      else if APrevious.Lexeme = KEYWORD_ABSTRACT then
+        Result := Assigned(ANext) and (ANext.TokenType = gttNew)
+      else if APrevious.Lexeme = KEYWORD_IS then
+        Result := Assigned(ABeforePrevious) and
+          not HasLineTerminatorBetween(ABeforePrevious, APrevious) and
+          ((ABeforePrevious.TokenType in [gttThis, gttFrom, gttAs,
+             gttStatic]) or
+           ((ABeforePrevious.TokenType = gttIdentifier) and
+            not IsTypeConnectorToken(ABeforePrevious)))
+      else if APrevious.Lexeme = KEYWORD_ASSERTS then
+        Result := Assigned(ANext) and
+          not HasLineTerminatorBetween(APrevious, ANext) and
+          (ANext.TokenType in [gttIdentifier, gttThis, gttFrom, gttAs,
+            gttStatic])
+      else if (APrevious.Lexeme = KEYWORD_OUT) or
+              (APrevious.Lexeme = KEYWORD_DECLARE) then
+        Result := Assigned(ANext) and
+          not HasLineTerminatorBetween(APrevious, ANext) and
+          (ANext.TokenType in [gttIdentifier, gttFrom, gttAs, gttStatic])
+      else
+        Result := False;
+  else
+    Result := False;
+  end;
+end;
+
+// Whether APrevious ends a complete type before ANext. AClosedTypeArguments
+// tells a closing '>' of type arguments (`Array<T>`) apart from type
+// parameters (`<T>(x: T) => T`).
+function TGocciaParser.TypeTokenEndsType(const ABeforePrevious, APrevious,
+  ANext: TGocciaToken; const AClosedTypeArguments: Boolean): Boolean;
+begin
+  if not Assigned(APrevious) or
+     TypeTokenExpectsOperand(ABeforePrevious, APrevious, ANext) then
+    Exit(False);
+  if Assigned(ABeforePrevious) and
+     ((ABeforePrevious.TokenType = gttDot) or
+      ((ABeforePrevious.TokenType = gttTypeof) and
+       (APrevious.TokenType <> gttImport))) and
+     IsIdentifierNameToken(APrevious.TokenType) then
+    Exit(True);
+  Result := IsTypeOperandToken(APrevious) or
+    (APrevious.TokenType in [gttVoid, gttAs, gttRightParen, gttRightBracket,
+      gttRightBrace, gttTemplate, gttTemplateTail]) or
+    ((APrevious.TokenType in [gttGreater, gttRightShift,
+       gttUnsignedRightShift]) and AClosedTypeArguments);
 end;
 
 { Rejects the type-syntax shapes the erasing collectors would otherwise consume
@@ -11884,7 +11985,7 @@ var
   OpenCount: Integer;
   // The last '>', '>>' or '>>>' closed a type argument list.
   ClosedTypeArguments: Boolean;
-  PreviousFollowsDot, PreviousIsQueried, PreviousEndsType: Boolean;
+  PreviousEndsType: Boolean;
 
   procedure Open(const ABracket: TOpenBracket);
   begin
@@ -11978,50 +12079,19 @@ var
     Result := False;
   end;
 
-  // Whether AToken can be the last token of a type.
-  function EndsOperand(const AToken: TGocciaToken): Boolean;
-  begin
-    Result := IsTypeOperandToken(AToken) or
-      (AToken.TokenType in [gttVoid, gttRightParen, gttRightBracket,
-        gttRightBrace, gttGreater, gttRightShift, gttUnsignedRightShift,
-        gttTemplate, gttTemplateTail]);
-  end;
-
-  // Whether PreviousMeaningful, a word spelled like a type operator, names a
-  // type here, as TypeScript reads it. `keyof`, `readonly`, `unique` and
-  // `infer` always take an operand, on the next line too. The others are
-  // operators only with their operand on their own line, so at the end of a
-  // line they are names: `{ a: declare` and then `m(): void }`. `is` and
-  // `satisfies` after what they test are operators wherever the type sits.
-  function OperatorWordIsName: Boolean;
-  begin
-    Result := False;
-    if (PreviousMeaningful.Lexeme = KEYWORD_KEYOF) or
-       (PreviousMeaningful.Lexeme = KEYWORD_READONLY) or
-       (PreviousMeaningful.Lexeme = KEYWORD_INFER) or
-       (PreviousMeaningful.Lexeme = 'unique') then
-      Exit;
-    if ((PreviousMeaningful.Lexeme = KEYWORD_IS) or
-        (PreviousMeaningful.Lexeme = KEYWORD_SATISFIES)) and
-       Assigned(BeforePrevious) and EndsOperand(BeforePrevious) then
-      Exit;
-    Result := HasLineTerminatorBetween(PreviousMeaningful, Token);
-  end;
-
   // A statement keyword after a complete type is the next statement, its
   // semicolon missing: `const v = x as Foo` and then `return v;`. `new` after
-  // `abstract` on the line before is a constructor type.
+  // `abstract` does not reach here because TypeTokenEndsType leaves `abstract`
+  // open before `new`.
   function StartsStatement: Boolean;
   begin
     case Token.TokenType of
       gttConst, gttLet, gttVar, gttClass, gttEnum, gttFunction, gttReturn,
       gttIf, gttElse, gttFor, gttWhile, gttDo, gttSwitch, gttCase, gttDefault,
       gttBreak, gttContinue, gttThrow, gttTry, gttCatch, gttFinally,
-      gttImport, gttExport, gttWith, gttDelete, gttSuper, gttTypeof, gttVoid:
-        Result := True;
+      gttImport, gttExport, gttWith, gttDelete, gttSuper, gttTypeof, gttVoid,
       gttNew:
-        Result := not ((PreviousMeaningful.TokenType = gttIdentifier) and
-          (PreviousMeaningful.Lexeme = 'abstract'));
+        Result := True;
     else
       Result := False;
     end;
@@ -12060,30 +12130,10 @@ begin
   begin
     Token := FTokens[I];
 
-    // Whether the type so far is complete at PreviousMeaningful: a name, a
-    // literal or `void`, a closing bracket, or the '>' of a type argument
-    // list. A word that takes an operand (`keyof`, `new`, `typeof`, ...)
-    // leaves it open, and so does the '>' that closes type parameters:
-    // `<T>(x: T) => T`. After a '.' every word is the name of a member,
-    // `Shapes.default` and `ns.keyof` included, and after `typeof` the name
-    // of what the type query reads, `typeof is`.
-    PreviousFollowsDot := Assigned(BeforePrevious) and
-      (BeforePrevious.TokenType = gttDot);
-    PreviousIsQueried := Assigned(BeforePrevious) and
-      (BeforePrevious.TokenType = gttTypeof) and
-      (PreviousMeaningful.TokenType <> gttImport);
-    PreviousEndsType := Assigned(PreviousMeaningful) and
-      (((PreviousFollowsDot or PreviousIsQueried) and
-        IsIdentifierNameToken(PreviousMeaningful.TokenType)) or
-       (not PreviousFollowsDot and
-        ((IsTypeOperandToken(PreviousMeaningful) and
-          (not IsTypeConnectorToken(PreviousMeaningful) or
-           OperatorWordIsName)) or
-         (PreviousMeaningful.TokenType = gttVoid))) or
-       (PreviousMeaningful.TokenType in [gttRightParen, gttRightBracket,
-         gttRightBrace, gttTemplate, gttTemplateTail]) or
-       ((PreviousMeaningful.TokenType in [gttGreater, gttRightShift,
-          gttUnsignedRightShift]) and ClosedTypeArguments));
+    // Whether the type so far is complete at PreviousMeaningful; see
+    // TypeTokenEndsType and TypeTokenExpectsOperand.
+    PreviousEndsType := TypeTokenEndsType(BeforePrevious, PreviousMeaningful,
+      Token, ClosedTypeArguments);
 
     // A line break after a complete type ends an object type's member, as a
     // ';' does, unless the next line goes on with the type: `{ a: Foo` and
@@ -12224,30 +12274,6 @@ begin
   end;
 end;
 
-// True when AToken cannot end a type, so whatever follows it is still part
-// of the same type expression. Used to tell a structured type operand apart
-// from the '{' that opens a function body: in `(): string | { a: number } {`
-// the first '{' follows a '|' and continues the union, while the second follows
-// a complete type and starts the body.
-function TypeOperatorExpectsOperand(const AToken: TGocciaToken): Boolean;
-begin
-  case AToken.TokenType of
-    // gttTypeof opens a type query (`typeof source`), so the operand may sit on
-    // the next line just like the operand of any other type operator.
-    gttBitwiseOr, gttBitwiseAnd, gttArrow, gttExtends, gttQuestion, gttColon,
-    gttTypeof:
-      Result := True;
-    gttIdentifier:
-      Result := (AToken.Lexeme = KEYWORD_KEYOF) or
-        (AToken.Lexeme = KEYWORD_READONLY) or
-        (AToken.Lexeme = KEYWORD_INFER) or
-        (AToken.Lexeme = KEYWORD_ASSERTS) or
-        (AToken.Lexeme = KEYWORD_IS);
-  else
-    Result := False;
-  end;
-end;
-
 { Tokens that can only continue a type from the left: a union or intersection
   member, a function type's result, a conditional type's branches. None of them
   can begin a statement or a type, so a line break before one is not a place a
@@ -12258,7 +12284,7 @@ end;
       | 'names'
       | 'functions';
 
-  The mirror of TypeOperatorExpectsOperand above, which answers the same
+  The mirror of TypeTokenExpectsOperand above, which answers the same
   question about the token *before* the break. }
 function TypeOperatorContinuesType(const AToken: TGocciaToken): Boolean;
 begin
@@ -12417,7 +12443,8 @@ var
       gttIdentifier:
         Result := ((PreviousTypeToken.Lexeme = KEYWORD_INTRINSIC) or
           not IsPrimitiveTypeName(PreviousTypeToken.Lexeme)) and
-          (OnNameLine or TypeOperatorExpectsOperand(PreviousTypeToken));
+          (OnNameLine or TypeTokenExpectsOperand(BeforePreviousTypeToken,
+            PreviousTypeToken, Peek));
     end;
   end;
 
@@ -12428,8 +12455,8 @@ var
   function SignsLiteralType: Boolean;
   begin
     Result := (not Assigned(PreviousTypeToken) or
-      (not PreviousIsName and
-       TypeOperatorExpectsOperand(PreviousTypeToken))) and
+      TypeTokenExpectsOperand(BeforePreviousTypeToken, PreviousTypeToken,
+        Peek)) and
       (CheckNext(gttNumber) or CheckNext(gttBigInt));
   end;
 
@@ -12488,13 +12515,14 @@ begin
 
     if (Depth = 0) and not IsMemberName then
     begin
-      if TokenType = gttIdentifier then
+      if (TokenType = gttIdentifier) and (Result <> '') and
+         not TypeTokenExpectsOperand(BeforePreviousTypeToken,
+           PreviousTypeToken, Peek) then
       begin
         if (AContextualTerminator <> '') and
            (Peek.Lexeme = AContextualTerminator) then
           Exit;
-        if (Result <> '') and
-           (ASecondaryContextualTerminator <> '') and
+        if (ASecondaryContextualTerminator <> '') and
            (Peek.Lexeme = ASecondaryContextualTerminator) then
           Exit;
       end;
@@ -12509,7 +12537,8 @@ begin
       // multi-line union: each member's '|' leads its own line.
       if FAutomaticSemicolonInsertion and (Result <> '') and
          HasLineTerminatorBeforePeek and Assigned(PreviousTypeToken) and
-         not TypeOperatorExpectsOperand(PreviousTypeToken) and
+         not TypeTokenExpectsOperand(BeforePreviousTypeToken,
+           PreviousTypeToken, Peek) and
          not TypeOperatorContinuesType(Peek) then
         Exit;
 
@@ -12525,12 +12554,13 @@ begin
       // operator such as '|', '&' or '=>', it is a structured type instead.
       ContinuesType := AAllowInitialObjectType and (TokenType = gttLeftBrace) and
         ((Result = '') or
-         (Assigned(PreviousTypeToken) and
-          TypeOperatorExpectsOperand(PreviousTypeToken)));
+         TypeTokenExpectsOperand(BeforePreviousTypeToken,
+           PreviousTypeToken, Peek));
       // A caller that ends the type at these operators still has to let the
       // type's own use of them through: type arguments, the '?' and ':' of a
-      // conditional type, `T extends U ? X : Y`, and the sign of a negative
-      // literal type.
+      // conditional type, `T extends U ? X : Y`, the sign of a negative
+      // literal type, and `as` when it names the type itself or follows a type
+      // operator (`typeof as`, `T | as`).
       if IsTerminator and not ContinuesType then
         case TokenType of
           gttLess, gttLeftShift:
@@ -12541,6 +12571,10 @@ begin
             ContinuesType := OpenConditionals > 0;
           gttMinus:
             ContinuesType := SignsLiteralType;
+          gttAs:
+            ContinuesType := (Result = '') or
+              TypeTokenExpectsOperand(BeforePreviousTypeToken,
+                PreviousTypeToken, Peek);
         end;
       if IsTerminator and not ContinuesType then
         Exit;
@@ -13983,6 +14017,7 @@ end;
 procedure TGocciaParser.SkipUntilSemicolon;
 var
   Depth: Integer;
+  BeforePreviousToken, PreviousToken: TGocciaToken;
 
   // A line break ends the skipped statement under ASI — except where a
   // semicolon could not legally be inserted anyway. Since '<' and '>' are not
@@ -14018,8 +14053,9 @@ var
   function IsAutomaticSemicolonPoint: Boolean;
   begin
     Result := FAutomaticSemicolonInsertion and HasLineTerminatorBeforePeek and
-      not (Previous.TokenType in [gttLess, gttComma, gttAssign]) and
-      not TypeOperatorExpectsOperand(Previous) and
+      Assigned(PreviousToken) and
+      not (PreviousToken.TokenType in [gttLess, gttComma, gttAssign]) and
+      not TypeTokenExpectsOperand(BeforePreviousToken, PreviousToken, Peek) and
       not (Peek.TokenType in [gttGreater, gttRightShift,
         gttUnsignedRightShift]) and
       not TypeOperatorContinuesType(Peek);
@@ -14027,6 +14063,14 @@ var
 
 begin
   Depth := 0;
+  if FCurrent >= 1 then
+    PreviousToken := FTokens[FCurrent - 1]
+  else
+    PreviousToken := nil;
+  if FCurrent >= 2 then
+    BeforePreviousToken := FTokens[FCurrent - 2]
+  else
+    BeforePreviousToken := nil;
   while not IsAtEnd do
   begin
     if (Depth = 0) and Check(gttRightBrace) then
@@ -14039,6 +14083,8 @@ begin
     if Check(gttTemplateHead) or Check(gttTemplate) then
     begin
       SkipTemplateLiteral;
+      PreviousToken := Previous;
+      BeforePreviousToken := nil;
       Continue;
     end;
 
@@ -14060,6 +14106,8 @@ begin
     end;
     if Depth < 0 then
       Depth := 0;
+    BeforePreviousToken := PreviousToken;
+    PreviousToken := Peek;
     Advance;
   end;
 end;

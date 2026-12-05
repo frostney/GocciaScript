@@ -1723,6 +1723,42 @@ console.log("Malformed type annotations...");
       source: "const is = 1;\nlet v: typeof is(1) = 2;\nconsole.log(v);\n",
       messageIncludes: 'Unexpected "(" after the type "is"',
     },
+    {
+      desc: "a call after a standalone type named is",
+      source: "type is = number;\nlet v: is(1);\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "(" after the type "is"',
+      line: 2,
+    },
+    {
+      desc: "a call after a standalone type named asserts",
+      source: "type asserts = number;\nlet v: asserts(1);\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "(" after the type "asserts"',
+      line: 2,
+    },
+    {
+      desc: "a call after a standalone type named abstract",
+      source: "type abstract = number;\nlet v: abstract(1);\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "(" after the type "abstract"',
+      line: 2,
+    },
+    {
+      desc: "a call after a standalone type named out",
+      source: "type out = number;\nlet v: out(1);\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "(" after the type "out"',
+      line: 2,
+    },
+    {
+      desc: "a call after a standalone type named declare",
+      source: "type declare = number;\nlet v: declare(1);\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "(" after the type "declare"',
+      line: 2,
+    },
+    {
+      desc: "a new expression on the line after typeof abstract with no semicolon",
+      source: "class Box {}\nconst abstract = 1;\nlet v: typeof abstract\nnew Box();\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "new" after the type "abstract"',
+      line: 4,
+    },
     // On the type's own line nothing ends the statement, with ASI or without.
     {
       desc: "a call after an asserted type under ASI",
