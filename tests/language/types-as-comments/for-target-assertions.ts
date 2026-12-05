@@ -110,9 +110,9 @@ describe("an assertion on a for-of target", () => {
     expect(item).toBe(17);
   });
 
-  test("a target named async", () => {
+  test("a target named async whose asserted type ends in async", () => {
     let async;
-    for (async as number of [19]);
+    for (async as typeof async of [19]);
 
     expect(async).toBe(19);
   });
