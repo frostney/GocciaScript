@@ -100,8 +100,13 @@ export const harnessProblems = async (path) => {
   };
 };
 
+// The harness status as it was when testharness.js completed: its error
+// listener still changes the live object for an exception reported later,
+// which WPT's worker transport never sees, since it sends a copy.
 const completion = new Promise((resolve) => {
-  add_completion_callback((tests, harnessStatus) => resolve(harnessStatus));
+  add_completion_callback((tests, harnessStatus) =>
+    resolve({ status: harnessStatus.status, message: harnessStatus.message }),
+  );
 });
 
 const outcome = (subtest) => {
