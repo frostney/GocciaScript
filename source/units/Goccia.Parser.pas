@@ -510,7 +510,8 @@ type
       const ASecondaryContextualTerminator: string;
       const AAllowInitialObjectType: Boolean;
       const AInExpression: Boolean = False): string;
-    procedure ValidateTypeSyntaxTokens(const AStartIndex, AEndIndex: Integer);
+    procedure ValidateTypeSyntaxTokens(const AStartIndex, AEndIndex: Integer;
+      const AInExpression: Boolean = False);
     function CollectExpressionTypeAnnotation: string;
     function CollectGenericParameters: string; overload;
     function CollectGenericParameters(
@@ -11835,42 +11836,196 @@ end;
   skipped — which is exactly the problem: `const x: string number = "a"` ran to
   completion, and a typo in an annotation had no way of being noticed.
   --strict-types can only enforce what was parsed, so the same silence limits it
-  too.
+  too. What follows a complete type is worse than inert: in `x as Foo(f())` and
+  in `const v = x as Foo` with the next statement on the line below and no
+  semicolon, the text erased with the type is code that never runs.
 
   This is a validation pass over the tokens a collector consumed, not a type
   parser: it names the defects that are unambiguous at the token level and
   leaves everything else to be erased as before. Rejecting more than that would
   need the real type grammar, and a false rejection here fails a program that
-  runs correctly. }
+  runs correctly.
+
+  AInExpression marks the type of an `as` or `satisfies` assertion, whose
+  collector counts a '<<' as the two lists it opens. }
 procedure TGocciaParser.ValidateTypeSyntaxTokens(const AStartIndex,
-  AEndIndex: Integer);
+  AEndIndex: Integer; const AInExpression: Boolean);
+type
+  // obTypeArguments is the '<' after a type, `Array<T>`. obTypeParameters is
+  // any other '<': the type parameters of a function or constructor type.
+  // obSubstitution is the '${' of a template literal type, which a '}' closes.
+  TOpenBracket = (obParen, obBracket, obBrace, obSubstitution,
+    obTypeArguments, obTypeParameters);
+  TOpenBrackets = set of TOpenBracket;
 var
   AngleDepth, I: Integer;
   PreviousMeaningful: TGocciaToken;
   Token: TGocciaToken;
+  // The brackets open at the current token, innermost last.
+  OpenBrackets: array of TOpenBracket;
+  OpenCount: Integer;
+  // The last '>', '>>' or '>>>' closed a type argument list.
+  ClosedTypeArguments: Boolean;
+  PreviousEndsType: Boolean;
+
+  procedure Open(const ABracket: TOpenBracket);
+  begin
+    if OpenCount = Length(OpenBrackets) then
+      SetLength(OpenBrackets, OpenCount * 2 + 8);
+    OpenBrackets[OpenCount] := ABracket;
+    Inc(OpenCount);
+  end;
+
+  // Closes the nearest open bracket among ABrackets and whatever is open
+  // inside it. A closer with no opener in the span changes nothing.
+  procedure Close(const ABrackets: TOpenBrackets);
+  var
+    J: Integer;
+  begin
+    for J := OpenCount - 1 downto 0 do
+      if OpenBrackets[J] in ABrackets then
+      begin
+        OpenCount := J;
+        Exit;
+      end;
+  end;
+
+  // Closes up to ACount type argument or type parameter lists, as a '>', '>>'
+  // or '>>>' does, and notes which kind the last of them was.
+  procedure CloseAngles(const ACount: Integer);
+  var
+    J: Integer;
+  begin
+    ClosedTypeArguments := False;
+    for J := 1 to ACount do
+    begin
+      if (OpenCount = 0) or not (OpenBrackets[OpenCount - 1] in
+           [obTypeArguments, obTypeParameters]) then
+        Exit;
+      ClosedTypeArguments := OpenBrackets[OpenCount - 1] = obTypeArguments;
+      Dec(OpenCount);
+    end;
+  end;
+
+  // An object type's members are signatures. A call, method or construct
+  // signature puts its '(' after a name, a ']' or a '>':
+  // `{ (x: number): string; m<T>(x: T): void; [key](): void }`.
+  function InObjectType: Boolean;
+  begin
+    Result := (OpenCount > 0) and (OpenBrackets[OpenCount - 1] = obBrace);
+  end;
+
+  // Two names side by side in an object type are two members when a line
+  // break separates them, as in TypeScript, and an accessor when the first is
+  // `get` or `set`: `{ get size(): number }`.
+  function StartsNextMember: Boolean;
+  begin
+    Result := InObjectType and
+      (HasLineTerminatorBetween(PreviousMeaningful, Token) or
+       ((PreviousMeaningful.TokenType = gttIdentifier) and
+        ((PreviousMeaningful.Lexeme = KEYWORD_GET) or
+         (PreviousMeaningful.Lexeme = KEYWORD_SET))));
+  end;
+
 begin
   AngleDepth := 0;
   PreviousMeaningful := nil;
+  OpenBrackets := nil;
+  OpenCount := 0;
+  ClosedTypeArguments := False;
 
   for I := AStartIndex to AEndIndex - 1 do
   begin
     Token := FTokens[I];
 
+    // Whether the type so far is complete at PreviousMeaningful: a name or a
+    // literal, a closing bracket, or the '>' of a type argument list. A word
+    // that takes an operand (`keyof`, `new`, `typeof`, ...) leaves it open,
+    // and so does the '>' that closes type parameters: `<T>(x: T) => T`.
+    PreviousEndsType := Assigned(PreviousMeaningful) and
+      ((IsTypeOperandToken(PreviousMeaningful) and
+        not IsTypeConnectorToken(PreviousMeaningful)) or
+       (PreviousMeaningful.TokenType in [gttRightParen, gttRightBracket,
+         gttRightBrace, gttTemplate, gttTemplateTail]) or
+       ((PreviousMeaningful.TokenType in [gttGreater, gttRightShift,
+          gttUnsignedRightShift]) and ClosedTypeArguments));
+
     case Token.TokenType of
-      // '<<' cannot occur in type syntax at all: a nested type argument list
-      // opens one '<' at a time. Left unchecked it also breaks the collectors'
-      // depth counting, which count '<' but not '<<', so the list never closes
-      // and the rest of the annotation is swallowed.
-      gttLeftShift, gttLeftShiftAssign, gttRightShiftAssign,
+      // '<<' cannot occur in an annotation's type at all: a nested type
+      // argument list opens one '<' at a time. Left unchecked it also breaks
+      // the collectors' depth counting, which count '<' but not '<<', so the
+      // list never closes and the rest of the annotation is swallowed. An
+      // asserted type's collector counts it as two, `x as Array<<T>() => T>`.
+      gttLeftShift:
+        if AInExpression then
+        begin
+          Inc(AngleDepth, 2);
+          if PreviousEndsType then
+            Open(obTypeArguments)
+          else
+            Open(obTypeParameters);
+          Open(obTypeParameters);
+        end
+        else
+          raise TGocciaSyntaxError.Create(
+            Format('"%s" is not valid type syntax', [Token.Lexeme]),
+            Token.Line, Token.Column, FFileName, FSourceLines,
+            SSuggestTypeSyntaxOperator);
+      gttLeftShiftAssign, gttRightShiftAssign,
       gttUnsignedRightShiftAssign:
         raise TGocciaSyntaxError.Create(
           Format('"%s" is not valid type syntax', [Token.Lexeme]),
           Token.Line, Token.Column, FFileName, FSourceLines,
           SSuggestTypeSyntaxOperator);
-      gttLess: Inc(AngleDepth);
-      gttGreater: Dec(AngleDepth);
-      gttRightShift: Dec(AngleDepth, 2);
-      gttUnsignedRightShift: Dec(AngleDepth, 3);
+      gttLess:
+      begin
+        Inc(AngleDepth);
+        if PreviousEndsType then
+          Open(obTypeArguments)
+        else
+          Open(obTypeParameters);
+      end;
+      gttGreater:
+      begin
+        Dec(AngleDepth);
+        CloseAngles(1);
+      end;
+      gttRightShift:
+      begin
+        Dec(AngleDepth, 2);
+        CloseAngles(2);
+      end;
+      gttUnsignedRightShift:
+      begin
+        Dec(AngleDepth, 3);
+        CloseAngles(3);
+      end;
+      // A type takes no call. Erasing the '(' with the type erases a call
+      // with it, `x as Foo(f())`, or the whole next statement when the
+      // semicolon is missing: `let v: Foo` and then `(() => run())();`.
+      gttLeftParen:
+      begin
+        if PreviousEndsType and not InObjectType then
+        begin
+          if IsTypeOperandToken(PreviousMeaningful) then
+            raise TGocciaSyntaxError.Create(
+              Format('Unexpected "(" after the type "%s"',
+                [PreviousMeaningful.Lexeme]),
+              Token.Line, Token.Column, FFileName, FSourceLines,
+              SSuggestCallAfterType);
+          raise TGocciaSyntaxError.Create('Unexpected "(" after a type',
+            Token.Line, Token.Column, FFileName, FSourceLines,
+            SSuggestCallAfterType);
+        end;
+        Open(obParen);
+      end;
+      gttRightParen: Close([obParen]);
+      gttLeftBracket: Open(obBracket);
+      gttRightBracket: Close([obBracket]);
+      gttLeftBrace: Open(obBrace);
+      // A template literal type's substitution: `id-${number}`.
+      gttTemplateHead, gttTemplateMiddle: Open(obSubstitution);
+      gttRightBrace: Close([obBrace, obSubstitution]);
     end;
     if AngleDepth < 0 then
       AngleDepth := 0;
@@ -11899,7 +12054,7 @@ begin
 
     if Assigned(PreviousMeaningful) and IsTypeOperandToken(PreviousMeaningful) and
       IsTypeOperandToken(Token) and not IsTypeConnectorToken(PreviousMeaningful) and
-      not IsTypeConnectorToken(Token) then
+      not IsTypeConnectorToken(Token) and not StartsNextMember then
       raise TGocciaSyntaxError.Create(
         Format('Unexpected "%s" after the type "%s"',
           [Token.Lexeme, PreviousMeaningful.Lexeme]),
@@ -12378,7 +12533,10 @@ end;
   UnguardedAssignment takes: one left out is collected into the type and its
   statement is lost. }
 function TGocciaParser.CollectExpressionTypeAnnotation: string;
+var
+  StartIndex: Integer;
 begin
+  StartIndex := FCurrent;
   Result := CollectTypeAnnotationTokens([
     gttSemicolon, gttComma, gttRightParen, gttRightBracket, gttRightBrace,
     gttColon, gttQuestion, gttAnd, gttOr, gttNullishCoalescing,
@@ -12392,6 +12550,9 @@ begin
     gttBitwiseXorAssign, gttNullishCoalescingAssign,
     gttLogicalAndAssign, gttLogicalOrAssign, gttInstanceof, gttIn, gttAs],
     KEYWORD_IS, KEYWORD_SATISFIES, False, True);
+  // An assertion is a committed parse, so its type is held to type syntax as
+  // an annotation's is.
+  ValidateTypeSyntaxTokens(StartIndex, FCurrent, True);
 end;
 
 { No validation here: TryParseGenericArrowFunction calls this before it knows

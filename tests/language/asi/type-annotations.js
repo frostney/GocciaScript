@@ -20,6 +20,24 @@ describe("ASI type annotations", () => {
     expect(ran).toBe(true);
   });
 
+  test("a statement in parentheses on the line after an annotation runs", () => {
+    let ran = false
+    let value: Shape
+    (() => { ran = true })()
+
+    expect(ran).toBe(true);
+    expect(value).toBeUndefined();
+  });
+
+  test("a statement in parentheses on the line after an asserted type runs", () => {
+    let ran = false
+    const value = 1 as unknown
+    (() => { ran = true })()
+
+    expect(ran).toBe(true);
+    expect(value).toBe(1);
+  });
+
   test("annotated declaration with an initializer is unchanged", () => {
     let value: number = 3
     const doubled = value * 2

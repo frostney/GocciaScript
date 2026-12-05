@@ -1,0 +1,200 @@
+/*---
+description: A '(' that belongs to a type stays part of it, in an annotation and in an asserted type, and object type members may sit on lines of their own
+features: [types-as-comments]
+---*/
+
+class Box {
+  value: number;
+
+  constructor(value: number) {
+    this.value = value;
+  }
+
+  double() {
+    return this.value * 2;
+  }
+}
+
+const shapes = { unit: 1 };
+
+describe("a parenthesis in an annotation's type", () => {
+  test("a function type", () => {
+    const show: (x: number) => string = (x) => `${x}`;
+
+    expect(show(1)).toBe("1");
+  });
+
+  test("a generic function type", () => {
+    const same: <T>(x: T) => T = (x) => x;
+
+    expect(same(2)).toBe(2);
+  });
+
+  test("a constructor type", () => {
+    const make: new (value: number) => Box = Box;
+
+    expect(new make(3).value).toBe(3);
+  });
+
+  test("an abstract constructor type with type parameters", () => {
+    const make: abstract new <T>(value: T) => object = Box;
+
+    expect(new make(4).value).toBe(4);
+  });
+
+  test("an import type and a query of one", () => {
+    let imported: import("shapes").Shape<string> | undefined;
+    let queried: typeof import("shapes") | undefined;
+
+    expect(imported).toBeUndefined();
+    expect(queried).toBeUndefined();
+  });
+
+  test("a parenthesized type after keyof and readonly", () => {
+    const key: keyof (Box | { value: number }) = "value";
+    const list: readonly (string | number)[] = [1, "a"];
+
+    expect(key).toBe("value");
+    expect(list.length).toBe(2);
+  });
+
+  test("a parenthesized type in a type predicate", () => {
+    const isText = (x: unknown): x is (string | number) => typeof x === "string";
+
+    expect(isText("a")).toBe(true);
+  });
+
+  test("a function type as a type argument, a tuple member and a union member", () => {
+    const handlers: Array<(x: number) => void> = [];
+    const pair: [first: (x: number) => number, ...rest: (string)[]] = [(x) => x + 1];
+    const either: string | ((x: number) => number) = (x) => x * 2;
+
+    expect(handlers.length).toBe(0);
+    expect(pair[0](1)).toBe(2);
+    expect(either(2)).toBe(4);
+  });
+
+  test("a parenthesized infer in a conditional type", () => {
+    let item: number[] extends (infer U)[] ? U : never;
+
+    item = 5;
+
+    expect(item).toBe(5);
+  });
+
+  test("call, method and construct signatures in an object type", () => {
+    let callable:
+      | { (x: number): string; m<T>(x: T): void; new (x: number): object; [Symbol.iterator](): Iterator<number> }
+      | undefined;
+
+    expect(callable).toBeUndefined();
+  });
+
+  test("a template literal type before a method signature in an object type", () => {
+    let tagged: { id: `id-${number}`; m(x: number): void } | undefined;
+
+    expect(tagged).toBeUndefined();
+  });
+});
+
+describe("object type members on lines of their own", () => {
+  test("properties without a separator", () => {
+    const point: {
+      x: number
+      y: number
+    } = { x: 1, y: 2 };
+
+    expect(point.x + point.y).toBe(3);
+  });
+
+  test("a call signature on the line after a property", () => {
+    let callable: {
+      owner: Box
+      (x: number): string
+    } | undefined;
+
+    expect(callable).toBeUndefined();
+  });
+
+  test("get and set accessors", () => {
+    let sized: { get size(): number; set size(value: number) } | undefined;
+
+    expect(sized).toBeUndefined();
+  });
+
+  test("properties without a separator in an asserted type", () => {
+    const point = { x: 1, y: 2 } as {
+      x: number
+      y: number
+    };
+
+    expect(point.x + point.y).toBe(3);
+  });
+});
+
+describe("a parenthesis in an asserted type", () => {
+  test("a function type", () => {
+    const double = ((x) => x * 2) as (x: number) => number;
+
+    expect(double(2)).toBe(4);
+  });
+
+  test("a generic function type", () => {
+    const same = ((x) => x) as <T>(x: T) => T;
+
+    expect(same(5)).toBe(5);
+  });
+
+  test("a constructor type", () => {
+    const make = Box as new (value: number) => Box;
+
+    expect(new make(6).value).toBe(6);
+  });
+
+  test("a generic function type as the first type argument", () => {
+    const fns = [(x) => x] as Array<<T>(x: T) => T>;
+
+    expect(fns[0](7)).toBe(7);
+  });
+
+  test("a generic method signature in an object type", () => {
+    const holder = { m: (x) => x } as { m<T>(x: T): T };
+
+    expect(holder.m(8)).toBe(8);
+  });
+
+  test("a parenthesized type after keyof and readonly", () => {
+    const key = "value" as keyof (Box | { value: number });
+    const list = [1, "a"] satisfies readonly (string | number)[];
+
+    expect(key).toBe("value");
+    expect(list.length).toBe(2);
+  });
+
+  test("words that take an operand", () => {
+    const tag = Symbol("tag") as unique symbol;
+    const list = [1] as readonly number[];
+    const unit = 1 as typeof shapes.unit;
+    const key = "unit" as keyof typeof shapes;
+    const item = 2 as number extends infer U ? U : never;
+
+    expect(typeof tag).toBe("symbol");
+    expect(list[0] + unit + item).toBe(4);
+    expect(key).toBe("unit");
+  });
+
+  test("a qualified name", () => {
+    const list = [1, 2];
+    const same = list as any.length;
+
+    expect(same).toBe(list);
+  });
+
+  test("a call of the asserted value in parentheses", () => {
+    const double = (x) => x * 2;
+    const box = new Box(3) as unknown;
+
+    expect((double as (x: number) => number)(4)).toBe(8);
+    expect((box as Box).double()).toBe(6);
+  });
+});

@@ -1468,6 +1468,112 @@ console.log("Malformed type annotations...");
       source: "class Foo {}\nconst v = 3;\nconst w = v as Foo << 1;\nconsole.log(w);\n",
       messageIncludes: "is never closed",
     },
+    // #2681: a type takes no call. Erased with the type, the '(' took a call
+    // with it, or the whole next statement when the semicolon was missing.
+    {
+      desc: "a call after an annotation's type",
+      source: "class Foo {}\nlet v: Foo(1) = 2;\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "(" after the type "Foo"',
+    },
+    {
+      desc: "a call after a parameter's type",
+      source: "class Foo {}\nconst f = (a: Foo(1)) => a;\nconsole.log(f(3));\n",
+      messageIncludes: 'Unexpected "(" after the type "Foo"',
+    },
+    {
+      desc: "a call after an arrow function's return type",
+      source: "class Foo {}\nconst f = (): Foo(1) => 1;\nconsole.log(f());\n",
+      messageIncludes: 'Unexpected "(" after the type "Foo"',
+    },
+    {
+      desc: "a call after a class field's type",
+      source: "class Foo {}\nclass A { x: Foo(1) = 2; }\nconsole.log(new A().x);\n",
+      messageIncludes: 'Unexpected "(" after the type "Foo"',
+    },
+    {
+      desc: "a call after a method's return type",
+      source: "class Foo {}\nclass A { m(): Foo(1) { return 1; } }\nconsole.log(new A().m());\n",
+      messageIncludes: 'Unexpected "(" after the type "Foo"',
+    },
+    {
+      desc: "a call after a type argument list",
+      source: "class Foo {}\nlet v: Foo<string>(1) = 2;\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "(" after a type',
+    },
+    {
+      desc: "a call after an array type",
+      source: "let v: number[](1) = 2;\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "(" after a type',
+    },
+    {
+      desc: "a call after a parenthesized type",
+      source: "class Foo {}\nlet v: (Foo)(1) = 2;\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "(" after a type',
+    },
+    {
+      desc: "a call after a literal type",
+      source: 'let v: "a"(1) = 2;\nconsole.log(v);\n',
+      messageIncludes: 'Unexpected "(" after the type "a"',
+    },
+    {
+      desc: "a call after a type inside a tuple type",
+      source: "class Foo {}\nlet v: [Foo(1)] = [];\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "(" after the type "Foo"',
+    },
+    {
+      desc: "a call after a type inside a type argument list",
+      source: "class Foo {}\nlet v: Array<Foo(1)> = [];\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "(" after the type "Foo"',
+    },
+    {
+      desc: "a statement in parentheses after an annotation with no semicolon",
+      source: "class Foo {}\nlet ran = false;\nlet v: Foo\n(() => { ran = true; })();\nconsole.log(ran);\n",
+      messageIncludes: 'Unexpected "(" after the type "Foo"',
+    },
+    // An asserted type is held to the same checks, so what follows it is not
+    // erased with it either.
+    {
+      desc: "a call after an asserted type",
+      source: "class Foo {}\nconst calls = [];\nconst note = (n) => { calls.push(n); return n; };\nconst v = note as Foo(note(1));\nconsole.log(calls);\n",
+      messageIncludes: 'Unexpected "(" after the type "Foo"',
+    },
+    {
+      desc: "a method call after an asserted type",
+      source: "const list = [1, 2];\nconst v = list as any.map((n) => n * 2);\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "(" after the type "map"',
+    },
+    {
+      desc: "a call after a satisfies type",
+      source: "class Foo {}\nconst list = [1, 2];\nconst v = list satisfies Foo(1);\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "(" after the type "Foo"',
+    },
+    {
+      desc: "a statement in parentheses after an asserted type with no semicolon",
+      source: "class Foo {}\nlet ran = false;\nconst x = 1 as Foo\n(() => { ran = true; })();\nconsole.log(ran);\n",
+      messageIncludes: 'Unexpected "(" after the type "Foo"',
+    },
+    {
+      desc: "a statement after an asserted type with no semicolon",
+      source: 'class Foo {}\nconst v = 1 as Foo\nconsole.log("ran");\nconsole.log(v);\n',
+      messageIncludes: 'Unexpected "console" after the type "Foo"',
+    },
+    {
+      desc: "a name and a call after an asserted type",
+      source: "class Foo {}\nconst calls = [];\nconst note = (n) => { calls.push(n); return n; };\nconst v = 1 as Foo note(1);\nconsole.log(calls);\n",
+      messageIncludes: 'Unexpected "note" after the type "Foo"',
+    },
+    {
+      desc: "two type names side by side in an asserted type",
+      source: "const v = 1 as string number;\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "number" after the type "string"',
+    },
+    // Members of an object type are separated by a line break, a ';' or a ',':
+    // two names on one line are still a typo.
+    {
+      desc: "two object type members on one line with no separator",
+      source: "let v: { a: string b: number };\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "b" after the type "string"',
+    },
   ] as const;
 
   for (const { desc, source, messageIncludes } of malformed)

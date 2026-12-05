@@ -243,11 +243,27 @@ A word after a `.`, and the name a `typeof` query reads, is a name whatever it s
 
 An assignment operator ends the type too and assigns to the asserted target, the shift and bitwise ones included: `total as number >>= 1` shifts `total`. TypeScript accepts only the parenthesized form, `(total as number) >>= 1`.
 
+## Code After a Complete Type
+
+A type is erased, so nothing written after it may run as part of it. A `(` that follows a complete type is a `SyntaxError`, in an annotation and in the type of an `as` or `satisfies` assertion alike, where erasing it with the type would drop a call or a whole statement:
+
+```typescript
+const area = shape as Shape.area();   // SyntaxError: Unexpected "(" after the type "area"
+const size = (shape as Shape).area(); // calls area on the asserted value
+let total: number (compute());        // SyntaxError: Unexpected "(" after the type "number"
+```
+
+A type is complete after a name, a literal, a closing bracket or the `>` of a type argument list. A `(` anywhere else is type syntax and stays: a function or constructor type's parameters, a parenthesized type, and in an object type the parameters of a method or accessor (`{ area(): number }`). TypeScript rejects the same forms.
+
+An asserted type is held to the checks an annotation's type is: `1 as string number` is a `SyntaxError`, as `let n: string number` is. The members of an object type may be separated by line breaks instead of `;` or `,`, and `get` and `set` accessors are members too.
+
 ## Automatic Semicolon Insertion and Type Syntax
 
 Type-level declarations that are skipped rather than parsed (`type`, `import type`, `export type`) are erased whole under ASI, even when they span lines: a union `|` or intersection `&` leading the next line, a break right after the `=`, a break before a function type's `=>`, and a conditional type broken around `?` and `:` all stay part of the declaration. A type argument list wrapped across lines is fine too, because its breaks fall after a `<` or `,` or before a `>`.
 
 A type query keeps its operand across a line break the same way an operator does, so `let value: typeof` followed by `source` on the next line reads as one annotation.
+
+A line break ends a complete type before a `(`, so a parenthesized statement on the line after an annotation or an asserted type is a statement of its own: `let count: number` followed by `(() => start())();` declares `count` and calls the function. Without ASI that source is the `SyntaxError` described in [Code After a Complete Type](#code-after-a-complete-type).
 
 This only applies when ASI is enabled; see [Language](language.md#automatic-semicolon-insertion) for the opt-in flag and the general rules.
 
