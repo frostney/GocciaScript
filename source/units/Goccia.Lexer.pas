@@ -260,6 +260,11 @@ const
   PARAGRAPH_SEPARATOR_CODE_POINT = $2029;
   MAX_UNICODE_CODE_POINT = $10FFFF;
 
+  // The list of split '>' tokens (SplitGreater): most files split none, so it
+  // starts small and doubles.
+  SPLIT_INITIAL_CAPACITY = 4;
+  SPLIT_CAPACITY_GROWTH = 2;
+
 type
   TKeywordTokenEntry = record
     Keyword: string;
@@ -529,7 +534,10 @@ begin
   AddToken(gttGreater);
 
   if FSplitCount = Length(FSplits) then
-    SetLength(FSplits, FSplitCount * 2 + 4);
+    if FSplitCount = 0 then
+      SetLength(FSplits, SPLIT_INITIAL_CAPACITY)
+    else
+      SetLength(FSplits, FSplitCount * SPLIT_CAPACITY_GROWTH);
   FSplits[FSplitCount].TokenIndex := ATokenIndex;
   FSplits[FSplitCount].StartOffset := StartOffset;
   Inc(FSplitCount);

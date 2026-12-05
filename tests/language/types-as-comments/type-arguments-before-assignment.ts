@@ -4,16 +4,28 @@ features: [types-as-comments]
 ---*/
 
 describe("a type argument list directly before '=' or '=>'", () => {
-  test("variable annotations", () => {
+  test("a const annotation", () => {
     const xs:Array<number>=[1, 2];
-    let counts:Record<string,number>={};
-    counts.a = 1;
-    const spaced:Array<number>= [3];
-    let first:Array<number>=[4], second:Array<string>=["x"];
 
     expect(xs).toEqual([1, 2]);
+  });
+
+  test("a let annotation", () => {
+    let counts:Record<string,number>={};
+    counts.a = 1;
+
     expect(counts.a).toBe(1);
+  });
+
+  test("a space after the '=' only", () => {
+    const spaced:Array<number>= [3];
+
     expect(spaced[0]).toBe(3);
+  });
+
+  test("several declarators in one declaration", () => {
+    let first:Array<number>=[4], second:Array<string>=["x"];
+
     expect(first[0]).toBe(4);
     expect(second[0]).toBe("x");
   });
@@ -27,52 +39,82 @@ describe("a type argument list directly before '=' or '=>'", () => {
     expect(deep[0][0][0]).toBe(7);
   });
 
-  test("parameter defaults", () => {
+  test("an arrow function's parameter default", () => {
     const head = (xs:Array<number>=[5]):number=>xs[0];
+
+    expect(head()).toBe(5);
+  });
+
+  test("a destructured parameter's default", () => {
     const pick = ({ a }:Record<string,number>={ a: 7 }) => a;
+
+    expect(pick()).toBe(7);
+  });
+
+  test("a class method's parameter default", () => {
     class Holder {
       head(xs:Array<number>=[4]) {
         return xs[0];
       }
     }
+
+    expect(new Holder().head()).toBe(4);
+  });
+
+  test("an object method's parameter default", () => {
     const obj = {
       head(xs:Array<number>=[6]):number {
         return xs[0];
       },
     };
 
-    expect(head()).toBe(5);
-    expect(pick()).toBe(7);
-    expect(new Holder().head()).toBe(4);
     expect(obj.head()).toBe(6);
   });
 
-  test("arrow return types", async () => {
+  test("an arrow function's return type", () => {
     const wrap = (a:number):Array<number>=>[a];
-    const nested = (a:number):Array<Array<number>>=>[[a]];
-    const later = async (a:number):Promise<number>=>a;
 
     expect(wrap(3)).toEqual([3]);
+  });
+
+  test("a nested list as an arrow function's return type", () => {
+    const nested = (a:number):Array<Array<number>>=>[[a]];
+
     expect(nested(3)).toEqual([[3]]);
+  });
+
+  test("an async arrow function's return type", async () => {
+    const later = async (a:number):Promise<number>=>a;
+
     expect(await later(2)).toBe(2);
   });
 
-  test("class fields", () => {
+  test("an instance field", () => {
     class Box {
       items:Array<number>=[1];
-      static tags:Set<string>=new Set(["t"]);
     }
 
     expect(new Box().items).toEqual([1]);
+  });
+
+  test("a static field", () => {
+    class Box {
+      static tags:Set<string>=new Set(["t"]);
+    }
+
     expect(Box.tags.has("t")).toBe(true);
   });
 
-  test("type aliases and type parameter defaults", () => {
+  test("a type alias's type parameter list", () => {
     type Pair<T>=[T, T];
     const pair:Pair<number>=[1, 2];
-    const same = <T extends Array<number>=Array<number>>(value:T) => value;
 
     expect(pair[0] + pair[1]).toBe(3);
+  });
+
+  test("a type parameter's default", () => {
+    const same = <T extends Array<number>=Array<number>>(value:T) => value;
+
     expect(same([2])[0]).toBe(2);
   });
 
@@ -82,11 +124,15 @@ describe("a type argument list directly before '=' or '=>'", () => {
     expect(steps[0](1)).toBe(2);
   });
 
-  test("a regular expression or a division after the '='", () => {
+  test("a regular expression after the '='", () => {
     const patterns:Array<RegExp>=[/a>=b/];
-    const halves:Array<number>=[4/2];
 
     expect(patterns[0].test("a>=b")).toBe(true);
+  });
+
+  test("a division after the '='", () => {
+    const halves:Array<number>=[4/2];
+
     expect(halves[0]).toBe(2);
   });
 });
@@ -116,16 +162,22 @@ describe("'>=', '>>=' and '>>>=' in expressions", () => {
     expect(miss(false)).toBe(false);
   });
 
-  test("shift assignments after comparisons in a parenthesised alternate", () => {
+  test("a '>>=' after comparisons in a parenthesised alternate", () => {
     const a = 1;
     const b = 2;
     let n = 16;
-    let u = -16;
     const signed = (flag: boolean) => flag ? (a) : (a < b < 3, n>>=1);
-    const unsigned = (flag: boolean) => flag ? (a) : (a < a < b < 3, u>>>=28);
 
     expect(signed(false)).toBe(8);
     expect(n).toBe(8);
+  });
+
+  test("a '>>>=' after comparisons in a parenthesised alternate", () => {
+    const a = 1;
+    const b = 2;
+    let u = -16;
+    const unsigned = (flag: boolean) => flag ? (a) : (a < a < b < 3, u>>>=28);
+
     expect(unsigned(false)).toBe(15);
     expect(u).toBe(15);
   });
