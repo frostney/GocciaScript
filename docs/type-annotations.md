@@ -212,6 +212,20 @@ const pick = c ? (x: number): number => x : (y: number) => -y; // return-typed a
 const make = c ? (l) => ({ a: 1 }) : (l) => 2;                 // `({ a: 1 })` is the body
 ```
 
+## Operators After `as` and `satisfies`
+
+An assertion has the precedence of the relational operators, as in TypeScript, and the expression goes on after its type with the asserted value as the left operand. So `v as number + 1` is `(v as number) + 1`, and an assertion takes everything that binds tighter on its left: `1 + v as number * 2` is `((1 + v) as number) * 2`.
+
+```typescript
+const big = count as number >= limit;      // (count as number) >= limit
+const next = index as number + 1;          // (index as number) + 1
+const half = total as number / 2;          // a division, not a regular expression
+const kind = value as Shape | undefined;   // a union type: `|` and `&` continue the type
+const pick = value as T extends U ? X : Y; // a conditional type, to its last branch
+```
+
+The type ends at the first operator the expression can go on with. `|` and `&` are not among them, since they join types. A `<` or `<<` after a type name opens type arguments (`items as Array<Item>`, `fns as Array<<T>(x: T) => T>`), and after a predefined type such as `number`, a literal, or a closing bracket it is the operator: `v as number < 5`. When nothing closes those type arguments, as in `v as Shape < 5`, the file is rejected with `"<" in the type of this assertion is never closed`; write `(v as Shape) < 5`. After an `extends`, the `?` and `:` belong to the conditional type; without one they are the conditional expression's, so `v as number ? a : b` is `(v as number) ? a : b`.
+
 ## Automatic Semicolon Insertion and Type Syntax
 
 Type-level declarations that are skipped rather than parsed (`type`, `import type`, `export type`) are erased whole under ASI, even when they span lines: a union `|` or intersection `&` leading the next line, a break right after the `=`, a break before a function type's `=>`, and a conditional type broken around `?` and `:` all stay part of the declaration. A type argument list wrapped across lines is fine too, because its breaks fall after a `<` or `,` or before a `>`.
