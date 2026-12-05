@@ -1834,6 +1834,133 @@ console.log("Line break before is, as and satisfies...");
       assertSyntaxError(source, `${desc}${flags.length ? " (ASI)" : ""}`, flags, { messageIncludes, line: 3 });
 }
 
+// -- Pattern guards and line breaks (#2682) --------------------------------------
+
+console.log("Pattern guards and line breaks...");
+{
+  // #2682: a postfix guard without `and` is read only on the line of its
+  // pattern. Without ASI a line that starts with `if` after a pattern fails for
+  // the missing semicolon at the `if` line (not after the guard's `)`).
+  const missingSemicolon = [
+    {
+      desc: "an if statement on the line after an is match in a declaration",
+      source: "const v = 3;\nconst r = v is 3\nif (r) { console.log(r); }\n",
+      expectedColumn: 1,
+    },
+    {
+      desc: "an if statement on the line after return with an is match",
+      source: "const f = (v) => {\n  return v is 3\n  if (true) { return false; }\n};\n",
+      expectedColumn: 3,
+    },
+    {
+      desc: "an if statement on the line after an as binding in a pattern",
+      source: "const v = 5;\nconst r = v is 5 as const n\nif (r) { console.log(r); }\n",
+      expectedColumn: 1,
+    },
+    {
+      desc: "an if statement on the line after a same-line postfix guard",
+      source: "const v = 5;\nconst r = v is 5 if (v > 3)\nif (r) { console.log(r); }\n",
+      expectedColumn: 1,
+    },
+  ] as const;
+
+  for (const { desc, source, expectedColumn } of missingSemicolon) {
+    assertSyntaxError(source, desc, [], { messageIncludes: 'Expected ";"', line: 3 });
+    const { json } = runLoaderJson(source);
+    if (json.error?.column !== expectedColumn) {
+      throw new Error(
+        `${desc} should report missing semicolon at column ${expectedColumn}, got ${json.error?.column}`,
+      );
+    }
+  }
+
+  // Inside parentheses, brackets, match arms, for-of heads and catch clauses,
+  // no statement can end before `if`, so a line break before a postfix guard is
+  // a SyntaxError with or without ASI.
+  const bracketed = [
+    {
+      desc: "a postfix guard on the next line inside an if condition",
+      source: "const v = 5;\nif (v is 5\n  if (v > 3)) { console.log(v); }\n",
+      messageIncludes: 'Expected ")"',
+    },
+    {
+      desc: "a postfix guard on the next line in a match arm",
+      source: "const v = 5;\nconst r = match (v) { 5\n  if (v > 3): 1; default: 0; };\nconsole.log(r);\n",
+      messageIncludes: 'Expected ":"',
+    },
+    {
+      desc: "a postfix guard on the next line in a for-of pattern filter",
+      source: "const items = [5];\nfor (const item is 5\n  if (item > 3) of items) { console.log(item); }\n",
+      messageIncludes: 'Expected "of"',
+    },
+    {
+      desc: "a postfix guard on the next line in a catch pattern",
+      source: "try { throw 5; }\ncatch (err is 5\n  if (err > 3)) { console.log(err); }\n",
+      messageIncludes: 'Expected ")"',
+    },
+    {
+      desc: "a postfix guard on the next line in an array pattern",
+      source: "const v = [5];\nconst ok = v is [5\n  if (v[0] > 3)];\nconsole.log(ok);\n",
+      messageIncludes: 'Expected "]"',
+    },
+    {
+      desc: "a postfix guard on the next line in an object pattern",
+      source: "const v = { a: 5 };\nconst ok = v is { a: 5\n  if (v.a > 3) };\nconsole.log(ok);\n",
+      messageIncludes: 'Expected "}"',
+    },
+    {
+      desc: "a postfix guard on the next line in a parenthesized pattern",
+      source: "const v = 5;\nconst ok = v is (5\n  if (v > 3));\nconsole.log(ok);\n",
+      messageIncludes: 'Expected ")"',
+    },
+  ] as const;
+
+  for (const { desc, source, messageIncludes } of bracketed)
+    for (const flags of [[], ["--compat-asi"]])
+      assertSyntaxError(source, `${desc}${flags.length ? " (ASI)" : ""}`, flags, { messageIncludes, line: 3 });
+
+  // Malformed draft IfPattern forms.
+  const malformedGuards = [
+    {
+      desc: "standalone if pattern without parentheses",
+      source: "const v = 5;\nconst ok = v is if;\n",
+      messageIncludes: 'Expected "(" after pattern guard',
+      line: 2,
+    },
+    {
+      desc: "and if pattern without parentheses",
+      source: "const v = 5;\nconst ok = v is 5 and if;\n",
+      messageIncludes: 'Expected "(" after pattern guard',
+      line: 2,
+    },
+    {
+      desc: "standalone if pattern with empty condition",
+      source: "const v = 5;\nconst ok = v is if ();\n",
+      messageIncludes: "Expected expression",
+      line: 2,
+    },
+    {
+      desc: "standalone if pattern missing closing parenthesis",
+      source: "const v = 5;\nconst ok = v is if (v > 3;\n",
+      messageIncludes: 'Expected ")" after pattern guard',
+      line: 2,
+    },
+  ] as const;
+
+  for (const { desc, source, messageIncludes, line } of malformedGuards)
+    assertSyntaxError(source, desc, [], { messageIncludes, line });
+
+  // Guard expression in a traditional for initializer still allows `in`
+  // (`IfPattern : if ( Expression[+In] )`).
+  {
+    const forInGuard = 'const obj = { ok: 1 };\nfor (let r = 5 is 5 and if ("ok" in obj); r; r = false) { console.log(r); }\n';
+    const { exitCode, json } = runLoaderJson(forInGuard, ["--compat-traditional-for-loop"]);
+    if (exitCode !== 0 || json.ok !== true || json.output?.[0] !== "true") {
+      throw new Error(`Expected for-init guard with in operator to succeed, got exit=${exitCode} json=${JSON.stringify(json)}`);
+    }
+  }
+}
+
 // -- Nesting limit (#1500, #1501) ------------------------------------------------
 //
 // The parser, the bytecode compiler and the RegExp compiler are recursive

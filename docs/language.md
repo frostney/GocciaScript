@@ -559,9 +559,9 @@ if (point is { x: const x, y: const y } and { kind: "cartesian" }) {
 }
 ```
 
-`is` sits on the line of the value it tests, and a pattern's `as` on the line of the pattern it names; see [Automatic Semicolon Insertion](#automatic-semicolon-insertion) for a line that starts with either.
+`is` sits on the line of the value it tests, and a pattern's `as` and postfix `if (...)` guard sit on the line of the pattern they follow; see [Automatic Semicolon Insertion](#automatic-semicolon-insertion) for a line that starts with any of them.
 
-Supported pattern forms include wildcard (`_`), value patterns, `let`/`const` bindings, object and array/list patterns, rest wildcards, relational patterns (`<`, `<=`, `>`, `>=`), guards (`if (...)`), `as`, `and`, `or`, `not`, and `Symbol.customMatcher` value patterns.
+Supported pattern forms include wildcard (`_`), value patterns, `let`/`const` bindings, object and array/list patterns, rest wildcards, relational patterns (`<`, `<=`, `>`, `>=`), guard patterns (`if (...)`, standalone or combined with `and`, `or`, or `not`, as well as the same-line postfix `Pattern if (...)` form), `as`, `and`, `or`, `not`, and `Symbol.customMatcher` value patterns.
 
 Bindings are transactional: failed matches do not mutate the surrounding scope, and successful bindings are visible only in the matched body or clause expression. `or` alternatives must bind the same names with the same declaration kinds, and `not` patterns cannot contain bindings.
 
@@ -791,6 +791,7 @@ When enabled, GocciaScript follows the ECMAScript ASI rules (ES2026 §12.10):
 - Only a newline between two tokens counts, including one inside a multi-line comment. A newline inside a token, such as a multi-line template literal or a string's line continuation, is part of that token: `return`, `throw` or `yield` followed on the same line by a template that spans lines returns, throws or yields the template
 - With or without ASI, a line break between `yield` and `*` or before an arrow function's `=>` is a `SyntaxError`, and a line break after `async` before a method name or `*` makes `async` a property name rather than an async method's prefix: an object literal then needs a comma, and in a class body it is a field named `async` that ASI ends. A parameter list on the next line still continues the element, because `(` may follow the name `async` and so no semicolon is inserted before it: `async⏎() {}` in a class body is a method named `async`
 - With or without ASI, `is`, `as` and `satisfies` are operators only on the line of their left operand: the pattern-matching draft restricts `is` with `[no LineTerminator here]`, and TypeScript reads `as` and `satisfies` the same way. The `as` that names a matched value in a pattern follows the same rule. At the start of a line each is an ordinary name, so after `const x = 5` a line `is(1)` calls `is`, and after `const ok = x is 5` a line `as(1)` calls `as`. Without ASI, a statement that goes on with one of them on the next line is a `SyntaxError` for its missing semicolon. Inside brackets, where no statement can end, the line break is a `SyntaxError` with or without ASI: `String(v` followed by `as number)` fails at the `as`, where the `)` is expected
+- With or without ASI, a postfix pattern guard (`Pattern if (...)` without `and`) is read only on the line of its pattern: a line that starts with `if` after a complete pattern starts an `if` statement of its own under ASI, and fails for its missing semicolon without it (or for the expected closing delimiter inside brackets, match arms, `for...of`, or `catch`). A guard on a continuation line uses the draft's `and if (...)` form, with `and` ending the first line or starting the second
 
 ### Traditional `for(init; test; update)` Loop
 

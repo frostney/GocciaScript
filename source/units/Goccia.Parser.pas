@@ -485,6 +485,7 @@ type
     function ParseMatchPatternUnary: TGocciaMatchPattern;
     function ParseMatchPatternPostfix: TGocciaMatchPattern;
     function ParseMatchPatternAtom: TGocciaMatchPattern;
+    function ParseGuardMatchPattern: TGocciaGuardMatchPattern;
     function ParseArrayMatchPattern(const ALine, AColumn: Integer): TGocciaArrayMatchPattern;
     function ParseObjectMatchPattern(const ALine, AColumn: Integer): TGocciaObjectMatchPattern;
     function ParsePatternValueExpression: TGocciaExpression;
@@ -5041,14 +5042,13 @@ begin
         Token.Span);
       CountChainLink;
     end
-    else if Match(gttIf) then
+    // A postfix guard without `and` sits on the line of its pattern: a line
+    // that starts with `if` after a complete pattern is a statement of its own
+    // (the draft only defines `IfPattern` as a standalone pattern combined
+    // with `and`).
+    else if Check(gttIf) and not HasLineTerminatorBeforePeek then
     begin
-      Token := Previous;
-      Consume(gttLeftParen, 'Expected "(" after pattern guard',
-        SSuggestCloseParenExpression);
-      Guard := TGocciaGuardMatchPattern.Create(Expression, Token.Span);
-      Consume(gttRightParen, 'Expected ")" after pattern guard',
-        SSuggestCloseParenExpression);
+      Guard := ParseGuardMatchPattern;
       Patterns := TGocciaMatchPatternList.Create(True);
       Patterns.Add(Result);
       Patterns.Add(Guard);
@@ -5110,6 +5110,9 @@ begin
       Token.Span));
   end;
 
+  if Check(gttIf) then
+    Exit(ParseGuardMatchPattern);
+
   ExpressionNode := ParsePatternValueExpression;
 
   if Match(gttLeftParen) then
@@ -5148,6 +5151,22 @@ begin
 
   Result := TGocciaValueMatchPattern.Create(ExpressionNode,
     ExpressionNode.Span);
+end;
+
+// TC39 Pattern Matching:
+//   IfPattern[Yield, Await] : `if` `(` Expression[+In, ?Yield, ?Await] `)`
+function TGocciaParser.ParseGuardMatchPattern: TGocciaGuardMatchPattern;
+var
+  Token: TGocciaToken;
+  Condition: TGocciaExpression;
+begin
+  Token := Advance;
+  Consume(gttLeftParen, 'Expected "(" after pattern guard',
+    SSuggestCloseParenExpression);
+  Condition := ExpressionAllowIn;
+  Consume(gttRightParen, 'Expected ")" after pattern guard',
+    SSuggestCloseParenExpression);
+  Result := TGocciaGuardMatchPattern.Create(Condition, Token.Span);
 end;
 
 function TGocciaParser.ParseArrayMatchPattern(const ALine, AColumn: Integer): TGocciaArrayMatchPattern;
