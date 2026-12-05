@@ -486,6 +486,11 @@ console.log("Language early errors use the CLI parser...");
       args: [],
     },
     {
+      desc: "asserted unary expression as the base of an exponentiation",
+      source: "const value = 3; -value as number ** 2;\n",
+      args: [],
+    },
+    {
       desc: "pattern-filtered for-of without of",
       source: "for (const item is _ items) {}\n",
       args: [],
@@ -1448,6 +1453,20 @@ console.log("Malformed type annotations...");
       desc: "empty slot in a type argument list",
       source: "const c: Array<,string> = [];\n",
       messageIncludes: 'Expected a type before ","',
+    },
+    // After `x as T` the expression goes on with its operators
+    // (tests/language/types-as-comments/operators-after-assertions.ts), but a
+    // '<' or '<<' after a type name opens type arguments, as in TypeScript,
+    // and here nothing closes them.
+    {
+      desc: "'<' after an asserted type name",
+      source: "class Foo {}\nconst v = 3;\nconst w = v as Foo < 5;\nconsole.log(w);\n",
+      messageIncludes: "is never closed",
+    },
+    {
+      desc: "'<<' after an asserted type name",
+      source: "class Foo {}\nconst v = 3;\nconst w = v as Foo << 1;\nconsole.log(w);\n",
+      messageIncludes: "is never closed",
     },
   ] as const;
 
