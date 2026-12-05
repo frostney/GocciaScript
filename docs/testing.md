@@ -555,7 +555,7 @@ node scripts/regenerate-wpt-url-tests.js "$(cat tests/compliance/wpt-url.pin)" t
 | `dom/abort` | all 4 `.any.js` files | None |
 | `html/webappapis/atob` | `base64.any.js` | None |
 | `html/webappapis/microtask-queuing` | both `.any.js` files | None |
-| `html/webappapis/timers` | 5 `.any.js` files | `evil-spec-example.any.js` (a string handler, which needs `eval`); `negative-setinterval`, `negative-settimeout`, `type-long-setinterval` and `type-long-settimeout` (a later timer throws, which a browser reports to the global `error` event, #2596) |
+| `html/webappapis/timers` | 5 `.any.js` files | `evil-spec-example.any.js` (a string handler, which needs `eval`); `negative-setinterval`, `negative-settimeout`, `type-long-setinterval` and `type-long-settimeout` (a `single_test` that the worker wrapper's `done()` completes before its timers run, so it passes whatever they do) |
 | `html/webappapis/structured-clone` | `structured-clone.any.js` | None |
 | `FileAPI` | `unicode.any.js` | `fileReader.any.js` (FileReader); `idlharness.any.js` (fetches IDL from wptserve) |
 | `FileAPI/blob` | 9 `.any.js` files | `Blob-stream.any.js` and `Blob-textStream.any.js` (ReadableStream, #1562) |

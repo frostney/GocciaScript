@@ -70,7 +70,23 @@ describe("AbortSignal.any", () => {
     expect(signal.aborted).toBe(false);
   });
 
-  test("still aborts its dependents when a listener on the source throws, and then throws", () => {
+  // a listener's exception is reported to the global error event (ADR 0260)
+  const reported = (fn) => {
+    const errors = [];
+    const listener = (event) => {
+      errors.push(event.error);
+      event.preventDefault();
+    };
+    globalThis.addEventListener("error", listener);
+    try {
+      fn();
+    } finally {
+      globalThis.removeEventListener("error", listener);
+    }
+    return errors;
+  };
+
+  test("still aborts its dependents when a listener on the source throws, and reports it", () => {
     const controller = new AbortController();
     const dependent = AbortSignal.any([controller.signal]);
     const error = new Error("listener");
@@ -80,7 +96,10 @@ describe("AbortSignal.any", () => {
     const target = new EventTarget();
     let calls = 0;
     target.addEventListener("ping", () => { calls++; }, { signal: dependent });
-    expect(() => controller.abort("why")).toThrow(error);
+    const errors = reported(() => {
+      expect(() => controller.abort("why")).not.toThrow();
+    });
+    expect(errors).toEqual([error]);
     expect(dependent.aborted).toBe(true);
     expect(dependent.reason).toBe("why");
     expect(events).toBe(1);
@@ -88,13 +107,15 @@ describe("AbortSignal.any", () => {
     expect(calls).toBe(0);
   });
 
-  test("throws the first exception when several abort listeners throw", () => {
+  test("reports each exception when several abort listeners throw", () => {
     const controller = new AbortController();
     const dependent = AbortSignal.any([controller.signal]);
     const first = new Error("first");
+    const second = new Error("second");
     controller.signal.addEventListener("abort", () => { throw first; });
-    dependent.addEventListener("abort", () => { throw new Error("second"); });
-    expect(() => controller.abort()).toThrow(first);
+    dependent.addEventListener("abort", () => { throw second; });
+    const errors = reported(() => controller.abort());
+    expect(errors).toEqual([first, second]);
     expect(dependent.aborted).toBe(true);
   });
 

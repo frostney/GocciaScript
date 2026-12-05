@@ -91,8 +91,6 @@ describe("EventTarget.prototype.dispatchEvent", () => {
     expect(order).toEqual(["outer", "inner", "outer-end"]);
   });
 
-  // GocciaScript deviation (ADR 0104): WHATWG reports a listener exception to a
-  // global error handler, which this runtime does not have, so it propagates.
   test("supports nested dispatch of the same event type", () => {
     const target = new EventTarget();
     const order = [];
@@ -110,6 +108,24 @@ describe("EventTarget.prototype.dispatchEvent", () => {
     expect(order).toEqual(["enter1", "enter2", "exit2", "exit1"]);
   });
 
+  // DOM § 2.9 inner invoke reports a listener's exception (HTML "report an
+  // exception"): it goes to the global error event, never out of
+  // dispatchEvent (ADR 0260)
+  const reported = (fn) => {
+    const errors = [];
+    const listener = (event) => {
+      errors.push(event.error);
+      event.preventDefault();
+    };
+    globalThis.addEventListener("error", listener);
+    try {
+      fn();
+    } finally {
+      globalThis.removeEventListener("error", listener);
+    }
+    return errors;
+  };
+
   test("still removes a once listener that throws", () => {
     const target = new EventTarget();
     let calls = 0;
@@ -122,20 +138,34 @@ describe("EventTarget.prototype.dispatchEvent", () => {
       { once: true }
     );
 
-    expect(() => target.dispatchEvent(new Event("boom"))).toThrow(RangeError);
+    const errors = reported(() => {
+      expect(target.dispatchEvent(new Event("boom"))).toBe(true);
+    });
+    expect(errors.length).toBe(1);
+    expect(errors[0] instanceof RangeError).toBe(true);
     expect(calls).toBe(1);
     // The once listener was removed before it ran, so it is gone despite the throw.
     target.dispatchEvent(new Event("boom"));
     expect(calls).toBe(1);
   });
 
-  test("propagates an exception thrown by a listener", () => {
+  test("reports an exception thrown by a listener and runs the listeners after it", () => {
     const target = new EventTarget();
+    const error = new RangeError("listener failed");
+    const order = [];
     target.addEventListener("boom", () => {
-      throw new RangeError("listener failed");
+      order.push("first");
+      throw error;
+    });
+    target.addEventListener("boom", () => {
+      order.push("second");
     });
 
-    expect(() => target.dispatchEvent(new Event("boom"))).toThrow(RangeError);
+    const errors = reported(() => {
+      expect(() => target.dispatchEvent(new Event("boom"))).not.toThrow();
+    });
+    expect(errors).toEqual([error]);
+    expect(order).toEqual(["first", "second"]);
   });
 
   test("unwinds dispatch state when a listener throws", () => {
@@ -145,10 +175,13 @@ describe("EventTarget.prototype.dispatchEvent", () => {
     });
 
     const event = new Event("boom");
-    expect(() => target.dispatchEvent(event)).toThrow(RangeError);
-    expect(event.currentTarget).toBe(null);
-    // The dispatch flag was cleared, so the event is still reusable.
-    expect(() => target.dispatchEvent(event)).toThrow(RangeError);
+    const errors = reported(() => {
+      target.dispatchEvent(event);
+      expect(event.currentTarget).toBe(null);
+      // The dispatch flag was cleared, so the event is still reusable.
+      target.dispatchEvent(event);
+    });
+    expect(errors.length).toBe(2);
   });
 
   test("rejects arguments that are not events", () => {

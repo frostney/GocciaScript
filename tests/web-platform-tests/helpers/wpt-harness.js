@@ -33,6 +33,15 @@ const HARNESS_STATUS = ["OK", "ERROR", "TIMEOUT", "PRECONDITION_FAILED"];
 
 setup({ explicit_done: true });
 
+// An exception a callback throws is reported to the global object's error
+// event, which testharness.js listens to (above, as it loads): before the
+// file has completed it fails the harness status, unless the file allows
+// uncaught exceptions, and after that it is ignored. A browser then only
+// writes it to its console, so the adapter cancels the event once
+// testharness.js has seen it; otherwise GocciaScript would make it the
+// file's uncaught error (ADR 0260).
+globalThis.addEventListener("error", (event) => event.preventDefault());
+
 const subtests = [];
 // The names of the subtests declared after the file finished loading.
 const late = new Set();
@@ -91,8 +100,13 @@ export const harnessProblems = async (path) => {
   };
 };
 
+// The harness status as it was when testharness.js completed: its error
+// listener still changes the live object for an exception reported later,
+// which WPT's worker transport never sees, since it sends a copy.
 const completion = new Promise((resolve) => {
-  add_completion_callback((tests, harnessStatus) => resolve(harnessStatus));
+  add_completion_callback((tests, harnessStatus) =>
+    resolve({ status: harnessStatus.status, message: harnessStatus.message }),
+  );
 });
 
 const outcome = (subtest) => {

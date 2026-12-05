@@ -170,6 +170,8 @@ A promise that is still rejected with no handler once the run has nothing left t
 
 A timer callback that throws is an uncaught error, as a throwing `queueMicrotask` callback is, and as Node treats an exception that reaches its event loop. It is never delivered to a frame that was awaiting, so no `try` in the script catches it. The run fails with it, located where it was thrown, and the work still pending goes with the run, so no later timer fires. `GocciaRunner`, which has no timer globals but runs `AbortSignal.timeout`'s abort on the timer queue, prints it in the format above and exits 1; with `--output=json` it is the envelope's `error`. The REPL reports it as it reports a line that throws and keeps the session. An embedder's `Run` returns it as the run's error. Under the [test runner](testing-api.md#without-fake-timers) it fails the test that scheduled the timer instead. [ADR 0214](adr/0214-a-timer-callbacks-exception-outside-a-test-runner-fails-the-run.md) records the decision.
 
+Before it becomes the run's uncaught error, such an exception, like an event listener's and `reportError`'s, is reported to the global object's `error` event, and an `error` listener that calls `preventDefault()` handles it: the run goes on ([The global object's error event](built-ins-fetch.md#the-global-objects-error-event), [ADR 0260](adr/0260-global-object-is-an-eventtarget-and-reports-exceptions.md)). `GocciaScriptLoaderBare` has no global events, so there it is uncaught at once.
+
 ## Error Properties
 
 Every error object has the following properties:

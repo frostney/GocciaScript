@@ -230,6 +230,13 @@ const CROSS_SURFACE_CONTRACT_ALLOWLIST = new Map<string, AllowlistEntry>([
     },
   ],
   [
+    "tests/built-ins/EventTarget/global.js",
+    {
+      reason:
+        "one contract that the global object is an EventTarget whose error event every callback's exception reaches (ADR 0260): its listener list, a listener's and a timer's exception, and onerror as the global's event handler",
+    },
+  ],
+  [
     "tests/built-ins/Generator/prototype/receiver-branding.js",
     {
       reason:

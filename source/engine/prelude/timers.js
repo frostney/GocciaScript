@@ -34,6 +34,8 @@
   const OUT_OF_RANGE = 'The resulting time is too large to represent as a nanosecond clock.';
   function requireFinite(v) { if (!NumberIsFinite(v)) throw new TypeError(NON_FINITE); }
   function requireInRange(ms) { if (!(MathAbs(ms) <= MAX_CLOCK)) throw new RangeError(OUT_OF_RANGE); }
+  // HTML "report an exception" (events.js): an exception no error listener cancels is thrown on
+  const reportOrThrow = shared.reportOrThrow !== undefined ? shared.reportOrThrow : (e) => { throw e; };
   const NOT_MOCKED = 'A function to advance timers was called but the timers APIs are not mocked. Call `vi.useFakeTimers()` in the test file first.';
 
   // ---------------- the queue ----------------
@@ -139,7 +141,12 @@
     // in the async context it was scheduled in
     const saved = n.asyncGet();
     n.asyncSet(t.ctx);
-    try { ReflectApply(t.fn, undefined, t.args); } finally {
+    // a real timer's callback is invoked with "report" (HTML): an exception no error listener cancels is thrown on;
+    // a fake timer's is rethrown at the advance, as Vitest's are (ADR 0260)
+    try {
+      if (fake) ReflectApply(t.fn, undefined, t.args);
+      else try { ReflectApply(t.fn, undefined, t.args); } catch (e) { reportOrThrow(e); }
+    } finally {
       n.asyncSet(saved);
       taskNesting = outer;
       if (t.interval >= 0 && !fake) defineProperty(rearmed, rearmed.length, { __proto__: null, value: t, writable: true, enumerable: true, configurable: true });
