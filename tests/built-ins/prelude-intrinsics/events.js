@@ -59,7 +59,8 @@ test("ErrorEvent, reportError and onerror", () => {
   t.addEventListener("x", () => { throw error; });
   expect(expectClean(wire.invoke("EventTarget.prototype.dispatchEvent", t, new Event("x")))).toBe(true);
   expectClean(wire.watch(() => wire.call(setOnerror, global, null)));
-  expect(seen).toEqual(["Uncaught TypeError: boom", "Uncaught TypeError: boom"]);
+  // the tripwire makes TypeError.prototype.name an accessor, which the report never calls: the name read is Error
+  expect(seen).toEqual(["Uncaught Error: boom", "Uncaught Error: boom"]);
   expect(wire.uncovered("ErrorEvent.prototype")).toEqual([]);
 });
 

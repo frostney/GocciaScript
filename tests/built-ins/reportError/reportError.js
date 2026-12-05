@@ -59,6 +59,10 @@ describe("reportError", () => {
 
   test("reads an error's name and message from its data properties only, and no getter of Object.prototype", () => {
     let reads = 0;
+    // the error's accessors are defined first: a descriptor would inherit the getter's value below
+    const error = {};
+    Object.defineProperty(error, "message", { get: () => "from a getter" });
+    Object.defineProperty(error, "stack", { get: () => "Error\n    at f (file.js:1:2)" });
     Object.defineProperty(Object.prototype, "value", {
       get() {
         reads += 1;
@@ -66,9 +70,6 @@ describe("reportError", () => {
       },
       configurable: true,
     });
-    const error = {};
-    Object.defineProperty(error, "message", { get: () => "from a getter" });
-    Object.defineProperty(error, "stack", { get: () => "Error\n    at f (file.js:1:2)" });
     let events;
     try {
       events = report(error);
