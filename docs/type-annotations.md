@@ -251,7 +251,7 @@ A type query keeps its operand across a line break the same way an operator does
 
 This only applies when ASI is enabled; see [Language](language.md#automatic-semicolon-insertion) for the opt-in flag and the general rules.
 
-`as` and `satisfies` have a line rule too, with or without ASI: see [Operators After `as` and `satisfies`](#operators-after-as-and-satisfies).
+`as` and `satisfies` have a line rule too, with or without ASI: see [Language](language.md#automatic-semicolon-insertion).
 
 Both `!` forms are restricted productions: the `!` must appear on the same line as the binding name (definite assignment) or its operand (non-null assertion). A `!` at the start of the next line begins a new expression statement, so ASI code such as `let x` followed by `!fn()` keeps its usual meaning. `!=` and `!==` lex as single tokens and are never assertions.
 

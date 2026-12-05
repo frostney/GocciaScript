@@ -98,6 +98,25 @@ describe("ASI before is, as and satisfies", () => {
     expect(calls).toEqual([9]);
   });
 
+  // The probe that decides whether `(l) : T => l` in a conditional is a
+  // return-typed arrow reads on to the end of the arrow's body, which the
+  // line break before `as` or `satisfies` ends.
+  test("a label named as on the line after an arrow in a conditional's alternate is a statement of its own", () => {
+    const l = 7
+    const pick = false ? (l) : T => l
+    as: { break as }
+
+    expect(pick(3)).toBe(7);
+  });
+
+  test("a label named satisfies on the line after an arrow in a conditional's alternate is a statement of its own", () => {
+    const l = 7
+    const pick = false ? (l) : T => l
+    satisfies: { break satisfies }
+
+    expect(pick(3)).toBe(7);
+  });
+
   test("as on the line of its pattern names the matched value", () => {
     const named = []
     const matched = 5 is 5 as value if (named.push(value) > 0)

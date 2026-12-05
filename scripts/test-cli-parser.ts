@@ -1803,6 +1803,35 @@ console.log("Line break before is, as and satisfies...");
   // Each is reported at the continuation line, where the semicolon is missing.
   for (const { desc, source } of continued)
     assertSyntaxError(source, desc, [], { messageIncludes: 'Expected ";"', line: 3 });
+
+  // Inside brackets no semicolon can end the line before, so the word on the
+  // next line is where the bracket should have closed, with ASI as well.
+  const bracketed = [
+    {
+      desc: "an assertion in call arguments continued on a line that starts with as",
+      source: "const v = 1;\nconst s = String(v\n  as number);\nconsole.log(s);\n",
+      messageIncludes: 'Expected ")"',
+    },
+    {
+      desc: "an assertion in parentheses continued on a line that starts with satisfies",
+      source: "const v = 1;\nconst s = (v\n  satisfies number);\nconsole.log(s);\n",
+      messageIncludes: 'Expected ")"',
+    },
+    {
+      desc: "an array pattern's as binding on the line after its pattern",
+      source: "const v = [1];\nconst ok = v is [1\n  as n];\nconsole.log(ok);\n",
+      messageIncludes: 'Expected "]"',
+    },
+    {
+      desc: "a match clause's as binding on the line after its pattern",
+      source: "const v = 1;\nconst r = match (v) { 1\n  as n: n; default: 0; };\nconsole.log(r);\n",
+      messageIncludes: 'Expected ":"',
+    },
+  ] as const;
+
+  for (const { desc, source, messageIncludes } of bracketed)
+    for (const flags of [[], ["--compat-asi"]])
+      assertSyntaxError(source, `${desc}${flags.length ? " (ASI)" : ""}`, flags, { messageIncludes, line: 3 });
 }
 
 // -- Nesting limit (#1500, #1501) ------------------------------------------------
