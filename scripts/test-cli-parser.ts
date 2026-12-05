@@ -1814,6 +1814,14 @@ console.log("Malformed type annotations...");
   for (const { desc, source } of dotAfterCompleteType)
     assertSyntaxError(source, desc, ["--compat-asi"], { messageIncludes: "Expected expression" });
 
+  // After a name the '.' does continue the type, so a call on that line is
+  // code after a complete type and is reported as one ("Code After a Complete
+  // Type" in docs/type-annotations.md): it is not erased with the type.
+  assertSyntaxError(
+    "const list = [1, 2];\nconst v = list as any\n  .map((n) => n * 2);\nconsole.log(v);\n",
+    "a call on the line after an asserted type's name", ["--compat-asi"],
+    { messageIncludes: 'Unexpected "(" after the type "map"', line: 3 });
+
   // assertSyntaxError feeds the source over stdin, which the
   // pipeline names `<stdin>`; the accepted forms below are written to a `.ts`
   // file. Those are different parser paths — JSX preprocessing is skipped only
