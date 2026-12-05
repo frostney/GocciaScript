@@ -347,7 +347,7 @@ type
       AAfter: TGocciaToken): Boolean; {$IFDEF FPC}inline;{$ENDIF}
     function HasLineTerminatorBeforePeek: Boolean;
     function ContinuesQualifiedTypeName(const APrevious: TGocciaToken;
-      const AClosesImportType: Boolean): Boolean;
+      const APreviousIsName, AClosesImportType: Boolean): Boolean;
     function NextLineStartsStatementAfterDot(
       const ALexicalGoal: TGocciaLexicalGoal): Boolean;
     procedure RaiseLineTerminatorBeforeArrow;
@@ -2108,13 +2108,20 @@ end;
   across line breaks, and no statement starts with a '.', so a line break
   before one is not a place a semicolon could go. APrevious is the last token
   of the type so far. A name or a keyword can be qualified, and so can an
-  import type, whose ')' AClosesImportType marks; a '.' after any other
-  closing bracket, or after a string or number literal, continues nothing. }
+  import type, whose ')' AClosesImportType marks. `true`, `false`, `null`,
+  `void` and `this` are whole types wherever they are not a name, which
+  APreviousIsName says they are: a member after a '.', or the entity a type
+  query names, as in `typeof this.x`. A '.' after one of those, after any
+  other closing bracket, or after a string or number literal continues
+  nothing. }
 function TGocciaParser.ContinuesQualifiedTypeName(const APrevious: TGocciaToken;
-  const AClosesImportType: Boolean): Boolean;
+  const APreviousIsName, AClosesImportType: Boolean): Boolean;
 begin
   Result := Check(gttDot) and Assigned(APrevious) and
-    (IsIdentifierNameToken(APrevious.TokenType) or
+    ((IsIdentifierNameToken(APrevious.TokenType) and
+      (APreviousIsName or
+       not (APrevious.TokenType in [gttTrue, gttFalse, gttNull, gttVoid,
+         gttThis]))) or
      ((APrevious.TokenType = gttRightParen) and AClosesImportType));
 end;
 
@@ -12245,13 +12252,13 @@ begin
       // after a type operator ('|', '&', '=>', ...) still continues the type,
       // and so does a break *before* one, which is how TypeScript formats a
       // multi-line union: each member's '|' leads its own line. So does a break
-      // before the '.' of a qualified name; a break after one never gets here,
-      // because the word that follows a '.' is a member name (IsMemberName).
+      // before the '.' of a qualified name; a break after one is handled at
+      // IsMemberName when a word follows, and ends the type here otherwise.
       if FAutomaticSemicolonInsertion and (Result <> '') and
          HasLineTerminatorBeforePeek and Assigned(PreviousTypeToken) and
          not TypeOperatorExpectsOperand(PreviousTypeToken) and
          not TypeOperatorContinuesType(Peek) and
-         not ContinuesQualifiedTypeName(PreviousTypeToken,
+         not ContinuesQualifiedTypeName(PreviousTypeToken, PreviousIsName,
            OpenerFollowsImport) then
         Exit;
 
@@ -13748,22 +13755,31 @@ var
   // ended again at each '|', and the erased declaration's members were parsed
   // as statements starting with '|'.
   //
-  // The '.' of a qualified name is the same on both sides: a line cannot end a
-  // statement with one or start a statement with one, so `typeof shapes.` /
-  // newline / `unit` and `typeof shapes` / newline / `.unit` are one type.
-  // The exception is a '.' that ends a line before a statement, where the name
-  // is missing (NextLineStartsStatementAfterDot).
+  // The '.' of a qualified name is the same on both sides: `typeof shapes.` /
+  // newline / `unit` and `typeof shapes` / newline / `.unit` are one type,
+  // since no statement starts with a '.', and a word after one is the member
+  // it names. A '.' that ends a line names nothing when no word starts the
+  // next line, or when that line is a statement of its own
+  // (NextLineStartsStatementAfterDot): the skip ends there, as the annotation
+  // collector's type does (CollectTypeAnnotationTokens).
   function IsAutomaticSemicolonPoint: Boolean;
+  var
+    PreviousIsName: Boolean;
   begin
+    // Previous is a member after a '.', or the entity of a type query.
+    PreviousIsName := (FCurrent >= 2) and
+      (FTokens[FCurrent - 2].TokenType in [gttTypeof, gttDot]);
     Result := FAutomaticSemicolonInsertion and HasLineTerminatorBeforePeek and
       not (Previous.TokenType in [gttLess, gttComma, gttAssign]) and
       not ((Previous.TokenType = gttDot) and
+        IsIdentifierNameToken(Peek.TokenType) and
         not NextLineStartsStatementAfterDot(DefaultLexicalGoal)) and
       not TypeOperatorExpectsOperand(Previous) and
       not (Peek.TokenType in [gttGreater, gttRightShift,
         gttUnsignedRightShift]) and
       not TypeOperatorContinuesType(Peek) and
-      not ContinuesQualifiedTypeName(Previous, OpenerFollowsImport);
+      not ContinuesQualifiedTypeName(Previous, PreviousIsName,
+        OpenerFollowsImport);
   end;
 
 begin

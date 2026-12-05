@@ -1476,6 +1476,8 @@ console.log("Malformed type annotations...");
   // Under ASI the '.' of a qualified type name continues it across a line
   // break (tests/language/asi/type-annotations.js), but only after a name or
   // an import type: after any other type a '.' on the next line starts nothing.
+  // `null`, `true`, `false`, `void` and `this` are such types unless they name
+  // a member or the entity of a type query.
   const dotAfterCompleteType = [
     {
       desc: "'.' on the line after an asserted array type",
@@ -1492,6 +1494,30 @@ console.log("Malformed type annotations...");
     {
       desc: "'.' on the line after a type declaration's parenthesized type",
       source: "class Foo {}\ntype U = (Foo)\n  .x\nconsole.log(1)\n",
+    },
+    {
+      desc: "'.' on the line after a parenthesized type that follows an import type",
+      source: "class Foo {}\ntype U = import(\"m\") | (Foo)\n  .x\nconsole.log(1)\n",
+    },
+    {
+      desc: "'.' on the line after an asserted null type",
+      source: "const v = 3 as null\n  .toString()\nconsole.log(v)\n",
+    },
+    {
+      desc: "'.' on the line after an annotation's true type",
+      source: "let v: true\n  .x = 1\nconsole.log(v)\n",
+    },
+    {
+      desc: "'.' on the line after an annotation's void type",
+      source: "let v: void\n  .x = 1\nconsole.log(v)\n",
+    },
+    {
+      desc: "'.' on the line after an annotation's this type",
+      source: "class C {\n  m() {\n    let v: this\n      .x = 1\n    return v\n  }\n}\nconsole.log(new C().m())\n",
+    },
+    {
+      desc: "'.' on the line after a type declaration's null type",
+      source: "type U = null\n  .x\nconsole.log(1)\n",
     },
   ] as const;
 

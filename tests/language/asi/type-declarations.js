@@ -11,6 +11,13 @@ export type ExportedGroupId =
 
 const exportedGroup = "functions"
 
+const exportedShapes = { unit: 1 }
+
+export type ExportedUnit = typeof exportedShapes
+  .unit
+
+const exportedUnit = exportedShapes.unit
+
 describe("ASI type declarations", () => {
   test("a union with leading pipes is erased whole", () => {
     type GroupId =
@@ -93,6 +100,41 @@ describe("ASI type declarations", () => {
     const kept = shapes.unit
 
     expect(kept).toBe(1);
+  });
+
+  test("a dot that ends the line names no member when a parenthesized statement follows", () => {
+    const shapes = { unit: 1 }
+    let ran = false
+
+    type Unit = typeof shapes.
+    (ran = true)
+
+    expect(ran).toBe(true);
+  });
+
+  test("a dot that ends the line names no member when an array literal follows", () => {
+    const shapes = { unit: 1 }
+    const seen = []
+
+    type Unit = typeof shapes.
+    [1, 2].forEach((n) => seen.push(n))
+
+    expect(seen).toEqual([1, 2]);
+  });
+
+  test("an import type's member broken before its dot is erased whole", () => {
+    let ran = false
+
+    type Shape = import("shapes")
+      .Shape
+
+    ran = true
+
+    expect(ran).toBe(true);
+  });
+
+  test("an exported qualified name broken before its dot is erased whole", () => {
+    expect(exportedUnit).toBe(1);
   });
 
   test("the statement after an erased multi-line type still runs", () => {

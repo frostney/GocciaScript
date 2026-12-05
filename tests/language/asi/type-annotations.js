@@ -131,6 +131,52 @@ describe("ASI type annotations", () => {
     expect(unit).toBe(2);
   });
 
+  test("an asserted type's dot that ends the line names no member when a declaration follows", () => {
+    const shapes = { unit: 1 }
+    const value = 3 as typeof shapes.
+    let unit = 2
+
+    expect(value).toBe(3);
+    expect(unit).toBe(2);
+  });
+
+  test("a satisfied type's qualified name broken before its dot continues on the next line", () => {
+    const shapes = { unit: 1 }
+    const value = 3 satisfies typeof shapes
+      .unit
+
+    expect(value).toBe(3);
+  });
+
+  test("a namespace's member broken before its dot continues on the next line", () => {
+    let format: Intl
+      .NumberFormat | undefined = undefined
+
+    expect(format).toBeUndefined();
+  });
+
+  test("a type query of this broken before its dot continues on the next line", () => {
+    class Shape {
+      unit = 1
+      read() {
+        let value: typeof this
+          .unit = 2
+        return value
+      }
+    }
+
+    expect(new Shape().read()).toBe(2);
+  });
+
+  test("a bracket on the line after a qualified name starts a statement", () => {
+    const shapes = { unit: [7] }
+    let value: typeof shapes
+      .unit
+    [value] = shapes.unit
+
+    expect(value).toBe(7);
+  });
+
   test("a member call on the line after a conditional's alternate stays an expression", () => {
     const list = [1, 2]
     const pick = (flag) => flag ? (0) : list
