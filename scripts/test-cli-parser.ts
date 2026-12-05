@@ -1760,6 +1760,80 @@ console.log("Arrow in a ternary consequent under ASI...");
   );
 }
 
+// -- Line break before is, as and satisfies --------------------------------------
+
+console.log("Line break before is, as and satisfies...");
+{
+  // #2675: none of the three words is an operator at the start of a line (the
+  // pattern-matching draft's `[no LineTerminator here] is`; TypeScript for `as`
+  // and `satisfies`). With ASI the line is a statement of its own
+  // (tests/language/asi/contextual-operators.js); without it the statement
+  // before has no semicolon.
+  const continued = [
+    {
+      desc: "a match continued on a line that starts with is",
+      source: "const v = { a: 1 };\nconst ok = v\n  is { a: 1 };\nconsole.log(ok);\n",
+    },
+    {
+      desc: "an assertion continued on a line that starts with as",
+      source: "const v = 1;\nconst n = v\n  as number;\nconsole.log(n);\n",
+    },
+    {
+      desc: "an assertion continued on a line that starts with satisfies",
+      source: "const v = 1;\nconst n = v\n  satisfies number;\nconsole.log(n);\n",
+    },
+    {
+      desc: "a second assertion on the line after an asserted type",
+      source: "const v = 1;\nconst n = v as unknown\n  as number;\nconsole.log(n);\n",
+    },
+    {
+      desc: "a pattern's as binding on the line after its pattern",
+      source: "const v = 1;\nconst ok = v is 1\n  as n;\nconsole.log(ok);\n",
+    },
+    {
+      desc: "a call of is on the next line",
+      source: "const is = (n) => n;\nconst value = 5\nis(1);\nconsole.log(value);\n",
+    },
+    {
+      desc: "a call of as on the next line",
+      source: "const as = (n) => n;\nconst value = 5\nas(1);\nconsole.log(value);\n",
+    },
+  ] as const;
+
+  // Each is reported at the continuation line, where the semicolon is missing.
+  for (const { desc, source } of continued)
+    assertSyntaxError(source, desc, [], { messageIncludes: 'Expected ";"', line: 3 });
+
+  // Inside brackets no semicolon can end the line before, so the word on the
+  // next line is where the bracket should have closed, with ASI as well.
+  const bracketed = [
+    {
+      desc: "an assertion in call arguments continued on a line that starts with as",
+      source: "const v = 1;\nconst s = String(v\n  as number);\nconsole.log(s);\n",
+      messageIncludes: 'Expected ")"',
+    },
+    {
+      desc: "an assertion in parentheses continued on a line that starts with satisfies",
+      source: "const v = 1;\nconst s = (v\n  satisfies number);\nconsole.log(s);\n",
+      messageIncludes: 'Expected ")"',
+    },
+    {
+      desc: "an array pattern's as binding on the line after its pattern",
+      source: "const v = [1];\nconst ok = v is [1\n  as n];\nconsole.log(ok);\n",
+      messageIncludes: 'Expected "]"',
+    },
+    {
+      desc: "a match clause's as binding on the line after its pattern",
+      source: "const v = 1;\nconst r = match (v) { 1\n  as n: n; default: 0; };\nconsole.log(r);\n",
+      messageIncludes: 'Expected ":"',
+    },
+  ] as const;
+
+  for (const { desc, source, messageIncludes } of bracketed)
+    for (const flags of [[], ["--compat-asi"]])
+      assertSyntaxError(source, `${desc}${flags.length ? " (ASI)" : ""}`, flags, { messageIncludes, line: 3 });
+}
+
 // -- A private-name membership test beside relational operators ------------------
 
 console.log("Private-name membership test beside relational operators...");

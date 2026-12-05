@@ -3163,12 +3163,15 @@ var
   TypeAnnotation: string;
   AssertionStart, TypeStart: Integer;
 
+  // TC39 Pattern Matching §13.10 RelationalExpression :
+  //   RelationalExpression [no LineTerminator here] `is` MatchPattern
+  // A line that starts with `is` is a statement of its own, such as `is(1)`.
   procedure ParseIsExpressions;
   begin
-    while MatchContextualKeywordWithLexicalGoal(KEYWORD_IS,
-      glgInputElementDiv) do
+    while CheckContextualKeywordWithLexicalGoal(KEYWORD_IS,
+      glgInputElementDiv) and not HasLineTerminatorBeforePeek do
     begin
-      Op := Previous;
+      Op := Advance;
       Pattern := ParseMatchPattern;
       Result := TGocciaIsExpression.Create(Result, Pattern, Op.Span);
       CountChainLink;
@@ -3242,9 +3245,12 @@ begin
   Result := ALeft;
   ParseIsExpressions;
 
+  // TypeScript takes neither `as` nor `satisfies` as an operator after a line
+  // break: the word starts the next statement there, as in `as(1)`.
   while True do
   begin
-    if CheckWithLexicalGoal(gttAs, glgInputElementDiv) then
+    if CheckWithLexicalGoal(gttAs, glgInputElementDiv) and
+       not HasLineTerminatorBeforePeek then
     begin
       AssertionStart := Advance.Span.StartOffset;
       TypeStart := FCurrent;
@@ -5021,9 +5027,13 @@ begin
   Result := ParseMatchPatternAtom;
   while True do
   begin
-    if MatchContextualKeyword(KEYWORD_AS) then
+    // The `as` that names a matched value sits on the line of its pattern,
+    // like the operators ComparisonTail reads: a line that starts with `as`
+    // is a statement of its own, such as `as(1)` after `x is 5`.
+    if CheckContextualKeyword(KEYWORD_AS) and
+       not HasLineTerminatorBeforePeek then
     begin
-      Token := Previous;
+      Token := Advance;
       DeclarationType := dtLet;
       if Match(gttConst) then
         DeclarationType := dtConst
@@ -11720,19 +11730,18 @@ var
   Token: TGocciaToken;
   CurrentType: TGocciaTokenType;
 
-  // Whether a token can follow a complete operand within the same expression:
-  // a binary, assignment or conditional operator, a call, member access,
-  // tagged template, or a TypeScript `as` / `satisfies`.
+  // Whether a token on a new line can follow a complete operand within the
+  // same expression: a binary, assignment or conditional operator, a call,
+  // member access or tagged template. `is`, `as` and `satisfies` cannot:
+  // ComparisonTail takes them only on the line of their left operand.
   function ContinuesExpression(const AToken: TGocciaToken): Boolean;
   begin
     case AToken.TokenType of
       gttNot, gttBitwiseNot, gttTypeof, gttVoid, gttDelete, gttNew:
         Result := False;
       gttLeftParen, gttLeftBracket, gttDot, gttOptionalChaining,
-      gttTemplate, gttTemplateHead, gttAs:
+      gttTemplate, gttTemplateHead:
         Result := True;
-      gttIdentifier:
-        Result := AToken.Lexeme = KEYWORD_SATISFIES;
     else
       Result := TokenRequiresFollowingOperand(AToken.TokenType);
     end;
@@ -12377,7 +12386,10 @@ end;
   expression can go on with. The relational and shift operators are among
   them: a '>', '>=', '<=', '>>' or '>>>' outside brackets closes nothing, and
   the collector lets a '<' or '<<' through where it opens type arguments. '|'
-  and '&' are not: after a type they make a union or an intersection. }
+  and '&' are not: after a type they make a union or an intersection. Every
+  assignment operator is in the list, the sixteen assignment operators
+  UnguardedAssignment takes: one left out is collected into the type and its
+  statement is lost. }
 function TGocciaParser.CollectExpressionTypeAnnotation: string;
 begin
   Result := CollectTypeAnnotationTokens([
@@ -12388,7 +12400,9 @@ begin
     gttLeftShift, gttRightShift, gttUnsignedRightShift, gttBitwiseXor,
     gttEqual, gttNotEqual, gttLooseEqual, gttLooseNotEqual,
     gttAssign, gttPlusAssign, gttMinusAssign, gttStarAssign, gttSlashAssign,
-    gttPercentAssign, gttPowerAssign, gttNullishCoalescingAssign,
+    gttPercentAssign, gttPowerAssign, gttLeftShiftAssign, gttRightShiftAssign,
+    gttUnsignedRightShiftAssign, gttBitwiseAndAssign, gttBitwiseOrAssign,
+    gttBitwiseXorAssign, gttNullishCoalescingAssign,
     gttLogicalAndAssign, gttLogicalOrAssign, gttInstanceof, gttIn, gttAs],
     KEYWORD_IS, KEYWORD_SATISFIES, False, True);
 end;
