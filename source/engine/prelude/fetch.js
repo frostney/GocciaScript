@@ -1,6 +1,6 @@
-// Blob (File API), Headers and Response (Fetch Standard) for the CLI host. The engine has no ReadableStream,
+// Blob and File (File API), Headers and Response (Fetch Standard) for the CLI host. The engine has no ReadableStream,
 // so a body is bytes held whole. Called once per realm with the global object, the host's natives (n) and the
-// preludes' shared internals; installs the globals and sets shared.Blob, shared.Headers and shared.Response for
+// preludes' shared internals; installs the globals and sets shared.Blob, shared.File, shared.cloneBlob, shared.Headers and shared.Response for
 // fetch.
 (function (G, n, shared) {
   'use strict';
@@ -27,18 +27,21 @@
   // global does not reach into these interfaces
   const { TypeError, RangeError, String, Number, Promise, Uint8Array } = G;
   const NumberIsNaN = Number.isNaN, NumberIsFinite = Number.isFinite, NumberIsInteger = Number.isInteger;
-  const MathFloor = Math.floor, MathMax = Math.max, MathMin = Math.min, ownKeys = Reflect.ownKeys;
+  const MathFloor = Math.floor, MathTrunc = Math.trunc, MathMax = Math.max, MathMin = Math.min, ownKeys = Reflect.ownKeys;
   const JSONParse = JSON.parse, JSONStringify = JSON.stringify, isView = ArrayBuffer.isView;
   const SymIterator = Symbol.iterator, SymToStringTag = Symbol.toStringTag;
   const uncurryThis = Function.prototype.bind.bind(Function.prototype.call);
   const StringPrototypeToLowerCase = uncurryThis(String.prototype.toLowerCase);
   const StringPrototypeToUpperCase = uncurryThis(String.prototype.toUpperCase);
+  const StringPrototypeToWellFormed = uncurryThis(String.prototype.toWellFormed);
+  const DateNow = Date.now;
   const ArrayPrototypeSort = uncurryThis(Array.prototype.sort);
   const ObjectPrototypeHasOwnProperty = uncurryThis(Object.prototype.hasOwnProperty);
   const RegExpPrototypeExec = uncurryThis(RegExp.prototype.exec);
   const MapPrototypeForEach = uncurryThis(Map.prototype.forEach);
   const promiseResolve = Promise.resolve, promiseReject = Promise.reject;
   const PromiseResolve = (v) => apply(promiseResolve, Promise, [v]), PromiseReject = (e) => apply(promiseReject, Promise, [e]);
+  const queueMicrotaskFn = G.queueMicrotask;
   const TAP = Object.getPrototypeOf(Uint8Array.prototype), DVP = DataView.prototype;
   const TypedArrayPrototypeSet = uncurryThis(TAP.set);
   const taTag = uncurryThis(getter(TAP, SymToStringTag));
@@ -78,45 +81,71 @@
   function convertBlobArgs(blobParts, options) {
     // the parts convert first, then the options (Web IDL argument order); buffer bytes are copied by the
     // constructor, after every part has converted
-    const pieces = [];
-    if (blobParts !== undefined) {
-      if (!isObject(blobParts) || typeof blobParts[SymIterator] !== 'function')
-        throw new TypeError("Failed to construct 'Blob': The provided value cannot be converted to a sequence.");
-      // Web IDL sequence<BlobPart>: the argument's own iterator
-      for (const part of blobParts) {
-        const partBytes = blobBytes(part);
-        if (partBytes !== undefined) append(pieces, { __proto__: null, blob: partBytes });
-        else if (isObject(part) && isAB(part)) {
-          if (apply(abResizable, part, [])) throw new TypeError("Failed to construct 'Blob': The provided ArrayBuffer value must not be resizable.");
-          append(pieces, { __proto__: null, buffer: part });
-        } else if (isObject(part) && isView(part)) {
-          const buffer = viewBuffer(part);
-          if (isSAB(buffer)) throw new TypeError("Failed to construct 'Blob': The provided ArrayBufferView value must not be shared.");
-          if (isAB(buffer) && apply(abResizable, buffer, [])) throw new TypeError("Failed to construct 'Blob': The provided ArrayBufferView value must not be resizable.");
-          append(pieces, { __proto__: null, view: part });
-        } else {
-          if (typeof part === 'symbol') throw new TypeError('Cannot convert a Symbol value to a string');
-          // USVString: the encoding turns a lone surrogate into U+FFFD, as converting first would
-          append(pieces, { __proto__: null, string: String(part) });
-        }
-      }
+    const pieces = convertBlobParts(blobParts, 'Blob');
+    const { type, native } = convertBlobPropertyBag(options, 'Blob', false);
+    return { pieces, type, native };
+  }
+  // Web IDL sequence<BlobPart>: each part kept for the constructor, which copies the bytes. The iterator method is
+  // read once and the sequence made through it; a part whose conversion throws ends it without closing the iterator,
+  // as Web IDL's "create a sequence from an iterable" does
+  function convertBlobParts(blobParts, what) {
+    if (blobParts === undefined) return [];
+    const method = isObject(blobParts) ? blobParts[SymIterator] : undefined;
+    if (!isCallable(method)) throw new TypeError(`Failed to construct '${what}': The provided value cannot be converted to a sequence.`);
+    return sequenceOf(blobParts, method, (part) => convertBlobPart(part, what), `construct '${what}'`);
+  }
+  function convertBlobPart(part, what) {
+    const partBytes = blobBytes(part);
+    if (partBytes !== undefined) return { __proto__: null, blob: partBytes };
+    if (isObject(part) && isAB(part)) {
+      if (apply(abResizable, part, [])) throw new TypeError(`Failed to construct '${what}': The provided ArrayBuffer value must not be resizable.`);
+      return { __proto__: null, buffer: part };
     }
-    let type = '', native = false;
+    if (isObject(part) && isView(part)) {
+      const buffer = viewBuffer(part);
+      if (isSAB(buffer)) throw new TypeError(`Failed to construct '${what}': The provided ArrayBufferView value must not be shared.`);
+      if (isAB(buffer) && apply(abResizable, buffer, [])) throw new TypeError(`Failed to construct '${what}': The provided ArrayBufferView value must not be resizable.`);
+      return { __proto__: null, view: part };
+    }
+    if (typeof part === 'symbol') throw new TypeError('Cannot convert a Symbol value to a string');
+    // USVString: the encoding turns a lone surrogate into U+FFFD, as converting first would
+    return { __proto__: null, string: String(part) };
+  }
+  // Web IDL BlobPropertyBag, or FilePropertyBag (file): the members in Web IDL's order, the inherited endings and
+  // type, then lastModified (a long long, undefined when absent)
+  function convertBlobPropertyBag(options, what, file) {
+    let type = '', native = false, lastModified;
     if (options !== undefined && options !== null) {
-      if (!isObject(options)) throw new TypeError("Failed to construct 'Blob': The provided value is not of type 'BlobPropertyBag'.");
+      if (!isObject(options)) throw new TypeError(`Failed to construct '${what}': The provided value is not of type '${file ? 'FilePropertyBag' : 'BlobPropertyBag'}'.`);
       const endings = options.endings;
       if (endings !== undefined) {
+        if (typeof endings === 'symbol') throw new TypeError('Cannot convert a Symbol value to a string');
         const e = String(endings);
         if (e !== 'transparent' && e !== 'native')
-          throw new TypeError(`Failed to construct 'Blob': The provided value '${e}' is not a valid enum value of type EndingType.`);
+          throw new TypeError(`Failed to construct '${what}': The provided value '${e}' is not a valid enum value of type EndingType.`);
         native = e === 'native';
       }
       const t = options.type;
+      if (typeof t === 'symbol') throw new TypeError('Cannot convert a Symbol value to a string');
       if (t !== undefined) type = String(t);
+      if (file) {
+        const lm = options.lastModified;
+        if (lm !== undefined) lastModified = toLongLong(lm);
+      }
     }
     if (nonPrintable(type)) type = '';
     else type = StringPrototypeToLowerCase(type);
-    return { pieces, type, native };
+    return { type, native, lastModified };
+  }
+  // Web IDL long long: ToNumber, then NaN and the infinities as 0, truncated, modulo 2^64 into the signed range
+  const TWO_64 = 18446744073709551616, TWO_63 = 9223372036854775808;
+  function toLongLong(v) {
+    let x = +v;   // ToNumber: a BigInt or a Symbol is a TypeError
+    if (!NumberIsFinite(x)) return 0;
+    x = MathTrunc(x);
+    if (x >= -TWO_63 && x < TWO_63) return x === 0 ? 0 : x;
+    x -= MathFloor(x / TWO_64) * TWO_64;
+    return x >= TWO_63 ? x - TWO_64 : x;
   }
   // line endings as LF (the File API's convert line endings to native, as GocciaScript has it)
   function nativeEndings(s) {
@@ -214,6 +243,33 @@
   defineProperty(Blob.prototype, SymToStringTag, { __proto__: null, value: 'Blob', configurable: true });
   webIDL(Blob, ['size', 'type', 'slice', 'text', 'arrayBuffer', 'bytes']);
 
+  // ---------------- File ----------------
+  // a Blob with a name and a last-modified time (File API, the File interface); public construction comes through
+  // FileCtor with the arguments converted, as Blob's does
+  let fileName, fileLastModified;
+  class File extends Blob {
+    #name;
+    #lastModified;
+    constructor(token, pieces, type, native, name, lastModified) {
+      if (token !== BLOB_INIT) throw new TypeError("Failed to construct 'File': Illegal constructor");
+      super(BLOB_INIT, pieces, type, native);
+      this.#name = name;
+      // the constructor steps' default, taken once the parts are processed
+      this.#lastModified = lastModified === undefined ? DateNow() : lastModified;
+    }
+    static #check(f, what) {
+      if (!isObject(f) || !(#name in f)) throw new TypeError(`Failed to execute '${what}' on 'File': Illegal invocation`);
+    }
+    get name() { File.#check(this, 'name'); return this.#name; }
+    get lastModified() { File.#check(this, 'lastModified'); return this.#lastModified; }
+    static {
+      fileName = (f) => (isObject(f) && #name in f ? f.#name : undefined);
+      fileLastModified = (f) => f.#lastModified;
+    }
+  }
+  defineProperty(File.prototype, SymToStringTag, { __proto__: null, value: 'File', configurable: true });
+  webIDL(File, ['name', 'lastModified']);
+
   // ---------------- Headers ----------------
   const TOKEN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
   // a header value without its leading and trailing HTTP whitespace
@@ -227,13 +283,15 @@
     for (let i = a; i < b; i++) r += v[i];
     return r;
   };
-  // Web IDL ByteString: ToString (a Symbol is a TypeError), then every code unit at most U+00FF. A loop rather than
-  // a RegExp, whose match would replace the script's RegExp.$1 and lastMatch
+  // Web IDL ByteString: ToString (a Symbol is a TypeError), then every code unit at most U+00FF. The scan is the
+  // native RegExp's, as a loop in the prelude makes a large header value slow: a valid value finds no match, which
+  // leaves the script's RegExp.$1 and lastMatch alone; only a value refused anyway records one (#2649)
+  const NON_BYTE = /[^\x00-\xff]/;
   const byteString = (v, what) => {
     if (typeof v === 'symbol') throw new TypeError(`Failed to ${what}: a Symbol cannot be converted to a ByteString`);
     const s = String(v);
-    for (let i = 0; i < s.length; i++)
-      if (s[i] > '\xff') throw new TypeError(`Failed to ${what}: the value contains a character greater than 255`);
+    if (RegExpPrototypeExec(NON_BYTE, s) !== null)
+      throw new TypeError(`Failed to ${what}: the value contains a character greater than 255`);
     return s;
   };
   // WHATWG Fetch, a header value: no NUL, CR or LF once normalized
@@ -617,18 +675,66 @@
   webIDL(Response, ['status', 'statusText', 'ok', 'headers', 'type', 'url', 'redirected', 'bodyUsed', 'body', 'text',
     'json', 'arrayBuffer', 'bytes', 'blob', 'clone']);
 
-  // the global Blob: its [[Construct]] converts the arguments, then Blob's own makes the object and copies the bytes
-  const reflectConstruct = Reflect.construct;
-  // the handler has no prototype: a trap it lacks is not looked up on Object.prototype
-  const BlobCtor = new Proxy(Blob, {
-    __proto__: null,
-    construct(target, args, newTarget) {
-      const c = convertBlobArgs(args.length > 0 ? args[0] : undefined, args.length > 1 ? args[1] : undefined);
-      return reflectConstruct(target, [BLOB_INIT, c.pieces, c.type, c.native], newTarget);
-    },
+  // Blob's and File's interface objects (Web IDL). Each is a Proxy over a function of its own, never over the class that
+  // makes the objects, so a script that changes the interface object's prototype does not reach a class's super(). Its
+  // [[Construct]] converts the arguments (convert returns the class's constructor arguments), then reads NewTarget's
+  // prototype once, falling back to the interface's own when that is not an object (n.protoFrom, the engine's
+  // GetPrototypeFromConstructor: a revoked proxy as NewTarget is a TypeError, as GetFunctionRealm makes it), then runs
+  // the constructor steps; its [[Call]] is a TypeError, as for a class.
+  const reflectConstruct = Reflect.construct, ObjectSetPrototypeOf = Object.setPrototypeOf, protoFrom = n.protoFrom;
+  function interfaceObject(Impl, name, length, convert) {
+    const target = function () {};
+    defineProperty(target, 'name', { __proto__: null, value: name, writable: false, enumerable: false, configurable: true });
+    defineProperty(target, 'length', { __proto__: null, value: length, writable: false, enumerable: false, configurable: true });
+    defineProperty(target, 'prototype', { __proto__: null, value: Impl.prototype, writable: false, enumerable: false, configurable: false });
+    // the handler has no prototype: a trap it lacks is not looked up on Object.prototype
+    const ctor = new Proxy(target, {
+      __proto__: null,
+      construct(t, args, newTarget) {
+        const implArgs = convert(args);
+        const proto = protoFrom(newTarget, Impl.prototype);
+        const o = reflectConstruct(Impl, implArgs, Impl);
+        ObjectSetPrototypeOf(o, proto);
+        return o;
+      },
+      apply() {
+        throw new TypeError(`Failed to construct '${name}': Please use the 'new' operator, this DOM object constructor cannot be called as a function.`);
+      },
+    });
+    hidden(Impl.prototype, 'constructor', ctor);
+    return ctor;
+  }
+  const BlobCtor = interfaceObject(Blob, 'Blob', 0, (args) => {
+    const c = convertBlobArgs(args.length > 0 ? args[0] : undefined, args.length > 1 ? args[1] : undefined);
+    return [BLOB_INIT, c.pieces, c.type, c.native];
   });
-  hidden(Blob.prototype, 'constructor', BlobCtor);
   hidden(G, 'Blob', BlobCtor);
+  // new File(fileBits, fileName, options): fileBits and fileName are required; the last-modified time the options give,
+  // or the current time
+  const FileCtor = interfaceObject(File, 'File', 2, (args) => {
+    if (args.length < 2) throw new TypeError(`Failed to construct 'File': 2 arguments required, but only ${args.length} present.`);
+    if (args[0] === undefined) throw new TypeError("Failed to construct 'File': The provided value cannot be converted to a sequence.");
+    const pieces = convertBlobParts(args[0], 'File');
+    if (typeof args[1] === 'symbol') throw new TypeError('Cannot convert a Symbol value to a string');
+    const name = StringPrototypeToWellFormed(String(args[1]));   // USVString
+    const o = convertBlobPropertyBag(args.length > 2 ? args[2] : undefined, 'File', true);
+    return [BLOB_INIT, pieces, o.type, o.native, name, o.lastModified];
+  });
+  // Web IDL: File's interface object inherits from Blob's
+  ObjectSetPrototypeOf(FileCtor, BlobCtor);
+  hidden(G, 'File', FileCtor);
+  // structuredClone's serialization of a Blob or File (File API): a new one of this realm, built through the
+  // interface captured here (so a script that deletes the global does not stop it), with a copy of the bytes and the
+  // type, and a File's name and last-modified time; undefined for any other value
+  shared.cloneBlob = (v) => {
+    const bytes = blobBytes(v);
+    if (bytes === undefined) return undefined;
+    const pieces = [{ __proto__: null, blob: bytes }];
+    const name = fileName(v);
+    if (name !== undefined) return new File(BLOB_INIT, pieces, blobType(v), false, name, fileLastModified(v));
+    return new Blob(BLOB_INIT, pieces, blobType(v), false);
+  };
+  shared.File = File;
   hidden(G, 'Headers', Headers);
   hidden(G, 'Response', Response);
   shared.Blob = Blob;
@@ -636,10 +742,166 @@
   shared.Response = Response;
   shared.makeResponse = makeResponse;
 
+  // ---------------- data: URLs ----------------
+  // WHATWG Fetch, the data: URL processor, and the MIME type parser and serializer of WHATWG MIME Sniffing
+  const urlProtocol = uncurryThis(getter(G.URL.prototype, 'protocol'));
+  const atobFn = G.atob, StringFromCharCode = String.fromCharCode;
+  const StringPrototypeCharCodeAt = uncurryThis(String.prototype.charCodeAt);
+  const isASCIISpace = (c) => c === '\t' || c === '\n' || c === '\f' || c === '\r' || c === ' ';
+  // The checks below loop over code units rather than run a RegExp, whose match would replace the script's
+  // RegExp.$1 and lastMatch.
+  const TOKEN_PUNCTUATION = "!#$%&'*+-.^_`|~";
+  const isTokenChar = (c) => {
+    if ((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) return true;
+    for (let i = 0; i < TOKEN_PUNCTUATION.length; i++) if (TOKEN_PUNCTUATION[i] === c) return true;
+    return false;
+  };
+  const isToken = (v) => {
+    if (v === '') return false;
+    for (let i = 0; i < v.length; i++) if (!isTokenChar(v[i])) return false;
+    return true;
+  };
+  // code points a parameter value may hold: HTAB, SP to ~, and U+0080 to U+00FF
+  const isQuotedStringTokens = (v) => {
+    for (let i = 0; i < v.length; i++) {
+      const c = v[i];
+      if (!(c === '\t' || (c >= '\x20' && c <= '\x7e') || (c >= '\x80' && c <= '\xff'))) return false;
+    }
+    return true;
+  };
+  const substring = (v, from, to) => { let r = ''; for (let i = from; i < to; i++) r += v[i]; return r; };
+  // where a MIME type's ";" followed by zero or more spaces and an ASCII case-insensitive "base64" ending starts,
+  // or -1
+  const base64SuffixStart = (m) => {
+    const n = m.length;
+    if (n < 7 || StringPrototypeToLowerCase(substring(m, n - 6, n)) !== 'base64') return -1;
+    let i = n - 7;
+    while (i >= 0 && m[i] === ' ') i--;
+    return i >= 0 && m[i] === ';' ? i : -1;
+  };
+  const trimEnd = (v, isSpace) => { let b = v.length; while (b > 0 && isSpace(v[b - 1])) b--; return substring(v, 0, b); };
+  // a MIME type record { type, subtype, params: [[name, value]] }, or null on failure
+  function parseMIMEType(input) {
+    let a = 0, b = input.length;
+    while (a < b && isHTTPSpace(input[a])) a++;
+    while (b > a && isHTTPSpace(input[b - 1])) b--;
+    const s = substring(input, a, b);
+    let p = 0;
+    let type = '';
+    while (p < s.length && s[p] !== '/') type += s[p++];
+    if (!isToken(type) || p >= s.length) return null;
+    p++;
+    let subtype = '';
+    while (p < s.length && s[p] !== ';') subtype += s[p++];
+    subtype = trimEnd(subtype, isHTTPSpace);
+    if (!isToken(subtype)) return null;
+    const params = [];
+    while (p < s.length) {
+      p++;
+      while (p < s.length && isHTTPSpace(s[p])) p++;
+      let name = '';
+      while (p < s.length && s[p] !== ';' && s[p] !== '=') name += s[p++];
+      name = StringPrototypeToLowerCase(name);
+      if (p < s.length) {
+        if (s[p] === ';') continue;
+        p++;
+      }
+      if (p >= s.length) break;
+      let value = '';
+      if (s[p] === '"') {
+        // collect an HTTP quoted string, extracting its value
+        p++;
+        for (;;) {
+          while (p < s.length && s[p] !== '"' && s[p] !== '\\') value += s[p++];
+          if (p >= s.length) break;
+          const q = s[p++];
+          if (q === '\\') {
+            if (p >= s.length) { value += '\\'; break; }
+            value += s[p++];
+          } else break;
+        }
+        while (p < s.length && s[p] !== ';') p++;
+      } else {
+        while (p < s.length && s[p] !== ';') value += s[p++];
+        value = trimEnd(value, isHTTPSpace);
+        if (value === '') continue;
+      }
+      if (isToken(name) && isQuotedStringTokens(value) && findHeader(params, name) < 0)
+        append(params, [name, value]);
+    }
+    return { type: StringPrototypeToLowerCase(type), subtype: StringPrototypeToLowerCase(subtype), params };
+  }
+  function serializeMIMEType(m) {
+    let r = m.type + '/' + m.subtype;
+    for (let i = 0; i < m.params.length; i++) {
+      const value = m.params[i][1];
+      let v = value;
+      if (!isToken(value)) {
+        v = '"';
+        for (let j = 0; j < value.length; j++) v += (value[j] === '"' || value[j] === '\\' ? '\\' : '') + value[j];
+        v += '"';
+      }
+      r += ';' + m.params[i][0] + '=' + v;
+    }
+    return r;
+  }
+  const hexValue = (c) => (c >= 0x30 && c <= 0x39 ? c - 0x30 : c >= 0x41 && c <= 0x46 ? c - 0x37 : c >= 0x61 && c <= 0x66 ? c - 0x57 : -1);
+  // the URL serialized without its fragment when its scheme is data, else null
+  function dataURLOf(url) {
+    let parsed;
+    try { parsed = new URLCtor(url); } catch { return null; }
+    if (urlProtocol(parsed) !== 'data:') return null;
+    const href = urlHref(parsed);
+    let end = 0;
+    while (end < href.length && href[end] !== '#') end++;
+    return substring(href, 0, end);
+  }
+  // WHATWG Fetch, scheme fetch of a data: URL: the processor's MIME type and body as a 200 response, or a network
+  // error (TypeError)
+  function dataResponse(url, method) {
+    const failure = () => new TypeError('Failed to fetch: the data: URL is not valid');
+    let p = 5;   // after "data:"
+    let mimeType = '';
+    while (p < url.length && url[p] !== ',') mimeType += url[p++];
+    let a = 0;
+    while (a < mimeType.length && isASCIISpace(mimeType[a])) a++;
+    mimeType = trimEnd(substring(mimeType, a, mimeType.length), isASCIISpace);
+    if (p >= url.length) throw failure();
+    p++;
+    // percent-decode the UTF-8 bytes of the rest
+    const encoded = utf8(substring(url, p, url.length));
+    const count = taLength(encoded);
+    const decoded = new Uint8Array(count);
+    let length = 0;
+    for (let i = 0; i < count; i++) {
+      const c = encoded[i];
+      const h = i + 2 < count ? hexValue(encoded[i + 1]) : -1, l = i + 2 < count ? hexValue(encoded[i + 2]) : -1;
+      if (c === 0x25 && h >= 0 && l >= 0) { decoded[length++] = h * 16 + l; i += 2; } else decoded[length++] = c;
+    }
+    let body = sliceBytes(decoded, 0, length);
+    const suffix = base64SuffixStart(mimeType);
+    if (suffix >= 0) {
+      mimeType = substring(mimeType, 0, suffix);
+      let text = '';
+      for (let i = 0; i < length; i++) text += StringFromCharCode(body[i]);
+      let binary;
+      // atob's DOMException is invalid base64, a network error; any other error (the memory limit's RangeError)
+      // propagates as it is
+      try { binary = apply(atobFn, G, [text]); } catch (error) { if (shared.isDOMException(error)) throw failure(); throw error; }
+      body = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) body[i] = StringPrototypeCharCodeAt(binary, i);
+    }
+    if (mimeType.length > 0 && mimeType[0] === ';') mimeType = 'text/plain' + mimeType;
+    const record = parseMIMEType(mimeType);
+    const contentType = record === null ? 'text/plain;charset=US-ASCII' : serializeMIMEType(record);
+    // WHATWG Fetch, main fetch: a HEAD response has no body
+    return makeResponse(200, 'OK', [['Content-Type', contentType]], method === 'HEAD' ? null : body, url, false);
+  }
+
   // ---------------- fetch ----------------
-  // docs/built-ins-fetch.md: GET, HEAD, and POST, the net capability judging every destination (Goccia.Fetch), a
-  // signal rejecting with its reason inside abort(), before the abort event. The requests run on host workers; the
-  // event loop settles them through settle below.
+  // docs/built-ins-fetch.md: GET, HEAD, and POST, the net capability judging every network destination (Goccia.Fetch),
+  // a signal rejecting with its reason inside abort(), before the abort event. A data: URL is answered here; the
+  // other requests run on host workers, and the event loop settles them through settle below.
   const pendingFetches = new Map();   // id -> { resolve, reject, signal }
   const getPending = Map.prototype.get, savePending = Map.prototype.set, forgetPending = Map.prototype.delete;
   const onFetchAbort = (id) => () => {
@@ -654,7 +916,7 @@
   // refusal, rejects the returned promise; fetch itself never throws. The checks run in fetch's own frame and the
   // rejection goes through the captured Promise.reject, so a call enters no more frames than the checks themselves
   function fetch(input, init = undefined) {
-    let url;
+    let url, dataURL = null;
     let method = 'GET';
     let redirect = 0;
     let signal = null;
@@ -663,7 +925,9 @@
     try {
       if (arguments.length === 0) throw new TypeError('fetch requires a URL argument');
       url = String(input);
-      n.fetchCheck(url);
+      // a data: URL is answered here, without the network, so the net capability does not judge it
+      dataURL = dataURLOf(url);
+      if (dataURL === null) n.fetchCheck(url);
       let headerObj = null;
       let bodyInit = null;
       if (isObject(init)) {
@@ -691,7 +955,7 @@
       }
       if (method !== 'GET' && method !== 'HEAD' && method !== 'POST')
         throw new TypeError(`fetch does not support method '${method}'; only GET, HEAD, and POST are allowed`);
-      n.fetchCheck(url, method);
+      if (dataURL === null) n.fetchCheck(url, method);
       if (bodyInit !== null) {
         if (method === 'GET' || method === 'HEAD')
           throw new TypeError(`fetch request with ${method} method cannot have a body`);
@@ -705,6 +969,26 @@
       if (headerObj !== null) headers = combinedList(headersList(headerObj));
     } catch (error) {
       return apply(promiseReject, Promise, [error]);
+    }
+    if (dataURL !== null) {
+      return new Promise((resolve, reject) => {
+        if (signal !== null && shared.isAborted(signal)) { reject(shared.abortReason(signal)); return; }
+        // the resolving functions until the request settles; the abort algorithm, which the signal keeps until it
+        // aborts, reaches only this record, so a settled request's promise and response are not kept with it
+        const pending = { resolve, reject };
+        const take = () => { const p = { resolve: pending.resolve, reject: pending.reject }; pending.resolve = null; pending.reject = null; return p; };
+        // an abort algorithm, as for a network request: an abort before the response comes rejects inside abort()
+        if (signal !== null) shared.onAbort(signal, () => { if (pending.reject !== null) take().reject(shared.abortReason(signal)); });
+        // the response comes in a microtask after the call, so the caller's code after fetch() can still abort it;
+        // a network response's wait is not added, as nothing is read from the network
+        apply(queueMicrotaskFn, G, [() => {
+          if (pending.resolve === null) return;
+          const p = take();
+          let response;
+          try { response = dataResponse(dataURL, method); } catch (error) { p.reject(error); return; }
+          p.resolve(response);
+        }]);
+      });
     }
     return new Promise((resolve, reject) => {
       if (signal !== null && shared.isAborted(signal)) { reject(shared.abortReason(signal)); return; }
@@ -721,9 +1005,9 @@
   n.fetchRegister((id, kind, a, b, c, d, e, f) => {
     if (kind === 3) return;
     if (kind === 2) {
-      const waiting = [];
-      MapPrototypeForEach(pendingFetches, (p) => { append(waiting, p); });
-      for (let i = 0; i < waiting.length; i++) if (waiting[i].signal !== null) shared.expireTimeout(waiting[i].signal);
+      const signals = [];
+      MapPrototypeForEach(pendingFetches, (p) => { if (p.signal !== null) append(signals, p.signal); });
+      shared.expireTimeouts(signals);
       return;
     }
     const p = apply(getPending, pendingFetches, [id]);
@@ -739,5 +1023,5 @@
   }, pendingFetches);
   hidden(G, 'fetch', fetch);
   shared.headersList = headersList;
-  shared.runtimeGlobals.unshift('Blob');
+  shared.runtimeGlobals.unshift('Blob', 'File');
 })

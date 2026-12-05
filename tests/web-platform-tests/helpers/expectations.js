@@ -9,40 +9,27 @@
 //
 // #2599: GocciaTestRunner does not fire a setInterval started while a file
 //   loads until the tests run.
-// #2609: there is no File interface.
-// #2610: structuredClone refuses a Blob.
-// #2645: fetch() refuses data: URLs.
 export default {
   "encoding/encodeInto.any.js": {
     "encodeInto() and a detached output buffer": { leftOut: "needs MessageChannel, which GocciaScript does not ship (#1562)" },
+  },
+  "FileAPI/blob/Blob-constructor-detached-buffer.any.js": {
+    "Blob from a detached ArrayBufferView should be empty": { leftOut: "needs MessageChannel, which GocciaScript does not ship (#1562)" },
+    "Blob from a detached ArrayBufferView with offset should be empty": { leftOut: "needs MessageChannel, which GocciaScript does not ship (#1562)" },
+    "Blob from a detached ArrayBuffer should be empty": { leftOut: "needs MessageChannel, which GocciaScript does not ship (#1562)" },
+    "Blob from a detached ArrayBufferView mixed with string, detached part ignored": { leftOut: "needs MessageChannel, which GocciaScript does not ship (#1562)" },
+  },
+  "FileAPI/blob/Blob-constructor.any.js": {
+    "Passing a FrozenArray as the blobParts array should work (FrozenArray<MessagePort>).": { leftOut: "needs MessageChannel, which GocciaScript does not ship (#1562)" },
+  },
+  "FileAPI/blob/Blob-newobject.any.js": {
+    "Blob.stream() returns [NewObject]": { leftOut: "Blob.stream() needs ReadableStream, which GocciaScript does not ship (#1562)" },
   },
   "html/webappapis/atob/base64.any.js": {
     "atob() setup.": { leftOut: "its atob() subtests come from fetch/data-urls/resources/base64.json, which it fetches from wptserve by a relative URL" },
   },
   "html/webappapis/structured-clone/structured-clone.any.js": {
     "Object with non-configurable property": { leftOut: "passes even when the clone keeps the property non-configurable: after deleting it, the test checks for a property named \"prop\" rather than the one it deleted" },
-    "Blob basic": { issue: 2610 },
-    "Blob unpaired high surrogate (invalid utf-8)": { issue: 2610 },
-    "Blob unpaired low surrogate (invalid utf-8)": { issue: 2610 },
-    "Blob paired surrogates (invalid utf-8)": { issue: 2610 },
-    "Blob empty": { issue: 2610 },
-    "Blob NUL": { issue: 2610 },
-    "Array Blob object, Blob basic": { issue: 2610 },
-    "Array Blob object, Blob unpaired high surrogate (invalid utf-8)": { issue: 2610 },
-    "Array Blob object, Blob unpaired low surrogate (invalid utf-8)": { issue: 2610 },
-    "Array Blob object, Blob paired surrogates (invalid utf-8)": { issue: 2610 },
-    "Array Blob object, Blob empty": { issue: 2610 },
-    "Array Blob object, Blob NUL": { issue: 2610 },
-    "Array Blob object, two Blobs": { issue: 2610 },
-    "Object Blob object, Blob basic": { issue: 2610 },
-    "Object Blob object, Blob unpaired high surrogate (invalid utf-8)": { issue: 2610 },
-    "Object Blob object, Blob unpaired low surrogate (invalid utf-8)": { issue: 2610 },
-    "Object Blob object, Blob paired surrogates (invalid utf-8)": { issue: 2610 },
-    "Object Blob object, Blob empty": { issue: 2610 },
-    "Object Blob object, Blob NUL": { issue: 2610 },
-    "File basic": { issue: 2609 },
-    "An object whose interface is deleted from the global must still deserialize": { issue: 2610 },
-    "A subclass instance will deserialize as its closest serializable superclass": { issue: 2609 },
     "Growable SharedArrayBuffer": { leftOut: "compares the clone as an ArrayBuffer, which a SharedArrayBuffer is not; a browser passes only by refusing the clone outside cross-origin isolation" },
     "MessagePort": { leftOut: "needs MessageChannel, which GocciaScript does not ship (#1562)" },
     "ImageBitmap": { leftOut: "needs OffscreenCanvas, as GocciaScript has no canvas" },
@@ -63,15 +50,6 @@ export default {
   },
   "fetch/api/basic/historical.any.js": {
     "'type' getter should not exist on Request objects": { leftOut: "constructs a Request, which GocciaScript does not ship" },
-  },
-  "fetch/api/basic/scheme-data.any.js": {
-    "Fetching data:,response%27s%20body is OK": { issue: 2645 },
-    "Fetching data:,response%27s%20body is OK (same-origin)": { issue: 2645 },
-    "Fetching data:,response%27s%20body is OK (cors)": { issue: 2645 },
-    "Fetching data:text/plain;base64,cmVzcG9uc2UncyBib[...] is OK": { issue: 2645 },
-    "Fetching data:image/png;base64,cmVzcG9uc2UncyBib2[...] is OK": { issue: 2645 },
-    "Fetching [POST] data:,response%27s%20body is OK": { issue: 2645 },
-    "Fetching [HEAD] data:,response%27s%20body is OK": { issue: 2645 },
   },
   "fetch/api/basic/stream-safe-creation.any.js": {
     "throwing Object.prototype.start accessor should not affect stream creation by 'fetch'": { leftOut: "fetches the test's own location, which wptserve serves" },
@@ -179,7 +157,6 @@ export default {
     "Trying to consume bad JSON text as JSON: '['": { leftOut: "constructs a Request, which GocciaScript does not ship" },
   },
   "fetch/api/response/json.any.js": {
-    "Ensure the correct JSON parser is used": { issue: 2645 },
     "Ensure UTF-16 results in an error": { leftOut: "fetches from wptserve by a relative URL" },
   },
   "fetch/api/response/response-clone.any.js": {

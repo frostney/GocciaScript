@@ -123,6 +123,47 @@ const AREAS = [
     },
   },
   {
+    directory: "FileAPI",
+    run: {
+      "unicode.any.js": {},
+    },
+    leftOut: {
+      "fileReader.any.js": "FileReader, which GocciaScript does not ship",
+      "idlharness.any.js": "idlharness.js fetches the IDL from wptserve",
+    },
+  },
+  {
+    directory: "FileAPI/blob",
+    run: {
+      "Blob-array-buffer.any.js": {},
+      "Blob-bytes.any.js": {},
+      "Blob-constructor.any.js": {},
+      "Blob-constructor-detached-buffer.any.js": {},
+      "Blob-constructor-endings.any.js": {},
+      "Blob-newobject.any.js": {},
+      "Blob-slice.any.js": {},
+      "Blob-slice-overflow.any.js": {},
+      "Blob-text.any.js": {},
+    },
+    leftOut: {
+      "Blob-stream.any.js": "Blob.prototype.stream() returns a ReadableStream, which GocciaScript does not ship (#1562)",
+      "Blob-textStream.any.js": "Blob.prototype.textStream() returns a ReadableStream, which GocciaScript does not ship (#1562)",
+    },
+  },
+  {
+    directory: "FileAPI/file",
+    run: {
+      "File-constructor.any.js": {},
+      "File-constructor-endings.any.js": {},
+    },
+    leftOut: {
+      "send-file-formdata.any.js": "it uploads a File through FormData and fetch() to wptserve's echo-content.py; GocciaScript ships no FormData",
+      "send-file-formdata-controls.any.js": "it uploads a File through FormData and fetch() to wptserve's echo-content.py; GocciaScript ships no FormData",
+      "send-file-formdata-punctuation.any.js": "it uploads a File through FormData and fetch() to wptserve's echo-content.py; GocciaScript ships no FormData",
+      "send-file-formdata-utf-8.any.js": "it uploads a File through FormData and fetch() to wptserve's echo-content.py; GocciaScript ships no FormData",
+    },
+  },
+  {
     directory: "html/webappapis/structured-clone",
     run: {
       "structured-clone.any.js": {},
