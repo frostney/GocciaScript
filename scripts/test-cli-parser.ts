@@ -1786,10 +1786,23 @@ console.log("Line break before is, as and satisfies...");
       desc: "a second assertion on the line after an asserted type",
       source: "const v = 1;\nconst n = v as unknown\n  as number;\nconsole.log(n);\n",
     },
+    {
+      desc: "a pattern's as binding on the line after its pattern",
+      source: "const v = 1;\nconst ok = v is 1\n  as n;\nconsole.log(ok);\n",
+    },
+    {
+      desc: "a call of is on the next line",
+      source: "const is = (n) => n;\nconst value = 5\nis(1);\nconsole.log(value);\n",
+    },
+    {
+      desc: "a call of as on the next line",
+      source: "const as = (n) => n;\nconst value = 5\nas(1);\nconsole.log(value);\n",
+    },
   ] as const;
 
+  // Each is reported at the continuation line, where the semicolon is missing.
   for (const { desc, source } of continued)
-    assertSyntaxError(source, desc, [], { messageIncludes: 'Expected ";"' });
+    assertSyntaxError(source, desc, [], { messageIncludes: 'Expected ";"', line: 3 });
 }
 
 // -- Nesting limit (#1500, #1501) ------------------------------------------------

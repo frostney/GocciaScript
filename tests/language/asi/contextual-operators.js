@@ -6,7 +6,8 @@ features: [automatic-semicolon-insertion, pattern-matching, types-as-comments]
 // The pattern-matching draft restricts `RelationalExpression
 // [no LineTerminator here] is MatchPattern`, and TypeScript takes neither `as`
 // nor `satisfies` as an operator after a line break, so each word starts a
-// statement of its own there.
+// statement of its own there. The `as` that names a matched value in a pattern
+// follows the same rule.
 describe("ASI before is, as and satisfies", () => {
   test("a call of is on the next line is a statement of its own", () => {
     const calls = []
@@ -85,6 +86,24 @@ describe("ASI before is, as and satisfies", () => {
 
     expect(matched).toBe(true);
     expect(calls).toEqual([8]);
+  });
+
+  test("a call of as on the line after a match is a statement of its own", () => {
+    const calls = []
+    const as = (n) => { calls.push(n) }
+    const matched = 5 is 5
+    as(9)
+
+    expect(matched).toBe(true);
+    expect(calls).toEqual([9]);
+  });
+
+  test("as on the line of its pattern names the matched value", () => {
+    const named = []
+    const matched = 5 is 5 as value if (named.push(value) > 0)
+
+    expect(matched).toBe(true);
+    expect(named).toEqual([5]);
   });
 
   test("is on the line of its left operand matches", () => {
