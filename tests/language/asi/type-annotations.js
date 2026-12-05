@@ -55,6 +55,48 @@ describe("ASI type annotations", () => {
     expect(seen).toEqual([1]);
   });
 
+  test("a statement on the line after an asserted array type runs", () => {
+    let count = 0
+    const value = 1 as unknown[]
+    count++
+
+    expect(count).toBe(1);
+    expect(value).toBe(1);
+  });
+
+  test("a statement on the line after an asserted type argument list runs", () => {
+    let count = 0
+    const value = 1 as Array<unknown>
+    count++
+
+    expect(count).toBe(1);
+    expect(value).toBe(1);
+  });
+
+  test("an assignment on the line after an array annotation runs", () => {
+    let ran = false
+    let values: number[]
+    ran = true
+
+    expect(ran).toBe(true);
+    expect(values).toBeUndefined();
+  });
+
+  test("an if statement on the line after an asserted type runs", () => {
+    let count = 0
+    const value = 1 as unknown
+    if (value === 1) { count = 2 }
+
+    expect(count).toBe(2);
+  });
+
+  test("a declaration on the line after an asserted type runs", () => {
+    const value = 1 as unknown
+    const next = 2
+
+    expect(value + next).toBe(3);
+  });
+
   test("annotated declaration with an initializer is unchanged", () => {
     let value: number = 3
     const doubled = value * 2

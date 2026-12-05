@@ -114,6 +114,7 @@ const
   SSuggestTypeExpected = 'Write the type here, or drop the '':'' to leave the binding unannotated';
   SSuggestCloseAssertedType = 'Close the bracket, or parenthesize the assertion when an operator follows it: (x as T) < y';
   SSuggestCallAfterType = 'A type takes no call: end the statement before the ''('', or parenthesize an assertion to call its value: (x as T)(y)';
+  SSuggestStatementAfterType = 'The type ends here: add a '';'' before the statement that follows it';
   SSuggestTypeSyntaxOperator = 'Types are joined with ''|'', ''&'', ''extends'' or a type argument list — two type names cannot sit side by side';
   SSuggestDefiniteAssignmentNoInitializer = 'Remove the ''!'' — a declaration with an initializer is already assigned';
   SSuggestDefiniteAssignmentNotOnConst = 'Remove the ''!'' — a const is always assigned at its declaration';

@@ -11806,20 +11806,21 @@ end;
 
 // Whether a token can stand on its own as a type operand — a type name, or a
 // literal type. Two of these in a row with nothing between them is not a type.
+// `from` lexes as a keyword and still names a type: `let x: from`.
 function IsTypeOperandToken(const AToken: TGocciaToken): Boolean;
 begin
-  Result := AToken.TokenType in [gttIdentifier, gttString, gttNumber, gttBigInt,
-    gttTrue, gttFalse, gttNull, gttThis];
+  Result := AToken.TokenType in [gttIdentifier, gttFrom, gttString, gttNumber,
+    gttBigInt, gttTrue, gttFalse, gttNull, gttThis];
 end;
+
+function TypeOperatorContinuesType(const AToken: TGocciaToken): Boolean;
+  forward;
 
 // Whether a token joins two type operands, so a name on either side of it is a
 // second operand rather than a juxtaposition. Covers the punctuators the type
 // grammar uses and the keywords that take an operand — `keyof T`, `infer U`,
 // `readonly string[]`, `T extends U`, `x is Foo`, `unique symbol`, and the
 // modifiers TypeScript spells as contextual identifiers.
-function TypeOperatorContinuesType(const AToken: TGocciaToken): Boolean;
-  forward;
-
 function IsTypeConnectorToken(const AToken: TGocciaToken): Boolean;
 begin
   case AToken.TokenType of
@@ -11866,7 +11867,9 @@ type
   // obTypeArguments is the '<' after a type, `Array<T>`. obTypeParameters is
   // any other '<': the type parameters of a function or constructor type.
   // obSubstitution is the '${' of a template literal type, which a '}' closes.
-  TOpenBracket = (obParen, obBracket, obBrace, obSubstitution,
+  // obComputedKey is the '[' of an object type member's computed key, which
+  // holds an expression: `{ [Symbol.for("x")]: string }`.
+  TOpenBracket = (obParen, obBracket, obComputedKey, obBrace, obSubstitution,
     obTypeArguments, obTypeParameters);
   TOpenBrackets = set of TOpenBracket;
 var
@@ -11881,14 +11884,14 @@ var
   OpenCount: Integer;
   // The last '>', '>>' or '>>>' closed a type argument list.
   ClosedTypeArguments: Boolean;
-  PreviousFollowsDot, PreviousEndsType: Boolean;
+  PreviousFollowsDot, PreviousIsQueried, PreviousEndsType: Boolean;
 
   procedure Open(const ABracket: TOpenBracket);
   begin
     if OpenCount = Length(OpenBrackets) then
     begin
-      SetLength(OpenBrackets, OpenCount * 2 + 8);
-      SetLength(MemberTypeOpen, Length(OpenBrackets));
+      SetLength(OpenBrackets, OpenCount + 1);
+      SetLength(MemberTypeOpen, OpenCount + 1);
     end;
     OpenBrackets[OpenCount] := ABracket;
     MemberTypeOpen[OpenCount] := False;
@@ -11954,6 +11957,89 @@ var
          (PreviousMeaningful.Lexeme = KEYWORD_SET))));
   end;
 
+  // The '[' at the current token opens a member's computed key. An index
+  // signature and a mapped type put a name and then ':' or `in` there
+  // instead: `[key: string]`, `[K in keyof T]`.
+  function OpensComputedKey: Boolean;
+  begin
+    Result := InObjectType and not InMemberType and
+      not ((I + 2 < AEndIndex) and
+           IsIdentifierNameToken(FTokens[I + 1].TokenType) and
+           (FTokens[I + 2].TokenType in [gttColon, gttIn]));
+  end;
+
+  function InComputedKey: Boolean;
+  var
+    J: Integer;
+  begin
+    for J := 0 to OpenCount - 1 do
+      if OpenBrackets[J] = obComputedKey then
+        Exit(True);
+    Result := False;
+  end;
+
+  // Whether AToken can be the last token of a type.
+  function EndsOperand(const AToken: TGocciaToken): Boolean;
+  begin
+    Result := IsTypeOperandToken(AToken) or
+      (AToken.TokenType in [gttVoid, gttRightParen, gttRightBracket,
+        gttRightBrace, gttGreater, gttRightShift, gttUnsignedRightShift,
+        gttTemplate, gttTemplateTail]);
+  end;
+
+  // Whether PreviousMeaningful, a word spelled like a type operator, names a
+  // type here, as TypeScript reads it. `keyof`, `readonly`, `unique` and
+  // `infer` always take an operand, on the next line too. The others are
+  // operators only with their operand on their own line, so at the end of a
+  // line they are names: `{ a: declare` and then `m(): void }`. `is` and
+  // `satisfies` after what they test are operators wherever the type sits.
+  function OperatorWordIsName: Boolean;
+  begin
+    Result := False;
+    if (PreviousMeaningful.Lexeme = KEYWORD_KEYOF) or
+       (PreviousMeaningful.Lexeme = KEYWORD_READONLY) or
+       (PreviousMeaningful.Lexeme = KEYWORD_INFER) or
+       (PreviousMeaningful.Lexeme = 'unique') then
+      Exit;
+    if ((PreviousMeaningful.Lexeme = KEYWORD_IS) or
+        (PreviousMeaningful.Lexeme = KEYWORD_SATISFIES)) and
+       Assigned(BeforePrevious) and EndsOperand(BeforePrevious) then
+      Exit;
+    Result := HasLineTerminatorBetween(PreviousMeaningful, Token);
+  end;
+
+  // A statement keyword after a complete type is the next statement, its
+  // semicolon missing: `const v = x as Foo` and then `return v;`. `new` after
+  // `abstract` on the line before is a constructor type.
+  function StartsStatement: Boolean;
+  begin
+    case Token.TokenType of
+      gttConst, gttLet, gttVar, gttClass, gttEnum, gttFunction, gttReturn,
+      gttIf, gttElse, gttFor, gttWhile, gttDo, gttSwitch, gttCase, gttDefault,
+      gttBreak, gttContinue, gttThrow, gttTry, gttCatch, gttFinally,
+      gttImport, gttExport, gttWith, gttDelete, gttSuper, gttTypeof, gttVoid:
+        Result := True;
+      gttNew:
+        Result := not ((PreviousMeaningful.TokenType = gttIdentifier) and
+          (PreviousMeaningful.Lexeme = 'abstract'));
+    else
+      Result := False;
+    end;
+  end;
+
+  procedure RaiseUnexpectedAfterType(const ASuggestion: string);
+  begin
+    if IsTypeOperandToken(PreviousMeaningful) or
+       IsIdentifierNameToken(PreviousMeaningful.TokenType) then
+      raise TGocciaSyntaxError.Create(
+        Format('Unexpected "%s" after the type "%s"',
+          [Token.Lexeme, PreviousMeaningful.Lexeme]),
+        Token.Line, Token.Column, FFileName, FSourceLines, ASuggestion);
+    raise TGocciaSyntaxError.Create(
+      Format('Unexpected "%s" after a type', [Token.Lexeme]),
+      Token.Line, Token.Column, FFileName, FSourceLines, ASuggestion);
+  end;
+
 begin
   AngleDepth := 0;
   PreviousMeaningful := nil;
@@ -11972,15 +12058,20 @@ begin
     // list. A word that takes an operand (`keyof`, `new`, `typeof`, ...)
     // leaves it open, and so does the '>' that closes type parameters:
     // `<T>(x: T) => T`. After a '.' every word is the name of a member,
-    // `Shapes.default` and `ns.keyof` included.
+    // `Shapes.default` and `ns.keyof` included, and after `typeof` the name
+    // of what the type query reads, `typeof is`.
     PreviousFollowsDot := Assigned(BeforePrevious) and
       (BeforePrevious.TokenType = gttDot);
+    PreviousIsQueried := Assigned(BeforePrevious) and
+      (BeforePrevious.TokenType = gttTypeof) and
+      (PreviousMeaningful.TokenType <> gttImport);
     PreviousEndsType := Assigned(PreviousMeaningful) and
-      ((PreviousFollowsDot and
+      (((PreviousFollowsDot or PreviousIsQueried) and
         IsIdentifierNameToken(PreviousMeaningful.TokenType)) or
        (not PreviousFollowsDot and
         ((IsTypeOperandToken(PreviousMeaningful) and
-          not IsTypeConnectorToken(PreviousMeaningful)) or
+          (not IsTypeConnectorToken(PreviousMeaningful) or
+           OperatorWordIsName)) or
          (PreviousMeaningful.TokenType = gttVoid))) or
        (PreviousMeaningful.TokenType in [gttRightParen, gttRightBracket,
          gttRightBrace, gttTemplate, gttTemplateTail]) or
@@ -12051,24 +12142,18 @@ begin
       // semicolon is missing: `let v: Foo` and then `(() => run())();`.
       gttLeftParen:
       begin
-        if PreviousEndsType and (not InObjectType or InMemberType) then
-        begin
-          if IsTypeOperandToken(PreviousMeaningful) or
-             IsIdentifierNameToken(PreviousMeaningful.TokenType) then
-            raise TGocciaSyntaxError.Create(
-              Format('Unexpected "(" after the type "%s"',
-                [PreviousMeaningful.Lexeme]),
-              Token.Line, Token.Column, FFileName, FSourceLines,
-              SSuggestCallAfterType);
-          raise TGocciaSyntaxError.Create('Unexpected "(" after a type',
-            Token.Line, Token.Column, FFileName, FSourceLines,
-            SSuggestCallAfterType);
-        end;
+        if PreviousEndsType and (not InObjectType or InMemberType) and
+           not InComputedKey then
+          RaiseUnexpectedAfterType(SSuggestCallAfterType);
         Open(obParen);
       end;
       gttRightParen: Close([obParen]);
-      gttLeftBracket: Open(obBracket);
-      gttRightBracket: Close([obBracket]);
+      gttLeftBracket:
+        if OpensComputedKey then
+          Open(obComputedKey)
+        else
+          Open(obBracket);
+      gttRightBracket: Close([obBracket, obComputedKey]);
       gttLeftBrace: Open(obBrace);
       // A template literal type's substitution: `id-${number}`.
       gttTemplateHead, gttTemplateMiddle: Open(obSubstitution);
@@ -12105,14 +12190,21 @@ begin
       raise TGocciaSyntaxError.Create('Expected a type after ":"',
         Token.Line, Token.Column, FFileName, FSourceLines, SSuggestTypeExpected);
 
-    if Assigned(PreviousMeaningful) and IsTypeOperandToken(PreviousMeaningful) and
-      IsTypeOperandToken(Token) and not IsTypeConnectorToken(PreviousMeaningful) and
-      not IsTypeConnectorToken(Token) and not StartsNextMember then
-      raise TGocciaSyntaxError.Create(
-        Format('Unexpected "%s" after the type "%s"',
-          [Token.Lexeme, PreviousMeaningful.Lexeme]),
-        Token.Line, Token.Column, FFileName, FSourceLines,
-        SSuggestTypeSyntaxOperator);
+    // A name or a literal after a complete type is a second type with nothing
+    // joining the two, `string number`, or the next statement when the
+    // semicolon is missing: `const v = x as Foo[]` and then `n++;`. A
+    // statement keyword there is the next statement too. A computed key holds
+    // an expression, so inside one only two operands side by side are
+    // refused.
+    if Assigned(PreviousMeaningful) and IsTypeOperandToken(Token) and
+       not IsTypeConnectorToken(Token) and not StartsNextMember and
+       ((PreviousEndsType and not InComputedKey) or
+        (IsTypeOperandToken(PreviousMeaningful) and
+         not IsTypeConnectorToken(PreviousMeaningful))) then
+      RaiseUnexpectedAfterType(SSuggestTypeSyntaxOperator);
+    if PreviousEndsType and StartsStatement and not StartsNextMember and
+       not InComputedKey then
+      RaiseUnexpectedAfterType(SSuggestStatementAfterType);
 
     BeforePrevious := PreviousMeaningful;
     PreviousMeaningful := Token;

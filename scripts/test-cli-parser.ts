@@ -1529,6 +1529,7 @@ console.log("Malformed type annotations...");
       desc: "a statement in parentheses after an annotation with no semicolon",
       source: "class Foo {}\nlet ran = false;\nlet v: Foo\n(() => { ran = true; })();\nconsole.log(ran);\n",
       messageIncludes: 'Unexpected "(" after the type "Foo"',
+      line: 4,
     },
     // An asserted type is held to the same checks, so what follows it is not
     // erased with it either.
@@ -1551,11 +1552,13 @@ console.log("Malformed type annotations...");
       desc: "a statement in parentheses after an asserted type with no semicolon",
       source: "class Foo {}\nlet ran = false;\nconst x = 1 as Foo\n(() => { ran = true; })();\nconsole.log(ran);\n",
       messageIncludes: 'Unexpected "(" after the type "Foo"',
+      line: 4,
     },
     {
       desc: "a statement after an asserted type with no semicolon",
       source: 'class Foo {}\nconst v = 1 as Foo\nconsole.log("ran");\nconsole.log(v);\n',
       messageIncludes: 'Unexpected "console" after the type "Foo"',
+      line: 3,
     },
     {
       desc: "a name and a call after an asserted type",
@@ -1584,11 +1587,13 @@ console.log("Malformed type annotations...");
       desc: "a statement in parentheses after a void annotation with no semicolon",
       source: "let x = 1;\nlet v: void\n(x = 5);\nconsole.log(x);\n",
       messageIncludes: 'Unexpected "(" after the type "void"',
+      line: 3,
     },
     {
       desc: "a statement in parentheses after an asserted void with no semicolon",
       source: "let x = 1;\nconst w = 0 as void\n(x = 5);\nconsole.log(x);\n",
       messageIncludes: 'Unexpected "(" after the type "void"',
+      line: 3,
     },
     {
       desc: "a call after a member named by a keyword",
@@ -1618,10 +1623,125 @@ console.log("Malformed type annotations...");
       source: "let v: { a: get size } = 1;\nconsole.log(v);\n",
       messageIncludes: 'Unexpected "size" after the type "get"',
     },
+    // A type that ends in a bracket is complete too, so a name or a literal
+    // after it is not erased with it.
+    {
+      desc: "a statement after an asserted array type with no semicolon",
+      source: "let n = 0;\nconst v = 1 as Foo[]\nn++;\nconsole.log(n);\n",
+      messageIncludes: 'Unexpected "n" after a type',
+      line: 3,
+    },
+    {
+      desc: "a statement after an asserted type argument list with no semicolon",
+      source: "let n = 0;\nconst v = 1 as Foo<Bar>\nn++;\nconsole.log(n);\n",
+      messageIncludes: 'Unexpected "n" after a type',
+      line: 3,
+    },
+    {
+      desc: "an assignment after an array annotation with no semicolon",
+      source: "let ran = false;\nlet v: Foo[]\nran = true;\nconsole.log(ran, v);\n",
+      messageIncludes: 'Unexpected "ran" after a type',
+      line: 3,
+    },
+    {
+      desc: "a name after an asserted array type on its line",
+      source: "let n = 0;\nconst v = 1 as Foo[] n++;\nconsole.log(n);\n",
+      messageIncludes: 'Unexpected "n" after a type',
+      line: 2,
+    },
+    {
+      desc: "a name after an asserted object type on its line",
+      source: "let n = 0;\nconst v = 1 as { a: 1 } n++;\nconsole.log(n);\n",
+      messageIncludes: 'Unexpected "n" after a type',
+      line: 2,
+    },
+    // A keyword that starts a statement is the next statement as well.
+    {
+      desc: "an if statement after an asserted type with no semicolon",
+      source: "let n = 0;\nconst v = 1 as Foo\nif (true) { n = 2; }\nconsole.log(n);\n",
+      messageIncludes: 'Unexpected "if" after the type "Foo"',
+      line: 3,
+    },
+    {
+      desc: "a declaration after an asserted type with no semicolon",
+      source: "const v = 1 as Foo\nconst w = 2;\nconsole.log(w);\n",
+      messageIncludes: 'Unexpected "const" after the type "Foo"',
+      line: 2,
+    },
+    {
+      desc: "a return after an asserted type with no semicolon",
+      source: "const g = () => {\n  const v = 1 as Foo\n  return 7;\n};\nconsole.log(g());\n",
+      messageIncludes: 'Unexpected "return" after the type "Foo"',
+      line: 3,
+    },
+    {
+      desc: "a new expression after an annotation with no semicolon",
+      source: "class Foo {}\nlet v: Foo\nnew Foo();\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "new" after the type "Foo"',
+      line: 3,
+    },
+    {
+      desc: "an overload signature with no semicolon",
+      source: "function f(x: number): number\nfunction f(x: any): any { return x; }\nconsole.log(f(1));\n",
+      messageIncludes: 'Unexpected "function" after the type "number"',
+      line: 2,
+      args: ["--compat-function"],
+    },
+    // The other complete types: an object type, a template literal type, and
+    // a list that '>>' closes.
+    {
+      desc: "a call after an object type",
+      source: "let v: { a: number }(1) = 2;\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "(" after a type',
+    },
+    {
+      desc: "a call after a template literal type",
+      source: "let v: `a`(1) = 2;\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "(" after a type',
+    },
+    {
+      desc: "a call after two type argument lists closed at once",
+      source: "const v = 1 as Map<string, Array<number>>(1);\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "(" after a type',
+    },
+    {
+      desc: "a call after a member's type that goes on with a '.' on the next line",
+      source: "let v: {\n  a: Foo\n    .Bar(1)\n} = 1;\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "(" after the type "Bar"',
+      line: 3,
+    },
+    // A word spelled like a type operator names a type at the end of its
+    // line, and after `typeof`.
+    {
+      desc: "a statement in parentheses after a type named asserts with no semicolon",
+      source: "let x = 1;\nlet v: asserts\n(x = 5);\nconsole.log(x);\n",
+      messageIncludes: 'Unexpected "(" after the type "asserts"',
+      line: 3,
+    },
+    {
+      desc: "a call after a type query of a name spelled like an operator",
+      source: "const is = 1;\nlet v: typeof is(1) = 2;\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "(" after the type "is"',
+    },
+    // On the type's own line nothing ends the statement, with ASI or without.
+    {
+      desc: "a call after an asserted type under ASI",
+      source: "class Foo {}\nconst calls = []\nconst note = (n) => { calls.push(n); return n }\nconst v = note as Foo(note(1))\nconsole.log(calls)\n",
+      messageIncludes: 'Unexpected "(" after the type "Foo"',
+      line: 4,
+      args: ["--compat-asi"],
+    },
+    {
+      desc: "a name after an asserted array type on its line under ASI",
+      source: "let n = 0\nconst v = 1 as Foo[] n++\nconsole.log(n)\n",
+      messageIncludes: 'Unexpected "n" after a type',
+      line: 2,
+      args: ["--compat-asi"],
+    },
   ] as const;
 
-  for (const { desc, source, messageIncludes } of malformed)
-    assertSyntaxError(source, desc, [], { messageIncludes });
+  for (const { desc, source, messageIncludes, line, args } of malformed)
+    assertSyntaxError(source, desc, [...(args ?? [])], { messageIncludes, line });
 
   // assertSyntaxError feeds the source over stdin, which the
   // pipeline names `<stdin>`; the accepted forms below are written to a `.ts`
@@ -1631,10 +1751,10 @@ console.log("Malformed type annotations...");
   {
     const tmp = mkdtemp("goccia-type-annotations-rejected-");
     try {
-      for (const { desc, source, messageIncludes } of malformed) {
+      for (const { desc, source, messageIncludes, args } of malformed) {
         const path = join(tmp, "malformed.ts");
         writeFileSync(path, source);
-        const res = await $`${RUNNER} ${path} 2>&1`.quiet().nothrow();
+        const res = await $`${RUNNER} ${[...(args ?? [])]} ${path} 2>&1`.quiet().nothrow();
         const out = res.text();
         if (res.exitCode === 0)
           throw new Error(`${desc} (.ts file) should be rejected, got exit 0`);

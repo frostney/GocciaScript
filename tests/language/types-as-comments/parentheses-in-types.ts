@@ -177,6 +177,90 @@ describe("object type members on lines of their own", () => {
 
     expect(point.x + point.y).toBe(3);
   });
+
+  test("a property on the line after a function-typed property", () => {
+    let handler: {
+      callback: (x: number) => void
+      count: number
+    } | undefined;
+
+    expect(handler).toBeUndefined();
+  });
+
+  test("an optional method", () => {
+    let handler: { reset?(): void } | undefined;
+
+    expect(handler).toBeUndefined();
+  });
+
+  test("an index signature on the line after a property", () => {
+    let record: {
+      size: number
+      [key: string]: unknown
+    } | undefined;
+
+    expect(record).toBeUndefined();
+  });
+
+  test("a method with a computed name on the line after a property", () => {
+    let iterable: {
+      size: number
+      [Symbol.iterator](): unknown
+    } | undefined;
+
+    expect(iterable).toBeUndefined();
+  });
+
+  test("a call in a computed key", () => {
+    let keyed: { [Symbol.for("kind")]: string } | undefined;
+
+    expect(keyed).toBeUndefined();
+  });
+});
+
+describe("a name spelled like a type operator", () => {
+  test("a method on the line after a type query of a name spelled is", () => {
+    const is = 1;
+    let queried: {
+      kind: typeof is
+      reset(): void
+    } | undefined;
+
+    expect(queried).toBeUndefined();
+    expect(is).toBe(1);
+  });
+
+  test("a method on the line after a type named declare", () => {
+    let declared: {
+      kind: declare
+      reset(): void
+    } | undefined;
+
+    expect(declared).toBeUndefined();
+  });
+
+  test("a method on the line after a type named from", () => {
+    let sourced: {
+      kind: from
+      reset(): void
+    } | undefined;
+
+    expect(sourced).toBeUndefined();
+  });
+
+  test("a type predicate whose type is in parentheses on the next line", () => {
+    const isText = (value: unknown): value is
+      (string | number) => typeof value !== "object";
+
+    expect(isText("a")).toBe(true);
+  });
+
+  test("an abstract constructor type whose new is on the next line", () => {
+    let maker: abstract
+      new (value: number) => Box = Box;
+
+    expect(new maker(2).double()).toBe(4);
+  });
 });
 
 describe("a parenthesis in an asserted type", () => {

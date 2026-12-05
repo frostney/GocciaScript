@@ -245,17 +245,20 @@ An assignment operator ends the type too and assigns to the asserted target, the
 
 ## Code After a Complete Type
 
-A type is erased, so nothing written after it may run as part of it. A `(` that follows a complete type is a `SyntaxError`, in an annotation and in the type of an `as` or `satisfies` assertion alike, where erasing it with the type would drop a call or a whole statement:
+A type is erased, so nothing written after it may run as part of it. A `(`, a name, a literal or a keyword that starts a statement is a `SyntaxError` when it follows a complete type, in an annotation and in the type of an `as` or `satisfies` assertion alike, where erasing it with the type would drop a call or a whole statement:
 
 ```typescript
 const area = shape as Shape.area();   // SyntaxError: Unexpected "(" after the type "area"
 const size = (shape as Shape).area(); // calls area on the asserted value
 let total: number (compute());        // SyntaxError: Unexpected "(" after the type "number"
+const list = input as string[] count; // SyntaxError: Unexpected "count" after a type
 ```
 
-A type is complete after a name, a literal, `void`, a closing bracket or the `>` of a type argument list. A `(` anywhere else is type syntax and stays: a function or constructor type's parameters, a parenthesized type, and in an object type the parameters of a call, method or accessor signature (`{ area(): number }`), which come before the member's `:`. After that `:` a member's type is a type like any other: `{ area: number(1) }` is a `SyntaxError`.
+A type is complete after a name, a literal, `void`, a closing bracket or the `>` of a type argument list. A word spelled like a type operator is a name where TypeScript reads it as one: after a `.` (`Shapes.default`), after `typeof` (`typeof is`), and at the end of a line for `asserts`, `abstract`, `out` and `declare`, and for an `is` or `satisfies` that no type comes before. `keyof`, `readonly`, `unique` and `infer` always take the type after them, on the next line too.
 
-TypeScript rejects the same forms when the `(` is on the line of the type. Where a line break comes before the `(`, TypeScript ends the statement at the break. GocciaScript does that with [ASI](#automatic-semicolon-insertion-and-type-syntax); without it the statement has no end, and the `(` is this `SyntaxError`.
+A `(` anywhere else is type syntax and stays: a function or constructor type's parameters, a parenthesized type, and in an object type the parameters of a call, method or accessor signature (`{ area(): number }`), which come before the member's `:`. After that `:` a member's type is a type like any other: `{ area: number(1) }` is a `SyntaxError`. A member's computed key holds an expression, so a call there stays as well: `{ [Symbol.for("kind")]: string }`.
+
+TypeScript rejects the same forms when they are on the line of the type. Where a line break comes first, TypeScript ends the statement at the break. GocciaScript does that with [ASI](#automatic-semicolon-insertion-and-type-syntax); without it the statement has no end, and what follows the type is this `SyntaxError`. So without ASI an overload signature needs its semicolon: `function area(shape: Circle): number` with the next `function area` on the line below is `Unexpected "function" after the type "number"`.
 
 An asserted type is held to the checks an annotation's type is: `1 as string number` is a `SyntaxError`, as `let n: string number` is. The members of an object type may be separated by line breaks instead of `;` or `,`, and `get` and `set` accessors are members too.
 
