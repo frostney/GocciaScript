@@ -1,5 +1,5 @@
 /*---
-description: A type declaration broken across lines is erased whole under ASI instead of ending at the line break
+description: Where a type declaration broken across lines ends under ASI
 features: [automatic-semicolon-insertion, types-as-comments]
 ---*/
 
@@ -17,6 +17,12 @@ export type ExportedUnit = typeof exportedShapes
   .unit
 
 const exportedUnit = exportedShapes.unit
+
+// An import alias is only valid at module scope too.
+import type AliasedUnit = exportedShapes
+  .unit
+
+const aliasedUnit = exportedShapes.unit
 
 describe("ASI type declarations", () => {
   test("a union with leading pipes is erased whole", () => {
@@ -135,6 +141,36 @@ describe("ASI type declarations", () => {
 
   test("an exported qualified name broken before its dot is erased whole", () => {
     expect(exportedUnit).toBe(1);
+  });
+
+  test("an import alias broken before its dot is erased whole", () => {
+    expect(aliasedUnit).toBe(1);
+  });
+
+  test("a declared constant's type query broken before its dot is erased whole", () => {
+    const shapes = { unit: 1 }
+
+    declare const declaredUnit: typeof shapes
+      .unit
+
+    const kept = shapes.unit
+
+    expect(kept).toBe(1);
+  });
+
+  test("a type query of `this` broken before its dot is erased whole", () => {
+    class Shapes {
+      unit = 1
+
+      read() {
+        type Unit = typeof this
+          .unit
+
+        return this.unit
+      }
+    }
+
+    expect(new Shapes().read()).toBe(1);
   });
 
   test("the statement after an erased multi-line type still runs", () => {
