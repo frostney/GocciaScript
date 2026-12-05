@@ -72,7 +72,7 @@ Bytecode files use the `.gbc` extension (`Goccia.Artifact`).
 
 ## Opcode Layout
 
-`TOp` declares 169 opcodes, grouped by purpose rather than by hotness:
+`TOp` declares 176 opcodes, grouped by purpose rather than by hotness:
 
 - loads and moves, upvalues, globals and global lexical bindings (`opGetGLex`, `opSetGLex`)
 - property and element access through inline caches, `delete`, `in`, `instanceof`, `super` references
@@ -221,6 +221,7 @@ The compiler lowers syntax to existing instructions where a dedicated opcode wou
 - `?.`, `??` and `??=` compile to `opJNullish` and `opJNotNullish` jumps
 - `&&`, `||` and `!` in a condition become chains of jumps on each operand (`BranchTrue`, `BranchFalse`), except under coverage, which keeps each operator's branch records
 - `for-of` uses `opGetIter`, `opIterNext` and `opIterClose`; `for-in` uses `opForIn`, whose key iterator steps without a call
+- array destructuring in a declaration whose elements are plain names (or elisions) first tests its source with `opJNotArrIdx`: a plain array that an intrinsic array iterator would read the same way (its first elements present, no `return` for the closing to call) has those elements read by index with `opGetElem`; any other source takes the iterator path
 - `using` and `await using` call the disposal helpers (`Goccia.Disposal`) held under internal keys on the global object
 - decorators, enums and pattern matching call helpers of the `builtins5` prelude through `opIntrinsic` (`INTRINSIC_*` in `Goccia.VM`)
 - in a prelude, a call of `CreateDataPropertyOrThrow(O, P, V)`, a name no declaration shadows, is `opDefFieldC`, the

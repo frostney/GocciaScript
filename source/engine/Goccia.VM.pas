@@ -2776,57 +2776,63 @@ end;
   array or a string iterator over the intrinsic prototypes): IteratorClose's GetMethod(iterator, "return") is
   undefined. The last chain that held is cached by shape and version (a prototype change gives a new shape, a
   property added to a dictionary shape a new version) }
-threadvar
-  IRShapes: array[0..3] of PShape;
-  IRVers: array[0..3] of Cardinal;
-  IRLen: Integer;
+type
+  TIterReturnChain = record
+    Shapes: array[0..3] of PShape;
+    Vers: array[0..3] of Cardinal;
+    Len: Integer;
+  end;
 
-function IterReturnAbsentSlow(O: PObj): Boolean;
+threadvar
+  IRClose: TIterReturnChain;     { IteratorCloseV's chain }
+  IRArrDestr: TIterReturnChain;  { ArrDestrOk's chain, from %ArrayIteratorPrototype% }
+
+function IterReturnAbsentSlow(O: PObj; var C: TIterReturnChain): Boolean;
 var S: PShape; P: TValue; N: Integer;
 begin
-  IRLen := 0;
+  C.Len := 0;
   N := 0;
   S := O^.Shape;
   while True do
   begin
-    if (N > High(IRShapes)) or (ShapeLookup(S, AtomReturn) >= 0) then Exit(False);
-    IRShapes[N] := S;
-    IRVers[N] := S^.Version;
+    if (N > High(C.Shapes)) or (ShapeLookup(S, AtomReturn) >= 0) then Exit(False);
+    C.Shapes[N] := S;
+    C.Vers[N] := S^.Version;
     Inc(N);
     P := S^.Proto;
     if not IsObject(P) then Break;
     if ObjOf(P)^.OKind <> okPlain then Exit(False);
     S := ObjOf(P)^.Shape;
   end;
-  IRLen := N;
+  C.Len := N;
   Result := True;
 end;
 
-function IterReturnAbsent(O: PObj): Boolean;
+function IterReturnAbsent(O: PObj; var C: TIterReturnChain): Boolean;
 var S: PShape; P: TValue; N: Integer;
 begin
   S := O^.Shape;
   N := 0;
-  while N < IRLen do
+  while N < C.Len do
   begin
-    if (S <> IRShapes[N]) or (S^.Version <> IRVers[N]) then Break;
+    if (S <> C.Shapes[N]) or (S^.Version <> C.Vers[N]) then Break;
     Inc(N);
     P := S^.Proto;
     if not IsObject(P) then
     begin
-      if N = IRLen then Exit(True);
+      if N = C.Len then Exit(True);
       Break;
     end;
     S := ObjOf(P)^.Shape;
   end;
-  Result := IterReturnAbsentSlow(O);
+  Result := IterReturnAbsentSlow(O, C);
 end;
 
 function IteratorCloseV(It: TValue; Throwing: Boolean): Boolean;
 var Ret, R, Saved, V: TValue; Done: Boolean;
 begin
   { an array or string iterator with no "return" anywhere on its chain: nothing to call (a throw stays pending) }
-  if IsObject(It) and (ObjOf(It)^.OKind = okIterator) and IterReturnAbsent(ObjOf(It)) then Exit(not Throwing);
+  if IsObject(It) and (ObjOf(It)^.OKind = okIterator) and IterReturnAbsent(ObjOf(It), IRClose) then Exit(not Throwing);
   if IsObject(It) and (ObjOf(It)^.OKind = okGenerator) and GenCloseIntact(ObjOf(It)) then
   begin
     if Throwing then
@@ -2917,6 +2923,26 @@ begin
   Result := (AISlotA >= 0) and (AISlotB >= 0) and ((A^.Shape^.PFlags[AISlotA] and pfAccessor) = 0) and
     ((B^.Shape^.PFlags[AISlotB] and pfAccessor) = 0) and (GetSlot(A, AISlotA) = ArrayValuesFnPublic) and
     (GetSlot(B, AISlotB) = ArrayIterNextFn);
+end;
+
+{ array destructuring of N elements may read V's first N elements by index (opJNotArrIdx): V is an array whose
+  prototype is %Array.prototype%, with no own @@iterator, so GetIterator makes an intrinsic array iterator
+  (ArrayIterationIntact); its first N elements are present data elements, so each of the N steps reads one
+  without running code and none ends the iteration; and no "return" on %ArrayIteratorPrototype%'s chain, so
+  closing the unfinished iterator after the N steps calls nothing }
+function ArrDestrOk(V: TValue; N: Integer): Boolean;
+var O: PObj; E: PValueArray; I: Integer;
+begin
+  Result := False;
+  if not IsObject(V) then Exit;
+  O := ObjOf(V);
+  if (O^.OKind <> okArray) or (O^.Shape^.Proto <> ArrayProto) then Exit;
+  E := O^.Elements;
+  if (E = nil) or (Integer(E^.Len) < N) then Exit;
+  for I := 0 to N - 1 do
+    if E^.Data[I] = VHole then Exit;
+  if ShapeLookup(O^.Shape, SymKey(SymIterator)) >= 0 then Exit;
+  Result := ArrayIterationIntact and IterReturnAbsent(ObjOf(ArrayIteratorProto), IRArrDestr);
 end;
 
 threadvar
@@ -11279,6 +11305,7 @@ LReload:
       opJNotNullish: if (R[A] <> VUndefined) and (R[A] <> VNull) then begin CI := SarInt64(Int64(I), 40); Inc(PC, CI); if CI < 0 then goto LBackEdge; end;
       opJUndef: if R[A] = VUndefined then begin CI := SarInt64(Int64(I), 40); Inc(PC, CI); if CI < 0 then goto LBackEdge; end;
       opJNotUndef: if R[A] <> VUndefined then begin CI := SarInt64(Int64(I), 40); Inc(PC, CI); if CI < 0 then goto LBackEdge; end;
+      opJNotArrIdx: if not ArrDestrOk(R[A], (I shr 24) and $FFFF) then begin CI := SarInt64(Int64(I), 40); Inc(PC, CI); if CI < 0 then goto LBackEdge; end;
       opJNLt, opJNLe, opJNGt, opJNGe:
         begin
           VA := R[A];

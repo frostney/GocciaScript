@@ -352,7 +352,7 @@ end;
 function JitBackJump(I: QWord): Boolean;
 begin
   Result := (TOp(I and $FF) in [opJmp, opJT, opJF, opJNullish, opJNotNullish, opJUndef, opJNotUndef, opJNLt, opJNLe,
-    opJNGt, opJNGe, opJSEq, opJNSEq]) and (SarInt64(Int64(I), 40) < 0);
+    opJNGt, opJNGe, opJSEq, opJNSEq, opJNotArrIdx]) and (SarInt64(Int64(I), 40) < 0);
 end;
 
 procedure CmpBMI(Base, Disp: Integer; Imm: Byte);      { cmp byte [Base + Disp], Imm }
@@ -4038,6 +4038,15 @@ begin
         JB($F7); JB($F1);                                   { div ecx }
         JRex(False, jAX, 0, jDX); JB($8B); JModRR(jAX, jDX);  { mov eax, edx }
         StoreInt(A);
+      end;
+    opJNotArrIdx:
+      begin
+        { ArrDestrOk reads and calls nothing that runs code or allocates }
+        MovRM(jDI, jBX, A * 8);
+        MovRI(jSI, B);
+        CallAbs(@ArrDestrOk);
+        JB($84); JB($C0);                                { test al, al }
+        JccPC(ccE, PC + 1 + C);
       end;
     opJUndef, opJNotUndef, opJNullish, opJNotNullish:
       begin

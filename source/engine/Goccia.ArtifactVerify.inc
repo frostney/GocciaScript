@@ -208,7 +208,7 @@ begin
       opAddI, opSubI, opIncI, opBitAndI, opBitOrI, opBitXorI, opShlI, opShrI, opUShrI: begin Reg(A); Reg(B); end;
       opToPropKey: begin Reg(A); Reg(B); if C <> 0 then Reg(C - 1); end;
       opJmp: Jump(CS);
-      opJT, opJF, opJNullish, opJNotNullish, opJUndef, opJNotUndef: begin Reg(A); Jump(CS); end;
+      opJT, opJF, opJNullish, opJNotNullish, opJUndef, opJNotUndef, opJNotArrIdx: begin Reg(A); Jump(CS); end;
       opJNLt, opJNLe, opJNGt, opJNGe, opJNSEq, opJSEq: begin Reg(A); Reg(B); Jump(CS); end;
       opCall, opNew, opSuperCall:
         begin
@@ -410,7 +410,7 @@ begin
           Visit(PC + 1, N - 1);
         end;
       opJT, opJF, opJNullish, opJNotNullish, opJUndef, opJNotUndef, opJNLt, opJNLe, opJNGt, opJNGe, opJNSEq,
-      opJSEq, opIterNext, opIterUnpack, opAsyncIterReturn:
+      opJSEq, opJNotArrIdx, opIterNext, opIterUnpack, opAsyncIterReturn:
         begin
           Visit(PC + 1 + CS, N);
           Visit(PC + 1, N);
@@ -430,7 +430,7 @@ begin
     begin
       Op := InsOp(T^.Code[PC]);
       if Op in [opJmp, opJT, opJF, opJNullish, opJNotNullish, opJUndef, opJNotUndef, opJNLt, opJNLe, opJNGt,
-        opJNGe, opJNSEq, opJSEq, opIterNext, opIterUnpack, opAsyncIterReturn, opTry] then
+        opJNGe, opJNSEq, opJSEq, opJNotArrIdx, opIterNext, opIterUnpack, opAsyncIterReturn, opTry] then
         if (PC < Prologue) <> (PC + 1 + InsC(T^.Code[PC]) <= Prologue) then
           Reject(T, PC, 'jump into or around the function''s prologue');
     end;

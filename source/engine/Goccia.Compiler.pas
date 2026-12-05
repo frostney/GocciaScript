@@ -8685,7 +8685,7 @@ type
                                                4 super (EvalSuperRef: O the base, K the key operand) }
 var Save, V, It, I, J, K, Tmp, Exc, H, RS: Integer; OP: TGocciaObjectDestructuringPattern; AP: TGocciaArrayDestructuringPattern;
   Prop: TGocciaDestructuringProperty; Name: UnicodeString; Keys, CompKeys: array of Integer; R: Integer; HasRest: Boolean;
-  Ref: TRef;
+  Ref: TRef; Idx: Boolean; Slow, Done: Integer;
   { 13.15.5.5 / 13.15.5.6: an assignment target that is not a pattern is evaluated (its reference: the base and the
     key, not yet ToPropertyKey'd) before the value is read; PutValue comes after the initializer }
   function EvalRef(Pat: TGocciaDestructuringPattern): TRef;
@@ -8921,6 +8921,33 @@ begin
         if TGocciaRestDestructuringPattern(AP.Elements[I]).Argument is TGocciaAssignmentDestructuringPattern then
           raise EEarlySyntaxError.Create('Rest element may not have a default initializer');
       end;
+    { a declaration of plain names (no default, rest or nested pattern): when Src is an array an intrinsic
+      iterator would read the same way (opJNotArrIdx), its first elements read by index, then bound; neither the
+      reads nor the bindings run code, so no step is observable apart from the values bound }
+    Idx := Declare and (AP.Elements.Count > 0) and (AP.Elements.Count <= 16);
+    if Idx then
+      for I := 0 to AP.Elements.Count - 1 do
+        if (AP.Elements[I] <> nil) and not (AP.Elements[I] is TGocciaIdentifierDestructuringPattern) then
+          Idx := False;
+    if Idx then
+    begin
+      Slow := EmitJ(opJNotArrIdx, Src, AP.Elements.Count);
+      RS := FS.FreeReg;
+      K := AllocReg;
+      V := AllocRegs(AP.Elements.Count);
+      for I := 0 to AP.Elements.Count - 1 do
+        if AP.Elements[I] <> nil then
+        begin
+          LoadNumber(I, K);
+          Emit(Ins(opGetElem, V + I, Src, K));
+        end;
+      Ref.Kind := 0;
+      for I := 0 to AP.Elements.Count - 1 do
+        if AP.Elements[I] <> nil then Target(AP.Elements[I], V + I, Ref);
+      FreeTo(RS);
+      Done := EmitJ(opJmp, 0, 0);
+      PatchHere(Slow);
+    end;
     It := AllocReg;
     AllocReg;   { the iterator record's next method }
     Exc := AllocReg;
@@ -8961,6 +8988,7 @@ begin
     Emit(Ins(opIterCloseThrow, It, Exc, 1));
     Emit(Ins(opThrow, Exc, 0, 0));
     PatchHere(K);
+    if Idx then PatchHere(Done);
   end
   else if P is TGocciaIdentifierDestructuringPattern then
   begin

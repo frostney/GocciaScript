@@ -857,7 +857,7 @@ begin
         Ins_ := T^.Code[I];
         Op := InsOp(Ins_);
         if Op in [opJmp, opJT, opJF, opJNullish, opJNotNullish, opJUndef, opJNotUndef, opJNLt, opJNLe, opJNGt, opJNGe,
-          opJNSEq, opJSEq, opIterNext, opIterUnpack, opAsyncIterReturn, opTry, opTemplateObj] then Continue;
+          opJNSEq, opJSEq, opJNotArrIdx, opIterNext, opIterUnpack, opAsyncIterReturn, opTry, opTemplateObj] then Continue;
         V := Rnd(T^.MaxRegs);
         Field := Rnd(3);
         case Field of

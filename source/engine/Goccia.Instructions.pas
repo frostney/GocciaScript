@@ -128,6 +128,8 @@ type
     ,opCovFn                 { nothing: under coverage, an Istanbul function counter at the start of a function's body: the
                                function registered at index C is called }
     ,opMapArgTypes           { attach the parameter type codes in Consts[C] to the arguments object in R[A] }
+    ,opJNotArrIdx            { jump C unless array destructuring of B elements may read R[A]'s first B elements by
+                               index instead of through an iterator (Goccia.VM ArrDestrOk) }
   );
 
   PFuncTemplate = ^TFuncTemplate;

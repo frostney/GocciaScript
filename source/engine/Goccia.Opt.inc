@@ -504,7 +504,7 @@ end;
 function OIsCondJump(Op: TOp): Boolean;
 begin
   Result := Op in [opJT, opJF, opJNullish, opJNotNullish, opJUndef, opJNotUndef, opJNLt, opJNLe, opJNGt, opJNGe,
-    opJNSEq, opJSEq];
+    opJNSEq, opJSEq, opJNotArrIdx];
 end;
 
 { the registers an instruction the tier takes reads (-1 none) }
@@ -518,7 +518,7 @@ begin
     opAddI, opSubI, opIncI, opBitAndI, opBitOrI, opBitXorI, opShlI, opShrI, opUShrI: R1 := OB_(I);
     opAdd, opSub, opMul, opDiv, opMod, opBitAnd, opBitOr, opBitXor, opShl, opShr, opUShr,
     opEq, opNe, opSEq, opSNe, opLt, opLe, opGt, opGe, opGetElem: begin R1 := OB_(I); R2 := OCU(I); end;
-    opJT, opJF, opJNullish, opJNotNullish, opJUndef, opJNotUndef, opCheckHole: R1 := OA(I);
+    opJT, opJF, opJNullish, opJNotNullish, opJUndef, opJNotUndef, opJNotArrIdx, opCheckHole: R1 := OA(I);
     opGetProp, opGetLength, opGetMethod: R1 := OB_(I);
     opCall: begin R1 := OA(I); R2 := OA(I) + 2; end;   { (an intrinsic Math call: the callee and its argument) }
     opJNLt, opJNLe, opJNGt, opJNGe, opJNSEq, opJSEq: begin R1 := OA(I); R2 := OB_(I); end;
@@ -2181,8 +2181,8 @@ begin
         opCall, opNew: for R := OA(I) to ORegs - 1 do W(R);
         opGetMethod: if OA(I) + 1 < ORegs then W(OA(I) + 1);
         opNop, opJmp, opJT, opJF, opJNullish, opJNotNullish, opJUndef, opJNotUndef, opJNLt, opJNLe, opJNGt, opJNGe,
-        opJNSEq, opJSEq, opSetProp, opSetElem, opDefProp, opDefField, opDefFieldC, opCheckHole, opRet, opRetUndef,
-        opThrow, opThrowConst: ;
+        opJNSEq, opJSEq, opJNotArrIdx, opSetProp, opSetElem, opDefProp, opDefField, opDefFieldC, opCheckHole, opRet,
+        opRetUndef, opThrow, opThrowConst: ;
       else
         if (OWrites(I) < 0) and (OA(I) < ORegs) then W(OA(I));
       end;
