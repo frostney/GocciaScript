@@ -213,7 +213,7 @@ into the old space, where nothing moves. `goccia --test` grants the permissions 
 
 ### fetch
 
-`fetch` is `prelude/fetch.js`'s, over `Goccia.Fetch`: the URL's host is judged by the net capability before the call
+`fetch` is `prelude/fetch.js`'s, which answers a `data:` URL itself ([data: URLs](../built-ins-fetch.md#data-urls)) and sends every other request over `Goccia.Fetch`: the URL's host is judged by the net capability before the call
 returns, as [Fetch Runtime APIs](../built-ins-fetch.md) describes, and without an embedder's
 [fetch transport](../embedding.md#fetch-transport) each request runs on a worker thread through the shared HTTP
 client, which checks the capability again on every hop and against every resolved address. Those hop decisions are

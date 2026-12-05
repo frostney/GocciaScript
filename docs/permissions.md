@@ -331,7 +331,7 @@ RunResult := Engine.Run('/srv/app/main.js', Source);
 | `.Grants`, `.Allows`, `.AllowsPath`, `.AllowsUnscoped`, `.AllowsNetHost`, `.AllowsNetAddress`, `.NodeModulesCeiling`, `.DeniesAll`, `.DeniesPath`, `.DeniesNodeModules`, `.AllowsProviderPackage`, `.ProviderPackageDenyScope` | Queries |
 | `.ExplainNetHostDenial` | The host-side reason a net host is refused, for audit |
 | `.ToJSON` | The layers, as `capabilities.effective` reports them |
-| `TGocciaEngine.Capabilities` | The run's set; set it before the host is prepared. With it, module reads are judged by its `read` scopes and the module-graph exemption, `fetch` by its `net` scopes, and the `FFI` global is installed when it grants `ffi`. Without it, module reads are not judged, every `fetch` is refused and there is no `FFI` |
+| `TGocciaEngine.Capabilities` | The run's set; set it before the host is prepared. With it, module reads are judged by its `read` scopes and the module-graph exemption, `fetch` by its `net` scopes, and the `FFI` global is installed when it grants `ffi`. Without it, module reads are not judged, every network `fetch` is refused (a [`data:` URL](built-ins-fetch.md#data-urls) is answered locally) and there is no `FFI` |
 | `Engine.ProjectRoot` | The exemption's project directory; override before running |
 | `Engine.FetchMaxResponseBytes` | Response-body ceiling for `fetch` (0 = default, 8 MiB) |
 | `Engine.AuditSink` | Receives each capability decision of the run ([Capability Audit](capability-audit.md)) |

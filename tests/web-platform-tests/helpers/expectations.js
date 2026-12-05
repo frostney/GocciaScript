@@ -8,13 +8,24 @@
 //   needs a DOM, a server or an API GocciaScript does not ship. It is skipped.
 //
 // #2596: the global object is not an EventTarget.
-// #2645: fetch() refuses data: URLs.
 export default {
   "encoding/encodeInto.any.js": {
     "encodeInto() and a detached output buffer": { leftOut: "needs MessageChannel, which GocciaScript does not ship (#1562)" },
   },
   "dom/events/EventTarget-removeEventListener.any.js": {
     "removing a null event listener should succeed": { issue: 2596 },
+  },
+  "FileAPI/blob/Blob-constructor-detached-buffer.any.js": {
+    "Blob from a detached ArrayBufferView should be empty": { leftOut: "needs MessageChannel, which GocciaScript does not ship (#1562)" },
+    "Blob from a detached ArrayBufferView with offset should be empty": { leftOut: "needs MessageChannel, which GocciaScript does not ship (#1562)" },
+    "Blob from a detached ArrayBuffer should be empty": { leftOut: "needs MessageChannel, which GocciaScript does not ship (#1562)" },
+    "Blob from a detached ArrayBufferView mixed with string, detached part ignored": { leftOut: "needs MessageChannel, which GocciaScript does not ship (#1562)" },
+  },
+  "FileAPI/blob/Blob-constructor.any.js": {
+    "Passing a FrozenArray as the blobParts array should work (FrozenArray<MessagePort>).": { leftOut: "needs MessageChannel, which GocciaScript does not ship (#1562)" },
+  },
+  "FileAPI/blob/Blob-newobject.any.js": {
+    "Blob.stream() returns [NewObject]": { leftOut: "Blob.stream() needs ReadableStream, which GocciaScript does not ship (#1562)" },
   },
   "html/webappapis/atob/base64.any.js": {
     "atob() setup.": { leftOut: "its atob() subtests come from fetch/data-urls/resources/base64.json, which it fetches from wptserve by a relative URL" },
@@ -34,15 +45,6 @@ export default {
   },
   "fetch/api/basic/historical.any.js": {
     "'type' getter should not exist on Request objects": { leftOut: "constructs a Request, which GocciaScript does not ship" },
-  },
-  "fetch/api/basic/scheme-data.any.js": {
-    "Fetching data:,response%27s%20body is OK": { issue: 2645 },
-    "Fetching data:,response%27s%20body is OK (same-origin)": { issue: 2645 },
-    "Fetching data:,response%27s%20body is OK (cors)": { issue: 2645 },
-    "Fetching data:text/plain;base64,cmVzcG9uc2UncyBib[...] is OK": { issue: 2645 },
-    "Fetching data:image/png;base64,cmVzcG9uc2UncyBib2[...] is OK": { issue: 2645 },
-    "Fetching [POST] data:,response%27s%20body is OK": { issue: 2645 },
-    "Fetching [HEAD] data:,response%27s%20body is OK": { issue: 2645 },
   },
   "fetch/api/basic/stream-safe-creation.any.js": {
     "throwing Object.prototype.start accessor should not affect stream creation by 'fetch'": { leftOut: "fetches the test's own location, which wptserve serves" },
@@ -150,7 +152,6 @@ export default {
     "Trying to consume bad JSON text as JSON: '['": { leftOut: "constructs a Request, which GocciaScript does not ship" },
   },
   "fetch/api/response/json.any.js": {
-    "Ensure the correct JSON parser is used": { issue: 2645 },
     "Ensure UTF-16 results in an error": { leftOut: "fetches from wptserve by a relative URL" },
   },
   "fetch/api/response/response-clone.any.js": {

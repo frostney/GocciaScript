@@ -41,6 +41,7 @@
   const MapPrototypeForEach = uncurryThis(Map.prototype.forEach);
   const promiseResolve = Promise.resolve, promiseReject = Promise.reject;
   const PromiseResolve = (v) => apply(promiseResolve, Promise, [v]), PromiseReject = (e) => apply(promiseReject, Promise, [e]);
+  const queueMicrotaskFn = G.queueMicrotask;
   const TAP = Object.getPrototypeOf(Uint8Array.prototype), DVP = DataView.prototype;
   const TypedArrayPrototypeSet = uncurryThis(TAP.set);
   const taTag = uncurryThis(getter(TAP, SymToStringTag));
@@ -741,10 +742,166 @@
   shared.Response = Response;
   shared.makeResponse = makeResponse;
 
+  // ---------------- data: URLs ----------------
+  // WHATWG Fetch, the data: URL processor, and the MIME type parser and serializer of WHATWG MIME Sniffing
+  const urlProtocol = uncurryThis(getter(G.URL.prototype, 'protocol'));
+  const atobFn = G.atob, StringFromCharCode = String.fromCharCode;
+  const StringPrototypeCharCodeAt = uncurryThis(String.prototype.charCodeAt);
+  const isASCIISpace = (c) => c === '\t' || c === '\n' || c === '\f' || c === '\r' || c === ' ';
+  // The checks below loop over code units rather than run a RegExp, whose match would replace the script's
+  // RegExp.$1 and lastMatch.
+  const TOKEN_PUNCTUATION = "!#$%&'*+-.^_`|~";
+  const isTokenChar = (c) => {
+    if ((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) return true;
+    for (let i = 0; i < TOKEN_PUNCTUATION.length; i++) if (TOKEN_PUNCTUATION[i] === c) return true;
+    return false;
+  };
+  const isToken = (v) => {
+    if (v === '') return false;
+    for (let i = 0; i < v.length; i++) if (!isTokenChar(v[i])) return false;
+    return true;
+  };
+  // code points a parameter value may hold: HTAB, SP to ~, and U+0080 to U+00FF
+  const isQuotedStringTokens = (v) => {
+    for (let i = 0; i < v.length; i++) {
+      const c = v[i];
+      if (!(c === '\t' || (c >= '\x20' && c <= '\x7e') || (c >= '\x80' && c <= '\xff'))) return false;
+    }
+    return true;
+  };
+  const substring = (v, from, to) => { let r = ''; for (let i = from; i < to; i++) r += v[i]; return r; };
+  // where a MIME type's ";" followed by zero or more spaces and an ASCII case-insensitive "base64" ending starts,
+  // or -1
+  const base64SuffixStart = (m) => {
+    const n = m.length;
+    if (n < 7 || StringPrototypeToLowerCase(substring(m, n - 6, n)) !== 'base64') return -1;
+    let i = n - 7;
+    while (i >= 0 && m[i] === ' ') i--;
+    return i >= 0 && m[i] === ';' ? i : -1;
+  };
+  const trimEnd = (v, isSpace) => { let b = v.length; while (b > 0 && isSpace(v[b - 1])) b--; return substring(v, 0, b); };
+  // a MIME type record { type, subtype, params: [[name, value]] }, or null on failure
+  function parseMIMEType(input) {
+    let a = 0, b = input.length;
+    while (a < b && isHTTPSpace(input[a])) a++;
+    while (b > a && isHTTPSpace(input[b - 1])) b--;
+    const s = substring(input, a, b);
+    let p = 0;
+    let type = '';
+    while (p < s.length && s[p] !== '/') type += s[p++];
+    if (!isToken(type) || p >= s.length) return null;
+    p++;
+    let subtype = '';
+    while (p < s.length && s[p] !== ';') subtype += s[p++];
+    subtype = trimEnd(subtype, isHTTPSpace);
+    if (!isToken(subtype)) return null;
+    const params = [];
+    while (p < s.length) {
+      p++;
+      while (p < s.length && isHTTPSpace(s[p])) p++;
+      let name = '';
+      while (p < s.length && s[p] !== ';' && s[p] !== '=') name += s[p++];
+      name = StringPrototypeToLowerCase(name);
+      if (p < s.length) {
+        if (s[p] === ';') continue;
+        p++;
+      }
+      if (p >= s.length) break;
+      let value = '';
+      if (s[p] === '"') {
+        // collect an HTTP quoted string, extracting its value
+        p++;
+        for (;;) {
+          while (p < s.length && s[p] !== '"' && s[p] !== '\\') value += s[p++];
+          if (p >= s.length) break;
+          const q = s[p++];
+          if (q === '\\') {
+            if (p >= s.length) { value += '\\'; break; }
+            value += s[p++];
+          } else break;
+        }
+        while (p < s.length && s[p] !== ';') p++;
+      } else {
+        while (p < s.length && s[p] !== ';') value += s[p++];
+        value = trimEnd(value, isHTTPSpace);
+        if (value === '') continue;
+      }
+      if (isToken(name) && isQuotedStringTokens(value) && findHeader(params, name) < 0)
+        append(params, [name, value]);
+    }
+    return { type: StringPrototypeToLowerCase(type), subtype: StringPrototypeToLowerCase(subtype), params };
+  }
+  function serializeMIMEType(m) {
+    let r = m.type + '/' + m.subtype;
+    for (let i = 0; i < m.params.length; i++) {
+      const value = m.params[i][1];
+      let v = value;
+      if (!isToken(value)) {
+        v = '"';
+        for (let j = 0; j < value.length; j++) v += (value[j] === '"' || value[j] === '\\' ? '\\' : '') + value[j];
+        v += '"';
+      }
+      r += ';' + m.params[i][0] + '=' + v;
+    }
+    return r;
+  }
+  const hexValue = (c) => (c >= 0x30 && c <= 0x39 ? c - 0x30 : c >= 0x41 && c <= 0x46 ? c - 0x37 : c >= 0x61 && c <= 0x66 ? c - 0x57 : -1);
+  // the URL serialized without its fragment when its scheme is data, else null
+  function dataURLOf(url) {
+    let parsed;
+    try { parsed = new URLCtor(url); } catch { return null; }
+    if (urlProtocol(parsed) !== 'data:') return null;
+    const href = urlHref(parsed);
+    let end = 0;
+    while (end < href.length && href[end] !== '#') end++;
+    return substring(href, 0, end);
+  }
+  // WHATWG Fetch, scheme fetch of a data: URL: the processor's MIME type and body as a 200 response, or a network
+  // error (TypeError)
+  function dataResponse(url, method) {
+    const failure = () => new TypeError('Failed to fetch: the data: URL is not valid');
+    let p = 5;   // after "data:"
+    let mimeType = '';
+    while (p < url.length && url[p] !== ',') mimeType += url[p++];
+    let a = 0;
+    while (a < mimeType.length && isASCIISpace(mimeType[a])) a++;
+    mimeType = trimEnd(substring(mimeType, a, mimeType.length), isASCIISpace);
+    if (p >= url.length) throw failure();
+    p++;
+    // percent-decode the UTF-8 bytes of the rest
+    const encoded = utf8(substring(url, p, url.length));
+    const count = taLength(encoded);
+    const decoded = new Uint8Array(count);
+    let length = 0;
+    for (let i = 0; i < count; i++) {
+      const c = encoded[i];
+      const h = i + 2 < count ? hexValue(encoded[i + 1]) : -1, l = i + 2 < count ? hexValue(encoded[i + 2]) : -1;
+      if (c === 0x25 && h >= 0 && l >= 0) { decoded[length++] = h * 16 + l; i += 2; } else decoded[length++] = c;
+    }
+    let body = sliceBytes(decoded, 0, length);
+    const suffix = base64SuffixStart(mimeType);
+    if (suffix >= 0) {
+      mimeType = substring(mimeType, 0, suffix);
+      let text = '';
+      for (let i = 0; i < length; i++) text += StringFromCharCode(body[i]);
+      let binary;
+      // atob's DOMException is invalid base64, a network error; any other error (the memory limit's RangeError)
+      // propagates as it is
+      try { binary = apply(atobFn, G, [text]); } catch (error) { if (shared.isDOMException(error)) throw failure(); throw error; }
+      body = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) body[i] = StringPrototypeCharCodeAt(binary, i);
+    }
+    if (mimeType.length > 0 && mimeType[0] === ';') mimeType = 'text/plain' + mimeType;
+    const record = parseMIMEType(mimeType);
+    const contentType = record === null ? 'text/plain;charset=US-ASCII' : serializeMIMEType(record);
+    // WHATWG Fetch, main fetch: a HEAD response has no body
+    return makeResponse(200, 'OK', [['Content-Type', contentType]], method === 'HEAD' ? null : body, url, false);
+  }
+
   // ---------------- fetch ----------------
-  // docs/built-ins-fetch.md: GET, HEAD, and POST, the net capability judging every destination (Goccia.Fetch), a
-  // signal rejecting with its reason inside abort(), before the abort event. The requests run on host workers; the
-  // event loop settles them through settle below.
+  // docs/built-ins-fetch.md: GET, HEAD, and POST, the net capability judging every network destination (Goccia.Fetch),
+  // a signal rejecting with its reason inside abort(), before the abort event. A data: URL is answered here; the
+  // other requests run on host workers, and the event loop settles them through settle below.
   const pendingFetches = new Map();   // id -> { resolve, reject, signal }
   const getPending = Map.prototype.get, savePending = Map.prototype.set, forgetPending = Map.prototype.delete;
   const onFetchAbort = (id) => () => {
@@ -759,7 +916,7 @@
   // refusal, rejects the returned promise; fetch itself never throws. The checks run in fetch's own frame and the
   // rejection goes through the captured Promise.reject, so a call enters no more frames than the checks themselves
   function fetch(input, init = undefined) {
-    let url;
+    let url, dataURL = null;
     let method = 'GET';
     let redirect = 0;
     let signal = null;
@@ -768,7 +925,9 @@
     try {
       if (arguments.length === 0) throw new TypeError('fetch requires a URL argument');
       url = String(input);
-      n.fetchCheck(url);
+      // a data: URL is answered here, without the network, so the net capability does not judge it
+      dataURL = dataURLOf(url);
+      if (dataURL === null) n.fetchCheck(url);
       let headerObj = null;
       let bodyInit = null;
       if (isObject(init)) {
@@ -796,7 +955,7 @@
       }
       if (method !== 'GET' && method !== 'HEAD' && method !== 'POST')
         throw new TypeError(`fetch does not support method '${method}'; only GET, HEAD, and POST are allowed`);
-      n.fetchCheck(url, method);
+      if (dataURL === null) n.fetchCheck(url, method);
       if (bodyInit !== null) {
         if (method === 'GET' || method === 'HEAD')
           throw new TypeError(`fetch request with ${method} method cannot have a body`);
@@ -810,6 +969,26 @@
       if (headerObj !== null) headers = combinedList(headersList(headerObj));
     } catch (error) {
       return apply(promiseReject, Promise, [error]);
+    }
+    if (dataURL !== null) {
+      return new Promise((resolve, reject) => {
+        if (signal !== null && shared.isAborted(signal)) { reject(shared.abortReason(signal)); return; }
+        // the resolving functions until the request settles; the abort algorithm, which the signal keeps until it
+        // aborts, reaches only this record, so a settled request's promise and response are not kept with it
+        const pending = { resolve, reject };
+        const take = () => { const p = { resolve: pending.resolve, reject: pending.reject }; pending.resolve = null; pending.reject = null; return p; };
+        // an abort algorithm, as for a network request: an abort before the response comes rejects inside abort()
+        if (signal !== null) shared.onAbort(signal, () => { if (pending.reject !== null) take().reject(shared.abortReason(signal)); });
+        // the response comes in a microtask after the call, so the caller's code after fetch() can still abort it;
+        // a network response's wait is not added, as nothing is read from the network
+        apply(queueMicrotaskFn, G, [() => {
+          if (pending.resolve === null) return;
+          const p = take();
+          let response;
+          try { response = dataResponse(dataURL, method); } catch (error) { p.reject(error); return; }
+          p.resolve(response);
+        }]);
+      });
     }
     return new Promise((resolve, reject) => {
       if (signal !== null && shared.isAborted(signal)) { reject(shared.abortReason(signal)); return; }

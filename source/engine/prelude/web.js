@@ -597,4 +597,5 @@
   hidden(G, 'structuredClone', structuredClone);
   shared.collectCloneProtos = () => { intrinsicProtos = collectIntrinsicProtos(); };
   shared.DOMException = DOMException;
+  shared.isDOMException = isDOMException;
 })
