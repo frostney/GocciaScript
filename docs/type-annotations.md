@@ -216,6 +216,19 @@ type Pair<T>=[T, T];
 
 In an expression `>=`, `>>=` and `>>>=` stay single operators: `a<b>=c` compares `a < b` with `c`. A `>>=` or `>>>=` with more `>` than there are open lists, as in `const xs: Array<number>>=[]`, is a `SyntaxError`.
 
+## Function and Constructor Return Types on Arrows
+
+An arrow function's return type can be an unparenthesized function, generic function, constructor (`new` or `abstract new`), or type predicate (`a is ...`, `asserts a is ...`, `this is ...`) type, including nested function return types and function types inside a conditional return type's `extends`, `?`, or `:` clauses. Each `=>` that belongs to one of those types stays inside the return type; the arrow function's own `=>` is the one after the complete return type:
+
+```typescript
+const make = (): (x: number) => number => (x) => x * 2;
+const generic = (): <T>(x: T) => T => (x) => x;
+const ctor = (): abstract new () => object => Object;
+const isFn = (a: unknown): a is (x: number) => void => typeof a === "function";
+```
+
+As in TypeScript, a parenthesized group at the start of a type followed by `=>` is read as a function type whenever its contents can be a parameter list, so `(): (x) => y` with no second `=>` is a `SyntaxError`. A parenthesized group that cannot be a parameter list — such as `(): ((x: number) => number) => ...`, `(): (number | string) => ...`, or `(): ({ a: number; b: string }) => ...` — stays a parenthesized return type, and the `=>` after it opens the arrow body.
+
 ## Arrow Return Types in Conditionals
 
 Inside a conditional's consequent, `(x) : y => z` reads two ways: an arrow with return type `y`, or the parenthesized expression `(x)`, the conditional's `:`, and an alternate arrow `y => z`. GocciaScript follows TypeScript's rule: there, the return-typed arrow is kept only when the `:` that closes the conditional follows its body. One `:` is needed for each consequent the arrow is nested in. Otherwise the group is a parenthesized expression, so plain JavaScript such as minified `c ? (l) => ({ a: 1 }) : (l) => 2` parses as written.

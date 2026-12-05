@@ -1760,6 +1760,92 @@ console.log("Arrow in a ternary consequent under ASI...");
   );
 }
 
+// -- Arrow return types that are function or constructor types ------------------
+
+console.log("Arrow return types that are function or constructor types...");
+{
+  // In TypeScript, a parenthesized parameter list, `<T>(...)`, `new (...)`,
+  // `abstract new (...)`, or a type predicate whose target type is one of
+  // those takes the following `=>` as part of the return type, leaving no `=>`
+  // for the enclosing arrow function when no second `=>` follows.
+  const rejected = [
+    {
+      desc: "parenthesized identifier followed by '=>' with no arrow body",
+      source: "const f = (): (x) => y;\n",
+      message: "Expected expression",
+      line: 1,
+    },
+    {
+      desc: "empty function return type with no arrow '=>'",
+      source: "const f = (): () => 42;\n",
+      message: "Expected expression",
+      line: 1,
+    },
+    {
+      desc: "generic function return type with no arrow '=>'",
+      source: "const f = (): <T>() => 42;\n",
+      message: "Expected expression",
+      line: 1,
+    },
+    {
+      desc: "constructor return type with no arrow '=>'",
+      source: "const f = (): new () => 42;\n",
+      message: "Expected expression",
+      line: 1,
+    },
+    {
+      desc: "abstract constructor return type with no arrow '=>'",
+      source: "const f = (): abstract new () => 42;\n",
+      message: "Expected expression",
+      line: 1,
+    },
+    {
+      desc: "type predicate with parenthesized parameter list and no arrow '=>'",
+      source: "const f = (a: unknown): a is (number) => true;\n",
+      message: 'Expected ")" after expression',
+      line: 1,
+    },
+    {
+      desc: "nested function return type with no arrow '=>'",
+      source: "const f = (): (x: number) => (y) => 1;\n",
+      message: "Expected expression",
+      line: 1,
+    },
+    {
+      desc: "destructuring-shaped object in parens followed by '=>' with no arrow body",
+      source: "const f = (): ({ a: number }) => ({ a: 1 });\n",
+      message: "Expected expression",
+      line: 1,
+    },
+    {
+      desc: "destructuring-shaped array in parens followed by '=>' with no arrow body",
+      source: 'const f = (): ([number, string]) => [1, "a"];\n',
+      message: "Expected expression",
+      line: 1,
+    },
+  ] as const;
+
+  const tmp = mkdtemp("goccia-arrow-return-function-type-");
+  try {
+    for (const { desc, source, message, line } of rejected) {
+      const path = join(tmp, "rejected.ts");
+      writeFileSync(path, source);
+      const res = await $`${RUNNER} --output=json ${path}`.quiet().nothrow();
+      if (res.exitCode === 0)
+        throw new Error(`${desc} (.ts file) should be rejected, got exit 0`);
+      const json = JSON.parse(res.text());
+      if (json.error?.type !== "SyntaxError")
+        throw new Error(`${desc}: expected SyntaxError, got ${JSON.stringify(json.error)}`);
+      if (!String(json.error?.message ?? "").includes(message))
+        throw new Error(`${desc}: expected message including ${JSON.stringify(message)}, got ${JSON.stringify(json.error)}`);
+      if (json.error?.line !== line)
+        throw new Error(`${desc}: expected line ${line}, got ${JSON.stringify(json.error)}`);
+    }
+  } finally {
+    clean(tmp);
+  }
+}
+
 // -- Line break before is, as and satisfies --------------------------------------
 
 console.log("Line break before is, as and satisfies...");

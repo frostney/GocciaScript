@@ -510,6 +510,8 @@ type
       const ASecondaryContextualTerminator: string;
       const AAllowInitialObjectType: Boolean;
       const AInExpression: Boolean = False): string;
+    function IsFunctionTypeParameterList(const AStartIndex,
+      AEndIndex: Integer): Boolean;
     procedure ValidateTypeSyntaxTokens(const AStartIndex, AEndIndex: Integer);
     function CollectExpressionTypeAnnotation: string;
     function CollectGenericParameters: string; overload;
@@ -12011,6 +12013,376 @@ begin
   ValidateTypeSyntaxTokens(StartIndex, FCurrent);
 end;
 
+// Stages of a top-level function or constructor type header inside
+// CollectTypeAnnotationTokens, used to distinguish a function or constructor
+// type's own `=>` from an enclosing arrow function's `=>`.
+type
+  TGocciaFunctionTypeStage = (
+    ftsNone,
+    ftsExpectType,
+    ftsAfterAbstract,
+    ftsAfterAsserts,
+    ftsAfterPredicateTarget,
+    ftsAfterNew,
+    ftsInTypeParameters,
+    ftsAfterTypeParameters,
+    ftsInFunctionParameters,
+    ftsInParenthesizedOrFunctionParameters,
+    ftsExpectArrow,
+    ftsMaybeExpectArrow
+  );
+
+// Whether the tokens between `(` and `)` at AStartIndex..AEndIndex form a
+// function-type parameter list rather than a parenthesized type such as
+// `((x: number) => number)`, `(number | string)` or `({ a: number; b: string })`.
+// Never raises because CollectTypeAnnotationTokens runs inside speculative
+// probes.
+function TGocciaParser.IsFunctionTypeParameterList(const AStartIndex,
+  AEndIndex: Integer): Boolean;
+const
+  MAX_BINDING_PATTERN_DEPTH = 64;
+var
+  I: Integer;
+
+  function IsParameterModifier(const AToken: TGocciaToken): Boolean;
+  begin
+    case AToken.TokenType of
+      gttStatic, gttIn, gttExport:
+        Result := True;
+      gttIdentifier:
+        Result := (AToken.Lexeme = KEYWORD_PUBLIC) or
+          (AToken.Lexeme = KEYWORD_PRIVATE) or
+          (AToken.Lexeme = KEYWORD_PROTECTED) or
+          (AToken.Lexeme = KEYWORD_READONLY) or
+          (AToken.Lexeme = KEYWORD_OVERRIDE) or
+          (AToken.Lexeme = KEYWORD_ABSTRACT) or
+          (AToken.Lexeme = KEYWORD_DECLARE) or
+          (AToken.Lexeme = KEYWORD_ASYNC) or
+          (AToken.Lexeme = KEYWORD_ACCESSOR) or
+          (AToken.Lexeme = KEYWORD_OUT);
+    else
+      Result := False;
+    end;
+  end;
+
+  function IsBindingIdentifier(const ATokenType: TGocciaTokenType): Boolean;
+  begin
+    Result := IsIdentifierBindingToken(ATokenType) or (ATokenType = gttLet);
+  end;
+
+  function CanStartParameter(const AIndex: Integer): Boolean;
+  var
+    Token: TGocciaToken;
+  begin
+    if AIndex > AEndIndex then
+      Exit(False);
+    Token := FTokens[AIndex];
+    Result := (Token.TokenType in [gttSpread, gttLeftBrace, gttLeftBracket,
+      gttThis]) or IsBindingIdentifier(Token.TokenType) or
+      IsParameterModifier(Token);
+  end;
+
+  procedure SkipInitializer(var AIndex: Integer;
+    const AStopToken: TGocciaTokenType);
+  var
+    NestedDepth: Integer;
+    TokenType: TGocciaTokenType;
+  begin
+    NestedDepth := 0;
+    while AIndex <= AEndIndex do
+    begin
+      TokenType := FTokens[AIndex].TokenType;
+      if (NestedDepth = 0) and
+         ((TokenType = gttComma) or (TokenType = AStopToken)) then
+        Exit;
+      case TokenType of
+        gttLeftParen, gttLeftBracket, gttLeftBrace, gttTemplateHead:
+          Inc(NestedDepth);
+        gttRightParen, gttRightBracket, gttRightBrace, gttTemplateTail:
+          begin
+            if NestedDepth = 0 then
+              Exit;
+            Dec(NestedDepth);
+          end;
+      end;
+      Inc(AIndex);
+    end;
+  end;
+
+  procedure SkipParameterType(var AIndex: Integer);
+  var
+    NestedDepth: Integer;
+    TokenType: TGocciaTokenType;
+  begin
+    NestedDepth := 0;
+    while AIndex <= AEndIndex do
+    begin
+      TokenType := FTokens[AIndex].TokenType;
+      if (NestedDepth = 0) and (TokenType in [gttComma, gttAssign]) then
+        Exit;
+      case TokenType of
+        gttLeftParen, gttLeftBracket, gttLeftBrace, gttLess, gttTemplateHead:
+          Inc(NestedDepth);
+        gttRightParen, gttRightBracket, gttRightBrace, gttGreater,
+        gttTemplateTail:
+          Dec(NestedDepth);
+        gttRightShift:
+          Dec(NestedDepth, 2);
+        gttUnsignedRightShift:
+          Dec(NestedDepth, 3);
+      end;
+      if NestedDepth < 0 then
+        NestedDepth := 0;
+      Inc(AIndex);
+    end;
+  end;
+
+  function SkipBindingPattern(var AIndex: Integer;
+    const APatternDepth: Integer): Boolean; forward;
+
+  function SkipBindingTarget(var AIndex: Integer;
+    const APatternDepth: Integer): Boolean;
+  begin
+    if AIndex > AEndIndex then
+      Exit(False);
+    if FTokens[AIndex].TokenType in [gttLeftBrace, gttLeftBracket] then
+      Result := SkipBindingPattern(AIndex, APatternDepth)
+    else if IsBindingIdentifier(FTokens[AIndex].TokenType) then
+    begin
+      Inc(AIndex);
+      Result := True;
+    end
+    else
+      Result := False;
+  end;
+
+  // Skips a computed property name `[ expr ]` inside an object binding pattern.
+  // Rejects index signatures (`[k: string]`) and mapped types with `keyof`
+  // (`[K in keyof T]`) so parenthesized object/mapped types stay parenthesized
+  // types rather than function parameter lists.
+  function SkipComputedPropertyName(var AIndex: Integer): Boolean;
+  var
+    NestedDepth, QuestionDepth: Integer;
+    TokenType, PreviousTokenType: TGocciaTokenType;
+  begin
+    if (AIndex > AEndIndex) or (FTokens[AIndex].TokenType <> gttLeftBracket) then
+      Exit(False);
+    Inc(AIndex);
+    if (AIndex > AEndIndex) or (FTokens[AIndex].TokenType = gttRightBracket) then
+      Exit(False);
+    NestedDepth := 0;
+    QuestionDepth := 0;
+    PreviousTokenType := gttEOF;
+    while AIndex <= AEndIndex do
+    begin
+      TokenType := FTokens[AIndex].TokenType;
+      if NestedDepth = 0 then
+      begin
+        if TokenType = gttRightBracket then
+        begin
+          Inc(AIndex);
+          Exit(True);
+        end;
+        if TokenType = gttQuestion then
+          Inc(QuestionDepth)
+        else if TokenType = gttColon then
+        begin
+          if QuestionDepth = 0 then
+            Exit(False);
+          Dec(QuestionDepth);
+        end
+        else if (PreviousTokenType = gttIdentifier) and
+                (TokenType in [gttIdentifier, gttLeftBrace, gttTypeof]) then
+          Exit(False);
+      end;
+      case TokenType of
+        gttLeftParen, gttLeftBracket, gttLeftBrace, gttTemplateHead:
+          Inc(NestedDepth);
+        gttRightParen, gttRightBracket, gttRightBrace, gttTemplateTail:
+          begin
+            if NestedDepth = 0 then
+              Exit(False);
+            Dec(NestedDepth);
+          end;
+      end;
+      PreviousTokenType := TokenType;
+      Inc(AIndex);
+    end;
+    Result := False;
+  end;
+
+  function SkipBindingPattern(var AIndex: Integer;
+    const APatternDepth: Integer): Boolean;
+  var
+    TokenType: TGocciaTokenType;
+    IsRest: Boolean;
+  begin
+    if (APatternDepth > MAX_BINDING_PATTERN_DEPTH) or (AIndex > AEndIndex) then
+      Exit(False);
+    if FTokens[AIndex].TokenType = gttLeftBracket then
+    begin
+      Inc(AIndex);
+      while (AIndex <= AEndIndex) and
+            (FTokens[AIndex].TokenType <> gttRightBracket) do
+      begin
+        if FTokens[AIndex].TokenType = gttComma then
+        begin
+          Inc(AIndex);
+          Continue;
+        end;
+        IsRest := FTokens[AIndex].TokenType = gttSpread;
+        if IsRest then
+          Inc(AIndex);
+        if not SkipBindingTarget(AIndex, APatternDepth + 1) then
+          Exit(False);
+        if (not IsRest) and (AIndex <= AEndIndex) and
+           (FTokens[AIndex].TokenType = gttAssign) then
+        begin
+          Inc(AIndex);
+          SkipInitializer(AIndex, gttRightBracket);
+        end;
+        if AIndex > AEndIndex then
+          Exit(False);
+        if FTokens[AIndex].TokenType = gttComma then
+        begin
+          if IsRest then
+            Exit(False);
+          Inc(AIndex);
+        end
+        else if FTokens[AIndex].TokenType <> gttRightBracket then
+          Exit(False);
+      end;
+      if (AIndex > AEndIndex) or (FTokens[AIndex].TokenType <> gttRightBracket) then
+        Exit(False);
+      Inc(AIndex);
+      Exit(True);
+    end;
+
+    if FTokens[AIndex].TokenType = gttLeftBrace then
+    begin
+      Inc(AIndex);
+      while (AIndex <= AEndIndex) and
+            (FTokens[AIndex].TokenType <> gttRightBrace) do
+      begin
+        if FTokens[AIndex].TokenType = gttSpread then
+        begin
+          Inc(AIndex);
+          if not SkipBindingTarget(AIndex, APatternDepth + 1) then
+            Exit(False);
+          if (AIndex <= AEndIndex) and (FTokens[AIndex].TokenType = gttComma) then
+            Inc(AIndex);
+          if (AIndex > AEndIndex) or (FTokens[AIndex].TokenType <> gttRightBrace) then
+            Exit(False);
+          Break;
+        end;
+        TokenType := FTokens[AIndex].TokenType;
+        if TokenType = gttLeftBracket then
+        begin
+          if not SkipComputedPropertyName(AIndex) then
+            Exit(False);
+          if (AIndex > AEndIndex) or (FTokens[AIndex].TokenType <> gttColon) then
+            Exit(False);
+          Inc(AIndex);
+          if not SkipBindingTarget(AIndex, APatternDepth + 1) then
+            Exit(False);
+        end
+        else if TokenType in [gttString, gttNumber, gttBigInt] then
+        begin
+          Inc(AIndex);
+          if (AIndex > AEndIndex) or (FTokens[AIndex].TokenType <> gttColon) then
+            Exit(False);
+          Inc(AIndex);
+          if not SkipBindingTarget(AIndex, APatternDepth + 1) then
+            Exit(False);
+        end
+        else if IsIdentifierNameToken(TokenType) then
+        begin
+          Inc(AIndex);
+          if (AIndex <= AEndIndex) and (FTokens[AIndex].TokenType = gttColon) then
+          begin
+            Inc(AIndex);
+            if not SkipBindingTarget(AIndex, APatternDepth + 1) then
+              Exit(False);
+          end
+          else if not IsBindingIdentifier(TokenType) then
+            Exit(False);
+        end
+        else
+          Exit(False);
+
+        if (AIndex <= AEndIndex) and (FTokens[AIndex].TokenType = gttAssign) then
+        begin
+          Inc(AIndex);
+          SkipInitializer(AIndex, gttRightBrace);
+        end;
+        if AIndex > AEndIndex then
+          Exit(False);
+        if FTokens[AIndex].TokenType = gttComma then
+          Inc(AIndex)
+        else if FTokens[AIndex].TokenType <> gttRightBrace then
+          Exit(False);
+      end;
+      if (AIndex > AEndIndex) or (FTokens[AIndex].TokenType <> gttRightBrace) then
+        Exit(False);
+      Inc(AIndex);
+      Exit(True);
+    end;
+
+    Result := False;
+  end;
+
+begin
+  if AStartIndex > AEndIndex then
+    Exit(True);
+
+  I := AStartIndex;
+  while I <= AEndIndex do
+  begin
+    // Optional parameter modifiers (only when another parameter token follows,
+    // so `(readonly: number)` or `(public?: string)` keeps the name itself).
+    while (I <= AEndIndex) and IsParameterModifier(FTokens[I]) and
+          CanStartParameter(I + 1) do
+      Inc(I);
+
+    if I > AEndIndex then
+      Exit(False);
+
+    if FTokens[I].TokenType = gttSpread then
+      Inc(I);
+
+    if I > AEndIndex then
+      Exit(False);
+
+    if FTokens[I].TokenType = gttThis then
+      Inc(I)
+    else if not SkipBindingTarget(I, 0) then
+      Exit(False);
+
+    if (I <= AEndIndex) and (FTokens[I].TokenType = gttQuestion) then
+      Inc(I);
+
+    if (I <= AEndIndex) and (FTokens[I].TokenType = gttColon) then
+    begin
+      Inc(I);
+      SkipParameterType(I);
+    end;
+
+    if (I <= AEndIndex) and (FTokens[I].TokenType = gttAssign) then
+    begin
+      Inc(I);
+      SkipInitializer(I, gttRightParen);
+    end;
+
+    if I > AEndIndex then
+      Break;
+
+    if FTokens[I].TokenType <> gttComma then
+      Exit(False);
+    Inc(I);
+  end;
+  Result := True;
+end;
+
 { AInExpression marks the type of an `as` or `satisfies` assertion, which an
   operator of the expression around it can follow. The token after such a type
   is read as the expression reads it: a '/' divides. And because a caller that
@@ -12041,6 +12413,13 @@ var
   // Conditional types at the top level of the type: an `extends` whose '?'
   // has not come yet, and a '?' whose ':' has not.
   PendingExtends, OpenConditionals: Integer;
+  // Whether the current top-level '?' or ':' belongs to a conditional type.
+  OpenedConditionalQuestion, ClosedConditionalColon: Boolean;
+  // Top-level function/constructor type header tracking, plus the span of a
+  // top-level `(...)` group that may be a function type's parameter list.
+  FunctionTypeStage: TGocciaFunctionTypeStage;
+  ParenthesizedGroupStart, ParenthesizedGroupEnd: Integer;
+  WasAtTopLevel: Boolean;
   // The bracket that took the type from its top level, for the error when
   // the file ends inside it, and whether it is the '(' of an import type.
   Opener: TGocciaToken;
@@ -12141,6 +12520,22 @@ var
       (PreviousTypeToken.TokenType = gttIdentifier));
   end;
 
+  { Whether the `=>` at the current token belongs to a function or constructor
+    type inside this annotation rather than ending an arrow function's return
+    type. }
+  function ContinuesFunctionType: Boolean;
+  begin
+    case FunctionTypeStage of
+      ftsExpectArrow:
+        Result := True;
+      ftsMaybeExpectArrow:
+        Result := IsFunctionTypeParameterList(ParenthesizedGroupStart + 1,
+          ParenthesizedGroupEnd - 1);
+    else
+      Result := False;
+    end;
+  end;
+
 begin
   Result := '';
   Depth := 0;
@@ -12150,6 +12545,9 @@ begin
   InTypeQuery := False;
   PendingExtends := 0;
   OpenConditionals := 0;
+  FunctionTypeStage := ftsExpectType;
+  ParenthesizedGroupStart := 0;
+  ParenthesizedGroupEnd := 0;
   Opener := nil;
   OpenerFollowsImport := False;
 
@@ -12180,6 +12578,8 @@ begin
     IsMemberName := Assigned(PreviousTypeToken) and
       (PreviousTypeToken.TokenType = gttDot) and
       IsIdentifierNameToken(TokenType);
+    OpenedConditionalQuestion := False;
+    ClosedConditionalColon := False;
 
     if (Depth = 0) and not IsMemberName then
     begin
@@ -12224,8 +12624,8 @@ begin
           TypeOperatorExpectsOperand(PreviousTypeToken)));
       // A caller that ends the type at these operators still has to let the
       // type's own use of them through: type arguments, the '?' and ':' of a
-      // conditional type, `T extends U ? X : Y`, and the sign of a negative
-      // literal type.
+      // conditional type, `T extends U ? X : Y`, the sign of a negative
+      // literal type, and the '=>' of a function or constructor type.
       if IsTerminator and not ContinuesType then
         case TokenType of
           gttLess, gttLeftShift:
@@ -12236,6 +12636,8 @@ begin
             ContinuesType := OpenConditionals > 0;
           gttMinus:
             ContinuesType := SignsLiteralType;
+          gttArrow:
+            ContinuesType := ContinuesFunctionType;
         end;
       if IsTerminator and not ContinuesType then
         Exit;
@@ -12249,10 +12651,14 @@ begin
           begin
             Dec(PendingExtends);
             Inc(OpenConditionals);
+            OpenedConditionalQuestion := True;
           end;
         gttColon:
           if OpenConditionals > 0 then
+          begin
             Dec(OpenConditionals);
+            ClosedConditionalColon := True;
+          end;
       end;
     end;
 
@@ -12267,6 +12673,8 @@ begin
     // its end is the first unescaped backtick, whatever its substitutions hold.
     if (TokenType = gttTemplate) or (TokenType = gttTemplateHead) then
     begin
+      if Depth = 0 then
+        FunctionTypeStage := ftsNone;
       TemplateStart := FCurrent;
       SkipTemplateLiteral;
       if FCurrent > TemplateStart then
@@ -12281,7 +12689,8 @@ begin
       Continue;
     end;
 
-    if Depth = 0 then
+    WasAtTopLevel := Depth = 0;
+    if WasAtTopLevel then
     begin
       Opener := Peek;
       OpenerFollowsImport := Assigned(PreviousTypeToken) and
@@ -12329,6 +12738,100 @@ begin
       Depth := 0;
     if AngleDepth < 0 then
       AngleDepth := 0;
+
+    if WasAtTopLevel then
+    begin
+      if IsMemberName then
+        FunctionTypeStage := ftsNone
+      else
+        case TokenType of
+          gttLeftParen:
+            if FunctionTypeStage = ftsExpectType then
+            begin
+              ParenthesizedGroupStart := FCurrent;
+              FunctionTypeStage := ftsInParenthesizedOrFunctionParameters;
+            end
+            else if FunctionTypeStage in [ftsAfterNew,
+                ftsAfterTypeParameters] then
+              FunctionTypeStage := ftsInFunctionParameters
+            else
+              FunctionTypeStage := ftsNone;
+          gttLess:
+            if FunctionTypeStage in [ftsExpectType, ftsAfterNew] then
+              FunctionTypeStage := ftsInTypeParameters
+            else
+              FunctionTypeStage := ftsNone;
+          gttArrow, gttExtends:
+            FunctionTypeStage := ftsExpectType;
+          gttQuestion:
+            if OpenedConditionalQuestion then
+              FunctionTypeStage := ftsExpectType
+            else
+              FunctionTypeStage := ftsNone;
+          gttColon:
+            if ClosedConditionalColon then
+              FunctionTypeStage := ftsExpectType
+            else
+              FunctionTypeStage := ftsNone;
+          gttNew:
+            if FunctionTypeStage in [ftsExpectType, ftsAfterAbstract] then
+              FunctionTypeStage := ftsAfterNew
+            else
+              FunctionTypeStage := ftsNone;
+          gttThis:
+            if FunctionTypeStage in [ftsExpectType, ftsAfterAsserts] then
+              FunctionTypeStage := ftsAfterPredicateTarget
+            else
+              FunctionTypeStage := ftsNone;
+          gttIdentifier:
+            if (FunctionTypeStage in [ftsAfterPredicateTarget,
+                ftsAfterAbstract, ftsAfterAsserts]) and
+               (Peek.Lexeme = KEYWORD_IS) then
+              FunctionTypeStage := ftsExpectType
+            else if (FunctionTypeStage = ftsExpectType) and
+                    (Peek.Lexeme = KEYWORD_ABSTRACT) then
+              FunctionTypeStage := ftsAfterAbstract
+            else if (FunctionTypeStage = ftsExpectType) and
+                    (Peek.Lexeme = KEYWORD_ASSERTS) then
+              FunctionTypeStage := ftsAfterAsserts
+            else if FunctionTypeStage in [ftsExpectType, ftsAfterAsserts] then
+              FunctionTypeStage := ftsAfterPredicateTarget
+            else
+              FunctionTypeStage := ftsNone;
+          gttAs, gttFrom, gttStatic, gttLet:
+            if FunctionTypeStage in [ftsExpectType, ftsAfterAsserts] then
+              FunctionTypeStage := ftsAfterPredicateTarget
+            else
+              FunctionTypeStage := ftsNone;
+        else
+          FunctionTypeStage := ftsNone;
+        end;
+    end
+    else if Depth = 0 then
+    begin
+      case FunctionTypeStage of
+        ftsInTypeParameters:
+          if TokenType in [gttGreater, gttRightShift, gttUnsignedRightShift] then
+            FunctionTypeStage := ftsAfterTypeParameters
+          else
+            FunctionTypeStage := ftsNone;
+        ftsInFunctionParameters:
+          if TokenType = gttRightParen then
+            FunctionTypeStage := ftsExpectArrow
+          else
+            FunctionTypeStage := ftsNone;
+        ftsInParenthesizedOrFunctionParameters:
+          if TokenType = gttRightParen then
+          begin
+            ParenthesizedGroupEnd := FCurrent;
+            FunctionTypeStage := ftsMaybeExpectArrow;
+          end
+          else
+            FunctionTypeStage := ftsNone;
+      else
+        FunctionTypeStage := ftsNone;
+      end;
+    end;
 
     if InTypeQuery then
       InTypeQuery := (TokenType = gttDot) or
