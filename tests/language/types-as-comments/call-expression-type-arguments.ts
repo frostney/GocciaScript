@@ -169,6 +169,8 @@ test("void with an operand after '<' is not read as type arguments", () => {
   const low = -1;
 
   expect(a < void 0 > (low)).toBe(true);
+  expect(a < void { a } > (low)).toBe(true);
+  expect(a < void -a > (low)).toBe(true);
 });
 
 test("a conditional type is a type argument", () => {
@@ -190,6 +192,8 @@ test("the void type is a type argument", () => {
 
   expect(id<void>(11)).toBe(11);
   expect(id<() => void, void[]>(12)).toBe(12);
+  expect(id<void | number, [void, void?]>(13)).toBe(13);
+  expect(id<void extends undefined ? 1 : 2>(14)).toBe(14);
 });
 
 });

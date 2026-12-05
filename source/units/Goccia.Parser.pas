@@ -13082,9 +13082,10 @@ end;
   - `as` or `satisfies` after an operand, outside braces and square brackets:
     an assertion, as in `a < b as T > (c)`. A mapped type's `as` clause sits
     in its square brackets, and inside braces either word can name a member;
-  - `void` with an operand after it, outside braces, as in `a < void 0 > (c)`.
-    Inside an object type's braces a member's name may follow a `void` on the
-    next line.
+  - `void` with an operand after it, as in `a < void 0 > (c)`: outside
+    braces, `void` followed by anything but what the type `void` can stand
+    before (AFTER_VOID_TYPE). Inside an object type's braces a member's name
+    may follow a `void` on the next line.
 
   AElementTypeArguments: a JSX element's type arguments, which the transformer
   has matched already, so none of this applies to them
@@ -13096,9 +13097,13 @@ end;
 function TGocciaParser.ScanTypeArgumentList(const AConstructor,
   AElementTypeArguments: Boolean; out AEndsAtRejection: Boolean): Boolean;
 const
-  VOID_OPERAND_STARTS: TGocciaTokenTypeSet = [gttNumber, gttBigInt, gttString,
-    gttTemplate, gttTemplateHead, gttTrue, gttFalse, gttNull, gttThis,
-    gttLeftParen, gttTypeof, gttVoid, gttNew];
+  // What the type `void` can stand before: the end of its type argument or
+  // of the brackets it is in, a union or an intersection, an array or
+  // indexed access type's '[', and the parts of a conditional type.
+  AFTER_VOID_TYPE: TGocciaTokenTypeSet = [gttGreater, gttRightShift,
+    gttUnsignedRightShift, gttComma, gttRightParen, gttRightBracket,
+    gttBitwiseOr, gttBitwiseAnd, gttLeftBracket, gttExtends, gttQuestion,
+    gttColon, gttEOF];
 var
   BracketDepth, Depth, PendingExtends: Integer;
   HasTypeArgument, PreviousEndsOperand, PreviousIsDot, PreviousIsVoid,
@@ -13176,9 +13181,7 @@ begin
             (Token.Lexeme = KEYWORD_SATISFIES)))) then
         Exit;
       if PreviousIsVoid and (Innermost <> '{') and
-         ((TokenType in VOID_OPERAND_STARTS) or
-          ((TokenType = gttIdentifier) and
-           not IsTypeConnectorToken(Token))) then
+         not (TokenType in AFTER_VOID_TYPE) then
         Exit;
     end;
     PreviousIsVoid := (TokenType = gttVoid) and not PreviousIsDot;

@@ -100,6 +100,8 @@ describe("new expression type arguments", () => {
     const low = -1;
 
     expect(new Comparable < void 0 > (low)).toBe(true);
+    expect(new Comparable < void -1 > (low)).toBe(true);
+    expect(new Comparable < void { low } > (low)).toBe(true);
   });
 
   test("a negative number is a type argument", () => {
@@ -118,6 +120,7 @@ describe("new expression type arguments", () => {
 
     expect(new Box<string extends number ? 1 : 2>().value).toBe(42);
     expect(new Box<void>().value).toBe(42);
+    expect(new Box<void | -1, void[]>().value).toBe(42);
   });
 });
 
