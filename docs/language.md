@@ -559,6 +559,8 @@ if (point is { x: const x, y: const y } and { kind: "cartesian" }) {
 }
 ```
 
+`is` sits on the line of the value it tests; see [Automatic Semicolon Insertion](#automatic-semicolon-insertion) for a line that starts with it.
+
 Supported pattern forms include wildcard (`_`), value patterns, `let`/`const` bindings, object and array/list patterns, rest wildcards, relational patterns (`<`, `<=`, `>`, `>=`), guards (`if (...)`), `as`, `and`, `or`, `not`, and `Symbol.customMatcher` value patterns.
 
 Bindings are transactional: failed matches do not mutate the surrounding scope, and successful bindings are visible only in the matched body or clause expression. `or` alternatives must bind the same names with the same declaration kinds, and `not` patterns cannot contain bindings.
@@ -788,6 +790,7 @@ When enabled, GocciaScript follows the ECMAScript ASI rules (ES2026 §12.10):
 - Restricted productions (`return`, `throw`, `break`) follow the `[no LineTerminator here]` rules
 - Only a newline between two tokens counts, including one inside a multi-line comment. A newline inside a token, such as a multi-line template literal or a string's line continuation, is part of that token: `return`, `throw` or `yield` followed on the same line by a template that spans lines returns, throws or yields the template
 - With or without ASI, a line break between `yield` and `*` or before an arrow function's `=>` is a `SyntaxError`, and a line break after `async` before a method name or `*` makes `async` a property name rather than an async method's prefix: an object literal then needs a comma, and in a class body it is a field named `async` that ASI ends. A parameter list on the next line still continues the element, because `(` may follow the name `async` and so no semicolon is inserted before it: `async⏎() {}` in a class body is a method named `async`
+- With or without ASI, `is`, `as` and `satisfies` are operators only on the line of their left operand: the pattern-matching draft restricts `is` with `[no LineTerminator here]`, and TypeScript reads `as` and `satisfies` the same way. At the start of a line each is an ordinary name, so after `const x = 5` a line `is(1)` calls `is`. Without ASI, a statement that goes on with one of them on the next line is a `SyntaxError` for its missing semicolon
 
 ### Traditional `for(init; test; update)` Loop
 

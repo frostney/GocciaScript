@@ -3159,12 +3159,15 @@ var
   TypeAnnotation: string;
   AssertionStart, TypeStart: Integer;
 
+  // The pattern-matching proposal restricts the production:
+  // RelationalExpression [no LineTerminator here] `is` MatchPattern. A line
+  // that starts with `is` is a statement of its own, such as `is(1)`.
   procedure ParseIsExpressions;
   begin
-    while MatchContextualKeywordWithLexicalGoal(KEYWORD_IS,
-      glgInputElementDiv) do
+    while CheckContextualKeywordWithLexicalGoal(KEYWORD_IS,
+      glgInputElementDiv) and not HasLineTerminatorBeforePeek do
     begin
-      Op := Previous;
+      Op := Advance;
       Pattern := ParseMatchPattern;
       Result := TGocciaIsExpression.Create(Result, Pattern, Op.Span);
       CountChainLink;
@@ -3238,9 +3241,12 @@ begin
   Result := ALeft;
   ParseIsExpressions;
 
+  // TypeScript takes neither `as` nor `satisfies` as an operator after a line
+  // break: the word starts the next statement there, as in `as(1)`.
   while True do
   begin
-    if CheckWithLexicalGoal(gttAs, glgInputElementDiv) then
+    if CheckWithLexicalGoal(gttAs, glgInputElementDiv) and
+       not HasLineTerminatorBeforePeek then
     begin
       AssertionStart := Advance.Span.StartOffset;
       TypeStart := FCurrent;

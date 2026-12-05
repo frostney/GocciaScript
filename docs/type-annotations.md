@@ -227,7 +227,7 @@ const make = c ? (l) => ({ a: 1 }) : (l) => 2;                 // `({ a: 1 })` i
 
 ## Operators After `as` and `satisfies`
 
-An assertion has the precedence of the relational operators, as in TypeScript, and the expression goes on after its type with the asserted value as the left operand. So `v as number + 1` is `(v as number) + 1`, and an assertion takes everything that binds tighter on its left: `1 + v as number * 2` is `((1 + v) as number) * 2`.
+An assertion has the precedence of the relational operators, as in TypeScript, and the expression goes on after its type with the asserted value as the left operand. So `v as number + 1` is `(v as number) + 1`, and an assertion takes everything that binds tighter on its left: `1 + v as number * 2` is `((1 + v) as number) * 2`. `as` and `satisfies` sit on the line of the value they assert: at the start of a line each is an ordinary name ([Language](language.md#automatic-semicolon-insertion)).
 
 ```typescript
 const big = count as number >= limit;      // (count as number) >= limit
