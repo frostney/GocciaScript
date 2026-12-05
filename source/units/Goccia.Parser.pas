@@ -12373,7 +12373,9 @@ end;
   expression can go on with. The relational and shift operators are among
   them: a '>', '>=', '<=', '>>' or '>>>' outside brackets closes nothing, and
   the collector lets a '<' or '<<' through where it opens type arguments. '|'
-  and '&' are not: after a type they make a union or an intersection. }
+  and '&' are not: after a type they make a union or an intersection. Every
+  assignment operator is in the list, the same sixteen UnguardedAssignment
+  takes: one left out is collected into the type and its statement is lost. }
 function TGocciaParser.CollectExpressionTypeAnnotation: string;
 begin
   Result := CollectTypeAnnotationTokens([

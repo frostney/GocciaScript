@@ -241,7 +241,7 @@ The type ends at the first operator the expression can go on with. `|` and `&` a
 
 A word after a `.`, and the name a `typeof` query reads, is a name whatever it spells. So `v as typeof shapes.keyof - 1` subtracts, `v as ns.extends ? a : b` is a conditional expression, and `id as typeof number<string>` passes type arguments to the binding `number`.
 
-An assignment operator ends the type too and assigns to the asserted target, the shift and bitwise ones included: `total as number >>= 1` shifts `total`. TypeScript accepts only the parenthesised form, `(total as number) >>= 1`.
+An assignment operator ends the type too and assigns to the asserted target, the shift and bitwise ones included: `total as number >>= 1` shifts `total`. TypeScript accepts only the parenthesized form, `(total as number) >>= 1`.
 
 ## Automatic Semicolon Insertion and Type Syntax
 

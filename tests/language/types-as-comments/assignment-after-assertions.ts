@@ -31,6 +31,40 @@ describe("a shift assignment after an as assertion", () => {
 
     expect(v).toBe(32);
   });
+
+  test("'>>=' written against the '>>' of nested type argument lists", () => {
+    let v = 64;
+    v as Array<Array<number>>>>= 1;
+
+    expect(v).toBe(32);
+  });
+
+  test("'>>>=' written against a type argument list's '>'", () => {
+    let v = -64;
+    v as Array<number>>>>= 28;
+
+    expect(v).toBe(15);
+  });
+
+  test("to a member", () => {
+    const counter = { n: 12 };
+    counter.n as number <<= 1;
+
+    expect(counter.n).toBe(24);
+  });
+
+  test("to a member of a call's result, which is called once", () => {
+    let calls = 0;
+    const counter = { n: 12 };
+    const current = () => {
+      calls += 1;
+      return counter;
+    };
+    current().n as number <<= 1;
+
+    expect(counter.n).toBe(24);
+    expect(calls).toBe(1);
+  });
 });
 
 describe("a bitwise assignment after an as assertion", () => {
@@ -60,13 +94,6 @@ describe("a bitwise assignment after an as assertion", () => {
     v as number | 1 |= 2;
 
     expect(v).toBe(7);
-  });
-
-  test("to a member", () => {
-    const counter = { n: 12 };
-    counter.n as number <<= 1;
-
-    expect(counter.n).toBe(24);
   });
 });
 
