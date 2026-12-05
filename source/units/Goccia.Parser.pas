@@ -11935,10 +11935,9 @@ function TypeOperatorExpectsOperand(const AToken: TGocciaToken): Boolean;
 begin
   case AToken.TokenType of
     // gttTypeof opens a type query (`typeof source`), so the operand may sit on
-    // the next line just like the operand of any other type operator. A '.'
-    // waits for the member it names: `ns.` / newline / `Type`.
+    // the next line just like the operand of any other type operator.
     gttBitwiseOr, gttBitwiseAnd, gttArrow, gttExtends, gttQuestion, gttColon,
-    gttTypeof, gttDot:
+    gttTypeof:
       Result := True;
     gttIdentifier:
       Result := (AToken.Lexeme = KEYWORD_KEYOF) or
@@ -12209,8 +12208,9 @@ begin
       // the next line's assignment as the declaration's initializer. A break
       // after a type operator ('|', '&', '=>', ...) still continues the type,
       // and so does a break *before* one, which is how TypeScript formats a
-      // multi-line union: each member's '|' leads its own line. The '.' of a
-      // qualified name continues it from either side of the break as well.
+      // multi-line union: each member's '|' leads its own line. So does a break
+      // before the '.' of a qualified name; a break after one never gets here,
+      // because the word that follows a '.' is a member name (IsMemberName).
       if FAutomaticSemicolonInsertion and (Result <> '') and
          HasLineTerminatorBeforePeek and Assigned(PreviousTypeToken) and
          not TypeOperatorExpectsOperand(PreviousTypeToken) and
@@ -13709,10 +13709,14 @@ var
   // was left behind as runtime code; without the leading-operator carve-out it
   // ended again at each '|', and the erased declaration's members were parsed
   // as statements starting with '|'.
+  //
+  // The '.' of a qualified name is the same on both sides: a line cannot end a
+  // statement with one or start a statement with one, so `typeof shapes.` /
+  // newline / `unit` and `typeof shapes` / newline / `.unit` are one type.
   function IsAutomaticSemicolonPoint: Boolean;
   begin
     Result := FAutomaticSemicolonInsertion and HasLineTerminatorBeforePeek and
-      not (Previous.TokenType in [gttLess, gttComma, gttAssign]) and
+      not (Previous.TokenType in [gttLess, gttComma, gttAssign, gttDot]) and
       not TypeOperatorExpectsOperand(Previous) and
       not (Peek.TokenType in [gttGreater, gttRightShift,
         gttUnsignedRightShift]) and
