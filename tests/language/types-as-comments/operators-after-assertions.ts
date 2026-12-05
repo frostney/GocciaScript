@@ -58,6 +58,22 @@ describe("a comparison after an as assertion", () => {
     expect(v as Array<number> < 5).toBe(true);
   });
 
+  test("'<' on the line after a type name", () => {
+    const v = 3;
+    const under = v as Shape
+      < 5;
+
+    expect(under).toBe(true);
+  });
+
+  test("'<' on the line after a type query's name", () => {
+    const v = 3;
+    const under = v as typeof Shape
+      < 5;
+
+    expect(under).toBe(true);
+  });
+
   test("'>' after a closed type argument list", () => {
     const v = 3;
 
@@ -146,6 +162,14 @@ describe("a shift after an as assertion", () => {
     const v = 3;
 
     expect(v as Array<number> << 1).toBe(6);
+  });
+
+  test("'<<' on the line after a type name", () => {
+    const v = 3;
+    const doubled = v as Shape
+      << 1;
+
+    expect(doubled).toBe(6);
   });
 
   test("'>>'", () => {
@@ -306,6 +330,14 @@ describe("operators after a satisfies assertion", () => {
     expect(v satisfies number < 5).toBe(true);
   });
 
+  test("'<' on the line after a type name", () => {
+    const v = 3;
+    const under = v satisfies Shape
+      < 5;
+
+    expect(under).toBe(true);
+  });
+
   test("arithmetic", () => {
     const v = 3;
 
@@ -332,6 +364,19 @@ describe("operators after a satisfies assertion", () => {
     const v = 3;
 
     expect(v satisfies number | -1).toBe(3);
+  });
+
+  test("subtraction after a member named like a type operator", () => {
+    const shapes = { keyof: 0 };
+
+    expect(0 satisfies typeof shapes.keyof - 1).toBe(-1);
+  });
+
+  test("type arguments after a type query of a binding named like a predefined type", () => {
+    const number = <T,>(x: T): T => x;
+    const same = number satisfies typeof number<string>;
+
+    expect(same("ok")).toBe("ok");
   });
 });
 
@@ -430,5 +475,26 @@ describe("a type that goes on after an as assertion", () => {
 
   test("arithmetic after a negative literal in a conditional type's false branch", () => {
     expect(3 as Shape extends object ? 1 : -2 + 4).toBe(7);
+  });
+
+  test("subtraction after a member named like a type operator", () => {
+    const shapes = { keyof: 0 };
+
+    expect(0 as typeof shapes.keyof - 1).toBe(-1);
+  });
+
+  test("subtraction after a member named is", () => {
+    expect(0 as shapes.is - 1).toBe(-1);
+  });
+
+  test("addition after a member named in", () => {
+    expect(0 as shapes.in + 1).toBe(1);
+  });
+
+  test("type arguments after a type query of a binding named like a predefined type", () => {
+    const number = <T,>(x: T): T => x;
+    const same = number as typeof number<string>;
+
+    expect(same("ok")).toBe("ok");
   });
 });

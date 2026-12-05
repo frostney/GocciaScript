@@ -12024,6 +12024,11 @@ var
   ContinuesType: Boolean;
   // The last token of the type collected so far, and the one before it.
   PreviousTypeToken, BeforePreviousTypeToken: TGocciaToken;
+  // PreviousTypeToken belongs to a type query: its `typeof`, or the entity
+  // name after it, `typeof a.b`.
+  InTypeQuery: Boolean;
+  // The current token names a member: a word after a '.'.
+  IsMemberName: Boolean;
   // Conditional types at the top level of the type: an `extends` whose '?'
   // has not come yet, and a '?' whose ':' has not.
   PendingExtends, OpenConditionals: Integer;
@@ -12049,37 +12054,50 @@ var
         [rfReplaceAll]), '"', '\"', [rfReplaceAll]) + '"';
   end;
 
-  // PreviousTypeToken is a member name: it follows a '.'.
-  function PreviousFollowsDot: Boolean;
+  { PreviousTypeToken is a name, whatever it spells: a member after a '.', or a
+    part of the entity a type query names. `obj.keyof` and the `number` of
+    `typeof number` are names, not a type operator and a predefined type. }
+  function PreviousIsName: Boolean;
   begin
-    Result := Assigned(BeforePreviousTypeToken) and
-      (BeforePreviousTypeToken.TokenType = gttDot);
+    Result := Assigned(PreviousTypeToken) and
+      ((Assigned(BeforePreviousTypeToken) and
+        (BeforePreviousTypeToken.TokenType = gttDot)) or
+       (InTypeQuery and
+        not (PreviousTypeToken.TokenType in [gttTypeof, gttDot])));
   end;
 
   { Whether a '<' or '<<' after the type collected so far opens type arguments
     or a generic function type. As in TypeScript, a predefined type such as
     `number`, a literal and a closing bracket take no type arguments, so after
-    one of them the token is the expression's operator: `v as number < 5`.
-    After anything else the type goes on. }
+    one of them the token is the expression's operator: `v as number < 5`. So
+    is one on the line after a type name. After anything else the type goes
+    on. }
   function OpensAngle: Boolean;
+  var
+    OnNameLine: Boolean;
   begin
     Result := True;
     if not Assigned(PreviousTypeToken) then
       Exit;
+    // Type arguments start on the line of the name they follow, as in
+    // TypeScript: a '<' on the next line is the operator.
+    OnNameLine := not HasLineTerminatorBeforePeek;
+    if PreviousIsName then
+    begin
+      Result := OnNameLine;
+      Exit;
+    end;
     case PreviousTypeToken.TokenType of
       gttRightBracket, gttRightBrace, gttGreater, gttRightShift,
       gttUnsignedRightShift, gttNumber, gttBigInt, gttString, gttTemplate,
-      gttTemplateTail:
+      gttTemplateTail, gttTrue, gttFalse, gttNull, gttVoid, gttThis:
         Result := False;
       // An import type takes type arguments after its ')': `import("m")<T>`.
       gttRightParen:
-        Result := OpenerFollowsImport;
-      // A member after '.' may be named with any word: `labels.string<T>`.
-      gttTrue, gttFalse, gttNull, gttVoid, gttThis:
-        Result := PreviousFollowsDot;
+        Result := OpenerFollowsImport and OnNameLine;
       gttIdentifier:
-        Result := PreviousFollowsDot or
-          not IsPrimitiveTypeName(PreviousTypeToken.Lexeme);
+        Result := not IsPrimitiveTypeName(PreviousTypeToken.Lexeme) and
+          (OnNameLine or TypeOperatorExpectsOperand(PreviousTypeToken));
     end;
   end;
 
@@ -12090,27 +12108,22 @@ var
   function SignsLiteralType: Boolean;
   begin
     Result := (not Assigned(PreviousTypeToken) or
-      TypeOperatorExpectsOperand(PreviousTypeToken)) and
+      (not PreviousIsName and
+       TypeOperatorExpectsOperand(PreviousTypeToken))) and
       (CheckNext(gttNumber) or CheckNext(gttBigInt));
   end;
 
   { Whether the `extends` at the current token starts a conditional type's
-    extends clause. A member may be named `extends` (`ns.extends`), and inside
-    an extends clause an `infer` takes a constraint of its own, as in
-    TypeScript: `T extends infer U extends number ? U : never` is one
-    conditional type. }
+    extends clause. Inside an extends clause an `infer` takes a constraint of
+    its own, as in TypeScript: `T extends infer U extends number ? U : never`
+    is one conditional type. }
   function OpensConditionalType: Boolean;
   begin
-    Result := False;
-    if Assigned(PreviousTypeToken) and
-       (PreviousTypeToken.TokenType = gttDot) then
-      Exit;
-    if (PendingExtends > 0) and Assigned(BeforePreviousTypeToken) and
-       (BeforePreviousTypeToken.TokenType = gttIdentifier) and
-       (BeforePreviousTypeToken.Lexeme = KEYWORD_INFER) and
-       (PreviousTypeToken.TokenType = gttIdentifier) then
-      Exit;
-    Result := True;
+    Result := not ((PendingExtends > 0) and
+      Assigned(BeforePreviousTypeToken) and
+      (BeforePreviousTypeToken.TokenType = gttIdentifier) and
+      (BeforePreviousTypeToken.Lexeme = KEYWORD_INFER) and
+      (PreviousTypeToken.TokenType = gttIdentifier));
   end;
 
 begin
@@ -12119,6 +12132,7 @@ begin
   AngleDepth := 0;
   PreviousTypeToken := nil;
   BeforePreviousTypeToken := nil;
+  InTypeQuery := False;
   PendingExtends := 0;
   OpenConditionals := 0;
   Opener := nil;
@@ -12146,7 +12160,13 @@ begin
       Break;
     end;
 
-    if Depth = 0 then
+    // A word after a '.' names a member, whatever it spells, so it ends
+    // nothing and starts nothing: `ns.extends`, `obj.is`, `obj.in`.
+    IsMemberName := Assigned(PreviousTypeToken) and
+      (PreviousTypeToken.TokenType = gttDot) and
+      IsIdentifierNameToken(TokenType);
+
+    if (Depth = 0) and not IsMemberName then
     begin
       if TokenType = gttIdentifier then
       begin
@@ -12241,6 +12261,7 @@ begin
           '\', '\\', [rfReplaceAll]), '`', '\`', [rfReplaceAll]) + '`');
         PreviousTypeToken := FTokens[FCurrent - 1];
         BeforePreviousTypeToken := nil;
+        InTypeQuery := False;
       end;
       Continue;
     end;
@@ -12294,6 +12315,11 @@ begin
     if AngleDepth < 0 then
       AngleDepth := 0;
 
+    if InTypeQuery then
+      InTypeQuery := (TokenType = gttDot) or
+        (PreviousTypeToken.TokenType in [gttTypeof, gttDot])
+    else
+      InTypeQuery := (TokenType = gttTypeof) and not IsMemberName;
     BeforePreviousTypeToken := PreviousTypeToken;
     PreviousTypeToken := Peek;
     if TokenType = gttString then
