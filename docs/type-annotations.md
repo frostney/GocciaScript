@@ -247,7 +247,7 @@ Type-level declarations that are skipped rather than parsed (`type`, `import typ
 
 A type query keeps its operand across a line break the same way an operator does, so `let value: typeof` followed by `source` on the next line reads as one annotation.
 
-The `.` of a qualified name continues it from either side of a line break, in an annotation, an asserted type and a type declaration alike: `let value: typeof shapes` followed by `.unit = 2` on the next line is one annotation, as in TypeScript. A `.` on the line after a closed bracket or a literal continues nothing.
+The `.` of a qualified name continues it from either side of a line break, in an annotation, an asserted type and a type declaration alike: `let value: typeof shapes` followed by `.unit = 2` on the next line is one annotation, as in TypeScript. A `.` that leads a line continues a name, a keyword or the `)` of an import type (`import("shapes")`); after any other closing bracket, or after a string or number literal, it continues nothing and the line is a `SyntaxError`. A `.` that ends a line names the next line's first word unless a second word follows that word on its line: after `let value: typeof shapes.`, a line `let unit = 2` is a declaration of its own. TypeScript reads it the same way and reports the missing name.
 
 This only applies when ASI is enabled; see [Language](language.md#automatic-semicolon-insertion) for the opt-in flag and the general rules.
 

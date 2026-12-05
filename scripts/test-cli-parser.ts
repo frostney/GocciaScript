@@ -1473,6 +1473,31 @@ console.log("Malformed type annotations...");
   for (const { desc, source, messageIncludes } of malformed)
     assertSyntaxError(source, desc, [], { messageIncludes });
 
+  // Under ASI the '.' of a qualified type name continues it across a line
+  // break (tests/language/asi/type-annotations.js), but only after a name or
+  // an import type: after any other type a '.' on the next line starts nothing.
+  const dotAfterCompleteType = [
+    {
+      desc: "'.' on the line after an asserted array type",
+      source: "class Foo {}\nconst v = 3 as Foo[]\n  .length\nconsole.log(v)\n",
+    },
+    {
+      desc: "'.' on the line after an asserted parenthesized type",
+      source: "class Foo {}\nconst v = 3 as (Foo)\n  .x\nconsole.log(v)\n",
+    },
+    {
+      desc: "'.' on the line after an annotation's array type",
+      source: "let v: string[]\n  .x\nconsole.log(v)\n",
+    },
+    {
+      desc: "'.' on the line after a type declaration's parenthesized type",
+      source: "class Foo {}\ntype U = (Foo)\n  .x\nconsole.log(1)\n",
+    },
+  ] as const;
+
+  for (const { desc, source } of dotAfterCompleteType)
+    assertSyntaxError(source, desc, ["--compat-asi"], { messageIncludes: "Expected expression" });
+
   // assertSyntaxError feeds the source over stdin, which the
   // pipeline names `<stdin>`; the accepted forms below are written to a `.ts`
   // file. Those are different parser paths — JSX preprocessing is skipped only

@@ -91,7 +91,7 @@ describe("ASI type annotations", () => {
     expect(unit).toBe(0);
   });
 
-  test("a parameter's qualified name broken before its dot", () => {
+  test("a parameter's qualified name broken before its dot continues on the next line", () => {
     const shapes = { unit: 1 }
     const same = (a: typeof shapes
       .unit) => a
@@ -99,7 +99,7 @@ describe("ASI type annotations", () => {
     expect(same(2)).toBe(2);
   });
 
-  test("an arrow return type's qualified name broken before its dot", () => {
+  test("an arrow return type's qualified name broken before its dot continues on the next line", () => {
     const shapes = { unit: 1 }
     const four = (): typeof shapes
       .unit => 4
@@ -107,18 +107,36 @@ describe("ASI type annotations", () => {
     expect(four()).toBe(4);
   });
 
-  test("an import type's member broken before its dot", () => {
+  test("an import type's member broken before its dot continues on the next line", () => {
     let value: import("shapes")
-      .Shape | undefined = undefined
+      .Shape | number = 5
 
-    expect(value).toBeUndefined();
+    expect(value).toBe(5);
   });
 
-  test("an asserted type's qualified name broken before its dot", () => {
+  test("an asserted type's qualified name broken before its dot continues on the next line", () => {
     const shapes = { unit: 1 }
     const value = 3 as typeof shapes
       .unit
 
     expect(value).toBe(3);
+  });
+
+  test("a dot that ends the line names no member when a declaration follows", () => {
+    const shapes = { unit: 1 }
+    let value: typeof shapes.
+    let unit = 2
+
+    expect(value).toBeUndefined();
+    expect(unit).toBe(2);
+  });
+
+  test("a member call on the line after a conditional's alternate stays an expression", () => {
+    const list = [1, 2]
+    const pick = (flag) => flag ? (0) : list
+      .map((n) => n * 2)
+
+    expect(pick(false)).toEqual([2, 4]);
+    expect(pick(true)).toBe(0);
   });
 });
