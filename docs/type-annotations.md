@@ -227,7 +227,7 @@ const make = c ? (l) => ({ a: 1 }) : (l) => 2;                 // `({ a: 1 })` i
 
 ## Operators After `as` and `satisfies`
 
-An assertion has the precedence of the relational operators, as in TypeScript, and the expression goes on after its type with the asserted value as the left operand. So `v as number + 1` is `(v as number) + 1`, and an assertion takes everything that binds tighter on its left: `1 + v as number * 2` is `((1 + v) as number) * 2`.
+An assertion has the precedence of the relational operators, as in TypeScript, and the expression goes on after its type with the asserted value as the left operand. So `v as number + 1` is `(v as number) + 1`, and an assertion takes everything that binds tighter on its left: `1 + v as number * 2` is `((1 + v) as number) * 2`. `as` and `satisfies` sit on the line of the value they assert: at the start of a line each is an ordinary name ([Language](language.md#automatic-semicolon-insertion)).
 
 ```typescript
 const big = count as number >= limit;      // (count as number) >= limit
@@ -268,6 +268,8 @@ A type query keeps its operand across a line break the same way an operator does
 A line break ends a complete type before a `(`, so a parenthesized statement on the line after an annotation or an asserted type is a statement of its own: `let count: number` followed by `(() => start())();` declares `count` and calls the function. Without ASI that source is the `SyntaxError` described in [Code After a Complete Type](#code-after-a-complete-type).
 
 This only applies when ASI is enabled; see [Language](language.md#automatic-semicolon-insertion) for the opt-in flag and the general rules.
+
+`as` and `satisfies` have a line rule too, with or without ASI: see [Language](language.md#automatic-semicolon-insertion).
 
 Both `!` forms are restricted productions: the `!` must appear on the same line as the binding name (definite assignment) or its operand (non-null assertion). A `!` at the start of the next line begins a new expression statement, so ASI code such as `let x` followed by `!fn()` keeps its usual meaning. `!=` and `!==` lex as single tokens and are never assertions.
 
