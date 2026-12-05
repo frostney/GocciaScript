@@ -295,6 +295,8 @@ type
     procedure LeaveFunctionLabelScope(const ASavedActiveLabels,
       ASavedActiveIterationLabels: TUnicodeStringList;
       const ASavedDirectLabelStart: Integer);
+    procedure RewindTo(const AIndex: Integer);
+    function SplitGreaterInTypeSyntax(const AOpenAngles: Integer): Boolean;
     procedure EnsureToken(const AIndex: Integer;
       const ALexicalGoal: TGocciaLexicalGoal);
     function SourceSpanAtPosition(const ALine,
@@ -1747,6 +1749,58 @@ begin
   finally
     Dec(FSkipPrivateNameValidation);
   end;
+end;
+
+{ Moves back to the token at AIndex, where another reading of the source
+  starts. A type collector on the way may have split a '>' off a '>=', '>>='
+  or '>>>=' token (SplitGreaterInTypeSyntax); the new reading may be an
+  expression, where each of those is one operator, so the lexer scans them
+  again. Every backtrack goes through here. }
+procedure TGocciaParser.RewindTo(const AIndex: Integer);
+begin
+  FCurrent := AIndex;
+  if Assigned(FLexer) then
+    FLexer.UnsplitFrom(AIndex);
+end;
+
+{ In type syntax a '>' closes a type argument list whatever follows it:
+
+    const xs: Array<number>=[];
+    const m: Map<string, Array<number>>=new Map();
+    const f = (a: number): Array<number>=>[a];
+
+  The lexer takes the longest operator, so those read '>=', '>>=' and '>=' '>'.
+  TypeScript's scanner returns a single '>' and lets the expression parser ask
+  for the longer operators; here the type collectors ask the other way round.
+  With AOpenAngles type argument lists open and a '>=', '>>=' or '>>>=' at
+  FCurrent that has no more '>' than that, the first '>' is split off and the
+  rest is scanned again, which gives '=', '=>' or the next token to split.
+  True when the token at FCurrent became '>'.
+
+  A token with more '>' than open lists is left alone, and so is every token
+  of a parser built over a token list, which has no lexer to scan again.
+
+  The collectors also run inside speculative probes over source that turns
+  out to be an expression, such as `c ? (a) : b < d >= e`. This never raises,
+  and RewindTo undoes the split when the probe backs out. }
+function TGocciaParser.SplitGreaterInTypeSyntax(
+  const AOpenAngles: Integer): Boolean;
+var
+  Closers: Integer;
+begin
+  Result := False;
+  if (AOpenAngles <= 0) or not Assigned(FLexer) then
+    Exit;
+  case Peek.TokenType of
+    gttGreaterEqual: Closers := 1;
+    gttRightShiftAssign: Closers := 2;
+    gttUnsignedRightShiftAssign: Closers := 3;
+  else
+    Exit;
+  end;
+  if AOpenAngles < Closers then
+    Exit;
+  Result := FLexer.SplitGreater(FCurrent);
 end;
 
 procedure TGocciaParser.EnsureToken(const AIndex: Integer;
@@ -4672,7 +4726,7 @@ begin
   finally
     if not IsGenericArrow then
     begin
-      FCurrent := SavedCurrent;
+      RewindTo(SavedCurrent);
       if Assigned(FLexer) then
         FLexer.RestoreCheckpoint(SavedLexer);
     end;
@@ -4833,7 +4887,7 @@ function TGocciaParser.IsMatchExpressionAhead: Boolean;
         end;
       end;
     finally
-      FCurrent := SavedCurrent;
+      RewindTo(SavedCurrent);
       // Keep the speculatively-scanned tokens cached on the normal path. Drop
       // them (rewinding the lexer) only when a lex error means the group is
       // retried under the other goal, or when a goal-sensitive token was
@@ -8032,7 +8086,7 @@ begin
         Exit;
       end;
 
-      FCurrent := AfterLeftParen;
+      RewindTo(AfterLeftParen);
       BindingName := '';
     end;
 
@@ -8081,7 +8135,7 @@ begin
         Exit;
       end;
 
-      FCurrent := AfterLeftParen;
+      RewindTo(AfterLeftParen);
       BindingName := '';
     end;
 
@@ -8115,7 +8169,7 @@ begin
       end
       else
       begin
-        FCurrent := SavedCurrent;
+        RewindTo(SavedCurrent);
         if FTraditionalForLoopsEnabled then
           Exit(ParseTraditionalForBody(Line, Column));
         AddUnsupportedFeatureWarning('Traditional ''for(;;)'' loops are not supported by default in GocciaScript',
@@ -8169,7 +8223,7 @@ begin
           AddUnsupportedFeatureWarning('''for...in'' loops are not supported by default in GocciaScript',
             'Use Object.keys()/Object.entries() with for...of, or enable --compat-for-in-loop',
             Line, Column);
-          FCurrent := SavedCurrent;
+          RewindTo(SavedCurrent);
           SkipBalancedParens;
           SkipStatementOrBlock;
           Result := TGocciaEmptyStatement.Create(SourceSpanAtPosition(Line, Column));
@@ -8217,10 +8271,10 @@ begin
     end
     else if not Check(gttSemicolon) then
     begin
-      FCurrent := SavedCurrent;
+      RewindTo(SavedCurrent);
       if FTraditionalForLoopsEnabled and LooksLikeTraditionalForHeader then
         Exit(ParseTraditionalForBody(Line, Column));
-      FCurrent := AfterLeftParen;
+      RewindTo(AfterLeftParen);
 
       TargetExpr := Call;
       if Check(gttIn) then
@@ -8236,7 +8290,7 @@ begin
           AddUnsupportedFeatureWarning('''for...in'' loops are not supported by default in GocciaScript',
             'Use Object.keys()/Object.entries() with for...of, or enable --compat-for-in-loop',
             Line, Column);
-          FCurrent := SavedCurrent;
+          RewindTo(SavedCurrent);
           SkipBalancedParens;
           SkipStatementOrBlock;
           Result := TGocciaEmptyStatement.Create(SourceSpanAtPosition(Line, Column));
@@ -8292,7 +8346,7 @@ begin
     end;
 
     // Not a for...of — fall back to traditional for loop (gated by flag)
-    FCurrent := SavedCurrent;
+    RewindTo(SavedCurrent);
   end;
 
   if FTraditionalForLoopsEnabled then
@@ -8464,7 +8518,7 @@ begin
       Advance;
     end;
   finally
-    FCurrent := SavedCurrent;
+    RewindTo(SavedCurrent);
     if Assigned(FLexer) and
        FLexer.HasGoalSensitiveTokenSince(SavedLexer.TokenCount) then
       FLexer.RestoreCheckpoint(SavedLexer);
@@ -8582,7 +8636,7 @@ begin
       end;
     end;
   finally
-    FCurrent := SavedCurrent;
+    RewindTo(SavedCurrent);
     if Assigned(FLexer) and
        (LexError or FLexer.HasGoalSensitiveTokenSince(SavedLexer.TokenCount)) then
       FLexer.RestoreCheckpoint(SavedLexer);
@@ -8747,7 +8801,7 @@ begin
         Variables[I].Pattern.Free;
         Variables[I].Initializer.Free;
       end;
-      FCurrent := HeadStart;
+      RewindTo(HeadStart);
       SkipBalancedParens;
       SkipStatementOrBlock;
       Exit(TGocciaEmptyStatement.Create(SourceSpanAtPosition(ALine, AColumn)));
@@ -11561,7 +11615,7 @@ begin
       end;
     end;
   finally
-    FCurrent := SavedCurrent;
+    RewindTo(SavedCurrent);
     // Keep the probe's look-ahead tokens cached unless one of them is
     // goal-sensitive (a '/' or template-tail scanned under the probe's Div
     // goal), in which case drop them so the real parse re-lexes under the
@@ -11931,6 +11985,8 @@ function TGocciaParser.CollectTypeAnnotationTokens(
   const AAllowInitialObjectType: Boolean): string;
 var
   Depth: Integer;
+  // The type argument lists open among the Depth brackets
+  AngleDepth: Integer;
   I: Integer;
   TemplateStart: Integer;
   TokenType: TGocciaTokenType;
@@ -11958,11 +12014,14 @@ var
 begin
   Result := '';
   Depth := 0;
+  AngleDepth := 0;
   PreviousTypeToken := nil;
 
   while not IsAtEnd do
   begin
     TokenType := Peek.TokenType;
+    if SplitGreaterInTypeSyntax(AngleDepth) then
+      TokenType := Peek.TokenType;
 
     if Depth = 0 then
     begin
@@ -12039,10 +12098,26 @@ begin
       gttRightBracket: Dec(Depth);
       gttLeftBrace: Inc(Depth);
       gttRightBrace: Dec(Depth);
-      gttLess: Inc(Depth);
-      gttGreater: Dec(Depth);
-      gttRightShift: Dec(Depth, 2);
-      gttUnsignedRightShift: Dec(Depth, 3);
+      gttLess:
+      begin
+        Inc(Depth);
+        Inc(AngleDepth);
+      end;
+      gttGreater:
+      begin
+        Dec(Depth);
+        Dec(AngleDepth);
+      end;
+      gttRightShift:
+      begin
+        Dec(Depth, 2);
+        Dec(AngleDepth, 2);
+      end;
+      gttUnsignedRightShift:
+      begin
+        Dec(Depth, 3);
+        Dec(AngleDepth, 3);
+      end;
     end;
     // Clamp so an unbalanced closer (a stray '>', or a '>>' closing a single
     // '<') cannot drive Depth negative — the terminator checks above only run
@@ -12050,6 +12125,8 @@ begin
     // swallowing the rest of the file.
     if Depth < 0 then
       Depth := 0;
+    if AngleDepth < 0 then
+      AngleDepth := 0;
 
     PreviousTypeToken := Peek;
     if TokenType = gttString then
@@ -12126,6 +12203,8 @@ begin
   // instead of going negative.
   while not IsAtEnd and (Depth > 0) do
   begin
+    // `type Pair<T>=[T, T]`, `<T extends Array<number>=Array<number>>`
+    SplitGreaterInTypeSyntax(Depth);
     case Peek.TokenType of
       gttLess: Inc(Depth);
       gttGreater: Dec(Depth);
@@ -12312,7 +12391,7 @@ var
           AdvanceType;
           if not IsIdentifierBindingToken(PeekType) then
           begin
-            FCurrent := SavedCurrent;
+            RewindTo(SavedCurrent);
             if Assigned(FLexer) then
               FLexer.RestoreCheckpoint(SavedLexer);
           end;
@@ -12382,7 +12461,7 @@ var
           AdvanceType;
           Exit(SkipType(ADepth + 1, True));
         end;
-        FCurrent := SavedCurrent;
+        RewindTo(SavedCurrent);
         if Assigned(FLexer) then
           FLexer.RestoreCheckpoint(SavedLexer);
         OwedGreater := 0;
@@ -12418,7 +12497,7 @@ var
           if Asserts then
             Exit(True);
         end;
-        FCurrent := SavedCurrent;
+        RewindTo(SavedCurrent);
         if Assigned(FLexer) then
           FLexer.RestoreCheckpoint(SavedLexer);
         OwedGreater := 0;
@@ -12477,7 +12556,7 @@ var
       end;
       if not IsParameterList then
       begin
-        FCurrent := SavedCurrent;
+        RewindTo(SavedCurrent);
         if Assigned(FLexer) then
           FLexer.RestoreCheckpoint(SavedLexer);
         // A '(' is only peeked with nothing owed, so nothing was owed here.
@@ -12521,7 +12600,7 @@ var
         AdvanceType;
         if PeekType <> gttNew then
         begin
-          FCurrent := AbstractCurrent;
+          RewindTo(AbstractCurrent);
           if Assigned(FLexer) then
             FLexer.RestoreCheckpoint(AbstractLexer);
         end;
@@ -12780,7 +12859,7 @@ begin
   end;
   if not Result then
   begin
-    FCurrent := SavedCurrent;
+    RewindTo(SavedCurrent);
     if Assigned(FLexer) then
       FLexer.RestoreCheckpoint(SavedLexer);
   end;
@@ -12884,7 +12963,7 @@ begin
   finally
     if not Result then
     begin
-      FCurrent := SavedCurrent;
+      RewindTo(SavedCurrent);
       if not Assigned(FLexer) or
          (SavedLexer.TokenCount = SavedCurrent + 1) then
         RememberNotTypeArguments(SavedCurrent, LexError, True,
@@ -13097,7 +13176,7 @@ begin
   finally
     if not Result then
     begin
-      FCurrent := SavedCurrent;
+      RewindTo(SavedCurrent);
       // The probe lexed every token after the '<' itself when none had been
       // lexed before it, so what it saw is what a later probe from a '<'
       // among them would see, a lexer error at the end included.
@@ -13713,7 +13792,7 @@ begin
     Advance;
     Result := Check(gttIdentifier);
   finally
-    FCurrent := SavedCurrent;
+    RewindTo(SavedCurrent);
   end;
 end;
 

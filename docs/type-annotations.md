@@ -203,6 +203,19 @@ A leading `<` is ambiguous: it can open a JSX element or a type parameter list. 
   const list = <List<number>>{items}</List>;
   ```
 
+## A Type Argument List Before `=`
+
+In type syntax a `>` closes a type argument list whatever follows it, as in TypeScript, so an annotation needs no space before its initializer, its default or the arrow:
+
+```typescript
+const counts: Record<string, number>={};
+const byName: Map<string, Array<number>>=new Map();
+const wrap = (a: number): Array<number>=>[a];
+type Pair<T>=[T, T];
+```
+
+In an expression `>=`, `>>=` and `>>>=` stay single operators: `a<b>=c` compares `a < b` with `c`. A `>>=` or `>>>=` with more `>` than there are open lists, as in `const xs: Array<number>>=[]`, is a `SyntaxError`.
+
 ## Arrow Return Types in Conditionals
 
 Inside a conditional's consequent, `(x) : y => z` reads two ways: an arrow with return type `y`, or the parenthesized expression `(x)`, the conditional's `:`, and an alternate arrow `y => z`. GocciaScript follows TypeScript's rule: there, the return-typed arrow is kept only when the `:` that closes the conditional follows its body. One `:` is needed for each consequent the arrow is nested in. Otherwise the group is a parenthesized expression, so plain JavaScript such as minified `c ? (l) => ({ a: 1 }) : (l) => 2` parses as written.

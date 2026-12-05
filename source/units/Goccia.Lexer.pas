@@ -48,8 +48,17 @@ type
     Start: Integer;
     StartColumn: Integer;
     TokenCount: Integer;
+    // How many split '>' tokens (SplitGreater) the lexer held
+    SplitCount: Integer;
     HashbangSkipped: Boolean;
     EOFEmitted: Boolean;
+  end;
+
+  // A '>' that SplitGreater split off: the index of that token and the offset
+  // (0-based) where the token it replaced began.
+  TGocciaLexerSplit = record
+    TokenIndex: Integer;
+    StartOffset: Integer;
   end;
 
   TGocciaLexer = class
@@ -84,6 +93,10 @@ type
     FIdentHashes: array of Cardinal;
     FIdentCount: Integer;
     FTypeTexts: array[TGocciaTokenType] of string;
+    // The '>' tokens SplitGreater split off and that are still in FTokens, in
+    // token order.
+    FSplits: array of TGocciaLexerSplit;
+    FSplitCount: Integer;
     procedure InternIdentifier(const AStart, ALength: Integer;
       out AText: string; out ATokenType: TGocciaTokenType);
     // The hot paths below hold no managed local or temporary: in FPC one
@@ -170,6 +183,18 @@ type
     destructor Destroy; override;
     function CreateCheckpoint: TGocciaLexerCheckpoint;
     procedure RestoreCheckpoint(const ACheckpoint: TGocciaLexerCheckpoint);
+    // Splits the first '>' off the '>=', '>>=' or '>>>=' token at ATokenIndex:
+    // that token becomes '>', the tokens after it are dropped and the scan
+    // continues right behind the '>', so the rest is scanned again ('=', '=>',
+    // '>=', ...). In type syntax a '>' closes a type argument list whatever
+    // follows it, as in `const xs: Array<number>=[]`. False, and nothing
+    // changes, when the token is not one of the three.
+    function SplitGreater(const ATokenIndex: Integer): Boolean;
+    // Puts back what SplitGreater split at or after ATokenIndex, by scanning
+    // from the first such token again: a parser that moves back to
+    // ATokenIndex may read the same source as an expression, where '>=' is
+    // one operator.
+    procedure UnsplitFrom(const ATokenIndex: Integer);
     // True when a token at or after ACount is goal-sensitive ('/' or a
     // template-tail '}'), i.e. when a speculative scan's look-ahead tokens
     // cannot be reused and must be re-lexed under the parser's real goal
@@ -423,6 +448,7 @@ procedure TGocciaLexer.Restart(const AStartOffset, AEndOffset: Integer);
 begin
   FTokens.Reset;
   FCommentCount := 0;
+  FSplitCount := 0;
   FEOFEmitted := False;
   SetRange(AStartOffset, AEndOffset);
 end;
@@ -431,6 +457,9 @@ procedure TGocciaLexer.SkipTo(const AOffset, AKeepTokens: Integer);
 begin
   while FTokens.Count > AKeepTokens do
     FTokens.Delete(FTokens.Count - 1);
+  while (FSplitCount > 0) and
+        (FSplits[FSplitCount - 1].TokenIndex >= AKeepTokens) do
+    Dec(FSplitCount);
   FCurrent := AOffset + 1;
   FEOFEmitted := False;
   FSourceCoordinates.PositionAtOffset(AOffset, FLine, FColumn);
@@ -451,6 +480,7 @@ begin
   Result.Start := FStart;
   Result.StartColumn := FStartColumn;
   Result.TokenCount := FTokens.Count;
+  Result.SplitCount := FSplitCount;
   Result.HashbangSkipped := FHashbangSkipped;
   Result.EOFEmitted := FEOFEmitted;
 end;
@@ -458,6 +488,16 @@ end;
 procedure TGocciaLexer.RestoreCheckpoint(
   const ACheckpoint: TGocciaLexerCheckpoint);
 begin
+  // A '>' split off since the checkpoint changed the tokens from it on, and
+  // the checkpoint's position belongs to the tokens it counted. When it
+  // counted the token that was split, or UnsplitFrom has already dropped
+  // tokens it counted, the scan resumes behind the tokens that are left, which
+  // are the ones the checkpoint saw.
+  if FSplitCount > ACheckpoint.SplitCount then
+    UnsplitFrom(FSplits[ACheckpoint.SplitCount].TokenIndex);
+  if FTokens.Count < ACheckpoint.TokenCount then
+    Exit;
+
   FCurrent := ACheckpoint.Current;
   FLine := ACheckpoint.Line;
   FColumn := ACheckpoint.Column;
@@ -468,6 +508,48 @@ begin
 
   while FTokens.Count > ACheckpoint.TokenCount do
     FTokens.Delete(FTokens.Count - 1);
+end;
+
+function TGocciaLexer.SplitGreater(const ATokenIndex: Integer): Boolean;
+var
+  StartOffset: Integer;
+begin
+  Result := False;
+  if (ATokenIndex < 0) or (ATokenIndex >= FTokens.Count) then
+    Exit;
+  if not (FTokens[ATokenIndex].TokenType in [gttGreaterEqual,
+    gttRightShiftAssign, gttUnsignedRightShiftAssign]) then
+    Exit;
+
+  StartOffset := FTokens[ATokenIndex].Span.StartOffset;
+  SkipTo(StartOffset, ATokenIndex);
+  FStart := FCurrent;
+  FStartColumn := FColumn;
+  Advance;
+  AddToken(gttGreater);
+
+  if FSplitCount = Length(FSplits) then
+    SetLength(FSplits, FSplitCount * 2 + 4);
+  FSplits[FSplitCount].TokenIndex := ATokenIndex;
+  FSplits[FSplitCount].StartOffset := StartOffset;
+  Inc(FSplitCount);
+  Result := True;
+end;
+
+procedure TGocciaLexer.UnsplitFrom(const ATokenIndex: Integer);
+var
+  First: Integer;
+begin
+  First := FSplitCount;
+  while (First > 0) and (FSplits[First - 1].TokenIndex >= ATokenIndex) do
+    Dec(First);
+  if First = FSplitCount then
+    Exit;
+  // SkipTo drops the records from First on with their tokens
+  if FSplits[First].TokenIndex < FTokens.Count then
+    SkipTo(FSplits[First].StartOffset, FSplits[First].TokenIndex)
+  else
+    FSplitCount := First;
 end;
 
 // Whether any token at or after index ACount is goal-sensitive — would be
