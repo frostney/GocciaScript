@@ -136,4 +136,60 @@ test("type arguments in a block after a comparison chain", () => {
   expect(seen).toBe("ttrue");
 });
 
+test("a conditional expression after '<' is not read as type arguments", () => {
+  const a = 1;
+  const b = 2;
+  const u = 5;
+  const v = 3;
+
+  expect(a < b ? a : u > (v)).toBe(1);
+  expect(b < a ? a : u > (v)).toBe(true);
+});
+
+test("an assertion after '<' is not read as type arguments", () => {
+  const a = 1;
+  const b = 2;
+  const v = 0;
+
+  expect(a < b as number > (v)).toBe(true);
+  expect(a < b satisfies number > (v)).toBe(true);
+  expect(a < b as const > (v)).toBe(true);
+});
+
+test("an assertion in parentheses after '<' is not read as type arguments", () => {
+  const a = 1;
+  const b = 2;
+  const v = 0;
+
+  expect(a < (b as number) > (v)).toBe(true);
+});
+
+test("void with an operand after '<' is not read as type arguments", () => {
+  const a = 1;
+  const low = -1;
+
+  expect(a < void 0 > (low)).toBe(true);
+});
+
+test("a conditional type is a type argument", () => {
+  const id = (value) => value;
+
+  expect(id<string extends number ? 1 : 2>(7)).toBe(7);
+  expect(id<{ [K in "a"]: K } extends object ? 1 : 2>(8)).toBe(8);
+});
+
+test("a mapped type's as clause and a member named as are type arguments", () => {
+  const id = (value) => value;
+
+  expect(id<{ [K in "a" as Uppercase<K>]: K }>(9)).toBe(9);
+  expect(id<{ as: string, satisfies: number }>(10)).toBe(10);
+});
+
+test("the void type is a type argument", () => {
+  const id = (value) => value;
+
+  expect(id<void>(11)).toBe(11);
+  expect(id<() => void, void[]>(12)).toBe(12);
+});
+
 });

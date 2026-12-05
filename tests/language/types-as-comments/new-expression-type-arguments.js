@@ -51,6 +51,74 @@ describe("new expression type arguments", () => {
     expect(new Comparable() < 2).toBe(true);
     expect(new Comparable < /x/.test("x")).toBe(false);
   });
+
+  test("an operator after '<' keeps a new expression relational", () => {
+    class Comparable {
+      valueOf() {
+        return 1;
+      }
+    }
+    const b = 2;
+    const v = 0;
+
+    expect(new Comparable < b + 1 > (v)).toBe(true);
+    expect(new Comparable < b && b > (v)).toBe(true);
+    expect((new Comparable < b) > (v)).toBe(true);
+  });
+
+  test("a conditional expression after '<' keeps a new expression relational", () => {
+    class Comparable {
+      valueOf() {
+        return 1;
+      }
+    }
+    const b = 2;
+    const v = 0;
+
+    expect(new Comparable < b ? 7 : 2 > (v)).toBe(7);
+  });
+
+  test("an assertion after '<' keeps a new expression relational", () => {
+    class Comparable {
+      valueOf() {
+        return 1;
+      }
+    }
+    const b = 2;
+    const v = 0;
+
+    expect(new Comparable < b as number > (v)).toBe(true);
+    expect(new Comparable < (b satisfies number) > (v)).toBe(true);
+  });
+
+  test("void with an operand after '<' keeps a new expression relational", () => {
+    class Comparable {
+      valueOf() {
+        return 1;
+      }
+    }
+    const low = -1;
+
+    expect(new Comparable < void 0 > (low)).toBe(true);
+  });
+
+  test("a negative number is a type argument", () => {
+    class Box<T> {
+      value = 42;
+    }
+
+    expect(new Box<-1>().value).toBe(42);
+    expect(new Box<string, -1n>().value).toBe(42);
+  });
+
+  test("a conditional type and the void type are type arguments", () => {
+    class Box<T> {
+      value = 42;
+    }
+
+    expect(new Box<string extends number ? 1 : 2>().value).toBe(42);
+    expect(new Box<void>().value).toBe(42);
+  });
 });
 
 test("failed constructor probes preserve a later successful generic constructor", () => {
