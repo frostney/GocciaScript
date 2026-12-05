@@ -245,7 +245,7 @@ An assignment operator ends the type too and assigns to the asserted target, the
 
 ## Code After a Complete Type
 
-A type is erased, so nothing written after it may run as part of it. A `(`, a name, a literal or a keyword that starts a statement is a `SyntaxError` when it follows a complete type, in an annotation and in the type of an `as` or `satisfies` assertion alike, where erasing it with the type would drop a call or a whole statement:
+A type is erased, and code that is taken into it is erased with it. So a `(`, a name, a literal (a template literal included) or a keyword that starts a statement is a `SyntaxError` when it follows a complete type, in an annotation and in the type of an `as` or `satisfies` assertion alike, where erasing it with the type would drop a call or a whole statement:
 
 ```typescript
 const area = shape as Shape.area();   // SyntaxError: Unexpected "(" after the type "area"
@@ -254,7 +254,7 @@ let total: number (compute());        // SyntaxError: Unexpected "(" after the t
 const list = input as string[] count; // SyntaxError: Unexpected "count" after a type
 ```
 
-A type is complete after a name, a literal, `void`, a closing bracket or the `>` of a type argument list. A word spelled like a type operator is a name where TypeScript reads it as one: after a `.` (`Shapes.default`), after `typeof` (`typeof is`), and at the end of a line for `asserts`, `abstract`, `out` and `declare`, and for an `is` or `satisfies` that no type comes before. `keyof`, `readonly`, `unique` and `infer` always take the type after them, on the next line too.
+A type is complete after a name, a literal, `void`, a closing bracket or the `>` of a type argument list. A word spelled like a type operator is a name where TypeScript reads it as one: after a `.` (`Shapes.default`), after `typeof` (`typeof is`), and at the end of a line for `asserts`, `abstract` (unless the next line starts with `new`), `out` and `declare`, and for an `is` or `satisfies` that no type comes before. `keyof`, `readonly`, `unique` and `infer` always take the type after them, on the next line too.
 
 A `(` anywhere else is type syntax and stays: a function or constructor type's parameters, a parenthesized type, and in an object type the parameters of a call, method or accessor signature (`{ area(): number }`), which come before the member's `:`. After that `:` a member's type is a type like any other: `{ area: number(1) }` is a `SyntaxError`. A member's computed key holds an expression, so a call there stays as well: `{ [Symbol.for("kind")]: string }`.
 

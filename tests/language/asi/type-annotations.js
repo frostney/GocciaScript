@@ -97,6 +97,15 @@ describe("ASI type annotations", () => {
     expect(value + next).toBe(3);
   });
 
+  test("a template literal on the line after an annotation runs", () => {
+    let count = 1
+    let value: number
+    `${count++}`
+
+    expect(count).toBe(2);
+    expect(value).toBeUndefined();
+  });
+
   test("annotated declaration with an initializer is unchanged", () => {
     let value: number = 3
     const doubled = value * 2

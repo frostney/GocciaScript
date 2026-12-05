@@ -1738,6 +1738,26 @@ console.log("Malformed type annotations...");
       line: 2,
       args: ["--compat-asi"],
     },
+    // A template literal after a complete type: the code in its substitutions
+    // was erased with the type.
+    {
+      desc: "a template literal after an annotation's type",
+      source: "let x = 1;\nlet a: Foo `${x++}`;\nconsole.log(x);\n",
+      messageIncludes: 'Unexpected template literal after the type "Foo"',
+      line: 2,
+    },
+    {
+      desc: "a template literal after an asserted type",
+      source: "let x = 1;\nconst w = 0 as Foo[] `${x++}`;\nconsole.log(x);\n",
+      messageIncludes: "Unexpected template literal after a type",
+      line: 2,
+    },
+    {
+      desc: "a template literal on the line after an annotation with no semicolon",
+      source: "let x = 1;\nlet a: Foo\n`${x++}`;\nconsole.log(x);\n",
+      messageIncludes: 'Unexpected template literal after the type "Foo"',
+      line: 3,
+    },
   ] as const;
 
   for (const { desc, source, messageIncludes, line, args } of malformed)

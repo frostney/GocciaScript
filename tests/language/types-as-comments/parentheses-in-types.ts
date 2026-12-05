@@ -42,19 +42,27 @@ describe("a parenthesis in an annotation's type", () => {
     expect(new make(4).value).toBe(4);
   });
 
-  test("an import type and a query of one", () => {
+  test("an import type", () => {
     let imported: import("shapes").Shape<string> | undefined;
-    let queried: typeof import("shapes") | undefined;
 
     expect(imported).toBeUndefined();
+  });
+
+  test("a query of an import", () => {
+    let queried: typeof import("shapes") | undefined;
+
     expect(queried).toBeUndefined();
   });
 
-  test("a parenthesized type after keyof and readonly", () => {
+  test("a parenthesized type after keyof", () => {
     const key: keyof (Box | { value: number }) = "value";
-    const list: readonly (string | number)[] = [1, "a"];
 
     expect(key).toBe("value");
+  });
+
+  test("a parenthesized type after readonly", () => {
+    const list: readonly (string | number)[] = [1, "a"];
+
     expect(list.length).toBe(2);
   });
 
@@ -64,13 +72,21 @@ describe("a parenthesis in an annotation's type", () => {
     expect(isText("a")).toBe(true);
   });
 
-  test("a function type as a type argument, a tuple member and a union member", () => {
+  test("a function type as a type argument", () => {
     const handlers: Array<(x: number) => void> = [];
-    const pair: [first: (x: number) => number, ...rest: (string)[]] = [(x) => x + 1];
-    const either: string | ((x: number) => number) = (x) => x * 2;
 
     expect(handlers.length).toBe(0);
+  });
+
+  test("a function type as a labelled tuple member", () => {
+    const pair: [first: (x: number) => number, ...rest: (string)[]] = [(x) => x + 1];
+
     expect(pair[0](1)).toBe(2);
+  });
+
+  test("a function type in parentheses as a union member", () => {
+    const either: string | ((x: number) => number) = (x) => x * 2;
+
     expect(either(2)).toBe(4);
   });
 
@@ -96,12 +112,16 @@ describe("a parenthesis in an annotation's type", () => {
     expect(tagged).toBeUndefined();
   });
 
-  test("a function type that returns void as a type argument and a parameter", () => {
+  test("a function type that returns void as a type argument", () => {
     const hooks: Array<() => void> = [];
+
+    expect(hooks.length).toBe(0);
+  });
+
+  test("a function type that returns void as a parameter's type", () => {
     const run = (hook: () => void): void => hook();
     let ran = false;
-    hooks.push(() => { ran = true; });
-    run(hooks[0]);
+    run(() => { ran = true; });
 
     expect(ran).toBe(true);
   });
@@ -294,24 +314,46 @@ describe("a parenthesis in an asserted type", () => {
     expect(holder.m(8)).toBe(8);
   });
 
-  test("a parenthesized type after keyof and readonly", () => {
+  test("a parenthesized type after keyof", () => {
     const key = "value" as keyof (Box | { value: number });
-    const list = [1, "a"] satisfies readonly (string | number)[];
 
     expect(key).toBe("value");
+  });
+
+  test("a parenthesized type after readonly", () => {
+    const list = [1, "a"] satisfies readonly (string | number)[];
+
     expect(list.length).toBe(2);
   });
 
-  test("words that take an operand", () => {
+  test("unique before symbol", () => {
     const tag = Symbol("tag") as unique symbol;
-    const list = [1] as readonly number[];
-    const unit = 1 as typeof shapes.unit;
-    const key = "unit" as keyof typeof shapes;
-    const item = 2 as number extends infer U ? U : never;
 
     expect(typeof tag).toBe("symbol");
-    expect(list[0] + unit + item).toBe(4);
+  });
+
+  test("readonly before an array type", () => {
+    const list = [1] as readonly number[];
+
+    expect(list[0]).toBe(1);
+  });
+
+  test("a query of a member", () => {
+    const unit = 1 as typeof shapes.unit;
+
+    expect(unit).toBe(1);
+  });
+
+  test("keyof before a type query", () => {
+    const key = "unit" as keyof typeof shapes;
+
     expect(key).toBe("unit");
+  });
+
+  test("infer in a conditional type", () => {
+    const item = 2 as number extends infer U ? U : never;
+
+    expect(item).toBe(2);
   });
 
   test("a qualified name", () => {
@@ -323,9 +365,13 @@ describe("a parenthesis in an asserted type", () => {
 
   test("a call of the asserted value in parentheses", () => {
     const double = (x) => x * 2;
-    const box = new Box(3) as unknown;
 
     expect((double as (x: number) => number)(4)).toBe(8);
+  });
+
+  test("a method call on the asserted value in parentheses", () => {
+    const box = new Box(3) as unknown;
+
     expect((box as Box).double()).toBe(6);
   });
 });

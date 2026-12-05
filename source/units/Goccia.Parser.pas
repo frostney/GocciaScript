@@ -12028,15 +12028,22 @@ var
   end;
 
   procedure RaiseUnexpectedAfterType(const ASuggestion: string);
+  var
+    Unexpected: string;
   begin
+    // A template's token holds its first chunk, which may be empty.
+    if Token.TokenType in [gttTemplate, gttTemplateHead] then
+      Unexpected := 'template literal'
+    else
+      Unexpected := '"' + Token.Lexeme + '"';
     if IsTypeOperandToken(PreviousMeaningful) or
        IsIdentifierNameToken(PreviousMeaningful.TokenType) then
       raise TGocciaSyntaxError.Create(
-        Format('Unexpected "%s" after the type "%s"',
-          [Token.Lexeme, PreviousMeaningful.Lexeme]),
+        Format('Unexpected %s after the type "%s"',
+          [Unexpected, PreviousMeaningful.Lexeme]),
         Token.Line, Token.Column, FFileName, FSourceLines, ASuggestion);
     raise TGocciaSyntaxError.Create(
-      Format('Unexpected "%s" after a type', [Token.Lexeme]),
+      Format('Unexpected %s after a type', [Unexpected]),
       Token.Line, Token.Column, FFileName, FSourceLines, ASuggestion);
   end;
 
@@ -12201,6 +12208,12 @@ begin
        ((PreviousEndsType and not InComputedKey) or
         (IsTypeOperandToken(PreviousMeaningful) and
          not IsTypeConnectorToken(PreviousMeaningful))) then
+      RaiseUnexpectedAfterType(SSuggestTypeSyntaxOperator);
+
+    // A template literal is a literal too, and erasing one erases the code
+    // in its substitutions: `let a: Foo` and then a template with `${x++}`.
+    if (Token.TokenType in [gttTemplate, gttTemplateHead]) and
+       PreviousEndsType and not InComputedKey then
       RaiseUnexpectedAfterType(SSuggestTypeSyntaxOperator);
     if PreviousEndsType and StartsStatement and not StartsNextMember and
        not InComputedKey then
