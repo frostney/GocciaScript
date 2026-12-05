@@ -74,7 +74,7 @@ describe("a comparison after an as assertion", () => {
     const v = 3;
     const u = 5;
 
-    expect(v as number < u > (1)).toBe(false);
+    expect(v as number < u > (0)).toBe(true);
   });
 
   test("instanceof", () => {
@@ -159,7 +159,7 @@ describe("arithmetic after an as assertion", () => {
   test("'**' is right-associative", () => {
     const v = 3;
 
-    expect(v as number ** 2 ** 2).toBe(81);
+    expect(v as number ** 2 ** 3).toBe(6561);
   });
 
   test("'^'", () => {
@@ -269,6 +269,16 @@ describe("operators after a satisfies assertion", () => {
 
     expect(v as number * 2 satisfies number + 1).toBe(7);
   });
+
+  test("a member named extends before a conditional expression", () => {
+    expect(0 satisfies shapes.extends ? 1 : 2).toBe(2);
+  });
+
+  test("a negative literal as a union member", () => {
+    const v = 3;
+
+    expect(v satisfies number | -1).toBe(3);
+  });
 });
 
 describe("a type that goes on after an as assertion", () => {
@@ -326,5 +336,45 @@ describe("a type that goes on after an as assertion", () => {
     const v = 3;
 
     expect(v as number ? 1 : 2).toBe(1);
+  });
+
+  test("a member named extends before a conditional expression", () => {
+    expect(0 as shapes.extends ? 1 : 2).toBe(2);
+  });
+
+  test("an infer constraint inside a conditional type", () => {
+    const v = 3;
+
+    expect(v as Shape extends infer U extends number ? U : never ? 10 : 20).toBe(10);
+  });
+
+  test("type arguments after an import type", () => {
+    expect(3 as import("shapes")<number>).toBe(3);
+  });
+
+  test("a comparison after an import type's type arguments", () => {
+    expect(3 as import("shapes")<number> < 5).toBe(true);
+  });
+
+  test("a negative literal type", () => {
+    const v = 3;
+
+    expect(v as -1).toBe(3);
+  });
+
+  test("a negative literal as a union member", () => {
+    const v = 3;
+
+    expect(v as number | -1).toBe(3);
+  });
+
+  test("a negative literal in a conditional type's true branch", () => {
+    const v = 3;
+
+    expect(v as number extends number ? -1 : 0).toBe(3);
+  });
+
+  test("arithmetic after a negative literal in a conditional type's false branch", () => {
+    expect(3 as Shape extends object ? 1 : -2 + 4).toBe(7);
   });
 });

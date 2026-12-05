@@ -11941,15 +11941,15 @@ var
   TokenType: TGocciaTokenType;
   IsTerminator: Boolean;
   ContinuesType: Boolean;
-  PreviousTypeToken: TGocciaToken;
-  // PreviousTypeToken is a member name: it follows a '.'.
-  PreviousFollowsDot: Boolean;
+  // The last token of the type collected so far, and the one before it.
+  PreviousTypeToken, BeforePreviousTypeToken: TGocciaToken;
   // Conditional types at the top level of the type: an `extends` whose '?'
   // has not come yet, and a '?' whose ':' has not.
   PendingExtends, OpenConditionals: Integer;
   // The bracket that took the type from its top level, for the error when
-  // the file ends inside it.
+  // the file ends inside it, and whether it is the '(' of an import type.
   Opener: TGocciaToken;
+  OpenerFollowsImport: Boolean;
 
   procedure AppendLexeme(const ALexeme: string);
   begin
@@ -11968,6 +11968,13 @@ var
         [rfReplaceAll]), '"', '\"', [rfReplaceAll]) + '"';
   end;
 
+  // PreviousTypeToken is a member name: it follows a '.'.
+  function PreviousFollowsDot: Boolean;
+  begin
+    Result := Assigned(BeforePreviousTypeToken) and
+      (BeforePreviousTypeToken.TokenType = gttDot);
+  end;
+
   { Whether a '<' or '<<' after the type collected so far opens type arguments
     or a generic function type. As in TypeScript, a predefined type such as
     `number`, a literal and a closing bracket take no type arguments, so after
@@ -11979,10 +11986,13 @@ var
     if not Assigned(PreviousTypeToken) then
       Exit;
     case PreviousTypeToken.TokenType of
-      gttRightParen, gttRightBracket, gttRightBrace, gttGreater, gttRightShift,
+      gttRightBracket, gttRightBrace, gttGreater, gttRightShift,
       gttUnsignedRightShift, gttNumber, gttBigInt, gttString, gttTemplate,
       gttTemplateTail:
         Result := False;
+      // An import type takes type arguments after its ')': `import("m")<T>`.
+      gttRightParen:
+        Result := OpenerFollowsImport;
       // A member after '.' may be named with any word: `labels.string<T>`.
       gttTrue, gttFalse, gttNull, gttVoid, gttThis:
         Result := PreviousFollowsDot;
@@ -11992,14 +12002,45 @@ var
     end;
   end;
 
+  { Whether the '-' at the current token is the sign of a negative literal
+    type. As in TypeScript it is one only before a number, and only where the
+    type still needs an operand: `x as -1`, `A | -1`, `T extends U ? -1 : 0`.
+    After a complete type it subtracts: `x as number - 1`. }
+  function SignsLiteralType: Boolean;
+  begin
+    Result := (not Assigned(PreviousTypeToken) or
+      TypeOperatorExpectsOperand(PreviousTypeToken)) and
+      (CheckNext(gttNumber) or CheckNext(gttBigInt));
+  end;
+
+  { Whether the `extends` at the current token starts a conditional type's
+    extends clause. A member may be named `extends` (`ns.extends`), and inside
+    an extends clause an `infer` takes a constraint of its own, as in
+    TypeScript: `T extends infer U extends number ? U : never` is one
+    conditional type. }
+  function OpensConditionalType: Boolean;
+  begin
+    Result := False;
+    if Assigned(PreviousTypeToken) and
+       (PreviousTypeToken.TokenType = gttDot) then
+      Exit;
+    if (PendingExtends > 0) and Assigned(BeforePreviousTypeToken) and
+       (BeforePreviousTypeToken.TokenType = gttIdentifier) and
+       (BeforePreviousTypeToken.Lexeme = KEYWORD_INFER) and
+       (PreviousTypeToken.TokenType = gttIdentifier) then
+      Exit;
+    Result := True;
+  end;
+
 begin
   Result := '';
   Depth := 0;
   PreviousTypeToken := nil;
-  PreviousFollowsDot := False;
+  BeforePreviousTypeToken := nil;
   PendingExtends := 0;
   OpenConditionals := 0;
   Opener := nil;
+  OpenerFollowsImport := False;
 
   while True do
   begin
@@ -12063,8 +12104,9 @@ begin
          (Assigned(PreviousTypeToken) and
           TypeOperatorExpectsOperand(PreviousTypeToken)));
       // A caller that ends the type at these operators still has to let the
-      // type's own use of them through: type arguments, and the '?' and ':'
-      // of a conditional type, `T extends U ? X : Y`.
+      // type's own use of them through: type arguments, the '?' and ':' of a
+      // conditional type, `T extends U ? X : Y`, and the sign of a negative
+      // literal type.
       if IsTerminator and not ContinuesType then
         case TokenType of
           gttLess, gttLeftShift:
@@ -12073,13 +12115,16 @@ begin
             ContinuesType := PendingExtends > 0;
           gttColon:
             ContinuesType := OpenConditionals > 0;
+          gttMinus:
+            ContinuesType := SignsLiteralType;
         end;
       if IsTerminator and not ContinuesType then
         Exit;
 
       case TokenType of
         gttExtends:
-          Inc(PendingExtends);
+          if OpensConditionalType then
+            Inc(PendingExtends);
         gttQuestion:
           if PendingExtends > 0 then
           begin
@@ -12111,13 +12156,17 @@ begin
           LiteralTypeText(FTokens[TemplateStart], FTokens[FCurrent - 1]),
           '\', '\\', [rfReplaceAll]), '`', '\`', [rfReplaceAll]) + '`');
         PreviousTypeToken := FTokens[FCurrent - 1];
-        PreviousFollowsDot := False;
+        BeforePreviousTypeToken := nil;
       end;
       Continue;
     end;
 
     if Depth = 0 then
+    begin
       Opener := Peek;
+      OpenerFollowsImport := Assigned(PreviousTypeToken) and
+        (PreviousTypeToken.TokenType = gttImport);
+    end;
     case TokenType of
       gttLeftParen: Inc(Depth);
       gttRightParen: Dec(Depth);
@@ -12140,8 +12189,7 @@ begin
     if Depth < 0 then
       Depth := 0;
 
-    PreviousFollowsDot := Assigned(PreviousTypeToken) and
-      (PreviousTypeToken.TokenType = gttDot);
+    BeforePreviousTypeToken := PreviousTypeToken;
     PreviousTypeToken := Peek;
     if TokenType = gttString then
       AppendLexeme(LiteralTypeText(Peek, Peek))
