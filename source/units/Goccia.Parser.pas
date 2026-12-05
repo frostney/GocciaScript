@@ -12384,7 +12384,9 @@ begin
     gttLeftShift, gttRightShift, gttUnsignedRightShift, gttBitwiseXor,
     gttEqual, gttNotEqual, gttLooseEqual, gttLooseNotEqual,
     gttAssign, gttPlusAssign, gttMinusAssign, gttStarAssign, gttSlashAssign,
-    gttPercentAssign, gttPowerAssign, gttNullishCoalescingAssign,
+    gttPercentAssign, gttPowerAssign, gttLeftShiftAssign, gttRightShiftAssign,
+    gttUnsignedRightShiftAssign, gttBitwiseAndAssign, gttBitwiseOrAssign,
+    gttBitwiseXorAssign, gttNullishCoalescingAssign,
     gttLogicalAndAssign, gttLogicalOrAssign, gttInstanceof, gttIn, gttAs],
     KEYWORD_IS, KEYWORD_SATISFIES, False, True);
 end;

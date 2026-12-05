@@ -1,0 +1,117 @@
+/*---
+description: An assignment operator after an as or satisfies assertion ends the asserted type and assigns to the asserted target
+features: [types-as-comments]
+---*/
+
+describe("a shift assignment after an as assertion", () => {
+  test("'<<='", () => {
+    let v = 12;
+    v as number <<= 2;
+
+    expect(v).toBe(48);
+  });
+
+  test("'>>='", () => {
+    let v = 12;
+    v as number >>= 2;
+
+    expect(v).toBe(3);
+  });
+
+  test("'>>>='", () => {
+    let v = -16;
+    v as number >>>= 28;
+
+    expect(v).toBe(15);
+  });
+
+  test("'>>=' written against a type argument list's '>'", () => {
+    let v = 64;
+    v as Array<number>>>= 1;
+
+    expect(v).toBe(32);
+  });
+});
+
+describe("a bitwise assignment after an as assertion", () => {
+  test("'&='", () => {
+    let v = 12;
+    v as number &= 10;
+
+    expect(v).toBe(8);
+  });
+
+  test("'|='", () => {
+    let v = 12;
+    v as number |= 3;
+
+    expect(v).toBe(15);
+  });
+
+  test("'^='", () => {
+    let v = 12;
+    v as number ^= 10;
+
+    expect(v).toBe(6);
+  });
+
+  test("'|=' after a union type", () => {
+    let v = 5;
+    v as number | 1 |= 2;
+
+    expect(v).toBe(7);
+  });
+
+  test("to a member", () => {
+    const counter = { n: 12 };
+    counter.n as number <<= 1;
+
+    expect(counter.n).toBe(24);
+  });
+});
+
+describe("a shift or bitwise assignment after a satisfies assertion", () => {
+  test("'>>='", () => {
+    let v = 12;
+    v satisfies number >>= 2;
+
+    expect(v).toBe(3);
+  });
+
+  test("'&='", () => {
+    let v = 12;
+    v satisfies number &= 10;
+
+    expect(v).toBe(8);
+  });
+});
+
+describe("the other assignment operators after an as assertion", () => {
+  test("'='", () => {
+    let v = 12;
+    v as number = 2;
+
+    expect(v).toBe(2);
+  });
+
+  test("'+='", () => {
+    let v = 12;
+    v as number += 2;
+
+    expect(v).toBe(14);
+  });
+
+  test("'/=' is a division, not the start of a regular expression", () => {
+    let v = 12;
+    v as number /= 2;
+
+    expect(v).toBe(6);
+  });
+
+  test("'??=' keeps a value that is not nullish", () => {
+    let v = 0;
+    v as number ??= 2;
+
+    expect(v).toBe(0);
+  });
+});

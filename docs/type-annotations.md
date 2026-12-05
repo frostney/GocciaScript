@@ -241,6 +241,8 @@ The type ends at the first operator the expression can go on with. `|` and `&` a
 
 A word after a `.`, and the name a `typeof` query reads, is a name whatever it spells. So `v as typeof shapes.keyof - 1` subtracts, `v as ns.extends ? a : b` is a conditional expression, and `id as typeof number<string>` passes type arguments to the binding `number`.
 
+An assignment operator ends the type too and assigns to the asserted target, the shift and bitwise ones included: `total as number >>= 1` shifts `total`. TypeScript accepts only the parenthesised form, `(total as number) >>= 1`.
+
 ## Automatic Semicolon Insertion and Type Syntax
 
 Type-level declarations that are skipped rather than parsed (`type`, `import type`, `export type`) are erased whole under ASI, even when they span lines: a union `|` or intersection `&` leading the next line, a break right after the `=`, a break before a function type's `=>`, and a conditional type broken around `?` and `:` all stay part of the declaration. A type argument list wrapped across lines is fine too, because its breaks fall after a `<` or `,` or before a `>`.
