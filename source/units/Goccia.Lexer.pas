@@ -183,12 +183,12 @@ type
     destructor Destroy; override;
     function CreateCheckpoint: TGocciaLexerCheckpoint;
     procedure RestoreCheckpoint(const ACheckpoint: TGocciaLexerCheckpoint);
-    // Splits the first '>' off the '>=', '>>=' or '>>>=' token at ATokenIndex:
-    // that token becomes '>', the tokens after it are dropped and the scan
-    // continues right behind the '>', so the rest is scanned again ('=', '=>',
-    // '>=', ...). In type syntax a '>' closes a type argument list whatever
-    // follows it, as in `const xs: Array<number>=[]`. False, and nothing
-    // changes, when the token is not one of the three.
+    // Splits the first '>' off the '>=', '>>', '>>=', '>>>' or '>>>=' token at
+    // ATokenIndex: that token becomes '>', the tokens after it are dropped and
+    // the scan continues right behind the '>', so the rest is scanned again
+    // ('=', '=>', '>=', ...). In type syntax a '>' closes a type argument list
+    // whatever follows it, as in `const xs: Array<number>=[]`. False, and
+    // nothing changes, when the token is not one of the five.
     function SplitGreater(const ATokenIndex: Integer): Boolean;
     // Puts back what SplitGreater split at or after ATokenIndex, by scanning
     // from the first such token again: a parser that moves back to
@@ -522,8 +522,9 @@ begin
   Result := False;
   if (ATokenIndex < 0) or (ATokenIndex >= FTokens.Count) then
     Exit;
-  if not (FTokens[ATokenIndex].TokenType in [gttGreaterEqual,
-    gttRightShiftAssign, gttUnsignedRightShiftAssign]) then
+  if not (FTokens[ATokenIndex].TokenType in [gttGreaterEqual, gttRightShift,
+    gttRightShiftAssign, gttUnsignedRightShift,
+    gttUnsignedRightShiftAssign]) then
     Exit;
 
   StartOffset := FTokens[ATokenIndex].Span.StartOffset;

@@ -296,7 +296,8 @@ type
       ASavedActiveIterationLabels: TUnicodeStringList;
       const ASavedDirectLabelStart: Integer);
     procedure RewindTo(const AIndex: Integer);
-    function SplitGreaterInTypeSyntax(const AOpenAngles: Integer): Boolean;
+    function SplitGreaterInTypeSyntax(const AOpenAngles: Integer;
+      const AInExpression: Boolean = False): Boolean;
     procedure EnsureToken(const AIndex: Integer;
       const ALexicalGoal: TGocciaLexicalGoal);
     function SourceSpanAtPosition(const ALine,
@@ -507,7 +508,8 @@ type
       const ATerminators: array of TGocciaTokenType;
       const AContextualTerminator: string;
       const ASecondaryContextualTerminator: string;
-      const AAllowInitialObjectType: Boolean): string;
+      const AAllowInitialObjectType: Boolean;
+      const AInExpression: Boolean = False): string;
     procedure ValidateTypeSyntaxTokens(const AStartIndex, AEndIndex: Integer);
     function CollectExpressionTypeAnnotation: string;
     function CollectGenericParameters: string; overload;
@@ -1780,25 +1782,49 @@ end;
   A token with more '>' than open lists is left alone, and so is every token
   of a parser built over a token list, which has no lexer to scan again.
 
+  The type of an assertion (AInExpression) is different: an operator can follow
+  it, so the '>' past the last open list are the expression's. There a token
+  with more '>' than open lists is split too, a '>>' or '>>>' included:
+  `v as Array<number>>= 2` is `(v as Array<number>) >= 2`.
+
   The collectors also run inside speculative probes over source that turns
   out to be an expression, such as `c ? (a) : b < d >= e`. This never raises,
   and RewindTo undoes the split when the probe backs out. }
 function TGocciaParser.SplitGreaterInTypeSyntax(
-  const AOpenAngles: Integer): Boolean;
+  const AOpenAngles: Integer; const AInExpression: Boolean): Boolean;
 var
   Closers: Integer;
+  ClosesOnly: Boolean;
 begin
   Result := False;
   if (AOpenAngles <= 0) or not Assigned(FLexer) then
     Exit;
+  // A '>>' or '>>>' that only closes lists stays whole: the collectors count
+  // its '>' themselves.
+  ClosesOnly := False;
   case Peek.TokenType of
     gttGreaterEqual: Closers := 1;
     gttRightShiftAssign: Closers := 2;
     gttUnsignedRightShiftAssign: Closers := 3;
+    gttRightShift:
+      begin
+        Closers := 2;
+        ClosesOnly := True;
+      end;
+    gttUnsignedRightShift:
+      begin
+        Closers := 3;
+        ClosesOnly := True;
+      end;
   else
     Exit;
   end;
   if AOpenAngles < Closers then
+  begin
+    if not AInExpression then
+      Exit;
+  end
+  else if ClosesOnly then
     Exit;
   Result := FLexer.SplitGreater(FCurrent);
 end;
@@ -3100,14 +3126,37 @@ begin
     Result := ComparisonTail(Result);
 end;
 
+// `#x in obj`: Comparison comes here at a '#'.
 function TGocciaParser.ComparisonSlow: TGocciaExpression;
+var
+  PrivateToken: TGocciaToken;
+  PrivateName: string;
+  PrivateNameSpan: TGocciaSourceSpan;
+begin
+  if not FAllowInExpression then
+    raise TGocciaSyntaxError.Create(
+      'The ''in'' operator is not allowed in this for-loop initializer',
+      Peek.Line, Peek.Column, FFileName, FSourceLines);
+  PrivateToken := Advance;
+  PrivateName := Consume(gttIdentifier,
+    'Expected private field name after "#"',
+    SSuggestPrivateFieldMustFollow).Lexeme;
+  RecordPrivateNameReference(PrivateName, Previous.Line, Previous.Column);
+  PrivateNameSpan := PrivateToken.Span.Cover(Previous.Span);
+  Consume(gttIn, 'Expected "in" after private field name',
+    SSuggestExpressionExpected);
+  Result := MakeBinary(
+    TGocciaPrivateMemberExpression.Create(
+      TGocciaThisExpression.Create(PrivateToken.Span),
+      PrivateName, PrivateNameSpan),
+    gttIn, Shift, PrivateToken.Span);
+end;
+
+function TGocciaParser.ComparisonTail(const ALeft: TGocciaExpression): TGocciaExpression;
 var
   Op: TGocciaToken;
   Pattern: TGocciaMatchPattern;
   TypeAnnotation: string;
-  PrivateToken: TGocciaToken;
-  PrivateName: string;
-  PrivateNameSpan: TGocciaSourceSpan;
   AssertionStart, TypeStart: Integer;
 
   procedure ParseIsExpressions;
@@ -3121,103 +3170,67 @@ var
       CountChainLink;
     end;
   end;
-begin
-  if Check(gttHash) then
-  begin
-    if not FAllowInExpression then
-      raise TGocciaSyntaxError.Create(
-        'The ''in'' operator is not allowed in this for-loop initializer',
-        Peek.Line, Peek.Column, FFileName, FSourceLines);
-    PrivateToken := Advance;
-    PrivateName := Consume(gttIdentifier,
-      'Expected private field name after "#"',
-      SSuggestPrivateFieldMustFollow).Lexeme;
-    RecordPrivateNameReference(PrivateName, Previous.Line, Previous.Column);
-    PrivateNameSpan := PrivateToken.Span.Cover(Previous.Span);
-    Consume(gttIn, 'Expected "in" after private field name',
-      SSuggestExpressionExpected);
-    Result := MakeBinary(
-      TGocciaPrivateMemberExpression.Create(
-        TGocciaThisExpression.Create(PrivateToken.Span),
-        PrivateName, PrivateNameSpan),
-      gttIn, Shift, PrivateToken.Span);
-    Exit;
-  end;
 
-  Result := Shift;
-  while (PeekWithLexicalGoal(glgInputElementDiv).TokenType in
-         [gttGreater, gttGreaterEqual, gttLess, gttLessEqual, gttInstanceof,
-          gttIn]) and
-        (FAllowInExpression or
-         (PeekWithLexicalGoal(glgInputElementDiv).TokenType <> gttIn)) do
+  { TypeScript gives `as` and `satisfies` the precedence of the relational
+    operators and then goes on with the binary expression, the asserted value
+    as its left operand: `v as number + 1` is `(v as number) + 1`, and
+    `a + v as number * 2` is `((a + v) as number) * 2`. Each operator takes a
+    right operand of its own level, as the loops of those levels do. The
+    operators that bind looser than a relational one are left to Comparison's
+    callers. }
+  procedure ParseOperatorsAfterAssertion;
+  var
+    Right: TGocciaExpression;
   begin
-    Op := Advance;
-    Result := MakeBinary(Result, Op.TokenType, Shift,
-      Op.Span);
-    CountChainLink;
-  end;
-
-  ParseIsExpressions;
-
-  while True do
-  begin
-    if CheckWithLexicalGoal(gttAs, glgInputElementDiv) then
+    while True do
     begin
-      AssertionStart := Advance.Span.StartOffset;
-      TypeStart := FCurrent;
-      if Check(gttConst) then
-        Advance
+      case PeekWithLexicalGoal(glgInputElementDiv).TokenType of
+        gttPower:
+          begin
+            // ES2026 §13.6: a unary expression is not the base of '**', and
+            // the assertion around it is erased.
+            if ((Result is TGocciaUnaryExpression) or
+                (Result is TGocciaAwaitExpression)) and
+               not Result.Parenthesized then
+              raise TGocciaSyntaxError.Create(
+                'Unary expressions must be parenthesized before exponentiation',
+                Result.Line, Result.Column, FFileName, FSourceLines);
+            Op := Advance;
+            EnterNesting;
+            Right := Exponentiation; // Right associative
+            LeaveNesting;
+          end;
+        gttStar, gttSlash, gttPercent:
+          begin
+            Op := Advance;
+            Right := Exponentiation;
+          end;
+        gttPlus, gttMinus:
+          begin
+            Op := Advance;
+            Right := Multiplication;
+          end;
+        gttLeftShift, gttRightShift, gttUnsignedRightShift:
+          begin
+            Op := Advance;
+            Right := Addition;
+          end;
+        gttGreater, gttGreaterEqual, gttLess, gttLessEqual, gttInstanceof:
+          begin
+            Op := Advance;
+            Right := Shift;
+          end;
+        gttIn:
+          begin
+            if not FAllowInExpression then
+              Exit;
+            Op := Advance;
+            Right := Shift;
+          end;
       else
-      begin
-        TypeAnnotation := CollectExpressionTypeAnnotation;
-        if TypeAnnotation = '' then
-          raise TGocciaSyntaxError.Create('Expected type annotation after "as"',
-            Peek.Line, Peek.Column, FFileName, FSourceLines);
+        Exit;
       end;
-      RecordTypeAssertion(Result, takAs, AssertionStart,
-        Previous.Span.EndOffset, TypeRangesBetween(tsType, TypeStart, FCurrent));
-      CountChainLink;
-    end
-    else if not HasLineTerminatorBeforePeek and
-      MatchContextualKeywordWithLexicalGoal(KEYWORD_SATISFIES,
-        glgInputElementDiv) then
-    begin
-      AssertionStart := Previous.Span.StartOffset;
-      TypeStart := FCurrent;
-      TypeAnnotation := CollectExpressionTypeAnnotation;
-      if TypeAnnotation = '' then
-        raise TGocciaSyntaxError.Create(
-          'Expected type annotation after "satisfies"',
-          Peek.Line, Peek.Column, FFileName, FSourceLines);
-      RecordTypeAssertion(Result, takSatisfies, AssertionStart,
-        Previous.Span.EndOffset, TypeRangesBetween(tsType, TypeStart, FCurrent));
-      CountChainLink;
-    end
-    else
-      Break;
-  end;
-
-  ParseIsExpressions;
-end;
-
-function TGocciaParser.ComparisonTail(const ALeft: TGocciaExpression): TGocciaExpression;
-var
-  Op: TGocciaToken;
-  Pattern: TGocciaMatchPattern;
-  TypeAnnotation: string;
-  PrivateToken: TGocciaToken;
-  PrivateName: string;
-  PrivateNameSpan: TGocciaSourceSpan;
-  AssertionStart, TypeStart: Integer;
-
-  procedure ParseIsExpressions;
-  begin
-    while MatchContextualKeywordWithLexicalGoal(KEYWORD_IS,
-      glgInputElementDiv) do
-    begin
-      Op := Previous;
-      Pattern := ParseMatchPattern;
-      Result := TGocciaIsExpression.Create(Result, Pattern, Op.Span);
+      Result := MakeBinary(Result, Op.TokenType, Right, Op.Span);
       CountChainLink;
     end;
   end;
@@ -3243,6 +3256,7 @@ begin
       RecordTypeAssertion(Result, takAs, AssertionStart,
         Previous.Span.EndOffset, TypeRangesBetween(tsType, TypeStart, FCurrent));
       CountChainLink;
+      ParseOperatorsAfterAssertion;
     end
     else if not HasLineTerminatorBeforePeek and
       MatchContextualKeywordWithLexicalGoal(KEYWORD_SATISFIES,
@@ -3258,6 +3272,7 @@ begin
       RecordTypeAssertion(Result, takSatisfies, AssertionStart,
         Previous.Span.EndOffset, TypeRangesBetween(tsType, TypeStart, FCurrent));
       CountChainLink;
+      ParseOperatorsAfterAssertion;
     end
     else
       Break;
@@ -11937,6 +11952,15 @@ begin
     gttExtends, gttQuestion, gttColon];
 end;
 
+// The predefined types spelled as names, which take no type arguments.
+function IsPrimitiveTypeName(const AName: string): Boolean;
+begin
+  Result := (AName = 'any') or (AName = 'unknown') or (AName = 'never') or
+    (AName = 'number') or (AName = 'bigint') or (AName = 'boolean') or
+    (AName = 'string') or (AName = 'symbol') or (AName = 'object') or
+    (AName = 'undefined') or (AName = 'intrinsic');
+end;
+
 { Collects an annotation and then checks what it collected. The scan itself is
   unchanged — erasing is what types-as-comments is — but a collected span is now
   rejected when it is not type syntax at all; see ValidateTypeSyntaxTokens.
@@ -11978,11 +12002,17 @@ begin
   ValidateTypeSyntaxTokens(StartIndex, FCurrent);
 end;
 
+{ AInExpression marks the type of an `as` or `satisfies` assertion, which an
+  operator of the expression around it can follow. The token after such a type
+  is read as the expression reads it: a '/' divides. And because a caller that
+  ends the type at a shift operator needs the bracket depth to be exact, '<<'
+  counts there as the two lists it opens: `Array<<T>(x: T) => T>`. }
 function TGocciaParser.CollectTypeAnnotationTokens(
   const ATerminators: array of TGocciaTokenType;
   const AContextualTerminator: string;
   const ASecondaryContextualTerminator: string;
-  const AAllowInitialObjectType: Boolean): string;
+  const AAllowInitialObjectType: Boolean;
+  const AInExpression: Boolean): string;
 var
   Depth: Integer;
   // The type argument lists open among the Depth brackets
@@ -11992,7 +12022,20 @@ var
   TokenType: TGocciaTokenType;
   IsTerminator: Boolean;
   ContinuesType: Boolean;
-  PreviousTypeToken: TGocciaToken;
+  // The last token of the type collected so far, and the one before it.
+  PreviousTypeToken, BeforePreviousTypeToken: TGocciaToken;
+  // PreviousTypeToken belongs to a type query: its `typeof`, or the entity
+  // name after it, `typeof a.b`.
+  InTypeQuery: Boolean;
+  // The current token names a member: a word after a '.'.
+  IsMemberName: Boolean;
+  // Conditional types at the top level of the type: an `extends` whose '?'
+  // has not come yet, and a '?' whose ':' has not.
+  PendingExtends, OpenConditionals: Integer;
+  // The bracket that took the type from its top level, for the error when
+  // the file ends inside it, and whether it is the '(' of an import type.
+  Opener: TGocciaToken;
+  OpenerFollowsImport: Boolean;
 
   procedure AppendLexeme(const ALexeme: string);
   begin
@@ -12011,19 +12054,125 @@ var
         [rfReplaceAll]), '"', '\"', [rfReplaceAll]) + '"';
   end;
 
+  { PreviousTypeToken is a name, whatever it spells: a member after a '.', or a
+    part of the entity a type query names. `obj.keyof` and the `number` of
+    `typeof number` are names, not a type operator and a predefined type. }
+  function PreviousIsName: Boolean;
+  begin
+    Result := Assigned(PreviousTypeToken) and
+      ((Assigned(BeforePreviousTypeToken) and
+        (BeforePreviousTypeToken.TokenType = gttDot)) or
+       (InTypeQuery and
+        not (PreviousTypeToken.TokenType in [gttTypeof, gttDot])));
+  end;
+
+  { Whether a '<' or '<<' after the type collected so far opens type arguments
+    or a generic function type. As in TypeScript, a predefined type such as
+    `number`, a literal and a closing bracket take no type arguments, so after
+    one of them the token is the expression's operator: `v as number < 5`. So
+    is one on the line after a type name. After anything else the type goes
+    on. }
+  function OpensAngle: Boolean;
+  var
+    OnNameLine: Boolean;
+  begin
+    Result := True;
+    if not Assigned(PreviousTypeToken) then
+      Exit;
+    // Type arguments start on the line of the name they follow, as in
+    // TypeScript: a '<' on the next line is the operator.
+    OnNameLine := not HasLineTerminatorBeforePeek;
+    if PreviousIsName then
+    begin
+      // A type query takes its type arguments from a '<' alone, as in
+      // TypeScript, so a '<<' after one is the shift: `v as typeof x << 2`.
+      Result := OnNameLine and
+        not (InTypeQuery and (TokenType = gttLeftShift));
+      Exit;
+    end;
+    case PreviousTypeToken.TokenType of
+      gttRightBracket, gttRightBrace, gttGreater, gttRightShift,
+      gttUnsignedRightShift, gttNumber, gttBigInt, gttString, gttTemplate,
+      gttTemplateTail, gttTrue, gttFalse, gttNull, gttVoid, gttThis:
+        Result := False;
+      // An import type takes type arguments after its ')': `import("m")<T>`.
+      gttRightParen:
+        Result := OpenerFollowsImport and OnNameLine;
+      // `intrinsic` is a keyword only as the whole body of a type alias; as a
+      // type name it takes type arguments like any other.
+      gttIdentifier:
+        Result := ((PreviousTypeToken.Lexeme = KEYWORD_INTRINSIC) or
+          not IsPrimitiveTypeName(PreviousTypeToken.Lexeme)) and
+          (OnNameLine or TypeOperatorExpectsOperand(PreviousTypeToken));
+    end;
+  end;
+
+  { Whether the '-' at the current token is the sign of a negative literal
+    type. As in TypeScript it is one only before a number, and only where the
+    type still needs an operand: `x as -1`, `A | -1`, `T extends U ? -1 : 0`.
+    After a complete type it subtracts: `x as number - 1`. }
+  function SignsLiteralType: Boolean;
+  begin
+    Result := (not Assigned(PreviousTypeToken) or
+      (not PreviousIsName and
+       TypeOperatorExpectsOperand(PreviousTypeToken))) and
+      (CheckNext(gttNumber) or CheckNext(gttBigInt));
+  end;
+
+  { Whether the `extends` at the current token starts a conditional type's
+    extends clause. Inside an extends clause an `infer` takes a constraint of
+    its own, as in TypeScript: `T extends infer U extends number ? U : never`
+    is one conditional type. }
+  function OpensConditionalType: Boolean;
+  begin
+    Result := not ((PendingExtends > 0) and
+      Assigned(BeforePreviousTypeToken) and
+      (BeforePreviousTypeToken.TokenType = gttIdentifier) and
+      (BeforePreviousTypeToken.Lexeme = KEYWORD_INFER) and
+      (PreviousTypeToken.TokenType = gttIdentifier));
+  end;
+
 begin
   Result := '';
   Depth := 0;
   AngleDepth := 0;
   PreviousTypeToken := nil;
+  BeforePreviousTypeToken := nil;
+  InTypeQuery := False;
+  PendingExtends := 0;
+  OpenConditionals := 0;
+  Opener := nil;
+  OpenerFollowsImport := False;
 
-  while not IsAtEnd do
+  while True do
   begin
-    TokenType := Peek.TokenType;
-    if SplitGreaterInTypeSyntax(AngleDepth) then
+    if AInExpression then
+      TokenType := PeekWithLexicalGoal(glgInputElementDiv).TokenType
+    else
       TokenType := Peek.TokenType;
+    if SplitGreaterInTypeSyntax(AngleDepth, AInExpression) then
+      TokenType := Peek.TokenType;
+    if TokenType = gttEOF then
+    begin
+      // `v as Foo < 5` opens type arguments that nothing closes. An assertion
+      // is a committed parse, so this is reported instead of taking the rest
+      // of the file into the type.
+      if AInExpression and (Depth > 0) then
+        raise TGocciaSyntaxError.Create(
+          Format('"%s" in the type of this assertion is never closed',
+            [Opener.Lexeme]),
+          Opener.Line, Opener.Column, FFileName, FSourceLines,
+          SSuggestCloseAssertedType);
+      Break;
+    end;
 
-    if Depth = 0 then
+    // A word after a '.' names a member, whatever it spells, so it ends
+    // nothing and starts nothing: `ns.extends`, `obj.is`, `obj.in`.
+    IsMemberName := Assigned(PreviousTypeToken) and
+      (PreviousTypeToken.TokenType = gttDot) and
+      IsIdentifierNameToken(TokenType);
+
+    if (Depth = 0) and not IsMemberName then
     begin
       if TokenType = gttIdentifier then
       begin
@@ -12064,8 +12213,38 @@ begin
         ((Result = '') or
          (Assigned(PreviousTypeToken) and
           TypeOperatorExpectsOperand(PreviousTypeToken)));
+      // A caller that ends the type at these operators still has to let the
+      // type's own use of them through: type arguments, the '?' and ':' of a
+      // conditional type, `T extends U ? X : Y`, and the sign of a negative
+      // literal type.
+      if IsTerminator and not ContinuesType then
+        case TokenType of
+          gttLess, gttLeftShift:
+            ContinuesType := OpensAngle;
+          gttQuestion:
+            ContinuesType := PendingExtends > 0;
+          gttColon:
+            ContinuesType := OpenConditionals > 0;
+          gttMinus:
+            ContinuesType := SignsLiteralType;
+        end;
       if IsTerminator and not ContinuesType then
         Exit;
+
+      case TokenType of
+        gttExtends:
+          if OpensConditionalType then
+            Inc(PendingExtends);
+        gttQuestion:
+          if PendingExtends > 0 then
+          begin
+            Dec(PendingExtends);
+            Inc(OpenConditionals);
+          end;
+        gttColon:
+          if OpenConditionals > 0 then
+            Dec(OpenConditionals);
+      end;
     end;
 
     // Template literal types (`id-${number}`) are consumed whole with the
@@ -12087,10 +12266,18 @@ begin
           LiteralTypeText(FTokens[TemplateStart], FTokens[FCurrent - 1]),
           '\', '\\', [rfReplaceAll]), '`', '\`', [rfReplaceAll]) + '`');
         PreviousTypeToken := FTokens[FCurrent - 1];
+        BeforePreviousTypeToken := nil;
+        InTypeQuery := False;
       end;
       Continue;
     end;
 
+    if Depth = 0 then
+    begin
+      Opener := Peek;
+      OpenerFollowsImport := Assigned(PreviousTypeToken) and
+        (PreviousTypeToken.TokenType = gttImport);
+    end;
     case TokenType of
       gttLeftParen: Inc(Depth);
       gttRightParen: Dec(Depth);
@@ -12103,6 +12290,12 @@ begin
         Inc(Depth);
         Inc(AngleDepth);
       end;
+      gttLeftShift:
+        if AInExpression then
+        begin
+          Inc(Depth, 2);
+          Inc(AngleDepth, 2);
+        end;
       gttGreater:
       begin
         Dec(Depth);
@@ -12128,6 +12321,12 @@ begin
     if AngleDepth < 0 then
       AngleDepth := 0;
 
+    if InTypeQuery then
+      InTypeQuery := (TokenType = gttDot) or
+        (PreviousTypeToken.TokenType in [gttTypeof, gttDot])
+    else
+      InTypeQuery := (TokenType = gttTypeof) and not IsMemberName;
+    BeforePreviousTypeToken := PreviousTypeToken;
     PreviousTypeToken := Peek;
     if TokenType = gttString then
       AppendLexeme(LiteralTypeText(Peek, Peek))
@@ -12170,17 +12369,24 @@ begin
   ATypeRanges := TypeRangesBetween(tsTypeParameters, StartIndex, FCurrent);
 end;
 
+{ The type of an `as` or `satisfies` assertion. It ends at every operator the
+  expression can go on with. The relational and shift operators are among
+  them: a '>', '>=', '<=', '>>' or '>>>' outside brackets closes nothing, and
+  the collector lets a '<' or '<<' through where it opens type arguments. '|'
+  and '&' are not: after a type they make a union or an intersection. }
 function TGocciaParser.CollectExpressionTypeAnnotation: string;
 begin
-  Result := CollectTypeAnnotation([
+  Result := CollectTypeAnnotationTokens([
     gttSemicolon, gttComma, gttRightParen, gttRightBracket, gttRightBrace,
     gttColon, gttQuestion, gttAnd, gttOr, gttNullishCoalescing,
     gttPlus, gttMinus, gttStar, gttSlash, gttPercent, gttPower,
+    gttLess, gttLessEqual, gttGreater, gttGreaterEqual,
+    gttLeftShift, gttRightShift, gttUnsignedRightShift, gttBitwiseXor,
     gttEqual, gttNotEqual, gttLooseEqual, gttLooseNotEqual,
     gttAssign, gttPlusAssign, gttMinusAssign, gttStarAssign, gttSlashAssign,
     gttPercentAssign, gttPowerAssign, gttNullishCoalescingAssign,
     gttLogicalAndAssign, gttLogicalOrAssign, gttInstanceof, gttIn, gttAs],
-    KEYWORD_IS, KEYWORD_SATISFIES);
+    KEYWORD_IS, KEYWORD_SATISFIES, False, True);
 end;
 
 { No validation here: TryParseGenericArrowFunction calls this before it knows
@@ -12271,15 +12477,6 @@ var
       Result := gttGreater
     else
       Result := PeekWithLexicalGoal(glgInputElementDiv).TokenType;
-  end;
-
-  // The predefined types spelled as names, which take no type arguments.
-  function IsPrimitiveTypeName(const AName: string): Boolean;
-  begin
-    Result := (AName = 'any') or (AName = 'unknown') or (AName = 'never') or
-      (AName = 'number') or (AName = 'bigint') or (AName = 'boolean') or
-      (AName = 'string') or (AName = 'symbol') or (AName = 'object') or
-      (AName = 'undefined') or (AName = 'intrinsic');
   end;
 
   function PeekIsContextualKeyword(const AKeyword: string): Boolean;
