@@ -164,6 +164,18 @@ describe("a shift after an as assertion", () => {
     expect(v as Array<number> << 1).toBe(6);
   });
 
+  test("'<<' after a type query's name", () => {
+    const v = 3;
+
+    expect(v as typeof Shape << 2).toBe(12);
+  });
+
+  test("'<<' after a member in a type query", () => {
+    const v = 3;
+
+    expect(v as typeof Shape.name << 2).toBe(12);
+  });
+
   test("'<<' on the line after a type name", () => {
     const v = 3;
     const doubled = v as Shape
@@ -338,6 +350,12 @@ describe("operators after a satisfies assertion", () => {
     expect(under).toBe(true);
   });
 
+  test("'<<' after a type query's name", () => {
+    const v = 3;
+
+    expect(v satisfies typeof Shape << 2).toBe(12);
+  });
+
   test("arithmetic", () => {
     const v = 3;
 
@@ -397,6 +415,12 @@ describe("a type that goes on after an as assertion", () => {
     const xs = [1, 2];
 
     expect((xs as Array<number>).length).toBe(2);
+  });
+
+  test("type arguments after a type named intrinsic", () => {
+    const v = 3;
+
+    expect(v as intrinsic<number>).toBe(3);
   });
 
   test("a generic function type as a type argument", () => {

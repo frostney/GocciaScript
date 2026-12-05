@@ -12084,7 +12084,10 @@ var
     OnNameLine := not HasLineTerminatorBeforePeek;
     if PreviousIsName then
     begin
-      Result := OnNameLine;
+      // A type query takes its type arguments from a '<' alone, as in
+      // TypeScript, so a '<<' after one is the shift: `v as typeof x << 2`.
+      Result := OnNameLine and
+        not (InTypeQuery and (TokenType = gttLeftShift));
       Exit;
     end;
     case PreviousTypeToken.TokenType of
@@ -12095,8 +12098,11 @@ var
       // An import type takes type arguments after its ')': `import("m")<T>`.
       gttRightParen:
         Result := OpenerFollowsImport and OnNameLine;
+      // `intrinsic` is a keyword only as the whole body of a type alias; as a
+      // type name it takes type arguments like any other.
       gttIdentifier:
-        Result := not IsPrimitiveTypeName(PreviousTypeToken.Lexeme) and
+        Result := ((PreviousTypeToken.Lexeme = KEYWORD_INTRINSIC) or
+          not IsPrimitiveTypeName(PreviousTypeToken.Lexeme)) and
           (OnNameLine or TypeOperatorExpectsOperand(PreviousTypeToken));
     end;
   end;
