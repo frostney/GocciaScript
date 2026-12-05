@@ -620,10 +620,17 @@
   const reportOrThrow = (e) => { if (!fireError(e)) throw e; };
   shared.reportOrThrow = reportOrThrow;
 
+  // Web IDL's operation functions and attribute accessors of the global object: an undefined or null this is the
+  // global object, and any other value but the global object is a TypeError
+  const checkGlobal = (t, what) => {
+    if (t !== undefined && t !== null && t !== G) throw new TypeError(`${what}: Illegal invocation`);
+  };
+
   // HTML § 8.1.7.3 reportError(e) and § 8.1.7 queueMicrotask, whose callback is invoked with "report". Methods, as a
   // Web IDL operation function has no [[Construct]]: new reportError(e) throws before reporting anything
   const { reportError, queueMicrotask } = {
     reportError(e) {
+      checkGlobal(this, 'reportError');
       if (arguments.length < 1) throw new TypeError("Failed to execute 'reportError': 1 argument required, but only 0 present.");
       reportException(e);
     },
@@ -644,8 +651,9 @@
   // the event handler processing algorithm's "cancel the event", through the event's own state rather than its
   // (replaceable) preventDefault method
   const cancel = (event) => { const st = eventState(event); if (st.cancelable && !st.inPassive) st.canceled = true; };
-  const onerrorGet = getOwnPropertyDescriptor({ get onerror() { return onerror; } }, 'onerror').get;
+  const onerrorGet = getOwnPropertyDescriptor({ get onerror() { checkGlobal(this, 'onerror'); return onerror; } }, 'onerror').get;
   const onerrorSet = getOwnPropertyDescriptor({ set onerror(v) {
+    checkGlobal(this, 'onerror');
     const fn = isObject(v) ? v : null;
     onerror = fn;
     if (fn === null) {

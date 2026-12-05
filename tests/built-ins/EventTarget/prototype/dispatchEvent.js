@@ -91,8 +91,6 @@ describe("EventTarget.prototype.dispatchEvent", () => {
     expect(order).toEqual(["outer", "inner", "outer-end"]);
   });
 
-  // GocciaScript deviation (ADR 0104): WHATWG reports a listener exception to a
-  // global error handler, which this runtime does not have, so it propagates.
   test("supports nested dispatch of the same event type", () => {
     const target = new EventTarget();
     const order = [];

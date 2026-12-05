@@ -126,6 +126,16 @@ describe("onerror", () => {
     expect(globalThis.onerror).toBe(null);
   });
 
+  test("its accessors take an undefined or null this as the global object, and refuse any other", () => {
+    const { get, set } = Object.getOwnPropertyDescriptor(globalThis, "onerror");
+    const handler = () => true;
+    set.call(undefined, handler);
+    expect(get.call(null)).toBe(handler);
+    expect(() => set.call({}, () => false)).toThrow(TypeError);
+    expect(() => get.call(new EventTarget())).toThrow(TypeError);
+    expect(globalThis.onerror).toBe(handler);
+  });
+
   test("is called with the message, location and error, and returning true handles it", () => {
     const error = new RangeError("handled by onerror");
     const calls = [];

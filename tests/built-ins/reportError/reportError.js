@@ -36,6 +36,19 @@ describe("reportError", () => {
     expect(() => reportError()).toThrow(TypeError);
   });
 
+  test("takes an undefined or null this as the global object, and refuses any other before reporting", () => {
+    const { events, stop } = listen();
+    try {
+      reportError.call(undefined, "a");
+      reportError.call(null, "b");
+      expect(() => reportError.call({}, "c")).toThrow(TypeError);
+      expect(() => reportError.call(new EventTarget(), "d")).toThrow(TypeError);
+    } finally {
+      stop();
+    }
+    expect(events.map((e) => e.error)).toEqual(["a", "b"]);
+  });
+
   test("is not a constructor, and reports nothing when called with new", () => {
     const { events, stop } = listen();
     try {
