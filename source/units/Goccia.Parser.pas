@@ -3153,6 +3153,7 @@ begin
       TGocciaThisExpression.Create(PrivateToken.Span),
       PrivateName, PrivateNameSpan),
     gttIn, Shift, PrivateToken.Span);
+  CountChainLink;
 end;
 
 function TGocciaParser.ComparisonTail(const ALeft: TGocciaExpression): TGocciaExpression;
