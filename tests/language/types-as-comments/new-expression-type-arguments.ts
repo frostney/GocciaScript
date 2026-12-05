@@ -47,7 +47,7 @@ describe("new expression type arguments in TypeScript", () => {
     expect([...values][0][0]).toBe(true);
   });
 
-  test("an expression after '<' keeps a new expression relational", () => {
+  test("an operator after '<' keeps a new expression relational", () => {
     class Comparable {
       valueOf() {
         return 1;
@@ -57,7 +57,29 @@ describe("new expression type arguments in TypeScript", () => {
     const v = 0;
 
     expect(new Comparable < b + 1 > (v)).toBe(true);
+  });
+
+  test("a conditional expression after '<' keeps a new expression relational", () => {
+    class Comparable {
+      valueOf() {
+        return 1;
+      }
+    }
+    const b = 2;
+    const v = 0;
+
     expect(new Comparable < b ? 7 : 2 > (v)).toBe(7);
+  });
+
+  test("an assertion after '<' keeps a new expression relational", () => {
+    class Comparable {
+      valueOf() {
+        return 1;
+      }
+    }
+    const b = 2;
+    const v = 0;
+
     expect(new Comparable < b as number > (v)).toBe(true);
   });
 });

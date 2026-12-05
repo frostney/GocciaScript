@@ -293,6 +293,52 @@ export function verifyCompileCounterGrowth(): void {
   }
 }
 
+/** A chain of `<` that opens no type argument list costs probe tokens in
+ * proportion to its length, whatever ends it (#2673). Every `<` in the chain
+ * is probed. A probe that fails records where it failed, so the probes from
+ * the later `<` stop at the next of them instead of scanning to the end
+ * again. Each chain is compiled at two lengths, the second twice the first:
+ * linear work doubles the count and quadratic work quadruples it. */
+export function verifyTypeArgumentProbeBound(): void {
+  const tmp = mkdtemp("goccia-type-argument-probes-");
+  try {
+    // The file extension, one link of the chain, and what ends the chain.
+    const chains: [string, string, string][] = [
+      ["js", "new A < ", "0"],
+      ["js", "new A < ", "b + 1"],
+      ["js", "new A < ", "b ? 1 : 2"],
+      ["js", "new A < ", "void 0"],
+      ["js", "new A < ", "f(0)"],
+      ["js", "new A < ", "`t${b}`"],
+      ["ts", "a < ", "b"],
+      ["ts", "a < ", "b + 1"],
+      ["ts", "a < ", "b ? 1 : 2"],
+      ["ts", "a < ", "b as T"],
+      ["ts", "a < ", "b satisfies T"],
+      ["ts", "a < ", "void 0"],
+      ["ts", "a < ", "f(0)"],
+      ["ts", "new A < ", "b as T"],
+      ["ts", "new A < ", "void 0"],
+    ];
+    for (const [extension, link, tail] of chains) {
+      const [short, long] = [1000, 2000].map((length) => {
+        const source = join(tmp, `chain-${length}.${extension}`);
+        const output = join(tmp, `chain-${length}.json`);
+        writeFileSync(source, `const chain = () => ${link.repeat(length)}${tail};\n`);
+        const proc = Bun.spawnSync([resolve(RUNNER), source, "--profile=compile", `--profile-output=${output}`],
+          { stdout: "pipe", stderr: "pipe", timeout: 120_000 });
+        if (proc.exitCode !== 0)
+          throw new Error(`a chain of "${link}" ending in "${tail}" (.${extension}) exited ${proc.exitCode}: ${proc.stderr.toString()}`);
+        return JSON.parse(readFileSync(output, "utf-8")).compile.counters.typeArgumentProbeTokens as number;
+      });
+      if (!(short > 0) || long > short * 2.5)
+        throw new Error(`a chain of "${link}" ending in "${tail}" (.${extension}) must cost probe tokens in proportion to its length: ${short} at 1000 links, ${long} at 2000`);
+    }
+  } finally {
+    clean(tmp);
+  }
+}
+
 type TimedProfile = { name: string; calls: number; selfTimeNs: number; totalTimeNs: number };
 
 /** Recursive workloads whose recursion runs in nested frames: direct and
@@ -567,6 +613,8 @@ if (import.meta.main) {
   console.log("Compile profiling checks passed (per-function records, imported modules, shims excluded, all unchanged).");
   verifyCompileCounterGrowth();
   console.log("Compile counter checks passed (every counter grows with its shape, benchmark runner).");
+  verifyTypeArgumentProbeBound();
+  console.log("Type argument probe checks passed (a chain of '<' costs probe tokens in proportion to its length).");
   verifyDirectoryProfiles();
   console.log("Directory profiling checks passed (all modes, aggregation, determinism, failures, flame export).");
   verifyRecursiveTotals();

@@ -63,7 +63,35 @@ describe("new expression type arguments", () => {
 
     expect(new Comparable < b + 1 > (v)).toBe(true);
     expect(new Comparable < b && b > (v)).toBe(true);
+  });
+
+  test("a parenthesis that closes before '>' keeps a new expression relational", () => {
+    class Comparable {
+      valueOf() {
+        return 1;
+      }
+    }
+    const b = 2;
+    const v = 0;
+
     expect((new Comparable < b) > (v)).toBe(true);
+  });
+
+  test("a subtraction after '<' keeps a new expression relational", () => {
+    class Comparable {
+      valueOf() {
+        return 1;
+      }
+    }
+    const b = 2;
+    const out = 5;
+    const is = 5;
+    const v = 0;
+
+    expect(new Comparable < b - 1 > (v)).toBe(false);
+    expect(new Comparable < out - 1 > (v)).toBe(true);
+    expect(new Comparable < is - 1 > (v)).toBe(true);
+    expect(new Comparable < typeof - 1 > (v)).toBe(false);
   });
 
   test("a conditional expression after '<' keeps a new expression relational", () => {
@@ -111,6 +139,30 @@ describe("new expression type arguments", () => {
 
     expect(new Box<-1>().value).toBe(42);
     expect(new Box<string, -1n>().value).toBe(42);
+  });
+
+  test("a negative number where a type may start is a type argument", () => {
+    class Box<T> {
+      value = 42;
+    }
+
+    expect(new Box<1 | -1>().value).toBe(42);
+    expect(new Box<string & -1>().value).toBe(42);
+    expect(new Box<string extends -1 ? -2 : -3>().value).toBe(42);
+    expect(new Box<() => -1>().value).toBe(42);
+    expect(new Box<(x: unknown) => x is -1>().value).toBe(42);
+    expect(new Box<keyof -1, readonly -1[]>().value).toBe(42);
+  });
+
+  test("a member on the line after a void return type in an object type is a type argument", () => {
+    class Box<T> {
+      value = 42;
+    }
+
+    expect(new Box<{
+      f(): void
+      g: number
+    }>().value).toBe(42);
   });
 
   test("a conditional type and the void type are type arguments", () => {

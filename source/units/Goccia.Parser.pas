@@ -772,7 +772,9 @@ const
 
 // Tokens that can never appear at the top level of a call-site type argument
 // list, and so disqualify the type-argument reading of a `<...>` span. See
-// TryCollectCallExpressionTypeArguments for why the check is needed.
+// TryCollectCallExpressionTypeArguments for why the check is needed, and
+// ScanTypeArgumentList, which makes it for a call's list and a constructor's
+// and lets a constructor's '-' stand before a negative number.
 //
 // '&' and '|' are absent: they are intersection and union types. '?' ':' '=>'
 // and '.' are absent too — conditional types, optional members, function types
@@ -13073,7 +13075,8 @@ end;
 
   - a token of EXPRESSION_ONLY_TYPE_ARGUMENT_TOKENS at the top level of the
     list. A constructor's list may hold a negative number there,
-    `new Box<-1>()`, which no other reader accepts in a JavaScript file;
+    `new Box<-1>()`, which no other reader accepts in a JavaScript file: a
+    '-' where a type may start, so `new Foo < out - 1 > (c)` subtracts;
   - a call or a tagged template: an operand followed by '(' or a template,
     bar a method signature inside an object type's braces;
   - a '?' at the top level with no `extends` before it. A conditional type
@@ -13090,10 +13093,10 @@ end;
   AElementTypeArguments: a JSX element's type arguments, which the transformer
   has matched already, so none of this applies to them
   (TryCollectCallExpressionTypeArguments). AEndsAtRejection: the scan stopped
-  at a call, a tagged template or a template with substitutions, where every
-  probe that reaches that token stops too (RememberNotTypeArguments). The
-  other rejections depend on where the scan began, so each probe finds them
-  for itself. }
+  at a call, a tagged template, a template with substitutions, an assertion
+  or `void` with an operand, where every probe that reaches that token stops
+  too (RememberNotTypeArguments). The other rejections depend on the depth a
+  probe is at, so each probe finds them for itself. }
 function TGocciaParser.ScanTypeArgumentList(const AConstructor,
   AElementTypeArguments: Boolean; out AEndsAtRejection: Boolean): Boolean;
 const
@@ -13107,7 +13110,7 @@ const
 var
   BracketDepth, Depth, PendingExtends: Integer;
   HasTypeArgument, PreviousEndsOperand, PreviousIsDot, PreviousIsVoid,
-    NumberOwed: Boolean;
+    PreviousStartsType, NumberOwed: Boolean;
   // The brackets open in the list, innermost last: '{', '[' or '('.
   OpenBrackets: string;
   Innermost: Char;
@@ -13123,6 +13126,7 @@ begin
   PreviousEndsOperand := False;
   PreviousIsDot := False;
   PreviousIsVoid := False;
+  PreviousStartsType := False;
   NumberOwed := False;
   OpenBrackets := '';
   repeat
@@ -13146,7 +13150,7 @@ begin
         if TokenType in EXPRESSION_ONLY_TYPE_ARGUMENT_TOKENS then
         begin
           if not AConstructor or (TokenType <> gttMinus) or
-             PreviousEndsOperand then
+             not PreviousStartsType then
             Exit;
           NumberOwed := True;
         end;
@@ -13174,16 +13178,40 @@ begin
         AEndsAtRejection := True;
         Exit;
       end;
-      if PreviousEndsOperand and (Innermost in [#0, '(']) and
+      // An assertion and `void` with an operand. Both read only the tokens
+      // just before this one and the innermost open bracket, which a probe
+      // from a later '<' sees the same or not at all, so every probe that
+      // gets here stops here.
+      if PreviousEndsOperand and CharInSet(Innermost, [#0, '(']) and
          ((TokenType = gttAs) or
           ((TokenType = gttIdentifier) and
            ((Token.Lexeme = KEYWORD_AS) or
             (Token.Lexeme = KEYWORD_SATISFIES)))) then
+      begin
+        AEndsAtRejection := True;
         Exit;
+      end;
       if PreviousIsVoid and (Innermost <> '{') and
          not (TokenType in AFTER_VOID_TYPE) then
+      begin
+        AEndsAtRejection := True;
         Exit;
+      end;
     end;
+    // Where a literal type may start at the top level of the list, so that a
+    // '-' there is a negative number's sign: after the list's '<' or ',', a
+    // union or intersection, the parts of a conditional type, a function
+    // type's '=>', `keyof`, `readonly` and `unique`, and the `is` of a type
+    // predicate, which follows the name it is about. After anything else the
+    // '-' subtracts, a variable named `out` or `is` included.
+    PreviousStartsType := not PreviousIsDot and
+      ((TokenType in [gttLess, gttComma, gttBitwiseOr, gttBitwiseAnd,
+         gttQuestion, gttColon, gttExtends, gttArrow]) or
+       ((TokenType = gttIdentifier) and
+        ((Token.Lexeme = KEYWORD_KEYOF) or
+         (Token.Lexeme = KEYWORD_READONLY) or
+         (Token.Lexeme = KEYWORD_UNIQUE) or
+         ((Token.Lexeme = KEYWORD_IS) and PreviousEndsOperand))));
     PreviousIsVoid := (TokenType = gttVoid) and not PreviousIsDot;
     // A name after '.' is a member, `obj.keyof`, however it is spelled.
     PreviousEndsOperand := (TokenType in [gttString, gttNumber,
@@ -13334,10 +13362,12 @@ end;
 //     list. Types here are erased rather than parsed, so bracket matching alone
 //     would read `a < b && c > (d)` — a valid comparison — as a call with type
 //     arguments and silently change what it evaluates to. TypeScript rejects
-//     that span because `b && c` does not parse as a type; the denylist below
-//     is the erasure-level stand-in for that check. It also rejects
-//     `Foo<-1>(x)`, whose negative numeric literal type TypeScript does accept
-//     — the safe direction, since the fallback is the comparison reading.
+//     that span because `b && c` does not parse as a type; the scan's rules
+//     (ScanTypeArgumentList: the denylist, a conditional expression, an
+//     assertion, `void` with an operand) are the erasure-level stand-in for
+//     that check. The denylist also rejects `Foo<-1>(x)`, whose negative
+//     numeric literal type TypeScript does accept — the safe direction,
+//     since the fallback is the comparison reading.
 //
 // The probe runs for TypeScript source (FAllowsTypeScriptOnlySyntax), and
 // in any source for a JSX element's type arguments (below). GocciaScript
@@ -13483,9 +13513,10 @@ end;
 // inside is where the scan stopped: one whose substitution is not a type,
 // or that does not close. Every probe that reaches it fails there, and so
 // does every probe that reaches the token the list ends at with
-// AEndsAtRejection: a call or tagged template, whose operand before it is
-// the same for each probe, as is the innermost bracket open around it, or a
-// probe sees none.
+// AEndsAtRejection: a call, a tagged template, an assertion's `as` or
+// `satisfies`, or the operand of a `void`. The tokens just before it are the
+// same for each probe, as is the innermost bracket open around it, or a
+// probe sees none, and without one each of those rules turns the list away.
 //
 // What is remembered is the scan, not the whole probe: a TypeScript probe
 // first reads its list as type syntax (TryReadTypeArgumentList), and only
@@ -13495,9 +13526,9 @@ end;
 //
 // Only the scan's rules that hold wherever a probe starts are worked out
 // here: the denylist, the brackets, the depth and what follows the list. A
-// scan also turns away a conditional expression, an assertion and `void`
-// with an operand (ScanTypeArgumentList); a '<' whose probe fails only for
-// one of those is not remembered, and its probe runs.
+// scan also turns away a conditional expression, whose '?' counts only at
+// the top level of the list it is in (ScanTypeArgumentList); a '<' whose
+// probe fails only for that is not remembered, and its probe runs.
 procedure TGocciaParser.RememberNotTypeArguments(const AFirst: Integer;
   const AEndsInLexError: Boolean; const AConstructor: Boolean;
   const AEndsAtRejection: Boolean);

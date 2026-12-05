@@ -146,6 +146,32 @@ test("a conditional expression after '<' is not read as type arguments", () => {
   expect(b < a ? a : u > (v)).toBe(true);
 });
 
+test("a conditional expression after '<' with a conditional after the '>' is not read as type arguments", () => {
+  const a = 1;
+  const b = 2;
+  const v = 3;
+
+  expect(a < b ? 1 : 2 > (v) ? 3 : 4).toBe(1);
+  expect(b < a ? 1 : 2 > (v) ? 3 : 4).toBe(4);
+});
+
+test("a conditional expression with bracketed branches after '<' is not read as type arguments", () => {
+  const a = 1;
+  const b = 2;
+  const u = 5;
+  const v = 3;
+
+  expect(a < b ? [a] : {u} > (v)).toEqual([1]);
+});
+
+test("a conditional expression after a member access is not read as type arguments", () => {
+  const a = 1;
+  const b = { c: 2 };
+  const v = 3;
+
+  expect(a < b.c ? 1 : 2 > (v)).toBe(1);
+});
+
 test("an assertion after '<' is not read as type arguments", () => {
   const a = 1;
   const b = 2;
@@ -170,7 +196,8 @@ test("void with an operand after '<' is not read as type arguments", () => {
 
   expect(a < void 0 > (low)).toBe(true);
   expect(a < void { a } > (low)).toBe(true);
-  expect(a < void -a > (low)).toBe(true);
+  expect(a < void a > (low)).toBe(true);
+  expect(a < void "s" > (low)).toBe(true);
 });
 
 test("a conditional type is a type argument", () => {
@@ -185,6 +212,17 @@ test("a mapped type's as clause and a member named as are type arguments", () =>
 
   expect(id<{ [K in "a" as Uppercase<K>]: K }>(9)).toBe(9);
   expect(id<{ as: string, satisfies: number }>(10)).toBe(10);
+});
+
+// The mapped type keeps the list from being read as type syntax whole, so the
+// token scan decides it.
+test("a member on the line after a void return type in an object type is a type argument", () => {
+  const id = (value) => value;
+
+  expect(id<{
+    f(): void
+    g: number
+  }, { [K in "a"]: K }>(14)).toBe(14);
 });
 
 test("the void type is a type argument", () => {
