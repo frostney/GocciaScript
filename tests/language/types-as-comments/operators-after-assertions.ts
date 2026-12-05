@@ -64,6 +64,42 @@ describe("a comparison after an as assertion", () => {
     expect(v as Array<Array<number>> > 2).toBe(true);
   });
 
+  test("'>=' written against a type argument list's '>'", () => {
+    const v = 3;
+
+    expect(v as Array<number>>= 2).toBe(true);
+    expect(v as Array<number>>= 4).toBe(false);
+  });
+
+  test("'>' written against a type argument list's '>'", () => {
+    const v = 3;
+
+    expect(v as Array<number>> 2).toBe(true);
+  });
+
+  test("'>=' written against the '>>' of nested type argument lists", () => {
+    const v = 3;
+
+    expect(v as Array<Array<number>>>= 2).toBe(true);
+  });
+
+  test("'>' written against a type argument list's '>' in an arrow function's parameter default", () => {
+    const v = 3;
+    const over = (x = v as Array<number>> 2) => x;
+
+    expect(over()).toBe(true);
+  });
+
+  test("'>=' written against a type argument list's '>' after a parenthesised consequent", () => {
+    // `(v) : v as Array<number>>= 2` reads as an arrow's parameter list and
+    // return type until no '=>' follows.
+    const v = 3;
+    const pick = (flag: boolean) => flag ? (v) : v as Array<number>>= 2;
+
+    expect(pick(true)).toBe(3);
+    expect(pick(false)).toBe(true);
+  });
+
   test("'>' after a function type", () => {
     const v = 3;
 
@@ -122,6 +158,18 @@ describe("a shift after an as assertion", () => {
     const v = -16;
 
     expect(v as number >>> 28).toBe(15);
+  });
+
+  test("'>>' written against a type argument list's '>'", () => {
+    const v = 3;
+
+    expect(v as Array<number>>> 1).toBe(1);
+  });
+
+  test("'>>>' written against a type argument list's '>'", () => {
+    const v = -16;
+
+    expect(v as Array<number>>>> 28).toBe(15);
   });
 });
 
@@ -262,6 +310,12 @@ describe("operators after a satisfies assertion", () => {
     const v = 3;
 
     expect(v satisfies number + 1).toBe(4);
+  });
+
+  test("'>=' written against a type argument list's '>'", () => {
+    const v = 3;
+
+    expect(v satisfies Array<number>>= 2).toBe(true);
   });
 
   test("after an as assertion and its operators", () => {

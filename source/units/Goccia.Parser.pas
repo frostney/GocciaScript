@@ -296,7 +296,8 @@ type
       ASavedActiveIterationLabels: TUnicodeStringList;
       const ASavedDirectLabelStart: Integer);
     procedure RewindTo(const AIndex: Integer);
-    function SplitGreaterInTypeSyntax(const AOpenAngles: Integer): Boolean;
+    function SplitGreaterInTypeSyntax(const AOpenAngles: Integer;
+      const AInExpression: Boolean = False): Boolean;
     procedure EnsureToken(const AIndex: Integer;
       const ALexicalGoal: TGocciaLexicalGoal);
     function SourceSpanAtPosition(const ALine,
@@ -1781,25 +1782,49 @@ end;
   A token with more '>' than open lists is left alone, and so is every token
   of a parser built over a token list, which has no lexer to scan again.
 
+  The type of an assertion (AInExpression) is different: an operator can follow
+  it, so the '>' past the last open list are the expression's. There a token
+  with more '>' than open lists is split too, a '>>' or '>>>' included:
+  `v as Array<number>>= 2` is `(v as Array<number>) >= 2`.
+
   The collectors also run inside speculative probes over source that turns
   out to be an expression, such as `c ? (a) : b < d >= e`. This never raises,
   and RewindTo undoes the split when the probe backs out. }
 function TGocciaParser.SplitGreaterInTypeSyntax(
-  const AOpenAngles: Integer): Boolean;
+  const AOpenAngles: Integer; const AInExpression: Boolean): Boolean;
 var
   Closers: Integer;
+  ClosesOnly: Boolean;
 begin
   Result := False;
   if (AOpenAngles <= 0) or not Assigned(FLexer) then
     Exit;
+  // A '>>' or '>>>' that only closes lists stays whole: the collectors count
+  // its '>' themselves.
+  ClosesOnly := False;
   case Peek.TokenType of
     gttGreaterEqual: Closers := 1;
     gttRightShiftAssign: Closers := 2;
     gttUnsignedRightShiftAssign: Closers := 3;
+    gttRightShift:
+      begin
+        Closers := 2;
+        ClosesOnly := True;
+      end;
+    gttUnsignedRightShift:
+      begin
+        Closers := 3;
+        ClosesOnly := True;
+      end;
   else
     Exit;
   end;
   if AOpenAngles < Closers then
+  begin
+    if not AInExpression then
+      Exit;
+  end
+  else if ClosesOnly then
     Exit;
   Result := FLexer.SplitGreater(FCurrent);
 end;
@@ -12105,7 +12130,7 @@ begin
       TokenType := PeekWithLexicalGoal(glgInputElementDiv).TokenType
     else
       TokenType := Peek.TokenType;
-    if SplitGreaterInTypeSyntax(AngleDepth) then
+    if SplitGreaterInTypeSyntax(AngleDepth, AInExpression) then
       TokenType := Peek.TokenType;
     if TokenType = gttEOF then
     begin
