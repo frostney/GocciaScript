@@ -501,13 +501,15 @@ end;
 
 { SetModuleLoadingUnsupported's refusal, pending }
 procedure RefuseModuleLoading;
-var E: TValue;
+var E, Code: TValue;
 begin
   ThrowError('Error', SErrorModuleLoadingUnsupported);
   E := Pending;
   PushRoot(E);
-  DefineOwn(E, AtomOf('code'), StrFromUnicode('ERR_MODULE_LOADING_UNSUPPORTED'), pfHidden);
-  SetErrorHostSuggestion(E, SSuggestConfigureModuleContentProvider);
+  { the error is read from its root after the string's allocation, which can move it }
+  Code := StrFromUnicode('ERR_MODULE_LOADING_UNSUPPORTED');
+  DefineOwn(RootAt(TempTop - 1), AtomOf('code'), Code, pfHidden);
+  SetErrorHostSuggestion(RootAt(TempTop - 1), SSuggestConfigureModuleContentProvider);
   Pending := RootAt(TempTop - 1);
   PopRoots(1);
 end;

@@ -678,7 +678,7 @@ begin
 end;
 
 procedure InitAtomics;
-var Sym, C: TValue; TagKey: PStr;
+var Sym, C, Tag: TValue; TagKey: PStr;
 begin
   AddRoot(@SharedBufferProto); AddRoot(@AtomicsObj); AddRoot(@Scratch); AddRoot(@AsyncPromises); AddRoot(@SABCtor);
   RealmVals([@SharedBufferProto, @AtomicsObj, @SABCtor]);
@@ -721,8 +721,11 @@ begin
   if GetV(GlobalObj, AtomOf('Symbol'), Sym) and GetV(Sym, AtomOf('toStringTag'), Sym) and IsPtr(Sym) then
   begin
     TagKey := PStr(PPointer(PByte(PtrOf(Sym)) + 16)^);
-    DefineOwn(AtomicsObj, TagKey, StrFromUnicode('Atomics'), pfConfigurable);
-    DefineOwn(SharedBufferProto, TagKey, StrFromUnicode('SharedArrayBuffer'), pfConfigurable);
+    { each string is made before its target is read (#2662: i386-win32 reads the target first otherwise) }
+    Tag := StrFromUnicode('Atomics');
+    DefineOwn(AtomicsObj, TagKey, Tag, pfConfigurable);
+    Tag := StrFromUnicode('SharedArrayBuffer');
+    DefineOwn(SharedBufferProto, TagKey, Tag, pfConfigurable);
   end;
 end;
 

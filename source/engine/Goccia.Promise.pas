@@ -1673,6 +1673,14 @@ end;
 
 procedure InitPromise;
 var Q: PValueArray; I: Integer;
+  { the function is made before the target is read: an argument list that read it first would keep its old cell
+    when the allocation moves it (i386-win32 reads arguments in that order, #2662) }
+  procedure Def(var Target: TValue; Key: PStr; Fn: TNativeFn; const Name: UnicodeString; Data: UInt32);
+  var Fun: TValue;
+  begin
+    Fun := NewNativeFunctionData(Fn, Name, 1, Data);
+    DefineOwn(Target, Key, Fun, pfHidden);
+  end;
 begin
   AddRoot(@PromiseProto); AddRoot(@PromiseCtor); AddRoot(@ThenFn); AddRoot(@Jobs); AddRoot(@Scratch);
   if FirstInEngine(AsyncCtxRootedGen) then
@@ -1701,12 +1709,12 @@ begin
   AsyncGenStartHook := @AsyncGenStart;
   AsyncFromSyncHook := @AsyncFromSync;
   if not RealmInit then AtomAGQueue := NewKeyAtom('asyncGeneratorQueue', kfInternal);   { one per agent }
-  DefineOwn(AsyncGeneratorProto, AtomNext, NewNativeFunctionData(AsyncGen_Method, 'next', 1, 0), pfHidden);
-  DefineOwn(AsyncGeneratorProto, AtomOf('return'), NewNativeFunctionData(AsyncGen_Method, 'return', 1, 2), pfHidden);
-  DefineOwn(AsyncGeneratorProto, AtomOf('throw'), NewNativeFunctionData(AsyncGen_Method, 'throw', 1, 1), pfHidden);
-  DefineOwn(AsyncFromSyncIterProto, AtomNext, NewNativeFunctionData(ASMethod, 'next', 1, 0), pfHidden);
-  DefineOwn(AsyncFromSyncIterProto, AtomOf('return'), NewNativeFunctionData(ASMethod, 'return', 1, 2), pfHidden);
-  DefineOwn(AsyncFromSyncIterProto, AtomOf('throw'), NewNativeFunctionData(ASMethod, 'throw', 1, 1), pfHidden);
+  Def(AsyncGeneratorProto, AtomNext, AsyncGen_Method, 'next', 0);
+  Def(AsyncGeneratorProto, AtomOf('return'), AsyncGen_Method, 'return', 2);
+  Def(AsyncGeneratorProto, AtomOf('throw'), AsyncGen_Method, 'throw', 1);
+  Def(AsyncFromSyncIterProto, AtomNext, ASMethod, 'next', 0);
+  Def(AsyncFromSyncIterProto, AtomOf('return'), ASMethod, 'return', 2);
+  Def(AsyncFromSyncIterProto, AtomOf('throw'), ASMethod, 'throw', 1);
 
   PromiseProto := MkPtr(NewPlainObject(ObjectProto, 8));
   PromiseCtor := NewNativeFunction(Promise_Ctor, 'Promise', 1);

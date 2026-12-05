@@ -535,7 +535,7 @@ end;
 procedure InitBuiltins2;
 const
   TAFns: array[0..8] of TNativeFn = (TA_Int8, TA_Uint8, TA_Uint8C, TA_Int16, TA_Uint16, TA_Int32, TA_Uint32, TA_Float32, TA_Float64);
-var I: Integer; G, A: TValue;
+var I: Integer; G, A, Tag: TValue;
 begin
   AddRootRange(@TAProtos[0], Length(TAProtos));   { not @TAProtos[I]: see AddRootRange }
   AddRoot(@TypedArrayProto); AddRoot(@ArrayBufferProto); AddRoot(@DataViewProto); AddRoot(@Scratch);
@@ -568,7 +568,8 @@ begin
   DefineNative(BigIntProto, 'toString', BigProto_ToString, 0);
   DefineNative(BigIntProto, 'valueOf', BigProto_ValueOf, 0);
   DefineNative(BigIntProto, 'toLocaleString', BigProto_ToLocaleString, 0);
-  DefineOwn(BigIntProto, SymKey(SymToStringTagW), StrFromUnicode('BigInt'), pfConfigurable);
+  Tag := StrFromUnicode('BigInt');   { made before BigIntProto is read (#2662: i386-win32 reads it first otherwise) }
+  DefineOwn(BigIntProto, SymKey(SymToStringTagW), Tag, pfConfigurable);
 
   { ArrayBuffer }
   ArrayBufferProto := MkPtr(NewPlainObject(ObjectProto, 4));

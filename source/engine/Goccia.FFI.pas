@@ -2002,7 +2002,7 @@ begin
 end;
 
 function InstallFFI(const Caps: TGocciaCapabilities; var Err: UnicodeString): Boolean;
-var T: PFuncTemplate;
+var T: PFuncTemplate; Fun: TValue;
 begin
   Goccia.FFI.Caps := Caps;
   if FirstInEngine(RootedGen) then
@@ -2060,8 +2060,12 @@ begin
 
   FFIObj := MkPtr(NewPlainObject(ObjectProto, 16));
   DefineNative(FFIObj, 'open', FFI_Open, 1);
-  DefineOwn(FFIObj, AtomOf('struct'), NewNativeFunctionData(FFI_Aggregate, 'struct', 1, 0), pfHidden);
-  DefineOwn(FFIObj, AtomOf('union'), NewNativeFunctionData(FFI_Aggregate, 'union', 1, 1), pfHidden);
+  { each function is made before FFIObj is read: an argument list that read it first would keep its old cell when
+    the allocation moves it (i386-win32 reads arguments in that order, #2662) }
+  Fun := NewNativeFunctionData(FFI_Aggregate, 'struct', 1, 0);
+  DefineOwn(FFIObj, AtomOf('struct'), Fun, pfHidden);
+  Fun := NewNativeFunctionData(FFI_Aggregate, 'union', 1, 1);
+  DefineOwn(FFIObj, AtomOf('union'), Fun, pfHidden);
   DefineNative(FFIObj, 'array', FFI_Array, 2);
   DefineNative(FFIObj, 'metadata', FFI_Metadata, 1);
   DefineNative(FFIObj, 'callback', FFI_Callback, 1);

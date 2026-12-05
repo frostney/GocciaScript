@@ -771,6 +771,32 @@ await section("Bare Loader: print global...", async () => {
   if (proc.stdout.toString().trim() !== "hello 7") throw new Error(`Bare print expected hello 7, got: ${proc.stdout.toString()}`);
 });
 
+// RefuseModuleLoading decorates the error it throws (#2662): the code, and the host suggestion an uncaught one prints
+await section("Bare Loader: an import that finds its file fails with ERR_MODULE_LOADING_UNSUPPORTED...", async () => {
+  const tmp = makeTmp();
+  try {
+    writeFileSync(join(tmp, "dep.js"), "export const x = 1;\n");
+    const caught = join(tmp, "caught.js");
+    writeFileSync(
+      caught,
+      'import("./dep.js").then(() => print("loaded"), (e) => print(e.name, e.code, e.message));\n',
+    );
+    let proc = Bun.spawnSync([BARE, caught], { stdout: "pipe", stderr: "pipe" });
+    const out = proc.stdout.toString().trim();
+    if (out !== "Error ERR_MODULE_LOADING_UNSUPPORTED Cannot load module: no module content provider is configured")
+      throw new Error(`Bare dynamic import refusal printed: ${out} (stderr: ${proc.stderr.toString()})`);
+    const uncaught = join(tmp, "uncaught.js");
+    writeFileSync(uncaught, 'import { x } from "./dep.js";\nprint(x);\n');
+    proc = Bun.spawnSync([BARE, uncaught], { stdout: "pipe", stderr: "pipe" });
+    const output = proc.stdout.toString() + proc.stderr.toString();
+    if (proc.exitCode === 0 || !output.includes("no module content provider is configured") ||
+        !output.includes("Install a module content provider on the engine"))
+      throw new Error(`Bare static import refusal exited ${proc.exitCode} with: ${output}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
 await section("Bare Loader: --max-stack bounds deep non-tail recursion with RangeError...", async () => {
   const src =
     "const f = (n) => (n === 0 ? 0 : 1 + f(n - 1)); try { f(100000); print('NO THROW'); } catch (e) { print(e.constructor.name); }\n";
