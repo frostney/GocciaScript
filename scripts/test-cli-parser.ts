@@ -1839,7 +1839,10 @@ console.log("Line break before is, as and satisfies...");
 console.log("Assertions on a for-in or for-of target...");
 {
   // The heads that run are in tests/language/types-as-comments/
-  // for-target-assertions.ts and tests/language/for-in-loop/target-assertions.ts.
+  // for-target-assertions.ts and tests/language/for-in-loop/target-assertions.ts,
+  // and with traditional loops enabled in tests/language/for-loop/
+  // for-of-target-assertions.ts and tests/language/for-in-loop/traditional/
+  // target-assertions.ts.
   const rejected = [
     {
       desc: "an as assertion with no type on a for-in target",
@@ -1860,6 +1863,11 @@ console.log("Assertions on a for-in or for-of target...");
       desc: "an assertion on a for-in target without --compat-for-in-loop",
       source: "let key;\nfor (key as string in { p: 1 }) {}\n",
       messageIncludes: "'for...in' loops are not supported by default",
+    },
+    {
+      desc: "a for-of target named async with no assertion",
+      source: "const xs = [1];\nfor (async of xs) {}\n",
+      messageIncludes: "The left-hand side of a for-of loop may not be 'let' or 'async'",
     },
   ] as const;
 

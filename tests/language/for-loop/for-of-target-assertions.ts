@@ -1,5 +1,5 @@
 /*---
-description: With traditional for loops enabled, a for-of head whose target carries an assertion is still read as a for-of head, whatever operators its type holds
+description: With traditional for loops enabled, a for-of head whose target carries an assertion is still read as a for-of head, whatever operators its type holds, and a traditional loop whose initializer asserts its target still runs
 features: [types-as-comments, for-of, compat-traditional-for-loop]
 ---*/
 
