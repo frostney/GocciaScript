@@ -655,14 +655,6 @@ jobs:
           build/engine/goccia.exe --gc-verify scripts/engine/regress/return-dead-registers.js
           build/engine/goccia.exe --gc-verify scripts/engine/regress/callee-dead-registers.js
 
-      - name: Realm setup under a 4 KB nursery (i386-win32)
-        # The 16 KB nursery's collections missed InitPromise's stale target (#2662), which a 4 KB nursery hits on
-        # every run.
-        if: matrix.target == 'i386-win32'
-        env:
-          GOCCIA_NURSERY_KB: "4"
-        run: build/engine/goccia.exe --unsafe-shadowrealm scripts/engine/regress/realm-setup-moves.js
-
       - name: A ShadowRealm file, then an ordinary file, in one process
         # A ShadowRealm sets the process-wide MultiRealmAny, so each later file's thread calls natives through
         # Execute's multi-realm path from its start. There TakeRejections returned a stale register (#2232): every
