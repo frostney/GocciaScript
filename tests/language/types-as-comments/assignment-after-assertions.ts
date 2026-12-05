@@ -77,9 +77,9 @@ describe("a bitwise assignment after an as assertion", () => {
 
   test("'|='", () => {
     let v = 12;
-    v as number |= 3;
+    v as number |= 10;
 
-    expect(v).toBe(15);
+    expect(v).toBe(14);
   });
 
   test("'^='", () => {
@@ -91,7 +91,7 @@ describe("a bitwise assignment after an as assertion", () => {
 
   test("'|=' after a union type", () => {
     let v = 5;
-    v as number | 1 |= 2;
+    v as number | 1 |= 6;
 
     expect(v).toBe(7);
   });
