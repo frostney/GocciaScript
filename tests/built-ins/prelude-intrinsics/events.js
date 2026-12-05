@@ -1,6 +1,6 @@
 /*---
-description: The events prelude's Event, CustomEvent, EventTarget, AbortController and AbortSignal look up nothing a script can replace
-features: [EventTarget, AbortController]
+description: The events prelude's Event, CustomEvent, ErrorEvent, EventTarget, AbortController and AbortSignal, reportError and the global onerror look up nothing a script can replace
+features: [EventTarget, AbortController, ErrorEvent, reportError]
 ---*/
 
 import { ARRAY_ITERATION, expectClean, installTripwire } from "./helpers/tripwire.js";
@@ -39,6 +39,28 @@ test("EventTarget", () => {
     ["removeEventListener", ["a", listener]], ["dispatchEvent", [new Event("a")], true],
   ]);
   expect(seen).toEqual(["a", "once a", "a"]);
+});
+
+test("ErrorEvent, reportError and onerror", () => {
+  const error = new TypeError("boom");
+  const e = expectClean(wire.construct("globalThis.ErrorEvent", "error", { message: "m", filename: "f.js", lineno: 3, colno: 4, error }));
+  wire.covers("ErrorEvent.prototype", e, [
+    ["message", [], "m"], ["filename", [], "f.js"], ["lineno", [], 3], ["colno", [], 4], ["error", [], error],
+  ]);
+  const seen = [];
+  // the global object is read before the watched calls, which would record reading globalThis
+  const global = globalThis;
+  const setOnerror = Object.getOwnPropertyDescriptor(global, "onerror").set;
+  // the handler cancels the event by returning true, so the reported error stays handled
+  expectClean(wire.watch(() => wire.call(setOnerror, global, (message) => { seen[seen.length] = message; return true; })));
+  expectClean(wire.invoke("globalThis.reportError", undefined, error));
+  // a listener's exception is reported the same way
+  const t = new EventTarget();
+  t.addEventListener("x", () => { throw error; });
+  expect(expectClean(wire.invoke("EventTarget.prototype.dispatchEvent", t, new Event("x")))).toBe(true);
+  expectClean(wire.watch(() => wire.call(setOnerror, global, null)));
+  expect(seen).toEqual(["Uncaught TypeError: boom", "Uncaught TypeError: boom"]);
+  expect(wire.uncovered("ErrorEvent.prototype")).toEqual([]);
 });
 
 test("AbortController and AbortSignal", () => {

@@ -555,7 +555,7 @@ node scripts/regenerate-wpt-url-tests.js "$(cat tests/compliance/wpt-url.pin)" t
 | `dom/abort` | all 4 `.any.js` files | None |
 | `html/webappapis/atob` | `base64.any.js` | None |
 | `html/webappapis/microtask-queuing` | both `.any.js` files | None |
-| `html/webappapis/timers` | 9 `.any.js` files | `evil-spec-example.any.js` (a string handler, which needs `eval`) |
+| `html/webappapis/timers` | 5 `.any.js` files | `evil-spec-example.any.js` (a string handler, which needs `eval`); `negative-setinterval`, `negative-settimeout`, `type-long-setinterval` and `type-long-settimeout` (a `single_test` that the worker wrapper's `done()` completes before its timers run, so it passes whatever they do) |
 | `html/webappapis/structured-clone` | `structured-clone.any.js` | None |
 | `fetch/api/headers` | 9 `.any.js` files | `header-values`, `header-values-normalize` and `header-values-last-event-id.any.js` (requests to wptserve, by `fetch()` or `XMLHttpRequest`); `headers-forbidden-override` and `headers-no-cors.any.js` (`Request`) |
 | `fetch/api/response` | 9 `.any.js` files | `response-blob-realm.any.js` (a window only); `response-headers-guard.any.js` (wptserve); `response-consume-empty`, `response-consume-stream` and `response-init-002.any.js` (`FormData`); `response-cancel-stream`, `response-error-from-stream`, `response-from-stream`, `response-stream-bad-chunk`, and the seven `response-stream-disturbed-*` files (a body as a `ReadableStream`) |

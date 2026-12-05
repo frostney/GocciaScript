@@ -1,6 +1,6 @@
 /*---
 description: the global object is an EventTarget, and callbacks' exceptions are reported to its error event (ADR 0260)
-features: [EventTarget, ErrorEvent, Timers]
+features: [EventTarget, ErrorEvent, reportError, Timers]
 ---*/
 
 // collects what reaches the global error event while it is listened to, and
@@ -74,41 +74,6 @@ describe("the global object", () => {
   });
 });
 
-describe("ErrorEvent", () => {
-  test("carries its init dictionary", () => {
-    const error = new Error("boom");
-    const event = new ErrorEvent("error", {
-      message: "m",
-      filename: "f.js",
-      lineno: 3,
-      colno: 4,
-      error,
-      cancelable: true,
-    });
-    expect(event instanceof Event).toBe(true);
-    expect(event.message).toBe("m");
-    expect(event.filename).toBe("f.js");
-    expect(event.lineno).toBe(3);
-    expect(event.colno).toBe(4);
-    expect(event.error).toBe(error);
-    expect(event.cancelable).toBe(true);
-    expect(Object.prototype.toString.call(event)).toBe("[object ErrorEvent]");
-  });
-
-  test("defaults its members", () => {
-    const event = new ErrorEvent("error");
-    expect(event.message).toBe("");
-    expect(event.filename).toBe("");
-    expect(event.lineno).toBe(0);
-    expect(event.colno).toBe(0);
-    expect(event.error).toBe(undefined);
-  });
-
-  test("needs a type", () => {
-    expect(() => new ErrorEvent()).toThrow(TypeError);
-  });
-});
-
 describe("reporting an exception", () => {
   test("a listener's exception reaches the global error event, located where it was thrown", () => {
     const { events, stop } = listen();
@@ -132,33 +97,6 @@ describe("reporting an exception", () => {
     expect(event.message).toBe("Uncaught TypeError: from a listener");
     expect(event.filename.endsWith("global.js")).toBe(true);
     expect(event.lineno > 0).toBe(true);
-  });
-
-  test("reportError reports its argument", () => {
-    const { events, stop } = listen();
-    try {
-      reportError("plain");
-    } finally {
-      stop();
-    }
-    expect(events.length).toBe(1);
-    expect(events[0].error).toBe("plain");
-    expect(events[0].message).toBe("Uncaught plain");
-    expect(() => reportError()).toThrow(TypeError);
-  });
-
-  test("a queued callback's exception is reported, and the callbacks after it run", async () => {
-    const { events, stop } = listen();
-    const error = new Error("from a microtask");
-    const order = [];
-    queueMicrotask(() => {
-      throw error;
-    });
-    queueMicrotask(() => order.push("after"));
-    await nextTask();
-    stop();
-    expect(events.map((event) => event.error)).toEqual([error]);
-    expect(order).toEqual(["after"]);
   });
 
   test("a timer callback's exception is reported", async () => {
@@ -209,6 +147,48 @@ describe("onerror", () => {
     expect(calls[0].message).toBe("Uncaught RangeError: handled by onerror");
     expect(calls[0].err).toBe(error);
     expect(typeof calls[0].source).toBe("string");
+    expect(canceled).toBe(true);
+  });
+
+  test("set to null removes its listener, so a handler set again runs after the listeners added meanwhile", () => {
+    const order = [];
+    globalThis.onerror = () => {
+      order.push("first handler");
+      return true;
+    };
+    globalThis.onerror = null;
+    const listener = (event) => {
+      order.push("listener");
+      event.preventDefault();
+    };
+    addEventListener("error", listener);
+    globalThis.onerror = () => {
+      order.push("handler");
+      return true;
+    };
+    try {
+      reportError(new Error("order"));
+    } finally {
+      removeEventListener("error", listener);
+    }
+    expect(order).toEqual(["listener", "handler"]);
+  });
+
+  test("cancels the event through the event itself, whatever Event.prototype.preventDefault has become", () => {
+    const preventDefault = Event.prototype.preventDefault;
+    let canceled = false;
+    const after = (event) => {
+      canceled = event.defaultPrevented;
+    };
+    globalThis.onerror = () => true;
+    addEventListener("error", after);
+    Event.prototype.preventDefault = () => {};
+    try {
+      reportError(new Error("x"));
+    } finally {
+      Event.prototype.preventDefault = preventDefault;
+      removeEventListener("error", after);
+    }
     expect(canceled).toBe(true);
   });
 

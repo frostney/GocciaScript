@@ -15,6 +15,7 @@
   const uncurry = Function.prototype.bind.bind(Function.prototype.call);
   const StringPrototypeSplit = uncurry(String.prototype.split), StringPrototypeSlice = uncurry(String.prototype.slice);
   const StringPrototypeLastIndexOf = uncurry(String.prototype.lastIndexOf);
+  const StringPrototypeToWellFormed = uncurry(String.prototype.toWellFormed), ObjectHasOwn = Object.hasOwn;
   const NumberIsFinite = Number.isFinite, MAX_SAFE_INTEGER = Number.MAX_SAFE_INTEGER;
   // the engine's WeakRef (builtins5 installs it before any host prelude runs), for AbortSignal's weak source links
   const WeakRefCtor = G.WeakRef, weakDeref = G.WeakRef.prototype.deref;
@@ -451,23 +452,28 @@
     constructor(o, r) { super(o); this.#r = r; }
     static { errorState = (e) => (isObject(e) && #r in e ? e.#r : undefined); }
   }
-  // WebIDL unsigned long
-  const toUint32 = (v) => { const x = Number(v); return NumberIsFinite(x) ? MathTrunc(x) >>> 0 : 0; };
+  // Web IDL unsigned long: ToNumber, which throws for a BigInt or a Symbol, then truncated modulo 2^32
+  const toUint32 = (v) => { const x = +v; return NumberIsFinite(x) ? MathTrunc(x) >>> 0 : 0; };
+  // Web IDL USVString: a lone surrogate becomes U+FFFD
+  const toUSVString = (v) => StringPrototypeToWellFormed(toDOMString(v));
   class ErrorEvent extends null {
     constructor(type, eventInitDict = undefined) {
       if (arguments.length < 1) throw new TypeError("Failed to construct 'ErrorEvent': 1 argument required, but only 0 present.");
       type = toDOMString(type);
-      // ErrorEventInit: EventInit's members, then its own in lexicographic order, each read once
+      // ErrorEventInit: EventInit's members, then its own in lexicographic order, each read once and converted
+      // before the next is read, as Web IDL converts a dictionary
       const init = eventInit(eventInitDict, 'ErrorEvent');
       const bubbles = !!init.bubbles, cancelable = !!init.cancelable, composed = !!init.composed;
-      const colno = init.colno, error = init.error, filename = init.filename, lineno = init.lineno, message = init.message;
-      const r = {
-        colno: colno === undefined ? 0 : toUint32(colno),
-        error,
-        filename: filename === undefined ? '' : toDOMString(filename),
-        lineno: lineno === undefined ? 0 : toUint32(lineno),
-        message: message === undefined ? '' : toDOMString(message)
-      };
+      const r = { colno: 0, error: undefined, filename: '', lineno: 0, message: '' };
+      let v = init.colno;
+      if (v !== undefined) r.colno = toUint32(v);
+      r.error = init.error;
+      v = init.filename;
+      if (v !== undefined) r.filename = toUSVString(v);
+      v = init.lineno;
+      if (v !== undefined) r.lineno = toUint32(v);
+      v = init.message;
+      if (v !== undefined) r.message = toDOMString(v);
       const o = new EventSlots(createFrom(new.target, ErrorEvent.prototype), type, bubbles, cancelable, composed);
       return new ErrorEventSlots(o, r);
     }
@@ -497,15 +503,19 @@
   const enqueueJob = G.queueMicrotask;
   const uncaught = (e) => { ReflectApply(enqueueJob, undefined, [() => { throw e; }]); };
 
+  // an own data property's value, read from its descriptor without reaching Object.prototype (an accessor's
+  // descriptor has no own value); undefined for none
+  const dataValue = (d) => (d !== undefined && ObjectHasOwn(d, 'value') ? d.value : undefined);
   // the location of an error's first located stack frame, "    at name (file:line:column)", for the event
   function locationOf(e) {
     const loc = { filename: '', lineno: 0, colno: 0 };
     if (!isObject(e)) return loc;
-    const d = getOwnPropertyDescriptor(e, 'stack');
-    if (d === undefined || typeof d.value !== 'string') return loc;
-    const lines = StringPrototypeSplit(d.value, '\n');
+    const stack = dataValue(getOwnPropertyDescriptor(e, 'stack'));
+    if (typeof stack !== 'string') return loc;
+    const lines = StringPrototypeSplit(stack, '\n');
     for (let i = 1; i < lines.length; i++) {
       const line = lines[i];
+      if (line.length === 0) continue;
       const close = line.length - 1;
       if (line[close] !== ')') continue;
       const open = StringPrototypeLastIndexOf(line, '(');
@@ -521,27 +531,24 @@
     }
     return loc;
   }
+  // the string value of the nearest data property named key on o or its prototypes, '' for none; the walk stops after
+  // PROTO_DEPTH objects, as a Proxy's getPrototypeOf trap can give a chain that never ends
+  const PROTO_DEPTH = 64;
+  function inherited(o, key) {
+    let p = o;
+    for (let depth = 0; p !== null && depth < PROTO_DEPTH; depth++) {
+      const d = getOwnPropertyDescriptor(p, key);
+      if (d !== undefined) { const value = dataValue(d); return typeof value === 'string' ? value : ''; }
+      p = ObjectGetPrototypeOf(p);
+    }
+    return '';
+  }
   // a message describing the error, as a browser words it ("Uncaught TypeError: x is not a function"); reading the
   // error runs no getter of its own
   function messageOf(e) {
     if (!isObject(e)) return `Uncaught ${String(e)}`;
-    const own = getOwnPropertyDescriptor(e, 'message');
-    let text = own !== undefined && typeof own.value === 'string' ? own.value : '';
-    let label = 'Error';
-    let p = e;
-    while (p !== null) {
-      const d = getOwnPropertyDescriptor(p, 'name');
-      if (d !== undefined) { if (typeof d.value === 'string') label = d.value; break; }
-      p = ObjectGetPrototypeOf(p);
-    }
-    if (text === '') {
-      p = ObjectGetPrototypeOf(e);
-      while (p !== null) {
-        const d = getOwnPropertyDescriptor(p, 'message');
-        if (d !== undefined) { if (typeof d.value === 'string') text = d.value; break; }
-        p = ObjectGetPrototypeOf(p);
-      }
-    }
+    const label = inherited(e, 'name') || 'Error';
+    const text = inherited(e, 'message');
     return text === '' ? `Uncaught ${label}` : `Uncaught ${label}: ${text}`;
   }
 
@@ -573,36 +580,49 @@
   const reportOrThrow = (e) => { if (!fireError(e)) throw e; };
   shared.reportOrThrow = reportOrThrow;
 
-  // HTML § 8.1.7.3 reportError(e)
-  function reportError(e) {
-    if (arguments.length < 1) throw new TypeError("Failed to execute 'reportError': 1 argument required, but only 0 present.");
-    reportException(e);
-  }
-  // HTML § 8.1.7 queueMicrotask: the callback is invoked with "report"
-  function queueMicrotask(callback) {
-    if (arguments.length < 1) throw new TypeError("Failed to execute 'queueMicrotask': 1 argument required, but only 0 present.");
-    if (typeof callback !== 'function') throw new TypeError('queueMicrotask argument must be a function');
-    ReflectApply(enqueueJob, undefined, [() => {
-      try { ReflectApply(callback, undefined, []); } catch (e) { reportOrThrow(e); }
-    }]);
-  }
+  // HTML § 8.1.7.3 reportError(e) and § 8.1.7 queueMicrotask, whose callback is invoked with "report". Methods, as a
+  // Web IDL operation function has no [[Construct]]: new reportError(e) throws before reporting anything
+  const { reportError, queueMicrotask } = {
+    reportError(e) {
+      if (arguments.length < 1) throw new TypeError("Failed to execute 'reportError': 1 argument required, but only 0 present.");
+      reportException(e);
+    },
+    queueMicrotask(callback) {
+      if (arguments.length < 1) throw new TypeError("Failed to execute 'queueMicrotask': 1 argument required, but only 0 present.");
+      if (typeof callback !== 'function') throw new TypeError('queueMicrotask argument must be a function');
+      ReflectApply(enqueueJob, undefined, [() => {
+        try { ReflectApply(callback, undefined, []); } catch (e) { reportOrThrow(e); }
+      }]);
+    }
+  };
 
-  // onerror, an OnErrorEventHandler (HTML § 8.1.8.1): a listener registered when a handler is first set, which calls
-  // the handler with (message, source, lineno, colno, error) for an ErrorEvent and cancels the event when it returns
-  // true. As a [Global] interface's attribute it is an own accessor of the global object
+  // onerror, an OnErrorEventHandler (HTML § 8.1.8.1): setting a handler activates it, a listener added once, which
+  // calls the handler with (message, source, lineno, colno, error) for an ErrorEvent and cancels the event when it
+  // returns true; setting null deactivates it, removing that listener, so a handler set again is a new listener at
+  // the end of the list. As a [Global] interface's attribute it is an own accessor of the global object
   let onerror = null, onerrorListener = null;
+  // the event handler processing algorithm's "cancel the event", through the event's own state rather than its
+  // (replaceable) preventDefault method
+  const cancel = (event) => { const st = eventState(event); if (st.cancelable && !st.inPassive) st.canceled = true; };
   const onerrorGet = getOwnPropertyDescriptor({ get onerror() { return onerror; } }, 'onerror').get;
   const onerrorSet = getOwnPropertyDescriptor({ set onerror(v) {
     const fn = isObject(v) ? v : null;
     onerror = fn;
-    if (fn !== null && onerrorListener === null) {
+    if (fn === null) {
+      if (onerrorListener !== null) {
+        ReflectApply(removeListener, G, ['error', onerrorListener]);
+        onerrorListener = null;
+      }
+      return;
+    }
+    if (onerrorListener === null) {
       onerrorListener = (event) => {
         const h = onerror;
         if (h === null || typeof h !== 'function') return;
         const r = errorState(event);
         if (r !== undefined && eventState(event).type === 'error') {
-          if (ReflectApply(h, G, [r.message, r.filename, r.lineno, r.colno, r.error]) === true) event.preventDefault();
-        } else if (ReflectApply(h, G, [event]) === false) event.preventDefault();
+          if (ReflectApply(h, G, [r.message, r.filename, r.lineno, r.colno, r.error]) === true) cancel(event);
+        } else if (ReflectApply(h, G, [event]) === false) cancel(event);
       };
       ReflectApply(addListener, G, ['error', onerrorListener]);
     }

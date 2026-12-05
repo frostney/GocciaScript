@@ -61,7 +61,8 @@ global `error` event first and ends the process when no listener called `prevent
   callback's exception from failing the run by canceling the event.
 - The two known failures for #2596 in `tests/web-platform-tests/helpers/expectations.js` are removed. The
   web-platform-tests adapter cancels each `error` event after testharness.js has seen it, as a browser would only write
-  it to its console, so `negative-setinterval`, `negative-settimeout`, `type-long-setinterval` and
-  `type-long-settimeout` in `html/webappapis/timers` run again.
+  it to its console. `negative-setinterval`, `negative-settimeout`, `type-long-setinterval` and `type-long-settimeout`
+  in `html/webappapis/timers` stay left out for another reason: each is a `single_test` that the worker wrapper's
+  `done()` completes before its timers run, so it would pass whatever the timers do.
 - `Object.prototype.toString.call(globalThis)` is `[object EventTarget]`, and `globalThis.constructor` is
   `EventTarget`.
