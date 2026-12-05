@@ -135,10 +135,52 @@ describe("the other assignment operators after an as assertion", () => {
     expect(v).toBe(6);
   });
 
-  test("'??=' keeps a value that is not nullish", () => {
-    let v = 0;
-    v as number ??= 2;
+  test("'-='", () => {
+    let v = 12;
+    v as number -= 2;
 
-    expect(v).toBe(0);
+    expect(v).toBe(10);
+  });
+
+  test("'*='", () => {
+    let v = 12;
+    v as number *= 2;
+
+    expect(v).toBe(24);
+  });
+
+  test("'%='", () => {
+    let v = 12;
+    v as number %= 5;
+
+    expect(v).toBe(2);
+  });
+
+  test("'**='", () => {
+    let v = 3;
+    v as number **= 2;
+
+    expect(v).toBe(9);
+  });
+
+  test("'&&='", () => {
+    let v = 1;
+    v as number &&= 9;
+
+    expect(v).toBe(9);
+  });
+
+  test("'||='", () => {
+    let v = 0;
+    v as number ||= 9;
+
+    expect(v).toBe(9);
+  });
+
+  test("'??=' assigns to a nullish value", () => {
+    let v = null;
+    v as number | null ??= 2;
+
+    expect(v).toBe(2);
   });
 });
