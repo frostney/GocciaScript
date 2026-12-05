@@ -511,7 +511,8 @@ type
       const AAllowInitialObjectType: Boolean;
       const AInExpression: Boolean = False): string;
     procedure ValidateTypeSyntaxTokens(const AStartIndex, AEndIndex: Integer);
-    function CollectExpressionTypeAnnotation: string;
+    function CollectExpressionTypeAnnotation(
+      const AForTarget: Boolean = False): string;
     function CollectGenericParameters: string; overload;
     function CollectGenericParameters(
       out ATypeRanges: TGocciaTypeRangeArray): string; overload;
@@ -623,6 +624,7 @@ type
     function IfStatement: TGocciaStatement;
     function VarStatement: TGocciaStatement;
     function ForStatement: TGocciaStatement;
+    procedure ParseForTargetAssertions(const ATarget: TGocciaExpression);
     function LooksLikeTraditionalForHeader: Boolean;
     function LooksLikeForInInitializerHead(const AScanInitializer: Boolean): Boolean;
     function ParseTraditionalForBody(const ALine, AColumn: Integer;
@@ -8292,6 +8294,7 @@ begin
       RewindTo(AfterLeftParen);
 
       TargetExpr := Call;
+      ParseForTargetAssertions(TargetExpr);
       if Check(gttIn) then
       begin
         if IsAwait then
@@ -8393,6 +8396,44 @@ begin
   SkipStatementOrBlock;
 
   Result := TGocciaEmptyStatement.Create(SourceSpanAtPosition(Line, Column));
+end;
+
+// TypeScript: a for-in or for-of target may carry `as` and `satisfies`
+// assertions, `for (x as T of xs)`. They are erased as anywhere else, and the
+// loop assigns to the target under them. As after any other operand, the
+// word is an assertion only on the line of what it follows.
+procedure TGocciaParser.ParseForTargetAssertions(
+  const ATarget: TGocciaExpression);
+var
+  AssertionStart, TypeStart: Integer;
+  Kind: TGocciaTypeAssertionKind;
+begin
+  while True do
+  begin
+    if CheckWithLexicalGoal(gttAs, glgInputElementDiv) and
+       not HasLineTerminatorBeforePeek then
+    begin
+      Kind := takAs;
+      Advance;
+    end
+    else if not HasLineTerminatorBeforePeek and
+      MatchContextualKeywordWithLexicalGoal(KEYWORD_SATISFIES,
+        glgInputElementDiv) then
+      Kind := takSatisfies
+    else
+      Exit;
+
+    AssertionStart := Previous.Span.StartOffset;
+    TypeStart := FCurrent;
+    if (Kind = takAs) and Check(gttConst) then
+      Advance
+    else if CollectExpressionTypeAnnotation(True) = '' then
+      raise TGocciaSyntaxError.Create(
+        Format('Expected type annotation after "%s"', [Previous.Lexeme]),
+        Peek.Line, Peek.Column, FFileName, FSourceLines);
+    RecordTypeAssertion(ATarget, Kind, AssertionStart,
+      Previous.Span.EndOffset, TypeRangesBetween(tsType, TypeStart, FCurrent));
+  end;
 end;
 
 function TGocciaParser.LooksLikeTraditionalForHeader: Boolean;
@@ -12376,9 +12417,19 @@ end;
   and '&' are not: after a type they make a union or an intersection. Every
   assignment operator is in the list, the sixteen assignment operators
   UnguardedAssignment takes: one left out is collected into the type and its
-  statement is lost. }
-function TGocciaParser.CollectExpressionTypeAnnotation: string;
+  statement is lost.
+
+  AForTarget marks an assertion on a for-in or for-of target, whose type
+  ends at the loop's `of` as well: `for (x as T of xs)`. }
+function TGocciaParser.CollectExpressionTypeAnnotation(
+  const AForTarget: Boolean): string;
+var
+  TypeEndsAt: string;
 begin
+  if AForTarget then
+    TypeEndsAt := KEYWORD_OF
+  else
+    TypeEndsAt := KEYWORD_IS;
   Result := CollectTypeAnnotationTokens([
     gttSemicolon, gttComma, gttRightParen, gttRightBracket, gttRightBrace,
     gttColon, gttQuestion, gttAnd, gttOr, gttNullishCoalescing,
@@ -12391,7 +12442,7 @@ begin
     gttUnsignedRightShiftAssign, gttBitwiseAndAssign, gttBitwiseOrAssign,
     gttBitwiseXorAssign, gttNullishCoalescingAssign,
     gttLogicalAndAssign, gttLogicalOrAssign, gttInstanceof, gttIn, gttAs],
-    KEYWORD_IS, KEYWORD_SATISFIES, False, True);
+    TypeEndsAt, KEYWORD_SATISFIES, False, True);
 end;
 
 { No validation here: TryParseGenericArrowFunction calls this before it knows

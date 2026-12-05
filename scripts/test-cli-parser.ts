@@ -1419,6 +1419,18 @@ console.log("Malformed type annotations...");
       source: "const a: = 1;\n",
       messageIncludes: "Expected a type annotation",
     },
+    // #2674: a for-of target takes an assertion, which needs its type and,
+    // like every assertion, sits on the line of what it asserts.
+    {
+      desc: "an assertion with no type on a for-of target",
+      source: "let x;\nfor (x as of [1]) {}\n",
+      messageIncludes: 'Expected type annotation after "as"',
+    },
+    {
+      desc: "an assertion on the line after a for-of target",
+      source: "let x;\nfor (x\n  as any of [1]) {}\n",
+      messageIncludes: "Traditional 'for(;;)' loops are not supported",
+    },
     {
       desc: "empty type parameter slot",
       source: "const y = <T,,>(v) => v;\n",

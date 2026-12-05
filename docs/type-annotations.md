@@ -243,6 +243,8 @@ A word after a `.`, and the name a `typeof` query reads, is a name whatever it s
 
 An assignment operator ends the type too and assigns to the asserted target, the shift and bitwise ones included: `total as number >>= 1` shifts `total`. TypeScript accepts only the parenthesized form, `(total as number) >>= 1`.
 
+The target of a `for...of` or `for...in` loop may carry an assertion, which is erased like any other: `for (item as Item of items)` assigns each element to `item`. There the asserted type ends at the loop's `of` or `in`.
+
 ## Automatic Semicolon Insertion and Type Syntax
 
 Type-level declarations that are skipped rather than parsed (`type`, `import type`, `export type`) are erased whole under ASI, even when they span lines: a union `|` or intersection `&` leading the next line, a break right after the `=`, a break before a function type's `=>`, and a conditional type broken around `?` and `:` all stay part of the declaration. A type argument list wrapped across lines is fine too, because its breaks fall after a `<` or `,` or before a `>`.
