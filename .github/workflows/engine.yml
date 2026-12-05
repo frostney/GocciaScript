@@ -254,6 +254,24 @@ jobs:
           printf '%s\n' "$out"
           test "$(printf '%s\n' "$out" | tail -1)" = ok
 
+      - name: A region past its deopt bound is not entered again at a loop's header
+        # Baseline code that reached an inner loop's header from before the loop went into the optimized region
+        # there without checking its deopts, and the region's own back edges run no count-down: a region whose guard
+        # failed on every outer iteration (an inlined callback made anew on every call) deopted once per iteration
+        # and was never dropped. The script's log has a deopt or two, not one per outer iteration (499).
+        run: |
+          for hot in "" 1; do
+            out=$(GOCCIA_JIT_HOT=$hot GOCCIA_OPTLOG=1 build/engine/goccia scripts/engine/regress/opt-loop-entry-deopt.js \
+              2> "$RUNNER_TEMP/optlog.txt") || true
+            printf '%s\n' "$out"
+            last=$(printf '%s\n' "$out" | tail -1)
+            n=$(grep -c '^deopt ' "$RUNNER_TEMP/optlog.txt") || true
+            printf 'GOCCIA_JIT_HOT=%s: %s, %s deopts\n' "$hot" "$last" "$n"
+            test "$last" = ok || tail -20 "$RUNNER_TEMP/optlog.txt"
+            test "$last" = ok
+            test "$n" -le 3
+          done
+
       - name: Optimized code's speculations and folds hold for the values that defeat them
         # An inlined callee's element and length receivers are speculated as arrays, a phi operand a predecessor kept
         # tagged is unboxed at that predecessor's end, compiled new Array(...) calls the native directly, and typeof and

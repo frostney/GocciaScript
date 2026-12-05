@@ -6395,11 +6395,16 @@ begin
       MovRM(jAX, jAX, 0);
       AluRR($85, jAX, jAX, True);
       L1 := JccFwd(ccE);
+      { (a region that deopted past the bound is not entered again: the baseline runs on, and the next back edge's
+        count-down, started at 1 by that deopt, has OptMaybe drop it, as JitCountDownLoop does) }
+      MovRI(jDX, QWord(PtrUInt(@Info^.Deopts)));
+      JB($81); JB($3A); JD(OPT_MAX_DEOPTS);      { cmp dword [rdx], OPT_MAX_DEOPTS }
+      L3 := JccFwd(ccG);
       MovRM(jAX, jAX, PC * 8);
       AluRR($85, jAX, jAX, True);
       L2 := JccFwd(ccE);
       JB($FF); JB($E0);                          { jmp rax (the baseline's own entry: the code right below) }
-      PatchHere(L1); PatchHere(L2);
+      PatchHere(L1); PatchHere(L2); PatchHere(L3);
     end;
     JitNative[PC] := JitLen;
     JitTaken := True;
