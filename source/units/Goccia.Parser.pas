@@ -345,6 +345,8 @@ type
     function HasLineTerminatorBetween(const ABefore,
       AAfter: TGocciaToken): Boolean; {$IFDEF FPC}inline;{$ENDIF}
     function HasLineTerminatorBeforePeek: Boolean;
+    function ContinuesQualifiedTypeName(
+      const APrevious: TGocciaToken): Boolean;
     procedure RaiseLineTerminatorBeforeArrow;
     function IsIdentifierNameToken(
       const ATokenType: TGocciaTokenType): Boolean;
@@ -2071,6 +2073,20 @@ end;
 function TGocciaParser.HasLineTerminatorBeforePeek: Boolean;
 begin
   Result := HasLineTerminatorBetween(Previous, Peek);
+end;
+
+{ Whether the '.' at the current token goes on with the type name before it.
+  TypeScript reads a qualified name (`ns.Type`, `typeof a.b`, `import("m").T`)
+  across line breaks, and no statement starts with a '.', so a line break
+  before one is not a place a semicolon could go. APrevious is the last token
+  of the type so far: a '.' after a closed bracket or a literal continues
+  nothing. }
+function TGocciaParser.ContinuesQualifiedTypeName(
+  const APrevious: TGocciaToken): Boolean;
+begin
+  Result := Check(gttDot) and Assigned(APrevious) and
+    (IsIdentifierNameToken(APrevious.TokenType) or
+     (APrevious.TokenType = gttRightParen));
 end;
 
 // ES2026 §15.3 / §15.9: an arrow's parameters and its `=>` share a line
@@ -11904,9 +11920,10 @@ function TypeOperatorExpectsOperand(const AToken: TGocciaToken): Boolean;
 begin
   case AToken.TokenType of
     // gttTypeof opens a type query (`typeof source`), so the operand may sit on
-    // the next line just like the operand of any other type operator.
+    // the next line just like the operand of any other type operator. A '.'
+    // waits for the member it names: `ns.` / newline / `Type`.
     gttBitwiseOr, gttBitwiseAnd, gttArrow, gttExtends, gttQuestion, gttColon,
-    gttTypeof:
+    gttTypeof, gttDot:
       Result := True;
     gttIdentifier:
       Result := (AToken.Lexeme = KEYWORD_KEYOF) or
@@ -12043,11 +12060,13 @@ begin
       // the next line's assignment as the declaration's initializer. A break
       // after a type operator ('|', '&', '=>', ...) still continues the type,
       // and so does a break *before* one, which is how TypeScript formats a
-      // multi-line union: each member's '|' leads its own line.
+      // multi-line union: each member's '|' leads its own line. The '.' of a
+      // qualified name continues it from either side of the break as well.
       if FAutomaticSemicolonInsertion and (Result <> '') and
          HasLineTerminatorBeforePeek and Assigned(PreviousTypeToken) and
          not TypeOperatorExpectsOperand(PreviousTypeToken) and
-         not TypeOperatorContinuesType(Peek) then
+         not TypeOperatorContinuesType(Peek) and
+         not ContinuesQualifiedTypeName(PreviousTypeToken) then
         Exit;
 
       IsTerminator := False;
@@ -13500,7 +13519,8 @@ var
       not TypeOperatorExpectsOperand(Previous) and
       not (Peek.TokenType in [gttGreater, gttRightShift,
         gttUnsignedRightShift]) and
-      not TypeOperatorContinuesType(Peek);
+      not TypeOperatorContinuesType(Peek) and
+      not ContinuesQualifiedTypeName(Previous);
   end;
 
 begin

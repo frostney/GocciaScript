@@ -72,4 +72,53 @@ describe("ASI type annotations", () => {
 
     expect(value).toBe("kept");
   });
+
+  test("a qualified name broken before its dot continues on the next line", () => {
+    const shapes = { unit: 1 }
+    let value: typeof shapes
+      .unit = 2
+
+    expect(value).toBe(2);
+  });
+
+  test("a qualified name broken after its dot continues on the next line", () => {
+    const shapes = { unit: 1 }
+    let unit = 0
+    let value: typeof shapes.
+      unit = 2
+
+    expect(value).toBe(2);
+    expect(unit).toBe(0);
+  });
+
+  test("a parameter's qualified name broken before its dot", () => {
+    const shapes = { unit: 1 }
+    const same = (a: typeof shapes
+      .unit) => a
+
+    expect(same(2)).toBe(2);
+  });
+
+  test("an arrow return type's qualified name broken before its dot", () => {
+    const shapes = { unit: 1 }
+    const four = (): typeof shapes
+      .unit => 4
+
+    expect(four()).toBe(4);
+  });
+
+  test("an import type's member broken before its dot", () => {
+    let value: import("shapes")
+      .Shape | undefined = undefined
+
+    expect(value).toBeUndefined();
+  });
+
+  test("an asserted type's qualified name broken before its dot", () => {
+    const shapes = { unit: 1 }
+    const value = 3 as typeof shapes
+      .unit
+
+    expect(value).toBe(3);
+  });
 });

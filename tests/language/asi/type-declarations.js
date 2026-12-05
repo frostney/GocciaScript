@@ -64,6 +64,28 @@ describe("ASI type declarations", () => {
     expect(unwrapped).toBe(5);
   });
 
+  test("a qualified name broken before its dot is erased whole", () => {
+    const shapes = { unit: 1 }
+
+    type Unit = typeof shapes
+      .unit
+
+    const kept = shapes.unit
+
+    expect(kept).toBe(1);
+  });
+
+  test("a qualified name broken after its dot is erased whole", () => {
+    const shapes = { unit: 1 }
+
+    type Unit = typeof shapes.
+      unit
+
+    const kept = shapes.unit
+
+    expect(kept).toBe(1);
+  });
+
   test("the statement after an erased multi-line type still runs", () => {
     let ran = false
 

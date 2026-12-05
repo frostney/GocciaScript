@@ -231,6 +231,8 @@ Type-level declarations that are skipped rather than parsed (`type`, `import typ
 
 A type query keeps its operand across a line break the same way an operator does, so `let value: typeof` followed by `source` on the next line reads as one annotation.
 
+The `.` of a qualified name continues it from either side of a line break, in an annotation, an asserted type and a type declaration alike: `let value: typeof shapes` followed by `.unit = 2` on the next line is one annotation, as in TypeScript. A `.` on the line after a closed bracket or a literal continues nothing.
+
 This only applies when ASI is enabled; see [Language](language.md#automatic-semicolon-insertion) for the opt-in flag and the general rules.
 
 Both `!` forms are restricted productions: the `!` must appear on the same line as the binding name (definite assignment) or its operand (non-null assertion). A `!` at the start of the next line begins a new expression statement, so ASI code such as `let x` followed by `!fn()` keeps its usual meaning. `!=` and `!==` lex as single tokens and are never assertions.
