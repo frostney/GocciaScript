@@ -278,7 +278,9 @@ describe("static class members across a line break under ASI", () => {
     expect(instance.x).toBe(83);
     expect(Object.keys(instance)).toEqual(["x"]);
   });
+});
 
+describe("class members named static or accessor under ASI", () => {
   test("field named static before closing brace on same line", () => {
     class C { static }
     const instance = new C();

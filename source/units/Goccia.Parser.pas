@@ -10770,7 +10770,10 @@ begin
 
       // ES2026 §15.7 ClassElement: `static` has no [no LineTerminator here]
       // restriction, so it names the member only when the next token cannot
-      // continue a static element (including `@` on a new line under ASI).
+      // continue a static element: `(`, `=` and `;` by §15.7, `}` where the
+      // field ends, `<`, `:` and `?` as TypeScript reads them, and under ASI
+      // `@` on a new line, because a decorator cannot follow `static`
+      // (decorators proposal) and ASI ends the field named `static` there.
       if IsStatic and
          (Check(gttLeftParen) or Check(gttLess) or Check(gttAssign) or
           Check(gttSemicolon) or Check(gttColon) or Check(gttQuestion) or

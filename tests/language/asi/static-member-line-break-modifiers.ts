@@ -3,7 +3,7 @@ description: Static class members across a line break with TypeScript modifiers 
 features: [automatic-semicolon-insertion, types-as-comments]
 ---*/
 
-describe("static class members with TypeScript modifiers under ASI", () => {
+describe("static before TypeScript member syntax across a line break under ASI", () => {
   test("static across a line break before readonly field", () => {
     class C {
       static

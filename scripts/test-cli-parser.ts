@@ -806,9 +806,13 @@ console.log("[no LineTerminator here] restrictions...");
     { line: 2 },
   );
 
-  // ES2026 §15.7: `static` has no [no LineTerminator here] restriction, so
-  // combinations that are invalid after `static` remain SyntaxErrors across
-  // line breaks under ASI.
+  // What is invalid after `static` stays a SyntaxError. ES2026 §15.7 puts no
+  // [no LineTerminator here] restriction after `static`, so under ASI a line
+  // break does not make a second `static`, a static block or a `get` or `set`
+  // without a name valid. A decorator cannot follow `static` either
+  // (decorators proposal): before a static block, on the same line under ASI,
+  // and after a line break without ASI, where nothing ends the field named
+  // `static`.
   assertSyntaxError(
     "class C {\nstatic\nstatic x = 1\n}\n",
     "static followed by line break and static x = 1 under ASI",
