@@ -25,6 +25,17 @@ describe("ASI yield expression", () => {
     expect([...obj.gen()]).toEqual([undefined]);
   });
 
+  test("restricted production: newline after yield before a regular expression yields undefined", () => {
+    // ES2026 §15.5: after a line break `yield` ends and `/x/` starts the next statement
+    const obj = {
+      *gen() {
+        yield
+        /x/
+      }
+    }
+    expect([...obj.gen()]).toEqual([undefined]);
+  });
+
   // A line break inside a template literal or a string's LineContinuation is
   // part of that token, not a LineTerminator after `yield`.
   test("multi-line template on the yield line is yielded", () => {

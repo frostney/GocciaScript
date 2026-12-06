@@ -529,6 +529,26 @@ console.log("Language early errors use the CLI parser...");
 
   for (const { source, desc, args } of cases)
     assertSyntaxError(source, desc, [...args]);
+
+  // ES2026 §13.1: `yield` is not a LabelIdentifier inside a generator, so
+  // `yield: 1;` is a SyntaxError at `yield` in every mode, including
+  // `--warning-unsupported-features` (invalid ECMAScript must not run).
+  const yieldLabelInGenerator = "const o = {\n  *g() { yield: 1; },\n};\n";
+  for (const [desc, args] of [
+    ["yield label inside a generator (default)", []],
+    ["yield label inside a generator (--compat-label)", ["--compat-label"]],
+    ["yield label inside a generator (--warning-unsupported-features)", ["--warning-unsupported-features"]],
+    [
+      "yield label inside a generator (--compat-label --warning-unsupported-features)",
+      ["--compat-label", "--warning-unsupported-features"],
+    ],
+  ] as [string, string[]][]) {
+    assertSyntaxError(yieldLabelInGenerator, desc, args, {
+      messageIncludes: "Unexpected reserved word 'yield'",
+      line: 2,
+      column: 10,
+    });
+  }
 }
 
 // -- Annex B labelled-function early errors -----------------------------------
@@ -2182,6 +2202,232 @@ console.log("Arrow in a ternary consequent under ASI...");
     "const r = 1 ? (x): number => x : 2 : 3;\n",
     "return-typed arrow consequent with a surplus ':' is rejected",
   );
+}
+
+// -- Arrow return types that are function or constructor types ------------------
+
+console.log("Arrow return types that are function or constructor types...");
+{
+  // In TypeScript, a parenthesized parameter list, `<T>(...)`, `new (...)`,
+  // `abstract new (...)`, or a type predicate whose target type is one of
+  // those takes the following `=>` as part of the return type, leaving no `=>`
+  // for the enclosing arrow function when no second `=>` follows.
+  // Each entry's message, line and column record where the parser stops today
+  // (TypeScript reports "'=>' expected" at the end of the statement), not a
+  // diagnostic target, so a better diagnostic later may change them.
+  const deep64 = `${"[".repeat(64)}a${"]".repeat(64)}`;
+  const deep65 = `${"[".repeat(65)}a${"]".repeat(65)}`;
+  const deep200 = `${"[".repeat(200)}a${"]".repeat(200)}`;
+  const rejected = [
+    {
+      desc: "parenthesized identifier followed by '=>' with no arrow body",
+      source: "const f = (): (x) => y;\n",
+      message: "Expected expression",
+      line: 1,
+      column: 12,
+    },
+    {
+      desc: "parenthesized 'this' followed by '=>' with no arrow body",
+      source: "const f = (): (this) => 1;\n",
+      message: "Expected expression",
+      line: 1,
+      column: 12,
+    },
+    {
+      desc: "parenthesized type name followed by '=>' with no arrow body",
+      source: "const f = (): (number) => 42;\n",
+      message: "Expected expression",
+      line: 1,
+      column: 12,
+    },
+    {
+      desc: "empty function return type with no arrow '=>'",
+      source: "const f = (): () => 42;\n",
+      message: "Expected expression",
+      line: 1,
+      column: 12,
+    },
+    {
+      desc: "generic function return type with no arrow '=>'",
+      source: "const f = (): <T>() => 42;\n",
+      message: "Expected expression",
+      line: 1,
+      column: 12,
+    },
+    {
+      desc: "constructor return type with no arrow '=>'",
+      source: "const f = (): new () => 42;\n",
+      message: "Expected expression",
+      line: 1,
+      column: 12,
+    },
+    {
+      desc: "abstract constructor return type with no arrow '=>'",
+      source: "const f = (): abstract new () => 42;\n",
+      message: "Expected expression",
+      line: 1,
+      column: 12,
+    },
+    {
+      desc: "type predicate with parenthesized parameter list and no arrow '=>'",
+      source: "const f = (a: unknown): a is (number) => true;\n",
+      message: 'Expected ")" after expression',
+      line: 1,
+      column: 13,
+    },
+    {
+      desc: "nested function return type with no arrow '=>'",
+      source: "const f = (): (x: number) => (y) => 1;\n",
+      message: "Expected expression",
+      line: 1,
+      column: 12,
+    },
+    {
+      desc: "destructuring-shaped object in parens followed by '=>' with no arrow body",
+      source: "const f = (): ({ a: number }) => ({ a: 1 });\n",
+      message: "Expected expression",
+      line: 1,
+      column: 12,
+    },
+    {
+      desc: "destructuring-shaped array in parens followed by '=>' with no arrow body",
+      source: 'const f = (): ([number, string]) => [1, "a"];\n',
+      message: "Expected expression",
+      line: 1,
+      column: 12,
+    },
+    {
+      desc: "deeply nested binding pattern (64 levels) followed by '=>' with no arrow body",
+      source: `const f = (): (${deep64}) => 1;\n`,
+      message: "Expected expression",
+      line: 1,
+      column: 12,
+    },
+    {
+      desc: "deeply nested binding pattern (65 levels) followed by '=>' with no arrow body",
+      source: `const f = (): (${deep65}) => 1;\n`,
+      message: "Expected expression",
+      line: 1,
+      column: 12,
+    },
+    {
+      desc: "deeply nested binding pattern (200 levels) followed by '=>' with no arrow body",
+      source: `const f = (): (${deep200}) => 1;\n`,
+      message: "Expected expression",
+      line: 1,
+      column: 12,
+    },
+    {
+      desc: "type predicate with a line break before 'is': the function type's '=>' opens the body, and 'void => true' is no expression",
+      source: "const f = (x: any): x\nis (y: number) => void => true;\n",
+      message: "Expected expression",
+      line: 2,
+      column: 24,
+    },
+    {
+      desc: "this type predicate with a line break before 'is': the function type's '=>' opens the body, and 'void => true' is no expression",
+      source: "const f = (): this\nis (y: number) => void => true;\n",
+      message: "Expected expression",
+      line: 2,
+      column: 24,
+    },
+    {
+      desc: "call inside a mapped type in an ordinary annotation",
+      source: "let v: { [K in f()]: number } = {};\n",
+      message: 'Unexpected "(" after the type "f"',
+      line: 1,
+      column: 17,
+    },
+    {
+      desc: "call inside a mapped type in a function-type parameter annotation",
+      source: "const f = (): (x: { [K in g()]: number }) => number => 5;\n",
+      message: 'Unexpected "(" after the type "g"',
+      line: 1,
+      column: 28,
+    },
+    {
+      desc: "call inside a mapped type in a parenthesized return type",
+      source: "const f = (): ({ [K in g()]: number[] }) => ({} as any);\n",
+      message: 'Unexpected "(" after the type "g"',
+      line: 1,
+      column: 25,
+    },
+    {
+      desc: "call inside an index signature in a function-type parameter annotation",
+      source: "const f = (): (x: { [k: g()]: number }) => number => 5;\n",
+      message: 'Unexpected "(" after the type "g"',
+      line: 1,
+      column: 26,
+    },
+    {
+      desc: "missing type after ':' inside a function-type parameter list",
+      source: "const f = (): (x: ) => number => 5;\n",
+      message: 'Expected a type after ":"',
+      line: 1,
+      column: 19,
+    },
+  ] as const;
+
+  // The first four are forms TypeScript reads as function types and rejects,
+  // which GocciaScript reads as parenthesized return types, matching main.
+  // The last entry is valid TypeScript that needs `--compat-asi` to verify
+  // that `asserts x` followed by `is` on the next line continues under ASI.
+  const runningForms = [
+    {
+      desc: "rest 'this' parameter (rejected by TypeScript, read here as parenthesized type as on main)",
+      source: "const f = (): (...this) => number => (x) => x;\nconsole.log(typeof f()(1));\n",
+      output: "function\n",
+      args: [] as string[],
+    },
+    {
+      desc: "modified 'this' parameter (rejected by TypeScript, read here as parenthesized type as on main)",
+      source: "const f = (): (readonly this: unknown) => number => (x) => x;\nconsole.log(typeof f()(1));\n",
+      output: "function\n",
+      args: [] as string[],
+    },
+    {
+      desc: "optional 'this' parameter (rejected by TypeScript, read here as parenthesized type as on main)",
+      source: "const f = (): (this?: unknown) => number => (x) => x;\nconsole.log(typeof f()(1));\n",
+      output: "function\n",
+      args: [] as string[],
+    },
+    {
+      desc: "initialized 'this' parameter (rejected by TypeScript, read here as parenthesized type as on main)",
+      source: "const f = (): (this = 1) => number => (x) => x;\nconsole.log(typeof f()(1));\n",
+      output: "function\n",
+      args: [] as string[],
+    },
+    {
+      desc: "assertion predicate with 'is' on the next line under ASI (valid TypeScript)",
+      source: "const f = (x: unknown): asserts x\nis (y: number) => void => {};\nf(1);\nconsole.log('ok');\n",
+      output: "ok\n",
+      args: ["--compat-asi"],
+    },
+  ] as const;
+
+  const tmp = mkdtemp("goccia-arrow-return-function-type-");
+  try {
+    for (const { desc, source, message, line, column } of rejected) {
+      const path = join(tmp, "rejected.ts");
+      writeFileSync(path, source);
+      assertSyntaxError("", desc, [path], {
+        messageIncludes: message,
+        line,
+        column,
+      });
+    }
+    for (const { desc, source, output, args } of runningForms) {
+      const path = join(tmp, "boundary.ts");
+      writeFileSync(path, source);
+      const res = runLoaderJson("", [...args, path]);
+      if (res.exitCode !== 0 || res.json.ok !== true)
+        throw new Error(`${desc}: expected exit 0, got exit ${res.exitCode} ${JSON.stringify(res.json.error)}`);
+      if (normalizeLineEndings(res.json.output) !== output)
+        throw new Error(`${desc}: expected ${JSON.stringify(output)}, got ${JSON.stringify(res.json.output)}`);
+    }
+  } finally {
+    clean(tmp);
+  }
 }
 
 // -- Line break before is, as and satisfies --------------------------------------

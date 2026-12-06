@@ -101,6 +101,27 @@ describe("Function.name", () => {
     expect(keep.name).toBe("keep");
   });
 
+  test("nullish coalescing assignment to a parenthesized target does not infer a name", () => {
+    let w;
+    (w) ??= () => {};
+
+    expect(w.name).toBe("");
+  });
+
+  test("logical OR assignment to a parenthesized target does not infer a name", () => {
+    let w = false;
+    (w) ||= () => {};
+
+    expect(w.name).toBe("");
+  });
+
+  test("logical AND assignment to a parenthesized target does not infer a name", () => {
+    let w = true;
+    (w) &&= () => {};
+
+    expect(w.name).toBe("");
+  });
+
   test("member assignment does not infer anonymous function names", () => {
     const obj = {};
 
