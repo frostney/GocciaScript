@@ -5568,6 +5568,7 @@ var
   Elements: TObjectList<TGocciaExpression>;
   Line, Column: Integer;
   RestThenComma: Boolean;
+  SpreadSpan: TGocciaSourceSpan;
 begin
   RestThenComma := False;
   Line := Previous.Line;
@@ -5584,9 +5585,13 @@ begin
       end
       else if Match(gttSpread) then
       begin
-        // Spread expression: ...array
+        // Spread expression: ...array. The span of the `...` is read before
+        // the argument is parsed: Pascal does not fix the order a call's
+        // arguments are evaluated, and after the parse Previous is the
+        // argument's last token.
+        SpreadSpan := Previous.Span;
         Elements.Add(TGocciaSpreadExpression.Create(AssignmentAllowIn,
-          Previous.Span));
+          SpreadSpan));
         if Check(gttComma) then
           RestThenComma := True;
       end
