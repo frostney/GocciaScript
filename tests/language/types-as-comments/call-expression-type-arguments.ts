@@ -219,8 +219,12 @@ describe("type arguments read as type syntax whole", () => {
     expect(id<string extends number ? 1 : 2>(7)).toBe(7);
   });
 
-  test("an object type with members named as and satisfies", () => {
-    expect(id<{ as: string, satisfies: number }>(10)).toBe(10);
+  test("an object type with a member named as", () => {
+    expect(id<{ as: string }>(10)).toBe(10);
+  });
+
+  test("an object type with a member named satisfies", () => {
+    expect(id<{ satisfies: number }>(10)).toBe(10);
   });
 
   test("the void type", () => {
@@ -240,7 +244,11 @@ describe("type arguments read as type syntax whole", () => {
   });
 
   test("void in a tuple", () => {
-    expect(id<[void, void?]>(15)).toBe(15);
+    expect(id<[void]>(15)).toBe(15);
+  });
+
+  test("an optional void in a tuple", () => {
+    expect(id<[void?]>(15)).toBe(15);
   });
 
   test("void as the checked type of a conditional type", () => {
@@ -334,6 +342,12 @@ describe("type arguments the token scan decides", () => {
 
   test("void before a mapped type's as clause", () => {
     expect(id<{ [K in void as string]: K }>(43)).toBe(43);
+  });
+
+  test("a typeof query naming an in property after a mapped type", () => {
+    const o = { in: 1 };
+
+    expect(id<{ [K in "a"]: K }, typeof o.in>(44)).toBe(44);
   });
 });
 

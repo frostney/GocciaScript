@@ -13437,7 +13437,8 @@ end;
   rather than parsed, so the scan turns a list away for what no type holds:
 
   - a token of EXPRESSION_ONLY_TYPE_ARGUMENT_TOKENS at the top level of the
-    list. A constructor's list may hold a negative number there,
+    list, unless it is a keyword property name after '.' or '?.', as in
+    `typeof o.in`. A constructor's list may hold a negative number there,
     `new Box<-1>()`, which no other reader accepts in a JavaScript file: a
     '-' where a type may start, so `new Foo < out - 1 > (c)` subtracts;
   - a call or a tagged template: an operand followed by '(' or a template,
@@ -13512,7 +13513,8 @@ begin
       NumberOwed := False;
       if (Depth = 1) and (BracketDepth = 0) then
       begin
-        if TokenType in EXPRESSION_ONLY_TYPE_ARGUMENT_TOKENS then
+        if (TokenType in EXPRESSION_ONLY_TYPE_ARGUMENT_TOKENS) and
+           not (PreviousIsDot and IsIdentifierNameToken(TokenType)) then
         begin
           if not AConstructor or (TokenType <> gttMinus) or
              not PreviousStartsType then
@@ -14135,13 +14137,17 @@ begin
       Key := StateKey(Depths[I - 1], Brackets[I - 1]);
       if TokenType in EXPRESSION_ONLY_TYPE_ARGUMENT_TOKENS then
       begin
-        // A constructor's scan takes a '-' as a sign where a literal type
-        // may start, and then wants a number next. Whether one follows the
-        // list's last token nothing here can say, so that '-' is left out.
-        if not (AConstructor and (TokenType = gttMinus)) or
-           not StartsLiteral[I - 1] or
-           ((I + 1 < Count) and
-            not (TypeAt(I + 1) in [gttNumber, gttBigInt])) then
+        // A keyword after '.' or '?.' is a property name, `typeof o.in`,
+        // not the operator. A constructor's scan takes a '-' as a sign where
+        // a literal type may start, and then wants a number next; whether
+        // one follows the list's last token nothing here can say, so that
+        // '-' is left out.
+        if not ((TypeAt(I - 1) in [gttDot, gttOptionalChaining]) and
+                IsIdentifierNameToken(TokenType)) and
+           (not (AConstructor and (TokenType = gttMinus)) or
+            not StartsLiteral[I - 1] or
+            ((I + 1 < Count) and
+             not (TypeAt(I + 1) in [gttNumber, gttBigInt]))) then
           DenyAt.AddOrSetValue(Key, I);
       end
       else

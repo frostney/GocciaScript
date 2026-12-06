@@ -100,4 +100,17 @@ describe("new expression type arguments in TypeScript", () => {
 
     expect(new Box<{ [K in void as string]: K }>().value).toBe(42);
   });
+
+  test("a typeof query naming an in property after a mapped type is a type argument", () => {
+    class Box<T, U> {
+      value: number;
+      constructor(value: number) {
+        this.value = value;
+      }
+    }
+    const o = { in: 1 };
+    const box = (new Box<{ [K in "k"]: 1 }, typeof o.in>(42));
+
+    expect(box.value).toBe(42);
+  });
 });

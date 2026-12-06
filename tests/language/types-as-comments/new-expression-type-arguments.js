@@ -141,8 +141,16 @@ describe("type arguments after new", () => {
     expect(new Box<string & -1>().value).toBe(42);
   });
 
-  test("negative numbers in each part of a conditional type", () => {
-    expect(new Box<string extends -1 ? -2 : -3>().value).toBe(42);
+  test("a negative number after extends", () => {
+    expect(new Box<string extends -1 ? 1 : 2>().value).toBe(42);
+  });
+
+  test("a negative number after '?'", () => {
+    expect(new Box<string extends number ? -1 : 2>().value).toBe(42);
+  });
+
+  test("a negative number after ':'", () => {
+    expect(new Box<string extends number ? 1 : -1>().value).toBe(42);
   });
 
   test("a negative number after '=>'", () => {
@@ -193,7 +201,7 @@ describe("type arguments after new", () => {
   });
 
   test("void before '|'", () => {
-    expect(new Box<void | -1>().value).toBe(42);
+    expect(new Box<void | number>().value).toBe(42);
   });
 
   test("void before '&'", () => {
@@ -235,6 +243,27 @@ describe("type arguments after new", () => {
   test("void before a mapped type's as clause", () => {
     expect(new Box<{ [K in void as string]: K }>().value).toBe(42);
   });
+
+  test("a typeof query naming a delete property", () => {
+    const o = {};
+    const box = new Box<typeof o.delete>(1);
+
+    expect(box.value).toBe(42);
+  });
+
+  test("a typeof query naming an in property", () => {
+    const o = {};
+    const box = new Box<typeof o.in>(1);
+
+    expect(box.value).toBe(42);
+  });
+
+  test("a typeof query naming an instanceof property", () => {
+    const o = {};
+    const box = new Box<typeof o.instanceof>(1);
+
+    expect(box.value).toBe(42);
+  });
 });
 
 test("failed constructor probes preserve a later successful generic constructor", () => {
@@ -247,4 +276,77 @@ test("failed constructor probes preserve a later successful generic constructor"
   const values = new Set<Array<number>>;
   values.add([result]);
   expect([...values][0][0]).toBe(true);
+});
+
+test("failed constructor probes preserve a later typeof query naming an in property", () => {
+  let constructed = 0;
+  class TrackedBox {
+    constructor(arg) {
+      constructed += arg ?? 0;
+    }
+    valueOf() {
+      return 1;
+    }
+  }
+  const o = {};
+  const result =
+    new TrackedBox < new TrackedBox < new TrackedBox < new TrackedBox <
+    new TrackedBox < new TrackedBox < new TrackedBox < new TrackedBox <
+    new TrackedBox < new TrackedBox < new TrackedBox <
+    new TrackedBox<typeof o.in>(7);
+
+  expect(result).toBe(false);
+  expect(constructed).toBe(7);
+});
+
+test("long nested constructor comparisons with trailing conditionals evaluate the comparisons and inner type arguments", () => {
+  class A {
+    valueOf() {
+      return 1;
+    }
+  }
+  class B {
+    constructor(value) {
+      this.value = value;
+    }
+    valueOf() {
+      return this.value;
+    }
+  }
+  const y = 1;
+  const result = [
+    new A < new A < new A < new A < new B<1>(7),
+    y ? 1 : 2 > (0),
+    y ? 1 : 2 > (0),
+    y ? 1 : 2 > (0),
+    y ? 1 : 2 > (0),
+  ];
+
+  expect(result).toEqual([true, 1, 1, 1, 1]);
+});
+
+test("long nested constructor comparisons with trailing unary minus evaluate the comparisons and inner type arguments", () => {
+  class A {
+    valueOf() {
+      return 1;
+    }
+  }
+  class B {
+    constructor(value) {
+      this.value = value;
+    }
+    valueOf() {
+      return this.value;
+    }
+  }
+  const y = 1;
+  const result = [
+    new A < new A < new A < new A < new B<1>(7),
+    - y > (0),
+    - y > (0),
+    - y > (0),
+    - y > (0),
+  ];
+
+  expect(result).toEqual([true, false, false, false, false]);
 });
