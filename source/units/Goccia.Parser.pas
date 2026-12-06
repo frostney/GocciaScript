@@ -3252,10 +3252,9 @@ begin
   PrivateNameSpan := PrivateToken.Span.Cover(Previous.Span);
   Consume(gttIn, 'Expected "in" after private field name',
     SSuggestExpressionExpected);
+  // ES2026 §13.10 RelationalExpression : PrivateIdentifier in ShiftExpression
   Result := MakeBinary(
-    TGocciaPrivateMemberExpression.Create(
-      TGocciaThisExpression.Create(PrivateToken.Span),
-      PrivateName, PrivateNameSpan),
+    TGocciaPrivateIdentifierExpression.Create(PrivateName, PrivateNameSpan),
     gttIn, Shift, PrivateToken.Span);
   CountChainLink;
 end;

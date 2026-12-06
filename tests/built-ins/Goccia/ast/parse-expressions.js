@@ -123,6 +123,20 @@ describe("ast.parse with expressions", () => {
     expect(findAll(result.root, "ThisExpression")).toEqual([]);
   });
 
+  test("a private member access on the left of in keeps its receiver", () => {
+    const result = parseExpressions(
+      "class K {\n  #x = 'k';\n  has(o) { return this.#x in o; }\n}\n",
+    );
+    const check = find(result.root, "BinaryExpression");
+    const member = check.children[0];
+
+    expect(text(result, check)).toBe("this.#x in o");
+    expect(member.kind).toBe("MemberExpression");
+    expect(text(result, member)).toBe("this.#x");
+    expect(kinds(member)).toEqual(["ThisExpression"]);
+    expect(text(result, member.children[0])).toBe("this");
+  });
+
   test("an arrow function reports async and its body kind", () => {
     const result = parseExpressions(
       "const f = async (a) => a;\nconst g = () => {\n  return 1;\n};\n",
