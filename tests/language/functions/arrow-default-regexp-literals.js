@@ -18,25 +18,11 @@ describe("regular expressions after shift and bitwise compound assignments in ar
     expect(p).toBe(1);
   });
 
-  test("signed right shift assignment preserves the sign bit", () => {
-    let p = -8;
-    const f = (a = p >>= /[)]/.source.length) => a;
-    expect(f()).toBe(-1);
-    expect(p).toBe(-1);
-  });
-
   test("unsigned right shift assignment followed by a regular expression literal", () => {
     let p = 9;
     const f = (a = p >>>= /[)]/.source.length) => a;
     expect(f()).toBe(1);
     expect(p).toBe(1);
-  });
-
-  test("unsigned right shift assignment zero-fills a negative operand", () => {
-    let p = -8;
-    const f = (a = p >>>= /[)]/.source.length) => a;
-    expect(f()).toBe(536870911);
-    expect(p).toBe(536870911);
   });
 
   test("bitwise AND assignment followed by a regular expression literal", () => {

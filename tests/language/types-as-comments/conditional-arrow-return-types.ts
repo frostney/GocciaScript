@@ -87,7 +87,7 @@ describe("return-typed arrows in conditional branches", () => {
   });
 });
 
-describe("return-typed arrows in conditional consequents with regular expressions", () => {
+describe("return-typed arrows in conditional branches with compound assignments", () => {
   test("left shift assignment before a regular expression containing a comma", () => {
     let p = 9;
     const pick = (c: number) =>

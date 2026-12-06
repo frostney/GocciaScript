@@ -1,9 +1,9 @@
 /*---
-description: Traditional for-loop header with shift assignment before a regular expression or keyword property division
+description: For-loop header scan with a shift assignment before a regular expression, a keyword property division, and for...of assignment targets
 features: [compat-traditional-for-loop, regexp]
 ---*/
 
-describe("for-loop header with compound assignment regex and keyword property division", () => {
+describe("for-loop header scan: compound assignment regex, keyword property division and assignment targets", () => {
   test("shift assignment before a regular expression containing an escaped closing parenthesis", () => {
     let p = 9;
     for (p <<= /\)/.source.length; false; ) {}
@@ -17,17 +17,28 @@ describe("for-loop header with compound assignment regex and keyword property di
     expect(ran).toBe(1);
   });
 
-  test("array destructuring target still parses as for...of (guard)", () => {
+  test("array assignment target still parses as for...of (guard)", () => {
+    let x;
     const seen = [];
-    for (const [x] of [[1], [2]]) {
+    for ([x] of [[1], [2]]) {
       seen.push(x);
     }
     expect(seen).toEqual([1, 2]);
   });
 
-  test("object destructuring target still parses as for...of (guard)", () => {
+  test("array rest assignment target still parses as for...of (guard)", () => {
+    let rest;
     const seen = [];
-    for (const { x } of [{ x: 3 }, { x: 4 }]) {
+    for ([...rest] of [[1, 2], [3]]) {
+      seen.push(rest.length);
+    }
+    expect(seen).toEqual([2, 1]);
+  });
+
+  test("object assignment target still parses as for...of (guard)", () => {
+    let x;
+    const seen = [];
+    for ({ x } of [{ x: 3 }, { x: 4 }]) {
       seen.push(x);
     }
     expect(seen).toEqual([3, 4]);

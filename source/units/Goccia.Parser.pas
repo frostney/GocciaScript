@@ -798,21 +798,23 @@ type
   TGocciaSourceLinesFunc = function: TStringList of object;
 
 const
+  // ES2026 §13.15 Assignment Operators (all sixteen assignment tokens).
+  ASSIGNMENT_OPERATOR_TOKENS = [
+    gttAssign, gttPlusAssign, gttMinusAssign, gttStarAssign, gttSlashAssign,
+    gttPercentAssign, gttPowerAssign, gttNullishCoalescingAssign,
+    gttLogicalAndAssign, gttLogicalOrAssign,
+    gttBitwiseAndAssign, gttBitwiseOrAssign, gttBitwiseXorAssign,
+    gttLeftShiftAssign, gttRightShiftAssign, gttUnsignedRightShiftAssign];
+
   EXPRESSION_ONLY_TYPE_ARGUMENT_TOKENS: TGocciaTokenTypeSet = [
     gttAnd, gttOr, gttNullishCoalescing, gttNot,
     gttPlus, gttMinus, gttStar, gttSlash, gttPercent, gttPower,
     gttEqual, gttNotEqual, gttLooseEqual, gttLooseNotEqual,
     gttLessEqual, gttGreaterEqual,
-    gttAssign, gttPlusAssign, gttMinusAssign, gttStarAssign, gttSlashAssign,
-    gttPercentAssign, gttPowerAssign, gttNullishCoalescingAssign,
-    gttLogicalAndAssign, gttLogicalOrAssign,
-    gttBitwiseXor, gttBitwiseNot,
-    gttBitwiseAndAssign, gttBitwiseOrAssign, gttBitwiseXorAssign,
-    gttLeftShift, gttLeftShiftAssign, gttRightShiftAssign,
-    gttUnsignedRightShiftAssign,
+    gttBitwiseXor, gttBitwiseNot, gttLeftShift,
     gttIncrement, gttDecrement, gttInstanceof, gttIn, gttDelete,
     gttOptionalChaining, gttSemicolon, gttRegex, gttAt, gttHash, gttSpread,
-    gttEOF];
+    gttEOF] + ASSIGNMENT_OPERATOR_TOKENS;
 
 { TGocciaPrivateClassContext }
 
@@ -6688,15 +6690,6 @@ begin
   Result := UnguardedAssignment;
   LeaveNesting;
 end;
-
-// ES2026 §13.15 Assignment Operators (all sixteen assignment tokens).
-const
-  ASSIGNMENT_OPERATOR_TOKENS: TGocciaTokenTypeSet = [
-    gttAssign, gttPlusAssign, gttMinusAssign, gttStarAssign, gttSlashAssign,
-    gttPercentAssign, gttPowerAssign, gttNullishCoalescingAssign,
-    gttLogicalAndAssign, gttLogicalOrAssign,
-    gttBitwiseAndAssign, gttBitwiseOrAssign, gttBitwiseXorAssign,
-    gttLeftShiftAssign, gttRightShiftAssign, gttUnsignedRightShiftAssign];
 
 // Most assignment levels are a bare conditional. The arrow and assignment
 // forms need a parameter array, a managed local that costs an exception frame
@@ -15575,7 +15568,7 @@ begin
 end;
 
 // Whether a '/' immediately following ACurrentType (after APreviousType) begins
-// a regular expression literal rather than a division operator. A keyword after
+// a regular expression literal rather than a division operator. A name after
 // '.', '?.' or '#' is a property or private name (a complete operand), since
 // the lexer emits a private name as gttHash followed by its name token;
 // otherwise an operator or punctuator requiring an operand and the listed
