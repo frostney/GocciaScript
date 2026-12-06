@@ -50,4 +50,17 @@ describe("satisfies suffix", () => {
     expect(object.satisfies).toBe("property");
     expect(asserted).toBe("value");
   });
+
+  test("satisfies after a private-name membership test", () => {
+    class Marked {
+      #mark = 1;
+
+      static has(value) {
+        return #mark in value satisfies boolean;
+      }
+    }
+
+    expect(Marked.has(new Marked())).toBe(true);
+    expect(Marked.has({})).toBe(false);
+  });
 });

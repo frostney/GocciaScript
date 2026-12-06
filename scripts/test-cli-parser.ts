@@ -1763,6 +1763,65 @@ console.log("Malformed type annotations...");
   for (const { desc, source, messageIncludes, line, args } of malformed)
     assertSyntaxError(source, desc, [...(args ?? [])], { messageIncludes, line });
 
+  // Under ASI the '.' of a qualified type name continues it across a line
+  // break (tests/language/asi/type-annotations.js), but only after a name or
+  // an import type: after any other type a '.' on the next line starts nothing.
+  // `null`, `true`, `false`, `void` and `this` are such types unless they name
+  // a member or the entity of a type query.
+  const dotAfterCompleteType = [
+    {
+      desc: "'.' on the line after an asserted array type",
+      source: "class Foo {}\nconst v = 3 as Foo[]\n  .length\nconsole.log(v)\n",
+    },
+    {
+      desc: "'.' on the line after an asserted parenthesized type",
+      source: "class Foo {}\nconst v = 3 as (Foo)\n  .x\nconsole.log(v)\n",
+    },
+    {
+      desc: "'.' on the line after an annotation's array type",
+      source: "let v: string[]\n  .x\nconsole.log(v)\n",
+    },
+    {
+      desc: "'.' on the line after a type declaration's parenthesized type",
+      source: "class Foo {}\ntype U = (Foo)\n  .x\nconsole.log(1)\n",
+    },
+    {
+      desc: "'.' on the line after a parenthesized type that follows an import type",
+      source: "class Foo {}\ntype U = import(\"m\") | (Foo)\n  .x\nconsole.log(1)\n",
+    },
+    {
+      desc: "'.' on the line after an asserted null type",
+      source: "const v = 3 as null\n  .toString()\nconsole.log(v)\n",
+    },
+    {
+      desc: "'.' on the line after an annotation's true type",
+      source: "let v: true\n  .x = 1\nconsole.log(v)\n",
+    },
+    {
+      desc: "'.' on the line after an annotation's void type",
+      source: "let v: void\n  .x = 1\nconsole.log(v)\n",
+    },
+    {
+      desc: "'.' on the line after an annotation's this type",
+      source: "class C {\n  m() {\n    let v: this\n      .x = 1\n    return v\n  }\n}\nconsole.log(new C().m())\n",
+    },
+    {
+      desc: "'.' on the line after a type declaration's null type",
+      source: "type U = null\n  .x\nconsole.log(1)\n",
+    },
+  ] as const;
+
+  for (const { desc, source } of dotAfterCompleteType)
+    assertSyntaxError(source, desc, ["--compat-asi"], { messageIncludes: "Expected expression" });
+
+  // After a name the '.' does continue the type, so a call on that line is
+  // code after a complete type and is reported as one ("Code After a Complete
+  // Type" in docs/type-annotations.md): it is not erased with the type.
+  assertSyntaxError(
+    "const list = [1, 2];\nconst v = list as any\n  .map((n) => n * 2);\nconsole.log(v);\n",
+    "a call on the line after an asserted type's name", ["--compat-asi"],
+    { messageIncludes: 'Unexpected "(" after the type "map"', line: 3 });
+
   // assertSyntaxError feeds the source over stdin, which the
   // pipeline names `<stdin>`; the accepted forms below are written to a `.ts`
   // file. Those are different parser paths — JSX preprocessing is skipped only
@@ -2274,6 +2333,34 @@ console.log("Pattern guards and line breaks...");
 
   for (const { desc, source, messageIncludes, line, column } of malformedGuards)
     assertSyntaxError(source, desc, [], { messageIncludes, line, column });
+}
+
+// -- A private-name membership test beside relational operators ------------------
+
+console.log("Private-name membership test beside relational operators...");
+{
+  // #2672: `#x in obj` is a RelationalExpression, so it can be the left
+  // operand of a relational operator
+  // (tests/language/expressions/in/private-name-as-left-operand.js). It is not
+  // a ShiftExpression, so it cannot be the right operand of one, and the
+  // for-loop initializer's rule against `in` covers it.
+  const wrap = (expression: string) =>
+    `class C {\n  #x = 1;\n  #y = 2;\n  static t(o, p) {\n    return ${expression};\n  }\n}\n`;
+  const rightOperands = [
+    { desc: "a membership test as the right operand of '<'", expression: "1 < #x in o" },
+    { desc: "a second membership test after '<'", expression: "#x in o < #y in p" },
+    { desc: "a private name as the right operand of in", expression: "#x in o in #y" },
+  ] as const;
+
+  for (const { desc, expression } of rightOperands)
+    assertSyntaxError(wrap(expression), desc, [], { line: 5 });
+
+  assertSyntaxError(
+    "class C {\n  #x = 1;\n  static t(o) {\n    for (let a = #x in o < 2; ;) return a;\n  }\n}\n",
+    "a membership test in a for-loop initializer",
+    ["--compat-traditional-for-loop"],
+    { messageIncludes: "The 'in' operator is not allowed in this for-loop initializer" },
+  );
 }
 
 // -- Assertions on a for-in or for-of target (#2674) -----------------------------
