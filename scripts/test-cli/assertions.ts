@@ -95,14 +95,20 @@ export function runLoaderJson(
  * `opts.timeout` bounds the run — required for sources that must be proven to
  * terminate, where a regression hangs the process instead of failing an
  * assertion. `opts.messageIncludes` pins the diagnostic so an unrelated syntax
- * error cannot satisfy the assertion, and `opts.line` pins the reported source
- * line for errors whose position is itself the thing under test.
+ * error cannot satisfy the assertion, and `opts.line` and `opts.column` pin the
+ * reported source position for errors whose position is itself the thing under
+ * test.
  */
 export function assertSyntaxError(
   source: string,
   desc: string,
   extraArgs?: string[],
-  opts?: { timeout?: number; messageIncludes?: string; line?: number },
+  opts?: {
+    timeout?: number;
+    messageIncludes?: string;
+    line?: number;
+    column?: number;
+  },
 ): void {
   const { exitCode, json } = runLoaderJson(source, extraArgs, opts);
   if (exitCode !== 1)
@@ -128,6 +134,10 @@ export function assertSyntaxError(
   if (opts?.line != null && json.error.line !== opts.line)
     throw new Error(
       `${desc} should be reported on line ${opts.line}, got line ${json.error.line}`,
+    );
+  if (opts?.column != null && json.error.column !== opts.column)
+    throw new Error(
+      `${desc} should be reported at column ${opts.column}, got ${json.error.line}:${json.error.column}`,
     );
 }
 
