@@ -156,6 +156,13 @@ test("class member names that look like modifiers can be generic methods", () =>
   expect(c.accessor()).toBe("accessor");
 });
 
+test("static directly before the closing brace is an instance field named static", () => {
+  class C { static }
+
+  expect(Object.keys(new C())).toEqual(["static"]);
+  expect(Object.keys(C)).toEqual([]);
+});
+
 test("private initializer markers are not observable own keys", () => {
   class C {
     #value = 42;
