@@ -15706,6 +15706,13 @@ begin
         RestSpan := Previous.Span;
         Pattern := ParsePattern;
         Elements.Add(TGocciaRestDestructuringPattern.Create(Pattern, RestSpan));
+        // ES2026 §14.3.3: BindingRestElement ends ArrayBindingPattern with no
+        // trailing comma or further elements.
+        if Check(gttComma) then
+          raise TGocciaSyntaxError.Create('Rest element must be the last element',
+            RestSpan.StartLine, RestSpan.StartColumn, FFileName, FSourceLines,
+            SSuggestDestructuringRestLast);
+        Break;
       end
       else
       begin
@@ -15768,6 +15775,13 @@ begin
         Pattern := ParsePattern;
         Prop := TGocciaDestructuringProperty.Create('', TGocciaRestDestructuringPattern.Create(Pattern, RestSpan));
         Properties.Add(Prop);
+        // ES2026 §14.3.3: BindingRestProperty ends ObjectBindingPattern with
+        // no trailing comma or further properties.
+        if Check(gttComma) then
+          raise TGocciaSyntaxError.Create('Rest property must be the last property',
+            RestSpan.StartLine, RestSpan.StartColumn, FFileName, FSourceLines,
+            SSuggestDestructuringRestLast);
+        Break;
       end
       else
       begin
@@ -16024,8 +16038,11 @@ begin
         else if ArrayExpr.Elements[I] is TGocciaSpreadExpression then
         begin
           // AssignmentRestElement ends the list, without a comma after it or an initializer
-          if (I <> ArrayExpr.Elements.Count - 1) or ArrayExpr.RestFollowedByComma or
-             (TGocciaSpreadExpression(ArrayExpr.Elements[I]).Argument is TGocciaAssignmentExpression) or
+          if (I <> ArrayExpr.Elements.Count - 1) or ArrayExpr.RestFollowedByComma then
+            raise TGocciaSyntaxError.Create('Rest element must be the last element',
+              ArrayExpr.Elements[I].Line, ArrayExpr.Elements[I].Column, FFileName, FSourceLines,
+              SSuggestDestructuringRestLast);
+          if (TGocciaSpreadExpression(ArrayExpr.Elements[I]).Argument is TGocciaAssignmentExpression) or
              (TGocciaSpreadExpression(ArrayExpr.Elements[I]).Argument is TGocciaDestructuringAssignmentExpression) then
             raise TGocciaSyntaxError.Create('Rest element must be the last element',
               ArrayExpr.Elements[I].Line, ArrayExpr.Elements[I].Column, FFileName, FSourceLines,
@@ -16076,8 +16093,11 @@ begin
               if ComputedPair.Key is TGocciaSpreadExpression then
               begin
                 // AssignmentRestProperty ends the list, without a comma after it; its target is not a pattern
-                if (I <> High(ObjectExpr.PropertySourceOrder)) or ObjectExpr.RestFollowedByComma or
-                   (TGocciaSpreadExpression(ComputedPair.Key).Argument is TGocciaArrayExpression) or
+                if (I <> High(ObjectExpr.PropertySourceOrder)) or ObjectExpr.RestFollowedByComma then
+                  raise TGocciaSyntaxError.Create('Rest property must be the last property',
+                    ComputedPair.Key.Line, ComputedPair.Key.Column, FFileName, FSourceLines,
+                    SSuggestDestructuringRestLast);
+                if (TGocciaSpreadExpression(ComputedPair.Key).Argument is TGocciaArrayExpression) or
                    (TGocciaSpreadExpression(ComputedPair.Key).Argument is TGocciaObjectExpression) then
                   raise TGocciaSyntaxError.Create('Rest property must be the last property',
                     ComputedPair.Key.Line, ComputedPair.Key.Column, FFileName, FSourceLines,
