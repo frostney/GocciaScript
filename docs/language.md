@@ -454,7 +454,7 @@ The transformer generates an internal source map for accurate error line/column 
 
 `RegExp(existingRegExp)` without `new` and without an explicit flags argument returns the original regex object. `new RegExp(existingRegExp)` still creates a clone.
 
-Regex literals are lexed context-sensitively so `/` still works as division in expression contexts.
+Regex literals are lexed context-sensitively: a `/` starts a regular expression where an operand is expected and divides after a complete operand. The parser also scans ahead of itself, to tell an arrow function's parameters, a destructuring pattern, a template substitution, a conditional's branches or a loop header from other code. Such a scan decides from the token before the `/`. A regular expression starts after an assignment operator (the shift and bitwise compound assignments included), a binary operator, `?`, `:`, `,`, `=>` or spread (`...`). One also starts after `!`, `~`, `typeof`, `void`, `delete` or `new`, after an opening `(`, `[` or `{`, and after `return`, `throw`, `case`, `else`, `do`, `extends`, `break`, `continue` or `;`. After `.`, `?.` or `#`, a word is a property or private name, so a `/` after it divides. After any other token such a scan reads a division: after a closing `)`, `]` or `}`, and after `await`, `yield` and `of`. TypeScript's non-null `!` is the same token as the logical `!`, so in such a scan a `/` after `value!` starts a regular expression.
 
 Current gaps from full ECMAScript RegExp semantics:
 
