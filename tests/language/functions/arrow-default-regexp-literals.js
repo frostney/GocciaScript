@@ -198,16 +198,10 @@ describe("regular expressions after spread and statement starters in arrow defau
 
   test("class extends followed by a regular expression literal in a default body", () => {
     const f = (a = () => {
-      class Derived extends /[)]/ {}
+      class Derived extends /}/ {}
       return Derived;
     }) => a;
-    let errorName = "";
-    try {
-      f()();
-    } catch (err) {
-      errorName = err.name;
-    }
-    expect(errorName).toBe("TypeError");
+    expect(() => f()()).toThrow(TypeError);
   });
 });
 
@@ -369,17 +363,27 @@ describe("division after keyword property names and operands in arrow defaults",
     expect(o.in).toBe(72);
   });
 
-  test("optional call and bracket access with regular expression arguments (guard)", () => {
+  test("optional call with a regular expression argument (guard)", () => {
     const fn = (s) => s.length;
-    const bag = { "[)]": 42 };
-    const f = (a = fn?.(/[)]/.source), b = bag?.[/[)]/.source]) => a + b;
-    expect(f()).toBe(45);
+    const f = (a = fn?.(/[)]/.source)) => a;
+    expect(f()).toBe(3);
   });
 
-  test("division after postfix increment and grouped operands (guard)", () => {
+  test("optional bracket access with a regular expression key (guard)", () => {
+    const bag = { "[)]": 42 };
+    const f = (b = bag?.[/[)]/.source]) => b;
+    expect(f()).toBe(42);
+  });
+
+  test("division after postfix increment (guard)", () => {
     let x = 10;
-    const f = (a = x++ / 2, b = (12) / 3) => a + b;
-    expect(f()).toBe(9);
+    const f = (a = x++ / 2) => a;
+    expect(f()).toBe(5);
     expect(x).toBe(11);
+  });
+
+  test("division after a grouped operand (guard)", () => {
+    const f = (b = (12) / 3) => b;
+    expect(f()).toBe(4);
   });
 });

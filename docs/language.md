@@ -454,7 +454,7 @@ The transformer generates an internal source map for accurate error line/column 
 
 `RegExp(existingRegExp)` without `new` and without an explicit flags argument returns the original regex object. `new RegExp(existingRegExp)` still creates a clone.
 
-Regex literals are lexed context-sensitively so `/` still works as division in expression contexts, including during arrow-parameter, destructuring, template-substitution, conditional, and loop-header lookaheads: a `/` starts a regular expression after every assignment operator (including shift and bitwise compound assignments), spread (`...`), opening delimiters, and statement or clause starters (`return`, `throw`, `case`, `else`, `do`, `extends`, `break`, `continue`, `;`), while keywords used as property names after `.` or `?.` stay operands followed by division.
+Regex literals are lexed context-sensitively: a `/` starts a regular expression wherever an operand or a statement can begin, and divides after a complete operand. That covers every assignment operator (including shift and bitwise compound assignments), spread (`...`), opening delimiters (`(`, `[`, `{`), binary and unary operators, and the statement or clause starters `return`, `throw`, `case`, `else`, `do`, `extends`, `break`, `continue`, and `;`, including inside arrow parameter defaults, destructuring defaults, template substitutions, conditionals, and loop headers. After `.` or `?.`, a keyword is a property name rather than an operator or statement starter, so a `/` immediately after it divides.
 
 Current gaps from full ECMAScript RegExp semantics:
 

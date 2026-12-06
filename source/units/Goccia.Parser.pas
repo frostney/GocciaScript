@@ -15281,12 +15281,14 @@ end;
 
 // Whether a '/' immediately following ACurrentType (after APreviousType) begins
 // a regular expression literal rather than a division operator. A keyword after
-// '.' or '?.' is a property name (a complete operand); otherwise every operator
-// requiring an operand and every statement or clause starter expects a regex.
+// '.', '?.' or '#' is a property or private name (a complete operand), since
+// the lexer emits a private name as gttHash followed by its name token;
+// otherwise an operator or punctuator requiring an operand and the listed
+// statement and clause starters expect a regular expression.
 function TGocciaParser.TokenExpectsFollowingOperand(
   const APreviousType, ACurrentType: TGocciaTokenType): Boolean;
 begin
-  if APreviousType in [gttDot, gttOptionalChaining] then
+  if APreviousType in [gttDot, gttOptionalChaining, gttHash] then
     Exit(False);
   if TokenRequiresFollowingOperand(ACurrentType) then
     Exit(True);
