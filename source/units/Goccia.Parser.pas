@@ -348,6 +348,10 @@ type
     function HasLineTerminatorBetween(const ABefore,
       AAfter: TGocciaToken): Boolean; {$IFDEF FPC}inline;{$ENDIF}
     function HasLineTerminatorBeforePeek: Boolean;
+    function ContinuesQualifiedTypeName(const APrevious: TGocciaToken;
+      const APreviousIsName, AClosesImportType: Boolean): Boolean;
+    function NextLineStartsStatementAfterDot(
+      const ALexicalGoal: TGocciaLexicalGoal): Boolean;
     procedure RaiseLineTerminatorBeforeArrow;
     function IsIdentifierNameToken(
       const ATokenType: TGocciaTokenType): Boolean;
@@ -2102,6 +2106,49 @@ end;
 function TGocciaParser.HasLineTerminatorBeforePeek: Boolean;
 begin
   Result := HasLineTerminatorBetween(Previous, Peek);
+end;
+
+{ Whether the '.' at the current token goes on with the type name before it.
+  TypeScript reads a qualified name (`ns.Type`, `typeof a.b`, `import("m").T`)
+  across line breaks, and no statement starts with a '.', so a line break
+  before one is not a place a semicolon could go. APrevious is the last token
+  of the type so far. A name or a keyword can be qualified, and so can an
+  import type, whose ')' AClosesImportType marks. `true`, `false`, `null`,
+  `void` and `this` are whole types wherever they are not a name, which
+  APreviousIsName says they are: a member after a '.', or the entity a type
+  query names, as in `typeof this.x`. A '.' after one of those, after any
+  other closing bracket, or after a string or number literal continues
+  nothing. }
+function TGocciaParser.ContinuesQualifiedTypeName(const APrevious: TGocciaToken;
+  const APreviousIsName, AClosesImportType: Boolean): Boolean;
+begin
+  Result := Check(gttDot) and Assigned(APrevious) and
+    ((IsIdentifierNameToken(APrevious.TokenType) and
+      (APreviousIsName or
+       not (APrevious.TokenType in [gttTrue, gttFalse, gttNull, gttVoid,
+         gttThis]))) or
+     ((APrevious.TokenType = gttRightParen) and AClosesImportType));
+end;
+
+{ After a '.' that ends a line under ASI: whether the next line is a statement
+  of its own, so that the '.' names nothing. TypeScript (parseRightSideOfDot)
+  reads the next line's first word as the member unless a second word follows
+  it on that line: `typeof shapes.` / `unit = 2` names `shapes.unit`, while in
+  `typeof shapes.` / `let unit = 2` the name is missing and the second line is
+  a declaration. ALexicalGoal is the goal the caller scans its own next token
+  with; a word scans the same under every goal, so the look ahead changes no
+  token the caller or the statement parser would have read differently. }
+function TGocciaParser.NextLineStartsStatementAfterDot(
+  const ALexicalGoal: TGocciaLexicalGoal): Boolean;
+begin
+  Result := False;
+  if not FAutomaticSemicolonInsertion or not HasLineTerminatorBeforePeek or
+     not IsIdentifierNameToken(Peek.TokenType) then
+    Exit;
+  EnsureToken(FCurrent + 1, ALexicalGoal);
+  Result := (FCurrent + 1 < FTokens.Count) and
+    IsIdentifierNameToken(FTokens[FCurrent + 1].TokenType) and
+    not HasLineTerminatorBetween(Peek, FTokens[FCurrent + 1]);
 end;
 
 // ES2026 §15.3 / §15.9: an arrow's parameters and its `=>` share a line
@@ -12383,6 +12430,7 @@ var
   InTypeQuery: Boolean;
   // The current token names a member: a word after a '.'.
   IsMemberName: Boolean;
+  LookAheadGoal: TGocciaLexicalGoal;
   // Conditional types at the top level of the type: an `extends` whose '?'
   // has not come yet, and a '?' whose ':' has not.
   PendingExtends, OpenConditionals: Integer;
@@ -12525,6 +12573,17 @@ begin
     IsMemberName := Assigned(PreviousTypeToken) and
       (PreviousTypeToken.TokenType = gttDot) and
       IsIdentifierNameToken(TokenType);
+    // Under ASI a '.' that ends a line names no member when the next line is
+    // a statement of its own: `let v: typeof shapes.` / `let unit = 2`.
+    if IsMemberName and (Depth = 0) then
+    begin
+      if AInExpression then
+        LookAheadGoal := glgInputElementDiv
+      else
+        LookAheadGoal := DefaultLexicalGoal;
+      if NextLineStartsStatementAfterDot(LookAheadGoal) then
+        Exit;
+    end;
 
     if (Depth = 0) and not IsMemberName then
     begin
@@ -12551,11 +12610,15 @@ begin
       // the next line's assignment as the declaration's initializer. A break
       // after a type operator ('|', '&', '=>', ...) still continues the type,
       // and so does a break *before* one, which is how TypeScript formats a
-      // multi-line union: each member's '|' leads its own line.
+      // multi-line union: each member's '|' leads its own line. So does a break
+      // before the '.' of a qualified name; a break after one is handled at
+      // IsMemberName when a word follows, and ends the type here otherwise.
       if FAutomaticSemicolonInsertion and (Result <> '') and
          HasLineTerminatorBeforePeek and Assigned(PreviousTypeToken) and
          not TypeOperatorExpectsOperand(PreviousTypeToken) and
-         not TypeOperatorContinuesType(Peek) then
+         not TypeOperatorContinuesType(Peek) and
+         not ContinuesQualifiedTypeName(PreviousTypeToken, PreviousIsName,
+           OpenerFollowsImport) then
         Exit;
 
       IsTerminator := False;
@@ -14037,6 +14100,7 @@ end;
 procedure TGocciaParser.SkipUntilSemicolon;
 var
   Depth: Integer;
+  OpenerFollowsImport: Boolean;
 
   // A line break ends the skipped statement under ASI — except where a
   // semicolon could not legally be inserted anyway. Since '<' and '>' are not
@@ -14069,18 +14133,37 @@ var
   // was left behind as runtime code; without the leading-operator carve-out it
   // ended again at each '|', and the erased declaration's members were parsed
   // as statements starting with '|'.
+  //
+  // The '.' of a qualified name is the same on both sides: `typeof shapes.` /
+  // newline / `unit` and `typeof shapes` / newline / `.unit` are one type,
+  // since no statement starts with a '.', and a word after one is the member
+  // it names. A '.' that ends a line names nothing when no word starts the
+  // next line, or when that line is a statement of its own
+  // (NextLineStartsStatementAfterDot): the skip ends there, as the annotation
+  // collector's type does (CollectTypeAnnotationTokens).
   function IsAutomaticSemicolonPoint: Boolean;
+  var
+    PreviousIsName: Boolean;
   begin
+    // Previous is a member after a '.', or the entity of a type query.
+    PreviousIsName := (FCurrent >= 2) and
+      (FTokens[FCurrent - 2].TokenType in [gttTypeof, gttDot]);
     Result := FAutomaticSemicolonInsertion and HasLineTerminatorBeforePeek and
       not (Previous.TokenType in [gttLess, gttComma, gttAssign]) and
+      not ((Previous.TokenType = gttDot) and
+        IsIdentifierNameToken(Peek.TokenType) and
+        not NextLineStartsStatementAfterDot(DefaultLexicalGoal)) and
       not TypeOperatorExpectsOperand(Previous) and
       not (Peek.TokenType in [gttGreater, gttRightShift,
         gttUnsignedRightShift]) and
-      not TypeOperatorContinuesType(Peek);
+      not TypeOperatorContinuesType(Peek) and
+      not ContinuesQualifiedTypeName(Previous, PreviousIsName,
+        OpenerFollowsImport);
   end;
 
 begin
   Depth := 0;
+  OpenerFollowsImport := False;
   while not IsAtEnd do
   begin
     if (Depth = 0) and Check(gttRightBrace) then
@@ -14103,7 +14186,15 @@ begin
     // relational expressions: `var x = a < b;` would leave Depth at 1 and run
     // the skip past its own statement.
     case Peek.TokenType of
-      gttLeftParen, gttLeftBracket, gttLeftBrace: Inc(Depth);
+      gttLeftParen, gttLeftBracket, gttLeftBrace:
+        begin
+          // The '(' of an import type, `import("m")`, whose ')' a member's
+          // '.' may follow on the next line.
+          if Depth = 0 then
+            OpenerFollowsImport := Check(gttLeftParen) and
+              (Previous.TokenType = gttImport);
+          Inc(Depth);
+        end;
       gttRightParen, gttRightBracket, gttRightBrace: Dec(Depth);
       gttSemicolon:
         if Depth = 0 then
