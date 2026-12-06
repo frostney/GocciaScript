@@ -536,6 +536,8 @@ type
     function TryCollectCallExpressionTypeArguments(
       out ATypeArguments: TGocciaTypeRangeArray;
       const AAfterBareNew: Boolean = False): Boolean;
+    function ScanTypeArgumentList(const AConstructor,
+      AElementTypeArguments: Boolean; out AEndsAtRejection: Boolean): Boolean;
     function FollowsPreprocessorText: Boolean;
     procedure RememberNotTypeArguments(const AFirst: Integer;
       const AEndsInLexError: Boolean; const AConstructor: Boolean = False;
@@ -779,7 +781,9 @@ const
 
 // Tokens that can never appear at the top level of a call-site type argument
 // list, and so disqualify the type-argument reading of a `<...>` span. See
-// TryCollectCallExpressionTypeArguments for why the check is needed.
+// TryCollectCallExpressionTypeArguments for why the check is needed, and
+// ScanTypeArgumentList, which makes it for a call's list and a constructor's
+// and lets a constructor's '-' stand before a negative number.
 //
 // '&' and '|' are absent: they are intersection and union types. '?' ':' '=>'
 // and '.' are absent too — conditional types, optional members, function types
@@ -11924,6 +11928,44 @@ begin
   end;
 end;
 
+// The two things ScanTypeArgumentList keeps about the token before the one it
+// is at. RememberNotTypeArguments works them out again for every token a
+// failed probe lexed, so both go through these.
+
+// Whether an operand ends at AToken: a literal, `this`, a closing ')' or ']',
+// or a name. A name after '.' is a member, `obj.keyof`, however it is spelled.
+function EndsTypeArgumentOperand(const AToken: TGocciaToken;
+  const AFollowsDot: Boolean): Boolean;
+begin
+  Result := (AToken.TokenType in [gttString, gttNumber, gttBigInt, gttTrue,
+    gttFalse, gttNull, gttThis, gttTemplate, gttRightParen,
+    gttRightBracket]) or
+    ((AToken.TokenType = gttIdentifier) and
+     (AFollowsDot or not IsTypeConnectorToken(AToken)));
+end;
+
+// Whether a literal type may start after AToken at the top level of a type
+// argument list, so that a '-' there is a negative number's sign: after the
+// list's '<' or ',', a union or intersection, the parts of a conditional
+// type, a function type's '=>', `keyof`, `readonly` and `unique`, and the
+// `is` of a type predicate, which follows the name it is about
+// (AFollowsOperand). After anything else the '-' subtracts, a variable named
+// `out` or `is` included. A JavaScript file may name a variable `keyof`,
+// `readonly` or `unique`, and a '-' after one is a sign all the same:
+// `new Foo < keyof - 1 > (v)` constructs a Foo.
+function StartsTypeArgumentLiteral(const AToken: TGocciaToken;
+  const AFollowsDot, AFollowsOperand: Boolean): Boolean;
+begin
+  Result := not AFollowsDot and
+    ((AToken.TokenType in [gttLess, gttComma, gttBitwiseOr, gttBitwiseAnd,
+       gttQuestion, gttColon, gttExtends, gttArrow]) or
+     ((AToken.TokenType = gttIdentifier) and
+      ((AToken.Lexeme = KEYWORD_KEYOF) or
+       (AToken.Lexeme = KEYWORD_READONLY) or
+       (AToken.Lexeme = KEYWORD_UNIQUE) or
+       ((AToken.Lexeme = KEYWORD_IS) and AFollowsOperand))));
+end;
+
 { Rejects the type-syntax shapes the erasing collectors would otherwise consume
   in silence.
 
@@ -13504,13 +13546,211 @@ begin
   end;
 end;
 
+{ The token scan a call or constructor probe falls back to when its list does
+  not read as type syntax whole (TryReadTypeArgumentList), and the one reading
+  a constructor's list gets in a JavaScript file. It runs from the '<' to the
+  '>' that closes the list and answers whether what lies between could be type
+  arguments; the caller checks what follows the list. Types are erased here
+  rather than parsed, so the scan turns a list away for what no type holds:
+
+  - a token of EXPRESSION_ONLY_TYPE_ARGUMENT_TOKENS at the top level of the
+    list, unless it is a keyword property name after '.' or '?.', as in
+    `typeof o.in`. A constructor's list may hold a negative number there,
+    `new Box<-1>()`, which no other reader accepts in a JavaScript file: a
+    '-' where a type may start, so `new Foo < out - 1 > (c)` subtracts;
+  - a call or a tagged template: an operand followed by '(' or a template,
+    bar a method signature inside an object type's braces;
+  - a '?' at the top level with no `extends` before it. A conditional type
+    is `T extends U ? X : Y`, so `a < b ? x : y > (c)` is a conditional
+    expression;
+  - `as` or `satisfies` after an operand, outside braces and square brackets:
+    an assertion, as in `a < b as T > (c)`. A mapped type's `as` clause sits
+    in its square brackets, and inside braces either word can name a member;
+  - `void` with an operand after it, as in `a < void 0 > (c)`: outside
+    braces, `void` followed by anything but what the type `void` can stand
+    before (AFTER_VOID_TYPE), or the `as` of a mapped type's key in its
+    square brackets. Inside an object type's braces a member's name may
+    follow a `void` on the next line.
+
+  AElementTypeArguments: a JSX element's type arguments, which the transformer
+  has matched already, so none of this applies to them
+  (TryCollectCallExpressionTypeArguments). AEndsAtRejection: the scan stopped
+  at a call, a tagged template, a template with substitutions, an assertion
+  or `void` with an operand, where every probe that reaches that token stops
+  too (RememberNotTypeArguments). The other rejections depend on the depth a
+  probe is at, and RememberNotTypeArguments works them out for each probe. }
+function TGocciaParser.ScanTypeArgumentList(const AConstructor,
+  AElementTypeArguments: Boolean; out AEndsAtRejection: Boolean): Boolean;
+const
+  // What the type `void` can stand before: the end of its type argument or
+  // of the brackets it is in, a union or an intersection, an array or
+  // indexed access type's '[', the parts of a conditional type, and the '='
+  // of a type parameter's default, `<T extends void = never>() => T`.
+  AFTER_VOID_TYPE: TGocciaTokenTypeSet = [gttGreater, gttRightShift,
+    gttUnsignedRightShift, gttComma, gttRightParen, gttRightBracket,
+    gttBitwiseOr, gttBitwiseAnd, gttLeftBracket, gttExtends, gttQuestion,
+    gttColon, gttAssign, gttEOF];
+var
+  BracketDepth, Depth, PendingExtends: Integer;
+  HasTypeArgument, PreviousEndsOperand, PreviousIsDot, PreviousIsVoid,
+    PreviousStartsType, NumberOwed, IsAs: Boolean;
+  // The brackets open in the list, innermost last: '{', '[' or '('.
+  OpenBrackets: string;
+  Innermost: Char;
+  Token: TGocciaToken;
+  TokenType: TGocciaTokenType;
+begin
+  Result := False;
+  AEndsAtRejection := False;
+  BracketDepth := 0;
+  Depth := 0;
+  PendingExtends := 0;
+  HasTypeArgument := False;
+  PreviousEndsOperand := False;
+  PreviousIsDot := False;
+  PreviousIsVoid := False;
+  PreviousStartsType := False;
+  NumberOwed := False;
+  OpenBrackets := '';
+  repeat
+    if Assigned(FCompileProfile) then
+      FCompileProfile.Count(ccTypeArgumentProbeTokens);
+    Token := PeekWithLexicalGoal(glgInputElementDiv);
+    TokenType := Token.TokenType;
+
+    if not AElementTypeArguments then
+    begin
+      if OpenBrackets = '' then
+        Innermost := #0
+      else
+        Innermost := OpenBrackets[Length(OpenBrackets)];
+      // The number a constructor list's '-' stands before.
+      if NumberOwed and not (TokenType in [gttNumber, gttBigInt]) then
+        Exit;
+      NumberOwed := False;
+      if (Depth = 1) and (BracketDepth = 0) then
+      begin
+        if (TokenType in EXPRESSION_ONLY_TYPE_ARGUMENT_TOKENS) and
+           not (PreviousIsDot and IsIdentifierNameToken(TokenType)) then
+        begin
+          if not AConstructor or (TokenType <> gttMinus) or
+             not PreviousStartsType then
+            Exit;
+          NumberOwed := True;
+        end;
+        case TokenType of
+          gttExtends:
+            if not PreviousIsDot then
+              Inc(PendingExtends);
+          gttQuestion:
+            begin
+              if PendingExtends = 0 then
+                Exit;
+              Dec(PendingExtends);
+            end;
+          gttComma:
+            PendingExtends := 0;
+        end;
+      end;
+      // A call or a tagged template: no type is an operand followed by
+      // '(' or a template, bar a method signature in an object type's
+      // braces, so `a < f() > (c)` stays a comparison.
+      if PreviousEndsOperand and
+        (TokenType in [gttLeftParen, gttTemplate, gttTemplateHead]) and
+        (Innermost <> '{') then
+      begin
+        AEndsAtRejection := True;
+        Exit;
+      end;
+      // An assertion and `void` with an operand. Both read only the tokens
+      // just before this one and the innermost open bracket, which a probe
+      // from a later '<' sees the same or not at all, so every probe that
+      // gets here stops here.
+      IsAs := (TokenType = gttAs) or
+        ((TokenType = gttIdentifier) and (Token.Lexeme = KEYWORD_AS));
+      if PreviousEndsOperand and CharInSet(Innermost, [#0, '(']) and
+         (IsAs or
+          ((TokenType = gttIdentifier) and
+           (Token.Lexeme = KEYWORD_SATISFIES))) then
+      begin
+        AEndsAtRejection := True;
+        Exit;
+      end;
+      // In square brackets `as` may follow the type `void`: the clause that
+      // renames a mapped type's key, `[K in void as X]`.
+      if PreviousIsVoid and (Innermost <> '{') and
+         not (TokenType in AFTER_VOID_TYPE) and
+         not (IsAs and (Innermost = '[')) then
+      begin
+        AEndsAtRejection := True;
+        Exit;
+      end;
+    end;
+    PreviousStartsType := StartsTypeArgumentLiteral(Token, PreviousIsDot,
+      PreviousEndsOperand);
+    PreviousIsVoid := (TokenType = gttVoid) and not PreviousIsDot;
+    PreviousEndsOperand := EndsTypeArgumentOperand(Token, PreviousIsDot);
+    PreviousIsDot := TokenType in [gttDot, gttOptionalChaining];
+
+    case TokenType of
+      gttLess: Inc(Depth);
+      gttGreater: Dec(Depth);
+      gttRightShift: Dec(Depth, 2);
+      gttUnsignedRightShift: Dec(Depth, 3);
+      gttComma:;
+      gttLeftParen, gttLeftBracket, gttLeftBrace:
+        begin
+          Inc(BracketDepth);
+          case TokenType of
+            gttLeftBrace: OpenBrackets := OpenBrackets + '{';
+            gttLeftBracket: OpenBrackets := OpenBrackets + '[';
+          else
+            OpenBrackets := OpenBrackets + '(';
+          end;
+          HasTypeArgument := True;
+        end;
+      gttRightParen, gttRightBracket, gttRightBrace:
+        begin
+          Dec(BracketDepth);
+          if BracketDepth < 0 then
+            Exit;
+          SetLength(OpenBrackets, Length(OpenBrackets) - 1);
+        end;
+      gttTemplateHead:
+        begin
+          HasTypeArgument := True;
+          PreviousEndsOperand := True;
+          // A template literal type, `t${string}`, whose substitution's
+          // closing brace only the template-tail goal lexes as such. An
+          // element's is erased whole. A written list with one is erased
+          // only when it reads as type arguments whole
+          // (TryReadTypeArgumentList), so `a < `x${b + 1}` > (c)` and
+          // `a < b ? 7 : `${b}` > (c)` stay comparisons, and in a JavaScript
+          // file, where nothing reads it, so does `new C < `${b}` > (c)`. A
+          // template without substitutions is one token, scanned as before.
+          if AElementTypeArguments then
+          begin
+            SkipTemplateLiteral;
+            Continue;
+          end;
+          // The first try did not read the list as types.
+          AEndsAtRejection := True;
+          Exit;
+        end;
+    else
+      HasTypeArgument := True;
+    end;
+    Advance;
+  until IsAtEnd or (Depth <= 0);
+
+  Result := HasTypeArgument and (Depth = 0) and (BracketDepth = 0) and
+    not NumberOwed;
+end;
+
 function TGocciaParser.TryCollectNewExpressionTypeArguments(
   out ATypeArguments: TGocciaTypeRangeArray): Boolean;
 var
-  Depth: Integer;
-  HasTypeArgument, LexError, EndsAtRejection, PreviousEndsOperand,
-    PreviousIsDot: Boolean;
-  Token: TGocciaToken;
+  LexError, EndsAtRejection: Boolean;
   SavedCurrent: Integer;
   SavedLexer: TGocciaLexerCheckpoint;
 begin
@@ -13545,45 +13785,7 @@ begin
            FTokens[FCurrent].Span.StartOffset) then
         Exit;
 
-      Depth := 0;
-      HasTypeArgument := False;
-      PreviousEndsOperand := False;
-      PreviousIsDot := False;
-      repeat
-        if Assigned(FCompileProfile) then
-          FCompileProfile.Count(ccTypeArgumentProbeTokens);
-        Token := PeekWithLexicalGoal(glgInputElementDiv);
-        case Token.TokenType of
-          gttLess: Inc(Depth);
-          gttGreater: Dec(Depth);
-          gttRightShift: Dec(Depth, 2);
-          gttUnsignedRightShift: Dec(Depth, 3);
-          gttComma:;
-          gttTemplateHead:
-            begin
-              // A list with a substituted template literal type is erased
-              // only when it reads as type arguments whole, which the first
-              // try below the '<' did not (TryReadTypeArgumentList); in a
-              // JavaScript file, where nothing reads it,
-              // `new C < `${b}` > (c)` is a comparison. Either way every
-              // scan that gets here fails.
-              EndsAtRejection := True;
-              Exit;
-            end;
-        else
-          HasTypeArgument := True;
-        end;
-        // A name after '.' is a member, `obj.keyof`, however it is spelled.
-        PreviousEndsOperand := (Token.TokenType in [gttString, gttNumber,
-          gttBigInt, gttTrue, gttFalse, gttNull, gttThis, gttTemplate,
-          gttRightParen, gttRightBracket]) or
-          ((Token.TokenType = gttIdentifier) and
-           (PreviousIsDot or not IsTypeConnectorToken(Token)));
-        PreviousIsDot := Token.TokenType in [gttDot, gttOptionalChaining];
-        Advance;
-      until IsAtEnd or (Depth <= 0);
-
-      if HasTypeArgument and (Depth = 0) and
+      if ScanTypeArgumentList(True, False, EndsAtRejection) and
         (PeekWithLexicalGoal(glgInputElementDiv).TokenType in [
           gttLeftParen, gttSemicolon, gttComma, gttRightParen,
           gttRightBracket, gttRightBrace, gttEOF]) then
@@ -13631,10 +13833,12 @@ end;
 //     list. Types here are erased rather than parsed, so bracket matching alone
 //     would read `a < b && c > (d)` — a valid comparison — as a call with type
 //     arguments and silently change what it evaluates to. TypeScript rejects
-//     that span because `b && c` does not parse as a type; the denylist below
-//     is the erasure-level stand-in for that check. It also rejects
-//     `Foo<-1>(x)`, whose negative numeric literal type TypeScript does accept
-//     — the safe direction, since the fallback is the comparison reading.
+//     that span because `b && c` does not parse as a type; the scan's rules
+//     (ScanTypeArgumentList: the denylist, a conditional expression, an
+//     assertion, `void` with an operand) are the erasure-level stand-in for
+//     that check. The denylist also rejects `Foo<-1>(x)`, whose negative
+//     numeric literal type TypeScript does accept — the safe direction,
+//     since the fallback is the comparison reading.
 //
 // The probe runs for TypeScript source (FAllowsTypeScriptOnlySyntax), and
 // in any source for a JSX element's type arguments (below). GocciaScript
@@ -13663,15 +13867,9 @@ function TGocciaParser.TryCollectCallExpressionTypeArguments(
   out ATypeArguments: TGocciaTypeRangeArray;
   const AAfterBareNew: Boolean): Boolean;
 var
-  BracketDepth, Depth: Integer;
-  HasTypeArgument, LexError, ElementTypeArguments, PreviousEndsOperand,
-    PreviousIsDot, EndsAtRejection: Boolean;
-  // The brackets open in the list, innermost last.
-  OpenBrackets: string;
+  LexError, ElementTypeArguments, EndsAtRejection: Boolean;
   SavedCurrent: Integer;
   SavedLexer: TGocciaLexerCheckpoint;
-  Token: TGocciaToken;
-  TokenType: TGocciaTokenType;
 begin
   Result := False;
   ATypeArguments := nil;
@@ -13712,90 +13910,8 @@ begin
            FTokens[FCurrent].Span.StartOffset) then
         Exit;
 
-      BracketDepth := 0;
-      Depth := 0;
-      HasTypeArgument := False;
-      PreviousEndsOperand := False;
-      PreviousIsDot := False;
-      OpenBrackets := '';
-      repeat
-        Token := PeekWithLexicalGoal(glgInputElementDiv);
-        TokenType := Token.TokenType;
-
-        if not ElementTypeArguments then
-        begin
-          if (Depth = 1) and (BracketDepth = 0) and
-            (TokenType in EXPRESSION_ONLY_TYPE_ARGUMENT_TOKENS) then
-            Exit;
-          // A call or a tagged template: no type is an operand followed by
-          // '(' or a template, bar a method signature in an object type's
-          // braces, so `a < f() > (c)` stays a comparison.
-          if PreviousEndsOperand and
-            (TokenType in [gttLeftParen, gttTemplate, gttTemplateHead]) and
-            ((OpenBrackets = '') or
-             (OpenBrackets[Length(OpenBrackets)] <> '{')) then
-          begin
-            EndsAtRejection := True;
-            Exit;
-          end;
-        end;
-        // A name after '.' is a member, `obj.keyof`, however it is spelled.
-        PreviousEndsOperand := (TokenType in [gttString, gttNumber,
-          gttBigInt, gttTrue, gttFalse, gttNull, gttThis, gttTemplate,
-          gttRightParen, gttRightBracket]) or
-          ((TokenType = gttIdentifier) and
-           (PreviousIsDot or not IsTypeConnectorToken(Token)));
-        PreviousIsDot := TokenType in [gttDot, gttOptionalChaining];
-
-        case TokenType of
-          gttLess: Inc(Depth);
-          gttGreater: Dec(Depth);
-          gttRightShift: Dec(Depth, 2);
-          gttUnsignedRightShift: Dec(Depth, 3);
-          gttComma:;
-          gttLeftParen, gttLeftBracket, gttLeftBrace:
-            begin
-              Inc(BracketDepth);
-              if TokenType = gttLeftBrace then
-                OpenBrackets := OpenBrackets + '{'
-              else
-                OpenBrackets := OpenBrackets + '(';
-              HasTypeArgument := True;
-            end;
-          gttRightParen, gttRightBracket, gttRightBrace:
-            begin
-              Dec(BracketDepth);
-              if BracketDepth < 0 then
-                Exit;
-              SetLength(OpenBrackets, Length(OpenBrackets) - 1);
-            end;
-          gttTemplateHead:
-            begin
-              HasTypeArgument := True;
-              PreviousEndsOperand := True;
-              // A template literal type, `t${string}`, whose substitution's
-              // closing brace only the template-tail goal lexes as such. An
-              // element's is erased whole. A written list with one is erased
-              // only when it reads as type arguments whole
-              // (TryReadTypeArgumentList), so `a < `x${b + 1}` > (c)` and
-              // `a < b ? 7 : `${b}` > (c)` stay comparisons. A template
-              // without substitutions is one token, scanned as before.
-              if ElementTypeArguments then
-              begin
-                SkipTemplateLiteral;
-                Continue;
-              end;
-              // The first try above did not read the list as types.
-              EndsAtRejection := True;
-              Exit;
-            end;
-        else
-          HasTypeArgument := True;
-        end;
-        Advance;
-      until IsAtEnd or (Depth <= 0);
-
-      if HasTypeArgument and (Depth = 0) and (BracketDepth = 0) and
+      if ScanTypeArgumentList(False, ElementTypeArguments,
+           EndsAtRejection) and
         ((PeekWithLexicalGoal(glgInputElementDiv).TokenType = gttLeftParen) or
          (not AAfterBareNew and
           (PeekWithLexicalGoal(glgInputElementDiv).TokenType in [gttTemplate,
@@ -13868,15 +13984,28 @@ end;
 // inside is where the scan stopped: one whose substitution is not a type,
 // or that does not close. Every probe that reaches it fails there, and so
 // does every probe that reaches the token the list ends at with
-// AEndsAtRejection: a call or tagged template, whose operand before it is
-// the same for each probe, as is the innermost bracket open around it, or a
-// probe sees none.
+// AEndsAtRejection: a call, a tagged template, an assertion's `as` or
+// `satisfies`, or the operand of a `void`. The tokens just before it are the
+// same for each probe, as is the innermost bracket open around it, or a
+// probe sees none, and without one each of those rules turns the list away.
 //
 // What is remembered is the scan, not the whole probe: a TypeScript probe
 // first reads its list as type syntax (TryReadTypeArgumentList), and only
 // when that fails does it consult what is remembered and scan. That scan
 // gives up at the first template literal, so every scan that reaches one
 // fails there.
+//
+// The scan's other rules count only at the top level of the list a probe is
+// in: the denylist, a '?' that no `extends` accounts for, and a
+// constructor's '-' that is not a negative number's sign
+// (ScanTypeArgumentList). A token is at the top level of the probe from a
+// '<' when the depth and bracket depth before it are those after that '<',
+// and two probes that share those are never both running: the earlier one
+// has ended where the depth fell for the later one's '<' to raise it again.
+// So each of these rules is kept per pair of depths, later tokens first, and
+// a '<' reads what is kept for its own pair. What is kept may be left over
+// from tokens past the probe's end; such a token lies after the end, and the
+// end is then what decides.
 procedure TGocciaParser.RememberNotTypeArguments(const AFirst: Integer;
   const AEndsInLexError: Boolean; const AConstructor: Boolean;
   const AEndsAtRejection: Boolean);
@@ -13884,15 +14013,20 @@ const
   // A shorter scan costs about what remembering it would.
   MIN_REMEMBERED_TOKENS = 32;
 var
-  Count, I, Top, Stop, Fail, Deny, Event: Integer;
+  Count, I, Top, Stop, Fail, Deny, Question, Event: Integer;
   Depth, Bracket, Arguments, TemplateLevel, OpenTemplate,
     Rejection: Integer;
   Depths, Brackets, ArgumentCounts, NextLowerDepth, NextLowerBracket,
-    Stack: array of Integer;
-  InTemplate: array of Boolean;
+    Stack, QuestionBelow: array of Integer;
+  InTemplate, StartsLiteral: array of Boolean;
   TokenType: TGocciaTokenType;
-  DenyAt: THashMap<Int64, Integer>;
-  Decided: Boolean;
+  Key: Int64;
+  // Per pair of depths: the nearest token of the denylist; the nearest '?'
+  // of the type argument being walked that no `extends` before it accounts
+  // for, the next such '?' linked through QuestionBelow; and the first such
+  // '?' after the ',' that ends that type argument.
+  DenyAt, QuestionAt, QuestionAfterComma: THashMap<Int64, Integer>;
+  Decided, PreviousIsDot, PreviousEndsOperand: Boolean;
   Starts: THashMap<Integer, Boolean>;
 
   function TypeAt(const AIndex: Integer): TGocciaTokenType; {$IFDEF FPC}inline;{$ENDIF}
@@ -13950,11 +14084,17 @@ begin
   SetLength(Brackets, Count);
   SetLength(ArgumentCounts, Count);
   SetLength(InTemplate, Count);
+  // After each token, whether a constructor's scan takes a '-' there as a
+  // negative number's sign (StartsTypeArgumentLiteral).
+  if AConstructor then
+    SetLength(StartsLiteral, Count);
   Depth := 0;
   Bracket := 0;
   Arguments := 0;
   TemplateLevel := 0;
   OpenTemplate := -1;
+  PreviousIsDot := False;
+  PreviousEndsOperand := False;
   for I := 0 to Count - 1 do
   begin
     if Assigned(FCompileProfile) then
@@ -13981,7 +14121,22 @@ begin
       Depths[I] := Depth;
       Brackets[I] := Bracket;
       ArgumentCounts[I] := Arguments;
+      // No scan gets past a template, so none reads these after one.
+      PreviousIsDot := False;
+      PreviousEndsOperand := False;
       Continue;
+    end;
+    if AConstructor then
+    begin
+      // A '-' right after a '<' is at the top level of the scan that began
+      // at that '<' and of no other, and that scan has seen no '.' before
+      // it.
+      StartsLiteral[I] := (TokenType = gttLess) or
+        StartsTypeArgumentLiteral(FTokens[AFirst + I], PreviousIsDot,
+          PreviousEndsOperand);
+      PreviousEndsOperand := EndsTypeArgumentOperand(FTokens[AFirst + I],
+        PreviousIsDot);
+      PreviousIsDot := TokenType in [gttDot, gttOptionalChaining];
     end;
     case TokenType of
       gttLess: Inc(Depth);
@@ -13995,11 +14150,7 @@ begin
           Inc(Arguments);
         end;
       gttRightParen, gttRightBracket, gttRightBrace:
-        begin
-          Dec(Bracket);
-          if AConstructor then
-            Inc(Arguments);
-        end;
+        Dec(Bracket);
     else
       Inc(Arguments);
     end;
@@ -14031,9 +14182,12 @@ begin
       FNotTypeArgumentStarts := THashMap<Integer, Boolean>.Create;
     Starts := FNotTypeArgumentStarts;
   end;
-  // Later tokens first, so that the denylisted token found for a state is
-  // the first one after the '<' being decided.
+  // Later tokens first, so that what is kept for a pair of depths is what
+  // comes first after the '<' being decided.
+  SetLength(QuestionBelow, Count);
   DenyAt := THashMap<Int64, Integer>.Create;
+  QuestionAt := THashMap<Int64, Integer>.Create;
+  QuestionAfterComma := THashMap<Int64, Integer>.Create;
   try
     for I := Count - 1 downto 0 do
     begin
@@ -14042,39 +14196,45 @@ begin
       TokenType := TypeAt(I);
       if (TokenType = gttLess) and not InTemplate[I] then
       begin
-        // The probe from I ends at the first of: a denylisted token while
-        // its depth is 1 and its bracket depth 0, which is the state after
-        // I; a closing bracket below its own; its depth falling to 0 or
-        // below, or the end of the file next.
-        if not DenyAt.TryGetValue(StateKey(Depths[I], Brackets[I]), Deny) then
+        // The probe from I ends at the first of: a token at its top level,
+        // where its depth is 1 and its bracket depth 0 as after I, that is
+        // on the denylist or is a '?' no `extends` accounts for; a closing
+        // bracket below its own; its depth falling to 0 or below, or the end
+        // of the file next.
+        Key := StateKey(Depths[I], Brackets[I]);
+        if not DenyAt.TryGetValue(Key, Deny) then
           Deny := -1;
+        // In the probe's first type argument, or else after the ',' that
+        // ends it, where the count of `extends` starts again.
+        if not QuestionAt.TryGetValue(Key, Question) or (Question < 0) then
+          if not QuestionAfterComma.TryGetValue(Key, Question) then
+            Question := -1;
         Fail := NextLowerBracket[I];
-        if AConstructor then
-        begin
-          Deny := -1;
-          Fail := -1;
-        end;
         Stop := NextLowerDepth[I];
         if (Count > 1) and (TypeAt(Count - 1) = gttEOF) and
            (Count - 2 >= I) then
           Stop := Earliest(Stop, Count - 2);
-        // At one token, the denylist is checked before the token counts,
-        // and a closing bracket ends the probe before its depth does.
-        Event := Earliest(Earliest(Deny, Fail), Stop);
-        if (Event >= 0) and ((Event = Deny) or (Event = Fail)) then
+        // At one token, the top-level rules are checked before the token
+        // counts, and a closing bracket ends the probe before its depth
+        // does.
+        Event := Earliest(Earliest(Earliest(Deny, Question), Fail), Stop);
+        if (Event >= 0) and
+           ((Event = Deny) or (Event = Question) or (Event = Fail)) then
           Decided := True
         else if (Event < 0) or (Event + 1 >= Count) then
           // The probe would need the token after the list.
           Decided := AEndsInLexError
         else if AConstructor then
+          // The probe ends at Stop; it succeeds only with depth and bracket
+          // depth back at its own, a type argument seen, and the end of the
+          // operand or its arguments next.
           Decided := not ((ArgumentCounts[Event] > ArgumentCounts[I]) and
             (Depths[Event] = Depths[I] - 1) and
+            (Brackets[Event] = Brackets[I]) and
             (TypeAt(Event + 1) in [gttLeftParen, gttSemicolon, gttComma,
               gttRightParen, gttRightBracket, gttRightBrace, gttEOF]))
         else
-          // The probe ends at Stop; it succeeds only with depth and bracket
-          // depth back at its own, a type argument seen, and '(' or a
-          // template next.
+          // The same, with '(' or a template next.
           Decided := not ((ArgumentCounts[Event] > ArgumentCounts[I]) and
             (Depths[Event] = Depths[I] - 1) and
             (Brackets[Event] = Brackets[I]) and
@@ -14088,12 +14248,51 @@ begin
           Starts.AddOrSetValue(
             FTokens[AFirst + I].Span.StartOffset, True);
       end;
-      if (I > 0) and not InTemplate[I] and
-         (TokenType in EXPRESSION_ONLY_TYPE_ARGUMENT_TOKENS) then
-        DenyAt.AddOrSetValue(StateKey(Depths[I - 1], Brackets[I - 1]), I);
+      // What this token is to the probe whose top level it is at.
+      if (I = 0) or InTemplate[I] then
+        Continue;
+      Key := StateKey(Depths[I - 1], Brackets[I - 1]);
+      if TokenType in EXPRESSION_ONLY_TYPE_ARGUMENT_TOKENS then
+      begin
+        // A keyword after '.' or '?.' is a property name, `typeof o.in`,
+        // not the operator. A constructor's scan takes a '-' as a sign where
+        // a literal type may start, and then wants a number next; whether
+        // one follows the list's last token nothing here can say, so that
+        // '-' is left out.
+        if not ((TypeAt(I - 1) in [gttDot, gttOptionalChaining]) and
+                IsIdentifierNameToken(TokenType)) and
+           (not (AConstructor and (TokenType = gttMinus)) or
+            not StartsLiteral[I - 1] or
+            ((I + 1 < Count) and
+             not (TypeAt(I + 1) in [gttNumber, gttBigInt]))) then
+          DenyAt.AddOrSetValue(Key, I);
+      end
+      else
+        case TokenType of
+          gttQuestion:
+            begin
+              if not QuestionAt.TryGetValue(Key, Question) then
+                Question := -1;
+              QuestionBelow[I] := Question;
+              QuestionAt.AddOrSetValue(Key, I);
+            end;
+          // An `extends` accounts for the next '?' that none has yet.
+          gttExtends:
+            if not (TypeAt(I - 1) in [gttDot, gttOptionalChaining]) and
+               QuestionAt.TryGetValue(Key, Question) and (Question >= 0) then
+              QuestionAt.AddOrSetValue(Key, QuestionBelow[Question]);
+          gttComma:
+            if QuestionAt.TryGetValue(Key, Question) and (Question >= 0) then
+            begin
+              QuestionAfterComma.AddOrSetValue(Key, Question);
+              QuestionAt.AddOrSetValue(Key, -1);
+            end;
+        end;
     end;
   finally
     DenyAt.Free;
+    QuestionAt.Free;
+    QuestionAfterComma.Free;
   end;
 end;
 
