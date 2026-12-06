@@ -2825,4 +2825,168 @@ console.log("Nesting limit...");
   }
 }
 
+// -- Object literal modifiers before spread (#2713) -----------------------------
+
+console.log("Object literal modifiers before spread...");
+{
+  const rejected = [
+    {
+      desc: "async before object spread",
+      source: "const o = { a: 1 };\nconst x = ({async ...o});\n",
+      messageIncludes: "Expected property name",
+      line: 2,
+      column: 19,
+    },
+    {
+      desc: "generator star before object spread",
+      source: "const o = { a: 1 };\nconst x = ({*...o});\n",
+      messageIncludes: "Expected property name",
+      line: 2,
+      column: 14,
+    },
+    {
+      desc: "async generator before object spread",
+      source: "const o = { a: 1 };\nconst x = ({async *...o});\n",
+      messageIncludes: "Expected property name",
+      line: 2,
+      column: 20,
+    },
+    {
+      desc: "async before second-member object spread",
+      source: "const o = { b: 2 };\nconst x = ({a: 1, async ...o});\n",
+      messageIncludes: "Expected property name",
+      line: 2,
+      column: 25,
+    },
+    {
+      desc: "generator star before second-member object spread",
+      source: "const o = { b: 2 };\nconst x = ({a: 1, *...o});\n",
+      messageIncludes: "Expected property name",
+      line: 2,
+      column: 20,
+    },
+    {
+      desc: "async generator before second-member object spread",
+      source: "const o = { b: 2 };\nconst x = ({a: 1, async *...o});\n",
+      messageIncludes: "Expected property name",
+      line: 2,
+      column: 26,
+    },
+    {
+      desc: "generator star followed by line break before object spread",
+      source: "const o = { a: 1 };\nconst x = ({*\n...o});\n",
+      messageIncludes: "Expected property name",
+      line: 3,
+      column: 1,
+    },
+    {
+      desc: "async generator star followed by line break before object spread",
+      source: "const o = { a: 1 };\nconst x = ({async *\n...o});\n",
+      messageIncludes: "Expected property name",
+      line: 3,
+      column: 1,
+    },
+    {
+      desc: "async before rest in destructuring assignment cover grammar",
+      source: "const o = { a: 1 };\nlet r;\n({async ...r} = o);\n",
+      messageIncludes: "Expected property name",
+      line: 3,
+      column: 9,
+    },
+    {
+      desc: "generator star before rest in destructuring assignment cover grammar",
+      source: "const o = { a: 1 };\nlet r;\n({*...r} = o);\n",
+      messageIncludes: "Expected property name",
+      line: 3,
+      column: 4,
+    },
+    {
+      desc: "async generator before rest in destructuring assignment cover grammar",
+      source: "const o = { a: 1 };\nlet r;\n({async *...r} = o);\n",
+      messageIncludes: "Expected property name",
+      line: 3,
+      column: 10,
+    },
+    // Guards: neighbouring rejected forms keep their existing diagnostics.
+    {
+      desc: "get before object spread",
+      source: "const o = { a: 1 };\nconst x = ({get ...o});\n",
+      messageIncludes: "Expected property name",
+      line: 2,
+      column: 17,
+    },
+    {
+      desc: "set before object spread",
+      source: "const o = { a: 1 };\nconst x = ({set ...o});\n",
+      messageIncludes: "Expected property name",
+      line: 2,
+      column: 17,
+    },
+    {
+      desc: "static before object spread",
+      source: "const o = { a: 1 };\nconst x = ({static ...o});\n",
+      messageIncludes: 'Expected "}" after object properties',
+      line: 2,
+      column: 20,
+    },
+    {
+      desc: "class body async before spread",
+      source: "class C { async ...o }\n",
+      messageIncludes: "Expected method or property name",
+      line: 1,
+      column: 17,
+    },
+    {
+      desc: "class body generator star before spread",
+      source: "class C { *...o }\n",
+      messageIncludes: "Expected method or property name",
+      line: 1,
+      column: 12,
+    },
+    {
+      desc: "class body async generator before spread",
+      source: "class C { async *...o }\n",
+      messageIncludes: "Expected method or property name",
+      line: 1,
+      column: 18,
+    },
+    {
+      desc: "class body plain spread",
+      source: "class C { ...o }\n",
+      messageIncludes: "Expected method or property name",
+      line: 1,
+      column: 11,
+    },
+    {
+      desc: "class body get before spread",
+      source: "class C { get ...o }\n",
+      messageIncludes: 'Expected property name after "get"',
+      line: 1,
+      column: 15,
+    },
+    {
+      desc: "class body static before spread",
+      source: "class C { static ...o }\n",
+      messageIncludes: "Expected method or property name",
+      line: 1,
+      column: 18,
+    },
+  ] as const;
+
+  for (const { desc, source, messageIncludes, line, column } of rejected)
+    assertSyntaxError(source, desc, [], { messageIncludes, line, column });
+
+  for (const flags of [[], ["--compat-asi"]])
+    assertSyntaxError(
+      "const async = 1;\nconst o = { a: 1 };\nconst x = ({async\n...o});\n",
+      `async followed by line break before object spread${flags.length ? " (ASI)" : ""}`,
+      flags,
+      {
+        messageIncludes: 'Expected "}" after object properties',
+        line: 4,
+        column: 1,
+      },
+    );
+}
+
 console.log("\nAll test-cli-parser.ts tests passed.");
