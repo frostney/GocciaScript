@@ -5051,8 +5051,11 @@ begin
       CountChainLink;
     end
     // A postfix guard without `and` sits on the line of its pattern: a line
-    // that starts with `if` after a complete pattern is a statement of its own
-    // (the draft has no postfix form; its equivalent is `Pattern and if (...)`).
+    // that starts with `if` after a complete pattern is not read as a guard.
+    // Where a statement can end it starts an `if` statement; inside brackets,
+    // a match arm, a `for` head or `catch`, the caller reports the token it
+    // expects there. The draft has no postfix form; its equivalent is
+    // `Pattern and if (...)`.
     else if Check(gttIf) and not HasLineTerminatorBeforePeek then
     begin
       Guard := ParseGuardMatchPattern;

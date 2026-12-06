@@ -281,7 +281,7 @@ describe("pattern matching guards", () => {
     expect(result).toBe("matched");
   });
 
-  // Guards for neighboring valid syntax that already passes on main.
+  // The same-line postfix guard, which stays valid beside the draft's forms.
   test("same-line postfix guard still matches", () => {
     const value = 5;
     expect(value is 5 if (value > 3)).toBe(true);
