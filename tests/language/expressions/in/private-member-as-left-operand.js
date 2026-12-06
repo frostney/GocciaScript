@@ -1,6 +1,6 @@
 /*---
 description: A private member access on the left of in reads the field and tests its value as a property key
-features: [classes, private-fields, private-methods, optional-chaining]
+features: [classes, private-fields, private-methods, private-static-fields, class-static-block, optional-chaining]
 ---*/
 
 // ES2026 §13.10.1: `RelationalExpression in ShiftExpression` evaluates the
@@ -25,9 +25,7 @@ class Holder {
     return "k";
   }
 
-  set #writeOnly(value) {
-    this.lastWritten = value;
-  }
+  set #writeOnly(value) {}
 
   hasThisFieldIn(target) {
     return this.#x in target;
