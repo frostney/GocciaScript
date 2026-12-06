@@ -220,4 +220,21 @@ describe("fetch", () => {
     p.catch(() => {});
     expect(typeof p.then).toBe("function");
   });
+
+  test("resolves data: URLs with leading whitespace, C0 controls, mixed case, and scheme tabs/newlines", async () => {
+    for (const url of [
+      " \t\n\r data:text/plain,ok",
+      "\u0000\u001fDATA:text/plain,ok",
+      "d\ta\nt\ra:text/plain,ok#ignored",
+    ]) {
+      const response = await fetch(url);
+      expect(response.status).toBe(200);
+      expect(await response.text()).toBe("ok");
+    }
+  });
+
+  test("does not treat non-data schemes with a data prefix as data: URLs", async () => {
+    await rejectsWith(fetch("database:text/plain,ok"), TypeError, /Invalid fetch URL/);
+    await rejectsWith(fetch("data"), TypeError, /Invalid fetch URL/);
+  });
 });

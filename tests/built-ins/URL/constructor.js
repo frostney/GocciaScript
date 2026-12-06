@@ -194,4 +194,34 @@ describe("URL constructor", () => {
     expect(new URL("http://h/\ud83d\t\ude00").pathname).toBe("/%EF%BF%BD%EF%BF%BD");
     expect(new URL("http://h/?\ud83d\n\ude00").search).toBe("?%EF%BF%BD%EF%BF%BD");
   });
+
+  test("long path, query, fragment and opaque path percent-encode accurately", () => {
+    const euros = "\u20ac".repeat(2000);
+    const encodedEuros = "%E2%82%AC".repeat(2000);
+    const url = new URL(`http://example.com/${euros}?${euros}#${euros}`);
+    expect(url.pathname).toBe(`/${encodedEuros}`);
+    expect(url.search).toBe(`?${encodedEuros}`);
+    expect(url.hash).toBe(`#${encodedEuros}`);
+
+    const opaque = new URL(`data:text/plain,${euros}`);
+    expect(opaque.pathname).toBe(`text/plain,${encodedEuros}`);
+  });
+
+  test("long userinfo with multiple @ signs percent-encodes accurately", () => {
+    const user = "\u20ac".repeat(500);
+    const encoded = "%E2%82%AC".repeat(500);
+    const withMultipleAt = new URL(`http://${user}@mid:${user}@example.com/`);
+    expect(withMultipleAt.username).toBe(`${encoded}%40mid`);
+    expect(withMultipleAt.password).toBe(encoded);
+  });
+
+  test("many tabs and newlines in a path are removed accurately", () => {
+    const withTabs = new URL(`http://example.com/${"\ta\nb\r".repeat(1000)}`);
+    expect(withTabs.pathname).toBe(`/${"ab".repeat(1000)}`);
+  });
+
+  test("many path segments serialize accurately", () => {
+    const manySegments = new URL(`http://example.com${"/a".repeat(1000)}`);
+    expect(manySegments.pathname).toBe("/a".repeat(1000));
+  });
 });
