@@ -3392,12 +3392,13 @@ procedure TGocciaParser.RejectAssignmentOnlyOperand(
   const AOperand: TGocciaExpression);
 begin
   // ES2026 §13.5 - §13.13: the operands of the unary and binary operators
-  // are UnaryExpression and narrower productions; ArrowFunction,
-  // AsyncArrowFunction and YieldExpression are AssignmentExpressions only.
-  // (exact classes: neither has subclasses, and a class walk per operand shows in parse time)
+  // are UnaryExpression and narrower productions; ArrowFunction and
+  // AsyncArrowFunction are AssignmentExpressions only. So is YieldExpression,
+  // which never reaches this check: the unary parser rejects `yield` where an
+  // operand starts.
+  // (exact class: it has no subclasses, and a class walk per operand shows in parse time)
   if Assigned(AOperand) and not AOperand.Parenthesized and
-     ((AOperand.ClassType = TGocciaArrowFunctionExpression) or
-      (AOperand.ClassType = TGocciaYieldExpression)) then
+     (AOperand.ClassType = TGocciaArrowFunctionExpression) then
     raise TGocciaSyntaxError.Create(
       'An arrow function or yield expression must be parenthesized to be an operand',
       AOperand.Line, AOperand.Column, FFileName, FSourceLines,
@@ -6774,9 +6775,8 @@ begin
       SSuggestYieldDelegateSameLine);
   if Match(gttStar) then
     Result := TGocciaYieldExpression.Create(Assignment, True, Operator.Span)
-  else if CheckSemicolonOrASI or Check(gttRightBrace) or
-    Check(gttRightParen) or Check(gttRightBracket) or Check(gttComma) or
-    Check(gttColon) then
+  else if CheckSemicolonOrASI or Check(gttRightParen) or
+    Check(gttRightBracket) or Check(gttComma) or Check(gttColon) then
     Result := TGocciaYieldExpression.Create(nil, False, Operator.Span)
   else
     Result := TGocciaYieldExpression.Create(Assignment, False, Operator.Span);

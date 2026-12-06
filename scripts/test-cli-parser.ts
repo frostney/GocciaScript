@@ -890,7 +890,9 @@ console.log("[no LineTerminator here] restrictions...");
   // ES2026 §15.5 and §12.10.1: under ASI, a bare yield ends at the line break,
   // so tokens that cannot start a statement (and binary + / - where no
   // statement can end, such as inside parentheses or brackets) are SyntaxErrors
-  // at the token on the next line.
+  // at the token on the next line. On any line, a yield is never the operand
+  // of a unary, binary or conditional operator (§13.5 - §13.14): the last
+  // three cases have no line break.
   const yieldLineBreakRejections: [string, string, string[], string, number, number][] = [
     [
       "const o = { *g() { (yield\n+1) } };\n",
