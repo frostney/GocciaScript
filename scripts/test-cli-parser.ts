@@ -1858,6 +1858,12 @@ console.log("Malformed type annotations...");
     "a call on the line after an asserted type's name", ["--compat-asi"],
     { messageIncludes: 'Unexpected "(" after the type "map"', line: 3 });
 
+  assertSyntaxError(
+    "const is = { keyof: () => 1 };\nconst v = 5 as typeof is\n  .keyof();\nconsole.log(v);\n",
+    "a call on the line after an asserted type query of is with an operator-named member",
+    ["--compat-asi"],
+    { messageIncludes: 'Unexpected "(" after the type "keyof"', line: 3 });
+
   // assertSyntaxError feeds the source over stdin, which the
   // pipeline names `<stdin>`; the accepted forms below are written to a `.ts`
   // file. Those are different parser paths — JSX preprocessing is skipped only

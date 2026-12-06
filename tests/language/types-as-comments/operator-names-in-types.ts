@@ -144,6 +144,22 @@ describe("operator-named words in asserted types", () => {
 
     expect(same(5)).toBe(5);
   });
+
+  test("for-of target asserted as typeof is", () => {
+    const is = 1;
+    let item;
+    for (item as typeof is of [7]);
+
+    expect(item).toBe(7);
+  });
+
+  test("for-of target asserted as standalone type named is", () => {
+    type is = number;
+    let item;
+    for (item as is of [8]);
+
+    expect(item).toBe(8);
+  });
 });
 
 describe("operator-named words in method return types before a body", () => {

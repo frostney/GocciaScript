@@ -333,3 +333,205 @@ describe("ASI across a type operator expecting its operand", () => {
     expect(new Holder().isHolder()).toBe(true)
   })
 })
+
+describe("ASI where qualified names meet operator-spelled words", () => {
+  test("an asserted type query of is broken before its dot continues on the next line", () => {
+    const is = { x: 1 }
+    const value = 5 as typeof is
+      .x
+
+    expect(value).toBe(5)
+  })
+
+  test("a qualified name broken before a member named keyof ends at the following line break", () => {
+    const ns = { keyof: 1 }
+    let x = 1
+    let v: typeof ns
+      .keyof
+    x = 5
+
+    expect(x).toBe(5)
+    expect(v).toBeUndefined()
+  })
+
+  test("a qualified name broken before a member named is ends at the following line break", () => {
+    const ns = { is: 1 }
+    let x = 1
+    let v: typeof ns
+      .is
+    x = 5
+
+    expect(x).toBe(5)
+    expect(v).toBeUndefined()
+  })
+
+  test("a qualified name broken before a member named asserts ends before a parenthesized statement", () => {
+    const ns = { asserts: 1 }
+    let x = 1
+    let v: typeof ns
+      .asserts
+    (x = 5)
+
+    expect(x).toBe(5)
+    expect(v).toBeUndefined()
+  })
+
+  test("an asserted type query of is broken before a member named keyof ends at the following line break", () => {
+    const is = { keyof: 1 }
+    let x = 1
+    const v = 5 as typeof is
+      .keyof
+    x = 5
+
+    expect(x).toBe(5)
+    expect(v).toBe(5)
+  })
+
+  test("an asserted qualified name broken before a member named is ends at the following line break", () => {
+    const ns = { is: 1 }
+    let x = 1
+    const v = 5 as typeof ns
+      .is
+    x = 5
+
+    expect(x).toBe(5)
+    expect(v).toBe(5)
+  })
+
+  test("a type alias broken before a member named keyof ends at the following line break", () => {
+    const ns = { keyof: 1 }
+    let x = 1
+    type Member = typeof ns
+      .keyof
+    x = 5
+
+    expect(x).toBe(5)
+  })
+
+  test("a type alias broken before a member named asserts ends before a parenthesized statement", () => {
+    const ns = { asserts: 1 }
+    let x = 1
+    type Member = typeof ns
+      .asserts
+    (x = 5)
+
+    expect(x).toBe(5)
+  })
+
+  test("an import type broken before a member named keyof ends at the following line break", () => {
+    let x = 1
+    let v: import("shapes")
+      .keyof
+    x = 5
+
+    expect(x).toBe(5)
+    expect(v).toBeUndefined()
+  })
+
+  test("a type query broken across lines before is and a member named keyof ends at the line break", () => {
+    const is = { keyof: 1 }
+    let x = 1
+    let v: typeof
+      is
+      .keyof
+    x = 5
+
+    expect(x).toBe(5)
+    expect(v).toBeUndefined()
+  })
+
+  test("a type query broken across lines before this and a member named keyof ends at the line break", () => {
+    class Holder {
+      keyof = 1
+      read() {
+        let x = 1
+        let v: typeof
+          this
+          .keyof
+        x = 5
+        return [x, v]
+      }
+    }
+
+    const [x, v] = new Holder().read()
+    expect(x).toBe(5)
+    expect(v).toBeUndefined()
+  })
+
+  test("a method return type broken before a member named keyof ends before the body", () => {
+    const is = { keyof: 1 }
+    class Reader {
+      read(): typeof is
+        .keyof {
+        return 1
+      }
+    }
+
+    expect(new Reader().read()).toBe(1)
+  })
+
+  test("a qualified name broken after its dot before a member named keyof ends at the following line break", () => {
+    const ns = { keyof: 1 }
+    let x = 1
+    let v: typeof ns.
+      keyof
+    x = 5
+
+    expect(x).toBe(5)
+    expect(v).toBeUndefined()
+  })
+
+  test("a qualified name broken after its dot before a member named asserts ends before a parenthesized statement", () => {
+    const ns = { asserts: 1 }
+    let x = 1
+    let v: typeof ns.
+      asserts
+    (x = 5)
+
+    expect(x).toBe(5)
+    expect(v).toBeUndefined()
+  })
+
+  test("an asserted qualified name broken after its dot before a member named is ends at the following line break", () => {
+    const ns = { is: 1 }
+    let x = 1
+    const v = 5 as typeof ns.
+      is
+    x = 5
+
+    expect(x).toBe(5)
+    expect(v).toBe(5)
+  })
+
+  test("a type alias broken after its dot before a member named keyof ends at the following line break", () => {
+    const ns = { keyof: 1 }
+    let x = 1
+    type Member = typeof ns.
+      keyof
+    x = 5
+
+    expect(x).toBe(5)
+  })
+
+  test("a type alias broken after its dot before a member named asserts ends before a parenthesized statement", () => {
+    const ns = { asserts: 1 }
+    let x = 1
+    type Member = typeof ns.
+      asserts
+    (x = 5)
+
+    expect(x).toBe(5)
+  })
+
+  test("a method return type broken after its dot before a member named keyof ends before the body", () => {
+    const is = { keyof: 1 }
+    class Reader {
+      read(): typeof is.
+        keyof {
+        return 1
+      }
+    }
+
+    expect(new Reader().read()).toBe(1)
+  })
+})
