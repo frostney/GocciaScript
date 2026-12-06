@@ -5650,7 +5650,7 @@ var
   MemberStartOffset: Integer;
   KeyIdentifier: TGocciaExpression;
   KeyRange: TGocciaASTPartRange;
-  AssignSpan: TGocciaSourceSpan;
+  AssignSpan, SpreadSpan: TGocciaSourceSpan;
   RestThenComma: Boolean;
 begin
   RestThenComma := False;
@@ -5724,9 +5724,11 @@ begin
       if not IsGetter and not IsSetter and Match(gttSpread) then
       begin
         // Create a spread expression. Its span starts at the `...`; Line
-        // and Column stay the object's.
+        // and Column stay the object's. The span ends at the last token
+        // read, so it is taken before the argument is parsed.
+        SpreadSpan := SourceSpanAtPosition(MemberStartLine, MemberStartColumn);
         KeyExpression := TGocciaSpreadExpression.Create(AssignmentAllowIn,
-          SourceSpanAtPosition(MemberStartLine, MemberStartColumn));
+          SpreadSpan);
         ComputedProperties.Add(KeyExpression, nil); // nil value for spread
 
         // Track in source order
@@ -6188,6 +6190,7 @@ function TGocciaParser.ParseGetterExpressionImpl(
 var
   Line, Column: Integer;
   ReturnType: TGocciaTypeRangeArray;
+  GetterSpan: TGocciaSourceSpan;
   SavedActiveLabels, SavedActiveIterationLabels: TUnicodeStringList;
   SavedDirectLabelStart: Integer;
   SavedInAsyncFunction, SavedInGeneratorFunction: Integer;
@@ -6225,8 +6228,10 @@ begin
     SavedDirectLabelStart);
   OuterDirectEvalUsage := EnterDirectEvalScope;
   try
-    Result := TGocciaGetterExpression.Create(
-      ParseFunctionBodyBlock, SourceSpanAtPosition(Line, Column));
+    // Taken before the body is parsed: the span ends at the last token read.
+    GetterSpan := SourceSpanAtPosition(Line, Column);
+    Result := TGocciaGetterExpression.Create(ParseFunctionBodyBlock,
+      GetterSpan);
     Result.DirectEvalUsage := FDirectEvalUsage;
     Result.AddTypeRanges(ReturnType);
   finally
