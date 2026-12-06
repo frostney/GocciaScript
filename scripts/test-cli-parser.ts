@@ -2579,4 +2579,404 @@ console.log("Nesting limit...");
   }
 }
 
+// -- Comma after rest element in binding patterns (#2714) ---------------------
+
+console.log("Comma after rest element in binding patterns...");
+{
+  const ARRAY_REST_MSG = "Rest element must be the last element";
+  const OBJECT_REST_MSG = "Rest property must be the last property";
+
+  const rejected: ReadonlyArray<{
+    desc: string;
+    source: string;
+    args?: readonly string[];
+    messageIncludes: string;
+    line: number;
+    column: number;
+  }> = [
+    // Array binding patterns across every binding-pattern reader
+    {
+      desc: "const array binding pattern with trailing comma after rest",
+      source: "const [...r,] = [1, 2];\n",
+      messageIncludes: ARRAY_REST_MSG,
+      line: 1,
+      column: 8,
+    },
+    {
+      desc: "const array binding pattern with element then rest and trailing comma",
+      source: "const [a, ...r,] = [1, 2];\n",
+      messageIncludes: ARRAY_REST_MSG,
+      line: 1,
+      column: 11,
+    },
+    {
+      desc: "let array binding pattern with trailing comma after rest",
+      source: "let [...r,] = [1, 2];\n",
+      messageIncludes: ARRAY_REST_MSG,
+      line: 1,
+      column: 6,
+    },
+    {
+      desc: "var array binding pattern with trailing comma after rest",
+      source: "var [...r,] = [1, 2];\n",
+      args: ["--compat-var"],
+      messageIncludes: ARRAY_REST_MSG,
+      line: 1,
+      column: 6,
+    },
+    {
+      desc: "arrow parameter array binding pattern with trailing comma after rest",
+      source: "const f = ([...r,]) => r;\n",
+      messageIncludes: ARRAY_REST_MSG,
+      line: 1,
+      column: 13,
+    },
+    {
+      desc: "async arrow parameter array binding pattern with trailing comma after rest",
+      source: "const f = async ([...r,]) => r;\n",
+      messageIncludes: ARRAY_REST_MSG,
+      line: 1,
+      column: 19,
+    },
+    {
+      desc: "arrow parameter array binding pattern with default and trailing comma after rest",
+      source: "const f = ([...r,] = []) => r;\n",
+      messageIncludes: ARRAY_REST_MSG,
+      line: 1,
+      column: 13,
+    },
+    {
+      desc: "rest parameter containing array binding pattern with trailing comma after rest",
+      source: "const f = (...[...r,]) => r;\n",
+      messageIncludes: ARRAY_REST_MSG,
+      line: 1,
+      column: 16,
+    },
+    {
+      desc: "function parameter array binding pattern with trailing comma after rest",
+      source: "function f([...r,]) { return r; }\n",
+      args: ["--compat-function"],
+      messageIncludes: ARRAY_REST_MSG,
+      line: 1,
+      column: 13,
+    },
+    {
+      desc: "object method parameter array binding pattern with trailing comma after rest",
+      source: "const o = { m([...r,]) { return r; } };\n",
+      messageIncludes: ARRAY_REST_MSG,
+      line: 1,
+      column: 16,
+    },
+    {
+      desc: "setter parameter array binding pattern with trailing comma after rest",
+      source: "const o = { set x([...r,]) {} };\n",
+      messageIncludes: ARRAY_REST_MSG,
+      line: 1,
+      column: 20,
+    },
+    {
+      desc: "class constructor parameter array binding pattern with trailing comma after rest",
+      source: "class C { constructor([...r,]) {} }\n",
+      messageIncludes: ARRAY_REST_MSG,
+      line: 1,
+      column: 24,
+    },
+    {
+      desc: "for-of array binding pattern with trailing comma after rest",
+      source: "for (const [...r,] of [[1]]) {}\n",
+      messageIncludes: ARRAY_REST_MSG,
+      line: 1,
+      column: 13,
+    },
+    {
+      desc: "traditional for-init array binding pattern with trailing comma after rest",
+      source: "for (const [...r,] = [1]; false;) {}\n",
+      args: ["--compat-traditional-for-loop"],
+      messageIncludes: ARRAY_REST_MSG,
+      line: 1,
+      column: 13,
+    },
+    {
+      desc: "for-in array binding pattern with trailing comma after rest",
+      source: "for (const [...r,] in { a: 1 }) {}\n",
+      args: ["--compat-for-in-loop"],
+      messageIncludes: ARRAY_REST_MSG,
+      line: 1,
+      column: 13,
+    },
+    {
+      desc: "for-await-of array binding pattern with trailing comma after rest",
+      source: "for await (const [...r,] of [[1]]) {}\n",
+      messageIncludes: ARRAY_REST_MSG,
+      line: 1,
+      column: 19,
+    },
+    {
+      desc: "catch array binding pattern with trailing comma after rest",
+      source: "try { throw [1]; } catch ([...r,]) {}\n",
+      messageIncludes: ARRAY_REST_MSG,
+      line: 1,
+      column: 28,
+    },
+    {
+      desc: "nested array binding pattern with trailing comma after rest",
+      source: "const [[...r,]] = [[1]];\n",
+      messageIncludes: ARRAY_REST_MSG,
+      line: 1,
+      column: 9,
+    },
+    {
+      desc: "nested array rest inside array rest with trailing comma",
+      source: "const [...[...r,]] = [[1]];\n",
+      messageIncludes: ARRAY_REST_MSG,
+      line: 1,
+      column: 12,
+    },
+    {
+      desc: "nested array binding pattern with default and trailing comma after rest",
+      source: "const { a: [...r,] = [] } = {};\n",
+      messageIncludes: ARRAY_REST_MSG,
+      line: 1,
+      column: 13,
+    },
+    {
+      desc: "array binding pattern with element after rest reports positioned parser error",
+      source: "const [...r, a] = [1, 2];\n",
+      messageIncludes: ARRAY_REST_MSG,
+      line: 1,
+      column: 8,
+    },
+    {
+      desc: "array binding pattern with elision after rest reports positioned parser error",
+      source: "const [...r, ,] = [1, 2];\n",
+      messageIncludes: ARRAY_REST_MSG,
+      line: 1,
+      column: 8,
+    },
+    {
+      desc: "multiline array binding pattern with trailing comma after rest",
+      source: "const [\n  ...r,\n] = [1, 2];\n",
+      messageIncludes: ARRAY_REST_MSG,
+      line: 2,
+      column: 3,
+    },
+
+    // Object binding patterns across every binding-pattern reader
+    {
+      desc: "const object binding pattern with trailing comma after rest",
+      source: "const {...r,} = { a: 1 };\n",
+      messageIncludes: OBJECT_REST_MSG,
+      line: 1,
+      column: 8,
+    },
+    {
+      desc: "const object binding pattern with property then rest and trailing comma",
+      source: "const { a, ...r, } = { a: 1, b: 2 };\n",
+      messageIncludes: OBJECT_REST_MSG,
+      line: 1,
+      column: 12,
+    },
+    {
+      desc: "let object binding pattern with trailing comma after rest",
+      source: "let {...r,} = { a: 1 };\n",
+      messageIncludes: OBJECT_REST_MSG,
+      line: 1,
+      column: 6,
+    },
+    {
+      desc: "var object binding pattern with trailing comma after rest",
+      source: "var {...r,} = { a: 1 };\n",
+      args: ["--compat-var"],
+      messageIncludes: OBJECT_REST_MSG,
+      line: 1,
+      column: 6,
+    },
+    {
+      desc: "arrow parameter object binding pattern with trailing comma after rest",
+      source: "const f = ({...r,}) => r;\n",
+      messageIncludes: OBJECT_REST_MSG,
+      line: 1,
+      column: 13,
+    },
+    {
+      desc: "async arrow parameter object binding pattern with trailing comma after rest",
+      source: "const f = async ({...r,}) => r;\n",
+      messageIncludes: OBJECT_REST_MSG,
+      line: 1,
+      column: 19,
+    },
+    {
+      desc: "arrow parameter object binding pattern with default and trailing comma after rest",
+      source: "const f = ({...r,} = {}) => r;\n",
+      messageIncludes: OBJECT_REST_MSG,
+      line: 1,
+      column: 13,
+    },
+    {
+      desc: "object method parameter object binding pattern with trailing comma after rest",
+      source: "const o = { m({...r,}) { return r; } };\n",
+      messageIncludes: OBJECT_REST_MSG,
+      line: 1,
+      column: 16,
+    },
+    {
+      desc: "setter parameter object binding pattern with trailing comma after rest",
+      source: "const o = { set x({...r,}) {} };\n",
+      messageIncludes: OBJECT_REST_MSG,
+      line: 1,
+      column: 20,
+    },
+    {
+      desc: "class constructor parameter object binding pattern with trailing comma after rest",
+      source: "class C { constructor({...r,}) {} }\n",
+      messageIncludes: OBJECT_REST_MSG,
+      line: 1,
+      column: 24,
+    },
+    {
+      desc: "for-of object binding pattern with trailing comma after rest",
+      source: "for (const {...r,} of [{ a: 1 }]) {}\n",
+      messageIncludes: OBJECT_REST_MSG,
+      line: 1,
+      column: 13,
+    },
+    {
+      desc: "for-in object binding pattern with trailing comma after rest",
+      source: "for (const {...r,} in { a: 1 }) {}\n",
+      args: ["--compat-for-in-loop"],
+      messageIncludes: OBJECT_REST_MSG,
+      line: 1,
+      column: 13,
+    },
+    {
+      desc: "for-await-of object binding pattern with trailing comma after rest",
+      source: "for await (const {...r,} of [{ a: 1 }]) {}\n",
+      messageIncludes: OBJECT_REST_MSG,
+      line: 1,
+      column: 19,
+    },
+    {
+      desc: "catch object binding pattern with trailing comma after rest",
+      source: "try { throw { a: 1 }; } catch ({...r,}) {}\n",
+      messageIncludes: OBJECT_REST_MSG,
+      line: 1,
+      column: 33,
+    },
+    {
+      desc: "nested object binding pattern with trailing comma after rest",
+      source: "const { a: { ...r, } } = { a: { x: 1 } };\n",
+      messageIncludes: OBJECT_REST_MSG,
+      line: 1,
+      column: 14,
+    },
+    {
+      desc: "object binding pattern nested inside array binding pattern with trailing comma after rest",
+      source: "const [{ ...r, }] = [{ x: 1 }];\n",
+      messageIncludes: OBJECT_REST_MSG,
+      line: 1,
+      column: 10,
+    },
+    {
+      desc: "object binding pattern with property after rest reports positioned parser error",
+      source: "const {...r, a} = { a: 1 };\n",
+      messageIncludes: OBJECT_REST_MSG,
+      line: 1,
+      column: 8,
+    },
+    {
+      desc: "multiline object binding pattern with trailing comma after rest",
+      source: "const {\n  ...r,\n} = { a: 1 };\n",
+      messageIncludes: OBJECT_REST_MSG,
+      line: 2,
+      column: 3,
+    },
+
+    // Existing guards that must keep their exact messages and positions
+    {
+      desc: "array assignment pattern with trailing comma after rest",
+      source: "let r; [...r,] = [1, 2];\n",
+      messageIncludes: ARRAY_REST_MSG,
+      line: 1,
+      column: 9,
+    },
+    {
+      desc: "object assignment pattern with trailing comma after rest",
+      source: "let r; ({...r,} = { a: 1 });\n",
+      messageIncludes: OBJECT_REST_MSG,
+      line: 1,
+      column: 10,
+    },
+    {
+      desc: "arrow rest parameter with trailing comma keeps parameter-list error",
+      source: "const f = (...r,) => r;\n",
+      messageIncludes: 'Expected ")" after parameters',
+      line: 1,
+      column: 16,
+    },
+  ];
+
+  for (const { desc, source, args, messageIncludes, line, column } of rejected)
+    assertSyntaxError(source, desc, [...(args ?? [])], {
+      messageIncludes,
+      line,
+      column,
+    });
+
+  // TypeScript sources with type annotations on the pattern
+  const tsRejected: ReadonlyArray<{
+    desc: string;
+    source: string;
+    messageIncludes: string;
+    line: number;
+    column: number;
+  }> = [
+    {
+      desc: "typed const array binding pattern with trailing comma after rest",
+      source: "const [...r,]: number[] = [1, 2];\n",
+      messageIncludes: ARRAY_REST_MSG,
+      line: 1,
+      column: 8,
+    },
+    {
+      desc: "typed const object binding pattern with trailing comma after rest",
+      source: "const {...r,}: { a: number } = { a: 1 };\n",
+      messageIncludes: OBJECT_REST_MSG,
+      line: 1,
+      column: 8,
+    },
+    {
+      desc: "typed arrow array binding pattern with trailing comma after rest",
+      source: "const f = ([...r,]: number[]) => r;\n",
+      messageIncludes: ARRAY_REST_MSG,
+      line: 1,
+      column: 13,
+    },
+    {
+      desc: "typed arrow object binding pattern with trailing comma after rest",
+      source: "const f = ({...r,}: { a: number }) => r;\n",
+      messageIncludes: OBJECT_REST_MSG,
+      line: 1,
+      column: 13,
+    },
+    {
+      desc: "generic arrow array binding pattern with trailing comma after rest",
+      source: "const f = <T>([...r,]: T[]) => r;\n",
+      messageIncludes: ARRAY_REST_MSG,
+      line: 1,
+      column: 16,
+    },
+  ];
+
+  const tmp = mkdtemp("goccia-binding-rest-comma-");
+  try {
+    for (const { desc, source, messageIncludes, line, column } of tsRejected) {
+      const path = join(tmp, "case.ts");
+      writeFileSync(path, source);
+      assertSyntaxError("", desc, [path], { messageIncludes, line, column });
+    }
+  } finally {
+    clean(tmp);
+  }
+}
+
 console.log("\nAll test-cli-parser.ts tests passed.");

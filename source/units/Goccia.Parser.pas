@@ -14973,6 +14973,13 @@ begin
         RestSpan := Previous.Span;
         Pattern := ParsePattern;
         Elements.Add(TGocciaRestDestructuringPattern.Create(Pattern, RestSpan));
+        // ES2026 §14.3.3: BindingRestElement ends ArrayBindingPattern with no
+        // trailing comma or further elements.
+        if Check(gttComma) then
+          raise TGocciaSyntaxError.Create('Rest element must be the last element',
+            RestSpan.StartLine, RestSpan.StartColumn, FFileName, FSourceLines,
+            SSuggestDestructuringInvalidTarget);
+        Break;
       end
       else
       begin
@@ -15035,6 +15042,13 @@ begin
         Pattern := ParsePattern;
         Prop := TGocciaDestructuringProperty.Create('', TGocciaRestDestructuringPattern.Create(Pattern, RestSpan));
         Properties.Add(Prop);
+        // ES2026 §14.3.3: BindingRestProperty ends ObjectBindingPattern with
+        // no trailing comma or further properties.
+        if Check(gttComma) then
+          raise TGocciaSyntaxError.Create('Rest property must be the last property',
+            RestSpan.StartLine, RestSpan.StartColumn, FFileName, FSourceLines,
+            SSuggestDestructuringInvalidTarget);
+        Break;
       end
       else
       begin
