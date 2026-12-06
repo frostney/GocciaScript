@@ -1,6 +1,6 @@
 /*---
 description: Parenthesized destructuring targets inside a with scope do not infer names for anonymous defaults
-features: [with, destructuring, Function.name]
+features: [with, destructuring, Function.name, compat-non-strict-mode]
 ---*/
 
 describe("parenthesized destructuring targets inside a with scope", () => {

@@ -31,4 +31,11 @@ describe("destructuring targets with TypeScript assertions and default functions
 
     expect(x.name).toBe("x");
   });
+
+  test("unparenthesized as assertion on a destructuring target still infers default name", () => {
+    let x: any;
+    [x as any = () => {}] = [];
+
+    expect(x.name).toBe("x");
+  });
 });

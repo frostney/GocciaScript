@@ -8770,8 +8770,7 @@ var Save, V, It, I, J, K, Tmp, Exc, H, RS: Integer; OP: TGocciaObjectDestructuri
   begin
     if Rf.Kind = 5 then
     begin
-      { 13.15.5.5 / 13.15.5.6 / 8.4.4 / 8.4.5: an identifier through the with chain; NamedEvaluation applies
-        only when IsIdentifierRef of the target is true, PutValue last }
+      { 13.15.5.5 / 13.15.5.6: an identifier through the with chain; PutValue last }
       if Pat is TGocciaAssignmentDestructuringPattern then
       begin
         AD := TGocciaAssignmentDestructuringPattern(Pat);

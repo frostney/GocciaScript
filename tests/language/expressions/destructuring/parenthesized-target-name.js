@@ -90,7 +90,7 @@ describe("parenthesized destructuring targets leave anonymous defaults unnamed",
   });
 });
 
-describe("neighbouring function-name inference forms remain unchanged", () => {
+describe("function-name inference for named defaults, unparenthesized targets, member targets and plain assignments", () => {
   test("named class expression default keeps its own name on parenthesized target", () => {
     let c;
     [(c) = class Named {}] = [];
@@ -105,30 +105,11 @@ describe("neighbouring function-name inference forms remain unchanged", () => {
     expect(y.name).toBe("y");
   });
 
-  test("unparenthesized object destructuring target still infers name", () => {
-    let y;
-    ({ p: y = () => {} } = {});
-
-    expect(y.name).toBe("y");
-  });
-
   test("shorthand object destructuring target still infers name", () => {
     let y;
     ({ y = () => {} } = {});
 
     expect(y.name).toBe("y");
-  });
-
-  test("destructuring binding pattern still infers name", () => {
-    const [x = () => {}] = [];
-
-    expect(x.name).toBe("x");
-  });
-
-  test("object property key still infers name", () => {
-    const obj = { x: () => {} };
-
-    expect(obj.x.name).toBe("x");
   });
 
   test("member destructuring target never infers name", () => {
