@@ -1,5 +1,5 @@
 /*---
-description: Parenthesized destructuring targets do not infer names for anonymous function, async function, or generator defaults
+description: Parenthesized destructuring targets do not infer names for anonymous function or generator defaults
 features: [compat-function, destructuring, Function.name]
 ---*/
 
