@@ -2355,6 +2355,77 @@ console.log("Arrow return types that are function or constructor types...");
   }
 }
 
+// -- Expressions inside type syntax (computed keys and defaults) -----------------
+
+console.log("Expressions inside type syntax (computed keys and defaults)...");
+{
+  // #2729: computed property keys and parameter/destructuring defaults inside
+  // type syntax are stepped over as expressions, while type syntax outside or
+  // after them — and index signatures / mapped types — remains validated.
+  const rejected = [
+    {
+      desc: "call in member type after a computed key holding '<'",
+      source: "let x: { [a < b]: number(1) };\n",
+      message: 'Unexpected "(" after the type "number"',
+      line: 1,
+      column: 25,
+    },
+    {
+      desc: "two type names after a computed key holding '<'",
+      source: "let x: { [a < b]: string number };\n",
+      message: 'Unexpected "number" after the type "string"',
+      line: 1,
+      column: 26,
+    },
+    {
+      desc: "two type names in a parameter after a default holding '<'",
+      source: "const f = (): (x = a < b, y: string number) => number => 5;\n",
+      message: 'Unexpected "number" after the type "string"',
+      line: 1,
+      column: 37,
+    },
+    {
+      desc: "two type names in the type annotation after a computed-key binding parameter",
+      source: "const f = (): ({ [a < b]: z }: string number) => number => 5;\n",
+      message: 'Unexpected "number" after the type "string"',
+      line: 1,
+      column: 39,
+    },
+    {
+      desc: "'<<' inside a mapped type constraint stays rejected",
+      source: "let x: { [K in a << b]: number };\n",
+      message: '"<<" is not valid type syntax',
+      line: 1,
+      column: 18,
+    },
+  ] as const;
+
+  const tmp = mkdtemp("goccia-expr-in-type-syntax-");
+  try {
+    for (const { desc, source, message, line, column } of rejected) {
+      const path = join(tmp, "rejected.ts");
+      writeFileSync(path, source);
+      assertSyntaxError("", desc, [path], {
+        messageIncludes: message,
+        line,
+        column,
+      });
+    }
+
+    // Under ASI, skipping a type alias must not lex a leading '/' on the next
+    // line as a division operator.
+    const asiPath = join(tmp, "asi-regex.ts");
+    writeFileSync(asiPath, 'type F = number\n/abc/.test("abc")\nconsole.log("ok");\n');
+    const asiRes = runLoaderJson("", ["--compat-asi", asiPath]);
+    if (asiRes.exitCode !== 0 || asiRes.json.ok !== true)
+      throw new Error(`ASI regex after type alias: expected exit 0, got exit ${asiRes.exitCode} ${JSON.stringify(asiRes.json.error)}`);
+    if (normalizeLineEndings(asiRes.json.output) !== "ok\n")
+      throw new Error(`ASI regex after type alias: expected "ok\\n", got ${JSON.stringify(asiRes.json.output)}`);
+  } finally {
+    clean(tmp);
+  }
+}
+
 // -- Line break before is, as and satisfies --------------------------------------
 
 console.log("Line break before is, as and satisfies...");
