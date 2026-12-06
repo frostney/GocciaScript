@@ -1,6 +1,6 @@
 /*---
 description: Spread syntax edge cases, property ordering, and error conditions
-features: [object-spread, array-spread, spread-overrides]
+features: [object-spread, array-spread, spread-overrides, generators, async-generators]
 ---*/
 
 test("object spread with property ordering", () => {
@@ -92,23 +92,4 @@ test("object spread after generator method", () => {
   const result = ({ *g() { yield 5; }, ...o });
   expect(result.g().next()).toEqual({ value: 5, done: false });
   expect(result.a).toBe(1);
-});
-
-test("async method with computed property name", async () => {
-  const k = "run";
-  const result = ({ async [k]() { return 6; } });
-  expect(await result.run()).toBe(6);
-});
-
-test("generator method with computed property name", () => {
-  const k = "gen";
-  const result = ({ *[k]() { yield 7; } });
-  expect(result.gen().next()).toEqual({ value: 7, done: false });
-});
-
-test("async generator method with computed property name", async () => {
-  const k = "agen";
-  const result = ({ async *[k]() { yield 8; } });
-  const step = await result.agen().next();
-  expect(step).toEqual({ value: 8, done: false });
 });

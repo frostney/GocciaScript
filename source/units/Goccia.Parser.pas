@@ -5735,7 +5735,8 @@ begin
       end;
 
       // Handle spread syntax: ...obj
-      // ES2026 §13.2.5: a spread property cannot follow `async`, `*`, `get` or `set`.
+      // ES2026 §13.2.5, §15.4: `async`, `*`, `get` and `set` begin a
+      // MethodDefinition, whose ClassElementName cannot be `...`.
       if not IsAsync and not IsGenerator and not IsGetter and not IsSetter and
          Match(gttSpread) then
       begin
