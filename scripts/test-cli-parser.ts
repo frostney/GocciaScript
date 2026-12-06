@@ -2622,13 +2622,10 @@ console.log("Non-null assertion division in scans (.ts vs .js)...");
       writeFileSync(jsFile, source);
       writeFileSync(tsFile, source);
 
-      const jsRes = runLoaderJson("", [...extraArgs, jsFile]);
-      if (jsRes.exitCode !== 1 || jsRes.json.error?.type !== "SyntaxError" ||
-          !String(jsRes.json.error?.message ?? "").includes(expectedMessage) ||
-          jsRes.json.error?.line !== expectedLine)
-        throw new Error(
-          `${desc} in .js should stay a SyntaxError ("${expectedMessage}") at line ${expectedLine}, got exit ${jsRes.exitCode} ${JSON.stringify(jsRes.json.error)}`,
-        );
+      assertSyntaxError("", `${desc} in .js`, [...extraArgs, jsFile], {
+        messageIncludes: expectedMessage,
+        line: expectedLine,
+      });
 
       const tsRes = runLoaderJson("", [...extraArgs, tsFile]);
       if (tsRes.exitCode !== 0 || normalizeLineEndings(tsRes.json.output) !== expectedOutput)
