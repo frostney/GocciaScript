@@ -123,10 +123,11 @@ A node carries the flags its kind is laid out by, and no others:
 Names and literal values stay out of the tree, as in the statement view: a
 rule slices them from `source`, so a string literal's quote character is
 `source[node.start]`. A `Parameter` covers its type annotation and default
-value; a class member covers its decorators and modifiers; a `Property`
-covers its key and value. A method's parameters and body are children of its
-`Property` or `MethodDefinition`, and a function declaration's of the
-declaration.
+value, and a rest parameter its `...`; a `SpreadElement` and a `RestElement`
+cover their `...` and argument; a class member covers its decorators and
+modifiers; a `Property` covers its key and value. A method's parameters and
+body are children of its `Property` or `MethodDefinition`, and a function
+declaration's of the declaration.
 
 A specifier covers the whole of `d`, `* as ns`, `b as bb` or `f as g`, a `type`
 modifier and a string-literal name included, so the text between the last one
