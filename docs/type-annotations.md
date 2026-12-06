@@ -216,6 +216,19 @@ type Pair<T>=[T, T];
 
 In an expression `>=`, `>>=` and `>>>=` stay single operators: `a<b>=c` compares `a < b` with `c`. A `>>=` or `>>>=` with more `>` than there are open lists, as in `const xs: Array<number>>=[]`, is a `SyntaxError`.
 
+## Function and Constructor Return Types on Arrows
+
+An arrow function's return type can be an unparenthesized function, generic function, or constructor (`new` or `abstract new`) type, or a type predicate (`a is ...`, `asserts a is ...`, `this is ...`, `asserts this is ...`) whose target type is one of those, including nested function return types and function types inside a conditional return type's `extends`, `?`, or `:` clauses. Each `=>` that belongs to one of those types stays inside the return type; the arrow function's own `=>` is the one after the complete return type:
+
+```typescript
+const make = (): (x: number) => number => (x) => x * 2;
+const generic = (): <T>(x: T) => T => (x) => x;
+const ctor = (): abstract new () => object => Object;
+const isFn = (a: unknown): a is (x: number) => void => typeof a === "function";
+```
+
+A parenthesized group at the start of a type followed by `=>` is read as a function type when its whole token list forms a valid parameter list — including a single name such as `(x)` or a destructuring pattern such as `({ a: number })` or `([number, string])` — so `(): (x) => y`, `(): ({ a: number }) => ...`, and `(): ([number, string]) => ...` with no second `=>` are `SyntaxError`s. A member whose key starts with `[`, a name, and `in` is read as a mapped type rather than a computed property key, so a parenthesized group that holds one (such as `({ [K in string[]]: number })` or `({ [K in Keys]: number })`) stays a parenthesized return type; TypeScript reads such a group as a parameter list when the rest of the key is an expression (for example `({ [a in b]: z }) => number`), and GocciaScript does not. A parenthesized group that is not a valid parameter list — such as `(): ((x: number) => number) => ...`, `(): (number | string) => ...`, or `(): ({ a: number; b: string }) => ...` — stays a parenthesized return type, and the `=>` after it opens the arrow body. Unlike TypeScript, which commits to a function type from the group's first parameter and reports errors on the rest, GocciaScript checks the whole group, so invalid parameter forms that TypeScript rejects — such as `(x, 1)`, `(...this)`, `(readonly this: T)`, `(this?: T)`, and `(this = 1)` — stay parenthesized return types. In a plain type predicate (`a is ...`, `this is ...`), a function or constructor type after `is` keeps its `=>` only when `is` sits on the same line as its target. TypeScript rejects a line break before that `is`; GocciaScript does not, and without `--compat-asi` it reads the first `=>` after the line break as the start of the arrow body, so `(a: unknown): a` followed on the next line by `is new () => object => true` returns the function `object => true`. Under `--compat-asi`, a line break before the `is` of a plain predicate ends the type, which is a `SyntaxError` whatever follows; without it, a plain predicate with any other type still spans the line break. After `asserts a` or `asserts this`, `is` may start the next line, with `--compat-asi` too.
+
 ## Arrow Return Types in Conditionals
 
 Inside a conditional's consequent, `(x) : y => z` reads two ways: an arrow with return type `y`, or the parenthesized expression `(x)`, the conditional's `:`, and an alternate arrow `y => z`. GocciaScript follows TypeScript's rule: there, the return-typed arrow is kept only when the `:` that closes the conditional follows its body. One `:` is needed for each consequent the arrow is nested in. Otherwise the group is a parenthesized expression, so plain JavaScript such as minified `c ? (l) => ({ a: 1 }) : (l) => 2` parses as written.
@@ -241,7 +254,7 @@ The type ends at the first operator the expression can go on with. `|` and `&` a
 
 A word after a `.`, and the name a `typeof` query reads, is a name whatever it spells. So `v as typeof shapes.keyof - 1` subtracts, `v as ns.extends ? a : b` is a conditional expression, `v as typeof is` asserts to the type of `is` rather than ending the assertion at `is`, and `id as typeof number<string>` passes type arguments to the binding `number`.
 
-An assignment operator ends the type too and assigns to the asserted target, the shift and bitwise ones included: `total as number >>= 1` shifts `total`. TypeScript accepts only the parenthesized form, `(total as number) >>= 1`.
+An assignment operator ends the type too and assigns to the asserted target, the shift and bitwise ones included: `total as number >>= 1` shifts `total`. TypeScript accepts only the parenthesized form, `(total as number) >>= 1`. Erasure keeps those parentheses, as Node's type stripping does, so `(x as any) = () => {}` and `[(x as any) = () => {}] = []` leave the function unnamed (`x.name` is `""`), while the JavaScript that TypeScript emits drops them and names it `x`.
 
 As in TypeScript, a variable or a property that is the target of a `for...of` or `for...in` loop may carry an assertion without parentheses, which is erased like any other: `for (item as Item of items)` assigns each element to `item`. GocciaScript erases one on a destructuring target the same way, and an `as const` on any target; TypeScript parses both and then reports them. On a loop target the asserted type ends at the loop's `of` or `in` as well, once it is complete: in `for (item as typeof of of items)` the first `of` names the queried value. A `for...in` loop still needs [`--compat-for-in-loop`](language.md#forin-loop).
 
