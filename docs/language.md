@@ -118,7 +118,7 @@ class C {
 - Class declarations and expressions.
 - Constructor, instance methods, static methods.
 - Getters and setters.
-- Private fields and methods (`#field`).
+- Private fields, methods, accessors, and brand checks (`#field in obj`; a private member access such as `this.#field in obj` reads the field and tests its value as an ordinary property key).
 - Static properties.
 - Static blocks (`static { ... }`).
 - Inheritance with `extends` and `super`.

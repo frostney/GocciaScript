@@ -451,7 +451,8 @@ begin
   else if ANode is TGocciaCallExpression then
     Result := 'CallExpression'
   else if (ANode is TGocciaMemberExpression) or
-          (ANode is TGocciaPrivateMemberExpression) then
+          (ANode is TGocciaPrivateMemberExpression) or
+          (ANode is TGocciaPrivateIdentifierExpression) then
     Result := 'MemberExpression'
   else if ANode is TGocciaArrayExpression then
     Result := 'ArrayExpression'
@@ -490,8 +491,8 @@ begin
     Result := 'NewExpression'
   else if ANode is TGocciaThisExpression then
   begin
-    { `#x in o` has no receiver in the source: the parser puts a `this` at
-      the `#` so the brand check has an object to test. }
+    { Synthetic `this` receivers placed at the same offset as their private
+      member have no `this` token in the source. }
     if (AParent is TGocciaPrivateMemberExpression) and
        (ANode.Span.StartOffset = AParent.Span.StartOffset) then
       Result := ''
@@ -824,6 +825,11 @@ begin
   begin
     Report(anfComputed, False);
     Report(anfOptional, TGocciaPrivateMemberExpression(ANode).Optional);
+  end
+  else if ANode is TGocciaPrivateIdentifierExpression then
+  begin
+    Report(anfComputed, False);
+    Report(anfOptional, False);
   end
   else if ANode is TGocciaCallExpression then
     Report(anfOptional, TGocciaCallExpression(ANode).Optional)

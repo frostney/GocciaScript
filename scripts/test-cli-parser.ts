@@ -2198,6 +2198,7 @@ console.log("Private-name membership test beside relational operators...");
     { desc: "a membership test as the right operand of '<'", expression: "1 < #x in o" },
     { desc: "a second membership test after '<'", expression: "#x in o < #y in p" },
     { desc: "a private name as the right operand of in", expression: "#x in o in #y" },
+    { desc: "a parenthesized private name as the left operand of in", expression: "(#x) in o" },
   ] as const;
 
   for (const { desc, expression } of rightOperands)

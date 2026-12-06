@@ -6929,14 +6929,14 @@ var Save, L, R: Integer; J: Integer; Op: TOp; V: TValue;
 begin
   NoBareYield(E.Left);
   NoBareYield(E.Right);
-  if (E.Operator = gttIn) and (E.Left is TGocciaPrivateMemberExpression) then
+  if (E.Operator = gttIn) and (E.Left is TGocciaPrivateIdentifierExpression) then
   begin
-    { #x in obj (ergonomic brand check) }
+    { ES2026 §13.10.1 RelationalExpression : PrivateIdentifier in ShiftExpression }
     Save := FS.FreeReg;
     R := AllocReg;
     ExprTo(E.Right, R);
     L := AllocReg;
-    LoadIdent(PrivKeyName(TGocciaPrivateMemberExpression(E.Left).PrivateName), L);
+    LoadIdent(PrivKeyName(TGocciaPrivateIdentifierExpression(E.Left).Name), L);
     Emit(Ins(opPrivIn, Dest, R, L));
     FreeTo(Save);
     Exit;
