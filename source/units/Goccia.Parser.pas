@@ -5568,6 +5568,7 @@ var
   Elements: TObjectList<TGocciaExpression>;
   Line, Column: Integer;
   RestThenComma: Boolean;
+  SpreadSpan: TGocciaSourceSpan;
 begin
   RestThenComma := False;
   Line := Previous.Line;
@@ -5584,9 +5585,13 @@ begin
       end
       else if Match(gttSpread) then
       begin
-        // Spread expression: ...array
+        // Spread expression: ...array. The span of the `...` is read before
+        // the argument is parsed: Pascal does not fix the order a call's
+        // arguments are evaluated, and after the parse Previous is the
+        // argument's last token.
+        SpreadSpan := Previous.Span;
         Elements.Add(TGocciaSpreadExpression.Create(AssignmentAllowIn,
-          Previous.Span));
+          SpreadSpan));
         if Check(gttComma) then
           RestThenComma := True;
       end
@@ -15182,6 +15187,7 @@ var
   ValueExpr: TGocciaExpression;
   TargetSpan: TGocciaSourceSpan;
   Target: TGocciaExpression;
+  TargetPattern: TGocciaIdentifierDestructuringPattern;
 begin
   if Assigned(AExpr) and AExpr.Parenthesized and
      ((AExpr is TGocciaArrayExpression) or
@@ -15199,6 +15205,7 @@ begin
     IdentifierExpr := TGocciaIdentifierExpression(AExpr);
     CheckStrictAssignmentName(IdentifierExpr.Name, AExpr.Line, AExpr.Column);
     Result := TGocciaIdentifierDestructuringPattern.Create(IdentifierExpr.Name, AExpr.Span);
+    Result.CopyWrappersFrom(AExpr);
   end
   else if AExpr is TGocciaAssignmentExpression then
   begin
@@ -15211,8 +15218,10 @@ begin
       TargetSpan := AssignmentExpr.Target.Span
     else
       TargetSpan := AExpr.Span;
+    TargetPattern := TGocciaIdentifierDestructuringPattern.Create(AssignmentExpr.Name, TargetSpan);
+    TargetPattern.CopyWrappersFrom(AssignmentExpr.Target);
     Result := TGocciaAssignmentDestructuringPattern.Create(
-      TGocciaIdentifierDestructuringPattern.Create(AssignmentExpr.Name, TargetSpan),
+      TargetPattern,
       AssignmentExpr.Value,
       AExpr.Span
     );
@@ -15259,6 +15268,7 @@ begin
     end;
 
     Result := TGocciaArrayDestructuringPattern.Create(Elements, AExpr.Span);
+    Result.CopyWrappersFrom(AExpr);
   end
   else if AExpr is TGocciaObjectExpression then
   begin
@@ -15351,6 +15361,7 @@ begin
     end;
 
     Result := TGocciaObjectDestructuringPattern.Create(Properties, AExpr.Span);
+    Result.CopyWrappersFrom(AExpr);
   end
   else if AExpr is TGocciaMemberExpression then
   begin
