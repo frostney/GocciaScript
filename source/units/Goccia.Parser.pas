@@ -13263,6 +13263,9 @@ begin
          HasLineTerminatorBeforePeek and Assigned(PreviousTypeToken) and
          not TypeOperatorExpectsOperand(PreviousTypeToken) and
          not TypeOperatorContinuesType(Peek) and
+         not ((FunctionTypeStage = ftsAfterAssertsTarget) and
+              (TokenType = gttIdentifier) and
+              (Peek.Lexeme = KEYWORD_IS)) and
          not ContinuesQualifiedTypeName(PreviousTypeToken, PreviousIsName,
            OpenerFollowsImport) then
         Exit;

@@ -2238,28 +2238,40 @@ console.log("Arrow return types that are function or constructor types...");
     },
   ] as const;
 
-  // Forms TypeScript reads as function types and rejects, which GocciaScript
-  // reads as parenthesized return types, matching main.
-  const parenthesizedTypeLenience = [
+  // The first four are forms TypeScript reads as function types and rejects,
+  // which GocciaScript reads as parenthesized return types, matching main.
+  // The last entry is valid TypeScript that needs `--compat-asi` to verify
+  // that `asserts x` followed by `is` on the next line continues under ASI.
+  const runningForms = [
     {
       desc: "rest 'this' parameter (rejected by TypeScript, read here as parenthesized type as on main)",
       source: "const f = (): (...this) => number => (x) => x;\nconsole.log(typeof f()(1));\n",
       output: "function\n",
+      args: [] as string[],
     },
     {
       desc: "modified 'this' parameter (rejected by TypeScript, read here as parenthesized type as on main)",
       source: "const f = (): (readonly this: unknown) => number => (x) => x;\nconsole.log(typeof f()(1));\n",
       output: "function\n",
+      args: [] as string[],
     },
     {
       desc: "optional 'this' parameter (rejected by TypeScript, read here as parenthesized type as on main)",
       source: "const f = (): (this?: unknown) => number => (x) => x;\nconsole.log(typeof f()(1));\n",
       output: "function\n",
+      args: [] as string[],
     },
     {
       desc: "initialized 'this' parameter (rejected by TypeScript, read here as parenthesized type as on main)",
       source: "const f = (): (this = 1) => number => (x) => x;\nconsole.log(typeof f()(1));\n",
       output: "function\n",
+      args: [] as string[],
+    },
+    {
+      desc: "assertion predicate with 'is' on the next line under ASI (valid TypeScript)",
+      source: "const f = (x: unknown): asserts x\nis (y: number) => void => {};\nf(1);\nconsole.log('ok');\n",
+      output: "ok\n",
+      args: ["--compat-asi"],
     },
   ] as const;
 
@@ -2274,10 +2286,10 @@ console.log("Arrow return types that are function or constructor types...");
         column,
       });
     }
-    for (const { desc, source, output } of parenthesizedTypeLenience) {
+    for (const { desc, source, output, args } of runningForms) {
       const path = join(tmp, "boundary.ts");
       writeFileSync(path, source);
-      const res = runLoaderJson("", [path]);
+      const res = runLoaderJson("", [...args, path]);
       if (res.exitCode !== 0 || res.json.ok !== true)
         throw new Error(`${desc}: expected exit 0, got exit ${res.exitCode} ${JSON.stringify(res.json.error)}`);
       if (normalizeLineEndings(res.json.output) !== output)
