@@ -100,8 +100,11 @@ its specifiers (below), and each attribute of its `with` clause an
 children. A type-only import or re-export reports no `ImportAttribute`: it is
 erased without its `with` clause being read, and TypeScript rejects
 attributes there. An
-assertion wraps the expression it asserts and covers its type, so in
-`f(a as T)` the argument ends after `T`; the type is its second child.
+assertion wraps the expression or assignment target it asserts and covers its
+type, so in `f(a as T)` the argument ends after `T`; the type is its second
+child. A loop or destructuring target keeps its assertions and its
+parentheses, with or without each other, as in `for (x as T of xs)`,
+`[(x as T)] = a` or `[(x) = 1] = a`.
 
 A node carries the flags its kind is laid out by, and no others:
 

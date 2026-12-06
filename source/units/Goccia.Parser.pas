@@ -482,6 +482,8 @@ type
       const ALexicalGoal: TGocciaLexicalGoal);
     function TokenRequiresFollowingOperand(
       const ATokenType: TGocciaTokenType): Boolean;
+    function TokenExpectsFollowingOperand(
+      const APreviousType, ACurrentType: TGocciaTokenType): Boolean;
     // TC39 Pattern Matching
     function ParseMatchExpression: TGocciaMatchExpression;
     function ParseMatchPattern: TGocciaMatchPattern;
@@ -797,21 +799,23 @@ type
   TGocciaSourceLinesFunc = function: TStringList of object;
 
 const
+  // ES2026 §13.15 Assignment Operators (all sixteen assignment tokens).
+  ASSIGNMENT_OPERATOR_TOKENS = [
+    gttAssign, gttPlusAssign, gttMinusAssign, gttStarAssign, gttSlashAssign,
+    gttPercentAssign, gttPowerAssign, gttNullishCoalescingAssign,
+    gttLogicalAndAssign, gttLogicalOrAssign,
+    gttBitwiseAndAssign, gttBitwiseOrAssign, gttBitwiseXorAssign,
+    gttLeftShiftAssign, gttRightShiftAssign, gttUnsignedRightShiftAssign];
+
   EXPRESSION_ONLY_TYPE_ARGUMENT_TOKENS: TGocciaTokenTypeSet = [
     gttAnd, gttOr, gttNullishCoalescing, gttNot,
     gttPlus, gttMinus, gttStar, gttSlash, gttPercent, gttPower,
     gttEqual, gttNotEqual, gttLooseEqual, gttLooseNotEqual,
     gttLessEqual, gttGreaterEqual,
-    gttAssign, gttPlusAssign, gttMinusAssign, gttStarAssign, gttSlashAssign,
-    gttPercentAssign, gttPowerAssign, gttNullishCoalescingAssign,
-    gttLogicalAndAssign, gttLogicalOrAssign,
-    gttBitwiseXor, gttBitwiseNot,
-    gttBitwiseAndAssign, gttBitwiseOrAssign, gttBitwiseXorAssign,
-    gttLeftShift, gttLeftShiftAssign, gttRightShiftAssign,
-    gttUnsignedRightShiftAssign,
+    gttBitwiseXor, gttBitwiseNot, gttLeftShift,
     gttIncrement, gttDecrement, gttInstanceof, gttIn, gttDelete,
     gttOptionalChaining, gttSemicolon, gttRegex, gttAt, gttHash, gttSpread,
-    gttEOF];
+    gttEOF] + ASSIGNMENT_OPERATOR_TOKENS;
 
 { TGocciaPrivateClassContext }
 
@@ -5580,6 +5584,7 @@ var
   Elements: TObjectList<TGocciaExpression>;
   Line, Column: Integer;
   RestThenComma: Boolean;
+  SpreadSpan: TGocciaSourceSpan;
 begin
   RestThenComma := False;
   Line := Previous.Line;
@@ -5596,9 +5601,13 @@ begin
       end
       else if Match(gttSpread) then
       begin
-        // Spread expression: ...array
+        // Spread expression: ...array. The span of the `...` is read before
+        // the argument is parsed: Pascal does not fix the order a call's
+        // arguments are evaluated, and after the parse Previous is the
+        // argument's last token.
+        SpreadSpan := Previous.Span;
         Elements.Add(TGocciaSpreadExpression.Create(AssignmentAllowIn,
-          Previous.Span));
+          SpreadSpan));
         if Check(gttComma) then
           RestThenComma := True;
       end
@@ -6733,14 +6742,11 @@ end;
 function TGocciaParser.UnguardedAssignment: TGocciaExpression;
 var
   Left: TGocciaExpression;
+  NextType: TGocciaTokenType;
 begin
   Left := Conditional;
-  if PeekWithLexicalGoal(glgInputElementDiv).TokenType in [gttArrow, gttAssign,
-    gttPlusAssign, gttMinusAssign, gttStarAssign, gttSlashAssign,
-    gttPercentAssign, gttPowerAssign, gttNullishCoalescingAssign,
-    gttLogicalAndAssign, gttLogicalOrAssign, gttBitwiseAndAssign,
-    gttBitwiseOrAssign, gttBitwiseXorAssign, gttLeftShiftAssign,
-    gttRightShiftAssign, gttUnsignedRightShiftAssign] then
+  NextType := PeekWithLexicalGoal(glgInputElementDiv).TokenType;
+  if (NextType = gttArrow) or (NextType in ASSIGNMENT_OPERATOR_TOKENS) then
     Exit(UnguardedAssignmentRest(Left));
   Result := Left;
 end;
@@ -6817,11 +6823,7 @@ begin
     end;
   end;
 
-  if PeekWithLexicalGoal(glgInputElementDiv).TokenType in [gttAssign, gttPlusAssign, gttMinusAssign,
-    gttStarAssign, gttSlashAssign, gttPercentAssign, gttPowerAssign,
-    gttNullishCoalescingAssign, gttLogicalAndAssign, gttLogicalOrAssign,
-    gttBitwiseAndAssign, gttBitwiseOrAssign, gttBitwiseXorAssign,
-    gttLeftShiftAssign, gttRightShiftAssign, gttUnsignedRightShiftAssign] then
+  if PeekWithLexicalGoal(glgInputElementDiv).TokenType in ASSIGNMENT_OPERATOR_TOKENS then
   begin
     OperatorToken := Advance;
     Operator := OperatorToken.TokenType;
@@ -7781,9 +7783,20 @@ begin
             Advance;
             NeedsOperand := False;
           end;
+        gttLeftParen, gttLeftBracket:
+          begin
+            Advance;
+            NeedsOperand := True;
+          end;
+        gttRightParen, gttRightBracket:
+          begin
+            Advance;
+            NeedsOperand := False;
+          end;
       else
+        NeedsOperand := TokenExpectsFollowingOperand(Previous.TokenType,
+          CurrentType);
         Advance;
-        NeedsOperand := TokenRequiresFollowingOperand(CurrentType);
       end;
     end;
     Advance; // gttRightBrace closing the substitution
@@ -8670,7 +8683,8 @@ begin
             NeedsOperand := False;
           end;
       else
-        NeedsOperand := TokenRequiresFollowingOperand(CurrentType);
+        NeedsOperand := TokenExpectsFollowingOperand(Previous.TokenType,
+          CurrentType);
       end;
       Advance;
     end;
@@ -8773,15 +8787,8 @@ begin
               NeedsOperand := False;
             end;
         else
-          // a keyword after `.` is a member name, a complete operand; an
-          // expression or a statement starts after return, throw, case, `;`,
-          // else and do, so a `/` there begins a regular expression
-          if Previous.TokenType in [gttDot, gttOptionalChaining] then
-            NeedsOperand := False
-          else
-            NeedsOperand := TokenRequiresFollowingOperand(CurrentType) or
-              (CurrentType in [gttReturn, gttThrow, gttCase, gttSemicolon,
-                gttElse, gttDo]);
+          NeedsOperand := TokenExpectsFollowingOperand(Previous.TokenType,
+            CurrentType);
         end;
         Advance;
       end;
@@ -11869,7 +11876,7 @@ var
   function ContinuesExpression(const AToken: TGocciaToken): Boolean;
   begin
     case AToken.TokenType of
-      gttNot, gttBitwiseNot, gttTypeof, gttVoid, gttDelete, gttNew:
+      gttNot, gttBitwiseNot, gttTypeof, gttVoid, gttDelete, gttNew, gttSpread:
         Result := False;
       gttLeftParen, gttLeftBracket, gttDot, gttOptionalChaining,
       gttTemplate, gttTemplateHead:
@@ -11931,7 +11938,8 @@ begin
           NeedsOperand := False;
         end;
     else
-      NeedsOperand := TokenRequiresFollowingOperand(CurrentType);
+      NeedsOperand := TokenExpectsFollowingOperand(Previous.TokenType,
+        CurrentType);
     end;
     Advance;
   end;
@@ -15209,6 +15217,7 @@ var
   ValueExpr: TGocciaExpression;
   TargetSpan: TGocciaSourceSpan;
   Target: TGocciaExpression;
+  TargetPattern: TGocciaIdentifierDestructuringPattern;
 begin
   if Assigned(AExpr) and AExpr.Parenthesized and
      ((AExpr is TGocciaArrayExpression) or
@@ -15226,6 +15235,7 @@ begin
     IdentifierExpr := TGocciaIdentifierExpression(AExpr);
     CheckStrictAssignmentName(IdentifierExpr.Name, AExpr.Line, AExpr.Column);
     Result := TGocciaIdentifierDestructuringPattern.Create(IdentifierExpr.Name, AExpr.Span);
+    Result.CopyWrappersFrom(AExpr);
   end
   else if AExpr is TGocciaAssignmentExpression then
   begin
@@ -15238,8 +15248,10 @@ begin
       TargetSpan := AssignmentExpr.Target.Span
     else
       TargetSpan := AExpr.Span;
+    TargetPattern := TGocciaIdentifierDestructuringPattern.Create(AssignmentExpr.Name, TargetSpan);
+    TargetPattern.CopyWrappersFrom(AssignmentExpr.Target);
     Result := TGocciaAssignmentDestructuringPattern.Create(
-      TGocciaIdentifierDestructuringPattern.Create(AssignmentExpr.Name, TargetSpan),
+      TargetPattern,
       AssignmentExpr.Value,
       AExpr.Span
     );
@@ -15286,6 +15298,7 @@ begin
     end;
 
     Result := TGocciaArrayDestructuringPattern.Create(Elements, AExpr.Span);
+    Result.CopyWrappersFrom(AExpr);
   end
   else if AExpr is TGocciaObjectExpression then
   begin
@@ -15378,6 +15391,7 @@ begin
     end;
 
     Result := TGocciaObjectDestructuringPattern.Create(Properties, AExpr.Span);
+    Result.CopyWrappersFrom(AExpr);
   end
   else if AExpr is TGocciaMemberExpression then
   begin
@@ -15588,19 +15602,15 @@ begin
   Result := TGocciaContinueStatement.Create(SourceSpanAtPosition(Line, Column), TargetLabel);
 end;
 
-// Whether a '/' immediately following a token of the given type begins a regex
-// literal (an operand is expected) rather than a division operator.  Shared by
-// the speculative skips (SkipExpressionWithLexicalGoal, SkipDestructuringPattern)
-// and the template-substitution scan in SkipTemplateLiteral so they classify a
-// following '/' under the correct lexical goal.
+// Whether an operator or punctuator requires an expression operand immediately
+// after it. Shared by TokenExpectsFollowingOperand,
+// LooksLikeTraditionalForHeader and SkipAssignmentExpressionForProbe.
 function TGocciaParser.TokenRequiresFollowingOperand(
   const ATokenType: TGocciaTokenType): Boolean;
 begin
+  if ATokenType in ASSIGNMENT_OPERATOR_TOKENS then
+    Exit(True);
   case ATokenType of
-    gttAssign, gttPlusAssign, gttMinusAssign, gttStarAssign,
-    gttSlashAssign, gttPercentAssign, gttPowerAssign,
-    gttNullishCoalescingAssign, gttLogicalAndAssign,
-    gttLogicalOrAssign,
     gttQuestion, gttColon, gttComma,
     gttOr, gttAnd, gttNullishCoalescing,
     gttBitwiseOr, gttBitwiseXor, gttBitwiseAnd,
@@ -15610,10 +15620,28 @@ begin
     gttLeftShift, gttRightShift, gttUnsignedRightShift,
     gttPlus, gttMinus, gttStar, gttSlash, gttPercent, gttPower,
     gttNot, gttBitwiseNot, gttTypeof, gttVoid, gttDelete,
-    gttNew, gttArrow:
+    gttNew, gttArrow, gttSpread:
       Exit(True);
   end;
   Result := False;
+end;
+
+// Whether a '/' immediately following ACurrentType (after APreviousType) begins
+// a regular expression literal rather than a division operator. A name after
+// '.', '?.' or '#' is a property or private name (a complete operand), since
+// the lexer emits a private name as gttHash followed by its name token;
+// otherwise an operator or punctuator requiring an operand and the listed
+// statement and clause starters expect a regular expression.
+function TGocciaParser.TokenExpectsFollowingOperand(
+  const APreviousType, ACurrentType: TGocciaTokenType): Boolean;
+begin
+  if APreviousType in [gttDot, gttOptionalChaining, gttHash] then
+    Exit(False);
+  if TokenRequiresFollowingOperand(ACurrentType) then
+    Exit(True);
+  Result := ACurrentType in [
+    gttReturn, gttThrow, gttCase, gttSemicolon, gttElse, gttDo,
+    gttExtends, gttBreak, gttContinue];
 end;
 
 procedure TGocciaParser.SkipDestructuringPattern;
@@ -15684,9 +15712,20 @@ begin
           Advance;
           NeedsOperand := False;
         end;
+      gttLeftParen:
+        begin
+          Advance;
+          NeedsOperand := True;
+        end;
+      gttRightParen:
+        begin
+          Advance;
+          NeedsOperand := False;
+        end;
     else
+      NeedsOperand := TokenExpectsFollowingOperand(Previous.TokenType,
+        CurrentType);
       Advance;
-      NeedsOperand := TokenRequiresFollowingOperand(CurrentType);
     end;
   end;
 end;
@@ -15777,8 +15816,9 @@ begin
           NeedsOperand := False;
         end;
     else
+      NeedsOperand := TokenExpectsFollowingOperand(Previous.TokenType,
+        CurrentType);
       Advance;
-      NeedsOperand := TokenRequiresFollowingOperand(CurrentType);
     end;
   end;
 end;

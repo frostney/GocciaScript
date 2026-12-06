@@ -1,6 +1,6 @@
 /*---
 description: Under warning recovery, a for-in head's var initializer (Annex B.3.5) runs and a traditional for loop is skipped
-features: [compat-for-in-loop, compat-var, compat-non-strict-mode]
+features: [compat-for-in-loop, compat-var, compat-non-strict-mode, regexp]
 ---*/
 
 test("the initializer runs, without traditional for loops", () => {
@@ -24,4 +24,14 @@ test("a traditional for loop whose initializer has an in in a conditional's cons
   let ran = false;
   for (var k = true ? "x" in {} : false; k !== 2; k = 2) ran = true;
   expect(ran).toBe(false);
+});
+
+test("for-in var initializer with shift assignment before a semicolon regular expression runs", () => {
+  let p = 9;
+  const keys = [];
+  for (var x = p <<= /;/.source.length in { a: 1 }) {
+    keys.push(x);
+  }
+  expect(p).toBe(18);
+  expect(keys).toEqual(["a"]);
 });
