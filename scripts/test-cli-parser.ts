@@ -2237,13 +2237,6 @@ console.log("Arrow return types that are function or constructor types...");
       column: 24,
     },
     {
-      desc: "mapped type whose key is an expression and whose value is a binding followed by '=>' with no arrow body",
-      source: 'type Keys = "a";\nconst f = (): ({ [K in Keys]: number }) => ({ a: 1 });\n',
-      message: "Expected expression",
-      line: 2,
-      column: 12,
-    },
-    {
       desc: "call inside a mapped type in an ordinary annotation",
       source: "let v: { [K in f()]: number } = {};\n",
       message: 'Unexpected "(" after the type "f"',

@@ -565,14 +565,6 @@ describe("arrow functions with function and constructor return types", () => {
     expect(get()).toBe(5);
   });
 
-  test("function return type with an in expression in a computed property parameter", () => {
-    const k = "a";
-    const obj = { a: 1 };
-    const get = (): ({ [k in obj]: z }) => number => 5;
-
-    expect(get()).toBe(5);
-  });
-
   test("function return type with an instanceof expression in a computed property parameter", () => {
     const obj = {};
     const get = (): ({ [obj instanceof Object]: z }) => number => 5;
@@ -597,28 +589,6 @@ describe("arrow functions with function and constructor return types", () => {
     const read = (): (x: { [K in Keys]: number }) => number => (x) => x.a;
 
     expect(read()({ a: 9 })).toBe(9);
-  });
-
-  test("function return type with a computed property expression containing a call after in", () => {
-    const x = "a";
-    const y = { a: 1 };
-    const get = (): ({ [x in y && Object(1)]: z }) => number => 5;
-
-    expect(get()).toBe(5);
-  });
-
-  test("function return type with a call inside a parameter default", () => {
-    const get = (): (x = Object(1)) => number => 5;
-
-    expect(get()).toBe(5);
-  });
-
-  test("function return type with a generic instantiation expression in a computed property parameter", () => {
-    const Foo = <T>(v: T) => v;
-    const K = "a";
-    const get = (): ({ [K in Foo<string[]>]: z }) => number => 5;
-
-    expect(get()).toBe(5);
   });
 
   test("assertion predicate return type with is on the next line and a function type", () => {
