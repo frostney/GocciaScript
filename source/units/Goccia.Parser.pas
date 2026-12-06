@@ -12760,12 +12760,13 @@ begin
     // statement keyword there is the next statement too. A computed key holds
     // an expression, so inside one only two operands side by side are
     // refused.
-    if Assigned(PreviousMeaningful) and IsTypeOperandToken(Token) and
+    if Assigned(PreviousMeaningful) and PreviousEndsType and
+       IsTypeOperandToken(Token) and
        not IsInfixOperandKeyword(Token) and not StartsNextMember and
        not (IsComputedKeyPrefixOperator(PreviousMeaningful, Token) and
             InComputedKey) and
-       ((not InComputedKey and PreviousEndsType) or
-        (InComputedKey and IsTypeOperandToken(PreviousMeaningful) and
+       (not InComputedKey or
+        (IsTypeOperandToken(PreviousMeaningful) and
          not IsInfixOperandKeyword(PreviousMeaningful))) then
       RaiseUnexpectedAfterType(SSuggestTypeSyntaxOperator);
 
