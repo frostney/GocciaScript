@@ -57,3 +57,17 @@ test("as assertion after a private-name membership test", () => {
   expect(Marked.has(new Marked())).toBe(true);
   expect(Marked.has({})).toBe(false);
 });
+
+test("as assertion on a private member before in tests the field value as the property key", () => {
+  class Holder {
+    #key = "k";
+
+    has(target) {
+      return this.#key as string in target;
+    }
+  }
+
+  const holder = new Holder();
+  expect(holder.has({ k: 1 })).toBe(true);
+  expect(holder.has(holder)).toBe(false);
+});
