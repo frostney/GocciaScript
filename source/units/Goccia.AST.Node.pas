@@ -306,7 +306,9 @@ type
       synthesized wrappers. }
     function HasParenRange: Boolean;
     { Copies recorded parentheses and TypeScript assertions from ASource, for
-      a pattern node built to replace an expression. }
+      a pattern node built to replace an expression. Call it on a newly built
+      node: the assertions are appended to any the node already has, and
+      copied parentheses also mark the node Parenthesized. }
     procedure CopyWrappersFrom(const ASource: TGocciaExpression);
     property Parenthesized: Boolean read FParenthesized write FParenthesized;
     property ParenStartOffset: Integer read FParenStartOffset;
@@ -841,6 +843,7 @@ end;
 
 procedure TGocciaExpression.CopyWrappersFrom(const ASource: TGocciaExpression);
 var
+  Assertion: TGocciaTypeAssertion;
   I: Integer;
 begin
   if not Assigned(ASource) then
@@ -848,10 +851,11 @@ begin
   if ASource.HasParenRange then
     MarkParenthesized(ASource.ParenStartOffset, ASource.ParenEndOffset);
   for I := 0 to ASource.TypeAssertionCount - 1 do
-    AddTypeAssertion(ASource.FTypeAssertions[I].Kind,
-      ASource.FTypeAssertions[I].StartOffset,
-      ASource.FTypeAssertions[I].EndOffset,
-      ASource.FTypeAssertions[I].TypeRanges);
+  begin
+    Assertion := ASource.TypeAssertions[I];
+    AddTypeAssertion(Assertion.Kind, Assertion.StartOffset,
+      Assertion.EndOffset, Assertion.TypeRanges);
+  end;
 end;
 
 function TGocciaExpression.GetTypeAssertionCount: Integer;

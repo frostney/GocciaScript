@@ -464,6 +464,47 @@ describe("ast.parse with expressions: assertions on destructuring assignment tar
       "Identifier(x)",
     ]);
   });
+
+  test("parentheses without an assertion on an array destructuring element", () => {
+    const result = parseTypes("[(x)] = [1];\n");
+
+    expect(treeOf(result, result.root.children[0].children[0])).toEqual([
+      "AssignmentExpression([(x)] = [1])",
+      "ArrayPattern([(x)])",
+      "ParenthesizedExpression((x))",
+      "Identifier(x)",
+      "ArrayExpression([1])",
+      "NumericLiteral(1)",
+    ]);
+  });
+
+  test("parentheses without an assertion on a destructuring target with a default value", () => {
+    const result = parseTypes("[(x) = 1] = [];\n");
+
+    expect(treeOf(result, result.root.children[0].children[0])).toEqual([
+      "AssignmentExpression([(x) = 1] = [])",
+      "ArrayPattern([(x) = 1])",
+      "AssignmentPattern((x) = 1)",
+      "ParenthesizedExpression((x))",
+      "Identifier(x)",
+      "NumericLiteral(1)",
+      "ArrayExpression([])",
+    ]);
+  });
+
+  test("parentheses without an assertion on an array rest element", () => {
+    const result = parseTypes("[...(x)] = [1];\n");
+
+    expect(treeOf(result, result.root.children[0].children[0])).toEqual([
+      "AssignmentExpression([...(x)] = [1])",
+      "ArrayPattern([...(x)])",
+      "RestElement(...(x))",
+      "ParenthesizedExpression((x))",
+      "Identifier(x)",
+      "ArrayExpression([1])",
+      "NumericLiteral(1)",
+    ]);
+  });
 });
 
 describe("ast.parse with expressions: target assertion guards", () => {
@@ -498,9 +539,9 @@ describe("ast.parse with expressions: target assertion guards", () => {
     ]);
   });
 
-  test("private member target reports its assertion once", () => {
+  test("private member loop target reports its assertion once", () => {
     const result = parseTypes(
-      "class C { #x = 0; m() { for (this.#x as number of [1]) {} [this.#x as number] = [1]; } }\n",
+      "class C { #x = 0; m() { for (this.#x as number of [1]) {} } }\n",
     );
     const body = result.root.children[0].children[1].children[1];
 
@@ -514,7 +555,15 @@ describe("ast.parse with expressions: target assertion guards", () => {
       "NumericLiteral(1)",
       "BlockStatement({})",
     ]);
-    expect(treeOf(result, body.children[1].children[0].children[0])).toEqual([
+  });
+
+  test("private member destructuring target reports its assertion once", () => {
+    const result = parseTypes(
+      "class C { #x = 0; m() { [this.#x as number] = [1]; } }\n",
+    );
+    const body = result.root.children[0].children[1].children[1];
+
+    expect(treeOf(result, body.children[0].children[0].children[0])).toEqual([
       "ArrayPattern([this.#x as number])",
       "TSAsExpression(this.#x as number)",
       "MemberExpression(this.#x)",
@@ -549,8 +598,11 @@ describe("ast.parse with expressions: target assertion guards", () => {
     ]);
   });
 
-  test("parenthesized destructuring target with an assertion remains a SyntaxError", () => {
+  test("parenthesized destructuring loop target with an assertion remains a SyntaxError", () => {
     expect(() => parseTypes("for (([x] as [number]) of xs) {}\n")).toThrow(SyntaxError);
+  });
+
+  test("parenthesized destructuring assignment target with an assertion remains a SyntaxError", () => {
     expect(() => parseTypes("([x] as [number]) = [1];\n")).toThrow(SyntaxError);
   });
 });
