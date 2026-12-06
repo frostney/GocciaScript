@@ -965,17 +965,22 @@ console.log("Statement-leading await/async before `/`...");
 
   // A .cjs entry is always a Script (ADR 0212), so top-level await before `/`
   // and `/=` parses as division without falling back from a Module pass.
-  const cjsPath = join(TMP, "await-division-script.cjs");
-  writeFileSync(cjsPath,
-    "let await = 10;\nawait /= 2;\nlet x = 0;\nawait / (x = 5) / 2;\nlet g = 2;\nconsole.log(await, x, await /x/g);\n");
-  const cjsRes = Bun.spawnSync([RUNNER, "--output=json", cjsPath], {
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  const cjsJson = JSON.parse(cjsRes.stdout.toString());
-  const cjsOut = normalizeLineEndings(cjsJson.output ?? "");
-  if (cjsRes.exitCode !== 0 || cjsOut !== "5 5 0.5\n")
-    throw new Error(`.cjs await division script should print "5 5 0.5", got exit ${cjsRes.exitCode} output=${JSON.stringify(cjsOut)} error=${JSON.stringify(cjsJson.error)}`);
+  const tmp = mkdtemp("goccia-parser-cjs-");
+  try {
+    const cjsPath = join(tmp, "await-division-script.cjs");
+    writeFileSync(cjsPath,
+      "let await = 10;\nawait /= 2;\nlet x = 0;\nawait / (x = 5) / 2;\nlet g = 2;\nconsole.log(await, x, await /x/g);\n");
+    const cjsRes = Bun.spawnSync([RUNNER, "--output=json", cjsPath], {
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const cjsJson = JSON.parse(cjsRes.stdout.toString());
+    const cjsOut = normalizeLineEndings(cjsJson.output ?? "");
+    if (cjsRes.exitCode !== 0 || cjsOut !== "5 5 0.5\n")
+      throw new Error(`.cjs await division script should print "5 5 0.5", got exit ${cjsRes.exitCode} output=${JSON.stringify(cjsOut)} error=${JSON.stringify(cjsJson.error)}`);
+  } finally {
+    clean(tmp);
+  }
 }
 
 // -- An import or export declaration inside a statement ----------------------
