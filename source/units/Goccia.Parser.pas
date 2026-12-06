@@ -5945,6 +5945,8 @@ begin
           begin
             // This creates an assignment expression for use in destructuring patterns
             KeyIdentifier := Value;
+            // Read before the default is parsed: a call's arguments have no
+            // fixed evaluation order (see ArrayLiteral).
             AssignSpan := Previous.Span;
             Value := TGocciaAssignmentExpression.Create(Key, AssignmentAllowIn,
               AssignSpan);

@@ -301,17 +301,17 @@ describe("ast.parse with expressions: spread and rest range guards", () => {
     ]);
     expect(rest.loc.start).toEqual({ line: 1, column: 2 });
   });
+});
 
-  test("shorthand destructuring default reports strict-mode error at `=` rather than the end of the default", () => {
-    expect(() => parseExpressions("({ eval = x + y } = o);\n")).toThrow(
-      SyntaxError,
-    );
+describe("error position of a shorthand destructuring default", () => {
+  test("strict-mode error for the target is reported at the `=`, not at the end of the default", () => {
     let caught;
     try {
       parseExpressions("({ eval = x + y } = o);\n");
     } catch (error) {
       caught = error;
     }
+    expect(caught).toBeInstanceOf(SyntaxError);
     expect(caught.message).toBe(
       "Unexpected eval or arguments in strict mode (1:9)",
     );
