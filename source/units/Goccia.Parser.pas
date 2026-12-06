@@ -12138,6 +12138,21 @@ var
     Result := False;
   end;
 
+  // Inside a computed property key `[expr]`, `async` (single-parameter async
+  // arrow), `await`, and `yield` are expression prefix operators rather than
+  // type names followed by a second type operand.
+  function IsComputedKeyPrefixOperator(const APrevious,
+    ACurrent: TGocciaToken): Boolean;
+  begin
+    Result := (APrevious.TokenType = gttIdentifier) and
+      (((APrevious.Lexeme = KEYWORD_ASYNC) and
+        (ACurrent.TokenType = gttIdentifier) and
+        not HasLineTerminatorBetween(APrevious, ACurrent)) or
+       (APrevious.Lexeme = KEYWORD_AWAIT) or
+       ((APrevious.Lexeme = KEYWORD_YIELD) and
+        not HasLineTerminatorBetween(APrevious, ACurrent)));
+  end;
+
   // Whether AToken can be the last token of a type.
   function EndsOperand(const AToken: TGocciaToken): Boolean;
   begin
@@ -12365,6 +12380,8 @@ begin
     // refused.
     if Assigned(PreviousMeaningful) and IsTypeOperandToken(Token) and
        not IsTypeConnectorToken(Token) and not StartsNextMember and
+       not (InComputedKey and
+            IsComputedKeyPrefixOperator(PreviousMeaningful, Token)) and
        ((PreviousEndsType and not InComputedKey) or
         (IsTypeOperandToken(PreviousMeaningful) and
          not IsTypeConnectorToken(PreviousMeaningful))) then
@@ -12485,6 +12502,7 @@ type
     ftsExpectType,
     ftsAfterAbstract,
     ftsAfterAsserts,
+    ftsAfterAssertsTarget,
     ftsAfterPredicateTarget,
     ftsAfterNew,
     ftsInTypeParameters,
@@ -12502,8 +12520,14 @@ type
 // probes.
 function TGocciaParser.IsFunctionTypeParameterList(const AStartIndex,
   AEndIndex: Integer): Boolean;
+type
+  TBindingPatternKind = (bpkArray, bpkObject);
+  TBindingPatternFrame = record
+    Kind: TBindingPatternKind;
+    IsRest: Boolean;
+  end;
 const
-  MAX_BINDING_PATTERN_DEPTH = 64;
+  INITIAL_PATTERN_STACK_CAPACITY = 16;
 var
   I: Integer;
   HasModifier, HasSpread, IsThisParameter: Boolean;
@@ -12541,7 +12565,9 @@ var
     if AIndex > AEndIndex then
       Exit(False);
     Token := FTokens[AIndex];
-    // `this` cannot follow a parameter modifier (TS1433), so it is excluded.
+    // Exclude `this` after a modifier so `(readonly this: T)` stays a
+    // parenthesized type, matching main (TypeScript reads it as a function
+    // type and rejects it).
     Result := (Token.TokenType in [gttSpread, gttLeftBrace, gttLeftBracket]) or
       IsBindingIdentifier(Token.TokenType) or IsParameterModifier(Token);
   end;
@@ -12562,14 +12588,19 @@ var
     const ACountAngles, AClampUnderflow, ACheckComputedKey: Boolean): Boolean;
   var
     NestedDepth, QuestionDepth: Integer;
-    TokenType, PreviousTokenType: TGocciaTokenType;
+    Token, PreviousToken: TGocciaToken;
+    TokenType: TGocciaTokenType;
+    InAssertion, InClassHeader: Boolean;
   begin
     NestedDepth := 0;
     QuestionDepth := 0;
-    PreviousTokenType := gttEOF;
+    PreviousToken := nil;
+    InAssertion := False;
+    InClassHeader := False;
     while AIndex <= AEndIndex do
     begin
-      TokenType := FTokens[AIndex].TokenType;
+      Token := FTokens[AIndex];
+      TokenType := Token.TokenType;
       if NestedDepth = 0 then
       begin
         if TokenType in AStopTokens then
@@ -12584,9 +12615,39 @@ var
               Exit(False);
             Dec(QuestionDepth);
           end
-          else if (PreviousTokenType = gttIdentifier) and
+          else if TokenType = gttComma then
+          begin
+            InAssertion := False;
+            InClassHeader := False;
+          end
+          else if Assigned(PreviousToken) and
+                  not HasLineTerminatorBetween(PreviousToken, Token) and
+                  ((TokenType = gttAs) or
+                   ((TokenType = gttIdentifier) and
+                    (Token.Lexeme = KEYWORD_SATISFIES))) then
+          begin
+            InAssertion := True;
+            InClassHeader := False;
+          end
+          else if TokenType = gttClass then
+            InClassHeader := True
+          else if (not InAssertion) and Assigned(PreviousToken) and
+                  (PreviousToken.TokenType = gttIdentifier) and
                   (TokenType in [gttIdentifier, gttLeftBrace, gttTypeof]) then
-            Exit(False);
+          begin
+            if not (((PreviousToken.Lexeme = KEYWORD_ASYNC) and
+                     (TokenType = gttIdentifier) and
+                     not HasLineTerminatorBetween(PreviousToken, Token)) or
+                    ((PreviousToken.Lexeme = KEYWORD_AWAIT) and
+                     (TokenType in [gttIdentifier, gttTypeof])) or
+                    ((PreviousToken.Lexeme = KEYWORD_YIELD) and
+                     (TokenType in [gttIdentifier, gttTypeof]) and
+                     not HasLineTerminatorBetween(PreviousToken, Token)) or
+                    (InClassHeader and (TokenType = gttLeftBrace))) then
+              Exit(False);
+          end;
+          if TokenType = gttLeftBrace then
+            InClassHeader := False;
         end;
       end;
       case TokenType of
@@ -12629,29 +12690,10 @@ var
       end;
       if NestedDepth < 0 then
         NestedDepth := 0;
-      PreviousTokenType := TokenType;
+      PreviousToken := Token;
       Inc(AIndex);
     end;
     Result := True;
-  end;
-
-  function SkipBindingPattern(var AIndex: Integer;
-    const APatternDepth: Integer): Boolean; forward;
-
-  function SkipBindingTarget(var AIndex: Integer;
-    const APatternDepth: Integer): Boolean;
-  begin
-    if AIndex > AEndIndex then
-      Exit(False);
-    if FTokens[AIndex].TokenType in [gttLeftBrace, gttLeftBracket] then
-      Result := SkipBindingPattern(AIndex, APatternDepth)
-    else if IsBindingIdentifier(FTokens[AIndex].TokenType) then
-    begin
-      Inc(AIndex);
-      Result := True;
-    end
-    else
-      Result := False;
   end;
 
   // Skips a computed property name `[ expr ]` inside an object binding pattern.
@@ -12673,124 +12715,238 @@ var
     Result := True;
   end;
 
-  function SkipBindingPattern(var AIndex: Integer;
-    const APatternDepth: Integer): Boolean;
+  // Iteratively validates an array or object binding pattern using an explicit
+  // frame stack, so arbitrarily deep patterns parse in linear time with no
+  // recursion and no depth cutoff that could alter a program's meaning.
+  function SkipBindingPattern(var AIndex: Integer): Boolean;
   var
+    Frames: array of TBindingPatternFrame;
+    StackTop: Integer;
+    AfterTarget: Boolean;
     TokenType: TGocciaTokenType;
-    IsRest: Boolean;
-  begin
-    if (APatternDepth >= MAX_BINDING_PATTERN_DEPTH) or (AIndex > AEndIndex) then
-      Exit(False);
-    if FTokens[AIndex].TokenType = gttLeftBracket then
+
+    procedure PushFrame(const AKind: TBindingPatternKind);
     begin
-      Inc(AIndex);
-      while (AIndex <= AEndIndex) and
-            (FTokens[AIndex].TokenType <> gttRightBracket) do
+      if StackTop = Length(Frames) then
       begin
-        if FTokens[AIndex].TokenType = gttComma then
-        begin
-          Inc(AIndex);
-          Continue;
-        end;
-        IsRest := FTokens[AIndex].TokenType = gttSpread;
-        if IsRest then
-          Inc(AIndex);
-        if not SkipBindingTarget(AIndex, APatternDepth + 1) then
-          Exit(False);
-        if (not IsRest) and (AIndex <= AEndIndex) and
-           (FTokens[AIndex].TokenType = gttAssign) then
-        begin
-          Inc(AIndex);
-          SkipBalanced(AIndex, [gttComma, gttRightBracket], False, False, False);
-        end;
-        if AIndex > AEndIndex then
-          Exit(False);
-        if FTokens[AIndex].TokenType = gttComma then
-        begin
-          if IsRest then
-            Exit(False);
-          Inc(AIndex);
-        end
-        else if FTokens[AIndex].TokenType <> gttRightBracket then
-          Exit(False);
+        if StackTop = 0 then
+          SetLength(Frames, INITIAL_PATTERN_STACK_CAPACITY)
+        else
+          SetLength(Frames, StackTop + StackTop);
       end;
-      if (AIndex > AEndIndex) or (FTokens[AIndex].TokenType <> gttRightBracket) then
-        Exit(False);
-      Inc(AIndex);
-      Exit(True);
+      Frames[StackTop].Kind := AKind;
+      Frames[StackTop].IsRest := False;
+      Inc(StackTop);
     end;
 
-    if FTokens[AIndex].TokenType = gttLeftBrace then
+    function BeginTarget: Boolean;
     begin
-      Inc(AIndex);
-      while (AIndex <= AEndIndex) and
-            (FTokens[AIndex].TokenType <> gttRightBrace) do
-      begin
-        if FTokens[AIndex].TokenType = gttSpread then
-        begin
-          Inc(AIndex);
-          if not SkipBindingTarget(AIndex, APatternDepth + 1) then
-            Exit(False);
-          if (AIndex <= AEndIndex) and (FTokens[AIndex].TokenType = gttComma) then
+      if AIndex > AEndIndex then
+        Exit(False);
+      case FTokens[AIndex].TokenType of
+        gttLeftBracket:
+          begin
+            PushFrame(bpkArray);
             Inc(AIndex);
-          if (AIndex > AEndIndex) or (FTokens[AIndex].TokenType <> gttRightBrace) then
-            Exit(False);
-          Break;
-        end;
-        TokenType := FTokens[AIndex].TokenType;
-        if TokenType = gttLeftBracket then
+            AfterTarget := False;
+            Result := True;
+          end;
+        gttLeftBrace:
+          begin
+            PushFrame(bpkObject);
+            Inc(AIndex);
+            AfterTarget := False;
+            Result := True;
+          end;
+      else
+        if IsBindingIdentifier(FTokens[AIndex].TokenType) then
         begin
-          if not SkipComputedPropertyName(AIndex) then
-            Exit(False);
-          if (AIndex > AEndIndex) or (FTokens[AIndex].TokenType <> gttColon) then
-            Exit(False);
           Inc(AIndex);
-          if not SkipBindingTarget(AIndex, APatternDepth + 1) then
-            Exit(False);
+          AfterTarget := True;
+          Result := True;
         end
-        else if TokenType in [gttString, gttNumber, gttBigInt] then
+        else
+          Result := False;
+      end;
+    end;
+
+  begin
+    if AIndex > AEndIndex then
+      Exit(False);
+    Frames := nil;
+    StackTop := 0;
+    if FTokens[AIndex].TokenType = gttLeftBracket then
+      PushFrame(bpkArray)
+    else if FTokens[AIndex].TokenType = gttLeftBrace then
+      PushFrame(bpkObject)
+    else
+      Exit(False);
+    Inc(AIndex);
+    AfterTarget := False;
+
+    while StackTop > 0 do
+    begin
+      if Frames[StackTop - 1].Kind = bpkArray then
+      begin
+        if not AfterTarget then
         begin
-          Inc(AIndex);
-          if (AIndex > AEndIndex) or (FTokens[AIndex].TokenType <> gttColon) then
+          if AIndex > AEndIndex then
             Exit(False);
-          Inc(AIndex);
-          if not SkipBindingTarget(AIndex, APatternDepth + 1) then
-            Exit(False);
-        end
-        else if IsIdentifierNameToken(TokenType) then
-        begin
-          Inc(AIndex);
-          if (AIndex <= AEndIndex) and (FTokens[AIndex].TokenType = gttColon) then
+          if FTokens[AIndex].TokenType = gttRightBracket then
           begin
             Inc(AIndex);
-            if not SkipBindingTarget(AIndex, APatternDepth + 1) then
-              Exit(False);
-          end
-          else if not IsBindingIdentifier(TokenType) then
+            Dec(StackTop);
+            AfterTarget := True;
+            Continue;
+          end;
+          if FTokens[AIndex].TokenType = gttComma then
+          begin
+            Inc(AIndex);
+            Continue;
+          end;
+          Frames[StackTop - 1].IsRest := FTokens[AIndex].TokenType = gttSpread;
+          if Frames[StackTop - 1].IsRest then
+            Inc(AIndex);
+          if not BeginTarget then
             Exit(False);
         end
         else
-          Exit(False);
-
-        if (AIndex <= AEndIndex) and (FTokens[AIndex].TokenType = gttAssign) then
         begin
-          Inc(AIndex);
-          SkipBalanced(AIndex, [gttComma, gttRightBrace], False, False, False);
+          if (not Frames[StackTop - 1].IsRest) and (AIndex <= AEndIndex) and
+             (FTokens[AIndex].TokenType = gttAssign) then
+          begin
+            Inc(AIndex);
+            SkipBalanced(AIndex, [gttComma, gttRightBracket], False, False, False);
+          end;
+          if AIndex > AEndIndex then
+            Exit(False);
+          if FTokens[AIndex].TokenType = gttComma then
+          begin
+            if Frames[StackTop - 1].IsRest then
+              Exit(False);
+            Inc(AIndex);
+            AfterTarget := False;
+          end
+          else if FTokens[AIndex].TokenType = gttRightBracket then
+          begin
+            Inc(AIndex);
+            Dec(StackTop);
+          end
+          else
+            Exit(False);
         end;
-        if AIndex > AEndIndex then
-          Exit(False);
-        if FTokens[AIndex].TokenType = gttComma then
-          Inc(AIndex)
-        else if FTokens[AIndex].TokenType <> gttRightBrace then
-          Exit(False);
+      end
+      else
+      begin
+        if not AfterTarget then
+        begin
+          if AIndex > AEndIndex then
+            Exit(False);
+          if FTokens[AIndex].TokenType = gttRightBrace then
+          begin
+            Inc(AIndex);
+            Dec(StackTop);
+            AfterTarget := True;
+            Continue;
+          end;
+          if FTokens[AIndex].TokenType = gttSpread then
+          begin
+            Frames[StackTop - 1].IsRest := True;
+            Inc(AIndex);
+            if not BeginTarget then
+              Exit(False);
+            Continue;
+          end;
+          Frames[StackTop - 1].IsRest := False;
+          TokenType := FTokens[AIndex].TokenType;
+          if TokenType = gttLeftBracket then
+          begin
+            if not SkipComputedPropertyName(AIndex) then
+              Exit(False);
+            if (AIndex > AEndIndex) or (FTokens[AIndex].TokenType <> gttColon) then
+              Exit(False);
+            Inc(AIndex);
+            if not BeginTarget then
+              Exit(False);
+          end
+          else if TokenType in [gttString, gttNumber, gttBigInt] then
+          begin
+            Inc(AIndex);
+            if (AIndex > AEndIndex) or (FTokens[AIndex].TokenType <> gttColon) then
+              Exit(False);
+            Inc(AIndex);
+            if not BeginTarget then
+              Exit(False);
+          end
+          else if IsIdentifierNameToken(TokenType) then
+          begin
+            Inc(AIndex);
+            if (AIndex <= AEndIndex) and (FTokens[AIndex].TokenType = gttColon) then
+            begin
+              Inc(AIndex);
+              if not BeginTarget then
+                Exit(False);
+            end
+            else if IsBindingIdentifier(TokenType) then
+              AfterTarget := True
+            else
+              Exit(False);
+          end
+          else
+            Exit(False);
+        end
+        else
+        begin
+          if Frames[StackTop - 1].IsRest then
+          begin
+            if (AIndex <= AEndIndex) and (FTokens[AIndex].TokenType = gttComma) then
+              Inc(AIndex);
+            if (AIndex > AEndIndex) or (FTokens[AIndex].TokenType <> gttRightBrace) then
+              Exit(False);
+            Inc(AIndex);
+            Dec(StackTop);
+          end
+          else
+          begin
+            if (AIndex <= AEndIndex) and (FTokens[AIndex].TokenType = gttAssign) then
+            begin
+              Inc(AIndex);
+              SkipBalanced(AIndex, [gttComma, gttRightBrace], False, False, False);
+            end;
+            if AIndex > AEndIndex then
+              Exit(False);
+            if FTokens[AIndex].TokenType = gttComma then
+            begin
+              Inc(AIndex);
+              AfterTarget := False;
+            end
+            else if FTokens[AIndex].TokenType = gttRightBrace then
+            begin
+              Inc(AIndex);
+              Dec(StackTop);
+            end
+            else
+              Exit(False);
+          end;
+        end;
       end;
-      if (AIndex > AEndIndex) or (FTokens[AIndex].TokenType <> gttRightBrace) then
-        Exit(False);
-      Inc(AIndex);
-      Exit(True);
     end;
+    Result := True;
+  end;
 
-    Result := False;
+  function SkipBindingTarget(var AIndex: Integer): Boolean;
+  begin
+    if AIndex > AEndIndex then
+      Exit(False);
+    if FTokens[AIndex].TokenType in [gttLeftBrace, gttLeftBracket] then
+      Result := SkipBindingPattern(AIndex)
+    else if IsBindingIdentifier(FTokens[AIndex].TokenType) then
+    begin
+      Inc(AIndex);
+      Result := True;
+    end
+    else
+      Result := False;
   end;
 
 begin
@@ -12822,13 +12978,15 @@ begin
     if I > AEndIndex then
       Exit(False);
 
-    // TypeScript's parser accepts `this` as a parameter name only without
-    // modifiers, `...`, `?`, or a default initializer.
+    // TypeScript reads `(...this)`, `(readonly this: T)`, `(this?: T)` and
+    // `(this = 1)` as function types and rejects them; GocciaScript reads them
+    // as parenthesized types, matching main, and accepts `this` as a parameter
+    // only without modifiers, `...`, `?` or a default initializer.
     IsThisParameter := (not HasSpread) and (not HasModifier) and
       (FTokens[I].TokenType = gttThis);
     if IsThisParameter then
       Inc(I)
-    else if not SkipBindingTarget(I, 0) then
+    else if not SkipBindingTarget(I) then
       Exit(False);
 
     if (not IsThisParameter) and (I <= AEndIndex) and
@@ -13280,14 +13438,23 @@ begin
             else
               FunctionTypeStage := ftsNone;
           gttThis:
-            if FunctionTypeStage in [ftsExpectType, ftsAfterAsserts] then
+            if FunctionTypeStage = ftsExpectType then
               FunctionTypeStage := ftsAfterPredicateTarget
+            else if (FunctionTypeStage = ftsAfterAsserts) and
+                    not HasLineTerminatorBeforePeek then
+              FunctionTypeStage := ftsAfterAssertsTarget
             else
               FunctionTypeStage := ftsNone;
           gttIdentifier:
-            if (FunctionTypeStage in [ftsAfterPredicateTarget,
-                ftsAfterAbstract, ftsAfterAsserts]) and
+            // TypeScript allows a line break before `is` after `asserts x`,
+            // while a plain `x is T` predicate requires `is` on `x`'s line.
+            if (FunctionTypeStage = ftsAfterAssertsTarget) and
                (Peek.Lexeme = KEYWORD_IS) then
+              FunctionTypeStage := ftsExpectType
+            else if (FunctionTypeStage in [ftsAfterPredicateTarget,
+                ftsAfterAbstract, ftsAfterAsserts]) and
+               (Peek.Lexeme = KEYWORD_IS) and
+               not HasLineTerminatorBeforePeek then
               FunctionTypeStage := ftsExpectType
             else if (FunctionTypeStage = ftsExpectType) and
                     (Peek.Lexeme = KEYWORD_ABSTRACT) then
@@ -13295,13 +13462,19 @@ begin
             else if (FunctionTypeStage = ftsExpectType) and
                     (Peek.Lexeme = KEYWORD_ASSERTS) then
               FunctionTypeStage := ftsAfterAsserts
-            else if FunctionTypeStage in [ftsExpectType, ftsAfterAsserts] then
+            else if FunctionTypeStage = ftsExpectType then
               FunctionTypeStage := ftsAfterPredicateTarget
+            else if (FunctionTypeStage = ftsAfterAsserts) and
+                    not HasLineTerminatorBeforePeek then
+              FunctionTypeStage := ftsAfterAssertsTarget
             else
               FunctionTypeStage := ftsNone;
           gttAs, gttFrom, gttStatic, gttLet:
-            if FunctionTypeStage in [ftsExpectType, ftsAfterAsserts] then
+            if FunctionTypeStage = ftsExpectType then
               FunctionTypeStage := ftsAfterPredicateTarget
+            else if (FunctionTypeStage = ftsAfterAsserts) and
+                    not HasLineTerminatorBeforePeek then
+              FunctionTypeStage := ftsAfterAssertsTarget
             else
               FunctionTypeStage := ftsNone;
         else

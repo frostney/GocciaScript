@@ -428,6 +428,201 @@ describe("arrow functions with function and constructor return types", () => {
 
     expect(make()({ a1: 6 })).toBe(7);
   });
+
+  test("function return type closing nested angle brackets inside a parameter type with >>", () => {
+    const make = (): (x: Array<Array<number>>) => number => (x) => x.length;
+
+    expect(make()([[1]])).toBe(1);
+  });
+
+  test("function return type whose own return type is a union", () => {
+    const make = (): (x: number) => number | string => (x) => x + 1;
+
+    expect(make()(1)).toBe(2);
+  });
+
+  test("type predicate return type with a function type declaring a this parameter", () => {
+    const isBound = (
+      a: unknown,
+    ): a is (this: unknown, x: number) => number => typeof a === "function";
+
+    expect(isBound((x: number) => x)).toBe(true);
+    expect(isBound(42)).toBe(false);
+  });
+
+  test("zero-parameter arrow returning a function type inside a conditional consequent", () => {
+    const pick = (flag: boolean) =>
+      flag
+        ? (): (x: number) => number => (x) => x + 1
+        : (): (x: number) => number => (x) => x - 1;
+
+    expect(pick(true)()(5)).toBe(6);
+    expect(pick(false)()(5)).toBe(4);
+  });
+
+  test("function return type with an array binding pattern nested 65 levels deep", () => {
+    const get = (): ([[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[a]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]) => number => 5;
+
+    expect(get()).toBe(5);
+  });
+
+  test("function return type with an array binding pattern nested 200 levels deep", () => {
+    const get = (): ([[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[a]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]) => number => 5;
+
+    expect(get()).toBe(5);
+  });
+
+  test("function return type with an object binding pattern nested 65 levels deep", () => {
+    const get = (): ({a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:b}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}) => number => 5;
+
+    expect(get()).toBe(5);
+  });
+
+  test("function return type with a satisfies expression in a computed property parameter", () => {
+    const a = 1;
+    const get = (): ({ [a satisfies number]: x }) => number => 5;
+
+    expect(get()).toBe(5);
+  });
+
+  test("function return type with a satisfies object type in a computed property parameter", () => {
+    const a = { k: 1 };
+    const get = (): ({ [a satisfies { k: number }]: x }) => number => 5;
+
+    expect(get()).toBe(5);
+  });
+
+  test("function return type with an as expression in a computed property parameter", () => {
+    const a = 1;
+    const get = (): ({ [a as number]: x }) => number => 5;
+
+    expect(get()).toBe(5);
+  });
+
+  test("function return type with an as keyof expression in a computed property parameter", () => {
+    type Keys = { a: number };
+    const a = "a";
+    const get = (): ({ [a as keyof Keys]: x }) => number => 5;
+
+    expect(get()).toBe(5);
+  });
+
+  test("function return type with an async arrow in a computed property parameter", () => {
+    const get = (): ({ [async x => 1]: y }) => number => 5;
+
+    expect(get()).toBe(5);
+  });
+
+  test("function return type with an await expression in a computed property parameter", async () => {
+    const run = async (x: unknown) => {
+      const get = (): ({ [await x]: y }) => number => 5;
+
+      return get();
+    };
+
+    expect(await run(1)).toBe(5);
+  });
+
+  test("function return type with a yield expression in a computed property parameter", () => {
+    class Holder {
+      *run(x: unknown) {
+        const get = (): ({ [yield x]: y }) => number => 5;
+
+        return get();
+      }
+    }
+
+    const it = new Holder().run(1);
+
+    expect(it.next().value).toBe(5);
+  });
+
+  test("function return type with a typeof expression in a computed property parameter", () => {
+    const x = 1;
+    const get = (): ({ [typeof x]: y }) => number => 5;
+
+    expect(get()).toBe(5);
+  });
+
+  test("function return type with a void expression in a computed property parameter", () => {
+    const x = 1;
+    const get = (): ({ [void x]: y }) => number => 5;
+
+    expect(get()).toBe(5);
+  });
+
+  test("function return type with a new expression in a computed property parameter", () => {
+    class Key {}
+    const get = (): ({ [new Key]: y }) => number => 5;
+
+    expect(get()).toBe(5);
+  });
+
+  test("function return type with a delete expression in a computed property parameter", () => {
+    const box = { y: 1 };
+    const get = (): ({ [delete box.y]: z }) => number => 5;
+
+    expect(get()).toBe(5);
+  });
+
+  test("function return type with an in expression in a computed property parameter", () => {
+    const k = "a";
+    const obj = { a: 1 };
+    const get = (): ({ [k in obj]: z }) => number => 5;
+
+    expect(get()).toBe(5);
+  });
+
+  test("function return type with an instanceof expression in a computed property parameter", () => {
+    const obj = {};
+    const get = (): ({ [obj instanceof Object]: z }) => number => 5;
+
+    expect(get()).toBe(5);
+  });
+
+  test("function return type with a class expression in a computed property parameter", () => {
+    const get = (): ({ [class Named {}]: y }) => number => 5;
+
+    expect(get()).toBe(5);
+  });
+
+  test("function return type with an index signature inside a parameter type", () => {
+    const read = (): (x: { [k: string]: number }) => number => (x) => x.a;
+
+    expect(read()({ a: 8 })).toBe(8);
+  });
+
+  test("function return type with a mapped type inside a parameter type", () => {
+    type Keys = "a";
+    const read = (): (x: { [K in Keys]: number }) => number => (x) => x.a;
+
+    expect(read()({ a: 9 })).toBe(9);
+  });
+
+  test("assertion predicate return type with is on the next line and a function type", () => {
+    let checked = false;
+    const assertFn = (a: unknown): asserts a
+      is (x: number) => void => {
+      if (typeof a !== "function") {
+        throw new Error("not a function");
+      }
+      checked = true;
+    };
+
+    assertFn(() => {});
+    expect(checked).toBe(true);
+  });
+
+  test("asserts this predicate return type with is on the next line and a function type", () => {
+    let called = false;
+    const assertThis = (): asserts this
+      is (x: number) => void => {
+      called = true;
+    };
+
+    assertThis();
+    expect(called).toBe(true);
+  });
 });
 
 describe("guards for parenthesized and neighbouring arrow return types", () => {
@@ -545,5 +740,28 @@ describe("guards for parenthesized and neighbouring arrow return types", () => {
 
     expect(pick(true)(3)).toEqual({ a: 3 });
     expect(pick(false)(3)).toBe(6);
+  });
+
+  test("parenthesized tuple type nested 65 levels deep with a rest element", () => {
+    const get = (): ([[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[...number[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]) => 1;
+
+    expect(get()).toBe(1);
+  });
+
+  test("parenthesized object type nested 65 levels deep with a semicolon-delimited member", () => {
+    const get = (): ({a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{b:number;c:string}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}) => 1;
+
+    expect(get()).toBe(1);
+  });
+
+  test("assertion predicate return type with is on the next line and a simple type", () => {
+    let checked = false;
+    const assertStr = (a: unknown): asserts a
+      is string => {
+      checked = true;
+    };
+
+    assertStr("ok");
+    expect(checked).toBe(true);
   });
 });
