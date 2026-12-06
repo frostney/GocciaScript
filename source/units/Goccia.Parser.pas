@@ -7268,6 +7268,18 @@ begin
     raise TGocciaSyntaxError.Create('Method definitions are only valid inside object literals or class bodies',
       Peek.Line, Peek.Column, FFileName, FSourceLines,
       'Wrap the method in an object literal or declare a function instead')
+  // ES2026 §13.1 LabelIdentifier[Yield, Await] excludes `yield` when [+Yield].
+  // Scan the colon lookahead for `yield` in a generator under
+  // InputElementRegExp so a following `/` stays a regular expression literal,
+  // and reject `yield:` here in every mode rather than falling through to an
+  // expression statement or warning-mode label stripping.
+  else if (FInGeneratorFunction > 0) and
+          CheckUnescapedIdentifierKeyword(KEYWORD_YIELD) then
+  begin
+    if CheckNextWithLexicalGoal(gttColon, glgInputElementRegExp) then
+      RaiseReservedWordError(Peek, 'Unexpected reserved word ''', '''');
+    Result := ExpressionStatement;
+  end
   // ES2026 §14.13 LabelledStatement : LabelIdentifier : LabelledItem
   else if IsLabelIdentifierToken(Peek.TokenType) and
           CheckNextWithLexicalGoal(gttColon, glgInputElementDiv) then
