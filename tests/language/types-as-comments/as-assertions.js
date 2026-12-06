@@ -44,3 +44,16 @@ test("as assertion with multiplication", () => {
   const x = (6 as number) * 7;
   expect(x).toBe(42);
 });
+
+test("as assertion after a private-name membership test", () => {
+  class Marked {
+    #mark = 1;
+
+    static has(value) {
+      return #mark in value as boolean;
+    }
+  }
+
+  expect(Marked.has(new Marked())).toBe(true);
+  expect(Marked.has({})).toBe(false);
+});
