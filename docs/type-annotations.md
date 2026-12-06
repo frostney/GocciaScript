@@ -241,7 +241,7 @@ The type ends at the first operator the expression can go on with. `|` and `&` a
 
 A word after a `.`, and the name a `typeof` query reads, is a name whatever it spells. So `v as typeof shapes.keyof - 1` subtracts, `v as ns.extends ? a : b` is a conditional expression, and `id as typeof number<string>` passes type arguments to the binding `number`.
 
-An assignment operator ends the type too and assigns to the asserted target, the shift and bitwise ones included: `total as number >>= 1` shifts `total`. TypeScript accepts only the parenthesized form, `(total as number) >>= 1`.
+An assignment operator ends the type too and assigns to the asserted target, the shift and bitwise ones included: `total as number >>= 1` shifts `total`. TypeScript accepts only the parenthesized form, `(total as number) >>= 1`. Erasure keeps those parentheses, as Node's type stripping does, so `(x as any) = () => {}` and `[(x as any) = () => {}] = []` leave the function unnamed (`x.name` is `""`), while the JavaScript that TypeScript emits drops them and names it `x`.
 
 As in TypeScript, a variable or a property that is the target of a `for...of` or `for...in` loop may carry an assertion without parentheses, which is erased like any other: `for (item as Item of items)` assigns each element to `item`. GocciaScript erases one on a destructuring target the same way, and an `as const` on any target; TypeScript parses both and then reports them. On a loop target the asserted type ends at the loop's `of` or `in` as well, once it is complete: in `for (item as typeof of of items)` the first `of` names the queried value. A `for...in` loop still needs [`--compat-for-in-loop`](language.md#forin-loop).
 
