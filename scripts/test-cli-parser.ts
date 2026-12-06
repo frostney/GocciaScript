@@ -2601,7 +2601,7 @@ console.log("Non-null assertion division in scans (.ts vs .js)...");
       3,
     ],
   ];
-  const nonNullTmp = mkdtempSync(join(tmpdir(), "goccia-non-null-scan-"));
+  const nonNullTmp = mkdtemp("goccia-non-null-scan-");
   try {
     for (let index = 0; index < nonNullScanCases.length; index++) {
       const [desc, source, extraArgs, expectedOutput, expectedMessage, expectedLine] =
