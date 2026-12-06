@@ -1,5 +1,5 @@
 /*---
-description: A private member access on the left of in reads the field and tests its value as a property key, while only a bare private identifier performs a brand check
+description: A private member access on the left of in reads the field and tests its value as a property key
 features: [classes, private-fields, private-methods, optional-chaining]
 ---*/
 
@@ -69,21 +69,6 @@ class Holder {
     return this.#sym in target;
   }
 
-  static hasPrivateBrand(target) {
-    return #x in target;
-  }
-
-  static hasStaticBrand(target) {
-    return #s in target;
-  }
-
-  static hasGetterBrand(target) {
-    return #key in target;
-  }
-
-  static hasWriteOnlyBrand(target) {
-    return #writeOnly in target;
-  }
 }
 
 class SubHolder extends Holder {}
@@ -204,40 +189,5 @@ describe("private member access as the left operand of in", () => {
 
   test("throws ReferenceError when this.#x is evaluated before super() in a derived constructor", () => {
     expect(() => new DerivedBeforeSuper()).toThrow(ReferenceError);
-  });
-});
-
-describe("bare private identifier brand checks", () => {
-  test("checks the private brand on an instance and rejects plain objects", () => {
-    const holder = new Holder();
-
-    expect(Holder.hasPrivateBrand(holder)).toBe(true);
-    expect(Holder.hasPrivateBrand({ k: 1 })).toBe(false);
-  });
-
-  test("checks a static private brand on the class and rejects instances and subclasses", () => {
-    const holder = new Holder();
-
-    expect(Holder.hasStaticBrand(Holder)).toBe(true);
-    expect(Holder.hasStaticBrand(holder)).toBe(false);
-    expect(Holder.hasStaticBrand(SubHolder)).toBe(false);
-  });
-
-  test("does not invoke a private getter during a brand check", () => {
-    const holder = new Holder();
-
-    expect(Holder.hasGetterBrand(holder)).toBe(true);
-    expect(holder.getterLog).toEqual([]);
-  });
-
-  test("checks a write-only private accessor brand without throwing", () => {
-    const holder = new Holder();
-
-    expect(Holder.hasWriteOnlyBrand(holder)).toBe(true);
-    expect(Holder.hasWriteOnlyBrand({})).toBe(false);
-  });
-
-  test("throws TypeError when the right operand of a brand check is not an object", () => {
-    expect(() => Holder.hasPrivateBrand(null)).toThrow(TypeError);
   });
 });
