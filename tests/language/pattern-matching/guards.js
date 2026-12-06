@@ -281,6 +281,17 @@ describe("pattern matching guards", () => {
     expect(result).toBe("matched");
   });
 
+  test("an if statement on the line after an is expression statement is not its guard", () => {
+    let ran = false;
+    const value = 3;
+    value is 3
+    if (value === 3) {
+      ran = true;
+    }
+
+    expect(ran).toBe(true);
+  });
+
   // The same-line postfix guard, which stays valid beside the draft's forms.
   test("same-line postfix guard still matches", () => {
     const value = 5;

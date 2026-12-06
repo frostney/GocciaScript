@@ -2130,7 +2130,9 @@ console.log("Pattern guards and line breaks...");
 {
   // #2682: a postfix guard without `and` is read only on the line of its
   // pattern. Without ASI a line that starts with `if` after a pattern fails for
-  // the missing semicolon at the `if` line (not after the guard's `)`).
+  // the missing semicolon at the `if` line (not after the guard's `)`), after
+  // everything a semicolon ends except an expression statement, which the line
+  // break ends (tests/language/pattern-matching/guards.js has that case).
   const missingSemicolon = [
     {
       desc: "an if statement on the line after an is match in a declaration",
@@ -2150,6 +2152,21 @@ console.log("Pattern guards and line breaks...");
     {
       desc: "an if statement on the line after a same-line postfix guard",
       source: "const v = 5;\nconst r = v is 5 if (v > 3)\nif (r) { console.log(r); }\n",
+      expectedColumn: 1,
+    },
+    {
+      desc: "an if statement on the line after throw with an is match",
+      source: "const f = (v) => {\n  throw v is 5\n  if (v) { return 1; }\n};\n",
+      expectedColumn: 3,
+    },
+    {
+      desc: "a member named if on the line after a class field with an is match",
+      source: "class A {\n  f = 5 is 5\n  if = 1;\n}\n",
+      expectedColumn: 3,
+    },
+    {
+      desc: "an if statement on the line after a default export with an is match",
+      source: "const v = 5;\nexport default v is 5\nif (v) { console.log(v); }\n",
       expectedColumn: 1,
     },
   ] as const;
