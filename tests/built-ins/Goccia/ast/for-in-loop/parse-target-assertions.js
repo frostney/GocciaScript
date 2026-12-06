@@ -57,6 +57,18 @@ describe("ast.parse with expressions: assertions on for-in targets", () => {
     ]);
   });
 
+  test("parentheses without an assertion on a variable target", () => {
+    const result = parseTypes("for ((x) in o) {}\n");
+
+    expect(treeOf(result, result.root.children[0])).toEqual([
+      "ForInStatement(for ((x) in o) {})",
+      "ParenthesizedExpression((x))",
+      "Identifier(x)",
+      "Identifier(o)",
+      "BlockStatement({})",
+    ]);
+  });
+
   test("chained assertions on a variable target", () => {
     const result = parseTypes("for (x as unknown as string in o) {}\n");
 

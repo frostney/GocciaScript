@@ -5,8 +5,8 @@ features: [Goccia, experimental-ast]
 
 import { parse } from "goccia:ast";
 
-const parseTypes = (source, options = {}) =>
-  parse(source, { fileName: "types.ts", ...options, expressions: true });
+const parseTypes = (source) =>
+  parse(source, { fileName: "types.ts", expressions: true });
 
 const all = (node) => [node, ...node.children.flatMap(all)];
 
@@ -503,6 +503,31 @@ describe("ast.parse with expressions: assertions on destructuring assignment tar
       "Identifier(x)",
       "ArrayExpression([1])",
       "NumericLiteral(1)",
+    ]);
+  });
+
+  test("parentheses without an assertion on an object property target with a default value", () => {
+    const result = parseTypes("({ p: (x) = 1 } = {});\n");
+    const pattern = result.root.children[0].children[0].children[0].children[0];
+
+    expect(treeOf(result, pattern)).toEqual([
+      "ObjectPattern({ p: (x) = 1 })",
+      "AssignmentPattern((x) = 1)",
+      "ParenthesizedExpression((x))",
+      "Identifier(x)",
+      "NumericLiteral(1)",
+    ]);
+  });
+
+  test("parentheses without an assertion on an object rest property", () => {
+    const result = parseTypes("({ ...(x) } = o);\n");
+    const pattern = result.root.children[0].children[0].children[0].children[0];
+
+    expect(treeOf(result, pattern)).toEqual([
+      "ObjectPattern({ ...(x) })",
+      "RestElement(...(x))",
+      "ParenthesizedExpression((x))",
+      "Identifier(x)",
     ]);
   });
 });
