@@ -2236,6 +2236,48 @@ console.log("Arrow return types that are function or constructor types...");
       line: 2,
       column: 24,
     },
+    {
+      desc: "mapped type whose key is an expression and whose value is a binding followed by '=>' with no arrow body",
+      source: 'type Keys = "a";\nconst f = (): ({ [K in Keys]: number }) => ({ a: 1 });\n',
+      message: "Expected expression",
+      line: 2,
+      column: 12,
+    },
+    {
+      desc: "call inside a mapped type in an ordinary annotation",
+      source: "let v: { [K in f()]: number } = {};\n",
+      message: 'Unexpected "(" after the type "f"',
+      line: 1,
+      column: 17,
+    },
+    {
+      desc: "call inside a mapped type in a function-type parameter annotation",
+      source: "const f = (): (x: { [K in g()]: number }) => number => 5;\n",
+      message: 'Unexpected "(" after the type "g"',
+      line: 1,
+      column: 28,
+    },
+    {
+      desc: "call inside a mapped type in a parenthesized return type",
+      source: "const f = (): ({ [K in g()]: number[] }) => ({} as any);\n",
+      message: 'Unexpected "(" after the type "g"',
+      line: 1,
+      column: 25,
+    },
+    {
+      desc: "call inside an index signature in a function-type parameter annotation",
+      source: "const f = (): (x: { [k: g()]: number }) => number => 5;\n",
+      message: 'Unexpected "(" after the type "g"',
+      line: 1,
+      column: 26,
+    },
+    {
+      desc: "missing type after ':' inside a function-type parameter list",
+      source: "const f = (): (x: ) => number => 5;\n",
+      message: 'Expected a type after ":"',
+      line: 1,
+      column: 19,
+    },
   ] as const;
 
   // The first four are forms TypeScript reads as function types and rejects,

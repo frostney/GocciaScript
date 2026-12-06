@@ -599,6 +599,28 @@ describe("arrow functions with function and constructor return types", () => {
     expect(read()({ a: 9 })).toBe(9);
   });
 
+  test("function return type with a computed property expression containing a call after in", () => {
+    const x = "a";
+    const y = { a: 1 };
+    const get = (): ({ [x in y && Object(1)]: z }) => number => 5;
+
+    expect(get()).toBe(5);
+  });
+
+  test("function return type with a call inside a parameter default", () => {
+    const get = (): (x = Object(1)) => number => 5;
+
+    expect(get()).toBe(5);
+  });
+
+  test("function return type with a generic instantiation expression in a computed property parameter", () => {
+    const Foo = <T>(v: T) => v;
+    const K = "a";
+    const get = (): ({ [K in Foo<string[]>]: z }) => number => 5;
+
+    expect(get()).toBe(5);
+  });
+
   test("assertion predicate return type with is on the next line and a function type", () => {
     let checked = false;
     const assertFn = (a: unknown): asserts a
@@ -684,6 +706,143 @@ describe("guards for parenthesized and neighbouring arrow return types", () => {
     const mapped = (): ({ [k in keyof { a: number }]: number }) => ({ a: 3 });
 
     expect(mapped().a).toBe(3);
+  });
+
+  test("parenthesized mapped return type with keyof type name", () => {
+    const mapped = (): ({ [K in keyof Date]: number }) => ({} as any);
+
+    expect(typeof mapped()).toBe("object");
+  });
+
+  test("parenthesized mapped return type with an array suffix key", () => {
+    const mapped = (): ({ [K in string[]]: number }) => ({ a: 1 });
+
+    expect(typeof mapped()).toBe("object");
+  });
+
+  test("parenthesized mapped return type with a nested array suffix key", () => {
+    const mapped = (): ({ [K in string[][]]: number }) => ({ a: 1 });
+
+    expect(typeof mapped()).toBe("object");
+  });
+
+  test("parenthesized mapped return type with a generic array suffix key", () => {
+    type Box<T> = T;
+    const mapped = (): ({ [K in Box<string[]>[]]: number }) => ({} as any);
+
+    expect(typeof mapped()).toBe("object");
+  });
+
+  test("parenthesized mapped return type with a conditional type key", () => {
+    type A = string;
+    type B = number;
+    type C = string;
+    type D = number;
+    const mapped = (): ({ [K in A extends B ? C : D]: number }) => ({} as any);
+
+    expect(typeof mapped()).toBe("object");
+  });
+
+  test("parenthesized mapped return type with a leading union bar key", () => {
+    const mapped = (): ({ [K in | "a" | "b"]: number }) => ({ a: 1, b: 2 });
+
+    expect(typeof mapped()).toBe("object");
+  });
+
+  test("parenthesized mapped return type with a leading intersection ampersand key", () => {
+    const mapped = (): ({ [K in & string & "a"]: number }) => ({ a: 1 });
+
+    expect(typeof mapped()).toBe("object");
+  });
+
+  test("parenthesized mapped return type with a named tuple key", () => {
+    const mapped = (): ({ [K in [a: string, b: number]]: number }) => ({} as any);
+
+    expect(typeof mapped()).toBe("object");
+  });
+
+  test("parenthesized mapped return type with an optional tuple key", () => {
+    const mapped = (): ({ [K in [string?]]: number }) => ({} as any);
+
+    expect(typeof mapped()).toBe("object");
+  });
+
+  test("parenthesized mapped return type with a rest tuple array key", () => {
+    const mapped = (): ({ [K in [string, ...number[]]]: number }) => ({} as any);
+
+    expect(typeof mapped()).toBe("object");
+  });
+
+  test("parenthesized mapped return type with a semicolon-delimited object type key", () => {
+    const mapped = (): ({ [K in { a: number; b: string }]: number }) => ({} as any);
+
+    expect(typeof mapped()).toBe("object");
+  });
+
+  test("parenthesized mapped return type with a call-signature object type key", () => {
+    const mapped = (): ({ [K in { (): void }]: number }) => ({} as any);
+
+    expect(typeof mapped()).toBe("object");
+  });
+
+  test("parenthesized mapped return type with a nested index-signature object type key", () => {
+    const mapped = (): ({ [K in { [k: string]: number }]: number }) => ({} as any);
+
+    expect(typeof mapped()).toBe("object");
+  });
+
+  test("parenthesized mapped return type with a function type key", () => {
+    const mapped = (): ({ [K in () => void]: number }) => ({} as any);
+
+    expect(typeof mapped()).toBe("object");
+  });
+
+  test("parenthesized mapped return type with a parameterized function type key", () => {
+    const mapped = (): ({ [K in (x: number) => string]: number }) => ({} as any);
+
+    expect(typeof mapped()).toBe("object");
+  });
+
+  test("parenthesized mapped return type with a generic function type key", () => {
+    const mapped = (): ({ [K in <T>(x: T) => T]: number }) => ({} as any);
+
+    expect(typeof mapped()).toBe("object");
+  });
+
+  test("parenthesized mapped return type with a parenthesized void-returning function type key", () => {
+    const mapped = (): ({ [K in (() => void)]: number }) => ({} as any);
+
+    expect(typeof mapped()).toBe("object");
+  });
+
+  test("parenthesized mapped return type with a constructor type key", () => {
+    const mapped = (): ({ [K in new () => object]: number }) => ({} as any);
+
+    expect(typeof mapped()).toBe("object");
+  });
+
+  test("parenthesized mapped return type with an abstract constructor type key", () => {
+    const mapped = (): ({ [K in abstract new () => object]: number }) => ({} as any);
+
+    expect(typeof mapped()).toBe("object");
+  });
+
+  test("parenthesized mapped return type with a generic constructor type key", () => {
+    const mapped = (): ({ [K in new <T>() => T]: number }) => ({} as any);
+
+    expect(typeof mapped()).toBe("object");
+  });
+
+  test("parenthesized mapped return type with a void type key", () => {
+    const mapped = (): ({ [K in void]: number }) => ({} as any);
+
+    expect(typeof mapped()).toBe("object");
+  });
+
+  test("parenthesized mapped return type with a template literal type key holding an array suffix", () => {
+    const mapped = (): ({ [K in `a-${string[]}`]: number }) => ({} as any);
+
+    expect(typeof mapped()).toBe("object");
   });
 
   test("parenthesized tuple return type with a rest element", () => {
