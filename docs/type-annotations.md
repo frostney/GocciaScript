@@ -243,6 +243,8 @@ A word after a `.`, and the name a `typeof` query reads, is a name whatever it s
 
 An assignment operator ends the type too and assigns to the asserted target, the shift and bitwise ones included: `total as number >>= 1` shifts `total`. TypeScript accepts only the parenthesized form, `(total as number) >>= 1`.
 
+As in TypeScript, a variable or a property that is the target of a `for...of` or `for...in` loop may carry an assertion without parentheses, which is erased like any other: `for (item as Item of items)` assigns each element to `item`. GocciaScript erases one on a destructuring target the same way, and an `as const` on any target; TypeScript parses both and then reports them. On a loop target the asserted type ends at the loop's `of` or `in` as well, once it is complete: in `for (item as typeof of of items)` the first `of` names the queried value. A `for...in` loop still needs [`--compat-for-in-loop`](language.md#forin-loop).
+
 ## Code After a Complete Type
 
 A type is erased, and code that is taken into it is erased with it. So a `(`, a name, a literal (a template literal included) or a keyword that starts a statement is a `SyntaxError` when it follows a complete type, in an annotation and in the type of an `as` or `satisfies` assertion alike, where erasing it with the type would drop a call or a whole statement:
