@@ -12,7 +12,7 @@ describe("statement-leading yield with regular expression literals", () => {
     };
     const { value, done } = obj.gen().next();
     expect(done).toBe(false);
-    expect(value instanceof RegExp).toBe(true);
+    expect(value).toBeInstanceOf(RegExp);
     expect(value.source).toBe("x");
     expect(value.flags).toBe("");
   });
@@ -24,7 +24,7 @@ describe("statement-leading yield with regular expression literals", () => {
       },
     };
     const { value } = obj.gen().next();
-    expect(value instanceof RegExp).toBe(true);
+    expect(value).toBeInstanceOf(RegExp);
     expect(value.source).toBe("abc");
     expect(value.flags).toBe("gi");
   });
@@ -36,7 +36,7 @@ describe("statement-leading yield with regular expression literals", () => {
       },
     };
     const { value } = obj.gen().next();
-    expect(value instanceof RegExp).toBe(true);
+    expect(value).toBeInstanceOf(RegExp);
     expect(value.source).toBe("=a");
   });
 
@@ -65,7 +65,7 @@ describe("statement-leading yield with regular expression literals", () => {
       }
     }
     const { value } = new PatternSource().gen().next();
-    expect(value instanceof RegExp).toBe(true);
+    expect(value).toBeInstanceOf(RegExp);
     expect(value.source).toBe("class-method");
     expect(value.flags).toBe("m");
   });
@@ -77,7 +77,7 @@ describe("statement-leading yield with regular expression literals", () => {
       }
     }
     const { value } = PatternSource.gen().next();
-    expect(value instanceof RegExp).toBe(true);
+    expect(value).toBeInstanceOf(RegExp);
     expect(value.source).toBe("static-method");
     expect(value.flags).toBe("g");
   });
@@ -92,7 +92,7 @@ describe("statement-leading yield with regular expression literals", () => {
       }
     }
     const value = new PatternSource().read();
-    expect(value instanceof RegExp).toBe(true);
+    expect(value).toBeInstanceOf(RegExp);
     expect(value.source).toBe("private-method");
     expect(value.flags).toBe("i");
   });
@@ -105,7 +105,7 @@ describe("statement-leading yield with regular expression literals", () => {
     };
     const { value, done } = await obj.gen().next();
     expect(done).toBe(false);
-    expect(value instanceof RegExp).toBe(true);
+    expect(value).toBeInstanceOf(RegExp);
     expect(value.source).toBe("async-obj");
     expect(value.flags).toBe("i");
   });
