@@ -3356,18 +3356,23 @@ console.log("Comma after rest element in binding patterns...");
     });
 
   // The suggestion under the error names the fix, in a binding pattern and in
-  // an assignment pattern alike.
-  const REST_HINT = "Suggestion: Nothing may follow a rest element or rest property: remove the comma after it";
-  for (const source of [
-    "const [...r,] = [1];",
-    "const [...r, a] = [1];",
-    "const {...r,} = { a: 1 };",
-    "let r; [...r,] = [1];",
-    "let r; ({...r,} = { a: 1 });",
-  ]) {
+  // an assignment pattern alike. A rest element with an initializer and a rest
+  // property whose target is a pattern are other mistakes under the same
+  // message and keep the general hint.
+  const REST_HINT = "Suggestion: Nothing may follow a rest element or rest property: remove what comes after it";
+  const TARGET_HINT = "Suggestion: Destructuring targets must be variables or properties, not expressions";
+  for (const [source, hint] of [
+    ["const [...r,] = [1];", REST_HINT],
+    ["const [...r, a] = [1];", REST_HINT],
+    ["const {...r,} = { a: 1 };", REST_HINT],
+    ["let r; [...r,] = [1];", REST_HINT],
+    ["let r; ({...r,} = { a: 1 });", REST_HINT],
+    ["let r; [...r = 1] = [1];", TARGET_HINT],
+    ["let a; ({...[a]} = { a: 1 });", TARGET_HINT],
+  ] as const) {
     const shown = await $`printf '%s\n' ${source} | ${RUNNER} - 2>&1`.nothrow().quiet();
-    if (shown.exitCode === 0 || !shown.text().includes(REST_HINT))
-      throw new Error(`${JSON.stringify(source)} should show "${REST_HINT}", got ${shown.text()}`);
+    if (shown.exitCode === 0 || !shown.text().includes(hint))
+      throw new Error(`${JSON.stringify(source)} should show "${hint}", got ${shown.text()}`);
   }
 
   // TypeScript sources with type annotations on the pattern

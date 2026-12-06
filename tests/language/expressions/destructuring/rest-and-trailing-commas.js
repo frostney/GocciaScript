@@ -49,10 +49,14 @@ describe("destructuring binding patterns with trailing commas and rest elements"
     expect(r).toEqual({ b: 2, c: 3 });
   });
 
-  test("nested array and object rest patterns without trailing comma", () => {
-    const [[a, ...r], { b, ...o }] = [[1, 2, 3], { b: 4, c: 5 }];
+  test("nested array rest pattern without trailing comma", () => {
+    const [[a, ...r]] = [[1, 2, 3]];
     expect(a).toBe(1);
     expect(r).toEqual([2, 3]);
+  });
+
+  test("nested object rest pattern without trailing comma", () => {
+    const [{ b, ...o }] = [{ b: 4, c: 5 }];
     expect(b).toBe(4);
     expect(o).toEqual({ c: 5 });
   });
@@ -63,14 +67,23 @@ describe("destructuring binding patterns with trailing commas and rest elements"
     expect(r).toEqual([2, 3]);
   });
 
-  test("arrow parameter with trailing comma and elision before rest", () => {
-    const pick = ([a, b,], [, ...r]) => ({ a, b, r });
-    expect(pick([1, 2], [3, 4, 5])).toEqual({ a: 1, b: 2, r: [4, 5] });
+  test("arrow parameter with trailing comma after ordinary elements", () => {
+    const pick = ([a, b,]) => ({ a, b });
+    expect(pick([1, 2])).toEqual({ a: 1, b: 2 });
   });
 
-  test("arrow parameter with rest element as only element and default", () => {
+  test("arrow parameter with elision before rest element", () => {
+    const tail = ([, ...r]) => r;
+    expect(tail([3, 4, 5])).toEqual([4, 5]);
+  });
+
+  test("arrow parameter with rest element and default binds the argument", () => {
     const take = ([...r] = [9]) => r;
     expect(take([1, 2])).toEqual([1, 2]);
+  });
+
+  test("arrow parameter with rest element and default binds the default when no argument is passed", () => {
+    const take = ([...r] = [9]) => r;
     expect(take()).toEqual([9]);
   });
 
