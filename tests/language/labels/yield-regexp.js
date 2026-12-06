@@ -59,7 +59,20 @@ describe("statement-leading yield with labels and non-strict identifier division
     expect(yield).toBe(10);
   });
 
-  test("yield divided by a number works in a nested non-generator function inside a generator", () => {
+  test("yields a regular expression literal after a nested non-generator function inside a generator", () => {
+    function* gen() {
+      function inner() {
+        return 1;
+      }
+      yield /after-nested/;
+      return inner();
+    }
+    const iter = gen();
+    expect(iter.next().value.source).toBe("after-nested");
+    expect(iter.next()).toEqual({ value: 1, done: true });
+  });
+
+  test("yield as a name works in a plain function nested inside a generator", () => {
     function* gen() {
       function inner() {
         let yield = 12;
@@ -67,12 +80,54 @@ describe("statement-leading yield with labels and non-strict identifier division
         yield / (seen = 3);
         return [yield / 2, seen];
       }
-      yield /outer/;
       return inner();
     }
-    const iter = gen();
-    expect(iter.next().value.source).toBe("outer");
-    expect(iter.next()).toEqual({ value: [6, 3], done: true });
+    expect(gen().next()).toEqual({ value: [6, 3], done: true });
+  });
+
+  test("yield remains a valid label in a plain function nested inside a generator", () => {
+    function* gen() {
+      function inner() {
+        let reached = false;
+        yield: {
+          reached = true;
+          break yield;
+          reached = false;
+        }
+        return reached;
+      }
+      return inner();
+    }
+    expect(gen().next()).toEqual({ value: true, done: true });
+  });
+
+  test("yield as a name works in an arrow function nested inside a generator", () => {
+    function* gen() {
+      const inner = () => {
+        let yield = 12;
+        let seen = 0;
+        yield / (seen = 3);
+        return [yield / 2, seen];
+      };
+      return inner();
+    }
+    expect(gen().next()).toEqual({ value: [6, 3], done: true });
+  });
+
+  test("yield remains a valid label in an arrow function nested inside a generator", () => {
+    function* gen() {
+      const inner = () => {
+        let reached = false;
+        yield: {
+          reached = true;
+          break yield;
+          reached = false;
+        }
+        return reached;
+      };
+      return inner();
+    }
+    expect(gen().next()).toEqual({ value: true, done: true });
   });
 
   test("yield remains a valid label outside a generator in non-strict code", () => {

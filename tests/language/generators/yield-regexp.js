@@ -131,15 +131,23 @@ describe("statement-leading yield with regular expression literals", () => {
     expect(obj.gen().next().value.source).toBe("in-block");
   });
 
-  test("yields a regular expression literal in if and else substatements", () => {
+  test("yields a regular expression literal in an if substatement", () => {
     const obj = {
-      *gen(flag) {
-        if (flag) yield /then-branch/;
+      *gen() {
+        if (true) yield /then-branch/;
+      },
+    };
+    expect(obj.gen().next().value.source).toBe("then-branch");
+  });
+
+  test("yields a regular expression literal in an else substatement", () => {
+    const obj = {
+      *gen() {
+        if (false) {}
         else yield /else-branch/;
       },
     };
-    expect(obj.gen(true).next().value.source).toBe("then-branch");
-    expect(obj.gen(false).next().value.source).toBe("else-branch");
+    expect(obj.gen().next().value.source).toBe("else-branch");
   });
 
   test("yields a regular expression literal in a for...of loop body", () => {
@@ -152,22 +160,30 @@ describe("statement-leading yield with regular expression literals", () => {
     expect(sources).toEqual(["loop-item", "loop-item"]);
   });
 
-  test("yields a regular expression literal in try and switch statements", () => {
+  test("yields a regular expression literal in a switch case", () => {
+    const obj = {
+      *gen() {
+        switch (1) {
+          case 1:
+            yield /in-switch/;
+            break;
+        }
+      },
+    };
+    expect(obj.gen().next().value.source).toBe("in-switch");
+  });
+
+  test("yields a regular expression literal in a finally block", () => {
     const obj = {
       *gen() {
         try {
-          switch (1) {
-            case 1:
-              yield /in-switch/;
-              break;
-          }
+          // empty
         } finally {
           yield /in-finally/;
         }
       },
     };
-    const sources = [...obj.gen()].map((re) => re.source);
-    expect(sources).toEqual(["in-switch", "in-finally"]);
+    expect(obj.gen().next().value.source).toBe("in-finally");
   });
 
   test("bare yield before semicolon yields undefined", () => {

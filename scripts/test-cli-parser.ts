@@ -531,16 +531,22 @@ console.log("Language early errors use the CLI parser...");
     assertSyntaxError(source, desc, [...args]);
 
   // ES2026 §13.1: `yield` is not a LabelIdentifier inside a generator, so
-  // `yield: 1;` fails at the colon rather than being read as a labeled statement.
+  // `yield: 1;` is a SyntaxError at `yield` in every mode, including
+  // `--warning-unsupported-features` (invalid ECMAScript must not run).
   const yieldLabelInGenerator = "const o = {\n  *g() { yield: 1; },\n};\n";
   for (const [desc, args] of [
     ["yield label inside a generator (default)", []],
     ["yield label inside a generator (--compat-label)", ["--compat-label"]],
     ["yield label inside a generator (--warning-unsupported-features)", ["--warning-unsupported-features"]],
+    [
+      "yield label inside a generator (--compat-label --warning-unsupported-features)",
+      ["--compat-label", "--warning-unsupported-features"],
+    ],
   ] as [string, string[]][]) {
     assertSyntaxError(yieldLabelInGenerator, desc, args, {
-      messageIncludes: 'Expected ";" between expressions',
+      messageIncludes: "Unexpected reserved word 'yield'",
       line: 2,
+      column: 10,
     });
   }
 }
