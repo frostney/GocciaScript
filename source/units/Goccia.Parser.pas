@@ -10752,10 +10752,15 @@ begin
         Continue;
       end;
 
+      // ES2026 §15.7 ClassElement: `static` has no [no LineTerminator here]
+      // restriction, so it names the member only when the next token cannot
+      // continue a static element (including `@` on a new line under ASI).
       if IsStatic and
          (Check(gttLeftParen) or Check(gttLess) or Check(gttAssign) or
           Check(gttSemicolon) or Check(gttColon) or Check(gttQuestion) or
-          (FAutomaticSemicolonInsertion and HasLineTerminatorBeforePeek)) then
+          Check(gttRightBrace) or
+          (FAutomaticSemicolonInsertion and HasLineTerminatorBeforePeek and
+           Check(gttAt))) then
       begin
         IsStatic := False;
         MemberName := KEYWORD_STATIC;
