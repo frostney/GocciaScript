@@ -340,6 +340,8 @@ type
     procedure RecordTypeAssertion(const AExpression: TGocciaExpression;
       const AKind: TGocciaTypeAssertionKind; const AStartOffset,
       AEndOffset: Integer; const ATypeRanges: TGocciaTypeRangeArray = nil);
+    function TryParseTypeAssertion(const AOperand: TGocciaExpression;
+      const AForTarget: Boolean = False): Boolean;
     procedure ConsumeDoWhileSemicolonOrASI(
       const AMessage, ASuggestion: string);
     function CheckSemicolonOrASI: Boolean;
@@ -509,10 +511,12 @@ type
       const AContextualTerminator: string;
       const ASecondaryContextualTerminator: string;
       const AAllowInitialObjectType: Boolean;
-      const AInExpression: Boolean = False): string;
+      const AInExpression: Boolean = False;
+      const ACompleteTypeTerminator: string = ''): string;
     procedure ValidateTypeSyntaxTokens(const AStartIndex, AEndIndex: Integer;
       const AInExpression: Boolean = False);
-    function CollectExpressionTypeAnnotation: string;
+    function CollectExpressionTypeAnnotation(
+      const AForTarget: Boolean = False): string;
     function CollectGenericParameters: string; overload;
     function CollectGenericParameters(
       out ATypeRanges: TGocciaTypeRangeArray): string; overload;
@@ -2137,6 +2141,48 @@ begin
     AExpression.AddTypeAssertion(AKind, AStartOffset, AEndOffset, ATypeRanges);
 end;
 
+{ One `as` or `satisfies` assertion on AOperand, where one starts at the
+  current token: the word, its type, and the record of both. TypeScript takes
+  neither word as an operator after a line break: there it starts the next
+  statement, as in `as(1)`. AForTarget marks the target of a for-in or for-of
+  loop, `for (x as T of xs)`, whose asserted type ends at the loop's `of`. }
+function TGocciaParser.TryParseTypeAssertion(
+  const AOperand: TGocciaExpression; const AForTarget: Boolean): Boolean;
+var
+  Kind: TGocciaTypeAssertionKind;
+  Word: string;
+  AssertionStart, TypeStart: Integer;
+begin
+  if CheckWithLexicalGoal(gttAs, glgInputElementDiv) and
+     not HasLineTerminatorBeforePeek then
+  begin
+    Kind := takAs;
+    Word := KEYWORD_AS;
+    Advance;
+  end
+  else if not HasLineTerminatorBeforePeek and
+    MatchContextualKeywordWithLexicalGoal(KEYWORD_SATISFIES,
+      glgInputElementDiv) then
+  begin
+    Kind := takSatisfies;
+    Word := KEYWORD_SATISFIES;
+  end
+  else
+    Exit(False);
+
+  AssertionStart := Previous.Span.StartOffset;
+  TypeStart := FCurrent;
+  if (Kind = takAs) and Check(gttConst) then
+    Advance
+  else if CollectExpressionTypeAnnotation(AForTarget) = '' then
+    raise TGocciaSyntaxError.Create(
+      Format('Expected type annotation after "%s"', [Word]),
+      Peek.Line, Peek.Column, FFileName, FSourceLines);
+  RecordTypeAssertion(AOperand, Kind, AssertionStart,
+    Previous.Span.EndOffset, TypeRangesBetween(tsType, TypeStart, FCurrent));
+  Result := True;
+end;
+
 procedure TGocciaParser.RecordModuleSpecifier(
   const ADeclaration: TGocciaStatement);
 begin
@@ -3161,8 +3207,6 @@ function TGocciaParser.ComparisonTail(const ALeft: TGocciaExpression): TGocciaEx
 var
   Op: TGocciaToken;
   Pattern: TGocciaMatchPattern;
-  TypeAnnotation: string;
-  AssertionStart, TypeStart: Integer;
 
   // TC39 Pattern Matching §13.10 RelationalExpression :
   //   RelationalExpression [no LineTerminator here] `is` MatchPattern
@@ -3246,47 +3290,10 @@ begin
   Result := ALeft;
   ParseIsExpressions;
 
-  // TypeScript takes neither `as` nor `satisfies` as an operator after a line
-  // break: the word starts the next statement there, as in `as(1)`.
-  while True do
+  while TryParseTypeAssertion(Result) do
   begin
-    if CheckWithLexicalGoal(gttAs, glgInputElementDiv) and
-       not HasLineTerminatorBeforePeek then
-    begin
-      AssertionStart := Advance.Span.StartOffset;
-      TypeStart := FCurrent;
-      if Check(gttConst) then
-        Advance
-      else
-      begin
-        TypeAnnotation := CollectExpressionTypeAnnotation;
-        if TypeAnnotation = '' then
-          raise TGocciaSyntaxError.Create('Expected type annotation after "as"',
-            Peek.Line, Peek.Column, FFileName, FSourceLines);
-      end;
-      RecordTypeAssertion(Result, takAs, AssertionStart,
-        Previous.Span.EndOffset, TypeRangesBetween(tsType, TypeStart, FCurrent));
-      CountChainLink;
-      ParseOperatorsAfterAssertion;
-    end
-    else if not HasLineTerminatorBeforePeek and
-      MatchContextualKeywordWithLexicalGoal(KEYWORD_SATISFIES,
-        glgInputElementDiv) then
-    begin
-      AssertionStart := Previous.Span.StartOffset;
-      TypeStart := FCurrent;
-      TypeAnnotation := CollectExpressionTypeAnnotation;
-      if TypeAnnotation = '' then
-        raise TGocciaSyntaxError.Create(
-          'Expected type annotation after "satisfies"',
-          Peek.Line, Peek.Column, FFileName, FSourceLines);
-      RecordTypeAssertion(Result, takSatisfies, AssertionStart,
-        Previous.Span.EndOffset, TypeRangesBetween(tsType, TypeStart, FCurrent));
-      CountChainLink;
-      ParseOperatorsAfterAssertion;
-    end
-    else
-      Break;
+    CountChainLink;
+    ParseOperatorsAfterAssertion;
   end;
 
   ParseIsExpressions;
@@ -8036,6 +8043,8 @@ var
   IterableExpr: TGocciaExpression;
   BodyStmt: TGocciaStatement;
   TargetExpr: TGocciaExpression;
+  // The token after the target, before any assertion on it.
+  TargetEnd: Integer;
   SavedCurrent: Integer;
   AfterLeftParen: Integer;
   Token: TGocciaToken;
@@ -8307,6 +8316,12 @@ begin
       RewindTo(AfterLeftParen);
 
       TargetExpr := Call;
+      TargetEnd := FCurrent;
+      // TypeScript: a for-in or for-of target may carry `as` and `satisfies`
+      // assertions, `for (x as T of xs)`. They are erased as anywhere else,
+      // and the loop assigns to the target under them.
+      repeat
+      until not TryParseTypeAssertion(TargetExpr, True);
       if Check(gttIn) then
       begin
         if IsAwait then
@@ -8349,11 +8364,14 @@ begin
       if CheckContextualKeyword(KEYWORD_OF) then
       begin
         // ES2026 §14.7.5: for ( [lookahead ∉ { let, async of }] LeftHandSideExpression of ...
-        if (TargetExpr is TGocciaIdentifierExpression) and (FCurrent > 0) and
-           not FTokens[FCurrent - 1].ContainsEscape and
-           (FTokens[FCurrent - 1].Lexeme = TGocciaIdentifierExpression(TargetExpr).Name) and
+        // The lookahead is the target's own token. After an assertion the
+        // `of` no longer follows `async`: `for (async as T of xs)`.
+        if (TargetExpr is TGocciaIdentifierExpression) and (TargetEnd > 0) and
+           not FTokens[TargetEnd - 1].ContainsEscape and
+           (FTokens[TargetEnd - 1].Lexeme = TGocciaIdentifierExpression(TargetExpr).Name) and
            ((TGocciaIdentifierExpression(TargetExpr).Name = 'let') or
-            ((TGocciaIdentifierExpression(TargetExpr).Name = 'async') and not IsAwait)) then
+            ((TGocciaIdentifierExpression(TargetExpr).Name = 'async') and
+             not IsAwait and (TargetEnd = FCurrent))) then
           raise TGocciaSyntaxError.Create('The left-hand side of a for-of loop may not be ''let'' or ''async''',
             Peek.Line, Peek.Column, FFileName, FSourceLines);
         AssignmentTarget := ForHeadTargetPattern(TargetExpr);
@@ -8418,6 +8436,8 @@ var
   CurrentType: TGocciaTokenType;
   NeedsOperand: Boolean;
   CanBeForOfTarget: Boolean;
+  // The scan is past an `as` or `satisfies` on what may be a for-of target.
+  AfterTargetAssertion: Boolean;
 
   function NextGoal: TGocciaLexicalGoal;
   begin
@@ -8458,6 +8478,7 @@ begin
     BraceCount := 0;
     NeedsOperand := True;
     CanBeForOfTarget := True;
+    AfterTargetAssertion := False;
 
     while True do
     begin
@@ -8472,13 +8493,27 @@ begin
           Exit(True);
         if CurrentType = gttRightParen then
           Exit;
+        // TypeScript: an assertion on the target, `for (x as T of xs)`. This
+        // scan cannot tell where its type ends, and an operator in the type
+        // (`A | B`, `() => void`, `Array<T>`) rules out neither the target
+        // nor the `of` after it. So from the assertion on, the next `of` ends
+        // the probe. A traditional head with an assertion in it is still read
+        // as one: ForStatement falls back to it where no `of` or `in` follows
+        // the target's assertions.
+        if CanBeForOfTarget and not NeedsOperand and
+           not (Previous.TokenType in [gttDot, gttOptionalChaining]) and
+           not HasLineTerminatorBeforePeek and
+           ((CurrentType = gttAs) or
+            CheckContextualKeyword(KEYWORD_SATISFIES)) then
+          AfterTargetAssertion := True;
+
         // ES2027 §14.7.5: contextual `of` after the assignment target ends
         // this probe. Let the committed for-of parse select the regexp goal
         // for its iterable, rather than scanning it as a C-style initializer.
         // `of` can also be an operand or a member name in a traditional head.
         // A keyword used as a member name still ends an operand.
         if CanBeForOfTarget and
-           (not NeedsOperand or
+           (AfterTargetAssertion or not NeedsOperand or
             ((FCurrent >= 2) and
              (FTokens[FCurrent - 2].TokenType in [gttDot, gttOptionalChaining]))) and
            not (Previous.TokenType in [gttDot, gttOptionalChaining]) and
@@ -8492,7 +8527,7 @@ begin
         // the traditional initializer. In particular, an operand named `of`
         // after a prefix update, await or yield is not a separator.
         // Do not change the lexical-goal heuristic for the expression's body.
-        if CanBeForOfTarget and
+        if CanBeForOfTarget and not AfterTargetAssertion and
            not (Previous.TokenType in [gttDot, gttOptionalChaining]) and
            (((CurrentType <> gttNew) and
              TokenRequiresFollowingOperand(CurrentType)) or
@@ -12324,13 +12359,18 @@ end;
   operator of the expression around it can follow. The token after such a type
   is read as the expression reads it: a '/' divides. And because a caller that
   ends the type at a shift operator needs the bracket depth to be exact, '<<'
-  counts there as the two lists it opens: `Array<<T>(x: T) => T>`. }
+  counts there as the two lists it opens: `Array<<T>(x: T) => T>`.
+
+  ACompleteTypeTerminator is a word that ends the type only once the type is
+  complete. Where the type still needs an operand, the word is that operand:
+  in `for (x as typeof of of xs)` the first `of` names what is queried. }
 function TGocciaParser.CollectTypeAnnotationTokens(
   const ATerminators: array of TGocciaTokenType;
   const AContextualTerminator: string;
   const ASecondaryContextualTerminator: string;
   const AAllowInitialObjectType: Boolean;
-  const AInExpression: Boolean): string;
+  const AInExpression: Boolean;
+  const ACompleteTypeTerminator: string): string;
 var
   Depth: Integer;
   // The type argument lists open among the Depth brackets
@@ -12500,6 +12540,11 @@ begin
         if (Result <> '') and
            (ASecondaryContextualTerminator <> '') and
            (Peek.Lexeme = ASecondaryContextualTerminator) then
+          Exit;
+        if (Result <> '') and (ACompleteTypeTerminator <> '') and
+           (Peek.Lexeme = ACompleteTypeTerminator) and
+           (PreviousIsName or
+            not TypeOperatorExpectsOperand(PreviousTypeToken)) then
           Exit;
       end;
 
@@ -12694,11 +12739,20 @@ end;
   and '&' are not: after a type they make a union or an intersection. Every
   assignment operator is in the list, the sixteen assignment operators
   UnguardedAssignment takes: one left out is collected into the type and its
-  statement is lost. }
-function TGocciaParser.CollectExpressionTypeAnnotation: string;
+  statement is lost.
+
+  AForTarget marks an assertion on a for-in or for-of target. Its type ends
+  at the loop's `of` too, once it is complete: `for (x as T of xs)`. }
+function TGocciaParser.CollectExpressionTypeAnnotation(
+  const AForTarget: Boolean): string;
 var
+  LoopSeparator: string;
   StartIndex: Integer;
 begin
+  if AForTarget then
+    LoopSeparator := KEYWORD_OF
+  else
+    LoopSeparator := '';
   StartIndex := FCurrent;
   Result := CollectTypeAnnotationTokens([
     gttSemicolon, gttComma, gttRightParen, gttRightBracket, gttRightBrace,
@@ -12712,7 +12766,7 @@ begin
     gttUnsignedRightShiftAssign, gttBitwiseAndAssign, gttBitwiseOrAssign,
     gttBitwiseXorAssign, gttNullishCoalescingAssign,
     gttLogicalAndAssign, gttLogicalOrAssign, gttInstanceof, gttIn, gttAs],
-    KEYWORD_IS, KEYWORD_SATISFIES, False, True);
+    KEYWORD_IS, KEYWORD_SATISFIES, False, True, LoopSeparator);
   // An assertion is a committed parse, so its type is held to type syntax as
   // an annotation's is.
   ValidateTypeSyntaxTokens(StartIndex, FCurrent, True);
