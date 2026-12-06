@@ -160,6 +160,231 @@ describe("operator-named words in asserted types", () => {
 
     expect(item).toBe(8);
   });
+
+  test("for-of target asserted as standalone type named out", () => {
+    type out = number;
+    let item;
+    for (item as out of [9]);
+
+    expect(item).toBe(9);
+  });
+
+  test("for-of target asserted as standalone type named declare", () => {
+    type declare = number;
+    let item;
+    for (item as declare of [10]);
+
+    expect(item).toBe(10);
+  });
+
+  test("chained as after standalone type named out", () => {
+    type out = number;
+    const value = 5 as out as number;
+
+    expect(value).toBe(5);
+  });
+
+  test("chained satisfies after standalone type named out", () => {
+    type out = number;
+    const value = 5 as out satisfies number;
+
+    expect(value).toBe(5);
+  });
+
+  test("satisfies standalone type named out followed by as", () => {
+    type out = number;
+    const value = 5 satisfies out as number;
+
+    expect(value).toBe(5);
+  });
+
+  test("chained as after standalone type named declare", () => {
+    type declare = number;
+    const value = 5 as declare as number;
+
+    expect(value).toBe(5);
+  });
+
+  test("chained satisfies after standalone type named declare", () => {
+    type declare = number;
+    const value = 5 as declare satisfies number;
+
+    expect(value).toBe(5);
+  });
+
+  test("satisfies standalone type named declare followed by as", () => {
+    type declare = number;
+    const value = 5 satisfies declare as number;
+
+    expect(value).toBe(5);
+  });
+
+  test("chained as after union ending in out", () => {
+    type out = number;
+    const value = 5 as string | out as number;
+
+    expect(value).toBe(5);
+  });
+
+  test("chained as after union ending in declare", () => {
+    type declare = number;
+    const value = 5 as string | declare as number;
+
+    expect(value).toBe(5);
+  });
+});
+
+describe("operator-named words in mapped types, type predicates and type parameters", () => {
+  test("mapped type key remapping after type named out", () => {
+    type out = "a";
+    let mapped: { [K in out as string]: number } = { a: 1 };
+
+    expect(mapped.a).toBe(1);
+  });
+
+  test("mapped type key remapping after type named declare", () => {
+    type declare = "a";
+    let mapped: { [K in declare as string]: number } = { a: 2 };
+
+    expect(mapped.a).toBe(2);
+  });
+
+  test("mapped type key remapping after type named abstract", () => {
+    type abstract = "a";
+    let mapped: { [K in abstract as string]: number } = { a: 3 };
+
+    expect(mapped.a).toBe(3);
+  });
+
+  test("mapped type key remapping after type named is", () => {
+    type is = "a";
+    let mapped: { [K in is as string]: number } = { a: 4 };
+
+    expect(mapped.a).toBe(4);
+  });
+
+  test("mapped type key remapping after type named satisfies", () => {
+    type satisfies = "a";
+    let mapped: { [K in satisfies as string]: number } = { a: 5 };
+
+    expect(mapped.a).toBe(5);
+  });
+
+  test("mapped type key remapping on the line after type named asserts", () => {
+    type asserts = "a";
+    let mapped: {
+      [K in asserts
+        as string]: number
+    } = { a: 6 };
+
+    expect(mapped.a).toBe(6);
+  });
+
+  test("type predicate with parameter named out before an object type and method body", () => {
+    class Checker {
+      check(out: unknown): out is { a: number } {
+        return out !== null;
+      }
+    }
+
+    expect(new Checker().check({})).toBe(true);
+  });
+
+  test("type predicate with parameter named declare before an object type and method body", () => {
+    class Checker {
+      check(declare: unknown): declare is { a: number } {
+        return declare !== null;
+      }
+    }
+
+    expect(new Checker().check({})).toBe(true);
+  });
+
+  test("type predicate with parameter named abstract before an object type and method body", () => {
+    class Checker {
+      check(abstract: unknown): abstract is { a: number } {
+        return abstract !== null;
+      }
+    }
+
+    expect(new Checker().check({})).toBe(true);
+  });
+
+  test("type predicate with parameter named is before an object type and method body", () => {
+    class Checker {
+      check(is: unknown): is is { a: number } {
+        return is !== null;
+      }
+    }
+
+    expect(new Checker().check({})).toBe(true);
+  });
+
+  test("type predicate with parameter named satisfies before an object type and method body", () => {
+    class Checker {
+      check(satisfies: unknown): satisfies is { a: number } {
+        return satisfies !== null;
+      }
+    }
+
+    expect(new Checker().check({})).toBe(true);
+  });
+
+  test("type predicate with parameter named keyof before an object type and method body", () => {
+    class Checker {
+      check(keyof: unknown): keyof is { a: number } {
+        return keyof !== null;
+      }
+    }
+
+    expect(new Checker().check({})).toBe(true);
+  });
+
+  test("type predicate with parameter named asserts before an object type and method body", () => {
+    class Checker {
+      check(asserts: unknown): asserts is { a: number } {
+        return asserts !== null;
+      }
+    }
+
+    expect(new Checker().check({})).toBe(true);
+  });
+
+  test("union return type ending in keyof is before a method body", () => {
+    type is = { a: number };
+    class Reader {
+      read(): string | keyof is {
+        return "a";
+      }
+    }
+
+    expect(new Reader().read()).toBe("a");
+  });
+
+  test("variance modifier out in a function type parameter list", () => {
+    const id: <out T>(value: T) => T = (value) => value;
+
+    expect(id(7)).toBe(7);
+  });
+
+  test("combined in out variance modifier in a function type parameter list", () => {
+    const id: <in out T>(value: T) => T = (value) => value;
+
+    expect(id(8)).toBe(8);
+  });
+
+  test("combined const out modifier in a function type parameter list", () => {
+    const id: <const out T>(value: T) => T = (value) => value;
+
+    expect(id(9)).toBe(9);
+  });
+
+  test("computed property key using satisfies inside an object type", () => {
+    const key = "value";
+    let boxed: { [key satisfies string]: number } = { value: 11 };
+
+    expect(boxed.value).toBe(11);
+  });
 });
 
 describe("operator-named words in method return types before a body", () => {

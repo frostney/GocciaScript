@@ -501,31 +501,38 @@ type
       const AContextualTerminator: string = '';
       const ASecondaryContextualTerminator: string = '';
       const AAllowInitialObjectType: Boolean = False;
-      const ARequireType: Boolean = False): string; overload;
+      const ARequireType: Boolean = False;
+      const AAllowReturnTypePredicate: Boolean = False): string; overload;
     { The same, for an annotation after a `:`, with what the parse records of
       it (TypeRangesBetween). }
     function CollectTypeAnnotation(const ATerminators: array of TGocciaTokenType;
       const AContextualTerminator, ASecondaryContextualTerminator: string;
       const AAllowInitialObjectType, ARequireType: Boolean;
-      out ATypeRanges: TGocciaTypeRangeArray): string; overload;
+      out ATypeRanges: TGocciaTypeRangeArray;
+      const AAllowReturnTypePredicate: Boolean = False): string; overload;
     function CollectTypeAnnotationTokens(
       const ATerminators: array of TGocciaTokenType;
       const AContextualTerminator: string;
       const ASecondaryContextualTerminator: string;
       const AAllowInitialObjectType: Boolean;
       const AInExpression: Boolean = False;
-      const ACompleteTypeTerminator: string = ''): string;
+      const ACompleteTypeTerminator: string = '';
+      const AAllowReturnTypePredicate: Boolean = False): string;
     procedure ValidateTypeSyntaxTokens(const AStartIndex, AEndIndex: Integer;
-      const AInExpression: Boolean = False);
+      const AInExpression: Boolean = False;
+      const AAllowReturnTypePredicate: Boolean = False);
     function IsTypeEntityOrMemberName(const ABeforePrevious,
       APrevious: TGocciaToken): Boolean;
     function TypeTokenExpectsOperand(const ABeforePrevious, APrevious,
-      ANext: TGocciaToken): Boolean;
+      ANext: TGocciaToken;
+      const AAtReturnTypeStart: Boolean = False): Boolean;
     function TypeTokenEndsType(const ABeforePrevious, APrevious,
-      ANext: TGocciaToken; const AClosedTypeArguments: Boolean = True): Boolean;
+      ANext: TGocciaToken; const AClosedTypeArguments: Boolean = True;
+      const AAtReturnTypeStart: Boolean = False): Boolean;
     function TypeContinuesAcrossLineBreak(const ABeforePrevious,
       APrevious: TGocciaToken; const AClosesImportType: Boolean;
-      const ALexicalGoal: TGocciaLexicalGoal): Boolean;
+      const ALexicalGoal: TGocciaLexicalGoal;
+      const AAtReturnTypeStart: Boolean = False): Boolean;
     function CollectExpressionTypeAnnotation(
       const AForTarget: Boolean = False): string;
     function CollectGenericParameters: string; overload;
@@ -6393,10 +6400,10 @@ begin
       Advance;
       if AAllowSignature then
         CollectTypeAnnotation([gttLeftBrace, gttSemicolon], '', '', True,
-          True, ReturnType)
+          True, ReturnType, True)
       else
         CollectTypeAnnotation([gttLeftBrace], '', '', True, True,
-          ReturnType);
+          ReturnType, True);
     end;
 
     if AAllowSignature and (Check(gttSemicolon) or IsAtEnd or
@@ -6596,7 +6603,7 @@ begin
     begin
       Advance;
       FnReturnType := CollectTypeAnnotation([gttArrow], '', '', False, True,
-        ReturnType);
+        ReturnType, True);
     end;
 
     // ES2026 §15.3 ArrowParameters [no LineTerminator here] =>, and §15.9
@@ -9368,7 +9375,7 @@ begin
       Advance;
       // A signature's return type can end at the class's closing '}'.
       MethodReturnType := CollectTypeAnnotation([gttLeftBrace, gttSemicolon,
-        gttRightBrace], '', '', True, True, ReturnTypeRanges);
+        gttRightBrace], '', '', True, True, ReturnTypeRanges, True);
       AppendTypeRanges(MethodTypeRanges, ReturnTypeRanges);
     end;
 
@@ -11614,7 +11621,8 @@ begin
         begin
           Advance;
           TypeStart := FCurrent;
-          CollectTypeAnnotation(ARROW_RETURN_TYPE_TERMINATORS);
+          CollectTypeAnnotation(ARROW_RETURN_TYPE_TERMINATORS, '', '', False,
+            False, True);
           TypeEnd := FCurrent;
           HasReturnType := True;
         end;
@@ -11701,7 +11709,8 @@ begin
       begin
         Advance;
         TypeStart := FCurrent;
-        CollectTypeAnnotation(ARROW_RETURN_TYPE_TERMINATORS);
+        CollectTypeAnnotation(ARROW_RETURN_TYPE_TERMINATORS, '', '', False,
+          False, True);
         TypeEnd := FCurrent;
         HasReturnType := True;
       end;
@@ -11880,6 +11889,10 @@ end;
 
 { Type annotation helpers (Types as Comments) }
 
+const
+  // A return-type predicate prefix is the parameter name followed by `is`.
+  TYPE_PREDICATE_PREFIX_TOKENS = 2;
+
 // Whether a token can stand on its own as a type operand — a type name, or a
 // literal type. Two of these in a row with nothing between them is not a type.
 // `from` lexes as a keyword and still names a type: `let x: from`.
@@ -11892,37 +11905,28 @@ end;
 function TypeOperatorContinuesType(const AToken: TGocciaToken): Boolean;
   forward;
 
-// Whether a token joins two type operands, so a name on either side of it is a
-// second operand rather than a juxtaposition. Covers the punctuators the type
-// grammar uses and the keywords that take an operand — `keyof T`, `infer U`,
-// `readonly string[]`, `T extends U`, `x is Foo`, `unique symbol`, and the
-// modifiers TypeScript spells as contextual identifiers.
-function IsTypeConnectorToken(const AToken: TGocciaToken): Boolean;
+// Whether an identifier token is a prefix type operator in TypeScript's type
+// grammar (`keyof`, `readonly`, `infer`, `unique`, `asserts`), so a word that
+// follows it is its operand rather than an infix keyword (`is`, mapped-type
+// `as`). Contextual modifiers such as `out` and `declare`, `abstract` (which
+// pairs only with `new`), `is` and `satisfies` are type names in type
+// positions and are not included here.
+function IsPrefixTypeOperatorWord(const AToken: TGocciaToken): Boolean;
 begin
-  case AToken.TokenType of
-    gttTypeof, gttVoid, gttNew, gttIn, gttExtends, gttAs, gttImport, gttConst:
-      Result := True;
-    gttIdentifier:
-      Result := (AToken.Lexeme = KEYWORD_KEYOF) or
-        (AToken.Lexeme = KEYWORD_READONLY) or
-        (AToken.Lexeme = KEYWORD_INFER) or
-        (AToken.Lexeme = KEYWORD_ASSERTS) or
-        (AToken.Lexeme = KEYWORD_IS) or
-        (AToken.Lexeme = KEYWORD_SATISFIES) or
-        (AToken.Lexeme = KEYWORD_UNIQUE) or
-        (AToken.Lexeme = KEYWORD_ABSTRACT) or
-        (AToken.Lexeme = KEYWORD_OUT) or
-        (AToken.Lexeme = KEYWORD_DECLARE);
-  else
-    Result := False;
-  end;
+  Result := (AToken.TokenType = gttIdentifier) and
+    ((AToken.Lexeme = KEYWORD_KEYOF) or
+     (AToken.Lexeme = KEYWORD_READONLY) or
+     (AToken.Lexeme = KEYWORD_INFER) or
+     (AToken.Lexeme = KEYWORD_UNIQUE) or
+     (AToken.Lexeme = KEYWORD_ASSERTS));
 end;
 
 // Whether AToken can end a type operand, so a following mapped-type `as` takes
 // it as its left operand rather than starting a type name.
 function TypeTokenEndsOperand(const AToken: TGocciaToken): Boolean;
 begin
-  Result := (IsTypeOperandToken(AToken) and not IsTypeConnectorToken(AToken)) or
+  Result := (IsTypeOperandToken(AToken) and
+      not IsPrefixTypeOperatorWord(AToken)) or
     (AToken.TokenType in [gttVoid, gttRightParen, gttRightBracket,
       gttRightBrace, gttGreater, gttRightShift, gttUnsignedRightShift,
       gttTemplate, gttTemplateTail]);
@@ -11954,9 +11958,10 @@ end;
 // and `unique` always take an operand, across a line break too. `abstract`
 // expects `new` (same line or next). `is` expects its type after a predicate
 // target (`x is`, `this is`) on the same line, across a line break too.
-// `asserts`, `out` and `declare` take only a name on their own line.
+// `asserts` takes only a name or `this` on its own line. `out` and `declare`
+// are modifiers outside type expressions and act as ordinary type names here.
 function TGocciaParser.TypeTokenExpectsOperand(const ABeforePrevious, APrevious,
-  ANext: TGocciaToken): Boolean;
+  ANext: TGocciaToken; const AAtReturnTypeStart: Boolean): Boolean;
 begin
   if not Assigned(APrevious) then
     Exit(False);
@@ -11972,7 +11977,10 @@ begin
       Result := Assigned(ANext) and IsIdentifierNameToken(ANext.TokenType);
     gttAs:
       Result := Assigned(ABeforePrevious) and
-        TypeTokenEndsOperand(ABeforePrevious);
+        (TypeTokenEndsOperand(ABeforePrevious) or
+         ((ABeforePrevious.TokenType = gttIdentifier) and
+          (ABeforePrevious.Lexeme = KEYWORD_ASSERTS) and
+          HasLineTerminatorBetween(ABeforePrevious, APrevious)));
     gttIdentifier:
       if (APrevious.Lexeme = KEYWORD_KEYOF) or
          (APrevious.Lexeme = KEYWORD_READONLY) or
@@ -11987,17 +11995,13 @@ begin
           ((ABeforePrevious.TokenType in [gttThis, gttFrom, gttAs,
              gttStatic]) or
            ((ABeforePrevious.TokenType = gttIdentifier) and
-            not IsTypeConnectorToken(ABeforePrevious)))
+            (AAtReturnTypeStart or
+             not IsPrefixTypeOperatorWord(ABeforePrevious))))
       else if APrevious.Lexeme = KEYWORD_ASSERTS then
         Result := Assigned(ANext) and
           not HasLineTerminatorBetween(APrevious, ANext) and
           (ANext.TokenType in [gttIdentifier, gttThis, gttFrom, gttAs,
             gttStatic])
-      else if (APrevious.Lexeme = KEYWORD_OUT) or
-              (APrevious.Lexeme = KEYWORD_DECLARE) then
-        Result := Assigned(ANext) and
-          not HasLineTerminatorBetween(APrevious, ANext) and
-          (ANext.TokenType in [gttIdentifier, gttFrom, gttAs, gttStatic])
       else
         Result := False;
   else
@@ -12009,10 +12013,12 @@ end;
 // tells a closing '>' of type arguments (`Array<T>`) apart from type
 // parameters (`<T>(x: T) => T`).
 function TGocciaParser.TypeTokenEndsType(const ABeforePrevious, APrevious,
-  ANext: TGocciaToken; const AClosedTypeArguments: Boolean): Boolean;
+  ANext: TGocciaToken; const AClosedTypeArguments: Boolean;
+  const AAtReturnTypeStart: Boolean): Boolean;
 begin
   if not Assigned(APrevious) or
-     TypeTokenExpectsOperand(ABeforePrevious, APrevious, ANext) then
+     TypeTokenExpectsOperand(ABeforePrevious, APrevious, ANext,
+       AAtReturnTypeStart) then
     Exit(False);
   if IsTypeEntityOrMemberName(ABeforePrevious, APrevious) then
     Exit(True);
@@ -12036,14 +12042,16 @@ end;
 //   (`import("m")`), which AClosesImportType marks.
 function TGocciaParser.TypeContinuesAcrossLineBreak(const ABeforePrevious,
   APrevious: TGocciaToken; const AClosesImportType: Boolean;
-  const ALexicalGoal: TGocciaLexicalGoal): Boolean;
+  const ALexicalGoal: TGocciaLexicalGoal;
+  const AAtReturnTypeStart: Boolean): Boolean;
 begin
   if not Assigned(APrevious) then
     Exit(False);
   if (APrevious.TokenType = gttDot) and
      NextLineStartsStatementAfterDot(ALexicalGoal) then
     Exit(False);
-  Result := TypeTokenExpectsOperand(ABeforePrevious, APrevious, Peek) or
+  Result := TypeTokenExpectsOperand(ABeforePrevious, APrevious, Peek,
+      AAtReturnTypeStart) or
     TypeOperatorContinuesType(Peek) or
     ((Peek.TokenType = gttDot) and
      ((IsIdentifierNameToken(APrevious.TokenType) and
@@ -12066,7 +12074,7 @@ begin
     gttFalse, gttNull, gttThis, gttTemplate, gttRightParen,
     gttRightBracket]) or
     ((AToken.TokenType = gttIdentifier) and
-     (AFollowsDot or not IsTypeConnectorToken(AToken)));
+     (AFollowsDot or not IsPrefixTypeOperatorWord(AToken)));
 end;
 
 // Whether a literal type may start after AToken at the top level of a type
@@ -12111,7 +12119,8 @@ end;
   AInExpression marks the type of an `as` or `satisfies` assertion, whose
   collector counts a '<<' as the two lists it opens. }
 procedure TGocciaParser.ValidateTypeSyntaxTokens(const AStartIndex,
-  AEndIndex: Integer; const AInExpression: Boolean);
+  AEndIndex: Integer; const AInExpression: Boolean;
+  const AAllowReturnTypePredicate: Boolean);
 type
   // obTypeArguments is the '<' after a type, `Array<T>`. obTypeParameters is
   // any other '<': the type parameters of a function or constructor type.
@@ -12227,6 +12236,32 @@ var
     Result := False;
   end;
 
+  // A type parameter's variance modifier (`<out T>`, `<in out T>`,
+  // `<const out T>`) takes the parameter name on the same line only inside a
+  // type parameter list, never in a type expression or type argument list.
+  function FollowsTypeParameterOutModifier: Boolean;
+  begin
+    Result := (OpenCount > 0) and
+      (OpenBrackets[OpenCount - 1] = obTypeParameters) and
+      Assigned(PreviousMeaningful) and
+      (PreviousMeaningful.TokenType = gttIdentifier) and
+      (PreviousMeaningful.Lexeme = KEYWORD_OUT) and
+      not HasLineTerminatorBetween(PreviousMeaningful, Token) and
+      (Token.TokenType in [gttIdentifier, gttFrom]) and
+      Assigned(BeforePrevious) and
+      (BeforePrevious.TokenType in [gttLess, gttComma, gttIn, gttConst]);
+  end;
+
+  // Contextual identifier keywords that may follow a complete operand: `is` in
+  // a type predicate (`x is T`) or pattern-matching expression inside a
+  // computed key, and `satisfies` inside a computed key's expression.
+  function IsInfixOperandKeyword(const AToken: TGocciaToken): Boolean;
+  begin
+    Result := (AToken.TokenType = gttIdentifier) and
+      ((AToken.Lexeme = KEYWORD_IS) or
+       (InComputedKey and (AToken.Lexeme = KEYWORD_SATISFIES)));
+  end;
+
   // A statement keyword after a complete type is the next statement, its
   // semicolon missing: `const v = x as Foo` and then `return v;`. `new` after
   // `abstract` does not reach here because TypeTokenEndsType leaves `abstract`
@@ -12281,7 +12316,9 @@ begin
     // Whether the type so far is complete at PreviousMeaningful; see
     // TypeTokenEndsType and TypeTokenExpectsOperand.
     PreviousEndsType := TypeTokenEndsType(BeforePrevious, PreviousMeaningful,
-      Token, ClosedTypeArguments);
+      Token, ClosedTypeArguments,
+      AAllowReturnTypePredicate and
+        (I = AStartIndex + TYPE_PREDICATE_PREFIX_TOKENS));
 
     // A line break after a complete type ends an object type's member, as a
     // ';' does, unless the next line goes on with the type: `{ a: Foo` and
@@ -12402,10 +12439,11 @@ begin
     // an expression, so inside one only two operands side by side are
     // refused.
     if Assigned(PreviousMeaningful) and IsTypeOperandToken(Token) and
-       not IsTypeConnectorToken(Token) and not StartsNextMember and
-       ((PreviousEndsType and not InComputedKey) or
-        (IsTypeOperandToken(PreviousMeaningful) and
-         not IsTypeConnectorToken(PreviousMeaningful))) then
+       not IsInfixOperandKeyword(Token) and not StartsNextMember and
+       not FollowsTypeParameterOutModifier and
+       ((not InComputedKey and PreviousEndsType) or
+        (InComputedKey and IsTypeOperandToken(PreviousMeaningful) and
+         not IsInfixOperandKeyword(PreviousMeaningful))) then
       RaiseUnexpectedAfterType(SSuggestTypeSyntaxOperator);
 
     // A template literal is a literal too, and erasing one erases the code
@@ -12470,13 +12508,15 @@ function TGocciaParser.CollectTypeAnnotation(
   const AContextualTerminator: string;
   const ASecondaryContextualTerminator: string;
   const AAllowInitialObjectType: Boolean;
-  const ARequireType: Boolean): string;
+  const ARequireType: Boolean;
+  const AAllowReturnTypePredicate: Boolean): string;
 var
   StartIndex: Integer;
 begin
   StartIndex := FCurrent;
   Result := CollectTypeAnnotationTokens(ATerminators, AContextualTerminator,
-    ASecondaryContextualTerminator, AAllowInitialObjectType);
+    ASecondaryContextualTerminator, AAllowInitialObjectType, False, '',
+    AAllowReturnTypePredicate);
 
   { Whether anything was consumed, not whether the collected text is empty:
     a token the lexer did not make can still render as ''. }
@@ -12487,7 +12527,8 @@ begin
     raise TGocciaSyntaxError.Create('Expected a type annotation',
       Peek.Line, Peek.Column, FFileName, FSourceLines, SSuggestTypeExpected);
 
-  ValidateTypeSyntaxTokens(StartIndex, FCurrent);
+  ValidateTypeSyntaxTokens(StartIndex, FCurrent, False,
+    AAllowReturnTypePredicate);
 end;
 
 { AInExpression marks the type of an `as` or `satisfies` assertion, which an
@@ -12505,11 +12546,14 @@ function TGocciaParser.CollectTypeAnnotationTokens(
   const ASecondaryContextualTerminator: string;
   const AAllowInitialObjectType: Boolean;
   const AInExpression: Boolean;
-  const ACompleteTypeTerminator: string): string;
+  const ACompleteTypeTerminator: string;
+  const AAllowReturnTypePredicate: Boolean): string;
 var
   Depth: Integer;
   // The type argument lists open among the Depth brackets
   AngleDepth: Integer;
+  TokenCount: Integer;
+  AtReturnTypeStart: Boolean;
   I: Integer;
   TemplateStart: Integer;
   TokenType: TGocciaTokenType;
@@ -12619,6 +12663,7 @@ begin
   Result := '';
   Depth := 0;
   AngleDepth := 0;
+  TokenCount := 0;
   PreviousTypeToken := nil;
   BeforePreviousTypeToken := nil;
   InTypeQuery := False;
@@ -12663,11 +12708,14 @@ begin
       IsIdentifierNameToken(TokenType) and
       not ((Depth = 0) and NextLineStartsStatementAfterDot(LookAheadGoal));
 
+    AtReturnTypeStart := AAllowReturnTypePredicate and
+      (TokenCount = TYPE_PREDICATE_PREFIX_TOKENS);
+
     if (Depth = 0) and not IsMemberName then
     begin
       if (TokenType = gttIdentifier) and (Result <> '') and
          not TypeTokenExpectsOperand(BeforePreviousTypeToken,
-           PreviousTypeToken, Peek) then
+           PreviousTypeToken, Peek, AtReturnTypeStart) then
       begin
         if (AContextualTerminator <> '') and
            (Peek.Lexeme = AContextualTerminator) then
@@ -12687,7 +12735,8 @@ begin
       if FAutomaticSemicolonInsertion and (Result <> '') and
          HasLineTerminatorBeforePeek and Assigned(PreviousTypeToken) and
          not TypeContinuesAcrossLineBreak(BeforePreviousTypeToken,
-           PreviousTypeToken, OpenerFollowsImport, LookAheadGoal) then
+           PreviousTypeToken, OpenerFollowsImport, LookAheadGoal,
+           AtReturnTypeStart) then
         Exit;
 
       IsTerminator := False;
@@ -12703,7 +12752,7 @@ begin
       ContinuesType := AAllowInitialObjectType and (TokenType = gttLeftBrace) and
         ((Result = '') or
          TypeTokenExpectsOperand(BeforePreviousTypeToken,
-           PreviousTypeToken, Peek));
+           PreviousTypeToken, Peek, AtReturnTypeStart));
       // A caller that ends the type at these operators still has to let the
       // type's own use of them through: type arguments, the '?' and ':' of a
       // conditional type, `T extends U ? X : Y`, the sign of a negative
@@ -12764,6 +12813,7 @@ begin
         PreviousTypeToken := FTokens[FCurrent - 1];
         BeforePreviousTypeToken := nil;
         InTypeQuery := False;
+        Inc(TokenCount, FCurrent - TemplateStart);
       end;
       Continue;
     end;
@@ -12824,6 +12874,7 @@ begin
       InTypeQuery := (TokenType = gttTypeof) and not IsMemberName;
     BeforePreviousTypeToken := PreviousTypeToken;
     PreviousTypeToken := Peek;
+    Inc(TokenCount);
     if TokenType = gttString then
       AppendLexeme(LiteralTypeText(Peek, Peek))
     else
@@ -12845,13 +12896,15 @@ function TGocciaParser.CollectTypeAnnotation(
   const ATerminators: array of TGocciaTokenType;
   const AContextualTerminator, ASecondaryContextualTerminator: string;
   const AAllowInitialObjectType, ARequireType: Boolean;
-  out ATypeRanges: TGocciaTypeRangeArray): string;
+  out ATypeRanges: TGocciaTypeRangeArray;
+  const AAllowReturnTypePredicate: Boolean): string;
 var
   StartIndex: Integer;
 begin
   StartIndex := FCurrent;
   Result := CollectTypeAnnotation(ATerminators, AContextualTerminator,
-    ASecondaryContextualTerminator, AAllowInitialObjectType, ARequireType);
+    ASecondaryContextualTerminator, AAllowInitialObjectType, ARequireType,
+    AAllowReturnTypePredicate);
   ATypeRanges := TypeRangesBetween(tsAnnotation, StartIndex, FCurrent);
 end;
 

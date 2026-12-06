@@ -183,6 +183,26 @@ describe("ASI after a type ending in a word spelled like a type operator", () =>
     expect(v).toBeUndefined()
   })
 
+  test("a type named out ends at the line break", () => {
+    type out = number
+    let x = 1
+    let v: out
+    x = 5
+
+    expect(x).toBe(5)
+    expect(v).toBeUndefined()
+  })
+
+  test("a type named declare ends at the line break", () => {
+    type declare = number
+    let x = 1
+    let v: declare
+    x = 5
+
+    expect(x).toBe(5)
+    expect(v).toBeUndefined()
+  })
+
   test("an asserted type query of a binding named is ends at the line break", () => {
     const is = 4
     let x = 1
@@ -331,6 +351,55 @@ describe("ASI across a type operator expecting its operand", () => {
     }
 
     expect(new Holder().isHolder()).toBe(true)
+  })
+
+  test("a type predicate for a parameter named out keeps its type across a line break", () => {
+    const isText = (out: unknown): out is
+      string => typeof out === "string"
+
+    expect(isText("ok")).toBe(true)
+  })
+
+  test("a type predicate for a parameter named declare keeps its type across a line break", () => {
+    const isText = (declare: unknown): declare is
+      string => typeof declare === "string"
+
+    expect(isText("ok")).toBe(true)
+  })
+
+  test("a type predicate for a parameter named abstract keeps its type across a line break", () => {
+    const isText = (abstract: unknown): abstract is
+      string => typeof abstract === "string"
+
+    expect(isText("ok")).toBe(true)
+  })
+
+  test("a type predicate for a parameter named is keeps its type across a line break", () => {
+    const isText = (is: unknown): is is
+      string => typeof is === "string"
+
+    expect(isText("ok")).toBe(true)
+  })
+
+  test("a type predicate for a parameter named satisfies keeps its type across a line break", () => {
+    const isText = (satisfies: unknown): satisfies is
+      string => typeof satisfies === "string"
+
+    expect(isText("ok")).toBe(true)
+  })
+
+  test("a type predicate for a parameter named keyof keeps its type across a line break", () => {
+    const isText = (keyof: unknown): keyof is
+      string => typeof keyof === "string"
+
+    expect(isText("ok")).toBe(true)
+  })
+
+  test("a type predicate for a parameter named asserts keeps its type across a line break", () => {
+    const isText = (asserts: unknown): asserts is
+      string => typeof asserts === "string"
+
+    expect(isText("ok")).toBe(true)
   })
 })
 

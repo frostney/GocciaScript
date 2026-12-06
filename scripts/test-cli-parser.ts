@@ -1754,6 +1754,42 @@ console.log("Malformed type annotations...");
       line: 2,
     },
     {
+      desc: "a name after a standalone type named out",
+      source: "type out = number;\nlet v: out number = 1;\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "number" after the type "out"',
+      line: 2,
+    },
+    {
+      desc: "a name after a standalone type named declare",
+      source: "type declare = number;\nlet v: declare number = 1;\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "number" after the type "declare"',
+      line: 2,
+    },
+    {
+      desc: "out followed by a name in a type argument list",
+      source: "type out = number;\nlet v: Array<out number> = [];\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "number" after the type "out"',
+      line: 2,
+    },
+    {
+      desc: "out after a complete type",
+      source: "let v: string out = 1;\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "out" after the type "string"',
+      line: 1,
+    },
+    {
+      desc: "declare after a complete type",
+      source: "let v: string declare = 1;\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "declare" after the type "string"',
+      line: 1,
+    },
+    {
+      desc: "satisfies after a complete type",
+      source: "let v: string satisfies = 1;\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "satisfies" after the type "string"',
+      line: 1,
+    },
+    {
       desc: "a new expression on the line after typeof abstract with no semicolon",
       source: "class Box {}\nconst abstract = 1;\nlet v: typeof abstract\nnew Box();\nconsole.log(v);\n",
       messageIncludes: 'Unexpected "new" after the type "abstract"',
@@ -1870,9 +1906,26 @@ console.log("Malformed type annotations...");
   // for TypeScript extensions — so the rejections are repeated as real `.ts`
   // files rather than being asserted on one path and trusted on the other.
   {
+    const malformedTypeScriptOnly: ReadonlyArray<{
+      desc: string;
+      source: string;
+      messageIncludes: string;
+      args?: readonly string[];
+    }> = [
+      {
+        desc: "out followed by a name on the next line in a type parameter list",
+        source: "let f: <out\n  T>(x: T) => T = (x) => x;\nconsole.log(f(1));\n",
+        messageIncludes: 'Unexpected "T" after the type "out"',
+      },
+      {
+        desc: "out followed by a name inside a type parameter constraint",
+        source: "let f: <T extends out U>(x: T) => T = (x) => x;\nconsole.log(f(1));\n",
+        messageIncludes: 'Unexpected "U" after the type "out"',
+      },
+    ];
     const tmp = mkdtemp("goccia-type-annotations-rejected-");
     try {
-      for (const { desc, source, messageIncludes, args } of malformed) {
+      for (const { desc, source, messageIncludes, args } of [...malformed, ...malformedTypeScriptOnly]) {
         const path = join(tmp, "malformed.ts");
         writeFileSync(path, source);
         const res = await $`${RUNNER} ${[...(args ?? [])]} ${path} 2>&1`.quiet().nothrow();
