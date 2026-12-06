@@ -6,9 +6,9 @@
  */
 
 import { $ } from "bun";
-import { writeFileSync } from "fs";
+import { realpathSync, writeFileSync } from "fs";
 import { join } from "path";
-import { RUNNER } from "./test-cli/binaries";
+import { RUNNER, TESTRUNNER } from "./test-cli/binaries";
 import { assertSyntaxError, normalizeLineEndings, runLoaderJson } from "./test-cli/assertions";
 import { clean, mkdtemp } from "./test-cli/tmpdir";
 
@@ -2822,6 +2822,573 @@ console.log("Nesting limit...");
     const printed = normalizeLineEndings(res.json.output);
     if (res.exitCode !== 0 || printed !== `${matched}\nRangeError: Maximum call stack size exceeded\n`)
       throw new Error(`${desc} with nested lookarounds should match on a shallow stack and throw a RangeError on a nearly exhausted native stack, got exit ${res.exitCode} ${JSON.stringify(printed)} ${JSON.stringify(res.json.error)}`);
+  }
+}
+
+// -- Compiler early SyntaxErrors carry source positions -------------------------
+
+console.log("Compiler early SyntaxErrors carry source positions...");
+{
+  const earlyCases: Array<{
+    desc: string;
+    source: string;
+    args?: string[];
+    messageIncludes: string;
+    line: number;
+    column: number;
+  }> = [
+    {
+      desc: "arguments in class field initializer",
+      source: "class C {\n  x = arguments;\n}\n",
+      messageIncludes: "'arguments' is not allowed in class field initializer or static initialization block",
+      line: 2,
+      column: 7,
+    },
+    {
+      desc: "arguments in class static block",
+      source: "class C {\n  static {\n    arguments;\n  }\n}\n",
+      messageIncludes: "'arguments' is not allowed in class field initializer or static initialization block",
+      line: 3,
+      column: 5,
+    },
+    {
+      desc: "arguments in arrow inside class field initializer",
+      source: "class C {\n  x = () => arguments;\n}\n",
+      messageIncludes: "'arguments' is not allowed in class field initializer or static initialization block",
+      line: 2,
+      column: 13,
+    },
+    {
+      desc: "typeof arguments in class field initializer",
+      source: "class C {\n  x = typeof arguments;\n}\n",
+      messageIncludes: "'arguments' is not allowed in class field initializer or static initialization block",
+      line: 2,
+      column: 14,
+    },
+    {
+      desc: "await identifier in class static block",
+      source: "class C {\n  static {\n    const x = await;\n  }\n}\n",
+      messageIncludes: "Unexpected reserved word 'await'",
+      line: 3,
+      column: 15,
+    },
+    {
+      desc: "await arrow parameter in class static block",
+      source: "class C {\n  static {\n    const f = (await) => {};\n  }\n}\n",
+      messageIncludes: "Unexpected reserved word 'await'",
+      line: 3,
+      column: 16,
+    },
+    {
+      desc: "hoisted let await in class static block",
+      source: "class C {\n  static {\n    const a = 1;\n    let await = 2;\n  }\n}\n",
+      messageIncludes: "Unexpected reserved word 'await'",
+      line: 4,
+      column: 5,
+    },
+    {
+      desc: "destructured await binding in class static block",
+      source: "class C {\n  static {\n    const { a: await } = { a: 1 };\n  }\n}\n",
+      messageIncludes: "Unexpected reserved word 'await'",
+      line: 3,
+      column: 16,
+    },
+    {
+      desc: "hoisted var await in class static block",
+      source: "class C {\n  static {\n    const a = 1;\n    var await = 2;\n  }\n}\n",
+      args: ["--compat-var"],
+      messageIncludes: "Unexpected reserved word 'await'",
+      line: 4,
+      column: 5,
+    },
+    {
+      desc: "yield identifier in strict mode",
+      source: "const a = 1;\nconst x = yield;\n",
+      messageIncludes: "Unexpected reserved word 'yield'",
+      line: 2,
+      column: 11,
+    },
+    {
+      desc: "yield identifier in class method under non-strict script",
+      source: "class C {\n  m() {\n    const x = yield;\n  }\n}\n",
+      args: ["--compat-non-strict-mode"],
+      messageIncludes: "Unexpected reserved word 'yield'",
+      line: 3,
+      column: 15,
+    },
+    {
+      desc: "strict mode reserved word label",
+      source: "const x = 1;\npackage: {}\n",
+      args: ["--compat-label"],
+      messageIncludes: "Unexpected strict mode reserved word 'package'",
+      line: 2,
+      column: 10,
+    },
+    {
+      desc: "super property access outside method",
+      source: "const f = () =>\n  super.x;\n",
+      messageIncludes: "'super' keyword unexpected here",
+      line: 2,
+      column: 3,
+    },
+    {
+      desc: "super() in non-derived class constructor",
+      source: "class C {\n  constructor() {\n    super();\n  }\n}\n",
+      messageIncludes: "'super' keyword unexpected here",
+      line: 3,
+      column: 5,
+    },
+    {
+      desc: "super() in derived class method",
+      source: "class C extends Object {\n  m() {\n    super();\n  }\n}\n",
+      messageIncludes: "'super' keyword unexpected here",
+      line: 3,
+      column: 5,
+    },
+    {
+      desc: "new.target at top level",
+      source: "const x = 1;\nnew.target;\n",
+      messageIncludes: "new.target expression is not allowed here",
+      line: 2,
+      column: 1,
+    },
+    {
+      desc: "eval parameter in strict arrow function",
+      source: "const f = (\n  a,\n  eval\n) => {};\n",
+      messageIncludes: "Unexpected eval or arguments in strict mode",
+      line: 3,
+      column: 3,
+    },
+    {
+      desc: "async function expression named await",
+      source: "const x = 1;\nconst f = async function await() {};\n",
+      args: ["--compat-function"],
+      messageIncludes: "Unexpected reserved word 'await'",
+      line: 2,
+      column: 11,
+    },
+    {
+      desc: "generator function expression named yield",
+      source: "const x = 1;\nconst f = function* yield() {};\n",
+      args: ["--compat-function", "--compat-non-strict-mode"],
+      messageIncludes: "Unexpected reserved word 'yield'",
+      line: 2,
+      column: 11,
+    },
+    {
+      desc: "break inside class static block",
+      source: "while (true) {\n  class C {\n    static {\n      break;\n    }\n  }\n}\n",
+      args: ["--compat-while-loops"],
+      messageIncludes: "Illegal break or continue statement: no such target",
+      line: 4,
+      column: 7,
+    },
+    {
+      desc: "labelled break across class static block",
+      source: "a: while (true) {\n  class C {\n    static {\n      break a;\n    }\n  }\n}\n",
+      args: ["--compat-while-loops", "--compat-label"],
+      messageIncludes: "Illegal break or continue statement: no such target",
+      line: 4,
+      column: 7,
+    },
+    {
+      desc: "await label in module",
+      source: "export const x = 1;\nawait: {}\n",
+      args: ["--compat-label"],
+      messageIncludes: "Unexpected reserved word 'await'",
+      line: 2,
+      column: 8,
+    },
+    {
+      desc: "labelled async function declaration",
+      source: "a:\n  async function f() {}\n",
+      args: ["--compat-label", "--compat-function", "--compat-non-strict-mode"],
+      messageIncludes: "Labelled function declarations are only allowed for plain functions in non-strict code",
+      line: 2,
+      column: 3,
+    },
+    {
+      desc: "labelled generator function declaration",
+      source: "a:\n  function* f() {}\n",
+      args: ["--compat-label", "--compat-function", "--compat-non-strict-mode"],
+      messageIncludes: "Labelled function declarations are only allowed for plain functions in non-strict code",
+      line: 2,
+      column: 3,
+    },
+    {
+      desc: "duplicate default clause in switch",
+      source: "switch (1) {\n  default: break;\n  default: break;\n}\n",
+      messageIncludes: "More than one default clause in switch statement",
+      line: 3,
+      column: 3,
+    },
+    {
+      desc: "using declaration directly in switch case",
+      source: "switch (1) {\n  case 1:\n    using x = null;\n}\n",
+      messageIncludes: "using declarations are not allowed directly in a switch case clause",
+      line: 3,
+      column: 5,
+    },
+    {
+      desc: "private method named #constructor",
+      source: "class C {\n  #constructor() {}\n}\n",
+      messageIncludes: "Classes may not have a private field named '#constructor'",
+      line: 2,
+      column: 3,
+    },
+    {
+      desc: "static private field named #constructor",
+      source: "class C {\n  static #constructor = 1;\n}\n",
+      messageIncludes: "Classes may not have a private field named '#constructor'",
+      line: 2,
+      column: 10,
+    },
+    {
+      desc: "instance private field named #constructor",
+      source: "class C {\n  #constructor = 1;\n}\n",
+      messageIncludes: "Classes may not have a private field named '#constructor'",
+      line: 2,
+      column: 3,
+    },
+    {
+      desc: "static field named constructor",
+      source: "class C {\n  static constructor = 1;\n}\n",
+      messageIncludes: "Classes may not have a field named 'constructor'",
+      line: 2,
+      column: 10,
+    },
+    {
+      desc: "instance field named constructor",
+      source: "class C {\n  constructor = 1;\n}\n",
+      messageIncludes: "Classes may not have a field named 'constructor'",
+      line: 2,
+      column: 3,
+    },
+    {
+      desc: "static method named prototype",
+      source: "class C {\n  static prototype() {}\n}\n",
+      messageIncludes: "Classes may not have a static property named 'prototype'",
+      line: 2,
+      column: 10,
+    },
+    {
+      desc: "static field named prototype",
+      source: "class C {\n  static prototype = 1;\n}\n",
+      messageIncludes: "Classes may not have a static property named 'prototype'",
+      line: 2,
+      column: 10,
+    },
+    {
+      desc: "async constructor",
+      source: "class C {\n  async constructor() {}\n}\n",
+      messageIncludes: "Class constructor may not be an accessor, a generator or async",
+      line: 2,
+      column: 9,
+    },
+    {
+      desc: "generator constructor",
+      source: "class C {\n  *constructor() {}\n}\n",
+      messageIncludes: "Class constructor may not be an accessor, a generator or async",
+      line: 2,
+      column: 4,
+    },
+    {
+      desc: "getter constructor",
+      source: "class C {\n  get constructor() {}\n}\n",
+      messageIncludes: "Class constructor may not be an accessor, a generator or async",
+      line: 2,
+      column: 7,
+    },
+    {
+      desc: "auto-accessor constructor",
+      source: "class C {\n  accessor constructor = 1;\n}\n",
+      messageIncludes: "Class constructor may not be an accessor, a generator or async",
+      line: 2,
+      column: 12,
+    },
+    {
+      desc: "duplicate class constructor",
+      source: "class C {\n  constructor() {}\n  constructor() {}\n}\n",
+      messageIncludes: "A class may only have one constructor",
+      line: 3,
+      column: 3,
+    },
+    {
+      desc: "class declaration with strict mode reserved word name",
+      source: "const a = 1;\nclass package {}\n",
+      args: ["--compat-non-strict-mode"],
+      messageIncludes: "Unexpected strict mode reserved word 'package'",
+      line: 2,
+      column: 1,
+    },
+    {
+      desc: "class expression with strict mode reserved word name",
+      source: "const a = 1;\nconst C = class yield {};\n",
+      args: ["--compat-non-strict-mode"],
+      messageIncludes: "Unexpected strict mode reserved word 'yield'",
+      line: 2,
+      column: 11,
+    },
+    {
+      desc: "unparenthesized arrow function as class heritage",
+      source: "const a = 1;\nclass C extends () => {} {}\n",
+      messageIncludes: "Unexpected token: an arrow function is not a class heritage",
+      line: 2,
+      column: 17,
+    },
+    {
+      desc: "lexical declaration in single-statement if body",
+      source: "if (true)\n  let x = 1;\n",
+      messageIncludes: "Lexical declaration cannot appear in a single-statement context",
+      line: 2,
+      column: 3,
+    },
+    {
+      desc: "class declaration in single-statement if body",
+      source: "if (true)\n  class C {}\n",
+      messageIncludes: "Lexical declaration cannot appear in a single-statement context",
+      line: 2,
+      column: 3,
+    },
+    {
+      desc: "async function declaration in single-statement if body",
+      source: "if (true)\n  async function f() {}\n",
+      args: ["--compat-function", "--compat-non-strict-mode"],
+      messageIncludes: "In strict mode code or a loop body, functions can only be declared at top level or inside a block",
+      line: 2,
+      column: 3,
+    },
+    {
+      desc: "delete private field",
+      source: "class C {\n  #x = 1;\n  m() {\n    delete this.#x;\n  }\n}\n",
+      messageIncludes: "Private fields can not be deleted",
+      line: 4,
+      column: 16,
+    },
+    {
+      desc: "too many arguments in one call",
+      source: `const f = () => {};\nf(${Array(65536).fill("0").join(",")});\n`,
+      messageIncludes: "Too many arguments in one call: more than 65535",
+      line: 2,
+      column: 1,
+    },
+    {
+      desc: "new with import()",
+      source: "const a = 1;\nnew import('./a.js');\n",
+      messageIncludes: "Cannot use new with import",
+      line: 2,
+      column: 1,
+    },
+    {
+      desc: "new with import().member()",
+      source: "const a = 1;\nnew import('./a.js').foo();\n",
+      messageIncludes: "Cannot use new with import",
+      line: 2,
+      column: 1,
+    },
+    {
+      desc: "shorthand property initializer in object literal",
+      source: "const o = {\n  a = 1\n};\n",
+      messageIncludes: "Invalid shorthand property initializer",
+      line: 2,
+      column: 3,
+    },
+    {
+      desc: "duplicate __proto__ fields in object literal",
+      source: "const o = {\n  __proto__: null,\n  __proto__: null\n};\n",
+      messageIncludes: "Duplicate __proto__ fields are not allowed in object literals",
+      line: 3,
+      column: 3,
+    },
+    {
+      desc: "too many substitutions in tagged template",
+      source: `const t = () => {};\nt\`${Array(65535).fill("${0}").join("")}\`;\n`,
+      messageIncludes: "Too many substitutions in one tagged template: more than 65534",
+      line: 2,
+      column: 2,
+    },
+    {
+      desc: "invalid regular expression literal",
+      source: "const r =\n  /(?<a>x)(?<a>y)/;\n",
+      messageIncludes: "Invalid regular expression",
+      line: 2,
+      column: 3,
+    },
+    {
+      desc: "yield in class static block inside generator",
+      source: "const o = {\n  *g() {\n    class C {\n      static {\n        yield 1;\n      }\n    }\n  }\n};\n",
+      messageIncludes: "Unexpected yield expression here",
+      line: 5,
+      column: 9,
+    },
+    {
+      desc: "await in class static block inside async function",
+      source: "const f = async () => {\n  class C {\n    static {\n      await 1;\n    }\n  }\n};\n",
+      messageIncludes: "await is not allowed in a class static block",
+      line: 4,
+      column: 7,
+    },
+    {
+      desc: "bare super expression",
+      source: "class C extends Object {\n  m() {\n    const x = super;\n  }\n}\n",
+      messageIncludes: "'super' keyword unexpected here",
+      line: 3,
+      column: 15,
+    },
+    {
+      desc: "super private member access",
+      source: "class C extends Object {\n  #x = 1;\n  m() {\n    return super.#x;\n  }\n}\n",
+      messageIncludes: "'super' keyword unexpected here",
+      line: 4,
+      column: 12,
+    },
+    {
+      desc: "object rest with default initializer in destructuring assignment",
+      source: "let o = {};\n({ ...o.x = 1 } = {});\n",
+      messageIncludes: "`...` must be followed by an assignable reference in assignment contexts",
+      line: 2,
+      column: 4,
+    },
+    {
+      desc: "array rest with member target default in destructuring assignment",
+      source: "let o = {};\n[...o.x = 1] = [];\n",
+      messageIncludes: "Rest element may not have a default initializer",
+      line: 2,
+      column: 2,
+    },
+    {
+      desc: "export of undefined local binding",
+      source: "const a = 1;\nexport { missing };\n",
+      messageIncludes: "Export 'missing' is not defined in module",
+      line: 2,
+      column: 1,
+    },
+    {
+      desc: "duplicate script-companion import binding",
+      source: "import { a } from './m.js';\nimport { a } from './m.js';\n",
+      args: ["--source-type=script"],
+      messageIncludes: "Identifier 'a' has already been declared",
+      line: 2,
+      column: 1,
+    },
+    {
+      desc: "import binding named eval",
+      source: "const a = 1;\nimport { x as eval } from './m.js';\n",
+      messageIncludes: "Unexpected eval or arguments in strict mode",
+      line: 2,
+      column: 1,
+    },
+    {
+      desc: "duplicate local export name",
+      source: "const x = 1;\nexport { x };\nexport { x };\n",
+      messageIncludes: "Duplicate export of 'x'",
+      line: 3,
+      column: 1,
+    },
+    {
+      desc: "duplicate indirect re-export name",
+      source: "export { x } from './a.js';\nexport { x } from './b.js';\n",
+      messageIncludes: "Duplicate export of 'x'",
+      line: 2,
+      column: 1,
+    },
+    {
+      desc: "duplicate default export",
+      source: "export default 1;\nexport default 2;\n",
+      messageIncludes: "Duplicate export of 'default'",
+      line: 2,
+      column: 1,
+    },
+    {
+      desc: "detected module with compiler early error",
+      source: "export const x = 1;\nclass C {\n  constructor() {}\n  constructor() {}\n}\n",
+      messageIncludes: "A class may only have one constructor",
+      line: 4,
+      column: 3,
+    },
+  ];
+
+  for (const c of earlyCases) {
+    assertSyntaxError(c.source, c.desc, c.args, {
+      messageIncludes: c.messageIncludes,
+      line: c.line,
+      column: c.column,
+    });
+  }
+
+  // Imported module early error names the imported file (both static and uncaught dynamic),
+  // caught dynamic import keeps the script-visible SyntaxError unchanged, JSX translates
+  // through the source map, and GocciaTestRunner formats the error with location and caret.
+  const dir = realpathSync(mkdtemp("goccia-early-err-"));
+  try {
+    const depPath = join(dir, "dup-ctor.js");
+    const entryPath = join(dir, "entry.js");
+    const dynEntryPath = join(dir, "dyn-entry.js");
+    const dynCatchPath = join(dir, "dyn-catch.js");
+    const jsxPath = join(dir, "comp.jsx");
+    writeFileSync(depPath, "class C {\n  constructor() {}\n  constructor() {}\n}\n");
+    writeFileSync(entryPath, 'import "./dup-ctor.js";\n');
+    writeFileSync(dynEntryPath, 'await import("./dup-ctor.js");\n');
+    writeFileSync(
+      dynCatchPath,
+      'try {\n  await import("./dup-ctor.js");\n} catch (e) {\n' +
+      '  console.log(e.name + "|" + e.message + "|" + Object.getOwnPropertyNames(e).join(","));\n}\n',
+    );
+    writeFileSync(
+      jsxPath,
+      "const h = () => null;\nconst el = <div>\n  <span>hello</span>\n</div>;\n" +
+      "class C {\n  constructor() {}\n  constructor() {}\n}\n",
+    );
+
+    assertSyntaxError("", "static import of module with early error", [entryPath], {
+      messageIncludes: "A class may only have one constructor",
+      line: 3,
+      column: 3,
+      fileName: depPath,
+    });
+    assertSyntaxError("", "uncaught dynamic import of module with early error", [dynEntryPath], {
+      messageIncludes: "A class may only have one constructor",
+      line: 3,
+      column: 3,
+      fileName: depPath,
+    });
+    assertSyntaxError("", "JSX file early error mapped to original source line", [jsxPath], {
+      messageIncludes: "A class may only have one constructor",
+      line: 7,
+      column: 3,
+      fileName: jsxPath,
+    });
+
+    const caughtRes = runLoaderJson("", [dynCatchPath]);
+    if (caughtRes.exitCode !== 0)
+      throw new Error(`caught dynamic import should succeed, got exit ${caughtRes.exitCode}: ${JSON.stringify(caughtRes.json.error)}`);
+    if (normalizeLineEndings(caughtRes.json.output) !== "SyntaxError|A class may only have one constructor|message,stack\n")
+      throw new Error(`caught dynamic import error changed: ${JSON.stringify(caughtRes.json.output)}`);
+
+    const humanRunner = Bun.spawnSync([RUNNER, depPath], { stdout: "pipe", stderr: "pipe" });
+    const humanOut = normalizeLineEndings(humanRunner.stdout.toString() + humanRunner.stderr.toString());
+    if (humanRunner.exitCode !== 1 || !humanOut.includes(`--> ${depPath}:3:3`) || !humanOut.includes("  ^"))
+      throw new Error(`GocciaRunner should format compiler early error with location and caret, got:\n${humanOut}`);
+
+    const testRunner = Bun.spawnSync([TESTRUNNER, depPath], { stdout: "pipe", stderr: "pipe" });
+    const testOut = normalizeLineEndings(testRunner.stdout.toString() + testRunner.stderr.toString());
+    if (testRunner.exitCode !== 1 || !testOut.includes(`--> ${depPath}:3:3`) || !testOut.includes("  ^"))
+      throw new Error(`GocciaTestRunner should format compiler early error with location and caret, got:\n${testOut}`);
+  } finally {
+    clean(dir);
+  }
+
+  // Caught Function constructor early error preserves name, message, and own properties.
+  {
+    const res = runLoaderJson(
+      'try {\n  new Function("class C {\\n  constructor() {}\\n  constructor() {}\\n}");\n} catch (e) {\n' +
+      '  console.log(e.name + "|" + e.message + "|" + Object.getOwnPropertyNames(e).join(","));\n}\n',
+      ["--unsafe-function-constructor"],
+    );
+    if (res.exitCode !== 0)
+      throw new Error(`caught Function early error should succeed, got exit ${res.exitCode}: ${JSON.stringify(res.json.error)}`);
+    if (normalizeLineEndings(res.json.output) !== "SyntaxError|A class may only have one constructor|message,stack\n")
+      throw new Error(`caught Function early error changed: ${JSON.stringify(res.json.output)}`);
   }
 }
 

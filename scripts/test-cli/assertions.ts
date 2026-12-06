@@ -108,6 +108,7 @@ export function assertSyntaxError(
     messageIncludes?: string;
     line?: number;
     column?: number;
+    fileName?: string;
   },
 ): void {
   const { exitCode, json } = runLoaderJson(source, extraArgs, opts);
@@ -138,6 +139,10 @@ export function assertSyntaxError(
   if (opts?.column != null && json.error.column !== opts.column)
     throw new Error(
       `${desc} should be reported at column ${opts.column}, got ${json.error.line}:${json.error.column}`,
+    );
+  if (opts?.fileName != null && json.error.fileName !== opts.fileName)
+    throw new Error(
+      `${desc} should report fileName ${JSON.stringify(opts.fileName)}, got ${JSON.stringify(json.error.fileName)}`,
     );
 }
 
