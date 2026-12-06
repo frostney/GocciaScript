@@ -64,7 +64,7 @@ const name = "Goccia";
 - Destructuring parameters (array and object patterns with defaults).
 - `fn.call()`, `fn.apply()`, `fn.bind()` for explicit `this` binding.
 - `fn.length` — Number of formal parameters (before defaults/rest).
-- `fn.name` — Function name (inferred from variable declarations for anonymous functions).
+- `fn.name` — Function name (inferred for anonymous functions and classes from bindings, property keys, and unparenthesized identifier assignment and destructuring default targets; parenthesized targets such as `(x) = () => {}` and `[(x) = () => {}] = []` leave `name` as `""`).
 - Type annotations on parameters and return types (proposal-compatible no-op semantics by default; with `--strict-types`, parameter and variable annotations are enforced but return-type annotations are not yet ([#1276](https://github.com/frostney/GocciaScript/issues/1276)) — see [Type Annotations](#type-annotations-stage-1) below).
 - `async`/`await` — Async functions return Promises; `await` suspends until the Promise settles (see [Async Functions](#async-functions) below).
 

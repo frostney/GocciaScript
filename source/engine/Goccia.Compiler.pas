@@ -8755,18 +8755,29 @@ var Save, V, It, I, J, K, Tmp, Exc, H, RS: Integer; OP: TGocciaObjectDestructuri
       4: Emit(Ins(opSetSuperB, ValReg, Rf.O, Rf.K));
     end;
   end;
+  { 13.15.5.5 / 13.15.5.6 / 8.4.3 / 8.4.4 / 8.4.5: NamedEvaluation of an assignment pattern's default runs
+    only when IsAnonymousFunctionDefinition of the initializer and IsIdentifierRef of the target are both
+    true (a parenthesized target is not an IdentifierRef) }
+  procedure CompilePatternDefault(AD: TGocciaAssignmentDestructuringPattern; ValReg: Integer);
+  begin
+    if (AD.Left is TGocciaIdentifierDestructuringPattern) and not AD.Left.Parenthesized then
+      ExprToNamed(AD.Right, ValReg, TGocciaIdentifierDestructuringPattern(AD.Left).Name)
+    else
+      ExprTo(AD.Right, ValReg);
+  end;
   procedure Target(Pat: TGocciaDestructuringPattern; ValReg: Integer; const Rf: TRef);
   var Sk: Integer; AD: TGocciaAssignmentDestructuringPattern; Rg: Integer;
   begin
     if Rf.Kind = 5 then
     begin
-      { an identifier through the with chain: the initializer gets its name (NamedEvaluation), PutValue last }
+      { 13.15.5.5 / 13.15.5.6 / 8.4.4 / 8.4.5: an identifier through the with chain; NamedEvaluation applies
+        only when IsIdentifierRef of the target is true, PutValue last }
       if Pat is TGocciaAssignmentDestructuringPattern then
       begin
         AD := TGocciaAssignmentDestructuringPattern(Pat);
         Sk := EmitJ(opJNotUndef, ValReg, 0);
         if CompileCoverage then CovPatternDefault(AD);
-        CompileFieldValue(AD.Right, ValReg, TGocciaIdentifierDestructuringPattern(AD.Left).Name);
+        CompilePatternDefault(AD, ValReg);
         PatchHere(Sk);
         StoreIdentRef(TGocciaIdentifierDestructuringPattern(AD.Left).Name, Rf.O, ValReg);
       end
@@ -8792,9 +8803,7 @@ var Save, V, It, I, J, K, Tmp, Exc, H, RS: Integer; OP: TGocciaObjectDestructuri
       AD := TGocciaAssignmentDestructuringPattern(Pat);
       Sk := EmitJ(opJNotUndef, ValReg, 0);
       if CompileCoverage then CovPatternDefault(AD);
-      if AD.Left is TGocciaIdentifierDestructuringPattern then
-        ExprToNamed(AD.Right, ValReg, TGocciaIdentifierDestructuringPattern(AD.Left).Name)
-      else ExprTo(AD.Right, ValReg);
+      CompilePatternDefault(AD, ValReg);
       PatchHere(Sk);
       Target(AD.Left, ValReg, Rf);
     end
@@ -8979,10 +8988,7 @@ begin
     Emit(Ins(opMov, V, Src, 0));
     J := EmitJ(opJNotUndef, V, 0);
     if CompileCoverage then CovPatternDefault(TGocciaAssignmentDestructuringPattern(P));
-    if TGocciaAssignmentDestructuringPattern(P).Left is TGocciaIdentifierDestructuringPattern then
-      ExprToNamed(TGocciaAssignmentDestructuringPattern(P).Right, V,
-        TGocciaIdentifierDestructuringPattern(TGocciaAssignmentDestructuringPattern(P).Left).Name)
-    else ExprTo(TGocciaAssignmentDestructuringPattern(P).Right, V);
+    CompilePatternDefault(TGocciaAssignmentDestructuringPattern(P), V);
     PatchHere(J);
     BindPattern(TGocciaAssignmentDestructuringPattern(P).Left, V, Declare, IsConst);
   end

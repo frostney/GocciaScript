@@ -183,4 +183,11 @@ describe("the other assignment operators after an as assertion", () => {
 
     expect(v).toBe(2);
   });
+
+  test("unparenthesized as assertion on a destructuring target still infers default name", () => {
+    let x: any;
+    [x as any = () => {}] = [];
+
+    expect(x.name).toBe("x");
+  });
 });
