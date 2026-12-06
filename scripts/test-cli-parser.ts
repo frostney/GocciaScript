@@ -529,6 +529,20 @@ console.log("Language early errors use the CLI parser...");
 
   for (const { source, desc, args } of cases)
     assertSyntaxError(source, desc, [...args]);
+
+  // ES2026 §13.1: `yield` is not a LabelIdentifier inside a generator, so
+  // `yield: 1;` fails at the colon rather than being read as a labeled statement.
+  const yieldLabelInGenerator = "const o = {\n  *g() { yield: 1; },\n};\n";
+  for (const [desc, args] of [
+    ["yield label inside a generator (default)", []],
+    ["yield label inside a generator (--compat-label)", ["--compat-label"]],
+    ["yield label inside a generator (--warning-unsupported-features)", ["--warning-unsupported-features"]],
+  ] as [string, string[]][]) {
+    assertSyntaxError(yieldLabelInGenerator, desc, args, {
+      messageIncludes: 'Expected ";" between expressions',
+      line: 2,
+    });
+  }
 }
 
 // -- Annex B labelled-function early errors -----------------------------------

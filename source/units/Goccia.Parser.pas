@@ -7220,7 +7220,12 @@ begin
       Peek.Line, Peek.Column, FFileName, FSourceLines,
       'Wrap the method in an object literal or declare a function instead')
   // ES2026 §14.13 LabelledStatement : LabelIdentifier : LabelledItem
+  // ES2026 §13.1 LabelIdentifier[Yield, Await] excludes `yield` when [+Yield];
+  // skipping the colon lookahead avoids scanning a following `/` under
+  // InputElementDiv instead of InputElementRegExp.
   else if IsLabelIdentifierToken(Peek.TokenType) and
+          not ((FInGeneratorFunction > 0) and
+               CheckUnescapedIdentifierKeyword(KEYWORD_YIELD)) and
           CheckNextWithLexicalGoal(gttColon, glgInputElementDiv) then
   begin
     if FLabelStatementsEnabled then
