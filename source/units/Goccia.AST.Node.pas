@@ -305,6 +305,9 @@ type
       expression can be Parenthesized without it: the parser also marks
       synthesized wrappers. }
     function HasParenRange: Boolean;
+    { Copies recorded parentheses and TypeScript assertions from ASource, for
+      a pattern node built to replace an expression. }
+    procedure CopyWrappersFrom(const ASource: TGocciaExpression);
     property Parenthesized: Boolean read FParenthesized write FParenthesized;
     property ParenStartOffset: Integer read FParenStartOffset;
     property ParenEndOffset: Integer read FParenEndOffset;
@@ -834,6 +837,21 @@ procedure TGocciaExpression.AddTypeRanges(
   const ARanges: TGocciaTypeRangeArray);
 begin
   AppendTypeRanges(FTypeRanges, ARanges);
+end;
+
+procedure TGocciaExpression.CopyWrappersFrom(const ASource: TGocciaExpression);
+var
+  I: Integer;
+begin
+  if not Assigned(ASource) then
+    Exit;
+  if ASource.HasParenRange then
+    MarkParenthesized(ASource.ParenStartOffset, ASource.ParenEndOffset);
+  for I := 0 to ASource.TypeAssertionCount - 1 do
+    AddTypeAssertion(ASource.FTypeAssertions[I].Kind,
+      ASource.FTypeAssertions[I].StartOffset,
+      ASource.FTypeAssertions[I].EndOffset,
+      ASource.FTypeAssertions[I].TypeRanges);
 end;
 
 function TGocciaExpression.GetTypeAssertionCount: Integer;

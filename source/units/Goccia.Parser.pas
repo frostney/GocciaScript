@@ -14866,6 +14866,7 @@ var
   ValueExpr: TGocciaExpression;
   TargetSpan: TGocciaSourceSpan;
   Target: TGocciaExpression;
+  TargetPattern: TGocciaIdentifierDestructuringPattern;
 begin
   if Assigned(AExpr) and AExpr.Parenthesized and
      ((AExpr is TGocciaArrayExpression) or
@@ -14883,6 +14884,7 @@ begin
     IdentifierExpr := TGocciaIdentifierExpression(AExpr);
     CheckStrictAssignmentName(IdentifierExpr.Name, AExpr.Line, AExpr.Column);
     Result := TGocciaIdentifierDestructuringPattern.Create(IdentifierExpr.Name, AExpr.Span);
+    Result.CopyWrappersFrom(AExpr);
   end
   else if AExpr is TGocciaAssignmentExpression then
   begin
@@ -14895,8 +14897,10 @@ begin
       TargetSpan := AssignmentExpr.Target.Span
     else
       TargetSpan := AExpr.Span;
+    TargetPattern := TGocciaIdentifierDestructuringPattern.Create(AssignmentExpr.Name, TargetSpan);
+    TargetPattern.CopyWrappersFrom(AssignmentExpr.Target);
     Result := TGocciaAssignmentDestructuringPattern.Create(
-      TGocciaIdentifierDestructuringPattern.Create(AssignmentExpr.Name, TargetSpan),
+      TargetPattern,
       AssignmentExpr.Value,
       AExpr.Span
     );
@@ -14943,6 +14947,7 @@ begin
     end;
 
     Result := TGocciaArrayDestructuringPattern.Create(Elements, AExpr.Span);
+    Result.CopyWrappersFrom(AExpr);
   end
   else if AExpr is TGocciaObjectExpression then
   begin
@@ -15035,6 +15040,7 @@ begin
     end;
 
     Result := TGocciaObjectDestructuringPattern.Create(Properties, AExpr.Span);
+    Result.CopyWrappersFrom(AExpr);
   end
   else if AExpr is TGocciaMemberExpression then
   begin
