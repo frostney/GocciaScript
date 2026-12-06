@@ -2142,7 +2142,7 @@ console.log("Private-name membership test beside relational operators...");
   ] as const;
 
   for (const { desc, expression } of rightOperands)
-    assertSyntaxError(wrap(expression), desc);
+    assertSyntaxError(wrap(expression), desc, [], { line: 5 });
 
   assertSyntaxError(
     "class C {\n  #x = 1;\n  static t(o) {\n    for (let a = #x in o < 2; ;) return a;\n  }\n}\n",

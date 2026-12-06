@@ -3152,6 +3152,7 @@ function TGocciaParser.Comparison: TGocciaExpression;
 var
   Op, Next: TGocciaToken;
 begin
+  // ES2026 §13.10 RelationalExpression : PrivateIdentifier in ShiftExpression.
   // `#x in obj` is a relational expression itself, so it is the left operand
   // of whatever relational operator or assertion follows: `#x in obj < 2`.
   if Check(gttHash) then
