@@ -1,7 +1,12 @@
 /*---
-description: goccia:ast reports SpreadElement and RestElement nodes starting at their `...`
+description: goccia:ast reports SpreadElement and RestElement nodes starting at their `...`, and a shorthand default's strict-mode error at its `=`
 features: [Goccia, experimental-ast]
 ---*/
+
+// Every position here is read before a parse that moves on, and a build may
+// evaluate a call's arguments in either order. Keep this file apart from
+// parse-expressions.js, which the WebAssembly run skips
+// (tests/wasm-known-failures.txt): these tests have to run there.
 
 import { parse } from "goccia:ast";
 

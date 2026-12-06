@@ -3639,6 +3639,8 @@ begin
               repeat
                 if Match(gttSpread) then
                 begin
+                  // Read before the argument is parsed: a call's arguments
+                  // have no fixed evaluation order (see ArrayLiteral).
                   SpreadSpan := Previous.Span;
                   Argument := TGocciaSpreadExpression.Create(AssignmentAllowIn,
                     SpreadSpan);
@@ -3770,6 +3772,8 @@ begin
               repeat
                 if Match(gttSpread) then
                 begin
+                  // Read before the argument is parsed: a call's arguments
+                  // have no fixed evaluation order (see ArrayLiteral).
                   SpreadSpan := Previous.Span;
                   Arg := TGocciaSpreadExpression.Create(AssignmentAllowIn,
                     SpreadSpan);
@@ -4494,6 +4498,8 @@ begin
               repeat
                 if Match(gttSpread) then
                 begin
+                  // Read before the argument is parsed: a call's arguments
+                  // have no fixed evaluation order (see ArrayLiteral).
                   SpreadSpan := Previous.Span;
                   Args.Add(TGocciaSpreadExpression.Create(AssignmentAllowIn,
                     SpreadSpan));
@@ -5732,9 +5738,9 @@ begin
           // Handle spread syntax: ...obj
       if not IsGetter and not IsSetter and Match(gttSpread) then
       begin
-        // Create a spread expression. Its span starts at the `...`; Line
-        // and Column stay the object's. The span ends at the last token
-        // read, so it is taken before the argument is parsed.
+        // Create a spread expression. Its span starts at the `...`, where
+        // the member starts. The span ends at the last token read, so it is
+        // taken before the argument is parsed.
         SpreadSpan := SourceSpanAtPosition(MemberStartLine, MemberStartColumn);
         KeyExpression := TGocciaSpreadExpression.Create(AssignmentAllowIn,
           SpreadSpan);
@@ -9526,6 +9532,8 @@ begin
           repeat
             if Match(gttSpread) then
             begin
+              // Read before the argument is parsed: a call's arguments have
+              // no fixed evaluation order (see ArrayLiteral).
               SpreadSpan := Previous.Span;
               Arg := TGocciaSpreadExpression.Create(Assignment, SpreadSpan);
             end
@@ -14959,7 +14967,8 @@ begin
       end
       else if Match(gttSpread) then
       begin
-        // Rest pattern: ...rest
+        // Rest pattern: ...rest. The span of the `...` is read before the
+        // pattern is parsed: after the parse Previous is its last token.
         RestSpan := Previous.Span;
         Pattern := ParsePattern;
         Elements.Add(TGocciaRestDestructuringPattern.Create(Pattern, RestSpan));
@@ -15018,7 +15027,9 @@ begin
 
       if Match(gttSpread) then
       begin
-        // Rest pattern in object: ...rest
+        // Rest pattern in object: ...rest. The span of the `...` is read
+        // before the pattern is parsed: after the parse Previous is its last
+        // token.
         RestSpan := Previous.Span;
         Pattern := ParsePattern;
         Prop := TGocciaDestructuringProperty.Create('', TGocciaRestDestructuringPattern.Create(Pattern, RestSpan));
