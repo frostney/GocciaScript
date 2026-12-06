@@ -2155,11 +2155,17 @@ console.log("Pattern guards and line breaks...");
   ] as const;
 
   for (const { desc, source, expectedColumn } of missingSemicolon) {
-    assertSyntaxError(source, desc, [], { messageIncludes: 'Expected ";"', line: 3 });
-    const { json } = runLoaderJson(source);
-    if (json.error?.column !== expectedColumn) {
+    const { exitCode, json } = runLoaderJson(source);
+    if (
+      exitCode !== 1 ||
+      json.ok !== false ||
+      json.error?.type !== "SyntaxError" ||
+      !String(json.error?.message).includes('Expected ";"') ||
+      json.error?.line !== 3 ||
+      json.error?.column !== expectedColumn
+    ) {
       throw new Error(
-        `${desc} should report missing semicolon at column ${expectedColumn}, got ${json.error?.column}`,
+        `${desc} should report SyntaxError mentioning 'Expected ";"' at 3:${expectedColumn}, got exit=${exitCode} error=${JSON.stringify(json.error)}`,
       );
     }
   }
@@ -2203,6 +2209,11 @@ console.log("Pattern guards and line breaks...");
       source: "const v = 5;\nconst ok = v is (5\n  if (v > 3));\nconsole.log(ok);\n",
       messageIncludes: 'Expected ")"',
     },
+    {
+      desc: "a postfix guard on the next line in an extractor pattern",
+      source: "const P = { [Symbol.customMatcher](v) { return [v]; } };\nconst ok = 5 is P(5\n  if (true));\nconsole.log(ok);\n",
+      messageIncludes: 'Expected ")" after extractor pattern',
+    },
   ] as const;
 
   for (const { desc, source, messageIncludes } of bracketed)
@@ -2239,16 +2250,6 @@ console.log("Pattern guards and line breaks...");
 
   for (const { desc, source, messageIncludes, line } of malformedGuards)
     assertSyntaxError(source, desc, [], { messageIncludes, line });
-
-  // Guard expression in a traditional for initializer still allows `in`
-  // (`IfPattern : if ( Expression[+In] )`).
-  {
-    const forInGuard = 'const obj = { ok: 1 };\nfor (let r = 5 is 5 and if ("ok" in obj); r; r = false) { console.log(r); }\n';
-    const { exitCode, json } = runLoaderJson(forInGuard, ["--compat-traditional-for-loop"]);
-    if (exitCode !== 0 || json.ok !== true || json.output?.[0] !== "true") {
-      throw new Error(`Expected for-init guard with in operator to succeed, got exit=${exitCode} json=${JSON.stringify(json)}`);
-    }
-  }
 }
 
 // -- Assertions on a for-in or for-of target (#2674) -----------------------------

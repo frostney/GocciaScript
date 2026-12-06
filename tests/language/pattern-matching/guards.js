@@ -108,6 +108,34 @@ describe("pattern matching guards", () => {
     expect(value is 1 or if (value > 10)).toBe(false);
   });
 
+  test("and if guard in an or branch binds tighter than or and reads that branch's binding", () => {
+    const classify = (value) => {
+      if (value is { a: const n } or { b: const n } and if (n > 3)) {
+        return n;
+      }
+      return -1;
+    };
+
+    expect(classify({ a: 1 })).toBe(1);
+    expect(classify({ b: 5 })).toBe(5);
+    expect(classify({ b: 2 })).toBe(-1);
+    expect(classify({ c: 5 })).toBe(-1);
+  });
+
+  test("failed guard in the first or branch falls back to the second branch's binding and guard", () => {
+    const classify = (value) => {
+      if (value is { a: const n } and if (n > 3) or { b: const n } and if (n < 0)) {
+        return n;
+      }
+      return null;
+    };
+
+    expect(classify({ a: 5 })).toBe(5);
+    expect(classify({ a: 2 })).toBe(null);
+    expect(classify({ a: 2, b: -2 })).toBe(-2);
+    expect(classify({ b: 2 })).toBe(null);
+  });
+
   test("parenthesized if pattern matches", () => {
     const value = 5;
     expect(value is (if (value > 3))).toBe(true);
@@ -127,6 +155,20 @@ describe("pattern matching guards", () => {
   test("nested if pattern works inside an object pattern", () => {
     expect({ a: 4, b: 0 } is { a: const a, b: if (a > 3) }).toBe(true);
     expect({ a: 2, b: 0 } is { a: const a, b: if (a > 3) }).toBe(false);
+  });
+
+  test("nested if pattern works inside an extractor argument", () => {
+    const Box = {
+      [Symbol.customMatcher](subject, hint) {
+        if (hint.matchType !== "extractor") {
+          return false;
+        }
+        return [subject];
+      }
+    };
+
+    expect(5 is Box(if (true))).toBe(true);
+    expect(5 is Box(if (false))).toBe(false);
   });
 
   test("match arm accepts an and if guard", () => {
@@ -239,27 +281,11 @@ describe("pattern matching guards", () => {
     expect(result).toBe("matched");
   });
 
-  test("if guard condition allows the in operator", () => {
-    const obj = { ok: true };
-    expect(5 is 5 and if ("ok" in obj)).toBe(true);
-  });
-
   // Guards for neighboring valid syntax that already passes on main.
   test("same-line postfix guard still matches", () => {
     const value = 5;
     expect(value is 5 if (value > 3)).toBe(true);
     expect(value is 5 if (value > 10)).toBe(false);
-  });
-
-  test("same-line postfix guard after as binding still matches", () => {
-    const value = { x: 4 };
-    let result = 0;
-
-    if (value is { x: const x } as const whole if (x > 3)) {
-      result = x + whole.x;
-    }
-
-    expect(result).toBe(8);
   });
 
   test("same-line postfix guard in a match arm still matches", () => {

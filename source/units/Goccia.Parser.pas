@@ -5052,8 +5052,7 @@ begin
     end
     // A postfix guard without `and` sits on the line of its pattern: a line
     // that starts with `if` after a complete pattern is a statement of its own
-    // (the draft only defines `IfPattern` as a standalone pattern combined
-    // with `and`).
+    // (the draft has no postfix form; its equivalent is `Pattern and if (...)`).
     else if Check(gttIf) and not HasLineTerminatorBeforePeek then
     begin
       Guard := ParseGuardMatchPattern;
@@ -5161,8 +5160,8 @@ begin
     ExpressionNode.Span);
 end;
 
-// TC39 Pattern Matching:
-//   IfPattern[Yield, Await] : `if` `(` Expression[+In, ?Yield, ?Await] `)`
+// TC39 Pattern Matching §30.1 IfPattern[Yield, Await] :
+//   `if` `(` Expression[+In, ?Yield, ?Await] `)`
 function TGocciaParser.ParseGuardMatchPattern: TGocciaGuardMatchPattern;
 var
   Token: TGocciaToken;

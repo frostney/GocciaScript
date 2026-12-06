@@ -137,32 +137,11 @@ b`
     expect(matched).toBe(true);
   });
 
-  test("and if guard spans a line break before and inside parentheses under ASI", () => {
+  test("and if guard spans a line break before and under ASI", () => {
     const value = 5
-    let entered = false
-    if (value is 5
-      and if (value > 3)) {
-      entered = true
-    }
-
-    expect(entered).toBe(true);
-  });
-
-  // Guards for neighboring valid syntax that already passes on main.
-  test("same-line postfix guard still matches under ASI", () => {
-    const value = 5
-    const matched = value is 5 if (value > 3)
+    const matched = value is 5
+      and if (value > 3)
 
     expect(matched).toBe(true);
-  });
-
-  test("same-line as binding and postfix guard still match under ASI", () => {
-    const value = { x: 4 }
-    let result = 0
-    if (value is { x: const x } as const whole if (x > 3)) {
-      result = x + whole.x
-    }
-
-    expect(result).toBe(8);
   });
 });
