@@ -2223,14 +2223,14 @@ console.log("Arrow return types that are function or constructor types...");
       column: 12,
     },
     {
-      desc: "type predicate with line break before 'is' and function target",
+      desc: "type predicate with a line break before 'is': the function type's '=>' opens the body, and 'void => true' is no expression",
       source: "const f = (x: any): x\nis (y: number) => void => true;\n",
       message: "Expected expression",
       line: 2,
       column: 24,
     },
     {
-      desc: "this type predicate with line break before 'is' and function target",
+      desc: "this type predicate with a line break before 'is': the function type's '=>' opens the body, and 'void => true' is no expression",
       source: "const f = (): this\nis (y: number) => void => true;\n",
       message: "Expected expression",
       line: 2,

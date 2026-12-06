@@ -12427,8 +12427,8 @@ begin
     // refused.
     if Assigned(PreviousMeaningful) and IsTypeOperandToken(Token) and
        not IsTypeConnectorToken(Token) and not StartsNextMember and
-       not (InComputedKey and
-            IsComputedKeyPrefixOperator(PreviousMeaningful, Token)) and
+       not (IsComputedKeyPrefixOperator(PreviousMeaningful, Token) and
+            InComputedKey) and
        ((PreviousEndsType and not InComputedKey) or
         (IsTypeOperandToken(PreviousMeaningful) and
          not IsTypeConnectorToken(PreviousMeaningful))) then
