@@ -203,6 +203,42 @@ describe("ASI after a type ending in a word spelled like a type operator", () =>
     expect(v).toBeUndefined()
   })
 
+  test("a type ending in const ends before a parenthesized statement on the next line", () => {
+    let x = 0
+    let v: const
+    (x = 5)
+
+    expect(x).toBe(5)
+    expect(v).toBeUndefined()
+  })
+
+  test("a type ending in in ends before a parenthesized statement on the next line", () => {
+    let x = 0
+    let v: in
+    (x = 5)
+
+    expect(x).toBe(5)
+    expect(v).toBeUndefined()
+  })
+
+  test("a function type ending in asserts unique ends at the line break", () => {
+    let x = 0
+    let guard: (unique: unknown) => asserts unique
+    x = 5
+
+    expect(x).toBe(5)
+    expect(guard).toBeUndefined()
+  })
+
+  test("a function type ending in asserts keyof ends at the line break", () => {
+    let x = 0
+    let guard: (keyof: unknown) => asserts keyof
+    x = 5
+
+    expect(x).toBe(5)
+    expect(guard).toBeUndefined()
+  })
+
   test("an asserted type query of a binding named is ends at the line break", () => {
     const is = 4
     let x = 1
@@ -400,6 +436,51 @@ describe("ASI across a type operator expecting its operand", () => {
       string => typeof asserts === "string"
 
     expect(isText("ok")).toBe(true)
+  })
+
+  test("an asserts type predicate targeting keyof keeps its type across a line break", () => {
+    const check = (keyof: unknown): asserts keyof is
+      string => {}
+
+    expect(typeof check).toBe("function")
+  })
+
+  test("a function type predicate targeting keyof keeps its type across a line break", () => {
+    let guard: (keyof: unknown) => keyof is
+      string = () => true
+
+    expect(guard("ok")).toBe(true)
+  })
+
+  test("an ambient function with a keyof predicate keeps its type across a line break", () => {
+    declare function check(keyof: any): keyof is
+      string
+    let ran = 1
+
+    expect(ran).toBe(1)
+  })
+
+  test("an ambient function with an asserts keyof predicate keeps its type across a line break", () => {
+    declare function check(keyof: any): asserts keyof is
+      string
+    let ran = 1
+
+    expect(ran).toBe(1)
+  })
+
+  test("an ambient function ending in asserts unique ends at the line break", () => {
+    let x = 0
+    declare function check(unique: unknown): asserts unique
+    x = 5
+
+    expect(x).toBe(5)
+  })
+
+  test("a mapped type key continues after in across a line break", () => {
+    let mapped: { [K in
+      string]: number } = { a: 1 }
+
+    expect(mapped.a).toBe(1)
   })
 })
 

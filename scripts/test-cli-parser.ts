@@ -886,6 +886,17 @@ console.log("Unsupported/default-disabled syntax errors by default...");
   if (normalizeLineEndings(warningAsiRes.json.output) !== "2\n")
     throw new Error(`Expected warning ASI recovery output 2, got: ${warningAsiRes.json.output}`);
 
+  const warningAsiOperatorNameRes = runLoaderJson("var a = unique\nconsole.log(\"next\")\n", [
+    "--warning-unsupported-features",
+    "--compat-asi",
+  ]);
+  if (warningAsiOperatorNameRes.exitCode !== 0)
+    throw new Error(`warning recovery with ASI after var initializer named unique should succeed`);
+  if (normalizeLineEndings(warningAsiOperatorNameRes.json.output) !== "next\n")
+    throw new Error(
+      `Expected warning ASI recovery output "next" after unique, got: ${warningAsiOperatorNameRes.json.output}`,
+    );
+
   const compatVarAsiRes = runLoaderJson(sourceBeforeDeclaration, ["--compat-asi", "--compat-var"]);
   if (compatVarAsiRes.exitCode !== 0)
     throw new Error(`compat-var with ASI should parse var without an explicit semicolon`);
@@ -1795,6 +1806,42 @@ console.log("Malformed type annotations...");
       messageIncludes: 'Unexpected "new" after the type "abstract"',
       line: 4,
     },
+    {
+      desc: "keyof with no operand before a chained as assertion",
+      source: "const v = 5 as keyof as number;\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "number" after the type "as"',
+      line: 1,
+    },
+    {
+      desc: "unique with no operand before a chained satisfies assertion",
+      source: "const v = 5 as unique satisfies number;\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "number" after the type "satisfies"',
+      line: 1,
+    },
+    {
+      desc: "in followed by a name in a type argument list",
+      source: "let v: Array<in T> = [];\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "T" after the type "in"',
+      line: 1,
+    },
+    {
+      desc: "const followed by a name in a type argument list",
+      source: "let v: Array<const T> = [];\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "T" after the type "const"',
+      line: 1,
+    },
+    {
+      desc: "a call after a standalone in type",
+      source: "let x = 0;\nlet v: in (x = 5);\nconsole.log(x);\n",
+      messageIncludes: 'Unexpected "(" after the type "in"',
+      line: 2,
+    },
+    {
+      desc: "a call after a standalone const type",
+      source: "let x = 0;\nlet v: const (x = 5);\nconsole.log(x);\n",
+      messageIncludes: 'Unexpected "(" after the type "const"',
+      line: 2,
+    },
     // On the type's own line nothing ends the statement, with ASI or without.
     {
       desc: "a call after an asserted type under ASI",
@@ -1921,6 +1968,26 @@ console.log("Malformed type annotations...");
         desc: "out followed by a name inside a type parameter constraint",
         source: "let f: <T extends out U>(x: T) => T = (x) => x;\nconsole.log(f(1));\n",
         messageIncludes: 'Unexpected "U" after the type "out"',
+      },
+      {
+        desc: "in followed by a name on the next line in a type parameter list",
+        source: "let f: <in\n  T>(x: T) => T = (x) => x;\nconsole.log(f(1));\n",
+        messageIncludes: 'Unexpected "T" after the type "in"',
+      },
+      {
+        desc: "const followed by a name on the next line in a type parameter list",
+        source: "let f: <const\n  T>(x: T) => T = (x) => x;\nconsole.log(f(1));\n",
+        messageIncludes: 'Unexpected "T" after the type "const"',
+      },
+      {
+        desc: "in followed by a name inside a type parameter constraint",
+        source: "let f: <T extends in U>(x: T) => T = (x) => x;\nconsole.log(f(1));\n",
+        messageIncludes: 'Unexpected "U" after the type "in"',
+      },
+      {
+        desc: "const followed by a name inside a type parameter constraint",
+        source: "let f: <T extends const U>(x: T) => T = (x) => x;\nconsole.log(f(1));\n",
+        messageIncludes: 'Unexpected "U" after the type "const"',
       },
     ];
     const tmp = mkdtemp("goccia-type-annotations-rejected-");
