@@ -5726,8 +5726,11 @@ begin
         IsGenerator := True;
       end;
 
-          // Handle spread syntax: ...obj
-      if not IsGetter and not IsSetter and Match(gttSpread) then
+      // Handle spread syntax: ...obj
+      // ES2026 §13.2.5, §15.4: `async`, `*`, `get` and `set` begin a
+      // MethodDefinition, whose ClassElementName cannot be `...`.
+      if not IsAsync and not IsGenerator and not IsGetter and not IsSetter and
+         Match(gttSpread) then
       begin
         // Create a spread expression. Its span starts at the `...`, where
         // the member starts. The span ends at the last token read, so it is
@@ -10785,10 +10788,19 @@ begin
         Continue;
       end;
 
+      // ES2026 §15.7 ClassElement: `static` has no [no LineTerminator here]
+      // restriction, so it names the member only when the next token cannot
+      // continue a static element: `=` and `;` by §15.7, `(` by §15.4
+      // MethodDefinition, `}` because a semicolon is always inserted before
+      // it (§12.10.1), `<`, `:` and `?` as TypeScript reads them, and under
+      // ASI `@` on a new line, because a decorator cannot follow `static`
+      // (decorators proposal) and ASI ends the field named `static` there.
       if IsStatic and
          (Check(gttLeftParen) or Check(gttLess) or Check(gttAssign) or
           Check(gttSemicolon) or Check(gttColon) or Check(gttQuestion) or
-          (FAutomaticSemicolonInsertion and HasLineTerminatorBeforePeek)) then
+          Check(gttRightBrace) or
+          (FAutomaticSemicolonInsertion and HasLineTerminatorBeforePeek and
+           Check(gttAt))) then
       begin
         IsStatic := False;
         MemberName := KEYWORD_STATIC;

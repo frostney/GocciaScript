@@ -1,6 +1,6 @@
 /*---
 description: Spread syntax edge cases, property ordering, and error conditions
-features: [object-spread, array-spread, spread-overrides]
+features: [object-spread, array-spread, spread-overrides, generators, async-generators]
 ---*/
 
 test("object spread with property ordering", () => {
@@ -55,4 +55,41 @@ test("object spread copies names that look like private storage keys", () => {
   const copy = { ...source };
   expect(Object.keys(copy)).toEqual(["#slot:a", "#brand:b"]);
   expect(copy["#slot:a"]).toBe(1);
+});
+
+test("object spread after async shorthand property", () => {
+  const async = 2;
+  const o = { a: 1 };
+  const result = ({ async, ...o });
+  expect(result).toEqual({ async: 2, a: 1 });
+  expect(Object.keys(result)).toEqual(["async", "a"]);
+});
+
+test("object spread after async data property", () => {
+  const o = { a: 1 };
+  const result = ({ async: 1, ...o });
+  expect(result).toEqual({ async: 1, a: 1 });
+  expect(Object.keys(result)).toEqual(["async", "a"]);
+});
+
+test("object spread after method named async", () => {
+  const o = { a: 1 };
+  const result = ({ async() { return 3; }, ...o });
+  expect(result.async()).toBe(3);
+  expect(result.a).toBe(1);
+});
+
+test("object spread after async generator method", async () => {
+  const o = { a: 1 };
+  const result = ({ async *g() { yield 4; }, ...o });
+  const step = await result.g().next();
+  expect(step).toEqual({ value: 4, done: false });
+  expect(result.a).toBe(1);
+});
+
+test("object spread after generator method", () => {
+  const o = { a: 1 };
+  const result = ({ *g() { yield 5; }, ...o });
+  expect(result.g().next()).toEqual({ value: 5, done: false });
+  expect(result.a).toBe(1);
 });
