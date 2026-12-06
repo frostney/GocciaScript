@@ -195,7 +195,7 @@ One record per source function, keyed by its file and the line and column of its
 | Parameter-initializer visits | `parameterInitializerVisits` | Each parameter the check that a default initializer creates no closure visits |
 | Parameter-initializer source checks | `parameterInitializerSourceChecks` | Each initializer or pattern checked for a closure |
 | Direct-eval record probes | `directEvalRecordProbes` | Each entry of a direct eval's scope description |
-| Type-argument probe tokens | `typeArgumentProbeTokens` | Tokens the parser visits in constructor lookahead and failed-probe indexing |
+| Type-argument probe tokens | `typeArgumentProbeTokens` | Tokens the parser visits to decide whether a `<` after a callee or a constructor opens type arguments: reading the list as type syntax, scanning it, and indexing a failed probe for the `<` tokens it passed |
 
 The binding-name and type-argument counters are the parser's (`Goccia.Parser`); the rest are `Goccia.Compiler`'s.
 
