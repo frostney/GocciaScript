@@ -15198,7 +15198,8 @@ begin
       (AExpr is TGocciaAssignmentExpression) or
       (AExpr is TGocciaDestructuringAssignmentExpression) or
       (AExpr is TGocciaPropertyAssignmentExpression) or
-      (AExpr is TGocciaComputedPropertyAssignmentExpression)) then
+      (AExpr is TGocciaComputedPropertyAssignmentExpression) or
+      (AExpr is TGocciaPrivatePropertyAssignmentExpression)) then
     raise TGocciaSyntaxError.Create('Parenthesized destructuring target',
       AExpr.Line, AExpr.Column, FFileName, FSourceLines,
       SSuggestDestructuringInvalidTarget);
@@ -15420,6 +15421,24 @@ begin
       TGocciaMemberExpressionDestructuringPattern.Create(
         TGocciaMemberExpression(Target), Target.Span),
       TGocciaComputedPropertyAssignmentExpression(AExpr).Value,
+      AExpr.Span);
+  end
+  else if AExpr is TGocciaPrivatePropertyAssignmentExpression then
+  begin
+    // ES2026 §13.15.5 AssignmentElement : DestructuringAssignmentTarget Initializer
+    // obj.#prop = default  ->  private member expression pattern with default
+    // value. The private member the parser built for the left-hand side is
+    // that pattern, preserving its span, parentheses, and type assertions.
+    Target := TGocciaPrivatePropertyAssignmentExpression(AExpr).Target;
+    if not (Target is TGocciaPrivateMemberExpression) then
+      Target := TGocciaPrivateMemberExpression.Create(
+        TGocciaPrivatePropertyAssignmentExpression(AExpr).ObjectExpr,
+        TGocciaPrivatePropertyAssignmentExpression(AExpr).PrivateName,
+        AExpr.Span);
+    Result := TGocciaAssignmentDestructuringPattern.Create(
+      TGocciaPrivateMemberExpressionDestructuringPattern.Create(
+        TGocciaPrivateMemberExpression(Target), Target.Span),
+      TGocciaPrivatePropertyAssignmentExpression(AExpr).Value,
       AExpr.Span);
   end
   else
