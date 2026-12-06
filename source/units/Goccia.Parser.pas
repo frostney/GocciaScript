@@ -611,6 +611,7 @@ type
     function Assignment: TGocciaExpression;
     function AssignmentInheritingConsequentDepth: TGocciaExpression;
     function UnguardedAssignment: TGocciaExpression;
+    function ParseYieldExpression: TGocciaExpression;
     function UnguardedAssignmentRest(const ALeft: TGocciaExpression): TGocciaExpression;
     function AssignmentAllowIn: TGocciaExpression;
     function AssignmentNoIn: TGocciaExpression;
@@ -3507,26 +3508,13 @@ begin
       Peek.Line, Peek.Column, FFileName, FSourceLines,
       SSuggestExpressionExpected);
 
+  // ES2026 §13.5 - §13.13: YieldExpression is an AssignmentExpression and
+  // cannot appear unparenthesized as a unary or binary operand.
   if (FInGeneratorFunction > 0) and CheckUnescapedIdentifierKeyword(KEYWORD_YIELD) then
-  begin
-    Operator := Advance; // consume 'yield'
-    // ES2026 §15.5 yield [no LineTerminator here] * AssignmentExpression:
-    // after a line break `yield` ends, and `*` cannot start what follows.
-    if Check(gttStar) and HasLineTerminatorBetween(Operator, Peek) then
-      raise TGocciaSyntaxError.Create(
-        'Line break between "yield" and "*" is not allowed',
-        Peek.Line, Peek.Column, FFileName, FSourceLines,
-        SSuggestYieldDelegateSameLine);
-    if Match(gttStar) then
-      Result := TGocciaYieldExpression.Create(Assignment, True, Operator.Span)
-    else if CheckSemicolonOrASI or Check(gttRightBrace) or
-      Check(gttRightParen) or Check(gttRightBracket) or Check(gttComma) or
-      Check(gttColon) or Check(gttQuestion) then
-      Result := TGocciaYieldExpression.Create(nil, False, Operator.Span)
-    else
-      Result := TGocciaYieldExpression.Create(Assignment, False, Operator.Span);
-    Exit;
-  end;
+    raise TGocciaSyntaxError.Create(
+      'An arrow function or yield expression must be parenthesized to be an operand',
+      Peek.Line, Peek.Column, FFileName, FSourceLines,
+      SSuggestExpressionExpected);
 
   case Peek.TokenType of
     gttNot, gttMinus, gttPlus, gttTypeof, gttVoid, gttBitwiseNot, gttDelete:
@@ -6751,11 +6739,40 @@ var
   Left: TGocciaExpression;
   NextType: TGocciaTokenType;
 begin
+  // ES2026 §13.15 AssignmentExpression : [+Yield] YieldExpression
+  if (FInGeneratorFunction > 0) and CheckUnescapedIdentifierKeyword(KEYWORD_YIELD) then
+    Exit(ParseYieldExpression);
   Left := Conditional;
   NextType := PeekWithLexicalGoal(glgInputElementDiv).TokenType;
   if (NextType = gttArrow) or (NextType in ASSIGNMENT_OPERATOR_TOKENS) then
     Exit(UnguardedAssignmentRest(Left));
   Result := Left;
+end;
+
+// ES2026 §15.5 YieldExpression :
+//   yield
+//   yield [no LineTerminator here] AssignmentExpression
+//   yield [no LineTerminator here] * AssignmentExpression
+function TGocciaParser.ParseYieldExpression: TGocciaExpression;
+var
+  Operator: TGocciaToken;
+begin
+  Operator := Advance; // consume 'yield'
+  // ES2026 §15.5 yield [no LineTerminator here] * AssignmentExpression:
+  // after a line break `yield` ends, and `*` cannot start what follows.
+  if Check(gttStar) and HasLineTerminatorBetween(Operator, Peek) then
+    raise TGocciaSyntaxError.Create(
+      'Line break between "yield" and "*" is not allowed',
+      Peek.Line, Peek.Column, FFileName, FSourceLines,
+      SSuggestYieldDelegateSameLine);
+  if Match(gttStar) then
+    Result := TGocciaYieldExpression.Create(Assignment, True, Operator.Span)
+  else if CheckSemicolonOrASI or Check(gttRightBrace) or
+    Check(gttRightParen) or Check(gttRightBracket) or Check(gttComma) or
+    Check(gttColon) then
+    Result := TGocciaYieldExpression.Create(nil, False, Operator.Span)
+  else
+    Result := TGocciaYieldExpression.Create(Assignment, False, Operator.Span);
 end;
 
 function TGocciaParser.UnguardedAssignmentRest(const ALeft: TGocciaExpression): TGocciaExpression;
