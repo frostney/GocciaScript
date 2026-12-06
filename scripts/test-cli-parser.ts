@@ -3273,6 +3273,29 @@ console.log("Comma after rest element in binding patterns...");
       column: 33,
     },
     {
+      desc: "rest parameter containing object binding pattern with trailing comma after rest",
+      source: "const f = (...{...r,}) => r;\n",
+      messageIncludes: OBJECT_REST_MSG,
+      line: 1,
+      column: 16,
+    },
+    {
+      desc: "function parameter object binding pattern with trailing comma after rest",
+      source: "function f({...r,}) { return r; }\n",
+      args: ["--compat-function"],
+      messageIncludes: OBJECT_REST_MSG,
+      line: 1,
+      column: 13,
+    },
+    {
+      desc: "traditional for-init object binding pattern with trailing comma after rest",
+      source: "for (const {...r,} = { a: 1 }; false;) {}\n",
+      args: ["--compat-traditional-for-loop"],
+      messageIncludes: OBJECT_REST_MSG,
+      line: 1,
+      column: 13,
+    },
+    {
       desc: "nested object binding pattern with trailing comma after rest",
       source: "const { a: { ...r, } } = { a: { x: 1 } };\n",
       messageIncludes: OBJECT_REST_MSG,
@@ -3331,6 +3354,21 @@ console.log("Comma after rest element in binding patterns...");
       line,
       column,
     });
+
+  // The suggestion under the error names the fix, in a binding pattern and in
+  // an assignment pattern alike.
+  const REST_HINT = "Suggestion: Nothing may follow a rest element or rest property: remove the comma after it";
+  for (const source of [
+    "const [...r,] = [1];",
+    "const [...r, a] = [1];",
+    "const {...r,} = { a: 1 };",
+    "let r; [...r,] = [1];",
+    "let r; ({...r,} = { a: 1 });",
+  ]) {
+    const shown = await $`printf '%s\n' ${source} | ${RUNNER} - 2>&1`.nothrow().quiet();
+    if (shown.exitCode === 0 || !shown.text().includes(REST_HINT))
+      throw new Error(`${JSON.stringify(source)} should show "${REST_HINT}", got ${shown.text()}`);
+  }
 
   // TypeScript sources with type annotations on the pattern
   const tsRejected: ReadonlyArray<{
