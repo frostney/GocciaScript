@@ -278,7 +278,7 @@ This only applies when ASI is enabled; see [Language](language.md#automatic-semi
 
 `as` and `satisfies` have a line rule too, with or without ASI: see [Language](language.md#automatic-semicolon-insertion).
 
-Both `!` forms are restricted productions: the `!` must appear on the same line as the binding name (definite assignment) or its operand (non-null assertion). A `!` at the start of the next line begins a new expression statement, so ASI code such as `let x` followed by `!fn()` keeps its usual meaning. `!=` and `!==` lex as single tokens and are never assertions.
+Both `!` forms are restricted productions: the `!` must appear on the same line as the binding name (definite assignment) or its operand (non-null assertion). A `!` at the start of the next line begins a new expression statement, so ASI code such as `let x` followed by `!fn()` keeps its usual meaning. `!=` and `!==` lex as single tokens and are never assertions. GocciaScript also accepts a non-null `!` on the same line after a postfix `++` or `--` (`n++! / 2`), where TypeScript rejects it.
 
 ## Not Supported
 

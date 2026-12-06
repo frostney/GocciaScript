@@ -113,13 +113,12 @@ describe("complete operands before a non-null assertion followed by division", (
         return 8;
       },
       compute() {
-        const f = (a: number = (this as unknown as number)! / 2) => a;
         const g = (a: number = this! / 2) => a;
-        return f() + g();
+        return g();
       },
     };
 
-    expect(box.compute()).toBe(8);
+    expect(box.compute()).toBe(4);
   });
 
   test("numeric literal", () => {

@@ -178,7 +178,7 @@ type
     // The token index just past the last `new X` parsed with no argument
     // list, or -1: a call's type arguments read there could be X's tag's.
     FBareNewEnd: Integer;
-    // Reusable bracket stack for speculative token scans in TypeScript files.
+    // Reusable bracket stack for speculative token scans.
     FScanBracketStack: array of TScanBracketEntry;
     FScanBracketTop: Integer;
     FSourceLinesField: TStringList;
@@ -517,16 +517,15 @@ type
     procedure InitScanLexicalState(out AState: TScanLexicalState);
     procedure EndScanLexicalState(const AState: TScanLexicalState);
     procedure PushScanBracket(const AKind: TScanBracketKind);
-    function PopScanBracket(const AStackBase: Integer;
+    function PopScanBracket(const AState: TScanLexicalState;
       const AFallback: TScanBracketKind): TScanBracketKind;
     function IsNonNullAssertionScanToken(
       const AState: TScanLexicalState): Boolean;
-    function IsObjectLiteralBrace(const AState: TScanLexicalState;
-      const APreviousType: TGocciaTokenType): Boolean;
+    function IsObjectLiteralBrace(
+      const AState: TScanLexicalState): Boolean;
     procedure UpdateScanStateForNonBracketToken(
       var AState: TScanLexicalState;
-      const APreviousType, ACurrentType: TGocciaTokenType;
-      const AWasCompleteOperand: Boolean);
+      const APreviousType, ACurrentType: TGocciaTokenType);
     procedure AdvanceScanLexicalState(var AState: TScanLexicalState;
       const ACurrentType: TGocciaTokenType);
     procedure FinishScanTemplate(var AState: TScanLexicalState);
@@ -15663,10 +15662,10 @@ begin
   Inc(FScanBracketTop);
 end;
 
-function TGocciaParser.PopScanBracket(const AStackBase: Integer;
+function TGocciaParser.PopScanBracket(const AState: TScanLexicalState;
   const AFallback: TScanBracketKind): TScanBracketKind;
 begin
-  if FScanBracketTop > AStackBase then
+  if FScanBracketTop > AState.StackBase then
   begin
     Dec(FScanBracketTop);
     Exit(FScanBracketStack[FScanBracketTop].Kind);
@@ -15674,27 +15673,27 @@ begin
   Result := AFallback;
 end;
 
-// Whether the current '!' token is a TypeScript postfix non-null assertion
-// rather than a prefix logical '!'. Mirrors CallTail's restricted production
-// (same line as a complete operand), scoped to TypeScript files in the scans
-// so JavaScript files keep treating every '!' as logical.
+// Whether the current '!' token is a postfix non-null assertion rather than a
+// prefix logical '!'. Mirrors CallTail's restricted production (same line as a
+// complete operand), which runs in every file.
 function TGocciaParser.IsNonNullAssertionScanToken(
   const AState: TScanLexicalState): Boolean;
 begin
-  Result := FAllowsTypeScriptOnlySyntax and
-    AState.PreviousWasCompleteOperand and
+  Result := AState.PreviousWasCompleteOperand and
     not HasLineTerminatorBeforePeek;
 end;
 
 // Whether a '{' token opens an object literal (whose closing '}' completes an
 // expression operand that a non-null '!' can follow) rather than a block,
-// function body, class body or switch body (after whose '}' a '!' is logical).
-function TGocciaParser.IsObjectLiteralBrace(const AState: TScanLexicalState;
-  const APreviousType: TGocciaTokenType): Boolean;
+// switch body, class body or function body. The scan does not distinguish a
+// class or function expression from a declaration, so a body's closing '}' is
+// always pushed as a block brace and a '!' after it stays logical.
+function TGocciaParser.IsObjectLiteralBrace(
+  const AState: TScanLexicalState): Boolean;
 begin
   if not AState.NeedsOperand then
     Exit(False);
-  case APreviousType of
+  case Previous.TokenType of
     gttArrow, gttLeftBrace, gttSemicolon, gttElse, gttDo,
     gttBreak, gttContinue:
       Exit(False);
@@ -15708,8 +15707,7 @@ end;
 
 procedure TGocciaParser.UpdateScanStateForNonBracketToken(
   var AState: TScanLexicalState;
-  const APreviousType, ACurrentType: TGocciaTokenType;
-  const AWasCompleteOperand: Boolean);
+  const APreviousType, ACurrentType: TGocciaTokenType);
 var
   Token: TGocciaToken;
   InBlockBrace, InForHead: Boolean;
@@ -15770,14 +15768,14 @@ begin
     gttLet, gttStatic, gttFrom, gttAs:
       AState.PreviousWasCompleteOperand := True;
     gttIncrement, gttDecrement:
-      AState.PreviousWasCompleteOperand := AWasCompleteOperand and
+      AState.PreviousWasCompleteOperand := AState.PreviousWasCompleteOperand and
         not HasLineTerminatorBeforePeek;
     gttIdentifier:
       begin
         if not Token.ContainsEscape and
            ((Token.Lexeme = KEYWORD_AWAIT) or
             (Token.Lexeme = KEYWORD_YIELD) or
-            (InForHead and AWasCompleteOperand and
+            (InForHead and AState.PreviousWasCompleteOperand and
              (Token.Lexeme = KEYWORD_OF))) then
           AState.PreviousWasCompleteOperand := False
         else
@@ -15792,21 +15790,17 @@ procedure TGocciaParser.AdvanceScanLexicalState(var AState: TScanLexicalState;
   const ACurrentType: TGocciaTokenType);
 var
   PreviousType: TGocciaTokenType;
-  WasCompleteOperand: Boolean;
 begin
   case ACurrentType of
     gttLeftParen:
       begin
-        if FAllowsTypeScriptOnlySyntax then
-        begin
-          case AState.PendingHead of
-            sphStatementHead:
-              PushScanBracket(sbkStatementHeadParen);
-            sphForHead:
-              PushScanBracket(sbkForHeadParen);
-          else
-            PushScanBracket(sbkExpressionParen);
-          end;
+        case AState.PendingHead of
+          sphStatementHead:
+            PushScanBracket(sbkStatementHeadParen);
+          sphForHead:
+            PushScanBracket(sbkForHeadParen);
+        else
+          PushScanBracket(sbkExpressionParen);
         end;
         AState.NeedsOperand := True;
         AState.PreviousWasCompleteOperand := False;
@@ -15816,18 +15810,14 @@ begin
     gttRightParen:
       begin
         AState.NeedsOperand := False;
-        if FAllowsTypeScriptOnlySyntax then
-          AState.PreviousWasCompleteOperand :=
-            PopScanBracket(AState.StackBase, sbkExpressionParen) = sbkExpressionParen
-        else
-          AState.PreviousWasCompleteOperand := False;
+        AState.PreviousWasCompleteOperand :=
+          PopScanBracket(AState, sbkExpressionParen) = sbkExpressionParen;
         AState.ColonWasExpression := False;
         AState.PendingHead := sphNone;
       end;
     gttLeftBracket:
       begin
-        if FAllowsTypeScriptOnlySyntax then
-          PushScanBracket(sbkBracket);
+        PushScanBracket(sbkBracket);
         AState.NeedsOperand := True;
         AState.PreviousWasCompleteOperand := False;
         AState.ColonWasExpression := False;
@@ -15836,21 +15826,17 @@ begin
     gttRightBracket:
       begin
         AState.NeedsOperand := False;
-        if FAllowsTypeScriptOnlySyntax then
-          PopScanBracket(AState.StackBase, sbkBracket);
+        PopScanBracket(AState, sbkBracket);
         AState.PreviousWasCompleteOperand := True;
         AState.ColonWasExpression := False;
         AState.PendingHead := sphNone;
       end;
     gttLeftBrace:
       begin
-        if FAllowsTypeScriptOnlySyntax then
-        begin
-          if IsObjectLiteralBrace(AState, Previous.TokenType) then
-            PushScanBracket(sbkObjectBrace)
-          else
-            PushScanBracket(sbkBlockBrace);
-        end;
+        if IsObjectLiteralBrace(AState) then
+          PushScanBracket(sbkObjectBrace)
+        else
+          PushScanBracket(sbkBlockBrace);
         AState.NeedsOperand := True;
         AState.PreviousWasCompleteOperand := False;
         AState.ColonWasExpression := False;
@@ -15859,11 +15845,8 @@ begin
     gttRightBrace:
       begin
         AState.NeedsOperand := False;
-        if FAllowsTypeScriptOnlySyntax then
-          AState.PreviousWasCompleteOperand :=
-            PopScanBracket(AState.StackBase, sbkObjectBrace) = sbkObjectBrace
-        else
-          AState.PreviousWasCompleteOperand := False;
+        AState.PreviousWasCompleteOperand :=
+          PopScanBracket(AState, sbkObjectBrace) = sbkObjectBrace;
         AState.ColonWasExpression := False;
         AState.PendingHead := sphNone;
       end;
@@ -15886,12 +15869,9 @@ begin
     else
     begin
       PreviousType := Previous.TokenType;
-      WasCompleteOperand := AState.PreviousWasCompleteOperand;
       AState.NeedsOperand := TokenExpectsFollowingOperand(PreviousType,
         ACurrentType);
-      if FAllowsTypeScriptOnlySyntax then
-        UpdateScanStateForNonBracketToken(AState, PreviousType, ACurrentType,
-          WasCompleteOperand);
+      UpdateScanStateForNonBracketToken(AState, PreviousType, ACurrentType);
     end;
   end;
 end;
