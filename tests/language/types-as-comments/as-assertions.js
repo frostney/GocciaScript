@@ -54,3 +54,16 @@ test("pattern-matching is follows a standalone as is assertion", () => {
   type is = number;
   expect(5 as is is 5).toBe(true);
 });
+
+test("as assertion after a private-name membership test", () => {
+  class Marked {
+    #mark = 1;
+
+    static has(value) {
+      return #mark in value as boolean;
+    }
+  }
+
+  expect(Marked.has(new Marked())).toBe(true);
+  expect(Marked.has({})).toBe(false);
+});

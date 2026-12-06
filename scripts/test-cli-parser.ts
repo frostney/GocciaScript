@@ -1799,6 +1799,65 @@ console.log("Malformed type annotations...");
   for (const { desc, source, messageIncludes, line, args } of malformed)
     assertSyntaxError(source, desc, [...(args ?? [])], { messageIncludes, line });
 
+  // Under ASI the '.' of a qualified type name continues it across a line
+  // break (tests/language/asi/type-annotations.js), but only after a name or
+  // an import type: after any other type a '.' on the next line starts nothing.
+  // `null`, `true`, `false`, `void` and `this` are such types unless they name
+  // a member or the entity of a type query.
+  const dotAfterCompleteType = [
+    {
+      desc: "'.' on the line after an asserted array type",
+      source: "class Foo {}\nconst v = 3 as Foo[]\n  .length\nconsole.log(v)\n",
+    },
+    {
+      desc: "'.' on the line after an asserted parenthesized type",
+      source: "class Foo {}\nconst v = 3 as (Foo)\n  .x\nconsole.log(v)\n",
+    },
+    {
+      desc: "'.' on the line after an annotation's array type",
+      source: "let v: string[]\n  .x\nconsole.log(v)\n",
+    },
+    {
+      desc: "'.' on the line after a type declaration's parenthesized type",
+      source: "class Foo {}\ntype U = (Foo)\n  .x\nconsole.log(1)\n",
+    },
+    {
+      desc: "'.' on the line after a parenthesized type that follows an import type",
+      source: "class Foo {}\ntype U = import(\"m\") | (Foo)\n  .x\nconsole.log(1)\n",
+    },
+    {
+      desc: "'.' on the line after an asserted null type",
+      source: "const v = 3 as null\n  .toString()\nconsole.log(v)\n",
+    },
+    {
+      desc: "'.' on the line after an annotation's true type",
+      source: "let v: true\n  .x = 1\nconsole.log(v)\n",
+    },
+    {
+      desc: "'.' on the line after an annotation's void type",
+      source: "let v: void\n  .x = 1\nconsole.log(v)\n",
+    },
+    {
+      desc: "'.' on the line after an annotation's this type",
+      source: "class C {\n  m() {\n    let v: this\n      .x = 1\n    return v\n  }\n}\nconsole.log(new C().m())\n",
+    },
+    {
+      desc: "'.' on the line after a type declaration's null type",
+      source: "type U = null\n  .x\nconsole.log(1)\n",
+    },
+  ] as const;
+
+  for (const { desc, source } of dotAfterCompleteType)
+    assertSyntaxError(source, desc, ["--compat-asi"], { messageIncludes: "Expected expression" });
+
+  // After a name the '.' does continue the type, so a call on that line is
+  // code after a complete type and is reported as one ("Code After a Complete
+  // Type" in docs/type-annotations.md): it is not erased with the type.
+  assertSyntaxError(
+    "const list = [1, 2];\nconst v = list as any\n  .map((n) => n * 2);\nconsole.log(v);\n",
+    "a call on the line after an asserted type's name", ["--compat-asi"],
+    { messageIncludes: 'Unexpected "(" after the type "map"', line: 3 });
+
   // assertSyntaxError feeds the source over stdin, which the
   // pipeline names `<stdin>`; the accepted forms below are written to a `.ts`
   // file. Those are different parser paths — JSX preprocessing is skipped only
@@ -2158,6 +2217,103 @@ console.log("Line break before is, as and satisfies...");
   for (const { desc, source, messageIncludes } of bracketed)
     for (const flags of [[], ["--compat-asi"]])
       assertSyntaxError(source, `${desc}${flags.length ? " (ASI)" : ""}`, flags, { messageIncludes, line: 3 });
+}
+
+// -- A private-name membership test beside relational operators ------------------
+
+console.log("Private-name membership test beside relational operators...");
+{
+  // #2672: `#x in obj` is a RelationalExpression, so it can be the left
+  // operand of a relational operator
+  // (tests/language/expressions/in/private-name-as-left-operand.js). It is not
+  // a ShiftExpression, so it cannot be the right operand of one, and the
+  // for-loop initializer's rule against `in` covers it.
+  const wrap = (expression: string) =>
+    `class C {\n  #x = 1;\n  #y = 2;\n  static t(o, p) {\n    return ${expression};\n  }\n}\n`;
+  const rightOperands = [
+    { desc: "a membership test as the right operand of '<'", expression: "1 < #x in o" },
+    { desc: "a second membership test after '<'", expression: "#x in o < #y in p" },
+    { desc: "a private name as the right operand of in", expression: "#x in o in #y" },
+  ] as const;
+
+  for (const { desc, expression } of rightOperands)
+    assertSyntaxError(wrap(expression), desc, [], { line: 5 });
+
+  assertSyntaxError(
+    "class C {\n  #x = 1;\n  static t(o) {\n    for (let a = #x in o < 2; ;) return a;\n  }\n}\n",
+    "a membership test in a for-loop initializer",
+    ["--compat-traditional-for-loop"],
+    { messageIncludes: "The 'in' operator is not allowed in this for-loop initializer" },
+  );
+}
+
+// -- Assertions on a for-in or for-of target (#2674) -----------------------------
+
+console.log("Assertions on a for-in or for-of target...");
+{
+  // The heads that run are in tests/language/types-as-comments/
+  // for-target-assertions.ts and tests/language/for-in-loop/target-assertions.ts,
+  // and with traditional loops enabled in tests/language/for-loop/
+  // for-of-target-assertions.ts and tests/language/for-in-loop/traditional/
+  // target-assertions.ts.
+  const rejected = [
+    {
+      desc: "an as assertion with no type on a for-in target",
+      source: "let x;\nfor (x as in {}) {}\n",
+      messageIncludes: 'Expected type annotation after "as"',
+    },
+    {
+      desc: "a satisfies assertion with no type on a for-in target",
+      source: "let x;\nfor (x satisfies in {}) {}\n",
+      messageIncludes: 'Expected type annotation after "satisfies"',
+    },
+    {
+      desc: "an assertion on a for-of target that cannot be assigned to",
+      source: "const f = () => 1;\nfor (f() as any of [1]) {}\n",
+      messageIncludes: "Invalid destructuring target",
+    },
+    {
+      desc: "an assertion on a for-in target without --compat-for-in-loop",
+      source: "let key;\nfor (key as string in { p: 1 }) {}\n",
+      messageIncludes: "'for...in' loops are not supported by default",
+    },
+    {
+      desc: "a for-of target named async with no assertion",
+      source: "const xs = [1];\nfor (async of xs) {}\n",
+      messageIncludes: "The left-hand side of a for-of loop may not be 'let' or 'async'",
+    },
+  ] as const;
+
+  for (const { desc, source, messageIncludes } of rejected)
+    assertSyntaxError(source, desc, [], { messageIncludes, line: 2 });
+
+  // The type of a target's assertion ends at `is`, as every asserted type
+  // does, so no pattern filter follows it. And the word on the line after a
+  // target is no assertion (#2675). Neither head is a for-of head then: read
+  // as a traditional head, it has no ';' where the line says.
+  const notForOf = [
+    {
+      desc: "a pattern filter after an assertion on a for-of target",
+      source: "let x;\nfor (x as any is Number of [1]) {}\n",
+      line: 2,
+    },
+    {
+      desc: "an as assertion on the line after a for-of target",
+      source: "let x;\nfor (x\n  as any of [1]) {}\n",
+      line: 3,
+    },
+    {
+      desc: "a satisfies assertion on the line after a for-of target",
+      source: "let x;\nfor (x\n  satisfies any of [1]) {}\n",
+      line: 3,
+    },
+  ] as const;
+
+  for (const { desc, source, line } of notForOf)
+    for (const flags of [[], ["--compat-asi"]])
+      assertSyntaxError(source, `${desc}${flags.length ? " (ASI)" : ""}`,
+        ["--compat-traditional-for-loop", ...flags],
+        { messageIncludes: "Expected ';' after for-init expression", line });
 }
 
 // -- Nesting limit (#1500, #1501) ------------------------------------------------
