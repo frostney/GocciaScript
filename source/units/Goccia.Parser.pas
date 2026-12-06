@@ -12477,6 +12477,7 @@ const
   MAX_BINDING_PATTERN_DEPTH = 64;
 var
   I: Integer;
+  HasModifier, HasSpread, IsThisParameter: Boolean;
 
   function IsParameterModifier(const AToken: TGocciaToken): Boolean;
   begin
@@ -12511,64 +12512,98 @@ var
     if AIndex > AEndIndex then
       Exit(False);
     Token := FTokens[AIndex];
-    Result := (Token.TokenType in [gttSpread, gttLeftBrace, gttLeftBracket,
-      gttThis]) or IsBindingIdentifier(Token.TokenType) or
-      IsParameterModifier(Token);
+    // `this` cannot follow a parameter modifier (TS1433), so it is excluded.
+    Result := (Token.TokenType in [gttSpread, gttLeftBrace, gttLeftBracket]) or
+      IsBindingIdentifier(Token.TokenType) or IsParameterModifier(Token);
   end;
 
-  procedure SkipInitializer(var AIndex: Integer;
-    const AStopToken: TGocciaTokenType);
+  // Advances AIndex over balanced tokens up to AStopTokens at depth 0 (without
+  // consuming the stop token) or past AEndIndex.
+  // - ACountAngles is True in type syntax (`<`, `>`, `>>`, `>>>` balance type
+  //   argument lists) and False in expression contexts (initializers, computed
+  //   property names) where `<` and `>` are operators.
+  // - AClampUnderflow is True in type syntax so `>>`/`>>>` or a stray `>`
+  //   clamps negative depth to 0 (matching CollectTypeAnnotationTokens) rather
+  //   than stopping early; False in expression contexts so an unmatched closer
+  //   at depth 0 stops immediately and returns False.
+  // - ACheckComputedKey rejects top-level index-signature (`[k: T]`) and
+  //   mapped-type (`[K in keyof T]`) forms inside computed property names.
+  function SkipBalanced(var AIndex: Integer;
+    const AStopTokens: TGocciaTokenTypeSet;
+    const ACountAngles, AClampUnderflow, ACheckComputedKey: Boolean): Boolean;
   var
-    NestedDepth: Integer;
-    TokenType: TGocciaTokenType;
+    NestedDepth, QuestionDepth: Integer;
+    TokenType, PreviousTokenType: TGocciaTokenType;
   begin
     NestedDepth := 0;
+    QuestionDepth := 0;
+    PreviousTokenType := gttEOF;
     while AIndex <= AEndIndex do
     begin
       TokenType := FTokens[AIndex].TokenType;
-      if (NestedDepth = 0) and
-         ((TokenType = gttComma) or (TokenType = AStopToken)) then
-        Exit;
-      case TokenType of
-        gttLeftParen, gttLeftBracket, gttLeftBrace, gttTemplateHead:
-          Inc(NestedDepth);
-        gttRightParen, gttRightBracket, gttRightBrace, gttTemplateTail:
+      if NestedDepth = 0 then
+      begin
+        if TokenType in AStopTokens then
+          Exit(True);
+        if ACheckComputedKey then
+        begin
+          if TokenType = gttQuestion then
+            Inc(QuestionDepth)
+          else if TokenType = gttColon then
           begin
-            if NestedDepth = 0 then
-              Exit;
+            if QuestionDepth = 0 then
+              Exit(False);
+            Dec(QuestionDepth);
+          end
+          else if (PreviousTokenType = gttIdentifier) and
+                  (TokenType in [gttIdentifier, gttLeftBrace, gttTypeof]) then
+            Exit(False);
+        end;
+      end;
+      case TokenType of
+        // Template substitutions are stored as TemplateHead ... '}'
+        // [TemplateMiddle ... '}'] TemplateTail: head and middle open a
+        // substitution, '}' closes it, and tail closes nothing.
+        gttLeftParen, gttLeftBracket, gttLeftBrace, gttTemplateHead,
+        gttTemplateMiddle:
+          Inc(NestedDepth);
+        gttRightParen, gttRightBracket, gttRightBrace:
+          begin
+            if (NestedDepth = 0) and not AClampUnderflow then
+              Exit(False);
             Dec(NestedDepth);
           end;
-      end;
-      Inc(AIndex);
-    end;
-  end;
-
-  procedure SkipParameterType(var AIndex: Integer);
-  var
-    NestedDepth: Integer;
-    TokenType: TGocciaTokenType;
-  begin
-    NestedDepth := 0;
-    while AIndex <= AEndIndex do
-    begin
-      TokenType := FTokens[AIndex].TokenType;
-      if (NestedDepth = 0) and (TokenType in [gttComma, gttAssign]) then
-        Exit;
-      case TokenType of
-        gttLeftParen, gttLeftBracket, gttLeftBrace, gttLess, gttTemplateHead:
-          Inc(NestedDepth);
-        gttRightParen, gttRightBracket, gttRightBrace, gttGreater,
-        gttTemplateTail:
-          Dec(NestedDepth);
+        gttLess:
+          if ACountAngles then
+            Inc(NestedDepth);
+        gttGreater:
+          if ACountAngles then
+          begin
+            if (NestedDepth = 0) and not AClampUnderflow then
+              Exit(False);
+            Dec(NestedDepth);
+          end;
         gttRightShift:
-          Dec(NestedDepth, 2);
+          if ACountAngles then
+          begin
+            if (NestedDepth = 0) and not AClampUnderflow then
+              Exit(False);
+            Dec(NestedDepth, 2);
+          end;
         gttUnsignedRightShift:
-          Dec(NestedDepth, 3);
+          if ACountAngles then
+          begin
+            if (NestedDepth = 0) and not AClampUnderflow then
+              Exit(False);
+            Dec(NestedDepth, 3);
+          end;
       end;
       if NestedDepth < 0 then
         NestedDepth := 0;
+      PreviousTokenType := TokenType;
       Inc(AIndex);
     end;
+    Result := True;
   end;
 
   function SkipBindingPattern(var AIndex: Integer;
@@ -12595,54 +12630,18 @@ var
   // (`[K in keyof T]`) so parenthesized object/mapped types stay parenthesized
   // types rather than function parameter lists.
   function SkipComputedPropertyName(var AIndex: Integer): Boolean;
-  var
-    NestedDepth, QuestionDepth: Integer;
-    TokenType, PreviousTokenType: TGocciaTokenType;
   begin
     if (AIndex > AEndIndex) or (FTokens[AIndex].TokenType <> gttLeftBracket) then
       Exit(False);
     Inc(AIndex);
     if (AIndex > AEndIndex) or (FTokens[AIndex].TokenType = gttRightBracket) then
       Exit(False);
-    NestedDepth := 0;
-    QuestionDepth := 0;
-    PreviousTokenType := gttEOF;
-    while AIndex <= AEndIndex do
-    begin
-      TokenType := FTokens[AIndex].TokenType;
-      if NestedDepth = 0 then
-      begin
-        if TokenType = gttRightBracket then
-        begin
-          Inc(AIndex);
-          Exit(True);
-        end;
-        if TokenType = gttQuestion then
-          Inc(QuestionDepth)
-        else if TokenType = gttColon then
-        begin
-          if QuestionDepth = 0 then
-            Exit(False);
-          Dec(QuestionDepth);
-        end
-        else if (PreviousTokenType = gttIdentifier) and
-                (TokenType in [gttIdentifier, gttLeftBrace, gttTypeof]) then
-          Exit(False);
-      end;
-      case TokenType of
-        gttLeftParen, gttLeftBracket, gttLeftBrace, gttTemplateHead:
-          Inc(NestedDepth);
-        gttRightParen, gttRightBracket, gttRightBrace, gttTemplateTail:
-          begin
-            if NestedDepth = 0 then
-              Exit(False);
-            Dec(NestedDepth);
-          end;
-      end;
-      PreviousTokenType := TokenType;
-      Inc(AIndex);
-    end;
-    Result := False;
+    if not SkipBalanced(AIndex, [gttRightBracket], False, False, True) then
+      Exit(False);
+    if (AIndex > AEndIndex) or (FTokens[AIndex].TokenType <> gttRightBracket) then
+      Exit(False);
+    Inc(AIndex);
+    Result := True;
   end;
 
   function SkipBindingPattern(var AIndex: Integer;
@@ -12651,7 +12650,7 @@ var
     TokenType: TGocciaTokenType;
     IsRest: Boolean;
   begin
-    if (APatternDepth > MAX_BINDING_PATTERN_DEPTH) or (AIndex > AEndIndex) then
+    if (APatternDepth >= MAX_BINDING_PATTERN_DEPTH) or (AIndex > AEndIndex) then
       Exit(False);
     if FTokens[AIndex].TokenType = gttLeftBracket then
     begin
@@ -12673,7 +12672,7 @@ var
            (FTokens[AIndex].TokenType = gttAssign) then
         begin
           Inc(AIndex);
-          SkipInitializer(AIndex, gttRightBracket);
+          SkipBalanced(AIndex, [gttComma, gttRightBracket], False, False, False);
         end;
         if AIndex > AEndIndex then
           Exit(False);
@@ -12747,7 +12746,7 @@ var
         if (AIndex <= AEndIndex) and (FTokens[AIndex].TokenType = gttAssign) then
         begin
           Inc(AIndex);
-          SkipInitializer(AIndex, gttRightBrace);
+          SkipBalanced(AIndex, [gttComma, gttRightBrace], False, False, False);
         end;
         if AIndex > AEndIndex then
           Exit(False);
@@ -12768,43 +12767,56 @@ var
 begin
   if AStartIndex > AEndIndex then
     Exit(True);
+  if (AStartIndex < 0) or (AEndIndex >= FTokens.Count) then
+    Exit(False);
 
   I := AStartIndex;
   while I <= AEndIndex do
   begin
     // Optional parameter modifiers (only when another parameter token follows,
     // so `(readonly: number)` or `(public?: string)` keeps the name itself).
+    HasModifier := False;
     while (I <= AEndIndex) and IsParameterModifier(FTokens[I]) and
           CanStartParameter(I + 1) do
+    begin
+      HasModifier := True;
+      Inc(I);
+    end;
+
+    if I > AEndIndex then
+      Exit(False);
+
+    HasSpread := FTokens[I].TokenType = gttSpread;
+    if HasSpread then
       Inc(I);
 
     if I > AEndIndex then
       Exit(False);
 
-    if FTokens[I].TokenType = gttSpread then
-      Inc(I);
-
-    if I > AEndIndex then
-      Exit(False);
-
-    if FTokens[I].TokenType = gttThis then
+    // TypeScript's parser accepts `this` as a parameter name only without
+    // modifiers, `...`, `?`, or a default initializer.
+    IsThisParameter := (not HasSpread) and (not HasModifier) and
+      (FTokens[I].TokenType = gttThis);
+    if IsThisParameter then
       Inc(I)
     else if not SkipBindingTarget(I, 0) then
       Exit(False);
 
-    if (I <= AEndIndex) and (FTokens[I].TokenType = gttQuestion) then
+    if (not IsThisParameter) and (I <= AEndIndex) and
+       (FTokens[I].TokenType = gttQuestion) then
       Inc(I);
 
     if (I <= AEndIndex) and (FTokens[I].TokenType = gttColon) then
     begin
       Inc(I);
-      SkipParameterType(I);
+      SkipBalanced(I, [gttComma, gttAssign], True, True, False);
     end;
 
-    if (I <= AEndIndex) and (FTokens[I].TokenType = gttAssign) then
+    if (not IsThisParameter) and (I <= AEndIndex) and
+       (FTokens[I].TokenType = gttAssign) then
     begin
       Inc(I);
-      SkipInitializer(I, gttRightParen);
+      SkipBalanced(I, [gttComma, gttRightParen], False, False, False);
     end;
 
     if I > AEndIndex then

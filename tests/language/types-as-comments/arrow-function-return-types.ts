@@ -370,6 +370,64 @@ describe("arrow functions with function and constructor return types", () => {
 
     expect(make()(6)).toBe(12);
   });
+
+  test("arrow returning a function type used as a parameter default value", () => {
+    const run = (f = (): (x: number) => number => (x) => x * 2) => f()(3);
+
+    expect(run()).toBe(6);
+  });
+
+  test("function return type whose result has an array suffix", () => {
+    const make = (): (x: number) => number[] => (x) => [x, x + 1];
+
+    expect(make()(3)).toEqual([3, 4]);
+  });
+
+  test("function return type with a template substitution in a later parameter default", () => {
+    const make = (): (x: number, y = `a${1}b`) => number => (x) => x * 2;
+
+    expect(make()(4)).toBe(8);
+  });
+
+  test("function return type with a template substitution in a single parameter default", () => {
+    const b = 2;
+    const make = (): (x = `a${b}c`) => number => (x) => Number(x) + 1;
+
+    expect(make()(4)).toBe(5);
+  });
+
+  test("function return type with a template substitution in an array destructuring default", () => {
+    const b = 3;
+    const make = (): ([a = `${b}`]) => number => ([a]) => Number(a) * 2;
+
+    expect(make()([4])).toBe(8);
+  });
+
+  test("function return type with a template substitution in a computed property destructuring parameter", () => {
+    const b = 1;
+    const make = (): ({ [`a${b}`]: v }) => number => ({ a1: v }) => v + 5;
+
+    expect(make()({ a1: 4 })).toBe(9);
+  });
+
+  test("function return type with two template substitutions in a parameter default", () => {
+    const make = (): (y = `a${1}b${2}c`) => number => (y) => Number(y) + 3;
+
+    expect(make()(4)).toBe(7);
+  });
+
+  test("function return type with a nested template literal in a parameter default", () => {
+    const make = (): (y = `a${`b${1}c`}d`) => number => (y) => Number(y) + 4;
+
+    expect(make()(4)).toBe(8);
+  });
+
+  test("function return type with a template substitution inside a generic parameter type", () => {
+    const make = (): (x: Record<`a${string}`, number>) => number =>
+      (x) => x.a1 + 1;
+
+    expect(make()({ a1: 6 })).toBe(7);
+  });
 });
 
 describe("guards for parenthesized and neighbouring arrow return types", () => {

@@ -2117,78 +2117,146 @@ console.log("Arrow return types that are function or constructor types...");
   // `abstract new (...)`, or a type predicate whose target type is one of
   // those takes the following `=>` as part of the return type, leaving no `=>`
   // for the enclosing arrow function when no second `=>` follows.
+  const deep64 = `${"[".repeat(64)}a${"]".repeat(64)}`;
+  const deep65 = `${"[".repeat(65)}a${"]".repeat(65)}`;
   const rejected = [
     {
       desc: "parenthesized identifier followed by '=>' with no arrow body",
       source: "const f = (): (x) => y;\n",
       message: "Expected expression",
       line: 1,
+      column: 12,
+    },
+    {
+      desc: "parenthesized 'this' followed by '=>' with no arrow body",
+      source: "const f = (): (this) => 1;\n",
+      message: "Expected expression",
+      line: 1,
+      column: 12,
+    },
+    {
+      desc: "parenthesized type name followed by '=>' with no arrow body",
+      source: "const f = (): (number) => 42;\n",
+      message: "Expected expression",
+      line: 1,
+      column: 12,
     },
     {
       desc: "empty function return type with no arrow '=>'",
       source: "const f = (): () => 42;\n",
       message: "Expected expression",
       line: 1,
+      column: 12,
     },
     {
       desc: "generic function return type with no arrow '=>'",
       source: "const f = (): <T>() => 42;\n",
       message: "Expected expression",
       line: 1,
+      column: 12,
     },
     {
       desc: "constructor return type with no arrow '=>'",
       source: "const f = (): new () => 42;\n",
       message: "Expected expression",
       line: 1,
+      column: 12,
     },
     {
       desc: "abstract constructor return type with no arrow '=>'",
       source: "const f = (): abstract new () => 42;\n",
       message: "Expected expression",
       line: 1,
+      column: 12,
     },
     {
       desc: "type predicate with parenthesized parameter list and no arrow '=>'",
       source: "const f = (a: unknown): a is (number) => true;\n",
       message: 'Expected ")" after expression',
       line: 1,
+      column: 13,
     },
     {
       desc: "nested function return type with no arrow '=>'",
       source: "const f = (): (x: number) => (y) => 1;\n",
       message: "Expected expression",
       line: 1,
+      column: 12,
     },
     {
       desc: "destructuring-shaped object in parens followed by '=>' with no arrow body",
       source: "const f = (): ({ a: number }) => ({ a: 1 });\n",
       message: "Expected expression",
       line: 1,
+      column: 12,
     },
     {
       desc: "destructuring-shaped array in parens followed by '=>' with no arrow body",
       source: 'const f = (): ([number, string]) => [1, "a"];\n',
       message: "Expected expression",
       line: 1,
+      column: 12,
+    },
+    {
+      desc: "binding pattern at maximum scan depth (64) followed by '=>' with no arrow body",
+      source: `const f = (): (${deep64}) => 1;\n`,
+      message: "Expected expression",
+      line: 1,
+      column: 12,
+    },
+  ] as const;
+
+  const nonParameterLists = [
+    {
+      desc: "binding pattern past maximum scan depth (65) falls back to parenthesized type",
+      source: `const f = (): (${deep65}) => 1;\nconsole.log(f());\n`,
+      expectedOutput: "1",
+    },
+    {
+      desc: "rest 'this' parameter is not recognized as a function-type parameter list",
+      source: "const f = (): (...this) => number => (x) => x;\nconsole.log(typeof f()(1));\n",
+      expectedOutput: "function",
+    },
+    {
+      desc: "modified 'this' parameter is not recognized as a function-type parameter list",
+      source: "const f = (): (readonly this: unknown) => number => (x) => x;\nconsole.log(typeof f()(1));\n",
+      expectedOutput: "function",
+    },
+    {
+      desc: "optional 'this' parameter is not recognized as a function-type parameter list",
+      source: "const f = (): (this?: unknown) => number => (x) => x;\nconsole.log(typeof f()(1));\n",
+      expectedOutput: "function",
+    },
+    {
+      desc: "initialized 'this' parameter is not recognized as a function-type parameter list",
+      source: "const f = (): (this = 1) => number => (x) => x;\nconsole.log(typeof f()(1));\n",
+      expectedOutput: "function",
     },
   ] as const;
 
   const tmp = mkdtemp("goccia-arrow-return-function-type-");
   try {
-    for (const { desc, source, message, line } of rejected) {
+    for (const { desc, source, message, line, column } of rejected) {
       const path = join(tmp, "rejected.ts");
       writeFileSync(path, source);
-      const res = await $`${RUNNER} --output=json ${path}`.quiet().nothrow();
-      if (res.exitCode === 0)
-        throw new Error(`${desc} (.ts file) should be rejected, got exit 0`);
-      const json = JSON.parse(res.text());
-      if (json.error?.type !== "SyntaxError")
+      const { exitCode, json } = runLoaderJson("", [path]);
+      if (exitCode !== 1)
+        throw new Error(`${desc} (.ts file) should exit 1, got ${exitCode}`);
+      if (json.ok !== false || json.error?.type !== "SyntaxError")
         throw new Error(`${desc}: expected SyntaxError, got ${JSON.stringify(json.error)}`);
-      if (!String(json.error?.message ?? "").includes(message))
-        throw new Error(`${desc}: expected message including ${JSON.stringify(message)}, got ${JSON.stringify(json.error)}`);
-      if (json.error?.line !== line)
-        throw new Error(`${desc}: expected line ${line}, got ${JSON.stringify(json.error)}`);
+      if (json.error?.message !== message)
+        throw new Error(`${desc}: expected message ${JSON.stringify(message)}, got ${JSON.stringify(json.error)}`);
+      if (json.error?.line !== line || json.error?.column !== column)
+        throw new Error(`${desc}: expected ${line}:${column}, got ${JSON.stringify(json.error)}`);
+    }
+    for (const { desc, source, expectedOutput } of nonParameterLists) {
+      const path = join(tmp, "boundary.ts");
+      writeFileSync(path, source);
+      const { exitCode, json } = runLoaderJson("", [path]);
+      if (exitCode !== 0 || json.ok !== true)
+        throw new Error(`${desc}: expected exit 0, got exit ${exitCode} ${JSON.stringify(json.error)}`);
+      if (json.output?.[0] !== expectedOutput)
+        throw new Error(`${desc}: expected output ${JSON.stringify(expectedOutput)}, got ${JSON.stringify(json.output)}`);
     }
   } finally {
     clean(tmp);

@@ -218,7 +218,7 @@ In an expression `>=`, `>>=` and `>>>=` stay single operators: `a<b>=c` compares
 
 ## Function and Constructor Return Types on Arrows
 
-An arrow function's return type can be an unparenthesized function, generic function, constructor (`new` or `abstract new`), or type predicate (`a is ...`, `asserts a is ...`, `this is ...`) type, including nested function return types and function types inside a conditional return type's `extends`, `?`, or `:` clauses. Each `=>` that belongs to one of those types stays inside the return type; the arrow function's own `=>` is the one after the complete return type:
+An arrow function's return type can be an unparenthesized function, generic function, or constructor (`new` or `abstract new`) type, or a type predicate (`a is ...`, `asserts a is ...`, `this is ...`, `asserts this is ...`) whose target type is one of those, including nested function return types and function types inside a conditional return type's `extends`, `?`, or `:` clauses. Each `=>` that belongs to one of those types stays inside the return type; the arrow function's own `=>` is the one after the complete return type:
 
 ```typescript
 const make = (): (x: number) => number => (x) => x * 2;
@@ -227,7 +227,7 @@ const ctor = (): abstract new () => object => Object;
 const isFn = (a: unknown): a is (x: number) => void => typeof a === "function";
 ```
 
-As in TypeScript, a parenthesized group at the start of a type followed by `=>` is read as a function type whenever its contents can be a parameter list, so `(): (x) => y` with no second `=>` is a `SyntaxError`. A parenthesized group that cannot be a parameter list — such as `(): ((x: number) => number) => ...`, `(): (number | string) => ...`, or `(): ({ a: number; b: string }) => ...` — stays a parenthesized return type, and the `=>` after it opens the arrow body.
+As in TypeScript, a parenthesized group at the start of a type followed by `=>` is read as a function type whenever its contents can be a parameter list — including a single name such as `(x)` or a destructuring pattern such as `({ a: number })` or `([number, string])` — so `(): (x) => y`, `(): ({ a: number }) => ...`, and `(): ([number, string]) => ...` with no second `=>` are `SyntaxError`s. A parenthesized group that cannot be a parameter list — such as `(): ((x: number) => number) => ...`, `(): (number | string) => ...`, or `(): ({ a: number; b: string }) => ...` — stays a parenthesized return type, and the `=>` after it opens the arrow body.
 
 ## Arrow Return Types in Conditionals
 
