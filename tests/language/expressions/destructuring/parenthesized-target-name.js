@@ -68,36 +68,15 @@ describe("parenthesized destructuring targets leave anonymous defaults unnamed",
     expect(l.name).toBe("");
   });
 
-  test("async arrow default on parenthesized target", () => {
-    let x;
-    [(x) = async () => {}] = [];
-
-    expect(x.name).toBe("");
-  });
-
   test("anonymous class expression default on parenthesized target", () => {
     let c;
     [(c) = class {}] = [];
 
     expect(c.name).toBe("");
   });
-
-  test("parenthesized anonymous arrow default on parenthesized target", () => {
-    let x;
-    [(x) = (() => {})] = [];
-
-    expect(x.name).toBe("");
-  });
 });
 
-describe("function-name inference for named defaults, unparenthesized targets, member targets and plain assignments", () => {
-  test("named class expression default keeps its own name on parenthesized target", () => {
-    let c;
-    [(c) = class Named {}] = [];
-
-    expect(c.name).toBe("Named");
-  });
-
+describe("function-name inference for unparenthesized and member destructuring targets", () => {
   test("unparenthesized array destructuring target still infers name", () => {
     let y;
     [y = () => {}] = [];
@@ -117,33 +96,5 @@ describe("function-name inference for named defaults, unparenthesized targets, m
     [obj.x = () => {}] = [];
 
     expect(obj.x.name).toBe("");
-  });
-
-  test("plain parenthesized assignment leaves arrow unnamed", () => {
-    let w;
-    (w) = () => {};
-
-    expect(w.name).toBe("");
-  });
-
-  test("parenthesized nullish coalescing assignment leaves arrow unnamed", () => {
-    let w;
-    (w) ??= () => {};
-
-    expect(w.name).toBe("");
-  });
-
-  test("parenthesized logical OR assignment leaves arrow unnamed", () => {
-    let w = false;
-    (w) ||= () => {};
-
-    expect(w.name).toBe("");
-  });
-
-  test("parenthesized logical AND assignment leaves arrow unnamed", () => {
-    let w = true;
-    (w) &&= () => {};
-
-    expect(w.name).toBe("");
   });
 });

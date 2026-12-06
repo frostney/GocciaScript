@@ -40,21 +40,21 @@ describe("parenthesized destructuring targets inside a with scope", () => {
     expect(scope.x.name).toBe("x");
   });
 
-  test("plain parenthesized assignment inside with leaves function unnamed", () => {
+  test("named class default on an unparenthesized target keeps its own name inside with", () => {
     const scope = { x: null };
     with (scope) {
-      (x) = () => {};
+      [x = class Named {}] = [];
     }
 
-    expect(scope.x.name).toBe("");
+    expect(scope.x.name).toBe("Named");
   });
 
-  test("parenthesized nullish coalescing assignment inside with leaves function unnamed", () => {
+  test("class default with a static name member keeps that member inside with", () => {
     const scope = { x: null };
     with (scope) {
-      (x) ??= () => {};
+      [x = class { static name = "S"; }] = [];
     }
 
-    expect(scope.x.name).toBe("");
+    expect(scope.x.name).toBe("S");
   });
 });
