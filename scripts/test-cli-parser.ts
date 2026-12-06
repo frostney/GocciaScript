@@ -2576,16 +2576,19 @@ console.log("Private-name membership test beside relational operators...");
   // operand of a relational operator
   // (tests/language/expressions/in/private-name-as-left-operand.js). It is not
   // a ShiftExpression, so it cannot be the right operand of one, and the
-  // for-loop initializer's rule against `in` covers it.
+  // for-loop initializer's rule against `in` covers it. A parenthesized `#x`
+  // is not a PrivateIdentifier, so it cannot be the left operand either
+  // (#2676).
   const wrap = (expression: string) =>
     `class C {\n  #x = 1;\n  #y = 2;\n  static t(o, p) {\n    return ${expression};\n  }\n}\n`;
-  const rightOperands = [
+  const rejected = [
     { desc: "a membership test as the right operand of '<'", expression: "1 < #x in o" },
     { desc: "a second membership test after '<'", expression: "#x in o < #y in p" },
     { desc: "a private name as the right operand of in", expression: "#x in o in #y" },
+    { desc: "a parenthesized private name as the left operand of in", expression: "(#x) in o" },
   ] as const;
 
-  for (const { desc, expression } of rightOperands)
+  for (const { desc, expression } of rejected)
     assertSyntaxError(wrap(expression), desc, [], { line: 5 });
 
   assertSyntaxError(

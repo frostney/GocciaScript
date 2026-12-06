@@ -961,6 +961,14 @@ type
     property DefaultExpression: TGocciaExpression read FDefaultExpression;
   end;
 
+  TGocciaPrivateIdentifierExpression = class(TGocciaExpression)
+  private
+    FName: string;
+  public
+    constructor Create(const AName: string; const ASpan: TGocciaSourceSpan);
+    property Name: string read FName;
+  end;
+
   TGocciaPrivateMemberExpression = class(TGocciaExpression)
   private
     FObject: TGocciaExpression;
@@ -1549,6 +1557,15 @@ begin
   inherited Create(ASpan);
   FCallee := ACallee;
   FArguments := AArguments;
+end;
+
+{ TGocciaPrivateIdentifierExpression }
+
+constructor TGocciaPrivateIdentifierExpression.Create(const AName: string;
+  const ASpan: TGocciaSourceSpan);
+begin
+  inherited Create(ASpan);
+  FName := AName;
 end;
 
 { TGocciaPrivateMemberExpression }
