@@ -7439,7 +7439,7 @@ begin
         LabelToken.Line, LabelToken.Column, FFileName, FSourceLines,
         'Labels can only target statements, not lexical declarations');
     end;
-    Result.AddLabel(LabelToken.Lexeme);
+    Result.AddLabel(LabelToken.Lexeme, LabelToken.Line, LabelToken.Column);
   finally
     FActiveLabels.Delete(FActiveLabels.Count - 1);
     FDirectLabelStart := SavedDirectLabelStart;

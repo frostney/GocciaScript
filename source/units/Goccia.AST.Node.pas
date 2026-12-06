@@ -323,16 +323,26 @@ type
   // another use this alias, so that FPC builds one specialization of it.
   TGocciaExpressionList = TList<TGocciaExpression>;
 
+  TGocciaStatementLabel = record
+    Name: string;
+    Line: Integer;
+    Column: Integer;
+  end;
+
   TGocciaStatement = class(TGocciaASTNode)
   private
-    FLabels: TStringList;
+    FLabels: array of TGocciaStatementLabel;
     function GetLabelCount: Integer;
     function GetLabel(const AIndex: Integer): string;
+    function GetLabelLine(const AIndex: Integer): Integer;
+    function GetLabelColumn(const AIndex: Integer): Integer;
   public
-    destructor Destroy; override;
-    procedure AddLabel(const AName: string);
+    procedure AddLabel(const AName: string; const ALine: Integer = 0;
+      const AColumn: Integer = 0);
     property LabelCount: Integer read GetLabelCount;
     property Labels[const AIndex: Integer]: string read GetLabel;
+    property LabelLines[const AIndex: Integer]: Integer read GetLabelLine;
+    property LabelColumns[const AIndex: Integer]: Integer read GetLabelColumn;
   end;
 
   // Program node. It owns the arena of the parse that produced it, so freeing
@@ -881,33 +891,36 @@ end;
 
 { TGocciaStatement }
 
-destructor TGocciaStatement.Destroy;
-begin
-  FLabels.Free;
-  inherited;
-end;
-
 function TGocciaStatement.GetLabelCount: Integer;
 begin
-  if Assigned(FLabels) then
-    Result := FLabels.Count
-  else
-    Result := 0;
+  Result := Length(FLabels);
 end;
 
 function TGocciaStatement.GetLabel(const AIndex: Integer): string;
 begin
-  Result := FLabels[AIndex];
+  Result := FLabels[AIndex].Name;
 end;
 
-procedure TGocciaStatement.AddLabel(const AName: string);
+function TGocciaStatement.GetLabelLine(const AIndex: Integer): Integer;
 begin
-  if not Assigned(FLabels) then
-  begin
-    FLabels := TStringList.Create;
-    FLabels.CaseSensitive := True;
-  end;
-  FLabels.Add(AName);
+  Result := FLabels[AIndex].Line;
+end;
+
+function TGocciaStatement.GetLabelColumn(const AIndex: Integer): Integer;
+begin
+  Result := FLabels[AIndex].Column;
+end;
+
+procedure TGocciaStatement.AddLabel(const AName: string; const ALine: Integer;
+  const AColumn: Integer);
+var
+  Index: Integer;
+begin
+  Index := Length(FLabels);
+  SetLength(FLabels, Index + 1);
+  FLabels[Index].Name := AName;
+  FLabels[Index].Line := ALine;
+  FLabels[Index].Column := AColumn;
 end;
 
 { TGocciaProgram }

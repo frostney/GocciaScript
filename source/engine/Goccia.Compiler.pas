@@ -5222,15 +5222,28 @@ end;
 { out of line: reading the labels makes string temporaries, an exception
   frame for every statement if it sat in Stmt }
 procedure TCompiler.StmtLabeled(St: TGocciaStatement);
-var I: Integer; Lbls: TStringList;
+var I, LblLine, LblCol: Integer; Lbls: TStringList;
 begin
   { a label named arguments is not an IdentifierReference: only the reserved-word rules apply to labels }
   for I := 0 to St.LabelCount - 1 do
     if St.Labels[I] <> 'arguments' then
     begin
-      CheckIdent(St.Labels[I], St);
-      { await is a reserved word in module code (13.1.1) }
-      if (Goal = 3) and (St.Labels[I] = 'await') then RaiseEarlyError('Unexpected reserved word ''await''', St);
+      LblLine := St.LabelLines[I];
+      LblCol := St.LabelColumns[I];
+      if LblLine > 0 then
+      begin
+        CheckIdent(St.Labels[I], nil, LblLine, LblCol);
+        { await is a reserved word in module code (13.1.1) }
+        if (Goal = 3) and (St.Labels[I] = 'await') then
+          RaiseEarlyError('Unexpected reserved word ''await''', LblLine, LblCol);
+      end
+      else
+      begin
+        CheckIdent(St.Labels[I], St);
+        { await is a reserved word in module code (13.1.1) }
+        if (Goal = 3) and (St.Labels[I] = 'await') then
+          RaiseEarlyError('Unexpected reserved word ''await''', St);
+      end;
     end;
   { 14.13.1 / B.3.1: only a plain function declaration can be labelled, and only in non-strict code }
   if (St is TGocciaFunctionDeclaration) and (FS.Tpl^.IsStrict or TGocciaFunctionDeclaration(St).FunctionExpression.IsAsync or
