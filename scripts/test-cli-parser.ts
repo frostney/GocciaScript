@@ -886,6 +886,138 @@ console.log("[no LineTerminator here] restrictions...");
       column: 1,
     },
   );
+
+  // ES2026 §15.5 and §12.10.1: under ASI, a bare yield ends at the line break,
+  // so tokens that cannot start a statement (and binary + / - where no
+  // statement can end, such as inside parentheses or brackets) are SyntaxErrors
+  // at the token on the next line. On any line, a yield is never the operand
+  // of a unary or binary operator or of `await`, nor a conditional's test
+  // (§13.5 - §13.14, §15.8): the last three cases have no line break.
+  const yieldLineBreakRejections: [string, string, string[], string, number, number][] = [
+    [
+      "const o = { *g() { (yield\n+1) } };\n",
+      "parenthesized bare yield followed by +1 across line under ASI",
+      ["--compat-asi"],
+      'Expected ")" after expression',
+      2,
+      1,
+    ],
+    [
+      "const o = { *g() { (yield\n-1) } };\n",
+      "parenthesized bare yield followed by -1 across line under ASI",
+      ["--compat-asi"],
+      'Expected ")" after expression',
+      2,
+      1,
+    ],
+    [
+      "const o = { *g() { [yield\n+1] } };\n",
+      "array element bare yield followed by +1 across line under ASI",
+      ["--compat-asi"],
+      'Expected "]" after array elements',
+      2,
+      1,
+    ],
+    [
+      "const o = { *g() { ({ a: yield\n+1 }) } };\n",
+      "object property bare yield followed by +1 across line under ASI",
+      ["--compat-asi"],
+      'Expected "}" after object properties',
+      2,
+      1,
+    ],
+    [
+      "const o = { *g() { f(yield\n+1) } };\n",
+      "call argument bare yield followed by +1 across line under ASI",
+      ["--compat-asi"],
+      'Expected ")" after arguments',
+      2,
+      1,
+    ],
+    [
+      "const o = { *g() { return `${yield\n+1}` } };\n",
+      "template interpolation bare yield followed by +1 across line under ASI",
+      ["--compat-asi"],
+      'Expected "}" after template expression',
+      2,
+      1,
+    ],
+    [
+      "const o = { *g() { for (yield\n+1; ; ) {} } };\n",
+      "for-head bare yield followed by +1 across line under ASI",
+      ["--compat-asi", "--compat-traditional-for-loop"],
+      "Expected ';' after for-init expression",
+      2,
+      1,
+    ],
+    [
+      "const o = { *g() { yield\n% 2 } };\n",
+      "bare yield followed by % across line under ASI",
+      ["--compat-asi"],
+      "Expected expression",
+      2,
+      1,
+    ],
+    [
+      "const o = { *g() { yield\n** 2 } };\n",
+      "bare yield followed by ** across line under ASI",
+      ["--compat-asi"],
+      "Expected expression",
+      2,
+      1,
+    ],
+    [
+      "const o = { *g() { yield\nin x } };\n",
+      "bare yield followed by in across line under ASI",
+      ["--compat-asi"],
+      "Expected expression",
+      2,
+      1,
+    ],
+    [
+      "const o = { *g() { yield\n= 1 } };\n",
+      "bare yield followed by = across line under ASI",
+      ["--compat-asi"],
+      "Expected expression",
+      2,
+      1,
+    ],
+    [
+      "const o = { *g() { yield\n? 1 : 2 } };\n",
+      "bare yield followed by ? across line under ASI",
+      ["--compat-asi"],
+      "Expected expression",
+      2,
+      1,
+    ],
+    [
+      "const o = { *g() { yield ? 1 : 2; } };\n",
+      "bare yield followed by ? on the same line",
+      [],
+      "Expected expression",
+      1,
+      26,
+    ],
+    [
+      "const o = { *g() { return 1 + yield 2; } };\n",
+      "unparenthesized yield as binary operand",
+      [],
+      "An arrow function or yield expression must be parenthesized to be an operand",
+      1,
+      31,
+    ],
+    [
+      "const o = { async *g() { return await yield; } };\n",
+      "unparenthesized yield as await operand",
+      [],
+      "An arrow function or yield expression must be parenthesized to be an operand",
+      1,
+      39,
+    ],
+  ];
+  for (const [source, desc, flags, messageIncludes, line, column] of yieldLineBreakRejections) {
+    assertSyntaxError(source, desc, flags, { messageIncludes, line, column });
+  }
 }
 
 // -- Unsupported/default-disabled syntax errors by default ----------------------

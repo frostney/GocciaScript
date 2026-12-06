@@ -6866,7 +6866,8 @@ begin
 end;
 
 { 15.5.1 a YieldExpression is an AssignmentExpression: as the operand of a unary or binary operator or as a
-  conditional's test (unparenthesized) it is a SyntaxError (the parser builds it anyway) }
+  conditional's test (unparenthesized) it is a SyntaxError. The parser rejects each of these with a position;
+  this guards a tree built another way }
 procedure NoBareYield(E: TGocciaExpression);
 begin
   if (E is TGocciaYieldExpression) and not E.Parenthesized then
