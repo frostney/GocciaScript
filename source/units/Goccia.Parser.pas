@@ -12003,6 +12003,21 @@ begin
        ((AToken.Lexeme = KEYWORD_IS) and AFollowsOperand))));
 end;
 
+// Whether the `[` at ABracketIndex opens an index signature (`[key: T]`) or a
+// mapped type (`[K in T]`) rather than a computed property key. Shared by
+// ValidateTypeSyntaxTokens and IsFunctionTypeParameterList so both classify
+// `[name :` and `[name in` the same way. Never raises.
+function TGocciaParser.IsIndexOrMappedMemberStart(const ABracketIndex,
+  ALastIndex: Integer): Boolean;
+begin
+  Result := (ABracketIndex >= 0) and
+    (ABracketIndex + 2 <= ALastIndex) and
+    (ABracketIndex + 2 < FTokens.Count) and
+    (FTokens[ABracketIndex].TokenType = gttLeftBracket) and
+    IsIdentifierNameToken(FTokens[ABracketIndex + 1].TokenType) and
+    (FTokens[ABracketIndex + 2].TokenType in [gttColon, gttIn]);
+end;
+
 { Rejects the type-syntax shapes the erasing collectors would otherwise consume
   in silence.
 
@@ -12022,21 +12037,6 @@ end;
 
   AInExpression marks the type of an `as` or `satisfies` assertion, whose
   collector counts a '<<' as the two lists it opens. }
-// Whether the `[` at ABracketIndex opens an index signature (`[key: T]`) or a
-// mapped type (`[K in T]`) rather than a computed property key. Shared by
-// ValidateTypeSyntaxTokens and IsFunctionTypeParameterList so both classify
-// `[name :` and `[name in` the same way. Never raises.
-function TGocciaParser.IsIndexOrMappedMemberStart(const ABracketIndex,
-  ALastIndex: Integer): Boolean;
-begin
-  Result := (ABracketIndex >= 0) and
-    (ABracketIndex + 2 <= ALastIndex) and
-    (ABracketIndex + 2 < FTokens.Count) and
-    (FTokens[ABracketIndex].TokenType = gttLeftBracket) and
-    IsIdentifierNameToken(FTokens[ABracketIndex + 1].TokenType) and
-    (FTokens[ABracketIndex + 2].TokenType in [gttColon, gttIn]);
-end;
-
 procedure TGocciaParser.ValidateTypeSyntaxTokens(const AStartIndex,
   AEndIndex: Integer; const AInExpression: Boolean);
 type
