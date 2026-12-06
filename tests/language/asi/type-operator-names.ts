@@ -684,4 +684,135 @@ describe("ASI where qualified names meet operator-spelled words", () => {
 
     expect(new Reader().read()).toBe(1)
   })
+
+  test("an ambient let binding named unique ends at the line break", () => {
+    let ran = false
+    declare let unique
+    ran = true
+
+    expect(ran).toBe(true)
+  })
+
+  test("an ambient let binding named abstract ends before a new expression on the next line", () => {
+    let created = false
+    class Item {
+      constructor() {
+        created = true
+      }
+    }
+    declare let abstract
+    new Item()
+
+    expect(created).toBe(true)
+  })
+
+  test("an ambient let binding named keyof ends at the line break", () => {
+    let ran = false
+    declare let keyof
+    ran = true
+
+    expect(ran).toBe(true)
+  })
+
+  test("an ambient let binding named readonly ends at the line break", () => {
+    let ran = false
+    declare let readonly
+    ran = true
+
+    expect(ran).toBe(true)
+  })
+
+  test("an ambient const binding named unique ends at the line break", () => {
+    let ran = false
+    declare const unique
+    ran = true
+
+    expect(ran).toBe(true)
+  })
+
+  test("an ambient var binding named unique ends at the line break", () => {
+    let ran = false
+    declare var unique
+    ran = true
+
+    expect(ran).toBe(true)
+  })
+
+  test("an ambient function named unique ends at the line break", () => {
+    let ran = false
+    declare function unique(): void
+    ran = true
+
+    expect(ran).toBe(true)
+  })
+
+  test("an ambient function returning an asserts predicate with is on the next line ends after its type", () => {
+    let ran = false
+    declare function check(x: unknown): asserts x
+      is string
+    ran = true
+
+    expect(ran).toBe(true)
+  })
+
+  test("keyof applied to a type named abstract ends before a new expression on the next line", () => {
+    type abstract = { a: number }
+    let x = 0
+    let v: keyof abstract
+    new Number(x = 5)
+
+    expect(x).toBe(5)
+    expect(v).toBeUndefined()
+  })
+
+  test("a type alias to keyof abstract ends before a new expression on the next line", () => {
+    type abstract = { a: number }
+    let x = 0
+    type Key = keyof abstract
+    new Number(x = 5)
+
+    expect(x).toBe(5)
+  })
+
+  test("a class field typed as keyof abstract ends before a field named new on the next line", () => {
+    type abstract = { a: number }
+    class Holder {
+      f?: keyof abstract
+      new = 5
+    }
+
+    expect(new Holder().new).toBe(5)
+  })
+
+  test("readonly applied to a type named abstract ends before a new expression on the next line", () => {
+    type abstract = number[]
+    let x = 0
+    let v: readonly abstract
+    new Number(x = 5)
+
+    expect(x).toBe(5)
+    expect(v).toBeUndefined()
+  })
+
+  test("a type predicate with an abstract constructor type broken before new continues onto the next line", () => {
+    const isCtor = (value: unknown): value is abstract
+      new () => object => typeof value === "function"
+
+    expect(isCtor(Box)).toBe(true)
+  })
+
+  test("an object type with an abstract property before a member named new keeps both members", () => {
+    let v: {
+      abstract
+      new: number
+    } = { abstract: 1, new: 2 }
+
+    expect(v.new).toBe(2)
+  })
+
+  test("an object type with an abstract construct signature on one line parses", () => {
+    let v: { abstract new(): object } = Box
+
+    expect(v).toBe(Box)
+  })
 })

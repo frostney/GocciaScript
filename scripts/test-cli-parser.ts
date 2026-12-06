@@ -906,15 +906,15 @@ console.log("Unsupported/default-disabled syntax errors by default...");
   if (normalizeLineEndings(warningAsiRes.json.output) !== "2\n")
     throw new Error(`Expected warning ASI recovery output 2, got: ${warningAsiRes.json.output}`);
 
-  const warningAsiOperatorNameRes = runLoaderJson("var a = unique\nconsole.log(\"next\")\n", [
+  const warningAsiOperatorNameRes = runLoaderJson("var a = keyof\nconsole.log(\"next\")\n", [
     "--warning-unsupported-features",
     "--compat-asi",
   ]);
   if (warningAsiOperatorNameRes.exitCode !== 0)
-    throw new Error(`warning recovery with ASI after var initializer named unique should succeed`);
+    throw new Error(`warning recovery with ASI after var initializer named keyof should succeed`);
   if (normalizeLineEndings(warningAsiOperatorNameRes.json.output) !== "next\n")
     throw new Error(
-      `Expected warning ASI recovery output "next" after unique, got: ${warningAsiOperatorNameRes.json.output}`,
+      `Expected warning ASI recovery output "next" after keyof, got: ${warningAsiOperatorNameRes.json.output}`,
     );
 
   const compatVarAsiRes = runLoaderJson(sourceBeforeDeclaration, ["--compat-asi", "--compat-var"]);
@@ -1839,6 +1839,27 @@ console.log("Malformed type annotations...");
       line: 1,
     },
     {
+      desc: "asserts with no predicate target before a chained as assertion",
+      source: "const v = 5 as asserts as number;\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "number" after the type "as"',
+      line: 1,
+      column: 27,
+    },
+    {
+      desc: "asserts with no predicate target before a chained satisfies assertion",
+      source: "const v = 5 as asserts satisfies number;\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "number" after the type "satisfies"',
+      line: 1,
+      column: 34,
+    },
+    {
+      desc: "asserts with no predicate target before is",
+      source: "const v = 5 as asserts is 5;\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "5" after the type "is"',
+      line: 1,
+      column: 27,
+    },
+    {
       desc: "in followed by a name in a type argument list",
       source: "let v: Array<in T> = [];\nconsole.log(v);\n",
       messageIncludes: 'Unexpected "T" after the type "in"',
@@ -1899,8 +1920,8 @@ console.log("Malformed type annotations...");
     },
   ] as const;
 
-  for (const { desc, source, messageIncludes, line, args } of malformed)
-    assertSyntaxError(source, desc, [...(args ?? [])], { messageIncludes, line });
+  for (const { desc, source, messageIncludes, line, column, args } of malformed)
+    assertSyntaxError(source, desc, [...(args ?? [])], { messageIncludes, line, column });
 
   // Under ASI the '.' of a qualified type name continues it across a line
   // break (tests/language/asi/type-annotations.js), but only after a name or
@@ -1977,52 +1998,77 @@ console.log("Malformed type annotations...");
       desc: string;
       source: string;
       messageIncludes: string;
+      line: number;
+      column: number;
       args?: readonly string[];
     }> = [
       {
         desc: "out followed by a name on the next line in a type parameter list",
         source: "let f: <out\n  T>(x: T) => T = (x) => x;\nconsole.log(f(1));\n",
         messageIncludes: 'Unexpected "T" after the type "out"',
+        line: 2,
+        column: 3,
       },
       {
         desc: "out followed by a name inside a type parameter constraint",
         source: "let f: <T extends out U>(x: T) => T = (x) => x;\nconsole.log(f(1));\n",
         messageIncludes: 'Unexpected "U" after the type "out"',
+        line: 1,
+        column: 23,
       },
       {
         desc: "in followed by a name on the next line in a type parameter list",
         source: "let f: <in\n  T>(x: T) => T = (x) => x;\nconsole.log(f(1));\n",
         messageIncludes: 'Unexpected "T" after the type "in"',
+        line: 2,
+        column: 3,
       },
       {
         desc: "const followed by a name on the next line in a type parameter list",
         source: "let f: <const\n  T>(x: T) => T = (x) => x;\nconsole.log(f(1));\n",
         messageIncludes: 'Unexpected "T" after the type "const"',
+        line: 2,
+        column: 3,
       },
       {
         desc: "in followed by a name inside a type parameter constraint",
         source: "let f: <T extends in U>(x: T) => T = (x) => x;\nconsole.log(f(1));\n",
         messageIncludes: 'Unexpected "U" after the type "in"',
+        line: 1,
+        column: 22,
       },
       {
         desc: "const followed by a name inside a type parameter constraint",
         source: "let f: <T extends const U>(x: T) => T = (x) => x;\nconsole.log(f(1));\n",
         messageIncludes: 'Unexpected "U" after the type "const"',
+        line: 1,
+        column: 25,
+      },
+      {
+        desc: "abstract modifier on an arrow type parameter",
+        source: "const f = <abstract T>(x: T) => x;\nconsole.log(f(1));\n",
+        messageIncludes: 'Unexpected "T" after the type "abstract"',
+        line: 1,
+        column: 21,
+      },
+      {
+        desc: "declare modifier on an arrow type parameter",
+        source: "const f = <declare T>(x: T) => x;\nconsole.log(f(1));\n",
+        messageIncludes: 'Unexpected "T" after the type "declare"',
+        line: 1,
+        column: 20,
       },
     ];
     const tmp = mkdtemp("goccia-type-annotations-rejected-");
     try {
-      for (const { desc, source, messageIncludes, args } of [...malformed, ...malformedTypeScriptOnly]) {
+      for (const { desc, source, messageIncludes, line, column, args } of [...malformed, ...malformedTypeScriptOnly]) {
         const path = join(tmp, "malformed.ts");
         writeFileSync(path, source);
-        const res = await $`${RUNNER} ${[...(args ?? [])]} ${path} 2>&1`.quiet().nothrow();
-        const out = res.text();
-        if (res.exitCode === 0)
-          throw new Error(`${desc} (.ts file) should be rejected, got exit 0`);
-        if (!out.includes(messageIncludes))
-          throw new Error(
-            `${desc} (.ts file) should mention "${messageIncludes}", got: ${out}`,
-          );
+        assertSyntaxError("", `${desc} (.ts file)`, [...(args ?? []), path], {
+          messageIncludes,
+          line,
+          column,
+        });
       }
     } finally {
       clean(tmp);
@@ -2077,6 +2123,18 @@ console.log("Malformed type annotations...");
             `Valid type syntax must still parse: ${source}\n  got: ${res.text()}`,
           );
       }
+      // Deeply nested method return-type predicates must validate in linear time.
+      const nestedPredicatesPath = join(tmp, "nested-predicates.ts");
+      const nestedDepth = 16_000;
+      writeFileSync(
+        nestedPredicatesPath,
+        `let x: ${"{ m(a: ".repeat(nestedDepth)}number${"): a is string }".repeat(nestedDepth)} = null;\nconsole.log(x);\n`,
+      );
+      const nestedRes = runLoaderJson("", [nestedPredicatesPath], { timeout: 3_000 });
+      if (nestedRes.exitCode !== 0 || nestedRes.json.ok !== true)
+        throw new Error(`deeply nested return-type predicates must parse quickly, got ${JSON.stringify(nestedRes.json.error)}`);
+      if (normalizeLineEndings(nestedRes.json.output) !== "null\n")
+        throw new Error(`deeply nested return-type predicates output mismatch: ${JSON.stringify(nestedRes.json.output)}`);
     } finally {
       clean(tmp);
     }
