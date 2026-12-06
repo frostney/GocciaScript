@@ -2183,6 +2183,34 @@ console.log("Line break before is, as and satisfies...");
       assertSyntaxError(source, `${desc}${flags.length ? " (ASI)" : ""}`, flags, { messageIncludes, line: 3 });
 }
 
+// -- A private-name membership test beside relational operators ------------------
+
+console.log("Private-name membership test beside relational operators...");
+{
+  // #2672: `#x in obj` is a RelationalExpression, so it can be the left
+  // operand of a relational operator
+  // (tests/language/expressions/in/private-name-as-left-operand.js). It is not
+  // a ShiftExpression, so it cannot be the right operand of one, and the
+  // for-loop initializer's rule against `in` covers it.
+  const wrap = (expression: string) =>
+    `class C {\n  #x = 1;\n  #y = 2;\n  static t(o, p) {\n    return ${expression};\n  }\n}\n`;
+  const rightOperands = [
+    { desc: "a membership test as the right operand of '<'", expression: "1 < #x in o" },
+    { desc: "a second membership test after '<'", expression: "#x in o < #y in p" },
+    { desc: "a private name as the right operand of in", expression: "#x in o in #y" },
+  ] as const;
+
+  for (const { desc, expression } of rightOperands)
+    assertSyntaxError(wrap(expression), desc, [], { line: 5 });
+
+  assertSyntaxError(
+    "class C {\n  #x = 1;\n  static t(o) {\n    for (let a = #x in o < 2; ;) return a;\n  }\n}\n",
+    "a membership test in a for-loop initializer",
+    ["--compat-traditional-for-loop"],
+    { messageIncludes: "The 'in' operator is not allowed in this for-loop initializer" },
+  );
+}
+
 // -- Assertions on a for-in or for-of target (#2674) -----------------------------
 
 console.log("Assertions on a for-in or for-of target...");
