@@ -2576,4 +2576,58 @@ console.log("Nesting limit...");
   }
 }
 
+// -- Non-null assertion division in scans (.ts vs .js) ------------------------
+
+console.log("Non-null assertion division in scans (.ts vs .js)...");
+{
+  // JavaScript files have no non-null assertion, so in speculative scans a '!'
+  // in a '.js' file stays logical and rejects a division after it, whereas the
+  // same source in a '.ts' file reads the division.
+  const nonNullScanCases: Array<[string, string, readonly string[], string, string, number]> = [
+    [
+      "arrow parameter default",
+      "const o = { n: 8 };\nconst f = (a = o.n! / 2, b = 1) => a + b;\nconsole.log(f());\n",
+      [],
+      "5\n",
+      'Expected ";" after variable declaration',
+      2,
+    ],
+    [
+      "traditional for header",
+      "const o = { n: 8 };\nlet i = 0;\nfor (i = o.n! / 2; i < 5; i++) {}\nconsole.log(i);\n",
+      ["--compat-traditional-for-loop"],
+      "5\n",
+      "Unterminated regular expression literal",
+      3,
+    ],
+  ];
+  const nonNullTmp = mkdtempSync(join(tmpdir(), "goccia-non-null-scan-"));
+  try {
+    for (let index = 0; index < nonNullScanCases.length; index++) {
+      const [desc, source, extraArgs, expectedOutput, expectedMessage, expectedLine] =
+        nonNullScanCases[index];
+      const jsFile = join(nonNullTmp, `case-${index}.js`);
+      const tsFile = join(nonNullTmp, `case-${index}.ts`);
+      writeFileSync(jsFile, source);
+      writeFileSync(tsFile, source);
+
+      const jsRes = runLoaderJson("", [...extraArgs, jsFile]);
+      if (jsRes.exitCode !== 1 || jsRes.json.error?.type !== "SyntaxError" ||
+          !String(jsRes.json.error?.message ?? "").includes(expectedMessage) ||
+          jsRes.json.error?.line !== expectedLine)
+        throw new Error(
+          `${desc} in .js should stay a SyntaxError ("${expectedMessage}") at line ${expectedLine}, got exit ${jsRes.exitCode} ${JSON.stringify(jsRes.json.error)}`,
+        );
+
+      const tsRes = runLoaderJson("", [...extraArgs, tsFile]);
+      if (tsRes.exitCode !== 0 || normalizeLineEndings(tsRes.json.output) !== expectedOutput)
+        throw new Error(
+          `${desc} in .ts should run and print ${JSON.stringify(expectedOutput)}, got exit ${tsRes.exitCode} ${JSON.stringify(tsRes.json.output)} ${JSON.stringify(tsRes.json.error)}`,
+        );
+    }
+  } finally {
+    clean(nonNullTmp);
+  }
+}
+
 console.log("\nAll test-cli-parser.ts tests passed.");
