@@ -5734,8 +5734,10 @@ begin
         IsGenerator := True;
       end;
 
-          // Handle spread syntax: ...obj
-      if not IsGetter and not IsSetter and Match(gttSpread) then
+      // Handle spread syntax: ...obj
+      // ES2026 §13.2.5: a spread property cannot follow `async`, `*`, `get` or `set`.
+      if not IsAsync and not IsGenerator and not IsGetter and not IsSetter and
+         Match(gttSpread) then
       begin
         // Create a spread expression. Its span starts at the `...`, where
         // the member starts. The span ends at the last token read, so it is
