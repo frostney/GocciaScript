@@ -2593,6 +2593,14 @@ console.log("Non-null assertion division in scans (.ts vs .js)...");
       2,
     ],
     [
+      "indexed expression in arrow parameter default",
+      "const a = [8];\nconst f = (x = a[0]! / 2, b = 1) => x + b;\nconsole.log(f());\n",
+      [],
+      "5\n",
+      'Expected ";" after variable declaration',
+      2,
+    ],
+    [
       "traditional for header",
       "const o = { n: 8 };\nlet i = 0;\nfor (i = o.n! / 2; i < 5; i++) {}\nconsole.log(i);\n",
       ["--compat-traditional-for-loop"],
