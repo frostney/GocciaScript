@@ -3593,6 +3593,7 @@ var
   Argument: TGocciaExpression;
   PropertyName: string;
   Token, SegmentToken, OpenParen: TGocciaToken;
+  SpreadSpan: TGocciaSourceSpan;
   IsOptionalChain: Boolean;
   CurrentType: TGocciaTokenType;
 begin
@@ -3640,8 +3641,13 @@ begin
             begin
               repeat
                 if Match(gttSpread) then
+                begin
+                  // Read before the argument is parsed: a call's arguments
+                  // have no fixed evaluation order (see ArrayLiteral).
+                  SpreadSpan := Previous.Span;
                   Argument := TGocciaSpreadExpression.Create(AssignmentAllowIn,
-                    Previous.Span)
+                    SpreadSpan);
+                end
                 else
                   Argument := AssignmentAllowIn;
                 Arguments.Add(Argument);
@@ -3743,6 +3749,7 @@ var
     builds their call. }
   PendingTypeArguments, TypeArguments: TGocciaTypeRangeArray;
   Token: TGocciaToken;
+  SpreadSpan: TGocciaSourceSpan;
   Line, Column: Integer;
   CurrentType: TGocciaTokenType;
 begin
@@ -3767,8 +3774,13 @@ begin
             begin
               repeat
                 if Match(gttSpread) then
+                begin
+                  // Read before the argument is parsed: a call's arguments
+                  // have no fixed evaluation order (see ArrayLiteral).
+                  SpreadSpan := Previous.Span;
                   Arg := TGocciaSpreadExpression.Create(AssignmentAllowIn,
-                    Previous.Span)
+                    SpreadSpan);
+                end
                 else
                   Arg := AssignmentAllowIn;
                 Arguments.Add(Arg);
@@ -4290,6 +4302,7 @@ function TGocciaParser.PrimarySlow: TGocciaExpression;
 var
   AbstractAllowed: Boolean;
   Token: TGocciaToken;
+  SpreadSpan: TGocciaSourceSpan;
   Expr: TGocciaExpression;
   TypeRanges: TGocciaTypeRangeArray;
   Name: string;
@@ -4487,8 +4500,13 @@ begin
             begin
               repeat
                 if Match(gttSpread) then
+                begin
+                  // Read before the argument is parsed: a call's arguments
+                  // have no fixed evaluation order (see ArrayLiteral).
+                  SpreadSpan := Previous.Span;
                   Args.Add(TGocciaSpreadExpression.Create(AssignmentAllowIn,
-                    Previous.Span))
+                    SpreadSpan));
+                end
                 else
                   Args.Add(AssignmentAllowIn);
               until not MatchWithLexicalGoal(gttComma, glgInputElementDiv) or Check(gttRightParen);
@@ -5650,6 +5668,7 @@ var
   MemberStartOffset: Integer;
   KeyIdentifier: TGocciaExpression;
   KeyRange: TGocciaASTPartRange;
+  AssignSpan, SpreadSpan: TGocciaSourceSpan;
   RestThenComma: Boolean;
 begin
   RestThenComma := False;
@@ -5722,10 +5741,12 @@ begin
           // Handle spread syntax: ...obj
       if not IsGetter and not IsSetter and Match(gttSpread) then
       begin
-        // Create a spread expression. Its span starts at the `...`; Line
-        // and Column stay the object's.
+        // Create a spread expression. Its span starts at the `...`, where
+        // the member starts. The span ends at the last token read, so it is
+        // taken before the argument is parsed.
+        SpreadSpan := SourceSpanAtPosition(MemberStartLine, MemberStartColumn);
         KeyExpression := TGocciaSpreadExpression.Create(AssignmentAllowIn,
-          SourceSpanAtPosition(MemberStartLine, MemberStartColumn));
+          SpreadSpan);
         ComputedProperties.Add(KeyExpression, nil); // nil value for spread
 
         // Track in source order
@@ -5927,8 +5948,11 @@ begin
           begin
             // This creates an assignment expression for use in destructuring patterns
             KeyIdentifier := Value;
+            // Read before the default is parsed: a call's arguments have no
+            // fixed evaluation order (see ArrayLiteral).
+            AssignSpan := Previous.Span;
             Value := TGocciaAssignmentExpression.Create(Key, AssignmentAllowIn,
-              Previous.Span);
+              AssignSpan);
             TGocciaAssignmentExpression(Value).Target := KeyIdentifier;
           end;
         end;
@@ -6186,6 +6210,7 @@ function TGocciaParser.ParseGetterExpressionImpl(
 var
   Line, Column: Integer;
   ReturnType: TGocciaTypeRangeArray;
+  GetterSpan: TGocciaSourceSpan;
   SavedActiveLabels, SavedActiveIterationLabels: TUnicodeStringList;
   SavedDirectLabelStart: Integer;
   SavedInAsyncFunction, SavedInGeneratorFunction: Integer;
@@ -6223,8 +6248,10 @@ begin
     SavedDirectLabelStart);
   OuterDirectEvalUsage := EnterDirectEvalScope;
   try
-    Result := TGocciaGetterExpression.Create(
-      ParseFunctionBodyBlock, SourceSpanAtPosition(Line, Column));
+    // Taken before the body is parsed: the span ends at the last token read.
+    GetterSpan := SourceSpanAtPosition(Line, Column);
+    Result := TGocciaGetterExpression.Create(ParseFunctionBodyBlock,
+      GetterSpan);
     Result.DirectEvalUsage := FDirectEvalUsage;
     Result.AddTypeRanges(ReturnType);
   finally
@@ -9484,6 +9511,7 @@ var
   PropertyName: string;
   Line, Column: Integer;
   CalleeEnd: TGocciaToken;
+  SpreadSpan: TGocciaSourceSpan;
 begin
   if Match(gttLeftParen) then
   begin
@@ -9508,7 +9536,12 @@ begin
         begin
           repeat
             if Match(gttSpread) then
-              Arg := TGocciaSpreadExpression.Create(Assignment, Previous.Span)
+            begin
+              // Read before the argument is parsed: a call's arguments have
+              // no fixed evaluation order (see ArrayLiteral).
+              SpreadSpan := Previous.Span;
+              Arg := TGocciaSpreadExpression.Create(Assignment, SpreadSpan);
+            end
             else
               Arg := Assignment;
             Arguments.Add(Arg);
@@ -15627,6 +15660,7 @@ function TGocciaParser.ParseArrayPattern: TGocciaArrayDestructuringPattern;
 var
   Elements: TObjectList<TGocciaDestructuringPattern>;
   Pattern: TGocciaDestructuringPattern;
+  RestSpan: TGocciaSourceSpan;
   Line, Column: Integer;
 begin
   Line := Previous.Line;
@@ -15643,9 +15677,11 @@ begin
       end
       else if Match(gttSpread) then
       begin
-        // Rest pattern: ...rest
+        // Rest pattern: ...rest. The span of the `...` is read before the
+        // pattern is parsed: after the parse Previous is its last token.
+        RestSpan := Previous.Span;
         Pattern := ParsePattern;
-        Elements.Add(TGocciaRestDestructuringPattern.Create(Pattern, Previous.Span));
+        Elements.Add(TGocciaRestDestructuringPattern.Create(Pattern, RestSpan));
       end
       else
       begin
@@ -15686,6 +15722,7 @@ var
   NumericValue: Double;
   KeyExpression: TGocciaExpression;
   KeyToken: TGocciaToken;
+  RestSpan: TGocciaSourceSpan;
 begin
   Line := Previous.Line;
   Column := Previous.Column;
@@ -15700,9 +15737,12 @@ begin
 
       if Match(gttSpread) then
       begin
-        // Rest pattern in object: ...rest
+        // Rest pattern in object: ...rest. The span of the `...` is read
+        // before the pattern is parsed: after the parse Previous is its last
+        // token.
+        RestSpan := Previous.Span;
         Pattern := ParsePattern;
-        Prop := TGocciaDestructuringProperty.Create('', TGocciaRestDestructuringPattern.Create(Pattern, Previous.Span));
+        Prop := TGocciaDestructuringProperty.Create('', TGocciaRestDestructuringPattern.Create(Pattern, RestSpan));
         Properties.Add(Prop);
       end
       else
