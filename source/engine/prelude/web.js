@@ -7,8 +7,11 @@
   const defineProperty = Object.defineProperty;
   const getOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
   const getPrototypeOf = Object.getPrototypeOf;
+  const setPrototypeOf = Object.setPrototypeOf;
   const ownKeys = Reflect.ownKeys;
   const apply = Reflect.apply;
+  const reflectConstruct = Reflect.construct;
+  const protoFrom = n.protoFrom;
   const hidden = (o, k, v) => defineProperty(o, k, { __proto__: null, value: v, writable: true, enumerable: false, configurable: true });
   // what the functions below call, captured before any script runs: a script that replaces a prototype method or a
   // global does not reach into these built-ins
@@ -16,6 +19,7 @@
   const ToObject = Object, isView = ArrayBuffer.isView, SetCtor = Set, ArrayCtor = Array;
   const uncurryThis = Function.prototype.bind.bind(Function.prototype.call);
   const StringPrototypeCharCodeAt = uncurryThis(String.prototype.charCodeAt), StringPrototypeSlice = uncurryThis(String.prototype.slice);
+  const StringPrototypeIndexOf = uncurryThis(String.prototype.indexOf);
   const RegExpPrototypeExec = uncurryThis(RegExp.prototype.exec);
   const ObjectPrototypeHasOwnProperty = uncurryThis(Object.prototype.hasOwnProperty);
   const ObjectPrototypeToString = uncurryThis(Object.prototype.toString);
@@ -67,20 +71,31 @@
     return String(v);
   };
   const ErrorCtor = Error;
+  const DOMEXCEPTION_INIT = {};
   let domExceptionName, domExceptionMessage;
-  // an Error by its prototype chain but not by Error.isError (Web IDL: no [[ErrorData]]), with a message and a
-  // stack of its own
-  class DOMException {
+  // Web IDL §3.14.1 / §4.4: an Error by both its prototype chain and [[ErrorData]] (so Error.isError holds),
+  // with prototype getters for name, message and code, own enumerable copies for deep equality, and a stack
+  // whose first line names the exception. Public construction goes through DOMExceptionCtor so arguments convert
+  // before NewTarget.prototype is read (Web IDL §3.7.1 / §3.6).
+  class DOMException extends ErrorCtor {
     #name;
     #message;
     static {
       domExceptionName = (v) => v.#name;
       domExceptionMessage = (v) => v.#message;
     }
-    constructor(message = '', name = 'Error') {
-      // Web IDL §3.6 / §4.4: convert optional DOMString message, then name, once each
-      const msg = toDOMString(message);
-      const errName = toDOMString(name);
+    constructor(token = undefined, message = '', name = 'Error') {
+      // public construction comes through DOMExceptionCtor with the arguments already converted; the prelude's own
+      // calls pass (message, name) directly
+      let msg, errName;
+      if (token === DOMEXCEPTION_INIT) {
+        msg = message;
+        errName = name;
+      } else {
+        msg = token === undefined ? '' : toDOMString(token);
+        errName = arguments.length > 1 && message !== undefined ? toDOMString(message) : 'Error';
+      }
+      super();
       this.#name = errName;
       this.#message = msg;
       // GocciaScript keeps name, message and code as the instance's own enumerable fields (so deep equality tells
@@ -89,13 +104,22 @@
       defineProperty(this, 'name', { __proto__: null, value: errName, writable: true, enumerable: true, configurable: true });
       defineProperty(this, 'message', { __proto__: null, value: msg, writable: true, enumerable: true, configurable: true });
       defineProperty(this, 'code', { __proto__: null, value: code === undefined ? 0 : code, writable: true, enumerable: true, configurable: true });
-      const stack = new ErrorCtor(msg).stack;
-      if (typeof stack === 'string')
-        defineProperty(this, 'stack', { __proto__: null, value: stack, writable: true, enumerable: false, configurable: true });
+      const stackDesc = getOwnPropertyDescriptor(this, 'stack');
+      if (stackDesc !== undefined && typeof stackDesc.value === 'string') {
+        const raw = stackDesc.value;
+        const at = StringPrototypeIndexOf(raw, '\n    at ');
+        const frames = at >= 0 ? StringPrototypeSlice(raw, at) : '';
+        const header = msg === '' ? errName : errName === '' ? msg : errName + ': ' + msg;
+        defineProperty(this, 'stack', { __proto__: null, value: header + frames, writable: true, enumerable: false, configurable: true });
+      }
     }
     get name() {
       if (this === null || typeof this !== 'object' || !(#name in this)) throw new TypeError('DOMException.prototype.name: not a DOMException');
       return this.#name;
+    }
+    get message() {
+      if (this === null || typeof this !== 'object' || !(#name in this)) throw new TypeError('DOMException.prototype.message: not a DOMException');
+      return this.#message;
     }
     get code() {
       if (this === null || typeof this !== 'object' || !(#name in this)) throw new TypeError('DOMException.prototype.code: not a DOMException');
@@ -104,21 +128,43 @@
     }
     static isDOMException(v) { return v !== null && typeof v === 'object' && #name in v; }
   }
-  Object.setPrototypeOf(DOMException.prototype, ErrorCtor.prototype);
-  Object.setPrototypeOf(DOMException, ErrorCtor);
+  const DOMExceptionProto = DOMException.prototype;
   const isDOMException = DOMException.isDOMException;
   delete DOMException.isDOMException;
-  for (const k of ['name', 'code']) {
-    const d = getOwnPropertyDescriptor(DOMException.prototype, k);
+  for (const k of ['name', 'message', 'code']) {
+    const d = getOwnPropertyDescriptor(DOMExceptionProto, k);
     d.enumerable = true;
-    defineProperty(DOMException.prototype, k, d);
+    defineProperty(DOMExceptionProto, k, d);
   }
-  defineProperty(DOMException.prototype, Symbol.toStringTag, { __proto__: null, value: 'DOMException', configurable: true });
+  defineProperty(DOMExceptionProto, Symbol.toStringTag, { __proto__: null, value: 'DOMException', configurable: true });
+  // Web IDL §3.7.1 / §3.6: interface object whose [[Construct]] converts message and name before reading
+  // NewTarget.prototype (n.protoFrom) and whose [[Prototype]] is Error without exposing the internal class
+  const domExceptionTarget = function () {};
+  defineProperty(domExceptionTarget, 'name', { __proto__: null, value: 'DOMException', writable: false, enumerable: false, configurable: true });
+  defineProperty(domExceptionTarget, 'length', { __proto__: null, value: 0, writable: false, enumerable: false, configurable: true });
+  defineProperty(domExceptionTarget, 'prototype', { __proto__: null, value: DOMExceptionProto, writable: false, enumerable: false, configurable: false });
+  setPrototypeOf(domExceptionTarget, ErrorCtor);
+  const DOMExceptionCtor = new Proxy(domExceptionTarget, {
+    __proto__: null,
+    construct(t, args, newTarget) {
+      // Web IDL §3.6 / §4.4: convert optional DOMString message, then name, once each, before reading prototype
+      const msg = args.length > 0 && args[0] !== undefined ? toDOMString(args[0]) : '';
+      const errName = args.length > 1 && args[1] !== undefined ? toDOMString(args[1]) : 'Error';
+      const proto = protoFrom(newTarget, DOMExceptionProto);
+      const o = reflectConstruct(DOMException, [DOMEXCEPTION_INIT, msg, errName], DOMException);
+      if (proto !== DOMExceptionProto) setPrototypeOf(o, proto);
+      return o;
+    },
+    apply() {
+      throw new TypeError("Failed to construct 'DOMException': Please use the 'new' operator, this DOM object constructor cannot be called as a function.");
+    },
+  });
+  hidden(DOMExceptionProto, 'constructor', DOMExceptionCtor);
   for (const [name, code] of Object.entries(CODES)) {
     const constName = name.replace(/([a-z])([A-Z])/g, '$1_$2').toUpperCase().replace(/_ERROR$/, '_ERR');
     const desc = { value: code, writable: false, enumerable: true, configurable: false };
-    defineProperty(DOMException, constName, desc);
-    defineProperty(DOMException.prototype, constName, desc);
+    defineProperty(DOMExceptionCtor, constName, desc);
+    defineProperty(DOMExceptionProto, constName, desc);
   }
 
   // ---------------- atob / btoa ----------------
@@ -233,7 +279,8 @@
       }
     };
     scan(G);
-    // the global Blob is a Proxy over fetch.js's class (its [[Construct]] converts the arguments first)
+    // the global DOMException, Blob and File are Proxies over their prelude classes (their [[Construct]] converts arguments first)
+    add(DOMExceptionProto);
     if (typeof shared.Blob === 'function') add(shared.Blob.prototype);
     if (typeof shared.File === 'function') add(shared.File.prototype);
     for (const ns of ['Temporal', 'Intl']) if (G[ns] !== null && typeof G[ns] === 'object') scan(G[ns]);
@@ -606,12 +653,12 @@
 
   hidden(G, 'TextEncoder', TextEncoder);
   hidden(G, 'TextDecoder', TextDecoder);
-  hidden(G, 'DOMException', DOMException);
+  hidden(G, 'DOMException', DOMExceptionCtor);
   hidden(G, 'atob', atob);
   shared.atob = atob;
   hidden(G, 'btoa', btoa);
   hidden(G, 'structuredClone', structuredClone);
   shared.collectCloneProtos = () => { intrinsicProtos = collectIntrinsicProtos(); };
-  shared.DOMException = DOMException;
+  shared.DOMException = DOMExceptionCtor;
   shared.isDOMException = isDOMException;
 })

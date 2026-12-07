@@ -30,7 +30,7 @@ test("atob, btoa and DOMException", () => {
   expect(bad.threw).toBe(true);
   expect(bad.hits).toEqual([]);
   const e = expectClean(wire.construct("globalThis.DOMException", "m", "NotFoundError"));
-  wire.covers("DOMException.prototype", e, [["name", [], "NotFoundError"], ["code", [], 8]]);
+  wire.covers("DOMException.prototype", e, [["name", [], "NotFoundError"], ["message", [], "m"], ["code", [], 8]]);
   expect(e.message).toBe("m");
   const sym = wire.construct("globalThis.DOMException", Symbol("m"));
   expect(sym.threw).toBe(true);

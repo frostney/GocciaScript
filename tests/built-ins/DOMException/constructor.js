@@ -189,4 +189,117 @@ describe("DOMException constructor", () => {
     expect(e.message).toBe("msg");
     expect(e.code).toBe(23);
   });
+
+  test("starts stack with the exception name and message", () => {
+    const abort = new DOMException("m", "AbortError");
+    expect(abort.stack.split("\n")[0]).toBe("AbortError: m");
+    const fallback = new DOMException("m");
+    expect(fallback.stack.split("\n")[0]).toBe("Error: m");
+  });
+
+  test("starts stack with name alone when message is empty", () => {
+    const abort = new DOMException("", "AbortError");
+    expect(abort.stack.split("\n")[0]).toBe("AbortError");
+    const fallback = new DOMException();
+    expect(fallback.stack.split("\n")[0]).toBe("Error");
+  });
+
+  test("starts stack with message alone when name is empty", () => {
+    const namedEmpty = new DOMException("m", "");
+    expect(namedEmpty.stack.split("\n")[0]).toBe("m");
+    const bothEmpty = new DOMException("", "");
+    expect(bothEmpty.stack.split("\n")[0]).toBe("");
+  });
+
+  test("starts stack with the name passed to super in a subclass", () => {
+    class SubDOMException extends DOMException {
+      constructor(message) {
+        super(message, "SubError");
+      }
+    }
+    const sub = new SubDOMException("m");
+    expect(sub instanceof SubDOMException).toBe(true);
+    expect(sub instanceof DOMException).toBe(true);
+    expect(sub instanceof Error).toBe(true);
+    expect(Error.isError(sub)).toBe(true);
+    expect(sub.name).toBe("SubError");
+    expect(sub.message).toBe("m");
+    expect(sub.stack.split("\n")[0]).toBe("SubError: m");
+  });
+
+  test("converts message and name before reading new.target.prototype", () => {
+    const order = [];
+    class Target {}
+    const newTarget = new Proxy(Target, {
+      get(target, key, receiver) {
+        if (key === "prototype") order.push("prototype");
+        return Reflect.get(target, key, receiver);
+      },
+    });
+    const instance = Reflect.construct(
+      DOMException,
+      [
+        { toString() { order.push("message"); return "x"; } },
+        { toString() { order.push("name"); return "AbortError"; } },
+      ],
+      newTarget,
+    );
+    expect(order).toEqual(["message", "name", "prototype"]);
+    expect(Object.getPrototypeOf(instance)).toBe(Target.prototype);
+    expect(Error.isError(instance)).toBe(true);
+    expect(instance.name).toBe("AbortError");
+    expect(instance.message).toBe("x");
+    expect(instance.code).toBe(20);
+  });
+
+  test("throws message conversion error before reading new.target.prototype", () => {
+    let prototypeRead = false;
+    class Target {}
+    const newTarget = new Proxy(Target, {
+      get(target, key, receiver) {
+        if (key === "prototype") prototypeRead = true;
+        return Reflect.get(target, key, receiver);
+      },
+    });
+    expect(() => {
+      Reflect.construct(
+        DOMException,
+        [{ toString() { throw new RangeError("bad message"); } }],
+        newTarget,
+      );
+    }).toThrow(RangeError);
+    expect(prototypeRead).toBe(false);
+  });
+
+  test("throws name conversion error before reading new.target.prototype", () => {
+    let prototypeRead = false;
+    class Target {}
+    const newTarget = new Proxy(Target, {
+      get(target, key, receiver) {
+        if (key === "prototype") prototypeRead = true;
+        return Reflect.get(target, key, receiver);
+      },
+    });
+    expect(() => {
+      Reflect.construct(
+        DOMException,
+        ["ok", { toString() { throw new RangeError("bad name"); } }],
+        newTarget,
+      );
+    }).toThrow(RangeError);
+    expect(prototypeRead).toBe(false);
+  });
+
+  test("falls back to DOMException.prototype when new.target.prototype is not an object", () => {
+    const newTarget = new Proxy(Error.bind(), {
+      get(target, key, receiver) {
+        if (key === "prototype") return null;
+        return Reflect.get(target, key, receiver);
+      },
+    });
+    const instance = Reflect.construct(DOMException, ["m", "AbortError"], newTarget);
+    expect(Object.getPrototypeOf(instance)).toBe(DOMException.prototype);
+    expect(instance instanceof DOMException).toBe(true);
+    expect(Error.isError(instance)).toBe(true);
+  });
 });

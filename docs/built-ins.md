@@ -421,7 +421,7 @@ try { null.x; } catch (e) {
 
 | Method | Description |
 |--------|-------------|
-| `Error.isError(arg)` | Returns `true` if `arg` is an Error instance (has `[[ErrorData]]` internal slot), `false` otherwise |
+| `Error.isError(arg)` | Returns `true` if `arg` is an Error instance (has `[[ErrorData]]` internal slot, including `DOMException` instances per Web IDL), `false` otherwise |
 
 **Prototype methods:**
 
@@ -429,7 +429,7 @@ try { null.x; } catch (e) {
 |--------|-------------|
 | `error.toString()` | Returns `"name: message"`, or just `name` if message is empty, or just `message` if name is empty (ES2026 §20.5.3.4). Inherited by all NativeError subclasses through the prototype chain |
 
-`Error` and the six `NativeError` constructors (`EvalError`, `TypeError`, `ReferenceError`, `RangeError`, `SyntaxError`, `URIError`) take `(message?, options?)`, where `options` accepts a `cause` property. `AggregateError` takes `(errors, message?, options?)`, where `errors` is an iterable of values and `options` accepts `cause`. `SuppressedError` takes `(error, suppressed, message?)` without `options`. `DOMException` takes `(message?, name?)` without `options`, where `message` defaults to `""` and `name` defaults to `"Error"` — both parameters convert as Web IDL `DOMString`s (`message` before `name`, once each, throwing a `TypeError` for a `Symbol`), and the `code` property is automatically set from the legacy error code mapping (e.g., `"DataCloneError"` → 25).
+`Error` and the six `NativeError` constructors (`EvalError`, `TypeError`, `ReferenceError`, `RangeError`, `SyntaxError`, `URIError`) take `(message?, options?)`, where `options` accepts a `cause` property. `AggregateError` takes `(errors, message?, options?)`, where `errors` is an iterable of values and `options` accepts `cause`. `SuppressedError` takes `(error, suppressed, message?)` without `options`. `DOMException` takes `(message?, name?)` without `options`, where `message` defaults to `""` and `name` defaults to `"Error"` — both parameters convert as Web IDL `DOMString`s (`message` before `name`, once each, throwing a `TypeError` for a `Symbol`) before `new.target.prototype` is read, instances carry `[[ErrorData]]` (`Error.isError` returns `true`), `DOMException.prototype` exposes enumerable `name`, `message`, and `code` getters alongside each instance's own enumerable copies, `code` is set from the legacy error code mapping (e.g., `"DataCloneError"` → 25), and `stack` begins with the exception's own name and message.
 
 Each creates an error object with `name`, `message`, and `stack` properties. The `stack` property is a formatted string with the following structure:
 
