@@ -8528,15 +8528,23 @@ end;
 
 { a Kind 5 frame (XSuperPush's) returned V, the parent's constructed object; FrameTop is past it, Fr its record:
   13.3.7.1 SuperCall steps 7-11 in the frame that called super, BindThisValue (a second super() throws), the
-  result in the call's register, then that constructor's field initializers (as RunFieldInit) }
-function XSuperReturn(Fr: PFrame; V: TValue): Boolean; noinline;
+  result in the call's register, then that constructor's field initializers (as RunFieldInit). Returns the new
+  top frame (FrameAt(FrameTop - 1)) or nil on throw; returning the frame avoids an inline FrameAt(FrameTop - 1)
+  at the tail of FastLoop, where FPC 3.3.1 on Darwin reuses a prologue-hoisted threadvar register across
+  FPC_THREADVAR_RELOCATE before the while-True back-edge (#2715). }
+function XSuperReturn(Fr: PFrame; V: TValue): PFrame; noinline;
 var CF: PFrame;
 begin
   CF := FrameAt(FrameTop - 1);
-  if VStack[CF^.Base] <> VHole then Exit(ThrowError('ReferenceError', 'Super constructor may only be called once'));
+  if VStack[CF^.Base] <> VHole then
+  begin
+    ThrowError('ReferenceError', 'Super constructor may only be called once');
+    Exit(nil);
+  end;
   VStack[CF^.Base] := V;
   VStack[Fr^.RetIdx] := V;
-  Result := XPushFieldInit(CF^.Closure);
+  if not XPushFieldInit(CF^.Closure) then Exit(nil);
+  Result := FrameAt(FrameTop - 1);
 end;
 
 { FastLoop's opSuperCall (A its register, Argc arguments at A + 2, C 1 when the super constructor was read
@@ -10189,12 +10197,12 @@ LSetPropSlow:
           begin
             { super()'s construction: this bound in the frame that called it, its field initializers' frame
               above it (XSuperReturn); a second super() throws from that frame }
-            if not XSuperReturn(Fr, V) then
+            Fr := XSuperReturn(Fr, V);
+            if Fr = nil then
             begin
               InjectThrow := True;
               Exit(-1);
             end;
-            Fr := FrameAt(FrameTop - 1);
           end
           else
           begin
@@ -11600,7 +11608,7 @@ LReload:
           if Fr^.Kind = 5 then
           begin
             { the parent's construction for super(): this bound in the frame that called it }
-            if not XSuperReturn(Fr, V) then InjectThrow := True;
+            if XSuperReturn(Fr, V) = nil then InjectThrow := True;
             goto LReload;
           end;
           if Fr^.Kind <> 2 then VStack[Fr^.RetIdx] := V;

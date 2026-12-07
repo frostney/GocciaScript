@@ -18576,4 +18576,51 @@ await section("Runner and TestRunner: a cancelled fetch frees its worker slot on
   }
 });
 
+await section("Runner and TestRunner: throws after super() in a lone process do not fault (#2715)...", async () => {
+  // Running the full suite creates a second realm earlier in the process, which leaves FastLoop's opRet path.
+  // Each check below runs in a fresh process with a single realm so the fast super() return path executes.
+  const loneTestFiles = [
+    "tests/language/modules/import-defer-symbol-like-keys.js",
+    "tests/language/failed-property-write-messages.js",
+    "tests/language/classes/derived-super-return-throws.js",
+  ];
+  for (const file of loneTestFiles) {
+    const proc = Bun.spawnSync([resolve(TESTRUNNER), "-P", "--jobs=1", "--no-progress", file], {
+      stdout: "pipe",
+      stderr: "pipe",
+      timeout: 30000,
+    });
+    const out = normalizeLineEndings(proc.stdout.toString() + proc.stderr.toString());
+    if (proc.exitCode !== 0 || out.includes("Engine fault:"))
+      throw new Error(`lone TestRunner run of ${file} should pass without faulting, got (exit ${proc.exitCode}):\n${out}`);
+  }
+
+  const tmp = makeTmp();
+  try {
+    const script = join(tmp, "super-throw.mjs");
+    writeFileSync(
+      script,
+      [
+        "const frozen = Object.freeze({});",
+        "class Base { constructor() { return frozen; } }",
+        "class Derived extends Base { [Symbol()] = 10; }",
+        "let caught = '';",
+        "try { new Derived(); } catch (e) { caught = e.name; }",
+        "console.log('caught:' + caught);",
+        "",
+      ].join("\n"),
+    );
+    const proc = Bun.spawnSync([resolve(RUNNER), script], {
+      stdout: "pipe",
+      stderr: "pipe",
+      timeout: 30000,
+    });
+    const out = normalizeLineEndings(proc.stdout.toString() + proc.stderr.toString());
+    if (proc.exitCode !== 0 || out.includes("Engine fault:") || !out.includes("caught:TypeError"))
+      throw new Error(`lone Runner script with throw after super() should catch TypeError, got (exit ${proc.exitCode}):\n${out}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
 process.exit(sections.finish("test-cli-apps.ts"));
