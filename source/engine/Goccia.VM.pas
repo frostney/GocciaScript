@@ -4919,8 +4919,8 @@ begin
     Exit(ThrowTypeError('Cannot convert a Symbol value to a string'));
   { the conversion stops at a spent limit (TBigInteger's abort check) }
   if IsBigInt(V) then begin Res := StrFromUnicode(BigToString(V)); Exit(PollInterrupt); end;
-  { a cell that is no value (only a malformed heap could hold one) is not an object: ToPrimitive would return it
-    unchanged and converting it again would not end }
+  { a value that is no script value (an internal cell or marker, which only a malformed heap could hold) is not
+    an object: ToPrimitive would return it unchanged and converting it again would not end }
   if not IsObject(V) then Exit(ThrowTypeError('Cannot convert value to a string'));
   if not ToPrimitiveV(V, True, P) then Exit(False);
   Result := ToStringV(P, Res);
