@@ -5543,8 +5543,9 @@ await section("URL and URLSearchParams: accented text, U+FFFE and U+FFFF survive
     'const viaUrl = new URL("http://h/?a=\\u00e9\\uffff").searchParams.get("a");\n' +
     '[codes(p.get("a")), codes([...p.keys()][1]), p.toString(), codes(viaUrl)].join();\n';
   const expected = "99.97.102.233.65535,252.65534,a=caf%C3%A9%EF%BF%BF&%C3%BC%EF%BF%BE=1,233.65535";
-  // a parsed name or value is the same text whatever the locale says: a Latin-1 or ASCII locale must not change it
-  for (const locale of [undefined, "en_US.ISO-8859-1", "C"]) {
+  // a parsed name or value is the same text whatever the locale says: a Latin-1 or ASCII locale must not change it.
+  // The Latin-1 name is the spelling macOS has (glibc takes it too); a locale that is not installed runs as "C"
+  for (const locale of [undefined, "en_US.ISO8859-1", "C"]) {
     const label = locale ? `under LC_ALL=${locale}` : "by default";
     const env = locale ? { ...process.env, LC_ALL: locale } : undefined;
     const { json } = runLoaderJson(source, [], { env });
