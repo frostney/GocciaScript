@@ -73,29 +73,12 @@ test("JSON.parse past the engine's nesting bound throws a RangeError", () => {
   expect(() => JSON.parse("[".repeat(100000) + "]".repeat(100000))).toThrow(RangeError);
 });
 
-test("JSON.parse of deeply nested objects throws a RangeError", () => {
+test("JSON.parse of objects nested past the engine's nesting bound throws a RangeError", () => {
   expect(() => JSON.parse('{"a":'.repeat(12000) + "0" + "}".repeat(12000))).toThrow(RangeError);
-  expect(JSON.parse('{"ok":true}')).toEqual({ ok: true });
 });
 
-test("JSON.parse of deeply nested arrays with a reviver throws a RangeError", () => {
-  expect(() =>
-    JSON.parse("[".repeat(12000) + "0" + "]".repeat(12000), (key, value) => value),
-  ).toThrow(RangeError);
-  expect(
-    JSON.parse("[1,2]", (key, value) => (typeof value === "number" ? value * 2 : value)),
-  ).toEqual([2, 4]);
-});
-
-test("JSON.parse of deeply nested objects with a reviver throws a RangeError", () => {
-  expect(() =>
-    JSON.parse('{"a":'.repeat(12000) + "0" + "}".repeat(12000), (key, value) => value),
-  ).toThrow(RangeError);
-  expect(
-    JSON.parse('{"a":1}', (key, value) => (typeof value === "number" ? value + 1 : value)),
-  ).toEqual({ a: 2 });
-});
-
+// The parser refuses deep text before a reviver runs, so the reviver walk meets
+// a value nested past the bound only when the reviver itself puts one in.
 test("JSON.parse reviver introducing a cycle throws a RangeError", () => {
   const helper = {
     revive(key, value) {
@@ -107,7 +90,6 @@ test("JSON.parse reviver introducing a cycle throws a RangeError", () => {
     },
   };
   expect(() => JSON.parse('{"a":1,"b":2}', helper.revive)).toThrow(RangeError);
-  expect(JSON.parse('{"ok":true}', (key, value) => value)).toEqual({ ok: true });
 });
 
 test("JSON.parse reviver replacing a sibling with a deeply nested value throws a RangeError", () => {
@@ -121,7 +103,28 @@ test("JSON.parse reviver replacing a sibling with a deeply nested value throws a
     },
   };
   expect(() => JSON.parse('{"a":1,"b":2}', helper.revive)).toThrow(RangeError);
-  expect(JSON.parse("[1,2]", (key, value) => value)).toEqual([1, 2]);
+});
+
+test("JSON.parse revives the next text after a reviver's value was nested too deep", () => {
+  const deep = Array(25000).fill(0).reduce((child) => [child], 0);
+  const helper = {
+    revive(key, value) {
+      if (key === "a") {
+        this.b = deep;
+      }
+      return value;
+    },
+  };
+  let refused = false;
+  try {
+    JSON.parse('{"a":1,"b":2}', helper.revive);
+  } catch (error) {
+    refused = error instanceof RangeError;
+  }
+  const doubled = JSON.parse('{"a":[1,{"b":2}]}', (key, value) =>
+    typeof value === "number" ? value * 2 : value,
+  );
+  expect([refused, doubled]).toEqual([true, { a: [2, { b: 4 }] }]);
 });
 
 test("JSON.parse empty structures", () => {

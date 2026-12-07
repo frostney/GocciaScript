@@ -199,7 +199,10 @@ check mem-own-entries --max-memory=32MiB 'RangeError' \
 
 check max-stack --max-stack=100 '100 true' 'let d = 0; function r() { d++; r(); } try { r(); } catch (e) { console.log(d, e instanceof RangeError); }'
 
-# native stack guard in JSON.stringify and JSON.parse on a 2 MiB stack (GocciaTestRunner's 64 MiB worker threads hide it)
+# native stack guard in JSON.stringify and JSON.parse on a 2 MiB stack (GocciaTestRunner's 64 MiB worker threads hide it).
+# Every value nests deeper than the 10,000-level bound: how many levels fit in 2 MiB differs by target and by build, so a
+# shallower value can end in the stack check on one and print ok on another. Past the bound a build answers with the
+# RangeError from whichever comes first, and one that has lost a stack check overflows wherever 10,000 levels do not fit.
 check_small_stack() {
   local name=$1 want=$2 src=$3 got rc
   printf '%s\n' "$src" > "$D/$name.js"
@@ -219,10 +222,9 @@ check_small_stack json-parse-array-small-stack 'RangeError: Maximum call stack s
   'try { JSON.parse("[".repeat(12000) + "]".repeat(12000)); console.log("ok"); } catch (e) { console.log(e.name + ": " + e.message); }'
 check_small_stack json-parse-object-small-stack 'RangeError: Maximum call stack size exceeded' \
   'try { JSON.parse("{\"c\":".repeat(12000) + "0" + "}".repeat(12000)); console.log("ok"); } catch (e) { console.log(e.name + ": " + e.message); }'
-check_small_stack json-parse-reviver-small-stack 'RangeError: Maximum call stack size exceeded' \
-  'try { JSON.parse("[".repeat(5500) + "]".repeat(5500), (k, v) => v); console.log("ok"); } catch (e) { console.log(e.name + ": " + e.message); }'
+# the reviver walk meets a deep value only when the reviver puts one in: the parser refuses deep text before the walk starts
 check_small_stack json-parse-reviver-inject-small-stack 'RangeError: Maximum call stack size exceeded' \
-  'const deep = Array(6000).fill(0).reduce((c) => [c], 0); const h = { revive(k, v) { if (k === "a") this.b = deep; return v; } }; try { JSON.parse("{\"a\":1,\"b\":2}", h.revive); console.log("ok"); } catch (e) { console.log(e.name + ": " + e.message); }'
+  'const deep = Array(12000).fill(0).reduce((c) => [c], 0); const h = { revive(k, v) { if (k === "a") this.b = deep; return v; } }; try { JSON.parse("{\"a\":1,\"b\":2}", h.revive); console.log("ok"); } catch (e) { console.log(e.name + ": " + e.message); }'
 
 # a file that does not exist, or none: an error and its exit status, not an unhandled exception
 got=$("$ENGINE" "$D/missing.js" 2>&1); rc=$?

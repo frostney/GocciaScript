@@ -59,7 +59,7 @@ The JSON parser is a recursive descent implementation. Special handling:
 - Finite floating-point numbers are serialized with round-trip-safe decimal text when needed
 - `toJSON()` is called before serializing object values
 - Circular references throw `TypeError`
-- Deeply nested structures throw `RangeError` once the nesting bound or the thread's native stack guard is reached (during parsing, the reviver walk, and serialization)
+- Structures nested more than 10,000 levels deep (1,000 on WebAssembly) throw `RangeError`, and so does a shallower one when the thread's native stack runs low first (during parsing, the reviver walk and serialization)
 
 ## JSON5 (`goccia:json5`)
 
