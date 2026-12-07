@@ -53,6 +53,17 @@ playground shows before the first download. Staging refuses a module that
 imports a function the browser's WASI host lacks (`WASI_IMPORTS`), leaving
 that version without `wasm`.
 
+A build also **fails** after `next build` when an API route's function is not
+fit to deploy (`scripts/check-function-traces.ts`, part of `build`): its trace
+(`.next/server/app/api/**/*.nft.json`) lists a file outside `.next/`,
+`node_modules/` and `vendor/`, a traced file is missing, its files add up to
+more than 200 MB (Vercel refuses a function over 250 MB), or no API route was
+traced at all. A file outside those directories is the mark of Turbopack
+tracing the whole project into the function (#2661): find the file-system or
+`child_process` call whose path it cannot bound rather than widening the
+check. A route handler that needs a project file names it in
+`outputFileTracingIncludes`, and the check's list of directories follows.
+
 A build **fails** when the vendored set has no stable release, or none that
 advertises `--deny-read` (or, before 0.14.0, `--no-host-filesystem`) on both
 binaries — a playground offering only `nightly` is a broken playground, not a

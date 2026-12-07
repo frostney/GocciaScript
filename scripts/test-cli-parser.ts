@@ -805,6 +805,219 @@ console.log("[no LineTerminator here] restrictions...");
     [],
     { line: 2 },
   );
+
+  // What is invalid after `static` stays a SyntaxError. ES2026 §15.7 puts no
+  // [no LineTerminator here] restriction after `static`, `get` or `set`, so
+  // under ASI a line break ends none of them as a field name: after `static`,
+  // a second `static` is the member's name and cannot be followed by `x = 1`
+  // or a block, and a `get` or `set` takes the next line's `x` as its name
+  // and then lacks its `(`. A decorator cannot be applied to a static block,
+  // and none can follow `static` (decorators proposal): on the same line
+  // under ASI, and after a line break without ASI, where nothing ends the
+  // field named `static`.
+  assertSyntaxError(
+    "class C {\nstatic\nstatic x = 1\n}\n",
+    "static followed by line break and static x = 1 under ASI",
+    ["--compat-asi"],
+    {
+      messageIncludes:
+        'Expected "(" for method, "=" for property assignment, or ";" for property declaration',
+      line: 3,
+      column: 8,
+    },
+  );
+  assertSyntaxError(
+    "class C {\nstatic\nstatic\n{}\n}\n",
+    "static followed by line break, static, line break, and static block under ASI",
+    ["--compat-asi"],
+    {
+      messageIncludes: "Expected method or property name",
+      line: 4,
+      column: 1,
+    },
+  );
+  assertSyntaxError(
+    "class C {\nstatic\nget\nx = 1\n}\n",
+    "static followed by line break, get, line break, and field initializer under ASI",
+    ["--compat-asi"],
+    {
+      messageIncludes: 'Expected "(" after getter name',
+      line: 4,
+      column: 3,
+    },
+  );
+  assertSyntaxError(
+    "class C {\nstatic\nset\nx = 1\n}\n",
+    "static followed by line break, set, line break, and field initializer under ASI",
+    ["--compat-asi"],
+    {
+      messageIncludes: 'Expected "(" after setter name',
+      line: 4,
+      column: 3,
+    },
+  );
+  assertSyntaxError(
+    "const dec = (v) => v;\nclass C {\n@dec\nstatic\n{}\n}\n",
+    "decorator before static across line breaks on a static block under ASI",
+    ["--compat-asi"],
+    {
+      messageIncludes: "Decorators cannot be applied to static blocks",
+      line: 5,
+      column: 1,
+    },
+  );
+  assertSyntaxError(
+    "const dec = (v) => v;\nclass C {\nstatic @dec x = 1\n}\n",
+    "static followed by decorator on same line under ASI",
+    ["--compat-asi"],
+    {
+      messageIncludes: "Expected method or property name",
+      line: 3,
+      column: 8,
+    },
+  );
+  assertSyntaxError(
+    "const dec = (v) => v;\nclass C {\nstatic\n@dec\nx = 1\n}\n",
+    "static followed by line break and decorator without ASI",
+    [],
+    {
+      messageIncludes: "Expected method or property name",
+      line: 4,
+      column: 1,
+    },
+  );
+
+  // ES2026 §15.5 and §12.10.1: under ASI, a bare yield ends at the line break,
+  // so tokens that cannot start a statement (and binary + / - where no
+  // statement can end, such as inside parentheses or brackets) are SyntaxErrors
+  // at the token on the next line. On any line, a yield is never the operand
+  // of a unary or binary operator or of `await`, nor a conditional's test
+  // (§13.5 - §13.14, §15.8): the last three cases have no line break.
+  const yieldLineBreakRejections: [string, string, string[], string, number, number][] = [
+    [
+      "const o = { *g() { (yield\n+1) } };\n",
+      "parenthesized bare yield followed by +1 across line under ASI",
+      ["--compat-asi"],
+      'Expected ")" after expression',
+      2,
+      1,
+    ],
+    [
+      "const o = { *g() { (yield\n-1) } };\n",
+      "parenthesized bare yield followed by -1 across line under ASI",
+      ["--compat-asi"],
+      'Expected ")" after expression',
+      2,
+      1,
+    ],
+    [
+      "const o = { *g() { [yield\n+1] } };\n",
+      "array element bare yield followed by +1 across line under ASI",
+      ["--compat-asi"],
+      'Expected "]" after array elements',
+      2,
+      1,
+    ],
+    [
+      "const o = { *g() { ({ a: yield\n+1 }) } };\n",
+      "object property bare yield followed by +1 across line under ASI",
+      ["--compat-asi"],
+      'Expected "}" after object properties',
+      2,
+      1,
+    ],
+    [
+      "const o = { *g() { f(yield\n+1) } };\n",
+      "call argument bare yield followed by +1 across line under ASI",
+      ["--compat-asi"],
+      'Expected ")" after arguments',
+      2,
+      1,
+    ],
+    [
+      "const o = { *g() { return `${yield\n+1}` } };\n",
+      "template interpolation bare yield followed by +1 across line under ASI",
+      ["--compat-asi"],
+      'Expected "}" after template expression',
+      2,
+      1,
+    ],
+    [
+      "const o = { *g() { for (yield\n+1; ; ) {} } };\n",
+      "for-head bare yield followed by +1 across line under ASI",
+      ["--compat-asi", "--compat-traditional-for-loop"],
+      "Expected ';' after for-init expression",
+      2,
+      1,
+    ],
+    [
+      "const o = { *g() { yield\n% 2 } };\n",
+      "bare yield followed by % across line under ASI",
+      ["--compat-asi"],
+      "Expected expression",
+      2,
+      1,
+    ],
+    [
+      "const o = { *g() { yield\n** 2 } };\n",
+      "bare yield followed by ** across line under ASI",
+      ["--compat-asi"],
+      "Expected expression",
+      2,
+      1,
+    ],
+    [
+      "const o = { *g() { yield\nin x } };\n",
+      "bare yield followed by in across line under ASI",
+      ["--compat-asi"],
+      "Expected expression",
+      2,
+      1,
+    ],
+    [
+      "const o = { *g() { yield\n= 1 } };\n",
+      "bare yield followed by = across line under ASI",
+      ["--compat-asi"],
+      "Expected expression",
+      2,
+      1,
+    ],
+    [
+      "const o = { *g() { yield\n? 1 : 2 } };\n",
+      "bare yield followed by ? across line under ASI",
+      ["--compat-asi"],
+      "Expected expression",
+      2,
+      1,
+    ],
+    [
+      "const o = { *g() { yield ? 1 : 2; } };\n",
+      "bare yield followed by ? on the same line",
+      [],
+      "Expected expression",
+      1,
+      26,
+    ],
+    [
+      "const o = { *g() { return 1 + yield 2; } };\n",
+      "unparenthesized yield as binary operand",
+      [],
+      "An arrow function or yield expression must be parenthesized to be an operand",
+      1,
+      31,
+    ],
+    [
+      "const o = { async *g() { return await yield; } };\n",
+      "unparenthesized yield as await operand",
+      [],
+      "An arrow function or yield expression must be parenthesized to be an operand",
+      1,
+      39,
+    ],
+  ];
+  for (const [source, desc, flags, messageIncludes, line, column] of yieldLineBreakRejections) {
+    assertSyntaxError(source, desc, flags, { messageIncludes, line, column });
+  }
 }
 
 // -- Unsupported/default-disabled syntax errors by default ----------------------
@@ -3042,6 +3255,762 @@ console.log("Nesting limit...");
     const printed = normalizeLineEndings(res.json.output);
     if (res.exitCode !== 0 || printed !== `${matched}\nRangeError: Maximum call stack size exceeded\n`)
       throw new Error(`${desc} with nested lookarounds should match on a shallow stack and throw a RangeError on a nearly exhausted native stack, got exit ${res.exitCode} ${JSON.stringify(printed)} ${JSON.stringify(res.json.error)}`);
+  }
+}
+
+// -- Object literal modifiers before spread (#2713) -----------------------------
+
+console.log("Object literal modifiers before spread...");
+{
+  const rejected = [
+    {
+      desc: "async before object spread",
+      source: "const o = { a: 1 };\nconst x = ({async ...o});\n",
+      messageIncludes: "Expected property name",
+      line: 2,
+      column: 19,
+    },
+    {
+      desc: "generator star before object spread",
+      source: "const o = { a: 1 };\nconst x = ({*...o});\n",
+      messageIncludes: "Expected property name",
+      line: 2,
+      column: 14,
+    },
+    {
+      desc: "async generator before object spread",
+      source: "const o = { a: 1 };\nconst x = ({async *...o});\n",
+      messageIncludes: "Expected property name",
+      line: 2,
+      column: 20,
+    },
+    {
+      desc: "async before second-member object spread",
+      source: "const o = { b: 2 };\nconst x = ({a: 1, async ...o});\n",
+      messageIncludes: "Expected property name",
+      line: 2,
+      column: 25,
+    },
+    {
+      desc: "generator star before second-member object spread",
+      source: "const o = { b: 2 };\nconst x = ({a: 1, *...o});\n",
+      messageIncludes: "Expected property name",
+      line: 2,
+      column: 20,
+    },
+    {
+      desc: "async generator before second-member object spread",
+      source: "const o = { b: 2 };\nconst x = ({a: 1, async *...o});\n",
+      messageIncludes: "Expected property name",
+      line: 2,
+      column: 26,
+    },
+    {
+      desc: "generator star followed by line break before object spread",
+      source: "const o = { a: 1 };\nconst x = ({*\n...o});\n",
+      messageIncludes: "Expected property name",
+      line: 3,
+      column: 1,
+    },
+    {
+      desc: "async generator star followed by line break before object spread",
+      source: "const o = { a: 1 };\nconst x = ({async *\n...o});\n",
+      messageIncludes: "Expected property name",
+      line: 3,
+      column: 1,
+    },
+    {
+      desc: "async before rest in destructuring assignment cover grammar",
+      source: "const o = { a: 1 };\nlet r;\n({async ...r} = o);\n",
+      messageIncludes: "Expected property name",
+      line: 3,
+      column: 9,
+    },
+    {
+      desc: "generator star before rest in destructuring assignment cover grammar",
+      source: "const o = { a: 1 };\nlet r;\n({*...r} = o);\n",
+      messageIncludes: "Expected property name",
+      line: 3,
+      column: 4,
+    },
+    {
+      desc: "async generator before rest in destructuring assignment cover grammar",
+      source: "const o = { a: 1 };\nlet r;\n({async *...r} = o);\n",
+      messageIncludes: "Expected property name",
+      line: 3,
+      column: 10,
+    },
+    // Guards: neighbouring rejected forms keep their existing diagnostics.
+    {
+      desc: "get before object spread",
+      source: "const o = { a: 1 };\nconst x = ({get ...o});\n",
+      messageIncludes: "Expected property name",
+      line: 2,
+      column: 17,
+    },
+    {
+      desc: "set before object spread",
+      source: "const o = { a: 1 };\nconst x = ({set ...o});\n",
+      messageIncludes: "Expected property name",
+      line: 2,
+      column: 17,
+    },
+    {
+      desc: "static before object spread",
+      source: "const o = { a: 1 };\nconst x = ({static ...o});\n",
+      messageIncludes: 'Expected "}" after object properties',
+      line: 2,
+      column: 20,
+    },
+    {
+      desc: "class body async before spread",
+      source: "class C { async ...o }\n",
+      messageIncludes: "Expected method or property name",
+      line: 1,
+      column: 17,
+    },
+    {
+      desc: "class body generator star before spread",
+      source: "class C { *...o }\n",
+      messageIncludes: "Expected method or property name",
+      line: 1,
+      column: 12,
+    },
+    {
+      desc: "class body async generator before spread",
+      source: "class C { async *...o }\n",
+      messageIncludes: "Expected method or property name",
+      line: 1,
+      column: 18,
+    },
+    {
+      desc: "class body plain spread",
+      source: "class C { ...o }\n",
+      messageIncludes: "Expected method or property name",
+      line: 1,
+      column: 11,
+    },
+    {
+      desc: "class body get before spread",
+      source: "class C { get ...o }\n",
+      messageIncludes: 'Expected property name after "get"',
+      line: 1,
+      column: 15,
+    },
+    {
+      desc: "class body static before spread",
+      source: "class C { static ...o }\n",
+      messageIncludes: "Expected method or property name",
+      line: 1,
+      column: 18,
+    },
+  ] as const;
+
+  for (const { desc, source, messageIncludes, line, column } of rejected)
+    assertSyntaxError(source, desc, [], { messageIncludes, line, column });
+
+  for (const flags of [[], ["--compat-asi"]])
+    assertSyntaxError(
+      "const async = 1;\nconst o = { a: 1 };\nconst x = ({async\n...o});\n",
+      `async followed by line break before object spread${flags.length ? " (ASI)" : ""}`,
+      flags,
+      {
+        messageIncludes: 'Expected "}" after object properties',
+        line: 4,
+        column: 1,
+      },
+    );
+}
+
+// -- Comma after rest element in binding patterns (#2714) ---------------------
+
+console.log("Comma after rest element in binding patterns...");
+{
+  const ARRAY_REST_MSG = "Rest element must be the last element";
+  const OBJECT_REST_MSG = "Rest property must be the last property";
+
+  const rejected: ReadonlyArray<{
+    desc: string;
+    source: string;
+    args?: readonly string[];
+    messageIncludes: string;
+    line: number;
+    column: number;
+  }> = [
+    // Array binding patterns across every binding-pattern reader
+    {
+      desc: "const array binding pattern with trailing comma after rest",
+      source: "const [...r,] = [1, 2];\n",
+      messageIncludes: ARRAY_REST_MSG,
+      line: 1,
+      column: 8,
+    },
+    {
+      desc: "const array binding pattern with element then rest and trailing comma",
+      source: "const [a, ...r,] = [1, 2];\n",
+      messageIncludes: ARRAY_REST_MSG,
+      line: 1,
+      column: 11,
+    },
+    {
+      desc: "let array binding pattern with trailing comma after rest",
+      source: "let [...r,] = [1, 2];\n",
+      messageIncludes: ARRAY_REST_MSG,
+      line: 1,
+      column: 6,
+    },
+    {
+      desc: "var array binding pattern with trailing comma after rest",
+      source: "var [...r,] = [1, 2];\n",
+      args: ["--compat-var"],
+      messageIncludes: ARRAY_REST_MSG,
+      line: 1,
+      column: 6,
+    },
+    {
+      desc: "arrow parameter array binding pattern with trailing comma after rest",
+      source: "const f = ([...r,]) => r;\n",
+      messageIncludes: ARRAY_REST_MSG,
+      line: 1,
+      column: 13,
+    },
+    {
+      desc: "async arrow parameter array binding pattern with trailing comma after rest",
+      source: "const f = async ([...r,]) => r;\n",
+      messageIncludes: ARRAY_REST_MSG,
+      line: 1,
+      column: 19,
+    },
+    {
+      desc: "arrow parameter array binding pattern with default and trailing comma after rest",
+      source: "const f = ([...r,] = []) => r;\n",
+      messageIncludes: ARRAY_REST_MSG,
+      line: 1,
+      column: 13,
+    },
+    {
+      desc: "rest parameter containing array binding pattern with trailing comma after rest",
+      source: "const f = (...[...r,]) => r;\n",
+      messageIncludes: ARRAY_REST_MSG,
+      line: 1,
+      column: 16,
+    },
+    {
+      desc: "function parameter array binding pattern with trailing comma after rest",
+      source: "function f([...r,]) { return r; }\n",
+      args: ["--compat-function"],
+      messageIncludes: ARRAY_REST_MSG,
+      line: 1,
+      column: 13,
+    },
+    {
+      desc: "object method parameter array binding pattern with trailing comma after rest",
+      source: "const o = { m([...r,]) { return r; } };\n",
+      messageIncludes: ARRAY_REST_MSG,
+      line: 1,
+      column: 16,
+    },
+    {
+      desc: "setter parameter array binding pattern with trailing comma after rest",
+      source: "const o = { set x([...r,]) {} };\n",
+      messageIncludes: ARRAY_REST_MSG,
+      line: 1,
+      column: 20,
+    },
+    {
+      desc: "class constructor parameter array binding pattern with trailing comma after rest",
+      source: "class C { constructor([...r,]) {} }\n",
+      messageIncludes: ARRAY_REST_MSG,
+      line: 1,
+      column: 24,
+    },
+    {
+      desc: "for-of array binding pattern with trailing comma after rest",
+      source: "for (const [...r,] of [[1]]) {}\n",
+      messageIncludes: ARRAY_REST_MSG,
+      line: 1,
+      column: 13,
+    },
+    {
+      desc: "traditional for-init array binding pattern with trailing comma after rest",
+      source: "for (const [...r,] = [1]; false;) {}\n",
+      args: ["--compat-traditional-for-loop"],
+      messageIncludes: ARRAY_REST_MSG,
+      line: 1,
+      column: 13,
+    },
+    {
+      desc: "for-in array binding pattern with trailing comma after rest",
+      source: "for (const [...r,] in { a: 1 }) {}\n",
+      args: ["--compat-for-in-loop"],
+      messageIncludes: ARRAY_REST_MSG,
+      line: 1,
+      column: 13,
+    },
+    {
+      desc: "for-await-of array binding pattern with trailing comma after rest",
+      source: "for await (const [...r,] of [[1]]) {}\n",
+      messageIncludes: ARRAY_REST_MSG,
+      line: 1,
+      column: 19,
+    },
+    {
+      desc: "catch array binding pattern with trailing comma after rest",
+      source: "try { throw [1]; } catch ([...r,]) {}\n",
+      messageIncludes: ARRAY_REST_MSG,
+      line: 1,
+      column: 28,
+    },
+    {
+      desc: "nested array binding pattern with trailing comma after rest",
+      source: "const [[...r,]] = [[1]];\n",
+      messageIncludes: ARRAY_REST_MSG,
+      line: 1,
+      column: 9,
+    },
+    {
+      desc: "nested array rest inside array rest with trailing comma",
+      source: "const [...[...r,]] = [[1]];\n",
+      messageIncludes: ARRAY_REST_MSG,
+      line: 1,
+      column: 12,
+    },
+    {
+      desc: "nested array binding pattern with default and trailing comma after rest",
+      source: "const { a: [...r,] = [] } = {};\n",
+      messageIncludes: ARRAY_REST_MSG,
+      line: 1,
+      column: 13,
+    },
+    {
+      desc: "array binding pattern with element after rest reports positioned parser error",
+      source: "const [...r, a] = [1, 2];\n",
+      messageIncludes: ARRAY_REST_MSG,
+      line: 1,
+      column: 8,
+    },
+    {
+      desc: "array binding pattern with elision after rest reports positioned parser error",
+      source: "const [...r, ,] = [1, 2];\n",
+      messageIncludes: ARRAY_REST_MSG,
+      line: 1,
+      column: 8,
+    },
+    {
+      desc: "multiline array binding pattern with trailing comma after rest",
+      source: "const [\n  ...r,\n] = [1, 2];\n",
+      messageIncludes: ARRAY_REST_MSG,
+      line: 2,
+      column: 3,
+    },
+
+    // Object binding patterns across every binding-pattern reader
+    {
+      desc: "const object binding pattern with trailing comma after rest",
+      source: "const {...r,} = { a: 1 };\n",
+      messageIncludes: OBJECT_REST_MSG,
+      line: 1,
+      column: 8,
+    },
+    {
+      desc: "const object binding pattern with property then rest and trailing comma",
+      source: "const { a, ...r, } = { a: 1, b: 2 };\n",
+      messageIncludes: OBJECT_REST_MSG,
+      line: 1,
+      column: 12,
+    },
+    {
+      desc: "let object binding pattern with trailing comma after rest",
+      source: "let {...r,} = { a: 1 };\n",
+      messageIncludes: OBJECT_REST_MSG,
+      line: 1,
+      column: 6,
+    },
+    {
+      desc: "var object binding pattern with trailing comma after rest",
+      source: "var {...r,} = { a: 1 };\n",
+      args: ["--compat-var"],
+      messageIncludes: OBJECT_REST_MSG,
+      line: 1,
+      column: 6,
+    },
+    {
+      desc: "arrow parameter object binding pattern with trailing comma after rest",
+      source: "const f = ({...r,}) => r;\n",
+      messageIncludes: OBJECT_REST_MSG,
+      line: 1,
+      column: 13,
+    },
+    {
+      desc: "async arrow parameter object binding pattern with trailing comma after rest",
+      source: "const f = async ({...r,}) => r;\n",
+      messageIncludes: OBJECT_REST_MSG,
+      line: 1,
+      column: 19,
+    },
+    {
+      desc: "arrow parameter object binding pattern with default and trailing comma after rest",
+      source: "const f = ({...r,} = {}) => r;\n",
+      messageIncludes: OBJECT_REST_MSG,
+      line: 1,
+      column: 13,
+    },
+    {
+      desc: "object method parameter object binding pattern with trailing comma after rest",
+      source: "const o = { m({...r,}) { return r; } };\n",
+      messageIncludes: OBJECT_REST_MSG,
+      line: 1,
+      column: 16,
+    },
+    {
+      desc: "setter parameter object binding pattern with trailing comma after rest",
+      source: "const o = { set x({...r,}) {} };\n",
+      messageIncludes: OBJECT_REST_MSG,
+      line: 1,
+      column: 20,
+    },
+    {
+      desc: "class constructor parameter object binding pattern with trailing comma after rest",
+      source: "class C { constructor({...r,}) {} }\n",
+      messageIncludes: OBJECT_REST_MSG,
+      line: 1,
+      column: 24,
+    },
+    {
+      desc: "for-of object binding pattern with trailing comma after rest",
+      source: "for (const {...r,} of [{ a: 1 }]) {}\n",
+      messageIncludes: OBJECT_REST_MSG,
+      line: 1,
+      column: 13,
+    },
+    {
+      desc: "for-in object binding pattern with trailing comma after rest",
+      source: "for (const {...r,} in { a: 1 }) {}\n",
+      args: ["--compat-for-in-loop"],
+      messageIncludes: OBJECT_REST_MSG,
+      line: 1,
+      column: 13,
+    },
+    {
+      desc: "for-await-of object binding pattern with trailing comma after rest",
+      source: "for await (const {...r,} of [{ a: 1 }]) {}\n",
+      messageIncludes: OBJECT_REST_MSG,
+      line: 1,
+      column: 19,
+    },
+    {
+      desc: "catch object binding pattern with trailing comma after rest",
+      source: "try { throw { a: 1 }; } catch ({...r,}) {}\n",
+      messageIncludes: OBJECT_REST_MSG,
+      line: 1,
+      column: 33,
+    },
+    {
+      desc: "rest parameter containing object binding pattern with trailing comma after rest",
+      source: "const f = (...{...r,}) => r;\n",
+      messageIncludes: OBJECT_REST_MSG,
+      line: 1,
+      column: 16,
+    },
+    {
+      desc: "function parameter object binding pattern with trailing comma after rest",
+      source: "function f({...r,}) { return r; }\n",
+      args: ["--compat-function"],
+      messageIncludes: OBJECT_REST_MSG,
+      line: 1,
+      column: 13,
+    },
+    {
+      desc: "traditional for-init object binding pattern with trailing comma after rest",
+      source: "for (const {...r,} = { a: 1 }; false;) {}\n",
+      args: ["--compat-traditional-for-loop"],
+      messageIncludes: OBJECT_REST_MSG,
+      line: 1,
+      column: 13,
+    },
+    {
+      desc: "nested object binding pattern with trailing comma after rest",
+      source: "const { a: { ...r, } } = { a: { x: 1 } };\n",
+      messageIncludes: OBJECT_REST_MSG,
+      line: 1,
+      column: 14,
+    },
+    {
+      desc: "object binding pattern nested inside array binding pattern with trailing comma after rest",
+      source: "const [{ ...r, }] = [{ x: 1 }];\n",
+      messageIncludes: OBJECT_REST_MSG,
+      line: 1,
+      column: 10,
+    },
+    {
+      desc: "object binding pattern with property after rest reports positioned parser error",
+      source: "const {...r, a} = { a: 1 };\n",
+      messageIncludes: OBJECT_REST_MSG,
+      line: 1,
+      column: 8,
+    },
+    {
+      desc: "multiline object binding pattern with trailing comma after rest",
+      source: "const {\n  ...r,\n} = { a: 1 };\n",
+      messageIncludes: OBJECT_REST_MSG,
+      line: 2,
+      column: 3,
+    },
+
+    // Existing guards that must keep their exact messages and positions
+    {
+      desc: "array assignment pattern with trailing comma after rest",
+      source: "let r; [...r,] = [1, 2];\n",
+      messageIncludes: ARRAY_REST_MSG,
+      line: 1,
+      column: 9,
+    },
+    {
+      desc: "object assignment pattern with trailing comma after rest",
+      source: "let r; ({...r,} = { a: 1 });\n",
+      messageIncludes: OBJECT_REST_MSG,
+      line: 1,
+      column: 10,
+    },
+    {
+      desc: "arrow rest parameter with trailing comma keeps parameter-list error",
+      source: "const f = (...r,) => r;\n",
+      messageIncludes: 'Expected ")" after parameters',
+      line: 1,
+      column: 16,
+    },
+  ];
+
+  for (const { desc, source, args, messageIncludes, line, column } of rejected)
+    assertSyntaxError(source, desc, [...(args ?? [])], {
+      messageIncludes,
+      line,
+      column,
+    });
+
+  // The suggestion under the error names the fix, in a binding pattern and in
+  // an assignment pattern alike. A rest element with an initializer and a rest
+  // property whose target is a pattern are other mistakes under the same
+  // message and keep the general hint.
+  const REST_HINT = "Suggestion: Nothing may follow a rest element or rest property: remove what comes after it";
+  const TARGET_HINT = "Suggestion: Destructuring targets must be variables or properties, not expressions";
+  for (const [source, hint] of [
+    ["const [...r,] = [1];", REST_HINT],
+    ["const [...r, a] = [1];", REST_HINT],
+    ["const {...r,} = { a: 1 };", REST_HINT],
+    ["let r; [...r,] = [1];", REST_HINT],
+    ["let r; ({...r,} = { a: 1 });", REST_HINT],
+    ["let r; [...r = 1] = [1];", TARGET_HINT],
+    ["let a; ({...[a]} = { a: 1 });", TARGET_HINT],
+  ] as const) {
+    const shown = await $`printf '%s\n' ${source} | ${RUNNER} - 2>&1`.nothrow().quiet();
+    if (shown.exitCode === 0 || !shown.text().includes(hint))
+      throw new Error(`${JSON.stringify(source)} should show "${hint}", got ${shown.text()}`);
+  }
+
+  // TypeScript sources with type annotations on the pattern
+  const tsRejected: ReadonlyArray<{
+    desc: string;
+    source: string;
+    messageIncludes: string;
+    line: number;
+    column: number;
+  }> = [
+    {
+      desc: "typed const array binding pattern with trailing comma after rest",
+      source: "const [...r,]: number[] = [1, 2];\n",
+      messageIncludes: ARRAY_REST_MSG,
+      line: 1,
+      column: 8,
+    },
+    {
+      desc: "typed const object binding pattern with trailing comma after rest",
+      source: "const {...r,}: { a: number } = { a: 1 };\n",
+      messageIncludes: OBJECT_REST_MSG,
+      line: 1,
+      column: 8,
+    },
+    {
+      desc: "typed arrow array binding pattern with trailing comma after rest",
+      source: "const f = ([...r,]: number[]) => r;\n",
+      messageIncludes: ARRAY_REST_MSG,
+      line: 1,
+      column: 13,
+    },
+    {
+      desc: "typed arrow object binding pattern with trailing comma after rest",
+      source: "const f = ({...r,}: { a: number }) => r;\n",
+      messageIncludes: OBJECT_REST_MSG,
+      line: 1,
+      column: 13,
+    },
+    {
+      desc: "generic arrow array binding pattern with trailing comma after rest",
+      source: "const f = <T>([...r,]: T[]) => r;\n",
+      messageIncludes: ARRAY_REST_MSG,
+      line: 1,
+      column: 16,
+    },
+  ];
+
+  const tmp = mkdtemp("goccia-binding-rest-comma-");
+  try {
+    for (const { desc, source, messageIncludes, line, column } of tsRejected) {
+      const path = join(tmp, "case.ts");
+      writeFileSync(path, source);
+      assertSyntaxError("", desc, [path], { messageIncludes, line, column });
+    }
+  } finally {
+    clean(tmp);
+  }
+}
+
+// -- Strict mode rejects eval and arguments as BindingIdentifiers ---------------
+
+console.log("Strict mode rejects eval and arguments as BindingIdentifiers...");
+{
+  const MSG = "Unexpected eval or arguments in strict mode";
+  const cases: ReadonlyArray<readonly [string, string, number, readonly string[]]> = [
+    // Lexical declarations
+    ["const eval = 1;\n", "const eval", 7, []],
+    ["let eval;\n", "let eval", 5, []],
+    ["let arguments = 1;\n", "let arguments", 5, []],
+    ["const \\u0065val = 1;\n", "escaped eval lexical binding", 7, []],
+    ["{ using eval = { [Symbol.dispose]() {} }; }\n", "using eval", 9, []],
+    ["const f = async () => { await using arguments = { [Symbol.asyncDispose]() {} }; };\n", "await using arguments", 37, []],
+
+    // var declarations
+    ["var eval = 1;\n", "var eval", 5, ["--compat-var"]],
+    ["var { arguments } = { arguments: 1 };\n", "var object pattern arguments", 7, ["--compat-var"]],
+
+    // function declarations and expressions
+    ["function eval() {}\n", "function declaration eval", 10, ["--compat-function"]],
+    ["const f = function eval() {};\n", "function expression eval", 20, ["--compat-function"]],
+    ["function* arguments() {}\n", "generator declaration arguments", 11, ["--compat-function"]],
+    ["const f = function* arguments() {};\n", "generator expression arguments", 21, ["--compat-function"]],
+    ["async function eval() {}\n", "async function declaration eval", 16, ["--compat-function"]],
+    ["const f = async function eval() {};\n", "async function expression eval", 26, ["--compat-function"]],
+    ["const f = async function* arguments() {};\n", "async generator expression arguments", 27, ["--compat-function"]],
+    ["function f(eval) {}\n", "function declaration parameter eval", 12, ["--compat-function"]],
+    ["const g = async (a, eval) => 1;\n", "async arrow second parameter eval", 21, []],
+    ["export class arguments {}\n", "exported class arguments", 14, ["--source-type=module"]],
+    ["export default class eval {}\n", "default-exported class eval", 22, ["--source-type=module"]],
+
+    // Class declarations and expressions
+    ["class eval {}\n", "class declaration eval", 7, []],
+    ["const a = class eval {};\n", "class expression eval", 17, []],
+    ["const d = (x) => x; @d class arguments {}\n", "decorated class declaration arguments", 30, []],
+
+    // Destructuring binding patterns
+    ["const [eval] = [1];\n", "array pattern eval", 8, []],
+    ["const [a, eval = 2] = [1];\n", "array pattern default eval", 11, []],
+    ["const [...eval] = [1];\n", "array rest pattern eval", 11, []],
+    ["const [...arguments] = [1];\n", "array rest pattern arguments", 11, []],
+    ["const [[...eval]] = [[1]];\n", "nested array rest pattern eval", 12, []],
+    ["const { eval } = { eval: 1 };\n", "object shorthand pattern eval", 9, []],
+    ["const { a: eval } = { a: 1 };\n", "object renamed pattern eval", 12, []],
+    ["const { ...eval } = { a: 1 };\n", "object rest pattern eval", 12, []],
+    ["const { a: [...eval] } = { a: [1] };\n", "nested object array rest pattern eval", 16, []],
+
+    // Loop heads
+    ["for (const eval of [1]) {}\n", "for-of const eval", 12, []],
+    ["for (const [...eval] of [[1]]) {}\n", "for-of destructuring rest eval", 16, []],
+    ["for (using eval of []) {}\n", "for-of using eval", 12, []],
+    ["const f = async () => { for (await using arguments of []) {} };\n", "for-of await using arguments", 42, []],
+    ["const f = async () => { for await (const eval of []) {} };\n", "for-await-of const eval", 42, []],
+    ["for (const eval in { a: 1 }) {}\n", "for-in const eval", 12, ["--compat-for-in-loop"]],
+    ["for (let arguments = 0; arguments < 1; arguments++) {}\n", "for(;;) let arguments", 10, ["--compat-traditional-for-loop"]],
+    ["for (var x = 0, eval = 1; x < 1; x++) {}\n", "for(;;) var eval", 17, ["--compat-var", "--compat-traditional-for-loop"]],
+
+    // catch parameters
+    ["try { throw 1; } catch (eval) {}\n", "catch identifier eval", 25, []],
+    ["try { throw [1]; } catch ([...eval]) {}\n", "catch array rest eval", 31, []],
+    ["try {} catch ({ a: arguments }) {}\n", "catch object renamed arguments", 20, []],
+    ["try {} catch (e is const eval) {}\n", "catch match pattern eval", 26, []],
+
+    // Arrow, method, constructor, and setter parameters
+    ["const f = eval => 1;\n", "bare arrow param eval", 11, []],
+    ["const f = async arguments => 1;\n", "async bare arrow param arguments", 17, []],
+    ["const f = (eval) => 1;\n", "parenthesized arrow param eval", 12, []],
+    ["const f = (a, eval) => 1;\n", "second arrow param eval", 15, []],
+    ["const f = (eval = 1) => 1;\n", "default arrow param eval", 12, []],
+    ["const f = (...eval) => 1;\n", "rest arrow param eval", 15, []],
+    ["const f = async (...eval) => 1;\n", "async rest arrow param eval", 21, []],
+    ["const f = ([eval]) => 1;\n", "arrow array pattern param eval", 13, []],
+    ["const f = ([...eval]) => 1;\n", "arrow array rest pattern param eval", 16, []],
+    ["const f = (...[arguments]) => 1;\n", "arrow rest pattern param arguments", 16, []],
+    ["const f = ({ eval }) => 1;\n", "arrow object shorthand param eval", 14, []],
+    ["const f = ({ a: eval }) => 1;\n", "arrow object renamed param eval", 17, []],
+    ["const f = ({ ...eval }) => 1;\n", "arrow object rest param eval", 17, []],
+    ["class C { constructor(eval) {} }\n", "class constructor param eval", 23, []],
+    ["class C { m(...eval) {} }\n", "class method rest param eval", 16, []],
+    ["const o = { m([...arguments]) {} };\n", "object method pattern param arguments", 19, []],
+    ["const o = { *m(eval) {} };\n", "object generator method param eval", 16, []],
+    ["const o = { async m(arguments) {} };\n", "object async method param arguments", 21, []],
+    ["const o = { set x(eval) {} };\n", "object setter param eval", 19, []],
+
+    // Import bindings
+    ['import eval from "./dep.mjs";\n', "default import eval", 8, ["--source-type=module"]],
+    ['import * as eval from "./dep.mjs";\n', "namespace import eval", 13, ["--source-type=module"]],
+    ['import { eval } from "./dep.mjs";\n', "shorthand named import eval", 10, ["--source-type=module"]],
+    ['import { v as arguments } from "./dep.mjs";\n', "renamed import arguments", 15, ["--source-type=module"]],
+    ['import defer * as eval from "./dep.mjs";\n', "deferred namespace import eval", 19, ["--source-type=module"]],
+    ['import source arguments from "./dep.mjs";\n', "source phase import arguments", 15, ["--source-type=module"]],
+    ['import eval from "./dep.mjs";\n', "script import eval under compat-non-strict-mode", 8, ["--compat-non-strict-mode", "--source-type=script"]],
+
+    // Enum and pattern matching
+    ["enum eval { A = 1 }\n", "enum declaration eval", 6, []],
+    ["const r = match (1) { const eval: eval; };\n", "match binding pattern eval", 29, []],
+    ["const r = match (1) { 1 as arguments: arguments; };\n", "match as pattern arguments", 28, []],
+
+    // Strict contexts inside --compat-non-strict-mode: "use strict", class, module
+    ['"use strict"; const eval = 1;\n', "use strict top-level const eval", 21, ["--compat-non-strict-mode"]],
+    ['function eval() { "use strict"; }\n', "use strict function declaration name eval", 10, ["--compat-non-strict-mode", "--compat-function"]],
+    ['const f = function eval() { "use strict"; };\n', "use strict function expression name eval", 20, ["--compat-non-strict-mode", "--compat-function"]],
+    ['const f = async function eval() { "use strict"; };\n', "use strict async function expression name eval", 26, ["--compat-non-strict-mode", "--compat-function"]],
+    ['const f = function* arguments() { "use strict"; };\n', "use strict generator expression name arguments", 21, ["--compat-non-strict-mode", "--compat-function"]],
+    ['function f(a, eval) { "use strict"; }\n', "use strict function parameter eval", 15, ["--compat-non-strict-mode", "--compat-function"]],
+    ['const f = (a, eval) => { "use strict"; };\n', "use strict parenthesized arrow param eval", 15, ["--compat-non-strict-mode"]],
+    ['const f = eval => { "use strict"; };\n', "use strict bare arrow param eval", 11, ["--compat-non-strict-mode"]],
+    ['const f = async arguments => { "use strict"; };\n', "use strict async bare arrow param arguments", 17, ["--compat-non-strict-mode"]],
+    ['const o = { m(eval) { "use strict"; } };\n', "use strict object method param eval", 15, ["--compat-non-strict-mode"]],
+    ['const o = { set x(arguments) { "use strict"; } };\n', "use strict object setter param arguments", 19, ["--compat-non-strict-mode"]],
+    ["class eval {}\n", "class declaration eval under compat-non-strict-mode", 7, ["--compat-non-strict-mode"]],
+    ["var a = class arguments {};\n", "class expression arguments under compat-non-strict-mode", 15, ["--compat-non-strict-mode", "--compat-var"]],
+    ["class C { m(eval) {} }\n", "class method param eval under compat-non-strict-mode", 13, ["--compat-non-strict-mode"]],
+    ["class C { static { let eval = 1; } }\n", "class static block let eval under compat-non-strict-mode", 24, ["--compat-non-strict-mode"]],
+    ["class C extends ((eval) => 1) {}\n", "class extends arrow param eval under compat-non-strict-mode", 19, ["--compat-non-strict-mode"]],
+    ["const eval = 1;\n", "explicit module const eval under compat-non-strict-mode", 7, ["--compat-non-strict-mode", "--source-type=module"]],
+    ["const eval = 1; export {};\n", "detected module const eval under compat-non-strict-mode", 7, ["--compat-non-strict-mode"]],
+  ];
+  for (const [source, desc, column, args] of cases) {
+    assertSyntaxError(source, desc, [...args], {
+      messageIncludes: MSG,
+      line: 1,
+      column,
+    });
+  }
+
+  // In a .ts file: a generic arrow (where <T> is type syntax, not JSX), and an overload signature, whose parameter
+  // names are checked like its implementation's (as `function g(implements: number): void;` is, and as tsc does).
+  const tsRejected: { desc: string; source: string; flags: string[]; column: number }[] = [
+    { desc: "generic arrow eval param", source: "const f = <T>(eval: T) => eval;\n", flags: [], column: 15 },
+    {
+      desc: "overload signature eval param",
+      source: "function g(eval: number): void;\nfunction g(x) { return x; }\n",
+      flags: ["--compat-function"],
+      column: 12,
+    },
+  ];
+  const tsDir = mkdtemp("goccia-ts-eval-param-");
+  try {
+    for (const { desc, source, flags, column } of tsRejected) {
+      const tsFile = join(tsDir, "case.ts");
+      writeFileSync(tsFile, source);
+      assertSyntaxError("", desc, [...flags, tsFile], { messageIncludes: MSG, line: 1, column });
+    }
+  } finally {
+    clean(tsDir);
   }
 }
 

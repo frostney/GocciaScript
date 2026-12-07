@@ -394,8 +394,14 @@ type
     function IsAwaitUsingDeclarationStart: Boolean;
     procedure ValidateAwaitIdentifier(const AToken: TGocciaToken);
     procedure ValidateIdentifierReference(const AToken: TGocciaToken);
+    procedure RejectEvalOrArgumentsBinding(const AName: string;
+      const ALine, AColumn: Integer);
+    procedure RejectEvalOrArgumentsInPattern(
+      const APattern: TGocciaDestructuringPattern);
     procedure ValidateIdentifierBinding(const AToken: TGocciaToken);
     procedure ValidateShorthandImportBinding(const AToken: TGocciaToken);
+    function IsErasedEvalOrArgumentsSpecifier(const AIsTypeOnly: Boolean;
+      const AToken: TGocciaToken): Boolean;
     procedure ValidateImportBinding(const AToken: TGocciaToken);
     function ConsumeImportBinding(const AMessage, ASuggestion: string): TGocciaToken;
     // Raised out of line: a message built by concatenation is a managed
@@ -407,6 +413,8 @@ type
     function ConsumeIdentifierBinding(const AMessage: string): TGocciaToken; overload;
     function ConsumeIdentifierBinding(const AMessage,
       ASuggestion: string): TGocciaToken; overload;
+    function ConsumeClassBindingName(const AMessage,
+      ASuggestion: string): TGocciaToken;
     function ConsumeVarBindingName(const AMessage,
       ASuggestion: string): TGocciaToken;
     // ES2026 B.3.9: outside strict mode code a (non-optional) call expression
@@ -659,6 +667,7 @@ type
     function Assignment: TGocciaExpression;
     function AssignmentInheritingConsequentDepth: TGocciaExpression;
     function UnguardedAssignment: TGocciaExpression;
+    function ParseYieldExpression: TGocciaExpression;
     function UnguardedAssignmentRest(const ALeft: TGocciaExpression): TGocciaExpression;
     function AssignmentAllowIn: TGocciaExpression;
     function AssignmentNoIn: TGocciaExpression;
@@ -829,6 +838,8 @@ const
     '''with'' statements require --compat-non-strict-mode';
   SSuggestWithStatementNonStrictMode =
     'Use explicit property access, or enable --compat-non-strict-mode';
+  SUnexpectedEvalOrArgumentsInStrictMode =
+    'Unexpected eval or arguments in strict mode';
 
 // Tokens that can never appear at the top level of a call-site type argument
 // list, and so disqualify the type-argument reading of a `<...>` span. See
@@ -1267,12 +1278,13 @@ begin
       'yield is not allowed in function parameters',
       ALine, AColumn, FFileName, FSourceLines);
 
-  if ARejectStrictBindingNames and
-     (ParameterListBindsName(AParameters, 'eval') or
-      ParameterListBindsName(AParameters, IDENTIFIER_ARGUMENTS)) then
-    raise TGocciaSyntaxError.Create(
-      'eval and arguments are not allowed in strict function parameters',
-      ALine, AColumn, FFileName, FSourceLines);
+  if ARejectStrictBindingNames then
+    for I := 0 to High(AParameters) do
+      if AParameters[I].IsPattern then
+        RejectEvalOrArgumentsInPattern(AParameters[I].Pattern)
+      else
+        RejectEvalOrArgumentsBinding(AParameters[I].Name, AParameters[I].Line,
+          AParameters[I].Column);
 
   // ES2026 §13.1.1: let, yield and the strict mode reserved words are no
   // BindingIdentifier of strict mode code, which a function with a "use
@@ -1297,16 +1309,14 @@ procedure TGocciaParser.ValidateStrictFunctionBindingName(
   const AName: string; const AFunction: TGocciaFunctionExpression;
   const ALine, AColumn: Integer);
 begin
-  if Assigned(AFunction) and AFunction.ParsedInStrictMode and
-     ((AName = 'eval') or (AName = IDENTIFIER_ARGUMENTS)) then
-    raise TGocciaSyntaxError.Create(
-      'eval and arguments are not allowed as strict function names',
-      ALine, AColumn, FFileName, FSourceLines);
-  if Assigned(AFunction) and AFunction.ParsedInStrictMode and
-     (IsStrictModeReservedKeyword(AName) or (AName = KEYWORD_LET) or (AName = KEYWORD_YIELD)) then
-    raise TGocciaSyntaxError.Create(
-      'Unexpected strict mode reserved word ''' + AName + ''' as a function name',
-      ALine, AColumn, FFileName, FSourceLines);
+  if Assigned(AFunction) and AFunction.ParsedInStrictMode then
+  begin
+    RejectEvalOrArgumentsBinding(AName, ALine, AColumn);
+    if IsStrictModeReservedKeyword(AName) or (AName = KEYWORD_LET) or (AName = KEYWORD_YIELD) then
+      raise TGocciaSyntaxError.Create(
+        'Unexpected strict mode reserved word ''' + AName + ''' as a function name',
+        ALine, AColumn, FFileName, FSourceLines);
+  end;
 end;
 
 function TGocciaParser.ExtractSourceRange(const AStartLine, AStartColumn: Integer): string;
@@ -1399,7 +1409,7 @@ procedure TGocciaParser.NoteDirectEvalCandidate(
   const ACall: TGocciaCallExpression);
 begin
   if ACall.Optional or not (ACall.Callee is TGocciaIdentifierExpression) or
-     (TGocciaIdentifierExpression(ACall.Callee).Name <> 'eval') then
+     (TGocciaIdentifierExpression(ACall.Callee).Name <> IDENTIFIER_EVAL) then
     Exit;
   Include(FDirectEvalUsage, deuDirectEval);
   if EffectiveNonStrictModeEnabled then
@@ -2853,6 +2863,45 @@ begin
       ''' as an identifier');
 end;
 
+// ES2026 §13.1.1 Static Semantics: Early Errors (BindingIdentifier)
+// The rule holds in strict code only, and this does not ask: each caller knows whether its binding is strict.
+procedure TGocciaParser.RejectEvalOrArgumentsBinding(const AName: string;
+  const ALine, AColumn: Integer);
+begin
+  if FEarlyErrorsChecked then
+    Exit;
+  if (AName = IDENTIFIER_EVAL) or (AName = IDENTIFIER_ARGUMENTS) then
+    raise TGocciaSyntaxError.Create(SUnexpectedEvalOrArgumentsInStrictMode,
+      ALine, AColumn, FFileName, FSourceLines);
+end;
+
+procedure TGocciaParser.RejectEvalOrArgumentsInPattern(
+  const APattern: TGocciaDestructuringPattern);
+var
+  I: Integer;
+begin
+  if not Assigned(APattern) then
+    Exit;
+  if APattern is TGocciaIdentifierDestructuringPattern then
+    RejectEvalOrArgumentsBinding(
+      TGocciaIdentifierDestructuringPattern(APattern).Name,
+      APattern.Line, APattern.Column)
+  else if APattern is TGocciaAssignmentDestructuringPattern then
+    RejectEvalOrArgumentsInPattern(
+      TGocciaAssignmentDestructuringPattern(APattern).Left)
+  else if APattern is TGocciaRestDestructuringPattern then
+    RejectEvalOrArgumentsInPattern(
+      TGocciaRestDestructuringPattern(APattern).Argument)
+  else if APattern is TGocciaArrayDestructuringPattern then
+    for I := 0 to TGocciaArrayDestructuringPattern(APattern).Elements.Count - 1 do
+      RejectEvalOrArgumentsInPattern(
+        TGocciaArrayDestructuringPattern(APattern).Elements[I])
+  else if APattern is TGocciaObjectDestructuringPattern then
+    for I := 0 to TGocciaObjectDestructuringPattern(APattern).Properties.Count - 1 do
+      RejectEvalOrArgumentsInPattern(
+        TGocciaObjectDestructuringPattern(APattern).Properties[I].Pattern);
+end;
+
 procedure TGocciaParser.ValidateIdentifierBinding(const AToken: TGocciaToken);
 begin
   ValidateAwaitIdentifier(AToken);
@@ -2870,10 +2919,8 @@ begin
      IsStrictModeReservedKeyword(AToken.Lexeme) then
     RaiseReservedWordError(AToken, 'Strict mode code must not bind reserved word ''',
       '''');
-  if FStrictModeSourceActive and
-     ((AToken.Lexeme = 'eval') or
-      (AToken.Lexeme = IDENTIFIER_ARGUMENTS)) then
-    RaiseReservedWordError(AToken, 'Strict mode code must not bind ''', '''');
+  if not EffectiveNonStrictModeEnabled then
+    RejectEvalOrArgumentsBinding(AToken.Lexeme, AToken.Line, AToken.Column);
 end;
 
 // An import specifier without `as` (`import { x }`, `import { type x }`): its name is also its ImportedBinding, a
@@ -2888,6 +2935,16 @@ begin
   ValidateImportBinding(AToken);
 end;
 
+// A type-only import specifier (`import { type eval }`, `import { type T as arguments }`) is erased and binds no
+// variable, so the rule against binding `eval` or `arguments` does not reach it, and TypeScript accepts both names
+// there. The binding checks say nothing else about these two names, so such a specifier skips them.
+function TGocciaParser.IsErasedEvalOrArgumentsSpecifier(const AIsTypeOnly: Boolean;
+  const AToken: TGocciaToken): Boolean;
+begin
+  Result := AIsTypeOnly and IsIdentifierBindingToken(AToken.TokenType) and
+    ((AToken.Lexeme = IDENTIFIER_EVAL) or (AToken.Lexeme = IDENTIFIER_ARGUMENTS));
+end;
+
 // An ImportedBinding is a BindingIdentifier in module code, which is strict: beyond what ValidateIdentifierBinding
 // refuses for every binding, `yield` is an early error there (ES2026 §13.1.1), as tsc reports it (TS1214).
 procedure TGocciaParser.ValidateImportBinding(const AToken: TGocciaToken);
@@ -2896,6 +2953,10 @@ begin
     Exit;
   if (not EffectiveNonStrictModeEnabled) and (AToken.Lexeme = KEYWORD_YIELD) then
     RaiseReservedWordError(AToken, 'Strict mode code must not bind reserved word ''', '''');
+  // No strictness test: to ECMAScript an import declaration is module code, which
+  // is always strict, so the name is checked even where this build accepts an
+  // import in a non-strict script (docs/language.md)
+  RejectEvalOrArgumentsBinding(AToken.Lexeme, AToken.Line, AToken.Column);
 end;
 
 function TGocciaParser.ConsumeImportBinding(const AMessage, ASuggestion: string): TGocciaToken;
@@ -2940,6 +3001,25 @@ begin
   end;
   Result := Advance;
   ValidateIdentifierBinding(Result);
+end;
+
+// ES2026 §11.2.2: all parts of a ClassDeclaration or ClassExpression are strict mode code.
+function TGocciaParser.ConsumeClassBindingName(const AMessage,
+  ASuggestion: string): TGocciaToken;
+var
+  SavedStrictModeActive: Boolean;
+  SavedStrictModeSourceActive: Boolean;
+begin
+  SavedStrictModeActive := FStrictModeActive;
+  SavedStrictModeSourceActive := FStrictModeSourceActive;
+  FStrictModeActive := True;
+  FStrictModeSourceActive := True;
+  try
+    Result := ConsumeIdentifierBinding(AMessage, ASuggestion);
+  finally
+    FStrictModeActive := SavedStrictModeActive;
+    FStrictModeSourceActive := SavedStrictModeSourceActive;
+  end;
 end;
 
 function TGocciaParser.IsWebCompatCallTarget(const AExpr: TGocciaExpression): Boolean;
@@ -3413,12 +3493,13 @@ procedure TGocciaParser.RejectAssignmentOnlyOperand(
   const AOperand: TGocciaExpression);
 begin
   // ES2026 §13.5 - §13.13: the operands of the unary and binary operators
-  // are UnaryExpression and narrower productions; ArrowFunction,
-  // AsyncArrowFunction and YieldExpression are AssignmentExpressions only.
-  // (exact classes: neither has subclasses, and a class walk per operand shows in parse time)
+  // are UnaryExpression and narrower productions; ArrowFunction and
+  // AsyncArrowFunction are AssignmentExpressions only. So is YieldExpression,
+  // which never reaches this check: the unary parser rejects `yield` where an
+  // operand starts.
+  // (exact class: it has no subclasses, and a class walk per operand shows in parse time)
   if Assigned(AOperand) and not AOperand.Parenthesized and
-     ((AOperand.ClassType = TGocciaArrowFunctionExpression) or
-      (AOperand.ClassType = TGocciaYieldExpression)) then
+     (AOperand.ClassType = TGocciaArrowFunctionExpression) then
     raise TGocciaSyntaxError.Create(
       'An arrow function or yield expression must be parenthesized to be an operand',
       AOperand.Line, AOperand.Column, FFileName, FSourceLines,
@@ -3533,26 +3614,13 @@ begin
       Peek.Line, Peek.Column, FFileName, FSourceLines,
       SSuggestExpressionExpected);
 
+  // ES2026 §13.5 - §13.13: YieldExpression is an AssignmentExpression and
+  // cannot appear unparenthesized as a unary or binary operand.
   if (FInGeneratorFunction > 0) and CheckUnescapedIdentifierKeyword(KEYWORD_YIELD) then
-  begin
-    Operator := Advance; // consume 'yield'
-    // ES2026 §15.5 yield [no LineTerminator here] * AssignmentExpression:
-    // after a line break `yield` ends, and `*` cannot start what follows.
-    if Check(gttStar) and HasLineTerminatorBetween(Operator, Peek) then
-      raise TGocciaSyntaxError.Create(
-        'Line break between "yield" and "*" is not allowed',
-        Peek.Line, Peek.Column, FFileName, FSourceLines,
-        SSuggestYieldDelegateSameLine);
-    if Match(gttStar) then
-      Result := TGocciaYieldExpression.Create(Assignment, True, Operator.Span)
-    else if CheckSemicolonOrASI or Check(gttRightBrace) or
-      Check(gttRightParen) or Check(gttRightBracket) or Check(gttComma) or
-      Check(gttColon) or Check(gttQuestion) then
-      Result := TGocciaYieldExpression.Create(nil, False, Operator.Span)
-    else
-      Result := TGocciaYieldExpression.Create(Assignment, False, Operator.Span);
-    Exit;
-  end;
+    raise TGocciaSyntaxError.Create(
+      'An arrow function or yield expression must be parenthesized to be an operand',
+      Peek.Line, Peek.Column, FFileName, FSourceLines,
+      SSuggestExpressionExpected);
 
   case Peek.TokenType of
     gttNot, gttMinus, gttPlus, gttTypeof, gttVoid, gttBitwiseNot, gttDelete:
@@ -4338,6 +4406,7 @@ var
   SourceText: string;
   Line, Column: Integer;
   AsyncStartLine, AsyncStartColumn: Integer;
+  NameLine, NameColumn: Integer;
   IsGenerator: Boolean;
   SavedInAsyncFunction, SavedInGeneratorFunction: Integer;
   OuterDirectEvalUsage, ArrowDirectEvalUsage: TGocciaDirectEvalUsage;
@@ -4675,18 +4744,21 @@ begin
                 IsGenerator := True;
               end;
               Name := '';
+              NameLine := AsyncStartLine;
+              NameColumn := AsyncStartColumn;
               if IsIdentifierBindingToken(Peek.TokenType) then
               begin
                 Token := Advance;
                 ValidateIdentifierBinding(Token);
                 Name := Token.Lexeme;
+                NameLine := Token.Line;
+                NameColumn := Token.Column;
               end;
               CollectGenericParameters(TypeRanges);
               Result := ParseFunctionBodyExpression(AsyncStartLine, AsyncStartColumn, True, IsGenerator);
               Result.AddTypeRanges(TypeRanges);
               ValidateStrictFunctionBindingName(Name,
-                TGocciaFunctionExpression(Result), AsyncStartLine,
-                AsyncStartColumn);
+                TGocciaFunctionExpression(Result), NameLine, NameColumn);
               TGocciaFunctionExpression(Result).SourceRange := ExtractSourceRangeLazy(AsyncStartLine, AsyncStartColumn);
               TGocciaFunctionExpression(Result).IsAsync := True;
               TGocciaFunctionExpression(Result).IsGenerator := IsGenerator;
@@ -4748,14 +4820,20 @@ begin
         begin
           Advance;
           Name := '';
+          NameLine := Token.Line;
+          NameColumn := Token.Column;
           if IsIdentifierBindingToken(Peek.TokenType) then
+          begin
             Name := ConsumeIdentifierBinding(
               'Expected generator function name').Lexeme;
+            NameLine := Previous.Line;
+            NameColumn := Previous.Column;
+          end;
           CollectGenericParameters(TypeRanges);
           Result := ParseFunctionBodyExpression(Token.Line, Token.Column, False, True);
           Result.AddTypeRanges(TypeRanges);
           ValidateStrictFunctionBindingName(Name,
-            TGocciaFunctionExpression(Result), Token.Line, Token.Column);
+            TGocciaFunctionExpression(Result), NameLine, NameColumn);
           TGocciaFunctionExpression(Result).SourceRange := ExtractSourceRangeLazy(Token.Line, Token.Column);
           TGocciaFunctionExpression(Result).IsGenerator := True;
           // ES2026 §15.5: GeneratorDeclaration / GeneratorExpression have their own
@@ -4767,16 +4845,22 @@ begin
         else
         begin
           Name := '';
+          NameLine := Token.Line;
+          NameColumn := Token.Column;
           // (let names a function expression outside strict mode code)
           if IsIdentifierBindingToken(Peek.TokenType) or
              (Check(gttLet) and EffectiveNonStrictModeEnabled) then
+          begin
             Name := ConsumeVarBindingName(
               'Expected function name', '').Lexeme;
+            NameLine := Previous.Line;
+            NameColumn := Previous.Column;
+          end;
           CollectGenericParameters(TypeRanges);
           Result := ParseFunctionBodyExpression(Token.Line, Token.Column);
           Result.AddTypeRanges(TypeRanges);
           ValidateStrictFunctionBindingName(Name,
-            TGocciaFunctionExpression(Result), Token.Line, Token.Column);
+            TGocciaFunctionExpression(Result), NameLine, NameColumn);
           TGocciaFunctionExpression(Result).SourceRange := ExtractSourceRangeLazy(Token.Line, Token.Column);
           // ES2026 §15.2: FunctionDeclaration / FunctionExpression have their own
           // `prototype` data property whose `[[Value]]` is a fresh ordinary object
@@ -5760,8 +5844,11 @@ begin
         IsGenerator := True;
       end;
 
-          // Handle spread syntax: ...obj
-      if not IsGetter and not IsSetter and Match(gttSpread) then
+      // Handle spread syntax: ...obj
+      // ES2026 §13.2.5, §15.4: `async`, `*`, `get` and `set` begin a
+      // MethodDefinition, whose ClassElementName cannot be `...`.
+      if not IsAsync and not IsGenerator and not IsGetter and not IsSetter and
+         Match(gttSpread) then
       begin
         // Create a spread expression. Its span starts at the `...`, where
         // the member starts. The span ends at the last token read, so it is
@@ -6777,11 +6864,39 @@ var
   Left: TGocciaExpression;
   NextType: TGocciaTokenType;
 begin
+  // ES2026 §13.15 AssignmentExpression : [+Yield] YieldExpression
+  if (FInGeneratorFunction > 0) and CheckUnescapedIdentifierKeyword(KEYWORD_YIELD) then
+    Exit(ParseYieldExpression);
   Left := Conditional;
   NextType := PeekWithLexicalGoal(glgInputElementDiv).TokenType;
   if (NextType = gttArrow) or (NextType in ASSIGNMENT_OPERATOR_TOKENS) then
     Exit(UnguardedAssignmentRest(Left));
   Result := Left;
+end;
+
+// ES2026 §15.5 YieldExpression :
+//   yield
+//   yield [no LineTerminator here] AssignmentExpression
+//   yield [no LineTerminator here] * AssignmentExpression
+function TGocciaParser.ParseYieldExpression: TGocciaExpression;
+var
+  Operator: TGocciaToken;
+begin
+  Operator := Advance; // consume 'yield'
+  // ES2026 §15.5 yield [no LineTerminator here] * AssignmentExpression:
+  // after a line break `yield` ends, and `*` cannot start what follows.
+  if Check(gttStar) and HasLineTerminatorBetween(Operator, Peek) then
+    raise TGocciaSyntaxError.Create(
+      'Line break between "yield" and "*" is not allowed',
+      Peek.Line, Peek.Column, FFileName, FSourceLines,
+      SSuggestYieldDelegateSameLine);
+  if Match(gttStar) then
+    Result := TGocciaYieldExpression.Create(Assignment, True, Operator.Span)
+  else if CheckSemicolonOrASI or Check(gttRightParen) or
+    Check(gttRightBracket) or Check(gttComma) or Check(gttColon) then
+    Result := TGocciaYieldExpression.Create(nil, False, Operator.Span)
+  else
+    Result := TGocciaYieldExpression.Create(Assignment, False, Operator.Span);
 end;
 
 function TGocciaParser.UnguardedAssignmentRest(const ALeft: TGocciaExpression): TGocciaExpression;
@@ -6809,6 +6924,9 @@ begin
     begin
       Line := TGocciaIdentifierExpression(Left).Line;
       Column := TGocciaIdentifierExpression(Left).Column;
+      if not EffectiveNonStrictModeEnabled then
+        RejectEvalOrArgumentsBinding(TGocciaIdentifierExpression(Left).Name,
+          Line, Column);
       SetLength(Parameters, 1);
       Parameters[0].Name := TGocciaIdentifierExpression(Left).Name;
       Parameters[0].IsPattern := False;
@@ -6976,7 +7094,7 @@ begin
 
   // Class name is optional in class expressions
   if Check(gttIdentifier) then
-    Name := ConsumeIdentifierBinding('Expected class name').Lexeme
+    Name := ConsumeClassBindingName('Expected class name', '').Lexeme
   else
     Name := ''; // Anonymous class
 
@@ -9268,8 +9386,8 @@ begin
     Exit;
   end;
   FunctionExpr.AddTypeRanges(TypeParameters);
-  ValidateStrictFunctionBindingName(NameToken.Lexeme, FunctionExpr, Line,
-    Column);
+  ValidateStrictFunctionBindingName(NameToken.Lexeme, FunctionExpr,
+    NameToken.Line, NameToken.Column);
   FunctionExpr.SourceRange := ExtractSourceRangeLazy(Line, Column);
   FunctionExpr.IsAsync := AIsAsync;
   FunctionExpr.IsGenerator := AIsGenerator;
@@ -9525,7 +9643,7 @@ begin
   Line := Previous.Line;
   Column := Previous.Column;
 
-  Name := ConsumeIdentifierBinding('Expected class name',
+  Name := ConsumeClassBindingName('Expected class name',
     SSuggestProvideClassName).Lexeme;
   ClassDef := ParseClassBody(Name);
   ClassDef.SourceRange := ExtractSourceRangeLazy(Line, Column);
@@ -9655,7 +9773,7 @@ begin
   Line := Previous.Line;
   Column := Previous.Column;
 
-  Name := ConsumeIdentifierBinding('Expected class name',
+  Name := ConsumeClassBindingName('Expected class name',
     SSuggestProvideClassName).Lexeme;
   ClassDef := ParseClassBody(Name);
   ClassDef.SourceRange := ExtractSourceRangeLazy(Line, Column);
@@ -9944,8 +10062,13 @@ begin
           ImportedName := ImportedNameToken.Lexeme;
 
           if Match(gttAs) then
-            LocalName := ConsumeImportBinding('Expected local name after "as"',
-              SSuggestProvideLocalName).Lexeme
+          begin
+            if IsErasedEvalOrArgumentsSpecifier(IsTypeOnlyBinding, Peek) then
+              LocalName := Advance.Lexeme
+            else
+              LocalName := ConsumeImportBinding('Expected local name after "as"',
+                SSuggestProvideLocalName).Lexeme;
+          end
           else if ImportedNameToken.TokenType = gttString then
             raise TGocciaSyntaxError.Create(
               'String-literal import names require "as" and a local identifier',
@@ -9954,7 +10077,8 @@ begin
               SSuggestStringImportAs)
           else
           begin
-            ValidateShorthandImportBinding(ImportedNameToken);
+            if not IsErasedEvalOrArgumentsSpecifier(IsTypeOnlyBinding, ImportedNameToken) then
+              ValidateShorthandImportBinding(ImportedNameToken);
             LocalName := ImportedName;
           end;
 
@@ -10024,8 +10148,13 @@ begin
       ImportedName := ImportedNameToken.Lexeme;
 
       if Match(gttAs) then
-        LocalName := ConsumeImportBinding('Expected local name after "as"',
-          SSuggestProvideLocalName).Lexeme
+      begin
+        if IsErasedEvalOrArgumentsSpecifier(IsTypeOnlyBinding, Peek) then
+          LocalName := Advance.Lexeme
+        else
+          LocalName := ConsumeImportBinding('Expected local name after "as"',
+            SSuggestProvideLocalName).Lexeme;
+      end
       else if ImportedNameToken.TokenType = gttString then
         raise TGocciaSyntaxError.Create(
           'String-literal import names require "as" and a local identifier',
@@ -10034,7 +10163,8 @@ begin
           SSuggestStringImportAs)
       else
       begin
-        ValidateShorthandImportBinding(ImportedNameToken);
+        if not IsErasedEvalOrArgumentsSpecifier(IsTypeOnlyBinding, ImportedNameToken) then
+          ValidateShorthandImportBinding(ImportedNameToken);
         LocalName := ImportedName;
       end;
 
@@ -10790,10 +10920,19 @@ begin
         Continue;
       end;
 
+      // ES2026 §15.7 ClassElement: `static` has no [no LineTerminator here]
+      // restriction, so it names the member only when the next token cannot
+      // continue a static element: `=` and `;` by §15.7, `(` by §15.4
+      // MethodDefinition, `}` because a semicolon is always inserted before
+      // it (§12.10.1), `<`, `:` and `?` as TypeScript reads them, and under
+      // ASI `@` on a new line, because a decorator cannot follow `static`
+      // (decorators proposal) and ASI ends the field named `static` there.
       if IsStatic and
          (Check(gttLeftParen) or Check(gttLess) or Check(gttAssign) or
           Check(gttSemicolon) or Check(gttColon) or Check(gttQuestion) or
-          (FAutomaticSemicolonInsertion and HasLineTerminatorBeforePeek)) then
+          Check(gttRightBrace) or
+          (FAutomaticSemicolonInsertion and HasLineTerminatorBeforePeek and
+           Check(gttAt))) then
       begin
         IsStatic := False;
         MemberName := KEYWORD_STATIC;
@@ -16441,6 +16580,13 @@ begin
         RestSpan := Previous.Span;
         Pattern := ParsePattern;
         Elements.Add(TGocciaRestDestructuringPattern.Create(Pattern, RestSpan));
+        // ES2026 §14.3.3: BindingRestElement ends ArrayBindingPattern with no
+        // trailing comma or further elements.
+        if Check(gttComma) then
+          raise TGocciaSyntaxError.Create('Rest element must be the last element',
+            RestSpan.StartLine, RestSpan.StartColumn, FFileName, FSourceLines,
+            SSuggestDestructuringRestLast);
+        Break;
       end
       else
       begin
@@ -16503,6 +16649,13 @@ begin
         Pattern := ParsePattern;
         Prop := TGocciaDestructuringProperty.Create('', TGocciaRestDestructuringPattern.Create(Pattern, RestSpan));
         Properties.Add(Prop);
+        // ES2026 §14.3.3: BindingRestProperty ends ObjectBindingPattern with
+        // no trailing comma or further properties.
+        if Check(gttComma) then
+          raise TGocciaSyntaxError.Create('Rest property must be the last property',
+            RestSpan.StartLine, RestSpan.StartColumn, FFileName, FSourceLines,
+            SSuggestDestructuringRestLast);
+        Break;
       end
       else
       begin
@@ -16660,11 +16813,11 @@ begin
   Result := False;
 end;
 
-// ES2026 13.15.1: in strict code `eval` and `arguments` are not simple assignment targets
+// ES2026 §13.15.1: in strict code `eval` and `arguments` are not simple assignment targets
 procedure TGocciaParser.CheckStrictAssignmentName(const AName: string; const ALine, AColumn: Integer);
 begin
-  if FStrictModeActive and ((AName = 'eval') or (AName = 'arguments')) then
-    raise TGocciaSyntaxError.Create('Unexpected eval or arguments in strict mode', ALine, AColumn, FFileName,
+  if FStrictModeActive and ((AName = IDENTIFIER_EVAL) or (AName = IDENTIFIER_ARGUMENTS)) then
+    raise TGocciaSyntaxError.Create(SUnexpectedEvalOrArgumentsInStrictMode, ALine, AColumn, FFileName,
       FSourceLines, SSuggestValidAssignmentTarget);
 end;
 
@@ -16759,8 +16912,11 @@ begin
         else if ArrayExpr.Elements[I] is TGocciaSpreadExpression then
         begin
           // AssignmentRestElement ends the list, without a comma after it or an initializer
-          if (I <> ArrayExpr.Elements.Count - 1) or ArrayExpr.RestFollowedByComma or
-             (TGocciaSpreadExpression(ArrayExpr.Elements[I]).Argument is TGocciaAssignmentExpression) or
+          if (I <> ArrayExpr.Elements.Count - 1) or ArrayExpr.RestFollowedByComma then
+            raise TGocciaSyntaxError.Create('Rest element must be the last element',
+              ArrayExpr.Elements[I].Line, ArrayExpr.Elements[I].Column, FFileName, FSourceLines,
+              SSuggestDestructuringRestLast);
+          if (TGocciaSpreadExpression(ArrayExpr.Elements[I]).Argument is TGocciaAssignmentExpression) or
              (TGocciaSpreadExpression(ArrayExpr.Elements[I]).Argument is TGocciaDestructuringAssignmentExpression) then
             raise TGocciaSyntaxError.Create('Rest element must be the last element',
               ArrayExpr.Elements[I].Line, ArrayExpr.Elements[I].Column, FFileName, FSourceLines,
@@ -16811,8 +16967,11 @@ begin
               if ComputedPair.Key is TGocciaSpreadExpression then
               begin
                 // AssignmentRestProperty ends the list, without a comma after it; its target is not a pattern
-                if (I <> High(ObjectExpr.PropertySourceOrder)) or ObjectExpr.RestFollowedByComma or
-                   (TGocciaSpreadExpression(ComputedPair.Key).Argument is TGocciaArrayExpression) or
+                if (I <> High(ObjectExpr.PropertySourceOrder)) or ObjectExpr.RestFollowedByComma then
+                  raise TGocciaSyntaxError.Create('Rest property must be the last property',
+                    ComputedPair.Key.Line, ComputedPair.Key.Column, FFileName, FSourceLines,
+                    SSuggestDestructuringRestLast);
+                if (TGocciaSpreadExpression(ComputedPair.Key).Argument is TGocciaArrayExpression) or
                    (TGocciaSpreadExpression(ComputedPair.Key).Argument is TGocciaObjectExpression) then
                   raise TGocciaSyntaxError.Create('Rest property must be the last property',
                     ComputedPair.Key.Line, ComputedPair.Key.Column, FFileName, FSourceLines,

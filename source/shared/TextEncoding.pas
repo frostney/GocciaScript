@@ -5,7 +5,9 @@ unit TextEncoding;
 interface
 
 uses
-  SysUtils;
+  SysUtils,
+
+  StringBuffer;
 
 function TryDecodeUTF8(const ABytes: TBytes; out AText: string;
   out AErrorOffset: Integer): Boolean;
@@ -37,14 +39,84 @@ function TryEncodeASCIINullTerminated(const AText: string; out ABytes: TBytes;
   out AErrorOffset: Integer): Boolean;
 function EncodeUTF8WithReplacement(const AText: string): TBytes;
 function CodePointToUTF16(const ACodePoint: Cardinal): string;
+{ Appends AByte to ABuffer percent-encoded: '%' and its two hexadecimal
+  digits in upper case. }
+procedure AppendPercentEncodedByte(var ABuffer: TStringBuffer;
+  const AByte: Byte);
+{ Appends the UTF-8 bytes of the scalar value ACodePoint to ABuffer, each one
+  percent-encoded. A surrogate is not a scalar value: the caller decides what
+  it becomes before the call. }
+procedure AppendPercentEncodedUTF8(var ABuffer: TStringBuffer;
+  const ACodePoint: Cardinal);
 
 implementation
 
-uses
-  StringBuffer;
-
 const
   REPLACEMENT_CHARACTER = Char($FFFD);
+  // Typed WideChar table: an untyped string constant indexes as AnsiChar in
+  // delphiunicode mode and routes every digit through fpc_char_to_uchar.
+  UPPER_HEX_DIGITS: array[0..15] of WideChar = (
+    '0', '1', '2', '3', '4', '5', '6', '7',
+    '8', '9', 'A', 'B', 'C', 'D', 'E', 'F'
+  );
+  HIGH_NIBBLE_SHIFT = 4;
+  LOW_NIBBLE_MASK = $0F;
+  UTF8_ONE_BYTE_MAX_CODE_POINT = $7F;
+  UTF8_TWO_BYTE_MAX_CODE_POINT = $7FF;
+  UTF8_THREE_BYTE_MAX_CODE_POINT = $FFFF;
+  UTF8_TWO_BYTE_PREFIX = $C0;
+  UTF8_THREE_BYTE_PREFIX = $E0;
+  UTF8_FOUR_BYTE_PREFIX = $F0;
+  UTF8_CONTINUATION_PREFIX = $80;
+  UTF8_CONTINUATION_PAYLOAD_MASK = $3F;
+  UTF8_SIX_BIT_SHIFT = 6;
+  UTF8_TWELVE_BIT_SHIFT = 12;
+  UTF8_EIGHTEEN_BIT_SHIFT = 18;
+
+procedure AppendPercentEncodedByte(var ABuffer: TStringBuffer;
+  const AByte: Byte);
+begin
+  ABuffer.AppendChar('%');
+  ABuffer.AppendChar(UPPER_HEX_DIGITS[AByte shr HIGH_NIBBLE_SHIFT]);
+  ABuffer.AppendChar(UPPER_HEX_DIGITS[AByte and LOW_NIBBLE_MASK]);
+end;
+
+procedure AppendPercentEncodedUTF8(var ABuffer: TStringBuffer;
+  const ACodePoint: Cardinal);
+begin
+  if ACodePoint <= UTF8_ONE_BYTE_MAX_CODE_POINT then
+    AppendPercentEncodedByte(ABuffer, Byte(ACodePoint))
+  else if ACodePoint <= UTF8_TWO_BYTE_MAX_CODE_POINT then
+  begin
+    AppendPercentEncodedByte(ABuffer,
+      UTF8_TWO_BYTE_PREFIX or Byte(ACodePoint shr UTF8_SIX_BIT_SHIFT));
+    AppendPercentEncodedByte(ABuffer, UTF8_CONTINUATION_PREFIX or
+      Byte(ACodePoint and UTF8_CONTINUATION_PAYLOAD_MASK));
+  end
+  else if ACodePoint <= UTF8_THREE_BYTE_MAX_CODE_POINT then
+  begin
+    AppendPercentEncodedByte(ABuffer,
+      UTF8_THREE_BYTE_PREFIX or Byte(ACodePoint shr UTF8_TWELVE_BIT_SHIFT));
+    AppendPercentEncodedByte(ABuffer, UTF8_CONTINUATION_PREFIX or
+      Byte((ACodePoint shr UTF8_SIX_BIT_SHIFT) and
+        UTF8_CONTINUATION_PAYLOAD_MASK));
+    AppendPercentEncodedByte(ABuffer, UTF8_CONTINUATION_PREFIX or
+      Byte(ACodePoint and UTF8_CONTINUATION_PAYLOAD_MASK));
+  end
+  else
+  begin
+    AppendPercentEncodedByte(ABuffer,
+      UTF8_FOUR_BYTE_PREFIX or Byte(ACodePoint shr UTF8_EIGHTEEN_BIT_SHIFT));
+    AppendPercentEncodedByte(ABuffer, UTF8_CONTINUATION_PREFIX or
+      Byte((ACodePoint shr UTF8_TWELVE_BIT_SHIFT) and
+        UTF8_CONTINUATION_PAYLOAD_MASK));
+    AppendPercentEncodedByte(ABuffer, UTF8_CONTINUATION_PREFIX or
+      Byte((ACodePoint shr UTF8_SIX_BIT_SHIFT) and
+        UTF8_CONTINUATION_PAYLOAD_MASK));
+    AppendPercentEncodedByte(ABuffer, UTF8_CONTINUATION_PREFIX or
+      Byte(ACodePoint and UTF8_CONTINUATION_PAYLOAD_MASK));
+  end;
+end;
 
 function CodePointToUTF16(const ACodePoint: Cardinal): string;
 var
