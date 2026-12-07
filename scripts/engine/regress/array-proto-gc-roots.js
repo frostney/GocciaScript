@@ -104,8 +104,9 @@ check('flatMap', flatMapOk, 60);
 // argument's stale nursery address. The part assumes that a 5-element array is one 8-byte slot larger than a
 // 4-element one (120 and 112 bytes today: a minimum capacity of four slots at most) and that a 4-element array
 // is at most 24 slots long. Each padding array then moves the argument 8 bytes against the stride of the
-// getter's arrays, and one round in 14 lines the two up. If padding and getter arrays get the same size, or
-// the stride grows past 192 bytes, this part prints ok on a build with the defect.
+// getter's arrays, and one round in 14 lines the two up. With padding and getter arrays of the same size this
+// part prints ok on a build with the defect, and so can other pairs of sizes (5 and 8 elements do today) or a
+// stride past 192 bytes.
 let concatArrayLikeOk = 0;
 for (let r = 0; r < 24; r++) {
   GocciaHost.gc();
