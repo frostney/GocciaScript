@@ -1769,6 +1769,18 @@ begin
   RaiseOffsetEarlyError(IdentErrorText(Kind, N), Coords, Offset, Fallback);
 end;
 
+{ a label's position is its own, not its statement's, whose span starts after the labels }
+procedure RaiseLabelEarlyError(const Msg: UnicodeString; St: TGocciaStatement; Index: Integer); noinline;
+var L, C: Integer;
+begin
+  if St.Span.Coordinates <> nil then
+  begin
+    St.Span.Coordinates.PositionAtOffset(St.LabelOffsets[Index], L, C);
+    RaiseEarlyError(Msg, L, C);
+  end;
+  RaiseEarlyError(Msg, St);
+end;
+
 function AssignTargetNode(E: TGocciaTargetedAssignmentExpression): TGocciaASTNode; inline;
 begin
   if Assigned(E.Target) then Result := E.Target else Result := E;
@@ -5240,19 +5252,18 @@ end;
 { out of line: reading the labels makes string temporaries, an exception
   frame for every statement if it sat in Stmt }
 procedure TCompiler.StmtLabeled(St: TGocciaStatement);
-var I, LblLine, LblCol: Integer; Lbls: TStringList;
+var I, Kind: Integer; Lbls: TStringList;
 begin
   { a label named arguments is not an IdentifierReference: only the reserved-word rules apply to labels;
     AddLabel stores labels innermost first, so walk backwards to report the first offending label in source order }
   for I := St.LabelCount - 1 downto 0 do
     if St.Labels[I] <> 'arguments' then
     begin
-      LblLine := St.LabelLines[I];
-      LblCol := St.LabelColumns[I];
-      CheckIdent(St.Labels[I], LblLine, LblCol);
+      Kind := CheckIdentKind(St.Labels[I]);
+      if Kind <> 0 then RaiseLabelEarlyError(IdentErrorText(Kind, St.Labels[I]), St, I);
       { await is a reserved word in module code (13.1.1) }
       if (Goal = 3) and (St.Labels[I] = 'await') then
-        RaiseEarlyError('Unexpected reserved word ''await''', LblLine, LblCol);
+        RaiseLabelEarlyError('Unexpected reserved word ''await''', St, I);
     end;
   { 14.13.1 / B.3.1: only a plain function declaration can be labelled, and only in non-strict code }
   if (St is TGocciaFunctionDeclaration) and (FS.Tpl^.IsStrict or TGocciaFunctionDeclaration(St).FunctionExpression.IsAsync or

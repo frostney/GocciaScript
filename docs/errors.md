@@ -7,7 +7,7 @@
 - **Error types** -- `Error`, `TypeError`, `ReferenceError`, `RangeError`, `SyntaxError`, `URIError`, `AggregateError`, `SuppressedError`, plus the uncatchable resource ceilings `TimeoutError` (`--timeout`), `InstructionLimitError` (`--max-instructions`) and `MemoryLimitError` (`--max-memory`)
 - **`--max-memory` refuses at the next safe point** -- a full collection that leaves more live than the limit makes the next back edge or call throw a **catchable** `RangeError`, so a script can drop what it holds and go on; eight refusals in a row that free nothing end the run with the **uncatchable** `MemoryLimitError`. An explicit reservation that does not fit, such as an `ArrayBuffer`'s bytes, an array's elements or a built string, is a `RangeError` at once and counts toward the eight, unless it alone is larger than the whole limit ([ADR 0185](adr/0185-g2-refuses-memory-at-the-next-safe-point.md), [ADR 0202](adr/0202-the-memory-limit-counts-keys-and-shapes-and-refuses-sized-allocations-first.md), [ADR 0210](adr/0210-a-refused-reservation-counts-toward-the-memory-limits-end.md))
 - **Engine-integrity faults** -- Not an error type at all: an access violation, a failed internal assertion or another engine fault is never turned into a JavaScript error; it unwinds past every `catch` to the host, because a script cannot meaningfully continue on top of one, and the application stops with an `Engine fault:` diagnostic and exit code `70`. See [ADR 0109](adr/0109-engine-integrity-faults-are-uncatchable.md) and [ADR 0201](adr/0201-every-application-stops-on-an-engine-fault.md)
-- **Parser and early syntax errors** -- Displayed with source context, a caret at the error's position (for a duplicate `export default`, the `export` keyword), and optional suggestion text (e.g., "Use 'let' or 'const' instead")
+- **Parser and early syntax errors** -- Displayed with source context, a caret at the error's position (some errors report the start of the declaration or function they are in rather than the offending name, such as a duplicate `export default`, which reports its `export` keyword), and optional suggestion text (e.g., "Use 'let' or 'const' instead")
 - **Runtime errors** -- Carry `name`, `message`, `stack`, and optional `cause`; catchable with `try`/`catch`/`finally`. A promise left rejected with no handler is reported as an uncaught error and fails the run
 - **Sandbox filesystem errors** -- Use real `Error` objects with Node-shaped `code`, `errno`, `path`, `syscall`, and optional `dest` metadata
 - **Module loading errors** -- Script-visible failures name only the specifier as written; the expanded host path reaches hosts through the typed exception and human-readable CLI output, never through `error.message` (the JSON envelope's `error.fileName` remains a host-side path, as it is for every error type)
@@ -92,7 +92,7 @@ Error.isError({ message: "fake" }); // false — plain objects are not errors
 
 ## Parser Error Display
 
-When the parser or compiler encounters invalid syntax (including compile-time early errors such as duplicate class constructors or duplicate `__proto__` fields), it displays a detailed error with source context. The format includes the error name, message, an optional suggestion, file location, the offending source line, and a caret (`^`) at the error's position (for a duplicate `export default`, the `export` keyword at the start of the declaration):
+When the parser or compiler encounters invalid syntax (including compile-time early errors such as duplicate class constructors or duplicate `__proto__` fields), it displays a detailed error with source context. The format includes the error name, message, an optional suggestion, file location, the offending source line, and a caret (`^`) at the error's position:
 
 ```text
 SyntaxError: Expected ";" after variable declaration
@@ -104,6 +104,8 @@ SyntaxError: Expected ";" after variable declaration
      |             ^
    4 | console.log(z);
 ```
+
+Some errors report the start of the declaration or function they are in rather than the offending name: a duplicate `export default` reports its `export` keyword, and a duplicate parameter the start of its function.
 
 Up to 2 lines of context are shown before and after the error line.
 
