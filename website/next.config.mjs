@@ -63,10 +63,11 @@ const nextConfig = {
     "/api/execute": ["./vendor/**"],
     "/api/test": ["./vendor/**"],
   },
-  // No route handler reads `public/` (its 130 MB of playground engines are
-  // static files), so an accidental whole-project trace cannot carry it into
-  // a function and over Vercel's 250 MB limit (#2661).
-  // `scripts/check-function-traces.ts` checks the result after each build.
+  // No API route handler reads `public/` (its 130 MB of playground engines are
+  // static files; `/install`, which is not under `/api`, reads `install.sh`),
+  // so an accidental whole-project trace cannot carry it into an API function
+  // and over Vercel's 250 MB limit (#2661). `scripts/check-function-traces.ts`
+  // checks every API route's trace after each build.
   outputFileTracingExcludes: {
     "/api/**": ["./public/**"],
   },
