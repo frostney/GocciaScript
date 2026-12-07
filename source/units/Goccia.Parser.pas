@@ -3662,10 +3662,11 @@ begin
       on TGocciaLexerError do
       begin
         // The token after `await` is lexed under the regular-expression
-        // goal, and any lexer error there (`await / 2;`, `await /= 2;`, an
-        // invalid flag in `await /x/zz;`) is one a Script may not have: it
-        // reads the same text as division. Mark top-level await ambiguous so
-        // that detection retries the file as a Script.
+        // goal; a lexer error from scanning `/` as a regular expression
+        // (`await / 2;`, `await /= 2;`, an invalid flag in `await /x/zz;`)
+        // may not occur in a Script, which reads the same text as division.
+        // Mark top-level await ambiguous so that detection retries as a
+        // Script (a lexer error that also fails there reports this one).
         FAmbiguousTopLevelAwait := True;
         raise;
       end;
@@ -8106,20 +8107,76 @@ end;
 procedure TGocciaParser.SkipBalancedParens;
 var
   Depth: Integer;
+  CurrentType: TGocciaTokenType;
+  ScanState: TScanLexicalState;
+  AfterTopLevelAwait: Boolean;
+
+  function NextGoal: TGocciaLexicalGoal;
+  begin
+    if ScanState.NeedsOperand or not ScanState.PreviousWasCompleteOperand then
+      Exit(glgInputElementRegExp);
+    Result := glgInputElementDiv;
+  end;
+
 begin
   Consume(gttLeftParen, 'Expected "("',
     SSuggestOpenParenExpression);
   Depth := 1;
-  while not IsAtEnd and (Depth > 0) do
-  begin
-    if Check(gttTemplateHead) or Check(gttTemplate) then
-      SkipTemplateLiteral
-    else
+  AfterTopLevelAwait := False;
+  InitScanLexicalState(ScanState);
+  try
+    while Depth > 0 do
     begin
-      if Check(gttLeftParen) then Inc(Depth)
-      else if Check(gttRightParen) then Dec(Depth);
-      if Depth > 0 then Advance;
+      try
+        CurrentType := PeekWithLexicalGoal(NextGoal).TokenType;
+      except
+        on TGocciaLexerError do
+        begin
+          if AfterTopLevelAwait then
+            FAmbiguousTopLevelAwait := True;
+          raise;
+        end;
+      end;
+      if CurrentType = gttEOF then
+        Break;
+      if CurrentType in [gttTemplateHead, gttTemplate] then
+      begin
+        AfterTopLevelAwait := False;
+        SkipTemplateLiteral;
+        FinishScanTemplate(ScanState);
+      end
+      else
+      begin
+        if CurrentType = gttLeftParen then
+          Inc(Depth)
+        else if CurrentType = gttRightParen then
+          Dec(Depth);
+        if Depth > 0 then
+        begin
+          AfterTopLevelAwait := False;
+          AdvanceScanLexicalState(ScanState, CurrentType);
+          if (CurrentType = gttIdentifier) and
+             not (Previous.TokenType in [gttDot, gttOptionalChaining, gttHash]) then
+          begin
+            if CheckUnescapedIdentifierKeyword(KEYWORD_AWAIT) then
+            begin
+              if IsAwaitOperatorContext then
+                AfterTopLevelAwait := FDetectModuleGoal and
+                  not FScriptAwaitFallback and (FFunctionDepth = 0) and
+                  (FStaticBlockFunctionDepth < 0)
+              else
+                ScanState.PreviousWasCompleteOperand := True;
+            end
+            else if CheckUnescapedIdentifierKeyword(KEYWORD_YIELD) and
+                    (FInGeneratorFunction = 0) then
+              ScanState.PreviousWasCompleteOperand := True;
+          end;
+          Advance;
+        end;
+      end;
     end;
+  finally
+    EndScanLexicalState(ScanState);
   end;
   Consume(gttRightParen, 'Expected ")"',
     SSuggestCloseParenExpression);
@@ -8428,6 +8485,7 @@ var
   TargetEnd: Integer;
   SavedCurrent: Integer;
   AfterLeftParen: Integer;
+  DroppedGoalSensitiveAfterAwait: Boolean;
   Token: TGocciaToken;
 begin
   Line := Previous.Line;
@@ -8463,7 +8521,7 @@ begin
     // `for (await using x = …; …)` head before it rewinds to parse one
     // (ParseTraditionalForBody): its LexicalDeclaration is [+Await] grammar
     // too (ES2027 §14.7.4).
-    if IsAwaitUsingDeclarationStart then
+    if IsAwaitUsingDeclarationStart(DroppedGoalSensitiveAfterAwait) then
     begin
       CheckAwaitStatement('for (await using ...)');
       RefuseAwaitUsingInSyncFunction;
@@ -8689,7 +8747,11 @@ begin
         Exit;
       end;
     end
-    else if not Check(gttSemicolon) then
+    // When IsAwaitUsingDeclarationStart handed a goal-sensitive `/` or `/=`
+    // back after `await`, `await / ...` cannot be a for-in or for-of target:
+    // skip the target attempt so `Call` neither validates `await` as an
+    // identifier nor leaves a division token ahead of the fallback.
+    else if not Check(gttSemicolon) and not DroppedGoalSensitiveAfterAwait then
     begin
       RewindTo(SavedCurrent);
       if FTraditionalForLoopsEnabled and LooksLikeTraditionalForHeader then
