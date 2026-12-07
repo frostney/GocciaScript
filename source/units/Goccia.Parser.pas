@@ -11068,13 +11068,44 @@ var
   IsAbstract, IsAccessor: Boolean;
   IsAsync: Boolean;
   IsGenerator: Boolean;
-  PresetMemberName: Boolean;
   MemberStartLine, MemberStartColumn: Integer;
   MemberSourceLine, MemberSourceColumn: Integer;
   TypePair: TStringStringMap.TKeyValuePair;
   SavedStrictModeActive: Boolean;
   SavedStrictModeSourceActive: Boolean;
   BodyParsed: Boolean;
+
+  // Whether the token after the current keyword can only follow a class
+  // member's name, making the keyword itself the member's name rather than a
+  // modifier: `=` and `;` (ES2026 §15.7), `(` (ES2026 §15.4 MethodDefinition),
+  // `}` (semicolon always inserted before it, ES2026 §12.10.1), and `<`, `:`,
+  // `?` (TypeScript type parameters, annotations, and optional members).
+  function NextTokenFollowsClassMemberName: Boolean;
+  begin
+    EnsureToken(FCurrent, DefaultLexicalGoal);
+    EnsureToken(FCurrent + 1, glgInputElementRegExp);
+    if FCurrent + 1 >= FTokens.Count then
+      Exit(False);
+    Result := FTokens[FCurrent + 1].TokenType in [
+      gttLeftParen, gttLess, gttAssign, gttSemicolon,
+      gttColon, gttQuestion, gttRightBrace
+    ];
+  end;
+
+  // ES2026 §15.7 ClassElement: `static` has no [no LineTerminator here]
+  // restriction, so it names the member only when the next token cannot
+  // continue a static element, or under ASI before `@` on a new line:
+  // TC39 Decorators §15.7 ClassElement : DecoratorList(opt) `static` ...
+  // puts an element's decorators before `static`, never after it.
+  function IsStaticModifierStart: Boolean;
+  begin
+    Result := Check(gttStatic) and
+      not NextTokenFollowsClassMemberName and
+      not (FAutomaticSemicolonInsertion and
+        (FCurrent + 1 < FTokens.Count) and
+        HasLineTerminatorBetween(Peek, FTokens[FCurrent + 1]) and
+        (FTokens[FCurrent + 1].TokenType = gttAt));
+  end;
 begin
   SetLength(Elements, 0);
   SetLength(FieldOrder, 0);
@@ -11176,48 +11207,33 @@ begin
       MemberSourceLine := MemberStartLine;
       MemberSourceColumn := MemberStartColumn;
 
-      IsStatic := Match(gttStatic);
-      PresetMemberName := False;
-
-      // ES2026 §15.7 ClassStaticBlock : static { ClassStaticBlockBody }
-      if IsStatic and Check(gttLeftBrace) then
+      IsStatic := False;
+      if IsStaticModifierStart then
       begin
-        if Length(MemberDecorators) > 0 then
-          raise TGocciaSyntaxError.Create(
-            'Decorators cannot be applied to static blocks',
-            Peek.Line, Peek.Column, FFileName, FSourceLines,
-            SSuggestStaticBlockNoDecorators);
-        Consume(gttLeftBrace, 'Expected "{" after "static"',
-          SSuggestOpenBraceClassBody);
-        SetLength(Elements, Length(Elements) + 1);
-        Elements[High(Elements)].Kind := cekStaticBlock;
-        Elements[High(Elements)].Name := '';
-        Elements[High(Elements)].IsStatic := True;
-        Elements[High(Elements)].IsPrivate := False;
-        Elements[High(Elements)].IsComputed := False;
-        Elements[High(Elements)].ComputedKeyExpression := nil;
-        Elements[High(Elements)].Decorators := nil;
-        Elements[High(Elements)].StaticBlockBody := ParseClassStaticBlockBody;
-        Continue;
-      end;
+        Advance;
+        IsStatic := True;
 
-      // ES2026 §15.7 ClassElement: `static` has no [no LineTerminator here]
-      // restriction, so it names the member only when the next token cannot
-      // continue a static element: `=` and `;` by §15.7, `(` by §15.4
-      // MethodDefinition, `}` because a semicolon is always inserted before
-      // it (§12.10.1), `<`, `:` and `?` as TypeScript reads them, and under
-      // ASI `@` on a new line, because a decorator cannot follow `static`
-      // (decorators proposal) and ASI ends the field named `static` there.
-      if IsStatic and
-         (Check(gttLeftParen) or Check(gttLess) or Check(gttAssign) or
-          Check(gttSemicolon) or Check(gttColon) or Check(gttQuestion) or
-          Check(gttRightBrace) or
-          (FAutomaticSemicolonInsertion and HasLineTerminatorBeforePeek and
-           Check(gttAt))) then
-      begin
-        IsStatic := False;
-        MemberName := KEYWORD_STATIC;
-        PresetMemberName := True;
+        // ES2026 §15.7 ClassStaticBlock : static { ClassStaticBlockBody }
+        if Check(gttLeftBrace) then
+        begin
+          if Length(MemberDecorators) > 0 then
+            raise TGocciaSyntaxError.Create(
+              'Decorators cannot be applied to static blocks',
+              Peek.Line, Peek.Column, FFileName, FSourceLines,
+              SSuggestStaticBlockNoDecorators);
+          Consume(gttLeftBrace, 'Expected "{" after "static"',
+            SSuggestOpenBraceClassBody);
+          SetLength(Elements, Length(Elements) + 1);
+          Elements[High(Elements)].Kind := cekStaticBlock;
+          Elements[High(Elements)].Name := '';
+          Elements[High(Elements)].IsStatic := True;
+          Elements[High(Elements)].IsPrivate := False;
+          Elements[High(Elements)].IsComputed := False;
+          Elements[High(Elements)].ComputedKeyExpression := nil;
+          Elements[High(Elements)].Decorators := nil;
+          Elements[High(Elements)].StaticBlockBody := ParseClassStaticBlockBody;
+          Continue;
+        end;
       end;
 
       // TypeScript's member modifiers, erased. A word is the member's name
@@ -11228,9 +11244,7 @@ begin
         ((Peek.Lexeme = KEYWORD_PUBLIC) or (Peek.Lexeme = KEYWORD_PROTECTED) or (Peek.Lexeme = KEYWORD_PRIVATE) or
          (Peek.Lexeme = KEYWORD_READONLY) or (Peek.Lexeme = KEYWORD_OVERRIDE) or (Peek.Lexeme = KEYWORD_ABSTRACT)) do
       begin
-        if CheckNext(gttLeftParen) or CheckNext(gttLess) or CheckNext(gttAssign) or
-           CheckNext(gttSemicolon) or CheckNext(gttColon) or CheckNext(gttQuestion) or
-           CheckNext(gttRightBrace) or
+        if NextTokenFollowsClassMemberName or
            (FAutomaticSemicolonInsertion and (FCurrent + 1 < FTokens.Count) and
             HasLineTerminatorBetween(Peek, FTokens[FCurrent + 1])) then
           Break;
@@ -11239,23 +11253,23 @@ begin
         Advance;
       end;
 
-      if not IsStatic and Check(gttStatic) then
-        IsStatic := Match(gttStatic);
-
-      if not PresetMemberName then
+      if not IsStatic and IsStaticModifierStart then
       begin
-        MemberSourceLine := Peek.Line;
-        MemberSourceColumn := Peek.Column;
+        Advance;
+        IsStatic := True;
       end;
 
-      if CheckUnescapedIdentifierKeyword(KEYWORD_ACCESSOR) then
-        EnsureToken(FCurrent + 1, glgInputElementRegExp);
+      MemberSourceLine := Peek.Line;
+      MemberSourceColumn := Peek.Column;
+
+      // TC39 Decorators §15.7 FieldDefinition :
+      //   `accessor` [no LineTerminator here] ClassElementName Initializer(opt)
+      // `accessor` is the modifier unless the next token can only follow a
+      // member's name or comes after a line break.
       if CheckUnescapedIdentifierKeyword(KEYWORD_ACCESSOR) and
+         not NextTokenFollowsClassMemberName and
          (FCurrent + 1 < FTokens.Count) and
-         not HasLineTerminatorBetween(Peek, FTokens[FCurrent + 1]) and
-         not CheckNext(gttLeftParen) and not CheckNext(gttColon) and
-         not CheckNext(gttLess) and
-         not CheckNext(gttSemicolon) and not CheckNext(gttAssign) then
+         not HasLineTerminatorBetween(Peek, FTokens[FCurrent + 1]) then
       begin
         Advance;
         IsAccessor := True;
@@ -11287,22 +11301,17 @@ begin
       IsComputed := False;
       ComputedKeyExpression := nil;
 
-      if PresetMemberName then
-      begin
-      end
-      else if not IsAccessor and CheckUnescapedIdentifierKeyword(KEYWORD_GET) and
+      if not IsAccessor and CheckUnescapedIdentifierKeyword(KEYWORD_GET) and
         CheckNext(gttStar) and (FCurrent + 1 < FTokens.Count) and
         HasLineTerminatorBetween(Peek, FTokens[FCurrent + 1]) then
       begin
         MemberName := Advance.Lexeme;
-        PresetMemberName := True;
       end
       else if not IsAccessor and CheckUnescapedIdentifierKeyword(KEYWORD_SET) and
         CheckNext(gttStar) and (FCurrent + 1 < FTokens.Count) and
         HasLineTerminatorBetween(Peek, FTokens[FCurrent + 1]) then
       begin
         MemberName := Advance.Lexeme;
-        PresetMemberName := True;
       end
       // ES2026 §15.4 / §15.5 / §15.6 / §15.8: after `async` or `*`, the member
       // is a method, so `get` and `set` are property names rather than

@@ -886,6 +886,57 @@ console.log("[no LineTerminator here] restrictions...");
       column: 1,
     },
   );
+  assertSyntaxError(
+    "class C {\naccessor\ny = 2;\n}\n",
+    "accessor followed by line break and field without ASI",
+    [],
+    {
+      messageIncludes:
+        'Expected "(" for method, "=" for property assignment, or ";" for property declaration',
+      line: 3,
+      column: 1,
+    },
+  );
+  assertSyntaxError(
+    "const dec = (v) => v;\nclass C {\naccessor @dec x = 1;\n}\n",
+    "accessor followed by decorator on same line under ASI",
+    ["--compat-asi"],
+    {
+      messageIncludes: "Expected method or property name",
+      line: 3,
+      column: 10,
+    },
+  );
+  assertSyntaxError(
+    "const dec = (v) => v;\nclass C {\npublic static @dec x = 1;\n}\n",
+    "public static followed by decorator on same line under ASI",
+    ["--compat-asi"],
+    {
+      messageIncludes: "Expected method or property name",
+      line: 3,
+      column: 15,
+    },
+  );
+  assertSyntaxError(
+    "const dec = (v) => v;\nclass C {\npublic static\n@dec\nx = 1;\n}\n",
+    "public static followed by line break and decorator without ASI",
+    [],
+    {
+      messageIncludes: "Expected method or property name",
+      line: 4,
+      column: 1,
+    },
+  );
+  assertSyntaxError(
+    "class C { public static {} }\n",
+    "public static followed by static block",
+    [],
+    {
+      messageIncludes: "Expected method or property name",
+      line: 1,
+      column: 25,
+    },
+  );
 
   // ES2026 §15.5 and §12.10.1: under ASI, a bare yield ends at the line break,
   // so tokens that cannot start a statement (and binary + / - where no
