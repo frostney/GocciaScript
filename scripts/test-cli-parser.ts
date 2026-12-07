@@ -9,7 +9,7 @@ import { $ } from "bun";
 import { realpathSync, writeFileSync } from "fs";
 import { join, resolve } from "path";
 import { RUNNER, TESTRUNNER } from "./test-cli/binaries";
-import { assertSyntaxError, normalizeLineEndings, runLoaderJson } from "./test-cli/assertions";
+import { assertSyntaxError, containsLine, normalizeLineEndings, runLoaderJson } from "./test-cli/assertions";
 import { clean, mkdtemp } from "./test-cli/tmpdir";
 
 // -- Error display (SyntaxError with caret and suggestion) ----------------------
@@ -1213,6 +1213,161 @@ console.log("await using outside [+Await] code...");
     const out = normalizeLineEndings(text.stdout.toString() + text.stderr.toString());
     if (text.exitCode === 0 || !out.includes("^") || (hint !== "" && !out.includes(`Suggestion: ${hint}`)))
       throw new Error(`${desc} should show a caret${hint ? ` and the suggestion "${hint}"` : ""}, got: ${out}`);
+  }
+}
+
+// -- Statement-leading await/async before `/` (#2707) -------------------------
+console.log("Statement-leading await/async before `/`...");
+{
+  for (const [desc, source, args, message, line, column] of [
+    ["await / 2 in an async arrow body", "const f = async () => { await / 2; };\n", [],
+      "Unterminated regular expression literal", 1, 38],
+    ["await / 2 in a module with export", "export {}; await / 2;\n", [],
+      "Unterminated regular expression literal", 1, 22],
+    ["await / 2 with explicit --source-type=module", "await / 2;\n", ["--source-type=module"],
+      "Unterminated regular expression literal", 1, 11],
+    ["malformed export async / 2 reports export syntax error, not unterminated regex",
+      "export async / 2;\n", ["--source-type=module"],
+      'Expected "{", "const", "let", or "var" after "export"', 1, 8],
+    // A line that starts with `/` continues the awaited expression, so this
+    // awaits `using / 2 /`, which has no right operand.
+    ["await using, a line break, then /2/; in an async arrow body",
+      "const f = async () => {\n  await using\n  /2/;\n};\n", [],
+      "Expected expression", 3, 6],
+    // In a Script `await` is a name, so `await of` starts a for-of head whose
+    // target is that name, and the `;` is where an expression is missing.
+    ["for (await of; false; ) at the top level of an explicit Script",
+      "for (await of; false; ) {}\n", ["--source-type=script", "--compat-traditional-for-loop"],
+      "Expected expression", 1, 14],
+  ] as const) {
+    const { exitCode, json } = runLoaderJson(source, [...args]);
+    if (exitCode !== 1 || json.error?.type !== "SyntaxError" || json.error?.message !== message ||
+        json.error?.line !== line || json.error?.column !== column)
+      throw new Error(`${desc} should be "${message}" at ${line}:${column}, got ${JSON.stringify(json.error)}`);
+  }
+
+  // Inside a class static block, `await` is an operator (then rejected as a
+  // static-block early error, ES2026 §15.7.1), so `for (await of; false; ) {}`
+  // must stay a traditional for-head whose init is `await of`, not a for-of
+  // head that fails with "Expected expression" at `;`.
+  for (const [desc, source, args] of [
+    ["for (await of; false; ) in a top-level static block with --source-type=script",
+      "class C { static { for (await of; false; ) {} } }\n",
+      ["--source-type=script", "--compat-traditional-for-loop"]],
+    ["for (await of; false; ) in a static block inside a synchronous function",
+      "const f = () => { class C { static { for (await of; false; ) {} } } };\n",
+      ["--source-type=script", "--compat-traditional-for-loop"]],
+  ] as const) {
+    const { exitCode, json } = runLoaderJson(source, [...args]);
+    if (exitCode !== 1 || json.error?.type !== "SyntaxError" ||
+        json.error?.message !== "await is not allowed in a class static block")
+      throw new Error(`${desc} should be "await is not allowed in a class static block", got ${JSON.stringify(json.error)}`);
+  }
+
+  // With --warning-unsupported-features, a traditional for(;;) header starting
+  // with `await` followed by `/` must skip the loop with its warning and run
+  // the code after it, in both [+Await] (regex) and Script/sync-function
+  // (division) contexts.
+  const traditionalForWarning =
+    "Warning: Traditional 'for(;;)' loops are not supported by default in GocciaScript";
+  for (const [desc, source, args] of [
+    ["for (await /x/g; false;) in an async arrow",
+      'const f = async () => { for (await /x/g; false;) {} console.log("after"); }; f();\n', []],
+    ["for (await /[)]/; false;) in an async arrow",
+      'const f = async () => { for (await /[)]/; false;) {} console.log("after"); }; f();\n', []],
+    ["for (await /x/.test(s); false;) in an async arrow",
+      'const s = "x"; const f = async () => { for (await /x/.test(s); false;) {} console.log("after"); }; f();\n', []],
+    ["for (await newline /x/g; false;) in an async arrow",
+      'const f = async () => { for (await\n/x/g; false;) {} console.log("after"); }; f();\n', []],
+    ["for (await /x/g; false;) in an async function",
+      'const f = async function() { for (await /x/g; false;) {} console.log("after"); }; f();\n',
+      ["--compat-function"]],
+    ["for (await /x/g; false;) at bare top level",
+      'for (await /x/g; false;) {}\nconsole.log("after");\n', []],
+    ["for (await /x/g; false;) in a module with export",
+      'export {};\nfor (await /x/g; false;) {}\nconsole.log("after");\n', []],
+    ["for (await /x/g; false;) with explicit --source-type=module",
+      'for (await /x/g; false;) {}\nconsole.log("after");\n', ["--source-type=module"]],
+    ["for (await /x/g; false;) after top-level await in a detected module",
+      'await 0;\nfor (await /x/g; false;) {}\nconsole.log("after");\n', []],
+    ["for (await /[)]/; false;) in an async arrow inside a module",
+      'export {};\nconst f = async () => { for (await /[)]/; false;) {} console.log("after"); }; f();\n', []],
+    ["for (await /x/g; false;) in an explicit Script",
+      'let await = 10, x = 2, g = 1;\nfor (await /x/g; false;) {}\nconsole.log("after");\n',
+      ["--source-type=script"]],
+    ["for (await / 2; false;) in an explicit Script",
+      'let await = 10;\nfor (await / 2; false;) {}\nconsole.log("after");\n',
+      ["--source-type=script"]],
+    ["for (await / 2 / 5; false;) in an explicit Script",
+      'let await = 20;\nfor (await / 2 / 5; false;) {}\nconsole.log("after");\n',
+      ["--source-type=script"]],
+    ["for (await /x/g; false;) in a synchronous function",
+      'function f(await) { let x = 2, g = 1; for (await /x/g; false;) {} console.log("after"); }\nf(10);\n',
+      ["--compat-function"]],
+    ["for (await / 2; false;) in a detected Script with declared await",
+      'let await = 10;\nfor (await / 2; false;) {}\nconsole.log("after");\n', []],
+    ["for (; yield / 2;) in a non-strict Script outside a generator",
+      'var yield = 10;\nfor (; yield / 2;) {}\nconsole.log("after");\n',
+      ["--source-type=script", "--compat-var", "--compat-non-strict-mode"]],
+  ] as const) {
+    const warningArgs = [...args, "--warning-unsupported-features"];
+    const { exitCode, json } = runLoaderJson(source, warningArgs);
+    if (exitCode !== 0 || json.ok !== true || normalizeLineEndings(json.output) !== "after\n")
+      throw new Error(
+        `${desc} (--warning-unsupported-features) should skip loop and print "after", got exit=${exitCode} json=${JSON.stringify({ ok: json.ok, output: json.output, error: json.error })}`,
+      );
+    const plain = Bun.spawnSync([RUNNER, ...warningArgs], {
+      stdin: new TextEncoder().encode(source),
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const plainOut = `${plain.stdout.toString()}${plain.stderr.toString()}`;
+    if (plain.exitCode !== 0 || !plainOut.includes(traditionalForWarning) ||
+        !containsLine(plain.stdout.toString(), "after"))
+      throw new Error(
+        `${desc} (--warning-unsupported-features) should print warning and "after", got exit=${plain.exitCode} out=${plainOut}`,
+      );
+  }
+
+  // In [+Await] contexts, `for (await / 2; false;) {}` still has an
+  // unterminated regular expression literal even under warning recovery.
+  for (const [desc, source, args, line, column] of [
+    ["for (await / 2; false;) in an async arrow with --warning-unsupported-features",
+      'const f = async () => { for (await / 2; false;) {} console.log("after"); }; f();\n',
+      ["--warning-unsupported-features"], 1, 81],
+    ["for (await / 2; false;) in a module with export and --warning-unsupported-features",
+      'export {};\nfor (await / 2; false;) {}\nconsole.log("after");\n',
+      ["--warning-unsupported-features"], 2, 27],
+    ["for (await / 2; false;) with --source-type=module and --warning-unsupported-features",
+      'for (await / 2; false;) {}\nconsole.log("after");\n',
+      ["--source-type=module", "--warning-unsupported-features"], 1, 27],
+  ] as const) {
+    const { exitCode, json } = runLoaderJson(source, [...args]);
+    if (exitCode !== 1 || json.error?.type !== "SyntaxError" ||
+        json.error?.message !== "Unterminated regular expression literal" ||
+        json.error?.line !== line || json.error?.column !== column)
+      throw new Error(
+        `${desc} should be "Unterminated regular expression literal" at ${line}:${column}, got ${JSON.stringify(json.error)}`,
+      );
+  }
+
+  // The skip over an unsupported statement's parenthesised header reads a `/`
+  // after an operand as division and a `/` where an operand is due as a
+  // regular expression, so a header that divides is skipped with its warning
+  // like any other.
+  for (const [desc, source] of [
+    ["while (a / 2 > 100)", 'let a = 10;\nwhile (a / 2 > 100) {}\nconsole.log("after");\n'],
+    ["do {} while (a / 2 > 100)", 'let a = 10;\ndo {} while (a / 2 > 100);\nconsole.log("after");\n'],
+    ["for (; a / 2 > 100;)", 'let a = 10;\nfor (; a / 2 > 100;) {}\nconsole.log("after");\n'],
+    ["for (; (a) / 2 / a++ > 100;)", 'let a = 10;\nfor (; (a) / 2 / a++ > 100;) {}\nconsole.log("after");\n'],
+    ["while (/[)]/.test(s) && a / 2 > 100)",
+      'let a = 10, s = "q";\nwhile (/[)]/.test(s) && a / 2 > 100) {}\nconsole.log("after");\n'],
+  ] as const) {
+    const { exitCode, json } = runLoaderJson(source, ["--warning-unsupported-features"]);
+    if (exitCode !== 0 || json.ok !== true || normalizeLineEndings(json.output) !== "after\n")
+      throw new Error(
+        `${desc} (--warning-unsupported-features) should be skipped and print "after", got exit=${exitCode} json=${JSON.stringify({ ok: json.ok, output: json.output, error: json.error })}`,
+      );
   }
 }
 

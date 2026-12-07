@@ -434,7 +434,10 @@ type
     function IsForHeadLexicalDeclarationStart: Boolean;
     function StatementIsDirective(const AStatement: TGocciaStatement;
       out AIsUseStrict, AHasStrictForbiddenEscape: Boolean): Boolean;
-    function IsAwaitUsingDeclarationStart: Boolean;
+    function IsAwaitOperatorContext: Boolean;
+    function IsAwaitUsingDeclarationStart: Boolean; overload;
+    function IsAwaitUsingDeclarationStart(
+      out ADroppedGoalSensitiveToken: Boolean): Boolean; overload;
     procedure ValidateAwaitIdentifier(const AToken: TGocciaToken);
     procedure ValidateIdentifierReference(const AToken: TGocciaToken);
     procedure RejectEvalOrArgumentsBinding(const AName: string;
@@ -2792,7 +2795,7 @@ begin
   if not EffectiveNonStrictModeEnabled then
     Exit(True);
 
-  EnsureToken(FCurrent + 1, glgInputElementRegExp);
+  EnsureToken(FCurrent + 1, glgInputElementDiv);
   if FCurrent + 1 >= FTokens.Count then
     Exit(False);
 
@@ -2833,7 +2836,7 @@ begin
   if not EffectiveNonStrictModeEnabled then
     Exit(True);
 
-  EnsureToken(FCurrent + 1, glgInputElementRegExp);
+  EnsureToken(FCurrent + 1, glgInputElementDiv);
   if FCurrent + 1 >= FTokens.Count then
     Exit(False);
 
@@ -2880,26 +2883,69 @@ begin
     (SourceText = #39 + USE_STRICT_DIRECTIVE + #39);
 end;
 
+// ES2026 §15.8 AwaitExpression: `await` is the operator where the grammar's
+// [Await] parameter is set: in an async function (§15.8), in a class static
+// block (§15.7 ClassStaticBlockStatementList) and at the top level of a
+// Module (§16.2). While the source type is still being detected, the top
+// level counts as a Module's until the file is retried as a Script.
+function TGocciaParser.IsAwaitOperatorContext: Boolean;
+begin
+  Result := (FInAsyncFunction > 0) or
+    (FStaticBlockFunctionDepth = FFunctionDepth) or
+    ((FFunctionDepth = 0) and (FModuleSource or
+     (FDetectModuleGoal and not FScriptAwaitFallback)));
+end;
+
 function TGocciaParser.IsAwaitUsingDeclarationStart: Boolean;
 var
-  AwaitToken, UsingToken, BindingToken: TGocciaToken;
+  Ignored: Boolean;
 begin
+  Result := IsAwaitUsingDeclarationStart(Ignored);
+end;
+
+function TGocciaParser.IsAwaitUsingDeclarationStart(
+  out ADroppedGoalSensitiveToken: Boolean): Boolean;
+var
+  AwaitToken, UsingToken, BindingToken: TGocciaToken;
+  SavedLexer: TGocciaLexerCheckpoint;
+begin
+  ADroppedGoalSensitiveToken := False;
   if not CheckUnescapedIdentifierKeyword(KEYWORD_AWAIT) then
     Exit(False);
 
-  EnsureToken(FCurrent + 2, glgInputElementRegExp);
-  if FCurrent + 2 >= FTokens.Count then
+  if Assigned(FLexer) then
+    SavedLexer := FLexer.CreateCheckpoint;
+  // Scan the token after `await` under the division goal so `/` never raises
+  // an unterminated-regex error; drop any goal-sensitive token (`/` or `/=`)
+  // so the committed parser chooses the goal for `+Await` vs identifier code.
+  EnsureToken(FCurrent + 1, glgInputElementDiv);
+  if FCurrent + 1 >= FTokens.Count then
     Exit(False);
 
   AwaitToken := FTokens[FCurrent];
   UsingToken := FTokens[FCurrent + 1];
-  BindingToken := FTokens[FCurrent + 2];
+  if (UsingToken.TokenType <> gttIdentifier) or
+     (UsingToken.Lexeme <> KEYWORD_USING) or
+     UsingToken.ContainsEscape or
+     HasLineTerminatorBetween(AwaitToken, UsingToken) then
+  begin
+    if Assigned(FLexer) and
+       FLexer.HasGoalSensitiveTokenSince(SavedLexer.TokenCount) then
+    begin
+      FLexer.RestoreCheckpoint(SavedLexer);
+      ADroppedGoalSensitiveToken := True;
+    end;
+    Exit(False);
+  end;
 
-  Result := (UsingToken.TokenType = gttIdentifier) and
-    (UsingToken.Lexeme = KEYWORD_USING) and
-    not UsingToken.ContainsEscape and
-    IsIdentifierBindingToken(BindingToken.TokenType) and
-    not HasLineTerminatorBetween(AwaitToken, UsingToken) and
+  // After identifier `using`, `/` divides (`await using / 2`), so the
+  // division goal matches what the expression parser would scan.
+  EnsureToken(FCurrent + 2, glgInputElementDiv);
+  if FCurrent + 2 >= FTokens.Count then
+    Exit(False);
+
+  BindingToken := FTokens[FCurrent + 2];
+  Result := IsIdentifierBindingToken(BindingToken.TokenType) and
     not HasLineTerminatorBetween(UsingToken, BindingToken);
 end;
 
@@ -3635,23 +3681,39 @@ var
   PrivateToken: TGocciaToken;
   PrivateName: string;
   Right: TGocciaExpression;
+  IsAwaitOperand: Boolean;
 begin
   // ES2026 §15.8.2: AwaitExpression is available only with +Await.
   // Detection tries the Module reading first; an explicit Script does not.
   if FDetectModuleGoal and not FScriptAwaitFallback and
      (FFunctionDepth = 0) and (FStaticBlockFunctionDepth < 0) and
-     CheckUnescapedIdentifierKeyword(KEYWORD_AWAIT) and IsAwaitOperandStart then
+     CheckUnescapedIdentifierKeyword(KEYWORD_AWAIT) then
   begin
-    FAmbiguousTopLevelAwait := True;
-    if Assigned(FDeferredAwaitIdentifier) then
-      raise TGocciaSyntaxError.Create('Module code must not use await as an identifier',
-        FDeferredAwaitIdentifier.Line, FDeferredAwaitIdentifier.Column,
-        FFileName, FSourceLines);
+    try
+      IsAwaitOperand := IsAwaitOperandStart;
+    except
+      on TGocciaLexerError do
+      begin
+        // The token after `await` is lexed under the regular-expression
+        // goal; a lexer error from scanning `/` as a regular expression
+        // (`await / 2;`, `await /= 2;`, an invalid flag in `await /x/zz;`)
+        // may not occur in a Script, which reads the same text as division.
+        // Mark top-level await ambiguous so that detection retries as a
+        // Script (a lexer error that also fails there reports this one).
+        FAmbiguousTopLevelAwait := True;
+        raise;
+      end;
+    end;
+    if IsAwaitOperand then
+    begin
+      FAmbiguousTopLevelAwait := True;
+      if Assigned(FDeferredAwaitIdentifier) then
+        raise TGocciaSyntaxError.Create('Module code must not use await as an identifier',
+          FDeferredAwaitIdentifier.Line, FDeferredAwaitIdentifier.Column,
+          FFileName, FSourceLines);
+    end;
   end;
-  if ((FInAsyncFunction > 0) or
-      (FStaticBlockFunctionDepth = FFunctionDepth) or
-      ((FFunctionDepth = 0) and (FModuleSource or
-       (FDetectModuleGoal and not FScriptAwaitFallback)))) and
+  if IsAwaitOperatorContext and
      CheckUnescapedIdentifierKeyword(KEYWORD_AWAIT) and
      IsAwaitOperandStart then
   begin
@@ -4705,7 +4767,9 @@ begin
 
         // async arrow function: async (params) => body
         if (Name = KEYWORD_ASYNC) and not Token.ContainsEscape and
-           not HasLineTerminatorBetween(Token, Peek) and Check(gttLeftParen) then
+           not HasLineTerminatorBetween(Token,
+             PeekWithLexicalGoal(glgInputElementDiv)) and
+           CheckWithLexicalGoal(gttLeftParen, glgInputElementDiv) then
         begin
           Advance; // consume '('
           if IsArrowFunction() then
@@ -7241,6 +7305,7 @@ var
   Decorators: TGocciaDecoratorList;
   AtTopLevel: Boolean;
   DeclarationToken: TGocciaToken;
+  DroppedGoalSensitiveAfterAwait: Boolean;
 
   // ES2026 §16.2: an ImportDeclaration or ExportDeclaration is a ModuleItem,
   // so one inside a block, a function body or another statement is a
@@ -7347,6 +7412,7 @@ var
   end;
 begin
   AtTopLevel := FTopLevelStatement;
+  DroppedGoalSensitiveAfterAwait := False;
   { a block first: no other statement starts with "{", and the checks below cost a token lookup each }
   if Match(gttLeftBrace) then
     Exit(BlockStatement);
@@ -7448,9 +7514,9 @@ begin
     Result := FunctionStatement(False, Check(gttStar))
   // `async:` is a LabelledStatement, handled by the label branch below.
   else if CheckUnescapedIdentifierKeyword(KEYWORD_ASYNC) and
-          not CheckNextWithLexicalGoal(gttColon, glgInputElementRegExp) then
+          not CheckNextWithLexicalGoal(gttColon, glgInputElementDiv) then
   begin
-    EnsureToken(FCurrent + 1, glgInputElementRegExp);
+    EnsureToken(FCurrent + 1, glgInputElementDiv);
     if (FCurrent + 1 >= FTokens.Count) or
        (FTokens[FCurrent + 1].TokenType <> gttFunction) then
     begin
@@ -7513,12 +7579,17 @@ begin
   // TC39 Explicit Resource Management: await using x = expr;
   // Detect only the declaration form here so script labels like `await:`
   // still reach LabelledStatement parsing.
-  else if IsAwaitUsingDeclarationStart then
+  else if IsAwaitUsingDeclarationStart(DroppedGoalSensitiveAfterAwait) then
   begin
     CheckAwaitStatement('await using');
     RefuseAwaitUsingInSyncFunction;
     Result := UsingStatement;
   end
+  // When IsAwaitUsingDeclarationStart dropped a goal-sensitive `/` or `/=`
+  // after `await`, go straight to ExpressionStatement before the label check
+  // below can scan it under the division goal.
+  else if DroppedGoalSensitiveAfterAwait then
+    Result := ExpressionStatement
   else if IsInvalidConciseMethodStatementStart then
     raise TGocciaSyntaxError.Create('Method definitions are only valid inside object literals or class bodies',
       Peek.Line, Peek.Column, FFileName, FSourceLines,
@@ -8102,20 +8173,76 @@ end;
 procedure TGocciaParser.SkipBalancedParens;
 var
   Depth: Integer;
+  CurrentType: TGocciaTokenType;
+  ScanState: TScanLexicalState;
+  AfterTopLevelAwait: Boolean;
+
+  function NextGoal: TGocciaLexicalGoal;
+  begin
+    if ScanState.NeedsOperand or not ScanState.PreviousWasCompleteOperand then
+      Exit(glgInputElementRegExp);
+    Result := glgInputElementDiv;
+  end;
+
 begin
   Consume(gttLeftParen, 'Expected "("',
     SSuggestOpenParenExpression);
   Depth := 1;
-  while not IsAtEnd and (Depth > 0) do
-  begin
-    if Check(gttTemplateHead) or Check(gttTemplate) then
-      SkipTemplateLiteral
-    else
+  AfterTopLevelAwait := False;
+  InitScanLexicalState(ScanState);
+  try
+    while Depth > 0 do
     begin
-      if Check(gttLeftParen) then Inc(Depth)
-      else if Check(gttRightParen) then Dec(Depth);
-      if Depth > 0 then Advance;
+      try
+        CurrentType := PeekWithLexicalGoal(NextGoal).TokenType;
+      except
+        on TGocciaLexerError do
+        begin
+          if AfterTopLevelAwait then
+            FAmbiguousTopLevelAwait := True;
+          raise;
+        end;
+      end;
+      if CurrentType = gttEOF then
+        Break;
+      if CurrentType in [gttTemplateHead, gttTemplate] then
+      begin
+        AfterTopLevelAwait := False;
+        SkipTemplateLiteral;
+        FinishScanTemplate(ScanState);
+      end
+      else
+      begin
+        if CurrentType = gttLeftParen then
+          Inc(Depth)
+        else if CurrentType = gttRightParen then
+          Dec(Depth);
+        if Depth > 0 then
+        begin
+          AfterTopLevelAwait := False;
+          AdvanceScanLexicalState(ScanState, CurrentType);
+          if (CurrentType = gttIdentifier) and
+             not (Previous.TokenType in [gttDot, gttOptionalChaining, gttHash]) then
+          begin
+            if CheckUnescapedIdentifierKeyword(KEYWORD_AWAIT) then
+            begin
+              if IsAwaitOperatorContext then
+                AfterTopLevelAwait := FDetectModuleGoal and
+                  not FScriptAwaitFallback and (FFunctionDepth = 0) and
+                  (FStaticBlockFunctionDepth < 0)
+              else
+                ScanState.PreviousWasCompleteOperand := True;
+            end
+            else if CheckUnescapedIdentifierKeyword(KEYWORD_YIELD) and
+                    (FInGeneratorFunction = 0) then
+              ScanState.PreviousWasCompleteOperand := True;
+          end;
+          Advance;
+        end;
+      end;
     end;
+  finally
+    EndScanLexicalState(ScanState);
   end;
   Consume(gttRightParen, 'Expected ")"',
     SSuggestCloseParenExpression);
@@ -8426,6 +8553,7 @@ var
   TargetEnd: Integer;
   SavedCurrent: Integer;
   AfterLeftParen: Integer;
+  DroppedGoalSensitiveAfterAwait: Boolean;
   Token: TGocciaToken;
 begin
   Line := Previous.Line;
@@ -8462,7 +8590,7 @@ begin
     // `for (await using x = …; …)` head before it rewinds to parse one
     // (ParseTraditionalForBody): its LexicalDeclaration is [+Await] grammar
     // too (ES2027 §14.7.4).
-    if IsAwaitUsingDeclarationStart then
+    if IsAwaitUsingDeclarationStart(DroppedGoalSensitiveAfterAwait) then
     begin
       CheckAwaitStatement('for (await using ...)');
       RefuseAwaitUsingInSyncFunction;
@@ -8698,7 +8826,11 @@ begin
         Exit;
       end;
     end
-    else if not Check(gttSemicolon) then
+    // When IsAwaitUsingDeclarationStart handed a goal-sensitive `/` or `/=`
+    // back after `await`, `await / ...` cannot be a for-in or for-of target:
+    // skip the target attempt so `Call` neither validates `await` as an
+    // identifier nor leaves a division token ahead of the fallback.
+    else if not Check(gttSemicolon) and not DroppedGoalSensitiveAfterAwait then
     begin
       RewindTo(SavedCurrent);
       if FTraditionalForLoopsEnabled and LooksLikeTraditionalForHeader then
@@ -8837,9 +8969,30 @@ var
   end;
 
   function AwaitRulesOutTarget: Boolean;
+  var
+    ProbeLexer: TGocciaLexerCheckpoint;
   begin
-    Result := ((FInAsyncFunction > 0) or (FFunctionDepth = 0)) and
-      CheckUnescapedIdentifierKeyword(KEYWORD_AWAIT) and IsAwaitOperandStart;
+    if not IsAwaitOperatorContext or
+       not CheckUnescapedIdentifierKeyword(KEYWORD_AWAIT) then
+      Exit(False);
+
+    if Assigned(FLexer) then
+      ProbeLexer := FLexer.CreateCheckpoint;
+    try
+      Result := IsAwaitOperandStart;
+    except
+      on TGocciaLexerError do
+      begin
+        // This scan only looks ahead. A `/` after `await` that does not lex
+        // as a regular expression (`for (await / 2; false; ) {}`) is no await
+        // operand: give the token back and report no target, so that the
+        // committed parse reaches UnarySlow, whose handler marks top-level
+        // await ambiguous for the Script retry.
+        if Assigned(FLexer) then
+          FLexer.RestoreCheckpoint(ProbeLexer);
+        Exit(False);
+      end;
+    end;
     if not Result then
       Exit;
 
@@ -10524,16 +10677,19 @@ begin
   begin
     Advance;
     MatchAbstractClassModifier;
-    EnsureToken(FCurrent + 1, glgInputElementRegExp);
     // `@` is in the lookahead exclusion of `export default
     // AssignmentExpression` (proposal-decorators): a decorated class after
     // `export default` is a ClassDeclaration.
     DirectDefaultDeclaration := Check(gttClass) or Check(gttAt) or
-      Check(gttFunction) or
-      (Check(gttIdentifier) and (Peek.Lexeme = KEYWORD_ASYNC) and
-      not Peek.ContainsEscape and (FCurrent + 1 < FTokens.Count) and
-      (FTokens[FCurrent + 1].TokenType = gttFunction) and
-      not HasLineTerminatorBetween(Peek, FTokens[FCurrent + 1]));
+      Check(gttFunction);
+    if not DirectDefaultDeclaration and
+       CheckUnescapedIdentifierKeyword(KEYWORD_ASYNC) then
+    begin
+      EnsureToken(FCurrent + 1, glgInputElementDiv);
+      DirectDefaultDeclaration := (FCurrent + 1 < FTokens.Count) and
+        (FTokens[FCurrent + 1].TokenType = gttFunction) and
+        not HasLineTerminatorBetween(Peek, FTokens[FCurrent + 1]);
+    end;
     // ES2026 16.2.3: a HoistableDeclaration or ClassDeclaration ends with its
     // body (`export default function () {}()` does not call it), and any
     // other form is an AssignmentExpression, not a comma expression
@@ -10644,7 +10800,7 @@ begin
 
   // export async function name() { ... }
   if CheckUnescapedIdentifierKeyword(KEYWORD_ASYNC) then
-    EnsureToken(FCurrent + 1, glgInputElementRegExp);
+    EnsureToken(FCurrent + 1, glgInputElementDiv);
   if CheckUnescapedIdentifierKeyword(KEYWORD_ASYNC) and
      (FCurrent + 1 < FTokens.Count) and
      (FTokens[FCurrent + 1].TokenType = gttFunction) then
@@ -16436,7 +16592,7 @@ begin
   SavedCurrent := FCurrent;
   try
     Advance;
-    Result := Check(gttIdentifier);
+    Result := CheckWithLexicalGoal(gttIdentifier, glgInputElementDiv);
   finally
     RewindTo(SavedCurrent);
   end;
