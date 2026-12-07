@@ -59,6 +59,8 @@ const
     '0', '1', '2', '3', '4', '5', '6', '7',
     '8', '9', 'A', 'B', 'C', 'D', 'E', 'F'
   );
+  HIGH_NIBBLE_SHIFT = 4;
+  LOW_NIBBLE_MASK = $0F;
   UTF8_ONE_BYTE_MAX_CODE_POINT = $7F;
   UTF8_TWO_BYTE_MAX_CODE_POINT = $7FF;
   UTF8_THREE_BYTE_MAX_CODE_POINT = $FFFF;
@@ -75,8 +77,8 @@ procedure AppendPercentEncodedByte(var ABuffer: TStringBuffer;
   const AByte: Byte);
 begin
   ABuffer.AppendChar('%');
-  ABuffer.AppendChar(UPPER_HEX_DIGITS[AByte shr 4]);
-  ABuffer.AppendChar(UPPER_HEX_DIGITS[AByte and $0F]);
+  ABuffer.AppendChar(UPPER_HEX_DIGITS[AByte shr HIGH_NIBBLE_SHIFT]);
+  ABuffer.AppendChar(UPPER_HEX_DIGITS[AByte and LOW_NIBBLE_MASK]);
 end;
 
 procedure AppendPercentEncodedUTF8(var ABuffer: TStringBuffer;

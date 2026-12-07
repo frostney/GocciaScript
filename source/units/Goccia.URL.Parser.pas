@@ -1084,7 +1084,7 @@ const
   // Sentinel for EOF
   EOF_CHAR = #0;
 
-// WHATWG URL §4.4 double-dot URL path segment: ".." with either dot as an
+// WHATWG URL §4.1 double-dot URL path segment: ".." with either dot as an
 // ASCII case-insensitive "%2e"
 function IsDoubleDotPathSegment(const ASegment: string): Boolean;
 begin
@@ -1102,7 +1102,7 @@ begin
   end;
 end;
 
-// WHATWG URL §4.4 single-dot URL path segment: "." or an ASCII
+// WHATWG URL §4.1 single-dot URL path segment: "." or an ASCII
 // case-insensitive "%2e"
 function IsSingleDotPathSegment(const ASegment: string): Boolean;
 begin

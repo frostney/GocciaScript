@@ -10415,7 +10415,7 @@ await section("Runner: a waiting request is charged for its URL as percent-encod
 
 await section("Runner: a fetch of a network URL builds no URL object to read its scheme...", async () => {
   // fetch reads the scheme from the string and builds a URL object only for a data: URL. Before #2737 every call
-  // built one and dropped it, about 360 KiB for this URL: twenty refused calls allocated 7.4 MiB, against about
+  // built one and dropped it, about 352 KiB for this URL: twenty refused calls allocated 7.4 MiB, against about
   // 0.5 MiB now, most of it what an empty script allocates.
   const tmp = makeNativeTmp();
   try {

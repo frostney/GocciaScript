@@ -847,7 +847,7 @@
   }
   const hexValue = (c) => (c >= 0x30 && c <= 0x39 ? c - 0x30 : c >= 0x41 && c <= 0x46 ? c - 0x37 : c >= 0x61 && c <= 0x66 ? c - 0x57 : -1);
   // WHATWG URL §4.4: leading C0 controls and spaces are trimmed and ASCII tabs/newlines are removed before checking
-  // the scheme, so skipping non-data: URLs here avoids parsing and allocating a full URL record on every network fetch.
+  // the scheme, so reading the scheme here spares every network fetch a URL object that was built and dropped.
   const DATA_SCHEME = 'data:';
   function hasDataScheme(url) {
     let i = 0;

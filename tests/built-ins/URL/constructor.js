@@ -215,7 +215,7 @@ describe("URL constructor", () => {
     expect(url.pathname).toBe(`text/plain,${"%E2%82%AC".repeat(2000)}`);
   });
 
-  test("long userinfo with multiple @ signs percent-encodes accurately", () => {
+  test("long userinfo with several @ signs keeps the last as the separator and percent-encodes the others", () => {
     const user = "\u20ac".repeat(500);
     const encoded = "%E2%82%AC".repeat(500);
     const withMultipleAt = new URL(`http://${user}@mid:${user}@example.com/`);
@@ -223,12 +223,12 @@ describe("URL constructor", () => {
     expect(withMultipleAt.password).toBe(encoded);
   });
 
-  test("many tabs and newlines in a path are removed accurately", () => {
+  test("a thousand tabs and newlines in a path are all removed", () => {
     const withTabs = new URL(`http://example.com/${"\ta\nb\r".repeat(1000)}`);
     expect(withTabs.pathname).toBe(`/${"ab".repeat(1000)}`);
   });
 
-  test("many path segments serialize accurately", () => {
+  test("a thousand path segments serialize in order", () => {
     const manySegments = new URL(`http://example.com${"/a".repeat(1000)}`);
     expect(manySegments.pathname).toBe("/a".repeat(1000));
   });
