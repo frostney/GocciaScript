@@ -4998,8 +4998,20 @@ begin
   PopRoots(1);
 end;
 
-function LooseEquals(A, B: TValue; var Res: Boolean): Boolean;
+{ 7.2.13 steps 9-10: convert the object operand while rooting the other across ToPrimitive. Cold: keeps the
+  TempRoots/TempTop threadvar lookups out of LooseEquals's prologue on non-object comparisons }
+function LooseEqualsObject(Obj, Other: TValue; ObjFirst: Boolean; var Res: Boolean): Boolean; noinline;
 var P: TValue;
+begin
+  PushRoot(Other);
+  if not ToPrimitiveHint(Obj, phDefault, P) then begin PopRoots(1); Exit(False); end;
+  Other := RootAt(TempTop - 1);
+  PopRoots(1);
+  if ObjFirst then Result := LooseEquals(P, Other, Res)
+  else Result := LooseEquals(Other, P, Res);
+end;
+
+function LooseEquals(A, B: TValue; var Res: Boolean): Boolean;
 begin
   Result := True;
   if IsNullish(A) or IsNullish(B) then
@@ -5021,16 +5033,8 @@ begin
   if IsNumber(A) and IsString(B) then begin Res := NumOf(A) = PrimitiveToNumber(B); Exit; end;
   if IsString(A) and IsNumber(B) then begin Res := PrimitiveToNumber(A) = NumOf(B); Exit; end;
   if IsObject(A) and IsObject(B) then begin Res := A = B; Exit; end;
-  if IsObject(A) then
-  begin
-    if not ToPrimitiveHint(A, phDefault, P) then Exit(False);
-    Exit(LooseEquals(P, B, Res));
-  end;
-  if IsObject(B) then
-  begin
-    if not ToPrimitiveHint(B, phDefault, P) then Exit(False);
-    Exit(LooseEquals(A, P, Res));
-  end;
+  if IsObject(A) then Exit(LooseEqualsObject(A, B, True, Res));
+  if IsObject(B) then Exit(LooseEqualsObject(B, A, False, Res));
   Res := A = B;
 end;
 
