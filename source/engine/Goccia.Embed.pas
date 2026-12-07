@@ -52,8 +52,8 @@ type
     AllocatedBytes: Int64;
     { the heap limit (MaxMemory, else the default ceiling) }
     LimitBytes: Int64;
-    { the collections run, less the one that ends the host's set-up (InstallHost): the engine's own, as the one that
-      ends EngineInit is, so that a run that never collects reports none }
+    { the collections run, less those that ended the engine's set-up (EngineInit's InitIntrinsics) and the host's
+      (InstallHost), which are the engine's own: a run that never collects reports none }
     Collections: Integer;
   end;
 
@@ -112,7 +112,8 @@ type
     FNextRunAbort: IRunAbortSignal;
     FMaxFrames: Integer;
     FHostReady: Boolean;
-    { the minor collections that ended the host's set-up (InstallHost), left out of Memory's count }
+    { the collections that ended the engine's set-up (counted in Create) and the host's (InstallHost), left out of
+      Memory's count }
     FSetUpCollections: Integer;
     FExposeTimers: Boolean;
     FBare: Boolean;
@@ -657,6 +658,8 @@ begin
   FConfigJson := '{}';
   FExposeTimers := True;
   EngineInit;
+  { the heap's counters start at zero with it, so all it has run so far is set-up's (InitIntrinsics ends with one) }
+  FSetUpCollections := GCMinorCount + GCMajorCount;
 end;
 
 function TGocciaEngine.NextRandom(Realm: Integer; out D: Double): Boolean;
