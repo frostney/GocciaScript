@@ -123,73 +123,204 @@ test("split throws TypeError when called on null or undefined", () => {
 const hasGocciaGc =
   typeof Goccia !== "undefined" && typeof Goccia.gc === "function";
 
-const fillNurseryNear = (targetBytes) => {
+// Power-of-two UTF-16 string lengths for probing and filling the nursery without
+// assuming the 8 MiB default. Each string cell is 24 + chars * 2 bytes; after 64
+// cells of size C fit without collecting, the nursery holds at least 64 * C bytes,
+// so the next size 2 * C stays below the 1/16 nursery direct-to-old-space cutoff.
+const nurseryChunkChars = [
+  8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768, 65536,
+  131072, 262144, 524288, 1048576,
+];
+const nurseryChunkCharsDesc = [...nurseryChunkChars].reverse();
+const nurseryBatch = Array.from({ length: 64 });
+const nurseryRefinePasses = [1, 2, 3, 4];
+
+const stringCellBytes = (chars) => 24 + chars * 2;
+
+const fillNurseryBytes = (targetBytes, maxChunkBytes) => {
+  if (targetBytes <= 0) return true;
   const start = Goccia.gc.bytesAllocated;
   let prev = start;
-  for (const _ of Array.from({ length: 34 })) {
-    const chunk = "x".repeat(125000);
-    const cur = Goccia.gc.bytesAllocated;
-    if (cur < prev || cur - start >= targetBytes - 300000 || chunk.length === 0)
-      break;
-    prev = cur;
+  for (const chars of nurseryChunkCharsDesc) {
+    const size = stringCellBytes(chars);
+    if (size > maxChunkBytes) continue;
+    for (const _ of nurseryBatch) {
+      if (prev - start + size > targetBytes) break;
+      "x".repeat(chars);
+      const cur = Goccia.gc.bytesAllocated;
+      if (cur <= prev) return false;
+      prev = cur;
+    }
   }
-  for (const _ of Array.from({ length: 80 })) {
-    const chunk = "x".repeat(2000);
-    const cur = Goccia.gc.bytesAllocated;
-    if (cur < prev || cur - start >= targetBytes || chunk.length === 0) break;
-    prev = cur;
-  }
+  return true;
 };
 
-const nurseryFillTargets = [8340000, 8360000, 8375000];
+const measureNursery = () => {
+  Goccia.gc();
+  const base = Goccia.gc.bytesAllocated;
+  let prev = base;
+  let low = 0;
+  let span = 0;
+  let collected = false;
+
+  for (const chars of nurseryChunkChars) {
+    for (const _ of nurseryBatch) {
+      "x".repeat(chars);
+      const cur = Goccia.gc.bytesAllocated;
+      if (cur <= prev) {
+        low = prev - base;
+        span = stringCellBytes(chars);
+        collected = true;
+        break;
+      }
+      prev = cur;
+    }
+    if (collected) break;
+  }
+
+  if (!collected || low < 1024) return { bytes: low, collected };
+
+  // Narrow [low, low + span] to <= 64 bytes in at most four passes.
+  for (const _ of nurseryRefinePasses) {
+    if (span <= 64) break;
+    const maxSafe = Math.floor(low / 32);
+    const wantedStep = Math.max(40, Math.floor(span / 16));
+    let stepChars = 8;
+    for (const chars of nurseryChunkChars) {
+      const size = stringCellBytes(chars);
+      if (size <= maxSafe && size <= wantedStep) stepChars = chars;
+    }
+    Goccia.gc();
+    const passBase = Goccia.gc.bytesAllocated;
+    let passPrev = passBase;
+    for (const chars of nurseryChunkCharsDesc) {
+      const size = stringCellBytes(chars);
+      if (size > maxSafe) continue;
+      for (const _ of nurseryBatch) {
+        if (passPrev - passBase + size > low) break;
+        "x".repeat(chars);
+        const cur = Goccia.gc.bytesAllocated;
+        if (cur <= passPrev) {
+          low = passPrev - passBase;
+          span = size;
+          passPrev = -1;
+          break;
+        }
+        passPrev = cur;
+      }
+      if (passPrev < 0) break;
+    }
+    if (passPrev < 0) continue;
+    for (const _ of nurseryBatch) {
+      "x".repeat(stepChars);
+      const cur = Goccia.gc.bytesAllocated;
+      if (cur <= passPrev) {
+        low = passPrev - passBase;
+        span = stringCellBytes(stepChars);
+        break;
+      }
+      passPrev = cur;
+    }
+  }
+
+  return { bytes: low, collected };
+};
+
+// Tuned to RegExp split's nursery allocations:
+// - 1024 B headroom for plain/limit splits fits the initial result array (~144 B)
+//   before the loop starts, then overflows during the 50-60 8-char piece allocations
+//   (~2.4-3.4 KiB).
+// - 3200 B headroom for the capturing split lands inside the ~1.4 KiB band of
+//   30-char capture allocations (88 B each) between the 64- and 128-element array
+//   growths, so the collection happens inside the capture allocation rather than
+//   before the capture loop re-reads the subject.
+const plainSplitHeadroomBytes = 1024;
+const captureSplitHeadroomBytes = 3200;
+// Minimum measured nursery size (12 KiB) where freed dead filler (nursery - headroom)
+// always exceeds the ~6.5 KiB live result so bytesAllocated strictly drops across
+// split(). Smaller nurseries (1-8 KiB) and --gc-stress (where every allocation
+// collects and measured bytes stay < 1024) still verify the split output and that
+// collections run, without requiring a net bytesAllocated drop.
+const minDropAssertNurseryBytes = 12288;
+
+const captureSeparator = ":".repeat(30);
+const captureSeparatorRegExp = new RegExp("(" + captureSeparator + ")");
 
 test.runIf(hasGocciaGc)(
-  "String.prototype.split with a RegExp returns all pieces across a collection",
+  "String.prototype.split with a RegExp returns all pieces when a collection runs mid-split",
   () => {
-    for (const target of nurseryFillTargets) {
-      const base = "ab,".repeat(2000) + "ab,";
-      Goccia.gc();
-      const input = base + "z";
-      fillNurseryNear(target);
-      const parts = input.split(/,/);
-      expect(parts.length).toBe(2002);
-      expect(parts[0]).toBe("ab");
-      expect(parts[2000]).toBe("ab");
-      expect(parts[2001]).toBe("z");
+    const nursery = measureNursery();
+    expect(nursery.collected).toBe(true);
+    const base = "abcdefgh,".repeat(60) + "abcdefgh,";
+    Goccia.gc();
+    const input = base + "z";
+    const stayedYoung = fillNurseryBytes(
+      nursery.bytes - plainSplitHeadroomBytes,
+      Math.floor(nursery.bytes / 32)
+    );
+    const before = Goccia.gc.bytesAllocated;
+    const parts = input.split(/,/);
+    const after = Goccia.gc.bytesAllocated;
+    expect(parts.length).toBe(62);
+    expect(parts[0]).toBe("abcdefgh");
+    expect(parts[60]).toBe("abcdefgh");
+    expect(parts[61]).toBe("z");
+    if (nursery.bytes >= minDropAssertNurseryBytes) {
+      expect(stayedYoung).toBe(true);
+      expect(after).toBeLessThan(before);
     }
   }
 );
 
 test.runIf(hasGocciaGc)(
-  "String.prototype.split with a capturing RegExp returns all pieces and captures across a collection",
+  "String.prototype.split with a capturing RegExp returns all pieces and captures when a collection runs mid-split",
   () => {
-    for (const target of nurseryFillTargets) {
-      const base = "a::::".repeat(2000) + "a::::";
-      Goccia.gc();
-      const input = base + "z";
-      fillNurseryNear(target);
-      const parts = input.split(/(::::)/);
-      expect(parts.length).toBe(4003);
-      expect(parts[0]).toBe("a");
-      expect(parts[1]).toBe("::::");
-      expect(parts[4001]).toBe("::::");
-      expect(parts[4002]).toBe("z");
+    const nursery = measureNursery();
+    expect(nursery.collected).toBe(true);
+    const unit = "a" + captureSeparator;
+    const base = unit.repeat(45) + unit;
+    Goccia.gc();
+    const input = base + "z";
+    const stayedYoung = fillNurseryBytes(
+      nursery.bytes - captureSplitHeadroomBytes,
+      Math.floor(nursery.bytes / 32)
+    );
+    const before = Goccia.gc.bytesAllocated;
+    const parts = input.split(captureSeparatorRegExp);
+    const after = Goccia.gc.bytesAllocated;
+    expect(parts.length).toBe(93);
+    expect(parts[0]).toBe("a");
+    expect(parts[1]).toBe(captureSeparator);
+    expect(parts[91]).toBe(captureSeparator);
+    expect(parts[92]).toBe("z");
+    if (nursery.bytes >= minDropAssertNurseryBytes) {
+      expect(stayedYoung).toBe(true);
+      expect(after).toBeLessThan(before);
     }
   }
 );
 
 test.runIf(hasGocciaGc)(
-  "String.prototype.split with a RegExp and limit returns all pieces up to the limit across a collection",
+  "String.prototype.split with a RegExp and limit returns all pieces up to the limit when a collection runs mid-split",
   () => {
-    for (const target of nurseryFillTargets) {
-      const base = "ab,".repeat(2000) + "ab,";
-      Goccia.gc();
-      const input = base + "z";
-      fillNurseryNear(target);
-      const parts = input.split(/,/, 2000);
-      expect(parts.length).toBe(2000);
-      expect(parts[0]).toBe("ab");
-      expect(parts[1999]).toBe("ab");
+    const nursery = measureNursery();
+    expect(nursery.collected).toBe(true);
+    const base = "abcdefgh,".repeat(60) + "abcdefgh,";
+    Goccia.gc();
+    const input = base + "z";
+    const stayedYoung = fillNurseryBytes(
+      nursery.bytes - plainSplitHeadroomBytes,
+      Math.floor(nursery.bytes / 32)
+    );
+    const before = Goccia.gc.bytesAllocated;
+    const parts = input.split(/,/, 50);
+    const after = Goccia.gc.bytesAllocated;
+    expect(parts.length).toBe(50);
+    expect(parts[0]).toBe("abcdefgh");
+    expect(parts[49]).toBe("abcdefgh");
+    if (nursery.bytes >= minDropAssertNurseryBytes) {
+      expect(stayedYoung).toBe(true);
+      expect(after).toBeLessThan(before);
     }
   }
 );

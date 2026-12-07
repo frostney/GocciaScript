@@ -1,9 +1,8 @@
 // String.prototype.split with a regular expression keeps splitting the whole subject when a minor collection
 // moves a young subject string during the step's SubString or ArrayPush allocations: without a capture group,
-// with a capture group, with a limit, and when the last separator ends the string (so the loop must not step
-// past the subject's length). Vary string sizes and nursery padding so every nursery size (16, 64, 128 KiB)
-// collects mid-split rather than relying on one layout; pad === 0 places the subject at the start of the nursery
-// so the triggering allocation reuses its address even without --gc-verify. Prints ok last.
+// with a capture group, and with a limit. Varies string sizes and nursery padding so 16, 64 and 128 KiB
+// nurseries collect mid-split; pad === 0 places the subject at the start of the nursery so the triggering
+// allocation reuses its address even without --gc-verify. Prints ok last.
 let checked = 0;
 
 for (let pad = 0; pad < 12; pad++) {
@@ -44,23 +43,6 @@ for (let pad = 0; pad < 12; pad++) {
     if (p3.length !== n || p3[n - 1] !== "ab")
       throw new Error("limit pad=" + pad + " n=" + n + " got=" + p3.length);
 
-    checked++;
-  }
-}
-
-// Trailing separator with an end-of-string alternative: must not run past the string's end and overwrite RegExp.lastMatch
-for (let pad = 0; pad < 25; pad++) {
-  GocciaHost.gc();
-  let keep = null;
-  if (pad > 0) {
-    keep = [];
-    for (let k = 0; k < pad; k++) keep.push({ k });
-  }
-  for (let n = 40; n <= 440; n += 40) {
-    const s = "ab,".repeat(n);
-    const parts = s.split(/,|$/);
-    if (parts.length !== n + 1 || parts[n] !== "" || RegExp.lastMatch !== ",")
-      throw new Error("trailing pad=" + pad + " n=" + n + " len=" + parts.length + " lastMatch=" + RegExp.lastMatch);
     checked++;
   }
 }

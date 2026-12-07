@@ -1374,6 +1374,7 @@ begin
   A := NewArray(0, 8);
   PushRoot(MkPtr(A));
   S := StrOf(Args[0]);
+  { S can move when a collection runs, and a string's length never changes }
   SLen := S^.Len;
   if Lim = 0 then begin Res := RootAt(TempTop - 1); PopRoots(1); Exit(True); end;
   if SLen = 0 then
