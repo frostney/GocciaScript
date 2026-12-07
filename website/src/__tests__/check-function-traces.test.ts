@@ -34,6 +34,7 @@ describe("traceViolations", () => {
     "src/lib/goccia-api.ts",
     "scripts/fetch-binaries.ts",
     "package.json",
+    "../docs/index.md",
   ])("a trace that reaches %s is a whole-project trace", (stray) => {
     const problems = traceViolations([
       {

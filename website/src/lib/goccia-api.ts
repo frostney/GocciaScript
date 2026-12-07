@@ -52,8 +52,9 @@ import { getVendorManifest } from "@/lib/vendor-manifest-server";
 // Turbopack traces a `spawn` imported from `node:child_process` as a file
 // reference, and a binary path chosen at request time makes it trace the
 // whole project into the function, `public/` included (#2661); it ignores
-// `turbopackIgnore` on child_process calls. The binaries reach the function
-// through `outputFileTracingIncludes` instead, so the tracer is kept away.
+// `turbopackIgnore` on child_process calls (vercel/next.js#95125). The
+// binaries reach the function through `outputFileTracingIncludes` instead, so
+// the tracer is kept away.
 const { spawn } = process.getBuiltinModule("node:child_process");
 
 const MAX_BODY_BYTES = MAX_GOCCIA_TOOL_REQUEST_BYTES;
