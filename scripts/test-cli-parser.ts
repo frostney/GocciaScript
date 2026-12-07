@@ -2894,6 +2894,101 @@ console.log("Assertions on a for-in or for-of target...");
         { messageIncludes: "Expected ';' after for-init expression", line });
 }
 
+// -- Invalid private member destructuring targets (#2697) ------------------------
+
+console.log("Invalid private member destructuring targets...");
+{
+  const rejected = [
+    {
+      desc: "optional chain private member with default in array destructuring",
+      source: "class C {\n  #x = 0;\n  m() {\n    [this?.#x = 1] = [];\n  }\n}\n",
+      messageIncludes: "Invalid assignment target",
+      line: 4,
+    },
+    {
+      desc: "optional chain private member with default in object destructuring",
+      source: "class C {\n  #x = 0;\n  m() {\n    ({ a: this?.#x = 1 } = {});\n  }\n}\n",
+      messageIncludes: "Invalid assignment target",
+      line: 4,
+    },
+    {
+      desc: "chained optional private member with default in array destructuring",
+      source: "class C {\n  #x = 0;\n  m(a) {\n    [a?.b.#x = 1] = [];\n  }\n}\n",
+      messageIncludes: "Invalid assignment target",
+      line: 4,
+    },
+    {
+      desc: "optional chain bare private member in array destructuring",
+      source: "class C {\n  #x = 0;\n  m() {\n    [this?.#x] = [1];\n  }\n}\n",
+      messageIncludes: "Invalid destructuring target",
+      line: 4,
+    },
+    {
+      desc: "optional chain bare private member in object destructuring",
+      source: "class C {\n  #x = 0;\n  m() {\n    ({ a: this?.#x } = { a: 1 });\n  }\n}\n",
+      messageIncludes: "Invalid destructuring target",
+      line: 4,
+    },
+    {
+      desc: "parenthesized private member assignment expression in array destructuring",
+      source: "class C {\n  #x = 0;\n  m() {\n    [(this.#x = 1)] = [];\n  }\n}\n",
+      messageIncludes: "Parenthesized destructuring target",
+      line: 4,
+    },
+    {
+      desc: "parenthesized private member assignment expression in object destructuring",
+      source: "class C {\n  #x = 0;\n  m() {\n    ({ a: (this.#x = 1) } = {});\n  }\n}\n",
+      messageIncludes: "Parenthesized destructuring target",
+      line: 4,
+    },
+    {
+      desc: "undeclared private member with default in array destructuring",
+      source: "class C {\n  #x = 0;\n  m() {\n    [this.#y = 1] = [];\n  }\n}\n",
+      messageIncludes: "Private field '#y' must be declared in an enclosing class",
+      line: 4,
+    },
+    {
+      desc: "parenthesized optional chain private member with default in array destructuring",
+      source: "class C {\n  #x = 0;\n  m() {\n    [(this?.#x) = 1] = [];\n  }\n}\n",
+      messageIncludes: "Invalid assignment target",
+      line: 4,
+    },
+    {
+      desc: "compound assignment to a private member in array destructuring",
+      source: "class C {\n  #x = 0;\n  m() {\n    [this.#x += 1] = [];\n  }\n}\n",
+      messageIncludes: "Invalid destructuring target",
+      line: 4,
+    },
+  ] as const;
+
+  for (const { desc, source, messageIncludes, line } of rejected)
+    assertSyntaxError(source, desc, [], { messageIncludes, line });
+
+  // Rest elements/properties with a member default are rejected by the
+  // compiler's early-error check (which emits a SyntaxError without a source
+  // position), matching public member rest targets such as [...o.x = 1] = [].
+  const compilerRejected = [
+    {
+      desc: "array rest element with private member default",
+      source: "class C {\n  #x = 0;\n  m() {\n    [...this.#x = 1] = [];\n  }\n}\n",
+      messageIncludes: "Rest element may not have a default initializer",
+    },
+    {
+      desc: "object rest property with private member default",
+      source: "class C {\n  #x = 0;\n  m() {\n    ({ ...this.#x = 1 } = {});\n  }\n}\n",
+      messageIncludes: "`...` must be followed by an assignable reference in assignment contexts",
+    },
+  ] as const;
+
+  for (const { desc, source, messageIncludes } of compilerRejected) {
+    const { exitCode, json } = runLoaderJson(source);
+    if (exitCode !== 1 || json.ok !== false || json.error?.type !== "SyntaxError")
+      throw new Error(`${desc} should fail with SyntaxError, got exit=${exitCode} error=${JSON.stringify(json.error)}`);
+    if (!String(json.error.message).includes(messageIncludes))
+      throw new Error(`${desc} should mention ${JSON.stringify(messageIncludes)}, got ${JSON.stringify(json.error.message)}`);
+  }
+}
+
 // -- Nesting limit (#1500, #1501) ------------------------------------------------
 //
 // The parser, the bytecode compiler and the RegExp compiler are recursive
