@@ -18607,4 +18607,54 @@ await section("Runner and TestRunner: a cancelled fetch frees its worker slot on
   }
 });
 
+await section("Runner and TestRunner: throws after super() in a lone process do not fault (#2715)...", async () => {
+  // Once any file creates a second realm, FastLoop's opRet hands every return to Execute for the rest of the
+  // process, so a run of the whole suite never takes FastLoop's super() return. Each check below runs in a
+  // process of its own, with one realm. Every check runs before the section fails, so one run names them all.
+  const failures: string[] = [];
+  const loneTestFiles = [
+    "tests/language/modules/import-defer-symbol-like-keys.js",
+    "tests/language/failed-property-write-messages.js",
+    "tests/language/classes/derived-super-return-throws.js",
+  ];
+  for (const file of loneTestFiles) {
+    const proc = Bun.spawnSync([resolve(TESTRUNNER), "-P", "--jobs=1", "--no-progress", file], {
+      stdout: "pipe",
+      stderr: "pipe",
+      timeout: 30000,
+    });
+    const out = normalizeLineEndings(proc.stdout.toString() + proc.stderr.toString());
+    if (proc.exitCode !== 0 || out.includes("Engine fault:"))
+      failures.push(`lone TestRunner run of ${file} should pass without faulting, got (exit ${proc.exitCode}):\n${out}`);
+  }
+
+  const tmp = makeTmp();
+  try {
+    const script = join(tmp, "super-throw.mjs");
+    writeFileSync(
+      script,
+      [
+        "const frozen = Object.freeze({});",
+        "class Base { constructor() { return frozen; } }",
+        "class Derived extends Base { [Symbol()] = 10; }",
+        "let caught = '';",
+        "try { new Derived(); } catch (e) { caught = e.name; }",
+        "console.log('caught:' + caught);",
+        "",
+      ].join("\n"),
+    );
+    const proc = Bun.spawnSync([resolve(RUNNER), script], {
+      stdout: "pipe",
+      stderr: "pipe",
+      timeout: 30000,
+    });
+    const out = normalizeLineEndings(proc.stdout.toString() + proc.stderr.toString());
+    if (proc.exitCode !== 0 || out.includes("Engine fault:") || !out.includes("caught:TypeError"))
+      failures.push(`lone Runner script with throw after super() should catch TypeError, got (exit ${proc.exitCode}):\n${out}`);
+  } finally {
+    clean(tmp);
+  }
+  if (failures.length > 0) throw new Error(failures.join("\n\n"));
+});
+
 process.exit(sections.finish("test-cli-apps.ts"));
