@@ -17,9 +17,10 @@ uses
   SysUtils, Classes, Math, Goccia.Core, Goccia.Instructions, Goccia.VM;
 
 var
-  { the nursery an engine gets when its host names none (TGocciaEngine, EngineInit without one): a host's GC stress
-    setting (goccia --test with GOCCIA_NURSERY_KB). WebAssembly uses a smaller default so each fresh instance does
-    not commit 8 MB of linear memory for short runs while still fitting startup without a minor collection. }
+  { the nursery an engine gets when its host names none (TGocciaEngine, EngineInit without one). GOCCIA_NURSERY_KB
+    (or GOCCIA_NURSERY_MB) sets it for every host at start-up, the test runner's engines included, so a GC stress
+    run collects where it means to. WebAssembly uses a smaller default so each fresh instance does not commit 8 MB of
+    linear memory for short runs while still fitting startup without a minor collection. }
   {$IFDEF CPUWASM}
   EngineNurseryBytes: SizeInt = 1 * 1024 * 1024;
   {$ELSE}
@@ -108,5 +109,17 @@ begin
     Pending := VUndefined;
   end;
 end;
+
+{ GOCCIA_NURSERY_KB / GOCCIA_NURSERY_MB: the GC stress nursery, read once for the whole process }
+procedure ReadNurseryEnvironment;
+var N: Int64;
+begin
+  N := StrToInt64Def(GetEnvironmentVariable('GOCCIA_NURSERY_KB'), 0) * 1024;
+  if N <= 0 then N := StrToInt64Def(GetEnvironmentVariable('GOCCIA_NURSERY_MB'), 0) * 1024 * 1024;
+  if N > 0 then EngineNurseryBytes := N;
+end;
+
+initialization
+  ReadNurseryEnvironment;
 
 end.

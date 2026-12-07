@@ -278,8 +278,8 @@ begin
   Prof.AnnexB := True;
   SetActiveProfile(Prof);
   GCVerify := GetEnvironmentVariable('GOCCIA_GC_VERIFY') <> '';
-  if GetEnvironmentVariable('GOCCIA_NURSERY_KB') <> '' then EngineInit(StrToInt(GetEnvironmentVariable('GOCCIA_NURSERY_KB')) * 1024)
-  else EngineInit;
+  { (GOCCIA_NURSERY_KB: Goccia.Engine's EngineNurseryBytes) }
+  EngineInit;
   AgentCannotSuspend := CannotBlock;
   InitAgentHost;
   InstallHostHooks;
