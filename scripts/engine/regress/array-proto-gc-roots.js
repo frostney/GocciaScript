@@ -1,7 +1,11 @@
 // Array prototype natives keep values rooted across getters, Proxy traps and length reads that trigger a minor
-// collection: AP_IndexOf re-reads the search value on entering its fast path, IsConcatSpreadable roots the argument
-// across its Symbol.isConcatSpreadable lookup, AP_Concat re-reads Args[I] after LengthOfArrayLike, and FlattenInto
-// keeps its mapper rooted across HasProperty and Get.
+// collection:
+// 1. AP_IndexOf re-reads the search value on entering its fast path (string, BigInt and object).
+// 2. IsConcatSpreadable roots its argument across the Symbol.isConcatSpreadable lookup.
+// 3. FlattenInto keeps its mapper rooted across HasIdx and GetIdx (element getter and Proxy has trap).
+// 4. AP_Concat re-reads Args[I] after LengthOfArrayLike (array-like whose length getter collects and allocates
+//    arrays; without the re-read, a new array landing at the stale address makes FastArr pass and faults on
+//    the moved object's nil Elements pointer).
 let bad = 0;
 function check(what, got, want) {
   if (!Object.is(got, want)) {
@@ -45,8 +49,8 @@ for (let r = 0; r < 30; r++) {
 }
 check('indexOf', indexOfOk, 90);
 
-// 2. Array.prototype.concat: IsConcatSpreadable getter returning undefined, and array-like length getter reusing nursery
-let concatOk = 0;
+// 2. Array.prototype.concat: IsConcatSpreadable getter returning undefined
+let concatSpreadableOk = 0;
 for (let r = 0; r < 40; r++) {
   padNursery(r % 19);
   const useGC = (r % 2) === 0;
@@ -56,24 +60,10 @@ for (let r = 0; r < 40; r++) {
     configurable: true,
     get() { if (useGC) GocciaHost.gc(); else churn(); return undefined; },
   });
-  const out1 = [].concat(item);
-  if (out1.length === 2 && out1[0] === r && out1[1] === r + 1) concatOk++;
-
-  if (useGC) GocciaHost.gc();
-  for (let p = 0; p < (r % 16); p++) sink = [p];
-  const arrayLike = {
-    0: 'v' + r,
-    [Symbol.isConcatSpreadable]: true,
-    get length() {
-      if (useGC) GocciaHost.gc();
-      for (let i = 0; i < 64; i++) sink = [i, i + 1, i + 2, i + 3];
-      return 1;
-    },
-  };
-  const out2 = [].concat(arrayLike);
-  if (out2.length === 1 && out2[0] === 'v' + r) concatOk++;
+  const out = [].concat(item);
+  if (out.length === 2 && out[0] === r && out[1] === r + 1) concatSpreadableOk++;
 }
-check('concat', concatOk, 80);
+check('concat-spreadable', concatSpreadableOk, 40);
 
 // 3. Array.prototype.flatMap: getter and Proxy has trap collecting before the mapper runs
 let flatMapOk = 0;
@@ -85,8 +75,10 @@ for (let r = 0; r < 30; r++) {
   Object.setPrototypeOf(arr, Object.create(Array.prototype, {
     0: { configurable: true, get() { if (useGC) GocciaHost.gc(); else churn(); return r; } },
   }));
-  const out1 = arr.flatMap((x) => [x, x + 1]);
-  if (out1.length === 4 && out1[0] === r && out1[1] === r + 1 && out1[2] === r + 10 && out1[3] === r + 11) flatMapOk++;
+  try {
+    const out1 = arr.flatMap((x) => [x, x + 1]);
+    if (out1.length === 4 && out1[0] === r && out1[1] === r + 1 && out1[2] === r + 10 && out1[3] === r + 11) flatMapOk++;
+  } catch (_) {}
 
   const proxy = new Proxy([r, r + 10], {
     has(t, prop) {
@@ -94,9 +86,33 @@ for (let r = 0; r < 30; r++) {
       return prop in t;
     },
   });
-  const out2 = Array.prototype.flatMap.call(proxy, (x) => [x, x + 1]);
-  if (out2.length === 4 && out2[0] === r && out2[1] === r + 1 && out2[2] === r + 10 && out2[3] === r + 11) flatMapOk++;
+  try {
+    const out2 = Array.prototype.flatMap.call(proxy, (x) => [x, x + 1]);
+    if (out2.length === 4 && out2[0] === r && out2[1] === r + 1 && out2[2] === r + 10 && out2[3] === r + 11) flatMapOk++;
+  } catch (_) {}
 }
 check('flatMap', flatMapOk, 60);
+
+// 4. Array.prototype.concat: array-like whose length getter collects and allocates arrays.
+// Padding with 5-element arrays (+8 bytes larger than the 4-element arrays allocated in the getter) sweeps
+// every 8-byte alignment offset modulo the 4-element array allocation stride so a new array lands at the
+// stale nursery address (on an unfixed build this faults with EAccessViolation).
+let concatArrayLikeOk = 0;
+for (let r = 0; r < 24; r++) {
+  GocciaHost.gc();
+  for (let p = 0; p < r; p++) sink = [p, 1, 2, 3, 4];
+  const arrayLike = {
+    0: 'v' + r,
+    [Symbol.isConcatSpreadable]: true,
+    get length() {
+      GocciaHost.gc();
+      for (let i = 0; i < 48; i++) sink = [i, i + 1, i + 2, i + 3];
+      return 1;
+    },
+  };
+  const out = [].concat(arrayLike);
+  if (out.length === 1 && out[0] === 'v' + r) concatArrayLikeOk++;
+}
+check('concat-array-like', concatArrayLikeOk, 24);
 
 console.log(bad === 0 ? 'ok' : 'FAILED ' + bad);

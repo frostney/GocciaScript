@@ -507,7 +507,8 @@ begin
   begin
     if FastArr(Args[0]) then
     begin
-      { no getters can run: scan the elements }
+      { no getters can run: scan the elements; read X here rather than before the loop because a slow step
+        before this may have run a collection and moved a young search value }
       X := Arg(Args, Argc, 1);
       E := ObjOf(Args[0])^.Elements;
       { an object, symbol, boolean, null or undefined is strictly equal only to itself: compare the bits }

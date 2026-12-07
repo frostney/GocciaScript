@@ -85,7 +85,9 @@ describe('Array.prototype.concat', () => {
     };
     expect(() => [1].concat(spreadable)).toThrow(TypeError);
   });
+});
 
+describe.runIf(typeof Goccia !== "undefined")("concat across a collection", () => {
   test('spreads array when Symbol.isConcatSpreadable getter triggers GC and returns undefined', () => {
     for (const round of Array.from({ length: 10 }, (_, k) => k)) {
       const item = [round, round + 1];
@@ -100,19 +102,27 @@ describe('Array.prototype.concat', () => {
     }
   });
 
+  // Relies on a newly allocated array landing at the nursery address the argument's stale copy
+  // points to after the length getter collects: 5-element padding arrays are one slot (8 bytes)
+  // larger than the 4-element arrays allocated in the getter, sweeping every 8-byte offset modulo
+  // the array allocation stride. A build with the defect ends the test runner with an access
+  // violation rather than failing an assertion.
   test('spreads array-like when length getter triggers GC and allocates arrays', () => {
+    const rounds = Array.from({ length: 24 }, (_, k) => k);
+    const padLists = rounds.map((n) => rounds.slice(0, n));
+    const churnIndices = Array.from({ length: 48 }, (_, k) => k);
     let sink = null;
-    for (const round of Array.from({ length: 16 }, (_, k) => k)) {
+    for (const round of rounds) {
       Goccia.gc();
-      for (const p of Array.from({ length: round }, (_, k) => k)) {
-        sink = [p];
+      for (const p of padLists[round]) {
+        sink = [p, 1, 2, 3, 4];
       }
       const arrayLike = {
         0: 'v' + round,
         [Symbol.isConcatSpreadable]: true,
         get length() {
           Goccia.gc();
-          for (const i of Array.from({ length: 32 }, (_, k) => k)) {
+          for (const i of churnIndices) {
             sink = [i, i + 1, i + 2, i + 3];
           }
           return 1;
@@ -120,6 +130,5 @@ describe('Array.prototype.concat', () => {
       };
       expect([].concat(arrayLike)).toEqual(['v' + round]);
     }
-    expect(sink).not.toBe(null);
   });
 });

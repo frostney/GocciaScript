@@ -62,7 +62,9 @@ describe('Array.prototype.indexOf', () => {
     expect(() => Array.prototype.indexOf.call(null, 1)).toThrow(TypeError);
     expect(() => Array.prototype.indexOf.call(undefined, 1)).toThrow(TypeError);
   });
+});
 
+describe.runIf(typeof Goccia !== "undefined")("indexOf across a collection", () => {
   test('finds runtime-created string after prototype getter triggers GC and restores Array.prototype', () => {
     for (const round of Array.from({ length: 10 }, (_, k) => k)) {
       const arr = [, 's' + round, 2];
