@@ -4182,4 +4182,105 @@ console.log("Modifier before getter, setter, or non-method member...");
   }
 }
 
+// -- Shorthand property initializers named async, get, or set outside patterns --
+
+console.log("Shorthand property initializers named async, get, or set outside patterns...");
+{
+  const SHORTHAND_INIT_MSG = "Invalid shorthand property initializer";
+  const COVER_INIT_MSG = "Cover initialized names are only valid in destructuring patterns";
+
+  const nonPatternGroups: ReadonlyArray<{
+    plain: string;
+    cases: ReadonlyArray<{ desc: string; source: string }>;
+  }> = [
+    {
+      plain: "({ a = 1 });\n",
+      cases: [
+        { desc: "parenthesized object literal with async shorthand initializer", source: "({ async = 1 });\n" },
+        { desc: "parenthesized object literal with get shorthand initializer", source: "({ get = 1 });\n" },
+        { desc: "parenthesized object literal with set shorthand initializer", source: "({ set = 1 });\n" },
+      ],
+    },
+    {
+      plain: "const o = { a = 1 };\n",
+      cases: [
+        { desc: "object literal initializer with async shorthand initializer", source: "const o = { async = 1 };\n" },
+        { desc: "object literal initializer with get shorthand initializer", source: "const o = { get = 1 };\n" },
+        { desc: "object literal initializer with set shorthand initializer", source: "const o = { set = 1 };\n" },
+      ],
+    },
+    {
+      plain: "const f = (x) => x; f({ a = 1 });\n",
+      cases: [
+        { desc: "call argument object literal with get shorthand initializer", source: "const f = (x) => x; f({ get = 1 });\n" },
+        { desc: "call argument object literal with async shorthand initializer", source: "const f = (x) => x; f({ async = 1 });\n" },
+        { desc: "call argument object literal with set shorthand initializer", source: "const f = (x) => x; f({ set = 1 });\n" },
+      ],
+    },
+  ];
+
+  for (const group of nonPatternGroups) {
+    const plain = runLoaderJson(group.plain);
+    if (
+      plain.exitCode !== 1 ||
+      plain.json.ok !== false ||
+      plain.json.error?.type !== "SyntaxError" ||
+      plain.json.error?.message !== SHORTHAND_INIT_MSG
+    ) {
+      throw new Error(
+        `Plain shorthand baseline ${JSON.stringify(group.plain)} should fail with ${SHORTHAND_INIT_MSG}, got exit=${plain.exitCode} error=${JSON.stringify(plain.json.error)}`,
+      );
+    }
+
+    for (const { desc, source } of group.cases) {
+      const res = runLoaderJson(source);
+      if (
+        res.exitCode !== 1 ||
+        res.json.ok !== false ||
+        res.json.error?.type !== "SyntaxError" ||
+        res.json.error?.message !== SHORTHAND_INIT_MSG ||
+        res.json.error?.line !== plain.json.error?.line ||
+        res.json.error?.column !== plain.json.error?.column
+      ) {
+        throw new Error(
+          `${desc} should match ${JSON.stringify(group.plain)} (${SHORTHAND_INIT_MSG} at ${plain.json.error?.line}:${plain.json.error?.column}), got exit=${res.exitCode} error=${JSON.stringify(res.json.error)}`,
+        );
+      }
+    }
+  }
+
+  for (const { desc, source, messageIncludes, line, column } of [
+    {
+      desc: "member destructuring target with async cover initialized name",
+      source: "[{ async = 1 }.x] = [1];\n",
+      messageIncludes: COVER_INIT_MSG,
+      line: 1,
+      column: 16,
+    },
+    {
+      desc: "member destructuring target with get cover initialized name",
+      source: "[{ get = 1 }.x] = [1];\n",
+      messageIncludes: COVER_INIT_MSG,
+      line: 1,
+      column: 14,
+    },
+    {
+      desc: "member destructuring target with set cover initialized name",
+      source: "[{ set = 1 }.x] = [1];\n",
+      messageIncludes: COVER_INIT_MSG,
+      line: 1,
+      column: 14,
+    },
+    {
+      desc: "object destructuring assignment with async modifier before get shorthand default",
+      source: "({ async get = 1 } = {});\n",
+      messageIncludes: 'Expected "(" after a method name',
+      line: 1,
+      column: 14,
+    },
+  ]) {
+    assertSyntaxError(source, desc, [], { messageIncludes, line, column });
+  }
+}
+
 console.log("\nAll test-cli-parser.ts tests passed.");
