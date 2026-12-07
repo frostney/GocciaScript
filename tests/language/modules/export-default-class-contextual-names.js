@@ -7,7 +7,10 @@ features: [modules, classes, default-exports, decorators]
 
 import FromClass, { localFromName } from "./helpers/default-class-from.js";
 import AsClass, { localAsName } from "./helpers/default-class-as.js";
-import DecoratedAsClass, { decoratedNames } from "./helpers/default-class-decorated-as.js";
+import DecoratedAsClass, {
+  decoratedNames,
+  localDecoratedAsName,
+} from "./helpers/default-class-decorated-as.js";
 import DerivedDefaultClass, { Base } from "./helpers/default-class-extends.js";
 
 describe("export default class contextual names", () => {
@@ -26,6 +29,7 @@ describe("export default class contextual names", () => {
   test("export default decorated class named as sets name and binds locally", () => {
     expect(DecoratedAsClass.name).toBe("as");
     expect(DecoratedAsClass.label()).toBe("as");
+    expect(localDecoratedAsName).toBe("as");
     expect(decoratedNames).toEqual(["as"]);
   });
 

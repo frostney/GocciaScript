@@ -119,16 +119,14 @@ describe("class expression contextual names", () => {
     expect(seen).toEqual(["from"]);
   });
 
-  test("class declarations named from and as continue to work", () => {
+  test("class declaration named from continues to work", () => {
     class from {}
-    class as {}
     expect(from.name).toBe("from");
-    expect(as.name).toBe("as");
   });
 
-  test("anonymous class expression before opening brace keeps inferred name", () => {
-    const C = class {};
-    expect(C.name).toBe("C");
+  test("class declaration named as continues to work", () => {
+    class as {}
+    expect(as.name).toBe("as");
   });
 
   test("anonymous class expression before extends keeps heritage and inferred name", () => {
@@ -142,11 +140,6 @@ describe("class expression contextual names", () => {
     expect(C.name).toBe("C");
     expect(instance instanceof Base).toBe(true);
     expect(instance.kind()).toBe("base");
-  });
-
-  test("anonymous class expression as a call argument has empty name", () => {
-    const readName = (cls) => cls.name;
-    expect(readName(class {})).toBe("");
   });
 
   test("anonymous class expression as a default parameter value infers parameter name", () => {

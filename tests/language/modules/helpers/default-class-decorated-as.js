@@ -9,3 +9,4 @@ export default @record class as {
     return as.name;
   }
 }
+export const localDecoratedAsName = as.name;

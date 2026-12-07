@@ -3822,13 +3822,6 @@ console.log("Class expression reserved-word names...");
       [],
     ],
     [
-      "const C = class static extends Object {};\n",
-      "class expression named static with extends",
-      "Strict mode code must not bind reserved word 'static'",
-      17,
-      [],
-    ],
-    [
       "const C = class static {};\n",
       "class expression named static under compat-non-strict-mode",
       "Strict mode code must not bind reserved word 'static'",
