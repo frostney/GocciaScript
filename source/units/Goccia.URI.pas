@@ -66,8 +66,6 @@ begin
 end;
 
 const
-  HEX_DIGITS = '0123456789ABCDEF';
-
   // ES2026 §19.2.6.2 step 4: uriReserved + uriUnescaped + '#'
   // uriReserved = ; / ? : @ & = + $ ,
   // uriUnescaped = A-Z a-z 0-9 - _ . ! ~ * ' ( )
@@ -120,37 +118,6 @@ begin
   Result := FirstCodeUnit;
 end;
 
-{ Percent-encode a single byte as %XX (uppercase hex). }
-function PercentEncodeByte(const AByte: Byte): string; {$IFDEF FPC}inline;{$ENDIF}
-begin
-  Result := '%' + HEX_DIGITS[(AByte shr 4) + 1] + HEX_DIGITS[(AByte and $0F) + 1];
-end;
-
-{ Append the UTF-8 bytes of a code point to ABuffer, percent-encoding each byte. }
-procedure AppendPercentEncodedCodePoint(var ABuffer: TStringBuffer; const ACodePoint: Integer);
-begin
-  if ACodePoint < $80 then
-    ABuffer.Append(PercentEncodeByte(ACodePoint))
-  else if ACodePoint < $800 then
-  begin
-    ABuffer.Append(PercentEncodeByte($C0 or (ACodePoint shr 6)));
-    ABuffer.Append(PercentEncodeByte($80 or (ACodePoint and $3F)));
-  end
-  else if ACodePoint < $10000 then
-  begin
-    ABuffer.Append(PercentEncodeByte($E0 or (ACodePoint shr 12)));
-    ABuffer.Append(PercentEncodeByte($80 or ((ACodePoint shr 6) and $3F)));
-    ABuffer.Append(PercentEncodeByte($80 or (ACodePoint and $3F)));
-  end
-  else
-  begin
-    ABuffer.Append(PercentEncodeByte($F0 or (ACodePoint shr 18)));
-    ABuffer.Append(PercentEncodeByte($80 or ((ACodePoint shr 12) and $3F)));
-    ABuffer.Append(PercentEncodeByte($80 or ((ACodePoint shr 6) and $3F)));
-    ABuffer.Append(PercentEncodeByte($80 or (ACodePoint and $3F)));
-  end;
-end;
-
 { Returns True if ACodePoint is a UTF-16 surrogate (U+D800..U+DFFF). }
 function IsSurrogate(const ACodePoint: Integer): Boolean; {$IFDEF FPC}inline;{$ENDIF}
 begin
@@ -183,7 +150,7 @@ begin
         ThrowURIError(SErrorURIMalformed, SSuggestURIEncoding);
 
       // ES2026 §19.2.6.1 step 4d.vi: percent-encode UTF-8 octets
-      AppendPercentEncodedCodePoint(Buffer, CodePoint);
+      AppendPercentEncodedUTF8(Buffer, Cardinal(CodePoint));
     end;
   end;
   Result := Buffer.ToString;
@@ -391,7 +358,7 @@ begin
     if (B < $80) and (Char(B) in PERCENT_ENCODE_PATH_UNESCAPED) then
       Buffer.Append(Char(B))
     else
-      Buffer.Append(PercentEncodeByte(B));
+      AppendPercentEncodedByte(Buffer, B);
   end;
   Result := Buffer.ToString;
 end;

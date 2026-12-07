@@ -313,13 +313,15 @@ The ceiling changes only from the host: `--max-memory`, `goccia.json` or `TGocci
 ## GC Stress and Verification
 
 A rooting bug shows only when a collection lands between the allocation and the stale read, which an 8 MiB nursery
-makes rare. The engine's binaries make it certain at run time instead of in a separate build. The flags belong to the `goccia`
+makes rare. The engine's binaries make it certain at run time instead of in a separate build, except for an object
+a normal run still has young when the window opens, which `GCStressAt` covers (below). The flags belong to the `goccia`
 command-line host (`source/engine/goccia.dpr`, built by `./build.pas engine` into `build/engine/goccia`); GocciaRunner and the other
 applications do not take them.
 
 | Setting | Effect |
 |---|---|
 | `--gc-stress` | Every nursery allocation runs a minor collection, and every eighth minor collection a major one too (`GCStress`) |
+| `GCStressAt` (`Goccia.Core`, set with `GCStress`) | N > 0: a single minor collection, at the Nth nursery allocation from then on, after which `GCStress` goes off; no major collection is forced meanwhile. `--gc-stress` collects at every allocation and so tenures each object at the allocation after its own: an object a normal run still has young when code copies it into a local, with an allocation between its making and that copy, is already old under `--gc-stress`, and the collection inside the window does not move it. A sweep over N puts the one collection at each point of a run while everything made before it is still young (`scripts/engine/new-field-init-collection-test.pas`). For one engine thread at a time; N counts only the nursery allocations through `AllocCell` that did not collect anyway, so code the JIT or the optimizing tier compiled before `GCStress` was set, which allocates inline, is not counted |
 | `--gc-verify` | Checks every root for a valid pointer as each collection scans it, that every old cell pointing into the nursery is remembered before each minor collection, and after each collection that no live cell points into the nursery or at a freed cell; after a minor collection it also fills the emptied nursery with `$DB`, so a pointer that was not updated meets a header no cell has (`GCVerify`). A failure prints the cell and field to stderr, then the `Engine fault:` diagnostic, and exits with status 70 |
 | `GOCCIA_NURSERY_KB=<n>` | A nursery of n KiB, so minor collections come every few kilobytes. `goccia` applies it to a script's heap and to the engine `goccia --test` makes; `GOCCIA_NURSERY_MB` sets it in MiB for a script. The test262 host (`Goccia.Test262`) reads it too, with `GOCCIA_GC_VERIFY` for `--gc-verify` |
 | `GOCCIA_HOST=1` | Installs the hidden `GocciaHost` object, whose `gc()` collects at once, for the regression scripts |

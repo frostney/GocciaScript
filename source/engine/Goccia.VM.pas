@@ -8470,11 +8470,14 @@ begin
   end;
 end;
 
-{ opNew: the instance field initializer of constructor C as a frame above C's just pushed frame (a native
-  or missing one: RunFieldInit now, before the body) }
-function XPushFieldInit(C: TValue): Boolean; noinline;
-var CI, J: Integer; V: TValue; T: PFuncTemplate;
+{ opNew: the instance field initializer of the constructor whose frame was just pushed, as a frame above it (a
+  native or missing one: RunFieldInit now, before the body). The constructor is read from that frame, which a
+  collection updates: pushing the frame can allocate (an arguments object, a rest array), and a copy taken before it
+  can point at a young constructor's old place (#2641, #2655) }
+function XPushFieldInit: Boolean; noinline;
+var CI, J: Integer; V, C: TValue; T: PFuncTemplate;
 begin
+  C := FrameAt(FrameTop - 1)^.Closure;
   T := PFuncTemplate(ObjOf(C)^.Native);
   if Pointer(ObjOf(C)^.Shape) = T^.FIShape then CI := T^.FISlot
   else
@@ -8527,7 +8530,7 @@ begin
   VStack[Base] := This;
   if not PushBytecodeFrame(ObjOf(VA), This, @VStack[Base + 1], Argc, Base - 1, 5, NT) then Exit(-1);
   { the frame holds the parent: read it there (pushing the frame can collect) }
-  if not T^.IsDerived and Assigned(T^.FieldInit) and not XPushFieldInit(FrameAt(FrameTop - 1)^.Closure) then Exit(-1);
+  if not T^.IsDerived and Assigned(T^.FieldInit) and not XPushFieldInit then Exit(-1);
   Result := 1;
 end;
 
@@ -8541,7 +8544,7 @@ begin
   if VStack[CF^.Base] <> VHole then Exit(ThrowError('ReferenceError', 'Super constructor may only be called once'));
   VStack[CF^.Base] := V;
   VStack[Fr^.RetIdx] := V;
-  Result := XPushFieldInit(CF^.Closure);
+  Result := XPushFieldInit;
 end;
 
 { FastLoop's opSuperCall (A its register, Argc arguments at A + 2, C 1 when the super constructor was read
@@ -8794,7 +8797,7 @@ begin
   begin
     { a rest parameter, an arguments object, not compiled yet: PushBytecodeFrame's work }
     if not PushBytecodeFrame(ObjOf(VA), R[A + 1], @R[A + 2], Argc, Base - 1, 1, VA) then Exit(-1);
-    if Assigned(T^.FieldInit) and not XPushFieldInit(FrameAt(FrameTop - 1)^.Closure) then Exit(-1);
+    if Assigned(T^.FieldInit) and not XPushFieldInit then Exit(-1);
     Exit(2);
   end;
   if (Base + T^.MaxRegs >= STACK_MAX) or FramesFull then
@@ -8822,7 +8825,7 @@ begin
   Inc(FrameTop);
   if ProfilingAny then ProfPush(False);
   if StackTop < Base + T^.MaxRegs then StackTop := Base + T^.MaxRegs;   { (never below the caller's registers: a collection scans them) }
-  if Assigned(T^.FieldInit) and not XPushFieldInit(VA) then Exit(-1);
+  if Assigned(T^.FieldInit) and not XPushFieldInit then Exit(-1);
   Result := 2;
 end;
 
@@ -11401,7 +11404,7 @@ LReload:
               { 10.2.2 step 6.b InitializeInstanceElements before the body: the field initializer's frame goes above
                 the constructor's (which has not run yet), its result into its own first slot; its return resumes the
                 constructor at its entry, all in this Execute }
-              if Assigned(T^.FieldInit) and not T^.IsDerived and not XPushFieldInit(VA) then goto LThrow;
+              if Assigned(T^.FieldInit) and not T^.IsDerived and not XPushFieldInit then goto LThrow;
               goto LReload;
             end;
             { native or bound constructor }
