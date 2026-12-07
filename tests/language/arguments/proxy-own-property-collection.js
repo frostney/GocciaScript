@@ -1,6 +1,6 @@
 /*---
 description: A proxy's own property lookup reports the trap's descriptor when the trap collects and makes a mapped arguments object
-features: [arguments-object, compat-non-strict-mode, function-declarations, Proxy, Reflect]
+features: [arguments-object, compat-non-strict-mode, function-declarations, Goccia.gc, Proxy, Reflect]
 ---*/
 
 // The trap runs a collection, which moves the proxy, and then makes a mapped arguments object. The paddings before

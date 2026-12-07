@@ -86,6 +86,29 @@ describe("TypedArray over an immutable ArrayBuffer", () => {
   let cachedNurseryInfo = null;
   const getNurseryInfo = () => {
     if (cachedNurseryInfo !== null) return cachedNurseryInfo;
+    // The arrays the loops below allocate reach the nursery only when it is at least sixteen times
+    // their size: a smaller one sends them straight to old space, and the loops would measure that
+    // instead. So a nursery that collects before 5 KiB of small values, like a collection at every
+    // allocation, gets the plain sweep without the count.
+    Goccia.gc();
+    const probeStart = Goccia.gc.bytesAllocated;
+    let probePrev = probeStart;
+    const probeOne = 1n;
+    for (const _ of mediumIter) {
+      const tmp = probeOne + probeOne;
+      const cur = Goccia.gc.bytesAllocated;
+      if (cur <= probePrev) {
+        cachedNurseryInfo = {
+          measured: true,
+          nursery: 0,
+          plainSweep: true,
+        };
+        return cachedNurseryInfo;
+      }
+      if (cur - probeStart >= 5 * 1024) break;
+      probePrev = cur;
+      if (tmp !== 2n) break;
+    }
     Goccia.gc();
     const start = Goccia.gc.bytesAllocated;
     let prev = start;
@@ -116,15 +139,7 @@ describe("TypedArray over an immutable ArrayBuffer", () => {
       cachedNurseryInfo = {
         measured: false,
         nursery: 0,
-        everyAllocCollects: false,
-      };
-      return cachedNurseryInfo;
-    }
-    if (approx < 2048) {
-      cachedNurseryInfo = {
-        measured: true,
-        nursery: 0,
-        everyAllocCollects: true,
+        plainSweep: false,
       };
       return cachedNurseryInfo;
     }
@@ -173,7 +188,7 @@ describe("TypedArray over an immutable ArrayBuffer", () => {
     cachedNurseryInfo = {
       measured: true,
       nursery,
-      everyAllocCollects: false,
+      plainSweep: false,
     };
     return cachedNurseryInfo;
   };
@@ -223,7 +238,7 @@ describe("TypedArray over an immutable ArrayBuffer", () => {
         : "nursery measurement observed no minor collection",
     ).toBe("measured");
     const ta = makeImmutableBigInt(Ctor, 9999n);
-    const sweepLeaves = info.everyAllocCollects ? [0, 8] : leaves;
+    const sweepLeaves = info.plainSweep ? [0, 8] : leaves;
     let collectionsDuringDefine = 0;
     for (const leave of sweepLeaves) {
       let start = 0;
@@ -233,7 +248,7 @@ describe("TypedArray over an immutable ArrayBuffer", () => {
           Goccia.gc();
           start = Goccia.gc.bytesAllocated;
           const v = makeValue();
-          if (!info.everyAllocCollects) {
+          if (!info.plainSweep) {
             fillNurseryTo(info.nursery, start, leave);
           }
           bytesBeforeDefine = Goccia.gc.bytesAllocated;
@@ -244,7 +259,7 @@ describe("TypedArray over an immutable ArrayBuffer", () => {
       // measured after Object.defineProperty refused the value would not show that the element read collected.
       Reflect.defineProperty(ta, "0", desc);
       if (
-        !info.everyAllocCollects &&
+        !info.plainSweep &&
         bytesBeforeDefine >= start + info.nursery - 256 &&
         Goccia.gc.bytesAllocated < bytesBeforeDefine
       ) {
@@ -252,7 +267,7 @@ describe("TypedArray over an immutable ArrayBuffer", () => {
       }
       checkDefine(ta, desc);
     }
-    if (!info.everyAllocCollects) {
+    if (!info.plainSweep) {
       expect(
         collectionsDuringDefine > 0
           ? "collected"
