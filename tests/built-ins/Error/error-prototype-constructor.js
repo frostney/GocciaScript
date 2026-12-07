@@ -39,3 +39,8 @@ test("caught error has .constructor.name", () => {
     expect(e.constructor.name).toBe("TypeError");
   }
 });
+
+test.each([EvalError, TypeError, RangeError, ReferenceError, SyntaxError, URIError, AggregateError])("%s constructor inherits from Error", (NativeErrorCtor) => {
+  expect(Object.getPrototypeOf(NativeErrorCtor)).toBe(Error);
+  expect(Object.getPrototypeOf(NativeErrorCtor.prototype)).toBe(Error.prototype);
+});

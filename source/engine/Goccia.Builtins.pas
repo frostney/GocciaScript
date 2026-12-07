@@ -2883,9 +2883,11 @@ begin
   PushRoot(M);
   if RootAt(TempTop - 2) = VUndefined then SN := StrFromUnicode('Error')
   else if not ToStringV(RootAt(TempTop - 2), SN) then begin PopRoots(2); Exit(False); end;
-  if RootAt(TempTop - 1) = VUndefined then SM := MkPtr(AtomOf(''))
-  else if not ToStringV(RootAt(TempTop - 1), SM) then begin PopRoots(2); Exit(False); end;
-  PopRoots(2);
+  PushRoot(SN);
+  if RootAt(TempTop - 2) = VUndefined then SM := MkPtr(AtomOf(''))
+  else if not ToStringV(RootAt(TempTop - 2), SM) then begin PopRoots(3); Exit(False); end;
+  SN := RootAt(TempTop - 1);
+  PopRoots(3);
   if StrOf(SM)^.Len = 0 then Res := SN
   else if StrOf(SN)^.Len = 0 then Res := SM
   else Res := StrFromUnicode(StrToUnicode(StrOf(SN)) + ': ' + StrToUnicode(StrOf(SM)));
@@ -3561,15 +3563,17 @@ var C, P, G: TValue;
     PopRoots(2);
   end;
   function ErrorType(const Name: UnicodeString; Fn: TNativeFn; Parent: TValue): TValue;
-  var EP, Ctor: TValue;
+  var EP, Ctor: TValue; IsNativeError: Boolean;
   begin
+    { decide before allocating: a minor collection inside NewProtoObject or MakeCtor moves ErrorProto }
+    IsNativeError := Parent = ErrorProto;
     EP := NewProtoObject(Parent);
     CtorTmp := EP;
     DefineHidden(CtorTmp, 'name', MkPtr(AtomOf(Name)));
     DefineHidden(CtorTmp, 'message', MkPtr(AtomOf('')));
     Ctor := MakeCtor(Fn, Name, 1, CtorTmp);
     { 20.5.6.2: a NativeError constructor's [[Prototype]] is %Error% }
-    if Parent = ErrorProto then SetProto(ObjOf(Ctor), ErrorCtorV);
+    if IsNativeError then SetProto(ObjOf(Ctor), ErrorCtorV);
     Result := CtorTmp;
   end;
 begin

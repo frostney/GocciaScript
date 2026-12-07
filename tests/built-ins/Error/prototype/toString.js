@@ -84,3 +84,23 @@ test("Error.prototype.toString is not a constructor", () => {
   expect(() => new fn()).toThrow(TypeError);
   expect(() => Reflect.construct(Object, [], fn)).toThrow(TypeError);
 });
+
+test("Error.prototype.toString preserves coerced name when message coercion allocates", () => {
+  const errorLike = {
+    name: {
+      toString() {
+        return "Custom" + "Name";
+      },
+    },
+    message: {
+      toString() {
+        const allocated = [];
+        for (const i of Array(500).keys()) {
+          allocated.push({ i, text: "item-" + i });
+        }
+        return "count=" + allocated.length;
+      },
+    },
+  };
+  expect(Error.prototype.toString.call(errorLike)).toBe("CustomName: count=500");
+});
