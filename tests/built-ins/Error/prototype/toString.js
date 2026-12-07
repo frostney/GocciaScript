@@ -85,7 +85,7 @@ test("Error.prototype.toString is not a constructor", () => {
   expect(() => Reflect.construct(Object, [], fn)).toThrow(TypeError);
 });
 
-test("Error.prototype.toString preserves coerced name when message coercion allocates", () => {
+test("Error.prototype.toString preserves coerced name when message coercion creates many objects", () => {
   const errorLike = {
     name: {
       toString() {

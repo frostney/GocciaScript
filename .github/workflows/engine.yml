@@ -228,7 +228,8 @@ jobs:
       - name: NativeError constructors inherit Error and Error.prototype.toString roots name under small nurseries
         # ErrorType compared its unrooted Parent parameter to ErrorProto after allocating, skipping SetProto when
         # ErrorProto moved mid-call (RangeError at 16 KB, AggregateError at 17 KB, a ShadowRealm's AggregateError at 32 KB;
-        # #2738), and ErrProto_ToString held the coerced name string unrooted across message.toString().
+        # #2738), and ErrProto_ToString held the coerced name string unrooted across message.toString(). At 16, 17 and
+        # 32 KB the constructor check fails first, so 64 KB is the size that reaches the toString half.
         run: |
           for kb in 16 17 32 64; do
             echo "nursery: $kb KB"
