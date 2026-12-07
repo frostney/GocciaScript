@@ -616,7 +616,8 @@ var C: TValue; Big: Boolean; Base, I: Integer; P: PValue;
 begin
   Big := TAIsBig(ObjOf(Exemplar));
   { SpeciesCtor runs the constructor and @@species lookups, which can collect and move young values in ArgsP
-    (subarray passes the viewed buffer): root the argument list across the lookup }
+    (subarray passes the viewed buffer): root the argument list across the lookup, and take the pointer to the
+    rooted copies only after it, because TempRoots can grow and move on WebAssembly }
   Base := TempTop;
   for I := 0 to NArgs - 1 do PushRoot(ArgsP[I]);
   if not SpeciesCtor(Exemplar, TACtors[TAKind(ObjOf(Exemplar))], C) then

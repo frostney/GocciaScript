@@ -215,7 +215,7 @@ describe("TypedArray.prototype.subarray", () => {
     expect(sub.length).toBe(4);
   });
 
-  test("preserves backing buffer when Symbol.species returns a Proxy constructor after GC", () => {
+  test("passes the backing buffer to a Proxy species constructor when the Symbol.species getter triggers GC", () => {
     const SpeciesProxy = new Proxy(Int32Array, {});
     class SubInt32 extends Int32Array {
       static get [Symbol.species]() {
@@ -234,7 +234,7 @@ describe("TypedArray.prototype.subarray", () => {
     expect(sub[1]).toBe(7);
   });
 
-  test("preserves backing buffer when Symbol.species returns a bound constructor after GC", () => {
+  test("passes the backing buffer to a bound species constructor when the Symbol.species getter triggers GC", () => {
     const BoundInt32 = Int32Array.bind(null);
     class SubInt32 extends Int32Array {
       static get [Symbol.species]() {
