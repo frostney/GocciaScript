@@ -659,6 +659,7 @@ type
     function ReturnStatement: TGocciaStatement;
     function ThrowStatement: TGocciaStatement;
     function TryStatement: TGocciaStatement;
+    procedure EnsureMethodParameterList(const AAllowTypeParameters: Boolean);
     function ClassMethod(const AIsStatic: Boolean = False; const AIsAsync: Boolean = False; const AIsGenerator: Boolean = False): TGocciaClassMethod;
     function ClassMethodImpl(const AIsStatic: Boolean; const AIsAsync: Boolean; const AIsGenerator: Boolean): TGocciaClassMethod;
     function ClassDeclaration(
@@ -5629,6 +5630,19 @@ begin
   TGocciaArrayExpression(Result).RestFollowedByComma := RestThenComma;
 end;
 
+// ES2026 §15.4 / §15.5 / §15.6 / §15.8 MethodDefinition:
+// `async`, `*`, and `async *` begin a method, so a parameter list (or a
+// TypeScript type parameter list on a class method) must follow its name.
+procedure TGocciaParser.EnsureMethodParameterList(
+  const AAllowTypeParameters: Boolean);
+begin
+  if Check(gttLeftParen) or (AAllowTypeParameters and Check(gttLess)) then
+    Exit;
+  raise TGocciaSyntaxError.Create('Expected "(" after a method name',
+    Peek.Line, Peek.Column, FFileName, FSourceLines,
+    SSuggestOpenParenMethodParameterList);
+end;
+
 function TGocciaParser.ObjectLiteral: TGocciaExpression;
 var
   Properties: TGocciaExpressionMap;
@@ -5703,14 +5717,15 @@ begin
         IsAsync := True;
       end;
 
-      // Check for getter/setter syntax (contextual keywords)
-      // Only treat as getter/setter if followed by identifier (not colon, parenthesis, comma, or right brace)
-      if CheckUnescapedIdentifierKeyword(KEYWORD_GET) and not CheckNext(gttColon) and not CheckNext(gttLeftParen) and not CheckNext(gttComma) and not CheckNext(gttRightBrace) then
+      // ES2026 §15.4 / §15.6 / §15.8: after `async`, the member is a method,
+      // so `get` and `set` are property names rather than accessor prefixes.
+      // Only treat as getter/setter if followed by property name (not colon, parenthesis, comma, or right brace)
+      if not IsAsync and CheckUnescapedIdentifierKeyword(KEYWORD_GET) and not CheckNext(gttColon) and not CheckNext(gttLeftParen) and not CheckNext(gttComma) and not CheckNext(gttRightBrace) then
       begin
         Advance;
         IsGetter := True;
       end
-      else if CheckUnescapedIdentifierKeyword(KEYWORD_SET) and not CheckNext(gttColon) and not CheckNext(gttLeftParen) and not CheckNext(gttComma) and not CheckNext(gttRightBrace) then
+      else if not IsAsync and CheckUnescapedIdentifierKeyword(KEYWORD_SET) and not CheckNext(gttColon) and not CheckNext(gttLeftParen) and not CheckNext(gttComma) and not CheckNext(gttRightBrace) then
       begin
         Advance;
         IsSetter := True;
@@ -5806,12 +5821,10 @@ begin
       if not IsComputed then
         KeyRange := KeyRangeAtPrevious(False);
 
-      // ES2026 §13.2.5: an `async` or `*` prefix makes a method: a parameter
-      // list must follow the key.
-      if (IsAsync or IsGenerator) and not IsGetter and not IsSetter and
-         not Check(gttLeftParen) then
-        raise TGocciaSyntaxError.Create('Expected "(" after a method name',
-          Peek.Line, Peek.Column, FFileName, FSourceLines);
+      // ES2026 §13.2.5 / §15.4: an `async` or `*` prefix makes a method: a
+      // parameter list must follow the key.
+      if IsAsync or IsGenerator then
+        EnsureMethodParameterList(False);
 
       // Handle getter/setter syntax
       if IsGetter then
@@ -10891,7 +10904,11 @@ begin
         MemberName := Advance.Lexeme;
         PresetMemberName := True;
       end
-      else if not IsAccessor and CheckUnescapedIdentifierKeyword(KEYWORD_GET) and not CheckNext(gttColon) and not CheckNext(gttLeftParen) and not CheckNext(gttLess) and not CheckNext(gttComma) and not CheckNext(gttRightBrace) and not CheckNext(gttSemicolon) and not CheckNext(gttAssign) and not CheckNext(gttQuestion) then
+      // ES2026 §15.4 / §15.5 / §15.6 / §15.8: after `async` or `*`, the member
+      // is a method, so `get` and `set` are property names rather than
+      // accessor prefixes.
+      else if not IsAccessor and not IsAsync and not IsGenerator and
+        CheckUnescapedIdentifierKeyword(KEYWORD_GET) and not CheckNext(gttColon) and not CheckNext(gttLeftParen) and not CheckNext(gttLess) and not CheckNext(gttComma) and not CheckNext(gttRightBrace) and not CheckNext(gttSemicolon) and not CheckNext(gttAssign) and not CheckNext(gttQuestion) then
       begin
         Advance;
         IsGetter := True;
@@ -10917,7 +10934,8 @@ begin
             'Expected property name after "get"',
             SSuggestProvideGetterPropertyName);
       end
-      else if not IsAccessor and CheckUnescapedIdentifierKeyword(KEYWORD_SET) and not CheckNext(gttColon) and not CheckNext(gttLeftParen) and not CheckNext(gttLess) and not CheckNext(gttComma) and not CheckNext(gttRightBrace) and not CheckNext(gttSemicolon) and not CheckNext(gttAssign) and not CheckNext(gttQuestion) then
+      else if not IsAccessor and not IsAsync and not IsGenerator and
+        CheckUnescapedIdentifierKeyword(KEYWORD_SET) and not CheckNext(gttColon) and not CheckNext(gttLeftParen) and not CheckNext(gttLess) and not CheckNext(gttComma) and not CheckNext(gttRightBrace) and not CheckNext(gttSemicolon) and not CheckNext(gttAssign) and not CheckNext(gttQuestion) then
       begin
         Advance;
         IsSetter := True;
@@ -10969,8 +10987,12 @@ begin
         MemberKey := KeyRangeAtPrevious(IsPrivate);
 
       FieldType := '';
-      if Check(gttQuestion) then
+      if Check(gttQuestion) and
+         ((not IsAsync and not IsGenerator) or
+          CheckNext(gttLeftParen) or CheckNext(gttLess)) then
         Advance;
+      if IsAsync or IsGenerator then
+        EnsureMethodParameterList(True);
       if Check(gttColon) and not IsGetter and not IsSetter then
       begin
         Advance;
