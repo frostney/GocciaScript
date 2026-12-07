@@ -144,8 +144,9 @@ const names = new Map<string, string>();
 
 // Class annotations: field types, generics, implements, access modifiers.
 // An anonymous class expression may carry an `implements` clause too
-// (`const C = class implements Container {}`); `class implements {}` still
-// treats `implements` as the class name and is a SyntaxError.
+// (`const C = class implements Container {}`, `export default class implements
+// Container {}`); `class implements {}` still treats `implements` as the class
+// name and is a SyntaxError.
 class Box<T> implements Container {
   public value: T;
   private label?: string;

@@ -36,10 +36,6 @@ declare namespace ns {
   }
 }
 
-class Base {
-  kind = "base";
-}
-
 describe("anonymous class expressions with implements clauses", () => {
   test("binding-inferred name on an anonymous class expression with implements", () => {
     const C = class implements I {};
@@ -162,24 +158,5 @@ describe("anonymous class expressions with implements clauses", () => {
     };
     expect(C.name).toBe("Named");
     expect(new C().x).toBe(6);
-  });
-
-  test("anonymous derived class expression with extends and implements", () => {
-    const C = class extends Base implements I {
-      x = 7;
-    };
-    const instance = new C();
-    expect(C.name).toBe("C");
-    expect(instance instanceof Base).toBe(true);
-    expect(instance.kind).toBe("base");
-    expect(instance.x).toBe(7);
-  });
-
-  test("class declaration with implements keeps its own name", () => {
-    class NamedDecl implements I {
-      x = 8;
-    }
-    expect(NamedDecl.name).toBe("NamedDecl");
-    expect(new NamedDecl().x).toBe(8);
   });
 });

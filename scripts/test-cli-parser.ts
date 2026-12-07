@@ -4660,6 +4660,85 @@ console.log("Class expression reserved-word names...");
       16,
       [],
     ],
+    // `implements` is the class name unless a name that can be bound follows it (an `implements` clause on an
+    // anonymous class expression)
+    [
+      "class implements {}\n",
+      "class declaration named implements",
+      "Strict mode code must not bind reserved word 'implements'",
+      7,
+      [],
+    ],
+    [
+      "const C = class implements {};\n",
+      "class expression named implements",
+      "Strict mode code must not bind reserved word 'implements'",
+      17,
+      [],
+    ],
+    [
+      "const C = class implements {};\n",
+      "class expression named implements under compat-non-strict-mode",
+      "Strict mode code must not bind reserved word 'implements'",
+      17,
+      ["--compat-non-strict-mode"],
+    ],
+    [
+      "export default class implements {}\n",
+      "default-exported class named implements",
+      "Strict mode code must not bind reserved word 'implements'",
+      22,
+      ["--source-type=module"],
+    ],
+    [
+      "class B {} class implements extends B {}\n",
+      "class declaration named implements with extends",
+      "Strict mode code must not bind reserved word 'implements'",
+      18,
+      [],
+    ],
+    [
+      "class B {} const C = class implements extends B {};\n",
+      "class expression named implements with extends",
+      "Strict mode code must not bind reserved word 'implements'",
+      28,
+      [],
+    ],
+    [
+      "class B {} export default class implements extends B {}\n",
+      "default-exported class named implements with extends",
+      "Strict mode code must not bind reserved word 'implements'",
+      33,
+      ["--source-type=module"],
+    ],
+    [
+      "class implements I {}\n",
+      "class declaration with implements and no name",
+      "Strict mode code must not bind reserved word 'implements'",
+      7,
+      [],
+    ],
+    [
+      "const C = class implements<T> {};\n",
+      "class expression named implements with type parameters",
+      "Strict mode code must not bind reserved word 'implements'",
+      17,
+      [],
+    ],
+    [
+      "const C = class \\u0069mplements I {};\n",
+      "class expression with escaped implements",
+      "Strict mode code must not bind reserved word 'implements'",
+      17,
+      [],
+    ],
+    [
+      "(class implements / {});\n",
+      "class expression named implements before a division sign",
+      "Strict mode code must not bind reserved word 'implements'",
+      8,
+      [],
+    ],
   ];
 
   for (const [source, desc, messageIncludes, column, args] of cases) {
@@ -5762,66 +5841,6 @@ console.log("Compiler early SyntaxErrors carry source positions...");
       throw new Error(`caught Function early error should succeed, got exit ${res.exitCode}: ${JSON.stringify(res.json.error)}`);
     if (normalizeLineEndings(res.json.output) !== "SyntaxError|A class may only have one constructor|message,stack\n")
       throw new Error(`caught Function early error changed: ${JSON.stringify(res.json.output)}`);
-  }
-}
-
-// -- Class named implements stays a strict-mode SyntaxError --------------------
-
-console.log("Class named implements rejections...");
-{
-  const cases: ReadonlyArray<readonly [string, string, number, readonly string[]]> = [
-    ["class implements {}\n", "class declaration named implements", 7, []],
-    ["const C = class implements {};\n", "class expression named implements", 17, []],
-    [
-      "export default class implements {}\n",
-      "default-exported class named implements",
-      22,
-      ["--source-type=module"],
-    ],
-    [
-      "class B {} class implements extends B {}\n",
-      "class declaration named implements with extends",
-      18,
-      [],
-    ],
-    [
-      "class B {} const C = class implements extends B {};\n",
-      "class expression named implements with extends",
-      28,
-      [],
-    ],
-    [
-      "class B {} export default class implements extends B {}\n",
-      "default-exported class named implements with extends",
-      33,
-      ["--source-type=module"],
-    ],
-    [
-      "class implements I {}\n",
-      "class declaration with implements and no name",
-      7,
-      [],
-    ],
-    [
-      "const C = class implements<T> {};\n",
-      "class expression named implements with type parameters",
-      17,
-      [],
-    ],
-    [
-      "const C = class \\u0069mplements I {};\n",
-      "class expression with escaped implements",
-      17,
-      [],
-    ],
-  ];
-
-  for (const [source, desc, column, args] of cases) {
-    assertSyntaxError(source, desc, [...args], {
-      messageIncludes: "Strict mode code must not bind reserved word 'implements'",
-      line: 1,
-      column,
-    });
   }
 }
 

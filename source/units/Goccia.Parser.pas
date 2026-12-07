@@ -7197,12 +7197,13 @@ begin
   NameOffset := 0;
 
   // Class name is optional in class expressions; any identifier name other than
-  // `extends` or an `implements` clause (`implements` followed by an identifier
-  // name) goes through ConsumeClassBindingName so contextual words (`from`,
-  // `as`) are accepted and reserved words fail with the declaration diagnostic.
+  // `extends` or an `implements` clause (`implements` followed by a name that
+  // can be bound: an identifier, `as`, `from` or `static`) goes through
+  // ConsumeClassBindingName so contextual words (`from`, `as`) are accepted and
+  // reserved words fail with the declaration diagnostic.
   if IsIdentifierNameToken(Peek.TokenType) and not Check(gttExtends) and
      not (CheckUnescapedIdentifierKeyword(KEYWORD_IMPLEMENTS) and
-       CheckNextIdentifierBindingWithLexicalGoal(DefaultLexicalGoal)) then
+       CheckNextIdentifierBindingWithLexicalGoal(glgInputElementDiv)) then
   begin
     Name := ConsumeClassBindingName('Expected class name',
       SSuggestProvideClassName).Lexeme;
