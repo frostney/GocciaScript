@@ -110,13 +110,19 @@ begin
   end;
 end;
 
-{ GOCCIA_NURSERY_KB / GOCCIA_NURSERY_MB: the GC stress nursery, read once for the whole process }
+{ GOCCIA_NURSERY_KB / GOCCIA_NURSERY_MB: the GC stress nursery, read once for the whole process. A value that is not
+  a number, not positive, or a size SizeInt cannot hold (a 32-bit build's 2 GB) leaves the default }
 procedure ReadNurseryEnvironment;
 var N: Int64;
 begin
-  N := StrToInt64Def(GetEnvironmentVariable('GOCCIA_NURSERY_KB'), 0) * 1024;
-  if N <= 0 then N := StrToInt64Def(GetEnvironmentVariable('GOCCIA_NURSERY_MB'), 0) * 1024 * 1024;
-  if N > 0 then EngineNurseryBytes := N;
+  N := StrToInt64Def(GetEnvironmentVariable('GOCCIA_NURSERY_KB'), 0);
+  if (N > 0) and (N <= High(SizeInt) div 1024) then
+  begin
+    EngineNurseryBytes := N * 1024;
+    Exit;
+  end;
+  N := StrToInt64Def(GetEnvironmentVariable('GOCCIA_NURSERY_MB'), 0);
+  if (N > 0) and (N <= High(SizeInt) div (1024 * 1024)) then EngineNurseryBytes := N * 1024 * 1024;
 end;
 
 initialization

@@ -7909,8 +7909,8 @@ await section("TestRunner: --output=json emits structured JSON envelope to stdou
 await section("TestRunner: GOCCIA_NURSERY_KB sizes the nursery of every test file's engine...", async () => {
   const tmp = makeTmp();
   try {
-    // About 400 KB of objects: no minor collection in the default nursery,
-    // dozens in a 16 KB one. GC stress runs (scripts/engine/gcstress-tests.py)
+    // About 4 MB of objects: no minor collection in the default 8 MB
+    // nursery, hundreds in a 16 KB one. GC stress runs (scripts/engine/gcstress-tests.py)
     // rely on the variable reaching the test runner's engines too.
     const file = join(tmp, "allocates.test.js");
     writeFileSync(

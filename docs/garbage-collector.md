@@ -310,9 +310,9 @@ The ceiling changes only from the host: `--max-memory`, `goccia.json` or `TGocci
 
 A rooting bug shows only when a collection lands between the allocation and the stale read, which an 8 MiB nursery
 makes rare. The engine's binaries make it certain at run time instead of in a separate build, except for an object
-a normal run still has young when the window opens, which `GCStressAt` covers (below). The flags belong to the `goccia`
-command-line host (`source/engine/goccia.dpr`, built by `./build.pas engine` into `build/engine/goccia`); GocciaRunner and the other
-applications do not take them.
+a normal run still has young when the window opens, which `GCStressAt` covers (below). The command-line flags belong to the
+`goccia` host (`source/engine/goccia.dpr`, built by `./build.pas engine` into `build/engine/goccia`); GocciaRunner and the
+other applications do not take them. `GOCCIA_NURSERY_KB` reaches every host (below).
 
 | Setting | Effect |
 |---|---|
