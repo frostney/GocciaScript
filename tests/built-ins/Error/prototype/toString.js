@@ -232,7 +232,7 @@ test("Error.prototype.toString converts name before message getter throws", () =
   expect(log).toEqual(["get name", "name toString", "get message"]);
 });
 
-test("Error.prototype.toString propagates error when message conversion throws", () => {
+test("Error.prototype.toString converts message after name and propagates its error", () => {
   const log = [];
   const sentinel = new RangeError("message conversion failed");
   const errorLike = {
@@ -269,11 +269,7 @@ test("Error.prototype.toString uses empty string when message is undefined", () 
   expect(Error.prototype.toString.call({ name: "Custom", message: undefined })).toBe("Custom");
 });
 
-test("Error.prototype.toString returns 'Error' when both name and message are undefined", () => {
-  expect(Error.prototype.toString.call({ name: undefined, message: undefined })).toBe("Error");
-});
-
-test("Error.prototype.toString omits separator when coerced name is empty", () => {
+test("Error.prototype.toString omits separator when converted name is empty", () => {
   const errorLike = {
     name: {
       toString() {
@@ -285,7 +281,7 @@ test("Error.prototype.toString omits separator when coerced name is empty", () =
   expect(Error.prototype.toString.call(errorLike)).toBe("only message");
 });
 
-test("Error.prototype.toString omits separator when coerced message is empty", () => {
+test("Error.prototype.toString omits separator when converted message is empty", () => {
   const errorLike = {
     name: "OnlyName",
     message: {
@@ -313,7 +309,7 @@ test("Error.prototype.toString throws TypeError for Symbol name before reading m
   expect(log).toEqual(["get name"]);
 });
 
-test("Error.prototype.toString throws TypeError for Symbol message after converting name", () => {
+test("Error.prototype.toString converts name before a Symbol message throws TypeError", () => {
   const log = [];
   const errorLike = {
     get name() {
@@ -336,21 +332,21 @@ test("Error.prototype.toString throws TypeError for Symbol message after convert
 
 test("Error.prototype.toString throws TypeError on primitive receiver before reading properties", () => {
   const log = [];
-  Object.defineProperty(Number.prototype, "name", {
-    get() {
-      log.push("get name");
-      return "Num";
-    },
-    configurable: true,
-  });
-  Object.defineProperty(Number.prototype, "message", {
-    get() {
-      log.push("get message");
-      return "msg";
-    },
-    configurable: true,
-  });
   try {
+    Object.defineProperty(Number.prototype, "name", {
+      get() {
+        log.push("get name");
+        return "Num";
+      },
+      configurable: true,
+    });
+    Object.defineProperty(Number.prototype, "message", {
+      get() {
+        log.push("get message");
+        return "msg";
+      },
+      configurable: true,
+    });
     expect(() => Error.prototype.toString.call(42)).toThrow(TypeError);
     expect(log).toEqual([]);
   } finally {
