@@ -240,7 +240,9 @@ describe("TypedArray over an immutable ArrayBuffer", () => {
           return v;
         },
       };
-      checkDefine(ta, desc);
+      // The collection is counted across a define that throws nothing: a TypeError allocates, so a drop
+      // measured after Object.defineProperty refused the value would not show that the element read collected.
+      Reflect.defineProperty(ta, "0", desc);
       if (
         !info.everyAllocCollects &&
         bytesBeforeDefine >= start + info.nursery - 256 &&
@@ -248,12 +250,13 @@ describe("TypedArray over an immutable ArrayBuffer", () => {
       ) {
         collectionsDuringDefine++;
       }
+      checkDefine(ta, desc);
     }
     if (!info.everyAllocCollects) {
       expect(
         collectionsDuringDefine > 0
           ? "collected"
-          : "no minor collection occurred during defineProperty element read",
+          : "no minor collection occurred during a define that throws nothing",
       ).toBe("collected");
     }
     expect(ta[0]).toBe(9999n);
