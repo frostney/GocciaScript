@@ -61,11 +61,21 @@ begin
   Result := MkPtr(NewPlainObject(Proto, 4));
 end;
 
-function StrArg(Args: TArgs; Argc, I: Integer; var S: PStr): Boolean;
+{ Convert argument I to a String and store it in Args[I] when present, so the
+  value stack keeps it rooted across any later conversion or allocation (as
+  ThisStr keeps Args[0]); a missing argument yields the permanent 'undefined' atom. }
+function StrArg(Args: TArgs; Argc, I: Integer; var S: PStr): Boolean; inline;
 var V: TValue;
 begin
-  if not ToStringV(Arg(Args, Argc, I), V) then Exit(False);
-  S := StrOf(V);
+  if I <= Argc then
+  begin
+    if IsString(Args[I]) then begin S := StrOf(Args[I]); Exit(True); end;
+    if not ToStringV(Args[I], V) then Exit(False);
+    Args[I] := V;
+    S := StrOf(V);
+    Exit(True);
+  end;
+  S := AtomOf('undefined');
   Result := True;
 end;
 
@@ -1644,34 +1654,49 @@ begin
   Result := -1;
 end;
 
+{ Convert searchString (Args[1], rooted in Args[1] when present) and position
+  (Args[2], defaulting to DefaultPos; NaN maps to DefaultPos when NaNIsDefault
+  is True, as in lastIndexOf, else to 0). Reads S and Sub back from the rooted
+  Args slots after the position conversion so neither pointer can go stale. }
+function SearchArgs(Args: TArgs; Argc: Integer; DefaultPos: Int64; NaNIsDefault: Boolean;
+  var S, Sub: PStr; var X: Int64): Boolean; inline;
+var D: Double;
+begin
+  if not StrArg(Args, Argc, 1, Sub) then Exit(False);
+  if (Argc >= 2) and (Args[2] <> VUndefined) then
+  begin
+    if IsInt(Args[2]) then X := IntOf(Args[2])
+    else if NaNIsDefault then
+    begin
+      if not NumArg(Args, Argc, 2, D) then Exit(False);
+      if IsNaN(D) then X := DefaultPos
+      else if D > 9e15 then X := High(Int32)
+      else if D < -9e15 then X := Low(Int32)
+      else X := Trunc(D);
+    end
+    else if not IntArg(Args, Argc, 2, DefaultPos, X) then Exit(False);
+  end
+  else X := DefaultPos;
+  S := StrOf(Args[0]);
+  if Argc >= 1 then Sub := StrOf(Args[1]);
+  Result := True;
+end;
+
 function StrProto_IndexOf(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
 var S, Sub: PStr; X: Int64;
 begin
   if not ThisStr(Args, S) then Exit(False);
-  if not StrArg(Args, Argc, 1, Sub) then Exit(False);
-  if not IntArg(Args, Argc, 2, 0, X) then Exit(False);
-  Res := MkInt(FindIn(StrOf(Args[0]), Sub, X));
+  if not SearchArgs(Args, Argc, 0, False, S, Sub, X) then Exit(False);
+  Res := MkInt(FindIn(S, Sub, X));
   Result := True;
 end;
 
 function StrProto_LastIndexOf(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
-var S, Sub: PStr; I, J, Start: Integer; Ok: Boolean; X: Int64; D: Double;
+var S, Sub: PStr; I, J, Start: Integer; Ok: Boolean; X: Int64;
 begin
   if not ThisStr(Args, S) then Exit(False);
-  if not StrArg(Args, Argc, 1, Sub) then Exit(False);
   { 22.1.3.11 step 5: a NaN position searches from the end }
-  if (Argc >= 2) and (Args[2] <> VUndefined) and not IsNumber(Args[2]) then
-  begin
-    PushRoot(MkPtr(Sub));
-    Ok := ToNumberV(Args[2], D);
-    Sub := StrOf(RootAt(TempTop - 1));
-    PopRoots(1);
-    if not Ok then Exit(False);
-    Args[2] := MkNumber(D);
-  end;
-  if (Argc >= 2) and IsNumber(Args[2]) and IsNaN(NumOf(Args[2])) then X := MaxInt
-  else if not IntArg(Args, Argc, 2, MaxInt, X) then Exit(False);
-  S := StrOf(Args[0]);
+  if not SearchArgs(Args, Argc, MaxInt, True, S, Sub, X) then Exit(False);
   if X < 0 then X := 0;
   Start := S^.Len - Sub^.Len;
   if X < Start then Start := X;
@@ -1711,9 +1736,8 @@ var S, Sub: PStr; X: Int64;
 begin
   if not ThisStr(Args, S) then Exit(False);
   if not RejectRegExp(Arg(Args, Argc, 1), 'includes') then Exit(False);
-  if not StrArg(Args, Argc, 1, Sub) then Exit(False);
-  if not IntArg(Args, Argc, 2, 0, X) then Exit(False);
-  Res := MkBool(FindIn(StrOf(Args[0]), Sub, X) >= 0);
+  if not SearchArgs(Args, Argc, 0, False, S, Sub, X) then Exit(False);
+  Res := MkBool(FindIn(S, Sub, X) >= 0);
   Result := True;
 end;
 
@@ -1722,9 +1746,7 @@ var S, Sub: PStr; X: Int64;
 begin
   if not ThisStr(Args, S) then Exit(False);
   if not RejectRegExp(Arg(Args, Argc, 1), 'startsWith') then Exit(False);
-  if not StrArg(Args, Argc, 1, Sub) then Exit(False);
-  if not IntArg(Args, Argc, 2, 0, X) then Exit(False);
-  S := StrOf(Args[0]);
+  if not SearchArgs(Args, Argc, 0, False, S, Sub, X) then Exit(False);
   if X < 0 then X := 0;
   if X > S^.Len then X := S^.Len;
   Res := MkBool((X + Sub^.Len <= S^.Len) and ((Sub^.Len = 0) or (CompareByte(StrChars(S)[X], StrChars(Sub)[0], Sub^.Len * 2) = 0)));
@@ -1736,9 +1758,7 @@ var S, Sub: PStr; P: Integer; X: Int64;
 begin
   if not ThisStr(Args, S) then Exit(False);
   if not RejectRegExp(Arg(Args, Argc, 1), 'endsWith') then Exit(False);
-  if not StrArg(Args, Argc, 1, Sub) then Exit(False);
-  if not IntArg(Args, Argc, 2, MaxInt, X) then Exit(False);
-  S := StrOf(Args[0]);
+  if not SearchArgs(Args, Argc, MaxInt, False, S, Sub, X) then Exit(False);
   if X < 0 then X := 0;
   if X > S^.Len then X := S^.Len;
   P := X - Sub^.Len;

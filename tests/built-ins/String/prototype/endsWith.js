@@ -42,4 +42,41 @@ describe("String.prototype.endsWith", () => {
   test("allows object with Symbol.match false", () => {
     expect("hello".endsWith({ [Symbol.match]: false })).toBe(false);
   });
+
+  test("keeps a runtime search string when converting endPosition runs garbage collection", () => {
+    let sink = null;
+    const haystack = "abc-s" + 10 + "-xyz";
+    const endPosition = {
+      valueOf() {
+        Goccia.gc();
+        for (const i of Array.from({ length: 200 }, (_, k) => k)) {
+          sink = { i, pad: [i, i + 1, i + 2] };
+        }
+        return haystack.length - 4;
+      },
+    };
+    const search = "s" + 10;
+    expect(haystack.endsWith(search, endPosition)).toBe(true);
+    expect(sink.i).toBe(199);
+  });
+
+  test("keeps a coerced non-string search argument when converting endPosition runs garbage collection", () => {
+    let sink = "";
+    const haystack = "abc-s" + 42 + "-xyz";
+    const endPosition = {
+      valueOf() {
+        Goccia.gc();
+        sink = "zzzzzzzz-" + 1;
+        return haystack.length - 4;
+      },
+    };
+    const search = {
+      toString() {
+        return "s" + 42;
+      },
+    };
+    Goccia.gc();
+    expect(haystack.endsWith(search, endPosition)).toBe(true);
+    expect(sink).toBe("zzzzzzzz-1");
+  });
 });

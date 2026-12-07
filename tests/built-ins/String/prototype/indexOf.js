@@ -55,4 +55,41 @@ describe("String.prototype.indexOf", () => {
     expect("ababa".indexOf("ba", 2 ** 53)).toBe(-1);
     expect("ababa".indexOf("", 4294967296)).toBe(5);
   });
+
+  test("keeps a runtime search string when converting position runs garbage collection", () => {
+    let sink = null;
+    const position = {
+      valueOf() {
+        Goccia.gc();
+        for (const i of Array.from({ length: 200 }, (_, k) => k)) {
+          sink = { i, pad: [i, i + 1, i + 2] };
+        }
+        return 0;
+      },
+    };
+    const haystack = "abc-s" + 10 + "-xyz";
+    const search = "s" + 10;
+    expect(haystack.indexOf(search, position)).toBe(4);
+    expect(sink.i).toBe(199);
+  });
+
+  test("keeps a coerced non-string search argument when converting position runs garbage collection", () => {
+    let sink = "";
+    const position = {
+      valueOf() {
+        Goccia.gc();
+        sink = "zzzzzzzz-" + 1;
+        return 0;
+      },
+    };
+    const search = {
+      toString() {
+        return "s" + 42;
+      },
+    };
+    const haystack = "abc-s" + 42 + "-xyz";
+    Goccia.gc();
+    expect(haystack.indexOf(search, position)).toBe(4);
+    expect(sink).toBe("zzzzzzzz-1");
+  });
 });
