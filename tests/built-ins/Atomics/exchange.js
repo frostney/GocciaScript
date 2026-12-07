@@ -127,4 +127,38 @@ describe("Atomics.exchange", () => {
     expect(() => Atomics.exchange(i32, index, 5)).toThrow(TypeError);
     expect(converted).toBe(false);
   });
+
+  test("handles garbage collection during index conversion on a BigInt64Array", () => {
+    const sab = new SharedArrayBuffer(16);
+    const index = {
+      valueOf() {
+        Goccia.gc();
+        new Int32Array(sab);
+        return 0;
+      },
+    };
+    Goccia.gc();
+    const ta = new BigInt64Array(sab);
+    ta[0] = 2n;
+
+    expect(Atomics.exchange(ta, index, 99n)).toBe(2n);
+    expect(ta[0]).toBe(99n);
+  });
+
+  test("handles garbage collection during index conversion on an Int32Array", () => {
+    const sab = new SharedArrayBuffer(16);
+    const index = {
+      valueOf() {
+        Goccia.gc();
+        new BigInt64Array(sab);
+        return 0;
+      },
+    };
+    Goccia.gc();
+    const ta = new Int32Array(sab);
+    ta[0] = 2;
+
+    expect(Atomics.exchange(ta, index, 99)).toBe(2);
+    expect(ta[0]).toBe(99);
+  });
 });

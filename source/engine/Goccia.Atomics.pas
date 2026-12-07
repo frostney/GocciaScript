@@ -262,8 +262,9 @@ begin
   Result := True;
 end;
 
-{ 25.4.3.2 ValidateAtomicAccess: the element's byte address }
-function ValidateAccess(O: PObj; Idx: TValue; var P: PByte; var ByteIdx: Int64): Boolean;
+{ 25.4.3.2 ValidateAtomicAccess: the element's byte address; O is var so the caller gets the pointer reloaded
+  after ToIndexV (which may run script code and collect) }
+function ValidateAccess(var O: PObj; Idx: TValue; var P: PByte; var ByteIdx: Int64): Boolean;
 var I, Len: Int64;
 begin
   { 25.4.3.2 ValidateAtomicAccess: the length is the record's, taken before ToIndex (which may resize or detach) }
@@ -408,7 +409,6 @@ begin
   if not ValidateIntTA(Arg(Args, Argc, 1), False, O) then Exit(False);
   if not ValidateAccess(O, Arg(Args, Argc, 2), P, ByteIdx) then Exit(False);
   { 25.4.9 step 3 RevalidateAtomicAccess: the index's conversion may have detached or shrunk the buffer }
-  O := ObjOf(Args[1]);
   if not Revalidate(O, ByteIdx) then Exit(False);
   P := TAData(O) + (ByteIdx - O^.Pad);
   Res := FromBits(TAKind(O), AtomicLoad(P, TAElemSize[TAKind(O)]));
@@ -579,14 +579,15 @@ begin
 end;
 
 procedure SettleAsync(Token: Integer; const Outcome: UnicodeString);
-var Pr: TValue;
+var Pr, V: TValue;
 begin
   if not AsyncLive[Token] then Exit;
   AsyncLive[Token] := False;
   Dec(AsyncPending);
+  V := StrFromUnicode(Outcome);   { allocates: read Pr from the rooted array afterwards }
   Pr := ObjOf(AsyncPromises)^.Elements^.Data[Token];
   ObjOf(AsyncPromises)^.Elements^.Data[Token] := VUndefined;
-  ResolvePendingPromise(Pr, StrFromUnicode(Outcome));
+  ResolvePendingPromise(Pr, V);
 end;
 
 function RunHostLoop(ShouldYield: THostLoopYield): Boolean;

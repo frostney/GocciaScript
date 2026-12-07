@@ -160,4 +160,38 @@ describe("Atomics.add", () => {
     expect(() => Atomics.add(i32, index, 1)).toThrow(TypeError);
     expect(converted).toBe(false);
   });
+
+  test("handles garbage collection during index conversion on a BigInt64Array", () => {
+    const sab = new SharedArrayBuffer(16);
+    const index = {
+      valueOf() {
+        Goccia.gc();
+        new Int32Array(sab);
+        return 0;
+      },
+    };
+    Goccia.gc();
+    const ta = new BigInt64Array(sab);
+    ta[0] = 5n;
+
+    expect(Atomics.add(ta, index, 3n)).toBe(5n);
+    expect(ta[0]).toBe(8n);
+  });
+
+  test("handles garbage collection during index conversion on an Int32Array", () => {
+    const sab = new SharedArrayBuffer(16);
+    const index = {
+      valueOf() {
+        Goccia.gc();
+        new BigInt64Array(sab);
+        return 0;
+      },
+    };
+    Goccia.gc();
+    const ta = new Int32Array(sab);
+    ta[0] = 5;
+
+    expect(Atomics.add(ta, index, 3)).toBe(5);
+    expect(ta[0]).toBe(8);
+  });
 });

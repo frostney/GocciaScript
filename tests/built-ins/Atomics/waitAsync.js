@@ -84,4 +84,38 @@ describe("Atomics.waitAsync", () => {
     expect(result.async).toBe(false);
     expect(result.value).toBe("timed-out");
   });
+
+  test("handles garbage collection during index conversion on a BigInt64Array", () => {
+    const sab = new SharedArrayBuffer(16);
+    const index = {
+      valueOf() {
+        Goccia.gc();
+        new Int32Array(sab);
+        return 0;
+      },
+    };
+    Goccia.gc();
+    const ta = new BigInt64Array(sab);
+
+    const result = Atomics.waitAsync(ta, index, 5n, 0);
+    expect(result.async).toBe(false);
+    expect(result.value).toBe("not-equal");
+  });
+
+  test("handles garbage collection during index conversion on an Int32Array", () => {
+    const sab = new SharedArrayBuffer(16);
+    const index = {
+      valueOf() {
+        Goccia.gc();
+        new BigInt64Array(sab);
+        return 0;
+      },
+    };
+    Goccia.gc();
+    const ta = new Int32Array(sab);
+
+    const result = Atomics.waitAsync(ta, index, 5, 0);
+    expect(result.async).toBe(false);
+    expect(result.value).toBe("not-equal");
+  });
 });
