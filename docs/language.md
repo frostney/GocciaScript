@@ -950,7 +950,7 @@ GocciaScript operates in an implicit strict mode (see [Errors](errors.md) for th
 
 - All variables must be declared before use.
 - Duplicate parameter names are forbidden.
-- Binding or assigning to `eval` or `arguments` is a `SyntaxError` unless script source `--compat-non-strict-mode` is enabled.
+- Binding or assigning to `eval` or `arguments` is a `SyntaxError` unless the code is non-strict script code (`--compat-non-strict-mode`); a class, its name included, and a `"use strict"` function stay strict there.
 - Temporal Dead Zone is enforced for `let`/`const`.
 - `const` reassignment throws `TypeError`.
 - Accessing undeclared variables throws `ReferenceError`.

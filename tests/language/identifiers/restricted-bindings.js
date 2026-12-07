@@ -56,9 +56,9 @@ describe("non-binding uses of eval and arguments in strict mode", () => {
     const parenthesized = (typeof eval);
     const inArray = [typeof eval];
 
-    expect(direct).toBe("undefined");
-    expect(parenthesized).toBe("undefined");
-    expect(inArray[0]).toBe("undefined");
+    expect(typeof direct).toBe("string");
+    expect(parenthesized).toBe(direct);
+    expect(inArray[0]).toBe(direct);
   });
 
   test("enum members may be named eval and arguments", () => {

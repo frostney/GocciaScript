@@ -3767,16 +3767,23 @@ console.log("Strict mode rejects eval and arguments as BindingIdentifiers...");
     });
   }
 
-  // Generic arrow in a .ts file (where <T> is type syntax, not JSX).
+  // In a .ts file: a generic arrow (where <T> is type syntax, not JSX), and an overload signature, whose parameter
+  // names are checked like its implementation's (as `function g(implements: number): void;` is, and as tsc does).
+  const tsRejected: { desc: string; source: string; flags: string[]; column: number }[] = [
+    { desc: "generic arrow eval param", source: "const f = <T>(eval: T) => eval;\n", flags: [], column: 15 },
+    {
+      desc: "overload signature eval param",
+      source: "function g(eval: number): void;\nfunction g(x) { return x; }\n",
+      flags: ["--compat-function"],
+      column: 12,
+    },
+  ];
   const tsDir = mkdtemp("goccia-ts-eval-param-");
   try {
-    const tsFile = join(tsDir, "generic-arrow.ts");
-    writeFileSync(tsFile, "const f = <T>(eval: T) => eval;\n");
-    const proc = Bun.spawnSync([RUNNER, "--output=json", tsFile], { stdout: "pipe", stderr: "pipe" });
-    const json = JSON.parse(proc.stdout.toString());
-    if (proc.exitCode !== 1 || json.ok !== false || json.error?.type !== "SyntaxError" ||
-        json.error?.message !== MSG || json.error?.line !== 1 || json.error?.column !== 15) {
-      throw new Error(`generic arrow eval param should fail with ${MSG} at 1:15, got ${JSON.stringify(json.error)}`);
+    for (const { desc, source, flags, column } of tsRejected) {
+      const tsFile = join(tsDir, "case.ts");
+      writeFileSync(tsFile, source);
+      assertSyntaxError("", desc, [...flags, tsFile], { messageIncludes: MSG, line: 1, column });
     }
   } finally {
     clean(tsDir);

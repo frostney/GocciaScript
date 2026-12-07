@@ -388,9 +388,9 @@ type
     function IsAwaitUsingDeclarationStart: Boolean;
     procedure ValidateAwaitIdentifier(const AToken: TGocciaToken);
     procedure ValidateIdentifierReference(const AToken: TGocciaToken);
-    procedure ValidateStrictBindingName(const AName: string;
+    procedure RejectEvalOrArgumentsBinding(const AName: string;
       const ALine, AColumn: Integer);
-    procedure ValidateStrictPatternBindingNames(
+    procedure RejectEvalOrArgumentsInPattern(
       const APattern: TGocciaDestructuringPattern);
     procedure ValidateIdentifierBinding(const AToken: TGocciaToken);
     procedure ValidateShorthandImportBinding(const AToken: TGocciaToken);
@@ -1235,9 +1235,9 @@ begin
   if ARejectStrictBindingNames then
     for I := 0 to High(AParameters) do
       if AParameters[I].IsPattern then
-        ValidateStrictPatternBindingNames(AParameters[I].Pattern)
+        RejectEvalOrArgumentsInPattern(AParameters[I].Pattern)
       else
-        ValidateStrictBindingName(AParameters[I].Name, AParameters[I].Line,
+        RejectEvalOrArgumentsBinding(AParameters[I].Name, AParameters[I].Line,
           AParameters[I].Column);
 
   // ES2026 §13.1.1: let, yield and the strict mode reserved words are no
@@ -1265,7 +1265,7 @@ procedure TGocciaParser.ValidateStrictFunctionBindingName(
 begin
   if Assigned(AFunction) and AFunction.ParsedInStrictMode then
   begin
-    ValidateStrictBindingName(AName, ALine, AColumn);
+    RejectEvalOrArgumentsBinding(AName, ALine, AColumn);
     if IsStrictModeReservedKeyword(AName) or (AName = KEYWORD_LET) or (AName = KEYWORD_YIELD) then
       raise TGocciaSyntaxError.Create(
         'Unexpected strict mode reserved word ''' + AName + ''' as a function name',
@@ -1363,7 +1363,7 @@ procedure TGocciaParser.NoteDirectEvalCandidate(
   const ACall: TGocciaCallExpression);
 begin
   if ACall.Optional or not (ACall.Callee is TGocciaIdentifierExpression) or
-     (TGocciaIdentifierExpression(ACall.Callee).Name <> 'eval') then
+     (TGocciaIdentifierExpression(ACall.Callee).Name <> IDENTIFIER_EVAL) then
     Exit;
   Include(FDirectEvalUsage, deuDirectEval);
   if EffectiveNonStrictModeEnabled then
@@ -2840,7 +2840,8 @@ begin
 end;
 
 // ES2026 §13.1.1 Static Semantics: Early Errors (BindingIdentifier)
-procedure TGocciaParser.ValidateStrictBindingName(const AName: string;
+// The rule holds in strict code only, and this does not ask: each caller knows whether its binding is strict.
+procedure TGocciaParser.RejectEvalOrArgumentsBinding(const AName: string;
   const ALine, AColumn: Integer);
 begin
   if FEarlyErrorsChecked then
@@ -2850,7 +2851,7 @@ begin
       ALine, AColumn, FFileName, FSourceLines);
 end;
 
-procedure TGocciaParser.ValidateStrictPatternBindingNames(
+procedure TGocciaParser.RejectEvalOrArgumentsInPattern(
   const APattern: TGocciaDestructuringPattern);
 var
   I: Integer;
@@ -2858,22 +2859,22 @@ begin
   if not Assigned(APattern) then
     Exit;
   if APattern is TGocciaIdentifierDestructuringPattern then
-    ValidateStrictBindingName(
+    RejectEvalOrArgumentsBinding(
       TGocciaIdentifierDestructuringPattern(APattern).Name,
       APattern.Line, APattern.Column)
   else if APattern is TGocciaAssignmentDestructuringPattern then
-    ValidateStrictPatternBindingNames(
+    RejectEvalOrArgumentsInPattern(
       TGocciaAssignmentDestructuringPattern(APattern).Left)
   else if APattern is TGocciaRestDestructuringPattern then
-    ValidateStrictPatternBindingNames(
+    RejectEvalOrArgumentsInPattern(
       TGocciaRestDestructuringPattern(APattern).Argument)
   else if APattern is TGocciaArrayDestructuringPattern then
     for I := 0 to TGocciaArrayDestructuringPattern(APattern).Elements.Count - 1 do
-      ValidateStrictPatternBindingNames(
+      RejectEvalOrArgumentsInPattern(
         TGocciaArrayDestructuringPattern(APattern).Elements[I])
   else if APattern is TGocciaObjectDestructuringPattern then
     for I := 0 to TGocciaObjectDestructuringPattern(APattern).Properties.Count - 1 do
-      ValidateStrictPatternBindingNames(
+      RejectEvalOrArgumentsInPattern(
         TGocciaObjectDestructuringPattern(APattern).Properties[I].Pattern);
 end;
 
@@ -2895,7 +2896,7 @@ begin
     RaiseReservedWordError(AToken, 'Strict mode code must not bind reserved word ''',
       '''');
   if not EffectiveNonStrictModeEnabled then
-    ValidateStrictBindingName(AToken.Lexeme, AToken.Line, AToken.Column);
+    RejectEvalOrArgumentsBinding(AToken.Lexeme, AToken.Line, AToken.Column);
 end;
 
 // An import specifier without `as` (`import { x }`, `import { type x }`): its name is also its ImportedBinding, a
@@ -2918,7 +2919,8 @@ begin
     Exit;
   if (not EffectiveNonStrictModeEnabled) and (AToken.Lexeme = KEYWORD_YIELD) then
     RaiseReservedWordError(AToken, 'Strict mode code must not bind reserved word ''', '''');
-  ValidateStrictBindingName(AToken.Lexeme, AToken.Line, AToken.Column);
+  // No strictness test: an import binding is module code, which is always strict
+  RejectEvalOrArgumentsBinding(AToken.Lexeme, AToken.Line, AToken.Column);
 end;
 
 function TGocciaParser.ConsumeImportBinding(const AMessage, ASuggestion: string): TGocciaToken;
@@ -6887,7 +6889,7 @@ begin
       Line := TGocciaIdentifierExpression(Left).Line;
       Column := TGocciaIdentifierExpression(Left).Column;
       if not EffectiveNonStrictModeEnabled then
-        ValidateStrictBindingName(TGocciaIdentifierExpression(Left).Name,
+        RejectEvalOrArgumentsBinding(TGocciaIdentifierExpression(Left).Name,
           Line, Column);
       SetLength(Parameters, 1);
       Parameters[0].Name := TGocciaIdentifierExpression(Left).Name;
