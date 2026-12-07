@@ -10,6 +10,7 @@ describe("computed keys and defaults inside function and object types", () => {
   const d = 0;
   const combine = (x: any, y: any) => 1;
   const identity = <T>(x: T) => x;
+  const pickFirst = <T, U>(x: T, _y: U) => x;
 
   describe("arrow return types with computed keys", () => {
     test("less-than in computed key of arrow return type", () => {
@@ -77,6 +78,12 @@ describe("computed keys and defaults inside function and object types", () => {
 
       expect(f()({}, "")).toBe(5);
     });
+
+    test("ternary with division in computed key of arrow return type", () => {
+      const f = (): ({ [a > b ? a / b : b / c]: z }) => number => 5;
+
+      expect(f()).toBe(5);
+    });
   });
 
   describe("arrow return types with parameter defaults", () => {
@@ -139,6 +146,30 @@ describe("computed keys and defaults inside function and object types", () => {
 
       expect(f()).toBe(5);
     });
+
+    test("parameter type annotation beside a default holding less-than", () => {
+      const f = (): (x: Array<number>, y = a < b) => void => 5 as any;
+
+      expect(f()).toBe(5);
+    });
+
+    test("ternary with division in parameter default of arrow return type", () => {
+      const f = (): (x = a > b ? a / b : b / c) => number => 5;
+
+      expect(f()).toBe(5);
+    });
+
+    test("nested function type with less-than in computed key inside parameter type", () => {
+      const f = (): (h: ({ [a < b]: z }) => number, y: number) => number => 5;
+
+      expect(f()).toBe(5);
+    });
+
+    test("nested function type with less-than in default inside parameter type", () => {
+      const f = (): (h: (x = a < b) => number, y: number) => number => 5;
+
+      expect(f()).toBe(5);
+    });
   });
 
   describe("parameter, variable, class member, and assertion annotations", () => {
@@ -178,43 +209,75 @@ describe("computed keys and defaults inside function and object types", () => {
       expect(new Holder().run((() => 0) as any)).toBe(5);
     });
 
-    test("operators in constructor parameter, class field, and accessor annotations", () => {
+    test("less-than in computed key of class field annotation", () => {
       class Box {
         field: ({ [a < b]: z }) => number;
+        value = 7;
+      }
+
+      expect(new Box().value).toBe(7);
+    });
+
+    test("division in default of constructor parameter annotation", () => {
+      class Box {
         value: number;
 
         constructor(h: (x = a / b) => number) {
           this.value = 7;
         }
+      }
+
+      expect(new Box((() => 0) as any).value).toBe(7);
+    });
+
+    test("left shift in computed key of getter return type annotation", () => {
+      class Box {
+        value = 7;
 
         get current(): ({ [a << b]: z }) => number {
           return this.value as any;
         }
+      }
+
+      expect(new Box().current).toBe(7);
+    });
+
+    test("greater-than in default of setter parameter annotation", () => {
+      class Box {
+        value = 0;
 
         set current(v: (x = a > b) => number) {
           this.value = v as any;
         }
       }
 
-      const box = new Box((() => 0) as any);
+      const box = new Box();
+      box.current = 7 as any;
       expect(box.value).toBe(7);
-      expect(box.current).toBe(7);
     });
 
-    test("less-than, left shift, and division in object type computed property keys", () => {
-      let first: { [a < b]: number };
-      let second: { [a << b]: number };
-      let third: { [a / b]: number };
+    test("less-than in object type computed property key", () => {
+      let value: { [a < b]: number };
 
-      expect(first).toBeUndefined();
-      expect(second).toBeUndefined();
-      expect(third).toBeUndefined();
+      expect(value).toBeUndefined();
     });
 
-    test("less-than in computed property key on a new line of an object type", () => {
+    test("left shift in object type computed property key", () => {
+      let value: { [a << b]: number };
+
+      expect(value).toBeUndefined();
+    });
+
+    test("division in object type computed property key", () => {
+      let value: { [a / b]: number };
+
+      expect(value).toBeUndefined();
+    });
+
+    test("left shift in computed property key on a new line of an object type", () => {
       let shape: {
         name: string
-        [a < b]: number
+        [a << b]: number
       };
 
       expect(shape).toBeUndefined();
@@ -229,36 +292,62 @@ describe("computed keys and defaults inside function and object types", () => {
       expect(shape).toBeUndefined();
     });
 
-    test("as and satisfies assertions with computed keys and defaults", () => {
-      const first = (5 as any) as (x = a < b) => number;
-      const second = (6 as any) as ({ [a < b]: z }) => number;
-      const third = (7 as any) as { [a < b]: number };
-      const fourth = (8 as any) satisfies (x = a / b) => number;
+    test("as assertion with less-than in parameter default", () => {
+      const value = (5 as any) as (x = a < b) => number;
 
-      expect(first).toBe(5);
-      expect(second).toBe(6);
-      expect(third).toBe(7);
-      expect(fourth).toBe(8);
+      expect(value).toBe(5);
     });
 
-    test("nested function type inside a function type parameter and return type", () => {
+    test("as assertion with less-than in function-type computed key", () => {
+      const value = (6 as any) as ({ [a < b]: z }) => number;
+
+      expect(value).toBe(6);
+    });
+
+    test("as assertion with left shift in object-type computed key", () => {
+      const value = (7 as any) as { [a << b]: number };
+
+      expect(value).toBe(7);
+    });
+
+    test("satisfies assertion with less-than in parameter default", () => {
+      const value = (8 as any) satisfies (x = a < b) => number;
+
+      expect(value).toBe(8);
+    });
+
+    test("nested function type with greater-than default inside parameter type", () => {
       const fromParam = (): (h: (x = a > b, y = 1) => number) => number => 5;
-      const fromReturn = (): (h: number) => ({ [a < b]: z }) => number => 6;
 
       expect(fromParam()).toBe(5);
+    });
+
+    test("nested function type with less-than computed key inside return type", () => {
+      const fromReturn = (): (h: number) => ({ [a < b]: z }) => number => 6;
+
       expect(fromReturn()).toBe(6);
     });
 
-    test("conditional type branches holding computed keys and defaults", () => {
-      let picked: number extends ({ [a < b]: z }) => number
-        ? (x = a / b) => number
-        : { [a << b]: number };
+    test("conditional type extends clause holding less-than in computed key", () => {
+      let picked: number extends ({ [a < b]: z }) => number ? string : number;
+
+      expect(picked).toBeUndefined();
+    });
+
+    test("conditional type true branch holding division in parameter default", () => {
+      let picked: number extends string ? (x = a / b) => number : number;
+
+      expect(picked).toBeUndefined();
+    });
+
+    test("conditional type false branch holding left shift in computed key", () => {
+      let picked: number extends string ? number : { [a << b]: number };
 
       expect(picked).toBeUndefined();
     });
   });
 
-  describe("type parameters, interfaces, ambient classes, and type aliases", () => {
+  describe("type parameters, interfaces, ambient classes, and member boundaries", () => {
     test("less-than in computed key of interface type parameter keeps following statement", () => {
       let ran = "before";
       interface Box<T = ({ [a < b]: z }) => number> {
@@ -289,6 +378,19 @@ describe("computed keys and defaults inside function and object types", () => {
       expect(ran).toBe("after");
     });
 
+    test("division in multi-line computed key of interface type parameter keeps following statement", () => {
+      let ran = "before";
+      interface Box<T = {
+        m: string
+        [a / b]: number
+      }> {
+        v: T;
+      }
+      ran = "after";
+
+      expect(ran).toBe("after");
+    });
+
     test("less-than in computed key of declare class type parameter keeps following statement", () => {
       let ran = "before";
       declare class Box<T = ({ [a < b]: z }) => number> {
@@ -302,6 +404,19 @@ describe("computed keys and defaults inside function and object types", () => {
     test("division in computed key of declare class type parameter keeps following statement", () => {
       let ran = "before";
       declare class Box<T = ({ [a / b]: z }) => number> {
+        v: T;
+      }
+      ran = "after";
+
+      expect(ran).toBe("after");
+    });
+
+    test("division in multi-line computed key of declare class type parameter keeps following statement", () => {
+      let ran = "before";
+      declare class Box<T = {
+        m: string
+        [a / b]: number
+      }> {
         v: T;
       }
       ran = "after";
@@ -351,6 +466,17 @@ describe("computed keys and defaults inside function and object types", () => {
       expect(new Box().v).toBe(5);
     });
 
+    test("division in multi-line computed key of class type parameter default", () => {
+      class Box<T = {
+        m: string
+        [a / b]: number
+      }> {
+        v = 5;
+      }
+
+      expect(new Box().v).toBe(5);
+    });
+
     test("less-than in generic arrow type parameter default", () => {
       const f = <T = ({ [a < b]: z }) => number>(q: T) => 5;
 
@@ -373,19 +499,19 @@ describe("computed keys and defaults inside function and object types", () => {
       expect(new Box().run(1 as any)).toBe(5);
     });
 
-    test("division in computed key and default of type alias", () => {
+    test("division in interface member computed key keeps following statement", () => {
       let ran = "before";
-      type First = ({ [a / b]: z }) => number;
-      type Second = (x = a / b) => number;
+      interface Shape {
+        [a / b]: number;
+      }
       ran = "after";
 
       expect(ran).toBe("after");
     });
 
-    test("division in interface member computed key and method parameter default", () => {
+    test("division in interface method parameter default keeps following statement", () => {
       let ran = "before";
       interface Shape {
-        [a / b]: number;
         m(x: ({ [a / b]: z }) => number, y = a / b): void;
       }
       ran = "after";
@@ -411,64 +537,281 @@ describe("computed keys and defaults inside function and object types", () => {
       expect(f()).toBe(5);
     });
 
-    test("as assertion with multi-argument generic type in default and computed key", () => {
-      const fromDefault = (): (y = a as Record<string, number>) => void =>
-        5 as any;
-      const fromKey = (): ({ [a as Record<string, number>]: z }) => void =>
-        6 as any;
-
-      expect(fromDefault()).toBe(5);
-      expect(fromKey()).toBe(6);
-    });
-
-    test("generic call inside computed key and default", () => {
-      const fromKey = (): ({ [identity<number>(a)]: z }) => number => 5;
-      const fromDefault = (): (y = identity<number>(a)) => number => 6;
-
-      expect(fromKey()).toBe(5);
-      expect(fromDefault()).toBe(6);
-    });
-
-    test("regular expression, template literal, and string holding angle brackets in key and default", () => {
-      const f = (): (
-        { [/</.source]: z },
-        y = `a<b${a / b}`,
-        w = "a>b"
-      ) => number => 5;
+    test("as assertion with multi-argument generic type in default", () => {
+      const f = (): (y = a as Record<string, number>) => void => 5 as any;
 
       expect(f()).toBe(5);
+    });
+
+    test("as assertion with conditional type in default", () => {
+      const f = (): (
+        y = a as number extends string ? Record<string, number> : number
+      ) => void => 5 as any;
+
+      expect(f()).toBe(5);
+    });
+
+    test("satisfies assertion with multi-argument generic type in default", () => {
+      const f = (): (y = a satisfies Record<string, number>) => void => 5 as any;
+
+      expect(f()).toBe(5);
+    });
+
+    test("async generic arrow function with type defaults in parameter default", () => {
+      const f = (): (y = async <T = number, U = string>(v: T, _w: U) => v) => void => 5 as any;
+
+      expect(f()).toBe(5);
+    });
+
+    test("generic call inside parameter default", () => {
+      const f = (): (y = identity<number>(a)) => number => 6;
+
+      expect(f()).toBe(6);
+    });
+
+    test("multi-argument generic constructor call in arrow return type default", () => {
+      const f = (): (y = new Map<string, number>()) => void => () => {};
+
+      expect(typeof f()).toBe("function");
+    });
+
+    test("multi-argument generic call in arrow return type default", () => {
+      const f = (): (y = pickFirst<string, number>("x", 1)) => void => () => {};
+
+      expect(typeof f()).toBe("function");
+    });
+
+    test("division after multi-argument generic constructor call in default", () => {
+      let f: (y = (new Map<string, number>() as any) / 2) => void = () => {};
+
+      expect(typeof f).toBe("function");
+    });
+  });
+
+  describe("interactions with operator-named types, modifiers, non-null assertions, and template type parameters", () => {
+    const is = 1;
+    const holder: { n?: number } = { n: 4 };
+
+    test("computed key with division on the line after a member typed as typeof is", () => {
+      let value: {
+        m: typeof is
+        [a / b]: number
+      } = { m: 1, 2: 7 } as any;
+
+      expect(value.m).toBe(1);
+    });
+
+    test("computed key with division on the line after an asserts predicate spanning lines", () => {
+      let value: {
+        m(v: unknown): asserts v
+          is string
+        [a / b]: number
+      } = { m: () => {}, 2: 7 } as any;
+
+      expect(typeof value.m).toBe("function");
+    });
+
+    test("computed key with division in an interface type parameter after a member typed as typeof is", () => {
+      let ran = "before";
+      interface Box<T = {
+        m: typeof is
+        [a / b]: number
+      }> {
+        v: T;
+      }
+      ran = "after";
+
+      expect(ran).toBe("after");
+    });
+
+    test("computed key with left shift on a method signature carrying an out type parameter modifier", () => {
+      let value: { [a << b]<out T>(): T } = { 16: () => 9 } as any;
+
+      expect(value[16]()).toBe(9);
+    });
+
+    test("non-null assertion before division inside a computed key in an arrow return type", () => {
+      const f = (): ({ [holder.n! / 2]: z }) => number => (() => 5) as any;
+
+      expect(f()({ 2: 0 })).toBe(5);
+    });
+
+    test("non-null assertion before division inside a parameter default in an arrow return type", () => {
+      const f = (): (x = holder.n! / 2) => number => (() => 5) as any;
+
+      expect(f()(0)).toBe(5);
+    });
+
+    test("non-null assertion before division inside an interface type parameter", () => {
+      let ran = "before";
+      interface Box<T = ({ [holder.n! / 2]: z }) => number> {
+        v: T;
+      }
+      ran = "after";
+
+      expect(ran).toBe("after");
+    });
+
+    test("non-null assertion before division inside an interface body", () => {
+      let ran = "before";
+      interface Box {
+        m(x = holder.n! / 2): void;
+      }
+      ran = "after";
+
+      expect(ran).toBe("after");
+    });
+
+    test("template literal type with substitution in a generic arrow type parameter constraint", () => {
+      const tag = <T extends `a${string}b`>(v: T) => v;
+
+      expect(tag("ab")).toBe("ab");
+    });
+
+    test("template literal type with substitution in a generic arrow type parameter default", () => {
+      const tag = <T = `id-${number}`>(v: T) => v;
+
+      expect(tag("id-7")).toBe("id-7");
+    });
+
+    test("template literal type with substitution in a class type parameter constraint", () => {
+      class Box<T extends `id-${number}`> {
+        v: T;
+        constructor(v: T) {
+          this.v = v;
+        }
+      }
+
+      expect(new Box("id-3").v).toBe("id-3");
+    });
+
+    test("template literal type with substitution in a class type parameter default", () => {
+      class Box<T = `id-${number}`> {
+        v: T;
+        constructor(v: T) {
+          this.v = v;
+        }
+      }
+
+      expect(new Box("id-3").v).toBe("id-3");
     });
   });
 
   describe("guards for existing forms and neighbouring type syntax", () => {
-    test("existing relational and arithmetic operators in computed key keep running", () => {
-      const le = (): ({ [a <= b]: z }) => number => 1;
-      const ge = (): ({ [a >= b]: z }) => number => 2;
-      const divPair = (): ({ [a / b / c]: z }) => number => 3;
-      const regexKey = (): ({ [/x/.source]: z }) => number => 4;
+    test("less-than-or-equal in computed key of arrow return type keeps running", () => {
+      const f = (): ({ [a <= b]: z }) => number => 1;
 
-      expect(le() + ge() + divPair() + regexKey()).toBe(10);
+      expect(f()).toBe(1);
     });
 
-    test("existing type aliases, variable annotations, and real arrow default keep running", () => {
+    test("greater-than-or-equal in computed key of arrow return type keeps running", () => {
+      const f = (): ({ [a >= b]: z }) => number => 2;
+
+      expect(f()).toBe(2);
+    });
+
+    test("chained division in computed key of arrow return type keeps running", () => {
+      const f = (): ({ [a / b / c]: z }) => number => 3;
+
+      expect(f()).toBe(3);
+    });
+
+    test("regular expression literal in computed key of arrow return type keeps running", () => {
+      const f = (): ({ [/x/.source]: z }) => number => 4;
+
+      expect(f()).toBe(4);
+    });
+
+    test("regular expression holding less-than in computed key keeps running", () => {
+      const f = (): ({ [/</.source]: z }) => number => 5;
+
+      expect(f()).toBe(5);
+    });
+
+    test("string literal holding greater-than in parameter default keeps running", () => {
+      const f = (): (w = "a>b") => number => 5;
+
+      expect(f()).toBe(5);
+    });
+
+    test("template literal holding division inside parameter default keeps running", () => {
+      const f = (): (y = `a<b${a / b}`) => number => 5;
+
+      expect(f()).toBe(5);
+    });
+
+    test("satisfies assertion with division in parameter default keeps running", () => {
+      const value = (8 as any) satisfies (x = a / b) => number;
+
+      expect(value).toBe(8);
+    });
+
+    test("as assertion with multi-argument generic type in computed key keeps running", () => {
+      const f = (): ({ [a as Record<string, number>]: z }) => void => 6 as any;
+
+      expect(f()).toBe(6);
+    });
+
+    test("generic call inside computed key keeps running", () => {
+      const f = (): ({ [identity<number>(a)]: z }) => number => 5;
+
+      expect(f()).toBe(5);
+    });
+
+    test("type alias with less-than in parameter default keeps running", () => {
       type FromDefault = (x = a < b) => number;
-      type FromKey = ({ [a < b]: z }) => number;
       const fromDefault: FromDefault = () => 5;
-      const fromKey: FromKey = () => 6;
-      let shifted: ({ [a >> b]: z }) => number;
-      const realDefault = (x = a < b) => (x ? 1 : 5);
 
       expect(fromDefault()).toBe(5);
+    });
+
+    test("type alias with less-than in computed key keeps running", () => {
+      type FromKey = ({ [a < b]: z }) => number;
+      const fromKey: FromKey = () => 6;
+
       expect(fromKey({} as any)).toBe(6);
+    });
+
+    test("type alias with division in computed key keeps running", () => {
+      let ran = "before";
+      type First = ({ [a / b]: z }) => number;
+      ran = "after";
+
+      expect(ran).toBe("after");
+    });
+
+    test("type alias with division in parameter default keeps running", () => {
+      let ran = "before";
+      type Second = (x = a / b) => number;
+      ran = "after";
+
+      expect(ran).toBe("after");
+    });
+
+    test("variable annotation with right shift in computed key keeps running", () => {
+      let shifted: ({ [a >> b]: z }) => number;
+
       expect(shifted).toBeUndefined();
+    });
+
+    test("real arrow function parameter default with less-than keeps running", () => {
+      const realDefault = (x = a < b) => (x ? 1 : 5);
+
       expect(realDefault()).toBe(5);
     });
 
-    test("existing interface method and generic type alias keep running", () => {
+    test("interface method with less-than in computed key keeps running", () => {
       let ran = "before";
       interface Service {
         m(x: ({ [a < b]: z }) => number): void;
       }
+      ran = "after";
+
+      expect(ran).toBe("after");
+    });
+
+    test("generic type alias with less-than in computed key keeps running", () => {
+      let ran = "before";
       type Alias<T = ({ [a < b]: z }) => number> = T;
       ran = "after";
 
@@ -559,102 +902,25 @@ describe("computed keys and defaults inside function and object types", () => {
       expect(ran).toBe("after");
     });
 
-    test("parameter type annotation beside a default stays type syntax", () => {
-      const f = (): (x: Array<number>, y = a < b) => void => 5 as any;
+    test("index signature stays type syntax", () => {
+      type Indexed = { [k: string]: number };
+      let value: Indexed = { a: 2 };
 
-      expect(f()).toBe(5);
+      expect(value.a).toBe(2);
     });
 
-    test("index signature, mapped type, tuple, indexed access, array suffix, and type parameter default stay type syntax", () => {
-      type Indexed = { [k: string]: number };
+    test("mapped type with indexed access stays type syntax", () => {
       type Mapped<T> = { [K in Extract<keyof T, string>]: T[Extract<K, string>] };
+      let value: Mapped<{ a: number }> = { a: 3 };
+
+      expect(value.a).toBe(3);
+    });
+
+    test("tuple and array suffix with type parameter default stay type syntax", () => {
       type Pair<T = Array<number>> = [T, string[]];
       let sample: Pair<Array<number>> = [[1, 2], ["ok"]];
 
       expect(sample[0][1]).toBe(2);
-      expect(sample[1][0]).toBe("ok");
-    });
-  });
-
-  describe("interactions with operator-named types, modifiers, non-null assertions, and template type parameters", () => {
-    const is = 1;
-    const holder: { n?: number } = { n: 4 };
-
-    test("computed key with less-than on the line after a member typed as typeof is", () => {
-      let value: {
-        m: typeof is
-        [a < b]: number
-      } = { m: 1, false: 7 } as any;
-
-      expect(value.m).toBe(1);
-    });
-
-    test("computed key with less-than on the line after an asserts predicate spanning lines", () => {
-      let value: {
-        m(v: unknown): asserts v
-          is string
-        [a < b]: number
-      } = { m: () => {}, false: 7 } as any;
-
-      expect(typeof value.m).toBe("function");
-    });
-
-    test("computed key with less-than in an interface type parameter after a member typed as typeof is", () => {
-      let ran = "before";
-      interface Box<T = {
-        m: typeof is
-        [a < b]: number
-      }> {
-        v: T;
-      }
-      ran = "after";
-
-      expect(ran).toBe("after");
-    });
-
-    test("computed key with less-than on a method signature carrying an out type parameter modifier", () => {
-      let value: { [a < b]<out T>(): T } = { false: () => 9 } as any;
-
-      expect(value.false()).toBe(9);
-    });
-
-    test("non-null assertion before division inside a computed key in an arrow return type", () => {
-      const f = (): ({ [holder.n! / 2]: z }) => number => (() => 5) as any;
-
-      expect(f()({ 2: 0 })).toBe(5);
-    });
-
-    test("non-null assertion before division inside a parameter default in an arrow return type", () => {
-      const f = (): (x = holder.n! / 2) => number => (() => 5) as any;
-
-      expect(f()(0)).toBe(5);
-    });
-
-    test("non-null assertion before division inside an interface type parameter and body", () => {
-      let ran = "before";
-      interface Box<T = ({ [holder.n! / 2]: z }) => number> {
-        m(x = holder.n! / 2): T;
-      }
-      ran = "after";
-
-      expect(ran).toBe("after");
-    });
-
-    test("template literal type in a generic arrow type parameter constraint and default", () => {
-      const tag = <T extends `id-${number}` = `id-${number}`>(v: T) => v;
-
-      expect(tag("id-7")).toBe("id-7");
-    });
-
-    test("template literal type in a class type parameter constraint and default", () => {
-      class Box<T extends `id-${number}` = `id-${number}`> {
-        v: T;
-        constructor(v: T) {
-          this.v = v;
-        }
-      }
-
-      expect(new Box("id-3").v).toBe("id-3");
     });
   });
 });

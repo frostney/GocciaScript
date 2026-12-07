@@ -27,6 +27,104 @@ test("typed function declaration with object return type is skipped", () => {
   expect(typeof foo).toBe("undefined");
 });
 
+test("typed function declaration with division in object return type computed key keeps following statement", () => {
+  let a = 4;
+  let b = 2;
+  let ran = "before";
+
+  function foo(): { [a / b]: number } {
+    ran = "inside";
+    return {};
+  }
+  ran = "after";
+
+  expect(ran).toBe("after");
+});
+
+test("typed function declaration with division assignment in object return type computed key keeps following statement", () => {
+  let a = 4;
+  let b = 2;
+  let ran = "before";
+
+  function foo(): { [a /= b]: number } {
+    ran = "inside";
+    return {};
+  }
+  ran = "after";
+
+  expect(ran).toBe("after");
+});
+
+test("typed function declaration with less-than in function return type default keeps following statement", () => {
+  let a = 4;
+  let b = 2;
+  let ran = "before";
+
+  function foo(): (x = a < b) => number {
+    ran = "inside";
+    return () => 1;
+  }
+  ran = "after";
+
+  expect(ran).toBe("after");
+});
+
+test("typed function declaration with division in function return type default keeps following statement", () => {
+  let a = 4;
+  let b = 2;
+  let ran = "before";
+
+  function foo(): (x = a / b) => number {
+    ran = "inside";
+    return () => 1;
+  }
+  ran = "after";
+
+  expect(ran).toBe("after");
+});
+
+test("typed function declaration with division in parameter type computed key keeps following statement", () => {
+  let a = 4;
+  let b = 2;
+  let ran = "before";
+
+  function foo(h: ({ [a / b]: z }) => number) {
+    ran = "inside";
+    return 1;
+  }
+  ran = "after";
+
+  expect(ran).toBe("after");
+});
+
+test("typed function declaration with division in parameter type default keeps following statement", () => {
+  let a = 4;
+  let b = 2;
+  let ran = "before";
+
+  function foo(h: (x = a / b) => number) {
+    ran = "inside";
+    return 1;
+  }
+  ran = "after";
+
+  expect(ran).toBe("after");
+});
+
+test("typed function declaration with division assignment in parameter type default keeps following statement", () => {
+  let a = 4;
+  let b = 2;
+  let ran = "before";
+
+  function foo(h: (x = a /= b) => number) {
+    ran = "inside";
+    return 1;
+  }
+  ran = "after";
+
+  expect(ran).toBe("after");
+});
+
 test("typed function expression evaluates to undefined", () => {
   const fn = function <T>(value: T): T {
     return value;

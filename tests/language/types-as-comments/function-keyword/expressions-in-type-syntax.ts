@@ -7,15 +7,20 @@ describe("function declarations with expressions inside type syntax", () => {
   const a = 4;
   const b = 2;
 
-  test("function declaration parameter type with less-than and division in key and default", () => {
-    function run(
-      first: ({ [a < b]: z }) => number,
-      second: (x = a / b) => number
-    ) {
+  test("function declaration parameter type with less-than in computed key", () => {
+    function run(first: ({ [a < b]: z }) => number) {
       return 5;
     }
 
-    expect(run((() => 0) as any, (() => 0) as any)).toBe(5);
+    expect(run((() => 0) as any)).toBe(5);
+  });
+
+  test("function declaration parameter type with division in default", () => {
+    function run(second: (x = a / b) => number) {
+      return 5;
+    }
+
+    expect(run((() => 0) as any)).toBe(5);
   });
 
   test("function declaration return type with left shift in computed key", () => {
