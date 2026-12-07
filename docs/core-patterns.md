@@ -285,7 +285,7 @@ VHole      = TAG_SPECIAL or 4;
 Every piece of engine state — heap, atoms, shapes, value and frame stacks, built-ins, realms, module records, job queue, host hooks — is a threadvar (`Goccia.Engine`). A thread that calls `EngineInit` has an engine of its own and shares nothing with the others, so values never cross threads, and nothing is locked on the hot paths.
 
 - **One `TGocciaEngine` per thread at a time.** A host that runs several files at once runs each on its own thread; a nested run (a sandbox `runScript`) runs on a new thread while its caller waits, and is refused on a host without threads ([WebAssembly](webassembly.md)).
-- **Process-wide `var`s hold only what every engine shares**: the hooks units install to reach later units (the same routine for every engine), settings a host fixes before any engine starts (`EngineNurseryBytes`), and state that is shared by design and guarded (`HeapExternalBytes`, the bytes of SharedArrayBuffer blocks; `Goccia.Shared`'s waiter lists under one critical section).
+- **Process-wide `var`s hold only what every engine shares**: the hooks units install to reach later units (the same routine for every engine), settings a host fixes before any engine starts (`EngineNurseryBytes`, whose default the process environment's `GOCCIA_NURSERY_KB` sets first), and state that is shared by design and guarded (`HeapExternalBytes`, the bytes of SharedArrayBuffer blocks; `Goccia.Shared`'s waiter lists under one critical section).
 - **Once-per-engine set-up** keeps the generation it ran for (`FirstInEngine`, `SameEngine`), so a thread's next engine runs it again.
 
 ### Configurable Host Surface

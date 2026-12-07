@@ -59,6 +59,7 @@ itself, as the heap snapshot code runs a minor one before it walks the built-ins
 | A cell allocated directly in old space that trips the growth or limit test | Minor and major, before it is allocated |
 | An explicit reservation that does not fit (`HeapReserve`) | Minor and major, then the test again |
 | `Goccia.gc()` | Minor and major |
+| The end of `InitIntrinsics` (an engine's or a new realm's) and of a host's set-up (`TGocciaEngine.InstallHost`) | Minor |
 
 The roots (`ScanRoots` in `Goccia.VM`) are the value stack up to its top, each frame's closure and `new.target`, the open
 upvalues, the global lexical bindings of every realm, each realm's intrinsics, every slot registered with `AddRoot`
@@ -153,6 +154,13 @@ These hold for every native, built-in and host routine in `source/engine` and fo
 - **State a unit keeps across runs is registered once per engine.** A threadvar or global `TValue` that must outlive
   one native call is registered with `AddRoot` (or `AddRootRange` for consecutive slots), guarded by
   `FirstInEngine`, so that a thread's next engine registers it again (`Goccia.Weak` and `Goccia.HeapSnapshot` do this).
+- **Set-up ends with its intrinsics old.** `InitIntrinsics` (an engine's, and each new realm's) and a host's
+  set-up (`TGocciaEngine.InstallHost`: its globals and preludes) each end with a minor collection, so the cells they
+  made, which threadvars such as `MapIterNextFn` point to, are in old space, which never moves, when a script runs
+  (`scripts/engine/intrinsics-tenured-test.pas`). This is a safeguard, not leave to skip a root: the first rule
+  still holds for every value. What a host makes after its set-up is young when the script starts, for example the
+  testing and benchmark APIs, injected globals, virtual and native modules, and everything the test262 host builds
+  (it calls `EngineInit`, not `InstallHost`).
 - **Anything held outside the heap by address is updated in a hook.** A table or record that keeps a cell pointer the
   collector does not trace (a weak target, an ephemeron key) must check it with `GCSurvives` in a collection hook,
   or the pointer dangles after the cell moves or dies. Hooks run inside the collection and must not allocate.
@@ -310,16 +318,16 @@ The ceiling changes only from the host: `--max-memory`, `goccia.json` or `TGocci
 
 A rooting bug shows only when a collection lands between the allocation and the stale read, which an 8 MiB nursery
 makes rare. The engine's binaries make it certain at run time instead of in a separate build, except for an object
-a normal run still has young when the window opens, which `GCStressAt` covers (below). The flags belong to the `goccia`
-command-line host (`source/engine/goccia.dpr`, built by `./build.pas engine` into `build/engine/goccia`); GocciaRunner and the other
-applications do not take them.
+a normal run still has young when the window opens, which `GCStressAt` covers (below). The command-line flags belong to the
+`goccia` host (`source/engine/goccia.dpr`, built by `./build.pas engine` into `build/engine/goccia`); GocciaRunner and the
+other applications do not take them. `GOCCIA_NURSERY_KB` reaches every host (below).
 
 | Setting | Effect |
 |---|---|
 | `--gc-stress` | Every nursery allocation runs a minor collection, and every eighth minor collection a major one too (`GCStress`) |
 | `GCStressAt` (`Goccia.Core`, set with `GCStress`) | N > 0: a single minor collection, at the Nth nursery allocation from then on, after which `GCStress` goes off; no major collection is forced meanwhile. `--gc-stress` collects at every allocation and so tenures each object at the allocation after its own: an object a normal run still has young when code copies it into a local, with an allocation between its making and that copy, is already old under `--gc-stress`, and the collection inside the window does not move it. A sweep over N puts the one collection at each point of a run while everything made before it is still young (`scripts/engine/new-field-init-collection-test.pas`). For one engine thread at a time; N counts only the nursery allocations through `AllocCell` that did not collect anyway, so code the JIT or the optimizing tier compiled before `GCStress` was set, which allocates inline, is not counted |
 | `--gc-verify` | Checks every root for a valid pointer as each collection scans it, that every old cell pointing into the nursery is remembered before each minor collection, and after each collection that no live cell points into the nursery or at a freed cell; after a minor collection it also fills the emptied nursery with `$DB`, so a pointer that was not updated meets a header no cell has (`GCVerify`). A failure prints the cell and field to stderr, then the `Engine fault:` diagnostic, and exits with status 70 |
-| `GOCCIA_NURSERY_KB=<n>` | A nursery of n KiB, so minor collections come every few kilobytes. `goccia` applies it to a script's heap and to the engine `goccia --test` makes; `GOCCIA_NURSERY_MB` sets it in MiB for a script. The test262 host (`Goccia.Test262`) reads it too, with `GOCCIA_GC_VERIFY` for `--gc-verify` |
+| `GOCCIA_NURSERY_KB=<n>` | A nursery of n KiB, so minor collections come every few kilobytes; `GOCCIA_NURSERY_MB` sets it in MiB. `Goccia.Engine` reads it once at start-up into `EngineNurseryBytes`, so every host's engines take it: `goccia` and `goccia --test`, GocciaRunner, GocciaTestRunner and the other applications, and the test262 host (`Goccia.Test262`), which also reads `GOCCIA_GC_VERIFY` for `--gc-verify`. It wins over `GOCCIA_NURSERY_MB`. A value that is not a positive whole number, or is more than the build's `SizeInt` holds, leaves the default without a warning, so a stress run with a mistyped value runs unstressed: its JSON report's `memory.gc.collections` shows it |
 | `GOCCIA_HOST=1` | Installs the hidden `GocciaHost` object, whose `gc()` collects at once, for the regression scripts |
 
 `scripts/engine/gcstress.sh [KB]` runs the full stress pass and writes `build/engine/gcstress.txt`, printing the count of

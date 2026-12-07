@@ -68,7 +68,7 @@ threadvar
 implementation
 
 uses
-  Classes, TimingUtils, TextSemantics, OrderedStringMap, Goccia.Modules.Phases, Goccia.Lexer, Goccia.Parser, Goccia.AST.Node, Goccia.AST.Expressions, Goccia.AST.Statements, Goccia.Error, Goccia.SourceSpan, Goccia.OriginMap, Goccia.Scan,
+  Classes, TimingUtils, TextSemantics, OrderedStringMap, Goccia.Modules.Phases, Goccia.Lexer, Goccia.Parser, Goccia.AST.Node, Goccia.AST.Expressions, Goccia.AST.Statements, Goccia.Error, Goccia.SourceSpan, Goccia.SourceMap, Goccia.OriginMap, Goccia.Scan,
   Goccia.PreParse, Goccia.Lazy, Goccia.Snapshot, Goccia.Artifact, Goccia.Profiler.Compile, Goccia.ThreadCleanupRegistry, Goccia.EngineFault{$IFDEF GOCCIA_FAULT_INJECTION}, Goccia.FaultInjection{$ENDIF};
 
 function ParseFailureName(E: Exception): UnicodeString;
@@ -76,6 +76,35 @@ begin
   if E is EHeapExternalMemoryLimit then Exit('RangeError');
   if E is TGocciaReferenceError then Exit('ReferenceError');
   Result := 'SyntaxError';
+end;
+
+procedure RecordCompileFailure(E: Exception; var Err, ErrName: UnicodeString;
+  SourceMap: TGocciaSourceMap = nil);
+var OrigLine, OrigCol: Integer;
+begin
+  Err := UnicodeString(E.Message);
+  ErrName := ParseFailureName(E);
+  ParseErrorName := ErrName;
+  ParseErrorLine := 0;
+  ParseErrorColumn := 0;
+  ParseErrorSuggestion := '';
+  if E is TGocciaError then
+  begin
+    ParseErrorLine := TGocciaError(E).Line;
+    ParseErrorColumn := TGocciaError(E).Column;
+    ParseErrorSuggestion := UnicodeString(TGocciaError(E).Suggestion);
+  end
+  else if E is EEarlySyntaxError then
+  begin
+    ParseErrorLine := EEarlySyntaxError(E).Line;
+    ParseErrorColumn := EEarlySyntaxError(E).Column;
+    if (SourceMap <> nil) and (ParseErrorLine > 0) and
+       SourceMap.Translate(ParseErrorLine, ParseErrorColumn, OrigLine, OrigCol) then
+    begin
+      ParseErrorLine := OrigLine;
+      ParseErrorColumn := OrigCol;
+    end;
+  end;
 end;
 
 { FPC 3.3.1 writes a call of a procedural threadvar as a direct call of the variable in its GNU assembler output
@@ -283,11 +312,13 @@ type
     Line, Column: Integer;
   end;
   PModuleDeclarationAt = ^TModuleDeclarationAt;
+  PGocciaSourceMap = ^TGocciaSourceMap;
 
 { Source parsed by the CLIs' front end; Settled the goal it was parsed with }
 function HostParse(const Source, FileName: UnicodeString; SourceType: TGocciaSourceType;
   out Settled: TGocciaSourceType; Locations: PModuleDeclarationLocations = nil;
-  ModuleDeclaration: PModuleDeclarationAt = nil): TGocciaProgram;
+  ModuleDeclaration: PModuleDeclarationAt = nil;
+  SourceMap: PGocciaSourceMap = nil): TGocciaProgram;
 var Lines: TStringList; R: TGocciaSourcePipelineResult; I, Offset: Integer; Start: TGocciaModuleDeclarationStart;
   Coordinates: IGocciaSourceCoordinates;
 begin
@@ -329,6 +360,8 @@ begin
       end;
       if (Locations <> nil) and (R.OriginMap <> nil) then
         MapModuleDeclarationLocations(R.ProgramNode, R.OriginMap, StringListToSourceText(Lines), Locations^);
+      if SourceMap <> nil then
+        SourceMap^ := R.TakeSourceMap;
       Result := R.TakeProgramNode;
     finally
       R.Free;
@@ -421,12 +454,13 @@ end;
 function HostCompileEntry(const Source, FileName: UnicodeString; SourceType: Integer; var T: PFuncTemplate;
   out IsModule: Boolean; var Err: UnicodeString; ReturnLast: Boolean): Boolean;
 var Prog: TGocciaProgram; Goal: TGocciaSourceType; NoInfo: TModuleInfo; Locations: TModuleDeclarationLocations;
-  ModuleDeclaration: TModuleDeclarationAt;
+  ModuleDeclaration: TModuleDeclarationAt; Map: TGocciaSourceMap; ErrName: UnicodeString;
 begin
   Result := False;
   IsModule := False;
   ScriptImportSource := '';
   Prog := nil;
+  Map := nil;
   try
     try
       case SourceType of
@@ -435,7 +469,7 @@ begin
       else
         Goal := stDetect;
       end;
-      Prog := HostParse(Source, FileName, Goal, Goal, @Locations, @ModuleDeclaration);
+      Prog := HostParse(Source, FileName, Goal, Goal, @Locations, @ModuleDeclaration, @Map);
       if Goal = stModule then
       begin
         IsModule := True;
@@ -463,20 +497,11 @@ begin
       on E: Exception do
       begin
         if IsEngineFault(E) then raise;
-        Err := UnicodeString(E.Message);
-        ParseErrorName := ParseFailureName(E);
-        ParseErrorLine := 0;
-        ParseErrorColumn := 0;
-        ParseErrorSuggestion := '';
-        if E is TGocciaError then
-        begin
-          ParseErrorLine := TGocciaError(E).Line;
-          ParseErrorColumn := TGocciaError(E).Column;
-          ParseErrorSuggestion := UnicodeString(TGocciaError(E).Suggestion);
-        end;
+        RecordCompileFailure(E, Err, ErrName, Map);
       end;
     end;
   finally
+    Map.Free;
     Prog.Free;
   end;
 end;
@@ -497,8 +522,7 @@ begin
     except
       on E: EHeapExternalMemoryLimit do
       begin
-        Err := UnicodeString(E.Message);
-        ErrName := ParseFailureName(E);
+        RecordCompileFailure(E, Err, ErrName);
         Exit(True);
       end;
       on EScanError do Exit;
@@ -536,18 +560,7 @@ begin
       on E: Exception do
       begin
         if IsEngineFault(E) then raise;
-        Err := UnicodeString(E.Message);
-        ErrName := ParseFailureName(E);
-        { where in the module, for the host's report of an import whose module did not parse }
-        ParseErrorLine := 0;
-        ParseErrorColumn := 0;
-        ParseErrorSuggestion := '';
-        if E is TGocciaError then
-        begin
-          ParseErrorLine := TGocciaError(E).Line;
-          ParseErrorColumn := TGocciaError(E).Column;
-          ParseErrorSuggestion := UnicodeString(TGocciaError(E).Suggestion);
-        end;
+        RecordCompileFailure(E, Err, ErrName);
       end;
     end;
   finally
@@ -563,7 +576,7 @@ end;
   gives, or nothing to defer); otherwise Ok and Err are the result }
 function LazyParseAndCompile(const Source, FileName: UnicodeString; var T: PFuncTemplate; var Err: UnicodeString;
   out Ok: Boolean): Boolean;
-var PP: TPreParser; LS: TLazySource; L: TGocciaLexer; P: TGocciaParser; Prog: TGocciaProgram;
+var PP: TPreParser; LS: TLazySource; L: TGocciaLexer; P: TGocciaParser; Prog: TGocciaProgram; ErrName: UnicodeString;
 begin
   Result := False;
   Ok := False;
@@ -578,9 +591,8 @@ begin
     except
       on E: EHeapExternalMemoryLimit do
       begin
-        Err := UnicodeString(E.Message);
         CompileFailKind := 1;
-        ParseErrorName := ParseFailureName(E);
+        RecordCompileFailure(E, Err, ErrName);
         Exit(True);
       end;
       on EScanError do Exit;
@@ -618,9 +630,8 @@ begin
       on E: Exception do
       begin
         if IsEngineFault(E) then raise;
-        Err := UnicodeString(E.Message);
         if (E is EEarlySyntaxError) or (E is EHeapExternalMemoryLimit) then CompileFailKind := 1;
-        ParseErrorName := ParseFailureName(E);
+        RecordCompileFailure(E, Err, ErrName);
       end;
     end;
   finally
@@ -839,14 +850,14 @@ end;
 function ParseAndCompileModule(const Source, FileName: UnicodeString; Id: Integer; var T: PFuncTemplate;
   var Info: TModuleInfo; var Err, ErrName: UnicodeString; ScriptCompanion: Boolean): Boolean;
 var L: TGocciaLexer; P: TGocciaParser; Prog: TGocciaProgram; Settled: TGocciaSourceType;
-  Locations: TModuleDeclarationLocations; N: TGocciaStatement; Warned: Integer;
+  Locations: TModuleDeclarationLocations; N: TGocciaStatement; Warned: Integer; Map: TGocciaSourceMap;
 begin
   Info := nil;
   ModuleParseWarnings := 0;
   ExcludeHostSource(FileName);
   if not ScriptCompanion and LazyOn and LazyParseAndCompileModule(Source, FileName, Id, T, Info, Err, ErrName, Result) then Exit;
   Result := False;
-  L := nil; P := nil; Prog := nil;
+  L := nil; P := nil; Prog := nil; Map := nil;
   try
     try
       if ScriptCompanion then
@@ -854,15 +865,15 @@ begin
         { Parse the explicit Script's declarations with its original goal. The parser's binding map
           already coalesced repeated specifiers in the same import. The module compiler still checks
           duplicate names across declarations. }
-        Prog := HostParse(Source, FileName, stScript, Settled, @Locations);
+        Prog := HostParse(Source, FileName, stScript, Settled, @Locations, nil, @Map);
         for N in Prog.Body do
           if N is TGocciaImportDeclaration then TGocciaImportDeclaration(N).DuplicateBinding := ''
           else if not (N is TGocciaReExportDeclaration) then
-            raise EEarlySyntaxError.Create('Expected a Script import or re-export declaration');
+            RaiseEarlyError('Expected a Script import or re-export declaration', N);
       end
       else if ActiveProfile.Restricted then
       begin
-        Prog := HostParse(Source, FileName, stModule, Settled, @Locations);
+        Prog := HostParse(Source, FileName, stModule, Settled, @Locations, nil, @Map);
         Warned := EntryWarningCount;
         ReportModuleWarnings(FileName);
         ModuleParseWarnings := Warned;
@@ -886,22 +897,12 @@ begin
       on E: Exception do
       begin
         if IsEngineFault(E) then raise;
-        Err := UnicodeString(E.Message);
-        ErrName := ParseFailureName(E);
-        { where in the module, for the host's report of an import whose module did not parse }
-        ParseErrorLine := 0;
-        ParseErrorColumn := 0;
-        ParseErrorSuggestion := '';
-        if E is TGocciaError then
-        begin
-          ParseErrorLine := TGocciaError(E).Line;
-          ParseErrorColumn := TGocciaError(E).Column;
-          ParseErrorSuggestion := UnicodeString(TGocciaError(E).Suggestion);
-        end;
+        RecordCompileFailure(E, Err, ErrName, Map);
       end;
     end;
   finally
     CompilingModuleId := 0;
+    Map.Free;
     Prog.Free;
     P.Free;
     L.Free;
@@ -911,16 +912,17 @@ end;
 function ParseAndCompile(const Source, FileName: UnicodeString; AsExpression: Boolean; var T: PFuncTemplate;
   var Err: UnicodeString; Goal: Integer): Boolean;
 var L: TGocciaLexer; P: TGocciaParser; Prog: TGocciaProgram; Settled: TGocciaSourceType; NoInfo: TModuleInfo;
+  Map: TGocciaSourceMap; ErrName: UnicodeString;
 begin
   ExcludeHostSource(FileName);
   if (Goal = 1) and not AsExpression and LazyOn and LazyParseAndCompile(Source, FileName, T, Err, Result) then Exit;
   Result := False;
   CompileFailKind := 1;
-  L := nil; P := nil; Prog := nil;
+  L := nil; P := nil; Prog := nil; Map := nil;
   try
     try
       if (Goal = 1) and not AsExpression and ActiveProfile.Restricted then
-        Prog := HostParse(Source, FileName, stScript, Settled)
+        Prog := HostParse(Source, FileName, stScript, Settled, nil, nil, @Map)
       else
       begin
         L := TGocciaLexer.Create(Source, FileName);
@@ -947,14 +949,14 @@ begin
       on E: Exception do
       begin
         if IsEngineFault(E) then raise;
-        Err := UnicodeString(E.Message);
         if (E is EEarlySyntaxError) or (E is EHeapExternalMemoryLimit) then CompileFailKind := 1;
-        ParseErrorName := ParseFailureName(E);
+        RecordCompileFailure(E, Err, ErrName, Map);
       end;
     end;
   finally
     { a template keeps nothing of these: the AST, then the parser, then the lexer, which owns the source
       coordinates the AST's spans point at. Before, every eval and Function call leaked all three. }
+    Map.Free;
     Prog.Free;
     P.Free;
     L.Free;

@@ -277,7 +277,8 @@ function CoverageLocOfOffsets(const ASpan: TGocciaSourceSpan;
   const AStartOffset, AEndOffset: Integer): TGocciaCoverageLoc;
 
 { The offset where the label ahead of the statement at AOffset starts (`outer:` in `outer: for (...)`), or -1 when
-  no label precedes it. The AST keeps a statement's labels as names, not positions. }
+  no label precedes it. Coverage works from a statement's span, which starts after its labels, so it finds each
+  label's start in the source text. }
 function CoverageLabelStart(const ASpan: TGocciaSourceSpan; const AOffset: Integer): Integer;
 
 { The offset of the `get` or `set` keyword that ends just before AOffset (an accessor's span starts at its name), or

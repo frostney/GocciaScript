@@ -21,7 +21,14 @@ type
   end;
   TModuleDeclarationLocations = array of TModuleDeclarationLocation;
   { an early error the compiler finds (ParseAndCompile reports it as a SyntaxError, like the parser's) }
-  EEarlySyntaxError = class(ECompileError);
+  EEarlySyntaxError = class(ECompileError)
+  public
+    Line, Column: Integer;
+    constructor CreateAt(const Msg: UnicodeString; LineNo, ColumnNo: Integer);
+  end;
+
+procedure RaiseEarlyError(const Msg: UnicodeString; LineNo, ColumnNo: Integer); overload; noinline;
+procedure RaiseEarlyError(const Msg: UnicodeString; Node: TGocciaASTNode); overload; noinline;
 
 { Goal: 0 an isolated function body (preludes, the Function constructor, the embedding host), 1 a Script
   (16.1.7 GlobalDeclarationInstantiation), 2 eval code run in the global environment (19.2.1.3; strict eval
@@ -616,6 +623,7 @@ type
       through its cell table as the module does (ModImportNames from the caller's '%modimport' entries) }
     EvalModImports: Boolean;
     ModPublish: TStringList;        { goal 3: exported local bindings (slot = imports + index) }
+    CurProg: TGocciaProgram;        { fallback source nodes only read when raising an early error }
     ModDefault: TGocciaExportDefaultDeclaration;
     { 14.11 the with statements being compiled, innermost last: their object's hidden local, function, scope }
     WithNames: array of UnicodeString;
@@ -685,11 +693,17 @@ type
     { scopes }
     procedure PushScope(IsTop: Boolean = False);
     procedure PopScope;
-    function DeclareLocal(const N: UnicodeString; IsConst: Boolean): Integer;
+    function DeclareLocal(const N: UnicodeString; IsConst: Boolean; Node: TGocciaASTNode): Integer; overload;
+    function DeclareLocal(const N: UnicodeString; IsConst: Boolean; LineNo, ColNo: Integer): Integer; overload;
+    function DeclareLocalAtOffset(const N: UnicodeString; IsConst: Boolean; Coords: TGocciaSourceCoordinates;
+      Offset: Integer; Fallback: TGocciaASTNode): Integer;
+    function DeclareLocalInternal(const N: UnicodeString; IsConst: Boolean): Integer;
     function IsVarReg(Dest: Integer): Boolean;
     function MaySideEffect(E: TGocciaExpression): Boolean;
     function OperandMayChange(Reg: Integer; E: TGocciaExpression): Boolean;
-    function DeclareInScope(S: TScope; const N: UnicodeString; IsConst: Boolean): Integer;
+    function DeclareInScope(S: TScope; const N: UnicodeString; IsConst: Boolean; Node: TGocciaASTNode): Integer; overload;
+    function DeclareInScope(S: TScope; const N: UnicodeString; IsConst: Boolean; LineNo, ColNo: Integer): Integer; overload;
+    function DeclareInScopeInternal(S: TScope; const N: UnicodeString; IsConst: Boolean): Integer;
     function ResolveLocal(F: TFuncState; const N: UnicodeString; out Reg: Integer): Boolean;
     function ResolveUpval(F: TFuncState; const N: UnicodeString): Integer;
     procedure EmitCloseFrom(Depth: Integer);
@@ -705,16 +719,21 @@ type
     procedure Stmt(S: TGocciaASTNode);
     procedure FinallyStmt(B: TGocciaASTNode);
     procedure StmtLabeled(St: TGocciaStatement);
-    procedure CheckIdent(const N: UnicodeString);
+    function CheckIdentKind(const N: UnicodeString): Integer;
+    procedure CheckIdent(const N: UnicodeString; Node: TGocciaASTNode); overload;
+    procedure CheckIdent(const N: UnicodeString; LineNo, ColNo: Integer); overload;
+    procedure CheckIdentAtOffset(const N: UnicodeString; Coords: TGocciaSourceCoordinates; Offset: Integer;
+      Fallback: TGocciaASTNode);
     function WithsFor(const N: UnicodeString; var Idx: array of Integer): Integer;
     procedure EmitWithChain(const N: UnicodeString; Dest, ThisReg: Integer; var Ends: TJumpList; ForCall: Boolean = False);
     procedure PushWithEntry(const Nm: UnicodeString; F: TFuncState; Scope, Kind, Depth: Integer);
     procedure CompileWith(S: TGocciaWithStatement);
-    procedure LoadIdentStatic(const N: UnicodeString; Dest: Integer);
+    procedure LoadIdentStatic(const N: UnicodeString; Dest: Integer; Node: TGocciaASTNode);
+    procedure LoadIdentInternal(const N: UnicodeString; Dest: Integer);
     { N resolves to the global environment: no local, upvalue, import, arguments object or global lexical }
     function IsGlobalRef(const N: UnicodeString): Boolean;
     procedure StoreIdentStatic(const N: UnicodeString; Src: Integer; IsInit: Boolean);
-    procedure LoadIdentThis(const N: UnicodeString; Dest, ThisReg: Integer; ForCall: Boolean = False);
+    procedure LoadIdentThis(const N: UnicodeString; Dest, ThisReg: Integer; ForCall: Boolean; Node: TGocciaASTNode);
     { a module's imports are names here: the module's code, or a direct eval's at its top level }
     function ModImportsVisible: Boolean;
     function ModImportSlot(const N: UnicodeString): Integer;
@@ -725,7 +744,7 @@ type
     procedure CompileUsingList(L: TList<TGocciaASTNode>; Stmts: TObjectList<TGocciaStatement>; Body: Boolean = False);
     procedure CompileUsingDecl(D: TGocciaUsingDeclaration);
     procedure CompileEnum(D: TGocciaEnumDeclaration);
-    procedure RaiseEvalAware(const Msg, What: UnicodeString; F: TFuncState = nil);
+    procedure RaiseEvalAware(const Msg, What: UnicodeString; Node: TGocciaASTNode; F: TFuncState = nil);
     procedure NotePosition(N: TGocciaASTNode; Always: Boolean);
     { coverage: Istanbul's statement, branch and function sites (Goccia.Coverage) }
     function CovOn: Boolean;
@@ -790,7 +809,8 @@ type
     procedure AnnexBWalk(N: TGocciaASTNode; Encl, Names: TStringList);
     procedure AnnexBWalkList(L: TList<TGocciaASTNode>; Encl, Names: TStringList);
     procedure EmitAnnexBCopy(FD: TGocciaFunctionDeclaration);
-    procedure EmitSuperSet(const Key: UnicodeString; KeyExpr, Value: TGocciaExpression; Dest: Integer);
+    procedure EmitSuperSet(const Key: UnicodeString; KeyExpr, Value: TGocciaExpression; Dest: Integer;
+      SuperNode: TGocciaASTNode);
     function LastChildUsesHome: Boolean;
     procedure CompileDeleteIdent(const N: UnicodeString; Dest: Integer);
     function BuildEvalDesc: UnicodeString;
@@ -816,7 +836,7 @@ type
     procedure EmitAsyncIterClose(It, Tmp: Integer);
     procedure CompileForIn(S: TGocciaForInStatement);
     procedure ForHeadExpr(E: TGocciaExpression; Dest: Integer; IsVar: Boolean; const BName: UnicodeString;
-      Pat: TGocciaDestructuringPattern);
+      Pat: TGocciaDestructuringPattern; Node: TGocciaASTNode);
     procedure CompileSwitch(S: TGocciaSwitchStatement);
     procedure CompileTry(S: TGocciaTryStatement);
     procedure ClearDeadAtSuspension(Dest, Operand: Integer);
@@ -824,8 +844,9 @@ type
     procedure CollectTailCalls(E: TGocciaExpression);
     function IsTailCall(N: TObject): Boolean;
     procedure CompileReturn(S: TGocciaReturnStatement);
-    procedure CompileBreakContinue(IsBreak: Boolean; const Lbl: UnicodeString);
-    procedure CompileClass(Def: TGocciaClassDefinition; Dest: Integer; const NameHint: UnicodeString = '');
+    procedure CompileBreakContinue(IsBreak: Boolean; const Lbl: UnicodeString; Node: TGocciaASTNode);
+    procedure CompileClass(Def: TGocciaClassDefinition; ClassNode: TGocciaASTNode; Dest: Integer;
+      const NameHint: UnicodeString = '');
     { 15.7.1 a class head (heritage, computed keys) is strict mode code: in non-strict code, run as a strict
       arrow called at once }
     procedure ClassHeadExprTo(E: TGocciaExpression; Dest: Integer);
@@ -851,7 +872,7 @@ type
     function NewICSlot: Integer;
     procedure BranchFalse(E: TGocciaExpression; var L: TJumpList);
     procedure BranchTrue(E: TGocciaExpression; var L: TJumpList);
-    procedure LoadIdent(const N: UnicodeString; Dest: Integer);
+    procedure LoadIdent(const N: UnicodeString; Dest: Integer; Node: TGocciaASTNode);
     { the binding N resolves to (this function's scopes, then the enclosing functions') }
     function FindBinding(const N: UnicodeString; out F: TFuncState; out S: TScope; out J: Integer): Boolean;
     { N is a lexical binding whose declaration has not been compiled yet: a read or write here needs the TDZ
@@ -859,7 +880,7 @@ type
     function InTDZ(const N: UnicodeString): Boolean;
     function BindingIsConst(const N: UnicodeString): Boolean;
     procedure MarkInitialized(const N: UnicodeString);
-    procedure StoreIdent(const N: UnicodeString; Src: Integer; IsInit: Boolean = False);
+    procedure StoreIdent(const N: UnicodeString; Src: Integer; IsInit: Boolean; Node: TGocciaASTNode);
     procedure CompileBinary(E: TGocciaBinaryExpression; Dest: Integer);
     procedure CompileUnary(E: TGocciaUnaryExpression; Dest: Integer);
     function ArgumentsBound: Boolean;
@@ -868,7 +889,8 @@ type
     function NoteWriteB(const N: UnicodeString): Boolean;
     procedure CompileCall(E: TGocciaCallExpression; Dest: Integer);
     procedure CompileNew(E: TGocciaNewExpression; Dest: Integer);
-    function CompileArgs(Args: TObjectList<TGocciaExpression>; Base: Integer; out Spread: Boolean): Integer;
+    function CompileArgs(Args: TObjectList<TGocciaExpression>; Base: Integer; out Spread: Boolean;
+      CallNode: TGocciaASTNode): Integer;
     procedure CompileMember(E: TGocciaMemberExpression; Dest: Integer);
     function ChainBegin(var Saved: TJumpList): Boolean;
     procedure ChainEnd(IsLink: Boolean; var Saved: TJumpList; Dest: Integer);
@@ -885,11 +907,13 @@ type
     procedure LoadNumber(D: Double; Dest: Integer);
     procedure LoadString(const S: UnicodeString; Dest: Integer);
     function BinOpFor(T: TGocciaTokenType): TOp;
-    procedure CompileSuperMember(const Key: UnicodeString; KeyExpr: TGocciaExpression; Dest: Integer);
-    procedure EvalSuperRef(const Key: UnicodeString; KeyExpr: TGocciaExpression; var Base, KeyOp: Integer);
+    procedure CompileSuperMember(const Key: UnicodeString; KeyExpr: TGocciaExpression; Dest: Integer;
+      SuperNode: TGocciaASTNode);
+    procedure EvalSuperRef(const Key: UnicodeString; KeyExpr: TGocciaExpression; var Base, KeyOp: Integer;
+      SuperNode: TGocciaASTNode);
     procedure StoreIdentRef(const N: UnicodeString; Env, Src: Integer);
-    procedure ResolveWithEnv(const N: UnicodeString; Env: Integer);
-    function HomeRegister: Integer;
+    procedure ResolveWithEnv(const N: UnicodeString; Env: Integer; Node: TGocciaASTNode);
+    function HomeRegister(SuperNode: TGocciaASTNode): Integer;
     function NewTargetRegister: Integer;
     function NewTargetOutside: Boolean;
     function NewTargetFromArrow: Boolean;
@@ -1592,36 +1616,226 @@ begin
   end;
 end;
 
-procedure TCompiler.CheckIdent(const N: UnicodeString);
+constructor EEarlySyntaxError.CreateAt(const Msg: UnicodeString; LineNo, ColumnNo: Integer);
+begin
+  inherited Create(Msg);
+  Line := LineNo;
+  Column := ColumnNo;
+end;
+
+procedure RaiseEarlyError(const Msg: UnicodeString; LineNo, ColumnNo: Integer);
+begin
+  raise EEarlySyntaxError.CreateAt(Msg, LineNo, ColumnNo);
+end;
+
+procedure RaiseEarlyError(const Msg: UnicodeString; Node: TGocciaASTNode);
+begin
+  if Node <> nil then
+    raise EEarlySyntaxError.CreateAt(Msg, Node.Line, Node.Column)
+  else
+    raise EEarlySyntaxError.CreateAt(Msg, 0, 0);
+end;
+
+procedure RaiseOffsetEarlyError(const Msg: UnicodeString; Coords: TGocciaSourceCoordinates;
+  Offset: Integer; Fallback: TGocciaASTNode); noinline;
+var L, C: Integer;
+begin
+  if (Coords <> nil) and (Offset > 0) then
+  begin
+    Coords.PositionAtOffset(Offset, L, C);
+    RaiseEarlyError(Msg, L, C);
+  end;
+  RaiseEarlyError(Msg, Fallback);
+end;
+
+procedure RaisePartEarlyError(const Msg: UnicodeString; Coords: TGocciaSourceCoordinates;
+  const Key: TGocciaASTPartRange; StartOffset, EndOffset: Integer; Fallback: TGocciaASTNode); noinline;
+begin
+  if Key.EndOffset > Key.StartOffset then
+    RaiseOffsetEarlyError(Msg, Coords, Key.StartOffset, Fallback);
+  if EndOffset > StartOffset then
+    RaiseOffsetEarlyError(Msg, Coords, StartOffset, Fallback);
+  RaiseEarlyError(Msg, Fallback);
+end;
+
+procedure RaiseNameEarlyError(const Msg, Name: UnicodeString; Node: TGocciaASTNode); noinline;
+var I: Integer; VD: TGocciaVariableDeclaration; UD: TGocciaUsingDeclaration; ED: TGocciaExportDefaultDeclaration;
+begin
+  if Node <> nil then
+  begin
+    if Node is TGocciaExportDefaultDeclaration then
+    begin
+      ED := TGocciaExportDefaultDeclaration(Node);
+      if ED.IsDirectDeclaration and (Name = ED.LocalName) and (Name <> GOCCIA_DEFAULT_EXPORT_BINDING) and
+         Assigned(ED.Expression) then
+        Node := ED.Expression;
+    end;
+    if Node is TGocciaVariableDeclaration then
+    begin
+      VD := TGocciaVariableDeclaration(Node);
+      for I := 0 to High(VD.Variables) do
+        if not VD.Variables[I].IsPattern and (VD.Variables[I].Name = Name) and (VD.Variables[I].NameOffset > 0) then
+          RaiseOffsetEarlyError(Msg, VD.Span.Coordinates, VD.Variables[I].NameOffset, Node);
+    end
+    else if Node is TGocciaUsingDeclaration then
+    begin
+      UD := TGocciaUsingDeclaration(Node);
+      for I := 0 to High(UD.Variables) do
+        if not UD.Variables[I].IsPattern and (UD.Variables[I].Name = Name) and (UD.Variables[I].NameOffset > 0) then
+          RaiseOffsetEarlyError(Msg, UD.Span.Coordinates, UD.Variables[I].NameOffset, Node);
+    end
+    else if Node is TGocciaForOfStatement then
+      RaiseOffsetEarlyError(Msg, Node.Span.Coordinates, TGocciaForOfStatement(Node).BindingNameOffset, Node)
+    else if Node is TGocciaForInStatement then
+      RaiseOffsetEarlyError(Msg, Node.Span.Coordinates, TGocciaForInStatement(Node).BindingNameOffset, Node)
+    else if Node is TGocciaFunctionDeclaration then
+    begin
+      if Assigned(TGocciaFunctionDeclaration(Node).FunctionExpression) then
+        RaiseOffsetEarlyError(Msg, Node.Span.Coordinates,
+          TGocciaFunctionDeclaration(Node).FunctionExpression.NameOffset, Node);
+    end
+    else if Node is TGocciaFunctionExpression then
+      RaiseOffsetEarlyError(Msg, Node.Span.Coordinates, TGocciaFunctionExpression(Node).NameOffset, Node)
+    else if Node is TGocciaClassDeclaration then
+    begin
+      if Assigned(TGocciaClassDeclaration(Node).ClassDefinition) then
+        RaiseOffsetEarlyError(Msg, Node.Span.Coordinates,
+          TGocciaClassDeclaration(Node).ClassDefinition.NameOffset, Node);
+    end
+    else if Node is TGocciaClassExpression then
+    begin
+      if Assigned(TGocciaClassExpression(Node).ClassDefinition) then
+        RaiseOffsetEarlyError(Msg, Node.Span.Coordinates,
+          TGocciaClassExpression(Node).ClassDefinition.NameOffset, Node);
+    end
+    else if Node is TGocciaEnumDeclaration then
+      RaiseOffsetEarlyError(Msg, Node.Span.Coordinates, TGocciaEnumDeclaration(Node).NameOffset, Node)
+    else if Node is TGocciaBindingMatchPattern then
+      RaiseOffsetEarlyError(Msg, Node.Span.Coordinates, TGocciaBindingMatchPattern(Node).NameOffset, Node)
+    else if Node is TGocciaAsMatchPattern then
+      RaiseOffsetEarlyError(Msg, Node.Span.Coordinates, TGocciaAsMatchPattern(Node).NameOffset, Node)
+    else if Node is TGocciaImportDeclaration then
+      RaiseOffsetEarlyError(Msg, Node.Span.Coordinates, TGocciaImportDeclaration(Node).SpecifierOffset(Name), Node)
+    else if Node is TGocciaExportDeclaration then
+      RaiseOffsetEarlyError(Msg, Node.Span.Coordinates, TGocciaExportDeclaration(Node).SpecifierOffset(Name), Node)
+    else if Node is TGocciaReExportDeclaration then
+      RaiseOffsetEarlyError(Msg, Node.Span.Coordinates, TGocciaReExportDeclaration(Node).SpecifierOffset(Name), Node);
+    RaiseEarlyError(Msg, Node);
+  end;
+  RaiseEarlyError(Msg, 0, 0);
+end;
+
+procedure RaiseUndefinedExportError(Prog: TGocciaProgram; const LocalName: UnicodeString); noinline;
+var I, Offset: Integer; ED: TGocciaExportDeclaration;
+begin
+  if Prog <> nil then
+    for I := 0 to Prog.Body.Count - 1 do
+      if Prog.Body[I] is TGocciaExportDeclaration then
+      begin
+        ED := TGocciaExportDeclaration(Prog.Body[I]);
+        Offset := ED.SpecifierOffset(LocalName, True);
+        if Offset > 0 then
+          RaiseOffsetEarlyError('Export ''' + LocalName + ''' is not defined in module',
+            ED.Span.Coordinates, Offset, ED);
+      end;
+  RaiseEarlyError('Export ''' + LocalName + ''' is not defined in module', 0, 0);
+end;
+
+function IdentErrorText(Kind: Integer; const N: UnicodeString): UnicodeString; noinline;
+begin
+  case Kind of
+    1: Result := 'Keyword must not contain escaped characters';
+    2: Result := '''arguments'' is not allowed in class field initializer or static initialization block';
+    3: Result := 'Unexpected reserved word ''await''';
+    4: Result := 'Unexpected reserved word ''yield''';
+  else
+    Result := 'Unexpected strict mode reserved word ''' + N + '''';
+  end;
+end;
+
+procedure RaiseIdentKind(Kind: Integer; const N: UnicodeString; Node: TGocciaASTNode); noinline;
+begin
+  RaiseNameEarlyError(IdentErrorText(Kind, N), N, Node);
+end;
+
+procedure RaiseIdentKindAt(Kind: Integer; const N: UnicodeString; LineNo, ColNo: Integer); noinline;
+begin
+  RaiseEarlyError(IdentErrorText(Kind, N), LineNo, ColNo);
+end;
+
+procedure RaiseIdentKindAtOffset(Kind: Integer; const N: UnicodeString; Coords: TGocciaSourceCoordinates;
+  Offset: Integer; Fallback: TGocciaASTNode); noinline;
+begin
+  RaiseOffsetEarlyError(IdentErrorText(Kind, N), Coords, Offset, Fallback);
+end;
+
+{ a label's position is its own, not its statement's, whose span starts after the labels }
+procedure RaiseLabelEarlyError(const Msg: UnicodeString; St: TGocciaStatement; Index: Integer); noinline;
+var L, C: Integer;
+begin
+  if St.Span.Coordinates <> nil then
+  begin
+    St.Span.Coordinates.PositionAtOffset(St.LabelOffsets[Index], L, C);
+    RaiseEarlyError(Msg, L, C);
+  end;
+  RaiseEarlyError(Msg, St);
+end;
+
+function AssignTargetNode(E: TGocciaTargetedAssignmentExpression): TGocciaASTNode; inline;
+begin
+  if Assigned(E.Target) then Result := E.Target else Result := E;
+end;
+
+function TCompiler.CheckIdentKind(const N: UnicodeString): Integer;
 var F: TFuncState;
 begin
+  Result := 0;
   if (N = '') or (N[1] = '%') or NoIdentCheck then Exit;
-  if (N[1] >= 'b') and (N[1] <= 'w') and IsReservedWord(N) then
-    raise EEarlySyntaxError.Create('Keyword must not contain escaped characters');
+  if (N[1] >= 'b') and (N[1] <= 'w') and IsReservedWord(N) then Exit(1);
   if N = 'arguments' then
   begin
     F := FS;
     while (F <> nil) and F.IsArrow and not F.NoArguments do F := F.Parent;
-    if (F <> nil) and F.NoArguments then raise EEarlySyntaxError.Create('''arguments'' is not allowed in class field initializer or static initialization block');
+    if (F <> nil) and F.NoArguments then Exit(2);
   end;
   if N = 'await' then
   begin
     { an arrow's concise body is [~Await]: only the async function's (or async arrow's) own code }
     F := FS;
-    if F.Tpl^.IsAsync or F.IsStaticBlock or F.ParamAwait then
-      raise EEarlySyntaxError.Create('Unexpected reserved word ''await''');
+    if F.Tpl^.IsAsync or F.IsStaticBlock or F.ParamAwait then Exit(3);
   end
   else if (N = 'yield') and (FS.Tpl^.IsStrict or (FS.Tpl^.IsGenerator and not FS.Tpl^.IsArrow)) then
-    raise EEarlySyntaxError.Create('Unexpected reserved word ''yield''')
+    Exit(4)
   else if FS.Tpl^.IsStrict and ((N = 'implements') or (N = 'interface') or (N = 'let') or (N = 'package') or
      (N = 'private') or (N = 'protected') or (N = 'public') or (N = 'static')) then
-    raise EEarlySyntaxError.Create('Unexpected strict mode reserved word ''' + N + '''');
+    Exit(5);
 end;
 
-function TCompiler.DeclareInScope(S: TScope; const N: UnicodeString; IsConst: Boolean): Integer;
+procedure TCompiler.CheckIdent(const N: UnicodeString; Node: TGocciaASTNode);
+var Kind: Integer;
+begin
+  Kind := CheckIdentKind(N);
+  if Kind <> 0 then RaiseIdentKind(Kind, N, Node);
+end;
+
+procedure TCompiler.CheckIdent(const N: UnicodeString; LineNo, ColNo: Integer);
+var Kind: Integer;
+begin
+  Kind := CheckIdentKind(N);
+  if Kind <> 0 then RaiseIdentKindAt(Kind, N, LineNo, ColNo);
+end;
+
+procedure TCompiler.CheckIdentAtOffset(const N: UnicodeString; Coords: TGocciaSourceCoordinates;
+  Offset: Integer; Fallback: TGocciaASTNode);
+var Kind: Integer;
+begin
+  Kind := CheckIdentKind(N);
+  if Kind <> 0 then RaiseIdentKindAtOffset(Kind, N, Coords, Offset, Fallback);
+end;
+
+function TCompiler.DeclareInScopeInternal(S: TScope; const N: UnicodeString; IsConst: Boolean): Integer;
 var I: Integer;
 begin
-  CheckIdent(N);
   I := S.Find(N);
   if I >= 0 then Exit(S.Bindings[I].Reg);
   { each binding takes a register: GocciaScript's limit, worded as its CLIs word it }
@@ -1638,9 +1852,38 @@ begin
   Inc(FS.VarRegs[Result]);
 end;
 
-function TCompiler.DeclareLocal(const N: UnicodeString; IsConst: Boolean): Integer;
+function TCompiler.DeclareInScope(S: TScope; const N: UnicodeString; IsConst: Boolean; Node: TGocciaASTNode): Integer;
 begin
-  Result := DeclareInScope(FS.Scopes[FS.ScopeCount - 1], N, IsConst);
+  CheckIdent(N, Node);
+  Result := DeclareInScopeInternal(S, N, IsConst);
+end;
+
+function TCompiler.DeclareInScope(S: TScope; const N: UnicodeString; IsConst: Boolean; LineNo, ColNo: Integer): Integer;
+begin
+  CheckIdent(N, LineNo, ColNo);
+  Result := DeclareInScopeInternal(S, N, IsConst);
+end;
+
+function TCompiler.DeclareLocal(const N: UnicodeString; IsConst: Boolean; Node: TGocciaASTNode): Integer;
+begin
+  Result := DeclareInScope(FS.Scopes[FS.ScopeCount - 1], N, IsConst, Node);
+end;
+
+function TCompiler.DeclareLocal(const N: UnicodeString; IsConst: Boolean; LineNo, ColNo: Integer): Integer;
+begin
+  Result := DeclareInScope(FS.Scopes[FS.ScopeCount - 1], N, IsConst, LineNo, ColNo);
+end;
+
+function TCompiler.DeclareLocalAtOffset(const N: UnicodeString; IsConst: Boolean; Coords: TGocciaSourceCoordinates;
+  Offset: Integer; Fallback: TGocciaASTNode): Integer;
+begin
+  CheckIdentAtOffset(N, Coords, Offset, Fallback);
+  Result := DeclareInScopeInternal(FS.Scopes[FS.ScopeCount - 1], N, IsConst);
+end;
+
+function TCompiler.DeclareLocalInternal(const N: UnicodeString; IsConst: Boolean): Integer;
+begin
+  Result := DeclareInScopeInternal(FS.Scopes[FS.ScopeCount - 1], N, IsConst);
 end;
 
 function TCompiler.ResolveLocal(F: TFuncState; const N: UnicodeString; out Reg: Integer): Boolean;
@@ -1847,7 +2090,7 @@ begin
   for I := 0 to C - 1 do
   begin
     T := AllocRegs(2);
-    LoadIdentStatic(WithNames[Idx[I]], T);
+    LoadIdentInternal(WithNames[Idx[I]], T);
     Emit(Ins(opWithHas, T + 1, T, AtomConst(N)));
     J := EmitJ(opJF, T + 1, 0);
     Emit(Ins(opWithGet, Dest, T, AtomConst(N)) or (QWord(Ord(FS.Tpl^.IsStrict)) shl 63));
@@ -1865,13 +2108,13 @@ begin
   end;
 end;
 
-procedure TCompiler.LoadIdent(const N: UnicodeString; Dest: Integer);
+procedure TCompiler.LoadIdent(const N: UnicodeString; Dest: Integer; Node: TGocciaASTNode);
 var Ends: TJumpList; I: Integer;
 begin
-  CheckIdent(N);
-  if WithCount = 0 then begin LoadIdentStatic(N, Dest); Exit; end;
+  CheckIdent(N, Node);
+  if WithCount = 0 then begin LoadIdentStatic(N, Dest, Node); Exit; end;
   EmitWithChain(N, Dest, -1, Ends);
-  LoadIdentStatic(N, Dest);
+  LoadIdentStatic(N, Dest, Node);
   for I := 0 to High(Ends) do PatchHere(Ends[I]);
 end;
 
@@ -1891,16 +2134,16 @@ end;
 
 { ResolveBinding(N) where with objects can hold it: Env the with object that has N, else undefined (N's static
   binding), for StoreIdentRef }
-procedure TCompiler.ResolveWithEnv(const N: UnicodeString; Env: Integer);
+procedure TCompiler.ResolveWithEnv(const N: UnicodeString; Env: Integer; Node: TGocciaASTNode);
 var Idx: array[0..63] of Integer; C, I, T, J: Integer; Ends: TJumpList;
 begin
-  CheckIdent(N);
+  CheckIdent(N, Node);
   SetLength(Ends, 0);
   C := WithsFor(N, Idx);
   for I := 0 to C - 1 do
   begin
     T := AllocRegs(2);
-    LoadIdentStatic(WithNames[Idx[I]], T);
+    LoadIdentInternal(WithNames[Idx[I]], T);
     Emit(Ins(opWithHas, T + 1, T, AtomConst(N)));
     J := EmitJ(opJF, T + 1, 0);
     Emit(Ins(opMov, Env, T, 0));
@@ -1914,12 +2157,13 @@ begin
 end;
 
 { a call's callee by name: this is the with object it came from, else undefined }
-procedure TCompiler.LoadIdentThis(const N: UnicodeString; Dest, ThisReg: Integer; ForCall: Boolean);
+procedure TCompiler.LoadIdentThis(const N: UnicodeString; Dest, ThisReg: Integer; ForCall: Boolean;
+  Node: TGocciaASTNode);
 var Ends: TJumpList; I: Integer;
 begin
-  CheckIdent(N);
+  CheckIdent(N, Node);
   EmitWithChain(N, Dest, ThisReg, Ends, ForCall);
-  LoadIdentStatic(N, Dest);
+  LoadIdentStatic(N, Dest, Node);
   Emit(Ins(opLoadUndef, ThisReg, 0, 0));
   for I := 0 to High(Ends) do PatchHere(Ends[I]);
 end;
@@ -1935,7 +2179,12 @@ begin
   Result := (J >= 0) and (FS.Scopes[0].Bindings[J].Reg = Reg);
 end;
 
-procedure TCompiler.LoadIdentStatic(const N: UnicodeString; Dest: Integer);
+procedure TCompiler.LoadIdentInternal(const N: UnicodeString; Dest: Integer);
+begin
+  LoadIdentStatic(N, Dest, nil);
+end;
+
+procedure TCompiler.LoadIdentStatic(const N: UnicodeString; Dest: Integer; Node: TGocciaASTNode);
 var Reg, U: Integer; F: TFuncState;
 begin
   if ResolveLocal(FS, N, Reg) then
@@ -1985,7 +2234,7 @@ begin
   end;
   { 15.7.1 AllPrivateIdentifiersValid: a private name no enclosing class declares (eval code has no scope here) }
   if (N <> '') and (N[1] = '#') and (Goal <> 2) then
-    raise EEarlySyntaxError.Create('Private field ''' + N + ''' must be declared in an enclosing class');
+    RaiseEarlyError('Private field ''' + N + ''' must be declared in an enclosing class', Node);
   if N = 'undefined' then begin Emit(Ins(opLoadUndef, Dest, 0, 0)); Exit; end;
   if N = 'NaN' then begin LoadNumber(NaN, Dest); Exit; end;
   if N = 'Infinity' then begin LoadNumber(Infinity, Dest); Exit; end;
@@ -1994,17 +2243,17 @@ begin
   Emit(Ins(opGetGlobal, Dest, 0, NewIC(N)));
 end;
 
-procedure TCompiler.StoreIdent(const N: UnicodeString; Src: Integer; IsInit: Boolean);
+procedure TCompiler.StoreIdent(const N: UnicodeString; Src: Integer; IsInit: Boolean; Node: TGocciaASTNode);
 var Idx: array[0..63] of Integer; C, I, T, J: Integer; Ends: TJumpList;
 begin
-  CheckIdent(N);
+  CheckIdent(N, Node);
   if WithCount = 0 then begin StoreIdentStatic(N, Src, IsInit); Exit; end;
   C := WithsFor(N, Idx);
   SetLength(Ends, 0);
   for I := 0 to C - 1 do
   begin
     T := AllocRegs(2);
-    LoadIdentStatic(WithNames[Idx[I]], T);
+    LoadIdentInternal(WithNames[Idx[I]], T);
     Emit(Ins(opWithHas, T + 1, T, AtomConst(N)));
     J := EmitJ(opJF, T + 1, 0);
     Emit(Ins(opWithSet, T, Src, AtomConst(N)) or (QWord(2 + Ord(FS.Tpl^.IsStrict)) shl 62));
@@ -2034,12 +2283,12 @@ end;
 procedure TCompiler.CompileWith(S: TGocciaWithStatement);
 var R: Integer; Nm: UnicodeString;
 begin
-  if FS.Tpl^.IsStrict then raise EEarlySyntaxError.Create('Strict mode code may not include a with statement');
+  if FS.Tpl^.IsStrict then RaiseEarlyError('Strict mode code may not include a with statement', S);
   CheckStatementBody(S.Body, False, False);
   PushScope;
   Nm := '%with' + IntToStr(WithSerial);
   Inc(WithSerial);
-  R := DeclareLocal(Nm, True);
+  R := DeclareLocalInternal(Nm, True);
   ExprTo(S.ObjectExpression, R);
   Emit(Ins(opWithObj, R, 0, 0));
   PushWithEntry(Nm, FS, FS.ScopeCount, 0, 0);
@@ -2142,18 +2391,18 @@ end;
 
 { an early error; at the top level of eval code (or a ShadowRealm's evaluate) it says "What is not allowed in
   this eval context", as GocciaScript does. F: the function the construct is in (nil: the top level was reached) }
-procedure TCompiler.RaiseEvalAware(const Msg, What: UnicodeString; F: TFuncState);
+procedure TCompiler.RaiseEvalAware(const Msg, What: UnicodeString; Node: TGocciaASTNode; F: TFuncState);
 begin
   if F <> nil then
   begin
     while (F <> nil) and F.IsArrow do F := F.Parent;
-    if (F <> nil) and (F.Parent <> nil) and not F.IsEvalOuter then raise EEarlySyntaxError.Create(Msg);
+    if (F <> nil) and (F.Parent <> nil) and not F.IsEvalOuter then RaiseEarlyError(Msg, Node);
   end;
-  if EvalContext then raise EEarlySyntaxError.Create(What + ' is not allowed in this eval context');
-  raise EEarlySyntaxError.Create(Msg);
+  if EvalContext then RaiseEarlyError(What + ' is not allowed in this eval context', Node);
+  RaiseEarlyError(Msg, Node);
 end;
 
-function TCompiler.HomeRegister: Integer;
+function TCompiler.HomeRegister(SuperNode: TGocciaASTNode): Integer;
 var F: TFuncState;
 begin
   { the nearest non-arrow function holds its home object in a reserved register; the program's top level (eval
@@ -2163,10 +2412,10 @@ begin
   { goal 4: eval code in a method reaches its caller's home object }
   if (F <> nil) and F.IsEvalOuter then
   begin
-    if F.Scopes[0].Find('%home') < 0 then RaiseEvalAware('''super'' keyword unexpected here', 'super property access');
+    if F.Scopes[0].Find('%home') < 0 then RaiseEvalAware('''super'' keyword unexpected here', 'super property access', SuperNode);
     Exit(-1);
   end;
-  if (F = nil) or (F.Parent = nil) then RaiseEvalAware('''super'' keyword unexpected here', 'super property access');
+  if (F = nil) or (F.Parent = nil) then RaiseEvalAware('''super'' keyword unexpected here', 'super property access', SuperNode);
   if not FS.IsArrow then
   begin
     FS.HomeUsed := True;
@@ -2471,7 +2720,7 @@ begin
   try
     PushScope(True);
     { R0 = this }
-    if IsArrow then AllocReg else DeclareInScope(FS.Scopes[0], '%this', False);
+    if IsArrow then AllocReg else DeclareInScopeInternal(FS.Scopes[0], '%this', False);
     NP := 0;
     for I := 0 to High(Params) do
       if not Params[I].IsRest then Inc(NP);
@@ -2507,43 +2756,43 @@ begin
         Inc(J);
         { 15.2.1 / 15.3.1: eval and arguments are not parameter names in strict code }
         if T^.IsStrict and not Params[I].IsPattern and ((Params[I].Name = 'eval') or (Params[I].Name = 'arguments')) then
-          raise EEarlySyntaxError.Create('Unexpected eval or arguments in strict mode');
+          RaiseEarlyError('Unexpected eval or arguments in strict mode', Params[I].Line, Params[I].Column);
         { a parameter name tested against the names before it, then recorded }
         if Prof <> nil then Prof.Count(ccParameterNameProbes, 2);
-        if Params[I].IsPattern then DeclareLocal('%param' + IntToStr(J), False)
+        if Params[I].IsPattern then DeclareLocalInternal('%param' + IntToStr(J), False)
         else if FS.Scopes[FS.ScopeCount - 1].Find(Params[I].Name) >= 0 then
         begin
           { a repeated name (non-strict simple parameters): each position keeps its register, the name is the
             last one's (10.2.11 step 22: the later binding's value wins) }
-          K := DeclareLocal('%dupparam' + IntToStr(J), False);
+          K := DeclareLocalInternal('%dupparam' + IntToStr(J), False);
           FS.Scopes[FS.ScopeCount - 1].Bindings[FS.Scopes[FS.ScopeCount - 1].Find(Params[I].Name)].Reg := K;
         end
-        else DeclareLocal(Params[I].Name, False);
+        else DeclareLocal(Params[I].Name, False, Params[I].Line, Params[I].Column);
       end;
     F.NParamRegs := J;
     MapTypesNop := -1;
     if not IsArrow then
     begin
-      F.HomeReg := DeclareInScope(FS.Scopes[0], '%home', True);
-      F.NewTargetReg := DeclareInScope(FS.Scopes[0], '%newtarget', True);
-      F.ArgsReg := DeclareInScope(FS.Scopes[0], '%arguments', False);
+      F.HomeReg := DeclareInScopeInternal(FS.Scopes[0], '%home', True);
+      F.NewTargetReg := DeclareInScopeInternal(FS.Scopes[0], '%newtarget', True);
+      F.ArgsReg := DeclareInScopeInternal(FS.Scopes[0], '%arguments', False);
     end
     else F.ArgsReg := -1;
     for I := 0 to High(Params) do
       if Params[I].IsRest then
       begin
-        if Params[I].IsPattern then T^.RestReg := DeclareLocal('%rest', False)
-        else T^.RestReg := DeclareLocal(Params[I].Name, False);
+        if Params[I].IsPattern then T^.RestReg := DeclareLocalInternal('%rest', False)
+        else T^.RestReg := DeclareLocal(Params[I].Name, False, Params[I].Line, Params[I].Column);
       end;
     { an async function keeps its promise in a register: it is saved and restored with the others at each await }
     { an async function's promise, an async generator's request queue: saved with the other registers }
-    if IsAsync then T^.AsyncReg := DeclareInScope(FS.Scopes[0], '%promise', False);
+    if IsAsync then T^.AsyncReg := DeclareInScopeInternal(FS.Scopes[0], '%promise', False);
     HomeNop := Emit(Ins(opNop, 0, 0, 0));
     NTNop := Emit(Ins(opNop, 0, 0, 0));
     F.CtorReg := -1;
     if IsClassCtor and IsDerived then
     begin
-      F.CtorReg := DeclareInScope(FS.Scopes[0], '%ctor', True);
+      F.CtorReg := DeclareInScopeInternal(FS.Scopes[0], '%ctor', True);
       CtorNop := Emit(Ins(opNop, 0, 0, 0));
     end;
     if SloppyEval and not T^.IsStrict and not ((Outer <> nil) and Outer.IsEvalOuter) then
@@ -2553,7 +2802,7 @@ begin
         bindings shadow it, so it sits between them and the enclosing scopes }
       EnvName := '%evalenv' + IntToStr(WithSerial);
       Inc(WithSerial);
-      R := DeclareLocal(EnvName, False);
+      R := DeclareLocalInternal(EnvName, False);
       Tmp := AllocReg;
       Emit(Ins(opNewObj, R, 0, 4));
       Emit(Ins(opLoadNull, Tmp, 0, 0));
@@ -2609,14 +2858,19 @@ begin
       PN := NewNameList;
       try
         for I := 0 to High(Params) do
-          if Params[I].IsPattern then PatternNames(Params[I].Pattern, PN);
-        DeclaringLexical := True;
-        try
-          for K := 0 to PN.Count - 1 do
-            if FS.Scopes[FS.ScopeCount - 1].Find(PN[K]) < 0 then DeclareLocal(PN[K], False);
-        finally
-          DeclaringLexical := False;
-        end;
+          if Params[I].IsPattern then
+          begin
+            PN.Clear;
+            PatternNames(Params[I].Pattern, PN);
+            DeclaringLexical := True;
+            try
+              for K := 0 to PN.Count - 1 do
+                if FS.Scopes[FS.ScopeCount - 1].Find(PN[K]) < 0 then
+                  DeclareLocal(PN[K], False, TGocciaASTNode(PN.Objects[K]));
+            finally
+              DeclaringLexical := False;
+            end;
+          end;
       finally
         PN.Free;
       end;
@@ -2648,7 +2902,7 @@ begin
           if Params[I].IsRest then R := T^.RestReg else R := K;
           B := FS.Scopes[0].Find(Params[I].Name);
           if (B < 0) or (FS.Scopes[0].Bindings[B].Reg <> R) then Continue;
-          ArgKeep[I] := DeclareInScope(FS.Scopes[0], '%argkeep' + IntToStr(I), False);
+          ArgKeep[I] := DeclareInScopeInternal(FS.Scopes[0], '%argkeep' + IntToStr(I), False);
           Emit(Ins(opMov, ArgKeep[I], R, 0));
           Emit(Ins(opLoadHole, R, 0, 0));
           FS.Scopes[0].Bindings[B].IsLexical := True;
@@ -2747,7 +3001,7 @@ begin
       F.HasBodyEvalEnv := True;
       EnvName := '%evalenvb' + IntToStr(WithSerial);
       Inc(WithSerial);
-      R := DeclareLocal(EnvName, False);
+      R := DeclareLocalInternal(EnvName, False);
       Tmp := AllocReg;
       Emit(Ins(opNewObj, R, 0, 4));
       Emit(Ins(opLoadNull, Tmp, 0, 0));
@@ -2791,7 +3045,7 @@ begin
             if (Nodes[I] is TGocciaFunctionDeclaration) and
                (ParamNames.IndexOf(TGocciaFunctionDeclaration(Nodes[I]).Name) >= 0) and
                (Names.IndexOf(TGocciaFunctionDeclaration(Nodes[I]).Name) < 0) then
-              Names.Add(TGocciaFunctionDeclaration(Nodes[I]).Name);
+              Names.AddObject(TGocciaFunctionDeclaration(Nodes[I]).Name, Nodes[I]);
         end;
         if not T^.IsStrict and (Goal <> 3) then
         begin
@@ -2826,7 +3080,7 @@ begin
             if T^.SimpleParams then FS.Scopes[0].Add('arguments', F.ArgsReg, False)
             else
             begin
-              R := DeclareLocal('arguments', False);
+              R := DeclareLocal('arguments', False, TGocciaASTNode(Names.Objects[I]));
               Emit(Ins(opMov, R, F.ArgsReg, 0));
             end;
           end
@@ -2848,7 +3102,7 @@ begin
           end
           else if FS.Scopes[0].Find(Names[I]) < 0 then
           begin
-            R := DeclareLocal(Names[I], False);
+            R := DeclareLocal(Names[I], False, TGocciaASTNode(Names.Objects[I]));
             { a call fills the registers past the arguments with undefined: only code that ran before
               (parameter defaults, destructuring, fields) can have left something in this one }
             if T^.CodeLen > NTNop + 1 then Emit(Ins(opLoadUndef, R, 0, 0));
@@ -2872,7 +3126,7 @@ begin
         { 19.2.1.3 step 16.b: each var the caller's function does not bind becomes a deletable binding of its
           eval environment, undefined unless it is already there }
         Tmp := AllocRegs(2);
-        LoadIdentStatic(EvalVarEnv, Tmp);
+        LoadIdentInternal(EvalVarEnv, Tmp);
         for I := 0 to EvalEnvNames.Count - 1 do
         begin
           Emit(Ins(opWithHas, Tmp + 1, Tmp, AtomConst(EvalEnvNames[I])));
@@ -3013,7 +3267,7 @@ end;
 procedure TCompiler.ExprToNamed(E: TGocciaExpression; Dest: Integer; const Name: UnicodeString);
 begin
   if (E is TGocciaFunctionExpression) or (E is TGocciaArrowFunctionExpression) then CompileFuncExpr(E, Dest, Name)
-  else if E is TGocciaClassExpression then CompileClass(TGocciaClassExpression(E).ClassDefinition, Dest, Name)
+  else if E is TGocciaClassExpression then CompileClass(TGocciaClassExpression(E).ClassDefinition, E, Dest, Name)
   else ExprTo(E, Dest);
 end;
 
@@ -3037,7 +3291,7 @@ begin
     FE := TGocciaFunctionExpression(E);
     { 15.2.1 / 15.5.1 / 15.8.1: the expression's own name is in its own [Await] / [Yield] context }
     if ((FE.Name = 'await') and FE.IsAsync) or ((FE.Name = 'yield') and (FE.IsGenerator or FE.ParsedInStrictMode)) then
-      raise EEarlySyntaxError.Create('Unexpected reserved word ''' + FE.Name + '''');
+      RaiseNameEarlyError('Unexpected reserved word ''' + FE.Name + '''', FE.Name, FE);
     { a named function expression can call itself by name: bind it in a scope around the function }
     NameScope := (FE.Name <> '') and not DynFuncAnonymous;
     DynFuncAnonymous := False;
@@ -3046,7 +3300,7 @@ begin
       PushScope;
       NoIdentCheck := True;
       try
-        Self_ := DeclareLocal(FE.Name, True);
+        Self_ := DeclareLocal(FE.Name, True, FE);
         with FS.Scopes[FS.ScopeCount - 1] do Bindings[Find(FE.Name)].IsFnName := True;
       finally
         NoIdentCheck := False;
@@ -3178,7 +3432,7 @@ begin
         if (Encl.IndexOf(FD.Name) >= 0) or (Lex.IndexOf(FD.Name) >= 0) then Continue;
         if AnnexBFuncs = nil then AnnexBFuncs := TDictionary<Pointer, Boolean>.Create;
         AnnexBFuncs.AddOrSetValue(FD, True);
-        if Names.IndexOf(FD.Name) < 0 then Names.Add(FD.Name);
+        if Names.IndexOf(FD.Name) < 0 then Names.AddObject(FD.Name, FD);
       end;
     for I := 0 to L.Count - 1 do AnnexBWalk(L[I], E2, Names);
   finally
@@ -3302,7 +3556,7 @@ begin
      ((EvalOuterFlags(FD.Name) < 0) or ((EvalOuterFlags(FD.Name) and efVarLevel) = 0)) then
   begin
     U := AllocReg;
-    LoadIdentStatic(EvalVarEnv, U);
+    LoadIdentInternal(EvalVarEnv, U);
     Emit(Ins(opWithSet, U, Src, AtomConst(FD.Name)));
     FreeTo(U);
     Exit;
@@ -3555,7 +3809,7 @@ begin
   end;
   if EvalVarEnv = '' then Exit(False);
   U := AllocReg;
-  LoadIdentStatic(EvalVarEnv, U);
+  LoadIdentInternal(EvalVarEnv, U);
   Emit(Ins(opWithSet, U, R, AtomConst(N)));
   FreeTo(U);
 end;
@@ -3584,9 +3838,10 @@ begin
   VarOnly := NewNameList;
   try
     for I := 0 to Nodes.Count - 1 do CollectVarNames(Nodes[I], VarOnly);
-    All.AddStrings(Names);
+    for I := 0 to Names.Count - 1 do All.AddObject(Names[I], Names.Objects[I]);
     for I := 0 to Nodes.Count - 1 do
-      if Nodes[I] is TGocciaFunctionDeclaration then All.Add(TGocciaFunctionDeclaration(Nodes[I]).Name);
+      if Nodes[I] is TGocciaFunctionDeclaration then
+        All.AddObject(TGocciaFunctionDeclaration(Nodes[I]).Name, Nodes[I]);
     EvalSkipLocal := NewNameList;
     for I := 0 to All.Count - 1 do
     begin
@@ -3604,7 +3859,7 @@ begin
         Continue;
       end;
       if (Fl and efParamEnv) <> 0 then
-        raise EEarlySyntaxError.Create('Identifier ''' + N + ''' has already been declared');
+        RaiseNameEarlyError('Identifier ''' + N + ''' has already been declared', N, TGocciaASTNode(All.Objects[I]));
       { a catch binding over a var of the function (B.3.4): that var is the binding, no new one }
       if ((Fl and efCatch) <> 0) and (EvalOuterFlags('%var ' + N) >= 0) then
       begin
@@ -3620,7 +3875,7 @@ begin
           Names.Delete(Names.IndexOf(N));
           Continue;
         end;
-        raise EEarlySyntaxError.Create('Identifier ''' + N + ''' has already been declared');
+        RaiseNameEarlyError('Identifier ''' + N + ''' has already been declared', N, TGocciaASTNode(All.Objects[I]));
       end;
       if (Fl and efVarLevel) <> 0 then
       begin
@@ -3677,7 +3932,7 @@ var I, K: Integer; VD: TGocciaVariableDeclaration; CatchShadow: TVarShadow;
   var K: Integer;
   begin
     if (P = nil) or (Names = nil) then Exit;
-    if P is TGocciaIdentifierDestructuringPattern then Names.Add(TGocciaIdentifierDestructuringPattern(P).Name)
+    if P is TGocciaIdentifierDestructuringPattern then Names.AddObject(TGocciaIdentifierDestructuringPattern(P).Name, P)
     else if P is TGocciaAssignmentDestructuringPattern then AddPatternNames(TGocciaAssignmentDestructuringPattern(P).Left)
     else if P is TGocciaRestDestructuringPattern then AddPatternNames(TGocciaRestDestructuringPattern(P).Argument)
     else if P is TGocciaArrayDestructuringPattern then
@@ -3705,7 +3960,7 @@ begin
         if VD.Variables[I].IsPattern then AddPatternNames(VD.Variables[I].Pattern)
         else
         begin
-          if Names <> nil then Names.Add(VD.Variables[I].Name);
+          if Names <> nil then Names.AddObject(VD.Variables[I].Name, VD);
           AddVarType(VD.Variables[I]);
         end;
   end
@@ -3729,7 +3984,7 @@ begin
   begin
     if TGocciaForOfStatement(N).IsVar then
     begin
-      if TGocciaForOfStatement(N).BindingName <> '' then begin if Names <> nil then Names.Add(TGocciaForOfStatement(N).BindingName); end
+      if TGocciaForOfStatement(N).BindingName <> '' then begin if Names <> nil then Names.AddObject(TGocciaForOfStatement(N).BindingName, N); end
       else AddPatternNames(TGocciaForOfStatement(N).BindingPattern);
     end;
     CollectVarNames(TGocciaForOfStatement(N).Body, Names, Types, Shadows);
@@ -3738,7 +3993,7 @@ begin
   begin
     if TGocciaForInStatement(N).IsVar then
     begin
-      if TGocciaForInStatement(N).BindingName <> '' then begin if Names <> nil then Names.Add(TGocciaForInStatement(N).BindingName); end
+      if TGocciaForInStatement(N).BindingName <> '' then begin if Names <> nil then Names.AddObject(TGocciaForInStatement(N).BindingName, N); end
       else AddPatternNames(TGocciaForInStatement(N).BindingPattern);
     end;
     CollectVarNames(TGocciaForInStatement(N).Body, Names, Types, Shadows);
@@ -3770,7 +4025,7 @@ procedure TCompiler.DeclarePatternNames(P: TGocciaDestructuringPattern; IsConst:
 var K: Integer;
 begin
   if P = nil then Exit;
-  if P is TGocciaIdentifierDestructuringPattern then DeclareLocal(TGocciaIdentifierDestructuringPattern(P).Name, IsConst)
+  if P is TGocciaIdentifierDestructuringPattern then DeclareLocal(TGocciaIdentifierDestructuringPattern(P).Name, IsConst, P)
   else if P is TGocciaAssignmentDestructuringPattern then DeclarePatternNames(TGocciaAssignmentDestructuringPattern(P).Left, IsConst)
   else if P is TGocciaRestDestructuringPattern then DeclarePatternNames(TGocciaRestDestructuringPattern(P).Argument, IsConst)
   else if P is TGocciaArrayDestructuringPattern then
@@ -3813,7 +4068,7 @@ begin
         if VD.Variables[K].IsPattern then DeclarePatternNames(VD.Variables[K].Pattern, VD.IsConst)
         else
         begin
-          DeclareLocal(VD.Variables[K].Name, VD.IsConst);
+          DeclareLocal(VD.Variables[K].Name, VD.IsConst, N);
           if ProfileStrictTypes then
             SetBindingType(VD.Variables[K].Name,
               StrictTypeCode(VD.Variables[K].TypeAnnotation, VD.Variables[K].Initializer));
@@ -3822,12 +4077,12 @@ begin
     else if (((HoistMask and Cardinal(2)) <> 0)) and not TGocciaDestructuringDeclaration(N).IsVar then
       DeclarePatternNames(TGocciaDestructuringDeclaration(N).Pattern, TGocciaDestructuringDeclaration(N).IsConst)
     else if ((HoistMask and Cardinal(4)) <> 0) then
-      DeclareLocal(TGocciaClassDeclaration(N).ClassDefinition.Name, False)
+      DeclareLocal(TGocciaClassDeclaration(N).ClassDefinition.Name, False, N)
     else if ((HoistMask and Cardinal(32)) <> 0) then
     begin
       { an enum declaration: a lexical binding, uninitialized until the declaration runs }
       DeclaringLexical := True;
-      DeclareLocal(TGocciaEnumDeclaration(N).Name, False);
+      DeclareLocal(TGocciaEnumDeclaration(N).Name, False, N);
     end
     else if ((HoistMask and Cardinal(64)) <> 0) and TGocciaExportDefaultDeclaration(N).IsDirectDeclaration and
             (TGocciaExportDefaultDeclaration(N).Expression is TGocciaClassExpression) then
@@ -3835,17 +4090,17 @@ begin
       { a default export that declares a named class: a lexical binding of the module (16.2.3.7) from the start,
         so the module's hoisted functions capture it }
       DeclaringLexical := True;
-      DeclareLocal(TGocciaExportDefaultDeclaration(N).LocalName, False);
+      DeclareLocal(TGocciaExportDefaultDeclaration(N).LocalName, False, N);
     end
     else if ((HoistMask and Cardinal(16)) <> 0) then
     begin
       { using and await using bindings: const, uninitialized until their declaration runs }
       for K := 0 to High(TGocciaUsingDeclaration(N).Variables) do
-        DeclareLocal(TGocciaUsingDeclaration(N).Variables[K].Name, True);
+        DeclareLocal(TGocciaUsingDeclaration(N).Variables[K].Name, True, N);
     end
     else if ((HoistMask and Cardinal(8)) <> 0) and not GlobalTop and
             ((EvalSkipLocal = nil) or (EvalSkipLocal.IndexOf(TGocciaFunctionDeclaration(N).Name) < 0)) then
-      DeclareLocal(TGocciaFunctionDeclaration(N).Name, False);
+      DeclareLocal(TGocciaFunctionDeclaration(N).Name, False, N);
   end;
   DeclaringLexical := False;
   for I := 0 to L.Count - 1 do
@@ -3876,7 +4131,7 @@ begin
           under a catch binding of the same name (B.3.4, '%var N'), or the eval variable environment's }
         R := FS.FreeReg; AllocReg;
         EmitClosure(R, T);
-        if not StoreEvalVarBinding(FD.Name, R) then StoreIdent(FD.Name, R, True);
+        if not StoreEvalVarBinding(FD.Name, R) then StoreIdent(FD.Name, R, True, FD);
         FreeTo(R);
         Continue;
       end;
@@ -4148,10 +4403,22 @@ end;
 { a statement list with using declarations (14.2.2 BlockDeclarationInstantiation + DisposeResources): its body
   runs in a finally-kind try whose capability every exit disposes }
 procedure TCompiler.CompileUsingList(L: TList<TGocciaASTNode>; Stmts: TObjectList<TGocciaStatement>; Body: Boolean);
-var Cap, ExcReg, Outer, J, I, SavedCap: Integer; Async: Boolean;
+var Cap, ExcReg, Outer, J, I, SavedCap: Integer; Async: Boolean; UsingNode: TGocciaASTNode;
 begin
   { 16.1.1 / 19.2.1.1: using is a SyntaxError at the top level of a Script or of eval code (modules allow it) }
-  if Body and ((FS.Parent = nil) or FS.Parent.IsEvalOuter) and ((Goal in [1, 2]) or IsEvalCode) then raise EEarlySyntaxError.Create('Using declarations are not allowed at the top level of a script');
+  if Body and ((FS.Parent = nil) or FS.Parent.IsEvalOuter) and ((Goal in [1, 2]) or IsEvalCode) then
+  begin
+    UsingNode := nil;
+    if Assigned(L) then
+    begin
+      for I := 0 to L.Count - 1 do
+        if L[I] is TGocciaUsingDeclaration then begin UsingNode := L[I]; Break; end;
+    end
+    else
+      for I := 0 to Stmts.Count - 1 do
+        if Stmts[I] is TGocciaUsingDeclaration then begin UsingNode := Stmts[I]; Break; end;
+    RaiseEarlyError('Using declarations are not allowed at the top level of a script', UsingNode);
+  end;
   Async := False;
   if Assigned(L) then
   begin
@@ -4203,12 +4470,12 @@ begin
   Obj := AllocReg;
   Emit(Ins(opNewObj, Obj, 0, Min(Length(D.Members), 60)));
   PushScope(False);
-  Reg := DeclareLocal(D.Name, True);
+  Reg := DeclareLocal(D.Name, True, D);
   Emit(Ins(opMov, Reg, Obj, 0));
   MarkInitialized(D.Name);
   for I := 0 to High(D.Members) do
   begin
-    Reg := DeclareLocal(D.Members[I].Name, True);
+    Reg := DeclareLocalAtOffset(D.Members[I].Name, True, D.Span.Coordinates, D.Members[I].NameOffset, D);
     ExprTo(D.Members[I].Initializer, Reg);
     MarkInitialized(D.Members[I].Name);
     Emit(Ins(opSetProp, Obj, Reg, NewIC(D.Members[I].Name)));
@@ -4296,7 +4563,7 @@ var R: Integer;
 begin
   if D < 0 then Exit;
   R := AllocRegs(4);
-  LoadIdent('%dec', R);
+  LoadIdentInternal('%dec', R);
   LoadNumber(D, R + 1);
   Emit(Ins(opMov, R + 2, 0, 0));
   Emit(Ins(opMov, R + 3, V, 0));
@@ -4311,7 +4578,7 @@ var R: Integer;
 begin
   if D < 0 then Exit;
   R := AllocRegs(3);
-  LoadIdent('%dec', R);
+  LoadIdentInternal('%dec', R);
   LoadNumber(D, R + 1);
   Emit(Ins(opMov, R + 2, 0, 0));
   EmitIntrinsic(INTRINSIC_DEC_FIELD_EXTRA, R, 3);
@@ -4326,7 +4593,7 @@ var J, R: Integer;
 begin
   for J := 0 to High(Decs) do
   begin
-    R := DeclareLocal(Prefix + UnicodeString(IntToStr(J)), True);
+    R := DeclareLocalInternal(Prefix + UnicodeString(IntToStr(J)), True);
     if Strict then ClassHeadExprTo(Decs[J], R) else ExprTo(Decs[J], R);
   end;
 end;
@@ -4349,19 +4616,19 @@ begin
   for J := High(E.Decorators) downto 0 do
   begin
     R := AllocRegs(8);
-    LoadIdent('%dec', R);
-    LoadIdent('%d' + UnicodeString(IntToStr(I)) + '_' + UnicodeString(IntToStr(J)), R + 1);
+    LoadIdentInternal('%dec', R);
+    LoadIdentInternal('%d' + UnicodeString(IntToStr(I)) + '_' + UnicodeString(IntToStr(J)), R + 1);
     LoadNumber(I, R + 2);
     LoadString(Kind, R + 3);
     if E.IsPrivate then LoadString('#' + UnicodeString(E.Name), R + 4)
-    else if E.IsComputed then LoadIdent('%k' + UnicodeString(IntToStr(I)), R + 4)
+    else if E.IsComputed then LoadIdentInternal('%k' + UnicodeString(IntToStr(I)), R + 4)
     else LoadString(UnicodeString(E.Name), R + 4);
     LoadNumber(Ord(E.IsStatic) or (Ord(E.IsPrivate) shl 1), R + 5);
     if M >= 0 then Emit(Ins(opMov, R + 6, M, 0)) else Emit(Ins(opLoadUndef, R + 6, 0, 0));
     if E.IsPrivate then
     begin
-      if E.Kind = cekAccessor then LoadIdent(PrivKeyName(E.AccessorStorageName), R + 7)
-      else LoadIdent(PrivKeyName(E.Name), R + 7);
+      if E.Kind = cekAccessor then LoadIdentInternal(PrivKeyName(E.AccessorStorageName), R + 7)
+      else LoadIdentInternal(PrivKeyName(E.Name), R + 7);
     end
     else Emit(Ins(opLoadUndef, R + 7, 0, 0));
     EmitIntrinsic(INTRINSIC_DEC_ELEMENT, R, 8);
@@ -4384,17 +4651,17 @@ end;
 
 procedure TCompiler.CollectMatchNames(P: TGocciaMatchPattern; Names: TStringList);
 var I: Integer;
-  procedure Add(const N: string);
+  procedure Add(const N: string; Node: TGocciaASTNode);
   begin
-    if Names.IndexOf(N) < 0 then Names.Add(N);
+    if Names.IndexOf(N) < 0 then Names.AddObject(N, Node);
   end;
 begin
   if P = nil then Exit;
-  if P is TGocciaBindingMatchPattern then Add(TGocciaBindingMatchPattern(P).Name)
+  if P is TGocciaBindingMatchPattern then Add(TGocciaBindingMatchPattern(P).Name, P)
   else if P is TGocciaAsMatchPattern then
   begin
     CollectMatchNames(TGocciaAsMatchPattern(P).Pattern, Names);
-    Add(TGocciaAsMatchPattern(P).Name);
+    Add(TGocciaAsMatchPattern(P).Name, P);
   end
   else if P is TGocciaArrayMatchPattern then
   begin
@@ -4474,7 +4741,7 @@ begin
     for I := 0 to Names.Count - 1 do
     begin
       if FS.Scopes[FS.ScopeCount - 1].Find(UnicodeString(Names[I])) >= 0 then Continue;
-      R := DeclareLocal(UnicodeString(Names[I]), Consts.IndexOf(Names[I]) >= 0);
+      R := DeclareLocal(UnicodeString(Names[I]), Consts.IndexOf(Names[I]) >= 0, TGocciaASTNode(Names.Objects[I]));
       Emit(Ins(opLoadUndef, R, 0, 0));
     end;
   finally
@@ -4764,11 +5031,11 @@ end;
 procedure TCompiler.CompileUsingDecl(D: TGocciaUsingDeclaration);
 var I, R: Integer; V: TGocciaVariableInfo;
 begin
-  if FS.UsingCapReg < 0 then raise EEarlySyntaxError.Create('using declarations are not allowed here');
+  if FS.UsingCapReg < 0 then RaiseEarlyError('using declarations are not allowed here', D);
   for I := 0 to High(D.Variables) do
   begin
     V := D.Variables[I];
-    R := DeclareLocal(V.Name, True);
+    R := DeclareLocal(V.Name, True, D);
     if CompileCoverage and V.HasInitializer then CovCountNode(V.Initializer);
     if V.HasInitializer then ExprToNamed(V.Initializer, R, V.Name)
     else Emit(Ins(opLoadUndef, R, 0, 0));
@@ -4785,7 +5052,7 @@ begin
   BeginLoop(True);
   MarkIterationScope(S.Body);
   BeginUsingRegion(S.IsAwaitUsing, Cap, ExcReg, OuterTry, SavedCap);
-  R := DeclareLocal(S.BindingName, True);
+  R := DeclareLocal(S.BindingName, True, S);
   Emit(Ins(opMov, R, V, 0));
   AddUsingResource(R, S.IsAwaitUsing);
   Stmt(S.Body);
@@ -4931,7 +5198,7 @@ begin
   end;
 end;
 
-procedure TCompiler.CompileBreakContinue(IsBreak: Boolean; const Lbl: UnicodeString);
+procedure TCompiler.CompileBreakContinue(IsBreak: Boolean; const Lbl: UnicodeString; Node: TGocciaASTNode);
 var I, J: Integer; Found: Integer;
 begin
   Found := -1;
@@ -4948,7 +5215,7 @@ begin
   end;
   { 14.8.1 / 14.9.1: a break or continue without a target (or across a function or static block) is an early
     error }
-  if Found < 0 then raise EEarlySyntaxError.Create('Illegal break or continue statement: no such target');
+  if Found < 0 then RaiseEarlyError('Illegal break or continue statement: no such target', Node);
   EmitFinallyUnwind(FS.Loops[Found].TryDepth);
   if FS.Loops[Found].IterBase >= 0 then Emit(Ins(opClose, FS.Loops[Found].IterBase, 0, 0))
   else EmitCloseFrom(FS.Loops[Found].ScopeDepth);
@@ -4985,20 +5252,23 @@ end;
 { out of line: reading the labels makes string temporaries, an exception
   frame for every statement if it sat in Stmt }
 procedure TCompiler.StmtLabeled(St: TGocciaStatement);
-var I: Integer; Lbls: TStringList;
+var I, Kind: Integer; Lbls: TStringList;
 begin
-  { a label named arguments is not an IdentifierReference: only the reserved-word rules apply to labels }
-  for I := 0 to St.LabelCount - 1 do
+  { a label named arguments is not an IdentifierReference: only the reserved-word rules apply to labels;
+    AddLabel stores labels innermost first, so walk backwards to report the first offending label in source order }
+  for I := St.LabelCount - 1 downto 0 do
     if St.Labels[I] <> 'arguments' then
     begin
-      CheckIdent(St.Labels[I]);
+      Kind := CheckIdentKind(St.Labels[I]);
+      if Kind <> 0 then RaiseLabelEarlyError(IdentErrorText(Kind, St.Labels[I]), St, I);
       { await is a reserved word in module code (13.1.1) }
-      if (Goal = 3) and (St.Labels[I] = 'await') then raise EEarlySyntaxError.Create('Unexpected reserved word ''await''');
+      if (Goal = 3) and (St.Labels[I] = 'await') then
+        RaiseLabelEarlyError('Unexpected reserved word ''await''', St, I);
     end;
   { 14.13.1 / B.3.1: only a plain function declaration can be labelled, and only in non-strict code }
   if (St is TGocciaFunctionDeclaration) and (FS.Tpl^.IsStrict or TGocciaFunctionDeclaration(St).FunctionExpression.IsAsync or
      TGocciaFunctionDeclaration(St).FunctionExpression.IsGenerator) then
-    raise EEarlySyntaxError.Create('Labelled function declarations are only allowed for plain functions in non-strict code');
+    RaiseEarlyError('Labelled function declarations are only allowed for plain functions in non-strict code', St);
   Lbls := NewNameList;
   for I := 0 to St.LabelCount - 1 do Lbls.Add(St.Labels[I]);
   FS.PendingLabels := Lbls;
@@ -5083,12 +5353,12 @@ begin
     13: CompileTry(TGocciaTryStatement(S));
     14: begin
           ResolveLocal(FS, TGocciaClassDeclaration(S).ClassDefinition.Name, R);
-          CompileClass(TGocciaClassDeclaration(S).ClassDefinition, R);
+          CompileClass(TGocciaClassDeclaration(S).ClassDefinition, S, R);
           MarkInitialized(TGocciaClassDeclaration(S).ClassDefinition.Name);
         end;
     15: CompileSwitch(TGocciaSwitchStatement(S));
-    16: CompileBreakContinue(True, TGocciaBreakStatement(S).TargetLabel);
-    17: CompileBreakContinue(False, TGocciaContinueStatement(S).TargetLabel);
+    16: CompileBreakContinue(True, TGocciaBreakStatement(S).TargetLabel, S);
+    17: CompileBreakContinue(False, TGocciaContinueStatement(S).TargetLabel, S);
     18: ;
   else
     if S is TGocciaEnumDeclaration then CompileEnum(TGocciaEnumDeclaration(S))
@@ -5103,7 +5373,7 @@ begin
         begin
           ResolveLocal(FS, LocalName, R);
           if IsDirectDeclaration and (Expression is TGocciaClassExpression) then
-            CompileClass(TGocciaClassExpression(Expression).ClassDefinition, R, 'default')
+            CompileClass(TGocciaClassExpression(Expression).ClassDefinition, Expression, R, 'default')
           else ExprToNamed(Expression, R, 'default');
           MarkInitialized(LocalName);
         end;
@@ -5133,7 +5403,7 @@ begin
     end;
     if not D.IsVar then
     begin
-      R := DeclareLocal(V.Name, D.IsConst);
+      R := DeclareLocal(V.Name, D.IsConst, D);
       Own := BindingType(V.Name);
       if not V.HasInitializer then Emit(Ins(opLoadUndef, R, 0, 0))
       else if Own = 0 then CompileFieldValue(V.Initializer, R, V.Name)
@@ -5154,7 +5424,7 @@ begin
       { 14.3.2.1: the initializer goes to ResolveBinding(name), resolved before it runs, which a with object
         around it can hold }
       T := FS.FreeReg; AllocRegs(2);
-      ResolveWithEnv(V.Name, T + 1);
+      ResolveWithEnv(V.Name, T + 1, D);
       CompileFieldValue(V.Initializer, T, V.Name);
       StoreIdentRef(V.Name, T + 1, T);
       FreeTo(T);
@@ -5171,7 +5441,7 @@ begin
         (the first declaration's) is checked by the store }
       Own := StrictTypeCode(V.TypeAnnotation, V.Initializer);
       if Own <> 0 then Emit(Ins(opCheckType, T, 0, Own));
-      StoreIdent(V.Name, T, True);
+      StoreIdent(V.Name, T, True, D);
       FreeTo(T);
       Continue;
     end;
@@ -5186,7 +5456,7 @@ begin
       if (V.Initializer is TGocciaFunctionExpression) or (V.Initializer is TGocciaArrowFunctionExpression) then
         CompileFuncExpr(V.Initializer, T, V.Name)
       else if V.Initializer is TGocciaClassExpression then
-        CompileClass(TGocciaClassExpression(V.Initializer).ClassDefinition, T, V.Name)
+        CompileClass(TGocciaClassExpression(V.Initializer).ClassDefinition, V.Initializer, T, V.Name)
       else
         ExprTo(V.Initializer, T);
       if Own <> 0 then Emit(Ins(opCheckType, T, 0, Own));
@@ -5203,7 +5473,7 @@ begin
         CompileFuncExpr(V.Initializer, R, V.Name)
       else if V.Initializer is TGocciaClassExpression then
       begin
-        CompileClass(TGocciaClassExpression(V.Initializer).ClassDefinition, R, V.Name);
+        CompileClass(TGocciaClassExpression(V.Initializer).ClassDefinition, V.Initializer, R, V.Name);
       end
       else if WritesName(V.Initializer, V.Name) then
       begin
@@ -5405,20 +5675,20 @@ end;
 { 14.7.5.6 ForIn/OfHeadEvaluation step 2: a lexical declaration's names are uninitialized bindings of the scope the
   expression runs in }
 procedure TCompiler.ForHeadExpr(E: TGocciaExpression; Dest: Integer; IsVar: Boolean; const BName: UnicodeString;
-  Pat: TGocciaDestructuringPattern);
+  Pat: TGocciaDestructuringPattern; Node: TGocciaASTNode);
 var L: TStringList; I: Integer;
 begin
   if IsVar or ((BName = '') and (Pat = nil)) then begin ExprTo(E, Dest); Exit; end;
   PushScope;
   DeclaringLexical := True;
   try
-    if BName <> '' then DeclareLocal(BName, False)
+    if BName <> '' then DeclareLocal(BName, False, Node)
     else
     begin
       L := NewNameList;
       try
         PatternNames(Pat, L);
-        for I := 0 to L.Count - 1 do DeclareLocal(L[I], False);
+        for I := 0 to L.Count - 1 do DeclareLocal(L[I], False, TGocciaASTNode(L.Objects[I]));
       finally
         L.Free;
       end;
@@ -5440,7 +5710,7 @@ begin
   AllocReg;   { the iterator record's next method }
   V := AllocReg;
   Exc := AllocReg;
-  ForHeadExpr(S.Iterable, It, S.IsVar, S.BindingName, S.BindingPattern);
+  ForHeadExpr(S.Iterable, It, S.IsVar, S.BindingName, S.BindingPattern, S);
   Emit(Ins(opGetIter, It, It, 0));
   if FS.TryCount >= Length(FS.Tries) then SetLength(FS.Tries, FS.TryCount * 2 + 4);
   FS.Tries[FS.TryCount].Block := nil;
@@ -5457,10 +5727,10 @@ begin
   begin
     if S.BindingName <> '' then
     begin
-      if S.IsVar then StoreIdent(S.BindingName, V)
+      if S.IsVar then StoreIdent(S.BindingName, V, False, S)
       else
       begin
-        R := DeclareLocal(S.BindingName, S.IsConst);
+        R := DeclareLocal(S.BindingName, S.IsConst, S);
         Emit(Ins(opMov, R, V, 0));
       end;
     end
@@ -5527,7 +5797,7 @@ begin
   V := AllocReg;
   Exc := AllocReg;
   Exc2 := AllocReg;
-  ForHeadExpr(S.Iterable, It, S.IsVar, S.BindingName, S.BindingPattern);
+  ForHeadExpr(S.Iterable, It, S.IsVar, S.BindingName, S.BindingPattern, S);
   Emit(Ins(opGetAsyncIter, It, It, 0));
   if FS.TryCount >= Length(FS.Tries) then SetLength(FS.Tries, FS.TryCount * 2 + 4);
   FS.Tries[FS.TryCount].Block := nil;
@@ -5549,10 +5819,10 @@ begin
   begin
     if S.BindingName <> '' then
     begin
-      if S.IsVar then StoreIdent(S.BindingName, V)
+      if S.IsVar then StoreIdent(S.BindingName, V, False, S)
       else
       begin
-        R := DeclareLocal(S.BindingName, S.IsConst);
+        R := DeclareLocal(S.BindingName, S.IsConst, S);
         Emit(Ins(opMov, R, V, 0));
       end;
     end
@@ -5619,7 +5889,7 @@ begin
   V := AllocReg;
   ObjR := AllocReg;
   Chk := AllocRegs(2);
-  ForHeadExpr(S.ObjectExpression, It, S.IsVar, S.BindingName, S.BindingPattern);
+  ForHeadExpr(S.ObjectExpression, It, S.IsVar, S.BindingName, S.BindingPattern, S);
   Emit(Ins(opForIn, It, It, ObjR));
   Top := Here;
   Exit_ := Emit(Ins(opIterNext, V, It, 0));
@@ -5631,10 +5901,10 @@ begin
   PushScope;
   if S.BindingName <> '' then
   begin
-    if S.IsVar then StoreIdent(S.BindingName, V)
+    if S.IsVar then StoreIdent(S.BindingName, V, False, S)
     else
     begin
-      R := DeclareLocal(S.BindingName, S.IsConst);
+      R := DeclareLocal(S.BindingName, S.IsConst, S);
       Emit(Ins(opMov, R, V, 0));
     end;
   end
@@ -5678,7 +5948,7 @@ begin
       in a clause's statement list }
     if S.Cases[I].Test = nil then
     begin
-      if DefaultIdx >= 0 then begin Nodes.Free; raise EEarlySyntaxError.Create('More than one default clause in switch statement'); end;
+      if DefaultIdx >= 0 then begin Nodes.Free; RaiseEarlyError('More than one default clause in switch statement', S.Cases[I]); end;
       DefaultIdx := I;
     end;
     for K := 0 to S.Cases[I].Consequent.Count - 1 do
@@ -5686,7 +5956,7 @@ begin
       if S.Cases[I].Consequent[K] is TGocciaUsingDeclaration then
       begin
         Nodes.Free;
-        raise EEarlySyntaxError.Create('using declarations are not allowed directly in a switch case clause');
+        RaiseEarlyError('using declarations are not allowed directly in a switch case clause', S.Cases[I].Consequent[K]);
       end;
       Nodes.Add(S.Cases[I].Consequent[K]);
     end;
@@ -5785,7 +6055,7 @@ begin
     FS.Scopes[FS.ScopeCount - 1].IsCatch := True;
     if S.CatchParam <> '' then
     begin
-      R := DeclareLocal(S.CatchParam, False);
+      R := DeclareLocal(S.CatchParam, False, S.CatchParamLine, S.CatchParamColumn);
       if ProfileStrictTypes then
       begin
         { strict-types: the parameter's own annotation, or else the type of a same-named var in the block; the
@@ -5820,7 +6090,7 @@ begin
         PatternNames(S.CatchBindingPattern, PN);
         DeclaringLexical := True;
         try
-          for K := 0 to PN.Count - 1 do DeclareLocal(PN[K], False);
+          for K := 0 to PN.Count - 1 do DeclareLocal(PN[K], False, TGocciaASTNode(PN.Objects[K]));
         finally
           DeclaringLexical := False;
         end;
@@ -6238,7 +6508,7 @@ begin
   ChainLink := False;
   if E.Optional then ChainAdd(EmitJ(opJNullish, O, 0));
   K := AllocReg;
-  LoadIdent(PrivKeyName(E.PrivateName), K);
+  LoadIdent(PrivKeyName(E.PrivateName), K, E);
   Emit(Ins(opGetPriv, Dest, O, K));
   ChainEnd(IsLink, SavedJ, Dest);
   FreeTo(Save);
@@ -6259,7 +6529,7 @@ end;
 
 procedure TCompiler.LoadThis(Dest: Integer);
 begin
-  if FS.IsArrow then LoadIdent('%this', Dest)
+  if FS.IsArrow then LoadIdentInternal('%this', Dest)
   else if Dest <> 0 then Emit(Ins(opMov, Dest, 0, 0));
   if InDerivedCtor then Emit(Ins(opCheckThis, Dest, 0, 0));
 end;
@@ -6283,7 +6553,7 @@ begin
   else if (Name <> '') and ((V is TGocciaFunctionExpression) or (V is TGocciaArrowFunctionExpression)) then
     CompileFuncExpr(V, Dest, Name)
   else if (Name <> '') and (V is TGocciaClassExpression) and (TGocciaClassExpression(V).ClassDefinition.Name = '') then
-    CompileClass(TGocciaClassExpression(V).ClassDefinition, Dest, Name)
+    CompileClass(TGocciaClassExpression(V).ClassDefinition, V, Dest, Name)
   else
     ExprTo(V, Dest);
 end;
@@ -6300,11 +6570,11 @@ begin
       Continue;
     Done[I] := True;
     K := AllocReg;
-    LoadIdent(PrivKeyName(E.Name), K);
+    LoadIdentInternal(PrivKeyName(E.Name), K);
     if E.Kind = cekMethod then
     begin
       R := AllocReg;
-      LoadIdent('%m' + IntToStr(I), R);
+      LoadIdentInternal('%m' + IntToStr(I), R);
       Emit(Ins(opAddPriv, Obj, R, K));
     end
     else
@@ -6318,8 +6588,8 @@ begin
            (Def.FElements[J].Name = E.Name) and (Def.FElements[J].Kind in [cekGetter, cekSetter]) then
         begin
           Done[J] := True;
-          if Def.FElements[J].Kind = cekGetter then LoadIdent('%m' + IntToStr(J), R)
-          else LoadIdent('%m' + IntToStr(J), R + 1);
+          if Def.FElements[J].Kind = cekGetter then LoadIdentInternal('%m' + IntToStr(J), R)
+          else LoadIdentInternal('%m' + IntToStr(J), R + 1);
         end;
       Emit(Ins(opAddPriv, Obj, R or $8000, K));
     end;
@@ -6361,7 +6631,7 @@ begin
     if ClassIsDecorated(Def) then
     begin
       C := AllocRegs(2);
-      LoadIdent('%dec', C);
+      LoadIdentInternal('%dec', C);
       Emit(Ins(opMov, C + 1, 0, 0));
       EmitIntrinsic(INTRINSIC_DEC_INSTANCE, C, 2);
       FreeTo(C);
@@ -6377,12 +6647,12 @@ begin
         { an auto-accessor's storage: its value is named after the accessor }
         if Def.FElements[F.ElementIndex].IsComputed then
         begin
-          LoadIdent('%k' + UnicodeString(IntToStr(F.ElementIndex)), K);
+          LoadIdentInternal('%k' + UnicodeString(IntToStr(F.ElementIndex)), K);
           CompileKeyedValue(F.FieldInitializer, V, K);
         end
         else CompileFieldValue(F.FieldInitializer, V, AccessorValueName(Def.FElements[F.ElementIndex]));
         EmitDecoratedFieldValue(D, V);
-        LoadIdent(PrivKeyName(F.Name), K);
+        LoadIdentInternal(PrivKeyName(F.Name), K);
         Emit(Ins(opDefPrivField, 0, V, K));
       end
       else if F.IsPrivate then
@@ -6391,12 +6661,12 @@ begin
         if CompileCoverage then CovCountFieldValue(F.FieldInitializer, FieldEntryStart(Def, F));
         CompileFieldValue(F.FieldInitializer, V, PrivKeyName(F.Name));
         EmitDecoratedFieldValue(D, V);
-        LoadIdent(PrivKeyName(F.Name), K);
+        LoadIdentInternal(PrivKeyName(F.Name), K);
         Emit(Ins(opDefPrivField, 0, V, K));
       end
       else if F.IsComputed then
       begin
-        LoadIdent('%k' + IntToStr(F.ElementIndex), K);
+        LoadIdentInternal('%k' + IntToStr(F.ElementIndex), K);
         if CompileCoverage then CovCountFieldValue(F.FieldInitializer, FieldEntryStart(Def, F));
         CompileKeyedValue(F.FieldInitializer, V, K);
         EmitDecoratedFieldValue(D, V);
@@ -6429,12 +6699,12 @@ begin
             if CompileCoverage then CovCountFieldValue(E.FieldInitializer, ElementStartOf(E));
             CompileFieldValue(E.FieldInitializer, V, PrivKeyName(E.Name));
             EmitDecoratedFieldValue(D, V);
-            LoadIdent(PrivKeyName(E.Name), K);
+            LoadIdentInternal(PrivKeyName(E.Name), K);
             Emit(Ins(opDefPrivField, 0, V, K));
           end
           else if E.IsComputed then
           begin
-            LoadIdent('%k' + IntToStr(I), K);
+            LoadIdentInternal('%k' + IntToStr(I), K);
             if CompileCoverage then CovCountFieldValue(E.FieldInitializer, ElementStartOf(E));
             CompileKeyedValue(E.FieldInitializer, V, K);
             EmitDecoratedFieldValue(D, V);
@@ -6458,12 +6728,12 @@ begin
           K := AllocReg;
           if E.IsComputed then
           begin
-            LoadIdent('%k' + UnicodeString(IntToStr(I)), K);
+            LoadIdentInternal('%k' + UnicodeString(IntToStr(I)), K);
             CompileKeyedValue(E.FieldInitializer, V, K);
           end
           else CompileFieldValue(E.FieldInitializer, V, AccessorValueName(E));
           EmitDecoratedFieldValue(D, V);
-          LoadIdent(PrivKeyName(E.AccessorStorageName), K);
+          LoadIdentInternal(PrivKeyName(E.AccessorStorageName), K);
           Emit(Ins(opDefPrivField, 0, V, K));
           EmitDecoratedFieldExtra(D);
           FreeTo(V);
@@ -6487,47 +6757,60 @@ end;
 
 { 15.7.1 Static Semantics: Early Errors of a ClassBody: element names, one constructor, private names declared once
   (a getter and a setter of the same staticness may share one) }
-procedure CheckClassElements(Def: TGocciaClassDefinition);
-var I, J, Ctors: Integer; E, F: TGocciaClassElement;
+procedure CheckClassElements(Def: TGocciaClassDefinition; ClassNode: TGocciaASTNode);
+var I, J, Ctors, SecondCtorIdx: Integer; E, F: TGocciaClassElement; Coords: TGocciaSourceCoordinates;
 begin
+  if ClassNode <> nil then Coords := ClassNode.Span.Coordinates else Coords := nil;
   Ctors := 0;
+  SecondCtorIdx := -1;
   for I := 0 to High(Def.FElements) do
   begin
     E := Def.FElements[I];
     if E.Kind = cekStaticBlock then Continue;
     if E.IsPrivate then
     begin
-      if E.Name = 'constructor' then raise EEarlySyntaxError.Create('Classes may not have a private field named ''#constructor''');
+      if E.Name = 'constructor' then
+        RaisePartEarlyError('Classes may not have a private field named ''#constructor''', Coords, E.Key, E.StartOffset, E.EndOffset, ClassNode);
       for J := 0 to I - 1 do
       begin
         F := Def.FElements[J];
         if (F.Kind = cekStaticBlock) or not F.IsPrivate or (F.Name <> E.Name) then Continue;
         if not (((E.Kind = cekGetter) and (F.Kind = cekSetter)) or ((E.Kind = cekSetter) and (F.Kind = cekGetter))) or
            (E.IsStatic <> F.IsStatic) then
-          raise EEarlySyntaxError.Create('Identifier ''#' + E.Name + ''' has already been declared');
+          RaisePartEarlyError('Identifier ''#' + E.Name + ''' has already been declared', Coords, E.Key, E.StartOffset, E.EndOffset, ClassNode);
       end;
       Continue;
     end;
     if E.IsComputed then Continue;
     if (E.Kind = cekField) and (E.Name = 'constructor') then
-      raise EEarlySyntaxError.Create('Classes may not have a field named ''constructor''');
+      RaisePartEarlyError('Classes may not have a field named ''constructor''', Coords, E.Key, E.StartOffset, E.EndOffset, ClassNode);
     if E.IsStatic and (E.Name = 'prototype') and (E.Kind <> cekStaticBlock) then
-      raise EEarlySyntaxError.Create('Classes may not have a static property named ''prototype''');
+      RaisePartEarlyError('Classes may not have a static property named ''prototype''', Coords, E.Key, E.StartOffset, E.EndOffset, ClassNode);
     if not E.IsStatic and (E.Name = 'constructor') then
     begin
       if (E.Kind in [cekGetter, cekSetter, cekAccessor]) or ((E.Kind = cekMethod) and (E.IsGenerator or E.IsAsync)) then
-        raise EEarlySyntaxError.Create('Class constructor may not be an accessor, a generator or async');
-      if E.Kind = cekMethod then Inc(Ctors);
+        RaisePartEarlyError('Class constructor may not be an accessor, a generator or async', Coords, E.Key, E.StartOffset, E.EndOffset, ClassNode);
+      if E.Kind = cekMethod then
+      begin
+        Inc(Ctors);
+        if Ctors = 2 then SecondCtorIdx := I;
+      end;
     end;
   end;
-  if Ctors > 1 then raise EEarlySyntaxError.Create('A class may only have one constructor');
+  if Ctors > 1 then
+  begin
+    E := Def.FElements[SecondCtorIdx];
+    RaisePartEarlyError('A class may only have one constructor', Coords, E.Key, E.StartOffset, E.EndOffset, ClassNode);
+  end;
   for I := 0 to High(Def.FFieldOrder) do
   begin
     if not Def.FFieldOrder[I].IsPrivate and not Def.FFieldOrder[I].IsComputed and
        not Def.FFieldOrder[I].IsAutoAccessorStorage and (Def.FFieldOrder[I].Name = 'constructor') then
-      raise EEarlySyntaxError.Create('Classes may not have a field named ''constructor''');
+      RaisePartEarlyError('Classes may not have a field named ''constructor''', Coords, Def.FFieldOrder[I].Key,
+        Def.FFieldOrder[I].StartOffset, Def.FFieldOrder[I].EndOffset, ClassNode);
     if Def.FFieldOrder[I].IsPrivate and (Def.FFieldOrder[I].Name = 'constructor') then
-      raise EEarlySyntaxError.Create('Classes may not have a private field named ''#constructor''');
+      RaisePartEarlyError('Classes may not have a private field named ''#constructor''', Coords, Def.FFieldOrder[I].Key,
+        Def.FFieldOrder[I].StartOffset, Def.FFieldOrder[I].EndOffset, ClassNode);
   end;
 end;
 
@@ -6556,7 +6839,7 @@ begin
   FreeTo(Base);
 end;
 
-procedure TCompiler.CompileClass(Def: TGocciaClassDefinition; Dest: Integer; const NameHint: UnicodeString);
+procedure TCompiler.CompileClass(Def: TGocciaClassDefinition; ClassNode: TGocciaASTNode; Dest: Integer; const NameHint: UnicodeString);
 var Base, Ctor, Proto, Parent, Tmp, I, R, KeyReg, Target: Integer; CtorMethod: TGocciaClassMethod; T: PFuncTemplate;
   Derived: Boolean; NoParams: TGocciaParameterArray; Self_: Integer; E: TGocciaClassElement;
   PrivNames: TStringList; Name, CName: UnicodeString; CtorT: PFuncTemplate; Decorated: Boolean; DecReg, IterBase: Integer;
@@ -6570,7 +6853,7 @@ begin
   if (Def.Name = 'yield') or (Def.Name = 'let') or (Def.Name = 'static') or (Def.Name = 'implements') or
      (Def.Name = 'interface') or (Def.Name = 'package') or (Def.Name = 'private') or (Def.Name = 'protected') or
      (Def.Name = 'public') then
-    raise EEarlySyntaxError.Create('Unexpected strict mode reserved word ''' + Def.Name + '''');
+    RaiseNameEarlyError('Unexpected strict mode reserved word ''' + Def.Name + '''', Def.Name, ClassNode);
   NameRegP1 := PendingClassNameP1;
   PendingClassNameP1 := 0;
   Base := FS.FreeReg;
@@ -6581,7 +6864,7 @@ begin
   begin
     DeclaringLexical := True;
     try
-      Self_ := DeclareLocal(Def.Name, True);
+      Self_ := DeclareLocal(Def.Name, True, ClassNode);
     finally
       DeclaringLexical := False;
     end;
@@ -6598,13 +6881,13 @@ begin
   if Derived then
   begin
     if Assigned(Def.SuperClassExpression) then ClassHeadExprTo(Def.SuperClassExpression, Parent)
-    else LoadIdent(Def.SuperClass, Parent);
+    else LoadIdent(Def.SuperClass, Parent, ClassNode);
   end;
   { 15.7.1 early errors; ClassHeritage is a LeftHandSideExpression: an arrow only in parentheses }
   if Assigned(Def.SuperClassExpression) and (Def.SuperClassExpression is TGocciaArrowFunctionExpression) and
      not Def.SuperClassExpression.Parenthesized then
-    raise EEarlySyntaxError.Create('Unexpected token: an arrow function is not a class heritage');
-  CheckClassElements(Def);
+    RaiseEarlyError('Unexpected token: an arrow function is not a class heritage', Def.SuperClassExpression);
+  CheckClassElements(Def, ClassNode);
   { the private environment: a fresh key per private name }
   PrivNames := TStringList.Create;
   try
@@ -6619,7 +6902,7 @@ begin
       if Def.FFieldOrder[I].IsPrivate then AddPriv(Def.FFieldOrder[I].Name);
     for I := 0 to PrivNames.Count - 1 do
     begin
-      R := DeclareLocal(PrivKeyName(PrivNames[I]), True);
+      R := DeclareLocalInternal(PrivKeyName(PrivNames[I]), True);
       Emit(Ins(opNewPrivName, R, 0, AtomConst('#' + PrivNames[I])));
     end;
   finally
@@ -6627,7 +6910,7 @@ begin
   end;
   if Decorated then
   begin
-    DecReg := DeclareLocal('%dec', False);
+    DecReg := DeclareLocalInternal('%dec', False);
     Emit(Ins(opLoadUndef, DecReg, 0, 0));
   end
   else DecReg := -1;
@@ -6679,7 +6962,7 @@ begin
           if (E.Kind = cekAccessor) and E.IsPrivate then Continue;   { a private auto-accessor is its storage }
           if E.IsPrivate then
           begin
-            R := DeclareLocal('%m' + IntToStr(I), True);
+            R := DeclareLocalInternal('%m' + IntToStr(I), True);
             case E.Kind of
               cekMethod:
                 begin
@@ -6708,7 +6991,7 @@ begin
           begin
             { a decorated element's key is kept for its decorators' context }
             if (Length(E.Decorators) > 0) or (E.Kind = cekAccessor) then
-              KeyReg := DeclareLocal('%k' + UnicodeString(IntToStr(I)), True)
+              KeyReg := DeclareLocalInternal('%k' + UnicodeString(IntToStr(I)), True)
             else KeyReg := AllocReg;
             ClassHeadExprTo(E.ComputedKeyExpression, KeyReg);
             Emit(Ins(opToPropKey, KeyReg, KeyReg, 0));
@@ -6763,7 +7046,7 @@ begin
         if E.IsComputed then
         begin
           { ClassFieldDefinitionEvaluation: the key now, the value at initialization }
-          R := DeclareLocal('%k' + IntToStr(I), True);
+          R := DeclareLocalInternal('%k' + IntToStr(I), True);
           ClassHeadExprTo(E.ComputedKeyExpression, R);
           Emit(Ins(opToPropKey, R, R, 0));
         end;
@@ -6824,7 +7107,7 @@ begin
     begin
       R := AllocRegs(2);
       Emit(Ins(opMov, R, DecReg, 0));
-      LoadIdent('%cd' + UnicodeString(IntToStr(I)), R + 1);
+      LoadIdentInternal('%cd' + UnicodeString(IntToStr(I)), R + 1);
       EmitIntrinsic(INTRINSIC_DEC_CLASS, R, 2);
       FreeTo(R);
     end;
@@ -6858,11 +7141,11 @@ begin
      ((S is TGocciaVariableDeclaration) and not TGocciaVariableDeclaration(S).IsVar) or
      ((S is TGocciaDestructuringDeclaration) and not TGocciaDestructuringDeclaration(S).IsVar) or
      (S is TGocciaUsingDeclaration) then
-    raise EEarlySyntaxError.Create('Lexical declaration cannot appear in a single-statement context');
+    RaiseEarlyError('Lexical declaration cannot appear in a single-statement context', S);
   if S is TGocciaFunctionDeclaration then
     if not IfClause or Strict or TGocciaFunctionDeclaration(S).FunctionExpression.IsAsync or
        TGocciaFunctionDeclaration(S).FunctionExpression.IsGenerator or (TGocciaStatement(S).LabelCount > 0) then
-      raise EEarlySyntaxError.Create('In strict mode code or a loop body, functions can only be declared at top level or inside a block');
+      RaiseEarlyError('In strict mode code or a loop body, functions can only be declared at top level or inside a block', S);
 end;
 
 { 15.5.1 a YieldExpression is an AssignmentExpression: as the operand of a unary or binary operator or as a
@@ -6871,7 +7154,7 @@ end;
 procedure NoBareYield(E: TGocciaExpression);
 begin
   if (E is TGocciaYieldExpression) and not E.Parenthesized then
-    raise EEarlySyntaxError.Create('Unexpected yield expression here');
+    RaiseEarlyError('Unexpected yield expression here', E);
 end;
 
 procedure TCompiler.CompileBinary(E: TGocciaBinaryExpression; Dest: Integer);
@@ -6937,7 +7220,7 @@ begin
     R := AllocReg;
     ExprTo(E.Right, R);
     L := AllocReg;
-    LoadIdent(PrivKeyName(TGocciaPrivateIdentifierExpression(E.Left).Name), L);
+    LoadIdent(PrivKeyName(TGocciaPrivateIdentifierExpression(E.Left).Name), L, E.Left);
     Emit(Ins(opPrivIn, Dest, R, L));
     FreeTo(Save);
     Exit;
@@ -7053,7 +7336,7 @@ begin
     gttTypeof:
       begin
         { typeof x reads the reference x: the same early errors (arguments in a field initializer, await, yield) }
-        if E.Operand is TGocciaIdentifierExpression then CheckIdent(TGocciaIdentifierExpression(E.Operand).Name);
+        if E.Operand is TGocciaIdentifierExpression then CheckIdent(TGocciaIdentifierExpression(E.Operand).Name, E.Operand);
         if (E.Operand is TGocciaIdentifierExpression) and (WithCount > 0) and
            (WithsFor(TGocciaIdentifierExpression(E.Operand).Name, WithIdxScratch) > 0) then
         begin
@@ -7068,7 +7351,7 @@ begin
                (not ModImportsVisible or (ModImportSlot(TGocciaIdentifierExpression(E.Operand).Name) < 0)) and
                not ((TGocciaIdentifierExpression(E.Operand).Name = 'arguments') and ArgumentsBound) then
               Emit(Ins(opTypeofGlobal, Dest, 0, NewIC(TGocciaIdentifierExpression(E.Operand).Name)))
-            else begin LoadIdentStatic(TGocciaIdentifierExpression(E.Operand).Name, R); Emit(Ins(opTypeof, Dest, R, 0)); end;
+            else begin LoadIdentStatic(TGocciaIdentifierExpression(E.Operand).Name, R, E.Operand); Emit(Ins(opTypeof, Dest, R, 0)); end;
             FreeTo(R);
           finally
             WithCount := J;
@@ -7089,14 +7372,14 @@ begin
     gttVoid: begin ExprAny(E.Operand); Emit(Ins(opLoadUndef, Dest, 0, 0)); end;
     gttDelete:
       if E.Operand is TGocciaPrivateMemberExpression then
-        raise EEarlySyntaxError.Create('Private fields can not be deleted')
+        RaiseEarlyError('Private fields can not be deleted', E.Operand)
       else
       begin
         if (E.Operand is TGocciaMemberExpression) and (TGocciaMemberExpression(E.Operand).ObjectExpr is TGocciaSuperExpression) then
         begin
           { 13.5.1.2 step 5.a: the reference is evaluated, then a super reference is a ReferenceError }
           M := TGocciaMemberExpression(E.Operand);
-          if M.Computed then EvalSuperRef('', M.PropertyExpression, R, K) else EvalSuperRef(M.PropertyName, nil, R, K);
+          if M.Computed then EvalSuperRef('', M.PropertyExpression, R, K, M.ObjectExpr) else EvalSuperRef(M.PropertyName, nil, R, K, M.ObjectExpr);
           Emit(Ins(opThrowConst, 0, 1, 0));
         end
         else if E.Operand is TGocciaMemberExpression then
@@ -7149,11 +7432,12 @@ begin
   FreeTo(Save);
 end;
 
-function TCompiler.CompileArgs(Args: TObjectList<TGocciaExpression>; Base: Integer; out Spread: Boolean): Integer;
+function TCompiler.CompileArgs(Args: TObjectList<TGocciaExpression>; Base: Integer; out Spread: Boolean;
+  CallNode: TGocciaASTNode): Integer;
 var I, R: Integer;
 begin
   { GocciaScript's limit on one call's arguments, worded as its CLIs word it }
-  if Args.Count > 65535 then raise EEarlySyntaxError.Create('Too many arguments in one call: more than 65535');
+  if Args.Count > 65535 then RaiseEarlyError('Too many arguments in one call: more than 65535', CallNode);
   Spread := False;
   for I := 0 to Args.Count - 1 do
     if Args[I] is TGocciaSpreadExpression then Spread := True;
@@ -7233,8 +7517,8 @@ begin
     if M.ObjectExpr is TGocciaSuperExpression then
     begin
       LoadThis(Base + 1);
-      if M.Computed then CompileSuperMember('', M.PropertyExpression, Base)
-      else CompileSuperMember(M.PropertyName, nil, Base);
+      if M.Computed then CompileSuperMember('', M.PropertyExpression, Base, M.ObjectExpr)
+      else CompileSuperMember(M.PropertyName, nil, Base, M.ObjectExpr);
     end
     else if not M.Computed and not M.Optional and
        (((M.ObjectExpr is TGocciaIdentifierExpression) and PureRead(M.ObjectExpr)) or
@@ -7276,7 +7560,7 @@ begin
     ChainLink := False;
     if TGocciaPrivateMemberExpression(Callee).Optional then NullJ := EmitJ(opJNullish, Base + 1, 0);
     K := AllocReg;
-    LoadIdent(PrivKeyName(TGocciaPrivateMemberExpression(Callee).PrivateName), K);
+    LoadIdent(PrivKeyName(TGocciaPrivateMemberExpression(Callee).PrivateName), K, Callee);
     Emit(Ins(opGetPriv, Base, Base + 1, K));
     FreeTo(Base + 2);
   end
@@ -7286,12 +7570,12 @@ begin
     F := FS;
     while (F.Parent <> nil) and F.IsArrow do F := F.Parent;
     if (F.CtorReg < 0) and not (F.IsEvalOuter and (F.Scopes[0].Find('%ctor') >= 0)) then
-      RaiseEvalAware('''super'' keyword unexpected here', 'super()', F);
+      RaiseEvalAware('''super'' keyword unexpected here', 'super()', E.Callee, F);
     F.CtorUsed := True;
     F.NewTargetUsed := True;
-    LoadIdent('%ctor', Base);
-    LoadIdent('%newtarget', Base + 1);
-    Argc := CompileArgs(E.Arguments, Base + 2, Spread);
+    LoadIdentInternal('%ctor', Base);
+    LoadIdentInternal('%newtarget', Base + 1);
+    Argc := CompileArgs(E.Arguments, Base + 2, Spread, E);
     { C: the this binding's upvalue, with SUPER_UP_SPREAD when the arguments are one array in R[A + 2] }
     J := ResolveUpval(FS, '%this');
     if J >= SUPER_UP_SPREAD then raise ECompileError.Create('Too many upvalues in one function');
@@ -7306,12 +7590,12 @@ begin
   begin
     { super(...): 15.7.1 a SyntaxError outside a derived class constructor (global eval code checks at run time) }
     if not (FS.Tpl^.IsClassCtor and FS.Tpl^.IsDerived) then
-      RaiseEvalAware('''super'' keyword unexpected here', 'super()', FS);
+      RaiseEvalAware('''super'' keyword unexpected here', 'super()', E.Callee, FS);
     { 13.3.7.1 step 3: GetSuperConstructor before the arguments; IsConstructor after them (C 1: it is in
       R[A + 1]) }
     Emit(Ins(opLoadCallee, Base + 1, 0, 0));
     Emit(Ins(opSuperBase, Base + 1, Base + 1, 0));
-    Argc := CompileArgs(E.Arguments, Base + 2, Spread);
+    Argc := CompileArgs(E.Arguments, Base + 2, Spread, E);
     if Spread then Emit(Ins(opSuperCallV, Base, 0, 1)) else Emit(Ins(opSuperCall, Base, Argc, 1));
     if Dest <> Base then Emit(Ins(opMov, Dest, Base, 0));
     if Reuse then FreeTo(Base + 1) else FreeTo(Base);
@@ -7322,7 +7606,7 @@ begin
           (WithsFor(TGocciaIdentifierExpression(E.Callee).Name, WithIdxScratch) > 0) then
   begin
     { a name resolved in a with object: the call's this is that object (14.11 / 9.1.1.2.10 WithBaseObject) }
-    LoadIdentThis(TGocciaIdentifierExpression(E.Callee).Name, Base, Base + 1, True);
+    LoadIdentThis(TGocciaIdentifierExpression(E.Callee).Name, Base, Base + 1, True, E.Callee);
     UndefThis := False;
   end
   else
@@ -7362,7 +7646,7 @@ begin
       EvalDescConst := AtomConst(BuildEvalDescTop) + 1;
   end;
   if E.Optional then ChainAdd(EmitJ(opJNullish, Base, 0));
-  Argc := CompileArgs(E.Arguments, Base + 2, Spread);
+  Argc := CompileArgs(E.Arguments, Base + 2, Spread, E);
   { a call in tail position: bit 41 (a direct eval's PerformEval is no tail call, 13.3.6.1) }
   Tail := (EvalHint = 0) and IsTailCall(E);
   if EvalHint > 0 then
@@ -7387,7 +7671,7 @@ begin
   B := E.Callee;
   while not B.Parenthesized do
   begin
-    if B is TGocciaImportCallExpression then raise EEarlySyntaxError.Create('Cannot use new with import');
+    if B is TGocciaImportCallExpression then RaiseEarlyError('Cannot use new with import', B);
     if B is TGocciaMemberExpression then B := TGocciaMemberExpression(B).ObjectExpr
     else if B is TGocciaCallExpression then B := TGocciaCallExpression(B).Callee
     else Break;
@@ -7395,7 +7679,7 @@ begin
   Base := FS.FreeReg;
   AllocRegs(2);
   ExprTo(E.Callee, Base);
-  Argc := CompileArgs(E.Arguments, Base + 2, Spread);
+  Argc := CompileArgs(E.Arguments, Base + 2, Spread, E);
   NotePosition(E, False);   { a construction is located at its new }
   RecordCallSite(E.Callee);
   if Spread then Emit(Ins(opNewV, Base, 0, 0)) else Emit(Ins(opNew, Base, Argc, 0));
@@ -7403,15 +7687,16 @@ begin
   FreeTo(Base);
 end;
 
-procedure TCompiler.CompileSuperMember(const Key: UnicodeString; KeyExpr: TGocciaExpression; Dest: Integer);
+procedure TCompiler.CompileSuperMember(const Key: UnicodeString; KeyExpr: TGocciaExpression; Dest: Integer;
+  SuperNode: TGocciaASTNode);
 var H, Save, K: Integer;
 begin
   Save := FS.FreeReg;
-  H := HomeRegister;
+  H := HomeRegister(SuperNode);
   if H < 0 then
   begin
     H := AllocReg;
-    LoadIdent('%home', H);
+    LoadIdentInternal('%home', H);
   end;
   { 13.3.7.1 step 2: GetThisBinding (a ReferenceError before super()) comes before the key expression }
   if InDerivedCtor then
@@ -7434,7 +7719,8 @@ end;
   derived constructor), then the key's value (ToPropertyKey comes with GetValue / PutValue), then GetSuperBase.
   Base and Base + 1 hold the base and this; KeyOp is the C operand of opGetSuperB / opSetSuperB (an IC index, or
   -1 - the key's register) }
-procedure TCompiler.EvalSuperRef(const Key: UnicodeString; KeyExpr: TGocciaExpression; var Base, KeyOp: Integer);
+procedure TCompiler.EvalSuperRef(const Key: UnicodeString; KeyExpr: TGocciaExpression; var Base, KeyOp: Integer;
+  SuperNode: TGocciaASTNode);
 var H, K: Integer;
 begin
   Base := AllocRegs(2);
@@ -7446,11 +7732,11 @@ begin
     KeyOp := -1 - K;
   end
   else KeyOp := NewIC(Key);
-  H := HomeRegister;
+  H := HomeRegister(SuperNode);
   if H < 0 then
   begin
     H := AllocReg;
-    LoadIdent('%home', H);
+    LoadIdentInternal('%home', H);
   end;
   Emit(Ins(opSuperBase, Base, H, 0));
 end;
@@ -7524,7 +7810,7 @@ begin
     for I := 0 to C - 1 do
     begin
       T := AllocRegs(2);
-      LoadIdentStatic(WithNames[WithIdxScratch[I]], T);
+      LoadIdentInternal(WithNames[WithIdxScratch[I]], T);
       Emit(Ins(opWithHas, T + 1, T, AtomConst(N)));
       J := EmitJ(opJF, T + 1, 0);
       Emit(Ins(opDelProp, Dest, T, AtomConst(N)));
@@ -7542,7 +7828,8 @@ begin
   for I := 0 to High(Ends) do PatchHere(Ends[I]);
 end;
 
-procedure TCompiler.EmitSuperSet(const Key: UnicodeString; KeyExpr, Value: TGocciaExpression; Dest: Integer);
+procedure TCompiler.EmitSuperSet(const Key: UnicodeString; KeyExpr, Value: TGocciaExpression; Dest: Integer;
+  SuperNode: TGocciaASTNode);
 var H, Save, K, B, KeyOp, V: Integer;
 begin
   Save := FS.FreeReg;
@@ -7557,11 +7844,11 @@ begin
     KeyOp := -1 - K;
   end
   else KeyOp := NewIC(Key);
-  H := HomeRegister;
+  H := HomeRegister(SuperNode);
   if H < 0 then
   begin
     H := AllocReg;
-    LoadIdent('%home', H);
+    LoadIdentInternal('%home', H);
   end;
   Emit(Ins(opSuperBase, B, H, 0));
   V := AllocReg;
@@ -7642,8 +7929,8 @@ begin
   if E.ObjectExpr is TGocciaSuperExpression then
   begin
     ChainLink := False;
-    if E.Computed then CompileSuperMember('', E.PropertyExpression, Dest)
-    else CompileSuperMember(E.PropertyName, nil, Dest);
+    if E.Computed then CompileSuperMember('', E.PropertyExpression, Dest, E.ObjectExpr)
+    else CompileSuperMember(E.PropertyName, nil, Dest, E.ObjectExpr);
     Exit;
   end;
   if not E.Computed and (E.PropertyName = 'arguments') then NoteLegacyArgumentsRead(E.ObjectExpr);
@@ -7702,11 +7989,14 @@ begin
     P := E.PropertySourceOrder[I];
     if P.PropertyType <> pstStatic then Continue;
     if not P.UsesColonSyntax and (P.Expression is TGocciaAssignmentExpression) then
-      raise EEarlySyntaxError.Create('Invalid shorthand property initializer');
+      RaisePartEarlyError('Invalid shorthand property initializer', E.Span.Coordinates,
+        P.Key, P.StartOffset, P.EndOffset, P.Expression);
     if (P.StaticKey = '__proto__') and P.UsesColonSyntax and not (P.Expression is TGocciaObjectMethodDefinition) then
     begin
       Inc(ProtoCount);
-      if ProtoCount > 1 then raise EEarlySyntaxError.Create('Duplicate __proto__ fields are not allowed in object literals');
+      if ProtoCount > 1 then
+        RaisePartEarlyError('Duplicate __proto__ fields are not allowed in object literals', E.Span.Coordinates,
+          P.Key, P.StartOffset, P.EndOffset, P.Expression);
     end;
   end;
   for I := 0 to High(E.PropertySourceOrder) do
@@ -7728,7 +8018,7 @@ begin
             if (P.Expression is TGocciaObjectMethodDefinition) and LastChildUsesHome then Emit(Ins(opSetHome, V, Obj, 0));
           end
           else if (P.Expression is TGocciaClassExpression) and (TGocciaClassExpression(P.Expression).ClassDefinition.Name = '') then
-            CompileClass(TGocciaClassExpression(P.Expression).ClassDefinition, V, P.StaticKey)
+            CompileClass(TGocciaClassExpression(P.Expression).ClassDefinition, P.Expression, V, P.StaticKey)
           else
             ExprTo(P.Expression, V);
           if ProtoSetter then Emit(Ins(opSetProtoLit, Obj, V, 0))
@@ -7900,7 +8190,7 @@ var Base, I, Strs, Raw, V: Integer; M: TGocciaMemberExpression; K, Site, JMade: 
 begin
   { the tag's call passes the strings and one argument per substitution }
   if E.Expressions.Count > 65534 then
-    raise EEarlySyntaxError.Create('Too many substitutions in one tagged template: more than 65534');
+    RaiseEarlyError('Too many substitutions in one tagged template: more than 65534', E);
   Base := FS.FreeReg;
   AllocRegs(2);
   if E.Tag is TGocciaMemberExpression then
@@ -7919,7 +8209,7 @@ begin
   end
   else if (E.Tag is TGocciaIdentifierExpression) and (WithCount > 0) then
     { a name a with object holds: that object is this (as for a call, 13.3.6.1 EvaluateCall's reference) }
-    LoadIdentThis(TGocciaIdentifierExpression(E.Tag).Name, Base, Base + 1, True)
+    LoadIdentThis(TGocciaIdentifierExpression(E.Tag).Name, Base, Base + 1, True, E.Tag)
   else
   begin
     ExprTo(E.Tag, Base);
@@ -7968,11 +8258,11 @@ procedure TCompiler.AssignToTarget(T: TGocciaExpression; Src: Integer);
 var Save, O, K: Integer; M: TGocciaMemberExpression;
 begin
   Save := FS.FreeReg;
-  if T is TGocciaIdentifierExpression then StoreIdent(TGocciaIdentifierExpression(T).Name, Src)
+  if T is TGocciaIdentifierExpression then StoreIdent(TGocciaIdentifierExpression(T).Name, Src, False, T)
   else if (T is TGocciaMemberExpression) and (TGocciaMemberExpression(T).ObjectExpr is TGocciaSuperExpression) then
   begin
     M := TGocciaMemberExpression(T);
-    if M.Computed then EvalSuperRef('', M.PropertyExpression, O, K) else EvalSuperRef(M.PropertyName, nil, O, K);
+    if M.Computed then EvalSuperRef('', M.PropertyExpression, O, K, M.ObjectExpr) else EvalSuperRef(M.PropertyName, nil, O, K, M.ObjectExpr);
     Emit(Ins(opSetSuperB, Src, O, K));
   end
   else if T is TGocciaMemberExpression then
@@ -7991,7 +8281,7 @@ begin
   begin
     O := ExprAny(TGocciaPrivateMemberExpression(T).ObjectExpr);
     K := AllocReg;
-    LoadIdent(PrivKeyName(TGocciaPrivateMemberExpression(T).PrivateName), K);
+    LoadIdent(PrivKeyName(TGocciaPrivateMemberExpression(T).PrivateName), K, T);
     Emit(Ins(opSetPriv, O, Src, K));
   end
   else if T is TGocciaDestructuringPattern then
@@ -8040,7 +8330,7 @@ begin
     begin
       if (A.Value is TGocciaFunctionExpression) or (A.Value is TGocciaArrowFunctionExpression) then CompileFuncExpr(A.Value, R, AName)
       else if (A.Value is TGocciaClassExpression) and (TGocciaClassExpression(A.Value).ClassDefinition.Name = '') then
-        CompileClass(TGocciaClassExpression(A.Value).ClassDefinition, R, AName)
+        CompileClass(TGocciaClassExpression(A.Value).ClassDefinition, A.Value, R, AName)
       else ExprTo(A.Value, R);
       if (Dest <> R) and not Discard then Emit(Ins(opMov, Dest, R, 0));
     end
@@ -8048,7 +8338,7 @@ begin
     begin
       { 13.15.2 step 1.a: the reference is resolved before the value is evaluated }
       K := AllocReg;
-      ResolveWithEnv(A.Name, K);
+      ResolveWithEnv(A.Name, K, AssignTargetNode(A));
       CompileFieldValue(A.Value, Dest, AName);
       StoreIdentRef(A.Name, K, Dest);
     end
@@ -8058,7 +8348,7 @@ begin
         store's TDZ check still sees the hole }
       V := AllocReg;
       CompileFieldValue(A.Value, V, AName);
-      StoreIdent(A.Name, V);
+      StoreIdent(A.Name, V, False, AssignTargetNode(A));
       Emit(Ins(opMov, Dest, V, 0));
     end
     else if FS.Tpl^.IsStrict and not PureRead(A.Value) and IsGlobalRef(A.Name) then
@@ -8071,12 +8361,12 @@ begin
       K := EmitJ(opJT, V, 0);
       Emit(Ins(opThrowConst, 0, 2, AtomConst(A.Name)));
       PatchHere(K);
-      StoreIdent(A.Name, Dest);
+      StoreIdent(A.Name, Dest, False, AssignTargetNode(A));
     end
     else
     begin
       CompileFieldValue(A.Value, Dest, AName);   { NamedEvaluation of an anonymous function or class }
-      StoreIdent(A.Name, Dest);
+      StoreIdent(A.Name, Dest, False, AssignTargetNode(A));
     end;
   end
   else if (E is TGocciaPropertyAssignmentExpression) and (TGocciaPropertyAssignmentExpression(E).ObjectExpr is TGocciaSuperExpression) then
@@ -8084,12 +8374,12 @@ begin
     { 13.15.2 super.name = v: this first (MakeSuperPropertyReference), then the value; [[Set]] on the home object's
       prototype with this as the receiver }
     PA := TGocciaPropertyAssignmentExpression(E);
-    EmitSuperSet(PA.PropertyName, nil, PA.Value, Dest);
+    EmitSuperSet(PA.PropertyName, nil, PA.Value, Dest, PA.ObjectExpr);
   end
   else if (E is TGocciaComputedPropertyAssignmentExpression) and (TGocciaComputedPropertyAssignmentExpression(E).ObjectExpr is TGocciaSuperExpression) then
   begin
     CA := TGocciaComputedPropertyAssignmentExpression(E);
-    EmitSuperSet('', CA.PropertyExpression, CA.Value, Dest);
+    EmitSuperSet('', CA.PropertyExpression, CA.Value, Dest, CA.ObjectExpr);
   end
   else if E is TGocciaPropertyAssignmentExpression then
   begin
@@ -8163,7 +8453,7 @@ begin
     if WithsFor(CO.Name, WithIdxScratch) > 0 then
     begin
       K := AllocReg;
-      LoadIdentThis(CO.Name, R, K);
+      LoadIdentThis(CO.Name, R, K, False, AssignTargetNode(CO));
       Combine(CO.Operator, nil, CO.Value, R, R, J, AName);
       StoreIdentRef(CO.Name, K, R);
     end
@@ -8171,7 +8461,7 @@ begin
        ResolveLocal(FS, CO.Name, K) and not BindingIsConst(CO.Name) and not InTDZ(CO.Name) and (BindingType(CO.Name) = 0) and not ParamInTDZ(CO.Name, K) then
     begin
       { a local: its value read first (the operand may change it), the result written to its register directly }
-      LoadIdent(CO.Name, R);
+      LoadIdent(CO.Name, R, AssignTargetNode(CO));
       NoteWrite(CO.Name);
       Combine(CO.Operator, nil, CO.Value, R, K, J, AName);
       if (Dest <> K) and not Discard then Emit(Ins(opMov, Dest, K, 0));
@@ -8180,9 +8470,9 @@ begin
     end
     else
     begin
-      LoadIdent(CO.Name, R);
+      LoadIdent(CO.Name, R, AssignTargetNode(CO));
       Combine(CO.Operator, nil, CO.Value, R, R, J, AName);
-      StoreIdent(CO.Name, R);
+      StoreIdent(CO.Name, R, False, AssignTargetNode(CO));
     end;
     if J >= 0 then PatchHere(J);
     if not Discard then Emit(Ins(opMov, Dest, R, 0));
@@ -8191,7 +8481,7 @@ begin
           (TGocciaPropertyCompoundAssignmentExpression(E).ObjectExpr is TGocciaSuperExpression) then
   begin
     PC := TGocciaPropertyCompoundAssignmentExpression(E);
-    EvalSuperRef(PC.PropertyName, nil, O, K);
+    EvalSuperRef(PC.PropertyName, nil, O, K, PC.ObjectExpr);
     R := AllocReg;
     Emit(Ins(opGetSuperB, R, O, K));
     Combine(PC.Operator, nil, PC.Value, R, R, J);
@@ -8203,7 +8493,7 @@ begin
           (TGocciaComputedPropertyCompoundAssignmentExpression(E).ObjectExpr is TGocciaSuperExpression) then
   begin
     CC := TGocciaComputedPropertyCompoundAssignmentExpression(E);
-    EvalSuperRef('', CC.PropertyExpression, O, K);
+    EvalSuperRef('', CC.PropertyExpression, O, K, CC.ObjectExpr);
     R := AllocReg;
     Emit(Ins(opGetSuperB, R, O, K));   { converts the key in place: PutValue does not repeat ToPropertyKey }
     Combine(CC.Operator, nil, CC.Value, R, R, J);
@@ -8239,14 +8529,16 @@ begin
   else if E is TGocciaPrivatePropertyAssignmentExpression then
   begin
     O := AllocReg; ExprTo(TGocciaPrivatePropertyAssignmentExpression(E).ObjectExpr, O);
-    K := AllocReg; LoadIdent(PrivKeyName(TGocciaPrivatePropertyAssignmentExpression(E).PrivateName), K);
+    K := AllocReg; LoadIdent(PrivKeyName(TGocciaPrivatePropertyAssignmentExpression(E).PrivateName), K,
+      AssignTargetNode(TGocciaTargetedAssignmentExpression(E)));
     CompileFieldValue(TGocciaPrivatePropertyAssignmentExpression(E).Value, Dest, '');
     Emit(Ins(opSetPriv, O, Dest, K));
   end
   else if E is TGocciaPrivatePropertyCompoundAssignmentExpression then
   begin
     O := AllocReg; ExprTo(TGocciaPrivatePropertyCompoundAssignmentExpression(E).ObjectExpr, O);
-    K := AllocReg; LoadIdent(PrivKeyName(TGocciaPrivatePropertyCompoundAssignmentExpression(E).PrivateName), K);
+    K := AllocReg; LoadIdent(PrivKeyName(TGocciaPrivatePropertyCompoundAssignmentExpression(E).PrivateName), K,
+      AssignTargetNode(TGocciaTargetedAssignmentExpression(E)));
     R := AllocReg;
     Emit(Ins(opGetPriv, R, O, K));
     Combine(TGocciaPrivatePropertyCompoundAssignmentExpression(E).Operator, nil,
@@ -8312,23 +8604,23 @@ begin
     if WithsFor(Name, WithIdxScratch) > 0 then
     begin
       K := AllocReg;
-      LoadIdentThis(Name, Cur, K);
+      LoadIdentThis(Name, Cur, K, False, E.Operand);
       Emit(Ins(opToNumeric, Cur, Cur, 0));
       Emit(Ins(opIncI, Nw, Cur, Delta));
       StoreIdentRef(Name, K, Nw);
     end
     else
     begin
-      LoadIdent(Name, Cur);
+      LoadIdent(Name, Cur, E.Operand);
       Emit(Ins(opToNumeric, Cur, Cur, 0));
       Emit(Ins(opIncI, Nw, Cur, Delta));
-      StoreIdent(Name, Nw);
+      StoreIdent(Name, Nw, False, E.Operand);
     end;
   end
   else if (E.Operand is TGocciaMemberExpression) and (TGocciaMemberExpression(E.Operand).ObjectExpr is TGocciaSuperExpression) then
   begin
     M := TGocciaMemberExpression(E.Operand);
-    if M.Computed then EvalSuperRef('', M.PropertyExpression, O, K) else EvalSuperRef(M.PropertyName, nil, O, K);
+    if M.Computed then EvalSuperRef('', M.PropertyExpression, O, K, M.ObjectExpr) else EvalSuperRef(M.PropertyName, nil, O, K, M.ObjectExpr);
     Cur := AllocReg; Nw := AllocReg;
     Emit(Ins(opGetSuperB, Cur, O, K));
     Emit(Ins(opToNumeric, Cur, Cur, 0));
@@ -8360,7 +8652,7 @@ begin
   else if E.Operand is TGocciaPrivateMemberExpression then
   begin
     O := AllocReg; ExprTo(TGocciaPrivateMemberExpression(E.Operand).ObjectExpr, O);
-    K := AllocReg; LoadIdent(PrivKeyName(TGocciaPrivateMemberExpression(E.Operand).PrivateName), K);
+    K := AllocReg; LoadIdent(PrivKeyName(TGocciaPrivateMemberExpression(E.Operand).PrivateName), K, E.Operand);
     Cur := AllocReg; Nw := AllocReg;
     Emit(Ins(opGetPriv, Cur, O, K));
     Emit(Ins(opToNumeric, Cur, Cur, 0));
@@ -8415,7 +8707,7 @@ begin
   L := FS.CurLine;
   case KindOf(ExprKinds, ExprClasses, E) of
     0: CompileLiteral(TGocciaLiteralExpression(E), Dest);
-    1: LoadIdent(TGocciaIdentifierExpression(E).Name, Dest);
+    1: LoadIdent(TGocciaIdentifierExpression(E).Name, Dest, E);
     2: LoadThis(Dest);
     3: CompileBinary(TGocciaBinaryExpression(E), Dest);
     4: CompileUnary(TGocciaUnaryExpression(E), Dest);
@@ -8425,7 +8717,7 @@ begin
     8: CompileObject(TGocciaObjectExpression(E), Dest);
     9: CompileArray(TGocciaArrayExpression(E), Dest);
     10, 11, 12: CompileFuncExpr(E, Dest);
-    13: CompileClass(TGocciaClassExpression(E).ClassDefinition, Dest);
+    13: CompileClass(TGocciaClassExpression(E).ClassDefinition, E, Dest);
     14, 15: CompileAssign(E, Dest);
     16: CompileIncrement(TGocciaIncrementExpression(E), Dest);
     17: LoadString(TGocciaTemplateLiteralExpression(E).Value, Dest);
@@ -8451,7 +8743,7 @@ begin
   end
   else if E is TGocciaNewTargetExpression then
   begin
-    if NewTargetOutside then RaiseEvalAware('new.target expression is not allowed here', 'new.target');
+    if NewTargetOutside then RaiseEvalAware('new.target expression is not allowed here', 'new.target', E);
     if FS.IsArrow then
     begin
       { an arrow's new.target is its enclosing function's }
@@ -8460,7 +8752,7 @@ begin
       if F.IsEvalOuter then
       begin
         { goal 4: eval code's new.target is its caller's }
-        if ResolveUpval(FS, '%newtarget') >= 0 then LoadIdent('%newtarget', Dest)
+        if ResolveUpval(FS, '%newtarget') >= 0 then LoadIdentInternal('%newtarget', Dest)
         else Emit(Ins(opLoadUndef, Dest, 0, 0));
       end
       else if F.IsArrow or (F.Parent = nil) or F.Tpl^.IsAsync or F.Tpl^.IsGenerator then
@@ -8468,15 +8760,15 @@ begin
       else
       begin
         F.NewTargetUsed := True;
-        LoadIdent('%newtarget', Dest);
+        LoadIdentInternal('%newtarget', Dest);
       end;
     end
     else
     begin
-      if NewTargetOutside then RaiseEvalAware('new.target expression is not allowed here', 'new.target');
+      if NewTargetOutside then RaiseEvalAware('new.target expression is not allowed here', 'new.target', E);
       R := NewTargetRegister;
       if R >= 0 then Emit(Ins(opMov, Dest, R, 0))
-      else if NewTargetFromArrow then LoadIdent('%newtarget', Dest)
+      else if NewTargetFromArrow then LoadIdentInternal('%newtarget', Dest)
       else Emit(Ins(opLoadUndef, Dest, 0, 0));
     end;
   end
@@ -8488,7 +8780,7 @@ begin
     if Assigned(RegExpValidateHook) then
     begin
       Msg := CallRegExpValidateHook(TGocciaRegexLiteralExpression(E).Pattern, TGocciaRegexLiteralExpression(E).Flags);
-      if Msg <> '' then raise EEarlySyntaxError.Create(Msg);
+      if Msg <> '' then RaiseEarlyError(Msg, E);
     end;
     Emit(Ins(opRegExp, Dest, AtomConst(TGocciaRegexLiteralExpression(E).Pattern),
       AtomConst(TGocciaRegexLiteralExpression(E).Flags)));
@@ -8496,7 +8788,7 @@ begin
   else if E is TGocciaYieldExpression then
   begin
     { only a generator's own code yields: not its arrows, static blocks or field initializers }
-    if not FS.Tpl^.IsGenerator or FS.Tpl^.IsArrow then raise EEarlySyntaxError.Create('Unexpected yield expression here');
+    if not FS.Tpl^.IsGenerator or FS.Tpl^.IsArrow then RaiseEarlyError('Unexpected yield expression here', E);
     Save := FS.FreeReg;
     R := AllocReg;
     ExprTo(TGocciaYieldExpression(E).Operand, R);
@@ -8535,7 +8827,7 @@ begin
     { 15.7.1: a class static block's body is not async code, whatever encloses the class }
     F := FS;
     while (F <> nil) and F.IsArrow do F := F.Parent;
-    if (F <> nil) and F.IsStaticBlock then raise EEarlySyntaxError.Create('await is not allowed in a class static block');
+    if (F <> nil) and F.IsStaticBlock then RaiseEarlyError('await is not allowed in a class static block', E);
     Save := FS.FreeReg;
     R := AllocReg;
     ExprTo(TGocciaAwaitExpression(E).Operand, R);
@@ -8570,12 +8862,12 @@ begin
     end
     else if E is TGocciaImportMetaExpression then
     begin
-      if Goal <> 3 then raise EEarlySyntaxError.Create('Cannot use ''import.meta'' outside a module');
+      if Goal <> 3 then RaiseEarlyError('Cannot use ''import.meta'' outside a module', E);
       Emit(Ins(opImportMeta, Dest, 0, 0));
     end
     { super outside a property access or call (super.#x included): 15.7.1 / 13.3.7 early errors }
     else if E is TGocciaSuperExpression then
-      raise EEarlySyntaxError.Create('''super'' keyword unexpected here')
+      RaiseEarlyError('''super'' keyword unexpected here', E)
     else if E is TGocciaIsExpression then CompileIs(TGocciaIsExpression(E), Dest)
     else if E is TGocciaMatchExpression then CompileMatch(TGocciaMatchExpression(E), Dest)
     else
@@ -8701,7 +8993,7 @@ var Save, V, It, I, J, K, Tmp, Exc, H, RS: Integer; OP: TGocciaObjectDestructuri
        (WithsFor(TGocciaIdentifierDestructuringPattern(Pat).Name, WithIdxScratch) > 0) then
     begin
       Result.O := AllocReg;
-      ResolveWithEnv(TGocciaIdentifierDestructuringPattern(Pat).Name, Result.O);
+      ResolveWithEnv(TGocciaIdentifierDestructuringPattern(Pat).Name, Result.O, Pat);
       Result.Kind := 5;
       Exit;
     end;
@@ -8712,8 +9004,8 @@ var Save, V, It, I, J, K, Tmp, Exc, H, RS: Integer; OP: TGocciaObjectDestructuri
       M := TGocciaMemberExpression(X);
       if M.ObjectExpr is TGocciaSuperExpression then
       begin
-        if M.Computed then EvalSuperRef('', M.PropertyExpression, Result.O, Result.K)
-        else EvalSuperRef(M.PropertyName, nil, Result.O, Result.K);
+        if M.Computed then EvalSuperRef('', M.PropertyExpression, Result.O, Result.K, M.ObjectExpr)
+        else EvalSuperRef(M.PropertyName, nil, Result.O, Result.K, M.ObjectExpr);
         Result.Kind := 4;
         Exit;
       end;
@@ -8737,7 +9029,7 @@ var Save, V, It, I, J, K, Tmp, Exc, H, RS: Integer; OP: TGocciaObjectDestructuri
       Result.O := AllocReg;
       ExprTo(TGocciaPrivateMemberExpression(X).ObjectExpr, Result.O);
       Result.K := AllocReg;
-      LoadIdent(PrivKeyName(TGocciaPrivateMemberExpression(X).PrivateName), Result.K);
+      LoadIdent(PrivKeyName(TGocciaPrivateMemberExpression(X).PrivateName), Result.K, X);
       Result.Kind := 3;
     end;
   end;
@@ -8812,7 +9104,7 @@ var Save, V, It, I, J, K, Tmp, Exc, H, RS: Integer; OP: TGocciaObjectDestructuri
       Name := TGocciaIdentifierDestructuringPattern(Pat).Name;
       if Declare then
       begin
-        Rg := DeclareLocal(Name, IsConst);
+        Rg := DeclareLocal(Name, IsConst, Pat);
         Emit(Ins(opMov, Rg, ValReg, 0));
         { a pattern parameter's binding is initialized now: a later default of the same pattern reads it }
         if ParamInTDZ(Name, Rg) then FS.ParamTDZ.Delete(FS.ParamTDZ.IndexOf(Name));
@@ -8820,7 +9112,7 @@ var Save, V, It, I, J, K, Tmp, Exc, H, RS: Integer; OP: TGocciaObjectDestructuri
           later does not treat its register as unwritten (ClearDeadAtSuspension) }
         MarkInitialized(Name);
       end
-      else StoreIdent(Name, ValReg);
+      else StoreIdent(Name, ValReg, False, Pat);
     end
     else if Pat is TGocciaMemberExpressionDestructuringPattern then
       AssignToTarget(TGocciaMemberExpressionDestructuringPattern(Pat).Expression, ValReg)
@@ -8840,11 +9132,12 @@ begin
     for I := 0 to OP.Properties.Count - 1 do
       if OP.Properties[I].Pattern is TGocciaRestDestructuringPattern then
       begin
-        if I < OP.Properties.Count - 1 then raise EEarlySyntaxError.Create('Rest element must be last element');
+        if I < OP.Properties.Count - 1 then RaiseEarlyError('Rest element must be last element', OP.Properties[I].Pattern);
         if (TGocciaRestDestructuringPattern(OP.Properties[I].Pattern).Argument is TGocciaObjectDestructuringPattern) or
            (TGocciaRestDestructuringPattern(OP.Properties[I].Pattern).Argument is TGocciaArrayDestructuringPattern) or
            (TGocciaRestDestructuringPattern(OP.Properties[I].Pattern).Argument is TGocciaAssignmentDestructuringPattern) then
-          raise EEarlySyntaxError.Create('`...` must be followed by an assignable reference in assignment contexts');
+          RaiseEarlyError('`...` must be followed by an assignable reference in assignment contexts',
+            OP.Properties[I].Pattern);
       end;
     SetLength(Keys, 0);
     SetLength(CompKeys, 0);
@@ -8926,9 +9219,9 @@ begin
     for I := 0 to AP.Elements.Count - 1 do
       if AP.Elements[I] is TGocciaRestDestructuringPattern then
       begin
-        if I < AP.Elements.Count - 1 then raise EEarlySyntaxError.Create('Rest element must be last element');
+        if I < AP.Elements.Count - 1 then RaiseEarlyError('Rest element must be last element', AP.Elements[I]);
         if TGocciaRestDestructuringPattern(AP.Elements[I]).Argument is TGocciaAssignmentDestructuringPattern then
-          raise EEarlySyntaxError.Create('Rest element may not have a default initializer');
+          RaiseEarlyError('Rest element may not have a default initializer', AP.Elements[I]);
       end;
     It := AllocReg;
     AllocReg;   { the iterator record's next method }
@@ -8976,11 +9269,11 @@ begin
     Name := TGocciaIdentifierDestructuringPattern(P).Name;
     if Declare then
     begin
-      R := DeclareLocal(Name, IsConst);
+      R := DeclareLocal(Name, IsConst, P);
       Emit(Ins(opMov, R, Src, 0));
       MarkInitialized(Name);
     end
-    else StoreIdent(Name, Src);
+    else StoreIdent(Name, Src, False, P);
   end
   else if P is TGocciaAssignmentDestructuringPattern then
   begin
@@ -9086,7 +9379,7 @@ begin
     end;
   end;
   T := AllocReg;
-  LoadIdent('%modcells', T);
+  LoadIdentInternal('%modcells', T);
   Emit(Ins(opModGet, Dest, T, Slot));
   FreeTo(T);
 end;
@@ -9099,7 +9392,7 @@ begin
   if ModImportNames = nil then Exit;
   for I := 0 to Min(ModImportNames.Count, MODCACHE_LIMIT) - 1 do
   begin
-    R := DeclareLocal(ModCacheName(I), False);
+    R := DeclareLocalInternal(ModCacheName(I), False);
     Emit(Ins(opLoadHole, R, 0, 0));
   end;
 end;
@@ -9113,7 +9406,7 @@ begin
   D := ModDefault;
   if Assigned(D) then
   begin
-    if not ResolveLocal(FS, D.LocalName, R) then R := DeclareLocal(D.LocalName, False);
+    if not ResolveLocal(FS, D.LocalName, R) then R := DeclareLocal(D.LocalName, False, D);
     if D.IsDirectDeclaration and (D.Expression is TGocciaFunctionExpression) then
     begin
       { a function declaration: its name is the (mutable) module binding, not a self binding }
@@ -9136,7 +9429,7 @@ begin
   for I := 0 to ModPublish.Count - 1 do
   begin
     if not ResolveLocal(FS, ModPublish[I], R) then
-      raise EEarlySyntaxError.Create('Export ''' + ModPublish[I] + ''' is not defined in module');
+      RaiseUndefinedExportError(CurProg, ModPublish[I]);
     { the cell reaches other modules and namespaces before the declaration runs: its entry stores the hole. An
       export const's cell is marked immutable, for its importers' caches }
     InTDZ(ModPublish[I]);
@@ -9205,6 +9498,7 @@ type
   TModDeclScan = class(TGocciaASTChildVisitor)
   public
     Found: Boolean;
+    FoundNode: TGocciaASTNode;
     procedure VisitChild(const ANode: TGocciaASTNode); override;
     procedure EnterPart(const AKind: TGocciaASTPartKind; const AStartOffset, AEndOffset: Integer;
       const AFlags: TGocciaASTPartFlags); override;
@@ -9220,6 +9514,7 @@ begin
      (ANode is TGocciaExportClassDeclaration) or (ANode is TGocciaExportEnumDeclaration) then
   begin
     Found := True;
+    FoundNode := ANode;
     Exit;
   end;
   ANode.ForEachChild(Self);
@@ -9237,7 +9532,7 @@ end;
 procedure PatternNames(P: TGocciaDestructuringPattern; L: TStringList);
 var I: Integer;
 begin
-  if P is TGocciaIdentifierDestructuringPattern then L.Add(TGocciaIdentifierDestructuringPattern(P).Name)
+  if P is TGocciaIdentifierDestructuringPattern then L.AddObject(TGocciaIdentifierDestructuringPattern(P).Name, P)
   else if P is TGocciaAssignmentDestructuringPattern then PatternNames(TGocciaAssignmentDestructuringPattern(P).Left, L)
   else if P is TGocciaRestDestructuringPattern then PatternNames(TGocciaRestDestructuringPattern(P).Argument, L)
   else if P is TGocciaArrayDestructuringPattern then
@@ -9262,12 +9557,13 @@ procedure CollectModule(Prog: TGocciaProgram; MI: TModuleInfo; Nodes: TList<TGoc
 var I, J, K, DeclLine, DeclColumn: Integer;
   N: TGocciaASTNode; Names, ExpNames, ExpLocals: TStringList; Pair: TStringStringMap.TKeyValuePair;
   E: TModEntry; Scan: TTLAScan; MScan: TModDeclScan; ReqKey: UnicodeString;
-  procedure AddImport(const Local, Req, Imported: UnicodeString);
+  procedure AddImport(const Local, Req, Imported: UnicodeString; Decl: TGocciaImportDeclaration);
   begin
-    if C.ModImportNames.IndexOf(Local) >= 0 then raise EEarlySyntaxError.Create('Identifier ''' + Local + ''' has already been declared');
+    if C.ModImportNames.IndexOf(Local) >= 0 then
+      RaiseNameEarlyError('Identifier ''' + Local + ''' has already been declared', Local, Decl);
     { module code is strict: eval and arguments are no BindingIdentifiers }
     if (Local = 'eval') or (Local = 'arguments') then
-      raise EEarlySyntaxError.Create('Unexpected eval or arguments in strict mode');
+      RaiseNameEarlyError('Unexpected eval or arguments in strict mode', Local, Decl);
     C.ModImportNames.Add(Local);
     SetLength(MI.Imports, Length(MI.Imports) + 1);
     with MI.Imports[High(MI.Imports)] do
@@ -9276,15 +9572,17 @@ var I, J, K, DeclLine, DeclColumn: Integer;
       SourceLine := DeclLine; SourceColumn := DeclColumn;
     end;
   end;
-  procedure AddExport(const Exp, Local: UnicodeString);
+  procedure AddExport(const Exp, Local: UnicodeString; Node: TGocciaASTNode);
   begin
-    if ExpNames.IndexOf(Exp) >= 0 then raise EEarlySyntaxError.Create('Duplicate export of ''' + Exp + '''');
+    if ExpNames.IndexOf(Exp) >= 0 then
+      RaiseNameEarlyError('Duplicate export of ''' + Exp + '''', Exp, Node);
     ExpNames.Add(Exp);
     ExpLocals.Add(Local);
   end;
-  procedure AddIndirect(const Exp, Req, Imported: UnicodeString);
+  procedure AddIndirect(const Exp, Req, Imported: UnicodeString; Decl: TGocciaReExportDeclaration);
   begin
-    if ExpNames.IndexOf(Exp) >= 0 then raise EEarlySyntaxError.Create('Duplicate export of ''' + Exp + '''');
+    if ExpNames.IndexOf(Exp) >= 0 then
+      RaiseNameEarlyError('Duplicate export of ''' + Exp + '''', Exp, Decl);
     ExpNames.Add(Exp);
     ExpLocals.Add(#0);   { not a local }
     SetLength(MI.IndirectExports, Length(MI.IndirectExports) + 1);
@@ -9316,26 +9614,28 @@ begin
       begin
         with TGocciaImportDeclaration(N) do
         begin
-          if DuplicateBinding <> '' then raise EEarlySyntaxError.Create('Identifier ''' + DuplicateBinding + ''' has already been declared');
+          if DuplicateBinding <> '' then
+            RaiseOffsetEarlyError('Identifier ''' + DuplicateBinding + ''' has already been declared',
+              Span.Coordinates, SpecifierOffset(DuplicateBinding, 2), N);
           ReqKey := ModuleRequestKey(ModulePath, AttributeType);
           MI.AddRequest(ReqKey, DeclLine, DeclColumn);
           if Phase = icpSource then
           begin
             { the source phase loads the module, never evaluates it }
-            for Pair in Imports do AddImport(Pair.Key, ReqKey, ModSource);
+            for Pair in Imports do AddImport(Pair.Key, ReqKey, ModSource, TGocciaImportDeclaration(N));
             Continue;
           end;
           if Phase = icpDefer then
           begin
             MI.AddDeferred(ReqKey);
-            AddImport(NamespaceName, ReqKey, ModDeferNamespace);
+            AddImport(NamespaceName, ReqKey, ModDeferNamespace, TGocciaImportDeclaration(N));
           end
           else
           begin
             MI.AddEager(ReqKey);
-            if NamespaceName <> '' then AddImport(NamespaceName, ReqKey, ModNamespace);
+            if NamespaceName <> '' then AddImport(NamespaceName, ReqKey, ModNamespace, TGocciaImportDeclaration(N));
           end;
-          for Pair in Imports do AddImport(Pair.Key, ReqKey, Pair.Value);
+          for Pair in Imports do AddImport(Pair.Key, ReqKey, Pair.Value, TGocciaImportDeclaration(N));
         end;
         Continue;
       end;
@@ -9351,14 +9651,14 @@ begin
             SetLength(MI.StarExports, Length(MI.StarExports) + 1);
             MI.StarExports[High(MI.StarExports)] := ReqKey;
           end
-          else if IsStarExport then AddIndirect(NamespaceName, ReqKey, ModNamespace)
-          else for Pair in ExportsTable do AddIndirect(Pair.Key, ReqKey, Pair.Value);
+          else if IsStarExport then AddIndirect(NamespaceName, ReqKey, ModNamespace, TGocciaReExportDeclaration(N))
+          else for Pair in ExportsTable do AddIndirect(Pair.Key, ReqKey, Pair.Value, TGocciaReExportDeclaration(N));
         end;
         Continue;
       end;
       if N is TGocciaExportDeclaration then
       begin
-        for Pair in TGocciaExportDeclaration(N).ExportsTable do AddExport(Pair.Key, Pair.Value);
+        for Pair in TGocciaExportDeclaration(N).ExportsTable do AddExport(Pair.Key, Pair.Value, N);
         Continue;
       end;
       Names.Clear;
@@ -9366,7 +9666,8 @@ begin
       begin
         with TGocciaExportVariableDeclaration(N).Declaration do
           for J := 0 to High(Variables) do
-            if Variables[J].IsPattern then PatternNames(Variables[J].Pattern, Names) else Names.Add(Variables[J].Name);
+            if Variables[J].IsPattern then PatternNames(Variables[J].Pattern, Names)
+            else Names.AddObject(Variables[J].Name, TGocciaExportVariableDeclaration(N).Declaration);
         Nodes.Add(TGocciaExportVariableDeclaration(N).Declaration);
       end
       else if N is TGocciaExportDestructuringDeclaration then
@@ -9376,28 +9677,31 @@ begin
       end
       else if N is TGocciaExportFunctionDeclaration then
       begin
-        Names.Add(TGocciaExportFunctionDeclaration(N).Declaration.Name);
+        Names.AddObject(TGocciaExportFunctionDeclaration(N).Declaration.Name,
+          TGocciaExportFunctionDeclaration(N).Declaration);
         Nodes.Add(TGocciaExportFunctionDeclaration(N).Declaration);
       end
       else if N is TGocciaExportClassDeclaration then
       begin
-        Names.Add(TGocciaExportClassDeclaration(N).Declaration.ClassDefinition.Name);
+        Names.AddObject(TGocciaExportClassDeclaration(N).Declaration.ClassDefinition.Name,
+          TGocciaExportClassDeclaration(N).Declaration);
         Nodes.Add(TGocciaExportClassDeclaration(N).Declaration);
       end
       else if N is TGocciaExportEnumDeclaration then
       begin
-        Names.Add(TGocciaExportEnumDeclaration(N).Declaration.Name);
+        Names.AddObject(TGocciaExportEnumDeclaration(N).Declaration.Name,
+          TGocciaExportEnumDeclaration(N).Declaration);
         Nodes.Add(TGocciaExportEnumDeclaration(N).Declaration);
       end
       else if N is TGocciaExportDefaultDeclaration then
       begin
-        if Assigned(C.ModDefault) then raise EEarlySyntaxError.Create('Duplicate export of ''default''');
+        if Assigned(C.ModDefault) then RaiseEarlyError('Duplicate export of ''default''', N);
         C.ModDefault := TGocciaExportDefaultDeclaration(N);
-        AddExport('default', TGocciaExportDefaultDeclaration(N).LocalName);
+        AddExport('default', TGocciaExportDefaultDeclaration(N).LocalName, N);
         Nodes.Add(N);
       end
       else Nodes.Add(N);
-      for J := 0 to Names.Count - 1 do AddExport(Names[J], Names[J]);
+      for J := 0 to Names.Count - 1 do AddExport(Names[J], Names[J], TGocciaASTNode(Names.Objects[J]));
     end;
     { 16.2.1.7.1 step 10: a local export of an imported binding becomes an indirect export; a namespace import's
       resolves to the imported module's namespace (two of them through export * are the same binding) }
@@ -9434,7 +9738,8 @@ begin
     MScan := TModDeclScan.Create;
     try
       for I := 0 to Prog.Body.Count - 1 do Prog.Body[I].ForEachChild(MScan);
-      if MScan.Found then raise EEarlySyntaxError.Create('An import or export declaration may only appear at the top level of a module');
+      if MScan.Found then
+        RaiseEarlyError('An import or export declaration may only appear at the top level of a module', MScan.FoundNode);
     finally
       MScan.Free;
     end;
@@ -9535,6 +9840,7 @@ var C: TCompiler; Params: TGocciaParameterArray; I: Integer; Nodes: TList<TGocci
   K, P1, D, Ser: Integer; Done: Boolean;
 begin
   C := TCompiler.Create;
+  C.CurProg := Prog;
   C.SourceName := SourceName;
   C.DeclarationLocations := DeclarationLocations;
   C.FS := nil;
@@ -9571,8 +9877,8 @@ begin
     if Goal <> 3 then
       for I := 0 to Prog.Body.Count - 1 do
         if KindOf(ModuleDeclKinds, ModuleDeclClasses, Prog.Body[I]) < Length(ModuleDeclClasses) then
-          if C.EvalContext then raise EEarlySyntaxError.Create('Module declarations are not allowed in eval code')
-          else raise EEarlySyntaxError.Create('Cannot use import or export outside a module');
+          if C.EvalContext then RaiseEarlyError('Module declarations are not allowed in eval code', Prog.Body[I])
+          else RaiseEarlyError('Cannot use import or export outside a module', Prog.Body[I]);
     if Goal = 3 then
     begin
       { 16.2.1.7.1 ParseModule: strict, the imports and exports collected, a generator whose start is the module's

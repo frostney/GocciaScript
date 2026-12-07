@@ -379,6 +379,12 @@ jobs:
             -obuild/consecutive-engines-gcstress-test scripts/engine/consecutive-engines-gcstress-test.pas
           timeout 120 build/consecutive-engines-gcstress-test
 
+      - name: Set-up leaves no intrinsic or host global young, and a local copy of each survives the first collection
+        run: |
+          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+            -obuild/intrinsics-tenured-test scripts/engine/intrinsics-tenured-test.pas
+          timeout 120 build/intrinsics-tenured-test
+
       - name: A fetch POST holds its body once more while the request starts, for every kind of body
         run: |
           fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
@@ -577,7 +583,7 @@ jobs:
           ./build.pas --prod testrunner
 
       # For the heap-verification step of the JavaScript suite job below:
-      # GocciaTestRunner does not read GOCCIA_NURSERY_KB, the engine does.
+      # it runs with --gc-verify, which only the goccia host takes.
       - name: Build the engine (i386-win32)
         if: matrix.target == 'i386-win32'
         env:

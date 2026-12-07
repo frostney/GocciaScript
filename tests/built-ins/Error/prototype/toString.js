@@ -104,3 +104,253 @@ test("Error.prototype.toString preserves coerced name when message coercion crea
   };
   expect(Error.prototype.toString.call(errorLike)).toBe("CustomName: count=500");
 });
+
+// The default nursery is far larger than what this getter allocates, so a default run
+// collects nothing inside it. The GC stress run (scripts/engine/gcstress-tests.py, a 16 KiB
+// nursery with --gc-verify) collects there, and that run is what shows a converted name
+// left unrooted while the message getter runs.
+test("Error.prototype.toString preserves coerced name when message getter creates many objects", () => {
+  const errorLike = {
+    name: {
+      toString() {
+        return "Custom" + "Name";
+      },
+    },
+    get message() {
+      const allocated = [];
+      for (const i of Array(500).keys()) {
+        allocated.push({ i, text: "item-" + i });
+      }
+      return "from-getter=" + allocated.length;
+    },
+  };
+  expect(Error.prototype.toString.call(errorLike)).toBe("CustomName: from-getter=500");
+});
+
+test("Error.prototype.toString converts name before reading message", () => {
+  const log = [];
+  const errorLike = {
+    get name() {
+      log.push("get name");
+      return {
+        toString() {
+          log.push("name toString");
+          return "N";
+        },
+      };
+    },
+    get message() {
+      log.push("get message");
+      return {
+        toString() {
+          log.push("message toString");
+          return "M";
+        },
+      };
+    },
+  };
+  expect(Error.prototype.toString.call(errorLike)).toBe("N: M");
+  expect(log).toEqual(["get name", "name toString", "get message", "message toString"]);
+});
+
+test("Error.prototype.toString stops before reading message when name conversion throws", () => {
+  const log = [];
+  const sentinel = new RangeError("name conversion failed");
+  const errorLike = {
+    get name() {
+      log.push("get name");
+      return {
+        toString() {
+          log.push("name toString");
+          throw sentinel;
+        },
+      };
+    },
+    get message() {
+      log.push("get message");
+      return "M";
+    },
+  };
+  let caught;
+  try {
+    Error.prototype.toString.call(errorLike);
+  } catch (e) {
+    caught = e;
+  }
+  expect(caught).toBe(sentinel);
+  expect(log).toEqual(["get name", "name toString"]);
+});
+
+test("Error.prototype.toString stops immediately when name getter throws", () => {
+  const log = [];
+  const sentinel = new RangeError("name getter failed");
+  const errorLike = {
+    get name() {
+      log.push("get name");
+      throw sentinel;
+    },
+    get message() {
+      log.push("get message");
+      return "M";
+    },
+  };
+  let caught;
+  try {
+    Error.prototype.toString.call(errorLike);
+  } catch (e) {
+    caught = e;
+  }
+  expect(caught).toBe(sentinel);
+  expect(log).toEqual(["get name"]);
+});
+
+test("Error.prototype.toString converts name before message getter throws", () => {
+  const log = [];
+  const sentinel = new RangeError("message getter failed");
+  const errorLike = {
+    get name() {
+      log.push("get name");
+      return {
+        toString() {
+          log.push("name toString");
+          return "N";
+        },
+      };
+    },
+    get message() {
+      log.push("get message");
+      throw sentinel;
+    },
+  };
+  let caught;
+  try {
+    Error.prototype.toString.call(errorLike);
+  } catch (e) {
+    caught = e;
+  }
+  expect(caught).toBe(sentinel);
+  expect(log).toEqual(["get name", "name toString", "get message"]);
+});
+
+test("Error.prototype.toString converts message after name and propagates its error", () => {
+  const log = [];
+  const sentinel = new RangeError("message conversion failed");
+  const errorLike = {
+    get name() {
+      log.push("get name");
+      return {
+        toString() {
+          log.push("name toString");
+          return "N";
+        },
+      };
+    },
+    get message() {
+      log.push("get message");
+      return {
+        toString() {
+          log.push("message toString");
+          throw sentinel;
+        },
+      };
+    },
+  };
+  let caught;
+  try {
+    Error.prototype.toString.call(errorLike);
+  } catch (e) {
+    caught = e;
+  }
+  expect(caught).toBe(sentinel);
+  expect(log).toEqual(["get name", "name toString", "get message", "message toString"]);
+});
+
+test("Error.prototype.toString uses empty string when message is undefined", () => {
+  expect(Error.prototype.toString.call({ name: "Custom", message: undefined })).toBe("Custom");
+});
+
+test("Error.prototype.toString omits separator when converted name is empty", () => {
+  const errorLike = {
+    name: {
+      toString() {
+        return "";
+      },
+    },
+    message: "only message",
+  };
+  expect(Error.prototype.toString.call(errorLike)).toBe("only message");
+});
+
+test("Error.prototype.toString omits separator when converted message is empty", () => {
+  const errorLike = {
+    name: "OnlyName",
+    message: {
+      toString() {
+        return "";
+      },
+    },
+  };
+  expect(Error.prototype.toString.call(errorLike)).toBe("OnlyName");
+});
+
+test("Error.prototype.toString throws TypeError for Symbol name before reading message", () => {
+  const log = [];
+  const errorLike = {
+    get name() {
+      log.push("get name");
+      return Symbol("n");
+    },
+    get message() {
+      log.push("get message");
+      return "M";
+    },
+  };
+  expect(() => Error.prototype.toString.call(errorLike)).toThrow(TypeError);
+  expect(log).toEqual(["get name"]);
+});
+
+test("Error.prototype.toString converts name before a Symbol message throws TypeError", () => {
+  const log = [];
+  const errorLike = {
+    get name() {
+      log.push("get name");
+      return {
+        toString() {
+          log.push("name toString");
+          return "N";
+        },
+      };
+    },
+    get message() {
+      log.push("get message");
+      return Symbol("m");
+    },
+  };
+  expect(() => Error.prototype.toString.call(errorLike)).toThrow(TypeError);
+  expect(log).toEqual(["get name", "name toString", "get message"]);
+});
+
+test("Error.prototype.toString throws TypeError on primitive receiver before reading properties", () => {
+  const log = [];
+  try {
+    Object.defineProperty(Number.prototype, "name", {
+      get() {
+        log.push("get name");
+        return "Num";
+      },
+      configurable: true,
+    });
+    Object.defineProperty(Number.prototype, "message", {
+      get() {
+        log.push("get message");
+        return "msg";
+      },
+      configurable: true,
+    });
+    expect(() => Error.prototype.toString.call(42)).toThrow(TypeError);
+    expect(log).toEqual([]);
+  } finally {
+    delete Number.prototype.name;
+    delete Number.prototype.message;
+  }
+});

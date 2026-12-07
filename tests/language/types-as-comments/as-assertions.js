@@ -45,6 +45,26 @@ test("as assertion with multiplication", () => {
   expect(x).toBe(42);
 });
 
+test("pattern-matching is follows an as typeof is assertion", () => {
+  const is = 5;
+  expect(5 as typeof is is 5).toBe(true);
+});
+
+test("pattern-matching is follows a standalone as is assertion", () => {
+  type is = number;
+  expect(5 as is is 5).toBe(true);
+});
+
+test("pattern-matching is follows a standalone as out assertion", () => {
+  type out = number;
+  expect(5 as out is 5).toBe(true);
+});
+
+test("pattern-matching is follows a standalone as declare assertion", () => {
+  type declare = number;
+  expect(5 as declare is 5).toBe(true);
+});
+
 test("as assertion after a private-name membership test", () => {
   class Marked {
     #mark = 1;
