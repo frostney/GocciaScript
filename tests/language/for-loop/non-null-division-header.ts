@@ -43,4 +43,34 @@ describe("non-null division and logical not in traditional for headers", () => {
 
     expect(f()).toBe(1);
   });
+
+  test("for-of destructuring pattern before logical not with backslash regex inside a traditional for initializer", () => {
+    const s = "a";
+    let i = 0;
+    let seen = 0;
+    for (
+      i = (() => {
+        for (const { q } of !/\d/.test(s) ? [{ q: 1 }] : [{ q: 2 }]) return q;
+        return 0;
+      })();
+      i < 2;
+      i++
+    ) {
+      seen = i;
+    }
+
+    expect(seen).toBe(1);
+  });
+
+  test("division after a non-null assertion on let-declared of inside a traditional for condition in an arrow default", () => {
+    const f = (a: number = (() => {
+      let result = 0;
+      for (let of: number | null = 8; of! / 2 > 0; of = 0) {
+        result = of! / 2;
+      }
+      return result;
+    })()) => a;
+
+    expect(f()).toBe(4);
+  });
 });

@@ -46,6 +46,29 @@ describe("division after a non-null assertion across speculative scans", () => {
     expect(f()).toBe("4-2");
   });
 
+  test("object literal non-null division at the start of a template substitution", () => {
+    const f = (s: string = `${{ valueOf() { return 8; } }! / 2}`) => s;
+
+    expect(f()).toBe("4");
+  });
+
+  test("object literal non-null division at the start of a second template substitution", () => {
+    const f = (s: string = `${1}-${{ valueOf() { return 8; } }! / 2}`) => s;
+
+    expect(f()).toBe("1-4");
+  });
+
+  test("identifier named of as an operand in a for-of iterable inside an arrow default", () => {
+    const of: number | null = 8;
+    const f = (a: number = (() => {
+      let total = 0;
+      for (const x of of! / 2 > 0 ? [4] : [0]) total += x;
+      return total;
+    })()) => a;
+
+    expect(f()).toBe(4);
+  });
+
   test("return-typed arrow body in a conditional consequent", () => {
     const o: { n: number | null } = { n: 8 };
     const pick = (c: number) => (c ? (a: number): number => o.n! / 2 : () => 0);
@@ -397,6 +420,186 @@ describe("logical not followed by a regular expression in TypeScript scans (guar
     }) => a();
 
     expect(f()).toBe(5);
+  });
+
+  test("after of following a const object destructuring pattern in a for-of head", () => {
+    const s = "x";
+    const f = (a: number = (() => {
+      for (const { q } of !/[)]/.test(s) ? [{ q: 1 }] : [{ q: 2 }]) return q;
+      return 0;
+    })()) => a;
+
+    expect(f()).toBe(1);
+  });
+
+  test("after of following a let object destructuring pattern in a for-of head", () => {
+    const s = "x";
+    const f = (a: number = (() => {
+      for (let { q } of !/[)]/.test(s) ? [{ q: 1 }] : [{ q: 2 }]) return q;
+      return 0;
+    })()) => a;
+
+    expect(f()).toBe(1);
+  });
+
+  test("after of following a const array destructuring pattern in a for-of head (guard)", () => {
+    const s = "x";
+    const f = (a: number = (() => {
+      for (const [q] of !/[)]/.test(s) ? [[1]] : [[2]]) return q;
+      return 0;
+    })()) => a;
+
+    expect(f()).toBe(1);
+  });
+
+  test("after of following a nested object destructuring pattern in a for-of head", () => {
+    const s = "x";
+    const f = (a: number = (() => {
+      for (const { a: { b } } of !/[)]/.test(s) ? [{ a: { b: 1 } }] : [{ a: { b: 2 } }]) return b;
+      return 0;
+    })()) => a;
+
+    expect(f()).toBe(1);
+  });
+
+  test("after of following a nested object-array destructuring pattern in a for-of head", () => {
+    const s = "x";
+    const f = (a: number = (() => {
+      for (const { a: [q] } of !/[)]/.test(s) ? [{ a: [1] }] : [{ a: [2] }]) return q;
+      return 0;
+    })()) => a;
+
+    expect(f()).toBe(1);
+  });
+
+  test("after of following a const object destructuring pattern in a for-await-of head", async () => {
+    const s = "x";
+    const f = (a = async () => {
+      for await (const { q } of !/[)]/.test(s) ? [{ q: 1 }] : [{ q: 2 }]) return q;
+      return 0;
+    }) => a();
+
+    expect(await f()).toBe(1);
+  });
+
+  test("after of following a let binding named of in a for-of head", () => {
+    const s = "x";
+    const f = (a: number = (() => {
+      for (let of of !/[)]/.test(s) ? [1] : [2]) return of;
+      return 0;
+    })()) => a;
+
+    expect(f()).toBe(1);
+  });
+
+  test("after of following an object-typed as assertion on a for-of target", () => {
+    const s = "x";
+    let target: any;
+    const f = (a: number = (() => {
+      for (target as { q: number } of !/[)]/.test(s) ? [{ q: 1 }] : [{ q: 2 }]) return target.q;
+      return 0;
+    })()) => a;
+
+    expect(f()).toBe(1);
+  });
+
+  test("after of following a generic as assertion on a for-of target", () => {
+    const s = "x";
+    let target: any;
+    const f = (a: number = (() => {
+      for (target as Array<number> of !/[)]/.test(s) ? [[1]] : [[2]]) return target[0];
+      return 0;
+    })()) => a;
+
+    expect(f()).toBe(1);
+  });
+
+  test("after of following a void as assertion on a for-of target", () => {
+    const s = "x";
+    let target: any;
+    const f = (a: number = (() => {
+      for (target as void of !/[)]/.test(s) ? [1] : [2]) return target;
+      return 0;
+    })()) => a;
+
+    expect(f()).toBe(1);
+  });
+
+  test("after of following a typeof-of assertion on a for-of target (guard)", () => {
+    const s = "x";
+    const of = 1;
+    let target: any;
+    const f = (a: number = (() => {
+      for (target as typeof of of !/[)]/.test(s) ? [1] : [2]) return target;
+      return 0;
+    })()) => a;
+
+    expect(f()).toBe(1);
+  });
+
+  test("after of following a generic satisfies assertion on a for-of target", () => {
+    const s = "x";
+    let target: any;
+    const f = (a: number = (() => {
+      for (target satisfies Array<number> of !/[)]/.test(s) ? [[1]] : [[2]]) return target[0];
+      return 0;
+    })()) => a;
+
+    expect(f()).toBe(1);
+  });
+
+  test("after a generic class declaration block", () => {
+    const f = (a: number = (() => {
+      let ran = 0;
+      class A<T> {} !/}/.test("}") || (ran = 1);
+      return ran;
+    })()) => a;
+
+    expect(f()).toBe(1);
+  });
+
+  test("after a class declaration extending a generic base", () => {
+    class Base<T> { v: T; }
+    const f = (a: number = (() => {
+      let ran = 0;
+      class C extends Base<number> {} !/}/.test("}") || (ran = 1);
+      return ran;
+    })()) => a;
+
+    expect(f()).toBe(1);
+  });
+
+  test("after a class declaration extending a nested generic base ending in double angle bracket", () => {
+    class Base<T> { v: T; }
+    const f = (a: number = (() => {
+      let ran = 0;
+      class C extends Base<Array<number>> {} !/}/.test("}") || (ran = 1);
+      return ran;
+    })()) => a;
+
+    expect(f()).toBe(1);
+  });
+
+  test("after a class declaration extending a triple-nested generic base ending in triple angle bracket", () => {
+    type Box<T> = { v: T };
+    class Base<T> { v: T; }
+    const f = (a: number = (() => {
+      let ran = 0;
+      class C extends Base<Box<Array<number>>> {} !/}/.test("}") || (ran = 1);
+      return ran;
+    })()) => a;
+
+    expect(f()).toBe(1);
+  });
+
+  test("after a generic interface declaration block", () => {
+    const f = (a: number = (() => {
+      let ran = 0;
+      interface I<T> { a: T } !/}/.test("}") || (ran = 1);
+      return ran;
+    })()) => a;
+
+    expect(f()).toBe(1);
   });
 
   test("after a standalone block closing brace (guard)", () => {

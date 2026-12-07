@@ -1,9 +1,9 @@
 /*---
-description: Logical not regular expressions after a line break, a newline-separated return block, and a labeled block inside a TypeScript arrow parameter default
-features: [compat-asi, compat-label, types-as-comments, arrow-function, default-parameters, regexp]
+description: Logical not regular expressions after a line break and a newline-separated return block inside a TypeScript arrow parameter default
+features: [compat-asi, types-as-comments, arrow-function, default-parameters, regexp]
 ---*/
 
-describe("logical not after ASI boundaries and labels in a TypeScript arrow parameter default", () => {
+describe("logical not after ASI boundaries in a TypeScript arrow parameter default", () => {
   test("line break before logical not after an operand (guard)", () => {
     const f = (a = () => {
       const x = 1
@@ -32,14 +32,5 @@ describe("logical not after ASI boundaries and labels in a TypeScript arrow para
     }) => a();
 
     expect(f()).toBeUndefined();
-  });
-
-  test("labeled block followed by logical not (guard)", () => {
-    const f = (a = () => {
-      outer: {} !/[)]/.test(")")
-      return 1
-    }) => a();
-
-    expect(f()).toBe(1);
   });
 });

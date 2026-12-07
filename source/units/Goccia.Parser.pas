@@ -144,9 +144,21 @@ type
         sphStatementHead,
         sphForHead
       );
+      // Progress through the left-hand side of a `for (...)` head at depth 0,
+      // so the scan knows when an unescaped `of` is the `for...of` operator
+      // rather than an identifier operand.
+      TScanForHeadPhase = (
+        fhpStart,
+        fhpDeclKeyword,
+        fhpTarget,
+        fhpTargetAssertionStart,
+        fhpTargetAssertion,
+        fhpBody
+      );
       TScanBracketEntry = record
         Kind: TScanBracketKind;
         QuestionDepth: Integer;
+        ForHeadPhase: TScanForHeadPhase;
       end;
       TScanLexicalState = record
         NeedsOperand: Boolean;
@@ -517,6 +529,7 @@ type
     procedure InitScanLexicalState(out AState: TScanLexicalState);
     procedure EndScanLexicalState(const AState: TScanLexicalState);
     procedure PushScanBracket(const AKind: TScanBracketKind);
+    procedure AdvanceForHeadOnOperand(const AState: TScanLexicalState);
     function PopScanBracket(const AState: TScanLexicalState;
       const AFallback: TScanBracketKind): TScanBracketKind;
     function IsNonNullAssertionScanToken(
@@ -16469,7 +16482,22 @@ begin
   end;
   FScanBracketStack[FScanBracketTop].Kind := AKind;
   FScanBracketStack[FScanBracketTop].QuestionDepth := 0;
+  FScanBracketStack[FScanBracketTop].ForHeadPhase := fhpStart;
   Inc(FScanBracketTop);
+end;
+
+procedure TGocciaParser.AdvanceForHeadOnOperand(
+  const AState: TScanLexicalState);
+begin
+  if (FScanBracketTop <= AState.StackBase) or
+     (FScanBracketStack[FScanBracketTop - 1].Kind <> sbkForHeadParen) then
+    Exit;
+  case FScanBracketStack[FScanBracketTop - 1].ForHeadPhase of
+    fhpStart, fhpDeclKeyword:
+      FScanBracketStack[FScanBracketTop - 1].ForHeadPhase := fhpTarget;
+    fhpTargetAssertionStart:
+      FScanBracketStack[FScanBracketTop - 1].ForHeadPhase := fhpTargetAssertion;
+  end;
 end;
 
 function TGocciaParser.PopScanBracket(const AState: TScanLexicalState;
@@ -16493,26 +16521,38 @@ begin
     not HasLineTerminatorBeforePeek;
 end;
 
-// Whether a '{' token opens an object literal (whose closing '}' completes an
-// expression operand that a non-null '!' can follow) rather than a block,
-// switch body, class body or function body. The scan does not distinguish a
-// class or function expression from a declaration, so a body's closing '}' is
-// always pushed as a block brace and a '!' after it stays logical.
+// Whether a '{' token certainly opens an object literal (whose closing '}'
+// completes an expression operand that a non-null '!' can follow) rather than
+// a block, binding pattern, type literal, switch body, class body or function
+// body. Uses a positive allowlist of preceding tokens: anything not listed
+// (including '>', '>>', '>>>' and 'void' before generic or typed heads, and
+// 'const', 'let', 'var' before binding patterns) is pushed as a block brace
+// so a following '!' stays logical.
 function TGocciaParser.IsObjectLiteralBrace(
   const AState: TScanLexicalState): Boolean;
 begin
   if not AState.NeedsOperand then
     Exit(False);
+  if Previous.TokenType in ASSIGNMENT_OPERATOR_TOKENS then
+    Exit(True);
   case Previous.TokenType of
-    gttArrow, gttLeftBrace, gttSemicolon, gttElse, gttDo,
-    gttBreak, gttContinue:
-      Exit(False);
-    gttReturn:
+    gttLeftParen, gttLeftBracket, gttComma, gttQuestion, gttSpread,
+    gttTemplateHead, gttTemplateMiddle,
+    gttOr, gttAnd, gttNullishCoalescing,
+    gttBitwiseOr, gttBitwiseXor, gttBitwiseAnd,
+    gttEqual, gttNotEqual, gttLooseEqual, gttLooseNotEqual,
+    gttLess, gttLessEqual, gttGreaterEqual, gttLeftShift,
+    gttPlus, gttMinus, gttStar, gttSlash, gttPercent, gttPower,
+    gttInstanceof, gttIn,
+    gttNot, gttBitwiseNot, gttTypeof, gttDelete,
+    gttCase:
+      Exit(True);
+    gttReturn, gttThrow:
       Exit(not HasLineTerminatorBeforePeek);
     gttColon:
       Exit(AState.ColonWasExpression);
   end;
-  Result := True;
+  Result := False;
 end;
 
 procedure TGocciaParser.UpdateScanStateForNonBracketToken(
@@ -16520,7 +16560,8 @@ procedure TGocciaParser.UpdateScanStateForNonBracketToken(
   const APreviousType, ACurrentType: TGocciaTokenType);
 var
   Token: TGocciaToken;
-  InBlockBrace, InForHead: Boolean;
+  InBlockBrace, InForHead, IsForOfOperator: Boolean;
+  ForPhase: TScanForHeadPhase;
 begin
   // A token right after '.', '?.' or '#' is a property or private name: it
   // completes an operand and never opens a statement head.
@@ -16538,7 +16579,9 @@ begin
     (FScanBracketStack[FScanBracketTop - 1].Kind = sbkForHeadParen);
 
   // Track '?' and ':' inside block braces so a ternary's ':' (`c ? 1 : {}`)
-  // is told apart from a switch clause or label (`case 1: {}`).
+  // is told apart from a switch clause or label (`case 1: {}`). A ';' ends
+  // any statement inside a block, so an unpaired '?' (such as an optional
+  // class or interface member) cannot leak across statements.
   AState.ColonWasExpression := False;
   if ACurrentType = gttQuestion then
   begin
@@ -16554,7 +16597,9 @@ begin
       Dec(FScanBracketStack[FScanBracketTop - 1].QuestionDepth);
       AState.ColonWasExpression := True;
     end;
-  end;
+  end
+  else if (ACurrentType = gttSemicolon) and InBlockBrace then
+    FScanBracketStack[FScanBracketTop - 1].QuestionDepth := 0;
 
   // Statement-head keywords whose following '(' ends a statement head rather
   // than a call or grouped expression (`if (c) !/x/`, `while (c) !/x/`,
@@ -16570,6 +16615,74 @@ begin
                (Token.Lexeme = KEYWORD_AWAIT)) then
     AState.PendingHead := sphNone;
 
+  // Advance the `for (...)` head phase at depth 0 and decide whether an
+  // unescaped `of` is the `for...of` operator (after a binding, pattern,
+  // target expression, type assertion or pattern filter) rather than a name.
+  IsForOfOperator := False;
+  if InForHead then
+  begin
+    ForPhase := FScanBracketStack[FScanBracketTop - 1].ForHeadPhase;
+    case ForPhase of
+      fhpStart:
+        if ACurrentType in [gttConst, gttLet, gttVar, gttNew] then
+          ForPhase := fhpDeclKeyword
+        else if ACurrentType in [gttIdentifier, gttFrom, gttAs, gttStatic,
+                 gttThis, gttSuper] then
+          ForPhase := fhpTarget
+        else
+          ForPhase := fhpBody;
+      fhpDeclKeyword:
+        if ACurrentType in [gttIdentifier, gttLet, gttStatic, gttFrom,
+            gttAs, gttThis] then
+          ForPhase := fhpTarget
+        else
+          ForPhase := fhpBody;
+      fhpTarget:
+        if (ACurrentType = gttIdentifier) and not Token.ContainsEscape and
+           (Token.Lexeme = KEYWORD_OF) then
+        begin
+          IsForOfOperator := True;
+          ForPhase := fhpBody;
+        end
+        else if (ACurrentType = gttAs) or
+                ((ACurrentType = gttIdentifier) and not Token.ContainsEscape and
+                 ((Token.Lexeme = KEYWORD_SATISFIES) or
+                  (Token.Lexeme = KEYWORD_IS))) then
+          ForPhase := fhpTargetAssertionStart
+        else if not (ACurrentType in [gttDot, gttOptionalChaining, gttHash,
+                 gttIdentifier]) then
+          ForPhase := fhpBody;
+      fhpTargetAssertionStart:
+        if ACurrentType in [gttSemicolon, gttIn] then
+          ForPhase := fhpBody
+        else if (ACurrentType <> gttTypeof) and
+                not ((ACurrentType = gttIdentifier) and not Token.ContainsEscape and
+                     (Token.Lexeme = KEYWORD_NOT)) then
+          ForPhase := fhpTargetAssertion;
+      fhpTargetAssertion:
+        if ACurrentType in [gttSemicolon, gttIn] then
+          ForPhase := fhpBody
+        else if (ACurrentType = gttAs) or
+                ((ACurrentType = gttIdentifier) and not Token.ContainsEscape and
+                 ((Token.Lexeme = KEYWORD_SATISFIES) or
+                  (Token.Lexeme = KEYWORD_OR) or
+                  (Token.Lexeme = KEYWORD_AND) or
+                  (Token.Lexeme = KEYWORD_NOT))) then
+          ForPhase := fhpTargetAssertionStart
+        else if (ACurrentType = gttIdentifier) and not Token.ContainsEscape and
+                (Token.Lexeme = KEYWORD_OF) and
+                not (APreviousType in ASSIGNMENT_OPERATOR_TOKENS) and
+                not (APreviousType in [gttTypeof, gttLess, gttComma,
+                     gttBitwiseOr, gttBitwiseAnd, gttColon, gttQuestion,
+                     gttArrow, gttExtends]) then
+        begin
+          IsForOfOperator := True;
+          ForPhase := fhpBody;
+        end;
+    end;
+    FScanBracketStack[FScanBracketTop - 1].ForHeadPhase := ForPhase;
+  end;
+
   // Whether ACurrentType completes an operand that a same-line non-null '!'
   // can follow.
   case ACurrentType of
@@ -16582,11 +16695,10 @@ begin
         not HasLineTerminatorBeforePeek;
     gttIdentifier:
       begin
-        if not Token.ContainsEscape and
-           ((Token.Lexeme = KEYWORD_AWAIT) or
-            (Token.Lexeme = KEYWORD_YIELD) or
-            (InForHead and AState.PreviousWasCompleteOperand and
-             (Token.Lexeme = KEYWORD_OF))) then
+        if IsForOfOperator or
+           (not Token.ContainsEscape and
+            ((Token.Lexeme = KEYWORD_AWAIT) or
+             (Token.Lexeme = KEYWORD_YIELD))) then
           AState.PreviousWasCompleteOperand := False
         else
           AState.PreviousWasCompleteOperand := True;
@@ -16604,6 +16716,7 @@ begin
   case ACurrentType of
     gttLeftParen:
       begin
+        AdvanceForHeadOnOperand(AState);
         case AState.PendingHead of
           sphStatementHead:
             PushScanBracket(sbkStatementHeadParen);
@@ -16621,12 +16734,13 @@ begin
       begin
         AState.NeedsOperand := False;
         AState.PreviousWasCompleteOperand :=
-          PopScanBracket(AState, sbkExpressionParen) = sbkExpressionParen;
+          PopScanBracket(AState, sbkStatementHeadParen) = sbkExpressionParen;
         AState.ColonWasExpression := False;
         AState.PendingHead := sphNone;
       end;
     gttLeftBracket:
       begin
+        AdvanceForHeadOnOperand(AState);
         PushScanBracket(sbkBracket);
         AState.NeedsOperand := True;
         AState.PreviousWasCompleteOperand := False;
@@ -16636,13 +16750,14 @@ begin
     gttRightBracket:
       begin
         AState.NeedsOperand := False;
-        PopScanBracket(AState, sbkBracket);
-        AState.PreviousWasCompleteOperand := True;
+        AState.PreviousWasCompleteOperand :=
+          PopScanBracket(AState, sbkBlockBrace) = sbkBracket;
         AState.ColonWasExpression := False;
         AState.PendingHead := sphNone;
       end;
     gttLeftBrace:
       begin
+        AdvanceForHeadOnOperand(AState);
         if IsObjectLiteralBrace(AState) then
           PushScanBracket(sbkObjectBrace)
         else
@@ -16656,7 +16771,7 @@ begin
       begin
         AState.NeedsOperand := False;
         AState.PreviousWasCompleteOperand :=
-          PopScanBracket(AState, sbkObjectBrace) = sbkObjectBrace;
+          PopScanBracket(AState, sbkBlockBrace) = sbkObjectBrace;
         AState.ColonWasExpression := False;
         AState.PendingHead := sphNone;
       end;
@@ -16670,6 +16785,11 @@ begin
       end
       else
       begin
+        if (FScanBracketTop > AState.StackBase) and
+           (FScanBracketStack[FScanBracketTop - 1].Kind = sbkForHeadParen) and
+           (FScanBracketStack[FScanBracketTop - 1].ForHeadPhase in
+            [fhpStart, fhpDeclKeyword, fhpTarget]) then
+          FScanBracketStack[FScanBracketTop - 1].ForHeadPhase := fhpBody;
         AState.NeedsOperand := True;
         AState.PreviousWasCompleteOperand := False;
       end;
@@ -16688,6 +16808,7 @@ end;
 
 procedure TGocciaParser.FinishScanTemplate(var AState: TScanLexicalState);
 begin
+  AdvanceForHeadOnOperand(AState);
   AState.NeedsOperand := False;
   AState.PreviousWasCompleteOperand := True;
   AState.ColonWasExpression := False;

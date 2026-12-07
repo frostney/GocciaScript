@@ -51,4 +51,74 @@ describe("logical not followed by a regular expression in JavaScript scans (guar
 
     expect(f()).toBe("boolean");
   });
+
+  test("after of following a const object destructuring pattern in a for-of head", () => {
+    const s = "x";
+    const f = (a = (() => {
+      for (const { q } of !/[)]/.test(s) ? [{ q: 1 }] : [{ q: 2 }]) return q;
+      return 0;
+    })()) => a;
+
+    expect(f()).toBe(1);
+  });
+
+  test("after of following a let object destructuring pattern in a for-of head", () => {
+    const s = "x";
+    const f = (a = (() => {
+      for (let { q } of !/[)]/.test(s) ? [{ q: 1 }] : [{ q: 2 }]) return q;
+      return 0;
+    })()) => a;
+
+    expect(f()).toBe(1);
+  });
+
+  test("after of following a const array destructuring pattern in a for-of head (guard)", () => {
+    const s = "x";
+    const f = (a = (() => {
+      for (const [q] of !/[)]/.test(s) ? [[1]] : [[2]]) return q;
+      return 0;
+    })()) => a;
+
+    expect(f()).toBe(1);
+  });
+
+  test("after of following a nested object destructuring pattern in a for-of head", () => {
+    const s = "x";
+    const f = (a = (() => {
+      for (const { a: { b } } of !/[)]/.test(s) ? [{ a: { b: 1 } }] : [{ a: { b: 2 } }]) return b;
+      return 0;
+    })()) => a;
+
+    expect(f()).toBe(1);
+  });
+
+  test("after of following a let binding named of in a for-of head", () => {
+    const s = "x";
+    const f = (a = (() => {
+      for (let of of !/[)]/.test(s) ? [1] : [2]) return of;
+      return 0;
+    })()) => a;
+
+    expect(f()).toBe(1);
+  });
+
+  test("after of following an object pattern filter in a for-of head", () => {
+    const s = "x";
+    const f = (a = (() => {
+      for (const x is { q: 1 } of !/[)]/.test(s) ? [{ q: 1 }] : [{ q: 2 }]) return x.q;
+      return 0;
+    })()) => a;
+
+    expect(f()).toBe(1);
+  });
+
+  test("after of following a guarded pattern filter in a for-of head", () => {
+    const s = "x";
+    const f = (a = (() => {
+      for (const x is if (x > 0) of !/[)]/.test(s) ? [1] : [2]) return x;
+      return 0;
+    })()) => a;
+
+    expect(f()).toBe(1);
+  });
 });
