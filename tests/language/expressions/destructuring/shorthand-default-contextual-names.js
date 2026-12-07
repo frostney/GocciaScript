@@ -1,5 +1,5 @@
 /*---
-description: Shorthand properties with default values named async, get, or set in destructuring assignment patterns (ES2026 §13.2.5)
+description: Shorthand properties with default values named async, get, or set in destructuring assignment patterns (ES2026 §13.2.5, §13.15.5)
 features: [destructuring]
 ---*/
 

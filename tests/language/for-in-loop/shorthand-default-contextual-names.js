@@ -1,5 +1,5 @@
 /*---
-description: Shorthand properties with default values named async, get, or set in for...in assignment targets (ES2026 §13.2.5)
+description: Shorthand properties with default values named async, get, or set in for...in assignment targets (ES2026 §13.2.5, §13.15.5, §14.7.5)
 features: [compat-for-in-loop, destructuring]
 ---*/
 
