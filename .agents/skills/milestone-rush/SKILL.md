@@ -213,10 +213,15 @@ item's result is missing or unconfirmed, say so rather than dropping it:
 - event-ledger path and completeness, intervention checkpoints, and unavailable
   telemetry fields;
 - validation and reviewer evidence for final PR heads and integrated default;
-- required additions, deferred follow-ups, blockers, and remaining work;
+- required additions, deferred follow-ups, and blockers;
 - integration destinations, release result and revision/artifact evidence;
 - cleanup or preserved state and milestone closure status.
 
-If the milestone stays open, end with the remaining work and the steps that
-still lead to closure. If the milestone closed, ask in the report whether to run
-`/run-retro`; invoke it only after explicit approval.
+If the milestone stays open, close with the
+[Left open block](../agent-writing/SKILL.md#end-with-a-left-open-block), naming
+the remaining work and the steps that still lead to closure. If the milestone
+closed, ask in the report whether to run `/run-retro` (invoke it only after
+explicit approval) and close with the
+[Left open block](../agent-writing/SKILL.md#end-with-a-left-open-block):
+`Left open: nothing` unless kept worktrees, preserved state, or deferred
+follow-ups remain (the optional retro offer is not an open item).

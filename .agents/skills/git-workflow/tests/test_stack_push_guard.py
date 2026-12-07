@@ -426,9 +426,39 @@ class RewriteTests(unittest.TestCase):
         self.assertEqual(guard.admit_updates(self.admission, "origin", url, "", quiet), ([], []))
 
     def test_missing_gh_refuses(self):
-        with tempfile.TemporaryDirectory() as empty, mock.patch.dict(os.environ, {"PATH": empty}):
-            with self.assertRaisesRegex(guard.GuardError, "gh is not installed"):
+        with tempfile.TemporaryDirectory() as empty, mock.patch.dict(os.environ, {"PATH": empty}), \
+                mock.patch.multiple(guard, MISSING_GRACE=0.3, MISSING_POLL=0.05):
+            started = time.monotonic()
+            with self.assertRaisesRegex(guard.GuardError, "gh is not installed, or still missing from PATH after 0.3s"):
                 guard.github_api("github.com", "repos/example-org/app/pulls")
+        self.assertTrue(0.3 <= time.monotonic() - started < 5)
+
+    def test_a_missing_gh_is_named_rather_than_taken_for_another_command(self):
+        with tempfile.TemporaryDirectory() as empty, mock.patch.dict(os.environ, {"PATH": empty}), \
+                mock.patch.multiple(guard, MISSING_GRACE=0.3, MISSING_POLL=0.05):
+            with self.assertRaisesRegex(guard.GuardError, "gh is not installed, or still missing from PATH after 0.3s"):
+                guard.check_gh_stack("gh")
+
+    def test_gh_on_path_that_cannot_start_refuses_at_once(self):
+        with tempfile.TemporaryDirectory() as directory, mock.patch.dict(os.environ, {"PATH": directory}):
+            gh = Path(directory) / "gh"
+            gh.write_text("#!/nonexistent/sh\n")
+            gh.chmod(0o755)
+            with mock.patch.object(guard.time, "sleep", side_effect=AssertionError("no wait expected")):
+                with self.assertRaisesRegex(guard.GuardError, "gh could not run"):
+                    guard.gh_api("github.com", "repos/example-org/app/pulls")
+
+    def test_gh_relinked_during_the_lookup_is_used(self):
+        # While `brew upgrade` relinks gh, gh is missing from PATH for a few seconds.
+        with tempfile.TemporaryDirectory() as directory, mock.patch.dict(os.environ, {"PATH": directory}):
+            def link_gh(_seconds):
+                gh = Path(directory) / "gh"
+                gh.write_text("#!/bin/sh\necho '[]'\n")
+                gh.chmod(0o755)
+
+            with mock.patch.object(guard.time, "sleep", side_effect=link_gh) as sleep:
+                self.assertEqual(guard.gh_api("github.com", "repos/example-org/app/pulls").stdout.strip(), b"[]")
+            sleep.assert_called_once_with(guard.MISSING_POLL)
 
     def test_new_or_unchanged_branches_need_no_lookup(self):
         admission = guard.validate_admission({**self.admission, "url": "/not/github", "refs": [
@@ -877,6 +907,10 @@ class StandaloneTests(unittest.TestCase):
         only_git = self.root / "only-git"
         only_git.mkdir()
         (only_git / "git").symlink_to(shutil.which("git"))
+        # The installed copy waits a second, not a minute, for a gh an upgrade may be relinking.
+        source = self.helper.read_text()
+        self.assertIn("MISSING_GRACE = 60\n", source)
+        self.helper.write_text(source.replace("MISSING_GRACE = 60\n", "MISSING_GRACE = 1\n", 1))
         result = subprocess.run([sys.executable, str(self.helper), "prepare", "--admission", "-"],
                                 input=json.dumps(admission), capture_output=True, text=True,
                                 env={**os.environ, "PATH": str(only_git)})

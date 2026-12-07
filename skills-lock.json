@@ -5,19 +5,19 @@
       "source": "frostney/known-good-route",
       "sourceType": "github",
       "skillPath": "address-feedback/SKILL.md",
-      "computedHash": "e16a073df4a6f621198014a2d861dceba054cb24b5c8b28055cb98259671d820"
+      "computedHash": "69ddf07b848aae7330c5ad37fba866ed00bd2792995300b5975d75aac3fa04d5"
     },
     "agent-writing": {
       "source": "frostney/known-good-route",
       "sourceType": "github",
       "skillPath": "agent-writing/SKILL.md",
-      "computedHash": "61e6e664d6e8089d16e9cdff393a4b472305d349dfadeed40b01be8f00d3cb90"
+      "computedHash": "52bdcbbe9668d30016cca50e119d8536236ce7ecb688a91e3e0aaf6641d47cc3"
     },
     "code-review": {
       "source": "frostney/known-good-route",
       "sourceType": "github",
       "skillPath": "code-review/SKILL.md",
-      "computedHash": "b21078344ce93e06a668854611893ee2d4c7c8298497f41e1e7dff0f22ed895d"
+      "computedHash": "3ed5ddd2b9b7e748908b46f84db2a99549a1490394241c0719437c4d77f7b607"
     },
     "codebase-design": {
       "source": "mattpocock/skills",
@@ -35,7 +35,7 @@
       "source": "frostney/known-good-route",
       "sourceType": "github",
       "skillPath": "create-pr/SKILL.md",
-      "computedHash": "2ed008092f4631ea5451d17aa4ebb0f93219aa4fe039b536d1d97ead4f3bbf79"
+      "computedHash": "f644ef8269733f841e35a657515eecadf2b83e737c3d080e422d1feb2e89b2c4"
     },
     "create-release": {
       "source": "frostney/known-good-route",
@@ -47,13 +47,13 @@
       "source": "frostney/known-good-route",
       "sourceType": "github",
       "skillPath": "deliver/SKILL.md",
-      "computedHash": "0dfdd078f994ae5b5a62d5dac1b5af66629f39383f16dbb80363d0996db1afd3"
+      "computedHash": "6e4414a682d1e3a1e36ab9ead6a1b30f43503bea2a0cc294dca59c88891429c2"
     },
     "delivery-wait": {
       "source": "frostney/known-good-route",
       "sourceType": "github",
       "skillPath": "delivery-wait/SKILL.md",
-      "computedHash": "4a4ad9648d455384b5d026d2b9c1f477928e5d875e7b87ed1d343e6fb0949196"
+      "computedHash": "68fdbf0585c25dcd1e7b1a01db5ad9e40b391c8ba75a3db69de49b196c2ac193"
     },
     "documentation-writer": {
       "source": "github/awesome-copilot",
@@ -65,7 +65,7 @@
       "source": "mattpocock/skills",
       "sourceType": "github",
       "skillPath": "skills/engineering/domain-modeling/SKILL.md",
-      "computedHash": "6dbd300c37a2af209be0a30d415153d9a22aedd196766b73652bc044f667353b"
+      "computedHash": "5eee729e76933b1d8c6d6fcab9a9fd5f9a78b7187c5e29adb7787a0ce38f03a4"
     },
     "find-skills": {
       "source": "vercel-labs/skills",
@@ -77,7 +77,7 @@
       "source": "frostney/known-good-route",
       "sourceType": "github",
       "skillPath": "git-workflow/SKILL.md",
-      "computedHash": "5e6052ea4759dd4ac847deb055fe4da22852a4927aa8f8b7cdd898cad97ac84e"
+      "computedHash": "bf6a9a083b8223b033c536b9965829bc383fc89c4b346b3e42f81b779561df83"
     },
     "grill-with-docs": {
       "source": "mattpocock/skills",
@@ -89,13 +89,13 @@
       "source": "mattpocock/skills",
       "sourceType": "github",
       "skillPath": "skills/productivity/grilling/SKILL.md",
-      "computedHash": "e40cc1d348f6d935e28f1e24474302d7368f0a400429271a43b35fe154891dc5"
+      "computedHash": "d6b584d4998a7590aca198ba97076fc2a196743625c522c67b5155fff64e4173"
     },
     "handoff": {
       "source": "mattpocock/skills",
       "sourceType": "github",
       "skillPath": "skills/productivity/handoff/SKILL.md",
-      "computedHash": "8ebcf017c0a59681f3c2f1ebf90e32f481954a068181a75151c44aa2c55de4b4"
+      "computedHash": "81d73eb4ca50100609ff091154ff1e5916dc7c5b8a4b63d4c26b19d57a121f28"
     },
     "implement": {
       "source": "frostney/known-good-route",
@@ -113,7 +113,7 @@
       "source": "frostney/known-good-route",
       "sourceType": "github",
       "skillPath": "milestone-rush/SKILL.md",
-      "computedHash": "3df634ffc955655be70780d34039247f60db49334c863b0fdb3a70e04a80fa17"
+      "computedHash": "92ab81579bc17098913167c7878a59fd711f41a966b49e38e4331deaaed151b4"
     },
     "native-nostalgia-stack": {
       "source": "frostney/known-good-route",

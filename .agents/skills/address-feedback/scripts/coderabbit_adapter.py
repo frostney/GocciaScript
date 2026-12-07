@@ -1686,6 +1686,8 @@ def main() -> int:
             deadline = parse_deadline(args.deadline)
             args.head = commit_sha(args.head)
         gh = Gh(metrics)
+        if args.command != "status":
+            gh.halt = lambda: time.time() >= deadline
         root = api_root(gh)
         if args.command == "status":
             lock = lock_status(root, owner)

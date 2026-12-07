@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import shutil
 import subprocess
 import queue
 import sys
@@ -20,9 +21,41 @@ import uuid
 
 sys.dont_write_bytecode = True  # Keep installed skill trees free of __pycache__.
 
+# Homebrew unlinks a formula's old version before it links the new one, so
+# while `brew upgrade` replaces gh, gh is missing from PATH for a few seconds.
+# A program still missing after MISSING_GRACE seconds is taken to be absent.
+MISSING_GRACE = 60
+MISSING_POLL = 1
+
 
 class GuardError(RuntimeError):
     pass
+
+
+def run_present(command, **options):
+    """subprocess.run(COMMAND), waiting up to MISSING_GRACE seconds while its program is missing from PATH.
+
+    Raises FileNotFoundError once that time has passed, or when a second
+    start in a row fails with the program on PATH: something else is
+    missing, such as the working directory or a script's interpreter.
+    """
+    give_up = time.monotonic() + MISSING_GRACE
+    found = False
+    while True:
+        try:
+            return subprocess.run(command, **options)
+        except FileNotFoundError:
+            if shutil.which(command[0]) is not None:
+                # It may have been linked just after the failed start.
+                if found:
+                    raise
+                found = True
+                continue
+            found = False
+            left = give_up - time.monotonic()
+            if left <= 0:
+                raise
+            time.sleep(min(MISSING_POLL, left))
 
 
 def encode(value):
@@ -214,10 +247,13 @@ def github_repository(url):
 
 def gh_api(host, path, *fields):
     try:
-        return subprocess.run(["gh", "api", "--hostname", host, path, *fields], stdin=subprocess.DEVNULL,
-                              capture_output=True, timeout=60)
-    except FileNotFoundError:
-        raise GuardError("gh is not installed; it checks the pull requests whose head would change") from None
+        return run_present(["gh", "api", "--hostname", host, path, *fields], stdin=subprocess.DEVNULL,
+                           capture_output=True, timeout=60)
+    except FileNotFoundError as error:
+        if shutil.which("gh") is not None:
+            raise GuardError(f"gh could not run: {error}; it checks the pull requests whose head would change") from None
+        raise GuardError(f"gh is not installed, or still missing from PATH after {MISSING_GRACE}s; "
+                         "it checks the pull requests whose head would change") from None
     except (OSError, subprocess.TimeoutExpired) as error:
         raise GuardError(f"GitHub lookup failed: {path}: {error}") from None
 
@@ -866,6 +902,20 @@ POSITIVE_NUMBER = re.compile(r"[1-9][0-9]*")
 ATOI_NUMBER = re.compile(r"[+-]?[0-9]+")
 
 
+def check_gh_stack(program):
+    """Refuse PROGRAM unless `PROGRAM stack --version` names the gh-stack extension."""
+    try:
+        version = run_present([program, "stack", "--version"], capture_output=True, text=True)
+    except FileNotFoundError:
+        if shutil.which(program) is None:
+            raise GuardError(f"{program} is not installed, or still missing from PATH after {MISSING_GRACE}s") from None
+        version = None
+    except OSError:
+        version = None
+    if version is None or version.returncode or not GH_STACK_IDENTITY.fullmatch(version.stdout.strip()):
+        raise GuardError("command is not the gh-stack extension")
+
+
 def validate_native_command(command, admission):
     if len(command) < 3 or Path(command[0]).name != "gh" or command[1] != "stack":
         raise GuardError("run requires an explicit native gh stack command")
@@ -942,12 +992,7 @@ def main(argv=None):
         raise GuardError("prepare does not execute a command")
     if args.operation == "run":
         validate_native_command(command, admission)
-        try:
-            version = subprocess.run([command[0], "stack", "--version"], capture_output=True, text=True)
-        except OSError:
-            version = None
-        if version is None or version.returncode or not GH_STACK_IDENTITY.fullmatch(version.stdout.strip()):
-            raise GuardError("command is not the gh-stack extension")
+        check_gh_stack(command[0])
     prepared = prepare(admission)
     if args.operation == "prepare":
         print(json.dumps(prepared))
@@ -959,7 +1004,7 @@ def main(argv=None):
     streamer = threading.Thread(target=stream_log, args=(log, done), daemon=True)
     streamer.start()
     try:
-        result = subprocess.run(command, cwd=admission["directory"],
+        result = run_present(command, cwd=admission["directory"],
                                 env={**os.environ, **prepared["configuration"], STREAMED: "1"})
     finally:
         done.set()

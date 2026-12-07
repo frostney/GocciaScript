@@ -52,7 +52,9 @@ runs GitHub Actions on the head, and one `--check` for each commit status or
 other app's check on it. Where nothing runs in Actions, or policy declares an
 Actions workflow advisory, name every other check with `--check` instead,
 because `--all-workflows` waits for a run to appear and counts every
-workflow. A `recoverable` result names a cancelled duplicate run that GitHub
+workflow. A `changed` result naming a merge conflict goes to `/update-pr` to
+resolve it; see `delivery-wait`'s [Results](../../delivery-wait/SKILL.md#results).
+A `recoverable` result names a cancelled duplicate run that GitHub
 counts in place of an older run that passed: rerun it with the command the
 result gives and await `checks-terminal` again on the same head, one rerun
 at a time when it names several. A `stalled` result means GitHub started no
