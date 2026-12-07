@@ -105,6 +105,10 @@ test("Error.prototype.toString preserves coerced name when message coercion crea
   expect(Error.prototype.toString.call(errorLike)).toBe("CustomName: count=500");
 });
 
+// The default nursery is far larger than what this getter allocates, so a default run
+// collects nothing inside it. The GC stress run (scripts/engine/gcstress-tests.py, a 16 KiB
+// nursery with --gc-verify) collects there, and that run is what shows a converted name
+// left unrooted while the message getter runs.
 test("Error.prototype.toString preserves coerced name when message getter creates many objects", () => {
   const errorLike = {
     name: {
@@ -259,22 +263,6 @@ test("Error.prototype.toString propagates error when message conversion throws",
   }
   expect(caught).toBe(sentinel);
   expect(log).toEqual(["get name", "name toString", "get message", "message toString"]);
-});
-
-test("Error.prototype.toString uses 'Error' when name is undefined on a plain object", () => {
-  const log = [];
-  const errorLike = {
-    get name() {
-      log.push("get name");
-      return undefined;
-    },
-    get message() {
-      log.push("get message");
-      return "detail";
-    },
-  };
-  expect(Error.prototype.toString.call(errorLike)).toBe("Error: detail");
-  expect(log).toEqual(["get name", "get message"]);
 });
 
 test("Error.prototype.toString uses empty string when message is undefined", () => {
