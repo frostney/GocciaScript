@@ -852,8 +852,26 @@
     return r;
   }
   const hexValue = (c) => (c >= 0x30 && c <= 0x39 ? c - 0x30 : c >= 0x41 && c <= 0x46 ? c - 0x37 : c >= 0x61 && c <= 0x66 ? c - 0x57 : -1);
+  // WHATWG URL §4.4: leading C0 controls and spaces are trimmed and ASCII tabs/newlines are removed before checking
+  // the scheme, so reading the scheme here spares every network fetch a URL object that was built and dropped.
+  const DATA_SCHEME = 'data:';
+  function hasDataScheme(url) {
+    let i = 0;
+    const len = url.length;
+    while (i < len && StringPrototypeCharCodeAt(url, i) <= 0x20) i++;
+    let matched = 0;
+    while (i < len && matched < DATA_SCHEME.length) {
+      const code = StringPrototypeCharCodeAt(url, i++);
+      if (code === 0x09 || code === 0x0a || code === 0x0d) continue;
+      const lower = code >= 0x41 && code <= 0x5a ? code + 0x20 : code;
+      if (lower !== StringPrototypeCharCodeAt(DATA_SCHEME, matched)) return false;
+      matched++;
+    }
+    return matched === DATA_SCHEME.length;
+  }
   // the URL serialized without its fragment when its scheme is data, else null
   function dataURLOf(url) {
+    if (!hasDataScheme(url)) return null;
     let parsed;
     try { parsed = new URLCtor(url); } catch { return null; }
     if (urlProtocol(parsed) !== 'data:') return null;
