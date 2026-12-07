@@ -59,6 +59,9 @@ const primitiveBox = (n) => ({
   },
 });
 
+const freshString = (head, tail) => head + tail;
+const freshBigInt = (base, delta) => base + delta;
+
 describe("operator operands under collection", () => {
   test("multiplication keeps the other operand alive", () => {
     // The clincher: if the surviving operand were the hook's own value these
@@ -121,6 +124,98 @@ describe("operator operands under collection", () => {
     expect(7 == box(5)).toBe(false);
     expect(box(5) != 7).toBe(true);
     expect(box(5) == "5").toBe(true);
+  });
+
+  test("loose equality keeps a runtime string operand alive with valueOf", () => {
+    expect(box("ab1") == freshString("a", "b1")).toBe(true);
+    expect(freshString("a", "b2") == box("ab2")).toBe(true);
+    expect(box("ab3") != freshString("a", "b3")).toBe(false);
+    expect(freshString("a", "b4") != box("ab4")).toBe(false);
+  });
+
+  test("loose equality keeps a runtime string operand alive with toString", () => {
+    expect(stringBox("cd1") == freshString("c", "d1")).toBe(true);
+    expect(freshString("c", "d2") == stringBox("cd2")).toBe(true);
+    expect(stringBox("cd3") != freshString("c", "d3")).toBe(false);
+    expect(freshString("c", "d4") != stringBox("cd4")).toBe(false);
+  });
+
+  test("loose equality keeps a runtime string operand alive with Symbol.toPrimitive", () => {
+    expect(primitiveBox("ef1") == freshString("e", "f1")).toBe(true);
+    expect(freshString("e", "f2") == primitiveBox("ef2")).toBe(true);
+    expect(primitiveBox("ef3") != freshString("e", "f3")).toBe(false);
+    expect(freshString("e", "f4") != primitiveBox("ef4")).toBe(false);
+  });
+
+  test("loose equality keeps a runtime BigInt operand alive with valueOf", () => {
+    expect(box(42n) == freshBigInt(40n, 2n)).toBe(true);
+    expect(freshBigInt(40n, 3n) == box(43n)).toBe(true);
+    expect(box(44n) != freshBigInt(40n, 4n)).toBe(false);
+    expect(freshBigInt(40n, 5n) != box(45n)).toBe(false);
+  });
+
+  test("loose equality keeps a runtime BigInt operand alive with toString", () => {
+    expect(stringBox("46") == freshBigInt(40n, 6n)).toBe(true);
+    expect(freshBigInt(40n, 7n) == stringBox("47")).toBe(true);
+    expect(stringBox("48") != freshBigInt(40n, 8n)).toBe(false);
+    expect(freshBigInt(40n, 9n) != stringBox("49")).toBe(false);
+  });
+
+  test("loose equality keeps a runtime BigInt operand alive with Symbol.toPrimitive", () => {
+    expect(primitiveBox(50n) == freshBigInt(40n, 10n)).toBe(true);
+    expect(freshBigInt(40n, 11n) == primitiveBox(51n)).toBe(true);
+    expect(primitiveBox(52n) != freshBigInt(40n, 12n)).toBe(false);
+    expect(freshBigInt(40n, 13n) != primitiveBox(53n)).toBe(false);
+  });
+
+  test("loose equality keeps a runtime operand alive across cross-type coercions", () => {
+    expect(box(42) == freshString("4", "2")).toBe(true);
+    expect(freshString("4", "3") == box(43)).toBe(true);
+    expect(box(44) == freshBigInt(40n, 4n)).toBe(true);
+    expect(freshBigInt(40n, 5n) == box(45)).toBe(true);
+    expect(box(true) == freshString("0", "1")).toBe(true);
+    expect(freshBigInt(0n, 1n) == box(true)).toBe(true);
+    expect(box(56n) == freshString("5", "6")).toBe(true);
+    expect(freshString("5", "7") == box(57n)).toBe(true);
+  });
+
+  test("throwing out of a loose equality coercion hook keeps the outer operand alive", () => {
+    const thrower = {
+      valueOf() {
+        collect();
+        throw new Error("from loose equality valueOf");
+      },
+    };
+    const outerLeft = {
+      valueOf() {
+        let threwLeft = false;
+        try {
+          // eslint-disable-next-line no-unused-expressions
+          thrower == freshString("x", "1");
+        } catch (e) {
+          threwLeft = e.message === "from loose equality valueOf";
+        }
+        expect(threwLeft).toBe(true);
+        collect();
+        return "ok1";
+      },
+    };
+    const outerRight = {
+      valueOf() {
+        let threwRight = false;
+        try {
+          // eslint-disable-next-line no-unused-expressions
+          freshBigInt(1n, 2n) == thrower;
+        } catch (e) {
+          threwRight = e.message === "from loose equality valueOf";
+        }
+        expect(threwRight).toBe(true);
+        collect();
+        return "ok2";
+      },
+    };
+    expect(outerLeft == freshString("o", "k1")).toBe(true);
+    expect(freshString("o", "k2") == outerRight).toBe(true);
   });
 
   test("bitwise and shift operators keep the other operand alive", () => {
