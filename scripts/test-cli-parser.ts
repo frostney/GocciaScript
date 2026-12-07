@@ -4290,4 +4290,64 @@ console.log("Class expression reserved-word names...");
   }
 }
 
+// -- Class named implements stays a strict-mode SyntaxError --------------------
+
+console.log("Class named implements rejections...");
+{
+  const cases: ReadonlyArray<readonly [string, string, number, readonly string[]]> = [
+    ["class implements {}\n", "class declaration named implements", 7, []],
+    ["const C = class implements {};\n", "class expression named implements", 17, []],
+    [
+      "export default class implements {}\n",
+      "default-exported class named implements",
+      22,
+      ["--source-type=module"],
+    ],
+    [
+      "class B {} class implements extends B {}\n",
+      "class declaration named implements with extends",
+      18,
+      [],
+    ],
+    [
+      "class B {} const C = class implements extends B {};\n",
+      "class expression named implements with extends",
+      28,
+      [],
+    ],
+    [
+      "class B {} export default class implements extends B {}\n",
+      "default-exported class named implements with extends",
+      33,
+      ["--source-type=module"],
+    ],
+    [
+      "class implements I {}\n",
+      "class declaration with implements and no name",
+      7,
+      [],
+    ],
+    [
+      "const C = class implements<T> {};\n",
+      "class expression named implements with type parameters",
+      17,
+      [],
+    ],
+    [
+      "const C = class \\u0069mplements I {};\n",
+      "class expression with escaped implements",
+      17,
+      [],
+    ],
+  ];
+
+  for (const [source, desc, column, args] of cases) {
+    assertSyntaxError(source, desc, [...args], {
+      messageIncludes: "Strict mode code must not bind reserved word 'implements'",
+      line: 1,
+      column,
+    });
+  }
+}
+
 console.log("\nAll test-cli-parser.ts tests passed.");

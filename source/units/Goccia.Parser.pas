@@ -7141,9 +7141,12 @@ begin
   Column := Previous.Column;
 
   // Class name is optional in class expressions; any identifier name other than
-  // `extends` goes through ConsumeClassBindingName so contextual words (`from`,
+  // `extends` or an `implements` clause (`implements` followed by an identifier
+  // name) goes through ConsumeClassBindingName so contextual words (`from`,
   // `as`) are accepted and reserved words fail with the declaration diagnostic.
-  if IsIdentifierNameToken(Peek.TokenType) and not Check(gttExtends) then
+  if IsIdentifierNameToken(Peek.TokenType) and not Check(gttExtends) and
+     not (CheckUnescapedIdentifierKeyword(KEYWORD_IMPLEMENTS) and
+       CheckNextIdentifierBindingWithLexicalGoal(DefaultLexicalGoal)) then
     Name := ConsumeClassBindingName('Expected class name',
       SSuggestProvideClassName).Lexeme
   else
