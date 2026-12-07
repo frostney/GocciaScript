@@ -1,6 +1,6 @@
-// One coarse step allocates about 200 bytes, so this many steps reach the end of a nursery
-// of up to about 256 MiB. The loops stop at the collection, so a smaller nursery costs only
-// the steps it needs.
+// One coarse step allocates 208 bytes on a 64-bit target, so this many steps reach the end of
+// a nursery of up to about 277 MiB. The loops stop at the collection, so a smaller nursery
+// costs only the steps it needs.
 const coarseSteps = new Uint8Array(1400000);
 const fineSteps = new Uint8Array(64);
 const one = 1n;
