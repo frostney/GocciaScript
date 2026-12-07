@@ -59,9 +59,20 @@ const nextConfig = {
       },
     ];
   },
+  // Next matches these keys against a route's path as globs that may match
+  // part of it, so a bare "/api/test" also took the /api/test262/* routes and
+  // their 130 MB of engines; "/api/test/**" matches the route itself only.
   outputFileTracingIncludes: {
-    "/api/execute": ["./vendor/**"],
-    "/api/test": ["./vendor/**"],
+    "/api/execute/**": ["./vendor/**"],
+    "/api/test/**": ["./vendor/**"],
+  },
+  // No API route handler reads `public/` (its 130 MB of playground engines are
+  // static files; `/install`, which is not under `/api`, reads `install.sh`),
+  // so an accidental whole-project trace cannot carry it into an API function
+  // and over Vercel's 250 MB limit (#2661). `scripts/check-function-traces.ts`
+  // checks every API route's trace after each build.
+  outputFileTracingExcludes: {
+    "/api/**": ["./public/**"],
   },
   // The documentation collection deliberately lives one level above the
   // Next.js package. Turbopack otherwise refuses to resolve those files.
