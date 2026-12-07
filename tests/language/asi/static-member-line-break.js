@@ -375,4 +375,28 @@ describe("class members named static or accessor under ASI", () => {
     expect(instance.accessor).toBeUndefined();
     expect(instance.x).toBe(109);
   });
+
+  test("static accessor followed by line break keeps its line-break restriction", () => {
+    class C {
+      static accessor
+      x = 113
+    }
+    const instance = new C();
+    expect(Object.keys(C)).toEqual(["accessor"]);
+    expect(C.accessor).toBeUndefined();
+    expect(Object.keys(instance)).toEqual(["x"]);
+    expect(instance.x).toBe(113);
+  });
+
+  test("method named accessor with parameter list on next line", () => {
+    class C {
+      accessor
+      () {
+        return 127;
+      }
+    }
+    const instance = new C();
+    expect(instance.accessor()).toBe(127);
+    expect(Object.keys(instance)).toEqual([]);
+  });
 });
