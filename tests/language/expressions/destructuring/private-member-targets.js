@@ -494,7 +494,7 @@ describe("private member destructuring targets with defaults", () => {
   });
 });
 
-describe("private member destructuring target guards", () => {
+describe("private member destructuring targets without defaults", () => {
   test("assigns array rest target to a private member", () => {
     class Box {
       #x = null;

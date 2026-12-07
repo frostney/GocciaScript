@@ -82,7 +82,7 @@ describe("type assertions on private member destructuring targets with defaults"
     expect(new Box().run()).toBe(4);
   });
 
-  test("public member target with non-null assertion and default guard", () => {
+  test("public member target with a non-null assertion uses the default when the element is absent", () => {
     class Box {
       x: number | undefined = 0;
 
@@ -95,7 +95,7 @@ describe("type assertions on private member destructuring targets with defaults"
     expect(new Box().run()).toBe(5);
   });
 
-  test("public member target with parenthesized as assertion and default guard", () => {
+  test("public member target with a parenthesized as assertion uses the default when the element is absent", () => {
     class Box {
       x: number | undefined = 0;
 
