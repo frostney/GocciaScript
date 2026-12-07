@@ -993,3 +993,40 @@ test("Object.defineProperty defines a deleted class length or name again on an e
   expect(K.length).toBe(3);
   expect(K.name).toBe("Again");
 });
+
+test("Object.defineProperty on array length calls valueOf twice across a collection", () => {
+  const arr = [1, 2, 3, 4, 5];
+  let calls = 0;
+  const value = {
+    valueOf() {
+      calls++;
+      Goccia.gc();
+      return 3;
+    },
+  };
+  Object.defineProperty(arr, "length", { value });
+  expect(arr.length).toBe(3);
+  expect(arr[2]).toBe(3);
+  expect(arr[3]).toBeUndefined();
+  expect(calls).toBe(2);
+});
+
+test("Object.defineProperty on array length from a value getter survives a collection during valueOf", () => {
+  const arr = [1, 2, 3, 4, 5];
+  let calls = 0;
+  Object.defineProperty(arr, "length", {
+    get value() {
+      return {
+        valueOf() {
+          calls++;
+          Goccia.gc();
+          return 2;
+        },
+      };
+    },
+  });
+  expect(arr.length).toBe(2);
+  expect(arr[1]).toBe(2);
+  expect(arr[2]).toBeUndefined();
+  expect(calls).toBe(2);
+});

@@ -150,7 +150,7 @@ begin
     end;
     D.HasSet := True; D.Set_ := T;
   end;
-  { the rooted copies were for the Gets in between; the values stay reachable through the descriptor object }
+  { the rooted copies were for the Gets in between; the caller must root D's values before its next allocation }
   if D.HasGet then D.Get := RootAt(TempTop - 1);
   if D.HasValue then D.Value := RootAt(TempTop - 1 - Ord(D.HasGet));
   PopRoots(1 + Ord(D.HasValue) + Ord(D.HasGet));
@@ -272,10 +272,13 @@ function GetOwnPropertyV0(O: TValue; Key: PStr; var D: TPropDesc; var Found: Boo
 
 { 10.4.4.1 a mapped arguments object's [[GetOwnProperty]]: a mapped index's value is the parameter's }
 function GetOwnPropertyV(O: TValue; Key: PStr; var D: TPropDesc; var Found: Boolean): Boolean;
-var U: PUpval; Idx: Int64;
+var U: PUpval; Idx: Int64; MappedArgs: Boolean;
 begin
+  { check before GetOwnPropertyV0, which can collect and move O for other kinds (proxies, deferred namespaces,
+    BigInt typed arrays, string objects, function prototypes); okArgumentsOrd never allocates there }
+  MappedArgs := IsObject(O) and (ObjOf(O)^.OKind = okArgumentsOrd);
   Result := GetOwnPropertyV0(O, Key, D, Found);
-  if Result and Found and IsObject(O) and (ObjOf(O)^.OKind = okArgumentsOrd) then
+  if Result and Found and MappedArgs then
   begin
     U := ArgsMapCell(ObjOf(O), Key, Idx);
     if U <> nil then D.Value := ArgsMapGet(U);
@@ -481,13 +484,14 @@ begin
     if D.HasWritable and not D.Writable then P^.OFlags := P^.OFlags or ofLenReadOnly or ofElemGuard;
     Exit(True);
   end;
-  PushRoot(O);
-  if not ToNumberV(D.Value, D1) or not ToNumberV(D.Value, D2) then begin PopRoots(1); Exit(False); end;
+  { 10.4.2.4 steps 3-4: both conversions run ToPrimitive on D.Value, so root it across the first conversion }
+  PushRoot(O); PushRoot(D.Value);
+  if not ToNumberV(D.Value, D1) or not ToNumberV(RootAt(TempTop - 1), D2) then begin PopRoots(2); Exit(False); end;
   { the conversions ran the value's valueOf, which may have failed a write of its own: this define's refusals below
     are read-only ones }
   SetFailReason := sfReadOnly;
-  O := RootAt(TempTop - 1);
-  PopRoots(1);
+  O := RootAt(TempTop - 2);
+  PopRoots(2);
   if IsNaN(D2) or (D2 < 0) or (D2 > 4294967295.0) or (Frac(D2) <> 0) or (D1 <> D2) then
     Exit(ThrowError('RangeError', 'Invalid array length'));
   P := ObjOf(O);
@@ -588,6 +592,7 @@ end;
 
 function DefineOwnPropertyV(O: TValue; Key: PStr; const DIn: TPropDesc; var Ok: Boolean): Boolean;
 var P: PObj; Cur, M, D: TPropDesc; Found, Mapped: Boolean; Idx, MappedIdx: Int64; Ext: Boolean; Dbl: Double;
+  CurVal: TValue;
 begin
   D := DIn;
   Ok := False;
@@ -598,7 +603,11 @@ begin
   { 10.4.6.6 a namespace's string key: no change but to what it already is }
   if (P^.OKind = okModuleNS) and ((Key^.Hdr.Extra and kfSymbol) = 0) then
   begin
-    if not GetOwnPropertyV(O, Key, Cur, Found) then Exit(False);
+    { GetOwnPropertyV on a deferred namespace evaluates its module, which can collect and move D.Value }
+    PushRoot(D.Value);
+    if not GetOwnPropertyV(O, Key, Cur, Found) then begin PopRoots(1); Exit(False); end;
+    D.Value := RootAt(TempTop - 1);
+    PopRoots(1);
     if not Found then Exit(True);
     if (D.HasConfigurable and D.Configurable) or (D.HasEnumerable and not D.Enumerable) or IsAccessorDesc(D) or
        (D.HasWritable and not D.Writable) then Exit(True);
@@ -621,7 +630,16 @@ begin
     begin
       { ValidateAndApplyPropertyDescriptor against the current non-writable, non-configurable element }
       if (D.HasConfigurable and D.Configurable) or (D.HasEnumerable and not D.Enumerable) or IsAccessorDesc(D) or
-         (D.HasWritable and D.Writable) or (D.HasValue and not SameValueV(D.Value, TAGet(P, Idx))) then Exit(True);
+         (D.HasWritable and D.Writable) then Exit(True);
+      if D.HasValue then
+      begin
+        { TAGet allocates a BigInt for BigInt64Array / BigUint64Array and can collect, moving D.Value }
+        PushRoot(D.Value);
+        CurVal := TAGet(P, Idx);
+        D.Value := RootAt(TempTop - 1);
+        PopRoots(1);
+        if not SameValueV(D.Value, CurVal) then Exit(True);
+      end;
       Ok := True;
       Exit(True);
     end;

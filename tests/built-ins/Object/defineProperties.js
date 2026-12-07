@@ -161,3 +161,19 @@ test("Object.defineProperties throws for non-empty string Properties", () => {
   expect(() => Object.defineProperties(target, "hello")).toThrow(TypeError);
   expect(Object.keys(target)).toEqual([]);
 });
+
+test("Object.defineProperties defines array length when valueOf triggers a collection", () => {
+  const arr = [1, 2, 3, 4, 5];
+  let calls = 0;
+  const value = {
+    valueOf() {
+      calls++;
+      Goccia.gc();
+      return 3;
+    },
+  };
+  Object.defineProperties(arr, { length: { value } });
+  expect(arr.length).toBe(3);
+  expect(arr[3]).toBeUndefined();
+  expect(calls).toBe(2);
+});

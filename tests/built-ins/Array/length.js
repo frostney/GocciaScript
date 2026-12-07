@@ -87,3 +87,29 @@ test("a length on the prototype chain does not shadow an array's own length", ()
   });
   expect(lengthOf(array)).toBe(3);
 });
+
+test("defining length keeps calling the original valueOf after a collection and fresh allocation", () => {
+  const array = [1, 2, 3, 4, 5];
+  let originalCalls = 0;
+  let otherCalls = 0;
+  let other = null;
+  Goccia.gc();
+  const value = {
+    valueOf() {
+      originalCalls++;
+      Goccia.gc();
+      other = {
+        valueOf() {
+          otherCalls++;
+          return 3;
+        },
+      };
+      return 3;
+    },
+  };
+  Object.defineProperty(array, "length", { value });
+  expect(array.length).toBe(3);
+  expect(originalCalls).toBe(2);
+  expect(otherCalls).toBe(0);
+  expect(other !== null).toBe(true);
+});

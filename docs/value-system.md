@@ -179,7 +179,7 @@ The prototype is part of the shape: `ProtoOf` reads `Shape^.Proto`, and `SetProt
 | `PreventExtensionsV` | `[[PreventExtensions]]` |
 | `OwnPropertyKeysV` | `[[OwnPropertyKeys]]` |
 
-A descriptor is a `TPropDesc` record with a `Has*` flag per field, so "absent" and "false" stay distinct, and redefining an existing property keeps the attributes the new descriptor leaves out. `Object.defineProperty` and `Reflect.defineProperty` share this path. The descriptor's values are rooted by the caller.
+A descriptor is a `TPropDesc` record with a `Has*` flag per field, so "absent" and "false" stay distinct, and redefining an existing property keeps the attributes the new descriptor leaves out. `Object.defineProperty` and `Reflect.defineProperty` share this path. Because `Value`, `Get` and `Set_` are plain copies in the record, a caller that keeps a descriptor across an allocation roots those fields itself (as `ObjectDefineProperties` does), and `DefineOwnPropertyV` and its helpers root the fields they still read across any operation that can allocate or run script code.
 
 `Object.freeze` and `Object.seal` call `SetIntegrityLevel`; `Object.isFrozen` and `Object.isSealed` call `TestIntegrityLevel`, which checks the object's actual state, so an object made non-extensible with only non-writable, non-configurable properties is frozen without `freeze`.
 
