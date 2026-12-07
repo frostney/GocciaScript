@@ -1189,6 +1189,16 @@ console.log("Statement-leading await/async before `/`...");
     ["malformed export async / 2 reports export syntax error, not unterminated regex",
       "export async / 2;\n", ["--source-type=module"],
       'Expected "{", "const", "let", or "var" after "export"', 1, 8],
+    // A line that starts with `/` continues the awaited expression, so this
+    // awaits `using / 2 /`, which has no right operand.
+    ["await using, a line break, then /2/; in an async arrow body",
+      "const f = async () => {\n  await using\n  /2/;\n};\n", [],
+      "Expected expression", 3, 6],
+    // In a Script `await` is a name, so `await of` starts a for-of head whose
+    // target is that name, and the `;` is where an expression is missing.
+    ["for (await of; false; ) at the top level of an explicit Script",
+      "for (await of; false; ) {}\n", ["--source-type=script", "--compat-traditional-for-loop"],
+      "Expected expression", 1, 14],
   ] as const) {
     const { exitCode, json } = runLoaderJson(source, [...args]);
     if (exitCode !== 1 || json.error?.type !== "SyntaxError" || json.error?.message !== message ||
