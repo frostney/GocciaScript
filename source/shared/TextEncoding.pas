@@ -29,6 +29,14 @@ function UTF8LengthWithReplacement(const AText: string;
   UTF8LengthWithReplacement counts for the same range. }
 procedure WriteUTF8WithReplacement(const AText: string;
   const AFirst, AStop: Integer; const ABytes: TBytes; var AOffset: SizeInt);
+{ The number of UTF-8 bytes the ACount UTF-16 code units at AChars encode to,
+  an unpaired surrogate counting as U+FFFD (3 bytes), as TextEncoder counts
+  them. }
+function UTF8CharsLength(const AChars: PWideChar; const ACount: SizeInt): SizeInt;
+{ Writes the ACount UTF-16 code units at AChars as UTF-8 at ADest, an unpaired
+  surrogate as U+FFFD; ADest has room for the length UTF8CharsLength counts. }
+procedure WriteUTF8Chars(const AChars: PWideChar; const ACount: SizeInt;
+  const ADest: PByte);
 function TryEncodeUTF8(const AText: string; out ABytes: TBytes;
   out AErrorOffset: Integer): Boolean;
 function TryEncodeUTF8NullTerminated(const AText: string; out ABytes: TBytes;
@@ -367,6 +375,83 @@ begin
     end;
   end;
   AOffset := Output;
+end;
+
+function UTF8CharsLength(const AChars: PWideChar; const ACount: SizeInt): SizeInt;
+var
+  CodeUnit: Cardinal;
+  Index: SizeInt;
+begin
+  Result := 0;
+  Index := 0;
+  while Index < ACount do
+  begin
+    CodeUnit := Ord(AChars[Index]);
+    if CodeUnit <= $7F then
+      Inc(Result)
+    else if CodeUnit <= $7FF then
+      Inc(Result, 2)
+    else if (CodeUnit >= $D800) and (CodeUnit <= $DBFF) and
+      (Index + 1 < ACount) and IsLowSurrogate(AChars[Index + 1]) then
+    begin
+      Inc(Result, 4);
+      Inc(Index);
+    end
+    else
+      Inc(Result, 3);
+    Inc(Index);
+  end;
+end;
+
+procedure WriteUTF8Chars(const AChars: PWideChar; const ACount: SizeInt;
+  const ADest: PByte);
+var
+  CodePoint: Cardinal;
+  Index, Output: SizeInt;
+begin
+  Output := 0;
+  Index := 0;
+  while Index < ACount do
+  begin
+    CodePoint := Ord(AChars[Index]);
+    Inc(Index);
+    if CodePoint <= $7F then
+    begin
+      ADest[Output] := Byte(CodePoint);
+      Inc(Output);
+      Continue;
+    end;
+    if (CodePoint >= $D800) and (CodePoint <= $DBFF) and (Index < ACount) and
+      IsLowSurrogate(AChars[Index]) then
+    begin
+      CodePoint := $10000 + ((CodePoint - $D800) shl 10) +
+        Cardinal(Ord(AChars[Index]) - $DC00);
+      Inc(Index);
+    end
+    else if (CodePoint >= $D800) and (CodePoint <= $DFFF) then
+      CodePoint := $FFFD;
+    if CodePoint <= $7FF then
+    begin
+      ADest[Output] := $C0 or Byte(CodePoint shr 6);
+      ADest[Output + 1] := $80 or Byte(CodePoint and $3F);
+      Inc(Output, 2);
+    end
+    else if CodePoint <= $FFFF then
+    begin
+      ADest[Output] := $E0 or Byte(CodePoint shr 12);
+      ADest[Output + 1] := $80 or Byte((CodePoint shr 6) and $3F);
+      ADest[Output + 2] := $80 or Byte(CodePoint and $3F);
+      Inc(Output, 3);
+    end
+    else
+    begin
+      ADest[Output] := $F0 or Byte(CodePoint shr 18);
+      ADest[Output + 1] := $80 or Byte((CodePoint shr 12) and $3F);
+      ADest[Output + 2] := $80 or Byte((CodePoint shr 6) and $3F);
+      ADest[Output + 3] := $80 or Byte(CodePoint and $3F);
+      Inc(Output, 4);
+    end;
+  end;
 end;
 
 { Writes AText[1..AStop - 1] as UTF-8 into ABytes, which holds exactly the

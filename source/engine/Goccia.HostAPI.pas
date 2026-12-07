@@ -636,35 +636,13 @@ begin
   Result := True;
 end;
 
-{ the UTF-8 bytes of N code units at P, as TextEncoder encodes them (a lone surrogate: U+FFFD's three) }
-function Utf8Count(P: PWideChar; N: Integer): Int64;
-var I: Integer; C: Word;
-begin
-  Result := 0;
-  I := 0;
-  while I < N do
-  begin
-    C := Word(P[I]);
-    if C < $80 then Inc(Result)
-    else if C < $800 then Inc(Result, 2)
-    else if (C >= $D800) and (C <= $DBFF) and (I + 1 < N) and (Word(P[I + 1]) >= $DC00) and
-      (Word(P[I + 1]) <= $DFFF) then
-    begin
-      Inc(Result, 4);
-      Inc(I);
-    end
-    else Inc(Result, 3);
-    Inc(I);
-  end;
-end;
-
 { utf8Length(s): s's bytes in UTF-8 }
 function Host_Utf8Length(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var S: PStr;
 begin
   if (Argc < 1) or not IsString(Args[1]) then Exit(ThrowTypeError('utf8Length: the argument is not a string'));
   S := StrOf(Args[1]);
-  Res := MkNumber(Utf8Count(StrChars(S), S^.Len));
+  Res := MkNumber(UTF8CharsLength(StrChars(S), S^.Len));
   Result := True;
 end;
 
