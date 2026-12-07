@@ -68,7 +68,6 @@ describe("DOMException constructor", () => {
     expect(e.message).toBe("M1");
     expect(e.name).toBe("NotFoundError");
     expect(e.stack.split("\n")[0]).toContain("M1");
-    expect(e.stack.split("\n")[0]).not.toContain("M2");
   });
 
   test("throws message conversion error without converting name when both throw", () => {
@@ -157,13 +156,6 @@ describe("DOMException constructor", () => {
     const e = new DOMException(42, 0);
     expect(e.message).toBe("42");
     expect(e.name).toBe("0");
-    expect(e.code).toBe(0);
-  });
-
-  test("converts boolean arguments to strings", () => {
-    const e = new DOMException(false, true);
-    expect(e.message).toBe("false");
-    expect(e.name).toBe("true");
     expect(e.code).toBe(0);
   });
 

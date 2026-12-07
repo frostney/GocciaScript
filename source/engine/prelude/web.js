@@ -61,21 +61,28 @@
     SecurityError: 18, NetworkError: 19, AbortError: 20, URLMismatchError: 21, QuotaExceededError: 22,
     TimeoutError: 23, InvalidNodeTypeError: 24, DataCloneError: 25
   };
-  // an Error by its prototype chain but not by Error.isError (Web IDL: no [[ErrorData]]), with a message and a
-  // stack of its own
-  const ErrorCtor = Error;
   // Web IDL §3.2.10 DOMString: ToString, which throws a TypeError for a Symbol
   const toDOMString = (v) => {
     if (typeof v === 'symbol') throw new TypeError('Cannot convert a Symbol value to a string');
     return String(v);
   };
+  const ErrorCtor = Error;
+  let domExceptionName, domExceptionMessage;
+  // an Error by its prototype chain but not by Error.isError (Web IDL: no [[ErrorData]]), with a message and a
+  // stack of its own
   class DOMException {
     #name;
+    #message;
+    static {
+      domExceptionName = (v) => v.#name;
+      domExceptionMessage = (v) => v.#message;
+    }
     constructor(message = '', name = 'Error') {
       // Web IDL §3.6 / §4.4: convert optional DOMString message, then name, once each
       const msg = toDOMString(message);
       const errName = toDOMString(name);
       this.#name = errName;
+      this.#message = msg;
       // GocciaScript keeps name, message and code as the instance's own enumerable fields (so deep equality tells
       // DOMExceptions apart), besides the prototype's getters
       const code = CODES[errName];
@@ -372,7 +379,8 @@
         return out;
       }
       if (isDOMException(v)) {
-        out = new DOMException(v.message, v.name);
+        // HTML §2.7.4 / §2.7.7 and Web IDL §4.4: serialize and deserialize the stored name and message, not own properties
+        out = new DOMException(domExceptionMessage(v), domExceptionName(v));
         defineProperty(out, 'stack', { __proto__: null, value: v.stack, writable: true, enumerable: false, configurable: true });
         MapPrototypeSet(memory, v, out);
         return out;

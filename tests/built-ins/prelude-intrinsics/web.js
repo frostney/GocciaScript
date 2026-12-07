@@ -55,6 +55,13 @@ test("structuredClone", () => {
   expect(r.re.flags).toBe("gi");
   expect(r.blob.size).toBe(1);
   expect(r.file.name).toBe("f");
+  // a DOMException clones from its stored name and message, without prototype getter or property lookups
+  const mutatedDom = new DOMException("d", "AbortError");
+  delete mutatedDom.name;
+  delete mutatedDom.message;
+  const clonedMutatedDom = expectClean(wire.invoke("globalThis.structuredClone", undefined, mutatedDom));
+  expect(clonedMutatedDom.name).toBe("AbortError");
+  expect(clonedMutatedDom.message).toBe("d");
   // an error's cause is its own data property, read without a lookup
   const caused = expectClean(wire.invoke("globalThis.structuredClone", undefined, new Error("c", { cause: { inner: [1] } })),
     ["Error.prototype.name", "Error.prototype.message"]);
