@@ -6,7 +6,7 @@ program ProxyGetOwnPropertyCollectionTest;
 
   `Goccia.gc()` clears the nursery right before `new Proxy(...)`, so the proxy starts at offset 0 of the nursery.
   When `GCStressAt` triggers a minor collection on the `arguments` object allocation inside the trap, the collector
-  moves the proxy out and places the mapped `arguments` object at offset 0 — the proxy's old address — without forging
+  moves the proxy out and places the mapped `arguments` object at offset 0, the proxy's old address, without forging
   any cell layout. Before the fix, `GetOwnPropertyV` checked `ObjOf(O)^.OKind = okArgumentsOrd` after `GetOwnPropertyV0`
   through the stale local `O`, mistook the moved proxy for the new mapped `arguments` object, and replaced the
   descriptor's value with the mapped parameter (`"STALE"` instead of `"ok"`). }
