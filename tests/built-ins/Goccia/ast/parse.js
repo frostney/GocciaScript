@@ -505,13 +505,8 @@ describe("ast.parse", () => {
     expect(Object.hasOwn(result.comments, 0)).toBe(true);
   });
 
-  test("preserves U+FFFF in parsed source", () => {
-    const src = 'const x = "\uFFFF";';
-    expect(parse(src).source).toBe(src);
-  });
-
-  test("preserves U+FFFE in parsed source", () => {
-    const src = 'const x = "\uFFFE";';
+  test("preserves U+FFFE and U+FFFF in the parsed source", () => {
+    const src = 'const x = "\uFFFF\uFFFE";';
     expect(parse(src).source).toBe(src);
   });
 });

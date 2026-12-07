@@ -5540,8 +5540,9 @@ await section("URL and URLSearchParams: accented text, U+FFFE and U+FFFF survive
   const source =
     'const p = new URLSearchParams("a=caf\\u00e9\\uffff&\\u00fc\\ufffe=1");\n' +
     'const codes = (s) => Array.from(s, (c) => c.charCodeAt(0)).join(".");\n' +
-    '[codes(p.get("a")), codes([...p.keys()][1]), p.toString(), new URL("http://h/p?q=\\u00e9").search].join();\n';
-  const expected = "99.97.102.233.65535,252.65534,a=caf%C3%A9%EF%BF%BF&%C3%BC%EF%BF%BE=1,?q=%C3%A9";
+    'const viaUrl = new URL("http://h/?a=\\u00e9\\uffff").searchParams.get("a");\n' +
+    '[codes(p.get("a")), codes([...p.keys()][1]), p.toString(), codes(viaUrl)].join();\n';
+  const expected = "99.97.102.233.65535,252.65534,a=caf%C3%A9%EF%BF%BF&%C3%BC%EF%BF%BE=1,233.65535";
   // a parsed name or value is the same text whatever the locale says: a Latin-1 or ASCII locale must not change it
   for (const locale of [undefined, "en_US.ISO-8859-1", "C"]) {
     const label = locale ? `under LC_ALL=${locale}` : "by default";

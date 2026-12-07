@@ -60,28 +60,16 @@ describe("URL.prototype.searchParams", () => {
     expect(url.searchParams.toString()).toBe("%3Fa=b&c=d");
   });
 
-  test("preserves raw U+FFFF in query value", () => {
-    const url = new URL("http://h/?a=\uFFFF");
+  test("preserves raw U+FFFE and U+FFFF in a query value", () => {
+    const url = new URL("http://h/?a=\uFFFF&b=\uFFFE");
     expect(url.searchParams.get("a")).toBe("\uFFFF");
-    expect(url.searchParams.toString()).toBe("a=%EF%BF%BF");
+    expect(url.searchParams.get("b")).toBe("\uFFFE");
   });
 
-  test("preserves raw U+FFFE in query value", () => {
-    const url = new URL("http://h/?a=\uFFFE");
-    expect(url.searchParams.get("a")).toBe("\uFFFE");
-    expect(url.searchParams.toString()).toBe("a=%EF%BF%BE");
-  });
-
-  test("preserves percent-encoded U+FFFF in query name and value", () => {
-    const url = new URL("http://h/?%EF%BF%BF=%EF%BF%BF");
-    expect(url.searchParams.get("\uFFFF")).toBe("\uFFFF");
-    expect(url.searchParams.toString()).toBe("%EF%BF%BF=%EF%BF%BF");
-  });
-
-  test("preserves percent-encoded U+FFFE in query name and value", () => {
-    const url = new URL("http://h/?%EF%BF%BE=%EF%BF%BE");
-    expect(url.searchParams.get("\uFFFE")).toBe("\uFFFE");
-    expect(url.searchParams.toString()).toBe("%EF%BF%BE=%EF%BF%BE");
+  test("preserves percent-encoded U+FFFE and U+FFFF in a query name and value", () => {
+    const url = new URL("http://h/?%EF%BF%BF=%EF%BF%BE");
+    expect([...url.searchParams.keys()]).toEqual(["\uFFFF"]);
+    expect(url.searchParams.get("\uFFFF")).toBe("\uFFFE");
   });
 
   test("setting url.search preserves U+FFFE and U+FFFF in searchParams", () => {

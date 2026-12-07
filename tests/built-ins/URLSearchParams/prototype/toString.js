@@ -68,23 +68,8 @@ describe("URLSearchParams.prototype.toString", () => {
     expect(params.toString()).toBe("a=%EF%BF%BD");
   });
 
-  test("round-trips raw U+FFFF parsed from a query string", () => {
-    expect(new URLSearchParams("a=\uFFFF").toString()).toBe("a=%EF%BF%BF");
-    expect(new URLSearchParams("\uFFFF=1").toString()).toBe("%EF%BF%BF=1");
-  });
-
-  test("round-trips raw U+FFFE parsed from a query string", () => {
-    expect(new URLSearchParams("a=\uFFFE").toString()).toBe("a=%EF%BF%BE");
-    expect(new URLSearchParams("\uFFFE=1").toString()).toBe("%EF%BF%BE=1");
-  });
-
-  test("round-trips percent-encoded U+FFFF parsed from a query string", () => {
-    expect(new URLSearchParams("a=%EF%BF%BF").toString()).toBe("a=%EF%BF%BF");
-    expect(new URLSearchParams("%EF%BF%BF=1").toString()).toBe("%EF%BF%BF=1");
-  });
-
-  test("round-trips percent-encoded U+FFFE parsed from a query string", () => {
-    expect(new URLSearchParams("a=%EF%BF%BE").toString()).toBe("a=%EF%BF%BE");
-    expect(new URLSearchParams("%EF%BF%BE=1").toString()).toBe("%EF%BF%BE=1");
+  test("round-trips U+FFFE and U+FFFF parsed from a query string", () => {
+    expect(new URLSearchParams("a=\uFFFF&\uFFFE=1").toString()).toBe("a=%EF%BF%BF&%EF%BF%BE=1");
+    expect(new URLSearchParams("a=%EF%BF%BE&%EF%BF%BF=1").toString()).toBe("a=%EF%BF%BE&%EF%BF%BF=1");
   });
 });
