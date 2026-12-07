@@ -102,11 +102,15 @@ describe.runIf(typeof Goccia !== "undefined")("concat across a collection", () =
     }
   });
 
-  // Relies on a newly allocated array landing at the nursery address the argument's stale copy
-  // points to after the length getter collects: 5-element padding arrays are one slot (8 bytes)
-  // larger than the 4-element arrays allocated in the getter, sweeping every 8-byte offset modulo
-  // the array allocation stride. A build with the defect ends the test runner with an access
-  // violation rather than failing an assertion.
+  // Sees the defect through one allocation layout only, so check it again when the size of an
+  // array record changes. A build with the defect ends the test runner with an access violation,
+  // not a failed assertion, once a new array lands exactly at the nursery address the argument's
+  // stale copy points to. The test assumes that a 5-element array is one 8-byte slot larger than
+  // a 4-element one (120 and 112 bytes today: a minimum capacity of four slots at most) and that
+  // a 4-element array is at most 24 slots long. Each padding array then moves the argument 8
+  // bytes against the stride of the getter's arrays, and one round in 14 lines the two up. If
+  // padding and getter arrays get the same size, or the stride grows past 192 bytes, the test
+  // passes on a build with the defect.
   test('spreads array-like when length getter triggers GC and allocates arrays', () => {
     const rounds = Array.from({ length: 24 }, (_, k) => k);
     const padLists = rounds.map((n) => rounds.slice(0, n));

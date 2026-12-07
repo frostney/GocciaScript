@@ -67,6 +67,7 @@ check('concat-spreadable', concatSpreadableOk, 40);
 
 // 3. Array.prototype.flatMap: getter and Proxy has trap collecting before the mapper runs
 let flatMapOk = 0;
+let flatMapThrew = 0;
 for (let r = 0; r < 30; r++) {
   padNursery(r % 13);
   const useGC = (r % 2) === 0;
@@ -78,7 +79,9 @@ for (let r = 0; r < 30; r++) {
   try {
     const out1 = arr.flatMap((x) => [x, x + 1]);
     if (out1.length === 4 && out1[0] === r && out1[1] === r + 1 && out1[2] === r + 10 && out1[3] === r + 11) flatMapOk++;
-  } catch (_) {}
+  } catch (e) {
+    if (flatMapThrew++ === 0) console.log('flatMap threw', String(e));
+  }
 
   const proxy = new Proxy([r, r + 10], {
     has(t, prop) {
@@ -89,14 +92,20 @@ for (let r = 0; r < 30; r++) {
   try {
     const out2 = Array.prototype.flatMap.call(proxy, (x) => [x, x + 1]);
     if (out2.length === 4 && out2[0] === r && out2[1] === r + 1 && out2[2] === r + 10 && out2[3] === r + 11) flatMapOk++;
-  } catch (_) {}
+  } catch (e) {
+    if (flatMapThrew++ === 0) console.log('flatMap threw', String(e));
+  }
 }
 check('flatMap', flatMapOk, 60);
 
 // 4. Array.prototype.concat: array-like whose length getter collects and allocates arrays.
-// Padding with 5-element arrays (+8 bytes larger than the 4-element arrays allocated in the getter) sweeps
-// every 8-byte alignment offset modulo the 4-element array allocation stride so a new array lands at the
-// stale nursery address (on an unfixed build this faults with EAccessViolation).
+// This part sees the defect through one allocation layout only, so check it again when the size of an array
+// record changes. A build with the defect faults (EAccessViolation) once a new array lands exactly at the
+// argument's stale nursery address. The part assumes that a 5-element array is one 8-byte slot larger than a
+// 4-element one (120 and 112 bytes today: a minimum capacity of four slots at most) and that a 4-element array
+// is at most 24 slots long. Each padding array then moves the argument 8 bytes against the stride of the
+// getter's arrays, and one round in 14 lines the two up. If padding and getter arrays get the same size, or
+// the stride grows past 192 bytes, this part prints ok on a build with the defect.
 let concatArrayLikeOk = 0;
 for (let r = 0; r < 24; r++) {
   GocciaHost.gc();
