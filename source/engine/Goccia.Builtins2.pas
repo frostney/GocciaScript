@@ -545,11 +545,10 @@ begin
 
   { generators }
   GeneratorProto := MkPtr(NewPlainObject(IteratorProto, 4));
-  G := NewNativeFunction(Gen_Next, 'next', 1);
-  SetGenNextNative(ObjOf(G)^.Native);
-  DefineOwn(GeneratorProto, AtomNext, G, pfHidden);
   AddRoot(@GenNextFn);
-  GenNextFn := G;
+  GenNextFn := NewNativeFunction(Gen_Next, 'next', 1);
+  SetGenNextNative(ObjOf(GenNextFn)^.Native);
+  DefineOwn(GeneratorProto, AtomNext, GenNextFn, pfHidden);   { the rooted copy: a define can collect }
   DefineNative(GeneratorProto, 'throw', Gen_Throw, 1);
   AddRoot(@GenReturnFn);
   GenReturnFn := NewNativeFunction(Gen_Return, 'return', 1);
