@@ -32,6 +32,10 @@ test("atob, btoa and DOMException", () => {
   const e = expectClean(wire.construct("globalThis.DOMException", "m", "NotFoundError"));
   wire.covers("DOMException.prototype", e, [["name", [], "NotFoundError"], ["code", [], 8]]);
   expect(e.message).toBe("m");
+  const sym = wire.construct("globalThis.DOMException", Symbol("m"));
+  expect(sym.threw).toBe(true);
+  expect(sym.error instanceof wire.original("globalThis.TypeError")).toBe(true);
+  expect(sym.hits).toEqual([]);
 });
 
 test("structuredClone", () => {
