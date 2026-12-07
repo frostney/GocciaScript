@@ -17,7 +17,7 @@ function Host_Semver(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 implementation
 
 uses
-  SysUtils, Classes, Goccia.VM, Goccia.Semver;
+  SysUtils, Classes, TextEncoding, Goccia.VM, Goccia.Semver;
 
 function Arg(Args: PValue; Argc, I: Integer): UnicodeString;
 var S: TValue;
@@ -268,7 +268,7 @@ begin
     end
     else Exit(ThrowTypeError('semver: unknown operation ' + UnicodeString(Op)));
   except
-    on E: EGocciaSemverTypeError do Exit(ThrowTypeError(UTF8Decode(E.Message)));
+    on E: EGocciaSemverTypeError do Exit(ThrowTypeError(UTF8DecodeKeepingNoncharacters(E.Message)));
     on E: EGocciaSemverError do Exit(ThrowError('Error', UTF8Decode(E.Message)));
   end;
   Res := StrFromUnicode(UTF8Decode(Out_));

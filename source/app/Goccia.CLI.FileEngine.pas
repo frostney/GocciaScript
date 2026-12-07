@@ -535,7 +535,7 @@ begin
   for I := 0 to AInlineGlobals.Values.Count - 1 do
   begin
     Pair := ParseGlobalPair(AInlineGlobals.Values[I]);
-    if not AEngine.InjectInlineGlobal(UTF8Decode(Pair.Key), UTF8Decode(Pair.ValueText), Err) then
+    if not AEngine.InjectInlineGlobal(Pair.Key, Pair.ValueText, Err) then
     begin
       AError := ToWellFormedUTF16(Err);
       Exit;
@@ -608,8 +608,8 @@ begin
     end;
   if AEngineOptions.ModuleDefinitions.FromCommandLine then
     for I := 0 to AEngineOptions.ModuleDefinitions.Values.Count - 1 do
-      if not AEngine.DefineInlineVirtualModule(UTF8Decode(AEngineOptions.ModuleDefinitions.Values[I]),
-         UTF8Decode(GetCurrentDir), Err) then
+      if not AEngine.DefineInlineVirtualModule(AEngineOptions.ModuleDefinitions.Values[I],
+         GetCurrentDir, Err) then
       begin
         AError := ToWellFormedUTF16(Err);
         Exit;

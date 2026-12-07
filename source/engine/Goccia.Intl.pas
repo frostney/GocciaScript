@@ -61,7 +61,7 @@ type
 
 function SArg(Args: TArgs; Argc, K: Integer): string;
 begin
-  if (K <= Argc) and IsString(Args[K]) then Result := UTF8Encode(StrToUnicode(StrOf(Args[K]))) else Result := '';
+  if (K <= Argc) and IsString(Args[K]) then Result := StrToUnicode(StrOf(Args[K])) else Result := '';
 end;
 
 function DArg(Args: TArgs; Argc, K: Integer): Double;
@@ -76,7 +76,7 @@ end;
 
 function UStr(const S: string): TValue;
 begin
-  Result := StrFromUnicode(UTF8Decode(S));
+  Result := StrFromUnicode(S);
 end;
 
 function StrArray(const A: IntlTypes.TStringArray): TValue;
@@ -151,7 +151,7 @@ begin
   N := ArrayLen(A);
   SetLength(Result, N);
   for I := 0 to N - 1 do
-    if IsString(A^.Elements^.Data[I]) then Result[I] := UTF8Encode(StrToUnicode(StrOf(A^.Elements^.Data[I])))
+    if IsString(A^.Elements^.Data[I]) then Result[I] := StrToUnicode(StrOf(A^.Elements^.Data[I]))
     else Result[I] := '';
 end;
 
@@ -336,8 +336,8 @@ function IntlCaseMap(const S: UnicodeString; const Locale: string; Upper: Boolea
 var O: string;
 begin
   if not NoLoneSurrogate(S) then Exit(False);
-  if Upper then Result := TryICUUpperCase(Locale, UTF8Encode(S), O) else Result := TryICULowerCase(Locale, UTF8Encode(S), O);
-  if Result then R := UTF8Decode(O);
+  if Upper then Result := TryICUUpperCase(Locale, S, O) else Result := TryICULowerCase(Locale, S, O);
+  if Result then R := O;
 end;
 
 { intlOp 20: a number (or a decimal string) formatted, as a string or parts. A numbering system newer than the

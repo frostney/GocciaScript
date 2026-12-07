@@ -2917,7 +2917,7 @@ begin
   else
     Suggestion := Format(SSuggestReadComputed, [ShownHostPath(Canonical), ShownHostPath(ExtractFileDir(Canonical))]);
   end;
-  Result := DenyResolution('read', UTF8Encode(ShownSpecifier(UTF8Decode(Spec))), Suggestion);
+  Result := DenyResolution('read', ShownSpecifier(Spec), Suggestion);
 end;
 
 procedure WarnVirtualShadow(const Key, Path: UnicodeString);
@@ -3097,7 +3097,7 @@ begin
       { a provider download the run's deadline or its abort cut short fails as the timeout or the abort, not as an
         error import() can catch }
       if ResolveCutShort then Exit(ResolveTimedOut);
-      Resolved := UTF8Decode(E.Message);
+      Resolved := UTF8DecodeKeepingNoncharacters(E.Message);
       if IsAbsoluteFilePath(Spec) then
         Resolved := StringReplace(Resolved, Spec, ShownSpecifier(Spec), [rfReplaceAll]);
       if E is EModuleNotFound then ResolveCandidate := UTF8Decode(EModuleNotFound(E).ResolvedCandidatePath);
@@ -3285,9 +3285,9 @@ begin
     Json := ASTReportJSON(U8(ArgStr(Args, Argc, 1)), ActivePipelineOptions(False), Flag(2), Flag(3), Flag(4), Flag(5),
       U8(ArgStr(Args, Argc, 6)));
   except
-    on E: EGocciaASTSyntaxError do Exit(ThrowError('SyntaxError', UTF8Decode(E.Message)));
+    on E: EGocciaASTSyntaxError do Exit(ThrowError('SyntaxError', UTF8DecodeKeepingNoncharacters(E.Message)));
   end;
-  Res := FromU8(Json);
+  Res := StrFromUnicode(Json);
   Result := True;
 end;
 
@@ -3324,8 +3324,8 @@ begin
       Tree.Free;
     end;
   except
-    on E: EGocciaYAMLParseError do Exit(ThrowError('SyntaxError', UTF8Decode(E.Message)));
-    on E: EGocciaTOMLParseError do Exit(ThrowError('SyntaxError', UTF8Decode(E.Message)));
+    on E: EGocciaYAMLParseError do Exit(ThrowError('SyntaxError', UTF8DecodeKeepingNoncharacters(E.Message)));
+    on E: EGocciaTOMLParseError do Exit(ThrowError('SyntaxError', UTF8DecodeKeepingNoncharacters(E.Message)));
     on E: EGocciaDataDepthError do Exit(ThrowError('RangeError', UTF8Decode(E.Message)));
     on E: ENativeDepthLimit do Exit(ThrowError('RangeError', UTF8Decode(E.Message)));
     on E: EGocciaDataTypeError do Exit(ThrowError('TypeError', UTF8Decode(E.Message)));
@@ -3875,7 +3875,7 @@ function SnapshotOutcome(Passed: Boolean; const Message: string; var Res: TValue
 begin
   PushRoot(MkPtr(NewArray(0, 2)));
   ArrayPush(ObjOf(RootAt(TempTop - 1)), MkBool(Passed));
-  PushRoot(StrFromUnicode(UTF8Decode(Message)));
+  PushRoot(StrFromUnicode(Message));
   ArrayPush(ObjOf(RootAt(TempTop - 2)), RootAt(TempTop - 1));
   PopRoots(1);
   Res := RootAt(TempTop - 1);

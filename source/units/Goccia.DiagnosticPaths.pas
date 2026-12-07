@@ -250,8 +250,7 @@ begin
       Exit(Entry.Shown);
   end;
   RealRoot := CurrentStackRealRoot;
-  Result := UTF8Decode(HiddenPathUnder(UTF8Encode(ASource), UTF8Encode(Root),
-    RealRoot, True));
+  Result := HiddenPathUnder(ASource, Root, RealRoot, True);
   Entry.Source := ASource;
   Entry.Shown := Result;
   Slot := NextShownName;

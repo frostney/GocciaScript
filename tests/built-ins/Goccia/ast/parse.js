@@ -518,4 +518,20 @@ describe("ast.parse using declaration source goals", () => {
     expect(parse("await using r = null;", { module: true }).root.children.length).toBe(1);
     expect(parse("{ using r = null; }", { module: false }).root.children.length).toBe(1);
   });
+
+  test("preserves U+FFFF and U+FFFE in returned source text", () => {
+    const source = 'const x = "\uFFFF\uFFFE";';
+    expect(parse(source).source).toBe(source);
+  });
+
+  test("preserves U+FFFF and U+FFFE in syntax error messages", () => {
+    let caught = null;
+    try {
+      parse("const \uFFFF\uFFFE = 1; const \uFFFF\uFFFE = 2;");
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught instanceof SyntaxError).toBe(true);
+    expect(caught.message.includes("\uFFFF\uFFFE")).toBe(true);
+  });
 });

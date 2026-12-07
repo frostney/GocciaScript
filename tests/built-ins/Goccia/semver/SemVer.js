@@ -28,4 +28,15 @@ describe("semver.SemVer", () => {
     expect(minimal.build[0]).toBe("meta");
     expect(() => new semver.SemVer("invalid")).toThrow(TypeError);
   });
+
+  test("invalid version error message preserves U+FFFF and U+FFFE", () => {
+    let caught = null;
+    try {
+      new semver.SemVer("\uFFFF\uFFFE");
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught instanceof TypeError).toBe(true);
+    expect(caught.message).toBe("Invalid Version: \uFFFF\uFFFE");
+  });
 });

@@ -5535,6 +5535,84 @@ await section("Loader: raw U+FFFE, U+FFFF and accented text survive any process 
   }
 });
 
+await section("Loader: --global, --module, --hide-paths, snapshots and LC_ALL=C preserve U+FFFE and U+FFFF...", async () => {
+  const tmp = makeTmp();
+  try {
+    const ffff = String.fromCharCode(0xffff);
+    const fffe = String.fromCharCode(0xfffe);
+    const codes = (expr: string) =>
+      `(() => { const v = ${expr}; return Array.from({ length: v.length }, (_, i) => v.charCodeAt(i)).join(); })()`;
+
+    // --global preserves U+FFFF, U+FFFE, accented, and astral text
+    for (const [label, value, expected] of [
+      ["U+FFFF", ffff, "65535"],
+      ["U+FFFE", fffe, "65534"],
+      ["accented", "\u00e9", "233"],
+      ["astral", "\u{1F600}", "55357,56832"],
+    ] as const) {
+      const res = runLoaderJson(`${codes("g")};\n`, ["--global", `g=${value}`]);
+      if (res.json.files?.[0]?.result !== expected)
+        throw new Error(`--global ${label} should give ${expected}, got ${res.json.files?.[0]?.result}`);
+    }
+
+    // --module preserves U+FFFF and U+FFFE in inline module text
+    {
+      const entry = join(tmp, "inline-mod-entry.mjs");
+      writeFileSync(entry, `import { s } from "m";\nconsole.log(${codes("s")});\n`);
+      const res = Bun.spawnSync([RUNNER, "--module", `m=export const s = "${ffff}${fffe}";`, entry], {
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      if (res.exitCode !== 0 || !res.stdout.toString().includes("65535,65534"))
+        throw new Error(`--module should preserve U+FFFF/U+FFFE, got exit=${res.exitCode} stdout=${res.stdout.toString()} stderr=${res.stderr.toString()}`);
+    }
+
+    // --hide-paths keeps U+FFFF and U+FFFE in PermissionDenied messages
+    {
+      const entry = join(tmp, "hide-paths-entry.mjs");
+      writeFileSync(
+        entry,
+        `let msg = "";\ntry { await import("/outside/\\uFFFF-\\uFFFE.js"); } catch (e) { msg = e.message; }\nconsole.log(msg.includes("\\uFFFF-\\uFFFE") ? "ok" : "bad:" + msg);\n`,
+      );
+      const res = Bun.spawnSync([RUNNER, "--hide-paths", entry], { stdout: "pipe", stderr: "pipe" });
+      if (res.exitCode !== 0 || !res.stdout.toString().includes("ok"))
+        throw new Error(`--hide-paths should preserve U+FFFF/U+FFFE, got exit=${res.exitCode} stdout=${res.stdout.toString()} stderr=${res.stderr.toString()}`);
+    }
+
+    // GocciaTestRunner snapshot mismatch preserves U+FFFF and U+FFFE in Received text
+    {
+      const snapTest = join(tmp, "snap-nonchars.test.js");
+      writeFileSync(snapTest, `test("snap", () => { expect("\\uFFFF\\uFFFE").toMatchInlineSnapshot(\`"a"\`); });\n`);
+      const res = Bun.spawnSync([TESTRUNNER, "--no-progress", snapTest], { stdout: "pipe", stderr: "pipe" });
+      const combined = res.stdout.toString("utf8") + res.stderr.toString("utf8");
+      if (res.exitCode === 0 || !combined.includes(`Received: "${ffff}${fffe}"`))
+        throw new Error(`snapshot mismatch should preserve U+FFFF/U+FFFE, got exit=${res.exitCode} output=${combined}`);
+    }
+
+    // Function.prototype.toString, new Function, call-site TypeError, and Intl preserve U+FFFF, U+FFFE and accented text under LC_ALL=C
+    const envs: (Record<string, string | undefined> | undefined)[] =
+      process.platform === "win32" ? [undefined] : [undefined, { ...process.env, LC_ALL: "C" }];
+    const program = [
+      `const fn = () => "${ffff}${fffe}\u00e9";`,
+      `const src = fn.toString();`,
+      `const dyn = new Function('return "\\uFFFF\\uFFFE\\u00e9"')();`,
+      `let callMsg = ""; try { ({})["${ffff}${fffe}\u00e9"](); } catch (e) { callMsg = e.message; }`,
+      `const lf = new Intl.ListFormat("en").format(["\\uFFFF", "\\uFFFE", "\\u00e9"]);`,
+      `const nf = new Intl.NumberFormat("fr-FR").format(1234.5);`,
+      `const up = "a\\uFFFF\\uFFFE\\u00e9".toLocaleUpperCase("en");`,
+      `[src.includes("${ffff}${fffe}\u00e9"), dyn === "${ffff}${fffe}\u00e9", callMsg.includes("${ffff}${fffe}\u00e9"), lf.includes("${ffff}") && lf.includes("${fffe}") && lf.includes("\u00e9"), nf.includes("\\u202f"), up === "A${ffff}${fffe}\u00c9"].join();`,
+    ].join("\n");
+    for (const env of envs) {
+      const label = env ? "under LC_ALL=C" : "by default";
+      const res = runLoaderJson(program, ["--unsafe-function-constructor"], { env });
+      if (res.json.files?.[0]?.result !== "true,true,true,true,true,true")
+        throw new Error(`engine text ${label} should keep noncharacters and accented text, got ${res.json.files?.[0]?.result}`);
+    }
+  } finally {
+    clean(tmp);
+  }
+});
+
 /**
  * Builds a throwaway project with a node_modules tree covering the shapes
  * docs/module-resolution.md describes: an exports map with a wildcard, a

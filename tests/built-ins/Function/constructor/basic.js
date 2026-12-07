@@ -50,4 +50,43 @@ describe("Function constructor", () => {
     const body = "return /" + surrogate + "/.source.charCodeAt(0)";
     expect(Function(body)()).toBe(0xD800);
   });
+
+  test("dynamic body preserves U+FFFF", () => {
+    const fn = new Function('return "\uFFFF"');
+    const result = fn();
+    expect(result.length).toBe(1);
+    expect(result.charCodeAt(0)).toBe(0xffff);
+    expect(fn.toString().includes("\uFFFF")).toBe(true);
+  });
+
+  test("dynamic body preserves U+FFFE", () => {
+    const fn = new Function('return "\uFFFE"');
+    const result = fn();
+    expect(result.length).toBe(1);
+    expect(result.charCodeAt(0)).toBe(0xfffe);
+    expect(fn.toString().includes("\uFFFE")).toBe(true);
+  });
+
+  test("dynamic parameter and body preserve U+FFFF and U+FFFE", () => {
+    const fn = new Function("prefix", 'return prefix + "\uFFFF\uFFFE"');
+    const result = fn("x");
+    expect(result).toBe("x\uFFFF\uFFFE");
+  });
+
+  test("dynamic body preserves lone surrogate in its source text", () => {
+    const surrogate = String.fromCharCode(0xd800);
+    const fn = new Function('return "' + surrogate + '"');
+    expect(fn().charCodeAt(0)).toBe(0xd800);
+    expect(fn.toString().includes(surrogate)).toBe(true);
+  });
+
+  test("dynamic body preserves accented and astral characters", () => {
+    const fn = new Function('return "\u00e9\u{1F600}"');
+    expect(fn()).toBe("\u00e9\u{1F600}");
+    expect(fn.toString().includes("\u00e9\u{1F600}")).toBe(true);
+  });
+
+  test("dynamic body still rejects a closing brace that escapes the FunctionBody", () => {
+    expect(() => new Function("return 1; } function extra() {")).toThrow(SyntaxError);
+  });
 });
