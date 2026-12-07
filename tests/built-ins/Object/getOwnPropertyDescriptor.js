@@ -100,3 +100,33 @@ test("Object.getOwnPropertyDescriptor throws for null", () => {
 test("Object.getOwnPropertyDescriptor throws for undefined", () => {
   expect(() => Object.getOwnPropertyDescriptor(undefined, "foo")).toThrow(TypeError);
 });
+
+test("Object.getOwnPropertyDescriptor on a proxy survives a collection in the trap", () => {
+  let pattern = "";
+  for (const w of Array.from({ length: 32 }, (_, k) => k)) {
+    if (w === 2) pattern += "\u0006";
+    else if (w === 20) pattern += "\u0001";
+    else if (w === 23) pattern += "\ufffb";
+    else if (w === 29) pattern += "\u0016";
+    else pattern += "\u0000";
+  }
+  const template = pattern + pattern + pattern + pattern;
+  const target = { 0: "ok" };
+  let keep = "";
+  const handler = {
+    getOwnPropertyDescriptor() {
+      Goccia.gc();
+      keep = template + "\u0000";
+      return { value: "ok", writable: true, enumerable: true, configurable: true };
+    },
+  };
+  for (const pad of Array.from({ length: 10 }, (_, k) => k)) {
+    Goccia.gc();
+    const filler = pad === 0 ? null : "a".repeat(pad * 4) + "b";
+    const proxy = new Proxy(target, handler);
+    const desc = Object.getOwnPropertyDescriptor(proxy, "0");
+    expect(desc.value).toBe("ok");
+    expect(filler === null || filler.length > 0).toBe(true);
+  }
+  expect(keep.length).toBe(template.length + 1);
+});

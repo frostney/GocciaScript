@@ -87,3 +87,76 @@ test("a length on the prototype chain does not shadow an array's own length", ()
   });
   expect(lengthOf(array)).toBe(3);
 });
+
+test("Object.defineProperty on length survives a collection during valueOf", () => {
+  const array = [1, 2, 3, 4, 5];
+  let calls = 0;
+  const value = {
+    valueOf() {
+      calls++;
+      Goccia.gc();
+      return 3;
+    },
+  };
+  Object.defineProperty(array, "length", { value });
+  expect(array.length).toBe(3);
+  expect(array[2]).toBe(3);
+  expect(array[3]).toBeUndefined();
+  expect(calls).toBe(2);
+});
+
+test("Reflect.defineProperty on length survives a collection during valueOf", () => {
+  const array = [1, 2, 3, 4, 5];
+  let calls = 0;
+  const value = {
+    valueOf() {
+      calls++;
+      Goccia.gc();
+      return 3;
+    },
+  };
+  expect(Reflect.defineProperty(array, "length", { value })).toBe(true);
+  expect(array.length).toBe(3);
+  expect(calls).toBe(2);
+});
+
+test("Object.defineProperties on length survives a collection during valueOf", () => {
+  const array = [1, 2, 3, 4, 5];
+  let calls = 0;
+  const value = {
+    valueOf() {
+      calls++;
+      Goccia.gc();
+      return 3;
+    },
+  };
+  Object.defineProperties(array, { length: { value } });
+  expect(array.length).toBe(3);
+  expect(calls).toBe(2);
+});
+
+test("defining length keeps calling the original valueOf after a collection and fresh allocation", () => {
+  const array = [1, 2, 3, 4, 5];
+  let originalCalls = 0;
+  let otherCalls = 0;
+  let other = null;
+  Goccia.gc();
+  const value = {
+    valueOf() {
+      originalCalls++;
+      Goccia.gc();
+      other = {
+        valueOf() {
+          otherCalls++;
+          return 3;
+        },
+      };
+      return 3;
+    },
+  };
+  Object.defineProperty(array, "length", { value });
+  expect(array.length).toBe(3);
+  expect(originalCalls).toBe(2);
+  expect(otherCalls).toBe(0);
+  expect(other !== null).toBe(true);
+});
