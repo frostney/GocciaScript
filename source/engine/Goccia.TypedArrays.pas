@@ -612,11 +612,23 @@ end;
 { 23.2.4.1 TypedArraySpeciesCreate }
 function TASpeciesCreate(Exemplar: TValue; ArgsP: PValue; NArgs: Integer; ArgLen: Int64; var T: TValue;
   Write: Boolean = True): Boolean;
-var C: TValue; Big: Boolean;
+var C: TValue; Big: Boolean; Base, I: Integer; P: PValue;
 begin
   Big := TAIsBig(ObjOf(Exemplar));
-  if not SpeciesCtor(Exemplar, TACtors[TAKind(ObjOf(Exemplar))], C) then Exit(False);
-  if not TACreateFromCtor(C, ArgsP, NArgs, ArgLen, T, Write) then Exit(False);
+  { SpeciesCtor runs the constructor and @@species lookups, which can collect and move young values in ArgsP
+    (subarray passes the viewed buffer): root the argument list across the lookup, and take the pointer to the
+    rooted copies only after it, because TempRoots can grow and move on WebAssembly }
+  Base := TempTop;
+  for I := 0 to NArgs - 1 do PushRoot(ArgsP[I]);
+  if not SpeciesCtor(Exemplar, TACtors[TAKind(ObjOf(Exemplar))], C) then
+  begin
+    PopRoots(NArgs);
+    Exit(False);
+  end;
+  if NArgs > 0 then P := @TempRoots[Base] else P := nil;
+  Result := TACreateFromCtor(C, P, NArgs, ArgLen, T, Write);
+  PopRoots(NArgs);
+  if not Result then Exit(False);
   if TAIsBig(ObjOf(T)) <> Big then Exit(ThrowTypeError('Content type mismatch: BigInt and Number typed arrays'));
   Result := True;
 end;
