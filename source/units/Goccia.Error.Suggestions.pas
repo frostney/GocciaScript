@@ -132,6 +132,7 @@ const
   SSuggestDestructuringRequiresInitializer = 'Destructuring declarations require an initializer — add ''= expression'' after the pattern';
   SSuggestDestructuringArrayOrObject = 'Use array destructuring [a, b] or object destructuring { x, y }';
   SSuggestDestructuringInvalidTarget = 'Destructuring targets must be variables or properties, not expressions';
+  SSuggestDestructuringRestLast = 'Nothing may follow a rest element or rest property: remove what comes after it';
   SSuggestObjectPatternPropertyName = 'Use: { name }, { name: alias }, or { name = default }';
 
   // Control flow
