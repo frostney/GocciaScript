@@ -47,8 +47,11 @@ describe("explicit Script entry with top-level await divisions", () => {
     expect(doubleDivQuotient).toBe(1);
   });
 
-  test("preserves Script semantics for top-level var and this", () => {
+  test("keeps the entry a Script so top-level var stays on globalThis", () => {
     expect(globalThis.explicitScriptAwaitVar).toBe("global");
+  });
+
+  test("keeps the entry a Script so top-level this is globalThis", () => {
     expect(topLevelThis).toBe(globalThis);
   });
 });

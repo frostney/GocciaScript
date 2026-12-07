@@ -1196,23 +1196,22 @@ console.log("Statement-leading await/async before `/`...");
       throw new Error(`${desc} should be "${message}" at ${line}:${column}, got ${JSON.stringify(json.error)}`);
   }
 
-  // A .cjs entry is always a Script (ADR 0212), so top-level await before `/`
-  // and `/=` parses as division without falling back from a Module pass.
-  const tmp = mkdtemp("goccia-parser-cjs-");
-  try {
-    const cjsPath = join(tmp, "await-division-script.cjs");
-    writeFileSync(cjsPath,
-      "let await = 10;\nawait /= 2;\nlet x = 0;\nawait / (x = 5) / 2;\nlet g = 2;\nconsole.log(await, x, await /x/g);\n");
-    const cjsRes = Bun.spawnSync([RUNNER, "--output=json", cjsPath], {
-      stdout: "pipe",
-      stderr: "pipe",
-    });
-    const cjsJson = JSON.parse(cjsRes.stdout.toString());
-    const cjsOut = normalizeLineEndings(cjsJson.output ?? "");
-    if (cjsRes.exitCode !== 0 || cjsOut !== "5 5 0.5\n")
-      throw new Error(`.cjs await division script should print "5 5 0.5", got exit ${cjsRes.exitCode} output=${JSON.stringify(cjsOut)} error=${JSON.stringify(cjsJson.error)}`);
-  } finally {
-    clean(tmp);
+  // Inside a class static block, `await` is an operator (then rejected as a
+  // static-block early error, ES2026 §15.7.1), so `for (await of; false; ) {}`
+  // must stay a traditional for-head whose init is `await of`, not a for-of
+  // head that fails with "Expected expression" at `;`.
+  for (const [desc, source, args] of [
+    ["for (await of; false; ) in a top-level static block with --source-type=script",
+      "class C { static { for (await of; false; ) {} } }\n",
+      ["--source-type=script", "--compat-traditional-for-loop"]],
+    ["for (await of; false; ) in a static block inside a synchronous function",
+      "const f = () => { class C { static { for (await of; false; ) {} } } };\n",
+      ["--source-type=script", "--compat-traditional-for-loop"]],
+  ] as const) {
+    const { exitCode, json } = runLoaderJson(source, [...args]);
+    if (exitCode !== 1 || json.error?.type !== "SyntaxError" ||
+        json.error?.message !== "await is not allowed in a class static block")
+      throw new Error(`${desc} should be "await is not allowed in a class static block", got ${JSON.stringify(json.error)}`);
   }
 }
 

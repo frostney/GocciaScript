@@ -427,7 +427,10 @@ type
     function IsForHeadLexicalDeclarationStart: Boolean;
     function StatementIsDirective(const AStatement: TGocciaStatement;
       out AIsUseStrict, AHasStrictForbiddenEscape: Boolean): Boolean;
-    function IsAwaitUsingDeclarationStart: Boolean;
+    function IsAwaitOperatorContext: Boolean;
+    function IsAwaitUsingDeclarationStart: Boolean; overload;
+    function IsAwaitUsingDeclarationStart(
+      out ADroppedGoalSensitiveToken: Boolean): Boolean; overload;
     procedure ValidateAwaitIdentifier(const AToken: TGocciaToken);
     procedure ValidateIdentifierReference(const AToken: TGocciaToken);
     procedure RejectEvalOrArgumentsBinding(const AName: string;
@@ -2847,11 +2850,28 @@ begin
     (SourceText = #39 + USE_STRICT_DIRECTIVE + #39);
 end;
 
+function TGocciaParser.IsAwaitOperatorContext: Boolean;
+begin
+  Result := (FInAsyncFunction > 0) or
+    (FStaticBlockFunctionDepth = FFunctionDepth) or
+    ((FFunctionDepth = 0) and (FModuleSource or
+     (FDetectModuleGoal and not FScriptAwaitFallback)));
+end;
+
 function TGocciaParser.IsAwaitUsingDeclarationStart: Boolean;
+var
+  Ignored: Boolean;
+begin
+  Result := IsAwaitUsingDeclarationStart(Ignored);
+end;
+
+function TGocciaParser.IsAwaitUsingDeclarationStart(
+  out ADroppedGoalSensitiveToken: Boolean): Boolean;
 var
   AwaitToken, UsingToken, BindingToken: TGocciaToken;
   SavedLexer: TGocciaLexerCheckpoint;
 begin
+  ADroppedGoalSensitiveToken := False;
   if not CheckUnescapedIdentifierKeyword(KEYWORD_AWAIT) then
     Exit(False);
 
@@ -2873,7 +2893,10 @@ begin
   begin
     if Assigned(FLexer) and
        FLexer.HasGoalSensitiveTokenSince(SavedLexer.TokenCount) then
+    begin
       FLexer.RestoreCheckpoint(SavedLexer);
+      ADroppedGoalSensitiveToken := True;
+    end;
     Exit(False);
   end;
 
@@ -3649,10 +3672,7 @@ begin
           FFileName, FSourceLines);
     end;
   end;
-  if ((FInAsyncFunction > 0) or
-      (FStaticBlockFunctionDepth = FFunctionDepth) or
-      ((FFunctionDepth = 0) and (FModuleSource or
-       (FDetectModuleGoal and not FScriptAwaitFallback)))) and
+  if IsAwaitOperatorContext and
      CheckUnescapedIdentifierKeyword(KEYWORD_AWAIT) and
      IsAwaitOperandStart then
   begin
@@ -7213,6 +7233,7 @@ var
   Decorators: TGocciaDecoratorList;
   AtTopLevel: Boolean;
   DeclarationToken: TGocciaToken;
+  DroppedGoalSensitiveAfterAwait: Boolean;
 
   // ES2026 §16.2: an ImportDeclaration or ExportDeclaration is a ModuleItem,
   // so one inside a block, a function body or another statement is a
@@ -7319,6 +7340,7 @@ var
   end;
 begin
   AtTopLevel := FTopLevelStatement;
+  DroppedGoalSensitiveAfterAwait := False;
   { a block first: no other statement starts with "{", and the checks below cost a token lookup each }
   if Match(gttLeftBrace) then
     Exit(BlockStatement);
@@ -7485,7 +7507,7 @@ begin
   // TC39 Explicit Resource Management: await using x = expr;
   // Detect only the declaration form here so script labels like `await:`
   // still reach LabelledStatement parsing.
-  else if IsAwaitUsingDeclarationStart then
+  else if IsAwaitUsingDeclarationStart(DroppedGoalSensitiveAfterAwait) then
   begin
     CheckAwaitStatement('await using');
     RefuseAwaitUsingInSyncFunction;
@@ -7494,8 +7516,7 @@ begin
   // When IsAwaitUsingDeclarationStart dropped a goal-sensitive `/` or `/=`
   // after `await`, go straight to ExpressionStatement before the label check
   // below can scan it under the division goal.
-  else if CheckUnescapedIdentifierKeyword(KEYWORD_AWAIT) and
-          Assigned(FLexer) and (FCurrent + 1 >= FTokens.Count) then
+  else if DroppedGoalSensitiveAfterAwait then
     Result := ExpressionStatement
   else if IsInvalidConciseMethodStatementStart then
     raise TGocciaSyntaxError.Create('Method definitions are only valid inside object literals or class bodies',
@@ -8803,9 +8824,7 @@ var
   var
     ProbeLexer: TGocciaLexerCheckpoint;
   begin
-    if not ((FInAsyncFunction > 0) or
-            ((FFunctionDepth = 0) and (FModuleSource or
-             (FDetectModuleGoal and not FScriptAwaitFallback)))) or
+    if not IsAwaitOperatorContext or
        not CheckUnescapedIdentifierKeyword(KEYWORD_AWAIT) then
       Exit(False);
 

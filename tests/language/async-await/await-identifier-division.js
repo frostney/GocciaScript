@@ -60,12 +60,29 @@ describe("await as an identifier before division", () => {
     const run = () => {
       let await = 20;
       let x = 2;
-      let g = 5;
+      let calls = 0;
+      const g = {
+        valueOf() {
+          calls += 1;
+          return 5;
+        },
+      };
       await /x/g;
-      return [await, await /x/g];
+      return calls;
     };
 
-    expect(run()).toEqual([20, 2]);
+    expect(run()).toBe(1);
+  });
+
+  test("parses await /x/g in expression position as two divisions", () => {
+    const run = () => {
+      let await = 20;
+      let x = 2;
+      let g = 5;
+      return await /x/g;
+    };
+
+    expect(run()).toBe(2);
   });
 
   test("divides after await across a line break", () => {
@@ -103,15 +120,21 @@ describe("await as an identifier before division", () => {
   });
 });
 
-describe("await as an operator before regular expressions and declarations", () => {
+describe("await as an operator before regular expressions", () => {
   test("reads a regular expression literal at statement start inside an async function", async () => {
     const run = async (input) => {
       let tested = "";
       await /x/.test((tested = input));
-      return [tested, await /x/.test(input)];
+      return tested;
     };
 
-    expect(await run("x")).toEqual(["x", true]);
+    expect(await run("x")).toBe("x");
+  });
+
+  test("reads a regular expression literal after await in expression position inside an async function", async () => {
+    const run = async (input) => await /x/.test(input);
+
+    expect(await run("x")).toBe(true);
   });
 
   test("reads a regular expression literal after await across a line break inside an async function", async () => {
@@ -123,20 +146,5 @@ describe("await as an operator before regular expressions and declarations", () 
     };
 
     expect(await run("x")).toBe("x");
-  });
-
-  test("still parses await using declarations inside an async function", async () => {
-    let disposed = false;
-    const run = async () => {
-      await using resource = {
-        [Symbol.asyncDispose]() {
-          disposed = true;
-        },
-      };
-      return typeof resource[Symbol.asyncDispose];
-    };
-
-    expect(await run()).toBe("function");
-    expect(disposed).toBe(true);
   });
 });

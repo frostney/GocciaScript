@@ -1751,6 +1751,7 @@ console.log("A .cjs entry is always a Script (Runner, TestRunner, BenchmarkRunne
       "reexport.cjs": 'export * from "./lib.js";\n',
       "dynamic.cjs": 'import("./lib.js").then((m) => console.log(m.v, this === globalThis));\n',
       "await.cjs": 'const m = await import("./lib.js");\nconsole.log(m.v);\n',
+      "await-division.cjs": "let await = 10;\nawait /= 2;\nlet x = 0;\nawait / (x = 5) / 2;\nlet g = 2;\nconsole.log(await, x, await /x/g);\n",
       "lib.js": 'export const v = "lib";\n',
       "entry.test.cjs": 'const topLevelThis = this;\ntest(".cjs test file is a Script", () => { expect(topLevelThis === globalThis).toBe(true); });\n',
       "export.test.cjs": 'export const x = 1;\ntest("never runs", () => {});\n',
@@ -1815,6 +1816,8 @@ console.log("A .cjs entry is always a Script (Runner, TestRunner, BenchmarkRunne
     const awaited = run(RUNNER, ["await.cjs"]);
     if (awaited.exitCode === 0 || !awaited.output.includes("SyntaxError"))
       throw new Error(`top-level await in a .cjs entry should be a SyntaxError, got exit ${awaited.exitCode}: ${awaited.output}`);
+    expectLine("a .cjs entry parses top-level await before `/` and `/=` as division",
+      run(RUNNER, ["await-division.cjs"]), "5 5 0.5");
 
     const testRun = run(TESTRUNNER, ["entry.test.cjs", "--no-progress"]);
     if (testRun.exitCode !== 0 || !testRun.output.includes("Passed: 1"))
