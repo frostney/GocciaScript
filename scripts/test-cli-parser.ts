@@ -1119,6 +1119,46 @@ console.log("Unsupported/default-disabled syntax errors by default...");
   if (normalizeLineEndings(warningAsiRes.json.output) !== "2\n")
     throw new Error(`Expected warning ASI recovery output 2, got: ${warningAsiRes.json.output}`);
 
+  const warningAsiOperatorNameRes = runLoaderJson("var a = keyof\nconsole.log(\"next\")\n", [
+    "--warning-unsupported-features",
+    "--compat-asi",
+  ]);
+  if (warningAsiOperatorNameRes.exitCode !== 0)
+    throw new Error(`warning recovery with ASI after var initializer named keyof should succeed`);
+  if (normalizeLineEndings(warningAsiOperatorNameRes.json.output) !== "next\n")
+    throw new Error(
+      `Expected warning ASI recovery output "next" after keyof, got: ${warningAsiOperatorNameRes.json.output}`,
+    );
+
+  const nonNullVarSource = [
+    "const o = { n: 8 };",
+    "let ran = false;",
+    "var a = o.n! / 2",
+    "ran = true;",
+    "console.log(ran);",
+    "",
+  ].join("\n");
+  const nonNullVarAsiRes = runLoaderJson(nonNullVarSource, [
+    "--warning-unsupported-features",
+    "--compat-asi",
+  ]);
+  if (nonNullVarAsiRes.exitCode !== 0)
+    throw new Error(`warning recovery with ASI after var non-null division should succeed`);
+  if (normalizeLineEndings(nonNullVarAsiRes.json.output) !== "true\n")
+    throw new Error(
+      `Expected warning ASI recovery output "true" after non-null division, got: ${nonNullVarAsiRes.json.output}`,
+    );
+
+  const nonNullVarNoAsiRes = runLoaderJson(nonNullVarSource, [
+    "--warning-unsupported-features",
+  ]);
+  if (nonNullVarNoAsiRes.exitCode !== 0)
+    throw new Error(`warning recovery without ASI after var non-null division should skip to the next semicolon`);
+  if (normalizeLineEndings(nonNullVarNoAsiRes.json.output) !== "false\n")
+    throw new Error(
+      `Expected warning recovery without ASI output "false" after non-null division, got: ${nonNullVarNoAsiRes.json.output}`,
+    );
+
   const compatVarAsiRes = runLoaderJson(sourceBeforeDeclaration, ["--compat-asi", "--compat-var"]);
   if (compatVarAsiRes.exitCode !== 0)
     throw new Error(`compat-var with ASI should parse var without an explicit semicolon`);
@@ -1956,6 +1996,153 @@ console.log("Malformed type annotations...");
       source: "const is = 1;\nlet v: typeof is(1) = 2;\nconsole.log(v);\n",
       messageIncludes: 'Unexpected "(" after the type "is"',
     },
+    {
+      desc: "a call after a standalone type named is",
+      source: "type is = number;\nlet v: is(1);\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "(" after the type "is"',
+      line: 2,
+      column: 10,
+    },
+    {
+      desc: "a call after a standalone type named asserts",
+      source: "type asserts = number;\nlet v: asserts(1);\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "(" after the type "asserts"',
+      line: 2,
+      column: 15,
+    },
+    {
+      desc: "a call after a standalone type named abstract",
+      source: "type abstract = number;\nlet v: abstract(1);\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "(" after the type "abstract"',
+      line: 2,
+      column: 16,
+    },
+    {
+      desc: "a call after a standalone type named out",
+      source: "type out = number;\nlet v: out(1);\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "(" after the type "out"',
+      line: 2,
+      column: 11,
+    },
+    {
+      desc: "a call after a standalone type named declare",
+      source: "type declare = number;\nlet v: declare(1);\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "(" after the type "declare"',
+      line: 2,
+      column: 15,
+    },
+    {
+      desc: "a name after a standalone type named out",
+      source: "type out = number;\nlet v: out number = 1;\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "number" after the type "out"',
+      line: 2,
+      column: 12,
+    },
+    {
+      desc: "a name after a standalone type named declare",
+      source: "type declare = number;\nlet v: declare number = 1;\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "number" after the type "declare"',
+      line: 2,
+      column: 16,
+    },
+    {
+      desc: "out followed by a name in a type argument list",
+      source: "type out = number;\nlet v: Array<out number> = [];\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "number" after the type "out"',
+      line: 2,
+      column: 18,
+    },
+    {
+      desc: "out after a complete type",
+      source: "let v: string out = 1;\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "out" after the type "string"',
+      line: 1,
+      column: 15,
+    },
+    {
+      desc: "declare after a complete type",
+      source: "let v: string declare = 1;\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "declare" after the type "string"',
+      line: 1,
+      column: 15,
+    },
+    {
+      desc: "satisfies after a complete type",
+      source: "let v: string satisfies = 1;\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "satisfies" after the type "string"',
+      line: 1,
+      column: 15,
+    },
+    {
+      desc: "a new expression on the line after typeof abstract with no semicolon",
+      source: "class Box {}\nconst abstract = 1;\nlet v: typeof abstract\nnew Box();\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "new" after the type "abstract"',
+      line: 4,
+      column: 1,
+    },
+    {
+      desc: "keyof with no operand before a chained as assertion",
+      source: "const v = 5 as keyof as number;\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "number" after the type "as"',
+      line: 1,
+      column: 25,
+    },
+    {
+      desc: "unique with no operand before a chained satisfies assertion",
+      source: "const v = 5 as unique satisfies number;\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "number" after the type "satisfies"',
+      line: 1,
+      column: 33,
+    },
+    {
+      desc: "asserts with no predicate target before a chained as assertion",
+      source: "const v = 5 as asserts as number;\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "number" after the type "as"',
+      line: 1,
+      column: 27,
+    },
+    {
+      desc: "asserts with no predicate target before a chained satisfies assertion",
+      source: "const v = 5 as asserts satisfies number;\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "number" after the type "satisfies"',
+      line: 1,
+      column: 34,
+    },
+    {
+      desc: "asserts with no predicate target before is",
+      source: "const v = 5 as asserts is 5;\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "5" after the type "is"',
+      line: 1,
+      column: 27,
+    },
+    {
+      desc: "in followed by a name in a type argument list",
+      source: "let v: Array<in T> = [];\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "T" after the type "in"',
+      line: 1,
+      column: 17,
+    },
+    {
+      desc: "const followed by a name in a type argument list",
+      source: "let v: Array<const T> = [];\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "T" after the type "const"',
+      line: 1,
+      column: 20,
+    },
+    {
+      desc: "a call after a standalone in type",
+      source: "let x = 0;\nlet v: in (x = 5);\nconsole.log(x);\n",
+      messageIncludes: 'Unexpected "(" after the type "in"',
+      line: 2,
+      column: 11,
+    },
+    {
+      desc: "a call after a standalone const type",
+      source: "let x = 0;\nlet v: const (x = 5);\nconsole.log(x);\n",
+      messageIncludes: 'Unexpected "(" after the type "const"',
+      line: 2,
+      column: 14,
+    },
     // On the type's own line nothing ends the statement, with ASI or without.
     {
       desc: "a call after an asserted type under ASI",
@@ -1993,8 +2180,8 @@ console.log("Malformed type annotations...");
     },
   ] as const;
 
-  for (const { desc, source, messageIncludes, line, args } of malformed)
-    assertSyntaxError(source, desc, [...(args ?? [])], { messageIncludes, line });
+  for (const { desc, source, messageIncludes, line, column, args } of malformed)
+    assertSyntaxError(source, desc, [...(args ?? [])], { messageIncludes, line, column });
 
   // Under ASI the '.' of a qualified type name continues it across a line
   // break (tests/language/asi/type-annotations.js), but only after a name or
@@ -2055,25 +2242,93 @@ console.log("Malformed type annotations...");
     "a call on the line after an asserted type's name", ["--compat-asi"],
     { messageIncludes: 'Unexpected "(" after the type "map"', line: 3 });
 
+  assertSyntaxError(
+    "const is = { keyof: () => 1 };\nconst v = 5 as typeof is\n  .keyof();\nconsole.log(v);\n",
+    "a call on the line after an asserted type query of is with an operator-named member",
+    ["--compat-asi"],
+    { messageIncludes: 'Unexpected "(" after the type "keyof"', line: 3, column: 9 });
+
   // assertSyntaxError feeds the source over stdin, which the
   // pipeline names `<stdin>`; the accepted forms below are written to a `.ts`
   // file. Those are different parser paths — JSX preprocessing is skipped only
   // for TypeScript extensions — so the rejections are repeated as real `.ts`
   // files rather than being asserted on one path and trusted on the other.
   {
+    const malformedTypeScriptOnly: ReadonlyArray<{
+      desc: string;
+      source: string;
+      messageIncludes: string;
+      line: number;
+      column: number;
+      args?: readonly string[];
+    }> = [
+      {
+        desc: "out followed by a name on the next line in a type parameter list",
+        source: "let f: <out\n  T>(x: T) => T = (x) => x;\nconsole.log(f(1));\n",
+        messageIncludes: 'Unexpected "T" after the type "out"',
+        line: 2,
+        column: 3,
+      },
+      {
+        desc: "out followed by a name inside a type parameter constraint",
+        source: "let f: <T extends out U>(x: T) => T = (x) => x;\nconsole.log(f(1));\n",
+        messageIncludes: 'Unexpected "U" after the type "out"',
+        line: 1,
+        column: 23,
+      },
+      {
+        desc: "in followed by a name on the next line in a type parameter list",
+        source: "let f: <in\n  T>(x: T) => T = (x) => x;\nconsole.log(f(1));\n",
+        messageIncludes: 'Unexpected "T" after the type "in"',
+        line: 2,
+        column: 3,
+      },
+      {
+        desc: "const followed by a name on the next line in a type parameter list",
+        source: "let f: <const\n  T>(x: T) => T = (x) => x;\nconsole.log(f(1));\n",
+        messageIncludes: 'Unexpected "T" after the type "const"',
+        line: 2,
+        column: 3,
+      },
+      {
+        desc: "in followed by a name inside a type parameter constraint",
+        source: "let f: <T extends in U>(x: T) => T = (x) => x;\nconsole.log(f(1));\n",
+        messageIncludes: 'Unexpected "U" after the type "in"',
+        line: 1,
+        column: 22,
+      },
+      {
+        desc: "const followed by a name inside a type parameter constraint",
+        source: "let f: <T extends const U>(x: T) => T = (x) => x;\nconsole.log(f(1));\n",
+        messageIncludes: 'Unexpected "U" after the type "const"',
+        line: 1,
+        column: 25,
+      },
+      {
+        desc: "abstract modifier on an arrow type parameter",
+        source: "const f = <abstract T>(x: T) => x;\nconsole.log(f(1));\n",
+        messageIncludes: 'Unexpected "T" after the type "abstract"',
+        line: 1,
+        column: 21,
+      },
+      {
+        desc: "declare modifier on an arrow type parameter",
+        source: "const f = <declare T>(x: T) => x;\nconsole.log(f(1));\n",
+        messageIncludes: 'Unexpected "T" after the type "declare"',
+        line: 1,
+        column: 20,
+      },
+    ];
     const tmp = mkdtemp("goccia-type-annotations-rejected-");
     try {
-      for (const { desc, source, messageIncludes, args } of malformed) {
+      for (const { desc, source, messageIncludes, line, column, args } of [...malformed, ...malformedTypeScriptOnly]) {
         const path = join(tmp, "malformed.ts");
         writeFileSync(path, source);
-        const res = await $`${RUNNER} ${[...(args ?? [])]} ${path} 2>&1`.quiet().nothrow();
-        const out = res.text();
-        if (res.exitCode === 0)
-          throw new Error(`${desc} (.ts file) should be rejected, got exit 0`);
-        if (!out.includes(messageIncludes))
-          throw new Error(
-            `${desc} (.ts file) should mention "${messageIncludes}", got: ${out}`,
-          );
+        assertSyntaxError("", `${desc} (.ts file)`, [...(args ?? []), path], {
+          messageIncludes,
+          line,
+          column,
+        });
       }
     } finally {
       clean(tmp);
@@ -2127,6 +2382,37 @@ console.log("Malformed type annotations...");
           throw new Error(
             `Valid type syntax must still parse: ${source}\n  got: ${res.text()}`,
           );
+      }
+      // Deeply nested method return-type predicates (including abstract
+      // constructor types and `as`-named predicate types) must validate in
+      // linear time.
+      const nestedDepth = 16_000;
+      const nestedPredicateShapes = [
+        {
+          name: "optional method predicate ending in abstract new",
+          source: `let x: ${"{ m?(a: ".repeat(nestedDepth)}number${"): a is abstract new () => 0 }".repeat(nestedDepth)} = null as any;\nconsole.log(x);\n`,
+        },
+        {
+          name: "method predicate ending in abstract new",
+          source: `let x: ${"{ m(a: ".repeat(nestedDepth)}number${"): a is abstract new () => 0 }".repeat(nestedDepth)} = null as any;\nconsole.log(x);\n`,
+        },
+        {
+          name: "keyof predicate ending in abstract new",
+          source: `let x: ${"{ m(keyof: ".repeat(nestedDepth)}number${"): keyof is abstract new () => 0 }".repeat(nestedDepth)} = null as any;\nconsole.log(x);\n`,
+        },
+        {
+          name: "method predicate ending in as",
+          source: `let x: ${"{ m(a: ".repeat(20_000)}number${"): a is as }".repeat(20_000)} = null as any;\nconsole.log(x);\n`,
+        },
+      ];
+      for (const { name, source } of nestedPredicateShapes) {
+        const nestedPredicatesPath = join(tmp, "nested-predicates.ts");
+        writeFileSync(nestedPredicatesPath, source);
+        const nestedRes = runLoaderJson("", [nestedPredicatesPath], { timeout: 3_000 });
+        if (nestedRes.exitCode !== 0 || nestedRes.json.ok !== true)
+          throw new Error(`deeply nested return-type predicates (${name}) must parse quickly, got ${JSON.stringify(nestedRes.json.error)}`);
+        if (normalizeLineEndings(nestedRes.json.output) !== "null\n")
+          throw new Error(`deeply nested return-type predicates (${name}) output mismatch: ${JSON.stringify(nestedRes.json.output)}`);
       }
     } finally {
       clean(tmp);
@@ -2456,18 +2742,18 @@ console.log("Arrow return types that are function or constructor types...");
       column: 12,
     },
     {
-      desc: "type predicate with a line break before 'is': the function type's '=>' opens the body, and 'void => true' is no expression",
+      desc: "type predicate with a line break before 'is' is rejected at '(' after 'is'",
       source: "const f = (x: any): x\nis (y: number) => void => true;\n",
-      message: "Expected expression",
+      message: 'Unexpected "(" after the type "is"',
       line: 2,
-      column: 24,
+      column: 4,
     },
     {
-      desc: "this type predicate with a line break before 'is': the function type's '=>' opens the body, and 'void => true' is no expression",
+      desc: "this type predicate with a line break before 'is' is rejected at '(' after 'is'",
       source: "const f = (): this\nis (y: number) => void => true;\n",
-      message: "Expected expression",
+      message: 'Unexpected "(" after the type "is"',
       line: 2,
-      column: 24,
+      column: 4,
     },
     {
       desc: "call inside a mapped type in an ordinary annotation",
@@ -2892,6 +3178,101 @@ console.log("Assertions on a for-in or for-of target...");
       assertSyntaxError(source, `${desc}${flags.length ? " (ASI)" : ""}`,
         ["--compat-traditional-for-loop", ...flags],
         { messageIncludes: "Expected ';' after for-init expression", line });
+}
+
+// -- Invalid private member destructuring targets (#2697) ------------------------
+
+console.log("Invalid private member destructuring targets...");
+{
+  const rejected = [
+    {
+      desc: "optional chain private member with default in array destructuring",
+      source: "class C {\n  #x = 0;\n  m() {\n    [this?.#x = 1] = [];\n  }\n}\n",
+      messageIncludes: "Invalid assignment target",
+      line: 4,
+    },
+    {
+      desc: "optional chain private member with default in object destructuring",
+      source: "class C {\n  #x = 0;\n  m() {\n    ({ a: this?.#x = 1 } = {});\n  }\n}\n",
+      messageIncludes: "Invalid assignment target",
+      line: 4,
+    },
+    {
+      desc: "chained optional private member with default in array destructuring",
+      source: "class C {\n  #x = 0;\n  m(a) {\n    [a?.b.#x = 1] = [];\n  }\n}\n",
+      messageIncludes: "Invalid assignment target",
+      line: 4,
+    },
+    {
+      desc: "optional chain bare private member in array destructuring",
+      source: "class C {\n  #x = 0;\n  m() {\n    [this?.#x] = [1];\n  }\n}\n",
+      messageIncludes: "Invalid destructuring target",
+      line: 4,
+    },
+    {
+      desc: "optional chain bare private member in object destructuring",
+      source: "class C {\n  #x = 0;\n  m() {\n    ({ a: this?.#x } = { a: 1 });\n  }\n}\n",
+      messageIncludes: "Invalid destructuring target",
+      line: 4,
+    },
+    {
+      desc: "parenthesized private member assignment expression in array destructuring",
+      source: "class C {\n  #x = 0;\n  m() {\n    [(this.#x = 1)] = [];\n  }\n}\n",
+      messageIncludes: "Parenthesized destructuring target",
+      line: 4,
+    },
+    {
+      desc: "parenthesized private member assignment expression in object destructuring",
+      source: "class C {\n  #x = 0;\n  m() {\n    ({ a: (this.#x = 1) } = {});\n  }\n}\n",
+      messageIncludes: "Parenthesized destructuring target",
+      line: 4,
+    },
+    {
+      desc: "undeclared private member with default in array destructuring",
+      source: "class C {\n  #x = 0;\n  m() {\n    [this.#y = 1] = [];\n  }\n}\n",
+      messageIncludes: "Private field '#y' must be declared in an enclosing class",
+      line: 4,
+    },
+    {
+      desc: "parenthesized optional chain private member with default in array destructuring",
+      source: "class C {\n  #x = 0;\n  m() {\n    [(this?.#x) = 1] = [];\n  }\n}\n",
+      messageIncludes: "Invalid assignment target",
+      line: 4,
+    },
+    {
+      desc: "compound assignment to a private member in array destructuring",
+      source: "class C {\n  #x = 0;\n  m() {\n    [this.#x += 1] = [];\n  }\n}\n",
+      messageIncludes: "Invalid destructuring target",
+      line: 4,
+    },
+  ] as const;
+
+  for (const { desc, source, messageIncludes, line } of rejected)
+    assertSyntaxError(source, desc, [], { messageIncludes, line });
+
+  // Rest elements/properties with a member default are rejected by the
+  // compiler's early-error check (which emits a SyntaxError without a source
+  // position), matching public member rest targets such as [...o.x = 1] = [].
+  const compilerRejected = [
+    {
+      desc: "array rest element with private member default",
+      source: "class C {\n  #x = 0;\n  m() {\n    [...this.#x = 1] = [];\n  }\n}\n",
+      messageIncludes: "Rest element may not have a default initializer",
+    },
+    {
+      desc: "object rest property with private member default",
+      source: "class C {\n  #x = 0;\n  m() {\n    ({ ...this.#x = 1 } = {});\n  }\n}\n",
+      messageIncludes: "`...` must be followed by an assignable reference in assignment contexts",
+    },
+  ] as const;
+
+  for (const { desc, source, messageIncludes } of compilerRejected) {
+    const { exitCode, json } = runLoaderJson(source);
+    if (exitCode !== 1 || json.ok !== false || json.error?.type !== "SyntaxError")
+      throw new Error(`${desc} should fail with SyntaxError, got exit=${exitCode} error=${JSON.stringify(json.error)}`);
+    if (!String(json.error.message).includes(messageIncludes))
+      throw new Error(`${desc} should mention ${JSON.stringify(messageIncludes)}, got ${JSON.stringify(json.error.message)}`);
+  }
 }
 
 // -- Nesting limit (#1500, #1501) ------------------------------------------------
@@ -4287,6 +4668,113 @@ console.log("Class expression reserved-word names...");
       line: 1,
       column,
     });
+  }
+}
+
+// -- Shorthand property initializers named async, get, or set outside patterns --
+
+console.log("Shorthand property initializers named async, get, or set outside patterns...");
+{
+  const SHORTHAND_INIT_MSG = "Invalid shorthand property initializer";
+  const COVER_INIT_MSG = "Cover initialized names are only valid in destructuring patterns";
+
+  const nonPatternGroups: ReadonlyArray<{
+    plain: string;
+    cases: ReadonlyArray<{ desc: string; source: string }>;
+  }> = [
+    {
+      plain: "({ a = 1 });\n",
+      cases: [
+        { desc: "parenthesized object literal with async shorthand initializer", source: "({ async = 1 });\n" },
+        { desc: "parenthesized object literal with get shorthand initializer", source: "({ get = 1 });\n" },
+        { desc: "parenthesized object literal with set shorthand initializer", source: "({ set = 1 });\n" },
+      ],
+    },
+    {
+      plain: "const o = { a = 1 };\n",
+      cases: [
+        { desc: "object literal initializer with async shorthand initializer", source: "const o = { async = 1 };\n" },
+        { desc: "object literal initializer with get shorthand initializer", source: "const o = { get = 1 };\n" },
+        { desc: "object literal initializer with set shorthand initializer", source: "const o = { set = 1 };\n" },
+      ],
+    },
+    {
+      plain: "const f = (x) => x; f({ a = 1 });\n",
+      cases: [
+        { desc: "call argument object literal with get shorthand initializer", source: "const f = (x) => x; f({ get = 1 });\n" },
+        { desc: "call argument object literal with async shorthand initializer", source: "const f = (x) => x; f({ async = 1 });\n" },
+        { desc: "call argument object literal with set shorthand initializer", source: "const f = (x) => x; f({ set = 1 });\n" },
+      ],
+    },
+  ];
+
+  // The message is pinned. The compiler raises this early error, and its line
+  // and column are not pinned as numbers: they are compared with those of the
+  // same source using the name `a`. The check holds whether such an error
+  // carries no position (both are null) or one at the start of the property.
+  for (const group of nonPatternGroups) {
+    const plain = runLoaderJson(group.plain);
+    if (
+      plain.exitCode !== 1 ||
+      plain.json.ok !== false ||
+      plain.json.error?.type !== "SyntaxError" ||
+      plain.json.error?.message !== SHORTHAND_INIT_MSG
+    ) {
+      throw new Error(
+        `Plain shorthand baseline ${JSON.stringify(group.plain)} should fail with ${SHORTHAND_INIT_MSG}, got exit=${plain.exitCode} error=${JSON.stringify(plain.json.error)}`,
+      );
+    }
+
+    for (const { desc, source } of group.cases) {
+      const res = runLoaderJson(source);
+      if (
+        res.exitCode !== 1 ||
+        res.json.ok !== false ||
+        res.json.error?.type !== "SyntaxError" ||
+        res.json.error?.message !== SHORTHAND_INIT_MSG ||
+        res.json.error?.line !== plain.json.error?.line ||
+        res.json.error?.column !== plain.json.error?.column
+      ) {
+        throw new Error(
+          `${desc} should match ${JSON.stringify(group.plain)} (${SHORTHAND_INIT_MSG} at ${plain.json.error?.line}:${plain.json.error?.column}), got exit=${res.exitCode} error=${JSON.stringify(res.json.error)}`,
+        );
+      }
+    }
+  }
+
+  for (const { desc, source, messageIncludes, line, column } of [
+    {
+      desc: "member destructuring target with async cover initialized name",
+      source: "[{ async = 1 }.x] = [1];\n",
+      messageIncludes: COVER_INIT_MSG,
+      line: 1,
+      column: 16,
+    },
+    {
+      desc: "member destructuring target with get cover initialized name",
+      source: "[{ get = 1 }.x] = [1];\n",
+      messageIncludes: COVER_INIT_MSG,
+      line: 1,
+      column: 14,
+    },
+    {
+      desc: "member destructuring target with set cover initialized name",
+      source: "[{ set = 1 }.x] = [1];\n",
+      messageIncludes: COVER_INIT_MSG,
+      line: 1,
+      column: 14,
+    },
+    // A guard that held before `=` was added to the look-aheads: after
+    // `async`, `get` is a method's name, so a `=` cannot follow it.
+    {
+      desc: "object destructuring assignment with async modifier before get shorthand default",
+      source: "({ async get = 1 } = {});\n",
+      messageIncludes: 'Expected "(" after a method name',
+      line: 1,
+      column: 14,
+    },
+  ]) {
+    assertSyntaxError(source, desc, [], { messageIncludes, line, column });
   }
 }
 
