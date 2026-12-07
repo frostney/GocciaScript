@@ -691,7 +691,7 @@ not fail the rest of the run. A
 which is why the tests that build large heaps read `Goccia.build.gcStress` (below). Run it
 for any change near allocation or rooting, as part of the
 [engine gate](../engine/README.md#gate); CI does not run the whole sweep. On every pull request the Engine
-workflow runs one stressed check on i386-win32, `realm-setup-moves.js` with a 16 KB nursery and `--gc-verify`,
+workflow runs one stressed step on i386-win32, the regress scripts it lists with a 16 KB nursery and `--gc-verify`,
 since the scheduled GC-stress workflow below runs on Linux x86-64 only: i386 reads a call's arguments in another
 order than x86-64, so a root read as an argument before an allocating one goes stale only there
 ([#2311](https://github.com/frostney/GocciaScript/issues/2311)).
