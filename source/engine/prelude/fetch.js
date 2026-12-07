@@ -190,7 +190,7 @@
         if (sizes[i] > 0) {
           if (p.blob !== undefined) TypedArrayPrototypeSet(bytes, p.blob, at);
           else if (p.buffer !== undefined) TypedArrayPrototypeSet(bytes, new Uint8Array(p.buffer), at);
-          else if (p.view !== undefined) TypedArrayPrototypeSet(bytes, new Uint8Array(viewBuffer(p.view), viewOffset(p.view), viewLength(p.view)), at);
+          else if (p.view !== undefined) TypedArrayPrototypeSet(bytes, viewBytes(viewBuffer(p.view), viewOffset(p.view), viewLength(p.view)), at);
           else n.utf8Write(p.string, bytes, at);
         }
         at += sizes[i];
