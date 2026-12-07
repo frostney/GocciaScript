@@ -11003,8 +11003,8 @@ begin
 
       // TC39 Decorators §15.7 FieldDefinition :
       //   `accessor` [no LineTerminator here] ClassElementName Initializer(opt)
-      // `accessor` starts an auto-accessor only when a member name follows it
-      // on the same line.
+      // `accessor` is the modifier unless the next token can only follow a
+      // member's name or comes after a line break.
       if CheckUnescapedIdentifierKeyword(KEYWORD_ACCESSOR) and
          not NextTokenFollowsClassMemberName and
          (FCurrent + 1 < FTokens.Count) and

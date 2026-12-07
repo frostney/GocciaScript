@@ -1,6 +1,6 @@
 /*---
 description: Static class members across a line break with TypeScript modifiers under ASI
-features: [automatic-semicolon-insertion, types-as-comments]
+features: [automatic-semicolon-insertion, types-as-comments, decorators]
 ---*/
 
 describe("static before TypeScript member syntax across a line break under ASI", () => {

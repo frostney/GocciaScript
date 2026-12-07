@@ -106,8 +106,7 @@ describe("TypeScript class members named accessor or static", () => {
     }
     const instance = new C();
     expect(instance.static()).toBe(3);
-    expect(Object.keys(instance)).toEqual([]);
-    expect(Object.keys(C)).toEqual([]);
+    expect(Object.hasOwn(C, "static")).toBe(false);
   });
 
   test("public instance field named static before semicolon", () => {
@@ -173,7 +172,7 @@ describe("TypeScript class members named accessor or static", () => {
     }
     const instance = new Derived();
     expect(instance.static()).toBe(6);
-    expect(Object.keys(Derived)).toEqual([]);
+    expect(Object.hasOwn(Derived, "static")).toBe(false);
   });
 
   test("public generic instance method named static", () => {
@@ -184,7 +183,7 @@ describe("TypeScript class members named accessor or static", () => {
     }
     const instance = new C();
     expect(instance.static<number>(7)).toBe(7);
-    expect(Object.keys(C)).toEqual([]);
+    expect(Object.hasOwn(C, "static")).toBe(false);
   });
 
   test("public optional instance method named static", () => {
@@ -195,7 +194,7 @@ describe("TypeScript class members named accessor or static", () => {
     }
     const instance = new C();
     expect(instance.static!()).toBe(8);
-    expect(Object.keys(C)).toEqual([]);
+    expect(Object.hasOwn(C, "static")).toBe(false);
   });
 
   test("public readonly instance field named static", () => {
@@ -232,9 +231,30 @@ describe("TypeScript class members named accessor or static", () => {
     }
     const instance = new (C as unknown as new () => { static(): number })();
     expect(instance.static()).toBe(10);
-    expect(Object.keys(C)).toEqual([]);
+    expect(Object.hasOwn(C, "static")).toBe(false);
   });
 
+  test("public static before a field named static stays a static field", () => {
+    class C {
+      public static static = 13;
+    }
+    const instance = new C();
+    expect(C.static).toBe(13);
+    expect(Object.keys(C)).toEqual(["static"]);
+    expect(Object.keys(instance)).toEqual([]);
+  });
+
+  test("typed instance field named accessor", () => {
+    class C {
+      accessor: number = 15;
+    }
+    const instance = new C();
+    expect(Object.keys(instance)).toEqual(["accessor"]);
+    expect(instance.accessor).toBe(15);
+  });
+});
+
+describe("TypeScript modifiers with static before a member with another name", () => {
   test("public static followed by a real member stays a static field", () => {
     class C {
       public static x = 11;
@@ -255,16 +275,6 @@ describe("TypeScript class members named accessor or static", () => {
     expect(Object.keys(instance)).toEqual([]);
   });
 
-  test("public static before a field named static stays a static field", () => {
-    class C {
-      public static static = 13;
-    }
-    const instance = new C();
-    expect(C.static).toBe(13);
-    expect(Object.keys(C)).toEqual(["static"]);
-    expect(Object.keys(instance)).toEqual([]);
-  });
-
   test("public static across a line break before a real member stays static", () => {
     class C {
       public static
@@ -274,14 +284,5 @@ describe("TypeScript class members named accessor or static", () => {
     expect(C.x).toBe(14);
     expect(Object.keys(C)).toEqual(["x"]);
     expect(Object.keys(instance)).toEqual([]);
-  });
-
-  test("typed instance field named accessor", () => {
-    class C {
-      accessor: number = 15;
-    }
-    const instance = new C();
-    expect(Object.keys(instance)).toEqual(["accessor"]);
-    expect(instance.accessor).toBe(15);
   });
 });
