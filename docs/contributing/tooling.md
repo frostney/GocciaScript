@@ -647,15 +647,16 @@ freed cell reads memory those pages still own, and a missing root is a
 
 ### GC stress
 
-A missing GC root is a `TValue` that only a Pascal local holds across an
-allocation. The engine's collector moves young cells, so the local then points at a
-moved or freed cell, but only if a collection falls inside that window, and
-with the default 8 MB nursery it usually does not. The engine has no separate stress
-build: its binaries make the window certain at run time.
+A missing GC root is a `TValue` that only a Pascal local holds across an allocation. The engine's collector moves
+young cells, so the local then points at a moved or freed cell, but only if a collection falls inside that window, and
+with the default 8 MB nursery it usually does not. The engine has no separate stress build: its binaries make the window
+certain at run time, except for an object a normal run still has young when the window opens, which `GCStressAt` covers
+([GC Stress and Verification](../garbage-collector.md#gc-stress-and-verification)).
 
 | Switch | Effect |
 |---|---|
 | `--gc-stress` (`goccia` command line) | Every allocation runs a minor collection, and every eighth minor collection a major one (`GCStress` in `Goccia.Core`). The JIT's and the optimizing tier's inline allocations take the helper path, which allocates through the collector. |
+| `GCStressAt` (`Goccia.Core`, set with `GCStress` by an engine test) | A single minor collection, at the Nth nursery allocation from then on, after which `GCStress` goes off, so that a sweep over N meets an object that is still young wherever the window falls; see [GC Stress and Verification](../garbage-collector.md#gc-stress-and-verification) and `scripts/engine/new-field-init-collection-test.pas`. |
 | `--gc-verify` (`goccia` command line) | After each collection, `VerifyHeap` checks that no live old cell points into the nursery or at a freed cell, and the VM checks that a nursery pointer it is about to use (a closure's upvalues, a captured register) still leads to the start of a live cell (`NurseryCellOK`). A minor collection fills the emptied nursery with `$DB`, so a pointer a collection did not update meets a header no cell has. A failure prints the cell and field, then the `Engine fault:` diagnostic, and exits 70. |
 | `GOCCIA_NURSERY_KB=<n>` (environment) | Sizes the nursery in KB, so collections run every few kilobytes. `goccia` reads it for its own engine and, with `--test`, for a test file's engine (`EngineNurseryBytes` in `Goccia.Engine`); the test262 host reads it with `GOCCIA_GC_VERIFY` (`Goccia.Test262`). |
 | `GOCCIA_ROOTCHECK=1` (environment, `goccia`) | Each native call must leave the temporary root stack as it found it; an imbalance prints the native, then the `Engine fault:` diagnostic, and exits 70. |
@@ -690,7 +691,7 @@ not fail the rest of the run. A
 which is why the tests that build large heaps read `Goccia.build.gcStress` (below). Run it
 for any change near allocation or rooting, as part of the
 [engine gate](../engine/README.md#gate); CI does not run the whole sweep. On every pull request the Engine
-workflow runs one stressed check on i386-win32, `realm-setup-moves.js` with a 16 KB nursery and `--gc-verify`,
+workflow runs one stressed step on i386-win32, the regress scripts it lists with a 16 KB nursery and `--gc-verify`,
 since the scheduled GC-stress workflow below runs on Linux x86-64 only: i386 reads a call's arguments in another
 order than x86-64, so a root read as an argument before an allocating one goes stale only there
 ([#2311](https://github.com/frostney/GocciaScript/issues/2311)).

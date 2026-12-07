@@ -8465,11 +8465,14 @@ begin
   end;
 end;
 
-{ opNew: the instance field initializer of constructor C as a frame above C's just pushed frame (a native
-  or missing one: RunFieldInit now, before the body) }
-function XPushFieldInit(C: TValue): Boolean; noinline;
-var CI, J: Integer; V: TValue; T: PFuncTemplate;
+{ opNew: the instance field initializer of the constructor whose frame was just pushed, as a frame above it (a
+  native or missing one: RunFieldInit now, before the body). The constructor is read from that frame, which a
+  collection updates: pushing the frame can allocate (an arguments object, a rest array), and a copy taken before it
+  can point at a young constructor's old place (#2641, #2655) }
+function XPushFieldInit: Boolean; noinline;
+var CI, J: Integer; V, C: TValue; T: PFuncTemplate;
 begin
+  C := FrameAt(FrameTop - 1)^.Closure;
   T := PFuncTemplate(ObjOf(C)^.Native);
   if Pointer(ObjOf(C)^.Shape) = T^.FIShape then CI := T^.FISlot
   else
@@ -8522,21 +8525,29 @@ begin
   VStack[Base] := This;
   if not PushBytecodeFrame(ObjOf(VA), This, @VStack[Base + 1], Argc, Base - 1, 5, NT) then Exit(-1);
   { the frame holds the parent: read it there (pushing the frame can collect) }
-  if not T^.IsDerived and Assigned(T^.FieldInit) and not XPushFieldInit(FrameAt(FrameTop - 1)^.Closure) then Exit(-1);
+  if not T^.IsDerived and Assigned(T^.FieldInit) and not XPushFieldInit then Exit(-1);
   Result := 1;
 end;
 
 { a Kind 5 frame (XSuperPush's) returned V, the parent's constructed object; FrameTop is past it, Fr its record:
   13.3.7.1 SuperCall steps 7-11 in the frame that called super, BindThisValue (a second super() throws), the
-  result in the call's register, then that constructor's field initializers (as RunFieldInit) }
-function XSuperReturn(Fr: PFrame; V: TValue): Boolean; noinline;
+  result in the call's register, then that constructor's field initializers (as RunFieldInit). Returns the new
+  top frame (FrameAt(FrameTop - 1)), or nil on a throw. FastLoop takes the frame from here and does not compute
+  FrameAt(FrameTop - 1) itself after the call: that statement is where FPC 3.3.1+14 on aarch64-darwin reused the
+  register holding InjectThrow's address (#2715; docs/engine/README.md, Working rules). }
+function XSuperReturn(Fr: PFrame; V: TValue): PFrame; noinline;
 var CF: PFrame;
 begin
   CF := FrameAt(FrameTop - 1);
-  if VStack[CF^.Base] <> VHole then Exit(ThrowError('ReferenceError', 'Super constructor may only be called once'));
+  if VStack[CF^.Base] <> VHole then
+  begin
+    ThrowError('ReferenceError', 'Super constructor may only be called once');
+    Exit(nil);
+  end;
   VStack[CF^.Base] := V;
   VStack[Fr^.RetIdx] := V;
-  Result := XPushFieldInit(CF^.Closure);
+  if not XPushFieldInit then Exit(nil);
+  Result := FrameAt(FrameTop - 1);
 end;
 
 { FastLoop's opSuperCall (A its register, Argc arguments at A + 2, C 1 when the super constructor was read
@@ -8789,7 +8800,7 @@ begin
   begin
     { a rest parameter, an arguments object, not compiled yet: PushBytecodeFrame's work }
     if not PushBytecodeFrame(ObjOf(VA), R[A + 1], @R[A + 2], Argc, Base - 1, 1, VA) then Exit(-1);
-    if Assigned(T^.FieldInit) and not XPushFieldInit(FrameAt(FrameTop - 1)^.Closure) then Exit(-1);
+    if Assigned(T^.FieldInit) and not XPushFieldInit then Exit(-1);
     Exit(2);
   end;
   if (Base + T^.MaxRegs >= STACK_MAX) or FramesFull then
@@ -8817,7 +8828,7 @@ begin
   Inc(FrameTop);
   if ProfilingAny then ProfPush(False);
   if StackTop < Base + T^.MaxRegs then StackTop := Base + T^.MaxRegs;   { (never below the caller's registers: a collection scans them) }
-  if Assigned(T^.FieldInit) and not XPushFieldInit(VA) then Exit(-1);
+  if Assigned(T^.FieldInit) and not XPushFieldInit then Exit(-1);
   Result := 2;
 end;
 
@@ -10189,12 +10200,12 @@ LSetPropSlow:
           begin
             { super()'s construction: this bound in the frame that called it, its field initializers' frame
               above it (XSuperReturn); a second super() throws from that frame }
-            if not XSuperReturn(Fr, V) then
+            Fr := XSuperReturn(Fr, V);
+            if Fr = nil then
             begin
               InjectThrow := True;
               Exit(-1);
             end;
-            Fr := FrameAt(FrameTop - 1);
           end
           else
           begin
@@ -11396,7 +11407,7 @@ LReload:
               { 10.2.2 step 6.b InitializeInstanceElements before the body: the field initializer's frame goes above
                 the constructor's (which has not run yet), its result into its own first slot; its return resumes the
                 constructor at its entry, all in this Execute }
-              if Assigned(T^.FieldInit) and not T^.IsDerived and not XPushFieldInit(VA) then goto LThrow;
+              if Assigned(T^.FieldInit) and not T^.IsDerived and not XPushFieldInit then goto LThrow;
               goto LReload;
             end;
             { native or bound constructor }
@@ -11600,7 +11611,7 @@ LReload:
           if Fr^.Kind = 5 then
           begin
             { the parent's construction for super(): this bound in the frame that called it }
-            if not XSuperReturn(Fr, V) then InjectThrow := True;
+            if XSuperReturn(Fr, V) = nil then InjectThrow := True;
             goto LReload;
           end;
           if Fr^.Kind <> 2 then VStack[Fr^.RetIdx] := V;

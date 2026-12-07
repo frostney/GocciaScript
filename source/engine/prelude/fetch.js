@@ -53,8 +53,10 @@
   const viewBuffer = (v) => (taTag(v) !== undefined ? taBuffer(v) : dvBuffer(v));
   const viewOffset = (v) => (taTag(v) !== undefined ? taByteOffset(v) : dvByteOffset(v));
   const viewLength = (v) => (taTag(v) !== undefined ? taByteLength(v) : dvByteLength(v));
-  // a new Uint8Array holding a copy of length bytes of buffer from offset (slice would look up the species)
-  const copyBytes = (buffer, offset, length) => new Uint8Array(new Uint8Array(buffer, offset, length));
+  // a Uint8Array over length bytes of buffer from offset, and a new one holding a copy of them (slice would look up
+  // the species)
+  const viewBytes = (buffer, offset, length) => new Uint8Array(buffer, offset, length);
+  const copyBytes = (buffer, offset, length) => new Uint8Array(viewBytes(buffer, offset, length));
   const sliceBytes = (bytes, from, to) => copyBytes(taBuffer(bytes), taByteOffset(bytes) + from, to - from);
   // bytes a response took over as an ArrayBuffer of their own: the view's buffer when it covers all of it (every
   // body a response holds is its own: extractBody and clone copy, a network body is fresh), else a copy of its part
@@ -188,7 +190,7 @@
         if (sizes[i] > 0) {
           if (p.blob !== undefined) TypedArrayPrototypeSet(bytes, p.blob, at);
           else if (p.buffer !== undefined) TypedArrayPrototypeSet(bytes, new Uint8Array(p.buffer), at);
-          else if (p.view !== undefined) TypedArrayPrototypeSet(bytes, new Uint8Array(viewBuffer(p.view), viewOffset(p.view), viewLength(p.view)), at);
+          else if (p.view !== undefined) TypedArrayPrototypeSet(bytes, viewBytes(viewBuffer(p.view), viewOffset(p.view), viewLength(p.view)), at);
           else n.utf8Write(p.string, bytes, at);
         }
         at += sizes[i];
@@ -533,16 +535,20 @@
   webIDL(Headers, ['append', 'delete', 'get', 'getSetCookie', 'has', 'set', 'forEach', 'entries', 'keys', 'values']);
 
   // ---------------- Response ----------------
-  // a body: its bytes and the content type it implies
-  function extractBody(body) {
+  // a body: its bytes and the content type it implies. A response's bytes are a copy of its own. A request's (sent)
+  // are what fetchStart copies, once, before any script runs: a view of the caller's buffer or of a Blob's bytes, or
+  // the text as a string, which fetchStart encodes as UTF-8 (a copy here would hold the body a second time)
+  function extractBody(body, sent = false) {
     if (body === null || body === undefined) return { bytes: null, type: null };
     const bb = blobBytes(body);
-    if (bb !== undefined) return { bytes: sliceBytes(bb, 0, taLength(bb)), type: blobType(body) === '' ? null : blobType(body) };
-    if (isAB(body)) return { bytes: copyBytes(body, 0, apply(abByteLength, body, [])), type: null };
-    if (isView(body)) return { bytes: copyBytes(viewBuffer(body), viewOffset(body), viewLength(body)), type: null };
-    if (shared.isURLSearchParams(body)) return { bytes: utf8(searchParamsToString(body)), type: 'application/x-www-form-urlencoded;charset=UTF-8' };
+    if (bb !== undefined) return { bytes: sent ? bb : sliceBytes(bb, 0, taLength(bb)), type: blobType(body) === '' ? null : blobType(body) };
+    const takeBytes = sent ? viewBytes : copyBytes;
+    if (isAB(body)) return { bytes: takeBytes(body, 0, apply(abByteLength, body, [])), type: null };
+    if (isView(body)) return { bytes: takeBytes(viewBuffer(body), viewOffset(body), viewLength(body)), type: null };
+    const takeText = (s) => (sent ? s : utf8(s));
+    if (shared.isURLSearchParams(body)) return { bytes: takeText(searchParamsToString(body)), type: 'application/x-www-form-urlencoded;charset=UTF-8' };
     if (typeof body === 'symbol') throw new TypeError('Cannot convert a Symbol value to a string');
-    return { bytes: utf8(String(body)), type: 'text/plain;charset=UTF-8' };
+    return { bytes: takeText(String(body)), type: 'text/plain;charset=UTF-8' };
   }
   // HTTP's reason-phrase, for a ByteString: HTAB, SP, VCHAR and obs-text, so no control character but HTAB and no DEL
   const isReasonPhrase = (s) => {
@@ -846,8 +852,26 @@
     return r;
   }
   const hexValue = (c) => (c >= 0x30 && c <= 0x39 ? c - 0x30 : c >= 0x41 && c <= 0x46 ? c - 0x37 : c >= 0x61 && c <= 0x66 ? c - 0x57 : -1);
+  // WHATWG URL §4.4: leading C0 controls and spaces are trimmed and ASCII tabs/newlines are removed before checking
+  // the scheme, so reading the scheme here spares every network fetch a URL object that was built and dropped.
+  const DATA_SCHEME = 'data:';
+  function hasDataScheme(url) {
+    let i = 0;
+    const len = url.length;
+    while (i < len && StringPrototypeCharCodeAt(url, i) <= 0x20) i++;
+    let matched = 0;
+    while (i < len && matched < DATA_SCHEME.length) {
+      const code = StringPrototypeCharCodeAt(url, i++);
+      if (code === 0x09 || code === 0x0a || code === 0x0d) continue;
+      const lower = code >= 0x41 && code <= 0x5a ? code + 0x20 : code;
+      if (lower !== StringPrototypeCharCodeAt(DATA_SCHEME, matched)) return false;
+      matched++;
+    }
+    return matched === DATA_SCHEME.length;
+  }
   // the URL serialized without its fragment when its scheme is data, else null
   function dataURLOf(url) {
+    if (!hasDataScheme(url)) return null;
     let parsed;
     try { parsed = new URLCtor(url); } catch { return null; }
     if (urlProtocol(parsed) !== 'data:') return null;
@@ -959,7 +983,7 @@
       if (bodyInit !== null) {
         if (method === 'GET' || method === 'HEAD')
           throw new TypeError(`fetch request with ${method} method cannot have a body`);
-        const extracted = extractBody(bodyInit);
+        const extracted = extractBody(bodyInit, true);
         bodyBytes = extracted.bytes;
         if (extracted.type !== null) {
           if (headerObj === null) headers = [['content-type', extracted.type]];

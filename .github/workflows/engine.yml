@@ -225,6 +225,17 @@ jobs:
           done
           GOCCIA_NURSERY_KB=16 build/engine/goccia --gc-verify scripts/engine/regress/jit-field-init-gap.js
 
+      - name: NativeError constructors inherit Error and Error.prototype.toString roots name under small nurseries
+        # ErrorType compared its unrooted Parent parameter to ErrorProto after allocating, skipping SetProto when
+        # ErrorProto moved mid-call (RangeError at 16 KB, AggregateError at 17 KB, a ShadowRealm's AggregateError at 32 KB;
+        # #2738), and ErrProto_ToString held the coerced name string unrooted across message.toString(). At 16, 17 and
+        # 32 KB the constructor check fails first, so 64 KB is the size that reaches the toString half.
+        run: |
+          for kb in 16 17 32 64; do
+            echo "nursery: $kb KB"
+            GOCCIA_NURSERY_KB=$kb build/engine/goccia --gc-verify --unsafe-shadowrealm scripts/engine/regress/error-ctor-proto-moves.js
+          done
+
       - name: A deopt from an optimized loop's ToInt32 resumes at its instruction
         # An out-of-range double (NaN, ±Infinity, past 2^63) in a bitwise operand deopts; with no frame state of its
         # own, the region resumed the function at its first instruction and ran its loops again (#2459).
@@ -367,6 +378,18 @@ jobs:
           fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
             -obuild/consecutive-engines-gcstress-test scripts/engine/consecutive-engines-gcstress-test.pas
           timeout 120 build/consecutive-engines-gcstress-test
+
+      - name: A fetch POST holds its body once more while the request starts, for every kind of body
+        run: |
+          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+            -obuild/fetch-body-copies-test scripts/engine/fetch-body-copies-test.pas
+          timeout 120 build/fetch-body-copies-test
+
+      - name: Constructing a class with fields survives a single collection at each of its allocations
+        run: |
+          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+            -obuild/new-field-init-collection-test scripts/engine/new-field-init-collection-test.pas
+          timeout 120 build/new-field-init-collection-test
 
       - name: An embedder keeps compiled modules and a hit runs as a compile from source does
         run: |
@@ -644,7 +667,7 @@ jobs:
         if: matrix.target == 'x86_64-win64'
         run: gcc -shared -o fixtures/ffi/libfixture.dll fixtures/ffi/fixture.c
 
-      - name: Realm setup and dead registers under a 16 KB nursery with heap verification (i386-win32)
+      - name: Regress scripts under a 16 KB nursery with heap verification (i386-win32)
         # Linux's GC stress runs never see what i386 does differently, such as the order it evaluates a call's
         # arguments in: a root read before an allocating argument went stale there (#2311).
         if: matrix.target == 'i386-win32'
@@ -654,6 +677,7 @@ jobs:
           build/engine/goccia.exe --gc-verify --unsafe-shadowrealm scripts/engine/regress/realm-setup-moves.js
           build/engine/goccia.exe --gc-verify scripts/engine/regress/return-dead-registers.js
           build/engine/goccia.exe --gc-verify scripts/engine/regress/callee-dead-registers.js
+          build/engine/goccia.exe --gc-verify --unsafe-shadowrealm scripts/engine/regress/error-ctor-proto-moves.js
 
       - name: A ShadowRealm file, then an ordinary file, in one process
         # A ShadowRealm sets the process-wide MultiRealmAny, so each later file's thread calls natives through

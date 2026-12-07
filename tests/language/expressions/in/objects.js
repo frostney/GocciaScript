@@ -133,6 +133,35 @@ test("private accessor presence checks the receiver brand without invoking gette
   expect(count).toBe(0);
 });
 
+test("static private field presence checks the class and no instance or subclass", () => {
+  class Class {
+    static #field = 1;
+
+    static hasField(value) {
+      return #field in value;
+    }
+  }
+
+  class Derived extends Class {}
+
+  expect(Class.hasField(Class)).toBe(true);
+  expect(Class.hasField(new Class())).toBe(false);
+  expect(Class.hasField(Derived)).toBe(false);
+});
+
+test("private setter presence checks the receiver brand without reading the accessor", () => {
+  class Class {
+    set #accessor(value) {}
+
+    static hasAccessor(value) {
+      return #accessor in value;
+    }
+  }
+
+  expect(Class.hasAccessor({})).toBe(false);
+  expect(Class.hasAccessor(new Class())).toBe(true);
+});
+
 // #1326: these names once matched the engine's private storage keys.
 test("in finds own properties named like private storage keys", () => {
   const obj = { "#slot:a": 1, "#brand:b": 2, "#initialized:c": 3 };

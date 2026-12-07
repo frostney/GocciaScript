@@ -2967,15 +2967,21 @@ begin
       begin
         if not AtEnd and (((Peek >= 'a') and (Peek <= 'z')) or
            ((Peek >= 'A') and (Peek <= 'Z'))) then
-          AddRange(ARanges, ARangeCount, Ord(Advance) mod 32,
-            Ord(FPattern[FPos - 1]) mod 32)
+        begin
+          // Read once: Pascal does not fix the order a call's arguments
+          // are evaluated.
+          CodePoint := Ord(Advance) mod 32;
+          AddRange(ARanges, ARangeCount, CodePoint, CodePoint);
+        end
         else if FUnicode then
           raise EConvertError.Create(
             'Invalid regular expression: invalid control escape in unicode mode')
         else if not AtEnd and (((Peek >= '0') and (Peek <= '9')) or (Peek = '_')) then
+        begin
           // B.1.2 ClassControlLetter: a decimal digit or _
-          AddRange(ARanges, ARangeCount, Ord(Advance) mod 32,
-            Ord(FPattern[FPos - 1]) mod 32)
+          CodePoint := Ord(Advance) mod 32;
+          AddRange(ARanges, ARangeCount, CodePoint, CodePoint);
+        end
         else
         begin
           // B.1.2 ClassAtomNoDash :: \ [lookahead = c]: the backslash, then c

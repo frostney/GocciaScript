@@ -194,4 +194,42 @@ describe("URL constructor", () => {
     expect(new URL("http://h/\ud83d\t\ude00").pathname).toBe("/%EF%BF%BD%EF%BF%BD");
     expect(new URL("http://h/?\ud83d\n\ude00").search).toBe("?%EF%BF%BD%EF%BF%BD");
   });
+
+  test("a long path percent-encodes each non-ASCII character", () => {
+    const url = new URL(`http://example.com/${"\u20ac".repeat(2000)}`);
+    expect(url.pathname).toBe(`/${"%E2%82%AC".repeat(2000)}`);
+  });
+
+  test("a long query percent-encodes each non-ASCII character", () => {
+    const url = new URL(`http://example.com/?${"\u20ac".repeat(2000)}`);
+    expect(url.search).toBe(`?${"%E2%82%AC".repeat(2000)}`);
+  });
+
+  test("a long fragment percent-encodes each non-ASCII character", () => {
+    const url = new URL(`http://example.com/#${"\u20ac".repeat(2000)}`);
+    expect(url.hash).toBe(`#${"%E2%82%AC".repeat(2000)}`);
+  });
+
+  test("a long opaque path percent-encodes each non-ASCII character", () => {
+    const url = new URL(`data:text/plain,${"\u20ac".repeat(2000)}`);
+    expect(url.pathname).toBe(`text/plain,${"%E2%82%AC".repeat(2000)}`);
+  });
+
+  test("long userinfo with several @ signs keeps the last as the separator and percent-encodes the others", () => {
+    const user = "\u20ac".repeat(500);
+    const encoded = "%E2%82%AC".repeat(500);
+    const withMultipleAt = new URL(`http://${user}@mid:${user}@example.com/`);
+    expect(withMultipleAt.username).toBe(`${encoded}%40mid`);
+    expect(withMultipleAt.password).toBe(encoded);
+  });
+
+  test("a thousand tabs and newlines in a path are all removed", () => {
+    const withTabs = new URL(`http://example.com/${"\ta\nb\r".repeat(1000)}`);
+    expect(withTabs.pathname).toBe(`/${"ab".repeat(1000)}`);
+  });
+
+  test("a thousand path segments serialize in order", () => {
+    const manySegments = new URL(`http://example.com${"/a".repeat(1000)}`);
+    expect(manySegments.pathname).toBe("/a".repeat(1000));
+  });
 });

@@ -10383,7 +10383,7 @@ await section("Runner: a waiting request's storage counts against --max-memory..
 await section("Runner: a waiting request is charged for its URL as percent-encoded, not as written...", async () => {
   // Each "€" in the path is one UTF-16 unit as written and nine ("%E2%82%AC")
   // once the request URL is normalized, which is the copy a waiting request
-  // keeps: 200 of them hold about 72 MiB, past a 32 MiB limit, while their
+  // keeps: 200 of them hold about 69 MiB, past a 32 MiB limit, while their
   // URLs as written would fit.
   const silent = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
   const tmp = makeNativeTmp();
@@ -10395,15 +10395,46 @@ await section("Runner: a waiting request is charged for its URL as percent-encod
       [
         `const url = ${JSON.stringify(url)} + "\u20ac".repeat(20000);`,
         "const requests = Array.from({ length: 200 }, () => fetch(url));",
+        'console.log("loop-done");',
         "await Promise.all(requests);",
         'console.log("answered");',
       ],
       ["--max-memory=32MiB", "--timeout=20s"],
     );
-    if (exitCode === 0 || !refusedByMemoryLimit(out))
+    // The refusal is the request's own reservation, and the eighth in a row ends the run (ADR 0210) while the
+    // loop is still making calls: 200 requests would need about 69 MiB.
+    if (exitCode === 0 || !/An allocation of \d+ bytes does not fit under the memory limit of \d+ bytes/.test(out))
       throw new Error(`the waiting requests' encoded URLs should exhaust --max-memory (exit ${exitCode}):\n${out}`);
+    if (out.includes("loop-done"))
+      throw new Error(`the eighth refused reservation should end the run before all 200 calls are made:\n${out}`);
   } finally {
     silent.stop(true);
+    clean(tmp);
+  }
+});
+
+await section("Runner: a fetch of a network URL builds no URL object to read its scheme...", async () => {
+  // fetch reads the scheme from the string and builds a URL object only for a data: URL. Before #2737 every call
+  // built one and dropped it, about 352 KiB for this URL: twenty refused calls allocated 7.4 MiB, against about
+  // 0.5 MiB now, most of it what an empty script allocates.
+  const tmp = makeNativeTmp();
+  try {
+    const script = join(tmp, "denied-no-url-alloc.js");
+    writeFileSync(
+      script,
+      [
+        'const url = "http://blocked.invalid/" + "\\u20ac".repeat(20000);',
+        "await Promise.all(Array.from({ length: 20 }, () => fetch(url).catch(() => {})));",
+        "",
+      ].join("\n"),
+    );
+    const run = Bun.spawnSync([resolve(RUNNER), "--output=json", script], { stdout: "pipe", stderr: "pipe", timeout: 30_000 });
+    if (run.exitCode !== 0)
+      throw new Error(`the refused fetches should be caught (exit ${run.exitCode}):\n${run.stdout.toString()}${run.stderr.toString()}`);
+    const allocated: number = JSON.parse(run.stdout.toString()).memory?.gc?.allocatedDuringRunBytes ?? -1;
+    if (allocated < 0 || allocated >= 2 * 1024 * 1024)
+      throw new Error(`twenty refused fetches should allocate less than 2 MiB, got allocatedDuringRunBytes=${allocated}`);
+  } finally {
     clean(tmp);
   }
 });
@@ -18574,6 +18605,56 @@ await section("Runner and TestRunner: a cancelled fetch frees its worker slot on
     server.stop(true);
     clean(tmp);
   }
+});
+
+await section("Runner and TestRunner: throws after super() in a lone process do not fault (#2715)...", async () => {
+  // Once any file creates a second realm, FastLoop's opRet hands every return to Execute for the rest of the
+  // process, so a run of the whole suite never takes FastLoop's super() return. Each check below runs in a
+  // process of its own, with one realm. Every check runs before the section fails, so one run names them all.
+  const failures: string[] = [];
+  const loneTestFiles = [
+    "tests/language/modules/import-defer-symbol-like-keys.js",
+    "tests/language/failed-property-write-messages.js",
+    "tests/language/classes/derived-super-return-throws.js",
+  ];
+  for (const file of loneTestFiles) {
+    const proc = Bun.spawnSync([resolve(TESTRUNNER), "-P", "--jobs=1", "--no-progress", file], {
+      stdout: "pipe",
+      stderr: "pipe",
+      timeout: 30000,
+    });
+    const out = normalizeLineEndings(proc.stdout.toString() + proc.stderr.toString());
+    if (proc.exitCode !== 0 || out.includes("Engine fault:"))
+      failures.push(`lone TestRunner run of ${file} should pass without faulting, got (exit ${proc.exitCode}):\n${out}`);
+  }
+
+  const tmp = makeTmp();
+  try {
+    const script = join(tmp, "super-throw.mjs");
+    writeFileSync(
+      script,
+      [
+        "const frozen = Object.freeze({});",
+        "class Base { constructor() { return frozen; } }",
+        "class Derived extends Base { [Symbol()] = 10; }",
+        "let caught = '';",
+        "try { new Derived(); } catch (e) { caught = e.name; }",
+        "console.log('caught:' + caught);",
+        "",
+      ].join("\n"),
+    );
+    const proc = Bun.spawnSync([resolve(RUNNER), script], {
+      stdout: "pipe",
+      stderr: "pipe",
+      timeout: 30000,
+    });
+    const out = normalizeLineEndings(proc.stdout.toString() + proc.stderr.toString());
+    if (proc.exitCode !== 0 || out.includes("Engine fault:") || !out.includes("caught:TypeError"))
+      failures.push(`lone Runner script with throw after super() should catch TypeError, got (exit ${proc.exitCode}):\n${out}`);
+  } finally {
+    clean(tmp);
+  }
+  if (failures.length > 0) throw new Error(failures.join("\n\n"));
 });
 
 process.exit(sections.finish("test-cli-apps.ts"));
