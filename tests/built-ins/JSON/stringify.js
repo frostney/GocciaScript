@@ -83,8 +83,8 @@ test("JSON.stringify nested objects", () => {
 });
 
 // SerializeJSONProperty has no nesting limit. The engine serializes values
-// thousands deep, and past its native-recursion bound (10,000) it throws a
-// RangeError instead of exhausting the native stack.
+// thousands deep, and past its nesting bound (10,000) or the thread's native
+// stack guard it throws a RangeError instead of exhausting the native stack.
 test("JSON.stringify writes deeply nested acyclic values", () => {
   const depth = 5000;
   const value = Array(depth).fill(0).reduce((child) => [child], 0);
@@ -94,6 +94,63 @@ test("JSON.stringify writes deeply nested acyclic values", () => {
 test("JSON.stringify past the engine's nesting bound throws a RangeError", () => {
   const value = Array(100000).fill(0).reduce((child) => [child], 0);
   expect(() => JSON.stringify(value)).toThrow(RangeError);
+});
+
+test("JSON.stringify of deeply nested objects throws a RangeError", () => {
+  const value = Array(12000).fill(0).reduce((child) => ({ child }), 0);
+  expect(() => JSON.stringify(value)).toThrow(RangeError);
+  expect(JSON.stringify({ ok: true })).toBe('{"ok":true}');
+});
+
+test("JSON.stringify of deeply nested objects with an indent throws a RangeError", () => {
+  const value = Array(12000).fill(0).reduce((child) => ({ child }), 0);
+  expect(() => JSON.stringify(value, null, 1)).toThrow(RangeError);
+  expect(JSON.stringify({ ok: true }, null, 2)).toBe('{\n  "ok": true\n}');
+});
+
+test("JSON.stringify of deeply nested arrays with an indent throws a RangeError", () => {
+  const value = Array(12000).fill(0).reduce((child) => [child], 0);
+  expect(() => JSON.stringify(value, null, 1)).toThrow(RangeError);
+  expect(JSON.stringify([1], null, 2)).toBe("[\n  1\n]");
+});
+
+test("JSON.stringify of deeply nested values with a leaf toJSON throws a RangeError", () => {
+  const leaf = {
+    toJSON() {
+      return 1;
+    },
+  };
+  const value = Array(12000).fill(0).reduce((child) => [child], leaf);
+  expect(() => JSON.stringify(value)).toThrow(RangeError);
+  expect(JSON.stringify(leaf)).toBe("1");
+});
+
+test("JSON.stringify of deeply nested values with per-level toJSON throws a RangeError", () => {
+  const value = Array(12000).fill(0).reduce(
+    (child) => ({
+      child,
+      toJSON() {
+        return { child: this.child };
+      },
+    }),
+    0,
+  );
+  expect(() => JSON.stringify(value)).toThrow(RangeError);
+  expect(JSON.stringify({ toJSON() { return 42; } })).toBe("42");
+});
+
+test("JSON.stringify of deeply nested values with a replacer function throws a RangeError", () => {
+  const value = Array(12000).fill(0).reduce((child) => [child], 0);
+  expect(() => JSON.stringify(value, (key, val) => val)).toThrow(RangeError);
+  expect(
+    JSON.stringify({ a: 1 }, (key, val) => (typeof val === "number" ? val + 1 : val)),
+  ).toBe('{"a":2}');
+});
+
+test("JSON.stringify of deeply nested objects with an array replacer throws a RangeError", () => {
+  const value = Array(12000).fill(0).reduce((child) => ({ child }), 0);
+  expect(() => JSON.stringify(value, ["child"])).toThrow(RangeError);
+  expect(JSON.stringify({ child: 1, skip: 2 }, ["child"])).toBe('{"child":1}');
 });
 
 test("JSON.stringify empty structures", () => {
