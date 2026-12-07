@@ -5535,6 +5535,25 @@ await section("Loader: raw U+FFFE, U+FFFF and accented text survive any process 
   }
 });
 
+await section("URL and URLSearchParams: accented text, U+FFFE and U+FFFF survive any process code page...", async () => {
+  // escapes only, so the source is ASCII: what is checked is the text the URL host functions hand back
+  const source =
+    'const p = new URLSearchParams("a=caf\\u00e9\\uffff&\\u00fc\\ufffe=1");\n' +
+    'const codes = (s) => Array.from(s, (c) => c.charCodeAt(0)).join(".");\n' +
+    'const viaUrl = new URL("http://h/?a=\\u00e9\\uffff").searchParams.get("a");\n' +
+    '[codes(p.get("a")), codes([...p.keys()][1]), p.toString(), codes(viaUrl)].join();\n';
+  const expected = "99.97.102.233.65535,252.65534,a=caf%C3%A9%EF%BF%BF&%C3%BC%EF%BF%BE=1,233.65535";
+  // a parsed name or value is the same text whatever the locale says: a Latin-1 or ASCII locale must not change it.
+  // The Latin-1 name is the spelling macOS has (glibc takes it too); a locale that is not installed runs as "C"
+  for (const locale of [undefined, "en_US.ISO8859-1", "C"]) {
+    const label = locale ? `under LC_ALL=${locale}` : "by default";
+    const env = locale ? { ...process.env, LC_ALL: locale } : undefined;
+    const { json } = runLoaderJson(source, [], { env });
+    if (json.files?.[0]?.result !== expected)
+      throw new Error(`a parsed query ${label} should give ${expected}, got ${json.files?.[0]?.result}`);
+  }
+});
+
 /**
  * Builds a throwaway project with a node_modules tree covering the shapes
  * docs/module-resolution.md describes: an exports map with a wildcard, a
@@ -7901,6 +7920,49 @@ await section("TestRunner: --output=json emits structured JSON envelope to stdou
     if (json.passed !== 1 || json.failed !== 0)
       throw new Error(`TestRunner --output=json pass/fail mismatch: ${json.passed}/${json.failed}`);
     assertCommonJsonFile(json.files[0], "TestRunner --output=json file", file);
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("TestRunner: GOCCIA_NURSERY_KB sizes the nursery of every test file's engine...", async () => {
+  const tmp = makeTmp();
+  try {
+    // About 4 MB of objects: no minor collection in the default 8 MB
+    // nursery, hundreds in a 16 KB one. GC stress runs (scripts/engine/gcstress-tests.py)
+    // rely on the variable reaching the test runner's engines too.
+    const file = join(tmp, "allocates.test.js");
+    writeFileSync(
+      file,
+      [
+        'test("allocates", () => {',
+        '  const kept = Array.from({ length: 20000 }, (_, i) => ({ i, s: "x" + i }));',
+        "  expect(kept.length).toBe(20000);",
+        "});",
+        "",
+      ].join("\n"),
+    );
+    const collections = (nurseryKb: string | undefined): number => {
+      const env: Record<string, string | undefined> = { ...process.env };
+      delete env.GOCCIA_NURSERY_KB;
+      delete env.GOCCIA_NURSERY_MB;
+      if (nurseryKb !== undefined) env.GOCCIA_NURSERY_KB = nurseryKb;
+      const proc = Bun.spawnSync(
+        [resolve(TESTRUNNER), "-P", file, "--no-progress", "--output=json"],
+        { stdout: "pipe", stderr: "pipe", env, timeout: 60_000 },
+      );
+      const stdout = proc.stdout.toString();
+      if (proc.exitCode !== 0)
+        throw new Error(`TestRunner (GOCCIA_NURSERY_KB=${nurseryKb}) exited ${proc.exitCode}: ${stdout}\n${proc.stderr.toString()}`);
+      const count = JSON.parse(stdout).memory?.gc?.collections;
+      if (typeof count !== "number")
+        throw new Error(`TestRunner JSON report has no memory.gc.collections: ${stdout}`);
+      return count;
+    };
+    const plain = collections(undefined);
+    const small = collections("16");
+    if (small <= plain)
+      throw new Error(`GOCCIA_NURSERY_KB=16 should collect more often than the default nursery, got ${small} collections against ${plain}`);
   } finally {
     clean(tmp);
   }
