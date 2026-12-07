@@ -9559,7 +9559,7 @@ begin
 
   MethodGenericParams := CollectGenericParameters(MethodTypeRanges);
 
-  Consume(gttLeftParen, 'Expected "(" after method name',
+  Consume(gttLeftParen, 'Expected "(" after a method name',
     SSuggestOpenParenMethodParameterList);
 
   SavedInAsyncFunction := FInAsyncFunction;

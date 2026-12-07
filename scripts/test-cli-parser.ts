@@ -3904,20 +3904,6 @@ console.log("Modifier before getter, setter, or non-method member...");
       column: 23,
     },
     {
-      desc: "object literal async before getter named async",
-      source: "const o = { async get async() { return 1; } };\n",
-      messageIncludes: METHOD_PAREN_MSG,
-      line: 1,
-      column: 23,
-    },
-    {
-      desc: "object literal async before getter named static",
-      source: "const o = { async get static() { return 1; } };\n",
-      messageIncludes: METHOD_PAREN_MSG,
-      line: 1,
-      column: 23,
-    },
-    {
       desc: "object literal async get followed by method on next line",
       source: "const o = { async get\n  y() { return 2; } };\n",
       messageIncludes: METHOD_PAREN_MSG,

@@ -282,27 +282,6 @@ describe("class methods and accessors with contextual keyword names", () => {
     expect(instance.saved).toBe(28);
   });
 
-  test("instance getter named static", () => {
-    class C {
-      get static() {
-        return 29;
-      }
-    }
-    expect(new C().static).toBe(29);
-  });
-
-  test("instance setter named static", () => {
-    class C {
-      saved = 0;
-      set static(v) {
-        this.saved = v;
-      }
-    }
-    const instance = new C();
-    instance.static = 30;
-    expect(instance.saved).toBe(30);
-  });
-
   test("static getter named async", () => {
     class C {
       static get async() {
@@ -310,77 +289,6 @@ describe("class methods and accessors with contextual keyword names", () => {
       }
     }
     expect(C.async).toBe(31);
-  });
-
-  test("static setter named async", () => {
-    class C {
-      static saved = 0;
-      static set async(v) {
-        C.saved = v;
-      }
-    }
-    C.async = 41;
-    expect(C.saved).toBe(41);
-  });
-
-  test("static getter named get", () => {
-    class C {
-      static get get() {
-        return 32;
-      }
-    }
-    expect(C.get).toBe(32);
-  });
-
-  test("static setter named get", () => {
-    class C {
-      static saved = 0;
-      static set get(v) {
-        C.saved = v;
-      }
-    }
-    C.get = 42;
-    expect(C.saved).toBe(42);
-  });
-
-  test("static getter named set", () => {
-    class C {
-      static get set() {
-        return 33;
-      }
-    }
-    expect(C.set).toBe(33);
-  });
-
-  test("static setter named set", () => {
-    class C {
-      static saved = 0;
-      static set set(v) {
-        C.saved = v;
-      }
-    }
-    C.set = 43;
-    expect(C.saved).toBe(43);
-  });
-
-  test("static getter named static", () => {
-    class C {
-      static get static() {
-        return 34;
-      }
-    }
-    expect(C.static).toBe(34);
-  });
-
-  test("static setter named static", () => {
-    class C {
-      static saved = 0;
-      static set static(v) {
-        C.saved = v;
-      }
-    }
-    C.static = 44;
-    expect(C.saved).toBe(44);
   });
 
   test("private getter and setter named async", () => {

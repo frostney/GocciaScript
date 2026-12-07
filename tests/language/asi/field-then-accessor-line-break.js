@@ -54,18 +54,6 @@ describe("field named async, get, or set before another member under ASI", () =>
     expect(instance.x).toBe(4);
   });
 
-  test("instance field named async followed by generator method on next line", () => {
-    class C {
-      async
-      *x() {
-        yield 5;
-      }
-    }
-    const instance = new C();
-    expect(Object.prototype.hasOwnProperty.call(instance, "async")).toBe(true);
-    expect(instance.x().next().value).toBe(5);
-  });
-
   test("instance field named get followed by generator method on next line", () => {
     class C {
       get

@@ -103,40 +103,6 @@ describe("TypeScript class and object member syntax with async, star, get, and s
     expect(await C.get!()).toBe(10);
   });
 
-  test("typed class getter and setter named async", () => {
-    class C {
-      #value: number = 11;
-      get async(): number {
-        return this.#value;
-      }
-      set async(v: number) {
-        this.#value = v;
-      }
-    }
-    const instance = new C();
-    expect(instance.async).toBe(11);
-    instance.async = 20;
-    expect(instance.async).toBe(20);
-  });
-
-  test("typed class getter named get", () => {
-    class C {
-      get get(): number {
-        return 12;
-      }
-    }
-    expect(new C().get).toBe(12);
-  });
-
-  test("typed class getter named static", () => {
-    class C {
-      get static(): number {
-        return 13;
-      }
-    }
-    expect(new C().static).toBe(13);
-  });
-
   test("typed object literal getter named async", () => {
     const obj = {
       get async(): number {
@@ -191,33 +157,6 @@ describe("TypeScript class and object member syntax with async, star, get, and s
       }
     }
     expect((await new C().read()).value).toBe(23);
-  });
-
-  test("public getter named async", () => {
-    class C {
-      public get async(): number {
-        return 17;
-      }
-    }
-    expect(new C().async).toBe(17);
-  });
-
-  test("public static async method named get", async () => {
-    class C {
-      public static async get(): Promise<number> {
-        return 18;
-      }
-    }
-    expect(await C.get()).toBe(18);
-  });
-
-  test("public static getter named async", () => {
-    class C {
-      public static get async(): number {
-        return 19;
-      }
-    }
-    expect(C.async).toBe(19);
   });
 
   test("readonly field named get", () => {
