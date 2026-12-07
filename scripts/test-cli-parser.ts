@@ -4866,6 +4866,92 @@ console.log("Class expression reserved-word names...");
       16,
       [],
     ],
+    // `implements` is the class name unless an identifier token, `as`, `from` or `static` follows it (an
+    // `implements` clause on an anonymous class expression)
+    [
+      "class implements {}\n",
+      "class declaration named implements",
+      "Strict mode code must not bind reserved word 'implements'",
+      7,
+      [],
+    ],
+    [
+      "const C = class implements {};\n",
+      "class expression named implements",
+      "Strict mode code must not bind reserved word 'implements'",
+      17,
+      [],
+    ],
+    [
+      "const C = class implements {};\n",
+      "class expression named implements under compat-non-strict-mode",
+      "Strict mode code must not bind reserved word 'implements'",
+      17,
+      ["--compat-non-strict-mode"],
+    ],
+    [
+      "export default class implements {}\n",
+      "default-exported class named implements",
+      "Strict mode code must not bind reserved word 'implements'",
+      22,
+      ["--source-type=module"],
+    ],
+    [
+      "class B {} class implements extends B {}\n",
+      "class declaration named implements with extends",
+      "Strict mode code must not bind reserved word 'implements'",
+      18,
+      [],
+    ],
+    [
+      "class B {} const C = class implements extends B {};\n",
+      "class expression named implements with extends",
+      "Strict mode code must not bind reserved word 'implements'",
+      28,
+      [],
+    ],
+    [
+      "class B {} export default class implements extends B {}\n",
+      "default-exported class named implements with extends",
+      "Strict mode code must not bind reserved word 'implements'",
+      33,
+      ["--source-type=module"],
+    ],
+    [
+      "class implements I {}\n",
+      "class declaration with implements and no name",
+      "Strict mode code must not bind reserved word 'implements'",
+      7,
+      [],
+    ],
+    [
+      "const C = class implements<T> {};\n",
+      "class expression named implements with type parameters",
+      "Strict mode code must not bind reserved word 'implements'",
+      17,
+      [],
+    ],
+    [
+      "const C = class \\u0069mplements I {};\n",
+      "class expression with escaped implements",
+      "Strict mode code must not bind reserved word 'implements'",
+      17,
+      [],
+    ],
+    [
+      "const C = class implements void {};\n",
+      "class expression named implements before a reserved word",
+      "Strict mode code must not bind reserved word 'implements'",
+      17,
+      [],
+    ],
+    [
+      "(class implements / {});\n",
+      "class expression named implements before a division sign",
+      "Strict mode code must not bind reserved word 'implements'",
+      8,
+      [],
+    ],
   ];
 
   for (const [source, desc, messageIncludes, column, args] of cases) {
