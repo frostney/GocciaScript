@@ -230,4 +230,165 @@ describe("ASI on skipped var statements with operator-named words", () => {
 
     expect(ran).toBe(true)
   })
+
+  test("a skipped var whose annotation starts on the line after its colon with an initializer continues", () => {
+    type Foo = number
+    let ran = false
+    var x:
+      Foo = 1;
+    ran = true;
+
+    expect(ran).toBe(true)
+  })
+
+  test("a skipped var whose union annotation starts on the line after its colon continues", () => {
+    let ran = false
+    var x:
+      | "a"
+      | "b"
+    ran = true
+
+    expect(ran).toBe(true)
+  })
+
+  test("a skipped var with a second declarator whose annotation starts on the line after its colon continues", () => {
+    type Foo = number
+    let ran = false
+    var a: number, b:
+      Foo
+    ran = true
+
+    expect(ran).toBe(true)
+  })
+
+  test("a skipped var arrow whose return type starts on the line after its colon continues", () => {
+    const o = { a: 1 }
+    let ran = false
+    var a = (a):
+    keyof typeof o => "n"
+    ran = true
+
+    expect(ran).toBe(true)
+  })
+
+  test("a skipped var arrow returning a function type with a predicate broken across a line continues", () => {
+    let ran = false
+    var f = (a: number): (b: unknown) => b is
+      { a: number } => null as any
+    ran = true
+
+    expect(ran).toBe(true)
+  })
+
+  test("a skipped var whose as assertion type starts on the next line continues", () => {
+    type Foo = number
+    let ran = false
+    var x = 1 as
+      Foo
+    ran = true
+
+    expect(ran).toBe(true)
+  })
+
+  test("a skipped var whose satisfies type starts on the next line continues", () => {
+    type Foo = number
+    let ran = false
+    var x = 1 satisfies
+      Foo
+    ran = true
+
+    expect(ran).toBe(true)
+  })
+
+  test("a skipped var whose chained as assertion type starts on the next line continues", () => {
+    type Foo = number
+    let ran = false
+    var x = 1 as number as
+      Foo
+    ran = true
+
+    expect(ran).toBe(true)
+  })
+
+  test("a skipped var initializer continues onto a bracket index on the next line", () => {
+    const arr = [10, 20]
+    let touched = false
+    let ran = false
+    var a = arr
+      [touched = true, 0]
+    ran = true
+
+    expect(touched).toBe(false)
+    expect(ran).toBe(true)
+  })
+
+  test("a skipped var initializer continues onto a leading plus on the next line", () => {
+    let touched = false
+    let ran = false
+    var a = 1
+      + (touched = true, 2)
+    ran = true
+
+    expect(touched).toBe(false)
+    expect(ran).toBe(true)
+  })
+
+  test("a skipped var initializer continues onto a leading minus on the next line", () => {
+    let touched = false
+    let ran = false
+    var a = 5
+      - (touched = true, 2)
+    ran = true
+
+    expect(touched).toBe(false)
+    expect(ran).toBe(true)
+  })
+
+  test("a skipped var initializer continues onto an optional chain on the next line", () => {
+    let touched = false
+    const box = { read: () => { touched = true; return 1 } }
+    let ran = false
+    var a = box
+      ?.read()
+    ran = true
+
+    expect(touched).toBe(false)
+    expect(ran).toBe(true)
+  })
+
+  test("a skipped var initializer continues onto a member dot on the next line", () => {
+    let touched = false
+    const box = { read: () => { touched = true; return 1 } }
+    let ran = false
+    var a = box
+      .read()
+    ran = true
+
+    expect(touched).toBe(false)
+    expect(ran).toBe(true)
+  })
+
+  test("a skipped var initializer continues onto a parenthesized call on the next line", () => {
+    const fn = (value: unknown) => value
+    let touched = false
+    let ran = false
+    var a = fn
+      (touched = true)
+    ran = true
+
+    expect(touched).toBe(false)
+    expect(ran).toBe(true)
+  })
+
+  test("a skipped var initializer continues onto a tagged template on the next line", () => {
+    const tag = (_strings: TemplateStringsArray, value: unknown) => value
+    let touched = false
+    let ran = false
+    var a = tag
+      `${touched = true}`
+    ran = true
+
+    expect(touched).toBe(false)
+    expect(ran).toBe(true)
+  })
 })

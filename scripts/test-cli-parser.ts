@@ -2001,84 +2001,98 @@ console.log("Malformed type annotations...");
       source: "type is = number;\nlet v: is(1);\nconsole.log(v);\n",
       messageIncludes: 'Unexpected "(" after the type "is"',
       line: 2,
+      column: 10,
     },
     {
       desc: "a call after a standalone type named asserts",
       source: "type asserts = number;\nlet v: asserts(1);\nconsole.log(v);\n",
       messageIncludes: 'Unexpected "(" after the type "asserts"',
       line: 2,
+      column: 15,
     },
     {
       desc: "a call after a standalone type named abstract",
       source: "type abstract = number;\nlet v: abstract(1);\nconsole.log(v);\n",
       messageIncludes: 'Unexpected "(" after the type "abstract"',
       line: 2,
+      column: 16,
     },
     {
       desc: "a call after a standalone type named out",
       source: "type out = number;\nlet v: out(1);\nconsole.log(v);\n",
       messageIncludes: 'Unexpected "(" after the type "out"',
       line: 2,
+      column: 11,
     },
     {
       desc: "a call after a standalone type named declare",
       source: "type declare = number;\nlet v: declare(1);\nconsole.log(v);\n",
       messageIncludes: 'Unexpected "(" after the type "declare"',
       line: 2,
+      column: 15,
     },
     {
       desc: "a name after a standalone type named out",
       source: "type out = number;\nlet v: out number = 1;\nconsole.log(v);\n",
       messageIncludes: 'Unexpected "number" after the type "out"',
       line: 2,
+      column: 12,
     },
     {
       desc: "a name after a standalone type named declare",
       source: "type declare = number;\nlet v: declare number = 1;\nconsole.log(v);\n",
       messageIncludes: 'Unexpected "number" after the type "declare"',
       line: 2,
+      column: 16,
     },
     {
       desc: "out followed by a name in a type argument list",
       source: "type out = number;\nlet v: Array<out number> = [];\nconsole.log(v);\n",
       messageIncludes: 'Unexpected "number" after the type "out"',
       line: 2,
+      column: 18,
     },
     {
       desc: "out after a complete type",
       source: "let v: string out = 1;\nconsole.log(v);\n",
       messageIncludes: 'Unexpected "out" after the type "string"',
       line: 1,
+      column: 15,
     },
     {
       desc: "declare after a complete type",
       source: "let v: string declare = 1;\nconsole.log(v);\n",
       messageIncludes: 'Unexpected "declare" after the type "string"',
       line: 1,
+      column: 15,
     },
     {
       desc: "satisfies after a complete type",
       source: "let v: string satisfies = 1;\nconsole.log(v);\n",
       messageIncludes: 'Unexpected "satisfies" after the type "string"',
       line: 1,
+      column: 15,
     },
     {
       desc: "a new expression on the line after typeof abstract with no semicolon",
       source: "class Box {}\nconst abstract = 1;\nlet v: typeof abstract\nnew Box();\nconsole.log(v);\n",
       messageIncludes: 'Unexpected "new" after the type "abstract"',
       line: 4,
+      column: 1,
     },
     {
       desc: "keyof with no operand before a chained as assertion",
       source: "const v = 5 as keyof as number;\nconsole.log(v);\n",
       messageIncludes: 'Unexpected "number" after the type "as"',
       line: 1,
+      column: 25,
     },
     {
       desc: "unique with no operand before a chained satisfies assertion",
       source: "const v = 5 as unique satisfies number;\nconsole.log(v);\n",
       messageIncludes: 'Unexpected "number" after the type "satisfies"',
       line: 1,
+      column: 33,
     },
     {
       desc: "asserts with no predicate target before a chained as assertion",
@@ -2106,24 +2120,28 @@ console.log("Malformed type annotations...");
       source: "let v: Array<in T> = [];\nconsole.log(v);\n",
       messageIncludes: 'Unexpected "T" after the type "in"',
       line: 1,
+      column: 17,
     },
     {
       desc: "const followed by a name in a type argument list",
       source: "let v: Array<const T> = [];\nconsole.log(v);\n",
       messageIncludes: 'Unexpected "T" after the type "const"',
       line: 1,
+      column: 20,
     },
     {
       desc: "a call after a standalone in type",
       source: "let x = 0;\nlet v: in (x = 5);\nconsole.log(x);\n",
       messageIncludes: 'Unexpected "(" after the type "in"',
       line: 2,
+      column: 11,
     },
     {
       desc: "a call after a standalone const type",
       source: "let x = 0;\nlet v: const (x = 5);\nconsole.log(x);\n",
       messageIncludes: 'Unexpected "(" after the type "const"',
       line: 2,
+      column: 14,
     },
     // On the type's own line nothing ends the statement, with ASI or without.
     {
@@ -2228,7 +2246,7 @@ console.log("Malformed type annotations...");
     "const is = { keyof: () => 1 };\nconst v = 5 as typeof is\n  .keyof();\nconsole.log(v);\n",
     "a call on the line after an asserted type query of is with an operator-named member",
     ["--compat-asi"],
-    { messageIncludes: 'Unexpected "(" after the type "keyof"', line: 3 });
+    { messageIncludes: 'Unexpected "(" after the type "keyof"', line: 3, column: 9 });
 
   // assertSyntaxError feeds the source over stdin, which the
   // pipeline names `<stdin>`; the accepted forms below are written to a `.ts`
@@ -2365,18 +2383,37 @@ console.log("Malformed type annotations...");
             `Valid type syntax must still parse: ${source}\n  got: ${res.text()}`,
           );
       }
-      // Deeply nested method return-type predicates must validate in linear time.
-      const nestedPredicatesPath = join(tmp, "nested-predicates.ts");
+      // Deeply nested method return-type predicates (including abstract
+      // constructor types and `as`-named predicate types) must validate in
+      // linear time.
       const nestedDepth = 16_000;
-      writeFileSync(
-        nestedPredicatesPath,
-        `let x: ${"{ m(a: ".repeat(nestedDepth)}number${"): a is string }".repeat(nestedDepth)} = null;\nconsole.log(x);\n`,
-      );
-      const nestedRes = runLoaderJson("", [nestedPredicatesPath], { timeout: 3_000 });
-      if (nestedRes.exitCode !== 0 || nestedRes.json.ok !== true)
-        throw new Error(`deeply nested return-type predicates must parse quickly, got ${JSON.stringify(nestedRes.json.error)}`);
-      if (normalizeLineEndings(nestedRes.json.output) !== "null\n")
-        throw new Error(`deeply nested return-type predicates output mismatch: ${JSON.stringify(nestedRes.json.output)}`);
+      const nestedPredicateShapes = [
+        {
+          name: "optional method predicate ending in abstract new",
+          source: `let x: ${"{ m?(a: ".repeat(nestedDepth)}number${"): a is abstract new () => 0 }".repeat(nestedDepth)} = null as any;\nconsole.log(x);\n`,
+        },
+        {
+          name: "method predicate ending in abstract new",
+          source: `let x: ${"{ m(a: ".repeat(nestedDepth)}number${"): a is abstract new () => 0 }".repeat(nestedDepth)} = null as any;\nconsole.log(x);\n`,
+        },
+        {
+          name: "keyof predicate ending in abstract new",
+          source: `let x: ${"{ m(keyof: ".repeat(nestedDepth)}number${"): keyof is abstract new () => 0 }".repeat(nestedDepth)} = null as any;\nconsole.log(x);\n`,
+        },
+        {
+          name: "method predicate ending in as",
+          source: `let x: ${"{ m(a: ".repeat(20_000)}number${"): a is as }".repeat(20_000)} = null as any;\nconsole.log(x);\n`,
+        },
+      ];
+      for (const { name, source } of nestedPredicateShapes) {
+        const nestedPredicatesPath = join(tmp, "nested-predicates.ts");
+        writeFileSync(nestedPredicatesPath, source);
+        const nestedRes = runLoaderJson("", [nestedPredicatesPath], { timeout: 3_000 });
+        if (nestedRes.exitCode !== 0 || nestedRes.json.ok !== true)
+          throw new Error(`deeply nested return-type predicates (${name}) must parse quickly, got ${JSON.stringify(nestedRes.json.error)}`);
+        if (normalizeLineEndings(nestedRes.json.output) !== "null\n")
+          throw new Error(`deeply nested return-type predicates (${name}) output mismatch: ${JSON.stringify(nestedRes.json.output)}`);
+      }
     } finally {
       clean(tmp);
     }

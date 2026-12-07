@@ -815,4 +815,70 @@ describe("ASI where qualified names meet operator-spelled words", () => {
 
     expect(v).toBe(Box)
   })
+
+  test("an ambient const with a multi-line union starting on the line after its colon continues", () => {
+    let ran = false
+    declare const x:
+      | "a"
+      | "b"
+    ran = true
+
+    expect(ran).toBe(true)
+  })
+
+  test("an ambient const with a function type starting on the line after its colon continues", () => {
+    let ran = false
+    declare const x:
+      (a: number) => void
+    ran = true
+
+    expect(ran).toBe(true)
+  })
+
+  test("an ambient const with an object type starting on the line after its colon continues", () => {
+    let ran = false
+    declare const x:
+      { a: number }
+    ran = true
+
+    expect(ran).toBe(true)
+  })
+
+  test("an ambient const with an abstract constructor type starting on the line after its colon continues", () => {
+    let ran = false
+    declare const x:
+      abstract new () => object
+    ran = true
+
+    expect(ran).toBe(true)
+  })
+
+  test("an ambient function whose return type starts on the line after its colon continues", () => {
+    type Foo = number
+    let ran = false
+    declare function f():
+      Foo;
+    ran = true;
+
+    expect(ran).toBe(true)
+  })
+
+  test("an ambient let with a second declarator whose type starts on the line after its colon continues", () => {
+    let ran = false
+    declare let a: number, b:
+      string
+    ran = true
+
+    expect(ran).toBe(true)
+  })
+
+  test("a bare type identifier followed by an assignment on the next line runs the assignment", () => {
+    const type = 1
+    let value = 0
+    type
+    value = 2
+
+    expect(type).toBe(1)
+    expect(value).toBe(2)
+  })
 })

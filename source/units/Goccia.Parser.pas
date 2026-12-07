@@ -616,7 +616,9 @@ type
       ATypeStartIndex: Integer; const ANext: TGocciaToken;
       const AInTypeParameters: Boolean): Boolean;
     function CanStartAbstractConstructorType(const ATokenIndex,
-      ATypeStartIndex: Integer; const ANext: TGocciaToken): Boolean;
+      ATypeStartIndex: Integer; const ANext: TGocciaToken;
+      const ACloseParenIndex: Integer = -1;
+      const AOpenParenIndex: Integer = -1): Boolean;
     function TypeTokenExpectsOperandCore(const ATokenIndex,
       ATypeStartIndex: Integer; const ANext: TGocciaToken;
       const AInTypeParameters: Boolean;
@@ -12426,7 +12428,8 @@ end;
 // `new` expression or class member after a type named `abstract`
 // (`keyof abstract` / `new Number(1)`).
 function TGocciaParser.CanStartAbstractConstructorType(const ATokenIndex,
-  ATypeStartIndex: Integer; const ANext: TGocciaToken): Boolean;
+  ATypeStartIndex: Integer; const ANext: TGocciaToken;
+  const ACloseParenIndex, AOpenParenIndex: Integer): Boolean;
 var
   BeforeIndex: Integer;
   BeforeToken, AbstractToken: TGocciaToken;
@@ -12443,7 +12446,7 @@ begin
       Result := IsMappedTypeIn(BeforeIndex, ATypeStartIndex);
     gttAs:
       Result := TypeTokenExpectsOperand(BeforeIndex, ATypeStartIndex,
-        FTokens[ATokenIndex]);
+        FTokens[ATokenIndex], False, ACloseParenIndex, AOpenParenIndex);
     gttLeftBrace, gttSemicolon:
       Result := not HasLineTerminatorBetween(FTokens[ATokenIndex], ANext);
     gttIdentifier:
@@ -12451,7 +12454,7 @@ begin
         AbstractToken := FTokens[ATokenIndex];
         if BeforeToken.Lexeme = KEYWORD_IS then
           Result := TypeTokenExpectsOperand(BeforeIndex, ATypeStartIndex,
-            AbstractToken)
+            AbstractToken, False, ACloseParenIndex, AOpenParenIndex)
         else
           Result := not IsPrefixTypeOperatorWord(BeforeToken) and
             HasLineTerminatorBetween(BeforeToken, AbstractToken) and
@@ -12503,14 +12506,15 @@ begin
           Result := IsTypeEntityOrMemberName(BeforeIndex, ATypeStartIndex)
         else
           Result := TypeTokenEndsType(BeforeIndex, ATypeStartIndex,
-            PreviousToken, True, False);
+            PreviousToken, True, False, ACloseParenIndex, AOpenParenIndex);
       end;
     gttIdentifier:
       if IsPrefixTypeOperatorWord(PreviousToken) then
         Result := True
       else if PreviousToken.Lexeme = KEYWORD_ABSTRACT then
         Result := Assigned(ANext) and (ANext.TokenType = gttNew) and
-          CanStartAbstractConstructorType(ATokenIndex, ATypeStartIndex, ANext)
+          CanStartAbstractConstructorType(ATokenIndex, ATypeStartIndex, ANext,
+            ACloseParenIndex, AOpenParenIndex)
       else if PreviousToken.Lexeme = KEYWORD_OUT then
         Result := IsTypeParameterModifier(ATokenIndex, ATypeStartIndex, ANext,
           AInTypeParameters)
@@ -12602,6 +12606,9 @@ end;
 // Whether a type continues across a line break between FTokens[ATokenIndex] and
 // Peek under ASI. Both CollectTypeAnnotationTokens and SkipUntilSemicolon ask
 // this single rule:
+// - no token of the type has been read yet (ATokenIndex < ATypeStartIndex), so
+//   the line break sits right after the token that opened the type position
+//   (`:`, `as`, `satisfies`, `=`, `<`);
 // - FTokens[ATokenIndex] still expects Peek as its operand
 //   (TypeTokenExpectsOperand), except a trailing '.' whose next line starts a
 //   statement of its own (`typeof shapes.` / `let unit = 2`);
@@ -12618,7 +12625,7 @@ var
   PreviousToken: TGocciaToken;
 begin
   if ATokenIndex < ATypeStartIndex then
-    Exit(False);
+    Exit(True);
   PreviousToken := FTokens[ATokenIndex];
   if PreviousToken.TokenType = gttDot then
     Exit(DotContinuesAcrossLineBreak(ALexicalGoal));
@@ -13906,7 +13913,7 @@ begin
       // rule (operators expecting an operand, leading infix operators, and the
       // '.' of a qualified name on either side of the break). After `asserts x`
       // or `asserts this`, TypeScript also allows `is` on the next line.
-      if FAutomaticSemicolonInsertion and (PreviousIndex >= StartIndex) and
+      if FAutomaticSemicolonInsertion and
          HasLineTerminatorBeforePeek and
          not ((FunctionTypeStage = ftsAfterAssertsTarget) and
               (TokenType = gttIdentifier) and
@@ -15678,7 +15685,7 @@ type
   );
 var
   StartIndex, TypeAngleDepth, TypeStartIndex, TernaryDepth: Integer;
-  AssertionExtends, ClosingAngles: Integer;
+  AssertionExtends, ClosingAngles, LastTopParenStart: Integer;
   TypeKind: TSkipTypeKind;
   OpenerFollowsImport, InInitializer, IsAssertionKeyword: Boolean;
   ClosedTypeArguments: Boolean;
@@ -15692,7 +15699,32 @@ var
     TypeKind := AKind;
     TypeAngleDepth := AAngleDepth;
     AssertionExtends := 0;
+    LastTopParenStart := -1;
     TypeStartIndex := FCurrent + 1;
+  end;
+
+  // Whether the `=>` at Peek belongs to a function or constructor type inside
+  // an arrow function's return type rather than opening the arrow body.
+  function ArrowContinuesFunctionReturnType: Boolean;
+  var
+    BeforeParen: TGocciaToken;
+  begin
+    if (FCurrent <= TypeStartIndex) or
+       (FTokens[FCurrent - 1].TokenType <> gttRightParen) or
+       (LastTopParenStart < TypeStartIndex) or
+       OpenerFollowsImport then
+      Exit(False);
+    if LastTopParenStart > TypeStartIndex then
+    begin
+      BeforeParen := FTokens[LastTopParenStart - 1];
+      if not ((BeforeParen.TokenType in [gttArrow, gttNew, gttGreater,
+               gttRightShift, gttUnsignedRightShift, gttExtends, gttQuestion,
+               gttColon]) or
+              ((BeforeParen.TokenType = gttIdentifier) and
+               (BeforeParen.Lexeme = KEYWORD_IS))) then
+        Exit(False);
+    end;
+    Result := IsFunctionTypeParameterList(LastTopParenStart + 1, FCurrent - 2);
   end;
 
   // Whether ATokenType on a new line continues a preceding expression as a
@@ -15793,8 +15825,9 @@ var
          gttUnsignedRightShift]) then
       Exit(False);
     if AMode = ssmTypeDeclaration then
-      Exit(not TypeContinuesAcrossLineBreak(FCurrent - 1, TypeStartIndex,
-        OpenerFollowsImport, DefaultLexicalGoal));
+      Exit((FCurrent = StartIndex) or
+        not TypeContinuesAcrossLineBreak(FCurrent - 1, TypeStartIndex,
+          OpenerFollowsImport, DefaultLexicalGoal));
     if AMode = ssmAmbientDeclaration then
     begin
       if TypeKind <> stkNone then
@@ -15832,6 +15865,7 @@ begin
   TypeStartIndex := FCurrent;
   TernaryDepth := 0;
   AssertionExtends := 0;
+  LastTopParenStart := -1;
   TypeKind := stkNone;
   OpenerFollowsImport := False;
   InInitializer := False;
@@ -15939,7 +15973,8 @@ begin
                 TernaryDepth := 0;
               end;
             gttArrow:
-              if (TypeKind = stkArrowReturnType) and (TypeAngleDepth = 0) then
+              if (TypeKind = stkArrowReturnType) and (TypeAngleDepth = 0) and
+                 not ArrowContinuesFunctionReturnType then
                 TypeKind := stkNone;
             gttExtends:
               if (TypeKind = stkAssertion) and (TypeAngleDepth = 0) then
@@ -16020,12 +16055,19 @@ begin
       end;
 
       // The '(' of an import type, `import("m")`, whose ')' a member's '.'
-      // may follow on the next line.
-      if (FScanBracketTop = ScanState.StackBase) and
-         (CurrentType in [gttLeftParen, gttLeftBracket, gttLeftBrace]) then
-        OpenerFollowsImport := (CurrentType = gttLeftParen) and
-          (FCurrent > TypeStartIndex) and
-          (FTokens[FCurrent - 1].TokenType = gttImport);
+      // may follow on the next line, and the top-level '(' whose matching ')'
+      // may precede a function type's '=>' inside an arrow return type.
+      if FScanBracketTop = ScanState.StackBase then
+      begin
+        if CurrentType in [gttLeftParen, gttLeftBracket, gttLeftBrace] then
+          OpenerFollowsImport := (CurrentType = gttLeftParen) and
+            (FCurrent > TypeStartIndex) and
+            (FTokens[FCurrent - 1].TokenType = gttImport);
+        if CurrentType = gttLeftParen then
+          LastTopParenStart := FCurrent
+        else
+          LastTopParenStart := -1;
+      end;
       AdvanceScanLexicalState(ScanState, CurrentType);
       if ClosedTypeArguments then
       begin
