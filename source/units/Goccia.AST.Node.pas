@@ -323,16 +323,24 @@ type
   // another use this alias, so that FPC builds one specialization of it.
   TGocciaExpressionList = TList<TGocciaExpression>;
 
+  // Offset is where the label starts in the source. Its line and column are
+  // computed from it when an error about the label is raised.
+  TGocciaStatementLabel = record
+    Name: string;
+    Offset: Integer;
+  end;
+
   TGocciaStatement = class(TGocciaASTNode)
   private
-    FLabels: TStringList;
+    FLabels: array of TGocciaStatementLabel;
     function GetLabelCount: Integer;
     function GetLabel(const AIndex: Integer): string;
+    function GetLabelOffset(const AIndex: Integer): Integer;
   public
-    destructor Destroy; override;
-    procedure AddLabel(const AName: string);
+    procedure AddLabel(const AName: string; const AOffset: Integer);
     property LabelCount: Integer read GetLabelCount;
     property Labels[const AIndex: Integer]: string read GetLabel;
+    property LabelOffsets[const AIndex: Integer]: Integer read GetLabelOffset;
   end;
 
   // Program node. It owns the arena of the parse that produced it, so freeing
@@ -881,33 +889,29 @@ end;
 
 { TGocciaStatement }
 
-destructor TGocciaStatement.Destroy;
-begin
-  FLabels.Free;
-  inherited;
-end;
-
 function TGocciaStatement.GetLabelCount: Integer;
 begin
-  if Assigned(FLabels) then
-    Result := FLabels.Count
-  else
-    Result := 0;
+  Result := Length(FLabels);
 end;
 
 function TGocciaStatement.GetLabel(const AIndex: Integer): string;
 begin
-  Result := FLabels[AIndex];
+  Result := FLabels[AIndex].Name;
 end;
 
-procedure TGocciaStatement.AddLabel(const AName: string);
+function TGocciaStatement.GetLabelOffset(const AIndex: Integer): Integer;
 begin
-  if not Assigned(FLabels) then
-  begin
-    FLabels := TStringList.Create;
-    FLabels.CaseSensitive := True;
-  end;
-  FLabels.Add(AName);
+  Result := FLabels[AIndex].Offset;
+end;
+
+procedure TGocciaStatement.AddLabel(const AName: string; const AOffset: Integer);
+var
+  Index: Integer;
+begin
+  Index := Length(FLabels);
+  SetLength(FLabels, Index + 1);
+  FLabels[Index].Name := AName;
+  FLabels[Index].Offset := AOffset;
 end;
 
 { TGocciaProgram }
