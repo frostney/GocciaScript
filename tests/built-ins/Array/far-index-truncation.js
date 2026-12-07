@@ -240,7 +240,7 @@ describe("Array far-index length truncation across garbage collection", () => {
     expect(surviving).toBe(0);
   });
 
-  test("Array.prototype.pop removes and returns a far element across collection", () => {
+  test("pop() removes and returns a far element across collection", () => {
     let badPop = 0;
     let badLength = 0;
     let surviving = 0;
@@ -263,7 +263,7 @@ describe("Array far-index length truncation across garbage collection", () => {
     expect(surviving).toBe(0);
   });
 
-  test("Array.prototype.shift moves a far element down by one across collection", () => {
+  test("shift() moves a far element down by one across collection", () => {
     let badShift = 0;
     let badLength = 0;
     let badElements = 0;
@@ -286,7 +286,7 @@ describe("Array far-index length truncation across garbage collection", () => {
     expect(badElements).toBe(0);
   });
 
-  test("Array.prototype.splice removes a far element and shortens length across collection", () => {
+  test("splice() removes a far element and shortens length across collection", () => {
     let badRemoved = 0;
     let badLength = 0;
     let surviving = 0;
@@ -309,7 +309,7 @@ describe("Array far-index length truncation across garbage collection", () => {
     expect(surviving).toBe(0);
   });
 
-  test("Array.prototype.fill writing a far index after a length-shrinking coercion extends length and truncates cleanly", () => {
+  test("fill() writing a far index after a length-shrinking coercion extends length and truncates cleanly", () => {
     let badExtended = 0;
     let surviving = 0;
     sweepAcrossCollection(() => {
