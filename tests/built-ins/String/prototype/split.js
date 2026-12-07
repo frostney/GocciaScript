@@ -119,3 +119,77 @@ test("split throws TypeError when called on null or undefined", () => {
   expect(() => "".split.call(null, ",")).toThrow(TypeError);
   expect(() => "".split.call(undefined, ",")).toThrow(TypeError);
 });
+
+const hasGocciaGc =
+  typeof Goccia !== "undefined" && typeof Goccia.gc === "function";
+
+const fillNurseryNear = (targetBytes) => {
+  const start = Goccia.gc.bytesAllocated;
+  let prev = start;
+  for (const _ of Array.from({ length: 34 })) {
+    const chunk = "x".repeat(125000);
+    const cur = Goccia.gc.bytesAllocated;
+    if (cur < prev || cur - start >= targetBytes - 300000 || chunk.length === 0)
+      break;
+    prev = cur;
+  }
+  for (const _ of Array.from({ length: 80 })) {
+    const chunk = "x".repeat(2000);
+    const cur = Goccia.gc.bytesAllocated;
+    if (cur < prev || cur - start >= targetBytes || chunk.length === 0) break;
+    prev = cur;
+  }
+};
+
+const nurseryFillTargets = [8340000, 8360000, 8375000];
+
+test.runIf(hasGocciaGc)(
+  "String.prototype.split with a RegExp returns all pieces across a collection",
+  () => {
+    for (const target of nurseryFillTargets) {
+      const base = "ab,".repeat(2000) + "ab,";
+      Goccia.gc();
+      const input = base + "z";
+      fillNurseryNear(target);
+      const parts = input.split(/,/);
+      expect(parts.length).toBe(2002);
+      expect(parts[0]).toBe("ab");
+      expect(parts[2000]).toBe("ab");
+      expect(parts[2001]).toBe("z");
+    }
+  }
+);
+
+test.runIf(hasGocciaGc)(
+  "String.prototype.split with a capturing RegExp returns all pieces and captures across a collection",
+  () => {
+    for (const target of nurseryFillTargets) {
+      const base = "a::::".repeat(2000) + "a::::";
+      Goccia.gc();
+      const input = base + "z";
+      fillNurseryNear(target);
+      const parts = input.split(/(::::)/);
+      expect(parts.length).toBe(4003);
+      expect(parts[0]).toBe("a");
+      expect(parts[1]).toBe("::::");
+      expect(parts[4001]).toBe("::::");
+      expect(parts[4002]).toBe("z");
+    }
+  }
+);
+
+test.runIf(hasGocciaGc)(
+  "String.prototype.split with a RegExp and limit returns all pieces up to the limit across a collection",
+  () => {
+    for (const target of nurseryFillTargets) {
+      const base = "ab,".repeat(2000) + "ab,";
+      Goccia.gc();
+      const input = base + "z";
+      fillNurseryNear(target);
+      const parts = input.split(/,/, 2000);
+      expect(parts.length).toBe(2000);
+      expect(parts[0]).toBe("ab");
+      expect(parts[1999]).toBe("ab");
+    }
+  }
+);
