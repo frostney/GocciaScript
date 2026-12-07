@@ -3645,6 +3645,155 @@ console.log("Comma after rest element in binding patterns...");
   }
 }
 
+// -- Strict mode rejects eval and arguments as BindingIdentifiers ---------------
+
+console.log("Strict mode rejects eval and arguments as BindingIdentifiers...");
+{
+  const MSG = "Unexpected eval or arguments in strict mode";
+  const cases: ReadonlyArray<readonly [string, string, number, readonly string[]]> = [
+    // Lexical declarations
+    ["const eval = 1;\n", "const eval", 7, []],
+    ["let eval;\n", "let eval", 5, []],
+    ["let arguments = 1;\n", "let arguments", 5, []],
+    ["const \\u0065val = 1;\n", "escaped eval lexical binding", 7, []],
+    ["{ using eval = { [Symbol.dispose]() {} }; }\n", "using eval", 9, []],
+    ["const f = async () => { await using arguments = { [Symbol.asyncDispose]() {} }; };\n", "await using arguments", 37, []],
+
+    // var declarations
+    ["var eval = 1;\n", "var eval", 5, ["--compat-var"]],
+    ["var { arguments } = { arguments: 1 };\n", "var object pattern arguments", 7, ["--compat-var"]],
+
+    // function declarations and expressions
+    ["function eval() {}\n", "function declaration eval", 10, ["--compat-function"]],
+    ["const f = function eval() {};\n", "function expression eval", 20, ["--compat-function"]],
+    ["function* arguments() {}\n", "generator declaration arguments", 11, ["--compat-function"]],
+    ["const f = function* arguments() {};\n", "generator expression arguments", 21, ["--compat-function"]],
+    ["async function eval() {}\n", "async function declaration eval", 16, ["--compat-function"]],
+    ["const f = async function eval() {};\n", "async function expression eval", 26, ["--compat-function"]],
+    ["const f = async function* arguments() {};\n", "async generator expression arguments", 27, ["--compat-function"]],
+    ["function f(eval) {}\n", "function declaration parameter eval", 12, ["--compat-function"]],
+    ["const g = async (a, eval) => 1;\n", "async arrow second parameter eval", 21, []],
+    ["export class arguments {}\n", "exported class arguments", 14, ["--source-type=module"]],
+    ["export default class eval {}\n", "default-exported class eval", 22, ["--source-type=module"]],
+
+    // Class declarations and expressions
+    ["class eval {}\n", "class declaration eval", 7, []],
+    ["const a = class eval {};\n", "class expression eval", 17, []],
+    ["const d = (x) => x; @d class arguments {}\n", "decorated class declaration arguments", 30, []],
+
+    // Destructuring binding patterns
+    ["const [eval] = [1];\n", "array pattern eval", 8, []],
+    ["const [a, eval = 2] = [1];\n", "array pattern default eval", 11, []],
+    ["const [...eval] = [1];\n", "array rest pattern eval", 11, []],
+    ["const [...arguments] = [1];\n", "array rest pattern arguments", 11, []],
+    ["const [[...eval]] = [[1]];\n", "nested array rest pattern eval", 12, []],
+    ["const { eval } = { eval: 1 };\n", "object shorthand pattern eval", 9, []],
+    ["const { a: eval } = { a: 1 };\n", "object renamed pattern eval", 12, []],
+    ["const { ...eval } = { a: 1 };\n", "object rest pattern eval", 12, []],
+    ["const { a: [...eval] } = { a: [1] };\n", "nested object array rest pattern eval", 16, []],
+
+    // Loop heads
+    ["for (const eval of [1]) {}\n", "for-of const eval", 12, []],
+    ["for (const [...eval] of [[1]]) {}\n", "for-of destructuring rest eval", 16, []],
+    ["for (using eval of []) {}\n", "for-of using eval", 12, []],
+    ["const f = async () => { for (await using arguments of []) {} };\n", "for-of await using arguments", 42, []],
+    ["const f = async () => { for await (const eval of []) {} };\n", "for-await-of const eval", 42, []],
+    ["for (const eval in { a: 1 }) {}\n", "for-in const eval", 12, ["--compat-for-in-loop"]],
+    ["for (let arguments = 0; arguments < 1; arguments++) {}\n", "for(;;) let arguments", 10, ["--compat-traditional-for-loop"]],
+    ["for (var x = 0, eval = 1; x < 1; x++) {}\n", "for(;;) var eval", 17, ["--compat-var", "--compat-traditional-for-loop"]],
+
+    // catch parameters
+    ["try { throw 1; } catch (eval) {}\n", "catch identifier eval", 25, []],
+    ["try { throw [1]; } catch ([...eval]) {}\n", "catch array rest eval", 31, []],
+    ["try {} catch ({ a: arguments }) {}\n", "catch object renamed arguments", 20, []],
+    ["try {} catch (e is const eval) {}\n", "catch match pattern eval", 26, []],
+
+    // Arrow, method, constructor, and setter parameters
+    ["const f = eval => 1;\n", "bare arrow param eval", 11, []],
+    ["const f = async arguments => 1;\n", "async bare arrow param arguments", 17, []],
+    ["const f = (eval) => 1;\n", "parenthesized arrow param eval", 12, []],
+    ["const f = (a, eval) => 1;\n", "second arrow param eval", 15, []],
+    ["const f = (eval = 1) => 1;\n", "default arrow param eval", 12, []],
+    ["const f = (...eval) => 1;\n", "rest arrow param eval", 15, []],
+    ["const f = async (...eval) => 1;\n", "async rest arrow param eval", 21, []],
+    ["const f = ([eval]) => 1;\n", "arrow array pattern param eval", 13, []],
+    ["const f = ([...eval]) => 1;\n", "arrow array rest pattern param eval", 16, []],
+    ["const f = (...[arguments]) => 1;\n", "arrow rest pattern param arguments", 16, []],
+    ["const f = ({ eval }) => 1;\n", "arrow object shorthand param eval", 14, []],
+    ["const f = ({ a: eval }) => 1;\n", "arrow object renamed param eval", 17, []],
+    ["const f = ({ ...eval }) => 1;\n", "arrow object rest param eval", 17, []],
+    ["class C { constructor(eval) {} }\n", "class constructor param eval", 23, []],
+    ["class C { m(...eval) {} }\n", "class method rest param eval", 16, []],
+    ["const o = { m([...arguments]) {} };\n", "object method pattern param arguments", 19, []],
+    ["const o = { *m(eval) {} };\n", "object generator method param eval", 16, []],
+    ["const o = { async m(arguments) {} };\n", "object async method param arguments", 21, []],
+    ["const o = { set x(eval) {} };\n", "object setter param eval", 19, []],
+
+    // Import bindings
+    ['import eval from "./dep.mjs";\n', "default import eval", 8, ["--source-type=module"]],
+    ['import * as eval from "./dep.mjs";\n', "namespace import eval", 13, ["--source-type=module"]],
+    ['import { eval } from "./dep.mjs";\n', "shorthand named import eval", 10, ["--source-type=module"]],
+    ['import { v as arguments } from "./dep.mjs";\n', "renamed import arguments", 15, ["--source-type=module"]],
+    ['import defer * as eval from "./dep.mjs";\n', "deferred namespace import eval", 19, ["--source-type=module"]],
+    ['import source arguments from "./dep.mjs";\n', "source phase import arguments", 15, ["--source-type=module"]],
+    ['import eval from "./dep.mjs";\n', "script import eval under compat-non-strict-mode", 8, ["--compat-non-strict-mode", "--source-type=script"]],
+
+    // Enum and pattern matching
+    ["enum eval { A = 1 }\n", "enum declaration eval", 6, []],
+    ["const r = match (1) { const eval: eval; };\n", "match binding pattern eval", 29, []],
+    ["const r = match (1) { 1 as arguments: arguments; };\n", "match as pattern arguments", 28, []],
+
+    // Strict contexts inside --compat-non-strict-mode: "use strict", class, module
+    ['"use strict"; const eval = 1;\n', "use strict top-level const eval", 21, ["--compat-non-strict-mode"]],
+    ['function eval() { "use strict"; }\n', "use strict function declaration name eval", 10, ["--compat-non-strict-mode", "--compat-function"]],
+    ['const f = function eval() { "use strict"; };\n', "use strict function expression name eval", 20, ["--compat-non-strict-mode", "--compat-function"]],
+    ['const f = async function eval() { "use strict"; };\n', "use strict async function expression name eval", 26, ["--compat-non-strict-mode", "--compat-function"]],
+    ['const f = function* arguments() { "use strict"; };\n', "use strict generator expression name arguments", 21, ["--compat-non-strict-mode", "--compat-function"]],
+    ['function f(a, eval) { "use strict"; }\n', "use strict function parameter eval", 15, ["--compat-non-strict-mode", "--compat-function"]],
+    ['const f = (a, eval) => { "use strict"; };\n', "use strict parenthesized arrow param eval", 15, ["--compat-non-strict-mode"]],
+    ['const f = eval => { "use strict"; };\n', "use strict bare arrow param eval", 11, ["--compat-non-strict-mode"]],
+    ['const f = async arguments => { "use strict"; };\n', "use strict async bare arrow param arguments", 17, ["--compat-non-strict-mode"]],
+    ['const o = { m(eval) { "use strict"; } };\n', "use strict object method param eval", 15, ["--compat-non-strict-mode"]],
+    ['const o = { set x(arguments) { "use strict"; } };\n', "use strict object setter param arguments", 19, ["--compat-non-strict-mode"]],
+    ["class eval {}\n", "class declaration eval under compat-non-strict-mode", 7, ["--compat-non-strict-mode"]],
+    ["var a = class arguments {};\n", "class expression arguments under compat-non-strict-mode", 15, ["--compat-non-strict-mode", "--compat-var"]],
+    ["class C { m(eval) {} }\n", "class method param eval under compat-non-strict-mode", 13, ["--compat-non-strict-mode"]],
+    ["class C { static { let eval = 1; } }\n", "class static block let eval under compat-non-strict-mode", 24, ["--compat-non-strict-mode"]],
+    ["class C extends ((eval) => 1) {}\n", "class extends arrow param eval under compat-non-strict-mode", 19, ["--compat-non-strict-mode"]],
+    ["const eval = 1;\n", "explicit module const eval under compat-non-strict-mode", 7, ["--compat-non-strict-mode", "--source-type=module"]],
+    ["const eval = 1; export {};\n", "detected module const eval under compat-non-strict-mode", 7, ["--compat-non-strict-mode"]],
+  ];
+  for (const [source, desc, column, args] of cases) {
+    assertSyntaxError(source, desc, [...args], {
+      messageIncludes: MSG,
+      line: 1,
+      column,
+    });
+  }
+
+  // In a .ts file: a generic arrow (where <T> is type syntax, not JSX), and an overload signature, whose parameter
+  // names are checked like its implementation's (as `function g(implements: number): void;` is, and as tsc does).
+  const tsRejected: { desc: string; source: string; flags: string[]; column: number }[] = [
+    { desc: "generic arrow eval param", source: "const f = <T>(eval: T) => eval;\n", flags: [], column: 15 },
+    {
+      desc: "overload signature eval param",
+      source: "function g(eval: number): void;\nfunction g(x) { return x; }\n",
+      flags: ["--compat-function"],
+      column: 12,
+    },
+  ];
+  const tsDir = mkdtemp("goccia-ts-eval-param-");
+  try {
+    for (const { desc, source, flags, column } of tsRejected) {
+      const tsFile = join(tsDir, "case.ts");
+      writeFileSync(tsFile, source);
+      assertSyntaxError("", desc, [...flags, tsFile], { messageIncludes: MSG, line: 1, column });
+    }
+  } finally {
+    clean(tsDir);
+  }
+}
+
 // -- Compiler early SyntaxErrors carry source positions -------------------------
 
 console.log("Compiler early SyntaxErrors carry source positions...");
@@ -3991,9 +4140,9 @@ console.log("Compiler early SyntaxErrors carry source positions...");
     },
     {
       desc: "class declaration with strict mode reserved word name",
-      source: "const a = 1;\nclass package {}\n",
+      source: "const a = 1;\nclass yield {}\n",
       args: ["--compat-non-strict-mode"],
-      messageIncludes: "Unexpected strict mode reserved word 'package'",
+      messageIncludes: "Unexpected strict mode reserved word 'yield'",
       line: 2,
       column: 1,
     },
