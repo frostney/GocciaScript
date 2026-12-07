@@ -1839,8 +1839,10 @@ begin
         end
         else
         begin
-          { a refused read stays the PermissionDenied it is, located at the declaration }
-          if Result.ErrorName <> 'PermissionDenied' then Result.ErrorName := 'RuntimeError';
+          { a refused read stays the PermissionDenied it is, and a limit the load met (a refused allocation, an
+            exhausted stack) the RangeError it is, located at the declaration }
+          if (Result.ErrorName <> 'PermissionDenied') and (Result.ErrorName <> 'RangeError') then
+            Result.ErrorName := 'RuntimeError';
           Result.ErrorFile := LoadFailed.Path;
           Result.ErrorLine := LoadFailed.Line;
           Result.ErrorColumn := LoadFailed.Column;
