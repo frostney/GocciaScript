@@ -948,9 +948,9 @@ begin
   end;
   if not AResult.ErrorIsError then
   begin
-    { the old VM's text for a thrown value that is not an error (EGocciaBytecodeThrow) }
+    { a thrown value that is not an error has no location; report the same text as FailureText }
     Result.ErrorType := 'Error';
-    Result.Message := 'Goccia VM throw';
+    Result.Message := ToWellFormedUTF16(AResult.ErrorMessage);
     Exit;
   end;
   Result.ErrorType := ToWellFormedUTF16(AResult.ErrorName);

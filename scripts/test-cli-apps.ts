@@ -9360,6 +9360,109 @@ await section("TestRunner: --output=json reports compile error type and position
   }
 });
 
+await section("Runner and TestRunner: --output=json reports thrown non-error values matching plain output...", async () => {
+  const tmp = makeNativeTmp();
+  try {
+    const cases: Array<{
+      name: string;
+      relPath: string;
+      source: string;
+      expectedMessage: string;
+    }> = [
+      {
+        name: "thrown string",
+        relPath: "throw-string.test.js",
+        source: 'throw "plain";\n',
+        expectedMessage: "plain",
+      },
+      {
+        name: "thrown number",
+        relPath: "throw-number.test.js",
+        source: "throw 42;\n",
+        expectedMessage: "42",
+      },
+      {
+        name: "thrown plain object",
+        relPath: "throw-object.test.js",
+        source: "throw { code: 7 };\n",
+        expectedMessage: "[object Object]",
+      },
+    ];
+
+    for (const c of cases) {
+      writeFileSync(join(tmp, c.relPath), c.source);
+    }
+
+    for (const c of cases) {
+      const runnerPlain = Bun.spawnSync(
+        [resolve(RUNNER), c.relPath],
+        { cwd: tmp, stdout: "pipe", stderr: "pipe" },
+      );
+      if (runnerPlain.exitCode === 0)
+        throw new Error(`Runner (${c.name}, plain) should exit non-zero, got 0`);
+      const plainText = normalizeLineEndings(runnerPlain.stdout.toString()).trim();
+      if (plainText !== c.expectedMessage)
+        throw new Error(`Runner (${c.name}, plain) expected ${JSON.stringify(c.expectedMessage)}, got ${JSON.stringify(plainText)}`);
+
+      for (const outputFlag of ["--output=json", "--output=compact-json"]) {
+        const runnerProc = Bun.spawnSync(
+          [resolve(RUNNER), c.relPath, outputFlag],
+          { cwd: tmp, stdout: "pipe", stderr: "pipe" },
+        );
+        if (runnerProc.exitCode === 0)
+          throw new Error(`Runner (${c.name}, ${outputFlag}) should exit non-zero, got 0`);
+        const trProc = Bun.spawnSync(
+          [resolve(TESTRUNNER), c.relPath, "--no-progress", outputFlag],
+          { cwd: tmp, stdout: "pipe", stderr: "pipe" },
+        );
+        if (trProc.exitCode === 0)
+          throw new Error(`TestRunner (${c.name}, ${outputFlag}) should exit non-zero, got 0`);
+
+        const runnerJson = JSON.parse(runnerProc.stdout.toString());
+        const trJson = JSON.parse(trProc.stdout.toString());
+        const runnerError = runnerJson.files?.[0]?.error;
+        const trEntry = trJson.files?.[0];
+        const trResult = trJson.results?.[0];
+
+        if (runnerJson.ok !== false ||
+            runnerError?.type !== "Error" ||
+            runnerError?.message !== c.expectedMessage ||
+            runnerError?.line !== null ||
+            runnerError?.column !== null ||
+            runnerError?.fileName !== c.relPath ||
+            JSON.stringify(runnerJson.error) !== JSON.stringify(runnerError))
+          throw new Error(
+            `Runner (${c.name}, ${outputFlag}) unexpected error: top=${JSON.stringify(runnerJson.error)} file=${JSON.stringify(runnerError)}`,
+          );
+
+        if (trJson.ok !== false || trJson.failed !== 1 || trJson.totalTests !== 1)
+          throw new Error(`TestRunner (${c.name}, ${outputFlag}) unexpected counts: ${JSON.stringify(trJson)}`);
+        if (JSON.stringify(trEntry?.error) !== JSON.stringify(runnerError))
+          throw new Error(
+            `TestRunner (${c.name}, ${outputFlag}) error diverged from GocciaRunner: ` +
+              `testrunner=${JSON.stringify(trEntry?.error)} runner=${JSON.stringify(runnerError)}`,
+          );
+        if (JSON.stringify(trResult?.error) !== JSON.stringify(runnerError))
+          throw new Error(
+            `TestRunner (${c.name}, ${outputFlag}) results[0].error diverged from GocciaRunner: ` +
+              `testrunner=${JSON.stringify(trResult?.error)} runner=${JSON.stringify(runnerError)}`,
+          );
+        if (trEntry?.errorMessage !== c.expectedMessage)
+          throw new Error(
+            `TestRunner (${c.name}, ${outputFlag}) unexpected errorMessage: got ${JSON.stringify(trEntry?.errorMessage)}, expected ${JSON.stringify(c.expectedMessage)}`,
+          );
+        if (!Array.isArray(trEntry?.failedTests) || trEntry.failedTests.length !== 1 ||
+            trEntry.failedTests[0] !== `${c.relPath}: ${c.expectedMessage}`)
+          throw new Error(
+            `TestRunner (${c.name}, ${outputFlag}) unexpected failedTests: ${JSON.stringify(trEntry?.failedTests)}`,
+          );
+      }
+    }
+  } finally {
+    clean(tmp);
+  }
+});
+
 // -- Source maps (Loader) -------------------------------------------------------
 
 await section("Loader: source maps...", async () => {
