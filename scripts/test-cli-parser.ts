@@ -2941,6 +2941,24 @@ console.log("Invalid private member destructuring targets...");
       messageIncludes: "Parenthesized destructuring target",
       line: 4,
     },
+    {
+      desc: "undeclared private member with default in array destructuring",
+      source: "class C {\n  #x = 0;\n  m() {\n    [this.#y = 1] = [];\n  }\n}\n",
+      messageIncludes: "Private field '#y' must be declared in an enclosing class",
+      line: 4,
+    },
+    {
+      desc: "parenthesized optional chain private member with default in array destructuring",
+      source: "class C {\n  #x = 0;\n  m() {\n    [(this?.#x) = 1] = [];\n  }\n}\n",
+      messageIncludes: "Invalid assignment target",
+      line: 4,
+    },
+    {
+      desc: "compound assignment to a private member in array destructuring",
+      source: "class C {\n  #x = 0;\n  m() {\n    [this.#x += 1] = [];\n  }\n}\n",
+      messageIncludes: "Invalid destructuring target",
+      line: 4,
+    },
   ] as const;
 
   for (const { desc, source, messageIncludes, line } of rejected)

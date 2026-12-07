@@ -1,6 +1,6 @@
 /*---
-description: Destructuring assignment into private member targets with default values
-features: [destructuring, class-fields-private, class-methods-private, class-static-fields-private]
+description: Destructuring assignment into private member targets, with and without default values
+features: [destructuring, class-fields-private, class-methods-private, class-static-fields-private, for-of, async-await]
 ---*/
 
 describe("private member destructuring targets with defaults", () => {
@@ -296,6 +296,23 @@ describe("private member destructuring targets with defaults", () => {
     }
 
     new Box().run();
+    expect(history).toEqual([3, 10, 3]);
+  });
+
+  test("assigns private member default in a for-await-of loop head", async () => {
+    const history = [];
+
+    class Box {
+      #x = 0;
+
+      async run() {
+        for await ([this.#x = 3] of [[], [10], [undefined]]) {
+          history.push(this.#x);
+        }
+      }
+    }
+
+    await new Box().run();
     expect(history).toEqual([3, 10, 3]);
   });
 

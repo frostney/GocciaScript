@@ -1,5 +1,5 @@
 /*---
-description: TypeScript non-null and as assertions on private member destructuring targets with defaults are erased
+description: TypeScript non-null, as and satisfies assertions on member destructuring targets with defaults are erased
 features: [types-as-comments, destructuring, class-fields-private]
 ---*/
 
@@ -56,6 +56,32 @@ describe("type assertions on private member destructuring targets with defaults"
     expect(new Box().run()).toBe(9);
   });
 
+  test("as assertion without parentheses on private member target uses default when absent", () => {
+    class Box {
+      #x: number | undefined = 0;
+
+      run() {
+        [this.#x as number = 2] = [];
+        return this.#x;
+      }
+    }
+
+    expect(new Box().run()).toBe(2);
+  });
+
+  test("satisfies assertion without parentheses on private member target uses default when absent", () => {
+    class Box {
+      #x: number | undefined = 0;
+
+      run() {
+        [this.#x satisfies number = 1] = [];
+        return this.#x;
+      }
+    }
+
+    expect(new Box().run()).toBe(1);
+  });
+
   test("non-null assertion on private member target in object destructuring", () => {
     class Box {
       #x: number | undefined = 0;
@@ -81,7 +107,9 @@ describe("type assertions on private member destructuring targets with defaults"
 
     expect(new Box().run()).toBe(4);
   });
+});
 
+describe("type assertions on public member destructuring targets with defaults", () => {
   test("public member target with a non-null assertion uses the default when the element is absent", () => {
     class Box {
       x: number | undefined = 0;
