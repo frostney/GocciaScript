@@ -34,8 +34,8 @@ relocation of a threadvar field at -O1; 3.3.1+4 drops the `%fs` prefix of a thre
 into an instruction at -O1 (patch 0123 in 3.3.1+5); 3.3.1+5 can fail an incremental compile after a used unit was
 recompiled, which `build.pas` retries from a clean unit directory (patches 0124 to 0128 in 3.3.1+6); 3.3.1+6 at
 -O4 hoists a load of an array or record field out of a loop into a copy it then indexes (patch 0129 in 3.3.1+7);
-3.3.1+14 at -O4 on aarch64-darwin can give the register that holds a threadvar's address to another value, which is
-open and has no build check ([Working rules](#working-rules)):
+3.3.1+14 at -O4 on aarch64-darwin can reuse the register that holds a threadvar's address while stores through it
+can still run, which is open and has no build check ([Working rules](#working-rules)):
 
 ```sh
 ./build.pas --prod engine         # build/engine/goccia
@@ -582,16 +582,19 @@ script is parsed.
   pointer, so the inlined code reads other slots (x86-64 is unaffected). Pass what it needs to a top-level `inline`
   routine instead (`DecodePut` in `Goccia.HostAPI`).
 - On aarch64-darwin at `-O4`, FPC 3.3.1+14 can keep a threadvar's address in one callee-saved register for a whole
-  function and then give that register to another value. In `FastLoop`, `Fr := FrameAt(FrameTop - 1)` after the
-  `XSuperReturn` call put `FrameTop - 1` into the register that held `InjectThrow`'s address, and the next
-  `InjectThrow := True` in that call stored through the frame index
+  function and reuse that register for another value while stores through it can still run. In `FastLoop`,
+  `Fr := FrameAt(FrameTop - 1)` after the `XSuperReturn` call put `FrameTop - 1` into the register that held
+  `InjectThrow`'s address; the stores of `InjectThrow := True` stayed reachable from there over the dispatch loop's
+  back-edge, and the next one stored through the frame index
   ([#2715](https://github.com/frostney/GocciaScript/issues/2715),
   [frostney/fpc-toolchain#57](https://github.com/frostney/fpc-toolchain/issues/57), open). `XSuperReturn` returns the
   frame instead. The fault has this form: an access violation at a `strb` or `str` through a register that holds a
   small integer, on a line that only sets a threadvar. Which statement takes the register depends on the whole
-  function, so an unrelated edit can move the defect to another statement or function, `FastLoop`'s other frame
-  reloads included. No build check finds it yet: disassemble the binary and look for a function that writes a
-  callee-saved register both with a threadvar's address and with anything else. The CLI section "throws after
+  function, so an unrelated edit may move the defect to another statement or function; that is an inference, it was
+  seen at this one statement. No build check finds it yet: disassemble the binary and look for a memory access
+  through a callee-saved register that both a load of a threadvar's address and another write of that register can
+  reach. A register that is only written both ways is ordinary code: 39 functions of the fixed build have one, and
+  none has such an access. The CLI section "throws after
   super() in a lone process do not fault" of `scripts/test-cli-apps.ts` runs the programs that faulted; it guards
   this one place, and only where the `cli` job runs on macOS arm64, which is the CI workflow on `main` and not the
   pull request workflow.

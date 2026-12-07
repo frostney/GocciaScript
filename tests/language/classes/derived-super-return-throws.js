@@ -3,6 +3,9 @@ description: Throwing operations after super() returns in a derived class constr
 features: [classes, class-fields-public, Symbol, Object.freeze]
 ---*/
 
+// The fault these tests are for (#2715) needs a process in which no second realm was created, so the whole
+// suite does not reach it; scripts/test-cli-apps.ts runs the same programs in processes of their own.
+
 describe("throws after super() returns", () => {
   test("computed symbol field on a frozen object returned by super throws TypeError", () => {
     const target = Object.freeze({});
@@ -46,6 +49,8 @@ describe("throws after super() returns", () => {
     class Derived extends Base {}
 
     let instance;
+    // The write has to throw in the same call as the `new`: constructed outside the callback, the test passes
+    // on a build with the fault too.
     expect(() => {
       instance = new Derived();
       instance.value = 2;
