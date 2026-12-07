@@ -95,9 +95,10 @@ export function runLoaderJson(
  * `opts.timeout` bounds the run — required for sources that must be proven to
  * terminate, where a regression hangs the process instead of failing an
  * assertion. `opts.messageIncludes` pins the diagnostic so an unrelated syntax
- * error cannot satisfy the assertion, and `opts.line` and `opts.column` pin the
+ * error cannot satisfy the assertion, `opts.line` and `opts.column` pin the
  * reported source position for errors whose position is itself the thing under
- * test.
+ * test, and `opts.fileName` pins `error.fileName` (such as `<stdin>` or an
+ * imported module path).
  */
 export function assertSyntaxError(
   source: string,
