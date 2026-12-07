@@ -11,11 +11,16 @@ describe("eval and arguments bindings in non-strict mode", () => {
     expect(eval + arguments).toBe(3);
   });
 
-  test("array and object destructuring patterns may bind eval and arguments", () => {
+  test("an array destructuring pattern may bind eval and arguments", () => {
     const [eval, ...arguments] = [10, 20, 30];
-    const { a: renamed } = { a: eval + arguments.length };
 
-    expect(renamed).toBe(12);
+    expect(eval + arguments.length).toBe(12);
+  });
+
+  test("a renamed object destructuring property may bind eval and arguments", () => {
+    const { a: eval, b: arguments } = { a: 1, b: 2 };
+
+    expect(eval + arguments).toBe(3);
   });
 
   test("object destructuring shorthand and defaults may bind eval and arguments", () => {

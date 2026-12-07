@@ -3671,6 +3671,10 @@ console.log("Strict mode rejects eval and arguments as BindingIdentifiers...");
     ["async function eval() {}\n", "async function declaration eval", 16, ["--compat-function"]],
     ["const f = async function eval() {};\n", "async function expression eval", 26, ["--compat-function"]],
     ["const f = async function* arguments() {};\n", "async generator expression arguments", 27, ["--compat-function"]],
+    ["function f(eval) {}\n", "function declaration parameter eval", 12, ["--compat-function"]],
+    ["const g = async (a, eval) => 1;\n", "async arrow second parameter eval", 21, []],
+    ["export class arguments {}\n", "exported class arguments", 14, ["--source-type=module"]],
+    ["export default class eval {}\n", "default-exported class eval", 22, ["--source-type=module"]],
 
     // Class declarations and expressions
     ["class eval {}\n", "class declaration eval", 7, []],
