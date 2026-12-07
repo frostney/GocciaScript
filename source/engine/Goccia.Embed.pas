@@ -52,6 +52,8 @@ type
     AllocatedBytes: Int64;
     { the heap limit (MaxMemory, else the default ceiling) }
     LimitBytes: Int64;
+    { the collections run, less the one that ends the host's set-up (InstallHost): the engine's own, as the one that
+      ends EngineInit is, so that a run that never collects reports none }
     Collections: Integer;
   end;
 
@@ -110,6 +112,8 @@ type
     FNextRunAbort: IRunAbortSignal;
     FMaxFrames: Integer;
     FHostReady: Boolean;
+    { the minor collections that ended the host's set-up (InstallHost), left out of Memory's count }
+    FSetUpCollections: Integer;
     FExposeTimers: Boolean;
     FBare: Boolean;
     FResultForm: TGocciaResultForm;
@@ -874,7 +878,7 @@ begin
   Result.PeakLiveBytes := HeapPeakBytes;
   Result.AllocatedBytes := HeapAllocatedBytes;
   if FMaxMemory > 0 then Result.LimitBytes := FMaxMemory else Result.LimitBytes := DefaultHeapCeiling;
-  Result.Collections := GCMinorCount + GCMajorCount;
+  Result.Collections := GCMinorCount + GCMajorCount - FSetUpCollections;
 end;
 
 function TGocciaEngine.Audit(Kind: TGocciaCapabilityKind; Allow: Boolean; const Subject, Reason: string): Boolean;
@@ -1073,6 +1077,7 @@ begin
   { the host's globals and preludes (URL, fetch, the <goccia:test> captures) old before the script runs, as
     InitIntrinsics leaves the engine's intrinsics; the testing API a runner installs after this is young }
   CollectMinor;
+  Inc(FSetUpCollections);
 end;
 
 { the host prepared for a load of its own before the run, under the script's language profile (a module it evaluates

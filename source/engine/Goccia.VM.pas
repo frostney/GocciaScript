@@ -2083,13 +2083,7 @@ begin
     try
       RealmInitProc;
       RealmInit := False;
-      if Assigned(RealmHostInit) then
-      begin
-        CallRealmHostInit;
-        { whatever the host's realm hook made old too, as the realm's intrinsics are (InitIntrinsics ends with a
-          collection); a hook that only deletes (CLIRealmInit) leaves the nursery empty, and no collection runs }
-        if NurseryTop <> NurseryStart then CollectMinor;
-      end;
+      if Assigned(RealmHostInit) then CallRealmHostInit;
     except
       on E: Exception do
       begin

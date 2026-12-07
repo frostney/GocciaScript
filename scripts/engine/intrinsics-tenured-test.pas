@@ -6,9 +6,10 @@ program IntrinsicsTenuredTest;
   forwarding cell (`iterator.next is not a function` from a for-of over a Map, seen with a native of a research
   branch that kept MapIterNextFn in a local). --gc-stress could not see it: it collects during set-up, so its runs
   always started with old intrinsics. This test sets up without GCStress, as an ordinary run does, and checks the
-  roots and the nursery after each set-up. Then it does what such a native did: it copies every registered root
-  into a local, has the next allocation collect (GCStressAt 1, the script's first collection), and checks that each
-  copy still points where its root does. }
+  roots and the nursery after each set-up; those checks are the guard. Its last stage shows what they guard
+  against: it does what such a native did, copying every registered root into a local and having the next
+  allocation collect (GCStressAt 1, the script's first collection), and counts the copies left at a moved cell; it
+  fails only where a check before it has. }
 
 {$mode delphiunicode}{$H+}
 
@@ -127,7 +128,8 @@ begin
     finally
       RealmInitProc := PrevRealmInit;
     end;
-    { (the realm's host globals, RealmHostInit, come after its intrinsics) }
+    { (the host's realm hook, CLIRealmInit, runs after the realm's intrinsics and their collection; it only deletes
+      globals, so the nursery stays empty: a hook that allocates fails here, and needs a collection of its own) }
     NurseryEmpty('a new realm''s set-up');
     if RealmYoung < 0 then
     begin
