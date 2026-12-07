@@ -509,9 +509,6 @@ begin
   SrcText := DecodeSource(Raw);
   Raw := '';
   T1 := GetTickCount64;
-  { GOCCIA_NURSERY_KB: GC stress for a test file's engine too (scripts/engine/gcstress-tests.py) }
-  if GetEnvironmentVariable('GOCCIA_NURSERY_KB') <> '' then
-    EngineNurseryBytes := StrToInt(GetEnvironmentVariable('GOCCIA_NURSERY_KB')) * 1024;
   if TestMode then RunTestFile(FileName, SrcText);
   { the functions the pre-parse finds eligible are compiled on their first call (Goccia.Lazy); GOCCIA_LAZY=0 compiles
     everything now }
@@ -573,9 +570,8 @@ begin
   { only the tokens: the lexer owns the source coordinates every AST span points at }
   if GetEnvironmentVariable('GOCCIA_KEEPTOKENS') = '' then L.Tokens.Clear;
   H1 := GetFPCHeapStatus.CurrHeapUsed;
-  if GetEnvironmentVariable('GOCCIA_NURSERY_KB') <> '' then HeapInit(StrToInt(GetEnvironmentVariable('GOCCIA_NURSERY_KB')) * 1024)
-  else if GetEnvironmentVariable('GOCCIA_NURSERY_MB') <> '' then HeapInit(StrToInt(GetEnvironmentVariable('GOCCIA_NURSERY_MB')) * 1024 * 1024)
-  else HeapInit(8 * 1024 * 1024);
+  { GOCCIA_NURSERY_KB / GOCCIA_NURSERY_MB (Goccia.Engine reads them), else 8 MB }
+  HeapInit(EngineNurseryBytes);
   VMInit;
   RootCheck := GetEnvironmentVariable('GOCCIA_ROOTCHECK') <> '';
   if GetEnvironmentVariable('GOCCIA_SAMPLE') <> '' then

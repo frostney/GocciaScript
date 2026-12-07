@@ -65,7 +65,7 @@ uses
   SysUtils, Classes, Math, HTTPTypes, HTTPClient, NetworkAddress, NetworkCancellation, ThreadLaunch, Goccia.URL.Parser,
   Goccia.Builtins,
   Goccia.Error.Messages,
-  Goccia.Error.Suggestions, Goccia.VM, Goccia.Typed, Goccia.TypedArrays, Goccia.ThreadCleanupRegistry, Goccia.EngineFault, Goccia.NativeLimits, CriticalSections;
+  Goccia.Error.Suggestions, Goccia.VM, Goccia.Typed, Goccia.TypedArrays, Goccia.ThreadCleanupRegistry, Goccia.EngineFault, Goccia.NativeLimits, CriticalSections, TextEncoding;
 
 const
   MAX_FETCH_WORKERS = 16;
@@ -976,8 +976,10 @@ end;
 { fetchStart(url, method, headers, redirect, signalTimeoutMs, body): the request's id. It starts on a worker when one
   of the thread's MAX_FETCH_WORKERS slots is free, and otherwise waits its turn behind the requests made before it.
   headers is an array of [name, value] pairs; redirect 0 follow, 1 error, 2 manual; signalTimeoutMs the time left on
-  the request's AbortSignal.timeout (-1 none); body is a TypedArray or null/undefined. A RangeError when the
-  request's storage would pass the memory limit }
+  the request's AbortSignal.timeout (-1 none); body is a TypedArray (its bytes), a string (sent as UTF-8, an unpaired
+  surrogate as U+FFFD) or null/undefined. The request keeps the one copy of the body made here: fetch() passes a view
+  of the caller's own bytes or the string itself, and runs no script between taking them and this call. A RangeError
+  when the request's storage would pass the memory limit }
 function Fetch_Start(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var URL, Method, Checked: string; S, H, P, E, B: TValue; I, N, Id: Integer; Len, Bytes, BodyLen, SignalMs: Int64;
   Src: UnicodeString; Line, Col: Integer; Headers: THTTPHeaders; Body: TBytes; Redirect: THTTPRedirectMode;
@@ -1036,7 +1038,8 @@ begin
   CheckedNormalizedURL := '';
   BodyLen := 0;
   B := ArgOf(Args, Argc, 6);
-  if IsObject(B) and (ObjOf(B)^.OKind = okTypedArray) then
+  if IsString(B) then BodyLen := UTF8CharsLength(StrChars(StrOf(B)), StrOf(B)^.Len)
+  else if IsObject(B) and (ObjOf(B)^.OKind = okTypedArray) then
   begin
     O := ObjOf(B);
     BodyLen := Int64(TALength(O)) * TAElemSize[TAKind(O)];
@@ -1057,7 +1060,13 @@ begin
   if BodyLen > 0 then
   begin
     B := ArgOf(Args, Argc, 6);
-    if IsObject(B) and (ObjOf(B)^.OKind = okTypedArray) then
+    if IsString(B) then
+    begin
+      { a string does not change: the length counted before the collection still holds }
+      SetLength(Body, BodyLen);
+      WriteUTF8Chars(StrChars(StrOf(B)), StrOf(B)^.Len, @Body[0]);
+    end
+    else if IsObject(B) and (ObjOf(B)^.OKind = okTypedArray) then
     begin
       O := ObjOf(B);
       BodyLen := Int64(TALength(O)) * TAElemSize[TAKind(O)];

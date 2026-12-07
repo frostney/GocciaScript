@@ -108,4 +108,47 @@ describe("URLSearchParams constructor", () => {
     expect(params.size).toBe(2);
     expect(params.getAll("�")).toEqual(["a", "b"]);
   });
+
+  test("string value preserves raw U+FFFE and U+FFFF", () => {
+    const params = new URLSearchParams("a=\uFFFF&b=\uFFFE");
+    expect(params.get("a")).toBe("\uFFFF");
+    expect(params.get("b")).toBe("\uFFFE");
+  });
+
+  test("string value preserves percent-encoded U+FFFE and U+FFFF", () => {
+    const params = new URLSearchParams("a=%EF%BF%BF&b=%EF%BF%BE");
+    expect(params.get("a")).toBe("\uFFFF");
+    expect(params.get("b")).toBe("\uFFFE");
+  });
+
+  test("string name preserves raw U+FFFE and U+FFFF", () => {
+    const params = new URLSearchParams("\uFFFF=1&\uFFFE=2");
+    expect([...params.keys()]).toEqual(["\uFFFF", "\uFFFE"]);
+  });
+
+  test("string name preserves percent-encoded U+FFFE and U+FFFF", () => {
+    const params = new URLSearchParams("%EF%BF%BF=1&%EF%BF%BE=2");
+    expect([...params.keys()]).toEqual(["\uFFFF", "\uFFFE"]);
+  });
+
+  test("object initializer preserves U+FFFE and U+FFFF", () => {
+    const params = new URLSearchParams({ a: "\uFFFF", "\uFFFE": "1" });
+    expect(params.get("a")).toBe("\uFFFF");
+    expect(params.get("\uFFFE")).toBe("1");
+  });
+
+  test("string preserves other noncharacters and replacement character", () => {
+    const params = new URLSearchParams(
+      "a=%EF%BF%BD&b=%EF%B7%90&c=%F0%9F%BF%BE&d=%F4%8F%BF%BF"
+    );
+    expect(params.get("a")).toBe("\uFFFD");
+    expect(params.get("b")).toBe("\uFDD0");
+    expect(params.get("c")).toBe("\u{1FFFE}");
+    expect(params.get("d")).toBe("\u{10FFFF}");
+  });
+
+  test("string replaces a truncated percent-encoded U+FFFF with U+FFFD", () => {
+    const params = new URLSearchParams("a=%EF%BF");
+    expect(params.get("a")).toBe("\uFFFD");
+  });
 });
