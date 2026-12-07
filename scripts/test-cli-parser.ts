@@ -4083,6 +4083,14 @@ console.log("Modifier before getter, setter, or non-method member...");
       line: 3,
       column: 3,
     },
+    // a class method whose type parameter list is not followed by "(" reports the same message
+    {
+      desc: "class method type parameters followed by a name",
+      source: "class C { m<T> x }\n",
+      messageIncludes: METHOD_PAREN_MSG,
+      line: 1,
+      column: 16,
+    },
   ];
 
   for (const { desc, source, args, messageIncludes, line, column } of rejected)

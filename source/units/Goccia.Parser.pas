@@ -6015,10 +6015,6 @@ begin
         // Check for shorthand property syntax: { name } means { name: name }
         if Check(gttColon) then
         begin
-          if IsGenerator then
-            raise TGocciaSyntaxError.Create('Generator method syntax requires a parameter list',
-              Peek.Line, Peek.Column, FFileName, FSourceLines,
-              'Use *name() { ... } for a generator method');
           // Regular property: key: value
           Consume(gttColon, 'Expected ":" after property key',
             SSuggestAddColonPropertyValue);

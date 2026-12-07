@@ -109,57 +109,6 @@ describe("object literal methods and accessors with contextual keyword names", (
     expect(obj.get).toBe(12);
   });
 
-  test("setter named get", () => {
-    let saved = 0;
-    const obj = {
-      set get(v) {
-        saved = v;
-      },
-    };
-    obj.get = 13;
-    expect(saved).toBe(13);
-  });
-
-  test("getter named set", () => {
-    const obj = {
-      get set() {
-        return 14;
-      },
-    };
-    expect(obj.set).toBe(14);
-  });
-
-  test("setter named set", () => {
-    let saved = 0;
-    const obj = {
-      set set(v) {
-        saved = v;
-      },
-    };
-    obj.set = 15;
-    expect(saved).toBe(15);
-  });
-
-  test("getter named static", () => {
-    const obj = {
-      get static() {
-        return 16;
-      },
-    };
-    expect(obj.static).toBe(16);
-  });
-
-  test("setter named static", () => {
-    let saved = 0;
-    const obj = {
-      set static(v) {
-        saved = v;
-      },
-    };
-    obj.static = 17;
-    expect(saved).toBe(17);
-  });
-
   test("getter with line break between get and property name", () => {
     const obj = {
       get

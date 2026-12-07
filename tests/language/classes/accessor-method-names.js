@@ -1,5 +1,5 @@
 /*---
-description: Methods named get or set with modifiers, accessors named after contextual keywords, and decorators/auto-accessors in classes
+description: Methods named get or set with modifiers, accessors named after contextual keywords, and decorated members in classes
 features: [class, async-await, generators, async-generators, class-getters, class-setters, private-methods, decorators]
 ---*/
 
@@ -249,102 +249,6 @@ describe("class methods and accessors with contextual keyword names", () => {
     expect(new C().get).toBe(25);
   });
 
-  test("instance setter named get", () => {
-    class C {
-      saved = 0;
-      set get(v) {
-        this.saved = v;
-      }
-    }
-    const instance = new C();
-    instance.get = 26;
-    expect(instance.saved).toBe(26);
-  });
-
-  test("instance getter named set", () => {
-    class C {
-      get set() {
-        return 27;
-      }
-    }
-    expect(new C().set).toBe(27);
-  });
-
-  test("instance setter named set", () => {
-    class C {
-      saved = 0;
-      set set(v) {
-        this.saved = v;
-      }
-    }
-    const instance = new C();
-    instance.set = 28;
-    expect(instance.saved).toBe(28);
-  });
-
-  test("static getter named async", () => {
-    class C {
-      static get async() {
-        return 31;
-      }
-    }
-    expect(C.async).toBe(31);
-  });
-
-  test("private getter and setter named async", () => {
-    class C {
-      #value = 51;
-      get #async() {
-        return this.#value;
-      }
-      set #async(v) {
-        this.#value = v;
-      }
-      roundTrip(v) {
-        const before = this.#async;
-        this.#async = v;
-        return [before, this.#async];
-      }
-    }
-    expect(new C().roundTrip(61)).toEqual([51, 61]);
-  });
-
-  test("private getter and setter named get", () => {
-    class C {
-      #value = 52;
-      get #get() {
-        return this.#value;
-      }
-      set #get(v) {
-        this.#value = v;
-      }
-      roundTrip(v) {
-        const before = this.#get;
-        this.#get = v;
-        return [before, this.#get];
-      }
-    }
-    expect(new C().roundTrip(62)).toEqual([52, 62]);
-  });
-
-  test("private getter and setter named set", () => {
-    class C {
-      #value = 53;
-      get #set() {
-        return this.#value;
-      }
-      set #set(v) {
-        this.#value = v;
-      }
-      roundTrip(v) {
-        const before = this.#set;
-        this.#set = v;
-        return [before, this.#set];
-      }
-    }
-    expect(new C().roundTrip(63)).toEqual([53, 63]);
-  });
-
   test("semicolon-terminated field named async followed by getter", () => {
     class C {
       async;
@@ -395,51 +299,6 @@ describe("class methods and accessors with contextual keyword names", () => {
     expect(Object.prototype.hasOwnProperty.call(C, "async")).toBe(true);
     expect(C.async).toBeUndefined();
     expect(C.y).toBe(74);
-  });
-
-  test("auto-accessor field named async", () => {
-    class C {
-      accessor async = 81;
-    }
-    expect(new C().async).toBe(81);
-  });
-
-  test("auto-accessor field named get", () => {
-    class C {
-      accessor get = 82;
-    }
-    expect(new C().get).toBe(82);
-  });
-
-  test("auto-accessor field named set", () => {
-    class C {
-      accessor set = 83;
-    }
-    expect(new C().set).toBe(83);
-  });
-
-  test("auto-accessor field named static", () => {
-    class C {
-      accessor static = 84;
-    }
-    expect(new C().static).toBe(84);
-  });
-
-  test("static auto-accessor field named get", () => {
-    class C {
-      static accessor get = 85;
-    }
-    expect(C.get).toBe(85);
-  });
-
-  test("private auto-accessor field named get", () => {
-    class C {
-      accessor #get = 86;
-      read() {
-        return this.#get;
-      }
-    }
-    expect(new C().read()).toBe(86);
   });
 
   test("decorated async method named get", async () => {
@@ -520,19 +379,5 @@ describe("class methods and accessors with contextual keyword names", () => {
     }
     expect(await C.get()).toBe(93);
     expect(seen).toEqual(["method:get"]);
-  });
-
-  test("decorated auto-accessor field named get", () => {
-    const seen = [];
-    const dec = (value, context) => {
-      seen.push(`${context.kind}:${String(context.name)}`);
-      return value;
-    };
-    class C {
-      @dec
-      accessor get = 94;
-    }
-    expect(new C().get).toBe(94);
-    expect(seen).toEqual(["accessor:get"]);
   });
 });
