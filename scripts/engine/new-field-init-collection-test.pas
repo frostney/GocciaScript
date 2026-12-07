@@ -36,31 +36,38 @@ type
     Name: string;
     Source: UnicodeString;
     Expected: UnicodeString;
+    { the whole language (Default(TLangProfile)), for `arguments`, which the recommended profile leaves out }
+    Unrestricted: Boolean;
   end;
 
 const
   { the most single-collection runs a case may need: its runs end once the countdown outlasts the run }
   MAX_POINTS = 20000;
-  CASES: array[0..3] of TCase = (
+  CASES: array[0..4] of TCase = (
     (Name: 'a rest parameter, at top level';
      Source: 'class C { #x; y = 1; constructor(...a) { this.#x = a.length; } get x() { return this.#x + this.y; } }' + #10 +
        'console.log(new C(1, 2).x);';
-     Expected: '3'#10),
+     Expected: '3'#10; Unrestricted: False),
     (Name: 'a rest parameter, inside a function';
      Source: 'const f = () => {' + #10 +
        '  class C { #x; constructor(...a) { this.#x = a.length; } get x() { return this.#x; } }' + #10 +
        '  return new C(1, 2, 3).x;' + #10 +
        '};' + #10 +
        'console.log(f());';
-     Expected: '3'#10),
+     Expected: '3'#10; Unrestricted: False),
     (Name: 'a class expression with a static block';
      Source: 'const C = class { static n = 0; #x = 0; static { this.n = 5; } constructor(...a) { this.#x = a.length + C.n; } get x() { return this.#x; } };' + #10 +
        'console.log(new C(1, 2).x);';
-     Expected: '7'#10),
+     Expected: '7'#10; Unrestricted: False),
+    { the arguments object, as URL's constructor reads it }
+    (Name: 'an arguments object';
+     Source: 'class C { #x; constructor() { this.#x = arguments.length; } get x() { return this.#x; } }' + #10 +
+       'console.log(new C(1, 2).x);';
+     Expected: '2'#10; Unrestricted: True),
     (Name: 'a class with only public fields';
      Source: 'class C { a = 1; b = 2; constructor(...r) { this.c = this.a + this.b + r.length; } }' + #10 +
        'console.log(new C(1).c);';
-     Expected: '4'#10)
+     Expected: '4'#10; Unrestricted: False)
   );
 
 var
@@ -78,6 +85,7 @@ begin
     Engine := TGocciaEngine.Create;
     try
       Engine.OnConsole := Output.Console;
+      if C.Unrestricted then Engine.Profile := Default(TLangProfile);
       { the host's set-up before the countdown: it counts the run's own allocations }
       if not Engine.PrepareHost(Err) then
       begin
@@ -90,7 +98,8 @@ begin
         try
           R := Engine.Run('/new-field-init.js', C.Source);
         except
-          { a stale pointer that reached the poisoned nursery (GCVerify) }
+          { an access violation from a stale pointer that read the poisoned nursery (a GCVerify finding itself ends
+            the process with status 70, its cell and field printed) }
           on E: Exception do
           begin
             WriteLn(ErrOutput, 'FAIL ', C.Name, ', the collection at allocation ', N, ': ', E.ClassName, ': ', E.Message);

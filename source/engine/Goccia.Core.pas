@@ -279,7 +279,9 @@ var
     allocation from when it is set, after which GCStress goes off. Collecting at every allocation tenures each object
     at the next one, so code that keeps a young object in a local across one allocation and uses it after (a stale
     copy of a moved cell) never meets a collection that moves it; a sweep over N puts the one collection at each
-    point of a run while everything made before it is still young }
+    point of a run while everything made before it is still young. One thread's engine at a time (a global, as
+    GCStress is); N counts the allocations through AllocCell that did not collect anyway, so code the JIT or the
+    optimizing tier compiled before GCStress was set, which allocates inline, is not counted }
   GCStressAt: Integer = 0;
   GCDescribeNative: function(P: Pointer): string = nil;   { names a function template in GC diagnostics }
   GCVerify: Boolean = False;
