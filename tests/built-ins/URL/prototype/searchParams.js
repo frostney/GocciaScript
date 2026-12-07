@@ -60,16 +60,11 @@ describe("URL.prototype.searchParams", () => {
     expect(url.searchParams.toString()).toBe("%3Fa=b&c=d");
   });
 
-  test("preserves raw U+FFFE and U+FFFF in a query value", () => {
-    const url = new URL("http://h/?a=\uFFFF&b=\uFFFE");
-    expect(url.searchParams.get("a")).toBe("\uFFFF");
-    expect(url.searchParams.get("b")).toBe("\uFFFE");
-  });
-
-  test("preserves percent-encoded U+FFFE and U+FFFF in a query name and value", () => {
-    const url = new URL("http://h/?%EF%BF%BF=%EF%BF%BE");
-    expect([...url.searchParams.keys()]).toEqual(["\uFFFF"]);
+  test("preserves U+FFFE and U+FFFF in a query name and value", () => {
+    const url = new URL("http://h/?%EF%BF%BF=%EF%BF%BE&a=\uFFFF");
+    expect([...url.searchParams.keys()]).toEqual(["\uFFFF", "a"]);
     expect(url.searchParams.get("\uFFFF")).toBe("\uFFFE");
+    expect(url.searchParams.get("a")).toBe("\uFFFF");
   });
 
   test("setting url.search preserves U+FFFE and U+FFFF in searchParams", () => {

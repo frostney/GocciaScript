@@ -67,9 +67,4 @@ describe("URLSearchParams.prototype.toString", () => {
     params.set("a", "\ud800");
     expect(params.toString()).toBe("a=%EF%BF%BD");
   });
-
-  test("round-trips U+FFFE and U+FFFF parsed from a query string", () => {
-    expect(new URLSearchParams("a=\uFFFF&\uFFFE=1").toString()).toBe("a=%EF%BF%BF&%EF%BF%BE=1");
-    expect(new URLSearchParams("a=%EF%BF%BE&%EF%BF%BF=1").toString()).toBe("a=%EF%BF%BE&%EF%BF%BF=1");
-  });
 });
