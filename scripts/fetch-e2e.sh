@@ -400,6 +400,11 @@ const view = await (await fetch('${BASE}/echo', { method: 'POST', body: new Data
 console.log(ab.bodyHex, slice.bodyHex, view.bodyHex)
 " "0a141e2832 141e28 1e28"
 
+check "POST sends a string body as UTF-8, an unpaired surrogate as U+FFFD" 0 "
+const d = await (await fetch('${BASE}/echo', { method: 'POST', body: 'é😀\udc00x\ud800' })).json()
+console.log(d.bodyHex, d.headers['content-length'])
+" "c3a9f09f9880efbfbd78efbfbd 13"
+
 check "POST sends URLSearchParams and Blob with inferred Content-Type" 0 "
 const u = await (await fetch('${BASE}/echo', { method: 'POST', body: new URLSearchParams({ a: '1', b: 'two words' }) })).json()
 const b = await (await fetch('${BASE}/echo', { method: 'POST', body: new Blob(['bin'], { type: 'application/octet-stream' }) })).json()

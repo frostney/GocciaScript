@@ -3794,6 +3794,394 @@ console.log("Strict mode rejects eval and arguments as BindingIdentifiers...");
   }
 }
 
+// -- Reject async / * before getters, setters, and non-method members (#2723) ---
+
+console.log("Modifier before getter, setter, or non-method member...");
+{
+  const METHOD_PAREN_MSG = 'Expected "(" after a method name';
+  const METHOD_PAREN_HINT = "Suggestion: Add '(' to start the method parameter list";
+
+  const rejected: ReadonlyArray<{
+    desc: string;
+    source: string;
+    args?: readonly string[];
+    messageIncludes: string;
+    line: number;
+    column: number;
+  }> = [
+    // Issue #2723 forms: object literals
+    {
+      desc: "object literal async before identifier getter",
+      source: "const a = { async get x() { return 1; } };\n",
+      messageIncludes: METHOD_PAREN_MSG,
+      line: 1,
+      column: 23,
+    },
+    {
+      desc: "object literal async before identifier setter",
+      source: "const b = { async set x(v) {} };\n",
+      messageIncludes: METHOD_PAREN_MSG,
+      line: 1,
+      column: 23,
+    },
+    {
+      desc: "object literal async before computed getter",
+      source: "const c = { async get [Symbol.iterator]() { return 1; } };\n",
+      messageIncludes: METHOD_PAREN_MSG,
+      line: 1,
+      column: 23,
+    },
+    {
+      desc: "object literal async before string getter",
+      source: 'const d = { async get "x"() { return 1; } };\n',
+      messageIncludes: METHOD_PAREN_MSG,
+      line: 1,
+      column: 23,
+    },
+    {
+      desc: "object literal async before numeric getter",
+      source: "const e = { async get 1() { return 1; } };\n",
+      messageIncludes: METHOD_PAREN_MSG,
+      line: 1,
+      column: 23,
+    },
+    // Issue #2723 forms: class bodies
+    {
+      desc: "class async before getter",
+      source: "class A { async get x() { return 1; } }\n",
+      messageIncludes: METHOD_PAREN_MSG,
+      line: 1,
+      column: 21,
+    },
+    {
+      desc: "class async before setter",
+      source: "class B { async set x(v) {} }\n",
+      messageIncludes: METHOD_PAREN_MSG,
+      line: 1,
+      column: 21,
+    },
+    {
+      desc: "class static async before getter",
+      source: "class C { static async get x() { return 1; } }\n",
+      messageIncludes: METHOD_PAREN_MSG,
+      line: 1,
+      column: 28,
+    },
+    {
+      desc: "class async before private getter",
+      source: "class D { async get #x() { return 1; } }\n",
+      messageIncludes: METHOD_PAREN_MSG,
+      line: 1,
+      column: 21,
+    },
+    {
+      desc: "class generator star before getter",
+      source: "class E { *get x() { return 1; } }\n",
+      messageIncludes: METHOD_PAREN_MSG,
+      line: 1,
+      column: 16,
+    },
+    {
+      desc: "class static generator star before setter",
+      source: "class F { static *set x(v) {} }\n",
+      messageIncludes: METHOD_PAREN_MSG,
+      line: 1,
+      column: 23,
+    },
+    {
+      desc: "class async generator before getter",
+      source: "class G { async *get x() { return 1; } }\n",
+      messageIncludes: METHOD_PAREN_MSG,
+      line: 1,
+      column: 22,
+    },
+    // Additional object-literal and class-body combinations
+    {
+      desc: "object literal async before getter named get",
+      source: "const o = { async get get() { return 1; } };\n",
+      messageIncludes: METHOD_PAREN_MSG,
+      line: 1,
+      column: 23,
+    },
+    {
+      desc: "object literal async get followed by method on next line",
+      source: "const o = { async get\n  y() { return 2; } };\n",
+      messageIncludes: METHOD_PAREN_MSG,
+      line: 2,
+      column: 3,
+    },
+    {
+      desc: "class expression async before getter",
+      source: "const C = class { async get x() { return 1; } };\n",
+      messageIncludes: METHOD_PAREN_MSG,
+      line: 1,
+      column: 29,
+    },
+    {
+      desc: "class expression static async generator before computed setter",
+      source: 'const k = "k"; const C = class { static async *set [k](v) {} };\n',
+      messageIncludes: METHOD_PAREN_MSG,
+      line: 1,
+      column: 52,
+    },
+    {
+      desc: "class static async before private setter",
+      source: "class C { static async set #x(v) {} }\n",
+      messageIncludes: METHOD_PAREN_MSG,
+      line: 1,
+      column: 28,
+    },
+    {
+      desc: "class generator star before string getter",
+      source: 'class C { *get "x"() { return 1; } }\n',
+      messageIncludes: METHOD_PAREN_MSG,
+      line: 1,
+      column: 16,
+    },
+    {
+      desc: "class async generator before numeric setter",
+      source: "class C { async *set 1(v) {} }\n",
+      messageIncludes: METHOD_PAREN_MSG,
+      line: 1,
+      column: 22,
+    },
+    {
+      desc: "class generator star before private getter",
+      source: "class C { *get #x() { return 1; } }\n",
+      messageIncludes: METHOD_PAREN_MSG,
+      line: 1,
+      column: 16,
+    },
+    {
+      desc: "class async generator before private getter",
+      source: "class C { async *get #x() { return 1; } }\n",
+      messageIncludes: METHOD_PAREN_MSG,
+      line: 1,
+      column: 22,
+    },
+    {
+      desc: "class async before private method name followed by second identifier",
+      source: "class C { async #get x() { return 1; } }\n",
+      messageIncludes: METHOD_PAREN_MSG,
+      line: 1,
+      column: 22,
+    },
+    {
+      desc: "class generator star across line break before getter",
+      source: "class C {\n  *\n  get x() { return 1; }\n}\n",
+      messageIncludes: METHOD_PAREN_MSG,
+      line: 3,
+      column: 7,
+    },
+    {
+      desc: "class static generator star across line break before setter",
+      source: "class C {\n  static *\n  set x(v) {}\n}\n",
+      messageIncludes: METHOD_PAREN_MSG,
+      line: 3,
+      column: 7,
+    },
+    {
+      desc: "class async get followed by method on next line",
+      source: "class C {\n  async get\n  y() { return 2; }\n}\n",
+      messageIncludes: METHOD_PAREN_MSG,
+      line: 3,
+      column: 3,
+    },
+    {
+      desc: "class async get followed by method on next line under ASI",
+      source: "class C {\n  async get\n  y() { return 2; }\n}\n",
+      args: ["--compat-asi"],
+      messageIncludes: METHOD_PAREN_MSG,
+      line: 3,
+      column: 3,
+    },
+    {
+      desc: "class async get followed by generator method on next line under ASI",
+      source: "class C {\n  async get\n  *x() {}\n}\n",
+      args: ["--compat-asi"],
+      messageIncludes: METHOD_PAREN_MSG,
+      line: 3,
+      column: 3,
+    },
+    {
+      desc: "class async before field initializer",
+      source: "class C { async get = 1; }\n",
+      messageIncludes: METHOD_PAREN_MSG,
+      line: 1,
+      column: 21,
+    },
+    {
+      desc: "class async before field declaration",
+      source: "class C { async get; }\n",
+      messageIncludes: METHOD_PAREN_MSG,
+      line: 1,
+      column: 20,
+    },
+    {
+      desc: "class async before bare member name at closing brace",
+      source: "class C { async get }\n",
+      messageIncludes: METHOD_PAREN_MSG,
+      line: 1,
+      column: 21,
+    },
+    {
+      desc: "class generator star before field initializer",
+      source: "class C { *x = 1; }\n",
+      messageIncludes: METHOD_PAREN_MSG,
+      line: 1,
+      column: 14,
+    },
+    {
+      desc: "class async generator before field declaration",
+      source: "class C { async *x; }\n",
+      messageIncludes: METHOD_PAREN_MSG,
+      line: 1,
+      column: 19,
+    },
+    {
+      desc: "class async before identifier followed by method on next line under ASI",
+      source: "class C {\n  async x\n  y() {}\n}\n",
+      args: ["--compat-asi"],
+      messageIncludes: METHOD_PAREN_MSG,
+      line: 3,
+      column: 3,
+    },
+
+    // Existing rejected guards that must keep their messages and positions
+    {
+      desc: "object literal generator star before getter",
+      source: "({ *get x() {} });\n",
+      messageIncludes: METHOD_PAREN_MSG,
+      line: 1,
+      column: 9,
+    },
+    {
+      desc: "object literal async generator before getter",
+      source: "({ async *get x() {} });\n",
+      messageIncludes: METHOD_PAREN_MSG,
+      line: 1,
+      column: 15,
+    },
+    {
+      desc: "object literal star after get",
+      source: "({ get *x() {} });\n",
+      messageIncludes: "Accessor methods cannot be generator methods",
+      line: 1,
+      column: 8,
+    },
+    {
+      desc: "class star after get",
+      source: "class C { get *x() {} }\n",
+      messageIncludes: 'Expected property name after "get"',
+      line: 1,
+      column: 15,
+    },
+    {
+      desc: "class field named async without semicolon before getter in default mode",
+      source: "class C {\n  async\n  get x() { return 1; }\n}\n",
+      messageIncludes: 'Expected "(" for method, "=" for property assignment, or ";" for property declaration',
+      line: 3,
+      column: 3,
+    },
+    // a class method whose type parameter list is not followed by "(" reports the same message
+    {
+      desc: "class method type parameters followed by a name",
+      source: "class C { m<T> x }\n",
+      messageIncludes: METHOD_PAREN_MSG,
+      line: 1,
+      column: 16,
+    },
+  ];
+
+  for (const { desc, source, args, messageIncludes, line, column } of rejected)
+    assertSyntaxError(source, desc, [...(args ?? [])], {
+      messageIncludes,
+      line,
+      column,
+    });
+
+  for (const source of [
+    "const a = { async get x() { return 1; } };",
+    "({ *get x() {} });",
+    "class A { async get x() { return 1; } }",
+    "class E { *get x() { return 1; } }",
+  ]) {
+    const shown = await $`printf '%s\n' ${source} | ${RUNNER} - 2>&1`.nothrow().quiet();
+    if (shown.exitCode === 0 || !shown.text().includes(METHOD_PAREN_HINT))
+      throw new Error(`${JSON.stringify(source)} should show "${METHOD_PAREN_HINT}", got ${shown.text()}`);
+  }
+
+  // TypeScript sources with modifiers, decorators, and annotations
+  const tsRejected: ReadonlyArray<{
+    desc: string;
+    source: string;
+    messageIncludes: string;
+    line: number;
+    column: number;
+  }> = [
+    {
+      desc: "typed class public async before getter",
+      source: "class C { public async get x(): Promise<number> { return 1; } }\n",
+      messageIncludes: METHOD_PAREN_MSG,
+      line: 1,
+      column: 28,
+    },
+    {
+      desc: "typed class private generator star before setter",
+      source: "class C { private *set x(v: number) {} }\n",
+      messageIncludes: METHOD_PAREN_MSG,
+      line: 1,
+      column: 24,
+    },
+    {
+      desc: "decorated class async before getter",
+      source: "const dec = (v: unknown) => v; class C { @dec async get x() { return 1; } }\n",
+      messageIncludes: METHOD_PAREN_MSG,
+      line: 1,
+      column: 57,
+    },
+    {
+      desc: "abstract class abstract async before getter",
+      source: "abstract class C { abstract async get x(): Promise<number>; }\n",
+      messageIncludes: METHOD_PAREN_MSG,
+      line: 1,
+      column: 39,
+    },
+    {
+      desc: "typed class async before typed field",
+      source: "class C { async get: number = 1; }\n",
+      messageIncludes: METHOD_PAREN_MSG,
+      line: 1,
+      column: 20,
+    },
+    {
+      desc: "typed class generator star before typed field",
+      source: "class C { *get: number = 1; }\n",
+      messageIncludes: METHOD_PAREN_MSG,
+      line: 1,
+      column: 15,
+    },
+    {
+      desc: "typed class async before optional typed field",
+      source: "class C { async get?: number; }\n",
+      messageIncludes: METHOD_PAREN_MSG,
+      line: 1,
+      column: 20,
+    },
+  ];
+
+  const tmp = mkdtemp("goccia-modifier-accessor-");
+  try {
+    for (const { desc, source, messageIncludes, line, column } of tsRejected) {
+      const path = join(tmp, "case.ts");
+      writeFileSync(path, source);
+      assertSyntaxError("", desc, [path], { messageIncludes, line, column });
+    }
+  } finally {
+    clean(tmp);
+  }
+}
+
 // -- Compiler early SyntaxErrors carry source positions -------------------------
 
 console.log("Compiler early SyntaxErrors carry source positions...");
