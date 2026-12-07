@@ -40,7 +40,7 @@ test("caught error has .constructor.name", () => {
   }
 });
 
-test.each([EvalError, TypeError, RangeError, ReferenceError, SyntaxError, URIError, AggregateError])("%s constructor inherits from Error", (NativeErrorCtor) => {
+test.each([EvalError, TypeError, RangeError, ReferenceError, SyntaxError, URIError, AggregateError].map((C) => [C.name, C]))("%s constructor inherits from Error", (name, NativeErrorCtor) => {
   expect(Object.getPrototypeOf(NativeErrorCtor)).toBe(Error);
   expect(Object.getPrototypeOf(NativeErrorCtor.prototype)).toBe(Error.prototype);
 });

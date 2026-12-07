@@ -3562,18 +3562,17 @@ var C, P, G: TValue;
     DefineOwn(RootAt(TempTop - 2), AtomOf(Name), RootAt(TempTop - 1), pfHidden);
     PopRoots(2);
   end;
-  function ErrorType(const Name: UnicodeString; Fn: TNativeFn; Parent: TValue): TValue;
-  var EP, Ctor: TValue; IsNativeError: Boolean;
+  { a NativeError type. It reads ErrorProto from its root, never from a parameter: a minor collection inside
+    NewProtoObject or MakeCtor moves it, and a copy taken before that goes stale }
+  function ErrorType(const Name: UnicodeString; Fn: TNativeFn): TValue;
+  var Ctor: TValue;
   begin
-    { decide before allocating: a minor collection inside NewProtoObject or MakeCtor moves ErrorProto }
-    IsNativeError := Parent = ErrorProto;
-    EP := NewProtoObject(Parent);
-    CtorTmp := EP;
+    CtorTmp := NewProtoObject(ErrorProto);
     DefineHidden(CtorTmp, 'name', MkPtr(AtomOf(Name)));
     DefineHidden(CtorTmp, 'message', MkPtr(AtomOf('')));
     Ctor := MakeCtor(Fn, Name, 1, CtorTmp);
     { 20.5.6.2: a NativeError constructor's [[Prototype]] is %Error% }
-    if IsNativeError then SetProto(ObjOf(Ctor), ErrorCtorV);
+    SetProto(ObjOf(Ctor), ErrorCtorV);
     Result := CtorTmp;
   end;
 begin
@@ -3838,13 +3837,13 @@ begin
   ErrorCtorV := C;
   AtomCause := AtomOf('cause');
   AtomErrors := AtomOf('errors');
-  TypeErrorProto := ErrorType('TypeError', TypeError_Ctor, ErrorProto);
-  RangeErrorProto := ErrorType('RangeError', RangeError_Ctor, ErrorProto);
-  SyntaxErrorProto := ErrorType('SyntaxError', SyntaxError_Ctor, ErrorProto);
-  ReferenceErrorProto := ErrorType('ReferenceError', ReferenceError_Ctor, ErrorProto);
-  EvalErrorProto := ErrorType('EvalError', EvalError_Ctor, ErrorProto);
-  URIErrorProto := ErrorType('URIError', URIError_Ctor, ErrorProto);
-  AggregateErrorProto := ErrorType('AggregateError', AggregateError_Ctor, ErrorProto);
+  TypeErrorProto := ErrorType('TypeError', TypeError_Ctor);
+  RangeErrorProto := ErrorType('RangeError', RangeError_Ctor);
+  SyntaxErrorProto := ErrorType('SyntaxError', SyntaxError_Ctor);
+  ReferenceErrorProto := ErrorType('ReferenceError', ReferenceError_Ctor);
+  EvalErrorProto := ErrorType('EvalError', EvalError_Ctor);
+  URIErrorProto := ErrorType('URIError', URIError_Ctor);
+  AggregateErrorProto := ErrorType('AggregateError', AggregateError_Ctor);
   { AggregateError's length is 2 }
   GetV(GlobalObj, AtomOf('AggregateError'), C);
   DefineOwn(C, AtomOf('length'), MkInt(2), pfConfigurable);

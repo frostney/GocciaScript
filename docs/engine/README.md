@@ -535,8 +535,8 @@ with the FPC build `toolchain.lock` pins, as the rest of CI. On Linux x86-64 thr
 compiled tiers), GocciaTest262Runner over the pinned test262 twice on two runners side by side (the JIT at its default threshold, and at `GOCCIA_JIT_HOT=1`, where every run compiles what it calls), and the limits test, both
 bytecode-file tests and a 1,000-case grammar fuzz campaign. `platform-build` builds GocciaTestRunner for
 macOS and Linux on aarch64, x86-64 macOS and the two Windows targets, and `platform-test` runs `tests/` on each target's own runner.
-For i386-win32 it also builds the engine and runs `scripts/engine/regress/realm-setup-moves.js` with a 16 KB nursery and
-`--gc-verify`, since i386 orders a call's arguments differently and the scheduled GC-stress workflow runs on Linux
+For i386-win32 it also builds the engine and runs the `scripts/engine/regress/` scripts its step lists with a 16 KB
+nursery and `--gc-verify`, since i386 orders a call's arguments differently and the scheduled GC-stress workflow runs on Linux
 x86-64 only. Any
 failing test or test262 run fails its job. Push runs share a cancelling concurrency group by ref, and pull-request
 runs share one by PR number; a dispatched run (`gh workflow run engine.yml --ref <branch>`) has a group of its own, so

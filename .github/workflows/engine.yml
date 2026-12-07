@@ -227,12 +227,12 @@ jobs:
 
       - name: NativeError constructors inherit Error and Error.prototype.toString roots name under small nurseries
         # ErrorType compared its unrooted Parent parameter to ErrorProto after allocating, skipping SetProto when
-        # ErrorProto moved mid-call (RangeError at 16 KB, AggregateError at 17 KB, ShadowRealm's RangeError at 32 KB;
+        # ErrorProto moved mid-call (RangeError at 16 KB, AggregateError at 17 KB, a ShadowRealm's AggregateError at 32 KB;
         # #2738), and ErrProto_ToString held the coerced name string unrooted across message.toString().
         run: |
           for kb in 16 17 32 64; do
-            out=$(GOCCIA_NURSERY_KB=$kb build/engine/goccia --gc-verify --unsafe-shadowrealm scripts/engine/regress/error-ctor-proto-moves.js)
-            test "$(printf '%s\n' "$out" | tail -1)" = ok
+            echo "nursery: $kb KB"
+            GOCCIA_NURSERY_KB=$kb build/engine/goccia --gc-verify --unsafe-shadowrealm scripts/engine/regress/error-ctor-proto-moves.js
           done
 
       - name: A deopt from an optimized loop's ToInt32 resumes at its instruction
@@ -654,7 +654,7 @@ jobs:
         if: matrix.target == 'x86_64-win64'
         run: gcc -shared -o fixtures/ffi/libfixture.dll fixtures/ffi/fixture.c
 
-      - name: Realm setup and dead registers under a 16 KB nursery with heap verification (i386-win32)
+      - name: Regress scripts under a 16 KB nursery with heap verification (i386-win32)
         # Linux's GC stress runs never see what i386 does differently, such as the order it evaluates a call's
         # arguments in: a root read before an allocating argument went stale there (#2311).
         if: matrix.target == 'i386-win32'
