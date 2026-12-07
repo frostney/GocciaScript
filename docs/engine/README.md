@@ -593,7 +593,7 @@ script is parsed.
   function, so an unrelated edit may move the defect to another statement or function; that is an inference, it was
   seen at this one statement. No build check finds it yet: disassemble the binary and look for a memory access
   through a callee-saved register that both a load of a threadvar's address and another write of that register can
-  reach. A register that is only written both ways is ordinary code: 39 functions of the fixed build have one, and
+  reach. A register that is only written both ways is ordinary code: 32 functions of the fixed build have one, and
   none has such an access. The CLI section "throws after
   super() in a lone process do not fault" of `scripts/test-cli-apps.ts` runs the programs that faulted; it guards
   this one place, and only where the `cli` job runs on macOS arm64, which is the CI workflow on `main` and not the
