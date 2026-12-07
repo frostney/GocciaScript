@@ -195,4 +195,39 @@ describe("ASI on skipped var statements with operator-named words", () => {
 
     expect(ran).toBe(true)
   })
+
+  test("a skipped var initializer with non-null division ends at the line break", () => {
+    const o: { n?: number } = { n: 8 }
+    let ran = false
+    var a = o.n! / 2
+    ran = true
+
+    expect(ran).toBe(true)
+  })
+
+  test("a skipped var initializer with parenthesized non-null division ends at the line break", () => {
+    const o: { n?: number } = { n: 8 }
+    let ran = false
+    var a = (o.n! / 2)
+    ran = true
+
+    expect(ran).toBe(true)
+  })
+
+  test("a skipped var initializer ending in a non-null assertion ends at the line break", () => {
+    const o: { n?: number } = { n: 8 }
+    let ran = false
+    var a = o.n!
+    ran = true
+
+    expect(ran).toBe(true)
+  })
+
+  test("a skipped var initializer with logical not before a regular expression ends at the line break", () => {
+    let ran = false
+    var a = !/2/
+    ran = true
+
+    expect(ran).toBe(true)
+  })
 })

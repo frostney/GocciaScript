@@ -1130,6 +1130,35 @@ console.log("Unsupported/default-disabled syntax errors by default...");
       `Expected warning ASI recovery output "next" after keyof, got: ${warningAsiOperatorNameRes.json.output}`,
     );
 
+  const nonNullVarSource = [
+    "const o = { n: 8 };",
+    "let ran = false;",
+    "var a = o.n! / 2",
+    "ran = true;",
+    "console.log(ran);",
+    "",
+  ].join("\n");
+  const nonNullVarAsiRes = runLoaderJson(nonNullVarSource, [
+    "--warning-unsupported-features",
+    "--compat-asi",
+  ]);
+  if (nonNullVarAsiRes.exitCode !== 0)
+    throw new Error(`warning recovery with ASI after var non-null division should succeed`);
+  if (normalizeLineEndings(nonNullVarAsiRes.json.output) !== "true\n")
+    throw new Error(
+      `Expected warning ASI recovery output "true" after non-null division, got: ${nonNullVarAsiRes.json.output}`,
+    );
+
+  const nonNullVarNoAsiRes = runLoaderJson(nonNullVarSource, [
+    "--warning-unsupported-features",
+  ]);
+  if (nonNullVarNoAsiRes.exitCode !== 0)
+    throw new Error(`warning recovery without ASI after var non-null division should skip to the next semicolon`);
+  if (normalizeLineEndings(nonNullVarNoAsiRes.json.output) !== "false\n")
+    throw new Error(
+      `Expected warning recovery without ASI output "false" after non-null division, got: ${nonNullVarNoAsiRes.json.output}`,
+    );
+
   const compatVarAsiRes = runLoaderJson(sourceBeforeDeclaration, ["--compat-asi", "--compat-var"]);
   if (compatVarAsiRes.exitCode !== 0)
     throw new Error(`compat-var with ASI should parse var without an explicit semicolon`);

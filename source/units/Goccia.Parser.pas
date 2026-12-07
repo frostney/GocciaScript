@@ -13099,6 +13099,29 @@ begin
     (AName = 'undefined') or (AName = 'intrinsic');
 end;
 
+// Whether a preceding token in an asserted type can take a '<...>' type
+// argument list (as opposed to starting a relational '<' comparison).
+function TokenTakesTypeArguments(const AToken: TGocciaToken;
+  const AOpenerFollowsImport: Boolean): Boolean;
+begin
+  case AToken.TokenType of
+    gttRightBracket, gttRightBrace, gttGreater, gttRightShift,
+    gttUnsignedRightShift, gttNumber, gttBigInt, gttString, gttTemplate,
+    gttTemplateTail, gttTrue, gttFalse, gttNull, gttVoid, gttThis:
+      Result := False;
+    // An import type takes type arguments after its ')': `import("m")<T>`.
+    gttRightParen:
+      Result := AOpenerFollowsImport;
+    // `intrinsic` is a keyword only as the whole body of a type alias; as a
+    // type name it takes type arguments like any other.
+    gttIdentifier:
+      Result := (AToken.Lexeme = KEYWORD_INTRINSIC) or
+        not IsPrimitiveTypeName(AToken.Lexeme);
+  else
+    Result := True;
+  end;
+end;
+
 { Collects an annotation and then checks what it collected. The scan itself is
   unchanged — erasing is what types-as-comments is — but a collected span is now
   rejected when it is not type syntax at all; see ValidateTypeSyntaxTokens.
@@ -13755,21 +13778,14 @@ var
       Exit;
     end;
     PreviousToken := FTokens[PreviousIndex];
-    case PreviousToken.TokenType of
-      gttRightBracket, gttRightBrace, gttGreater, gttRightShift,
-      gttUnsignedRightShift, gttNumber, gttBigInt, gttString, gttTemplate,
-      gttTemplateTail, gttTrue, gttFalse, gttNull, gttVoid, gttThis:
-        Result := False;
-      // An import type takes type arguments after its ')': `import("m")<T>`.
-      gttRightParen:
-        Result := OpenerFollowsImport and OnNameLine;
-      // `intrinsic` is a keyword only as the whole body of a type alias; as a
-      // type name it takes type arguments like any other.
-      gttIdentifier:
-        Result := ((PreviousToken.Lexeme = KEYWORD_INTRINSIC) or
-          not IsPrimitiveTypeName(PreviousToken.Lexeme)) and
-          (OnNameLine or TypeTokenExpectsOperand(PreviousIndex, StartIndex,
-            Peek));
+    Result := TokenTakesTypeArguments(PreviousToken, OpenerFollowsImport);
+    if Result then
+    begin
+      if PreviousToken.TokenType = gttRightParen then
+        Result := OnNameLine
+      else if PreviousToken.TokenType = gttIdentifier then
+        Result := OnNameLine or
+          TypeTokenExpectsOperand(PreviousIndex, StartIndex, Peek);
     end;
   end;
 
@@ -15661,27 +15677,22 @@ type
     stkAssertion
   );
 var
-  Depth, TypeAngleDepth, TypeStartIndex, TernaryDepth: Integer;
+  StartIndex, TypeAngleDepth, TypeStartIndex, TernaryDepth: Integer;
   AssertionExtends, ClosingAngles: Integer;
   TypeKind: TSkipTypeKind;
   OpenerFollowsImport, InInitializer, IsAssertionKeyword: Boolean;
+  ClosedTypeArguments: Boolean;
+  ScanState: TScanLexicalState;
+  CurrentType: TGocciaTokenType;
 
-  // Whether FTokens[FCurrent - 1] is a JavaScript operator or punctuator that
-  // still expects a following expression operand (a word after '.', '?.' or
-  // '#' is a property or private name, not an operator).
-  function PreviousExpectsExpressionOperand: Boolean;
-  var
-    PreviousToken: TGocciaToken;
+  // Enters a tracked top-level type position starting at the next token.
+  procedure EnterTypePosition(const AKind: TSkipTypeKind;
+    const AAngleDepth: Integer = 0);
   begin
-    if FCurrent < 1 then
-      Exit(False);
-    if (FCurrent >= 2) and
-       (FTokens[FCurrent - 2].TokenType in [gttDot, gttOptionalChaining,
-         gttHash]) then
-      Exit(False);
-    PreviousToken := FTokens[FCurrent - 1];
-    Result := (PreviousToken.TokenType = gttOptionalChaining) or
-      TokenRequiresFollowingOperand(PreviousToken.TokenType);
+    TypeKind := AKind;
+    TypeAngleDepth := AAngleDepth;
+    AssertionExtends := 0;
+    TypeStartIndex := FCurrent + 1;
   end;
 
   // Whether ATokenType on a new line continues a preceding expression as a
@@ -15701,10 +15712,12 @@ var
 
   // Token-level line-break continuation for skipped statements and a skipped
   // `var` outside real type positions: continues after an operator expecting
-  // an operand, across a member '.', or (inside an initializer/expression)
-  // before a binary/assignment/conditional operator, '.', '?.', '(', '[' or a
-  // template literal. TypeScript operator words (`keyof`, `readonly`, `infer`,
-  // `unique`, `abstract`, `asserts`, `is`) are treated as ordinary identifiers.
+  // an operand (via ScanState, excluding restricted-production keywords and
+  // adding optional chaining), across a member '.', or (inside an
+  // initializer/expression) before a binary/assignment/conditional operator,
+  // '.', '?.', '(', '[' or a template literal. TypeScript operator words
+  // (`keyof`, `readonly`, `infer`, `unique`, `abstract`, `asserts`, `is`) are
+  // treated as ordinary identifiers.
   function StatementContinuesAcrossLineBreak(
     const AInExpression: Boolean): Boolean;
   var
@@ -15718,52 +15731,14 @@ var
     if not AInExpression then
       Exit((PreviousToken.TokenType = gttVar) or
         (Peek.TokenType in [gttAssign, gttColon]));
-    if PreviousExpectsExpressionOperand then
+    if (PreviousToken.TokenType = gttOptionalChaining) or
+       ((FCurrent > StartIndex) and ScanState.NeedsOperand and
+        not (PreviousToken.TokenType in [gttReturn, gttThrow, gttBreak,
+          gttContinue])) then
       Exit(True);
     Result := (Peek.TokenType in [gttLeftParen, gttLeftBracket, gttDot,
       gttOptionalChaining, gttTemplate, gttTemplateHead]) or
       TokenContinuesBinaryExpression(Peek.TokenType);
-  end;
-
-  // Closes ACount open type argument lists split off a `>=`, `>>=` or `>>>=`
-  // token inside a skipped `var` annotation or assertion.
-  procedure CloseTypeAnglesForAssign(const ACount: Integer);
-  begin
-    if TypeAngleDepth <= 0 then
-      Exit;
-    Dec(TypeAngleDepth, ACount);
-    if TypeAngleDepth <= 0 then
-    begin
-      TypeAngleDepth := 0;
-      TypeKind := stkNone;
-      InInitializer := True;
-    end;
-  end;
-
-  // Whether '<' in an `as` / `satisfies` type opens type arguments rather than
-  // a relational comparison (`x as number < 5`).
-  function AssertionOpensTypeAngles: Boolean;
-  var
-    PreviousToken: TGocciaToken;
-  begin
-    if (TypeAngleDepth > 0) or (FCurrent <= TypeStartIndex) then
-      Exit(True);
-    if HasLineTerminatorBeforePeek then
-      Exit(False);
-    PreviousToken := FTokens[FCurrent - 1];
-    case PreviousToken.TokenType of
-      gttRightBracket, gttRightBrace, gttGreater, gttRightShift,
-      gttUnsignedRightShift, gttNumber, gttBigInt, gttString, gttTemplate,
-      gttTemplateTail, gttTrue, gttFalse, gttNull, gttVoid, gttThis:
-        Result := False;
-      gttRightParen:
-        Result := OpenerFollowsImport;
-      gttIdentifier:
-        Result := (PreviousToken.Lexeme = KEYWORD_INTRINSIC) or
-          not IsPrimitiveTypeName(PreviousToken.Lexeme);
-    else
-      Result := True;
-    end;
   end;
 
   // A line break ends the skipped statement under ASI — except where a
@@ -15852,7 +15827,7 @@ var
   end;
 
 begin
-  Depth := 0;
+  StartIndex := FCurrent;
   TypeAngleDepth := 0;
   TypeStartIndex := FCurrent;
   TernaryDepth := 0;
@@ -15860,245 +15835,207 @@ begin
   TypeKind := stkNone;
   OpenerFollowsImport := False;
   InInitializer := False;
-  while True do
-  begin
-    // Inside a skipped statement or `var` initializer, after a token that can
-    // end an expression, read a leading '/' as division rather than a RegExp
-    // (`var v = new\nNumber(1)\n/2/ 1`, `var v = x as number\n/2/ 1`).
-    // Peek with the chosen goal before checking EOF because a scanned token is
-    // final (see PeekWithLexicalGoal).
-    if (Depth = 0) and
-       ((AMode = ssmStatement) or
-        ((AMode = ssmVarDeclaration) and InInitializer)) and
-       (TypeKind in [stkNone, stkAssertion]) and
-       (FCurrent >= 1) and
-       not PreviousExpectsExpressionOperand then
+  InitScanLexicalState(ScanState);
+  try
+    while True do
     begin
-      if PeekWithLexicalGoal(glgInputElementDiv).TokenType = gttEOF then
-        Break;
-    end
-    else if IsAtEnd then
-      Break;
-
-    if (Depth = 0) and Check(gttRightBrace) then
-      Exit;
-    if (Depth = 0) and IsAutomaticSemicolonPoint then
-      Exit;
-
-    // Skip template literals whole so a substitution's closing '}' is not
-    // miscounted as a structural brace (see SkipTemplateLiteral).
-    if Check(gttTemplateHead) or Check(gttTemplate) then
-    begin
-      SkipTemplateLiteral;
-      Continue;
-    end;
-
-    // Track real type positions at Depth = 0 inside skipped ambient
-    // declarations (`declare let/const/var/function`) and skipped `var`
-    // statements so binding names and initializers do not use the type rule
-    // while annotations, type parameters, `as`/`satisfies` types and arrow
-    // return types still do.
-    if (Depth = 0) and
-       (AMode in [ssmAmbientDeclaration, ssmVarDeclaration]) then
-    begin
-      if TypeKind <> stkNone then
-      begin
-        case Peek.TokenType of
-          gttLess:
-            if (TypeKind = stkAssertion) and not AssertionOpensTypeAngles then
-              TypeKind := stkNone
-            else
-              Inc(TypeAngleDepth);
-          gttGreater, gttRightShift, gttUnsignedRightShift:
-            begin
-              case Peek.TokenType of
-                gttGreater: ClosingAngles := 1;
-                gttRightShift: ClosingAngles := 2;
-              else
-                ClosingAngles := 3;
-              end;
-              if (TypeKind = stkAssertion) and (TypeAngleDepth = 0) then
-                TypeKind := stkNone
-              else
-              begin
-                Dec(TypeAngleDepth, ClosingAngles);
-                if TypeAngleDepth <= 0 then
-                begin
-                  TypeAngleDepth := 0;
-                  if TypeKind = stkTypeParameters then
-                    TypeKind := stkNone;
-                end;
-              end;
-            end;
-          gttGreaterEqual, gttRightShiftAssign, gttUnsignedRightShiftAssign:
-            begin
-              case Peek.TokenType of
-                gttGreaterEqual: ClosingAngles := 1;
-                gttRightShiftAssign: ClosingAngles := 2;
-              else
-                ClosingAngles := 3;
-              end;
-              if TypeAngleDepth > 0 then
-                CloseTypeAnglesForAssign(ClosingAngles)
-              else if TypeKind = stkAssertion then
-                TypeKind := stkNone;
-            end;
-          gttAssign:
-            if TypeAngleDepth = 0 then
-            begin
-              TypeKind := stkNone;
-              InInitializer := True;
-              TernaryDepth := 0;
-            end;
-          gttComma:
-            if TypeAngleDepth = 0 then
-            begin
-              TypeKind := stkNone;
-              InInitializer := False;
-              TernaryDepth := 0;
-            end;
-          gttArrow:
-            if (TypeKind = stkArrowReturnType) and (TypeAngleDepth = 0) then
-              TypeKind := stkNone;
-          gttExtends:
-            if (TypeKind = stkAssertion) and (TypeAngleDepth = 0) then
-              Inc(AssertionExtends);
-          gttQuestion:
-            if (TypeKind = stkAssertion) and (TypeAngleDepth = 0) then
-            begin
-              if AssertionExtends > 0 then
-                Dec(AssertionExtends)
-              else
-              begin
-                TypeKind := stkNone;
-                Inc(TernaryDepth);
-              end;
-            end;
-          gttColon:
-            if (TypeKind = stkAssertion) and (TypeAngleDepth = 0) and
-               (TernaryDepth > 0) then
-            begin
-              TypeKind := stkNone;
-              Dec(TernaryDepth);
-            end;
-          gttMinus:
-            if (TypeKind = stkAssertion) and (TypeAngleDepth = 0) and
-               (FCurrent > TypeStartIndex) and
-               not TypeTokenExpectsOperand(FCurrent - 1, TypeStartIndex, Peek) then
-              TypeKind := stkNone;
-        else
-          if (TypeKind = stkAssertion) and (TypeAngleDepth = 0) then
-          begin
-            IsAssertionKeyword := (Peek.TokenType = gttAs) or
-              ((Peek.TokenType = gttIdentifier) and
-               (Peek.Lexeme = KEYWORD_SATISFIES) and not Peek.ContainsEscape);
-            if IsAssertionKeyword and (FCurrent > TypeStartIndex) and
-               not TypeTokenExpectsOperand(FCurrent - 1, TypeStartIndex, Peek) then
-            begin
-              TypeStartIndex := FCurrent + 1;
-              AssertionExtends := 0;
-            end
-            else if (FCurrent > TypeStartIndex) and
-                    not (Peek.TokenType in [gttBitwiseOr, gttBitwiseAnd]) and
-                    not TypeTokenExpectsOperand(FCurrent - 1, TypeStartIndex,
-                      Peek) and
-                    TokenContinuesBinaryExpression(Peek.TokenType) then
-              TypeKind := stkNone;
-          end;
-        end;
-      end
-      else if AMode = ssmAmbientDeclaration then
-      begin
-        case Peek.TokenType of
-          gttColon:
-            begin
-              TypeKind := stkAnnotation;
-              TypeAngleDepth := 0;
-              TypeStartIndex := FCurrent + 1;
-            end;
-          gttLess:
-            begin
-              TypeKind := stkTypeParameters;
-              TypeAngleDepth := 1;
-              TypeStartIndex := FCurrent + 1;
-            end;
-        end;
-      end
+      // Choose the lexical goal from ScanState so '/' divides after a complete
+      // operand (including a same-line non-null '!') inside skipped expressions
+      // and brackets, while keeping the default RegExp goal at top level
+      // outside initializers/statements so an ASI exit never turns a leading
+      // regex on the next statement into division.
+      if ScanState.NeedsOperand or
+         ((FScanBracketTop = ScanState.StackBase) and
+          not (((AMode = ssmStatement) or
+                ((AMode = ssmVarDeclaration) and InInitializer)) and
+               (TypeKind in [stkNone, stkAssertion]))) then
+        CurrentType := PeekWithLexicalGoal(glgInputElementRegExp).TokenType
       else
-      begin
-        IsAssertionKeyword := (Peek.TokenType = gttAs) or
-          ((Peek.TokenType = gttIdentifier) and
-           (Peek.Lexeme = KEYWORD_SATISFIES) and not Peek.ContainsEscape);
-        if IsAssertionKeyword and InInitializer and (FCurrent > 0) and
-           (FTokens[FCurrent - 1].TokenType <> gttDot) and
-           not HasLineTerminatorBeforePeek and
-           not PreviousExpectsExpressionOperand then
-        begin
-          TypeKind := stkAssertion;
-          TypeAngleDepth := 0;
-          AssertionExtends := 0;
-          TypeStartIndex := FCurrent + 1;
-        end
-        else
-          case Peek.TokenType of
-            gttColon:
-              if not InInitializer then
-              begin
-                TypeKind := stkAnnotation;
-                TypeAngleDepth := 0;
-                TypeStartIndex := FCurrent + 1;
-              end
-              else if TernaryDepth > 0 then
-                Dec(TernaryDepth)
-              else if (FCurrent > 0) and
-                      (FTokens[FCurrent - 1].TokenType = gttRightParen) then
-              begin
-                TypeKind := stkArrowReturnType;
-                TypeAngleDepth := 0;
-                TypeStartIndex := FCurrent + 1;
-              end;
-            gttQuestion:
-              if InInitializer then
-                Inc(TernaryDepth);
-            gttAssign:
-              InInitializer := True;
-            gttComma:
-              begin
-                InInitializer := False;
-                TernaryDepth := 0;
-              end;
-          end;
-      end;
-    end;
+        CurrentType := PeekWithLexicalGoal(glgInputElementDiv).TokenType;
+      if CurrentType = gttEOF then
+        Break;
 
-    // '<' and '>' are deliberately not counted here. Nothing they can enclose
-    // needs protection from the ';' / '}' terminators (a type argument list
-    // holds no bare ';', and any ';' inside a mapped type is already covered by
-    // the brace depth), while counting them desynchronises the skip on ordinary
-    // relational expressions: `var x = a < b;` would leave Depth at 1 and run
-    // the skip past its own statement.
-    case Peek.TokenType of
-      gttLeftParen, gttLeftBracket, gttLeftBrace:
-        begin
-          // The '(' of an import type, `import("m")`, whose ')' a member's
-          // '.' may follow on the next line.
-          if Depth = 0 then
-            OpenerFollowsImport := Check(gttLeftParen) and
-              (FCurrent > TypeStartIndex) and
-              (FTokens[FCurrent - 1].TokenType = gttImport);
-          Inc(Depth);
-        end;
-      gttRightParen, gttRightBracket, gttRightBrace: Dec(Depth);
-      gttSemicolon:
-        if Depth = 0 then
+      if FScanBracketTop = ScanState.StackBase then
+      begin
+        if (CurrentType = gttRightBrace) or IsAutomaticSemicolonPoint then
+          Exit;
+        if CurrentType = gttSemicolon then
         begin
           Advance;
           Exit;
         end;
+      end;
+
+      // Skip template literals whole so a substitution's closing '}' is not
+      // miscounted as a structural brace (see SkipTemplateLiteral).
+      if CurrentType in [gttTemplateHead, gttTemplate] then
+      begin
+        SkipTemplateLiteral;
+        FinishScanTemplate(ScanState);
+        Continue;
+      end;
+
+      // Track real type positions at top level inside skipped ambient
+      // declarations (`declare let/const/var/function`) and skipped `var`
+      // statements so binding names and initializers do not use the type rule
+      // while annotations, type parameters, `as`/`satisfies` types and arrow
+      // return types still do.
+      ClosedTypeArguments := False;
+      if (FScanBracketTop = ScanState.StackBase) and
+         (AMode in [ssmAmbientDeclaration, ssmVarDeclaration]) then
+      begin
+        if TypeKind <> stkNone then
+        begin
+          case CurrentType of
+            gttLess:
+              if (TypeKind = stkAssertion) and (TypeAngleDepth = 0) and
+                 (FCurrent > TypeStartIndex) and
+                 (HasLineTerminatorBeforePeek or
+                  not TokenTakesTypeArguments(FTokens[FCurrent - 1],
+                    OpenerFollowsImport)) then
+                TypeKind := stkNone
+              else
+                Inc(TypeAngleDepth);
+            gttGreater, gttRightShift, gttUnsignedRightShift,
+            gttGreaterEqual, gttRightShiftAssign, gttUnsignedRightShiftAssign:
+              begin
+                case CurrentType of
+                  gttGreater, gttGreaterEqual: ClosingAngles := 1;
+                  gttRightShift, gttRightShiftAssign: ClosingAngles := 2;
+                else
+                  ClosingAngles := 3;
+                end;
+                if TypeAngleDepth = 0 then
+                begin
+                  if TypeKind = stkAssertion then
+                    TypeKind := stkNone;
+                end
+                else
+                begin
+                  ClosedTypeArguments := (TypeKind = stkAssertion) and
+                    (TypeAngleDepth = ClosingAngles) and
+                    (CurrentType in [gttGreater, gttRightShift,
+                      gttUnsignedRightShift]);
+                  Dec(TypeAngleDepth, ClosingAngles);
+                  if TypeAngleDepth <= 0 then
+                  begin
+                    TypeAngleDepth := 0;
+                    if CurrentType in [gttGreaterEqual, gttRightShiftAssign,
+                       gttUnsignedRightShiftAssign] then
+                    begin
+                      TypeKind := stkNone;
+                      InInitializer := True;
+                    end
+                    else if TypeKind = stkTypeParameters then
+                      TypeKind := stkNone;
+                  end;
+                end;
+              end;
+            gttAssign, gttComma:
+              if TypeAngleDepth = 0 then
+              begin
+                TypeKind := stkNone;
+                InInitializer := CurrentType = gttAssign;
+                TernaryDepth := 0;
+              end;
+            gttArrow:
+              if (TypeKind = stkArrowReturnType) and (TypeAngleDepth = 0) then
+                TypeKind := stkNone;
+            gttExtends:
+              if (TypeKind = stkAssertion) and (TypeAngleDepth = 0) then
+                Inc(AssertionExtends);
+            gttQuestion:
+              if (TypeKind = stkAssertion) and (TypeAngleDepth = 0) then
+              begin
+                if AssertionExtends > 0 then
+                  Dec(AssertionExtends)
+                else
+                begin
+                  TypeKind := stkNone;
+                  Inc(TernaryDepth);
+                end;
+              end;
+            gttColon:
+              if (TypeKind = stkAssertion) and (TypeAngleDepth = 0) and
+                 (TernaryDepth > 0) then
+              begin
+                TypeKind := stkNone;
+                Dec(TernaryDepth);
+              end;
+          else
+            if (TypeKind = stkAssertion) and (TypeAngleDepth = 0) and
+               (FCurrent > TypeStartIndex) and
+               not TypeTokenExpectsOperand(FCurrent - 1, TypeStartIndex,
+                 Peek) then
+            begin
+              IsAssertionKeyword := (CurrentType = gttAs) or
+                CheckUnescapedIdentifierKeyword(KEYWORD_SATISFIES);
+              if IsAssertionKeyword then
+                EnterTypePosition(stkAssertion)
+              else if not (CurrentType in [gttBitwiseOr, gttBitwiseAnd]) and
+                      TokenContinuesBinaryExpression(CurrentType) then
+                TypeKind := stkNone;
+            end;
+          end;
+        end
+        else if AMode = ssmAmbientDeclaration then
+        begin
+          if CurrentType = gttColon then
+            EnterTypePosition(stkAnnotation)
+          else if CurrentType = gttLess then
+            EnterTypePosition(stkTypeParameters, 1);
+        end
+        else
+        begin
+          IsAssertionKeyword := (CurrentType = gttAs) or
+            CheckUnescapedIdentifierKeyword(KEYWORD_SATISFIES);
+          if IsAssertionKeyword and InInitializer and (FCurrent > 0) and
+             not (FTokens[FCurrent - 1].TokenType in [gttDot,
+               gttOptionalChaining]) and
+             not HasLineTerminatorBeforePeek and
+             not ScanState.NeedsOperand then
+            EnterTypePosition(stkAssertion)
+          else
+            case CurrentType of
+              gttColon:
+                if not InInitializer then
+                  EnterTypePosition(stkAnnotation)
+                else if TernaryDepth > 0 then
+                  Dec(TernaryDepth)
+                else if (FCurrent > 0) and
+                        (FTokens[FCurrent - 1].TokenType = gttRightParen) then
+                  EnterTypePosition(stkArrowReturnType);
+              gttQuestion:
+                if InInitializer then
+                  Inc(TernaryDepth);
+              gttAssign:
+                InInitializer := True;
+              gttComma:
+                begin
+                  InInitializer := False;
+                  TernaryDepth := 0;
+                end;
+            end;
+        end;
+      end;
+
+      // The '(' of an import type, `import("m")`, whose ')' a member's '.'
+      // may follow on the next line.
+      if (FScanBracketTop = ScanState.StackBase) and
+         (CurrentType in [gttLeftParen, gttLeftBracket, gttLeftBrace]) then
+        OpenerFollowsImport := (CurrentType = gttLeftParen) and
+          (FCurrent > TypeStartIndex) and
+          (FTokens[FCurrent - 1].TokenType = gttImport);
+      AdvanceScanLexicalState(ScanState, CurrentType);
+      if ClosedTypeArguments then
+      begin
+        ScanState.NeedsOperand := False;
+        ScanState.PreviousWasCompleteOperand := True;
+      end;
+      Advance;
     end;
-    if Depth < 0 then
-      Depth := 0;
-    Advance;
+  finally
+    EndScanLexicalState(ScanState);
   end;
 end;
 
