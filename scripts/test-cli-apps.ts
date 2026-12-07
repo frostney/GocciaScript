@@ -5535,6 +5535,25 @@ await section("Loader: raw U+FFFE, U+FFFF and accented text survive any process 
   }
 });
 
+await section("URL and URLSearchParams: accented text, U+FFFE and U+FFFF survive any process code page...", async () => {
+  // escapes only, so the source is ASCII: what is checked is the text the URL host functions hand back
+  const source =
+    'const p = new URLSearchParams("a=caf\\u00e9\\uffff&\\u00fc\\ufffe=1");\n' +
+    'const codes = (s) => Array.from(s, (c) => c.charCodeAt(0)).join(".");\n' +
+    'const viaUrl = new URL("http://h/?a=\\u00e9\\uffff").searchParams.get("a");\n' +
+    '[codes(p.get("a")), codes([...p.keys()][1]), p.toString(), codes(viaUrl)].join();\n';
+  const expected = "99.97.102.233.65535,252.65534,a=caf%C3%A9%EF%BF%BF&%C3%BC%EF%BF%BE=1,233.65535";
+  // a parsed name or value is the same text whatever the locale says: a Latin-1 or ASCII locale must not change it.
+  // The Latin-1 name is the spelling macOS has (glibc takes it too); a locale that is not installed runs as "C"
+  for (const locale of [undefined, "en_US.ISO8859-1", "C"]) {
+    const label = locale ? `under LC_ALL=${locale}` : "by default";
+    const env = locale ? { ...process.env, LC_ALL: locale } : undefined;
+    const { json } = runLoaderJson(source, [], { env });
+    if (json.files?.[0]?.result !== expected)
+      throw new Error(`a parsed query ${label} should give ${expected}, got ${json.files?.[0]?.result}`);
+  }
+});
+
 /**
  * Builds a throwaway project with a node_modules tree covering the shapes
  * docs/module-resolution.md describes: an exports map with a wildcard, a
