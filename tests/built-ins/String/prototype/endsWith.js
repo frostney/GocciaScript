@@ -3,6 +3,12 @@ description: String.prototype.endsWith works correctly
 features: [String.prototype.endsWith]
 ---*/
 
+import {
+  createChurningPosition,
+  createCoercedSearch,
+  createCollectingPosition,
+} from "./helpers/search-gc-fixtures.js";
+
 describe("String.prototype.endsWith", () => {
   test("basic matching", () => {
     expect("hello world".endsWith("world")).toBe(true);
@@ -44,39 +50,19 @@ describe("String.prototype.endsWith", () => {
   });
 
   test("keeps a runtime search string when converting endPosition runs garbage collection", () => {
-    let sink = null;
     const haystack = "abc-s" + 10 + "-xyz";
-    const endPosition = {
-      valueOf() {
-        Goccia.gc();
-        for (const i of Array.from({ length: 200 }, (_, k) => k)) {
-          sink = { i, pad: [i, i + 1, i + 2] };
-        }
-        return haystack.length - 4;
-      },
-    };
+    const { position, lastIndex } = createChurningPosition(haystack.length - 4);
     const search = "s" + 10;
-    expect(haystack.endsWith(search, endPosition)).toBe(true);
-    expect(sink.i).toBe(199);
+    expect(haystack.endsWith(search, position)).toBe(true);
+    expect(lastIndex()).toBe(199);
   });
 
   test("keeps a coerced non-string search argument when converting endPosition runs garbage collection", () => {
-    let sink = "";
     const haystack = "abc-s" + 42 + "-xyz";
-    const endPosition = {
-      valueOf() {
-        Goccia.gc();
-        sink = "zzzzzzzz-" + 1;
-        return haystack.length - 4;
-      },
-    };
-    const search = {
-      toString() {
-        return "s" + 42;
-      },
-    };
+    const { position, lastSink } = createCollectingPosition(haystack.length - 4);
+    const search = createCoercedSearch("s", 42);
     Goccia.gc();
-    expect(haystack.endsWith(search, endPosition)).toBe(true);
-    expect(sink).toBe("zzzzzzzz-1");
+    expect(haystack.endsWith(search, position)).toBe(true);
+    expect(lastSink()).toBe("zzzzzzzz-1");
   });
 });

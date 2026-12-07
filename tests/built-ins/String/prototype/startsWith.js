@@ -3,6 +3,12 @@ description: String.prototype.startsWith works correctly
 features: [String.prototype.startsWith]
 ---*/
 
+import {
+  createChurningPosition,
+  createCoercedSearch,
+  createCollectingPosition,
+} from "./helpers/search-gc-fixtures.js";
+
 describe("String.prototype.startsWith", () => {
   test("basic matching", () => {
     expect("hello world".startsWith("hello")).toBe(true);
@@ -40,39 +46,19 @@ describe("String.prototype.startsWith", () => {
   });
 
   test("keeps a runtime search string when converting position runs garbage collection", () => {
-    let sink = null;
-    const position = {
-      valueOf() {
-        Goccia.gc();
-        for (const i of Array.from({ length: 200 }, (_, k) => k)) {
-          sink = { i, pad: [i, i + 1, i + 2] };
-        }
-        return 4;
-      },
-    };
+    const { position, lastIndex } = createChurningPosition(4);
     const haystack = "abc-s" + 10 + "-xyz";
     const search = "s" + 10;
     expect(haystack.startsWith(search, position)).toBe(true);
-    expect(sink.i).toBe(199);
+    expect(lastIndex()).toBe(199);
   });
 
   test("keeps a coerced non-string search argument when converting position runs garbage collection", () => {
-    let sink = "";
-    const position = {
-      valueOf() {
-        Goccia.gc();
-        sink = "zzzzzzzz-" + 1;
-        return 4;
-      },
-    };
-    const search = {
-      toString() {
-        return "s" + 42;
-      },
-    };
+    const { position, lastSink } = createCollectingPosition(4);
+    const search = createCoercedSearch("s", 42);
     const haystack = "abc-s" + 42 + "-xyz";
     Goccia.gc();
     expect(haystack.startsWith(search, position)).toBe(true);
-    expect(sink).toBe("zzzzzzzz-1");
+    expect(lastSink()).toBe("zzzzzzzz-1");
   });
 });
