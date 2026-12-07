@@ -10395,68 +10395,46 @@ await section("Runner: a waiting request is charged for its URL as percent-encod
       [
         `const url = ${JSON.stringify(url)} + "\u20ac".repeat(20000);`,
         "const requests = Array.from({ length: 200 }, () => fetch(url));",
+        'console.log("loop-done");',
         "await Promise.all(requests);",
         'console.log("answered");',
       ],
       ["--max-memory=32MiB", "--timeout=20s"],
     );
-    if (exitCode === 0 || !refusedByMemoryLimit(out))
+    // The refusal is the request's own reservation, and the eighth in a row ends the run (ADR 0210) while the
+    // loop is still making calls: 200 requests would need about 72 MiB.
+    if (exitCode === 0 || !/An allocation of \d+ bytes does not fit under the memory limit of \d+ bytes/.test(out))
       throw new Error(`the waiting requests' encoded URLs should exhaust --max-memory (exit ${exitCode}):\n${out}`);
+    if (out.includes("loop-done"))
+      throw new Error(`the eighth refused reservation should end the run before all 200 calls are made:\n${out}`);
   } finally {
     silent.stop(true);
     clean(tmp);
   }
 });
 
-await section("Runner: non-data fetch avoids temporary URL heap allocations and stops at the eighth memory-limit refusal...", async () => {
-  // Network fetches check for a data: scheme without building a temporary URL
-  // object on the JS heap. Before #2737 each http(s) fetch allocated a full URL
-  // record (~360 KiB for 20,000 "€") and discarded it: 20 calls churned >7 MiB
-  // of JS heap, and under --max-memory=32MiB that temporary string triggered a
-  // GC that freed the previous temporary on every iteration and reset the
-  // eight-refusal strike counter, so all 200 iterations kept running.
-  const silent = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
+await section("Runner: a fetch of a network URL builds no URL object to read its scheme...", async () => {
+  // fetch reads the scheme from the string and builds a URL object only for a data: URL. Before #2737 every call
+  // built one and dropped it, about 360 KiB for this URL: twenty refused calls allocated 7.4 MiB, against about
+  // 0.5 MiB now, most of it the runner's start.
   const tmp = makeNativeTmp();
   try {
-    const deniedScript = join(tmp, "denied-no-url-alloc.js");
+    const script = join(tmp, "denied-no-url-alloc.js");
     writeFileSync(
-      deniedScript,
+      script,
       [
         'const url = "http://blocked.invalid/" + "\\u20ac".repeat(20000);',
         "await Promise.all(Array.from({ length: 20 }, () => fetch(url).catch(() => {})));",
         "",
       ].join("\n"),
     );
-    const jsonProc = Bun.spawnSync([resolve(RUNNER), "--output=json", deniedScript], {
-      stdout: "pipe",
-      stderr: "pipe",
-      timeout: 30_000,
-    });
-    if (jsonProc.exitCode !== 0)
-      throw new Error(`denied-no-url-alloc should succeed (exit ${jsonProc.exitCode}):\n${jsonProc.stdout.toString()}${jsonProc.stderr.toString()}`);
-    const report = JSON.parse(jsonProc.stdout.toString());
-    const allocated: number = report.memory?.gc?.allocatedDuringRunBytes ?? -1;
+    const run = Bun.spawnSync([resolve(RUNNER), "--output=json", script], { stdout: "pipe", stderr: "pipe", timeout: 30_000 });
+    if (run.exitCode !== 0)
+      throw new Error(`the refused fetches should be caught (exit ${run.exitCode}):\n${run.stdout.toString()}${run.stderr.toString()}`);
+    const allocated: number = JSON.parse(run.stdout.toString()).memory?.gc?.allocatedDuringRunBytes ?? -1;
     if (allocated < 0 || allocated >= 2 * 1024 * 1024)
-      throw new Error(`20 non-data fetches should not allocate a 360 KiB URL record per call, got allocatedDuringRunBytes=${allocated}`);
-
-    const url = `http://127.0.0.1:${silent.port}/`;
-    const { out, exitCode } = await runFetchScript(
-      tmp,
-      "encoded-stops-early.js",
-      [
-        `const url = ${JSON.stringify(url)} + "\\u20ac".repeat(20000);`,
-        "const requests = Array.from({ length: 200 }, () => fetch(url));",
-        'console.log("loop-done");',
-        "await Promise.all(requests);",
-      ],
-      ["--max-memory=32MiB", "--timeout=20s"],
-    );
-    if (exitCode === 0 || !/An allocation of \d+ bytes does not fit under the memory limit of \d+ bytes/.test(out))
-      throw new Error(`expected ADR 0210 reservation-refusal stop (exit ${exitCode}):\n${out}`);
-    if (out.includes("loop-done"))
-      throw new Error(`expected the eighth reservation refusal to end the run before all 200 calls finished:\n${out}`);
+      throw new Error(`twenty refused fetches should allocate less than 2 MiB, got allocatedDuringRunBytes=${allocated}`);
   } finally {
-    silent.stop(true);
     clean(tmp);
   }
 });

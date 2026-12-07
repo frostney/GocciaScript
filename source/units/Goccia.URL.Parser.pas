@@ -184,6 +184,9 @@ const
   DOUBLE_DOT_ENCODED_SHORT_LENGTH = 4;
   DOUBLE_DOT_ENCODED_LONG_LENGTH = 6;
   SINGLE_DOT_ENCODED_LENGTH = 3;
+  DOUBLE_DOT_LENGTH = 2;
+  SINGLE_DOT_LENGTH = 1;
+  SURROGATE_PAIR_LENGTH = 2;
 
 // §1.3.1 percent-encode one byte directly into ABuffer
 procedure AppendPercentEncodedByte(var ABuffer: TStringBuffer;
@@ -299,6 +302,9 @@ type
 
 // §1.3 UTF-8 percent-encode one code point at AInput[AIndex] (ALength = 1 for
 // BMP, 2 for a surrogate pair) directly into ABuffer without temporary strings.
+// TextEncoding encodes a whole string into one byte array, which
+// EncodeFormComponent uses; the parser's states take one code point at a time,
+// where that would be a byte array per code point.
 procedure AppendUTF8PercentEncodedCodePoint(var ABuffer: TStringBuffer;
   const AInput: string; const AIndex, ALength: Integer;
   const AInSet: TPercentEncodeSet);
@@ -314,7 +320,7 @@ begin
       ABuffer.AppendChar(Char(CodePoint));
     Exit;
   end;
-  if (ALength = 2) and (CodePoint >= HIGH_SURROGATE_MIN) and
+  if (ALength = SURROGATE_PAIR_LENGTH) and (CodePoint >= HIGH_SURROGATE_MIN) and
      (CodePoint <= HIGH_SURROGATE_MAX) then
     CodePoint := SUPPLEMENTARY_CODE_POINT_BASE +
       ((CodePoint - HIGH_SURROGATE_MIN) shl SURROGATE_TEN_BIT_SHIFT) +
@@ -1132,7 +1138,7 @@ const
 function IsDoubleDotPathSegment(const ASegment: string): Boolean;
 begin
   case Length(ASegment) of
-    2:
+    DOUBLE_DOT_LENGTH:
       Result := ASegment = '..';
     DOUBLE_DOT_ENCODED_SHORT_LENGTH:
       Result := (ASegment = '.%2e') or (ASegment = '.%2E') or
@@ -1148,7 +1154,7 @@ end;
 function IsSingleDotPathSegment(const ASegment: string): Boolean;
 begin
   case Length(ASegment) of
-    1:
+    SINGLE_DOT_LENGTH:
       Result := ASegment = '.';
     SINGLE_DOT_ENCODED_LENGTH:
       Result := (ASegment = '%2e') or (ASegment = '%2E');
@@ -1994,8 +2000,6 @@ begin
       begin
         if C = '?' then
         begin
-          URL.OpaquePath := OpaquePathBuilder.ToString;
-          OpaquePathActive := False;
           URL.Query := '';
           URL.HasNullQuery := False;
           State := upsQuery;
@@ -2003,8 +2007,6 @@ begin
         end
         else if C = '#' then
         begin
-          URL.OpaquePath := OpaquePathBuilder.ToString;
-          OpaquePathActive := False;
           URL.Fragment := '';
           URL.HasNullFragment := False;
           State := upsFragment;
@@ -2022,8 +2024,6 @@ begin
         end
         else if AtEOF then
         begin
-          URL.OpaquePath := OpaquePathBuilder.ToString;
-          OpaquePathActive := False;
           State := upsDone;
         end
         else
