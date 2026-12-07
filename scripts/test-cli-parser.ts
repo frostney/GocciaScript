@@ -5012,7 +5012,10 @@ console.log("Compiler early SyntaxErrors carry source positions...");
   // Imported module early error names the imported file (both static and uncaught dynamic),
   // caught dynamic import keeps the script-visible SyntaxError unchanged, JSX translates
   // through the source map, and GocciaTestRunner formats the error with location and caret.
-  const dir = realpathSync(mkdtemp("goccia-early-err-"));
+  // The engine names an imported module by its resolved path, so the expected
+  // names come from the native realpath: it resolves macOS's /var symlink and
+  // expands the 8.3 short names (RUNNER~1) a Windows temp directory can have.
+  const dir = realpathSync.native(mkdtemp("goccia-early-err-"));
   try {
     const depPath = join(dir, "dup-ctor.js");
     const entryPath = join(dir, "entry.js");
