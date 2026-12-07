@@ -1310,6 +1310,25 @@ console.log("Statement-leading await/async before `/`...");
         `${desc} should be "Unterminated regular expression literal" at ${line}:${column}, got ${JSON.stringify(json.error)}`,
       );
   }
+
+  // The skip over an unsupported statement's parenthesised header reads a `/`
+  // after an operand as division and a `/` where an operand is due as a
+  // regular expression, so a header that divides is skipped with its warning
+  // like any other.
+  for (const [desc, source] of [
+    ["while (a / 2 > 100)", 'let a = 10;\nwhile (a / 2 > 100) {}\nconsole.log("after");\n'],
+    ["do {} while (a / 2 > 100)", 'let a = 10;\ndo {} while (a / 2 > 100);\nconsole.log("after");\n'],
+    ["for (; a / 2 > 100;)", 'let a = 10;\nfor (; a / 2 > 100;) {}\nconsole.log("after");\n'],
+    ["for (; (a) / 2 / a++ > 100;)", 'let a = 10;\nfor (; (a) / 2 / a++ > 100;) {}\nconsole.log("after");\n'],
+    ["while (/[)]/.test(s) && a / 2 > 100)",
+      'let a = 10, s = "q";\nwhile (/[)]/.test(s) && a / 2 > 100) {}\nconsole.log("after");\n'],
+  ] as const) {
+    const { exitCode, json } = runLoaderJson(source, ["--warning-unsupported-features"]);
+    if (exitCode !== 0 || json.ok !== true || normalizeLineEndings(json.output) !== "after\n")
+      throw new Error(
+        `${desc} (--warning-unsupported-features) should be skipped and print "after", got exit=${exitCode} json=${JSON.stringify({ ok: json.ok, output: json.output, error: json.error })}`,
+      );
+  }
 }
 
 // -- An import or export declaration inside a statement ----------------------
