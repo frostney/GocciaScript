@@ -7925,6 +7925,49 @@ await section("TestRunner: --output=json emits structured JSON envelope to stdou
   }
 });
 
+await section("TestRunner: GOCCIA_NURSERY_KB sizes the nursery of every test file's engine...", async () => {
+  const tmp = makeTmp();
+  try {
+    // About 4 MB of objects: no minor collection in the default 8 MB
+    // nursery, hundreds in a 16 KB one. GC stress runs (scripts/engine/gcstress-tests.py)
+    // rely on the variable reaching the test runner's engines too.
+    const file = join(tmp, "allocates.test.js");
+    writeFileSync(
+      file,
+      [
+        'test("allocates", () => {',
+        '  const kept = Array.from({ length: 20000 }, (_, i) => ({ i, s: "x" + i }));',
+        "  expect(kept.length).toBe(20000);",
+        "});",
+        "",
+      ].join("\n"),
+    );
+    const collections = (nurseryKb: string | undefined): number => {
+      const env: Record<string, string | undefined> = { ...process.env };
+      delete env.GOCCIA_NURSERY_KB;
+      delete env.GOCCIA_NURSERY_MB;
+      if (nurseryKb !== undefined) env.GOCCIA_NURSERY_KB = nurseryKb;
+      const proc = Bun.spawnSync(
+        [resolve(TESTRUNNER), "-P", file, "--no-progress", "--output=json"],
+        { stdout: "pipe", stderr: "pipe", env, timeout: 60_000 },
+      );
+      const stdout = proc.stdout.toString();
+      if (proc.exitCode !== 0)
+        throw new Error(`TestRunner (GOCCIA_NURSERY_KB=${nurseryKb}) exited ${proc.exitCode}: ${stdout}\n${proc.stderr.toString()}`);
+      const count = JSON.parse(stdout).memory?.gc?.collections;
+      if (typeof count !== "number")
+        throw new Error(`TestRunner JSON report has no memory.gc.collections: ${stdout}`);
+      return count;
+    };
+    const plain = collections(undefined);
+    const small = collections("16");
+    if (small <= plain)
+      throw new Error(`GOCCIA_NURSERY_KB=16 should collect more often than the default nursery, got ${small} collections against ${plain}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
 await section("TestRunner: --output=json keeps stdout clean when test throws...", async () => {
   const tmp = makeTmp();
   try {

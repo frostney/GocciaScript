@@ -577,7 +577,7 @@ jobs:
           ./build.pas --prod testrunner
 
       # For the heap-verification step of the JavaScript suite job below:
-      # GocciaTestRunner does not read GOCCIA_NURSERY_KB, the engine does.
+      # it runs with --gc-verify, which only the goccia host takes.
       - name: Build the engine (i386-win32)
         if: matrix.target == 'i386-win32'
         env:
