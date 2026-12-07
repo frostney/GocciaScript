@@ -18577,8 +18577,10 @@ await section("Runner and TestRunner: a cancelled fetch frees its worker slot on
 });
 
 await section("Runner and TestRunner: throws after super() in a lone process do not fault (#2715)...", async () => {
-  // Running the full suite creates a second realm earlier in the process, which leaves FastLoop's opRet path.
-  // Each check below runs in a fresh process with a single realm so the fast super() return path executes.
+  // Once any file creates a second realm, FastLoop's opRet hands every return to Execute for the rest of the
+  // process, so a run of the whole suite never takes FastLoop's super() return. Each check below runs in a
+  // process of its own, with one realm. Every check runs before the section fails, so one run names them all.
+  const failures: string[] = [];
   const loneTestFiles = [
     "tests/language/modules/import-defer-symbol-like-keys.js",
     "tests/language/failed-property-write-messages.js",
@@ -18592,7 +18594,7 @@ await section("Runner and TestRunner: throws after super() in a lone process do 
     });
     const out = normalizeLineEndings(proc.stdout.toString() + proc.stderr.toString());
     if (proc.exitCode !== 0 || out.includes("Engine fault:"))
-      throw new Error(`lone TestRunner run of ${file} should pass without faulting, got (exit ${proc.exitCode}):\n${out}`);
+      failures.push(`lone TestRunner run of ${file} should pass without faulting, got (exit ${proc.exitCode}):\n${out}`);
   }
 
   const tmp = makeTmp();
@@ -18617,10 +18619,11 @@ await section("Runner and TestRunner: throws after super() in a lone process do 
     });
     const out = normalizeLineEndings(proc.stdout.toString() + proc.stderr.toString());
     if (proc.exitCode !== 0 || out.includes("Engine fault:") || !out.includes("caught:TypeError"))
-      throw new Error(`lone Runner script with throw after super() should catch TypeError, got (exit ${proc.exitCode}):\n${out}`);
+      failures.push(`lone Runner script with throw after super() should catch TypeError, got (exit ${proc.exitCode}):\n${out}`);
   } finally {
     clean(tmp);
   }
+  if (failures.length > 0) throw new Error(failures.join("\n\n"));
 });
 
 process.exit(sections.finish("test-cli-apps.ts"));

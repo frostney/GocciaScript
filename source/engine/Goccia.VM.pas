@@ -8530,9 +8530,8 @@ end;
   13.3.7.1 SuperCall steps 7-11 in the frame that called super, BindThisValue (a second super() throws), the
   result in the call's register, then that constructor's field initializers (as RunFieldInit). Returns the new
   top frame (FrameAt(FrameTop - 1)), or nil on a throw. FastLoop takes the frame from here and does not compute
-  FrameAt(FrameTop - 1) itself after the call: FPC 3.3.1+14 on aarch64-darwin put that FrameTop - 1 into the
-  register that holds InjectThrow's address for the whole of FastLoop, so the next InjectThrow := True there
-  wrote through a small integer (#2715, frostney/fpc-toolchain#57). }
+  FrameAt(FrameTop - 1) itself after the call: that statement is where FPC 3.3.1+14 on aarch64-darwin reused the
+  register holding InjectThrow's address (#2715; docs/engine/README.md, Working rules). }
 function XSuperReturn(Fr: PFrame; V: TValue): PFrame; noinline;
 var CF: PFrame;
 begin

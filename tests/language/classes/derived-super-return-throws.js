@@ -45,10 +45,12 @@ describe("throws after super() returns", () => {
     }
     class Derived extends Base {}
 
+    let instance;
     expect(() => {
-      new Derived().value = 2;
+      instance = new Derived();
+      instance.value = 2;
     }).toThrow(TypeError);
-    expect(new Derived().value).toBe(1);
+    expect(instance.value).toBe(1);
   });
 
   test("throwing getter read after super inside a derived constructor is caught", () => {
