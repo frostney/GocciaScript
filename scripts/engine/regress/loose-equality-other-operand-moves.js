@@ -60,21 +60,25 @@ for (let k = 0; k < 10; k++) {
 }
 
 const thrower = { valueOf() { churn(); throw new Error('boom'); } };
+let threwLeft = false;
+let threwRight = false;
 const outerLeft = {
   valueOf() {
-    try { thrower == freshString('x', '1'); } catch (e) {}
+    try { thrower == freshString('x', '1'); } catch (e) { threwLeft = e.message === 'boom'; }
     churn();
     return 'ok1';
   }
 };
 const outerRight = {
   valueOf() {
-    try { freshBigInt(1n, 2n) == thrower; } catch (e) {}
+    try { freshBigInt(1n, 2n) == thrower; } catch (e) { threwRight = e.message === 'boom'; }
     churn();
     return 'ok2';
   }
 };
 check('throw unwind left', outerLeft == freshString('o', 'k1'));
+check('throw unwind left threw', threwLeft);
 check('throw unwind right', freshString('o', 'k2') == outerRight);
+check('throw unwind right threw', threwRight);
 
 console.log(bad === 0 ? 'ok' : 'FAILED ' + bad);

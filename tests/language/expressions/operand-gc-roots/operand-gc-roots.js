@@ -173,7 +173,7 @@ describe("operator operands under collection", () => {
     expect(freshString("4", "3") == box(43)).toBe(true);
     expect(box(44) == freshBigInt(40n, 4n)).toBe(true);
     expect(freshBigInt(40n, 5n) == box(45)).toBe(true);
-    expect(box(true) == freshString("1", "")).toBe(true);
+    expect(box(true) == freshString("0", "1")).toBe(true);
     expect(freshBigInt(0n, 1n) == box(true)).toBe(true);
     expect(box(56n) == freshString("5", "6")).toBe(true);
     expect(freshString("5", "7") == box(57n)).toBe(true);

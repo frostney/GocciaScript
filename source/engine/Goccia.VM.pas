@@ -4983,7 +4983,7 @@ begin
   Result := BigCmpNum(Big, D) = 0;
 end;
 
-{ 7.2.13 steps 6-7: a BigInt against a String is StringToBigInt of the string, unequal when that fails }
+{ 7.2.13 steps 7-8: a BigInt against a String is StringToBigInt of the string, unequal when that fails }
 function BigEqualsString(Big, S: TValue; var Res: Boolean): Boolean; noinline;
 var B: TValue;
 begin
@@ -4998,7 +4998,7 @@ begin
   PopRoots(1);
 end;
 
-{ 7.2.13 steps 9-10: convert the object operand while rooting the other across ToPrimitive. Cold: keeps the
+{ 7.2.13 steps 11-12: convert the object operand while rooting the other across ToPrimitive. Cold: keeps the
   TempRoots/TempTop threadvar lookups out of LooseEquals's prologue on non-object comparisons }
 function LooseEqualsObject(Obj, Other: TValue; ObjFirst: Boolean; var Res: Boolean): Boolean; noinline;
 var P: TValue;
