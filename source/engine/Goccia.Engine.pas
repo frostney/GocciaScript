@@ -19,7 +19,7 @@ uses
 var
   { the nursery an engine gets when its host names none (TGocciaEngine, EngineInit without one): a host's GC stress
     setting (goccia --test with GOCCIA_NURSERY_KB). WebAssembly uses a smaller default so each fresh instance does
-    not commit 8 MB of linear memory for short runs while still fitting startup without a minor collection. }
+    not commit 8 MB of linear memory for short runs while still fitting set-up without a collection during it. }
   {$IFDEF CPUWASM}
   EngineNurseryBytes: SizeInt = 1 * 1024 * 1024;
   {$ELSE}

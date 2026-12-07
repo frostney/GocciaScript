@@ -1070,8 +1070,8 @@ begin
   if GetV(GlobalObj, AtomOf('JSON'), J) and IsObject(J) and GetV(J, AtomOf('stringify'), J) and IsCallable(J) then
     StringifyFn := J;
   Pending := VUndefined;
-  { the host's globals and preludes (URL, fetch, the test API) old before the script runs, as InitIntrinsics leaves
-    the engine's intrinsics }
+  { the host's globals and preludes (URL, fetch, the <goccia:test> captures) old before the script runs, as
+    InitIntrinsics leaves the engine's intrinsics; the testing API a runner installs after this is young }
   CollectMinor;
 end;
 

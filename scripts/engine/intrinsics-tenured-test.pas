@@ -3,10 +3,12 @@ program IntrinsicsTenuredTest;
 { An engine's intrinsics, its host's globals and a new realm's are old before any script runs: no registered root
   (AddRoot: MapIterNextFn and the rest) points into the nursery after set-up. A young intrinsic moved at the script's
   first minor collection, so a native that had copied one into a local before an allocation went on with a
-  forwarding cell (`iterator.next is not a function` from a for-of over a Map). --gc-stress could not see it: it
-  collects during set-up, so its runs always started with old intrinsics. This test sets up without GCStress, as an
-  ordinary run does, checks the roots, then runs for-of over Maps and Sets with GCStress on, so the script's first
-  allocation is its first collection. }
+  forwarding cell (`iterator.next is not a function` from a for-of over a Map, seen with a native of a research
+  branch that kept MapIterNextFn in a local). --gc-stress could not see it: it collects during set-up, so its runs
+  always started with old intrinsics. This test sets up without GCStress, as an ordinary run does, and checks the
+  roots and the nursery after each set-up. Then it does what such a native did: it copies every registered root
+  into a local, has the next allocation collect (GCStressAt 1, the script's first collection), and checks that each
+  copy still points where its root does. }
 
 {$mode delphiunicode}{$H+}
 
@@ -16,28 +18,6 @@ uses
   Goccia.Core,
   Goccia.Embed,
   Goccia.VM;
-
-type
-  TOutput = class
-  public
-    Text: UnicodeString;
-    procedure Console(const Method, Line: UnicodeString);
-  end;
-
-procedure TOutput.Console(const Method, Line: UnicodeString);
-begin
-  Text := Text + Line + #10;
-end;
-
-const
-  SOURCE =
-    'const m = new Map([[1, "a"], [2, "b"]]);' + #10 +
-    'const s = new Set([3, 4]);' + #10 +
-    'let out = "";' + #10 +
-    'for (const [k, v] of m) out += k + v;' + #10 +
-    'for (const v of s) out += v;' + #10 +
-    'for (const v of [5, 6]) out += v;' + #10 +
-    'console.log(out);';
 
 var
   Failed: Boolean;
@@ -71,6 +51,39 @@ begin
   end;
 end;
 
+{ copies every registered root into a local, has the next allocation run a minor collection, and counts the copies
+  that no longer point where their root does: what a native that kept one across an allocation would have used }
+procedure CopiesSurviveFirstCollection;
+var Copies: array of TValue; I, Moved, Minors: Integer;
+begin
+  SetLength(Copies, ExtraRootCount);
+  for I := 0 to ExtraRootCount - 1 do Copies[I] := ExtraRoots[I]^;
+  Minors := GCMinorCount;
+  GCStressAt := 1;
+  GCStress := True;
+  try
+    NewPlainObject(VNull, 0);
+  finally
+    GCStress := False;
+    GCStressAt := 0;
+  end;
+  if GCMinorCount = Minors then
+  begin
+    WriteLn(ErrOutput, 'FAIL no collection ran at the allocation after the copies');
+    Failed := True;
+    Exit;
+  end;
+  Moved := 0;
+  for I := 0 to High(Copies) do
+    if IsPtr(Copies[I]) and (PtrOf(Copies[I]) <> PtrOf(ExtraRoots[I]^)) then Inc(Moved);
+  if Moved > 0 then
+  begin
+    WriteLn(ErrOutput, 'FAIL ', Moved, ' of ', Length(Copies), ' copies of registered roots were left at a moved cell ',
+      'by the script''s first collection');
+    Failed := True;
+  end;
+end;
+
 { the realm's set-up (InitIntrinsics, which a realm runs again), then the check while the new realm's values are the
   running ones }
 procedure CheckedRealmInit;
@@ -81,13 +94,10 @@ end;
 
 var
   Engine: TGocciaEngine;
-  Output: TOutput;
-  R: TGocciaRunResult;
   Err: UnicodeString;
   Realm: Integer;
 begin
   Failed := False;
-  Output := TOutput.Create;
   Engine := TGocciaEngine.Create;
   try
     if not IsPtr(MapIterNextFn) then
@@ -125,23 +135,10 @@ begin
       Failed := True;
     end;
 
-    Engine.OnConsole := Output.Console;
-    GCStress := True;
-    try
-      R := Engine.Run('/iterators.js', SOURCE);
-    finally
-      GCStress := False;
-    end;
-    Engine.OnConsole := nil;
-    if not R.Ok or (Output.Text <> '1a2b3456'#10) then
-    begin
-      WriteLn(ErrOutput, 'FAIL for-of under GCStress after an unstressed set-up: ', R.ErrorMessage, ' ', Output.Text);
-      Failed := True;
-    end;
+    CopiesSurviveFirstCollection;
   finally
     Engine.Free;
-    Output.Free;
   end;
   if Failed then Halt(1);
-  WriteLn('ok   intrinsics, host globals and a new realm''s intrinsics are old after set-up; for-of runs under GCStress');
+  WriteLn('ok   intrinsics, host globals and a new realm''s intrinsics are old after set-up, and a local copy of each survives the first collection');
 end.

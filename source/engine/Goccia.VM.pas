@@ -2086,8 +2086,9 @@ begin
       if Assigned(RealmHostInit) then
       begin
         CallRealmHostInit;
-        { the host's globals in the realm old too, as the realm's intrinsics are (InitIntrinsics) }
-        CollectMinor;
+        { whatever the host's realm hook made old too, as the realm's intrinsics are (InitIntrinsics ends with a
+          collection); a hook that only deletes (CLIRealmInit) leaves the nursery empty, and no collection runs }
+        if NurseryTop <> NurseryStart then CollectMinor;
       end;
     except
       on E: Exception do
