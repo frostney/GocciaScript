@@ -2897,6 +2897,13 @@ console.log("Expressions inside type syntax (computed keys and defaults)...");
       line: 1,
       column: 18,
     },
+    {
+      desc: "line break after 'out' type parameter modifier on a computed-key method signature stays rejected",
+      source: "let x: { [a < b]<out\n  T>(): T };\n",
+      message: 'Unexpected "T" after the type "out"',
+      line: 2,
+      column: 3,
+    },
   ] as const;
 
   const tmp = mkdtemp("goccia-expr-in-type-syntax-");

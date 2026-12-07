@@ -575,4 +575,86 @@ describe("computed keys and defaults inside function and object types", () => {
       expect(sample[1][0]).toBe("ok");
     });
   });
+
+  describe("interactions with operator-named types, modifiers, non-null assertions, and template type parameters", () => {
+    const is = 1;
+    const holder: { n?: number } = { n: 4 };
+
+    test("computed key with less-than on the line after a member typed as typeof is", () => {
+      let value: {
+        m: typeof is
+        [a < b]: number
+      } = { m: 1, false: 7 } as any;
+
+      expect(value.m).toBe(1);
+    });
+
+    test("computed key with less-than on the line after an asserts predicate spanning lines", () => {
+      let value: {
+        m(v: unknown): asserts v
+          is string
+        [a < b]: number
+      } = { m: () => {}, false: 7 } as any;
+
+      expect(typeof value.m).toBe("function");
+    });
+
+    test("computed key with less-than in an interface type parameter after a member typed as typeof is", () => {
+      let ran = "before";
+      interface Box<T = {
+        m: typeof is
+        [a < b]: number
+      }> {
+        v: T;
+      }
+      ran = "after";
+
+      expect(ran).toBe("after");
+    });
+
+    test("computed key with less-than on a method signature carrying an out type parameter modifier", () => {
+      let value: { [a < b]<out T>(): T } = { false: () => 9 } as any;
+
+      expect(value.false()).toBe(9);
+    });
+
+    test("non-null assertion before division inside a computed key in an arrow return type", () => {
+      const f = (): ({ [holder.n! / 2]: z }) => number => (() => 5) as any;
+
+      expect(f()({ 2: 0 })).toBe(5);
+    });
+
+    test("non-null assertion before division inside a parameter default in an arrow return type", () => {
+      const f = (): (x = holder.n! / 2) => number => (() => 5) as any;
+
+      expect(f()(0)).toBe(5);
+    });
+
+    test("non-null assertion before division inside an interface type parameter and body", () => {
+      let ran = "before";
+      interface Box<T = ({ [holder.n! / 2]: z }) => number> {
+        m(x = holder.n! / 2): T;
+      }
+      ran = "after";
+
+      expect(ran).toBe("after");
+    });
+
+    test("template literal type in a generic arrow type parameter constraint and default", () => {
+      const tag = <T extends `id-${number}` = `id-${number}`>(v: T) => v;
+
+      expect(tag("id-7")).toBe("id-7");
+    });
+
+    test("template literal type in a class type parameter constraint and default", () => {
+      class Box<T extends `id-${number}` = `id-${number}`> {
+        v: T;
+        constructor(v: T) {
+          this.v = v;
+        }
+      }
+
+      expect(new Box("id-3").v).toBe("id-3");
+    });
+  });
 });
