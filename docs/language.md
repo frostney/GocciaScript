@@ -950,7 +950,7 @@ GocciaScript operates in an implicit strict mode (see [Errors](errors.md) for th
 
 - All variables must be declared before use.
 - Duplicate parameter names are forbidden.
-- Binding or assigning to `eval` or `arguments` is a `SyntaxError` unless the code is non-strict script code (`--compat-non-strict-mode`); a class, its name included, a `"use strict"` function and an import binding stay strict there. The body of a function made by the `Function` constructor is non-strict code unless it says `"use strict"`.
+- Binding or assigning to `eval` or `arguments` is a `SyntaxError` unless the code is non-strict script code (`--compat-non-strict-mode`); a class, its name included, a `"use strict"` function and an import binding stay strict there. A type-only import specifier (`import { type eval }`) binds no variable and may have either name, as in TypeScript. The body of a function made by the `Function` constructor is non-strict code unless it says `"use strict"`.
 - Temporal Dead Zone is enforced for `let`/`const`.
 - `const` reassignment throws `TypeError`.
 - Accessing undeclared variables throws `ReferenceError`.

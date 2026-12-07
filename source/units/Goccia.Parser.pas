@@ -394,6 +394,8 @@ type
       const APattern: TGocciaDestructuringPattern);
     procedure ValidateIdentifierBinding(const AToken: TGocciaToken);
     procedure ValidateShorthandImportBinding(const AToken: TGocciaToken);
+    function IsErasedEvalOrArgumentsSpecifier(const AIsTypeOnly: Boolean;
+      const AToken: TGocciaToken): Boolean;
     procedure ValidateImportBinding(const AToken: TGocciaToken);
     function ConsumeImportBinding(const AMessage, ASuggestion: string): TGocciaToken;
     // Raised out of line: a message built by concatenation is a managed
@@ -2909,6 +2911,16 @@ begin
       SSuggestImportReservedWordAs);
   ValidateIdentifierBinding(AToken);
   ValidateImportBinding(AToken);
+end;
+
+// A type-only import specifier (`import { type eval }`, `import { type T as arguments }`) is erased and binds no
+// variable, so the rule against binding `eval` or `arguments` does not reach it, and TypeScript accepts both names
+// there. The binding checks say nothing else about these two names, so such a specifier skips them.
+function TGocciaParser.IsErasedEvalOrArgumentsSpecifier(const AIsTypeOnly: Boolean;
+  const AToken: TGocciaToken): Boolean;
+begin
+  Result := AIsTypeOnly and IsIdentifierBindingToken(AToken.TokenType) and
+    ((AToken.Lexeme = IDENTIFIER_EVAL) or (AToken.Lexeme = IDENTIFIER_ARGUMENTS));
 end;
 
 // An ImportedBinding is a BindingIdentifier in module code, which is strict: beyond what ValidateIdentifierBinding
@@ -10028,8 +10040,13 @@ begin
           ImportedName := ImportedNameToken.Lexeme;
 
           if Match(gttAs) then
-            LocalName := ConsumeImportBinding('Expected local name after "as"',
-              SSuggestProvideLocalName).Lexeme
+          begin
+            if IsErasedEvalOrArgumentsSpecifier(IsTypeOnlyBinding, Peek) then
+              LocalName := Advance.Lexeme
+            else
+              LocalName := ConsumeImportBinding('Expected local name after "as"',
+                SSuggestProvideLocalName).Lexeme;
+          end
           else if ImportedNameToken.TokenType = gttString then
             raise TGocciaSyntaxError.Create(
               'String-literal import names require "as" and a local identifier',
@@ -10038,7 +10055,8 @@ begin
               SSuggestStringImportAs)
           else
           begin
-            ValidateShorthandImportBinding(ImportedNameToken);
+            if not IsErasedEvalOrArgumentsSpecifier(IsTypeOnlyBinding, ImportedNameToken) then
+              ValidateShorthandImportBinding(ImportedNameToken);
             LocalName := ImportedName;
           end;
 
@@ -10108,8 +10126,13 @@ begin
       ImportedName := ImportedNameToken.Lexeme;
 
       if Match(gttAs) then
-        LocalName := ConsumeImportBinding('Expected local name after "as"',
-          SSuggestProvideLocalName).Lexeme
+      begin
+        if IsErasedEvalOrArgumentsSpecifier(IsTypeOnlyBinding, Peek) then
+          LocalName := Advance.Lexeme
+        else
+          LocalName := ConsumeImportBinding('Expected local name after "as"',
+            SSuggestProvideLocalName).Lexeme;
+      end
       else if ImportedNameToken.TokenType = gttString then
         raise TGocciaSyntaxError.Create(
           'String-literal import names require "as" and a local identifier',
@@ -10118,7 +10141,8 @@ begin
           SSuggestStringImportAs)
       else
       begin
-        ValidateShorthandImportBinding(ImportedNameToken);
+        if not IsErasedEvalOrArgumentsSpecifier(IsTypeOnlyBinding, ImportedNameToken) then
+          ValidateShorthandImportBinding(ImportedNameToken);
         LocalName := ImportedName;
       end;
 
