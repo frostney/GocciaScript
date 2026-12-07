@@ -129,6 +129,8 @@ describe("Atomics.exchange", () => {
   });
 
   test("handles garbage collection during index conversion on a BigInt64Array", () => {
+    // The gc() before `ta` puts it at the start of the nursery. The gc() in valueOf moves it, and the array made
+    // next takes its old place, so a pointer kept across the conversion reads the other element kind.
     const sab = new SharedArrayBuffer(16);
     const index = {
       valueOf() {
@@ -146,6 +148,8 @@ describe("Atomics.exchange", () => {
   });
 
   test("handles garbage collection during index conversion on an Int32Array", () => {
+    // The gc() before `ta` puts it at the start of the nursery. The gc() in valueOf moves it, and the array made
+    // next takes its old place, so a pointer kept across the conversion reads the other element kind.
     const sab = new SharedArrayBuffer(16);
     const index = {
       valueOf() {

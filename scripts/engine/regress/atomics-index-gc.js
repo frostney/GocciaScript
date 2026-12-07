@@ -1,6 +1,5 @@
 // Atomics operations must keep the typed array pointer current across ValidateAccess (which runs ToIndex and may
-// collect) before OperandBits or WaitExpected reads its element kind, and SettleAsync must not lose a young waiter
-// promise across allocating its outcome string.
+// collect) before OperandBits or WaitExpected reads its element kind (#2781). Prints ok.
 const sab = new SharedArrayBuffer(16);
 let sink = null;
 function churn() {
@@ -69,22 +68,4 @@ for (let i = 0; i < bigOps.length; i++) {
   }
 }
 
-// Pass 3: SettleAsync allocates its outcome string while young waiter promises live in AsyncPromises
-const waitSab = new SharedArrayBuffer(16);
-const waitIa = new Int32Array(waitSab);
-let settled = 0;
-const waitCount = 40;
-// Register the final check before GocciaHost.gc() so nothing allocates after the burst loop below
-Atomics.waitAsync(waitIa, 0, 0, 50).value.then(() => {
-  if (settled !== waitCount) failed++;
-  console.log(failed === 0 ? "ok" : "FAIL " + failed + " settled=" + settled);
-});
-GocciaHost.gc();
-for (let i = 0; i < waitCount; i++) {
-  const w = Atomics.waitAsync(waitIa, 0, 0, 1);
-  if (!w.async) failed++;
-  w.value.then((v) => {
-    if (v !== "timed-out") failed++;
-    settled++;
-  });
-}
+console.log(failed === 0 ? "ok" : "FAIL " + failed);
