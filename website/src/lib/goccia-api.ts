@@ -1,6 +1,5 @@
 import "server-only";
 
-import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -49,6 +48,13 @@ import {
   type VendorFeatureSet,
 } from "@/lib/vendor-manifest";
 import { getVendorManifest } from "@/lib/vendor-manifest-server";
+
+// Turbopack traces a `spawn` imported from `node:child_process` as a file
+// reference, and a binary path chosen at request time makes it trace the
+// whole project into the function, `public/` included (#2661); it ignores
+// `turbopackIgnore` on child_process calls. The binaries reach the function
+// through `outputFileTracingIncludes` instead, so the tracer is kept away.
+const { spawn } = process.getBuiltinModule("node:child_process");
 
 const MAX_BODY_BYTES = MAX_GOCCIA_TOOL_REQUEST_BYTES;
 const FEATURE_PROBE_TIMEOUT_MS = 2_000;

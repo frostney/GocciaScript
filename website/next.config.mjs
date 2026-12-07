@@ -63,6 +63,13 @@ const nextConfig = {
     "/api/execute": ["./vendor/**"],
     "/api/test": ["./vendor/**"],
   },
+  // No route handler reads `public/` (its 130 MB of playground engines are
+  // static files), so an accidental whole-project trace cannot carry it into
+  // a function and over Vercel's 250 MB limit (#2661).
+  // `scripts/check-function-traces.ts` checks the result after each build.
+  outputFileTracingExcludes: {
+    "/api/**": ["./public/**"],
+  },
   // The documentation collection deliberately lives one level above the
   // Next.js package. Turbopack otherwise refuses to resolve those files.
   turbopack: {
