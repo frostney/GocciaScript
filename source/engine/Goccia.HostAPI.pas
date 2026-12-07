@@ -389,11 +389,6 @@ begin
   Result := UTF8Encode(S);
 end;
 
-function FromU8(const S: RawByteString): TValue;
-begin
-  Result := StrFromUnicode(UTF8Decode(S));
-end;
-
 { the array at the temp root Slot, with V pushed (V rooted by the caller or a primitive) }
 procedure PushAt(Slot: Integer; V: TValue);
 begin
@@ -424,17 +419,17 @@ var Slot: Integer;
 begin
   PushRoot(MkPtr(NewArray(0, URL_RECORD_LENGTH)));
   Slot := TempTop - 1;
-  PushAt(Slot, FromU8(R.Scheme));
-  PushAt(Slot, FromU8(R.Username));
-  PushAt(Slot, FromU8(R.Password));
-  PushAt(Slot, FromU8(R.Host));
+  PushAt(Slot, StrFromUnicode(R.Scheme));
+  PushAt(Slot, StrFromUnicode(R.Username));
+  PushAt(Slot, StrFromUnicode(R.Password));
+  PushAt(Slot, StrFromUnicode(R.Host));
   PushAt(Slot, MkBool(R.HasNullHost));
   PushAt(Slot, MkInt(R.Port));
-  PushAt(Slot, FromU8(SerializePath(R)));
+  PushAt(Slot, StrFromUnicode(SerializePath(R)));
   PushAt(Slot, MkBool(R.HasOpaquePath));
-  PushAt(Slot, FromU8(R.Query));
+  PushAt(Slot, StrFromUnicode(R.Query));
   PushAt(Slot, MkBool(R.HasNullQuery));
-  PushAt(Slot, FromU8(R.Fragment));
+  PushAt(Slot, StrFromUnicode(R.Fragment));
   PushAt(Slot, MkBool(R.HasNullFragment));
   Result := RootAt(Slot);
   PopRoots(1);
@@ -559,7 +554,7 @@ begin
   R.Host := U8(ArgStr(Args, Argc, 2));
   R.HasNullHost := (Argc >= 3) and (Args[3] = VTrue);
   if Argc >= 4 then R.Port := Round(PrimitiveToNumber(Args[4])) else R.Port := URL_NULL_PORT;
-  Res := FromU8(SerializeOrigin(R));
+  Res := StrFromUnicode(SerializeOrigin(R));
   Result := True;
 end;
 
@@ -567,7 +562,7 @@ end;
   setters set it }
 function Host_URLEncodeUserinfo(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
-  Res := FromU8(PercentEncodeForUserinfo(U8(ArgStr(Args, Argc, 1))));
+  Res := StrFromUnicode(PercentEncodeForUserinfo(U8(ArgStr(Args, Argc, 1))));
   Result := True;
 end;
 
@@ -580,8 +575,8 @@ begin
   Slot := TempTop - 1;
   for I := 0 to High(Names) do
   begin
-    PushAt(Slot, FromU8(Names[I]));
-    PushAt(Slot, FromU8(Values[I]));
+    PushAt(Slot, StrFromUnicode(Names[I]));
+    PushAt(Slot, StrFromUnicode(Values[I]));
   end;
   Res := RootAt(Slot);
   PopRoots(1);
@@ -590,7 +585,7 @@ end;
 
 function Host_FormSerialize(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
-  Res := FromU8(SerializeFormEncoded(U8(ArgStr(Args, Argc, 1)), U8(ArgStr(Args, Argc, 2))));
+  Res := StrFromUnicode(SerializeFormEncoded(U8(ArgStr(Args, Argc, 1)), U8(ArgStr(Args, Argc, 2))));
   Result := True;
 end;
 
@@ -636,35 +631,13 @@ begin
   Result := True;
 end;
 
-{ the UTF-8 bytes of N code units at P, as TextEncoder encodes them (a lone surrogate: U+FFFD's three) }
-function Utf8Count(P: PWideChar; N: Integer): Int64;
-var I: Integer; C: Word;
-begin
-  Result := 0;
-  I := 0;
-  while I < N do
-  begin
-    C := Word(P[I]);
-    if C < $80 then Inc(Result)
-    else if C < $800 then Inc(Result, 2)
-    else if (C >= $D800) and (C <= $DBFF) and (I + 1 < N) and (Word(P[I + 1]) >= $DC00) and
-      (Word(P[I + 1]) <= $DFFF) then
-    begin
-      Inc(Result, 4);
-      Inc(I);
-    end
-    else Inc(Result, 3);
-    Inc(I);
-  end;
-end;
-
 { utf8Length(s): s's bytes in UTF-8 }
 function Host_Utf8Length(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var S: PStr;
 begin
   if (Argc < 1) or not IsString(Args[1]) then Exit(ThrowTypeError('utf8Length: the argument is not a string'));
   S := StrOf(Args[1]);
-  Res := MkNumber(Utf8Count(StrChars(S), S^.Len));
+  Res := MkNumber(UTF8CharsLength(StrChars(S), S^.Len));
   Result := True;
 end;
 
@@ -677,7 +650,7 @@ end;
 { utf8Write(s, bytes, at): s in UTF-8 into the Uint8Array bytes from index at, whole characters while they fit
   (WHATWG Encoding's encodeInto); [the code units read, the bytes written] }
 function Host_Utf8Write(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
-var S: PStr; O: PObj; P: PWideChar; D: PByte; N, I, Units, K: Integer; Room, W, At: Int64; C: Cardinal;
+var S: PStr; O: PObj; I, W, Room, At: Int64; Read: SizeInt;
 begin
   if (Argc < 3) or not IsString(Args[1]) or not IsByteArray(Args[2]) or not IsNumber(Args[3]) then
     Exit(ThrowTypeError('utf8Write: the arguments are not a string, a byte array and an index'));
@@ -687,41 +660,12 @@ begin
   if ViewImmutable(O) then Exit(ThrowTypeError('Cannot write to a view of an immutable ArrayBuffer'));
   At := Trunc(NumOf(Args[3]));
   if TAOutOfBounds(O) or (At < 0) or (At > TALength(O)) then Room := 0 else Room := TALength(O) - At;
-  P := StrChars(S);
-  N := S^.Len;
-  W := 0;
   I := 0;
+  W := 0;
   if Room > 0 then
   begin
-    D := TAData(O) + At;
-    while I < N do
-    begin
-      C := Word(P[I]);
-      Units := 1;
-      if (C >= $D800) and (C <= $DBFF) and (I + 1 < N) and (Word(P[I + 1]) >= $DC00) and (Word(P[I + 1]) <= $DFFF) then
-      begin
-        C := $10000 + ((C - $D800) shl 10) + (Word(P[I + 1]) - $DC00);
-        Units := 2;
-      end
-      else if (C >= $D800) and (C <= $DFFF) then C := $FFFD;
-      if C < $80 then K := 1 else if C < $800 then K := 2 else if C < $10000 then K := 3 else K := 4;
-      if W + K > Room then Break;
-      case K of
-        1: D[W] := C;
-        2: begin D[W] := $C0 or (C shr 6); D[W + 1] := $80 or (C and 63); end;
-        3:
-          begin
-            D[W] := $E0 or (C shr 12); D[W + 1] := $80 or ((C shr 6) and 63); D[W + 2] := $80 or (C and 63);
-          end;
-      else
-        begin
-          D[W] := $F0 or (C shr 18); D[W + 1] := $80 or ((C shr 12) and 63); D[W + 2] := $80 or ((C shr 6) and 63);
-          D[W + 3] := $80 or (C and 63);
-        end;
-      end;
-      Inc(W, K);
-      Inc(I, Units);
-    end;
+    W := WriteUTF8Chars(StrChars(S), S^.Len, TAData(O) + At, SizeInt(Room), Read);
+    I := Read;
   end;
   PushRoot(MkPtr(NewArray(0, 2)));
   PushAt(TempTop - 1, MkNumber(I));
@@ -2624,22 +2568,23 @@ begin
   if not Result then Err := TakePendingText;
 end;
 
-{ the registered key of a host module (shared.findHostModule) }
-function FindHostModuleKey(const Key: UnicodeString; out Registered: UnicodeString;
-  IncludeBareRegistry: Boolean = False): Boolean;
+{ the registered key of a host module (shared.findHostModule): 1 with Registered, 0 for none, -1 when the lookup
+  threw, its error pending (a memory refusal is one: it is not an answer that the key is unregistered) }
+function LookupHostModuleKey(const Key: UnicodeString; out Registered: UnicodeString;
+  IncludeBareRegistry: Boolean = False): Integer;
 var A: array[0..0] of TValue; R, Lookup: TValue;
 begin
   if Assigned(MockModules) and (MockModules.IndexOfName(string(Key)) >= 0) then
   begin
     Registered := Key;
-    Exit(True);
+    Exit(1);
   end;
   if NativeModuleRegistered(Key) then
   begin
     Registered := Key;
-    Exit(True);
+    Exit(1);
   end;
-  Result := False;
+  Result := 0;
   Lookup := FindHostModuleV;
   if IncludeBareRegistry and not IsObject(Lookup) then
     if not GetV(SharedV, AtomOf('findHostModule'), Lookup) then Exit;
@@ -2647,15 +2592,25 @@ begin
   PushRoot(Lookup);
   try
     A[0] := StrFromUnicode(Key);
-    if CallValue(RootAt(TempTop - 1), SharedV, @A[0], 1, R) and IsString(R) then
+    if not CallValue(RootAt(TempTop - 1), SharedV, @A[0], 1, R) then Result := -1
+    else if IsString(R) then
     begin
       Registered := StrToUnicode(StrOf(R));
-      Result := True;
+      Result := 1;
     end;
-    Pending := VUndefined;
   finally
     PopRoots(1);
   end;
+end;
+
+{ LookupHostModuleKey as a yes or no, for a caller that cannot report an error: one the lookup threw is dropped }
+function FindHostModuleKey(const Key: UnicodeString; out Registered: UnicodeString;
+  IncludeBareRegistry: Boolean = False): Boolean;
+var Found: Integer;
+begin
+  Found := LookupHostModuleKey(Key, Registered, IncludeBareRegistry);
+  if Found < 0 then Pending := VUndefined;
+  Result := Found > 0;
 end;
 
 function IsHostModuleKey(const Key: UnicodeString): Boolean;
@@ -2950,6 +2905,14 @@ begin
   Result := LimitDeadlinePassed or RunAbortRequested;
 end;
 
+{ a host-module lookup that threw (LookupHostModuleKey): the import throws its error }
+function ResolveLookupFailed: Integer;
+begin
+  SetResolveError(Pending);
+  Pending := VUndefined;
+  Result := -2;
+end;
+
 { a resolution that outlived the run's deadline or its abort (a provider download either ended): the run ends as its
   timeout or the abort ends it, past every handler, instead of with the resolution's own error }
 function ResolveTimedOut: Integer;
@@ -2973,16 +2936,24 @@ begin
   { the import() being resolved: its specifier computed or not (the first resolution takes it) }
   Literal := not ImportComputed;
   ImportComputed := False;
-  if FindHostModuleKey(Spec, Resolved) then
-  begin
-    WarnVirtualShadow(Resolved, Spec);
-    Exit(1);
+  { the import throws what the registry lookup threw, a memory refusal among them, rather than reading as no
+    module of that name }
+  case LookupHostModuleKey(Spec, Resolved) of
+    1:
+    begin
+      WarnVirtualShadow(Resolved, Spec);
+      Exit(1);
+    end;
+    -1: Exit(ResolveLookupFailed);
   end;
   { a relative specifier in a virtual module resolves against its address, hierarchically }
   if IsRelativeSpecifier(Spec) and (Referrer <> '') and IsVirtualKey(Referrer) then
   begin
     Candidate := ResolveRelativeVirtualAddress(Spec, Referrer);
-    if FindHostModuleKey(Candidate, Resolved) then Exit(1);
+    case LookupHostModuleKey(Candidate, Resolved) of
+      1: Exit(1);
+      -1: Exit(ResolveLookupFailed);
+    end;
   end;
   { a registered relative address can name a module even when no file is there }
   if IsRelativeSpecifier(Spec) and (Referrer <> '') and (Referrer[1] <> '<') and not IsVirtualKey(Referrer) and
@@ -2990,10 +2961,13 @@ begin
   begin
     Candidate := UnicodeString(ExpandFileName(IncludeTrailingPathDelimiter(ExtractFileDir(
       ExpandFileName(UTF8Encode(Referrer)))) + UTF8Encode(Spec)));
-    if FindHostModuleKey(Candidate, Resolved) then
-    begin
-      WarnVirtualShadow(Resolved, Candidate);
-      Exit(1);
+    case LookupHostModuleKey(Candidate, Resolved) of
+      1:
+      begin
+        WarnVirtualShadow(Resolved, Candidate);
+        Exit(1);
+      end;
+      -1: Exit(ResolveLookupFailed);
     end;
   end;
   Resolver := CurrentResolver;
@@ -3287,7 +3261,7 @@ begin
   except
     on E: EGocciaASTSyntaxError do Exit(ThrowError('SyntaxError', UTF8Decode(E.Message)));
   end;
-  Res := FromU8(Json);
+  Res := StrFromUnicode(Json);
   Result := True;
 end;
 

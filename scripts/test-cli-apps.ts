@@ -5535,6 +5535,25 @@ await section("Loader: raw U+FFFE, U+FFFF and accented text survive any process 
   }
 });
 
+await section("URL and URLSearchParams: accented text, U+FFFE and U+FFFF survive any process code page...", async () => {
+  // escapes only, so the source is ASCII: what is checked is the text the URL host functions hand back
+  const source =
+    'const p = new URLSearchParams("a=caf\\u00e9\\uffff&\\u00fc\\ufffe=1");\n' +
+    'const codes = (s) => Array.from(s, (c) => c.charCodeAt(0)).join(".");\n' +
+    'const viaUrl = new URL("http://h/?a=\\u00e9\\uffff").searchParams.get("a");\n' +
+    '[codes(p.get("a")), codes([...p.keys()][1]), p.toString(), codes(viaUrl)].join();\n';
+  const expected = "99.97.102.233.65535,252.65534,a=caf%C3%A9%EF%BF%BF&%C3%BC%EF%BF%BE=1,233.65535";
+  // a parsed name or value is the same text whatever the locale says: a Latin-1 or ASCII locale must not change it.
+  // The Latin-1 name is the spelling macOS has (glibc takes it too); a locale that is not installed runs as "C"
+  for (const locale of [undefined, "en_US.ISO8859-1", "C"]) {
+    const label = locale ? `under LC_ALL=${locale}` : "by default";
+    const env = locale ? { ...process.env, LC_ALL: locale } : undefined;
+    const { json } = runLoaderJson(source, [], { env });
+    if (json.files?.[0]?.result !== expected)
+      throw new Error(`a parsed query ${label} should give ${expected}, got ${json.files?.[0]?.result}`);
+  }
+});
+
 /**
  * Builds a throwaway project with a node_modules tree covering the shapes
  * docs/module-resolution.md describes: an exports map with a wildcard, a
@@ -7901,6 +7920,49 @@ await section("TestRunner: --output=json emits structured JSON envelope to stdou
     if (json.passed !== 1 || json.failed !== 0)
       throw new Error(`TestRunner --output=json pass/fail mismatch: ${json.passed}/${json.failed}`);
     assertCommonJsonFile(json.files[0], "TestRunner --output=json file", file);
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("TestRunner: GOCCIA_NURSERY_KB sizes the nursery of every test file's engine...", async () => {
+  const tmp = makeTmp();
+  try {
+    // About 4 MB of objects: no minor collection in the default 8 MB
+    // nursery, hundreds in a 16 KB one. GC stress runs (scripts/engine/gcstress-tests.py)
+    // rely on the variable reaching the test runner's engines too.
+    const file = join(tmp, "allocates.test.js");
+    writeFileSync(
+      file,
+      [
+        'test("allocates", () => {',
+        '  const kept = Array.from({ length: 20000 }, (_, i) => ({ i, s: "x" + i }));',
+        "  expect(kept.length).toBe(20000);",
+        "});",
+        "",
+      ].join("\n"),
+    );
+    const collections = (nurseryKb: string | undefined): number => {
+      const env: Record<string, string | undefined> = { ...process.env };
+      delete env.GOCCIA_NURSERY_KB;
+      delete env.GOCCIA_NURSERY_MB;
+      if (nurseryKb !== undefined) env.GOCCIA_NURSERY_KB = nurseryKb;
+      const proc = Bun.spawnSync(
+        [resolve(TESTRUNNER), "-P", file, "--no-progress", "--output=json"],
+        { stdout: "pipe", stderr: "pipe", env, timeout: 60_000 },
+      );
+      const stdout = proc.stdout.toString();
+      if (proc.exitCode !== 0)
+        throw new Error(`TestRunner (GOCCIA_NURSERY_KB=${nurseryKb}) exited ${proc.exitCode}: ${stdout}\n${proc.stderr.toString()}`);
+      const count = JSON.parse(stdout).memory?.gc?.collections;
+      if (typeof count !== "number")
+        throw new Error(`TestRunner JSON report has no memory.gc.collections: ${stdout}`);
+      return count;
+    };
+    const plain = collections(undefined);
+    const small = collections("16");
+    if (small <= plain)
+      throw new Error(`GOCCIA_NURSERY_KB=16 should collect more often than the default nursery, got ${small} collections against ${plain}`);
   } finally {
     clean(tmp);
   }
@@ -10383,7 +10445,7 @@ await section("Runner: a waiting request's storage counts against --max-memory..
 await section("Runner: a waiting request is charged for its URL as percent-encoded, not as written...", async () => {
   // Each "€" in the path is one UTF-16 unit as written and nine ("%E2%82%AC")
   // once the request URL is normalized, which is the copy a waiting request
-  // keeps: 200 of them hold about 72 MiB, past a 32 MiB limit, while their
+  // keeps: 200 of them hold about 69 MiB, past a 32 MiB limit, while their
   // URLs as written would fit.
   const silent = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
   const tmp = makeNativeTmp();
@@ -10395,15 +10457,46 @@ await section("Runner: a waiting request is charged for its URL as percent-encod
       [
         `const url = ${JSON.stringify(url)} + "\u20ac".repeat(20000);`,
         "const requests = Array.from({ length: 200 }, () => fetch(url));",
+        'console.log("loop-done");',
         "await Promise.all(requests);",
         'console.log("answered");',
       ],
       ["--max-memory=32MiB", "--timeout=20s"],
     );
-    if (exitCode === 0 || !refusedByMemoryLimit(out))
+    // The refusal is the request's own reservation, and the eighth in a row ends the run (ADR 0210) while the
+    // loop is still making calls: 200 requests would need about 69 MiB.
+    if (exitCode === 0 || !/An allocation of \d+ bytes does not fit under the memory limit of \d+ bytes/.test(out))
       throw new Error(`the waiting requests' encoded URLs should exhaust --max-memory (exit ${exitCode}):\n${out}`);
+    if (out.includes("loop-done"))
+      throw new Error(`the eighth refused reservation should end the run before all 200 calls are made:\n${out}`);
   } finally {
     silent.stop(true);
+    clean(tmp);
+  }
+});
+
+await section("Runner: a fetch of a network URL builds no URL object to read its scheme...", async () => {
+  // fetch reads the scheme from the string and builds a URL object only for a data: URL. Before #2737 every call
+  // built one and dropped it, about 352 KiB for this URL: twenty refused calls allocated 7.4 MiB, against about
+  // 0.5 MiB now, most of it what an empty script allocates.
+  const tmp = makeNativeTmp();
+  try {
+    const script = join(tmp, "denied-no-url-alloc.js");
+    writeFileSync(
+      script,
+      [
+        'const url = "http://blocked.invalid/" + "\\u20ac".repeat(20000);',
+        "await Promise.all(Array.from({ length: 20 }, () => fetch(url).catch(() => {})));",
+        "",
+      ].join("\n"),
+    );
+    const run = Bun.spawnSync([resolve(RUNNER), "--output=json", script], { stdout: "pipe", stderr: "pipe", timeout: 30_000 });
+    if (run.exitCode !== 0)
+      throw new Error(`the refused fetches should be caught (exit ${run.exitCode}):\n${run.stdout.toString()}${run.stderr.toString()}`);
+    const allocated: number = JSON.parse(run.stdout.toString()).memory?.gc?.allocatedDuringRunBytes ?? -1;
+    if (allocated < 0 || allocated >= 2 * 1024 * 1024)
+      throw new Error(`twenty refused fetches should allocate less than 2 MiB, got allocatedDuringRunBytes=${allocated}`);
+  } finally {
     clean(tmp);
   }
 });
@@ -18574,6 +18667,56 @@ await section("Runner and TestRunner: a cancelled fetch frees its worker slot on
     server.stop(true);
     clean(tmp);
   }
+});
+
+await section("Runner and TestRunner: throws after super() in a lone process do not fault (#2715)...", async () => {
+  // Once any file creates a second realm, FastLoop's opRet hands every return to Execute for the rest of the
+  // process, so a run of the whole suite never takes FastLoop's super() return. Each check below runs in a
+  // process of its own, with one realm. Every check runs before the section fails, so one run names them all.
+  const failures: string[] = [];
+  const loneTestFiles = [
+    "tests/language/modules/import-defer-symbol-like-keys.js",
+    "tests/language/failed-property-write-messages.js",
+    "tests/language/classes/derived-super-return-throws.js",
+  ];
+  for (const file of loneTestFiles) {
+    const proc = Bun.spawnSync([resolve(TESTRUNNER), "-P", "--jobs=1", "--no-progress", file], {
+      stdout: "pipe",
+      stderr: "pipe",
+      timeout: 30000,
+    });
+    const out = normalizeLineEndings(proc.stdout.toString() + proc.stderr.toString());
+    if (proc.exitCode !== 0 || out.includes("Engine fault:"))
+      failures.push(`lone TestRunner run of ${file} should pass without faulting, got (exit ${proc.exitCode}):\n${out}`);
+  }
+
+  const tmp = makeTmp();
+  try {
+    const script = join(tmp, "super-throw.mjs");
+    writeFileSync(
+      script,
+      [
+        "const frozen = Object.freeze({});",
+        "class Base { constructor() { return frozen; } }",
+        "class Derived extends Base { [Symbol()] = 10; }",
+        "let caught = '';",
+        "try { new Derived(); } catch (e) { caught = e.name; }",
+        "console.log('caught:' + caught);",
+        "",
+      ].join("\n"),
+    );
+    const proc = Bun.spawnSync([resolve(RUNNER), script], {
+      stdout: "pipe",
+      stderr: "pipe",
+      timeout: 30000,
+    });
+    const out = normalizeLineEndings(proc.stdout.toString() + proc.stderr.toString());
+    if (proc.exitCode !== 0 || out.includes("Engine fault:") || !out.includes("caught:TypeError"))
+      failures.push(`lone Runner script with throw after super() should catch TypeError, got (exit ${proc.exitCode}):\n${out}`);
+  } finally {
+    clean(tmp);
+  }
+  if (failures.length > 0) throw new Error(failures.join("\n\n"));
 });
 
 process.exit(sections.finish("test-cli-apps.ts"));

@@ -17,9 +17,10 @@ uses
   SysUtils, Classes, Math, Goccia.Core, Goccia.Instructions, Goccia.VM;
 
 var
-  { the nursery an engine gets when its host names none (TGocciaEngine, EngineInit without one): a host's GC stress
-    setting (goccia --test with GOCCIA_NURSERY_KB). WebAssembly uses a smaller default so each fresh instance does
-    not commit 8 MB of linear memory for short runs while still fitting startup without a minor collection. }
+  { the nursery an engine gets when its host names none (TGocciaEngine, EngineInit without one). GOCCIA_NURSERY_KB
+    (or GOCCIA_NURSERY_MB) sets it for every host at start-up, the test runner's engines included, so a GC stress
+    run collects where it means to. WebAssembly uses a smaller default so each fresh instance does not commit 8 MB of
+    linear memory for short runs while still fitting set-up without a collection during it. }
   {$IFDEF CPUWASM}
   EngineNurseryBytes: SizeInt = 1 * 1024 * 1024;
   {$ELSE}
@@ -80,6 +81,12 @@ begin
   RecordTypedArrayGuard;
   IntrinsicsInit := False;
   RealmInitProc := @InitIntrinsics;
+  { tenure the realm's intrinsics: one minor collection moves every survivor of set-up to the old space, so the
+    threadvars that hold intrinsics (MapIterNextFn and the rest AddRoot registers) never point into the nursery
+    while a script runs. Left young, an intrinsic moved at the script's first collection, and a native that copied
+    one into a local before an allocation went on with a forwarding cell (`iterator.next is not a function`). A
+    --gc-stress run collected during set-up and so never saw it; with this every run starts as one did. }
+  CollectMinor;
 end;
 
 procedure EngineDone;
@@ -108,5 +115,23 @@ begin
     Pending := VUndefined;
   end;
 end;
+
+{ GOCCIA_NURSERY_KB / GOCCIA_NURSERY_MB: the GC stress nursery, read once for the whole process. A value that is not
+  a number, not positive, or a size SizeInt cannot hold (a 32-bit build's 2 GB) leaves the default }
+procedure ReadNurseryEnvironment;
+var N: Int64;
+begin
+  N := StrToInt64Def(GetEnvironmentVariable('GOCCIA_NURSERY_KB'), 0);
+  if (N > 0) and (N <= High(SizeInt) div 1024) then
+  begin
+    EngineNurseryBytes := N * 1024;
+    Exit;
+  end;
+  N := StrToInt64Def(GetEnvironmentVariable('GOCCIA_NURSERY_MB'), 0);
+  if (N > 0) and (N <= High(SizeInt) div (1024 * 1024)) then EngineNurseryBytes := N * 1024 * 1024;
+end;
+
+initialization
+  ReadNurseryEnvironment;
 
 end.
