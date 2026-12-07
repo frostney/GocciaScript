@@ -4182,4 +4182,112 @@ console.log("Modifier before getter, setter, or non-method member...");
   }
 }
 
+// -- Class expression reserved-word names match declaration diagnostics ----------
+
+console.log("Class expression reserved-word names...");
+{
+  const cases: ReadonlyArray<readonly [string, string, string, number, readonly string[]]> = [
+    // the declaration's diagnostics, which each expression case below matches
+    [
+      "class static {}\n",
+      "class declaration named static",
+      "Strict mode code must not bind reserved word 'static'",
+      7,
+      [],
+    ],
+    [
+      "class enum {}\n",
+      "class declaration named enum",
+      "Expected class name",
+      7,
+      [],
+    ],
+    [
+      "const C = class static {};\n",
+      "class expression named static",
+      "Strict mode code must not bind reserved word 'static'",
+      17,
+      [],
+    ],
+    [
+      "const C = class static {};\n",
+      "class expression named static under compat-non-strict-mode",
+      "Strict mode code must not bind reserved word 'static'",
+      17,
+      ["--compat-non-strict-mode"],
+    ],
+    [
+      "export default class static {}\n",
+      "default-exported class named static",
+      "Strict mode code must not bind reserved word 'static'",
+      22,
+      ["--source-type=module"],
+    ],
+    [
+      "const C = class enum {};\n",
+      "class expression named enum",
+      "Expected class name",
+      17,
+      [],
+    ],
+    [
+      "const C = class if {};\n",
+      "class expression named if",
+      "Expected class name",
+      17,
+      [],
+    ],
+    [
+      "const C = class let {};\n",
+      "class expression named let",
+      "Expected class name",
+      17,
+      [],
+    ],
+    [
+      "const C = class let {};\n",
+      "class expression named let under compat-non-strict-mode",
+      "Expected class name",
+      17,
+      ["--compat-non-strict-mode"],
+    ],
+    [
+      "export default class enum {}\n",
+      "default-exported class named enum",
+      "Expected class name",
+      22,
+      ["--source-type=module"],
+    ],
+    [
+      "const C = class await {};\n",
+      "class expression named await in module",
+      "Module code must not use await as an identifier",
+      17,
+      ["--source-type=module"],
+    ],
+    [
+      "const C = class \\u0065xtends Object {};\n",
+      "class expression named escaped extends",
+      "Keyword must not contain escaped characters",
+      17,
+      [],
+    ],
+    [
+      "const C = class;\n",
+      "class expression missing body after semicolon",
+      'Expected "{" before class body',
+      16,
+      [],
+    ],
+  ];
+
+  for (const [source, desc, messageIncludes, column, args] of cases) {
+    assertSyntaxError(source, desc, [...args], {
+      messageIncludes,
+      line: 1,
+      column,
+    });
+  }
+}
+
 console.log("\nAll test-cli-parser.ts tests passed.");

@@ -7128,6 +7128,7 @@ begin
     Result := Left;
 end;
 
+// ES2026 §15.7 ClassExpression[Yield, Await] : class BindingIdentifier[?Yield, ?Await]_opt ClassTail[?Yield, ?Await]
 { AStart is the first decorator of a decorated class expression, which is
   where its span starts; the class's source text still starts at `class`. }
 function TGocciaParser.ClassExpression(const AStart: TGocciaToken): TGocciaExpression;
@@ -7139,9 +7140,12 @@ begin
   Line := Previous.Line;
   Column := Previous.Column;
 
-  // Class name is optional in class expressions
-  if Check(gttIdentifier) then
-    Name := ConsumeClassBindingName('Expected class name', '').Lexeme
+  // Class name is optional in class expressions; any identifier name other than
+  // `extends` goes through ConsumeClassBindingName so contextual words (`from`,
+  // `as`) are accepted and reserved words fail with the declaration diagnostic.
+  if IsIdentifierNameToken(Peek.TokenType) and not Check(gttExtends) then
+    Name := ConsumeClassBindingName('Expected class name',
+      SSuggestProvideClassName).Lexeme
   else
     Name := ''; // Anonymous class
 
