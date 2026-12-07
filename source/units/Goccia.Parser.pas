@@ -10833,8 +10833,9 @@ var
 
   // ES2026 §15.7 ClassElement: `static` has no [no LineTerminator here]
   // restriction, so it names the member only when the next token cannot
-  // continue a static element, or under ASI before `@` on a new line because
-  // a decorator cannot follow `static` (decorators proposal).
+  // continue a static element, or under ASI before `@` on a new line:
+  // TC39 Decorators §15.7 ClassElement : DecoratorList(opt) `static` ...
+  // puts an element's decorators before `static`, never after it.
   function IsStaticModifierStart: Boolean;
   begin
     Result := Check(gttStatic) and
@@ -11000,8 +11001,10 @@ begin
       MemberSourceLine := Peek.Line;
       MemberSourceColumn := Peek.Column;
 
-      // TC39 Decorators proposal: `accessor [no LineTerminator here] ClassElementName`
-      // is an auto-accessor only when followed on the same line by a member name.
+      // TC39 Decorators §15.7 FieldDefinition :
+      //   `accessor` [no LineTerminator here] ClassElementName Initializer(opt)
+      // `accessor` starts an auto-accessor only when a member name follows it
+      // on the same line.
       if CheckUnescapedIdentifierKeyword(KEYWORD_ACCESSOR) and
          not NextTokenFollowsClassMemberName and
          (FCurrent + 1 < FTokens.Count) and

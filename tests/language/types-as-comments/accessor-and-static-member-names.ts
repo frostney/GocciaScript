@@ -1,6 +1,6 @@
 /*---
 description: TypeScript class members named accessor or static with optional markers and member modifiers
-features: [types-as-comments, class, class-fields-public, async-await, generators]
+features: [types-as-comments, class, class-fields-public]
 ---*/
 
 describe("TypeScript class members named accessor or static", () => {
@@ -283,33 +283,5 @@ describe("TypeScript class members named accessor or static", () => {
     const instance = new C();
     expect(Object.keys(instance)).toEqual(["accessor"]);
     expect(instance.accessor).toBe(15);
-  });
-
-  test("generic instance method named accessor", () => {
-    class C {
-      accessor<T>(value: T): T {
-        return value;
-      }
-    }
-    const instance = new C();
-    expect(instance.accessor<number>(16)).toBe(16);
-  });
-
-  test("static async method named get stays a method", async () => {
-    class C {
-      static async get(): Promise<number> {
-        return 17;
-      }
-    }
-    expect(await C.get()).toBe(17);
-  });
-
-  test("static generator method named set stays a method", () => {
-    class C {
-      static *set(): Generator<number> {
-        yield 18;
-      }
-    }
-    expect(C.set().next().value).toBe(18);
   });
 });

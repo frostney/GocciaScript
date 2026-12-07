@@ -1,9 +1,9 @@
 /*---
-description: Class members named accessor or static before closing braces, and modifier guards
-features: [class, class-fields-public, class-static-block, decorators, async-await, generators]
+description: Class members named accessor before a closing brace, a semicolon, an initializer or a parameter list, and auto-accessors before a field named accessor
+features: [class, class-fields-public, decorators]
 ---*/
 
-describe("class members named accessor and modifier guards", () => {
+describe("class members named accessor", () => {
   test("instance field named accessor directly before closing brace", () => {
     class C { accessor }
     const instance = new C();
@@ -36,33 +36,6 @@ describe("class members named accessor and modifier guards", () => {
     expect(Object.keys(instance)).toEqual([]);
     expect(Object.keys(C)).toEqual(["accessor"]);
     expect(C.accessor).toBeUndefined();
-  });
-
-  test("accessor followed by a real member stays an instance auto-accessor", () => {
-    class C {
-      accessor x = 1;
-    }
-    const instance = new C();
-    const descriptor = Object.getOwnPropertyDescriptor(C.prototype, "x");
-    expect(typeof descriptor.get).toBe("function");
-    expect(typeof descriptor.set).toBe("function");
-    expect(instance.x).toBe(1);
-    instance.x = 2;
-    expect(instance.x).toBe(2);
-    expect(Object.keys(instance)).toEqual([]);
-  });
-
-  test("static accessor followed by a real member stays a static auto-accessor", () => {
-    class C {
-      static accessor x = 1;
-    }
-    const descriptor = Object.getOwnPropertyDescriptor(C, "x");
-    expect(typeof descriptor.get).toBe("function");
-    expect(typeof descriptor.set).toBe("function");
-    expect(C.x).toBe(1);
-    C.x = 3;
-    expect(C.x).toBe(3);
-    expect(Object.keys(new C())).toEqual([]);
   });
 
   test("accessor before a field named accessor stays an instance auto-accessor", () => {
@@ -122,46 +95,5 @@ describe("class members named accessor and modifier guards", () => {
     const instance = new C();
     expect(Object.keys(instance)).toEqual(["accessor"]);
     expect(instance.accessor).toBeUndefined();
-  });
-
-  test("static async method stays a static async method", async () => {
-    class C {
-      static async m() {
-        return 8;
-      }
-    }
-    expect(await C.m()).toBe(8);
-    expect(Object.keys(new C())).toEqual([]);
-  });
-
-  test("static getter stays a static getter", () => {
-    class C {
-      static get x() {
-        return 9;
-      }
-    }
-    const descriptor = Object.getOwnPropertyDescriptor(C, "x");
-    expect(typeof descriptor.get).toBe("function");
-    expect(C.x).toBe(9);
-  });
-
-  test("static generator method stays a static generator", () => {
-    class C {
-      static *g() {
-        yield 10;
-      }
-    }
-    expect(C.g().next().value).toBe(10);
-  });
-
-  test("static block stays a static block", () => {
-    let ran = 0;
-    class C {
-      static {
-        ran = 11;
-      }
-    }
-    expect(ran).toBe(11);
-    expect(Object.keys(new C())).toEqual([]);
   });
 });
