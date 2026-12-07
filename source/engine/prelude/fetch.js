@@ -542,13 +542,13 @@
     if (body === null || body === undefined) return { bytes: null, type: null };
     const bb = blobBytes(body);
     if (bb !== undefined) return { bytes: sent ? bb : sliceBytes(bb, 0, taLength(bb)), type: blobType(body) === '' ? null : blobType(body) };
-    const bytes = sent ? viewBytes : copyBytes;
-    if (isAB(body)) return { bytes: bytes(body, 0, apply(abByteLength, body, [])), type: null };
-    if (isView(body)) return { bytes: bytes(viewBuffer(body), viewOffset(body), viewLength(body)), type: null };
-    const text = (s) => (sent ? s : utf8(s));
-    if (shared.isURLSearchParams(body)) return { bytes: text(searchParamsToString(body)), type: 'application/x-www-form-urlencoded;charset=UTF-8' };
+    const takeBytes = sent ? viewBytes : copyBytes;
+    if (isAB(body)) return { bytes: takeBytes(body, 0, apply(abByteLength, body, [])), type: null };
+    if (isView(body)) return { bytes: takeBytes(viewBuffer(body), viewOffset(body), viewLength(body)), type: null };
+    const takeText = (s) => (sent ? s : utf8(s));
+    if (shared.isURLSearchParams(body)) return { bytes: takeText(searchParamsToString(body)), type: 'application/x-www-form-urlencoded;charset=UTF-8' };
     if (typeof body === 'symbol') throw new TypeError('Cannot convert a Symbol value to a string');
-    return { bytes: text(String(body)), type: 'text/plain;charset=UTF-8' };
+    return { bytes: takeText(String(body)), type: 'text/plain;charset=UTF-8' };
   }
   // HTTP's reason-phrase, for a ByteString: HTAB, SP, VCHAR and obs-text, so no control character but HTAB and no DEL
   const isReasonPhrase = (s) => {
