@@ -5875,8 +5875,9 @@ begin
 
       // ES2026 §15.4 / §15.6 / §15.8: after `async`, the member is a method,
       // so `get` and `set` are property names rather than accessor prefixes.
-      // ES2026 §13.2.5: only treat as getter/setter if followed by a property
-      // name (not `:`, `(`, `,`, `}`, or `=`).
+      // ES2026 §15.4: `get` or `set` starts an accessor only before a property
+      // name, not before `:`, `(`, `,`, `}`, or `=` (ES2026 §13.2.5
+      // CoverInitializedName).
       if not IsAsync and CheckUnescapedIdentifierKeyword(KEYWORD_GET) and not CheckNext(gttColon) and not CheckNext(gttLeftParen) and not CheckNext(gttComma) and not CheckNext(gttRightBrace) and not CheckNext(gttAssign) then
       begin
         Advance;

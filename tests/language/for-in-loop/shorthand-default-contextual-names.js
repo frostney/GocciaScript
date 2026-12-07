@@ -1,6 +1,6 @@
 /*---
 description: Shorthand properties with default values named async, get, or set in for...in assignment targets (ES2026 §13.2.5)
-features: [destructuring, for-in]
+features: [compat-for-in-loop, destructuring]
 ---*/
 
 describe("shorthand defaults named async, get, or set in for...in assignment targets", () => {

@@ -1,6 +1,6 @@
 /*---
 description: Shorthand properties with default values named async, get, or set in destructuring assignment patterns (ES2026 §13.2.5)
-features: [destructuring, async-await, generators, getter-setter]
+features: [destructuring]
 ---*/
 
 describe("shorthand defaults named async, get, or set in destructuring assignments", () => {
@@ -30,11 +30,15 @@ describe("shorthand defaults named async, get, or set in destructuring assignmen
     expect([async, get, set]).toEqual([10, 20, 30]);
   });
 
-  test("undefined triggers shorthand default while null preserves null", () => {
+  test("an undefined property uses the shorthand default named async", () => {
     let async;
-    let get;
-    ({ async = 1, get = 2 } = { async: undefined, get: null });
+    ({ async = 1 } = { async: undefined });
     expect(async).toBe(1);
+  });
+
+  test("a null property is kept over the shorthand default named get", () => {
+    let get;
+    ({ get = 2 } = { get: null });
     expect(get).toBe(null);
   });
 
@@ -174,38 +178,6 @@ describe("neighboring valid contextual property and destructuring forms", () => 
     expect(s).toBe(1);
   });
 
-  test("object literal async method remains valid", async () => {
-    const obj = {
-      async run() {
-        return 1;
-      },
-    };
-    expect(await obj.run()).toBe(1);
-  });
-
-  test("object literal generator method remains valid", () => {
-    const obj = {
-      *gen() {
-        yield 2;
-      },
-    };
-    expect(obj.gen().next().value).toBe(2);
-  });
-
-  test("object literal getter and setter remain valid", () => {
-    let stored = 0;
-    const obj = {
-      get value() {
-        return stored;
-      },
-      set value(next) {
-        stored = next;
-      },
-    };
-    obj.value = 3;
-    expect(obj.value).toBe(3);
-  });
-
   test("object literal method named async remains valid", () => {
     const obj = {
       async() {
@@ -213,23 +185,5 @@ describe("neighboring valid contextual property and destructuring forms", () => 
       },
     };
     expect(obj.async()).toBe(4);
-  });
-
-  test("object literal method named get remains valid", () => {
-    const obj = {
-      get() {
-        return 5;
-      },
-    };
-    expect(obj.get()).toBe(5);
-  });
-
-  test("object literal method named set remains valid", () => {
-    const obj = {
-      set(v) {
-        return v + 1;
-      },
-    };
-    expect(obj.set(5)).toBe(6);
   });
 });

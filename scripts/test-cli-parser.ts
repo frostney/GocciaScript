@@ -4219,6 +4219,10 @@ console.log("Shorthand property initializers named async, get, or set outside pa
     },
   ];
 
+  // The message is pinned. The compiler raises this early error, and its line
+  // and column are compared with the same source using the name `a`, so the
+  // word is reported where any other name is, whatever position such an error
+  // carries.
   for (const group of nonPatternGroups) {
     const plain = runLoaderJson(group.plain);
     if (
