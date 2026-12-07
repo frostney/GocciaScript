@@ -99,8 +99,8 @@ export function verifyErrorReportEncoding(runner = RUNNER, testRunner: string | 
       const nested = Bun.spawnSync([runner, "--sandbox", child], { stdout: "pipe", stderr: "pipe" });
       let reports: unknown = [];
       try { reports = JSON.parse(utf8.decode(nested.stdout).split("\n")[0] ?? ""); } catch { reports = []; }
-      // the test runner (skipped for a runner-only build): its diagnostic on stderr and the message it stores, which
-      // the JSON report gives, each checked on its own
+      // the test runner (skipped for a runner-only build): its diagnostic on stderr and the error object and flat
+      // message its JSON report gives, each checked on its own
       let testOk = true;
       let testDetail = "";
       if (testRunner) {
@@ -108,8 +108,8 @@ export function verifyErrorReportEncoding(runner = RUNNER, testRunner: string | 
         writeFileSync(testFile, `throw new Error(${expression});\n`);
         const tested = Bun.spawnSync([testRunner, testFile], { stdout: "pipe", stderr: "pipe" });
         const testJson = Bun.spawnSync([testRunner, "--output=json", testFile], { stdout: "pipe", stderr: "pipe" });
-        let stored: unknown;
-        try { stored = JSON.parse(utf8.decode(testJson.stdout)).files?.[0]?.error?.message; } catch { stored = undefined; }
+        let testEntry: { error?: { type?: unknown; message?: unknown }; errorMessage?: unknown } | undefined;
+        try { testEntry = JSON.parse(utf8.decode(testJson.stdout)).files?.[0]; } catch { testEntry = undefined; }
         // a queued job's throw outside a test reaches the runner through the suite report's JSON, not the file's error
         const queuedFile = join(tmp, "queued.test.js");
         writeFileSync(queuedFile, `queueMicrotask(() => { throw new Error(${expression}); });\ntest("runs", () => {});\n`);
@@ -119,10 +119,12 @@ export function verifyErrorReportEncoding(runner = RUNNER, testRunner: string | 
         try { listed = JSON.parse(utf8.decode(queuedJson.stdout)).files?.[0]?.failedTests; } catch { listed = undefined; }
         const suiteError = `Uncaught exception outside a test: Error: ${expected}`;
         testOk = tested.exitCode === 1 && tested.stderr.includes(Buffer.from(`Error: ${expected}${eol}`)) &&
-          testJson.exitCode === 1 && stored === `Error: ${expected}` &&
+          testJson.exitCode === 1 && testEntry?.error?.type === "Error" && testEntry?.error?.message === expected &&
+          testEntry?.errorMessage === `Error: ${expected}` &&
           queued.exitCode === 1 && queued.stdout.includes(Buffer.from(`${suiteError}${eol}`)) &&
           queuedJson.exitCode === 1 && Array.isArray(listed) && listed.length === 1 && listed[0] === suiteError;
-        testDetail = ` test stderr ${tested.stderr.toString("hex")} stored ${JSON.stringify(stored)} ` +
+        testDetail = ` test stderr ${tested.stderr.toString("hex")} entry ${JSON.stringify(testEntry?.error)} ` +
+          `errorMessage ${JSON.stringify(testEntry?.errorMessage)} ` +
           `queued ${queued.stdout.toString("hex")} listed ${JSON.stringify(listed)}`;
       }
       const childLine = `Error: ${expected}${eol}`;

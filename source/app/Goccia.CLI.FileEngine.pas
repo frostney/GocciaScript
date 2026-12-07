@@ -130,6 +130,10 @@ function RuntimeSuggestion(const AMessage: string): string;
 function FailureText(const AFileName: string; const AResult: TGocciaRunResult; const ASource: TStringList;
   AEngine: TGocciaEngine; const AWithheld: string; const AFrameSource: TSandboxVirtualFileSystem;
   AFrames, ASuggestions, AColor: Boolean; ATimeoutMs, AMaxInstructions: Int64): string;
+{ the run's error as a JSON report's error object (type, message, line, column, fileName under --hide-paths), shared
+  by GocciaRunner and GocciaTestRunner so both report the same error fields }
+function ErrorInfoOf(const AFileName: string; const AResult: TGocciaRunResult;
+  const AEngine: TGocciaEngine): TCLIJSONErrorInfo;
 
 implementation
 
@@ -904,6 +908,61 @@ begin
     Result := Name + ': ' + ToWellFormedUTF16(AResult.ErrorText)
   else
     Result := Name;
+end;
+
+{ The run's error as the JSON report's error object, as GocciaRunner's ExceptionToCLIJSONErrorInfo makes it }
+function ErrorInfoOf(const AFileName: string; const AResult: TGocciaRunResult;
+  const AEngine: TGocciaEngine): TCLIJSONErrorInfo;
+begin
+  Result := DefaultCLIJSONErrorInfo;
+  { under --hide-paths the file is named as a diagnostic names it (Goccia.DiagnosticPaths), on every way out }
+  Result.FileName := HiddenDiagnosticPath(AFileName, UTF8Encode(AEngine.DiagnosticPathRoot));
+  case AResult.Aborted of
+    gaTimeout:
+      begin
+        Result.ErrorType := 'TimeoutError';
+        Result.Message := Format('file timed out after %dms', [AEngine.TimeoutMs]);
+        Exit;
+      end;
+    gaInstructionLimit:
+      begin
+        Result.ErrorType := 'InstructionLimitError';
+        Result.Message := Format('Execution exceeded instruction limit of %d',
+          [AEngine.MaxInstructions]);
+        Exit;
+      end;
+    gaMemoryLimit:
+      begin
+        { GocciaRunner's name for the refusal no script can catch (TGocciaMemoryLimitError) }
+        Result.ErrorType := 'MemoryLimitError';
+        Result.Message := ToWellFormedUTF16(AResult.ErrorText);
+        Exit;
+      end;
+    gaHostAbort:
+      begin
+        { the only host abort: the audit log could not be written (GocciaRunner's delivery error) }
+        Result.ErrorType := 'EGocciaCapabilityAuditDeliveryError';
+        Result.Message := ToWellFormedUTF16(AResult.ErrorText);
+        Exit;
+      end;
+  end;
+  if not AResult.ErrorIsError then
+  begin
+    { the old VM's text for a thrown value that is not an error (EGocciaBytecodeThrow) }
+    Result.ErrorType := 'Error';
+    Result.Message := 'Goccia VM throw';
+    Exit;
+  end;
+  Result.ErrorType := ToWellFormedUTF16(AResult.ErrorName);
+  if Result.ErrorType = '' then
+    Result.ErrorType := 'Error';
+  Result.Message := ToWellFormedUTF16(AResult.ErrorText);
+  if AResult.ErrorFile <> '' then
+    Result.FileName := UTF8Encode(AResult.ErrorFile);
+  { under --hide-paths the file is named as a diagnostic names it (Goccia.DiagnosticPaths) }
+  Result.FileName := HiddenDiagnosticPath(Result.FileName, UTF8Encode(AEngine.DiagnosticPathRoot));
+  Result.Line := AResult.ErrorLine;
+  Result.Column := AResult.ErrorColumn;
 end;
 
 end.

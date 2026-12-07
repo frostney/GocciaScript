@@ -79,6 +79,9 @@ type
     FailedTests: array of string;
     { a file that did not load or run its suites: why (also printed on stderr) }
     ErrorMessage: string;
+    { the structured error for a failed Engine.Run (ErrorInfoOf): type, message, line, column and fileName }
+    HasErrorInfo: Boolean;
+    ErrorInfo: TCLIJSONErrorInfo;
     { its diagnostic was printed already (the code frame of a file that threw) }
     Reported: Boolean;
     CompileNanoseconds, ExecuteNanoseconds, TotalNanoseconds: Int64;
@@ -820,6 +823,8 @@ begin
       else
       begin
         Err := RunResult.ErrorMessage;
+        Res.ErrorInfo := ErrorInfoOf(FileName, RunResult, Engine);
+        Res.HasErrorInfo := True;
         { a file that threw is reported as GocciaRunner reports it: the error, its suggestion and a code frame }
         if not IsJsonOutput and (RunResult.Aborted = gaNone) then
         begin
@@ -1366,6 +1371,8 @@ var
       Timing.TotalTimeNanoseconds := FResults[K].TotalNanoseconds;
       if FResults[K].ErrorMessage = '' then
         ErrorJSON := 'null'
+      else if FResults[K].HasErrorInfo then
+        ErrorJSON := BuildCLIErrorObjectJSON(FResults[K].ErrorInfo)
       else
       begin
         ErrorInfo := DefaultCLIJSONErrorInfo;

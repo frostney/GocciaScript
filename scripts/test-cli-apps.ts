@@ -9128,6 +9128,238 @@ await section("TestRunner: --output=compact-json omits build, memory, stdout, st
   }
 });
 
+await section("TestRunner: --output=json reports compile error type and position matching GocciaRunner...", async () => {
+  const tmp = makeNativeTmp();
+  try {
+    const cases: Array<{
+      name: string;
+      relPath: string;
+      source: string;
+      extraArgs?: string[];
+      expectedType: string;
+      expectedLine: number;
+      expectedColumn: number;
+    }> = [
+      {
+        name: "parser error",
+        relPath: "parse-error.test.js",
+        source: [
+          'describe("d", () => { test("t", () => { expect(1).toBe(1); }); });',
+          "const a = ;",
+          "",
+        ].join("\n"),
+        expectedType: "SyntaxError",
+        expectedLine: 2,
+        expectedColumn: 11,
+      },
+      {
+        name: "compiler early error (two constructors)",
+        relPath: "two-constructors.test.js",
+        source: [
+          'describe("d", () => { test("t", () => { expect(1).toBe(1); }); });',
+          "class C {",
+          "  constructor() {}",
+          "  constructor() {}",
+          "}",
+          "",
+        ].join("\n"),
+        expectedType: "SyntaxError",
+        expectedLine: 4,
+        expectedColumn: 3,
+      },
+      {
+        name: "compiler early error (duplicate parameter)",
+        relPath: "duplicate-param.test.js",
+        source: [
+          'describe("d", () => { test("t", () => { expect(1).toBe(1); }); });',
+          "const f = (a, a) => a;",
+          "",
+        ].join("\n"),
+        expectedType: "SyntaxError",
+        expectedLine: 2,
+        expectedColumn: 11,
+      },
+      {
+        name: "compiler early error (invalid assignment target)",
+        relPath: "invalid-assignment.test.js",
+        source: [
+          'describe("d", () => { test("t", () => { expect(1).toBe(1); }); });',
+          "1 = 2;",
+          "",
+        ].join("\n"),
+        expectedType: "SyntaxError",
+        expectedLine: 2,
+        expectedColumn: 1,
+      },
+      {
+        name: "subdirectory file",
+        relPath: join("nested", "sub-parse.test.js"),
+        source: "const a = ;\n",
+        expectedType: "SyntaxError",
+        expectedLine: 1,
+        expectedColumn: 11,
+      },
+      {
+        name: "module parser error",
+        relPath: "module-parse.test.js",
+        source: [
+          "export const x = 1;",
+          "const a = ;",
+          "",
+        ].join("\n"),
+        extraArgs: ["--source-type=module"],
+        expectedType: "SyntaxError",
+        expectedLine: 2,
+        expectedColumn: 11,
+      },
+      {
+        name: "module compiler early error",
+        relPath: "module-early.test.js",
+        source: [
+          "export class C {",
+          "  constructor() {}",
+          "  constructor() {}",
+          "}",
+          "",
+        ].join("\n"),
+        extraArgs: ["--source-type=module"],
+        expectedType: "SyntaxError",
+        expectedLine: 3,
+        expectedColumn: 3,
+      },
+      {
+        name: "non-ASCII file name",
+        relPath: "café-parse.test.js",
+        source: "const a = ;\n",
+        expectedType: "SyntaxError",
+        expectedLine: 1,
+        expectedColumn: 11,
+      },
+    ];
+
+    mkdirSync(join(tmp, "nested"), { recursive: true });
+    for (const c of cases) {
+      writeFileSync(join(tmp, c.relPath), c.source);
+    }
+
+    for (const c of cases) {
+      const extraArgs = c.extraArgs ?? [];
+      for (const outputFlag of ["--output=json", "--output=compact-json"]) {
+        const trProc = Bun.spawnSync(
+          [resolve(TESTRUNNER), ...extraArgs, c.relPath, "--no-progress", outputFlag],
+          { cwd: tmp, stdout: "pipe", stderr: "pipe" },
+        );
+        if (trProc.exitCode === 0)
+          throw new Error(`TestRunner (${c.name}, ${outputFlag}) should exit non-zero, got 0`);
+        const runnerProc = Bun.spawnSync(
+          [resolve(RUNNER), ...extraArgs, c.relPath, outputFlag],
+          { cwd: tmp, stdout: "pipe", stderr: "pipe" },
+        );
+        if (runnerProc.exitCode === 0)
+          throw new Error(`Runner (${c.name}, ${outputFlag}) should exit non-zero, got 0`);
+
+        const trJson = JSON.parse(trProc.stdout.toString());
+        const runnerJson = JSON.parse(runnerProc.stdout.toString());
+        const trEntry = trJson.files?.[0];
+        const trResult = trJson.results?.[0];
+        const runnerError = runnerJson.files?.[0]?.error;
+
+        if (trJson.ok !== false || trJson.failed !== 1 || trJson.totalTests !== 1)
+          throw new Error(`TestRunner (${c.name}, ${outputFlag}) unexpected counts: ${JSON.stringify(trJson)}`);
+        if (trEntry?.error?.type !== c.expectedType ||
+            trEntry?.error?.line !== c.expectedLine ||
+            trEntry?.error?.column !== c.expectedColumn ||
+            trEntry?.error?.fileName !== c.relPath)
+          throw new Error(
+            `TestRunner (${c.name}, ${outputFlag}) error mismatch: got ${JSON.stringify(trEntry?.error)}, ` +
+              `expected type=${c.expectedType} line=${c.expectedLine} col=${c.expectedColumn} fileName=${c.relPath}`,
+          );
+        if (JSON.stringify(trEntry?.error) !== JSON.stringify(runnerError))
+          throw new Error(
+            `TestRunner (${c.name}, ${outputFlag}) error diverged from GocciaRunner: ` +
+              `testrunner=${JSON.stringify(trEntry?.error)} runner=${JSON.stringify(runnerError)}`,
+          );
+        if (JSON.stringify(trResult?.error) !== JSON.stringify(runnerError))
+          throw new Error(
+            `TestRunner (${c.name}, ${outputFlag}) results[0].error diverged from GocciaRunner: ` +
+              `testrunner=${JSON.stringify(trResult?.error)} runner=${JSON.stringify(runnerError)}`,
+          );
+        if (typeof trEntry?.errorMessage !== "string" || trEntry.errorMessage.length === 0)
+          throw new Error(`TestRunner (${c.name}, ${outputFlag}) missing errorMessage: ${JSON.stringify(trEntry)}`);
+        if (!Array.isArray(trEntry?.failedTests) || trEntry.failedTests.length !== 1 ||
+            trEntry.failedTests[0] !== `${c.relPath}: ${trEntry.errorMessage}`)
+          throw new Error(`TestRunner (${c.name}, ${outputFlag}) unexpected failedTests: ${JSON.stringify(trEntry?.failedTests)}`);
+      }
+    }
+
+    // Absolute path and --hide-paths match GocciaRunner field for field.
+    const absFile = join(tmp, "parse-error.test.js");
+    for (const [label, extraArgs, expectedFileName] of [
+      ["absolute path", [], absFile],
+      ["--hide-paths on absolute path", ["--hide-paths"], "parse-error.test.js"],
+    ] as const) {
+      const trProc = Bun.spawnSync(
+        [resolve(TESTRUNNER), ...extraArgs, absFile, "--no-progress", "--output=json"],
+        { cwd: tmp, stdout: "pipe", stderr: "pipe" },
+      );
+      const runnerProc = Bun.spawnSync(
+        [resolve(RUNNER), ...extraArgs, absFile, "--output=json"],
+        { cwd: tmp, stdout: "pipe", stderr: "pipe" },
+      );
+      const trJson = JSON.parse(trProc.stdout.toString());
+      const runnerJson = JSON.parse(runnerProc.stdout.toString());
+      const trError = trJson.files?.[0]?.error;
+      const runnerError = runnerJson.files?.[0]?.error;
+      if (trError?.fileName !== expectedFileName || JSON.stringify(trError) !== JSON.stringify(runnerError))
+        throw new Error(
+          `TestRunner (${label}) error mismatch: testrunner=${JSON.stringify(trError)} runner=${JSON.stringify(runnerError)}`,
+        );
+    }
+
+    // Multiple files in one directory where only one fails to compile (with -P and without).
+    const multiDir = join(tmp, "multi");
+    mkdirSync(multiDir, { recursive: true });
+    writeFileSync(join(multiDir, "a-good.test.js"), 'test("ok", () => { expect(1).toBe(1); });\n');
+    writeFileSync(join(multiDir, "b-broken.test.js"), 'test("t", () => { expect(1).toBe(1); });\nconst a = ;\n');
+    for (const extraArgs of [[], ["-P"]]) {
+      const trProc = Bun.spawnSync(
+        [resolve(TESTRUNNER), ...extraArgs, "multi", "--no-progress", "--output=json"],
+        { cwd: tmp, stdout: "pipe", stderr: "pipe" },
+      );
+      if (trProc.exitCode === 0)
+        throw new Error(`TestRunner (multi ${extraArgs.join(" ")}) should exit non-zero, got 0`);
+      const trJson = JSON.parse(trProc.stdout.toString());
+      if (trJson.passed !== 1 || trJson.failed !== 1 || trJson.totalFiles !== 2)
+        throw new Error(`TestRunner (multi ${extraArgs.join(" ")}) unexpected totals: ${JSON.stringify(trJson)}`);
+      const badFile = trJson.files?.find((f: any) => String(f.fileName).endsWith("b-broken.test.js"));
+      const goodFile = trJson.files?.find((f: any) => String(f.fileName).endsWith("a-good.test.js"));
+      if (goodFile?.ok !== true || goodFile?.error !== null)
+        throw new Error(`TestRunner (multi ${extraArgs.join(" ")}) good file should stay ok: ${JSON.stringify(goodFile)}`);
+      if (badFile?.error?.type !== "SyntaxError" || badFile?.error?.line !== 2 ||
+          badFile?.error?.column !== 11 || badFile?.error?.fileName !== badFile?.fileName)
+        throw new Error(`TestRunner (multi ${extraArgs.join(" ")}) bad file error mismatch: ${JSON.stringify(badFile?.error)}`);
+    }
+
+    // Host-side failure before Engine.Run keeps files[0].error.message populated from errorMessage.
+    const goodFile = join(tmp, "host-setup-fallback.test.js");
+    writeFileSync(goodFile, 'test("ok", () => { expect(1).toBe(1); });\n');
+    const badGlobals = join(tmp, "missing-globals.json");
+    const setupProc = Bun.spawnSync(
+      [resolve(TESTRUNNER), goodFile, `--globals=${badGlobals}`, "--no-progress", "--output=json"],
+      { cwd: tmp, stdout: "pipe", stderr: "pipe" },
+    );
+    if (setupProc.exitCode === 0)
+      throw new Error("TestRunner host-setup failure should exit non-zero, got 0");
+    const setupJson = JSON.parse(setupProc.stdout.toString());
+    const setupEntry = setupJson.files?.[0];
+    if (typeof setupEntry?.errorMessage !== "string" || setupEntry.errorMessage.length === 0 ||
+        setupEntry?.error?.message !== setupEntry.errorMessage)
+      throw new Error(`TestRunner host-setup failure should preserve error.message: ${JSON.stringify(setupEntry)}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
 // -- Source maps (Loader) -------------------------------------------------------
 
 await section("Loader: source maps...", async () => {
