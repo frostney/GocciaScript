@@ -59,4 +59,18 @@ describe("URL.prototype.searchParams", () => {
     expect(url.searchParams.get("?a")).toBe("b");
     expect(url.searchParams.toString()).toBe("%3Fa=b&c=d");
   });
+
+  test("preserves U+FFFE and U+FFFF in a query name and value", () => {
+    const url = new URL("http://h/?%EF%BF%BF=%EF%BF%BE&a=\uFFFF");
+    expect([...url.searchParams.keys()]).toEqual(["\uFFFF", "a"]);
+    expect(url.searchParams.get("\uFFFF")).toBe("\uFFFE");
+    expect(url.searchParams.get("a")).toBe("\uFFFF");
+  });
+
+  test("setting url.search preserves U+FFFE and U+FFFF in searchParams", () => {
+    const url = new URL("http://h/");
+    url.search = "?a=\uFFFF&b=\uFFFE";
+    expect(url.searchParams.get("a")).toBe("\uFFFF");
+    expect(url.searchParams.get("b")).toBe("\uFFFE");
+  });
 });

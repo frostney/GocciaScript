@@ -389,11 +389,6 @@ begin
   Result := UTF8Encode(S);
 end;
 
-function FromU8(const S: RawByteString): TValue;
-begin
-  Result := StrFromUnicode(UTF8Decode(S));
-end;
-
 { the array at the temp root Slot, with V pushed (V rooted by the caller or a primitive) }
 procedure PushAt(Slot: Integer; V: TValue);
 begin
@@ -424,17 +419,17 @@ var Slot: Integer;
 begin
   PushRoot(MkPtr(NewArray(0, URL_RECORD_LENGTH)));
   Slot := TempTop - 1;
-  PushAt(Slot, FromU8(R.Scheme));
-  PushAt(Slot, FromU8(R.Username));
-  PushAt(Slot, FromU8(R.Password));
-  PushAt(Slot, FromU8(R.Host));
+  PushAt(Slot, StrFromUnicode(R.Scheme));
+  PushAt(Slot, StrFromUnicode(R.Username));
+  PushAt(Slot, StrFromUnicode(R.Password));
+  PushAt(Slot, StrFromUnicode(R.Host));
   PushAt(Slot, MkBool(R.HasNullHost));
   PushAt(Slot, MkInt(R.Port));
-  PushAt(Slot, FromU8(SerializePath(R)));
+  PushAt(Slot, StrFromUnicode(SerializePath(R)));
   PushAt(Slot, MkBool(R.HasOpaquePath));
-  PushAt(Slot, FromU8(R.Query));
+  PushAt(Slot, StrFromUnicode(R.Query));
   PushAt(Slot, MkBool(R.HasNullQuery));
-  PushAt(Slot, FromU8(R.Fragment));
+  PushAt(Slot, StrFromUnicode(R.Fragment));
   PushAt(Slot, MkBool(R.HasNullFragment));
   Result := RootAt(Slot);
   PopRoots(1);
@@ -559,7 +554,7 @@ begin
   R.Host := U8(ArgStr(Args, Argc, 2));
   R.HasNullHost := (Argc >= 3) and (Args[3] = VTrue);
   if Argc >= 4 then R.Port := Round(PrimitiveToNumber(Args[4])) else R.Port := URL_NULL_PORT;
-  Res := FromU8(SerializeOrigin(R));
+  Res := StrFromUnicode(SerializeOrigin(R));
   Result := True;
 end;
 
@@ -567,7 +562,7 @@ end;
   setters set it }
 function Host_URLEncodeUserinfo(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
-  Res := FromU8(PercentEncodeForUserinfo(U8(ArgStr(Args, Argc, 1))));
+  Res := StrFromUnicode(PercentEncodeForUserinfo(U8(ArgStr(Args, Argc, 1))));
   Result := True;
 end;
 
@@ -580,8 +575,8 @@ begin
   Slot := TempTop - 1;
   for I := 0 to High(Names) do
   begin
-    PushAt(Slot, FromU8(Names[I]));
-    PushAt(Slot, FromU8(Values[I]));
+    PushAt(Slot, StrFromUnicode(Names[I]));
+    PushAt(Slot, StrFromUnicode(Values[I]));
   end;
   Res := RootAt(Slot);
   PopRoots(1);
@@ -590,7 +585,7 @@ end;
 
 function Host_FormSerialize(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
-  Res := FromU8(SerializeFormEncoded(U8(ArgStr(Args, Argc, 1)), U8(ArgStr(Args, Argc, 2))));
+  Res := StrFromUnicode(SerializeFormEncoded(U8(ArgStr(Args, Argc, 1)), U8(ArgStr(Args, Argc, 2))));
   Result := True;
 end;
 
@@ -3266,7 +3261,7 @@ begin
   except
     on E: EGocciaASTSyntaxError do Exit(ThrowError('SyntaxError', UTF8Decode(E.Message)));
   end;
-  Res := FromU8(Json);
+  Res := StrFromUnicode(Json);
   Result := True;
 end;
 
