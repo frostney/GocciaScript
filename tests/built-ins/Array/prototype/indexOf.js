@@ -63,3 +63,60 @@ describe('Array.prototype.indexOf', () => {
     expect(() => Array.prototype.indexOf.call(undefined, 1)).toThrow(TypeError);
   });
 });
+
+describe.runIf(typeof Goccia !== "undefined")("indexOf across a collection", () => {
+  test('finds runtime-created string after prototype getter triggers GC and restores Array.prototype', () => {
+    for (const round of Array.from({ length: 10 }, (_, k) => k)) {
+      const arr = [, 's' + round, 2];
+      const proto = Object.create(Array.prototype, {
+        0: {
+          configurable: true,
+          get() {
+            Goccia.gc();
+            Object.setPrototypeOf(arr, Array.prototype);
+            return 0;
+          },
+        },
+      });
+      Object.setPrototypeOf(arr, proto);
+      expect(arr.indexOf('s' + round)).toBe(1);
+    }
+  });
+
+  test('finds runtime-created BigInt after prototype getter triggers GC and restores Array.prototype', () => {
+    for (const round of Array.from({ length: 10 }, (_, k) => k)) {
+      const arr = [, BigInt(round) + 100000000000000000000n, 2];
+      const proto = Object.create(Array.prototype, {
+        0: {
+          configurable: true,
+          get() {
+            Goccia.gc();
+            Object.setPrototypeOf(arr, Array.prototype);
+            return 0;
+          },
+        },
+      });
+      Object.setPrototypeOf(arr, proto);
+      expect(arr.indexOf(BigInt(round) + 100000000000000000000n)).toBe(1);
+    }
+  });
+
+  test('finds newly allocated object after prototype getter triggers GC and restores Array.prototype', () => {
+    for (const round of Array.from({ length: 10 }, (_, k) => k)) {
+      const target = { round };
+      const arr = [, target, 2];
+      const proto = Object.create(Array.prototype, {
+        0: {
+          configurable: true,
+          get() {
+            Goccia.gc();
+            Object.setPrototypeOf(arr, Array.prototype);
+            return 0;
+          },
+        },
+      });
+      Object.setPrototypeOf(arr, proto);
+      expect(arr.indexOf(target)).toBe(1);
+    }
+  });
+});

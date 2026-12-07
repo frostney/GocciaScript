@@ -86,3 +86,53 @@ describe('Array.prototype.concat', () => {
     expect(() => [1].concat(spreadable)).toThrow(TypeError);
   });
 });
+
+describe.runIf(typeof Goccia !== "undefined")("concat across a collection", () => {
+  test('spreads array when Symbol.isConcatSpreadable getter triggers GC and returns undefined', () => {
+    for (const round of Array.from({ length: 10 }, (_, k) => k)) {
+      const item = [round, round + 1];
+      Object.defineProperty(item, Symbol.isConcatSpreadable, {
+        configurable: true,
+        get() {
+          Goccia.gc();
+          return undefined;
+        },
+      });
+      expect([].concat(item)).toEqual([round, round + 1]);
+    }
+  });
+
+  // Sees the defect through one allocation layout only, so check it again when the size of an
+  // array record changes. A build with the defect ends the test runner with an access violation,
+  // not a failed assertion, once a new array lands exactly at the nursery address the argument's
+  // stale copy points to. The test assumes that a 5-element array is one 8-byte slot larger than
+  // a 4-element one (120 and 112 bytes today: a minimum capacity of four slots at most) and that
+  // a 4-element array is at most 24 slots long. Each padding array then moves the argument 8
+  // bytes against the stride of the getter's arrays, and one round in 14 lines the two up. With
+  // padding and getter arrays of the same size the test passes on a build with the defect, and
+  // so can other pairs of sizes (5 and 8 elements do today) or a stride past 192 bytes.
+  test('spreads array-like when length getter triggers GC and allocates arrays', () => {
+    const rounds = Array.from({ length: 24 }, (_, k) => k);
+    const padLists = rounds.map((n) => rounds.slice(0, n));
+    const churnIndices = Array.from({ length: 48 }, (_, k) => k);
+    let sink = null;
+    for (const round of rounds) {
+      Goccia.gc();
+      for (const p of padLists[round]) {
+        sink = [p, 1, 2, 3, 4];
+      }
+      const arrayLike = {
+        0: 'v' + round,
+        [Symbol.isConcatSpreadable]: true,
+        get length() {
+          Goccia.gc();
+          for (const i of churnIndices) {
+            sink = [i, i + 1, i + 2, i + 3];
+          }
+          return 1;
+        },
+      };
+      expect([].concat(arrayLike)).toEqual(['v' + round]);
+    }
+  });
+});
