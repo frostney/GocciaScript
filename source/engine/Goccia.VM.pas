@@ -4903,6 +4903,7 @@ begin
   if HintString then Result := ToPrimitiveHint(V, phString, Res) else Result := ToPrimitiveHint(V, phNumber, Res);
 end;
 
+{ 7.1.17 ToString }
 function ToStringV(V: TValue; var Res: TValue): Boolean;
 var P: TValue;
 begin

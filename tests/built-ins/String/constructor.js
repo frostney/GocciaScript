@@ -166,12 +166,6 @@ describe("String constructor", () => {
     Goccia.gc();
     const obj = { toString: fn };
     expect(() => String(obj)).toThrow(TypeError);
-    let message = "";
-    try {
-      String(obj);
-    } catch (e) {
-      message = e.message;
-    }
-    expect(message).toContain("Symbol");
+    expect(() => String(obj)).toThrow("Symbol");
   });
 });

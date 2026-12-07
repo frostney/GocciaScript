@@ -77,6 +77,8 @@ const churn = (n) => {
 };
 for (let k = 0; k < 12; k++) {
   for (let q = 0; q < 220; q++) {
+    // Never read: it only moves where the next allocations fall, so that some round's conversion meets the reused
+    // address. Without it this part finds nothing.
     const pad = "a".repeat(4 * k);
     const obj = {
       toString() {
