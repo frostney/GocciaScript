@@ -636,35 +636,13 @@ begin
   Result := True;
 end;
 
-{ the UTF-8 bytes of N code units at P, as TextEncoder encodes them (a lone surrogate: U+FFFD's three) }
-function Utf8Count(P: PWideChar; N: Integer): Int64;
-var I: Integer; C: Word;
-begin
-  Result := 0;
-  I := 0;
-  while I < N do
-  begin
-    C := Word(P[I]);
-    if C < $80 then Inc(Result)
-    else if C < $800 then Inc(Result, 2)
-    else if (C >= $D800) and (C <= $DBFF) and (I + 1 < N) and (Word(P[I + 1]) >= $DC00) and
-      (Word(P[I + 1]) <= $DFFF) then
-    begin
-      Inc(Result, 4);
-      Inc(I);
-    end
-    else Inc(Result, 3);
-    Inc(I);
-  end;
-end;
-
 { utf8Length(s): s's bytes in UTF-8 }
 function Host_Utf8Length(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var S: PStr;
 begin
   if (Argc < 1) or not IsString(Args[1]) then Exit(ThrowTypeError('utf8Length: the argument is not a string'));
   S := StrOf(Args[1]);
-  Res := MkNumber(Utf8Count(StrChars(S), S^.Len));
+  Res := MkNumber(UTF8CharsLength(StrChars(S), S^.Len));
   Result := True;
 end;
 
@@ -677,7 +655,7 @@ end;
 { utf8Write(s, bytes, at): s in UTF-8 into the Uint8Array bytes from index at, whole characters while they fit
   (WHATWG Encoding's encodeInto); [the code units read, the bytes written] }
 function Host_Utf8Write(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
-var S: PStr; O: PObj; P: PWideChar; D: PByte; N, I, Units, K: Integer; Room, W, At: Int64; C: Cardinal;
+var S: PStr; O: PObj; I, W, Room, At: Int64; Read: SizeInt;
 begin
   if (Argc < 3) or not IsString(Args[1]) or not IsByteArray(Args[2]) or not IsNumber(Args[3]) then
     Exit(ThrowTypeError('utf8Write: the arguments are not a string, a byte array and an index'));
@@ -687,41 +665,12 @@ begin
   if ViewImmutable(O) then Exit(ThrowTypeError('Cannot write to a view of an immutable ArrayBuffer'));
   At := Trunc(NumOf(Args[3]));
   if TAOutOfBounds(O) or (At < 0) or (At > TALength(O)) then Room := 0 else Room := TALength(O) - At;
-  P := StrChars(S);
-  N := S^.Len;
-  W := 0;
   I := 0;
+  W := 0;
   if Room > 0 then
   begin
-    D := TAData(O) + At;
-    while I < N do
-    begin
-      C := Word(P[I]);
-      Units := 1;
-      if (C >= $D800) and (C <= $DBFF) and (I + 1 < N) and (Word(P[I + 1]) >= $DC00) and (Word(P[I + 1]) <= $DFFF) then
-      begin
-        C := $10000 + ((C - $D800) shl 10) + (Word(P[I + 1]) - $DC00);
-        Units := 2;
-      end
-      else if (C >= $D800) and (C <= $DFFF) then C := $FFFD;
-      if C < $80 then K := 1 else if C < $800 then K := 2 else if C < $10000 then K := 3 else K := 4;
-      if W + K > Room then Break;
-      case K of
-        1: D[W] := C;
-        2: begin D[W] := $C0 or (C shr 6); D[W + 1] := $80 or (C and 63); end;
-        3:
-          begin
-            D[W] := $E0 or (C shr 12); D[W + 1] := $80 or ((C shr 6) and 63); D[W + 2] := $80 or (C and 63);
-          end;
-      else
-        begin
-          D[W] := $F0 or (C shr 18); D[W + 1] := $80 or ((C shr 12) and 63); D[W + 2] := $80 or ((C shr 6) and 63);
-          D[W + 3] := $80 or (C and 63);
-        end;
-      end;
-      Inc(W, K);
-      Inc(I, Units);
-    end;
+    W := WriteUTF8Chars(StrChars(S), S^.Len, TAData(O) + At, SizeInt(Room), Read);
+    I := Read;
   end;
   PushRoot(MkPtr(NewArray(0, 2)));
   PushAt(TempTop - 1, MkNumber(I));
