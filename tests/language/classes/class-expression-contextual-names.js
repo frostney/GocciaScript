@@ -2,7 +2,7 @@
 description: >
   Class expressions accept contextual identifier names such as from and as
   while keeping anonymous class expressions working in all expression positions.
-features: [classes]
+features: [classes, decorators]
 ---*/
 
 describe("class expression contextual names", () => {
@@ -102,6 +102,21 @@ describe("class expression contextual names", () => {
       }
     }();
     expect(instance.tag()).toBe("as");
+  });
+
+  test("decorated class expression named from sets its name and binds it inside the class", () => {
+    const seen = [];
+    const record = (value, context) => {
+      seen.push(context.name);
+    };
+    const C = @record class from {
+      static self() {
+        return from;
+      }
+    };
+    expect(C.name).toBe("from");
+    expect(C.self()).toBe(C);
+    expect(seen).toEqual(["from"]);
   });
 
   test("class declarations named from and as continue to work", () => {

@@ -3,7 +3,7 @@ description: >
   TypeScript class expressions accept contextual names with type parameters,
   extends, implements, and assertions, while keeping anonymous generic class
   expressions working.
-features: [classes, type-annotations]
+features: [classes, types-as-comments]
 ---*/
 
 interface Tagged {

@@ -3799,6 +3799,21 @@ console.log("Strict mode rejects eval and arguments as BindingIdentifiers...");
 console.log("Class expression reserved-word names...");
 {
   const cases: ReadonlyArray<readonly [string, string, string, number, readonly string[]]> = [
+    // the declaration's diagnostics, which each expression case below matches
+    [
+      "class static {}\n",
+      "class declaration named static",
+      "Strict mode code must not bind reserved word 'static'",
+      7,
+      [],
+    ],
+    [
+      "class enum {}\n",
+      "class declaration named enum",
+      "Expected class name",
+      7,
+      [],
+    ],
     [
       "const C = class static {};\n",
       "class expression named static",
