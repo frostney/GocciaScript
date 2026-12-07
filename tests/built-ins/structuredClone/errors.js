@@ -185,3 +185,28 @@ test("clones a DOMException without invoking a name accessor", () => {
   expect(clone.name).toBe("AbortError");
   expect(clone.code).toBe(20);
 });
+
+test("clones a DOMException from the strings its arguments converted to", () => {
+  let messageCalls = 0;
+  let nameCalls = 0;
+  const original = new DOMException(
+    { toString() { messageCalls++; return "M" + messageCalls; } },
+    { toString() { nameCalls++; return "AbortError"; } },
+  );
+  const clone = structuredClone(original);
+  expect(messageCalls).toBe(1);
+  expect(nameCalls).toBe(1);
+  expect(clone.message).toBe("M1");
+  expect(clone.name).toBe("AbortError");
+  expect(clone.code).toBe(20);
+});
+
+test("clones a DOMException with the message and name it was constructed with after both are reassigned", () => {
+  const original = new DOMException("orig", "AbortError");
+  original.message = "changed";
+  original.name = "NotFoundError";
+  const clone = structuredClone(original);
+  expect(clone.message).toBe("orig");
+  expect(clone.name).toBe("AbortError");
+  expect(clone.code).toBe(20);
+});

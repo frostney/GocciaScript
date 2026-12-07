@@ -70,6 +70,16 @@ describe("DOMException constructor", () => {
     expect(e.stack.split("\n")[0]).toContain("M1");
   });
 
+  test("converts message and name with the string hint", () => {
+    const e = new DOMException(
+      { toString() { return "from toString"; }, valueOf() { return "from valueOf"; } },
+      { toString() { return "NotFoundError"; }, valueOf() { return "AbortError"; } },
+    );
+    expect(e.message).toBe("from toString");
+    expect(e.name).toBe("NotFoundError");
+    expect(e.code).toBe(8);
+  });
+
   test("throws message conversion error without converting name when both throw", () => {
     const order = [];
     let caught;
