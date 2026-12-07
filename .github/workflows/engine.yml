@@ -368,6 +368,12 @@ jobs:
             -obuild/consecutive-engines-gcstress-test scripts/engine/consecutive-engines-gcstress-test.pas
           timeout 120 build/consecutive-engines-gcstress-test
 
+      - name: Constructing a class with fields survives a single collection at each of its allocations
+        run: |
+          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+            -obuild/new-field-init-collection-test scripts/engine/new-field-init-collection-test.pas
+          timeout 120 build/new-field-init-collection-test
+
       - name: An embedder keeps compiled modules and a hit runs as a compile from source does
         run: |
           fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine -Fusource/shared \
