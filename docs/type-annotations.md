@@ -143,6 +143,10 @@ const colors = ["red", "green"] as const satisfies Array<string>;
 const names = new Map<string, string>();
 
 // Class annotations: field types, generics, implements, access modifiers.
+// An `implements` clause takes one or more comma-separated interface names
+// (simple or qualified, with optional type arguments) followed by `{`. Strict-
+// mode reserved words, empty lists, trailing commas, and anything else before
+// `{` (such as a statement or a following `extends`) are `SyntaxError`s.
 // An anonymous class, whether a class expression or `export default class`,
 // may carry an `implements` clause too:
 // `const C = class implements Container {}` and

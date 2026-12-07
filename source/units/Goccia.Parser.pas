@@ -789,6 +789,7 @@ type
     function ExportDeclaration(
       const ALeadingDecorators: TGocciaDecoratorList;
       const ALeadingStart: TGocciaToken): TGocciaStatement;
+    function CollectImplementsClause: string;
     function ParseClassBody(const AClassName: string): TGocciaClassDefinition;
     function ParseClassBodyImpl(const AClassName: string): TGocciaClassDefinition;
     function UsingStatement: TGocciaStatement;
@@ -11016,6 +11017,238 @@ begin
   AFieldMark := Length(AFieldOrder);
 end;
 
+// Reads a class's `implements` clause after the `implements` keyword: one or
+// more type references (an identifier or qualified name, with optional type
+// arguments) separated by commas, followed by the class body's `{`. Raises a
+// SyntaxError at the first token that does not fit so code after `implements`
+// (a statement, a call, an `extends` clause, or a strict-mode reserved word)
+// is never silently erased with the clause.
+function TGocciaParser.CollectImplementsClause: string;
+const
+  INITIAL_BRACKET_CAPACITY = 16;
+type
+  TImplementsBracket = (ibAngle, ibParenthesis, ibBracket, ibBrace);
+var
+  Buffer: TStringBuffer;
+  Token: TGocciaToken;
+  AfterComma: Boolean;
+  TypeReferenceStart: Integer;
+
+  procedure AppendLexeme(const ALexeme: string);
+  begin
+    if Buffer.Length > 0 then
+      Buffer.AppendChar(' ');
+    Buffer.Append(ALexeme);
+  end;
+
+  // The source text from AFirst to ALast, matching CollectTypeAnnotationTokens.
+  function LiteralTypeText(const AFirst, ALast: TGocciaToken): string;
+  begin
+    Result := AFirst.Span.Cover(ALast.Span).Text;
+    if Result = '' then
+      Result := '"' + StringReplace(StringReplace(AFirst.Lexeme, '\', '\\',
+        [rfReplaceAll]), '"', '\"', [rfReplaceAll]) + '"';
+  end;
+
+  procedure ConsumeTypeArguments(const ATypeReferenceStart: Integer);
+  var
+    Stack: array of TImplementsBracket;
+    StackCount: Integer;
+    TemplateStart, ConsecutiveAngles, J, NewCapacity: Integer;
+    PreviousType: TGocciaTokenType;
+    Current: TGocciaToken;
+
+    procedure PushBracket(const ABracket: TImplementsBracket);
+    begin
+      if StackCount = Length(Stack) then
+      begin
+        if StackCount = 0 then
+          NewCapacity := INITIAL_BRACKET_CAPACITY
+        else
+          NewCapacity := StackCount * 2;
+        SetLength(Stack, NewCapacity);
+      end;
+      Stack[StackCount] := ABracket;
+      Inc(StackCount);
+    end;
+
+    procedure CloseBracket(const ABracket: TImplementsBracket;
+      const AToken: TGocciaToken);
+    begin
+      J := StackCount - 1;
+      // An unclosed `<` inside brackets can be a comparison in a computed key.
+      while (J >= 0) and (Stack[J] = ibAngle) do
+        Dec(J);
+      if (J >= 0) and (Stack[J] = ABracket) then
+      begin
+        StackCount := J;
+        Exit;
+      end;
+      raise TGocciaSyntaxError.Create(
+        Format('Unexpected "%s" in type arguments', [AToken.Lexeme]),
+        AToken.Line, AToken.Column, FFileName, FSourceLines,
+        SSuggestTypeExpected);
+    end;
+
+    function CountTopAngles: Integer;
+    begin
+      Result := 0;
+      while (Result < StackCount) and
+            (Stack[StackCount - 1 - Result] = ibAngle) do
+        Inc(Result);
+    end;
+
+  begin
+    AppendLexeme(Advance.Lexeme); // '<'
+    Stack := nil;
+    StackCount := 0;
+    PushBracket(ibAngle);
+    PreviousType := gttLess;
+
+    while StackCount > 0 do
+    begin
+      Current := Peek;
+      ConsecutiveAngles := CountTopAngles;
+      if SplitGreaterInTypeSyntax(ConsecutiveAngles, True) then
+        Current := Peek;
+
+      if Current.TokenType = gttEOF then
+        raise TGocciaSyntaxError.Create('Expected ">" after type arguments',
+          Current.Line, Current.Column, FFileName, FSourceLines,
+          SSuggestTypeExpected);
+
+      if (ConsecutiveAngles > 0) and (PreviousType = gttLess) and
+         (Current.TokenType in [gttGreater, gttRightShift,
+           gttUnsignedRightShift]) then
+        raise TGocciaSyntaxError.Create('Type argument list cannot be empty',
+          Current.Line, Current.Column, FFileName, FSourceLines,
+          SSuggestTypeExpected);
+
+      if (StackCount = 1) and (PreviousType = gttComma) and
+         (Current.TokenType = gttGreater) then
+        raise TGocciaSyntaxError.Create('Expected a type after ","',
+          Current.Line, Current.Column, FFileName, FSourceLines,
+          SSuggestTypeExpected);
+
+      if (StackCount = 1) and (Current.TokenType = gttSemicolon) then
+        raise TGocciaSyntaxError.Create('Expected ">" after type arguments',
+          Current.Line, Current.Column, FFileName, FSourceLines,
+          SSuggestTypeExpected);
+
+      if (Current.TokenType = gttTemplate) or
+         (Current.TokenType = gttTemplateHead) then
+      begin
+        TemplateStart := FCurrent;
+        SkipTemplateLiteral;
+        if FCurrent > TemplateStart then
+          AppendLexeme('`' + StringReplace(StringReplace(
+            LiteralTypeText(FTokens[TemplateStart], FTokens[FCurrent - 1]),
+            '\', '\\', [rfReplaceAll]), '`', '\`', [rfReplaceAll]) + '`');
+        PreviousType := gttTemplate;
+        Continue;
+      end;
+
+      case Current.TokenType of
+        gttLess: PushBracket(ibAngle);
+        gttLeftParen: PushBracket(ibParenthesis);
+        gttLeftBracket: PushBracket(ibBracket);
+        gttLeftBrace: PushBracket(ibBrace);
+        gttRightParen: CloseBracket(ibParenthesis, Current);
+        gttRightBracket: CloseBracket(ibBracket, Current);
+        gttRightBrace: CloseBracket(ibBrace, Current);
+        gttGreater:
+          if ConsecutiveAngles >= 1 then
+            Dec(StackCount);
+        gttRightShift:
+          if ConsecutiveAngles >= 2 then
+            Dec(StackCount, 2);
+        gttUnsignedRightShift:
+          if ConsecutiveAngles >= 3 then
+            Dec(StackCount, 3);
+      end;
+
+      if Current.TokenType = gttString then
+        AppendLexeme(LiteralTypeText(Current, Current))
+      else
+        AppendLexeme(Current.Lexeme);
+      PreviousType := Current.TokenType;
+      Advance;
+    end;
+
+    ValidateTypeSyntaxTokens(ATypeReferenceStart, FCurrent);
+  end;
+
+begin
+  Buffer := TStringBuffer.Create;
+  AfterComma := False;
+
+  while True do
+  begin
+    Token := PeekWithLexicalGoal(glgInputElementDiv);
+    if Token.TokenType = gttLet then
+      RaiseReservedWordError(Token,
+        'Strict mode code must not use reserved word ''',
+        ''' as an identifier');
+    if not IsIdentifierBindingToken(Token.TokenType) then
+    begin
+      if AfterComma then
+        raise TGocciaSyntaxError.Create('Expected interface name after ","',
+          Token.Line, Token.Column, FFileName, FSourceLines,
+          SSuggestProvideImplementsName)
+      else
+        raise TGocciaSyntaxError.Create(
+          'Expected interface name after "implements"',
+          Token.Line, Token.Column, FFileName, FSourceLines,
+          SSuggestProvideImplementsName);
+    end;
+
+    TypeReferenceStart := FCurrent;
+    Token := Advance;
+    ValidateIdentifierReference(Token);
+    if (Token.Lexeme = KEYWORD_YIELD) or (Token.Lexeme = KEYWORD_LET) then
+      RaiseReservedWordError(Token,
+        'Strict mode code must not use reserved word ''',
+        ''' as an identifier');
+    if (Token.Lexeme = KEYWORD_AWAIT) and
+       ((FInAsyncFunction > 0) or (FStaticBlockFunctionDepth = FFunctionDepth)) then
+      raise TGocciaSyntaxError.Create('Unexpected reserved word "await"',
+        Token.Line, Token.Column, FFileName, FSourceLines);
+    AppendLexeme(Token.Lexeme);
+
+    while PeekWithLexicalGoal(glgInputElementDiv).TokenType = gttDot do
+    begin
+      AppendLexeme(Advance.Lexeme);
+      Token := PeekWithLexicalGoal(glgInputElementDiv);
+      if not IsIdentifierNameToken(Token.TokenType) then
+        raise TGocciaSyntaxError.Create('Expected interface name after "."',
+          Token.Line, Token.Column, FFileName, FSourceLines,
+          SSuggestPropertyNameIdentifier);
+      AppendLexeme(Advance.Lexeme);
+    end;
+
+    if PeekWithLexicalGoal(glgInputElementDiv).TokenType = gttLess then
+      ConsumeTypeArguments(TypeReferenceStart);
+
+    Token := PeekWithLexicalGoal(glgInputElementDiv);
+    if Token.TokenType = gttComma then
+    begin
+      AppendLexeme(Advance.Lexeme);
+      AfterComma := True;
+      Continue;
+    end;
+
+    if Token.TokenType <> gttLeftBrace then
+      raise TGocciaSyntaxError.Create(
+        'Expected "," or "{" after implemented interface',
+        Token.Line, Token.Column, FFileName, FSourceLines,
+        SSuggestOpenBraceClassBody);
+
+    Break;
+  end;
+
+  Result := Buffer.ToString;
+end;
+
 // ParseClassBody: a method's body allows super.x
 function TGocciaParser.ParseClassBody(const AClassName: string): TGocciaClassDefinition;
 var
@@ -11147,7 +11380,7 @@ begin
     begin
       Advance;
       TypeStart := FCurrent;
-      ClassImplementsClause := CollectTypeAnnotation([gttLeftBrace]);
+      ClassImplementsClause := CollectImplementsClause;
       AppendTypeRanges(ClassTypeRanges, TypeRangesBetween(tsImplements,
         TypeStart, FCurrent));
     end;

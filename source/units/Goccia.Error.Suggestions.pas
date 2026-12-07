@@ -64,6 +64,7 @@ const
   SSuggestProvideRestParameterName = 'Provide a name for the rest parameter (e.g., ...args)';
   SSuggestProvideClassName = 'Provide a name for the class';
   SSuggestProvideSuperclassName = 'Provide the name of the class to extend (e.g., class Foo extends Bar { ... })';
+  SSuggestProvideImplementsName = 'Provide the name of an interface to implement (e.g., class Foo implements Bar { ... })';
   SSuggestProvideGetterPropertyName = 'Provide the getter property name';
   SSuggestProvideSetterPropertyName = 'Provide the setter property name';
   SSuggestProvideImportName = 'Provide the name of the binding to import';
