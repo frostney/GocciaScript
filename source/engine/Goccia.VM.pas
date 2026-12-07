@@ -8817,7 +8817,8 @@ begin
   Inc(FrameTop);
   if ProfilingAny then ProfPush(False);
   if StackTop < Base + T^.MaxRegs then StackTop := Base + T^.MaxRegs;   { (never below the caller's registers: a collection scans them) }
-  if Assigned(T^.FieldInit) and not XPushFieldInit(VA) then Exit(-1);
+  { (the constructor from its frame, as after PushBytecodeFrame above, rather than a local copy) }
+  if Assigned(T^.FieldInit) and not XPushFieldInit(FrameAt(FrameTop - 1)^.Closure) then Exit(-1);
   Result := 2;
 end;
 
@@ -11396,7 +11397,10 @@ LReload:
               { 10.2.2 step 6.b InitializeInstanceElements before the body: the field initializer's frame goes above
                 the constructor's (which has not run yet), its result into its own first slot; its return resumes the
                 constructor at its entry, all in this Execute }
-              if Assigned(T^.FieldInit) and not T^.IsDerived and not XPushFieldInit(VA) then goto LThrow;
+              { (the constructor from its frame: the push can allocate, the arguments object or a rest array, and a
+                collection there moves a young constructor out from under VA) }
+              if Assigned(T^.FieldInit) and not T^.IsDerived and not XPushFieldInit(FrameAt(FrameTop - 1)^.Closure) then
+                goto LThrow;
               goto LReload;
             end;
             { native or bound constructor }

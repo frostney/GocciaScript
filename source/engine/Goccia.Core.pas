@@ -275,6 +275,12 @@ function IsCallable(V: TValue): Boolean; inline;
 { ---- heap ---- }
 var
   GCStress: Boolean = False;
+  { with GCStress: 0, a minor collection at every nursery allocation; N > 0, a single one at the Nth nursery
+    allocation from when it is set, after which GCStress goes off. Collecting at every allocation tenures each object
+    at the next one, so code that keeps a young object in a local across one allocation and uses it after (a stale
+    copy of a moved cell) never meets a collection that moves it; a sweep over N puts the one collection at each
+    point of a run while everything made before it is still young }
+  GCStressAt: Integer = 0;
   GCDescribeNative: function(P: Pointer): string = nil;   { names a function template in GC diagnostics }
   GCVerify: Boolean = False;
 threadvar
@@ -1319,6 +1325,15 @@ end;
 function OverCeiling(Size: SizeInt): Boolean; forward;
 function ShapesDueMajor: Boolean; forward;
 
+{ GCStress's collection is due at this allocation (GCStressAt counts down to its single one) }
+function GCStressDue: Boolean;
+begin
+  if GCStressAt <= 0 then Exit(True);
+  Dec(GCStressAt);
+  Result := GCStressAt = 0;
+  if Result then GCStress := False;
+end;
+
 function AllocCell(Size: SizeInt; Kind: Byte): PCell;
 var OldSize: SizeInt;
 begin
@@ -1352,7 +1367,7 @@ begin
       GCLimitHook;
     Exit;
   end;
-  if (NurseryTop + Size > NurseryLimit) or GCStress then
+  if (NurseryTop + Size > NurseryLimit) or (GCStress and GCStressDue) then
   begin
     CollectMinor;
     if (GCOldBytes - GCOldBytesAtMajor > Max(GCMajorFloor, GCOldBytesAtMajor * GCMajorGrowthPct div 100)) or
