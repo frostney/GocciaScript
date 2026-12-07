@@ -1,3 +1,5 @@
+import { fillNurseryLeaving, measureNurseryBytes } from "./helpers/nursery.js";
+
 describe("TypedArray.prototype.includes", () => {
   test("NaN handling with Float64Array", () => {
     const ta = new Float64Array([1, NaN, 3]);
@@ -41,6 +43,27 @@ describe("TypedArray.prototype.includes", () => {
     const ta = new TA([1n, 2n, 3n]);
     expect(ta.includes(2n)).toBe(true);
     expect(ta.includes(4n)).toBe(false);
+  });
+
+  const expectSearchValueSurvivesCollection = (TA) => {
+    const nursery = measureNurseryBytes();
+    const present = new TA([1001n, 2n]);
+    const absent = new TA([9999n, 2n]);
+    const baseValue = 1000n;
+    for (const leave of [0, 24, 48, 72]) {
+      fillNurseryLeaving(nursery, leave);
+      expect(present.includes(baseValue + 1n)).toBe(true);
+      fillNurseryLeaving(nursery, leave);
+      expect(absent.includes(baseValue + 1n)).toBe(false);
+    }
+  };
+
+  test("BigInt64Array preserves BigInt search value when element read triggers collection", () => {
+    expectSearchValueSurvivesCollection(BigInt64Array);
+  });
+
+  test("BigUint64Array preserves BigInt search value when element read triggers collection", () => {
+    expectSearchValueSurvivesCollection(BigUint64Array);
   });
 
   test("throws on detached buffer", () => {

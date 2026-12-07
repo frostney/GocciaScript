@@ -1,3 +1,5 @@
+import { fillNurseryLeaving, measureNurseryBytes } from "./helpers/nursery.js";
+
 describe("TypedArray.prototype.indexOf", () => {
   describe.each([Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array, Uint32Array, Float16Array, Float32Array, Float64Array])("%s", (TA) => {
     test("finds element", () => {
@@ -56,6 +58,27 @@ describe("TypedArray.prototype.indexOf", () => {
     expect(ta.indexOf(2n)).toBe(1);
     expect(ta.indexOf(4n)).toBe(-1);
     expect(ta.indexOf(2)).toBe(-1);
+  });
+
+  const expectSearchValueSurvivesCollection = (TA) => {
+    const nursery = measureNurseryBytes();
+    const present = new TA([1001n, 2n]);
+    const absent = new TA([9999n, 2n]);
+    const baseValue = 1000n;
+    for (const leave of [0, 24, 48, 72]) {
+      fillNurseryLeaving(nursery, leave);
+      expect(present.indexOf(baseValue + 1n)).toBe(0);
+      fillNurseryLeaving(nursery, leave);
+      expect(absent.indexOf(baseValue + 1n)).toBe(-1);
+    }
+  };
+
+  test("BigInt64Array preserves BigInt search value when element read triggers collection", () => {
+    expectSearchValueSurvivesCollection(BigInt64Array);
+  });
+
+  test("BigUint64Array preserves BigInt search value when element read triggers collection", () => {
+    expectSearchValueSurvivesCollection(BigUint64Array);
   });
 });
 
