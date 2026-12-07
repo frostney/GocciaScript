@@ -101,6 +101,19 @@ test("Object.getOwnPropertyDescriptor throws for undefined", () => {
   expect(() => Object.getOwnPropertyDescriptor(undefined, "foo")).toThrow(TypeError);
 });
 
+// Keeps the recommended-profile JS suite exercising a proxy trap that collects
+// and overwrites the proxy's old nursery slot with a fresh string. Each 32-unit
+// (64-byte) block forges a 64-bit little-endian packed TObj inside TStr.Chars:
+// unit 2 (byte 4) = 6 (TCellHeader.Kind = ckObject), units 20..23 (bytes 40..47)
+// = 0xFFFB000000000001 (pointer-tagged TObj.Aux1 pointing at address 1), and
+// unit 29 (byte 58) = 22 (TObj.OKind = okArgumentsOrd). This assumes today's
+// 64-bit TObj/TStr layouts, kind numbers, NaN-box pointer tag, and bump nursery
+// allocation: on a 64-bit build with the defect, dereferencing the forged Aux1
+// ends the runner with an access violation instead of failing an assertion.
+// On a 32-bit target (or after a layout change) this test still passes on a
+// correct build; scripts/engine/proxy-get-own-property-collection-test.pas and
+// scripts/engine/regress/array-define-length-value-moves.js guard the same fix
+// with a real mapped arguments object and no forged layout.
 test("Object.getOwnPropertyDescriptor on a proxy survives a collection in the trap", () => {
   let pattern = "";
   for (const w of Array.from({ length: 32 }, (_, k) => k)) {
@@ -113,6 +126,7 @@ test("Object.getOwnPropertyDescriptor on a proxy survives a collection in the tr
   const template = pattern + pattern + pattern + pattern;
   const target = { 0: "ok" };
   let keep = "";
+  let sink = null;
   const handler = {
     getOwnPropertyDescriptor() {
       Goccia.gc();
@@ -122,11 +136,10 @@ test("Object.getOwnPropertyDescriptor on a proxy survives a collection in the tr
   };
   for (const pad of Array.from({ length: 10 }, (_, k) => k)) {
     Goccia.gc();
-    const filler = pad === 0 ? null : "a".repeat(pad * 4) + "b";
+    sink = pad === 0 ? null : "a".repeat(pad * 4) + "b";
     const proxy = new Proxy(target, handler);
     const desc = Object.getOwnPropertyDescriptor(proxy, "0");
     expect(desc.value).toBe("ok");
-    expect(filler === null || filler.length > 0).toBe(true);
   }
-  expect(keep.length).toBe(template.length + 1);
+  if (sink === keep) throw new Error("unreachable");
 });

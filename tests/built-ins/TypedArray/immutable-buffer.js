@@ -77,27 +77,105 @@ describe("TypedArray over an immutable ArrayBuffer", () => {
     expect(u8[0]).toBe(10);
   });
 
-  const coarseIter = new Uint8Array(16384);
+  const coarseIter = new Uint8Array(4096);
   const mediumIter = new Uint8Array(512);
   const fineIter = new Uint8Array(128);
-  const leaves = Array.from({ length: 24 }, (_, k) => k * 8);
+  const underStress = typeof Goccia !== "undefined" && Goccia.build.gcStress;
+  const leaves = Array.from({ length: underStress ? 10 : 24 }, (_, k) => k * 8);
 
-  const measureNursery = () => {
+  let cachedNurseryInfo = null;
+  const getNurseryInfo = () => {
+    if (cachedNurseryInfo !== null) return cachedNurseryInfo;
     Goccia.gc();
-    let prev = Goccia.gc.bytesAllocated;
-    const start = prev;
-    let peak = prev;
+    const start = Goccia.gc.bytesAllocated;
+    let prev = start;
+    let peak = start;
+    let approx = 0;
+    let sawCollection = false;
+    // Grow chunk size only from already-observed nursery growth so each allocation
+    // stays below the direct old-space threshold (nursery / 16).
     for (const _ of coarseIter) {
-      const tmp = new Array(64);
+      const grown = peak - start;
+      let chunkLen = 32;
+      if (grown >= 4 * 1024 * 1024) chunkLen = 16384;
+      else if (grown >= 1024 * 1024) chunkLen = 4096;
+      else if (grown >= 256 * 1024) chunkLen = 1024;
+      else if (grown >= 64 * 1024) chunkLen = 256;
+      const tmp = new Array(chunkLen);
       const cur = Goccia.gc.bytesAllocated;
-      if (cur < prev) {
-        return Math.ceil((peak - start) / 1024) * 1024;
+      if (cur <= prev) {
+        sawCollection = true;
+        approx = peak - start;
+        break;
       }
       peak = cur;
       prev = cur;
-      if (tmp.length !== 64) break;
+      if (tmp.length !== chunkLen) break;
     }
-    return Math.ceil((peak - start) / 1024) * 1024;
+    if (!sawCollection) {
+      cachedNurseryInfo = {
+        measured: false,
+        nursery: 0,
+        everyAllocCollects: false,
+      };
+      return cachedNurseryInfo;
+    }
+    if (approx < 2048) {
+      cachedNurseryInfo = {
+        measured: true,
+        nursery: 0,
+        everyAllocCollects: true,
+      };
+      return cachedNurseryInfo;
+    }
+    let nursery = Math.ceil(approx / 1024) * 1024;
+    if (approx >= 64 * 1024) {
+      Goccia.gc();
+      const rStart = Goccia.gc.bytesAllocated;
+      let rPrev = rStart;
+      let rPeak = rStart;
+      let rSaw = false;
+      const coarseTarget = rStart + Math.max(0, approx - 256 * 1024);
+      const coarseLen = Math.min(
+        16384,
+        Math.max(256, Math.floor(approx / 256)),
+      );
+      const coarseBytes = coarseLen * 8 + 128;
+      for (const _ of coarseIter) {
+        if (Goccia.gc.bytesAllocated >= coarseTarget - coarseBytes) break;
+        const tmp = new Array(coarseLen);
+        const cur = Goccia.gc.bytesAllocated;
+        if (cur <= rPrev) {
+          rSaw = true;
+          break;
+        }
+        rPeak = cur;
+        rPrev = cur;
+        if (tmp.length !== coarseLen) break;
+      }
+      if (!rSaw) {
+        for (const _ of coarseIter) {
+          const tmp = new Array(32);
+          const cur = Goccia.gc.bytesAllocated;
+          if (cur <= rPrev) {
+            rSaw = true;
+            break;
+          }
+          rPeak = cur;
+          rPrev = cur;
+          if (tmp.length !== 32) break;
+        }
+      }
+      if (rSaw) {
+        nursery = Math.ceil((rPeak - rStart) / 1024) * 1024;
+      }
+    }
+    cachedNurseryInfo = {
+      measured: true,
+      nursery,
+      everyAllocCollects: false,
+    };
+    return cachedNurseryInfo;
   };
 
   const makeImmutableBigInt = (Ctor, initial) => {
@@ -108,126 +186,139 @@ describe("TypedArray over an immutable ArrayBuffer", () => {
 
   const fillNurseryTo = (nursery, start, leave) => {
     const target = start + nursery - leave;
-    const chunkLen = Math.min(4096, Math.max(16, Math.floor(nursery / 256)));
+    const chunkLen = Math.min(16384, Math.max(16, Math.floor(nursery / 256)));
     const chunkBytes = chunkLen * 8 + 128;
     const one = 1n;
+    // Leave enough headroom before entering each for-of loop so its iterator
+    // allocation cannot overflow the nursery and tenure the value prematurely.
     for (const _ of coarseIter) {
-      if (Goccia.gc.bytesAllocated >= target - chunkBytes) break;
+      if (Goccia.gc.bytesAllocated >= target - chunkBytes - 1024) break;
       const tmp = new Array(chunkLen);
       if (tmp.length !== chunkLen) break;
     }
+    if (chunkLen > 256) {
+      for (const _ of mediumIter) {
+        if (Goccia.gc.bytesAllocated >= target - 3072) break;
+        const tmp = new Array(256);
+        if (tmp.length !== 256) break;
+      }
+    }
     for (const _ of mediumIter) {
-      if (Goccia.gc.bytesAllocated >= target - 128) break;
+      if (Goccia.gc.bytesAllocated >= target - 512) break;
       const tmp = [1, 2, 3, 4];
       if (tmp.length !== 4) break;
     }
     for (const _ of fineIter) {
-      if (Goccia.gc.bytesAllocated >= target) break;
+      if (Goccia.gc.bytesAllocated + 24 > target) break;
       const tmp = one + one;
       if (tmp !== 2n) break;
     }
   };
 
-  test("Object.defineProperty on BigInt64Array rejects a different value when element read collects", () => {
-    const nursery = measureNursery();
-    const ta = makeImmutableBigInt(BigInt64Array, 9999n);
-    const x = 41n;
-    const one = 1n;
-    for (const leave of leaves) {
+  const sweepDefineAcrossElementCollection = (Ctor, makeValue, checkDefine) => {
+    const info = getNurseryInfo();
+    expect(
+      info.measured
+        ? "measured"
+        : "nursery measurement observed no minor collection",
+    ).toBe("measured");
+    const ta = makeImmutableBigInt(Ctor, 9999n);
+    const sweepLeaves = info.everyAllocCollects ? [0, 8] : leaves;
+    let collectionsDuringDefine = 0;
+    for (const leave of sweepLeaves) {
+      let start = 0;
+      let bytesBeforeDefine = 0;
       const desc = {
         get value() {
           Goccia.gc();
-          const start = Goccia.gc.bytesAllocated;
-          const v = x + one;
-          fillNurseryTo(nursery, start, leave);
+          start = Goccia.gc.bytesAllocated;
+          const v = makeValue();
+          if (!info.everyAllocCollects) {
+            fillNurseryTo(info.nursery, start, leave);
+          }
+          bytesBeforeDefine = Goccia.gc.bytesAllocated;
           return v;
         },
       };
-      expect(() => Object.defineProperty(ta, "0", desc)).toThrow(TypeError);
+      checkDefine(ta, desc);
+      if (
+        !info.everyAllocCollects &&
+        bytesBeforeDefine >= start + info.nursery - 256 &&
+        Goccia.gc.bytesAllocated < bytesBeforeDefine
+      ) {
+        collectionsDuringDefine++;
+      }
+    }
+    if (!info.everyAllocCollects) {
+      expect(
+        collectionsDuringDefine > 0
+          ? "collected"
+          : "no minor collection occurred during defineProperty element read",
+      ).toBe("collected");
     }
     expect(ta[0]).toBe(9999n);
-  });
+  };
 
-  test("Reflect.defineProperty on BigInt64Array returns false for a different value when element read collects", () => {
-    const nursery = measureNursery();
-    const ta = makeImmutableBigInt(BigInt64Array, 9999n);
-    const x = 41n;
-    const one = 1n;
-    for (const leave of leaves) {
-      const desc = {
-        get value() {
-          Goccia.gc();
-          const start = Goccia.gc.bytesAllocated;
-          const v = x + one;
-          fillNurseryTo(nursery, start, leave);
-          return v;
-        },
-      };
-      expect(Reflect.defineProperty(ta, "0", desc)).toBe(false);
-    }
-    expect(ta[0]).toBe(9999n);
-  });
-
-  test("Object.defineProperty on BigUint64Array rejects a different value when element read collects", () => {
-    const nursery = measureNursery();
-    const ta = makeImmutableBigInt(BigUint64Array, 9999n);
-    const x = 41n;
-    const one = 1n;
-    for (const leave of leaves) {
-      const desc = {
-        get value() {
-          Goccia.gc();
-          const start = Goccia.gc.bytesAllocated;
-          const v = x + one;
-          fillNurseryTo(nursery, start, leave);
-          return v;
-        },
-      };
-      expect(() => Object.defineProperty(ta, "0", desc)).toThrow(TypeError);
-    }
-    expect(ta[0]).toBe(9999n);
-  });
-
-  test("Reflect.defineProperty on BigUint64Array returns false for a different value when element read collects", () => {
-    const nursery = measureNursery();
-    const ta = makeImmutableBigInt(BigUint64Array, 9999n);
-    const x = 41n;
-    const one = 1n;
-    for (const leave of leaves) {
-      const desc = {
-        get value() {
-          Goccia.gc();
-          const start = Goccia.gc.bytesAllocated;
-          const v = x + one;
-          fillNurseryTo(nursery, start, leave);
-          return v;
-        },
-      };
-      expect(Reflect.defineProperty(ta, "0", desc)).toBe(false);
-    }
-    expect(ta[0]).toBe(9999n);
-  });
+  test.each([
+    [
+      "Object.defineProperty",
+      "BigInt64Array",
+      "rejects a different value",
+      BigInt64Array,
+      (ta, desc) => {
+        expect(() => Object.defineProperty(ta, "0", desc)).toThrow(TypeError);
+      },
+    ],
+    [
+      "Reflect.defineProperty",
+      "BigInt64Array",
+      "returns false for a different value",
+      BigInt64Array,
+      (ta, desc) => {
+        expect(Reflect.defineProperty(ta, "0", desc)).toBe(false);
+      },
+    ],
+    [
+      "Object.defineProperty",
+      "BigUint64Array",
+      "rejects a different value",
+      BigUint64Array,
+      (ta, desc) => {
+        expect(() => Object.defineProperty(ta, "0", desc)).toThrow(TypeError);
+      },
+    ],
+    [
+      "Reflect.defineProperty",
+      "BigUint64Array",
+      "returns false for a different value",
+      BigUint64Array,
+      (ta, desc) => {
+        expect(Reflect.defineProperty(ta, "0", desc)).toBe(false);
+      },
+    ],
+  ])(
+    "%s on %s %s when element read collects",
+    (_form, _typeName, _outcome, Ctor, checkDefine) => {
+      const x = 41n;
+      const one = 1n;
+      sweepDefineAcrossElementCollection(Ctor, () => x + one, checkDefine);
+    },
+  );
 
   test("Object.defineProperty on BigInt64Array accepts the same runtime value when element read collects", () => {
-    const nursery = measureNursery();
-    const ta = makeImmutableBigInt(BigInt64Array, 9999n);
     const x = 9998n;
     const one = 1n;
-    for (const leave of leaves) {
-      let keep = 0n;
-      const desc = {
-        get value() {
-          Goccia.gc();
-          const start = Goccia.gc.bytesAllocated;
-          const pad = one + one;
-          keep = x + one;
-          fillNurseryTo(nursery, start, leave);
-          if (pad !== 2n) return 0n;
-          return keep;
-        },
-      };
-      expect(Object.defineProperty(ta, "0", desc)).toBe(ta);
-    }
-    expect(ta[0]).toBe(9999n);
+    let keep = 0n;
+    sweepDefineAcrossElementCollection(
+      BigInt64Array,
+      () => {
+        const pad = one + one;
+        keep = x + one;
+        return pad === 2n ? keep : 0n;
+      },
+      (ta, desc) => {
+        expect(Object.defineProperty(ta, "0", desc)).toBe(ta);
+      },
+    );
   });
 });

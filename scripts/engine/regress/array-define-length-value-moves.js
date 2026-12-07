@@ -1,6 +1,8 @@
 // ArrayDefineLength converts D.Value twice (ES2026 10.4.2.4 ArraySetLength) and must root it across the first
 // conversion so a minor collection inside valueOf cannot leave the second conversion reading a moved or reused cell.
 // GetOwnPropertyV must also not read its object parameter stale after GetOwnPropertyV0 collects.
+// Do not run under --gc-stress: collecting at every allocation tenures the values before the define or lookup, so it
+// passes even with the defect.
 let sink = null;
 const churn = (n) => {
   for (let i = 0; i < n; i++) {
@@ -9,17 +11,19 @@ const churn = (n) => {
 };
 
 let bad = 0;
-function check(label, cond) {
+const partBad = {};
+function check(part, label, cond) {
   if (!cond) {
     bad++;
-    if (bad <= 10) console.log('FAIL', label);
+    partBad[part] = (partBad[part] || 0) + 1;
+    if (partBad[part] <= 3) console.log('FAIL part ' + part + ':', label);
   }
 }
 
 // 1. Vary nursery occupancy and test all three define forms with explicit GocciaHost.gc() and with allocation churn.
 const forms = [
   ['Object.defineProperty', (a, v) => { Object.defineProperty(a, 'length', { value: v }); }],
-  ['Reflect.defineProperty', (a, v) => { check('Reflect return', Reflect.defineProperty(a, 'length', { value: v }) === true); }],
+  ['Reflect.defineProperty', (a, v) => { check(1, 'Reflect return', Reflect.defineProperty(a, 'length', { value: v }) === true); }],
   ['Object.defineProperties', (a, v) => { Object.defineProperties(a, { length: { value: v } }); }],
 ];
 
@@ -43,10 +47,10 @@ for (let round = 0; round < 32; round++) {
     };
     try {
       define(a1, v1);
-      check(name + ' gc len r=' + round, a1.length === 3 && a1[3] === undefined);
-      check(name + ' gc calls r=' + round, calls1 === 2);
+      check(1, name + ' gc len r=' + round, a1.length === 3 && a1[3] === undefined);
+      check(1, name + ' gc calls r=' + round, calls1 === 2);
     } catch (e) {
-      check(name + ' gc threw r=' + round + ': ' + e.name, false);
+      check(1, name + ' gc threw r=' + round + ': ' + e.name, false);
     }
 
     // Allocation-driven minor collection inside valueOf (no explicit gc)
@@ -55,16 +59,16 @@ for (let round = 0; round < 32; round++) {
     const v2 = {
       valueOf() {
         calls2++;
-        churn(400);
+        churn(700);
         return 2;
       }
     };
     try {
       define(a2, v2);
-      check(name + ' churn len r=' + round, a2.length === 2 && a2[2] === undefined);
-      check(name + ' churn calls r=' + round, calls2 === 2);
+      check(1, name + ' churn len r=' + round, a2.length === 2 && a2[2] === undefined);
+      check(1, name + ' churn calls r=' + round, calls2 === 2);
     } catch (e) {
-      check(name + ' churn threw r=' + round + ': ' + e.name, false);
+      check(1, name + ' churn threw r=' + round + ': ' + e.name, false);
     }
   }
 }
@@ -75,19 +79,23 @@ for (let round = 0; round < 16; round++) {
   churn(round * 3);
   const a = [1, 2, 3, 4, 5];
   let calls = 0;
-  Object.defineProperty(a, 'length', {
-    get value() {
-      return {
-        valueOf() {
-          calls++;
-          GocciaHost.gc();
-          return 2;
-        }
-      };
-    }
-  });
-  check('getter value len r=' + round, a.length === 2);
-  check('getter value calls r=' + round, calls === 2);
+  try {
+    Object.defineProperty(a, 'length', {
+      get value() {
+        return {
+          valueOf() {
+            calls++;
+            GocciaHost.gc();
+            return 2;
+          }
+        };
+      }
+    });
+    check(2, 'getter value len r=' + round, a.length === 2);
+    check(2, 'getter value calls r=' + round, calls === 2);
+  } catch (e) {
+    check(2, 'getter value threw r=' + round + ': ' + e.name, false);
+  }
 }
 
 // 3. Another object allocated at v's old nursery slot must not have its valueOf invoked.
@@ -105,8 +113,12 @@ for (let round = 0; round < 16; round++) {
       return 3;
     }
   };
-  Object.defineProperty(a, 'length', { value: v });
-  check('no stolen valueOf', a.length === 3 && vCalls === 2 && otherCalls === 0 && other !== null);
+  try {
+    Object.defineProperty(a, 'length', { value: v });
+    check(3, 'no stolen valueOf', a.length === 3 && vCalls === 2 && otherCalls === 0 && other !== null);
+  } catch (e) {
+    check(3, 'no stolen valueOf threw: ' + e.name, false);
+  }
 }
 
 // 4. Throwing on the first or second valueOf pops roots cleanly.
@@ -121,7 +133,7 @@ for (let round = 0; round < 16; round++) {
   } catch (e) {
     threw1 = e.message === 'first';
   }
-  check('throw first', threw1 && calls1 === 1 && a.length === 5);
+  check(4, 'throw first', threw1 && calls1 === 1 && a.length === 5);
 
   let threw2 = false;
   let calls2 = 0;
@@ -139,37 +151,45 @@ for (let round = 0; round < 16; round++) {
   } catch (e) {
     threw2 = e.message === 'second';
   }
-  check('throw second', threw2 && calls2 === 2 && a.length === 5);
+  check(4, 'throw second', threw2 && calls2 === 2 && a.length === 5);
 }
 
 // 5. GetOwnPropertyV must not read its object parameter stale after a Proxy trap collects.
+// Allocate a real mapped arguments object (okArgumentsOrd) after collecting in the trap, sweeping equal-stride
+// Array padding before the proxy and before mapped() so the arguments object lands at the proxy's old nursery
+// address without forging a cell layout.
 {
-  let one = '';
-  for (let w = 0; w < 32; w++) {
-    if (w === 2) one += '\u0006';
-    else if (w === 20) one += '\u0001';
-    else if (w === 23) one += '\ufffb';
-    else if (w === 29) one += '\u0016';
-    else one += '\u0000';
+  function mapped(x) {
+    return arguments;
   }
-  const template = one + one + one + one;
   const target = { 0: 'ok' };
-  let keep = '';
+  let keep = null;
+  let padAfter = 0;
   const handler = {
     getOwnPropertyDescriptor() {
       GocciaHost.gc();
-      keep = template + '\u0000';
+      const pad = padAfter === 0 ? null : new Array(padAfter);
+      keep = mapped('STALE');
+      if (pad !== null && pad.length === -1) throw new Error('unreachable');
       return { value: 'ok', writable: true, enumerable: true, configurable: true };
     }
   };
-  for (let pad = 0; pad < 10; pad++) {
-    GocciaHost.gc();
-    const filler = pad === 0 ? null : 'a'.repeat(pad * 4) + 'b';
-    const p = new Proxy(target, handler);
-    const d = Object.getOwnPropertyDescriptor(p, '0');
-    check('proxy getOwnProp pad=' + pad, d.value === 'ok' && (filler === null || filler.length > 0));
+  for (let before = 1; before <= 12; before++) {
+    for (let after = 1; after <= 4; after++) {
+      padAfter = after;
+      GocciaHost.gc();
+      const pad = new Array(before);
+      const p = new Proxy(target, handler);
+      try {
+        const d = Object.getOwnPropertyDescriptor(p, '0');
+        check(5, 'proxy getOwnProp before=' + before + ' after=' + after + ' value=' + d.value, d.value === 'ok');
+      } catch (e) {
+        check(5, 'proxy getOwnProp threw before=' + before + ' after=' + after + ': ' + e.name, false);
+      }
+      if (pad.length === -1) throw new Error('unreachable');
+    }
   }
-  check('proxy keep', keep.length === template.length + 1);
+  check(5, 'proxy keep', keep !== null && keep[0] === 'STALE');
 }
 
 console.log(bad === 0 ? 'ok' : 'FAILED ' + bad);
