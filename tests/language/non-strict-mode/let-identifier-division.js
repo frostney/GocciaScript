@@ -42,4 +42,22 @@ describe("sloppy-mode let identifier before division", () => {
 
     expect(run(10)).toBe(5);
   });
+
+  test("reads /x/g on the line after statement-leading let as two divisions in sloppy mode", () => {
+    function run(let) {
+      const x = 2;
+      let calls = 0;
+      const g = {
+        valueOf() {
+          calls += 1;
+          return 5;
+        },
+      };
+      let
+      /x/g;
+      return calls;
+    }
+
+    expect(run(20)).toBe(1);
+  });
 });

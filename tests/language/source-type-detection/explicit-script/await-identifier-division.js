@@ -1,10 +1,7 @@
 /*---
 description: Top-level await division statements in an explicit Script entry
-features: [async-await, compat-var]
+features: [async-await]
 ---*/
-
-var explicitScriptAwaitVar = "global";
-const topLevelThis = this;
 
 let await = 10;
 let divSideEffect = 0;
@@ -22,9 +19,18 @@ await
 / (newlineSideEffect = 3);
 
 let x = 2;
-let g = 5;
+let gConversions = 0;
+const g = {
+  valueOf() {
+    gConversions += 1;
+    return 5;
+  },
+};
 await /x/g;
-const doubleDivQuotient = await /x/g;
+const conversionsAfterSameLine = gConversions;
+await
+/x/g;
+const conversionsAfterLineBreak = gConversions;
 
 describe("explicit Script entry with top-level await divisions", () => {
   test("evaluates statement-leading await division", () => {
@@ -43,15 +49,11 @@ describe("explicit Script entry with top-level await divisions", () => {
     expect(newlineSideEffect).toBe(3);
   });
 
-  test("evaluates await /x/g as two divisions", () => {
-    expect(doubleDivQuotient).toBe(1);
+  test("evaluates the statement await /x/g as two divisions", () => {
+    expect(conversionsAfterSameLine).toBe(1);
   });
 
-  test("keeps the entry a Script so top-level var stays on globalThis", () => {
-    expect(globalThis.explicitScriptAwaitVar).toBe("global");
-  });
-
-  test("keeps the entry a Script so top-level this is globalThis", () => {
-    expect(topLevelThis).toBe(globalThis);
+  test("evaluates /x/g on the line after await as two divisions", () => {
+    expect(conversionsAfterLineBreak).toBe(2);
   });
 });

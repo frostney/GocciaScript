@@ -2850,6 +2850,11 @@ begin
     (SourceText = #39 + USE_STRICT_DIRECTIVE + #39);
 end;
 
+// ES2026 §15.8 AwaitExpression: `await` is the operator where the grammar's
+// [Await] parameter is set: in an async function (§15.8), in a class static
+// block (§15.7 ClassStaticBlockStatementList) and at the top level of a
+// Module (§16.2). While the source type is still being detected, the top
+// level counts as a Module's until the file is retried as a Script.
 function TGocciaParser.IsAwaitOperatorContext: Boolean;
 begin
   Result := (FInAsyncFunction > 0) or
@@ -3656,9 +3661,11 @@ begin
     except
       on TGocciaLexerError do
       begin
-        // Under the regular-expression goal, `/` after `await` (`await / 2;`,
-        // `await /= 2;`) can fail to lex even though Script reads it as
-        // division; mark top-level await ambiguous so detection retries Script.
+        // The token after `await` is lexed under the regular-expression
+        // goal, and any lexer error there (`await / 2;`, `await /= 2;`, an
+        // invalid flag in `await /x/zz;`) is one a Script may not have: it
+        // reads the same text as division. Mark top-level await ambiguous so
+        // that detection retries the file as a Script.
         FAmbiguousTopLevelAwait := True;
         raise;
       end;
@@ -8835,6 +8842,11 @@ var
     except
       on TGocciaLexerError do
       begin
+        // This scan only looks ahead. A `/` after `await` that does not lex
+        // as a regular expression (`for (await / 2; false; ) {}`) is no await
+        // operand: give the token back and report no target, so that the
+        // committed parse reaches UnarySlow, whose handler marks top-level
+        // await ambiguous for the Script retry.
         if Assigned(FLexer) then
           FLexer.RestoreCheckpoint(ProbeLexer);
         Exit(False);

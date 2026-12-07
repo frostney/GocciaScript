@@ -48,4 +48,20 @@ describe("async as an identifier before division", () => {
 
     expect(sideEffect).toBe(5);
   });
+
+  test("reads /x/g on the line after a statement-leading async identifier as two divisions", () => {
+    let async = 20;
+    let x = 2;
+    let calls = 0;
+    const g = {
+      valueOf() {
+        calls += 1;
+        return 5;
+      },
+    };
+    async
+    /x/g;
+
+    expect(calls).toBe(1);
+  });
 });

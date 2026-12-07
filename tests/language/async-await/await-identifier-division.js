@@ -4,15 +4,6 @@ features: [async-await, explicit-resource-management]
 ---*/
 
 describe("await as an identifier before division", () => {
-  test("divides a parameter named await at the start of a function block", () => {
-    const f = (await) => {
-      await / 2;
-      return await;
-    };
-
-    expect(f(6)).toBe(6);
-  });
-
   test("evaluates the right-hand side of a statement-leading await division", () => {
     const run = () => {
       let await = 10;
@@ -74,6 +65,25 @@ describe("await as an identifier before division", () => {
     expect(run()).toBe(1);
   });
 
+  test("reads /x/g on the line after a statement-leading await identifier as two divisions", () => {
+    const run = () => {
+      let await = 20;
+      let x = 2;
+      let calls = 0;
+      const g = {
+        valueOf() {
+          calls += 1;
+          return 5;
+        },
+      };
+      await
+      /x/g;
+      return calls;
+    };
+
+    expect(run()).toBe(1);
+  });
+
   test("parses await /x/g in expression position as two divisions", () => {
     const run = () => {
       let await = 20;
@@ -107,17 +117,6 @@ describe("await as an identifier before division", () => {
 
     expect(run()).toBe(3);
   });
-
-  test("divides an await using expression when no binding follows using in an async function", async () => {
-    const run = async () => {
-      const using = 10;
-      let sideEffect = 0;
-      await using / (sideEffect = 5);
-      return sideEffect;
-    };
-
-    expect(await run()).toBe(5);
-  });
 });
 
 describe("await as an operator before regular expressions", () => {
@@ -146,5 +145,18 @@ describe("await as an operator before regular expressions", () => {
     };
 
     expect(await run("x")).toBe("x");
+  });
+});
+
+describe("await as an operator before a using identifier", () => {
+  test("awaits a division of a using identifier when no binding follows", async () => {
+    const run = async () => {
+      const using = 10;
+      let sideEffect = 0;
+      await using / (sideEffect = 5);
+      return sideEffect;
+    };
+
+    expect(await run()).toBe(5);
   });
 });

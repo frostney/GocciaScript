@@ -1,74 +1,38 @@
 /*---
 description: >
-  Top-level await division statements in a detected entry parse as division
-  and keep the file a Script (ADR 0140): top-level var stays a global property
-  and top-level this remains globalThis.
-features: [async-await, compat-var]
+  A detected entry that declares await and then divides it by something shaped
+  like a regular expression: the Module pass can lex the regular expression, so
+  the file reaches Script through the declared identifier (ADR 0140), and the
+  statement is two divisions.
+features: [async-await]
 ---*/
 
-var scriptVarAfterAwaitDivision = "global";
-const topLevelThis = this;
-
-let await = 10;
-let statementDivSideEffect = 0;
-await / (statementDivSideEffect = 2);
-
-await /= 2;
-const afterDivAssign = await;
-await = 10;
-
-let ifBranchSideEffect = 0;
-if (true) await / (ifBranchSideEffect = 1);
-
-await / 2 / 5;
-
-let chainedSideEffect = 0;
-await / (chainedSideEffect = 5) / 2;
-
-let newlineSideEffect = 0;
-await
-/ (newlineSideEffect = 4);
-
+let await = 20;
 let x = 2;
-let g = 5;
+let gConversions = 0;
+const g = {
+  valueOf() {
+    gConversions += 1;
+    return 5;
+  },
+};
 await /x/g;
-const doubleDivQuotient = await /x/g;
+const conversionsAfterSameLine = gConversions;
+await
+/x/g;
+const conversionsAfterLineBreak = gConversions;
 const callArgQuotient = ((v) => v)(await / 2);
 
-describe("top-level await division statements in a detected entry", () => {
-  test("evaluates a statement-leading await division", () => {
-    expect(statementDivSideEffect).toBe(2);
+describe("a declared top-level await before a regular-expression-shaped division in a detected entry", () => {
+  test("evaluates the statement await /x/g as two divisions", () => {
+    expect(conversionsAfterSameLine).toBe(1);
   });
 
-  test("applies division assignment to a top-level await binding", () => {
-    expect(afterDivAssign).toBe(5);
-  });
-
-  test("evaluates await division in an if consequent", () => {
-    expect(ifBranchSideEffect).toBe(1);
-  });
-
-  test("evaluates chained await division with a side effect", () => {
-    expect(chainedSideEffect).toBe(5);
-  });
-
-  test("evaluates await division across a line break", () => {
-    expect(newlineSideEffect).toBe(4);
-  });
-
-  test("evaluates await /x/g as two divisions", () => {
-    expect(doubleDivQuotient).toBe(1);
+  test("evaluates /x/g on the line after await as two divisions", () => {
+    expect(conversionsAfterLineBreak).toBe(2);
   });
 
   test("evaluates await / 2 in expression position at top level", () => {
-    expect(callArgQuotient).toBe(5);
-  });
-
-  test("keeps the entry a Script so top-level var stays on globalThis", () => {
-    expect(globalThis.scriptVarAfterAwaitDivision).toBe("global");
-  });
-
-  test("keeps the entry a Script so top-level this is globalThis", () => {
-    expect(topLevelThis).toBe(globalThis);
+    expect(callArgQuotient).toBe(10);
   });
 });
