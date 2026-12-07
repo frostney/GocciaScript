@@ -4500,13 +4500,16 @@ begin
     ValueArrayStore(O^.Elements, Idx, V);
     Exit(True);
   end;
-  AddProperty(O, Key, V, pfDefault);
   { 10.4.2.1 step 1.k: an index at or past an array's length extends it; one too far for its elements stays a
-    property of the shape }
-  if (O^.OKind = okArray) and (O^.Elements <> nil) and IndexFromString(Key, Idx) and (Idx >= ArrayLength(O)) then
-    ArraySetLengthSparse(O, Idx + 1)
-  else if (O^.OKind = okArray) and IndexFromString(Key, Idx) then
-    O^.OFlags := O^.OFlags or 64;
+    property of the shape. Set before AddProperty, whose overflow allocation can collect and move a young O. }
+  if (O^.OKind = okArray) and IndexFromString(Key, Idx) then
+  begin
+    if (O^.Elements <> nil) and (Idx >= ArrayLength(O)) then
+      ArraySetLengthSparse(O, Idx + 1)
+    else
+      O^.OFlags := O^.OFlags or 64;
+  end;
+  AddProperty(O, Key, V, pfDefault);
   Result := True;
 end;
 
