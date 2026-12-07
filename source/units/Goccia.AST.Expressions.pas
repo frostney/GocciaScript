@@ -489,6 +489,7 @@ type
     FIsGenerator: Boolean;
     FHasOwnPrototype: Boolean;
     FParsedInStrictMode: Boolean;
+    FNameOffset: Integer;
     FSourceRange: TGocciaLazySourceText;
     FName: string;
     FDirectEvalUsage: TGocciaDirectEvalUsage;
@@ -512,6 +513,7 @@ type
     property SourceText: string read GetSourceText write SetSourceText;
     property SourceRange: TGocciaLazySourceText read FSourceRange write FSourceRange;
     property Name: string read FName write FName;
+    property NameOffset: Integer read FNameOffset write FNameOffset;
     property DirectEvalUsage: TGocciaDirectEvalUsage read FDirectEvalUsage
       write FDirectEvalUsage;
   end;
@@ -803,11 +805,13 @@ type
   TGocciaBindingMatchPattern = class(TGocciaMatchPattern)
   private
     FName: string;
+    FNameOffset: Integer;
     FDeclarationType: TGocciaDeclarationType;
   public
     constructor Create(const AName: string; const ADeclarationType: TGocciaDeclarationType;
       const ASpan: TGocciaSourceSpan);
     property Name: string read FName;
+    property NameOffset: Integer read FNameOffset write FNameOffset;
     property DeclarationType: TGocciaDeclarationType read FDeclarationType;
   end;
 
@@ -865,6 +869,7 @@ type
   private
     FPattern: TGocciaMatchPattern;
     FName: string;
+    FNameOffset: Integer;
     FDeclarationType: TGocciaDeclarationType;
   public
     procedure ForEachChild(const AVisitor: TGocciaASTChildVisitor); override;
@@ -872,6 +877,7 @@ type
       const ADeclarationType: TGocciaDeclarationType; const ASpan: TGocciaSourceSpan);
     property Pattern: TGocciaMatchPattern read FPattern;
     property Name: string read FName;
+    property NameOffset: Integer read FNameOffset write FNameOffset;
     property DeclarationType: TGocciaDeclarationType read FDeclarationType;
   end;
 

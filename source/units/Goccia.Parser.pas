@@ -235,7 +235,7 @@ type
     FModuleSpecifierEnd: Integer;
     { Where each specifier of the import or export being parsed was, for the
       declaration that is built after them (RecordSpecifierRanges). }
-    FSpecifierRanges: TGocciaASTPartRangeArray;
+    FSpecifiers: TGocciaModuleSpecifierArray;
     FSkipPrivateNameValidation: Integer;
     FAutomaticSemicolonInsertion: Boolean;
     FVarDeclarationsEnabled: Boolean;
@@ -382,7 +382,8 @@ type
     procedure RecordModuleSpecifier(const ADeclaration: TGocciaStatement);
     procedure RecordImportAttribute(const AKeyToken, AValueToken: TGocciaToken);
     procedure AddSpecifierRange(const AKind: TGocciaASTPartKind;
-      const AStartOffset, AEndOffset: Integer; const ATypeOnly: Boolean);
+      const AStartOffset, AEndOffset: Integer; const ATypeOnly: Boolean;
+      const AName, ALocalName: string; const ANameOffset: Integer);
     procedure RecordSpecifierRanges(const ADeclaration: TGocciaStatement);
     procedure RecordErasedModuleParts(const AStatement: TGocciaEmptyStatement;
       const AFirstToken: Integer);
@@ -2381,30 +2382,38 @@ begin
 end;
 
 { A specifier's range runs from its first token, `type` included, to its
-  last. The names stay out: a rule slices them from the source. }
+  last, with the binding or export name and offset for compiler early errors. }
 procedure TGocciaParser.AddSpecifierRange(const AKind: TGocciaASTPartKind;
-  const AStartOffset, AEndOffset: Integer; const ATypeOnly: Boolean);
+  const AStartOffset, AEndOffset: Integer; const ATypeOnly: Boolean;
+  const AName, ALocalName: string; const ANameOffset: Integer);
 var
   Flags: TGocciaASTPartFlags;
+  Index: Integer;
 begin
   Flags := [];
   if ATypeOnly then
     Include(Flags, apfTypeOnly);
-  AppendPartRange(FSpecifierRanges, AKind, AStartOffset, AEndOffset, Flags);
+  Index := Length(FSpecifiers);
+  SetLength(FSpecifiers, Index + 1);
+  FSpecifiers[Index].Range.Kind := AKind;
+  FSpecifiers[Index].Range.StartOffset := AStartOffset;
+  FSpecifiers[Index].Range.EndOffset := AEndOffset;
+  FSpecifiers[Index].Range.Flags := Flags;
+  FSpecifiers[Index].Name := AName;
+  FSpecifiers[Index].LocalName := ALocalName;
+  FSpecifiers[Index].NameOffset := ANameOffset;
 end;
 
 procedure TGocciaParser.RecordSpecifierRanges(
   const ADeclaration: TGocciaStatement);
 begin
   if ADeclaration is TGocciaImportDeclaration then
-    TGocciaImportDeclaration(ADeclaration).SetSpecifierRanges(FSpecifierRanges)
+    TGocciaImportDeclaration(ADeclaration).SetSpecifiers(FSpecifiers)
   else if ADeclaration is TGocciaReExportDeclaration then
-    TGocciaReExportDeclaration(ADeclaration).SetSpecifierRanges(
-      FSpecifierRanges)
+    TGocciaReExportDeclaration(ADeclaration).SetSpecifiers(FSpecifiers)
   else if ADeclaration is TGocciaExportDeclaration then
-    TGocciaExportDeclaration(ADeclaration).SetSpecifierRanges(
-      FSpecifierRanges);
-  FSpecifierRanges := nil;
+    TGocciaExportDeclaration(ADeclaration).SetSpecifiers(FSpecifiers);
+  FSpecifiers := nil;
 end;
 
 { What the skip of an erased `import type` or `export type` statement
@@ -4459,6 +4468,7 @@ var
   Expr: TGocciaExpression;
   TypeRanges: TGocciaTypeRangeArray;
   Name: string;
+  NameOffset: Integer;
   Args: TObjectList<TGocciaExpression>;
   Decorators: TGocciaDecoratorList;
   Parameters: TGocciaParameterArray;
@@ -4807,6 +4817,7 @@ begin
                 IsGenerator := True;
               end;
               Name := '';
+              NameOffset := 0;
               NameLine := AsyncStartLine;
               NameColumn := AsyncStartColumn;
               if IsIdentifierBindingToken(Peek.TokenType) then
@@ -4814,6 +4825,7 @@ begin
                 Token := Advance;
                 ValidateIdentifierBinding(Token);
                 Name := Token.Lexeme;
+                NameOffset := Token.Span.StartOffset;
                 NameLine := Token.Line;
                 NameColumn := Token.Column;
               end;
@@ -4829,7 +4841,10 @@ begin
               // their own `prototype` property.  Plain `async function` does not.
               TGocciaFunctionExpression(Result).HasOwnPrototype := IsGenerator;
               if Name <> '' then
+              begin
                 TGocciaFunctionExpression(Result).Name := Name;
+                TGocciaFunctionExpression(Result).NameOffset := NameOffset;
+              end;
             end;
           end;
         end
@@ -4883,12 +4898,14 @@ begin
         begin
           Advance;
           Name := '';
+          NameOffset := 0;
           NameLine := Token.Line;
           NameColumn := Token.Column;
           if IsIdentifierBindingToken(Peek.TokenType) then
           begin
             Name := ConsumeIdentifierBinding(
               'Expected generator function name').Lexeme;
+            NameOffset := Previous.Span.StartOffset;
             NameLine := Previous.Line;
             NameColumn := Previous.Column;
           end;
@@ -4903,11 +4920,15 @@ begin
           // `prototype` data property (per OrdinaryFunctionCreate + MakeConstructor).
           TGocciaFunctionExpression(Result).HasOwnPrototype := True;
           if Name <> '' then
+          begin
             TGocciaFunctionExpression(Result).Name := Name;
+            TGocciaFunctionExpression(Result).NameOffset := NameOffset;
+          end;
         end
         else
         begin
           Name := '';
+          NameOffset := 0;
           NameLine := Token.Line;
           NameColumn := Token.Column;
           // (let names a function expression outside strict mode code)
@@ -4916,6 +4937,7 @@ begin
           begin
             Name := ConsumeVarBindingName(
               'Expected function name', '').Lexeme;
+            NameOffset := Previous.Span.StartOffset;
             NameLine := Previous.Line;
             NameColumn := Previous.Column;
           end;
@@ -4930,7 +4952,10 @@ begin
           // and whose `constructor` data property points back at the function.
           TGocciaFunctionExpression(Result).HasOwnPrototype := True;
           if Name <> '' then
+          begin
             TGocciaFunctionExpression(Result).Name := Name;
+            TGocciaFunctionExpression(Result).NameOffset := NameOffset;
+          end;
         end;
       end;
     gttLeftBracket:
@@ -5298,6 +5323,7 @@ begin
         SSuggestProvideVariableName).Lexeme;
       Result := TGocciaAsMatchPattern.Create(Result, Name, DeclarationType,
         Token.Span);
+      TGocciaAsMatchPattern(Result).NameOffset := Previous.Span.StartOffset;
       CountChainLink;
     end
     // A postfix guard without `and` sits on the line of its pattern: a line
@@ -5366,8 +5392,10 @@ begin
       DeclarationType := dtLet;
     Name := ConsumeIdentifierBinding('Expected binding name in pattern',
       SSuggestProvideVariableName).Lexeme;
-    Exit(TGocciaBindingMatchPattern.Create(Name, DeclarationType,
-      Token.Span));
+    Result := TGocciaBindingMatchPattern.Create(Name, DeclarationType,
+      Token.Span);
+    TGocciaBindingMatchPattern(Result).NameOffset := Previous.Span.StartOffset;
+    Exit;
   end;
 
   if Check(gttIf) then
@@ -7162,21 +7190,26 @@ function TGocciaParser.ClassExpression(const AStart: TGocciaToken): TGocciaExpre
 var
   Name: string;
   ClassDef: TGocciaClassDefinition;
-  Line, Column: Integer;
+  Line, Column, NameOffset: Integer;
 begin
   Line := Previous.Line;
   Column := Previous.Column;
+  NameOffset := 0;
 
   // Class name is optional in class expressions; any identifier name other than
   // `extends` goes through ConsumeClassBindingName so contextual words (`from`,
   // `as`) are accepted and reserved words fail with the declaration diagnostic.
   if IsIdentifierNameToken(Peek.TokenType) and not Check(gttExtends) then
+  begin
     Name := ConsumeClassBindingName('Expected class name',
-      SSuggestProvideClassName).Lexeme
+      SSuggestProvideClassName).Lexeme;
+    NameOffset := Previous.Span.StartOffset;
+  end
   else
     Name := ''; // Anonymous class
 
   ClassDef := ParseClassBody(Name);
+  ClassDef.NameOffset := NameOffset;
   ClassDef.SourceRange := ExtractSourceRangeLazy(Line, Column);
   if Assigned(AStart) then
     Result := TGocciaClassExpression.Create(ClassDef, SourceSpanFromToken(AStart))
@@ -7657,7 +7690,7 @@ begin
         LabelToken.Line, LabelToken.Column, FFileName, FSourceLines,
         'Labels can only target statements, not lexical declarations');
     end;
-    Result.AddLabel(LabelToken.Lexeme);
+    Result.AddLabel(LabelToken.Lexeme, LabelToken.Span.StartOffset);
   finally
     FActiveLabels.Delete(FActiveLabels.Count - 1);
     FDirectLabelStart := SavedDirectLabelStart;
@@ -7740,6 +7773,7 @@ begin
       Name := ConsumeIdentifierBinding('Expected variable name',
         SSuggestProvideVariableName).Lexeme;
       Variables[VariableCount].Name := Name;
+      Variables[VariableCount].NameOffset := Previous.Span.StartOffset;
 
       HasDefiniteAssignment := ParseDefiniteAssignmentAssertion(IsConst);
 
@@ -7818,6 +7852,7 @@ begin
     Name := ConsumeIdentifierBinding('Expected variable name after "using"',
       'Provide an identifier for the disposable resource').Lexeme;
     Variables[VariableCount].Name := Name;
+    Variables[VariableCount].NameOffset := Previous.Span.StartOffset;
 
     // Optional type annotation: using x: Type = expr
     if Check(gttColon) then
@@ -8330,6 +8365,7 @@ begin
     begin
       Name := ConsumeVarBindingName.Lexeme;
       Variables[VariableCount].Name := Name;
+      Variables[VariableCount].NameOffset := Previous.Span.StartOffset;
 
       HasDefiniteAssignment := ParseDefiniteAssignmentAssertion(False);
 
@@ -8379,6 +8415,7 @@ var
   IsConst: Boolean;
   IsVar: Boolean;
   BindingName: string;
+  BindingNameOffset: Integer;
   BindingPattern: TGocciaDestructuringPattern;
   AssignmentTarget: TGocciaDestructuringPattern;
   MatchPattern: TGocciaMatchPattern;
@@ -8399,6 +8436,7 @@ begin
   IsAwait := False;
   IsConst := False;
   IsVar := False;
+  BindingNameOffset := 0;
   BindingPattern := nil;
   AssignmentTarget := nil;
   MatchPattern := nil;
@@ -8433,6 +8471,7 @@ begin
       Token := Advance;
       ValidateIdentifierBinding(Token);
       BindingName := Token.Lexeme;
+      BindingNameOffset := Token.Span.StartOffset;
 
       if Check(gttIn) then
         raise TGocciaSyntaxError.Create(
@@ -8464,11 +8503,13 @@ begin
           Result := TGocciaForOfStatement.Create(True, BindingName, nil,
             IterableExpr, BodyStmt, SourceSpanAtPosition(Line, Column), nil,
             nil, True, True);
+        TGocciaForOfStatement(Result).BindingNameOffset := BindingNameOffset;
         Exit;
       end;
 
       RewindTo(AfterLeftParen);
       BindingName := '';
+      BindingNameOffset := 0;
     end;
 
     // `for (using x of iterable)` is a loop-head using declaration, but
@@ -8482,6 +8523,7 @@ begin
       Token := Advance;
       ValidateIdentifierBinding(Token);
       BindingName := Token.Lexeme;
+      BindingNameOffset := Token.Span.StartOffset;
 
       if Check(gttIn) then
         raise TGocciaSyntaxError.Create(
@@ -8513,11 +8555,13 @@ begin
           Result := TGocciaForOfStatement.Create(True, BindingName, nil,
             IterableExpr, BodyStmt, SourceSpanAtPosition(Line, Column), nil,
             nil, True, False);
+        TGocciaForOfStatement(Result).BindingNameOffset := BindingNameOffset;
         Exit;
       end;
 
       RewindTo(AfterLeftParen);
       BindingName := '';
+      BindingNameOffset := 0;
     end;
 
     // Check for const/let/var binding
@@ -8547,6 +8591,7 @@ begin
           Token := ConsumeIdentifierBinding('Expected variable name',
             SSuggestProvideVariableName);
         BindingName := Token.Lexeme;
+        BindingNameOffset := Token.Span.StartOffset;
       end
       else
       begin
@@ -8622,6 +8667,7 @@ begin
         Result := TGocciaForInStatement.Create(IsConst, BindingName,
           BindingPattern, IterableExpr, BodyStmt, SourceSpanAtPosition(Line, Column));
         TGocciaForInStatement(Result).IsVar := IsVar;
+        TGocciaForInStatement(Result).BindingNameOffset := BindingNameOffset;
         Exit;
       end;
 
@@ -8641,11 +8687,13 @@ begin
         begin
           Result := TGocciaForAwaitOfStatement.Create(IsConst, BindingName, BindingPattern, IterableExpr, BodyStmt, SourceSpanAtPosition(Line, Column), MatchPattern);
           TGocciaForAwaitOfStatement(Result).IsVar := IsVar;
+          TGocciaForAwaitOfStatement(Result).BindingNameOffset := BindingNameOffset;
         end
         else
         begin
           Result := TGocciaForOfStatement.Create(IsConst, BindingName, BindingPattern, IterableExpr, BodyStmt, SourceSpanAtPosition(Line, Column), MatchPattern);
           TGocciaForOfStatement(Result).IsVar := IsVar;
+          TGocciaForOfStatement(Result).BindingNameOffset := BindingNameOffset;
         end;
         Exit;
       end;
@@ -9088,6 +9136,7 @@ begin
           Variables[VarCount].Name :=
             ConsumeIdentifierBinding('Expected variable name in for-init',
               SSuggestProvideVariableName).Lexeme;
+        Variables[VarCount].NameOffset := Previous.Span.StartOffset;
         if Check(gttColon) then
         begin
           Advance;
@@ -9161,6 +9210,7 @@ begin
           SourceSpanAtPosition(DeclLine, DeclColumn)),
         BodyStmt, SourceSpanAtPosition(ALine, AColumn));
       TGocciaForInStatement(Result).IsVar := True;
+      TGocciaForInStatement(Result).BindingNameOffset := Variables[0].NameOffset;
       Exit;
     end;
 
@@ -9446,6 +9496,7 @@ begin
   // AsyncGeneratorDeclaration get their own `prototype` data property
   // (MakeConstructor).  Plain `async function` declarations do not.
   FunctionExpr.HasOwnPrototype := AIsGenerator or (not AIsAsync);
+  FunctionExpr.NameOffset := NameToken.Span.StartOffset;
 
   Result := TGocciaFunctionDeclaration.Create(
     NameToken.Lexeme, FunctionExpr, SourceSpanAtPosition(Line, Column));
@@ -9689,14 +9740,16 @@ function TGocciaParser.ClassDeclaration(
 var
   Name: string;
   ClassDef: TGocciaClassDefinition;
-  Line, Column: Integer;
+  Line, Column, NameOffset: Integer;
 begin
   Line := Previous.Line;
   Column := Previous.Column;
 
   Name := ConsumeClassBindingName('Expected class name',
     SSuggestProvideClassName).Lexeme;
+  NameOffset := Previous.Span.StartOffset;
   ClassDef := ParseClassBody(Name);
+  ClassDef.NameOffset := NameOffset;
   ClassDef.SourceRange := ExtractSourceRangeLazy(Line, Column);
   if Assigned(AStart) then
     Result := TGocciaClassDeclaration.Create(ClassDef,
@@ -9816,7 +9869,7 @@ function TGocciaParser.DecoratedClassDeclaration(
 var
   Name: string;
   ClassDef: TGocciaClassDefinition;
-  Line, Column: Integer;
+  Line, Column, NameOffset: Integer;
 begin
   MatchAbstractClassModifier;
   Consume(gttClass, 'Decorators can only be applied to class declarations',
@@ -9826,7 +9879,9 @@ begin
 
   Name := ConsumeClassBindingName('Expected class name',
     SSuggestProvideClassName).Lexeme;
+  NameOffset := Previous.Span.StartOffset;
   ClassDef := ParseClassBody(Name);
+  ClassDef.NameOffset := NameOffset;
   ClassDef.SourceRange := ExtractSourceRangeLazy(Line, Column);
   ClassDef.FDecorators := ADecorators;
   Result := TGocciaClassDeclaration.Create(ClassDef, SourceSpanFromToken(AStart));
@@ -9839,13 +9894,14 @@ var
   Members: TArray<TGocciaEnumMember>;
   MemberCount: Integer;
   Initializer: TGocciaExpression;
-  Line, Column: Integer;
+  Line, Column, NameOffset, MemberNameOffset: Integer;
 begin
   Line := Previous.Line;
   Column := Previous.Column;
 
   Name := ConsumeIdentifierBinding('Expected enum name',
     SSuggestEnumName).Lexeme;
+  NameOffset := Previous.Span.StartOffset;
   Consume(gttLeftBrace, 'Expected "{" after enum name',
     SSuggestOpenBraceEnumBody);
 
@@ -9859,6 +9915,7 @@ begin
     else
       MemberName := Consume(gttIdentifier, 'Expected enum member name',
         SSuggestEnumMemberName).Lexeme;
+    MemberNameOffset := Previous.Span.StartOffset;
 
     Consume(gttAssign, 'Expected "=" after enum member name (enum members require explicit initializers)',
       SSuggestEnumExplicitValues);
@@ -9867,6 +9924,7 @@ begin
     Inc(MemberCount);
     SetLength(Members, MemberCount);
     Members[MemberCount - 1].Name := MemberName;
+    Members[MemberCount - 1].NameOffset := MemberNameOffset;
     Members[MemberCount - 1].Initializer := Initializer;
 
     if not Match(gttComma) then
@@ -9877,6 +9935,7 @@ begin
     SSuggestCloseEnum);
 
   Result := TGocciaEnumDeclaration.Create(Name, Members, SourceSpanAtPosition(Line, Column));
+  TGocciaEnumDeclaration(Result).NameOffset := NameOffset;
 end;
 
 function TGocciaParser.ImportDeclaration: TGocciaStatement;
@@ -9975,7 +10034,7 @@ var
   end;
 begin
   DuplicateBinding := '';
-  FSpecifierRanges := nil;
+  FSpecifiers := nil;
   FImportAttributes := nil;
   Line := Previous.Line;
   Column := Previous.Column;
@@ -10000,7 +10059,8 @@ begin
       LocalName := ConsumeImportBinding('Expected local name after "import source"',
         SSuggestProvideLocalName).Lexeme;
       AddSpecifierRange(apkImportDefaultSpecifier, Previous.Span.StartOffset,
-        Previous.Span.EndOffset, False);
+        Previous.Span.EndOffset, False, LocalName, '',
+        Previous.Span.StartOffset);
       Imports.Add(LocalName, KEYWORD_DEFAULT);
       Consume(gttFrom, 'Expected "from" after source import binding',
         SSuggestAddFromAfterImport);
@@ -10029,7 +10089,8 @@ begin
       'Expected local name after "as"',
       SSuggestProvideLocalName).Lexeme;
     AddSpecifierRange(apkImportNamespaceSpecifier, SpecifierStart,
-      Previous.Span.EndOffset, False);
+      Previous.Span.EndOffset, False, NamespaceName, '',
+      Previous.Span.StartOffset);
     Consume(gttFrom, 'Expected "from" after namespace import',
       SSuggestAddFromAfterImport);
     ModulePath := ConsumeModuleSpecifier('Expected module path');
@@ -10052,7 +10113,8 @@ begin
       'Expected local name after "as"',
       SSuggestProvideLocalName).Lexeme;
     AddSpecifierRange(apkImportNamespaceSpecifier, SpecifierStart,
-      Previous.Span.EndOffset, False);
+      Previous.Span.EndOffset, False, NamespaceName, '',
+      Previous.Span.StartOffset);
     Consume(gttFrom, 'Expected "from" after namespace import',
       SSuggestAddFromAfterImport);
     ModulePath := ConsumeModuleSpecifier('Expected module path');
@@ -10072,7 +10134,8 @@ begin
       LocalName := ConsumeImportBinding('Expected import binding',
         SSuggestProvideLocalName).Lexeme;
       AddSpecifierRange(apkImportDefaultSpecifier, Previous.Span.StartOffset,
-        Previous.Span.EndOffset, False);
+        Previous.Span.EndOffset, False, LocalName, '',
+        Previous.Span.StartOffset);
       Imports.Add(LocalName, KEYWORD_DEFAULT);
 
       if Match(gttComma) then
@@ -10087,7 +10150,8 @@ begin
             'Expected local name after "as"',
             SSuggestProvideLocalName).Lexeme;
           AddSpecifierRange(apkImportNamespaceSpecifier, SpecifierStart,
-            Previous.Span.EndOffset, False);
+            Previous.Span.EndOffset, False, NamespaceName, '',
+            Previous.Span.StartOffset);
           Consume(gttFrom, 'Expected "from" after namespace import',
             SSuggestAddFromAfterImport);
           ModulePath := ConsumeModuleSpecifier('Expected module path');
@@ -10134,7 +10198,8 @@ begin
           end;
 
           AddSpecifierRange(apkImportSpecifier, SpecifierStart,
-            Previous.Span.EndOffset, IsTypeOnlyBinding);
+            Previous.Span.EndOffset, IsTypeOnlyBinding, LocalName, '',
+            Previous.Span.StartOffset);
           if not IsTypeOnlyBinding then
             AddNamedImport(LocalName, ImportedName);
 
@@ -10220,7 +10285,8 @@ begin
       end;
 
       AddSpecifierRange(apkImportSpecifier, SpecifierStart,
-        Previous.Span.EndOffset, IsTypeOnlyBinding);
+        Previous.Span.EndOffset, IsTypeOnlyBinding, LocalName, '',
+        Previous.Span.StartOffset);
       if not IsTypeOnlyBinding then
         AddNamedImport(LocalName, ImportedName);
 
@@ -10279,6 +10345,7 @@ var
   ErasedTypeKind: TGocciaErasedTypeKind;
   ErasedListStart: Integer;
   SpecifierStart: Integer;
+  NamespaceNameOffset: Integer;
   AsyncLine, AsyncColumn: Integer;
   I: Integer;
 
@@ -10373,7 +10440,7 @@ var
       SSuggestCloseImportList);
   end;
 begin
-  FSpecifierRanges := nil;
+  FSpecifiers := nil;
   FImportAttributes := nil;
   Line := Previous.Line;
   Column := Previous.Column;
@@ -10642,10 +10709,14 @@ begin
   begin
     Advance;
     NamespaceName := '';
+    NamespaceNameOffset := 0;
     if Match(gttAs) then
+    begin
       NamespaceName := ConsumeModuleExportName(
         'Expected namespace export name after "as"',
         SSuggestProvideExportedName).Lexeme;
+      NamespaceNameOffset := Previous.Span.StartOffset;
+    end;
     Consume(gttFrom, 'Expected "from" after wildcard export',
       SSuggestAddFromAfterImportList);
     ModulePath := ConsumeModuleSpecifier('Expected module path after "from"');
@@ -10655,6 +10726,8 @@ begin
     ExportsTable := TStringStringMap.Create;
     Result := TGocciaReExportDeclaration.Create(ExportsTable, ModulePath,
       SourceSpanAtPosition(Line, Column), True, NamespaceName, AttributeType);
+    TGocciaReExportDeclaration(Result).NamespaceNameOffset :=
+      NamespaceNameOffset;
     RecordModuleSpecifier(Result);
     Exit;
   end;
@@ -10683,7 +10756,8 @@ begin
     else
       ExportedName := LocalName;
     AddSpecifierRange(apkExportSpecifier, SpecifierStart,
-      Previous.Span.EndOffset, IsTypeOnlyBinding);
+      Previous.Span.EndOffset, IsTypeOnlyBinding, ExportedName, LocalName,
+      SpecifierStart);
 
     if not IsTypeOnlyBinding then
     begin

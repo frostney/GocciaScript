@@ -1830,9 +1830,13 @@ begin
         Result.ErrorIsError := True;
         if LoadFailed.Parse then
         begin
-          { an imported module that did not parse: its SyntaxError where it is, as GocciaRunner reports it }
+          { an imported module that did not parse: its SyntaxError where it is, as GocciaRunner reports it;
+            an entry module keeps the name it was run under, as parser errors do }
           Result.ErrorName := LoadFailed.Name;
-          Result.ErrorFile := LoadFailed.Path;
+          if LoadFailed.Path = EntryKey then
+            Result.ErrorFile := UnicodeString(FileName)
+          else
+            Result.ErrorFile := LoadFailed.Path;
           Result.ErrorLine := LoadFailed.Line;
           Result.ErrorColumn := LoadFailed.Column;
           Result.ErrorSuggestion := LoadFailed.Suggestion;
