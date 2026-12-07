@@ -337,8 +337,8 @@ type
     function GetLabelLine(const AIndex: Integer): Integer;
     function GetLabelColumn(const AIndex: Integer): Integer;
   public
-    procedure AddLabel(const AName: string; const ALine: Integer = 0;
-      const AColumn: Integer = 0);
+    procedure AddLabel(const AName: string; const ALine: Integer;
+      const AColumn: Integer);
     property LabelCount: Integer read GetLabelCount;
     property Labels[const AIndex: Integer]: string read GetLabel;
     property LabelLines[const AIndex: Integer]: Integer read GetLabelLine;

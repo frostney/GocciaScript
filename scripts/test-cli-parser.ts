@@ -7,7 +7,7 @@
 
 import { $ } from "bun";
 import { realpathSync, writeFileSync } from "fs";
-import { join } from "path";
+import { join, resolve } from "path";
 import { RUNNER, TESTRUNNER } from "./test-cli/binaries";
 import { assertSyntaxError, normalizeLineEndings, runLoaderJson } from "./test-cli/assertions";
 import { clean, mkdtemp } from "./test-cli/tmpdir";
@@ -3704,7 +3704,7 @@ console.log("Compiler early SyntaxErrors carry source positions...");
       source: "class C {\n  static {\n    const a = 1;\n    let await = 2;\n  }\n}\n",
       messageIncludes: "Unexpected reserved word 'await'",
       line: 4,
-      column: 5,
+      column: 9,
     },
     {
       desc: "destructured await binding in class static block",
@@ -3719,7 +3719,7 @@ console.log("Compiler early SyntaxErrors carry source positions...");
       args: ["--compat-var"],
       messageIncludes: "Unexpected reserved word 'await'",
       line: 4,
-      column: 5,
+      column: 9,
     },
     {
       desc: "yield identifier in strict mode",
@@ -3825,7 +3825,7 @@ console.log("Compiler early SyntaxErrors carry source positions...");
       args: ["--compat-function"],
       messageIncludes: "Unexpected reserved word 'await'",
       line: 2,
-      column: 11,
+      column: 26,
     },
     {
       desc: "generator function expression named yield",
@@ -3833,7 +3833,7 @@ console.log("Compiler early SyntaxErrors carry source positions...");
       args: ["--compat-function", "--compat-non-strict-mode"],
       messageIncludes: "Unexpected reserved word 'yield'",
       line: 2,
-      column: 11,
+      column: 21,
     },
     {
       desc: "break inside class static block",
@@ -4053,14 +4053,14 @@ console.log("Compiler early SyntaxErrors carry source positions...");
       source: "const a = 1;\nnew import('./a.js');\n",
       messageIncludes: "Cannot use new with import",
       line: 2,
-      column: 1,
+      column: 5,
     },
     {
       desc: "new with import().member()",
       source: "const a = 1;\nnew import('./a.js').foo();\n",
       messageIncludes: "Cannot use new with import",
       line: 2,
-      column: 1,
+      column: 5,
     },
     {
       desc: "shorthand property initializer in object literal",
@@ -4137,7 +4137,7 @@ console.log("Compiler early SyntaxErrors carry source positions...");
       source: "const a = 1;\nexport { missing };\n",
       messageIncludes: "Export 'missing' is not defined in module",
       line: 2,
-      column: 1,
+      column: 10,
     },
     {
       desc: "duplicate script-companion import binding",
@@ -4145,28 +4145,28 @@ console.log("Compiler early SyntaxErrors carry source positions...");
       args: ["--source-type=script"],
       messageIncludes: "Identifier 'a' has already been declared",
       line: 2,
-      column: 1,
+      column: 10,
     },
     {
       desc: "import binding named eval",
       source: "const a = 1;\nimport { x as eval } from './m.js';\n",
       messageIncludes: "Unexpected eval or arguments in strict mode",
       line: 2,
-      column: 1,
+      column: 15,
     },
     {
       desc: "duplicate local export name",
       source: "const x = 1;\nexport { x };\nexport { x };\n",
       messageIncludes: "Duplicate export of 'x'",
       line: 3,
-      column: 1,
+      column: 10,
     },
     {
       desc: "duplicate indirect re-export name",
       source: "export { x } from './a.js';\nexport { x } from './b.js';\n",
       messageIncludes: "Duplicate export of 'x'",
       line: 2,
-      column: 1,
+      column: 10,
     },
     {
       desc: "duplicate default export",
@@ -4182,6 +4182,132 @@ console.log("Compiler early SyntaxErrors carry source positions...");
       line: 4,
       column: 3,
     },
+    {
+      desc: "catch parameter reserved word on one line",
+      source: "function* g() {\n  try {} catch (yield) {}\n}\n",
+      args: ["--compat-function"],
+      messageIncludes: "Unexpected reserved word 'yield'",
+      line: 2,
+      column: 17,
+    },
+    {
+      desc: "catch parameter reserved word across lines",
+      source: "function* g() {\n  try {} catch (\n    yield) {}\n}\n",
+      args: ["--compat-function"],
+      messageIncludes: "Unexpected reserved word 'yield'",
+      line: 3,
+      column: 5,
+    },
+    {
+      desc: "destructured catch parameter reserved word across lines",
+      source: "function* g() {\n  try {} catch (\n    [a, yield]) {}\n}\n",
+      args: ["--compat-function"],
+      messageIncludes: "Unexpected reserved word 'yield'",
+      line: 3,
+      column: 9,
+    },
+    {
+      desc: "multi-line undefined local export specifier",
+      source: "const a = 1;\nexport {\n  a,\n  missing\n};\n",
+      messageIncludes: "Export 'missing' is not defined in module",
+      line: 4,
+      column: 3,
+    },
+    {
+      desc: "multi-line undefined local export specifier after type-only specifier",
+      source: "const a = 1;\nexport {\n  type T,\n  a,\n  missing\n};\n",
+      messageIncludes: "Export 'missing' is not defined in module",
+      line: 5,
+      column: 3,
+    },
+    {
+      desc: "multi-line import specifier named eval",
+      source: "import {\n  x as eval\n} from './m.js';\n",
+      messageIncludes: "Unexpected eval or arguments in strict mode",
+      line: 2,
+      column: 8,
+    },
+    {
+      desc: "multi-line namespace import named eval",
+      source: "import\n  * as eval\nfrom './m.js';\n",
+      messageIncludes: "Unexpected eval or arguments in strict mode",
+      line: 2,
+      column: 8,
+    },
+    {
+      desc: "multi-line default import named eval",
+      source: "import\n  eval\nfrom './m.js';\n",
+      messageIncludes: "Unexpected eval or arguments in strict mode",
+      line: 2,
+      column: 3,
+    },
+    {
+      desc: "multi-line duplicate local export across statements",
+      source: "const x = 1, y = 2;\nexport { x };\nexport {\n  y as x\n};\n",
+      messageIncludes: "Duplicate export of 'x'",
+      line: 4,
+      column: 3,
+    },
+    {
+      desc: "multi-line duplicate indirect re-export specifier",
+      source: "export { x } from './a.js';\nexport {\n  a,\n  y as x\n} from './b.js';\n",
+      messageIncludes: "Duplicate export of 'x'",
+      line: 4,
+      column: 3,
+    },
+    {
+      desc: "multi-line duplicate namespace re-export",
+      source: "export const ns = 1;\nexport * as\n  ns from './m.js';\n",
+      messageIncludes: "Duplicate export of 'ns'",
+      line: 3,
+      column: 3,
+    },
+    {
+      desc: "multi-line let declarator list with reserved word",
+      source: "function* g() {\n  let a = 1,\n    b = 2,\n    yield = 3;\n}\n",
+      args: ["--compat-function"],
+      messageIncludes: "Unexpected reserved word 'yield'",
+      line: 4,
+      column: 5,
+    },
+    {
+      desc: "multi-line var declarator list with reserved word",
+      source: "function* g() {\n  var a = 1,\n    b = 2,\n    yield = 3;\n}\n",
+      args: ["--compat-function", "--compat-var"],
+      messageIncludes: "Unexpected reserved word 'yield'",
+      line: 4,
+      column: 5,
+    },
+    {
+      desc: "multi-line for-of binding with reserved word",
+      source: "for (let\n  yield of []) {}\n",
+      messageIncludes: "Unexpected reserved word 'yield'",
+      line: 2,
+      column: 3,
+    },
+    {
+      desc: "multi-line for-in var binding with reserved word",
+      source: "function* g() {\n  for (var\n    yield in {}) {}\n}\n",
+      args: ["--compat-function", "--compat-var", "--compat-for-in-loop"],
+      messageIncludes: "Unexpected reserved word 'yield'",
+      line: 3,
+      column: 5,
+    },
+    {
+      desc: "multi-line new with import()",
+      source: "const a = 1;\nnew\n  import('./a.js');\n",
+      messageIncludes: "Cannot use new with import",
+      line: 3,
+      column: 3,
+    },
+    {
+      desc: "stacked reserved labels report the first label in source order",
+      source: '"use strict";\nprivate: public: ;\n',
+      args: ["--compat-label"],
+      messageIncludes: "Unexpected strict mode reserved word 'private'",
+      line: 2,
+      column: 1,
+    },
   ];
 
   for (const c of earlyCases) {
@@ -4191,6 +4317,14 @@ console.log("Compiler early SyntaxErrors carry source positions...");
       column: c.column,
     });
   }
+
+  // Module-goal entry from stdin reports <stdin> as fileName, matching parser errors.
+  assertSyntaxError("export const a = 1;\nnew.target;\n", "module-goal entry from stdin keeps <stdin> as fileName", undefined, {
+    messageIncludes: "new.target expression is not allowed here",
+    line: 2,
+    column: 1,
+    fileName: "<stdin>",
+  });
 
   // Imported module early error names the imported file (both static and uncaught dynamic),
   // caught dynamic import keeps the script-visible SyntaxError unchanged, JSX translates
@@ -4202,6 +4336,11 @@ console.log("Compiler early SyntaxErrors carry source positions...");
     const dynEntryPath = join(dir, "dyn-entry.js");
     const dynCatchPath = join(dir, "dyn-catch.js");
     const jsxPath = join(dir, "comp.jsx");
+    const jsxModPath = join(dir, "m.js");
+    const jsxReExportPath = join(dir, "reexport.jsx");
+    const jsxImportEvalPath = join(dir, "import-eval.jsx");
+    const jsxImportEntryPath = join(dir, "import-jsx-entry.js");
+    const jsxUndefExportPath = join(dir, "undef-export.jsx");
     writeFileSync(depPath, "class C {\n  constructor() {}\n  constructor() {}\n}\n");
     writeFileSync(entryPath, 'import "./dup-ctor.js";\n');
     writeFileSync(dynEntryPath, 'await import("./dup-ctor.js");\n');
@@ -4214,6 +4353,23 @@ console.log("Compiler early SyntaxErrors carry source positions...");
       jsxPath,
       "const h = () => null;\nconst el = <div>\n  <span>hello</span>\n</div>;\n" +
       "class C {\n  constructor() {}\n  constructor() {}\n}\n",
+    );
+    writeFileSync(jsxModPath, "export const x = 1;\n");
+    writeFileSync(
+      jsxReExportPath,
+      "const el = <div>\n  <span/>\n</div>;\n" +
+      'export { x } from "./m.js";\nexport { x } from "./m.js";\n',
+    );
+    writeFileSync(
+      jsxImportEvalPath,
+      "const el = <div>\n  <span/>\n</div>;\n" +
+      'import {\n  x as eval\n} from "./m.js";\n',
+    );
+    writeFileSync(jsxImportEntryPath, 'import "./import-eval.jsx";\n');
+    writeFileSync(
+      jsxUndefExportPath,
+      "const el = <div>\n  <span/>\n</div>;\n" +
+      "export {\n  missing\n};\n",
     );
 
     assertSyntaxError("", "static import of module with early error", [entryPath], {
@@ -4234,6 +4390,57 @@ console.log("Compiler early SyntaxErrors carry source positions...");
       column: 3,
       fileName: jsxPath,
     });
+    assertSyntaxError("", "JSX module duplicate re-export mapped once to original source", [jsxReExportPath], {
+      messageIncludes: "Duplicate export of 'x'",
+      line: 5,
+      column: 10,
+      fileName: jsxReExportPath,
+    });
+    assertSyntaxError("", "JSX module import named eval mapped once to original source", [jsxImportEvalPath], {
+      messageIncludes: "Unexpected eval or arguments in strict mode",
+      line: 5,
+      column: 8,
+      fileName: jsxImportEvalPath,
+    });
+    assertSyntaxError("", "static import of JSX module with import named eval mapped once", [jsxImportEntryPath], {
+      messageIncludes: "Unexpected eval or arguments in strict mode",
+      line: 5,
+      column: 8,
+      fileName: jsxImportEvalPath,
+    });
+    assertSyntaxError("", "JSX module undefined export mapped once to original source", [jsxUndefExportPath], {
+      messageIncludes: "Export 'missing' is not defined in module",
+      line: 5,
+      column: 3,
+      fileName: jsxUndefExportPath,
+    });
+
+    const jsxHuman = Bun.spawnSync([RUNNER, jsxReExportPath], { stdout: "pipe", stderr: "pipe" });
+    const jsxHumanOut = normalizeLineEndings(jsxHuman.stdout.toString() + jsxHuman.stderr.toString());
+    if (
+      jsxHuman.exitCode !== 1 ||
+      !jsxHumanOut.includes(`--> ${jsxReExportPath}:5:10`) ||
+      !jsxHumanOut.includes('   5 | export { x } from "./m.js";\n     |          ^\n')
+    )
+      throw new Error(`JSX module duplicate re-export should print code frame at 5:10, got:\n${jsxHumanOut}`);
+
+    // Relative entry path keeps the relative name on module early errors, matching parser errors.
+    const relEarlyPath = join(dir, "rel-early.mjs");
+    writeFileSync(relEarlyPath, "export const a = 1;\nnew.target;\n");
+    const relProc = Bun.spawnSync([resolve(RUNNER), "rel-early.mjs", "--output=json"], {
+      cwd: dir,
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const relJson = JSON.parse(relProc.stdout.toString());
+    if (
+      relProc.exitCode !== 1 ||
+      relJson.error?.type !== "SyntaxError" ||
+      relJson.error?.line !== 2 ||
+      relJson.error?.column !== 1 ||
+      relJson.error?.fileName !== "rel-early.mjs"
+    )
+      throw new Error(`relative module entry early error should keep relative fileName, got:\n${relProc.stdout.toString()}`);
 
     const caughtRes = runLoaderJson("", [dynCatchPath]);
     if (caughtRes.exitCode !== 0)
@@ -4243,12 +4450,20 @@ console.log("Compiler early SyntaxErrors carry source positions...");
 
     const humanRunner = Bun.spawnSync([RUNNER, depPath], { stdout: "pipe", stderr: "pipe" });
     const humanOut = normalizeLineEndings(humanRunner.stdout.toString() + humanRunner.stderr.toString());
-    if (humanRunner.exitCode !== 1 || !humanOut.includes(`--> ${depPath}:3:3`) || !humanOut.includes("  ^"))
+    if (
+      humanRunner.exitCode !== 1 ||
+      !humanOut.includes(`--> ${depPath}:3:3`) ||
+      !humanOut.includes("   3 |   constructor() {}\n     |   ^\n")
+    )
       throw new Error(`GocciaRunner should format compiler early error with location and caret, got:\n${humanOut}`);
 
     const testRunner = Bun.spawnSync([TESTRUNNER, depPath], { stdout: "pipe", stderr: "pipe" });
     const testOut = normalizeLineEndings(testRunner.stdout.toString() + testRunner.stderr.toString());
-    if (testRunner.exitCode !== 1 || !testOut.includes(`--> ${depPath}:3:3`) || !testOut.includes("  ^"))
+    if (
+      testRunner.exitCode !== 1 ||
+      !testOut.includes(`--> ${depPath}:3:3`) ||
+      !testOut.includes("   3 |   constructor() {}\n     |   ^\n")
+    )
       throw new Error(`GocciaTestRunner should format compiler early error with location and caret, got:\n${testOut}`);
   } finally {
     clean(dir);

@@ -25,6 +25,7 @@ type
     Initializer: TGocciaExpression;
     HasInitializer: Boolean;
     IsPattern: Boolean;
+    NameOffset: Integer;
     TypeAnnotation: string;
     { Where the annotation is, when the parse records it. }
     TypeRanges: TGocciaTypeRangeArray;
@@ -174,6 +175,7 @@ type
   private
     FIsConst: Boolean;
     FIsVar: Boolean;
+    FBindingNameOffset: Integer;
     FBindingName: string;
     FBindingPattern: TGocciaDestructuringPattern;
     FAssignmentTarget: TGocciaDestructuringPattern;
@@ -194,6 +196,7 @@ type
     property IsConst: Boolean read FIsConst;
     property IsVar: Boolean read FIsVar write FIsVar;
     property BindingName: string read FBindingName;
+    property BindingNameOffset: Integer read FBindingNameOffset write FBindingNameOffset;
     property BindingPattern: TGocciaDestructuringPattern read FBindingPattern;
     property AssignmentTarget: TGocciaDestructuringPattern read FAssignmentTarget;
     property MatchPattern: TGocciaMatchPattern read FMatchPattern;
@@ -207,6 +210,7 @@ type
   private
     FIsConst: Boolean;
     FIsVar: Boolean;
+    FBindingNameOffset: Integer;
     FBindingName: string;
     FBindingPattern: TGocciaDestructuringPattern;
     FAssignmentTarget: TGocciaDestructuringPattern;
@@ -222,6 +226,7 @@ type
     property IsConst: Boolean read FIsConst;
     property IsVar: Boolean read FIsVar write FIsVar;
     property BindingName: string read FBindingName;
+    property BindingNameOffset: Integer read FBindingNameOffset write FBindingNameOffset;
     property BindingPattern: TGocciaDestructuringPattern read FBindingPattern;
     property AssignmentTarget: TGocciaDestructuringPattern read FAssignmentTarget;
     property ObjectExpression: TGocciaExpression read FObjectExpression;
@@ -523,8 +528,11 @@ type
     FModulePath: string;
     FNamespaceName: string;
     FPhase: TGocciaImportCallPhase;
+    FDuplicateBindingOffset: Integer;
     FSpecifierRanges: TGocciaASTPartRangeArray;
     FAttributeRanges: TGocciaImportAttributeRangeArray;
+    function GetSpecifierRangeCount: Integer;
+    function GetSpecifierRange(const AIndex: Integer): TGocciaASTPartRange;
   public
     { Where the module path's string literal is, in the parsed text. }
     procedure SetModuleSpecifierRange(const AStartOffset, AEndOffset: Integer);
@@ -549,15 +557,22 @@ type
     // error (ES2026 §16.2.1.1).
     property DuplicateBinding: string read FDuplicateBinding
       write FDuplicateBinding;
+    property DuplicateBindingOffset: Integer read FDuplicateBindingOffset
+      write FDuplicateBindingOffset;
     property ModulePath: string read FModulePath;
     property NamespaceName: string read FNamespaceName;
     property Phase: TGocciaImportCallPhase read FPhase;
+    property SpecifierRangeCount: Integer read GetSpecifierRangeCount;
+    property SpecifierRanges[const AIndex: Integer]: TGocciaASTPartRange
+      read GetSpecifierRange;
   end;
 
   TGocciaExportDeclaration = class(TGocciaStatement)
   private
     FExportsTable: TStringStringMap; // exported name -> local name
     FSpecifierRanges: TGocciaASTPartRangeArray;
+    function GetSpecifierRangeCount: Integer;
+    function GetSpecifierRange(const AIndex: Integer): TGocciaASTPartRange;
   public
     { Where each specifier is, in source order. }
     procedure SetSpecifierRanges(const ARanges: TGocciaASTPartRangeArray);
@@ -566,6 +581,9 @@ type
       const ASpan: TGocciaSourceSpan);
     destructor Destroy; override;
     property ExportsTable: TStringStringMap read FExportsTable;
+    property SpecifierRangeCount: Integer read GetSpecifierRangeCount;
+    property SpecifierRanges[const AIndex: Integer]: TGocciaASTPartRange
+      read GetSpecifierRange;
   end;
 
   TGocciaExportDefaultDeclaration = class(TGocciaStatement)
@@ -630,10 +648,13 @@ type
     FAttributeType: string;
     FExportsTable: TStringStringMap; // exported name -> source name
     FIsStarExport: Boolean;
+    FNamespaceNameOffset: Integer;
     FModulePath: string;
     FNamespaceName: string;
     FSpecifierRanges: TGocciaASTPartRangeArray;
     FAttributeRanges: TGocciaImportAttributeRangeArray;
+    function GetSpecifierRangeCount: Integer;
+    function GetSpecifierRange(const AIndex: Integer): TGocciaASTPartRange;
   public
     { Where the module path's string literal is, in the parsed text. }
     procedure SetModuleSpecifierRange(const AStartOffset, AEndOffset: Integer);
@@ -654,6 +675,11 @@ type
     property IsStarExport: Boolean read FIsStarExport;
     property ModulePath: string read FModulePath;
     property NamespaceName: string read FNamespaceName;
+    property NamespaceNameOffset: Integer read FNamespaceNameOffset
+      write FNamespaceNameOffset;
+    property SpecifierRangeCount: Integer read GetSpecifierRangeCount;
+    property SpecifierRanges[const AIndex: Integer]: TGocciaASTPartRange
+      read GetSpecifierRange;
   end;
 
   { The type-level declaration an empty statement was erased from. Types are
@@ -1686,6 +1712,17 @@ begin
   FModuleSpecifierEnd := AEndOffset;
 end;
 
+function TGocciaImportDeclaration.GetSpecifierRangeCount: Integer;
+begin
+  Result := Length(FSpecifierRanges);
+end;
+
+function TGocciaImportDeclaration.GetSpecifierRange(
+  const AIndex: Integer): TGocciaASTPartRange;
+begin
+  Result := FSpecifierRanges[AIndex];
+end;
+
 procedure TGocciaImportDeclaration.SetSpecifierRanges(
   const ARanges: TGocciaASTPartRangeArray);
 begin
@@ -1718,6 +1755,17 @@ begin
   FModuleSpecifierEnd := AEndOffset;
 end;
 
+function TGocciaReExportDeclaration.GetSpecifierRangeCount: Integer;
+begin
+  Result := Length(FSpecifierRanges);
+end;
+
+function TGocciaReExportDeclaration.GetSpecifierRange(
+  const AIndex: Integer): TGocciaASTPartRange;
+begin
+  Result := FSpecifierRanges[AIndex];
+end;
+
 procedure TGocciaReExportDeclaration.SetSpecifierRanges(
   const ARanges: TGocciaASTPartRangeArray);
 begin
@@ -1741,6 +1789,17 @@ begin
     AVisitor.LeavePart;
   end;
   VisitImportAttributes(AVisitor, FAttributeRanges);
+end;
+
+function TGocciaExportDeclaration.GetSpecifierRangeCount: Integer;
+begin
+  Result := Length(FSpecifierRanges);
+end;
+
+function TGocciaExportDeclaration.GetSpecifierRange(
+  const AIndex: Integer): TGocciaASTPartRange;
+begin
+  Result := FSpecifierRanges[AIndex];
 end;
 
 procedure TGocciaExportDeclaration.SetSpecifierRanges(
