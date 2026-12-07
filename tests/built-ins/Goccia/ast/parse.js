@@ -504,6 +504,16 @@ describe("ast.parse", () => {
     expect(result.comments.length).toBe(1);
     expect(Object.hasOwn(result.comments, 0)).toBe(true);
   });
+
+  test("preserves U+FFFF in parsed source", () => {
+    const src = 'const x = "\uFFFF";';
+    expect(parse(src).source).toBe(src);
+  });
+
+  test("preserves U+FFFE in parsed source", () => {
+    const src = 'const x = "\uFFFE";';
+    expect(parse(src).source).toBe(src);
+  });
 });
 
 // ES2027 §16.1.1 ScriptBody and §8.6.6 ContainsUsing.
