@@ -4220,9 +4220,9 @@ console.log("Shorthand property initializers named async, get, or set outside pa
   ];
 
   // The message is pinned. The compiler raises this early error, and its line
-  // and column are compared with the same source using the name `a`, so the
-  // word is reported where any other name is, whatever position such an error
-  // carries.
+  // and column are not pinned as numbers: they are compared with those of the
+  // same source using the name `a`. The check holds whether such an error
+  // carries no position (both are null) or one at the start of the property.
   for (const group of nonPatternGroups) {
     const plain = runLoaderJson(group.plain);
     if (
@@ -4275,6 +4275,8 @@ console.log("Shorthand property initializers named async, get, or set outside pa
       line: 1,
       column: 14,
     },
+    // A guard that held before `=` was added to the look-aheads: after
+    // `async`, `get` is a method's name, so a `=` cannot follow it.
     {
       desc: "object destructuring assignment with async modifier before get shorthand default",
       source: "({ async get = 1 } = {});\n",
