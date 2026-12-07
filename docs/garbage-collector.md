@@ -153,6 +153,10 @@ These hold for every native, built-in and host routine in `source/engine` and fo
 - **State a unit keeps across runs is registered once per engine.** A threadvar or global `TValue` that must outlive
   one native call is registered with `AddRoot` (or `AddRootRange` for consecutive slots), guarded by
   `FirstInEngine`, so that a thread's next engine registers it again (`Goccia.Weak` and `Goccia.HeapSnapshot` do this).
+- **Set-up ends with its values old.** `InitIntrinsics`, a host's set-up (`TGocciaEngine.InstallHost`) and a new
+  realm's host set-up (`CreateRealm`) each end with a minor collection, so the intrinsics and host globals that
+  threadvars hold are in old space, which never moves, when a script runs. A native may then keep one in a local
+  across an allocation; a value the run itself made must still be re-read from a rooted place.
 - **Anything held outside the heap by address is updated in a hook.** A table or record that keeps a cell pointer the
   collector does not trace (a weak target, an ephemeron key) must check it with `GCSurvives` in a collection hook,
   or the pointer dangles after the cell moves or dies. Hooks run inside the collection and must not allocate.

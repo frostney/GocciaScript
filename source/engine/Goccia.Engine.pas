@@ -80,6 +80,12 @@ begin
   RecordTypedArrayGuard;
   IntrinsicsInit := False;
   RealmInitProc := @InitIntrinsics;
+  { tenure the realm's intrinsics: one minor collection moves every survivor of set-up to the old space, so the
+    threadvars that hold intrinsics (MapIterNextFn and the rest AddRoot registers) never point into the nursery
+    while a script runs. Left young, an intrinsic moved at the script's first collection, and a native that copied
+    one into a local before an allocation went on with a forwarding cell (`iterator.next is not a function`). A
+    --gc-stress run collected during set-up and so never saw it; with this every run starts as one did. }
+  CollectMinor;
 end;
 
 procedure EngineDone;

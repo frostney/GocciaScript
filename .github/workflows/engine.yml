@@ -368,6 +368,12 @@ jobs:
             -obuild/consecutive-engines-gcstress-test scripts/engine/consecutive-engines-gcstress-test.pas
           timeout 120 build/consecutive-engines-gcstress-test
 
+      - name: Set-up leaves no intrinsic or host global young, and iteration over them survives GCStress
+        run: |
+          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+            -obuild/intrinsics-tenured-test scripts/engine/intrinsics-tenured-test.pas
+          timeout 120 build/intrinsics-tenured-test
+
       - name: An embedder keeps compiled modules and a hit runs as a compile from source does
         run: |
           fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine -Fusource/shared \

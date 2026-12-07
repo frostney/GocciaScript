@@ -2083,7 +2083,12 @@ begin
     try
       RealmInitProc;
       RealmInit := False;
-      if Assigned(RealmHostInit) then CallRealmHostInit;
+      if Assigned(RealmHostInit) then
+      begin
+        CallRealmHostInit;
+        { the host's globals in the realm old too, as the realm's intrinsics are (InitIntrinsics) }
+        CollectMinor;
+      end;
     except
       on E: Exception do
       begin

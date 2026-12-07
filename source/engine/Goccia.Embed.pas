@@ -1070,6 +1070,9 @@ begin
   if GetV(GlobalObj, AtomOf('JSON'), J) and IsObject(J) and GetV(J, AtomOf('stringify'), J) and IsCallable(J) then
     StringifyFn := J;
   Pending := VUndefined;
+  { the host's globals and preludes (URL, fetch, the test API) old before the script runs, as InitIntrinsics leaves
+    the engine's intrinsics }
+  CollectMinor;
 end;
 
 { the host prepared for a load of its own before the run, under the script's language profile (a module it evaluates
