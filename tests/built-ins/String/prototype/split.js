@@ -238,89 +238,77 @@ const plainSplitHeadroomBytes = 1024;
 const captureSplitHeadroomBytes = 3200;
 // Minimum measured nursery size (12 KiB) where freed dead filler (nursery - headroom)
 // always exceeds the ~6.5 KiB live result so bytesAllocated strictly drops across
-// split(). Smaller nurseries (1-8 KiB) and --gc-stress (where every allocation
-// collects and measured bytes stay < 1024) still verify the split output and that
-// collections run, without requiring a net bytesAllocated drop.
+// split(). Below it, and under --gc-stress (where every allocation collects and
+// measured bytes stay < 1024), the tests check only the split's output and may not
+// reach a collection inside the split: a build that reads the subject's length
+// through a stale pointer passes the capturing test at a 1 KiB nursery, and all
+// three under --gc-stress, which promotes the subject before the split. A nursery
+// too large to measure (above about 256 MiB) fails the `collected` assertion.
 const minDropAssertNurseryBytes = 12288;
 
 const captureSeparator = ":".repeat(30);
 const captureSeparatorRegExp = new RegExp("(" + captureSeparator + ")");
 
+// Splits base + "z" with the nursery filled to headroomBytes below its end, so a
+// minor collection runs inside the split while the subject is still young, and
+// asserts that it did where the nursery is large enough to tell.
+const splitAfterFill = (base, separator, limit, headroomBytes) => {
+  const nursery = measureNursery();
+  expect(nursery.collected).toBe(true);
+  Goccia.gc();
+  const input = base + "z";
+  const stayedYoung = fillNurseryBytes(
+    nursery.bytes - headroomBytes,
+    Math.floor(nursery.bytes / 32)
+  );
+  const before = Goccia.gc.bytesAllocated;
+  const parts = input.split(separator, limit);
+  const after = Goccia.gc.bytesAllocated;
+  if (nursery.bytes >= minDropAssertNurseryBytes) {
+    expect(stayedYoung).toBe(true);
+    expect(after).toBeLessThan(before);
+  }
+  return parts;
+};
+
 test.runIf(hasGocciaGc)(
   "String.prototype.split with a RegExp returns all pieces when a collection runs mid-split",
   () => {
-    const nursery = measureNursery();
-    expect(nursery.collected).toBe(true);
     const base = "abcdefgh,".repeat(60) + "abcdefgh,";
-    Goccia.gc();
-    const input = base + "z";
-    const stayedYoung = fillNurseryBytes(
-      nursery.bytes - plainSplitHeadroomBytes,
-      Math.floor(nursery.bytes / 32)
-    );
-    const before = Goccia.gc.bytesAllocated;
-    const parts = input.split(/,/);
-    const after = Goccia.gc.bytesAllocated;
+    const parts = splitAfterFill(base, /,/, undefined, plainSplitHeadroomBytes);
     expect(parts.length).toBe(62);
     expect(parts[0]).toBe("abcdefgh");
     expect(parts[60]).toBe("abcdefgh");
     expect(parts[61]).toBe("z");
-    if (nursery.bytes >= minDropAssertNurseryBytes) {
-      expect(stayedYoung).toBe(true);
-      expect(after).toBeLessThan(before);
-    }
   }
 );
 
 test.runIf(hasGocciaGc)(
   "String.prototype.split with a capturing RegExp returns all pieces and captures when a collection runs mid-split",
   () => {
-    const nursery = measureNursery();
-    expect(nursery.collected).toBe(true);
     const unit = "a" + captureSeparator;
     const base = unit.repeat(45) + unit;
-    Goccia.gc();
-    const input = base + "z";
-    const stayedYoung = fillNurseryBytes(
-      nursery.bytes - captureSplitHeadroomBytes,
-      Math.floor(nursery.bytes / 32)
+    const parts = splitAfterFill(
+      base,
+      captureSeparatorRegExp,
+      undefined,
+      captureSplitHeadroomBytes
     );
-    const before = Goccia.gc.bytesAllocated;
-    const parts = input.split(captureSeparatorRegExp);
-    const after = Goccia.gc.bytesAllocated;
     expect(parts.length).toBe(93);
     expect(parts[0]).toBe("a");
     expect(parts[1]).toBe(captureSeparator);
     expect(parts[91]).toBe(captureSeparator);
     expect(parts[92]).toBe("z");
-    if (nursery.bytes >= minDropAssertNurseryBytes) {
-      expect(stayedYoung).toBe(true);
-      expect(after).toBeLessThan(before);
-    }
   }
 );
 
 test.runIf(hasGocciaGc)(
   "String.prototype.split with a RegExp and limit returns all pieces up to the limit when a collection runs mid-split",
   () => {
-    const nursery = measureNursery();
-    expect(nursery.collected).toBe(true);
     const base = "abcdefgh,".repeat(60) + "abcdefgh,";
-    Goccia.gc();
-    const input = base + "z";
-    const stayedYoung = fillNurseryBytes(
-      nursery.bytes - plainSplitHeadroomBytes,
-      Math.floor(nursery.bytes / 32)
-    );
-    const before = Goccia.gc.bytesAllocated;
-    const parts = input.split(/,/, 50);
-    const after = Goccia.gc.bytesAllocated;
+    const parts = splitAfterFill(base, /,/, 50, plainSplitHeadroomBytes);
     expect(parts.length).toBe(50);
     expect(parts[0]).toBe("abcdefgh");
     expect(parts[49]).toBe("abcdefgh");
-    if (nursery.bytes >= minDropAssertNurseryBytes) {
-      expect(stayedYoung).toBe(true);
-      expect(after).toBeLessThan(before);
-    }
   }
 );
