@@ -71,4 +71,34 @@ describe("fetch of a data: URL", () => {
     const reason = new Error("stop");
     await expect(fetch("data:,a", { signal: AbortSignal.abort(reason) })).rejects.toBe(reason);
   });
+
+  test("answers a data: URL that has leading spaces, tabs and newlines", async () => {
+    const response = await fetch(" \t\n\r data:text/plain,ok");
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe("ok");
+  });
+
+  test("answers a data: URL that has leading C0 controls and an upper-case scheme", async () => {
+    const response = await fetch("\u0000\u001fDATA:text/plain,ok");
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe("ok");
+  });
+
+  test("answers a data: URL whose scheme has tabs and newlines inside it", async () => {
+    const response = await fetch("d\ta\nt\ra:text/plain,ok#ignored");
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe("ok");
+  });
+
+  test("does not take a longer scheme that starts with data for a data: URL", async () => {
+    const pending = fetch("database:text/plain,ok");
+    await expect(pending).rejects.toThrow(TypeError);
+    await expect(pending).rejects.toThrow(/Invalid fetch URL/);
+  });
+
+  test("does not take the word data without a colon for a data: URL", async () => {
+    const pending = fetch("data");
+    await expect(pending).rejects.toThrow(TypeError);
+    await expect(pending).rejects.toThrow(/Invalid fetch URL/);
+  });
 });

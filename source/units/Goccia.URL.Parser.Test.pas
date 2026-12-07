@@ -70,17 +70,17 @@ end;
 
 procedure TURLParserTests.SetupTests;
 begin
-  Test('long non-ASCII path percent-encodes with logarithmic allocations and linear bytes',
+  Test('percent-encoding a long non-ASCII path does not allocate per character',
     TestLongPathPercentEncodingDoesNotAllocatePerCharacter);
-  Test('long ASCII path parses with logarithmic allocations and linear bytes',
+  Test('parsing a long ASCII path does not allocate per character',
     TestLongASCIIPathDoesNotAllocatePerCharacter);
-  Test('long query and fragment percent-encode with logarithmic allocations',
+  Test('percent-encoding a long query and fragment does not allocate per character',
     TestLongQueryAndFragmentDoNotAllocatePerCharacter);
-  Test('long opaque path percent-encodes with logarithmic allocations',
+  Test('percent-encoding a long opaque path does not allocate per character',
     TestLongOpaquePathDoesNotAllocatePerCharacter);
-  Test('long userinfo percent-encodes with logarithmic allocations',
+  Test('percent-encoding long userinfo does not allocate per character',
     TestLongUserinfoDoesNotAllocatePerCharacter);
-  Test('removing many tabs and newlines stays linear in allocations and bytes',
+  Test('removing many tabs and newlines does not allocate per character',
     TestManyTabsAndNewlinesRemoveInLinearWork);
   Test('SerializePath over many segments allocates the result string once',
     TestSerializeManyPathSegmentsAllocatesOnce);

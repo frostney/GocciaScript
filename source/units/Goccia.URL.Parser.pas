@@ -158,28 +158,12 @@ end;
 // ---------------------------------------------------------------------------
 
 const
-  // Typed WideChar table: an untyped string constant indexes as AnsiChar in
-  // delphiunicode mode and routes every digit through fpc_char_to_uchar.
-  HEX_DIGITS: array[0..15] of WideChar = (
-    '0', '1', '2', '3', '4', '5', '6', '7',
-    '8', '9', 'A', 'B', 'C', 'D', 'E', 'F'
-  );
   ASCII_MAX_CODE_POINT = $7F;
-  UTF8_TWO_BYTE_MAX_CODE_POINT = $7FF;
-  UTF8_THREE_BYTE_MAX_CODE_POINT = $FFFF;
   HIGH_SURROGATE_MIN = $D800;
   HIGH_SURROGATE_MAX = $DBFF;
   LOW_SURROGATE_MIN = $DC00;
   SURROGATE_MAX = $DFFF;
   SUPPLEMENTARY_CODE_POINT_BASE = $10000;
-  UTF8_TWO_BYTE_PREFIX = $C0;
-  UTF8_THREE_BYTE_PREFIX = $E0;
-  UTF8_FOUR_BYTE_PREFIX = $F0;
-  UTF8_CONTINUATION_PREFIX = $80;
-  UTF8_CONTINUATION_MASK = $3F;
-  UTF8_SIX_BIT_SHIFT = 6;
-  UTF8_TWELVE_BIT_SHIFT = 12;
-  UTF8_EIGHTEEN_BIT_SHIFT = 18;
   SURROGATE_TEN_BIT_SHIFT = 10;
   DOUBLE_DOT_ENCODED_SHORT_LENGTH = 4;
   DOUBLE_DOT_ENCODED_LONG_LENGTH = 6;
@@ -187,15 +171,6 @@ const
   DOUBLE_DOT_LENGTH = 2;
   SINGLE_DOT_LENGTH = 1;
   SURROGATE_PAIR_LENGTH = 2;
-
-// §1.3.1 percent-encode one byte directly into ABuffer
-procedure AppendPercentEncodedByte(var ABuffer: TStringBuffer;
-  const AByte: Byte); {$IFDEF FPC}inline;{$ENDIF}
-begin
-  ABuffer.AppendChar('%');
-  ABuffer.AppendChar(HEX_DIGITS[AByte shr 4]);
-  ABuffer.AppendChar(HEX_DIGITS[AByte and $0F]);
-end;
 
 // §1.3.2 percent-decode: the input's UTF-8 bytes, with each %XX sequence
 // replaced by its byte. AFormEncoded additionally turns '+' into a space
@@ -301,10 +276,10 @@ type
   TPercentEncodeSet = function(const B: Byte): Boolean;
 
 // §1.3 UTF-8 percent-encode one code point at AInput[AIndex] (ALength = 1 for
-// BMP, 2 for a surrogate pair) directly into ABuffer without temporary strings.
-// TextEncoding encodes a whole string into one byte array, which
-// EncodeFormComponent uses; the parser's states take one code point at a time,
-// where that would be a byte array per code point.
+// BMP, 2 for a surrogate pair) directly into ABuffer without temporary strings:
+// an ASCII code point by AInSet, a lone surrogate as U+FFFD, and every other
+// code point's bytes (§1.3.1) through AppendPercentEncodedUTF8, which
+// Goccia.URI's Encode shares.
 procedure AppendUTF8PercentEncodedCodePoint(var ABuffer: TStringBuffer;
   const AInput: string; const AIndex, ALength: Integer;
   const AInSet: TPercentEncodeSet);
@@ -328,33 +303,7 @@ begin
   else if (CodePoint >= HIGH_SURROGATE_MIN) and
           (CodePoint <= SURROGATE_MAX) then
     CodePoint := UNICODE_REPLACEMENT_CODE_POINT;
-  if CodePoint <= UTF8_TWO_BYTE_MAX_CODE_POINT then
-  begin
-    AppendPercentEncodedByte(ABuffer,
-      UTF8_TWO_BYTE_PREFIX or Byte(CodePoint shr UTF8_SIX_BIT_SHIFT));
-    AppendPercentEncodedByte(ABuffer,
-      UTF8_CONTINUATION_PREFIX or Byte(CodePoint and UTF8_CONTINUATION_MASK));
-  end
-  else if CodePoint <= UTF8_THREE_BYTE_MAX_CODE_POINT then
-  begin
-    AppendPercentEncodedByte(ABuffer,
-      UTF8_THREE_BYTE_PREFIX or Byte(CodePoint shr UTF8_TWELVE_BIT_SHIFT));
-    AppendPercentEncodedByte(ABuffer, UTF8_CONTINUATION_PREFIX or
-      Byte((CodePoint shr UTF8_SIX_BIT_SHIFT) and UTF8_CONTINUATION_MASK));
-    AppendPercentEncodedByte(ABuffer,
-      UTF8_CONTINUATION_PREFIX or Byte(CodePoint and UTF8_CONTINUATION_MASK));
-  end
-  else
-  begin
-    AppendPercentEncodedByte(ABuffer,
-      UTF8_FOUR_BYTE_PREFIX or Byte(CodePoint shr UTF8_EIGHTEEN_BIT_SHIFT));
-    AppendPercentEncodedByte(ABuffer, UTF8_CONTINUATION_PREFIX or
-      Byte((CodePoint shr UTF8_TWELVE_BIT_SHIFT) and UTF8_CONTINUATION_MASK));
-    AppendPercentEncodedByte(ABuffer, UTF8_CONTINUATION_PREFIX or
-      Byte((CodePoint shr UTF8_SIX_BIT_SHIFT) and UTF8_CONTINUATION_MASK));
-    AppendPercentEncodedByte(ABuffer,
-      UTF8_CONTINUATION_PREFIX or Byte(CodePoint and UTF8_CONTINUATION_MASK));
-  end;
+  AppendPercentEncodedUTF8(ABuffer, CodePoint);
 end;
 
 // §1.3 UTF-8 percent-encode: the input as USVString, so a lone surrogate is
@@ -1135,6 +1084,8 @@ const
   // Sentinel for EOF
   EOF_CHAR = #0;
 
+// WHATWG URL §4.4 double-dot URL path segment: ".." with either dot as an
+// ASCII case-insensitive "%2e"
 function IsDoubleDotPathSegment(const ASegment: string): Boolean;
 begin
   case Length(ASegment) of
@@ -1151,6 +1102,8 @@ begin
   end;
 end;
 
+// WHATWG URL §4.4 single-dot URL path segment: "." or an ASCII
+// case-insensitive "%2e"
 function IsSingleDotPathSegment(const ASegment: string): Boolean;
 begin
   case Length(ASegment) of
@@ -2099,7 +2052,11 @@ begin
       State := upsDone;
   end; // while
 
-  // Handle remaining buffer in opaque-path/query/fragment states
+  // Handle remaining buffer in opaque-path/query/fragment states. The opaque
+  // path is written here and nowhere else: the states after the opaque-path
+  // state (query, fragment) never return failure, so every parse that
+  // entered it reaches this line. A failure exit added after that state has
+  // to write the path first.
   if OpaquePathActive then
     URL.OpaquePath := OpaquePathBuilder.ToString;
   if BufferBuilder.Length > 0 then

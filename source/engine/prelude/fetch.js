@@ -854,14 +854,14 @@
     const len = url.length;
     while (i < len && StringPrototypeCharCodeAt(url, i) <= 0x20) i++;
     let matched = 0;
-    while (i < len && matched < 5) {
+    while (i < len && matched < DATA_SCHEME.length) {
       const code = StringPrototypeCharCodeAt(url, i++);
       if (code === 0x09 || code === 0x0a || code === 0x0d) continue;
       const lower = code >= 0x41 && code <= 0x5a ? code + 0x20 : code;
       if (lower !== StringPrototypeCharCodeAt(DATA_SCHEME, matched)) return false;
       matched++;
     }
-    return matched === 5;
+    return matched === DATA_SCHEME.length;
   }
   // the URL serialized without its fragment when its scheme is data, else null
   function dataURLOf(url) {

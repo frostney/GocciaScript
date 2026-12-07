@@ -10383,7 +10383,7 @@ await section("Runner: a waiting request's storage counts against --max-memory..
 await section("Runner: a waiting request is charged for its URL as percent-encoded, not as written...", async () => {
   // Each "€" in the path is one UTF-16 unit as written and nine ("%E2%82%AC")
   // once the request URL is normalized, which is the copy a waiting request
-  // keeps: 200 of them hold about 72 MiB, past a 32 MiB limit, while their
+  // keeps: 200 of them hold about 69 MiB, past a 32 MiB limit, while their
   // URLs as written would fit.
   const silent = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
   const tmp = makeNativeTmp();
@@ -10402,7 +10402,7 @@ await section("Runner: a waiting request is charged for its URL as percent-encod
       ["--max-memory=32MiB", "--timeout=20s"],
     );
     // The refusal is the request's own reservation, and the eighth in a row ends the run (ADR 0210) while the
-    // loop is still making calls: 200 requests would need about 72 MiB.
+    // loop is still making calls: 200 requests would need about 69 MiB.
     if (exitCode === 0 || !/An allocation of \d+ bytes does not fit under the memory limit of \d+ bytes/.test(out))
       throw new Error(`the waiting requests' encoded URLs should exhaust --max-memory (exit ${exitCode}):\n${out}`);
     if (out.includes("loop-done"))
@@ -10416,7 +10416,7 @@ await section("Runner: a waiting request is charged for its URL as percent-encod
 await section("Runner: a fetch of a network URL builds no URL object to read its scheme...", async () => {
   // fetch reads the scheme from the string and builds a URL object only for a data: URL. Before #2737 every call
   // built one and dropped it, about 360 KiB for this URL: twenty refused calls allocated 7.4 MiB, against about
-  // 0.5 MiB now, most of it the runner's start.
+  // 0.5 MiB now, most of it what an empty script allocates.
   const tmp = makeNativeTmp();
   try {
     const script = join(tmp, "denied-no-url-alloc.js");
