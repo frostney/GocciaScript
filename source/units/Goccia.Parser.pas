@@ -660,6 +660,7 @@ type
     function Assignment: TGocciaExpression;
     function AssignmentInheritingConsequentDepth: TGocciaExpression;
     function UnguardedAssignment: TGocciaExpression;
+    function ParseYieldExpression: TGocciaExpression;
     function UnguardedAssignmentRest(const ALeft: TGocciaExpression): TGocciaExpression;
     function AssignmentAllowIn: TGocciaExpression;
     function AssignmentNoIn: TGocciaExpression;
@@ -3438,12 +3439,13 @@ procedure TGocciaParser.RejectAssignmentOnlyOperand(
   const AOperand: TGocciaExpression);
 begin
   // ES2026 §13.5 - §13.13: the operands of the unary and binary operators
-  // are UnaryExpression and narrower productions; ArrowFunction,
-  // AsyncArrowFunction and YieldExpression are AssignmentExpressions only.
-  // (exact classes: neither has subclasses, and a class walk per operand shows in parse time)
+  // are UnaryExpression and narrower productions; ArrowFunction and
+  // AsyncArrowFunction are AssignmentExpressions only. So is YieldExpression,
+  // which never reaches this check: the unary parser rejects `yield` where an
+  // operand starts.
+  // (exact class: it has no subclasses, and a class walk per operand shows in parse time)
   if Assigned(AOperand) and not AOperand.Parenthesized and
-     ((AOperand.ClassType = TGocciaArrowFunctionExpression) or
-      (AOperand.ClassType = TGocciaYieldExpression)) then
+     (AOperand.ClassType = TGocciaArrowFunctionExpression) then
     raise TGocciaSyntaxError.Create(
       'An arrow function or yield expression must be parenthesized to be an operand',
       AOperand.Line, AOperand.Column, FFileName, FSourceLines,
@@ -3558,26 +3560,13 @@ begin
       Peek.Line, Peek.Column, FFileName, FSourceLines,
       SSuggestExpressionExpected);
 
+  // ES2026 §13.5 - §13.13: YieldExpression is an AssignmentExpression and
+  // cannot appear unparenthesized as a unary or binary operand.
   if (FInGeneratorFunction > 0) and CheckUnescapedIdentifierKeyword(KEYWORD_YIELD) then
-  begin
-    Operator := Advance; // consume 'yield'
-    // ES2026 §15.5 yield [no LineTerminator here] * AssignmentExpression:
-    // after a line break `yield` ends, and `*` cannot start what follows.
-    if Check(gttStar) and HasLineTerminatorBetween(Operator, Peek) then
-      raise TGocciaSyntaxError.Create(
-        'Line break between "yield" and "*" is not allowed',
-        Peek.Line, Peek.Column, FFileName, FSourceLines,
-        SSuggestYieldDelegateSameLine);
-    if Match(gttStar) then
-      Result := TGocciaYieldExpression.Create(Assignment, True, Operator.Span)
-    else if CheckSemicolonOrASI or Check(gttRightBrace) or
-      Check(gttRightParen) or Check(gttRightBracket) or Check(gttComma) or
-      Check(gttColon) or Check(gttQuestion) then
-      Result := TGocciaYieldExpression.Create(nil, False, Operator.Span)
-    else
-      Result := TGocciaYieldExpression.Create(Assignment, False, Operator.Span);
-    Exit;
-  end;
+    raise TGocciaSyntaxError.Create(
+      'An arrow function or yield expression must be parenthesized to be an operand',
+      Peek.Line, Peek.Column, FFileName, FSourceLines,
+      SSuggestExpressionExpected);
 
   case Peek.TokenType of
     gttNot, gttMinus, gttPlus, gttTypeof, gttVoid, gttBitwiseNot, gttDelete:
@@ -5785,8 +5774,11 @@ begin
         IsGenerator := True;
       end;
 
-          // Handle spread syntax: ...obj
-      if not IsGetter and not IsSetter and Match(gttSpread) then
+      // Handle spread syntax: ...obj
+      // ES2026 §13.2.5, §15.4: `async`, `*`, `get` and `set` begin a
+      // MethodDefinition, whose ClassElementName cannot be `...`.
+      if not IsAsync and not IsGenerator and not IsGetter and not IsSetter and
+         Match(gttSpread) then
       begin
         // Create a spread expression. Its span starts at the `...`, where
         // the member starts. The span ends at the last token read, so it is
@@ -6802,11 +6794,39 @@ var
   Left: TGocciaExpression;
   NextType: TGocciaTokenType;
 begin
+  // ES2026 §13.15 AssignmentExpression : [+Yield] YieldExpression
+  if (FInGeneratorFunction > 0) and CheckUnescapedIdentifierKeyword(KEYWORD_YIELD) then
+    Exit(ParseYieldExpression);
   Left := Conditional;
   NextType := PeekWithLexicalGoal(glgInputElementDiv).TokenType;
   if (NextType = gttArrow) or (NextType in ASSIGNMENT_OPERATOR_TOKENS) then
     Exit(UnguardedAssignmentRest(Left));
   Result := Left;
+end;
+
+// ES2026 §15.5 YieldExpression :
+//   yield
+//   yield [no LineTerminator here] AssignmentExpression
+//   yield [no LineTerminator here] * AssignmentExpression
+function TGocciaParser.ParseYieldExpression: TGocciaExpression;
+var
+  Operator: TGocciaToken;
+begin
+  Operator := Advance; // consume 'yield'
+  // ES2026 §15.5 yield [no LineTerminator here] * AssignmentExpression:
+  // after a line break `yield` ends, and `*` cannot start what follows.
+  if Check(gttStar) and HasLineTerminatorBetween(Operator, Peek) then
+    raise TGocciaSyntaxError.Create(
+      'Line break between "yield" and "*" is not allowed',
+      Peek.Line, Peek.Column, FFileName, FSourceLines,
+      SSuggestYieldDelegateSameLine);
+  if Match(gttStar) then
+    Result := TGocciaYieldExpression.Create(Assignment, True, Operator.Span)
+  else if CheckSemicolonOrASI or Check(gttRightParen) or
+    Check(gttRightBracket) or Check(gttComma) or Check(gttColon) then
+    Result := TGocciaYieldExpression.Create(nil, False, Operator.Span)
+  else
+    Result := TGocciaYieldExpression.Create(Assignment, False, Operator.Span);
 end;
 
 function TGocciaParser.UnguardedAssignmentRest(const ALeft: TGocciaExpression): TGocciaExpression;
@@ -10788,10 +10808,19 @@ begin
         Continue;
       end;
 
+      // ES2026 §15.7 ClassElement: `static` has no [no LineTerminator here]
+      // restriction, so it names the member only when the next token cannot
+      // continue a static element: `=` and `;` by §15.7, `(` by §15.4
+      // MethodDefinition, `}` because a semicolon is always inserted before
+      // it (§12.10.1), `<`, `:` and `?` as TypeScript reads them, and under
+      // ASI `@` on a new line, because a decorator cannot follow `static`
+      // (decorators proposal) and ASI ends the field named `static` there.
       if IsStatic and
          (Check(gttLeftParen) or Check(gttLess) or Check(gttAssign) or
           Check(gttSemicolon) or Check(gttColon) or Check(gttQuestion) or
-          (FAutomaticSemicolonInsertion and HasLineTerminatorBeforePeek)) then
+          Check(gttRightBrace) or
+          (FAutomaticSemicolonInsertion and HasLineTerminatorBeforePeek and
+           Check(gttAt))) then
       begin
         IsStatic := False;
         MemberName := KEYWORD_STATIC;
@@ -15710,6 +15739,13 @@ begin
         RestSpan := Previous.Span;
         Pattern := ParsePattern;
         Elements.Add(TGocciaRestDestructuringPattern.Create(Pattern, RestSpan));
+        // ES2026 §14.3.3: BindingRestElement ends ArrayBindingPattern with no
+        // trailing comma or further elements.
+        if Check(gttComma) then
+          raise TGocciaSyntaxError.Create('Rest element must be the last element',
+            RestSpan.StartLine, RestSpan.StartColumn, FFileName, FSourceLines,
+            SSuggestDestructuringRestLast);
+        Break;
       end
       else
       begin
@@ -15772,6 +15808,13 @@ begin
         Pattern := ParsePattern;
         Prop := TGocciaDestructuringProperty.Create('', TGocciaRestDestructuringPattern.Create(Pattern, RestSpan));
         Properties.Add(Prop);
+        // ES2026 §14.3.3: BindingRestProperty ends ObjectBindingPattern with
+        // no trailing comma or further properties.
+        if Check(gttComma) then
+          raise TGocciaSyntaxError.Create('Rest property must be the last property',
+            RestSpan.StartLine, RestSpan.StartColumn, FFileName, FSourceLines,
+            SSuggestDestructuringRestLast);
+        Break;
       end
       else
       begin
@@ -16028,8 +16071,11 @@ begin
         else if ArrayExpr.Elements[I] is TGocciaSpreadExpression then
         begin
           // AssignmentRestElement ends the list, without a comma after it or an initializer
-          if (I <> ArrayExpr.Elements.Count - 1) or ArrayExpr.RestFollowedByComma or
-             (TGocciaSpreadExpression(ArrayExpr.Elements[I]).Argument is TGocciaAssignmentExpression) or
+          if (I <> ArrayExpr.Elements.Count - 1) or ArrayExpr.RestFollowedByComma then
+            raise TGocciaSyntaxError.Create('Rest element must be the last element',
+              ArrayExpr.Elements[I].Line, ArrayExpr.Elements[I].Column, FFileName, FSourceLines,
+              SSuggestDestructuringRestLast);
+          if (TGocciaSpreadExpression(ArrayExpr.Elements[I]).Argument is TGocciaAssignmentExpression) or
              (TGocciaSpreadExpression(ArrayExpr.Elements[I]).Argument is TGocciaDestructuringAssignmentExpression) then
             raise TGocciaSyntaxError.Create('Rest element must be the last element',
               ArrayExpr.Elements[I].Line, ArrayExpr.Elements[I].Column, FFileName, FSourceLines,
@@ -16080,8 +16126,11 @@ begin
               if ComputedPair.Key is TGocciaSpreadExpression then
               begin
                 // AssignmentRestProperty ends the list, without a comma after it; its target is not a pattern
-                if (I <> High(ObjectExpr.PropertySourceOrder)) or ObjectExpr.RestFollowedByComma or
-                   (TGocciaSpreadExpression(ComputedPair.Key).Argument is TGocciaArrayExpression) or
+                if (I <> High(ObjectExpr.PropertySourceOrder)) or ObjectExpr.RestFollowedByComma then
+                  raise TGocciaSyntaxError.Create('Rest property must be the last property',
+                    ComputedPair.Key.Line, ComputedPair.Key.Column, FFileName, FSourceLines,
+                    SSuggestDestructuringRestLast);
+                if (TGocciaSpreadExpression(ComputedPair.Key).Argument is TGocciaArrayExpression) or
                    (TGocciaSpreadExpression(ComputedPair.Key).Argument is TGocciaObjectExpression) then
                   raise TGocciaSyntaxError.Create('Rest property must be the last property',
                     ComputedPair.Key.Line, ComputedPair.Key.Column, FFileName, FSourceLines,
