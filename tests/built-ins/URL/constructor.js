@@ -195,16 +195,24 @@ describe("URL constructor", () => {
     expect(new URL("http://h/?\ud83d\n\ude00").search).toBe("?%EF%BF%BD%EF%BF%BD");
   });
 
-  test("long path, query, fragment and opaque path percent-encode accurately", () => {
-    const euros = "\u20ac".repeat(2000);
-    const encodedEuros = "%E2%82%AC".repeat(2000);
-    const url = new URL(`http://example.com/${euros}?${euros}#${euros}`);
-    expect(url.pathname).toBe(`/${encodedEuros}`);
-    expect(url.search).toBe(`?${encodedEuros}`);
-    expect(url.hash).toBe(`#${encodedEuros}`);
+  test("a long path percent-encodes each non-ASCII character", () => {
+    const url = new URL(`http://example.com/${"\u20ac".repeat(2000)}`);
+    expect(url.pathname).toBe(`/${"%E2%82%AC".repeat(2000)}`);
+  });
 
-    const opaque = new URL(`data:text/plain,${euros}`);
-    expect(opaque.pathname).toBe(`text/plain,${encodedEuros}`);
+  test("a long query percent-encodes each non-ASCII character", () => {
+    const url = new URL(`http://example.com/?${"\u20ac".repeat(2000)}`);
+    expect(url.search).toBe(`?${"%E2%82%AC".repeat(2000)}`);
+  });
+
+  test("a long fragment percent-encodes each non-ASCII character", () => {
+    const url = new URL(`http://example.com/#${"\u20ac".repeat(2000)}`);
+    expect(url.hash).toBe(`#${"%E2%82%AC".repeat(2000)}`);
+  });
+
+  test("a long opaque path percent-encodes each non-ASCII character", () => {
+    const url = new URL(`data:text/plain,${"\u20ac".repeat(2000)}`);
+    expect(url.pathname).toBe(`text/plain,${"%E2%82%AC".repeat(2000)}`);
   });
 
   test("long userinfo with multiple @ signs percent-encodes accurately", () => {
