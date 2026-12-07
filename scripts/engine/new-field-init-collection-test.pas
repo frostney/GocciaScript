@@ -8,8 +8,8 @@ program NewFieldInitCollectionTest;
   then looked up the field initializer through its local copy of the constructor. A collection at that allocation
   moved the constructor, the lookup read the moved cell's old place, found no initializer and skipped the fields,
   and the constructor's `this.#x = ...` threw "Private field #x is not accessible" (#2641, #2655). Collecting at
-  every allocation (GCStress alone) never showed it: the object's own allocation just before had tenured the
-  constructor. }
+  every allocation (GCStress alone) never showed it: it tenures each object at the allocation after its own, so the
+  constructor, young in a normal run, was already old when the construct copied it. }
 
 {$mode delphiunicode}{$H+}
 
