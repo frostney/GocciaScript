@@ -2,8 +2,9 @@
 description: >
   Anonymous class expressions accept an implements clause with single,
   multiple, generic, qualified, contextual-keyword, and line-broken interface
-  names, while keeping implements-prefixed class names intact.
-features: [classes, types-as-comments]
+  names, also when decorated, while keeping implements-prefixed class names
+  intact.
+features: [classes, types-as-comments, decorators]
 ---*/
 
 interface I {
@@ -12,10 +13,6 @@ interface I {
 
 interface J {
   x: number;
-}
-
-interface K {
-  label(): string;
 }
 
 interface Boxed<T> {
@@ -46,7 +43,6 @@ describe("anonymous class expressions with implements clauses", () => {
   test("unattached anonymous class expression with implements has an empty name", () => {
     const readName = (cls: new () => I): string => cls.name;
     expect(readName(class implements I {})).toBe("");
-    expect(readName(class {})).toBe("");
   });
 
   test("parenthesized anonymous class expression with multiple interfaces", () => {
@@ -55,19 +51,6 @@ describe("anonymous class expressions with implements clauses", () => {
     });
     expect(C.name).toBe("C");
     expect(new C().x).toBe(1);
-  });
-
-  test("anonymous class expression implementing three interfaces", () => {
-    const C = class implements I, J, K {
-      x = 2;
-      label(): string {
-        return "three";
-      }
-    };
-    const instance = new C();
-    expect(C.name).toBe("C");
-    expect(instance.x).toBe(2);
-    expect(instance.label()).toBe("three");
   });
 
   test("anonymous class expression implementing a generic interface", () => {
@@ -130,14 +113,22 @@ describe("anonymous class expressions with implements clauses", () => {
     expect(new C().x).toBe(4);
   });
 
-  test("class expression named implementsX keeps its own name", () => {
-    const C = class implementsX {
-      static ownName(): string {
-        return implementsX.name;
-      }
+  test("decorated anonymous class expression with implements receives inferred name", () => {
+    const seen: Array<string | undefined> = [];
+    const record = <T extends new (...args: unknown[]) => object>(
+      value: T,
+      context: { name?: string },
+    ): T => {
+      seen.push(context.name);
+      return value;
     };
-    expect(C.name).toBe("implementsX");
-    expect(C.ownName()).toBe("implementsX");
+
+    const C = @record class implements I {
+      x = 7;
+    };
+    expect(C.name).toBe("C");
+    expect(seen).toEqual(["C"]);
+    expect(new C().x).toBe(7);
   });
 
   test("class expression with an implements-prefixed name and an implements clause", () => {

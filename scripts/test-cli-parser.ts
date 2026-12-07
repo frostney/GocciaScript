@@ -4660,8 +4660,8 @@ console.log("Class expression reserved-word names...");
       16,
       [],
     ],
-    // `implements` is the class name unless a name that can be bound follows it (an `implements` clause on an
-    // anonymous class expression)
+    // `implements` is the class name unless an identifier token, `as`, `from` or `static` follows it (an
+    // `implements` clause on an anonymous class expression)
     [
       "class implements {}\n",
       "class declaration named implements",
@@ -4728,6 +4728,13 @@ console.log("Class expression reserved-word names...");
     [
       "const C = class \\u0069mplements I {};\n",
       "class expression with escaped implements",
+      "Strict mode code must not bind reserved word 'implements'",
+      17,
+      [],
+    ],
+    [
+      "const C = class implements void {};\n",
+      "class expression named implements before a reserved word",
       "Strict mode code must not bind reserved word 'implements'",
       17,
       [],
