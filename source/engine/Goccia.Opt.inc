@@ -4838,7 +4838,10 @@ begin
     (which leaves it to the interpreter). The guard's template is one realm's: each realm has its own templates }
   if MultiRealmAny and (FnRealm(O) <> CurRealm) then Exit;
   T := PFuncTemplate(O^.Native);
-  if (T = OT) or not OInlEligible(T, OOpOf(I) = opNew) or ((OOpOf(I) = opNew) and (OptAlloc = 0)) then Exit;
+  { (an inlined constructor allocates its this inline, past AllocCell: not under GCStress, whose collections and
+    GCStressAt's countdown run in AllocCell, as NewObj's inline allocation is not) }
+  if (T = OT) or not OInlEligible(T, OOpOf(I) = opNew) or ((OOpOf(I) = opNew) and ((OptAlloc = 0) or GCStress)) then
+    Exit;
   if OOpOf(I) = opNew then
   begin
     { the constructor's prototype as its caches have it, in an inline slot }
