@@ -136,6 +136,45 @@ type
         ssmVarDeclaration,
         ssmStatement
       );
+      // Bracket classification tracked by speculative token scans so a
+      // TypeScript non-null '!' after a call or expression closer is told apart
+      // from a logical '!' after a statement head or block.
+      TScanBracketKind = (
+        sbkExpressionParen,
+        sbkStatementHeadParen,
+        sbkForHeadParen,
+        sbkBracket,
+        sbkObjectBrace,
+        sbkBlockBrace
+      );
+      TScanPendingHead = (
+        sphNone,
+        sphStatementHead,
+        sphForHead
+      );
+      // Progress through the left-hand side of a `for (...)` head at depth 0,
+      // so the scan knows when an unescaped `of` is the `for...of` operator
+      // rather than an identifier operand.
+      TScanForHeadPhase = (
+        fhpStart,
+        fhpDeclKeyword,
+        fhpTarget,
+        fhpTargetAssertionStart,
+        fhpTargetAssertion,
+        fhpBody
+      );
+      TScanBracketEntry = record
+        Kind: TScanBracketKind;
+        QuestionDepth: Integer;
+        ForHeadPhase: TScanForHeadPhase;
+      end;
+      TScanLexicalState = record
+        NeedsOperand: Boolean;
+        PreviousWasCompleteOperand: Boolean;
+        ColonWasExpression: Boolean;
+        PendingHead: TScanPendingHead;
+        StackBase: Integer;
+      end;
   private
     FTokens: TGocciaTokenList;
     FLexer: TGocciaLexer;
@@ -159,6 +198,9 @@ type
     // The token index just past the last `new X` parsed with no argument
     // list, or -1: a call's type arguments read there could be X's tag's.
     FBareNewEnd: Integer;
+    // Reusable bracket stack for speculative token scans.
+    FScanBracketStack: array of TScanBracketEntry;
+    FScanBracketTop: Integer;
     FSourceLinesField: TStringList;
     function GetSourceLinesLazily: TStringList;
     // Only error messages read the source lines: built on first use (from the
@@ -498,6 +540,22 @@ type
       const ATokenType: TGocciaTokenType): Boolean;
     function TokenExpectsFollowingOperand(
       const APreviousType, ACurrentType: TGocciaTokenType): Boolean;
+    procedure InitScanLexicalState(out AState: TScanLexicalState);
+    procedure EndScanLexicalState(const AState: TScanLexicalState);
+    procedure PushScanBracket(const AKind: TScanBracketKind);
+    procedure AdvanceForHeadOnOperand(const AState: TScanLexicalState);
+    function PopScanBracket(const AState: TScanLexicalState;
+      const AFallback: TScanBracketKind): TScanBracketKind;
+    function IsNonNullAssertionScanToken(
+      const AState: TScanLexicalState): Boolean;
+    function IsObjectLiteralBrace(
+      const AState: TScanLexicalState): Boolean;
+    procedure UpdateScanStateForNonBracketToken(
+      var AState: TScanLexicalState;
+      const APreviousType, ACurrentType: TGocciaTokenType);
+    procedure AdvanceScanLexicalState(var AState: TScanLexicalState;
+      const ACurrentType: TGocciaTokenType);
+    procedure FinishScanTemplate(var AState: TScanLexicalState);
     // TC39 Pattern Matching
     function ParseMatchExpression: TGocciaMatchExpression;
     function ParseMatchPattern: TGocciaMatchPattern;
@@ -858,6 +916,8 @@ type
   TGocciaSourceLinesFunc = function: TStringList of object;
 
 const
+  INITIAL_SCAN_BRACKET_CAPACITY = 32;
+
   // ES2026 §13.15 Assignment Operators (all sixteen assignment tokens).
   ASSIGNMENT_OPERATOR_TOKENS = [
     gttAssign, gttPlusAssign, gttMinusAssign, gttStarAssign, gttSlashAssign,
@@ -7891,12 +7951,13 @@ end;
 procedure TGocciaParser.SkipTemplateLiteral;
 var
   Depth: Integer;
-  NeedsOperand: Boolean;
+  ScanState: TScanLexicalState;
   CurrentType: TGocciaTokenType;
+  SavedStackTop: Integer;
 
   function SubstitutionGoal: TGocciaLexicalGoal;
   begin
-    if NeedsOperand then
+    if ScanState.NeedsOperand then
       Result := glgInputElementRegExp
     else
       Result := glgInputElementDiv;
@@ -7911,61 +7972,56 @@ begin
   end;
 
   Advance; // gttTemplateHead: `...${
-  repeat
-    // Skip the substitution expression up to the '}' that closes it, treating
-    // nested templates as units and balancing any inner object/block braces.
-    Depth := 0;
-    NeedsOperand := True;
-    while True do
-    begin
-      // Peek under the operand-aware goal *before* testing for EOF: a plain
-      // IsAtEnd/Peek would lex the next token under the default goal and a '/'
-      // would become a runaway regex literal that swallows the closing '}'.
-      CurrentType := PeekWithLexicalGoal(SubstitutionGoal).TokenType;
-      if CurrentType = gttEOF then
-        Exit; // unterminated substitution; leave the cursor at EOF
-      case CurrentType of
-        gttTemplateHead, gttTemplate:
-          begin
-            EnterNesting;
-            SkipTemplateLiteral;
-            LeaveNesting;
-            NeedsOperand := False;
-          end;
-        gttLeftBrace:
-          begin
-            Inc(Depth);
-            Advance;
-            NeedsOperand := True;
-          end;
-        gttRightBrace:
-          begin
-            if Depth = 0 then
-              Break;
-            Dec(Depth);
-            Advance;
-            NeedsOperand := False;
-          end;
-        gttLeftParen, gttLeftBracket:
-          begin
-            Advance;
-            NeedsOperand := True;
-          end;
-        gttRightParen, gttRightBracket:
-          begin
-            Advance;
-            NeedsOperand := False;
-          end;
-      else
-        NeedsOperand := TokenExpectsFollowingOperand(Previous.TokenType,
-          CurrentType);
-        Advance;
+  SavedStackTop := FScanBracketTop;
+  try
+    repeat
+      // Skip the substitution expression up to the '}' that closes it, treating
+      // nested templates as units and balancing any inner object/block braces.
+      Depth := 0;
+      InitScanLexicalState(ScanState);
+      while True do
+      begin
+        // Peek under the operand-aware goal *before* testing for EOF: a plain
+        // IsAtEnd/Peek would lex the next token under the default goal and a '/'
+        // would become a runaway regex literal that swallows the closing '}'.
+        CurrentType := PeekWithLexicalGoal(SubstitutionGoal).TokenType;
+        if CurrentType = gttEOF then
+          Exit; // unterminated substitution; leave the cursor at EOF
+        case CurrentType of
+          gttTemplateHead, gttTemplate:
+            begin
+              EnterNesting;
+              SkipTemplateLiteral;
+              LeaveNesting;
+              FinishScanTemplate(ScanState);
+            end;
+          gttLeftBrace:
+            begin
+              Inc(Depth);
+              AdvanceScanLexicalState(ScanState, CurrentType);
+              Advance;
+            end;
+          gttRightBrace:
+            begin
+              if Depth = 0 then
+                Break;
+              Dec(Depth);
+              AdvanceScanLexicalState(ScanState, CurrentType);
+              Advance;
+            end;
+        else
+          AdvanceScanLexicalState(ScanState, CurrentType);
+          Advance;
+        end;
       end;
-    end;
-    Advance; // gttRightBrace closing the substitution
-    // Re-lex the following span with the template-tail goal so it becomes a
-    // TemplateMiddle/TemplateTail token instead of a stray template start.
-  until ConsumeTemplateContinuation.TokenType = gttTemplateTail;
+      EndScanLexicalState(ScanState);
+      Advance; // gttRightBrace closing the substitution
+      // Re-lex the following span with the template-tail goal so it becomes a
+      // TemplateMiddle/TemplateTail token instead of a stray template start.
+    until ConsumeTemplateContinuation.TokenType = gttTemplateTail;
+  finally
+    FScanBracketTop := SavedStackTop;
+  end;
 end;
 
 procedure TGocciaParser.SkipBlock;
@@ -8702,14 +8758,14 @@ var
   SavedLexer: TGocciaLexerCheckpoint;
   ParenCount, BracketCount, BraceCount: Integer;
   CurrentType: TGocciaTokenType;
-  NeedsOperand: Boolean;
+  ScanState: TScanLexicalState;
   CanBeForOfTarget: Boolean;
   // The scan is past an `as` or `satisfies` on what may be a for-of target.
   AfterTargetAssertion: Boolean;
 
   function NextGoal: TGocciaLexicalGoal;
   begin
-    if NeedsOperand then
+    if ScanState.NeedsOperand then
       Exit(glgInputElementRegExp);
     Result := glgInputElementDiv;
   end;
@@ -8736,6 +8792,7 @@ begin
   SavedCurrent := FCurrent;
   if Assigned(FLexer) then
     SavedLexer := FLexer.CreateCheckpoint;
+  InitScanLexicalState(ScanState);
 
   try
     if not Check(gttLeftParen) then
@@ -8744,7 +8801,6 @@ begin
     ParenCount := 0;
     BracketCount := 0;
     BraceCount := 0;
-    NeedsOperand := True;
     CanBeForOfTarget := True;
     AfterTargetAssertion := False;
 
@@ -8768,7 +8824,7 @@ begin
         // the probe. A traditional head with an assertion in it is still read
         // as one: ForStatement falls back to it where no `of` or `in` follows
         // the target's assertions.
-        if CanBeForOfTarget and not NeedsOperand and
+        if CanBeForOfTarget and not ScanState.NeedsOperand and
            not (Previous.TokenType in [gttDot, gttOptionalChaining]) and
            not HasLineTerminatorBeforePeek and
            ((CurrentType = gttAs) or
@@ -8781,7 +8837,7 @@ begin
         // `of` can also be an operand or a member name in a traditional head.
         // A keyword used as a member name still ends an operand.
         if CanBeForOfTarget and
-           (AfterTargetAssertion or not NeedsOperand or
+           (AfterTargetAssertion or not ScanState.NeedsOperand or
             ((FCurrent >= 2) and
              (FTokens[FCurrent - 2].TokenType in [gttDot, gttOptionalChaining]))) and
            not (Previous.TokenType in [gttDot, gttOptionalChaining]) and
@@ -8798,9 +8854,11 @@ begin
         if CanBeForOfTarget and not AfterTargetAssertion and
            not (Previous.TokenType in [gttDot, gttOptionalChaining]) and
            (((CurrentType <> gttNew) and
+             not ((CurrentType = gttNot) and
+                  IsNonNullAssertionScanToken(ScanState)) and
              TokenRequiresFollowingOperand(CurrentType)) or
             (CurrentType in [gttIncrement, gttDecrement]) or
-            (NeedsOperand and
+            (ScanState.NeedsOperand and
              (AwaitRulesOutTarget or
               ((FInGeneratorFunction > 0) and
                CheckUnescapedIdentifierKeyword(KEYWORD_YIELD))))) then
@@ -8810,48 +8868,29 @@ begin
       if CurrentType in [gttTemplateHead, gttTemplate] then
       begin
         SkipTemplateLiteral;
-        NeedsOperand := False;
+        FinishScanTemplate(ScanState);
         Continue;
       end;
 
       case CurrentType of
         gttLeftParen:
-          begin
-            Inc(ParenCount);
-            NeedsOperand := True;
-          end;
+          Inc(ParenCount);
         gttRightParen:
-          begin
-            Dec(ParenCount);
-            NeedsOperand := False;
-          end;
+          Dec(ParenCount);
         gttLeftBracket:
-          begin
-            Inc(BracketCount);
-            NeedsOperand := True;
-          end;
+          Inc(BracketCount);
         gttRightBracket:
-          begin
-            Dec(BracketCount);
-            NeedsOperand := False;
-          end;
+          Dec(BracketCount);
         gttLeftBrace:
-          begin
-            Inc(BraceCount);
-            NeedsOperand := True;
-          end;
+          Inc(BraceCount);
         gttRightBrace:
-          begin
-            Dec(BraceCount);
-            NeedsOperand := False;
-          end;
-      else
-        NeedsOperand := TokenExpectsFollowingOperand(Previous.TokenType,
-          CurrentType);
+          Dec(BraceCount);
       end;
+      AdvanceScanLexicalState(ScanState, CurrentType);
       Advance;
     end;
   finally
+    EndScanLexicalState(ScanState);
     RewindTo(SavedCurrent);
     if Assigned(FLexer) and
        FLexer.HasGoalSensitiveTokenSince(SavedLexer.TokenCount) then
@@ -8875,13 +8914,15 @@ var
   SavedLexer: TGocciaLexerCheckpoint;
   Depth, QuestionDepth: Integer;
   CurrentType: TGocciaTokenType;
-  NeedsOperand, LexError: Boolean;
+  ScanState: TScanLexicalState;
+  LexError: Boolean;
 begin
   Result := False;
   LexError := False;
   SavedCurrent := FCurrent;
   if Assigned(FLexer) then
     SavedLexer := FLexer.CreateCheckpoint;
+  InitScanLexicalState(ScanState);
 
   try
     try
@@ -8903,11 +8944,10 @@ begin
       Advance;
       Depth := 0;
       QuestionDepth := 0;
-      NeedsOperand := True;
 
       while True do
       begin
-        if NeedsOperand then
+        if ScanState.NeedsOperand then
           CurrentType := PeekWithLexicalGoal(glgInputElementRegExp).TokenType
         else
           CurrentType := PeekWithLexicalGoal(glgInputElementDiv).TokenType;
@@ -8934,25 +8974,17 @@ begin
         if CurrentType in [gttTemplateHead, gttTemplate] then
         begin
           SkipTemplateLiteral;
-          NeedsOperand := False;
+          FinishScanTemplate(ScanState);
           Continue;
         end;
 
         case CurrentType of
           gttLeftParen, gttLeftBracket, gttLeftBrace:
-            begin
-              Inc(Depth);
-              NeedsOperand := True;
-            end;
+            Inc(Depth);
           gttRightParen, gttRightBracket, gttRightBrace:
-            begin
-              Dec(Depth);
-              NeedsOperand := False;
-            end;
-        else
-          NeedsOperand := TokenExpectsFollowingOperand(Previous.TokenType,
-            CurrentType);
+            Dec(Depth);
         end;
+        AdvanceScanLexicalState(ScanState, CurrentType);
         Advance;
       end;
     except
@@ -8963,6 +8995,7 @@ begin
       end;
     end;
   finally
+    EndScanLexicalState(ScanState);
     RewindTo(SavedCurrent);
     if Assigned(FLexer) and
        (LexError or FLexer.HasGoalSensitiveTokenSince(SavedLexer.TokenCount)) then
@@ -12051,7 +12084,7 @@ end;
 procedure TGocciaParser.SkipAssignmentExpressionForProbe;
 var
   Depth, QuestionDepth: Integer;
-  NeedsOperand: Boolean;
+  ScanState: TScanLexicalState;
   Token: TGocciaToken;
   CurrentType: TGocciaTokenType;
 
@@ -12075,59 +12108,55 @@ var
 begin
   Depth := 0;
   QuestionDepth := 0;
-  NeedsOperand := True;
-  while True do
-  begin
-    if NeedsOperand then
-      Token := PeekWithLexicalGoal(glgInputElementRegExp)
-    else
-      Token := PeekWithLexicalGoal(glgInputElementDiv);
-    CurrentType := Token.TokenType;
-    if CurrentType = gttEOF then
-      Exit;
-
-    if Depth = 0 then
+  InitScanLexicalState(ScanState);
+  try
+    while True do
     begin
-      case CurrentType of
-        gttComma, gttSemicolon, gttRightParen, gttRightBracket, gttRightBrace:
-          Exit;
-        gttQuestion:
-          Inc(QuestionDepth);
-        gttColon:
-          begin
-            if QuestionDepth = 0 then
-              Exit;
-            Dec(QuestionDepth);
-          end;
-      end;
-      if not NeedsOperand and HasLineTerminatorBetween(Previous, Token) and
-         not ContinuesExpression(Token) then
+      if ScanState.NeedsOperand then
+        Token := PeekWithLexicalGoal(glgInputElementRegExp)
+      else
+        Token := PeekWithLexicalGoal(glgInputElementDiv);
+      CurrentType := Token.TokenType;
+      if CurrentType = gttEOF then
         Exit;
-    end;
 
-    if CurrentType in [gttTemplateHead, gttTemplate] then
-    begin
-      SkipTemplateLiteral;
-      NeedsOperand := False;
-      Continue;
-    end;
+      if Depth = 0 then
+      begin
+        case CurrentType of
+          gttComma, gttSemicolon, gttRightParen, gttRightBracket, gttRightBrace:
+            Exit;
+          gttQuestion:
+            Inc(QuestionDepth);
+          gttColon:
+            begin
+              if QuestionDepth = 0 then
+                Exit;
+              Dec(QuestionDepth);
+            end;
+        end;
+        if not ScanState.NeedsOperand and HasLineTerminatorBetween(Previous, Token) and
+           not ContinuesExpression(Token) then
+          Exit;
+      end;
 
-    case CurrentType of
-      gttLeftParen, gttLeftBracket, gttLeftBrace:
-        begin
+      if CurrentType in [gttTemplateHead, gttTemplate] then
+      begin
+        SkipTemplateLiteral;
+        FinishScanTemplate(ScanState);
+        Continue;
+      end;
+
+      case CurrentType of
+        gttLeftParen, gttLeftBracket, gttLeftBrace:
           Inc(Depth);
-          NeedsOperand := True;
-        end;
-      gttRightParen, gttRightBracket, gttRightBrace:
-        begin
+        gttRightParen, gttRightBracket, gttRightBrace:
           Dec(Depth);
-          NeedsOperand := False;
-        end;
-    else
-      NeedsOperand := TokenExpectsFollowingOperand(Previous.TokenType,
-        CurrentType);
+      end;
+      AdvanceScanLexicalState(ScanState, CurrentType);
+      Advance;
     end;
-    Advance;
+  finally
+    EndScanLexicalState(ScanState);
   end;
 end;
 
@@ -17283,15 +17312,375 @@ begin
     gttExtends, gttBreak, gttContinue];
 end;
 
+procedure TGocciaParser.InitScanLexicalState(out AState: TScanLexicalState);
+begin
+  AState.NeedsOperand := True;
+  AState.PreviousWasCompleteOperand := False;
+  AState.ColonWasExpression := True;
+  AState.PendingHead := sphNone;
+  AState.StackBase := FScanBracketTop;
+end;
+
+procedure TGocciaParser.EndScanLexicalState(const AState: TScanLexicalState);
+begin
+  FScanBracketTop := AState.StackBase;
+end;
+
+procedure TGocciaParser.PushScanBracket(const AKind: TScanBracketKind);
+var
+  NewCapacity: Integer;
+begin
+  if FScanBracketTop >= Length(FScanBracketStack) then
+  begin
+    NewCapacity := Length(FScanBracketStack) * 2;
+    if NewCapacity < INITIAL_SCAN_BRACKET_CAPACITY then
+      NewCapacity := INITIAL_SCAN_BRACKET_CAPACITY;
+    SetLength(FScanBracketStack, NewCapacity);
+  end;
+  FScanBracketStack[FScanBracketTop].Kind := AKind;
+  FScanBracketStack[FScanBracketTop].QuestionDepth := 0;
+  FScanBracketStack[FScanBracketTop].ForHeadPhase := fhpStart;
+  Inc(FScanBracketTop);
+end;
+
+procedure TGocciaParser.AdvanceForHeadOnOperand(
+  const AState: TScanLexicalState);
+begin
+  if (FScanBracketTop <= AState.StackBase) or
+     (FScanBracketStack[FScanBracketTop - 1].Kind <> sbkForHeadParen) then
+    Exit;
+  case FScanBracketStack[FScanBracketTop - 1].ForHeadPhase of
+    fhpStart, fhpDeclKeyword:
+      FScanBracketStack[FScanBracketTop - 1].ForHeadPhase := fhpTarget;
+    fhpTargetAssertionStart:
+      FScanBracketStack[FScanBracketTop - 1].ForHeadPhase := fhpTargetAssertion;
+  end;
+end;
+
+function TGocciaParser.PopScanBracket(const AState: TScanLexicalState;
+  const AFallback: TScanBracketKind): TScanBracketKind;
+begin
+  if FScanBracketTop > AState.StackBase then
+  begin
+    Dec(FScanBracketTop);
+    Exit(FScanBracketStack[FScanBracketTop].Kind);
+  end;
+  Result := AFallback;
+end;
+
+// Whether the current '!' token is a postfix non-null assertion rather than a
+// prefix logical '!'. Mirrors CallTail's restricted production (same line as a
+// complete operand), which runs in every file.
+function TGocciaParser.IsNonNullAssertionScanToken(
+  const AState: TScanLexicalState): Boolean;
+begin
+  Result := AState.PreviousWasCompleteOperand and
+    not HasLineTerminatorBeforePeek;
+end;
+
+// Whether a '{' token certainly opens an object literal (whose closing '}'
+// completes an expression operand that a non-null '!' can follow) rather than
+// a block, binding pattern, type literal, switch body, class body or function
+// body. Uses a positive allowlist of preceding tokens: anything not listed
+// (including '>', '>>', '>>>' and 'void' before generic or typed heads, and
+// 'const', 'let', 'var' before binding patterns) is pushed as a block brace
+// so a following '!' stays logical.
+function TGocciaParser.IsObjectLiteralBrace(
+  const AState: TScanLexicalState): Boolean;
+begin
+  if not AState.NeedsOperand then
+    Exit(False);
+  if Previous.TokenType in ASSIGNMENT_OPERATOR_TOKENS then
+    Exit(True);
+  case Previous.TokenType of
+    gttLeftParen, gttLeftBracket, gttComma, gttQuestion, gttSpread,
+    gttTemplateHead, gttTemplateMiddle,
+    gttOr, gttAnd, gttNullishCoalescing,
+    gttBitwiseOr, gttBitwiseXor, gttBitwiseAnd,
+    gttEqual, gttNotEqual, gttLooseEqual, gttLooseNotEqual,
+    gttLess, gttLessEqual, gttGreaterEqual, gttLeftShift,
+    gttPlus, gttMinus, gttStar, gttSlash, gttPercent, gttPower,
+    gttInstanceof, gttIn,
+    gttNot, gttBitwiseNot, gttTypeof, gttDelete,
+    gttCase:
+      Exit(True);
+    gttReturn, gttThrow:
+      Exit(not HasLineTerminatorBeforePeek);
+    gttColon:
+      Exit(AState.ColonWasExpression);
+  end;
+  Result := False;
+end;
+
+procedure TGocciaParser.UpdateScanStateForNonBracketToken(
+  var AState: TScanLexicalState;
+  const APreviousType, ACurrentType: TGocciaTokenType);
+var
+  Token: TGocciaToken;
+  InBlockBrace, InForHead, IsForOfOperator: Boolean;
+  ForPhase: TScanForHeadPhase;
+begin
+  // A token right after '.', '?.' or '#' is a property or private name: it
+  // completes an operand and never opens a statement head.
+  if APreviousType in [gttDot, gttOptionalChaining, gttHash] then
+  begin
+    AState.PreviousWasCompleteOperand := True;
+    AState.ColonWasExpression := False;
+    AState.PendingHead := sphNone;
+    Exit;
+  end;
+
+  InBlockBrace := (FScanBracketTop > AState.StackBase) and
+    (FScanBracketStack[FScanBracketTop - 1].Kind = sbkBlockBrace);
+  InForHead := (FScanBracketTop > AState.StackBase) and
+    (FScanBracketStack[FScanBracketTop - 1].Kind = sbkForHeadParen);
+
+  // Track '?' and ':' inside block braces so a ternary's ':' (`c ? 1 : {}`)
+  // is told apart from a switch clause or label (`case 1: {}`). A ';' ends
+  // any statement inside a block, so an unpaired '?' (such as an optional
+  // class or interface member) cannot leak across statements.
+  AState.ColonWasExpression := False;
+  if ACurrentType = gttQuestion then
+  begin
+    if InBlockBrace then
+      Inc(FScanBracketStack[FScanBracketTop - 1].QuestionDepth);
+  end
+  else if ACurrentType = gttColon then
+  begin
+    if not InBlockBrace then
+      AState.ColonWasExpression := True
+    else if FScanBracketStack[FScanBracketTop - 1].QuestionDepth > 0 then
+    begin
+      Dec(FScanBracketStack[FScanBracketTop - 1].QuestionDepth);
+      AState.ColonWasExpression := True;
+    end;
+  end
+  else if (ACurrentType = gttSemicolon) and InBlockBrace then
+    FScanBracketStack[FScanBracketTop - 1].QuestionDepth := 0;
+
+  // Statement-head keywords whose following '(' ends a statement head rather
+  // than a call or grouped expression (`if (c) !/x/`, `while (c) !/x/`,
+  // `with (o) !/x/`, `for (...) !/x/`, and `for await (...) !/x/`).
+  Token := Peek;
+  if ACurrentType = gttFor then
+    AState.PendingHead := sphForHead
+  else if ACurrentType in [gttIf, gttWhile, gttWith] then
+    AState.PendingHead := sphStatementHead
+  else if not ((AState.PendingHead = sphForHead) and
+               (ACurrentType = gttIdentifier) and
+               not Token.ContainsEscape and
+               (Token.Lexeme = KEYWORD_AWAIT)) then
+    AState.PendingHead := sphNone;
+
+  // Advance the `for (...)` head phase at depth 0 and decide whether an
+  // unescaped `of` is the `for...of` operator (after a binding, pattern,
+  // target expression, type assertion or pattern filter) rather than a name.
+  IsForOfOperator := False;
+  if InForHead then
+  begin
+    ForPhase := FScanBracketStack[FScanBracketTop - 1].ForHeadPhase;
+    case ForPhase of
+      fhpStart:
+        if ACurrentType in [gttConst, gttLet, gttVar, gttNew] then
+          ForPhase := fhpDeclKeyword
+        else if ACurrentType in [gttIdentifier, gttFrom, gttAs, gttStatic,
+                 gttThis, gttSuper] then
+          ForPhase := fhpTarget
+        else
+          ForPhase := fhpBody;
+      fhpDeclKeyword:
+        if ACurrentType in [gttIdentifier, gttLet, gttStatic, gttFrom,
+            gttAs, gttThis] then
+          ForPhase := fhpTarget
+        else
+          ForPhase := fhpBody;
+      fhpTarget:
+        if (ACurrentType = gttIdentifier) and not Token.ContainsEscape and
+           (Token.Lexeme = KEYWORD_OF) then
+        begin
+          IsForOfOperator := True;
+          ForPhase := fhpBody;
+        end
+        else if (ACurrentType = gttAs) or
+                ((ACurrentType = gttIdentifier) and not Token.ContainsEscape and
+                 ((Token.Lexeme = KEYWORD_SATISFIES) or
+                  (Token.Lexeme = KEYWORD_IS))) then
+          ForPhase := fhpTargetAssertionStart
+        else if not (ACurrentType in [gttDot, gttOptionalChaining, gttHash,
+                 gttIdentifier]) then
+          ForPhase := fhpBody;
+      fhpTargetAssertionStart:
+        if ACurrentType in [gttSemicolon, gttIn] then
+          ForPhase := fhpBody
+        else if (ACurrentType <> gttTypeof) and
+                not ((ACurrentType = gttIdentifier) and not Token.ContainsEscape and
+                     (Token.Lexeme = KEYWORD_NOT)) then
+          ForPhase := fhpTargetAssertion;
+      fhpTargetAssertion:
+        if ACurrentType in [gttSemicolon, gttIn] then
+          ForPhase := fhpBody
+        else if (ACurrentType = gttAs) or
+                ((ACurrentType = gttIdentifier) and not Token.ContainsEscape and
+                 ((Token.Lexeme = KEYWORD_SATISFIES) or
+                  (Token.Lexeme = KEYWORD_OR) or
+                  (Token.Lexeme = KEYWORD_AND) or
+                  (Token.Lexeme = KEYWORD_NOT))) then
+          ForPhase := fhpTargetAssertionStart
+        else if (ACurrentType = gttIdentifier) and not Token.ContainsEscape and
+                (Token.Lexeme = KEYWORD_OF) and
+                not (APreviousType in ASSIGNMENT_OPERATOR_TOKENS) and
+                not (APreviousType in [gttTypeof, gttLess, gttComma,
+                     gttBitwiseOr, gttBitwiseAnd, gttColon, gttQuestion,
+                     gttArrow, gttExtends]) then
+        begin
+          IsForOfOperator := True;
+          ForPhase := fhpBody;
+        end;
+    end;
+    FScanBracketStack[FScanBracketTop - 1].ForHeadPhase := ForPhase;
+  end;
+
+  // Whether ACurrentType completes an operand that a same-line non-null '!'
+  // can follow.
+  case ACurrentType of
+    gttNumber, gttBigInt, gttString, gttRegex,
+    gttTrue, gttFalse, gttNull, gttThis,
+    gttLet, gttStatic, gttFrom, gttAs:
+      AState.PreviousWasCompleteOperand := True;
+    gttIncrement, gttDecrement:
+      AState.PreviousWasCompleteOperand := AState.PreviousWasCompleteOperand and
+        not HasLineTerminatorBeforePeek;
+    gttIdentifier:
+      begin
+        if IsForOfOperator or
+           (not Token.ContainsEscape and
+            ((Token.Lexeme = KEYWORD_AWAIT) or
+             (Token.Lexeme = KEYWORD_YIELD))) then
+          AState.PreviousWasCompleteOperand := False
+        else
+          AState.PreviousWasCompleteOperand := True;
+      end;
+  else
+    AState.PreviousWasCompleteOperand := False;
+  end;
+end;
+
+procedure TGocciaParser.AdvanceScanLexicalState(var AState: TScanLexicalState;
+  const ACurrentType: TGocciaTokenType);
+var
+  PreviousType: TGocciaTokenType;
+begin
+  case ACurrentType of
+    gttLeftParen:
+      begin
+        AdvanceForHeadOnOperand(AState);
+        case AState.PendingHead of
+          sphStatementHead:
+            PushScanBracket(sbkStatementHeadParen);
+          sphForHead:
+            PushScanBracket(sbkForHeadParen);
+        else
+          PushScanBracket(sbkExpressionParen);
+        end;
+        AState.NeedsOperand := True;
+        AState.PreviousWasCompleteOperand := False;
+        AState.ColonWasExpression := False;
+        AState.PendingHead := sphNone;
+      end;
+    gttRightParen:
+      begin
+        AState.NeedsOperand := False;
+        AState.PreviousWasCompleteOperand :=
+          PopScanBracket(AState, sbkStatementHeadParen) = sbkExpressionParen;
+        AState.ColonWasExpression := False;
+        AState.PendingHead := sphNone;
+      end;
+    gttLeftBracket:
+      begin
+        AdvanceForHeadOnOperand(AState);
+        PushScanBracket(sbkBracket);
+        AState.NeedsOperand := True;
+        AState.PreviousWasCompleteOperand := False;
+        AState.ColonWasExpression := False;
+        AState.PendingHead := sphNone;
+      end;
+    gttRightBracket:
+      begin
+        AState.NeedsOperand := False;
+        AState.PreviousWasCompleteOperand :=
+          PopScanBracket(AState, sbkBlockBrace) = sbkBracket;
+        AState.ColonWasExpression := False;
+        AState.PendingHead := sphNone;
+      end;
+    gttLeftBrace:
+      begin
+        AdvanceForHeadOnOperand(AState);
+        if IsObjectLiteralBrace(AState) then
+          PushScanBracket(sbkObjectBrace)
+        else
+          PushScanBracket(sbkBlockBrace);
+        AState.NeedsOperand := True;
+        AState.PreviousWasCompleteOperand := False;
+        AState.ColonWasExpression := False;
+        AState.PendingHead := sphNone;
+      end;
+    gttRightBrace:
+      begin
+        AState.NeedsOperand := False;
+        AState.PreviousWasCompleteOperand :=
+          PopScanBracket(AState, sbkBlockBrace) = sbkObjectBrace;
+        AState.ColonWasExpression := False;
+        AState.PendingHead := sphNone;
+      end;
+  else
+    if ACurrentType = gttNot then
+    begin
+      if IsNonNullAssertionScanToken(AState) then
+      begin
+        AState.NeedsOperand := False;
+        AState.PreviousWasCompleteOperand := True;
+      end
+      else
+      begin
+        if (FScanBracketTop > AState.StackBase) and
+           (FScanBracketStack[FScanBracketTop - 1].Kind = sbkForHeadParen) and
+           (FScanBracketStack[FScanBracketTop - 1].ForHeadPhase in
+            [fhpStart, fhpDeclKeyword, fhpTarget]) then
+          FScanBracketStack[FScanBracketTop - 1].ForHeadPhase := fhpBody;
+        AState.NeedsOperand := True;
+        AState.PreviousWasCompleteOperand := False;
+      end;
+      AState.ColonWasExpression := False;
+      AState.PendingHead := sphNone;
+    end
+    else
+    begin
+      PreviousType := Previous.TokenType;
+      AState.NeedsOperand := TokenExpectsFollowingOperand(PreviousType,
+        ACurrentType);
+      UpdateScanStateForNonBracketToken(AState, PreviousType, ACurrentType);
+    end;
+  end;
+end;
+
+procedure TGocciaParser.FinishScanTemplate(var AState: TScanLexicalState);
+begin
+  AdvanceForHeadOnOperand(AState);
+  AState.NeedsOperand := False;
+  AState.PreviousWasCompleteOperand := True;
+  AState.ColonWasExpression := False;
+  AState.PendingHead := sphNone;
+end;
+
 procedure TGocciaParser.SkipDestructuringPattern;
 var
   BracketCount, BraceCount: Integer;
   CurrentType: TGocciaTokenType;
-  NeedsOperand: Boolean;
+  ScanState: TScanLexicalState;
 
   function NextGoal: TGocciaLexicalGoal;
   begin
-    if NeedsOperand then
+    if ScanState.NeedsOperand then
       Exit(glgInputElementRegExp);
     Result := glgInputElementDiv;
   end;
@@ -17299,7 +17688,7 @@ var
 begin
   BracketCount := 0;
   BraceCount := 0;
-  NeedsOperand := True;
+  InitScanLexicalState(ScanState);
 
   // The opening bracket/brace was already consumed by the caller, count it
   if Previous.TokenType = gttLeftBracket then
@@ -17307,65 +17696,41 @@ begin
   else if Previous.TokenType = gttLeftBrace then
     BraceCount := 1;
 
-  // Skip tokens until we've closed all brackets/braces.  Check balance before
-  // peeking so speculative arrow-parameter lookahead does not scan the next
-  // expression-continuation token with the wrong lexical goal.
-  while (BracketCount > 0) or (BraceCount > 0) do
-  begin
-    CurrentType := PeekWithLexicalGoal(NextGoal).TokenType;
-    if CurrentType = gttEOF then
-      Break;
-
-    // Skip a template literal whole: its '${ ... }' substitution closer is a
-    // gttRightBrace under this goal and would otherwise be miscounted as a
-    // destructuring brace (see SkipTemplateLiteral).
-    if CurrentType in [gttTemplateHead, gttTemplate] then
+  try
+    // Skip tokens until we've closed all brackets/braces.  Check balance before
+    // peeking so speculative arrow-parameter lookahead does not scan the next
+    // expression-continuation token with the wrong lexical goal.
+    while (BracketCount > 0) or (BraceCount > 0) do
     begin
-      SkipTemplateLiteral;
-      NeedsOperand := False;
-      Continue;
-    end;
+      CurrentType := PeekWithLexicalGoal(NextGoal).TokenType;
+      if CurrentType = gttEOF then
+        Break;
 
-    case CurrentType of
-      gttLeftBracket:
-        begin
+      // Skip a template literal whole: its '${ ... }' substitution closer is a
+      // gttRightBrace under this goal and would otherwise be miscounted as a
+      // destructuring brace (see SkipTemplateLiteral).
+      if CurrentType in [gttTemplateHead, gttTemplate] then
+      begin
+        SkipTemplateLiteral;
+        FinishScanTemplate(ScanState);
+        Continue;
+      end;
+
+      case CurrentType of
+        gttLeftBracket:
           Inc(BracketCount);
-          Advance;
-          NeedsOperand := True;
-        end;
-      gttRightBracket:
-        begin
+        gttRightBracket:
           Dec(BracketCount);
-          Advance;
-          NeedsOperand := False;
-        end;
-      gttLeftBrace:
-        begin
+        gttLeftBrace:
           Inc(BraceCount);
-          Advance;
-          NeedsOperand := True;
-        end;
-      gttRightBrace:
-        begin
+        gttRightBrace:
           Dec(BraceCount);
-          Advance;
-          NeedsOperand := False;
-        end;
-      gttLeftParen:
-        begin
-          Advance;
-          NeedsOperand := True;
-        end;
-      gttRightParen:
-        begin
-          Advance;
-          NeedsOperand := False;
-        end;
-    else
-      NeedsOperand := TokenExpectsFollowingOperand(Previous.TokenType,
-        CurrentType);
+      end;
+      AdvanceScanLexicalState(ScanState, CurrentType);
       Advance;
     end;
+  finally
+    EndScanLexicalState(ScanState);
   end;
 end;
 
@@ -17379,11 +17744,11 @@ procedure TGocciaParser.SkipExpressionWithLexicalGoal(
 var
   ParenCount, BracketCount, BraceCount: Integer;
   CurrentType: TGocciaTokenType;
-  NeedsOperand: Boolean;
+  ScanState: TScanLexicalState;
 
   function NextGoal: TGocciaLexicalGoal;
   begin
-    if NeedsOperand then
+    if ScanState.NeedsOperand then
       Exit(glgInputElementRegExp);
     Result := ALexicalGoal;
   end;
@@ -17392,73 +17757,51 @@ begin
   ParenCount := 0;
   BracketCount := 0;
   BraceCount := 0;
-  NeedsOperand := True;
+  InitScanLexicalState(ScanState);
 
-  // Skip tokens until we reach a comma or right parenthesis at the same nesting level
-  while True do
-  begin
-    CurrentType := PeekWithLexicalGoal(NextGoal).TokenType;
-    if CurrentType = gttEOF then
-      Break;
-
-    // Check if we've reached the end of the parameter at the top level
-    if (ParenCount = 0) and (BracketCount = 0) and (BraceCount = 0) and
-       (CurrentType in [gttComma, gttRightParen]) then
-      Break;
-
-    // Skip a template literal whole: its '${ ... }' substitution closer is a
-    // gttRightBrace under this goal and would otherwise be miscounted as a
-    // structural brace, stopping the skip mid-default-value (see
-    // SkipTemplateLiteral).
-    if CurrentType in [gttTemplateHead, gttTemplate] then
+  try
+    // Skip tokens until we reach a comma or right parenthesis at the same nesting level
+    while True do
     begin
-      SkipTemplateLiteral;
-      NeedsOperand := False;
-      Continue;
-    end;
+      CurrentType := PeekWithLexicalGoal(NextGoal).TokenType;
+      if CurrentType = gttEOF then
+        Break;
 
-    case CurrentType of
-      gttLeftParen:
-        begin
+      // Check if we've reached the end of the parameter at the top level
+      if (ParenCount = 0) and (BracketCount = 0) and (BraceCount = 0) and
+         (CurrentType in [gttComma, gttRightParen]) then
+        Break;
+
+      // Skip a template literal whole: its '${ ... }' substitution closer is a
+      // gttRightBrace under this goal and would otherwise be miscounted as a
+      // structural brace, stopping the skip mid-default-value (see
+      // SkipTemplateLiteral).
+      if CurrentType in [gttTemplateHead, gttTemplate] then
+      begin
+        SkipTemplateLiteral;
+        FinishScanTemplate(ScanState);
+        Continue;
+      end;
+
+      case CurrentType of
+        gttLeftParen:
           Inc(ParenCount);
-          Advance;
-          NeedsOperand := True;
-        end;
-      gttRightParen:
-        begin
+        gttRightParen:
           Dec(ParenCount);
-          Advance;
-          NeedsOperand := False;
-        end;
-      gttLeftBracket:
-        begin
+        gttLeftBracket:
           Inc(BracketCount);
-          Advance;
-          NeedsOperand := True;
-        end;
-      gttRightBracket:
-        begin
+        gttRightBracket:
           Dec(BracketCount);
-          Advance;
-          NeedsOperand := False;
-        end;
-      gttLeftBrace:
-        begin
+        gttLeftBrace:
           Inc(BraceCount);
-          Advance;
-          NeedsOperand := True;
-        end;
-      gttRightBrace:
-        begin
+        gttRightBrace:
           Dec(BraceCount);
-          Advance;
-          NeedsOperand := False;
-        end;
-    else
-      NeedsOperand := TokenExpectsFollowingOperand(Previous.TokenType,
-        CurrentType);
+      end;
+      AdvanceScanLexicalState(ScanState, CurrentType);
       Advance;
     end;
+  finally
+    EndScanLexicalState(ScanState);
   end;
 end;
 
