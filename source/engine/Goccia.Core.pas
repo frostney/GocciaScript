@@ -275,6 +275,16 @@ function IsCallable(V: TValue): Boolean; inline;
 { ---- heap ---- }
 var
   GCStress: Boolean = False;
+  { with GCStress: 0, a minor collection at every nursery allocation; N > 0, a single minor collection at the Nth
+    nursery allocation from when it is set, after which GCStress goes off, and no major collection forced meanwhile.
+    Collecting at every allocation tenures each object at the allocation after its own, so an object a normal run
+    still has young when code copies it into a local, with an allocation between its making and that copy, is
+    already old under GCStress alone, and the collection inside the window does not move it; a sweep over N puts
+    the one collection at each point of a run while everything made before it is still young. One thread's engine at
+    a time (a global, as GCStress is); N counts the nursery allocations through AllocCell that did not collect
+    anyway, so code the JIT or the optimizing tier compiled before GCStress was set, which allocates inline, is not
+    counted }
+  GCStressAt: Integer = 0;
   GCDescribeNative: function(P: Pointer): string = nil;   { names a function template in GC diagnostics }
   GCVerify: Boolean = False;
 threadvar
@@ -1319,6 +1329,15 @@ end;
 function OverCeiling(Size: SizeInt): Boolean; forward;
 function ShapesDueMajor: Boolean; forward;
 
+{ GCStress's collection is due at this allocation (GCStressAt counts down to its single one) }
+function GCStressDue: Boolean;
+begin
+  if GCStressAt <= 0 then Exit(True);
+  Dec(GCStressAt);
+  Result := GCStressAt = 0;
+  if Result then GCStress := False;
+end;
+
 function AllocCell(Size: SizeInt; Kind: Byte): PCell;
 var OldSize: SizeInt;
 begin
@@ -1352,11 +1371,11 @@ begin
       GCLimitHook;
     Exit;
   end;
-  if (NurseryTop + Size > NurseryLimit) or GCStress then
+  if (NurseryTop + Size > NurseryLimit) or (GCStress and GCStressDue) then
   begin
     CollectMinor;
     if (GCOldBytes - GCOldBytesAtMajor > Max(GCMajorFloor, GCOldBytesAtMajor * GCMajorGrowthPct div 100)) or
-       (GCStress and (GCMinorCount mod 8 = 0)) or OverCeiling(0) or ShapesDueMajor then
+       (GCStress and (GCStressAt = 0) and (GCMinorCount mod 8 = 0)) or OverCeiling(0) or ShapesDueMajor then
       CollectMajor;
   end;
   Result := PCell(NurseryTop);
