@@ -33,7 +33,9 @@ once it is installed ([Build System — Prerequisites](../build-system.md#prereq
 relocation of a threadvar field at -O1; 3.3.1+4 drops the `%fs` prefix of a threadvar the peephole optimizer folds
 into an instruction at -O1 (patch 0123 in 3.3.1+5); 3.3.1+5 can fail an incremental compile after a used unit was
 recompiled, which `build.pas` retries from a clean unit directory (patches 0124 to 0128 in 3.3.1+6); 3.3.1+6 at
--O4 hoists a load of an array or record field out of a loop into a copy it then indexes (patch 0129 in 3.3.1+7):
+-O4 hoists a load of an array or record field out of a loop into a copy it then indexes (patch 0129 in 3.3.1+7);
+3.3.1+14 at -O4 on aarch64-darwin can reuse the register that holds a threadvar's address while stores through it
+can still run, which is open and has no build check ([Working rules](#working-rules)):
 
 ```sh
 ./build.pas --prod engine         # build/engine/goccia
@@ -535,8 +537,8 @@ with the FPC build `toolchain.lock` pins, as the rest of CI. On Linux x86-64 thr
 compiled tiers), GocciaTest262Runner over the pinned test262 twice on two runners side by side (the JIT at its default threshold, and at `GOCCIA_JIT_HOT=1`, where every run compiles what it calls), and the limits test, both
 bytecode-file tests and a 1,000-case grammar fuzz campaign. `platform-build` builds GocciaTestRunner for
 macOS and Linux on aarch64, x86-64 macOS and the two Windows targets, and `platform-test` runs `tests/` on each target's own runner.
-For i386-win32 it also builds the engine and runs `scripts/engine/regress/realm-setup-moves.js` with a 16 KB nursery and
-`--gc-verify`, since i386 orders a call's arguments differently and the scheduled GC-stress workflow runs on Linux
+For i386-win32 it also builds the engine and runs the `scripts/engine/regress/` scripts its step lists with a 16 KB
+nursery and `--gc-verify`, since i386 orders a call's arguments differently and the scheduled GC-stress workflow runs on Linux
 x86-64 only. Any
 failing test or test262 run fails its job. Push runs share a cancelling concurrency group by ref, and pull-request
 runs share one by PR number; a dispatched run (`gh workflow run engine.yml --ref <branch>`) has a group of its own, so
@@ -579,6 +581,23 @@ script is parsed.
   with the parent's sp as its frame, while parameters past the eighth argument slot sit above the parent's frame
   pointer, so the inlined code reads other slots (x86-64 is unaffected). Pass what it needs to a top-level `inline`
   routine instead (`DecodePut` in `Goccia.HostAPI`).
+- On aarch64-darwin at `-O4`, FPC 3.3.1+14 can keep a threadvar's address in one callee-saved register for a whole
+  function and reuse that register for another value while stores through it can still run. In `FastLoop`,
+  `Fr := FrameAt(FrameTop - 1)` after the `XSuperReturn` call put `FrameTop - 1` into the register that held
+  `InjectThrow`'s address; the stores of `InjectThrow := True` stayed reachable from there over the dispatch loop's
+  back-edge, and the next one stored through the frame index
+  ([#2715](https://github.com/frostney/GocciaScript/issues/2715),
+  [frostney/fpc-toolchain#57](https://github.com/frostney/fpc-toolchain/issues/57), open). `XSuperReturn` returns the
+  frame instead. The fault has this form: an access violation at a `strb` or `str` through a register that holds a
+  small integer, on a line that only sets a threadvar. Which statement takes the register depends on the whole
+  function, so an unrelated edit may move the defect to another statement or function; that is an inference, it was
+  seen at this one statement. No build check finds it yet: disassemble the binary and look for a memory access
+  through a callee-saved register that both a load of a threadvar's address and another write of that register can
+  reach. A register that is only written both ways is ordinary code: 32 functions of the fixed build have one, and
+  none has such an access. The CLI section "throws after
+  super() in a lone process do not fault" of `scripts/test-cli-apps.ts` runs the programs that faulted; it guards
+  this one place, and only where the `cli` job runs on macOS arm64, which is the CI workflow on `main` and not the
+  pull request workflow.
 - The engine's Pascal is outside `./format.pas` (which covers `source/app`, `source/units`, `source/shared`,
   `build.pas` and `format.pas`), and the pre-commit format hook skips `source/engine` and the engine's test programs in
   `scripts/engine`: the formatter's parameter renaming does not follow the engine's nested routines and `with` blocks.
