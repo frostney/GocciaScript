@@ -52,6 +52,7 @@ const CHECKS: Check[] = [
   bunScript("test-benchmark-compare.ts"),
   bunScript("test-benchmark-ab.ts"),
   bunScript("test-layout-ld.ts"),
+  bunScript("test-regenerate-json5-tests.ts"),
 ];
 
 interface Result {
