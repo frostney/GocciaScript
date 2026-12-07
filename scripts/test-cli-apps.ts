@@ -10426,7 +10426,7 @@ await section("Runner: a waiting request's storage counts against --max-memory..
 await section("Runner: a waiting request is charged for its URL as percent-encoded, not as written...", async () => {
   // Each "€" in the path is one UTF-16 unit as written and nine ("%E2%82%AC")
   // once the request URL is normalized, which is the copy a waiting request
-  // keeps: 200 of them hold about 72 MiB, past a 32 MiB limit, while their
+  // keeps: 200 of them hold about 69 MiB, past a 32 MiB limit, while their
   // URLs as written would fit.
   const silent = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
   const tmp = makeNativeTmp();
@@ -10438,15 +10438,46 @@ await section("Runner: a waiting request is charged for its URL as percent-encod
       [
         `const url = ${JSON.stringify(url)} + "\u20ac".repeat(20000);`,
         "const requests = Array.from({ length: 200 }, () => fetch(url));",
+        'console.log("loop-done");',
         "await Promise.all(requests);",
         'console.log("answered");',
       ],
       ["--max-memory=32MiB", "--timeout=20s"],
     );
-    if (exitCode === 0 || !refusedByMemoryLimit(out))
+    // The refusal is the request's own reservation, and the eighth in a row ends the run (ADR 0210) while the
+    // loop is still making calls: 200 requests would need about 69 MiB.
+    if (exitCode === 0 || !/An allocation of \d+ bytes does not fit under the memory limit of \d+ bytes/.test(out))
       throw new Error(`the waiting requests' encoded URLs should exhaust --max-memory (exit ${exitCode}):\n${out}`);
+    if (out.includes("loop-done"))
+      throw new Error(`the eighth refused reservation should end the run before all 200 calls are made:\n${out}`);
   } finally {
     silent.stop(true);
+    clean(tmp);
+  }
+});
+
+await section("Runner: a fetch of a network URL builds no URL object to read its scheme...", async () => {
+  // fetch reads the scheme from the string and builds a URL object only for a data: URL. Before #2737 every call
+  // built one and dropped it, about 352 KiB for this URL: twenty refused calls allocated 7.4 MiB, against about
+  // 0.5 MiB now, most of it what an empty script allocates.
+  const tmp = makeNativeTmp();
+  try {
+    const script = join(tmp, "denied-no-url-alloc.js");
+    writeFileSync(
+      script,
+      [
+        'const url = "http://blocked.invalid/" + "\\u20ac".repeat(20000);',
+        "await Promise.all(Array.from({ length: 20 }, () => fetch(url).catch(() => {})));",
+        "",
+      ].join("\n"),
+    );
+    const run = Bun.spawnSync([resolve(RUNNER), "--output=json", script], { stdout: "pipe", stderr: "pipe", timeout: 30_000 });
+    if (run.exitCode !== 0)
+      throw new Error(`the refused fetches should be caught (exit ${run.exitCode}):\n${run.stdout.toString()}${run.stderr.toString()}`);
+    const allocated: number = JSON.parse(run.stdout.toString()).memory?.gc?.allocatedDuringRunBytes ?? -1;
+    if (allocated < 0 || allocated >= 2 * 1024 * 1024)
+      throw new Error(`twenty refused fetches should allocate less than 2 MiB, got allocatedDuringRunBytes=${allocated}`);
+  } finally {
     clean(tmp);
   }
 });
