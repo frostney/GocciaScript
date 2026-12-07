@@ -85,4 +85,41 @@ describe('Array.prototype.concat', () => {
     };
     expect(() => [1].concat(spreadable)).toThrow(TypeError);
   });
+
+  test('spreads array when Symbol.isConcatSpreadable getter triggers GC and returns undefined', () => {
+    for (const round of Array.from({ length: 10 }, (_, k) => k)) {
+      const item = [round, round + 1];
+      Object.defineProperty(item, Symbol.isConcatSpreadable, {
+        configurable: true,
+        get() {
+          Goccia.gc();
+          return undefined;
+        },
+      });
+      expect([].concat(item)).toEqual([round, round + 1]);
+    }
+  });
+
+  test('spreads array-like when length getter triggers GC and allocates arrays', () => {
+    let sink = null;
+    for (const round of Array.from({ length: 16 }, (_, k) => k)) {
+      Goccia.gc();
+      for (const p of Array.from({ length: round }, (_, k) => k)) {
+        sink = [p];
+      }
+      const arrayLike = {
+        0: 'v' + round,
+        [Symbol.isConcatSpreadable]: true,
+        get length() {
+          Goccia.gc();
+          for (const i of Array.from({ length: 32 }, (_, k) => k)) {
+            sink = [i, i + 1, i + 2, i + 3];
+          }
+          return 1;
+        },
+      };
+      expect([].concat(arrayLike)).toEqual(['v' + round]);
+    }
+    expect(sink).not.toBe(null);
+  });
 });
