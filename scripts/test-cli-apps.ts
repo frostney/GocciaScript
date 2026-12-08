@@ -11064,7 +11064,8 @@ await section("Runner: a waiting request's storage counts against --max-memory..
     const run = await runWithPeakRss([resolve(RUNNER), script, "--allow-net=127.0.0.1", "--max-memory=16MiB", "--timeout=20s"]);
     if (run.exitCode === 0 || !refusedByMemoryLimit(run.output))
       throw new Error(`the waiting requests should exhaust --max-memory (exit ${run.exitCode}):\n${run.output}`);
-    if (run.output.includes("loop-done"))
+    // a printed line of its own: an uncaught error's source excerpt shows the statement, which names the word too
+    if (/^loop-done$/m.test(run.output))
       throw new Error(`the memory limit should end the run before all 2000 calls are made:\n${run.output}`);
     assertPeakRssBelow(run, "waiting fetch requests under --max-memory=16MiB", 160 * 1024 * 1024);
   } finally {
@@ -11166,7 +11167,7 @@ await section("Runner: Headers does not copy a large header value character by c
 await section("Runner: unretained refused fetches with a large header end at the memory limit...", async () => {
   // Before #2847, normalizeValue's temporary buffers pushed the heap over the limit inside fetch() before fetchStart
   // ran, fetch()'s try/catch rejected the promise and dropped the buffer, and the next collection reset ADR 0210's
-  // refusal streak — so a loop that did not retain the rejected promises finished all 300 calls and hit --timeout
+  // refusal streak, so a loop that did not retain the rejected promises finished all 300 calls and hit --timeout
   // waiting on the accepted requests instead of ending at the eighth refusal.
   const silent = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
   const tmp = makeNativeTmp();
@@ -11187,7 +11188,7 @@ await section("Runner: unretained refused fetches with a large header end at the
     );
     if (exitCode === 0 || !refusedByMemoryLimit(out))
       throw new Error(`repeated refused fetches with a large header should end at --max-memory (exit ${exitCode}):\n${out}`);
-    if (out.includes("loop-done"))
+    if (/^loop-done$/m.test(out))
       throw new Error(`the eighth refusal should end the run before all 300 calls are made:\n${out}`);
   } finally {
     silent.stop(true);
