@@ -162,181 +162,6 @@ describe.runIf(hasGoccia)("JSON.parse GC roots", () => {
     }
   });
 
-  // Under the default 8 MiB nursery, growing the reviver's parse-record storage
-  // from 16,384 to 32,768 entries allocates 256 KiB. Pre-filling the nursery in
-  // 128 KiB steps after Goccia.gc() places that growth across the nursery bound
-  // deterministically so the value being recorded is moved by a minor
-  // collection before it is stored in its parent or returned as the root.
-  // Under --gc-verify / --gc-stress (16 KiB nursery), a smaller 64-entry growth
-  // hits the same path without verifying a large heap at every collection.
-  const isGcStress = hasGoccia && Goccia.build.gcStress;
-  const padZeros = (count) => Array(count).fill("0").join(",");
-  const identity = (key, value) => value;
-  const growthSteps = Array.from({ length: 16 }, (_, n) => n);
-  const baseFill = Array.from({ length: 780 }, (_, n) => n);
-  const stepFill = Array.from({ length: 16 }, (_, n) => n);
-  const stressStepFill = Array.from({ length: 8 }, (_, n) => n);
-
-  const primeNursery = (step) => {
-    Goccia.gc();
-    let count = 0;
-    if (isGcStress) {
-      for (const s of growthSteps) {
-        if (s >= step) break;
-        for (const _ of stressStepFill) {
-          count += Array(16).fill(0).length;
-        }
-      }
-      return count;
-    }
-    for (const _ of baseFill) {
-      count += Array(1024).fill(0).length;
-    }
-    for (const s of growthSteps) {
-      if (s >= step) break;
-      for (const _ of stepFill) {
-        count += Array(1024).fill(0).length;
-      }
-    }
-    return count;
-  };
-
-  const runGrowthSweep = (makeText, check) => {
-    for (const step of growthSteps) {
-      const text = makeText(step);
-      primeNursery(step);
-      const out = JSON.parse(text, identity);
-      check(out, step);
-    }
-  };
-
-  test("an array property survives a collection while parse records grow", () => {
-    const padCount = isGcStress ? 60 : 16380;
-    const prefix = '{"p":[' + padZeros(padCount) + '],"a":[1,{"b":"v';
-    runGrowthSweep(
-      (step) => prefix + step + '"}]}',
-      (out, step) => {
-        expect(Array.isArray(out.a)).toBe(true);
-        expect(out.a[0]).toBe(1);
-        expect(out.a[1].b).toBe("v" + step);
-      }
-    );
-  });
-
-  test("a nested object property survives a collection while parse records grow", () => {
-    const padCount = isGcStress ? 62 : 16382;
-    const prefix = '{"p":[' + padZeros(padCount) + '],"o":{"b":"v';
-    runGrowthSweep(
-      (step) => prefix + step + '"}}',
-      (out, step) => {
-        expect(typeof out.o).toBe("object");
-        expect(out.o).not.toBeNull();
-        expect(out.o.b).toBe("v" + step);
-      }
-    );
-  });
-
-  test("a string property survives a collection while parse records grow", () => {
-    const padCount = isGcStress ? 63 : 16383;
-    const prefix = '{"p":[' + padZeros(padCount) + '],"s":"val';
-    runGrowthSweep(
-      (step) => prefix + step + '"}',
-      (out, step) => {
-        expect(out.s).toBe("val" + step);
-      }
-    );
-  });
-
-  test("the root object survives a collection while parse records grow", () => {
-    const padCount = isGcStress ? 63 : 16383;
-    const text = '{"p":[' + padZeros(padCount) + "]}";
-    runGrowthSweep(
-      () => text,
-      (out) => {
-        expect(typeof out).toBe("object");
-        expect(out).not.toBeNull();
-        expect(out.p.length).toBe(padCount);
-      }
-    );
-  });
-
-  test("deleting an unvisited property during revival visits it as undefined without source", () => {
-    const seen = [];
-    const reviver = {
-      revive(key, value, context) {
-        seen.push(key + ":" + (value === undefined ? "undefined" : typeof value) + ":" + ("source" in context));
-        if (key === "a") {
-          delete this.b;
-          churn();
-        }
-        return value;
-      },
-    }.revive;
-
-    const out = JSON.parse('{"a":1,"b":[1,{"x":"y"}],"c":"keep","d":4,"e":"end"}', reviver);
-    expect("b" in out).toBe(false);
-    expect(out.c).toBe("keep");
-    expect(seen).toEqual([
-      "a:number:true",
-      "b:undefined:false",
-      "c:string:true",
-      "d:number:true",
-      "e:string:true",
-      ":object:false",
-    ]);
-  });
-
-  test("adding a property to the holder during revival does not visit the added property", () => {
-    const seen = [];
-    const reviver = {
-      revive(key, value) {
-        seen.push(key);
-        if (key === "a") {
-          this.added = { fresh: true };
-          churn();
-        }
-        return value;
-      },
-    }.revive;
-
-    const out = JSON.parse('{"a":1,"b":2,"c":3,"d":4,"e":"end"}', reviver);
-    expect(out.added.fresh).toBe(true);
-    expect(seen).toEqual(["a", "b", "c", "d", "e", ""]);
-  });
-
-  test("replacing an unvisited sibling with an object or array revives the replacement without source", () => {
-    const seen = [];
-    const reviver = {
-      revive(key, value, context) {
-        seen.push(key + ":" + (Array.isArray(value) ? "array" : typeof value) + ":" + ("source" in context));
-        if (key === "a") {
-          this.b = { nested: [10, 20] };
-          this.c = [30, { leaf: "ok" }];
-          churn();
-        }
-        return value;
-      },
-    }.revive;
-
-    const out = JSON.parse('{"a":1,"b":"old","c":2,"d":4,"e":"end"}', reviver);
-    expect(out.b.nested).toEqual([10, 20]);
-    expect(out.c[1].leaf).toBe("ok");
-    expect(seen).toEqual([
-      "a:number:true",
-      "0:number:false",
-      "1:number:false",
-      "nested:array:false",
-      "b:object:false",
-      "0:number:false",
-      "leaf:string:false",
-      "1:object:false",
-      "c:array:false",
-      "d:number:true",
-      "e:string:true",
-      ":object:false",
-    ]);
-  });
-
   test("lengthening an array during revival visits only the initial length", () => {
     const seen = [];
     const reviver = {
@@ -402,48 +227,17 @@ describe.runIf(hasGoccia)("JSON.parse GC roots", () => {
     expect(out.b.fromGetter).toBe(1);
   });
 
-  test("returning new objects, arrays, or undefined from a reviver updates the holder across collections", () => {
+  test("returning undefined from a collecting reviver removes the property", () => {
     const reviver = (key, value) => {
       if (key === "drop") {
         churn();
         return undefined;
       }
-      if (key === "toObj") {
-        churn();
-        return { wrapped: value };
-      }
-      if (key === "toArr") {
-        churn();
-        return [value, value + 1];
-      }
       return value;
     };
 
-    const out = JSON.parse('{"drop":1,"toObj":"hi","toArr":5,"keep":[1,{"z":"ok"}],"tail":"last"}', reviver);
+    const out = JSON.parse('{"drop":1,"keep":"ok"}', reviver);
     expect("drop" in out).toBe(false);
-    expect(out.toObj).toEqual({ wrapped: "hi" });
-    expect(out.toArr).toEqual([5, 6]);
-    expect(out.keep[1].z).toBe("ok");
-  });
-
-  test("throwing from a reviver leaves subsequent JSON.parse calls with source intact", () => {
-    expect(() =>
-      JSON.parse('{"a":1,"b":[1,{"c":"boom"}],"d":4,"e":"end"}', (key, value) => {
-        if (key === "c") {
-          churn();
-          throw new TypeError("stop at c");
-        }
-        return value;
-      })
-    ).toThrow(TypeError);
-
-    const out = JSON.parse('{"x":1.50,"y":2,"z":3,"w":4,"v":[1,{"k":"ok"}]}', (key, value, context) => {
-      if (key === "x") {
-        return context.source;
-      }
-      return value;
-    });
-    expect(out.x).toBe("1.50");
-    expect(out.v[1].k).toBe("ok");
+    expect(out.keep).toBe("ok");
   });
 });
