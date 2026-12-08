@@ -11004,9 +11004,10 @@ await section("Runner: an aborted fetch frees its slot at once, so requests queu
 // Each request whose reservation is refused is rejected on its own, so a script
 // that keeps issuing requests reaches the eighth.
 const REFUSED_RESERVATION = /An allocation of \d+ bytes does not fit under the memory limit of \d+ bytes/;
+const LIVE_HEAP_OVER_LIMIT = /Live heap of \d+ bytes exceeds the memory limit of \d+ bytes/;
 function refusedByMemoryLimit(out: string): boolean {
   return (out.includes("RangeError") && out.includes("memory limit")) ||
-    /Live heap of \d+ bytes exceeds the memory limit of \d+ bytes/.test(out) ||
+    LIVE_HEAP_OVER_LIMIT.test(out) ||
     REFUSED_RESERVATION.test(out);
 }
 
@@ -11176,11 +11177,14 @@ await section("Runner: Headers does not copy a large header value character by c
 await section("Runner: refused fetches with a large plain header value end at the memory limit...", async () => {
   // A run ends at the eighth refusal in a row, of either kind, and a row starts again when a refusal, or a later
   // collection that ends within the limit, leaves less live than the last refusal did (ADR 0210). Before #2847
-  // normalizeValue's per-character copy took the heap over the limit: each call was refused at the next safe point,
-  // and the collection after it, which freed that copy, left less and started the row again. Traced on that code,
+  // normalizeValue's per-character copy took the heap over the limit: the calls were refused at the next safe point,
+  // and the collection after each, which freed that copy, left less and started the row again. Traced on that code,
   // this loop got 190 refusals and never two in a row, made all 300 calls and then waited on the accepted requests
   // until --timeout. A plain value is no longer copied: what is refused is the request's own reservation, the call
-  // leaves nothing behind for a collection to free, and the eighth refusal ends the run.
+  // leaves nothing behind for a collection to free, and the eighth refusal ends the run. Which kind the eighth is
+  // depends on the heap's accounting to the byte (ADR 0210): a refused reservation at this limit, a refusal at a
+  // safe point at a few others (23,808 KiB on macOS arm64). Either uncatchable ending passes, a caught RangeError
+  // alone does not.
   const silent = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
   const tmp = makeNativeTmp();
   try {
@@ -11198,8 +11202,8 @@ await section("Runner: refused fetches with a large plain header value end at th
       ],
       ["--max-memory=16MiB", "--timeout=20s"],
     );
-    if (exitCode === 0 || !REFUSED_RESERVATION.test(out))
-      throw new Error(`the eighth refused reservation should end the run at --max-memory (exit ${exitCode}):\n${out}`);
+    if (exitCode === 0 || !(REFUSED_RESERVATION.test(out) || LIVE_HEAP_OVER_LIMIT.test(out)))
+      throw new Error(`the eighth refusal in a row should end the run at --max-memory (exit ${exitCode}):\n${out}`);
     if (containsLine(out, "loop-done"))
       throw new Error(`the eighth refusal should end the run before all 300 calls are made:\n${out}`);
   } finally {

@@ -123,10 +123,15 @@ describe("Headers constructor", () => {
     expect(() => new Headers({ "bad name": "ok" })).toThrow(TypeError);
   });
 
-  test("preserves and trims a large header value in a sequence init", () => {
+  test("preserves a large header value without surrounding HTTP whitespace in a sequence init", () => {
+    const value = "v".repeat(64 * 1024);
+    const h = new Headers([["X-Big", value]]);
+    expect(h.get("x-big")).toBe(value);
+  });
+
+  test("trims leading and trailing HTTP whitespace on a large header value in a sequence init", () => {
     const core = "v".repeat(64 * 1024);
-    const h = new Headers([["X-Big", core], ["X-Pad", ` \t${core}\r\n`]]);
-    expect(h.get("x-big")).toBe(core);
+    const h = new Headers([["X-Pad", ` \t${core}\r\n`]]);
     expect(h.get("x-pad")).toBe(core);
   });
 
@@ -134,8 +139,16 @@ describe("Headers constructor", () => {
     expect(() => new Headers([["X-One", "\u0100"]])).toThrow(TypeError);
   });
 
-  test("throws TypeError for a name that is not a ByteString in a sequence init", () => {
-    expect(() => new Headers([["X-\u0100", "1"]])).toThrow(TypeError);
+  test("throws the ByteString TypeError for a name that is not a ByteString in a sequence init", () => {
+    // the name check that follows refuses this name with a TypeError too, so only the message tells the two apart
+    let caught;
+    try {
+      new Headers([["X-\u0100", "1"]]);
+    } catch (e) {
+      caught = e;
+    }
+    expect(caught instanceof TypeError).toBe(true);
+    expect(caught.message).toContain("a character greater than 255");
   });
 
   test("rejects an invalid header name in a sequence init", () => {
