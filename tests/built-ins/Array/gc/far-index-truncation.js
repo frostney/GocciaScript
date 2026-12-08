@@ -3,7 +3,7 @@ description: Truncating an array removes elements assigned at far indices even w
 features: [Array]
 ---*/
 
-import { fillNurseryLeaving, measureNurseryBytes } from "../../../../fixtures/gc/nursery.js";
+import { sweepCollectionInStore } from "../../../../fixtures/gc/nursery.js";
 
 const FAR = 2 ** 30;
 const PINNED_DESC = {
@@ -18,78 +18,9 @@ const hasGocciaGc =
   typeof Goccia.gc === "function" &&
   typeof Goccia.gc.bytesAllocated === "number";
 
-let nurseryResult = null;
-const getNurseryBytes = () => {
-  if (nurseryResult === null) {
-    try {
-      nurseryResult = { bytes: measureNurseryBytes() };
-    } catch (error) {
-      nurseryResult = { error };
-    }
-  }
-  if (nurseryResult.error) throw nurseryResult.error;
-  return nurseryResult.bytes;
-};
-
-// Calibrates bytes allocated before and during the tracked store, then sweeps
-// fillNurseryLeaving across that window so a minor collection falls inside the store
-// regardless of nursery size or surrounding allocations. Throws when none does, so no
-// test passes without one: the helper's steps bypass a nursery below about 3 KiB.
 // A run means something plainly and under --gc-verify. Under --gc-stress the array is
 // already in old space before the store, so a collection inside the store cannot move
 // it: there an engine with the defect can pass and a fixed one can end in the error.
-const sweepCollectionInStore = (body) => {
-  const nursery = getNurseryBytes();
-  let beforeStore = 0;
-  let afterStore = 0;
-  const trackStore = (store) => {
-    beforeStore = Goccia.gc.bytesAllocated;
-    store();
-    afterStore = Goccia.gc.bytesAllocated;
-  };
-
-  body(trackStore);
-
-  Goccia.gc();
-  const calStart = Goccia.gc.bytesAllocated;
-  beforeStore = calStart;
-  afterStore = calStart;
-  body(trackStore);
-  let collectionsInStore = afterStore < beforeStore ? 1 : 0;
-  const setupBytes = beforeStore >= calStart ? beforeStore - calStart : 0;
-  const storeBytes = afterStore > beforeStore ? afterStore - beforeStore : 96;
-
-  const probe = (leave) => {
-    fillNurseryLeaving(nursery, leave);
-    body(trackStore);
-    if (afterStore < beforeStore) collectionsInStore += 1;
-  };
-
-  const step = 16;
-  const minLeave = Math.max(0, setupBytes - 48);
-  const maxLeave = Math.min(nursery, setupBytes + storeBytes + 96);
-  const stepCount = Math.floor((maxLeave - minLeave) / step) + 1;
-  for (const leave of Array.from({ length: stepCount }, (_, i) => minLeave + i * step)) {
-    probe(leave);
-  }
-  // If setup made direct old-space allocations (counted in bytesAllocated without
-  // advancing the nursery), step below minLeave so the nursery still reaches the store.
-  if (collectionsInStore === 0 && minLeave > 0) {
-    const downCount = Math.floor((minLeave - step) / step) + 1;
-    let remainingAfterHit = 8;
-    for (const leave of Array.from({ length: downCount }, (_, i) => minLeave - (i + 1) * step)) {
-      probe(leave);
-      if (collectionsInStore > 0 && --remainingAfterHit <= 0) break;
-    }
-  }
-  if (collectionsInStore === 0) {
-    throw new Error(
-      "sweepCollectionInStore: no minor collection fell inside the tracked store (nursery measured as " +
-        nursery + " bytes), so the test did not reach the store it is about"
-    );
-  }
-};
-
 describe.runIf(hasGocciaGc)("Array far-index length truncation across garbage collection", () => {
   test("arr.length = 10 removes a far element when collection falls during assignment", () => {
     let badLength = 0;

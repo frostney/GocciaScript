@@ -265,13 +265,15 @@ begin
   Result := True;
 end;
 
-function NewRec(var J: TJParser; Start: Integer; V: TValue): TJRec;
+function NewRec(var J: TJParser; Start: Integer; var V: TValue): TJRec;
 begin
   Result := TJRec.Create;
   Result.SrcStart := Start;
   Result.SrcLen := J.P - Start;
   Result.ValIdx := ArrayLen(ObjOf(TempRoots[J.RecVals]));
+  { ArrayPush can grow RecVals and collect, moving a young V; read the moved value back }
   ArrayPush(ObjOf(TempRoots[J.RecVals]), V);
+  V := ObjOf(TempRoots[J.RecVals])^.Elements^.Data[Result.ValIdx];
 end;
 
 { a JSON value at J.P (white space before it skipped); Rec its parse record when J.Recs }
@@ -485,6 +487,8 @@ begin
   J.Depth := 0;
   J.Recs := IsCallable(Arg(Args, Argc, 2));
   PushRoot(Arg(Args, Argc, 2));
+  { the record array starts with room for four values: tests/built-ins/JSON/gc/parse-record-growth.js and
+    scripts/engine/regress/json-parse-reviver-record-gc.js place a collection on its first growth, the fifth value }
   PushRoot(MkPtr(NewArray(0, 4)));
   J.RecVals := TempTop - 1;
   Rec := nil;
