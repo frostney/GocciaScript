@@ -25,6 +25,7 @@ type
     Initializer: TGocciaExpression;
     HasInitializer: Boolean;
     IsPattern: Boolean;
+    NameOffset: Integer;
     TypeAnnotation: string;
     { Where the annotation is, when the parse records it. }
     TypeRanges: TGocciaTypeRangeArray;
@@ -174,6 +175,7 @@ type
   private
     FIsConst: Boolean;
     FIsVar: Boolean;
+    FBindingNameOffset: Integer;
     FBindingName: string;
     FBindingPattern: TGocciaDestructuringPattern;
     FAssignmentTarget: TGocciaDestructuringPattern;
@@ -194,6 +196,7 @@ type
     property IsConst: Boolean read FIsConst;
     property IsVar: Boolean read FIsVar write FIsVar;
     property BindingName: string read FBindingName;
+    property BindingNameOffset: Integer read FBindingNameOffset write FBindingNameOffset;
     property BindingPattern: TGocciaDestructuringPattern read FBindingPattern;
     property AssignmentTarget: TGocciaDestructuringPattern read FAssignmentTarget;
     property MatchPattern: TGocciaMatchPattern read FMatchPattern;
@@ -207,6 +210,7 @@ type
   private
     FIsConst: Boolean;
     FIsVar: Boolean;
+    FBindingNameOffset: Integer;
     FBindingName: string;
     FBindingPattern: TGocciaDestructuringPattern;
     FAssignmentTarget: TGocciaDestructuringPattern;
@@ -222,6 +226,7 @@ type
     property IsConst: Boolean read FIsConst;
     property IsVar: Boolean read FIsVar write FIsVar;
     property BindingName: string read FBindingName;
+    property BindingNameOffset: Integer read FBindingNameOffset write FBindingNameOffset;
     property BindingPattern: TGocciaDestructuringPattern read FBindingPattern;
     property AssignmentTarget: TGocciaDestructuringPattern read FAssignmentTarget;
     property ObjectExpression: TGocciaExpression read FObjectExpression;
@@ -429,6 +434,7 @@ type
     FDecorators: TGocciaDecoratorList;
     FElements: TGocciaClassElementArray;
     FFieldOrder: TGocciaFieldOrderEntryArray;
+    FNameOffset: Integer;
     FSourceRange: TGocciaLazySourceText;
 
     constructor Create(const AName, ASuperClass: string;
@@ -444,6 +450,7 @@ type
       const ASuperClassExpression: TGocciaExpression = nil);
     destructor Destroy; override;
     property Name: string read FName;
+    property NameOffset: Integer read FNameOffset write FNameOffset;
     property SuperClass: string read FSuperClass;
     property SourceText: string read GetSourceText write SetSourceText;
     property SourceRange: TGocciaLazySourceText read FSourceRange write FSourceRange;
@@ -487,18 +494,21 @@ type
   // Enums
   TGocciaEnumMember = record
     Name: string;
+    NameOffset: Integer;
     Initializer: TGocciaExpression;
   end;
 
   TGocciaEnumDeclaration = class(TGocciaStatement)
   private
     FName: string;
+    FNameOffset: Integer;
     FMembers: TArray<TGocciaEnumMember>;
   public
     procedure ForEachChild(const AVisitor: TGocciaASTChildVisitor); override;
     constructor Create(const AName: string; const AMembers: TArray<TGocciaEnumMember>;
       const ASpan: TGocciaSourceSpan);
     property Name: string read FName;
+    property NameOffset: Integer read FNameOffset write FNameOffset;
     property Members: TArray<TGocciaEnumMember> read FMembers;
   end;
 
@@ -513,6 +523,18 @@ type
   end;
 
   // Modules
+  { A module specifier's part range together with the binding or export name
+    and source offset the compiler needs for early errors. Name is the local
+    binding name for imports and the exported name for exports and re-exports;
+    LocalName is set on local exports for undefined-export errors. }
+  TGocciaModuleSpecifier = record
+    Range: TGocciaASTPartRange;
+    Name: string;
+    LocalName: string;
+    NameOffset: Integer;
+  end;
+  TGocciaModuleSpecifierArray = array of TGocciaModuleSpecifier;
+
   TGocciaImportDeclaration = class(TGocciaStatement)
   private
     FModuleSpecifierStart: Integer;
@@ -523,17 +545,19 @@ type
     FModulePath: string;
     FNamespaceName: string;
     FPhase: TGocciaImportCallPhase;
-    FSpecifierRanges: TGocciaASTPartRangeArray;
+    FSpecifiers: TGocciaModuleSpecifierArray;
     FAttributeRanges: TGocciaImportAttributeRangeArray;
   public
     { Where the module path's string literal is, in the parsed text. }
     procedure SetModuleSpecifierRange(const AStartOffset, AEndOffset: Integer);
     { Where each binding is, in source order: the default binding, the
       namespace, and each named import. }
-    procedure SetSpecifierRanges(const ARanges: TGocciaASTPartRangeArray);
+    procedure SetSpecifiers(const ASpecifiers: TGocciaModuleSpecifierArray);
     { Where each import attribute is, in source order. }
     procedure SetAttributeRanges(
       const AAttributes: TGocciaImportAttributeRangeArray);
+    function SpecifierOffset(const AName: string;
+      const AOccurrence: Integer = 1): Integer;
     procedure ForEachChild(const AVisitor: TGocciaASTChildVisitor); override;
     constructor Create(const AImports: TStringStringMap;
       const AModulePath: string; const ASpan: TGocciaSourceSpan;
@@ -557,10 +581,12 @@ type
   TGocciaExportDeclaration = class(TGocciaStatement)
   private
     FExportsTable: TStringStringMap; // exported name -> local name
-    FSpecifierRanges: TGocciaASTPartRangeArray;
+    FSpecifiers: TGocciaModuleSpecifierArray;
   public
     { Where each specifier is, in source order. }
-    procedure SetSpecifierRanges(const ARanges: TGocciaASTPartRangeArray);
+    procedure SetSpecifiers(const ASpecifiers: TGocciaModuleSpecifierArray);
+    function SpecifierOffset(const AName: string;
+      const AByLocalName: Boolean = False): Integer;
     procedure ForEachChild(const AVisitor: TGocciaASTChildVisitor); override;
     constructor Create(const AExportsTable: TStringStringMap;
       const ASpan: TGocciaSourceSpan);
@@ -630,18 +656,20 @@ type
     FAttributeType: string;
     FExportsTable: TStringStringMap; // exported name -> source name
     FIsStarExport: Boolean;
+    FNamespaceNameOffset: Integer;
     FModulePath: string;
     FNamespaceName: string;
-    FSpecifierRanges: TGocciaASTPartRangeArray;
+    FSpecifiers: TGocciaModuleSpecifierArray;
     FAttributeRanges: TGocciaImportAttributeRangeArray;
   public
     { Where the module path's string literal is, in the parsed text. }
     procedure SetModuleSpecifierRange(const AStartOffset, AEndOffset: Integer);
     { Where each specifier is, in source order. }
-    procedure SetSpecifierRanges(const ARanges: TGocciaASTPartRangeArray);
+    procedure SetSpecifiers(const ASpecifiers: TGocciaModuleSpecifierArray);
     { Where each import attribute is, in source order. }
     procedure SetAttributeRanges(
       const AAttributes: TGocciaImportAttributeRangeArray);
+    function SpecifierOffset(const AName: string): Integer;
     procedure ForEachChild(const AVisitor: TGocciaASTChildVisitor); override;
     constructor Create(const AExportsTable: TStringStringMap;
       const AModulePath: string; const ASpan: TGocciaSourceSpan;
@@ -654,6 +682,8 @@ type
     property IsStarExport: Boolean read FIsStarExport;
     property ModulePath: string read FModulePath;
     property NamespaceName: string read FNamespaceName;
+    property NamespaceNameOffset: Integer read FNamespaceNameOffset
+      write FNamespaceNameOffset;
   end;
 
   { The type-level declaration an empty statement was erased from. Types are
@@ -1679,6 +1709,42 @@ begin
 end;
 
 
+procedure VisitModuleSpecifiers(const AVisitor: TGocciaASTChildVisitor;
+  const ASpecifiers: TGocciaModuleSpecifierArray);
+var
+  I: Integer;
+begin
+  for I := 0 to High(ASpecifiers) do
+    VisitPartRange(AVisitor, ASpecifiers[I].Range);
+end;
+
+function FindModuleSpecifierOffset(
+  const ASpecifiers: TGocciaModuleSpecifierArray; const AName: string;
+  const AByLocalName: Boolean = False;
+  const AOccurrence: Integer = 1): Integer;
+var
+  I, Matched: Integer;
+  Candidate: string;
+begin
+  Result := -1;
+  Matched := 0;
+  for I := 0 to High(ASpecifiers) do
+  begin
+    if apfTypeOnly in ASpecifiers[I].Range.Flags then
+      Continue;
+    if AByLocalName then
+      Candidate := ASpecifiers[I].LocalName
+    else
+      Candidate := ASpecifiers[I].Name;
+    if Candidate = AName then
+    begin
+      Inc(Matched);
+      if Matched = AOccurrence then
+        Exit(ASpecifiers[I].NameOffset);
+    end;
+  end;
+end;
+
 procedure TGocciaImportDeclaration.SetModuleSpecifierRange(const AStartOffset,
   AEndOffset: Integer);
 begin
@@ -1686,10 +1752,10 @@ begin
   FModuleSpecifierEnd := AEndOffset;
 end;
 
-procedure TGocciaImportDeclaration.SetSpecifierRanges(
-  const ARanges: TGocciaASTPartRangeArray);
+procedure TGocciaImportDeclaration.SetSpecifiers(
+  const ASpecifiers: TGocciaModuleSpecifierArray);
 begin
-  FSpecifierRanges := ARanges;
+  FSpecifiers := ASpecifiers;
 end;
 
 procedure TGocciaImportDeclaration.SetAttributeRanges(
@@ -1698,10 +1764,16 @@ begin
   FAttributeRanges := AAttributes;
 end;
 
+function TGocciaImportDeclaration.SpecifierOffset(const AName: string;
+  const AOccurrence: Integer): Integer;
+begin
+  Result := FindModuleSpecifierOffset(FSpecifiers, AName, False, AOccurrence);
+end;
+
 procedure TGocciaImportDeclaration.ForEachChild(
   const AVisitor: TGocciaASTChildVisitor);
 begin
-  VisitPartRanges(AVisitor, FSpecifierRanges);
+  VisitModuleSpecifiers(AVisitor, FSpecifiers);
   if FModuleSpecifierEnd > FModuleSpecifierStart then
   begin
     AVisitor.EnterPart(apkModuleSpecifier, FModuleSpecifierStart,
@@ -1718,10 +1790,10 @@ begin
   FModuleSpecifierEnd := AEndOffset;
 end;
 
-procedure TGocciaReExportDeclaration.SetSpecifierRanges(
-  const ARanges: TGocciaASTPartRangeArray);
+procedure TGocciaReExportDeclaration.SetSpecifiers(
+  const ASpecifiers: TGocciaModuleSpecifierArray);
 begin
-  FSpecifierRanges := ARanges;
+  FSpecifiers := ASpecifiers;
 end;
 
 procedure TGocciaReExportDeclaration.SetAttributeRanges(
@@ -1730,10 +1802,19 @@ begin
   FAttributeRanges := AAttributes;
 end;
 
+function TGocciaReExportDeclaration.SpecifierOffset(
+  const AName: string): Integer;
+begin
+  if FIsStarExport then
+    Result := FNamespaceNameOffset
+  else
+    Result := FindModuleSpecifierOffset(FSpecifiers, AName);
+end;
+
 procedure TGocciaReExportDeclaration.ForEachChild(
   const AVisitor: TGocciaASTChildVisitor);
 begin
-  VisitPartRanges(AVisitor, FSpecifierRanges);
+  VisitModuleSpecifiers(AVisitor, FSpecifiers);
   if FModuleSpecifierEnd > FModuleSpecifierStart then
   begin
     AVisitor.EnterPart(apkModuleSpecifier, FModuleSpecifierStart,
@@ -1743,16 +1824,22 @@ begin
   VisitImportAttributes(AVisitor, FAttributeRanges);
 end;
 
-procedure TGocciaExportDeclaration.SetSpecifierRanges(
-  const ARanges: TGocciaASTPartRangeArray);
+procedure TGocciaExportDeclaration.SetSpecifiers(
+  const ASpecifiers: TGocciaModuleSpecifierArray);
 begin
-  FSpecifierRanges := ARanges;
+  FSpecifiers := ASpecifiers;
+end;
+
+function TGocciaExportDeclaration.SpecifierOffset(const AName: string;
+  const AByLocalName: Boolean): Integer;
+begin
+  Result := FindModuleSpecifierOffset(FSpecifiers, AName, AByLocalName);
 end;
 
 procedure TGocciaExportDeclaration.ForEachChild(
   const AVisitor: TGocciaASTChildVisitor);
 begin
-  VisitPartRanges(AVisitor, FSpecifierRanges);
+  VisitModuleSpecifiers(AVisitor, FSpecifiers);
 end;
 
 procedure TGocciaEmptyStatement.SetModuleParts(

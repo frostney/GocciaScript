@@ -52,6 +52,8 @@ type
     AllocatedBytes: Int64;
     { the heap limit (MaxMemory, else the default ceiling) }
     LimitBytes: Int64;
+    { the collections run, less those that ended the engine's set-up (EngineInit's InitIntrinsics) and the host's
+      (InstallHost), which are the engine's own: a run that never collects reports none }
     Collections: Integer;
   end;
 
@@ -110,6 +112,9 @@ type
     FNextRunAbort: IRunAbortSignal;
     FMaxFrames: Integer;
     FHostReady: Boolean;
+    { the collections that ended the engine's set-up (counted in Create) and the host's (InstallHost), left out of
+      Memory's count }
+    FSetUpCollections: Integer;
     FExposeTimers: Boolean;
     FBare: Boolean;
     FResultForm: TGocciaResultForm;
@@ -653,6 +658,8 @@ begin
   FConfigJson := '{}';
   FExposeTimers := True;
   EngineInit;
+  { the heap's counters start at zero with it, so all it has run so far is set-up's (InitIntrinsics ends with one) }
+  FSetUpCollections := GCMinorCount + GCMajorCount;
 end;
 
 function TGocciaEngine.NextRandom(Realm: Integer; out D: Double): Boolean;
@@ -874,7 +881,7 @@ begin
   Result.PeakLiveBytes := HeapPeakBytes;
   Result.AllocatedBytes := HeapAllocatedBytes;
   if FMaxMemory > 0 then Result.LimitBytes := FMaxMemory else Result.LimitBytes := DefaultHeapCeiling;
-  Result.Collections := GCMinorCount + GCMajorCount;
+  Result.Collections := GCMinorCount + GCMajorCount - FSetUpCollections;
 end;
 
 function TGocciaEngine.Audit(Kind: TGocciaCapabilityKind; Allow: Boolean; const Subject, Reason: string): Boolean;
@@ -1070,6 +1077,10 @@ begin
   if GetV(GlobalObj, AtomOf('JSON'), J) and IsObject(J) and GetV(J, AtomOf('stringify'), J) and IsCallable(J) then
     StringifyFn := J;
   Pending := VUndefined;
+  { the host's globals and preludes (URL, fetch, the <goccia:test> captures) old before the script runs, as
+    InitIntrinsics leaves the engine's intrinsics; the testing API a runner installs after this is young }
+  CollectMinor;
+  Inc(FSetUpCollections);
 end;
 
 { the host prepared for a load of its own before the run, under the script's language profile (a module it evaluates
@@ -1819,17 +1830,23 @@ begin
         Result.ErrorIsError := True;
         if LoadFailed.Parse then
         begin
-          { an imported module that did not parse: its SyntaxError where it is, as GocciaRunner reports it }
+          { an imported module that did not parse: its SyntaxError where it is, as GocciaRunner reports it;
+            an entry module keeps the name it was run under, as parser errors do }
           Result.ErrorName := LoadFailed.Name;
-          Result.ErrorFile := LoadFailed.Path;
+          if LoadFailed.Path = EntryKey then
+            Result.ErrorFile := UnicodeString(FileName)
+          else
+            Result.ErrorFile := LoadFailed.Path;
           Result.ErrorLine := LoadFailed.Line;
           Result.ErrorColumn := LoadFailed.Column;
           Result.ErrorSuggestion := LoadFailed.Suggestion;
         end
         else
         begin
-          { a refused read stays the PermissionDenied it is, located at the declaration }
-          if Result.ErrorName <> 'PermissionDenied' then Result.ErrorName := 'RuntimeError';
+          { a refused read stays the PermissionDenied it is, and a limit the load met (a refused allocation, an
+            exhausted stack) the RangeError it is, located at the declaration }
+          if (Result.ErrorName <> 'PermissionDenied') and (Result.ErrorName <> 'RangeError') then
+            Result.ErrorName := 'RuntimeError';
           Result.ErrorFile := LoadFailed.Path;
           Result.ErrorLine := LoadFailed.Line;
           Result.ErrorColumn := LoadFailed.Column;

@@ -597,6 +597,149 @@ describe("ast.parse with expressions: target assertion guards", () => {
     ]);
   });
 
+  test("private member array destructuring target with default matches public member shape", () => {
+    const privateResult = parseTypes(
+      "class C { #x = 0; m() { [this.#x = 1] = []; } }\n",
+    );
+    const publicResult = parseTypes(
+      "class C { x = 0; m() { [this.x = 1] = []; } }\n",
+    );
+    const privatePattern = privateResult.root.children[0].children[1].children[1].children[0].children[0].children[0];
+    const publicPattern = publicResult.root.children[0].children[1].children[1].children[0].children[0].children[0];
+
+    expect(treeOf(privateResult, privatePattern)).toEqual([
+      "ArrayPattern([this.#x = 1])",
+      "AssignmentPattern(this.#x = 1)",
+      "MemberExpression(this.#x)",
+      "ThisExpression(this)",
+      "NumericLiteral(1)",
+    ]);
+    expect(all(privatePattern).map((node) => node.kind)).toEqual(
+      all(publicPattern).map((node) => node.kind),
+    );
+  });
+
+  test("private member object destructuring target with default matches public member shape", () => {
+    const privateResult = parseTypes(
+      "class C { #x = 0; m() { ({ a: this.#x = 1 } = {}); } }\n",
+    );
+    const publicResult = parseTypes(
+      "class C { x = 0; m() { ({ a: this.x = 1 } = {}); } }\n",
+    );
+    const privatePattern = privateResult.root.children[0].children[1].children[1].children[0].children[0].children[0].children[0];
+    const publicPattern = publicResult.root.children[0].children[1].children[1].children[0].children[0].children[0].children[0];
+
+    expect(treeOf(privateResult, privatePattern)).toEqual([
+      "ObjectPattern({ a: this.#x = 1 })",
+      "AssignmentPattern(this.#x = 1)",
+      "MemberExpression(this.#x)",
+      "ThisExpression(this)",
+      "NumericLiteral(1)",
+    ]);
+    expect(all(privatePattern).map((node) => node.kind)).toEqual(
+      all(publicPattern).map((node) => node.kind),
+    );
+  });
+
+  test("private member for-of destructuring target with default matches public member shape", () => {
+    const privateResult = parseTypes(
+      "class C { #x = 0; m() { for ([this.#x = 1] of [[]]) {} } }\n",
+    );
+    const publicResult = parseTypes(
+      "class C { x = 0; m() { for ([this.x = 1] of [[]]) {} } }\n",
+    );
+    const privateLoop = privateResult.root.children[0].children[1].children[1].children[0];
+    const publicLoop = publicResult.root.children[0].children[1].children[1].children[0];
+
+    expect(treeOf(privateResult, privateLoop)).toEqual([
+      "ForOfStatement(for ([this.#x = 1] of [[]]) {})",
+      "ArrayPattern([this.#x = 1])",
+      "AssignmentPattern(this.#x = 1)",
+      "MemberExpression(this.#x)",
+      "ThisExpression(this)",
+      "NumericLiteral(1)",
+      "ArrayExpression([[]])",
+      "ArrayExpression([])",
+      "BlockStatement({})",
+    ]);
+    expect(all(privateLoop).map((node) => node.kind)).toEqual(
+      all(publicLoop).map((node) => node.kind),
+    );
+  });
+
+  test("parenthesized private member destructuring target with default reports its parentheses once", () => {
+    const result = parseTypes(
+      "class C { #x = 0; m() { [(this.#x) = 1] = []; } }\n",
+    );
+    const pattern = result.root.children[0].children[1].children[1].children[0].children[0].children[0];
+
+    expect(treeOf(result, pattern)).toEqual([
+      "ArrayPattern([(this.#x) = 1])",
+      "AssignmentPattern((this.#x) = 1)",
+      "ParenthesizedExpression((this.#x))",
+      "MemberExpression(this.#x)",
+      "ThisExpression(this)",
+      "NumericLiteral(1)",
+    ]);
+  });
+
+  test("private member destructuring target with non-null assertion and default reports its assertion once", () => {
+    const result = parseTypes(
+      "class C { #x = 0; m() { [this.#x! = 1] = []; } }\n",
+    );
+    const pattern = result.root.children[0].children[1].children[1].children[0].children[0].children[0];
+
+    expect(treeOf(result, pattern)).toEqual([
+      "ArrayPattern([this.#x! = 1])",
+      "AssignmentPattern(this.#x! = 1)",
+      "TSNonNullExpression(this.#x!)",
+      "MemberExpression(this.#x)",
+      "ThisExpression(this)",
+      "NumericLiteral(1)",
+    ]);
+  });
+
+  test("private member destructuring target with parenthesized as assertion and default reports its assertion once", () => {
+    const result = parseTypes(
+      "class C { #x = 0; m() { [(this.#x as number) = 1] = []; } }\n",
+    );
+    const pattern = result.root.children[0].children[1].children[1].children[0].children[0].children[0];
+
+    expect(treeOf(result, pattern)).toEqual([
+      "ArrayPattern([(this.#x as number) = 1])",
+      "AssignmentPattern((this.#x as number) = 1)",
+      "ParenthesizedExpression((this.#x as number))",
+      "TSAsExpression(this.#x as number)",
+      "MemberExpression(this.#x)",
+      "ThisExpression(this)",
+      "TSNumberKeyword(number)",
+      "NumericLiteral(1)",
+    ]);
+  });
+
+  test("private member destructuring target with unparenthesized as assertion and default reports its assertion once", () => {
+    const result = parseTypes(
+      "class C { #x = 0; m() { [this.#x as number = 1] = []; } }\n",
+    );
+    const pattern = result.root.children[0].children[1].children[1].children[0].children[0].children[0];
+
+    expect(treeOf(result, pattern)).toEqual([
+      "ArrayPattern([this.#x as number = 1])",
+      "AssignmentPattern(this.#x as number = 1)",
+      "TSAsExpression(this.#x as number)",
+      "MemberExpression(this.#x)",
+      "ThisExpression(this)",
+      "TSNumberKeyword(number)",
+      "NumericLiteral(1)",
+    ]);
+  });
+
+  test("parenthesized private member assignment in destructuring remains a SyntaxError", () => {
+    expect(() =>
+      parseTypes("class C { #x = 0; m() { [(this.#x = 1)] = []; } }\n"),
+    ).toThrow(SyntaxError);
+  });
+
   test("plain parenthesized assignment target keeps its parentheses and assertion", () => {
     const result = parseTypes("(x as any) = 1;\n");
 

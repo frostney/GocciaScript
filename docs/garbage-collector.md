@@ -59,6 +59,7 @@ itself, as the heap snapshot code runs a minor one before it walks the built-ins
 | A cell allocated directly in old space that trips the growth or limit test | Minor and major, before it is allocated |
 | An explicit reservation that does not fit (`HeapReserve`) | Minor and major, then the test again |
 | `Goccia.gc()` | Minor and major |
+| The end of `InitIntrinsics` (an engine's or a new realm's) and of a host's set-up (`TGocciaEngine.InstallHost`) | Minor |
 
 The roots (`ScanRoots` in `Goccia.VM`) are the value stack up to its top, each frame's closure and `new.target`, the open
 upvalues, the global lexical bindings of every realm, each realm's intrinsics, every slot registered with `AddRoot`
@@ -153,6 +154,13 @@ These hold for every native, built-in and host routine in `source/engine` and fo
 - **State a unit keeps across runs is registered once per engine.** A threadvar or global `TValue` that must outlive
   one native call is registered with `AddRoot` (or `AddRootRange` for consecutive slots), guarded by
   `FirstInEngine`, so that a thread's next engine registers it again (`Goccia.Weak` and `Goccia.HeapSnapshot` do this).
+- **Set-up ends with its intrinsics old.** `InitIntrinsics` (an engine's, and each new realm's) and a host's
+  set-up (`TGocciaEngine.InstallHost`: its globals and preludes) each end with a minor collection, so the cells they
+  made, which threadvars such as `MapIterNextFn` point to, are in old space, which never moves, when a script runs
+  (`scripts/engine/intrinsics-tenured-test.pas`). This is a safeguard, not leave to skip a root: the first rule
+  still holds for every value. What a host makes after its set-up is young when the script starts, for example the
+  testing and benchmark APIs, injected globals, virtual and native modules, and everything the test262 host builds
+  (it calls `EngineInit`, not `InstallHost`).
 - **Anything held outside the heap by address is updated in a hook.** A table or record that keeps a cell pointer the
   collector does not trace (a weak target, an ephemeron key) must check it with `GCSurvives` in a collection hook,
   or the pointer dangles after the cell moves or dies. Hooks run inside the collection and must not allocate.

@@ -20,7 +20,7 @@ var
   { the nursery an engine gets when its host names none (TGocciaEngine, EngineInit without one). GOCCIA_NURSERY_KB
     (or GOCCIA_NURSERY_MB) sets it for every host at start-up, the test runner's engines included, so a GC stress
     run collects where it means to. WebAssembly uses a smaller default so each fresh instance does not commit 8 MB of
-    linear memory for short runs while still fitting startup without a minor collection. }
+    linear memory for short runs while still fitting set-up without a collection during it. }
   {$IFDEF CPUWASM}
   EngineNurseryBytes: SizeInt = 1 * 1024 * 1024;
   {$ELSE}
@@ -81,6 +81,12 @@ begin
   RecordTypedArrayGuard;
   IntrinsicsInit := False;
   RealmInitProc := @InitIntrinsics;
+  { tenure the realm's intrinsics: one minor collection moves every survivor of set-up to the old space, so the
+    threadvars that hold intrinsics (MapIterNextFn and the rest AddRoot registers) never point into the nursery
+    while a script runs. Left young, an intrinsic moved at the script's first collection, and a native that copied
+    one into a local before an allocation went on with a forwarding cell (`iterator.next is not a function`). A
+    --gc-stress run collected during set-up and so never saw it; with this every run starts as one did. }
+  CollectMinor;
 end;
 
 procedure EngineDone;

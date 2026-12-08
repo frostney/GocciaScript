@@ -128,6 +128,14 @@ type
         afcDisabled,    // Matched but disabled; warning issued and body skipped
         afcReady        // 'function' consumed; caller should proceed with parsing
       );
+      // What SkipUntilSemicolon is skipping, so ASI applies the type-continuation
+      // rule only to real type positions inside skipped declarations and `var`.
+      TSkipSemicolonMode = (
+        ssmTypeDeclaration,
+        ssmAmbientDeclaration,
+        ssmVarDeclaration,
+        ssmStatement
+      );
       // Bracket classification tracked by speculative token scans so a
       // TypeScript non-null '!' after a call or expression closer is told apart
       // from a logical '!' after a statement head or block.
@@ -227,7 +235,7 @@ type
     FModuleSpecifierEnd: Integer;
     { Where each specifier of the import or export being parsed was, for the
       declaration that is built after them (RecordSpecifierRanges). }
-    FSpecifierRanges: TGocciaASTPartRangeArray;
+    FSpecifiers: TGocciaModuleSpecifierArray;
     FSkipPrivateNameValidation: Integer;
     FAutomaticSemicolonInsertion: Boolean;
     FVarDeclarationsEnabled: Boolean;
@@ -374,7 +382,8 @@ type
     procedure RecordModuleSpecifier(const ADeclaration: TGocciaStatement);
     procedure RecordImportAttribute(const AKeyToken, AValueToken: TGocciaToken);
     procedure AddSpecifierRange(const AKind: TGocciaASTPartKind;
-      const AStartOffset, AEndOffset: Integer; const ATypeOnly: Boolean);
+      const AStartOffset, AEndOffset: Integer; const ATypeOnly: Boolean;
+      const AName, ALocalName: string; const ANameOffset: Integer);
     procedure RecordSpecifierRanges(const ADeclaration: TGocciaStatement);
     procedure RecordErasedModuleParts(const AStatement: TGocciaEmptyStatement;
       const AFirstToken: Integer);
@@ -390,8 +399,6 @@ type
     function HasLineTerminatorBetween(const ABefore,
       AAfter: TGocciaToken): Boolean; {$IFDEF FPC}inline;{$ENDIF}
     function HasLineTerminatorBeforePeek: Boolean;
-    function ContinuesQualifiedTypeName(const APrevious: TGocciaToken;
-      const APreviousIsName, AClosesImportType: Boolean): Boolean;
     function NextLineStartsStatementAfterDot(
       const ALexicalGoal: TGocciaLexicalGoal): Boolean;
     procedure RaiseLineTerminatorBeforeArrow;
@@ -427,7 +434,10 @@ type
     function IsForHeadLexicalDeclarationStart: Boolean;
     function StatementIsDirective(const AStatement: TGocciaStatement;
       out AIsUseStrict, AHasStrictForbiddenEscape: Boolean): Boolean;
-    function IsAwaitUsingDeclarationStart: Boolean;
+    function IsAwaitOperatorContext: Boolean;
+    function IsAwaitUsingDeclarationStart: Boolean; overload;
+    function IsAwaitUsingDeclarationStart(
+      out ADroppedGoalSensitiveToken: Boolean): Boolean; overload;
     procedure ValidateAwaitIdentifier(const AToken: TGocciaToken);
     procedure ValidateIdentifierReference(const AToken: TGocciaToken);
     procedure RejectEvalOrArgumentsBinding(const AName: string;
@@ -592,6 +602,45 @@ type
       AEndIndex: Integer): Boolean;
     procedure ValidateTypeSyntaxTokens(const AStartIndex, AEndIndex: Integer;
       const AInExpression: Boolean = False);
+    function IsPredicateTargetToken(const AToken: TGocciaToken): Boolean;
+    function IsTypeEntityOrMemberName(const ATokenIndex,
+      ATypeStartIndex: Integer): Boolean;
+    function IsReturnTypeStart(const ATokenIndex,
+      ATypeStartIndex: Integer; const ACloseParenIndex: Integer = -1;
+      const AOpenParenIndex: Integer = -1): Boolean;
+    function IsAssertsTarget(const ATokenIndex,
+      ATypeStartIndex: Integer): Boolean;
+    function IsReturnTypePredicateTarget(const ATokenIndex,
+      ATypeStartIndex: Integer; const ANext: TGocciaToken;
+      const ACloseParenIndex: Integer = -1;
+      const AOpenParenIndex: Integer = -1): Boolean;
+    function IsMappedTypeIn(const ATokenIndex,
+      ATypeStartIndex: Integer): Boolean;
+    function IsTypeParameterModifier(const ATokenIndex,
+      ATypeStartIndex: Integer; const ANext: TGocciaToken;
+      const AInTypeParameters: Boolean): Boolean;
+    function CanStartAbstractConstructorType(const ATokenIndex,
+      ATypeStartIndex: Integer; const ANext: TGocciaToken;
+      const ACloseParenIndex: Integer = -1;
+      const AOpenParenIndex: Integer = -1): Boolean;
+    function TypeTokenExpectsOperandCore(const ATokenIndex,
+      ATypeStartIndex: Integer; const ANext: TGocciaToken;
+      const AInTypeParameters: Boolean;
+      const ACloseParenIndex, AOpenParenIndex: Integer): Boolean;
+    function TypeTokenExpectsOperand(const ATokenIndex,
+      ATypeStartIndex: Integer; const ANext: TGocciaToken;
+      const AInTypeParameters: Boolean = False;
+      const ACloseParenIndex: Integer = -1;
+      const AOpenParenIndex: Integer = -1): Boolean;
+    function TypeTokenEndsType(const ATokenIndex, ATypeStartIndex: Integer;
+      const ANext: TGocciaToken; const AClosedTypeArguments,
+      AInTypeParameters: Boolean; const ACloseParenIndex: Integer = -1;
+      const AOpenParenIndex: Integer = -1): Boolean;
+    function DotContinuesAcrossLineBreak(
+      const ALexicalGoal: TGocciaLexicalGoal): Boolean;
+    function TypeContinuesAcrossLineBreak(const ATokenIndex,
+      ATypeStartIndex: Integer; const AClosesImportType: Boolean;
+      const ALexicalGoal: TGocciaLexicalGoal): Boolean;
     function CollectExpressionTypeAnnotation(
       const AForTarget: Boolean = False): string;
     function CollectGenericParameters: string; overload;
@@ -621,7 +670,8 @@ type
     function ParseDefiniteAssignmentAssertion(
       const AIsConst: Boolean): Boolean;
     procedure RejectDefiniteAssignmentWithoutAnnotation;
-    procedure SkipUntilSemicolon;
+    procedure SkipUntilSemicolon(
+      const AMode: TSkipSemicolonMode = ssmTypeDeclaration);
     procedure SkipBlock;
     procedure SkipBalancedParens;
     procedure SkipStatementOrBlock;
@@ -2192,28 +2242,6 @@ begin
   Result := HasLineTerminatorBetween(Previous, Peek);
 end;
 
-{ Whether the '.' at the current token goes on with the type name before it.
-  TypeScript reads a qualified name (`ns.Type`, `typeof a.b`, `import("m").T`)
-  across line breaks, and no statement starts with a '.', so a line break
-  before one is not a place a semicolon could go. APrevious is the last token
-  of the type so far. A name or a keyword can be qualified, and so can an
-  import type, whose ')' AClosesImportType marks. `true`, `false`, `null`,
-  `void` and `this` are whole types wherever they are not a name, which
-  APreviousIsName says they are: a member after a '.', or the entity a type
-  query names, as in `typeof this.x`. A '.' after one of those, after any
-  other closing bracket, or after a string or number literal continues
-  nothing. }
-function TGocciaParser.ContinuesQualifiedTypeName(const APrevious: TGocciaToken;
-  const APreviousIsName, AClosesImportType: Boolean): Boolean;
-begin
-  Result := Check(gttDot) and Assigned(APrevious) and
-    ((IsIdentifierNameToken(APrevious.TokenType) and
-      (APreviousIsName or
-       not (APrevious.TokenType in [gttTrue, gttFalse, gttNull, gttVoid,
-         gttThis]))) or
-     ((APrevious.TokenType = gttRightParen) and AClosesImportType));
-end;
-
 { After a '.' that ends a line under ASI: whether the next line is a statement
   of its own, so that the '.' names nothing. TypeScript (parseRightSideOfDot)
   reads the next line's first word as the member unless a second word follows
@@ -2357,30 +2385,38 @@ begin
 end;
 
 { A specifier's range runs from its first token, `type` included, to its
-  last. The names stay out: a rule slices them from the source. }
+  last, with the binding or export name and offset for compiler early errors. }
 procedure TGocciaParser.AddSpecifierRange(const AKind: TGocciaASTPartKind;
-  const AStartOffset, AEndOffset: Integer; const ATypeOnly: Boolean);
+  const AStartOffset, AEndOffset: Integer; const ATypeOnly: Boolean;
+  const AName, ALocalName: string; const ANameOffset: Integer);
 var
   Flags: TGocciaASTPartFlags;
+  Index: Integer;
 begin
   Flags := [];
   if ATypeOnly then
     Include(Flags, apfTypeOnly);
-  AppendPartRange(FSpecifierRanges, AKind, AStartOffset, AEndOffset, Flags);
+  Index := Length(FSpecifiers);
+  SetLength(FSpecifiers, Index + 1);
+  FSpecifiers[Index].Range.Kind := AKind;
+  FSpecifiers[Index].Range.StartOffset := AStartOffset;
+  FSpecifiers[Index].Range.EndOffset := AEndOffset;
+  FSpecifiers[Index].Range.Flags := Flags;
+  FSpecifiers[Index].Name := AName;
+  FSpecifiers[Index].LocalName := ALocalName;
+  FSpecifiers[Index].NameOffset := ANameOffset;
 end;
 
 procedure TGocciaParser.RecordSpecifierRanges(
   const ADeclaration: TGocciaStatement);
 begin
   if ADeclaration is TGocciaImportDeclaration then
-    TGocciaImportDeclaration(ADeclaration).SetSpecifierRanges(FSpecifierRanges)
+    TGocciaImportDeclaration(ADeclaration).SetSpecifiers(FSpecifiers)
   else if ADeclaration is TGocciaReExportDeclaration then
-    TGocciaReExportDeclaration(ADeclaration).SetSpecifierRanges(
-      FSpecifierRanges)
+    TGocciaReExportDeclaration(ADeclaration).SetSpecifiers(FSpecifiers)
   else if ADeclaration is TGocciaExportDeclaration then
-    TGocciaExportDeclaration(ADeclaration).SetSpecifierRanges(
-      FSpecifierRanges);
-  FSpecifierRanges := nil;
+    TGocciaExportDeclaration(ADeclaration).SetSpecifiers(FSpecifiers);
+  FSpecifiers := nil;
 end;
 
 { What the skip of an erased `import type` or `export type` statement
@@ -2759,7 +2795,7 @@ begin
   if not EffectiveNonStrictModeEnabled then
     Exit(True);
 
-  EnsureToken(FCurrent + 1, glgInputElementRegExp);
+  EnsureToken(FCurrent + 1, glgInputElementDiv);
   if FCurrent + 1 >= FTokens.Count then
     Exit(False);
 
@@ -2800,7 +2836,7 @@ begin
   if not EffectiveNonStrictModeEnabled then
     Exit(True);
 
-  EnsureToken(FCurrent + 1, glgInputElementRegExp);
+  EnsureToken(FCurrent + 1, glgInputElementDiv);
   if FCurrent + 1 >= FTokens.Count then
     Exit(False);
 
@@ -2847,26 +2883,69 @@ begin
     (SourceText = #39 + USE_STRICT_DIRECTIVE + #39);
 end;
 
+// ES2026 §15.8 AwaitExpression: `await` is the operator where the grammar's
+// [Await] parameter is set: in an async function (§15.8), in a class static
+// block (§15.7 ClassStaticBlockStatementList) and at the top level of a
+// Module (§16.2). While the source type is still being detected, the top
+// level counts as a Module's until the file is retried as a Script.
+function TGocciaParser.IsAwaitOperatorContext: Boolean;
+begin
+  Result := (FInAsyncFunction > 0) or
+    (FStaticBlockFunctionDepth = FFunctionDepth) or
+    ((FFunctionDepth = 0) and (FModuleSource or
+     (FDetectModuleGoal and not FScriptAwaitFallback)));
+end;
+
 function TGocciaParser.IsAwaitUsingDeclarationStart: Boolean;
 var
-  AwaitToken, UsingToken, BindingToken: TGocciaToken;
+  Ignored: Boolean;
 begin
+  Result := IsAwaitUsingDeclarationStart(Ignored);
+end;
+
+function TGocciaParser.IsAwaitUsingDeclarationStart(
+  out ADroppedGoalSensitiveToken: Boolean): Boolean;
+var
+  AwaitToken, UsingToken, BindingToken: TGocciaToken;
+  SavedLexer: TGocciaLexerCheckpoint;
+begin
+  ADroppedGoalSensitiveToken := False;
   if not CheckUnescapedIdentifierKeyword(KEYWORD_AWAIT) then
     Exit(False);
 
-  EnsureToken(FCurrent + 2, glgInputElementRegExp);
-  if FCurrent + 2 >= FTokens.Count then
+  if Assigned(FLexer) then
+    SavedLexer := FLexer.CreateCheckpoint;
+  // Scan the token after `await` under the division goal so `/` never raises
+  // an unterminated-regex error; drop any goal-sensitive token (`/` or `/=`)
+  // so the committed parser chooses the goal for `+Await` vs identifier code.
+  EnsureToken(FCurrent + 1, glgInputElementDiv);
+  if FCurrent + 1 >= FTokens.Count then
     Exit(False);
 
   AwaitToken := FTokens[FCurrent];
   UsingToken := FTokens[FCurrent + 1];
-  BindingToken := FTokens[FCurrent + 2];
+  if (UsingToken.TokenType <> gttIdentifier) or
+     (UsingToken.Lexeme <> KEYWORD_USING) or
+     UsingToken.ContainsEscape or
+     HasLineTerminatorBetween(AwaitToken, UsingToken) then
+  begin
+    if Assigned(FLexer) and
+       FLexer.HasGoalSensitiveTokenSince(SavedLexer.TokenCount) then
+    begin
+      FLexer.RestoreCheckpoint(SavedLexer);
+      ADroppedGoalSensitiveToken := True;
+    end;
+    Exit(False);
+  end;
 
-  Result := (UsingToken.TokenType = gttIdentifier) and
-    (UsingToken.Lexeme = KEYWORD_USING) and
-    not UsingToken.ContainsEscape and
-    IsIdentifierBindingToken(BindingToken.TokenType) and
-    not HasLineTerminatorBetween(AwaitToken, UsingToken) and
+  // After identifier `using`, `/` divides (`await using / 2`), so the
+  // division goal matches what the expression parser would scan.
+  EnsureToken(FCurrent + 2, glgInputElementDiv);
+  if FCurrent + 2 >= FTokens.Count then
+    Exit(False);
+
+  BindingToken := FTokens[FCurrent + 2];
+  Result := IsIdentifierBindingToken(BindingToken.TokenType) and
     not HasLineTerminatorBetween(UsingToken, BindingToken);
 end;
 
@@ -3602,23 +3681,39 @@ var
   PrivateToken: TGocciaToken;
   PrivateName: string;
   Right: TGocciaExpression;
+  IsAwaitOperand: Boolean;
 begin
   // ES2026 §15.8.2: AwaitExpression is available only with +Await.
   // Detection tries the Module reading first; an explicit Script does not.
   if FDetectModuleGoal and not FScriptAwaitFallback and
      (FFunctionDepth = 0) and (FStaticBlockFunctionDepth < 0) and
-     CheckUnescapedIdentifierKeyword(KEYWORD_AWAIT) and IsAwaitOperandStart then
+     CheckUnescapedIdentifierKeyword(KEYWORD_AWAIT) then
   begin
-    FAmbiguousTopLevelAwait := True;
-    if Assigned(FDeferredAwaitIdentifier) then
-      raise TGocciaSyntaxError.Create('Module code must not use await as an identifier',
-        FDeferredAwaitIdentifier.Line, FDeferredAwaitIdentifier.Column,
-        FFileName, FSourceLines);
+    try
+      IsAwaitOperand := IsAwaitOperandStart;
+    except
+      on TGocciaLexerError do
+      begin
+        // The token after `await` is lexed under the regular-expression
+        // goal; a lexer error from scanning `/` as a regular expression
+        // (`await / 2;`, `await /= 2;`, an invalid flag in `await /x/zz;`)
+        // may not occur in a Script, which reads the same text as division.
+        // Mark top-level await ambiguous so that detection retries as a
+        // Script (a lexer error that also fails there reports this one).
+        FAmbiguousTopLevelAwait := True;
+        raise;
+      end;
+    end;
+    if IsAwaitOperand then
+    begin
+      FAmbiguousTopLevelAwait := True;
+      if Assigned(FDeferredAwaitIdentifier) then
+        raise TGocciaSyntaxError.Create('Module code must not use await as an identifier',
+          FDeferredAwaitIdentifier.Line, FDeferredAwaitIdentifier.Column,
+          FFileName, FSourceLines);
+    end;
   end;
-  if ((FInAsyncFunction > 0) or
-      (FStaticBlockFunctionDepth = FFunctionDepth) or
-      ((FFunctionDepth = 0) and (FModuleSource or
-       (FDetectModuleGoal and not FScriptAwaitFallback)))) and
+  if IsAwaitOperatorContext and
      CheckUnescapedIdentifierKeyword(KEYWORD_AWAIT) and
      IsAwaitOperandStart then
   begin
@@ -4435,6 +4530,7 @@ var
   Expr: TGocciaExpression;
   TypeRanges: TGocciaTypeRangeArray;
   Name: string;
+  NameOffset: Integer;
   Args: TObjectList<TGocciaExpression>;
   Decorators: TGocciaDecoratorList;
   Parameters: TGocciaParameterArray;
@@ -4671,7 +4767,9 @@ begin
 
         // async arrow function: async (params) => body
         if (Name = KEYWORD_ASYNC) and not Token.ContainsEscape and
-           not HasLineTerminatorBetween(Token, Peek) and Check(gttLeftParen) then
+           not HasLineTerminatorBetween(Token,
+             PeekWithLexicalGoal(glgInputElementDiv)) and
+           CheckWithLexicalGoal(gttLeftParen, glgInputElementDiv) then
         begin
           Advance; // consume '('
           if IsArrowFunction() then
@@ -4783,6 +4881,7 @@ begin
                 IsGenerator := True;
               end;
               Name := '';
+              NameOffset := 0;
               NameLine := AsyncStartLine;
               NameColumn := AsyncStartColumn;
               if IsIdentifierBindingToken(Peek.TokenType) then
@@ -4790,6 +4889,7 @@ begin
                 Token := Advance;
                 ValidateIdentifierBinding(Token);
                 Name := Token.Lexeme;
+                NameOffset := Token.Span.StartOffset;
                 NameLine := Token.Line;
                 NameColumn := Token.Column;
               end;
@@ -4805,7 +4905,10 @@ begin
               // their own `prototype` property.  Plain `async function` does not.
               TGocciaFunctionExpression(Result).HasOwnPrototype := IsGenerator;
               if Name <> '' then
+              begin
                 TGocciaFunctionExpression(Result).Name := Name;
+                TGocciaFunctionExpression(Result).NameOffset := NameOffset;
+              end;
             end;
           end;
         end
@@ -4859,12 +4962,14 @@ begin
         begin
           Advance;
           Name := '';
+          NameOffset := 0;
           NameLine := Token.Line;
           NameColumn := Token.Column;
           if IsIdentifierBindingToken(Peek.TokenType) then
           begin
             Name := ConsumeIdentifierBinding(
               'Expected generator function name').Lexeme;
+            NameOffset := Previous.Span.StartOffset;
             NameLine := Previous.Line;
             NameColumn := Previous.Column;
           end;
@@ -4879,11 +4984,15 @@ begin
           // `prototype` data property (per OrdinaryFunctionCreate + MakeConstructor).
           TGocciaFunctionExpression(Result).HasOwnPrototype := True;
           if Name <> '' then
+          begin
             TGocciaFunctionExpression(Result).Name := Name;
+            TGocciaFunctionExpression(Result).NameOffset := NameOffset;
+          end;
         end
         else
         begin
           Name := '';
+          NameOffset := 0;
           NameLine := Token.Line;
           NameColumn := Token.Column;
           // (let names a function expression outside strict mode code)
@@ -4892,6 +5001,7 @@ begin
           begin
             Name := ConsumeVarBindingName(
               'Expected function name', '').Lexeme;
+            NameOffset := Previous.Span.StartOffset;
             NameLine := Previous.Line;
             NameColumn := Previous.Column;
           end;
@@ -4906,7 +5016,10 @@ begin
           // and whose `constructor` data property points back at the function.
           TGocciaFunctionExpression(Result).HasOwnPrototype := True;
           if Name <> '' then
+          begin
             TGocciaFunctionExpression(Result).Name := Name;
+            TGocciaFunctionExpression(Result).NameOffset := NameOffset;
+          end;
         end;
       end;
     gttLeftBracket:
@@ -5274,6 +5387,7 @@ begin
         SSuggestProvideVariableName).Lexeme;
       Result := TGocciaAsMatchPattern.Create(Result, Name, DeclarationType,
         Token.Span);
+      TGocciaAsMatchPattern(Result).NameOffset := Previous.Span.StartOffset;
       CountChainLink;
     end
     // A postfix guard without `and` sits on the line of its pattern: a line
@@ -5342,8 +5456,10 @@ begin
       DeclarationType := dtLet;
     Name := ConsumeIdentifierBinding('Expected binding name in pattern',
       SSuggestProvideVariableName).Lexeme;
-    Exit(TGocciaBindingMatchPattern.Create(Name, DeclarationType,
-      Token.Span));
+    Result := TGocciaBindingMatchPattern.Create(Name, DeclarationType,
+      Token.Span);
+    TGocciaBindingMatchPattern(Result).NameOffset := Previous.Span.StartOffset;
+    Exit;
   end;
 
   if Check(gttIf) then
@@ -5863,8 +5979,9 @@ begin
 
       // Check for async method syntax. ES2026 §15.8 / §15.6: AsyncMethod and
       // AsyncGeneratorMethod are `async [no LineTerminator here] ...`; after a
-      // line break `async` is a property name.
-      if CheckUnescapedIdentifierKeyword(KEYWORD_ASYNC) and not CheckNext(gttColon) and not CheckNext(gttComma) and not CheckNext(gttRightBrace) and not CheckNext(gttLeftParen) and
+      // line break, or before `:`, `(`, `,`, `}`, or `=` (ES2026 §13.2.5
+      // CoverInitializedName), `async` is a property name.
+      if CheckUnescapedIdentifierKeyword(KEYWORD_ASYNC) and not CheckNext(gttColon) and not CheckNext(gttComma) and not CheckNext(gttRightBrace) and not CheckNext(gttLeftParen) and not CheckNext(gttAssign) and
          (FCurrent + 1 < FTokens.Count) and
          not HasLineTerminatorBetween(Peek, FTokens[FCurrent + 1]) then
       begin
@@ -5874,13 +5991,15 @@ begin
 
       // ES2026 §15.4 / §15.6 / §15.8: after `async`, the member is a method,
       // so `get` and `set` are property names rather than accessor prefixes.
-      // Only treat as getter/setter if followed by property name (not colon, parenthesis, comma, or right brace)
-      if not IsAsync and CheckUnescapedIdentifierKeyword(KEYWORD_GET) and not CheckNext(gttColon) and not CheckNext(gttLeftParen) and not CheckNext(gttComma) and not CheckNext(gttRightBrace) then
+      // Without `async`, `get` or `set` is itself the property name when the
+      // next token is `:`, `(`, `,`, `}`, or `=` (ES2026 §13.2.5
+      // CoverInitializedName); before any other token it starts an accessor.
+      if not IsAsync and CheckUnescapedIdentifierKeyword(KEYWORD_GET) and not CheckNext(gttColon) and not CheckNext(gttLeftParen) and not CheckNext(gttComma) and not CheckNext(gttRightBrace) and not CheckNext(gttAssign) then
       begin
         Advance;
         IsGetter := True;
       end
-      else if not IsAsync and CheckUnescapedIdentifierKeyword(KEYWORD_SET) and not CheckNext(gttColon) and not CheckNext(gttLeftParen) and not CheckNext(gttComma) and not CheckNext(gttRightBrace) then
+      else if not IsAsync and CheckUnescapedIdentifierKeyword(KEYWORD_SET) and not CheckNext(gttColon) and not CheckNext(gttLeftParen) and not CheckNext(gttComma) and not CheckNext(gttRightBrace) and not CheckNext(gttAssign) then
       begin
         Advance;
         IsSetter := True;
@@ -7135,21 +7254,30 @@ function TGocciaParser.ClassExpression(const AStart: TGocciaToken): TGocciaExpre
 var
   Name: string;
   ClassDef: TGocciaClassDefinition;
-  Line, Column: Integer;
+  Line, Column, NameOffset: Integer;
 begin
   Line := Previous.Line;
   Column := Previous.Column;
+  NameOffset := 0;
 
   // Class name is optional in class expressions; any identifier name other than
-  // `extends` goes through ConsumeClassBindingName so contextual words (`from`,
-  // `as`) are accepted and reserved words fail with the declaration diagnostic.
-  if IsIdentifierNameToken(Peek.TokenType) and not Check(gttExtends) then
+  // `extends` or an `implements` clause (`implements` followed by an identifier
+  // token, `as`, `from` or `static`) goes through ConsumeClassBindingName so
+  // contextual words (`from`, `as`) are accepted and reserved words fail with
+  // the declaration diagnostic.
+  if IsIdentifierNameToken(Peek.TokenType) and not Check(gttExtends) and
+     not (CheckUnescapedIdentifierKeyword(KEYWORD_IMPLEMENTS) and
+       CheckNextIdentifierBindingWithLexicalGoal(glgInputElementDiv)) then
+  begin
     Name := ConsumeClassBindingName('Expected class name',
-      SSuggestProvideClassName).Lexeme
+      SSuggestProvideClassName).Lexeme;
+    NameOffset := Previous.Span.StartOffset;
+  end
   else
     Name := ''; // Anonymous class
 
   ClassDef := ParseClassBody(Name);
+  ClassDef.NameOffset := NameOffset;
   ClassDef.SourceRange := ExtractSourceRangeLazy(Line, Column);
   if Assigned(AStart) then
     Result := TGocciaClassExpression.Create(ClassDef, SourceSpanFromToken(AStart))
@@ -7181,6 +7309,7 @@ var
   Decorators: TGocciaDecoratorList;
   AtTopLevel: Boolean;
   DeclarationToken: TGocciaToken;
+  DroppedGoalSensitiveAfterAwait: Boolean;
 
   // ES2026 §16.2: an ImportDeclaration or ExportDeclaration is a ModuleItem,
   // so one inside a block, a function body or another statement is a
@@ -7287,6 +7416,7 @@ var
   end;
 begin
   AtTopLevel := FTopLevelStatement;
+  DroppedGoalSensitiveAfterAwait := False;
   { a block first: no other statement starts with "{", and the checks below cost a token lookup each }
   if Match(gttLeftBrace) then
     Exit(BlockStatement);
@@ -7388,9 +7518,9 @@ begin
     Result := FunctionStatement(False, Check(gttStar))
   // `async:` is a LabelledStatement, handled by the label branch below.
   else if CheckUnescapedIdentifierKeyword(KEYWORD_ASYNC) and
-          not CheckNextWithLexicalGoal(gttColon, glgInputElementRegExp) then
+          not CheckNextWithLexicalGoal(gttColon, glgInputElementDiv) then
   begin
-    EnsureToken(FCurrent + 1, glgInputElementRegExp);
+    EnsureToken(FCurrent + 1, glgInputElementDiv);
     if (FCurrent + 1 >= FTokens.Count) or
        (FTokens[FCurrent + 1].TokenType <> gttFunction) then
     begin
@@ -7453,12 +7583,17 @@ begin
   // TC39 Explicit Resource Management: await using x = expr;
   // Detect only the declaration form here so script labels like `await:`
   // still reach LabelledStatement parsing.
-  else if IsAwaitUsingDeclarationStart then
+  else if IsAwaitUsingDeclarationStart(DroppedGoalSensitiveAfterAwait) then
   begin
     CheckAwaitStatement('await using');
     RefuseAwaitUsingInSyncFunction;
     Result := UsingStatement;
   end
+  // When IsAwaitUsingDeclarationStart dropped a goal-sensitive `/` or `/=`
+  // after `await`, go straight to ExpressionStatement before the label check
+  // below can scan it under the division goal.
+  else if DroppedGoalSensitiveAfterAwait then
+    Result := ExpressionStatement
   else if IsInvalidConciseMethodStatementStart then
     raise TGocciaSyntaxError.Create('Method definitions are only valid inside object literals or class bodies',
       Peek.Line, Peek.Column, FFileName, FSourceLines,
@@ -7630,7 +7765,7 @@ begin
         LabelToken.Line, LabelToken.Column, FFileName, FSourceLines,
         'Labels can only target statements, not lexical declarations');
     end;
-    Result.AddLabel(LabelToken.Lexeme);
+    Result.AddLabel(LabelToken.Lexeme, LabelToken.Span.StartOffset);
   finally
     FActiveLabels.Delete(FActiveLabels.Count - 1);
     FDirectLabelStart := SavedDirectLabelStart;
@@ -7713,6 +7848,7 @@ begin
       Name := ConsumeIdentifierBinding('Expected variable name',
         SSuggestProvideVariableName).Lexeme;
       Variables[VariableCount].Name := Name;
+      Variables[VariableCount].NameOffset := Previous.Span.StartOffset;
 
       HasDefiniteAssignment := ParseDefiniteAssignmentAssertion(IsConst);
 
@@ -7791,6 +7927,7 @@ begin
     Name := ConsumeIdentifierBinding('Expected variable name after "using"',
       'Provide an identifier for the disposable resource').Lexeme;
     Variables[VariableCount].Name := Name;
+    Variables[VariableCount].NameOffset := Previous.Span.StartOffset;
 
     // Optional type annotation: using x: Type = expr
     if Check(gttColon) then
@@ -8040,20 +8177,76 @@ end;
 procedure TGocciaParser.SkipBalancedParens;
 var
   Depth: Integer;
+  CurrentType: TGocciaTokenType;
+  ScanState: TScanLexicalState;
+  AfterTopLevelAwait: Boolean;
+
+  function NextGoal: TGocciaLexicalGoal;
+  begin
+    if ScanState.NeedsOperand or not ScanState.PreviousWasCompleteOperand then
+      Exit(glgInputElementRegExp);
+    Result := glgInputElementDiv;
+  end;
+
 begin
   Consume(gttLeftParen, 'Expected "("',
     SSuggestOpenParenExpression);
   Depth := 1;
-  while not IsAtEnd and (Depth > 0) do
-  begin
-    if Check(gttTemplateHead) or Check(gttTemplate) then
-      SkipTemplateLiteral
-    else
+  AfterTopLevelAwait := False;
+  InitScanLexicalState(ScanState);
+  try
+    while Depth > 0 do
     begin
-      if Check(gttLeftParen) then Inc(Depth)
-      else if Check(gttRightParen) then Dec(Depth);
-      if Depth > 0 then Advance;
+      try
+        CurrentType := PeekWithLexicalGoal(NextGoal).TokenType;
+      except
+        on TGocciaLexerError do
+        begin
+          if AfterTopLevelAwait then
+            FAmbiguousTopLevelAwait := True;
+          raise;
+        end;
+      end;
+      if CurrentType = gttEOF then
+        Break;
+      if CurrentType in [gttTemplateHead, gttTemplate] then
+      begin
+        AfterTopLevelAwait := False;
+        SkipTemplateLiteral;
+        FinishScanTemplate(ScanState);
+      end
+      else
+      begin
+        if CurrentType = gttLeftParen then
+          Inc(Depth)
+        else if CurrentType = gttRightParen then
+          Dec(Depth);
+        if Depth > 0 then
+        begin
+          AfterTopLevelAwait := False;
+          AdvanceScanLexicalState(ScanState, CurrentType);
+          if (CurrentType = gttIdentifier) and
+             not (Previous.TokenType in [gttDot, gttOptionalChaining, gttHash]) then
+          begin
+            if CheckUnescapedIdentifierKeyword(KEYWORD_AWAIT) then
+            begin
+              if IsAwaitOperatorContext then
+                AfterTopLevelAwait := FDetectModuleGoal and
+                  not FScriptAwaitFallback and (FFunctionDepth = 0) and
+                  (FStaticBlockFunctionDepth < 0)
+              else
+                ScanState.PreviousWasCompleteOperand := True;
+            end
+            else if CheckUnescapedIdentifierKeyword(KEYWORD_YIELD) and
+                    (FInGeneratorFunction = 0) then
+              ScanState.PreviousWasCompleteOperand := True;
+          end;
+          Advance;
+        end;
+      end;
     end;
+  finally
+    EndScanLexicalState(ScanState);
   end;
   Consume(gttRightParen, 'Expected ")"',
     SSuggestCloseParenExpression);
@@ -8064,7 +8257,7 @@ begin
   if Check(gttLeftBrace) then
     SkipBlock
   else
-    SkipUntilSemicolon;
+    SkipUntilSemicolon(ssmStatement);
 end;
 
 procedure TGocciaParser.SkipUnsupportedFunctionSignature;
@@ -8273,7 +8466,7 @@ begin
     AddUnsupportedFeatureWarning('''var'' declarations are not supported in GocciaScript',
       'Use ''let'' or ''const'' instead',
       Line, Column);
-    SkipUntilSemicolon;
+    SkipUntilSemicolon(ssmVarDeclaration);
     Result := TGocciaEmptyStatement.Create(SourceSpanAtPosition(Line, Column));
     Exit;
   end;
@@ -8303,6 +8496,7 @@ begin
     begin
       Name := ConsumeVarBindingName.Lexeme;
       Variables[VariableCount].Name := Name;
+      Variables[VariableCount].NameOffset := Previous.Span.StartOffset;
 
       HasDefiniteAssignment := ParseDefiniteAssignmentAssertion(False);
 
@@ -8352,6 +8546,7 @@ var
   IsConst: Boolean;
   IsVar: Boolean;
   BindingName: string;
+  BindingNameOffset: Integer;
   BindingPattern: TGocciaDestructuringPattern;
   AssignmentTarget: TGocciaDestructuringPattern;
   MatchPattern: TGocciaMatchPattern;
@@ -8362,6 +8557,7 @@ var
   TargetEnd: Integer;
   SavedCurrent: Integer;
   AfterLeftParen: Integer;
+  DroppedGoalSensitiveAfterAwait: Boolean;
   Token: TGocciaToken;
 begin
   Line := Previous.Line;
@@ -8372,6 +8568,7 @@ begin
   IsAwait := False;
   IsConst := False;
   IsVar := False;
+  BindingNameOffset := 0;
   BindingPattern := nil;
   AssignmentTarget := nil;
   MatchPattern := nil;
@@ -8397,7 +8594,7 @@ begin
     // `for (await using x = …; …)` head before it rewinds to parse one
     // (ParseTraditionalForBody): its LexicalDeclaration is [+Await] grammar
     // too (ES2027 §14.7.4).
-    if IsAwaitUsingDeclarationStart then
+    if IsAwaitUsingDeclarationStart(DroppedGoalSensitiveAfterAwait) then
     begin
       CheckAwaitStatement('for (await using ...)');
       RefuseAwaitUsingInSyncFunction;
@@ -8406,6 +8603,7 @@ begin
       Token := Advance;
       ValidateIdentifierBinding(Token);
       BindingName := Token.Lexeme;
+      BindingNameOffset := Token.Span.StartOffset;
 
       if Check(gttIn) then
         raise TGocciaSyntaxError.Create(
@@ -8437,11 +8635,13 @@ begin
           Result := TGocciaForOfStatement.Create(True, BindingName, nil,
             IterableExpr, BodyStmt, SourceSpanAtPosition(Line, Column), nil,
             nil, True, True);
+        TGocciaForOfStatement(Result).BindingNameOffset := BindingNameOffset;
         Exit;
       end;
 
       RewindTo(AfterLeftParen);
       BindingName := '';
+      BindingNameOffset := 0;
     end;
 
     // `for (using x of iterable)` is a loop-head using declaration, but
@@ -8455,6 +8655,7 @@ begin
       Token := Advance;
       ValidateIdentifierBinding(Token);
       BindingName := Token.Lexeme;
+      BindingNameOffset := Token.Span.StartOffset;
 
       if Check(gttIn) then
         raise TGocciaSyntaxError.Create(
@@ -8486,11 +8687,13 @@ begin
           Result := TGocciaForOfStatement.Create(True, BindingName, nil,
             IterableExpr, BodyStmt, SourceSpanAtPosition(Line, Column), nil,
             nil, True, False);
+        TGocciaForOfStatement(Result).BindingNameOffset := BindingNameOffset;
         Exit;
       end;
 
       RewindTo(AfterLeftParen);
       BindingName := '';
+      BindingNameOffset := 0;
     end;
 
     // Check for const/let/var binding
@@ -8520,6 +8723,7 @@ begin
           Token := ConsumeIdentifierBinding('Expected variable name',
             SSuggestProvideVariableName);
         BindingName := Token.Lexeme;
+        BindingNameOffset := Token.Span.StartOffset;
       end
       else
       begin
@@ -8595,6 +8799,7 @@ begin
         Result := TGocciaForInStatement.Create(IsConst, BindingName,
           BindingPattern, IterableExpr, BodyStmt, SourceSpanAtPosition(Line, Column));
         TGocciaForInStatement(Result).IsVar := IsVar;
+        TGocciaForInStatement(Result).BindingNameOffset := BindingNameOffset;
         Exit;
       end;
 
@@ -8614,16 +8819,22 @@ begin
         begin
           Result := TGocciaForAwaitOfStatement.Create(IsConst, BindingName, BindingPattern, IterableExpr, BodyStmt, SourceSpanAtPosition(Line, Column), MatchPattern);
           TGocciaForAwaitOfStatement(Result).IsVar := IsVar;
+          TGocciaForAwaitOfStatement(Result).BindingNameOffset := BindingNameOffset;
         end
         else
         begin
           Result := TGocciaForOfStatement.Create(IsConst, BindingName, BindingPattern, IterableExpr, BodyStmt, SourceSpanAtPosition(Line, Column), MatchPattern);
           TGocciaForOfStatement(Result).IsVar := IsVar;
+          TGocciaForOfStatement(Result).BindingNameOffset := BindingNameOffset;
         end;
         Exit;
       end;
     end
-    else if not Check(gttSemicolon) then
+    // When IsAwaitUsingDeclarationStart handed a goal-sensitive `/` or `/=`
+    // back after `await`, `await / ...` cannot be a for-in or for-of target:
+    // skip the target attempt so `Call` neither validates `await` as an
+    // identifier nor leaves a division token ahead of the fallback.
+    else if not Check(gttSemicolon) and not DroppedGoalSensitiveAfterAwait then
     begin
       RewindTo(SavedCurrent);
       if FTraditionalForLoopsEnabled and LooksLikeTraditionalForHeader then
@@ -8762,9 +8973,30 @@ var
   end;
 
   function AwaitRulesOutTarget: Boolean;
+  var
+    ProbeLexer: TGocciaLexerCheckpoint;
   begin
-    Result := ((FInAsyncFunction > 0) or (FFunctionDepth = 0)) and
-      CheckUnescapedIdentifierKeyword(KEYWORD_AWAIT) and IsAwaitOperandStart;
+    if not IsAwaitOperatorContext or
+       not CheckUnescapedIdentifierKeyword(KEYWORD_AWAIT) then
+      Exit(False);
+
+    if Assigned(FLexer) then
+      ProbeLexer := FLexer.CreateCheckpoint;
+    try
+      Result := IsAwaitOperandStart;
+    except
+      on TGocciaLexerError do
+      begin
+        // This scan only looks ahead. A `/` after `await` that does not lex
+        // as a regular expression (`for (await / 2; false; ) {}`) is no await
+        // operand: give the token back and report no target, so that the
+        // committed parse reaches UnarySlow, whose handler marks top-level
+        // await ambiguous for the Script retry.
+        if Assigned(FLexer) then
+          FLexer.RestoreCheckpoint(ProbeLexer);
+        Exit(False);
+      end;
+    end;
     if not Result then
       Exit;
 
@@ -9061,6 +9293,7 @@ begin
           Variables[VarCount].Name :=
             ConsumeIdentifierBinding('Expected variable name in for-init',
               SSuggestProvideVariableName).Lexeme;
+        Variables[VarCount].NameOffset := Previous.Span.StartOffset;
         if Check(gttColon) then
         begin
           Advance;
@@ -9134,6 +9367,7 @@ begin
           SourceSpanAtPosition(DeclLine, DeclColumn)),
         BodyStmt, SourceSpanAtPosition(ALine, AColumn));
       TGocciaForInStatement(Result).IsVar := True;
+      TGocciaForInStatement(Result).BindingNameOffset := Variables[0].NameOffset;
       Exit;
     end;
 
@@ -9168,7 +9402,7 @@ begin
     AddUnsupportedFeatureWarning('''var'' in for-init requires --compat-var',
       'Use ''let''/''const'' or enable --compat-var',
       Peek.Line, Peek.Column);
-    SkipUntilSemicolon;
+    SkipUntilSemicolon(ssmVarDeclaration);
     InitStmt := nil;
   end
   else if IsAwaitUsingDeclarationStart then
@@ -9419,6 +9653,7 @@ begin
   // AsyncGeneratorDeclaration get their own `prototype` data property
   // (MakeConstructor).  Plain `async function` declarations do not.
   FunctionExpr.HasOwnPrototype := AIsGenerator or (not AIsAsync);
+  FunctionExpr.NameOffset := NameToken.Span.StartOffset;
 
   Result := TGocciaFunctionDeclaration.Create(
     NameToken.Lexeme, FunctionExpr, SourceSpanAtPosition(Line, Column));
@@ -9662,14 +9897,16 @@ function TGocciaParser.ClassDeclaration(
 var
   Name: string;
   ClassDef: TGocciaClassDefinition;
-  Line, Column: Integer;
+  Line, Column, NameOffset: Integer;
 begin
   Line := Previous.Line;
   Column := Previous.Column;
 
   Name := ConsumeClassBindingName('Expected class name',
     SSuggestProvideClassName).Lexeme;
+  NameOffset := Previous.Span.StartOffset;
   ClassDef := ParseClassBody(Name);
+  ClassDef.NameOffset := NameOffset;
   ClassDef.SourceRange := ExtractSourceRangeLazy(Line, Column);
   if Assigned(AStart) then
     Result := TGocciaClassDeclaration.Create(ClassDef,
@@ -9789,7 +10026,7 @@ function TGocciaParser.DecoratedClassDeclaration(
 var
   Name: string;
   ClassDef: TGocciaClassDefinition;
-  Line, Column: Integer;
+  Line, Column, NameOffset: Integer;
 begin
   MatchAbstractClassModifier;
   Consume(gttClass, 'Decorators can only be applied to class declarations',
@@ -9799,7 +10036,9 @@ begin
 
   Name := ConsumeClassBindingName('Expected class name',
     SSuggestProvideClassName).Lexeme;
+  NameOffset := Previous.Span.StartOffset;
   ClassDef := ParseClassBody(Name);
+  ClassDef.NameOffset := NameOffset;
   ClassDef.SourceRange := ExtractSourceRangeLazy(Line, Column);
   ClassDef.FDecorators := ADecorators;
   Result := TGocciaClassDeclaration.Create(ClassDef, SourceSpanFromToken(AStart));
@@ -9812,13 +10051,14 @@ var
   Members: TArray<TGocciaEnumMember>;
   MemberCount: Integer;
   Initializer: TGocciaExpression;
-  Line, Column: Integer;
+  Line, Column, NameOffset, MemberNameOffset: Integer;
 begin
   Line := Previous.Line;
   Column := Previous.Column;
 
   Name := ConsumeIdentifierBinding('Expected enum name',
     SSuggestEnumName).Lexeme;
+  NameOffset := Previous.Span.StartOffset;
   Consume(gttLeftBrace, 'Expected "{" after enum name',
     SSuggestOpenBraceEnumBody);
 
@@ -9832,6 +10072,7 @@ begin
     else
       MemberName := Consume(gttIdentifier, 'Expected enum member name',
         SSuggestEnumMemberName).Lexeme;
+    MemberNameOffset := Previous.Span.StartOffset;
 
     Consume(gttAssign, 'Expected "=" after enum member name (enum members require explicit initializers)',
       SSuggestEnumExplicitValues);
@@ -9840,6 +10081,7 @@ begin
     Inc(MemberCount);
     SetLength(Members, MemberCount);
     Members[MemberCount - 1].Name := MemberName;
+    Members[MemberCount - 1].NameOffset := MemberNameOffset;
     Members[MemberCount - 1].Initializer := Initializer;
 
     if not Match(gttComma) then
@@ -9850,6 +10092,7 @@ begin
     SSuggestCloseEnum);
 
   Result := TGocciaEnumDeclaration.Create(Name, Members, SourceSpanAtPosition(Line, Column));
+  TGocciaEnumDeclaration(Result).NameOffset := NameOffset;
 end;
 
 function TGocciaParser.ImportDeclaration: TGocciaStatement;
@@ -9948,7 +10191,7 @@ var
   end;
 begin
   DuplicateBinding := '';
-  FSpecifierRanges := nil;
+  FSpecifiers := nil;
   FImportAttributes := nil;
   Line := Previous.Line;
   Column := Previous.Column;
@@ -9973,7 +10216,8 @@ begin
       LocalName := ConsumeImportBinding('Expected local name after "import source"',
         SSuggestProvideLocalName).Lexeme;
       AddSpecifierRange(apkImportDefaultSpecifier, Previous.Span.StartOffset,
-        Previous.Span.EndOffset, False);
+        Previous.Span.EndOffset, False, LocalName, '',
+        Previous.Span.StartOffset);
       Imports.Add(LocalName, KEYWORD_DEFAULT);
       Consume(gttFrom, 'Expected "from" after source import binding',
         SSuggestAddFromAfterImport);
@@ -10002,7 +10246,8 @@ begin
       'Expected local name after "as"',
       SSuggestProvideLocalName).Lexeme;
     AddSpecifierRange(apkImportNamespaceSpecifier, SpecifierStart,
-      Previous.Span.EndOffset, False);
+      Previous.Span.EndOffset, False, NamespaceName, '',
+      Previous.Span.StartOffset);
     Consume(gttFrom, 'Expected "from" after namespace import',
       SSuggestAddFromAfterImport);
     ModulePath := ConsumeModuleSpecifier('Expected module path');
@@ -10025,7 +10270,8 @@ begin
       'Expected local name after "as"',
       SSuggestProvideLocalName).Lexeme;
     AddSpecifierRange(apkImportNamespaceSpecifier, SpecifierStart,
-      Previous.Span.EndOffset, False);
+      Previous.Span.EndOffset, False, NamespaceName, '',
+      Previous.Span.StartOffset);
     Consume(gttFrom, 'Expected "from" after namespace import',
       SSuggestAddFromAfterImport);
     ModulePath := ConsumeModuleSpecifier('Expected module path');
@@ -10045,7 +10291,8 @@ begin
       LocalName := ConsumeImportBinding('Expected import binding',
         SSuggestProvideLocalName).Lexeme;
       AddSpecifierRange(apkImportDefaultSpecifier, Previous.Span.StartOffset,
-        Previous.Span.EndOffset, False);
+        Previous.Span.EndOffset, False, LocalName, '',
+        Previous.Span.StartOffset);
       Imports.Add(LocalName, KEYWORD_DEFAULT);
 
       if Match(gttComma) then
@@ -10060,7 +10307,8 @@ begin
             'Expected local name after "as"',
             SSuggestProvideLocalName).Lexeme;
           AddSpecifierRange(apkImportNamespaceSpecifier, SpecifierStart,
-            Previous.Span.EndOffset, False);
+            Previous.Span.EndOffset, False, NamespaceName, '',
+            Previous.Span.StartOffset);
           Consume(gttFrom, 'Expected "from" after namespace import',
             SSuggestAddFromAfterImport);
           ModulePath := ConsumeModuleSpecifier('Expected module path');
@@ -10107,7 +10355,8 @@ begin
           end;
 
           AddSpecifierRange(apkImportSpecifier, SpecifierStart,
-            Previous.Span.EndOffset, IsTypeOnlyBinding);
+            Previous.Span.EndOffset, IsTypeOnlyBinding, LocalName, '',
+            Previous.Span.StartOffset);
           if not IsTypeOnlyBinding then
             AddNamedImport(LocalName, ImportedName);
 
@@ -10193,7 +10442,8 @@ begin
       end;
 
       AddSpecifierRange(apkImportSpecifier, SpecifierStart,
-        Previous.Span.EndOffset, IsTypeOnlyBinding);
+        Previous.Span.EndOffset, IsTypeOnlyBinding, LocalName, '',
+        Previous.Span.StartOffset);
       if not IsTypeOnlyBinding then
         AddNamedImport(LocalName, ImportedName);
 
@@ -10252,6 +10502,7 @@ var
   ErasedTypeKind: TGocciaErasedTypeKind;
   ErasedListStart: Integer;
   SpecifierStart: Integer;
+  NamespaceNameOffset: Integer;
   AsyncLine, AsyncColumn: Integer;
   I: Integer;
 
@@ -10346,7 +10597,7 @@ var
       SSuggestCloseImportList);
   end;
 begin
-  FSpecifierRanges := nil;
+  FSpecifiers := nil;
   FImportAttributes := nil;
   Line := Previous.Line;
   Column := Previous.Column;
@@ -10430,16 +10681,19 @@ begin
   begin
     Advance;
     MatchAbstractClassModifier;
-    EnsureToken(FCurrent + 1, glgInputElementRegExp);
     // `@` is in the lookahead exclusion of `export default
     // AssignmentExpression` (proposal-decorators): a decorated class after
     // `export default` is a ClassDeclaration.
     DirectDefaultDeclaration := Check(gttClass) or Check(gttAt) or
-      Check(gttFunction) or
-      (Check(gttIdentifier) and (Peek.Lexeme = KEYWORD_ASYNC) and
-      not Peek.ContainsEscape and (FCurrent + 1 < FTokens.Count) and
-      (FTokens[FCurrent + 1].TokenType = gttFunction) and
-      not HasLineTerminatorBetween(Peek, FTokens[FCurrent + 1]));
+      Check(gttFunction);
+    if not DirectDefaultDeclaration and
+       CheckUnescapedIdentifierKeyword(KEYWORD_ASYNC) then
+    begin
+      EnsureToken(FCurrent + 1, glgInputElementDiv);
+      DirectDefaultDeclaration := (FCurrent + 1 < FTokens.Count) and
+        (FTokens[FCurrent + 1].TokenType = gttFunction) and
+        not HasLineTerminatorBetween(Peek, FTokens[FCurrent + 1]);
+    end;
     // ES2026 16.2.3: a HoistableDeclaration or ClassDeclaration ends with its
     // body (`export default function () {}()` does not call it), and any
     // other form is an AssignmentExpression, not a comma expression
@@ -10550,7 +10804,7 @@ begin
 
   // export async function name() { ... }
   if CheckUnescapedIdentifierKeyword(KEYWORD_ASYNC) then
-    EnsureToken(FCurrent + 1, glgInputElementRegExp);
+    EnsureToken(FCurrent + 1, glgInputElementDiv);
   if CheckUnescapedIdentifierKeyword(KEYWORD_ASYNC) and
      (FCurrent + 1 < FTokens.Count) and
      (FTokens[FCurrent + 1].TokenType = gttFunction) then
@@ -10615,10 +10869,14 @@ begin
   begin
     Advance;
     NamespaceName := '';
+    NamespaceNameOffset := 0;
     if Match(gttAs) then
+    begin
       NamespaceName := ConsumeModuleExportName(
         'Expected namespace export name after "as"',
         SSuggestProvideExportedName).Lexeme;
+      NamespaceNameOffset := Previous.Span.StartOffset;
+    end;
     Consume(gttFrom, 'Expected "from" after wildcard export',
       SSuggestAddFromAfterImportList);
     ModulePath := ConsumeModuleSpecifier('Expected module path after "from"');
@@ -10628,6 +10886,8 @@ begin
     ExportsTable := TStringStringMap.Create;
     Result := TGocciaReExportDeclaration.Create(ExportsTable, ModulePath,
       SourceSpanAtPosition(Line, Column), True, NamespaceName, AttributeType);
+    TGocciaReExportDeclaration(Result).NamespaceNameOffset :=
+      NamespaceNameOffset;
     RecordModuleSpecifier(Result);
     Exit;
   end;
@@ -10656,7 +10916,8 @@ begin
     else
       ExportedName := LocalName;
     AddSpecifierRange(apkExportSpecifier, SpecifierStart,
-      Previous.Span.EndOffset, IsTypeOnlyBinding);
+      Previous.Span.EndOffset, IsTypeOnlyBinding, ExportedName, LocalName,
+      SpecifierStart);
 
     if not IsTypeOnlyBinding then
     begin
@@ -10811,13 +11072,44 @@ var
   IsAbstract, IsAccessor: Boolean;
   IsAsync: Boolean;
   IsGenerator: Boolean;
-  PresetMemberName: Boolean;
   MemberStartLine, MemberStartColumn: Integer;
   MemberSourceLine, MemberSourceColumn: Integer;
   TypePair: TStringStringMap.TKeyValuePair;
   SavedStrictModeActive: Boolean;
   SavedStrictModeSourceActive: Boolean;
   BodyParsed: Boolean;
+
+  // Whether the token after the current keyword can only follow a class
+  // member's name, making the keyword itself the member's name rather than a
+  // modifier: `=` and `;` (ES2026 §15.7), `(` (ES2026 §15.4 MethodDefinition),
+  // `}` (semicolon always inserted before it, ES2026 §12.10.1), and `<`, `:`,
+  // `?` (TypeScript type parameters, annotations, and optional members).
+  function NextTokenFollowsClassMemberName: Boolean;
+  begin
+    EnsureToken(FCurrent, DefaultLexicalGoal);
+    EnsureToken(FCurrent + 1, glgInputElementRegExp);
+    if FCurrent + 1 >= FTokens.Count then
+      Exit(False);
+    Result := FTokens[FCurrent + 1].TokenType in [
+      gttLeftParen, gttLess, gttAssign, gttSemicolon,
+      gttColon, gttQuestion, gttRightBrace
+    ];
+  end;
+
+  // ES2026 §15.7 ClassElement: `static` has no [no LineTerminator here]
+  // restriction, so it names the member only when the next token cannot
+  // continue a static element, or under ASI before `@` on a new line:
+  // TC39 Decorators §15.7 ClassElement : DecoratorList(opt) `static` ...
+  // puts an element's decorators before `static`, never after it.
+  function IsStaticModifierStart: Boolean;
+  begin
+    Result := Check(gttStatic) and
+      not NextTokenFollowsClassMemberName and
+      not (FAutomaticSemicolonInsertion and
+        (FCurrent + 1 < FTokens.Count) and
+        HasLineTerminatorBetween(Peek, FTokens[FCurrent + 1]) and
+        (FTokens[FCurrent + 1].TokenType = gttAt));
+  end;
 begin
   SetLength(Elements, 0);
   SetLength(FieldOrder, 0);
@@ -10919,48 +11211,33 @@ begin
       MemberSourceLine := MemberStartLine;
       MemberSourceColumn := MemberStartColumn;
 
-      IsStatic := Match(gttStatic);
-      PresetMemberName := False;
-
-      // ES2026 §15.7 ClassStaticBlock : static { ClassStaticBlockBody }
-      if IsStatic and Check(gttLeftBrace) then
+      IsStatic := False;
+      if IsStaticModifierStart then
       begin
-        if Length(MemberDecorators) > 0 then
-          raise TGocciaSyntaxError.Create(
-            'Decorators cannot be applied to static blocks',
-            Peek.Line, Peek.Column, FFileName, FSourceLines,
-            SSuggestStaticBlockNoDecorators);
-        Consume(gttLeftBrace, 'Expected "{" after "static"',
-          SSuggestOpenBraceClassBody);
-        SetLength(Elements, Length(Elements) + 1);
-        Elements[High(Elements)].Kind := cekStaticBlock;
-        Elements[High(Elements)].Name := '';
-        Elements[High(Elements)].IsStatic := True;
-        Elements[High(Elements)].IsPrivate := False;
-        Elements[High(Elements)].IsComputed := False;
-        Elements[High(Elements)].ComputedKeyExpression := nil;
-        Elements[High(Elements)].Decorators := nil;
-        Elements[High(Elements)].StaticBlockBody := ParseClassStaticBlockBody;
-        Continue;
-      end;
+        Advance;
+        IsStatic := True;
 
-      // ES2026 §15.7 ClassElement: `static` has no [no LineTerminator here]
-      // restriction, so it names the member only when the next token cannot
-      // continue a static element: `=` and `;` by §15.7, `(` by §15.4
-      // MethodDefinition, `}` because a semicolon is always inserted before
-      // it (§12.10.1), `<`, `:` and `?` as TypeScript reads them, and under
-      // ASI `@` on a new line, because a decorator cannot follow `static`
-      // (decorators proposal) and ASI ends the field named `static` there.
-      if IsStatic and
-         (Check(gttLeftParen) or Check(gttLess) or Check(gttAssign) or
-          Check(gttSemicolon) or Check(gttColon) or Check(gttQuestion) or
-          Check(gttRightBrace) or
-          (FAutomaticSemicolonInsertion and HasLineTerminatorBeforePeek and
-           Check(gttAt))) then
-      begin
-        IsStatic := False;
-        MemberName := KEYWORD_STATIC;
-        PresetMemberName := True;
+        // ES2026 §15.7 ClassStaticBlock : static { ClassStaticBlockBody }
+        if Check(gttLeftBrace) then
+        begin
+          if Length(MemberDecorators) > 0 then
+            raise TGocciaSyntaxError.Create(
+              'Decorators cannot be applied to static blocks',
+              Peek.Line, Peek.Column, FFileName, FSourceLines,
+              SSuggestStaticBlockNoDecorators);
+          Consume(gttLeftBrace, 'Expected "{" after "static"',
+            SSuggestOpenBraceClassBody);
+          SetLength(Elements, Length(Elements) + 1);
+          Elements[High(Elements)].Kind := cekStaticBlock;
+          Elements[High(Elements)].Name := '';
+          Elements[High(Elements)].IsStatic := True;
+          Elements[High(Elements)].IsPrivate := False;
+          Elements[High(Elements)].IsComputed := False;
+          Elements[High(Elements)].ComputedKeyExpression := nil;
+          Elements[High(Elements)].Decorators := nil;
+          Elements[High(Elements)].StaticBlockBody := ParseClassStaticBlockBody;
+          Continue;
+        end;
       end;
 
       // TypeScript's member modifiers, erased. A word is the member's name
@@ -10971,9 +11248,7 @@ begin
         ((Peek.Lexeme = KEYWORD_PUBLIC) or (Peek.Lexeme = KEYWORD_PROTECTED) or (Peek.Lexeme = KEYWORD_PRIVATE) or
          (Peek.Lexeme = KEYWORD_READONLY) or (Peek.Lexeme = KEYWORD_OVERRIDE) or (Peek.Lexeme = KEYWORD_ABSTRACT)) do
       begin
-        if CheckNext(gttLeftParen) or CheckNext(gttLess) or CheckNext(gttAssign) or
-           CheckNext(gttSemicolon) or CheckNext(gttColon) or CheckNext(gttQuestion) or
-           CheckNext(gttRightBrace) or
+        if NextTokenFollowsClassMemberName or
            (FAutomaticSemicolonInsertion and (FCurrent + 1 < FTokens.Count) and
             HasLineTerminatorBetween(Peek, FTokens[FCurrent + 1])) then
           Break;
@@ -10982,23 +11257,23 @@ begin
         Advance;
       end;
 
-      if not IsStatic and Check(gttStatic) then
-        IsStatic := Match(gttStatic);
-
-      if not PresetMemberName then
+      if not IsStatic and IsStaticModifierStart then
       begin
-        MemberSourceLine := Peek.Line;
-        MemberSourceColumn := Peek.Column;
+        Advance;
+        IsStatic := True;
       end;
 
-      if CheckUnescapedIdentifierKeyword(KEYWORD_ACCESSOR) then
-        EnsureToken(FCurrent + 1, glgInputElementRegExp);
+      MemberSourceLine := Peek.Line;
+      MemberSourceColumn := Peek.Column;
+
+      // TC39 Decorators §15.7 FieldDefinition :
+      //   `accessor` [no LineTerminator here] ClassElementName Initializer(opt)
+      // `accessor` is the modifier unless the next token can only follow a
+      // member's name or comes after a line break.
       if CheckUnescapedIdentifierKeyword(KEYWORD_ACCESSOR) and
+         not NextTokenFollowsClassMemberName and
          (FCurrent + 1 < FTokens.Count) and
-         not HasLineTerminatorBetween(Peek, FTokens[FCurrent + 1]) and
-         not CheckNext(gttLeftParen) and not CheckNext(gttColon) and
-         not CheckNext(gttLess) and
-         not CheckNext(gttSemicolon) and not CheckNext(gttAssign) then
+         not HasLineTerminatorBetween(Peek, FTokens[FCurrent + 1]) then
       begin
         Advance;
         IsAccessor := True;
@@ -11030,22 +11305,17 @@ begin
       IsComputed := False;
       ComputedKeyExpression := nil;
 
-      if PresetMemberName then
-      begin
-      end
-      else if not IsAccessor and CheckUnescapedIdentifierKeyword(KEYWORD_GET) and
+      if not IsAccessor and CheckUnescapedIdentifierKeyword(KEYWORD_GET) and
         CheckNext(gttStar) and (FCurrent + 1 < FTokens.Count) and
         HasLineTerminatorBetween(Peek, FTokens[FCurrent + 1]) then
       begin
         MemberName := Advance.Lexeme;
-        PresetMemberName := True;
       end
       else if not IsAccessor and CheckUnescapedIdentifierKeyword(KEYWORD_SET) and
         CheckNext(gttStar) and (FCurrent + 1 < FTokens.Count) and
         HasLineTerminatorBetween(Peek, FTokens[FCurrent + 1]) then
       begin
         MemberName := Advance.Lexeme;
-        PresetMemberName := True;
       end
       // ES2026 §15.4 / §15.5 / §15.6 / §15.8: after `async` or `*`, the member
       // is a method, so `get` and `set` are property names rather than
@@ -12174,30 +12444,469 @@ end;
 function TypeOperatorContinuesType(const AToken: TGocciaToken): Boolean;
   forward;
 
-// Whether a token joins two type operands, so a name on either side of it is a
-// second operand rather than a juxtaposition. Covers the punctuators the type
-// grammar uses and the keywords that take an operand — `keyof T`, `infer U`,
-// `readonly string[]`, `T extends U`, `x is Foo`, `unique symbol`, and the
-// modifiers TypeScript spells as contextual identifiers.
-function IsTypeConnectorToken(const AToken: TGocciaToken): Boolean;
+// Whether an identifier token is one of the four prefix type operators that
+// always take a type operand (`keyof`, `readonly`, `infer`, `unique`) unless
+// it acts as a member name, queried entity or type predicate target.
+function IsPrefixTypeOperatorWord(const AToken: TGocciaToken): Boolean;
 begin
-  case AToken.TokenType of
-    gttTypeof, gttVoid, gttNew, gttIn, gttExtends, gttAs, gttImport, gttConst:
+  Result := (AToken.TokenType = gttIdentifier) and
+    ((AToken.Lexeme = KEYWORD_KEYOF) or
+     (AToken.Lexeme = KEYWORD_READONLY) or
+     (AToken.Lexeme = KEYWORD_INFER) or
+     (AToken.Lexeme = KEYWORD_UNIQUE));
+end;
+
+// Whether AToken is one of the three type parameter modifiers (`in`, `const`,
+// `out`).
+function IsTypeParameterModifierToken(const AToken: TGocciaToken): Boolean;
+begin
+  Result := (AToken.TokenType in [gttIn, gttConst]) or
+    ((AToken.TokenType = gttIdentifier) and (AToken.Lexeme = KEYWORD_OUT));
+end;
+
+// Whether AToken can be the target of a type predicate (`x is T`, `this is T`,
+// `asserts x`, `asserts this`).
+function TGocciaParser.IsPredicateTargetToken(
+  const AToken: TGocciaToken): Boolean;
+begin
+  Result := IsIdentifierBindingToken(AToken.TokenType) or
+    (AToken.TokenType in [gttThis, gttLet]);
+end;
+
+// Whether FTokens[ATokenIndex] is a member name after '.' (`ns.keyof`,
+// `Shapes.default`) or the queried entity name after `typeof` (`typeof is`,
+// `typeof this`, other than `typeof import(...)`), so it acts as a name
+// whatever it spells.
+function TGocciaParser.IsTypeEntityOrMemberName(const ATokenIndex,
+  ATypeStartIndex: Integer): Boolean;
+var
+  BeforeIndex: Integer;
+  BeforeToken, Token: TGocciaToken;
+begin
+  if ATokenIndex <= ATypeStartIndex then
+    Exit(False);
+  BeforeIndex := ATokenIndex - 1;
+  BeforeToken := FTokens[BeforeIndex];
+  Token := FTokens[ATokenIndex];
+  Result := ((BeforeToken.TokenType = gttDot) or
+             ((BeforeToken.TokenType = gttTypeof) and
+              (Token.TokenType <> gttImport) and
+              not ((BeforeIndex > ATypeStartIndex) and
+                   (FTokens[BeforeIndex - 1].TokenType = gttDot)))) and
+    IsIdentifierNameToken(Token.TokenType);
+end;
+
+// Whether FTokens[ATokenIndex] sits at the start of a return type: after '=>'
+// of a function or constructor type, or after '):' of a function, method,
+// arrow, call or construct signature (not the ':' of a conditional type whose
+// true branch ends in ')', such as `T extends U ? (A) : keyof is`).
+// When the caller's bracket stack already matched CloseParenIndex to its '(',
+// pass ACloseParenIndex and AOpenParenIndex to avoid scanning back.
+function TGocciaParser.IsReturnTypeStart(const ATokenIndex,
+  ATypeStartIndex: Integer; const ACloseParenIndex,
+  AOpenParenIndex: Integer): Boolean;
+var
+  ColonIndex, CloseParenIndex, OpenParenIndex, ParenDepth: Integer;
+  BeforeParenIndex, MemberNameIndex, BeforeMemberIndex: Integer;
+  BeforeParen, MemberToken, PrecedingToken: TGocciaToken;
+begin
+  if ATokenIndex <= 0 then
+    Exit(False);
+  ColonIndex := ATokenIndex - 1;
+  if FTokens[ColonIndex].TokenType = gttArrow then
+    Exit(True);
+  CloseParenIndex := ColonIndex - 1;
+  if (CloseParenIndex < 0) or
+     (FTokens[ColonIndex].TokenType <> gttColon) or
+     (FTokens[CloseParenIndex].TokenType <> gttRightParen) then
+    Exit(False);
+  // Immediately after the '):' that opened this collected return type.
+  if ATokenIndex = ATypeStartIndex then
+    Exit(True);
+
+  // Inside a collected type or skipped declaration, match the ')' back to its
+  // '(' to tell a signature's '):' apart from a conditional type's
+  // `T extends U ? (A) : B`.
+  if (CloseParenIndex = ACloseParenIndex) and
+     (AOpenParenIndex >= ATypeStartIndex) then
+  begin
+    OpenParenIndex := AOpenParenIndex;
+    ParenDepth := 0;
+  end
+  else
+  begin
+    ParenDepth := 1;
+    OpenParenIndex := CloseParenIndex - 1;
+    while (OpenParenIndex >= ATypeStartIndex) and (ParenDepth > 0) do
+    begin
+      case FTokens[OpenParenIndex].TokenType of
+        gttRightParen: Inc(ParenDepth);
+        gttLeftParen: Dec(ParenDepth);
+      end;
+      if ParenDepth > 0 then
+        Dec(OpenParenIndex);
+    end;
+  end;
+  if (ParenDepth <> 0) or (OpenParenIndex <= ATypeStartIndex) then
+    Exit(False);
+
+  BeforeParenIndex := OpenParenIndex - 1;
+  BeforeParen := FTokens[BeforeParenIndex];
+  if BeforeParen.TokenType in [gttBitwiseOr, gttBitwiseAnd, gttArrow,
+     gttExtends, gttColon, gttAssign, gttLeftParen, gttLeftBracket] then
+    Exit(False);
+
+  // `T extends U ? (A) : B` vs an optional method signature `m?(x): B`.
+  if BeforeParen.TokenType = gttQuestion then
+  begin
+    MemberNameIndex := BeforeParenIndex - 1;
+    BeforeMemberIndex := MemberNameIndex - 1;
+    if BeforeMemberIndex < ATypeStartIndex then
+      Exit(False);
+    MemberToken := FTokens[MemberNameIndex];
+    if not (IsIdentifierNameToken(MemberToken.TokenType) or
+            (MemberToken.TokenType in [gttString, gttNumber,
+              gttRightBracket])) then
+      Exit(False);
+    PrecedingToken := FTokens[BeforeMemberIndex];
+    Exit((PrecedingToken.TokenType in [gttLeftBrace, gttSemicolon,
+            gttComma]) or
+         (HasLineTerminatorBetween(PrecedingToken, MemberToken) and
+          (PrecedingToken.TokenType <> gttExtends)));
+  end;
+
+  // `T extends U ? import("m") : B` or `T extends U ? keyof (A) : B` vs a
+  // signature named `import` or `keyof`.
+  if (BeforeParen.TokenType in [gttImport, gttTypeof]) or
+     IsPrefixTypeOperatorWord(BeforeParen) then
+  begin
+    BeforeMemberIndex := BeforeParenIndex - 1;
+    if BeforeMemberIndex < ATypeStartIndex then
+      Exit(False);
+    PrecedingToken := FTokens[BeforeMemberIndex];
+    Exit(not (PrecedingToken.TokenType in [gttQuestion, gttBitwiseOr,
+      gttBitwiseAnd, gttArrow, gttExtends, gttColon, gttAssign, gttLeftParen,
+      gttLeftBracket]));
+  end;
+
+  Result := True;
+end;
+
+// Whether FTokens[ATokenIndex] is the target of an `asserts` predicate on the
+// same line (`asserts unique`, `asserts keyof is string`, `asserts asserts`),
+// so it acts as a parameter name rather than an operator. `asserts is` is
+// excluded because TypeScript parses it as the predicate `asserts` + `is`.
+function TGocciaParser.IsAssertsTarget(const ATokenIndex,
+  ATypeStartIndex: Integer): Boolean;
+var
+  AssertsIndex: Integer;
+  AssertsToken, TargetToken: TGocciaToken;
+begin
+  AssertsIndex := ATokenIndex - 1;
+  if AssertsIndex < ATypeStartIndex then
+    Exit(False);
+  AssertsToken := FTokens[AssertsIndex];
+  TargetToken := FTokens[ATokenIndex];
+  if (AssertsToken.TokenType <> gttIdentifier) or
+     (AssertsToken.Lexeme <> KEYWORD_ASSERTS) then
+    Exit(False);
+  if HasLineTerminatorBetween(AssertsToken, TargetToken) then
+    Exit(False);
+  if not IsPredicateTargetToken(TargetToken) then
+    Exit(False);
+  if (TargetToken.TokenType = gttIdentifier) and
+     (TargetToken.Lexeme = KEYWORD_IS) then
+    Exit(False);
+  if IsTypeEntityOrMemberName(AssertsIndex, ATypeStartIndex) then
+    Exit(False);
+  // In `asserts asserts`, the second `asserts` is the target of the first, not
+  // a second `asserts` keyword.
+  if (AssertsIndex > ATypeStartIndex) and
+     (FTokens[AssertsIndex - 1].TokenType = gttIdentifier) and
+     (FTokens[AssertsIndex - 1].Lexeme = KEYWORD_ASSERTS) and
+     not HasLineTerminatorBetween(FTokens[AssertsIndex - 1], AssertsToken) and
+     not IsTypeEntityOrMemberName(AssertsIndex - 1, ATypeStartIndex) then
+    Exit(False);
+  Result := True;
+end;
+
+// Whether FTokens[ATokenIndex] is the target of a `<name> is <type>` predicate
+// at the start of a return type (`(keyof: unknown) => keyof is string`,
+// `m(readonly: unknown): readonly is string`, `m(asserts: unknown): asserts is T`).
+function TGocciaParser.IsReturnTypePredicateTarget(const ATokenIndex,
+  ATypeStartIndex: Integer; const ANext: TGocciaToken;
+  const ACloseParenIndex, AOpenParenIndex: Integer): Boolean;
+var
+  Token: TGocciaToken;
+begin
+  if not Assigned(ANext) or (ATokenIndex < ATypeStartIndex) then
+    Exit(False);
+  Token := FTokens[ATokenIndex];
+  Result := (ANext.TokenType = gttIdentifier) and
+    (ANext.Lexeme = KEYWORD_IS) and
+    not HasLineTerminatorBetween(Token, ANext) and
+    IsPredicateTargetToken(Token) and
+    IsReturnTypeStart(ATokenIndex, ATypeStartIndex, ACloseParenIndex,
+      AOpenParenIndex);
+end;
+
+// Whether FTokens[ATokenIndex] (`in`) is the `in` of a mapped type's key
+// (`[K in T]`).
+function TGocciaParser.IsMappedTypeIn(const ATokenIndex,
+  ATypeStartIndex: Integer): Boolean;
+var
+  KeyIndex, BracketIndex: Integer;
+begin
+  KeyIndex := ATokenIndex - 1;
+  BracketIndex := KeyIndex - 1;
+  Result := (BracketIndex >= ATypeStartIndex) and
+    (FTokens[ATokenIndex].TokenType = gttIn) and
+    (FTokens[BracketIndex].TokenType = gttLeftBracket) and
+    IsIdentifierNameToken(FTokens[KeyIndex].TokenType);
+end;
+
+// Whether FTokens[ATokenIndex] (`in`, `const`, `out`) acts as a type parameter
+// modifier before ANext on the same line inside a type parameter list.
+function TGocciaParser.IsTypeParameterModifier(const ATokenIndex,
+  ATypeStartIndex: Integer; const ANext: TGocciaToken;
+  const AInTypeParameters: Boolean): Boolean;
+var
+  BeforeToken, Token: TGocciaToken;
+begin
+  if not AInTypeParameters or (ATokenIndex <= ATypeStartIndex) or
+     not Assigned(ANext) then
+    Exit(False);
+  Token := FTokens[ATokenIndex];
+  if not IsTypeParameterModifierToken(Token) then
+    Exit(False);
+  if HasLineTerminatorBetween(Token, ANext) then
+    Exit(False);
+  if not (IsTypeParameterModifierToken(ANext) or
+          IsIdentifierBindingToken(ANext.TokenType)) then
+    Exit(False);
+  BeforeToken := FTokens[ATokenIndex - 1];
+  Result := (BeforeToken.TokenType in [gttLess, gttComma]) or
+    (IsTypeParameterModifierToken(BeforeToken) and
+     not HasLineTerminatorBetween(BeforeToken, Token));
+end;
+
+// Whether `abstract` at ATokenIndex sits where a whole type starts (or begins
+// an object type's same-line `abstract new()` construct signature), so a
+// following `new` forms an abstract constructor type rather than a separate
+// `new` expression or class member after a type named `abstract`
+// (`keyof abstract` / `new Number(1)`).
+function TGocciaParser.CanStartAbstractConstructorType(const ATokenIndex,
+  ATypeStartIndex: Integer; const ANext: TGocciaToken;
+  const ACloseParenIndex, AOpenParenIndex: Integer): Boolean;
+var
+  BeforeIndex: Integer;
+  BeforeToken, AbstractToken: TGocciaToken;
+begin
+  if ATokenIndex = ATypeStartIndex then
+    Exit(True);
+  BeforeIndex := ATokenIndex - 1;
+  BeforeToken := FTokens[BeforeIndex];
+  case BeforeToken.TokenType of
+    gttLeftParen, gttLeftBracket, gttLess, gttComma, gttColon, gttAssign,
+    gttArrow, gttExtends, gttQuestion, gttTemplateHead, gttTemplateMiddle:
       Result := True;
+    gttIn:
+      Result := IsMappedTypeIn(BeforeIndex, ATypeStartIndex);
+    gttAs:
+      Result := TypeTokenExpectsOperand(BeforeIndex, ATypeStartIndex,
+        FTokens[ATokenIndex], False, ACloseParenIndex, AOpenParenIndex);
+    gttLeftBrace, gttSemicolon:
+      Result := not HasLineTerminatorBetween(FTokens[ATokenIndex], ANext);
     gttIdentifier:
-      Result := (AToken.Lexeme = KEYWORD_KEYOF) or
-        (AToken.Lexeme = KEYWORD_READONLY) or
-        (AToken.Lexeme = KEYWORD_INFER) or
-        (AToken.Lexeme = KEYWORD_ASSERTS) or
-        (AToken.Lexeme = KEYWORD_IS) or
-        (AToken.Lexeme = KEYWORD_SATISFIES) or
-        (AToken.Lexeme = 'unique') or
-        (AToken.Lexeme = 'abstract') or
-        (AToken.Lexeme = 'out') or
-        (AToken.Lexeme = 'declare');
+      begin
+        AbstractToken := FTokens[ATokenIndex];
+        if BeforeToken.Lexeme = KEYWORD_IS then
+          Result := TypeTokenExpectsOperand(BeforeIndex, ATypeStartIndex,
+            AbstractToken, False, ACloseParenIndex, AOpenParenIndex)
+        else
+          Result := not IsPrefixTypeOperatorWord(BeforeToken) and
+            HasLineTerminatorBetween(BeforeToken, AbstractToken) and
+            not HasLineTerminatorBetween(AbstractToken, ANext);
+      end;
+  else
+    AbstractToken := FTokens[ATokenIndex];
+    Result := not (BeforeToken.TokenType in [gttDot, gttTypeof, gttNew,
+        gttImport, gttBitwiseOr, gttBitwiseAnd]) and
+      HasLineTerminatorBetween(BeforeToken, AbstractToken) and
+      not HasLineTerminatorBetween(AbstractToken, ANext);
+  end;
+end;
+
+// Shared core of TypeTokenExpectsOperand and TypeTokenEndsType once the caller
+// has ruled out entity/member names and `asserts` targets.
+function TGocciaParser.TypeTokenExpectsOperandCore(const ATokenIndex,
+  ATypeStartIndex: Integer; const ANext: TGocciaToken;
+  const AInTypeParameters: Boolean;
+  const ACloseParenIndex, AOpenParenIndex: Integer): Boolean;
+var
+  BeforeIndex: Integer;
+  BeforeToken, PreviousToken: TGocciaToken;
+begin
+  if IsReturnTypePredicateTarget(ATokenIndex, ATypeStartIndex, ANext,
+       ACloseParenIndex, AOpenParenIndex) then
+    Exit(False);
+
+  PreviousToken := FTokens[ATokenIndex];
+  case PreviousToken.TokenType of
+    gttBitwiseOr, gttBitwiseAnd, gttArrow, gttExtends, gttQuestion, gttColon,
+    gttTypeof, gttNew, gttImport:
+      Result := True;
+    gttIn:
+      Result := IsMappedTypeIn(ATokenIndex, ATypeStartIndex) or
+        IsTypeParameterModifier(ATokenIndex, ATypeStartIndex, ANext,
+          AInTypeParameters);
+    gttConst:
+      Result := IsTypeParameterModifier(ATokenIndex, ATypeStartIndex, ANext,
+        AInTypeParameters);
+    gttDot:
+      Result := Assigned(ANext) and IsIdentifierNameToken(ANext.TokenType);
+    gttAs:
+      begin
+        BeforeIndex := ATokenIndex - 1;
+        if BeforeIndex < ATypeStartIndex then
+          Result := False
+        else if FTokens[BeforeIndex].TokenType = gttAs then
+          Result := IsTypeEntityOrMemberName(BeforeIndex, ATypeStartIndex)
+        else
+          Result := TypeTokenEndsType(BeforeIndex, ATypeStartIndex,
+            PreviousToken, True, False, ACloseParenIndex, AOpenParenIndex);
+      end;
+    gttIdentifier:
+      if IsPrefixTypeOperatorWord(PreviousToken) then
+        Result := True
+      else if PreviousToken.Lexeme = KEYWORD_ABSTRACT then
+        Result := Assigned(ANext) and (ANext.TokenType = gttNew) and
+          CanStartAbstractConstructorType(ATokenIndex, ATypeStartIndex, ANext,
+            ACloseParenIndex, AOpenParenIndex)
+      else if PreviousToken.Lexeme = KEYWORD_OUT then
+        Result := IsTypeParameterModifier(ATokenIndex, ATypeStartIndex, ANext,
+          AInTypeParameters)
+      else if PreviousToken.Lexeme = KEYWORD_IS then
+      begin
+        BeforeIndex := ATokenIndex - 1;
+        if BeforeIndex < ATypeStartIndex then
+          Result := False
+        else
+        begin
+          BeforeToken := FTokens[BeforeIndex];
+          Result := IsPredicateTargetToken(BeforeToken) and
+            not IsTypeEntityOrMemberName(BeforeIndex, ATypeStartIndex) and
+            (IsAssertsTarget(BeforeIndex, ATypeStartIndex) or
+             (not HasLineTerminatorBetween(BeforeToken, PreviousToken) and
+              (IsReturnTypeStart(BeforeIndex, ATypeStartIndex,
+                 ACloseParenIndex, AOpenParenIndex) or
+               (BeforeToken.TokenType <> gttIdentifier) or
+               (not IsPrefixTypeOperatorWord(BeforeToken) and
+                (BeforeToken.Lexeme <> KEYWORD_ASSERTS)))));
+        end;
+      end
+      else if PreviousToken.Lexeme = KEYWORD_ASSERTS then
+        Result := Assigned(ANext) and
+          not HasLineTerminatorBetween(PreviousToken, ANext) and
+          IsPredicateTargetToken(ANext)
+      else
+        Result := False;
   else
     Result := False;
   end;
+end;
+
+// Whether FTokens[ATokenIndex] still expects a following type operand before
+// ANext, so the type is not yet complete. TypeScript's contextual type words
+// act as names or operators depending on position, so the type collectors,
+// ValidateTypeSyntaxTokens and SkipUntilSemicolon share this single rule to
+// agree on where a type ends.
+function TGocciaParser.TypeTokenExpectsOperand(const ATokenIndex,
+  ATypeStartIndex: Integer; const ANext: TGocciaToken;
+  const AInTypeParameters: Boolean;
+  const ACloseParenIndex, AOpenParenIndex: Integer): Boolean;
+begin
+  if (ATokenIndex < ATypeStartIndex) or
+     IsTypeEntityOrMemberName(ATokenIndex, ATypeStartIndex) or
+     IsAssertsTarget(ATokenIndex, ATypeStartIndex) then
+    Exit(False);
+  Result := TypeTokenExpectsOperandCore(ATokenIndex, ATypeStartIndex, ANext,
+    AInTypeParameters, ACloseParenIndex, AOpenParenIndex);
+end;
+
+// Whether FTokens[ATokenIndex] ends a complete type before ANext.
+// AClosedTypeArguments tells a closing '>' of type arguments (`Array<T>`) apart
+// from type parameters (`<T>(x: T) => T`).
+function TGocciaParser.TypeTokenEndsType(const ATokenIndex,
+  ATypeStartIndex: Integer; const ANext: TGocciaToken;
+  const AClosedTypeArguments, AInTypeParameters: Boolean;
+  const ACloseParenIndex, AOpenParenIndex: Integer): Boolean;
+var
+  PreviousToken: TGocciaToken;
+begin
+  if ATokenIndex < ATypeStartIndex then
+    Exit(False);
+  if IsTypeEntityOrMemberName(ATokenIndex, ATypeStartIndex) or
+     IsAssertsTarget(ATokenIndex, ATypeStartIndex) then
+    Exit(True);
+  if TypeTokenExpectsOperandCore(ATokenIndex, ATypeStartIndex, ANext,
+       AInTypeParameters, ACloseParenIndex, AOpenParenIndex) then
+    Exit(False);
+  PreviousToken := FTokens[ATokenIndex];
+  Result := IsTypeOperandToken(PreviousToken) or
+    (PreviousToken.TokenType in [gttVoid, gttAs, gttIn, gttConst,
+      gttRightParen, gttRightBracket, gttRightBrace, gttTemplate,
+      gttTemplateTail]) or
+    ((PreviousToken.TokenType in [gttGreater, gttRightShift,
+       gttUnsignedRightShift]) and AClosedTypeArguments);
+end;
+
+// Whether a trailing '.' continues across a line break to the word on the next
+// line under ASI (false when no word follows or the next line starts its own
+// statement, such as `typeof shapes.` / `let unit = 2`).
+function TGocciaParser.DotContinuesAcrossLineBreak(
+  const ALexicalGoal: TGocciaLexicalGoal): Boolean;
+begin
+  Result := IsIdentifierNameToken(Peek.TokenType) and
+    not NextLineStartsStatementAfterDot(ALexicalGoal);
+end;
+
+// Whether a type continues across a line break between FTokens[ATokenIndex] and
+// Peek under ASI. Both CollectTypeAnnotationTokens and SkipUntilSemicolon ask
+// this single rule:
+// - no token of the type has been read yet (ATokenIndex < ATypeStartIndex), so
+//   the line break sits right after the token that opened the type position
+//   (`:`, `as`, `satisfies`, `=`, `<`);
+// - FTokens[ATokenIndex] still expects Peek as its operand
+//   (TypeTokenExpectsOperand), except a trailing '.' whose next line starts a
+//   statement of its own (`typeof shapes.` / `let unit = 2`);
+// - Peek is an infix type operator (`|`, `&`, `=>`, `extends`, `?`, `:`), or
+//   `is` continuing an `asserts` predicate target across the line break;
+// - Peek is a leading '.' that qualifies FTokens[ATokenIndex]: a name or
+//   keyword (other than `true`, `false`, `null`, `void` and `this` when
+//   standing as whole types rather than entity or member names), or the ')' of
+//   an import type (`import("m")`), which AClosesImportType marks.
+function TGocciaParser.TypeContinuesAcrossLineBreak(const ATokenIndex,
+  ATypeStartIndex: Integer; const AClosesImportType: Boolean;
+  const ALexicalGoal: TGocciaLexicalGoal): Boolean;
+var
+  PreviousToken: TGocciaToken;
+begin
+  if ATokenIndex < ATypeStartIndex then
+    Exit(True);
+  PreviousToken := FTokens[ATokenIndex];
+  if PreviousToken.TokenType = gttDot then
+    Exit(DotContinuesAcrossLineBreak(ALexicalGoal));
+  Result := TypeTokenExpectsOperand(ATokenIndex, ATypeStartIndex, Peek) or
+    TypeOperatorContinuesType(Peek) or
+    ((Peek.TokenType = gttIdentifier) and (Peek.Lexeme = KEYWORD_IS) and
+     IsAssertsTarget(ATokenIndex, ATypeStartIndex)) or
+    ((Peek.TokenType = gttDot) and
+     ((IsIdentifierNameToken(PreviousToken.TokenType) and
+       (IsTypeEntityOrMemberName(ATokenIndex, ATypeStartIndex) or
+        not (PreviousToken.TokenType in [gttTrue, gttFalse, gttNull, gttVoid,
+          gttThis]))) or
+      ((PreviousToken.TokenType = gttRightParen) and AClosesImportType)));
 end;
 
 // The two things ScanTypeArgumentList keeps about the token before the one it
@@ -12213,7 +12922,9 @@ begin
     gttFalse, gttNull, gttThis, gttTemplate, gttRightParen,
     gttRightBracket]) or
     ((AToken.TokenType = gttIdentifier) and
-     (AFollowsDot or not IsTypeConnectorToken(AToken)));
+     (AFollowsDot or
+      (not IsPrefixTypeOperatorWord(AToken) and
+       (AToken.Lexeme <> KEYWORD_ASSERTS))));
 end;
 
 // Whether a literal type may start after AToken at the top level of a type
@@ -12231,11 +12942,9 @@ begin
   Result := not AFollowsDot and
     ((AToken.TokenType in [gttLess, gttComma, gttBitwiseOr, gttBitwiseAnd,
        gttQuestion, gttColon, gttExtends, gttArrow]) or
+     (IsPrefixTypeOperatorWord(AToken) and (AToken.Lexeme <> KEYWORD_INFER)) or
      ((AToken.TokenType = gttIdentifier) and
-      ((AToken.Lexeme = KEYWORD_KEYOF) or
-       (AToken.Lexeme = KEYWORD_READONLY) or
-       (AToken.Lexeme = KEYWORD_UNIQUE) or
-       ((AToken.Lexeme = KEYWORD_IS) and AFollowsOperand))));
+      (AToken.Lexeme = KEYWORD_IS) and AFollowsOperand));
 end;
 
 // Whether the `[` at ABracketIndex opens an index signature (`[key: T]`) or a
@@ -12274,9 +12983,11 @@ end;
   collector counts a '<<' as the two lists it opens. }
 procedure TGocciaParser.ValidateTypeSyntaxTokens(const AStartIndex,
   AEndIndex: Integer; const AInExpression: Boolean);
+const
+  INITIAL_BRACKET_CAPACITY = 16;
 type
   // obTypeArguments is the '<' after a type, `Array<T>`. obTypeParameters is
-  // any other '<': the type parameters of a function or constructor type.
+  // any other '<': the type parameters of a function, constructor or signature.
   // obSubstitution is the '${' of a template literal type, which a '}' closes.
   // obComputedKey is the '[' of an object type member's computed key, which
   // holds an expression: `{ [Symbol.for("x")]: string }`.
@@ -12284,28 +12995,41 @@ type
     obTypeArguments, obTypeParameters);
   TOpenBrackets = set of TOpenBracket;
 var
-  AngleDepth, I: Integer;
-  PreviousMeaningful, BeforePrevious: TGocciaToken;
+  AngleDepth, I, ComputedKeyDepth: Integer;
+  LastClosedParenOpenIndex, LastClosedParenCloseIndex: Integer;
+  PreviousMeaningful: TGocciaToken;
   Token: TGocciaToken;
-  // The brackets open at the current token, innermost last.
+  // The brackets open at the current token, innermost last, and each opener's
+  // index in FTokens so matching ')' back to '(' is O(1).
   OpenBrackets: array of TOpenBracket;
+  OpenTokenIndex: array of Integer;
   // For each open '{' of an object type: its current member has reached the
   // ':' that starts the member's type, `{ area(): number`.
   MemberTypeOpen: array of Boolean;
   OpenCount: Integer;
   // The last '>', '>>' or '>>>' closed a type argument list.
   ClosedTypeArguments: Boolean;
-  PreviousFollowsDot, PreviousIsQueried, PreviousEndsType: Boolean;
+  InTypeParameters, PreviousEndsType: Boolean;
 
   procedure Open(const ABracket: TOpenBracket);
+  var
+    NewCapacity: Integer;
   begin
     if OpenCount = Length(OpenBrackets) then
     begin
-      SetLength(OpenBrackets, OpenCount + 1);
-      SetLength(MemberTypeOpen, OpenCount + 1);
+      if OpenCount = 0 then
+        NewCapacity := INITIAL_BRACKET_CAPACITY
+      else
+        NewCapacity := OpenCount * 2;
+      SetLength(OpenBrackets, NewCapacity);
+      SetLength(OpenTokenIndex, NewCapacity);
+      SetLength(MemberTypeOpen, NewCapacity);
     end;
     OpenBrackets[OpenCount] := ABracket;
+    OpenTokenIndex[OpenCount] := I;
     MemberTypeOpen[OpenCount] := False;
+    if ABracket = obComputedKey then
+      Inc(ComputedKeyDepth);
     Inc(OpenCount);
   end;
 
@@ -12313,11 +13037,19 @@ var
   // inside it. A closer with no opener in the span changes nothing.
   procedure Close(const ABrackets: TOpenBrackets);
   var
-    J: Integer;
+    J, K: Integer;
   begin
     for J := OpenCount - 1 downto 0 do
       if OpenBrackets[J] in ABrackets then
       begin
+        if OpenBrackets[J] = obParen then
+        begin
+          LastClosedParenOpenIndex := OpenTokenIndex[J];
+          LastClosedParenCloseIndex := I;
+        end;
+        for K := OpenCount - 1 downto J do
+          if OpenBrackets[K] = obComputedKey then
+            Dec(ComputedKeyDepth);
         OpenCount := J;
         Exit;
       end;
@@ -12378,13 +13110,8 @@ var
   end;
 
   function InComputedKey: Boolean;
-  var
-    J: Integer;
   begin
-    for J := 0 to OpenCount - 1 do
-      if OpenBrackets[J] = obComputedKey then
-        Exit(True);
-    Result := False;
+    Result := ComputedKeyDepth > 0;
   end;
 
   // Inside a computed property key `[expr]`, `async` (single-parameter async
@@ -12402,50 +13129,29 @@ var
         not HasLineTerminatorBetween(APrevious, ACurrent)));
   end;
 
-  // Whether AToken can be the last token of a type.
-  function EndsOperand(const AToken: TGocciaToken): Boolean;
+  // Contextual identifier keywords that may follow a complete operand: `is` in
+  // a type predicate (`x is T`) or pattern-matching expression inside a
+  // computed key, and `satisfies` inside a computed key's expression.
+  function IsInfixOperandKeyword(const AToken: TGocciaToken): Boolean;
   begin
-    Result := IsTypeOperandToken(AToken) or
-      (AToken.TokenType in [gttVoid, gttRightParen, gttRightBracket,
-        gttRightBrace, gttGreater, gttRightShift, gttUnsignedRightShift,
-        gttTemplate, gttTemplateTail]);
-  end;
-
-  // Whether PreviousMeaningful, a word spelled like a type operator, names a
-  // type here, as TypeScript reads it. `keyof`, `readonly`, `unique` and
-  // `infer` always take an operand, on the next line too. The others are
-  // operators only with their operand on their own line, so at the end of a
-  // line they are names: `{ a: declare` and then `m(): void }`. `is` and
-  // `satisfies` after what they test are operators wherever the type sits.
-  function OperatorWordIsName: Boolean;
-  begin
-    Result := False;
-    if (PreviousMeaningful.Lexeme = KEYWORD_KEYOF) or
-       (PreviousMeaningful.Lexeme = KEYWORD_READONLY) or
-       (PreviousMeaningful.Lexeme = KEYWORD_INFER) or
-       (PreviousMeaningful.Lexeme = 'unique') then
-      Exit;
-    if ((PreviousMeaningful.Lexeme = KEYWORD_IS) or
-        (PreviousMeaningful.Lexeme = KEYWORD_SATISFIES)) and
-       Assigned(BeforePrevious) and EndsOperand(BeforePrevious) then
-      Exit;
-    Result := HasLineTerminatorBetween(PreviousMeaningful, Token);
+    Result := (AToken.TokenType = gttIdentifier) and
+      ((AToken.Lexeme = KEYWORD_IS) or
+       (InComputedKey and (AToken.Lexeme = KEYWORD_SATISFIES)));
   end;
 
   // A statement keyword after a complete type is the next statement, its
   // semicolon missing: `const v = x as Foo` and then `return v;`. `new` after
-  // `abstract` on the line before is a constructor type.
+  // `abstract` does not reach here because TypeTokenEndsType leaves `abstract`
+  // open before `new`.
   function StartsStatement: Boolean;
   begin
     case Token.TokenType of
       gttConst, gttLet, gttVar, gttClass, gttEnum, gttFunction, gttReturn,
       gttIf, gttElse, gttFor, gttWhile, gttDo, gttSwitch, gttCase, gttDefault,
       gttBreak, gttContinue, gttThrow, gttTry, gttCatch, gttFinally,
-      gttImport, gttExport, gttWith, gttDelete, gttSuper, gttTypeof, gttVoid:
-        Result := True;
+      gttImport, gttExport, gttWith, gttDelete, gttSuper, gttTypeof, gttVoid,
       gttNew:
-        Result := not ((PreviousMeaningful.TokenType = gttIdentifier) and
-          (PreviousMeaningful.Lexeme = 'abstract'));
+        Result := True;
     else
       Result := False;
     end;
@@ -12473,9 +13179,12 @@ var
 
 begin
   AngleDepth := 0;
+  ComputedKeyDepth := 0;
+  LastClosedParenOpenIndex := -1;
+  LastClosedParenCloseIndex := -1;
   PreviousMeaningful := nil;
-  BeforePrevious := nil;
   OpenBrackets := nil;
+  OpenTokenIndex := nil;
   MemberTypeOpen := nil;
   OpenCount := 0;
   ClosedTypeArguments := False;
@@ -12484,38 +13193,24 @@ begin
   begin
     Token := FTokens[I];
 
-    // Whether the type so far is complete at PreviousMeaningful: a name, a
-    // literal or `void`, a closing bracket, or the '>' of a type argument
-    // list. A word that takes an operand (`keyof`, `new`, `typeof`, ...)
-    // leaves it open, and so does the '>' that closes type parameters:
-    // `<T>(x: T) => T`. After a '.' every word is the name of a member,
-    // `Shapes.default` and `ns.keyof` included, and after `typeof` the name
-    // of what the type query reads, `typeof is`.
-    PreviousFollowsDot := Assigned(BeforePrevious) and
-      (BeforePrevious.TokenType = gttDot);
-    PreviousIsQueried := Assigned(BeforePrevious) and
-      (BeforePrevious.TokenType = gttTypeof) and
-      (PreviousMeaningful.TokenType <> gttImport);
-    PreviousEndsType := Assigned(PreviousMeaningful) and
-      (((PreviousFollowsDot or PreviousIsQueried) and
-        IsIdentifierNameToken(PreviousMeaningful.TokenType)) or
-       (not PreviousFollowsDot and
-        ((IsTypeOperandToken(PreviousMeaningful) and
-          (not IsTypeConnectorToken(PreviousMeaningful) or
-           OperatorWordIsName)) or
-         (PreviousMeaningful.TokenType = gttVoid))) or
-       (PreviousMeaningful.TokenType in [gttRightParen, gttRightBracket,
-         gttRightBrace, gttTemplate, gttTemplateTail]) or
-       ((PreviousMeaningful.TokenType in [gttGreater, gttRightShift,
-          gttUnsignedRightShift]) and ClosedTypeArguments));
+    // Whether the type so far is complete at PreviousMeaningful; see
+    // TypeTokenEndsType and TypeTokenExpectsOperand.
+    InTypeParameters := (OpenCount > 0) and
+      (OpenBrackets[OpenCount - 1] = obTypeParameters);
+    PreviousEndsType := TypeTokenEndsType(I - 1, AStartIndex, Token,
+      ClosedTypeArguments, InTypeParameters, LastClosedParenCloseIndex,
+      LastClosedParenOpenIndex);
 
     // A line break after a complete type ends an object type's member, as a
     // ';' does, unless the next line goes on with the type: `{ a: Foo` and
-    // then `| Bar }`.
+    // then `| Bar }`, or `asserts x` followed by `is T` on the next line.
     if InMemberType and PreviousEndsType and
        HasLineTerminatorBetween(PreviousMeaningful, Token) and
        not TypeOperatorContinuesType(Token) and
-       (Token.TokenType <> gttDot) then
+       (Token.TokenType <> gttDot) and
+       not ((Token.TokenType = gttIdentifier) and
+            (Token.Lexeme = KEYWORD_IS) and
+            IsAssertsTarget(I - 1, AStartIndex)) then
       MemberTypeOpen[OpenCount - 1] := False;
 
     case Token.TokenType of
@@ -12528,7 +13223,7 @@ begin
         if AInExpression then
         begin
           Inc(AngleDepth, 2);
-          if PreviousEndsType then
+          if PreviousEndsType and not (InObjectType and not InMemberType) then
             Open(obTypeArguments)
           else
             Open(obTypeParameters);
@@ -12548,7 +13243,9 @@ begin
       gttLess:
       begin
         Inc(AngleDepth);
-        if PreviousEndsType then
+        // Before a member's ':' inside an object type (`m<out T>(): T`), '<'
+        // opens the signature's type parameter list rather than type arguments.
+        if PreviousEndsType and not (InObjectType and not InMemberType) then
           Open(obTypeArguments)
         else
           Open(obTypeParameters);
@@ -12627,13 +13324,14 @@ begin
     // statement keyword there is the next statement too. A computed key holds
     // an expression, so inside one only two operands side by side are
     // refused.
-    if Assigned(PreviousMeaningful) and IsTypeOperandToken(Token) and
-       not IsTypeConnectorToken(Token) and not StartsNextMember and
+    if Assigned(PreviousMeaningful) and PreviousEndsType and
+       IsTypeOperandToken(Token) and
+       not IsInfixOperandKeyword(Token) and not StartsNextMember and
        not (IsComputedKeyPrefixOperator(PreviousMeaningful, Token) and
             InComputedKey) and
-       ((PreviousEndsType and not InComputedKey) or
+       (not InComputedKey or
         (IsTypeOperandToken(PreviousMeaningful) and
-         not IsTypeConnectorToken(PreviousMeaningful))) then
+         not IsInfixOperandKeyword(PreviousMeaningful))) then
       RaiseUnexpectedAfterType(SSuggestTypeSyntaxOperator);
 
     // A template literal is a literal too, and erasing one erases the code
@@ -12645,32 +13343,7 @@ begin
        not InComputedKey then
       RaiseUnexpectedAfterType(SSuggestStatementAfterType);
 
-    BeforePrevious := PreviousMeaningful;
     PreviousMeaningful := Token;
-  end;
-end;
-
-// True when AToken cannot end a type, so whatever follows it is still part
-// of the same type expression. Used to tell a structured type operand apart
-// from the '{' that opens a function body: in `(): string | { a: number } {`
-// the first '{' follows a '|' and continues the union, while the second follows
-// a complete type and starts the body.
-function TypeOperatorExpectsOperand(const AToken: TGocciaToken): Boolean;
-begin
-  case AToken.TokenType of
-    // gttTypeof opens a type query (`typeof source`), so the operand may sit on
-    // the next line just like the operand of any other type operator.
-    gttBitwiseOr, gttBitwiseAnd, gttArrow, gttExtends, gttQuestion, gttColon,
-    gttTypeof:
-      Result := True;
-    gttIdentifier:
-      Result := (AToken.Lexeme = KEYWORD_KEYOF) or
-        (AToken.Lexeme = KEYWORD_READONLY) or
-        (AToken.Lexeme = KEYWORD_INFER) or
-        (AToken.Lexeme = KEYWORD_ASSERTS) or
-        (AToken.Lexeme = KEYWORD_IS);
-  else
-    Result := False;
   end;
 end;
 
@@ -12684,7 +13357,7 @@ end;
       | 'names'
       | 'functions';
 
-  The mirror of TypeOperatorExpectsOperand above, which answers the same
+  The mirror of TypeTokenExpectsOperand above, which answers the same
   question about the token *before* the break. }
 function TypeOperatorContinuesType(const AToken: TGocciaToken): Boolean;
 begin
@@ -12699,6 +13372,29 @@ begin
     (AName = 'number') or (AName = 'bigint') or (AName = 'boolean') or
     (AName = 'string') or (AName = 'symbol') or (AName = 'object') or
     (AName = 'undefined') or (AName = 'intrinsic');
+end;
+
+// Whether a preceding token in an asserted type can take a '<...>' type
+// argument list (as opposed to starting a relational '<' comparison).
+function TokenTakesTypeArguments(const AToken: TGocciaToken;
+  const AOpenerFollowsImport: Boolean): Boolean;
+begin
+  case AToken.TokenType of
+    gttRightBracket, gttRightBrace, gttGreater, gttRightShift,
+    gttUnsignedRightShift, gttNumber, gttBigInt, gttString, gttTemplate,
+    gttTemplateTail, gttTrue, gttFalse, gttNull, gttVoid, gttThis:
+      Result := False;
+    // An import type takes type arguments after its ')': `import("m")<T>`.
+    gttRightParen:
+      Result := AOpenerFollowsImport;
+    // `intrinsic` is a keyword only as the whole body of a type alias; as a
+    // type name it takes type arguments like any other.
+    gttIdentifier:
+      Result := (AToken.Lexeme = KEYWORD_INTRINSIC) or
+        not IsPrimitiveTypeName(AToken.Lexeme);
+  else
+    Result := True;
+  end;
 end;
 
 { Collects an annotation and then checks what it collected. The scan itself is
@@ -13288,15 +13984,13 @@ var
   Depth: Integer;
   // The type argument lists open among the Depth brackets
   AngleDepth: Integer;
-  I: Integer;
+  StartIndex, PreviousIndex, I: Integer;
   TemplateStart: Integer;
   TokenType: TGocciaTokenType;
   IsTerminator: Boolean;
   ContinuesType: Boolean;
-  // The last token of the type collected so far, and the one before it.
-  PreviousTypeToken, BeforePreviousTypeToken: TGocciaToken;
-  // PreviousTypeToken belongs to a type query: its `typeof`, or the entity
-  // name after it, `typeof a.b`.
+  // Previous token belongs to a type query: its `typeof`, or the entity name
+  // after it, `typeof a.b`.
   InTypeQuery: Boolean;
   // The current token names a member: a word after a '.'.
   IsMemberName: Boolean;
@@ -13333,18 +14027,6 @@ var
         [rfReplaceAll]), '"', '\"', [rfReplaceAll]) + '"';
   end;
 
-  { PreviousTypeToken is a name, whatever it spells: a member after a '.', or a
-    part of the entity a type query names. `obj.keyof` and the `number` of
-    `typeof number` are names, not a type operator and a predefined type. }
-  function PreviousIsName: Boolean;
-  begin
-    Result := Assigned(PreviousTypeToken) and
-      ((Assigned(BeforePreviousTypeToken) and
-        (BeforePreviousTypeToken.TokenType = gttDot)) or
-       (InTypeQuery and
-        not (PreviousTypeToken.TokenType in [gttTypeof, gttDot])));
-  end;
-
   { Whether a '<' or '<<' after the type collected so far opens type arguments
     or a generic function type. As in TypeScript, a predefined type such as
     `number`, a literal and a closing bracket take no type arguments, so after
@@ -13354,14 +14036,15 @@ var
   function OpensAngle: Boolean;
   var
     OnNameLine: Boolean;
+    PreviousToken: TGocciaToken;
   begin
     Result := True;
-    if not Assigned(PreviousTypeToken) then
+    if PreviousIndex < StartIndex then
       Exit;
     // Type arguments start on the line of the name they follow, as in
     // TypeScript: a '<' on the next line is the operator.
     OnNameLine := not HasLineTerminatorBeforePeek;
-    if PreviousIsName then
+    if IsTypeEntityOrMemberName(PreviousIndex, StartIndex) then
     begin
       // A type query takes its type arguments from a '<' alone, as in
       // TypeScript, so a '<<' after one is the shift: `v as typeof x << 2`.
@@ -13369,20 +14052,15 @@ var
         not (InTypeQuery and (TokenType = gttLeftShift));
       Exit;
     end;
-    case PreviousTypeToken.TokenType of
-      gttRightBracket, gttRightBrace, gttGreater, gttRightShift,
-      gttUnsignedRightShift, gttNumber, gttBigInt, gttString, gttTemplate,
-      gttTemplateTail, gttTrue, gttFalse, gttNull, gttVoid, gttThis:
-        Result := False;
-      // An import type takes type arguments after its ')': `import("m")<T>`.
-      gttRightParen:
-        Result := OpenerFollowsImport and OnNameLine;
-      // `intrinsic` is a keyword only as the whole body of a type alias; as a
-      // type name it takes type arguments like any other.
-      gttIdentifier:
-        Result := ((PreviousTypeToken.Lexeme = KEYWORD_INTRINSIC) or
-          not IsPrimitiveTypeName(PreviousTypeToken.Lexeme)) and
-          (OnNameLine or TypeOperatorExpectsOperand(PreviousTypeToken));
+    PreviousToken := FTokens[PreviousIndex];
+    Result := TokenTakesTypeArguments(PreviousToken, OpenerFollowsImport);
+    if Result then
+    begin
+      if PreviousToken.TokenType = gttRightParen then
+        Result := OnNameLine
+      else if PreviousToken.TokenType = gttIdentifier then
+        Result := OnNameLine or
+          TypeTokenExpectsOperand(PreviousIndex, StartIndex, Peek);
     end;
   end;
 
@@ -13392,9 +14070,8 @@ var
     After a complete type it subtracts: `x as number - 1`. }
   function SignsLiteralType: Boolean;
   begin
-    Result := (not Assigned(PreviousTypeToken) or
-      (not PreviousIsName and
-       TypeOperatorExpectsOperand(PreviousTypeToken))) and
+    Result := ((PreviousIndex < StartIndex) or
+      TypeTokenExpectsOperand(PreviousIndex, StartIndex, Peek)) and
       (CheckNext(gttNumber) or CheckNext(gttBigInt));
   end;
 
@@ -13403,12 +14080,15 @@ var
     its own, as in TypeScript: `T extends infer U extends number ? U : never`
     is one conditional type. }
   function OpensConditionalType: Boolean;
+  var
+    BeforePreviousIndex: Integer;
   begin
+    BeforePreviousIndex := PreviousIndex - 1;
     Result := not ((PendingExtends > 0) and
-      Assigned(BeforePreviousTypeToken) and
-      (BeforePreviousTypeToken.TokenType = gttIdentifier) and
-      (BeforePreviousTypeToken.Lexeme = KEYWORD_INFER) and
-      (PreviousTypeToken.TokenType = gttIdentifier));
+      (BeforePreviousIndex >= StartIndex) and
+      (FTokens[BeforePreviousIndex].TokenType = gttIdentifier) and
+      (FTokens[BeforePreviousIndex].Lexeme = KEYWORD_INFER) and
+      (FTokens[PreviousIndex].TokenType = gttIdentifier));
   end;
 
   { Whether the `=>` at the current token belongs to a function or constructor
@@ -13429,10 +14109,9 @@ var
 
 begin
   Result := '';
+  StartIndex := FCurrent;
   Depth := 0;
   AngleDepth := 0;
-  PreviousTypeToken := nil;
-  BeforePreviousTypeToken := nil;
   InTypeQuery := False;
   PendingExtends := 0;
   OpenConditionals := 0;
@@ -13464,62 +14143,51 @@ begin
       Break;
     end;
 
+    PreviousIndex := FCurrent - 1;
+    if AInExpression then
+      LookAheadGoal := glgInputElementDiv
+    else
+      LookAheadGoal := DefaultLexicalGoal;
     // A word after a '.' names a member, whatever it spells, so it ends
-    // nothing and starts nothing: `ns.extends`, `obj.is`, `obj.in`.
-    IsMemberName := Assigned(PreviousTypeToken) and
-      (PreviousTypeToken.TokenType = gttDot) and
-      IsIdentifierNameToken(TokenType);
+    // nothing and starts nothing: `ns.extends`, `obj.is`, `obj.in`. Under ASI
+    // a '.' that ends a line names no member when the next line starts a
+    // statement of its own (`let v: typeof shapes.` / `let unit = 2`), so it
+    // falls through to TypeContinuesAcrossLineBreak below.
+    IsMemberName := (PreviousIndex >= StartIndex) and
+      (FTokens[PreviousIndex].TokenType = gttDot) and
+      IsIdentifierNameToken(TokenType) and
+      not ((Depth = 0) and NextLineStartsStatementAfterDot(LookAheadGoal));
     OpenedConditionalQuestion := False;
     ClosedConditionalColon := False;
-    // Under ASI a '.' that ends a line names no member when the next line is
-    // a statement of its own: `let v: typeof shapes.` / `let unit = 2`.
-    if IsMemberName and (Depth = 0) then
-    begin
-      if AInExpression then
-        LookAheadGoal := glgInputElementDiv
-      else
-        LookAheadGoal := DefaultLexicalGoal;
-      if NextLineStartsStatementAfterDot(LookAheadGoal) then
-        Exit;
-    end;
 
     if (Depth = 0) and not IsMemberName then
     begin
-      if TokenType = gttIdentifier then
+      if (TokenType = gttIdentifier) and (PreviousIndex >= StartIndex) and
+         not TypeTokenExpectsOperand(PreviousIndex, StartIndex, Peek) then
       begin
         if (AContextualTerminator <> '') and
            (Peek.Lexeme = AContextualTerminator) then
           Exit;
-        if (Result <> '') and
-           (ASecondaryContextualTerminator <> '') and
+        if (ASecondaryContextualTerminator <> '') and
            (Peek.Lexeme = ASecondaryContextualTerminator) then
           Exit;
-        if (Result <> '') and (ACompleteTypeTerminator <> '') and
-           (Peek.Lexeme = ACompleteTypeTerminator) and
-           (PreviousIsName or
-            not TypeOperatorExpectsOperand(PreviousTypeToken)) then
+        if (ACompleteTypeTerminator <> '') and
+           (Peek.Lexeme = ACompleteTypeTerminator) then
           Exit;
       end;
 
       // Under ASI a line break ends the annotation once the collected type is
-      // complete. An annotation without an initializer has no terminator on its
-      // own line, so without this the collector runs into the next statement:
-      // `let v: number` / newline / `v = 5` collected "number v" and then took
-      // the next line's assignment as the declaration's initializer. A break
-      // after a type operator ('|', '&', '=>', ...) still continues the type,
-      // and so does a break *before* one, which is how TypeScript formats a
-      // multi-line union: each member's '|' leads its own line. So does a break
-      // before the '.' of a qualified name; a break after one is handled at
-      // IsMemberName when a word follows, and ends the type here otherwise.
-      if FAutomaticSemicolonInsertion and (Result <> '') and
-         HasLineTerminatorBeforePeek and Assigned(PreviousTypeToken) and
-         not TypeOperatorExpectsOperand(PreviousTypeToken) and
-         not TypeOperatorContinuesType(Peek) and
+      // complete. See TypeContinuesAcrossLineBreak for the shared continuation
+      // rule (operators expecting an operand, leading infix operators, and the
+      // '.' of a qualified name on either side of the break). After `asserts x`
+      // or `asserts this`, TypeScript also allows `is` on the next line.
+      if FAutomaticSemicolonInsertion and
+         HasLineTerminatorBeforePeek and
          not ((FunctionTypeStage = ftsAfterAssertsTarget) and
               (TokenType = gttIdentifier) and
               (Peek.Lexeme = KEYWORD_IS)) and
-         not ContinuesQualifiedTypeName(PreviousTypeToken, PreviousIsName,
-           OpenerFollowsImport) then
+         not TypeContinuesAcrossLineBreak(PreviousIndex, StartIndex,
+           OpenerFollowsImport, LookAheadGoal) then
         Exit;
 
       IsTerminator := False;
@@ -13533,13 +14201,14 @@ begin
       // so far is complete — at the start of the annotation, and after a type
       // operator such as '|', '&' or '=>', it is a structured type instead.
       ContinuesType := AAllowInitialObjectType and (TokenType = gttLeftBrace) and
-        ((Result = '') or
-         (Assigned(PreviousTypeToken) and
-          TypeOperatorExpectsOperand(PreviousTypeToken)));
+        ((PreviousIndex < StartIndex) or
+         TypeTokenExpectsOperand(PreviousIndex, StartIndex, Peek));
       // A caller that ends the type at these operators still has to let the
       // type's own use of them through: type arguments, the '?' and ':' of a
       // conditional type, `T extends U ? X : Y`, the sign of a negative
-      // literal type, and the '=>' of a function or constructor type.
+      // literal type, `as` when it names the type itself or follows a type
+      // operator (`typeof as`, `T | as`), and the '=>' of a function or
+      // constructor type.
       if IsTerminator and not ContinuesType then
         case TokenType of
           gttLess, gttLeftShift:
@@ -13550,6 +14219,9 @@ begin
             ContinuesType := OpenConditionals > 0;
           gttMinus:
             ContinuesType := SignsLiteralType;
+          gttAs:
+            ContinuesType := (PreviousIndex < StartIndex) or
+              TypeTokenExpectsOperand(PreviousIndex, StartIndex, Peek);
           gttArrow:
             ContinuesType := ContinuesFunctionType;
         end;
@@ -13596,8 +14268,6 @@ begin
         AppendLexeme('`' + StringReplace(StringReplace(
           LiteralTypeText(FTokens[TemplateStart], FTokens[FCurrent - 1]),
           '\', '\\', [rfReplaceAll]), '`', '\`', [rfReplaceAll]) + '`');
-        PreviousTypeToken := FTokens[FCurrent - 1];
-        BeforePreviousTypeToken := nil;
         InTypeQuery := False;
       end;
       Continue;
@@ -13607,8 +14277,8 @@ begin
     if WasAtTopLevel then
     begin
       Opener := Peek;
-      OpenerFollowsImport := Assigned(PreviousTypeToken) and
-        (PreviousTypeToken.TokenType = gttImport);
+      OpenerFollowsImport := (PreviousIndex >= StartIndex) and
+        (FTokens[PreviousIndex].TokenType = gttImport);
     end;
     case TokenType of
       gttLeftParen: Inc(Depth);
@@ -13764,11 +14434,10 @@ begin
 
     if InTypeQuery then
       InTypeQuery := (TokenType = gttDot) or
-        (PreviousTypeToken.TokenType in [gttTypeof, gttDot])
+        ((PreviousIndex >= StartIndex) and
+         (FTokens[PreviousIndex].TokenType in [gttTypeof, gttDot]))
     else
       InTypeQuery := (TokenType = gttTypeof) and not IsMemberName;
-    BeforePreviousTypeToken := PreviousTypeToken;
-    PreviousTypeToken := Peek;
     if TokenType = gttString then
       AppendLexeme(LiteralTypeText(Peek, Peek))
     else
@@ -15273,10 +15942,104 @@ begin
   end;
 end;
 
-procedure TGocciaParser.SkipUntilSemicolon;
+procedure TGocciaParser.SkipUntilSemicolon(const AMode: TSkipSemicolonMode);
+type
+  TSkipTypeKind = (
+    stkNone,
+    stkAnnotation,
+    stkTypeParameters,
+    stkArrowReturnType,
+    stkAssertion
+  );
 var
-  Depth: Integer;
-  OpenerFollowsImport: Boolean;
+  StartIndex, TypeAngleDepth, TypeStartIndex, TernaryDepth: Integer;
+  AssertionExtends, ClosingAngles, LastTopParenStart: Integer;
+  TypeKind: TSkipTypeKind;
+  OpenerFollowsImport, InInitializer, IsAssertionKeyword: Boolean;
+  ClosedTypeArguments: Boolean;
+  ScanState: TScanLexicalState;
+  CurrentType: TGocciaTokenType;
+
+  // Enters a tracked top-level type position starting at the next token.
+  procedure EnterTypePosition(const AKind: TSkipTypeKind;
+    const AAngleDepth: Integer = 0);
+  begin
+    TypeKind := AKind;
+    TypeAngleDepth := AAngleDepth;
+    AssertionExtends := 0;
+    LastTopParenStart := -1;
+    TypeStartIndex := FCurrent + 1;
+  end;
+
+  // Whether the `=>` at Peek belongs to a function or constructor type inside
+  // an arrow function's return type rather than opening the arrow body.
+  function ArrowContinuesFunctionReturnType: Boolean;
+  var
+    BeforeParen: TGocciaToken;
+  begin
+    if (FCurrent <= TypeStartIndex) or
+       (FTokens[FCurrent - 1].TokenType <> gttRightParen) or
+       (LastTopParenStart < TypeStartIndex) or
+       OpenerFollowsImport then
+      Exit(False);
+    if LastTopParenStart > TypeStartIndex then
+    begin
+      BeforeParen := FTokens[LastTopParenStart - 1];
+      if not ((BeforeParen.TokenType in [gttArrow, gttNew, gttGreater,
+               gttRightShift, gttUnsignedRightShift, gttExtends, gttQuestion,
+               gttColon]) or
+              ((BeforeParen.TokenType = gttIdentifier) and
+               (BeforeParen.Lexeme = KEYWORD_IS))) then
+        Exit(False);
+    end;
+    Result := IsFunctionTypeParameterList(LastTopParenStart + 1, FCurrent - 2);
+  end;
+
+  // Whether ATokenType on a new line continues a preceding expression as a
+  // binary, assignment, conditional or comma operator (not unary prefix
+  // operators, `=>`, or postfix call/member/template openers).
+  function TokenContinuesBinaryExpression(
+    const ATokenType: TGocciaTokenType): Boolean;
+  begin
+    case ATokenType of
+      gttNot, gttBitwiseNot, gttTypeof, gttVoid, gttDelete, gttNew,
+      gttSpread, gttArrow:
+        Result := False;
+    else
+      Result := TokenRequiresFollowingOperand(ATokenType);
+    end;
+  end;
+
+  // Token-level line-break continuation for skipped statements and a skipped
+  // `var` outside real type positions: continues after an operator expecting
+  // an operand (via ScanState, excluding restricted-production keywords and
+  // adding optional chaining), across a member '.', or (inside an
+  // initializer/expression) before a binary/assignment/conditional operator,
+  // '.', '?.', '(', '[' or a template literal. TypeScript operator words
+  // (`keyof`, `readonly`, `infer`, `unique`, `abstract`, `asserts`, `is`) are
+  // treated as ordinary identifiers.
+  function StatementContinuesAcrossLineBreak(
+    const AInExpression: Boolean): Boolean;
+  var
+    PreviousToken: TGocciaToken;
+  begin
+    if FCurrent < 1 then
+      Exit(False);
+    PreviousToken := FTokens[FCurrent - 1];
+    if PreviousToken.TokenType = gttDot then
+      Exit(DotContinuesAcrossLineBreak(DefaultLexicalGoal));
+    if not AInExpression then
+      Exit((PreviousToken.TokenType = gttVar) or
+        (Peek.TokenType in [gttAssign, gttColon]));
+    if (PreviousToken.TokenType = gttOptionalChaining) or
+       ((FCurrent > StartIndex) and ScanState.NeedsOperand and
+        not (PreviousToken.TokenType in [gttReturn, gttThrow, gttBreak,
+          gttContinue])) then
+      Exit(True);
+    Result := (Peek.TokenType in [gttLeftParen, gttLeftBracket, gttDot,
+      gttOptionalChaining, gttTemplate, gttTemplateHead]) or
+      TokenContinuesBinaryExpression(Peek.TokenType);
+  end;
 
   // A line break ends the skipped statement under ASI — except where a
   // semicolon could not legally be inserted anyway. Since '<' and '>' are not
@@ -15319,69 +16082,270 @@ var
   // collector's type does (CollectTypeAnnotationTokens).
   function IsAutomaticSemicolonPoint: Boolean;
   var
-    PreviousIsName: Boolean;
+    PreviousToken: TGocciaToken;
   begin
-    // Previous is a member after a '.', or the entity of a type query.
-    PreviousIsName := (FCurrent >= 2) and
-      (FTokens[FCurrent - 2].TokenType in [gttTypeof, gttDot]);
-    Result := FAutomaticSemicolonInsertion and HasLineTerminatorBeforePeek and
-      not (Previous.TokenType in [gttLess, gttComma, gttAssign]) and
-      not ((Previous.TokenType = gttDot) and
-        IsIdentifierNameToken(Peek.TokenType) and
-        not NextLineStartsStatementAfterDot(DefaultLexicalGoal)) and
-      not TypeOperatorExpectsOperand(Previous) and
-      not (Peek.TokenType in [gttGreater, gttRightShift,
-        gttUnsignedRightShift]) and
-      not TypeOperatorContinuesType(Peek) and
-      not ContinuesQualifiedTypeName(Previous, PreviousIsName,
-        OpenerFollowsImport);
+    if not FAutomaticSemicolonInsertion or not HasLineTerminatorBeforePeek or
+       (FCurrent < 1) then
+      Exit(False);
+    PreviousToken := FTokens[FCurrent - 1];
+    if (PreviousToken.TokenType in [gttLess, gttComma, gttAssign]) or
+       (Peek.TokenType in [gttGreater, gttRightShift,
+         gttUnsignedRightShift]) then
+      Exit(False);
+    if AMode = ssmTypeDeclaration then
+      Exit((FCurrent = StartIndex) or
+        not TypeContinuesAcrossLineBreak(FCurrent - 1, TypeStartIndex,
+          OpenerFollowsImport, DefaultLexicalGoal));
+    if AMode = ssmAmbientDeclaration then
+    begin
+      if TypeKind <> stkNone then
+        Result := not ((TypeKind = stkAnnotation) and
+            (Peek.TokenType = gttAssign)) and
+          not TypeContinuesAcrossLineBreak(FCurrent - 1, TypeStartIndex,
+            OpenerFollowsImport, DefaultLexicalGoal)
+      else
+        Result := not ((PreviousToken.TokenType in [gttLet, gttConst, gttVar,
+            gttFunction]) or (Peek.TokenType in [gttAssign, gttColon]));
+      Exit;
+    end;
+    if TypeKind <> stkNone then
+    begin
+      if (TypeKind = stkAnnotation) and (Peek.TokenType = gttAssign) then
+        Exit(False);
+      if TypeContinuesAcrossLineBreak(FCurrent - 1, TypeStartIndex,
+           OpenerFollowsImport, glgInputElementDiv) then
+        Exit(False);
+      if (TypeKind = stkAssertion) and
+         TokenContinuesBinaryExpression(Peek.TokenType) then
+      begin
+        TypeKind := stkNone;
+        Exit(False);
+      end;
+      Exit(True);
+    end;
+    Result := not StatementContinuesAcrossLineBreak(
+      (AMode = ssmStatement) or InInitializer);
   end;
 
 begin
-  Depth := 0;
+  StartIndex := FCurrent;
+  TypeAngleDepth := 0;
+  TypeStartIndex := FCurrent;
+  TernaryDepth := 0;
+  AssertionExtends := 0;
+  LastTopParenStart := -1;
+  TypeKind := stkNone;
   OpenerFollowsImport := False;
-  while not IsAtEnd do
-  begin
-    if (Depth = 0) and Check(gttRightBrace) then
-      Exit;
-    if (Depth = 0) and IsAutomaticSemicolonPoint then
-      Exit;
-
-    // Skip template literals whole so a substitution's closing '}' is not
-    // miscounted as a structural brace (see SkipTemplateLiteral).
-    if Check(gttTemplateHead) or Check(gttTemplate) then
+  InInitializer := False;
+  InitScanLexicalState(ScanState);
+  try
+    while True do
     begin
-      SkipTemplateLiteral;
-      Continue;
-    end;
+      // Choose the lexical goal from ScanState so '/' divides after a complete
+      // operand (including a same-line non-null '!') inside skipped expressions
+      // and brackets, while keeping the default RegExp goal at top level
+      // outside initializers/statements so an ASI exit never turns a leading
+      // regex on the next statement into division.
+      if ScanState.NeedsOperand or
+         ((FScanBracketTop = ScanState.StackBase) and
+          not (((AMode = ssmStatement) or
+                ((AMode = ssmVarDeclaration) and InInitializer)) and
+               (TypeKind in [stkNone, stkAssertion]))) then
+        CurrentType := PeekWithLexicalGoal(glgInputElementRegExp).TokenType
+      else
+        CurrentType := PeekWithLexicalGoal(glgInputElementDiv).TokenType;
+      if CurrentType = gttEOF then
+        Break;
 
-    // '<' and '>' are deliberately not counted here. Nothing they can enclose
-    // needs protection from the ';' / '}' terminators (a type argument list
-    // holds no bare ';', and any ';' inside a mapped type is already covered by
-    // the brace depth), while counting them desynchronises the skip on ordinary
-    // relational expressions: `var x = a < b;` would leave Depth at 1 and run
-    // the skip past its own statement.
-    case Peek.TokenType of
-      gttLeftParen, gttLeftBracket, gttLeftBrace:
-        begin
-          // The '(' of an import type, `import("m")`, whose ')' a member's
-          // '.' may follow on the next line.
-          if Depth = 0 then
-            OpenerFollowsImport := Check(gttLeftParen) and
-              (Previous.TokenType = gttImport);
-          Inc(Depth);
-        end;
-      gttRightParen, gttRightBracket, gttRightBrace: Dec(Depth);
-      gttSemicolon:
-        if Depth = 0 then
+      if FScanBracketTop = ScanState.StackBase then
+      begin
+        if (CurrentType = gttRightBrace) or IsAutomaticSemicolonPoint then
+          Exit;
+        if CurrentType = gttSemicolon then
         begin
           Advance;
           Exit;
         end;
+      end;
+
+      // Skip template literals whole so a substitution's closing '}' is not
+      // miscounted as a structural brace (see SkipTemplateLiteral).
+      if CurrentType in [gttTemplateHead, gttTemplate] then
+      begin
+        SkipTemplateLiteral;
+        FinishScanTemplate(ScanState);
+        Continue;
+      end;
+
+      // Track real type positions at top level inside skipped ambient
+      // declarations (`declare let/const/var/function`) and skipped `var`
+      // statements so binding names and initializers do not use the type rule
+      // while annotations, type parameters, `as`/`satisfies` types and arrow
+      // return types still do.
+      ClosedTypeArguments := False;
+      if (FScanBracketTop = ScanState.StackBase) and
+         (AMode in [ssmAmbientDeclaration, ssmVarDeclaration]) then
+      begin
+        if TypeKind <> stkNone then
+        begin
+          case CurrentType of
+            gttLess:
+              if (TypeKind = stkAssertion) and (TypeAngleDepth = 0) and
+                 (FCurrent > TypeStartIndex) and
+                 (HasLineTerminatorBeforePeek or
+                  not TokenTakesTypeArguments(FTokens[FCurrent - 1],
+                    OpenerFollowsImport)) then
+                TypeKind := stkNone
+              else
+                Inc(TypeAngleDepth);
+            gttGreater, gttRightShift, gttUnsignedRightShift,
+            gttGreaterEqual, gttRightShiftAssign, gttUnsignedRightShiftAssign:
+              begin
+                case CurrentType of
+                  gttGreater, gttGreaterEqual: ClosingAngles := 1;
+                  gttRightShift, gttRightShiftAssign: ClosingAngles := 2;
+                else
+                  ClosingAngles := 3;
+                end;
+                if TypeAngleDepth = 0 then
+                begin
+                  if TypeKind = stkAssertion then
+                    TypeKind := stkNone;
+                end
+                else
+                begin
+                  ClosedTypeArguments := (TypeKind = stkAssertion) and
+                    (TypeAngleDepth = ClosingAngles) and
+                    (CurrentType in [gttGreater, gttRightShift,
+                      gttUnsignedRightShift]);
+                  Dec(TypeAngleDepth, ClosingAngles);
+                  if TypeAngleDepth <= 0 then
+                  begin
+                    TypeAngleDepth := 0;
+                    if CurrentType in [gttGreaterEqual, gttRightShiftAssign,
+                       gttUnsignedRightShiftAssign] then
+                    begin
+                      TypeKind := stkNone;
+                      InInitializer := True;
+                    end
+                    else if TypeKind = stkTypeParameters then
+                      TypeKind := stkNone;
+                  end;
+                end;
+              end;
+            gttAssign, gttComma:
+              if TypeAngleDepth = 0 then
+              begin
+                TypeKind := stkNone;
+                InInitializer := CurrentType = gttAssign;
+                TernaryDepth := 0;
+              end;
+            gttArrow:
+              if (TypeKind = stkArrowReturnType) and (TypeAngleDepth = 0) and
+                 not ArrowContinuesFunctionReturnType then
+                TypeKind := stkNone;
+            gttExtends:
+              if (TypeKind = stkAssertion) and (TypeAngleDepth = 0) then
+                Inc(AssertionExtends);
+            gttQuestion:
+              if (TypeKind = stkAssertion) and (TypeAngleDepth = 0) then
+              begin
+                if AssertionExtends > 0 then
+                  Dec(AssertionExtends)
+                else
+                begin
+                  TypeKind := stkNone;
+                  Inc(TernaryDepth);
+                end;
+              end;
+            gttColon:
+              if (TypeKind = stkAssertion) and (TypeAngleDepth = 0) and
+                 (TernaryDepth > 0) then
+              begin
+                TypeKind := stkNone;
+                Dec(TernaryDepth);
+              end;
+          else
+            if (TypeKind = stkAssertion) and (TypeAngleDepth = 0) and
+               (FCurrent > TypeStartIndex) and
+               not TypeTokenExpectsOperand(FCurrent - 1, TypeStartIndex,
+                 Peek) then
+            begin
+              IsAssertionKeyword := (CurrentType = gttAs) or
+                CheckUnescapedIdentifierKeyword(KEYWORD_SATISFIES);
+              if IsAssertionKeyword then
+                EnterTypePosition(stkAssertion)
+              else if not (CurrentType in [gttBitwiseOr, gttBitwiseAnd]) and
+                      TokenContinuesBinaryExpression(CurrentType) then
+                TypeKind := stkNone;
+            end;
+          end;
+        end
+        else if AMode = ssmAmbientDeclaration then
+        begin
+          if CurrentType = gttColon then
+            EnterTypePosition(stkAnnotation)
+          else if CurrentType = gttLess then
+            EnterTypePosition(stkTypeParameters, 1);
+        end
+        else
+        begin
+          IsAssertionKeyword := (CurrentType = gttAs) or
+            CheckUnescapedIdentifierKeyword(KEYWORD_SATISFIES);
+          if IsAssertionKeyword and InInitializer and (FCurrent > 0) and
+             not (FTokens[FCurrent - 1].TokenType in [gttDot,
+               gttOptionalChaining]) and
+             not HasLineTerminatorBeforePeek and
+             not ScanState.NeedsOperand then
+            EnterTypePosition(stkAssertion)
+          else
+            case CurrentType of
+              gttColon:
+                if not InInitializer then
+                  EnterTypePosition(stkAnnotation)
+                else if TernaryDepth > 0 then
+                  Dec(TernaryDepth)
+                else if (FCurrent > 0) and
+                        (FTokens[FCurrent - 1].TokenType = gttRightParen) then
+                  EnterTypePosition(stkArrowReturnType);
+              gttQuestion:
+                if InInitializer then
+                  Inc(TernaryDepth);
+              gttAssign:
+                InInitializer := True;
+              gttComma:
+                begin
+                  InInitializer := False;
+                  TernaryDepth := 0;
+                end;
+            end;
+        end;
+      end;
+
+      // The '(' of an import type, `import("m")`, whose ')' a member's '.'
+      // may follow on the next line, and the top-level '(' whose matching ')'
+      // may precede a function type's '=>' inside an arrow return type.
+      if FScanBracketTop = ScanState.StackBase then
+      begin
+        if CurrentType in [gttLeftParen, gttLeftBracket, gttLeftBrace] then
+          OpenerFollowsImport := (CurrentType = gttLeftParen) and
+            (FCurrent > TypeStartIndex) and
+            (FTokens[FCurrent - 1].TokenType = gttImport);
+        if CurrentType = gttLeftParen then
+          LastTopParenStart := FCurrent
+        else
+          LastTopParenStart := -1;
+      end;
+      AdvanceScanLexicalState(ScanState, CurrentType);
+      if ClosedTypeArguments then
+      begin
+        ScanState.NeedsOperand := False;
+        ScanState.PreviousWasCompleteOperand := True;
+      end;
+      Advance;
     end;
-    if Depth < 0 then
-      Depth := 0;
-    Advance;
+  finally
+    EndScanLexicalState(ScanState);
   end;
 end;
 
@@ -15561,10 +16525,18 @@ begin
   begin
     Advance;
     HasBody := Check(gttEnum);
+    if not HasBody then
+    begin
+      SkipUntilSemicolon(ssmAmbientDeclaration);
+      Exit;
+    end;
   end;
   if not HasBody then
   begin
-    SkipUntilSemicolon;
+    if Check(gttLet) or Check(gttVar) or Check(gttFunction) then
+      SkipUntilSemicolon(ssmAmbientDeclaration)
+    else
+      SkipUntilSemicolon(ssmTypeDeclaration);
     Exit;
   end;
 
@@ -15633,7 +16605,7 @@ begin
   SavedCurrent := FCurrent;
   try
     Advance;
-    Result := Check(gttIdentifier);
+    Result := CheckWithLexicalGoal(gttIdentifier, glgInputElementDiv);
   finally
     RewindTo(SavedCurrent);
   end;
@@ -16162,7 +17134,8 @@ begin
       (AExpr is TGocciaAssignmentExpression) or
       (AExpr is TGocciaDestructuringAssignmentExpression) or
       (AExpr is TGocciaPropertyAssignmentExpression) or
-      (AExpr is TGocciaComputedPropertyAssignmentExpression)) then
+      (AExpr is TGocciaComputedPropertyAssignmentExpression) or
+      (AExpr is TGocciaPrivatePropertyAssignmentExpression)) then
     raise TGocciaSyntaxError.Create('Parenthesized destructuring target',
       AExpr.Line, AExpr.Column, FFileName, FSourceLines,
       SSuggestDestructuringInvalidTarget);
@@ -16390,6 +17363,24 @@ begin
       TGocciaMemberExpressionDestructuringPattern.Create(
         TGocciaMemberExpression(Target), Target.Span),
       TGocciaComputedPropertyAssignmentExpression(AExpr).Value,
+      AExpr.Span);
+  end
+  else if AExpr is TGocciaPrivatePropertyAssignmentExpression then
+  begin
+    // ES2026 §13.15.5 AssignmentElement : DestructuringAssignmentTarget Initializer
+    // obj.#prop = default  ->  private member expression pattern with default
+    // value. The private member the parser built for the left-hand side is
+    // that pattern, preserving its span, parentheses, and type assertions.
+    Target := TGocciaPrivatePropertyAssignmentExpression(AExpr).Target;
+    if not (Target is TGocciaPrivateMemberExpression) then
+      Target := TGocciaPrivateMemberExpression.Create(
+        TGocciaPrivatePropertyAssignmentExpression(AExpr).ObjectExpr,
+        TGocciaPrivatePropertyAssignmentExpression(AExpr).PrivateName,
+        AExpr.Span);
+    Result := TGocciaAssignmentDestructuringPattern.Create(
+      TGocciaPrivateMemberExpressionDestructuringPattern.Create(
+        TGocciaPrivateMemberExpression(Target), Target.Span),
+      TGocciaPrivatePropertyAssignmentExpression(AExpr).Value,
       AExpr.Span);
   end
   else

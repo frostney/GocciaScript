@@ -379,6 +379,12 @@ jobs:
             -obuild/consecutive-engines-gcstress-test scripts/engine/consecutive-engines-gcstress-test.pas
           timeout 120 build/consecutive-engines-gcstress-test
 
+      - name: Set-up leaves no intrinsic or host global young, and a local copy of each survives the first collection
+        run: |
+          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+            -obuild/intrinsics-tenured-test scripts/engine/intrinsics-tenured-test.pas
+          timeout 120 build/intrinsics-tenured-test
+
       - name: A fetch POST holds its body once more while the request starts, for every kind of body
         run: |
           fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
@@ -390,6 +396,12 @@ jobs:
           fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
             -obuild/new-field-init-collection-test scripts/engine/new-field-init-collection-test.pas
           timeout 120 build/new-field-init-collection-test
+
+      - name: Proxy getOwnPropertyDescriptor survives a single collection at each of its allocations
+        run: |
+          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+            -obuild/proxy-get-own-property-collection-test scripts/engine/proxy-get-own-property-collection-test.pas
+          timeout 120 build/proxy-get-own-property-collection-test
 
       - name: An embedder keeps compiled modules and a hit runs as a compile from source does
         run: |
@@ -678,6 +690,7 @@ jobs:
           build/engine/goccia.exe --gc-verify scripts/engine/regress/return-dead-registers.js
           build/engine/goccia.exe --gc-verify scripts/engine/regress/callee-dead-registers.js
           build/engine/goccia.exe --gc-verify --unsafe-shadowrealm scripts/engine/regress/error-ctor-proto-moves.js
+          build/engine/goccia.exe --gc-stress --gc-verify scripts/engine/regress/typed-array-reduce-gc.js
 
       - name: A ShadowRealm file, then an ordinary file, in one process
         # A ShadowRealm sets the process-wide MultiRealmAny, so each later file's thread calls natives through

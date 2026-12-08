@@ -2873,23 +2873,26 @@ begin
   Result := True;
 end;
 
+{ ES2026 §20.5.3.4 Error.prototype.toString() }
 function ErrProto_ToString(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
 var N, M, SN, SM: TValue;
 begin
+  { ES2026 §20.5.3.4 steps 1-2: throw TypeError if this is not an Object }
   if not IsObject(Args[0]) then Exit(ThrowTypeError('Error.prototype.toString called on a non-object'));
+  { ES2026 §20.5.3.4 steps 3-4: Get(obj, "name"), then ToString unless undefined }
   if not GetV(Args[0], AtomName, N) then Exit(False);
-  PushRoot(N);
-  if not GetV(Args[0], AtomMessage, M) then begin PopRoots(1); Exit(False); end;
-  PushRoot(M);
-  if RootAt(TempTop - 2) = VUndefined then SN := StrFromUnicode('Error')
-  else if not ToStringV(RootAt(TempTop - 2), SN) then begin PopRoots(2); Exit(False); end;
+  if N = VUndefined then SN := StrFromUnicode('Error')
+  else if not ToStringV(N, SN) then Exit(False);
   PushRoot(SN);
-  if RootAt(TempTop - 2) = VUndefined then SM := MkPtr(AtomOf(''))
-  else if not ToStringV(RootAt(TempTop - 2), SM) then begin PopRoots(3); Exit(False); end;
+  { ES2026 §20.5.3.4 steps 5-6: Get(obj, "message"), then ToString unless undefined }
+  if not GetV(Args[0], AtomMessage, M) then begin PopRoots(1); Exit(False); end;
+  if M = VUndefined then SM := MkPtr(AtomOf(''))
+  else if not ToStringV(M, SM) then begin PopRoots(1); Exit(False); end;
   SN := RootAt(TempTop - 1);
-  PopRoots(3);
-  if StrOf(SM)^.Len = 0 then Res := SN
-  else if StrOf(SN)^.Len = 0 then Res := SM
+  PopRoots(1);
+  { ES2026 §20.5.3.4 steps 7-9: omit ": " when either string is empty }
+  if StrOf(SN)^.Len = 0 then Res := SM
+  else if StrOf(SM)^.Len = 0 then Res := SN
   else Res := StrFromUnicode(StrToUnicode(StrOf(SN)) + ': ' + StrToUnicode(StrOf(SM)));
   Result := True;
 end;

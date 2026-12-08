@@ -1751,6 +1751,7 @@ console.log("A .cjs entry is always a Script (Runner, TestRunner, BenchmarkRunne
       "reexport.cjs": 'export * from "./lib.js";\n',
       "dynamic.cjs": 'import("./lib.js").then((m) => console.log(m.v, this === globalThis));\n',
       "await.cjs": 'const m = await import("./lib.js");\nconsole.log(m.v);\n',
+      "await-division.cjs": "let await = 10;\nawait /= 2;\nlet x = 0;\nawait / (x = 5) / 2;\nlet g = 2;\nconsole.log(await, x, await /x/g);\n",
       "lib.js": 'export const v = "lib";\n',
       "entry.test.cjs": 'const topLevelThis = this;\ntest(".cjs test file is a Script", () => { expect(topLevelThis === globalThis).toBe(true); });\n',
       "export.test.cjs": 'export const x = 1;\ntest("never runs", () => {});\n',
@@ -1815,6 +1816,8 @@ console.log("A .cjs entry is always a Script (Runner, TestRunner, BenchmarkRunne
     const awaited = run(RUNNER, ["await.cjs"]);
     if (awaited.exitCode === 0 || !awaited.output.includes("SyntaxError"))
       throw new Error(`top-level await in a .cjs entry should be a SyntaxError, got exit ${awaited.exitCode}: ${awaited.output}`);
+    expectLine("a .cjs entry parses top-level await before `/` and `/=` as division",
+      run(RUNNER, ["await-division.cjs"]), "5 5 0.5");
 
     const testRun = run(TESTRUNNER, ["entry.test.cjs", "--no-progress"]);
     if (testRun.exitCode !== 0 || !testRun.output.includes("Passed: 1"))
@@ -2913,6 +2916,37 @@ console.log("--max-memory (a small live set collects as the heap grows under a f
     }
   } finally {
     clean(dir);
+  }
+}
+
+console.log("--max-memory (an import refused at the ceiling reports the refusal, not an unknown module)...");
+{
+  // Resolving goccia:jsonl asks the modules prelude's registry, which
+  // allocates. Under a ceiling the host's set-up already nearly fills, that
+  // call is refused, and the lookup used to drop the error and answer "no
+  // such module": the import then failed as a bare specifier that cannot be
+  // resolved. The refusal is the import's error, and keeps its name.
+  const tmp = mkdtemp("goccia-import-refused-");
+  try {
+    const file = join(tmp, "import-jsonl.mjs");
+    writeFileSync(file, 'import * as JSONLNS from "goccia:jsonl";\nconsole.log("loaded", typeof JSONLNS);\n');
+    let refused = 0;
+    for (const maxMemory of [1_048_576, 1_572_864, 2_097_152, 67_108_864]) {
+      const proc = Bun.spawnSync([RUNNER, `--max-memory=${maxMemory}`, file], { stdout: "pipe", stderr: "pipe", timeout: 60_000 });
+      const out = proc.stdout.toString() + proc.stderr.toString();
+      if (out.includes("Cannot resolve bare module specifier"))
+        throw new Error(`An import of goccia:jsonl at --max-memory=${maxMemory} reported an unknown module: ${out}`);
+      if (proc.exitCode === 0) {
+        if (!out.includes("loaded object"))
+          throw new Error(`An import of goccia:jsonl at --max-memory=${maxMemory} exited 0 without loading it: ${out}`);
+      } else if (!out.includes("RangeError")) {
+        throw new Error(`An import of goccia:jsonl at --max-memory=${maxMemory} failed without a RangeError (exit ${proc.exitCode}): ${out}`);
+      } else refused++;
+    }
+    if (refused === 0)
+      throw new Error("No import of goccia:jsonl was refused, so the check proved nothing about a refused lookup");
+  } finally {
+    clean(tmp);
   }
 }
 

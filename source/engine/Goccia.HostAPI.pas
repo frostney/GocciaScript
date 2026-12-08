@@ -2563,22 +2563,23 @@ begin
   if not Result then Err := TakePendingText;
 end;
 
-{ the registered key of a host module (shared.findHostModule) }
-function FindHostModuleKey(const Key: UnicodeString; out Registered: UnicodeString;
-  IncludeBareRegistry: Boolean = False): Boolean;
+{ the registered key of a host module (shared.findHostModule): 1 with Registered, 0 for none, -1 when the lookup
+  threw, its error pending (a memory refusal is one: it is not an answer that the key is unregistered) }
+function LookupHostModuleKey(const Key: UnicodeString; out Registered: UnicodeString;
+  IncludeBareRegistry: Boolean = False): Integer;
 var A: array[0..0] of TValue; R, Lookup: TValue;
 begin
   if Assigned(MockModules) and (MockModules.IndexOfName(string(Key)) >= 0) then
   begin
     Registered := Key;
-    Exit(True);
+    Exit(1);
   end;
   if NativeModuleRegistered(Key) then
   begin
     Registered := Key;
-    Exit(True);
+    Exit(1);
   end;
-  Result := False;
+  Result := 0;
   Lookup := FindHostModuleV;
   if IncludeBareRegistry and not IsObject(Lookup) then
     if not GetV(SharedV, AtomOf('findHostModule'), Lookup) then Exit;
@@ -2586,15 +2587,25 @@ begin
   PushRoot(Lookup);
   try
     A[0] := StrFromUnicode(Key);
-    if CallValue(RootAt(TempTop - 1), SharedV, @A[0], 1, R) and IsString(R) then
+    if not CallValue(RootAt(TempTop - 1), SharedV, @A[0], 1, R) then Result := -1
+    else if IsString(R) then
     begin
       Registered := StrToUnicode(StrOf(R));
-      Result := True;
+      Result := 1;
     end;
-    Pending := VUndefined;
   finally
     PopRoots(1);
   end;
+end;
+
+{ LookupHostModuleKey as a yes or no, for a caller that cannot report an error: one the lookup threw is dropped }
+function FindHostModuleKey(const Key: UnicodeString; out Registered: UnicodeString;
+  IncludeBareRegistry: Boolean = False): Boolean;
+var Found: Integer;
+begin
+  Found := LookupHostModuleKey(Key, Registered, IncludeBareRegistry);
+  if Found < 0 then Pending := VUndefined;
+  Result := Found > 0;
 end;
 
 function IsHostModuleKey(const Key: UnicodeString): Boolean;
@@ -2889,6 +2900,14 @@ begin
   Result := LimitDeadlinePassed or RunAbortRequested;
 end;
 
+{ a host-module lookup that threw (LookupHostModuleKey): the import throws its error }
+function ResolveLookupFailed: Integer;
+begin
+  SetResolveError(Pending);
+  Pending := VUndefined;
+  Result := -2;
+end;
+
 { a resolution that outlived the run's deadline or its abort (a provider download either ended): the run ends as its
   timeout or the abort ends it, past every handler, instead of with the resolution's own error }
 function ResolveTimedOut: Integer;
@@ -2912,16 +2931,24 @@ begin
   { the import() being resolved: its specifier computed or not (the first resolution takes it) }
   Literal := not ImportComputed;
   ImportComputed := False;
-  if FindHostModuleKey(Spec, Resolved) then
-  begin
-    WarnVirtualShadow(Resolved, Spec);
-    Exit(1);
+  { the import throws what the registry lookup threw, a memory refusal among them, rather than reading as no
+    module of that name }
+  case LookupHostModuleKey(Spec, Resolved) of
+    1:
+    begin
+      WarnVirtualShadow(Resolved, Spec);
+      Exit(1);
+    end;
+    -1: Exit(ResolveLookupFailed);
   end;
   { a relative specifier in a virtual module resolves against its address, hierarchically }
   if IsRelativeSpecifier(Spec) and (Referrer <> '') and IsVirtualKey(Referrer) then
   begin
     Candidate := ResolveRelativeVirtualAddress(Spec, Referrer);
-    if FindHostModuleKey(Candidate, Resolved) then Exit(1);
+    case LookupHostModuleKey(Candidate, Resolved) of
+      1: Exit(1);
+      -1: Exit(ResolveLookupFailed);
+    end;
   end;
   { a registered relative address can name a module even when no file is there }
   if IsRelativeSpecifier(Spec) and (Referrer <> '') and (Referrer[1] <> '<') and not IsVirtualKey(Referrer) and
@@ -2929,10 +2956,13 @@ begin
   begin
     Candidate := ExpandFileName(IncludeTrailingPathDelimiter(ExtractFileDir(
       ExpandFileName(Referrer))) + Spec);
-    if FindHostModuleKey(Candidate, Resolved) then
-    begin
-      WarnVirtualShadow(Resolved, Candidate);
-      Exit(1);
+    case LookupHostModuleKey(Candidate, Resolved) of
+      1:
+      begin
+        WarnVirtualShadow(Resolved, Candidate);
+        Exit(1);
+      end;
+      -1: Exit(ResolveLookupFailed);
     end;
   end;
   Resolver := CurrentResolver;
