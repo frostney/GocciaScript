@@ -915,7 +915,7 @@ begin
   V := FunctionPrototypeOf(R[A]);
   if not IsObject(V) then V := GeneratorProto;
   PushRoot(V);
-  E := NewValueArray(MR + 4);
+  E := NewValueArray(MR + 4 + T^.GenHandlerRoom);
   PushRoot(MkPtr(E));
   if (T^.GenRootShape = nil) or (PShape(T^.GenRootShape)^.Proto <> RootAt(TempTop - 2)) then
     T^.GenRootShape := RootShapeFor(RootAt(TempTop - 2));
@@ -2948,11 +2948,12 @@ end;
 procedure JitInstr(T: PFuncTemplate; PC: Integer; I: QWord); forward;
 
 { opYield in a frame JitGenStep runs (ebp bit 1): JitGenSuspendFast's suspension in the code, its live
-  registers copied unrolled (their count is the instruction's), then -5 to JitGenStep. Anything JitGenSuspendFast
-  leaves to SaveSuspension (a handler of the frame, an open upvalue in it, a state array too small, one old and
-  not remembered) exits to the instruction as before, and nothing has changed by then }
+  registers copied unrolled (their count is the instruction's), the frame's handlers saved as
+  JitGenSuspendHandlers saves them, then -5 to JitGenStep. Anything those leave to SaveSuspension (an open upvalue
+  in the frame, a state array too small, one old and not remembered) exits to the instruction as before, and
+  nothing has changed by then }
 procedure JitYieldFast(T: PFuncTemplate; PC: Integer; I: QWord);
-var MR, Live, ResumeCode, VR, K, L1: Integer; Mask: QWord;
+var MR, Live, LiveH, ResumeCode, VR, K, L1, L2, L3: Integer; Mask: QWord;
 begin
   MR := T^.MaxRegs;
   Live := Integer(I shr 40);
@@ -2961,28 +2962,43 @@ begin
   if (Live <= 0) or (Live > MR) then Live := MR;
   if ResumeCode >= Live then Live := ResumeCode + 1;
   if Live > MR then Live := MR;
-  if (Live > 32) or (VR >= MR) then
+  { past the live registers, the registers the template's handlers name (their ExcIdx), as SaveSuspension keeps
+    them: a resumption that copies only the live ones (JitGenResumeHandlers) leaves the rest undefined }
+  LiveH := Live;
+  if not T^.NoHandlers then
+    for K := 0 to T^.CodeLen - 1 do
+      if (InsOp(T^.Code[K]) = opTry) and (Integer((T^.Code[K] shr 8) and $FFFF) >= LiveH) then
+        LiveH := Integer((T^.Code[K] shr 8) and $FFFF) + 1;
+  if LiveH > MR then LiveH := MR;
+  if (LiveH > 32) or (VR >= MR) then
   begin
     JmpExit(PC);
     Exit;
   end;
   JB($F7); JB($C5); JD(2);                                   { test ebp, 2 }
   JccExit(ccE, PC);
-  { a handler of the frame's own (the newest handler's frame is FrameTop - 1): none in a template without opTry }
+  { the frame's own handlers (the newest ones whose Frame is FrameTop - 1), which the suspension saves: r11 their
+    count NP, r8 the first one's index (HandlerTop - NP), r9 Handlers. None in a template without opTry }
   if not T^.NoHandlers then
   begin
-    Mov32RFs(jAX, JitFsHandlerTop);
-    AluRR($85, jAX, jAX, False);
-    L1 := JccFwd(ccLE);
-    MovRFs(jCX, JitFsHandlers);
+    Mov32RFs(jR8, JitFsHandlerTop);
+    MovRFs(jR9, JitFsHandlers);
+    Mov32RFs(jR10, JitFsFrameTop);
+    AluRI(5, jR10, 1, False);
+    AluRR($31, jR11, jR11, False);
+    L1 := JitLen;
+    AluRR($85, jR8, jR8, False);
+    L2 := JccFwd(ccLE);
+    MovRR(jAX, jR8);
     ShiftRI(4, jAX, 4, True);                                   { shl rax, 4: SizeOf(THandler) }
-    AluRR($01, jCX, jAX, True);
-    Mov32RM(jDX, jCX, -SizeOf(THandler));                       { its Frame (the first field) }
-    Mov32RFs(jAX, JitFsFrameTop);
-    AluRI(5, jAX, 1, False);
-    AluRR($39, jDX, jAX, False);
-    JccExit(ccE, PC);
-    PatchHere(L1);
+    AluRR($01, jAX, jR9, True);
+    Mov32RM(jDX, jAX, -SizeOf(THandler));                       { its Frame (the first field) }
+    AluRR($39, jDX, jR10, False);
+    L3 := JccFwd(ccNE);
+    AluRI(5, jR8, 1, False);
+    AluRI(0, jR11, 1, False);
+    JB($E9); JD(Cardinal(L1 - (JitLen + 4)));                  { jmp the next one }
+    PatchHere(L2); PatchHere(L3);
   end;
   { an open upvalue in the frame (the newest has the highest stack index): none in a template that cannot capture
     its registers }
@@ -3008,31 +3024,80 @@ begin
   AluRR($31, jAX, jR13, True);
   MovRM(jCX, jAX, PtrInt(@PObj(nil)^.Aux2));
   AluRR($31, jCX, jR13, True);
-  Mov32RM(jDX, jCX, PtrInt(@PValueArray(nil)^.Cap));
-  AluRI(7, jDX, MR + 4, False);
-  JccExit(ccB, PC);
-  MovzxBRM(jDX, jCX, PtrInt(@PValueArray(nil)^.Hdr.Flags));
-  AluRI(4, jDX, cfOld or cfRemembered, False);
-  AluRI(7, jDX, cfOld, False);
+  { (its length: MR + 4, and two words for each handler) }
+  if T^.NoHandlers then MovRI(jDX, MR + 4)
+  else
+  begin
+    LeaRM(jDX, jR11, 0);
+    AluRR($01, jDX, jDX, False);
+    AluRI(0, jDX, MR + 4, False);
+  end;
+  Cmp32RM(jDX, jCX, PtrInt(@PValueArray(nil)^.Cap));
+  JccExit(ccA, PC);
+  MovzxBRM(jSI, jCX, PtrInt(@PValueArray(nil)^.Hdr.Flags));
+  AluRI(4, jSI, cfOld or cfRemembered, False);
+  AluRI(7, jSI, cfOld, False);
   JccExit(ccE, PC);
   { the suspension: nothing exits from here on }
-  Mov32MI(jCX, PtrInt(@PValueArray(nil)^.Len), MR + 4);
+  Mov32MR(jCX, PtrInt(@PValueArray(nil)^.Len), jDX);
   { of the first Live registers, those read after the resumption (JitYieldLive): a slot not written keeps a value
-    of the array's, which no code reads }
+    of the array's, which no code reads; then the handlers' registers past them }
   Mask := JitYieldLive(T, PC);
-  for K := 0 to Live - 1 do
-    if ((Mask shr K) and 1) <> 0 then
+  for K := 0 to LiveH - 1 do
+    if (K >= Live) or (((Mask shr K) and 1) <> 0) then
     begin
       MovRM(jDX, jBX, K * 8);
       MovMR(jCX, PtrInt(@PValueArray(nil)^.Data) + K * 8, jDX);
     end;
   MovRI(jDX, MkInt(ResumeCode));
   MovMR(jCX, PtrInt(@PValueArray(nil)^.Data) + MR * 8, jDX);
-  MovRI(jDX, MkInt(Live));
+  MovRI(jDX, MkInt(LiveH));
   MovMR(jCX, PtrInt(@PValueArray(nil)^.Data) + (MR + 1) * 8, jDX);
-  MovRI(jDX, MkInt(0));
-  MovMR(jCX, PtrInt(@PValueArray(nil)^.Data) + (MR + 2) * 8, jDX);
-  MovMR(jCX, PtrInt(@PValueArray(nil)^.Data) + (MR + 3) * 8, jDX);
+  if T^.NoHandlers then
+  begin
+    MovRI(jDX, MkInt(0));
+    MovMR(jCX, PtrInt(@PValueArray(nil)^.Data) + (MR + 2) * 8, jDX);
+    MovMR(jCX, PtrInt(@PValueArray(nil)^.Data) + (MR + 3) * 8, jDX);
+  end
+  else
+  begin
+    { NP, then each handler as SaveSuspension saves it (its PC | Kind shl 28, its ExcIdx - Base), then no
+      upvalues; the handlers off the handler stack }
+    MovRI(jDX, TAG_INT);
+    AluRR($09, jDX, jR11, True);
+    MovMR(jCX, PtrInt(@PValueArray(nil)^.Data) + (MR + 2) * 8, jDX);
+    MovRR(jSI, jR8);
+    ShiftRI(4, jSI, 4, True);
+    AluRR($01, jSI, jR9, True);                                  { rsi: Handlers[HandlerTop - NP] }
+    LeaRM(jDI, jCX, PtrInt(@PValueArray(nil)^.Data) + (MR + 3) * 8);
+    MovRR(jR10, jR11);
+    AluRR($85, jR10, jR10, True);
+    L1 := JccFwd(ccLE);
+    L2 := JitLen;
+    Mov32RM(jDX, jSI, PtrInt(@THandler(nil^).PC));
+    Mov32RM(jR9, jSI, PtrInt(@THandler(nil^).Kind));
+    ShiftRI(4, jR9, 28, False);
+    AluRR($09, jDX, jR9, False);
+    MovRI(jR9, TAG_INT);
+    AluRR($09, jDX, jR9, True);
+    MovMR(jDI, 0, jDX);
+    Mov32RM(jDX, jSI, PtrInt(@THandler(nil^).ExcIdx));
+    Mov32RM(jR9, jR12, PtrInt(@PFrame(nil)^.Base));
+    AluRR($29, jDX, jR9, False);
+    MovRI(jR9, TAG_INT);
+    AluRR($09, jDX, jR9, True);
+    MovMR(jDI, 8, jDX);
+    AluRI(0, jSI, SizeOf(THandler), True);
+    AluRI(0, jDI, 16, True);
+    AluRI(5, jR10, 1, True);
+    JB($0F); JB($8F); JD(Cardinal(L2 - (JitLen + 4)));         { jg the next handler }
+    PatchHere(L1);
+    MovRI(jDX, MkInt(0));
+    MovMR(jDI, 0, jDX);
+    Mov32RFs(jDX, JitFsHandlerTop);
+    AluRR($29, jDX, jR11, False);
+    Mov32FsR(JitFsHandlerTop, jDX);
+  end;
   Mov32MI(jAX, PtrInt(@PObj(nil)^.Pad), PC + 1);
   MovzxBRM(jDX, jAX, PtrInt(@PObj(nil)^.OFlags));
   AluRI(4, jDX, ofObjectBits, False);
@@ -5712,12 +5777,13 @@ end;
   with rdi Fr, esi A, rax the generator's object, [rsp + 8] a slot for the old StackTop and [rsp + 16] the
   generator (a slot for the frame): the generic path's resume with T's constants, its registers copied 16 bytes a
   move, then the code's own prologue and a jump to the suspension's entry. Anything the generic path would leave to
-  JitGenStep, or a suspension with handlers or upvalues where T can have them, returns -6 before any change. The
+  JitGenStep, or a suspension with upvalues where T can have them, returns -6 before any change; a suspension's
+  handlers go back on the handler stack (where T has opTry) when they fit without growing it. The
   code returns as from its prologue: -5 for its own suspension (JitYieldFast), else JitGenStepAfter's Res. Its
   offset in the code, -1 when T's registers are too many for the copy to be worth unrolling }
 function JitEmitResume(T: PFuncTemplate): Integer;
 const MAX_RESUME_REGS = 64;
-var MR, K, L1, L2: Integer; Fail: array[0..7] of Integer; NFail: Integer;
+var MR, K, L1, L2: Integer; Fail: array[0..15] of Integer; NFail: Integer;   { (at most 9 checks) }
   procedure AddF(L: Integer); begin Fail[NFail] := L; Inc(NFail); end;
   procedure Cmp32MZero(Base, Disp: Integer);                 { cmp dword [Base + Disp], 0 }
   begin JRex(False, 0, 0, Base); JB($83); JMem(7, Base, Disp); JB(0); end;
@@ -5753,12 +5819,37 @@ begin
   MovRM(jSI, jAX, PtrInt(@PObj(nil)^.Aux2));
   MovRI(jR11, PTR_MASK);
   AluRR($21, jSI, jR11, True);
-  { no handlers to put back (its word MR + 2), no upvalues to reopen (MR + 3 with none): checked where T can have
-    them }
-  if not T^.NoHandlers then begin Cmp32MZero(jSI, PtrInt(@PValueArray(nil)^.Data) + (MR + 2) * 8); AddF(JccFwd(ccNE)); end;
-  if not T^.NoCaptures then begin Cmp32MZero(jSI, PtrInt(@PValueArray(nil)^.Data) + (MR + 3) * 8); AddF(JccFwd(ccNE)); end;
-  { the code's prologue: push rbx; push r12; push rbp; push r13; push r14 (the slots now [rsp + 48], [rsp + 56]) }
+  { rcx: NH, the handlers to put back (word MR + 2; none where T has no opTry); no upvalues to reopen (word
+    MR + 3 + NH * 2), checked where T can have them; room for the handlers on the handler stack without growing it }
+  if T^.NoHandlers then AluRR($31, jCX, jCX, False)
+  else
+  begin
+    MovsxdRM(jCX, jSI, PtrInt(@PValueArray(nil)^.Data) + (MR + 2) * 8);
+    AluRR($85, jCX, jCX, True); AddF(JccFwd(ccL));
+  end;
+  if not T^.NoCaptures then
+  begin
+    MovRR(jDX, jCX);
+    ShiftRI(4, jDX, 4, True);
+    AluRR($01, jDX, jSI, True);
+    Cmp32MZero(jDX, PtrInt(@PValueArray(nil)^.Data) + (MR + 3) * 8); AddF(JccFwd(ccNE));
+  end;
+  if not T^.NoHandlers then
+  begin
+    AluRR($85, jCX, jCX, True);
+    L1 := JccFwd(ccE);
+    MovRFs(jDX, JitFsHandlers);
+    AluRR($85, jDX, jDX, True); AddF(JccFwd(ccE));
+    Mov32RFs(jR11, JitFsHandlerTop);
+    AluRR($01, jR11, jCX, True);
+    AluRI(5, jR11, 1, True);
+    CmpRM(jR11, jDX, -8); AddF(JccFwd(ccG));                     { the last one past High(Handlers) }
+    PatchHere(L1);
+  end;
+  { the code's prologue: push rbx; push r12; push rbp; push r13; push r14 (the slots now [rsp + 48], [rsp + 56]);
+    r13 NH until the code's registers are set }
   JB($53); JB($41); JB($54); JB($55); JB($41); JB($55); JB($41); JB($56);
+  MovRR(jR13, jCX);
   { rbx: R = @VStack[Base]; its MR registers from the state array (as the generic path: past the suspension's live
     ones the array holds values the collector may see, in registers written before they are read) }
   MovRFs(jBX, JitFsVStack);
@@ -5807,6 +5898,37 @@ begin
   Mov32MR(jR12, PtrInt(@PFrame(nil)^.RetIdx), jR8);
   Mov32MI(jR12, PtrInt(@PFrame(nil)^.Argc), 0);
   Mov8MI(jR12, PtrInt(@PFrame(nil)^.Kind), 4);
+  { the handlers back on the handler stack as JitGenResumeHandlers puts them, for the frame (r14 its index) }
+  if not T^.NoHandlers then
+  begin
+    MovRR(jR14, jCX);
+    AluRR($85, jR13, jR13, True);
+    L1 := JccFwd(ccE);
+    MovRFs(jDI, JitFsHandlers);
+    Mov32RFs(jDX, JitFsHandlerTop);
+    MovRR(jR11, jDX);
+    AluRR($01, jR11, jR13, False);
+    Mov32FsR(JitFsHandlerTop, jR11);
+    ShiftRI(4, jDX, 4, True);
+    AluRR($01, jDI, jDX, True);                                      { rdi: Handlers[the old HandlerTop] }
+    LeaRM(jR11, jSI, PtrInt(@PValueArray(nil)^.Data) + (MR + 3) * 8);
+    L2 := JitLen;
+    Mov32MR(jDI, PtrInt(@THandler(nil^).Frame), jR14);
+    Mov32RM(jDX, jR11, 0);
+    AluRI(4, jDX, $0FFFFFFF, False);
+    Mov32MR(jDI, PtrInt(@THandler(nil^).PC), jDX);
+    Mov32RM(jDX, jR11, 0);
+    ShiftRI(5, jDX, 28, False);
+    Mov32MR(jDI, PtrInt(@THandler(nil^).Kind), jDX);
+    Mov32RM(jDX, jR11, 8);
+    AluRR($01, jDX, jR9, False);
+    Mov32MR(jDI, PtrInt(@THandler(nil^).ExcIdx), jDX);
+    AluRI(0, jDI, SizeOf(THandler), True);
+    AluRI(0, jR11, 16, True);
+    AluRI(5, jR13, 1, True);
+    JB($0F); JB($8F); JD(Cardinal(L2 - (JitLen + 4)));                { jg the next handler }
+    PatchHere(L1);
+  end;
   AluRI(0, jCX, 1, False);
   Mov32FsR(JitFsFrameTop, jCX);
   { StackTop the registers' end; the generator running (SetKindFlags 2); GenYielded false; one level deeper }

@@ -12613,7 +12613,7 @@ LReload:
           if not IsObject(V) then
             if Tpl^.IsAsync then V := AsyncGeneratorProto else V := GeneratorProto;
           PushRoot(V);
-          E := NewValueArray(Tpl^.MaxRegs + 4);
+          E := NewValueArray(Tpl^.MaxRegs + 4 + Tpl^.GenHandlerRoom);
           PushRoot(MkPtr(E));
           O := NewObject(RootShapeFor(RootAt(TempTop - 2)), 0, okGenerator);
           O^.Aux1 := Fr^.Closure;

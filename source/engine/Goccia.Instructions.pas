@@ -191,6 +191,9 @@ type
     NoCaptures: Boolean;
     { no opTry: a return from its frame has no exception handlers of the frame's to pop }
     NoHandlers: Boolean;
+    { a generator's state array's room for the handlers a suspension saves (two words each) past its MaxRegs + 4:
+      two for each opTry, at most 8, so a yield inside a try or a for-of does not grow it }
+    GenHandlerRoom: Integer;
     Consts: array of TValue;
     Children: array of PFuncTemplate;
     Upvals: array of TUpvalDesc;
@@ -345,11 +348,12 @@ begin
   if Length(T^.ICs) > 0 then T^.ICBase := @T^.ICs[0] else T^.ICBase := nil;
   T^.FastCall := not T^.IsAsync and (T^.RestReg < 0) and (T^.ArgsReg < 0);
   T^.NoHandlers := True;
+  T^.GenHandlerRoom := 0;
   for I := 0 to T^.CodeLen - 1 do
-    if InsOp(T^.Code[I]) = opTry then
+    if (InsOp(T^.Code[I]) = opTry) and (T^.GenHandlerRoom < 8) then
     begin
       T^.NoHandlers := False;
-      Break;
+      Inc(T^.GenHandlerRoom, 2);
     end;
   T^.NoCaptures := (Length(T^.Children) = 0) and (T^.FieldInit = nil) and (T^.ArgsReg < 0) and not T^.TopLevel;
   if T^.NoCaptures then
