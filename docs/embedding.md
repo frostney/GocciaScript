@@ -20,7 +20,7 @@ The engine needs FPC 3.3.1 from fpc-toolchain; `build.pas` refuses an older comp
 - includes from the same directories, plus `build/engine/gen`, where `build.pas` writes each JS prelude of `source/engine/prelude` as a Pascal constant when it builds any engine program, and a directory holding `Goccia.PreludeSnapshot.inc`;
 - the compiled resources of `source/generated` (`*.res`) in the unit output directory.
 
-`Goccia.PreludeSnapshot.inc` holds the preludes compiled ahead of time (`Goccia.Snapshot`). `build.pas` makes it per program: it compiles the program, runs it once with `GOCCIA_SNAPSHOT_OUT` set, writes what the run recorded as the include and compiles again. A program compiled with an empty snapshot (`GocciaPreludeSnapshotSize = 0` and a one-byte `GocciaPreludeSnapshot`) also works and compiles its preludes each time an engine is created.
+`Goccia.PreludeSnapshot.inc` holds the preludes compiled ahead of time (`Goccia.Snapshot`). `build.pas` makes it per program: it compiles the program, runs it once with `GOCCIA_SNAPSHOT_OUT` set, writes what the run recorded as the include and compiles again. A program compiled with an empty snapshot (`GocciaPreludeSnapshotSize = 0` and a one-byte `GocciaPreludeSnapshot`) also works and compiles its preludes each time an engine is created. The run records only the preludes its engine loads: `<goccia:sandbox>` only when the sandbox is active, so `build.pas` runs `GocciaRunner` with `--sandbox` for its snapshot, and a program that embeds `TGocciaSandboxHost` needs the sandbox active in its snapshot run too, or each sandboxed engine compiles that prelude from source.
 
 ## Quick Start
 

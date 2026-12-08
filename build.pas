@@ -1041,6 +1041,47 @@ begin
   Result := CompileProgram(GocciaArgs(ASource, AUnitDirectory, AOutput, ALabel, AHost), AOutputText);
 end;
 
+{ The little-endian 32-bit integer at AAt in ABytes }
+function LittleEndianInt32(const ABytes: array of Byte; const AAt: Int64): Int64;
+begin
+  Result := Int32(LongWord(ABytes[AAt]) or (LongWord(ABytes[AAt + 1]) shl 8) or (LongWord(ABytes[AAt + 2]) shl 16) or
+    (LongWord(ABytes[AAt + 3]) shl 24));
+end;
+
+{ True when ABytes, a prelude snapshot, has an entry named AName, an ASCII name. Goccia.Snapshot writes a 32-bit magic
+  number, then for each entry its name (a 32-bit count of UTF-16 code units and those units), a 64-bit source hash, a
+  32-bit length and that many bytes of compiled prelude }
+function SnapshotHasEntry(const ABytes: array of Byte; const AName: string): Boolean;
+var
+  P, NameLength, BodyLength, I: Int64;
+  Matches: Boolean;
+begin
+  Result := False;
+  P := 4;
+  while P + 4 <= Length(ABytes) do
+  begin
+    NameLength := LittleEndianInt32(ABytes, P);
+    Inc(P, 4);
+    if (NameLength < 0) or (P + 2 * NameLength + 12 > Length(ABytes)) then
+      Exit;
+    Matches := NameLength = Length(AName);
+    I := 0;
+    while Matches and (I < NameLength) do
+    begin
+      Matches := (ABytes[P + 2 * I] = Ord(AName[I + 1])) and (ABytes[P + 2 * I + 1] = 0);
+      Inc(I);
+    end;
+    if Matches then
+      Exit(True);
+    Inc(P, 2 * NameLength + 8);
+    BodyLength := LittleEndianInt32(ABytes, P);
+    Inc(P, 4);
+    if BodyLength < 0 then
+      Exit;
+    Inc(P, BodyLength);
+  end;
+end;
+
 { Runs the stage-1 engine to snapshot its compiled preludes (Goccia.Snapshot) into Goccia.PreludeSnapshot.inc; True when
   the snapshot changed, so the engine is compiled again with it }
 function SnapshotEnginePreludes(const AExecutable, ATarget: string): Boolean;
@@ -1065,6 +1106,9 @@ begin
   Proc := TProcess.Create(nil);
   try
     Proc.Executable := AExecutable;
+    { with the sandbox on, the snapshot records <goccia:sandbox> beside the other host preludes (#2860) }
+    if ATarget = 'runner' then
+      Proc.Parameters.Add('--sandbox');
     Proc.Parameters.Add(Empty);
     for K := 0 to GetEnvironmentVariableCount - 1 do
       Proc.Environment.Add(GetEnvironmentString(K));
@@ -1094,6 +1138,13 @@ begin
       F.ReadBuffer(Bytes[0], F.Size);
   finally
     F.Free;
+  end;
+  { the runner's snapshot run has the sandbox on so that it records <goccia:sandbox>: without the entry every sandboxed
+    engine compiles that prelude from source (#2860) }
+  if (ATarget = 'runner') and not SnapshotHasEntry(Bytes, '<goccia:sandbox>') then
+  begin
+    WriteLn('The prelude snapshot of the runner holds no <goccia:sandbox> entry');
+    Halt(1);
   end;
   Text := TStringBuilder.Create;
   try
