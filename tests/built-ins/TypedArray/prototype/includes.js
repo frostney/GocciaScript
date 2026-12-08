@@ -1,4 +1,4 @@
-import { fillNurseryLeaving, measureNurseryBytes } from "./helpers/nursery.js";
+import { fillNurseryLeaving, measureNurseryBytes } from "../../../../fixtures/gc/nursery.js";
 
 describe("TypedArray.prototype.includes", () => {
   test("NaN handling with Float64Array", () => {
