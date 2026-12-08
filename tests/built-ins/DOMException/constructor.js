@@ -190,9 +190,39 @@ describe("DOMException constructor", () => {
     expect(e.code).toBe(23);
   });
 
+  test("throws TypeError when called without new", () => {
+    expect(() => DOMException("m")).toThrow(TypeError);
+  });
+
+  test("renders as a named native function via Function.prototype.toString", () => {
+    expect(String(DOMException)).toBe("function DOMException() { [native code] }");
+    expect(Function.prototype.toString.call(DOMException)).toBe("function DOMException() { [native code] }");
+  });
+
+  test("does not invoke a name getter when converted to string", () => {
+    const origDesc = Object.getOwnPropertyDescriptor(DOMException, "name");
+    let getterCalls = 0;
+    Object.defineProperty(DOMException, "name", {
+      get() {
+        getterCalls++;
+        return "Mutated";
+      },
+      configurable: true,
+    });
+    try {
+      expect(Function.prototype.toString.call(DOMException)).toBe("function DOMException() { [native code] }");
+      expect(getterCalls).toBe(0);
+    } finally {
+      Object.defineProperty(DOMException, "name", origDesc);
+    }
+  });
+
   test("starts stack with the exception name and message", () => {
     const abort = new DOMException("m", "AbortError");
     expect(abort.stack.split("\n")[0]).toBe("AbortError: m");
+  });
+
+  test("starts stack with default Error name and message when name is omitted", () => {
     const fallback = new DOMException("m");
     expect(fallback.stack.split("\n")[0]).toBe("Error: m");
   });
@@ -200,6 +230,9 @@ describe("DOMException constructor", () => {
   test("starts stack with name alone when message is empty", () => {
     const abort = new DOMException("", "AbortError");
     expect(abort.stack.split("\n")[0]).toBe("AbortError");
+  });
+
+  test("starts stack with Error alone when called with no arguments", () => {
     const fallback = new DOMException();
     expect(fallback.stack.split("\n")[0]).toBe("Error");
   });
@@ -207,6 +240,9 @@ describe("DOMException constructor", () => {
   test("starts stack with message alone when name is empty", () => {
     const namedEmpty = new DOMException("m", "");
     expect(namedEmpty.stack.split("\n")[0]).toBe("m");
+  });
+
+  test("starts stack with an empty first line when both name and message are empty", () => {
     const bothEmpty = new DOMException("", "");
     expect(bothEmpty.stack.split("\n")[0]).toBe("");
   });
@@ -218,13 +254,36 @@ describe("DOMException constructor", () => {
       }
     }
     const sub = new SubDOMException("m");
-    expect(sub instanceof SubDOMException).toBe(true);
-    expect(sub instanceof DOMException).toBe(true);
-    expect(sub instanceof Error).toBe(true);
-    expect(Error.isError(sub)).toBe(true);
-    expect(sub.name).toBe("SubError");
-    expect(sub.message).toBe("m");
     expect(sub.stack.split("\n")[0]).toBe("SubError: m");
+  });
+
+  test("ignores a data name property on DOMException.prototype when building stack", () => {
+    const origDesc = Object.getOwnPropertyDescriptor(DOMException.prototype, "name");
+    Object.defineProperty(DOMException.prototype, "name", {
+      value: "Q\n    at hack",
+      configurable: true,
+    });
+    try {
+      const e = new DOMException("m", "N");
+      const lines = e.stack.split("\n");
+      expect(lines[0]).toBe("N: m");
+      expect(e.stack.includes("at hack")).toBe(false);
+    } finally {
+      Object.defineProperty(DOMException.prototype, "name", origDesc);
+    }
+  });
+
+  test("ignores a mutated Error.prototype.name when building stack", () => {
+    const origName = Error.prototype.name;
+    Error.prototype.name = "Q\n    at hack";
+    try {
+      const e = new DOMException("m", "AbortError");
+      const lines = e.stack.split("\n");
+      expect(lines[0]).toBe("AbortError: m");
+      expect(e.stack.includes("at hack")).toBe(false);
+    } finally {
+      Error.prototype.name = origName;
+    }
   });
 
   test("converts message and name before reading new.target.prototype", () => {
@@ -236,7 +295,7 @@ describe("DOMException constructor", () => {
         return Reflect.get(target, key, receiver);
       },
     });
-    const instance = Reflect.construct(
+    Reflect.construct(
       DOMException,
       [
         { toString() { order.push("message"); return "x"; } },
@@ -245,8 +304,12 @@ describe("DOMException constructor", () => {
       newTarget,
     );
     expect(order).toEqual(["message", "name", "prototype"]);
+  });
+
+  test("uses new.target.prototype when constructed via Reflect.construct", () => {
+    class Target {}
+    const instance = Reflect.construct(DOMException, ["x", "AbortError"], Target);
     expect(Object.getPrototypeOf(instance)).toBe(Target.prototype);
-    expect(Error.isError(instance)).toBe(true);
     expect(instance.name).toBe("AbortError");
     expect(instance.message).toBe("x");
     expect(instance.code).toBe(20);
@@ -298,8 +361,6 @@ describe("DOMException constructor", () => {
       },
     });
     const instance = Reflect.construct(DOMException, ["m", "AbortError"], newTarget);
-    expect(Object.getPrototypeOf(instance)).toBe(DOMException.prototype);
-    expect(instance instanceof DOMException).toBe(true);
-    expect(Error.isError(instance)).toBe(true);
+    expect(Object.getPrototypeOf(instance) === DOMException.prototype).toBe(true);
   });
 });

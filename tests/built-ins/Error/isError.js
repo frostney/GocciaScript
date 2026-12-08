@@ -49,11 +49,6 @@ describe("Error.isError", () => {
     expect(Error.isError(Object.create(DOMException.prototype))).toBe(false);
   });
 
-  test("returns true for a structuredClone copy of a DOMException", () => {
-    const clone = structuredClone(new DOMException("msg", "AbortError"));
-    expect(Error.isError(clone)).toBe(true);
-  });
-
   test("returns false for null and undefined", () => {
     expect(Error.isError(null)).toBe(false);
     expect(Error.isError(undefined)).toBe(false);

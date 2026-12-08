@@ -74,7 +74,7 @@ const
   okIterator = 12;
   { a generator: its state in OFlags (KindFlags) }
   okGenerator = 13;
-  okProxy = 21;     { Aux1 = target, Aux2 = handler (not an object once revoked); OFlags 16 = callable }
+  okProxy = 21;     { Aux1 = target, Aux2 = handler (not an object once revoked), Native = PStr built-in name or nil; OFlags 16 = callable }
   { Goccia.RegExpV: Native = its compiled pattern (nil until RegExpInitialize), whose first field, an Integer, a major
     collection sets to GCMajorCount when it finds the RegExp alive: the patterns it leaves unset are freed }
   okRegExp = 17;

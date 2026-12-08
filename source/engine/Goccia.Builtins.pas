@@ -836,7 +836,8 @@ begin
     if (ShapeLookup(O^.Shape, AtomName) = 1) and IsString(O^.Slots[1]) then Nm := StrToUnicode(StrOf(O^.Slots[1]))
     else if T^.Name <> nil then Nm := StrToUnicode(T^.Name);
   end
-  else if (O^.OKind = okNative) and IsString(O^.Aux1) then Nm := StrToUnicode(StrOf(O^.Aux1));
+  else if (O^.OKind = okNative) and IsString(O^.Aux1) then Nm := StrToUnicode(StrOf(O^.Aux1))
+  else if (O^.OKind = okProxy) and (O^.Native <> nil) then Nm := StrToUnicode(PStr(O^.Native));
   Res := StrFromUnicode('function ' + NativeFunctionName(Nm) + '() { [native code] }');
   Result := True;
 end;

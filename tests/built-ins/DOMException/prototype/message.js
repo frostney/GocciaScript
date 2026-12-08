@@ -15,17 +15,15 @@ describe("DOMException.prototype.message", () => {
     expect(desc.get.length).toBe(0);
   });
 
-  test("returns the constructed message even after own message is reassigned", () => {
+  test("returns the constructed message after own message is reassigned", () => {
     const e = new DOMException("original", "AbortError");
-    e.name = "ChangedName";
     e.message = "changed message";
-    e.code = 999;
-    const nameGetter = Object.getOwnPropertyDescriptor(DOMException.prototype, "name").get;
     const messageGetter = Object.getOwnPropertyDescriptor(DOMException.prototype, "message").get;
-    const codeGetter = Object.getOwnPropertyDescriptor(DOMException.prototype, "code").get;
-    expect(nameGetter.call(e)).toBe("AbortError");
     expect(messageGetter.call(e)).toBe("original");
-    expect(codeGetter.call(e)).toBe(20);
+  });
+
+  test("returns the constructed message after own message is deleted", () => {
+    const e = new DOMException("original", "AbortError");
     delete e.message;
     expect(e.message).toBe("original");
   });

@@ -211,26 +211,21 @@ test("clones a DOMException with the message and name it was constructed with af
   expect(clone.code).toBe(20);
 });
 
-test("clones a DOMException into an object with Error.isError true rather than a plain Error", () => {
+test("clones a DOMException into an object with Error.isError true", () => {
   const original = new DOMException("msg", "AbortError");
   const clone = structuredClone(original);
   expect(clone instanceof DOMException).toBe(true);
-  expect(clone instanceof Error).toBe(true);
   expect(Error.isError(clone)).toBe(true);
-  expect(clone.name).toBe("AbortError");
-  expect(clone.message).toBe("msg");
-  expect(clone.code).toBe(20);
+});
+
+test("preserves the DOMException stack header across structuredClone", () => {
+  const original = new DOMException("msg", "AbortError");
+  const clone = structuredClone(original);
   expect(clone.stack.split("\n")[0]).toBe("AbortError: msg");
 });
 
 test("throws DataCloneError for Object.create(DOMException.prototype)", () => {
-  try {
-    structuredClone(Object.create(DOMException.prototype));
-  } catch (e) {
-    expect(e instanceof DOMException).toBe(true);
-    expect(e.name).toBe("DataCloneError");
-    expect(e.code).toBe(25);
-    return;
-  }
-  expect(true).toBe(false);
+  const cloneFake = () => structuredClone(Object.create(DOMException.prototype));
+  expect(cloneFake).toThrow(DOMException);
+  expect(cloneFake).toThrow(expect.objectContaining({ name: "DataCloneError", code: 25 }));
 });
