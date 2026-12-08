@@ -156,9 +156,9 @@ Each file runs on an engine of its own, freed when the file is done. For a run o
 | `stdout` | `string` | Unformatted stdout-oriented console output; present even when empty |
 | `stderr` | `string` | Unformatted stderr-oriented console output; present even when empty |
 | `output` | `string[]` | Formatted console output split into lines: one element per line, empty lines included |
-| `error` | `object \| null` | First failed file's error details, or `null` when the run succeeds |
-| `error.type` | `string` | Error type name (`"TypeError"`, `"SyntaxError"`, `"TimeoutError"`, `"MemoryLimitError"`, etc.) |
-| `error.message` | `string` | Error message text |
+| `error` | `object \| null` | First failed file's error details, or `null` when the run succeeds. `GocciaTestRunner` reserves top-level `error` for snapshot finalization failures |
+| `error.type` | `string` | Error type name (`"TypeError"`, `"SyntaxError"`, `"TimeoutError"`, `"MemoryLimitError"`, etc.). For a thrown value without a string `name` data property (including values that are not errors), `"Error"` |
+| `error.message` | `string` | Error message text. For a thrown value that is not an error (no string `name` or `message` data property), the text the plain output prints for that value (such as `"plain"`, `"42"`, or `"[object Object]"`). A thrown value with a string `name` and no string `message` (a class, `{ name: "X" }`) has that name as `error.type`, or `"Error"` when the name is empty (an arrow function), and an empty `error.message` |
 | `error.line` | `number \| null` | Source line number (1-based), or `null` if unavailable. For a parse or early compile error, where the error is (some errors report the start of the declaration or function they are in rather than the offending name, such as the `export` keyword of a duplicate `export default`). For a thrown error, where the engine recorded the error was created, the location the human-readable `-->` line shows. A thrown value that is not an engine-created error has no location |
 | `error.column` | `number \| null` | Source column number (1-based), or `null` if unavailable, as for `error.line` |
 | `error.fileName` | `string \| null` | Source file path, or `null` if unavailable. For a thrown error with a recorded location, the file that location is in, which can be a module the input imported. Under `--hide-paths`, relative to the root or `<external>/<name>` ([Errors — Hidden paths](errors.md#hidden-paths)) |
@@ -174,6 +174,8 @@ Each file runs on an engine of its own, freed when the file is done. For a run o
 | `files` | `object[]` | Per-input results. Single-file runs use the same structure with one element |
 | `files[].fileName` | `string` | Input file path or `<stdin>`; under `--hide-paths`, shown as `error.fileName` is |
 | `files[].result` | any | The script completion value for that input. Serializes as `null` for both errors and JavaScript `undefined`; use `files[].ok` and `files[].error` to distinguish those cases. |
+
+In `GocciaTestRunner`, `files[].error` (and its alias `results[].error`) carries the same `type`, `message`, `line`, `column`, and `fileName` fields as `GocciaRunner` when a test file fails to compile, throws while loading, or is stopped by a limit (`--timeout`, `--max-instructions`, an uncatchable `--max-memory` refusal, or a host abort) while loading or running its suites, while `files[].errorMessage` and `files[].failedTests` keep their flat summary text. Failures outside those cases (host setup failures, suites that do not finish without hitting a limit, unreadable suite reports, unhandled rejections after the suites finish, heap snapshot round-trip failures, and snapshot finalization failures) leave `error.type` empty and `line`, `column`, and `fileName` as `null`.
 
 ### Compact JSON Output
 
