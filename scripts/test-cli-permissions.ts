@@ -64,11 +64,18 @@ isolatedEnv.USERPROFILE = privateHome;
 function run(
   binary: string,
   args: string[],
-  options: { cwd?: string; stdin?: string } = {},
+  options: { cwd?: string; stdin?: string; env?: Record<string, string | undefined> } = {},
 ): RunResult {
+  const env: Record<string, string> = { ...isolatedEnv };
+  if (options.env) {
+    for (const [key, value] of Object.entries(options.env)) {
+      if (value === undefined) delete env[key];
+      else env[key] = value;
+    }
+  }
   const proc = Bun.spawnSync([resolve(binary), ...args], {
     cwd: options.cwd,
-    env: isolatedEnv,
+    env,
     stdin: options.stdin === undefined ? "ignore" : Buffer.from(options.stdin),
     stdout: "pipe",
     stderr: "pipe",
@@ -2362,6 +2369,130 @@ console.log("Install mode: --install, --frozen, --remove, and its usage rules...
     expectExit(fromConfig, 2, "install mode from config");
   } finally {
     clean(tmp);
+  }
+}
+
+// -- FFI path encoding and capability boundaries ------------------------------------
+
+console.log("FFI.open judges and loads the same path under an ASCII locale...");
+{
+  const fixtureName = isWindows
+    ? "libfixture.dll"
+    : process.platform === "darwin"
+      ? "libfixture.dylib"
+      : "libfixture.so";
+  const fixturePath = resolve("fixtures", "ffi", fixtureName);
+  const ext = isWindows ? ".dll" : process.platform === "darwin" ? ".dylib" : ".so";
+
+  if (!isWindows && existsSync(fixturePath)) {
+    const tmp = makeTmp();
+    try {
+      const proj = join(tmp, "proj");
+      const outside = join(tmp, "outside");
+      const accentOnly = join(tmp, "accent-only");
+      mkdirSync(proj, { recursive: true });
+      mkdirSync(outside, { recursive: true });
+      mkdirSync(accentOnly, { recursive: true });
+
+      cpSync(fixturePath, join(proj, `lib-e${ext}`));
+      cpSync(fixturePath, join(outside, `lib-e${ext}`));
+      cpSync(fixturePath, join(proj, `lib-?${ext}`));
+      cpSync(fixturePath, join(proj, `lib-\u00e9${ext}`));
+      symlinkSync(join(proj, `lib-\u00e9${ext}`), join(proj, `lib-link-accent${ext}`));
+      cpSync(fixturePath, join(accentOnly, `lib-\u00e9${ext}`));
+
+      const probe = (expr: string): string =>
+        `try { const lib = FFI.open(${expr}); lib.close(); console.log("OPENED"); } catch (e) { console.log(e.name + ": " + e.message); }\n`;
+
+      writeFileSync(join(proj, "plain.mjs"), probe(`"./lib-e${ext}"`));
+      writeFileSync(join(proj, "deny-surr.mjs"), probe(`"./lib-\\uD800e${ext}"`));
+      writeFileSync(join(proj, "out-plain.mjs"), probe(`"./../outside/lib-e${ext}"`));
+      writeFileSync(join(proj, "out-surr.mjs"), probe(`"./.\\uD800./outside/lib-e${ext}"`));
+      writeFileSync(join(proj, "accent-q.mjs"), probe(`"./lib-\\u00e9${ext}"`));
+      writeFileSync(join(proj, "link-accent-q.mjs"), probe(`"./lib-link-accent${ext}"`));
+      writeFileSync(join(proj, "nul.mjs"), probe(`"./lib-e${ext}\\u0000ignored"`));
+      writeFileSync(join(accentOnly, "accent.mjs"), probe(`"./lib-\\u00e9${ext}"`));
+
+      const asciiEnv = { LC_ALL: "C", LC_CTYPE: undefined, LANG: undefined };
+      const utf8Env = { LC_ALL: "en_US.UTF-8", LC_CTYPE: undefined, LANG: undefined };
+
+      const expectRefusedOrFailed = (result: RunResult, label: string): void => {
+        expectExit(result, 0, label);
+        expectExcludes(result.stdout, "OPENED", label);
+        if (
+          !result.stdout.includes("PermissionDenied: ffi:") &&
+          !result.stdout.includes("TypeError: Failed to load library:")
+        ) {
+          throw new Error(`${label}: expected PermissionDenied or Failed to load library, got:\n${result.combined}`);
+        }
+      };
+
+      // Plain-name guards under LC_ALL=C.
+      const allowed = run(RUNNER, ["plain.mjs", "--allow-ffi=."], { cwd: proj, env: asciiEnv });
+      expectExit(allowed, 0, "FFI.open plain allowed under LC_ALL=C");
+      expectIncludes(allowed.stdout, "OPENED", "FFI.open plain allowed under LC_ALL=C");
+
+      const deniedPlain = run(
+        RUNNER,
+        ["plain.mjs", "--allow-ffi=.", `--deny-ffi=./lib-e${ext}`],
+        { cwd: proj, env: asciiEnv },
+      );
+      expectExit(deniedPlain, 0, "FFI.open plain denied under LC_ALL=C");
+      expectIncludes(deniedPlain.stdout, "PermissionDenied: ffi:", "FFI.open plain denied under LC_ALL=C");
+      expectExcludes(deniedPlain.stdout, "OPENED", "FFI.open plain denied under LC_ALL=C");
+
+      const outsidePlain = run(RUNNER, ["out-plain.mjs", "--allow-ffi=."], { cwd: proj, env: asciiEnv });
+      expectExit(outsidePlain, 0, "FFI.open outside grant under LC_ALL=C");
+      expectIncludes(outsidePlain.stdout, "PermissionDenied: ffi:", "FFI.open outside grant under LC_ALL=C");
+      expectExcludes(outsidePlain.stdout, "OPENED", "FFI.open outside grant under LC_ALL=C");
+
+      // Lone surrogate must never open a denied library, a library outside the
+      // grant, or an allowed library whose name lacks the surrogate.
+      expectRefusedOrFailed(
+        run(RUNNER, ["deny-surr.mjs", "--allow-ffi=.", `--deny-ffi=./lib-e${ext}`], { cwd: proj, env: asciiEnv }),
+        "FFI.open lone surrogate with --deny-ffi under LC_ALL=C",
+      );
+      expectRefusedOrFailed(
+        run(RUNNER, ["out-surr.mjs", "--allow-ffi=."], { cwd: proj, env: asciiEnv }),
+        "FFI.open lone surrogate outside grant under LC_ALL=C",
+      );
+      expectRefusedOrFailed(
+        run(RUNNER, ["deny-surr.mjs", "--allow-ffi=."], { cwd: proj, env: asciiEnv }),
+        "FFI.open lone surrogate without deny under LC_ALL=C",
+      );
+
+      // A non-ASCII character outside the ASCII locale must never map to '?'
+      // and open a denied library whose name holds '?' (directly or through an
+      // ASCII symlink whose canonical target holds the non-ASCII character).
+      expectRefusedOrFailed(
+        run(RUNNER, ["accent-q.mjs", "--allow-ffi=.", `--deny-ffi=./lib-?${ext}`], { cwd: proj, env: asciiEnv }),
+        "FFI.open accented path against denied ?-named library under LC_ALL=C",
+      );
+      expectRefusedOrFailed(
+        run(RUNNER, ["link-accent-q.mjs", "--allow-ffi=.", `--deny-ffi=./lib-?${ext}`], { cwd: proj, env: asciiEnv }),
+        "FFI.open ASCII symlink to accented target against denied ?-named library under LC_ALL=C",
+      );
+
+      // An embedded NUL must never truncate the path to open an existing library.
+      for (const [label, env] of [["LC_ALL=C", asciiEnv], ["LC_ALL=en_US.UTF-8", utf8Env]] as const) {
+        expectRefusedOrFailed(
+          run(RUNNER, ["nul.mjs", "--allow-ffi=."], { cwd: proj, env }),
+          `FFI.open embedded NUL under ${label}`,
+        );
+      }
+
+      // A real non-ASCII library opens under a UTF-8 locale and fails under C.
+      const accentUtf8 = run(RUNNER, ["accent.mjs", "--allow-ffi=."], { cwd: accentOnly, env: utf8Env });
+      expectExit(accentUtf8, 0, "FFI.open accented real library under UTF-8");
+      expectIncludes(accentUtf8.stdout, "OPENED", "FFI.open accented real library under UTF-8");
+
+      expectRefusedOrFailed(
+        run(RUNNER, ["accent.mjs", "--allow-ffi=."], { cwd: accentOnly, env: asciiEnv }),
+        "FFI.open accented real library under LC_ALL=C",
+      );
+    } finally {
+      clean(tmp);
+    }
   }
 }
 

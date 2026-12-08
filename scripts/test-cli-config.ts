@@ -486,6 +486,58 @@ console.log("Config extends from subdirectory...");
   }
 }
 
+// -- Config extends rejects lone surrogates under LC_ALL=C ----------------------
+
+if (process.platform !== "win32") {
+  console.log("Config extends rejects lone surrogates under LC_ALL=C...");
+  const tmp = makeTmp();
+  try {
+    const proj = join(tmp, "proj");
+    const outside = join(tmp, "outside");
+    mkdirSync(proj, { recursive: true });
+    mkdirSync(outside, { recursive: true });
+
+    writeFileSync(join(proj, "ext-e.json"), '{"compat-asi": true}\n');
+    writeFileSync(join(outside, "ext-e.json"), '{"compat-asi": true}\n');
+    writeFileSync(join(proj, "plain.json"), '{"extends": "./ext-e.json"}\n');
+    writeFileSync(join(proj, "surr.json"), '{"extends": "./ext-\\uD800e.json"}\n');
+    writeFileSync(join(proj, "out-surr.json"), '{"extends": "./.\\uD800./outside/ext-e.json"}\n');
+    writeFileSync(join(proj, "app.js"), "const x = 7\nx\n");
+
+    const asciiEnv: Record<string, string> = {};
+    for (const [k, v] of Object.entries(process.env))
+      if (v !== undefined && k !== "LC_ALL" && k !== "LC_CTYPE" && k !== "LANG") asciiEnv[k] = v;
+    asciiEnv.LC_ALL = "C";
+
+    const runAscii = (configFile: string) =>
+      Bun.spawnSync([resolve(RUNNER), "--print", `--config=${configFile}`, "app.js"], {
+        cwd: proj,
+        env: asciiEnv,
+        stdout: "pipe",
+        stderr: "pipe",
+        timeout: 30_000,
+      });
+
+    // Guard: plain extends still loads under LC_ALL=C.
+    const plain = runAscii("plain.json");
+    if (plain.exitCode !== 0 || !containsLine(plain.stdout.toString(), "7"))
+      throw new Error(`Plain extends should load under LC_ALL=C, got exit ${plain.exitCode}: ${plain.stdout.toString()}${plain.stderr.toString()}`);
+
+    // A lone surrogate must never resolve to an existing file whose name lacks it.
+    for (const [cfg, label] of [
+      ["surr.json", "extends with lone surrogate in filename"],
+      ["out-surr.json", "extends with lone surrogate in parent segment"],
+    ] as const) {
+      const res = runAscii(cfg);
+      const combined = res.stdout.toString() + res.stderr.toString();
+      if (res.exitCode === 0 || !combined.includes("Config extends target not found:"))
+        throw new Error(`${label} under LC_ALL=C should fail as not found, got exit ${res.exitCode}: ${combined}`);
+    }
+  } finally {
+    clean(tmp);
+  }
+}
+
 // -- TestRunner respects config -------------------------------------------------
 
 console.log("TestRunner respects config...");

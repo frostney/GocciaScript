@@ -54,6 +54,7 @@ type
     procedure TestForceHostDirectoriesCreatesEveryLevel;
     procedure TestForceHostDirectoriesRefusesAFileInThePath;
     procedure TestForceHostDirectoriesSurvivesConcurrentCreators;
+    procedure TestHostPathSurvivesEncoding;
   public
     procedure SetupTests; override;
     procedure BeforeEach; override;
@@ -152,6 +153,8 @@ begin
     'sibling directories', TestForceHostDirectoriesSurvivesConcurrentCreators,
     'the test forks its concurrent creators');
   {$ENDIF}
+  Test('HostPathSurvivesEncoding accepts valid paths and refuses NUL and ' +
+    'lone surrogates', TestHostPathSurvivesEncoding);
 end;
 
 procedure TFileUtilsTests.BeforeEach;
@@ -1014,6 +1017,18 @@ end;
 begin
 end;
 {$ENDIF}
+
+procedure TFileUtilsTests.TestHostPathSurvivesEncoding;
+const
+  HIGH_SURROGATE = Char($D800);
+  LOW_SURROGATE = Char($DC00);
+begin
+  Expect<Boolean>(HostPathSurvivesEncoding('./lib-e.dylib')).ToBe(True);
+  Expect<Boolean>(HostPathSurvivesEncoding('./lib-e.dylib' + #0 + 'ignored')).ToBe(False);
+  Expect<Boolean>(HostPathSurvivesEncoding('./lib-' + HIGH_SURROGATE + 'e.dylib')).ToBe(False);
+  Expect<Boolean>(HostPathSurvivesEncoding('./lib-' + LOW_SURROGATE + 'e.dylib')).ToBe(False);
+  Expect<Boolean>(HostPathSurvivesEncoding('./lib-' + LOW_SURROGATE + HIGH_SURROGATE + 'e.dylib')).ToBe(False);
+end;
 
 begin
   TestRunnerProgram.AddSuite(TFileUtilsTests.Create('FileUtils'));

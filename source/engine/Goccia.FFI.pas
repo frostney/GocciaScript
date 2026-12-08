@@ -1645,7 +1645,7 @@ function FFI_Open(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 const
   NOT_COVERED_REASON = 'the ffi capability does not cover this library';
   CHANGED_REASON = 'the library changed between the ffi check and the load';
-var LibPath, ShownLib, LoadPath, URLPath, PinnedLoadPath, PinnedPath, Reported, Detail: UnicodeString;
+var LibPath, ShownLib, RawLoadPath, LoadPath, URLPath, PinnedLoadPath, PinnedPath, Reported, Detail: UnicodeString;
   Allowed, IsBare: Boolean;
   Guard: TGocciaFFILibraryGuard; Id: Integer; O: PObj; Resolver: TModuleResolver; IsProvider: Boolean;
   LibBytes: TBytes; ReadErr, WinPinned: string;
@@ -1688,6 +1688,7 @@ begin
     if not TryFileURLToHostPath(LibPath, URLPath) then Exit(ThrowTypeError(Format(SErrorFFIOpenFileURL, [LibPath])));
     LoadPath := URLPath;
   end;
+  RawLoadPath := LoadPath;
   IsBare := IsBareLibraryName(LoadPath);
   { a bare name is found on the loader's search path, which no scope describes: only an unscoped grant covers it }
   if IsBare then
@@ -1706,6 +1707,11 @@ begin
   end;
   if not Allowed then Exit(Deny(Detail, NOT_COVERED_REASON));
   if not AuditOpen(True, LibPath, 'the ffi capability covers this library') then Exit(False);
+  { Refuse a path that cannot pass to the OS loader unchanged (embedded NUL, unpaired surrogate, or characters the
+    process code page cannot encode as the UTF-8 bytes CanonicalHostPath judged), so the loader never opens a
+    different file than the one judged above. }
+  if not HostPathSurvivesEncoding(RawLoadPath) or not HostPathSurvivesEncoding(LoadPath) then
+    Exit(ThrowTypeError('Failed to load library: ' + ShownLib));
   Resolver := CurrentResolver;
   IsProvider := not IsBare and (Resolver is TGocciaModuleResolver) and
     TGocciaModuleResolver(Resolver).IsProviderPackagePath(UTF8Encode(LoadPath));
