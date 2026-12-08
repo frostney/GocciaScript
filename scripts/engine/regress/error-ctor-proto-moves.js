@@ -1,10 +1,10 @@
-// goccia-flags: --unsafe-shadowrealm
 // InitBuiltins's ErrorType compared its unrooted Parent parameter against ErrorProto after NewProtoObject and
 // MakeCtor allocated: when the first minor collection fell inside ErrorType, ErrorProto moved to old space while
 // Parent kept its nursery address, so SetProto(Ctor, ErrorCtorV) was skipped and the NativeError constructor
 // inherited Function.prototype instead of Error (RangeError at 16 KB, AggregateError at 17 KB, and a ShadowRealm's
 // AggregateError at 32 KB; #2738). ErrProto_ToString also kept the coerced name string unrooted across message.toString().
-// Prints ok.
+// ShadowRealm is always enabled in build/engine/goccia script mode (under GocciaRunner pass --unsafe-shadowrealm and
+// --compat-traditional-for-loop, which the for(;;) loop below needs there). Prints ok.
 const nativeErrors = [TypeError, RangeError, SyntaxError, ReferenceError, EvalError, URIError, AggregateError];
 for (const C of nativeErrors) {
   if (Object.getPrototypeOf(C) !== Error)

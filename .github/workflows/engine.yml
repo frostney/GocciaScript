@@ -199,6 +199,9 @@ jobs:
       - name: HTML-like comments only under compat-annex-b
         run: bash scripts/engine/html-like-comments-test.sh build/engine/goccia
 
+      - name: Engine binary command-line options
+        run: bash scripts/engine/cli-options-test.sh build/engine/goccia
+
       - name: Goccia.build.gcStress follows --gc-stress and --gc-verify
         # The tests that build large heaps read the flag to shrink under the GC-stress sweep (ADR 0241); were it false
         # there, they would run past the sweep's timeout and go unchecked.
@@ -233,7 +236,7 @@ jobs:
         run: |
           for kb in 16 17 32 64; do
             echo "nursery: $kb KB"
-            GOCCIA_NURSERY_KB=$kb build/engine/goccia --gc-verify --unsafe-shadowrealm scripts/engine/regress/error-ctor-proto-moves.js
+            GOCCIA_NURSERY_KB=$kb build/engine/goccia --gc-verify scripts/engine/regress/error-ctor-proto-moves.js
           done
 
       - name: A deopt from an optimized loop's ToInt32 resumes at its instruction
@@ -686,10 +689,10 @@ jobs:
         env:
           GOCCIA_NURSERY_KB: "16"
         run: |
-          build/engine/goccia.exe --gc-verify --unsafe-shadowrealm scripts/engine/regress/realm-setup-moves.js
+          build/engine/goccia.exe --gc-verify scripts/engine/regress/realm-setup-moves.js
           build/engine/goccia.exe --gc-verify scripts/engine/regress/return-dead-registers.js
           build/engine/goccia.exe --gc-verify scripts/engine/regress/callee-dead-registers.js
-          build/engine/goccia.exe --gc-verify --unsafe-shadowrealm scripts/engine/regress/error-ctor-proto-moves.js
+          build/engine/goccia.exe --gc-verify scripts/engine/regress/error-ctor-proto-moves.js
           build/engine/goccia.exe --gc-stress --gc-verify scripts/engine/regress/typed-array-reduce-gc.js
 
       - name: A ShadowRealm file, then an ordinary file, in one process
