@@ -101,6 +101,6 @@ describe("Function constructor", () => {
   });
 
   test("dynamic body still rejects a closing brace that escapes the FunctionBody", () => {
-    expect(() => new Function("return 1; } function extra() {")).toThrow(SyntaxError);
+    expect(() => new Function("}, function () {")).toThrow(SyntaxError);
   });
 });

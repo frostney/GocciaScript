@@ -532,6 +532,10 @@ describe("ast.parse using declaration source goals", () => {
       caught = error;
     }
     expect(caught instanceof SyntaxError).toBe(true);
-    expect(caught.message.includes("\uFFFF\uFFFE")).toBe(true);
+    expect(caught.message).toContain("\uFFFF\uFFFE");
+  });
+
+  test("rejects lone surrogates in source text with a SyntaxError", () => {
+    expect(() => parse("1 + \uD800 2")).toThrow(SyntaxError);
   });
 });

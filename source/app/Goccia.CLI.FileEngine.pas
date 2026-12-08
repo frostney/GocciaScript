@@ -429,7 +429,7 @@ var
 begin
   if not Assigned(Resolver) then
     Exit;
-  HostPath := APath;
+  HostPath := UTF8Encode(APath);
   if not Resolver.IsProviderPackagePath(HostPath) then
     Exit;
   SetLength(Bytes, Length(B));
@@ -877,7 +877,7 @@ begin
       Source := nil;
       FramePath := '';
       if AFrames then
-        FramePath := AEngine.ModuleSourcePath(UnicodeString(PathKey(ErrorPath, AFrameSource)));
+        FramePath := UTF8Encode(AEngine.ModuleSourcePath(UnicodeString(PathKey(ErrorPath, AFrameSource))));
       if (FramePath <> '') and ((AWithheld = '') or (PathKey(ErrorPath, AFrameSource) <> AWithheld)) then
       begin
         try
@@ -919,7 +919,7 @@ function AbortErrorInfoOf(const AFileName: string; const AAborted: TGocciaAbort;
 begin
   Result := DefaultCLIJSONErrorInfo;
   { under --hide-paths the file is named as a diagnostic names it (Goccia.DiagnosticPaths), on every way out }
-  Result.FileName := HiddenDiagnosticPath(AFileName, UTF8Encode(AEngine.DiagnosticPathRoot));
+  Result.FileName := HiddenDiagnosticPath(AFileName, AEngine.DiagnosticPathRoot);
   case AAborted of
     gaTimeout:
       begin
@@ -954,7 +954,7 @@ begin
     Exit(AbortErrorInfoOf(AFileName, AResult.Aborted, AResult.ErrorText, AEngine));
   Result := DefaultCLIJSONErrorInfo;
   { under --hide-paths the file is named as a diagnostic names it (Goccia.DiagnosticPaths), on every way out }
-  Result.FileName := HiddenDiagnosticPath(AFileName, UTF8Encode(AEngine.DiagnosticPathRoot));
+  Result.FileName := HiddenDiagnosticPath(AFileName, AEngine.DiagnosticPathRoot);
   if not AResult.ErrorIsError then
   begin
     { a thrown value that is not an error has no location; report the same text as FailureText }
@@ -967,9 +967,9 @@ begin
     Result.ErrorType := 'Error';
   Result.Message := ToWellFormedUTF16(AResult.ErrorText);
   if AResult.ErrorFile <> '' then
-    Result.FileName := UTF8Encode(AResult.ErrorFile);
+    Result.FileName := AResult.ErrorFile;
   { under --hide-paths the file is named as a diagnostic names it (Goccia.DiagnosticPaths) }
-  Result.FileName := HiddenDiagnosticPath(Result.FileName, UTF8Encode(AEngine.DiagnosticPathRoot));
+  Result.FileName := HiddenDiagnosticPath(Result.FileName, AEngine.DiagnosticPathRoot);
   Result.Line := AResult.ErrorLine;
   Result.Column := AResult.ErrorColumn;
 end;

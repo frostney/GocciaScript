@@ -29,7 +29,7 @@ describe("raw noncharacters in imported files", () => {
       caught = error;
     }
     expect(caught instanceof Error).toBe(true);
-    expect(caught.message.includes("./missing-\uFFFF-\uFFFE.js")).toBe(true);
+    expect(caught.message).toContain("./missing-\uFFFF-\uFFFE.js");
   });
 
   test("a read-denied import error keeps U+FFFF and U+FFFE in the specifier", async () => {
@@ -40,6 +40,6 @@ describe("raw noncharacters in imported files", () => {
       caught = error;
     }
     expect(caught instanceof PermissionDenied).toBe(true);
-    expect(caught.message.includes("/outside/\uFFFF-\uFFFE.js")).toBe(true);
+    expect(caught.message).toContain("/outside/\uFFFF-\uFFFE.js");
   });
 });

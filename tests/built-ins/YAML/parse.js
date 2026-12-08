@@ -1097,6 +1097,6 @@ database:
       caught = error;
     }
     expect(caught instanceof SyntaxError).toBe(true);
-    expect(caught.message.includes('"\uFFFF\uFFFE"')).toBe(true);
+    expect(caught.message).toContain('"\uFFFF\uFFFE"');
   });
 });

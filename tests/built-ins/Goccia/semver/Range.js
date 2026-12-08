@@ -47,4 +47,8 @@ describe("semver.Range", () => {
     expect(caught instanceof TypeError).toBe(true);
     expect(caught.message).toBe("Invalid SemVer Range: \uFFFF\uFFFE");
   });
+
+  test("rejects lone surrogates with a TypeError", () => {
+    expect(() => new semver.Range("\uD800")).toThrow(TypeError);
+  });
 });

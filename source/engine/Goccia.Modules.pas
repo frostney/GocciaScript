@@ -682,7 +682,7 @@ begin
   if (Referrer <> '') and not TypedImportRequest and
      (((Result.RealPath <> '') and IsCommonJSFileName(UTF8Encode(Result.RealPath))) or
       ((Result.RealPath = '') and IsCommonJSFileName(UTF8Encode(Result.Path)))) then
-    Result.Path := #0 + UTF8Decode(CommonJSFileMessage(UTF8Encode(Spec)));
+    Result.Path := #0 + CommonJSFileMessage(Spec);
 end;
 
 function ResolveModuleSpecifier(const Spec, Referrer: UnicodeString): UnicodeString;

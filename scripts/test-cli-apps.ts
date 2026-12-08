@@ -5623,6 +5623,46 @@ await section("Loader: --global, --module, --hide-paths, snapshots and LC_ALL=C 
       const obsOut = obsRes.stdout.toString("utf8") + obsRes.stderr.toString("utf8");
       if (obsRes.exitCode === 0 || !obsOut.includes(`Obsolete snapshot: obsolete ${ffff}${fffe} 1`))
         throw new Error(`obsolete snapshot error should preserve U+FFFF/U+FFFE, got exit=${obsRes.exitCode} output=${obsOut}`);
+
+      // Snapshots holding lone surrogates in value, test name, or inline snapshot must pass on the second run
+      for (const [label, src] of [
+        ["snapshot value holding a lone surrogate", 'test("s", () => { expect("a\\uD800b").toMatchSnapshot(); });\n'],
+        ["snapshot test name holding a lone surrogate", 'test("s\\uD800n", () => { expect("ok").toMatchSnapshot(); });\n'],
+        ["inline snapshot value holding a lone surrogate", 'test("s", () => { expect("a\\uD800b").toMatchInlineSnapshot(); });\n'],
+      ] as const) {
+        const snapDir = join(tmp, `snap-surr-${label.replace(/[^a-z0-9]+/gi, "-")}`);
+        mkdirSync(snapDir, { recursive: true });
+        const snapFile = join(snapDir, "surr.test.js");
+        writeFileSync(snapFile, src);
+        const run1 = Bun.spawnSync([resolve(TESTRUNNER), "--no-progress", snapFile], { cwd: snapDir, stdout: "pipe", stderr: "pipe" });
+        if (run1.exitCode !== 0)
+          throw new Error(`${label} failed on first run: exit=${run1.exitCode} out=${run1.stdout.toString("utf8")}${run1.stderr.toString("utf8")}`);
+        const run2 = Bun.spawnSync([resolve(TESTRUNNER), "--no-progress", snapFile], {
+          cwd: snapDir,
+          stdout: "pipe",
+          stderr: "pipe",
+          env: { ...process.env, CI: "true" },
+        });
+        if (run2.exitCode !== 0)
+          throw new Error(`${label} failed on second run: exit=${run2.exitCode} out=${run2.stdout.toString("utf8")}${run2.stderr.toString("utf8")}`);
+      }
+    }
+
+    // Bare module resolver CommonJS refusal preserves U+FFFF, U+FFFE, and accented text
+    {
+      const cjsSrc =
+        'import("./mod\\u00e9\\ufffe\\uffff.cjs").then(\n' +
+        '  () => print("UNEXPECTED_OK"),\n' +
+        '  (e) => print(e.message.includes("./mod\\u00e9\\ufffe\\uffff.cjs") ? "CJS_OK" : "CJS_BAD:" + e.message)\n' +
+        ');\n';
+      const cjsRes = Bun.spawnSync([TEST262RUNNER, "--eval-host"], {
+        stdin: new TextEncoder().encode(cjsSrc),
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      const cjsOut = cjsRes.stdout.toString("utf8") + cjsRes.stderr.toString("utf8");
+      if (cjsRes.exitCode !== 0 || !cjsOut.includes("CJS_OK"))
+        throw new Error(`CommonJS refusal should preserve U+FFFF/U+FFFE/accented text, got exit=${cjsRes.exitCode} output=${cjsOut}`);
     }
 
     // Function.prototype.toString, new Function, call-site TypeError, and Intl preserve U+FFFF, U+FFFE and accented text under LC_ALL=C
@@ -5631,11 +5671,11 @@ await section("Loader: --global, --module, --hide-paths, snapshots and LC_ALL=C 
     const program = [
       `const fn = () => "${ffff}${fffe}\u00e9";`,
       `const src = fn.toString();`,
-      `const dyn = new Function('return "\\uFFFF\\uFFFE\\u00e9"')();`,
+      `let dyn = ""; try { dyn = new Function('return "\\uFFFF\\uFFFE\\u00e9"')(); } catch (e) { dyn = "THREW:" + e.message; }`,
       `let callMsg = ""; try { ({})["${ffff}${fffe}\u00e9"](); } catch (e) { callMsg = e.message; }`,
       `const lf = new Intl.ListFormat("en").format(["\\uFFFF", "\\uFFFE", "\\u00e9"]);`,
       `const nf = new Intl.NumberFormat("fr-FR").format(1234.5);`,
-      `const pr = new Intl.PluralRules("fr", { notation: "compact", compactDisplay: "long" }).select(1000000);`,
+      `const nfGara = new Intl.NumberFormat("fr-FR", { numberingSystem: "gara" }).format(1234.5);`,
       `const up = "a\\uFFFF\\uFFFE\\u00e9".toLocaleUpperCase("en");`,
       `const checks = [`,
       `  ["Function.prototype.toString", src.includes("${ffff}${fffe}\u00e9")],`,
@@ -5643,7 +5683,7 @@ await section("Loader: --global, --module, --hide-paths, snapshots and LC_ALL=C 
       `  ["call-site TypeError", callMsg.includes("${ffff}${fffe}\u00e9")],`,
       `  ["Intl.ListFormat", lf.includes("${ffff}") && lf.includes("${fffe}") && lf.includes("\u00e9")],`,
       `  ["Intl.NumberFormat", nf.includes("\\u202f")],`,
-      `  ["Intl.PluralRules compact", pr === "many"],`,
+      `  ["Intl.NumberFormat numberingSystem MapDigits", nfGara === "\\u{10D41}\\u202f\\u{10D42}\\u{10D43}\\u{10D44},\\u{10D45}"],`,
       `  ["String.prototype.toLocaleUpperCase", up === "A${ffff}${fffe}\u00c9"],`,
       `];`,
       `const failed = checks.filter(([, ok]) => !ok).map(([name]) => name);`,
@@ -5654,6 +5694,97 @@ await section("Loader: --global, --module, --hide-paths, snapshots and LC_ALL=C 
       const res = runLoaderJson(program, ["--unsafe-function-constructor"], { env });
       if (res.json.files?.[0]?.result !== "ok")
         throw new Error(`engine text ${label} failed checks: ${res.json.files?.[0]?.result}`);
+    }
+
+    // Lone surrogates in import specifiers and config module manifests must not get around read permissions under an ASCII locale
+    if (process.platform !== "win32") {
+      const cEnv = { ...process.env, LC_ALL: "C" };
+      const permRoot = join(tmp, "surrogate-read-perms");
+      const proj = join(permRoot, "proj");
+      const outside = join(permRoot, "outside");
+      mkdirSync(proj, { recursive: true });
+      mkdirSync(outside, { recursive: true });
+      writeFileSync(join(proj, "mod-e.js"), "export const v = 7;\n");
+      writeFileSync(join(outside, "mod-e.js"), "export const v = 99;\n");
+      writeFileSync(join(proj, "man-e.json"), JSON.stringify({ "virt:a": { content: "export const v = 7;" } }));
+      writeFileSync(join(outside, "man-e.json"), JSON.stringify({ "virt:a": { content: "export const v = 99;" } }));
+      writeFileSync(join(proj, "man-e.js"), 'export default { "virt:a": { content: "export const v = 7;" } };\n');
+      writeFileSync(join(outside, "man-e.js"), 'export default { "virt:a": { content: "export const v = 99;" } };\n');
+
+      const denyStatic = join(proj, "deny-static.mjs");
+      writeFileSync(denyStatic, 'import { v } from "./mod-\\uD800e.js";\nconsole.log("read " + v);\n');
+      const outsideStatic = join(proj, "outside-static.mjs");
+      writeFileSync(outsideStatic, 'import { v } from "./.\\uD800./outside/mod-e.js";\nconsole.log("outside " + v);\n');
+      const denyDynLit = join(proj, "deny-dyn-lit.mjs");
+      writeFileSync(denyDynLit, 'import("./mod-\\uD800e.js").then(m => console.log("read " + m.v));\n');
+      const outsideDynLit = join(proj, "outside-dyn-lit.mjs");
+      writeFileSync(outsideDynLit, 'import("./.\\uD800./outside/mod-e.js").then(m => console.log("outside " + m.v));\n');
+      const denyDynComp = join(proj, "deny-dyn-comp.mjs");
+      writeFileSync(denyDynComp, 'const p = "./mod-\\uD800e.js";\nimport(p).then(m => console.log("read " + m.v));\n');
+
+      for (const [desc, args, cwd] of [
+        [
+          "a lone surrogate in an import specifier does not get around a read deny under an ASCII locale",
+          [denyStatic, "--allow-read=.", "--deny-read=./mod-e.js"],
+          proj,
+        ],
+        [
+          "a lone surrogate in an import specifier does not escape the project root under an ASCII locale",
+          [outsideStatic],
+          proj,
+        ],
+        [
+          "a lone surrogate in a literal dynamic import() does not get around a read deny under an ASCII locale",
+          [denyDynLit, "--allow-read=.", "--deny-read=./mod-e.js"],
+          proj,
+        ],
+        [
+          "a lone surrogate in a literal dynamic import() does not escape the project root under an ASCII locale",
+          [outsideDynLit],
+          proj,
+        ],
+        [
+          "a lone surrogate in a computed dynamic import() does not get around a read deny under an ASCII locale",
+          [denyDynComp, "--allow-read=.", "--deny-read=./mod-e.js"],
+          proj,
+        ],
+      ] as const) {
+        const res = Bun.spawnSync([resolve(RUNNER), ...args], { cwd, env: cEnv, stdout: "pipe", stderr: "pipe" });
+        const combined = res.stdout.toString("utf8") + res.stderr.toString("utf8");
+        if (res.exitCode === 0 || !combined.includes("PermissionDenied"))
+          throw new Error(`${desc}: expected PermissionDenied, got exit=${res.exitCode} output=${combined}`);
+      }
+
+      for (const ext of ["json", "js"] as const) {
+        const cfgDenyDir = join(permRoot, `cfg-deny-${ext}`);
+        mkdirSync(cfgDenyDir, { recursive: true });
+        writeFileSync(join(cfgDenyDir, `man-e.${ext}`), readFileSync(join(proj, `man-e.${ext}`)));
+        writeFileSync(join(cfgDenyDir, "goccia.json"), `{"modules": "./man-\\uD800e.${ext}"}\n`);
+        writeFileSync(join(cfgDenyDir, "app.mjs"), 'import { v } from "virt:a";\nconsole.log("read " + v);\n');
+        const cfgDenyRes = Bun.spawnSync(
+          [resolve(RUNNER), "app.mjs", "--allow-read=.", `--deny-read=./man-e.${ext}`],
+          { cwd: cfgDenyDir, env: cEnv, stdout: "pipe", stderr: "pipe" },
+        );
+        const cfgDenyOut = cfgDenyRes.stdout.toString("utf8") + cfgDenyRes.stderr.toString("utf8");
+        if (cfgDenyRes.exitCode === 0 || !cfgDenyOut.includes("PermissionDenied"))
+          throw new Error(
+            `a lone surrogate in a config .${ext} modules path does not get around a read deny under an ASCII locale: got exit=${cfgDenyRes.exitCode} output=${cfgDenyOut}`,
+          );
+
+        const cfgOutDir = join(permRoot, `cfg-out-${ext}`);
+        mkdirSync(cfgOutDir, { recursive: true });
+        writeFileSync(join(cfgOutDir, "goccia.json"), `{"modules": "./.\\uD800./outside/man-e.${ext}"}\n`);
+        writeFileSync(join(cfgOutDir, "app.mjs"), 'import { v } from "virt:a";\nconsole.log("outside " + v);\n');
+        const cfgOutRes = Bun.spawnSync(
+          [resolve(RUNNER), "app.mjs"],
+          { cwd: cfgOutDir, env: cEnv, stdout: "pipe", stderr: "pipe" },
+        );
+        const cfgOutOut = cfgOutRes.stdout.toString("utf8") + cfgOutRes.stderr.toString("utf8");
+        if (cfgOutRes.exitCode === 0 || !cfgOutOut.includes("PermissionDenied"))
+          throw new Error(
+            `a lone surrogate in a config .${ext} modules path does not escape the project root under an ASCII locale: got exit=${cfgOutRes.exitCode} output=${cfgOutOut}`,
+          );
+      }
     }
   } finally {
     clean(tmp);
@@ -9742,6 +9873,44 @@ await section("TestRunner: --output=json reports compile, load, and limit error 
             `TestRunner (${label}, ${outputFlag}) fileName mismatch: got ${JSON.stringify(trEntry?.error?.fileName)}, expected ${JSON.stringify(expectedFileName)}`,
           );
       }
+    }
+
+    // Accented path with --hide-paths and a virtual module address with accented text, U+FFFF, and a lone surrogate keep error.fileName intact.
+    const accentedDir = join(tmp, "caf\u00e9");
+    mkdirSync(accentedDir, { recursive: true });
+    const accentedFile = join(accentedDir, "err\u00e9.test.js");
+    writeFileSync(accentedFile, 'test("t", () => { expect(1).toBe(1); });\nconst a = ;\n');
+    const vmodDir = join(tmp, "vmod-error-filename");
+    mkdirSync(vmodDir, { recursive: true });
+    writeFileSync(
+      join(vmodDir, "goccia.json"),
+      '{"modules": {"v:\u00e9\\uFFFF\\uD800": {"content": "throw new Error(\\"boom\\");"}}}\n',
+    );
+    writeFileSync(join(vmodDir, "vmod.test.js"), 'import "v:\u00e9\\uFFFF\\uD800";\n');
+    for (const outputFlag of JSON_ERROR_OUTPUT_FLAGS) {
+      const accProc = Bun.spawnSync(
+        [resolve(TESTRUNNER), accentedFile, "--hide-paths", "--no-progress", outputFlag],
+        { cwd: accentedDir, stdout: "pipe", stderr: "pipe", timeout: JSON_ERROR_SPAWN_TIMEOUT_MS },
+      );
+      if (accProc.exitCode === 0 || accProc.exitCode === null)
+        throw new Error(`TestRunner (accented --hide-paths, ${outputFlag}) should exit non-zero, got ${accProc.exitCode}`);
+      const accJson = JSON.parse(accProc.stdout.toString("utf8"));
+      if (accJson.files?.[0]?.error?.fileName !== "err\u00e9.test.js")
+        throw new Error(
+          `TestRunner (accented --hide-paths, ${outputFlag}) fileName mismatch: got ${JSON.stringify(accJson.files?.[0]?.error?.fileName)}`,
+        );
+
+      const vmodProc = Bun.spawnSync(
+        [resolve(TESTRUNNER), "vmod.test.js", "--no-progress", outputFlag],
+        { cwd: vmodDir, stdout: "pipe", stderr: "pipe", timeout: JSON_ERROR_SPAWN_TIMEOUT_MS },
+      );
+      if (vmodProc.exitCode === 0 || vmodProc.exitCode === null)
+        throw new Error(`TestRunner (virtual module fileName, ${outputFlag}) should exit non-zero, got ${vmodProc.exitCode}`);
+      const vmodJson = JSON.parse(vmodProc.stdout.toString("utf8"));
+      if (vmodJson.files?.[0]?.error?.fileName !== "v:\u00e9\uFFFF\uD800")
+        throw new Error(
+          `TestRunner (virtual module fileName, ${outputFlag}) fileName mismatch: got ${JSON.stringify(vmodJson.files?.[0]?.error?.fileName)}`,
+        );
     }
 
     // Multiple files in one directory where only one fails to compile (with -P and without, both JSON forms).
