@@ -1,7 +1,7 @@
 {
   "permissions": {
     "allow-read": [
-      "../../../fixtures/gc/nursery.js"
+      "../../../../fixtures/gc/nursery.js"
     ]
   }
 }

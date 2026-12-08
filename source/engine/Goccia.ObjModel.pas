@@ -443,7 +443,7 @@ begin
   if (P^.OKind = okArray) and IndexFromString(Key, Idx) and (P^.Elements <> nil) and (Idx >= P^.Elements^.Len) and
      (Idx >= ArrayLength(P)) then
   begin
-    { an index at or past the length extends it (10.4.2.1 step 1.k) }
+    { an index at or past the length extends it (ES2026 §10.4.2.1 step 2.k) }
     PushRoot(O); PushRoot(MV); PushRoot(MG); PushRoot(MS);
     if ((P^.OFlags and ofBigLen) = 0) and ArrayDenseOK(P^.Elements, Idx) then ArraySetLength(P, Idx + 1)
     else ArraySetLengthSparse(P, Idx + 1);

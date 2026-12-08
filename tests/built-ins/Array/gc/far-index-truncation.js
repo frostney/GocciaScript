@@ -3,7 +3,7 @@ description: Truncating an array removes elements assigned at far indices even w
 features: [Array]
 ---*/
 
-import { fillNurseryLeaving, measureNurseryBytes } from "../../../fixtures/gc/nursery.js";
+import { fillNurseryLeaving, measureNurseryBytes } from "../../../../fixtures/gc/nursery.js";
 
 const FAR = 2 ** 30;
 const PINNED_DESC = {
@@ -35,6 +35,9 @@ const getNurseryBytes = () => {
 // fillNurseryLeaving across that window so a minor collection falls inside the store
 // regardless of nursery size or surrounding allocations. Throws when none does, so no
 // test passes without one: the helper's steps bypass a nursery below about 3 KiB.
+// A run means something plainly and under --gc-verify. Under --gc-stress the array is
+// already in old space before the store, so a collection inside the store cannot move
+// it: there an engine with the defect can pass and a fixed one can end in the error.
 const sweepCollectionInStore = (body) => {
   const nursery = getNurseryBytes();
   let beforeStore = 0;

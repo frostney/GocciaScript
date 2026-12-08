@@ -548,30 +548,30 @@ jobs:
       - name: Check GocciaTestRunner coverage CLI
         run: |
           # --coverage prints a summary to stdout
-          cov_output="$(./build/GocciaTestRunner -P tests/built-ins/Array/array-creation.js --coverage 2>&1)"
+          cov_output="$(./build/GocciaTestRunner tests/built-ins/Array/array-creation.js --coverage 2>&1)"
           [[ "$cov_output" == *'Coverage Summary:'* ]]
           [[ "$cov_output" == *'array-creation.js'* ]]
 
           # --coverage-format=lcov --coverage-output writes an lcov file
-          ./build/GocciaTestRunner -P tests/built-ins/Array/array-creation.js --coverage --coverage-format=lcov --coverage-output=cov.lcov
+          ./build/GocciaTestRunner tests/built-ins/Array/array-creation.js --coverage --coverage-format=lcov --coverage-output=cov.lcov
           grep -q '^SF:' cov.lcov
           grep -q '^DA:' cov.lcov
           grep -q '^end_of_record' cov.lcov
           rm cov.lcov
 
           # --coverage-format=json --coverage-output writes a JSON file
-          ./build/GocciaTestRunner -P tests/built-ins/Array/array-creation.js --coverage --coverage-format=json --coverage-output=cov.json
+          ./build/GocciaTestRunner tests/built-ins/Array/array-creation.js --coverage --coverage-format=json --coverage-output=cov.json
           grep -q '"path":' cov.json
           grep -q '"statementMap":' cov.json
           rm cov.json
 
           # order-independent: --coverage-output before --coverage-format
-          ./build/GocciaTestRunner -P tests/built-ins/Array/array-creation.js --coverage --coverage-output=cov2.lcov --coverage-format=lcov
+          ./build/GocciaTestRunner tests/built-ins/Array/array-creation.js --coverage --coverage-output=cov2.lcov --coverage-format=lcov
           grep -q '^DA:' cov2.lcov
           rm cov2.lcov
 
           # single-file detail view shows line annotations
-          detail_output="$(./build/GocciaTestRunner -P tests/built-ins/Array/array-creation.js --coverage 2>&1)"
+          detail_output="$(./build/GocciaTestRunner tests/built-ins/Array/array-creation.js --coverage 2>&1)"
           detail_re='[0-9]+x \|'
           [[ "$detail_output" =~ $detail_re ]]
 
