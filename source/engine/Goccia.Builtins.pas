@@ -3885,7 +3885,7 @@ begin
   N(MathObj, 'exp', M_Exp, 1); N(MathObj, 'log', M_Log, 1); N(MathObj, 'log2', M_Log2, 1);
   N(MathObj, 'log10', M_Log10, 1); N(MathObj, 'cbrt', M_Cbrt, 1);
   OptMathFns[0] := @M_Sqrt; OptMathFns[1] := @M_Floor; OptMathFns[2] := @M_Ceil; OptMathFns[3] := @M_Abs;
-  OptMathFns[4] := @M_Trunc;
+  OptMathFns[4] := @M_Trunc; OptMathFns[5] := @M_Max; OptMathFns[6] := @M_Min;
   JitCharCodeAtFn := @StrProto_CharCodeAt;
   JitFloorFn := @M_Floor;
   N(MathObj, 'trunc', M_Trunc, 1); N(MathObj, 'sign', M_Sign, 1); N(MathObj, 'max', M_Max, 2);

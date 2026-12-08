@@ -70,7 +70,7 @@ type
 var
   HostRootScanner: procedure = nil;   { visits host-held roots (the embedding layer's handles) }
   { Goccia.Builtins' Math natives the optimizing tier computes inline: sqrt, floor, ceil, abs, trunc }
-  OptMathFns: array[0..4] of Pointer;
+  OptMathFns: array[0..6] of Pointer;
   { Goccia.Builtins' String.prototype.charCodeAt: the baseline JIT's call stub reads a code unit inline for it }
   JitCharCodeAtFn: Pointer = nil;
   { Goccia.Builtins' Math.floor and Goccia.TypedArrays' DataView.prototype.getFloat64 and setFloat64: the call stub
