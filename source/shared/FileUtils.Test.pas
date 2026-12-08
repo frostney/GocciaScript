@@ -54,6 +54,11 @@ type
     procedure TestForceHostDirectoriesCreatesEveryLevel;
     procedure TestForceHostDirectoriesRefusesAFileInThePath;
     procedure TestForceHostDirectoriesSurvivesConcurrentCreators;
+    procedure TestHostPathIsWellFormed;
+    procedure TestHostPathSurvivesEncoding;
+    procedure TestHostPathSurvivesEncodingOfNonASCIIPaths;
+    procedure TestHostPathRefusal;
+    procedure TestHostPathFromUTF8Bytes;
   public
     procedure SetupTests; override;
     procedure BeforeEach; override;
@@ -152,6 +157,17 @@ begin
     'sibling directories', TestForceHostDirectoriesSurvivesConcurrentCreators,
     'the test forks its concurrent creators');
   {$ENDIF}
+  Test('HostPathIsWellFormed accepts ASCII, accented, and surrogate-pair ' +
+    'paths and refuses NUL and lone surrogates', TestHostPathIsWellFormed);
+  Test('HostPathSurvivesEncoding accepts an ASCII path and refuses NUL and ' +
+    'lone surrogates', TestHostPathSurvivesEncoding);
+  Test('HostPathSurvivesEncoding accepts a non-ASCII path unless a ' +
+    'single-byte code page would convert it to other bytes than its UTF-8',
+    TestHostPathSurvivesEncodingOfNonASCIIPaths);
+  Test('HostPathRefusal names why a path is refused and is empty for a ' +
+    'path that is accepted', TestHostPathRefusal);
+  Test('HostPathFromUTF8Bytes reads well-formed UTF-8 and gives an empty ' +
+    'path for anything else', TestHostPathFromUTF8Bytes);
 end;
 
 procedure TFileUtilsTests.BeforeEach;
@@ -1014,6 +1030,164 @@ end;
 begin
 end;
 {$ENDIF}
+
+procedure TFileUtilsTests.TestHostPathIsWellFormed;
+const
+  LATIN_SMALL_E_ACUTE = Char($00E9);
+  HIGH_SURROGATE = Char($D800);
+  LOW_SURROGATE = Char($DC00);
+begin
+  Expect<Boolean>(HostPathIsWellFormed('./lib-e.dylib')).ToBe(True);
+  Expect<Boolean>(HostPathIsWellFormed('./dir-' + LATIN_SMALL_E_ACUTE + '/lib-e.dylib')).ToBe(True);
+  Expect<Boolean>(HostPathIsWellFormed('./lib-' + HIGH_SURROGATE + LOW_SURROGATE + '.dylib')).ToBe(True);
+  Expect<Boolean>(HostPathIsWellFormed('./lib-e.dylib' + #0 + 'ignored')).ToBe(False);
+  Expect<Boolean>(HostPathIsWellFormed('./lib-' + HIGH_SURROGATE + 'e.dylib')).ToBe(False);
+  Expect<Boolean>(HostPathIsWellFormed('./lib-' + LOW_SURROGATE + 'e.dylib')).ToBe(False);
+  Expect<Boolean>(HostPathIsWellFormed('./lib-' + LOW_SURROGATE + HIGH_SURROGATE + 'e.dylib')).ToBe(False);
+end;
+
+procedure TFileUtilsTests.TestHostPathSurvivesEncoding;
+const
+  HIGH_SURROGATE = Char($D800);
+  LOW_SURROGATE = Char($DC00);
+begin
+  Expect<Boolean>(HostPathSurvivesEncoding('./lib-e.dylib')).ToBe(True);
+  Expect<Boolean>(HostPathSurvivesEncoding('./lib-e.dylib' + #0 + 'ignored')).ToBe(False);
+  Expect<Boolean>(HostPathSurvivesEncoding('./lib-' + HIGH_SURROGATE + 'e.dylib')).ToBe(False);
+  Expect<Boolean>(HostPathSurvivesEncoding('./lib-' + LOW_SURROGATE + 'e.dylib')).ToBe(False);
+  Expect<Boolean>(HostPathSurvivesEncoding('./lib-' + LOW_SURROGATE + HIGH_SURROGATE + 'e.dylib')).ToBe(False);
+end;
+
+procedure TFileUtilsTests.TestHostPathSurvivesEncodingOfNonASCIIPaths;
+const
+  PLAIN = './lib-e.dylib';
+  LATIN_SMALL_E_ACUTE = Char($00E9);
+  LATIN_CAPITAL_A_TILDE = Char($00C3);
+  COPYRIGHT_SIGN = Char($00A9);
+  EURO_SIGN = Char($20AC);
+{$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
+  CP_LATIN1 = 28591;
+  CP_LATIN9 = 28605;
+  SINGLE_BYTE_CODE_PAGES: array[0..2] of TSystemCodePage =
+    (CP_ASCII, CP_LATIN1, CP_LATIN9);
+var
+  Accented, BytesOfAccented, Euro: string;
+  Saved: TSystemCodePage;
+  CodePage: TSystemCodePage;
+begin
+  Accented := './dir-' + LATIN_SMALL_E_ACUTE + '/lib-e.dylib';
+  { Under Latin-1 these two characters are the bytes C3 A9, which UTF-8 reads
+    as U+00E9: lossless in that code page, and another name to the judge. }
+  BytesOfAccented := './dir-' + LATIN_CAPITAL_A_TILDE + COPYRIGHT_SIGN +
+    '/lib-e.dylib';
+  Euro := './dir-' + EURO_SIGN + '/lib-e.dylib';
+  Saved := DefaultFileSystemCodePage;
+  try
+    DefaultFileSystemCodePage := CP_UTF8;
+    Expect<Boolean>(HostPathSurvivesEncoding(PLAIN)).ToBe(True);
+    Expect<Boolean>(HostPathSurvivesEncoding(Accented)).ToBe(True);
+    Expect<Boolean>(HostPathSurvivesEncoding(BytesOfAccented)).ToBe(True);
+    Expect<Boolean>(HostPathSurvivesEncoding(Euro)).ToBe(True);
+    for CodePage in SINGLE_BYTE_CODE_PAGES do
+    begin
+      DefaultFileSystemCodePage := CodePage;
+      Expect<Boolean>(HostPathSurvivesEncoding(PLAIN)).ToBe(True);
+      Expect<Boolean>(HostPathSurvivesEncoding(Accented)).ToBe(False);
+      Expect<Boolean>(HostPathSurvivesEncoding(BytesOfAccented)).ToBe(False);
+      Expect<Boolean>(HostPathSurvivesEncoding(Euro)).ToBe(False);
+    end;
+  finally
+    DefaultFileSystemCodePage := Saved;
+  end;
+end;
+{$ELSE}
+begin
+  { No conversion through a process code page on this host: a well-formed
+    path is all that is asked. }
+  Expect<Boolean>(HostPathSurvivesEncoding(PLAIN)).ToBe(True);
+  Expect<Boolean>(HostPathSurvivesEncoding('./dir-' + LATIN_SMALL_E_ACUTE +
+    '/lib-e.dylib')).ToBe(True);
+  Expect<Boolean>(HostPathSurvivesEncoding('./dir-' + LATIN_CAPITAL_A_TILDE +
+    COPYRIGHT_SIGN + '/lib-e.dylib')).ToBe(True);
+  Expect<Boolean>(HostPathSurvivesEncoding('./dir-' + EURO_SIGN +
+    '/lib-e.dylib')).ToBe(True);
+end;
+{$IFEND}
+
+procedure TFileUtilsTests.TestHostPathRefusal;
+const
+  PLAIN = './lib-e.dylib';
+  RESOLVED = '/tmp/lib-e.dylib';
+  HIGH_SURROGATE = Char($D800);
+  LATIN_SMALL_E_ACUTE = Char($00E9);
+  MALFORMED = 'the path has an embedded NUL or an unpaired surrogate';
+{$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
+  NOT_IN_ENCODING = 'a path with a non-ASCII character is not opened under ' +
+    'this locale''s single-byte encoding';
+{$IFEND}
+var
+  Accented: string;
+{$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
+  Saved: TSystemCodePage;
+{$IFEND}
+begin
+  Expect<string>(HostPathRefusal(PLAIN, RESOLVED)).ToBe('');
+  Expect<string>(HostPathRefusal(PLAIN + #0 + 'ignored', RESOLVED)).ToBe(
+    MALFORMED);
+  Expect<string>(HostPathRefusal('./lib-' + HIGH_SURROGATE + 'e.dylib',
+    RESOLVED)).ToBe(MALFORMED);
+  Expect<string>(HostPathRefusal(PLAIN, '/tmp/' + HIGH_SURROGATE +
+    '/lib-e.dylib')).ToBe(MALFORMED);
+  { The path as written is plain: a link or the working directory brought
+    the accent into the resolved one. }
+  Accented := '/tmp/dir-' + LATIN_SMALL_E_ACUTE + '/lib-e.dylib';
+  {$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
+  Saved := DefaultFileSystemCodePage;
+  try
+    DefaultFileSystemCodePage := CP_UTF8;
+    Expect<string>(HostPathRefusal(PLAIN, Accented)).ToBe('');
+    DefaultFileSystemCodePage := CP_ASCII;
+    Expect<string>(HostPathRefusal(PLAIN, Accented)).ToBe(NOT_IN_ENCODING);
+  finally
+    DefaultFileSystemCodePage := Saved;
+  end;
+  {$ELSE}
+  Expect<string>(HostPathRefusal(PLAIN, Accented)).ToBe('');
+  {$IFEND}
+end;
+
+procedure TFileUtilsTests.TestHostPathFromUTF8Bytes;
+const
+  LATIN_SMALL_E_ACUTE = Char($00E9);
+
+  { '/tmp/dir-' + ABytes + '/lib-e.so', byte for byte. }
+  function PathWith(const ABytes: array of Byte): RawByteString;
+  const
+    HEAD: AnsiString = '/tmp/dir-';
+    TAIL: AnsiString = '/lib-e.so';
+  var
+    Index: Integer;
+  begin
+    Result := '';
+    SetLength(Result, Length(HEAD) + Length(ABytes) + Length(TAIL));
+    Move(HEAD[1], Result[1], Length(HEAD));
+    for Index := 0 to High(ABytes) do
+      Result[Length(HEAD) + 1 + Index] := AnsiChar(ABytes[Index]);
+    Move(TAIL[1], Result[Length(HEAD) + Length(ABytes) + 1], Length(TAIL));
+  end;
+
+begin
+  Expect<string>(HostPathFromUTF8Bytes(PathWith([Ord('e')]))).ToBe(
+    '/tmp/dir-e/lib-e.so');
+  Expect<string>(HostPathFromUTF8Bytes(PathWith([$C3, $A9]))).ToBe(
+    '/tmp/dir-' + LATIN_SMALL_E_ACUTE + '/lib-e.so');
+  { The one byte E9 is that letter in Latin-1 and is not UTF-8. }
+  Expect<string>(HostPathFromUTF8Bytes(PathWith([$E9]))).ToBe('');
+  Expect<string>(HostPathFromUTF8Bytes(PathWith([$C3]))).ToBe('');
+  { An encoded surrogate is not well-formed UTF-8 either. }
+  Expect<string>(HostPathFromUTF8Bytes(PathWith([$ED, $A0, $80]))).ToBe('');
+  Expect<string>(HostPathFromUTF8Bytes('')).ToBe('');
+end;
 
 begin
   TestRunnerProgram.AddSuite(TFileUtilsTests.Create('FileUtils'));

@@ -153,6 +153,39 @@ function ReadRegularHostFileBytes(const APath: string; out ABytes: TBytes;
   one in SandboxVirtualFileSystem and has no symbolic links at all. }
 function CanonicalHostPath(const APath: string): string;
 
+{ True when APath has no embedded NUL or unpaired UTF-16 surrogate. Use this
+  for a path as written before canonicalization or expansion, where a
+  character the process code page lacks may disappear through a symbolic
+  link or `..` before anything reaches the host. }
+function HostPathIsWellFormed(const APath: string): Boolean;
+
+{ True when APath is well-formed (HostPathIsWellFormed) and, on POSIX hosts,
+  the RTL's conversion to the process code page yields exactly APath's UTF-8
+  bytes. A path is judged by its UTF-8 bytes whatever the locale
+  (CanonicalHostPath), while the RTL's file and library calls send the
+  converted bytes, so only then is the file a call opens the one that was
+  judged. A single-byte code page writes '?' for a character it lacks and
+  one byte for a character it has, and UTF-8 may read those bytes as another
+  name: under Latin-1 U+00C3 U+00A9 becomes C3 A9, the UTF-8 of U+00E9. So
+  while the process code page is not UTF-8 (ProcessEncoding: an ASCII,
+  ISO-8859-1 or ISO-8859-15 locale) a path with any non-ASCII character is
+  refused. Windows and the Lakon lane make no such conversion, and there
+  this is HostPathIsWellFormed. }
+function HostPathSurvivesEncoding(const APath: string): Boolean;
+
+{ Why APath, a path as written, and AResolvedPath, the path it resolved to,
+  cannot be handed to the host unchanged, in the words an error gives for
+  it, and '' when they can: HostPathIsWellFormed of the first and
+  HostPathSurvivesEncoding of the second. }
+function HostPathRefusal(const APath, AResolvedPath: string): string;
+
+{ ABytes, a path as the host handed it back, as text when it is well-formed
+  UTF-8 and '' when it is not or is empty: the reading CanonicalHostPath
+  gives a resolved path, whatever the locale. A name this process cannot
+  represent is one it cannot compare, so it is "unknown", never a lossy
+  string. }
+function HostPathFromUTF8Bytes(const ABytes: RawByteString): string;
+
 {$IFDEF MSWINDOWS}
 { Opens the existing file APath for reading and pins it: it is opened
   without FILE_SHARE_WRITE or FILE_SHARE_DELETE, so while AHandle is held
@@ -830,6 +863,74 @@ begin
 end;
 {$ENDIF}
 {$ENDIF}
+
+function TryEncodeWellFormedHostPath(const APath: string;
+  out AUTF8Bytes: TBytes): Boolean;
+var
+  ErrorOffset: Integer;
+begin
+  if Pos(#0, APath) > 0 then
+    Exit(False);
+  Result := TryEncodeUTF8(APath, AUTF8Bytes, ErrorOffset);
+end;
+
+function HostPathIsWellFormed(const APath: string): Boolean;
+var
+  UTF8Bytes: TBytes;
+begin
+  Result := TryEncodeWellFormedHostPath(APath, UTF8Bytes);
+end;
+
+function HostPathSurvivesEncoding(const APath: string): Boolean;
+{$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
+var
+  UTF8Bytes: TBytes;
+  Encoded: RawByteString;
+  Index: SizeInt;
+begin
+  if not TryEncodeWellFormedHostPath(APath, UTF8Bytes) then
+    Exit(False);
+  Encoded := ToSingleByteFileSystemEncodedFileName(APath);
+  if Length(Encoded) <> Length(UTF8Bytes) then
+    Exit(False);
+  for Index := 0 to Length(UTF8Bytes) - 1 do
+    if Byte(Encoded[Index + 1]) <> UTF8Bytes[Index] then
+      Exit(False);
+  Result := True;
+end;
+{$ELSE}
+begin
+  Result := HostPathIsWellFormed(APath);
+end;
+{$IFEND}
+
+function HostPathRefusal(const APath, AResolvedPath: string): string;
+const
+  MALFORMED = 'the path has an embedded NUL or an unpaired surrogate';
+  NOT_IN_ENCODING = 'a path with a non-ASCII character is not opened under ' +
+    'this locale''s single-byte encoding';
+begin
+  if not HostPathIsWellFormed(APath) or
+     not HostPathIsWellFormed(AResolvedPath) then
+    Exit(MALFORMED);
+  if not HostPathSurvivesEncoding(AResolvedPath) then
+    Exit(NOT_IN_ENCODING);
+  Result := '';
+end;
+
+function HostPathFromUTF8Bytes(const ABytes: RawByteString): string;
+var
+  Bytes: TBytes;
+  ErrorOffset: Integer;
+begin
+  Result := '';
+  if ABytes = '' then
+    Exit;
+  SetLength(Bytes, Length(ABytes));
+  Move(ABytes[1], Bytes[0], Length(ABytes));
+  if not TryDecodeUTF8(Bytes, Result, ErrorOffset) then
+    Result := '';
+end;
 
 function MatchesExtension(const AName: string; const AExtensions: array of string): Boolean;
 var

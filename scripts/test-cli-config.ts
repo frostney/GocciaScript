@@ -25,6 +25,7 @@ import {
   BENCHRUNNER,
 } from "./test-cli/binaries";
 import { containsLine } from "./test-cli/assertions";
+import { ASCII_LOCALE, LATIN1_LOCALE, MALFORMED_PATH, PATH_NOT_IN_ENCODING } from "./test-cli/host-paths";
 import { makeTmpFactory, clean } from "./test-cli/tmpdir";
 
 const makeTmp = makeTmpFactory("goccia-cfg-");
@@ -34,9 +35,9 @@ function runCwd(
   bin: string,
   args: string[],
   cwd: string,
-  opts?: { stdin?: string; expectFail?: boolean },
+  opts?: { stdin?: string; expectFail?: boolean; env?: Record<string, string> },
 ): { stdout: string; stderr: string; exitCode: number; combined: string } {
-  const { stdin, expectFail = false } = opts ?? {};
+  const { stdin, expectFail = false, env: extraEnv } = opts ?? {};
   const absoluteBin = resolve(bin);
   const proc = Bun.spawnSync([absoluteBin, ...args], {
     stdin: stdin != null ? new TextEncoder().encode(stdin) : undefined,
@@ -47,6 +48,7 @@ function runCwd(
       ...process.env,
       GOCCIA_BENCH_CALIBRATION_MS: "50",
       GOCCIA_BENCH_ROUNDS: "3",
+      ...extraEnv,
     } as Record<string, string>,
     timeout: 30_000,
   });
@@ -481,6 +483,97 @@ console.log("Config extends from subdirectory...");
 
     const out = await $`${RUNNER} --print ${join(tmp, "tests", "asi", "test.js")} 2>&1`.text();
     if (!containsLine(out, "99")) throw new Error(`Subdirectory extends should inherit ASI, got: ${out}`);
+  } finally {
+    clean(tmp);
+  }
+}
+
+// -- Config extends loads the file it names, whatever the locale's encoding -----
+
+if (process.platform !== "win32") {
+  console.log("Config extends never loads another file than the one it names...");
+  const tmp = makeTmp();
+  try {
+    const proj = join(tmp, "proj");
+    const outside = join(tmp, "outside");
+    mkdirSync(proj, { recursive: true });
+    mkdirSync(outside, { recursive: true });
+
+    writeFileSync(join(proj, "ext-e.json"), '{"compat-asi": true}\n');
+    writeFileSync(join(proj, "ext-?.json"), '{"compat-asi": true}\n');
+    writeFileSync(join(outside, "ext-e.json"), '{"compat-asi": true}\n');
+    writeFileSync(join(proj, "plain.json"), '{"extends": "./ext-e.json"}\n');
+    writeFileSync(join(proj, "dotdot.json"), '{"extends": "./d-\\u00e9/../ext-e.json"}\n');
+    writeFileSync(join(proj, "surr.json"), '{"extends": "./ext-\\uD800e.json"}\n');
+    writeFileSync(join(proj, "out-surr.json"), '{"extends": "./.\\uD800./outside/ext-e.json"}\n');
+    writeFileSync(join(proj, "accent.json"), '{"extends": "./ext-\\u00e9.json"}\n');
+    mkdirSync(join(proj, "acc"));
+    writeFileSync(join(proj, "acc", "ext-é.json"), '{"compat-asi": true}\n');
+    writeFileSync(join(proj, "bytes.json"), '{"extends": "./acc/ext-\\u00c3\\u00a9.json"}\n');
+    writeFileSync(join(proj, "app.js"), "const x = 7\nx\n");
+
+    const args = (configFile: string): string[] => ["--print", `--config=${configFile}`, "app.js"];
+    // The message names the path and then the reason, since the path it shows may be that of a file that exists.
+    const expectNotFound = (configFile: string, env: Record<string, string>, label: string, reason: string): void => {
+      const res = runCwd(RUNNER, args(configFile), proj, { env, expectFail: true });
+      if (!res.combined.includes("Config extends target not found:") || !res.combined.includes(reason))
+        throw new Error(`${label} should fail as not found ${reason}, got exit ${res.exitCode}: ${res.combined}`);
+    };
+
+    // Guard: plain extends still loads under LC_ALL=C.
+    const plain = runCwd(RUNNER, args("plain.json"), proj, { env: ASCII_LOCALE });
+    if (!containsLine(plain.stdout, "7"))
+      throw new Error(`Plain extends should load under LC_ALL=C, got: ${plain.combined}`);
+
+    // An accented component cancelled by '..' leaves an ASCII target path and loads under LC_ALL=C.
+    const dotdot = runCwd(RUNNER, args("dotdot.json"), proj, { env: ASCII_LOCALE });
+    if (!containsLine(dotdot.stdout, "7"))
+      throw new Error(`Extends with accented component cancelled by '..' should load under LC_ALL=C, got: ${dotdot.combined}`);
+
+    // A lone surrogate must never resolve to an existing file whose name lacks it.
+    expectNotFound("surr.json", ASCII_LOCALE, "extends with lone surrogate in filename under LC_ALL=C", MALFORMED_PATH);
+    expectNotFound(
+      "out-surr.json",
+      ASCII_LOCALE,
+      "extends with lone surrogate in parent segment under LC_ALL=C",
+      MALFORMED_PATH,
+    );
+
+    // A character the locale's encoding lacks must never be written as '?' and load the '?'-named file beside it.
+    expectNotFound(
+      "accent.json",
+      ASCII_LOCALE,
+      "extends with an accented name beside a ?-named config under LC_ALL=C",
+      PATH_NOT_IN_ENCODING,
+    );
+
+    // A single-byte locale also converts a character it has, to bytes that UTF-8 reads as another name: under
+    // ISO-8859-1 the characters U+00C3 U+00A9 become C3 A9, the UTF-8 of U+00E9, so a config that spells
+    // acc/ext-é.json as those two characters must not load it.
+    expectNotFound(
+      "bytes.json",
+      LATIN1_LOCALE,
+      "extends naming an accented config by its bytes in Latin-1 under ISO-8859-1",
+      PATH_NOT_IN_ENCODING,
+    );
+
+    // On Linux a file name is any byte string. Under a single-byte locale a non-ASCII path is refused whatever
+    // the bytes, so a base config named with the single byte E9, which is U+00E9 in ISO-8859-1, is not loaded
+    // there.
+    if (process.platform === "linux") {
+      const made = Bun.spawnSync(
+        ["sh", "-c", 'cp "$1" "$(printf \'%s/ext-\\351.json\' "$2")"', "sh", join(proj, "ext-e.json"), proj],
+        { stdout: "pipe", stderr: "pipe" },
+      );
+      if (made.exitCode !== 0)
+        throw new Error(`could not create a config named with the byte E9: ${made.stderr.toString()}`);
+      expectNotFound(
+        "accent.json",
+        LATIN1_LOCALE,
+        "extends naming a file by the byte E9 under ISO-8859-1",
+        PATH_NOT_IN_ENCODING,
+      );
+    }
   } finally {
     clean(tmp);
   }

@@ -1645,11 +1645,15 @@ function FFI_Open(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 const
   NOT_COVERED_REASON = 'the ffi capability does not cover this library';
   CHANGED_REASON = 'the library changed between the ffi check and the load';
-var LibPath, ShownLib, LoadPath, URLPath, PinnedLoadPath, PinnedPath, Reported, Detail: UnicodeString;
+  {$IFDEF LINUX}
+  PATH_NOT_UTF8_REASON = 'the opened library''s own path is not UTF-8, so no ffi scope describes it';
+  {$ENDIF}
+var LibPath, ShownLib, RawLoadPath, LoadPath, URLPath, PinnedLoadPath, PinnedPath, Reported, Detail: UnicodeString;
+  PathRefusal: UnicodeString;
   Allowed, IsBare: Boolean;
   Guard: TGocciaFFILibraryGuard; Id: Integer; O: PObj; Resolver: TModuleResolver; IsProvider: Boolean;
   LibBytes: TBytes; ReadErr, WinPinned: string;
-  {$IFDEF LINUX}Fd: LongInt;{$ENDIF}
+  {$IFDEF LINUX}Fd: LongInt; PinnedBytes: RawByteString;{$ENDIF}
   {$IFDEF MSWINDOWS}Pin: THandle; HoldingPin: Boolean;{$ENDIF}
 
   function Deny(const Suggestion, Reason: UnicodeString): Boolean;
@@ -1688,6 +1692,7 @@ begin
     if not TryFileURLToHostPath(LibPath, URLPath) then Exit(ThrowTypeError(Format(SErrorFFIOpenFileURL, [LibPath])));
     LoadPath := URLPath;
   end;
+  RawLoadPath := LoadPath;
   IsBare := IsBareLibraryName(LoadPath);
   { a bare name is found on the loader's search path, which no scope describes: only an unscoped grant covers it }
   if IsBare then
@@ -1706,19 +1711,34 @@ begin
   end;
   if not Allowed then Exit(Deny(Detail, NOT_COVERED_REASON));
   if not AuditOpen(True, LibPath, 'the ffi capability covers this library') then Exit(False);
+  { Refuse a path as written that is not well-formed (embedded NUL or unpaired surrogate) or a resolved path whose
+    conversion to the process code page is not byte for byte the UTF-8 that was judged above
+    (HostPathSurvivesEncoding), so the loader never opens a different file than the one judged. The error says
+    which (HostPathRefusal): the name it shows may be that of a file that exists. }
+  PathRefusal := HostPathRefusal(RawLoadPath, LoadPath);
+  if PathRefusal <> '' then
+    Exit(ThrowTypeError('Failed to load library: ' + ShownLib + ' (' + PathRefusal + ')'));
   Resolver := CurrentResolver;
   IsProvider := not IsBare and (Resolver is TGocciaModuleResolver) and
     TGocciaModuleResolver(Resolver).IsProviderPackagePath(UTF8Encode(LoadPath));
   PinnedLoadPath := LoadPath;
   {$IFDEF LINUX}
-  { the file opened first, its descriptor's path judged verbatim, and the loader given the descriptor itself }
+  { the file opened first, its descriptor's path judged verbatim, and the loader given the descriptor itself; that
+    path is read as UTF-8, as every scope is resolved, whatever the locale: one that is not UTF-8 cannot be compared
+    with a scope and is refused }
   Fd := -1;
   if not IsBare then
   begin
     Fd := FpOpen(RawByteString(UTF8Encode(LoadPath)), O_RDONLY);
     if Fd < 0 then Exit(ThrowTypeError('Failed to load library: ' + ShownLib));
     PinnedLoadPath := '/proc/self/fd/' + IntToStr(Fd);
-    PinnedPath := UnicodeString(fpReadLink(RawByteString(PinnedLoadPath)));
+    PinnedBytes := fpReadLink(RawByteString(PinnedLoadPath));
+    PinnedPath := HostPathFromUTF8Bytes(PinnedBytes);
+    if (PinnedBytes <> '') and (PinnedPath = '') then
+    begin
+      FpClose(Fd);
+      Exit(Deny(PATH_NOT_UTF8_REASON, PATH_NOT_UTF8_REASON));
+    end;
     if (PinnedPath = '') or not Caps.AllowsCanonicalPath(gcFFI, PinnedPath) then
     begin
       FpClose(Fd);

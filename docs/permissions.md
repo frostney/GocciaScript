@@ -78,11 +78,18 @@ macOS and other Unix systems no pre-load pin is available: the path is
 canonicalized again after the load and must still be the judged one, and a
 library that fails that check is unloaded and refused — but a swapped
 library's initializers have already run by then, and a swap undone again
-within the load window is not detected. A refusal after the check passed is
+within the load window is not detected. A library that changed after the check passed is refused and
 audited as `the library changed between the ffi check and the load`. A bare library name such as `libc.so.6`
 has no directory part and is searched for by the platform loader, which no
 path scope can describe: it is allowed only when every layer allows `ffi`
 unscoped and no layer has an `ffi` deny scope.
+
+A path the loader would receive as another name fails to load after the capability decision, and the `TypeError`
+says why (`Failed to load library: <path> (<reason>)`): one written with an embedded NUL or an unpaired surrogate,
+on every platform, and, on macOS, Linux and other Unix systems under an ASCII (`C`, `POSIX`), ISO-8859-1 or
+ISO-8859-15 locale, a bare name with a non-ASCII character or a path that has one once resolved, its working
+directory included (every other locale runs as UTF-8, where such a path loads). On Linux an opened file whose own
+path is not UTF-8 is denied, audited as `the opened library's own path is not UTF-8, so no ffi scope describes it`. The rule and what it gives up are recorded in [ADR 0262](adr/0262-a-library-or-base-config-is-opened-only-by-the-utf-8-bytes-that-were-judged.md).
 
 ### `net` scopes and private ranges
 
