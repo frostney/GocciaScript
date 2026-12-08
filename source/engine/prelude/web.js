@@ -89,15 +89,41 @@
   }
 
   // ---------------- DOMException ----------------
-  // the legacy codes of the names that have one (Web IDL, DOMException names table)
+  // Web IDL §4.4 constants and §2.8.1 DOMException names legacy codes: [constantName, code, errorName]
+  // Entries with null errorName are legacy constants that no longer have an error name in §2.8.1.
+  const LEGACY_CODES = [
+    ['INDEX_SIZE_ERR', 1, 'IndexSizeError'],
+    ['DOMSTRING_SIZE_ERR', 2, null],
+    ['HIERARCHY_REQUEST_ERR', 3, 'HierarchyRequestError'],
+    ['WRONG_DOCUMENT_ERR', 4, 'WrongDocumentError'],
+    ['INVALID_CHARACTER_ERR', 5, 'InvalidCharacterError'],
+    ['NO_DATA_ALLOWED_ERR', 6, null],
+    ['NO_MODIFICATION_ALLOWED_ERR', 7, 'NoModificationAllowedError'],
+    ['NOT_FOUND_ERR', 8, 'NotFoundError'],
+    ['NOT_SUPPORTED_ERR', 9, 'NotSupportedError'],
+    ['INUSE_ATTRIBUTE_ERR', 10, 'InUseAttributeError'],
+    ['INVALID_STATE_ERR', 11, 'InvalidStateError'],
+    ['SYNTAX_ERR', 12, 'SyntaxError'],
+    ['INVALID_MODIFICATION_ERR', 13, 'InvalidModificationError'],
+    ['NAMESPACE_ERR', 14, 'NamespaceError'],
+    ['INVALID_ACCESS_ERR', 15, 'InvalidAccessError'],
+    ['VALIDATION_ERR', 16, null],
+    ['TYPE_MISMATCH_ERR', 17, 'TypeMismatchError'],
+    ['SECURITY_ERR', 18, 'SecurityError'],
+    ['NETWORK_ERR', 19, 'NetworkError'],
+    ['ABORT_ERR', 20, 'AbortError'],
+    ['URL_MISMATCH_ERR', 21, 'URLMismatchError'],
+    ['QUOTA_EXCEEDED_ERR', 22, 'QuotaExceededError'],
+    ['TIMEOUT_ERR', 23, 'TimeoutError'],
+    ['INVALID_NODE_TYPE_ERR', 24, 'InvalidNodeTypeError'],
+    ['DATA_CLONE_ERR', 25, 'DataCloneError'],
+  ];
   // without a prototype: a name the table lacks has code 0, even one Object.prototype holds (toString)
-  const CODES = { __proto__: null,
-    IndexSizeError: 1, HierarchyRequestError: 3, WrongDocumentError: 4, InvalidCharacterError: 5,
-    NoModificationAllowedError: 7, NotFoundError: 8, NotSupportedError: 9, InvalidStateError: 11, SyntaxError: 12,
-    InvalidModificationError: 13, NamespaceError: 14, InvalidAccessError: 15, TypeMismatchError: 17,
-    SecurityError: 18, NetworkError: 19, AbortError: 20, URLMismatchError: 21, QuotaExceededError: 22,
-    TimeoutError: 23, InvalidNodeTypeError: 24, DataCloneError: 25
-  };
+  const CODES = { __proto__: null };
+  for (let i = 0; i < LEGACY_CODES.length; i++) {
+    const entry = LEGACY_CODES[i];
+    if (entry[2] !== null) CODES[entry[2]] = entry[1];
+  }
   // Web IDL §3.2.10 DOMString: ToString, which throws a TypeError for a Symbol
   const toDOMString = (v) => {
     if (typeof v === 'symbol') throw new TypeError('Cannot convert a Symbol value to a string');
@@ -157,19 +183,18 @@
   }
   defineProperty(DOMExceptionProto, Symbol.toStringTag, { __proto__: null, value: 'DOMException', configurable: true });
   // Web IDL §3.7.1 sets an uninherited interface object's [[Prototype]] to %Function.prototype%; only the interface
-  // prototype object takes %Error.prototype% (§3.7.3 / §3.14.1). Passing ErrorCtor keeps GocciaScript's existing
-  // Object.getPrototypeOf(DOMException) === Error behavior; that known deviation from Web IDL is tracked in #2818.
+  // prototype object takes %Error.prototype% (§3.7.3 / §3.14.1).
   const DOMExceptionCtor = interfaceObject(DOMException, 'DOMException', 0, (args) => {
     // Web IDL §3.6 / §4.4: convert optional DOMString message, then name, once each, before reading prototype
     const msg = args.length > 0 && args[0] !== undefined ? toDOMString(args[0]) : '';
     const errName = args.length > 1 && args[1] !== undefined ? toDOMString(args[1]) : 'Error';
     return [msg, errName];
-  }, ErrorCtor);
-  for (const [name, code] of Object.entries(CODES)) {
-    const constName = name.replace(/([a-z])([A-Z])/g, '$1_$2').toUpperCase().replace(/_ERROR$/, '_ERR');
-    const desc = { value: code, writable: false, enumerable: true, configurable: false };
-    defineProperty(DOMExceptionCtor, constName, desc);
-    defineProperty(DOMExceptionProto, constName, desc);
+  });
+  for (let i = 0; i < LEGACY_CODES.length; i++) {
+    const entry = LEGACY_CODES[i];
+    const desc = { __proto__: null, value: entry[1], writable: false, enumerable: true, configurable: false };
+    defineProperty(DOMExceptionCtor, entry[0], desc);
+    defineProperty(DOMExceptionProto, entry[0], desc);
   }
 
   // ---------------- atob / btoa ----------------

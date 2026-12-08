@@ -363,4 +363,182 @@ describe("DOMException constructor", () => {
     const instance = Reflect.construct(DOMException, ["m", "AbortError"], newTarget);
     expect(Object.getPrototypeOf(instance) === DOMException.prototype).toBe(true);
   });
+
+  test("constructor inherits from Function.prototype rather than Error", () => {
+    expect(Object.getPrototypeOf(DOMException)).toBe(Function.prototype);
+    expect(Object.getPrototypeOf(DOMException)).not.toBe(Error);
+  });
+
+  test("does not inherit Error static properties such as Error.isError", () => {
+    expect(DOMException.isError).toBeUndefined();
+    const functionOwnKeys = new Set(["length", "name", "prototype"]);
+    for (const key of Reflect.ownKeys(Error)) {
+      if (functionOwnKeys.has(key)) continue;
+      expect(key in DOMException).toBe(false);
+      expect(DOMException[key]).toBeUndefined();
+    }
+  });
+
+  test("DOMException.prototype inherits from Error.prototype", () => {
+    expect(Object.getPrototypeOf(DOMException.prototype)).toBe(Error.prototype);
+    expect(DOMException.prototype.constructor).toBe(DOMException);
+  });
+
+  const EXPECTED_CONSTANTS = [
+    ["INDEX_SIZE_ERR", 1],
+    ["DOMSTRING_SIZE_ERR", 2],
+    ["HIERARCHY_REQUEST_ERR", 3],
+    ["WRONG_DOCUMENT_ERR", 4],
+    ["INVALID_CHARACTER_ERR", 5],
+    ["NO_DATA_ALLOWED_ERR", 6],
+    ["NO_MODIFICATION_ALLOWED_ERR", 7],
+    ["NOT_FOUND_ERR", 8],
+    ["NOT_SUPPORTED_ERR", 9],
+    ["INUSE_ATTRIBUTE_ERR", 10],
+    ["INVALID_STATE_ERR", 11],
+    ["SYNTAX_ERR", 12],
+    ["INVALID_MODIFICATION_ERR", 13],
+    ["NAMESPACE_ERR", 14],
+    ["INVALID_ACCESS_ERR", 15],
+    ["VALIDATION_ERR", 16],
+    ["TYPE_MISMATCH_ERR", 17],
+    ["SECURITY_ERR", 18],
+    ["NETWORK_ERR", 19],
+    ["ABORT_ERR", 20],
+    ["URL_MISMATCH_ERR", 21],
+    ["QUOTA_EXCEEDED_ERR", 22],
+    ["TIMEOUT_ERR", 23],
+    ["INVALID_NODE_TYPE_ERR", 24],
+    ["DATA_CLONE_ERR", 25],
+  ];
+
+  test("defines all 25 Web IDL legacy code constants on DOMException with descriptors", () => {
+    for (const [name, value] of EXPECTED_CONSTANTS) {
+      const desc = Object.getOwnPropertyDescriptor(DOMException, name);
+      expect(desc).toBeDefined();
+      expect(desc.value).toBe(value);
+      expect(desc.writable).toBe(false);
+      expect(desc.enumerable).toBe(true);
+      expect(desc.configurable).toBe(false);
+    }
+  });
+
+  test("defines all 25 Web IDL legacy code constants on DOMException.prototype with descriptors", () => {
+    for (const [name, value] of EXPECTED_CONSTANTS) {
+      const desc = Object.getOwnPropertyDescriptor(DOMException.prototype, name);
+      expect(desc).toBeDefined();
+      expect(desc.value).toBe(value);
+      expect(desc.writable).toBe(false);
+      expect(desc.enumerable).toBe(true);
+      expect(desc.configurable).toBe(false);
+    }
+  });
+
+  test("exposes the 25 legacy code constants in Web IDL order on DOMException and DOMException.prototype", () => {
+    const names = EXPECTED_CONSTANTS.map(([name]) => name);
+    expect(Object.keys(DOMException)).toEqual(names);
+    expect(Object.keys(DOMException.prototype)).toEqual(["name", "message", "code", ...names]);
+  });
+
+  test("does not expose the misnamed URLMISMATCH_ERR constant", () => {
+    expect("URLMISMATCH_ERR" in DOMException).toBe(false);
+    expect(DOMException.URLMISMATCH_ERR).toBeUndefined();
+    expect("URLMISMATCH_ERR" in DOMException.prototype).toBe(false);
+    expect(DOMException.prototype.URLMISMATCH_ERR).toBeUndefined();
+  });
+
+  test("maps every Web IDL DOMException name with a legacy code to its code", () => {
+    const namedCodes = [
+      ["IndexSizeError", 1],
+      ["HierarchyRequestError", 3],
+      ["WrongDocumentError", 4],
+      ["InvalidCharacterError", 5],
+      ["NoModificationAllowedError", 7],
+      ["NotFoundError", 8],
+      ["NotSupportedError", 9],
+      ["InUseAttributeError", 10],
+      ["InvalidStateError", 11],
+      ["SyntaxError", 12],
+      ["InvalidModificationError", 13],
+      ["NamespaceError", 14],
+      ["InvalidAccessError", 15],
+      ["TypeMismatchError", 17],
+      ["SecurityError", 18],
+      ["NetworkError", 19],
+      ["AbortError", 20],
+      ["URLMismatchError", 21],
+      ["QuotaExceededError", 22],
+      ["TimeoutError", 23],
+      ["InvalidNodeTypeError", 24],
+      ["DataCloneError", 25],
+    ];
+    for (const [name, expectedCode] of namedCodes) {
+      const e = new DOMException("", name);
+      expect(e.name).toBe(name);
+      expect(e.code).toBe(expectedCode);
+    }
+  });
+
+  test("maps Web IDL DOMException names without a legacy code to 0", () => {
+    const unnumberedNames = [
+      "EncodingError",
+      "NotReadableError",
+      "UnknownError",
+      "ConstraintError",
+      "DataError",
+      "TransactionInactiveError",
+      "ReadOnlyError",
+      "VersionError",
+      "OperationError",
+      "NotAllowedError",
+      "OptOutError",
+    ];
+    for (const name of unnumberedNames) {
+      const e = new DOMException("", name);
+      expect(e.name).toBe(name);
+      expect(e.code).toBe(0);
+    }
+  });
+
+  test("maps names outside the Web IDL table, including Object.prototype keys, to code 0", () => {
+    const outsideNames = [
+      "Error",
+      "toString",
+      "valueOf",
+      "constructor",
+      "__proto__",
+      "NoSuchError",
+      "DOMStringSizeError",
+      "NoDataAllowedError",
+      "ValidationError",
+    ];
+    for (const name of outsideNames) {
+      const e = new DOMException("", name);
+      expect(e.name).toBe(name);
+      expect(e.code).toBe(0);
+    }
+  });
+
+  test("subclass inherits DOMException and its legacy code constants", () => {
+    class SubDOMException extends DOMException {}
+    expect(Object.getPrototypeOf(SubDOMException)).toBe(DOMException);
+    expect(SubDOMException.INDEX_SIZE_ERR).toBe(1);
+    expect(SubDOMException.DOMSTRING_SIZE_ERR).toBe(2);
+    expect(SubDOMException.NO_DATA_ALLOWED_ERR).toBe(6);
+    expect(SubDOMException.INUSE_ATTRIBUTE_ERR).toBe(10);
+    expect(SubDOMException.VALIDATION_ERR).toBe(16);
+    expect(SubDOMException.URL_MISMATCH_ERR).toBe(21);
+    expect(SubDOMException.URLMISMATCH_ERR).toBeUndefined();
+    expect(SubDOMException.isError).toBeUndefined();
+
+    const sub = new SubDOMException("m", "InUseAttributeError");
+    expect(sub instanceof SubDOMException).toBe(true);
+    expect(sub instanceof DOMException).toBe(true);
+    expect(sub instanceof Error).toBe(true);
+    expect(sub.code).toBe(10);
+
+    const viaReflect = Reflect.construct(DOMException, ["m", "AbortError"], SubDOMException);
+    expect(Object.getPrototypeOf(viaReflect)).toBe(SubDOMException.prototype);
+    expect(viaReflect.code).toBe(20);
+  });
 });

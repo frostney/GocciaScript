@@ -28,6 +28,18 @@ describe("DOMException.prototype.code", () => {
     expect(e.code).toBe(20);
   });
 
+  test("returns legacy code 10 for InUseAttributeError after own code is deleted", () => {
+    const e = new DOMException("in use", "InUseAttributeError");
+    delete e.code;
+    expect(e.code).toBe(10);
+  });
+
+  test("returns 0 for Object.prototype property names after own code is deleted", () => {
+    const e = new DOMException("m", "toString");
+    delete e.code;
+    expect(e.code).toBe(0);
+  });
+
   test("throws TypeError for a receiver that is not an object", () => {
     const codeGetter = Object.getOwnPropertyDescriptor(DOMException.prototype, "code").get;
     for (const receiver of [null, undefined, 42, "str"]) {
