@@ -130,6 +130,10 @@ function RuntimeSuggestion(const AMessage: string): string;
 function FailureText(const AFileName: string; const AResult: TGocciaRunResult; const ASource: TStringList;
   AEngine: TGocciaEngine; const AWithheld: string; const AFrameSource: TSandboxVirtualFileSystem;
   AFrames, ASuggestions, AColor: Boolean; ATimeoutMs, AMaxInstructions: Int64): string;
+{ a run or suite abort as a JSON report's error object (type, message, null line and column, fileName under
+  --hide-paths), shared by ErrorInfoOf and GocciaTestRunner's suite aborts }
+function AbortErrorInfoOf(const AFileName: string; const AAborted: TGocciaAbort;
+  const AErrorText: UnicodeString; const AEngine: TGocciaEngine): TCLIJSONErrorInfo;
 { the run's error as a JSON report's error object (type, message, line, column, fileName under --hide-paths), shared
   by GocciaRunner and GocciaTestRunner so both report the same error fields }
 function ErrorInfoOf(const AFileName: string; const AResult: TGocciaRunResult;
@@ -910,42 +914,47 @@ begin
     Result := Name;
 end;
 
-{ The run's error as the JSON report's error object, as GocciaRunner's ExceptionToCLIJSONErrorInfo makes it }
-function ErrorInfoOf(const AFileName: string; const AResult: TGocciaRunResult;
-  const AEngine: TGocciaEngine): TCLIJSONErrorInfo;
+function AbortErrorInfoOf(const AFileName: string; const AAborted: TGocciaAbort;
+  const AErrorText: UnicodeString; const AEngine: TGocciaEngine): TCLIJSONErrorInfo;
 begin
   Result := DefaultCLIJSONErrorInfo;
   { under --hide-paths the file is named as a diagnostic names it (Goccia.DiagnosticPaths), on every way out }
   Result.FileName := HiddenDiagnosticPath(AFileName, UTF8Encode(AEngine.DiagnosticPathRoot));
-  case AResult.Aborted of
+  case AAborted of
     gaTimeout:
       begin
         Result.ErrorType := 'TimeoutError';
         Result.Message := Format('file timed out after %dms', [AEngine.TimeoutMs]);
-        Exit;
       end;
     gaInstructionLimit:
       begin
         Result.ErrorType := 'InstructionLimitError';
         Result.Message := Format('Execution exceeded instruction limit of %d',
           [AEngine.MaxInstructions]);
-        Exit;
       end;
     gaMemoryLimit:
       begin
         { GocciaRunner's name for the refusal no script can catch (TGocciaMemoryLimitError) }
         Result.ErrorType := 'MemoryLimitError';
-        Result.Message := ToWellFormedUTF16(AResult.ErrorText);
-        Exit;
+        Result.Message := ToWellFormedUTF16(AErrorText);
       end;
     gaHostAbort:
       begin
         { the only host abort: the audit log could not be written (GocciaRunner's delivery error) }
         Result.ErrorType := 'EGocciaCapabilityAuditDeliveryError';
-        Result.Message := ToWellFormedUTF16(AResult.ErrorText);
-        Exit;
+        Result.Message := ToWellFormedUTF16(AErrorText);
       end;
   end;
+end;
+
+function ErrorInfoOf(const AFileName: string; const AResult: TGocciaRunResult;
+  const AEngine: TGocciaEngine): TCLIJSONErrorInfo;
+begin
+  if AResult.Aborted <> gaNone then
+    Exit(AbortErrorInfoOf(AFileName, AResult.Aborted, AResult.ErrorText, AEngine));
+  Result := DefaultCLIJSONErrorInfo;
+  { under --hide-paths the file is named as a diagnostic names it (Goccia.DiagnosticPaths), on every way out }
+  Result.FileName := HiddenDiagnosticPath(AFileName, UTF8Encode(AEngine.DiagnosticPathRoot));
   if not AResult.ErrorIsError then
   begin
     { a thrown value that is not an error has no location; report the same text as FailureText }

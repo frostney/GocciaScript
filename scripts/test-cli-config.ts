@@ -539,8 +539,8 @@ console.log("TestRunner JSON load errors include per-file error...");
     if (file?.ok !== false) throw new Error(`TestRunner load error file should mark ok=false`);
     if (typeof file?.error?.message !== "string" || file.error.message.length === 0)
       throw new Error(`TestRunner load error should include files[].error.message`);
-    if (file.errorMessage !== file.error.message)
-      throw new Error(`TestRunner errorMessage should match shared error message`);
+    if (file.error.type !== "SyntaxError" || file.error.line !== 1 || file.error.column !== 16)
+      throw new Error(`TestRunner load error should report SyntaxError at 1:16, got ${JSON.stringify(file.error)}`);
     if (typeof result?.error?.message !== "string" || result.error.message.length === 0)
       throw new Error(`TestRunner load error should include results[].error.message`);
   } finally {

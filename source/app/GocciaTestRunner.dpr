@@ -79,7 +79,8 @@ type
     FailedTests: array of string;
     { a file that did not load or run its suites: why (also printed on stderr) }
     ErrorMessage: string;
-    { the structured error for a failed Engine.Run (ErrorInfoOf): type, message, line, column and fileName }
+    { the structured error for a failed Engine.Run or aborted Engine.RunTests (ErrorInfoOf / AbortErrorInfoOf):
+      type, message, line, column and fileName }
     HasErrorInfo: Boolean;
     ErrorInfo: TCLIJSONErrorInfo;
     { its diagnostic was printed already (the code frame of a file that threw) }
@@ -366,6 +367,7 @@ begin
   Inc(FResults[FileIndex].Failed);
   Inc(FResults[FileIndex].TotalRunTests);
   FResults[FileIndex].ErrorMessage := AMessage;
+  FResults[FileIndex].HasErrorInfo := False;
   SetLength(FResults[FileIndex].FailedTests, Length(FResults[FileIndex].FailedTests) + 1);
   FResults[FileIndex].FailedTests[High(FResults[FileIndex].FailedTests)] := AMessage;
 end;
@@ -837,13 +839,18 @@ begin
       SuitesStart := GetNanoseconds;
       { the file's limits (its --timeout, 30 s by default) cover its suites too }
       if RunResult.Aborted = gaTimeout then
-        Err := Format('file timed out after %dms', [Engine.TimeoutMs]);
+        Err := Res.ErrorInfo.Message;
       if Err = '' then
       begin
         if not Engine.RunTests(Json, Err, Aborted) and (Err = '') then
           Err := 'the test suites did not finish';
-        if Aborted = gaTimeout then
-          Err := Format('file timed out after %dms', [Engine.TimeoutMs]);
+        if Aborted <> gaNone then
+        begin
+          Res.ErrorInfo := AbortErrorInfoOf(FileName, Aborted, Err, Engine);
+          Res.HasErrorInfo := True;
+          if Aborted = gaTimeout then
+            Err := Res.ErrorInfo.Message;
+        end;
       end
       else
         Engine.EndTests;
