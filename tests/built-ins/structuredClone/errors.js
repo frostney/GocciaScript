@@ -92,6 +92,13 @@ test("clones a DOMException with the default name", () => {
   expect(clone.code).toBe(0);
 });
 
+test("clones a DOMException named InUseAttributeError with its legacy code", () => {
+  const clone = structuredClone(new DOMException("m", "InUseAttributeError"));
+  expect(clone.name).toBe("InUseAttributeError");
+  expect(clone.message).toBe("m");
+  expect(clone.code).toBe(10);
+});
+
 test("one DOMException cloned twice is one clone", () => {
   const exception = new DOMException("x");
   const [first, second] = structuredClone([exception, exception]);
