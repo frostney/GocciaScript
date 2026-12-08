@@ -66,10 +66,6 @@ deepest existing ancestor. Matching stops at a separator: `/a/b` covers
 `/a/b/c.js` but not `/a/bc`.
 
 `FFI.open("./lib.so")` is judged, and then loaded, at its canonical path. A
-path with an embedded NUL or an unpaired UTF-16 surrogate, or whose canonical
-path holds a character the process locale's encoding cannot represent as the
-UTF-8 bytes that were judged, is refused as a failed load rather than letting
-a lossy conversion open a different file. A
 directory on that path could be swapped between the check and the load, so the
 load is pinned to what was judged as far as the platform allows. On Linux the
 file is opened first, the kernel's path for that descriptor is judged, and the
@@ -87,6 +83,13 @@ audited as `the library changed between the ffi check and the load`. A bare libr
 has no directory part and is searched for by the platform loader, which no
 path scope can describe: it is allowed only when every layer allows `ffi`
 unscoped and no layer has an `ffi` deny scope.
+
+A path the loader would receive as another name fails to load (`TypeError:
+Failed to load library`) after the capability decision: one written with an
+embedded NUL or an unpaired surrogate, or a canonical path with a character
+the locale's encoding lacks, such as `é` under `LC_ALL=C`. On macOS that is
+any non-ASCII character unless the encoding is UTF-8; on Linux a name in the
+locale's own encoding still loads. A config's `extends` path follows this rule.
 
 ### `net` scopes and private ranges
 

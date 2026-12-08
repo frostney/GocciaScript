@@ -2518,6 +2518,31 @@ console.log("FFI.open judges and loads the same path under an ASCII locale...");
         "OPENED",
         "FFI.open library through accented symlink with --deny-ffi on real dir under LC_ALL=C",
       );
+
+      // On Linux a file name is a byte string in the locale's own encoding: the single byte E9 is what U+00E9 names
+      // under an ISO-8859-1 locale, so that library loads there. Under an ASCII locale the same path would be
+      // written with '?' and is refused.
+      if (process.platform === "linux") {
+        const latin1Dir = join(tmp, "latin1");
+        mkdirSync(latin1Dir, { recursive: true });
+        const made = Bun.spawnSync(
+          ["sh", "-c", 'cp "$1" "$(printf \'%s/lib-\\351%s\' "$2" "$3")"', "sh", fixturePath, latin1Dir, ext],
+          { stdout: "pipe", stderr: "pipe" },
+        );
+        if (made.exitCode !== 0)
+          throw new Error(`could not create a library named with the byte E9: ${made.stderr.toString()}`);
+        writeFileSync(join(latin1Dir, "accent.mjs"), probe(`"./lib-\\u00e9${ext}"`));
+
+        const latin1Env = { LC_ALL: "en_US.ISO-8859-1", LC_CTYPE: undefined, LANG: undefined };
+        const latin1Open = run(RUNNER, ["accent.mjs", "--allow-ffi=."], { cwd: latin1Dir, env: latin1Env });
+        expectExit(latin1Open, 0, "FFI.open library named in the locale's encoding under ISO-8859-1");
+        expectIncludes(latin1Open.stdout, "OPENED", "FFI.open library named in the locale's encoding under ISO-8859-1");
+
+        expectRefusedOrFailed(
+          run(RUNNER, ["accent.mjs", "--allow-ffi=."], { cwd: latin1Dir, env: asciiEnv }),
+          "FFI.open library named with the byte E9 under LC_ALL=C",
+        );
+      }
     } finally {
       clean(tmp);
     }

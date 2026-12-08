@@ -1708,8 +1708,9 @@ begin
   if not Allowed then Exit(Deny(Detail, NOT_COVERED_REASON));
   if not AuditOpen(True, LibPath, 'the ffi capability covers this library') then Exit(False);
   { Refuse a path as written that is not well-formed (embedded NUL or unpaired surrogate) or a resolved path that
-    cannot pass to the OS loader unchanged (characters the process code page cannot encode as the UTF-8 bytes
-    CanonicalHostPath judged), so the loader never opens a different file than the one judged above. }
+    the conversion to the process code page would turn into another name (HostPathSurvivesEncoding: lossless on
+    Linux, where the opened descriptor is judged below; byte for byte the UTF-8 that CanonicalHostPath judged
+    elsewhere), so the loader never opens a different file than the one judged above. }
   if not HostPathIsWellFormed(RawLoadPath) or not HostPathSurvivesEncoding(LoadPath) then
     Exit(ThrowTypeError('Failed to load library: ' + ShownLib));
   Resolver := CurrentResolver;

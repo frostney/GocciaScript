@@ -159,12 +159,18 @@ function CanonicalHostPath(const APath: string): string;
   link or `..` before anything reaches the host. }
 function HostPathIsWellFormed(const APath: string): Boolean;
 
-{ True when APath is well-formed (HostPathIsWellFormed) and, on POSIX hosts
-  where RTL file and library APIs convert paths through the process code
-  page, encodes to the RTL's filesystem bytes identically to strict UTF-8
-  (the bytes CanonicalHostPath judges). False otherwise, so a lossy
-  conversion cannot silently drop a surrogate or map a character to '?' and
-  open a different file than the one judged. }
+{ True when APath is well-formed (HostPathIsWellFormed) and the conversion
+  through the process code page, which the RTL's file and library calls make
+  on POSIX hosts, cannot make it name another file than the one judged.
+
+  On Linux a file name is a byte string in the locale's own encoding and
+  FFI.open judges the descriptor it opened, so the bytes may differ from
+  UTF-8 (U+00E9 is the one byte E9 under a Latin-1 locale and names that
+  file), but the conversion must be lossless: converted back, it is APath
+  again. On other POSIX hosts the path is judged before the load by its
+  UTF-8 bytes (CanonicalHostPath) and nothing re-judges what was opened, so
+  the converted bytes must be exactly those. Either way a character the code
+  page lacks, which the conversion would write as '?', is refused. }
 function HostPathSurvivesEncoding(const APath: string): Boolean;
 
 {$IFDEF MSWINDOWS}
@@ -867,17 +873,23 @@ function HostPathSurvivesEncoding(const APath: string): Boolean;
 var
   UTF8Bytes: TBytes;
   Encoded: RawByteString;
+  {$IFNDEF LINUX}
   Index: SizeInt;
+  {$ENDIF}
 begin
   if not TryEncodeWellFormedHostPath(APath, UTF8Bytes) then
     Exit(False);
   Encoded := ToSingleByteFileSystemEncodedFileName(APath);
+  {$IFDEF LINUX}
+  Result := UnicodeString(Encoded) = APath;
+  {$ELSE}
   if Length(Encoded) <> Length(UTF8Bytes) then
     Exit(False);
   for Index := 0 to Length(UTF8Bytes) - 1 do
     if Byte(Encoded[Index + 1]) <> UTF8Bytes[Index] then
       Exit(False);
   Result := True;
+  {$ENDIF}
 end;
 {$ELSE}
 begin

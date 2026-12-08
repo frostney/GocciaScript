@@ -539,6 +539,27 @@ if (process.platform !== "win32") {
       if (res.exitCode === 0 || !combined.includes("Config extends target not found:"))
         throw new Error(`${label} under LC_ALL=C should fail as not found, got exit ${res.exitCode}: ${combined}`);
     }
+
+    // On Linux a file name is a byte string in the locale's own encoding: under an ISO-8859-1 locale U+00E9 names
+    // the file whose name holds the single byte E9, so that base config loads.
+    if (process.platform === "linux") {
+      const made = Bun.spawnSync(
+        ["sh", "-c", 'cp "$1" "$(printf \'%s/ext-\\351.json\' "$2")"', "sh", join(proj, "ext-e.json"), proj],
+        { stdout: "pipe", stderr: "pipe" },
+      );
+      if (made.exitCode !== 0)
+        throw new Error(`could not create a config named with the byte E9: ${made.stderr.toString()}`);
+      writeFileSync(join(proj, "latin1.json"), '{"extends": "./ext-\\u00e9.json"}\n');
+      const latin1 = Bun.spawnSync([resolve(RUNNER), "--print", "--config=latin1.json", "app.js"], {
+        cwd: proj,
+        env: { ...asciiEnv, LC_ALL: "en_US.ISO-8859-1" },
+        stdout: "pipe",
+        stderr: "pipe",
+        timeout: 30_000,
+      });
+      if (latin1.exitCode !== 0 || !containsLine(latin1.stdout.toString(), "7"))
+        throw new Error(`Extends naming a file in the locale's encoding should load under ISO-8859-1, got exit ${latin1.exitCode}: ${latin1.stdout.toString()}${latin1.stderr.toString()}`);
+    }
   } finally {
     clean(tmp);
   }
