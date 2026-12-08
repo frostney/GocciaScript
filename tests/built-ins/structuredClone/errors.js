@@ -210,3 +210,16 @@ test("clones a DOMException with the message and name it was constructed with af
   expect(clone.name).toBe("AbortError");
   expect(clone.code).toBe(20);
 });
+
+test("clones a DOMException into an object with Error.isError true", () => {
+  const original = new DOMException("msg", "AbortError");
+  const clone = structuredClone(original);
+  expect(clone instanceof DOMException).toBe(true);
+  expect(Error.isError(clone)).toBe(true);
+});
+
+test("throws DataCloneError for Object.create(DOMException.prototype)", () => {
+  const cloneFake = () => structuredClone(Object.create(DOMException.prototype));
+  expect(cloneFake).toThrow(DOMException);
+  expect(cloneFake).toThrow(expect.objectContaining({ name: "DataCloneError", code: 25 }));
+});

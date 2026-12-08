@@ -357,17 +357,27 @@ describe("toEqual", () => {
     );
   });
 
-  test("distinguishes DOMExceptions by their enumerable fields", () => {
-    // Deliberate divergence from the Vitest oracle, decided by the project:
-    // a DOMException carries name/message/code as ordinary enumerable
-    // properties here, so the object walk separates them. Vitest equates all
-    // DOMExceptions regardless of name or message; goccia keeps them apart.
+  test("compares DOMExceptions as errors by name and message", () => {
+    // DOMException instances carry [[ErrorData]] per Web IDL, so deep equality
+    // takes the error branch (matching Vitest's @vitest/expect): two
+    // DOMExceptions compare by name, message, cause and own enumerable fields.
     expect(new DOMException("a", "AbortError")).toEqual(
       new DOMException("a", "AbortError"),
     );
     expect(new DOMException("a", "AbortError")).not.toEqual(
       new DOMException("b", "AbortError"),
     );
+    expect(new DOMException("a", "AbortError")).not.toEqual(
+      new DOMException("a", "TimeoutError"),
+    );
+  });
+
+  test("does not equate a DOMException with a plain object", () => {
+    expect(new DOMException("a", "AbortError")).not.toEqual({
+      name: "AbortError",
+      message: "a",
+      code: 20,
+    });
   });
 
   test("compares errors nested in containers", () => {

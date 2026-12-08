@@ -1,4 +1,4 @@
-import { fillNurseryLeaving, measureNurseryBytes } from "./helpers/nursery.js";
+import { fillNurseryLeaving, measureNurseryBytes } from "../../../../fixtures/gc/nursery.js";
 
 describe("TypedArray.prototype.indexOf", () => {
   describe.each([Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array, Uint32Array, Float16Array, Float32Array, Float64Array])("%s", (TA) => {

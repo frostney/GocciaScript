@@ -198,4 +198,9 @@ describe("File constructor", () => {
     expect(() => new File([], "a", options)).toThrow(TypeError);
     expect(read).toBe(false);
   });
+
+  test("renders as a named native function via Function.prototype.toString", () => {
+    expect(String(File)).toBe("function File() { [native code] }");
+    expect(Function.prototype.toString.call(File)).toBe("function File() { [native code] }");
+  });
 });

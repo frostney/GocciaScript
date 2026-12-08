@@ -65,7 +65,7 @@ describe("toMatchObject", () => {
 
   test("handles cyclic values", () => {
     // DELIBERATE DIVERGENCE for the cyclic ARRAY case, documented in
-    // docs/testing-api.md alongside the DOMException one.
+    // docs/testing-api.md.
     //
     // Vitest 4.1.10 does not hang here — it dies with "RangeError: Maximum
     // call stack size exceeded" in a few milliseconds, and it does so in BOTH
