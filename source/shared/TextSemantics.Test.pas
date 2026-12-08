@@ -514,7 +514,8 @@ begin
   Expect<Integer>(Ord(ASCIIBytes[1])).ToBe($C1);
 {$ENDIF}
 
-  // A code page other than UTF-8 or ASCII goes through the platform converter.
+  // ISO-8859-1 has a table of its own in ProcessEncoding's string manager; on
+  // Windows the system converts it.
   SetLength(Latin1, 4);
   Latin1[1] := 'c';
   Latin1[2] := 'a';
