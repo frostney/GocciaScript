@@ -56,6 +56,8 @@ type
     procedure TestForceHostDirectoriesSurvivesConcurrentCreators;
     procedure TestHostPathIsWellFormed;
     procedure TestHostPathSurvivesEncoding;
+    procedure TestHostPathSurvivesEncodingByCodePage;
+    procedure TestHostPathFromUTF8Bytes;
   public
     procedure SetupTests; override;
     procedure BeforeEach; override;
@@ -158,6 +160,11 @@ begin
     'paths and refuses NUL and lone surrogates', TestHostPathIsWellFormed);
   Test('HostPathSurvivesEncoding accepts valid paths and refuses NUL and ' +
     'lone surrogates', TestHostPathSurvivesEncoding);
+  Test('HostPathSurvivesEncoding accepts only ASCII under a single-byte ' +
+    'code page, where the converted bytes are not the UTF-8 that was judged',
+    TestHostPathSurvivesEncodingByCodePage);
+  Test('HostPathFromUTF8Bytes reads well-formed UTF-8 and gives an empty ' +
+    'path for anything else', TestHostPathFromUTF8Bytes);
 end;
 
 procedure TFileUtilsTests.BeforeEach;
@@ -1046,6 +1053,95 @@ begin
   Expect<Boolean>(HostPathSurvivesEncoding('./lib-' + HIGH_SURROGATE + 'e.dylib')).ToBe(False);
   Expect<Boolean>(HostPathSurvivesEncoding('./lib-' + LOW_SURROGATE + 'e.dylib')).ToBe(False);
   Expect<Boolean>(HostPathSurvivesEncoding('./lib-' + LOW_SURROGATE + HIGH_SURROGATE + 'e.dylib')).ToBe(False);
+end;
+
+procedure TFileUtilsTests.TestHostPathSurvivesEncodingByCodePage;
+const
+  PLAIN = './lib-e.dylib';
+  LATIN_SMALL_E_ACUTE = Char($00E9);
+  LATIN_CAPITAL_A_TILDE = Char($00C3);
+  COPYRIGHT_SIGN = Char($00A9);
+  EURO_SIGN = Char($20AC);
+{$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
+  CP_LATIN1 = 28591;
+  CP_LATIN9 = 28605;
+  SINGLE_BYTE_CODE_PAGES: array[0..2] of TSystemCodePage =
+    (CP_ASCII, CP_LATIN1, CP_LATIN9);
+var
+  Accented, BytesOfAccented, Euro: string;
+  Saved: TSystemCodePage;
+  CodePage: TSystemCodePage;
+begin
+  Accented := './dir-' + LATIN_SMALL_E_ACUTE + '/lib-e.dylib';
+  { Under Latin-1 these two characters are the bytes C3 A9, which UTF-8 reads
+    as U+00E9: lossless in that code page, and another name to the judge. }
+  BytesOfAccented := './dir-' + LATIN_CAPITAL_A_TILDE + COPYRIGHT_SIGN +
+    '/lib-e.dylib';
+  Euro := './dir-' + EURO_SIGN + '/lib-e.dylib';
+  Saved := DefaultFileSystemCodePage;
+  try
+    DefaultFileSystemCodePage := CP_UTF8;
+    Expect<Boolean>(HostPathSurvivesEncoding(PLAIN)).ToBe(True);
+    Expect<Boolean>(HostPathSurvivesEncoding(Accented)).ToBe(True);
+    Expect<Boolean>(HostPathSurvivesEncoding(BytesOfAccented)).ToBe(True);
+    Expect<Boolean>(HostPathSurvivesEncoding(Euro)).ToBe(True);
+    for CodePage in SINGLE_BYTE_CODE_PAGES do
+    begin
+      DefaultFileSystemCodePage := CodePage;
+      Expect<Boolean>(HostPathSurvivesEncoding(PLAIN)).ToBe(True);
+      Expect<Boolean>(HostPathSurvivesEncoding(Accented)).ToBe(False);
+      Expect<Boolean>(HostPathSurvivesEncoding(BytesOfAccented)).ToBe(False);
+      Expect<Boolean>(HostPathSurvivesEncoding(Euro)).ToBe(False);
+    end;
+  finally
+    DefaultFileSystemCodePage := Saved;
+  end;
+end;
+{$ELSE}
+begin
+  { No conversion through a process code page on this host: a well-formed
+    path is all that is asked. }
+  Expect<Boolean>(HostPathSurvivesEncoding(PLAIN)).ToBe(True);
+  Expect<Boolean>(HostPathSurvivesEncoding('./dir-' + LATIN_SMALL_E_ACUTE +
+    '/lib-e.dylib')).ToBe(True);
+  Expect<Boolean>(HostPathSurvivesEncoding('./dir-' + LATIN_CAPITAL_A_TILDE +
+    COPYRIGHT_SIGN + '/lib-e.dylib')).ToBe(True);
+  Expect<Boolean>(HostPathSurvivesEncoding('./dir-' + EURO_SIGN +
+    '/lib-e.dylib')).ToBe(True);
+end;
+{$IFEND}
+
+procedure TFileUtilsTests.TestHostPathFromUTF8Bytes;
+const
+  LATIN_SMALL_E_ACUTE = Char($00E9);
+
+  { '/tmp/dir-' + ABytes + '/lib-e.so', byte for byte. }
+  function PathWith(const ABytes: array of Byte): RawByteString;
+  const
+    HEAD: AnsiString = '/tmp/dir-';
+    TAIL: AnsiString = '/lib-e.so';
+  var
+    Index: Integer;
+  begin
+    Result := '';
+    SetLength(Result, Length(HEAD) + Length(ABytes) + Length(TAIL));
+    Move(HEAD[1], Result[1], Length(HEAD));
+    for Index := 0 to High(ABytes) do
+      Result[Length(HEAD) + 1 + Index] := AnsiChar(ABytes[Index]);
+    Move(TAIL[1], Result[Length(HEAD) + Length(ABytes) + 1], Length(TAIL));
+  end;
+
+begin
+  Expect<string>(HostPathFromUTF8Bytes(PathWith([Ord('e')]))).ToBe(
+    '/tmp/dir-e/lib-e.so');
+  Expect<string>(HostPathFromUTF8Bytes(PathWith([$C3, $A9]))).ToBe(
+    '/tmp/dir-' + LATIN_SMALL_E_ACUTE + '/lib-e.so');
+  { The one byte E9 is that letter in Latin-1 and is not UTF-8. }
+  Expect<string>(HostPathFromUTF8Bytes(PathWith([$E9]))).ToBe('');
+  Expect<string>(HostPathFromUTF8Bytes(PathWith([$C3]))).ToBe('');
+  { An encoded surrogate is not well-formed UTF-8 either. }
+  Expect<string>(HostPathFromUTF8Bytes(PathWith([$ED, $A0, $80]))).ToBe('');
+  Expect<string>(HostPathFromUTF8Bytes('')).ToBe('');
 end;
 
 begin

@@ -159,19 +159,25 @@ function CanonicalHostPath(const APath: string): string;
   link or `..` before anything reaches the host. }
 function HostPathIsWellFormed(const APath: string): Boolean;
 
-{ True when APath is well-formed (HostPathIsWellFormed) and the conversion
-  through the process code page, which the RTL's file and library calls make
-  on POSIX hosts, cannot make it name another file than the one judged.
-
-  On Linux a file name is a byte string in the locale's own encoding and
-  FFI.open judges the descriptor it opened, so the bytes may differ from
-  UTF-8 (U+00E9 is the one byte E9 under a Latin-1 locale and names that
-  file), but the conversion must be lossless: converted back, it is APath
-  again. On other POSIX hosts the path is judged before the load by its
-  UTF-8 bytes (CanonicalHostPath) and nothing re-judges what was opened, so
-  the converted bytes must be exactly those. Either way a character the code
-  page lacks, which the conversion would write as '?', is refused. }
+{ True when APath is well-formed (HostPathIsWellFormed) and, on POSIX hosts,
+  the RTL's conversion to the process code page yields exactly APath's UTF-8
+  bytes. A path is judged by its UTF-8 bytes whatever the locale
+  (CanonicalHostPath), while the RTL's file and library calls send the
+  converted bytes, so only then is the file a call opens the one that was
+  judged. A single-byte code page writes '?' for a character it lacks and
+  one byte for a character it has, and UTF-8 may read those bytes as another
+  name: under Latin-1 U+00C3 U+00A9 becomes C3 A9, the UTF-8 of U+00E9. So
+  under a locale that is not UTF-8 a path with any non-ASCII character is
+  refused. Windows and the Lakon lane make no such conversion, and there
+  this is HostPathIsWellFormed. }
 function HostPathSurvivesEncoding(const APath: string): Boolean;
+
+{ ABytes, a path as the host handed it back, as text when it is well-formed
+  UTF-8 and '' when it is not or is empty: the reading CanonicalHostPath
+  gives a resolved path, whatever the locale. A name this process cannot
+  represent is one it cannot compare, so it is "unknown", never a lossy
+  string. }
+function HostPathFromUTF8Bytes(const ABytes: RawByteString): string;
 
 {$IFDEF MSWINDOWS}
 { Opens the existing file APath for reading and pins it: it is opened
@@ -873,29 +879,37 @@ function HostPathSurvivesEncoding(const APath: string): Boolean;
 var
   UTF8Bytes: TBytes;
   Encoded: RawByteString;
-  {$IFNDEF LINUX}
   Index: SizeInt;
-  {$ENDIF}
 begin
   if not TryEncodeWellFormedHostPath(APath, UTF8Bytes) then
     Exit(False);
   Encoded := ToSingleByteFileSystemEncodedFileName(APath);
-  {$IFDEF LINUX}
-  Result := UnicodeString(Encoded) = APath;
-  {$ELSE}
   if Length(Encoded) <> Length(UTF8Bytes) then
     Exit(False);
   for Index := 0 to Length(UTF8Bytes) - 1 do
     if Byte(Encoded[Index + 1]) <> UTF8Bytes[Index] then
       Exit(False);
   Result := True;
-  {$ENDIF}
 end;
 {$ELSE}
 begin
   Result := HostPathIsWellFormed(APath);
 end;
 {$IFEND}
+
+function HostPathFromUTF8Bytes(const ABytes: RawByteString): string;
+var
+  Bytes: TBytes;
+  ErrorOffset: Integer;
+begin
+  Result := '';
+  if ABytes = '' then
+    Exit;
+  SetLength(Bytes, Length(ABytes));
+  Move(ABytes[1], Bytes[0], Length(ABytes));
+  if not TryDecodeUTF8(Bytes, Result, ErrorOffset) then
+    Result := '';
+end;
 
 function MatchesExtension(const AName: string; const AExtensions: array of string): Boolean;
 var

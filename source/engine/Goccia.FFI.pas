@@ -1707,10 +1707,9 @@ begin
   end;
   if not Allowed then Exit(Deny(Detail, NOT_COVERED_REASON));
   if not AuditOpen(True, LibPath, 'the ffi capability covers this library') then Exit(False);
-  { Refuse a path as written that is not well-formed (embedded NUL or unpaired surrogate) or a resolved path that
-    the conversion to the process code page would turn into another name (HostPathSurvivesEncoding: lossless on
-    Linux, where the opened descriptor is judged below; byte for byte the UTF-8 that CanonicalHostPath judged
-    elsewhere), so the loader never opens a different file than the one judged above. }
+  { Refuse a path as written that is not well-formed (embedded NUL or unpaired surrogate) or a resolved path whose
+    conversion to the process code page is not byte for byte the UTF-8 that was judged above
+    (HostPathSurvivesEncoding), so the loader never opens a different file than the one judged. }
   if not HostPathIsWellFormed(RawLoadPath) or not HostPathSurvivesEncoding(LoadPath) then
     Exit(ThrowTypeError('Failed to load library: ' + ShownLib));
   Resolver := CurrentResolver;
@@ -1718,14 +1717,16 @@ begin
     TGocciaModuleResolver(Resolver).IsProviderPackagePath(UTF8Encode(LoadPath));
   PinnedLoadPath := LoadPath;
   {$IFDEF LINUX}
-  { the file opened first, its descriptor's path judged verbatim, and the loader given the descriptor itself }
+  { the file opened first, its descriptor's path judged verbatim, and the loader given the descriptor itself; that
+    path is read as UTF-8, as every scope is resolved, whatever the locale: one that is not UTF-8 cannot be compared
+    with a scope and is refused }
   Fd := -1;
   if not IsBare then
   begin
     Fd := FpOpen(RawByteString(UTF8Encode(LoadPath)), O_RDONLY);
     if Fd < 0 then Exit(ThrowTypeError('Failed to load library: ' + ShownLib));
     PinnedLoadPath := '/proc/self/fd/' + IntToStr(Fd);
-    PinnedPath := UnicodeString(fpReadLink(RawByteString(PinnedLoadPath)));
+    PinnedPath := HostPathFromUTF8Bytes(fpReadLink(RawByteString(PinnedLoadPath)));
     if (PinnedPath = '') or not Caps.AllowsCanonicalPath(gcFFI, PinnedPath) then
     begin
       FpClose(Fd);

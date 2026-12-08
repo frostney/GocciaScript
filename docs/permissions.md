@@ -85,11 +85,11 @@ path scope can describe: it is allowed only when every layer allows `ffi`
 unscoped and no layer has an `ffi` deny scope.
 
 A path the loader would receive as another name fails to load (`TypeError:
-Failed to load library`) after the capability decision: one written with an
-embedded NUL or an unpaired surrogate, or a canonical path with a character
-the locale's encoding lacks, such as `é` under `LC_ALL=C`. On macOS that is
-any non-ASCII character unless the encoding is UTF-8; on Linux a name in the
-locale's own encoding still loads. A config's `extends` path follows this rule.
+Failed to load library`) after the capability decision, a bare name included:
+one written with an embedded NUL or an unpaired surrogate on every platform,
+and, on macOS, Linux and other Unix systems under a locale whose encoding is
+not UTF-8, one whose resolved path has any non-ASCII character, the working
+directory's too. On Linux an opened file whose own path is not UTF-8 is denied.
 
 ### `net` scopes and private ranges
 
