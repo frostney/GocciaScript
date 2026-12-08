@@ -61,20 +61,35 @@
     SecurityError: 18, NetworkError: 19, AbortError: 20, URLMismatchError: 21, QuotaExceededError: 22,
     TimeoutError: 23, InvalidNodeTypeError: 24, DataCloneError: 25
   };
+  // Web IDL §3.2.10 DOMString: ToString, which throws a TypeError for a Symbol
+  const toDOMString = (v) => {
+    if (typeof v === 'symbol') throw new TypeError('Cannot convert a Symbol value to a string');
+    return String(v);
+  };
+  const ErrorCtor = Error;
+  let domExceptionName, domExceptionMessage;
   // an Error by its prototype chain but not by Error.isError (Web IDL: no [[ErrorData]]), with a message and a
   // stack of its own
-  const ErrorCtor = Error;
   class DOMException {
     #name;
+    #message;
+    static {
+      domExceptionName = (v) => v.#name;
+      domExceptionMessage = (v) => v.#message;
+    }
     constructor(message = '', name = 'Error') {
-      this.#name = String(name);
+      // Web IDL §3.6 / §4.4: convert optional DOMString message, then name, once each
+      const msg = toDOMString(message);
+      const errName = toDOMString(name);
+      this.#name = errName;
+      this.#message = msg;
       // GocciaScript keeps name, message and code as the instance's own enumerable fields (so deep equality tells
       // DOMExceptions apart), besides the prototype's getters
-      const code = CODES[this.#name];
-      defineProperty(this, 'name', { __proto__: null, value: this.#name, writable: true, enumerable: true, configurable: true });
-      defineProperty(this, 'message', { __proto__: null, value: String(message), writable: true, enumerable: true, configurable: true });
+      const code = CODES[errName];
+      defineProperty(this, 'name', { __proto__: null, value: errName, writable: true, enumerable: true, configurable: true });
+      defineProperty(this, 'message', { __proto__: null, value: msg, writable: true, enumerable: true, configurable: true });
       defineProperty(this, 'code', { __proto__: null, value: code === undefined ? 0 : code, writable: true, enumerable: true, configurable: true });
-      const stack = new ErrorCtor(String(message)).stack;
+      const stack = new ErrorCtor(msg).stack;
       if (typeof stack === 'string')
         defineProperty(this, 'stack', { __proto__: null, value: stack, writable: true, enumerable: false, configurable: true });
     }
@@ -364,7 +379,8 @@
         return out;
       }
       if (isDOMException(v)) {
-        out = new DOMException(v.message, v.name);
+        // HTML §2.7.4 / §2.7.7 and Web IDL §4.4: serialize and deserialize the stored name and message, not own properties
+        out = new DOMException(domExceptionMessage(v), domExceptionName(v));
         defineProperty(out, 'stack', { __proto__: null, value: v.stack, writable: true, enumerable: false, configurable: true });
         MapPrototypeSet(memory, v, out);
         return out;

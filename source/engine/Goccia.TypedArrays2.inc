@@ -332,14 +332,16 @@ begin
   while K < Len do
   begin
     if not PollInterrupt then Exit(False);
+    { the element read may allocate (a BigInt): read it before the search value, in both branches }
     if Mode = 0 then
     begin
-      if SameValueZeroV(TAGetV(Args[0], K), Arg(Args, Argc, 1)) then begin Res := VTrue; Exit(True); end;
+      V := TAGetV(Args[0], K);
+      if SameValueZeroV(V, Arg(Args, Argc, 1)) then begin Res := VTrue; Exit(True); end;
     end
-    else if (K < TALength(ObjOf(Args[0]))) and StrictEq(TAGet(ObjOf(Args[0]), K), Arg(Args, Argc, 1)) then
+    else if K < TALength(ObjOf(Args[0])) then
     begin
-      Res := IdxVal(K);
-      Exit(True);
+      V := TAGet(ObjOf(Args[0]), K);
+      if StrictEq(V, Arg(Args, Argc, 1)) then begin Res := IdxVal(K); Exit(True); end;
     end;
     Inc(K);
   end;
@@ -428,7 +430,8 @@ begin
   while (K >= 0) and (K < Len) do
   begin
     if not PollInterrupt then begin PopRoots(1); Exit(False); end;
-    CB[0] := RootAt(Base); CB[1] := TAGetV(Args[0], K); CB[2] := IdxVal(K); CB[3] := Args[0];
+    { the element read may allocate (a BigInt): read it before the rooted accumulator }
+    CB[1] := TAGetV(Args[0], K); CB[0] := RootAt(Base); CB[2] := IdxVal(K); CB[3] := Args[0];
     if not CallValue(Args[1], VUndefined, @CB[0], 4, V) then begin PopRoots(1); Exit(False); end;
     TempRoots[Base] := V;
     if Right then Dec(K) else Inc(K);

@@ -503,12 +503,13 @@ begin
   if D >= Len then Exit(True);
   if D < 0 then begin D := Len + D; if D < 0 then D := 0; end;
   K := Trunc(D);
-  X := Arg(Args, Argc, 1);
   while K < Len do
   begin
     if FastArr(Args[0]) then
     begin
-      { no getters can run: scan the elements }
+      { no getters can run: scan the elements; read X here rather than before the loop because a slow step
+        before this may have run a collection and moved a young search value }
+      X := Arg(Args, Argc, 1);
       E := ObjOf(Args[0])^.Elements;
       { an object, symbol, boolean, null or undefined is strictly equal only to itself: compare the bits }
       if not (IsNumber(X) or IsString(X) or IsBigInt(X)) then
@@ -1166,14 +1167,17 @@ var S: TValue;
 begin
   R := False;
   if not IsObject(V) then Exit(True);
-  if not GetElemV(V, SymIsConcatSpreadable, S) then Exit(False);
+  PushRoot(V);
+  if not GetElemV(V, SymIsConcatSpreadable, S) then begin PopRoots(1); Exit(False); end;
+  V := RootAt(TempTop - 1);
+  PopRoots(1);
   if S <> VUndefined then begin R := ToBool(S); Exit(True); end;
   Result := IsArrayV(V, R);
 end;
 
 { 23.1.3.2 concat }
 function AP_Concat(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
-var A, E, V: TValue; N, Len, K: Int64; I, Base: Integer; Spread, Has: Boolean;
+var A, V: TValue; N, Len, K: Int64; I, Base: Integer; Spread, Has: Boolean;
 begin
   if not ToObj(Args) then Exit(False);
   if not ArraySpeciesCreate(Args[0], 0, A) then Exit(False);
@@ -1182,15 +1186,13 @@ begin
   N := 0;
   for I := 0 to Argc do
   begin
-    E := Args[I];
-    if not IsConcatSpreadable(E, Spread) then begin PopRoots(1); Exit(False); end;
-    E := Args[I];
+    if not IsConcatSpreadable(Args[I], Spread) then begin PopRoots(1); Exit(False); end;
     if Spread then
     begin
-      if not LengthOfArrayLike(E, Len) then begin PopRoots(1); Exit(False); end;
+      if not LengthOfArrayLike(Args[I], Len) then begin PopRoots(1); Exit(False); end;
       if N + Len > MAX_SAFE then begin PopRoots(1); Exit(ThrowTypeError('Concat result exceeds the maximum array-like length')); end;
       { a plain array onto the end of a plain result: append its elements (holes stay holes) }
-      if FastArr(E) and FastArr(RootAt(Base)) and (ObjOf(RootAt(Base))^.Elements^.Len = N) and
+      if FastArr(Args[I]) and FastArr(RootAt(Base)) and (ObjOf(RootAt(Base))^.Elements^.Len = N) and
          (N + Len <= 64 * 1024 * 1024) then
       begin
         EnsureElementsCap(ObjOf(RootAt(Base)), N + Len);
@@ -1216,7 +1218,7 @@ begin
     else
     begin
       if N >= MAX_SAFE then begin PopRoots(1); Exit(ThrowTypeError('Concat result exceeds the maximum array-like length')); end;
-      if not CreateIdx(RootAt(Base), N, E) then begin PopRoots(1); Exit(False); end;
+      if not CreateIdx(RootAt(Base), N, Args[I]) then begin PopRoots(1); Exit(False); end;
       Inc(N);
     end;
   end;
@@ -1226,8 +1228,8 @@ begin
   Result := True;
 end;
 
-{ 23.1.3.13.1 FlattenIntoArray: Target, Source (and the mapper's this) are roots at Base, Base + 1, Base + 2 }
-function FlattenInto(Base: Integer; SourceLen, Start: Int64; Depth: Double; Mapper: TValue; var TargetIdx: Int64): Boolean;
+{ 23.1.3.13.1 FlattenIntoArray: Target, Source, the mapper's this and the mapper are roots at Base .. Base + 3 }
+function FlattenInto(Base: Integer; SourceLen, Start: Int64; Depth: Double; var TargetIdx: Int64): Boolean;
 var SI, ELen: Int64; Has, IsArr: Boolean; V: TValue; CB: array[0..2] of TValue; SB: Integer;
   {$IFDEF GOCCIA_HIDDEN_CALL_STACK}Nesting: Integer; Ok: Boolean;{$ENDIF}
 begin
@@ -1239,22 +1241,18 @@ begin
     if Has then
     begin
       if not GetIdx(RootAt(Base + 1), SI, V) then Exit(False);
-      if Mapper <> VUndefined then
+      if RootAt(Base + 3) <> VUndefined then
       begin
-        PushRoot(Mapper);
         CB[0] := V; CB[1] := IdxVal(SI); CB[2] := RootAt(Base + 1);
-        if not CallValue(Mapper, RootAt(Base + 2), @CB[0], 3, V) then begin PopRoots(1); Exit(False); end;
-        Mapper := RootAt(TempTop - 1);
-        PopRoots(1);
+        if not CallValue(RootAt(Base + 3), RootAt(Base + 2), @CB[0], 3, V) then Exit(False);
       end;
       IsArr := False;
       if Depth > 0 then
         if not IsArrayV(V, IsArr) then Exit(False);
       if IsArr then
       begin
-        PushRoot(Mapper);
         SB := TempTop;
-        PushRoot(RootAt(Base)); PushRoot(V); PushRoot(VUndefined);
+        PushRoot(RootAt(Base)); PushRoot(V); PushRoot(VUndefined); PushRoot(VUndefined);
         {$IFDEF GOCCIA_HIDDEN_CALL_STACK}
         Nesting := FlattenNesting;
         if Nesting >= FLATTEN_NESTING_MAX then
@@ -1263,23 +1261,19 @@ begin
           Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
         end;
         FlattenNesting := Nesting + 1;
-        Ok := LengthOfArrayLike(V, ELen) and FlattenInto(SB, ELen, TargetIdx, Depth - 1, VUndefined, TargetIdx);
+        Ok := LengthOfArrayLike(RootAt(SB + 1), ELen) and FlattenInto(SB, ELen, TargetIdx, Depth - 1, TargetIdx);
         FlattenNesting := Nesting;
         if not Ok then begin PopRoots(4); Exit(False); end;
         {$ELSE}
-        if not LengthOfArrayLike(V, ELen) or
-           not FlattenInto(SB, ELen, TargetIdx, Depth - 1, VUndefined, TargetIdx) then begin PopRoots(4); Exit(False); end;
+        if not LengthOfArrayLike(RootAt(SB + 1), ELen) or
+           not FlattenInto(SB, ELen, TargetIdx, Depth - 1, TargetIdx) then begin PopRoots(4); Exit(False); end;
         {$ENDIF}
-        Mapper := RootAt(SB - 1);
         PopRoots(4);
       end
       else
       begin
         if TargetIdx >= MAX_SAFE then Exit(ThrowTypeError('Flattened array exceeds the maximum array-like length'));
-        PushRoot(Mapper);
-        if not CreateIdx(RootAt(Base), TargetIdx, V) then begin PopRoots(1); Exit(False); end;
-        Mapper := RootAt(TempTop - 1);
-        PopRoots(1);
+        if not CreateIdx(RootAt(Base), TargetIdx, V) then Exit(False);
         Inc(TargetIdx);
       end;
     end;
@@ -1302,10 +1296,10 @@ begin
   end;
   if not ArraySpeciesCreate(Args[0], 0, A) then Exit(False);
   Base := TempTop;
-  PushRoot(A); PushRoot(Args[0]); PushRoot(VUndefined);
-  if not FlattenInto(Base, Len, 0, D, VUndefined, T) then begin PopRoots(3); Exit(False); end;
+  PushRoot(A); PushRoot(Args[0]); PushRoot(VUndefined); PushRoot(VUndefined);
+  if not FlattenInto(Base, Len, 0, D, T) then begin PopRoots(4); Exit(False); end;
   Res := RootAt(Base);
-  PopRoots(3);
+  PopRoots(4);
   Result := True;
 end;
 
@@ -1318,10 +1312,10 @@ begin
   if not IsCallable(Arg(Args, Argc, 1)) then Exit(ThrowTypeError('flatMap mapper is not a function'));
   if not ArraySpeciesCreate(Args[0], 0, A) then Exit(False);
   Base := TempTop;
-  PushRoot(A); PushRoot(Args[0]); PushRoot(Arg(Args, Argc, 2));
-  if not FlattenInto(Base, Len, 0, 1, Args[1], T) then begin PopRoots(3); Exit(False); end;
+  PushRoot(A); PushRoot(Args[0]); PushRoot(Arg(Args, Argc, 2)); PushRoot(Args[1]);
+  if not FlattenInto(Base, Len, 0, 1, T) then begin PopRoots(4); Exit(False); end;
   Res := RootAt(Base);
-  PopRoots(3);
+  PopRoots(4);
   Result := True;
 end;
 
