@@ -192,6 +192,16 @@ async function main() {
     if (fatalError !== null) throw fatalError;
   }
 
+  // A one-argument parse that threw and was caught by the test itself leaves
+  // lastThrown set; the next parse or assert.throws must not drop it.
+  function refuseSwallowedParseError() {
+    if (lastThrown !== null) {
+      failFatal(
+        `Uncaught tracked JSON5.parse error state in "${currentTest?.fullName ?? "<unknown>"}" (${currentFilePath ?? "unknown file"})`,
+      );
+    }
+  }
+
   function formatUnattributableParseError() {
     if (currentContext !== null) {
       if (currentContext.kind === "top-level") {
@@ -215,7 +225,6 @@ async function main() {
 
   function recordValidCase() {
     if (insideThrowsDepth > 0 || parseQueue.length === 0) return;
-    if (currentTest === null) failFatal(formatUnattributableParseError());
     const record = parseQueue.shift();
     cases.push({
       id: currentTest.normalizedName,
@@ -231,6 +240,7 @@ async function main() {
         return realJSON5.parse(text, ...rest);
       }
       if (currentTest === null) failFatal(formatUnattributableParseError());
+      refuseSwallowedParseError();
       const source = String(text);
       try {
         const value = realJSON5.parse(text);
@@ -259,12 +269,12 @@ async function main() {
       };
     }
     harness.throws = function throws(fn, errorMatcher, message) {
+      refuseSwallowedParseError();
       const queueLengthBefore = parseQueue.length;
       let thrown = null;
       insideThrowsDepth += 1;
       try {
         const wrappedFn = () => {
-          lastThrown = null;
           try {
             return fn();
           } finally {
@@ -284,7 +294,6 @@ async function main() {
         );
       }
       if (thrown !== null) {
-        if (currentTest === null) failFatal(formatUnattributableParseError());
         if (!(thrown.error instanceof SyntaxError)) {
           throw new Error(
             `Unsupported non-SyntaxError (${describeErrorName(thrown.error)}) thrown by JSON5.parse inside assert.throws in "${currentTest.fullName}" (${currentTest.filePath})`,
@@ -689,6 +698,10 @@ async function main() {
           `Upstream test file yielded no ${expectedKind} parse cases: ${filePath} (expected at least one single-argument JSON5.parse ${expectedKind === "valid" ? "value" : "SyntaxError"} assertion)`,
         );
       }
+    } catch (error) {
+      // A refusal recorded by failFatal wins over whatever error it turned
+      // into on the way out, such as assert.throws rejecting its type.
+      throw fatalError ?? error;
     } finally {
       currentTest = null;
       currentContext = null;

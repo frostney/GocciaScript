@@ -866,6 +866,51 @@ for (const testCase of cases) {
           resUncaughtErr.stderr.includes("parse.test.js"),
         `unexpected stderr for swallowed SyntaxError: ${resUncaughtErr.stderr}`,
       );
+
+      // The caught error must not be dropped, or paired with a later
+      // assert.throws, when the same test goes on.
+      const swallowedVariants = [
+        {
+          name: "then-assert-throws",
+          body: `try { JSON5.parse("bad0"); } catch {}
+              assert.throws(() => JSON5.parse("bad1"), SyntaxError);`,
+        },
+        {
+          name: "then-parse-inside-assert-throws",
+          body: `assert.throws(() => { try { JSON5.parse("bad0"); } catch {} JSON5.parse("bad1"); }, SyntaxError);`,
+        },
+        {
+          name: "then-assert-throws-without-parse",
+          body: `try { JSON5.parse("bad0"); } catch {}
+              assert.throws(() => { throw new SyntaxError("other"); }, SyntaxError);`,
+        },
+      ];
+      await runVariantsSettled(swallowedVariants, async (variant) => {
+        const repo = await makeFakeRepo(tmp, `swallowed-${variant.name}`, {
+          "package.json": JSON.stringify({ name: "json5", type: "module" }),
+          "lib/index.js": VALID_LIB_INDEX,
+          "test/parse.test.js": VALID_PARSE_TEST,
+          "test/errors.test.js": `
+            import { test } from "node:test";
+            import assert from "node:assert";
+            import * as JSON5 from "../lib/index.js";
+            test("parse errors: ok", () => { assert.throws(() => JSON5.parse("bad"), SyntaxError); });
+            test("parse errors: caught first", () => {
+              ${variant.body}
+            });
+          `,
+        });
+        const out = join(tmp, `swallowed-${variant.name}-out.js`);
+        const res = await runGenerator(repo.dir, repo.sha, out);
+        assert(res.exitCode !== 0, `expected non-zero exit for swallowed error ${variant.name}`);
+        assert(!existsSync(out), `should not write output for swallowed error ${variant.name}`);
+        assert(
+          res.stderr.includes("Uncaught tracked JSON5.parse error state") &&
+            res.stderr.includes("parse errors: caught first") &&
+            res.stderr.includes("errors.test.js"),
+          `unexpected stderr for swallowed error ${variant.name}: ${res.stderr}`,
+        );
+      });
     },
   },
 
@@ -933,6 +978,28 @@ for (const testCase of cases) {
             test("parse errors: ok", () => { assert.throws(() => JSON5.parse("bad"), SyntaxError); });
           `,
           expectSubstr: ["top level", "errors.test.js", "cannot be attributed to a test"],
+        },
+        {
+          name: "errors-file-top-level-throws-with-validator",
+          errorsTest: `
+            import { test } from "node:test";
+            import assert from "node:assert";
+            import * as JSON5 from "../lib/index.js";
+            assert.throws(() => JSON5.parse("bad0"), (err) => { assert.ok(err instanceof SyntaxError); return true; });
+            test("parse errors: ok", () => { assert.throws(() => JSON5.parse("bad"), SyntaxError); });
+          `,
+          expectSubstr: ["top level", "errors.test.js", "cannot be attributed to a test"],
+        },
+        {
+          name: "root-before-hook-throws-with-validator",
+          errorsTest: `
+            import { test, before } from "node:test";
+            import assert from "node:assert";
+            import * as JSON5 from "../lib/index.js";
+            before(() => { assert.throws(() => JSON5.parse("bad0"), (err) => { assert.ok(err instanceof SyntaxError); return true; }); });
+            test("parse errors: ok", () => { assert.throws(() => JSON5.parse("bad"), SyntaxError); });
+          `,
+          expectSubstr: ["before hook", "errors.test.js", "cannot be attributed to a test"],
         },
         {
           name: "suite-body",
