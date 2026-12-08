@@ -114,6 +114,7 @@ const
   SSuggestDefiniteAssignmentNeedsAnnotation = 'Add a type annotation after ''!'' (e.g., let x!: number)';
   SSuggestTypeExpected = 'Write the type here, or drop the '':'' to leave the binding unannotated';
   SSuggestCloseAssertedType = 'Close the bracket, or parenthesize the assertion when an operator follows it: (x as T) < y';
+  SSuggestMatchTypeBrackets = 'Match each opening and closing bracket in the type syntax';
   SSuggestCallAfterType = 'A type takes no call: end the statement before the ''('', or parenthesize an assertion to call its value: (x as T)(y)';
   SSuggestStatementAfterType = 'The type ends here: add a '';'' before the statement that follows it';
   SSuggestTypeSyntaxOperator = 'Types are joined with ''|'', ''&'', ''extends'' or a type argument list — two type names cannot sit side by side';

@@ -1362,7 +1362,7 @@ end;
 
 { 22.2.6.14 for an unmodified RegExp (and RegExp's own species): the sticky splitter is unobservable }
 function Str_Split(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
-var S: PStr; C: PCompiled; A: PObj; Sc: TRegexMatcher; Ok: Boolean; P, Q, St, En, G, K, L: Integer;
+var S: PStr; C: PCompiled; A: PObj; Sc: TRegexMatcher; Ok: Boolean; P, Q, St, En, G, K, L, SLen: Integer;
   Lim: Int64; V: TValue;
 begin
   if not IsObject(Arg(Args, Argc, 1)) then Exit(TNativeFn(ObjOf(StrSplitOrig)^.Native)(Args, Argc, Res));
@@ -1374,8 +1374,10 @@ begin
   A := NewArray(0, 8);
   PushRoot(MkPtr(A));
   S := StrOf(Args[0]);
+  { S can move when a collection runs, and a string's length never changes }
+  SLen := S^.Len;
   if Lim = 0 then begin Res := RootAt(TempTop - 1); PopRoots(1); Exit(True); end;
-  if S^.Len = 0 then
+  if SLen = 0 then
   begin
     Sc := C^.M;
     Ok := ExecMatch(C, Args[1], S, 0, True);
@@ -1387,7 +1389,7 @@ begin
     Exit(True);
   end;
   P := 0; Q := 0;
-  while Q < S^.Len do
+  while Q < SLen do
   begin
     S := StrOf(Args[0]);
     Sc := C^.M;
@@ -1396,7 +1398,7 @@ begin
     if not Ok then begin Q := NextIndex(S, Q, C^.Unicode); Continue; end;
     RecordLegacy(RegExpProto, Sc, StrOf(Args[0]));
     Sc.TryGetGroup(0, St, En);
-    if En > S^.Len then En := S^.Len;
+    if En > SLen then En := SLen;
     if En = P then begin Q := NextIndex(S, Q, C^.Unicode); Continue; end;
     V := SubString(S, P, Q - P);
     ArrayPush(ObjOf(RootAt(TempTop - 1)), V);
@@ -1412,7 +1414,7 @@ begin
     Q := P;
   end;
   S := StrOf(Args[0]);
-  V := SubString(S, P, S^.Len - P);
+  V := SubString(S, P, SLen - P);
   ArrayPush(ObjOf(RootAt(TempTop - 1)), V);
   Res := RootAt(TempTop - 1);
   PopRoots(1);
