@@ -195,7 +195,7 @@ begin
   AEngine.FetchTransport := CreateFetchDeviceTransport;
   {$ENDIF}
   AEngine.InspectDepth := ASettings.InspectDepth;
-  AEngine.DiagnosticPathRoot := UTF8Decode(ASettings.DiagnosticPathRoot);
+  AEngine.DiagnosticPathRoot := ASettings.DiagnosticPathRoot;
   AEngine.JSModuleSources := ASettings.ExperimentalJSModuleSource;
   if ASettings.MaxMemorySet then
     AEngine.MaxMemory := ASettings.MaxMemory
@@ -305,7 +305,7 @@ begin
   WriteLn('Warning: ', UTF8Encode(AMessage));
   if ASuggestion <> '' then
     WriteLn('  Suggestion: ', UTF8Encode(ASuggestion));
-  WriteLn(Format('  --> %s:%d:%d', [HiddenDiagnosticPath(UTF8Encode(AFileName), PathRoot), ALine, AColumn]));
+  WriteLn(Format('  --> %s:%d:%d', [HiddenDiagnosticPath(AFileName, PathRoot), ALine, AColumn]));
 end;
 
 function TGocciaConsoleCapture.OutputText: string;
@@ -421,7 +421,7 @@ var
 begin
   if not Assigned(Resolver) then
     Exit;
-  HostPath := UTF8Encode(APath);
+  HostPath := APath;
   if not Resolver.IsProviderPackagePath(HostPath) then
     Exit;
   SetLength(Bytes, Length(B));
@@ -494,7 +494,7 @@ begin
       if IsStructuredGlobalsFile(Path) then
       begin
         if not AEngine.GuestReadAllowed(UnicodeString(Path), Err) or
-           not AEngine.InjectDataGlobals(ReadFileUnicode(Path, UTF8Encode(AEngine.DiagnosticPathRoot)),
+           not AEngine.InjectDataGlobals(ReadFileUnicode(Path, AEngine.DiagnosticPathRoot),
            UnicodeString(ExtractFileExt(Path)),
            UnicodeString(Path), Err) then
         begin
@@ -502,7 +502,7 @@ begin
           Exit;
         end;
       end
-      else if not AEngine.InjectModuleGlobals(UTF8Decode(Path), Err) then
+      else if not AEngine.InjectModuleGlobals(Path, Err) then
       begin
         AError := ToWellFormedUTF16(Err);
         Exit;
@@ -517,7 +517,7 @@ begin
       Path := AGlobalFiles.Values[I];
       if IsStructuredGlobalsFile(Path) then
       begin
-        if not AEngine.InjectDataGlobals(ReadFileUnicode(Path, UTF8Encode(AEngine.DiagnosticPathRoot)),
+        if not AEngine.InjectDataGlobals(ReadFileUnicode(Path, AEngine.DiagnosticPathRoot),
            UnicodeString(ExtractFileExt(Path)),
            UnicodeString(Path), Err) then
         begin
@@ -526,7 +526,7 @@ begin
         end;
       end
       { a globals module: its named exports, evaluated in the script's engine }
-      else if not AEngine.InjectModuleGlobals(UTF8Decode(Path), Err) then
+      else if not AEngine.InjectModuleGlobals(Path, Err) then
       begin
         AError := ToWellFormedUTF16(Err);
         Exit;
@@ -558,13 +558,13 @@ begin
   { a config's manifests are read as the script's, under its read capability }
   AEngine.BeginGuestLoads;
   try
-    if (ARootConfigPath <> '') and not AEngine.DefineConfigVirtualModules(UTF8Decode(ARootConfigPath), Err) then
+    if (ARootConfigPath <> '') and not AEngine.DefineConfigVirtualModules(ARootConfigPath, Err) then
     begin
       AError := ToWellFormedUTF16(Err);
       Exit;
     end;
     if (AFileConfigPath <> '') and (ExpandFileName(AFileConfigPath) <> ExpandFileName(ARootConfigPath)) and
-       not AEngine.DefineConfigVirtualModules(UTF8Decode(AFileConfigPath), Err) then
+       not AEngine.DefineConfigVirtualModules(AFileConfigPath, Err) then
     begin
       AError := ToWellFormedUTF16(Err);
       Exit;
@@ -594,13 +594,13 @@ begin
       Ext := LowerCase(ExtractFileExt(Path));
       if (Ext = '.js') or (Ext = '.mjs') or (Ext = '.ts') or (Ext = '.mts') then
       begin
-        if not AEngine.DefineModuleManifestVirtualModules(UTF8Decode(Path), Err) then
+        if not AEngine.DefineModuleManifestVirtualModules(Path, Err) then
         begin
           AError := ToWellFormedUTF16(Err);
           Exit;
         end;
       end
-      else if not AEngine.DefineManifestVirtualModules(UTF8Decode(Path), Err) then
+      else if not AEngine.DefineManifestVirtualModules(Path, Err) then
       begin
         AError := ToWellFormedUTF16(Err);
         Exit;
@@ -827,7 +827,7 @@ begin
     code frame is still found by the real ones }
   Root := '';
   if Assigned(AEngine) and not Assigned(AFrameSource) then
-    Root := UTF8Encode(AEngine.DiagnosticPathRoot);
+    Root := AEngine.DiagnosticPathRoot;
   case AResult.Aborted of
     gaTimeout:
       Exit(Format('Fatal error: file timed out after %dms', [ATimeoutMs]));
@@ -844,8 +844,8 @@ begin
   { a static import that did not load, located at its declaration (FormatHostErrorDiagnostic: no code frame) }
   if AResult.ErrorResolvedPath <> '' then
     Exit(FormatErrorWithSourceContext(Name, ToWellFormedUTF16(AResult.ErrorText),
-      HiddenDiagnosticPath(UTF8Encode(AResult.ErrorFile), Root), AResult.ErrorLine, AResult.ErrorColumn, nil, AColor,
-      '') + '  Resolved to: ' + HiddenDiagnosticPath(UTF8Encode(AResult.ErrorResolvedPath), Root) + sLineBreak);
+      HiddenDiagnosticPath(AResult.ErrorFile, Root), AResult.ErrorLine, AResult.ErrorColumn, nil, AColor,
+      '') + '  Resolved to: ' + HiddenDiagnosticPath(AResult.ErrorResolvedPath, Root) + sLineBreak);
   Suggestion := '';
   if ASuggestions then
   begin
@@ -862,14 +862,14 @@ begin
     if AFrames then
       Source := ASource;
     Loaded := nil;
-    ErrorPath := UTF8Encode(AResult.ErrorFile);
+    ErrorPath := AResult.ErrorFile;
     if (ErrorPath <> '') and (ErrorPath <> AFileName) and
        (PathKey(ErrorPath, AFrameSource) <> PathKey(AFileName, AFrameSource)) then
     begin
       Source := nil;
       FramePath := '';
       if AFrames then
-        FramePath := UTF8Encode(AEngine.ModuleSourcePath(UnicodeString(PathKey(ErrorPath, AFrameSource))));
+        FramePath := AEngine.ModuleSourcePath(UnicodeString(PathKey(ErrorPath, AFrameSource)));
       if (FramePath <> '') and ((AWithheld = '') or (PathKey(ErrorPath, AFrameSource) <> AWithheld)) then
       begin
         try

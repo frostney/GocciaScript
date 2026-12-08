@@ -1,5 +1,7 @@
 /*---
-description: Function.prototype.toString
+description: >
+  Function.prototype.toString.
+  This file holds U+FFFF and U+FFFE as raw UTF-8 bytes, not as escapes.
 features: [Function]
 ---*/
 
@@ -144,7 +146,8 @@ describe("Function.prototype.toString", () => {
     expect(str.includes("fetch(url)")).toBe(true);
     expect(str.includes("return url")).toBe(true);
   });
-test("arrow function preserves raw U+FFFF and U+FFFE in source text", () => {
+
+  test("arrow function preserves raw U+FFFF and U+FFFE in source text", () => {
     const fn = () => "￿￾";
     const str = fn.toString();
     expect(str).toBe(`() => "${String.fromCharCode(0xffff, 0xfffe)}"`);

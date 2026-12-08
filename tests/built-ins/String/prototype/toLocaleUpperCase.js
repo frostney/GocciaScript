@@ -26,8 +26,11 @@ describe("String.prototype.toLocaleUpperCase", () => {
     expect(result.charCodeAt(2)).toBe(0xfffe);
   });
 
-  test("preserves lone surrogates and astral characters with an explicit locale", () => {
+  test("preserves lone surrogates with an explicit locale", () => {
     expect("a\uD800".toLocaleUpperCase("en")).toBe("A\uD800");
+  });
+
+  test("preserves astral characters with an explicit locale", () => {
     expect("a\u{1F600}".toLocaleUpperCase("en")).toBe("A\u{1F600}");
   });
 });

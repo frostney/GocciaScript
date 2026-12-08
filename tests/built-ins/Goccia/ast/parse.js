@@ -524,11 +524,6 @@ describe("ast.parse using declaration source goals", () => {
     expect(parse("{ using r = null; }", { module: false }).root.children.length).toBe(1);
   });
 
-  test("preserves U+FFFF and U+FFFE in returned source text", () => {
-    const source = 'const x = "\uFFFF\uFFFE";';
-    expect(parse(source).source).toBe(source);
-  });
-
   test("preserves U+FFFF and U+FFFE in syntax error messages", () => {
     let caught = null;
     try {

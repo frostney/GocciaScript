@@ -27,11 +27,6 @@ begin
   else if (I <= Argc) and ToStringV(Args[I], S) and IsString(S) then Result := StrToUnicode(StrOf(S));
 end;
 
-function U8(const S: UnicodeString): string;
-begin
-  Result := string(UTF8Encode(S));
-end;
-
 function OptionsAt(Args: PValue; Argc, I: Integer): TGocciaSemverOptions;
 var B: Integer;
 begin
@@ -135,7 +130,7 @@ function ListAt(Args: PValue; Argc, I: Integer): TGocciaSemverStringArray;
 var L: TStringList; S: string; P, Q: Integer;
 begin
   SetLength(Result, 0);
-  S := U8(Arg(Args, Argc, I));
+  S := Arg(Args, Argc, I);
   L := TStringList.Create;
   try
     { the prelude sends JSON.stringify of strings: split on the quoted items }
@@ -168,66 +163,66 @@ var Op, Out_: string; V: TGocciaSemver; C, D: TGocciaSemverComparator; R: TGocci
   Ids: TGocciaSemverIdentifierArray; L: TGocciaSemverStringArray; M: TGocciaSemverStringMatrix; I, K: Integer;
   T: string; Dir: Integer;
 begin
-  Op := U8(Arg(Args, Argc, 1));
+  Op := Arg(Args, Argc, 1);
   try
-    if Op = 'semver' then Out_ := SemverJSON(MustParseSemver(U8(Arg(Args, Argc, 2)), OptionsAt(Args, Argc, 3)))
-    else if Op = 'comparator' then Out_ := ComparatorJSON(ParseComparator(U8(Arg(Args, Argc, 2)), OptionsAt(Args, Argc, 3)))
-    else if Op = 'range' then Out_ := RangeJSON(MustParseRange(U8(Arg(Args, Argc, 2)), OptionsAt(Args, Argc, 3)))
-    else if Op = 'valid' then Out_ := J(Valid(U8(Arg(Args, Argc, 2)), OptionsAt(Args, Argc, 3)))
-    else if Op = 'clean' then Out_ := J(Clean(U8(Arg(Args, Argc, 2)), OptionsAt(Args, Argc, 3)))
-    else if Op = 'validRange' then Out_ := J(ValidRange(U8(Arg(Args, Argc, 2)), OptionsAt(Args, Argc, 3)))
+    if Op = 'semver' then Out_ := SemverJSON(MustParseSemver(Arg(Args, Argc, 2), OptionsAt(Args, Argc, 3)))
+    else if Op = 'comparator' then Out_ := ComparatorJSON(ParseComparator(Arg(Args, Argc, 2), OptionsAt(Args, Argc, 3)))
+    else if Op = 'range' then Out_ := RangeJSON(MustParseRange(Arg(Args, Argc, 2), OptionsAt(Args, Argc, 3)))
+    else if Op = 'valid' then Out_ := J(Valid(Arg(Args, Argc, 2), OptionsAt(Args, Argc, 3)))
+    else if Op = 'clean' then Out_ := J(Clean(Arg(Args, Argc, 2), OptionsAt(Args, Argc, 3)))
+    else if Op = 'validRange' then Out_ := J(ValidRange(Arg(Args, Argc, 2), OptionsAt(Args, Argc, 3)))
     else if Op = 'parse' then
     begin
-      if ParseSemver(U8(Arg(Args, Argc, 2)), OptionsAt(Args, Argc, 3), V) then Out_ := SemverJSON(V) else Out_ := 'null';
+      if ParseSemver(Arg(Args, Argc, 2), OptionsAt(Args, Argc, 3), V) then Out_ := SemverJSON(V) else Out_ := 'null';
     end
     else if Op = 'coerce' then
     begin
-      if Coerce(U8(Arg(Args, Argc, 2)), OptionsAt(Args, Argc, 3), V) then Out_ := SemverJSON(V) else Out_ := 'null';
+      if Coerce(Arg(Args, Argc, 2), OptionsAt(Args, Argc, 3), V) then Out_ := SemverJSON(V) else Out_ := 'null';
     end
     else if Op = 'minVersion' then
     begin
-      T := MinVersion(U8(Arg(Args, Argc, 2)), OptionsAt(Args, Argc, 3));
+      T := MinVersion(Arg(Args, Argc, 2), OptionsAt(Args, Argc, 3));
       if (T <> '') and ParseSemver(T, OptionsAt(Args, Argc, 3), V) then Out_ := SemverJSON(V) else Out_ := 'null';
     end
     else if (Op = 'inc') or (Op = 'incStrict') then
     begin
-      if TryIncrement(U8(Arg(Args, Argc, 2)), U8(Arg(Args, Argc, 3)), OptionsAt(Args, Argc, 5), U8(Arg(Args, Argc, 4)),
+      if TryIncrement(Arg(Args, Argc, 2), Arg(Args, Argc, 3), OptionsAt(Args, Argc, 5), Arg(Args, Argc, 4),
         False, False, T) then Out_ := J(T)
       else if Op = 'incStrict' then Exit(ThrowError('Error', 'invalid increment'))
       else Out_ := 'null';
     end
     else if Op = 'prerelease' then
     begin
-      if PrereleaseOf(U8(Arg(Args, Argc, 2)), OptionsAt(Args, Argc, 3), Ids) then Out_ := IdentifiersJSON(Ids)
+      if PrereleaseOf(Arg(Args, Argc, 2), OptionsAt(Args, Argc, 3), Ids) then Out_ := IdentifiersJSON(Ids)
       else Out_ := 'null';
     end
-    else if Op = 'major' then Out_ := IntToStr(MajorOf(U8(Arg(Args, Argc, 2)), OptionsAt(Args, Argc, 3)))
-    else if Op = 'minor' then Out_ := IntToStr(MinorOf(U8(Arg(Args, Argc, 2)), OptionsAt(Args, Argc, 3)))
-    else if Op = 'patch' then Out_ := IntToStr(PatchOf(U8(Arg(Args, Argc, 2)), OptionsAt(Args, Argc, 3)))
+    else if Op = 'major' then Out_ := IntToStr(MajorOf(Arg(Args, Argc, 2), OptionsAt(Args, Argc, 3)))
+    else if Op = 'minor' then Out_ := IntToStr(MinorOf(Arg(Args, Argc, 2), OptionsAt(Args, Argc, 3)))
+    else if Op = 'patch' then Out_ := IntToStr(PatchOf(Arg(Args, Argc, 2), OptionsAt(Args, Argc, 3)))
     else if Op = 'compare' then
-      Out_ := IntToStr(Compare(U8(Arg(Args, Argc, 2)), U8(Arg(Args, Argc, 3)), OptionsAt(Args, Argc, 4)))
+      Out_ := IntToStr(Compare(Arg(Args, Argc, 2), Arg(Args, Argc, 3), OptionsAt(Args, Argc, 4)))
     else if Op = 'compareBuild' then
-      Out_ := IntToStr(CompareBuild(U8(Arg(Args, Argc, 2)), U8(Arg(Args, Argc, 3)), OptionsAt(Args, Argc, 4)))
-    else if Op = 'compareLoose' then Out_ := IntToStr(CompareLoose(U8(Arg(Args, Argc, 2)), U8(Arg(Args, Argc, 3))))
-    else if Op = 'diff' then Out_ := J(Diff(U8(Arg(Args, Argc, 2)), U8(Arg(Args, Argc, 3)), OptionsAt(Args, Argc, 4)))
+      Out_ := IntToStr(CompareBuild(Arg(Args, Argc, 2), Arg(Args, Argc, 3), OptionsAt(Args, Argc, 4)))
+    else if Op = 'compareLoose' then Out_ := IntToStr(CompareLoose(Arg(Args, Argc, 2), Arg(Args, Argc, 3)))
+    else if Op = 'diff' then Out_ := J(Diff(Arg(Args, Argc, 2), Arg(Args, Argc, 3), OptionsAt(Args, Argc, 4)))
     else if Op = 'cmp' then
-      Out_ := JBool(Cmp(U8(Arg(Args, Argc, 2)), U8(Arg(Args, Argc, 3)), U8(Arg(Args, Argc, 4)), OptionsAt(Args, Argc, 5)))
+      Out_ := JBool(Cmp(Arg(Args, Argc, 2), Arg(Args, Argc, 3), Arg(Args, Argc, 4), OptionsAt(Args, Argc, 5)))
     else if Op = 'satisfies' then
-      Out_ := JBool(Satisfies(U8(Arg(Args, Argc, 2)), U8(Arg(Args, Argc, 3)), OptionsAt(Args, Argc, 4)))
+      Out_ := JBool(Satisfies(Arg(Args, Argc, 2), Arg(Args, Argc, 3), OptionsAt(Args, Argc, 4)))
     else if Op = 'intersects' then
-      Out_ := JBool(RangeIntersects(U8(Arg(Args, Argc, 2)), U8(Arg(Args, Argc, 3)), OptionsAt(Args, Argc, 4)))
+      Out_ := JBool(RangeIntersects(Arg(Args, Argc, 2), Arg(Args, Argc, 3), OptionsAt(Args, Argc, 4)))
     else if Op = 'gtr' then
-      Out_ := JBool(GreaterThanRange(U8(Arg(Args, Argc, 2)), U8(Arg(Args, Argc, 3)), OptionsAt(Args, Argc, 4)))
+      Out_ := JBool(GreaterThanRange(Arg(Args, Argc, 2), Arg(Args, Argc, 3), OptionsAt(Args, Argc, 4)))
     else if Op = 'ltr' then
-      Out_ := JBool(LessThanRange(U8(Arg(Args, Argc, 2)), U8(Arg(Args, Argc, 3)), OptionsAt(Args, Argc, 4)))
+      Out_ := JBool(LessThanRange(Arg(Args, Argc, 2), Arg(Args, Argc, 3), OptionsAt(Args, Argc, 4)))
     else if Op = 'outside' then
-      Out_ := JBool(Outside(U8(Arg(Args, Argc, 2)), U8(Arg(Args, Argc, 3)), U8(Arg(Args, Argc, 4)),
+      Out_ := JBool(Outside(Arg(Args, Argc, 2), Arg(Args, Argc, 3), Arg(Args, Argc, 4),
         OptionsAt(Args, Argc, 5)))
     else if Op = 'subset' then
-      Out_ := JBool(IsSubset(U8(Arg(Args, Argc, 2)), U8(Arg(Args, Argc, 3)), OptionsAt(Args, Argc, 4)))
+      Out_ := JBool(IsSubset(Arg(Args, Argc, 2), Arg(Args, Argc, 3), OptionsAt(Args, Argc, 4)))
     else if Op = 'toComparators' then
     begin
-      M := ToComparators(U8(Arg(Args, Argc, 2)), OptionsAt(Args, Argc, 3));
+      M := ToComparators(Arg(Args, Argc, 2), OptionsAt(Args, Argc, 3));
       Out_ := '[';
       for I := 0 to High(M) do
       begin
@@ -237,11 +232,11 @@ begin
       Out_ := Out_ + ']';
     end
     else if Op = 'maxSatisfying' then
-      Out_ := J(MaxSatisfying(ListAt(Args, Argc, 2), U8(Arg(Args, Argc, 3)), OptionsAt(Args, Argc, 4)))
+      Out_ := J(MaxSatisfying(ListAt(Args, Argc, 2), Arg(Args, Argc, 3), OptionsAt(Args, Argc, 4)))
     else if Op = 'minSatisfying' then
-      Out_ := J(MinSatisfying(ListAt(Args, Argc, 2), U8(Arg(Args, Argc, 3)), OptionsAt(Args, Argc, 4)))
+      Out_ := J(MinSatisfying(ListAt(Args, Argc, 2), Arg(Args, Argc, 3), OptionsAt(Args, Argc, 4)))
     else if Op = 'simplifyRange' then
-      Out_ := J(SimplifyRange(ListAt(Args, Argc, 2), U8(Arg(Args, Argc, 3)), OptionsAt(Args, Argc, 4)))
+      Out_ := J(SimplifyRange(ListAt(Args, Argc, 2), Arg(Args, Argc, 3), OptionsAt(Args, Argc, 4)))
     else if Op = 'sort' then
     begin
       L := ListAt(Args, Argc, 2);
@@ -256,22 +251,22 @@ begin
     end
     else if Op = 'comparatorTest' then
     begin
-      C := ParseComparator(U8(Arg(Args, Argc, 2)), OptionsAt(Args, Argc, 3));
-      V := MustParseSemver(U8(Arg(Args, Argc, 4)), C.Semver.Options);
+      C := ParseComparator(Arg(Args, Argc, 2), OptionsAt(Args, Argc, 3));
+      V := MustParseSemver(Arg(Args, Argc, 4), C.Semver.Options);
       Out_ := JBool(Cmp(V.Version, C.Operator, C.Semver.Version, C.Semver.Options));
     end
     else if Op = 'comparatorIntersects' then
     begin
-      C := ParseComparator(U8(Arg(Args, Argc, 2)), OptionsAt(Args, Argc, 3));
-      D := ParseComparator(U8(Arg(Args, Argc, 4)), OptionsAt(Args, Argc, 5));
+      C := ParseComparator(Arg(Args, Argc, 2), OptionsAt(Args, Argc, 3));
+      D := ParseComparator(Arg(Args, Argc, 4), OptionsAt(Args, Argc, 5));
       Out_ := JBool(ComparatorIntersects(C, D, OptionsAt(Args, Argc, 6)));
     end
     else Exit(ThrowTypeError('semver: unknown operation ' + UnicodeString(Op)));
   except
     on E: EGocciaSemverTypeError do Exit(ThrowTypeError(UTF8DecodeKeepingNoncharacters(E.Message)));
-    on E: EGocciaSemverError do Exit(ThrowError('Error', UTF8Decode(E.Message)));
+    on E: EGocciaSemverError do Exit(ThrowError('Error', UTF8DecodeKeepingNoncharacters(E.Message)));
   end;
-  Res := StrFromUnicode(UTF8Decode(Out_));
+  Res := StrFromUnicode(Out_);
   Result := True;
 end;
 

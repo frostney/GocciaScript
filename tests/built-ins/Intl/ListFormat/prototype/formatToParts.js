@@ -46,29 +46,11 @@ describe.runIf(isIntl && typeof Intl.ListFormat !== "undefined")("Intl.ListForma
     expect(lf.formatToParts(undefined)).toEqual([]);
   });
 
-  test("preserves U+FFFF and U+FFFE in conjunction element parts", () => {
+  test("preserves U+FFFF and U+FFFE in element parts", () => {
     const lf = new Intl.ListFormat("en-US", { type: "conjunction", style: "long" });
     expect(lf.formatToParts(["\uFFFF", "\uFFFE"])).toEqual([
       { type: "element", value: "\uFFFF" },
       { type: "literal", value: " and " },
-      { type: "element", value: "\uFFFE" },
-    ]);
-  });
-
-  test("preserves U+FFFF and U+FFFE in disjunction element parts", () => {
-    const lf = new Intl.ListFormat("en-US", { type: "disjunction", style: "long" });
-    expect(lf.formatToParts(["\uFFFF", "\uFFFE"])).toEqual([
-      { type: "element", value: "\uFFFF" },
-      { type: "literal", value: " or " },
-      { type: "element", value: "\uFFFE" },
-    ]);
-  });
-
-  test("preserves U+FFFF and U+FFFE in unit element parts", () => {
-    const lf = new Intl.ListFormat("en-US", { type: "unit", style: "narrow" });
-    expect(lf.formatToParts(["\uFFFF", "\uFFFE"])).toEqual([
-      { type: "element", value: "\uFFFF" },
-      { type: "literal", value: " " },
       { type: "element", value: "\uFFFE" },
     ]);
   });

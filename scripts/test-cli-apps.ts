@@ -5567,7 +5567,7 @@ await section("Loader: --global, --module, --hide-paths, snapshots and LC_ALL=C 
         throw new Error(`--module should preserve U+FFFF/U+FFFE, got exit=${res.exitCode} stdout=${res.stdout.toString()} stderr=${res.stderr.toString()}`);
     }
 
-    // --hide-paths keeps U+FFFF and U+FFFE in PermissionDenied messages
+    // --hide-paths keeps U+FFFF and U+FFFE in PermissionDenied messages and ShownHostPath suggestions
     {
       const entry = join(tmp, "hide-paths-entry.mjs");
       writeFileSync(
@@ -5577,9 +5577,28 @@ await section("Loader: --global, --module, --hide-paths, snapshots and LC_ALL=C 
       const res = Bun.spawnSync([RUNNER, "--hide-paths", entry], { stdout: "pipe", stderr: "pipe" });
       if (res.exitCode !== 0 || !res.stdout.toString().includes("ok"))
         throw new Error(`--hide-paths should preserve U+FFFF/U+FFFE, got exit=${res.exitCode} stdout=${res.stdout.toString()} stderr=${res.stderr.toString()}`);
+
+      const unhandled = join(tmp, "hide-paths-suggestion.mjs");
+      writeFileSync(unhandled, `await import("/outside/\\uFFFF-\\uFFFE.js");\n`);
+      const sug = Bun.spawnSync([RUNNER, "--hide-paths", unhandled], { stdout: "pipe", stderr: "pipe" });
+      const sugOut = sug.stdout.toString("utf8") + sug.stderr.toString("utf8");
+      const sugLine = sugOut.split("\n").find((line) => line.includes("Suggestion:")) ?? "";
+      if (sug.exitCode === 0 || !sugLine.includes(`<external>/${ffff}-${fffe}.js`))
+        throw new Error(`--hide-paths Suggestion should preserve U+FFFF/U+FFFE via ShownHostPath, got exit=${sug.exitCode} output=${sugOut}`);
     }
 
-    // GocciaTestRunner snapshot mismatch preserves U+FFFF and U+FFFE in Received text
+    // Static missing import keeps U+FFFF and U+FFFE in the "Resolved to:" candidate path
+    {
+      const missingEntry = join(tmp, "missing-static.mjs");
+      writeFileSync(missingEntry, `import "./missing-\\uFFFF-\\uFFFE.js";\n`);
+      const res = Bun.spawnSync([RUNNER, missingEntry], { stdout: "pipe", stderr: "pipe" });
+      const combined = res.stdout.toString("utf8") + res.stderr.toString("utf8");
+      const resolvedLine = combined.split("\n").find((line) => line.includes("Resolved to:")) ?? "";
+      if (res.exitCode === 0 || !resolvedLine.includes(`missing-${ffff}-${fffe}.js`))
+        throw new Error(`Resolved to: should preserve U+FFFF/U+FFFE, got exit=${res.exitCode} output=${combined}`);
+    }
+
+    // GocciaTestRunner snapshot mismatch and obsolete snapshot messages preserve U+FFFF and U+FFFE
     {
       const snapTest = join(tmp, "snap-nonchars.test.js");
       writeFileSync(snapTest, `test("snap", () => { expect("\\uFFFF\\uFFFE").toMatchInlineSnapshot(\`"a"\`); });\n`);
@@ -5587,6 +5606,23 @@ await section("Loader: --global, --module, --hide-paths, snapshots and LC_ALL=C 
       const combined = res.stdout.toString("utf8") + res.stderr.toString("utf8");
       if (res.exitCode === 0 || !combined.includes(`Received: "${ffff}${fffe}"`))
         throw new Error(`snapshot mismatch should preserve U+FFFF/U+FFFE, got exit=${res.exitCode} output=${combined}`);
+
+      const obsDir = join(tmp, "snap-obs");
+      mkdirSync(join(obsDir, "__snapshots__"), { recursive: true });
+      const obsTest = join(obsDir, "obs.test.js");
+      writeFileSync(obsTest, `test("keep", () => { expect(1).toBe(1); });\n`);
+      writeFileSync(
+        join(obsDir, "__snapshots__", "obs.test.js.snap"),
+        `// Goccia Snapshot v1\n\nexports[\`obsolete ${ffff}${fffe} 1\`] = \`"x"\`;\n`,
+      );
+      const obsRes = Bun.spawnSync([TESTRUNNER, "--no-progress", obsTest], {
+        stdout: "pipe",
+        stderr: "pipe",
+        env: { ...process.env, CI: "true" },
+      });
+      const obsOut = obsRes.stdout.toString("utf8") + obsRes.stderr.toString("utf8");
+      if (obsRes.exitCode === 0 || !obsOut.includes(`Obsolete snapshot: obsolete ${ffff}${fffe} 1`))
+        throw new Error(`obsolete snapshot error should preserve U+FFFF/U+FFFE, got exit=${obsRes.exitCode} output=${obsOut}`);
     }
 
     // Function.prototype.toString, new Function, call-site TypeError, and Intl preserve U+FFFF, U+FFFE and accented text under LC_ALL=C
@@ -5599,14 +5635,25 @@ await section("Loader: --global, --module, --hide-paths, snapshots and LC_ALL=C 
       `let callMsg = ""; try { ({})["${ffff}${fffe}\u00e9"](); } catch (e) { callMsg = e.message; }`,
       `const lf = new Intl.ListFormat("en").format(["\\uFFFF", "\\uFFFE", "\\u00e9"]);`,
       `const nf = new Intl.NumberFormat("fr-FR").format(1234.5);`,
+      `const pr = new Intl.PluralRules("fr", { notation: "compact", compactDisplay: "long" }).select(1000000);`,
       `const up = "a\\uFFFF\\uFFFE\\u00e9".toLocaleUpperCase("en");`,
-      `[src.includes("${ffff}${fffe}\u00e9"), dyn === "${ffff}${fffe}\u00e9", callMsg.includes("${ffff}${fffe}\u00e9"), lf.includes("${ffff}") && lf.includes("${fffe}") && lf.includes("\u00e9"), nf.includes("\\u202f"), up === "A${ffff}${fffe}\u00c9"].join();`,
+      `const checks = [`,
+      `  ["Function.prototype.toString", src.includes("${ffff}${fffe}\u00e9")],`,
+      `  ["new Function", dyn === "${ffff}${fffe}\u00e9"],`,
+      `  ["call-site TypeError", callMsg.includes("${ffff}${fffe}\u00e9")],`,
+      `  ["Intl.ListFormat", lf.includes("${ffff}") && lf.includes("${fffe}") && lf.includes("\u00e9")],`,
+      `  ["Intl.NumberFormat", nf.includes("\\u202f")],`,
+      `  ["Intl.PluralRules compact", pr === "many"],`,
+      `  ["String.prototype.toLocaleUpperCase", up === "A${ffff}${fffe}\u00c9"],`,
+      `];`,
+      `const failed = checks.filter(([, ok]) => !ok).map(([name]) => name);`,
+      `failed.length === 0 ? "ok" : "failed: " + failed.join(", ");`,
     ].join("\n");
     for (const env of envs) {
       const label = env ? "under LC_ALL=C" : "by default";
       const res = runLoaderJson(program, ["--unsafe-function-constructor"], { env });
-      if (res.json.files?.[0]?.result !== "true,true,true,true,true,true")
-        throw new Error(`engine text ${label} should keep noncharacters and accented text, got ${res.json.files?.[0]?.result}`);
+      if (res.json.files?.[0]?.result !== "ok")
+        throw new Error(`engine text ${label} failed checks: ${res.json.files?.[0]?.result}`);
     }
   } finally {
     clean(tmp);

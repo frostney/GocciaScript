@@ -33,8 +33,11 @@ describe("String.prototype.toLocaleLowerCase", () => {
     expect(result.charCodeAt(2)).toBe(0xfffe);
   });
 
-  test("preserves lone surrogates and astral characters with an explicit locale", () => {
+  test("preserves lone surrogates with an explicit locale", () => {
     expect("A\uD800".toLocaleLowerCase("en")).toBe("a\uD800");
+  });
+
+  test("preserves astral characters with an explicit locale", () => {
     expect("A\u{1F600}".toLocaleLowerCase("en")).toBe("a\u{1F600}");
   });
 });

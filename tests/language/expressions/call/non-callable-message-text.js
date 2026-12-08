@@ -1,5 +1,8 @@
 /*---
-description: A non-callable callee and a nullish property base are reported with Node's message text, naming the callee as written
+description: >
+  A non-callable callee and a nullish property base are reported with Node's
+  message text, naming the callee as written.
+  This file holds U+FFFF and U+FFFE as raw UTF-8 bytes, not as escapes.
 esid: sec-function-calls-runtime-semantics-evaluation
 ---*/
 

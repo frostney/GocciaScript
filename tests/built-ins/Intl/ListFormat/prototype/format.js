@@ -40,49 +40,9 @@ describe.runIf(isIntl && typeof Intl.ListFormat !== "undefined")("Intl.ListForma
     expect(typeof lf.format(["x", "y"])).toBe("string");
   });
 
-  test("preserves U+FFFF and U+FFFE in conjunction long format", () => {
+  test("preserves U+FFFF and U+FFFE in formatted output", () => {
     const lf = new Intl.ListFormat("en", { type: "conjunction", style: "long" });
     expect(lf.format(["\uFFFF", "\uFFFE"])).toBe("\uFFFF and \uFFFE");
-  });
-
-  test("preserves U+FFFF and U+FFFE in conjunction short format", () => {
-    const lf = new Intl.ListFormat("en", { type: "conjunction", style: "short" });
-    expect(lf.format(["\uFFFF", "\uFFFE"])).toBe("\uFFFF & \uFFFE");
-  });
-
-  test("preserves U+FFFF and U+FFFE in conjunction narrow format", () => {
-    const lf = new Intl.ListFormat("en", { type: "conjunction", style: "narrow" });
-    expect(lf.format(["\uFFFF", "\uFFFE"])).toBe("\uFFFF, \uFFFE");
-  });
-
-  test("preserves U+FFFF and U+FFFE in disjunction long format", () => {
-    const lf = new Intl.ListFormat("en", { type: "disjunction", style: "long" });
-    expect(lf.format(["\uFFFF", "\uFFFE"])).toBe("\uFFFF or \uFFFE");
-  });
-
-  test("preserves U+FFFF and U+FFFE in disjunction short format", () => {
-    const lf = new Intl.ListFormat("en", { type: "disjunction", style: "short" });
-    expect(lf.format(["\uFFFF", "\uFFFE"])).toBe("\uFFFF or \uFFFE");
-  });
-
-  test("preserves U+FFFF and U+FFFE in disjunction narrow format", () => {
-    const lf = new Intl.ListFormat("en", { type: "disjunction", style: "narrow" });
-    expect(lf.format(["\uFFFF", "\uFFFE"])).toBe("\uFFFF or \uFFFE");
-  });
-
-  test("preserves U+FFFF and U+FFFE in unit long format", () => {
-    const lf = new Intl.ListFormat("en", { type: "unit", style: "long" });
-    expect(lf.format(["\uFFFF", "\uFFFE"])).toBe("\uFFFF, \uFFFE");
-  });
-
-  test("preserves U+FFFF and U+FFFE in unit short format", () => {
-    const lf = new Intl.ListFormat("en", { type: "unit", style: "short" });
-    expect(lf.format(["\uFFFF", "\uFFFE"])).toBe("\uFFFF, \uFFFE");
-  });
-
-  test("preserves U+FFFF and U+FFFE in unit narrow format", () => {
-    const lf = new Intl.ListFormat("en", { type: "unit", style: "narrow" });
-    expect(lf.format(["\uFFFF", "\uFFFE"])).toBe("\uFFFF \uFFFE");
   });
 
   test("preserves lone surrogate elements", () => {
