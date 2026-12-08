@@ -53,6 +53,15 @@ export const fillNurseryLeaving = (nurseryBytes, leaveBytes) => {
   Goccia.gc();
   const base = Goccia.gc.bytesAllocated;
   const target = base + nurseryBytes - leaveBytes;
+  // For nurseries of 512 KiB and above, a 16 KiB array stays well below the nursery / 16
+  // direct-to-old-space threshold while keeping large-nursery fills fast.
+  if (nurseryBytes >= 512 * 1024) {
+    const bigTarget = target - 32768;
+    for (const _ of coarseSteps) {
+      if (Goccia.gc.bytesAllocated >= bigTarget) break;
+      const tmp = new Array(2048);
+    }
+  }
   for (const _ of coarseSteps) {
     if (Goccia.gc.bytesAllocated >= target - 512) break;
     const tmp = new Array(16);
