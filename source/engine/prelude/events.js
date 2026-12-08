@@ -2,10 +2,10 @@
 // HTML's ErrorEvent, "report an exception", reportError and onerror, for the CLI host, as GocciaScript has them:
 // accessors are not enumerable (ADR 0104), and an exception no error listener cancels is the run's uncaught error
 // (ADR 0260). Called once per realm with the global object, the host's natives (n) and the preludes' shared internals
-// (DOMException, timers).
+// (makeDOMException, timers).
 (function (G, n, shared) {
   'use strict';
-  const DOMException = shared.DOMException;
+  const makeDOMException = shared.makeDOMException;
   // what the functions below call, captured before any script runs: a script that replaces a prototype method or a
   // global does not reach into these interfaces
   const { TypeError, String, Number } = G;
@@ -270,7 +270,7 @@
       const list = EventTarget.#check(target, 'dispatchEvent');
       const s = eventState(event);
       if (s === undefined) throw new TypeError("Failed to execute 'dispatchEvent' on 'EventTarget': parameter 1 is not of type 'Event'.");
-      if (s.dispatching) throw new DOMException("Failed to execute 'dispatchEvent' on 'EventTarget': The event is already being dispatched.", 'InvalidStateError');
+      if (s.dispatching) throw makeDOMException("Failed to execute 'dispatchEvent' on 'EventTarget': The event is already being dispatched.", 'InvalidStateError');
       // an event a script dispatches is not trusted
       s.trusted = false;
       return dispatch(target, list, event, s);
@@ -315,7 +315,7 @@
     }
     #timeOut() {
       this.#deadline = -1;
-      this.#signalAbort(new DOMException('The operation timed out.', 'TimeoutError'));
+      this.#signalAbort(makeDOMException('The operation timed out.', 'TimeoutError'));
     }
     get aborted() { AbortSignal.#check(this, 'aborted'); return this.#aborted; }
     get reason() { AbortSignal.#check(this, 'reason'); return this.#reason; }
@@ -344,7 +344,7 @@
     #signalAbort(reason) {
       if (this.#aborted) return;
       this.#aborted = true;
-      this.#reason = reason === undefined ? new DOMException('This operation was aborted', 'AbortError') : reason;
+      this.#reason = reason === undefined ? makeDOMException('This operation was aborted', 'AbortError') : reason;
       const toAbort = [];
       const dependents = this.#dependents;
       for (let i = 0; i < dependents.length; i++) {
@@ -381,7 +381,7 @@
     static abort(reason = undefined) {
       const s = AbortSignal.#create();
       s.#aborted = true;
-      s.#reason = reason === undefined ? new DOMException('This operation was aborted', 'AbortError') : reason;
+      s.#reason = reason === undefined ? makeDOMException('This operation was aborted', 'AbortError') : reason;
       return s;
     }
     static timeout(milliseconds) {

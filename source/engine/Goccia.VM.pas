@@ -501,6 +501,8 @@ function MakeError(Proto: TValue; const Msg: UnicodeString): TValue;
 { gives the error E (just made) its stack property when the profile wants stack traces; otherwise (the
   conformance host) only its provenance, the site it was made at }
 procedure AttachStack(E: TValue);
+{ same as AttachStack, with the first line formed directly from Name and Msg rather than read from E's prototypes }
+procedure AttachStackWithHeader(E: TValue; const Name, Msg: UnicodeString);
 { the stack an error object was made with (its .stack as the engine wrote it, whatever the script has done to the
   property since), or under a profile without stack traces the line "    at source:line:column" of the site it was
   made at: False for anything else, such as a plain object with a stack of its own }
@@ -3425,8 +3427,8 @@ begin
   Result := False;
 end;
 
-procedure AttachStack(E: TValue);
-var V: TValue; Name, Msg, Text, Src, Frames: UnicodeString; Line, Column: Integer; Hidden: Boolean;
+procedure AttachStackWithHeader(E: TValue; const Name, Msg: UnicodeString);
+var Text, Src, Frames: UnicodeString; Line, Column: Integer; Hidden: Boolean;
 begin
   if not IsObject(E) then Exit;
   if not ProfileStackTraces then
@@ -3443,11 +3445,6 @@ begin
     end;
     Exit;
   end;
-  { the first line as Error.prototype.toString would make it, from data properties only }
-  Name := 'Error';
-  if DataPropertyOf(ObjOf(E), AtomName, V) and IsString(V) then Name := StrToUnicode(StrOf(V));
-  Msg := '';
-  if DataPropertyOf(ObjOf(E), AtomMessage, V) and IsString(V) then Msg := StrToUnicode(StrOf(V));
   if Msg = '' then Text := Name else if Name = '' then Text := Msg else Text := Name + ': ' + Msg;
   Frames := StackFramesText;
   { under hidden paths (Goccia.DiagnosticPaths) the script's stack shows each frame's file as a diagnostic does }
@@ -3462,6 +3459,23 @@ begin
   ObjOf(RootAt(TempTop - 2 - Ord(Hidden)))^.Aux2 := RootAt(TempTop - 1);
   WriteBarrier(PCell(ObjOf(RootAt(TempTop - 2 - Ord(Hidden)))), RootAt(TempTop - 1));
   PopRoots(2 + Ord(Hidden));
+end;
+
+procedure AttachStack(E: TValue);
+var V: TValue; Name, Msg: UnicodeString;
+begin
+  if not IsObject(E) then Exit;
+  if not ProfileStackTraces then
+  begin
+    AttachStackWithHeader(E, '', '');
+    Exit;
+  end;
+  { the first line as Error.prototype.toString would make it, from data properties only }
+  Name := 'Error';
+  if DataPropertyOf(ObjOf(E), AtomName, V) and IsString(V) then Name := StrToUnicode(StrOf(V));
+  Msg := '';
+  if DataPropertyOf(ObjOf(E), AtomMessage, V) and IsString(V) then Msg := StrToUnicode(StrOf(V));
+  AttachStackWithHeader(E, Name, Msg);
 end;
 
 { Aux2 is undefined, a stack string, or [stack, source, line, column]. Its values
@@ -4903,6 +4917,7 @@ begin
   if HintString then Result := ToPrimitiveHint(V, phString, Res) else Result := ToPrimitiveHint(V, phNumber, Res);
 end;
 
+{ 7.1.17 ToString }
 function ToStringV(V: TValue; var Res: TValue): Boolean;
 var P: TValue;
 begin
@@ -4919,10 +4934,10 @@ begin
     Exit(ThrowTypeError('Cannot convert a Symbol value to a string'));
   { the conversion stops at a spent limit (TBigInteger's abort check) }
   if IsBigInt(V) then begin Res := StrFromUnicode(BigToString(V)); Exit(PollInterrupt); end;
+  { a value that is no script value (an internal cell or marker, which only a malformed heap could hold) is not
+    an object: ToPrimitive would return it unchanged and converting it again would not end }
+  if not IsObject(V) then Exit(ThrowTypeError('Cannot convert value to a string'));
   if not ToPrimitiveV(V, True, P) then Exit(False);
-  { a cell that is no value (only a malformed heap could hold one) is its own primitive: converting it again would
-    not end }
-  if P = V then Exit(ThrowTypeError('Cannot convert value to a string'));
   Result := ToStringV(P, Res);
 end;
 
@@ -4983,7 +4998,7 @@ begin
   Result := BigCmpNum(Big, D) = 0;
 end;
 
-{ 7.2.13 steps 6-7: a BigInt against a String is StringToBigInt of the string, unequal when that fails }
+{ 7.2.13 steps 7-8: a BigInt against a String is StringToBigInt of the string, unequal when that fails }
 function BigEqualsString(Big, S: TValue; var Res: Boolean): Boolean; noinline;
 var B: TValue;
 begin
@@ -4998,8 +5013,20 @@ begin
   PopRoots(1);
 end;
 
-function LooseEquals(A, B: TValue; var Res: Boolean): Boolean;
+{ 7.2.13 steps 11-12: convert the object operand while rooting the other across ToPrimitive. Cold: keeps the
+  TempRoots/TempTop threadvar lookups out of LooseEquals's prologue on non-object comparisons }
+function LooseEqualsObject(Obj, Other: TValue; ObjFirst: Boolean; var Res: Boolean): Boolean; noinline;
 var P: TValue;
+begin
+  PushRoot(Other);
+  if not ToPrimitiveHint(Obj, phDefault, P) then begin PopRoots(1); Exit(False); end;
+  Other := RootAt(TempTop - 1);
+  PopRoots(1);
+  if ObjFirst then Result := LooseEquals(P, Other, Res)
+  else Result := LooseEquals(Other, P, Res);
+end;
+
+function LooseEquals(A, B: TValue; var Res: Boolean): Boolean;
 begin
   Result := True;
   if IsNullish(A) or IsNullish(B) then
@@ -5021,16 +5048,8 @@ begin
   if IsNumber(A) and IsString(B) then begin Res := NumOf(A) = PrimitiveToNumber(B); Exit; end;
   if IsString(A) and IsNumber(B) then begin Res := PrimitiveToNumber(A) = NumOf(B); Exit; end;
   if IsObject(A) and IsObject(B) then begin Res := A = B; Exit; end;
-  if IsObject(A) then
-  begin
-    if not ToPrimitiveHint(A, phDefault, P) then Exit(False);
-    Exit(LooseEquals(P, B, Res));
-  end;
-  if IsObject(B) then
-  begin
-    if not ToPrimitiveHint(B, phDefault, P) then Exit(False);
-    Exit(LooseEquals(A, P, Res));
-  end;
+  if IsObject(A) then Exit(LooseEqualsObject(A, B, True, Res));
+  if IsObject(B) then Exit(LooseEqualsObject(B, A, False, Res));
   Res := A = B;
 end;
 

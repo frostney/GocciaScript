@@ -12,7 +12,7 @@
 - **Sandbox filesystem errors** -- Use real `Error` objects with Node-shaped `code`, `errno`, `path`, `syscall`, and optional `dest` metadata
 - **Module loading errors** -- Script-visible failures name only the specifier as written; the expanded host path reaches hosts through the typed exception and human-readable CLI output, never through `error.message` (the JSON envelope's `error.fileName` remains a host-side path, as it is for every error type)
 - **JSON output** -- `--output=json` wraps every execution result in a structured envelope with `ok`, `error.type`, `error.message`, `error.line`, and `error.column`. `--output=compact-json` produces the same envelope without the `build`, `memory`, `stdout`, or `stderr` fields, leaving only the normalized `output` array and structured `error` for console output. The same `compact-json` value is recognised by `GocciaTestRunner` (via `--output`) and `GocciaBenchmarkRunner` (via `--format`).
-- **`Error.cause`** -- All error constructors accept an options bag with a `cause` property for error chaining (ES2022+)
+- **`Error.cause`** -- `Error`, the six `NativeError` constructors and `AggregateError` accept an options bag with a `cause` property for error chaining (ES2022+)
 
 ## Error Types
 
@@ -83,10 +83,11 @@ Errors thrown internally by the engine (e.g., property access on `null`) use the
 
 ### Error.isError
 
-GocciaScript implements the ES2026 [`Error.isError`](https://tc39.es/ecma262/#sec-error.iserror) static method, which checks for the internal `[[ErrorData]]` slot:
+GocciaScript implements the ES2026 [`Error.isError`](https://tc39.es/ecma262/#sec-error.iserror) static method, which checks for the internal `[[ErrorData]]` slot (including `DOMException` instances per Web IDL):
 
 ```javascript
 Error.isError(new TypeError("x")); // true
+Error.isError(new DOMException("x", "AbortError")); // true
 Error.isError({ message: "fake" }); // false — plain objects are not errors
 ```
 
@@ -189,7 +190,7 @@ Every error object has the following properties:
 
 | Property | Type | Description |
 |----------|------|-------------|
-| `errors` | `Array` | The array of errors passed to the constructor |
+| `errors` | `Array` | An array of the values yielded by the iterable passed to the constructor |
 
 `SuppressedError` adds:
 
@@ -468,7 +469,7 @@ What the program computes for itself is unchanged: `import.meta.url`, `import.me
 
 ## Error.cause
 
-Most error constructors accept an options object with a `cause` property, following [ES2022 Error Cause](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Error/cause). The options argument position varies by constructor: second for `Error`, `TypeError`, `RangeError`, `ReferenceError`, `SyntaxError`, and `URIError`; third for `AggregateError` (`new AggregateError(errors, message, options)`); fourth for `SuppressedError` (`new SuppressedError(error, suppressed, message, options)`).
+Most error constructors accept an options object with a `cause` property, following [ES2022 Error Cause](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Error/cause). The options argument position varies by constructor: second for `Error`, `EvalError`, `TypeError`, `RangeError`, `ReferenceError`, `SyntaxError`, and `URIError`; third for `AggregateError` (`new AggregateError(errors, message, options)`). `SuppressedError` (`new SuppressedError(error, suppressed, message)`) and `DOMException` (`new DOMException(message, name)`) take no options argument.
 
 ```javascript
 const original = new Error("disk full");

@@ -9,7 +9,7 @@ import { $ } from "bun";
 import { realpathSync, writeFileSync } from "fs";
 import { join, resolve } from "path";
 import { RUNNER, TESTRUNNER } from "./test-cli/binaries";
-import { assertSyntaxError, normalizeLineEndings, runLoaderJson } from "./test-cli/assertions";
+import { assertSyntaxError, containsLine, normalizeLineEndings, runLoaderJson } from "./test-cli/assertions";
 import { clean, mkdtemp } from "./test-cli/tmpdir";
 
 // -- Error display (SyntaxError with caret and suggestion) ----------------------
@@ -886,6 +886,57 @@ console.log("[no LineTerminator here] restrictions...");
       column: 1,
     },
   );
+  assertSyntaxError(
+    "class C {\naccessor\ny = 2;\n}\n",
+    "accessor followed by line break and field without ASI",
+    [],
+    {
+      messageIncludes:
+        'Expected "(" for method, "=" for property assignment, or ";" for property declaration',
+      line: 3,
+      column: 1,
+    },
+  );
+  assertSyntaxError(
+    "const dec = (v) => v;\nclass C {\naccessor @dec x = 1;\n}\n",
+    "accessor followed by decorator on same line under ASI",
+    ["--compat-asi"],
+    {
+      messageIncludes: "Expected method or property name",
+      line: 3,
+      column: 10,
+    },
+  );
+  assertSyntaxError(
+    "const dec = (v) => v;\nclass C {\npublic static @dec x = 1;\n}\n",
+    "public static followed by decorator on same line under ASI",
+    ["--compat-asi"],
+    {
+      messageIncludes: "Expected method or property name",
+      line: 3,
+      column: 15,
+    },
+  );
+  assertSyntaxError(
+    "const dec = (v) => v;\nclass C {\npublic static\n@dec\nx = 1;\n}\n",
+    "public static followed by line break and decorator without ASI",
+    [],
+    {
+      messageIncludes: "Expected method or property name",
+      line: 4,
+      column: 1,
+    },
+  );
+  assertSyntaxError(
+    "class C { public static {} }\n",
+    "public static followed by static block",
+    [],
+    {
+      messageIncludes: "Expected method or property name",
+      line: 1,
+      column: 25,
+    },
+  );
 
   // ES2026 §15.5 and §12.10.1: under ASI, a bare yield ends at the line break,
   // so tokens that cannot start a statement (and binary + / - where no
@@ -1213,6 +1264,161 @@ console.log("await using outside [+Await] code...");
     const out = normalizeLineEndings(text.stdout.toString() + text.stderr.toString());
     if (text.exitCode === 0 || !out.includes("^") || (hint !== "" && !out.includes(`Suggestion: ${hint}`)))
       throw new Error(`${desc} should show a caret${hint ? ` and the suggestion "${hint}"` : ""}, got: ${out}`);
+  }
+}
+
+// -- Statement-leading await/async before `/` (#2707) -------------------------
+console.log("Statement-leading await/async before `/`...");
+{
+  for (const [desc, source, args, message, line, column] of [
+    ["await / 2 in an async arrow body", "const f = async () => { await / 2; };\n", [],
+      "Unterminated regular expression literal", 1, 38],
+    ["await / 2 in a module with export", "export {}; await / 2;\n", [],
+      "Unterminated regular expression literal", 1, 22],
+    ["await / 2 with explicit --source-type=module", "await / 2;\n", ["--source-type=module"],
+      "Unterminated regular expression literal", 1, 11],
+    ["malformed export async / 2 reports export syntax error, not unterminated regex",
+      "export async / 2;\n", ["--source-type=module"],
+      'Expected "{", "const", "let", or "var" after "export"', 1, 8],
+    // A line that starts with `/` continues the awaited expression, so this
+    // awaits `using / 2 /`, which has no right operand.
+    ["await using, a line break, then /2/; in an async arrow body",
+      "const f = async () => {\n  await using\n  /2/;\n};\n", [],
+      "Expected expression", 3, 6],
+    // In a Script `await` is a name, so `await of` starts a for-of head whose
+    // target is that name, and the `;` is where an expression is missing.
+    ["for (await of; false; ) at the top level of an explicit Script",
+      "for (await of; false; ) {}\n", ["--source-type=script", "--compat-traditional-for-loop"],
+      "Expected expression", 1, 14],
+  ] as const) {
+    const { exitCode, json } = runLoaderJson(source, [...args]);
+    if (exitCode !== 1 || json.error?.type !== "SyntaxError" || json.error?.message !== message ||
+        json.error?.line !== line || json.error?.column !== column)
+      throw new Error(`${desc} should be "${message}" at ${line}:${column}, got ${JSON.stringify(json.error)}`);
+  }
+
+  // Inside a class static block, `await` is an operator (then rejected as a
+  // static-block early error, ES2026 §15.7.1), so `for (await of; false; ) {}`
+  // must stay a traditional for-head whose init is `await of`, not a for-of
+  // head that fails with "Expected expression" at `;`.
+  for (const [desc, source, args] of [
+    ["for (await of; false; ) in a top-level static block with --source-type=script",
+      "class C { static { for (await of; false; ) {} } }\n",
+      ["--source-type=script", "--compat-traditional-for-loop"]],
+    ["for (await of; false; ) in a static block inside a synchronous function",
+      "const f = () => { class C { static { for (await of; false; ) {} } } };\n",
+      ["--source-type=script", "--compat-traditional-for-loop"]],
+  ] as const) {
+    const { exitCode, json } = runLoaderJson(source, [...args]);
+    if (exitCode !== 1 || json.error?.type !== "SyntaxError" ||
+        json.error?.message !== "await is not allowed in a class static block")
+      throw new Error(`${desc} should be "await is not allowed in a class static block", got ${JSON.stringify(json.error)}`);
+  }
+
+  // With --warning-unsupported-features, a traditional for(;;) header starting
+  // with `await` followed by `/` must skip the loop with its warning and run
+  // the code after it, in both [+Await] (regex) and Script/sync-function
+  // (division) contexts.
+  const traditionalForWarning =
+    "Warning: Traditional 'for(;;)' loops are not supported by default in GocciaScript";
+  for (const [desc, source, args] of [
+    ["for (await /x/g; false;) in an async arrow",
+      'const f = async () => { for (await /x/g; false;) {} console.log("after"); }; f();\n', []],
+    ["for (await /[)]/; false;) in an async arrow",
+      'const f = async () => { for (await /[)]/; false;) {} console.log("after"); }; f();\n', []],
+    ["for (await /x/.test(s); false;) in an async arrow",
+      'const s = "x"; const f = async () => { for (await /x/.test(s); false;) {} console.log("after"); }; f();\n', []],
+    ["for (await newline /x/g; false;) in an async arrow",
+      'const f = async () => { for (await\n/x/g; false;) {} console.log("after"); }; f();\n', []],
+    ["for (await /x/g; false;) in an async function",
+      'const f = async function() { for (await /x/g; false;) {} console.log("after"); }; f();\n',
+      ["--compat-function"]],
+    ["for (await /x/g; false;) at bare top level",
+      'for (await /x/g; false;) {}\nconsole.log("after");\n', []],
+    ["for (await /x/g; false;) in a module with export",
+      'export {};\nfor (await /x/g; false;) {}\nconsole.log("after");\n', []],
+    ["for (await /x/g; false;) with explicit --source-type=module",
+      'for (await /x/g; false;) {}\nconsole.log("after");\n', ["--source-type=module"]],
+    ["for (await /x/g; false;) after top-level await in a detected module",
+      'await 0;\nfor (await /x/g; false;) {}\nconsole.log("after");\n', []],
+    ["for (await /[)]/; false;) in an async arrow inside a module",
+      'export {};\nconst f = async () => { for (await /[)]/; false;) {} console.log("after"); }; f();\n', []],
+    ["for (await /x/g; false;) in an explicit Script",
+      'let await = 10, x = 2, g = 1;\nfor (await /x/g; false;) {}\nconsole.log("after");\n',
+      ["--source-type=script"]],
+    ["for (await / 2; false;) in an explicit Script",
+      'let await = 10;\nfor (await / 2; false;) {}\nconsole.log("after");\n',
+      ["--source-type=script"]],
+    ["for (await / 2 / 5; false;) in an explicit Script",
+      'let await = 20;\nfor (await / 2 / 5; false;) {}\nconsole.log("after");\n',
+      ["--source-type=script"]],
+    ["for (await /x/g; false;) in a synchronous function",
+      'function f(await) { let x = 2, g = 1; for (await /x/g; false;) {} console.log("after"); }\nf(10);\n',
+      ["--compat-function"]],
+    ["for (await / 2; false;) in a detected Script with declared await",
+      'let await = 10;\nfor (await / 2; false;) {}\nconsole.log("after");\n', []],
+    ["for (; yield / 2;) in a non-strict Script outside a generator",
+      'var yield = 10;\nfor (; yield / 2;) {}\nconsole.log("after");\n',
+      ["--source-type=script", "--compat-var", "--compat-non-strict-mode"]],
+  ] as const) {
+    const warningArgs = [...args, "--warning-unsupported-features"];
+    const { exitCode, json } = runLoaderJson(source, warningArgs);
+    if (exitCode !== 0 || json.ok !== true || normalizeLineEndings(json.output) !== "after\n")
+      throw new Error(
+        `${desc} (--warning-unsupported-features) should skip loop and print "after", got exit=${exitCode} json=${JSON.stringify({ ok: json.ok, output: json.output, error: json.error })}`,
+      );
+    const plain = Bun.spawnSync([RUNNER, ...warningArgs], {
+      stdin: new TextEncoder().encode(source),
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const plainOut = `${plain.stdout.toString()}${plain.stderr.toString()}`;
+    if (plain.exitCode !== 0 || !plainOut.includes(traditionalForWarning) ||
+        !containsLine(plain.stdout.toString(), "after"))
+      throw new Error(
+        `${desc} (--warning-unsupported-features) should print warning and "after", got exit=${plain.exitCode} out=${plainOut}`,
+      );
+  }
+
+  // In [+Await] contexts, `for (await / 2; false;) {}` still has an
+  // unterminated regular expression literal even under warning recovery.
+  for (const [desc, source, args, line, column] of [
+    ["for (await / 2; false;) in an async arrow with --warning-unsupported-features",
+      'const f = async () => { for (await / 2; false;) {} console.log("after"); }; f();\n',
+      ["--warning-unsupported-features"], 1, 81],
+    ["for (await / 2; false;) in a module with export and --warning-unsupported-features",
+      'export {};\nfor (await / 2; false;) {}\nconsole.log("after");\n',
+      ["--warning-unsupported-features"], 2, 27],
+    ["for (await / 2; false;) with --source-type=module and --warning-unsupported-features",
+      'for (await / 2; false;) {}\nconsole.log("after");\n',
+      ["--source-type=module", "--warning-unsupported-features"], 1, 27],
+  ] as const) {
+    const { exitCode, json } = runLoaderJson(source, [...args]);
+    if (exitCode !== 1 || json.error?.type !== "SyntaxError" ||
+        json.error?.message !== "Unterminated regular expression literal" ||
+        json.error?.line !== line || json.error?.column !== column)
+      throw new Error(
+        `${desc} should be "Unterminated regular expression literal" at ${line}:${column}, got ${JSON.stringify(json.error)}`,
+      );
+  }
+
+  // The skip over an unsupported statement's parenthesised header reads a `/`
+  // after an operand as division and a `/` where an operand is due as a
+  // regular expression, so a header that divides is skipped with its warning
+  // like any other.
+  for (const [desc, source] of [
+    ["while (a / 2 > 100)", 'let a = 10;\nwhile (a / 2 > 100) {}\nconsole.log("after");\n'],
+    ["do {} while (a / 2 > 100)", 'let a = 10;\ndo {} while (a / 2 > 100);\nconsole.log("after");\n'],
+    ["for (; a / 2 > 100;)", 'let a = 10;\nfor (; a / 2 > 100;) {}\nconsole.log("after");\n'],
+    ["for (; (a) / 2 / a++ > 100;)", 'let a = 10;\nfor (; (a) / 2 / a++ > 100;) {}\nconsole.log("after");\n'],
+    ["while (/[)]/.test(s) && a / 2 > 100)",
+      'let a = 10, s = "q";\nwhile (/[)]/.test(s) && a / 2 > 100) {}\nconsole.log("after");\n'],
+  ] as const) {
+    const { exitCode, json } = runLoaderJson(source, ["--warning-unsupported-features"]);
+    if (exitCode !== 0 || json.ok !== true || normalizeLineEndings(json.output) !== "after\n")
+      throw new Error(
+        `${desc} (--warning-unsupported-features) should be skipped and print "after", got exit=${exitCode} json=${JSON.stringify({ ok: json.ok, output: json.output, error: json.error })}`,
+      );
   }
 }
 
@@ -2849,6 +3055,367 @@ console.log("Arrow return types that are function or constructor types...");
       if (normalizeLineEndings(res.json.output) !== output)
         throw new Error(`${desc}: expected ${JSON.stringify(output)}, got ${JSON.stringify(res.json.output)}`);
     }
+  } finally {
+    clean(tmp);
+  }
+}
+
+// -- Expressions inside type syntax (computed keys and defaults) -----------------
+
+console.log("Expressions inside type syntax (computed keys and defaults)...");
+{
+  // #2729: computed property keys and parameter/destructuring defaults inside
+  // type syntax are stepped over as expressions, while type syntax outside or
+  // after them — and index signatures / mapped types — remains validated.
+  const rejected = [
+    {
+      desc: "call in member type after a computed key holding '<'",
+      source: "let x: { [a < b]: number(1) };\n",
+      message: 'Unexpected "(" after the type "number"',
+      line: 1,
+      column: 25,
+    },
+    {
+      desc: "two type names after a computed key holding '<'",
+      source: "let x: { [a < b]: string number };\n",
+      message: 'Unexpected "number" after the type "string"',
+      line: 1,
+      column: 26,
+    },
+    {
+      desc: "two type names in a parameter after a default holding '<'",
+      source: "const f = (): (x = a < b, y: string number) => number => 5;\n",
+      message: 'Unexpected "number" after the type "string"',
+      line: 1,
+      column: 37,
+    },
+    {
+      desc: "two type names in the type annotation after a computed-key binding parameter",
+      source: "const f = (): ({ [a < b]: z }: string number) => number => 5;\n",
+      message: 'Unexpected "number" after the type "string"',
+      line: 1,
+      column: 39,
+    },
+    {
+      desc: "'<<' inside a mapped type constraint stays rejected",
+      source: "let x: { [K in a << b]: number };\n",
+      message: '"<<" is not valid type syntax',
+      line: 1,
+      column: 18,
+    },
+    {
+      desc: "line break after 'out' type parameter modifier on a computed-key method signature stays rejected",
+      source: "let x: { [a < b]<out\n  T>(): T };\n",
+      message: 'Unexpected "T" after the type "out"',
+      line: 2,
+      column: 3,
+    },
+    {
+      desc: "mismatched closer '[)' in variable annotation is rejected instead of swallowing the rest of the file",
+      source: 'let v: [) = 1;\nconsole.log("second");\n',
+      message: 'Unexpected ")" in type syntax',
+      line: 1,
+      column: 9,
+    },
+    {
+      desc: "mismatched closer '>' inside '(' in variable annotation is rejected instead of swallowing the rest of the file",
+      source: 'let v: Array<(number> = 1;\nconsole.log("second");\n',
+      message: 'Unexpected ">" in type syntax',
+      line: 1,
+      column: 21,
+    },
+    {
+      desc: "mismatched closer '[)' in interface heritage is rejected instead of swallowing the rest of the file",
+      source: 'interface I extends A<[)> { } console.log("ok");\n',
+      message: 'Unexpected ")" in type syntax',
+      line: 1,
+      column: 24,
+    },
+    {
+      desc: "stray closer ')' in variable annotation is rejected",
+      source: 'let v: number) = 1;\nconsole.log("after");\n',
+      message: 'Unexpected ")" in type syntax',
+      line: 1,
+      column: 14,
+    },
+    {
+      desc: "unclosed '[' in variable annotation is rejected instead of swallowing the rest of the file",
+      source: 'let v: [number = 1;\nconsole.log("after");\n',
+      message: 'Unclosed "[" in type syntax',
+      line: 1,
+      column: 8,
+    },
+    {
+      desc: "mismatched closer '[)' in declare class type parameter is rejected",
+      source: 'declare class D<T = [)> { }\nconsole.log("after");\n',
+      message: 'Unexpected ")" in type syntax',
+      line: 1,
+      column: 22,
+    },
+    {
+      desc: "unclosed interface body is rejected instead of swallowing the rest of the file",
+      source: 'interface I { a: number\nconsole.log("after");\n',
+      message: 'Unclosed "{" in type syntax',
+      line: 1,
+      column: 13,
+    },
+    {
+      desc: "mismatched closer '[)' in class type parameter is rejected",
+      source: 'class C<T = [)> { }\nconsole.log("after");\n',
+      message: 'Unexpected ")" in type syntax',
+      line: 1,
+      column: 14,
+    },
+    {
+      desc: "adjacent names in parameter default are rejected",
+      source: 'let v: (x = a b) => number = () => 1;\n',
+      message: 'Unexpected "b" in expression',
+      line: 1,
+      column: 15,
+    },
+    {
+      desc: "adjacent names in object type computed key are rejected",
+      source: 'let v: { [a b]: number } = {};\n',
+      message: 'Unexpected "b" in expression',
+      line: 1,
+      column: 13,
+    },
+    {
+      desc: "unparenthesized arrow after binary operator in parameter default is rejected",
+      source: 'let v: (x = a + (y) => y) => number = () => 1;\n',
+      message: 'Unexpected "=>" in expression',
+      line: 1,
+      column: 21,
+    },
+    {
+      desc: "assignment operator after unparenthesized assertion in parameter default is rejected",
+      source: 'let v: (x = a as number /= b) => number = () => 1;\n',
+      message: 'Unexpected "/=" after asserted type',
+      line: 1,
+      column: 25,
+    },
+    {
+      desc: "top-level colon without '?' in computed key is rejected",
+      source: 'let v: { [a + 1 : b]: number } = {};\n',
+      message: 'Unexpected ":" in expression',
+      line: 1,
+      column: 17,
+    },
+    {
+      desc: "unparenthesized return-typed arrow after '<' in computed key is rejected",
+      source: 'let v: { [a < (y: number): number => y]: number } = {};\n',
+      message: 'Unexpected "=>" in expression',
+      line: 1,
+      column: 35,
+    },
+    {
+      desc: "unparenthesized void return-typed arrow after '+' in parameter default is rejected",
+      source: 'let v: (x = a + (): void => 1) => number = () => 1;\n',
+      message: 'Unexpected "=>" in expression',
+      line: 1,
+      column: 26,
+    },
+    {
+      desc: "top-level colon after asserted type without '?' in computed key is rejected",
+      source: 'let v: { [a as number : b]: number } = {};\n',
+      message: 'Unexpected ":" in expression',
+      line: 1,
+      column: 23,
+    },
+    {
+      desc: "fat arrow directly after non-parenthesized asserted type in computed key is rejected",
+      source: 'let v: { [a as number => b]: number } = {};\n',
+      message: 'Unexpected "=>" in expression',
+      line: 1,
+      column: 23,
+    },
+    {
+      desc: "statement keyword after operand in computed key is rejected",
+      source: 'let v: { [a if]: number } = {};\n',
+      message: 'Unexpected "if" in expression',
+      line: 1,
+      column: 13,
+    },
+    {
+      desc: "unparenthesized arrow after unary '!' in parameter default is rejected",
+      source: 'let v: (x = !(y) => y) => number = () => 1;\n',
+      message: 'Unexpected "=>" in expression',
+      line: 1,
+      column: 18,
+    },
+    {
+      desc: "assignment operator after unparenthesized satisfies assertion in parameter default is rejected",
+      source: 'let v: (x = a satisfies number = b) => number = () => 1;\n',
+      message: 'Unexpected "=" after asserted type',
+      line: 1,
+      column: 32,
+    },
+    {
+      desc: "adjacent names in computed key inside as assertion are rejected",
+      source: 'const x = 1 as { [a b]: number };\n',
+      message: 'Unexpected "b" in expression',
+      line: 1,
+      column: 21,
+    },
+    {
+      desc: "unparenthesized return-typed arrow after binary operator inside as assertion is rejected",
+      source: 'const x = 1 as (y = a + (z: number): number => z) => number;\n',
+      message: 'Unexpected "=>" in expression',
+      line: 1,
+      column: 45,
+    },
+    {
+      desc: "assignment after unparenthesized assertion inside as assertion default is rejected",
+      source: 'const x = 1 as (y = a as number /= b) => number;\n',
+      message: 'Unexpected "/=" after asserted type',
+      line: 1,
+      column: 33,
+    },
+    {
+      desc: "stray top-level colon in computed key inside as assertion is rejected",
+      source: 'const x = 1 as { [a + 1 : b]: number };\n',
+      message: 'Unexpected ":" in expression',
+      line: 1,
+      column: 25,
+    },
+    {
+      desc: "adjacent names in computed key inside satisfies assertion are rejected",
+      source: 'const x = 1 satisfies { [a b]: number };\n',
+      message: 'Unexpected "b" in expression',
+      line: 1,
+      column: 28,
+    },
+    {
+      desc: "unparenthesized return-typed arrow after '<' inside satisfies assertion is rejected",
+      source: 'const x = 1 satisfies (y = a < (z: number): number => z) => number;\n',
+      message: 'Unexpected "=>" in expression',
+      line: 1,
+      column: 52,
+    },
+    {
+      desc: "assignment after unparenthesized satisfies assertion inside satisfies default is rejected",
+      source: 'const x = 1 satisfies (y = a satisfies number = b) => number;\n',
+      message: 'Unexpected "=" after asserted type',
+      line: 1,
+      column: 47,
+    },
+    {
+      desc: "stray top-level colon in computed key inside satisfies assertion is rejected",
+      source: 'const x = 1 satisfies { [a + 1 : b]: number };\n',
+      message: 'Unexpected ":" in expression',
+      line: 1,
+      column: 32,
+    },
+    {
+      desc: "adjacent names in computed key inside generic arrow type parameter are rejected",
+      source: 'const f = <T = { [a b]: number }>(x: T) => x;\n',
+      message: 'Unexpected "b" in expression',
+      line: 1,
+      column: 21,
+    },
+    {
+      desc: "unparenthesized return-typed arrow after '+' inside generic arrow type parameter is rejected",
+      source: 'const f = <T = (y = a + (z: number): number => z) => number>(x: T) => x;\n',
+      message: 'Unexpected "=>" in expression',
+      line: 1,
+      column: 45,
+    },
+    {
+      desc: "assignment after unparenthesized assertion inside generic arrow type parameter is rejected",
+      source: 'const f = <T = (y = a as number /= b) => number>(x: T) => x;\n',
+      message: 'Unexpected "/=" after asserted type',
+      line: 1,
+      column: 33,
+    },
+    {
+      desc: "stray top-level colon in computed key inside generic arrow type parameter is rejected",
+      source: 'const f = <T = { [a + 1 : b]: number }>(x: T) => x;\n',
+      message: 'Unexpected ":" in expression',
+      line: 1,
+      column: 25,
+    },
+    {
+      desc: "mismatched closer '[)' in declare class extends type arguments is rejected",
+      source: 'declare class D extends B<A<[)> {}\nconsole.log("after");\n',
+      message: 'Unexpected ")" in type syntax',
+      line: 1,
+      column: 30,
+    },
+    {
+      desc: "mismatched closer '[)' in declare class implements clause after extends expression is rejected",
+      source: 'declare class D extends f(a > b) implements I<[)> {}\nconsole.log("after");\n',
+      message: 'Unexpected ")" in type syntax',
+      line: 1,
+      column: 48,
+    },
+    {
+      desc: "unparenthesized arrow with function return type after '+' in parameter default is rejected",
+      source: 'let v: (x = a + (): () => void => 1) => number = () => 1;\n',
+      message: 'Unexpected "=>" in expression',
+      line: 1,
+      column: 32,
+    },
+  ] as const;
+
+  const tmp = mkdtemp("goccia-expr-in-type-syntax-");
+  try {
+    for (const { desc, source, message, line, column } of rejected) {
+      const path = join(tmp, "rejected.ts");
+      writeFileSync(path, source);
+      assertSyntaxError("", desc, [path], {
+        messageIncludes: message,
+        line,
+        column,
+      });
+    }
+
+    // Type-bracket errors outside assertions print a bracket suggestion rather
+    // than the assertion-specific parenthesization suggestion.
+    const bracketSuggPath = join(tmp, "bracket-suggestion.ts");
+    writeFileSync(bracketSuggPath, "let v: [) = 1;\n");
+    const bracketSuggRes = Bun.spawnSync([RUNNER, bracketSuggPath], {
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const bracketSuggText = normalizeLineEndings(
+      bracketSuggRes.stdout.toString() + bracketSuggRes.stderr.toString(),
+    );
+    if (bracketSuggRes.exitCode !== 1)
+      throw new Error(`bracket suggestion: expected exit 1, got ${bracketSuggRes.exitCode}`);
+    if (!bracketSuggText.includes("Suggestion: Match each opening and closing bracket in the type syntax"))
+      throw new Error(`bracket suggestion: unexpected output ${JSON.stringify(bracketSuggText)}`);
+    if (bracketSuggText.includes("parenthesize the assertion"))
+      throw new Error(`bracket suggestion: should not mention assertions: ${JSON.stringify(bracketSuggText)}`);
+
+    // Under --warning-unsupported-features, an unbalanced bracket in a skipped
+    // function signature is a SyntaxError, while an unclosed body still ends
+    // with the block-skipper's `Expected "}"` message.
+    const warnSigPath = join(tmp, "warn-sig-unbalanced.ts");
+    writeFileSync(warnSigPath, 'function foo(h: [) { return 1; }\nconsole.log("after");\n');
+    assertSyntaxError(
+      "",
+      "unbalanced bracket in warning-skipped function signature is rejected",
+      ["--warning-unsupported-features", warnSigPath],
+      { messageIncludes: 'Unexpected ")" in type syntax', line: 1, column: 18 },
+    );
+    const warnBodyPath = join(tmp, "warn-body-unclosed.js");
+    writeFileSync(warnBodyPath, 'function foo(s) { if (s) /}/.test(s); return 1;\n');
+    assertSyntaxError(
+      "",
+      "unclosed body of warning-skipped function keeps Expected '}' message",
+      ["--warning-unsupported-features", warnBodyPath],
+      { messageIncludes: 'Expected "}"', line: 2, column: 1 },
+    );
+
+    // Under ASI, skipping a type alias must not lex a leading '/' on the next
+    // line as a division operator.
+    const asiPath = join(tmp, "asi-regex.ts");
+    writeFileSync(asiPath, 'type F = number\n/abc/.test("abc")\nconsole.log("ok");\n');
+    const asiRes = runLoaderJson("", ["--compat-asi", asiPath]);
+    if (asiRes.exitCode !== 0 || asiRes.json.ok !== true)
+      throw new Error(`ASI regex after type alias: expected exit 0, got exit ${asiRes.exitCode} ${JSON.stringify(asiRes.json.error)}`);
+    if (normalizeLineEndings(asiRes.json.output) !== "ok\n")
+      throw new Error(`ASI regex after type alias: expected "ok\\n", got ${JSON.stringify(asiRes.json.output)}`);
   } finally {
     clean(tmp);
   }
@@ -4658,6 +5225,92 @@ console.log("Class expression reserved-word names...");
       "class expression missing body after semicolon",
       'Expected "{" before class body',
       16,
+      [],
+    ],
+    // `implements` is the class name unless an identifier token, `as`, `from` or `static` follows it (an
+    // `implements` clause on an anonymous class expression)
+    [
+      "class implements {}\n",
+      "class declaration named implements",
+      "Strict mode code must not bind reserved word 'implements'",
+      7,
+      [],
+    ],
+    [
+      "const C = class implements {};\n",
+      "class expression named implements",
+      "Strict mode code must not bind reserved word 'implements'",
+      17,
+      [],
+    ],
+    [
+      "const C = class implements {};\n",
+      "class expression named implements under compat-non-strict-mode",
+      "Strict mode code must not bind reserved word 'implements'",
+      17,
+      ["--compat-non-strict-mode"],
+    ],
+    [
+      "export default class implements {}\n",
+      "default-exported class named implements",
+      "Strict mode code must not bind reserved word 'implements'",
+      22,
+      ["--source-type=module"],
+    ],
+    [
+      "class B {} class implements extends B {}\n",
+      "class declaration named implements with extends",
+      "Strict mode code must not bind reserved word 'implements'",
+      18,
+      [],
+    ],
+    [
+      "class B {} const C = class implements extends B {};\n",
+      "class expression named implements with extends",
+      "Strict mode code must not bind reserved word 'implements'",
+      28,
+      [],
+    ],
+    [
+      "class B {} export default class implements extends B {}\n",
+      "default-exported class named implements with extends",
+      "Strict mode code must not bind reserved word 'implements'",
+      33,
+      ["--source-type=module"],
+    ],
+    [
+      "class implements I {}\n",
+      "class declaration with implements and no name",
+      "Strict mode code must not bind reserved word 'implements'",
+      7,
+      [],
+    ],
+    [
+      "const C = class implements<T> {};\n",
+      "class expression named implements with type parameters",
+      "Strict mode code must not bind reserved word 'implements'",
+      17,
+      [],
+    ],
+    [
+      "const C = class \\u0069mplements I {};\n",
+      "class expression with escaped implements",
+      "Strict mode code must not bind reserved word 'implements'",
+      17,
+      [],
+    ],
+    [
+      "const C = class implements void {};\n",
+      "class expression named implements before a reserved word",
+      "Strict mode code must not bind reserved word 'implements'",
+      17,
+      [],
+    ],
+    [
+      "(class implements / {});\n",
+      "class expression named implements before a division sign",
+      "Strict mode code must not bind reserved word 'implements'",
+      8,
       [],
     ],
   ];

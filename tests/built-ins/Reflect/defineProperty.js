@@ -234,4 +234,20 @@ describe("Reflect.defineProperty", () => {
     expect(Object.hasOwn(K, "name")).toBe(true);
     expect(K.name).toBe("Again");
   });
+
+  test("defines array length when valueOf triggers a collection", () => {
+    const arr = [1, 2, 3, 4, 5];
+    let calls = 0;
+    const value = {
+      valueOf() {
+        calls++;
+        Goccia.gc();
+        return 3;
+      },
+    };
+    expect(Reflect.defineProperty(arr, "length", { value })).toBe(true);
+    expect(arr.length).toBe(3);
+    expect(arr[3]).toBeUndefined();
+    expect(calls).toBe(2);
+  });
 });
