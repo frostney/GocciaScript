@@ -927,8 +927,10 @@ begin
       { an engine fault is no verdict on the file: it stops the run (ADR 0201) }
       if IsEngineFault(E) then
         AbortOnEngineFault(FileName, E);
-      { a file the host could not set up is one failed file (GocciaTestRunner RunScriptFromFile) }
+      { a file the host could not set up is one failed file (GocciaTestRunner RunScriptFromFile); the structured
+        error of a run that failed before the exception no longer describes it }
       Res.ErrorMessage := E.Message;
+      Res.HasErrorInfo := False;
       Res.Failed := 1;
       Res.TotalRunTests := 1;
       Res.TotalNanoseconds := GetNanoseconds - Start;
