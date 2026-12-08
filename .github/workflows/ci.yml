@@ -1699,8 +1699,8 @@ jobs:
         if: runner.os != 'Windows'
         run: chmod +x build/*
 
-      # test-cli-ffi-callback-slots.ts calls into the FFI fixture library, the
-      # same one the test job builds.
+      # test-cli-ffi-callback-slots.ts and test-cli-permissions.ts load the FFI
+      # fixture library, the same one the test job builds.
       - name: Build FFI fixture library
         if: runner.os != 'Windows'
         run: ./fixtures/ffi/build.sh

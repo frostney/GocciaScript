@@ -38,7 +38,14 @@ import {
   TEST262RUNNER,
   TESTRUNNER,
 } from "./test-cli/binaries";
-import { ASCII_LOCALE, LATIN1_LOCALE, UTF8_LOCALE, MALFORMED_PATH, PATH_NOT_IN_ENCODING } from "./test-cli/host-paths";
+import {
+  ASCII_LOCALE,
+  LATIN1_LOCALE,
+  LATIN9_LOCALE,
+  UTF8_LOCALE,
+  MALFORMED_PATH,
+  PATH_NOT_IN_ENCODING,
+} from "./test-cli/host-paths";
 import { makeTmpFactory, clean } from "./test-cli/tmpdir";
 
 // Resolved, so expected paths match what the binaries report: macOS's
@@ -2370,15 +2377,9 @@ console.log("Install mode: --install, --frozen, --remove, and its usage rules...
 
 console.log("FFI.open loads the path it judged, whatever the locale's encoding...");
 {
-  const fixtureName = isWindows
-    ? "libfixture.dll"
-    : process.platform === "darwin"
-      ? "libfixture.dylib"
-      : "libfixture.so";
-  const fixturePath = resolve("fixtures", "ffi", fixtureName);
-  const ext = isWindows ? ".dll" : process.platform === "darwin" ? ".dylib" : ".so";
-
   if (!isWindows) {
+    const ext = process.platform === "darwin" ? ".dylib" : ".so";
+    const fixturePath = resolve("fixtures", "ffi", `libfixture${ext}`);
     if (!existsSync(fixturePath))
       throw new Error(`${fixturePath} is missing; build it with ./fixtures/ffi/build.sh before running this check`);
     const tmp = makeTmp();
@@ -2417,6 +2418,7 @@ console.log("FFI.open loads the path it judged, whatever the locale's encoding..
       writeFileSync(join(proj, "denied-accent.mjs"), probe(`"./denied-\\u00e9/lib-e${ext}"`));
       writeFileSync(join(proj, "denied-bytes.mjs"), probe(`"./denied-\\u00c3\\u00a9/lib-e${ext}"`));
       writeFileSync(join(accentOnly, "accent.mjs"), probe(`"./lib-\\u00e9${ext}"`));
+      writeFileSync(join(proj, "bare-accent.mjs"), probe(`"nolib-\\u00e9${ext}"`));
 
 
       const expectDenied = (result: RunResult, label: string): void => {
@@ -2497,16 +2499,28 @@ console.log("FFI.open loads the path it judged, whatever the locale's encoding..
         );
       }
 
-      // A real non-ASCII library opens under a UTF-8 locale and fails under C.
+      // A real non-ASCII library opens under a UTF-8 locale and fails under C and ISO-8859-15.
       const accentUtf8 = run(RUNNER, ["accent.mjs", "--allow-ffi=."], { cwd: accentOnly, env: UTF8_LOCALE });
       expectExit(accentUtf8, 0, "FFI.open accented real library under UTF-8");
       expectIncludes(accentUtf8.stdout, "OPENED", "FFI.open accented real library under UTF-8");
 
-      expectFailsToLoad(
-        run(RUNNER, ["accent.mjs", "--allow-ffi=."], { cwd: accentOnly, env: ASCII_LOCALE }),
-        "FFI.open accented real library under LC_ALL=C",
-        PATH_NOT_IN_ENCODING,
-      );
+      for (const [label, env] of [["LC_ALL=C", ASCII_LOCALE], ["ISO-8859-15", LATIN9_LOCALE]] as const) {
+        expectFailsToLoad(
+          run(RUNNER, ["accent.mjs", "--allow-ffi=."], { cwd: accentOnly, env }),
+          `FFI.open accented real library under ${label}`,
+          PATH_NOT_IN_ENCODING,
+        );
+      }
+
+      // A bare library name is never resolved to a path, so only an unscoped grant covers it. One with a
+      // non-ASCII character is refused under these locales as such a path is.
+      for (const [label, env] of [["LC_ALL=C", ASCII_LOCALE], ["ISO-8859-15", LATIN9_LOCALE]] as const) {
+        expectFailsToLoad(
+          run(RUNNER, ["bare-accent.mjs", "--allow-ffi"], { cwd: proj, env }),
+          `FFI.open bare accented name under ${label}`,
+          PATH_NOT_IN_ENCODING,
+        );
+      }
 
       // A library reached through an accented symlink to an ASCII directory
       // canonicalizes to a representable path and opens under LC_ALL=C, while a

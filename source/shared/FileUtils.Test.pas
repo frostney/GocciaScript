@@ -159,7 +159,7 @@ begin
   {$ENDIF}
   Test('HostPathIsWellFormed accepts ASCII, accented, and surrogate-pair ' +
     'paths and refuses NUL and lone surrogates', TestHostPathIsWellFormed);
-  Test('HostPathSurvivesEncoding accepts valid paths and refuses NUL and ' +
+  Test('HostPathSurvivesEncoding accepts an ASCII path and refuses NUL and ' +
     'lone surrogates', TestHostPathSurvivesEncoding);
   Test('HostPathSurvivesEncoding accepts a non-ASCII path unless a ' +
     'single-byte code page would convert it to other bytes than its UTF-8',
