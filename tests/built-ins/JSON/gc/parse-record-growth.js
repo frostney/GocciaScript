@@ -19,7 +19,7 @@ const identity = (key, value) => value;
 // collection can move: it reaches every growth that falls among them (the fifth
 // and the ninth value today), also when the array's starting room changes (up to
 // eleven entries) or its growth steps do. Twelve strings keep the parse's
-// allocations (about 2.6 KiB) below the smallest nursery the helper measures
+// allocations (about 2.5 KiB) below the smallest nursery the helper measures
 // (3 KiB), so the sweep can show its collection at every size. Sweeping in
 // 56-byte steps across the parse's allocation window places a minor collection
 // inside each growth regardless of nursery size or surrounding allocations (56

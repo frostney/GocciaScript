@@ -62,8 +62,9 @@ export const fillNurseryLeaving = (nurseryBytes, leaveBytes) => {
   const base = Goccia.gc.bytesAllocated;
   const target = base + nurseryBytes - leaveBytes;
   // Each larger tier's chunk is just over half of the nursery / 16 size above which a cell
-  // is allocated straight into old space (half plus the cell's 16-byte header at the tier's
-  // smallest nursery), so it stays young while a multi-megabyte nursery still fills fast.
+  // is allocated straight into old space (half plus the 16 bytes an array cell has before
+  // its elements, at the tier's smallest nursery), so it stays young while a multi-megabyte
+  // nursery still fills fast.
   if (nurseryBytes >= 128 * 1024 * 1024) {
     const giantTarget = target - 8 * 1024 * 1024;
     for (const _ of coarseSteps) {
