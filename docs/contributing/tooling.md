@@ -345,13 +345,13 @@ loop over source text. Likewise, append a scanned character to a string or
 builder directly, or copy a range of the source, instead of building a
 one-character string per character.
 
-### AnsiString RTL Calls on Windows
+### AnsiString RTL Calls and the Process Code Page
 
 GocciaScript strings are UTF-16, but FPC 3.2's RTL is not Unicode: `TFileStream`
 and `FindFirst` take and return AnsiString file names, `TStringList` holds
 AnsiStrings, and `WriteLn` converts text to the output's code page. Each of
-these converts through the system code page. That is the locale's code page on
-Linux and macOS, usually UTF-8, and the ANSI code page (1252 on most systems)
+these converts through the system code page. That is UTF-8 on Linux and macOS
+unless the locale names another (the rule is below), and the ANSI code page (1252 on most systems)
 on Windows, where a character outside it comes back as `?`. On Windows the
 `ProcessEncoding` unit makes UTF-8 the code page of those conversions and of
 the names the RTL returns, and, in a console application, of `Output`,
@@ -365,10 +365,10 @@ changed. The RTL opens the standard text files again for each new thread, so
 this covers the main thread, which writes the output the thread pool's workers
 capture. A unit that converts strings through the RTL before `FileUtils` or
 `ConsoleOutput` is initialized lists it in its uses. Because the setting is
-process-wide, it also applies to an application that embeds the engine. On
-Linux and macOS the unit installs `cwstring`, which converts through iconv, and
-in front of it a direct conversion for ASCII text to and from UTF-8 or
-US-ASCII, which produces the same bytes without an iconv call.
+process-wide, it also applies to an application that embeds the engine.
+
+On Linux and macOS the unit installs a string manager of its own in place of `cwstring`, with no `setlocale` call: it converts to and from UTF-8, ASCII, ISO-8859-1 and ISO-8859-15 directly, and opens iconv only for another code page that code sets explicitly (`SetCodePage`). The process code page comes from the first of `LC_ALL`, `LC_CTYPE` and `LANG` that is set and not empty: `C`, `POSIX` or an ASCII codeset gives ASCII, an ISO-8859-1 or ISO-8859-15 codeset gives that code page, and everything else gives UTF-8, which covers no variable set, a codeset the unit does not know and a locale name without a codeset (`en_US`), where `cwstring` took the locale's legacy codeset.
+In UTF-8, malformed bytes and a lone surrogate become U+FFFD. In the single-byte code pages a character the code page lacks becomes `?` (a surrogate pair one `?`), a lone surrogate is dropped, and iconv's transliterations are not made. Case mapping and comparison through the RTL's string manager are ASCII case mapping and code unit order; the engine maps case with its own Unicode data (`TextSemantics`).
 
 ### Starting a Child Process on Unix
 
