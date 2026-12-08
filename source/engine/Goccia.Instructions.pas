@@ -270,6 +270,8 @@ type
     JitEnter: Pointer;   { set with JitCall: compiled code's call sites' entry (rdi &R[A] of the caller, ecx A, esi
                            Argc | the this flag shl 16, r12 the caller's frame): the frame pushed with the template's
                            constants, then JitCall's work; eax -3 when it cannot (nothing changed: the call stub's) }
+    JitResume: Pointer;  { set with JitState 1 for a generator's code: JitGenStepStub's resume of a suspension of it
+                           (JitEmitResume), nil when the stub's generic path does it }
     OptFb: PByte;        { the optimizing tier's feedback, a byte per instruction (CodeLen + 1, nil until needed):
                            the guards that failed there, in the template's own regions or wherever it is inlined }
     ProfIdx: Integer;    { the profiler's (Goccia.Profile): 0 not seen yet, -1 not profiled (the host's code), else its

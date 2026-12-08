@@ -5708,13 +5708,137 @@ begin
   JitNewStub := P;
 end;
 
+{ the resume entry of generator template T's code (T^.JitResume), which JitGenStepStub calls for a generator of T
+  with rdi Fr, esi A, rax the generator's object, [rsp + 8] a slot for the old StackTop and [rsp + 16] the
+  generator (a slot for the frame): the generic path's resume with T's constants, its registers copied 16 bytes a
+  move, then the code's own prologue and a jump to the suspension's entry. Anything the generic path would leave to
+  JitGenStep, or a suspension with handlers or upvalues where T can have them, returns -6 before any change. The
+  code returns as from its prologue: -5 for its own suspension (JitYieldFast), else JitGenStepAfter's Res. Its
+  offset in the code, -1 when T's registers are too many for the copy to be worth unrolling }
+function JitEmitResume(T: PFuncTemplate): Integer;
+const MAX_RESUME_REGS = 64;
+var MR, K, L1, L2: Integer; Fail: array[0..7] of Integer; NFail: Integer;
+  procedure AddF(L: Integer); begin Fail[NFail] := L; Inc(NFail); end;
+  procedure Cmp32MZero(Base, Disp: Integer);                 { cmp dword [Base + Disp], 0 }
+  begin JRex(False, 0, 0, Base); JB($83); JMem(7, Base, Disp); JB(0); end;
+begin
+  Result := -1;
+  MR := T^.MaxRegs;
+  if (MR <= 0) or (MR > MAX_RESUME_REGS) then Exit;
+  Result := JitLen;
+  NFail := 0;
+  { the checks (nothing changed yet): an entry at its suspension (r10), room on the value stack (r9 Base, the old
+    top), a free frame, the JIT depth, the machine stack (the code's prologue and the stub's pushes below rsp) }
+  Mov32RM(jR10, jAX, PtrInt(@PObj(nil)^.Pad));
+  MovRI(jR11, QWord(PtrUInt(T)));
+  MovRM(jR11, jR11, PtrInt(@PFuncTemplate(nil)^.JitTable));
+  MovRMIdx(jR10, jR11, jR10, 0);
+  AluRR($85, jR10, jR10, True); AddF(JccFwd(ccE));
+  Mov32RFs(jR9, JitFsStackTop);
+  LeaRM(jR11, jR9, MR + 4);
+  AluRI(7, jR11, STACK_MAX, True); AddF(JccFwd(ccGE));
+  Mov32RFs(jR11, JitFsFrameLimit);
+  AluRI(5, jR11, 2, False);
+  Mov32RFs(jR8, JitFsFrameTop);
+  AluRR($39, jR8, jR11, False); AddF(JccFwd(ccGE));            { FramesFull }
+  Mov32RFs(jR11, JitFsJitDepth);
+  Mov32RFs(jR8, JitFsJitDepthMax);
+  AluRR($39, jR11, jR8, False); AddF(JccFwd(ccGE));            { JitTooDeep }
+  MovRFs(jR11, JitFsStackFloor);
+  LeaRM(jR8, jSP, -64);
+  AluRR($39, jR8, jR11, True); AddF(JccFwd(ccB));
+  { r8: the frame's RetIdx (Fr^.Base + A); rsi: the state array }
+  Mov32RM(jR8, jDI, PtrInt(@PFrame(nil)^.Base));
+  AluRR($01, jR8, jSI, False);
+  MovRM(jSI, jAX, PtrInt(@PObj(nil)^.Aux2));
+  MovRI(jR11, PTR_MASK);
+  AluRR($21, jSI, jR11, True);
+  { no handlers to put back (its word MR + 2), no upvalues to reopen (MR + 3 with none): checked where T can have
+    them }
+  if not T^.NoHandlers then begin Cmp32MZero(jSI, PtrInt(@PValueArray(nil)^.Data) + (MR + 2) * 8); AddF(JccFwd(ccNE)); end;
+  if not T^.NoCaptures then begin Cmp32MZero(jSI, PtrInt(@PValueArray(nil)^.Data) + (MR + 3) * 8); AddF(JccFwd(ccNE)); end;
+  { the code's prologue: push rbx; push r12; push rbp; push r13; push r14 (the slots now [rsp + 48], [rsp + 56]) }
+  JB($53); JB($41); JB($54); JB($55); JB($41); JB($55); JB($41); JB($56);
+  { rbx: R = @VStack[Base]; its MR registers from the state array (as the generic path: past the suspension's live
+    ones the array holds values the collector may see, in registers written before they are read) }
+  MovRFs(jBX, JitFsVStack);
+  MovRR(jDX, jR9);
+  ShiftRI(4, jDX, 3, True);
+  AluRR($01, jBX, jDX, True);
+  for K := 0 to MR div 2 - 1 do
+  begin
+    JB($0F); JB($10); JMem(0, jSI, PtrInt(@PValueArray(nil)^.Data) + K * 16);   { movups xmm0, [rsi + Data + 16K] }
+    JB($0F); JB($11); JMem(0, jBX, K * 16);                                     { movups [rbx + 16K], xmm0 }
+  end;
+  if Odd(MR) then
+  begin
+    MovRM(jDX, jSI, PtrInt(@PValueArray(nil)^.Data) + (MR - 1) * 8);
+    MovMR(jBX, (MR - 1) * 8, jDX);
+  end;
+  { the resume register undefined (word MR: r, -1 none); a yield*'s code -2 - r: R[r] undefined, R[r + 1] 0 (next) }
+  MovsxdRM(jR11, jSI, PtrInt(@PValueArray(nil)^.Data) + MR * 8);
+  MovRI(jDX, VUndefined);
+  AluRR($85, jR11, jR11, True);
+  L1 := JccFwd(ccL);
+  MovMRIdx(jBX, jR11, 0, jDX);
+  L2 := JmpFwd;
+  PatchHere(L1);
+  AluRI(7, jR11, -1, True);
+  L1 := JccFwd(ccE);
+  JRex(True, 0, 0, jR11); JB($F7); JModRR(3, jR11);                 { neg r11: r + 2 }
+  MovMRIdx(jBX, jR11, -16, jDX);
+  MovRI(jDI, MkInt(0));
+  MovMRIdx(jBX, jR11, -8, jDI);
+  PatchHere(L1); PatchHere(L2);
+  { r12: the frame Frames[FrameTop], as the generic path's }
+  Mov32RFs(jCX, JitFsFrameTop);
+  MovRFs(jR12, JitFsFrames);
+  ImulRRI(jR11, jCX, SizeOf(TFrame));
+  AluRR($01, jR12, jR11, True);
+  MovRM(jR11, jAX, PtrInt(@PObj(nil)^.Aux1));
+  MovMR(jR12, PtrInt(@PFrame(nil)^.Closure), jR11);
+  MovRM(jR11, jSP, 56);
+  MovMR(jR12, PtrInt(@PFrame(nil)^.NewTarget), jR11);
+  MovRI(jR11, QWord(PtrUInt(T)));
+  MovMR(jR12, PtrInt(@PFrame(nil)^.Tpl), jR11);
+  Mov32MR(jR12, PtrInt(@PFrame(nil)^.Base), jR9);
+  Mov32RM(jR11, jAX, PtrInt(@PObj(nil)^.Pad));
+  Mov32MR(jR12, PtrInt(@PFrame(nil)^.PC), jR11);
+  Mov32MR(jR12, PtrInt(@PFrame(nil)^.RetIdx), jR8);
+  Mov32MI(jR12, PtrInt(@PFrame(nil)^.Argc), 0);
+  Mov8MI(jR12, PtrInt(@PFrame(nil)^.Kind), 4);
+  AluRI(0, jCX, 1, False);
+  Mov32FsR(JitFsFrameTop, jCX);
+  { StackTop the registers' end; the generator running (SetKindFlags 2); GenYielded false; one level deeper }
+  LeaRM(jCX, jR9, MR);
+  Mov32FsR(JitFsStackTop, jCX);
+  MovzxBRM(jCX, jAX, PtrInt(@PObj(nil)^.OFlags));
+  AluRI(4, jCX, ofObjectBits, False);
+  AluRI(1, jCX, 2, False);
+  JB($88); JMem(jCX, jAX, PtrInt(@PObj(nil)^.OFlags));             { mov [rax + OFlags], cl }
+  JB($64); JB($C6); JB($04); JB($25); JD(Cardinal(JitFsGenYielded)); JB(0);   { mov byte fs:[GenYielded], 0 }
+  JB($64); JB($83); JB($04); JB($25); JD(Cardinal(JitFsJitDepth)); JB(1);     { add dword fs:[JitDepth], 1 }
+  { the stub's slots: the old top, the frame }
+  MovMR(jSP, 48, jR9);
+  MovMR(jSP, 56, jR12);
+  { the rest of the prologue (rbx R, r12 the frame, ebp 2: a generator step), then the suspension's entry }
+  MovRI(jR13, QWord(TAG_PTR_HI) shl 48);
+  if Length(T^.ICs) > 0 then MovRI(jR14, QWord(PtrUInt(@T^.ICs[0])));
+  MovRI(jBP, 2);
+  JB($41); JB($FF); JB($E2);                                         { jmp r10 }
+  { not this case: -6, nothing changed }
+  for K := 0 to NFail - 1 do PatchHere(Fail[K]);
+  MovRI(jAX, $FFFFFFFA);
+  JB($C3);
+end;
+
 { JitGenStep's (Fr rdi, A esi, B edx, the generator rcx) common case, without its Pascal frame: a compiled body
   resumed without upvalues to reopen (its state array's upvalue word 0, its resume register -1 or more), its
   handlers back on the handler stack while it has room for them, its registers copied back from the state array,
   its frame pushed, its code called at its suspension's entry. Its own suspension (-5) is the step's 0; any other result JitGenStepAfter's; anything
   the checks leave JitGenStep's whole (a tail call) }
 procedure JitBuildGenStepStub;
-var Slow: array[0..15] of Integer; NSlow, K, L1, L2, LRet: Integer; P: PByte;
+var Slow: array[0..15] of Integer; NSlow, K, L1, L2, LRet, LOld, LNot5, LFailed: Integer; P: PByte;
   procedure AddS(L: Integer); begin Slow[NSlow] := L; Inc(NSlow); end;
   procedure Mov32RR(Dst, Src: Integer); begin JRex(False, Dst, 0, Src); JB($8B); JModRR(Dst, Src); end;
   procedure PushAll; begin JB($53); JB($55); JB($41); JB($54); JB($41); JB($55); JB($41); JB($56); JB($41); JB($57); end;
@@ -5722,6 +5846,51 @@ var Slow: array[0..15] of Integer; NSlow, K, L1, L2, LRet: Integer; P: PByte;
 begin
   JitLen := 0;
   NSlow := 0;
+  { a generator whose template's code has its own resume entry (JitEmitResume): Fr, A, B and the generator saved,
+    a slot for the old top, the entry called with rax the generator's object; its -5 (suspended) is 0 with
+    StackTop back, its -6 (not its case) the generic path below with the arguments as they came, anything else
+    JitGenStepAfter's with the frame and the old top the entry left in the slots }
+  MovRI(jR11, PTR_MASK);
+  MovRR(jAX, jCX);
+  AluRR($21, jAX, jR11, True);
+  MovRM(jR8, jAX, PtrInt(@PObj(nil)^.Aux1));
+  AluRR($21, jR8, jR11, True);
+  MovRM(jR8, jR8, PtrInt(@PObj(nil)^.Native));
+  MovRM(jR9, jR8, PtrInt(@PFuncTemplate(nil)^.JitResume));
+  AluRR($85, jR9, jR9, True);
+  LOld := JccFwd(ccE);
+  JB($57); JB($56); JB($52); JB($51);                                { push rdi; push rsi; push rdx; push rcx }
+  AluRI(5, jSP, 8, True);                                            { [rsp] the old top, [rsp + 8] the generator }
+  JB($41); JB($FF); JB($D1);                                         { call r9 }
+  AluRI(7, jAX, -5, False);
+  LNot5 := JccFwd(ccNE);
+  JB($64); JB($83); JB($2C); JB($25); JD(Cardinal(JitFsJitDepth)); JB(1);     { sub dword fs:[JitDepth], 1 }
+  Mov32RM(jCX, jSP, 0);
+  Mov32FsR(JitFsStackTop, jCX);
+  AluRI(0, jSP, 40, True);
+  AluRR($31, jAX, jAX, False);
+  JB($C3);                                                           { ret }
+  PatchHere(LNot5);
+  AluRI(7, jAX, -6, False);
+  LFailed := JccFwd(ccE);
+  { JitGenStepAfter(Fr, A, B, the frame, its template, Res, the old top at [rsp]) }
+  JB($64); JB($83); JB($2C); JB($25); JD(Cardinal(JitFsJitDepth)); JB(1);     { sub dword fs:[JitDepth], 1 }
+  Mov32RR(jR9, jAX);
+  MovRM(jCX, jSP, 8);
+  MovRM(jR8, jCX, PtrInt(@PFrame(nil)^.Tpl));
+  Mov32RM(jDX, jSP, 16);
+  Mov32RM(jSI, jSP, 24);
+  MovRM(jDI, jSP, 32);
+  CallAbs(@JitGenStepAfter);
+  AluRI(0, jSP, 40, True);
+  JB($C3);                                                           { ret }
+  PatchHere(LFailed);
+  MovRM(jCX, jSP, 8);
+  Mov32RM(jDX, jSP, 16);
+  Mov32RM(jSI, jSP, 24);
+  MovRM(jDI, jSP, 32);
+  AluRI(0, jSP, 40, True);
+  PatchHere(LOld);
   { rbx, rbp, r12 - r15 saved, rsp 16-byte aligned (its slot [rsp] JitGenStepAfter's seventh argument); r12 Fr,
     r13 A, r14 B, r15 the generator }
   PushAll;
@@ -6319,7 +6488,7 @@ begin
 end;
 
 procedure JitCompile(T: PFuncTemplate);
-var PC, I, Exit0, Throw0, Target, L1, L2, L3, ProlOff, F, K, LEnter, EnterOff: Integer; Code: PByte;
+var PC, I, Exit0, Throw0, Target, L1, L2, L3, ProlOff, F, K, LEnter, EnterOff, ResumeOff: Integer; Code: PByte;
   Table: PPtrUInt; D: Cardinal;
   Info: POptInfo;
 begin
@@ -6385,6 +6554,8 @@ begin
   if Length(T^.ICs) > 0 then MovRI(jR14, QWord(PtrUInt(@T^.ICs[0])));   { r14: the template's ICs }
   JB($89); JB($CD);                              { mov ebp, ecx }
   JB($FF); JB($E6);                              { jmp rsi }
+  { a generator's resume entry for JitGenStepStub (past the prologue's jump: nothing falls into it) }
+  if T^.IsGenerator then ResumeOff := JitEmitResume(T) else ResumeOff := -1;
   SetLength(JitTakenAt, T^.CodeLen);
   { the loop headers (back edges' targets): entered from before the loop, the code goes into an optimized region
     there through the template's optimized table, so a loop's region runs on each call, not only once a count
@@ -6489,6 +6660,7 @@ begin
     end;
   T^.JitTable := Table;
   T^.Jit := Code + ProlOff;
+  if ResumeOff >= 0 then T^.JitResume := Code + ResumeOff else T^.JitResume := nil;
   if T^.FastCall and not T^.IsGenerator then
   begin
     T^.JitCall := Code;
