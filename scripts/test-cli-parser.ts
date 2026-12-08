@@ -5708,6 +5708,13 @@ console.log("Class implements clause validation...");
         column: 39,
       },
       {
+        source: "let n = 0; const v = 1 satisfies Array<number; n++>;\n",
+        desc: "semicolon inside satisfies assertion type arguments",
+        messageIncludes: UNEXPECTED_SEMICOLON,
+        line: 1,
+        column: 46,
+      },
+      {
         source: "let n = 0; const f = <T extends Array<number; n++>>(x: T) => x;\n",
         desc: "semicolon inside generic arrow type parameter list",
         messageIncludes: UNEXPECTED_SEMICOLON,
