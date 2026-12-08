@@ -3720,10 +3720,9 @@ begin
   StringIterNextFn := NewNativeFunctionData(ArrIter_Next, 'next', 0, 1);
   DefineOwn(StringIterProto, AtomNext, StringIterNextFn, pfHidden);
   DefineOwn(StringIterProto, SymKey(SymToStringTagW), MkPtr(AtomOf('String Iterator')), pfConfigurable);
-  G := NewNativeFunction(Iter_Self, '[Symbol.iterator]', 0);
-  DefineOwn(IteratorProto, PStr(PPointer(PByte(PtrOf(SymIterator)) + 16)^), G, pfHidden);
   AddRoot(@IterSelfFn);
-  IterSelfFn := G;
+  IterSelfFn := NewNativeFunction(Iter_Self, '[Symbol.iterator]', 0);
+  DefineOwn(IteratorProto, PStr(PPointer(PByte(PtrOf(SymIterator)) + 16)^), IterSelfFn, pfHidden);   { the rooted copy: a define can collect }
 
   { String }
   C := MakeCtor(String_Ctor, 'String', 1, StringProto);
@@ -3763,10 +3762,9 @@ begin
   N(StringProto, 'toString', StrProto_ToString, 0);
   N(StringProto, 'valueOf', StrProto_ToString, 0);
   N(StringProto, 'localeCompare', StrProto_LocaleCompare, 1);
-  G := NewNativeFunction(StrProto_Iterator, '[Symbol.iterator]', 0);
-  DefineOwn(StringProto, PStr(PPointer(PByte(PtrOf(SymIterator)) + 16)^), G, pfHidden);
   AddRoot(@StringIterFnPublic);
-  StringIterFnPublic := G;
+  StringIterFnPublic := NewNativeFunction(StrProto_Iterator, '[Symbol.iterator]', 0);
+  DefineOwn(StringProto, PStr(PPointer(PByte(PtrOf(SymIterator)) + 16)^), StringIterFnPublic, pfHidden);   { the rooted copy: a define can collect }
 
   { Number, Boolean, Symbol }
   C := MakeCtor(Number_Ctor, 'Number', 1, NumberProto);

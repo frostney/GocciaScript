@@ -199,6 +199,35 @@ check mem-own-entries --max-memory=32MiB 'RangeError' \
 
 check max-stack --max-stack=100 '100 true' 'let d = 0; function r() { d++; r(); } try { r(); } catch (e) { console.log(d, e instanceof RangeError); }'
 
+# native stack guard in JSON.stringify and JSON.parse on a 1.5 MiB stack (GocciaTestRunner's 64 MiB worker threads hide
+# it). Every value nests deeper than the 10,000-level bound: how many levels fit in the stack differs by target and by
+# build, so a shallower value can end in the stack check on one and print ok on another. Past the bound a build answers
+# with the RangeError from whichever comes first, and one that has lost a stack check overflows wherever 10,000 levels
+# do not fit. The stack is small so that they do not fit even when a build makes a level cheap, and above 1 MiB, at or
+# below which the engine leaves its stack guard off.
+check_small_stack() {
+  local name=$1 want=$2 src=$3 got rc
+  printf '%s\n' "$src" > "$D/$name.js"
+  got=$( (ulimit -s 1536 && timeout 20 "$ENGINE" "$D/$name.js") 2>&1 ); rc=$?
+  if [ "$got" != "$want" ] || [ $rc -ne 0 ]; then
+    echo "FAIL $name (ulimit -s 1536): exit $rc, output: $got (want exit 0: $want)"
+    fails=$((fails + 1))
+  fi
+}
+check_small_stack json-stringify-array-small-stack 'RangeError: Maximum call stack size exceeded' \
+  'const v = Array(12000).fill(0).reduce((c) => [c], 0); try { JSON.stringify(v); console.log("ok"); } catch (e) { console.log(e.name + ": " + e.message); }'
+check_small_stack json-stringify-object-small-stack 'RangeError: Maximum call stack size exceeded' \
+  'const v = Array(12000).fill(0).reduce((c) => ({ c }), 0); try { JSON.stringify(v); console.log("ok"); } catch (e) { console.log(e.name + ": " + e.message); }'
+check_small_stack json-stringify-indent-small-stack 'RangeError: Maximum call stack size exceeded' \
+  'const v = Array(12000).fill(0).reduce((c) => ({ c }), 0); try { JSON.stringify(v, null, 1); console.log("ok"); } catch (e) { console.log(e.name + ": " + e.message); }'
+check_small_stack json-parse-array-small-stack 'RangeError: Maximum call stack size exceeded' \
+  'try { JSON.parse("[".repeat(12000) + "]".repeat(12000)); console.log("ok"); } catch (e) { console.log(e.name + ": " + e.message); }'
+check_small_stack json-parse-object-small-stack 'RangeError: Maximum call stack size exceeded' \
+  'try { JSON.parse("{\"c\":".repeat(12000) + "0" + "}".repeat(12000)); console.log("ok"); } catch (e) { console.log(e.name + ": " + e.message); }'
+# the reviver walk meets a deep value only when the reviver puts one in: the parser refuses deep text before the walk starts
+check_small_stack json-parse-reviver-inject-small-stack 'RangeError: Maximum call stack size exceeded' \
+  'const deep = Array(12000).fill(0).reduce((c) => [c], 0); const h = { revive(k, v) { if (k === "a") this.b = deep; return v; } }; try { JSON.parse("{\"a\":1,\"b\":2}", h.revive); console.log("ok"); } catch (e) { console.log(e.name + ": " + e.message); }'
+
 # a file that does not exist, or none: an error and its exit status, not an unhandled exception
 got=$("$ENGINE" "$D/missing.js" 2>&1); rc=$?
 [ "$got" = "Error: Path not found: $D/missing.js" ] && [ $rc -eq 1 ] ||
