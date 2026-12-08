@@ -9131,51 +9131,44 @@ await section("TestRunner: --output=compact-json omits build, memory, stdout, st
 const JSON_ERROR_OUTPUT_FLAGS = ["--output=json", "--output=compact-json"] as const;
 const JSON_ERROR_SPAWN_TIMEOUT_MS = 60_000;
 
-function assertRunnerTestRunnerErrorParity(options: {
+// One failed file through the test runner: its exit status, the counts, files[0].error and its alias
+// results[0].error against the expected object, errorMessage and failedTests.
+function assertTestRunnerFileError(options: {
   cwd: string;
   fileArg: string;
   expectedFailedTestPrefix?: string;
   extraArgs?: string[];
   outputFlag: string;
   label: string;
+  expectedError: unknown;
+  expectedErrorSource?: string;
   expectedErrorMessage?: string;
 }) {
-  const { cwd, fileArg, extraArgs = [], outputFlag, label, expectedErrorMessage } = options;
+  const { cwd, fileArg, extraArgs = [], outputFlag, label, expectedError, expectedErrorMessage } = options;
   const failedTestPrefix = options.expectedFailedTestPrefix ?? fileArg;
+  const expectedSource = options.expectedErrorSource ?? "expected";
   const trProc = Bun.spawnSync(
     [resolve(TESTRUNNER), ...extraArgs, fileArg, "--no-progress", outputFlag],
     { cwd, stdout: "pipe", stderr: "pipe", timeout: JSON_ERROR_SPAWN_TIMEOUT_MS },
   );
   if (trProc.exitCode === 0 || trProc.exitCode === null)
     throw new Error(`TestRunner (${label}, ${outputFlag}) should exit non-zero, got ${trProc.exitCode}`);
-  const runnerProc = Bun.spawnSync(
-    [resolve(RUNNER), ...extraArgs, fileArg, outputFlag],
-    { cwd, stdout: "pipe", stderr: "pipe", timeout: JSON_ERROR_SPAWN_TIMEOUT_MS },
-  );
-  if (runnerProc.exitCode === 0 || runnerProc.exitCode === null)
-    throw new Error(`Runner (${label}, ${outputFlag}) should exit non-zero, got ${runnerProc.exitCode}`);
 
   const trJson = JSON.parse(trProc.stdout.toString());
-  const runnerJson = JSON.parse(runnerProc.stdout.toString());
   const trEntry = trJson.files?.[0];
   const trResult = trJson.results?.[0];
-  const runnerError = runnerJson.files?.[0]?.error;
 
-  if (runnerJson.ok !== false || JSON.stringify(runnerJson.error) !== JSON.stringify(runnerError))
-    throw new Error(
-      `Runner (${label}, ${outputFlag}) unexpected error: top=${JSON.stringify(runnerJson.error)} file=${JSON.stringify(runnerError)}`,
-    );
   if (trJson.ok !== false || trJson.failed !== 1 || trJson.totalTests !== 1)
     throw new Error(`TestRunner (${label}, ${outputFlag}) unexpected counts: ${JSON.stringify(trJson)}`);
-  if (JSON.stringify(trEntry?.error) !== JSON.stringify(runnerError))
+  if (JSON.stringify(trEntry?.error) !== JSON.stringify(expectedError))
     throw new Error(
-      `TestRunner (${label}, ${outputFlag}) error diverged from GocciaRunner: ` +
-        `testrunner=${JSON.stringify(trEntry?.error)} runner=${JSON.stringify(runnerError)}`,
+      `TestRunner (${label}, ${outputFlag}) error mismatch: ` +
+        `testrunner=${JSON.stringify(trEntry?.error)} ${expectedSource}=${JSON.stringify(expectedError)}`,
     );
-  if (JSON.stringify(trResult?.error) !== JSON.stringify(runnerError))
+  if (JSON.stringify(trResult?.error) !== JSON.stringify(expectedError))
     throw new Error(
-      `TestRunner (${label}, ${outputFlag}) results[0].error diverged from GocciaRunner: ` +
-        `testrunner=${JSON.stringify(trResult?.error)} runner=${JSON.stringify(runnerError)}`,
+      `TestRunner (${label}, ${outputFlag}) results[0].error mismatch: ` +
+        `testrunner=${JSON.stringify(trResult?.error)} ${expectedSource}=${JSON.stringify(expectedError)}`,
     );
   if (expectedErrorMessage !== undefined) {
     if (trEntry?.errorMessage !== expectedErrorMessage)
@@ -9188,6 +9181,46 @@ function assertRunnerTestRunnerErrorParity(options: {
   if (!Array.isArray(trEntry?.failedTests) || trEntry.failedTests.length !== 1 ||
       trEntry.failedTests[0] !== `${failedTestPrefix}: ${trEntry.errorMessage}`)
     throw new Error(`TestRunner (${label}, ${outputFlag}) unexpected failedTests: ${JSON.stringify(trEntry?.failedTests)}`);
+
+  return { trJson, trEntry, trResult };
+}
+
+// The same file through GocciaRunner and the test runner: the test runner's error object is GocciaRunner's.
+function assertRunnerTestRunnerErrorParity(options: {
+  cwd: string;
+  fileArg: string;
+  expectedFailedTestPrefix?: string;
+  extraArgs?: string[];
+  outputFlag: string;
+  label: string;
+  expectedErrorMessage?: string;
+}) {
+  const { cwd, fileArg, extraArgs = [], outputFlag, label } = options;
+  const runnerProc = Bun.spawnSync(
+    [resolve(RUNNER), ...extraArgs, fileArg, outputFlag],
+    { cwd, stdout: "pipe", stderr: "pipe", timeout: JSON_ERROR_SPAWN_TIMEOUT_MS },
+  );
+  if (runnerProc.exitCode === 0 || runnerProc.exitCode === null)
+    throw new Error(`Runner (${label}, ${outputFlag}) should exit non-zero, got ${runnerProc.exitCode}`);
+
+  const runnerJson = JSON.parse(runnerProc.stdout.toString());
+  const runnerError = runnerJson.files?.[0]?.error;
+  if (runnerJson.ok !== false || JSON.stringify(runnerJson.error) !== JSON.stringify(runnerError))
+    throw new Error(
+      `Runner (${label}, ${outputFlag}) unexpected error: top=${JSON.stringify(runnerJson.error)} file=${JSON.stringify(runnerError)}`,
+    );
+
+  const { trJson, trEntry, trResult } = assertTestRunnerFileError({
+    cwd,
+    fileArg,
+    expectedFailedTestPrefix: options.expectedFailedTestPrefix,
+    extraArgs,
+    outputFlag,
+    label,
+    expectedError: runnerError,
+    expectedErrorSource: "runner",
+    expectedErrorMessage: options.expectedErrorMessage,
+  });
 
   return { runnerJson, runnerError, trJson, trEntry, trResult };
 }
@@ -9217,6 +9250,7 @@ await section("TestRunner: --output=json reports compile, load, and limit error 
         expectedType: "SyntaxError",
         expectedLine: 2,
         expectedColumn: 11,
+        expectedErrorMessage: "Expected expression",
       },
       {
         name: "compiler early error (two constructors)",
@@ -9232,6 +9266,7 @@ await section("TestRunner: --output=json reports compile, load, and limit error 
         expectedType: "SyntaxError",
         expectedLine: 4,
         expectedColumn: 3,
+        expectedErrorMessage: "A class may only have one constructor",
       },
       {
         name: "compiler early error (duplicate parameter)",
@@ -9244,6 +9279,7 @@ await section("TestRunner: --output=json reports compile, load, and limit error 
         expectedType: "SyntaxError",
         expectedLine: 2,
         expectedColumn: 11,
+        expectedErrorMessage: "Duplicate parameter name not allowed",
       },
       {
         name: "compiler early error (invalid assignment target)",
@@ -9256,6 +9292,7 @@ await section("TestRunner: --output=json reports compile, load, and limit error 
         expectedType: "SyntaxError",
         expectedLine: 2,
         expectedColumn: 1,
+        expectedErrorMessage: "Invalid assignment target",
       },
       {
         name: "subdirectory file",
@@ -9264,6 +9301,7 @@ await section("TestRunner: --output=json reports compile, load, and limit error 
         expectedType: "SyntaxError",
         expectedLine: 1,
         expectedColumn: 11,
+        expectedErrorMessage: "Expected expression",
       },
       {
         name: "module parser error",
@@ -9277,6 +9315,7 @@ await section("TestRunner: --output=json reports compile, load, and limit error 
         expectedType: "SyntaxError",
         expectedLine: 2,
         expectedColumn: 11,
+        expectedErrorMessage: "Expected expression",
       },
       {
         name: "module compiler early error",
@@ -9292,6 +9331,7 @@ await section("TestRunner: --output=json reports compile, load, and limit error 
         expectedType: "SyntaxError",
         expectedLine: 3,
         expectedColumn: 3,
+        expectedErrorMessage: "SyntaxError: A class may only have one constructor",
       },
       {
         name: "non-ASCII file name",
@@ -9300,6 +9340,7 @@ await section("TestRunner: --output=json reports compile, load, and limit error 
         expectedType: "SyntaxError",
         expectedLine: 1,
         expectedColumn: 11,
+        expectedErrorMessage: "Expected expression",
       },
       {
         name: "thrown TypeError while loading",
@@ -9314,6 +9355,16 @@ await section("TestRunner: --output=json reports compile, load, and limit error 
         expectedLine: 2,
         expectedColumn: 7,
         expectedErrorMessage: "TypeError: boom",
+      },
+      {
+        name: "thrown object with a name and no message",
+        relPath: "load-throw-name-only.test.js",
+        source: 'throw { name: "OnlyName" };\n',
+        expectedType: "OnlyName",
+        expectedMessage: "",
+        expectedLine: null,
+        expectedColumn: null,
+        expectedErrorMessage: "OnlyName",
       },
       {
         name: "top-level --timeout",
@@ -9383,7 +9434,8 @@ await section("TestRunner: --output=json reports compile, load, and limit error 
       }
     }
 
-    // Limits hit while test suites run (inside a test or hook) produce the same structured error object.
+    // Limits hit in a test, a hook or a describe body, which GocciaRunner cannot run, produce the same structured
+    // error object. A describe body runs while the file loads, so its errorMessage carries that phase's prefix.
     const suiteLimitCases: Array<{
       name: string;
       relPath: string;
@@ -9392,6 +9444,7 @@ await section("TestRunner: --output=json reports compile, load, and limit error 
       expectedType: string;
       expectedMessage: string;
       expectedErrorMessage: string;
+      minSuiteNanoseconds?: number;
     }> = [
       {
         name: "in-test --timeout",
@@ -9401,6 +9454,7 @@ await section("TestRunner: --output=json reports compile, load, and limit error 
         expectedType: "TimeoutError",
         expectedMessage: "file timed out after 150ms",
         expectedErrorMessage: "file timed out after 150ms",
+        minSuiteNanoseconds: 1_000_000,
       },
       {
         name: "in-test --max-instructions",
@@ -9419,6 +9473,33 @@ await section("TestRunner: --output=json reports compile, load, and limit error 
         expectedType: "InstructionLimitError",
         expectedMessage: "Execution exceeded instruction limit of 50000",
         expectedErrorMessage: "Execution exceeded instruction limit of 50000",
+      },
+      {
+        name: "afterAll --max-instructions",
+        relPath: "limit-afterall-instructions.test.js",
+        source: 'afterAll(() => { while (true) {} });\ntest("t", () => { expect(1).toBe(1); });\n',
+        extraArgs: ["--compat-while-loops", "--max-instructions=50000"],
+        expectedType: "InstructionLimitError",
+        expectedMessage: "Execution exceeded instruction limit of 50000",
+        expectedErrorMessage: "Execution exceeded instruction limit of 50000",
+      },
+      {
+        name: "afterEach --max-instructions",
+        relPath: "limit-aftereach-instructions.test.js",
+        source: 'afterEach(() => { while (true) {} });\ntest("t", () => { expect(1).toBe(1); });\n',
+        extraArgs: ["--compat-while-loops", "--max-instructions=50000"],
+        expectedType: "InstructionLimitError",
+        expectedMessage: "Execution exceeded instruction limit of 50000",
+        expectedErrorMessage: "Execution exceeded instruction limit of 50000",
+      },
+      {
+        name: "describe body --max-instructions",
+        relPath: "limit-describe-instructions.test.js",
+        source: 'describe("d", () => { while (true) {} });\n',
+        extraArgs: ["--compat-while-loops", "--max-instructions=50000"],
+        expectedType: "InstructionLimitError",
+        expectedMessage: "Execution exceeded instruction limit of 50000",
+        expectedErrorMessage: "Error: Execution exceeded instruction limit of 50000",
       },
       {
         name: "in-test uncatchable --max-memory",
@@ -9442,39 +9523,29 @@ await section("TestRunner: --output=json reports compile, load, and limit error 
     }
     for (const c of suiteLimitCases) {
       for (const outputFlag of JSON_ERROR_OUTPUT_FLAGS) {
-        const trProc = Bun.spawnSync(
-          [resolve(TESTRUNNER), ...c.extraArgs, c.relPath, "--no-progress", outputFlag],
-          { cwd: tmp, stdout: "pipe", stderr: "pipe", timeout: JSON_ERROR_SPAWN_TIMEOUT_MS },
-        );
-        if (trProc.exitCode === 0 || trProc.exitCode === null)
-          throw new Error(`TestRunner (${c.name}, ${outputFlag}) should exit non-zero, got ${trProc.exitCode}`);
-        const trJson = JSON.parse(trProc.stdout.toString());
-        const trEntry = trJson.files?.[0];
-        const trResult = trJson.results?.[0];
-        const expectedError = {
-          type: c.expectedType,
-          message: c.expectedMessage,
-          line: null,
-          column: null,
-          fileName: c.relPath,
-        };
-        if (trJson.ok !== false || trJson.failed !== 1 || trJson.totalTests !== 1)
-          throw new Error(`TestRunner (${c.name}, ${outputFlag}) unexpected counts: ${JSON.stringify(trJson)}`);
-        if (JSON.stringify(trEntry?.error) !== JSON.stringify(expectedError))
+        const { trJson } = assertTestRunnerFileError({
+          cwd: tmp,
+          fileArg: c.relPath,
+          extraArgs: c.extraArgs,
+          outputFlag,
+          label: c.name,
+          expectedError: {
+            type: c.expectedType,
+            message: c.expectedMessage,
+            line: null,
+            column: null,
+            fileName: c.relPath,
+          },
+          expectedErrorMessage: c.expectedErrorMessage,
+        });
+        // A timeout reads the same whether it stops the file's load or one of its tests. Only the time the suites
+        // ran tells the two apart: microseconds for a file that never reached its suites, and the rest of the
+        // timeout for one stopped inside a test. The bound is far below that rest, so a slow load does not fail it.
+        if (c.minSuiteNanoseconds !== undefined && !(trJson.durationNanoseconds >= c.minSuiteNanoseconds))
           throw new Error(
-            `TestRunner (${c.name}, ${outputFlag}) error mismatch: got ${JSON.stringify(trEntry?.error)}, expected ${JSON.stringify(expectedError)}`,
+            `TestRunner (${c.name}, ${outputFlag}) was not stopped inside its suites: ` +
+              `durationNanoseconds=${JSON.stringify(trJson.durationNanoseconds)}`,
           );
-        if (JSON.stringify(trResult?.error) !== JSON.stringify(expectedError))
-          throw new Error(
-            `TestRunner (${c.name}, ${outputFlag}) results[0].error mismatch: got ${JSON.stringify(trResult?.error)}, expected ${JSON.stringify(expectedError)}`,
-          );
-        if (trEntry?.errorMessage !== c.expectedErrorMessage)
-          throw new Error(
-            `TestRunner (${c.name}, ${outputFlag}) unexpected errorMessage: got ${JSON.stringify(trEntry?.errorMessage)}, expected ${JSON.stringify(c.expectedErrorMessage)}`,
-          );
-        if (!Array.isArray(trEntry?.failedTests) || trEntry.failedTests.length !== 1 ||
-            trEntry.failedTests[0] !== `${c.relPath}: ${c.expectedErrorMessage}`)
-          throw new Error(`TestRunner (${c.name}, ${outputFlag}) unexpected failedTests: ${JSON.stringify(trEntry?.failedTests)}`);
       }
     }
 
