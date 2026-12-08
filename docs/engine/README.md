@@ -40,8 +40,12 @@ can still run, which is open and has no build check ([Working rules](#working-ru
 ```sh
 ./build.pas --prod engine         # build/engine/goccia
 sh scripts/engine/build.sh        # the same, logged to build/engine/build.log
-build/engine/goccia file.js           # run a script (always a Script; modules run through --test and the test262 host)
+build/engine/goccia file.js       # run a script (always a Script; modules run through --test and the test262 host)
+build/engine/goccia --help        # list every option (-h is an alias; -- ends options before a file starting with -)
+build/engine/goccia --test262 --help  # list the test262 host options
 ```
+
+Unknown options, values on boolean flags, missing option values, and multiple file arguments exit with status `2` and print the error and usage line to stderr before running anything; `--` marks the end of options so files whose names start with `-` can still be run. `scripts/engine/cli-options-test.sh` checks every option and refusal.
 
 The `goccia` target turns each JS prelude into a Pascal include under `build/engine/gen`, then builds in two stages:
 the first binary compiles the preludes and writes their bytecode, the second embeds it. It always compiles

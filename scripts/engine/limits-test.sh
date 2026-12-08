@@ -204,7 +204,7 @@ got=$("$ENGINE" "$D/missing.js" 2>&1); rc=$?
 [ "$got" = "Error: Path not found: $D/missing.js" ] && [ $rc -eq 1 ] ||
   { echo "FAIL missing-file: exit $rc, output: $got"; fails=$((fails + 1)); }
 got=$("$ENGINE" 2>&1); rc=$?
-[ "$got" = "Usage: goccia [options] <file>" ] && [ $rc -eq 2 ] ||
+[ "$got" = "Usage: goccia [options] [--] <file>" ] && [ $rc -eq 2 ] ||
   { echo "FAIL no-file: exit $rc, output: $got"; fails=$((fails + 1)); }
 
 [ $fails -eq 0 ] && echo "limits: all passed" || { echo "limits: $fails failed"; exit 1; }
