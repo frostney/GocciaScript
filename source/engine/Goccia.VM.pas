@@ -157,7 +157,7 @@ threadvar
   FrameChunks: array[0..FRAME_CHUNK_COUNT - 1] of PFrame;
   FrameCap: Integer;
   {$ELSE}
-  Frames: array of TFrame;
+  Frames: PFrame;
   {$ENDIF}
   FrameTop: Integer;          { number of live frames }
   Handlers: array of THandler;
@@ -12794,6 +12794,7 @@ begin
   {$IFDEF CPUWASM}
   FreeFrameChunks;
   {$ELSE}
+  OSFree(Frames, FRAME_MAX * SizeOf(TFrame));
   Frames := nil;
   {$ENDIF}
   FrameTop := 0; Handlers := nil; HandlerTop := 0;
@@ -12843,7 +12844,10 @@ begin
   if FrameChunks[0] = nil then raise EOutOfMemory.Create('cannot reserve the call frame stack');
   FrameCap := FRAME_CHUNK_SIZE;
   {$ELSE}
-  SetLength(Frames, FRAME_MAX);
+  { zeroed pages on first touch, as the register stack's: SetLength(Frames, FRAME_MAX) zero-filled all 200,003 frames
+    (about 11 MB) in every engine's set-up, a script that never recurses included (#2861) }
+  Frames := OSAllocReserved(FRAME_MAX * SizeOf(TFrame));
+  if Frames = nil then raise EOutOfMemory.Create('cannot reserve the call frame stack');
   {$ENDIF}
   FrameTop := 0;
   FrameLimitBase := FRAME_MAX;
@@ -13016,6 +13020,7 @@ begin
   {$IFDEF CPUWASM}
   FreeFrameChunks;
   {$ELSE}
+  OSFree(Frames, FRAME_MAX * SizeOf(TFrame));
   Frames := nil;
   {$ENDIF}
   Handlers := nil;
