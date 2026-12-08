@@ -1,7 +1,7 @@
 // Web platform globals for the CLI host: DOMException (Web IDL), atob and btoa (HTML forgiving-base64),
 // and structuredClone (HTML StructuredSerialize / StructuredDeserialize within one realm). Called once per realm
-// with the global object, the host's natives (n) and the preludes' shared internals; installs the globals and sets
-// shared.DOMException for the other host preludes.
+// with the global object, the host's natives (n) and the preludes' shared internals; installs the globals and gives
+// the other host preludes atob, collectCloneProtos, interfaceObject, makeDOMException and isDOMException on shared.
 (function (G, n, shared) {
   'use strict';
   const defineProperty = Object.defineProperty;
@@ -104,6 +104,8 @@
     return String(v);
   };
   const ErrorCtor = Error;
+  // returns the object it is given, so super(o) in a class that extends it makes o the instance: DOMException's
+  // private fields and own properties land on the error object newError made, the one with [[ErrorData]]
   class Stamp { constructor(o) { return o; } }
   let domExceptionName, domExceptionMessage;
   // Web IDL §3.14.1 / §4.4: an Error by both its prototype chain (%Error.prototype%, §3.7.3) and [[ErrorData]]
@@ -118,7 +120,7 @@
       domExceptionName = (v) => v.#name;
       domExceptionMessage = (v) => v.#message;
     }
-    constructor(message = '', name = 'Error') {
+    constructor(message, name) {
       super(makeError(DOMExceptionProto, name, message));
       this.#name = name;
       this.#message = message;
@@ -147,7 +149,7 @@
   setPrototypeOf(DOMExceptionProto, ErrorCtor.prototype);
   const isDOMException = DOMException.isDOMException;
   delete DOMException.isDOMException;
-  const makeDOMException = (message = '', name = 'Error') => new DOMException(message, name);
+  const makeDOMException = (message, name) => new DOMException(message, name);
   for (const k of ['name', 'message', 'code']) {
     const d = getOwnPropertyDescriptor(DOMExceptionProto, k);
     d.enumerable = true;
@@ -663,7 +665,6 @@
   hidden(G, 'structuredClone', structuredClone);
   shared.collectCloneProtos = () => { intrinsicProtos = collectIntrinsicProtos(); };
   shared.interfaceObject = interfaceObject;
-  shared.DOMException = DOMExceptionCtor;
   shared.makeDOMException = makeDOMException;
   shared.isDOMException = isDOMException;
 })

@@ -3111,15 +3111,16 @@ end;
 
 // nameProxy(proxy, name): records the built-in function name of a prelude interface-object Proxy (DOMException, Blob,
 // File) so Function.prototype.toString prints "function <name>() { [native code] }" without running traps or getters
-// and without changing script-created Proxies. The atom lives outside the collected heap.
+// and without changing script-created Proxies. The atom lives outside the collected heap. A Proxy that is not
+// callable has no such text to print, so it is refused like any other wrong argument.
 function Host_NameProxy(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var O: PObj;
 begin
-  if (Argc < 2) or not IsObject(Args[1]) or (ObjOf(Args[1])^.OKind <> okProxy) or not IsString(Args[2]) then
-    Exit(ThrowTypeError('nameProxy needs a Proxy and a string name'));
+  if (Argc < 2) or not IsObject(Args[1]) or (ObjOf(Args[1])^.OKind <> okProxy) or
+     ((ObjOf(Args[1])^.OFlags and 16) = 0) or not IsString(Args[2]) then
+    Exit(ThrowTypeError('nameProxy needs a callable Proxy and a string name'));
   O := ObjOf(Args[1]);
-  if (O^.OFlags and 16) <> 0 then
-    O^.Native := Pointer(AtomOf(StrToUnicode(StrOf(Args[2]))));
+  O^.Native := Pointer(AtomOf(StrToUnicode(StrOf(Args[2]))));
   Res := Args[1];
   Result := True;
 end;

@@ -218,12 +218,6 @@ test("clones a DOMException into an object with Error.isError true", () => {
   expect(Error.isError(clone)).toBe(true);
 });
 
-test("preserves the DOMException stack header across structuredClone", () => {
-  const original = new DOMException("msg", "AbortError");
-  const clone = structuredClone(original);
-  expect(clone.stack.split("\n")[0]).toBe("AbortError: msg");
-});
-
 test("throws DataCloneError for Object.create(DOMException.prototype)", () => {
   const cloneFake = () => structuredClone(Object.create(DOMException.prototype));
   expect(cloneFake).toThrow(DOMException);

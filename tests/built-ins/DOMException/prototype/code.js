@@ -28,9 +28,16 @@ describe("DOMException.prototype.code", () => {
     expect(e.code).toBe(20);
   });
 
-  test("throws TypeError for non-DOMException receivers", () => {
+  test("throws TypeError for a receiver that is not an object", () => {
     const codeGetter = Object.getOwnPropertyDescriptor(DOMException.prototype, "code").get;
-    for (const receiver of [null, undefined, 42, "str", {}, new Error("x"), DOMException.prototype, Object.create(DOMException.prototype)]) {
+    for (const receiver of [null, undefined, 42, "str"]) {
+      expect(() => codeGetter.call(receiver)).toThrow(TypeError);
+    }
+  });
+
+  test("throws TypeError for an object that is not a DOMException", () => {
+    const codeGetter = Object.getOwnPropertyDescriptor(DOMException.prototype, "code").get;
+    for (const receiver of [{}, new Error("x"), DOMException.prototype, Object.create(DOMException.prototype)]) {
       expect(() => codeGetter.call(receiver)).toThrow(TypeError);
     }
   });
