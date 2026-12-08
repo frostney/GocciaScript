@@ -115,4 +115,15 @@ describe.runIf(isIntl)("Intl.Collator.prototype.compare", () => {
       values.slice().sort(defaultCollator.compare).join("|"),
     );
   });
+
+  test("compares lone surrogate strings without dropping them", () => {
+    const collator = new Intl.Collator("en");
+    expect(collator.compare("\uD800", "") > 0).toBe(true);
+    expect(collator.compare("\uD800", "\uD801") < 0).toBe(true);
+  });
+
+  test("distinguishes U+FFFF and U+FFFE", () => {
+    const collator = new Intl.Collator("en");
+    expect(collator.compare("\uFFFF", "\uFFFE") !== 0).toBe(true);
+  });
 });

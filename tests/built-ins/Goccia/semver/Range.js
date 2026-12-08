@@ -36,4 +36,19 @@ describe("semver.Range", () => {
       rtl: false,
     });
   });
+
+  test("invalid range error message preserves U+FFFF and U+FFFE", () => {
+    let caught = null;
+    try {
+      new semver.Range("\uFFFF\uFFFE");
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught instanceof TypeError).toBe(true);
+    expect(caught.message).toBe("Invalid SemVer Range: \uFFFF\uFFFE");
+  });
+
+  test("rejects lone surrogates with a TypeError", () => {
+    expect(() => new semver.Range("\uD800")).toThrow(TypeError);
+  });
 });

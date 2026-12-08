@@ -323,9 +323,9 @@ var Lines: TStringList; R: TGocciaSourcePipelineResult; I, Offset: Integer; Star
   Coordinates: IGocciaSourceCoordinates;
 begin
   EntryWarningCount := 0;
-  Lines := CreateFileTextLines(NormalizeNewlinesToLF(UTF8Encode(Source)));
+  Lines := CreateFileTextLines(NormalizeNewlinesToLF(Source));
   try
-    R := TGocciaSourcePipeline.Parse(Lines, UTF8Encode(FileName), HostPipelineOptions(SourceType));
+    R := TGocciaSourcePipeline.Parse(Lines, FileName, HostPipelineOptions(SourceType));
     try
       EntryWarningCount := R.WarningCount;
       SetLength(EntryWarningMessages, R.WarningCount);
@@ -334,8 +334,8 @@ begin
       SetLength(EntryWarningColumns, R.WarningCount);
       for I := 0 to R.WarningCount - 1 do
       begin
-        EntryWarningMessages[I] := UTF8Decode(R.Warnings[I].Message);
-        EntryWarningSuggestions[I] := UTF8Decode(R.Warnings[I].Suggestion);
+        EntryWarningMessages[I] := R.Warnings[I].Message;
+        EntryWarningSuggestions[I] := R.Warnings[I].Suggestion;
         EntryWarningLines[I] := R.Warnings[I].Line;
         EntryWarningColumns[I] := R.Warnings[I].Column;
       end;
@@ -447,7 +447,7 @@ begin
   if Declaration.IsImport then What := 'an import' else What := 'an export';
   raise TGocciaSyntaxError.Create(
     Format('A .cjs file is always a Script, and %s declaration belongs to a module', [What]),
-    Declaration.Line, Declaration.Column, UTF8Encode(FileName), nil,
+    Declaration.Line, Declaration.Column, FileName, nil,
     'Rename the file to .mjs to run it as a module; import() loads a module from a Script');
 end;
 
@@ -996,26 +996,6 @@ begin
   end;
 end;
 
-{ S with each lone surrogate as U+FFFD, as the source text a parse keeps (UTF-8) holds it }
-function LoneSurrogatesReplaced(const S: UnicodeString): UnicodeString;
-var I: Integer; C: Word;
-begin
-  Result := S;
-  I := 1;
-  while I <= Length(Result) do
-  begin
-    C := Ord(Result[I]);
-    if (C >= $D800) and (C <= $DBFF) and (I < Length(Result)) and (Ord(Result[I + 1]) >= $DC00) and
-       (Ord(Result[I + 1]) <= $DFFF) then
-      Inc(I, 2)
-    else
-    begin
-      if (C >= $D800) and (C <= $DFFF) then Result[I] := WideChar($FFFD);
-      Inc(I);
-    end;
-  end;
-end;
-
 { 20.2.1.1.1 CreateDynamicFunction: Function, GeneratorFunction, AsyncFunction and AsyncGeneratorFunction
   (NativeData 0-3) }
 function Function_Ctor(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
@@ -1083,11 +1063,9 @@ begin
   end;
   if not MakeScriptClosure(T, Clo) then Exit(False);
   Result := CallValue(Clo, VUndefined, nil, 0, Res);
-  { and the body as a FunctionBody: the function the source makes ends at the brace added after it (the source
-  range is kept as UTF-8, where a lone surrogate became U+FFFD) }
+  { and the body as a FunctionBody: the function the source makes ends at the brace added after it }
   if Result and IsObject(Res) and (ObjOf(Res)^.OKind = okFunction) and
-     (UTF8Decode(PFuncTemplate(ObjOf(Res)^.Native)^.SourceRange.Get) <>
-      LoneSurrogatesReplaced(Copy(Src, 2, Length(Src) - 2))) then
+     (PFuncTemplate(ObjOf(Res)^.Native)^.SourceRange.Get <> Copy(Src, 2, Length(Src) - 2)) then
     Result := ThrowError('SyntaxError', 'Function body is not a FunctionBody');
 end;
 

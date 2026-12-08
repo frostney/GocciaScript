@@ -168,4 +168,15 @@ items.metadata = true
     expect(() => TOML.parse("value = NAN")).toThrow(SyntaxError);
     expect(() => TOML.parse('text = "\\q"')).toThrow(SyntaxError);
   });
+
+  test("duplicate table error message preserves U+FFFF and U+FFFE", () => {
+    let caught = null;
+    try {
+      TOML.parse('["\uFFFF\uFFFE"]\n["\uFFFF\uFFFE"]');
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught instanceof SyntaxError).toBe(true);
+    expect(caught.message).toContain('"\uFFFF\uFFFE"');
+  });
 });

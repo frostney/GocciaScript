@@ -1088,4 +1088,15 @@ database:
     expect(() => YAML.parse("? -\n:\t-")).toThrow(SyntaxError);
     expect(() => YAML.parse("?\tkey:")).toThrow(SyntaxError);
   });
+
+  test("duplicate mapping key error message preserves U+FFFF and U+FFFE", () => {
+    let caught = null;
+    try {
+      YAML.parse('"\uFFFF\uFFFE": 1\n"\uFFFF\uFFFE": 2');
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught instanceof SyntaxError).toBe(true);
+    expect(caught.message).toContain('"\uFFFF\uFFFE"');
+  });
 });

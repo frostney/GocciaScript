@@ -523,4 +523,19 @@ describe("ast.parse using declaration source goals", () => {
     expect(parse("await using r = null;", { module: true }).root.children.length).toBe(1);
     expect(parse("{ using r = null; }", { module: false }).root.children.length).toBe(1);
   });
+
+  test("preserves U+FFFF and U+FFFE in syntax error messages", () => {
+    let caught = null;
+    try {
+      parse("const \uFFFF\uFFFE = 1; const \uFFFF\uFFFE = 2;");
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught instanceof SyntaxError).toBe(true);
+    expect(caught.message).toContain("\uFFFF\uFFFE");
+  });
+
+  test("rejects lone surrogates in source text with a SyntaxError", () => {
+    expect(() => parse("1 + \uD800 2")).toThrow(SyntaxError);
+  });
 });

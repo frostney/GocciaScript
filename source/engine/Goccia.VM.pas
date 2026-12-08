@@ -3734,7 +3734,7 @@ begin
   Text := '';
   T := ScriptFunctionTemplate(F);
   if (T = nil) or T^.SourceRange.IsEmpty then Exit(False);
-  Text := UTF8Decode(T^.SourceRange.Get);
+  Text := T^.SourceRange.Get;
   Result := True;
 end;
 

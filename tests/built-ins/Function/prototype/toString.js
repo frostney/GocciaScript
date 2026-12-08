@@ -1,5 +1,7 @@
 /*---
-description: Function.prototype.toString
+description: >
+  Function.prototype.toString.
+  This file holds U+FFFF and U+FFFE as raw UTF-8 bytes, not as escapes.
 features: [Function]
 ---*/
 
@@ -164,5 +166,62 @@ describe("Function.prototype.toString", () => {
     const { proxy, revoke } = Proxy.revocable(() => {}, {});
     revoke();
     expect(Function.prototype.toString.call(proxy)).toBe("function () { [native code] }");
+  });
+
+  test("arrow function preserves raw U+FFFF and U+FFFE in source text", () => {
+    const fn = () => "￿￾";
+    const str = fn.toString();
+    expect(str).toBe(`() => "${String.fromCharCode(0xffff, 0xfffe)}"`);
+  });
+
+  test("async arrow function preserves raw U+FFFF and U+FFFE in source text", () => {
+    const fn = async () => "￿￾";
+    const str = fn.toString();
+    expect(str).toBe(`async () => "${String.fromCharCode(0xffff, 0xfffe)}"`);
+  });
+
+  test("object method preserves raw U+FFFF and U+FFFE in source text", () => {
+    const obj = { m() { return "￿￾"; } };
+    const str = obj.m.toString();
+    expect(str).toBe(`m() { return "${String.fromCharCode(0xffff, 0xfffe)}"; }`);
+  });
+
+  test("object getter preserves raw U+FFFF and U+FFFE in source text", () => {
+    const obj = { get g() { return "￿￾"; } };
+    const desc = Object.getOwnPropertyDescriptor(obj, "g");
+    expect(desc.get.toString()).toBe(`get g() { return "${String.fromCharCode(0xffff, 0xfffe)}"; }`);
+  });
+
+  test("object setter preserves raw U+FFFF and U+FFFE in source text", () => {
+    const obj = { set s(v) { this.x = "￿￾" + v; } };
+    const desc = Object.getOwnPropertyDescriptor(obj, "s");
+    expect(desc.set.toString()).toBe(`set s(v) { this.x = "${String.fromCharCode(0xffff, 0xfffe)}" + v; }`);
+  });
+
+  test("class declaration preserves raw U+FFFF and U+FFFE in source text", () => {
+    class C { constructor() { this.x = "￿￾"; } }
+    expect(C.toString()).toBe(`class C { constructor() { this.x = "${String.fromCharCode(0xffff, 0xfffe)}"; } }`);
+  });
+
+  test("class method preserves raw U+FFFF and U+FFFE in source text", () => {
+    class C { m() { return "￿￾"; } }
+    expect(C.prototype.m.toString()).toBe(`m() { return "${String.fromCharCode(0xffff, 0xfffe)}"; }`);
+  });
+
+  test("class getter preserves raw U+FFFF and U+FFFE in source text", () => {
+    class C { get g() { return "￿￾"; } }
+    const desc = Object.getOwnPropertyDescriptor(C.prototype, "g");
+    expect(desc.get.toString()).toBe(`get g() { return "${String.fromCharCode(0xffff, 0xfffe)}"; }`);
+  });
+
+  test("class setter preserves raw U+FFFF and U+FFFE in source text", () => {
+    class C { set s(v) { this.x = "￿￾" + v; } }
+    const desc = Object.getOwnPropertyDescriptor(C.prototype, "s");
+    expect(desc.set.toString()).toBe(`set s(v) { this.x = "${String.fromCharCode(0xffff, 0xfffe)}" + v; }`);
+  });
+
+  test("arrow function preserves accented and astral characters in source text", () => {
+    const fn = () => "é😀";
+    expect(fn.toString()).toBe(`() => "é😀"`);
   });
 });

@@ -222,7 +222,7 @@ begin
   CurrentStackPathRoot := ARoot;
   CurrentStackRealRoot := '';
   if ARoot <> '' then
-    CurrentStackRealRoot := CanonicalHostPath(UTF8Encode(ARoot));
+    CurrentStackRealRoot := CanonicalHostPath(ARoot);
   ClearShownNames;
 end;
 
@@ -250,8 +250,7 @@ begin
       Exit(Entry.Shown);
   end;
   RealRoot := CurrentStackRealRoot;
-  Result := UTF8Decode(HiddenPathUnder(UTF8Encode(ASource), UTF8Encode(Root),
-    RealRoot, True));
+  Result := HiddenPathUnder(ASource, Root, RealRoot, True);
   Entry.Source := ASource;
   Entry.Shown := Result;
   Slot := NextShownName;
@@ -261,7 +260,7 @@ end;
 
 function ShownHostPath(const APath: string): string;
 begin
-  Result := UTF8Encode(StackSourceForDisplay(UTF8Decode(APath)));
+  Result := StackSourceForDisplay(APath);
 end;
 
 function MessageNamingFileAs(const AText, APath, AShown: string): string;
@@ -308,7 +307,7 @@ begin
     if (ALine[I] = '(') and (ALine[I - 1] = ' ') then
     begin
       Open := I;
-      if IsAbsoluteHostPath(UTF8Encode(Copy(ALine, I + 1, Colon - I - 1))) then
+      if IsAbsoluteHostPath(Copy(ALine, I + 1, Colon - I - 1)) then
         Break;
     end;
   if (Open = 0) or (Colon <= Open + 1) then

@@ -310,8 +310,8 @@ begin
     for J := 0 to High(Groups[I].Entries) do
     begin
       if J > 0 then Result := Result + ',';
-      Result := Result + '{"name":' + JsonStr(UTF8Decode(Groups[I].Entries[J].Name)) + ',"link":' +
-        JsonStr(UTF8Decode(Groups[I].Entries[J].Link)) + '}';
+      Result := Result + '{"name":' + JsonStr(Groups[I].Entries[J].Name) + ',"link":' +
+        JsonStr(Groups[I].Entries[J].Link) + '}';
     end;
     Result := Result + ']}';
   end;
@@ -444,11 +444,11 @@ begin
   try
     if Argc >= 2 then
     begin
-      B := ParseURL(U8(ArgStr(Args, Argc, 2)));
+      B := ParseURL(ArgStr(Args, Argc, 2));
       if not B.IsValid then begin Res := MkInt(-1); Exit; end;
-      R := ParseURLWithBase(U8(ArgStr(Args, Argc, 1)), B);
+      R := ParseURLWithBase(ArgStr(Args, Argc, 1), B);
     end
-    else R := ParseURL(U8(ArgStr(Args, Argc, 1)));
+    else R := ParseURL(ArgStr(Args, Argc, 1));
   except
     on ENativeWorkStopped do Exit(False);
   end;
@@ -457,16 +457,16 @@ end;
 
 { the URL record url.js holds (RecordValue's array) as a TGocciaURLRecord; its path is the serialized one }
 function RecordFromValue(const V: TValue; out R: TGocciaURLRecord): Boolean;
-var A: PObj; Path: RawByteString; I, Start, N: Integer;
+var A: PObj; Path: UnicodeString; I, Start, N: Integer;
 
   function Field(Index: Integer): TValue;
   begin
     Result := A^.Elements^.Data[Index];
   end;
 
-  function FieldStr(Index: Integer): RawByteString;
+  function FieldStr(Index: Integer): UnicodeString;
   begin
-    if IsString(Field(Index)) then Result := U8(StrToUnicode(StrOf(Field(Index)))) else Result := '';
+    if IsString(Field(Index)) then Result := StrToUnicode(StrOf(Field(Index))) else Result := '';
   end;
 
 begin
@@ -510,7 +510,7 @@ end;
   4 pathname, 5 search, 6 hash, as url.js's SET_ constants name them. Null for a record or kind that is not one. The
   caller has made the setter's own checks and removed a search's leading ? or a hash's leading #. }
 function Host_URLSet(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
-var R: TGocciaURLRecord; Input: RawByteString; Kind: Integer; StateOverride: TGocciaURLStateOverride;
+var R: TGocciaURLRecord; Input: UnicodeString; Kind: Integer; StateOverride: TGocciaURLStateOverride;
 begin
   Result := True;
   if (Argc < 3) or not RecordFromValue(Args[1], R) then begin Res := VNull; Exit; end;
@@ -521,7 +521,7 @@ begin
     Exit;
   end;
   StateOverride := TGocciaURLStateOverride(Kind);
-  Input := U8(ArgStr(Args, Argc, 3));
+  Input := ArgStr(Args, Argc, 3);
   case StateOverride of
     usoSchemeStart: Input := Input + ':';
     usoPathStart: SetLength(R.PathSegments, 0);
@@ -550,8 +550,8 @@ function Host_URLOrigin(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var R: TGocciaURLRecord;
 begin
   R := Default(TGocciaURLRecord);
-  R.Scheme := U8(ArgStr(Args, Argc, 1));
-  R.Host := U8(ArgStr(Args, Argc, 2));
+  R.Scheme := ArgStr(Args, Argc, 1);
+  R.Host := ArgStr(Args, Argc, 2);
   R.HasNullHost := (Argc >= 3) and (Args[3] = VTrue);
   if Argc >= 4 then R.Port := Round(PrimitiveToNumber(Args[4])) else R.Port := URL_NULL_PORT;
   Res := StrFromUnicode(SerializeOrigin(R));
@@ -562,7 +562,7 @@ end;
   setters set it }
 function Host_URLEncodeUserinfo(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
-  Res := StrFromUnicode(PercentEncodeForUserinfo(U8(ArgStr(Args, Argc, 1))));
+  Res := StrFromUnicode(PercentEncodeForUserinfo(ArgStr(Args, Argc, 1)));
   Result := True;
 end;
 
@@ -570,7 +570,7 @@ end;
 function Host_FormParse(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var Names, Values: TArray<string>; I, Slot: Integer;
 begin
-  ParseFormEncoded(U8(ArgStr(Args, Argc, 1)), Names, Values);
+  ParseFormEncoded(ArgStr(Args, Argc, 1), Names, Values);
   PushRoot(MkPtr(NewArray(0, 2 * Length(Names))));
   Slot := TempTop - 1;
   for I := 0 to High(Names) do
@@ -585,7 +585,7 @@ end;
 
 function Host_FormSerialize(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
-  Res := StrFromUnicode(SerializeFormEncoded(U8(ArgStr(Args, Argc, 1)), U8(ArgStr(Args, Argc, 2))));
+  Res := StrFromUnicode(SerializeFormEncoded(ArgStr(Args, Argc, 1), ArgStr(Args, Argc, 2)));
   Result := True;
 end;
 
@@ -2189,7 +2189,7 @@ begin
     Directory := Base;
     { Resolve the declaring directory before folding '..' in a relative address. }
     if not SandboxActive and IsAbsoluteFilePath(Base) then
-      Directory := UTF8Decode(CanonicalCapabilityPath(UTF8Encode(Base)));
+      Directory := CanonicalCapabilityPath(UTF8Encode(Base));
     A[1] := StrFromUnicode(Directory);
     A[0] := RootAt(TempTop - 2);
     Result := CallValue(RootAt(TempTop - 1), VUndefined, @A[0], 2, R);
@@ -2625,7 +2625,7 @@ function CanRegisterHostModule(const Specifier, What: UnicodeString; var Err: Un
 var Registered: UnicodeString;
 begin
   Result := False;
-  if IsAbsoluteFilePath(UTF8Encode(Specifier)) or not IsVirtualModuleURI(UTF8Encode(Specifier)) or
+  if IsAbsoluteFilePath(Specifier) or not IsVirtualModuleURI(Specifier) or
     (Pos(#0, Specifier) > 0) or (Pos(#1, Specifier) > 0) then
   begin
     Err := What + ' specifier must be a virtual address';
@@ -2872,7 +2872,7 @@ begin
   else
     Suggestion := Format(SSuggestReadComputed, [ShownHostPath(Canonical), ShownHostPath(ExtractFileDir(Canonical))]);
   end;
-  Result := DenyResolution('read', UTF8Encode(ShownSpecifier(UTF8Decode(Spec))), Suggestion);
+  Result := DenyResolution('read', ShownSpecifier(Spec), Suggestion);
 end;
 
 procedure WarnVirtualShadow(const Key, Path: UnicodeString);
@@ -2997,7 +2997,7 @@ begin
     SavedDeadline := Resolver.RunDeadline;
     Resolver.RunDeadline := ProviderRunDeadline;
     try
-      Resolved := UTF8Decode(Resolver.Resolve(UTF8Encode(Spec), Ref));
+      Resolved := Resolver.Resolve(UTF8Encode(Spec), Ref);
     finally
       Resolver.RunDeadline := SavedDeadline;
       if Guard then Resolver.ProbeGuard := SavedGuard;
@@ -3071,10 +3071,10 @@ begin
       { a provider download the run's deadline or its abort cut short fails as the timeout or the abort, not as an
         error import() can catch }
       if ResolveCutShort then Exit(ResolveTimedOut);
-      Resolved := UTF8Decode(E.Message);
+      Resolved := UTF8DecodeKeepingNoncharacters(E.Message);
       if IsAbsoluteFilePath(Spec) then
         Resolved := StringReplace(Resolved, Spec, ShownSpecifier(Spec), [rfReplaceAll]);
-      if E is EModuleNotFound then ResolveCandidate := UTF8Decode(EModuleNotFound(E).ResolvedCandidatePath);
+      if E is EModuleNotFound then ResolveCandidate := EModuleNotFound(E).ResolvedCandidatePath;
       Result := -1;
     end;
   end;
@@ -3216,7 +3216,7 @@ begin
   begin
     Path := ExpandFileName(UTF8Encode(Key));
     Directory := CanonicalCapabilityPath(ExtractFileDir(Path));
-    Key := UTF8Decode(IncludeTrailingPathDelimiter(Directory) + ExtractFileName(Path));
+    Key := IncludeTrailingPathDelimiter(Directory) + ExtractFileName(Path);
   end;
   Res := StrFromUnicode(Key);
   Result := True;
@@ -3292,10 +3292,10 @@ var Json: string;
   end;
 begin
   try
-    Json := ASTReportJSON(U8(ArgStr(Args, Argc, 1)), ActivePipelineOptions(False), Flag(2), Flag(3), Flag(4), Flag(5),
-      U8(ArgStr(Args, Argc, 6)));
+    Json := ASTReportJSON(ArgStr(Args, Argc, 1), ActivePipelineOptions(False), Flag(2), Flag(3), Flag(4), Flag(5),
+      ArgStr(Args, Argc, 6));
   except
-    on E: EGocciaASTSyntaxError do Exit(ThrowError('SyntaxError', UTF8Decode(E.Message)));
+    on E: EGocciaASTSyntaxError do Exit(ThrowError('SyntaxError', UTF8DecodeKeepingNoncharacters(E.Message)));
   end;
   Res := StrFromUnicode(Json);
   Result := True;
@@ -3334,16 +3334,16 @@ begin
       Tree.Free;
     end;
   except
-    on E: EGocciaYAMLParseError do Exit(ThrowError('SyntaxError', UTF8Decode(E.Message)));
-    on E: EGocciaTOMLParseError do Exit(ThrowError('SyntaxError', UTF8Decode(E.Message)));
-    on E: EGocciaDataDepthError do Exit(ThrowError('RangeError', UTF8Decode(E.Message)));
-    on E: ENativeDepthLimit do Exit(ThrowError('RangeError', UTF8Decode(E.Message)));
-    on E: EGocciaDataTypeError do Exit(ThrowError('TypeError', UTF8Decode(E.Message)));
+    on E: EGocciaYAMLParseError do Exit(ThrowError('SyntaxError', UTF8DecodeKeepingNoncharacters(E.Message)));
+    on E: EGocciaTOMLParseError do Exit(ThrowError('SyntaxError', UTF8DecodeKeepingNoncharacters(E.Message)));
+    on E: EGocciaDataDepthError do Exit(ThrowError('RangeError', UTF8DecodeKeepingNoncharacters(E.Message)));
+    on E: ENativeDepthLimit do Exit(ThrowError('RangeError', UTF8DecodeKeepingNoncharacters(E.Message)));
+    on E: EGocciaDataTypeError do Exit(ThrowError('TypeError', UTF8DecodeKeepingNoncharacters(E.Message)));
     { any other parser failure is still the text's: never let a Pascal exception into the VM }
     on E: Exception do
     begin
       if IsEngineFault(E) then raise;
-      Exit(ThrowError('SyntaxError', UTF8Decode(E.Message)));
+      Exit(ThrowError('SyntaxError', UTF8DecodeKeepingNoncharacters(E.Message)));
     end;
   end;
   Res := StrFromUnicode(Json);
@@ -3463,7 +3463,7 @@ function Host_FileURL(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
   { a virtual module's address is its URL already }
   if IsVirtualModuleURI(ArgStr(Args, Argc, 1)) then Res := StrFromUnicode(ArgStr(Args, Argc, 1))
-  else Res := StrFromUnicode(UTF8Decode(ModuleFileURL(UTF8Encode(ArgStr(Args, Argc, 1)))));
+  else Res := StrFromUnicode(ModuleFileURL(ArgStr(Args, Argc, 1)));
   Result := True;
 end;
 
@@ -3504,7 +3504,7 @@ begin
        ExtractFileDir(ExpandFileName(UTF8Encode(Ref)))) + Spec)), Registered)) and
        CurrentResolver.TryExternalAliasTarget(Spec, RefPath, Path) then
     begin
-      Res := StrFromUnicode(UTF8Decode(Path));
+      Res := StrFromUnicode(Path);
       Exit;
     end;
   except
@@ -3518,7 +3518,7 @@ begin
     try
       Path := CurrentResolver.Resolve(Spec, RefPath);
       if IsVirtualModuleURI(UnicodeString(Path)) then Res := StrFromUnicode(UnicodeString(Path))
-      else Res := StrFromUnicode(UTF8Decode(ModuleFileURL(Path)));
+      else Res := StrFromUnicode(ModuleFileURL(Path));
       Exit;
     except
       on E: Exception do
@@ -3535,7 +3535,7 @@ begin
     Path := ExpandFileName(Spec)
   else
     Path := ExpandFileName(ModuleDirOf(UTF8Encode(Ref)) + Spec);
-  Res := StrFromUnicode(UTF8Decode(ModuleFileURL(Path)));
+  Res := StrFromUnicode(ModuleFileURL(Path));
 end;
 
 { Goccia.Modules's import.meta hook: shared.initImportMeta(meta, path) (modules.js) }
@@ -3561,7 +3561,7 @@ var I: Integer;
 begin
   I := -1;
   if ImportSpecifiers <> nil then I := ImportSpecifiers.IndexOfName(UTF8Encode(Key));
-  if I >= 0 then Result := ShownSpecifier(UTF8Decode(ImportSpecifiers.ValueFromIndex[I]))
+  if I >= 0 then Result := ShownSpecifier(UTF8DecodeKeepingNoncharacters(ImportSpecifiers.ValueFromIndex[I]))
   else Result := ShownSpecifier(Key);
 end;
 
@@ -3887,7 +3887,7 @@ function SnapshotOutcome(Passed: Boolean; const Message: string; var Res: TValue
 begin
   PushRoot(MkPtr(NewArray(0, 2)));
   ArrayPush(ObjOf(RootAt(TempTop - 1)), MkBool(Passed));
-  PushRoot(StrFromUnicode(UTF8Decode(Message)));
+  PushRoot(StrFromUnicode(Message));
   ArrayPush(ObjOf(RootAt(TempTop - 2)), RootAt(TempTop - 1));
   PopRoots(1);
   Res := RootAt(TempTop - 1);
@@ -3898,7 +3898,7 @@ end;
 { a snapshot state's failure (its file unreadable or malformed) as the matcher's error }
 function SnapshotFailed(const E: Exception): Boolean;
 begin
-  Result := ThrowError('Error', UnicodeString(UTF8Decode(E.Message)));
+  Result := ThrowError('Error', UTF8DecodeKeepingNoncharacters(E.Message));
 end;
 
 { snapshot.available() }
@@ -3981,7 +3981,7 @@ begin
     PushRoot(MkPtr(NewArray(0, Errors.Count)));
     for I := 0 to Errors.Count - 1 do
     begin
-      PushRoot(StrFromUnicode(UTF8Decode(Errors[I])));
+      PushRoot(StrFromUnicode(UTF8DecodeKeepingNoncharacters(Errors[I])));
       ArrayPush(ObjOf(RootAt(TempTop - 2)), RootAt(TempTop - 1));
       PopRoots(1);
     end;
@@ -4259,7 +4259,7 @@ var Lines: TStringList; R: TMockResolver; Mocks: TGocciaMockModules; I: Integer;
 begin
   if (Pos('vi.mock', Source) = 0) and (Pos('vi.unmock', Source) = 0) and (Pos('vitest.mock', Source) = 0) and
      (Pos('vitest.unmock', Source) = 0) then Exit;
-  Lines := CreateFileTextLines(NormalizeNewlinesToLF(UTF8Encode(Source)));
+  Lines := CreateFileTextLines(NormalizeNewlinesToLF(Source));
   R := TMockResolver.Create;
   try
     Mocks := CollectModuleMocks(Lines, ExpandFileName(FileName), [ppJSX], R.Resolve);

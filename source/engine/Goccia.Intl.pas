@@ -61,7 +61,7 @@ type
 
 function SArg(Args: TArgs; Argc, K: Integer): string;
 begin
-  if (K <= Argc) and IsString(Args[K]) then Result := UTF8Encode(StrToUnicode(StrOf(Args[K]))) else Result := '';
+  if (K <= Argc) and IsString(Args[K]) then Result := StrToUnicode(StrOf(Args[K])) else Result := '';
 end;
 
 function DArg(Args: TArgs; Argc, K: Integer): Double;
@@ -76,7 +76,7 @@ end;
 
 function UStr(const S: string): TValue;
 begin
-  Result := StrFromUnicode(UTF8Decode(S));
+  Result := StrFromUnicode(S);
 end;
 
 function StrArray(const A: IntlTypes.TStringArray): TValue;
@@ -91,30 +91,29 @@ end;
 { a number the host ICU formatted with ASCII digits for a numbering system it does not know (one newer than its
   data): the system's own digits, from its zero digit (hanidec's are not contiguous: ICU knows it) }
 function MapDigits(const S, NS: string): string;
-var Z: UnicodeString; Zero, CP: Cardinal; I: Integer; U: UnicodeString;
+var Z: UnicodeString; Zero, CP: Cardinal; I: Integer;
 begin
   Result := S;
   if (NS = '') or (NS = 'latn') or (NS = 'hanidec') then Exit;
   for I := 1 to Length(S) do
-    if S[I] in ['0'..'9'] then Break
+    if (S[I] >= '0') and (S[I] <= '9') then Break
     else if I = Length(S) then Exit;
   Z := DateTimeZeroDigit(UnicodeString(NS));
   if Z = '' then Exit;
   if (Length(Z) = 2) and (Ord(Z[1]) >= $D800) and (Ord(Z[1]) <= $DBFF) then
     Zero := $10000 + (Cardinal(Ord(Z[1])) - $D800) shl 10 + (Cardinal(Ord(Z[2])) - $DC00)
   else Zero := Ord(Z[1]);
-  U := UTF8Decode(S);
   Result := '';
-  for I := 1 to Length(U) do
-    if (U[I] >= '0') and (U[I] <= '9') then
+  for I := 1 to Length(S) do
+    if (S[I] >= '0') and (S[I] <= '9') then
     begin
-      CP := Zero + Cardinal(Ord(U[I]) - Ord('0'));
+      CP := Zero + Cardinal(Ord(S[I]) - Ord('0'));
       if CP >= $10000 then
-        Result := Result + UTF8Encode(UnicodeString(WideChar($D800 + ((CP - $10000) shr 10))) +
-          UnicodeString(WideChar($DC00 + ((CP - $10000) and $3FF))))
-      else Result := Result + UTF8Encode(UnicodeString(WideChar(CP)));
+        Result := Result + WideChar($D800 + ((CP - $10000) shr 10)) +
+          WideChar($DC00 + ((CP - $10000) and $3FF))
+      else Result := Result + WideChar(CP);
     end
-    else Result := Result + UTF8Encode(UnicodeString(U[I]));
+    else Result := Result + S[I];
 end;
 
 procedure MapPartDigits(var P: TIntlFormatPartArray; const NS: string);
@@ -151,7 +150,7 @@ begin
   N := ArrayLen(A);
   SetLength(Result, N);
   for I := 0 to N - 1 do
-    if IsString(A^.Elements^.Data[I]) then Result[I] := UTF8Encode(StrToUnicode(StrOf(A^.Elements^.Data[I])))
+    if IsString(A^.Elements^.Data[I]) then Result[I] := StrToUnicode(StrOf(A^.Elements^.Data[I]))
     else Result[I] := '';
 end;
 
@@ -208,7 +207,7 @@ var A: PObj;
   end;
   function S(I: Integer): string;
   begin
-    if IsString(E(I)) then Result := UTF8Encode(StrToUnicode(StrOf(E(I)))) else Result := '';
+    if IsString(E(I)) then Result := StrToUnicode(StrOf(E(I))) else Result := '';
   end;
   function N(I: Integer): Integer;
   begin
@@ -286,7 +285,7 @@ var A: PObj;
   end;
   function S(I: Integer): string;
   begin
-    if IsString(E(I)) then Result := UTF8Encode(StrToUnicode(StrOf(E(I)))) else Result := '';
+    if IsString(E(I)) then Result := StrToUnicode(StrOf(E(I))) else Result := '';
   end;
   function N(I: Integer): Integer;
   begin
@@ -336,8 +335,8 @@ function IntlCaseMap(const S: UnicodeString; const Locale: string; Upper: Boolea
 var O: string;
 begin
   if not NoLoneSurrogate(S) then Exit(False);
-  if Upper then Result := TryICUUpperCase(Locale, UTF8Encode(S), O) else Result := TryICULowerCase(Locale, UTF8Encode(S), O);
-  if Result then R := UTF8Decode(O);
+  if Upper then Result := TryICUUpperCase(Locale, S, O) else Result := TryICULowerCase(Locale, S, O);
+  if Result then R := O;
 end;
 
 { intlOp 20: a number (or a decimal string) formatted, as a string or parts. A numbering system newer than the
@@ -431,7 +430,7 @@ begin
         { a compact notation's exponent is a plural operand (CLDR e): selected on the formatted number }
         else if (Argc >= 5) and IsString(Args[5]) and
                 TryICUSelectPluralFormatted(SArg(Args, Argc, 2), DArg(Args, Argc, 3), iptCardinal,
-                  UTF8Decode(SArg(Args, Argc, 5)), S) then Res := UStr(S)
+                  SArg(Args, Argc, 5), S) then Res := UStr(S)
         else if TryICUSelectPlural(SArg(Args, Argc, 2), DArg(Args, Argc, 3), iptCardinal, S) then Res := UStr(S)
         else Res := UStr('other');
       end;
@@ -555,7 +554,7 @@ begin
     27:
       begin
         { the host's zone as Temporal.Now.timeZoneId reads it (Goccia.Temporal systemTZ): TZ first, then the system's }
-        S := UTF8Encode(TimeZoneOverride);
+        S := TimeZoneOverride;
         if S = '' then S := GetEnvironmentVariable('TZ');
         if (S <> '') and (S[1] = ':') then Delete(S, 1, 1);
         if SameText(S, 'UTC') then Res := UStr('UTC')

@@ -1407,7 +1407,7 @@ begin
   N := Length(FS.Tpl^.CallSites);
   SetLength(FS.Tpl^.CallSites, N + 1);
   FS.Tpl^.CallSites[N].PC := FS.Tpl^.CodeLen;
-  FS.Tpl^.CallSites[N].Text := AtomOf(UTF8Decode(Text));
+  FS.Tpl^.CallSites[N].Text := AtomOf(Text);
 end;
 
 procedure TCompiler.PatchHere(PC: Integer);
