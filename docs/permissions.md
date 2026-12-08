@@ -89,7 +89,7 @@ says why (`Failed to load library: <path> (<reason>)`): one written with an embe
 on every platform, and, on macOS, Linux and other Unix systems under an ASCII (`C`, `POSIX`), ISO-8859-1 or
 ISO-8859-15 locale, a bare name with a non-ASCII character or a path that has one once resolved, its working
 directory included (every other locale runs as UTF-8, where such a path loads). On Linux an opened file whose own
-path is not UTF-8 is denied, audited as `the opened library's own path is not UTF-8, so no ffi scope describes it`.
+path is not UTF-8 is denied, audited as `the opened library's own path is not UTF-8, so no ffi scope describes it`. The rule and what it gives up are recorded in [ADR 0262](adr/0262-a-library-or-base-config-is-opened-only-by-the-utf-8-bytes-that-were-judged.md).
 
 ### `net` scopes and private ranges
 
