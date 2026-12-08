@@ -254,10 +254,19 @@ with tempfile.TemporaryDirectory(prefix="goccia-build-check-") as directory:
     # write a dummy output file instead of invoking real wasm32 cross-compile.
     wasm_wrapper = root / "bin/fpc"
     snap_args_file = root / "snapshot-args.json"
-    snap_args_lit = json.dumps(str(snap_args_file)).replace('"', '\\"')
     # the stub host leaves <goccia:sandbox> out of its snapshot while this file exists
     no_entry_file = root / "no-sandbox-entry"
-    no_entry_lit = json.dumps(str(no_entry_file)).replace('"', '\\"')
+    # Stub host binary: records its arguments and writes a snapshot (Goccia.Snapshot's magic number, then entries)
+    # that names <goccia:sandbox> under --sandbox.
+    stub_host = (f"#!{sys.executable}\n"
+        "import json, os, pathlib, struct, sys\n"
+        f"pathlib.Path({str(snap_args_file)!r}).write_text(json.dumps(sys.argv[1:]))\n"
+        "snap = struct.pack('<I', 0x33533247)\n"
+        f"if '--sandbox' in sys.argv[1:] and not pathlib.Path({str(no_entry_file)!r}).exists():\n"
+        "    name = '<goccia:sandbox>'\n"
+        "    snap += struct.pack('<i', len(name)) + name.encode('utf-16-le') + struct.pack('<Qi', 0, 0)\n"
+        "s = os.environ.get('GOCCIA_SNAPSHOT_OUT')\n"
+        "if s: pathlib.Path(s).write_bytes(snap)\n")
     wasm_wrapper.write_text(f"#!{sys.executable}\n" +
         "import json, os, pathlib, subprocess, sys, time\n" +
         "if sys.argv[1:] == ['-iV'] and os.environ.get('GOCCIA_BUILD_CHECK_FPC_VERSION'):\n" +
@@ -274,14 +283,8 @@ with tempfile.TemporaryDirectory(prefix="goccia-build-check-") as directory:
         "    sys.exit(0)\n" +
         "out = next((a[2:] for a in sys.argv[1:] if a.startswith('-o')), None)\n" +
         "if out and 'build/engine/host/' in out:\n" +
-        "    # Stub host binary: records its arguments and writes a snapshot naming <goccia:sandbox> under --sandbox.\n" +
         "    p = pathlib.Path(out); p.parent.mkdir(parents=True, exist_ok=True)\n" +
-        f"    p.write_text('#!{sys.executable}\\nimport json, os, pathlib, sys\\n'"
-        f"        'pathlib.Path({snap_args_lit}).write_text(json.dumps(sys.argv[1:]))\\n'"
-        "        's = os.environ.get(\"GOCCIA_SNAPSHOT_OUT\")\\n'"
-        "        'if s: pathlib.Path(s).write_bytes(bytes([0]) + (\"<goccia:sandbox>\".encode(\"utf-16-le\")'"
-        f"        ' if \"--sandbox\" in sys.argv[1:] and not pathlib.Path({no_entry_lit}).exists()'"
-        "        ' else b\"\"))\\n')\n" +
+        f"    p.write_text({stub_host!r})\n" +
         "    p.chmod(0o755); sys.exit(0)\n" +
         f"sys.exit(subprocess.run([{FPC!r}] + sys.argv[1:]).returncode)\n")
     wasm_wrapper.chmod(0o755)

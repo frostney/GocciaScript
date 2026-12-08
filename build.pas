@@ -1041,20 +1041,45 @@ begin
   Result := CompileProgram(GocciaArgs(ASource, AUnitDirectory, AOutput, ALabel, AHost), AOutputText);
 end;
 
-{ True when ABytes, a prelude snapshot, holds an entry named AName: Goccia.Snapshot writes each name in UTF-16 }
-function SnapshotNamesEntry(const ABytes: array of Byte; const AName: string): Boolean;
-var
-  I, J: Integer;
+{ The little-endian 32-bit integer at AAt in ABytes }
+function LittleEndianInt32(const ABytes: array of Byte; const AAt: Int64): Int64;
 begin
-  for I := 0 to Length(ABytes) - 2 * Length(AName) do
-  begin
-    J := 0;
-    while (J < Length(AName)) and (ABytes[I + 2 * J] = Ord(AName[J + 1])) and (ABytes[I + 2 * J + 1] = 0) do
-      Inc(J);
-    if J = Length(AName) then
-      Exit(True);
-  end;
+  Result := Int32(LongWord(ABytes[AAt]) or (LongWord(ABytes[AAt + 1]) shl 8) or (LongWord(ABytes[AAt + 2]) shl 16) or
+    (LongWord(ABytes[AAt + 3]) shl 24));
+end;
+
+{ True when ABytes, a prelude snapshot, has an entry named AName, an ASCII name. Goccia.Snapshot writes a 32-bit magic
+  number, then for each entry its name (a 32-bit count of UTF-16 code units and those units), a 64-bit source hash, a
+  32-bit length and that many bytes of compiled prelude }
+function SnapshotHasEntry(const ABytes: array of Byte; const AName: string): Boolean;
+var
+  P, NameLength, BodyLength, I: Int64;
+  Matches: Boolean;
+begin
   Result := False;
+  P := 4;
+  while P + 4 <= Length(ABytes) do
+  begin
+    NameLength := LittleEndianInt32(ABytes, P);
+    Inc(P, 4);
+    if (NameLength < 0) or (P + 2 * NameLength + 12 > Length(ABytes)) then
+      Exit;
+    Matches := NameLength = Length(AName);
+    I := 0;
+    while Matches and (I < NameLength) do
+    begin
+      Matches := (ABytes[P + 2 * I] = Ord(AName[I + 1])) and (ABytes[P + 2 * I + 1] = 0);
+      Inc(I);
+    end;
+    if Matches then
+      Exit(True);
+    Inc(P, 2 * NameLength + 8);
+    BodyLength := LittleEndianInt32(ABytes, P);
+    Inc(P, 4);
+    if BodyLength < 0 then
+      Exit;
+    Inc(P, BodyLength);
+  end;
 end;
 
 { Runs the stage-1 engine to snapshot its compiled preludes (Goccia.Snapshot) into Goccia.PreludeSnapshot.inc; True when
@@ -1116,7 +1141,7 @@ begin
   end;
   { the runner's snapshot run has the sandbox on so that it records <goccia:sandbox>: without the entry every sandboxed
     engine compiles that prelude from source (#2860) }
-  if (ATarget = 'runner') and not SnapshotNamesEntry(Bytes, '<goccia:sandbox>') then
+  if (ATarget = 'runner') and not SnapshotHasEntry(Bytes, '<goccia:sandbox>') then
   begin
     WriteLn('The prelude snapshot of the runner holds no <goccia:sandbox> entry');
     Halt(1);
