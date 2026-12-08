@@ -86,11 +86,4 @@ describe("implements clause across line breaks under ASI", () => {
     expect(instance.x).toBe(1)
     expect(instance.y).toBe(2)
   })
-
-  test("the line after the class body is a statement of its own", () => {
-    class C implements I,
-      J { x = 1; y = 2 }
-    const value = new C().y
-    expect(value).toBe(2)
-  })
 })

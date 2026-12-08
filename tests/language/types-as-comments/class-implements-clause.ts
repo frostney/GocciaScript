@@ -67,6 +67,10 @@ interface arguments {
   size: number;
 }
 
+interface await {
+  ready: boolean;
+}
+
 declare namespace ns {
   interface Tagged<T> {
     tag: T;
@@ -255,5 +259,65 @@ describe("class implements clauses", () => {
     }
     class Concrete extends Shape {}
     expect(new Concrete().x).toBe(15);
+  });
+
+  test("division in a parameter default inside type arguments", () => {
+    const a = 6;
+    const b = 3;
+    class C implements Boxed<(x = a / b) => number> {
+      value = (x: number = a / b): number => x;
+    }
+    expect(new C().value()).toBe(2);
+  });
+
+  test("chained division in a parameter default inside type arguments", () => {
+    const a = 8;
+    const b = 2;
+    class C implements Boxed<(x = a / b / 2) => number> {
+      value = (x: number = a / b / 2): number => x;
+    }
+    expect(new C().value()).toBe(2);
+  });
+
+  test("division in a computed property key inside type arguments", () => {
+    const K = { a: 4 };
+    class C implements Boxed<{ [K.a / 2]: number }> {
+      value = { 2: 9 };
+    }
+    expect(new C().value[2]).toBe(9);
+  });
+
+  test("semicolons inside a function body in a parameter default within type arguments", () => {
+    class C implements Boxed<(x = () => { for (;;) { break; } }) => number> {
+      value = (): number => 7;
+    }
+    expect(new C().value()).toBe(7);
+  });
+
+  test("semicolons inside a function body in a computed key within type arguments", () => {
+    class C implements Boxed<{ [(() => { for (;;) { break; } return 2; })()]: number }> {
+      value = { 2: 8 };
+    }
+    expect(new C().value[2]).toBe(8);
+  });
+
+  test("line and block comments inside the implements clause", () => {
+    class C
+      implements /* before first */ I // between interfaces
+      , /* before second */ J /* before body */
+    {
+      x = 1;
+      y = 2;
+    }
+    const instance = new C();
+    expect(instance.x).toBe(1);
+    expect(instance.y).toBe(2);
+  });
+
+  test("await as an implemented interface name in script code", () => {
+    class C implements await {
+      ready = true;
+    }
+    expect(new C().ready).toBe(true);
   });
 });

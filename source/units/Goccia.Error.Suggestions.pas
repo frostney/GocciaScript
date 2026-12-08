@@ -113,6 +113,9 @@ const
   SSuggestComputedPropertyNeedsValue = 'Add '': value'' after the computed property (e.g., [key]: value)';
   SSuggestDefiniteAssignmentNeedsAnnotation = 'Add a type annotation after ''!'' (e.g., let x!: number)';
   SSuggestTypeExpected = 'Write the type here, or drop the '':'' to leave the binding unannotated';
+  SSuggestQualifiedTypeNameIdentifier = 'Qualified type names must follow ''.'' with an identifier (e.g., ns.Interface)';
+  SSuggestImplementsTypeArgument = 'Write a type argument inside ''<...>'' (e.g., class Foo implements Bar<string> { ... })';
+  SSuggestTypeSemicolon = 'Semicolons in type syntax are only valid inside object types ({ ... }); close any open brackets first';
   SSuggestCloseAssertedType = 'Close the bracket, or parenthesize the assertion when an operator follows it: (x as T) < y';
   SSuggestMatchTypeBrackets = 'Match each opening and closing bracket in the type syntax';
   SSuggestCallAfterType = 'A type takes no call: end the statement before the ''('', or parenthesize an assertion to call its value: (x as T)(y)';
