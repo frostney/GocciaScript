@@ -65,6 +65,16 @@ describe("String.prototype.includes", () => {
     expect("ababa".includes("", 4294967296)).toBe(true);
   });
 
+  test("treats a NaN position as 0", () => {
+    expect("abc".includes("a", NaN)).toBe(true);
+    expect("abc".includes("a", { valueOf() { return NaN; } })).toBe(true);
+  });
+
+  test("searches for \"undefined\" when called without a search string", () => {
+    expect("undefined".includes()).toBe(true);
+    expect("x".includes()).toBe(false);
+  });
+
   test("keeps a runtime search string when converting position runs garbage collection", () => {
     const { position, lastIndex } = createChurningPosition(0);
     const haystack = "abc-s" + 10 + "-xyz";

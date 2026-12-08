@@ -45,6 +45,17 @@ describe("String.prototype.startsWith", () => {
     expect("hello".startsWith({ [Symbol.match]: false })).toBe(false);
   });
 
+  test("treats a NaN position as 0", () => {
+    expect("abc".startsWith("a", NaN)).toBe(true);
+    expect("abc".startsWith("b", NaN)).toBe(false);
+    expect("abc".startsWith("a", { valueOf() { return NaN; } })).toBe(true);
+  });
+
+  test("searches for \"undefined\" when called without a search string", () => {
+    expect("undefined".startsWith()).toBe(true);
+    expect("x".startsWith()).toBe(false);
+  });
+
   test("keeps a runtime search string when converting position runs garbage collection", () => {
     const { position, lastIndex } = createChurningPosition(4);
     const haystack = "abc-s" + 10 + "-xyz";

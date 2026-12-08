@@ -49,6 +49,18 @@ describe("String.prototype.endsWith", () => {
     expect("hello".endsWith({ [Symbol.match]: false })).toBe(false);
   });
 
+  test("treats a NaN endPosition as 0 and an undefined one as the length", () => {
+    expect("abc".endsWith("c", NaN)).toBe(false);
+    expect("abc".endsWith("", NaN)).toBe(true);
+    expect("abc".endsWith("c", { valueOf() { return NaN; } })).toBe(false);
+    expect("abc".endsWith("c", undefined)).toBe(true);
+  });
+
+  test("searches for \"undefined\" when called without a search string", () => {
+    expect("undefined".endsWith()).toBe(true);
+    expect("x".endsWith()).toBe(false);
+  });
+
   test("keeps a runtime search string when converting endPosition runs garbage collection", () => {
     const haystack = "abc-s" + 10 + "-xyz";
     const { position, lastIndex } = createChurningPosition(haystack.length - 4);

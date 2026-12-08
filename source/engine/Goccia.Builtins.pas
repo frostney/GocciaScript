@@ -1691,7 +1691,7 @@ function StrProto_LastIndexOf(Args: TArgs; Argc: Integer; var Res: TValue): Bool
 var S, Sub: PStr; I, J, Start: Integer; Ok: Boolean; X: Int64;
 begin
   if not ThisStr(Args, S) then Exit(False);
-  { 22.1.3.11 step 5: a NaN position searches from the end }
+  { 22.1.3.11 step 6: a NaN position searches from the end (SearchArgs's NaNPos) }
   if not SearchArgs(Args, Argc, MaxInt, MaxInt, S, Sub, X) then Exit(False);
   if X < 0 then X := 0;
   Start := S^.Len - Sub^.Len;

@@ -64,6 +64,12 @@ describe("String.prototype.lastIndexOf", () => {
     expect("xxundefinedyy".lastIndexOf(undefined)).toBe(2);
   });
 
+  test("searches for \"undefined\" when called without a search string", () => {
+    expect("undefined".lastIndexOf()).toBe(0);
+    expect("undefined undefined".lastIndexOf()).toBe(10);
+    expect("x".lastIndexOf()).toBe(-1);
+  });
+
   test("keeps a runtime search string when converting position runs garbage collection", () => {
     const { position, lastIndex } = createChurningPosition(100);
     const haystack = "abc-s" + 10 + "-xyz";

@@ -62,6 +62,17 @@ describe("String.prototype.indexOf", () => {
     expect("ababa".indexOf("", 4294967296)).toBe(5);
   });
 
+  test("treats a NaN position as 0", () => {
+    expect("abca".indexOf("a", NaN)).toBe(0);
+    expect("abca".indexOf("a", { valueOf() { return NaN; } })).toBe(0);
+  });
+
+  test("searches for \"undefined\" when called without a search string", () => {
+    expect("undefined".indexOf()).toBe(0);
+    expect("an undefined".indexOf()).toBe(3);
+    expect("x".indexOf()).toBe(-1);
+  });
+
   test("keeps a runtime search string when converting position runs garbage collection", () => {
     const { position, lastIndex } = createChurningPosition(0);
     const haystack = "abc-s" + 10 + "-xyz";
