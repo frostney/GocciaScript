@@ -11056,6 +11056,7 @@ await section("Runner: a waiting request's storage counts against --max-memory..
     writeFileSync(script, [
       'const big = "v".repeat(64 * 1024);',
       `const requests = Array.from({ length: 2000 }, () => fetch(${JSON.stringify(url)}, { headers: { "x-big": big } }));`,
+      'console.log("loop-done");',
       "await Promise.all(requests);",
       'console.log("answered");',
       "",
@@ -11063,6 +11064,8 @@ await section("Runner: a waiting request's storage counts against --max-memory..
     const run = await runWithPeakRss([resolve(RUNNER), script, "--allow-net=127.0.0.1", "--max-memory=16MiB", "--timeout=20s"]);
     if (run.exitCode === 0 || !refusedByMemoryLimit(run.output))
       throw new Error(`the waiting requests should exhaust --max-memory (exit ${run.exitCode}):\n${run.output}`);
+    if (run.output.includes("loop-done"))
+      throw new Error(`the memory limit should end the run before all 2000 calls are made:\n${run.output}`);
     assertPeakRssBelow(run, "waiting fetch requests under --max-memory=16MiB", 160 * 1024 * 1024);
   } finally {
     silent.stop(true);
@@ -11125,6 +11128,69 @@ await section("Runner: a fetch of a network URL builds no URL object to read its
     if (allocated < 0 || allocated >= 2 * 1024 * 1024)
       throw new Error(`twenty refused fetches should allocate less than 2 MiB, got allocatedDuringRunBytes=${allocated}`);
   } finally {
+    clean(tmp);
+  }
+});
+
+await section("Runner: Headers does not copy a large header value character by character...", async () => {
+  // normalizeValue returns the string directly when there is no surrounding HTTP whitespace, and slices it otherwise.
+  // Before #2847 it copied every character in a loop, allocating ~2.3 MiB of string views and buffers per 64 KiB
+  // header (~92 MiB for these 40 Headers calls, against less than 1 MiB now).
+  const tmp = makeNativeTmp();
+  try {
+    const script = join(tmp, "headers-no-char-copy.js");
+    writeFileSync(
+      script,
+      [
+        'const big = "v".repeat(64 * 1024);',
+        'const padded = JSON.parse("\\"  " + big + "  \\"");',
+        'for (const _ of Array.from({ length: 20 })) {',
+        '  const a = new Headers({ "x-big": big });',
+        '  const b = new Headers({ "x-pad": padded });',
+        '  if (a.get("x-big").length !== big.length || b.get("x-pad").length !== big.length) throw new Error("mismatch");',
+        "}",
+        "",
+      ].join("\n"),
+    );
+    const run = Bun.spawnSync([resolve(RUNNER), "--output=json", script], { stdout: "pipe", stderr: "pipe", timeout: 30_000 });
+    if (run.exitCode !== 0)
+      throw new Error(`Headers normalization should succeed (exit ${run.exitCode}):\n${run.stdout.toString()}${run.stderr.toString()}`);
+    const allocated: number = JSON.parse(run.stdout.toString()).memory?.gc?.allocatedDuringRunBytes ?? -1;
+    if (allocated < 0 || allocated >= 2 * 1024 * 1024)
+      throw new Error(`forty 64 KiB Headers calls should allocate less than 2 MiB, got allocatedDuringRunBytes=${allocated}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("Runner: unretained refused fetches with a large header end at the memory limit...", async () => {
+  // Before #2847, normalizeValue's temporary buffers pushed the heap over the limit inside fetch() before fetchStart
+  // ran, fetch()'s try/catch rejected the promise and dropped the buffer, and the next collection reset ADR 0210's
+  // refusal streak — so a loop that did not retain the rejected promises finished all 300 calls and hit --timeout
+  // waiting on the accepted requests instead of ending at the eighth refusal.
+  const silent = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
+  const tmp = makeNativeTmp();
+  try {
+    const url = `http://127.0.0.1:${silent.port}/`;
+    const { out, exitCode } = await runFetchScript(
+      tmp,
+      "unretained-large-header.js",
+      [
+        'const big = "v".repeat(64 * 1024);',
+        "for (const _ of Array.from({ length: 300 })) {",
+        `  fetch(${JSON.stringify(url)}, { headers: { "x-big": big } }).catch(() => {});`,
+        "  await Promise.resolve();",
+        "}",
+        'console.log("loop-done");',
+      ],
+      ["--max-memory=16MiB", "--timeout=20s"],
+    );
+    if (exitCode === 0 || !refusedByMemoryLimit(out))
+      throw new Error(`repeated refused fetches with a large header should end at --max-memory (exit ${exitCode}):\n${out}`);
+    if (out.includes("loop-done"))
+      throw new Error(`the eighth refusal should end the run before all 300 calls are made:\n${out}`);
+  } finally {
+    silent.stop(true);
     clean(tmp);
   }
 });
