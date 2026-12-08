@@ -137,6 +137,7 @@ type
 
   TOFSPair = record Reg, Node: Integer; end;
   TQWordArr = array of QWord;
+  TOBoolArr = array of Boolean;
 
 var
   OptLog: Boolean = False;           { GOCCIA_OPTLOG=1: each region's compilation on stderr }
@@ -252,6 +253,17 @@ var
   OLive: array of QWord;             { live registers before each instruction: OLiveW words per PC }
   OLiveW: Integer;
   OTplLive: array of QWord;          { the same in the template's own code (the baseline's), per its PC }
+  OHandlerLive: array of QWord;      { what the template's handlers (its opTry targets) read: an embedded
+                                       instruction that throws leaves the frame to them as it is in VStack }
+  OTplLiveCovT: PFuncTemplate;      { the last OTplLiveOf's template, its opTry PCs and their OTryCover }
+  OTplLiveTryPC: array of Integer;
+  OTplLiveCov: TOBoolArr;
+  OInTry: array of Boolean;          { per PC of the template: inside a try (a handler covers it, OTryCover) }
+  OInlTry: array of Boolean;         { per virtual PC: an inlined callee's code whose outermost call is in a try }
+  OLeaveNoteReg: Integer = -1;       { OLeave: an inline guard's exit records the callee in this register }
+  OLeaveNotePC: Integer;             { (for the call at this PC of the template) }
+  OIterDone: array of Integer;       { per PC: the embedded opIterNext whose done jump goes there (its PC; -1
+                                       none, -2 more than one) }
   ONumUse: array of Boolean;         { OptCompile: the template's registers its code from the entry on reads as numbers }
   OMap: array of Integer;            { the building block's register map }
   OFail: Boolean;
@@ -325,7 +337,10 @@ begin Result := (K = vkInt) or (K = vkDbl); end;
 function OLiveAt(PC, R: Integer): Boolean; inline;
 begin
   Result := ((OLive[PC * OLiveW + (R shr 6)] and (QWord(1) shl (R and 63))) <> 0) or
-    ((PC < OT^.CodeLen) and (R < OT^.MaxRegs) and ((OTplLive[PC * OLiveW + (R shr 6)] and (QWord(1) shl (R and 63))) <> 0));
+    ((PC < OT^.CodeLen) and (R < OT^.MaxRegs) and ((OTplLive[PC * OLiveW + (R shr 6)] and (QWord(1) shl (R and 63))) <> 0)) or
+    { an inlined callee's code in a try: what the template's handlers read (a throw there reaches them) }
+    ((PC > OT^.CodeLen) and (R < OT^.MaxRegs) and (PC < Length(OInlTry)) and OInlTry[PC] and
+     ((OHandlerLive[R shr 6] and (QWord(1) shl (R and 63))) <> 0));
 end;
 
 function OIns(PC: Integer): QWord; inline; begin Result := OVCode[PC]; end;
@@ -480,11 +495,15 @@ begin
     opModGetC: begin R(B); R(Integer(C shr 12)); WFrom := A; WTo := A; end;
     opModGetUC, opModGetU: begin WFrom := A; WTo := A; end;
     opNewArr: begin for K := C to C + B - 1 do R(K); WFrom := A; WTo := A; end;
+    { a for-of step: the iterator and its next method; done, its code jumps to its target (the region's exit there,
+      OIterDone) }
+    opIterNext: begin R(B); R(B + 1); WFrom := A; WTo := A; end;
     opCall, opNew:
       begin
-        { the callee, this and the arguments (new.target: the instruction's own); the callee's frame then
-          overlaps A and up }
-        for K := A to A + 1 + B do if (K <> A + 1) or (OOpOf(I) = opCall) then R(K);
+        { the callee, this and the arguments (new.target: the instruction's own; a call with no this, bit 0 of C,
+          gets undefined there before anything reads it); the callee's frame then overlaps A and up }
+        for K := A to A + 1 + B do
+          if (K <> A + 1) or ((OOpOf(I) = opCall) and (((I shr 40) and 1) = 0)) then R(K);
         WFrom := A; WTo := ORegs - 1;
       end;
   else Result := False;
@@ -656,29 +675,93 @@ end;
 
 { ---- liveness of the bytecode registers ---- }
 
+{ the PCs of T's code each of its handlers covers (Cover[H * (CodeLen + 1) + PC], H its opTry's place among them
+  in code order): what its opTry reaches before its own opEndTry, an inner try's opTry and opEndTry passed in
+  pairs. A PC reached at two depths (code this does not follow): that handler covers every PC }
+function OTryCover(T: PFuncTemplate; const TryPC: array of Integer): TOBoolArr;
+var N, H, P, D, NW, Tg: Integer; I: QWord; Op: TOp; Depth, WPC, WD: array of Integer; Bad: Boolean;
+  procedure Push(At, Dp: Integer);
+  begin
+    if (At < 0) or (At >= N) then begin Bad := True; Exit; end;
+    if Depth[At] = Dp then Exit;
+    if Depth[At] >= 0 then begin Bad := True; Exit; end;
+    Depth[At] := Dp;
+    WPC[NW] := At; WD[NW] := Dp; Inc(NW);
+  end;
+begin
+  N := T^.CodeLen;
+  SetLength(Result, Length(TryPC) * (N + 1));
+  for P := 0 to High(Result) do Result[P] := False;
+  SetLength(Depth, N);
+  SetLength(WPC, N + 1);
+  SetLength(WD, N + 1);
+  for H := 0 to High(TryPC) do
+  begin
+    for P := 0 to N - 1 do Depth[P] := -1;
+    NW := 0;
+    Bad := False;
+    Push(TryPC[H] + 1, 0);
+    while (NW > 0) and not Bad do
+    begin
+      Dec(NW);
+      P := WPC[NW]; D := WD[NW];
+      I := T^.Code[P];
+      Op := OOpOf(I);
+      Tg := P + 1 + OC(I);
+      case Op of
+        opRet, opRetUndef, opThrow, opThrowConst: ;
+        opJmp: Push(Tg, D);
+        opTry: Push(P + 1, D + 1);
+        opEndTry: if D > 0 then Push(P + 1, D - 1);
+      else
+        begin
+          Push(P + 1, D);
+          if OIsCondJump(Op) or (Op in [opIterNext, opIterUnpack, opAsyncIterReturn]) then Push(Tg, D);
+        end;
+      end;
+    end;
+    for P := 0 to N - 1 do
+      Result[H * (N + 1) + P] := Bad or (Depth[P] >= 0);
+  end;
+end;
+
 { template T's own liveness, its registers from Off (what its baseline code, or the interpreter running it in an
   inlined callee's frame, reads from each PC on): an instruction not known here reads every register; the
   parameters and the registers closures capture are live throughout }
 function OTplLiveOf(T: PFuncTemplate; Off: Integer): TQWordArr;
-var N, PC, W, R1, R2, NR, WF, WT, K: Integer; I: QWord; Op: TOp; Changed: Boolean; Cur, Always: array of QWord;
-  ERd: array[0..63] of Integer;
+var N, PC, W, R1, R2, NR, WF, WT, K, B: Integer; I: QWord; Op: TOp; Changed, AllIn: Boolean; Cur, Always, Gen, Kill: array of QWord;
+  ERd: array[0..63] of Integer; HT, HA, TryPC, S1, S2: array of Integer; Cov: TOBoolArr; All: array of Boolean;
   procedure SetBit(R: Integer);
   begin
     if R < 0 then Exit;
     Inc(R, Off);
-    if (R >= 0) and (R < ORegs) then Cur[R shr 6] := Cur[R shr 6] or (QWord(1) shl (R and 63));
+    if (R >= 0) and (R < ORegs) then Gen[B + R shr 6] := Gen[B + R shr 6] or (QWord(1) shl (R and 63));
   end;
   procedure ClrBit(R: Integer);
   begin
     if R < 0 then Exit;
     Inc(R, Off);
-    if (R >= 0) and (R < ORegs) then Cur[R shr 6] := Cur[R shr 6] and not (QWord(1) shl (R and 63));
+    if (R >= 0) and (R < ORegs) then Kill[B + R shr 6] := Kill[B + R shr 6] or (QWord(1) shl (R and 63));
   end;
   procedure OrFrom(P: Integer);
   var J: Integer;
   begin
+    if P = Low(Integer) then Exit;
     if (P < 0) or (P > N) then begin for J := 0 to OLiveW - 1 do Cur[J] := not QWord(0); Exit; end;
     for J := 0 to OLiveW - 1 do Cur[J] := Cur[J] or Result[P * OLiveW + J];
+  end;
+  { a handler's target P: what it reads but its exception register E (the throw writes that one) }
+  procedure OrHandler(P, E: Integer);
+  var J: Integer; M: QWord;
+  begin
+    if (P < 0) or (P > N) then begin for J := 0 to OLiveW - 1 do Cur[J] := not QWord(0); Exit; end;
+    Inc(E, Off);
+    for J := 0 to OLiveW - 1 do
+    begin
+      M := Result[P * OLiveW + J];
+      if (E >= 0) and (E < ORegs) and (E shr 6 = J) then M := M and not (QWord(1) shl (E and 63));
+      Cur[J] := Cur[J] or M;
+    end;
   end;
 begin
   N := T^.CodeLen;
@@ -687,55 +770,108 @@ begin
   for W := 0 to OLiveW - 1 do Result[N * OLiveW + W] := not QWord(0);
   SetLength(Cur, OLiveW);
   SetLength(Always, OLiveW);
-  for W := 0 to OLiveW - 1 do Cur[W] := 0;
+  for W := 0 to OLiveW - 1 do Always[W] := 0;
+  { (the parameters and captured registers: SetBit into Gen's row 0 of a one-row scratch, copied to Always) }
+  SetLength(Gen, OLiveW);
+  FillChar(Gen[0], OLiveW * 8, 0);
+  B := 0;
   for K := 0 to T^.NumParams do SetBit(K);
   for K := 0 to High(T^.Children) do
     for R1 := 0 to High(T^.Children[K]^.Upvals) do
       if T^.Children[K]^.Upvals[R1].FromParentLocal then SetBit(T^.Children[K]^.Upvals[R1].Index);
-  for W := 0 to OLiveW - 1 do Always[W] := Cur[W];
+  for W := 0 to OLiveW - 1 do Always[W] := Gen[W];
+  { the handlers' targets (each opTry's): what they read is live wherever the code may throw to them (the PCs its
+    try covers) }
+  HT := nil;
+  HA := nil;
+  TryPC := nil;
+  if not T^.NoHandlers then
+    for PC := 0 to N - 1 do
+      if OOpOf(T^.Code[PC]) = opTry then
+      begin
+        SetLength(HT, Length(HT) + 1);
+        HT[High(HT)] := PC + 1 + OC(T^.Code[PC]);
+        SetLength(HA, Length(HA) + 1);
+        HA[High(HA)] := OA(T^.Code[PC]);
+        SetLength(TryPC, Length(TryPC) + 1);
+        TryPC[High(TryPC)] := PC;
+      end;
+  if Length(TryPC) > 0 then Cov := OTryCover(T, TryPC) else Cov := nil;
+  OTplLiveCovT := T;
+  OTplLiveTryPC := TryPC;
+  OTplLiveCov := Cov;
+  { each instruction once: what it reads (Gen) and writes (Kill), or every register (All), and where it goes on
+    (S1, S2; Low(Integer) nowhere) }
+  SetLength(Gen, N * OLiveW + 1);
+  SetLength(Kill, N * OLiveW + 1);
+  FillChar(Gen[0], Length(Gen) * 8, 0);
+  FillChar(Kill[0], Length(Kill) * 8, 0);
+  SetLength(All, N + 1);
+  SetLength(S1, N + 1);
+  SetLength(S2, N + 1);
+  for PC := 0 to N - 1 do
+  begin
+    I := T^.Code[PC];
+    Op := OOpOf(I);
+    B := PC * OLiveW;
+    All[PC] := False;
+    S1[PC] := Low(Integer); S2[PC] := Low(Integer);
+    case Op of
+      opRet, opRetUndef, opThrow, opThrowConst: ;
+      opJmp: S1[PC] := PC + 1 + OC(I);
+    else
+      begin
+        S1[PC] := PC + 1;
+        if OIsCondJump(Op) or (Op = opIterNext) then S2[PC] := PC + 1 + OC(I);
+      end;
+    end;
+    case Op of
+      opRet, opThrow: SetBit(OA(I));
+      opRetUndef, opThrowConst, opJmp, opNop: ;
+      { a handler pushed or popped (what a throw reads is the handlers' targets', HT); an iterator closed (C = 1:
+        B its completion) }
+      opTry, opEndTry: ;
+      { an iterator record from B: the iterator in A, its next method in A + 1 }
+      opGetIter: begin ClrBit(OA(I)); ClrBit(OA(I) + 1); SetBit(OB_(I)); end;
+      opIterClose: SetBit(OA(I));
+      opIterCloseThrow: begin SetBit(OA(I)); SetBit(OB_(I)); end;
+      opCheckHole: SetBit(OA(I));
+      { (A the resumption's value, written when it resumes) }
+      opYield: begin ClrBit(OA(I)); SetBit(OB_(I)); end;
+    else
+      if OIsCondJump(Op) then
+      begin
+        OReads(I, R1, R2);
+        SetBit(R1); SetBit(R2);
+      end
+      else if OEmbedSets(I, ERd, NR, WF, WT) then
+      begin
+        if WF >= 0 then for K := WF to WT do ClrBit(K);
+        for K := 0 to NR - 1 do SetBit(ERd[K]);
+      end
+      else All[PC] := True;
+    end;
+  end;
   repeat
     Changed := False;
     for PC := N - 1 downto 0 do
     begin
-      I := T^.Code[PC];
-      Op := OOpOf(I);
       for W := 0 to OLiveW - 1 do Cur[W] := 0;
       { live out }
-      case Op of
-        opRet, opRetUndef, opThrow, opThrowConst: ;
-        opJmp: OrFrom(PC + 1 + OC(I));
-      else
-        begin
-          OrFrom(PC + 1);
-          if OIsCondJump(Op) then OrFrom(PC + 1 + OC(I));
-        end;
-      end;
+      OrFrom(S1[PC]);
+      OrFrom(S2[PC]);
+      for K := 0 to High(HT) do if Cov[K * (N + 1) + PC] then OrHandler(HT[K], HA[K]);
       { live in }
-      case Op of
-        opRet, opThrow: SetBit(OA(I));
-        opRetUndef, opThrowConst, opJmp, opNop: ;
-        opCheckHole: SetBit(OA(I));
-        { (A the resumption's value, written when it resumes) }
-        opYield: begin ClrBit(OA(I)); SetBit(OB_(I)); end;
-      else
-        if OIsCondJump(Op) then
-        begin
-          OReads(I, R1, R2);
-          SetBit(R1); SetBit(R2);
-        end
-        else if OEmbedSets(I, ERd, NR, WF, WT) then
-        begin
-          if WF >= 0 then for K := WF to WT do ClrBit(K);
-          for K := 0 to NR - 1 do SetBit(ERd[K]);
-        end
-        else for W := 0 to OLiveW - 1 do Cur[W] := not QWord(0);
-      end;
+      AllIn := All[PC];
+      B := PC * OLiveW;
       for W := 0 to OLiveW - 1 do
       begin
+        if AllIn then Cur[W] := not QWord(0)
+        else Cur[W] := (Cur[W] and not Kill[B + W]) or Gen[B + W];
         Cur[W] := Cur[W] or Always[W];
-        if Result[PC * OLiveW + W] <> Cur[W] then
+        if Result[B + W] <> Cur[W] then
         begin
-          Result[PC * OLiveW + W] := Cur[W];
+          Result[B + W] := Cur[W];
           Changed := True;
         end;
       end;
@@ -768,8 +904,50 @@ end;
 
 { the template's own liveness (OTplLive) }
 procedure OComputeTplLive;
+var PC, W, Tg, H, K: Integer; TryPC: array of Integer; Cov: TOBoolArr;
 begin
   OTplLive := OTplLiveOf(OT, 0);
+  SetLength(OHandlerLive, OLiveW);
+  for W := 0 to OLiveW - 1 do OHandlerLive[W] := 0;
+  SetLength(OInTry, OT^.CodeLen + 1);
+  for PC := 0 to OT^.CodeLen do OInTry[PC] := False;
+  if not OT^.NoHandlers then
+  begin
+    { (the coverage OTplLiveOf just found for OT) }
+    TryPC := OTplLiveTryPC;
+    Cov := OTplLiveCov;
+    if OTplLiveCovT <> OT then
+    begin
+      TryPC := nil;
+      for PC := 0 to OT^.CodeLen - 1 do
+        if OOpOf(OT^.Code[PC]) = opTry then
+        begin
+          SetLength(TryPC, Length(TryPC) + 1);
+          TryPC[High(TryPC)] := PC;
+        end;
+      Cov := OTryCover(OT, TryPC);
+    end;
+    for H := 0 to High(TryPC) do
+      for K := 0 to OT^.CodeLen - 1 do
+        if Cov[H * (OT^.CodeLen + 1) + K] then OInTry[K] := True;
+  end;
+  if not OT^.NoHandlers then
+    for PC := 0 to OT^.CodeLen - 1 do
+      if OOpOf(OT^.Code[PC]) = opTry then
+      begin
+        Tg := PC + 1 + OC(OT^.Code[PC]);
+        if (Tg < 0) or (Tg > OT^.CodeLen) then
+          for W := 0 to OLiveW - 1 do OHandlerLive[W] := not QWord(0)
+        else
+        begin
+          { (its exception register the throw writes) }
+          H := OA(OT^.Code[PC]);
+          for W := 0 to OLiveW - 1 do
+            if H shr 6 = W then
+              OHandlerLive[W] := OHandlerLive[W] or (OTplLive[Tg * OLiveW + W] and not (QWord(1) shl (H and 63)))
+            else OHandlerLive[W] := OHandlerLive[W] or OTplLive[Tg * OLiveW + W];
+        end;
+      end;
 end;
 
 procedure OComputeLiveness;
@@ -811,6 +989,14 @@ begin
   SetLength(OLive, (OVLen + 1) * OLiveW);
   FillChar(OLive[0], Length(OLive) * 8, 0);
   OComputeTplLive;
+  SetLength(OInlTry, OVLen + 1);
+  for PC := 0 to OVLen do
+  begin
+    OInlTry[PC] := False;
+    if OT^.NoHandlers or (PC <= OT^.CodeLen) or (PC >= OVLen) or (OVFrame[PC] < 0) then Continue;
+    K := OSites[OVFrame[PC]].K;
+    OInlTry[PC] := (K < 0) or (K >= OT^.CodeLen) or OInTry[K];
+  end;
   SetLength(SiteLive, OSiteCount);
   for S := 0 to OSiteCount - 1 do
     if not OSites[S].IsNew and not OSites[S].IsFI then SiteLive[S] := OTplLiveOf(OSites[S].Tc, OSites[S].A + 1);
@@ -1461,6 +1647,14 @@ end;
 
 { an embedded instruction: its reads that hold numbers flushed to VStack, the baseline's code, its writes tagged.
   Its exits' frame state: the live registers it does not read (their values are in r15 or spill slots there) }
+{ an embedded instruction that calls nothing, allocates nothing and cannot throw (opNot: the baseline's ToBool):
+  nothing it runs reads the frame past its operands, so it needs no inline descriptor, no flushed frames or
+  handler registers and no StackTop raised after it }
+function OEmbedQuiet(Op: TOp): Boolean;
+begin
+  Result := Op = opNot;
+end;
+
 procedure OEmbedInstr(B, PC: Integer; I: QWord);
 var Rd: array[0..63] of Integer; NR, WF, WT, K, R, N, S: Integer; Flushed: array of Boolean;
   { the parameters of a non-strict ordinary function's frame at register Bs (its this) that changed since the
@@ -1502,7 +1696,7 @@ begin
   end;
   { a call in an inlined callee: the inlined frames' registers below its frame valid in VStack (a collection
     during the call scans them) }
-  if OVFrame[PC] >= 0 then
+  if (OVFrame[PC] >= 0) and not OEmbedQuiet(OOpOf(I)) then
     for R := OT^.MaxRegs to Min(OA(I) + 1 + OB_(I), ORegs - 1) do
       if not Flushed[R] and (OMap[R] >= 0) then
       begin
@@ -1512,8 +1706,23 @@ begin
         Inc(OFSCount);
         Inc(ON[N].Y);
       end;
-  FlushParams(OT, 0);
-  S := OVFrame[PC];
+  if not OEmbedQuiet(OOpOf(I)) then FlushParams(OT, 0);
+  { in a try (or a call inlined there): what the handlers read, current in VStack (a throw leaves the region with
+    the frame as it is there) }
+  if OVFrame[PC] >= 0 then S := OSites[OVFrame[PC]].K else S := PC;
+  if not OT^.NoHandlers and not OEmbedQuiet(OOpOf(I)) and ((S < 0) or (S >= OT^.CodeLen) or OInTry[S]) then
+    for R := 0 to Min(OT^.MaxRegs, ORegs) - 1 do
+      if not Flushed[R] and (OMap[R] >= 0) and
+         ((OHandlerLive[R shr 6] and (QWord(1) shl (R and 63))) <> 0) and
+         not ((ON[OMap[R]].Op = onEntry) and (Integer(ON[OMap[R]].Imm) = R)) then
+      begin
+        Flushed[R] := True;
+        if OFSCount >= Length(OFS) then SetLength(OFS, OFSCount * 2 + 256);
+        OFS[OFSCount].Reg := R; OFS[OFSCount].Node := OMap[R];
+        Inc(OFSCount);
+        Inc(ON[N].Y);
+      end;
+  if OEmbedQuiet(OOpOf(I)) then S := -1 else S := OVFrame[PC];
   while S >= 0 do
   begin
     FlushParams(OSites[S].Tc, OSites[S].A + 1);
@@ -1530,6 +1739,13 @@ begin
       Inc(ON[N].FSN);
     end;
   OEmbedNode[PC] := N;
+  if OOpOf(I) = opIterNext then
+  begin
+    S := PC + 1 + OC(I);
+    if (S < 0) or (S > OVLen) then OFail := True
+    else if (OIterDone[S] = -1) or (OIterDone[S] = PC) then OIterDone[S] := PC
+    else OIterDone[S] := -2;
+  end;
   if WF >= 0 then for R := WF to WT do if R < ORegs then OMap[R] := -1;
 end;
 
@@ -3309,7 +3525,7 @@ var
   OTagRax: Int64;
 
 procedure OCode(N: Integer);
-var L, CC, LH, KH, LE, LU, R, S, L2, L3: Integer; LS: array[0..8] of Integer; D: Int64; IC: PPropIC;
+var L, CC, LH, KH, LE, LU, R, S, L2, L3: Integer; LS: array[0..8] of Integer; D: Int64; IC: PPropIC; Quiet: Boolean;
 begin
   if ON[N].Op <> onStoreTag then OTagRaxOk := False;
   case ON[N].Op of
@@ -4249,7 +4465,9 @@ begin
           MovMR(jBX, OFS[L].Reg * 8, jAX);
         end;
         { in an inlined callee: the frame's inline descriptor its frames' (what it calls sees them, InlinedFrame) }
-        if OVFrame[ON[N].PC] >= 0 then
+        { (one that calls nothing, OEmbedQuiet: no descriptor, StackTop as it was) }
+        Quiet := OEmbedQuiet(OOpOf(OIns(ON[N].PC)));
+        if (OVFrame[ON[N].PC] >= 0) and not Quiet then
         begin
           MovRI(jAX, QWord(PtrUInt(OInlDesc(OVFrame[ON[N].PC]))));
           MovMR(jR12, PtrInt(@PFrame(nil)^.Inl), jAX);
@@ -4258,9 +4476,9 @@ begin
         { the continuation: where its slow blocks come back to (JmpPC to the next instruction), the descriptor
           cleared }
         JitNative[ON[N].PC + 1] := JitLen;
-        if OVFrame[ON[N].PC] >= 0 then Mov64MI(jR12, PtrInt(@PFrame(nil)^.Inl), 0);
+        if (OVFrame[ON[N].PC] >= 0) and not Quiet then Mov64MI(jR12, PtrInt(@PFrame(nil)^.Inl), 0);
         { a call it made returned StackTop to the frame's: the inlined callees' registers covered again }
-        ORaiseTop;
+        if not Quiet then ORaiseTop;
       end;
     onLoadKTag:
       begin
@@ -4461,6 +4679,24 @@ begin
   else Result := Max(OPT_FB_MIN, ((OPT_MAX_DEOPTS + 1) * OPT_FB_NODES) div ONCount);
 end;
 
+const OPT_SEEN = 8;
+
+{ an inlined call's guard failed (another closure, another template): the callee it found, for the call at PC of
+  Info's template (a few per call; OInlTargets inlines them behind a test of the template) }
+procedure XOptNoteCallee(Info: POptInfo; PC: Integer; V: TValue);
+var E: Integer; T: Pointer;
+begin
+  if not IsObject(V) or (ObjOf(V)^.OKind <> okFunction) then Exit;
+  T := ObjOf(V)^.Native;
+  for E := 0 to High(Info^.Seen) do
+    if (Info^.Seen[E].At = PC) and (Info^.Seen[E].T = T) then Exit;
+  if Length(Info^.Seen) >= OPT_SEEN then Exit;
+  E := Length(Info^.Seen);
+  SetLength(Info^.Seen, E + 1);
+  Info^.Seen[E].At := PC;
+  Info^.Seen[E].T := T;
+end;
+
 procedure OLeave(FS, FSN, PC, Feedback, EpiAt: Integer);
 var K, L1, L2, L3, S, RPC: Integer; Base: PtrUInt;
 begin
@@ -4493,6 +4729,13 @@ begin
     MovRI(jCX, Cardinal(Feedback));
     MovRI(jR8, QWord(PtrUInt(OVFb[PC])));
     CallAbs(@XOptLogDeopt);
+  end;
+  if OLeaveNoteReg >= 0 then
+  begin
+    MovRI(jDI, QWord(PtrUInt(OInfo)));
+    MovRI(jSI, Cardinal(OLeaveNotePC));
+    MovRM(jDX, jBX, OLeaveNoteReg * 8);
+    CallAbs(@XOptNoteCallee);
   end;
   if Feedback <> 0 then
   begin
@@ -4731,7 +4974,7 @@ end;
 
 { the region's code; nil when it cannot be made }
 function OEmit: Pointer;
-var K, J, B, Epi, RestEpi, ThrowL, G, F: Integer; Labels: array of Integer; GuardAt, ExitAt, FbAt: array of Integer;
+var K, J, B, Epi, RestEpi, ThrowL, G, F: Integer; Labels: array of Integer; GuardAt, ExitAt, FbAt, DoneAt: array of Integer;
   Code: PByte; L1, L2, L3, L4: Integer;
   D: Cardinal; Neg: Boolean; CC, T: Integer;
   { a jump from the block at OOrder[K] to block S, unless S is laid out next }
@@ -4990,8 +5233,16 @@ begin
       if FbAt[K] < 0 then
       begin
         FbAt[K] := JitLen;
+        { an inlined call's guard (the template's own call, not a constructor's): the callee it found recorded }
+        if (ON[G].Op = onInlGuard) and (OGJ[K].Fb in [ofbTagCmp, ofbProp]) and (OSites[ON[G].Imm].Parent < 0) and
+           not OSites[ON[G].Imm].IsNew and not OSites[ON[G].Imm].IsFI then
+        begin
+          OLeaveNoteReg := ON[G].Reg;
+          OLeaveNotePC := OSites[ON[G].Imm].K;
+        end;
         if OGJ[K].Fb = OFB_EXIT then OLeave(ON[G].FS, ON[G].FSN, ON[G].PC, 0, Epi)
         else OLeave(ON[G].FS, ON[G].FSN, ON[G].PC, OGJ[K].Fb, Epi);
+        OLeaveNoteReg := -1;
       end;
       D := Cardinal(FbAt[K] - (OGJ[K].At + 4));
       PCardinal(@JitBuf[OGJ[K].At])^ := D;
@@ -5018,6 +5269,8 @@ begin
     throw exits, its slow blocks' way back }
   SetLength(ExitAt, OVLen + 1);
   for K := 0 to OVLen do ExitAt[K] := -1;
+  SetLength(DoneAt, OVLen + 1);
+  for K := 0 to OVLen do DoneAt[K] := -1;
   for K := 0 to JitFixCount - 1 do
   begin
     T := JitFixes[K].Target;
@@ -5034,6 +5287,19 @@ begin
         OLeave(ON[G].FS, ON[G].FSN, F, 0, Epi);
       end;
       J := ExitAt[F];
+    end
+    else if (T >= 0) and (T <= OVLen) and (OIterDone[T] <> -1) then
+    begin
+      { an embedded opIterNext's done jump: the exit at its target, with the step's frame state (a target that is
+        also an embedded instruction's way on, or two steps', is not told apart: no region) }
+      if (OIterDone[T] < 0) or (JitNative[T] >= 0) or (OEmbedNode[OIterDone[T]] < 0) then Exit;
+      if DoneAt[T] < 0 then
+      begin
+        DoneAt[T] := JitLen;
+        G := OEmbedNode[OIterDone[T]];
+        OLeave(ON[G].FS, ON[G].FSN, T, 0, Epi);
+      end;
+      J := DoneAt[T];
     end
     else
     begin
@@ -5552,12 +5818,20 @@ begin
       begin
         IC := @OVTpl[P]^.ICs[OCU(I)];
         V := OSpecValue(Fr, P, OB_(I), Depth + 1);
-        if not IsObject(V) then Exit;
-        D := OEntryFor(IC, ObjOf(V)^.Shape);
-        if D >= 0 then Result := OHolderSlot(V, OICEntry(IC, D))
-        else if (ObjOf(V)^.Shape = IC^.Poly0.Shape) and (OAccFold(IC) <> nil) then
-          { a trivial getter's (OAccFold): the receiver's property it returns }
-          Result := GetSlot(ObjOf(V), OAccFold(IC)^.TrivGetIC^.Poly0.Slot);
+        if IsObject(V) then
+        begin
+          D := OEntryFor(IC, ObjOf(V)^.Shape);
+          if D >= 0 then Exit(OHolderSlot(V, OICEntry(IC, D)));
+          if (ObjOf(V)^.Shape = IC^.Poly0.Shape) and (OAccFold(IC) <> nil) then
+            { a trivial getter's (OAccFold): the receiver's property it returns }
+            Exit(GetSlot(ObjOf(V), OAccFold(IC)^.TrivGetIC^.Poly0.Slot));
+        end;
+        { the receiver not known (deeper than the walk goes: this.data.getFloat64(...) in a method inlined in a
+          loop over its receivers): the data property every entry names on the prototypes, a native method, when
+          they agree (what reads it as a callee checks it). A function of a template is not taken: inlining one
+          there grows each region that reads it without a receiver to guard (DeltaBlue) }
+        V := OICProtoMethod(IC);
+        if IsObject(V) and (ObjOf(V)^.OKind = okNative) then Result := V;
       end;
     opGetGlobal:
       begin
@@ -5698,8 +5972,10 @@ function OInlEligible(T: PFuncTemplate; ForNew: Boolean): Boolean;
 var Q: Integer;
 begin
   Result := False;
+  { (an arrow reads its this, arguments and new.target through upvalues, never its frame's this register: inlined
+    like a strict function, but never as a constructor) }
   if (T^.CodeLen = 0) or (T^.CodeLen > OPT_INLINE_MAX) or not T^.FastCall or T^.IsGenerator or
-     T^.IsAsync or T^.IsArrow or T^.IsDerived or not T^.NoCaptures or not T^.NoHandlers or
+     T^.IsAsync or (T^.IsArrow and ForNew) or T^.IsDerived or not T^.NoCaptures or not T^.NoHandlers or
      (T^.ArgsReg >= 0) or (T^.RestReg >= 0) or T^.TopLevel then Exit;
   if (T^.FieldInit <> nil) and not ForNew then Exit;
   if ForNew and (T^.FieldInit <> nil) then
@@ -5853,10 +6129,28 @@ begin
 end;
 
 function OInlTarget(Fr: PFrame; K, Par: Integer): PFuncTemplate;
+var W: Integer;
 begin
   Result := nil;
   if (OFb(K) and ofbProp) <> 0 then Exit;
   Result := OInlTargetOf(K, Par, OSpecValue(Fr, K, OA(OIns(K)), 0));
+  { an arrow read from a property is each object's own closure (Richards' this.fn(...), a different task's
+    function on each call): its guard would fail and drop the region, twice, before the call stays a call }
+  if (Result <> nil) and Result^.IsArrow then
+  begin
+    W := OWriterOf(K, OA(OIns(K)));
+    if (W >= 0) and (OOpOf(OIns(W)) in [opGetProp, opGetMethod, opGetElem]) then Result := nil;
+  end;
+end;
+
+{ whether a callee template an inline guard recorded (XOptNoteCallee) can be inlined at the template's own call K
+  (OInlTargetOf's checks that need no closure) }
+function OSeenOk(K: Integer; T: PFuncTemplate): Boolean;
+var I: QWord;
+begin
+  I := OIns(K);
+  Result := (T <> nil) and (T <> OT) and not T^.IsClassCtor and OInlEligible(T, False) and
+    not (not T^.IsStrict and ((OCU(I) and 1) <> 0) and OReadsThis(T)) and (OA(I) + 1 + T^.MaxRegs <= 30000);
 end;
 
 { the templates a method call at virtual PC K runs as its method's polymorphic inline cache tells, each from a
@@ -5867,6 +6161,25 @@ begin
   N := 0;
   { (a failed guard here leaves its target in the cache: the dispatch takes it) }
   if OOpOf(OIns(K)) <> opCall then Exit;
+  { the template's own call whose template guard failed too (ofbProp): the callee the frame holds and those its
+    guards found (XOptNoteCallee), each behind a test of its template; any other callee the baseline's call }
+  if (Par < 0) and (OVRole[K] = 0) and ((OFb(K) and ofbProp) <> 0) and not MultiRealmAny then
+  begin
+    T := OInlTargetOf(K, Par, OSpecValue(OSpecFr, K, OA(OIns(K)), 0));
+    if T <> nil then begin Ts[0] := T; N := 1; end;
+    for E := 0 to High(OInfo^.Seen) do
+    begin
+      if (OInfo^.Seen[E].At <> K) or (N > High(Ts)) then Continue;
+      T := PFuncTemplate(OInfo^.Seen[E].T);
+      if not OSeenOk(K, T) then Continue;
+      Dup := False;
+      for J := 0 to N - 1 do if Ts[J] = T then Dup := True;
+      if Dup then Continue;
+      Ts[N] := T;
+      Inc(N);
+    end;
+    Exit;
+  end;
   W := OWriterOf(K, OA(OIns(K)));
   if W < 0 then Exit;
   I := OIns(W);
@@ -6421,7 +6734,11 @@ begin
   SetLength(OEmbed, OVLen + 1);
   SetLength(OEmbedNode, OVLen + 1);
   SetLength(OTypeofAtom, OVLen + 1);
-  for K := 0 to OVLen do begin OExit[K] := False; OEmbed[K] := False; OEmbedNode[K] := -1; OTypeofAtom[K] := 0; end;
+  SetLength(OIterDone, OVLen + 1);
+  for K := 0 to OVLen do
+  begin
+    OExit[K] := False; OEmbed[K] := False; OEmbedNode[K] := -1; OTypeofAtom[K] := 0; OIterDone[K] := -1;
+  end;
   { each call whose inline caches name a Math native (OCallNative), with one argument: computed inline }
   SetLength(OMathSpec, OVLen + 1);
   SetLength(ODVSpec, OVLen + 1);

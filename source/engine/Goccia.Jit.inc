@@ -48,6 +48,26 @@ var
   JitTaken: Boolean;               { JitInstr compiled the instruction (False: its code is only its exit) }
 
 type
+  { a fix of a generator's direct step (JitEmitDirect): its Target as AddFix's, PC the instruction it is in }
+  TJitDFix = record
+    At, Target, PC: Integer;
+  end;
+  { a yield whose step has a direct copy: Disp the resume entry's jump to its entry (patched once emitted) }
+  TJitDYield = record
+    Y, Disp: Integer;
+  end;
+
+var
+  JitDirect: Boolean = False;      { emitting a generator's direct step: AddFix's fixes go to JitDFix }
+  JitDFix: array of TJitDFix;
+  JitDFixCount: Integer;
+  JitDCurPC: Integer;
+  JitDYield: array of TJitDYield;  { the template's yields with a direct step (JitDirectYields) }
+  JitDYCount: Integer;
+  JitDNormalAt: Integer;           { the resume entry past its dispatch to the direct steps }
+  JitDirectEnv: Integer = -1;      { GOCCIA_JITDIRECT=0 turns the direct steps off (-1 not read yet) }
+
+type
   TJitCodeMapping = record
     Address: Pointer;
     Size: PtrUInt;
@@ -225,6 +245,16 @@ begin JRex(False, Dst, 0, Src); JB($0F); JB($AF); JModRR(Dst, Src); end;
 
 procedure AddFix(Target: Integer);
 begin
+  if JitDirect then
+  begin
+    if JitDFixCount >= Length(JitDFix) then SetLength(JitDFix, JitDFixCount * 2 + 64);
+    JitDFix[JitDFixCount].At := JitLen;
+    JitDFix[JitDFixCount].Target := Target;
+    JitDFix[JitDFixCount].PC := JitDCurPC;
+    Inc(JitDFixCount);
+    JD(0);
+    Exit;
+  end;
   if JitFixCount >= Length(JitFixes) then SetLength(JitFixes, JitFixCount * 2 + 256);
   JitFixes[JitFixCount].At := JitLen;
   JitFixes[JitFixCount].Target := Target;
@@ -758,6 +788,11 @@ begin
 end;
 
 type
+  { a callee an inlined call's guard found: At the call's PC, T the callee's template }
+  TOptSeen = record
+    At: Integer;
+    T: Pointer;
+  end;
   { a template's optimizing tier state (Goccia.Opt.inc) }
   POptInfo = ^TOptInfo;
   TOptInfo = record
@@ -770,6 +805,8 @@ type
     Table: PPtrUInt;               { BaseTable with the optimized regions' entries, nil when none }
     Tried: array of Byte;          { per region entry: 1 optimized, 2 not }
     Feedback: PByte;               { per instruction: the guards that failed there (the template's OptFb) }
+    Seen: array of TOptSeen;       { the callees an inlined call's guard found instead (XOptNoteCallee): a few; the
+                                     region's dispatch inlines them }
   end;
 
 var
@@ -5792,6 +5829,13 @@ begin
   MR := T^.MaxRegs;
   if (MR <= 0) or (MR > MAX_RESUME_REGS) then Exit;
   Result := JitLen;
+  { a suspension at a yield whose step has a direct copy (JitEmitDirect): that first (its jump patched there) }
+  for K := 0 to JitDYCount - 1 do
+  begin
+    JB($81); JMem(7, jAX, PtrInt(@PObj(nil)^.Pad)); JD(Cardinal(JitDYield[K].Y + 1));   { cmp dword [rax + Pad] }
+    JitDYield[K].Disp := JccFwd(ccE);
+  end;
+  JitDNormalAt := JitLen;
   NFail := 0;
   { the checks (nothing changed yet): an entry at its suspension (r10), room on the value stack (r9 Base, the old
     top), a free frame, the JIT depth, the machine stack (the code's prologue and the stub's pushes below rsp) }
@@ -6609,6 +6653,234 @@ begin
   PatchHere(L4);
 end;
 
+const
+  JIT_DIRECT_LIMIT = 4096;         { a direct step's bail counter past which its yield resumes the usual way }
+  JIT_DIRECT_BAIL = 64;            { what a bail adds to it (a step done takes 1 off) }
+
+{ whether the step of generator T from its yield at Y (its code from Y + 1 up to the yields it reaches) runs on its
+  registers alone: moves, constants, int and double arithmetic and compares, jumps, yields whose registers are
+  within MaxRegs, and returns (where the step bails). InSet: its instructions }
+function JitDirectStep(T: PFuncTemplate; Y: Integer; var InSet: array of Boolean): Boolean;
+var Work: array of Integer; NW, P: Integer; I: QWord;
+begin
+  Result := False;
+  for P := 0 to T^.CodeLen - 1 do InSet[P] := False;
+  SetLength(Work, 2 * T^.CodeLen + 2);
+  Work[0] := Y + 1;
+  NW := 1;
+  while NW > 0 do
+  begin
+    Dec(NW);
+    P := Work[NW];
+    if (P < 0) or (P >= T^.CodeLen) then Exit;
+    if InSet[P] then Continue;
+    InSet[P] := True;
+    I := T^.Code[P];
+    case InsOp(I) of
+      opNop, opMov, opLoadI, opLoadUndef, opLoadNull, opLoadHole, opLoadTrue, opLoadFalse, opAddI, opSubI, opIncI, opAdd, opSub,
+      opMul, opLt, opLe, opGt, opGe:
+        begin
+          Work[NW] := P + 1;
+          Inc(NW);
+        end;
+      opJT, opJF, opJNLt, opJNLe, opJNGt, opJNGe:
+        begin
+          Work[NW] := P + 1;
+          Work[NW + 1] := P + 1 + Integer(SarInt64(Int64(I), 40));
+          Inc(NW, 2);
+        end;
+      opJmp:
+        begin
+          Work[NW] := P + 1 + Integer(SarInt64(Int64(I), 40));
+          Inc(NW);
+        end;
+      opYield:
+        if (Integer((I shr 8) and $FFFF) >= T^.MaxRegs) or (Integer((I shr 24) and $FFFF) >= T^.MaxRegs) then Exit;
+      opRet, opRetUndef: ;
+    else Exit;
+    end;
+  end;
+  Result := True;
+end;
+
+{ generator T's yields whose step has a direct copy (JitDirectStep), in JitDYield: a template whose suspensions
+  save no handlers and reopen no upvalues, whose registers JitEmitResume copies }
+procedure JitDirectYields(T: PFuncTemplate);
+var Y: Integer; InSet: array of Boolean;
+begin
+  JitDYCount := 0;
+  if JitDirectEnv < 0 then
+    if GetEnvironmentVariable('GOCCIA_JITDIRECT') = '0' then JitDirectEnv := 0 else JitDirectEnv := 1;
+  if (JitDirectEnv = 0) or not T^.IsGenerator or T^.IsAsync or not T^.NoHandlers or not T^.NoCaptures or
+     (T^.MaxRegs <= 0) or (T^.MaxRegs > 64) then Exit;
+  SetLength(InSet, T^.CodeLen);
+  for Y := 0 to T^.CodeLen - 1 do
+    if (InsOp(T^.Code[Y]) = opYield) and JitDirectStep(T, Y, InSet) then
+    begin
+      if JitDYCount >= Length(JitDYield) then SetLength(JitDYield, JitDYCount * 2 + 4);
+      JitDYield[JitDYCount].Y := Y;
+      JitDYield[JitDYCount].Disp := -1;
+      Inc(JitDYCount);
+    end;
+end;
+
+{ the direct step's registers' callee-saved part off the stack: pop r14; pop r13; pop rbp; pop r12; pop rbx }
+procedure JitDirectPop;
+begin
+  JB($41); JB($5E); JB($41); JB($5D); JB($5D); JB($41); JB($5C); JB($5B);
+end;
+
+{ generator T's direct steps (JitDirectYields), past its code. The resume entry (JitEmitResume) jumps to one for a
+  suspension at its yield: there the step runs on the generator's state array itself (rbx its Data, r12 the
+  generator's object): no frame, no registers copied in or out. Its code is the template's own instructions
+  (JitInstr0, no slow paths: each failed guard, a return, the back edge's poll, a jump out of the step) up to a
+  yield, which puts the value in the stepping frame's R[A], the suspension's words and PC, and gives -5 as
+  JitYieldFast does. A bail at PC leaves the generator suspended there, as the step's writes left its registers
+  (all of them live, no resume register), and gives -6: JitGenStepStub's usual path resumes it there. Each bail
+  counts, except at a return; past JIT_DIRECT_LIMIT the yield resumes the usual way }
+procedure JitEmitDirect(T: PFuncTemplate; Table: PPtrUInt);
+var K, P, J, MR, RC, VR, Tg, Target, L: Integer; InSet: array of Boolean; DNative, BailAt: array of Integer;
+  I: QWord; SavedInfo: POptInfo; SavedSlow: Pointer; D: Cardinal; Ctr: PInteger;
+begin
+  MR := T^.MaxRegs;
+  SetLength(InSet, T^.CodeLen);
+  SetLength(DNative, T^.CodeLen);
+  SetLength(BailAt, T^.CodeLen);
+  for K := 0 to JitDYCount - 1 do
+  begin
+    JitDirectStep(T, JitDYield[K].Y, InSet);
+    for P := 0 to T^.CodeLen - 1 do
+    begin
+      DNative[P] := -1;
+      BailAt[P] := -1;
+    end;
+    Ctr := PInteger(@Table[T^.CodeLen + K]);
+    JitDFixCount := 0;
+    { the entry (rax the generator's object, rdi Fr, esi A, as the resume entry has them): past the bail limit,
+      or a state array that is old and not remembered (its stores would owe a write barrier), the usual resume }
+    PatchHere(JitDYield[K].Disp);
+    MovRI(jCX, QWord(PtrUInt(Ctr)));
+    JB($81); JMem(7, jCX, 0); JD(JIT_DIRECT_LIMIT);                { cmp dword [rcx], LIMIT }
+    JB($0F); JB($83); JD(Cardinal(JitDNormalAt - (JitLen + 4)));  { jae the usual resume }
+    MovRM(jDX, jAX, PtrInt(@PObj(nil)^.Aux2));
+    MovRI(jR11, PTR_MASK);
+    AluRR($21, jDX, jR11, True);
+    MovzxBRM(jCX, jDX, PtrInt(@PValueArray(nil)^.Hdr.Flags));
+    AluRI(4, jCX, cfOld or cfRemembered, False);
+    AluRI(7, jCX, cfOld, False);
+    JB($0F); JB($84); JD(Cardinal(JitDNormalAt - (JitLen + 4)));  { je the usual resume }
+    { push rbx; push r12; push rbp; push r13; push r14 (as the code's prologue); rbx the registers, r12 the
+      generator, r13 the pointer tag, ebp 2 (a generator step) }
+    JB($53); JB($41); JB($54); JB($55); JB($41); JB($55); JB($41); JB($56);
+    LeaRM(jBX, jDX, PtrInt(@PValueArray(nil)^.Data));
+    MovRR(jR12, jAX);
+    MovRI(jR13, QWord(TAG_PTR_HI) shl 48);
+    MovRI(jBP, 2);
+    { the resumed yield's register undefined (a for-of's step sends nothing) }
+    RC := Integer((T^.Code[JitDYield[K].Y] shr 8) and $FFFF);
+    MovRI(jAX, VUndefined);
+    MovMR(jBX, RC * 8, jAX);
+    JitDirect := True;
+    SavedInfo := JitInfo;
+    SavedSlow := JitSlow;
+    JitInfo := nil;
+    JitSlow := nil;
+    JitDCurPC := JitDYield[K].Y;
+    JmpPC(JitDYield[K].Y + 1);
+    for P := 0 to T^.CodeLen - 1 do
+    begin
+      if not InSet[P] then Continue;
+      DNative[P] := JitLen;
+      JitDCurPC := P;
+      I := T^.Code[P];
+      case InsOp(I) of
+        opYield:
+          begin
+            { the value into the stepping frame's R[A] (Fr and A in the stub's slots, past the five pushes) }
+            VR := Integer((I shr 24) and $FFFF);
+            RC := Integer((I shr 8) and $FFFF);
+            MovRM(jSI, jBX, VR * 8);
+            MovRM(jDX, jSP, 40 + 40);
+            MovsxdRM(jCX, jDX, PtrInt(@PFrame(nil)^.Base));
+            MovsxdRM(jDX, jSP, 40 + 32);
+            AluRR($01, jCX, jDX, True);
+            MovRFs(jAX, JitFsVStack);
+            MovMRIdx(jAX, jCX, 0, jSI);
+            { the suspension's words (as JitYieldFast's: its resume register, every register live, no handlers,
+              no upvalues) and its PC }
+            MovRI(jAX, MkInt(RC));
+            MovMR(jBX, MR * 8, jAX);
+            MovRI(jAX, MkInt(MR));
+            MovMR(jBX, (MR + 1) * 8, jAX);
+            MovRI(jAX, MkInt(0));
+            MovMR(jBX, (MR + 2) * 8, jAX);
+            MovMR(jBX, (MR + 3) * 8, jAX);
+            Mov32MI(jR12, PtrInt(@PObj(nil)^.Pad), P + 1);
+            { the stub's -5 restores StackTop from its slot and takes a level off JitDepth: both as they were }
+            Mov32RFs(jCX, JitFsStackTop);
+            MovMR(jSP, 40 + 8, jCX);
+            JB($64); JB($83); JB($04); JB($25); JD(Cardinal(JitFsJitDepth)); JB(1);   { add dword fs:[JitDepth], 1 }
+            { a step done: the bail counter down }
+            MovRI(jCX, QWord(PtrUInt(Ctr)));
+            JB($83); JMem(7, jCX, 0); JB(0);                         { cmp dword [rcx], 0 }
+            L := JccFwd(ccE);
+            JB($83); JMem(5, jCX, 0); JB(1);                         { sub dword [rcx], 1 }
+            PatchHere(L);
+            JitDirectPop;
+            MovRI(jAX, $FFFFFFFB);
+            JB($C3);
+          end;
+        opRet, opRetUndef: JmpExit(P);
+      else
+        begin
+          if JitBackJump(I) then JitPollExit(P);
+          JitSlowCount := 0;
+          JitInstr0(T, P, I);
+        end;
+      end;
+    end;
+    JitDirect := False;
+    JitInfo := SavedInfo;
+    JitSlow := SavedSlow;
+    { the fixes: a jump within the step to its copy; any other (an exit, a jump out, the epilogue) to the bail at
+      its PC }
+    for J := 0 to JitDFixCount - 1 do
+    begin
+      Tg := JitDFix[J].Target;
+      if (Tg >= 0) and (Tg < T^.CodeLen) and (DNative[Tg] >= 0) then Target := DNative[Tg]
+      else
+      begin
+        if (Tg >= 0) and (Tg < T^.CodeLen) then P := Tg
+        else if (Tg < 0) and (-1 - Tg < T^.CodeLen) then P := -1 - Tg
+        else P := JitDFix[J].PC;
+        if BailAt[P] < 0 then
+        begin
+          BailAt[P] := JitLen;
+          Mov32MI(jR12, PtrInt(@PObj(nil)^.Pad), P);
+          MovRI(jAX, MkInt(-1));
+          MovMR(jBX, MR * 8, jAX);
+          MovRI(jAX, MkInt(MR));
+          MovMR(jBX, (MR + 1) * 8, jAX);
+          { a return ends the generator as it should: no failed guard, so no count }
+          if not (InsOp(T^.Code[P]) in [opRet, opRetUndef]) then
+          begin
+            MovRI(jCX, QWord(PtrUInt(Ctr)));
+            JB($81); JMem(0, jCX, 0); JD(JIT_DIRECT_BAIL);           { add dword [rcx], BAIL }
+          end;
+          JitDirectPop;
+          MovRI(jAX, $FFFFFFFA);
+          JB($C3);
+        end;
+        Target := BailAt[P];
+      end;
+      D := Cardinal(Target - (JitDFix[J].At + 4));
+      JitBuf[JitDFix[J].At] := D and $FF; JitBuf[JitDFix[J].At + 1] := (D shr 8) and $FF;
+      JitBuf[JitDFix[J].At + 2] := (D shr 16) and $FF; JitBuf[JitDFix[J].At + 3] := D shr 24;
+    end;
+    JitDFixCount := 0;
+  end;
+end;
+
 procedure JitCompile(T: PFuncTemplate);
 var PC, I, Exit0, Throw0, Target, L1, L2, L3, ProlOff, F, K, LEnter, EnterOff, ResumeOff: Integer; Code: PByte;
   Table: PPtrUInt; D: Cardinal;
@@ -6638,9 +6910,12 @@ begin
   SetLength(JitNative, T^.CodeLen);
   SetLength(JitExitOf, T^.CodeLen);
   for PC := 0 to T^.CodeLen - 1 do JitExitOf[PC] := -1;
-  Table := GetMem(T^.CodeLen * SizeOf(PtrUInt));
+  { the entry table, and past its CodeLen entries a bail counter (zero) for each direct step: freed with it }
+  JitDirectYields(T);
+  Table := GetMem((T^.CodeLen + JitDYCount) * SizeOf(PtrUInt));
+  for K := 0 to JitDYCount - 1 do Table[T^.CodeLen + K] := 0;
   Info := nil;
-  if (OptEnabled = 1) and T^.NoHandlers and not T^.Trusting and OptCapturesOk(T) and not T^.IsAsync and
+  if (OptEnabled = 1) and not T^.Trusting and OptCapturesOk(T) and not T^.IsAsync and
      (T^.ArgsReg < 0) and (T^.RestReg < 0) and not T^.TopLevel and OptPromising(T) then
   begin
     New(Info);
@@ -6678,6 +6953,7 @@ begin
   JB($FF); JB($E6);                              { jmp rsi }
   { a generator's resume entry for JitGenStepStub (past the prologue's jump: nothing falls into it) }
   if T^.IsGenerator then ResumeOff := JitEmitResume(T) else ResumeOff := -1;
+  if ResumeOff < 0 then JitDYCount := 0;
   SetLength(JitTakenAt, T^.CodeLen);
   { the loop headers (back edges' targets): entered from before the loop, the code goes into an optimized region
     there through the template's optimized table, so a loop's region runs on each call, not only once a count
@@ -6727,6 +7003,7 @@ begin
   end;
   { past the end (never reached: the last instruction is a return) }
   JmpExit(T^.CodeLen - 1);
+  if JitDYCount > 0 then JitEmitDirect(T, Table);
   JitEmitDeferred(T);
   { the exits: eax the PC the interpreter runs; the epilogue }
   Exit0 := JitLen;
