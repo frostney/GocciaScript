@@ -34,7 +34,6 @@
   const StringPrototypeToLowerCase = uncurryThis(String.prototype.toLowerCase);
   const StringPrototypeToUpperCase = uncurryThis(String.prototype.toUpperCase);
   const StringPrototypeToWellFormed = uncurryThis(String.prototype.toWellFormed);
-  const StringPrototypeCharCodeAt = uncurryThis(String.prototype.charCodeAt);
   const StringPrototypeSlice = uncurryThis(String.prototype.slice);
   const DateNow = Date.now;
   const ArrayPrototypeSort = uncurryThis(Array.prototype.sort);
@@ -278,13 +277,13 @@
   const TOKEN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
   // a header value without its leading and trailing HTTP whitespace
   const isHTTPSpace = (c) => c === '\t' || c === '\n' || c === '\r' || c === ' ';
-  const isHTTPSpaceCode = (c) => c === 0x09 || c === 0x0a || c === 0x0d || c === 0x20;
   const normalizeValue = (value) => {
     const v = String(value);
     let a = 0, b = v.length;
-    while (a < b && isHTTPSpaceCode(StringPrototypeCharCodeAt(v, a))) a++;
-    while (b > a && isHTTPSpaceCode(StringPrototypeCharCodeAt(v, b - 1))) b--;
-    // the slice of a long value shares v's characters instead of copying them, so it keeps v alive
+    while (a < b && isHTTPSpace(v[a])) a++;
+    while (b > a && isHTTPSpace(v[b - 1])) b--;
+    // Not copied here. The engine's slice shares v's characters when v is one flat string and at least 32 are kept,
+    // so such a value keeps all of v alive: one trimmed out of megabytes of whitespace holds them.
     return a === 0 && b === v.length ? v : StringPrototypeSlice(v, a, b);
   };
   // Web IDL ByteString: ToString (a Symbol is a TypeError), then every code unit at most U+00FF. The scan is the
@@ -730,6 +729,7 @@
   // WHATWG Fetch, the data: URL processor, and the MIME type parser and serializer of WHATWG MIME Sniffing
   const urlProtocol = uncurryThis(getter(G.URL.prototype, 'protocol'));
   const atobFn = G.atob, StringFromCharCode = String.fromCharCode;
+  const StringPrototypeCharCodeAt = uncurryThis(String.prototype.charCodeAt);
   const isASCIISpace = (c) => c === '\t' || c === '\n' || c === '\f' || c === '\r' || c === ' ';
   // The checks below loop over code units rather than run a RegExp, whose match would replace the script's
   // RegExp.$1 and lastMatch.

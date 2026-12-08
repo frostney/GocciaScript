@@ -11003,10 +11003,11 @@ await section("Runner: an aborted fetch frees its slot at once, so requests queu
 // or, when they were reservations', the allocation error (ADR 0210).
 // Each request whose reservation is refused is rejected on its own, so a script
 // that keeps issuing requests reaches the eighth.
+const REFUSED_RESERVATION = /An allocation of \d+ bytes does not fit under the memory limit of \d+ bytes/;
 function refusedByMemoryLimit(out: string): boolean {
   return (out.includes("RangeError") && out.includes("memory limit")) ||
     /Live heap of \d+ bytes exceeds the memory limit of \d+ bytes/.test(out) ||
-    /An allocation of \d+ bytes does not fit under the memory limit of \d+ bytes/.test(out);
+    REFUSED_RESERVATION.test(out);
 }
 
 async function runFetchScript(tmp: string, name: string, lines: string[], extra: string[] = []) {
@@ -11047,7 +11048,7 @@ await section("Runner: the run's deadline ends a run whose requests are waiting 
 await section("Runner: a waiting request's storage counts against --max-memory...", async () => {
   // 2000 requests with a 64 KiB header each wait behind 16 that never get an
   // answer. Their host-side copies (~256 MiB) are charged against the limit, so
-  // the run fails with the memory RangeError instead of growing without bound.
+  // the run ends with the memory-limit error instead of growing without bound.
   const silent = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
   const tmp = makeNativeTmp();
   try {
@@ -11097,7 +11098,7 @@ await section("Runner: a waiting request is charged for its URL as percent-encod
     );
     // The refusal is the request's own reservation, and the eighth in a row ends the run (ADR 0210) while the
     // loop is still making calls: 200 requests would need about 69 MiB.
-    if (exitCode === 0 || !/An allocation of \d+ bytes does not fit under the memory limit of \d+ bytes/.test(out))
+    if (exitCode === 0 || !REFUSED_RESERVATION.test(out))
       throw new Error(`the waiting requests' encoded URLs should exhaust --max-memory (exit ${exitCode}):\n${out}`);
     if (containsLine(out, "loop-done"))
       throw new Error(`the eighth refused reservation should end the run before all 200 calls are made:\n${out}`);
@@ -11106,6 +11107,15 @@ await section("Runner: a waiting request is charged for its URL as percent-encod
     clean(tmp);
   }
 });
+
+/** Runs `script` with --output=json and returns the bytes the whole run allocated (-1 when the JSON has none);
+ *  throws with `what` when the run does not exit 0. */
+function allocatedDuringRun(script: string, what: string): number {
+  const run = Bun.spawnSync([resolve(RUNNER), "--output=json", script], { stdout: "pipe", stderr: "pipe", timeout: 30_000 });
+  if (run.exitCode !== 0)
+    throw new Error(`${what} (exit ${run.exitCode}):\n${run.stdout.toString()}${run.stderr.toString()}`);
+  return JSON.parse(run.stdout.toString()).memory?.gc?.allocatedDuringRunBytes ?? -1;
+}
 
 await section("Runner: a fetch of a network URL builds no URL object to read its scheme...", async () => {
   // fetch reads the scheme from the string and builds a URL object only for a data: URL. Before #2737 every call
@@ -11122,10 +11132,7 @@ await section("Runner: a fetch of a network URL builds no URL object to read its
         "",
       ].join("\n"),
     );
-    const run = Bun.spawnSync([resolve(RUNNER), "--output=json", script], { stdout: "pipe", stderr: "pipe", timeout: 30_000 });
-    if (run.exitCode !== 0)
-      throw new Error(`the refused fetches should be caught (exit ${run.exitCode}):\n${run.stdout.toString()}${run.stderr.toString()}`);
-    const allocated: number = JSON.parse(run.stdout.toString()).memory?.gc?.allocatedDuringRunBytes ?? -1;
+    const allocated = allocatedDuringRun(script, "the refused fetches should be caught");
     if (allocated < 0 || allocated >= 2 * 1024 * 1024)
       throw new Error(`twenty refused fetches should allocate less than 2 MiB, got allocatedDuringRunBytes=${allocated}`);
   } finally {
@@ -11136,8 +11143,10 @@ await section("Runner: a fetch of a network URL builds no URL object to read its
 await section("Runner: Headers does not copy a large header value character by character...", async () => {
   // normalizeValue returns the string directly when there is no surrounding HTTP whitespace, and slices it otherwise.
   // Before #2847 it copied every character in a loop, allocating about 2.3 MiB of string views and buffers per
-  // 64 KiB value (about 186 MiB for these 80 values, against about 1 MiB now). A record and a sequence init are
-  // converted by different code before the shared fill, so both are measured.
+  // 64 KiB value (about 186 MiB for these 80 values; the whole run allocates about 1 MiB now). A record and a
+  // sequence init are converted by different code before the shared fill, so both are measured. The padded value
+  // is one flat string (JSON.parse), whose slice shares its characters: one built by concatenation is still copied
+  // by the engine's substring (#2855), and 40 of those would not fit the bound.
   const tmp = makeNativeTmp();
   try {
     const script = join(tmp, "headers-no-char-copy.js");
@@ -11156,24 +11165,22 @@ await section("Runner: Headers does not copy a large header value character by c
         "",
       ].join("\n"),
     );
-    const run = Bun.spawnSync([resolve(RUNNER), "--output=json", script], { stdout: "pipe", stderr: "pipe", timeout: 30_000 });
-    if (run.exitCode !== 0)
-      throw new Error(`Headers normalization should succeed (exit ${run.exitCode}):\n${run.stdout.toString()}${run.stderr.toString()}`);
-    const allocated: number = JSON.parse(run.stdout.toString()).memory?.gc?.allocatedDuringRunBytes ?? -1;
+    const allocated = allocatedDuringRun(script, "Headers normalization should succeed");
     if (allocated < 0 || allocated >= 2 * 1024 * 1024)
-      throw new Error(`eighty 64 KiB header values should allocate less than 2 MiB, got allocatedDuringRunBytes=${allocated}`);
+      throw new Error(`a run with eighty 64 KiB header values should allocate less than 2 MiB in all, got allocatedDuringRunBytes=${allocated}`);
   } finally {
     clean(tmp);
   }
 });
 
 await section("Runner: refused fetches with a large plain header value end at the memory limit...", async () => {
-  // A refused fetch() counts toward the eight refusals in a row that end a run (ADR 0210) only when what is refused
-  // is a reservation made at a full heap. Before #2847 normalizeValue's per-character copy took the heap over the
-  // limit first: the call was refused at the next safe point, and the collection that freed the copy started the
-  // count again (ADR 0185), so this loop made all 300 calls and then waited on the accepted requests until
-  // --timeout. A plain value is no longer copied, so the request's own reservation is what is refused, and the
-  // eighth ends the run.
+  // A run ends at the eighth refusal in a row, of either kind, and a row starts again when a refusal, or a later
+  // collection that ends within the limit, leaves less live than the last refusal did (ADR 0210). Before #2847
+  // normalizeValue's per-character copy took the heap over the limit: each call was refused at the next safe point,
+  // and the collection after it, which freed that copy, left less and started the row again. Traced on that code,
+  // this loop got 190 refusals and never two in a row, made all 300 calls and then waited on the accepted requests
+  // until --timeout. A plain value is no longer copied: what is refused is the request's own reservation, the call
+  // leaves nothing behind for a collection to free, and the eighth refusal ends the run.
   const silent = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
   const tmp = makeNativeTmp();
   try {
@@ -11191,8 +11198,8 @@ await section("Runner: refused fetches with a large plain header value end at th
       ],
       ["--max-memory=16MiB", "--timeout=20s"],
     );
-    if (exitCode === 0 || !refusedByMemoryLimit(out))
-      throw new Error(`repeated refused fetches with a large header should end at --max-memory (exit ${exitCode}):\n${out}`);
+    if (exitCode === 0 || !REFUSED_RESERVATION.test(out))
+      throw new Error(`the eighth refused reservation should end the run at --max-memory (exit ${exitCode}):\n${out}`);
     if (containsLine(out, "loop-done"))
       throw new Error(`the eighth refusal should end the run before all 300 calls are made:\n${out}`);
   } finally {

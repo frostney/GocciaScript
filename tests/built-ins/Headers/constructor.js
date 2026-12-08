@@ -93,12 +93,20 @@ describe("Headers constructor", () => {
     expect(h.get("x-big")).toBe(core);
   });
 
+  test("trims a large header value that is one flat string", () => {
+    // JSON.parse returns one flat string, whose slice shares its characters; a template literal is built by
+    // concatenation, and its slice is a copy
+    const core = "v".repeat(64 * 1024);
+    const h = new Headers({ "X-Flat": JSON.parse(`"  ${core}  "`) });
+    expect(h.get("x-flat")).toBe(core);
+  });
+
   test("normalizes an all-HTTP-whitespace header value to the empty string", () => {
     const h = new Headers({ "X-Empty": " \t\r\n \t " });
     expect(h.get("x-empty")).toBe("");
   });
 
-  test("preserves non-HTTP whitespace characters around a large header value", () => {
+  test("preserves non-HTTP whitespace characters around a header value", () => {
     const value = `\f${"v".repeat(1024)}\xa0`;
     const h = new Headers({ "X-Keep": ` \t${value}\t ` });
     expect(h.get("x-keep")).toBe(value);
@@ -122,8 +130,11 @@ describe("Headers constructor", () => {
     expect(h.get("x-pad")).toBe(core);
   });
 
-  test("throws TypeError for a name or a value that is not a ByteString in a sequence init", () => {
+  test("throws TypeError for a value that is not a ByteString in a sequence init", () => {
     expect(() => new Headers([["X-One", "\u0100"]])).toThrow(TypeError);
+  });
+
+  test("throws TypeError for a name that is not a ByteString in a sequence init", () => {
     expect(() => new Headers([["X-\u0100", "1"]])).toThrow(TypeError);
   });
 
