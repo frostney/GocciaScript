@@ -600,7 +600,7 @@ var
   Opts: TGocciaParserOptions; Ok, TestMode, EndOfOptions, HasFile, HasEq: Boolean; EntryProfile: TLangProfile; MaxMem, TimeoutMs, MaxInstr, MaxStack: Int64; SizeErr, FileName, Arg, OptName, OptVal: string; OptId: TMainOptionId; S: TValue; I, OptIdx, NTokens: Integer; T0, T1, T2, T3, T4, H0, H1: QWord;
 begin
   SetExceptionMask([exInvalidOp, exDenormalized, exZeroDivide, exOverflow, exUnderflow, exPrecision]);
-  if (ParamCount >= 1) and (ParamStr(1) = '--test262') then begin RunTest262Host; Halt(0); end;
+  if ParamStr(1) = '--test262' then begin RunTest262Host; Halt(0); end;
   FileName := '';
   HasFile := False;
   EndOfOptions := False;

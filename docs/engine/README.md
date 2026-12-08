@@ -41,13 +41,15 @@ can still run, which is open and has no build check ([Working rules](#working-ru
 ./build.pas --prod engine             # build/engine/goccia
 sh scripts/engine/build.sh            # the same, logged to build/engine/build.log
 build/engine/goccia file.js           # run a script (always a Script; modules run through --test and the test262 host)
-build/engine/goccia --help            # list the options (-h too); -- ends them, for a file whose name starts with -
+build/engine/goccia --help            # list the options (-h too)
 build/engine/goccia --test262 --help  # list the test262 host's options
 ```
 
 Unknown options, values on boolean flags, missing option values, empty file arguments, and multiple file arguments exit
 with status `2` and print the error and usage line to stderr before running anything; `--` marks the end of options so
-files whose names start with `-` can still be run. `scripts/engine/cli-options-test.sh` checks every option and refusal.
+files whose names start with `-` can still be run. On Windows the binary never receives an empty argument: the compiler
+runtime that splits the command line makes an argument only once it has a character for it, and reads `""` as one quote
+character. `scripts/engine/cli-options-test.sh` checks every refusal and that each option is still accepted.
 
 The `goccia` target turns each JS prelude into a Pascal include under `build/engine/gen`, then builds in two stages:
 the first binary compiles the preludes and writes their bytecode, the second embeds it. It always compiles
@@ -540,7 +542,7 @@ holds the expected lines.
 `.github/workflows/engine.yml` runs part of this in CI on every pull request and on pushes to `main` and `feat/g2-**`,
 with the FPC build `toolchain.lock` pins, as the rest of CI. On Linux x86-64 three jobs build what they run: GocciaTestRunner over
 `tests/` with `--heap-snapshots` and again with the JIT (`--jobs=1 --timeout=0`, so each file's hot code can reach the
-compiled tiers), GocciaTest262Runner over the pinned test262 twice on two runners side by side (the JIT at its default threshold, and at `GOCCIA_JIT_HOT=1`, where every run compiles what it calls), and the limits test, both
+compiled tiers), GocciaTest262Runner over the pinned test262 twice on two runners side by side (the JIT at its default threshold, and at `GOCCIA_JIT_HOT=1`, where every run compiles what it calls), and the limits test, the HTML-like comments test, the command-line options test, both
 bytecode-file tests and a 1,000-case grammar fuzz campaign. `platform-build` builds GocciaTestRunner for
 macOS and Linux on aarch64, x86-64 macOS and the two Windows targets, and `platform-test` runs `tests/` on each target's own runner.
 For i386-win32 it also builds the engine and runs the `scripts/engine/regress/` scripts its step lists with a 16 KB

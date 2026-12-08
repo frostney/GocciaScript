@@ -24,6 +24,7 @@ printf 'console.log("a-ran");\n' > "$D/a.js"
 printf 'console.log("b-ran");\n' > "$D/b.js"
 printf 'console.log("dash-ran");\n' > "$D/-dash.js"
 printf 'console.log("ddash-ran");\n' > "$D/--ddash.js"
+printf '(typeof print === "function" ? print : console.log)("ddash-file-ran");\n' > "$D/--"
 printf 'const r = new ShadowRealm(); console.log("sr=" + r.evaluate("1 + 2"));\n' > "$D/sr.js"
 printf 'test("ok", () => { expect(1 + 1).toBe(2); });\n' > "$D/t.js"
 printf 'let y = 1; console.log(2 <!--y\n);\n' > "$D/annexb.js"
@@ -78,9 +79,9 @@ check_refusal() {
   pass_case "$name"
 }
 
-# check_usage_only NAME USAGE -- ARGS...
-# Expects exit 2, empty stdout, stderr equals USAGE.
-check_usage_only() {
+# check_stderr_line NAME LINE -- ARGS...
+# Expects exit 2, empty stdout, and stderr equal to LINE alone (the usage line, or the message for a bad option value).
+check_stderr_line() {
   local name=$1 usage=$2
   shift 2
   [ "${1:-}" = "--" ] && shift
@@ -112,7 +113,9 @@ check_ok() {
   pass_case "$name"
 }
 
-# --- Main mode: refusals (each fails on main; no-args and only-option-no-file already exited 2 there and fail only on the updated usage line) ---
+# --- Main mode: refusals (each fails on main; five already exited 2 there and fail only on standard error: no-args and
+# only-option-no-file on the updated usage line, empty-arg-alone, empty-arg-after-file and empty-arg-after-ddash on the
+# error line they now print before it) ---
 check_refusal unknown-long-before-file "$MAIN_USAGE" "Error: Unknown option: --nonsense-flag" -- --nonsense-flag a.js
 check_refusal misspelt-gc-verify "$MAIN_USAGE" "Error: Unknown option: --gc-verfy" -- --gc-verfy a.js
 check_refusal misspelt-max-memory "$MAIN_USAGE" "Error: Unknown option: --max-memroy=1k" -- --max-memroy=1k a.js
@@ -139,13 +142,15 @@ check_refusal two-files-empty-first "$MAIN_USAGE" "Error: Empty file argument" -
 check_refusal empty-arg-after-file "$MAIN_USAGE" "Error: Empty file argument" -- a.js ""
 check_refusal empty-arg-after-ddash "$MAIN_USAGE" "Error: Empty file argument" -- -- ""
 check_refusal dash-file-without-ddash "$MAIN_USAGE" "Error: Unknown option: -dash.js" -- -dash.js
-check_usage_only no-args "$MAIN_USAGE" --
-check_usage_only only-option-no-file "$MAIN_USAGE" -- --gc-verify
-check_usage_only ddash-no-file "$MAIN_USAGE" -- --
+check_stderr_line no-args "$MAIN_USAGE" --
+check_stderr_line only-option-no-file "$MAIN_USAGE" -- --gc-verify
+check_stderr_line ddash-no-file "$MAIN_USAGE" -- --
 
-# --- Main mode: -- end-of-options (both also pass on main, which treated -- as a file name and kept the last argument) ---
+# --- Main mode: -- end-of-options (all three also pass on main, which treated -- as a file name and kept the last
+# argument). Only the first -- ends the options: a second one is a file name. ---
 check_ok ddash-allows-dash-file "dash-ran" -- -- -dash.js
 check_ok ddash-allows-double-dash-file "ddash-ran" -- -- --ddash.js
+check_ok ddash-second-is-file "ddash-file-ran" -- -- --
 
 # --- Main mode: --help and -h ---
 check_main_help() {
@@ -175,7 +180,8 @@ check_main_help() {
 check_main_help main-help-long --help
 check_main_help main-help-short -h
 
-# --- --test262 mode: refusals, -- and help (each fails on main except t262-ddash-allows-dash-file, which passes there because main treated -- as a file name and kept the last argument) ---
+# --- --test262 mode: refusals, -- and help (each fails on main except t262-ddash-allows-dash-file and
+# t262-ddash-second-is-file, which pass there because main treated -- as a file name and kept the last argument) ---
 check_refusal t262-unknown-long "$T262_USAGE" "Error: Unknown option: --bogus" -- --test262 --bogus t262.js
 check_refusal t262-unknown-short "$T262_USAGE" "Error: Unknown option: -x" -- --test262 -x t262.js
 check_refusal t262-duplicate-test262 "$T262_USAGE" "Error: Unknown option: --test262" -- --test262 --test262 t262.js
@@ -188,10 +194,11 @@ check_refusal t262-two-files "$T262_USAGE" "Error: Unexpected file argument: t26
 check_refusal t262-empty-arg-alone "$T262_USAGE" "Error: Empty file argument" -- --test262 ""
 check_refusal t262-empty-arg-before-file "$T262_USAGE" "Error: Empty file argument" -- --test262 "" t262.js
 check_refusal t262-dash-file-without-ddash "$T262_USAGE" "Error: Unknown option: -t262.js" -- --test262 -t262.js
-check_usage_only t262-no-file "$T262_USAGE" -- --test262
-check_usage_only t262-only-strict-no-file "$T262_USAGE" -- --test262 --strict
-check_usage_only t262-ddash-no-file "$T262_USAGE" -- --test262 --
+check_stderr_line t262-no-file "$T262_USAGE" -- --test262
+check_stderr_line t262-only-strict-no-file "$T262_USAGE" -- --test262 --strict
+check_stderr_line t262-ddash-no-file "$T262_USAGE" -- --test262 --
 check_ok t262-ddash-allows-dash-file "t262-dash" -- --test262 -- -t262.js
+check_ok t262-ddash-second-is-file "ddash-file-ran" -- --test262 -- --
 
 check_t262_help() {
   local name=$1 flag=$2
@@ -243,32 +250,18 @@ check_ok guard-t262-strict "strict-ok" -- --test262 --strict t262-strict.js
 check_ok guard-t262-module "module-ok" -- --test262 --module t262-module.js
 check_ok guard-t262-harness "harness-ok" -- --test262 --harness harness.js t262-uses-harness.js
 
-check_bad_value() {
-  local name=$1 want_err=$2
-  shift 2
-  run_in_d "$@"
-  local out err
-  out=$(cat "$D/out")
-  err=$(cat "$D/err")
-  if [ "$LAST_RC" -ne 2 ] || [ -n "$out" ] || [ "$err" != "$want_err" ]; then
-    fail_case "$name" "exit $LAST_RC stdout='$out' stderr='$err' (want exit 2 stderr='$want_err')"
-    return
-  fi
-  pass_case "$name"
-}
-
-check_bad_value guard-bad-max-memory \
+check_stderr_line guard-bad-max-memory \
   "Invalid value for --max-memory: --max-memory=bogus (use a whole number of bytes, KiB, MiB, or GiB)" \
-  --max-memory=bogus a.js
-check_bad_value guard-bad-timeout \
+  -- --max-memory=bogus a.js
+check_stderr_line guard-bad-timeout \
   "Invalid value for --timeout: --timeout=bogus (use a duration such as 500ms, 5s, or 2m, or plain milliseconds)" \
-  --timeout=bogus a.js
-check_bad_value guard-bad-max-instructions \
+  -- --timeout=bogus a.js
+check_stderr_line guard-bad-max-instructions \
   "Invalid value for --max-instructions: --max-instructions=bogus" \
-  --max-instructions=bogus a.js
-check_bad_value guard-bad-max-stack \
+  -- --max-instructions=bogus a.js
+check_stderr_line guard-bad-max-stack \
   "Invalid value for --max-stack: --max-stack=bogus" \
-  --max-stack=bogus a.js
+  -- --max-stack=bogus a.js
 
 run_in_d missing.js
 if [ "$LAST_RC" -ne 1 ] || [ "$(cat "$D/err")" != "Error: Path not found: missing.js" ]; then
