@@ -74,6 +74,9 @@ const
   okIterator = 12;
   { a generator: its state in OFlags (KindFlags) }
   okGenerator = 13;
+  { a Proxy's Native = the atom of the built-in function name it prints as (Host_NameProxy), or nil. An atom is
+    permanent, so the collector neither traces nor moves it: never store a heap string there, which a minor
+    collection would leave dangling }
   okProxy = 21;     { Aux1 = target, Aux2 = handler (not an object once revoked); OFlags 16 = callable }
   { Goccia.RegExpV: Native = its compiled pattern (nil until RegExpInitialize), whose first field, an Integer, a major
     collection sets to GCMajorCount when it finds the RegExp alive: the patterns it leaves unset are freed }

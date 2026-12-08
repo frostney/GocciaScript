@@ -147,6 +147,27 @@ describe("Function.prototype.toString", () => {
     expect(str.includes("return url")).toBe(true);
   });
 
+  test("callable Proxy over a function prints anonymous NativeFunction without traps", () => {
+    let trapCalls = 0;
+    const p = new Proxy(({ f() {} }).f, {
+      get(t, k, r) { trapCalls++; return Reflect.get(t, k, r); },
+    });
+    expect(Function.prototype.toString.call(p)).toBe("function () { [native code] }");
+    expect(trapCalls).toBe(0);
+  });
+
+  test("callable Proxy over a class prints anonymous NativeFunction", () => {
+    const p = new Proxy(class C {}, {});
+    expect(String(p)).toBe("function () { [native code] }");
+    expect(Function.prototype.toString.call(p)).toBe("function () { [native code] }");
+  });
+
+  test("revoked callable Proxy prints anonymous NativeFunction via call", () => {
+    const { proxy, revoke } = Proxy.revocable(() => {}, {});
+    revoke();
+    expect(Function.prototype.toString.call(proxy)).toBe("function () { [native code] }");
+  });
+
   test("arrow function preserves raw U+FFFF and U+FFFE in source text", () => {
     const fn = () => "￿￾";
     const str = fn.toString();

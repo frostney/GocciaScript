@@ -690,7 +690,7 @@ Warning: 'function' declarations are not supported in GocciaScript
   --> script.js:1:1
 ```
 
-In warning mode, function expressions in assignment position evaluate to `undefined`. Generator function declarations (`function*`) are also skipped. Use `--compat-function` for real function syntax and binding semantics.
+In warning mode, function expressions in assignment position evaluate to `undefined`. Generator function declarations (`function*`) are also skipped. Unbalanced brackets in a skipped signature and an unclosed body are still a `SyntaxError`. Use `--compat-function` for real function syntax and binding semantics.
 
 GocciaScript provides two function definition styles that cover most use cases without the `function` keyword's legacy pitfalls (`this` binding confusion and hoisting surprises):
 

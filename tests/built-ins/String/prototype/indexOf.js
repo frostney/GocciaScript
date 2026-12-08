@@ -3,6 +3,12 @@ description: String.prototype.indexOf works correctly
 features: [String.prototype.indexOf]
 ---*/
 
+import {
+  createChurningPosition,
+  createCoercedSearch,
+  createCollectingPosition,
+} from "./helpers/search-gc-fixtures.js";
+
 describe("String.prototype.indexOf", () => {
   test("finds substring from beginning", () => {
     expect("hello world".indexOf("hello")).toBe(0);
@@ -54,5 +60,33 @@ describe("String.prototype.indexOf", () => {
     expect("ababa".indexOf("ba", 4294967297)).toBe(-1);
     expect("ababa".indexOf("ba", 2 ** 53)).toBe(-1);
     expect("ababa".indexOf("", 4294967296)).toBe(5);
+  });
+
+  test("treats a NaN position as 0", () => {
+    expect("abca".indexOf("a", NaN)).toBe(0);
+    expect("abca".indexOf("a", { valueOf() { return NaN; } })).toBe(0);
+  });
+
+  test("searches for \"undefined\" when called without a search string", () => {
+    expect("undefined".indexOf()).toBe(0);
+    expect("an undefined".indexOf()).toBe(3);
+    expect("x".indexOf()).toBe(-1);
+  });
+
+  test("keeps a runtime search string when converting position runs garbage collection", () => {
+    const { position, lastIndex } = createChurningPosition(0);
+    const haystack = "abc-s" + 10 + "-xyz";
+    const search = "s" + 10;
+    expect(haystack.indexOf(search, position)).toBe(4);
+    expect(lastIndex()).toBe(199);
+  });
+
+  test("keeps a coerced non-string search argument when converting position runs garbage collection", () => {
+    const { position, lastSink } = createCollectingPosition(0);
+    const search = createCoercedSearch("s", 42);
+    const haystack = "abc-s" + 42 + "-xyz";
+    Goccia.gc();
+    expect(haystack.indexOf(search, position)).toBe(4);
+    expect(lastSink()).toBe("zzzzzzzz-1");
   });
 });

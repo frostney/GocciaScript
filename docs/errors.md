@@ -83,10 +83,11 @@ Errors thrown internally by the engine (e.g., property access on `null`) use the
 
 ### Error.isError
 
-GocciaScript implements the ES2026 [`Error.isError`](https://tc39.es/ecma262/#sec-error.iserror) static method, which checks for the internal `[[ErrorData]]` slot:
+GocciaScript implements the ES2026 [`Error.isError`](https://tc39.es/ecma262/#sec-error.iserror) static method, which checks for the internal `[[ErrorData]]` slot (including `DOMException` instances per Web IDL):
 
 ```javascript
 Error.isError(new TypeError("x")); // true
+Error.isError(new DOMException("x", "AbortError")); // true
 Error.isError({ message: "fake" }); // false — plain objects are not errors
 ```
 
