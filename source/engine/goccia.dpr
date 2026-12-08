@@ -5,7 +5,7 @@ program goccia;
 uses
   {$IFDEF UNIX}cthreads,{$ENDIF} Classes, SysUtils, Math,
   Goccia.Lexer, Goccia.Parser, Goccia.AST.Node, Goccia.Token,
-  Goccia.Core, Goccia.Instructions, Goccia.Compiler, Goccia.VM, Goccia.Scan, Goccia.PreParse, Goccia.Lazy, Goccia.Builtins, Goccia.Builtins2, Goccia.RegExpV, Goccia.Eval, Goccia.Builtins3, Goccia.Promise, Goccia.Builtins4, Goccia.Atomics, Goccia.Agent, Goccia.Engine, Goccia.ObjModel, Goccia.ArrayProto, Goccia.IterHelpers, Goccia.TypedArrays, Goccia.Disposal, Goccia.Modules, Goccia.Builtins5, Goccia.Temporal, Goccia.JSON, Goccia.Date, Goccia.Intl, Goccia.HostAPI, Goccia.Weak, Goccia.Embed, Goccia.Test262, CLI.ConfigFile, CLI.Units,
+  Goccia.Core, Goccia.Instructions, Goccia.Compiler, Goccia.VM, Goccia.Scan, Goccia.PreParse, Goccia.Lazy, Goccia.Builtins, Goccia.Builtins2, Goccia.RegExpV, Goccia.Eval, Goccia.Builtins3, Goccia.Promise, Goccia.Builtins4, Goccia.Atomics, Goccia.Agent, Goccia.Engine, Goccia.ObjModel, Goccia.ArrayProto, Goccia.IterHelpers, Goccia.TypedArrays, Goccia.Disposal, Goccia.Modules, Goccia.Builtins5, Goccia.Temporal, Goccia.JSON, Goccia.Date, Goccia.Intl, Goccia.HostAPI, Goccia.Weak, Goccia.Embed, Goccia.Test262, CLI.ConfigFile, CLI.Options, CLI.Units,
   Goccia.Capabilities, Goccia.CLI.Permissions, Goccia.Coverage, TextSemantics;
 
 type
@@ -393,12 +393,18 @@ end;
 
 { ---------------- CLI options (single table per mode for parsing and --help) ---------------- }
 const
-  EXIT_USAGE = 2;
   HELP_LABEL_WIDTH = 28;
   USAGE_LINE = 'Usage: goccia [options] [--] <file>';
   TEST262_USAGE_LINE = 'Usage: goccia --test262 [--strict] [--module] [--harness <file>]... [--] <file>';
 
 type
+  TOptionSpec = record
+    Name: string;
+    ShortName: string;
+    ValueMetavar: string;
+    Description: string;
+  end;
+
   TMainOptionId = (
     optHelp,
     optTest,
@@ -412,13 +418,6 @@ type
     optMaxInstructions,
     optMaxStack
   );
-  TMainOptionSpec = record
-    Id: TMainOptionId;
-    Name: string;
-    ShortName: string;
-    ValueMetavar: string;
-    Description: string;
-  end;
 
   TTest262OptionId = (
     t262Help,
@@ -426,41 +425,34 @@ type
     t262Module,
     t262Harness
   );
-  TTest262OptionSpec = record
-    Id: TTest262OptionId;
-    Name: string;
-    ShortName: string;
-    ValueMetavar: string;
-    Description: string;
-  end;
 
 const
-  MAIN_OPTIONS: array[TMainOptionId] of TMainOptionSpec = (
-    (Id: optHelp;            Name: '--help';             ShortName: '-h'; ValueMetavar: '';           Description: 'Show this help and exit'),
-    (Id: optTest;            Name: '--test';             ShortName: '';   ValueMetavar: '';           Description: 'Run a test file under its goccia.json profile and report JSON'),
-    (Id: optTest262;         Name: '--test262';          ShortName: '';   ValueMetavar: '';           Description: 'Run a test262 case (must be the first argument)'),
-    (Id: optCompatAnnexB;    Name: '--compat-annex-b';   ShortName: '';   ValueMetavar: '';           Description: 'Enable Annex B HTML-like comments in script mode'),
-    (Id: optGCStress;        Name: '--gc-stress';        ShortName: '';   ValueMetavar: '';           Description: 'Run a minor collection on every allocation (major every 8th)'),
-    (Id: optGCVerify;        Name: '--gc-verify';        ShortName: '';   ValueMetavar: '';           Description: 'Verify the GC heap before and after every collection'),
-    (Id: optTraceThrow;      Name: '--trace-throw';      ShortName: '';   ValueMetavar: '';           Description: 'Trace thrown exceptions'),
-    (Id: optMaxMemory;       Name: '--max-memory';       ShortName: '';   ValueMetavar: '<size>';     Description: 'Heap memory ceiling (bytes, KiB, MiB, or GiB)'),
-    (Id: optTimeout;         Name: '--timeout';          ShortName: '';   ValueMetavar: '<duration>'; Description: 'Execution time limit (e.g. 500ms, 5s, 2m, or ms)'),
-    (Id: optMaxInstructions; Name: '--max-instructions'; ShortName: '';   ValueMetavar: '<n>';        Description: 'Maximum bytecode and native instruction units (0 disables)'),
-    (Id: optMaxStack;        Name: '--max-stack';        ShortName: '';   ValueMetavar: '<n>';        Description: 'Maximum call frame depth below entry (0 uses VM bound)')
+  MAIN_OPTIONS: array[TMainOptionId] of TOptionSpec = (
+    (Name: '--help';             ShortName: '-h'; ValueMetavar: '';           Description: 'Show this help and exit'),
+    (Name: '--test';             ShortName: '';   ValueMetavar: '';           Description: 'Run a test file under its goccia.json profile and report JSON'),
+    (Name: '--test262';          ShortName: '';   ValueMetavar: '';           Description: 'Run a test262 case (must be the first argument)'),
+    (Name: '--compat-annex-b';   ShortName: '';   ValueMetavar: '';           Description: 'Enable Annex B HTML-like comments in script mode'),
+    (Name: '--gc-stress';        ShortName: '';   ValueMetavar: '';           Description: 'Run a minor collection on every allocation (major every 8th)'),
+    (Name: '--gc-verify';        ShortName: '';   ValueMetavar: '';           Description: 'Verify the GC heap before and after every collection'),
+    (Name: '--trace-throw';      ShortName: '';   ValueMetavar: '';           Description: 'Trace thrown exceptions'),
+    (Name: '--max-memory';       ShortName: '';   ValueMetavar: '<size>';     Description: 'Heap memory ceiling (bytes, KiB, MiB, or GiB)'),
+    (Name: '--timeout';          ShortName: '';   ValueMetavar: '<duration>'; Description: 'Execution time limit (e.g. 500ms, 5s, 2m, or plain milliseconds)'),
+    (Name: '--max-instructions'; ShortName: '';   ValueMetavar: '<n>';        Description: 'Maximum bytecode and native instruction units (0 disables)'),
+    (Name: '--max-stack';        ShortName: '';   ValueMetavar: '<n>';        Description: 'Maximum call frame depth below entry (0 uses VM bound)')
   );
 
-  TEST262_OPTIONS: array[TTest262OptionId] of TTest262OptionSpec = (
-    (Id: t262Help;    Name: '--help';    ShortName: '-h'; ValueMetavar: '';       Description: 'Show this help and exit'),
-    (Id: t262Strict;  Name: '--strict';  ShortName: '';   ValueMetavar: '';       Description: 'Run the test file in strict mode'),
-    (Id: t262Module;  Name: '--module';  ShortName: '';   ValueMetavar: '';       Description: 'Run the test file as an ES module'),
-    (Id: t262Harness; Name: '--harness'; ShortName: '';   ValueMetavar: '<file>'; Description: 'Evaluate a harness file before the test (repeatable)')
+  TEST262_OPTIONS: array[TTest262OptionId] of TOptionSpec = (
+    (Name: '--help';    ShortName: '-h'; ValueMetavar: '';       Description: 'Show this help and exit'),
+    (Name: '--strict';  ShortName: '';   ValueMetavar: '';       Description: 'Run the test file in strict mode'),
+    (Name: '--module';  ShortName: '';   ValueMetavar: '';       Description: 'Run the test file as an ES module'),
+    (Name: '--harness'; ShortName: '';   ValueMetavar: '<file>'; Description: 'Evaluate a harness file before the test (repeatable)')
   );
 
 procedure UsageError(const Msg, Usage: string);
 begin
   WriteLn(ErrOutput, 'Error: ', Msg);
   WriteLn(ErrOutput, Usage);
-  Halt(EXIT_USAGE);
+  Halt(EXIT_CODE_USAGE);
 end;
 
 procedure WriteHelpLine(const Lbl, Desc: string);
@@ -471,40 +463,21 @@ begin
     WriteLn('  ', Lbl, '  ', Desc);
 end;
 
-procedure PrintMainHelp;
-var Id: TMainOptionId; Lbl: string;
+procedure PrintHelp(const Usage, ValueSep: string; const Options: array of TOptionSpec);
+var I: Integer; Lbl: string;
 begin
-  WriteLn(USAGE_LINE);
+  WriteLn(Usage);
   WriteLn;
   WriteLn('Options:');
-  for Id := Low(TMainOptionId) to High(TMainOptionId) do
+  for I := 0 to High(Options) do
   begin
-    if MAIN_OPTIONS[Id].ShortName <> '' then
-      Lbl := MAIN_OPTIONS[Id].ShortName + ', ' + MAIN_OPTIONS[Id].Name
+    if Options[I].ShortName <> '' then
+      Lbl := Options[I].ShortName + ', ' + Options[I].Name
     else
-      Lbl := MAIN_OPTIONS[Id].Name;
-    if MAIN_OPTIONS[Id].ValueMetavar <> '' then
-      Lbl := Lbl + '=' + MAIN_OPTIONS[Id].ValueMetavar;
-    WriteHelpLine(Lbl, MAIN_OPTIONS[Id].Description);
-  end;
-  WriteHelpLine('--', 'End of options; treat following argument as file path');
-end;
-
-procedure PrintTest262Help;
-var Id: TTest262OptionId; Lbl: string;
-begin
-  WriteLn(TEST262_USAGE_LINE);
-  WriteLn;
-  WriteLn('Options:');
-  for Id := Low(TTest262OptionId) to High(TTest262OptionId) do
-  begin
-    if TEST262_OPTIONS[Id].ShortName <> '' then
-      Lbl := TEST262_OPTIONS[Id].ShortName + ', ' + TEST262_OPTIONS[Id].Name
-    else
-      Lbl := TEST262_OPTIONS[Id].Name;
-    if TEST262_OPTIONS[Id].ValueMetavar <> '' then
-      Lbl := Lbl + ' ' + TEST262_OPTIONS[Id].ValueMetavar;
-    WriteHelpLine(Lbl, TEST262_OPTIONS[Id].Description);
+      Lbl := Options[I].Name;
+    if Options[I].ValueMetavar <> '' then
+      Lbl := Lbl + ValueSep + Options[I].ValueMetavar;
+    WriteHelpLine(Lbl, Options[I].Description);
   end;
   WriteHelpLine('--', 'End of options; treat following argument as file path');
 end;
@@ -527,29 +500,15 @@ begin
   end;
 end;
 
-function FindMainOption(const Name: string; out Found: TMainOptionId): Boolean;
-var Id: TMainOptionId;
+function FindOption(const Options: array of TOptionSpec; const Name: string; out Index: Integer): Boolean;
+var I: Integer;
 begin
   Result := False;
-  Found := Low(TMainOptionId);
-  for Id := Low(TMainOptionId) to High(TMainOptionId) do
-    if (MAIN_OPTIONS[Id].Name = Name) or ((MAIN_OPTIONS[Id].ShortName <> '') and (MAIN_OPTIONS[Id].ShortName = Name)) then
+  Index := 0;
+  for I := 0 to High(Options) do
+    if (Options[I].Name = Name) or ((Options[I].ShortName <> '') and (Options[I].ShortName = Name)) then
     begin
-      Found := Id;
-      Result := True;
-      Break;
-    end;
-end;
-
-function FindTest262Option(const Name: string; out Found: TTest262OptionId): Boolean;
-var Id: TTest262OptionId;
-begin
-  Result := False;
-  Found := Low(TTest262OptionId);
-  for Id := Low(TTest262OptionId) to High(TTest262OptionId) do
-    if (TEST262_OPTIONS[Id].Name = Name) or ((TEST262_OPTIONS[Id].ShortName <> '') and (TEST262_OPTIONS[Id].ShortName = Name)) then
-    begin
-      Found := Id;
+      Index := I;
       Result := True;
       Break;
     end;
@@ -561,7 +520,7 @@ end;
   throw, harness, compile, crash), name, message and file (Goccia.Test262's TGocciaT262Outcome). }
 procedure RunTest262Host;
 var
-  I: Integer;
+  I, OptIdx: Integer;
   Strict, IsModule, EndOfOptions, HasFile, HasEq: Boolean;
   Harness: array of string;
   TestFile, Arg, OptName, OptVal: string;
@@ -578,16 +537,19 @@ begin
     else if (not EndOfOptions) and (Length(Arg) > 0) and (Arg[1] = '-') then
     begin
       SplitOptionArg(Arg, OptName, OptVal, HasEq);
-      if not FindTest262Option(OptName, OptId) then
+      if not FindOption(TEST262_OPTIONS, OptName, OptIdx) then
         UsageError('Unknown option: ' + Arg, TEST262_USAGE_LINE);
+      OptId := TTest262OptionId(OptIdx);
       if TEST262_OPTIONS[OptId].ValueMetavar = '' then
       begin
         if HasEq then
           UsageError('Option does not take a value: ' + Arg, TEST262_USAGE_LINE);
         case OptId of
-          t262Help: begin PrintTest262Help; Halt(0); end;
+          t262Help: begin PrintHelp(TEST262_USAGE_LINE, ' ', TEST262_OPTIONS); Halt(0); end;
           t262Strict: Strict := True;
           t262Module: IsModule := True;
+        else
+          UsageError('internal: option ' + TEST262_OPTIONS[OptId].Name + ' is declared but not handled', TEST262_USAGE_LINE);
         end;
       end
       else
@@ -597,12 +559,21 @@ begin
         if I >= ParamCount then
           UsageError('Missing value for ' + TEST262_OPTIONS[OptId].Name, TEST262_USAGE_LINE);
         Inc(I);
-        SetLength(Harness, Length(Harness) + 1);
-        Harness[High(Harness)] := ParamStr(I);
+        case OptId of
+          t262Harness:
+          begin
+            SetLength(Harness, Length(Harness) + 1);
+            Harness[High(Harness)] := ParamStr(I);
+          end;
+        else
+          UsageError('internal: option ' + TEST262_OPTIONS[OptId].Name + ' is declared but not handled', TEST262_USAGE_LINE);
+        end;
       end;
     end
     else
     begin
+      if Arg = '' then
+        UsageError('Empty file argument', TEST262_USAGE_LINE);
       if HasFile then
         UsageError('Unexpected file argument: ' + Arg + ' (already have ' + TestFile + ')', TEST262_USAGE_LINE);
       HasFile := True;
@@ -613,7 +584,7 @@ begin
   if not HasFile then
   begin
     WriteLn(ErrOutput, TEST262_USAGE_LINE);
-    Halt(EXIT_USAGE);
+    Halt(EXIT_CODE_USAGE);
   end;
   InitTest262Engine(GetEnvironmentVariable('GOCCIA_CANNOT_BLOCK') <> '');
   O := RunTest262Case(Harness, TestFile, Strict, IsModule);
@@ -626,7 +597,7 @@ end;
 
 var
   FS: TFileStream; Raw: RawByteString; SrcText: UnicodeString; PP: TPreParser; LazySrc: TLazySource; L: TGocciaLexer; P: TGocciaParser; Prog: TGocciaProgram; T: PFuncTemplate;
-  Opts: TGocciaParserOptions; Ok, TestMode, EndOfOptions, HasFile, HasEq: Boolean; EntryProfile: TLangProfile; MaxMem, TimeoutMs, MaxInstr, MaxStack: Int64; SizeErr, FileName, Arg, OptName, OptVal: string; OptId: TMainOptionId; S: TValue; I, NTokens: Integer; T0, T1, T2, T3, T4, H0, H1: QWord;
+  Opts: TGocciaParserOptions; Ok, TestMode, EndOfOptions, HasFile, HasEq: Boolean; EntryProfile: TLangProfile; MaxMem, TimeoutMs, MaxInstr, MaxStack: Int64; SizeErr, FileName, Arg, OptName, OptVal: string; OptId: TMainOptionId; S: TValue; I, OptIdx, NTokens: Integer; T0, T1, T2, T3, T4, H0, H1: QWord;
 begin
   SetExceptionMask([exInvalidOp, exDenormalized, exZeroDivide, exOverflow, exUnderflow, exPrecision]);
   if (ParamCount >= 1) and (ParamStr(1) = '--test262') then begin RunTest262Host; Halt(0); end;
@@ -646,20 +617,23 @@ begin
     else if (not EndOfOptions) and (Length(Arg) > 0) and (Arg[1] = '-') then
     begin
       SplitOptionArg(Arg, OptName, OptVal, HasEq);
-      if not FindMainOption(OptName, OptId) then
+      if not FindOption(MAIN_OPTIONS, OptName, OptIdx) then
         UsageError('Unknown option: ' + Arg, USAGE_LINE);
+      OptId := TMainOptionId(OptIdx);
       if MAIN_OPTIONS[OptId].ValueMetavar = '' then
       begin
         if HasEq then
           UsageError('Option does not take a value: ' + Arg, USAGE_LINE);
         case OptId of
-          optHelp: begin PrintMainHelp; Halt(0); end;
+          optHelp: begin PrintHelp(USAGE_LINE, '=', MAIN_OPTIONS); Halt(0); end;
           optTest: TestMode := True;
           optTest262: UsageError('--test262 must be the first argument', USAGE_LINE);
           optCompatAnnexB: EntryProfile.AnnexB := True;
           optGCStress: GCStress := True;
           optGCVerify: GCVerify := True;
           optTraceThrow: ThrowTrace := True;
+        else
+          UsageError('internal: option ' + MAIN_OPTIONS[OptId].Name + ' is declared but not handled', USAGE_LINE);
         end;
       end
       else
@@ -672,7 +646,7 @@ begin
             if not TryParseByteSize(OptVal, MaxMem, SizeErr) or (MaxMem <= 0) then
             begin
               WriteLn(ErrOutput, 'Invalid value for --max-memory: ', Arg, ' (', SizeErr, ')');
-              Halt(EXIT_USAGE);
+              Halt(EXIT_CODE_USAGE);
             end;
             HeapCeiling := MaxMem;
           end;
@@ -681,7 +655,7 @@ begin
             if not TryParseDurationMilliseconds(OptVal, TimeoutMs, SizeErr) or (TimeoutMs < 0) then
             begin
               WriteLn(ErrOutput, 'Invalid value for --timeout: ', Arg, ' (', SizeErr, ')');
-              Halt(EXIT_USAGE);
+              Halt(EXIT_CODE_USAGE);
             end;
           end;
           optMaxInstructions:
@@ -689,7 +663,7 @@ begin
             if not TryStrToInt64(OptVal, MaxInstr) or (MaxInstr < 0) then
             begin
               WriteLn(ErrOutput, 'Invalid value for --max-instructions: ', Arg);
-              Halt(EXIT_USAGE);
+              Halt(EXIT_CODE_USAGE);
             end;
           end;
           optMaxStack:
@@ -697,14 +671,18 @@ begin
             if not TryStrToInt64(OptVal, MaxStack) or (MaxStack < 0) or (MaxStack > High(Integer)) then
             begin
               WriteLn(ErrOutput, 'Invalid value for --max-stack: ', Arg);
-              Halt(EXIT_USAGE);
+              Halt(EXIT_CODE_USAGE);
             end;
           end;
+        else
+          UsageError('internal: option ' + MAIN_OPTIONS[OptId].Name + ' is declared but not handled', USAGE_LINE);
         end;
       end;
     end
     else
     begin
+      if Arg = '' then
+        UsageError('Empty file argument', USAGE_LINE);
       if HasFile then
         UsageError('Unexpected file argument: ' + Arg + ' (already have ' + FileName + ')', USAGE_LINE);
       HasFile := True;
@@ -714,7 +692,7 @@ begin
   if not HasFile then
   begin
     WriteLn(ErrOutput, USAGE_LINE);
-    Halt(EXIT_USAGE);
+    Halt(EXIT_CODE_USAGE);
   end;
   { as GocciaRunner reports it, not as an unhandled EFOpenError }
   if not FileExists(FileName) then

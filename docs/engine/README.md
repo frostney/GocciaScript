@@ -45,9 +45,9 @@ build/engine/goccia --help            # list the options (-h too); -- ends them,
 build/engine/goccia --test262 --help  # list the test262 host's options
 ```
 
-Unknown options, values on boolean flags, missing option values, and multiple file arguments exit with status `2` and
-print the error and usage line to stderr before running anything; `--` marks the end of options so files whose names
-start with `-` can still be run. `scripts/engine/cli-options-test.sh` checks every option and refusal.
+Unknown options, values on boolean flags, missing option values, empty file arguments, and multiple file arguments exit
+with status `2` and print the error and usage line to stderr before running anything; `--` marks the end of options so
+files whose names start with `-` can still be run. `scripts/engine/cli-options-test.sh` checks every option and refusal.
 
 The `goccia` target turns each JS prelude into a Pascal include under `build/engine/gen`, then builds in two stages:
 the first binary compiles the preludes and writes their bytecode, the second embeds it. It always compiles

@@ -1,9 +1,10 @@
 #!/bin/bash
 # scripts/engine/cli-options-test.sh [GOCCIA]: command-line option handling of the engine host (source/engine/goccia.dpr).
-# Checks that unknown options, values on boolean flags, missing option values, and multiple file arguments are refused
-# before anything runs with an error and usage line on stderr and exit status 2; that -- ends options so files starting
-# with - can run; that --help/-h prints the usage and every option on stdout with exit 0; that --test262 applies the
-# same rules (including --harness with no value); and that all existing options and bad-value messages keep working.
+# Checks that unknown options, values on boolean flags, missing option values, empty file arguments, and multiple file
+# arguments are refused before anything runs with an error and usage line on stderr and exit status 2; that -- ends
+# options so files starting with - can run; that --help/-h prints the usage and every option on stdout with exit 0;
+# that --test262 applies the same rules (including --harness with no value); and that all existing options and
+# bad-value messages keep working.
 # Prints one line per failing case and exits 1 when any fails.
 set -u
 ENGINE=${1:-build/engine/goccia}
@@ -50,14 +51,14 @@ pass_case() {
   passed=$((passed + 1))
 }
 
-# check_refusal NAME USAGE NEEDLE1 [NEEDLE2] -- ARGS...
-# Expects exit 2, empty stdout, stderr has an error line containing NEEDLE1 (and NEEDLE2 if non-empty) plus USAGE.
+# check_refusal NAME USAGE EXPECTED_FIRST_LINE -- ARGS...
+# Expects exit 2, empty stdout, and stderr equal to EXPECTED_FIRST_LINE followed by USAGE.
 check_refusal() {
-  local name=$1 usage=$2 n1=$3 n2=$4
-  shift 4
+  local name=$1 usage=$2 want_first=$3
+  shift 3
   [ "${1:-}" = "--" ] && shift
   run_in_d "$@"
-  local out err
+  local out err want_err got_err
   out=$(cat "$D/out")
   err=$(cat "$D/err")
   if [ "$LAST_RC" -ne 2 ]; then
@@ -68,18 +69,10 @@ check_refusal() {
     fail_case "$name" "stdout not empty: '$out' (stderr='$err')"
     return
   fi
-  if ! printf '%s\n' "$err" | grep -Fqx "$usage"; then
-    fail_case "$name" "stderr missing usage line '$usage': '$err'"
-    return
-  fi
-  local first_line
-  first_line=$(printf '%s\n' "$err" | head -1)
-  if ! printf '%s\n' "$first_line" | grep -Fq -- "$n1"; then
-    fail_case "$name" "stderr first line missing '$n1': '$first_line'"
-    return
-  fi
-  if [ -n "$n2" ] && ! printf '%s\n' "$first_line" | grep -Fq -- "$n2"; then
-    fail_case "$name" "stderr first line missing '$n2': '$first_line'"
+  want_err=$(printf '%s\n%s\n' "$want_first" "$usage"; printf x)
+  got_err=$(cat "$D/err"; printf x)
+  if [ "$got_err" != "$want_err" ]; then
+    fail_case "$name" "stderr='$err' (want '$want_first' then '$usage')"
     return
   fi
   pass_case "$name"
@@ -119,35 +112,38 @@ check_ok() {
   pass_case "$name"
 }
 
-# --- Main mode: refusals (new behavior, each fails on baseline) ---
-check_refusal unknown-long-before-file "$MAIN_USAGE" "--nonsense-flag" "" -- --nonsense-flag a.js
-check_refusal misspelt-gc-verify "$MAIN_USAGE" "--gc-verfy" "" -- --gc-verfy a.js
-check_refusal misspelt-max-memory "$MAIN_USAGE" "--max-memroy=1k" "" -- --max-memroy=1k a.js
-check_refusal value-on-boolean-flag "$MAIN_USAGE" "--gc-verify=1" "" -- --gc-verify=1 a.js
-check_refusal value-on-test-flag "$MAIN_USAGE" "--test=true" "" -- --test=true a.js
-check_refusal value-on-help-flag "$MAIN_USAGE" "--help=1" "" -- --help=1
-check_refusal value-on-short-help "$MAIN_USAGE" "-h=1" "" -- -h=1
-check_refusal missing-value-max-memory "$MAIN_USAGE" "--max-memory" "" -- --max-memory a.js
-check_refusal missing-value-timeout "$MAIN_USAGE" "--timeout" "" -- --timeout a.js
-check_refusal missing-value-max-instructions "$MAIN_USAGE" "--max-instructions" "" -- --max-instructions a.js
-check_refusal missing-value-max-stack "$MAIN_USAGE" "--max-stack" "" -- --max-stack a.js
-check_refusal unknown-short-option "$MAIN_USAGE" "-x" "" -- -x a.js
-check_refusal bare-dash "$MAIN_USAGE" "-" "" -- - a.js
-check_refusal unknown-after-file "$MAIN_USAGE" "--nope" "" -- a.js --nope
-check_refusal unknown-alone "$MAIN_USAGE" "--nonsense-flag" "" -- --nonsense-flag
-check_refusal unsafe-shadowrealm-refused "$MAIN_USAGE" "--unsafe-shadowrealm" "" -- --unsafe-shadowrealm a.js
-check_refusal test262-not-first "$MAIN_USAGE" "--test262" "" -- --gc-verify --test262 a.js
-check_refusal two-files "$MAIN_USAGE" "a.js" "b.js" -- a.js b.js
-check_refusal two-files-first-missing "$MAIN_USAGE" "missing.js" "a.js" -- missing.js a.js
-check_refusal two-files-after-ddash "$MAIN_USAGE" "a.js" "b.js" -- -- a.js b.js
-check_refusal two-files-across-ddash "$MAIN_USAGE" "a.js" "b.js" -- a.js -- b.js
-check_refusal two-files-empty-first "$MAIN_USAGE" "a.js" "" -- "" a.js
-check_refusal dash-file-without-ddash "$MAIN_USAGE" "-dash.js" "" -- -dash.js
+# --- Main mode: refusals (each fails on main; no-args and only-option-no-file already exited 2 there and fail only on the updated usage line) ---
+check_refusal unknown-long-before-file "$MAIN_USAGE" "Error: Unknown option: --nonsense-flag" -- --nonsense-flag a.js
+check_refusal misspelt-gc-verify "$MAIN_USAGE" "Error: Unknown option: --gc-verfy" -- --gc-verfy a.js
+check_refusal misspelt-max-memory "$MAIN_USAGE" "Error: Unknown option: --max-memroy=1k" -- --max-memroy=1k a.js
+check_refusal value-on-boolean-flag "$MAIN_USAGE" "Error: Option does not take a value: --gc-verify=1" -- --gc-verify=1 a.js
+check_refusal value-on-test-flag "$MAIN_USAGE" "Error: Option does not take a value: --test=true" -- --test=true a.js
+check_refusal value-on-help-flag "$MAIN_USAGE" "Error: Option does not take a value: --help=1" -- --help=1
+check_refusal value-on-short-help "$MAIN_USAGE" "Error: Option does not take a value: -h=1" -- -h=1
+check_refusal missing-value-max-memory "$MAIN_USAGE" "Error: Missing value for --max-memory (use --max-memory=<size>)" -- --max-memory a.js
+check_refusal missing-value-timeout "$MAIN_USAGE" "Error: Missing value for --timeout (use --timeout=<duration>)" -- --timeout a.js
+check_refusal missing-value-max-instructions "$MAIN_USAGE" "Error: Missing value for --max-instructions (use --max-instructions=<n>)" -- --max-instructions a.js
+check_refusal missing-value-max-stack "$MAIN_USAGE" "Error: Missing value for --max-stack (use --max-stack=<n>)" -- --max-stack a.js
+check_refusal unknown-short-option "$MAIN_USAGE" "Error: Unknown option: -x" -- -x a.js
+check_refusal bare-dash "$MAIN_USAGE" "Error: Unknown option: -" -- - a.js
+check_refusal unknown-after-file "$MAIN_USAGE" "Error: Unknown option: --nope" -- a.js --nope
+check_refusal unknown-alone "$MAIN_USAGE" "Error: Unknown option: --nonsense-flag" -- --nonsense-flag
+check_refusal unsafe-shadowrealm-refused "$MAIN_USAGE" "Error: Unknown option: --unsafe-shadowrealm" -- --unsafe-shadowrealm a.js
+check_refusal test262-not-first "$MAIN_USAGE" "Error: --test262 must be the first argument" -- --gc-verify --test262 a.js
+check_refusal two-files "$MAIN_USAGE" "Error: Unexpected file argument: b.js (already have a.js)" -- a.js b.js
+check_refusal two-files-first-missing "$MAIN_USAGE" "Error: Unexpected file argument: a.js (already have missing.js)" -- missing.js a.js
+check_refusal two-files-after-ddash "$MAIN_USAGE" "Error: Unexpected file argument: b.js (already have a.js)" -- -- a.js b.js
+check_refusal two-files-across-ddash "$MAIN_USAGE" "Error: Unexpected file argument: b.js (already have a.js)" -- a.js -- b.js
+check_refusal empty-arg-alone "$MAIN_USAGE" "Error: Empty file argument" -- ""
+check_refusal two-files-empty-first "$MAIN_USAGE" "Error: Empty file argument" -- "" a.js
+check_refusal empty-arg-after-file "$MAIN_USAGE" "Error: Empty file argument" -- a.js ""
+check_refusal empty-arg-after-ddash "$MAIN_USAGE" "Error: Empty file argument" -- -- ""
+check_refusal dash-file-without-ddash "$MAIN_USAGE" "Error: Unknown option: -dash.js" -- -dash.js
 check_usage_only no-args "$MAIN_USAGE" --
 check_usage_only only-option-no-file "$MAIN_USAGE" -- --gc-verify
 check_usage_only ddash-no-file "$MAIN_USAGE" -- --
 
-# --- Main mode: -- end-of-options ---
+# --- Main mode: -- end-of-options (both also pass on main, which treated -- as a file name and kept the last argument) ---
 check_ok ddash-allows-dash-file "dash-ran" -- -- -dash.js
 check_ok ddash-allows-double-dash-file "ddash-ran" -- -- --ddash.js
 
@@ -179,17 +175,19 @@ check_main_help() {
 check_main_help main-help-long --help
 check_main_help main-help-short -h
 
-# --- --test262 mode: refusals and help (new behavior, each fails on baseline) ---
-check_refusal t262-unknown-long "$T262_USAGE" "--bogus" "" -- --test262 --bogus t262.js
-check_refusal t262-unknown-short "$T262_USAGE" "-x" "" -- --test262 -x t262.js
-check_refusal t262-duplicate-test262 "$T262_USAGE" "--test262" "" -- --test262 --test262 t262.js
-check_refusal t262-value-on-strict "$T262_USAGE" "--strict=1" "" -- --test262 --strict=1 t262.js
-check_refusal t262-value-on-module "$T262_USAGE" "--module=1" "" -- --test262 --module=1 t262.js
-check_refusal t262-harness-inline-eq "$T262_USAGE" "--harness=harness.js" "" -- --test262 --harness=harness.js t262.js
-check_refusal t262-harness-missing-value-trailing "$T262_USAGE" "--harness" "" -- --test262 t262.js --harness
-check_refusal t262-harness-missing-value-alone "$T262_USAGE" "--harness" "" -- --test262 --harness
-check_refusal t262-two-files "$T262_USAGE" "t262.js" "t262-b.js" -- --test262 t262.js t262-b.js
-check_refusal t262-dash-file-without-ddash "$T262_USAGE" "-t262.js" "" -- --test262 -t262.js
+# --- --test262 mode: refusals, -- and help (each fails on main except t262-ddash-allows-dash-file, which passes there because main treated -- as a file name and kept the last argument) ---
+check_refusal t262-unknown-long "$T262_USAGE" "Error: Unknown option: --bogus" -- --test262 --bogus t262.js
+check_refusal t262-unknown-short "$T262_USAGE" "Error: Unknown option: -x" -- --test262 -x t262.js
+check_refusal t262-duplicate-test262 "$T262_USAGE" "Error: Unknown option: --test262" -- --test262 --test262 t262.js
+check_refusal t262-value-on-strict "$T262_USAGE" "Error: Option does not take a value: --strict=1" -- --test262 --strict=1 t262.js
+check_refusal t262-value-on-module "$T262_USAGE" "Error: Option does not take a value: --module=1" -- --test262 --module=1 t262.js
+check_refusal t262-harness-inline-eq "$T262_USAGE" "Error: Option --harness takes a separate argument: --harness=harness.js" -- --test262 --harness=harness.js t262.js
+check_refusal t262-harness-missing-value-trailing "$T262_USAGE" "Error: Missing value for --harness" -- --test262 t262.js --harness
+check_refusal t262-harness-missing-value-alone "$T262_USAGE" "Error: Missing value for --harness" -- --test262 --harness
+check_refusal t262-two-files "$T262_USAGE" "Error: Unexpected file argument: t262-b.js (already have t262.js)" -- --test262 t262.js t262-b.js
+check_refusal t262-empty-arg-alone "$T262_USAGE" "Error: Empty file argument" -- --test262 ""
+check_refusal t262-empty-arg-before-file "$T262_USAGE" "Error: Empty file argument" -- --test262 "" t262.js
+check_refusal t262-dash-file-without-ddash "$T262_USAGE" "Error: Unknown option: -t262.js" -- --test262 -t262.js
 check_usage_only t262-no-file "$T262_USAGE" -- --test262
 check_usage_only t262-only-strict-no-file "$T262_USAGE" -- --test262 --strict
 check_usage_only t262-ddash-no-file "$T262_USAGE" -- --test262 --
@@ -228,7 +226,13 @@ check_ok guard-opt-test '"passed":1' -- --test t.js
 check_ok guard-opt-compat-annex-b "2" -- --compat-annex-b annexb.js
 check_ok guard-opt-gc-stress "a-ran" -- --gc-stress a.js
 check_ok guard-opt-gc-verify "a-ran" -- --gc-verify a.js
-check_ok guard-opt-trace-throw "caught" -- --trace-throw throw.js
+run_in_d --trace-throw throw.js
+if [ "$LAST_RC" -ne 0 ] || ! printf '%s\n' "$(cat "$D/out")" | grep -Fq "caught" || \
+   ! printf '%s\n' "$(cat "$D/err")" | grep -Eq '^throw in <script> line 1: boom'; then
+  fail_case guard-opt-trace-throw "exit $LAST_RC stdout='$(cat "$D/out")' stderr='$(cat "$D/err")'"
+else
+  pass_case guard-opt-trace-throw
+fi
 check_ok guard-opt-max-memory "a-ran" -- --max-memory=32MiB a.js
 check_ok guard-opt-timeout "a-ran" -- --timeout=5s a.js
 check_ok guard-opt-max-instructions "a-ran" -- --max-instructions=100000 a.js
