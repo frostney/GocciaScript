@@ -182,6 +182,9 @@ async function main() {
   let insideThrowsDepth = 0;
   let fatalError = null;
 
+  // Every refusal that code inside a test can reach goes through failFatal:
+  // it is remembered, so a test that catches it cannot turn it into a
+  // dropped call or a shorter suite.
   function failFatal(message) {
     const error = new Error(message);
     if (fatalError === null) fatalError = error;
@@ -289,13 +292,13 @@ async function main() {
         insideThrowsDepth -= 1;
       }
       if (parseQueue.length !== queueLengthBefore) {
-        throw new Error(
+        failFatal(
           `Unexpected successful JSON5.parse inside assert.throws in "${currentTest?.fullName ?? "<unknown>"}" (${currentFilePath ?? "unknown file"})`,
         );
       }
       if (thrown !== null) {
         if (!(thrown.error instanceof SyntaxError)) {
-          throw new Error(
+          failFatal(
             `Unsupported non-SyntaxError (${describeErrorName(thrown.error)}) thrown by JSON5.parse inside assert.throws in "${currentTest.fullName}" (${currentTest.filePath})`,
           );
         }
@@ -332,7 +335,7 @@ async function main() {
         if (typeof prop === "symbol" || prop === "then" || prop in target) {
           return Reflect.get(target, prop, receiver);
         }
-        throw new Error(
+        failFatal(
           `Unsupported node:test ${kind} "${prefix}${String(prop)}" in ${getLocation()}`,
         );
       },
@@ -341,10 +344,10 @@ async function main() {
 
   function validateCallback(formName, ownerName, fn) {
     if (typeof fn !== "function") {
-      throw new Error(`Expected test callback in "${formName}" for ${ownerName}`);
+      failFatal(`Expected test callback in "${formName}" for ${ownerName}`);
     }
     if (fn.length >= 2) {
-      throw new Error(
+      failFatal(
         `Unsupported callback-style node:test callback (done parameter) in "${formName}" for ${ownerName}`,
       );
     }
@@ -362,7 +365,7 @@ async function main() {
     } else if (arg1 === undefined) {
       rawFn = arg2;
     } else {
-      throw new Error(
+      failFatal(
         `Invalid options argument in node:test form "${formName}" for "${String(rawName)}"`,
       );
     }
@@ -371,7 +374,7 @@ async function main() {
     const resolvedName = String(rawName);
     for (const key of Object.keys(options)) {
       if (!SUPPORTED_TEST_OPTIONS.has(key) && options[key] !== undefined) {
-        throw new Error(
+        failFatal(
           `Unsupported node:test option "${key}" in "${formName}" for "${resolvedName}"`,
         );
       }
@@ -406,7 +409,7 @@ async function main() {
   function registerEntry(targetScope, formName, isSuite, args, forcedOptions) {
     const entry = parseTestArgs(formName, isSuite, args, forcedOptions);
     if (targetScope === null) {
-      throw new Error(
+      failFatal(
         `Registered test "${entry.name}" via "${formName}" outside test file execution`,
       );
     }
@@ -418,7 +421,7 @@ async function main() {
 
   function registerHook(targetScope, hookKind, fn, options) {
     if (targetScope === null) {
-      throw new Error(
+      failFatal(
         `Registered node:test hook "${hookKind}" outside test file execution`,
       );
     }
@@ -427,7 +430,7 @@ async function main() {
       : targetScope.filePath;
     validateCallback(hookKind, owner, fn);
     if (options !== undefined) {
-      throw new Error(
+      failFatal(
         `Unsupported node:test hook options in "${hookKind}" for ${owner}`,
       );
     }
@@ -751,7 +754,7 @@ async function main() {
           }
           resolvedDetail = `: resolves to ${formatLocation(resolvedUrlBase)}`;
         }
-        throw new Error(
+        failFatal(
           `Unsupported import "${specifier}" in ${formatLocation(context.parentURL)}${resolvedDetail} (only node:test, node:assert, node:assert/strict, test/ helpers, and lib/index.js are supported)`,
         );
       }

@@ -1123,6 +1123,39 @@ for (const testCase of cases) {
         `unexpected stderr for RangeError inside assert.throws: ${resInThrows.stderr}`,
       );
 
+      // The same refusal must survive a test that catches what assert.throws throws.
+      const repoCaught = await makeFakeRepo(tmp, "non-syntax-in-throws-caught", {
+        "package.json": JSON.stringify({ name: "json5", type: "module" }),
+        "lib/index.js": VALID_LIB_INDEX,
+        "test/parse.test.js": VALID_PARSE_TEST,
+        "test/errors.test.js": `
+          import { test } from "node:test";
+          import assert from "node:assert";
+          import * as JSON5 from "../lib/index.js";
+          test("parse errors: range error in throws caught by the test", () => {
+            try {
+              assert.throws(() => JSON5.parse("range"), RangeError);
+            } catch {}
+          });
+          test("parse errors: valid syntax error", () => {
+            assert.throws(() => JSON5.parse("bad"), SyntaxError);
+          });
+        `,
+      });
+      const outCaught = join(tmp, "non-syntax-in-throws-caught-out.js");
+      const resCaught = await runGenerator(repoCaught.dir, repoCaught.sha, outCaught);
+      assert(
+        resCaught.exitCode !== 0,
+        "expected non-zero exit for RangeError inside assert.throws when the test catches the refusal",
+      );
+      assert(!existsSync(outCaught), "no suite may be written when the test catches the refusal");
+      assert(
+        resCaught.stderr.includes("Unsupported non-SyntaxError (RangeError)") &&
+          resCaught.stderr.includes("parse errors: range error in throws caught by the test") &&
+          resCaught.stderr.includes("errors.test.js"),
+        `unexpected stderr for a caught RangeError refusal: ${resCaught.stderr}`,
+      );
+
       const repoOutside = await makeFakeRepo(tmp, "non-syntax-outside-throws", {
         "package.json": JSON.stringify({ name: "json5", type: "module" }),
         "lib/index.js": VALID_LIB_INDEX,
@@ -1228,6 +1261,38 @@ for (const testCase of cases) {
       assert(
         res.stderr.includes("Unexpected successful JSON5.parse inside assert.throws"),
         `unexpected stderr for parse succeeding inside assert.throws: ${res.stderr}`,
+      );
+
+      // The same refusal must survive a test that catches what assert.throws throws.
+      const repoCaught = await makeFakeRepo(tmp, "parse-succeeds-in-throws-caught", {
+        "package.json": JSON.stringify({ name: "json5", type: "module" }),
+        "lib/index.js": VALID_LIB_INDEX,
+        "test/parse.test.js": VALID_PARSE_TEST,
+        "test/errors.test.js": `
+          import { test } from "node:test";
+          import assert from "node:assert";
+          import * as JSON5 from "../lib/index.js";
+          test("parse errors: parse succeeds in throws caught by the test", () => {
+            try {
+              assert.throws(() => {
+                JSON5.parse("{}");
+                throw new SyntaxError("unrelated");
+              }, SyntaxError);
+            } catch {}
+          });
+        `,
+      });
+      const outCaught = join(tmp, "parse-in-throws-caught-out.js");
+      const resCaught = await runGenerator(repoCaught.dir, repoCaught.sha, outCaught);
+      assert(
+        resCaught.exitCode !== 0,
+        "expected non-zero exit when JSON5.parse succeeds inside assert.throws and the test catches the refusal",
+      );
+      assert(!existsSync(outCaught), "no suite may be written when the test catches the refusal");
+      assert(
+        resCaught.stderr.includes("Unexpected successful JSON5.parse inside assert.throws") &&
+          resCaught.stderr.includes("parse errors: parse succeeds in throws caught by the test"),
+        `unexpected stderr for a caught successful-parse refusal: ${resCaught.stderr}`,
       );
     },
   },
@@ -1358,6 +1423,33 @@ for (const testCase of cases) {
           resNodeMod.stderr.includes("parse.test.js"),
         `unexpected stderr for node:module import: ${resNodeMod.stderr}`,
       );
+
+      // A test that imports a refused module itself and catches the refusal
+      // must still end the run.
+      const repoDynamic = await makeFakeRepo(tmp, "import-dynamic-caught", {
+        "package.json": JSON.stringify({ name: "json5", type: "module" }),
+        "lib/index.js": VALID_LIB_INDEX,
+        "lib/parse.js": "export function parse(text) { return JSON.parse(text); }\n",
+        "test/parse.test.js": `
+          import { test } from "node:test";
+          import assert from "node:assert";
+          import * as JSON5 from "../lib/index.js";
+          test("parse: dynamic import caught", async () => {
+            try { await import("../lib/parse.js"); } catch {}
+            assert.deepStrictEqual(JSON5.parse("{}"), {});
+          });
+        `,
+        "test/errors.test.js": VALID_ERRORS_TEST,
+      });
+      const outDynamic = join(tmp, "import-dynamic-caught-out.js");
+      const resDynamic = await runGenerator(repoDynamic.dir, repoDynamic.sha, outDynamic);
+      assert(resDynamic.exitCode !== 0, "expected non-zero exit when a test catches a refused dynamic import");
+      assert(!existsSync(outDynamic), "no suite may be written when a test catches a refused dynamic import");
+      assert(
+        resDynamic.stderr.includes('Unsupported import "../lib/parse.js"') &&
+          resDynamic.stderr.includes("parse.test.js"),
+        `unexpected stderr for a caught dynamic import: ${resDynamic.stderr}`,
+      );
     },
   },
 
@@ -1463,6 +1555,60 @@ for (const testCase of cases) {
           `,
           expectSubstr: ['form property "test.describe"', "parse.test.js"],
         },
+        // A test that catches the refusal itself and then goes on to a
+        // recorded case must still end the run.
+        {
+          name: "context-plan-caught",
+          code: `
+            import { test } from "node:test";
+            import assert from "node:assert";
+            import * as JSON5 from "../lib/index.js";
+            test("parse: t.plan caught", (t) => {
+              try { t.plan(1); } catch {}
+              assert.deepStrictEqual(JSON5.parse("{}"), {});
+            });
+          `,
+          expectSubstr: ["t.plan", "t.plan caught"],
+        },
+        {
+          name: "mock-feature-caught",
+          code: `
+            import { test, mock } from "node:test";
+            import assert from "node:assert";
+            import * as JSON5 from "../lib/index.js";
+            test("parse: mock caught", () => {
+              try { mock.fn(); } catch {}
+              assert.deepStrictEqual(JSON5.parse("{}"), {});
+            });
+          `,
+          expectSubstr: ["mock.fn", "mock caught"],
+        },
+        {
+          name: "subtest-option-caught",
+          code: `
+            import { test } from "node:test";
+            import assert from "node:assert";
+            import * as JSON5 from "../lib/index.js";
+            test("parse: subtest option caught", (t) => {
+              try { t.test("planned subtest", { plan: 1 }, () => {}); } catch {}
+              assert.deepStrictEqual(JSON5.parse("{}"), {});
+            });
+          `,
+          expectSubstr: ['option "plan"', "planned subtest"],
+        },
+        {
+          name: "subtest-done-caught",
+          code: `
+            import { test } from "node:test";
+            import assert from "node:assert";
+            import * as JSON5 from "../lib/index.js";
+            test("parse: subtest done caught", (t) => {
+              try { t.test("done subtest", (s, done) => { done(); }); } catch {}
+              assert.deepStrictEqual(JSON5.parse("{}"), {});
+            });
+          `,
+          expectSubstr: ["done parameter", "done subtest"],
+        },
       ];
 
       await runVariantsSettled(variants, async (variant) => {
@@ -1472,8 +1618,10 @@ for (const testCase of cases) {
           "test/parse.test.js": variant.code,
           "test/errors.test.js": VALID_ERRORS_TEST,
         });
-        const res = await runGenerator(repo.dir, repo.sha, join(tmp, `unsupported-${variant.name}-out.js`));
+        const out = join(tmp, `unsupported-${variant.name}-out.js`);
+        const res = await runGenerator(repo.dir, repo.sha, out);
         assert(res.exitCode !== 0, `expected non-zero exit for ${variant.name}`);
+        assert(!existsSync(out), `should not write output for ${variant.name}`);
         assert(!res.stderr.includes("TypeError"), `must not fail with bare TypeError for ${variant.name}: ${res.stderr}`);
         for (const sub of variant.expectSubstr) {
           assert(
