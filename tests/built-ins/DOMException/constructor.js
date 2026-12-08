@@ -364,9 +364,8 @@ describe("DOMException constructor", () => {
     expect(Object.getPrototypeOf(instance) === DOMException.prototype).toBe(true);
   });
 
-  test("constructor inherits from Function.prototype rather than Error", () => {
+  test("constructor inherits from Function.prototype", () => {
     expect(Object.getPrototypeOf(DOMException)).toBe(Function.prototype);
-    expect(Object.getPrototypeOf(DOMException)).not.toBe(Error);
   });
 
   test("does not inherit Error static properties such as Error.isError", () => {
@@ -441,6 +440,7 @@ describe("DOMException constructor", () => {
     expect(Object.getOwnPropertyNames(DOMException)).toEqual(["length", "name", "prototype", ...names]);
     expect(Object.getOwnPropertyNames(DOMException.prototype)).toEqual(["constructor", "name", "message", "code", ...names]);
     expect(Object.getOwnPropertySymbols(DOMException)).toEqual([]);
+    expect(Object.getOwnPropertySymbols(DOMException.prototype)).toEqual([Symbol.toStringTag]);
   });
 
   test("does not expose the misnamed URLMISMATCH_ERR constant", () => {
@@ -533,13 +533,19 @@ describe("DOMException constructor", () => {
     expect(SubDOMException.URL_MISMATCH_ERR).toBe(21);
     expect(SubDOMException.URLMISMATCH_ERR).toBeUndefined();
     expect(SubDOMException.isError).toBeUndefined();
+  });
 
+  test("subclass instance is a DOMException with the legacy code of its name", () => {
+    class SubDOMException extends DOMException {}
     const sub = new SubDOMException("m", "InUseAttributeError");
     expect(sub instanceof SubDOMException).toBe(true);
     expect(sub instanceof DOMException).toBe(true);
     expect(sub instanceof Error).toBe(true);
     expect(sub.code).toBe(10);
+  });
 
+  test("Reflect.construct with a subclass as new.target gives the subclass prototype and the legacy code", () => {
+    class SubDOMException extends DOMException {}
     const viaReflect = Reflect.construct(DOMException, ["m", "InUseAttributeError"], SubDOMException);
     expect(Object.getPrototypeOf(viaReflect)).toBe(SubDOMException.prototype);
     expect(viaReflect.code).toBe(10);
