@@ -2995,6 +2995,139 @@ console.log("Expressions inside type syntax (computed keys and defaults)...");
       line: 1,
       column: 17,
     },
+    {
+      desc: "unparenthesized return-typed arrow after '<' in computed key is rejected",
+      source: 'let v: { [a < (y: number): number => y]: number } = {};\n',
+      message: 'Unexpected "=>" in expression',
+      line: 1,
+      column: 35,
+    },
+    {
+      desc: "unparenthesized void return-typed arrow after '+' in parameter default is rejected",
+      source: 'let v: (x = a + (): void => 1) => number = () => 1;\n',
+      message: 'Unexpected "=>" in expression',
+      line: 1,
+      column: 26,
+    },
+    {
+      desc: "top-level colon after asserted type without '?' in computed key is rejected",
+      source: 'let v: { [a as number : b]: number } = {};\n',
+      message: 'Unexpected ":" in expression',
+      line: 1,
+      column: 23,
+    },
+    {
+      desc: "fat arrow directly after non-parenthesized asserted type in computed key is rejected",
+      source: 'let v: { [a as number => b]: number } = {};\n',
+      message: 'Unexpected "=>" in expression',
+      line: 1,
+      column: 23,
+    },
+    {
+      desc: "statement keyword after operand in computed key is rejected",
+      source: 'let v: { [a if]: number } = {};\n',
+      message: 'Unexpected "if" in expression',
+      line: 1,
+      column: 13,
+    },
+    {
+      desc: "unparenthesized arrow after unary '!' in parameter default is rejected",
+      source: 'let v: (x = !(y) => y) => number = () => 1;\n',
+      message: 'Unexpected "=>" in expression',
+      line: 1,
+      column: 18,
+    },
+    {
+      desc: "assignment operator after unparenthesized satisfies assertion in parameter default is rejected",
+      source: 'let v: (x = a satisfies number = b) => number = () => 1;\n',
+      message: 'Unexpected "=" after asserted type',
+      line: 1,
+      column: 32,
+    },
+    {
+      desc: "adjacent names in computed key inside as assertion are rejected",
+      source: 'const x = 1 as { [a b]: number };\n',
+      message: 'Unexpected "b" in expression',
+      line: 1,
+      column: 21,
+    },
+    {
+      desc: "unparenthesized return-typed arrow after binary operator inside as assertion is rejected",
+      source: 'const x = 1 as (y = a + (z: number): number => z) => number;\n',
+      message: 'Unexpected "=>" in expression',
+      line: 1,
+      column: 45,
+    },
+    {
+      desc: "assignment after unparenthesized assertion inside as assertion default is rejected",
+      source: 'const x = 1 as (y = a as number /= b) => number;\n',
+      message: 'Unexpected "/=" after asserted type',
+      line: 1,
+      column: 33,
+    },
+    {
+      desc: "stray top-level colon in computed key inside as assertion is rejected",
+      source: 'const x = 1 as { [a + 1 : b]: number };\n',
+      message: 'Unexpected ":" in expression',
+      line: 1,
+      column: 25,
+    },
+    {
+      desc: "adjacent names in computed key inside satisfies assertion are rejected",
+      source: 'const x = 1 satisfies { [a b]: number };\n',
+      message: 'Unexpected "b" in expression',
+      line: 1,
+      column: 28,
+    },
+    {
+      desc: "unparenthesized return-typed arrow after '<' inside satisfies assertion is rejected",
+      source: 'const x = 1 satisfies (y = a < (z: number): number => z) => number;\n',
+      message: 'Unexpected "=>" in expression',
+      line: 1,
+      column: 52,
+    },
+    {
+      desc: "assignment after unparenthesized satisfies assertion inside satisfies default is rejected",
+      source: 'const x = 1 satisfies (y = a satisfies number = b) => number;\n',
+      message: 'Unexpected "=" after asserted type',
+      line: 1,
+      column: 47,
+    },
+    {
+      desc: "stray top-level colon in computed key inside satisfies assertion is rejected",
+      source: 'const x = 1 satisfies { [a + 1 : b]: number };\n',
+      message: 'Unexpected ":" in expression',
+      line: 1,
+      column: 32,
+    },
+    {
+      desc: "adjacent names in computed key inside generic arrow type parameter are rejected",
+      source: 'const f = <T = { [a b]: number }>(x: T) => x;\n',
+      message: 'Unexpected "b" in expression',
+      line: 1,
+      column: 21,
+    },
+    {
+      desc: "unparenthesized return-typed arrow after '+' inside generic arrow type parameter is rejected",
+      source: 'const f = <T = (y = a + (z: number): number => z) => number>(x: T) => x;\n',
+      message: 'Unexpected "=>" in expression',
+      line: 1,
+      column: 45,
+    },
+    {
+      desc: "assignment after unparenthesized assertion inside generic arrow type parameter is rejected",
+      source: 'const f = <T = (y = a as number /= b) => number>(x: T) => x;\n',
+      message: 'Unexpected "/=" after asserted type',
+      line: 1,
+      column: 33,
+    },
+    {
+      desc: "stray top-level colon in computed key inside generic arrow type parameter is rejected",
+      source: 'const f = <T = { [a + 1 : b]: number }>(x: T) => x;\n',
+      message: 'Unexpected ":" in expression',
+      line: 1,
+      column: 25,
+    },
   ] as const;
 
   const tmp = mkdtemp("goccia-expr-in-type-syntax-");
@@ -3008,6 +3141,26 @@ console.log("Expressions inside type syntax (computed keys and defaults)...");
         column,
       });
     }
+
+    // Under --warning-unsupported-features, an unbalanced bracket in a skipped
+    // function signature is a SyntaxError, while an unclosed body still ends
+    // with the block-skipper's `Expected "}"` message.
+    const warnSigPath = join(tmp, "warn-sig-unbalanced.ts");
+    writeFileSync(warnSigPath, 'function foo(h: [) { return 1; }\nconsole.log("after");\n');
+    assertSyntaxError(
+      "",
+      "unbalanced bracket in warning-skipped function signature is rejected",
+      ["--warning-unsupported-features", warnSigPath],
+      { messageIncludes: 'Unexpected ")" in type syntax', line: 1, column: 18 },
+    );
+    const warnBodyPath = join(tmp, "warn-body-unclosed.js");
+    writeFileSync(warnBodyPath, 'function foo(s) { if (s) /}/.test(s); return 1;\n');
+    assertSyntaxError(
+      "",
+      "unclosed body of warning-skipped function keeps Expected '}' message",
+      ["--warning-unsupported-features", warnBodyPath],
+      { messageIncludes: 'Expected "}"', line: 2, column: 1 },
+    );
 
     // Under ASI, skipping a type alias must not lex a leading '/' on the next
     // line as a division operator.

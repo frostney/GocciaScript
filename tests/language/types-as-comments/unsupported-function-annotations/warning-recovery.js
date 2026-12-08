@@ -140,3 +140,48 @@ test("typed function expression with object return type evaluates to undefined",
 
   expect(fn).toBe(undefined);
 });
+
+test("skipped function declaration with regular expression after if header keeps following statement", () => {
+  let ran = "before";
+
+  function f(s) {
+    if (s) /}/.test(s);
+    return 1;
+  }
+  ran = "after";
+
+  expect(ran).toBe("after");
+});
+
+test("skipped function declaration with regular expression after block keeps following statement", () => {
+  let ran = "before";
+
+  function f(s) {
+    { const k = 1; } /}/.test(s);
+    return 1;
+  }
+  ran = "after";
+
+  expect(ran).toBe("after");
+});
+
+test("skipped async function declaration with regular expression after while header keeps following statement", () => {
+  let ran = "before";
+
+  async function f(s) {
+    while (s) /}/.test(s);
+    return 1;
+  }
+  ran = "after";
+
+  expect(ran).toBe("after");
+});
+
+test("skipped function expression with regular expression after for header evaluates to undefined", () => {
+  const fn = function (s) {
+    for (let i = 0; i < 1; i++) /"/.test(s);
+    return 1;
+  };
+
+  expect(fn).toBe(undefined);
+});

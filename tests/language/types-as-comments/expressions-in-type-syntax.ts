@@ -923,4 +923,127 @@ describe("computed keys and defaults inside function and object types", () => {
       expect(sample[0][1]).toBe(2);
     });
   });
+
+  describe("conditional expressions with return-typed arrows inside keys and defaults", () => {
+    test("return-typed arrow in first branch of conditional inside computed property key", () => {
+      let value: { [a ? (y: number): number => y : c]: number } = { 1: 7 };
+
+      expect(value[1]).toBe(7);
+    });
+
+    test("parameterless void return-typed arrow in first branch of conditional inside parameter default", () => {
+      const f = (h: (x = a ? (): void => 1 : c) => number) => 9;
+
+      expect(f(() => 0)).toBe(9);
+    });
+
+    test("generic return-typed arrow in first branch of conditional inside parameter default", () => {
+      const f = (): (x = a ? <T>(y: T): T => y : c) => number => 11;
+
+      expect(f()).toBe(11);
+    });
+
+    test("async return-typed arrow with multi-argument generic return type in first branch of conditional", () => {
+      let value: (x = a ? async (y: number): Map<string, number> => y : c) => number = () => 12;
+
+      expect(value()).toBe(12);
+    });
+
+    test("return-typed arrow with closing angle directly before fat arrow in first branch of conditional", () => {
+      let value: (x = a ? (y: number): Array<number>=> y : c) => number = () => 13;
+
+      expect(value()).toBe(13);
+    });
+
+    test("return-typed arrow in nested conditional two levels deep inside computed key", () => {
+      let value: { [a ? b ? (y: number): number => y : c : d]: number } = { 1: 14 };
+
+      expect(value[1]).toBe(14);
+    });
+
+    test("return-typed arrow in first branch of conditional inside as assertion", () => {
+      const value = ({ 1: 15 } as { [a ? (y: number): number => y : c]: number })[1];
+
+      expect(value).toBe(15);
+    });
+
+    test("return-typed arrow in first branch of conditional inside satisfies assertion", () => {
+      const value = ({ 1: 16 } satisfies { [a ? (y: number): number => y : c]: number })[1];
+
+      expect(value).toBe(16);
+    });
+
+    test("return-typed arrow in first branch of conditional inside generic arrow type parameter", () => {
+      const pick = <T = (x = a ? (y: number): number => y : c) => void>(v: T) => v;
+
+      expect(pick(17)).toBe(17);
+    });
+
+    test("return-typed arrow in last branch of conditional inside computed key", () => {
+      let value: { [a ? c : (y: number): number => y]: number } = { 1: 18 };
+
+      expect(value[1]).toBe(18);
+    });
+
+    test("parenthesized first branch followed by spaced conditional colon stays valid", () => {
+      let value: { [a ? (b) : c]: number } = { 2: 19 };
+
+      expect(value[2]).toBe(19);
+    });
+
+    test("parenthesized first branch followed by adjacent conditional colon stays valid", () => {
+      let value: { [a ? (b): c]: number } = { 2: 20 };
+
+      expect(value[2]).toBe(20);
+    });
+
+    test("parenthesized first branch followed by arrow in alternate branch stays valid", () => {
+      let value: { [a ? (b) : (x) => d]: number } = { 2: 21 };
+
+      expect(value[2]).toBe(21);
+    });
+
+    test("parenthesized first branch followed by nested return-typed arrow in alternate branch stays valid", () => {
+      let value: { [a ? (b) : (x) => (): void => 1]: number } = { 2: 22 };
+
+      expect(value[2]).toBe(22);
+    });
+
+    test("nested conditional with parenthesized object arrow body followed by alternate arrow stays valid", () => {
+      let value: { [a ? b ? (x) => ({ k: 1 }) : (y) => 2 : d]: number } = { 2: 23 };
+
+      expect(value[2]).toBe(23);
+    });
+
+    test("async identifier compared with less-than inside parameter default stays a comparison", () => {
+      const async = 4;
+      let value: (x = async < b, y: number) => number = () => 24;
+
+      expect(value(1, 2)).toBe(24);
+    });
+
+    test("async generic arrow with type parameter default inside parameter default", () => {
+      let value: (x = async <T = number>(y: T) => y) => number = () => 25;
+
+      expect(value()).toBe(25);
+    });
+
+    test("division after generic asserted type inside computed key", () => {
+      let value: { [a as Array<number> / 2]: number } = { 2: 26 };
+
+      expect(value[2]).toBe(26);
+    });
+
+    test("function expression with function return type after binary operator inside computed key", () => {
+      let value: { [a + function (): () => number { return () => 1; }]: number } = { 1: 27 };
+
+      expect(value[1]).toBe(27);
+    });
+
+    test("function expression with object return type in first branch of conditional inside computed key", () => {
+      let value: { [a ? function (y: number): { k: number } { return { k: y }; } : c]: number } = { 1: 28 };
+
+      expect(value[1]).toBe(28);
+    });
+  });
 });
