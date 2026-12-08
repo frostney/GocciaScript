@@ -1,5 +1,5 @@
 /*---
-description: Reading the length of an Array instance
+description: Reading and setting the length of an Array instance
 features: [Array]
 ---*/
 
@@ -147,12 +147,12 @@ test("assigning length throws RangeError when first conversion is above second",
 });
 
 test("assigning length throws RangeError when first is fractional and does not match second", () => {
-  const array = [1, 2];
+  const array = [1, 2, 3];
   const value = lengthPair(1.5, 2);
   expect(() => {
     array.length = value;
   }).toThrow(RangeError);
-  expect(array.length).toBe(2);
+  expect(array.length).toBe(3);
   expect(value.calls).toBe(2);
 });
 
@@ -187,12 +187,12 @@ test("assigning length throws RangeError when first is Infinity and second is no
 });
 
 test("assigning length throws RangeError when first is -Infinity and second is nonzero", () => {
-  const array = [1, 2];
+  const array = [1, 2, 3];
   const value = lengthPair(-Infinity, 2);
   expect(() => {
     array.length = value;
   }).toThrow(RangeError);
-  expect(array.length).toBe(2);
+  expect(array.length).toBe(3);
   expect(value.calls).toBe(2);
 });
 
@@ -217,12 +217,12 @@ test("assigning length throws RangeError when first is 2**32 and second is nonze
 });
 
 test("assigning length throws RangeError when first is past 2**32 and second does not match wrapped value", () => {
-  const array = [1, 2];
+  const array = [1, 2, 3];
   const value = lengthPair(2 ** 32 + 1, 2);
   expect(() => {
     array.length = value;
   }).toThrow(RangeError);
-  expect(array.length).toBe(2);
+  expect(array.length).toBe(3);
   expect(value.calls).toBe(2);
 });
 
@@ -237,13 +237,21 @@ test("assigning length throws RangeError when first is nonzero and second is -0"
 });
 
 test("assigning length via Object.assign throws RangeError when conversions disagree", () => {
-  const array = [1, 2];
+  const array = [1, 2, 3];
   const value = lengthPair(1, 2);
   expect(() => {
     Object.assign(array, { length: value });
   }).toThrow(RangeError);
-  expect(array.length).toBe(2);
+  expect(array.length).toBe(3);
   expect(value.calls).toBe(2);
+});
+
+test("assigning length via Object.assign throws RangeError for -1", () => {
+  const array = [1, 2];
+  expect(() => {
+    Object.assign(array, { length: -1 });
+  }).toThrow(RangeError);
+  expect(array.length).toBe(2);
 });
 
 test("assigning length via Object.assign throws RangeError for -1 then 0", () => {
@@ -266,12 +274,12 @@ test("assigning length via Object.assign accepts 1.5 then 1", () => {
 
 test("assigning length on an Array subclass throws RangeError when conversions disagree", () => {
   class SubArray extends Array {}
-  const sub = new SubArray(1, 2);
+  const sub = new SubArray(1, 2, 3);
   const value = lengthPair(1, 2);
   expect(() => {
     sub.length = value;
   }).toThrow(RangeError);
-  expect(sub.length).toBe(2);
+  expect(sub.length).toBe(3);
   expect(value.calls).toBe(2);
 });
 
@@ -285,7 +293,7 @@ test("assigning length through a no-trap Proxy accepts fractional first conversi
 });
 
 test("assigning length invokes Symbol.toPrimitive twice and throws RangeError when results disagree", () => {
-  const array = [1, 2];
+  const array = [1, 2, 3];
   const hints = [];
   const value = {
     [Symbol.toPrimitive](hint) {
@@ -297,11 +305,11 @@ test("assigning length invokes Symbol.toPrimitive twice and throws RangeError wh
     array.length = value;
   }).toThrow(RangeError);
   expect(hints).toEqual(["number", "number"]);
-  expect(array.length).toBe(2);
+  expect(array.length).toBe(3);
 });
 
 test("assigning length invokes toString twice when valueOf returns an object and rejects mismatch", () => {
-  const array = [1, 2];
+  const array = [1, 2, 3];
   let calls = 0;
   const value = {
     valueOf() {
@@ -315,7 +323,7 @@ test("assigning length invokes toString twice when valueOf returns an object and
     array.length = value;
   }).toThrow(RangeError);
   expect(calls).toBe(2);
-  expect(array.length).toBe(2);
+  expect(array.length).toBe(3);
 });
 
 test("assigning length accepts fractional first conversion when ToUint32 matches second", () => {

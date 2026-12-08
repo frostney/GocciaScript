@@ -4452,13 +4452,14 @@ begin
     if Key = AtomLength then
     begin
       if (O^.OFlags and 128) <> 0 then begin SetFailReason := sfReadOnly; Ok := False; Exit(True); end;   { a read-only length }
-      { ES2026 §10.4.2.4 ArraySetLength steps 3-5: ToUint32 and ToNumber of the value must agree }
+      { ES2026 §10.4.2.4 ArraySetLength(A, Desc) steps 3-5: ToUint32 and ToNumber of the value must agree }
       PushRoot(Obj);
       if not ArrayLengthFromValue(V, NewLen) then begin PopRoots(1); Exit(False); end;
       O := ObjOf(RootAt(TempTop - 1));
       PopRoots(1);
       { ES2026 §10.4.2.4 ArraySetLength(A, Desc) steps 12-13: a read-only length the conversion made (a valueOf
-        that froze the array): false }
+        that froze the array): false. Step 12 accepts the length the array already has, which this branch
+        refuses too (#2829) }
       if (O^.OFlags and 128) <> 0 then begin SetFailReason := sfReadOnly; Ok := False; Exit(True); end;
       if NewLen < ArrayLength(O) then
       begin

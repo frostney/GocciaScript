@@ -1146,23 +1146,23 @@ test("Object.defineProperty on array length throws TypeError for configurable: t
 });
 
 test("Object.defineProperty on array length throws RangeError when first is below second", () => {
-  const arr = [1, 2];
+  const arr = [1, 2, 3];
   const value = defineLengthPair(1, 2);
   expect(() => {
     Object.defineProperty(arr, "length", { value });
   }).toThrow(RangeError);
   expect(value.calls).toBe(2);
-  expect(arr.length).toBe(2);
+  expect(arr.length).toBe(3);
 });
 
 test("Object.defineProperty on array length throws RangeError when first is above second", () => {
-  const arr = [1, 2];
+  const arr = [1, 2, 3];
   const value = defineLengthPair(2, 1);
   expect(() => {
     Object.defineProperty(arr, "length", { value });
   }).toThrow(RangeError);
   expect(value.calls).toBe(2);
-  expect(arr.length).toBe(2);
+  expect(arr.length).toBe(3);
 });
 
 test("Object.defineProperty on array length accepts -0 then 0", () => {

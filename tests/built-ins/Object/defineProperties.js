@@ -239,11 +239,11 @@ test("Object.defineProperties defines array length when valueOf returns Infinity
 });
 
 test("Object.defineProperties throws RangeError on array length when valueOf returns 1 then 2", () => {
-  const arr = [1, 2];
+  const arr = [1, 2, 3];
   const value = definePropsLengthPair(1, 2);
   expect(() => Object.defineProperties(arr, { length: { value } })).toThrow(RangeError);
   expect(value.calls).toBe(2);
-  expect(arr.length).toBe(2);
+  expect(arr.length).toBe(3);
 });
 
 test("Object.defineProperties throws RangeError on array length for -1", () => {
