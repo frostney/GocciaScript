@@ -16,6 +16,11 @@ describe("Blob constructor", () => {
     expect(Blob.name).toBe("Blob");
   });
 
+  test("renders as a named native function via Function.prototype.toString", () => {
+    expect(String(Blob)).toBe("function Blob() { [native code] }");
+    expect(Function.prototype.toString.call(Blob)).toBe("function Blob() { [native code] }");
+  });
+
   test("is listed among the runtime globals", () => {
     expect(Goccia.runtimeGlobals.includes("Blob")).toBe(true);
   });

@@ -3080,13 +3080,49 @@ begin
   end;
 end;
 
-{ protoFrom(newTarget, default): 10.1.14 GetPrototypeFromConstructor for a host prelude's interface object (Blob,
-  File): newTarget's prototype property when it is an object, else default. GetFunctionRealm(newTarget) runs as it
-  does for a built-in, so a revoked proxy, also behind a bound function, is a TypeError }
+{ protoFrom(newTarget, default): 10.1.14 GetPrototypeFromConstructor for a host prelude's interface object (DOMException,
+  Blob, File): newTarget's prototype property when it is an object, else default. GetFunctionRealm(newTarget) runs as
+  it does for a built-in, so a revoked proxy, also behind a bound function, is a TypeError }
 function Host_ProtoFrom(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
   if Argc < 2 then Exit(ThrowTypeError('protoFrom needs a constructor and a default prototype'));
   Result := GetPrototypeFromConstructor(Args[1], Args[2], Res);
+end;
+
+{ newError(proto, name, message): allocates an okError object with [[Prototype]] = proto and attaches a stack whose
+  first line comes directly from name and message (no prototype lookup, no text parsing), so a script's prototype
+  mutations cannot alter the header or inject frames. InlineCap 6 holds stack, two private fields and own name,
+  message and code without an overflow array. }
+function Host_NewError(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+var O: PObj; Nm, Msg: UnicodeString;
+begin
+  if (Argc < 3) or not IsObject(Args[1]) or not IsString(Args[2]) or not IsString(Args[3]) then
+    Exit(ThrowTypeError('newError needs a prototype object and string name and message'));
+  Nm := StrToUnicode(StrOf(Args[2]));
+  Msg := StrToUnicode(StrOf(Args[3]));
+  O := NewObject(RootShapeFor(Args[1]), 6, okError);
+  Res := MkPtr(O);
+  PushRoot(Res);
+  AttachStackWithHeader(Res, Nm, Msg);
+  Res := RootAt(TempTop - 1);
+  PopRoots(1);
+  Result := True;
+end;
+
+// nameProxy(proxy, name): records the built-in function name of a prelude interface-object Proxy (DOMException, Blob,
+// File) so Function.prototype.toString prints "function <name>() { [native code] }" without running traps or getters
+// and without changing script-created Proxies. The atom lives outside the collected heap. A Proxy that is not
+// callable has no such text to print, so it is refused like any other wrong argument.
+function Host_NameProxy(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+var O: PObj;
+begin
+  if (Argc < 2) or not IsObject(Args[1]) or (ObjOf(Args[1])^.OKind <> okProxy) or
+     ((ObjOf(Args[1])^.OFlags and 16) = 0) or not IsString(Args[2]) then
+    Exit(ThrowTypeError('nameProxy needs a callable Proxy and a string name'));
+  O := ObjOf(Args[1]);
+  O^.Native := Pointer(AtomOf(StrToUnicode(StrOf(Args[2]))));
+  Res := Args[1];
+  Result := True;
 end;
 
 { promiseState(p): [0 pending | 1 fulfilled | 2 rejected, the value or reason], or undefined for anything else }
@@ -3673,6 +3709,8 @@ begin
   DefineNative(RootAt(TempTop - 1), 'nativeModuleRegistered', Host_NativeModuleRegistered, 1);
   DefineNative(RootAt(TempTop - 1), 'promiseState', Host_PromiseState, 1);
   DefineNative(RootAt(TempTop - 1), 'protoFrom', Host_ProtoFrom, 2);
+  DefineNative(RootAt(TempTop - 1), 'newError', Host_NewError, 3);
+  DefineNative(RootAt(TempTop - 1), 'nameProxy', Host_NameProxy, 2);
   DefineFetchNatives(RootAt(TempTop - 1));
   if SandboxActive then DefineSandboxNatives(RootAt(TempTop - 1));
   Result := RootAt(TempTop - 1);

@@ -18,4 +18,14 @@ describe("AbortSignal.abort", () => {
     expect(signal.reason.name).toBe("AbortError");
     expect(signal.reason.code).toBe(20);
   });
+
+  test("creates a default reason with Error.isError true", () => {
+    const signal = AbortSignal.abort();
+    expect(Error.isError(signal.reason)).toBe(true);
+  });
+
+  test("starts default reason stack with AbortError", () => {
+    const signal = AbortSignal.abort();
+    expect(signal.reason.stack.split("\n")[0]).toBe("AbortError: This operation was aborted");
+  });
 });
