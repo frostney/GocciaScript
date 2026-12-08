@@ -11064,8 +11064,8 @@ await section("Runner: a waiting request's storage counts against --max-memory..
     const run = await runWithPeakRss([resolve(RUNNER), script, "--allow-net=127.0.0.1", "--max-memory=16MiB", "--timeout=20s"]);
     if (run.exitCode === 0 || !refusedByMemoryLimit(run.output))
       throw new Error(`the waiting requests should exhaust --max-memory (exit ${run.exitCode}):\n${run.output}`);
-    // a printed line of its own: an uncaught error's source excerpt shows the statement, which names the word too
-    if (/^loop-done$/m.test(run.output))
+    // a line of its own: an uncaught error's source excerpt can show the line that prints the word
+    if (containsLine(run.output, "loop-done"))
       throw new Error(`the memory limit should end the run before all 2000 calls are made:\n${run.output}`);
     assertPeakRssBelow(run, "waiting fetch requests under --max-memory=16MiB", 160 * 1024 * 1024);
   } finally {
@@ -11099,7 +11099,7 @@ await section("Runner: a waiting request is charged for its URL as percent-encod
     // loop is still making calls: 200 requests would need about 69 MiB.
     if (exitCode === 0 || !/An allocation of \d+ bytes does not fit under the memory limit of \d+ bytes/.test(out))
       throw new Error(`the waiting requests' encoded URLs should exhaust --max-memory (exit ${exitCode}):\n${out}`);
-    if (out.includes("loop-done"))
+    if (containsLine(out, "loop-done"))
       throw new Error(`the eighth refused reservation should end the run before all 200 calls are made:\n${out}`);
   } finally {
     silent.stop(true);
@@ -11135,8 +11135,9 @@ await section("Runner: a fetch of a network URL builds no URL object to read its
 
 await section("Runner: Headers does not copy a large header value character by character...", async () => {
   // normalizeValue returns the string directly when there is no surrounding HTTP whitespace, and slices it otherwise.
-  // Before #2847 it copied every character in a loop, allocating ~2.3 MiB of string views and buffers per 64 KiB
-  // header (~92 MiB for these 40 Headers calls, against less than 1 MiB now).
+  // Before #2847 it copied every character in a loop, allocating about 2.3 MiB of string views and buffers per
+  // 64 KiB value (about 186 MiB for these 80 values, against about 1 MiB now). A record and a sequence init are
+  // converted by different code before the shared fill, so both are measured.
   const tmp = makeNativeTmp();
   try {
     const script = join(tmp, "headers-no-char-copy.js");
@@ -11148,7 +11149,9 @@ await section("Runner: Headers does not copy a large header value character by c
         'for (const _ of Array.from({ length: 20 })) {',
         '  const a = new Headers({ "x-big": big });',
         '  const b = new Headers({ "x-pad": padded });',
+        '  const c = new Headers([["x-big", big], ["x-pad", padded]]);',
         '  if (a.get("x-big").length !== big.length || b.get("x-pad").length !== big.length) throw new Error("mismatch");',
+        '  if (c.get("x-big").length !== big.length || c.get("x-pad").length !== big.length) throw new Error("mismatch");',
         "}",
         "",
       ].join("\n"),
@@ -11158,17 +11161,19 @@ await section("Runner: Headers does not copy a large header value character by c
       throw new Error(`Headers normalization should succeed (exit ${run.exitCode}):\n${run.stdout.toString()}${run.stderr.toString()}`);
     const allocated: number = JSON.parse(run.stdout.toString()).memory?.gc?.allocatedDuringRunBytes ?? -1;
     if (allocated < 0 || allocated >= 2 * 1024 * 1024)
-      throw new Error(`forty 64 KiB Headers calls should allocate less than 2 MiB, got allocatedDuringRunBytes=${allocated}`);
+      throw new Error(`eighty 64 KiB header values should allocate less than 2 MiB, got allocatedDuringRunBytes=${allocated}`);
   } finally {
     clean(tmp);
   }
 });
 
-await section("Runner: unretained refused fetches with a large header end at the memory limit...", async () => {
-  // Before #2847, normalizeValue's temporary buffers pushed the heap over the limit inside fetch() before fetchStart
-  // ran, fetch()'s try/catch rejected the promise and dropped the buffer, and the next collection reset ADR 0210's
-  // refusal streak, so a loop that did not retain the rejected promises finished all 300 calls and hit --timeout
-  // waiting on the accepted requests instead of ending at the eighth refusal.
+await section("Runner: refused fetches with a large plain header value end at the memory limit...", async () => {
+  // A refused fetch() counts toward the eight refusals in a row that end a run (ADR 0210) only when what is refused
+  // is a reservation made at a full heap. Before #2847 normalizeValue's per-character copy took the heap over the
+  // limit first: the call was refused at the next safe point, and the collection that freed the copy started the
+  // count again (ADR 0185), so this loop made all 300 calls and then waited on the accepted requests until
+  // --timeout. A plain value is no longer copied, so the request's own reservation is what is refused, and the
+  // eighth ends the run.
   const silent = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
   const tmp = makeNativeTmp();
   try {
@@ -11188,7 +11193,7 @@ await section("Runner: unretained refused fetches with a large header end at the
     );
     if (exitCode === 0 || !refusedByMemoryLimit(out))
       throw new Error(`repeated refused fetches with a large header should end at --max-memory (exit ${exitCode}):\n${out}`);
-    if (/^loop-done$/m.test(out))
+    if (containsLine(out, "loop-done"))
       throw new Error(`the eighth refusal should end the run before all 300 calls are made:\n${out}`);
   } finally {
     silent.stop(true);

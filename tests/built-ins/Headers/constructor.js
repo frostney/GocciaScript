@@ -111,7 +111,23 @@ describe("Headers constructor", () => {
     expect(() => new Headers({ "X-Bad-NUL": `${prefix}\0${prefix}` })).toThrow(TypeError);
   });
 
-  test("rejects an invalid header name in a record init after ByteString conversion", () => {
+  test("rejects an invalid header name in a record init", () => {
     expect(() => new Headers({ "bad name": "ok" })).toThrow(TypeError);
+  });
+
+  test("preserves and trims a large header value in a sequence init", () => {
+    const core = "v".repeat(64 * 1024);
+    const h = new Headers([["X-Big", core], ["X-Pad", ` \t${core}\r\n`]]);
+    expect(h.get("x-big")).toBe(core);
+    expect(h.get("x-pad")).toBe(core);
+  });
+
+  test("throws TypeError for a name or a value that is not a ByteString in a sequence init", () => {
+    expect(() => new Headers([["X-One", "\u0100"]])).toThrow(TypeError);
+    expect(() => new Headers([["X-\u0100", "1"]])).toThrow(TypeError);
+  });
+
+  test("rejects an invalid header name in a sequence init", () => {
+    expect(() => new Headers([["bad name", "ok"]])).toThrow(TypeError);
   });
 });

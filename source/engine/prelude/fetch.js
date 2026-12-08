@@ -284,6 +284,7 @@
     let a = 0, b = v.length;
     while (a < b && isHTTPSpaceCode(StringPrototypeCharCodeAt(v, a))) a++;
     while (b > a && isHTTPSpaceCode(StringPrototypeCharCodeAt(v, b - 1))) b--;
+    // the slice of a long value shares v's characters instead of copying them, so it keeps v alive
     return a === 0 && b === v.length ? v : StringPrototypeSlice(v, a, b);
   };
   // Web IDL ByteString: ToString (a Symbol is a TypeError), then every code unit at most U+00FF. The scan is the
