@@ -3334,6 +3334,27 @@ console.log("Expressions inside type syntax (computed keys and defaults)...");
       line: 1,
       column: 25,
     },
+    {
+      desc: "mismatched closer '[)' in declare class extends type arguments is rejected",
+      source: 'declare class D extends B<A<[)> {}\nconsole.log("after");\n',
+      message: 'Unexpected ")" in type syntax',
+      line: 1,
+      column: 30,
+    },
+    {
+      desc: "mismatched closer '[)' in declare class implements clause after extends expression is rejected",
+      source: 'declare class D extends f(a > b) implements I<[)> {}\nconsole.log("after");\n',
+      message: 'Unexpected ")" in type syntax',
+      line: 1,
+      column: 48,
+    },
+    {
+      desc: "unparenthesized arrow with function return type after '+' in parameter default is rejected",
+      source: 'let v: (x = a + (): () => void => 1) => number = () => 1;\n',
+      message: 'Unexpected "=>" in expression',
+      line: 1,
+      column: 32,
+    },
   ] as const;
 
   const tmp = mkdtemp("goccia-expr-in-type-syntax-");
@@ -3347,6 +3368,16 @@ console.log("Expressions inside type syntax (computed keys and defaults)...");
         column,
       });
     }
+
+    // Type-bracket errors outside assertions print a bracket suggestion rather
+    // than the assertion-specific parenthesization suggestion.
+    const bracketSuggPath = join(tmp, "bracket-suggestion.ts");
+    writeFileSync(bracketSuggPath, "let v: [) = 1;\n");
+    const bracketSuggRes = runLoaderJson("", [bracketSuggPath]);
+    if (bracketSuggRes.exitCode !== 1 || bracketSuggRes.json.ok !== false)
+      throw new Error(`bracket suggestion: expected exit 1, got ${bracketSuggRes.exitCode}`);
+    if (bracketSuggRes.json.error?.suggestion !== "Match each opening and closing bracket in the type syntax")
+      throw new Error(`bracket suggestion: unexpected suggestion ${JSON.stringify(bracketSuggRes.json.error?.suggestion)}`);
 
     // Under --warning-unsupported-features, an unbalanced bracket in a skipped
     // function signature is a SyntaxError, while an unclosed body still ends

@@ -46,4 +46,24 @@ describe("function declarations with expressions inside type syntax", () => {
 
     expect(run(1 as any)).toBe(5);
   });
+
+  test("function overload parameter with conditional first-branch arrow returning Array of function type", () => {
+    const c = 1;
+    const d = 0;
+    function run(h: (p = a ? (b): Array<() => void> => d : c) => void): number;
+    function run(_h: any) {
+      return 6;
+    }
+
+    expect(run(() => {})).toBe(6);
+  });
+
+  test("function overload parameter with unparenthesized function return type in default", () => {
+    function run(h: (x = (): () => void => 1) => void): number;
+    function run(_h: any) {
+      return 7;
+    }
+
+    expect(run(() => {})).toBe(7);
+  });
 });

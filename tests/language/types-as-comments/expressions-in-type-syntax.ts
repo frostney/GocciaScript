@@ -903,24 +903,21 @@ describe("computed keys and defaults inside function and object types", () => {
     });
 
     test("index signature stays type syntax", () => {
-      type Indexed = { [k: string]: number };
-      let value: Indexed = { a: 2 };
+      let value: { [k: string]: number } = { a: 2 };
 
       expect(value.a).toBe(2);
     });
 
     test("mapped type with indexed access stays type syntax", () => {
-      type Mapped<T> = { [K in Extract<keyof T, string>]: T[Extract<K, string>] };
-      let value: Mapped<{ a: number }> = { a: 3 };
+      let value: { [K in Extract<keyof { a: number }, string>]: { a: number }[Extract<K, string>] } = { a: 3 };
 
       expect(value.a).toBe(3);
     });
 
     test("tuple and array suffix with type parameter default stay type syntax", () => {
-      type Pair<T = Array<number>> = [T, string[]];
-      let sample: Pair<Array<number>> = [[1, 2], ["ok"]];
+      const pick = <T = Array<number>>(sample: [T, string[]]): number => sample[0][1];
 
-      expect(sample[0][1]).toBe(2);
+      expect(pick([[1, 2], ["ok"]])).toBe(2);
     });
   });
 
@@ -1050,6 +1047,280 @@ describe("computed keys and defaults inside function and object types", () => {
       const f = (): Array<{ [a < b]: number }>=>[{ 0: 29 }];
 
       expect(f()[0][0]).toBe(29);
+    });
+  });
+
+  describe("ambient class extends clauses with expressions", () => {
+    test("declare class extends parenthesized conditional with greater-than keeps following statement", () => {
+      const X = class {};
+      const Y = class {};
+      let ran = "before";
+      declare class C extends (a > b ? X : Y) {}
+      ran = "after";
+
+      expect(ran).toBe("after");
+    });
+
+    test("declare class extends call with greater-than argument keeps following statement", () => {
+      const make = (_v: boolean) => class {};
+      let ran = "before";
+      declare class C extends make(a > b) {}
+      ran = "after";
+
+      expect(ran).toBe("after");
+    });
+
+    test("declare class extends parenthesized conditional with right shift keeps following statement", () => {
+      const X = class {};
+      const Y = class {};
+      let ran = "before";
+      declare class C extends (a >> b ? X : Y) {}
+      ran = "after";
+
+      expect(ran).toBe("after");
+    });
+
+    test("declare class extends call with less-than argument keeps following statement", () => {
+      const make = (_v: boolean) => class {};
+      let ran = "before";
+      declare class C extends make(a < b) {}
+      ran = "after";
+
+      expect(ran).toBe("after");
+    });
+
+    test("declare abstract class with type parameters, generic extends expression and implements list keeps following statement", () => {
+      const X = class {};
+      const Y = class {};
+      let ran = "before";
+      declare abstract class C<T = ({ [a < b]: z }) => number> extends (a > b ? X : Y)<Array<number>> implements I<T> {}
+      ran = "after";
+
+      expect(ran).toBe("after");
+    });
+
+    test("declare class extends class expression holding comparison keeps following statement", () => {
+      const X = class {};
+      const Y = class {};
+      let ran = "before";
+      declare class C extends class extends (a > b ? X : Y) { m() { return a > b; } } implements I {}
+      ran = "after";
+
+      expect(ran).toBe("after");
+    });
+
+    test("declare class extends generic call holding shifts keeps following statement", () => {
+      const make = <T>(_x: T, _y: number) => class {};
+      let ran = "before";
+      declare class C extends make<number>(a << b, c >>> d) {}
+      ran = "after";
+
+      expect(ran).toBe("after");
+    });
+
+    test("declare const initializer holding division keeps following statement", () => {
+      let ran = "before";
+      declare const ratio = a / b;
+      ran = "after";
+
+      expect(ran).toBe("after");
+    });
+  });
+
+  describe("conditional first-branch arrows with function types inside type arguments", () => {
+    test("Array holding function type in conditional first-branch arrow return type", () => {
+      let f: (p = a ? (b): Array<() => void> => d : c) => number = () => 1;
+
+      expect(f()).toBe(1);
+    });
+
+    test("Promise holding parameterized function type in conditional first-branch arrow return type", () => {
+      let f: (p = a ? (b): Promise<(x: number) => void> => d : c) => number = () => 2;
+
+      expect(f()).toBe(2);
+    });
+
+    test("Map holding function type as second type argument in conditional first-branch arrow return type", () => {
+      let f: (p = a ? (b): Map<string, (c: number) => string> => d : c) => number = () => 3;
+
+      expect(f()).toBe(3);
+    });
+
+    test("function type inside type arguments in conditional first-branch arrow inside computed key", () => {
+      let v: { [a ? (b): Array<() => void> => d : c]: number } = { 1: 4 };
+
+      expect(v[1]).toBe(4);
+    });
+
+    test("function type inside type arguments in conditional first-branch arrow inside parameter annotation", () => {
+      const g = (h: (p = a ? (b): Promise<(x: number) => void> => d : c) => void) => 5;
+
+      expect(g(() => {})).toBe(5);
+    });
+
+    test("function type inside type arguments in conditional first-branch arrow inside arrow return annotation", () => {
+      const g = (): (p = a ? (b): Map<string, (c: number) => string> => d : c) => number => () => 6;
+
+      expect(g()()).toBe(6);
+    });
+
+    test("function type inside type arguments in conditional first-branch arrow inside class field annotation", () => {
+      class C {
+        h: (p = a ? (b): Array<() => void> => d : c) => number = () => 7;
+      }
+
+      expect(new C().h()).toBe(7);
+    });
+
+    test("function type inside type arguments in conditional first-branch arrow inside class method annotation", () => {
+      class C {
+        m(h: (p = a ? (b): Map<string, (c: number) => string> => d : c) => void): number {
+          return 8;
+        }
+      }
+
+      expect(new C().m(() => {})).toBe(8);
+    });
+
+    test("function type inside type arguments in conditional first-branch arrow inside as assertion", () => {
+      const v = (() => 9) as (p = a ? (b): Array<() => void> => d : c) => number;
+
+      expect(v()).toBe(9);
+    });
+
+    test("function type inside type arguments in conditional first-branch arrow inside satisfies assertion", () => {
+      const v = (() => 10) satisfies (p = a ? (b): Promise<(x: number) => void> => d : c) => number;
+
+      expect(v()).toBe(10);
+    });
+
+    test("function type inside type arguments in conditional first-branch arrow inside generic arrow type parameter", () => {
+      const g = <T = (p = a ? (b): Map<string, (c: number) => string> => d : c) => void>(v: T) => v;
+
+      expect(g(11)).toBe(11);
+    });
+
+    test("function type inside type arguments in conditional first-branch arrow inside abstract method signature", () => {
+      abstract class Base {
+        abstract m(h: (p = a ? (b): Array<() => void> => d : c) => void): void;
+        v = 12;
+      }
+
+      class Impl extends Base {
+        m() {}
+      }
+
+      expect(new Impl().v).toBe(12);
+    });
+
+    test("three levels of type arguments holding constructor type in nested conditional first-branch arrow", () => {
+      let f: (p = a ? b ? (x): Array<Map<string, Promise<new () => object>>> => d : c : d) => number = () => 13;
+
+      expect(f()).toBe(13);
+    });
+
+    test("function type inside type arguments with adjacent closing angle and fat arrow in conditional first branch", () => {
+      let f: (p = a ? (b): Array<() => void>=> d : c) => number = () => 14;
+
+      expect(f()).toBe(14);
+    });
+
+    test("conditional return type with function type in true branch inside conditional expression first branch", () => {
+      let f: (p = a ? <T>(b: T): T extends number ? () => void : () => string => d : c) => number = () => 15;
+
+      expect(f()).toBe(15);
+    });
+  });
+
+  describe("arrows with unparenthesized function or constructor return types inside keys and defaults", () => {
+    test("parameterless arrow with unparenthesized function return type in parameter default", () => {
+      let v: (x = (): () => void => 1) => number = () => 1;
+
+      expect(v()).toBe(1);
+    });
+
+    test("parameterless arrow with unparenthesized function return type in computed key", () => {
+      let v: { [(): () => void => 1]: number } = { 1: 2 };
+
+      expect(v[1]).toBe(2);
+    });
+
+    test("single-parameter arrow with unparenthesized function return type in parameter default", () => {
+      let v: (x = (y): () => void => 1) => number = () => 3;
+
+      expect(v()).toBe(3);
+    });
+
+    test("arrow returning parameterized function type in parameter default", () => {
+      let v: (x = (): (y) => void => 1) => number = () => 4;
+
+      expect(v()).toBe(4);
+    });
+
+    test("async arrow with unparenthesized function return type in parameter default", () => {
+      let v: (x = async (): () => void => 1) => number = () => 5;
+
+      expect(v()).toBe(5);
+    });
+
+    test("arrow returning generic function type with void result in parameter default", () => {
+      let v: (x = (): <T>() => void => 1) => number = () => 6;
+
+      expect(v()).toBe(6);
+    });
+
+    test("arrow returning constructor type with union result in parameter default", () => {
+      let v: (x = (): new () => string | number => 1) => number = () => 7;
+
+      expect(v()).toBe(7);
+    });
+
+    test("arrow returning chained function types in parameter default", () => {
+      let v: (x = (): () => () => void => 1) => number = () => 8;
+
+      expect(v()).toBe(8);
+    });
+
+    test("async arrow returning chained function types in computed key", () => {
+      let v: { [async (): () => () => void => 1]: number } = { 1: 9 };
+
+      expect(v[1]).toBe(9);
+    });
+
+    test("arrow returning type predicate with function target in parameter default", () => {
+      let v: (x = (y: unknown): y is () => void => true) => number = () => 10;
+
+      expect(v()).toBe(10);
+    });
+
+    test("arrow returning assertion predicate with function target in parameter default", () => {
+      let v: (x = (y: unknown): asserts y is () => void => {}) => number = () => 11;
+
+      expect(v()).toBe(11);
+    });
+
+    test("arrow returning conditional type with function branches in parameter default", () => {
+      let v: (x = <T>(): T extends number ? () => void : () => string => 1) => number = () => 12;
+
+      expect(v()).toBe(12);
+    });
+
+    test("arrow with unparenthesized function return type in first branch of conditional", () => {
+      let v: (x = a ? (): () => void => 1 : c) => number = () => 13;
+
+      expect(v()).toBe(13);
+    });
+
+    test("arrow with unparenthesized function return type in last branch of conditional", () => {
+      let v: (x = a ? c : (): () => void => 1) => number = () => 14;
+
+      expect(v()).toBe(14);
+    });
+
+    test("arrow with parenthesized function return type stays valid in parameter default", () => {
+      let v: (x = (): ((y: number) => void) => 1) => number = () => 15;
+
+      expect(v()).toBe(15);
     });
   });
 });
