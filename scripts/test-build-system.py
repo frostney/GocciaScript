@@ -255,6 +255,9 @@ with tempfile.TemporaryDirectory(prefix="goccia-build-check-") as directory:
     wasm_wrapper = root / "bin/fpc"
     snap_args_file = root / "snapshot-args.json"
     snap_args_lit = json.dumps(str(snap_args_file)).replace('"', '\\"')
+    # the stub host leaves <goccia:sandbox> out of its snapshot while this file exists
+    no_entry_file = root / "no-sandbox-entry"
+    no_entry_lit = json.dumps(str(no_entry_file)).replace('"', '\\"')
     wasm_wrapper.write_text(f"#!{sys.executable}\n" +
         "import json, os, pathlib, subprocess, sys, time\n" +
         "if sys.argv[1:] == ['-iV'] and os.environ.get('GOCCIA_BUILD_CHECK_FPC_VERSION'):\n" +
@@ -271,12 +274,14 @@ with tempfile.TemporaryDirectory(prefix="goccia-build-check-") as directory:
         "    sys.exit(0)\n" +
         "out = next((a[2:] for a in sys.argv[1:] if a.startswith('-o')), None)\n" +
         "if out and 'build/engine/host/' in out:\n" +
-        "    # Stub host binary that records its arguments and writes an empty snapshot when GOCCIA_SNAPSHOT_OUT is set.\n" +
+        "    # Stub host binary: records its arguments and writes a snapshot naming <goccia:sandbox> under --sandbox.\n" +
         "    p = pathlib.Path(out); p.parent.mkdir(parents=True, exist_ok=True)\n" +
         f"    p.write_text('#!{sys.executable}\\nimport json, os, pathlib, sys\\n'"
         f"        'pathlib.Path({snap_args_lit}).write_text(json.dumps(sys.argv[1:]))\\n'"
         "        's = os.environ.get(\"GOCCIA_SNAPSHOT_OUT\")\\n'"
-        "        'if s: pathlib.Path(s).write_bytes(bytes([0]))\\n')\n" +
+        "        'if s: pathlib.Path(s).write_bytes(bytes([0]) + (\"<goccia:sandbox>\".encode(\"utf-16-le\")'"
+        f"        ' if \"--sandbox\" in sys.argv[1:] and not pathlib.Path({no_entry_lit}).exists()'"
+        "        ' else b\"\"))\\n')\n" +
         "    p.chmod(0o755); sys.exit(0)\n" +
         f"sys.exit(subprocess.run([{FPC!r}] + sys.argv[1:]).returncode)\n")
     wasm_wrapper.chmod(0o755)
@@ -312,6 +317,14 @@ with tempfile.TemporaryDirectory(prefix="goccia-build-check-") as directory:
     assert "-k--compress-relocations" in wasm_args and "-k-O2" in wasm_args, wasm_args
     assert "-k--keep-section=target_features" not in wasm_args, wasm_args
     assert (root / "build/GocciaRunner").read_bytes() == b"raw-wasm-bytes"
+
+    # 3b. A runner snapshot that names no <goccia:sandbox> stops the build before the target is compiled (#2860).
+    clear_trace()
+    no_entry_file.touch()
+    out = run_wasm("--prod", "runner", extra_env={"GOCCIA_WASM_OPT": "0"}, success=False)
+    no_entry_file.unlink()
+    assert "holds no <goccia:sandbox> entry" in out, out
+    assert not [r for r in traces() if "-Pwasm32" in r["args"]], traces()
 
     # 4. Working wasm-opt keeps target_features, runs with capped single-caller
     #    inlining, and replaces the linked output cleanly.

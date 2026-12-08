@@ -1041,6 +1041,22 @@ begin
   Result := CompileProgram(GocciaArgs(ASource, AUnitDirectory, AOutput, ALabel, AHost), AOutputText);
 end;
 
+{ True when ABytes, a prelude snapshot, holds an entry named AName: Goccia.Snapshot writes each name in UTF-16 }
+function SnapshotNamesEntry(const ABytes: array of Byte; const AName: string): Boolean;
+var
+  I, J: Integer;
+begin
+  for I := 0 to Length(ABytes) - 2 * Length(AName) do
+  begin
+    J := 0;
+    while (J < Length(AName)) and (ABytes[I + 2 * J] = Ord(AName[J + 1])) and (ABytes[I + 2 * J + 1] = 0) do
+      Inc(J);
+    if J = Length(AName) then
+      Exit(True);
+  end;
+  Result := False;
+end;
+
 { Runs the stage-1 engine to snapshot its compiled preludes (Goccia.Snapshot) into Goccia.PreludeSnapshot.inc; True when
   the snapshot changed, so the engine is compiled again with it }
 function SnapshotEnginePreludes(const AExecutable, ATarget: string): Boolean;
@@ -1065,7 +1081,7 @@ begin
   Proc := TProcess.Create(nil);
   try
     Proc.Executable := AExecutable;
-    { include <goccia:sandbox> alongside the regular host preludes so sandbox runs do not compile it on every startup }
+    { with the sandbox on, the snapshot records <goccia:sandbox> beside the other host preludes (#2860) }
     if ATarget = 'runner' then
       Proc.Parameters.Add('--sandbox');
     Proc.Parameters.Add(Empty);
@@ -1097,6 +1113,13 @@ begin
       F.ReadBuffer(Bytes[0], F.Size);
   finally
     F.Free;
+  end;
+  { the runner's snapshot run has the sandbox on so that it records <goccia:sandbox>: without the entry every sandboxed
+    engine compiles that prelude from source (#2860) }
+  if (ATarget = 'runner') and not SnapshotNamesEntry(Bytes, '<goccia:sandbox>') then
+  begin
+    WriteLn('The prelude snapshot of the runner holds no <goccia:sandbox> entry');
+    Halt(1);
   end;
   Text := TStringBuilder.Create;
   try
