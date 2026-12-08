@@ -5634,7 +5634,12 @@ await section("Loader: --global, --module, --hide-paths, snapshots and LC_ALL=C 
         mkdirSync(snapDir, { recursive: true });
         const snapFile = join(snapDir, "surr.test.js");
         writeFileSync(snapFile, src);
-        const run1 = Bun.spawnSync([resolve(TESTRUNNER), "--no-progress", snapFile], { cwd: snapDir, stdout: "pipe", stderr: "pipe" });
+        // --update-snapshots writes the snapshot in CI too, where a missing one otherwise fails the first run
+        const run1 = Bun.spawnSync([resolve(TESTRUNNER), "--no-progress", "--update-snapshots", snapFile], {
+          cwd: snapDir,
+          stdout: "pipe",
+          stderr: "pipe",
+        });
         if (run1.exitCode !== 0)
           throw new Error(`${label} failed on first run: exit=${run1.exitCode} out=${run1.stdout.toString("utf8")}${run1.stderr.toString("utf8")}`);
         const run2 = Bun.spawnSync([resolve(TESTRUNNER), "--no-progress", snapFile], {
