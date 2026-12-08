@@ -79,6 +79,13 @@ type
     FailedTests: array of string;
     { a file that did not load or run its suites: why (also printed on stderr) }
     ErrorMessage: string;
+    { the structured error for a failed Engine.Run or aborted Engine.RunTests (ErrorInfoOf / AbortErrorInfoOf):
+      type, message, line, column and fileName, and the ErrorMessage it was stored with. The JSON reporter writes
+      it only while ErrorMessage is still that text: a later failure that replaces the message (a host exception,
+      a snapshot that cannot be written) is reported without the type and position of the earlier one }
+    HasErrorInfo: Boolean;
+    ErrorInfo: TCLIJSONErrorInfo;
+    ErrorInfoMessage: string;
     { its diagnostic was printed already (the code frame of a file that threw) }
     Reported: Boolean;
     CompileNanoseconds, ExecuteNanoseconds, TotalNanoseconds: Int64;
@@ -820,6 +827,11 @@ begin
       else
       begin
         Err := RunResult.ErrorMessage;
+        Res.ErrorInfo := ErrorInfoOf(FileName, RunResult, Engine);
+        Res.HasErrorInfo := True;
+        { a file its --timeout stopped is reported by the limit's text }
+        if RunResult.Aborted = gaTimeout then
+          Err := Res.ErrorInfo.Message;
         { a file that threw is reported as GocciaRunner reports it: the error, its suggestion and a code frame }
         if not IsJsonOutput and (RunResult.Aborted = gaNone) then
         begin
@@ -831,14 +843,17 @@ begin
       Json := '';
       SuitesStart := GetNanoseconds;
       { the file's limits (its --timeout, 30 s by default) cover its suites too }
-      if RunResult.Aborted = gaTimeout then
-        Err := Format('file timed out after %dms', [Engine.TimeoutMs]);
       if Err = '' then
       begin
         if not Engine.RunTests(Json, Err, Aborted) and (Err = '') then
           Err := 'the test suites did not finish';
-        if Aborted = gaTimeout then
-          Err := Format('file timed out after %dms', [Engine.TimeoutMs]);
+        if Aborted <> gaNone then
+        begin
+          Res.ErrorInfo := AbortErrorInfoOf(FileName, Aborted, Err, Engine);
+          Res.HasErrorInfo := True;
+          if Aborted = gaTimeout then
+            Err := Res.ErrorInfo.Message;
+        end;
       end
       else
         Engine.EndTests;
@@ -855,6 +870,7 @@ begin
       begin
         { a file that threw, or whose suites did not finish, is one failed test (GocciaTestRunner MarkLoadError) }
         Res.ErrorMessage := ToWellFormedUTF16(Err);
+        Res.ErrorInfoMessage := Res.ErrorMessage;
         Res.Failed := 1;
         Res.TotalRunTests := 1;
         SetLength(Res.FailedTests, 1);
@@ -1366,6 +1382,8 @@ var
       Timing.TotalTimeNanoseconds := FResults[K].TotalNanoseconds;
       if FResults[K].ErrorMessage = '' then
         ErrorJSON := 'null'
+      else if FResults[K].HasErrorInfo and (FResults[K].ErrorMessage = FResults[K].ErrorInfoMessage) then
+        ErrorJSON := BuildCLIErrorObjectJSON(FResults[K].ErrorInfo)
       else
       begin
         ErrorInfo := DefaultCLIJSONErrorInfo;

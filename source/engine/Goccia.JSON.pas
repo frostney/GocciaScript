@@ -265,13 +265,15 @@ begin
   Result := True;
 end;
 
-function NewRec(var J: TJParser; Start: Integer; V: TValue): TJRec;
+function NewRec(var J: TJParser; Start: Integer; var V: TValue): TJRec;
 begin
   Result := TJRec.Create;
   Result.SrcStart := Start;
   Result.SrcLen := J.P - Start;
   Result.ValIdx := ArrayLen(ObjOf(TempRoots[J.RecVals]));
+  { ArrayPush can grow RecVals and collect, moving a young V; read the moved value back }
   ArrayPush(ObjOf(TempRoots[J.RecVals]), V);
+  V := ObjOf(TempRoots[J.RecVals])^.Elements^.Data[Result.ValIdx];
 end;
 
 { a JSON value at J.P (white space before it skipped); Rec its parse record when J.Recs }
@@ -292,7 +294,7 @@ begin
   case J.S[J.P] of
     '{':
       begin
-        if J.Depth >= MAX_DEPTH then Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
+        if (J.Depth >= MAX_DEPTH) or NativeStackLow then Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
         Inc(J.Depth);
         Inc(J.P);
         PushRoot(MkPtr(NewPlainObject(ObjectProto, 4)));
@@ -340,7 +342,7 @@ begin
       end;
     '[':
       begin
-        if J.Depth >= MAX_DEPTH then Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
+        if (J.Depth >= MAX_DEPTH) or NativeStackLow then Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
         Inc(J.Depth);
         Inc(J.P);
         PushRoot(MkPtr(NewArray(0, 4)));
@@ -396,7 +398,7 @@ threadvar
   JSrc: UnicodeString;   { the text a reviver's parse records point into }
 
 { the JSON.parse source text access proposal's InternalizeJSONProperty(holder, name, reviver, parseRecord) }
-function Internalize(Holder: TValue; Name: PStr; Reviver: TValue; Rec: TJRec; RecVals: Integer;
+function Internalize(Holder: TValue; Name: PStr; Reviver: TValue; Rec: TJRec; RecVals, Depth: Integer;
   var Res: TValue): Boolean;
 var Val, Ctx, NewEl: TValue; IsArr: Boolean; Len: Int64; I: Int64; KI: Integer; Keys: TValue; K: PStr; N, X: Integer;
   Elems, Ents: array of TJRec; EKeys: array of UnicodeString; Sub: TJRec; CA: array[0..2] of TValue;
@@ -422,6 +424,7 @@ begin
   Val := RootAt(TempTop - 2);
   if IsObject(Val) then
   begin
+    if (Depth >= MAX_DEPTH) or NativeStackLow then begin PopRoots(4); Exit(ThrowError('RangeError', 'Maximum call stack size exceeded')); end;
     if not IsArrayV(Val, IsArr) then begin PopRoots(4); Exit(False); end;
     if IsArr then
     begin
@@ -432,7 +435,7 @@ begin
         if not PollInterrupt then begin PopRoots(4); Exit(False); end;
         K := IntAtom(I);
         if I <= High(Elems) then Sub := Elems[I] else Sub := nil;
-        if not Internalize(RootAt(TempTop - 2), K, RootAt(TempTop - 3), Sub, RecVals, NewEl) then begin PopRoots(4); Exit(False); end;
+        if not Internalize(RootAt(TempTop - 2), K, RootAt(TempTop - 3), Sub, RecVals, Depth + 1, NewEl) then begin PopRoots(4); Exit(False); end;
         if NewEl = VUndefined then
         begin
           if not DeleteProp(RootAt(TempTop - 2), K) then begin PopRoots(4); Exit(False); end;
@@ -456,7 +459,7 @@ begin
           for X := High(EKeys) downto 0 do
             if EKeys[X] = KS then begin Sub := Ents[X]; Break; end;
         end;
-        if not Internalize(RootAt(TempTop - 3), K, RootAt(TempTop - 4), Sub, RecVals, NewEl) then begin PopRoots(5); Exit(False); end;
+        if not Internalize(RootAt(TempTop - 3), K, RootAt(TempTop - 4), Sub, RecVals, Depth + 1, NewEl) then begin PopRoots(5); Exit(False); end;
         if NewEl = VUndefined then
         begin
           if not DeleteProp(RootAt(TempTop - 3), K) then begin PopRoots(5); Exit(False); end;
@@ -484,6 +487,8 @@ begin
   J.Depth := 0;
   J.Recs := IsCallable(Arg(Args, Argc, 2));
   PushRoot(Arg(Args, Argc, 2));
+  { the record array starts with room for four values: tests/built-ins/JSON/gc/parse-record-growth.js and
+    scripts/engine/regress/json-parse-reviver-record-gc.js place a collection on its first growth, the fifth value }
   PushRoot(MkPtr(NewArray(0, 4)));
   J.RecVals := TempTop - 1;
   Rec := nil;
@@ -499,7 +504,7 @@ begin
     Saved := JSrc;
     JSrc := J.S;
     try
-      Result := Internalize(RootAt(TempTop - 1), AtomOf(''), RootAt(TempTop - 4), Rec, J.RecVals, Res);
+      Result := Internalize(RootAt(TempTop - 1), AtomOf(''), RootAt(TempTop - 4), Rec, J.RecVals, 0, Res);
     finally
       JSrc := Saved;
     end;
@@ -706,7 +711,7 @@ function SerializeObject(var O: TJOut; V: TValue): Boolean;
 var Keys: TValue; I, N, Mark: Integer; Stepback: UnicodeString; Any, Skip: Boolean; K: PStr;
 begin
   if InStack(O, V) then Exit(ThrowTypeError('Converting circular structure to JSON'));
-  if O.Depth >= MAX_DEPTH then Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
+  if (O.Depth >= MAX_DEPTH) or NativeStackLow then Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
   Inc(O.Depth);
   PushRoot(V);
   ArrayPush(ObjOf(TempRoots[O.Stack]), V);
@@ -766,7 +771,7 @@ function SerializeArray(var O: TJOut; V: TValue): Boolean;
 var Len, I: Int64; Stepback: UnicodeString; Skip: Boolean; E: TValue;
 begin
   if InStack(O, V) then Exit(ThrowTypeError('Converting circular structure to JSON'));
-  if O.Depth >= MAX_DEPTH then Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
+  if (O.Depth >= MAX_DEPTH) or NativeStackLow then Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
   Inc(O.Depth);
   PushRoot(V);
   ArrayPush(ObjOf(TempRoots[O.Stack]), V);

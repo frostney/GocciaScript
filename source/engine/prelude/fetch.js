@@ -681,43 +681,16 @@
   webIDL(Response, ['status', 'statusText', 'ok', 'headers', 'type', 'url', 'redirected', 'bodyUsed', 'body', 'text',
     'json', 'arrayBuffer', 'bytes', 'blob', 'clone']);
 
-  // Blob's and File's interface objects (Web IDL). Each is a Proxy over a function of its own, never over the class that
-  // makes the objects, so a script that changes the interface object's prototype does not reach a class's super(). Its
-  // [[Construct]] converts the arguments (convert returns the class's constructor arguments), then reads NewTarget's
-  // prototype once, falling back to the interface's own when that is not an object (n.protoFrom, the engine's
-  // GetPrototypeFromConstructor: a revoked proxy as NewTarget is a TypeError, as GetFunctionRealm makes it), then runs
-  // the constructor steps; its [[Call]] is a TypeError, as for a class.
-  const reflectConstruct = Reflect.construct, ObjectSetPrototypeOf = Object.setPrototypeOf, protoFrom = n.protoFrom;
-  function interfaceObject(Impl, name, length, convert) {
-    const target = function () {};
-    defineProperty(target, 'name', { __proto__: null, value: name, writable: false, enumerable: false, configurable: true });
-    defineProperty(target, 'length', { __proto__: null, value: length, writable: false, enumerable: false, configurable: true });
-    defineProperty(target, 'prototype', { __proto__: null, value: Impl.prototype, writable: false, enumerable: false, configurable: false });
-    // the handler has no prototype: a trap it lacks is not looked up on Object.prototype
-    const ctor = new Proxy(target, {
-      __proto__: null,
-      construct(t, args, newTarget) {
-        const implArgs = convert(args);
-        const proto = protoFrom(newTarget, Impl.prototype);
-        const o = reflectConstruct(Impl, implArgs, Impl);
-        ObjectSetPrototypeOf(o, proto);
-        return o;
-      },
-      apply() {
-        throw new TypeError(`Failed to construct '${name}': Please use the 'new' operator, this DOM object constructor cannot be called as a function.`);
-      },
-    });
-    hidden(Impl.prototype, 'constructor', ctor);
-    return ctor;
-  }
-  const BlobCtor = interfaceObject(Blob, 'Blob', 0, (args) => {
+  // Blob's and File's interface objects (Web IDL), built with the shared helper from web.js so argument conversion
+  // runs before NewTarget.prototype is read and File's interface object inherits from Blob's.
+  const BlobCtor = shared.interfaceObject(Blob, 'Blob', 0, (args) => {
     const c = convertBlobArgs(args.length > 0 ? args[0] : undefined, args.length > 1 ? args[1] : undefined);
     return [BLOB_INIT, c.pieces, c.type, c.native];
   });
   hidden(G, 'Blob', BlobCtor);
   // new File(fileBits, fileName, options): fileBits and fileName are required; the last-modified time the options give,
   // or the current time
-  const FileCtor = interfaceObject(File, 'File', 2, (args) => {
+  const FileCtor = shared.interfaceObject(File, 'File', 2, (args) => {
     if (args.length < 2) throw new TypeError(`Failed to construct 'File': 2 arguments required, but only ${args.length} present.`);
     if (args[0] === undefined) throw new TypeError("Failed to construct 'File': The provided value cannot be converted to a sequence.");
     const pieces = convertBlobParts(args[0], 'File');
@@ -725,9 +698,7 @@
     const name = StringPrototypeToWellFormed(String(args[1]));   // USVString
     const o = convertBlobPropertyBag(args.length > 2 ? args[2] : undefined, 'File', true);
     return [BLOB_INIT, pieces, o.type, o.native, name, o.lastModified];
-  });
-  // Web IDL: File's interface object inherits from Blob's
-  ObjectSetPrototypeOf(FileCtor, BlobCtor);
+  }, BlobCtor);
   hidden(G, 'File', FileCtor);
   // structuredClone's serialization of a Blob or File (File API): a new one of this realm, built through the
   // interface captured here (so a script that deletes the global does not stop it), with a copy of the bytes and the

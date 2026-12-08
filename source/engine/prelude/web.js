@@ -1,14 +1,19 @@
 // Web platform globals for the CLI host: DOMException (Web IDL), atob and btoa (HTML forgiving-base64),
 // and structuredClone (HTML StructuredSerialize / StructuredDeserialize within one realm). Called once per realm
-// with the global object, the host's natives (n) and the preludes' shared internals; installs the globals and sets
-// shared.DOMException for the other host preludes.
+// with the global object, the host's natives (n) and the preludes' shared internals; installs the globals and gives
+// the other host preludes atob, collectCloneProtos, interfaceObject, makeDOMException and isDOMException on shared.
 (function (G, n, shared) {
   'use strict';
   const defineProperty = Object.defineProperty;
   const getOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
   const getPrototypeOf = Object.getPrototypeOf;
+  const setPrototypeOf = Object.setPrototypeOf;
   const ownKeys = Reflect.ownKeys;
   const apply = Reflect.apply;
+  const reflectConstruct = Reflect.construct;
+  const protoFrom = n.protoFrom;
+  const makeError = n.newError;
+  const nameProxy = n.nameProxy;
   const hidden = (o, k, v) => defineProperty(o, k, { __proto__: null, value: v, writable: true, enumerable: false, configurable: true });
   // what the functions below call, captured before any script runs: a script that replaces a prototype method or a
   // global does not reach into these built-ins
@@ -51,6 +56,38 @@
     return r;
   };
 
+  // Web IDL §3.7.1 / §3.6: interface object for a prelude class. Built as a Proxy over a dedicated target function,
+  // never over the implementation class itself, so a script that alters the interface object's prototype does not
+  // reach a class's super(). [[Construct]] converts arguments (convert returns Impl's constructor arguments), reads
+  // NewTarget.prototype once via n.protoFrom (10.1.14 GetPrototypeFromConstructor), constructs Impl, and updates the
+  // instance's prototype only when NewTarget gave a different one; [[Call]] throws a TypeError. parentProto sets the
+  // interface object's own [[Prototype]] when it is not Function.prototype. Shared with fetch.js (Blob, File).
+  function interfaceObject(Impl, name, length, convert, parentProto = undefined) {
+    const implProto = Impl.prototype;
+    const target = function () {};
+    defineProperty(target, 'name', { __proto__: null, value: name, writable: false, enumerable: false, configurable: true });
+    defineProperty(target, 'length', { __proto__: null, value: length, writable: false, enumerable: false, configurable: true });
+    defineProperty(target, 'prototype', { __proto__: null, value: implProto, writable: false, enumerable: false, configurable: false });
+    if (parentProto !== undefined) setPrototypeOf(target, parentProto);
+    // the handler has no prototype: a trap it lacks is not looked up on Object.prototype
+    const ctor = new Proxy(target, {
+      __proto__: null,
+      construct(t, args, newTarget) {
+        const implArgs = convert(args);
+        const proto = protoFrom(newTarget, implProto);
+        const o = reflectConstruct(Impl, implArgs, Impl);
+        if (proto !== implProto) setPrototypeOf(o, proto);
+        return o;
+      },
+      apply() {
+        throw new TypeError(`Failed to construct '${name}': Please use the 'new' operator, this DOM object constructor cannot be called as a function.`);
+      },
+    });
+    nameProxy(ctor, name);
+    hidden(implProto, 'constructor', ctor);
+    return ctor;
+  }
+
   // ---------------- DOMException ----------------
   // the legacy codes of the names that have one (Web IDL, DOMException names table)
   // without a prototype: a name the table lacks has code 0, even one Object.prototype holds (toString)
@@ -67,35 +104,39 @@
     return String(v);
   };
   const ErrorCtor = Error;
+  // returns the object it is given, so super(o) in a class that extends it makes o the instance: DOMException's
+  // private fields and own properties land on the error object newError made, the one with [[ErrorData]]
+  class Stamp { constructor(o) { return o; } }
   let domExceptionName, domExceptionMessage;
-  // an Error by its prototype chain but not by Error.isError (Web IDL: no [[ErrorData]]), with a message and a
-  // stack of its own
-  class DOMException {
+  // Web IDL §3.14.1 / §4.4: an Error by both its prototype chain (%Error.prototype%, §3.7.3) and [[ErrorData]]
+  // (so Error.isError holds), with prototype getters for name, message and code, own enumerable copies, and a stack
+  // whose first line is built from name and message, followed by the engine's captured frames. Public construction
+  // goes through DOMExceptionCtor so arguments convert before NewTarget.prototype is read (Web IDL §3.7.1 / §3.6);
+  // internal construction goes through makeDOMException with already-converted strings.
+  class DOMException extends Stamp {
     #name;
     #message;
     static {
       domExceptionName = (v) => v.#name;
       domExceptionMessage = (v) => v.#message;
     }
-    constructor(message = '', name = 'Error') {
-      // Web IDL §3.6 / §4.4: convert optional DOMString message, then name, once each
-      const msg = toDOMString(message);
-      const errName = toDOMString(name);
-      this.#name = errName;
-      this.#message = msg;
-      // GocciaScript keeps name, message and code as the instance's own enumerable fields (so deep equality tells
-      // DOMExceptions apart), besides the prototype's getters
-      const code = CODES[errName];
-      defineProperty(this, 'name', { __proto__: null, value: errName, writable: true, enumerable: true, configurable: true });
-      defineProperty(this, 'message', { __proto__: null, value: msg, writable: true, enumerable: true, configurable: true });
-      defineProperty(this, 'code', { __proto__: null, value: code === undefined ? 0 : code, writable: true, enumerable: true, configurable: true });
-      const stack = new ErrorCtor(msg).stack;
-      if (typeof stack === 'string')
-        defineProperty(this, 'stack', { __proto__: null, value: stack, writable: true, enumerable: false, configurable: true });
+    constructor(message, name) {
+      super(makeError(DOMExceptionProto, name, message));
+      this.#name = name;
+      this.#message = message;
+      // GocciaScript keeps name, message and code as own enumerable properties alongside the prototype getters
+      const code = CODES[name];
+      CreateDataPropertyOrThrow(this, 'name', name);
+      CreateDataPropertyOrThrow(this, 'message', message);
+      CreateDataPropertyOrThrow(this, 'code', code === undefined ? 0 : code);
     }
     get name() {
       if (this === null || typeof this !== 'object' || !(#name in this)) throw new TypeError('DOMException.prototype.name: not a DOMException');
       return this.#name;
+    }
+    get message() {
+      if (this === null || typeof this !== 'object' || !(#name in this)) throw new TypeError('DOMException.prototype.message: not a DOMException');
+      return this.#message;
     }
     get code() {
       if (this === null || typeof this !== 'object' || !(#name in this)) throw new TypeError('DOMException.prototype.code: not a DOMException');
@@ -104,21 +145,31 @@
     }
     static isDOMException(v) { return v !== null && typeof v === 'object' && #name in v; }
   }
-  Object.setPrototypeOf(DOMException.prototype, ErrorCtor.prototype);
-  Object.setPrototypeOf(DOMException, ErrorCtor);
+  const DOMExceptionProto = DOMException.prototype;
+  setPrototypeOf(DOMExceptionProto, ErrorCtor.prototype);
   const isDOMException = DOMException.isDOMException;
   delete DOMException.isDOMException;
-  for (const k of ['name', 'code']) {
-    const d = getOwnPropertyDescriptor(DOMException.prototype, k);
+  const makeDOMException = (message, name) => new DOMException(message, name);
+  for (const k of ['name', 'message', 'code']) {
+    const d = getOwnPropertyDescriptor(DOMExceptionProto, k);
     d.enumerable = true;
-    defineProperty(DOMException.prototype, k, d);
+    defineProperty(DOMExceptionProto, k, d);
   }
-  defineProperty(DOMException.prototype, Symbol.toStringTag, { __proto__: null, value: 'DOMException', configurable: true });
+  defineProperty(DOMExceptionProto, Symbol.toStringTag, { __proto__: null, value: 'DOMException', configurable: true });
+  // Web IDL §3.7.1 sets an uninherited interface object's [[Prototype]] to %Function.prototype%; only the interface
+  // prototype object takes %Error.prototype% (§3.7.3 / §3.14.1). Passing ErrorCtor keeps GocciaScript's existing
+  // Object.getPrototypeOf(DOMException) === Error behavior; that known deviation from Web IDL is tracked in #2818.
+  const DOMExceptionCtor = interfaceObject(DOMException, 'DOMException', 0, (args) => {
+    // Web IDL §3.6 / §4.4: convert optional DOMString message, then name, once each, before reading prototype
+    const msg = args.length > 0 && args[0] !== undefined ? toDOMString(args[0]) : '';
+    const errName = args.length > 1 && args[1] !== undefined ? toDOMString(args[1]) : 'Error';
+    return [msg, errName];
+  }, ErrorCtor);
   for (const [name, code] of Object.entries(CODES)) {
     const constName = name.replace(/([a-z])([A-Z])/g, '$1_$2').toUpperCase().replace(/_ERROR$/, '_ERR');
     const desc = { value: code, writable: false, enumerable: true, configurable: false };
-    defineProperty(DOMException, constName, desc);
-    defineProperty(DOMException.prototype, constName, desc);
+    defineProperty(DOMExceptionCtor, constName, desc);
+    defineProperty(DOMExceptionProto, constName, desc);
   }
 
   // ---------------- atob / btoa ----------------
@@ -132,7 +183,7 @@
     // (an empty string has no last character to read: s[-1] would be looked up on Object.prototype)
     if (s.length > 0 && s.length % 4 === 0) s = s[s.length - 1] !== '=' ? s : StringPrototypeSlice(s, 0, s[s.length - 2] === '=' ? -2 : -1);
     if (s.length % 4 === 1 || RegExpPrototypeExec(/[^A-Za-z0-9+/]/, s) !== null)
-      throw new DOMException("Failed to execute 'atob': The string to be decoded is not correctly encoded.", 'InvalidCharacterError');
+      throw makeDOMException("Failed to execute 'atob': The string to be decoded is not correctly encoded.", 'InvalidCharacterError');
     const bytes = fromBase64(s, { __proto__: null, lastChunkHandling: 'loose' });
     let out = '';
     // by chunks, each a view of the bytes with an own length (subarray would look up the species, and apply would
@@ -152,7 +203,7 @@
     for (let i = 0; i < s.length; i++) {
       const c = StringPrototypeCharCodeAt(s, i);
       if (c > 255)
-        throw new DOMException("Failed to execute 'btoa': The string to be encoded contains characters outside of the Latin1 range.", 'InvalidCharacterError');
+        throw makeDOMException("Failed to execute 'btoa': The string to be encoded contains characters outside of the Latin1 range.", 'InvalidCharacterError');
       bytes[i] = c;
     }
     return apply(toBase64, bytes, []);
@@ -201,7 +252,7 @@
     Float32Array, Float64Array, BigInt64Array, BigUint64Array };
 
   function cloneError(what) {
-    return new DOMException(`${what} could not be cloned.`, 'DataCloneError');
+    return makeDOMException(`${what} could not be cloned.`, 'DataCloneError');
   }
   function describe(v) {
     if (typeof v === 'function') return v.name ? `function ${v.name}` : 'function';
@@ -233,7 +284,8 @@
       }
     };
     scan(G);
-    // the global Blob is a Proxy over fetch.js's class (its [[Construct]] converts the arguments first)
+    // the global DOMException, Blob and File are Proxies over their prelude classes (their [[Construct]] converts arguments first)
+    add(DOMExceptionProto);
     if (typeof shared.Blob === 'function') add(shared.Blob.prototype);
     if (typeof shared.File === 'function') add(shared.File.prototype);
     for (const ns of ['Temporal', 'Intl']) if (G[ns] !== null && typeof G[ns] === 'object') scan(G[ns]);
@@ -292,10 +344,10 @@
     for (let i = 0; i < transfers.length; i++) {
       const t = transfers[i];
       if (!isAB(t)) {
-        throw new DOMException(isSAB(t) ? 'A SharedArrayBuffer could not be transferred.'
+        throw makeDOMException(isSAB(t) ? 'A SharedArrayBuffer could not be transferred.'
           : `Value at index ${i} does not have a transferable type.`, 'DataCloneError');
       }
-      if (MapPrototypeHas(transferring, t)) throw new DOMException(`ArrayBuffer at index ${i} is a duplicate of an earlier ArrayBuffer.`, 'DataCloneError');
+      if (MapPrototypeHas(transferring, t)) throw makeDOMException(`ArrayBuffer at index ${i} is a duplicate of an earlier ArrayBuffer.`, 'DataCloneError');
       MapPrototypeSet(transferring, t, null);
     }
     const memory = new Map();
@@ -347,7 +399,7 @@
         return out;
       }
       if (isAB(v)) {
-        if (apply(abDetached, v, [])) throw new DOMException('An ArrayBuffer is detached and could not be cloned.', 'DataCloneError');
+        if (apply(abDetached, v, [])) throw makeDOMException('An ArrayBuffer is detached and could not be cloned.', 'DataCloneError');
         if (apply(abResizable, v, [])) {
           out = new ArrayBuffer(apply(abByteLength, v, []), { maxByteLength: apply(abMax, v, []) });
           TypedArrayPrototypeSet(new Uint8Array(out), new Uint8Array(v));
@@ -362,7 +414,7 @@
       const tag = apply(taTag, v, []);
       if (tag !== undefined) {
         const info = n.viewInfo(v);   // [length-tracking, out of bounds]
-        if (info[1]) throw new DOMException(`${tag} is out of bounds of its ArrayBuffer and could not be cloned.`, 'DataCloneError');
+        if (info[1]) throw makeDOMException(`${tag} is out of bounds of its ArrayBuffer and could not be cloned.`, 'DataCloneError');
         const b = viewBufferClone(apply(taBuffer, v, []));
         out = info[0] ? new ctors[tag](b, apply(taOffset, v, [])) : new ctors[tag](b, apply(taOffset, v, []), apply(taLength, v, []));
         MapPrototypeSet(memory, v, out);
@@ -370,7 +422,7 @@
       }
       if (isDV(v)) {
         const dvInfo = n.viewInfo(v);
-        if (dvInfo[1]) throw new DOMException('DataView is out of bounds of its ArrayBuffer and could not be cloned.', 'DataCloneError');
+        if (dvInfo[1]) throw makeDOMException('DataView is out of bounds of its ArrayBuffer and could not be cloned.', 'DataCloneError');
         const len = apply(dvLength, v, []);
         const tracking = dvInfo[0];
         const b = viewBufferClone(apply(dvBuffer, v, []));
@@ -380,7 +432,7 @@
       }
       if (isDOMException(v)) {
         // HTML §2.7.4 / §2.7.7 and Web IDL §4.4: serialize and deserialize the stored name and message, not own properties
-        out = new DOMException(domExceptionMessage(v), domExceptionName(v));
+        out = makeDOMException(domExceptionMessage(v), domExceptionName(v));
         defineProperty(out, 'stack', { __proto__: null, value: v.stack, writable: true, enumerable: false, configurable: true });
         MapPrototypeSet(memory, v, out);
         return out;
@@ -451,7 +503,7 @@
     // the value holds on it.
     for (let i = 0; i < transfers.length; i++) {
       const t = transfers[i];
-      if (apply(abDetached, t, [])) throw new DOMException(`ArrayBuffer at index ${i} is already detached.`, 'DataCloneError');
+      if (apply(abDetached, t, [])) throw makeDOMException(`ArrayBuffer at index ${i} is already detached.`, 'DataCloneError');
       const target = MapPrototypeGet(transferring, t);
       if (target !== null) {
         const len = apply(abByteLength, t, []);
@@ -606,12 +658,13 @@
 
   hidden(G, 'TextEncoder', TextEncoder);
   hidden(G, 'TextDecoder', TextDecoder);
-  hidden(G, 'DOMException', DOMException);
+  hidden(G, 'DOMException', DOMExceptionCtor);
   hidden(G, 'atob', atob);
   shared.atob = atob;
   hidden(G, 'btoa', btoa);
   hidden(G, 'structuredClone', structuredClone);
   shared.collectCloneProtos = () => { intrinsicProtos = collectIntrinsicProtos(); };
-  shared.DOMException = DOMException;
+  shared.interfaceObject = interfaceObject;
+  shared.makeDOMException = makeDOMException;
   shared.isDOMException = isDOMException;
 })
