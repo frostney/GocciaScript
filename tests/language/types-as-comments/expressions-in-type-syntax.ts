@@ -1045,5 +1045,11 @@ describe("computed keys and defaults inside function and object types", () => {
 
       expect(value[1]).toBe(28);
     });
+
+    test("arrow return type with computed key holding less-than before adjacent closing angle and fat arrow", () => {
+      const f = (): Array<{ [a < b]: number }>=>[{ 0: 29 }];
+
+      expect(f()[0][0]).toBe(29);
+    });
   });
 });

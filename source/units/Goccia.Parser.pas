@@ -15934,7 +15934,7 @@ var
           AdvanceType;
           if not IsIdentifierBindingToken(PeekType) then
           begin
-            RewindTo(SavedCurrent);
+            FCurrent := SavedCurrent;
             if Assigned(FLexer) then
               FLexer.RestoreCheckpoint(SavedLexer);
           end;
@@ -16004,7 +16004,7 @@ var
           AdvanceType;
           Exit(SkipType(ADepth + 1, True));
         end;
-        RewindTo(SavedCurrent);
+        FCurrent := SavedCurrent;
         if Assigned(FLexer) then
           FLexer.RestoreCheckpoint(SavedLexer);
         OwedGreater := 0;
@@ -16040,7 +16040,7 @@ var
           if Asserts then
             Exit(True);
         end;
-        RewindTo(SavedCurrent);
+        FCurrent := SavedCurrent;
         if Assigned(FLexer) then
           FLexer.RestoreCheckpoint(SavedLexer);
         OwedGreater := 0;
@@ -16099,7 +16099,7 @@ var
       end;
       if not IsParameterList then
       begin
-        RewindTo(SavedCurrent);
+        FCurrent := SavedCurrent;
         if Assigned(FLexer) then
           FLexer.RestoreCheckpoint(SavedLexer);
         // A '(' is only peeked with nothing owed, so nothing was owed here.
@@ -16143,7 +16143,7 @@ var
         AdvanceType;
         if PeekType <> gttNew then
         begin
-          RewindTo(AbstractCurrent);
+          FCurrent := AbstractCurrent;
           if Assigned(FLexer) then
             FLexer.RestoreCheckpoint(AbstractLexer);
         end;
@@ -16402,7 +16402,7 @@ begin
   end;
   if not Result then
   begin
-    RewindTo(SavedCurrent);
+    FCurrent := SavedCurrent;
     if Assigned(FLexer) then
       FLexer.RestoreCheckpoint(SavedLexer);
   end;
@@ -16682,7 +16682,7 @@ begin
       ScanEnd := FCurrent;
       if ScanEnd >= FTokens.Count then
         ScanEnd := FTokens.Count - 1;
-      RewindTo(SavedCurrent);
+      FCurrent := SavedCurrent;
       if Assigned(ANotTypeArgumentStarts) then
         RememberNotTypeArguments(SavedCurrent, LexError, True,
           EndsAtRejection, ScanEnd, ANotTypeArgumentStarts)
@@ -16828,7 +16828,7 @@ begin
       ScanEnd := FCurrent;
       if ScanEnd >= FTokens.Count then
         ScanEnd := FTokens.Count - 1;
-      RewindTo(SavedCurrent);
+      FCurrent := SavedCurrent;
       // The probe lexed every token after the '<' itself when none had been
       // lexed before it, so what it saw is what a later probe from a '<'
       // among them would see, a lexer error at the end included. When the
