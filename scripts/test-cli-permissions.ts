@@ -2388,23 +2388,27 @@ console.log("FFI.open judges and loads the same path under an ASCII locale...");
     const tmp = makeTmp();
     try {
       const proj = join(tmp, "proj");
+      const realDir = join(proj, "real");
       const outside = join(tmp, "outside");
       const accentOnly = join(tmp, "accent-only");
-      mkdirSync(proj, { recursive: true });
+      mkdirSync(realDir, { recursive: true });
       mkdirSync(outside, { recursive: true });
       mkdirSync(accentOnly, { recursive: true });
 
       cpSync(fixturePath, join(proj, `lib-e${ext}`));
+      cpSync(fixturePath, join(realDir, `lib-e${ext}`));
       cpSync(fixturePath, join(outside, `lib-e${ext}`));
       cpSync(fixturePath, join(proj, `lib-?${ext}`));
       cpSync(fixturePath, join(proj, `lib-\u00e9${ext}`));
       symlinkSync(join(proj, `lib-\u00e9${ext}`), join(proj, `lib-link-accent${ext}`));
+      symlinkSync(realDir, join(proj, "dir-\u00e9"));
       cpSync(fixturePath, join(accentOnly, `lib-\u00e9${ext}`));
 
       const probe = (expr: string): string =>
         `try { const lib = FFI.open(${expr}); lib.close(); console.log("OPENED"); } catch (e) { console.log(e.name + ": " + e.message); }\n`;
 
       writeFileSync(join(proj, "plain.mjs"), probe(`"./lib-e${ext}"`));
+      writeFileSync(join(proj, "dirlink.mjs"), probe(`"./dir-\\u00e9/lib-e${ext}"`));
       writeFileSync(join(proj, "deny-surr.mjs"), probe(`"./lib-\\uD800e${ext}"`));
       writeFileSync(join(proj, "out-plain.mjs"), probe(`"./../outside/lib-e${ext}"`));
       writeFileSync(join(proj, "out-surr.mjs"), probe(`"./.\\uD800./outside/lib-e${ext}"`));
@@ -2489,6 +2493,30 @@ console.log("FFI.open judges and loads the same path under an ASCII locale...");
       expectRefusedOrFailed(
         run(RUNNER, ["accent.mjs", "--allow-ffi=."], { cwd: accentOnly, env: asciiEnv }),
         "FFI.open accented real library under LC_ALL=C",
+      );
+
+      // A library reached through an accented symlink to an ASCII directory
+      // canonicalizes to a representable path and opens under LC_ALL=C, while a
+      // deny rule naming the real directory still refuses it.
+      const dirlinkAllowed = run(RUNNER, ["dirlink.mjs", "--allow-ffi=."], { cwd: proj, env: asciiEnv });
+      expectExit(dirlinkAllowed, 0, "FFI.open library through accented symlink under LC_ALL=C");
+      expectIncludes(dirlinkAllowed.stdout, "OPENED", "FFI.open library through accented symlink under LC_ALL=C");
+
+      const dirlinkDenied = run(
+        RUNNER,
+        ["dirlink.mjs", "--allow-ffi=.", "--deny-ffi=./real"],
+        { cwd: proj, env: asciiEnv },
+      );
+      expectExit(dirlinkDenied, 0, "FFI.open library through accented symlink with --deny-ffi on real dir under LC_ALL=C");
+      expectIncludes(
+        dirlinkDenied.stdout,
+        "PermissionDenied: ffi:",
+        "FFI.open library through accented symlink with --deny-ffi on real dir under LC_ALL=C",
+      );
+      expectExcludes(
+        dirlinkDenied.stdout,
+        "OPENED",
+        "FFI.open library through accented symlink with --deny-ffi on real dir under LC_ALL=C",
       );
     } finally {
       clean(tmp);

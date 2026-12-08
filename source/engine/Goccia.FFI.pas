@@ -1707,10 +1707,10 @@ begin
   end;
   if not Allowed then Exit(Deny(Detail, NOT_COVERED_REASON));
   if not AuditOpen(True, LibPath, 'the ffi capability covers this library') then Exit(False);
-  { Refuse a path that cannot pass to the OS loader unchanged (embedded NUL, unpaired surrogate, or characters the
-    process code page cannot encode as the UTF-8 bytes CanonicalHostPath judged), so the loader never opens a
-    different file than the one judged above. }
-  if not HostPathSurvivesEncoding(RawLoadPath) or not HostPathSurvivesEncoding(LoadPath) then
+  { Refuse a path as written that is not well-formed (embedded NUL or unpaired surrogate) or a resolved path that
+    cannot pass to the OS loader unchanged (characters the process code page cannot encode as the UTF-8 bytes
+    CanonicalHostPath judged), so the loader never opens a different file than the one judged above. }
+  if not HostPathIsWellFormed(RawLoadPath) or not HostPathSurvivesEncoding(LoadPath) then
     Exit(ThrowTypeError('Failed to load library: ' + ShownLib));
   Resolver := CurrentResolver;
   IsProvider := not IsBare and (Resolver is TGocciaModuleResolver) and

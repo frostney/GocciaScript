@@ -54,6 +54,7 @@ type
     procedure TestForceHostDirectoriesCreatesEveryLevel;
     procedure TestForceHostDirectoriesRefusesAFileInThePath;
     procedure TestForceHostDirectoriesSurvivesConcurrentCreators;
+    procedure TestHostPathIsWellFormed;
     procedure TestHostPathSurvivesEncoding;
   public
     procedure SetupTests; override;
@@ -153,6 +154,8 @@ begin
     'sibling directories', TestForceHostDirectoriesSurvivesConcurrentCreators,
     'the test forks its concurrent creators');
   {$ENDIF}
+  Test('HostPathIsWellFormed accepts ASCII, accented, and surrogate-pair ' +
+    'paths and refuses NUL and lone surrogates', TestHostPathIsWellFormed);
   Test('HostPathSurvivesEncoding accepts valid paths and refuses NUL and ' +
     'lone surrogates', TestHostPathSurvivesEncoding);
 end;
@@ -1017,6 +1020,21 @@ end;
 begin
 end;
 {$ENDIF}
+
+procedure TFileUtilsTests.TestHostPathIsWellFormed;
+const
+  LATIN_SMALL_E_ACUTE = Char($00E9);
+  HIGH_SURROGATE = Char($D800);
+  LOW_SURROGATE = Char($DC00);
+begin
+  Expect<Boolean>(HostPathIsWellFormed('./lib-e.dylib')).ToBe(True);
+  Expect<Boolean>(HostPathIsWellFormed('./dir-' + LATIN_SMALL_E_ACUTE + '/lib-e.dylib')).ToBe(True);
+  Expect<Boolean>(HostPathIsWellFormed('./lib-' + HIGH_SURROGATE + LOW_SURROGATE + '.dylib')).ToBe(True);
+  Expect<Boolean>(HostPathIsWellFormed('./lib-e.dylib' + #0 + 'ignored')).ToBe(False);
+  Expect<Boolean>(HostPathIsWellFormed('./lib-' + HIGH_SURROGATE + 'e.dylib')).ToBe(False);
+  Expect<Boolean>(HostPathIsWellFormed('./lib-' + LOW_SURROGATE + 'e.dylib')).ToBe(False);
+  Expect<Boolean>(HostPathIsWellFormed('./lib-' + LOW_SURROGATE + HIGH_SURROGATE + 'e.dylib')).ToBe(False);
+end;
 
 procedure TFileUtilsTests.TestHostPathSurvivesEncoding;
 const

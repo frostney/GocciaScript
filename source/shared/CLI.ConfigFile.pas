@@ -727,7 +727,7 @@ begin
     ExtendsPath := BaseDir + ExtendsPath;
   ExtendsPath := ExpandFileName(ExtendsPath);
 
-  if not HostPathSurvivesEncoding(RawExtendsPath) or
+  if not HostPathIsWellFormed(RawExtendsPath) or
      not HostPathSurvivesEncoding(ExtendsPath) or
      not FileExists(ExtendsPath) then
     raise Exception.Create('Config extends target not found: ' + ExtendsPath);

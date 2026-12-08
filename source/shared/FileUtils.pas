@@ -153,10 +153,16 @@ function ReadRegularHostFileBytes(const APath: string; out ABytes: TBytes;
   one in SandboxVirtualFileSystem and has no symbolic links at all. }
 function CanonicalHostPath(const APath: string): string;
 
-{ True when APath has no embedded NUL or unpaired surrogate and, on POSIX
-  hosts where RTL file and library APIs convert paths through the process
-  code page, encodes to the RTL's filesystem bytes identically to strict
-  UTF-8 (the bytes CanonicalHostPath judges). False otherwise, so a lossy
+{ True when APath has no embedded NUL or unpaired UTF-16 surrogate. Use this
+  for a path as written before canonicalization or expansion, where a
+  character the process code page lacks may disappear through a symbolic
+  link or `..` before anything reaches the host. }
+function HostPathIsWellFormed(const APath: string): Boolean;
+
+{ True when APath is well-formed (HostPathIsWellFormed) and, on POSIX hosts
+  where RTL file and library APIs convert paths through the process code
+  page, encodes to the RTL's filesystem bytes identically to strict UTF-8
+  (the bytes CanonicalHostPath judges). False otherwise, so a lossy
   conversion cannot silently drop a surrogate or map a character to '?' and
   open a different file than the one judged. }
 function HostPathSurvivesEncoding(const APath: string): Boolean;
@@ -839,29 +845,45 @@ end;
 {$ENDIF}
 {$ENDIF}
 
-function HostPathSurvivesEncoding(const APath: string): Boolean;
+function TryEncodeWellFormedHostPath(const APath: string;
+  out AUTF8Bytes: TBytes): Boolean;
 var
-  UTF8Bytes: TBytes;
   ErrorOffset: Integer;
-  {$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
-  Encoded: RawByteString;
-  Index: SizeInt;
-  {$IFEND}
 begin
   if Pos(#0, APath) > 0 then
     Exit(False);
-  if not TryEncodeUTF8(APath, UTF8Bytes, ErrorOffset) then
+  Result := TryEncodeUTF8(APath, AUTF8Bytes, ErrorOffset);
+end;
+
+function HostPathIsWellFormed(const APath: string): Boolean;
+var
+  UTF8Bytes: TBytes;
+begin
+  Result := TryEncodeWellFormedHostPath(APath, UTF8Bytes);
+end;
+
+function HostPathSurvivesEncoding(const APath: string): Boolean;
+{$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
+var
+  UTF8Bytes: TBytes;
+  Encoded: RawByteString;
+  Index: SizeInt;
+begin
+  if not TryEncodeWellFormedHostPath(APath, UTF8Bytes) then
     Exit(False);
-  {$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
   Encoded := ToSingleByteFileSystemEncodedFileName(APath);
   if Length(Encoded) <> Length(UTF8Bytes) then
     Exit(False);
   for Index := 0 to Length(UTF8Bytes) - 1 do
     if Byte(Encoded[Index + 1]) <> UTF8Bytes[Index] then
       Exit(False);
-  {$IFEND}
   Result := True;
 end;
+{$ELSE}
+begin
+  Result := HostPathIsWellFormed(APath);
+end;
+{$IFEND}
 
 function MatchesExtension(const AName: string; const AExtensions: array of string): Boolean;
 var

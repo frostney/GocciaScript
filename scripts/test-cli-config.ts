@@ -500,6 +500,7 @@ if (process.platform !== "win32") {
     writeFileSync(join(proj, "ext-e.json"), '{"compat-asi": true}\n');
     writeFileSync(join(outside, "ext-e.json"), '{"compat-asi": true}\n');
     writeFileSync(join(proj, "plain.json"), '{"extends": "./ext-e.json"}\n');
+    writeFileSync(join(proj, "dotdot.json"), '{"extends": "./d-\\u00e9/../ext-e.json"}\n');
     writeFileSync(join(proj, "surr.json"), '{"extends": "./ext-\\uD800e.json"}\n');
     writeFileSync(join(proj, "out-surr.json"), '{"extends": "./.\\uD800./outside/ext-e.json"}\n');
     writeFileSync(join(proj, "app.js"), "const x = 7\nx\n");
@@ -522,6 +523,11 @@ if (process.platform !== "win32") {
     const plain = runAscii("plain.json");
     if (plain.exitCode !== 0 || !containsLine(plain.stdout.toString(), "7"))
       throw new Error(`Plain extends should load under LC_ALL=C, got exit ${plain.exitCode}: ${plain.stdout.toString()}${plain.stderr.toString()}`);
+
+    // An accented component cancelled by '..' leaves an ASCII target path and loads under LC_ALL=C.
+    const dotdot = runAscii("dotdot.json");
+    if (dotdot.exitCode !== 0 || !containsLine(dotdot.stdout.toString(), "7"))
+      throw new Error(`Extends with accented component cancelled by '..' should load under LC_ALL=C, got exit ${dotdot.exitCode}: ${dotdot.stdout.toString()}${dotdot.stderr.toString()}`);
 
     // A lone surrogate must never resolve to an existing file whose name lacks it.
     for (const [cfg, label] of [

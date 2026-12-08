@@ -66,10 +66,10 @@ deepest existing ancestor. Matching stops at a separator: `/a/b` covers
 `/a/b/c.js` but not `/a/bc`.
 
 `FFI.open("./lib.so")` is judged, and then loaded, at its canonical path. A
-path that cannot reach the platform loader unchanged — one with an embedded
-NUL, an unpaired UTF-16 surrogate, or a character the process locale's encoding
-cannot represent as the UTF-8 bytes that were judged — is refused as a failed
-load rather than letting a lossy conversion open a different file. A
+path with an embedded NUL or an unpaired UTF-16 surrogate, or whose canonical
+path holds a character the process locale's encoding cannot represent as the
+UTF-8 bytes that were judged, is refused as a failed load rather than letting
+a lossy conversion open a different file. A
 directory on that path could be swapped between the check and the load, so the
 load is pinned to what was judged as far as the platform allows. On Linux the
 file is opened first, the kernel's path for that descriptor is judged, and the
