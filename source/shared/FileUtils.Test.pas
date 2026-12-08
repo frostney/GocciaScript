@@ -56,7 +56,8 @@ type
     procedure TestForceHostDirectoriesSurvivesConcurrentCreators;
     procedure TestHostPathIsWellFormed;
     procedure TestHostPathSurvivesEncoding;
-    procedure TestHostPathSurvivesEncodingByCodePage;
+    procedure TestHostPathSurvivesEncodingOfNonASCIIPaths;
+    procedure TestHostPathRefusal;
     procedure TestHostPathFromUTF8Bytes;
   public
     procedure SetupTests; override;
@@ -160,9 +161,11 @@ begin
     'paths and refuses NUL and lone surrogates', TestHostPathIsWellFormed);
   Test('HostPathSurvivesEncoding accepts valid paths and refuses NUL and ' +
     'lone surrogates', TestHostPathSurvivesEncoding);
-  Test('HostPathSurvivesEncoding accepts only ASCII under a single-byte ' +
-    'code page, where the converted bytes are not the UTF-8 that was judged',
-    TestHostPathSurvivesEncodingByCodePage);
+  Test('HostPathSurvivesEncoding accepts a non-ASCII path unless a ' +
+    'single-byte code page would convert it to other bytes than its UTF-8',
+    TestHostPathSurvivesEncodingOfNonASCIIPaths);
+  Test('HostPathRefusal names why a path is refused and is empty for a ' +
+    'path that is accepted', TestHostPathRefusal);
   Test('HostPathFromUTF8Bytes reads well-formed UTF-8 and gives an empty ' +
     'path for anything else', TestHostPathFromUTF8Bytes);
 end;
@@ -1055,7 +1058,7 @@ begin
   Expect<Boolean>(HostPathSurvivesEncoding('./lib-' + LOW_SURROGATE + HIGH_SURROGATE + 'e.dylib')).ToBe(False);
 end;
 
-procedure TFileUtilsTests.TestHostPathSurvivesEncodingByCodePage;
+procedure TFileUtilsTests.TestHostPathSurvivesEncodingOfNonASCIIPaths;
 const
   PLAIN = './lib-e.dylib';
   LATIN_SMALL_E_ACUTE = Char($00E9);
@@ -1110,6 +1113,48 @@ begin
     '/lib-e.dylib')).ToBe(True);
 end;
 {$IFEND}
+
+procedure TFileUtilsTests.TestHostPathRefusal;
+const
+  PLAIN = './lib-e.dylib';
+  RESOLVED = '/tmp/lib-e.dylib';
+  HIGH_SURROGATE = Char($D800);
+  LATIN_SMALL_E_ACUTE = Char($00E9);
+  MALFORMED = 'the path has an embedded NUL or an unpaired surrogate';
+{$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
+  NOT_IN_ENCODING = 'a path with a non-ASCII character is not opened under ' +
+    'this locale''s single-byte encoding';
+{$IFEND}
+var
+  Accented: string;
+{$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
+  Saved: TSystemCodePage;
+{$IFEND}
+begin
+  Expect<string>(HostPathRefusal(PLAIN, RESOLVED)).ToBe('');
+  Expect<string>(HostPathRefusal(PLAIN + #0 + 'ignored', RESOLVED)).ToBe(
+    MALFORMED);
+  Expect<string>(HostPathRefusal('./lib-' + HIGH_SURROGATE + 'e.dylib',
+    RESOLVED)).ToBe(MALFORMED);
+  Expect<string>(HostPathRefusal(PLAIN, '/tmp/' + HIGH_SURROGATE +
+    '/lib-e.dylib')).ToBe(MALFORMED);
+  { The path as written is plain: a link or the working directory brought
+    the accent into the resolved one. }
+  Accented := '/tmp/dir-' + LATIN_SMALL_E_ACUTE + '/lib-e.dylib';
+  {$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
+  Saved := DefaultFileSystemCodePage;
+  try
+    DefaultFileSystemCodePage := CP_UTF8;
+    Expect<string>(HostPathRefusal(PLAIN, Accented)).ToBe('');
+    DefaultFileSystemCodePage := CP_ASCII;
+    Expect<string>(HostPathRefusal(PLAIN, Accented)).ToBe(NOT_IN_ENCODING);
+  finally
+    DefaultFileSystemCodePage := Saved;
+  end;
+  {$ELSE}
+  Expect<string>(HostPathRefusal(PLAIN, Accented)).ToBe('');
+  {$IFEND}
+end;
 
 procedure TFileUtilsTests.TestHostPathFromUTF8Bytes;
 const

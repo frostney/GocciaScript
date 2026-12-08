@@ -167,10 +167,17 @@ function HostPathIsWellFormed(const APath: string): Boolean;
   judged. A single-byte code page writes '?' for a character it lacks and
   one byte for a character it has, and UTF-8 may read those bytes as another
   name: under Latin-1 U+00C3 U+00A9 becomes C3 A9, the UTF-8 of U+00E9. So
-  under a locale that is not UTF-8 a path with any non-ASCII character is
+  while the process code page is not UTF-8 (ProcessEncoding: an ASCII,
+  ISO-8859-1 or ISO-8859-15 locale) a path with any non-ASCII character is
   refused. Windows and the Lakon lane make no such conversion, and there
   this is HostPathIsWellFormed. }
 function HostPathSurvivesEncoding(const APath: string): Boolean;
+
+{ Why APath, a path as written, and AResolvedPath, the path it resolved to,
+  cannot be handed to the host unchanged, in the words an error gives for
+  it, and '' when they can: HostPathIsWellFormed of the first and
+  HostPathSurvivesEncoding of the second. }
+function HostPathRefusal(const APath, AResolvedPath: string): string;
 
 { ABytes, a path as the host handed it back, as text when it is well-formed
   UTF-8 and '' when it is not or is empty: the reading CanonicalHostPath
@@ -896,6 +903,20 @@ begin
   Result := HostPathIsWellFormed(APath);
 end;
 {$IFEND}
+
+function HostPathRefusal(const APath, AResolvedPath: string): string;
+const
+  MALFORMED = 'the path has an embedded NUL or an unpaired surrogate';
+  NOT_IN_ENCODING = 'a path with a non-ASCII character is not opened under ' +
+    'this locale''s single-byte encoding';
+begin
+  if not HostPathIsWellFormed(APath) or
+     not HostPathIsWellFormed(AResolvedPath) then
+    Exit(MALFORMED);
+  if not HostPathSurvivesEncoding(AResolvedPath) then
+    Exit(NOT_IN_ENCODING);
+  Result := '';
+end;
 
 function HostPathFromUTF8Bytes(const ABytes: RawByteString): string;
 var

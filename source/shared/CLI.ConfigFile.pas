@@ -689,6 +689,7 @@ function DoParseConfigFile(const APath: string;
   const ADepth: Integer): TConfigEntryArray;
 var
   Extension, Content, RawExtendsPath, ExtendsPath, BaseDir: string;
+  PathRefusal: string;
   Parser: TConfigParseFunc;
   OwnEntries, BaseEntries: TConfigEntryArray;
   I, ExtendsIndex, MergedLen: Integer;
@@ -727,9 +728,13 @@ begin
     ExtendsPath := BaseDir + ExtendsPath;
   ExtendsPath := ExpandFileName(ExtendsPath);
 
-  if not HostPathIsWellFormed(RawExtendsPath) or
-     not HostPathSurvivesEncoding(ExtendsPath) or
-     not FileExists(ExtendsPath) then
+  { The reason is given because the path this shows may be that of a file
+    that exists. }
+  PathRefusal := HostPathRefusal(RawExtendsPath, ExtendsPath);
+  if PathRefusal <> '' then
+    raise Exception.Create('Config extends target not found: ' + ExtendsPath +
+      ' (' + PathRefusal + ')');
+  if not FileExists(ExtendsPath) then
     raise Exception.Create('Config extends target not found: ' + ExtendsPath);
 
   BaseEntries := DoParseConfigFile(ExtendsPath, ADepth + 1);
