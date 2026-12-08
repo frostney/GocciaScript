@@ -5324,6 +5324,495 @@ console.log("Class expression reserved-word names...");
   }
 }
 
+// -- Class implements clause validation -----------------------------------------
+
+console.log("Class implements clause validation...");
+{
+  const EXPECT_NAME_AFTER_IMPLEMENTS = 'Expected interface name after "implements"';
+  const EXPECT_NAME_AFTER_COMMA = 'Expected interface name after ","';
+  const EXPECT_NAME_AFTER_DOT = 'Expected interface name after "."';
+  const EXPECT_COMMA_OR_BRACE = 'Expected "," or "{" after implemented interface';
+  const UNEXPECTED_SEMICOLON = 'Unexpected ";" in type syntax';
+
+  // Run each case as a .ts file so `<...>` is always parsed as type syntax,
+  // never as JSX.
+  const dir = mkdtemp("goccia-implements-");
+  try {
+    const cases: ReadonlyArray<{
+      source: string;
+      desc: string;
+      messageIncludes: string;
+      line: number;
+      column: number;
+      args?: readonly string[];
+      suggestionIncludes?: string;
+    }> = [
+      {
+        source: "class B { b = 1 } class N implements I extends B {}\n",
+        desc: "extends clause after implements",
+        messageIncludes: EXPECT_COMMA_OR_BRACE,
+        line: 1,
+        column: 40,
+        suggestionIncludes: "Put the 'extends' clause before 'implements'",
+      },
+      {
+        source: "class N implements I; const D = 1; {}\n",
+        desc: "semicolon and declaration after implements",
+        messageIncludes: EXPECT_COMMA_OR_BRACE,
+        line: 1,
+        column: 21,
+      },
+      {
+        source: "let n = 0; const f = () => { n++; return 1; }; class N implements I; f(); {}\n",
+        desc: "semicolon and call after implements",
+        messageIncludes: EXPECT_COMMA_OR_BRACE,
+        line: 1,
+        column: 68,
+      },
+      {
+        source: "let n = 0; const f = () => { n++; return 1; };\nclass N implements I\nf();\n{}\n",
+        desc: "multiline call after implements without ASI",
+        messageIncludes: EXPECT_COMMA_OR_BRACE,
+        line: 3,
+        column: 1,
+      },
+      {
+        source: "let n = 0; const f = () => { n++; return 1; };\nclass N implements I\nf();\n{}\n",
+        desc: "multiline call after implements with ASI",
+        messageIncludes: EXPECT_COMMA_OR_BRACE,
+        line: 3,
+        column: 1,
+        args: ["--compat-asi"],
+      },
+      {
+        source: "let n = 0; class N implements (n = 5) {}\n",
+        desc: "parenthesized assignment expression after implements",
+        messageIncludes: EXPECT_NAME_AFTER_IMPLEMENTS,
+        line: 1,
+        column: 31,
+      },
+      {
+        source: "class N implements {}\n",
+        desc: "empty implements list",
+        messageIncludes: EXPECT_NAME_AFTER_IMPLEMENTS,
+        line: 1,
+        column: 20,
+      },
+      {
+        source: "class N implements I J K {}\n",
+        desc: "missing comma between implemented interfaces",
+        messageIncludes: EXPECT_COMMA_OR_BRACE,
+        line: 1,
+        column: 22,
+      },
+      {
+        source: "class N implements I implements J {}\n",
+        desc: "duplicate implements clause",
+        messageIncludes: EXPECT_COMMA_OR_BRACE,
+        line: 1,
+        column: 22,
+      },
+      {
+        source: "class N implements I, {}\n",
+        desc: "trailing comma in implements clause",
+        messageIncludes: EXPECT_NAME_AFTER_COMMA,
+        line: 1,
+        column: 23,
+      },
+      {
+        source: "class N implements 1 + 2 {}\n",
+        desc: "literal and binary operator after implements",
+        messageIncludes: EXPECT_NAME_AFTER_IMPLEMENTS,
+        line: 1,
+        column: 20,
+      },
+      {
+        source: "class N implements I = 3 {}\n",
+        desc: "assignment operator after implemented interface",
+        messageIncludes: EXPECT_COMMA_OR_BRACE,
+        line: 1,
+        column: 22,
+      },
+      {
+        source: "class N implements I / 2 {}\n",
+        desc: "division operator after implemented interface",
+        messageIncludes: EXPECT_COMMA_OR_BRACE,
+        line: 1,
+        column: 22,
+      },
+      {
+        source: "class N implements / 2 {}\n",
+        desc: "division operator directly after implements",
+        messageIncludes: EXPECT_NAME_AFTER_IMPLEMENTS,
+        line: 1,
+        column: 20,
+      },
+      {
+        source: "class N implements void {}\n",
+        desc: "reserved keyword void after implements",
+        messageIncludes: EXPECT_NAME_AFTER_IMPLEMENTS,
+        line: 1,
+        column: 20,
+      },
+      {
+        source: "class N implements \\u0076oid {}\n",
+        desc: "escaped reserved keyword after implements",
+        messageIncludes: "Keyword must not contain escaped characters",
+        line: 1,
+        column: 20,
+      },
+      {
+        source: "class N implements debugger {}\n",
+        desc: "reserved word debugger after implements",
+        messageIncludes: 'Unexpected reserved word "debugger"',
+        line: 1,
+        column: 20,
+      },
+      // Strict-mode reserved words in class heritage (including under --compat-non-strict-mode).
+      {
+        source: "class N implements static {}\n",
+        desc: "strict reserved word static after implements",
+        messageIncludes: "Strict mode code must not use reserved word 'static' as an identifier",
+        line: 1,
+        column: 20,
+      },
+      {
+        source: "class N implements static {}\n",
+        desc: "strict reserved word static after implements under compat-non-strict-mode",
+        messageIncludes: "Strict mode code must not use reserved word 'static' as an identifier",
+        line: 1,
+        column: 20,
+        args: ["--compat-non-strict-mode"],
+      },
+      {
+        source: "class N implements yield {}\n",
+        desc: "strict reserved word yield after implements",
+        messageIncludes: "Strict mode code must not use reserved word 'yield' as an identifier",
+        line: 1,
+        column: 20,
+      },
+      {
+        source: "class N implements let {}\n",
+        desc: "strict reserved word let after implements",
+        messageIncludes: "Strict mode code must not use reserved word 'let' as an identifier",
+        line: 1,
+        column: 20,
+      },
+      {
+        source: "class N implements \\u006cet {}\n",
+        desc: "escaped strict reserved word let after implements",
+        messageIncludes: "Strict mode code must not use reserved word 'let' as an identifier",
+        line: 1,
+        column: 20,
+      },
+      {
+        source: "class N implements I, static {}\n",
+        desc: "strict reserved word as second implemented interface",
+        messageIncludes: "Strict mode code must not use reserved word 'static' as an identifier",
+        line: 1,
+        column: 23,
+      },
+      {
+        source: "function* g() { class N implements yield {} }\n",
+        desc: "strict reserved word yield after implements in generator",
+        messageIncludes: "Strict mode code must not use reserved word 'yield' as an identifier",
+        line: 1,
+        column: 36,
+        args: ["--compat-function"],
+      },
+      {
+        source: "export class N implements await {}\n",
+        desc: "await as implemented interface in module",
+        messageIncludes: "Module code must not use await as an identifier",
+        line: 1,
+        column: 27,
+        args: ["--source-type=module"],
+      },
+      {
+        source: "class N implements await {}\nexport {};\n",
+        desc: "await as implemented interface at detected module top level",
+        messageIncludes: "Module code must not use await as an identifier",
+        line: 1,
+        column: 20,
+      },
+      {
+        source: "const f = async () => { class N implements await {} };\n",
+        desc: "await as implemented interface in async arrow",
+        messageIncludes: "Unexpected reserved word 'await'",
+        line: 1,
+        column: 44,
+      },
+      {
+        source: "async function f() { class N implements await {} }\n",
+        desc: "await as implemented interface in async function",
+        messageIncludes: "Unexpected reserved word 'await'",
+        line: 1,
+        column: 41,
+        args: ["--compat-function"],
+      },
+      {
+        source: "class Outer { async m() { class N implements await {} } }\n",
+        desc: "await as implemented interface in async method",
+        messageIncludes: "Unexpected reserved word 'await'",
+        line: 1,
+        column: 46,
+      },
+      {
+        source: "class Outer { static { class N implements await {} } }\n",
+        desc: "await as implemented interface in class static block",
+        messageIncludes: "Unexpected reserved word 'await'",
+        line: 1,
+        column: 43,
+      },
+      {
+        source: "class Outer { x = class { static { class N implements await {} } }; }\n",
+        desc: "await as implemented interface in static block nested in field initializer",
+        messageIncludes: "Unexpected reserved word 'await'",
+        line: 1,
+        column: 55,
+      },
+      {
+        source: "const f = async (x = class implements await {}) => {};\n",
+        desc: "await as implemented interface in async arrow parameter default",
+        messageIncludes: "Unexpected reserved word 'await'",
+        line: 1,
+        column: 39,
+      },
+      {
+        source: "const g = async () => { const f = (a = async (b = class C implements await {}) => 1) => 1; };\n",
+        desc: "await as implemented interface in async arrow parameter default nested in plain arrow parameter",
+        messageIncludes: "Unexpected reserved word 'await'",
+        line: 1,
+        column: 70,
+      },
+      {
+        source: "const g = async () => { const f = (a = class { static { class C implements await {} } }) => 1; };\n",
+        desc: "await as implemented interface in static block nested in plain arrow parameter",
+        messageIncludes: "Unexpected reserved word 'await'",
+        line: 1,
+        column: 76,
+      },
+      // Anonymous class expressions reaching the same implements reader.
+      {
+        source: "const C = class implements static {};\n",
+        desc: "anonymous class expression implementing strict reserved word static",
+        messageIncludes: "Strict mode code must not use reserved word 'static' as an identifier",
+        line: 1,
+        column: 28,
+      },
+      {
+        source: "export default class implements static {}\n",
+        desc: "default-exported anonymous class implementing strict reserved word static",
+        messageIncludes: "Strict mode code must not use reserved word 'static' as an identifier",
+        line: 1,
+        column: 33,
+        args: ["--source-type=module"],
+      },
+      // Qualified names, type arguments, and EOF.
+      {
+        source: "class N implements ns. {}\n",
+        desc: "qualified interface missing name after dot",
+        messageIncludes: EXPECT_NAME_AFTER_DOT,
+        line: 1,
+        column: 24,
+      },
+      {
+        source: "class N implements I<string>.J {}\n",
+        desc: "member access after interface type arguments",
+        messageIncludes: EXPECT_COMMA_OR_BRACE,
+        line: 1,
+        column: 29,
+      },
+      {
+        source: "class N implements I() {}\n",
+        desc: "call expression after implemented interface",
+        messageIncludes: EXPECT_COMMA_OR_BRACE,
+        line: 1,
+        column: 21,
+      },
+      {
+        source: "class N implements",
+        desc: "end of file right after implements",
+        messageIncludes: EXPECT_NAME_AFTER_IMPLEMENTS,
+        line: 1,
+        column: 19,
+      },
+      {
+        source: "class N implements I",
+        desc: "end of file after implemented interface",
+        messageIncludes: EXPECT_COMMA_OR_BRACE,
+        line: 1,
+        column: 21,
+      },
+      {
+        source: "class N implements I,",
+        desc: "end of file after comma in implements clause",
+        messageIncludes: EXPECT_NAME_AFTER_COMMA,
+        line: 1,
+        column: 22,
+      },
+      {
+        source: "class N implements I<> {}\n",
+        desc: "empty type argument list in implements",
+        messageIncludes: "Type argument list cannot be empty",
+        line: 1,
+        column: 22,
+      },
+      {
+        source: "class N implements I<Array<>> {}\n",
+        desc: "nested empty type argument list in implements",
+        messageIncludes: "Type argument list cannot be empty",
+        line: 1,
+        column: 28,
+      },
+      {
+        source: "class N implements I<string,> {}\n",
+        desc: "trailing comma in implements type arguments",
+        messageIncludes: 'Expected a type after ","',
+        line: 1,
+        column: 29,
+      },
+      {
+        source: "class N implements I<string; f();> {}\n",
+        desc: "semicolon at top level of implements type arguments",
+        messageIncludes: UNEXPECTED_SEMICOLON,
+        line: 1,
+        column: 28,
+      },
+      {
+        source: "class N implements I<Array<string; n++;>> {}\n",
+        desc: "semicolon inside nested implements type arguments",
+        messageIncludes: UNEXPECTED_SEMICOLON,
+        line: 1,
+        column: 34,
+      },
+      {
+        source: "let v: Array<string; n++;> = [];\n",
+        desc: "semicolon inside annotation type arguments",
+        messageIncludes: UNEXPECTED_SEMICOLON,
+        line: 1,
+        column: 20,
+      },
+      {
+        source: "let v: Array<Box<string; n++;>> = [];\n",
+        desc: "semicolon inside nested annotation type arguments",
+        messageIncludes: UNEXPECTED_SEMICOLON,
+        line: 1,
+        column: 24,
+      },
+      {
+        source: "let n = 0; const v = 1 as Array<number; n++>;\n",
+        desc: "semicolon inside as assertion type arguments",
+        messageIncludes: UNEXPECTED_SEMICOLON,
+        line: 1,
+        column: 39,
+      },
+      {
+        source: "let n = 0; const v = 1 satisfies Array<number; n++>;\n",
+        desc: "semicolon inside satisfies assertion type arguments",
+        messageIncludes: UNEXPECTED_SEMICOLON,
+        line: 1,
+        column: 46,
+      },
+      {
+        source: "let n = 0; const f = <T extends Array<number; n++>>(x: T) => x;\n",
+        desc: "semicolon inside generic arrow type parameter list",
+        messageIncludes: UNEXPECTED_SEMICOLON,
+        line: 1,
+        column: 45,
+      },
+      {
+        source: 'let v: [string; number] = ["a", 1];\n',
+        desc: "semicolon inside tuple type annotation",
+        messageIncludes: UNEXPECTED_SEMICOLON,
+        line: 1,
+        column: 15,
+      },
+      {
+        source: 'let v: (string; number) = "a";\n',
+        desc: "semicolon inside parenthesized type annotation",
+        messageIncludes: UNEXPECTED_SEMICOLON,
+        line: 1,
+        column: 15,
+      },
+      {
+        source: "let n = 0; const f = (x: number; n++) => x;\n",
+        desc: "semicolon at top level of parameter type annotation",
+        messageIncludes: UNEXPECTED_SEMICOLON,
+        line: 1,
+        column: 32,
+      },
+      {
+        source: "class N implements I<string>> {}\n",
+        desc: "extra closing angle bracket after implements type arguments",
+        messageIncludes: 'Unexpected ">>" in type syntax',
+        line: 1,
+        column: 28,
+      },
+      {
+        source: "class N implements I<Array<string>>> {}\n",
+        desc: "extra closing angle bracket in >>> after nested type arguments",
+        messageIncludes: 'Unexpected ">>>" in type syntax',
+        line: 1,
+        column: 34,
+      },
+      {
+        source: "class N implements I<string",
+        desc: "end of file inside implements type arguments",
+        messageIncludes: 'Unclosed "<" in type syntax',
+        line: 1,
+        column: 21,
+      },
+      {
+        source: "class N implements I<string)> {}\n",
+        desc: "unmatched closing paren inside implements type arguments",
+        messageIncludes: 'Unexpected ")" in type syntax',
+        line: 1,
+        column: 28,
+      },
+      {
+        source: "class N implements I<string number> {}\n",
+        desc: "two adjacent type names inside implements type arguments",
+        messageIncludes: 'Unexpected "number" after the type "string"',
+        line: 1,
+        column: 29,
+      },
+      {
+        source: "class N implements I<number(f())> {}\n",
+        desc: "call expression inside implements type arguments",
+        messageIncludes: 'Unexpected "(" after the type "number"',
+        line: 1,
+        column: 28,
+      },
+    ];
+
+    let index = 0;
+    for (const c of cases) {
+      const filePath = join(dir, `case-${index++}.ts`);
+      writeFileSync(filePath, c.source);
+      assertSyntaxError("", c.desc, [...(c.args ?? []), filePath], {
+        messageIncludes: c.messageIncludes,
+        line: c.line,
+        column: c.column,
+      });
+      if (c.suggestionIncludes !== undefined) {
+        const res = Bun.spawnSync([RUNNER, ...(c.args ?? []), filePath], {
+          stdout: "pipe",
+          stderr: "pipe",
+        });
+        const out = normalizeLineEndings(res.stdout.toString() + res.stderr.toString());
+        if (res.exitCode !== 1 || !out.includes(c.suggestionIncludes)) {
+          throw new Error(
+            `${c.desc} should include suggestion "${c.suggestionIncludes}", got: ${out}`,
+          );
+        }
+      }
+    }
+  } finally {
+    clean(dir);
+  }
+}
+
 // -- Shorthand property initializers named async, get, or set outside patterns --
 
 console.log("Shorthand property initializers named async, get, or set outside patterns...");
