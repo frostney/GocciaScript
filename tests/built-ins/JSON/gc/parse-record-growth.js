@@ -12,12 +12,19 @@ const hasGocciaGc =
 
 const identity = (key, value) => value;
 
-// Each document puts its fifth parsed value (in post-order) on the parse-record
-// array's first growth (4 to 8 entries, an 80-byte allocation that stays young at
-// every nursery size the helper measures). Sweeping in 56-byte steps across the
-// parse's allocation window places a minor collection inside that growth regardless
-// of nursery size or surrounding allocations (56 bytes plus the helper's 16-byte
-// overshoot is still below the 80-byte growth cell).
+// The first four documents put their fifth parsed value (in post-order) on the
+// parse-record array's first growth (4 to 8 entries, an 80-byte allocation that
+// stays young at every nursery size the helper measures). The last document is an
+// array of twelve strings, so each of its twelve positions holds a value a
+// collection can move: it reaches every growth that falls among them (the fifth
+// and the ninth value today), also when the array's starting room changes (up to
+// eleven entries) or its growth steps do. Twelve strings keep the parse's
+// allocations (about 2.6 KiB) below the smallest nursery the helper measures
+// (3 KiB), so the sweep can show its collection at every size. Sweeping in
+// 56-byte steps across the parse's allocation window places a minor collection
+// inside each growth regardless of nursery size or surrounding allocations (56
+// bytes plus the helper's 16-byte overshoot is still below the 80 bytes of the
+// smallest growth).
 // A run means something plainly and under --gc-verify. Under --gc-stress every
 // allocation collects into old space, so the nursery helper cannot place a
 // boundary sweep and throws its measurement or no-collection error on both
@@ -71,6 +78,20 @@ describe.runIf(hasGocciaGc)("JSON.parse reviver record growth across garbage col
       let out;
       trackStore(() => { out = JSON.parse(text, identity); });
       if (typeof out !== "object" || out === null || out.a !== 1 || out.d !== 4) {
+        bad += 1;
+      }
+    }, 56);
+    expect(bad).toBe(0);
+  });
+
+  test("every string of a twelve-element array survives a collection on each growth of the parse records", () => {
+    const expected = Array.from({ length: 12 }, (_, i) => "s" + i);
+    const text = JSON.stringify(expected);
+    let bad = 0;
+    sweepCollectionInStore((trackStore) => {
+      let out;
+      trackStore(() => { out = JSON.parse(text, identity); });
+      if (!Array.isArray(out) || out.length !== 12 || out.some((value, i) => value !== expected[i])) {
         bad += 1;
       }
     }, 56);

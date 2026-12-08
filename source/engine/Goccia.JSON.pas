@@ -487,6 +487,8 @@ begin
   J.Depth := 0;
   J.Recs := IsCallable(Arg(Args, Argc, 2));
   PushRoot(Arg(Args, Argc, 2));
+  { the record array starts with room for four values: tests/built-ins/JSON/gc/parse-record-growth.js and
+    scripts/engine/regress/json-parse-reviver-record-gc.js place a collection on its first growth, the fifth value }
   PushRoot(MkPtr(NewArray(0, 4)));
   J.RecVals := TempTop - 1;
   Rec := nil;

@@ -5,9 +5,14 @@ const coarseSteps = new Uint8Array(1400000);
 const fineSteps = new Uint8Array(64);
 const one = 1n;
 
-// The number of bytes that fit in the nursery before a minor collection runs. Throws when no
-// collection comes within the coarse steps: the tests that use it would otherwise pass
-// without a collection at the element read.
+// The number of bytes that fit in the nursery before a minor collection runs. Throws when it
+// cannot measure that, because the tests that use it would otherwise pass without a
+// collection where they need one: when no collection comes within the coarse steps (the
+// nursery is too large), and when more than half of the probe's bytes are still allocated
+// after the collection, which means its arrays were too large to be allocated in this nursery
+// (a nursery of 1 or 2 KiB). Under --gc-stress every allocation collects and there is no
+// nursery to measure: the helper then throws or returns a meaningless size, and a test that
+// needs a collection at one place fails there.
 export const measureNurseryBytes = () => {
   Goccia.gc();
   let base = Goccia.gc.bytesAllocated;
@@ -34,8 +39,9 @@ export const measureNurseryBytes = () => {
   }
   if (postCollect * 2 > coarseMax) {
     throw new Error(
-      "measureNurseryBytes: coarse probe stayed in old space after collection (" +
-        postCollect + " of " + coarseMax + " bytes); the nursery is too small for this helper to measure"
+      "measureNurseryBytes: " + postCollect + " of the probe's " + coarseMax +
+        " bytes were still allocated after the collection, so its arrays were not allocated in the nursery; " +
+        "the nursery is too small for this helper to measure"
     );
   }
   fillNurseryLeaving(coarseMax, 512);
@@ -55,8 +61,9 @@ export const fillNurseryLeaving = (nurseryBytes, leaveBytes) => {
   Goccia.gc();
   const base = Goccia.gc.bytesAllocated;
   const target = base + nurseryBytes - leaveBytes;
-  // Larger chunk tiers stay at most half of the nursery / 16 direct-to-old-space
-  // threshold while keeping multi-megabyte nursery fills fast.
+  // Each larger tier's chunk is just over half of the nursery / 16 size above which a cell
+  // is allocated straight into old space (half plus the cell's 16-byte header at the tier's
+  // smallest nursery), so it stays young while a multi-megabyte nursery still fills fast.
   if (nurseryBytes >= 128 * 1024 * 1024) {
     const giantTarget = target - 8 * 1024 * 1024;
     for (const _ of coarseSteps) {

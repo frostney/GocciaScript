@@ -7,11 +7,14 @@
 const reviver = (key, value) => value;
 let padSink = null;
 
-// After a clean collection, shift the nursery offset in 64-byte young steps
-// ("p".repeat(24) is 64 bytes, smaller than the 80-byte 4->8 ValueArray growth
-// cell and well below 16 KiB / 16) across the per-iteration allocation window,
-// then loop long enough to wrap up to a 128 KiB nursery. Each section therefore
-// places a minor collection inside NewRec's growth at 16, 64 and 128 KiB on its own.
+// After a clean collection, shift the nursery offset in 72-byte young steps
+// ("p".repeat(24) allocates 72 bytes, less than the 80-byte cell of the 4->8
+// ValueArray growth and well below 16 KiB / 16) across the bytes one iteration
+// allocates, then loop long enough to wrap up to a 128 KiB nursery. The phases
+// times 72 bytes must cover one iteration's allocations: 28 x 72 = 2,016 and
+// 36 x 72 = 2,592 against 1,040 to 1,808 bytes per iteration today. Each section
+// therefore places a minor collection inside NewRec's growth at 16, 64 and 128 KiB
+// on its own.
 function sweepNursery(phases, iters, fn) {
   for (let phase = 0; phase < phases; phase++) {
     GocciaHost.gc();
