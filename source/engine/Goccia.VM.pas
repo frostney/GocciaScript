@@ -4500,8 +4500,10 @@ begin
     ValueArrayStore(O^.Elements, Idx, V);
     Exit(True);
   end;
-  { 10.4.2.1 step 1.k: an index at or past an array's length extends it; one too far for its elements stays a
-    property of the shape. Set before AddProperty, whose overflow allocation can collect and move a young O. }
+  { ES2026 §10.4.2.1 step 2.k: an index at or past an array's length extends it; one too far for its elements stays a
+    property of the shape. Set before AddProperty, whose overflow allocation can collect and move a young O (safe
+    because the prototype-chain, non-extensible and read-only length checks above already ran and AddProperty cannot
+    fail). }
   if (O^.OKind = okArray) and IndexFromString(Key, Idx) then
   begin
     if (O^.Elements <> nil) and (Idx >= ArrayLength(O)) then
