@@ -355,11 +355,11 @@ AnsiStrings, and `WriteLn` converts text to the output's code page. Each of
 these converts through the system code page. That is UTF-8 on Linux and macOS
 unless the locale names ASCII, ISO-8859-1 or ISO-8859-15 (the rule is below),
 and the ANSI code page (1252 on most systems) on Windows, where a character
-outside it comes back as `?`. On Windows the
-`ProcessEncoding` unit makes UTF-8 the code page of those conversions and of
-the names the RTL returns, and, in a console application, of `Output`,
-`StdOut`, `ErrOutput` and `StdErr`, so output redirected to a file or a pipe
-is UTF-8 bytes; a GUI application's standard files keep the RTL's settings. When one of those
+outside it comes back as `?`. On Windows the `ProcessEncoding` unit makes
+UTF-8 the code page of those conversions and of the names the RTL returns,
+and, in a console application, of `Output`, `StdOut`, `ErrOutput` and
+`StdErr`, so output redirected to a file or a pipe is UTF-8 bytes; a GUI
+application's standard files keep the RTL's settings. When one of those
 handles is a console, the `ConsoleOutput` unit replaces the text file's write
 function: each flush converts the UTF-8 in the buffer to UTF-16 and writes it
 with `WriteConsoleW`, so every `Write` and `WriteLn` to the console shows
@@ -384,8 +384,9 @@ over the string manager in `source/shared/ProcessEncoding.pas` has the
 mechanism: no `cwstring` and no `setlocale`, iconv only for a code page that
 code sets explicitly, and ASCII case mapping.
 
-On every platform the setting is process-wide, so it also applies to an
-application that embeds the engine.
+On WASI the unit installs the same string manager with UTF-8 as the process
+code page, whatever the locale variables say. On every platform the setting is
+process-wide, so it also applies to an application that embeds the engine.
 
 ### Starting a Child Process on Unix
 

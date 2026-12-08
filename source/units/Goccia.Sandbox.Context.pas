@@ -697,8 +697,9 @@ end;
 { The diff's path lists: case-sensitive and in ordinal byte order, so paths
   that differ only by case are kept apart and the order of the changes is
   never a locale's collation or a case fold. The list holds each path in the
-  process code page (UTF-8 unless the locale names another), as the file
-  system's own lists do, so that code page gives a non-ASCII name its bytes. }
+  process code page (UTF-8 unless the locale names ASCII, ISO-8859-1 or
+  ISO-8859-15), as the file system's own lists do, so that code page gives a
+  non-ASCII name its bytes. }
 function CreatePathList: TStringList;
 begin
   Result := TStringList.Create;

@@ -186,11 +186,11 @@ uses
   as cwstring did for a code page other than the process's.
 
   The process code page follows the locale environment as cwstring's does,
-  without setlocale: the first of LC_ALL, LC_CTYPE and LANG that is set names
-  it. None set, a codeset of UTF-8, or one this unit does not know: UTF-8. "C"
-  or "POSIX": ASCII. ISO-8859-1 and ISO-8859-15: those. A locale name without
-  a codeset (en_US) is UTF-8 here, where cwstring would have taken the
-  locale's legacy codeset.
+  without setlocale: the first of LC_ALL, LC_CTYPE and LANG that is set and
+  not empty names it. None set, a codeset of UTF-8, or one this unit does not
+  know: UTF-8. "C", "POSIX" or an ASCII codeset: ASCII. ISO-8859-1 and
+  ISO-8859-15: those. A locale name without a codeset (en_US) is UTF-8 here,
+  where cwstring would have taken the locale's legacy codeset.
 
   Malformed UTF-8 and lone surrogates become U+FFFD in UTF-8. In a single-byte
   code page, as iconv does, a character it does not have becomes '?' (a
