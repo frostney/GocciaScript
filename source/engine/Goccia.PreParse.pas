@@ -194,16 +194,17 @@ type
     FExportLocalTop: Integer;
     FWithDepth: Integer;
     FContainerStart: Integer;   { the object literal or class whose methods are being parsed, -1 none }
-    FNestingDepth: Integer;
+    FNestingDepth: Integer;     { levels of nesting open, counted as the parser counts them (Goccia.NestingLimit) }
     procedure EndContainer(Start, FirstRec, Stop: Integer);
     { errors }
     procedure Err(const Msg: string; Pos: Integer);
     procedure ErrHere(const Msg: string);
     procedure ErrName(const Prefix: string; A: PStr; const Suffix: string; Pos: Integer);
     procedure Unexpected;
-    procedure RaiseNestingLimitExceeded; noinline;
+    procedure RaiseNestingLimitExceeded(const ADepth: Integer); noinline;
     procedure EnterNesting; inline;
     procedure LeaveNesting; inline;
+    procedure LeafNesting; inline;
     { tokens }
     function F: Integer; inline;
     function IsId(A: PStr): Boolean; inline;
@@ -236,11 +237,13 @@ type
     procedure CheckSimpleTarget(const X: TX; Kind: Integer; Pos: Integer);
     { expressions }
     function ParseExpression(Fl: Integer): TX;
-    function ParseAssignment(Fl: Integer): TX;
+    function ParseAssignment(Fl: Integer): TX; inline;
+    function UnguardedAssignment(Fl: Integer): TX;
     function ParseYield(Fl: Integer): TX;
     function ParseConditional(Fl: Integer): TX;
     function ParseBinary(MinPrec, Fl: Integer): TX;
-    function NestedUnary(Fl: Integer): TX; inline;
+    function NestedBinary(const AMinPrec, AFlags: Integer): TX; inline;
+    function NestedUnary(const AFlags: Integer): TX; inline;
     function ParseUnary(Fl: Integer): TX;
     function ParsePostfix(Fl: Integer): TX;
     function ParseLHS(Fl: Integer): TX;
@@ -274,7 +277,8 @@ type
     function ParsePropertyName(out Name: PStr; out IsComputed: Boolean): Boolean;
     procedure ParseClass(Start: Integer; IsExpr: Boolean; DefaultExport: Boolean);
     procedure ParseClassBody(Derived: Boolean; CStart: Integer);
-    procedure ParseDecorators;
+    procedure ParseDecorators; inline;
+    procedure UnguardedDecorators;
     procedure DeclarePrivate(A: PStr; Pos: Integer; Kind: Byte; IsSt: Boolean);
     procedure UsePrivate(A: PStr; Pos: Integer);
     procedure PushPrivClass;
@@ -568,10 +572,11 @@ begin
   ErrHere('Unexpected token ' + TokName);
 end;
 
-{ out of line so EnterNesting and its callers need no managed temporaries or exception frames }
-procedure TPreParser.RaiseNestingLimitExceeded;
+{ out of line so EnterNesting and its callers need no managed temporaries or exception frames; ADepth is the level
+  being entered }
+procedure TPreParser.RaiseNestingLimitExceeded(const ADepth: Integer);
 begin
-  if FNestingDepth > MAX_NESTING_DEPTH then
+  if ADepth > MAX_NESTING_DEPTH then
     ErrHere(Format(SErrorNestingLimitExceeded, [MAX_NESTING_DEPTH]))
   else
     ErrHere(SErrorNestingStackExhausted);
@@ -581,12 +586,56 @@ procedure TPreParser.EnterNesting;
 begin
   Inc(FNestingDepth);
   if NestingDepthExceeded(FNestingDepth) then
-    RaiseNestingLimitExceeded;
+    RaiseNestingLimitExceeded(FNestingDepth);
 end;
 
 procedure TPreParser.LeaveNesting;
 begin
   Dec(FNestingDepth);
+end;
+
+{ a level the parser counts that a fast path here reads without recursing (a lone literal element or property value,
+  a name as a nested binding): refused at the parser's depth, without counting it }
+procedure TPreParser.LeafNesting;
+begin
+  if FNestingDepth >= MAX_NESTING_DEPTH then
+    RaiseNestingLimitExceeded(FNestingDepth + 1);
+end;
+
+{ The guarded entries: each counts the level of nesting the parser counts there and calls the routine that reads it.
+  Inline, and defined before their callers so that they are inlined: no frame is added per level }
+
+{ an AssignmentExpression is a level of nesting, as in the parser }
+function TPreParser.ParseAssignment(Fl: Integer): TX;
+begin
+  EnterNesting;
+  Result := UnguardedAssignment(Fl);
+  LeaveNesting;
+end;
+
+{ a level of nesting while the decorators are read, as the parser counts each decorator: they lie side by side, so
+  one level around them all puts each at the parser's depth (every caller is at an `@`) }
+procedure TPreParser.ParseDecorators;
+begin
+  EnterNesting;
+  UnguardedDecorators;
+  LeaveNesting;
+end;
+
+{ the right operand of `**`: `2 ** 2 ** 2` recurses once per operator }
+function TPreParser.NestedBinary(const AMinPrec, AFlags: Integer): TX;
+begin
+  EnterNesting;
+  Result := ParseBinary(AMinPrec, AFlags);
+  LeaveNesting;
+end;
+
+{ the operand of a prefix operator: `!!!x` recurses once per operator }
+function TPreParser.NestedUnary(const AFlags: Integer): TX;
+begin
+  EnterNesting;
+  Result := ParseUnary(AFlags);
+  LeaveNesting;
 end;
 
 function TPreParser.F: Integer;
@@ -608,7 +657,10 @@ begin
   P := S.TokEnd;
   while (P < S.Len) and ((S.Src[P] = ' ') or (S.Src[P] = #9)) do Inc(P);
   Result := (P < S.Len) and ((S.Src[P] = ',') or (S.Src[P] = Close));
-  if Result and S.LegacyOctal and Ctxs[F].IsStrict then
+  if not Result then Exit;
+  { the parser reads the literal as an AssignmentExpression, a level of nesting }
+  LeafNesting;
+  if S.LegacyOctal and Ctxs[F].IsStrict then
     if S.Kind = tkNumber then ErrHere('Octal literals are not allowed in strict mode.')
     else ErrHere('Octal escape sequences are not allowed in strict mode.');
 end;
@@ -1112,16 +1164,10 @@ begin
   Result := MakeX(xOther);
 end;
 
-function TPreParser.ParseAssignment(Fl: Integer): TX;
+function TPreParser.UnguardedAssignment(Fl: Integer): TX;
 var Saved, Pos: Integer; M: TMark; HaveMark: Boolean; K: TTok;
 begin
-  EnterNesting;
-  if Ctxs[F].YieldOp and IsId(AYield) then
-  begin
-    Result := ParseYield(Fl);
-    LeaveNesting;
-    Exit;
-  end;
+  if Ctxs[F].YieldOp and IsId(AYield) then Exit(ParseYield(Fl));
   Saved := FCoverErr;
   FCoverErr := -1;
   HaveMark := (S.Kind = tkLBracket) or (S.Kind = tkLBrace);
@@ -1164,7 +1210,6 @@ begin
       Err(FCoverMsg, FCoverErr);
   end
   else FCoverErr := Saved;
-  LeaveNesting;
 end;
 
 function TPreParser.ParseConditional(Fl: Integer): TX;
@@ -1208,13 +1253,7 @@ begin
       ErrHere('Unary operator used immediately before exponentiation expression. Parenthesis must be used to ' +
         'disambiguate operator precedence');
     S.Next(sgRegExp);
-    if K = tkStarStar then
-    begin
-      EnterNesting;
-      R := ParseBinary(P, Fl);
-      LeaveNesting;
-    end
-    else R := ParseBinary(P + 1, Fl);
+    if K = tkStarStar then R := NestedBinary(P, Fl) else R := ParseBinary(P + 1, Fl);
     if R.K = xArrow then ErrHere('Malformed arrow function parameter list');
     if K = tkQQ then
     begin
@@ -1230,13 +1269,6 @@ begin
     if K = tkQQ then Result.Op := opCoalesce
     else if (K = tkOrOr) or (K = tkAndAnd) then Result.Op := opOrAnd;
   end;
-end;
-
-function TPreParser.NestedUnary(Fl: Integer): TX;
-begin
-  EnterNesting;
-  Result := ParseUnary(Fl);
-  LeaveNesting;
 end;
 
 function TPreParser.ParseUnary(Fl: Integer): TX;
@@ -1928,6 +1960,7 @@ begin
           if S.Kind = tkEllipsis then
           begin
             S.Next(sgDiv);
+            if S.Kind = tkIdent then LeafNesting;
             ParseBindingTarget(K);
             if S.Kind <> tkRBracket then ErrHere('Rest element must be last element');
             Break;
@@ -1949,6 +1982,7 @@ begin
           begin
             S.Next(sgDiv);
             if S.Kind <> tkIdent then Unexpected;
+            LeafNesting;
             BindingIdent(K);
             if S.Kind <> tkRBrace then ErrHere('Rest element must be last element');
             Break;
@@ -1995,8 +2029,11 @@ begin
   end;
 end;
 
+{ an element of a binding pattern. The parser counts a level for every nested binding, a name included (so do the
+  rest targets in ParseBindingTarget); a declaration's or a parameter's own name is not nested and takes none }
 procedure TPreParser.ParseBindingElement(K: TDeclKind);
 begin
+  if S.Kind = tkIdent then LeafNesting;
   ParseBindingTarget(K);
   if S.Kind = tkAssign then
   begin
@@ -2005,11 +2042,14 @@ begin
   end;
 end;
 
-{ an AssignmentPattern (§13.15.5), read again after the literal it covers was followed by = }
+(* an AssignmentPattern (§13.15.5), read again after the literal it covers was followed by =. It counts no level of
+  nesting: the parser reads the pattern as that literal, which ParseAssignment counted, and converts it without
+  counting, and ParseAssignTarget reads each nested pattern as a literal first too, so this reading never goes deeper
+  than one already counted. A level here would refuse a shorthand default, `({a = (((1)))} = {})`, one level before
+  the parser *)
 procedure TPreParser.ParseAssignPattern;
 var A: PStr; Pos: Integer; Esc: TTok; Name: PStr; IsComputed: Boolean; X: TX;
 begin
-  EnterNesting;
   if S.Kind = tkLBracket then
   begin
     S.Next(sgRegExp);
@@ -2038,63 +2078,60 @@ begin
       else if S.Kind <> tkRBracket then Unexpected;
     end;
     S.Next(sgDiv);
-  end
-  else
+    Exit;
+  end;
+  S.Next(sgDiv);
+  while S.Kind <> tkRBrace do
   begin
-    S.Next(sgDiv);
-    while S.Kind <> tkRBrace do
+    if S.Kind = tkEllipsis then
     begin
-      if S.Kind = tkEllipsis then
+      S.Next(sgRegExp);
+      Pos := S.TokStart;
+      X := ParseLHS(0);
+      if X.K = xArrow then ErrHere('Malformed arrow function parameter list');
+      if FCoverErr >= 0 then Err(FCoverMsg, FCoverErr);
+      if (X.K in [xObject, xArray]) and not X.Paren then
+        Err('`...` must be followed by an assignable reference in assignment contexts', Pos);
+      CheckSimpleTarget(X, tgPattern, Pos);
+      if S.Kind <> tkRBrace then ErrHere('Rest element must be last element');
+      Break;
+    end;
+    if S.Kind = tkIdent then
+    begin
+      A := S.Atom;
+      Pos := S.TokStart;
+      Esc := S.EscapedReserved;
+      S.Next(sgDiv);
+      if S.Kind = tkColon then
       begin
         S.Next(sgRegExp);
-        Pos := S.TokStart;
-        X := ParseLHS(0);
-        if X.K = xArrow then ErrHere('Malformed arrow function parameter list');
-        if FCoverErr >= 0 then Err(FCoverMsg, FCoverErr);
-        if (X.K in [xObject, xArray]) and not X.Paren then
-          Err('`...` must be followed by an assignable reference in assignment contexts', Pos);
-        CheckSimpleTarget(X, tgPattern, Pos);
-        if S.Kind <> tkRBrace then ErrHere('Rest element must be last element');
-        Break;
-      end;
-      if S.Kind = tkIdent then
-      begin
-        A := S.Atom;
-        Pos := S.TokStart;
-        Esc := S.EscapedReserved;
-        S.Next(sgDiv);
-        if S.Kind = tkColon then
-        begin
-          S.Next(sgRegExp);
-          ParseAssignTarget;
-        end
-        else
-        begin
-          if Esc <> tkIdent then Err('Keyword must not contain escaped characters', Pos);
-          CheckIdentRef(A, Pos);
-          if Ctxs[F].IsStrict and ((A = AEval) or (A = AArguments)) then
-            Err('Unexpected eval or arguments in strict mode', Pos);
-          AddRef(A);
-        end;
+        ParseAssignTarget;
       end
       else
       begin
-        ParsePropertyName(Name, IsComputed);
-        if S.Kind <> tkColon then Unexpected;
-        S.Next(sgRegExp);
-        ParseAssignTarget;
+        if Esc <> tkIdent then Err('Keyword must not contain escaped characters', Pos);
+        CheckIdentRef(A, Pos);
+        if Ctxs[F].IsStrict and ((A = AEval) or (A = AArguments)) then
+          Err('Unexpected eval or arguments in strict mode', Pos);
+        AddRef(A);
       end;
-      if S.Kind = tkAssign then
-      begin
-        S.Next(sgRegExp);
-        ParseAssignment(0);
-      end;
-      if S.Kind = tkComma then S.Next(sgDiv)
-      else if S.Kind <> tkRBrace then Unexpected;
+    end
+    else
+    begin
+      ParsePropertyName(Name, IsComputed);
+      if S.Kind <> tkColon then Unexpected;
+      S.Next(sgRegExp);
+      ParseAssignTarget;
     end;
-    S.Next(sgDiv);
+    if S.Kind = tkAssign then
+    begin
+      S.Next(sgRegExp);
+      ParseAssignment(0);
+    end;
+    if S.Kind = tkComma then S.Next(sgDiv)
+    else if S.Kind <> tkRBrace then Unexpected;
   end;
-  LeaveNesting;
+  S.Next(sgDiv);
 end;
 
 { a DestructuringAssignmentTarget: a nested pattern, or a simple assignment target }
@@ -2155,7 +2192,10 @@ begin
     P := S.TokStart;
     UseStrict := (S.TokEnd - P = 12) and SrcIs(S.Src + P + 1, 'use strict');
     Oct := S.LegacyOctal;
+    { the parser reads a directive as an expression statement: a level for the statement, then the expression's }
+    EnterNesting;
     X := ParseExpression(0);
+    LeaveNesting;
     Semi;
     if (X.K <> xString) or X.Paren then Exit;
     if Oct and (OctPos < 0) then OctPos := P;
@@ -2449,35 +2489,31 @@ begin
   Dec(PrivClassTop);
 end;
 
-procedure TPreParser.ParseDecorators;
+procedure TPreParser.UnguardedDecorators;
 begin
   while S.Kind = tkAt do
   begin
     S.Next(sgRegExp);
-    EnterNesting;
     if S.Kind = tkLParen then
     begin
       S.Next(sgRegExp);
       ParseExpression(0);
       Expect(tkRParen, sgDiv);
-    end
-    else
-    begin
-      if S.Kind <> tkIdent then Unexpected;
-      if S.EscapedReserved <> tkIdent then ErrHere('Keyword must not contain escaped characters');
-      CheckIdentRef(S.Atom, S.TokStart);
-      AddRef(S.Atom);
-      S.Next(sgDiv);
-      while S.Kind = tkDot do
-      begin
-        S.Next(sgDiv);
-        if S.Kind = tkPrivateName then UsePrivate(S.Atom, S.TokStart)
-        else if not IsIdentName then Unexpected;
-        S.Next(sgDiv);
-      end;
-      if S.Kind = tkLParen then ParseArguments(False);
+      Continue;
     end;
-    LeaveNesting;
+    if S.Kind <> tkIdent then Unexpected;
+    if S.EscapedReserved <> tkIdent then ErrHere('Keyword must not contain escaped characters');
+    CheckIdentRef(S.Atom, S.TokStart);
+    AddRef(S.Atom);
+    S.Next(sgDiv);
+    while S.Kind = tkDot do
+    begin
+      S.Next(sgDiv);
+      if S.Kind = tkPrivateName then UsePrivate(S.Atom, S.TokStart)
+      else if not IsIdentName then Unexpected;
+      S.Next(sgDiv);
+    end;
+    if S.Kind = tkLParen then ParseArguments(False);
   end;
 end;
 
@@ -3613,7 +3649,6 @@ end;
 procedure TPreParser.ParseProgram;
 var I, D, SI: Integer;
 begin
-  FNestingDepth := 0;
   S.Next(sgRegExp);
   if FGoal = pgModule then PushScope(skModule) else PushScope(skScript);
   if FGoal = pgScript then ParseDirectives;
