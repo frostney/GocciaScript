@@ -256,4 +256,114 @@ describe("Reflect.set", () => {
     expect(result).toBe(true);
     expect(receiver.x).toBe(42);
   });
+
+  const makeLengthPair = (first, second) => {
+    let calls = 0;
+    return {
+      get calls() {
+        return calls;
+      },
+      valueOf() {
+        return calls++ === 0 ? first : second;
+      },
+    };
+  };
+
+  test("sets array length when valueOf returns 1.5 then 1", () => {
+    const arr = [1, 2, 3];
+    const value = makeLengthPair(1.5, 1);
+    expect(Reflect.set(arr, "length", value)).toBe(true);
+    expect(arr.length).toBe(1);
+    expect(value.calls).toBe(2);
+  });
+
+  test("sets array length when valueOf returns 2**32 + 1 then 1", () => {
+    const arr = [1, 2, 3];
+    const value = makeLengthPair(2 ** 32 + 1, 1);
+    expect(Reflect.set(arr, "length", value)).toBe(true);
+    expect(arr.length).toBe(1);
+    expect(value.calls).toBe(2);
+  });
+
+  test("sets array length when valueOf returns 2**32 then 0", () => {
+    const arr = [1, 2];
+    const value = makeLengthPair(2 ** 32, 0);
+    expect(Reflect.set(arr, "length", value)).toBe(true);
+    expect(arr.length).toBe(0);
+    expect(value.calls).toBe(2);
+  });
+
+  test("sets array length when valueOf returns -1 then 2**32 - 1", () => {
+    const arr = [];
+    const value = makeLengthPair(-1, 2 ** 32 - 1);
+    expect(Reflect.set(arr, "length", value)).toBe(true);
+    expect(arr.length).toBe(2 ** 32 - 1);
+    expect(value.calls).toBe(2);
+  });
+
+  test("sets array length when valueOf returns NaN then 0", () => {
+    const arr = [1, 2];
+    const value = makeLengthPair(NaN, 0);
+    expect(Reflect.set(arr, "length", value)).toBe(true);
+    expect(arr.length).toBe(0);
+    expect(value.calls).toBe(2);
+  });
+
+  test("sets array length when valueOf returns Infinity then 0", () => {
+    const arr = [1, 2];
+    const value = makeLengthPair(Infinity, 0);
+    expect(Reflect.set(arr, "length", value)).toBe(true);
+    expect(arr.length).toBe(0);
+    expect(value.calls).toBe(2);
+  });
+
+  test("sets length on another Array receiver when valueOf returns 1.5 then 1", () => {
+    const target = [1, 2];
+    const receiver = [1, 2, 3];
+    const value = makeLengthPair(1.5, 1);
+    expect(Reflect.set(target, "length", value, receiver)).toBe(true);
+    expect(target.length).toBe(2);
+    expect(receiver.length).toBe(1);
+    expect(value.calls).toBe(2);
+  });
+
+  test("stores value without conversion when receiver is a plain object", () => {
+    const target = [1, 2];
+    const receiver = {};
+    const value = makeLengthPair(1, 2);
+    expect(Reflect.set(target, "length", value, receiver)).toBe(true);
+    expect(receiver.length).toBe(value);
+    expect(value.calls).toBe(0);
+  });
+
+  test("throws RangeError on array length when valueOf returns 1 then 2", () => {
+    const arr = [1, 2, 3];
+    const value = makeLengthPair(1, 2);
+    expect(() => Reflect.set(arr, "length", value)).toThrow(RangeError);
+    expect(value.calls).toBe(2);
+    expect(arr.length).toBe(3);
+  });
+
+  test("throws RangeError on array length for -1", () => {
+    const arr = [1, 2];
+    expect(() => Reflect.set(arr, "length", -1)).toThrow(RangeError);
+    expect(arr.length).toBe(2);
+  });
+
+  test("throws RangeError on array length when valueOf returns -1 then 0", () => {
+    const arr = [1, 2];
+    const value = makeLengthPair(-1, 0);
+    expect(() => Reflect.set(arr, "length", value)).toThrow(RangeError);
+    expect(value.calls).toBe(2);
+    expect(arr.length).toBe(2);
+  });
+
+  test("returns false for read-only array length without calling valueOf", () => {
+    const arr = [1, 2];
+    Object.defineProperty(arr, "length", { writable: false });
+    const value = makeLengthPair(1, 2);
+    expect(Reflect.set(arr, "length", value)).toBe(false);
+    expect(value.calls).toBe(0);
+    expect(arr.length).toBe(2);
+  });
 });
