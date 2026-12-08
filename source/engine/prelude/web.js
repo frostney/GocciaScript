@@ -110,9 +110,9 @@
   let domExceptionName, domExceptionMessage;
   // Web IDL §3.14.1 / §4.4: an Error by both its prototype chain (%Error.prototype%, §3.7.3) and [[ErrorData]]
   // (so Error.isError holds), with prototype getters for name, message and code, own enumerable copies, and a stack
-  // whose first line names the exception directly from the engine's captured frames. Public construction goes through
-  // DOMExceptionCtor so arguments convert before NewTarget.prototype is read (Web IDL §3.7.1 / §3.6); internal
-  // construction goes through makeDOMException with already-converted strings.
+  // whose first line is built from name and message, followed by the engine's captured frames. Public construction
+  // goes through DOMExceptionCtor so arguments convert before NewTarget.prototype is read (Web IDL §3.7.1 / §3.6);
+  // internal construction goes through makeDOMException with already-converted strings.
   class DOMException extends Stamp {
     #name;
     #message;

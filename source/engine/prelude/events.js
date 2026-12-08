@@ -2,7 +2,7 @@
 // HTML's ErrorEvent, "report an exception", reportError and onerror, for the CLI host, as GocciaScript has them:
 // accessors are not enumerable (ADR 0104), and an exception no error listener cancels is the run's uncaught error
 // (ADR 0260). Called once per realm with the global object, the host's natives (n) and the preludes' shared internals
-// (DOMException, timers).
+// (makeDOMException, timers).
 (function (G, n, shared) {
   'use strict';
   const makeDOMException = shared.makeDOMException;
