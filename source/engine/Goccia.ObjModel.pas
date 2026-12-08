@@ -470,7 +470,7 @@ end;
 
 { 10.4.2.4 ArraySetLength with a descriptor }
 function ArrayDefineLength(O: TValue; const D: TPropDesc; var Ok: Boolean): Boolean;
-var P: PObj; NewLen, OldLen, I: Int64; D1, D2: Double; Cur: TPropDesc; Found: Boolean; S: Integer; K: PStr;
+var P: PObj; NewLen, OldLen, I: Int64; Cur: TPropDesc; Found: Boolean; S: Integer; K: PStr;
   ReadOnly: Boolean;
 begin
   Ok := True;
@@ -484,20 +484,18 @@ begin
     if D.HasWritable and not D.Writable then P^.OFlags := P^.OFlags or ofLenReadOnly or ofElemGuard;
     Exit(True);
   end;
-  { 10.4.2.4 steps 3-4: both conversions run ToPrimitive on D.Value, so root it across the first conversion }
-  PushRoot(O); PushRoot(D.Value);
-  if not ToNumberV(D.Value, D1) or not ToNumberV(RootAt(TempTop - 1), D2) then begin PopRoots(2); Exit(False); end;
+  { ES2026 §10.4.2.4 steps 3-5: convert D.Value with ToUint32 and ToNumber (rooting D.Value across the first
+    conversion inside ArrayLengthFromValue) and require SameValueZero(newLength, numberLength) }
+  PushRoot(O);
+  if not ArrayLengthFromValue(D.Value, NewLen) then begin PopRoots(1); Exit(False); end;
   { the conversions ran the value's valueOf, which may have failed a write of its own: this define's refusals below
     are read-only ones }
   SetFailReason := sfReadOnly;
-  O := RootAt(TempTop - 2);
-  PopRoots(2);
-  if IsNaN(D2) or (D2 < 0) or (D2 > 4294967295.0) or (Frac(D2) <> 0) or (D1 <> D2) then
-    Exit(ThrowError('RangeError', 'Invalid array length'));
+  O := RootAt(TempTop - 1);
+  PopRoots(1);
   P := ObjOf(O);
   if (D.HasConfigurable and D.Configurable) or (D.HasEnumerable and D.Enumerable) or IsAccessorDesc(D) then
     begin Ok := False; Exit(True); end;
-  NewLen := Trunc(D2);
   OldLen := ArrayLength(P);
   ReadOnly := (P^.OFlags and ofLenReadOnly) <> 0;
   if ReadOnly then

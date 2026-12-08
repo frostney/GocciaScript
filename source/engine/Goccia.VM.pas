@@ -529,6 +529,9 @@ function ReserveHeap(Bytes: Int64): Boolean;
   elements a longer length allocates reserved first (ReserveHeap): False with the RangeError when they do not fit.
   Collects }
 function ArraySetLengthReserved(A: TValue; NewLen: Int64): Boolean;
+{ 10.4.2.4 ArraySetLength steps 3-5: converts V with ToUint32 then ToNumber (rooting V across the first conversion),
+  throws RangeError unless SameValueZero(newLength, numberLength), and returns newLength. Collects }
+function ArrayLengthFromValue(V: TValue; var NewLen: Int64): Boolean;
 function ErrorHostSuggestion(E: TValue; out Text: UnicodeString): Boolean;
 function ErrorSourceLocation(E: TValue; out Source: UnicodeString; out Line, Column: Integer): Boolean;
 function ValidErrorStackProvenance(V: TValue): Boolean;
@@ -3390,6 +3393,33 @@ begin
   Result := True;
 end;
 
+{ ES2026 §10.4.2.4 ArraySetLength steps 3-5 }
+function ArrayLengthFromValue(V: TValue; var NewLen: Int64): Boolean;
+var D1, D2: Double; U: UInt32;
+begin
+  if IsInt(V) then
+  begin
+    if IntOf(V) < 0 then Exit(ThrowError('RangeError', 'Invalid array length'));
+    NewLen := IntOf(V);
+    Exit(True);
+  end;
+  { ES2026 §10.4.2.4 steps 3-4: both conversions run ToPrimitive on V, so root it across the first conversion }
+  PushRoot(V);
+  if not ToNumberV(V, D1) or not ToNumberV(RootAt(TempTop - 1), D2) then
+  begin
+    PopRoots(1);
+    Exit(False);
+  end;
+  PopRoots(1);
+  { ES2026 §10.4.2.4 step 3: newLength is ToUint32(V) }
+  U := DoubleToUint32Mod(D1);
+  { ES2026 §10.4.2.4 step 5: throw RangeError unless SameValueZero(newLength, numberLength) }
+  if IsNaN(D2) or (Double(U) <> D2) then
+    Exit(ThrowError('RangeError', 'Invalid array length'));
+  NewLen := Int64(U);
+  Result := True;
+end;
+
 function ErrorHostSuggestion(E: TValue; out Text: UnicodeString): Boolean;
 var I: Integer;
 begin
@@ -4334,7 +4364,7 @@ end;
 
 { 10.1.9.2 OrdinarySetWithOwnDescriptor (receiver = the object): Ok False where [[Set]] returns false }
 function SetOnObjectOk(Obj: TValue; Key: PStr; V: TValue; var Ok: Boolean): Boolean;
-var O, W: PObj; S: Integer; Flags: Byte; P: TValue; Acc: PAccessor; Idx: Int64; Dummy: TValue; D1, D2: Double;
+var O, W: PObj; S: Integer; Flags: Byte; P: TValue; Acc: PAccessor; Idx, NewLen: Int64; Dummy: TValue;
   U: PUpval;
 begin
   Ok := True;
@@ -4408,19 +4438,18 @@ begin
     if Key = AtomLength then
     begin
       if (O^.OFlags and 128) <> 0 then begin SetFailReason := sfReadOnly; Ok := False; Exit(True); end;   { a read-only length }
-      { 10.4.2.4 ArraySetLength: ToUint32 and ToNumber of the value must agree }
-      PushRoot(Obj); PushRoot(V);
-      if not ToNumberV(V, D1) or not ToNumberV(RootAt(TempTop - 1), D2) then begin PopRoots(2); Exit(False); end;
-      O := ObjOf(RootAt(TempTop - 2));
-      PopRoots(2);
-      if IsNaN(D2) or (D2 < 0) or (D2 > 4294967295.0) or (Frac(D2) <> 0) then Exit(ThrowError('RangeError', 'Invalid array length'));
+      { ES2026 §10.4.2.4 ArraySetLength steps 3-5: ToUint32 and ToNumber of the value must agree }
+      PushRoot(Obj);
+      if not ArrayLengthFromValue(V, NewLen) then begin PopRoots(1); Exit(False); end;
+      O := ObjOf(RootAt(TempTop - 1));
+      PopRoots(1);
       { 10.2.4.? a read-only length the conversion made (a valueOf that froze the array): false }
       if (O^.OFlags and 128) <> 0 then begin SetFailReason := sfReadOnly; Ok := False; Exit(True); end;
-      if Trunc(D2) < ArrayLength(O) then
+      if NewLen < ArrayLength(O) then
       begin
         { index properties in the shape: the deletion from the end, stopped by a non-configurable one }
-        Idx := ArrayDropShapeIndices(O, Trunc(D2));
-        if Idx > Trunc(D2) then
+        Idx := ArrayDropShapeIndices(O, NewLen);
+        if Idx > NewLen then
         begin
           ArraySetLengthAny(O, Idx);
           SetFailReason := sfDeleteStopped;
@@ -4429,7 +4458,7 @@ begin
           Exit(True);
         end;
       end;
-      Exit(ArraySetLengthReserved(MkPtr(O), Trunc(D2)));
+      Exit(ArraySetLengthReserved(MkPtr(O), NewLen));
     end;
   end;
   { setters and read-only properties on the prototype chain }

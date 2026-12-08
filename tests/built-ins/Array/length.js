@@ -113,3 +113,342 @@ test("defining length keeps calling the original valueOf after a collection and 
   expect(otherCalls).toBe(0);
   expect(other !== null).toBe(true);
 });
+
+const lengthPair = (first, second) => {
+  let calls = 0;
+  return {
+    get calls() {
+      return calls;
+    },
+    valueOf() {
+      return calls++ === 0 ? first : second;
+    },
+  };
+};
+
+test("assigning length throws RangeError when first conversion is below second", () => {
+  const array = [1, 2, 3];
+  const value = lengthPair(1, 2);
+  expect(() => {
+    array.length = value;
+  }).toThrow(RangeError);
+  expect(array.length).toBe(3);
+  expect(value.calls).toBe(2);
+});
+
+test("assigning length throws RangeError when first conversion is above second", () => {
+  const array = [1, 2, 3];
+  const value = lengthPair(3, 1);
+  expect(() => {
+    array.length = value;
+  }).toThrow(RangeError);
+  expect(array.length).toBe(3);
+  expect(value.calls).toBe(2);
+});
+
+test("assigning length throws RangeError when first is fractional and does not match second", () => {
+  const array = [1, 2];
+  const value = lengthPair(1.5, 2);
+  expect(() => {
+    array.length = value;
+  }).toThrow(RangeError);
+  expect(array.length).toBe(2);
+  expect(value.calls).toBe(2);
+});
+
+test("assigning length throws RangeError when first is negative and second does not match wrapped uint32", () => {
+  const array = [1, 2];
+  const value = lengthPair(-1, 0);
+  expect(() => {
+    array.length = value;
+  }).toThrow(RangeError);
+  expect(array.length).toBe(2);
+  expect(value.calls).toBe(2);
+});
+
+test("assigning length throws RangeError when first is NaN and second is nonzero", () => {
+  const array = [1, 2];
+  const value = lengthPair(NaN, 1);
+  expect(() => {
+    array.length = value;
+  }).toThrow(RangeError);
+  expect(array.length).toBe(2);
+  expect(value.calls).toBe(2);
+});
+
+test("assigning length throws RangeError when first is Infinity and second is nonzero", () => {
+  const array = [1, 2];
+  const value = lengthPair(Infinity, 1);
+  expect(() => {
+    array.length = value;
+  }).toThrow(RangeError);
+  expect(array.length).toBe(2);
+  expect(value.calls).toBe(2);
+});
+
+test("assigning length throws RangeError when first is -Infinity and second is nonzero", () => {
+  const array = [1, 2];
+  const value = lengthPair(-Infinity, 2);
+  expect(() => {
+    array.length = value;
+  }).toThrow(RangeError);
+  expect(array.length).toBe(2);
+  expect(value.calls).toBe(2);
+});
+
+test("assigning length throws RangeError when first is -0 and second is nonzero", () => {
+  const array = [1, 2];
+  const value = lengthPair(-0, 1);
+  expect(() => {
+    array.length = value;
+  }).toThrow(RangeError);
+  expect(array.length).toBe(2);
+  expect(value.calls).toBe(2);
+});
+
+test("assigning length throws RangeError when first is 2**32 and second is nonzero", () => {
+  const array = [1, 2];
+  const value = lengthPair(2 ** 32, 1);
+  expect(() => {
+    array.length = value;
+  }).toThrow(RangeError);
+  expect(array.length).toBe(2);
+  expect(value.calls).toBe(2);
+});
+
+test("assigning length throws RangeError when first is past 2**32 and second does not match wrapped value", () => {
+  const array = [1, 2];
+  const value = lengthPair(2 ** 32 + 1, 2);
+  expect(() => {
+    array.length = value;
+  }).toThrow(RangeError);
+  expect(array.length).toBe(2);
+  expect(value.calls).toBe(2);
+});
+
+test("assigning length throws RangeError when first is nonzero and second is -0", () => {
+  const array = [1, 2];
+  const value = lengthPair(1, -0);
+  expect(() => {
+    array.length = value;
+  }).toThrow(RangeError);
+  expect(array.length).toBe(2);
+  expect(value.calls).toBe(2);
+});
+
+test("assigning length via Object.assign throws RangeError when conversions disagree", () => {
+  const array = [1, 2];
+  const value = lengthPair(1, 2);
+  expect(() => {
+    Object.assign(array, { length: value });
+  }).toThrow(RangeError);
+  expect(array.length).toBe(2);
+  expect(value.calls).toBe(2);
+});
+
+test("assigning length on an Array subclass throws RangeError when conversions disagree", () => {
+  class SubArray extends Array {}
+  const sub = new SubArray(1, 2);
+  const value = lengthPair(1, 2);
+  expect(() => {
+    sub.length = value;
+  }).toThrow(RangeError);
+  expect(sub.length).toBe(2);
+  expect(value.calls).toBe(2);
+});
+
+test("assigning length through a no-trap Proxy accepts fractional first conversion matching second", () => {
+  const array = [1, 2, 3];
+  const proxy = new Proxy(array, {});
+  const value = lengthPair(1.5, 1);
+  proxy.length = value;
+  expect(array.length).toBe(1);
+  expect(value.calls).toBe(2);
+});
+
+test("assigning length invokes Symbol.toPrimitive twice and throws RangeError when results disagree", () => {
+  const array = [1, 2];
+  const hints = [];
+  const value = {
+    [Symbol.toPrimitive](hint) {
+      hints.push(hint);
+      return hints.length;
+    },
+  };
+  expect(() => {
+    array.length = value;
+  }).toThrow(RangeError);
+  expect(hints).toEqual(["number", "number"]);
+  expect(array.length).toBe(2);
+});
+
+test("assigning length invokes toString twice when valueOf returns an object and rejects mismatch", () => {
+  const array = [1, 2];
+  let calls = 0;
+  const value = {
+    valueOf() {
+      return {};
+    },
+    toString() {
+      return String(++calls);
+    },
+  };
+  expect(() => {
+    array.length = value;
+  }).toThrow(RangeError);
+  expect(calls).toBe(2);
+  expect(array.length).toBe(2);
+});
+
+test("assigning length accepts fractional first conversion when ToUint32 matches second", () => {
+  const array = [1, 2, 3];
+  const value = lengthPair(1.5, 1);
+  array.length = value;
+  expect(array.length).toBe(1);
+  expect(value.calls).toBe(2);
+});
+
+test("assigning length accepts first past 2**32 when wrapped value matches second", () => {
+  const array = [1, 2, 3];
+  const value = lengthPair(2 ** 32 + 1, 1);
+  array.length = value;
+  expect(array.length).toBe(1);
+  expect(value.calls).toBe(2);
+});
+
+test("assigning length accepts -1 then 2**32 - 1", () => {
+  const array = [];
+  const value = lengthPair(-1, 2 ** 32 - 1);
+  array.length = value;
+  expect(array.length).toBe(2 ** 32 - 1);
+  expect(value.calls).toBe(2);
+});
+
+test("assigning length accepts -0 then 0 and 0 then -0", () => {
+  const first = [1, 2];
+  const v1 = lengthPair(-0, 0);
+  first.length = v1;
+  expect(first.length).toBe(0);
+  expect(v1.calls).toBe(2);
+
+  const second = [1, 2];
+  const v2 = lengthPair(0, -0);
+  second.length = v2;
+  expect(second.length).toBe(0);
+  expect(v2.calls).toBe(2);
+});
+
+test("assigning length accepts NaN or infinities followed by 0", () => {
+  const a1 = [1];
+  const v1 = lengthPair(NaN, 0);
+  a1.length = v1;
+  expect(a1.length).toBe(0);
+  expect(v1.calls).toBe(2);
+
+  const a2 = [1];
+  const v2 = lengthPair(Infinity, 0);
+  a2.length = v2;
+  expect(a2.length).toBe(0);
+  expect(v2.calls).toBe(2);
+
+  const a3 = [1];
+  const v3 = lengthPair(-Infinity, 0);
+  a3.length = v3;
+  expect(a3.length).toBe(0);
+  expect(v3.calls).toBe(2);
+});
+
+test("assigning length throws RangeError when second conversion is fractional", () => {
+  const array = [1, 2];
+  const value = lengthPair(1, 1.5);
+  expect(() => {
+    array.length = value;
+  }).toThrow(RangeError);
+  expect(value.calls).toBe(2);
+});
+
+test("assigning length throws RangeError when second conversion is negative", () => {
+  const array = [1, 2];
+  const value = lengthPair(0, -1);
+  expect(() => {
+    array.length = value;
+  }).toThrow(RangeError);
+  expect(value.calls).toBe(2);
+});
+
+test("assigning length throws RangeError when second conversion is NaN", () => {
+  const array = [1, 2];
+  const value = lengthPair(0, NaN);
+  expect(() => {
+    array.length = value;
+  }).toThrow(RangeError);
+  expect(value.calls).toBe(2);
+});
+
+test("assigning length throws RangeError when second conversion is infinite", () => {
+  const array = [1, 2];
+  const value = lengthPair(0, Infinity);
+  expect(() => {
+    array.length = value;
+  }).toThrow(RangeError);
+  expect(value.calls).toBe(2);
+});
+
+test("assigning length throws RangeError when second conversion is at or past 2**32", () => {
+  const a1 = [1, 2];
+  const v1 = lengthPair(0, 2 ** 32);
+  expect(() => {
+    a1.length = v1;
+  }).toThrow(RangeError);
+  expect(v1.calls).toBe(2);
+
+  const a2 = [1, 2];
+  const v2 = lengthPair(1, 2 ** 32 + 1);
+  expect(() => {
+    a2.length = v2;
+  }).toThrow(RangeError);
+  expect(v2.calls).toBe(2);
+});
+
+test("assigning length surfaces a throwing first conversion without running the second", () => {
+  const array = [1, 2];
+  const sentinel = new Error("boom");
+  let calls = 0;
+  let caught = null;
+  try {
+    array.length = {
+      valueOf() {
+        calls++;
+        throw sentinel;
+      },
+    };
+  } catch (e) {
+    caught = e;
+  }
+  expect(caught).toBe(sentinel);
+  expect(calls).toBe(1);
+  expect(array.length).toBe(2);
+});
+
+test("assigning length on a read-only length throws TypeError without calling valueOf", () => {
+  const array = [1, 2];
+  Object.defineProperty(array, "length", { writable: false });
+  const value = lengthPair(1, 2);
+  expect(() => {
+    array.length = value;
+  }).toThrow(TypeError);
+  expect(value.calls).toBe(0);
+  expect(array.length).toBe(2);
+});
+
+test("assigning length stops at a non-configurable element after both conversions", () => {
+  const array = [10, 20, 30];
+  Object.defineProperty(array, "1", { value: 20, configurable: false });
+  const value = lengthPair(0.5, 0);
+  expect(() => {
+    array.length = value;
+  }).toThrow(TypeError);
+  expect(value.calls).toBe(2);
+  expect(array.length).toBe(2);
+  expect(array[2]).toBeUndefined();
+});

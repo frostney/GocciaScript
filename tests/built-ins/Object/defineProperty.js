@@ -1030,3 +1030,259 @@ test("Object.defineProperty on array length from a value getter survives a colle
   expect(arr[2]).toBeUndefined();
   expect(calls).toBe(2);
 });
+
+const defineLengthPair = (first, second) => {
+  let calls = 0;
+  return {
+    get calls() {
+      return calls;
+    },
+    valueOf() {
+      return calls++ === 0 ? first : second;
+    },
+  };
+};
+
+test("Object.defineProperty on array length accepts 1.5 then 1", () => {
+  const arr = [1, 2, 3];
+  const value = defineLengthPair(1.5, 1);
+  Object.defineProperty(arr, "length", { value });
+  expect(arr.length).toBe(1);
+  expect(arr[1]).toBeUndefined();
+  expect(value.calls).toBe(2);
+});
+
+test("Object.defineProperty on array length accepts 2**32 + 1 then 1", () => {
+  const arr = [1, 2, 3];
+  const value = defineLengthPair(2 ** 32 + 1, 1);
+  Object.defineProperty(arr, "length", { value });
+  expect(arr.length).toBe(1);
+  expect(arr[1]).toBeUndefined();
+  expect(value.calls).toBe(2);
+});
+
+test("Object.defineProperty on array length accepts 2**32 then 0", () => {
+  const arr = [1, 2];
+  const value = defineLengthPair(2 ** 32, 0);
+  Object.defineProperty(arr, "length", { value });
+  expect(arr.length).toBe(0);
+  expect(value.calls).toBe(2);
+});
+
+test("Object.defineProperty on array length accepts -1 then 2**32 - 1", () => {
+  const arr = [];
+  const value = defineLengthPair(-1, 2 ** 32 - 1);
+  Object.defineProperty(arr, "length", { value });
+  expect(arr.length).toBe(2 ** 32 - 1);
+  expect(value.calls).toBe(2);
+});
+
+test("Object.defineProperty on array length accepts negative fractional -0.5 then 0", () => {
+  const arr = [1, 2];
+  const value = defineLengthPair(-0.5, 0);
+  Object.defineProperty(arr, "length", { value });
+  expect(arr.length).toBe(0);
+  expect(value.calls).toBe(2);
+});
+
+test("Object.defineProperty on array length accepts NaN then 0", () => {
+  const arr = [1, 2];
+  const value = defineLengthPair(NaN, 0);
+  Object.defineProperty(arr, "length", { value });
+  expect(arr.length).toBe(0);
+  expect(value.calls).toBe(2);
+});
+
+test("Object.defineProperty on array length accepts Infinity then 0", () => {
+  const arr = [1, 2];
+  const value = defineLengthPair(Infinity, 0);
+  Object.defineProperty(arr, "length", { value });
+  expect(arr.length).toBe(0);
+  expect(value.calls).toBe(2);
+});
+
+test("Object.defineProperty on array length accepts -Infinity then 0", () => {
+  const arr = [1, 2];
+  const value = defineLengthPair(-Infinity, 0);
+  Object.defineProperty(arr, "length", { value });
+  expect(arr.length).toBe(0);
+  expect(value.calls).toBe(2);
+});
+
+test("Object.defineProperty on array length accepts 0.5 then -0 by SameValueZero", () => {
+  const arr = [1, 2];
+  const value = defineLengthPair(0.5, -0);
+  Object.defineProperty(arr, "length", { value });
+  expect(arr.length).toBe(0);
+  expect(value.calls).toBe(2);
+});
+
+test("Object.defineProperty on array length through a no-trap Proxy accepts 1.5 then 1", () => {
+  const arr = [1, 2, 3];
+  const proxy = new Proxy(arr, {});
+  const value = defineLengthPair(1.5, 1);
+  Object.defineProperty(proxy, "length", { value });
+  expect(arr.length).toBe(1);
+  expect(value.calls).toBe(2);
+});
+
+test("Object.defineProperty on an Array subclass length accepts 1.5 then 1", () => {
+  class SubArray extends Array {}
+  const sub = new SubArray(1, 2, 3);
+  const value = defineLengthPair(1.5, 1);
+  Object.defineProperty(sub, "length", { value });
+  expect(sub.length).toBe(1);
+  expect(value.calls).toBe(2);
+});
+
+test("Object.defineProperty on array length throws TypeError for configurable: true when ToUint32 matches second", () => {
+  const arr = [1, 2];
+  const value = defineLengthPair(1.5, 1);
+  expect(() => {
+    Object.defineProperty(arr, "length", { value, configurable: true });
+  }).toThrow(TypeError);
+  expect(value.calls).toBe(2);
+  expect(arr.length).toBe(2);
+});
+
+test("Object.defineProperty on array length throws RangeError when first is below second", () => {
+  const arr = [1, 2];
+  const value = defineLengthPair(1, 2);
+  expect(() => {
+    Object.defineProperty(arr, "length", { value });
+  }).toThrow(RangeError);
+  expect(value.calls).toBe(2);
+  expect(arr.length).toBe(2);
+});
+
+test("Object.defineProperty on array length throws RangeError when first is above second", () => {
+  const arr = [1, 2];
+  const value = defineLengthPair(2, 1);
+  expect(() => {
+    Object.defineProperty(arr, "length", { value });
+  }).toThrow(RangeError);
+  expect(value.calls).toBe(2);
+  expect(arr.length).toBe(2);
+});
+
+test("Object.defineProperty on array length accepts -0 then 0 and 0 then -0", () => {
+  const a1 = [1, 2];
+  const v1 = defineLengthPair(-0, 0);
+  Object.defineProperty(a1, "length", { value: v1 });
+  expect(a1.length).toBe(0);
+  expect(v1.calls).toBe(2);
+
+  const a2 = [1, 2];
+  const v2 = defineLengthPair(0, -0);
+  Object.defineProperty(a2, "length", { value: v2 });
+  expect(a2.length).toBe(0);
+  expect(v2.calls).toBe(2);
+});
+
+test("Object.defineProperty on array length throws RangeError when second is fractional", () => {
+  const arr = [1, 2];
+  const value = defineLengthPair(1, 1.5);
+  expect(() => {
+    Object.defineProperty(arr, "length", { value });
+  }).toThrow(RangeError);
+  expect(value.calls).toBe(2);
+});
+
+test("Object.defineProperty on array length throws RangeError when second is negative", () => {
+  const arr = [1, 2];
+  const value = defineLengthPair(0, -1);
+  expect(() => {
+    Object.defineProperty(arr, "length", { value });
+  }).toThrow(RangeError);
+  expect(value.calls).toBe(2);
+});
+
+test("Object.defineProperty on array length throws RangeError when second is NaN", () => {
+  const arr = [1, 2];
+  const value = defineLengthPair(0, NaN);
+  expect(() => {
+    Object.defineProperty(arr, "length", { value });
+  }).toThrow(RangeError);
+  expect(value.calls).toBe(2);
+});
+
+test("Object.defineProperty on array length throws RangeError when second is infinite", () => {
+  const arr = [1, 2];
+  const value = defineLengthPair(0, Infinity);
+  expect(() => {
+    Object.defineProperty(arr, "length", { value });
+  }).toThrow(RangeError);
+  expect(value.calls).toBe(2);
+});
+
+test("Object.defineProperty on array length throws RangeError when second is at or past 2**32", () => {
+  const a1 = [1, 2];
+  const v1 = defineLengthPair(0, 2 ** 32);
+  expect(() => {
+    Object.defineProperty(a1, "length", { value: v1 });
+  }).toThrow(RangeError);
+  expect(v1.calls).toBe(2);
+
+  const a2 = [1, 2];
+  const v2 = defineLengthPair(1, 2 ** 32 + 1);
+  expect(() => {
+    Object.defineProperty(a2, "length", { value: v2 });
+  }).toThrow(RangeError);
+  expect(v2.calls).toBe(2);
+});
+
+test("Object.defineProperty on array length surfaces a throwing first conversion without running the second", () => {
+  const arr = [1, 2];
+  const sentinel = new Error("define boom");
+  let calls = 0;
+  let caught = null;
+  try {
+    Object.defineProperty(arr, "length", {
+      value: {
+        valueOf() {
+          calls++;
+          throw sentinel;
+        },
+      },
+    });
+  } catch (e) {
+    caught = e;
+  }
+  expect(caught).toBe(sentinel);
+  expect(calls).toBe(1);
+  expect(arr.length).toBe(2);
+});
+
+test("Object.defineProperty on a read-only array length still converts value twice before checking writability", () => {
+  const arr = [1, 2];
+  Object.defineProperty(arr, "length", { writable: false });
+
+  const mismatch = defineLengthPair(1, 2);
+  expect(() => {
+    Object.defineProperty(arr, "length", { value: mismatch });
+  }).toThrow(RangeError);
+  expect(mismatch.calls).toBe(2);
+
+  const different = defineLengthPair(1, 1);
+  expect(() => {
+    Object.defineProperty(arr, "length", { value: different });
+  }).toThrow(TypeError);
+  expect(different.calls).toBe(2);
+
+  const same = defineLengthPair(2, 2);
+  Object.defineProperty(arr, "length", { value: same });
+  expect(same.calls).toBe(2);
+  expect(arr.length).toBe(2);
+});
+
+test("Object.defineProperty on array length stops at a non-configurable element after both conversions", () => {
+  const arr = [10, 20, 30];
+  Object.defineProperty(arr, "1", { value: 20, configurable: false });
+  const value = defineLengthPair(0, 0);
+  expect(() => {
+    Object.defineProperty(arr, "length", { value });
+  }).toThrow(TypeError);
+  expect(value.calls).toBe(2);
+  expect(arr.length).toBe(2);
+  expect(arr[2]).toBeUndefined();
+});
